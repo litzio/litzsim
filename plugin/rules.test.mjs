@@ -104,13 +104,34 @@ test("system circuit text takes precedence over the copy saved after a denied wr
 
   for (const [systemText, created] of [[undefined, "R2"], ["ordinary text", "R2"], [external, "C2"]]) {
     const edits = [];
-    await pasteClipboard(systemText, local, async text => {
+    await pasteClipboard({ systemText, localText: local }, async text => {
       const result = await send("paste", { ...input, text });
       if (!result.ok) throw result.error;
       edits.push(...result.receipt.created);
     });
     assert.deepEqual(edits, [created]);
   }
+});
+
+test("paste waits for an in-progress copy before using older system text", async () => {
+  const source = await rc();
+  const document = source.document;
+  const input = { document, expectedRevision: source.revision };
+  const { text: capacitor } = await call("copy", { document, partIds: ["C1"] });
+  const { text: resistor } = await call("copy", { document, partIds: ["R1"] });
+  const { promise: pending, resolve } = Promise.withResolvers();
+  const edits = [];
+  const pasted = pasteClipboard({ pending, systemText: capacitor }, async text => {
+    edits.push(text);
+    const result = await call("paste", { ...input, text });
+    assert.deepEqual(result.receipt.created, ["R2"]);
+  });
+
+  await Promise.resolve();
+  assert.deepEqual(edits, []);
+  resolve(resistor);
+  await pasted;
+  assert.deepEqual(edits, [resistor]);
 });
 
 test("library labels retain separate drawn segments and classify a remote probe as signal", async () => {

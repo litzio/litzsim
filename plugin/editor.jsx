@@ -952,7 +952,7 @@ export function Editor({ ui, adapter }) {
     if (!systemText && !pending && !local) return;
     event.preventDefault();
     const grid = pointer.current ? gridOf(pointer.current) : undefined;
-    perform(() => pasteClipboard(systemText, pending ?? local, text => applyEdit("paste", { text, grid }, {
+    perform(() => pasteClipboard({ pending, systemText, localText: local }, text => applyEdit("paste", { text, grid }, {
       kind: "paste",
       review: response => {
         setError("");

@@ -16,7 +16,7 @@ export function clipboardShortcut(event) {
   return null;
 }
 
-export async function pasteClipboard(systemText, localText, applyPaste) {
+export async function pasteClipboard({ pending, systemText, localText }, applyPaste) {
   async function tryPaste(text) {
     if (!text) return false;
     try {
@@ -28,9 +28,12 @@ export async function pasteClipboard(systemText, localText, applyPaste) {
     }
   }
 
+  if (pending) {
+    await tryPaste(await pending);
+    return;
+  }
   if (await tryPaste(systemText)) return;
-  const fallback = await localText;
-  if (fallback !== systemText) await tryPaste(fallback);
+  if (localText !== systemText) await tryPaste(localText);
 }
 
 /** Apply the paper accent only to nets classified as signals by the core. */
