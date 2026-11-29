@@ -8,7 +8,9 @@ mod tests;
 
 pub(crate) use connections::Connections;
 pub use connections::LabelWarning;
-pub use edit::{EditResult, MirrorAxis, NetChange, Operation, Receipt, apply, undo};
+pub use edit::{
+    EditResult, Fragment, MirrorAxis, NetChange, Operation, Receipt, apply, copy, undo,
+};
 #[cfg(windows)]
 pub use file::REPLACE_RETRY_DELAYS;
 pub(crate) use file::StagedFile;
@@ -113,6 +115,23 @@ pub(crate) struct Part {
     pub(crate) parameters: BTreeMap<String, Value>,
     #[serde(default, skip_serializing_if = "Record::is_off")]
     pub(crate) record: Record,
+}
+
+impl Part {
+    fn normalize_parameters(&mut self) {
+        if let Some((key, default)) = part_definition(&self.kind)
+            .expect("validated part")
+            .series_resistance()
+            && !self.parameters.contains_key(key)
+        {
+            self.parameters.insert(key.into(), default.into());
+        }
+        for value in self.parameters.values_mut() {
+            if let Some(number) = value.as_f64() {
+                *value = number.into();
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -423,19 +442,7 @@ impl Document {
         }
         for part in circuit.parts.values_mut() {
             has_explicit_resistance_defaults |= part.series_resistance_at_default().is_some();
-            if let Some((key, default)) = part_definition(&part.kind)
-                .expect("validated part")
-                .series_resistance()
-            {
-                if !part.parameters.contains_key(key) {
-                    part.parameters.insert(key.into(), default.into());
-                }
-            }
-            for value in part.parameters.values_mut() {
-                if let Some(number) = value.as_f64() {
-                    *value = number.into();
-                }
-            }
+            part.normalize_parameters();
         }
         // An unchanged legacy document keeps its entire original snapshot.
         Ok((

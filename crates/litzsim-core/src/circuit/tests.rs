@@ -545,6 +545,166 @@ fn label_text_changes_connections_while_part_rename_preserves_them() {
     assert_eq!(restored.document.to_bytes(), before.to_bytes());
 }
 
+#[test]
+fn copies_one_part_with_its_pose_parameters_and_recording() {
+    let rc = Document::from_bytes(RC).unwrap();
+    let ops = serde_json::from_value::<Vec<Operation>>(json!([
+        {"op":"rotate","id":"R1"},
+        {"op":"mirror","id":"R1","axis":"horizontal"},
+        {"op":"setParameter","id":"R1","key":"resistance_ohm","value":47},
+        {"op":"setRecording","id":"R1","quantity":"current","enabled":true}
+    ]))
+    .unwrap();
+    let before = apply(&rc, &rc.revision(), &ops).unwrap().document;
+    let copied = copy(&before, &["R1".into()]).unwrap();
+    let fragment = Fragment::from_text(&copied.to_text()).unwrap();
+    let result = apply(
+        &before,
+        &before.revision(),
+        &[Operation::Paste {
+            fragment,
+            grid: None,
+        }],
+    )
+    .unwrap();
+    let after = result.document;
+    assert_eq!(result.receipt.created, ["R2"]);
+    assert_eq!(after.0.parts["R2"], before.0.parts["R1"]);
+    assert_eq!(
+        after.0.layout["R2"],
+        Placement {
+            x: 6,
+            y: 3,
+            ..before.0.layout["R1"]
+        }
+    );
+    assert_eq!(after.0.nets, before.0.nets);
+    assert_eq!(after.inspect().pin_nets["R2.p"], None);
+    assert_eq!(after.inspect().pin_nets["R2.n"], None);
+}
+
+#[test]
+fn pastes_only_internal_wiring_and_keeps_label_links_through_save_and_undo() {
+    let rc = Document::from_bytes(RC).unwrap();
+    let ops = serde_json::from_value::<Vec<Operation>>(json!([
+        {"op":"add","type":"label","grid":[-2,-1]},
+        {"op":"setParameter","id":"LABEL1","key":"text","value":" Out "},
+        {"op":"connect","a":"LABEL1.p","b":"R1.n"}
+    ]))
+    .unwrap();
+    let before = apply(&rc, &rc.revision(), &ops).unwrap().document;
+    let fragment = copy(&before, &["R1".into(), "C1".into(), "LABEL1".into()]).unwrap();
+    let edited = apply(
+        &before,
+        &before.revision(),
+        &[Operation::Paste {
+            fragment: fragment.clone(),
+            grid: Some([4, 1]),
+        }],
+    )
+    .unwrap();
+    assert_eq!(edited.receipt.created, ["C2", "LABEL2", "R2"]);
+    let after = &edited.document;
+    assert_eq!(
+        [after.0.layout["LABEL2"].x, after.0.layout["LABEL2"].y],
+        [4, 1]
+    ); // Overlaps R1.
+    assert_eq!([after.0.layout["C2"].x, after.0.layout["C2"].y], [14, 4]);
+    assert_eq!(after.0.parts["LABEL2"].parameters["text"], " Out ");
+    let pins = after.inspect().pin_nets;
+    assert_eq!(pins["R2.n"], pins["C2.p"]);
+    assert_eq!(pins["R2.n"], pins["LABEL2.p"]);
+    assert_ne!(pins["R2.n"], pins["VC.p"]);
+    assert_eq!(pins["C2.n"], None);
+    assert_eq!(pins["R2.p"], None);
+    let connections = after.0.connections();
+    assert_eq!(connections.net_of("R2.n"), connections.net_of("VC.p"));
+
+    let folder = SaveTestDirectory::new("paste");
+    let path = folder.0.join("pasted.litzsim");
+    save(&path, after, SaveMode::New).unwrap();
+    let reopened = open(&path).unwrap().document;
+    assert_eq!(&reopened, after);
+    let restored = undo(
+        &reopened,
+        &edited.receipt.after_revision,
+        &edited.receipt.before_revision,
+        &before,
+    )
+    .unwrap();
+    assert_eq!(restored.document, before);
+
+    let other = Document::new();
+    let pasted = apply(
+        &other,
+        &other.revision(),
+        &[Operation::Paste {
+            fragment,
+            grid: None,
+        }],
+    )
+    .unwrap();
+    assert_eq!(pasted.document.0.parts.len(), 3);
+    assert_eq!(pasted.document.0.nets["net1"], ["R1.n", "C1.p", "LABEL1.p"]);
+}
+
+#[test]
+fn paste_remaps_selected_pwm_references_and_rejects_missing_or_external_pins() {
+    let empty = Document::new();
+    let ops = serde_json::from_value::<Vec<Operation>>(json!([
+        {"op":"add","type":"pwm"},
+        {"op":"add","type":"pwm"},
+        {"op":"add","type":"sampler"},
+        {"op":"setParameter","id":"ZOH1","key":"soc","value":{"mode":"onCenter","pwm":"PWM1"}}
+    ]))
+    .unwrap();
+    let before = apply(&empty, &empty.revision(), &ops).unwrap().document;
+    let fragment = copy(&before, &["ZOH1".into(), "PWM1".into()]).unwrap();
+    let pasted = apply(
+        &before,
+        &before.revision(),
+        &[Operation::Paste {
+            fragment,
+            grid: None,
+        }],
+    )
+    .unwrap();
+    assert_eq!(
+        pasted.document.0.parts["ZOH2"].parameters["soc"]["pwm"],
+        "PWM3"
+    );
+
+    let without_pwm = copy(&before, &["ZOH1".into(), "PWM2".into()]).unwrap();
+    let error = apply(
+        &empty,
+        &empty.revision(),
+        &[Operation::Paste {
+            fragment: without_pwm,
+            grid: None,
+        }],
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "operationFailed");
+    assert_eq!(error.operation, Some(1));
+    assert_eq!(error.target_id.as_deref(), Some("ZOH1"));
+
+    let rc = Document::from_bytes(RC).unwrap();
+    let mut external: Value =
+        serde_json::from_str(&copy(&rc, &["R1".into()]).unwrap().to_text()).unwrap();
+    external["nets"] = json!([["R1.p", "V1.p"]]);
+    let fragment = Fragment::from_text(&external.to_string()).unwrap();
+    let error = apply(
+        &rc,
+        &rc.revision(),
+        &[Operation::Paste {
+            fragment,
+            grid: None,
+        }],
+    )
+    .unwrap_err();
+    assert_eq!(error.target_id.as_deref(), Some("V1.p"));
+}
+
 impl SaveTestDirectory {
     fn new(name: &str) -> Self {
         let path = std::env::temp_dir().join(format!("litzsim-core-{name}-{}", std::process::id()));

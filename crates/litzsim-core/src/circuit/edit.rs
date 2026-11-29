@@ -1,5 +1,6 @@
 use super::{
-    Circuit, ControlTask, Document, Error, Mirror, Part, RecordQuantity, Sum, part_definition, sum,
+    Circuit, ControlTask, Document, Error, Mirror, Part, Placement, RecordQuantity, Soc, Sum,
+    part_definition, sum,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -12,6 +13,10 @@ pub enum Operation {
         #[serde(rename = "type")]
         kind: String,
         #[serde(default)]
+        grid: Option<[i32; 2]>,
+    },
+    Paste {
+        fragment: Fragment,
         grid: Option<[i32; 2]>,
     },
     Move {
@@ -75,6 +80,85 @@ pub enum Operation {
         from: [i64; 2],
         to: [i64; 2],
     },
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fragment {
+    format: FragmentFormat,
+    version: u32,
+    #[serde(deserialize_with = "super::unique_map")]
+    parts: BTreeMap<String, FragmentPart>,
+    nets: Vec<Vec<String>>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+enum FragmentFormat {
+    #[serde(rename = "litzsim-fragment")]
+    Circuit,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct FragmentPart {
+    part: Part,
+    placement: Placement,
+}
+
+impl Fragment {
+    const VERSION: u32 = 1;
+
+    pub fn from_text(text: &str) -> Result<Self, Error> {
+        serde_json::from_str(text)
+            .map_err(|_| Error::new("invalidFragment", "Expected a LitzSim circuit fragment"))
+    }
+
+    pub fn to_text(&self) -> String {
+        serde_json::to_string(self).expect("serializable circuit fragment")
+    }
+}
+
+pub fn copy(document: &Document, part_ids: &[String]) -> Result<Fragment, Error> {
+    if part_ids.is_empty() {
+        return Err(Error::invalid(
+            "fragment",
+            "Select at least one part to copy",
+        ));
+    }
+    let circuit = &document.0;
+    let parts: BTreeMap<_, _> = part_ids
+        .iter()
+        .map(|id| {
+            Ok((
+                id.clone(),
+                FragmentPart {
+                    part: circuit.require_part(id)?.clone(),
+                    placement: circuit.layout.get(id).copied().unwrap_or_default(),
+                },
+            ))
+        })
+        .collect::<Result<_, Error>>()?;
+    let nets = circuit
+        .nets
+        .values()
+        .filter_map(|pins| {
+            let selected: Vec<_> = pins
+                .iter()
+                .filter(|pin| {
+                    pin.split_once('.')
+                        .is_some_and(|(id, _)| parts.contains_key(id))
+                })
+                .cloned()
+                .collect();
+            (selected.len() >= 2).then_some(selected)
+        })
+        .collect();
+    Ok(Fragment {
+        format: FragmentFormat::Circuit,
+        version: Fragment::VERSION,
+        parts,
+        nets,
+    })
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -274,6 +358,7 @@ impl Circuit {
                     },
                 );
             }
+            Operation::Paste { fragment, grid } => self.paste(fragment, *grid)?,
             Operation::Move { id, grid: [x, y] } => {
                 self.require_part(id)?;
                 let position = self.layout.entry(id.clone()).or_default();
@@ -432,6 +517,95 @@ impl Circuit {
             | Operation::Rename { .. } => {
                 unreachable!("applied by `apply`")
             }
+        }
+        Ok(())
+    }
+
+    fn paste(&mut self, fragment: &Fragment, grid: Option<[i32; 2]>) -> Result<(), Error> {
+        if fragment.version != Fragment::VERSION {
+            return Err(Error::invalid(
+                "fragment",
+                "unsupported circuit fragment version",
+            ));
+        }
+        let left = fragment.parts.values().map(|part| part.placement.x).min();
+        let top = fragment.parts.values().map(|part| part.placement.y).min();
+        let (Some(left), Some(top)) = (left, top) else {
+            return Err(Error::invalid("fragment", "circuit fragment has no parts"));
+        };
+        // Anchor the top-left of the symbol centers. Offsets can span the whole i32 range.
+        let [dx, dy] = grid.map_or([2, 2], |[x, y]| {
+            [
+                i64::from(x) - i64::from(left),
+                i64::from(y) - i64::from(top),
+            ]
+        });
+        for (id, entry) in &fragment.parts {
+            if entry.part.kind == "sampler"
+                && let Some(pwm) = Soc::read(id, &entry.part.parameters)?.pwm()
+                && !fragment.parts.contains_key(pwm)
+            {
+                self.validate_pwm(id, pwm, false)?;
+            }
+        }
+        let mut ids = BTreeMap::new();
+        for (old, entry) in &fragment.parts {
+            let definition = part_definition(&entry.part.kind)
+                .ok_or_else(|| Error::invalid(old, "unknown part type"))?;
+            let id = next_id(definition.id_prefix, &self.parts);
+            let mut placement = entry.placement;
+            let overflow = || Error::invalid(old, "paste position is outside the grid range");
+            placement.x = i32::try_from(i64::from(placement.x) + dx).map_err(|_| overflow())?;
+            placement.y = i32::try_from(i64::from(placement.y) + dy).map_err(|_| overflow())?;
+            self.parts.insert(id.clone(), entry.part.clone());
+            self.layout.insert(id.clone(), placement);
+            ids.insert(old.as_str(), id);
+        }
+        for id in ids.values() {
+            let part = self.parts.get_mut(id).expect("pasted part");
+            if part.kind == "sampler"
+                && let Some(pwm) = part
+                    .parameters
+                    .get_mut("soc")
+                    .and_then(|soc| soc.get_mut("pwm"))
+                && let Some(new) = pwm.as_str().and_then(|old| ids.get(old))
+            {
+                *pwm = new.clone().into();
+            }
+        }
+        for net in &fragment.nets {
+            if net.len() < 2 {
+                return Err(Error::invalid(
+                    "fragment",
+                    "a copied net requires at least two terminals",
+                ));
+            }
+            let pins = net
+                .iter()
+                .map(|terminal| {
+                    let (id, pin) = terminal
+                        .split_once('.')
+                        .and_then(|(id, pin)| Some((ids.get(id)?, pin)))
+                        .ok_or_else(|| {
+                            Error::invalid(terminal, "terminal is outside the fragment")
+                        })?;
+                    Ok(format!("{id}.{pin}"))
+                })
+                .collect::<Result<Vec<_>, Error>>()?;
+            let net_id = next_id("net", &self.nets);
+            self.nets.insert(net_id, pins);
+        }
+        // Check the complete topology, including connections through existing labels.
+        self.validate()?;
+        for id in ids.values() {
+            self.layout
+                .get_mut(id)
+                .expect("pasted placement")
+                .normalize_orientation();
+            self.parts
+                .get_mut(id)
+                .expect("pasted part")
+                .normalize_parameters();
         }
         Ok(())
     }
