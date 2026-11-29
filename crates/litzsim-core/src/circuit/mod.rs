@@ -354,6 +354,8 @@ pub struct Inspection<'a> {
     pub missing_pins: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub label_warnings: Vec<LabelWarning<'a>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub missing_control_task_parts: Vec<&'a str>,
 }
 
 pub(crate) struct LayoutPart<'a> {
@@ -468,6 +470,26 @@ impl Document {
         &self.0
     }
 
+    pub(crate) fn control_parts(&self) -> impl Iterator<Item = (&str, &Part)> {
+        self.0.parts.iter().filter_map(|(id, part)| {
+            let definition = part_definition(&part.kind).expect("validated part");
+            (definition.is_control() || part.kind == "dutyPwm").then_some((id.as_str(), part))
+        })
+    }
+
+    /// A missing task is valid only when there are no parts that use it.
+    pub(crate) fn control_task(&self) -> Result<Option<&ControlTask>, Vec<&str>> {
+        if let Some(task) = &self.0.simulation.control_task {
+            return Ok(Some(task));
+        }
+        let parts: Vec<_> = self.control_parts().map(|(id, _)| id).collect();
+        if parts.is_empty() {
+            Ok(None)
+        } else {
+            Err(parts)
+        }
+    }
+
     /// Missing terminals are diagnosed separately from file/operation validation.
     pub fn inspect(&self) -> Inspection<'_> {
         self.inspect_with_connections(self.0.connections())
@@ -511,6 +533,7 @@ impl Document {
             measurements,
             missing_pins,
             label_warnings: connections.warnings,
+            missing_control_task_parts: self.control_task().err().unwrap_or_default(),
         }
     }
 }

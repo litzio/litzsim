@@ -15,7 +15,7 @@ import {
 import { CATEGORIES, DUTY_UPDATE_LABELS, PARTS, RECORDING_LABELS, ROTATE_SHORTCUT, libraryCategories, partLabel, shortcutOf } from "./parts.js";
 import {
   deleteSelection, editorNotices, errorNotice, failureText, isDirty, nearestPair, pwmChoices, renameOps, renameProblem, renamedIds,
-  selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice, sumParameterOps, undoRenamed, wireStyle,
+  runBlockReason, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice, sumParameterOps, undoRenamed, wireStyle,
 } from "./rules.js";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -50,6 +50,19 @@ const rc = async () => {
   const opened = await call("inspect", { file: `${root}examples/rc.litzsim` });
   return { document: opened.document, revision: opened.revision };
 };
+
+test("the run reason follows the core's missing task diagnostic through edits", async () => {
+  const file = `${root}examples/buck-voltage-loop.litzsim`;
+  const opened = await call("inspect", { file });
+  const settings = { running: false, file, hasParts: true };
+  const reason = sheet => runBlockReason({ ...settings, missingControlTaskParts: sheet.layout.missingControlTaskParts });
+  const missing = await apply(opened, [{ op: "setControlTask", task: null }]);
+  assert.equal(reason(missing), "제어 블록(ERR, PI, PWM, REF, VS, ZOH_V)을 쓰려면 회로 속성에서 제어 태스크를 정하세요.");
+
+  const restored = await apply(missing, [{ op: "setControlTask", task: opened.document.simulation.controlTask }]);
+  assert.equal(reason(restored), "");
+  assert.equal(reason(await apply(await rc(), [])), "");
+});
 
 test("library labels retain separate drawn segments and classify a remote probe as signal", async () => {
   const opened = await call("inspect", { file: `${root}examples/control-signals-labels.litzsim` });

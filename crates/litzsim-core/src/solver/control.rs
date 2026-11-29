@@ -1,7 +1,5 @@
 use super::same_clock_time;
-use crate::circuit::{
-    ControlTask, Document, Error, Part, PinKind, RecordQuantity, Soc, part_definition,
-};
+use crate::circuit::{ControlTask, Document, Error, Part, PinKind, RecordQuantity, Soc};
 use crate::waves::Channel;
 use std::collections::{BTreeMap, VecDeque};
 
@@ -189,12 +187,12 @@ fn pwm_frequency(document: &Document, id: &str) -> Result<f64, Error> {
 }
 
 pub(super) fn task_clock(document: &Document) -> Result<TickClock, Error> {
-    Ok(match &document.circuit().simulation.control_task {
-        Some(ControlTask::Fixed { period_s, phase }) => TickClock::fixed(*period_s, *phase),
-        Some(ControlTask::Pwm { pwm, position }) => {
+    Ok(match document.control_task() {
+        Ok(Some(ControlTask::Fixed { period_s, phase })) => TickClock::fixed(*period_s, *phase),
+        Ok(Some(ControlTask::Pwm { pwm, position })) => {
             TickClock::pwm(pwm_frequency(document, pwm)?, *position)
         }
-        None => {
+        Ok(None) | Err(_) => {
             return Err(Error::invalid(
                 "controlTask",
                 "Control blocks require a controlTask",
@@ -291,23 +289,14 @@ impl<'a> Control<'a> {
         signal_probes: &BTreeMap<&'a str, &'a str>,
     ) -> Result<Option<Self>, Error> {
         let circuit = document.circuit();
-        let parts: Vec<_> = circuit
-            .parts
-            .iter()
-            .filter(|(_, part)| {
-                part_definition(&part.kind)
-                    .expect("validated part")
-                    .is_control()
-                    || part.kind == "dutyPwm"
-            })
-            .collect();
+        let parts: Vec<_> = document.control_parts().collect();
         if parts.is_empty() {
             return Ok(None);
         }
         let indices: BTreeMap<_, _> = parts
             .iter()
             .enumerate()
-            .map(|(index, (id, _))| (id.as_str(), index))
+            .map(|(index, &(id, _))| (id, index))
             .collect();
         let mut drivers = BTreeMap::new();
         for (&id, net) in connections.nets.iter().filter(|(_, net)| net.signal) {
@@ -363,7 +352,7 @@ impl<'a> Control<'a> {
                 recorded.push(blocks.len());
             }
             if part.kind == "dutyPwm" {
-                pwm_inputs.insert(id.as_str(), blocks.len());
+                pwm_inputs.insert(id, blocks.len());
             }
             if part.kind == "sampler" {
                 samplers.push(Sampler {

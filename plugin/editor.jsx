@@ -6,7 +6,7 @@ import {
 import { Schematic, sheetView, contentBounds } from "./schematic.jsx";
 import {
   EMPTY_SELECTION, deleteSelection, editorNotices, errorNotice, failureText, isDirty, nearestPair, renameOps, renameProblem,
-  renamedIds, selectInBox, selectedSegmentIndex, selectionBox, pwmChoices, sourcePreviewRequest, startNotice, sumParameterOps,
+  renamedIds, runBlockReason, selectInBox, selectedSegmentIndex, selectionBox, pwmChoices, sourcePreviewRequest, startNotice, sumParameterOps,
   undoRenamed,
 } from "./rules.js";
 import { SourcePreview } from "./source-preview.jsx";
@@ -973,9 +973,7 @@ export function Editor({ ui, adapter }) {
   const electricalBranch = segment && !sheet.layout.signalNets.includes(segment.netId);
   const wire = selectedCount === 1 ? selected.wires[0] : undefined;
   const selectedWires = new Set(selected.wires);
-  const runReason = running ? "실행 중입니다. 중지한 뒤 다시 실행할 수 있습니다."
-    : !file ? "새 회로는 저장한 뒤 실행할 수 있습니다."
-      : !hasParts ? "회로가 비어 있습니다." : "";
+  const runReason = runBlockReason({ running, file, hasParts, missingControlTaskParts: sheet.layout.missingControlTaskParts });
   const fileName = file ? file.split(/[\\/]/).at(-1) : "새 회로";
   // `start` answers before the first progress report; times arrive with `status`.
   const timed = Boolean(run && Number.isFinite(run.simulatedTime) && run.stopTime > 0);
@@ -1031,8 +1029,12 @@ export function Editor({ ui, adapter }) {
       <ui.Button disabled={busy} onClick={openCircuit}>열기</ui.Button>
       <ui.Button disabled={busy} onClick={save}>저장</ui.Button>
       <ui.Button disabled={busy || !history.length} onClick={undo}>되돌리기</ui.Button>
-      <ui.Button variant="default" disabled={busy || Boolean(runReason)} title={runReason || undefined}
-        aria-describedby={runReason ? "litzsim-run-reason" : undefined} onClick={startRun}>실행</ui.Button>
+      <span style={{ display: "inline-flex", alignItems: "center", gap: "var(--space-2)", minWidth: 0 }}>
+        <ui.Button variant="default" disabled={busy || Boolean(runReason)} title={runReason || undefined}
+          aria-describedby={runReason ? "litzsim-run-reason" : undefined} onClick={startRun}>실행</ui.Button>
+        <span id="litzsim-run-reason" aria-live="polite" hidden={!runReason}
+          style={{ color: "var(--id-color-text-muted)", fontSize: "var(--font-size-xs)", overflowWrap: "anywhere" }}>{runReason}</span>
+      </span>
       <ui.Button disabled={!running || run.state === "stopping"} onClick={stopRun}>중지</ui.Button>
     </>}>
     <ui.Notifications items={editorNotices(error, run, start)} />
@@ -1129,7 +1131,6 @@ export function Editor({ ui, adapter }) {
             {issues && <span style={{ color: "var(--id-color-warning)" }}>{issues}</span>}
             {running && <span style={{ width: "8rem" }}><ui.Progress value={timed ? progress : undefined} label="해석 진행" /></span>}
             {running && timed && <span>{`${formatTime(run.simulatedTime)} / ${formatTime(run.stopTime)}`}</span>}
-            {runReason && <span id="litzsim-run-reason">{runReason}</span>}
           </span>
         </footer>
       </section>

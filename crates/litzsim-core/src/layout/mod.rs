@@ -70,6 +70,8 @@ pub struct Layout<'a> {
     pub issues: Vec<Issue>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub label_warnings: Vec<LabelWarning<'a>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub missing_control_task_parts: Vec<&'a str>,
 }
 
 #[derive(Debug, Serialize)]
@@ -243,6 +245,7 @@ pub fn layout(document: &Document) -> Layout<'_> {
         jumps: Vec::new(),
         issues: Vec::new(),
         label_warnings: inspection.label_warnings,
+        missing_control_task_parts: inspection.missing_control_task_parts,
     };
 
     let mut captions = Vec::new();
