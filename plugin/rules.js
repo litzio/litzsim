@@ -16,6 +16,23 @@ export function clipboardShortcut(event) {
   return null;
 }
 
+export async function pasteClipboard(systemText, localText, applyPaste) {
+  async function tryPaste(text) {
+    if (!text) return false;
+    try {
+      await applyPaste(text);
+      return true;
+    } catch (failure) {
+      if (failure.code !== "invalidFragment") throw failure;
+      return false;
+    }
+  }
+
+  if (await tryPaste(systemText)) return;
+  const fallback = await localText;
+  if (fallback !== systemText) await tryPaste(fallback);
+}
+
 /** Apply the paper accent only to nets classified as signals by the core. */
 export const SIGNAL_INK = "var(--id-color-accent-blue-paper)";
 

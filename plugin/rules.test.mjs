@@ -14,7 +14,7 @@ import {
 } from "./plot.js";
 import { CATEGORIES, DUTY_UPDATE_LABELS, PARTS, RECORDING_LABELS, ROTATE_SHORTCUT, libraryCategories, partLabel, shortcutOf } from "./parts.js";
 import {
-  clipboardShortcut, deleteSelection, editorNotices, errorNotice, failureText, isDirty, nearestPair, pwmChoices, renameOps,
+  clipboardShortcut, deleteSelection, editorNotices, errorNotice, failureText, isDirty, nearestPair, pasteClipboard, pwmChoices, renameOps,
   renameProblem, renamedIds, runBlockReason, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice,
   sumParameterOps, undoRenamed, wireStyle,
 } from "./rules.js";
@@ -93,6 +93,24 @@ test("clipboard text and an apply batch produce the same edit and once-only undo
     expectedBefore: pasted.receipt.beforeRevision, previous: target.document,
   });
   assert.deepEqual(restored.document, target.document);
+});
+
+test("system circuit text takes precedence over the copy saved after a denied write", async () => {
+  const source = await rc();
+  const copied = async id => (await call("copy", { document: source.document, partIds: [id] })).text;
+  const local = await copied("R1");
+  const external = await copied("C1");
+  const input = { document: source.document, expectedRevision: source.revision };
+
+  for (const [systemText, created] of [[undefined, "R2"], ["ordinary text", "R2"], [external, "C2"]]) {
+    const edits = [];
+    await pasteClipboard(systemText, local, async text => {
+      const result = await send("paste", { ...input, text });
+      if (!result.ok) throw result.error;
+      edits.push(...result.receipt.created);
+    });
+    assert.deepEqual(edits, [created]);
+  }
 });
 
 test("library labels retain separate drawn segments and classify a remote probe as signal", async () => {

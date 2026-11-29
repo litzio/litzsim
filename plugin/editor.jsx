@@ -6,7 +6,7 @@ import {
 import { Schematic, sheetView, contentBounds } from "./schematic.jsx";
 import {
   EMPTY_SELECTION, clipboardShortcut, deleteSelection, editorNotices, errorNotice, failureText, isDirty, nearestPair,
-  ownsEditingKeys, pwmChoices, renameOps, renameProblem, renamedIds, runBlockReason, selectInBox, selectedSegmentIndex,
+  ownsEditingKeys, pasteClipboard, pwmChoices, renameOps, renameProblem, renamedIds, runBlockReason, selectInBox, selectedSegmentIndex,
   selectionBox, sourcePreviewRequest, startNotice, sumParameterOps, undoRenamed,
 } from "./rules.js";
 import { SourcePreview } from "./source-preview.jsx";
@@ -945,31 +945,20 @@ export function Editor({ ui, adapter }) {
     });
   }
 
-  function paste(clipboardText) {
-    const grid = pointer.current ? gridOf(pointer.current) : undefined;
-    perform(async () => {
-      const text = await clipboardText;
-      if (!text) return;
-      try {
-        await applyEdit("paste", { text, grid }, {
-          kind: "paste",
-          review: response => {
-            setError("");
-            return confirmShortedSources(response);
-          },
-        });
-      } catch (failure) {
-        if (failure.code !== "invalidFragment") throw failure;
-      }
-    }, { clearError: false });
-  }
-
   function onPaste(event) {
     if (!sheet || ownsEditingKeys(event.target)) return;
-    const text = event.clipboardData?.getData("text/plain");
-    if (!text) return;
+    const systemText = event.clipboardData?.getData("text/plain");
+    const { pending, local } = circuitClipboard.current;
+    if (!systemText && !pending && !local) return;
     event.preventDefault();
-    paste(text);
+    const grid = pointer.current ? gridOf(pointer.current) : undefined;
+    perform(() => pasteClipboard(systemText, pending ?? local, text => applyEdit("paste", { text, grid }, {
+      kind: "paste",
+      review: response => {
+        setError("");
+        return confirmShortedSources(response);
+      },
+    })), { clearError: false });
   }
 
   function onKeyDown(event) {
@@ -978,13 +967,6 @@ export function Editor({ ui, adapter }) {
     if (clipboard === "copy" && selected.parts.length) {
       event.preventDefault();
       copySelection(selected.parts);
-      return;
-    }
-    // Use the native paste event unless a copy is still writing or system writes failed.
-    const { pending, local } = circuitClipboard.current;
-    if (clipboard === "paste" && (pending || local)) {
-      event.preventDefault();
-      paste(pending ?? local);
       return;
     }
     const modifier = event.ctrlKey || event.metaKey;
