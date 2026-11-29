@@ -14,8 +14,9 @@ import {
 } from "./plot.js";
 import { CATEGORIES, DUTY_UPDATE_LABELS, PARTS, RECORDING_LABELS, ROTATE_SHORTCUT, libraryCategories, partLabel, shortcutOf } from "./parts.js";
 import {
-  deleteSelection, editorNotices, errorNotice, failureText, isDirty, nearestPair, pwmChoices, renameOps, renameProblem, renamedIds,
-  runBlockReason, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice, sumParameterOps, undoRenamed, wireStyle,
+  clipboardShortcut, deleteSelection, editorNotices, errorNotice, failureText, isDirty, nearestPair, pwmChoices, renameOps,
+  renameProblem, renamedIds, runBlockReason, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice,
+  sumParameterOps, undoRenamed, wireStyle,
 } from "./rules.js";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -62,6 +63,36 @@ test("the run reason follows the core's missing task diagnostic through edits", 
   const restored = await apply(missing, [{ op: "setControlTask", task: opened.document.simulation.controlTask }]);
   assert.equal(reason(restored), "");
   assert.equal(reason(await apply(await rc(), [])), "");
+});
+
+test("circuit clipboard shortcuts leave editable controls and modified keys to the Host", () => {
+  const target = { closest: () => null };
+  const event = { target, ctrlKey: true, key: "c" };
+  assert.equal(clipboardShortcut(event), "copy");
+  assert.equal(clipboardShortcut({ ...event, key: "V", ctrlKey: false, metaKey: true }), "paste");
+  assert.equal(clipboardShortcut({ ...event, shiftKey: true }), null);
+  assert.equal(clipboardShortcut({ ...event, key: "v", altKey: true }), null);
+  assert.equal(clipboardShortcut({ ...event, target: { closest: () => ({}) } }), null);
+  assert.equal(clipboardShortcut({ ...event, key: "v", target: { isContentEditable: true } }), null);
+});
+
+test("clipboard text and an apply batch produce the same edit and once-only undo", async () => {
+  const source = await rc();
+  const { text } = await call("copy", { document: source.document, partIds: ["R1", "C1"] });
+  const target = await call("new");
+  const input = { document: target.document, expectedRevision: target.revision };
+  const plain = await send("paste", { ...input, text: '{"version":1}' });
+  assert.equal(plain.error.code, "invalidFragment");
+  const pasted = await call("paste", { ...input, text, grid: [9, 5] });
+  const batch = await call("apply", { ...input, ops: [{ op: "paste", fragment: JSON.parse(text), grid: [9, 5] }] });
+  assert.deepEqual(pasted, batch);
+  assert.deepEqual(pasted.receipt.created, ["C1", "R1"]);
+  assert.deepEqual(pasted.document.nets, { net1: ["R1.n", "C1.p"] });
+  const restored = await call("undo", {
+    document: pasted.document, expectedAfter: pasted.receipt.afterRevision,
+    expectedBefore: pasted.receipt.beforeRevision, previous: target.document,
+  });
+  assert.deepEqual(restored.document, target.document);
 });
 
 test("library labels retain separate drawn segments and classify a remote probe as signal", async () => {

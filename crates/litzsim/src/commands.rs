@@ -1,5 +1,5 @@
 use crate::runs::{self, Runs};
-use litzsim_core::circuit::{self, Document, Operation, SaveMode};
+use litzsim_core::circuit::{self, Document, Fragment, Operation, SaveMode};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
@@ -178,6 +178,9 @@ fn inspect_file(path: &Path) -> Result<Value, Value> {
 struct Request<'a> {
     op: &'a str,
     part_id: Option<&'a str>,
+    part_ids: Option<Vec<String>>,
+    text: Option<String>,
+    grid: Option<[i32; 2]>,
     file: Option<PathBuf>,
     document: Option<&'a RawValue>,
     expected_revision: Option<&'a str>,
@@ -273,15 +276,31 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
             (None, Some(raw)) => Ok(success(document(raw)?.inspect())),
             _ => Err(request_error("inspect requires either file or document")),
         },
+        "copy" => {
+            let document = document(required(request.document, "document")?)?;
+            let ids = required(request.part_ids, "partIds")?;
+            let fragment = circuit::copy(&document, &ids).map_err(core_error)?;
+            Ok(json!({ "ok": true, "text": fragment.to_text() }))
+        }
+        "paste" => {
+            let text = required(request.text, "text")?;
+            let fragment = Fragment::from_text(&text).map_err(core_error)?;
+            let document = document(required(request.document, "document")?)?;
+            let expected = required(request.expected_revision, "expectedRevision")?;
+            apply_reply(
+                &document,
+                expected,
+                &[Operation::Paste {
+                    fragment,
+                    grid: request.grid,
+                }],
+            )
+        }
         "apply" => {
             let document = document(required(request.document, "document")?)?;
             let expected = required(request.expected_revision, "expectedRevision")?;
             let ops = parse_ops(required(request.ops, "ops")?.get().as_bytes())?;
-            let edited = circuit::apply(&document, expected, &ops).map_err(core_error)?;
-            let layout = litzsim_core::layout::layout(&edited.document);
-            Ok(
-                json!({ "ok": true, "document": edited.document, "receipt": edited.receipt, "layout": layout }),
-            )
+            apply_reply(&document, expected, &ops)
         }
         "undo" => {
             let current = document(required(request.document, "document")?)?;
@@ -353,6 +372,14 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
         }
         _ => Err(json!({ "code": "unknownOperation", "message": "Unknown operation" })),
     }
+}
+
+fn apply_reply(document: &Document, expected: &str, ops: &[Operation]) -> Result<Value, Value> {
+    let edited = circuit::apply(document, expected, ops).map_err(core_error)?;
+    let layout = litzsim_core::layout::layout(&edited.document);
+    Ok(
+        json!({ "ok": true, "document": edited.document, "receipt": edited.receipt, "layout": layout }),
+    )
 }
 
 fn document(raw: &RawValue) -> Result<Document, Value> {

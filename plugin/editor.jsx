@@ -5,9 +5,9 @@ import {
 } from "./parts.js";
 import { Schematic, sheetView, contentBounds } from "./schematic.jsx";
 import {
-  EMPTY_SELECTION, deleteSelection, editorNotices, errorNotice, failureText, isDirty, nearestPair, renameOps, renameProblem,
-  renamedIds, runBlockReason, selectInBox, selectedSegmentIndex, selectionBox, pwmChoices, sourcePreviewRequest, startNotice, sumParameterOps,
-  undoRenamed,
+  EMPTY_SELECTION, clipboardShortcut, deleteSelection, editorNotices, errorNotice, failureText, isDirty, nearestPair,
+  ownsEditingKeys, pwmChoices, renameOps, renameProblem, renamedIds, runBlockReason, selectInBox, selectedSegmentIndex,
+  selectionBox, sourcePreviewRequest, startNotice, sumParameterOps, undoRenamed,
 } from "./rules.js";
 import { SourcePreview } from "./source-preview.jsx";
 import { Waveform } from "./waveform.jsx";
@@ -371,6 +371,7 @@ export function Editor({ ui, adapter }) {
   const area = useRef(null);
   const libraryDrag = useRef(null);
   const pointer = useRef(null);
+  const circuitClipboard = useRef({ pending: null, local: null });
   const frame = useRef(null);
   const groups = useRef({});
 
@@ -381,11 +382,11 @@ export function Editor({ ui, adapter }) {
 
   // Inputs run one at a time in arrival order; none is dropped while another waits.
   // The next input clears the previous error card; a new failure replaces it.
-  function perform(task) {
+  function perform(task, { clearError = true } = {}) {
     waiting.current += 1;
     setBusy(true);
     const result = queue.current.then(async () => {
-      setError("");
+      if (clearError) setError("");
       try {
         return await task();
       } catch (failure) {
@@ -542,16 +543,26 @@ export function Editor({ ui, adapter }) {
     return perform(() => applyNow(ops, options));
   }
 
-  async function applyNow(ops, { kind = ops[0].op, started = performance.now(), review } = {}) {
+  function applyNow(ops, { kind = ops[0].op, ...options } = {}) {
+    return applyEdit("apply", { ops }, { kind, ...options });
+  }
+
+  async function applyEdit(operation, input, { kind, started = performance.now(), review }) {
     const { sheet: before, history: undoable } = latest.current;
-    const response = await adapter.call("apply", { document: before.document, expectedRevision: before.revision, ops });
+    const response = await adapter.call(operation, { document: before.document, expectedRevision: before.revision, ...input });
     if (review && !(await review(response))) return undefined;
     const next = sheetOf(response);
     frame.current = { kind, started, received: performance.now(), revision: next.revision };
     commit(next, [...undoable, { previous: before.document, receipt: response.receipt }]);
     if (!Object.keys(before.document.parts).length && Object.keys(next.document.parts).length) fitPending.current = true;
     setHoverSegment(null);
-    keepSelection(next, response.receipt.created[0], response.receipt.renamed);
+    if (kind === "paste") {
+      setSelected({ ...EMPTY_SELECTION, parts: response.receipt.created });
+      setPendingPin(null);
+      setSuggestion(null);
+    } else {
+      keepSelection(next, response.receipt.created[0], response.receipt.renamed);
+    }
     return { ...next, created: response.receipt.created };
   }
 
@@ -916,8 +927,66 @@ export function Editor({ ui, adapter }) {
     if (at) place(active.type, gridOf(at), started);
   }
 
+  function copySelection(partIds) {
+    const clipboard = circuitClipboard.current;
+    const pending = perform(async () => {
+      const { text } = await adapter.call("copy", { document: latest.current.sheet.document, partIds });
+      try {
+        await navigator.clipboard.writeText(text);
+        clipboard.local = null;
+      } catch {
+        clipboard.local = text;
+      }
+      return text;
+    });
+    clipboard.pending = pending;
+    pending.then(() => {
+      if (clipboard.pending === pending) clipboard.pending = null;
+    });
+  }
+
+  function paste(clipboardText) {
+    const grid = pointer.current ? gridOf(pointer.current) : undefined;
+    perform(async () => {
+      const text = await clipboardText;
+      if (!text) return;
+      try {
+        await applyEdit("paste", { text, grid }, {
+          kind: "paste",
+          review: response => {
+            setError("");
+            return confirmShortedSources(response);
+          },
+        });
+      } catch (failure) {
+        if (failure.code !== "invalidFragment") throw failure;
+      }
+    }, { clearError: false });
+  }
+
+  function onPaste(event) {
+    if (!sheet || ownsEditingKeys(event.target)) return;
+    const text = event.clipboardData?.getData("text/plain");
+    if (!text) return;
+    event.preventDefault();
+    paste(text);
+  }
+
   function onKeyDown(event) {
-    if (!sheet || event.target.closest?.("input, textarea, select, [contenteditable='true'], [role='menu']")) return;
+    if (!sheet || ownsEditingKeys(event.target)) return;
+    const clipboard = clipboardShortcut(event);
+    if (clipboard === "copy" && selected.parts.length) {
+      event.preventDefault();
+      copySelection(selected.parts);
+      return;
+    }
+    // Use the native paste event unless a copy is still writing or system writes failed.
+    const { pending, local } = circuitClipboard.current;
+    if (clipboard === "paste" && (pending || local)) {
+      event.preventDefault();
+      paste(pending ?? local);
+      return;
+    }
     const modifier = event.ctrlKey || event.metaKey;
     const key = event.key.toLowerCase();
     let handled = true;
@@ -1047,7 +1116,8 @@ export function Editor({ ui, adapter }) {
     </div>
     <div style={styles.stack}>
       <section id="litzsim-panel-circuit" role="tabpanel" aria-label="LitzSim 회로 편집기"
-        style={{ ...styles.body, ...styles.pane, ...(shownTab === "circuit" ? null : styles.hidden) }} onKeyDown={onKeyDown} onKeyUp={onKeyUp}>
+        style={{ ...styles.body, ...styles.pane, ...(shownTab === "circuit" ? null : styles.hidden) }}
+        onKeyDown={onKeyDown} onKeyUp={onKeyUp} onPaste={onPaste}>
         {saving && <ui.Toolbar label="새 회로 저장">
           <label style={styles.field}>
             <span>파일 이름</span>

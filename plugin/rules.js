@@ -4,6 +4,18 @@ export const GRID = 32;
 export const SUGGEST_DISTANCE = 1.5 * GRID;
 export const EMPTY_SELECTION = { parts: [], wires: [] };
 
+export function ownsEditingKeys(target) {
+  return target.isContentEditable || Boolean(target.closest?.("input, textarea, select, [role='menu']"));
+}
+
+export function clipboardShortcut(event) {
+  if (ownsEditingKeys(event.target) || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return null;
+  const key = event.key.toLowerCase();
+  if (key === "c") return "copy";
+  if (key === "v") return "paste";
+  return null;
+}
+
 /** Apply the paper accent only to nets classified as signals by the core. */
 export const SIGNAL_INK = "var(--id-color-accent-blue-paper)";
 
