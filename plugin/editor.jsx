@@ -6,7 +6,7 @@ import {
 import { Schematic, sheetView, contentBounds } from "./schematic.jsx";
 import {
   EMPTY_SELECTION, deleteSelection, editorNotices, errorNotice, failureText, isDirty, nearestPair, renameOps, renameProblem,
-  renamedIds, selectInBox, selectedSegmentIndex, selectionBox, pwmChoices, sourcePreviewRequest, startNotice, sumParameterOps,
+  renamedIds, runBlockReason, selectInBox, selectedSegmentIndex, selectionBox, pwmChoices, sourcePreviewRequest, startNotice, sumParameterOps,
   undoRenamed,
 } from "./rules.js";
 import { SourcePreview } from "./source-preview.jsx";
@@ -38,7 +38,7 @@ const styles = {
   library: { width: "var(--layout-sidebar-width-narrow)", flex: "none", overflow: "auto", borderRight: border, padding: "var(--space-3)", display: "flex", flexDirection: "column", gap: "var(--space-3)" },
   canvas: { flex: 1, minWidth: 0, overflow: "auto", background: "var(--id-color-canvas)", outline: "none" },
   panel: { width: "var(--layout-sidebar-width)", flex: "none", overflow: "auto", borderLeft: border, padding: "var(--space-3)", display: "flex", flexDirection: "column", gap: "var(--space-4)" },
-  status: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "var(--space-4)", padding: "var(--space-1) var(--space-3)", border, borderRadius: "var(--id-radius-md)", fontSize: "var(--font-size-sm)", color: "var(--id-color-text-muted)", minHeight: "var(--size-control)" },
+  status: { display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "var(--space-1) var(--space-4)", padding: "var(--space-1) var(--space-3)", border, borderRadius: "var(--id-radius-md)", fontSize: "var(--font-size-sm)", color: "var(--id-color-text-muted)", minHeight: "var(--size-control)" },
   group: { display: "flex", flexDirection: "column", gap: "var(--space-1)" },
   groupTitle: { fontSize: "var(--font-size-xs)", fontWeight: "var(--font-weight-semibold)", color: "var(--id-color-text-muted)", margin: 0 },
   item: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "var(--space-2)", width: "100%", padding: "var(--space-1) var(--space-2)", border: "none", borderRadius: "var(--id-radius-sm)", background: "transparent", color: "var(--id-color-text)", font: "inherit", fontSize: "var(--font-size-sm)", cursor: "grab", touchAction: "none", textAlign: "left" },
@@ -973,9 +973,7 @@ export function Editor({ ui, adapter }) {
   const electricalBranch = segment && !sheet.layout.signalNets.includes(segment.netId);
   const wire = selectedCount === 1 ? selected.wires[0] : undefined;
   const selectedWires = new Set(selected.wires);
-  const runReason = running ? "실행 중입니다. 중지한 뒤 다시 실행할 수 있습니다."
-    : !file ? "새 회로는 저장한 뒤 실행할 수 있습니다."
-      : !hasParts ? "회로가 비어 있습니다." : "";
+  const runReason = runBlockReason({ running, file, hasParts, missingControlTaskParts: sheet.layout.missingControlTaskParts });
   const fileName = file ? file.split(/[\\/]/).at(-1) : "새 회로";
   // `start` answers before the first progress report; times arrive with `status`.
   const timed = Boolean(run && Number.isFinite(run.simulatedTime) && run.stopTime > 0);
@@ -1129,7 +1127,7 @@ export function Editor({ ui, adapter }) {
             {issues && <span style={{ color: "var(--id-color-warning)" }}>{issues}</span>}
             {running && <span style={{ width: "8rem" }}><ui.Progress value={timed ? progress : undefined} label="해석 진행" /></span>}
             {running && timed && <span>{`${formatTime(run.simulatedTime)} / ${formatTime(run.stopTime)}`}</span>}
-            {runReason && <span id="litzsim-run-reason">{runReason}</span>}
+            {runReason && <span id="litzsim-run-reason" style={{ overflowWrap: "anywhere" }}>{runReason}</span>}
           </span>
         </footer>
       </section>

@@ -16,6 +16,15 @@ export function isDirty(revision, savedRevision) {
   return revision !== savedRevision;
 }
 
+export function runBlockReason({ running, file, hasParts, missingControlTaskParts }) {
+  if (running) return "실행 중입니다. 중지한 뒤 다시 실행할 수 있습니다.";
+  if (missingControlTaskParts?.length) {
+    return `제어 블록(${missingControlTaskParts.join(", ")})을 쓰려면 회로 속성에서 제어 태스크를 정하세요.`;
+  }
+  if (!file) return "새 회로는 저장한 뒤 실행할 수 있습니다.";
+  return hasParts ? "" : "회로가 비어 있습니다.";
+}
+
 /** A layout can reorder segments after an edit. Match the selected wire by its geometry. */
 export function selectedSegmentIndex(layout, selected) {
   if (!selected) return -1;

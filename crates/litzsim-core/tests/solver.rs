@@ -19,6 +19,41 @@ fn channel(wave: &litzsim_core::waves::Waveform, name: &str) -> usize {
     wave.channels().iter().position(|c| c.name == name).unwrap()
 }
 
+#[test]
+fn missing_control_task_diagnostic_matches_simulation() {
+    let mut buck: Value = serde_json::from_str(VOLTAGE_LOOP).unwrap();
+    let without_task = buck["simulation"]
+        .as_object_mut()
+        .unwrap()
+        .remove("controlTask")
+        .unwrap();
+
+    let check = |circuit: &Value, expected: &[&str]| {
+        let doc = document(circuit);
+        let inspect = json!(doc.inspect());
+        let layout = json!(litzsim_core::layout::layout(&doc));
+        assert_eq!(
+            inspect["missingControlTaskParts"],
+            layout["missingControlTaskParts"]
+        );
+        let result = simulate(&doc, || false);
+        if expected.is_empty() {
+            assert!(inspect.get("missingControlTaskParts").is_none());
+            assert!(result.is_ok());
+        } else {
+            assert_eq!(inspect["missingControlTaskParts"], json!(expected));
+            let error = result.unwrap_err();
+            assert_eq!(error.code, "invalidCircuit");
+            assert_eq!(error.target_id.as_deref(), Some("controlTask"));
+            assert_eq!(error.message, "Control blocks require a controlTask");
+        }
+    };
+    check(&buck, &["ERR", "PI", "PWM", "REF", "VS", "ZOH_V"]);
+    buck["simulation"]["controlTask"] = without_task;
+    check(&buck, &[]);
+    check(&serde_json::from_str(BUCK).unwrap(), &[]);
+}
+
 fn assert_wave_bits(wired: &Value, linked: &Value) {
     let expected = simulate(&document(wired), || false).unwrap();
     let actual = simulate(&document(linked), || false).unwrap();
