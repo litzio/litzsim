@@ -253,14 +253,6 @@ fn strokes(kind: &str) -> Vec<Stroke> {
             line(&[[-32, 0], [-20, 0]]),
             line(&[[20, 0], [32, 0]]),
         ],
-        "label" => vec![line(&[
-            [0, 32],
-            [0, -8],
-            [15, -8],
-            [20, -2],
-            [15, 4],
-            [0, 4],
-        ])],
         "voltageProbe" => vec![
             Stroke::Circle {
                 center: [0, 0],
@@ -348,9 +340,15 @@ pub(super) fn ink_bounds(
     kind: &str,
     placement: Placement,
     sum: Option<&Sum>,
+    label_text: Option<&str>,
 ) -> impl Iterator<Item = Rect> {
     let center = scene([placement.x.into(), placement.y.into()]);
-    sum.map_or_else(|| strokes(kind), sum_strokes)
+    let strokes = if let Some(text) = label_text {
+        vec![net_label_tag("", text, placement, center).0]
+    } else {
+        sum.map_or_else(|| strokes(kind), sum_strokes)
+    };
+    strokes
         .into_iter()
         .chain(sum.map(|sum| output_tip([sum.output_column(), 0])))
         .map(move |stroke| transform_bounds(local_bounds(&stroke), placement, center))
@@ -422,7 +420,46 @@ fn caption<'a>(
         text,
         bounds: Rect::between(min, add(min, [width, height])),
         metrics,
+        rotation: None,
     }
+}
+
+fn net_label_tag<'a>(
+    id: &'a str,
+    text: &str,
+    placement: Placement,
+    center: Point,
+) -> (Stroke, Label<'a>) {
+    let mut label = caption(id, LabelKind::Id, text.into(), None, [0, 0]);
+    let width = (label.bounds.max[0] - label.bounds.min[0]) as i32;
+    let height = (label.bounds.max[1] - label.bounds.min[1]) as i32;
+    let margin = 4;
+    let half = height / 2 + margin;
+    let pin = GRID_PITCH as i32;
+    // Bias the body up from the terminal so there is room below the tag.
+    let row = pin - 6;
+    let text_end = margin + width;
+    let shoulder = text_end + margin;
+    let outline = line(&[
+        [0, row - half],
+        [shoulder, row - half],
+        [shoulder + 8, row],
+        [shoulder, row + half],
+        [0, row + half],
+        [0, row - half],
+    ]);
+    label.bounds = transform_bounds(
+        Rect::between(
+            [i64::from(margin), i64::from(row - height / 2)],
+            [i64::from(text_end), i64::from(row + height / 2)],
+        ),
+        placement,
+        center,
+    );
+    if placement.orient([1, 0])[0] == 0 {
+        label.rotation = Some(-90);
+    }
+    (outline, label)
 }
 
 pub(super) fn geometry<'a>(
@@ -447,7 +484,13 @@ pub(super) fn geometry<'a>(
             .expect("defined terminal");
         definition.pin_offsets[index].map(|n| n * GRID_PITCH as i32)
     };
-    let (mut strokes, output_tips) = if let Some(sum) = &part.sum {
+    let mut labels = Vec::new();
+    let (mut strokes, output_tips) = if kind == "label" {
+        let text = part.parameters["text"].as_str().expect("validated label");
+        let (outline, label) = net_label_tag(id, text, placement, center);
+        labels.push(label);
+        (vec![outline], Vec::new())
+    } else if let Some(sum) = &part.sum {
         (
             sum_strokes(sum),
             vec![("out", output_tip([sum.output_column(), 0]))],
@@ -476,7 +519,6 @@ pub(super) fn geometry<'a>(
             .filter_map(|(pin, tip)| (!connected(pin)).then_some(tip)),
     );
 
-    let mut labels = Vec::new();
     if kind == "nmos" {
         for (pin, mark, delta) in [
             ("d", "D", [15, -13]),
@@ -576,20 +618,9 @@ pub(super) fn geometry<'a>(
             [bounds.max[0] + 5 + value_width / 2, center[1] + 12],
         )
     };
-    let name = if kind == "label" {
-        part.parameters["text"].as_str().expect("validated label")
-    } else {
-        id
-    };
-    let anchor = if kind == "label" {
-        [
-            bounds.max[0] + 5 + (10 * name.chars().count() as i64 + 4) / 2,
-            center[1],
-        ]
-    } else {
-        id_pos
-    };
-    labels.push(caption(id, LabelKind::Id, name.into(), None, anchor));
+    if kind != "label" {
+        labels.push(caption(id, LabelKind::Id, id.into(), None, id_pos));
+    }
     if let Some(value) = value {
         labels.push(caption(id, LabelKind::Value, value, None, value_pos));
     }
@@ -640,6 +671,10 @@ pub(super) fn place_labels<'a>(
         .into_iter()
         .map(|mut label| {
             let owner = owners[label.part_id];
+            if owner.kind == "label" {
+                // The enclosing tag is already an obstacle, and its text is fixed.
+                return label;
+            }
             let terminal = label.terminal_id.as_ref().map(|id| &pins[id]);
             let clear_of_obstacles = |bounds: Rect| {
                 obstacles
@@ -692,6 +727,7 @@ pub(super) fn place_labels<'a>(
                 target: Target::new("label", &label.id),
                 bounds: label.bounds,
                 symbol: None,
+                terminal_face_is_clear: false,
             });
             label
         })

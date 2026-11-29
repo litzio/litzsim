@@ -68,6 +68,8 @@ pub struct Layout<'a> {
     pub jumps: Vec<Jump<'a>>,
     pub labels: Vec<Label<'a>>,
     pub issues: Vec<Issue>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub label_counts: BTreeMap<&'a str, usize>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub label_warnings: Vec<LabelWarning<'a>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -176,6 +178,8 @@ pub struct Label<'a> {
     pub text: String,
     pub bounds: Rect,
     pub metrics: LabelMetrics,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rotation: Option<i32>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -224,12 +228,14 @@ struct Obstacle<'a> {
     target: Target,
     bounds: Rect,
     symbol: Option<(&'a str, Point)>,
+    terminal_face_is_clear: bool,
 }
 
 /// Compute the schematic from the normalized document, in scene units.
 pub fn layout(document: &Document) -> Layout<'_> {
-    let connections = document.circuit().connections();
+    let mut connections = document.circuit().connections();
     let signal_nets = connections.signal_nets().collect();
+    let label_counts = std::mem::take(&mut connections.label_counts);
     let inspection = document.inspect_with_connections(connections);
     let (control_kinds, power_switch_kinds) = symbols::library_kinds();
     let mut result = Layout {
@@ -244,6 +250,7 @@ pub fn layout(document: &Document) -> Layout<'_> {
         junctions: Vec::new(),
         jumps: Vec::new(),
         issues: Vec::new(),
+        label_counts,
         label_warnings: inspection.label_warnings,
         missing_control_task_parts: inspection.missing_control_task_parts,
     };
@@ -286,6 +293,7 @@ pub fn layout(document: &Document) -> Layout<'_> {
             target: Target::new("symbol", symbol.id),
             bounds: symbol.bounds,
             symbol: Some((symbol.id, symbol.center)),
+            terminal_face_is_clear: symbol.kind != "label",
         })
         .collect();
     result.labels = symbols::place_labels(
@@ -375,18 +383,22 @@ pub(crate) fn series_part_overlap<'a>(
     placement: crate::circuit::Placement,
     endpoints: [Point; 2],
 ) -> Option<&'a str> {
-    let inserted: Vec<_> = symbols::ink_bounds(kind, placement, None).collect();
+    let inserted: Vec<_> = symbols::ink_bounds(kind, placement, None, None).collect();
     document
         .layout_parts()
         .find(|part| {
-            symbols::ink_bounds(part.kind, part.placement, part.sum.as_ref()).any(|neighbor| {
-                inserted.iter().any(|&stroke| {
-                    // A lead may meet its neighbor at the end of the cut.
-                    stroke.intersection(neighbor).is_some_and(|contact| {
-                        contact.min != contact.max || !endpoints.contains(&contact.min)
+            let label_text = (part.kind == "label")
+                .then(|| part.parameters["text"].as_str().expect("validated label"));
+            symbols::ink_bounds(part.kind, part.placement, part.sum.as_ref(), label_text).any(
+                |neighbor| {
+                    inserted.iter().any(|&stroke| {
+                        // A lead may meet its neighbor at the end of the cut.
+                        stroke.intersection(neighbor).is_some_and(|contact| {
+                            contact.min != contact.max || !endpoints.contains(&contact.min)
+                        })
                     })
-                })
-            })
+                },
+            )
         })
         .map(|part| part.id)
 }

@@ -232,8 +232,9 @@ impl Board<'_, '_> {
                 let normal = if axis == Axis::Horizontal { 1 } else { 0 };
                 let mut tip = center;
                 tip[normal] = a[normal];
-                (a[normal] == obstacle.bounds.min[normal]
-                    || a[normal] == obstacle.bounds.max[normal])
+                obstacle.terminal_face_is_clear
+                    && (a[normal] == obstacle.bounds.min[normal]
+                        || a[normal] == obstacle.bounds.max[normal])
                     && owns_pin(tip)
             })
         })

@@ -617,7 +617,7 @@ test("notifications: a new error replaces the card, a run warns and fails once, 
   const warning = startNotice("r1", [{ partId: "LBL1", text: "VDC" }, { partId: "LBL2", text: "SW" }]);
   assert.equal(warning.id, "start:r1");
   assert.equal(warning.severity, "warning");
-  assert.match(warning.message, /LBL1 \(VDC\), LBL2 \(SW\)/);
+  assert.match(warning.message, /VDC \(LBL1\), SW \(LBL2\)/);
 
   const failed = { runId: "r1", state: "failed", error: { code: "singularMatrix", message: "node 3" } };
   const cards = editorNotices(first, failed, warning);

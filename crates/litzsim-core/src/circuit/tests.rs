@@ -506,6 +506,10 @@ fn label_text_changes_connections_while_part_rename_preserves_them() {
         .unwrap()
         .document;
     assert_eq!(before.inspect().label_warnings.len(), 2);
+    assert_eq!(
+        crate::layout::layout(&before).label_counts,
+        BTreeMap::from([("LABEL1", 1), ("LABEL2", 1)])
+    );
     let set_text = Operation::SetParameter {
         id: "LABEL2".into(),
         key: "text".into(),
@@ -515,6 +519,10 @@ fn label_text_changes_connections_while_part_rename_preserves_them() {
     assert_eq!(joined.receipt.shorted_sources, ["V1"]);
     assert!(joined.receipt.nets.is_empty());
     assert!(joined.document.inspect().label_warnings.is_empty());
+    assert_eq!(
+        crate::layout::layout(&joined.document).label_counts,
+        BTreeMap::from([("LABEL1", 2), ("LABEL2", 2)])
+    );
     let rename = Operation::Rename {
         id: "LABEL2".into(),
         new_id: "ReturnFlag".into(),
