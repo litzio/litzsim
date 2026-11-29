@@ -38,7 +38,7 @@ const styles = {
   library: { width: "var(--layout-sidebar-width-narrow)", flex: "none", overflow: "auto", borderRight: border, padding: "var(--space-3)", display: "flex", flexDirection: "column", gap: "var(--space-3)" },
   canvas: { flex: 1, minWidth: 0, overflow: "auto", background: "var(--id-color-canvas)", outline: "none" },
   panel: { width: "var(--layout-sidebar-width)", flex: "none", overflow: "auto", borderLeft: border, padding: "var(--space-3)", display: "flex", flexDirection: "column", gap: "var(--space-4)" },
-  status: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "var(--space-4)", padding: "var(--space-1) var(--space-3)", border, borderRadius: "var(--id-radius-md)", fontSize: "var(--font-size-sm)", color: "var(--id-color-text-muted)", minHeight: "var(--size-control)" },
+  status: { display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "var(--space-1) var(--space-4)", padding: "var(--space-1) var(--space-3)", border, borderRadius: "var(--id-radius-md)", fontSize: "var(--font-size-sm)", color: "var(--id-color-text-muted)", minHeight: "var(--size-control)" },
   group: { display: "flex", flexDirection: "column", gap: "var(--space-1)" },
   groupTitle: { fontSize: "var(--font-size-xs)", fontWeight: "var(--font-weight-semibold)", color: "var(--id-color-text-muted)", margin: 0 },
   item: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "var(--space-2)", width: "100%", padding: "var(--space-1) var(--space-2)", border: "none", borderRadius: "var(--id-radius-sm)", background: "transparent", color: "var(--id-color-text)", font: "inherit", fontSize: "var(--font-size-sm)", cursor: "grab", touchAction: "none", textAlign: "left" },
@@ -1029,12 +1029,8 @@ export function Editor({ ui, adapter }) {
       <ui.Button disabled={busy} onClick={openCircuit}>열기</ui.Button>
       <ui.Button disabled={busy} onClick={save}>저장</ui.Button>
       <ui.Button disabled={busy || !history.length} onClick={undo}>되돌리기</ui.Button>
-      <span style={{ display: "inline-flex", alignItems: "center", gap: "var(--space-2)", minWidth: 0 }}>
-        <ui.Button variant="default" disabled={busy || Boolean(runReason)} title={runReason || undefined}
-          aria-describedby={runReason ? "litzsim-run-reason" : undefined} onClick={startRun}>실행</ui.Button>
-        <span id="litzsim-run-reason" aria-live="polite" hidden={!runReason}
-          style={{ color: "var(--id-color-text-muted)", fontSize: "var(--font-size-xs)", overflowWrap: "anywhere" }}>{runReason}</span>
-      </span>
+      <ui.Button variant="default" disabled={busy || Boolean(runReason)} title={runReason || undefined}
+        aria-describedby={runReason ? "litzsim-run-reason" : undefined} onClick={startRun}>실행</ui.Button>
       <ui.Button disabled={!running || run.state === "stopping"} onClick={stopRun}>중지</ui.Button>
     </>}>
     <ui.Notifications items={editorNotices(error, run, start)} />
@@ -1131,6 +1127,7 @@ export function Editor({ ui, adapter }) {
             {issues && <span style={{ color: "var(--id-color-warning)" }}>{issues}</span>}
             {running && <span style={{ width: "8rem" }}><ui.Progress value={timed ? progress : undefined} label="해석 진행" /></span>}
             {running && timed && <span>{`${formatTime(run.simulatedTime)} / ${formatTime(run.stopTime)}`}</span>}
+            {runReason && <span id="litzsim-run-reason" style={{ overflowWrap: "anywhere" }}>{runReason}</span>}
           </span>
         </footer>
       </section>
