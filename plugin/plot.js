@@ -56,13 +56,17 @@ export function autoRange(extremes) {
   return [low - pad, high + pad];
 }
 
-/**
- * A new signal joins the left axis when that axis is empty or shows the same unit,
- * then the right axis (with or without its unit), so two units get two scales.
- */
-export function axisFor(signals, unit) {
-  const left = signals.filter(signal => signal.axis === "left");
-  return !left.length || left.some(signal => signal.unit === unit) ? "left" : "right";
+export function addPlotSignal(signals, name, unit) {
+  if (signals.some(signal => signal.name === name)) return signals;
+  return [...signals, { name, unit, axis: "left" }];
+}
+
+export function toggleSignalAxis(signal) {
+  return { ...signal, axis: signal.axis === "left" ? "right" : "left" };
+}
+
+export function axisUnits(signals) {
+  return [...new Set(signals.map(signal => signal.unit))].join(", ");
 }
 
 /** The preferred run if it completed, otherwise the newest completed run. */
