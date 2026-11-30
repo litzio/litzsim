@@ -376,6 +376,41 @@ fn mixed_gates_keep_independent_edge_times_and_output_grid() {
 }
 
 #[test]
+fn reversed_sawtooth_at_zero_has_no_reset_notch() {
+    let mut value: Value = serde_json::from_str(include_str!(
+        "../../../examples/buck-analog-open-loop.litzsim"
+    ))
+    .unwrap();
+    value["nets"]["carrier"] = json!(["CAR1.out", "CMP1.plus"]);
+    value["nets"]["command"] = json!(["CMD.out", "CMP1.minus"]);
+    value["parts"]["CMD"]["parameters"]["value"] = json!(0);
+    value["simulation"]["stopTime_s"] = json!(30e-6);
+    let mut results = Vec::new();
+    for step in [1e-6, 0.5e-6] {
+        value["simulation"]["timeStep_s"] = json!(step);
+        let wave = simulate(&document(&value), || false).unwrap();
+        let gate = column(&wave, "CMP1_out");
+        let mut duty = [0.0; 3];
+        for (left, right) in wave.rows().zip(wave.rows().skip(1)) {
+            for (cycle, on) in duty.iter_mut().enumerate() {
+                let start = cycle as f64 * PERIOD;
+                let end = (cycle + 1) as f64 * PERIOD;
+                *on += left[gate] * (right[0].min(end) - left[0].max(start)).max(0.0) / PERIOD;
+            }
+        }
+        assert!(wave.rows().all(|row| row[gate] == 1.0));
+        results.push(duty);
+    }
+    assert!(
+        results
+            .iter()
+            .flatten()
+            .all(|duty| (duty - 1.0).abs() <= 1e-12),
+        "{results:?}"
+    );
+}
+
+#[test]
 fn ramp_and_triangle_cross_within_a_step() {
     let mut value = buck(10, true, 1);
     value["simulation"]["stopTime_s"] = json!(9e-6);

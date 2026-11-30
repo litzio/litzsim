@@ -223,22 +223,16 @@ impl Equation {
         }
     }
 
+    fn saw_resets_at(&self, time: f64) -> bool {
+        matches!(*self, Self::Carrier { sawtooth: true, frequency, phase, .. }
+            if same_clock_time(time, ((time * frequency + phase).round() - phase) / frequency))
+    }
+
     fn left_value(&self, time: f64) -> f64 {
         match *self {
             Self::Carrier {
-                sawtooth: true,
-                frequency,
-                amplitude,
-                offset,
-                phase,
-            } => {
-                let cycle = (time * frequency + phase).round();
-                if same_clock_time(time, (cycle - phase) / frequency) {
-                    offset + amplitude * 0.5
-                } else {
-                    self.source_value(time)
-                }
-            }
+                amplitude, offset, ..
+            } if self.saw_resets_at(time) => offset + amplitude * 0.5,
             Self::Step { at, before, .. } if same_clock_time(at, time) => before,
             _ => self.source_value(time),
         }
@@ -925,7 +919,7 @@ impl<'a> Control<'a> {
     ) -> Result<bool, Error> {
         let mut changed = false;
         for &index in &self.order {
-            let block = &mut self.blocks[index];
+            let block = &self.blocks[index];
             let passthrough = matches!(
                 block.equation,
                 Equation::Sum(_) | Equation::Gain(_) | Equation::Limiter { .. }
@@ -945,6 +939,12 @@ impl<'a> Control<'a> {
             {
                 continue;
             }
+            let reset_right_high = evaluation != Evaluation::Trial
+                && matches!(block.equation, Equation::Comparator)
+                && self.comparators.binary_search(&index).is_ok()
+                && self.values[block.inputs[0]] == self.values[block.inputs[1]]
+                && self.reset_right_high(index, time);
+            let block = &mut self.blocks[index];
             let (eval_time, interval) = if let Some(clock) = &mut block.clock {
                 let nominal = clock.next();
                 if !same_clock_time(nominal, time) {
@@ -1015,7 +1015,7 @@ impl<'a> Control<'a> {
                     let high = crossings
                         .iter()
                         .find(|edge| edge.output == index && edge.difference == difference)
-                        .map_or(difference > 0.0, |edge| edge.high);
+                        .map_or(difference > 0.0 || reset_right_high, |edge| edge.high);
                     u8::from(high) as f64
                 }
                 Equation::DutyPwm { duty } => {
@@ -1040,6 +1040,102 @@ impl<'a> Control<'a> {
             self.values[index] = value;
         }
         Ok(changed)
+    }
+
+    // Only a resetting saw needs this tie rule. Use the local slopes of
+    // continuous sources and feedthrough blocks, keeping committed values and
+    // sampled/stateful outputs fixed at the boundary.
+    fn reset_right_high(&self, output: usize, time: f64) -> bool {
+        if !self
+            .search_sources
+            .iter()
+            .any(|&index| self.blocks[index].equation.saw_resets_at(time))
+        {
+            return false;
+        }
+        let mut slopes = vec![(0.0, false); self.blocks.len()];
+        for &index in &self.order {
+            if index == output {
+                break;
+            }
+            let block = &self.blocks[index];
+            if self.trial_inputs[index] && block.clock.is_none() {
+                slopes[index] = self.right_slope(block, time, &slopes);
+            }
+        }
+        let inputs = &self.blocks[output].inputs;
+        let (plus, plus_reset) = slopes[inputs[0]];
+        let (minus, minus_reset) = slopes[inputs[1]];
+        (plus_reset || minus_reset) && plus > minus
+    }
+
+    fn right_slope(&self, block: &Block<'_>, time: f64, slopes: &[(f64, bool)]) -> (f64, bool) {
+        match &block.equation {
+            Equation::Carrier {
+                sawtooth,
+                frequency,
+                amplitude,
+                phase,
+                ..
+            } => {
+                let cycles = time * frequency + phase;
+                let reset = same_clock_time(time, (cycles.round() - phase) / frequency);
+                if *sawtooth {
+                    (frequency * amplitude, reset)
+                } else {
+                    let peak =
+                        same_clock_time(time, ((cycles - 0.5).round() + 0.5 - phase) / frequency);
+                    let direction = if !reset && (peak || cycles.fract() > 0.5) {
+                        -2.0
+                    } else {
+                        2.0
+                    };
+                    (direction * frequency * amplitude, false)
+                }
+            }
+            Equation::Ramp {
+                start,
+                slope,
+                final_value,
+            } => {
+                let end = start + final_value / slope;
+                if *final_value != 0.0
+                    && (*start <= time || same_clock_time(*start, time))
+                    && time < end
+                    && !same_clock_time(time, end)
+                {
+                    (*slope, false)
+                } else {
+                    (0.0, false)
+                }
+            }
+            Equation::Sum(signs) => signs.iter().zip(&block.inputs).fold(
+                (0.0, false),
+                |(total, reset), (sign, &input)| {
+                    let (slope, source_reset) = slopes[input];
+                    (total + sign * slope, reset || source_reset)
+                },
+            ),
+            Equation::Gain(gain) => {
+                let (slope, reset) = slopes[block.inputs[0]];
+                (gain * slope, reset)
+            }
+            Equation::Limiter { min, max } => {
+                let input = block.inputs[0];
+                let value = self.values[input];
+                let (slope, reset) = slopes[input];
+                if value < *min
+                    || value > *max
+                    || value == *min && slope < 0.0
+                    || value == *max && slope > 0.0
+                {
+                    (0.0, reset)
+                } else {
+                    (slope, reset)
+                }
+            }
+            _ => (0.0, false),
+        }
     }
 
     pub(super) fn reset_trial(&mut self, accepted: &Self) {
