@@ -12,10 +12,21 @@ fn net_label_tag_keeps_its_terminal_and_rotates_the_text_box() {
     let example = include_bytes!("../../../../examples/control-signals-labels.litzsim");
     let original = Document::from_bytes(example).unwrap();
     let drawing = layout(&original);
-    assert_eq!(drawing.pins["STEP_FROM.p"].at, [224, 0]);
-    assert_eq!(drawing.pins["STEP_TO.p"].at, [256, 32]);
-    assert_eq!(drawing.pins["STEP_TO.p"].net_id, Some("step_receiver"));
+    assert_eq!(drawing.pins["STEP_FROM.p"].at, [256, 0]);
+    assert_eq!(drawing.pins["STEP_TO.p"].at, [224, 64]);
     assert!(drawing.issues.is_empty(), "{:?}", drawing.issues);
+    for (net, from, to) in [
+        ("step", "STEP1.out", "STEP_FROM.p"),
+        ("step_receiver", "STEP_TO.p", "SUM2.in1"),
+    ] {
+        let segments: Vec<_> = drawing
+            .segments
+            .iter()
+            .filter(|wire| wire.net_id == net)
+            .map(|wire| (wire.from, wire.to))
+            .collect();
+        assert_eq!(segments, [(drawing.pins[from].at, drawing.pins[to].at)]);
+    }
     for tag in drawing
         .symbols
         .iter()
