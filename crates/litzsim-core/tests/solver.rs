@@ -553,15 +553,26 @@ fn source_preview_uses_the_recorded_control_ticks_and_step_clock_tolerance() {
     }
 
     circuit["simulation"]["stopTime_s"] = json!(1.5);
+    circuit["simulation"]["controlTask"] =
+        json!({"mode": "fixed", "period_s": 1.0 / 4096.0, "phase": 0});
+    assert_decimated_ramp_preview_matches_wave(&document(&circuit));
+}
+
+#[test]
+fn source_preview_decimates_ramp_at_the_default_control_ticks() {
+    let mut circuit: Value = serde_json::from_str(CONTROL).unwrap();
     circuit["simulation"]["timeStep_s"] = json!(1.0 / 4096.0);
     circuit["simulation"]
         .as_object_mut()
         .unwrap()
         .remove("controlTask");
-    let doc = document(&circuit);
-    let wave = simulate(&doc, || false).unwrap();
+    assert_decimated_ramp_preview_matches_wave(&document(&circuit));
+}
+
+fn assert_decimated_ramp_preview_matches_wave(doc: &Document) {
+    let wave = simulate(doc, || false).unwrap();
     let column = channel(&wave, "RAMP1_out");
-    let ramp = source_preview(&doc, "RAMP1").unwrap();
+    let ramp = source_preview(doc, "RAMP1").unwrap();
     assert!(ramp.decimated);
     assert_eq!(ramp.points.len(), 256);
     assert_eq!(ramp.points[1][0], 0.125 + 1.0 / 4096.0);
