@@ -1042,9 +1042,8 @@ impl<'a> Control<'a> {
         Ok(changed)
     }
 
-    // Only a resetting saw needs this tie rule. Use the local slopes of
-    // continuous sources and feedthrough blocks, keeping committed values and
-    // sampled/stateful outputs fixed at the boundary.
+    // Override a reset tie only when both right slopes are known.
+    // In particular, a stateful output evaluated at every step can move.
     fn reset_right_high(&self, output: usize, time: f64) -> bool {
         if !self
             .search_sources
@@ -1053,24 +1052,33 @@ impl<'a> Control<'a> {
         {
             return false;
         }
-        let mut slopes = vec![(0.0, false); self.blocks.len()];
+        let mut slopes = vec![None; self.blocks.len()];
         for &index in &self.order {
             if index == output {
                 break;
             }
             let block = &self.blocks[index];
-            if self.trial_inputs[index] && block.clock.is_none() {
-                slopes[index] = self.right_slope(block, time, &slopes);
+            if self.trial_inputs[index] {
+                slopes[index] = if block.clock.is_some() {
+                    Some((0.0, false))
+                } else {
+                    self.right_slope(block, time, &slopes)
+                };
             }
         }
         let inputs = &self.blocks[output].inputs;
-        let (plus, plus_reset) = slopes[inputs[0]];
-        let (minus, minus_reset) = slopes[inputs[1]];
-        (plus_reset || minus_reset) && plus > minus
+        matches!((slopes[inputs[0]], slopes[inputs[1]]),
+            (Some((plus, plus_reset)), Some((minus, minus_reset)))
+                if (plus_reset || minus_reset) && plus > minus)
     }
 
-    fn right_slope(&self, block: &Block<'_>, time: f64, slopes: &[(f64, bool)]) -> (f64, bool) {
-        match &block.equation {
+    fn right_slope(
+        &self,
+        block: &Block<'_>,
+        time: f64,
+        slopes: &[Option<(f64, bool)>],
+    ) -> Option<(f64, bool)> {
+        let result = match &block.equation {
             Equation::Carrier {
                 sawtooth,
                 frequency,
@@ -1109,21 +1117,21 @@ impl<'a> Control<'a> {
                     (0.0, false)
                 }
             }
-            Equation::Sum(signs) => signs.iter().zip(&block.inputs).fold(
+            Equation::Sum(signs) => signs.iter().zip(&block.inputs).try_fold(
                 (0.0, false),
                 |(total, reset), (sign, &input)| {
-                    let (slope, source_reset) = slopes[input];
-                    (total + sign * slope, reset || source_reset)
+                    let (slope, source_reset) = slopes[input]?;
+                    Some((total + sign * slope, reset || source_reset))
                 },
-            ),
+            )?,
             Equation::Gain(gain) => {
-                let (slope, reset) = slopes[block.inputs[0]];
+                let (slope, reset) = slopes[block.inputs[0]]?;
                 (gain * slope, reset)
             }
             Equation::Limiter { min, max } => {
                 let input = block.inputs[0];
                 let value = self.values[input];
-                let (slope, reset) = slopes[input];
+                let (slope, reset) = slopes[input]?;
                 if value < *min
                     || value > *max
                     || value == *min && slope < 0.0
@@ -1134,8 +1142,14 @@ impl<'a> Control<'a> {
                     (slope, reset)
                 }
             }
-            _ => (0.0, false),
-        }
+            Equation::Constant(_)
+            | Equation::Step { .. }
+            | Equation::Sampler
+            | Equation::Pwm
+            | Equation::DutyPwm { .. } => (0.0, false),
+            _ => return None,
+        };
+        result.0.is_finite().then_some(result)
     }
 
     pub(super) fn reset_trial(&mut self, accepted: &Self) {

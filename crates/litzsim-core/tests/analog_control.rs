@@ -375,8 +375,7 @@ fn mixed_gates_keep_independent_edge_times_and_output_grid() {
     assert_eq!(details.applied_s, details.requested_s);
 }
 
-#[test]
-fn reversed_sawtooth_at_zero_has_no_reset_notch() {
+fn reversed_sawtooth() -> Value {
     let mut value: Value = serde_json::from_str(include_str!(
         "../../../examples/buck-analog-open-loop.litzsim"
     ))
@@ -384,6 +383,12 @@ fn reversed_sawtooth_at_zero_has_no_reset_notch() {
     value["nets"]["carrier"] = json!(["CAR1.out", "CMP1.plus"]);
     value["nets"]["command"] = json!(["CMD.out", "CMP1.minus"]);
     value["parts"]["CMD"]["parameters"]["value"] = json!(0);
+    value
+}
+
+#[test]
+fn reversed_sawtooth_at_zero_has_no_reset_notch() {
+    let mut value = reversed_sawtooth();
     value["simulation"]["stopTime_s"] = json!(30e-6);
     let mut results = Vec::new();
     for step in [1e-6, 0.5e-6] {
@@ -408,6 +413,48 @@ fn reversed_sawtooth_at_zero_has_no_reset_notch() {
             .all(|duty| (duty - 1.0).abs() <= 1e-12),
         "{results:?}"
     );
+}
+
+fn assert_reversed_sawtooth_stays_off(frequency: f64, input: f64, steps: [f64; 2]) {
+    let mut value = reversed_sawtooth();
+    value["parts"]["CAR1"]["parameters"]["frequency_Hz"] = json!(frequency);
+    value["parts"]["CMD"]["type"] = json!("integrator");
+    value["parts"]["CMD"]["parameters"] = json!({"initialValue":0,"min":0,"max":1});
+    value["parts"]["K"] = json!({"type":"constant","parameters":{"value":input}});
+    value["nets"]["slope"] = json!(["K.out", "CMD.in"]);
+    let period = 1.0 / frequency;
+    value["simulation"]["stopTime_s"] = json!(3.0 * period);
+    let failures: Vec<_> = steps
+        .into_iter()
+        .filter_map(|step| {
+            value["simulation"]["timeStep_s"] = json!(step);
+            match simulate(&document(&value), || false) {
+                Ok(wave) => {
+                    let gate = column(&wave, "CMP1_out");
+                    let duty = wave
+                        .rows()
+                        .zip(wave.rows().skip(1))
+                        .map(|(left, right)| left[gate] * (right[0].min(period) - left[0]).max(0.0))
+                        .sum::<f64>()
+                        / period;
+                    (!wave.rows().all(|row| row[gate] == 0.0))
+                        .then(|| format!("{step} s: first-cycle duty {duty}"))
+                }
+                Err(error) => Some(format!("{step} s: {error}")),
+            }
+        })
+        .collect();
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+#[test]
+fn reversed_sawtooth_with_equal_integrator_slope_stays_off() {
+    assert_reversed_sawtooth_stays_off(131072.0, 131072.0, [1.0 / 2097152.0, 1.0 / 4194304.0]);
+}
+
+#[test]
+fn reversed_sawtooth_with_faster_integrator_stays_off() {
+    assert_reversed_sawtooth_stays_off(100000.0, 200000.0, [1e-6, 0.5e-6]);
 }
 
 #[test]
