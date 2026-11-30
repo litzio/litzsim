@@ -1,8 +1,8 @@
 import React from "react";
 import { formatSI, parseSI } from "./parts.js";
 import {
-  TRACE_COLORS, addPlotSignal, applyToAll, autoRange, axisUnits, defaultRun, formatValue, keepSignals, keepView, niceStep, panRange,
-  readTimeAxis, ticks, timeAxisProblem, toggleSignalAxis, zoomAxis, zoomRange,
+  TRACE_COLORS, addPlotSignal, applyToAll, axisUnits, defaultRun, formatValue, keepSignals, keepView, niceStep, panRange,
+  plotRanges, readTimeAxis, resetPlotRanges, tickLabels, ticks, timeAxisProblem, toggleSignalAxis, zoomAxis, zoomRange,
 } from "./plot.js";
 import { errorNotice, failureText } from "./rules.js";
 
@@ -107,14 +107,7 @@ function drawGraph(canvas, graph, live) {
   const { settings } = graph;
   const data = name => live.exact?.series.get(name);
 
-  const ranges = {};
-  for (const axis of AXES) {
-    const signals = graph.signals.filter(signal => signal.axis === axis);
-    if (!signals.length) continue;
-    const set = settings[axis];
-    ranges[axis] = !set.auto && set.min < set.max ? [set.min, set.max]
-      : autoRange(signals.map(signal => [data(signal.name)?.minimum ?? null, data(signal.name)?.maximum ?? null]));
-  }
+  const ranges = plotRanges(live.autoRanges, graph, live.extremes);
   live.ranges.set(graph.id, ranges);
   const yOf = ([low, high]) => value => y1 - ((value - low) / (high - low)) * (y1 - y0);
   const gridAxis = ranges.left ? "left" : ranges.right ? "right" : null;
@@ -152,7 +145,7 @@ function drawGraph(canvas, graph, live) {
   ctx.lineJoin = "round";
   for (const signal of graph.signals) {
     const series = data(signal.name);
-    if (!series?.points.length) continue;
+    if (!series?.points.length || !ranges[signal.axis]) continue;
     const y = yOf(ranges[signal.axis]);
     ctx.strokeStyle = colorOf(live.run, signal.name);
     ctx.beginPath();
@@ -171,7 +164,7 @@ function drawGraph(canvas, graph, live) {
   ctx.fillStyle = colors.muted;
   ctx.textAlign = "center";
   ctx.textBaseline = "top";
-  for (const t of time.values) ctx.fillText(formatValue(t, "s", 4), xOf(box, view, t), y1 + 4);
+  tickLabels(time.values, time.step, "s").forEach((label, index) => ctx.fillText(label, xOf(box, view, time.values[index]), y1 + 4));
   for (const axis of AXES) {
     if (!ranges[axis]) continue;
     const signals = graph.signals.filter(signal => signal.axis === axis);
@@ -179,8 +172,9 @@ function drawGraph(canvas, graph, live) {
     ctx.textAlign = axis === "left" ? "right" : "left";
     const x = axis === "left" ? x0 - 6 : x1 + 6;
     ctx.textBaseline = "middle";
-    const marks = tickValues(...ranges[axis], settings[axis].step, y1 - y0, LEVEL_SPACING).values;
-    for (const value of marks) ctx.fillText(formatValue(value, "", 4), x, yOf(ranges[axis])(value));
+    const marks = tickValues(...ranges[axis], settings[axis].step, y1 - y0, LEVEL_SPACING);
+    const y = yOf(ranges[axis]);
+    tickLabels(marks.values, marks.step).forEach((label, index) => ctx.fillText(label, x, y(marks.values[index])));
     ctx.textBaseline = "top";
     ctx.fillText(axisUnits(signals), x, 2);
   }
@@ -299,7 +293,7 @@ function AxisSettings({ ui, index, graph, ranges, onApply, onApplyAll, onClose }
         </span>
       </React.Fragment>)}
     </div>
-    <p style={styles.note}>시간축은 모든 그래프가 함께 쓰며 위의 X축에서 정합니다. 범위 자동은 보이는 시간 구간의 최솟값·최댓값에 맞춥니다.
+    <p style={styles.note}>시간축은 모든 그래프가 함께 쓰며 위의 X축에서 정합니다. 자동 범위는 실행 전체의 최솟값·최댓값에 맞춥니다.
       [모든 그래프에 적용]은 격자·자동 선택을 모든 그래프에, 직접 입력한 축 범위와 간격은 같은 신호를 보이는 축에만 적용합니다.</p>
     {problem && <p role="alert" style={styles.invalid}>{problem}</p>}
     <div style={styles.actions}>
@@ -388,6 +382,7 @@ function WaveformWindow({ ui, adapter, file, revision, completedRun, active }) {
     view: [0, 1], full: [0, 1], exact: null, ranges: new Map(), cursor: [0, 0], seq: 0, frames: 0,
     waiting: false, measuring: false, measureAgain: false, measureSeq: 0, input: null, drag: null, width: 0, closed: false,
     stale: false, measureStale: false, runsKey: null, completed: null, onView: null,
+    extremes: new Map(), autoRanges: new WeakMap(),
   }).current;
   const run = runs?.find(item => item.runId === runId) ?? null;
   Object.assign(live, { runs, run, graphs, cursorsOn, timeStep, active });
@@ -555,6 +550,7 @@ function WaveformWindow({ ui, adapter, file, revision, completedRun, active }) {
   }
 
   function fullView(at, graphId) {
+    resetPlotRanges(live.autoRanges, live.graphs, graphId);
     setGraphs(list => list.map(graph => (graphId !== undefined && graph.id !== graphId ? graph
       : { ...graph, settings: { ...graph.settings, left: { ...graph.settings.left, auto: true }, right: { ...graph.settings.right, auto: true } } })));
     setView([...live.full], "full", at);
@@ -691,6 +687,8 @@ function WaveformWindow({ ui, adapter, file, revision, completedRun, active }) {
   // Another run replaces only the data: graphs, settings, the time range and cursors stay
   // where the run still has rows, and signals it did not record leave their graphs.
   useLayoutEffect(() => {
+    live.extremes.clear();
+    live.autoRanges = new WeakMap();
     if (!run) return;
     const previous = live.full;
     live.full = [...run.timeRange];
@@ -702,6 +700,26 @@ function WaveformWindow({ ui, adapter, file, revision, completedRun, active }) {
     setGraphs(list => keepSignals(list, run.channels));
     setReadout(null);
   }, [runId]);
+
+  // A single bucket yields exact extrema from all original rows with a small reply.
+  // Reuse these for all graphs in this run, even while the X axis is zoomed.
+  useLayoutEffect(() => {
+    if (!active || !run) return undefined;
+    const channels = shownChannels(live.graphs, run.channels).filter(name => !live.extremes.has(name));
+    if (!channels.length) return undefined;
+    let canceled = false;
+    adapter.call("wave", {
+      file, runId, channels, from_s: run.timeRange[0], to_s: run.timeRange[1], pixels: 1,
+    }).then(response => {
+      if (canceled) return;
+      for (const { name, minimum, maximum } of response.channels) live.extremes.set(name, [minimum, maximum]);
+      for (const graph of live.graphs) {
+        if (graph.signals.some(signal => channels.includes(signal.name))) live.autoRanges.delete(graph.signals);
+      }
+      drawAll();
+    }).catch(failure => { if (!canceled) fail(failure); });
+    return () => { canceled = true; };
+  }, [active, file, runId, channelKey]);
 
   useLayoutEffect(() => {
     live.seq += 1;
