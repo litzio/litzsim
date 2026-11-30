@@ -179,6 +179,15 @@ test("every searchable library tile uses the same geometry as placing that part"
   assert.deepEqual(matches("듀티 입력"), ["dutyPwm"]);
   assert.deepEqual(matches("캐리어"), ["carrier"]);
   assert.deepEqual(matches("comparator"), ["comparator"]);
+  const comparator = await apply(blank, [{ op: "add", type: "comparator", grid: [0, 0] }]);
+  for (const [name, y] of [["plus", -32], ["minus", 32]]) {
+    const terminal = comparator.layout.pins[`CMP1.${name}`];
+    assert.deepEqual(terminal.at, [-32, y]);
+    const lead = previews.comparator.symbol.strokes.find(stroke =>
+      stroke.points?.[0][0] === terminal.at[0] && stroke.points[0][1] === y);
+    assert.equal(lead?.points.length, 2, `${name} has a direct input lead`);
+    assert.equal(lead.points[1][1], y);
+  }
   const control = libraryCategories(layout).find(group => group.id === "control");
   assert.ok(["carrier", "comparator"].every(type => control.parts.some(part => part.type === type)));
   const carrier = await apply(blank, [{ op: "add", type: "carrier", grid: [0, 0] }]);
