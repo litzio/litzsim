@@ -6,7 +6,7 @@ import {
 import { Schematic, sheetView, contentBounds } from "./schematic.jsx";
 import { PartTile } from "./part-tile.jsx";
 import {
-  EMPTY_SELECTION, clipboardShortcut, clockParameterOps, clockProperty, deleteSelection, editorNotices, errorNotice,
+  EMPTY_SELECTION, SAMPLING_POSITIONS, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, deleteSelection, editorNotices, errorNotice,
   failureText, inheritedClockText, initialClock, integrationStepText, isDirty, nearestPair, ownsEditingKeys,
   pasteClipboard, pwmChoices, renameOps, renameProblem, renamedIds, runBlockReason, selectInBox, selectedSegmentIndex,
   selectionBox, sourcePreviewRequest, startNotice, sumParameterOps, undoRenamed,
@@ -163,23 +163,16 @@ function ClockProperties({ ui, property, id, parts, disabled, edit }) {
   const choices = pwmChoices(parts);
   const mode = clock?.mode ?? "default";
   const sampler = key === "soc";
-  const modes = [{ value: "fixed", label: "고정 주파수" }];
-  if (!sampler) modes.unshift({ value: "default", label: inherited ? "상속 (기본)" : "매 해석 스텝" });
-  if (choices.length) {
-    modes.push({ value: "pwm", label: "PWM 동기" });
-    if (sampler) modes.push(
-      { value: "onCenter", label: "PWM 켜짐 구간 중앙" },
-      { value: "offCenter", label: "PWM 꺼짐 구간 중앙" },
-    );
-  }
+  const timing = clock?.pwm ? "pwm" : mode;
+  const modes = clockOptions(property, choices.length > 0);
   const commit = value => edit(clockParameterOps(id, key, value));
   const clockField = (name, text, unit) => <NumberField key={name} ui={ui} owner={id} name={name}
     text={text} unit={unit} value={clock[name]} disabled={disabled} format={unit ? formatSI : String}
     onCommit={(_, value) => commit({ ...clock, [name]: value })} />;
   return <>
-    <ui.Select label={sampler ? "표본 시계 (SOC)" : "계산 시계"} value={mode} options={modes} disabled={disabled}
+    <ui.Select label={sampler ? "샘플링 시점" : "갱신 시점"} value={timing} options={modes} disabled={disabled}
       onValueChange={next => {
-        if (next !== mode) commit(initialClock(next, clock, choices[0]?.value));
+        if (next !== timing) commit(initialClock(next, clock, choices[0]?.value));
       }} />
     {!clock && inherited && <span style={{ ...styles.field, color: inherited.state === "conflict"
       ? "var(--id-color-warning)" : "var(--id-color-text-muted)" }}>
@@ -191,6 +184,10 @@ function ClockProperties({ ui, property, id, parts, disabled, edit }) {
     </>}
     {clock?.pwm && <ui.Select label="기준 PWM" value={clock.pwm} options={choices} disabled={disabled}
       onValueChange={pwm => commit({ ...clock, pwm })} />}
+    {sampler && timing === "pwm" && <ui.Select label="샘플링 위치" value={mode} options={SAMPLING_POSITIONS} disabled={disabled}
+      onValueChange={next => {
+        if (next !== mode) commit(initialClock(next, clock, clock.pwm));
+      }} />}
     {mode === "pwm" && clockField("position", "주기 내 위치 (0–1)")}
   </>;
 }

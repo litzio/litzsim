@@ -156,6 +156,24 @@ export function clockProperty(part, inherited) {
   return null;
 }
 
+export const SAMPLING_POSITIONS = [
+  { value: "pwm", label: "주기 내 위치 지정" },
+  { value: "onCenter", label: "PWM 켜짐 구간 중앙" },
+  { value: "offCenter", label: "PWM 꺼짐 구간 중앙" },
+];
+
+export function clockOptions({ key, inherited }, hasPwm) {
+  const options = [];
+  if (key !== "soc") {
+    options.push({ value: "default", label: inherited ? "입력 샘플링을 따름 (기본)" : "매 해석 스텝" });
+  }
+  const fixed = { value: "fixed", label: "고정 주파수" };
+  if (key === "soc") options.push(fixed);
+  if (hasPwm) options.push({ value: "pwm", label: "PWM 주기에 맞춤" });
+  if (key !== "soc") options.push(fixed);
+  return options;
+}
+
 export function clockParameterOps(id, key, value) {
   return [{ op: "setParameter", id, key, value }];
 }
@@ -175,13 +193,22 @@ function unitValue(value, unit) {
     : `${formatted} ${unit}`;
 }
 
+function clockDescription(clock) {
+  switch (clock.mode) {
+    case "fixed": return `고정 ${unitValue(clock.frequency_Hz, "Hz")} · 위상 ${clock.phase}`;
+    case "pwm": return `${clock.pwm} 위치 ${clock.position}`;
+    case "onCenter": return `${clock.pwm} 켜짐 구간 중앙`;
+    case "offCenter": return `${clock.pwm} 꺼짐 구간 중앙`;
+  }
+}
+
 export function inheritedClockText(inherited) {
   switch (inherited.state) {
-    case "continuous": return "매 해석 스텝";
-    case "sampled": return inherited.description;
+    case "continuous": return "현재: 매 해석 스텝";
+    case "sampled": return `현재: ${clockDescription(inherited.clock)}`;
     case "conflict":
-      return `${inherited.description} · 시계가 충돌합니다. 계산 시계를 지정하세요.`;
-    default: return "상속 시계를 확인할 수 없습니다. 신호 연결을 확인하세요.";
+      return `${inherited.clocks.map(clockDescription).join(" / ")} · 입력 샘플링 시점이 서로 다릅니다. 갱신 시점을 지정하세요.`;
+    default: return "따를 샘플링 시점을 확인할 수 없습니다. 신호 연결을 확인하세요.";
   }
 }
 

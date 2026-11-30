@@ -14,7 +14,7 @@ import {
 } from "./plot.js";
 import { CATEGORIES, DUTY_UPDATE_LABELS, PARTS, RECORDING_LABELS, ROTATE_SHORTCUT, libraryCategories, partLabel, shortcutOf } from "./parts.js";
 import {
-  clipboardShortcut, clockParameterOps, clockProperty, deleteSelection, editorNotices, errorNotice, failureText,
+  SAMPLING_POSITIONS, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, deleteSelection, editorNotices, errorNotice, failureText,
   inheritedClockText, initialClock, integrationStepText, isDirty, nearestPair, pasteClipboard, pwmChoices, renameOps,
   renameProblem, renamedIds, runBlockReason, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice,
   sumParameterOps, undoRenamed, wireStyle,
@@ -313,24 +313,36 @@ test("clock properties show core inheritance and conflicts, and an override repl
     return clockProperty(sheet.document.parts[id], sheet.layout.inheritedClocks?.[id]);
   }
   const analog = await open("buck-analog-pi");
-  assert.equal(inheritedClockText(property(analog, "PI").inherited), "매 해석 스텝");
+  assert.equal(inheritedClockText(property(analog, "PI").inherited), "현재: 매 해석 스텝");
 
   const dual = await open("buck-dual-loop");
-  assert.equal(inheritedClockText(property(dual, "PI_V").inherited), "PWM position 0");
+  assert.equal(inheritedClockText(property(dual, "PI_V").inherited), "현재: PWM 위치 0");
   assert.deepEqual(property(dual, "PI_I").clock, initialClock("pwm", null, "PWM"));
-  assert.equal(property(dual, "ZOH_I").key, "soc");
+  const labels = options => options.map(({ label }) => label);
+  assert.deepEqual(labels(clockOptions(property(dual, "PI_I"), true)), [
+    "입력 샘플링을 따름 (기본)", "PWM 주기에 맞춤", "고정 주파수",
+  ]);
+  assert.deepEqual(labels(clockOptions(property(dual, "REF"), true)), [
+    "매 해석 스텝", "PWM 주기에 맞춤", "고정 주파수",
+  ]);
+  assert.deepEqual(labels(clockOptions(property(dual, "ZOH_I"), true)), [
+    "고정 주파수", "PWM 주기에 맞춤",
+  ]);
+  assert.deepEqual(labels(SAMPLING_POSITIONS), [
+    "주기 내 위치 지정", "PWM 켜짐 구간 중앙", "PWM 꺼짐 구간 중앙",
+  ]);
   const conflict = await apply(dual, clockParameterOps("PI_I", "sampleClock", initialClock("default")));
   assert.equal(property(conflict, "PI_I").clock, null);
   assert.equal(property(conflict, "PI_I").inherited.state, "conflict");
   assert.equal(
     inheritedClockText(property(conflict, "PI_I").inherited),
-    "PWM position 0 / PWM on-center · 시계가 충돌합니다. 계산 시계를 지정하세요.",
+    "PWM 위치 0 / PWM 켜짐 구간 중앙 · 입력 샘플링 시점이 서로 다릅니다. 갱신 시점을 지정하세요.",
   );
   const restored = await apply(conflict, clockParameterOps("PI_I", "sampleClock", initialClock("pwm", null, "PWM")));
   assert.equal(restored.revision, dual.revision);
 
   const single = await open("buck-voltage-loop");
-  assert.equal(inheritedClockText(property(single, "PI").inherited), "fixed 10 kHz phase 0");
+  assert.equal(inheritedClockText(property(single, "PI").inherited), "현재: 고정 10 kHz · 위상 0");
 });
 
 test("integration step text uses the run receipt and only shows a reduction", () => {
