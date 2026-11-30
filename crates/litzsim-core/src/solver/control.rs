@@ -452,6 +452,7 @@ pub(super) struct Control<'a> {
     active: bool,
     comparators: Vec<usize>,
     search_sources: Vec<usize>,
+    trial_inputs: Vec<bool>,
     nonlinear_search: bool,
     step_limit: Option<(&'a str, f64)>,
     late_affected: Vec<bool>,
@@ -696,6 +697,7 @@ impl<'a> Control<'a> {
             active,
             comparators,
             search_sources,
+            trial_inputs: ancestors,
             nonlinear_search,
             step_limit,
             late_affected,
@@ -931,7 +933,8 @@ impl<'a> Control<'a> {
             if matches!(block.equation, Equation::Sampler | Equation::Pwm)
                 || evaluation == Evaluation::Prepare && block.deferred
                 || evaluation == Evaluation::Finish && !block.deferred
-                || evaluation == Evaluation::Trial && block.clock.is_some()
+                || evaluation == Evaluation::Trial
+                    && (!self.trial_inputs[index] || block.clock.is_some())
                 || evaluation == Evaluation::Late
                     && block.clock.is_none()
                     && (!passthrough

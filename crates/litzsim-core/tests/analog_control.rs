@@ -306,6 +306,7 @@ fn sampler_and_gate_observe_the_correct_sides_of_close_comparator_edges() {
 fn mixed_gates_keep_independent_edge_times_and_output_grid() {
     let step = 1e-6;
     let mut value = buck(10, true, 1);
+    value["simulation"]["timeStep_s"] = json!(step);
     value["simulation"]["stopTime_s"] = json!(13e-6);
     value["parts"]["CMD"]["parameters"]["value"] = json!(0.425);
     let digital = buck(10, false, 1);
@@ -361,6 +362,10 @@ fn mixed_gates_keep_independent_edge_times_and_output_grid() {
     );
     let mut digital = buck(10, false, 1);
     digital["simulation"]["timeStep_s"] = json!(2.5e-6);
+    digital["parts"]["PWM"]["type"] = json!("pwm");
+    digital["parts"]["PWM"]["parameters"]["duty"] = json!(0.5);
+    digital["parts"].as_object_mut().unwrap().remove("CMD");
+    digital["nets"].as_object_mut().unwrap().remove("command");
     digital["parts"]["ZOH"] = value["parts"]["ZOH"].clone();
     digital["nets"]["gate"]
         .as_array_mut()

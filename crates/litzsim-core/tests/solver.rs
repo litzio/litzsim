@@ -239,7 +239,7 @@ fn simultaneous_zohs_capture_previous_values_and_inherited_clocks_conflict() {
                     .filter(|row| row[0] == end)
                     .map(|row| row[col])
                     .collect::<Vec<_>>(),
-                [0.0, 2.00002]
+                [0.0, 2.00001]
             );
         }
     }
@@ -1126,6 +1126,44 @@ fn sampled_sensors_match_meters_and_use_the_left_limit_at_pwm_edges() {
         assert!(rows.peek().is_none_or(|row| row[0] > time));
     }
     assert!(updates > 4);
+}
+
+#[test]
+fn off_grid_soc_distinguishes_direct_sensor_and_held_gain() {
+    let mut value: Value = serde_json::from_str(RC).unwrap();
+    let sample = 15e-6_f64;
+    value["simulation"]["stopTime_s"] = json!(25e-6);
+    value["parts"]["VS"] =
+        json!({"type":"voltageSensor","parameters":{"gain":3},"record":{"output":true}});
+    value["parts"]["GAIN"] =
+        json!({"type":"gain","parameters":{"gain":2},"record":{"output":true}});
+    for id in ["DIRECT", "HELD"] {
+        value["parts"][id] = json!({"type":"sampler","parameters":{"soc":fixed(1.0/sample,1.0)},"record":{"output":true}});
+    }
+    value["nets"]["output"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("VS.p"));
+    value["nets"]["ground"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("VS.n"));
+    value["nets"]["sensor"] = json!(["VS.out", "DIRECT.in", "GAIN.in"]);
+    value["nets"]["gain"] = json!(["GAIN.out", "HELD.in"]);
+    let wave = simulate(&document(&value), || false).unwrap();
+    let rows: Vec<_> = wave
+        .rows()
+        .filter(|row| (row[0] - sample).abs() < 1e-18)
+        .collect();
+    let [left, right] = rows[..] else {
+        panic!("expected both SOC limits")
+    };
+    let [v, sensor, gain, direct, held] =
+        ["VC_V", "VS_out", "GAIN_out", "DIRECT_out", "HELD_out"].map(|name| channel(&wave, name));
+    assert_eq!(right[direct].to_bits(), (left[v] * 3.0).to_bits());
+    assert_eq!(right[direct].to_bits(), right[sensor].to_bits());
+    assert_eq!(right[held].to_bits(), left[gain].to_bits());
+    assert_ne!(right[held], right[gain]);
 }
 
 #[test]

@@ -165,6 +165,30 @@ fn run_publishes_ordered_original_rows_and_rejects_invalid_circuits() {
     let expected = solver::simulate(&Document::from_bytes(rc).unwrap(), || false).unwrap();
     assert_eq!(summary["rows"], 501);
     assert_eq!(summary["stopTime_s"], 0.005);
+    assert_eq!(
+        summary["integrationStep"],
+        json!({"requested_s":1e-5,"applied_s":1e-5})
+    );
+    let mut analog: Value = serde_json::from_slice(include_bytes!(
+        "../../../examples/buck-analog-open-loop.litzsim"
+    ))
+    .unwrap();
+    analog["simulation"]["timeStep_s"] = json!(2.5e-6);
+    analog["simulation"]["stopTime_s"] = json!(20e-6);
+    std::fs::write(directory.0.join("analog.litzsim"), analog.to_string()).unwrap();
+    let run = directory.run(&["run", "analog.litzsim", "analog.litzwave"], true);
+    let start = directory.run(&["start", "analog.litzsim"], true);
+    let status = directory.run(&["status", start["runDirectory"].as_str().unwrap()], true);
+    assert_eq!(run["integrationStep"], status["integrationStep"]);
+    assert_eq!(run["integrationStep"]["applied_s"], json!(2.5e-6 / 3.0));
+    assert_eq!(run["integrationStep"]["requested_s"], json!(2.5e-6));
+    assert_eq!(run["integrationStep"]["limitingPartId"], "CAR1");
+    assert!(
+        run["integrationStep"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("10")
+    );
     assert_eq!(summary["warnings"], json!([]));
     assert_eq!(
         summary["channels"],
