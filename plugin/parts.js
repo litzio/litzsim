@@ -48,6 +48,8 @@ const CONTROL_LABELS = {
   integrator: "적분기",
   pi: "PI 제어기",
   dutyPwm: "듀티 입력 PWM",
+  carrier: "캐리어",
+  comparator: "비교기",
   timedSwitch: "시간 스위치",
 };
 
@@ -79,7 +81,10 @@ export const PARAMETERS = {
   amplitude_V: ["진폭", "V"],
   frequency_Hz: ["주파수", "Hz"],
   duty: ["듀티비", ""],
-  high_V: ["High 전압", "V"],
+  waveform: ["파형 (0 삼각파, 1 상승 톱니파)", ""],
+  amplitude_pp: ["피크 간 진폭", ""],
+  offset: ["중심 오프셋", ""],
+  phase: ["위상 (주기)", ""],
   gain: ["이득", ""],
   value: ["지령값", ""],
   stepTime_s: ["전환 시각", "s"],

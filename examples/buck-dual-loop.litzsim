@@ -1,5 +1,5 @@
 {
-  "version": 3,
+  "version": 4,
   "simulation": {"timeStep_s": 1e-7, "stopTime_s": 0.012, "controlTask": {"mode": "pwm", "pwm": "PWM", "position": 0}},
   "parts": {
     "V1": {"type": "dc", "parameters": {"voltage_V": 12}},
@@ -39,12 +39,12 @@
       "parameters": {"kp": 0.262, "ki": 823, "initialIntegral": 0, "min": 0, "max": 0.9},
       "record": {"output": true}
     },
-    "PWM": {"type": "dutyPwm", "parameters": {"frequency_Hz": 100000, "high_V": 10}}
+    "PWM": {"type": "dutyPwm", "parameters": {"frequency_Hz": 100000}, "record": {"output": true}}
   },
   "nets": {
     "input": ["V1.p", "Q1.d"],
     "gate": ["PWM.out", "Q1.g"],
-    "sw": ["Q1.s", "PWM.ref", "D1.k", "L1.p"],
+    "sw": ["Q1.s","D1.k", "L1.p"],
     "inductor_sense": ["L1.n", "CS.p"],
     "output": ["CS.n", "C1.p", "R1.p", "R2.p", "VS.p"],
     "load_step": ["R2.n", "SW1.p"],

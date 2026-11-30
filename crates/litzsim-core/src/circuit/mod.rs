@@ -405,7 +405,7 @@ impl Document {
 
     pub fn new() -> Self {
         Self(Circuit {
-            version: 3,
+            version: 4,
             parts: BTreeMap::new(),
             nets: BTreeMap::new(),
             layout: BTreeMap::new(),
@@ -478,7 +478,7 @@ impl Document {
     pub(crate) fn control_parts(&self) -> impl Iterator<Item = (&str, &Part)> {
         self.0.parts.iter().filter_map(|(id, part)| {
             let definition = part_definition(&part.kind).expect("validated part");
-            (definition.is_control() || part.kind == "dutyPwm").then_some((id.as_str(), part))
+            definition.is_control().then_some((id.as_str(), part))
         })
     }
 
@@ -552,7 +552,7 @@ impl Circuit {
     }
 
     fn validate(&self) -> Result<(), Error> {
-        if self.version != 3 {
+        if self.version != 4 {
             return Err(Error::invalid(
                 "version",
                 format!("unsupported circuit version: {}", self.version),

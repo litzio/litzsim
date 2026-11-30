@@ -252,7 +252,7 @@ fn pwm_midpoint_uses_latched_duty_through_zero_and_full_intervals() {
     let mut value = clamped_buck();
     value["simulation"]["controlTask"] = json!({"mode": "pwm", "pwm": "PWM", "position": 0.5});
     value["parts"]["PWM"] = json!({
-        "type": "dutyPwm", "parameters": {"frequency_Hz": 10_000, "high_V": 10}
+        "type": "dutyPwm", "parameters": {"frequency_Hz": 10_000}
     });
     value["parts"]["STEP"] = json!({
         "type": "step", "parameters": {"stepTime_s": 0.00015, "before": 0.5, "after": 1},
@@ -328,14 +328,14 @@ fn pwm_midpoint_uses_latched_duty_through_zero_and_full_intervals() {
 #[test]
 fn pwm_boundary_soc_reads_left_limits_when_the_task_changes_duty() {
     let boundary = 1e-4_f64;
-    for (mode, before, gate_left) in [("onCenter", 0.5, 0.0), ("offCenter", 1.0, 10.0)] {
+    for (mode, before, gate_left) in [("onCenter", 0.5, 0.0), ("offCenter", 1.0, 1.0)] {
         let mut value: Value = serde_json::from_str(BUCK).unwrap();
         value["simulation"] = json!({
             "timeStep_s": 5e-6, "stopTime_s": boundary,
             "controlTask": {"mode": "pwm", "pwm": "PWM", "position": 0}
         });
         value["parts"]["PWM"] = json!({
-            "type": "dutyPwm", "parameters": {"frequency_Hz": 10_000, "high_V": 10}
+            "type": "dutyPwm", "parameters": {"frequency_Hz": 10_000}
         });
         value["parts"]["CMD"] = json!({
             "type": "step", "parameters": {"stepTime_s": boundary, "before": before, "after": 0}
@@ -351,17 +351,11 @@ fn pwm_boundary_soc_reads_left_limits_when_the_task_changes_duty() {
             });
         }
         value["nets"]["duty"] = json!(["CMD.out", "PWM.duty", "S0.in", "ZOH.in"]);
-        value["parts"]["VS"] = json!({"type": "voltageSensor", "parameters": {"gain": 1}});
-        value["parts"]["VG"] = json!({"type": "voltmeter", "parameters": {}});
+        value["parts"]["PWM"]["record"] = json!({"output": true});
         value["nets"]["gate"]
             .as_array_mut()
             .unwrap()
-            .extend([json!("VS.p"), json!("VG.p")]);
-        value["nets"]["sw"]
-            .as_array_mut()
-            .unwrap()
-            .extend([json!("VS.n"), json!("VG.n")]);
-        value["nets"]["gate_sense"] = json!(["VS.out", "GATE_SAMPLE.in"]);
+            .push(json!("GATE_SAMPLE.in"));
 
         let mut every_step = value.clone();
         every_step["simulation"]
@@ -387,7 +381,7 @@ fn pwm_boundary_soc_reads_left_limits_when_the_task_changes_duty() {
                         assert_eq!(read("S0_out"), before);
                         assert_eq!(read("ZOH_out"), before, "{mode} at {stop:?}");
                         assert_eq!(read("GATE_SAMPLE_out"), gate_left);
-                        assert_eq!(read("VG_V"), 0.0);
+                        assert_eq!(read("PWM_out"), 0.0);
                     }
                 }
             }
@@ -400,7 +394,7 @@ fn source_preview_holds_zero_until_the_phased_task() {
     let mut value = clamped_buck();
     value["parts"]["REF"] = json!({"type": "constant", "parameters": {"value": 2}});
     value["parts"]["PWM"] = json!({
-        "type": "dutyPwm", "parameters": {"frequency_Hz": 10_000, "high_V": 10}
+        "type": "dutyPwm", "parameters": {"frequency_Hz": 10_000}
     });
     value["nets"]["command"] = json!(["REF.out", "PWM.duty"]);
     for task in [
@@ -424,7 +418,7 @@ fn sum_uses_numbered_inputs_in_list_order() {
         ("-", vec![7.0], -7.0),
     ] {
         let mut value = json!({
-            "version": 3,
+            "version": 4,
             "simulation": {"stopTime_s": 1, "timeStep_s": 1, "controlTask": {"mode": "fixed", "period_s": 1, "phase": 0}},
             "parts": {"SUM": {"type": "sum", "parameters": {
                 "inputs": inputs, "iconShape": "round"
@@ -586,7 +580,7 @@ fn assert_decimated_ramp_preview_matches_wave(doc: &Document) {
 #[test]
 fn source_preview_matches_ideal_source_records_and_preserves_pwm_edges() {
     let mut circuit = json!({
-        "version": 3,
+        "version": 4,
         "simulation": { "timeStep_s": 0.03125, "stopTime_s": 0.6875 },
         "parts": {
             "V": { "type": "dc", "parameters": { "voltage_V": 2 }, "record": {"voltage": true} },
@@ -626,14 +620,16 @@ fn source_preview_matches_ideal_source_records_and_preserves_pwm_edges() {
         0.75
     );
 
-    circuit["parts"]["V"] = json!({"type": "pwm", "parameters": {
-        "high_V": 4, "duty": 0.5, "frequency_Hz": 4
+    circuit["parts"]["V"] = json!({"type": "pwm", "record": {"output": true}, "parameters": {
+        "duty": 0.5, "frequency_Hz": 4
     }});
-    circuit["nets"] = json!({"p": ["V.out", "M.p"], "n": ["V.ref", "G.ref", "M.n"]});
+    circuit["nets"] = json!({});
+    circuit["parts"].as_object_mut().unwrap().remove("M");
+    circuit["parts"].as_object_mut().unwrap().remove("G");
     circuit["simulation"]["stopTime_s"] = json!(0.6875);
     let doc = document(&circuit);
     let wave = simulate(&doc, || false).unwrap();
-    let column = channel(&wave, "M_V");
+    let column = channel(&wave, "V_out");
     let pwm = source_preview(&doc, "V").unwrap();
     assert_eq!(pwm.points.last().unwrap()[0], 0.6875);
     for edge in [0.125, 0.25, 0.375, 0.5, 0.625] {
@@ -665,31 +661,29 @@ fn source_preview_matches_ideal_source_records_and_preserves_pwm_edges() {
 #[test]
 fn source_preview_keeps_both_pwm_values_when_falling_edge_rounds_to_stop() {
     let circuit = json!({
-        "version": 3,
+        "version": 4,
         "simulation": {
             "timeStep_s": 0.000001, "stopTime_s": 0.000011, "controlTask": {"mode": "fixed", "period_s": 0.000001, "phase": 0}
         },
         "parts": {
-            "V": {"type": "pwm", "parameters": {"frequency_Hz": 50000, "duty": 0.55, "high_V": 5}},
-            "M": {"type": "voltmeter", "parameters": {}},
-            "G": {"type": "ground", "parameters": {}},
+            "V": {"type": "pwm", "record": {"output": true}, "parameters": {"frequency_Hz": 50000, "duty": 0.55}},
             "K": {"type": "constant", "parameters": {"value": 1}, "record": {"output": true}}
         },
-        "nets": {"p": ["V.out", "M.p"], "n": ["V.ref", "G.ref", "M.n"]},
+        "nets": {},
         "layout": {}
     });
     let doc = document(&circuit);
     let stop = doc.stop_time_s();
     assert_eq!(0.55 / 50_000.0, stop.next_up());
     let wave = simulate(&doc, || false).unwrap();
-    let meter = channel(&wave, "M_V");
+    let meter = channel(&wave, "V_out");
     let recorded: Vec<_> = wave
         .rows()
         .rev()
         .take(2)
         .map(|row| [row[0], row[meter]])
         .collect();
-    assert_eq!(recorded, [[stop, 0.0], [stop, 5.0]]);
+    assert_eq!(recorded, [[stop, 0.0], [stop, 1.0]]);
 
     let preview = source_preview(&doc, "V").unwrap();
     let plotted: Vec<_> = preview.points.iter().rev().take(2).copied().collect();
@@ -837,7 +831,7 @@ fn sampled_sensors_match_meters_and_use_the_left_limit_at_pwm_edges() {
     }
     value["parts"]["VG"] = json!({"type": "voltmeter", "parameters": {}});
     value["parts"]["AM1"] = json!({"type": "ammeter", "parameters": {}});
-    value["nets"]["gate"]
+    value["nets"]["ground"]
         .as_array_mut()
         .unwrap()
         .extend([json!("VS1.n"), json!("VG.n")]);
@@ -870,7 +864,7 @@ fn sampled_sensors_match_meters_and_use_the_left_limit_at_pwm_edges() {
         assert!((right[cs] - held[1]).abs() <= 1e-12);
         held[1] = right[cs];
         if (time - 50e-6).abs() < 1e-18 {
-            assert_eq!([left[vg], right[vg], right[vs]], [-10.0, 0.0, -30.0]);
+            assert_eq!([left[vg], right[vg], right[vs]], [5.0, 0.0, 15.0]);
             assert!(right[cs] < 0.0);
         }
         assert!(rows.peek().is_none_or(|row| row[0] > time));
@@ -883,15 +877,7 @@ fn final_control_change_at_pwm_edge_matches_the_rows_of_a_longer_run() {
     let mut value: Value = serde_json::from_str(BUCK).unwrap();
     let edge = 50e-6;
     value["simulation"]["timeStep_s"] = json!(3e-7);
-    value["parts"]["VG"] = json!({"type": "voltmeter", "parameters": {}});
-    value["nets"]["gate"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!("VG.p"));
-    value["nets"]["sw"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!("VG.n"));
+    value["parts"]["PWM"]["record"] = json!({"output": true});
 
     let at_edge = |value: &mut Value, short| {
         value["simulation"]["stopTime_s"] = json!(if short { edge } else { 51e-6 });
@@ -916,19 +902,19 @@ fn final_control_change_at_pwm_edge_matches_the_rows_of_a_longer_run() {
         "type": "step", "parameters": {"stepTime_s": edge, "before": 0, "after": 1},
         "record": {"output": true}
     });
-    value["nets"]["gate"]
+    value["nets"]["sw"]
         .as_array_mut()
         .unwrap()
         .push(json!("VS.p"));
-    value["nets"]["sw"]
+    value["nets"]["ground"]
         .as_array_mut()
         .unwrap()
         .push(json!("VS.n"));
     let continued = at_edge(&mut value, false);
     assert_eq!(continued.len(), 2);
-    // VG_V drops as the step changes. VS_out holds twice the left-limit VG_V.
-    assert_eq!(continued[0][2..], [10.0, 0.0, 20.0]);
-    assert_eq!(continued[1][2..], [0.0, 1.0, 20.0]);
+    // PWM_out drops as the step changes. VS_out holds twice the left-limit switching node voltage.
+    assert_eq!(continued[0][2..], [1.0, 0.0, 10.0]);
+    assert_eq!(continued[1][2..], [0.0, 1.0, 10.0]);
     assert_eq!(at_edge(&mut value, true), continued);
 }
 
@@ -972,15 +958,11 @@ fn check_pwm_control_stop(frequency: f64, step: f64, edge: f64, sample: f64, sto
     value["simulation"]["timeStep_s"] = json!(step);
     value["simulation"]["controlTask"] = json!({"mode": "fixed", "period_s": sample, "phase": 0});
     value["parts"]["PWM"]["parameters"]["frequency_Hz"] = json!(frequency);
-    value["parts"]["VG"] = json!({"type": "voltmeter", "parameters": {}});
-    value["parts"]["VS"] = json!({
-        "type": "voltageSensor", "parameters": {"gain": 2}
-    });
     value["parts"]["ZOH"] = json!({
         "type": "sampler", "parameters": {"soc": {"mode": "task", "position": 1}},
         "record": {"output": true}
     });
-    value["nets"]["sense"] = json!(["VS.out", "ZOH.in"]);
+
     value["parts"]["S"] = json!({
         "type": "step", "parameters": {"stepTime_s": sample, "before": 0, "after": 1},
         "record": {"output": true}
@@ -990,11 +972,7 @@ fn check_pwm_control_stop(frequency: f64, step: f64, edge: f64, sample: f64, sto
     value["nets"]["gate"]
         .as_array_mut()
         .unwrap()
-        .extend([json!("VG.p"), json!("VS.p")]);
-    value["nets"]["sw"]
-        .as_array_mut()
-        .unwrap()
-        .extend([json!("VG.n"), json!("VS.n")]);
+        .push(json!("ZOH.in"));
     let context = format!(
         "frequency={frequency}, step={step:?}, edge={edge:?}, Ts={sample:?}, stop={stop:?}"
     );
@@ -1027,8 +1005,8 @@ fn check_pwm_control_stop(frequency: f64, step: f64, edge: f64, sample: f64, sto
         [stop; 2],
         "{context}"
     );
-    assert_eq!(continued[0][2..], [10.0, 0.0, 0.0, 0.0], "{context}");
-    assert_eq!(continued[1][2..], [0.0, 1.0, 20.0, 1.0], "{context}");
+    assert_eq!(continued[0][2..], [1.0, 0.0, 0.0, 0.0], "{context}");
+    assert_eq!(continued[1][2..], [0.0, 1.0, 1.0, 1.0], "{context}");
     for wave in [&short, &long] {
         let (driver, probe) = (channel(wave, "S_out"), channel(wave, "VP1"));
         assert!(
@@ -1174,19 +1152,22 @@ fn timed_switch_capacitor_short_is_diagnosed_off_the_recording_grid() {
 #[test]
 fn pwm_capacitor_short_is_diagnosed_off_the_recording_grid() {
     let mut circuit = capacitor_short_at_edge();
-    circuit["parts"].as_object_mut().unwrap().remove("SW1");
-    circuit["layout"].as_object_mut().unwrap().remove("SW1");
-    circuit["parts"]["D1"] = json!({"type": "diode", "parameters": {}});
+    // Arm the parallel short while the fixed gate is low. The next rising
+    // edge closes Q1 and shorts the charged capacitor.
+    circuit["parts"]["SW1"]["parameters"]["switchTime_s"] = json!(600e-6);
+    circuit["parts"]["Q1"] = json!({"type": "nmos", "parameters": {}});
+    circuit["parts"]["R2"] = json!({"type": "resistor", "parameters": {"resistance_ohm": 1000}});
     circuit["parts"]["PWM"] = json!({
-        "type": "pwm", "parameters": {"frequency_Hz": 0.5 / 755e-6, "duty": 0.5, "high_V": 10}
+        "type": "pwm", "parameters": {"frequency_Hz": 1.0 / 755e-6, "duty": 0.5}
     });
-    circuit["nets"]["output"] = json!(["R1.n", "C1.p", "D1.a"]);
-    circuit["nets"]["ground"] = json!(["V1.n", "C1.n", "PWM.ref", "GND.ref"]);
-    circuit["nets"]["gate"] = json!(["PWM.out", "D1.k"]);
+    circuit["nets"]["output"] = json!(["R1.n", "C1.p", "Q1.d"]);
+    circuit["nets"]["ground"] = json!(["V1.n", "C1.n", "GND.ref", "SW1.n", "R2.n"]);
+    circuit["nets"]["branch"] = json!(["Q1.s", "R2.p", "SW1.p"]);
+    circuit["nets"]["gate"] = json!(["PWM.out", "Q1.g"]);
 
     let full = simulate(&document(&circuit), || false).unwrap_err();
     assert_eq!(full.code, "singularCircuit");
-    for part in ["D1", "C1", "PWM"] {
+    for part in ["Q1", "C1", "SW1"] {
         assert!(full.message.contains(part), "{full:?}");
     }
     assert!(full.message.contains("at 0.000755 s"), "{full:?}");
@@ -1340,7 +1321,7 @@ fn timed_switch_opening_reports_the_floating_node_at_the_edge() {
 #[test]
 fn integrator_and_pi_update_at_each_tick_and_saturate_without_winding_up() {
     let value = json!({
-        "version": 3,
+        "version": 4,
         "layout": {},
         "simulation": {"timeStep_s": 0.25, "stopTime_s": 1.5, "controlTask": {"mode": "fixed", "period_s": 0.25, "phase": 0}},
         "parts": {
@@ -1400,19 +1381,10 @@ fn integrator_and_pi_update_at_each_tick_and_saturate_without_winding_up() {
 
 fn buck_with_duty_input(command: Value) -> Value {
     let mut value: Value = serde_json::from_str(BUCK).unwrap();
-    value["parts"]["PWM"] =
-        json!({"type": "dutyPwm", "parameters": {"frequency_Hz": 10000, "high_V": 10}});
+    value["parts"]["PWM"] = json!({"type": "dutyPwm", "parameters": {"frequency_Hz": 10000}});
     value["parts"]["COMMAND"] = command;
-    value["parts"]["VG"] = json!({"type": "voltmeter", "parameters": {}});
+    value["parts"]["PWM"]["record"] = json!({"output": true});
     value["nets"]["duty"] = json!(["COMMAND.out", "PWM.duty"]);
-    value["nets"]["gate"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!("VG.p"));
-    value["nets"]["sw"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!("VG.n"));
     value
 }
 
@@ -1430,7 +1402,7 @@ fn constant_duty_input_matches_fixed_pwm_bit_for_bit() {
         value["parts"]["PWM"]["parameters"]["frequency_Hz"] = json!(frequency);
         let sampled = simulate(&document(&value), || false).unwrap();
         if frequency == 100_000.0 {
-            let gate = channel(&sampled, "VG_V");
+            let gate = channel(&sampled, "PWM_out");
             let edge_levels: Vec<_> = sampled
                 .rows()
                 .filter(|row| row[0] == 3.74e-6)
@@ -1438,7 +1410,7 @@ fn constant_duty_input_matches_fixed_pwm_bit_for_bit() {
                 .collect();
             assert_eq!(
                 edge_levels,
-                [10.0, 0.0],
+                [1.0, 0.0],
                 "the first falling edge splits the 0.1 µs grid"
             );
         }
@@ -1468,35 +1440,27 @@ fn coincident_carrier_uses_pi_output_from_left_limit_gate_measurement() {
     }));
     value["simulation"] = json!({"timeStep_s": 3e-7, "stopTime_s": 210e-6, "controlTask": {"mode": "fixed", "period_s": 100e-6, "phase": 0}});
     value["parts"]["REF"] = json!({"type": "constant", "parameters": {"value": 1}});
-    value["parts"]["VS"] =
-        json!({"type": "voltageSensor", "parameters": {"gain": 0.1}, "record": {"output": true}});
     value["parts"]["ERROR"] = json!({"type": "sum", "parameters": {"sign1": 1, "sign2": -1}});
+    value["nets"]["reference"] = json!(["REF.out", "ERROR.in1"]);
+    value["parts"]["SAMPLE"] = json!({"type": "sampler", "parameters": {"soc": {"mode": "task", "position": 0}}, "record": {"output": true}});
     value["nets"]["gate"]
         .as_array_mut()
         .unwrap()
-        .push(json!("VS.p"));
-    value["nets"]["sw"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!("VS.n"));
-    value["nets"]["reference"] = json!(["REF.out", "ERROR.in1"]);
-    value["parts"]["SAMPLE"] =
-        json!({"type": "sampler", "parameters": {"soc": {"mode": "task", "position": 0}}});
-    value["nets"]["sense_raw"] = json!(["VS.out", "SAMPLE.in"]);
+        .push(json!("SAMPLE.in"));
     value["nets"]["sensed"] = json!(["SAMPLE.out", "ERROR.in2"]);
     value["nets"]["error"] = json!(["ERROR.out", "COMMAND.in"]);
 
     let wave = simulate(&document(&value), || false).unwrap();
-    let columns = ["VG_V", "VS_out", "COMMAND_out"].map(|name| channel(&wave, name));
+    let columns = ["PWM_out", "SAMPLE_out", "COMMAND_out"].map(|name| channel(&wave, name));
     let at = |time| {
         wave.rows()
             .filter(|row| row[0] == time)
             .map(|row| columns.map(|column| row[column]))
             .collect::<Vec<_>>()
     };
-    assert_eq!(at(0.0), [[10.0, 0.0, 1.0]]);
-    assert_eq!(at(100e-6), [[10.0, 0.0, 1.0], [0.0, 1.0, 0.0]]);
-    assert_eq!(at(200e-6), [[0.0, 1.0, 0.0], [10.0, 0.0, 1.0]]);
+    assert_eq!(at(0.0), [[1.0, 0.0, 1.0]]);
+    assert_eq!(at(100e-6), [[1.0, 0.0, 1.0], [0.0, 1.0, 0.0]]);
+    assert_eq!(at(200e-6), [[0.0, 1.0, 0.0], [1.0, 0.0, 1.0]]);
 }
 
 #[test]
@@ -1519,9 +1483,9 @@ fn duty_pwm_holds_until_carrier_start_and_clamps_without_extra_gate_edges() {
     value["nets"]["offset"] = json!(["OFFSET.out", "COMMAND.in2"]);
 
     let wave = simulate(&document(&value), || false).unwrap();
-    let gate = channel(&wave, "VG_V");
+    let gate = channel(&wave, "PWM_out");
     let mut previous = wave.rows().next().unwrap();
-    assert_eq!(previous[gate], 10.0);
+    assert_eq!(previous[gate], 1.0);
     let mut edges = Vec::new();
     for row in wave.rows().skip(1) {
         if previous[gate] != row[gate] {
@@ -1532,9 +1496,9 @@ fn duty_pwm_holds_until_carrier_start_and_clamps_without_extra_gate_edges() {
     }
     let expected = [
         (25e-6, 0.0),
-        (100e-6, 10.0),
+        (100e-6, 1.0),
         (300e-6, 0.0),
-        (400e-6, 10.0),
+        (400e-6, 1.0),
         (450e-6, 0.0),
     ];
     assert_eq!(edges.len(), expected.len());
@@ -1552,9 +1516,9 @@ fn duty_pwm_holds_until_carrier_start_and_clamps_without_extra_gate_edges() {
 fn duty_pwm_uses_coincident_samples_at_carrier_start_and_handles_final_edges() {
     let adjacent = |t: f64| [t.next_down(), t, t.next_up()];
     for (edge, before, after, gate_levels) in [
-        (50e-6, 0.5, 1.0, [10.0, 0.0]),
-        (100e-6, 0.0, 0.5, [0.0, 10.0]),
-        (100e-6, 1.0, 0.0, [10.0, 0.0]),
+        (50e-6, 0.5, 1.0, [1.0, 0.0]),
+        (100e-6, 0.0, 0.5, [0.0, 1.0]),
+        (100e-6, 1.0, 0.0, [1.0, 0.0]),
     ] {
         for step in adjacent(edge / 28.0) {
             for sample in adjacent(edge) {
@@ -1567,7 +1531,7 @@ fn duty_pwm_uses_coincident_samples_at_carrier_start_and_handles_final_edges() {
                     let short = simulate(&document(&value), || false).unwrap();
                     value["simulation"]["stopTime_s"] = json!(edge + 1e-6);
                     let long = simulate(&document(&value), || false).unwrap();
-                    let gate = channel(&short, "VG_V");
+                    let gate = channel(&short, "PWM_out");
                     let command = channel(&short, "COMMAND_out");
                     let pairs = |wave: &litzsim_core::waves::Waveform| {
                         wave.rows()
@@ -1591,6 +1555,7 @@ fn duty_pwm_uses_coincident_samples_at_carrier_start_and_handles_final_edges() {
                     value["parts"]["COMMAND"]["record"]["output"] = json!(false);
                     value["simulation"]["stopTime_s"] = json!(stop);
                     let unrecorded = simulate(&document(&value), || false).unwrap();
+                    let gate = channel(&unrecorded, "PWM_out");
                     let final_gate: Vec<_> = unrecorded
                         .rows()
                         .filter(|row| row[0] == stop)
@@ -1699,15 +1664,7 @@ fn feedback_buck_load_step_shares_the_carrier_sample_and_diagnostics() {
     circuit["simulation"]["stopTime_s"] = json!(1.1e-3);
     circuit["parts"]["C1"]["parameters"]["esr_ohm"] = json!(0);
     circuit["parts"]["R2"] = json!({"type": "resistor", "parameters": {"resistance_ohm": 10}});
-    circuit["parts"]["VG"] = json!({"type": "voltmeter", "parameters": {}});
-    circuit["nets"]["gate"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!("VG.p"));
-    circuit["nets"]["sw"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!("VG.n"));
+    circuit["parts"]["PWM"]["record"] = json!({"output": true});
     circuit["nets"]["output"]
         .as_array_mut()
         .unwrap()
@@ -1730,12 +1687,12 @@ fn feedback_buck_load_step_shares_the_carrier_sample_and_diagnostics() {
         assert_eq!(pair[0][0], pair[1][0]);
         let (v, gate, load, err, duty) = (
             channel(&full, "VC_V"),
-            channel(&full, "VG_V"),
+            channel(&full, "PWM_out"),
             channel(&full, "SW1_A"),
             channel(&full, "ERR_out"),
             channel(&full, "PI_out"),
         );
-        assert_eq!([pair[0][gate], pair[1][gate]], [0.0, 10.0]);
+        assert_eq!([pair[0][gate], pair[1][gate]], [0.0, 1.0]);
         assert!((pair[1][v] - pair[0][v]).abs() < 1e-12);
         assert_eq!(pair[0][load], 0.0);
         assert!(pair[1][load] > 0.0);
@@ -1788,6 +1745,10 @@ fn feedback_buck_load_step_shares_the_carrier_sample_and_diagnostics() {
 #[test]
 fn buck_records_only_the_installed_meters_by_default() {
     let mut value: Value = serde_json::from_str(BUCK).unwrap();
+    value["parts"]["PWM"]
+        .as_object_mut()
+        .unwrap()
+        .remove("record");
     value["parts"]["AM1"] = json!({"type": "ammeter", "parameters": {}});
     let pins = value["nets"]["sw"].as_array_mut().unwrap();
     *pins.iter_mut().find(|pin| **pin == "L1.p").unwrap() = json!("AM1.p");
@@ -1901,7 +1862,7 @@ fn buck_probe_matches_a_two_pin_voltmeter_without_changing_existing_samples() {
 
 fn singular_circuit(parts: Value, nets: Value, reason: &str, ids: &[&str]) {
     let mut value = json!({
-        "version": 3,
+        "version": 4,
         "layout": {},
         "simulation": {"timeStep_s": 1e-6, "stopTime_s": 1e-5},
         "parts": parts,
@@ -2044,7 +2005,7 @@ fn rc_and_rlc_converge_to_the_step_response() {
 
 fn inrush(step: f64, initial: f64) -> Value {
     json!({
-        "version": 3,
+        "version": 4,
         "layout": {},
         "simulation": {"timeStep_s": step, "stopTime_s": 5e-6},
         "parts": {
@@ -2297,42 +2258,33 @@ fn output_stride_preserves_grid_samples_and_the_off_grid_stop() {
 #[test]
 fn nmos_body_diode_conducts_source_to_drain_while_gate_is_low() {
     let value = json!({
-        "version": 3,
+        "version": 4,
         "layout": {},
         "simulation": {"timeStep_s": 0.37e-6, "stopTime_s": 100e-6},
         "parts": {
             "G": {"type": "ground", "parameters": {}},
             "Vin": {"type": "dc", "parameters": {"voltage_V": 5}},
             "R": {"type": "resistor", "parameters": {"resistance_ohm": 10}},
-            "Q": {"type": "nmos", "parameters": {}},
-            "PWM": {"type": "pwm", "parameters": {"frequency_Hz": 10000, "duty": 0.5, "high_V": 10}},
-            "I": {"type": "ammeter", "parameters": {}},
-            "V": {"type": "voltmeter", "parameters": {}}
+            "Q1": {"type": "nmos", "parameters": {}, "record": {"current": true}},
+            "CMP1": {"type": "comparator", "parameters": {}, "record": {"output": true}},
+            "SET": {"type": "step", "parameters": {"before": 1, "after": 0, "stepTime_s": 50e-6}},
+            "ZERO": {"type": "constant", "parameters": {"value": 0}}
         },
         "nets": {
-            "gnd": ["G.ref", "Vin.n", "I.n", "V.p"],
+            "gnd": ["G.ref", "Vin.n", "Q1.d"],
             "input": ["Vin.p", "R.p"],
-            "source": ["R.n", "Q.s", "PWM.ref"],
-            "drain": ["Q.d", "I.p"],
-            "gate": ["PWM.out", "Q.g", "V.n"]
+            "source": ["R.n", "Q1.s"],
+            "gate": ["CMP1.out", "Q1.g"],
+            "plus": ["SET.out", "CMP1.plus"],
+            "minus": ["ZERO.out", "CMP1.minus"]
         }
     });
     let wave = simulate(&document(&value), || false).unwrap();
-    let ammeter = channel(&wave, "I_A");
-    let voltmeter = channel(&wave, "V_V");
-    let mut previous = f64::NAN;
-    for row in wave.rows() {
-        assert!((row[ammeter] - 0.5).abs() <= 1e-12);
-        // The second row at the 50 µs edge is its right limit, with the gate low.
-        let right = row[0] == previous;
-        previous = row[0];
-        let voltage = if row[0] < 50e-6 || (row[0] == 50e-6 && !right) {
-            -10.0
-        } else {
-            0.0
-        };
-        assert!((row[voltmeter] - voltage).abs() <= 1e-12);
-    }
+    let current = channel(&wave, "Q1_A");
+    let gate = channel(&wave, "CMP1_out");
+    assert_eq!(wave.rows().next().unwrap()[gate], 1.0);
+    assert_eq!(wave.rows().last().unwrap()[gate], 0.0);
+    assert!(wave.rows().all(|row| (row[current] + 0.5).abs() <= 1e-12));
 }
 
 #[test]
@@ -2348,10 +2300,7 @@ fn stops_between_samples_and_rejects_an_unsupported_gate_driver_before_sampling(
     assert_eq!(calls, 3);
 
     let mut buck = stiff_buck(0.0);
-    buck["parts"]["PWM"] = json!({"type": "dc", "parameters": {"voltage_V": 10}});
-    buck["nets"]["gate"][0] = json!("PWM.p");
-    let nodes = buck["nets"]["sw"].as_array_mut().unwrap();
-    *nodes.iter_mut().find(|pin| **pin == "PWM.ref").unwrap() = json!("PWM.n");
+    buck["parts"]["PWM"] = json!({"type": "constant", "parameters": {"value": 0.5}});
     let error = simulate(&document(&buck), || {
         panic!("unsupported circuit entered sample loop")
     })
@@ -2360,25 +2309,16 @@ fn stops_between_samples_and_rejects_an_unsupported_gate_driver_before_sampling(
     assert!(error.message.contains("PWM"));
 }
 
-/// Review repro: buck with a gate–source voltmeter VG. After the 50 µs falling
-/// edge the gate is 0 V; the joined rows must not invent a ramp across it.
+/// The joined rows must preserve the gate's 1-to-0 step at the first falling edge.
 #[test]
 fn switching_edges_are_recorded_on_both_sides_and_measured_as_discontinuities() {
     let mut value: Value = serde_json::from_str(BUCK).unwrap();
     record_buck_currents(&mut value);
-    value["parts"]["VG"] = json!({"type": "voltmeter", "parameters": {}});
-    value["nets"]["gate"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!("VG.p"));
-    value["nets"]["sw"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!("VG.n"));
+    value["parts"]["PWM"]["record"] = json!({"output": true});
     let wave = simulate(&document(&value), || false).unwrap();
     let rows: Vec<_> = wave.rows().collect();
-    let [vg, vc, il, diode] = ["VG_V", "VC_V", "L1_A", "D1_A"].map(|name| channel(&wave, name));
-    let channels: Vec<String> = ["VG_V", "VC_V", "L1_A"].map(String::from).to_vec();
+    let [vg, vc, il, diode] = ["PWM_out", "VC_V", "L1_A", "D1_A"].map(|name| channel(&wave, name));
+    let channels: Vec<String> = ["PWM_out", "VC_V", "L1_A"].map(String::from).to_vec();
 
     // The first falling edge has a left (gate high) and a right (gate low) row.
     let left = (0..rows.len() - 1)
@@ -2386,7 +2326,7 @@ fn switching_edges_are_recorded_on_both_sides_and_measured_as_discontinuities() 
         .unwrap();
     let (te, right) = (rows[left][0], left + 1);
     assert!((te - 50e-6).abs() < 1e-18);
-    assert_eq!((rows[left][vg], rows[right][vg]), (10.0, 0.0));
+    assert_eq!((rows[left][vg], rows[right][vg]), (1.0, 0.0));
     assert_eq!(rows[right][diode], rows[right][il]);
     for column in [vc, il] {
         assert_eq!(rows[left][column], rows[right][column], "continuous signal");
@@ -2400,14 +2340,14 @@ fn switching_edges_are_recorded_on_both_sides_and_measured_as_discontinuities() 
     }
     assert_eq!(gate.from.row, right);
 
-    // Across the edge: 10 V up to te, 0 V after, so by hand mean 10·(te−a)/(b−a).
+    // Across the edge the gate is high for the fraction (te−a)/(b−a).
     let (a, b) = (49.95e-6, 50.05e-6);
     let across = wave.measure(&channels, a, b).unwrap();
     let gate = &across.channels[0];
     let high = (te - a) / (b - a);
-    assert!((gate.average.unwrap() - 10.0 * high).abs() <= 1e-9);
-    assert!((gate.rms.unwrap() - (100.0 * high).sqrt()).abs() <= 1e-9);
-    assert_eq!((gate.minimum, gate.maximum), (Some(0.0), Some(10.0)));
+    assert!((gate.average.unwrap() - high).abs() <= 1e-9);
+    assert!((gate.rms.unwrap() - high.sqrt()).abs() <= 1e-9);
+    assert_eq!((gate.minimum, gate.maximum), (Some(0.0), Some(1.0)));
     // A cursor exactly on the edge reads the left limit.
     assert_eq!(
         wave.measure(&channels, te, te).unwrap().channels[0]

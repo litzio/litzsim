@@ -9,7 +9,7 @@ use crate::circuit::{
     Connections, Document, Error, Part, PinKind, Record, RecordQuantity, part_definition,
 };
 use crate::waves::{Channel, Waveform};
-use control::Control;
+use control::{Control, GateSource};
 use serde::{Deserialize, Serialize};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -41,11 +41,10 @@ pub struct Warning {
 /// Inspect simple voltage-source charging paths before a background run.
 pub fn warnings(document: &Document) -> Vec<Warning> {
     let connections = document.circuit().connections();
-    match assemble(
-        document,
-        &connections,
-        &signal_probes(document, &connections),
-    ) {
+    let probes = signal_probes(document, &connections);
+    let assembled = Control::compile(document, &connections, &probes)
+        .and_then(|control| assemble(document, &connections, &probes, control.as_ref()));
+    match assembled {
         Ok((mut devices, _, _)) => {
             source_paths(&mut devices, document.circuit().simulation.time_step_s)
         }
@@ -77,7 +76,8 @@ pub fn simulate_with_warnings(
     let connections = document.circuit().connections();
     let signal_probes = signal_probes(document, &connections);
     let mut control = Control::compile(document, &connections, &signal_probes)?;
-    let (mut devices, size, mut clocks) = assemble(document, &connections, &signal_probes)?;
+    let (mut devices, size, mut clocks) =
+        assemble(document, &connections, &signal_probes, control.as_ref())?;
     let mut system = System::new(size);
     let settings = &document.circuit().simulation;
     let step = settings.time_step_s;
@@ -103,19 +103,13 @@ pub fn simulate_with_warnings(
             _ => None,
         })
         .collect();
-    let sampled_clocks: Vec<_> = control
+    let sampled_clocks: Vec<_> = clocks
         .iter()
-        .flat_map(|control| {
-            devices.iter().filter_map(|device| {
-                let Kind::Pulse(clock) = device.kind else {
-                    return None;
-                };
-                control
-                    .pwm_input(device.id)
-                    .map(|input| (device.id, clock, input))
-            })
-        })
+        .enumerate()
+        .filter(|(_, clock)| clock.sampled.is_some())
+        .map(|(index, clock)| (clock.id, index, clock.output))
         .collect();
+    let active_control = control.as_ref().is_some_and(Control::active);
     let electrical_channels = probes.iter().map(|&(index, quantity)| {
         let unit = quantity.unit();
         Channel {
@@ -145,14 +139,21 @@ pub fn simulate_with_warnings(
     let mut initial_pending = Vec::new();
     if let Some(control) = &mut control {
         let task_due = control.due(0.0);
-        if task_due {
+        for clock in &clocks {
+            control.set_pwm_output(clock.output, clock.is_high(0.0));
+        }
+        if task_due || control.step_control() {
             control.prepare_initial()?;
+        }
+        if control.step_control() {
+            update_comparator_gates(&mut devices, control, 0.0)?;
         }
         for &(id, clock, input) in &sampled_clocks {
             if !task_due || control.initially_known(input) {
-                let duty = control.held(input);
+                let duty = control.duty(input);
                 clocks[clock].latch_initial(duty);
                 control.latch_pwm(id, 0, clocks[clock].pulse.frequency, duty);
+                control.set_pwm_output(input, clocks[clock].is_high(0.0));
             } else {
                 initial_pending.push((id, clock, input));
             }
@@ -177,16 +178,19 @@ pub fn simulate_with_warnings(
                 control.preserve_pwm_inputs(id);
             }
             control.capture(time, false, read)?;
-            if control.due(time) {
+            if control.due(time) || control.step_control() {
                 control.run_task(true, false, read)?;
             }
             let mut changed = false;
             for &(id, clock, input) in &initial_pending {
-                let duty = control.held(input);
+                let duty = control.duty(input);
                 changed |= clocks[clock].latch_initial(duty);
                 control.latch_pwm(id, 0, clocks[clock].pulse.frequency, duty);
             }
             control.capture_after_latch(time, false, read)?;
+            for clock in &clocks {
+                control.set_pwm_output(clock.output, clock.is_high(0.0));
+            }
             if changed {
                 for device in &mut devices {
                     device.driven = false;
@@ -218,37 +222,43 @@ pub fn simulate_with_warnings(
         let at_stop = time == stop;
         let mut control_changed = false;
         let mut sampled_switching = false;
+        let mut comparator_switching = false;
         if time != 0.0
             && let Some(control) = &mut control
         {
             let read = |id: &str, quantity| sense(&devices, x, id, quantity);
-            // The duty latch can schedule a new SOC at this same boundary.
-            // Keep its input from before either the known SOCs or the task run.
-            for &(id, index, _) in &sampled_clocks {
-                if clocks[index].cycle_starts_at(time) {
-                    control.preserve_pwm_inputs(id);
+            if control.step_control() {
+                control_changed = control.run_step(time, at_stop, read)?;
+                comparator_switching = update_comparator_gates(&mut devices, control, time)?;
+            } else {
+                // The duty latch can schedule a new SOC at this same boundary.
+                // Keep its input from before either the known SOCs or the task run.
+                for &(id, index, _) in &sampled_clocks {
+                    if clocks[index].cycle_starts_at(time) {
+                        control.preserve_pwm_inputs(id);
+                    }
                 }
-            }
-            control_changed |= control.capture(time, at_stop, read)?;
-            if control.due(time) {
-                control_changed |= control.run_task(false, at_stop, read)?;
-            }
-            // The task can set duty for a carrier that starts at this endpoint.
-            let mut latched = false;
-            for &(id, index, input) in &sampled_clocks {
-                let clock = &mut clocks[index];
-                let duty = control.held(input);
-                let (switched, new_cycle) = clock.advance(time, duty);
-                sampled_switching |= switched;
-                if let Some(cycle) = new_cycle {
-                    control.latch_pwm(id, cycle, clock.pulse.frequency, duty);
-                    latched = true;
+                control_changed |= control.capture(time, at_stop, read)?;
+                if control.due(time) {
+                    control_changed |= control.run_task(false, at_stop, read)?;
                 }
-            }
-            // A zero-length on interval starts at the new carrier boundary.
-            // Its SOC is known only after the duty latch.
-            if latched {
-                control_changed |= control.capture_after_latch(time, at_stop, read)?;
+                // The task can set duty for a carrier that starts at this endpoint.
+                let mut latched = false;
+                for &(id, index, input) in &sampled_clocks {
+                    let clock = &mut clocks[index];
+                    let duty = control.duty(input);
+                    let (switched, new_cycle) = clock.advance(time, duty);
+                    sampled_switching |= switched;
+                    if let Some(cycle) = new_cycle {
+                        control.latch_pwm(id, cycle, clock.pulse.frequency, duty);
+                        latched = true;
+                    }
+                }
+                // A zero-length on interval starts at the new carrier boundary.
+                // Its SOC is known only after the duty latch.
+                if latched {
+                    control_changed |= control.capture_after_latch(time, at_stop, read)?;
+                }
             }
         }
         if record && time == 0.0 {
@@ -262,7 +272,7 @@ pub fn simulate_with_warnings(
             && clocks.iter().any(|clock| {
                 clock.sampled.is_none() && same_clock_time(clock.next_edge(previous), time)
             });
-        if at_stop && control.is_none() && !timed_edge && !fixed_edge_at_stop {
+        if at_stop && !active_control && !timed_edge && !fixed_edge_at_stop {
             return Ok((wave, warnings));
         }
         if on_grid {
@@ -304,10 +314,16 @@ pub fn simulate_with_warnings(
         // past the edge. Restore the switch states for the next time step.
         let right = (time + next) / 2.0;
         let switching = timed_edge
+            || comparator_switching
             || sampled_switching
             || clocks
                 .iter()
                 .any(|clock| clock.fixed_switches(sample.interior, right));
+        if let Some(control) = &mut control {
+            for clock in &clocks {
+                control.set_pwm_output(clock.output, clock.is_high(right));
+            }
+        }
         if switching {
             let switches: Vec<_> = devices.iter().map(|d| (d.driven, d.conducting)).collect();
             let limit = Sample {
@@ -327,7 +343,7 @@ pub fn simulate_with_warnings(
             solve_sample(&mut devices, &mut system, &clocks, settle)?;
             solve_sample(&mut devices, &mut system, &clocks, limit)?;
             // Preserve the single final row for fixed PWM without control.
-            if record && (!at_stop || timed_edge || control.is_some()) {
+            if record && (!at_stop || timed_edge || active_control) {
                 push_row(
                     &mut wave,
                     &devices,
@@ -349,6 +365,22 @@ pub fn simulate_with_warnings(
         previous = time;
         time = next;
     }
+}
+
+fn update_comparator_gates(
+    devices: &mut [Device<'_>],
+    control: &Control<'_>,
+    time: f64,
+) -> Result<bool, Error> {
+    let mut switched = false;
+    for device in devices {
+        if let Kind::Nmos(Gate::Comparator { output, high }) = &mut device.kind {
+            let next = control.gate_high(device.id, *output, time)?;
+            switched |= next != *high;
+            *high = next;
+        }
+    }
+    Ok(switched)
 }
 
 fn sense(devices: &[Device<'_>], x: &[f64], id: &str, quantity: RecordQuantity) -> f64 {
@@ -408,7 +440,6 @@ impl Sample {
 struct Pulse {
     frequency: f64,
     duty: f64,
-    high: f64,
 }
 
 impl Pulse {
@@ -447,7 +478,9 @@ impl TimedSwitch {
     }
 }
 
-struct Clock {
+struct Clock<'a> {
+    id: &'a str,
+    output: usize,
     pulse: Pulse,
     sampled: Option<SampledDuty>,
 }
@@ -458,7 +491,30 @@ struct SampledDuty {
     high: bool,
 }
 
-impl Clock {
+impl<'a> Clock<'a> {
+    fn from_part(id: &'a str, part: &Part, output: usize) -> Result<Self, Error> {
+        let param = |key: &str| part.parameters[key].as_f64().expect("validated parameter");
+        let frequency = param("frequency_Hz");
+        if frequency <= 0.0 {
+            return Err(Error::invalid(id, "frequency_Hz must be positive"));
+        }
+        let sampled = part.kind == "dutyPwm";
+        let duty = if sampled { 0.0 } else { param("duty") };
+        if !sampled && !(0.0 < duty && duty < 1.0) {
+            return Err(Error::invalid(id, "PWM duty must be in (0, 1)"));
+        }
+        Ok(Self {
+            id,
+            output,
+            pulse: Pulse { frequency, duty },
+            sampled: sampled.then_some(SampledDuty {
+                next_cycle: 1,
+                falling: f64::INFINITY,
+                high: false,
+            }),
+        })
+    }
+
     fn next_edge(&self, time: f64) -> f64 {
         self.sampled.as_ref().map_or_else(
             || self.pulse.next_edge(time),
@@ -474,14 +530,6 @@ impl Clock {
         self.sampled
             .as_ref()
             .map_or_else(|| self.pulse.is_high(interior), |duty| duty.high)
-    }
-
-    fn voltage(&self, interior: f64) -> f64 {
-        if self.is_high(interior) {
-            self.pulse.high
-        } else {
-            0.0
-        }
     }
 
     fn fixed_switches(&self, left: f64, right: f64) -> bool {
@@ -543,12 +591,17 @@ enum Kind {
     Inductor(f64, f64),
     Dc(f64),
     Sine(f64, f64),
-    Pulse(usize),
     Diode,
-    Nmos(Option<usize>),
+    Nmos(Gate),
     TimedSwitch(TimedSwitch),
     Voltmeter,
     Ammeter,
+}
+
+#[derive(Clone, Copy)]
+enum Gate {
+    Clock(usize),
+    Comparator { output: usize, high: bool },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -574,13 +627,6 @@ struct Device<'a> {
 impl Device<'_> {
     fn branch(&self) -> usize {
         self.branch.expect("device has a branch equation")
-    }
-
-    fn pulse(&self) -> Option<usize> {
-        match self.kind {
-            Kind::Pulse(pulse) => Some(pulse),
-            _ => None,
-        }
     }
 
     fn is_open_switch(&self) -> bool {
@@ -653,7 +699,8 @@ fn assemble<'a>(
     document: &'a Document,
     connections: &Connections<'a>,
     signal_probes: &BTreeMap<&str, &str>,
-) -> Result<(Vec<Device<'a>>, usize, Vec<Clock>), Error> {
+    control: Option<&Control<'a>>,
+) -> Result<(Vec<Device<'a>>, usize, Vec<Clock<'a>>), Error> {
     check_probe_reference(document, signal_probes)?;
     let circuit = document.circuit();
     let mut missing: Vec<_> = circuit
@@ -712,6 +759,14 @@ fn assemble<'a>(
     let pin_node = |id, pin| nodes[pin_net(id, pin)];
     let mut devices = Vec::new();
     let mut clocks = Vec::new();
+    let mut clock_indices = BTreeMap::new();
+    for (id, part) in &circuit.parts {
+        if matches!(part.kind.as_str(), "pwm" | "dutyPwm") {
+            let output = control.expect("PWM is a control block").output_index(id);
+            clock_indices.insert(id.as_str(), clocks.len());
+            clocks.push(Clock::from_part(id, part, output)?);
+        }
+    }
     for (id, part) in &circuit.parts {
         if matches!(part.kind.as_str(), "ground" | "label")
             || signal_probes.contains_key(id.as_str())
@@ -724,7 +779,18 @@ fn assemble<'a>(
             continue;
         }
         let series_resistance = checked_series_resistance(id, part)?;
-        let kind = device_kind(id, part, &mut clocks)?;
+        let kind = if part.kind == "nmos" {
+            let gate = match control.expect("NMOS has a control output").gate(id) {
+                GateSource::Pwm(id) => Gate::Clock(clock_indices[id]),
+                GateSource::Comparator { output, .. } => Gate::Comparator {
+                    output,
+                    high: false,
+                },
+            };
+            Kind::Nmos(gate)
+        } else {
+            device_kind(id, part)?
+        };
         let (p, n) = match definition.measurement {
             Some(probe) => (probe.from_pin, probe.to_pin),
             None => {
@@ -753,18 +819,6 @@ fn assemble<'a>(
             driven: false,
             conducting: false,
         });
-    }
-    let drivers: BTreeMap<_, _> = devices
-        .iter()
-        .filter_map(|device| device.pulse().map(|pulse| ((device.p, device.n), pulse)))
-        .collect();
-    for device in &mut devices {
-        if let Kind::Nmos(driver) = &mut device.kind {
-            let gate = pin_node(device.id, "g");
-            *driver = Some(*drivers.get(&(gate, device.n)).ok_or_else(|| {
-                Error::invalid(device.id, "NMOS requires a gate-to-source PWM driver")
-            })?);
-        }
     }
     Ok((devices, size, clocks))
 }
@@ -867,7 +921,7 @@ fn sine_voltage(amplitude: f64, frequency: f64, time: f64) -> f64 {
     amplitude * (std::f64::consts::TAU * time * frequency).sin()
 }
 
-fn device_kind(id: &str, part: &Part, clocks: &mut Vec<Clock>) -> Result<Kind, Error> {
+fn device_kind(id: &str, part: &Part) -> Result<Kind, Error> {
     let param = |key: &str| part.parameters[key].as_f64().expect("validated parameter");
     let positive = |key| {
         let value = param(key);
@@ -883,29 +937,7 @@ fn device_kind(id: &str, part: &Part, clocks: &mut Vec<Clock>) -> Result<Kind, E
         "inductor" => Kind::Inductor(positive("inductance_H")?, param("initialCurrent_A")),
         "dc" => Kind::Dc(param("voltage_V")),
         "sine" => Kind::Sine(param("amplitude_V"), param("frequency_Hz")),
-        "pwm" | "dutyPwm" => {
-            let sampled = part.kind == "dutyPwm";
-            let duty = if sampled { 0.0 } else { param("duty") };
-            if !sampled && !(0.0 < duty && duty < 1.0) {
-                return Err(Error::invalid(id, "PWM duty must be in (0, 1)"));
-            }
-            let index = clocks.len();
-            clocks.push(Clock {
-                pulse: Pulse {
-                    frequency: positive("frequency_Hz")?,
-                    high: positive("high_V")?,
-                    duty,
-                },
-                sampled: sampled.then_some(SampledDuty {
-                    next_cycle: 1,
-                    falling: f64::INFINITY,
-                    high: false,
-                }),
-            });
-            Kind::Pulse(index)
-        }
         "diode" => Kind::Diode,
-        "nmos" => Kind::Nmos(None),
         "timedSwitch" => {
             let closed = param("initiallyClosed");
             if closed != 0.0 && closed != 1.0 {
@@ -934,14 +966,15 @@ fn device_kind(id: &str, part: &Part, clocks: &mut Vec<Clock>) -> Result<Kind, E
 fn solve_sample(
     devices: &mut [Device<'_>],
     system: &mut System,
-    clocks: &[Clock],
+    clocks: &[Clock<'_>],
     sample: Sample,
 ) -> Result<(), Error> {
     let Sample { time, interior, .. } = sample;
     let mut turned_on = false;
     for device in devices.iter_mut() {
         let driven = match device.kind {
-            Kind::Nmos(Some(clock)) => clocks[clock].is_high(interior),
+            Kind::Nmos(Gate::Clock(clock)) => clocks[clock].is_high(interior),
+            Kind::Nmos(Gate::Comparator { high, .. }) => high,
             Kind::TimedSwitch(switch) => switch.closed(sample.interval_start),
             _ => continue,
         };
@@ -956,7 +989,7 @@ fn solve_sample(
     for iteration in 0..=32 {
         system.clear();
         for device in devices.iter() {
-            stamp(system, device, clocks, sample, &open_inductors);
+            stamp(system, device, sample, &open_inductors);
         }
         if let Err(column) = system.solve() {
             // A newly driven channel can short a voltage source through a
@@ -1025,7 +1058,7 @@ fn resolve_zero_pivot(
     devices: &[Device<'_>],
     column: usize,
     sample: Sample,
-    clocks: &[Clock],
+    clocks: &[Clock<'_>],
     tried_diodes: &BTreeSet<usize>,
     open_inductors: &BTreeSet<usize>,
 ) -> Result<InitialReturn, Error> {
@@ -1133,31 +1166,49 @@ fn resolve_zero_pivot(
             .map(|(_, device)| *device)
             .filter(|device| initial_inductor_current(device));
         if let Some(inductor) = inductors.next() {
-            if initial && boundary.iter().any(|(_, device)| {
-                    matches!(device.kind, Kind::Nmos(Some(clock)) if clocks[clock].sampled.is_some())
+            if initial
+                && boundary.iter().any(|(_, device)| match device.kind {
+                    Kind::Nmos(Gate::Comparator { .. }) => true,
+                    Kind::Nmos(Gate::Clock(clock)) => clocks[clock].sampled.is_some(),
+                    _ => false,
                 })
             {
                 // With one zero-current inductor and all switches open, KCL
                 // keeps its current zero while the gates are held. Thus L di/dt
                 // is zero and determines the floating island's voltage.
-                if inductors.next().is_none() && let Kind::Inductor(_, current) = inductor.kind {
+                if inductors.next().is_none()
+                    && let Kind::Inductor(_, current) = inductor.kind
+                {
                     if current == 0.0 {
                         return Ok(InitialReturn::OpenInductor(inductor.branch()));
                     }
-                    let leaving = |device: &Device<'_>| if paths.contains_key(&device.p) { 1.0 } else { -1.0 };
+                    let leaving = |device: &Device<'_>| {
+                        if paths.contains_key(&device.p) {
+                            1.0
+                        } else {
+                            -1.0
+                        }
+                    };
                     let outgoing = leaving(inductor) * current;
                     let mut candidates = boundary.iter().filter(|(_, device)| {
-                        device.is_open_switch() && switch_sign(device).is_some_and(|sign| {
-                            (leaving(device) * sign).is_sign_positive() != outgoing.is_sign_positive()
-                        })
+                        device.is_open_switch()
+                            && switch_sign(device).is_some_and(|sign| {
+                                (leaving(device) * sign).is_sign_positive()
+                                    != outgoing.is_sign_positive()
+                            })
                     });
                     if let Some(&(index, _)) = candidates.next()
-                        && candidates.next().is_none() && !tried_diodes.contains(&index)
+                        && candidates.next().is_none()
+                        && !tried_diodes.contains(&index)
                     {
                         return Ok(InitialReturn::Diode(index));
                     }
                 }
-                return Err(report("Initial inductor return cannot be uniquely determined", inductor.id, &ids));
+                return Err(report(
+                    "Initial inductor return cannot be uniquely determined",
+                    inductor.id,
+                    &ids,
+                ));
             }
             return Err(report(
                 "Initial inductor current cutset with no voltage-defined return path",
@@ -1219,16 +1270,11 @@ fn update_switch(device: &mut Device<'_>, x: &[f64]) -> bool {
 fn stamp(
     system: &mut System,
     device: &Device<'_>,
-    clocks: &[Clock],
     sample: Sample,
     open_inductors: &BTreeSet<usize>,
 ) {
     let Sample {
-        time,
-        h,
-        interior,
-        initial,
-        ..
+        time, h, initial, ..
     } = sample;
     let (p, n) = (device.p, device.n);
     match device.kind {
@@ -1271,7 +1317,6 @@ fn stamp(
             -device.series_resistance,
             sine_voltage(amplitude, frequency, time),
         ),
-        Kind::Pulse(clock) => (true, 0.0, clocks[clock].voltage(interior)),
         Kind::Ammeter | Kind::Diode | Kind::Nmos(_) | Kind::TimedSwitch(_) => (true, 0.0, 0.0),
         Kind::Voltmeter | Kind::Resistance(_) => unreachable!(),
     };

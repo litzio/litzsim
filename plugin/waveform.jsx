@@ -58,7 +58,8 @@ const styles = {
 
 const READOUT = [["signal", "신호"], ["a", "A 값"], ["b", "B 값"], ["delta", "B − A"], ["average", "A–B 평균"],
   ["rms", "A–B RMS"], ["minimum", "A–B 최소"], ["maximum", "A–B 최대"]];
-const shownChannels = graphs => [...new Set(graphs.flatMap(graph => graph.signals.map(signal => signal.name)))];
+const shownChannels = (graphs, channels) => [...new Set(graphs.flatMap(graph => graph.signals.map(signal => signal.name)))]
+  .filter(name => channels?.some(channel => channel.name === name));
 const colorOf = (run, name) => TRACE_COLORS[Math.max(0, run?.channels.findIndex(channel => channel.name === name) ?? 0) % TRACE_COLORS.length];
 const runTime = run => new Date(run.startedAt).toLocaleString("ko-KR", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
@@ -393,7 +394,7 @@ function WaveformWindow({ ui, adapter, file, revision, completedRun, active }) {
   // The newest run this session completed; a run that starts later does not clear it.
   if (completedRun) live.completed = completedRun;
   const preferred = live.completed;
-  const channelKey = shownChannels(graphs).join("\n");
+  const channelKey = shownChannels(graphs, run?.channels).join("\n");
 
   function setError(message) {
     const seq = ++errorSeq.current;
@@ -469,7 +470,7 @@ function WaveformWindow({ ui, adapter, file, revision, completedRun, active }) {
   /** Ask the core for the newest view; one request at a time, older replies are dropped. */
   function fetchExact() {
     const current = live.run;
-    const channels = shownChannels(live.graphs);
+    const channels = shownChannels(live.graphs, current?.channels);
     const canvas = canvases.current.values().next().value;
     if (!current || !channels.length || !canvas?.clientWidth || live.closed) return;
     if (!live.active) {
@@ -516,7 +517,7 @@ function WaveformWindow({ ui, adapter, file, revision, completedRun, active }) {
   /** Cursor values and statistics from the core for A (from) and B (to); a reply for older cursors is dropped. */
   function fetchMeasure() {
     const current = live.run;
-    const channels = shownChannels(live.graphs);
+    const channels = shownChannels(live.graphs, current?.channels);
     if (!current || !live.cursorsOn || live.closed) return;
     if (!live.active) {
       live.measureStale = true;

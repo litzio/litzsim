@@ -130,14 +130,19 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
             &["p", "n"],
             &[("initiallyClosed", 0.0), ("switchTime_s", 1e-3)],
         ),
-        "pwm" => (
-            &["out", "ref"],
-            &[("frequency_Hz", 10000.0), ("duty", 0.5), ("high_V", 10.0)],
+        "pwm" => (&["out"], &[("frequency_Hz", 10000.0), ("duty", 0.5)]),
+        "dutyPwm" => (&["out", "duty"], &[("frequency_Hz", 10000.0)]),
+        "carrier" => (
+            &["out"],
+            &[
+                ("waveform", 0.0),
+                ("frequency_Hz", 100000.0),
+                ("amplitude_pp", 1.0),
+                ("offset", 0.5),
+                ("phase", 0.0),
+            ],
         ),
-        "dutyPwm" => (
-            &["out", "ref", "duty"],
-            &[("frequency_Hz", 10000.0), ("high_V", 10.0)],
-        ),
+        "comparator" => (&["plus", "minus", "out"], &[]),
         "voltmeter" | "ammeter" => (&["p", "n"], &[]),
         "voltageProbe" | "label" => (&["p"], &[]),
         "voltageSensor" | "currentSensor" => (&["p", "n", "out"], &[("gain", 1.0)]),
@@ -201,7 +206,10 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
         "constant" | "step" | "ramp" => &[[1, 0]],
         "sum" => &[[1, 0]],
         "sampler" | "gain" | "limiter" | "integrator" | "pi" => &[[-1, 0], [1, 0]],
-        "dutyPwm" => &[[0, -1], [0, 1], [-1, 0]],
+        "pwm" => &[[0, -1]],
+        "dutyPwm" => &[[0, -1], [-1, 0]],
+        "carrier" => &[[1, 0]],
+        "comparator" => &[[-1, -1], [-1, 1], [1, 0]],
         _ => &[[0, -1], [0, 1]],
     };
     let id_prefix = match kind {
@@ -214,6 +222,8 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
         "nmos" => "Q",
         "timedSwitch" => "SW",
         "pwm" | "dutyPwm" => "PWM",
+        "carrier" => "CAR",
+        "comparator" => "CMP",
         "voltmeter" => "VM",
         "voltageProbe" => "VP",
         "label" => "LABEL",
@@ -243,7 +253,7 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
             _ => None,
         },
         id_prefix,
-        voltage_source: matches!(kind, "dc" | "sine" | "pwm" | "dutyPwm"),
+        voltage_source: matches!(kind, "dc" | "sine"),
         duty_update_timing: (kind == "dutyPwm").then_some("cycleStart"),
         pin_kinds: match kind {
             "voltageProbe" => &[PinKind::VoltageProbe],
@@ -252,7 +262,10 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
             "constant" | "step" | "ramp" => &[SignalOutput],
             "sum" => &[SignalOutput],
             "sampler" | "gain" | "limiter" | "integrator" | "pi" => &[SignalInput, SignalOutput],
-            "dutyPwm" => &[Electrical, Electrical, SignalInput],
+            "pwm" | "carrier" => &[SignalOutput],
+            "dutyPwm" => &[SignalOutput, SignalInput],
+            "comparator" => &[SignalInput, SignalInput, SignalOutput],
+            "nmos" => &[Electrical, SignalInput, Electrical],
             _ => &[],
         },
     })

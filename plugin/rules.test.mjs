@@ -305,7 +305,7 @@ test("the control library, recording and wire styles follow the core layout", as
   assert.deepEqual(control.parts.map(part => [part.type, part.key]), [
     ["pwm", "P"], ["voltageSensor", undefined], ["currentSensor", undefined], ["constant", undefined],
     ["step", undefined], ["ramp", undefined], ["sum", undefined], ["gain", undefined], ["sampler", undefined], ["limiter", undefined],
-    ["integrator", undefined], ["pi", undefined], ["dutyPwm", undefined],
+    ["integrator", undefined], ["pi", undefined], ["carrier", undefined], ["comparator", undefined], ["dutyPwm", undefined],
   ]);
   assert.ok(categories.find(group => group.id === "switches").parts.some(part => part.type === "timedSwitch"));
   const future = libraryCategories({ controlKinds: ["futureBlock"] }).find(group => group.id === "control").parts.at(-1);
@@ -353,7 +353,7 @@ test("new control and switch types use the same display names in the library and
   const { layout } = await apply(await rc(), []);
   const entries = libraryCategories(layout).flatMap(group => group.parts);
   for (const [type, label] of [
-    ["integrator", "적분기"], ["pi", "PI 제어기"], ["dutyPwm", "듀티 입력 PWM"], ["timedSwitch", "시간 스위치"],
+    ["integrator", "적분기"], ["pi", "PI 제어기"], ["dutyPwm", "듀티 입력 PWM"], ["carrier", "캐리어"], ["comparator", "비교기"], ["timedSwitch", "시간 스위치"],
   ]) {
     assert.equal(entries.find(part => part.type === type)?.label, label);
     assert.equal(partLabel(type), label);
@@ -522,7 +522,7 @@ test("applying settings to all graphs copies grids and automatic choices, and ty
   const applied = applyToAll(graphs, 2, chosen);
   assert.deepEqual(applied[1].settings, chosen);
   for (const graph of applied) assert.deepEqual([graph.settings.major, graph.settings.minor], [false, true]);
-  // VC_V gets the typed range; the gate voltage keeps its own range but takes the automatic step.
+  // VC_V gets the typed range; the gate signal keeps its own range but takes the automatic step.
   assert.deepEqual(applied[0].settings.left, chosen.left);
   assert.deepEqual(applied[2].settings.left, axis(false, 0, 12, null));
   // An automatic right axis turns every right axis automatic.
@@ -610,7 +610,7 @@ test("the waveform window opens the newest completed run of the circuit folder a
     assert.equal(run.revision, sheet.revision);
     assert.equal(run.circuit, "buck.litzsim");
     assert.equal(run.pinned, false);
-    assert.deepEqual(run.channels.map(channel => channel.name), ["L1_A", "VC_V"]);
+    assert.deepEqual(run.channels.map(channel => channel.name), ["L1_A", "VC_V", "PWM_out"]);
     assert.equal(run.timeRange[0], 0);
 
     // Requests name the circuit file, so a core that did not start the run (after reopening Litzio) finds it.
