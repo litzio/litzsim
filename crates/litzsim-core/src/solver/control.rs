@@ -881,11 +881,8 @@ impl<'a> Control<'a> {
         self.outputs[id]
     }
 
-    pub(super) fn set_pwm_output(&mut self, index: usize, high: bool) -> bool {
-        let value = u8::from(high) as f64;
-        let changed = self.values[index] != value;
-        self.values[index] = value;
-        changed
+    pub(super) fn set_pwm_output(&mut self, index: usize, high: bool) {
+        self.values[index] = f64::from(high);
     }
 
     pub(super) fn gate_high(&self, id: &str, index: usize, time: f64) -> Result<bool, Error> {
@@ -961,6 +958,7 @@ impl<'a> Control<'a> {
                 time,
                 0.0,
                 Evaluation::Late,
+                &[],
                 include_unrecorded_changes,
                 &[],
                 None,
@@ -1033,6 +1031,7 @@ impl<'a> Control<'a> {
             0.0,
             0.0,
             Evaluation::Prepare,
+            clocks,
             false,
             &[],
             Some(&mut probe),
@@ -1043,15 +1042,26 @@ impl<'a> Control<'a> {
 
     pub(super) fn finish_initial(
         &mut self,
+        clocks: &[super::Clock<'_>],
         probe: &mut RightProbe<'a, '_>,
         sense: impl FnMut(&str, RecordQuantity) -> f64,
     ) -> Result<(), Error> {
-        self.evaluate(0.0, 0.0, Evaluation::Finish, false, &[], Some(probe), sense)?;
+        self.evaluate(
+            0.0,
+            0.0,
+            Evaluation::Finish,
+            clocks,
+            false,
+            &[],
+            Some(probe),
+            sense,
+        )?;
         Ok(())
     }
 
     pub(super) fn run_step(
         &mut self,
+        clocks: &[super::Clock<'_>],
         time: f64,
         h: f64,
         include_unrecorded_changes: bool,
@@ -1063,6 +1073,7 @@ impl<'a> Control<'a> {
             time,
             h,
             Evaluation::Accept,
+            clocks,
             include_unrecorded_changes,
             crossings,
             probe,
@@ -1075,6 +1086,7 @@ impl<'a> Control<'a> {
         time: f64,
         h: f64,
         crossings: &[super::ComparatorEdge],
+        clocks: &[super::Clock<'_>],
         probe: &mut RightProbe<'a, '_>,
         sense: impl FnMut(&str, RecordQuantity) -> f64,
     ) -> Result<bool, Error> {
@@ -1082,6 +1094,7 @@ impl<'a> Control<'a> {
             time,
             h,
             Evaluation::Observe,
+            clocks,
             false,
             crossings,
             Some(probe),
@@ -1112,6 +1125,7 @@ impl<'a> Control<'a> {
         time: f64,
         interval: f64,
         evaluation: Evaluation,
+        clocks: &[super::Clock<'_>],
         include_unrecorded_changes: bool,
         crossings: &[super::ComparatorEdge],
         mut probe: Option<&mut RightProbe<'a, '_>>,
@@ -1133,7 +1147,8 @@ impl<'a> Control<'a> {
                 block.equation,
                 Equation::Sum(_) | Equation::Gain(_) | Equation::Limiter { .. }
             );
-            if matches!(block.equation, Equation::Sampler | Equation::Pwm)
+            if matches!(block.equation, Equation::Sampler)
+                || clocks.is_empty() && matches!(block.equation, Equation::Pwm)
                 || evaluation == Evaluation::Observe && self.drives_power[index] && matches!(block.equation, Equation::Comparator)
                 || evaluation == Evaluation::Prepare && block.deferred
                 || evaluation == Evaluation::Finish && !block.deferred
@@ -1220,6 +1235,13 @@ impl<'a> Control<'a> {
                 self.late_affected[index] = true;
             }
             let input = |pin: usize| self.values[block.inputs[pin]];
+            let pwm_level = |duty| {
+                // Clocks and control outputs are compiled in circuit part order.
+                let slot = clocks
+                    .binary_search_by_key(&index, |clock| clock.output)
+                    .expect("compiled PWM");
+                f64::from(clocks[slot].right_level(time, duty))
+            };
             let value = match &mut block.equation {
                 Equation::Sensor(quantity, gain) => sense(block.id, *quantity) * *gain,
                 Equation::Constant(_)
@@ -1271,12 +1293,15 @@ impl<'a> Control<'a> {
                     output.clamp(*min, *max)
                 }
                 Equation::Comparator => u8::from(comparator_high) as f64,
+                Equation::Pwm => pwm_level(None),
                 Equation::DutyPwm { duty } => {
-                    let next = input(0).clamp(0.0, 1.0);
-                    *duty = next;
-                    continue;
+                    *duty = input(0).clamp(0.0, 1.0);
+                    if clocks.is_empty() {
+                        continue;
+                    }
+                    pwm_level(Some(*duty))
                 }
-                Equation::Sampler | Equation::Pwm => unreachable!("outputs updated separately"),
+                Equation::Sampler => unreachable!("output captured before evaluation"),
             };
             if !value.is_finite() {
                 if let Some(id) = self.resistance_consumers.get(&index) {
@@ -1376,6 +1401,7 @@ impl<'a> Control<'a> {
             time,
             time - start,
             Evaluation::RightProbe { preparing, output },
+            &[],
             false,
             &[],
             None,
@@ -1438,7 +1464,7 @@ impl<'a> Control<'a> {
         sense: impl FnMut(&str, RecordQuantity) -> f64,
         differences: &mut [f64],
     ) -> Result<(), Error> {
-        self.evaluate(time, h, Evaluation::Trial, false, &[], None, sense)?;
+        self.evaluate(time, h, Evaluation::Trial, &[], false, &[], None, sense)?;
         for (&output, difference) in self.comparators.iter().zip(differences) {
             *difference = self.difference(output);
         }

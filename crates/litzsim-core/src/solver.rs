@@ -272,6 +272,7 @@ pub fn simulate_with_details(
             }
             control.capture(time, false, read)?;
             control.finish_initial(
+                &clocks,
                 &mut |control, output, start| {
                     probe_right_gate(
                         control,
@@ -352,8 +353,15 @@ pub fn simulate_with_details(
                     control, &devices, &clocks, size, output, start, start, probe_end,
                 )
             };
-            control_changed |=
-                control.run_step(time, h, at_stop, &crossings, Some(&mut probe), read)?;
+            control_changed |= control.run_step(
+                &clocks,
+                time,
+                h,
+                at_stop,
+                &crossings,
+                Some(&mut probe),
+                read,
+            )?;
             let mut latched = false;
             for &(id, index, input) in &sampled_clocks {
                 let clock = &mut clocks[index];
@@ -444,17 +452,6 @@ pub fn simulate_with_details(
                 .iter()
                 .zip(&physical_clocks)
                 .any(|(clock, &physical)| physical && clock.fixed_switches(sample.interior, right));
-        if let Some(control) = &mut control {
-            for clock in &clocks {
-                let interior = if control.drives_power(clock.output) {
-                    right
-                } else {
-                    (time + next.min(clock.next_edge(time))) / 2.0
-                };
-                let changed = control.set_pwm_output(clock.output, clock.is_high(interior));
-                control_changed |= changed && !control.drives_power(clock.output);
-            }
-        }
         if switching {
             let switches: Vec<_> = devices.iter().map(|d| (d.driven, d.conducting)).collect();
             let limit = Sample {
@@ -623,7 +620,7 @@ fn record_observations<'a>(
                 grid_end(at),
             )
         };
-        changed |= trial.observe(next, next - start, &edges, &mut probe, &read)?;
+        changed |= trial.observe(next, next - start, &edges, clocks, &mut probe, &read)?;
         let mut latched = false;
         for (clock, &physical) in clocks.iter_mut().zip(physical_clocks) {
             if physical {
@@ -638,8 +635,6 @@ fn record_observations<'a>(
                     latched = true;
                 }
             }
-            let right = (next + end.min(clock.next_edge(next))) / 2.0;
-            changed |= trial.set_pwm_output(clock.output, clock.is_high(right));
         }
         if latched {
             changed |= trial.capture_after_latch(next, false, &read)?;
@@ -1116,6 +1111,27 @@ impl<'a> Clock<'a> {
         self.sampled
             .as_ref()
             .map_or_else(|| self.pulse.is_high(interior), |duty| duty.high)
+    }
+
+    // Publish the outgoing level in signal dependency order. The real latch
+    // advances after evaluation, when its duty and all left SOCs are known.
+    fn right_level(&self, time: f64, duty: Option<f64>) -> bool {
+        if let Some(duty) = duty {
+            let mut preview = self.clone();
+            if time == 0.0 {
+                preview.latch_initial(duty);
+            } else {
+                preview.advance(time, duty);
+            }
+            preview.is_high(time)
+        } else {
+            let edge = self.pulse.next_edge(time);
+            self.pulse.is_high(if edge.is_finite() {
+                time.midpoint(edge)
+            } else {
+                time
+            })
+        }
     }
 
     fn fixed_switches(&self, left: f64, right: f64) -> bool {

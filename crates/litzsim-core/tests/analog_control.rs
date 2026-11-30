@@ -1401,6 +1401,116 @@ fn observation_soc_preserves_sampled_ramp_and_step_integral_bits() {
 }
 
 #[test]
+fn observation_sources_update_downstream_before_the_next_soc() {
+    let block = |kind: &str, parameters: Value| json!({"type":kind,"parameters":parameters,"record":{"output":true}});
+    let sampler = |phase| {
+        block(
+            "sampler",
+            json!({"soc":{"mode":"fixed","frequency_Hz":100000,"phase":phase}}),
+        )
+    };
+    for (kind, expected) in [
+        ("pwm", 0.0),
+        ("dutyPwm", 0.0),
+        ("step", 1.0),
+        ("ramp", 0.75),
+        ("comparator", 1.0),
+        ("carrier", 0.0),
+    ] {
+        let mut v: Value =
+            serde_json::from_str(include_str!("../../../examples/rc.litzsim")).unwrap();
+        v["parts"]["SRC"] = match kind {
+            "pwm" => block(kind, json!({"frequency_Hz":100000,"duty":0.3})),
+            "dutyPwm" => {
+                v["parts"]["D"] = block("constant", json!({"value":0.3}));
+                v["nets"]["duty"] = json!(["D.out", "SRC.duty"]);
+                block(kind, json!({"frequency_Hz":100000}))
+            }
+            "step" => block(kind, json!({"stepTime_s":3e-6,"before":0,"after":1})),
+            "ramp" => block(
+                kind,
+                json!({"startTime_s":0,"slope_per_s":250000,"finalValue":0.75}),
+            ),
+            "comparator" => {
+                v["parts"]["RAMP"] = block(
+                    "ramp",
+                    json!({"startTime_s":0,"slope_per_s":250000,"finalValue":2}),
+                );
+                v["parts"]["REF"] = block("constant", json!({"value":0.75}));
+                v["nets"]["plus"] = json!(["RAMP.out", "SRC.plus"]);
+                v["nets"]["minus"] = json!(["REF.out", "SRC.minus"]);
+                block(kind, json!({}))
+            }
+            "carrier" => carrier(1, 100000.0, 0.7),
+            _ => unreachable!(),
+        };
+        v["parts"]["GAIN"] = block("gain", json!({"gain":2}));
+        v["parts"]["SUM"] = block("sum", json!({"inputs":"++","iconShape":"round"}));
+        v["parts"]["BIAS"] = block("constant", json!({"value":0.25}));
+        v["parts"]["LIM"] = block("limiter", json!({"min":0.125,"max":0.875}));
+        v["nets"]["raw"] = json!(["SRC.out", "GAIN.in", "SUM.in1", "LIM.in", "DIRECT.in"]);
+        v["nets"]["bias"] = json!(["BIAS.out", "SUM.in2"]);
+        // After a reset the carrier is already rising again. Sample before
+        // the next fine grid tick so both runs see the held reset value.
+        let phase = if kind == "carrier" { 0.305 } else { 0.5 };
+        for (z, driver) in [
+            ("DIRECT", "SRC"),
+            ("SCALED", "GAIN"),
+            ("ADDED", "SUM"),
+            ("LIMITED", "LIM"),
+        ] {
+            v["parts"][z] = sampler(phase);
+            if z != "DIRECT" {
+                v["nets"][z] = json!([format!("{driver}.out"), format!("{z}.in")]);
+            }
+        }
+        if matches!(kind, "pwm" | "dutyPwm") {
+            for (z, net) in [("EDGE_RAW", "raw"), ("EDGE_GAIN", "SCALED")] {
+                v["parts"][z] = sampler(0.3);
+                v["nets"][net]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!(format!("{z}.in")));
+            }
+        }
+        let mut reference = None;
+        for (step, extra) in [(1e-6, false), (10e-6, false), (10e-6, true)] {
+            let mut v = v.clone();
+            v["simulation"] = json!({"timeStep_s":step,"stopTime_s":20e-6});
+            if extra {
+                v["parts"]["EXTRA"] = sampler(0.4);
+                v["nets"]["raw"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!("EXTRA.in"));
+            }
+            let wave = simulate(&document(&v), || false).unwrap();
+            let right_at = |at: f64| wave.rows().rfind(|r| (r[0] - at).abs() < 1e-18).unwrap();
+            let samples = ["DIRECT_out", "SCALED_out", "ADDED_out", "LIMITED_out"]
+                .map(|name| right_at(phase / 100000.0)[column(&wave, name)]);
+            let levels = [
+                expected,
+                2.0 * expected,
+                expected + 0.25,
+                f64::clamp(expected, 0.125, 0.875),
+            ];
+            assert_eq!(samples, levels, "{kind} {step} {extra}");
+            assert_eq!(reference.get_or_insert(samples), &samples);
+            let edge = right_at(3e-6);
+            if matches!(kind, "pwm" | "dutyPwm") {
+                assert_eq!(edge[column(&wave, "EDGE_RAW_out")], 1.0);
+                assert_eq!(edge[column(&wave, "EDGE_GAIN_out")], 2.0);
+            }
+            assert_eq!(
+                edge[column(&wave, "GAIN_out")],
+                2.0 * expected,
+                "{kind} right gain"
+            );
+        }
+    }
+}
+
+#[test]
 fn rc_observation_reads_the_trial_voltage_without_committing_the_half_step() {
     let mut v: Value = serde_json::from_str(include_str!("../../../examples/rc.litzsim")).unwrap();
     v["simulation"] = json!({"timeStep_s":1e-5,"stopTime_s":15e-6});
