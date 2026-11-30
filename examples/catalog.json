@@ -8,5 +8,15 @@
     "file": "buck-dual-loop.litzsim",
     "title": "폐루프(이중루프) 벅 컨버터",
     "description": "PWM 게이트 신호와 전압·전류 제어 루프의 소프트스타트 및 부하 계단 응답을 관찰합니다."
+  },
+  {
+    "file": "buck-analog-open-loop.litzsim",
+    "title": "아날로그 개루프 벅 컨버터",
+    "description": "상수 지령과 캐리어를 비교하여 NMOS를 구동합니다."
+  },
+  {
+    "file": "buck-analog-pi.litzsim",
+    "title": "아날로그 PI 폐루프 벅 컨버터",
+    "description": "출력 전압 센서를 PI 제어 경로에 직결하고 10 ms 부하 계단 응답을 관찰합니다."
   }
 ]

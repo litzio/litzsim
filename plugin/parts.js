@@ -81,7 +81,6 @@ export const PARAMETERS = {
   amplitude_V: ["진폭", "V"],
   frequency_Hz: ["주파수", "Hz"],
   duty: ["듀티비", ""],
-  waveform: ["파형 (0 삼각파, 1 상승 톱니파)", ""],
   amplitude_pp: ["피크 간 진폭", ""],
   offset: ["중심 오프셋", ""],
   phase: ["위상 (주기)", ""],

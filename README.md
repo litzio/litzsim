@@ -206,8 +206,8 @@ Litzio 화면의 **측정 → 노드 전압계** 또는 `N`으로 배치한 뒤,
 | `nmos` | `Q` | `d`, `s` | `g` | — | 게이트 신호 1에서 채널을 닫습니다. 게이트 신호 0에서도 바디 다이오드는 소스→드레인 방향으로 도통할 수 있습니다. |
 | `pwm` | `PWM` | — | — | `out` | 양의 `frequency_Hz`, 0보다 크고 1보다 작은 `duty`로 0/1을 출력합니다. |
 | `dutyPwm` | `PWM` | — | `duty` | `out` | 양의 `frequency_Hz`를 지정합니다. 주기 시작에 듀티를 반영하며 0/1을 출력합니다. |
-| `carrier` | `CAR` | — | — | `out` | `waveform`은 삼각파 0 또는 상승 톱니파 1입니다. `frequency_Hz`와 피크 간 진폭 `amplitude_pp`는 양수이고 `offset`은 파형의 중심입니다. `phase`는 [0, 1) 주기 단위이며 양수이면 파형이 앞당겨집니다. 기본값은 삼각파, 100 kHz, 진폭 1, 중심 0.5, 위상 0입니다. |
-| `comparator` | `CMP` | — | `plus`, `minus` | `out` | `plus > minus`이면 1, 동률을 포함한 나머지는 0을 출력합니다. |
+| `carrier` | `CAR` | — | — | `out` | `waveform`은 삼각파 0 또는 상승 톱니파 1입니다. `frequency_Hz`와 피크 간 진폭 `amplitude_pp`는 양수이고 `offset`은 파형의 중심입니다. `phase`는 [0, 1) 주기 단위이며 양수이면 파형이 앞당겨집니다. 기본값은 삼각파, 100 kHz, 진폭 1, 중심 0.5, 위상 0입니다. 플러그인 속성에서 파형을 선택하고 나머지 값을 편집하면 도면 기호에도 선택한 파형이 표시됩니다. |
+| `comparator` | `CMP` | — | `plus`, `minus` | `out` | `plus > minus`이면 1, 동률을 포함한 나머지는 0을 출력합니다. 도면에서 두 입력을 +와 −로 표시합니다. |
 
 NMOS를 구동하려면 `pwm`, `dutyPwm` 또는 `comparator`의 `out`을 `g`에 연결합니다. 개루프 비교기 구동은 지령을 `plus`, 캐리어를 `minus`에 연결합니다. 시각 0에 게이트를 정한 뒤, 각 수락된 적분 스텝 끝에서 비교하고 다음 구간에 새 게이트를 적용합니다. 격자 사이의 캐리어 교차나 리셋은 스텝을 분할하지 않습니다. 비교기 구동을 사용하는 회로에서는 명시 제어 태스크, 샘플러, 듀티 입력 PWM을 함께 쓸 수 없습니다. 독립 고정 듀티 PWM은 예정 에지에 스텝을 분할합니다. 비교기 게이트가 종료점에서 바뀌면 오른쪽 해를 진단하고 왼쪽·오른쪽 두 행을 기록합니다.
 
@@ -355,7 +355,10 @@ $run = & $cli start buck-probe.litzsim | ConvertFrom-Json
 
 ## 기본 예제
 
-플러그인 패키지에는 [개루프 벅 컨버터](examples/buck.litzsim)와 [폐루프(이중루프) 벅 컨버터](examples/buck-dual-loop.litzsim)가 항상 포함됩니다. 앞으로 기능을 추가할 때는 해당 기능을 보여 주는 예제도 함께 담습니다.
+플러그인 패키지에는 [개루프 벅 컨버터](examples/buck.litzsim)와 [폐루프(이중루프) 벅 컨버터](examples/buck-dual-loop.litzsim)가 항상 포함됩니다. 제어 라이브러리와 빠른 삽입에서 캐리어와 비교기를 검색할 수 있습니다. 두 아날로그 예제도 플러그인의 예제 메뉴에서 열 수 있습니다.
+
+- [아날로그 개루프 벅](examples/buck-analog-open-loop.litzsim)은 100 kHz 상승 톱니파와 5/12 상수 지령을 비교해 NMOS를 구동합니다. `litzsim run examples/buck-analog-open-loop.litzsim buck-analog-open-loop.litzwave`로 실행하고 `CAR1_out`, `CMD_out`, `CMP1_out`, `VC_V`, `L1_A`를 확인할 수 있습니다.
+- [아날로그 PI 폐루프 벅](examples/buck-analog-pi.litzsim)은 출력 전압 센서를 합산 블록에 직결하고, PI 출력으로 비교기를 구동해 5 V를 추종합니다. 10 ms에 5 Ω이 병렬 연결됩니다. `litzsim run examples/buck-analog-pi.litzsim buck-analog-pi.litzwave`로 실행하고 `VC_V`와 `L1_A`에서 부하 계단 응답을 확인할 수 있습니다.
 
 회로 화면 위의 **예제**에서 선택하면 저장하지 않은 새 회로가 열립니다. 현재 회로에 저장하지 않은 변경이 있으면 열기 전에 확인합니다. 실행하려면 먼저 사용자 폴더에 저장하세요. 설치 폴더의 예제 원본은 그대로 유지되며 실행 결과는 저장한 회로 쪽에 생성됩니다.
 

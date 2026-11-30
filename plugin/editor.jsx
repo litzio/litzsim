@@ -305,7 +305,11 @@ function Properties({ ui, sheet, selectedId, busy, selectPart, edit, rename, edi
         parameters={part.parameters} disabled={busy} commit={editSumParameter} />
         : part.type === "sampler" ? <SamplerProperties ui={ui} soc={part.parameters.soc}
           id={selectedId} parts={sheet.document.parts} disabled={busy} edit={edit} />
-        : Object.entries(part.parameters).map(([name, value]) => <NumberField key={name} ui={ui} owner={selectedId}
+        : Object.entries(part.parameters).map(([name, value]) => name === "waveform" && part.type === "carrier"
+          ? <ui.Select key={name} label="파형" value={String(value)} disabled={busy}
+            options={[{ value: "0", label: "삼각파" }, { value: "1", label: "상승 톱니파" }]}
+            onValueChange={next => edit([{ op: "setParameter", id: selectedId, key: name, value: Number(next) }])} />
+          : <NumberField key={name} ui={ui} owner={selectedId}
         name={name} text={(PARAMETERS[name] ?? [name])[0]} unit={(PARAMETERS[name] ?? [name, ""])[1]} value={value}
         disabled={busy} onCommit={(key, next) => edit([{ op: "setParameter", id: selectedId, key, value: next }])} />)}
     </div>}

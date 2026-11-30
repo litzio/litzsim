@@ -87,7 +87,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn package_copies_both_default_examples_and_catalog() {
+    fn package_copies_default_and_analog_examples_with_catalog() {
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples");
         let output =
             std::env::temp_dir().join(format!("litzsim-example-package-{}", std::process::id()));
@@ -96,7 +96,12 @@ mod tests {
             copy_examples(&source, &output)?;
             let catalog: Vec<Value> =
                 serde_json::from_slice(&fs::read(output.join("catalog.json"))?)?;
-            for file in ["buck.litzsim", "buck-dual-loop.litzsim"] {
+            for file in [
+                "buck.litzsim",
+                "buck-dual-loop.litzsim",
+                "buck-analog-open-loop.litzsim",
+                "buck-analog-pi.litzsim",
+            ] {
                 assert!(catalog.iter().any(|entry| entry["file"] == file));
                 assert_eq!(fs::read(output.join(file))?, fs::read(source.join(file))?);
             }

@@ -415,7 +415,13 @@ fn check_geometry(document: &Document, result: &Layout<'_>) {
 
 #[test]
 fn examples_are_connected_clear_and_deterministic() {
-    for bytes in [RC, RLC, BUCK] {
+    for bytes in [
+        RC,
+        RLC,
+        BUCK,
+        include_bytes!("../../../../examples/buck-analog-open-loop.litzsim"),
+        include_bytes!("../../../../examples/buck-analog-pi.litzsim"),
+    ] {
         let document = Document::from_bytes(bytes).unwrap();
         let result = layout(&document);
         assert!(result.issues.is_empty(), "{:?}", result.issues);
