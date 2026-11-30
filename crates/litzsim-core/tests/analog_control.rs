@@ -458,6 +458,111 @@ fn reversed_sawtooth_with_faster_integrator_stays_off() {
 }
 
 #[test]
+fn roots_at_interval_start_apply_the_right_gate_without_an_extra_step() {
+    let mut failures = Vec::new();
+    for start in [0.0, PERIOD] {
+        for step in [1e-6, 0.5e-6] {
+            for (cause, expected) in [
+                ("reset normal", 0.0),
+                ("reset reverse", 1.0),
+                ("ramp", 1.0),
+                ("integrator", 1.0),
+                ("equal constants", 0.0),
+            ] {
+                let mut value = reversed_sawtooth();
+                if cause != "reset reverse" {
+                    value["nets"]["carrier"] = json!(["CAR1.out", "CMP1.minus"]);
+                    value["nets"]["command"] = json!(["CMD.out", "CMP1.plus"]);
+                }
+                match cause {
+                    "ramp" => {
+                        value["parts"]["CAR1"] =
+                            json!({"type":"constant","parameters":{"value":0}});
+                        value["parts"]["CMD"] = json!({"type":"ramp","parameters":{"startTime_s":start,"slope_per_s":1000,"finalValue":1}});
+                    }
+                    "integrator" => {
+                        value["parts"]["CMD"] = json!({"type":"integrator","parameters":{"initialValue":0,"min":0,"max":1}});
+                        value["parts"]["K"] = json!({"type":"step","parameters":{"stepTime_s":start,"before":0,"after":200000}});
+                        value["nets"]["slope"] = json!(["K.out", "CMD.in"]);
+                        if start > 0.0 {
+                            // Match the accumulated value at the activation
+                            // boundary, so the positive-start case is a tie too.
+                            value["parts"]["CMD"]["parameters"]["max"] = json!(2.0);
+                            let tick = (start / step).round();
+                            let elapsed = tick * step - (tick - 1.0) * step;
+                            value["parts"]["REF"] = json!({"type":"step","parameters":{"stepTime_s":start,"before":0,"after":200000.0*elapsed}});
+                            value["parts"]["SUM"] = json!({"type":"sum","parameters":{"inputs":"++","iconShape":"round"}});
+                            value["nets"]["carrier"] = json!(["CAR1.out", "SUM.in1"]);
+                            value["nets"]["threshold"] = json!(["REF.out", "SUM.in2"]);
+                            value["nets"]["comparison"] = json!(["SUM.out", "CMP1.minus"]);
+                        }
+                    }
+                    "equal constants" => {
+                        value["parts"]["CAR1"] =
+                            json!({"type":"constant","parameters":{"value":0}});
+                    }
+                    _ => {}
+                }
+                value["simulation"] = json!({"timeStep_s":step,"stopTime_s":3.0*PERIOD});
+                // Make the first period remain off so the positive-start case
+                // actually transitions at the second carrier reset.
+                if cause == "reset reverse" && start > 0.0 {
+                    value["parts"]["CMD"] = json!({"type":"step","parameters":{"stepTime_s":start,"before":1,"after":0}});
+                }
+                match simulate(&document(&value), || false) {
+                    Ok(wave) => {
+                        let gate = column(&wave, "CMP1_out");
+                        let duty = wave
+                            .rows()
+                            .zip(wave.rows().skip(1))
+                            .map(|(a, b)| {
+                                a[gate] * (b[0].min(start + PERIOD) - a[0].max(start)).max(0.0)
+                                    / PERIOD
+                            })
+                            .sum::<f64>();
+                        let extra_boundary = wave
+                            .rows()
+                            .any(|row| row[0] > start && row[0] < start + 1e-15);
+                        if (duty - expected).abs() > 1e-12 || extra_boundary {
+                            failures.push(format!(
+                                "{cause} {start:e} {step:e}: duty {duty}, expected {expected}, extra boundary {extra_boundary}"
+                            ));
+                        }
+                    }
+                    Err(error) => failures.push(format!("{cause} {start:e} {step:e}: {error}")),
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+fn resolved_roots_near_interval_start_remain_separate() {
+    for start in [0.0, PERIOD] {
+        for step in [1e-6, 0.5e-6] {
+            for (reference, delay) in [(3e-10, 0.3e-12), (1e-9, 1e-12)] {
+                let mut value = buck(10, true, 1);
+                value["simulation"] = json!({"timeStep_s":step,"stopTime_s":3.0*PERIOD});
+                value["parts"]["CAR1"] =
+                    json!({"type":"constant","parameters":{"value":reference}});
+                value["parts"]["CMD"] = json!({"type":"ramp","parameters":{"startTime_s":start,"slope_per_s":1000,"finalValue":1}});
+                let wave = simulate(&document(&value), || false).unwrap();
+                let [(at, high)] = gate_edges(&wave, "CMP1_out")[..] else {
+                    panic!("expected one rising edge")
+                };
+                assert_eq!(high, 1.0);
+                assert!(
+                    at > start && (at - start - delay).abs() < 1e-16,
+                    "{at:e} vs {:e}",
+                    start + delay
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn ramp_and_triangle_cross_within_a_step() {
     let mut value = buck(10, true, 1);
     value["simulation"]["stopTime_s"] = json!(9e-6);

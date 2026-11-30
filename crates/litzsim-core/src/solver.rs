@@ -20,6 +20,14 @@ const SWITCH_EPSILON: f64 = 1e-12;
 /// Fraction of the next interval used to settle switch states at an edge.
 const EDGE_SETTLE: f64 = 1e-6;
 
+// Keep origin probes well below independently scheduled sub-picosecond
+// transitions, but away from the vanishing steps of a relative-only search.
+const MIN_ROOT_INTERVAL: f64 = 1.0 / (1_u64 << 60) as f64;
+
+fn right_probe_time(start: f64) -> f64 {
+    start + MIN_ROOT_INTERVAL.max(2.0 * CLOCK_EPSILON * start)
+}
+
 /// Treat roundoff-separated clock boundaries as one event.
 fn same_clock_time(a: f64, b: f64) -> bool {
     let difference = (a - b).abs();
@@ -253,7 +261,12 @@ pub fn simulate_with_details(
                 control.preserve_pwm_inputs(id);
             }
             control.capture(time, false, read)?;
-            control.finish_initial(read)?;
+            control.finish_initial(
+                &mut |control, output, start| {
+                    probe_right_gate(control, &devices, &clocks, size, output, start)
+                },
+                read,
+            )?;
             let mut changed = false;
             for &(id, clock, input) in &initial_pending {
                 let duty = control.duty(input);
@@ -309,7 +322,11 @@ pub fn simulate_with_details(
                 }
             }
             control_changed |= control.capture(time, at_stop, read)?;
-            control_changed |= control.run_step(time, h, at_stop, &crossings, read)?;
+            let mut probe = |control: &Control<'_>, output, start| {
+                probe_right_gate(control, &devices, &clocks, size, output, start)
+            };
+            control_changed |=
+                control.run_step(time, h, at_stop, &crossings, Some(&mut probe), read)?;
             let mut latched = false;
             for &(id, index, input) in &sampled_clocks {
                 let clock = &mut clocks[index];
@@ -480,6 +497,30 @@ fn apply_resistances(
     changed
 }
 
+fn probe_right_gate(
+    control: &Control<'_>,
+    devices: &[Device<'_>],
+    clocks: &[Clock<'_>],
+    size: usize,
+    output: usize,
+    start: f64,
+) -> Result<bool, Error> {
+    let mut trial_devices = devices.to_vec();
+    let mut trial_system = System::new(size);
+    solve_sample(
+        &mut trial_devices,
+        &mut trial_system,
+        clocks,
+        Sample::step(right_probe_time(start), start),
+    )?;
+    control.probe_comparator(
+        output,
+        start,
+        false,
+        read_for_devices(&trial_devices, &trial_system.rhs),
+    )
+}
+
 struct ComparatorEdge {
     output: usize,
     high: bool,
@@ -586,13 +627,15 @@ impl<'a> EdgeSearch<'a> {
                     continue;
                 }
                 let mut candidate = left + (right - left) * (before / (before - after));
-                while !same_clock_time(left, right) {
+                let first_probe = start + MIN_ROOT_INTERVAL;
+                while !same_clock_time(left, right) && right > first_probe {
                     if candidate <= left || candidate >= right {
                         candidate = left + (right - left) * 0.5;
                         if candidate <= left || candidate >= right {
                             break;
                         }
                     }
+                    candidate = candidate.max(first_probe);
                     self.evaluate(control, devices, clocks, start, candidate)?;
                     let difference = old_side(self.differences[index]);
                     if difference >= 0.0 {
@@ -611,7 +654,7 @@ impl<'a> EdgeSearch<'a> {
                         left + (right - left) * 0.5
                     };
                 }
-                if !same_clock_time(start, right) {
+                if !same_clock_time(start, right) && !(start == 0.0 && right <= MIN_ROOT_INTERVAL) {
                     let edge = if same_clock_time(right, end) {
                         end
                     } else {

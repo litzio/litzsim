@@ -396,6 +396,7 @@ enum Evaluation {
     Accept,
     Late,
     Trial,
+    RightProbe { preparing: bool, output: usize },
 }
 
 fn midpoint(on: bool, duty: f64) -> f64 {
@@ -453,6 +454,9 @@ pub(super) struct Control<'a> {
     samplers: Vec<Sampler>,
     captures: Vec<(usize, f64)>,
 }
+
+pub(super) type RightProbe<'a, 'b> =
+    dyn FnMut(&Control<'a>, usize, f64) -> Result<bool, Error> + 'b;
 
 impl<'a> Control<'a> {
     pub(super) fn compile(
@@ -822,6 +826,7 @@ impl<'a> Control<'a> {
                 Evaluation::Late,
                 include_unrecorded_changes,
                 &[],
+                None,
                 |_, _| unreachable!("late evaluation uses already evaluated sensors"),
             )?)
     }
@@ -876,17 +881,29 @@ impl<'a> Control<'a> {
     }
 
     pub(super) fn prepare_initial(&mut self) -> Result<(), Error> {
-        self.evaluate(0.0, 0.0, Evaluation::Prepare, false, &[], |_, _| {
-            unreachable!("sensor-independent block")
-        })?;
+        let mut probe = |control: &Self, output, start| {
+            control.probe_comparator(output, start, true, |_, _| {
+                unreachable!("sensor-independent block")
+            })
+        };
+        self.evaluate(
+            0.0,
+            0.0,
+            Evaluation::Prepare,
+            false,
+            &[],
+            Some(&mut probe),
+            |_, _| unreachable!("sensor-independent block"),
+        )?;
         Ok(())
     }
 
     pub(super) fn finish_initial(
         &mut self,
+        probe: &mut RightProbe<'a, '_>,
         sense: impl FnMut(&str, RecordQuantity) -> f64,
     ) -> Result<(), Error> {
-        self.evaluate(0.0, 0.0, Evaluation::Finish, false, &[], sense)?;
+        self.evaluate(0.0, 0.0, Evaluation::Finish, false, &[], Some(probe), sense)?;
         Ok(())
     }
 
@@ -896,6 +913,7 @@ impl<'a> Control<'a> {
         h: f64,
         include_unrecorded_changes: bool,
         crossings: &[super::ComparatorEdge],
+        probe: Option<&mut RightProbe<'a, '_>>,
         sense: impl FnMut(&str, RecordQuantity) -> f64,
     ) -> Result<bool, Error> {
         self.evaluate(
@@ -904,6 +922,7 @@ impl<'a> Control<'a> {
             Evaluation::Accept,
             include_unrecorded_changes,
             crossings,
+            probe,
             sense,
         )
     }
@@ -915,10 +934,18 @@ impl<'a> Control<'a> {
         evaluation: Evaluation,
         include_unrecorded_changes: bool,
         crossings: &[super::ComparatorEdge],
+        mut probe: Option<&mut RightProbe<'a, '_>>,
         mut sense: impl FnMut(&str, RecordQuantity) -> f64,
     ) -> Result<bool, Error> {
+        let trial = matches!(
+            evaluation,
+            Evaluation::Trial | Evaluation::RightProbe { .. }
+        );
         let mut changed = false;
         for &index in &self.order {
+            if matches!(evaluation, Evaluation::RightProbe { output, .. } if index == output) {
+                break;
+            }
             let block = &self.blocks[index];
             let passthrough = matches!(
                 block.equation,
@@ -927,8 +954,16 @@ impl<'a> Control<'a> {
             if matches!(block.equation, Equation::Sampler | Equation::Pwm)
                 || evaluation == Evaluation::Prepare && block.deferred
                 || evaluation == Evaluation::Finish && !block.deferred
-                || evaluation == Evaluation::Trial
-                    && (!self.trial_inputs[index] || block.clock.is_some())
+                || trial && (!self.trial_inputs[index] || block.clock.is_some())
+                || matches!(evaluation, Evaluation::RightProbe { .. })
+                    && matches!(block.equation, Equation::Comparator)
+                || matches!(
+                    evaluation,
+                    Evaluation::RightProbe {
+                        preparing: true,
+                        ..
+                    }
+                ) && block.deferred
                 || evaluation == Evaluation::Late
                     && block.clock.is_none()
                     && (!passthrough
@@ -939,11 +974,24 @@ impl<'a> Control<'a> {
             {
                 continue;
             }
-            let reset_right_high = evaluation != Evaluation::Trial
-                && matches!(block.equation, Equation::Comparator)
-                && self.comparators.binary_search(&index).is_ok()
-                && self.values[block.inputs[0]] == self.values[block.inputs[1]]
-                && self.reset_right_high(index, time);
+            let mut comparator_high = false;
+            if matches!(block.equation, Equation::Comparator) {
+                let difference = self.difference(index);
+                comparator_high = if let Some(edge) = crossings
+                    .iter()
+                    .find(|edge| edge.output == index && edge.difference == difference)
+                {
+                    edge.high
+                } else if difference == 0.0
+                    && let Some(probe) = &mut probe
+                    && self.comparators.binary_search(&index).is_ok()
+                    && (self.nonlinear_search || !self.search_sources.is_empty())
+                {
+                    probe(self, index, time)?
+                } else {
+                    difference > 0.0
+                };
+            }
             let block = &mut self.blocks[index];
             let (eval_time, interval) = if let Some(clock) = &mut block.clock {
                 let nominal = clock.next();
@@ -1010,14 +1058,7 @@ impl<'a> Control<'a> {
                     }
                     output.clamp(*min, *max)
                 }
-                Equation::Comparator => {
-                    let difference = input(0) - input(1);
-                    let high = crossings
-                        .iter()
-                        .find(|edge| edge.output == index && edge.difference == difference)
-                        .map_or(difference > 0.0 || reset_right_high, |edge| edge.high);
-                    u8::from(high) as f64
-                }
+                Equation::Comparator => u8::from(comparator_high) as f64,
                 Equation::DutyPwm { duty } => {
                     let next = input(0).clamp(0.0, 1.0);
                     *duty = next;
@@ -1042,114 +1083,25 @@ impl<'a> Control<'a> {
         Ok(changed)
     }
 
-    // Override a reset tie only when both right slopes are known.
-    // In particular, a stateful output evaluated at every step can move.
-    fn reset_right_high(&self, output: usize, time: f64) -> bool {
-        if !self
-            .search_sources
-            .iter()
-            .any(|&index| self.blocks[index].equation.saw_resets_at(time))
-        {
-            return false;
-        }
-        let mut slopes = vec![None; self.blocks.len()];
-        for &index in &self.order {
-            if index == output {
-                break;
-            }
-            let block = &self.blocks[index];
-            if self.trial_inputs[index] {
-                slopes[index] = if block.clock.is_some() {
-                    Some((0.0, false))
-                } else {
-                    self.right_slope(block, time, &slopes)
-                };
-            }
-        }
-        let inputs = &self.blocks[output].inputs;
-        matches!((slopes[inputs[0]], slopes[inputs[1]]),
-            (Some((plus, plus_reset)), Some((minus, minus_reset)))
-                if (plus_reset || minus_reset) && plus > minus)
-    }
-
-    fn right_slope(
+    pub(super) fn probe_comparator(
         &self,
-        block: &Block<'_>,
-        time: f64,
-        slopes: &[Option<(f64, bool)>],
-    ) -> Option<(f64, bool)> {
-        let result = match &block.equation {
-            Equation::Carrier {
-                sawtooth,
-                frequency,
-                amplitude,
-                phase,
-                ..
-            } => {
-                let cycles = time * frequency + phase;
-                let reset = same_clock_time(time, (cycles.round() - phase) / frequency);
-                if *sawtooth {
-                    (frequency * amplitude, reset)
-                } else {
-                    let peak =
-                        same_clock_time(time, ((cycles - 0.5).round() + 0.5 - phase) / frequency);
-                    let direction = if !reset && (peak || cycles.fract() > 0.5) {
-                        -2.0
-                    } else {
-                        2.0
-                    };
-                    (direction * frequency * amplitude, false)
-                }
-            }
-            Equation::Ramp {
-                start,
-                slope,
-                final_value,
-            } => {
-                let end = start + final_value / slope;
-                if *final_value != 0.0
-                    && (*start <= time || same_clock_time(*start, time))
-                    && time < end
-                    && !same_clock_time(time, end)
-                {
-                    (*slope, false)
-                } else {
-                    (0.0, false)
-                }
-            }
-            Equation::Sum(signs) => signs.iter().zip(&block.inputs).try_fold(
-                (0.0, false),
-                |(total, reset), (sign, &input)| {
-                    let (slope, source_reset) = slopes[input]?;
-                    Some((total + sign * slope, reset || source_reset))
-                },
-            )?,
-            Equation::Gain(gain) => {
-                let (slope, reset) = slopes[block.inputs[0]]?;
-                (gain * slope, reset)
-            }
-            Equation::Limiter { min, max } => {
-                let input = block.inputs[0];
-                let value = self.values[input];
-                let (slope, reset) = slopes[input]?;
-                if value < *min
-                    || value > *max
-                    || value == *min && slope < 0.0
-                    || value == *max && slope > 0.0
-                {
-                    (0.0, reset)
-                } else {
-                    (slope, reset)
-                }
-            }
-            Equation::Constant(_)
-            | Equation::Step { .. }
-            | Equation::Sampler
-            | Equation::Pwm
-            | Equation::DutyPwm { .. } => (0.0, false),
-            _ => return None,
-        };
-        result.0.is_finite().then_some(result)
+        output: usize,
+        start: f64,
+        preparing: bool,
+        sense: impl FnMut(&str, RecordQuantity) -> f64,
+    ) -> Result<bool, Error> {
+        let time = super::right_probe_time(start);
+        let mut trial = self.clone();
+        trial.evaluate(
+            time,
+            time - start,
+            Evaluation::RightProbe { preparing, output },
+            false,
+            &[],
+            None,
+            sense,
+        )?;
+        Ok(trial.difference(output) > 0.0)
     }
 
     pub(super) fn reset_trial(&mut self, accepted: &Self) {
@@ -1193,7 +1145,7 @@ impl<'a> Control<'a> {
         sense: impl FnMut(&str, RecordQuantity) -> f64,
         differences: &mut [f64],
     ) -> Result<(), Error> {
-        self.evaluate(time, h, Evaluation::Trial, false, &[], sense)?;
+        self.evaluate(time, h, Evaluation::Trial, false, &[], None, sense)?;
         for (&output, difference) in self.comparators.iter().zip(differences) {
             *difference = self.difference(output);
         }
