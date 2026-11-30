@@ -2,6 +2,7 @@ mod routing;
 mod symbols;
 
 use crate::circuit::{Document, Error, LabelWarning, RecordQuantity};
+use crate::solver::{InheritedClock, inherited_clocks};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -68,6 +69,8 @@ pub struct Layout<'a> {
     pub jumps: Vec<Jump<'a>>,
     pub labels: Vec<Label<'a>>,
     pub issues: Vec<Issue>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) inherited_clocks: BTreeMap<&'a str, InheritedClock>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub label_counts: BTreeMap<&'a str, usize>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -233,6 +236,7 @@ struct Obstacle<'a> {
 pub fn layout(document: &Document) -> Layout<'_> {
     let mut connections = document.circuit().connections();
     let signal_nets = connections.signal_nets().collect();
+    let inherited_clocks = inherited_clocks(document, &connections).unwrap_or_default();
     let label_counts = std::mem::take(&mut connections.label_counts);
     let inspection = document.inspect_with_connections(connections);
     let (control_kinds, power_switch_kinds) = symbols::library_kinds();
@@ -248,6 +252,7 @@ pub fn layout(document: &Document) -> Layout<'_> {
         junctions: Vec::new(),
         jumps: Vec::new(),
         issues: Vec::new(),
+        inherited_clocks,
         label_counts,
         label_warnings: inspection.label_warnings,
     };

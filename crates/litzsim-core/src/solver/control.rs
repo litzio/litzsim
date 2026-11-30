@@ -1,6 +1,7 @@
 use super::same_clock_time;
-use crate::circuit::{Document, Error, Part, PinKind, RecordQuantity, SampleTiming};
+use crate::circuit::{Connections, Document, Error, Part, PinKind, RecordQuantity, SampleTiming};
 use crate::waves::Channel;
+use serde::Serialize;
 use std::collections::{BTreeMap, VecDeque};
 
 #[derive(Clone)]
@@ -456,7 +457,7 @@ pub(super) struct Control<'a> {
     observer_comparators: bool,
     nonlinear_search: Vec<usize>,
     initial_probe_scale: f64,
-    step_limit: Option<(&'a str, f64)>,
+    step_limit: Option<(&'a str, f64, f64)>,
     late_affected: Vec<bool>,
     samplers: Vec<Sampler>,
     captures: Vec<(usize, f64)>,
@@ -478,33 +479,22 @@ impl<'a> Control<'a> {
             .enumerate()
             .map(|(index, &(id, _))| (id, index))
             .collect();
-        let mut drivers = BTreeMap::new();
-        for (&id, net) in connections.nets.iter().filter(|(_, net)| net.signal) {
-            for terminal in &net.terminals {
-                if circuit.require_pin(terminal)? == PinKind::SignalOutput {
-                    let (part, _) = terminal.split_once('.').expect("validated terminal");
-                    drivers.insert(id, indices[part]);
-                }
-            }
-        }
+        let drivers = signal_drivers(document, connections, &indices)?;
         let mut gates = BTreeMap::new();
         let mut resistance_inputs = BTreeMap::new();
         let mut resistance_consumers = BTreeMap::new();
         let signal_input = |id: &str, pin: &str, expected: &str| {
             let terminal = format!("{id}.{pin}");
-            let net = connections.net_of(&terminal);
-            net.and_then(|net| drivers.get(net))
-                .copied()
-                .ok_or_else(|| {
-                    let error = Error::invalid(
-                        id,
-                        format!("Unconnected signal input {terminal}: expected {expected}"),
-                    );
-                    match net {
-                        Some(net) => connections.nets[net].describe_labels(error, false),
-                        None => error,
-                    }
-                })
+            input_driver(connections, &drivers, &terminal).ok_or_else(|| {
+                let error = Error::invalid(
+                    id,
+                    format!("Unconnected signal input {terminal}: expected {expected}"),
+                );
+                match connections.net_of(&terminal) {
+                    Some(net) => connections.nets[net].describe_labels(error, false),
+                    None => error,
+                }
+            })
         };
         for (id, part) in &circuit.parts {
             if part.kind == "variableResistor" {
@@ -571,48 +561,23 @@ impl<'a> Control<'a> {
                 observed: part.record.output,
             });
         }
-        let order = evaluation_order(&blocks)?;
+        let graph: Vec<_> = blocks
+            .iter()
+            .zip(&parts)
+            .map(|(block, &(_, part))| (block.id, immediate_inputs(part, &block.inputs)))
+            .collect();
+        let order = evaluation_order(&graph, true)?;
         let mut timings: Vec<Vec<SampleTiming>> = vec![Vec::new(); parts.len()];
         for &index in &order {
             let block = &blocks[index];
             let part = parts[index].1;
-            let explicit = part.sample_timing(block.id)?;
-            let mut inherited = Vec::new();
-            if explicit.is_none()
-                && !matches!(
-                    block.equation,
-                    Equation::Pwm | Equation::DutyPwm { .. } | Equation::Comparator
-                )
-            {
-                for driver in &block.inputs {
-                    for timing in &timings[*driver] {
-                        if !inherited.contains(timing) {
-                            inherited.push(timing.clone());
-                        }
-                    }
-                }
-            }
-            let timing = match &block.equation {
-                Equation::Integrator { .. } | Equation::Pi { .. } => {
-                    if explicit.is_none() && inherited.len() > 1 {
-                        return Err(Error::invalid(
-                            block.id,
-                            format!("Conflicting input clocks {inherited:?}; set sampleClock"),
-                        ));
-                    }
-                    explicit.or_else(|| inherited.pop())
-                }
-                _ => explicit,
-            };
+            let timing = resolve_timing(index, block.id, part, &block.inputs, &mut timings)?;
             let deferred = matches!(block.equation, Equation::Sensor(..) | Equation::Sampler)
                 || block.inputs.iter().any(|&driver| blocks[driver].deferred);
             if let Some(timing) = timing {
                 if !matches!(block.equation, Equation::Sampler) {
                     blocks[index].clock = Some(LocalClock::new(document, &timing)?);
                 }
-                timings[index].push(timing);
-            } else {
-                timings[index] = inherited;
             }
             blocks[index].deferred = deferred;
         }
@@ -696,7 +661,7 @@ impl<'a> Control<'a> {
             ancestors[index] = true;
         }
         include_inputs(&mut ancestors, false);
-        let mut step_limit: Option<(&str, f64)> = None;
+        let mut step_limit: Option<(&str, f64, f64)> = None;
         let mut search_sources = Vec::new();
         let mut nonlinear_blocks = vec![false; blocks.len()];
         for (index, block) in blocks.iter().enumerate() {
@@ -706,8 +671,8 @@ impl<'a> Control<'a> {
             match block.equation {
                 Equation::Carrier { frequency, .. } => {
                     let bound = (1.0 / frequency) / 10.0;
-                    if gate_inputs[index] && step_limit.is_none_or(|(_, limit)| bound < limit) {
-                        step_limit = Some((block.id, bound));
+                    if gate_inputs[index] && step_limit.is_none_or(|(_, limit, _)| bound < limit) {
+                        step_limit = Some((block.id, bound, frequency));
                     }
                     search_sources.push(index);
                 }
@@ -856,7 +821,7 @@ impl<'a> Control<'a> {
         self.active
     }
 
-    pub(super) fn step_limit(&self) -> Option<(&str, f64)> {
+    pub(super) fn step_limit(&self) -> Option<(&str, f64, f64)> {
         self.step_limit
     }
 
@@ -1491,30 +1456,163 @@ impl<'a> Control<'a> {
     }
 }
 
-fn immediate_inputs<'a>(block: &'a Block<'_>) -> &'a [usize] {
-    if matches!(block.equation, Equation::Sampler) {
-        &[]
-    } else {
-        &block.inputs
+fn signal_drivers<'a>(
+    document: &'a Document,
+    connections: &Connections<'a>,
+    indices: &BTreeMap<&'a str, usize>,
+) -> Result<BTreeMap<&'a str, usize>, Error> {
+    let mut drivers = BTreeMap::new();
+    for (&id, net) in connections.nets.iter().filter(|(_, net)| net.signal) {
+        for terminal in &net.terminals {
+            if document.circuit().require_pin(terminal)? == PinKind::SignalOutput {
+                let (part, _) = terminal.split_once('.').expect("validated terminal");
+                drivers.insert(id, indices[part]);
+            }
+        }
     }
+    Ok(drivers)
 }
 
-fn evaluation_order(blocks: &[Block<'_>]) -> Result<Vec<usize>, Error> {
-    let mut remaining: Vec<_> = blocks
+fn input_driver(
+    connections: &Connections<'_>,
+    drivers: &BTreeMap<&str, usize>,
+    terminal: &str,
+) -> Option<usize> {
+    connections
+        .net_of(terminal)
+        .and_then(|net| drivers.get(net))
+        .copied()
+}
+
+fn inherits_clock(part: &Part) -> bool {
+    matches!(part.kind.as_str(), "pi" | "integrator")
+}
+
+/// Signal clocks propagate through combinational blocks. Samplers and explicit
+/// clocks replace them, and PWM and comparator outputs carry no sample clock.
+fn resolve_timing(
+    index: usize,
+    id: &str,
+    part: &Part,
+    inputs: &[usize],
+    timings: &mut [Vec<SampleTiming>],
+) -> Result<Option<SampleTiming>, Error> {
+    let explicit = part.sample_timing(id)?;
+    if let Some(timing) = explicit {
+        timings[index].push(timing.clone());
+        return Ok(Some(timing));
+    }
+    if matches!(part.kind.as_str(), "pwm" | "dutyPwm" | "comparator") {
+        return Ok(None);
+    }
+    let mut inherited = Vec::new();
+    for driver in inputs {
+        for timing in &timings[*driver] {
+            if !inherited.contains(timing) {
+                inherited.push(timing.clone());
+            }
+        }
+    }
+    let timing = if inherits_clock(part) {
+        match inherited.as_slice() {
+            [] => Ok(None),
+            [timing] => Ok(Some(timing.clone())),
+            _ => Err(Error::invalid(
+                id,
+                format!("Conflicting input clocks {inherited:?}; set sampleClock"),
+            )),
+        }
+    } else {
+        Ok(None)
+    };
+    timings[index] = inherited;
+    timing
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub(crate) enum InheritedClock {
+    Continuous,
+    Sampled { clock: SampleTiming },
+    Conflict { clocks: Vec<SampleTiming> },
+}
+
+/// Best-effort inspection of an editable sheet. Open inputs contribute no
+/// clock. Cyclic branches are left unresolved while other branches can be read.
+pub(crate) fn inherited_clocks<'a>(
+    document: &'a Document,
+    connections: &Connections<'a>,
+) -> Result<BTreeMap<&'a str, InheritedClock>, Error> {
+    let parts: Vec<_> = document.control_parts().collect();
+    if !parts
         .iter()
-        .map(|block| immediate_inputs(block).len())
+        .any(|(_, part)| inherits_clock(part) && !part.parameters.contains_key("sampleClock"))
+    {
+        return Ok(BTreeMap::new());
+    }
+    let indices = parts
+        .iter()
+        .enumerate()
+        .map(|(index, (id, _))| (*id, index))
         .collect();
-    let mut consumers = vec![Vec::new(); blocks.len()];
+    let drivers = signal_drivers(document, connections, &indices)?;
+    let inputs: Vec<Vec<_>> = parts
+        .iter()
+        .map(|&(id, part)| {
+            part.pins()
+                .into_iter()
+                .filter(|(_, _, kind)| *kind == PinKind::SignalInput)
+                .filter_map(|(pin, _, _)| {
+                    input_driver(connections, &drivers, &format!("{id}.{pin}"))
+                })
+                .collect()
+        })
+        .collect();
+    let graph: Vec<_> = parts
+        .iter()
+        .zip(&inputs)
+        .map(|(&(id, part), inputs)| (id, immediate_inputs(part, inputs)))
+        .collect();
+    let mut timings = vec![Vec::new(); parts.len()];
+    let mut result = BTreeMap::new();
+    for index in evaluation_order(&graph, false)? {
+        let (id, part) = parts[index];
+        let timing = resolve_timing(index, id, part, &inputs[index], &mut timings);
+        if !inherits_clock(part) || part.parameters.contains_key("sampleClock") {
+            continue;
+        }
+        let inherited = match timing {
+            Ok(Some(clock)) => InheritedClock::Sampled { clock },
+            Ok(None) => InheritedClock::Continuous,
+            Err(_) => InheritedClock::Conflict {
+                clocks: timings[index].clone(),
+            },
+        };
+        result.insert(id, inherited);
+    }
+    Ok(result)
+}
+
+fn immediate_inputs<'a>(part: &Part, inputs: &'a [usize]) -> &'a [usize] {
+    if part.kind == "sampler" { &[] } else { inputs }
+}
+
+fn evaluation_order(
+    graph: &[(&str, &[usize])],
+    require_acyclic: bool,
+) -> Result<Vec<usize>, Error> {
+    let mut remaining: Vec<_> = graph.iter().map(|(_, inputs)| inputs.len()).collect();
+    let mut consumers = vec![Vec::new(); graph.len()];
     let mut ready = VecDeque::new();
-    for (index, block) in blocks.iter().enumerate() {
-        if immediate_inputs(block).is_empty() {
+    for (index, &(_, inputs)) in graph.iter().enumerate() {
+        if inputs.is_empty() {
             ready.push_back(index);
         }
-        for &driver in immediate_inputs(block) {
+        for &driver in inputs {
             consumers[driver].push(index);
         }
     }
-    let mut order = Vec::with_capacity(blocks.len());
+    let mut order = Vec::with_capacity(graph.len());
     while let Some(index) = ready.pop_front() {
         order.push(index);
         for &consumer in &consumers[index] {
@@ -1524,24 +1622,22 @@ fn evaluation_order(blocks: &[Block<'_>]) -> Result<Vec<usize>, Error> {
             }
         }
     }
-    if let Some(mut index) = remaining.iter().position(|&count| count > 0) {
+    if require_acyclic && let Some(mut index) = remaining.iter().position(|&count| count > 0) {
         // Walk the remaining dependencies until a block repeats. Report the
         // cycle itself even when the first blocked node is downstream of it.
         let mut path = Vec::new();
         let mut seen = BTreeMap::new();
         loop {
             if let Some(start) = seen.insert(index, path.len()) {
-                let ids: Vec<_> = path[start..]
-                    .iter()
-                    .map(|&i: &usize| blocks[i].id)
-                    .collect();
+                let ids: Vec<_> = path[start..].iter().map(|&i: &usize| graph[i].0).collect();
                 return Err(Error::invalid(
-                    blocks[index].id,
+                    graph[index].0,
                     format!("Algebraic loop: {}", ids.join(", ")),
                 ));
             }
             path.push(index);
-            index = *immediate_inputs(&blocks[index])
+            index = *graph[index]
+                .1
                 .iter()
                 .find(|&&driver| remaining[driver] > 0)
                 .expect("unresolved dependency");

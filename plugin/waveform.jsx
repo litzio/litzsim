@@ -1,3 +1,4 @@
+import { integrationStepText } from "./rules.js";
 import React from "react";
 import { formatSI, parseSI } from "./parts.js";
 import {
@@ -43,7 +44,7 @@ const styles = {
   th: { textAlign: "left", fontWeight: "var(--font-weight-semibold)", padding: "var(--space-1) var(--space-3)", borderBottom: subtle, whiteSpace: "nowrap" },
   thNumber: { textAlign: "right", fontWeight: "var(--font-weight-semibold)", padding: "var(--space-1) var(--space-3)", borderBottom: subtle, whiteSpace: "nowrap" },
   td: { textAlign: "right", padding: "var(--space-1) var(--space-3)", borderBottom: subtle, whiteSpace: "nowrap" },
-  status: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "var(--space-4)", padding: "var(--space-1) var(--space-3)", border, borderRadius: "var(--id-radius-md)", fontSize: "var(--font-size-sm)", color: "var(--id-color-text-muted)", minHeight: "var(--size-control)" },
+  status: { display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "var(--space-4)", padding: "var(--space-1) var(--space-3)", border, borderRadius: "var(--id-radius-md)", fontSize: "var(--font-size-sm)", color: "var(--id-color-text-muted)", minHeight: "var(--size-control)" },
   dialog: { position: "absolute", top: 0, right: 0, zIndex: 3, width: "var(--layout-figure-popover-width)", maxWidth: "100%", maxHeight: "100%", overflow: "auto", display: "flex", flexDirection: "column", gap: "var(--space-3)", padding: "var(--space-4)", border, borderRadius: "var(--id-radius-md)", background: "var(--id-color-surface)", boxShadow: "var(--shadow-overlay)" },
   form: { display: "grid", gridTemplateColumns: "max-content 1fr", alignItems: "center", columnGap: "var(--space-4)", rowGap: "var(--space-2)", fontSize: "var(--font-size-sm)" },
   formLabel: { color: "var(--id-color-text-muted)" },
@@ -385,6 +386,7 @@ function WaveformWindow({ ui, adapter, file, revision, completedRun, active }) {
     extremes: new Map(), autoRanges: new WeakMap(),
   }).current;
   const run = runs?.find(item => item.runId === runId) ?? null;
+  const appliedStep = integrationStepText(run?.integrationStep);
   Object.assign(live, { runs, run, graphs, cursorsOn, timeStep, active });
   // The newest run this session completed; a run that starts later does not clear it.
   if (completedRun) live.completed = completedRun;
@@ -906,6 +908,7 @@ function WaveformWindow({ ui, adapter, file, revision, completedRun, active }) {
       onApply={(settings, moved) => applySettings(editing, settings, moved)}
       onApplyAll={(settings, moved) => applySettings(editing, settings, moved, true)} />}
     <footer style={styles.status}>
+      {appliedStep && <span style={{ flexBasis: "100%", overflowWrap: "anywhere" }}>{appliedStep}</span>}
       <span>휠 시간축 확대·축소(모든 그래프) · Shift+휠 그 그래프 세로축 · 끌기 이동 · 더블클릭 전체 보기 · 커서 선은 끌어서 옮김</span>
       <span>{`${run.channels.length}개 신호 · 원본 ${run.rows.toLocaleString("ko-KR")}행`}</span>
     </footer>

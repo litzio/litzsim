@@ -34,6 +34,8 @@ pub struct Error {
     pub code: &'static str,
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub hint: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub target_id: Option<String>,
     /// One-based position in the operation batch.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -49,11 +51,17 @@ impl Error {
         Self {
             code,
             message: message.into(),
+            hint: None,
             target_id: None,
             operation: None,
             expected: None,
             actual: None,
         }
+    }
+
+    pub(crate) fn with_hint(mut self, hint: &'static str) -> Self {
+        self.hint = Some(hint);
+        self
     }
 
     pub(crate) fn invalid(target: &str, message: impl Into<String>) -> Self {

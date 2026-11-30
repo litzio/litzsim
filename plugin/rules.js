@@ -1,3 +1,5 @@
+import { formatSI } from "./parts.js";
+
 // Editor decisions that do not draw anything, kept free of React so `node --test plugin`
 // can check them against real core output.
 export const GRID = 32;
@@ -139,6 +141,68 @@ export function pwmChoices(parts, dutyInputOnly = false) {
     .map(([id]) => ({ value: id, label: id }));
 }
 
+const INHERITS_CLOCK = new Set(["pi", "integrator"]);
+const COMMAND_CLOCK = new Set(["step", "ramp"]);
+
+export function clockProperty(part, inherited) {
+  if (part.type === "sampler") return { key: "soc", clock: part.parameters.soc };
+  if (INHERITS_CLOCK.has(part.type) || COMMAND_CLOCK.has(part.type)) {
+    return {
+      key: "sampleClock",
+      clock: part.parameters.sampleClock ?? null,
+      inherited: INHERITS_CLOCK.has(part.type) ? inherited ?? { state: "unresolved" } : null,
+    };
+  }
+  return null;
+}
+
+export function clockParameterOps(id, key, value) {
+  return [{ op: "setParameter", id, key, value }];
+}
+
+export function initialClock(mode, current, pwm) {
+  if (mode === "default") return null;
+  if (mode === "fixed") return { mode, frequency_Hz: 100000, phase: 0 };
+  const reference = current?.pwm ?? pwm;
+  return mode === "pwm" ? { mode, pwm: reference, position: current?.position ?? 0 }
+    : { mode, pwm: reference };
+}
+
+function unitValue(value, unit) {
+  const formatted = formatSI(value);
+  return /[GMkmµnp]$/.test(formatted)
+    ? `${formatted.slice(0, -1)} ${formatted.at(-1)}${unit}`
+    : `${formatted} ${unit}`;
+}
+
+export function clockDescription(clock) {
+  switch (clock.mode) {
+    case "fixed": return `${unitValue(clock.frequency_Hz, "Hz")} · 위상 ${clock.phase}`;
+    case "pwm": return `${clock.pwm} · PWM 위치 ${clock.position}`;
+    case "onCenter": return `${clock.pwm} · 켜짐 구간 중앙`;
+    case "offCenter": return `${clock.pwm} · 꺼짐 구간 중앙`;
+  }
+}
+
+export function inheritedClockText(inherited) {
+  switch (inherited.state) {
+    case "continuous": return "매 해석 스텝";
+    case "sampled": return clockDescription(inherited.clock);
+    case "conflict":
+      return `${inherited.clocks.map(clockDescription).join(" / ")} · 시계가 충돌합니다. 계산 시계를 지정하세요.`;
+    default: return "상속 시계를 확인할 수 없습니다. 신호 연결을 확인하세요.";
+  }
+}
+
+export function integrationStepText(step) {
+  if (!step || !(step.applied_s < step.requested_s)) return null;
+  const requested = unitValue(step.requested_s, "s");
+  const applied = unitValue(step.applied_s, "s");
+  const frequency = step.limitingFrequency_Hz && unitValue(step.limitingFrequency_Hz, "Hz");
+  const limit = [step.limitingPartId, frequency].filter(Boolean).join(" ");
+  return [`요청 ${requested} / 적용 ${applied}`, limit, step.reason].filter(Boolean).join(" — ");
+}
+
 const PREVIEW_SOURCES = new Set(["constant", "step", "ramp", "dc", "sine", "pwm", "timedSwitch"]);
 
 export function sourcePreviewRequest(document, partId) {
@@ -150,8 +214,9 @@ export function sourcePreviewRequest(document, partId) {
 
 /** The text a card shows for a core or Host failure; never empty. */
 export function failureText(failure) {
-  const message = failure?.code ? `${failure.code}: ${failure.message ?? ""}` : failure?.message;
-  return message || "알 수 없는 오류가 발생했습니다.";
+  const message = failure?.message || "알 수 없는 오류가 발생했습니다.";
+  const diagnostic = [failure?.code, failure?.targetId, message].filter(Boolean).join(": ");
+  return failure?.hint ? `${diagnostic} — ${failure.hint}` : diagnostic;
 }
 
 /**

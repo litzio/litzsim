@@ -6,8 +6,9 @@ import {
 import { Schematic, sheetView, contentBounds } from "./schematic.jsx";
 import { PartTile } from "./part-tile.jsx";
 import {
-  EMPTY_SELECTION, clipboardShortcut, deleteSelection, editorNotices, errorNotice, failureText, isDirty, nearestPair,
-  ownsEditingKeys, pasteClipboard, pwmChoices, renameOps, renameProblem, renamedIds, runBlockReason, selectInBox, selectedSegmentIndex,
+  EMPTY_SELECTION, clipboardShortcut, clockParameterOps, clockProperty, deleteSelection, editorNotices, errorNotice,
+  failureText, inheritedClockText, initialClock, integrationStepText, isDirty, nearestPair, ownsEditingKeys,
+  pasteClipboard, pwmChoices, renameOps, renameProblem, renamedIds, runBlockReason, selectInBox, selectedSegmentIndex,
   selectionBox, sourcePreviewRequest, startNotice, sumParameterOps, undoRenamed,
 } from "./rules.js";
 import { SourcePreview } from "./source-preview.jsx";
@@ -97,8 +98,8 @@ function freeSpot(layout, near) {
   return near;
 }
 
-function NumberField({ ui, owner, name, text, unit, value, placeholder, disabled, onCommit }) {
-  const shown = value === undefined ? "" : formatSI(value);
+function NumberField({ ui, owner, name, text, unit, value, placeholder, disabled, onCommit, format = formatSI }) {
+  const shown = value === undefined ? "" : format(value);
   const [draft, setDraft] = React.useState(shown);
   const [invalid, setInvalid] = React.useState(false);
   React.useEffect(() => { setDraft(shown); setInvalid(false); }, [owner, value]);
@@ -157,29 +158,40 @@ const SIMULATION = [
   ["outputStep_s", "저장 간격", "s", "모든 스텝"],
 ];
 
-function SamplerProperties({ ui, soc, id, parts, disabled, edit }) {
+function ClockProperties({ ui, property, id, parts, disabled, edit }) {
+  const { key, clock, inherited } = property;
   const choices = pwmChoices(parts);
+  const mode = clock?.mode ?? "default";
+  const sampler = key === "soc";
   const modes = [{ value: "fixed", label: "고정 주파수" }];
-  if (soc.mode === "pwm") modes.push({ value: "pwm", label: "PWM 동기" });
-  if (choices.length) modes.push(
-    { value: "onCenter", label: "PWM 켜짐 구간 중앙" },
-    { value: "offCenter", label: "PWM 꺼짐 구간 중앙" },
-  );
-  const commit = value => edit([{ op: "setParameter", id, key: "soc", value }]);
+  if (!sampler) modes.unshift({ value: "default", label: inherited ? "상속 (기본)" : "매 해석 스텝" });
+  if (choices.length) {
+    modes.push({ value: "pwm", label: "PWM 동기" });
+    if (sampler) modes.push(
+      { value: "onCenter", label: "PWM 켜짐 구간 중앙" },
+      { value: "offCenter", label: "PWM 꺼짐 구간 중앙" },
+    );
+  }
+  const commit = value => edit(clockParameterOps(id, key, value));
+  const clockField = (name, text, unit) => <NumberField key={name} ui={ui} owner={id} name={name}
+    text={text} unit={unit} value={clock[name]} disabled={disabled} format={unit ? formatSI : String}
+    onCommit={(_, value) => commit({ ...clock, [name]: value })} />;
   return <>
-    <ui.Select label="샘플 시점 (SOC)" value={soc.mode} options={modes} disabled={disabled}
-      onValueChange={mode => {
-        if (mode === soc.mode) return;
-        commit(mode === "fixed" ? { mode, frequency_Hz: 100000, phase: 0 }
-          : { mode, pwm: soc.pwm ?? choices[0].value });
+    <ui.Select label={sampler ? "표본 시계 (SOC)" : "계산 시계"} value={mode} options={modes} disabled={disabled}
+      onValueChange={next => {
+        if (next !== mode) commit(initialClock(next, clock, choices[0]?.value));
       }} />
-    {soc.mode === "fixed" ? <>
-      <NumberField ui={ui} owner={id} name="frequency_Hz" text="주파수" unit="Hz"
-        value={soc.frequency_Hz} disabled={disabled} onCommit={(_, frequency_Hz) => commit({ ...soc, frequency_Hz })} />
-      <NumberField ui={ui} owner={id} name="phase" text="위상 (0–1)"
-        value={soc.phase} disabled={disabled} onCommit={(_, phase) => commit({ ...soc, phase })} />
-    </> : <ui.Select label="기준 PWM" value={soc.pwm} options={choices} disabled={disabled}
-      onValueChange={pwm => commit({ ...soc, pwm })} />}
+    {!clock && inherited && <span style={{ ...styles.field, color: inherited.state === "conflict"
+      ? "var(--id-color-warning)" : "var(--id-color-text-muted)" }}>
+      {inheritedClockText(inherited)}
+    </span>}
+    {mode === "fixed" && <>
+      {clockField("frequency_Hz", "주파수", "Hz")}
+      {clockField("phase", "위상 (0–1)")}
+    </>}
+    {clock?.pwm && <ui.Select label="기준 PWM" value={clock.pwm} options={choices} disabled={disabled}
+      onValueChange={pwm => commit({ ...clock, pwm })} />}
+    {mode === "pwm" && clockField("position", "주기 내 위치 (0–1)")}
   </>;
 }
 
@@ -266,6 +278,8 @@ function Properties({ ui, sheet, selectedId, busy, selectPart, edit, rename, edi
   const dutyUpdate = DUTY_UPDATE_LABELS[symbol?.dutyUpdateTiming];
   const preview = sourcePreviewRequest(sheet.document, selectedId);
   const labelCount = sheet.layout.labelCounts?.[selectedId];
+  const clock = clockProperty(part, sheet.layout.inheritedClocks?.[selectedId]);
+  const parameters = Object.entries(part.parameters).filter(([name]) => name !== clock?.key);
   return <>
     <h3 style={{ margin: 0 }}>{partLabel(part.type)}</h3>
     <div style={styles.group}>
@@ -277,19 +291,21 @@ function Properties({ ui, sheet, selectedId, busy, selectPart, edit, rename, edi
         </span>
       </> : <NameField ui={ui} id={selectedId} disabled={busy} onRename={rename} />}
     </div>
-    {part.type !== "label" && Object.keys(part.parameters).length > 0 && <div style={styles.group}>
+    {part.type !== "label" && parameters.length > 0 && <div style={styles.group}>
       <h4 style={{ margin: 0 }}>값</h4>
       {part.type === "sum" ? <SumProperties key={selectedId} ui={ui} id={selectedId}
         parameters={part.parameters} disabled={busy} commit={editSumParameter} />
-        : part.type === "sampler" ? <SamplerProperties ui={ui} soc={part.parameters.soc}
-          id={selectedId} parts={sheet.document.parts} disabled={busy} edit={edit} />
-        : Object.entries(part.parameters).filter(([name]) => name !== "sampleClock").map(([name, value]) => name === "waveform" && part.type === "carrier"
+        : parameters.map(([name, value]) => name === "waveform" && part.type === "carrier"
           ? <ui.Select key={name} label="파형" value={String(value)} disabled={busy}
             options={[{ value: "0", label: "삼각파" }, { value: "1", label: "상승 톱니파" }]}
             onValueChange={next => edit([{ op: "setParameter", id: selectedId, key: name, value: Number(next) }])} />
           : <NumberField key={name} ui={ui} owner={selectedId}
         name={name} text={(PARAMETERS[name] ?? [name])[0]} unit={(PARAMETERS[name] ?? [name, ""])[1]} value={value}
         disabled={busy} onCommit={(key, next) => edit([{ op: "setParameter", id: selectedId, key, value: next }])} />)}
+    </div>}
+    {clock && <div style={styles.group}>
+      <ClockProperties key={selectedId} ui={ui} property={clock} id={selectedId}
+        parts={sheet.document.parts} disabled={busy} edit={edit} />
     </div>}
     {preview && <SourcePreview key={JSON.stringify([sheet.revision, selectedId])} adapter={adapter} request={preview} />}
     {dutyUpdate && <div style={styles.fact}><span>듀티 갱신 시점</span><span>{dutyUpdate}</span></div>}
@@ -1105,6 +1121,7 @@ export function Editor({ ui, adapter }) {
   // `start` answers before the first progress report; times arrive with `status`.
   const timed = Boolean(run && Number.isFinite(run.simulatedTime) && run.stopTime > 0);
   const progress = timed ? Math.min(1, run.simulatedTime / run.stopTime) : 0;
+  const appliedStep = integrationStepText(run?.integrationStep);
   const runStatus = runReason?.label ? <ui.Status tone="warning" label={runReason.label} /> : !run ? null
     : run.state === "running" ? <ui.Status tone="progress" label={`실행 중 ${Math.round(progress * 100)}%`} />
       : run.state === "stopping" ? <ui.Status tone="progress" label="중지하는 중" />
@@ -1256,6 +1273,7 @@ export function Editor({ ui, adapter }) {
         </div>
         <footer style={styles.status} aria-live="polite">
           <span data-hint="">{hint}</span>
+          {appliedStep && <span style={{ overflowWrap: "anywhere" }}>{appliedStep}</span>}
           <span style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
             {issues && <span style={{ color: "var(--id-color-warning)" }}>{issues}</span>}
             {running && <span style={{ width: "8rem" }}><ui.Progress value={timed ? progress : undefined} label="해석 진행" /></span>}

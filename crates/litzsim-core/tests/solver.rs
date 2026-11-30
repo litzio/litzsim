@@ -1438,6 +1438,10 @@ fn timed_switch_capacitor_short_is_diagnosed_off_the_recording_grid() {
             error.message,
             "Ideal voltage constraint loop at 0.000755 s: SW1, C1"
         );
+        assert_eq!(
+            error.hint,
+            Some("Check the listed connections and add series resistance to break the ideal loop.")
+        );
     }
 }
 

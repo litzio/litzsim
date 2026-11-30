@@ -9,6 +9,8 @@ export default function Screen({ React, ui, invoke, pickPath, confirm }) {
       if (response?.ok !== true) {
         const error = new Error(response?.error?.message ?? "LitzSim core did not complete the request.");
         error.code = response?.error?.code;
+        error.targetId = response?.error?.targetId;
+        error.hint = response?.error?.hint;
         throw error;
       }
       return response;
