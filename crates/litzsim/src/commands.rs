@@ -23,14 +23,21 @@ fn examples(directory: &Path) -> Result<Vec<Example>, Value> {
         .map_err(|error| request_error(format!("Invalid example catalog: {error}")))
 }
 
-fn open_example(directory: &Path, file: &str) -> Result<Value, Value> {
+fn example_document(directory: &Path, file: &str) -> Result<Document, Value> {
     if Path::new(file).file_name() != Some(OsStr::new(file))
         || !examples(directory)?.iter().any(|entry| entry.file == file)
     {
         return Err(request_error("Unknown bundled example"));
     }
     let opened = circuit::open(&directory.join(file)).map_err(core_error)?;
-    Ok(success(opened.document.inspect()))
+    Ok(opened.document)
+}
+
+fn create_circuit(file: &Path, document: Document) -> Result<Value, Value> {
+    let disk_revision = circuit::save(file, &document, SaveMode::New).map_err(core_error)?;
+    let mut response = success(document.inspect());
+    response["diskRevision"] = disk_revision.into();
+    Ok(response)
 }
 
 pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
@@ -309,10 +316,15 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
             "ok": true,
             "examples": examples(&required(request.directory, "directory")?)?,
         })),
-        "openExample" => open_example(
-            &required(request.directory, "directory")?,
-            required(request.example, "example")?,
-        ),
+        "create" => create_circuit(&required(request.file, "file")?, Document::new()),
+        "createExample" => {
+            let file = required(request.file, "file")?;
+            let document = example_document(
+                &required(request.directory, "directory")?,
+                required(request.example, "example")?,
+            )?;
+            create_circuit(&file, document)
+        }
         "inspect" => match (request.file, request.document) {
             (Some(file), None) => inspect_file(&file),
             (None, Some(raw)) => Ok(success(document(raw)?.inspect())),

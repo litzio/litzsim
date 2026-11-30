@@ -48,9 +48,8 @@ export function isDirty(revision, savedRevision) {
   return revision !== savedRevision;
 }
 
-export function runBlockReason({ running, file, hasParts }) {
+export function runBlockReason({ running, hasParts }) {
   if (running) return { label: null, detail: "실행 중입니다. 중지한 뒤 다시 실행할 수 있습니다." };
-  if (!file) return { label: "실행 불가 · 저장 필요", detail: "새 회로는 저장한 뒤 실행할 수 있습니다." };
   return hasParts ? null : { label: "실행 불가 · 빈 회로", detail: "회로가 비어 있습니다." };
 }
 
