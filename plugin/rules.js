@@ -175,21 +175,12 @@ function unitValue(value, unit) {
     : `${formatted} ${unit}`;
 }
 
-export function clockDescription(clock) {
-  switch (clock.mode) {
-    case "fixed": return `${unitValue(clock.frequency_Hz, "Hz")} · 위상 ${clock.phase}`;
-    case "pwm": return `${clock.pwm} · PWM 위치 ${clock.position}`;
-    case "onCenter": return `${clock.pwm} · 켜짐 구간 중앙`;
-    case "offCenter": return `${clock.pwm} · 꺼짐 구간 중앙`;
-  }
-}
-
 export function inheritedClockText(inherited) {
   switch (inherited.state) {
     case "continuous": return "매 해석 스텝";
-    case "sampled": return clockDescription(inherited.clock);
+    case "sampled": return inherited.description;
     case "conflict":
-      return `${inherited.clocks.map(clockDescription).join(" / ")} · 시계가 충돌합니다. 계산 시계를 지정하세요.`;
+      return `${inherited.description} · 시계가 충돌합니다. 계산 시계를 지정하세요.`;
     default: return "상속 시계를 확인할 수 없습니다. 신호 연결을 확인하세요.";
   }
 }

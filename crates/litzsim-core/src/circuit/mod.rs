@@ -335,6 +335,30 @@ pub(crate) enum SampleTiming {
     },
 }
 
+impl fmt::Display for SampleTiming {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Fixed {
+                frequency_hz,
+                phase,
+            } => {
+                let hz = *frequency_hz;
+                let (scale, unit) = match hz {
+                    1e9..1e12 => (1e9, "GHz"),
+                    1e6..1e9 => (1e6, "MHz"),
+                    1e3..1e6 => (1e3, "kHz"),
+                    1.0..1e3 => (1.0, "Hz"),
+                    _ => return write!(f, "fixed {hz:e} Hz phase {phase}"),
+                };
+                write!(f, "fixed {} {unit} phase {phase}", hz / scale)
+            }
+            Self::Pwm { pwm, position } => write!(f, "{pwm} position {position}"),
+            Self::OnCenter { pwm } => write!(f, "{pwm} on-center"),
+            Self::OffCenter { pwm } => write!(f, "{pwm} off-center"),
+        }
+    }
+}
+
 impl SampleTiming {
     pub(crate) fn read(id: &str, key: &str, value: &Value) -> Result<Self, Error> {
         let timing = Self::deserialize(value)

@@ -316,18 +316,21 @@ test("clock properties show core inheritance and conflicts, and an override repl
   assert.equal(inheritedClockText(property(analog, "PI").inherited), "매 해석 스텝");
 
   const dual = await open("buck-dual-loop");
-  assert.equal(inheritedClockText(property(dual, "PI_V").inherited), "PWM · PWM 위치 0");
+  assert.equal(inheritedClockText(property(dual, "PI_V").inherited), "PWM position 0");
   assert.deepEqual(property(dual, "PI_I").clock, initialClock("pwm", null, "PWM"));
   assert.equal(property(dual, "ZOH_I").key, "soc");
   const conflict = await apply(dual, clockParameterOps("PI_I", "sampleClock", initialClock("default")));
   assert.equal(property(conflict, "PI_I").clock, null);
   assert.equal(property(conflict, "PI_I").inherited.state, "conflict");
-  assert.match(inheritedClockText(property(conflict, "PI_I").inherited), /켜짐 구간 중앙.*계산 시계를 지정/);
+  assert.equal(
+    inheritedClockText(property(conflict, "PI_I").inherited),
+    "PWM position 0 / PWM on-center · 시계가 충돌합니다. 계산 시계를 지정하세요.",
+  );
   const restored = await apply(conflict, clockParameterOps("PI_I", "sampleClock", initialClock("pwm", null, "PWM")));
   assert.equal(restored.revision, dual.revision);
 
   const single = await open("buck-voltage-loop");
-  assert.equal(inheritedClockText(property(single, "PI").inherited), "10 kHz · 위상 0");
+  assert.equal(inheritedClockText(property(single, "PI").inherited), "fixed 10 kHz phase 0");
 });
 
 test("integration step text uses the run receipt and only shows a reduction", () => {

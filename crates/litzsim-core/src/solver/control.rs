@@ -1519,7 +1519,10 @@ fn resolve_timing(
             [timing] => Ok(Some(timing.clone())),
             _ => Err(Error::invalid(
                 id,
-                format!("Conflicting input clocks {inherited:?}; set sampleClock"),
+                format!(
+                    "Conflicting input clocks: {}; set sampleClock on this block",
+                    describe_clocks(&inherited),
+                ),
             )),
         }
     } else {
@@ -1529,12 +1532,26 @@ fn resolve_timing(
     timing
 }
 
+fn describe_clocks(clocks: &[SampleTiming]) -> String {
+    clocks
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(" / ")
+}
+
 #[derive(Debug, Serialize)]
 #[serde(tag = "state", rename_all = "camelCase")]
 pub(crate) enum InheritedClock {
     Continuous,
-    Sampled { clock: SampleTiming },
-    Conflict { clocks: Vec<SampleTiming> },
+    Sampled {
+        clock: SampleTiming,
+        description: String,
+    },
+    Conflict {
+        clocks: Vec<SampleTiming>,
+        description: String,
+    },
 }
 
 /// Best-effort inspection of an editable sheet. Open inputs contribute no
@@ -1582,10 +1599,14 @@ pub(crate) fn inherited_clocks<'a>(
             continue;
         }
         let inherited = match timing {
-            Ok(Some(clock)) => InheritedClock::Sampled { clock },
+            Ok(Some(clock)) => InheritedClock::Sampled {
+                description: clock.to_string(),
+                clock,
+            },
             Ok(None) => InheritedClock::Continuous,
             Err(_) => InheritedClock::Conflict {
                 clocks: timings[index].clone(),
+                description: describe_clocks(&timings[index]),
             },
         };
         result.insert(id, inherited);
