@@ -14,6 +14,7 @@ export function startRequest({ file, ...payload }) {
 
 export async function activate() {
   const executable = fileURLToPath(new URL("./bin/litzsim.exe", import.meta.url));
+  const examples = fileURLToPath(new URL("./examples/", import.meta.url));
   const child = spawn(executable, ["serve"], {
     stdio: ["pipe", "pipe", "ignore"],
     windowsHide: true,
@@ -94,6 +95,8 @@ export async function activate() {
     operations: {
       ping: () => invoke("ping"),
       new: () => invoke("new"),
+      listExamples: () => invoke("listExamples", { directory: examples }),
+      openExample: ({ example }) => invoke("openExample", { directory: examples, example }),
       inspect: payload => invoke("inspect", payload),
       layout: payload => invoke("layout", payload),
       copy: payload => invoke("copy", payload),

@@ -4,6 +4,18 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 
+fn copy_examples(source: &Path, output: &Path) -> Result<(), Box<dyn Error>> {
+    let catalog = fs::read(source.join("catalog.json"))?;
+    let entries: Vec<Value> = serde_json::from_slice(&catalog)?;
+    fs::create_dir_all(output)?;
+    for entry in entries {
+        let file = entry["file"].as_str().ok_or("Example entry has no file.")?;
+        fs::copy(source.join(file), output.join(file))?;
+    }
+    fs::write(output.join("catalog.json"), catalog)?;
+    Ok(())
+}
+
 fn package_plugin() -> Result<(), Box<dyn Error>> {
     if !cfg!(windows) {
         return Err("The Litzio plugin package currently targets Windows.".into());
@@ -63,9 +75,35 @@ fn package_plugin() -> Result<(), Box<dyn Error>> {
     let mut config: Value = serde_json::from_slice(&fs::read(source.join(manifest))?)?;
     config["version"] = json!(env!("CARGO_PKG_VERSION"));
     fs::copy(executable, bin.join("litzsim.exe"))?;
+    copy_examples(&root.join("examples"), &output.join("examples"))?;
     fs::write(output.join(manifest), serde_json::to_vec_pretty(&config)?)?;
     println!("{}", output.display());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn package_copies_both_default_examples_and_catalog() {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples");
+        let output =
+            std::env::temp_dir().join(format!("litzsim-example-package-{}", std::process::id()));
+        fs::create_dir(&output).unwrap();
+        let result = (|| {
+            copy_examples(&source, &output)?;
+            let catalog: Vec<Value> =
+                serde_json::from_slice(&fs::read(output.join("catalog.json"))?)?;
+            for file in ["buck.litzsim", "buck-dual-loop.litzsim"] {
+                assert!(catalog.iter().any(|entry| entry["file"] == file));
+                assert_eq!(fs::read(output.join(file))?, fs::read(source.join(file))?);
+            }
+            Ok::<_, Box<dyn Error>>(())
+        })();
+        fs::remove_dir_all(output).unwrap();
+        result.unwrap();
+    }
 }
 
 fn main() -> ExitCode {

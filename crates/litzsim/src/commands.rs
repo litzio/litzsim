@@ -6,6 +6,30 @@ use serde_json::{Value, json};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
+#[derive(Deserialize, Serialize)]
+struct Example {
+    file: String,
+    title: String,
+    description: String,
+}
+
+fn examples(directory: &Path) -> Result<Vec<Example>, Value> {
+    let bytes = std::fs::read(directory.join("catalog.json"))
+        .map_err(|error| request_error(format!("Could not read the example catalog: {error}")))?;
+    serde_json::from_slice(&bytes)
+        .map_err(|error| request_error(format!("Invalid example catalog: {error}")))
+}
+
+fn open_example(directory: &Path, file: &str) -> Result<Value, Value> {
+    if Path::new(file).file_name() != Some(OsStr::new(file))
+        || !examples(directory)?.iter().any(|entry| entry.file == file)
+    {
+        return Err(request_error("Unknown bundled example"));
+    }
+    let opened = circuit::open(&directory.join(file)).map_err(core_error)?;
+    Ok(success(opened.document.inspect()))
+}
+
 pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
     let (result, disk_revision) = match args {
         [cmd, file, flag] if cmd == "inspect" && flag == "--json" => {
@@ -182,6 +206,7 @@ struct Request<'a> {
     text: Option<String>,
     grid: Option<[i32; 2]>,
     file: Option<PathBuf>,
+    example: Option<&'a str>,
     document: Option<&'a RawValue>,
     expected_revision: Option<&'a str>,
     ops: Option<&'a RawValue>,
@@ -271,6 +296,14 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
     match request.op {
         "ping" => Ok(litzsim_core::ping()),
         "new" => Ok(success(Document::new().inspect())),
+        "listExamples" => Ok(json!({
+            "ok": true,
+            "examples": examples(&required(request.directory, "directory")?)?,
+        })),
+        "openExample" => open_example(
+            &required(request.directory, "directory")?,
+            required(request.example, "example")?,
+        ),
         "inspect" => match (request.file, request.document) {
             (Some(file), None) => inspect_file(&file),
             (None, Some(raw)) => Ok(success(document(raw)?.inspect())),

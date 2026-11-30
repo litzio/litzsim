@@ -336,6 +336,7 @@ export function Editor({ ui, adapter }) {
   const { useState, useRef, useEffect, useLayoutEffect } = React;
   const [sheet, setSheet] = useState(null);
   const [file, setFile] = useState(null);
+  const [examples, setExamples] = useState([]);
   const [disk, setDisk] = useState(null);
   const [history, setHistory] = useState([]);
   const [selected, setSelected] = useState(EMPTY_SELECTION);
@@ -435,14 +436,20 @@ export function Editor({ ui, adapter }) {
     setRun(current => (current && ACTIVE.includes(current.state) ? current : null));
   }
 
-  async function loadNew() {
-    const created = await adapter.call("new");
+  async function loadNew(operation = "new", input) {
+    const created = await adapter.call(operation, input);
     const drawn = await adapter.call("layout", { document: created.document });
     reset({ document: created.document, revision: created.revision, layout: drawn }, null,
       { revision: null, saved: created.revision });
   }
 
-  useEffect(() => { perform(loadNew); }, []);
+  useEffect(() => {
+    perform(async () => {
+      await loadNew();
+      const result = await adapter.call("listExamples");
+      setExamples(result.examples);
+    });
+  }, []);
 
   const ready = Boolean(sheet);
   useEffect(() => {
@@ -656,6 +663,14 @@ export function Editor({ ui, adapter }) {
       const drawn = await adapter.call("layout", { document: opened.document });
       reset({ document: opened.document, revision: opened.revision, layout: drawn }, path,
         { revision: opened.diskRevision, saved: opened.revision });
+    });
+  }
+
+  function openExample(example) {
+    perform(async () => {
+      if (await discardChanges("다른 회로를 열까요?")) {
+        await loadNew("openExample", { example });
+      }
     });
   }
 
@@ -1090,6 +1105,13 @@ export function Editor({ ui, adapter }) {
     actions={shownTab === "circuit" && <>
       <ui.Button disabled={busy} onClick={newCircuit}>새 회로</ui.Button>
       <ui.Button disabled={busy} onClick={openCircuit}>열기</ui.Button>
+      <div style={{ width: "6rem" }}>
+        <ui.Select label="예제" hideLabel placeholder="예제" value=""
+          disabled={busy || !examples.length} onValueChange={openExample}
+          options={examples.map(({ file, title, description }) => ({
+            value: file, label: `${title} · ${description}`,
+          }))} />
+      </div>
       <ui.Button disabled={busy} onClick={save}>저장</ui.Button>
       <ui.Button disabled={busy || !history.length} onClick={undo}>되돌리기</ui.Button>
       <ui.Button variant="default" disabled={busy || Boolean(runReason)} title={runReason || undefined}
