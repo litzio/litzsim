@@ -20,6 +20,17 @@ export function formatValue(value, unit = "", digits = 6) {
   return unit ? `${number} ${prefix}${unit}` : `${number}${prefix}`;
 }
 
+/** Keep nearby tick labels distinct while retaining the usual SI prefixes. */
+export function tickLabels(values, step, unit = "") {
+  const magnitude = Math.max(...values.map(Math.abs));
+  let digits = Math.min(17, Math.max(4, Math.floor(Math.log10(magnitude)) - Math.floor(Math.log10(step)) + 1));
+  let labels = values.map(value => formatValue(value, unit, digits));
+  while (new Set(labels).size < values.length && digits < 17) {
+    labels = values.map(value => formatValue(value, unit, ++digits));
+  }
+  return labels;
+}
+
 /** 1, 2 or 5 × 10^k: the smallest such step dividing `span` into at most `count` intervals. */
 export function niceStep(span, count) {
   if (!(span > 0) || !(count >= 1)) return 1;
@@ -34,12 +45,14 @@ export function ticks(low, high, step, limit = 400) {
   const first = Math.ceil(low / step - 1e-9);
   const last = Math.floor(high / step + 1e-9);
   if (last - first + 1 > limit) return null;
+  if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last)) return null;
   const values = [];
-  for (let k = first; k <= last; ++k) values.push(Number((k * step).toPrecision(12)));
-  return values;
+  for (let k = first; k <= last; ++k) values.push(k === 0 ? 0 : k * step);
+  const rounded = values.map(value => Number(value.toPrecision(12)));
+  return new Set(rounded).size === values.length ? rounded : values;
 }
 
-/** The visible extremes of the signals on one axis, padded so traces stay inside the frame. */
+/** The full-run extremes of the signals on one axis, padded so traces stay inside the frame. */
 export function autoRange(extremes) {
   let [low, high] = [Infinity, -Infinity];
   for (const [minimum, maximum] of extremes) {
@@ -54,6 +67,35 @@ export function autoRange(extremes) {
   }
   const pad = (high - low) * 0.05;
   return [low - pad, high + pad];
+}
+
+/** Cache the padded ranges for a signal assignment and the current full-run extrema. */
+export function plotRanges(cache, { signals, settings }, extremes) {
+  let automatic = cache.get(signals);
+  if (!automatic) {
+    automatic = {};
+    for (const axis of ["left", "right"]) {
+      const placed = signals.filter(signal => signal.axis === axis);
+      if (placed.length && placed.every(signal => extremes.has(signal.name))) {
+        automatic[axis] = autoRange(placed.map(signal => extremes.get(signal.name)));
+      }
+    }
+    cache.set(signals, automatic);
+  }
+  const ranges = {};
+  for (const axis of ["left", "right"]) {
+    const set = settings[axis];
+    if (!signals.some(signal => signal.axis === axis)) continue;
+    ranges[axis] = !set.auto && set.min < set.max ? [set.min, set.max] : automatic[axis];
+  }
+  return ranges;
+}
+
+/** Reset one graph on double-click or every graph on full view. */
+export function resetPlotRanges(cache, graphs, graphId) {
+  for (const graph of graphs) {
+    if (graphId === undefined || graph.id === graphId) cache.delete(graph.signals);
+  }
 }
 
 export function addPlotSignal(signals, name, unit) {

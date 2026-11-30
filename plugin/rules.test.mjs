@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { startRequest } from "./host.mjs";
 import {
   addPlotSignal, applyToAll, autoRange, axisUnits, defaultRun, formatValue, keepSignals, keepView, niceStep, panRange, readTimeAxis, ticks, toggleSignalAxis,
-  timeAxisProblem, zoomAxis, zoomRange,
+  plotRanges, resetPlotRanges, tickLabels, timeAxisProblem, zoomAxis, zoomRange,
 } from "./plot.js";
 import { CATEGORIES, DUTY_UPDATE_LABELS, PARTS, RECORDING_LABELS, ROTATE_SHORTCUT, libraryCategories, partLabel, shortcutOf } from "./parts.js";
 import {
@@ -511,13 +511,57 @@ test("waveform grids use 1-2-5 steps, and a custom step that would flood the plo
   assert.equal(formatValue(2e-4, "s"), "200 µs");
   assert.equal(formatValue(0, "V"), "0 V");
   assert.equal(formatValue(-1.25e-3), "-1.25m");
+  const ripple = ticks(5, 5.003, 0.0005);
+  assert.deepEqual(tickLabels(ripple, 0.0005), ["5", "5.0005", "5.001", "5.0015", "5.002", "5.0025", "5.003"]);
+  const tight = ticks(5, 5 + 4e-12, 1e-12);
+  assert.equal(new Set(tickLabels(tight, 1e-12)).size, 5);
 });
 
-test("auto ranges pad the visible extremes; Shift+wheel scales about the pointer value", () => {
+test("auto ranges pad the full-run extremes; Shift+wheel scales about the pointer value", () => {
   assert.deepEqual(autoRange([[0, 10], [null, null], [-10, 5]]), [-11, 11]);
   assert.deepEqual(autoRange([[5, 5]]), [4.5, 5.5]);
   assert.deepEqual(autoRange([]), [-1, 1]);
   assert.deepEqual(zoomAxis([0, 10], 0.5, 0.2), [1, 6]);
+});
+
+test("X zoom and pan keep the cached Y range through waveform replies", () => {
+  let cache = new WeakMap();
+  const automatic = { auto: true };
+  const settings = { left: automatic, right: automatic };
+  const voltage = addPlotSignal([], "voltage", "V");
+  const graph = { id: 1, signals: voltage, settings };
+  const full = [0, 10];
+  const extremes = new Map([["voltage", [5, 5.003]], ["reference", [4, 4]]]);
+  const original = plotRanges(cache, graph, extremes).left;
+  assert.deepEqual(original, [4.99985, 5.00315]);
+  const zoomed = zoomRange(full, 0.25, 5, full, 0.01);
+  const panned = panRange(zoomed, 1, full);
+  for (const timeRange of [zoomed, panned]) {
+    assert.notDeepEqual(timeRange, full);
+    const visibleReply = { timeRange, channels: [{ name: "voltage", minimum: 5.001, maximum: 5.002 }] };
+    assert.strictEqual(plotRanges(cache, { ...graph, visibleReply }, extremes).left, original);
+  }
+
+  const added = addPlotSignal(voltage, "reference", "V");
+  assert.deepEqual(plotRanges(cache, { ...graph, signals: added }, extremes).left, autoRange([[4, 5.003]]));
+  const removed = added.filter(signal => signal.name !== "reference");
+  assert.deepEqual(plotRanges(cache, { ...graph, signals: removed }, extremes).left, original);
+  assert.notStrictEqual(plotRanges(cache, { ...graph, signals: removed }, extremes).left, original);
+
+  const manual = { ...graph, settings: { ...settings, left: { auto: false, min: 5.001, max: 5.002 } } };
+  assert.deepEqual(plotRanges(cache, manual, extremes).left, [5.001, 5.002]);
+  const other = { id: 2, signals: added, settings };
+  const otherRange = plotRanges(cache, other, extremes).left;
+  resetPlotRanges(cache, [graph, other], graph.id);
+  const afterDoubleClick = plotRanges(cache, graph, extremes).left;
+  assert.deepEqual(afterDoubleClick, original);
+  assert.notStrictEqual(afterDoubleClick, original);
+  assert.strictEqual(plotRanges(cache, other, extremes).left, otherRange);
+  resetPlotRanges(cache, [graph, other]);
+  assert.notStrictEqual(plotRanges(cache, graph, extremes).left, afterDoubleClick);
+  assert.notStrictEqual(plotRanges(cache, other, extremes).left, otherRange);
+  cache = new WeakMap();
+  assert.deepEqual(plotRanges(cache, graph, new Map([["voltage", [6, 6]]])).left, [5.4, 6.6]);
 });
 
 test("mixed units default left and manual moves preserve the selected axis", () => {
@@ -641,6 +685,9 @@ test("the waveform window opens the newest completed run of the circuit folder a
     const request = { file, runId: run.runId, channels: ["L1_A", "VC_V"] };
     const wave = await call("wave", startRequest({ ...request, from_s: run.timeRange[0], to_s: run.timeRange[1], pixels: 400 }));
     const [current, voltage] = wave.channels;
+    const fullExtrema = await call("wave", startRequest({ ...request, from_s: run.timeRange[0], to_s: run.timeRange[1], pixels: 1 }));
+    assert.deepEqual(fullExtrema.channels.map(({ minimum, maximum }) => [minimum, maximum]),
+      [[current.minimum, current.maximum], [voltage.minimum, voltage.maximum]]);
     const peak = current.points.find(point => point.value === current.maximum);
     assert.ok(peak, "the maximum is one of the drawn points");
     const measured = await call("measure", startRequest({ ...request, from_s: run.timeRange[0], to_s: run.timeRange[1] }));
