@@ -507,18 +507,23 @@ fn probe_right_gate(
 ) -> Result<bool, Error> {
     let mut trial_devices = devices.to_vec();
     let mut trial_system = System::new(size);
-    solve_sample(
-        &mut trial_devices,
-        &mut trial_system,
-        clocks,
-        Sample::step(control.right_probe_time(start), start),
-    )?;
-    control.probe_comparator(
-        output,
-        start,
-        false,
-        read_for_devices(&trial_devices, &trial_system.rhs),
-    )
+    let difference_at = |time| {
+        trial_devices.clone_from_slice(devices);
+        solve_sample(
+            &mut trial_devices,
+            &mut trial_system,
+            clocks,
+            Sample::step(time, start),
+        )?;
+        control.probe_comparator(
+            output,
+            start,
+            time,
+            false,
+            &mut read_for_devices(&trial_devices, &trial_system.rhs),
+        )
+    };
+    control.right_comparator_level(output, start, difference_at)
 }
 
 struct ComparatorEdge {
@@ -583,14 +588,10 @@ impl<'a> EdgeSearch<'a> {
             let high = control.gate_high("comparator", output, start)?;
             let old_side = |d: f64| if high { d } else { -d };
             let right_high = |search: &mut Self, at| -> Result<bool, Error> {
-                search.evaluate(
-                    control,
-                    devices,
-                    clocks,
-                    start,
-                    control.right_probe_time(at),
-                )?;
-                Ok(search.differences[index] > 0.0)
+                control.right_comparator_level(output, at, |time| {
+                    search.evaluate(control, devices, clocks, start, time)?;
+                    Ok(search.differences[index])
+                })
             };
             let mut left = start;
             let mut before = old_side(control.difference(output)).max(0.0);

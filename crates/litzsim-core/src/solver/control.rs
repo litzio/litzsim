@@ -50,14 +50,6 @@ pub(super) enum Equation {
     Sampler,
 }
 
-// FastTwoSum with the larger-magnitude operand first. Keep the reported f64
-// and the part lost to rounding separate until comparator inputs are subtracted.
-fn add_with_residual(a: f64, b: f64) -> (f64, f64) {
-    let sum = a + b;
-    let (large, small) = if a.abs() >= b.abs() { (a, b) } else { (b, a) };
-    (sum, small - (sum - large))
-}
-
 impl Equation {
     pub(super) fn from_part(id: &str, part: &Part) -> Result<Self, Error> {
         let param = |key: &str| part.parameters[key].as_f64().expect("validated parameter");
@@ -160,17 +152,13 @@ impl Equation {
     }
 
     pub(super) fn source_value(&self, time: f64) -> f64 {
-        self.source_sample(time).0
-    }
-
-    fn source_sample(&self, time: f64) -> (f64, f64) {
         match *self {
-            Self::Constant(value) => (value, 0.0),
+            Self::Constant(value) => value,
             Self::Step { at, before, after } => {
                 if at > time && !same_clock_time(at, time) {
-                    (before, 0.0)
+                    before
                 } else {
-                    (after, 0.0)
+                    after
                 }
             }
             Self::Ramp {
@@ -178,9 +166,7 @@ impl Equation {
                 slope,
                 final_value,
             } => {
-                let value = ((time - start).max(0.0) * slope)
-                    .clamp(final_value.min(0.0), final_value.max(0.0));
-                (value, 0.0)
+                ((time - start).max(0.0) * slope).clamp(final_value.min(0.0), final_value.max(0.0))
             }
             Self::Carrier {
                 sawtooth,
@@ -204,7 +190,7 @@ impl Equation {
                 } else {
                     1.0 - 2.0 * (position - 0.5).abs()
                 };
-                add_with_residual(offset, amplitude * (shape - 0.5))
+                offset + amplitude * (shape - 0.5)
             }
             _ => unreachable!("expected an independent control source"),
         }
@@ -242,13 +228,13 @@ impl Equation {
             if same_clock_time(time, ((time * frequency + phase).round() - phase) / frequency))
     }
 
-    fn left_value(&self, time: f64) -> (f64, f64) {
+    fn left_value(&self, time: f64) -> f64 {
         match *self {
             Self::Carrier {
                 amplitude, offset, ..
-            } if self.saw_resets_at(time) => add_with_residual(offset, amplitude * 0.5),
-            Self::Step { at, before, .. } if same_clock_time(at, time) => (before, 0.0),
-            _ => self.source_sample(time),
+            } if self.saw_resets_at(time) => offset + amplitude * 0.5,
+            Self::Step { at, before, .. } if same_clock_time(at, time) => before,
+            _ => self.source_value(time),
         }
     }
 }
@@ -428,7 +414,7 @@ fn resistance_error(id: &str, value: f64, time: f64) -> Error {
 struct Sampler {
     index: usize,
     clock: LocalClock,
-    boundary_input: Option<(f64, f64)>,
+    boundary_input: Option<f64>,
 }
 
 #[derive(Clone)]
@@ -452,7 +438,6 @@ pub(super) struct Control<'a> {
     blocks: Vec<Block<'a>>,
     order: Vec<usize>,
     values: Vec<f64>,
-    comparison_residuals: Vec<f64>,
     recorded: Vec<usize>,
     probes: Vec<(&'a str, usize)>,
     outputs: BTreeMap<&'a str, usize>,
@@ -468,7 +453,7 @@ pub(super) struct Control<'a> {
     step_limit: Option<(&'a str, f64)>,
     late_affected: Vec<bool>,
     samplers: Vec<Sampler>,
-    captures: Vec<(usize, (f64, f64))>,
+    captures: Vec<(usize, f64)>,
 }
 
 pub(super) type RightProbe<'a, 'b> =
@@ -708,7 +693,6 @@ impl<'a> Control<'a> {
             .iter()
             .any(|block| !matches!(block.equation, Equation::Pwm));
         Ok(Some(Self {
-            comparison_residuals: vec![0.0; blocks.len()],
             blocks,
             order,
             values,
@@ -811,8 +795,7 @@ impl<'a> Control<'a> {
             if matches!(&sampler.clock, LocalClock::PwmCenter { pwm, .. } if pwm == id) {
                 let driver = self.blocks[sampler.index].inputs[0];
                 if !matches!(self.blocks[driver].equation, Equation::Sensor(..)) {
-                    sampler.boundary_input =
-                        Some((self.values[driver], self.comparison_residuals[driver]));
+                    sampler.boundary_input = Some(self.values[driver]);
                 }
             }
         }
@@ -881,9 +864,8 @@ impl<'a> Control<'a> {
                 let driver = self.blocks[sampler.index].inputs[0];
                 let source = &self.blocks[driver];
                 let value = match source.equation {
-                    Equation::Sensor(quantity, gain) => (sense(source.id, quantity) * gain, 0.0),
-                    _ => boundary_input
-                        .unwrap_or((self.values[driver], self.comparison_residuals[driver])),
+                    Equation::Sensor(quantity, gain) => sense(source.id, quantity) * gain,
+                    _ => boundary_input.unwrap_or(self.values[driver]),
                 };
                 self.captures.push((sampler.index, value));
                 sampler.clock.advance();
@@ -894,7 +876,7 @@ impl<'a> Control<'a> {
             }
         }
         let mut changed = false;
-        for (index, (value, residual)) in self.captures.drain(..) {
+        for (index, value) in self.captures.drain(..) {
             let block = &self.blocks[index];
             if !value.is_finite() {
                 if let Some(id) = self.resistance_consumers.get(&index) {
@@ -908,15 +890,16 @@ impl<'a> Control<'a> {
             changed |=
                 value != self.values[index] && (include_unrecorded_changes || block.observed);
             self.values[index] = value;
-            self.comparison_residuals[index] = residual;
         }
         Ok(changed)
     }
 
     pub(super) fn prepare_initial(&mut self) -> Result<(), Error> {
         let mut probe = |control: &Self, output, start| {
-            control.probe_comparator(output, start, true, |_, _| {
-                unreachable!("sensor-independent block")
+            control.right_comparator_level(output, start, |time| {
+                control.probe_comparator(output, start, time, true, &mut |_, _| {
+                    unreachable!("sensor-independent block")
+                })
             })
         };
         self.evaluate(
@@ -974,6 +957,14 @@ impl<'a> Control<'a> {
             evaluation,
             Evaluation::Trial | Evaluation::RightProbe { .. }
         );
+        // A change of slope can place another comparator's root within this
+        // very clock instant even when its inputs are distinguishable here.
+        let check_coincident = probe.is_some()
+            && time > 0.0
+            && (!crossings.is_empty()
+                || self.search_sources.iter().any(|&i| {
+                    same_clock_time(time, self.blocks[i].equation.next_corner(time - interval))
+                }));
         let mut changed = false;
         for &index in &self.order {
             if matches!(evaluation, Evaluation::RightProbe { output, .. } if index == output) {
@@ -1017,14 +1008,29 @@ impl<'a> Control<'a> {
                     .find(|edge| edge.output == index && edge.difference == difference)
                 {
                     edge.high
-                } else if difference == 0.0
-                    && let Some(probe) = &mut probe
-                    && self.comparators.binary_search(&index).is_ok()
-                    && (self.nonlinear_search || !self.search_sources.is_empty())
-                {
-                    probe(self, index, time)?
                 } else {
-                    difference > 0.0
+                    // All control evaluations merged at this clock instant read
+                    // the same left electrical solution, including trial sensors.
+                    let mut right_difference = difference;
+                    if check_coincident && difference != 0.0 {
+                        let mut last = time + super::CLOCK_EPSILON * time;
+                        if !same_clock_time(time, last) {
+                            last = last.next_down();
+                        }
+                        if last > time {
+                            right_difference =
+                                self.probe_comparator(index, time, last, false, &mut sense)?;
+                        }
+                    }
+                    if right_difference == 0.0
+                        && let Some(probe) = &mut probe
+                        && self.comparators.binary_search(&index).is_ok()
+                        && (self.nonlinear_search || !self.search_sources.is_empty())
+                    {
+                        probe(self, index, time)?
+                    } else {
+                        right_difference > 0.0
+                    }
                 };
             }
             let block = &mut self.blocks[index];
@@ -1043,44 +1049,30 @@ impl<'a> Control<'a> {
                 self.late_affected[index] = true;
             }
             let input = |pin: usize| self.values[block.inputs[pin]];
-            let tail = |pin: usize| self.comparison_residuals[block.inputs[pin]];
-            let mut residual = 0.0;
             let value = match &mut block.equation {
                 Equation::Sensor(quantity, gain) => sense(block.id, *quantity) * *gain,
                 Equation::Constant(_)
                 | Equation::Step { .. }
                 | Equation::Ramp { .. }
                 | Equation::Carrier { .. } => {
-                    let sample = if evaluation == Evaluation::Trial {
+                    if evaluation == Evaluation::Trial {
                         block.equation.left_value(eval_time)
                     } else {
-                        block.equation.source_sample(eval_time)
-                    };
-                    residual = sample.1;
-                    sample.0
+                        block.equation.source_value(eval_time)
+                    }
                 }
                 Equation::Sum(signs) => {
-                    let mut sum = signs[0] * input(0);
-                    residual = signs[0] * tail(0);
-                    for (pin, sign) in signs.iter().enumerate().skip(1) {
-                        let (next, lost) = add_with_residual(sum, sign * input(pin));
-                        sum = next;
-                        residual += lost + sign * tail(pin);
-                    }
-                    sum
+                    let mut terms = signs
+                        .iter()
+                        .enumerate()
+                        .map(|(index, sign)| sign * input(index));
+                    // Starting with the first signed term preserves the old sum's
+                    // arithmetic, including a possible negative zero.
+                    let first = terms.next().expect("sum has at least one input");
+                    terms.fold(first, |total, term| total + term)
                 }
-                Equation::Gain(gain) => {
-                    residual = *gain * tail(0);
-                    *gain * input(0)
-                }
-                Equation::Limiter { min, max } => {
-                    let value = input(0);
-                    let limited = value.clamp(*min, *max);
-                    if value == limited {
-                        residual = tail(0).clamp(*min - value, *max - value);
-                    }
-                    limited
-                }
+                Equation::Gain(gain) => *gain * input(0),
+                Equation::Limiter { min, max } => input(0).clamp(*min, *max),
                 Equation::Integrator { state, min, max } => {
                     if interval > 0.0 {
                         *state = (*state + input(0) * interval).clamp(*min, *max);
@@ -1127,7 +1119,6 @@ impl<'a> Control<'a> {
             if value != self.values[index] && (include_unrecorded_changes || block.observed) {
                 changed = true;
             }
-            self.comparison_residuals[index] = residual;
             self.values[index] = value;
         }
         Ok(changed)
@@ -1147,14 +1138,47 @@ impl<'a> Control<'a> {
         super::right_probe_time(start, scale)
     }
 
+    // Inspect the outgoing interval from near to far. Stop before another
+    // source corner, so its sign cannot decide this boundary's right level.
+    pub(super) fn right_comparator_level(
+        &self,
+        output: usize,
+        start: f64,
+        mut difference_at: impl FnMut(f64) -> Result<f64, Error>,
+    ) -> Result<bool, Error> {
+        let first = self.right_probe_time(start);
+        let corner = self
+            .search_sources
+            .iter()
+            .map(|&i| self.blocks[i].equation.next_corner(start))
+            .fold(f64::INFINITY, f64::min);
+        let horizon = (start + 0.03e-12).max(first);
+        let limit = horizon.min(start + (corner - start) * 0.5);
+        let mut time = first.min(limit);
+        while time > start {
+            let difference = difference_at(time)?;
+            if difference != 0.0 {
+                return Ok(difference > 0.0);
+            }
+            let next = (start + 4.0 * (time - start)).min(limit);
+            if next <= time {
+                break;
+            }
+            time = next;
+        }
+        // If a pending corner truncates the evidence, resolve the transition
+        // at that corner using the incoming level up to it (including its SOC).
+        Ok(limit < horizon && self.values[output] > 0.0)
+    }
+
     pub(super) fn probe_comparator(
         &self,
         output: usize,
         start: f64,
+        time: f64,
         preparing: bool,
-        sense: impl FnMut(&str, RecordQuantity) -> f64,
-    ) -> Result<bool, Error> {
-        let time = self.right_probe_time(start);
+        sense: &mut dyn FnMut(&str, RecordQuantity) -> f64,
+    ) -> Result<f64, Error> {
         let mut trial = self.clone();
         trial.evaluate(
             time,
@@ -1165,13 +1189,11 @@ impl<'a> Control<'a> {
             None,
             sense,
         )?;
-        Ok(trial.difference(output) > 0.0)
+        Ok(trial.difference(output))
     }
 
     pub(super) fn reset_trial(&mut self, accepted: &Self) {
         self.values.copy_from_slice(&accepted.values);
-        self.comparison_residuals
-            .copy_from_slice(&accepted.comparison_residuals);
         for (trial, block) in self.blocks.iter_mut().zip(&accepted.blocks) {
             match (&mut trial.equation, &block.equation) {
                 (
@@ -1201,9 +1223,20 @@ impl<'a> Control<'a> {
 
     pub(super) fn difference(&self, output: usize) -> f64 {
         let inputs = &self.blocks[output].inputs;
-        let [plus, minus] = [inputs[0], inputs[1]];
-        (self.values[plus] - self.values[minus])
-            + (self.comparison_residuals[plus] - self.comparison_residuals[minus])
+        let plus = self.values[inputs[0]];
+        let minus = self.values[inputs[1]];
+        let scale = plus.abs().max(minus.abs());
+        let ulp = if scale == f64::MAX {
+            scale - scale.next_down()
+        } else {
+            scale.next_up() - scale
+        };
+        let difference = plus - minus;
+        if difference.abs() <= 4.0 * ulp {
+            0.0
+        } else {
+            difference
+        }
     }
 
     pub(super) fn trial_differences(
