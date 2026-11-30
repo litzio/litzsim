@@ -119,6 +119,7 @@ const boxProps = ({ min, max }, pad = 0) => ({
 export function Schematic({
   layout, view, zoom, svgRef, selectedIds, pendingPin, hoverSegment, selectedWires, showGrid, marquee, preview, ghost, suggestion,
   onSymbolDown, onPinDown, onSegmentEnter, onSegmentDown, onBackgroundDown, onPointerMove, onPointerUp, onPointerCancel,
+  onPointerStart, onClick,
 }) {
   const labels = React.useRef(null);
   React.useLayoutEffect(() => {
@@ -139,7 +140,8 @@ export function Schematic({
   return <svg ref={svgRef} role="group" aria-label="회로도" data-revision={layout.revision}
     viewBox={`${view.x} ${view.y} ${view.width} ${view.height}`} width={view.width * zoom} height={view.height * zoom}
     style={{ display: "block", background: PAPER, touchAction: "none", userSelect: "none" }}
-    onPointerDown={onBackgroundDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerCancel}>
+    onPointerDownCapture={onPointerStart} onPointerDown={onBackgroundDown} onPointerMove={onPointerMove}
+    onPointerUp={onPointerUp} onPointerCancel={onPointerCancel} onClick={onClick}>
     <defs>
       <pattern id="litzsim-grid" width={32} height={32} patternUnits="userSpaceOnUse" x={0} y={0}>
         <circle cx={0} cy={0} r={1} fill="var(--id-color-border)" />

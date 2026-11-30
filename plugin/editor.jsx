@@ -49,6 +49,11 @@ const styles = {
   fact: { display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "var(--space-2)", fontSize: "var(--font-size-sm)" },
   hint: { position: "absolute", transform: "translate(-50%, -100%)", zIndex: 1 },
   stage: { position: "relative", flex: 1, minWidth: 0, display: "flex" },
+  quickInsert: {
+    position: "absolute", zIndex: 3, boxSizing: "border-box", display: "flex", flexDirection: "column",
+    gap: "var(--space-2)", padding: "var(--space-2)", overflow: "auto", border,
+    borderRadius: "var(--id-radius-md)", background: "var(--id-color-surface)", boxShadow: "var(--shadow-overlay)",
+  },
   zoom: { position: "absolute", right: "var(--space-3)", bottom: "var(--space-3)", display: "flex", alignItems: "center", gap: "var(--space-1)", padding: "var(--space-1)", border, borderRadius: "var(--id-radius-md)", background: "var(--id-color-surface)", boxShadow: "var(--shadow-overlay)", fontSize: "var(--font-size-sm)", zIndex: 2 },
   zoomValue: { minWidth: "3.5em", textAlign: "center", fontVariantNumeric: "tabular-nums", color: "var(--id-color-text-muted)" },
 };
@@ -353,6 +358,7 @@ export function Editor({ ui, adapter }) {
   const [libraryOpen, setLibraryOpen] = useState(true);
   const [previews, setPreviews] = useState({});
   const [query, setQuery] = useState("");
+  const [quickInsert, setQuickInsert] = useState(null);
   const [saving, setSaving] = useState(null);
   const [run, setRun] = useState(null);
   // The last refused edit, stop or status failure, and the shown run's start warning:
@@ -383,6 +389,8 @@ export function Editor({ ui, adapter }) {
   const latest = useRef({ sheet: null, history: [] });
   const drag = useRef(null);
   const area = useRef(null);
+  const backgroundClick = useRef(false);
+  const firstBackgroundClick = useRef(false);
   const libraryDrag = useRef(null);
   const pointer = useRef(null);
   const circuitClipboard = useRef({ pending: null, local: null });
@@ -433,6 +441,7 @@ export function Editor({ ui, adapter }) {
     setSuggestion(null);
     setHoverSegment(null);
     setSaving(null);
+    setQuickInsert(null);
     fitPending.current = true;
     // A finished run belongs to the previous circuit; an active one stays stoppable.
     setRun(current => (current && ACTIVE.includes(current.state) ? current : null));
@@ -856,7 +865,7 @@ export function Editor({ ui, adapter }) {
       event.preventDefault();
       const start = sceneFromClient(event.clientX, event.clientY);
       if (!start) return;
-      area.current = { start };
+      area.current = { start, background: event.target.hasAttribute("data-background") && !additive(event) };
       svgRef.current.setPointerCapture(event.pointerId);
     }
   }
@@ -891,6 +900,10 @@ export function Editor({ ui, adapter }) {
   }
 
   async function onPointerUp(event) {
+    backgroundClick.current = Boolean(area.current?.background && !area.current.box
+      && document.elementFromPoint(event.clientX, event.clientY)?.hasAttribute("data-background"));
+    // A drag can end without a click event, so invalidate the sequence here.
+    if (!backgroundClick.current) firstBackgroundClick.current = false;
     if (pan.current) {
       pan.current = null;
       if (!space.current) setPanning(false);
@@ -922,6 +935,8 @@ export function Editor({ ui, adapter }) {
   }
 
   function onPointerCancel() {
+    backgroundClick.current = false;
+    firstBackgroundClick.current = false;
     pan.current = null;
     area.current = null;
     drag.current = null;
@@ -929,6 +944,45 @@ export function Editor({ ui, adapter }) {
     setPreview(null);
     setSuggestion(null);
     setPanning(space.current);
+  }
+
+  function onSchematicClick(event) {
+    if (event.detail === 1) firstBackgroundClick.current = backgroundClick.current;
+    if (event.detail !== 2) return;
+    const eligible = firstBackgroundClick.current && backgroundClick.current;
+    firstBackgroundClick.current = false;
+    if (!eligible) return;
+    const scene = sceneFromClient(event.clientX, event.clientY);
+    if (!scene) return;
+    const box = scrollRef.current.getBoundingClientRect();
+    setQuickInsert({
+      grid: gridOf(scene), x: event.clientX - box.left, y: event.clientY - box.top, query: "", index: 0,
+    });
+  }
+
+  function closeQuickInsert() {
+    scrollRef.current.focus({ preventScroll: true });
+    setQuickInsert(null);
+  }
+
+  function insertQuickPart(part) {
+    if (!part) return;
+    closeQuickInsert();
+    place(part.type, quickInsert.grid);
+  }
+
+  function onQuickInsertKey(event) {
+    event.stopPropagation();
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.key === "Escape") closeQuickInsert();
+    else if (event.key === "Enter") insertQuickPart(quickParts[quickInsert.index]);
+    else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+      const step = event.key === "ArrowUp" ? -1 : 1;
+      const index = Math.max(0, Math.min(quickParts.length - 1, quickInsert.index + step));
+      setQuickInsert(current => ({ ...current, index }));
+      event.currentTarget.querySelector(`[data-quick-index="${index}"]`)?.scrollIntoView({ block: "nearest" });
+    } else return;
+    event.preventDefault();
   }
 
   function onLibraryDown(type, event) {
@@ -1069,6 +1123,9 @@ export function Editor({ ui, adapter }) {
             : <ui.Status tone="error" label="실행 실패" />;
 
   const categories = libraryCategories(sheet.layout, query);
+  const quickParts = quickInsert ? libraryCategories(sheet.layout, quickInsert.query).flatMap(group => group.parts) : [];
+  const quickWidth = Math.min(256, canvasSize[0]);
+  const quickHeight = Math.min(240, canvasSize[1]);
 
   const selectionName = selection?.type === "label" ? `${selection.parameters.text} 라벨` : selectedId;
   const hint = marquee ? `영역 선택 · 소자 ${selected.parts.length} · 도선 ${selected.wires.length}`
@@ -1182,7 +1239,9 @@ export function Editor({ ui, adapter }) {
                   onSymbolDown={onSymbolDown} onPinDown={onPinDown} onSegmentEnter={index => {
                     if (!drag.current && !area.current && !pan.current) setHoverSegment(index);
                   }}
-                  onBackgroundDown={onBackgroundDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerCancel} />
+                  onBackgroundDown={onBackgroundDown} onPointerStart={() => { backgroundClick.current = false; }}
+                  onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerCancel}
+                  onClick={onSchematicClick} />
                 {electricalBranch && !preview && <div style={{
                   ...styles.hint,
                   left: scaled((segment.from[0] + segment.to[0]) / 2 - view.x),
@@ -1195,6 +1254,23 @@ export function Editor({ ui, adapter }) {
                 </div>}
               </div>
             </div>} />
+            {tab === "circuit" && quickInsert && <div role="dialog" aria-label="빠른 소자 삽입" style={{
+              ...styles.quickInsert, width: quickWidth, maxHeight: quickHeight,
+              left: Math.max(0, Math.min(quickInsert.x, canvasSize[0] - quickWidth)),
+              top: Math.max(0, Math.min(quickInsert.y, canvasSize[1] - quickHeight)),
+            }} onKeyDown={onQuickInsertKey} onBlur={event => {
+              if (!event.currentTarget.contains(event.relatedTarget)) setQuickInsert(null);
+            }}>
+              <input autoFocus aria-label="삽입할 소자 검색" placeholder="소자 검색" value={quickInsert.query}
+                onChange={event => setQuickInsert(current => ({ ...current, query: event.target.value, index: 0 }))} />
+              <div style={{ ...styles.libraryGrid, overflow: "auto" }}>
+                {quickParts.map((part, index) => <PartTile key={part.type} part={part} preview={previews[part.type]}
+                  tabIndex={-1} data-quick-index={index} aria-pressed={index === quickInsert.index}
+                  style={{ cursor: "pointer", outline: index === quickInsert.index ? "2px solid var(--id-color-interaction)" : undefined,
+                    outlineOffset: -2 }} onMouseDown={event => event.preventDefault()} onClick={() => insertQuickPart(part)} />)}
+              </div>
+              {!quickParts.length && <span role="status">검색 결과 없음</span>}
+            </div>}
             <div role="toolbar" aria-label="확대" style={styles.zoom}>
               <ui.Button size="sm" variant="ghost" aria-label="축소" title="축소 (-)" onClick={() => zoomCenter(1 / ZOOM.step)}>−</ui.Button>
               <span style={styles.zoomValue} data-zoom={zoom}>{`${Math.round(zoom * 100)}%`}</span>
