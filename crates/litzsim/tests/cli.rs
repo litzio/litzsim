@@ -218,7 +218,7 @@ fn run_publishes_ordered_original_rows_and_rejects_invalid_circuits() {
         unsupported["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("control")
+            .contains("unsupported circuit version: 1")
     );
     assert!(!directory.0.join("pfc.litzwave").exists());
 }
@@ -496,7 +496,7 @@ fn control_connections_are_checked_on_load_and_edit_and_undo_restores_bytes() {
         json!([
             {"op": "add", "type": "gain", "grid": [21, 5]},
             {"op": "connect", "a": "GAIN1.out", "b": "GAIN2.in"},
-            {"op": "setControlTask", "task": {"mode": "fixed", "period_s": 0.125, "phase": 0}},
+            {"op": "setParameter", "id": "RAMP1", "key": "sampleClock", "value": {"mode": "fixed", "frequency_Hz": 8, "phase": 0}},
             {"op": "setRecording", "id": "GAIN2", "quantity": "output", "enabled": true}
         ])
         .to_string(),
@@ -512,8 +512,8 @@ fn control_connections_are_checked_on_load_and_edit_and_undo_restores_bytes() {
     assert_eq!(reopened["diskRevision"], edited["diskRevision"]);
     assert_eq!(reopened["document"], edited["document"]);
     assert_eq!(
-        reopened["document"]["simulation"]["controlTask"]["period_s"],
-        0.125
+        reopened["document"]["parts"]["RAMP1"]["parameters"]["sampleClock"]["frequency_Hz"],
+        8
     );
     assert_eq!(
         reopened["document"]["nets"]["scaled"],
@@ -885,7 +885,7 @@ fn file_commands_round_trip_and_reject_failed_batches() {
     assert_eq!(stored["revision"], after);
     assert_eq!(stored["diskRevision"], edited["diskRevision"]);
     assert_eq!(stored["document"]["layout"]["Q1"]["mirror"], "horizontal");
-    assert_eq!(stored["document"]["version"], 4);
+    assert_eq!(stored["document"]["version"], 5);
     assert_eq!(
         stored["document"]["parts"]["L1"]["record"],
         json!({"voltage": true, "current": true})
@@ -939,7 +939,7 @@ fn file_commands_round_trip_and_reject_failed_batches() {
         rejected["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("control")
+            .contains("unsupported circuit version: 1")
     );
     assert_eq!(std::fs::read(directory.join("pfc.litzsim")).unwrap(), PFC);
 }

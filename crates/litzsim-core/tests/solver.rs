@@ -11,6 +11,10 @@ const BUCK: &str = include_str!("../../../examples/buck.litzsim");
 const CONTROL: &str = include_str!("../../../examples/control-signals.litzsim");
 const VOLTAGE_LOOP: &str = include_str!("../../../examples/buck-voltage-loop.litzsim");
 
+fn fixed(frequency: f64, phase: f64) -> Value {
+    json!({"mode": "fixed", "frequency_Hz": frequency, "phase": phase})
+}
+
 fn document(value: &Value) -> Document {
     Document::from_bytes(&serde_json::to_vec(value).unwrap()).unwrap()
 }
@@ -58,7 +62,7 @@ fn variable_resistance_uses_control_ticks_and_solves_both_limits() {
     let dt = 1.0 / 1024.0;
     let edge = 2.0 * dt;
     let mut circuit = controlled_rc(json!({
-        "type": "step", "parameters": {"stepTime_s": 1.5 * dt, "before": 1000, "after": 500}
+        "type": "step", "parameters": {"stepTime_s": 1.5 * dt, "before": 1000, "after": 500, "sampleClock": fixed(1.0/dt, 0.0)}
     }));
     // With ESR the external capacitor voltage can jump as the current changes.
     circuit["parts"]["C1"]["parameters"]["esr_ohm"] = json!(0);
@@ -119,7 +123,12 @@ fn invalid_resistance_reports_the_consumer_and_evaluation_time() {
                         .starts_with("R1.r requires a positive, finite resistance")
                 );
                 assert!(error.message.contains(&format!("got {diagnostic}")));
-                assert!(error.message.ends_with(&format!("at {edge} s")));
+                let at = if (stop - edge).abs() <= 8.0 * f64::EPSILON * edge {
+                    stop
+                } else {
+                    edge
+                };
+                assert!(error.message.ends_with(&format!("at {at} s")), "{error}");
             }
         }
     }
@@ -130,22 +139,109 @@ fn invalid_resistance_reports_the_consumer_and_evaluation_time() {
 }
 
 #[test]
-fn default_control_task_matches_fixed_time_step_bit_for_bit() {
-    for fixture in [
-        VOLTAGE_LOOP,
-        include_str!("../../../examples/buck-dual-loop.litzsim"),
-        CONTROL,
-    ] {
-        let mut implicit: Value = serde_json::from_str(fixture).unwrap();
-        implicit["simulation"]
-            .as_object_mut()
-            .unwrap()
-            .remove("controlTask");
-        let mut fixed = implicit.clone();
-        fixed["simulation"]["controlTask"] = json!({
-            "mode": "fixed", "period_s": implicit["simulation"]["timeStep_s"], "phase": 0,
+fn local_integrators_use_nominal_intervals_and_dependency_order() {
+    for [slow, fast] in [["A", "Z"], ["Z", "A"]] {
+        let mut value = json!({
+            "version": 5, "layout": {},
+            "simulation": {"timeStep_s": 3e-6, "stopTime_s": 110e-6},
+            "parts": {
+                "ONE": {"type": "constant", "parameters": {"value": 1}},
+                "G1": {"type": "gain", "parameters": {"gain": 10000}},
+                "G2": {"type": "gain", "parameters": {"gain": 10000}}
+            },
+            "nets": {
+                "one": ["ONE.out", "G1.in"],
+                "scaled": ["G1.out", format!("{slow}.in")],
+                "slow": [format!("{slow}.out"), "G2.in"],
+                "scaled_slow": ["G2.out", format!("{fast}.in")]
+            }
         });
-        assert_wave_bits(&fixed, &implicit);
+        for (id, frequency) in [(slow, 10000), (fast, 100000)] {
+            value["parts"][id] = json!({
+                "type": "integrator", "record": {"output": true},
+                "parameters": {"initialValue": 0, "min": -10, "max": 10,
+                    "sampleClock": {"mode":"fixed", "frequency_Hz": frequency, "phase":0}}
+            });
+        }
+        let wave = simulate(&document(&value), || false).unwrap();
+        for (us, a, b) in [
+            (0., 1., 0.1),
+            (90., 1., 1.),
+            (100., 2., 1.2),
+            (110., 2., 1.4),
+        ] {
+            let row = wave
+                .rows()
+                .rfind(|row| (row[0] - us * 1e-6).abs() < 1e-12)
+                .unwrap();
+            assert!((row[channel(&wave, &format!("{slow}_out"))] - a).abs() < 1e-12);
+            assert!((row[channel(&wave, &format!("{fast}_out"))] - b).abs() < 1e-12);
+        }
+    }
+}
+
+#[test]
+fn simultaneous_zohs_capture_previous_values_and_inherited_clocks_conflict() {
+    for (upstream, downstream) in [("A", "Z"), ("Z", "A")] {
+        let mut value = json!({
+            "version":5, "layout":{},
+            "simulation":{"timeStep_s":3e-6,"stopTime_s":20e-6},
+            "parts":{"ONE":{"type":"constant","parameters":{"value":1}}},
+            "nets":{
+                "one":["ONE.out",format!("{upstream}.in")],
+                "held":[format!("{upstream}.out"),format!("{downstream}.in")]
+            }
+        });
+        for zoh in [upstream, downstream] {
+            value["parts"][zoh] = json!({
+                "type":"sampler","parameters":{"soc":fixed(100000.0,0.0)},"record":{"output":true}
+            });
+        }
+        let wave = simulate(&document(&value), || false).unwrap();
+        let columns = [upstream, downstream].map(|id| channel(&wave, &format!("{id}_out")));
+        for (time, expected) in [(0.0, [1.0_f64, 0.0_f64]), (10e-6, [1.0, 1.0])] {
+            let row = wave
+                .rows()
+                .rfind(|row| (row[0] - time).abs() < 1e-12)
+                .unwrap();
+            assert_eq!(
+                columns.map(|col| row[col].to_bits()),
+                expected.map(f64::to_bits)
+            );
+        }
+        value["parts"][downstream]["parameters"]["soc"] = fixed(10000.0, 0.0);
+        value["parts"]["SUM"] =
+            json!({"type":"sum","parameters":{"inputs":"++","iconShape":"round"}});
+        value["parts"]["INT"] = json!({"type":"integrator","parameters":{"initialValue":2,"min":0,"max":10},"record":{"output":true}});
+        value["nets"]["held"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("SUM.in1"));
+        value["nets"]["held2"] = json!([format!("{downstream}.out"), "SUM.in2"]);
+        value["nets"]["sum"] = json!(["SUM.out", "INT.in"]);
+        let error = simulate(&document(&value), || false).unwrap_err();
+        assert_eq!(error.target_id.as_deref(), Some("INT"));
+        assert!(error.message.contains("Conflicting input clocks"));
+        value["parts"]["INT"]["parameters"]["sampleClock"] = fixed(100000.0, 1.0);
+        let stop = 1.0 / 100000.0_f64;
+        for end in [stop.next_down(), stop, stop.next_up()] {
+            value["simulation"]["stopTime_s"] = json!(end);
+            value["simulation"]["outputStep_s"] = json!(6e-6);
+            let wave = simulate(&document(&value), || false).unwrap();
+            let col = channel(&wave, "INT_out");
+            assert!(
+                wave.rows()
+                    .filter(|row| row[0] < end)
+                    .all(|row| row[col] == 0.0)
+            );
+            assert_eq!(
+                wave.rows()
+                    .filter(|row| row[0] == end)
+                    .map(|row| row[col])
+                    .collect::<Vec<_>>(),
+                [0.0, 2.00002]
+            );
+        }
     }
 }
 
@@ -287,7 +383,7 @@ fn labels_match_wired_direct_sensor_feedback() {
 }
 
 #[test]
-fn direct_voltage_sensor_reads_the_left_limit_at_default_and_explicit_task_ticks() {
+fn direct_voltage_sensor_reads_the_left_limit_on_and_off_grid() {
     let mut value: Value = serde_json::from_str(BUCK).unwrap();
     let edge = 50e-6;
     value["parts"]["VS"] = json!({"type": "voltageSensor", "parameters": {"gain": 3}});
@@ -307,25 +403,17 @@ fn direct_voltage_sensor_reads_the_left_limit_at_default_and_explicit_task_ticks
     for explicit in [false, true] {
         let step = edge / if explicit { 3.5 } else { 4.0 };
         value["simulation"] = json!({"timeStep_s": step, "stopTime_s": edge * 1.5});
-        if explicit {
-            value["simulation"]["controlTask"] =
-                json!({"mode": "fixed", "period_s": 2.0 * edge, "phase": 0.5});
-        }
         let wave = simulate(&document(&value), || false).unwrap();
         let [measured, control] = ["VM_V", "CTRL_out"].map(|name| channel(&wave, name));
         let pair: Vec<_> = wave.rows().filter(|row| row[0] == edge).collect();
         assert_eq!(pair.len(), 2);
         assert!((pair[0][measured] - 5.0).abs() < 1e-12);
         assert!(pair[1][measured].abs() < 1e-12);
-        let previous = if explicit { 0.0 } else { 30.0 };
+        let previous = 30.0;
         assert!((pair[0][control] - previous).abs() < 1e-12);
         assert_eq!(pair[1][control], 2.0 * (3.0 * pair[0][measured]));
         let final_row = wave.rows().last().unwrap();
-        if explicit {
-            assert_eq!(final_row[control], pair[1][control]);
-        } else {
-            assert!((final_row[control] - 6.0 * final_row[measured]).abs() < 1e-12);
-        }
+        assert!((final_row[control] - 6.0 * final_row[measured]).abs() < 1e-12);
     }
 }
 
@@ -335,8 +423,7 @@ fn clamped_buck() -> Value {
     value["layout"] = json!({});
     value["bends"] = json!({});
     value["simulation"] = json!({
-        "timeStep_s": 5e-6, "stopTime_s": 2e-4,
-        "controlTask": {"mode": "fixed", "period_s": 1e-4, "phase": 0}
+        "timeStep_s": 5e-6, "stopTime_s": 2e-4
     });
     let parts = value["parts"].as_object_mut().unwrap();
     for id in ["C1", "R1", "VC"] {
@@ -356,7 +443,7 @@ fn clamped_buck() -> Value {
     value["nets"]["ground"] = json!(["GND.ref", "V1.n", "D1.a", "LOAD.n"]);
     value["nets"]["sense"] = json!(["CS.out", "ZOH.in"]);
     value["parts"]["ZOH"] = json!({
-        "type": "sampler", "parameters": {"soc": {"mode": "task", "position": 0}},
+        "type": "sampler", "parameters": {"soc": {"mode": "fixed", "frequency_Hz": 10000, "phase": 0}},
         "record": {"output": true}
     });
     value
@@ -369,14 +456,18 @@ fn buck_soc_matches_the_analytic_ccm_valley_mean_and_peak() {
     const DUTY: f64 = 0.5;
     const SLOPE: f64 = 2.5 / 0.001;
     for (soc, position, expected) in [
-        (json!({"mode": "task", "position": 0}), 0.0, 1.0),
+        (
+            json!({"mode": "fixed", "frequency_Hz": 10000, "phase": 0}),
+            0.0,
+            1.0,
+        ),
         (
             json!({"mode": "onCenter", "pwm": "PWM"}),
             DUTY / 2.0,
             1.0 + SLOPE * PERIOD * DUTY / 2.0,
         ),
         (
-            json!({"mode": "task", "position": 0.499}),
+            json!({"mode": "fixed", "frequency_Hz": 10000, "phase": 0.499}),
             0.499,
             1.0 + SLOPE * PERIOD * 0.499,
         ),
@@ -415,12 +506,11 @@ fn buck_soc_matches_the_analytic_ccm_valley_mean_and_peak() {
 #[test]
 fn pwm_midpoint_uses_latched_duty_through_zero_and_full_intervals() {
     let mut value = clamped_buck();
-    value["simulation"]["controlTask"] = json!({"mode": "pwm", "pwm": "PWM", "position": 0.5});
     value["parts"]["PWM"] = json!({
         "type": "dutyPwm", "parameters": {"frequency_Hz": 10_000}
     });
     value["parts"]["STEP"] = json!({
-        "type": "step", "parameters": {"stepTime_s": 0.00015, "before": 0.5, "after": 1},
+        "type": "step", "parameters": {"stepTime_s": 0.00015, "before": 0.5, "after": 1, "sampleClock": {"mode":"pwm","pwm":"PWM","position":0.5}},
         "record": {"output": true}
     });
     value["nets"]["duty"] = json!(["STEP.out", "PWM.duty"]);
@@ -473,19 +563,24 @@ fn pwm_midpoint_uses_latched_duty_through_zero_and_full_intervals() {
         }
     }
 
-    // The next full-duty on-center capture overflows before the coincident
-    // task. Recording settings must not change which event detects it.
+    // The continuously evaluated current sensor can overflow before the
+    // final SOC. Recording settings must preserve the first diagnostic.
     value["parts"]["ZOH"]["parameters"]["soc"] = json!({"mode": "onCenter", "pwm": "PWM"});
     value["parts"]["CS"]["parameters"]["gain"] = json!(1.7e308);
     let boundary = 3.5 / 10_000.0_f64;
+    let mut first = None;
     for stop in [boundary.next_down(), boundary, boundary.next_up()] {
         value["simulation"]["stopTime_s"] = json!(stop);
         for record in [true, false] {
             value["parts"]["ZOH"]["record"]["output"] = json!(record);
             value["simulation"]["outputStep_s"] = json!(if record { 5e-6 } else { 15e-6 });
             let error = simulate(&document(&value), || false).unwrap_err();
-            assert_eq!(error.target_id.as_deref(), Some("ZOH"));
-            assert!(error.message.starts_with("Non-finite sampler output"));
+            assert_eq!(error.target_id.as_deref(), Some("CS"));
+            assert!(error.message.starts_with("Non-finite control output"));
+            assert_eq!(
+                *first.get_or_insert_with(|| error.message.clone()),
+                error.message
+            );
         }
     }
 }
@@ -496,18 +591,17 @@ fn pwm_boundary_soc_reads_left_limits_when_the_task_changes_duty() {
     for (mode, before, gate_left) in [("onCenter", 0.5, 0.0), ("offCenter", 1.0, 1.0)] {
         let mut value: Value = serde_json::from_str(BUCK).unwrap();
         value["simulation"] = json!({
-            "timeStep_s": 5e-6, "stopTime_s": boundary,
-            "controlTask": {"mode": "pwm", "pwm": "PWM", "position": 0}
+            "timeStep_s": 5e-6, "stopTime_s": boundary
         });
         value["parts"]["PWM"] = json!({
             "type": "dutyPwm", "parameters": {"frequency_Hz": 10_000}
         });
         value["parts"]["CMD"] = json!({
-            "type": "step", "parameters": {"stepTime_s": boundary, "before": before, "after": 0}
+            "type": "step", "parameters": {"stepTime_s": boundary, "before": before, "after": 0, "sampleClock": {"mode":"pwm","pwm":"PWM","position":0}}
         });
         let midpoint = json!({"mode": mode, "pwm": "PWM"});
         for (name, soc) in [
-            ("S0", json!({"mode": "task", "position": 0})),
+            ("S0", json!({"mode": "pwm", "pwm": "PWM", "position": 0})),
             ("ZOH", midpoint.clone()),
             ("GATE_SAMPLE", midpoint),
         ] {
@@ -523,10 +617,10 @@ fn pwm_boundary_soc_reads_left_limits_when_the_task_changes_duty() {
             .push(json!("GATE_SAMPLE.in"));
 
         let mut every_step = value.clone();
-        every_step["simulation"]
+        every_step["parts"]["CMD"]["parameters"]
             .as_object_mut()
             .unwrap()
-            .remove("controlTask");
+            .remove("sampleClock");
         for circuit in [&mut value, &mut every_step] {
             for stop in [boundary.next_down(), boundary, boundary.next_up()] {
                 circuit["simulation"]["stopTime_s"] = json!(stop);
@@ -555,18 +649,19 @@ fn pwm_boundary_soc_reads_left_limits_when_the_task_changes_duty() {
 }
 
 #[test]
-fn source_preview_holds_zero_until_the_phased_task() {
+fn source_preview_holds_zero_until_the_phased_clock() {
     let mut value = clamped_buck();
-    value["parts"]["REF"] = json!({"type": "constant", "parameters": {"value": 2}});
+    value["parts"]["REF"] =
+        json!({"type": "step", "parameters": {"before": 2, "after": 2, "stepTime_s": 0}});
     value["parts"]["PWM"] = json!({
         "type": "dutyPwm", "parameters": {"frequency_Hz": 10_000}
     });
     value["nets"]["command"] = json!(["REF.out", "PWM.duty"]);
     for task in [
-        json!({"mode": "fixed", "period_s": 0.0001, "phase": 0.5}),
+        fixed(10000.0, 0.5),
         json!({"mode": "pwm", "pwm": "PWM", "position": 0.5}),
     ] {
-        value["simulation"]["controlTask"] = task;
+        value["parts"]["REF"]["parameters"]["sampleClock"] = task;
         let preview = source_preview(&document(&value), "REF").unwrap();
         assert_eq!(preview.points, [[0.0, 0.0], [0.00005, 2.0], [0.0002, 2.0]]);
     }
@@ -583,8 +678,8 @@ fn sum_uses_numbered_inputs_in_list_order() {
         ("-", vec![7.0], -7.0),
     ] {
         let mut value = json!({
-            "version": 4,
-            "simulation": {"stopTime_s": 1, "timeStep_s": 1, "controlTask": {"mode": "fixed", "period_s": 1, "phase": 0}},
+            "version": 5,
+            "simulation": {"stopTime_s": 1, "timeStep_s": 1},
             "parts": {"SUM": {"type": "sum", "parameters": {
                 "inputs": inputs, "iconShape": "round"
             }, "record": {"output": true}}},
@@ -660,7 +755,7 @@ fn control_blocks_sample_in_dependency_order_and_hold_between_ticks() {
     );
 
     let mut decimal: Value = serde_json::from_str(CONTROL).unwrap();
-    decimal["simulation"]["controlTask"] = json!({"mode": "fixed", "period_s": 0.3, "phase": 0});
+    decimal["parts"]["STEP1"]["parameters"]["sampleClock"] = fixed(1.0 / 0.3, 0.0);
     decimal["simulation"]["stopTime_s"] = json!(1.0);
     decimal["parts"]["STEP1"]["parameters"]["stepTime_s"] = json!(0.9);
     let wave = simulate(&document(&decimal), || false).unwrap();
@@ -712,8 +807,7 @@ fn source_preview_uses_the_recorded_control_ticks_and_step_clock_tolerance() {
     }
 
     circuit["simulation"]["stopTime_s"] = json!(1.5);
-    circuit["simulation"]["controlTask"] =
-        json!({"mode": "fixed", "period_s": 1.0 / 4096.0, "phase": 0});
+    circuit["parts"]["RAMP1"]["parameters"]["sampleClock"] = fixed(4096.0, 0.0);
     assert_decimated_ramp_preview_matches_wave(&document(&circuit));
 }
 
@@ -721,10 +815,10 @@ fn source_preview_uses_the_recorded_control_ticks_and_step_clock_tolerance() {
 fn source_preview_decimates_ramp_at_the_default_control_ticks() {
     let mut circuit: Value = serde_json::from_str(CONTROL).unwrap();
     circuit["simulation"]["timeStep_s"] = json!(1.0 / 4096.0);
-    circuit["simulation"]
+    circuit["parts"]["RAMP1"]["parameters"]
         .as_object_mut()
         .unwrap()
-        .remove("controlTask");
+        .remove("sampleClock");
     assert_decimated_ramp_preview_matches_wave(&document(&circuit));
 }
 
@@ -745,7 +839,7 @@ fn assert_decimated_ramp_preview_matches_wave(doc: &Document) {
 #[test]
 fn source_preview_matches_ideal_source_records_and_preserves_pwm_edges() {
     let mut circuit = json!({
-        "version": 4,
+        "version": 5,
         "simulation": { "timeStep_s": 0.03125, "stopTime_s": 0.6875 },
         "parts": {
             "V": { "type": "dc", "parameters": { "voltage_V": 2 }, "record": {"voltage": true} },
@@ -826,9 +920,9 @@ fn source_preview_matches_ideal_source_records_and_preserves_pwm_edges() {
 #[test]
 fn source_preview_keeps_both_pwm_values_when_falling_edge_rounds_to_stop() {
     let circuit = json!({
-        "version": 4,
+        "version": 5,
         "simulation": {
-            "timeStep_s": 0.000001, "stopTime_s": 0.000011, "controlTask": {"mode": "fixed", "period_s": 0.000001, "phase": 0}
+            "timeStep_s": 0.000001, "stopTime_s": 0.000011
         },
         "parts": {
             "V": {"type": "pwm", "record": {"output": true}, "parameters": {"frequency_Hz": 50000, "duty": 0.55}},
@@ -987,7 +1081,6 @@ fn signal_probe_records_the_drivers_bits_with_or_without_output_recording() {
 #[test]
 fn sampled_sensors_match_meters_and_use_the_left_limit_at_pwm_edges() {
     let mut value: Value = serde_json::from_str(BUCK).unwrap();
-    value["simulation"]["controlTask"] = json!({"mode": "fixed", "period_s": 50e-6, "phase": 0});
     value["simulation"]["stopTime_s"] = json!(160e-6);
     for (id, kind, gain) in [("VS1", "voltageSensor", 3.0), ("CS1", "currentSensor", 2.0)] {
         value["parts"][id] = json!({
@@ -1021,10 +1114,8 @@ fn sampled_sensors_match_meters_and_use_the_left_limit_at_pwm_edges() {
         if time > 0.0 {
             assert_eq!([left[vs], left[cs]], held);
         }
-        if (time - updates as f64 * 50e-6).abs() < 1e-18 {
-            held = [3.0 * left[vg], -2.0 * left[am]];
-            updates += 1;
-        }
+        held = [3.0 * left[vg], -2.0 * left[am]];
+        updates += 1;
         assert_eq!(right[vs], held[0]);
         assert!((right[cs] - held[1]).abs() <= 1e-12);
         held[1] = right[cs];
@@ -1034,7 +1125,7 @@ fn sampled_sensors_match_meters_and_use_the_left_limit_at_pwm_edges() {
         }
         assert!(rows.peek().is_none_or(|row| row[0] > time));
     }
-    assert_eq!(updates, 4);
+    assert!(updates > 4);
 }
 
 #[test]
@@ -1059,12 +1150,11 @@ fn final_control_change_at_pwm_edge_matches_the_rows_of_a_longer_run() {
         "legacy stop has only its left limit"
     );
 
-    value["simulation"]["controlTask"] = json!({"mode": "fixed", "period_s": edge, "phase": 0});
     value["parts"]["VS"] = json!({
         "type": "voltageSensor", "parameters": {"gain": 2}, "record": {"output": true}
     });
     value["parts"]["S"] = json!({
-        "type": "step", "parameters": {"stepTime_s": edge, "before": 0, "after": 1},
+        "type": "step", "parameters": {"stepTime_s": edge, "before": 0, "after": 1, "sampleClock": fixed(1.0/edge,0.0)},
         "record": {"output": true}
     });
     value["nets"]["sw"]
@@ -1121,15 +1211,14 @@ fn final_pwm_control_rows_match_with_one_ulp_clock_offsets() {
 fn check_pwm_control_stop(frequency: f64, step: f64, edge: f64, sample: f64, stop: f64) {
     let mut value: Value = serde_json::from_str(BUCK).unwrap();
     value["simulation"]["timeStep_s"] = json!(step);
-    value["simulation"]["controlTask"] = json!({"mode": "fixed", "period_s": sample, "phase": 0});
     value["parts"]["PWM"]["parameters"]["frequency_Hz"] = json!(frequency);
     value["parts"]["ZOH"] = json!({
-        "type": "sampler", "parameters": {"soc": {"mode": "task", "position": 1}},
+        "type": "sampler", "parameters": {"soc": fixed(1.0/sample, 1.0)},
         "record": {"output": true}
     });
 
     value["parts"]["S"] = json!({
-        "type": "step", "parameters": {"stepTime_s": sample, "before": 0, "after": 1},
+        "type": "step", "parameters": {"stepTime_s": sample, "before": 0, "after": 1, "sampleClock": fixed(1.0/sample,0.0)},
         "record": {"output": true}
     });
     value["parts"]["VP1"] = json!({"type": "voltageProbe", "parameters": {}});
@@ -1343,9 +1432,8 @@ fn pwm_capacitor_short_is_diagnosed_off_the_recording_grid() {
     assert_eq!(sparse.message, full.message);
 
     circuit["simulation"]["stopTime_s"] = json!(755e-6);
-    circuit["simulation"]["controlTask"] = json!({"mode": "fixed", "period_s": 755e-6, "phase": 0});
     circuit["parts"]["STEP"] = json!({
-        "type": "step", "parameters": {"stepTime_s": 755e-6, "before": 0, "after": 1}
+        "type": "step", "parameters": {"stepTime_s": 755e-6, "before": 0, "after": 1, "sampleClock": fixed(1.0/755e-6,0.0)}
     });
     for record in [true, false] {
         circuit["parts"]["STEP"]["record"] = json!({"output": record});
@@ -1404,7 +1492,7 @@ fn timed_switch_and_control_share_final_rows_with_one_ulp_clock_offsets() {
     let mut circuit: Value = serde_json::from_str(LOAD_STEP).unwrap();
     let edge = 750e-6;
     circuit["parts"]["S"] = json!({
-        "type": "step", "parameters": {"stepTime_s": edge, "before": 0, "after": 1},
+        "type": "step", "parameters": {"stepTime_s": edge, "before": 0, "after": 1, "sampleClock": fixed(1.0/edge,0.0)},
         "record": {"output": true}
     });
     for step in [edge / 7.0, edge / 500.0].into_iter().flat_map(adjacent) {
@@ -1412,8 +1500,7 @@ fn timed_switch_and_control_share_final_rows_with_one_ulp_clock_offsets() {
         for at in adjacent(edge) {
             circuit["parts"]["SW1"]["parameters"]["switchTime_s"] = json!(at);
             for sample in adjacent(edge) {
-                circuit["simulation"]["controlTask"] =
-                    json!({"mode": "fixed", "period_s": sample, "phase": 0});
+                circuit["parts"]["S"]["parameters"]["sampleClock"] = fixed(1.0 / sample, 0.0);
                 circuit["simulation"]["stopTime_s"] = json!(0.001);
                 let long = simulate(&document(&circuit), || false).unwrap();
                 let continued: Vec<_> = long
@@ -1486,12 +1573,12 @@ fn timed_switch_opening_reports_the_floating_node_at_the_edge() {
 #[test]
 fn integrator_and_pi_update_at_each_tick_and_saturate_without_winding_up() {
     let value = json!({
-        "version": 4,
+        "version": 5,
         "layout": {},
-        "simulation": {"timeStep_s": 0.25, "stopTime_s": 1.5, "controlTask": {"mode": "fixed", "period_s": 0.25, "phase": 0}},
+        "simulation": {"timeStep_s": 0.25, "stopTime_s": 1.5},
         "parts": {
-            "S": {"type": "step", "parameters": {"before": 2, "after": -1, "stepTime_s": 0.75}},
-            "R": {"type": "step", "parameters": {"before": 0, "after": 2, "stepTime_s": 1.5}},
+            "S": {"type": "step", "parameters": {"before": 2, "after": -1, "stepTime_s": 0.75, "sampleClock": fixed(4.0,0.0)}},
+            "R": {"type": "step", "parameters": {"before": 0, "after": 2, "stepTime_s": 1.5, "sampleClock": fixed(4.0,0.0)}},
             "E": {"type": "sum", "parameters": {"sign1": 1, "sign2": 1}},
             "I": {"type": "integrator", "parameters": {"initialValue": 0.25, "min": -0.25, "max": 1}, "record": {"output": true}},
             "PI": {"type": "pi", "parameters": {"kp": 0.25, "ki": 1, "initialIntegral": 0.25, "min": -0.5, "max": 1}, "record": {"output": true}},
@@ -1501,7 +1588,7 @@ fn integrator_and_pi_update_at_each_tick_and_saturate_without_winding_up() {
             "SUM": {"type": "sum", "parameters": {"sign1": 1, "sign2": 1}, "record": {"output": true}},
             "UNCLAMPED": {"type": "pi", "parameters": {"kp": 0.17, "ki": 0.3, "initialIntegral": 0.125, "min": -1, "max": 1}, "record": {"output": true}},
             "NEG": {"type": "constant", "parameters": {"value": -1}},
-            "UNWIND": {"type": "pi", "parameters": {"kp": 0, "ki": 1, "initialIntegral": 2, "min": 0, "max": 1}, "record": {"output": true}}
+            "UNWIND": {"type": "pi", "parameters": {"kp": 0, "ki": 1, "initialIntegral": 2, "min": 0, "max": 1, "sampleClock": fixed(4.0,0.0)}, "record": {"output": true}}
         },
         "nets": {
             "step": ["S.out", "E.in1"], "reverse": ["R.out", "E.in2"],
@@ -1561,9 +1648,9 @@ fn constant_duty_input_matches_fixed_pwm_bit_for_bit() {
         (37_000.0, 0.8, 17e-6),
         (100_000.0, 0.374, 10e-6),
     ] {
-        let mut value =
-            buck_with_duty_input(json!({"type": "constant", "parameters": {"value": duty}}));
-        value["simulation"]["controlTask"] = json!({"mode": "fixed", "period_s": ts, "phase": 0});
+        let mut value = buck_with_duty_input(
+            json!({"type": "step", "parameters": {"before": duty, "after": duty, "stepTime_s": 0, "sampleClock": fixed(1.0/ts,0.0)}}),
+        );
         value["parts"]["PWM"]["parameters"]["frequency_Hz"] = json!(frequency);
         let sampled = simulate(&document(&value), || false).unwrap();
         if frequency == 100_000.0 {
@@ -1603,11 +1690,11 @@ fn coincident_carrier_uses_pi_output_from_left_limit_gate_measurement() {
         "type": "pi", "parameters": {"kp": 1, "ki": 0, "initialIntegral": 0, "min": 0, "max": 1},
         "record": {"output": true}
     }));
-    value["simulation"] = json!({"timeStep_s": 3e-7, "stopTime_s": 210e-6, "controlTask": {"mode": "fixed", "period_s": 100e-6, "phase": 0}});
+    value["simulation"] = json!({"timeStep_s": 3e-7, "stopTime_s": 210e-6});
     value["parts"]["REF"] = json!({"type": "constant", "parameters": {"value": 1}});
     value["parts"]["ERROR"] = json!({"type": "sum", "parameters": {"sign1": 1, "sign2": -1}});
     value["nets"]["reference"] = json!(["REF.out", "ERROR.in1"]);
-    value["parts"]["SAMPLE"] = json!({"type": "sampler", "parameters": {"soc": {"mode": "task", "position": 0}}, "record": {"output": true}});
+    value["parts"]["SAMPLE"] = json!({"type": "sampler", "parameters": {"soc": {"mode": "fixed", "frequency_Hz": 10000, "phase": 0}}, "record": {"output": true}});
     value["nets"]["gate"]
         .as_array_mut()
         .unwrap()
@@ -1633,14 +1720,11 @@ fn duty_pwm_holds_until_carrier_start_and_clamps_without_extra_gate_edges() {
     let mut value =
         buck_with_duty_input(json!({"type": "sum", "parameters": {"sign1": 1, "sign2": 1}}));
     value["simulation"] = json!({
-        "timeStep_s": 3e-6, "stopTime_s": 470e-6, "controlTask": {"mode": "fixed", "period_s": 70e-6, "phase": 0}
+        "timeStep_s": 3e-6, "stopTime_s": 470e-6
     });
-    value["parts"]["A"] =
-        json!({"type": "step", "parameters": {"before": 0.25, "after": 1.5, "stepTime_s": 70e-6}});
-    value["parts"]["B"] =
-        json!({"type": "step", "parameters": {"before": 0, "after": -2, "stepTime_s": 210e-6}});
-    value["parts"]["C"] =
-        json!({"type": "step", "parameters": {"before": 0, "after": 1, "stepTime_s": 350e-6}});
+    value["parts"]["A"] = json!({"type": "step", "parameters": {"before": 0.25, "after": 1.5, "stepTime_s": 70e-6, "sampleClock": fixed(1.0/70e-6,0.0)}});
+    value["parts"]["B"] = json!({"type": "step", "parameters": {"before": 0, "after": -2, "stepTime_s": 210e-6, "sampleClock": fixed(1.0/70e-6,0.0)}});
+    value["parts"]["C"] = json!({"type": "step", "parameters": {"before": 0, "after": 1, "stepTime_s": 350e-6, "sampleClock": fixed(1.0/70e-6,0.0)}});
     value["parts"]["OFFSET"] = json!({"type": "sum", "parameters": {"sign1": 1, "sign2": 1}});
     value["nets"]["a"] = json!(["A.out", "COMMAND.in1"]);
     value["nets"]["b"] = json!(["B.out", "OFFSET.in1"]);
@@ -1689,10 +1773,10 @@ fn duty_pwm_uses_coincident_samples_at_carrier_start_and_handles_final_edges() {
             for sample in adjacent(edge) {
                 for stop in adjacent(edge) {
                     let mut value = buck_with_duty_input(json!({
-                        "type": "step", "parameters": {"before": before, "after": after, "stepTime_s": sample},
+                        "type": "step", "parameters": {"before": before, "after": after, "stepTime_s": sample, "sampleClock": fixed(1.0/sample,0.0)},
                         "record": {"output": true}
                     }));
-                    value["simulation"] = json!({"timeStep_s": step, "stopTime_s": stop, "controlTask": {"mode": "fixed", "period_s": sample, "phase": 0}});
+                    value["simulation"] = json!({"timeStep_s": step, "stopTime_s": stop});
                     let short = simulate(&document(&value), || false).unwrap();
                     value["simulation"]["stopTime_s"] = json!(edge + 1e-6);
                     let long = simulate(&document(&value), || false).unwrap();
@@ -2027,7 +2111,7 @@ fn buck_probe_matches_a_two_pin_voltmeter_without_changing_existing_samples() {
 
 fn singular_circuit(parts: Value, nets: Value, reason: &str, ids: &[&str]) {
     let mut value = json!({
-        "version": 4,
+        "version": 5,
         "layout": {},
         "simulation": {"timeStep_s": 1e-6, "stopTime_s": 1e-5},
         "parts": parts,
@@ -2170,7 +2254,7 @@ fn rc_and_rlc_converge_to_the_step_response() {
 
 fn inrush(step: f64, initial: f64) -> Value {
     json!({
-        "version": 4,
+        "version": 5,
         "layout": {},
         "simulation": {"timeStep_s": step, "stopTime_s": 5e-6},
         "parts": {
@@ -2423,7 +2507,7 @@ fn output_stride_preserves_grid_samples_and_the_off_grid_stop() {
 #[test]
 fn nmos_body_diode_conducts_source_to_drain_while_gate_is_low() {
     let value = json!({
-        "version": 4,
+        "version": 5,
         "layout": {},
         "simulation": {"timeStep_s": 0.37e-6, "stopTime_s": 100e-6},
         "parts": {

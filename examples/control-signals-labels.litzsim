@@ -1,14 +1,13 @@
 {
-  "version": 4,
+  "version": 5,
   "simulation": {
     "timeStep_s": 0.25,
-    "stopTime_s": 1.5,
-    "controlTask": {"mode": "fixed", "period_s": 0.375, "phase": 0}
+    "stopTime_s": 1.5
   },
   "parts": {
     "CONST1": {"type": "constant", "parameters": {"value": 2}, "record": {"output": true}},
-    "RAMP1": {"type": "ramp", "parameters": {"startTime_s": 0.125, "slope_per_s": 4, "finalValue": 3}, "record": {"output": true}},
-    "STEP1": {"type": "step", "parameters": {"stepTime_s": 0.625, "before": 1, "after": -1}, "record": {"output": true}},
+    "RAMP1": {"type": "ramp", "parameters": {"sampleClock": {"mode": "fixed", "frequency_Hz": 2.6666666666666665, "phase": 0}, "startTime_s": 0.125, "slope_per_s": 4, "finalValue": 3}, "record": {"output": true}},
+    "STEP1": {"type": "step", "parameters": {"sampleClock": {"mode": "fixed", "frequency_Hz": 2.6666666666666665, "phase": 0}, "stepTime_s": 0.625, "before": 1, "after": -1}, "record": {"output": true}},
     "SUM1": {"type": "sum", "parameters": {"inputs": "|+-", "iconShape": "round"}, "record": {"output": true}},
     "SUM2": {"type": "sum", "parameters": {"inputs": "|+-", "iconShape": "round"}, "record": {"output": true}},
     "GAIN1": {"type": "gain", "parameters": {"gain": -2}, "record": {"output": true}},

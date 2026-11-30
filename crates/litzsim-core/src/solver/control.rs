@@ -1,8 +1,9 @@
 use super::same_clock_time;
-use crate::circuit::{ControlTask, Document, Error, Part, PinKind, RecordQuantity, Soc};
+use crate::circuit::{Document, Error, Part, PinKind, RecordQuantity, SampleTiming};
 use crate::waves::Channel;
 use std::collections::{BTreeMap, VecDeque};
 
+#[derive(Clone)]
 pub(super) enum Equation {
     Sensor(RecordQuantity, f64),
     Constant(f64),
@@ -194,6 +195,54 @@ impl Equation {
             _ => unreachable!("expected an independent control source"),
         }
     }
+    fn next_corner(&self, time: f64) -> f64 {
+        let pending = |at| at > time && !same_clock_time(at, time);
+        match *self {
+            Self::Carrier {
+                sawtooth,
+                frequency,
+                phase,
+                ..
+            } => {
+                let scale = if sawtooth { 1.0 } else { 2.0 };
+                let index = ((time * frequency + phase) * scale).floor() + 1.0;
+                let at = |index| (index / scale - phase) / frequency;
+                let next = at(index);
+                if pending(next) { next } else { at(index + 1.0) }
+            }
+            Self::Step { at, .. } if pending(at) => at,
+            Self::Ramp { start, .. } if pending(start) => start,
+            Self::Ramp {
+                start,
+                slope,
+                final_value,
+            } if slope != 0.0 && pending(start + final_value / slope) => {
+                start + final_value / slope
+            }
+            _ => f64::INFINITY,
+        }
+    }
+
+    fn left_value(&self, time: f64) -> f64 {
+        match *self {
+            Self::Carrier {
+                sawtooth: true,
+                frequency,
+                amplitude,
+                offset,
+                phase,
+            } => {
+                let cycle = (time * frequency + phase).round();
+                if same_clock_time(time, (cycle - phase) / frequency) {
+                    offset + amplitude * 0.5
+                } else {
+                    self.source_value(time)
+                }
+            }
+            Self::Step { at, before, .. } if same_clock_time(at, time) => before,
+            _ => self.source_value(time),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -204,7 +253,7 @@ pub(super) struct TickClock {
 }
 
 impl TickClock {
-    fn fixed(period: f64, position: f64) -> Self {
+    pub(super) fn fixed(period: f64, position: f64) -> Self {
         Self {
             period,
             frequency: None,
@@ -218,10 +267,6 @@ impl TickClock {
             frequency: Some(frequency),
             position,
         }
-    }
-
-    fn at_position(self, position: f64) -> Self {
-        Self { position, ..self }
     }
 
     pub(super) fn time(self, tick: u64) -> f64 {
@@ -248,49 +293,80 @@ fn pwm_frequency(document: &Document, id: &str) -> Result<f64, Error> {
     Ok(frequency)
 }
 
-pub(super) fn task_clock(document: &Document) -> Result<TickClock, Error> {
-    let simulation = &document.circuit().simulation;
-    Ok(match &simulation.control_task {
-        Some(ControlTask::Fixed { period_s, phase }) => TickClock::fixed(*period_s, *phase),
-        Some(ControlTask::Pwm { pwm, position }) => {
+pub(super) fn periodic_clock(
+    document: &Document,
+    timing: &SampleTiming,
+) -> Result<TickClock, Error> {
+    Ok(match timing {
+        SampleTiming::Fixed {
+            frequency_hz,
+            phase,
+        } => TickClock::fixed(1.0 / frequency_hz, *phase),
+        SampleTiming::Pwm { pwm, position } => {
             TickClock::pwm(pwm_frequency(document, pwm)?, *position)
         }
-        None => TickClock::fixed(simulation.time_step_s, 0.0),
+        _ => unreachable!("center timing uses the current duty"),
     })
 }
 
-enum SampleClock {
-    Periodic { clock: TickClock, tick: u64 },
-    PwmCenter { pwm: String, on: bool, next: f64 },
+#[derive(Clone)]
+enum LocalClock {
+    Periodic {
+        clock: TickClock,
+        tick: u64,
+    },
+    PwmCenter {
+        pwm: String,
+        on: bool,
+        next: f64,
+        period: f64,
+    },
 }
 
-impl SampleClock {
-    fn new(document: &Document, task: TickClock, soc: Soc) -> Result<Self, Error> {
-        let (pwm, on) = match soc {
-            Soc::Task { position } => {
+impl LocalClock {
+    fn new(document: &Document, timing: &SampleTiming) -> Result<Self, Error> {
+        let (pwm, on) = match timing {
+            SampleTiming::OnCenter { pwm } => (pwm, true),
+            SampleTiming::OffCenter { pwm } => (pwm, false),
+            _ => {
                 return Ok(Self::Periodic {
-                    clock: task.at_position(position),
+                    clock: periodic_clock(document, timing)?,
                     tick: 0,
                 });
             }
-            Soc::OnCenter { pwm } => (pwm, true),
-            Soc::OffCenter { pwm } => (pwm, false),
         };
-        let part = &document.circuit().parts[&pwm];
+        let part = &document.circuit().parts[pwm];
+        let frequency = pwm_frequency(document, pwm)?;
         if part.kind == "dutyPwm" {
             Ok(Self::PwmCenter {
-                pwm,
+                pwm: pwm.clone(),
                 on,
                 next: f64::INFINITY,
+                period: 1.0 / frequency,
             })
         } else {
             let duty = part.parameters["duty"]
                 .as_f64()
                 .expect("validated parameter");
             Ok(Self::Periodic {
-                clock: TickClock::pwm(pwm_frequency(document, &pwm)?, midpoint(on, duty)),
+                clock: TickClock::pwm(frequency, midpoint(on, duty)),
                 tick: 0,
             })
+        }
+    }
+
+    fn period(&self) -> f64 {
+        match self {
+            Self::Periodic { clock, .. } => clock.period(),
+            Self::PwmCenter { period, .. } => *period,
+        }
+    }
+
+    fn latch(&mut self, id: &str, cycle: u64, frequency: f64, duty: f64) {
+        if let Self::PwmCenter { pwm, on, next, .. } = self
+            && pwm == id
+        {
+            *next = TickClock::pwm(frequency, midpoint(*on, duty)).time(cycle);
         }
     }
 
@@ -309,6 +385,25 @@ impl SampleClock {
     }
 }
 
+fn verify_advance(id: &str, clock: &LocalClock, time: f64) -> Result<(), Error> {
+    if clock.next() <= time || same_clock_time(clock.next(), time) {
+        return Err(Error::invalid(
+            id,
+            "Consecutive ticks are below clock resolution",
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Evaluation {
+    Prepare,
+    Finish,
+    Accept,
+    Late,
+    Trial,
+}
+
 fn midpoint(on: bool, duty: f64) -> f64 {
     if on { duty / 2.0 } else { (1.0 + duty) / 2.0 }
 }
@@ -320,26 +415,30 @@ fn resistance_error(id: &str, value: f64, time: f64) -> Error {
     )
 }
 
+#[derive(Clone)]
 struct Sampler {
     index: usize,
-    clock: SampleClock,
+    clock: LocalClock,
     boundary_input: Option<f64>,
 }
 
+#[derive(Clone)]
 struct Block<'a> {
     id: &'a str,
     equation: Equation,
     inputs: Vec<usize>,
     deferred: bool,
+    clock: Option<LocalClock>,
     observed: bool,
 }
 
 #[derive(Clone, Copy)]
 pub(super) enum GateSource<'a> {
     Pwm(&'a str),
-    Comparator { id: &'a str, output: usize },
+    Comparator { output: usize },
 }
 
+#[derive(Clone)]
 pub(super) struct Control<'a> {
     blocks: Vec<Block<'a>>,
     order: Vec<usize>,
@@ -350,10 +449,12 @@ pub(super) struct Control<'a> {
     gates: BTreeMap<&'a str, GateSource<'a>>,
     resistance_inputs: BTreeMap<&'a str, usize>,
     resistance_consumers: BTreeMap<usize, &'a str>,
-    step_control: bool,
-    task_control: bool,
-    clock: TickClock,
-    tick: u64,
+    active: bool,
+    comparators: Vec<usize>,
+    search_sources: Vec<usize>,
+    nonlinear_search: bool,
+    step_limit: Option<(&'a str, f64)>,
+    late_affected: Vec<bool>,
     samplers: Vec<Sampler>,
     captures: Vec<(usize, f64)>,
 }
@@ -414,10 +515,7 @@ impl<'a> Control<'a> {
             let (source_id, source) = parts[driver];
             let source = match source.kind.as_str() {
                 "pwm" | "dutyPwm" => GateSource::Pwm(source_id),
-                "comparator" => GateSource::Comparator {
-                    id: source_id,
-                    output: driver,
-                },
+                "comparator" => GateSource::Comparator { output: driver },
                 _ => {
                     return Err(Error::invalid(
                         id,
@@ -433,39 +531,6 @@ impl<'a> Control<'a> {
             return Ok(None);
         }
 
-        let comparator_ids: Vec<_> = gates
-            .values()
-            .filter_map(|driver| match *driver {
-                GateSource::Comparator { id, .. } => Some(id),
-                GateSource::Pwm(_) => None,
-            })
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        let step_control = !comparator_ids.is_empty();
-        if step_control {
-            let mut conflicts: Vec<_> = parts
-                .iter()
-                .filter(|(_, part)| matches!(part.kind.as_str(), "sampler" | "dutyPwm"))
-                .map(|(id, part)| format!("{id} ({})", part.kind))
-                .collect();
-            if circuit.simulation.control_task.is_some() {
-                conflicts.push("simulation.controlTask".into());
-            }
-            if !conflicts.is_empty() {
-                return Err(Error::invalid(
-                    comparator_ids[0],
-                    format!(
-                        "Comparator gate drivers {} cannot share a circuit with {}",
-                        comparator_ids.join(", "),
-                        conflicts.join(", ")
-                    ),
-                ));
-            }
-        }
-        let task_control = !step_control
-            && (!resistance_inputs.is_empty() || parts.iter().any(|(_, part)| part.kind != "pwm"));
-        let clock = task_clock(document)?;
         let mut blocks = Vec::new();
         let mut samplers = Vec::new();
         let mut recorded = Vec::new();
@@ -484,7 +549,10 @@ impl<'a> Control<'a> {
             if part.kind == "sampler" {
                 samplers.push(Sampler {
                     index: blocks.len(),
-                    clock: SampleClock::new(document, clock, Soc::read(id, &part.parameters)?)?,
+                    clock: LocalClock::new(
+                        document,
+                        &part.sample_timing(id)?.expect("validated SOC"),
+                    )?,
                     boundary_input: None,
                 });
             }
@@ -493,15 +561,104 @@ impl<'a> Control<'a> {
                 equation: Equation::from_part(id, part)?,
                 inputs,
                 deferred: false,
+                clock: None,
                 observed: part.record.output,
             });
         }
         let order = evaluation_order(&blocks)?;
+        let mut timings: Vec<Vec<SampleTiming>> = vec![Vec::new(); parts.len()];
         for &index in &order {
             let block = &blocks[index];
-            blocks[index].deferred =
-                matches!(block.equation, Equation::Sensor(..) | Equation::Sampler)
-                    || block.inputs.iter().any(|&driver| blocks[driver].deferred);
+            let part = parts[index].1;
+            let explicit = part.sample_timing(block.id)?;
+            let mut inherited = Vec::new();
+            if explicit.is_none()
+                && !matches!(
+                    block.equation,
+                    Equation::Pwm | Equation::DutyPwm { .. } | Equation::Comparator
+                )
+            {
+                for driver in &block.inputs {
+                    for timing in &timings[*driver] {
+                        if !inherited.contains(timing) {
+                            inherited.push(timing.clone());
+                        }
+                    }
+                }
+            }
+            let timing = match &block.equation {
+                Equation::Integrator { .. } | Equation::Pi { .. } => {
+                    if explicit.is_none() && inherited.len() > 1 {
+                        return Err(Error::invalid(
+                            block.id,
+                            format!("Conflicting input clocks {inherited:?}; set sampleClock"),
+                        ));
+                    }
+                    explicit.or_else(|| inherited.pop())
+                }
+                _ => explicit,
+            };
+            let deferred = matches!(block.equation, Equation::Sensor(..) | Equation::Sampler)
+                || block.inputs.iter().any(|&driver| blocks[driver].deferred);
+            if let Some(timing) = timing {
+                if !matches!(block.equation, Equation::Sampler) {
+                    blocks[index].clock = Some(LocalClock::new(document, &timing)?);
+                }
+                timings[index].push(timing);
+            } else {
+                timings[index] = inherited;
+            }
+            blocks[index].deferred = deferred;
+        }
+
+        let mut comparators: Vec<_> = gates
+            .values()
+            .filter_map(|driver| match *driver {
+                GateSource::Comparator { output } => Some(output),
+                GateSource::Pwm(_) => None,
+            })
+            .collect();
+        comparators.sort_unstable();
+        comparators.dedup();
+        let mut ancestors = vec![false; blocks.len()];
+        for &index in &comparators {
+            ancestors[index] = true;
+        }
+        for &index in order.iter().rev() {
+            if ancestors[index]
+                && blocks[index].clock.is_none()
+                && !matches!(
+                    blocks[index].equation,
+                    Equation::Sampler | Equation::Pwm | Equation::DutyPwm { .. }
+                )
+            {
+                for &driver in &blocks[index].inputs {
+                    ancestors[driver] = true;
+                }
+            }
+        }
+        let mut step_limit: Option<(&str, f64)> = None;
+        let mut search_sources = Vec::new();
+        let mut nonlinear_search = false;
+        for (index, block) in blocks.iter().enumerate() {
+            if !ancestors[index] || block.clock.is_some() {
+                continue;
+            }
+            match block.equation {
+                Equation::Carrier { frequency, .. } => {
+                    let bound = (1.0 / frequency) / 10.0;
+                    if step_limit.is_none_or(|(_, limit)| bound < limit) {
+                        step_limit = Some((block.id, bound));
+                    }
+                    search_sources.push(index);
+                }
+                Equation::Step { .. } | Equation::Ramp { .. } => search_sources.push(index),
+                Equation::Sensor(..)
+                | Equation::Integrator { .. }
+                | Equation::Pi { .. }
+                | Equation::Limiter { .. } => nonlinear_search = true,
+                _ => {}
+            }
         }
         // Probes share the driver's held value and recording events without
         // participating in the dependency graph.
@@ -522,6 +679,10 @@ impl<'a> Control<'a> {
             })
             .collect::<Result<_, Error>>()?;
         let values = vec![0.0; blocks.len()];
+        let late_affected = vec![false; blocks.len()];
+        let active = blocks
+            .iter()
+            .any(|block| !matches!(block.equation, Equation::Pwm));
         Ok(Some(Self {
             blocks,
             order,
@@ -532,40 +693,37 @@ impl<'a> Control<'a> {
             gates,
             resistance_inputs,
             resistance_consumers,
-            step_control,
-            task_control,
-            clock,
-            tick: 0,
+            active,
+            comparators,
+            search_sources,
+            nonlinear_search,
+            step_limit,
+            late_affected,
             captures: Vec::with_capacity(samplers.len()),
             samplers,
         }))
     }
 
-    pub(super) fn next_task(&self) -> f64 {
-        self.clock.time(self.tick)
-    }
-
-    pub(super) fn next_event(&self) -> f64 {
-        let task = if self.task_control {
-            self.next_task()
-        } else {
-            f64::INFINITY
-        };
-        self.samplers
+    pub(super) fn next_event(&self, time: f64) -> f64 {
+        let ticks = self
+            .blocks
             .iter()
-            .fold(task, |next, sampler| next.min(sampler.clock.next()))
-    }
-
-    pub(super) fn due(&self, time: f64) -> bool {
-        self.task_control && same_clock_time(self.next_task(), time)
+            .filter_map(|block| block.clock.as_ref())
+            .map(LocalClock::next)
+            .chain(self.samplers.iter().map(|sampler| sampler.clock.next()));
+        let corners = self
+            .search_sources
+            .iter()
+            .map(|&index| self.blocks[index].equation.next_corner(time));
+        ticks.chain(corners).fold(f64::INFINITY, f64::min)
     }
 
     pub(super) fn active(&self) -> bool {
-        self.task_control || self.step_control
+        self.active
     }
 
-    pub(super) fn step_control(&self) -> bool {
-        self.step_control
+    pub(super) fn step_limit(&self) -> Option<(&str, f64)> {
+        self.step_limit
     }
 
     pub(super) fn gate(&self, id: &str) -> GateSource<'a> {
@@ -615,12 +773,12 @@ impl<'a> Control<'a> {
     }
 
     pub(super) fn initially_known(&self, index: usize) -> bool {
-        (self.step_control || self.due(0.0)) && !self.blocks[index].deferred
+        !self.blocks[index].deferred
     }
 
     pub(super) fn preserve_pwm_inputs(&mut self, id: &str) {
         for sampler in &mut self.samplers {
-            if matches!(&sampler.clock, SampleClock::PwmCenter { pwm, .. } if pwm == id) {
+            if matches!(&sampler.clock, LocalClock::PwmCenter { pwm, .. } if pwm == id) {
                 let driver = self.blocks[sampler.index].inputs[0];
                 if !matches!(self.blocks[driver].equation, Equation::Sensor(..)) {
                     sampler.boundary_input = Some(self.values[driver]);
@@ -630,12 +788,17 @@ impl<'a> Control<'a> {
     }
 
     pub(super) fn latch_pwm(&mut self, id: &str, cycle: u64, frequency: f64, duty: f64) {
-        for sampler in &mut self.samplers {
-            if let SampleClock::PwmCenter { pwm, on, next } = &mut sampler.clock
-                && pwm == id
-            {
-                *next = TickClock::pwm(frequency, midpoint(*on, duty)).time(cycle);
-            }
+        for clock in self
+            .samplers
+            .iter_mut()
+            .map(|sampler| &mut sampler.clock)
+            .chain(
+                self.blocks
+                    .iter_mut()
+                    .filter_map(|block| block.clock.as_mut()),
+            )
+        {
+            clock.latch(id, cycle, frequency, duty);
         }
     }
 
@@ -654,7 +817,17 @@ impl<'a> Control<'a> {
         include_unrecorded_changes: bool,
         sense: impl FnMut(&str, RecordQuantity) -> f64,
     ) -> Result<bool, Error> {
-        self.capture_due(time, include_unrecorded_changes, true, sense)
+        self.late_affected.fill(false);
+        let changed = self.capture_due(time, include_unrecorded_changes, true, sense)?;
+        Ok(changed
+            | self.evaluate(
+                time,
+                0.0,
+                Evaluation::Late,
+                include_unrecorded_changes,
+                &[],
+                |_, _| unreachable!("late evaluation uses already evaluated sensors"),
+            )?)
     }
 
     fn capture_due(
@@ -681,6 +854,10 @@ impl<'a> Control<'a> {
                 };
                 self.captures.push((sampler.index, value));
                 sampler.clock.advance();
+                verify_advance(self.blocks[sampler.index].id, &sampler.clock, time)?;
+                if after_latch {
+                    self.late_affected[sampler.index] = true;
+                }
             }
         }
         let mut changed = false;
@@ -702,14 +879,8 @@ impl<'a> Control<'a> {
         Ok(changed)
     }
 
-    /// Evaluate commands that do not need the initial electrical solve.
     pub(super) fn prepare_initial(&mut self) -> Result<(), Error> {
-        let interval = if self.step_control {
-            0.0
-        } else {
-            self.clock.period()
-        };
-        self.evaluate(0.0, interval, Some(false), false, |_, _| {
+        self.evaluate(0.0, 0.0, Evaluation::Prepare, false, &[], |_, _| {
             unreachable!("sensor-independent block")
         })?;
         Ok(())
@@ -719,30 +890,8 @@ impl<'a> Control<'a> {
         &mut self,
         sense: impl FnMut(&str, RecordQuantity) -> f64,
     ) -> Result<(), Error> {
-        if self.step_control {
-            self.evaluate(0.0, 0.0, Some(true), false, sense)?;
-        } else if self.due(0.0) {
-            self.run_task(true, false, sense)?;
-        }
+        self.evaluate(0.0, 0.0, Evaluation::Finish, false, &[], sense)?;
         Ok(())
-    }
-
-    /// Evaluate direct dependencies in order, then hold all values until the next tick.
-    pub(super) fn run_task(
-        &mut self,
-        initial_prepared: bool,
-        include_unrecorded_changes: bool,
-        sense: impl FnMut(&str, RecordQuantity) -> f64,
-    ) -> Result<bool, Error> {
-        let changed = self.evaluate(
-            self.next_task(),
-            self.clock.period(),
-            initial_prepared.then_some(true),
-            include_unrecorded_changes,
-            sense,
-        )?;
-        self.tick += 1;
-        Ok(changed)
     }
 
     pub(super) fn run_step(
@@ -750,26 +899,62 @@ impl<'a> Control<'a> {
         time: f64,
         h: f64,
         include_unrecorded_changes: bool,
+        crossings: &[super::ComparatorEdge],
         sense: impl FnMut(&str, RecordQuantity) -> f64,
     ) -> Result<bool, Error> {
-        self.evaluate(time, h, None, include_unrecorded_changes, sense)
+        self.evaluate(
+            time,
+            h,
+            Evaluation::Accept,
+            include_unrecorded_changes,
+            crossings,
+            sense,
+        )
     }
 
     fn evaluate(
         &mut self,
         time: f64,
         interval: f64,
-        deferred: Option<bool>,
+        evaluation: Evaluation,
         include_unrecorded_changes: bool,
+        crossings: &[super::ComparatorEdge],
         mut sense: impl FnMut(&str, RecordQuantity) -> f64,
     ) -> Result<bool, Error> {
         let mut changed = false;
         for &index in &self.order {
             let block = &mut self.blocks[index];
+            let passthrough = matches!(
+                block.equation,
+                Equation::Sum(_) | Equation::Gain(_) | Equation::Limiter { .. }
+            );
             if matches!(block.equation, Equation::Sampler | Equation::Pwm)
-                || deferred.is_some_and(|required| block.deferred != required)
+                || evaluation == Evaluation::Prepare && block.deferred
+                || evaluation == Evaluation::Finish && !block.deferred
+                || evaluation == Evaluation::Trial && block.clock.is_some()
+                || evaluation == Evaluation::Late
+                    && block.clock.is_none()
+                    && (!passthrough
+                        || !block
+                            .inputs
+                            .iter()
+                            .any(|&driver| self.late_affected[driver]))
             {
                 continue;
+            }
+            let (eval_time, interval) = if let Some(clock) = &mut block.clock {
+                let nominal = clock.next();
+                if !same_clock_time(nominal, time) {
+                    continue;
+                }
+                clock.advance();
+                verify_advance(block.id, clock, nominal)?;
+                (nominal, clock.period())
+            } else {
+                (time, interval)
+            };
+            if evaluation == Evaluation::Late {
+                self.late_affected[index] = true;
             }
             let input = |pin: usize| self.values[block.inputs[pin]];
             let value = match &mut block.equation {
@@ -777,7 +962,13 @@ impl<'a> Control<'a> {
                 Equation::Constant(_)
                 | Equation::Step { .. }
                 | Equation::Ramp { .. }
-                | Equation::Carrier { .. } => block.equation.source_value(time),
+                | Equation::Carrier { .. } => {
+                    if evaluation == Evaluation::Trial {
+                        block.equation.left_value(eval_time)
+                    } else {
+                        block.equation.source_value(eval_time)
+                    }
+                }
                 Equation::Sum(signs) => {
                     let mut terms = signs
                         .iter()
@@ -816,10 +1007,16 @@ impl<'a> Control<'a> {
                     }
                     output.clamp(*min, *max)
                 }
-                Equation::Comparator => u8::from(input(0) > input(1)) as f64,
+                Equation::Comparator => {
+                    let difference = input(0) - input(1);
+                    let high = crossings
+                        .iter()
+                        .find(|edge| edge.output == index && edge.difference == difference)
+                        .map_or(difference > 0.0, |edge| edge.high);
+                    u8::from(high) as f64
+                }
                 Equation::DutyPwm { duty } => {
                     let next = input(0).clamp(0.0, 1.0);
-                    changed |= include_unrecorded_changes && next != *duty;
                     *duty = next;
                     continue;
                 }
@@ -842,6 +1039,54 @@ impl<'a> Control<'a> {
         Ok(changed)
     }
 
+    pub(super) fn reset_trial(&mut self, accepted: &Self) {
+        self.values.copy_from_slice(&accepted.values);
+        for (trial, block) in self.blocks.iter_mut().zip(&accepted.blocks) {
+            match (&mut trial.equation, &block.equation) {
+                (
+                    Equation::Pi { state, .. },
+                    Equation::Pi {
+                        state: accepted, ..
+                    },
+                )
+                | (
+                    Equation::Integrator { state, .. },
+                    Equation::Integrator {
+                        state: accepted, ..
+                    },
+                ) => *state = *accepted,
+                _ => {}
+            }
+        }
+    }
+
+    pub(super) fn comparator_outputs(&self) -> &[usize] {
+        &self.comparators
+    }
+
+    pub(super) fn nonlinear_search(&self) -> bool {
+        self.nonlinear_search
+    }
+
+    pub(super) fn difference(&self, output: usize) -> f64 {
+        let inputs = &self.blocks[output].inputs;
+        self.values[inputs[0]] - self.values[inputs[1]]
+    }
+
+    pub(super) fn trial_differences(
+        &mut self,
+        time: f64,
+        h: f64,
+        sense: impl FnMut(&str, RecordQuantity) -> f64,
+        differences: &mut [f64],
+    ) -> Result<(), Error> {
+        self.evaluate(time, h, Evaluation::Trial, false, &[], sense)?;
+        for (&output, difference) in self.comparators.iter().zip(differences) {
+            *difference = self.difference(output);
+        }
+        Ok(())
+    }
+
     pub(super) fn channels(&self) -> impl Iterator<Item = Channel> + '_ {
         self.recorded
             .iter()
@@ -862,7 +1107,7 @@ impl<'a> Control<'a> {
     }
 }
 
-fn task_inputs<'a>(block: &'a Block<'_>) -> &'a [usize] {
+fn immediate_inputs<'a>(block: &'a Block<'_>) -> &'a [usize] {
     if matches!(block.equation, Equation::Sampler) {
         &[]
     } else {
@@ -873,15 +1118,15 @@ fn task_inputs<'a>(block: &'a Block<'_>) -> &'a [usize] {
 fn evaluation_order(blocks: &[Block<'_>]) -> Result<Vec<usize>, Error> {
     let mut remaining: Vec<_> = blocks
         .iter()
-        .map(|block| task_inputs(block).len())
+        .map(|block| immediate_inputs(block).len())
         .collect();
     let mut consumers = vec![Vec::new(); blocks.len()];
     let mut ready = VecDeque::new();
     for (index, block) in blocks.iter().enumerate() {
-        if task_inputs(block).is_empty() {
+        if immediate_inputs(block).is_empty() {
             ready.push_back(index);
         }
-        for &driver in task_inputs(block) {
+        for &driver in immediate_inputs(block) {
             consumers[driver].push(index);
         }
     }
@@ -912,7 +1157,7 @@ fn evaluation_order(blocks: &[Block<'_>]) -> Result<Vec<usize>, Error> {
                 ));
             }
             path.push(index);
-            index = *task_inputs(&blocks[index])
+            index = *immediate_inputs(&blocks[index])
                 .iter()
                 .find(|&&driver| remaining[driver] > 0)
                 .expect("unresolved dependency");

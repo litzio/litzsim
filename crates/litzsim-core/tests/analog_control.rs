@@ -1,5 +1,5 @@
 use litzsim_core::circuit::Document;
-use litzsim_core::solver::{simulate, simulate_with_warnings};
+use litzsim_core::solver::{simulate, simulate_with_details, simulate_with_warnings};
 use litzsim_core::waves::Waveform;
 use serde_json::{Value, json};
 
@@ -143,70 +143,32 @@ fn measured_averages(wave: &Waveform) -> (Vec<[f64; 2]>, f64) {
 }
 
 #[test]
-fn ccm_buck_matches_quantized_edges_and_independent_pulse_solutions() {
-    let mut delays = Vec::new();
-    for n in [32, 128, 512] {
-        let step = PERIOD / f64::from(n);
-        let width = (DUTY * f64::from(n)).ceil() * step;
-        let mut averages = Vec::new();
-        for (comparator, pulse_width) in [(false, DUTY * PERIOD), (true, width)] {
+fn ccm_buck_matches_analytic_edges_and_independent_pulse_solutions() {
+    let pulse_width = DUTY * PERIOD;
+    let reference = reference_averages(pulse_width);
+    for n in [10, 32, 128, 512] {
+        for comparator in [false, true] {
             let wave = simulate(&document(&buck(n, comparator, 1)), || false).unwrap();
             let edges = gate_edges(&wave, if comparator { "CMP1_out" } else { "PWM_out" });
             assert_eq!(edges.len(), 2 * CYCLES);
-            let mut edge_error = 0.0_f64;
             for (k, pair) in edges.chunks_exact(2).enumerate() {
                 let start = k as f64 * PERIOD;
-                let expected_fall = if comparator {
-                    start + width
-                } else {
-                    (k as f64 + DUTY) * PERIOD
-                };
-                let rise_error = (pair[0].0 - start).abs();
-                let fall_error = (pair[1].0 - expected_fall).abs();
                 assert_eq!([pair[0].1, pair[1].1], [1.0, 0.0]);
-                edge_error = edge_error.max(rise_error).max(fall_error);
-                assert!(rise_error <= EDGE_TOLERANCE && fall_error <= EDGE_TOLERANCE);
-                if comparator {
-                    let delay = pair[1].0 - (k as f64 + DUTY) * PERIOD;
-                    assert!((0.0..=step).contains(&delay));
-                    if k == 0 {
-                        delays.push(delay);
-                    }
-                }
+                assert!((pair[0].0 - start).abs() <= EDGE_TOLERANCE);
+                assert!((pair[1].0 - (start + pulse_width)).abs() <= EDGE_TOLERANCE);
             }
             let (observed, min_current) = measured_averages(&wave);
-            let reference = reference_averages(pulse_width);
-            let mut max_error = [0.0_f64; 2];
             for (actual, expected) in observed.iter().zip(&reference) {
                 for axis in 0..2 {
-                    let error = (actual[axis] - expected[axis]).abs();
-                    max_error[axis] = max_error[axis].max(error);
                     assert!(
-                        error <= 0.01,
-                        "N={n}, comparator={comparator}, axis {axis}: {error}"
+                        (actual[axis] - expected[axis]).abs() <= 0.01,
+                        "N={n}, comparator={comparator}, axis {axis}: {actual:?} vs {expected:?}"
                     );
                 }
             }
-            println!(
-                "N={n}, comparator={comparator}, edge error {edge_error:.4e} s, average errors {max_error:?}, min iL {min_current:.8} A"
-            );
-            averages.push((observed, reference));
-        }
-        let [(pwm, ideal), (cmp, quantized)] = averages.as_slice() else {
-            unreachable!()
-        };
-        for k in 0..CYCLES {
-            for axis in 0..2 {
-                assert!(
-                    (cmp[k][axis] - pwm[k][axis]).abs()
-                        <= (quantized[k][axis] - ideal[k][axis]).abs() + 0.02
-                );
-            }
+            assert!(min_current > 0.0);
         }
     }
-    let ratios: Vec<_> = delays.windows(2).map(|pair| pair[0] / pair[1]).collect();
-    println!("First-cycle crossing delays {delays:?} s, reduction ratios {ratios:?}");
-    assert!(ratios.iter().all(|ratio| (3.9..=4.1).contains(ratio)));
 }
 
 #[test]
@@ -225,7 +187,7 @@ fn carrier_phase_polarity_and_comparator_ties_follow_the_formula() {
             (false, 0.0),
         ] {
             let mut value = json!({
-                "version": 4, "simulation": {"timeStep_s": 0.25, "stopTime_s": 1.0},
+                "version": 5, "simulation": {"timeStep_s": 0.25, "stopTime_s": 1.0},
                 "parts": {
                     "CAR": carrier(waveform, 1.0, phase),
                     "CMP": {"type": "comparator", "parameters": {}, "record": {"output": true}},
@@ -266,7 +228,7 @@ fn carrier_phase_polarity_and_comparator_ties_follow_the_formula() {
         let start = k as f64 * PERIOD;
         assert_eq!([pair[0].1, pair[1].1], [0.0, 1.0]);
         assert!((pair[0].0 - (start + PERIOD / 4.0)).abs() <= EDGE_TOLERANCE);
-        assert!((pair[1].0 - (start + 3.0 * PERIOD / 4.0 + PERIOD / 32.0)).abs() <= EDGE_TOLERANCE);
+        assert!((pair[1].0 - (start + 3.0 * PERIOD / 4.0)).abs() <= EDGE_TOLERANCE);
     }
 }
 
@@ -288,34 +250,157 @@ fn comparator_applies_both_command_changes_inside_one_carrier_cycle() {
 }
 
 #[test]
-fn comparator_gates_diagnose_each_unsupported_timing_mode_and_missing_driver() {
-    let base = buck(32, true, 1);
-    for (kind, needle) in [
-        ("task", "simulation.controlTask"),
-        ("sampler", "ZOH1 (sampler)"),
-        ("dutyPwm", "PWM2 (dutyPwm)"),
-    ] {
-        let mut value = base.clone();
-        match kind {
-            "task" => {
-                value["simulation"]["controlTask"] =
-                    json!({"mode": "fixed", "period_s": PERIOD, "phase": 0})
+fn sampler_and_gate_observe_the_correct_sides_of_close_comparator_edges() {
+    for (waveform, command, crossing, high_before) in
+        [(1, 0.425, 4.25e-6, 1.0), (0, 0.99, 5.05e-6, 0.0)]
+    {
+        for delay in [0.0, 0.3e-12] {
+            let mut value = buck(10, true, waveform);
+            value["simulation"]["stopTime_s"] = json!(9e-6);
+            value["parts"]["CMD"]["parameters"]["value"] = json!(command);
+            value["parts"]["ZOH"] = json!({
+                "type":"sampler", "parameters":{"soc":{"mode":"fixed","phase":1,"frequency_Hz":1.0/(crossing+delay)}},
+                "record":{"output":true}
+            });
+            value["parts"]["GAIN"] =
+                json!({"type":"gain","parameters":{"gain":1},"record":{"output":true}});
+            value["nets"]["gate"]
+                .as_array_mut()
+                .unwrap()
+                .extend([json!("ZOH.in"), json!("GAIN.in")]);
+            let wave = simulate(&document(&value), || false).unwrap();
+            let [cmp, zoh, gain] =
+                ["CMP1_out", "ZOH_out", "GAIN_out"].map(|name| column(&wave, name));
+            let edges = gate_edges(&wave, "CMP1_out");
+            let edge = edges
+                .iter()
+                .find(|(time, level)| {
+                    (*time - crossing).abs() < 1e-12 && *level == 1.0 - high_before
+                })
+                .unwrap()
+                .0;
+            assert!((edge - crossing).abs() < 1e-12);
+            let at_soc = crossing + delay;
+            let row = wave
+                .rows()
+                .rfind(|row| (row[0] - at_soc).abs() <= 8.0 * f64::EPSILON * at_soc)
+                .unwrap();
+            assert_eq!(
+                row[zoh],
+                if delay == 0.0 {
+                    high_before
+                } else {
+                    1.0 - high_before
+                }
+            );
+            assert_eq!(row[cmp], 1.0 - high_before);
+            assert_eq!(row[gain], row[cmp]);
+            if delay != 0.0 {
+                assert!(edge < row[0]);
             }
-            "sampler" => {
-                value["parts"]["ZOH1"] =
-                    json!({"type": kind, "parameters": {"soc": {"mode": "task", "position": 0}}})
-            }
-            "dutyPwm" => {
-                value["parts"]["PWM2"] =
-                    json!({"type": kind, "parameters": {"frequency_Hz": 100_000}})
-            }
-            _ => unreachable!(),
         }
-        let error = simulate(&document(&value), || false).unwrap_err();
-        assert_eq!(error.target_id.as_deref(), Some("CMP1"));
-        assert!(error.message.contains("CMP1") && error.message.contains(needle));
     }
-    let mut value = base;
+}
+
+#[test]
+fn mixed_gates_keep_independent_edge_times_and_output_grid() {
+    let step = 1e-6;
+    let mut value = buck(10, true, 1);
+    value["simulation"]["stopTime_s"] = json!(13e-6);
+    value["parts"]["CMD"]["parameters"]["value"] = json!(0.425);
+    let digital = buck(10, false, 1);
+    for id in ["Q1", "D1", "L1", "C1", "R1", "PWM", "CMD"] {
+        value["parts"][format!("DIG_{id}")] = digital["parts"][id].clone();
+    }
+    value["parts"]["DIG_CMD"]["parameters"]["value"] = json!(0.25);
+    for (name, pins) in digital["nets"].as_object().unwrap() {
+        let mapped: Vec<_> = pins
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|pin| {
+                let pin = pin.as_str().unwrap();
+                let (id, _) = pin.split_once('.').unwrap();
+                if id == "V1" || id == "GND" || id == "VC" {
+                    None
+                } else {
+                    Some(format!("DIG_{pin}"))
+                }
+            })
+            .collect();
+        if name == "ground" || name == "input" {
+            value["nets"][name]
+                .as_array_mut()
+                .unwrap()
+                .extend(mapped.into_iter().map(Value::from));
+        } else {
+            value["nets"][format!("dig_{name}")] = json!(mapped);
+        }
+    }
+    value["parts"]["ZOH"] = json!({"type":"sampler","parameters":{"soc":{"mode":"fixed","frequency_Hz":1.0/4.5e-6,"phase":1}}});
+    value["nets"]["gate"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("ZOH.in"));
+    let (wave, _, details) = simulate_with_details(&document(&value), |_| false).unwrap();
+    assert_eq!(details.applied_s, step);
+    for (id, time) in [("CMP1_out", 4.25e-6), ("DIG_PWM_out", 2.5e-6)] {
+        assert!((gate_edges(&wave, id)[1].0 - time).abs() <= EDGE_TOLERANCE);
+    }
+    value["simulation"]["timeStep_s"] = json!(2.5e-6);
+    let (dense, _, details) = simulate_with_details(&document(&value), |_| false).unwrap();
+    assert_eq!(details.requested_s, 2.5e-6);
+    assert_eq!(details.applied_s, 2.5e-6 / 3.0);
+    assert_eq!(details.limiting_part_id.as_deref(), Some("CAR1"));
+    value["simulation"]["outputStep_s"] = json!(5e-6);
+    let (sparse, _, _) = simulate_with_details(&document(&value), |_| false).unwrap();
+    assert!(
+        sparse.rows().eq(dense
+            .rows()
+            .filter(|row| [0., 5e-6, 10e-6, 13e-6].contains(&row[0])))
+    );
+    let mut digital = buck(10, false, 1);
+    digital["simulation"]["timeStep_s"] = json!(2.5e-6);
+    digital["parts"]["ZOH"] = value["parts"]["ZOH"].clone();
+    digital["nets"]["gate"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("ZOH.in"));
+    let (_, _, details) = simulate_with_details(&document(&digital), |_| false).unwrap();
+    assert_eq!(details.applied_s, details.requested_s);
+}
+
+#[test]
+fn ramp_and_triangle_cross_within_a_step() {
+    let mut value = buck(10, true, 1);
+    value["simulation"]["stopTime_s"] = json!(9e-6);
+    value["parts"]["CMD"] = json!({"type":"sum","parameters":{"inputs":"++","iconShape":"round"}});
+    value["parts"]["OFFSET"] = json!({"type":"constant","parameters":{"value":0.2}});
+    value["parts"]["RAMP"] =
+        json!({"type":"ramp","parameters":{"startTime_s":0,"slope_per_s":20000,"finalValue":1}});
+    value["nets"]["offset"] = json!(["OFFSET.out", "CMD.in1"]);
+    value["nets"]["ramp"] = json!(["RAMP.out", "CMD.in2"]);
+    let wave = simulate(&document(&value), || false).unwrap();
+    assert!((gate_edges(&wave, "CMP1_out")[1].0 - 2.5e-6).abs() <= EDGE_TOLERANCE);
+    let mut value = buck(10, true, 0);
+    value["simulation"]["stopTime_s"] = json!(9e-6);
+    for duty in [0.99, 1.0] {
+        value["parts"]["CMD"]["parameters"]["value"] = json!(duty);
+        let wave = simulate(&document(&value), || false).unwrap();
+        let edges = gate_edges(&wave, "CMP1_out");
+        if duty == 1.0 {
+            assert_eq!(edges, [(0.0, 1.0)]);
+        } else {
+            assert_eq!(edges.len(), 3);
+            assert!((edges[1].0 - 4.95e-6).abs() <= EDGE_TOLERANCE);
+            assert!((edges[2].0 - 5.05e-6).abs() <= EDGE_TOLERANCE);
+        }
+    }
+}
+
+#[test]
+fn comparator_gate_reports_missing_driver() {
+    let mut value = buck(32, true, 1);
     value["nets"].as_object_mut().unwrap().remove("gate");
     let error = simulate(&document(&value), || false).unwrap_err();
     assert_eq!(error.target_id.as_deref(), Some("Q1"));
@@ -360,7 +445,13 @@ fn comparator_gate_integrates_only_elapsed_intervals() {
             assert_eq!(row[gate], high);
         }
         let first_end = wave.rows().find(|row| row[0] == 10e-6).unwrap();
-        assert_eq!(first_end[column(&wave, "VC_V")], 0.0);
+        let rise = gate_edges(&wave, "CMP_out")[0].0;
+        assert!((rise - 5e-6).abs() <= EDGE_TOLERANCE);
+        assert_eq!(
+            wave.rows().find(|row| row[0] == rise).unwrap()[column(&wave, "VC_V")],
+            0.0
+        );
+        assert!(first_end[column(&wave, "VC_V")] > 0.0);
         let frequency = 1.0 / 12e-6;
         value["parts"]["PWM2"] =
             json!({"type": "pwm", "parameters": {"frequency_Hz": frequency, "duty": 0.5}});
@@ -468,7 +559,7 @@ fn feedback_and_timed_switch_change_together_using_one_left_limit() {
     let edge = 15e-6_f64;
     let step = 10e-6;
     let mut value = json!({
-        "version": 4,
+        "version": 5,
         "simulation": {"timeStep_s": step, "stopTime_s": 30e-6},
         "layout": {},
         "parts": {
@@ -551,7 +642,7 @@ fn feedback_and_timed_switch_change_together_using_one_left_limit() {
 #[test]
 fn comparator_final_switch_rows_match_continuation_and_recording_stride() {
     let mut value = buck(32, true, 1);
-    let edge = (DUTY * 32.0).ceil() * (PERIOD / 32.0);
+    let edge = DUTY * PERIOD;
     let longer = edge + PERIOD / 64.0;
     let until = |value: &mut Value, stop| {
         value["simulation"]["stopTime_s"] = json!(stop);
@@ -560,7 +651,11 @@ fn comparator_final_switch_rows_match_continuation_and_recording_stride() {
         wave
     };
     let full = until(&mut value, longer);
-    let right = full.rows().filter(|row| row[0] == edge).last().unwrap();
+    let right = full
+        .rows()
+        .filter(|row| (row[0] - edge).abs() <= 8.0 * f64::EPSILON * edge)
+        .last()
+        .unwrap();
     let gate = column(&full, "CMP1_out");
     let pair = |wave: &Waveform| {
         wave.rows()

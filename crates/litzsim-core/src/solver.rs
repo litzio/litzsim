@@ -38,16 +38,64 @@ pub struct Warning {
     pub time_step_s: f64,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IntegrationStep {
+    #[serde(rename = "requested_s")]
+    pub requested_s: f64,
+    #[serde(rename = "applied_s")]
+    pub applied_s: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limiting_part_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl IntegrationStep {
+    fn from_control(requested_s: f64, control: Option<&Control<'_>>) -> (Self, u64) {
+        let limit = control
+            .and_then(Control::step_limit)
+            .filter(|&(_, upper)| requested_s > upper && !same_clock_time(requested_s, upper));
+        let divisions = limit.map_or(1, |(_, upper)| (requested_s / upper).ceil() as u64);
+        (
+            Self {
+                requested_s,
+                applied_s: requested_s / divisions as f64,
+                limiting_part_id: limit.map(|(id, _)| id.to_owned()),
+                reason: limit.map(|_| {
+                    "NMOS comparator carrier requires at least 10 steps per period".into()
+                }),
+            },
+            divisions,
+        )
+    }
+}
+
+pub fn integration_step(document: &Document) -> Result<IntegrationStep, Error> {
+    let connections = document.circuit().connections();
+    let probes = signal_probes(document, &connections);
+    let control = Control::compile(document, &connections, &probes)?;
+    Ok(
+        IntegrationStep::from_control(document.circuit().simulation.time_step_s, control.as_ref())
+            .0,
+    )
+}
+
 /// Inspect simple voltage-source charging paths before a background run.
 pub fn warnings(document: &Document) -> Vec<Warning> {
     let connections = document.circuit().connections();
     let probes = signal_probes(document, &connections);
-    let assembled = Control::compile(document, &connections, &probes)
-        .and_then(|control| assemble(document, &connections, &probes, control.as_ref()));
+    let assembled = Control::compile(document, &connections, &probes).and_then(|control| {
+        let step = IntegrationStep::from_control(
+            document.circuit().simulation.time_step_s,
+            control.as_ref(),
+        )
+        .0;
+        assemble(document, &connections, &probes, control.as_ref())
+            .map(|assembled| (assembled, step))
+    });
     match assembled {
-        Ok((mut devices, _, _)) => {
-            source_paths(&mut devices, document.circuit().simulation.time_step_s)
-        }
+        Ok(((mut devices, _, _), step)) => source_paths(&mut devices, step.applied_s),
         Err(_) => Vec::new(), // The worker reports invalid circuits through the normal error path.
     }
 }
@@ -71,8 +119,15 @@ pub fn simulate_observed(
 
 pub fn simulate_with_warnings(
     document: &Document,
-    mut should_stop: impl FnMut(f64) -> bool,
+    should_stop: impl FnMut(f64) -> bool,
 ) -> Result<(Waveform, Vec<Warning>), Error> {
+    simulate_with_details(document, should_stop).map(|(wave, warnings, _)| (wave, warnings))
+}
+
+pub fn simulate_with_details(
+    document: &Document,
+    mut should_stop: impl FnMut(f64) -> bool,
+) -> Result<(Waveform, Vec<Warning>, IntegrationStep), Error> {
     let connections = document.circuit().connections();
     let signal_probes = signal_probes(document, &connections);
     let mut control = Control::compile(document, &connections, &signal_probes)?;
@@ -80,12 +135,21 @@ pub fn simulate_with_warnings(
         assemble(document, &connections, &signal_probes, control.as_ref())?;
     let mut system = System::new(size);
     let settings = &document.circuit().simulation;
-    let step = settings.time_step_s;
+    let (integration_step, divisions) =
+        IntegrationStep::from_control(settings.time_step_s, control.as_ref());
+    let step = integration_step.applied_s;
     let warnings = source_paths(&mut devices, step);
     let stop = settings.stop_time_s;
     let stride = settings
         .output_step_s
-        .map(|output| (output / step).round() as u64);
+        .map(|output| ((output / settings.time_step_s).round() as u64).saturating_mul(divisions));
+    let grid_time = |tick: u64| {
+        if tick % divisions == 0 {
+            (tick / divisions) as f64 * settings.time_step_s
+        } else {
+            tick as f64 * step
+        }
+    };
     let probes: Vec<_> = devices
         .iter()
         .enumerate()
@@ -148,18 +212,13 @@ pub fn simulate_with_warnings(
     // can set their gates before the initial electrical solve.
     let mut initial_pending = Vec::new();
     if let Some(control) = &mut control {
-        let task_due = control.due(0.0);
         for clock in &clocks {
             control.set_pwm_output(clock.output, clock.is_high(0.0));
         }
-        if task_due || control.step_control() {
-            control.prepare_initial()?;
-        }
-        if control.step_control() {
-            update_comparator_gates(&mut devices, control, 0.0)?;
-        }
+        control.prepare_initial()?;
+        update_comparator_gates(&mut devices, control, 0.0)?;
         for &(id, clock, input) in &sampled_clocks {
-            if !task_due || control.initially_known(input) {
+            if control.initially_known(input) {
                 let duty = control.duty(input);
                 clocks[clock].latch_initial(duty);
                 control.latch_pwm(id, 0, clocks[clock].pulse.frequency, duty);
@@ -172,6 +231,11 @@ pub fn simulate_with_warnings(
     }
 
     let (mut tick, mut time, mut previous) = (0_u64, 0.0, 0.0);
+    let mut crossings = Vec::new();
+    let mut search = control
+        .as_ref()
+        .filter(|control| !control.comparator_outputs().is_empty())
+        .map(|control| EdgeSearch::new(control, &devices, size));
     loop {
         if should_stop(previous) {
             return Err(Error::new("simulationCanceled", "Simulation canceled"));
@@ -196,14 +260,12 @@ pub fn simulate_with_warnings(
                 changed |= clocks[clock].latch_initial(duty);
                 control.latch_pwm(id, 0, clocks[clock].pulse.frequency, duty);
             }
-            control.capture_after_latch(time, false, read)?;
             for clock in &clocks {
                 control.set_pwm_output(clock.output, clock.is_high(0.0));
             }
-            if control.step_control() {
-                changed |= update_comparator_gates(&mut devices, control, time)?;
-            }
+            changed |= update_comparator_gates(&mut devices, control, time)?;
             changed |= update_resistances(&mut devices, &variable_resistors, control, time, false)?;
+            control.capture_after_latch(time, false, read_for_devices(&devices, &system.rhs))?;
             if changed {
                 for device in &mut devices {
                     device.driven = false;
@@ -225,7 +287,7 @@ pub fn simulate_with_warnings(
             }
         }
         // An endpoint can represent the grid tick a few ULPs to either side.
-        let on_grid = same_clock_time(time, tick as f64 * step);
+        let on_grid = same_clock_time(time, grid_time(tick));
         let record = stride.is_none_or(|stride| on_grid && tick % stride == 0) || time == stop;
         // A control tick uses the electrical left limit. Record the held
         // outputs first, except at zero where there is no previous value.
@@ -241,51 +303,34 @@ pub fn simulate_with_warnings(
             && let Some(control) = &mut control
         {
             let read = |id: &str, quantity| sense(&devices, x, id, quantity);
-            if control.step_control() {
-                control_changed = control.run_step(time, h, at_stop, read)?;
-                comparator_switching = update_comparator_gates(&mut devices, control, time)?;
-                resistance_changed =
-                    update_resistances(&mut devices, &variable_resistors, control, time, false)?;
-            } else {
-                // The duty latch can schedule a new SOC at this same boundary.
-                // Keep its input from before either the known SOCs or the task run.
-                for &(id, index, _) in &sampled_clocks {
-                    if clocks[index].cycle_starts_at(time) {
-                        control.preserve_pwm_inputs(id);
-                    }
-                }
-                control_changed |= control.capture(time, at_stop, read)?;
-                let task_time = control.due(time).then(|| control.next_task());
-                if task_time.is_some() {
-                    control_changed |= control.run_task(false, at_stop, read)?;
-                }
-                // The task can set duty for a carrier that starts at this endpoint.
-                let mut latched = false;
-                for &(id, index, input) in &sampled_clocks {
-                    let clock = &mut clocks[index];
-                    let duty = control.duty(input);
-                    let (switched, new_cycle) = clock.advance(time, duty);
-                    sampled_switching |= switched;
-                    if let Some(cycle) = new_cycle {
-                        control.latch_pwm(id, cycle, clock.pulse.frequency, duty);
-                        latched = true;
-                    }
-                }
-                // A zero-length on interval starts at the new carrier boundary.
-                // Its SOC is known only after the duty latch.
-                if latched {
-                    control_changed |= control.capture_after_latch(time, at_stop, read)?;
-                }
-                if let Some(task_time) = task_time {
-                    resistance_changed = update_resistances(
-                        &mut devices,
-                        &variable_resistors,
-                        control,
-                        task_time,
-                        false,
-                    )?;
+            for &(id, index, _) in &sampled_clocks {
+                if clocks[index].cycle_starts_at(time) {
+                    control.preserve_pwm_inputs(id);
                 }
             }
+            control_changed |= control.capture(time, at_stop, read)?;
+            control_changed |= control.run_step(time, h, at_stop, &crossings, read)?;
+            let mut latched = false;
+            for &(id, index, input) in &sampled_clocks {
+                let clock = &mut clocks[index];
+                let duty = control.duty(input);
+                let (switched, new_cycle) = clock.advance(time, duty);
+                sampled_switching |= switched;
+                if let Some(cycle) = new_cycle {
+                    control.latch_pwm(id, cycle, clock.pulse.frequency, duty);
+                    latched = true;
+                }
+            }
+            let pending_resistances =
+                read_resistances(control, &devices, &variable_resistors, time)?;
+            comparator_switching = update_comparator_gates(&mut devices, control, time)?;
+            if latched {
+                // A newly latched zero-duty center still samples the electrical left limit.
+                control_changed |=
+                    control.capture_after_latch(time, at_stop, read_for_devices(&devices, x))?;
+            }
+            resistance_changed =
+                apply_resistances(&mut devices, &variable_resistors, pending_resistances);
         }
         if record && time == 0.0 {
             push_row(&mut wave, &devices, &probes, control.as_ref(), time, x)?;
@@ -299,14 +344,14 @@ pub fn simulate_with_warnings(
                 clock.sampled.is_none() && same_clock_time(clock.next_edge(previous), time)
             });
         if at_stop && !active_control && !timed_edge && !fixed_edge_at_stop {
-            return Ok((wave, warnings));
+            return Ok((wave, warnings, integration_step));
         }
         if on_grid {
             tick += 1;
         }
         // At stop, use the following interval to solve the right limit
         // and diagnose any switch transition.
-        let grid = tick as f64 * step;
+        let grid = grid_time(tick);
         let boundary = if at_stop { grid } else { stop.min(grid) };
         let edge = clocks
             .iter()
@@ -317,7 +362,7 @@ pub fn simulate_with_warnings(
             .fold(edge, |next, switch| next.min(switch.at));
         let edge = control
             .as_ref()
-            .map_or(edge, |control| edge.min(control.next_event()));
+            .map_or(edge, |control| edge.min(control.next_event(time)));
         // Merge clocks separated only by floating-point roundoff.
         let next = if same_clock_time(boundary, edge) {
             boundary
@@ -387,10 +432,222 @@ pub fn simulate_with_warnings(
             push_row(&mut wave, &devices, &probes, control.as_ref(), time, x)?;
         }
         if at_stop {
-            return Ok((wave, warnings));
+            return Ok((wave, warnings, integration_step));
         }
+        crossings.clear();
+        let next = if let (Some(search), Some(control)) = (&mut search, &control) {
+            search.find(control, &devices, &clocks, time, next, &mut crossings)?
+        } else {
+            next
+        };
         previous = time;
         time = next;
+    }
+}
+
+fn read_for_devices<'a>(
+    devices: &'a [Device<'_>],
+    x: &'a [f64],
+) -> impl Fn(&str, RecordQuantity) -> f64 + 'a {
+    move |id, quantity| sense(devices, x, id, quantity)
+}
+
+fn read_resistances(
+    control: &Control<'_>,
+    devices: &[Device<'_>],
+    resistors: &[(usize, usize)],
+    time: f64,
+) -> Result<Vec<f64>, Error> {
+    resistors
+        .iter()
+        .map(|&(index, input)| control.resistance(devices[index].id, input, time))
+        .collect()
+}
+
+fn apply_resistances(
+    devices: &mut [Device<'_>],
+    resistors: &[(usize, usize)],
+    values: Vec<f64>,
+) -> bool {
+    let mut changed = false;
+    for (&(index, _), value) in resistors.iter().zip(values) {
+        let Kind::Resistance { ohms, .. } = &mut devices[index].kind else {
+            unreachable!("variable resistor");
+        };
+        changed |= value != *ohms;
+        *ohms = value;
+    }
+    changed
+}
+
+struct ComparatorEdge {
+    output: usize,
+    high: bool,
+    difference: f64,
+}
+
+struct EdgeSearch<'a> {
+    control: Control<'a>,
+    devices: Vec<Device<'a>>,
+    system: System,
+    differences: Vec<f64>,
+}
+
+impl<'a> EdgeSearch<'a> {
+    fn new(control: &Control<'a>, devices: &[Device<'a>], size: usize) -> Self {
+        Self {
+            control: control.clone(),
+            devices: devices.to_vec(),
+            system: System::new(size),
+            differences: vec![0.0; control.comparator_outputs().len()],
+        }
+    }
+
+    fn evaluate(
+        &mut self,
+        control: &Control<'a>,
+        devices: &[Device<'a>],
+        clocks: &[Clock<'_>],
+        start: f64,
+        time: f64,
+    ) -> Result<(), Error> {
+        self.control.reset_trial(control);
+        self.devices.clone_from_slice(devices);
+        solve_sample(
+            &mut self.devices,
+            &mut self.system,
+            clocks,
+            Sample::step(time, start),
+        )?;
+        self.control.trial_differences(
+            time,
+            time - start,
+            read_for_devices(&self.devices, &self.system.rhs),
+            &mut self.differences,
+        )
+    }
+
+    fn find(
+        &mut self,
+        control: &Control<'a>,
+        devices: &[Device<'a>],
+        clocks: &[Clock<'_>],
+        start: f64,
+        end: f64,
+        crossings: &mut Vec<ComparatorEdge>,
+    ) -> Result<f64, Error> {
+        let mut earliest = end;
+        let divisions = if control.nonlinear_search() { 4 } else { 1 };
+        for (index, &output) in control.comparator_outputs().iter().enumerate() {
+            let high = control.gate_high("comparator", output, start)?;
+            let old_side = |d: f64| if high { d } else { -d };
+            let mut left = start;
+            let mut before = old_side(control.difference(output)).max(0.0);
+            for part in 1..=divisions {
+                let mut right = if part == divisions {
+                    end
+                } else {
+                    start + (end - start) * part as f64 / divisions as f64
+                };
+                if same_clock_time(right, left) {
+                    continue;
+                }
+                self.evaluate(control, devices, clocks, start, right)?;
+                let after = old_side(self.differences[index]);
+                let mut after = after;
+                // At a reservation, distinguish an endpoint crossing from a touch.
+                // Look beyond only when the estimated root is within clock roundoff.
+                if after >= 0.0 {
+                    let close = before > after
+                        && after <= (before - after) * (CLOCK_EPSILON * right / (right - left));
+                    if close {
+                        let difference = self.differences[index];
+                        let probe = right + 32.0 * CLOCK_EPSILON * right;
+                        self.evaluate(control, devices, clocks, start, probe)?;
+                        let switches = old_side(self.differences[index]) < 0.0;
+                        if switches || high && difference == 0.0 {
+                            save_comparator_edge(
+                                &mut earliest,
+                                crossings,
+                                right,
+                                ComparatorEdge {
+                                    output,
+                                    high: high ^ switches,
+                                    difference,
+                                },
+                            );
+                        }
+                        if switches {
+                            break;
+                        }
+                    }
+                    left = right;
+                    before = after;
+                    continue;
+                }
+                let mut candidate = left + (right - left) * (before / (before - after));
+                while !same_clock_time(left, right) {
+                    if candidate <= left || candidate >= right {
+                        candidate = left + (right - left) * 0.5;
+                        if candidate <= left || candidate >= right {
+                            break;
+                        }
+                    }
+                    self.evaluate(control, devices, clocks, start, candidate)?;
+                    let difference = old_side(self.differences[index]);
+                    if difference >= 0.0 {
+                        left = candidate;
+                        before = difference;
+                    } else {
+                        right = candidate;
+                        after = difference;
+                    }
+                    // Secant locates linear edges directly. Bisection guarantees
+                    // progress if roundoff stalls the interpolation.
+                    let fraction = before / (before - after);
+                    candidate = if (0.125..=0.875).contains(&fraction) {
+                        left + (right - left) * fraction
+                    } else {
+                        left + (right - left) * 0.5
+                    };
+                }
+                if !same_clock_time(start, right) {
+                    let edge = if same_clock_time(right, end) {
+                        end
+                    } else {
+                        right
+                    };
+                    self.evaluate(control, devices, clocks, start, edge)?;
+                    save_comparator_edge(
+                        &mut earliest,
+                        crossings,
+                        edge,
+                        ComparatorEdge {
+                            output,
+                            high: !high,
+                            difference: self.differences[index],
+                        },
+                    );
+                }
+                break;
+            }
+        }
+        Ok(earliest)
+    }
+}
+
+fn save_comparator_edge(
+    earliest: &mut f64,
+    crossings: &mut Vec<ComparatorEdge>,
+    time: f64,
+    edge: ComparatorEdge,
+) {
+    if time < *earliest && !same_clock_time(time, *earliest) {
+        *earliest = time;
+        crossings.clear();
+    }
+    if same_clock_time(time, *earliest) {
+        crossings.push(edge);
     }
 }
 
@@ -635,6 +892,7 @@ impl SampledDuty {
     }
 }
 
+#[derive(Clone)]
 enum Kind {
     Resistance { ohms: f64, input: Option<usize> },
     Capacitor(f64, f64),
@@ -661,6 +919,7 @@ enum InitialCapacitor {
     SourceConflict,
 }
 
+#[derive(Clone)]
 struct Device<'a> {
     id: &'a str,
     kind: Kind,
