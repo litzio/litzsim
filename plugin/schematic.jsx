@@ -88,8 +88,10 @@ export function SymbolThumbnail({ preview: { symbol, labels } }) {
   const top = Math.min(...bounds.map(box => box.min[1])) - 4;
   const right = Math.max(...bounds.map(box => box.max[0])) + 4;
   const bottom = Math.max(...bounds.map(box => box.max[1])) + 4;
-  return <svg aria-hidden="true" viewBox={`${left} ${top} ${right - left} ${bottom - top}`}
-    style={{ display: "block", width: "100%", height: 38, background: PAPER, ...SANS }}
+  // A minimum 72-unit view box height caps the scale at 0.5 px per scene unit.
+  const height = Math.max(72, bottom - top);
+  return <svg aria-hidden="true" viewBox={`${left} ${(top + bottom - height) / 2} ${right - left} ${height}`}
+    style={{ display: "block", width: "100%", height: 36, background: PAPER, ...SANS }}
     stroke={INK} strokeWidth={LINE} strokeLinecap="square" strokeLinejoin="miter">
     <Symbol symbol={symbol} />
     {labels.map(label => <Label key={label.id} label={label} />)}
