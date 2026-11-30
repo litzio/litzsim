@@ -82,13 +82,6 @@ fn control_block(kind: &str) -> Vec<Stroke> {
     }));
     match kind {
         "constant" => body.push(line(&[[-12, 0], [12, 0]])),
-        "carrier" => body.push(line(&[[-12, 7], [0, -7], [12, 7]])),
-        "comparator" => body.extend([
-            line(&[[-15, -32], [-7, -32]]),
-            line(&[[-11, -36], [-11, -28]]),
-            line(&[[-15, 32], [-7, 32]]),
-            line(&[[-5, 9], [8, 0], [-5, -9]]),
-        ]),
         "step" => body.push(line(&[[-12, 6], [0, 6], [0, -6], [12, -6]])),
         "ramp" => body.push(line(&[[-12, 6], [-8, 6], [5, -6], [12, -6]])),
         "sampler" => body.push(line(&[
@@ -173,6 +166,15 @@ fn output_tip([column, row]: LocalPoint) -> Stroke {
 
 fn strokes(kind: &str) -> Vec<Stroke> {
     match kind {
+        "comparator" => vec![
+            line(&[[-19, -44], [22, 0], [-19, 44], [-19, -44]]),
+            line(&[[-32, -32], [-19, -32]]),
+            line(&[[-32, 32], [-19, 32]]),
+            line(&[[22, 0], [32, 0]]),
+            line(&[[-16, -27], [-8, -27]]),
+            line(&[[-12, -31], [-12, -23]]),
+            line(&[[-16, 27], [-8, 27]]),
+        ],
         "resistor" => vec![line(&[
             [-32, 0],
             [-16, 0],
@@ -516,6 +518,13 @@ pub(super) fn geometry<'a>(
             .collect();
         (strokes(kind), output_tips)
     };
+    if kind == "carrier" {
+        strokes.push(if part.parameters["waveform"].as_f64() == Some(1.0) {
+            line(&[[-14, 7], [0, -7], [0, 7], [14, -7], [14, 7]])
+        } else {
+            line(&[[-14, 7], [-7, -7], [0, 7], [7, -7], [14, 7]])
+        });
+    }
     // Keep the full symbol footprint for routing and label placement.
     let local = strokes
         .iter()

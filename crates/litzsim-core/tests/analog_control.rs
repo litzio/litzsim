@@ -379,35 +379,14 @@ fn comparator_gate_integrates_only_elapsed_intervals() {
 
 #[test]
 fn comparator_pi_buck_tracks_five_volts_through_a_ccm_load_step() {
-    for intervals in [128, 512] {
-        let mut value = buck(intervals, true, 1);
-        value["simulation"]["stopTime_s"] = json!(0.03);
-        value["parts"]["CMD"]["parameters"]["value"] = json!(5);
-        value["parts"]["VS"] = json!({"type": "voltageSensor", "parameters": {"gain": 1}});
-        value["parts"]["ERR"] =
-            json!({"type": "sum", "parameters": {"inputs": "+-", "iconShape": "round"}});
-        value["parts"]["PI"] = json!({"type": "pi", "parameters": {
-            "kp": 0.02, "ki": 50, "initialIntegral": DUTY, "min": 0.05, "max": 0.95
-        }});
-        value["parts"]["R2"] = json!({"type": "resistor", "parameters": {"resistance_ohm": 5}});
-        value["parts"]["LOAD"] = json!({"type": "timedSwitch", "parameters": {
-            "switchTime_s": 0.01, "initiallyClosed": 0
-        }});
-        value["nets"]["output"]
-            .as_array_mut()
-            .unwrap()
-            .extend([json!("VS.p"), json!("R2.p")]);
-        value["nets"]["ground"]
-            .as_array_mut()
-            .unwrap()
-            .extend([json!("VS.n"), json!("LOAD.n")]);
-        value["nets"]["load"] = json!(["R2.n", "LOAD.p"]);
-        value["nets"]["command"] = json!(["CMD.out", "ERR.in1"]);
-        value["nets"]["feedback"] = json!(["VS.out", "ERR.in2"]);
-        value["nets"]["error"] = json!(["ERR.out", "PI.in"]);
-        value["nets"]["duty"] = json!(["PI.out", "CMP1.plus"]);
+    let example = include_bytes!("../../../examples/buck-analog-pi.litzsim");
+    let published = Document::from_bytes(example).unwrap();
+    let mut finer: Value = serde_json::from_slice(example).unwrap();
+    assert_eq!(finer["simulation"]["timeStep_s"], json!(PERIOD / 128.0));
+    finer["simulation"]["timeStep_s"] = json!(PERIOD / 512.0);
+    for (intervals, circuit) in [(128, published), (512, document(&finer))] {
         let start = std::time::Instant::now();
-        let wave = simulate(&document(&value), || false).unwrap();
+        let wave = simulate(&circuit, || false).unwrap();
         println!(
             "N={intervals}, in-memory elapsed {:?}, rows {}",
             start.elapsed(),

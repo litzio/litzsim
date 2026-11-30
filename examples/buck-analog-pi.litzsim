@@ -1,0 +1,261 @@
+{
+  "version": 4,
+  "simulation": {
+    "timeStep_s": 7.8125e-08,
+    "stopTime_s": 0.03
+  },
+  "parts": {
+    "V1": {
+      "type": "dc",
+      "parameters": {
+        "voltage_V": 12
+      }
+    },
+    "R1": {
+      "type": "resistor",
+      "parameters": {
+        "resistance_ohm": 2.5
+      }
+    },
+    "C1": {
+      "type": "capacitor",
+      "parameters": {
+        "capacitance_F": 0.00022,
+        "initialVoltage_V": 5,
+        "esr_ohm": 0
+      }
+    },
+    "GND": {
+      "type": "ground",
+      "parameters": {}
+    },
+    "VC": {
+      "type": "voltmeter",
+      "parameters": {}
+    },
+    "Q1": {
+      "type": "nmos",
+      "parameters": {}
+    },
+    "D1": {
+      "type": "diode",
+      "parameters": {}
+    },
+    "L1": {
+      "type": "inductor",
+      "parameters": {
+        "inductance_H": 0.0001,
+        "initialCurrent_A": 1.85
+      },
+      "record": {
+        "current": true
+      }
+    },
+    "CMD": {
+      "type": "constant",
+      "parameters": {
+        "value": 5
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "CAR1": {
+      "type": "carrier",
+      "parameters": {
+        "waveform": 1,
+        "frequency_Hz": 100000,
+        "amplitude_pp": 1,
+        "offset": 0.5,
+        "phase": 0
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "CMP1": {
+      "type": "comparator",
+      "parameters": {},
+      "record": {
+        "output": true
+      }
+    },
+    "VS": {
+      "type": "voltageSensor",
+      "parameters": {
+        "gain": 1
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "ERR": {
+      "type": "sum",
+      "parameters": {
+        "inputs": "+-",
+        "iconShape": "round"
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "PI": {
+      "type": "pi",
+      "parameters": {
+        "kp": 0.02,
+        "ki": 50,
+        "initialIntegral": 0.4166666666666667,
+        "min": 0.05,
+        "max": 0.95
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "R2": {
+      "type": "resistor",
+      "parameters": {
+        "resistance_ohm": 5
+      }
+    },
+    "LOAD": {
+      "type": "timedSwitch",
+      "parameters": {
+        "switchTime_s": 0.01,
+        "initiallyClosed": 0
+      }
+    }
+  },
+  "nets": {
+    "input": [
+      "V1.p",
+      "Q1.d"
+    ],
+    "gate": [
+      "CMP1.out",
+      "Q1.g"
+    ],
+    "sw": [
+      "Q1.s",
+      "D1.k",
+      "L1.p"
+    ],
+    "output": [
+      "L1.n",
+      "C1.p",
+      "R1.p",
+      "VC.p",
+      "VS.p",
+      "R2.p"
+    ],
+    "ground": [
+      "GND.ref",
+      "V1.n",
+      "D1.a",
+      "C1.n",
+      "R1.n",
+      "VC.n",
+      "VS.n",
+      "LOAD.n"
+    ],
+    "command": [
+      "CMD.out",
+      "ERR.in1"
+    ],
+    "carrier": [
+      "CAR1.out",
+      "CMP1.minus"
+    ],
+    "load": [
+      "R2.n",
+      "LOAD.p"
+    ],
+    "feedback": [
+      "VS.out",
+      "ERR.in2"
+    ],
+    "error": [
+      "ERR.out",
+      "PI.in"
+    ],
+    "duty": [
+      "PI.out",
+      "CMP1.plus"
+    ]
+  },
+  "layout": {
+    "V1": {
+      "x": 15,
+      "y": 5
+    },
+    "Q1": {
+      "x": 23,
+      "y": 2
+    },
+    "D1": {
+      "x": 26,
+      "y": 5
+    },
+    "L1": {
+      "x": 28,
+      "y": 4
+    },
+    "C1": {
+      "x": 31,
+      "y": 5
+    },
+    "R1": {
+      "x": 35,
+      "y": 5,
+      "rotation": 90
+    },
+    "VC": {
+      "x": 39,
+      "y": 4
+    },
+    "GND": {
+      "x": 26,
+      "y": 12
+    },
+    "CMD": {
+      "x": -5,
+      "y": -1
+    },
+    "CAR1": {
+      "x": 5,
+      "y": 5
+    },
+    "CMP1": {
+      "x": 10,
+      "y": 2
+    },
+    "ERR": {
+      "x": 0,
+      "y": 0
+    },
+    "PI": {
+      "x": 5,
+      "y": 0
+    },
+    "VS": {
+      "x": 38,
+      "y": 10,
+      "rotation": 180
+    },
+    "R2": {
+      "x": 44,
+      "y": 5,
+      "rotation": 90
+    },
+    "LOAD": {
+      "x": 44,
+      "y": 8
+    }
+  },
+  "bends": {
+    "Q1.d": {
+      "x": 15,
+      "y": 1
+    }
+  }
+}

@@ -177,6 +177,30 @@ test("every searchable library tile uses the same geometry as placing that part"
   const matches = query => libraryCategories(layout, query).flatMap(group => group.parts.map(part => part.type));
   assert.deepEqual(matches("  SHIFT+V  "), ["voltmeter"]);
   assert.deepEqual(matches("듀티 입력"), ["dutyPwm"]);
+  assert.deepEqual(matches("캐리어"), ["carrier"]);
+  assert.deepEqual(matches("comparator"), ["comparator"]);
+  const comparator = await apply(blank, [{ op: "add", type: "comparator", grid: [0, 0] }]);
+  for (const [name, y] of [["plus", -32], ["minus", 32]]) {
+    const terminal = comparator.layout.pins[`CMP1.${name}`];
+    assert.deepEqual(terminal.at, [-32, y]);
+    const lead = previews.comparator.symbol.strokes.find(stroke =>
+      stroke.points?.[0][0] === terminal.at[0] && stroke.points[0][1] === y);
+    assert.equal(lead?.points.length, 2, `${name} has a direct input lead`);
+    assert.equal(lead.points[1][1], y);
+  }
+  const control = libraryCategories(layout).find(group => group.id === "control");
+  assert.ok(["carrier", "comparator"].every(type => control.parts.some(part => part.type === type)));
+  const carrier = await apply(blank, [{ op: "add", type: "carrier", grid: [0, 0] }]);
+  const saw = await apply(carrier, [{ op: "setParameter", id: "CAR1", key: "waveform", value: 1 }]);
+  assert.notDeepEqual(saw.layout.symbols[0].strokes, previews.carrier.symbol.strokes);
+  assert.deepEqual(saw.layout.pins, carrier.layout.pins);
+  const nmos = await apply(blank, [{ op: "add", type: "nmos", grid: [0, 0] }]);
+  assert.equal(nmos.layout.pins["Q1.g"].signalDirection, "input");
+  for (const type of ["pwm", "dutyPwm"]) {
+    const placed = await apply(blank, [{ op: "add", type, grid: [0, 0] }]);
+    const [part] = Object.values(placed.document.parts);
+    assert.deepEqual(Object.keys(part.parameters).sort(), type === "pwm" ? ["duty", "frequency_Hz"] : ["frequency_Hz"]);
+  }
   assert.deepEqual(matches("연결"), ["label"]);
   assert.deepEqual(matches("unavailable"), []);
 
