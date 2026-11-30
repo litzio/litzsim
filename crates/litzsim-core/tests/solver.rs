@@ -20,38 +20,23 @@ fn channel(wave: &litzsim_core::waves::Waveform, name: &str) -> usize {
 }
 
 #[test]
-fn missing_control_task_diagnostic_matches_simulation() {
-    let mut buck: Value = serde_json::from_str(VOLTAGE_LOOP).unwrap();
-    let without_task = buck["simulation"]
-        .as_object_mut()
-        .unwrap()
-        .remove("controlTask")
-        .unwrap();
-
-    let check = |circuit: &Value, expected: &[&str]| {
-        let doc = document(circuit);
-        let inspect = json!(doc.inspect());
-        let layout = json!(litzsim_core::layout::layout(&doc));
-        assert_eq!(
-            inspect["missingControlTaskParts"],
-            layout["missingControlTaskParts"]
-        );
-        let result = simulate(&doc, || false);
-        if expected.is_empty() {
-            assert!(inspect.get("missingControlTaskParts").is_none());
-            assert!(result.is_ok());
-        } else {
-            assert_eq!(inspect["missingControlTaskParts"], json!(expected));
-            let error = result.unwrap_err();
-            assert_eq!(error.code, "invalidCircuit");
-            assert_eq!(error.target_id.as_deref(), Some("controlTask"));
-            assert_eq!(error.message, "Control blocks require a controlTask");
-        }
-    };
-    check(&buck, &["ERR", "PI", "PWM", "REF", "VS", "ZOH_V"]);
-    buck["simulation"]["controlTask"] = without_task;
-    check(&buck, &[]);
-    check(&serde_json::from_str(BUCK).unwrap(), &[]);
+fn default_control_task_matches_fixed_time_step_bit_for_bit() {
+    for fixture in [
+        VOLTAGE_LOOP,
+        include_str!("../../../examples/buck-dual-loop.litzsim"),
+        CONTROL,
+    ] {
+        let mut implicit: Value = serde_json::from_str(fixture).unwrap();
+        implicit["simulation"]
+            .as_object_mut()
+            .unwrap()
+            .remove("controlTask");
+        let mut fixed = implicit.clone();
+        fixed["simulation"]["controlTask"] = json!({
+            "mode": "fixed", "period_s": implicit["simulation"]["timeStep_s"], "phase": 0,
+        });
+        assert_wave_bits(&fixed, &implicit);
+    }
 }
 
 fn assert_wave_bits(wired: &Value, linked: &Value) {
@@ -378,25 +363,32 @@ fn pwm_boundary_soc_reads_left_limits_when_the_task_changes_duty() {
             .extend([json!("VS.n"), json!("VG.n")]);
         value["nets"]["gate_sense"] = json!(["VS.out", "GATE_SAMPLE.in"]);
 
-        for stop in [boundary.next_down(), boundary, boundary.next_up()] {
-            value["simulation"]["stopTime_s"] = json!(stop);
-            for output_step in [5e-6, 15e-6] {
-                value["simulation"]["outputStep_s"] = json!(output_step);
-                for record in [true, false] {
-                    value["parts"]["CMD"]["record"]["output"] = json!(record);
-                    let (wave, warnings) =
-                        simulate_with_warnings(&document(&value), |_| false).unwrap();
-                    assert!(warnings.is_empty());
-                    let row = wave.rows().last().unwrap();
-                    let read = |name| row[channel(&wave, name)];
-                    assert_eq!(row[0], stop);
-                    if record {
-                        assert_eq!(read("CMD_out"), 0.0);
+        let mut every_step = value.clone();
+        every_step["simulation"]
+            .as_object_mut()
+            .unwrap()
+            .remove("controlTask");
+        for circuit in [&mut value, &mut every_step] {
+            for stop in [boundary.next_down(), boundary, boundary.next_up()] {
+                circuit["simulation"]["stopTime_s"] = json!(stop);
+                for output_step in [5e-6, 15e-6] {
+                    circuit["simulation"]["outputStep_s"] = json!(output_step);
+                    for record in [true, false] {
+                        circuit["parts"]["CMD"]["record"]["output"] = json!(record);
+                        let (wave, warnings) =
+                            simulate_with_warnings(&document(circuit), |_| false).unwrap();
+                        assert!(warnings.is_empty());
+                        let row = wave.rows().last().unwrap();
+                        let read = |name| row[channel(&wave, name)];
+                        assert_eq!(row[0], stop);
+                        if record {
+                            assert_eq!(read("CMD_out"), 0.0);
+                        }
+                        assert_eq!(read("S0_out"), before);
+                        assert_eq!(read("ZOH_out"), before, "{mode} at {stop:?}");
+                        assert_eq!(read("GATE_SAMPLE_out"), gate_left);
+                        assert_eq!(read("VG_V"), 0.0);
                     }
-                    assert_eq!(read("S0_out"), before);
-                    assert_eq!(read("ZOH_out"), before, "{mode} at {stop:?}");
-                    assert_eq!(read("GATE_SAMPLE_out"), gate_left);
-                    assert_eq!(read("VG_V"), 0.0);
                 }
             }
         }
@@ -561,8 +553,11 @@ fn source_preview_uses_the_recorded_control_ticks_and_step_clock_tolerance() {
     }
 
     circuit["simulation"]["stopTime_s"] = json!(1.5);
-    circuit["simulation"]["controlTask"] =
-        json!({"mode": "fixed", "period_s": 1.0 / 4096.0, "phase": 0});
+    circuit["simulation"]["timeStep_s"] = json!(1.0 / 4096.0);
+    circuit["simulation"]
+        .as_object_mut()
+        .unwrap()
+        .remove("controlTask");
     let doc = document(&circuit);
     let wave = simulate(&doc, || false).unwrap();
     let column = channel(&wave, "RAMP1_out");
