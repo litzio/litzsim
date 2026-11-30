@@ -897,6 +897,7 @@ fn check_boundary(
     wiring: ComparatorWiring,
     step: f64,
     observe: bool,
+    offset: f64,
 ) {
     let mut value = reference_fixture(wiring, ComparatorInput::Saw, start, step, 0.0);
     let constant = |x: f64| json!({"type":"constant","parameters":{"value":x}});
@@ -915,7 +916,12 @@ fn check_boundary(
                 vec![],
             )
         }
-        Boundary::Touch => (constant(1.0), carrier(0, 100000.0, 0.0), vec![(0.0, 1.0)]),
+        Boundary::Touch => {
+            let mut ripple = carrier(0, 100000.0, 0.0);
+            ripple["parameters"]["offset"] = json!(0.0);
+            ripple["parameters"]["amplitude_pp"] = json!(0.125);
+            (constant(0.0625), ripple, vec![(0.0, 1.0)])
+        }
         Boundary::Start => (ramp, constant(0.0), vec![(start, 1.0)]),
         Boundary::Hold => (
             constant(target),
@@ -928,6 +934,28 @@ fn check_boundary(
     if wiring == ComparatorWiring::Window {
         value["parts"]["TOP"] = constant(2.0);
     }
+    if offset != 0.0 {
+        value["parts"]["BIAS"] = constant(offset);
+        value["nets"]["bias"] = json!(["BIAS.out", "SHIFT_P.in2", "SHIFT_M.in2"]);
+        for (net, source, sum) in [
+            ("command", "CMD", "SHIFT_P"),
+            ("carrier", "CAR1", "SHIFT_M"),
+        ] {
+            value["parts"][sum] =
+                json!({"type":"sum","parameters":{"inputs":"++","iconShape":"round"}});
+            let pins = value["nets"][net].as_array_mut().unwrap();
+            let driver = pins
+                .iter_mut()
+                .find(|pin| **pin == format!("{source}.out"))
+                .unwrap();
+            *driver = json!(format!("{sum}.out"));
+            value["nets"][format!("raw_{net}")] =
+                json!([format!("{source}.out"), format!("{sum}.in1")]);
+        }
+        if wiring == ComparatorWiring::Window {
+            value["parts"]["TOP"] = constant(offset + 2.0);
+        }
+    }
     if observe {
         value["parts"]["Z"] = json!({"type":"sampler","parameters":{"soc":{"mode":"fixed","frequency_Hz":1.0/4.35e-6,"phase":1}},"record":{"output":true}});
         value["nets"]["gate"]
@@ -935,7 +963,9 @@ fn check_boundary(
             .unwrap()
             .push(json!("Z.in"));
     }
-    let label = format!("{boundary:?} {wiring:?} start={start:e} step={step:e} ZOH={observe}");
+    let label = format!(
+        "{boundary:?} {wiring:?} start={start:e} step={step:e} ZOH={observe} offset={offset}"
+    );
     let wave = simulate(&document(&value), || false).unwrap_or_else(|err| panic!("{label}: {err}"));
     let actual = gate_edges(&wave, "CMP1_out");
     assert_eq!(
@@ -992,7 +1022,9 @@ fn check_boundary_matrix(boundary: Boundary) {
         for &start in starts {
             for step in [1e-6, 0.5e-6] {
                 for observe in [false, true] {
-                    check_boundary(boundary, start, wiring, step, observe);
+                    for offset in [0.0, 400.0, -400.0] {
+                        check_boundary(boundary, start, wiring, step, observe, offset);
+                    }
                 }
             }
         }
@@ -1007,6 +1039,45 @@ fn boundary_reset() {
 #[test]
 fn boundary_integrator() {
     check_boundary_matrix(Boundary::Integrator);
+}
+
+#[test]
+fn triangle_peak_samples_are_invariant_to_carrier_offset() {
+    for offset in [0.0, 400.0, -400.0] {
+        for step in [1e-6, 0.5e-6] {
+            for observe in [false, true] {
+                let mut value = buck(10, true, 0);
+                value["simulation"] = json!({"timeStep_s":step, "stopTime_s":3.0*PERIOD});
+                value["parts"]["CAR1"]["parameters"]["amplitude_pp"] = json!(0.125);
+                value["parts"]["CAR1"]["parameters"]["offset"] = json!(offset);
+                value["parts"]["CMD"]["parameters"]["value"] = json!(offset + 0.0625);
+                if observe {
+                    value["parts"]["Z"] = json!({"type":"sampler","parameters":{"soc":{"mode":"fixed","frequency_Hz":100000,"phase":0.5}},"record":{"output":true}});
+                    value["nets"]["gate"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!("Z.in"));
+                }
+                let wave = simulate(&document(&value), || false).unwrap();
+                assert_eq!(
+                    gate_edges(&wave, "CMP1_out"),
+                    [(0.0, 1.0)],
+                    "offset={offset}, step={step}, ZOH={observe}"
+                );
+                if observe {
+                    let z = column(&wave, "Z_out");
+                    for peak in [0.5, 1.5, 2.5] {
+                        let sample = wave
+                            .rows()
+                            .filter(|r| (r[0] - peak * PERIOD).abs() < 1e-20)
+                            .last()
+                            .unwrap();
+                        assert_eq!(sample[z], 1.0, "peak={peak}, offset={offset}, step={step}");
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[test]

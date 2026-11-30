@@ -50,6 +50,14 @@ pub(super) enum Equation {
     Sampler,
 }
 
+// FastTwoSum with the larger-magnitude operand first. Keep the reported f64
+// and the part lost to rounding separate until comparator inputs are subtracted.
+fn add_with_residual(a: f64, b: f64) -> (f64, f64) {
+    let sum = a + b;
+    let (large, small) = if a.abs() >= b.abs() { (a, b) } else { (b, a) };
+    (sum, small - (sum - large))
+}
+
 impl Equation {
     pub(super) fn from_part(id: &str, part: &Part) -> Result<Self, Error> {
         let param = |key: &str| part.parameters[key].as_f64().expect("validated parameter");
@@ -152,13 +160,17 @@ impl Equation {
     }
 
     pub(super) fn source_value(&self, time: f64) -> f64 {
+        self.source_sample(time).0
+    }
+
+    fn source_sample(&self, time: f64) -> (f64, f64) {
         match *self {
-            Self::Constant(value) => value,
+            Self::Constant(value) => (value, 0.0),
             Self::Step { at, before, after } => {
                 if at > time && !same_clock_time(at, time) {
-                    before
+                    (before, 0.0)
                 } else {
-                    after
+                    (after, 0.0)
                 }
             }
             Self::Ramp {
@@ -166,7 +178,9 @@ impl Equation {
                 slope,
                 final_value,
             } => {
-                ((time - start).max(0.0) * slope).clamp(final_value.min(0.0), final_value.max(0.0))
+                let value = ((time - start).max(0.0) * slope)
+                    .clamp(final_value.min(0.0), final_value.max(0.0));
+                (value, 0.0)
             }
             Self::Carrier {
                 sawtooth,
@@ -190,7 +204,7 @@ impl Equation {
                 } else {
                     1.0 - 2.0 * (position - 0.5).abs()
                 };
-                offset + amplitude * (shape - 0.5)
+                add_with_residual(offset, amplitude * (shape - 0.5))
             }
             _ => unreachable!("expected an independent control source"),
         }
@@ -228,13 +242,13 @@ impl Equation {
             if same_clock_time(time, ((time * frequency + phase).round() - phase) / frequency))
     }
 
-    fn left_value(&self, time: f64) -> f64 {
+    fn left_value(&self, time: f64) -> (f64, f64) {
         match *self {
             Self::Carrier {
                 amplitude, offset, ..
-            } if self.saw_resets_at(time) => offset + amplitude * 0.5,
-            Self::Step { at, before, .. } if same_clock_time(at, time) => before,
-            _ => self.source_value(time),
+            } if self.saw_resets_at(time) => add_with_residual(offset, amplitude * 0.5),
+            Self::Step { at, before, .. } if same_clock_time(at, time) => (before, 0.0),
+            _ => self.source_sample(time),
         }
     }
 }
@@ -414,7 +428,7 @@ fn resistance_error(id: &str, value: f64, time: f64) -> Error {
 struct Sampler {
     index: usize,
     clock: LocalClock,
-    boundary_input: Option<f64>,
+    boundary_input: Option<(f64, f64)>,
 }
 
 #[derive(Clone)]
@@ -438,6 +452,7 @@ pub(super) struct Control<'a> {
     blocks: Vec<Block<'a>>,
     order: Vec<usize>,
     values: Vec<f64>,
+    comparison_residuals: Vec<f64>,
     recorded: Vec<usize>,
     probes: Vec<(&'a str, usize)>,
     outputs: BTreeMap<&'a str, usize>,
@@ -453,7 +468,7 @@ pub(super) struct Control<'a> {
     step_limit: Option<(&'a str, f64)>,
     late_affected: Vec<bool>,
     samplers: Vec<Sampler>,
-    captures: Vec<(usize, f64)>,
+    captures: Vec<(usize, (f64, f64))>,
 }
 
 pub(super) type RightProbe<'a, 'b> =
@@ -693,6 +708,7 @@ impl<'a> Control<'a> {
             .iter()
             .any(|block| !matches!(block.equation, Equation::Pwm));
         Ok(Some(Self {
+            comparison_residuals: vec![0.0; blocks.len()],
             blocks,
             order,
             values,
@@ -795,7 +811,8 @@ impl<'a> Control<'a> {
             if matches!(&sampler.clock, LocalClock::PwmCenter { pwm, .. } if pwm == id) {
                 let driver = self.blocks[sampler.index].inputs[0];
                 if !matches!(self.blocks[driver].equation, Equation::Sensor(..)) {
-                    sampler.boundary_input = Some(self.values[driver]);
+                    sampler.boundary_input =
+                        Some((self.values[driver], self.comparison_residuals[driver]));
                 }
             }
         }
@@ -864,8 +881,9 @@ impl<'a> Control<'a> {
                 let driver = self.blocks[sampler.index].inputs[0];
                 let source = &self.blocks[driver];
                 let value = match source.equation {
-                    Equation::Sensor(quantity, gain) => sense(source.id, quantity) * gain,
-                    _ => boundary_input.unwrap_or(self.values[driver]),
+                    Equation::Sensor(quantity, gain) => (sense(source.id, quantity) * gain, 0.0),
+                    _ => boundary_input
+                        .unwrap_or((self.values[driver], self.comparison_residuals[driver])),
                 };
                 self.captures.push((sampler.index, value));
                 sampler.clock.advance();
@@ -876,7 +894,7 @@ impl<'a> Control<'a> {
             }
         }
         let mut changed = false;
-        for (index, value) in self.captures.drain(..) {
+        for (index, (value, residual)) in self.captures.drain(..) {
             let block = &self.blocks[index];
             if !value.is_finite() {
                 if let Some(id) = self.resistance_consumers.get(&index) {
@@ -890,6 +908,7 @@ impl<'a> Control<'a> {
             changed |=
                 value != self.values[index] && (include_unrecorded_changes || block.observed);
             self.values[index] = value;
+            self.comparison_residuals[index] = residual;
         }
         Ok(changed)
     }
@@ -1024,30 +1043,44 @@ impl<'a> Control<'a> {
                 self.late_affected[index] = true;
             }
             let input = |pin: usize| self.values[block.inputs[pin]];
+            let tail = |pin: usize| self.comparison_residuals[block.inputs[pin]];
+            let mut residual = 0.0;
             let value = match &mut block.equation {
                 Equation::Sensor(quantity, gain) => sense(block.id, *quantity) * *gain,
                 Equation::Constant(_)
                 | Equation::Step { .. }
                 | Equation::Ramp { .. }
                 | Equation::Carrier { .. } => {
-                    if evaluation == Evaluation::Trial {
+                    let sample = if evaluation == Evaluation::Trial {
                         block.equation.left_value(eval_time)
                     } else {
-                        block.equation.source_value(eval_time)
-                    }
+                        block.equation.source_sample(eval_time)
+                    };
+                    residual = sample.1;
+                    sample.0
                 }
                 Equation::Sum(signs) => {
-                    let mut terms = signs
-                        .iter()
-                        .enumerate()
-                        .map(|(index, sign)| sign * input(index));
-                    // Starting with the first signed term preserves the old sum's
-                    // arithmetic, including a possible negative zero.
-                    let first = terms.next().expect("sum has at least one input");
-                    terms.fold(first, |total, term| total + term)
+                    let mut sum = signs[0] * input(0);
+                    residual = signs[0] * tail(0);
+                    for (pin, sign) in signs.iter().enumerate().skip(1) {
+                        let (next, lost) = add_with_residual(sum, sign * input(pin));
+                        sum = next;
+                        residual += lost + sign * tail(pin);
+                    }
+                    sum
                 }
-                Equation::Gain(gain) => *gain * input(0),
-                Equation::Limiter { min, max } => input(0).clamp(*min, *max),
+                Equation::Gain(gain) => {
+                    residual = *gain * tail(0);
+                    *gain * input(0)
+                }
+                Equation::Limiter { min, max } => {
+                    let value = input(0);
+                    let limited = value.clamp(*min, *max);
+                    if value == limited {
+                        residual = tail(0).clamp(*min - value, *max - value);
+                    }
+                    limited
+                }
                 Equation::Integrator { state, min, max } => {
                     if interval > 0.0 {
                         *state = (*state + input(0) * interval).clamp(*min, *max);
@@ -1094,6 +1127,7 @@ impl<'a> Control<'a> {
             if value != self.values[index] && (include_unrecorded_changes || block.observed) {
                 changed = true;
             }
+            self.comparison_residuals[index] = residual;
             self.values[index] = value;
         }
         Ok(changed)
@@ -1136,6 +1170,8 @@ impl<'a> Control<'a> {
 
     pub(super) fn reset_trial(&mut self, accepted: &Self) {
         self.values.copy_from_slice(&accepted.values);
+        self.comparison_residuals
+            .copy_from_slice(&accepted.comparison_residuals);
         for (trial, block) in self.blocks.iter_mut().zip(&accepted.blocks) {
             match (&mut trial.equation, &block.equation) {
                 (
@@ -1165,7 +1201,9 @@ impl<'a> Control<'a> {
 
     pub(super) fn difference(&self, output: usize) -> f64 {
         let inputs = &self.blocks[output].inputs;
-        self.values[inputs[0]] - self.values[inputs[1]]
+        let [plus, minus] = [inputs[0], inputs[1]];
+        (self.values[plus] - self.values[minus])
+            + (self.comparison_residuals[plus] - self.comparison_residuals[minus])
     }
 
     pub(super) fn trial_differences(
