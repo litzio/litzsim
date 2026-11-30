@@ -30,13 +30,21 @@ fn archived_examples_keep_their_data_and_have_canonical_bytes() {
         let version_one =
             std::str::from_utf8(&saved)
                 .unwrap()
-                .replacen(r#""version": 4"#, r#""version": 1"#, 1);
+                .replacen(r#""version": 5"#, r#""version": 1"#, 1);
         if !before_mirror.is_empty() {
             assert_eq!(revision(version_one.as_bytes()), before_mirror);
         }
         assert!(Document::from_bytes(version_one.as_bytes()).is_err());
         let version_two = version_one.replacen(r#""version": 1"#, r#""version": 2"#, 1);
         assert!(Document::from_bytes(version_two.as_bytes()).is_err());
+        let version_four = version_one.replacen(r#""version": 1"#, r#""version": 4"#, 1);
+        assert_eq!(
+            Document::from_bytes(version_four.as_bytes())
+                .unwrap_err()
+                .target_id
+                .as_deref(),
+            Some("version")
+        );
         let version_three = version_one.replacen(r#""version": 1"#, r#""version": 3"#, 1);
         let error = Document::from_bytes(version_three.as_bytes()).unwrap_err();
         assert_eq!(error.target_id.as_deref(), Some("version"));
@@ -220,7 +228,7 @@ fn normalize_numbers(value: &mut Value) {
 fn rejects_pfc_and_structural_errors_without_silent_data_loss() {
     let error = Document::from_bytes(PFC).unwrap_err();
     assert_eq!(error.code, "invalidCircuit");
-    assert!(error.message.contains("unknown field") && error.message.contains("control"));
+    assert!(error.message.contains("unsupported circuit version: 1"));
 
     let rc = std::str::from_utf8(RC).unwrap();
     for (old, new, id, reason) in [
@@ -843,7 +851,7 @@ fn feedback_parts_round_trip_through_save_layout_and_undo() {
         {"op": "setParameter", "id": "INT1", "key": "initialValue", "value": 0.25},
         {"op": "setParameter", "id": "PI1", "key": "ki", "value": 125},
         {"op": "setRecording", "id": "PI1", "quantity": "output", "enabled": true},
-        {"op": "setControlTask", "task": {"mode": "fixed", "period_s": 0.0001, "phase": 0}}
+        {"op": "setParameter", "id": "INT1", "key": "sampleClock", "value": {"mode": "fixed", "frequency_Hz": 10000, "phase": 0}}
     ]))
     .unwrap();
     let edited = apply(&original, &revision, &ops).unwrap();
@@ -863,7 +871,7 @@ fn feedback_parts_round_trip_through_save_layout_and_undo() {
 }
 
 #[test]
-fn comparator_gate_round_trips_as_v4_through_edit_save_and_reopen() {
+fn comparator_gate_round_trips_as_v5_through_edit_save_and_reopen() {
     let original = Document::from_bytes(BUCK).unwrap();
     let ops: Vec<Operation> = serde_json::from_value(json!([
         {"op": "delete", "id": "PWM"},
@@ -915,24 +923,31 @@ fn pwm_clock_references_follow_rename_and_survive_save_and_undo() {
     assert_eq!(data["parts"]["VR1"]["type"], "variableResistor");
     assert_eq!(data["parts"]["VR1"]["parameters"], json!({}));
     assert_eq!(data["nets"]["load_command"], json!(["LOAD.out", "VR1.r"]));
-    assert_eq!(data["simulation"]["controlTask"]["pwm"], "Carrier");
+    assert_eq!(
+        data["parts"]["PI_I"]["parameters"]["sampleClock"]["pwm"],
+        "Carrier"
+    );
     assert_eq!(
         data["parts"]["ZOH_I"]["parameters"]["soc"]["pwm"],
         "Carrier"
     );
 
     let refused = apply(&reopened, &reopened.revision(), &[delete("Carrier")]).unwrap_err();
-    assert!(refused.message.contains("control task"));
-    let without_task = apply(
+    assert!(refused.message.contains("LOAD"));
+    let without_clocks = apply(
         &reopened,
         &reopened.revision(),
-        &[Operation::SetControlTask { task: None }],
+        &["LOAD", "PI_I", "REF"].map(|id| Operation::SetParameter {
+            id: id.into(),
+            key: "sampleClock".into(),
+            value: Value::Null,
+        }),
     )
     .unwrap()
     .document;
     let refused = apply(
-        &without_task,
-        &without_task.revision(),
+        &without_clocks,
+        &without_clocks.revision(),
         &[delete("Carrier")],
     )
     .unwrap_err();

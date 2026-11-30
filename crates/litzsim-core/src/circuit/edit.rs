@@ -1,6 +1,5 @@
 use super::{
-    Circuit, ControlTask, Document, Error, Mirror, Part, Placement, RecordQuantity, Soc, Sum,
-    part_definition, sum,
+    Circuit, Document, Error, Mirror, Part, Placement, RecordQuantity, Sum, part_definition, sum,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -35,7 +34,9 @@ pub enum Operation {
         id: String,
         /// Parameter key from inspect's document.parts entry.
         key: String,
-        /// Value in the parameter's units, such as farads for capacitance_F.
+        /// Numeric value in the parameter's units, or the documented structured value.
+        /// Use soc on sampler with fixed, pwm, onCenter or offCenter.
+        /// Use sampleClock on pi, integrator, step or ramp with fixed or pwm, or null to clear.
         value: Value,
     },
     SetRecording {
@@ -43,15 +44,11 @@ pub enum Operation {
         quantity: RecordQuantity,
         enabled: bool,
     },
-    /// Change an integration, output or control timing setting.
+    /// Change the requested integration step, stop time or recording interval.
     SetSimulation {
         /// timeStep_s, stopTime_s or outputStep_s.
         key: String,
         value: f64,
-    },
-    SetControlTask {
-        /// Set the task, or use null to clear it.
-        task: Option<ControlTask>,
     },
     Connect {
         a: String,
@@ -183,6 +180,16 @@ pub fn operation_schema() -> Value {
             id: "C1".into(),
             key: "capacitance_F".into(),
             value: serde_json::json!(0.000002),
+        }],
+        [Operation::SetParameter {
+            id: "ZOH_V".into(),
+            key: "soc".into(),
+            value: serde_json::json!({"mode": "fixed", "frequency_Hz": 10_000, "phase": 0}),
+        }],
+        [Operation::SetParameter {
+            id: "PI_I".into(),
+            key: "sampleClock".into(),
+            value: serde_json::json!({"mode": "pwm", "pwm": "PWM", "position": 0}),
         }],
         [Operation::InsertInBranch {
             kind: "ammeter".into(),
@@ -335,7 +342,7 @@ impl Circuit {
                 } else if kind == "sampler" {
                     BTreeMap::from([(
                         "soc".into(),
-                        serde_json::json!({"mode": "task", "position": 0}),
+                        serde_json::json!({"mode": "fixed", "frequency_Hz": 100000, "phase": 0}),
                     )])
                 } else if kind == "label" {
                     let text = (0..)
@@ -421,6 +428,17 @@ impl Circuit {
             }
             Operation::SetParameter { id, key, value } => {
                 let part = self.require_part(id)?;
+                if key == "sampleClock" && part.supports_sample_clock() {
+                    let mut revised = part.clone();
+                    if value.is_null() {
+                        revised.parameters.remove(key);
+                    } else {
+                        revised.parameters.insert(key.clone(), value.clone());
+                    }
+                    self.validate_part_clock(id, &revised)?;
+                    self.parts.insert(id.clone(), revised);
+                    return Ok(());
+                }
                 if !part.parameters.contains_key(key) {
                     return Err(Error::invalid(id, format!("unknown parameter: {key}")));
                 }
@@ -452,7 +470,9 @@ impl Circuit {
                     }
                     value.clone()
                 } else if part.kind == "sampler" {
-                    self.validate_soc(id, &BTreeMap::from([(key.clone(), value.clone())]))?;
+                    let mut revised = part.clone();
+                    revised.parameters.insert(key.clone(), value.clone());
+                    self.validate_part_clock(id, &revised)?;
                     value.clone()
                 } else if let Some(value) = value.as_f64().filter(|value| value.is_finite()) {
                     value.into()
@@ -502,12 +522,6 @@ impl Circuit {
                 }
                 simulation.validate()?;
             }
-            Operation::SetControlTask { task } => {
-                if let Some(task) = task {
-                    self.validate_control_task(task)?;
-                }
-                self.simulation.control_task.clone_from(task);
-            }
             Operation::Connect { a, b } => self.connect(a, b)?,
             Operation::Disconnect { pin } => {
                 self.require_pin(pin)?;
@@ -515,17 +529,17 @@ impl Circuit {
             }
             Operation::Delete { id } => {
                 let part = self.require_part(id)?;
-                if matches!(&self.simulation.control_task,
-                    Some(ControlTask::Pwm { pwm, .. }) if pwm == id)
-                {
-                    return Err(Error::invalid(id, "PWM is referenced by the control task"));
-                }
-                if let Some((sampler, _)) = self.parts.iter().find(|(_, part)| {
-                    part.kind == "sampler" && part.parameters["soc"]["pwm"].as_str() == Some(id)
+                if let Some((consumer, _)) = self.parts.iter().find(|(_, part)| {
+                    ["soc", "sampleClock"].iter().any(|key| {
+                        part.parameters
+                            .get(*key)
+                            .and_then(|clock| clock["pwm"].as_str())
+                            == Some(id)
+                    })
                 }) {
                     return Err(Error::invalid(
                         id,
-                        format!("PWM is referenced by sampler {sampler}"),
+                        format!("PWM is referenced by {consumer}"),
                     ));
                 }
                 for (pin, _, _) in part.pins() {
@@ -567,11 +581,11 @@ impl Circuit {
             ]
         });
         for (id, entry) in &fragment.parts {
-            if entry.part.kind == "sampler"
-                && let Some(pwm) = Soc::read(id, &entry.part.parameters)?.pwm()
+            if let Some(timing) = entry.part.sample_timing(id)?
+                && let Some(pwm) = timing.pwm()
                 && !fragment.parts.contains_key(pwm)
             {
-                self.validate_pwm(id, pwm, false)?;
+                self.validate_pwm(id, pwm)?;
             }
         }
         let mut ids = BTreeMap::new();
@@ -589,14 +603,15 @@ impl Circuit {
         }
         for id in ids.values() {
             let part = self.parts.get_mut(id).expect("pasted part");
-            if part.kind == "sampler"
-                && let Some(pwm) = part
+            for key in ["soc", "sampleClock"] {
+                if let Some(pwm) = part
                     .parameters
-                    .get_mut("soc")
-                    .and_then(|soc| soc.get_mut("pwm"))
-                && let Some(new) = pwm.as_str().and_then(|old| ids.get(old))
-            {
-                *pwm = new.clone().into();
+                    .get_mut(key)
+                    .and_then(|clock| clock.get_mut("pwm"))
+                    && let Some(new) = pwm.as_str().and_then(|old| ids.get(old))
+                {
+                    *pwm = new.clone().into();
+                }
             }
         }
         for net in &fragment.nets {
@@ -675,19 +690,13 @@ impl Circuit {
         }
         let part = self.parts.remove(id).expect("required part");
         self.parts.insert(new_id.into(), part);
-        if let Some(ControlTask::Pwm { pwm, .. }) = &mut self.simulation.control_task
-            && pwm == id
-        {
-            *pwm = new_id.into();
-        }
-        for part in self
-            .parts
-            .values_mut()
-            .filter(|part| part.kind == "sampler")
-        {
-            let soc = part.parameters.get_mut("soc").expect("validated sampler");
-            if soc["pwm"].as_str() == Some(id) {
-                soc["pwm"] = new_id.into();
+        for part in self.parts.values_mut() {
+            for key in ["soc", "sampleClock"] {
+                if let Some(clock) = part.parameters.get_mut(key)
+                    && clock["pwm"].as_str() == Some(id)
+                {
+                    clock["pwm"] = new_id.into();
+                }
             }
         }
         if let Some(placement) = self.layout.remove(id) {

@@ -52,14 +52,14 @@ const rc = async () => {
   return { document: opened.document, revision: opened.revision };
 };
 
-test("clearing the control task keeps a saved control circuit runnable", async () => {
-  const file = `${root}examples/buck-voltage-loop.litzsim`;
+test("clearing a local command clock keeps a saved control circuit runnable", async () => {
+  const file = `${root}examples/buck-dual-loop.litzsim`;
   const opened = await call("inspect", { file });
   const settings = { running: false, hasParts: true };
   const reason = overrides => runBlockReason({ ...settings, ...overrides });
-  assert.ok(opened.document.simulation.controlTask);
-  const cleared = await apply(opened, [{ op: "setControlTask", task: null }]);
-  assert.equal(Object.hasOwn(cleared.document.simulation, "controlTask"), false);
+  assert.ok(opened.document.parts.REF.parameters.sampleClock);
+  const cleared = await apply(opened, [{ op: "setParameter", id: "REF", key: "sampleClock", value: null }]);
+  assert.equal(Object.hasOwn(cleared.document.parts.REF.parameters, "sampleClock"), false);
   assert.equal(reason(), null);
   assert.deepEqual(reason({ hasParts: false }), {
     label: "실행 불가 · 빈 회로", detail: "회로가 비어 있습니다.",
@@ -281,24 +281,25 @@ test("area selection collects intersecting parts and wires and deletes them in o
   assert.deepEqual(undone.document, sheet.document);
 });
 
-test("sampler SOC and control task edits use core PWM references", async () => {
+test("sampler SOC and local clock edits use core PWM references", async () => {
   const sheet = await apply(await rc(), [
     { op: "add", type: "pwm" },
     { op: "add", type: "dutyPwm" },
     { op: "add", type: "sampler", grid: [0, 8] },
+    { op: "add", type: "pi" },
   ]);
   assert.deepEqual(pwmChoices(sheet.document.parts).map(choice => choice.value), ["PWM1", "PWM2"]);
   assert.deepEqual(pwmChoices(sheet.document.parts, true).map(choice => choice.value), ["PWM2"]);
   assert.equal(partLabel("sampler"), "샘플러");
   assert.equal(sheet.layout.pins["ZOH1.in"].signalDirection, "input");
   assert.equal(sheet.layout.pins["ZOH1.out"].signalDirection, "output");
-  assert.deepEqual(sheet.document.parts.ZOH1.parameters.soc, { mode: "task", position: 0 });
+  assert.deepEqual(sheet.document.parts.ZOH1.parameters.soc, { mode: "fixed", frequency_Hz: 100000, phase: 0 });
   const timed = await apply(sheet, [
-    { op: "setControlTask", task: { mode: "pwm", pwm: "PWM2", position: 0.75 } },
+    { op: "setParameter", id: "PI1", key: "sampleClock", value: { mode: "pwm", pwm: "PWM2", position: 0.75 } },
     { op: "setParameter", id: "ZOH1", key: "soc", value: { mode: "onCenter", pwm: "PWM2" } },
     ...renameOps("PWM2", "Carrier"),
   ]);
-  assert.equal(timed.document.simulation.controlTask.pwm, "Carrier");
+  assert.equal(timed.document.parts.PI1.parameters.sampleClock.pwm, "Carrier");
   assert.equal(timed.document.parts.ZOH1.parameters.soc.pwm, "Carrier");
 });
 

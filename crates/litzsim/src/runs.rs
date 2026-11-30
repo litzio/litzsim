@@ -63,6 +63,8 @@ struct Status {
     solver_pid: Option<u32>,
     #[serde(default)]
     warnings: Vec<solver::Warning>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    integration_step: Option<solver::IntegrationStep>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<Value>,
 }
@@ -291,6 +293,7 @@ fn admit(
         stop_time: document.stop_time_s(),
         solver_pid: None,
         warnings: solver::warnings(document),
+        integration_step: solver::integration_step(document).ok(),
         error: None,
     };
     write_status(&path, &status).map_err(io_error)?;

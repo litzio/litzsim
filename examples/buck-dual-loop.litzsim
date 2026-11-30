@@ -1,6 +1,6 @@
 {
-  "version": 4,
-  "simulation": {"timeStep_s": 1e-7, "stopTime_s": 0.012, "controlTask": {"mode": "pwm", "pwm": "PWM", "position": 0}},
+  "version": 5,
+  "simulation": {"timeStep_s": 1e-7, "stopTime_s": 0.012},
   "parts": {
     "V1": {"type": "dc", "parameters": {"voltage_V": 12}},
     "Q1": {"type": "nmos", "parameters": {}},
@@ -16,15 +16,15 @@
       "record": {"voltage": true}
     },
     "VR1": {"type": "variableResistor", "parameters": {}},
-    "LOAD": {"type": "step", "parameters": {"stepTime_s": 0.006, "before": 2.5, "after": 1.6666666666666667}},
+    "LOAD": {"type": "step", "parameters": {"sampleClock": {"mode": "pwm", "pwm": "PWM", "position": 0}, "stepTime_s": 0.006, "before": 2.5, "after": 1.6666666666666667}},
     "GND": {"type": "ground", "parameters": {}},
     "VS": {"type": "voltageSensor", "parameters": {"gain": 1}},
     "CS": {"type": "currentSensor", "parameters": {"gain": 1}},
-    "ZOH_V": {"type": "sampler", "parameters": {"soc": {"mode": "task", "position": 0}}},
+    "ZOH_V": {"type": "sampler", "parameters": {"soc": {"mode": "pwm", "pwm": "PWM", "position": 0}}},
     "ZOH_I": {"type": "sampler", "parameters": {"soc": {"mode": "onCenter", "pwm": "PWM"}}},
     "REF": {
       "type": "ramp",
-      "parameters": {"startTime_s": 0, "slope_per_s": 2500, "finalValue": 5}
+      "parameters": {"sampleClock": {"mode": "pwm", "pwm": "PWM", "position": 0}, "startTime_s": 0, "slope_per_s": 2500, "finalValue": 5}
     },
     "ERR_V": {"type": "sum", "parameters": {"inputs": "|+-", "iconShape": "round"}},
     "PI_V": {
@@ -35,7 +35,7 @@
     "ERR_I": {"type": "sum", "parameters": {"inputs": "|+-", "iconShape": "round"}},
     "PI_I": {
       "type": "pi",
-      "parameters": {"kp": 0.262, "ki": 823, "initialIntegral": 0, "min": 0, "max": 0.9},
+      "parameters": {"sampleClock": {"mode": "pwm", "pwm": "PWM", "position": 0}, "kp": 0.262, "ki": 823, "initialIntegral": 0, "min": 0, "max": 0.9},
       "record": {"output": true}
     },
     "PWM": {"type": "dutyPwm", "parameters": {"frequency_Hz": 100000}, "record": {"output": true}}

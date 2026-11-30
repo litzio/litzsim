@@ -1,4 +1,4 @@
-use super::control::{Equation, TickClock, task_clock};
+use super::control::{Equation, TickClock, periodic_clock};
 use super::{Clock, Kind, checked_series_resistance, device_kind, same_clock_time, sine_voltage};
 use crate::circuit::{Document, Error};
 use serde::Serialize;
@@ -41,7 +41,15 @@ pub fn source_preview(document: &Document, id: &str) -> Result<SourcePreview, Er
     match part.kind.as_str() {
         "constant" | "step" | "ramp" => {
             let equation = Equation::from_part(id, part)?;
-            let clock = task_clock(document)?;
+            let clock = part.sample_timing(id)?.as_ref().map_or_else(
+                || {
+                    Ok(TickClock::fixed(
+                        document.circuit().simulation.time_step_s,
+                        0.0,
+                    ))
+                },
+                |timing| periodic_clock(document, timing),
+            )?;
             preview.unit = "1";
             preview.hold_samples = true;
             match equation {

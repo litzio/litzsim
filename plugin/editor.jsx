@@ -157,35 +157,10 @@ const SIMULATION = [
   ["outputStep_s", "저장 간격", "s", "모든 스텝"],
 ];
 
-function ControlTaskProperties({ ui, task, parts, disabled, edit }) {
-  const choices = pwmChoices(parts, true);
-  const mode = task?.mode ?? "step";
-  const modes = [{ value: "step", label: "해석 간격마다 (기본)" }, { value: "fixed", label: "고정 주기" }];
-  if (choices.length) modes.push({ value: "pwm", label: "PWM 동기" });
-  const commit = next => edit([{ op: "setControlTask", task: next }]);
-  const field = (name, text, unit = "") => <NumberField key={name} ui={ui} owner="controlTask"
-    name={name} text={text} unit={unit} value={task[name]} disabled={disabled}
-    onCommit={(key, value) => commit({ ...task, [key]: value })} />;
-  return <>
-    <ui.Select label="제어 태스크" value={mode} options={modes} disabled={disabled}
-      onValueChange={next => {
-        if (next === mode) return;
-        if (next === "step") commit(null);
-        if (next === "fixed") commit({ mode: next, period_s: 1e-5, phase: 0 });
-        if (next === "pwm") commit({ mode: next, pwm: choices[0].value, position: 0 });
-      }} />
-    {task?.mode === "fixed" && <>{field("period_s", "주기", "s")}{field("phase", "위상 (0–1)")}</>}
-    {task?.mode === "pwm" && <>
-      <ui.Select label="기준 PWM" value={task.pwm} options={choices} disabled={disabled}
-        onValueChange={pwm => commit({ ...task, pwm })} />
-      {field("position", "캐리어 위치 (0–1)")}
-    </>}
-  </>;
-}
-
 function SamplerProperties({ ui, soc, id, parts, disabled, edit }) {
   const choices = pwmChoices(parts);
-  const modes = [{ value: "task", label: "태스크 주기 내 위치" }];
+  const modes = [{ value: "fixed", label: "고정 주파수" }];
+  if (soc.mode === "pwm") modes.push({ value: "pwm", label: "PWM 동기" });
   if (choices.length) modes.push(
     { value: "onCenter", label: "PWM 켜짐 구간 중앙" },
     { value: "offCenter", label: "PWM 꺼짐 구간 중앙" },
@@ -195,12 +170,16 @@ function SamplerProperties({ ui, soc, id, parts, disabled, edit }) {
     <ui.Select label="샘플 시점 (SOC)" value={soc.mode} options={modes} disabled={disabled}
       onValueChange={mode => {
         if (mode === soc.mode) return;
-        commit(mode === "task" ? { mode, position: 0 } : { mode, pwm: soc.pwm ?? choices[0].value });
+        commit(mode === "fixed" ? { mode, frequency_Hz: 100000, phase: 0 }
+          : { mode, pwm: soc.pwm ?? choices[0].value });
       }} />
-    {soc.mode === "task" ? <NumberField ui={ui} owner={id} name="position" text="위치 (0–1)"
-      value={soc.position} disabled={disabled} onCommit={(_, position) => commit({ ...soc, position })} />
-      : <ui.Select label="기준 PWM" value={soc.pwm} options={choices} disabled={disabled}
-        onValueChange={pwm => commit({ ...soc, pwm })} />}
+    {soc.mode === "fixed" ? <>
+      <NumberField ui={ui} owner={id} name="frequency_Hz" text="주파수" unit="Hz"
+        value={soc.frequency_Hz} disabled={disabled} onCommit={(_, frequency_Hz) => commit({ ...soc, frequency_Hz })} />
+      <NumberField ui={ui} owner={id} name="phase" text="위상 (0–1)"
+        value={soc.phase} disabled={disabled} onCommit={(_, phase) => commit({ ...soc, phase })} />
+    </> : <ui.Select label="기준 PWM" value={soc.pwm} options={choices} disabled={disabled}
+      onValueChange={pwm => commit({ ...soc, pwm })} />}
   </>;
 }
 
@@ -259,7 +238,6 @@ function Properties({ ui, sheet, selectedId, busy, selectPart, edit, rename, edi
         {SIMULATION.map(([name, text, unit, placeholder]) => <NumberField key={name} ui={ui} owner="simulation"
           name={name} text={text} unit={unit} placeholder={placeholder} value={simulation[name]} disabled={busy}
           onCommit={(key, value) => edit([{ op: "setSimulation", key, value }])} />)}
-        <ControlTaskProperties ui={ui} task={simulation.controlTask} parts={sheet.document.parts} disabled={busy} edit={edit} />
       </div>
       {missing.length > 0 && <div style={styles.group}>
         <h4 style={{ margin: 0 }}>미접속 단자 {missing.length}</h4>
@@ -305,7 +283,7 @@ function Properties({ ui, sheet, selectedId, busy, selectPart, edit, rename, edi
         parameters={part.parameters} disabled={busy} commit={editSumParameter} />
         : part.type === "sampler" ? <SamplerProperties ui={ui} soc={part.parameters.soc}
           id={selectedId} parts={sheet.document.parts} disabled={busy} edit={edit} />
-        : Object.entries(part.parameters).map(([name, value]) => name === "waveform" && part.type === "carrier"
+        : Object.entries(part.parameters).filter(([name]) => name !== "sampleClock").map(([name, value]) => name === "waveform" && part.type === "carrier"
           ? <ui.Select key={name} label="파형" value={String(value)} disabled={busy}
             options={[{ value: "0", label: "삼각파" }, { value: "1", label: "상승 톱니파" }]}
             onValueChange={next => edit([{ op: "setParameter", id: selectedId, key: name, value: Number(next) }])} />

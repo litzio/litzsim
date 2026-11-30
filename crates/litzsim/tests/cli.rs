@@ -165,6 +165,30 @@ fn run_publishes_ordered_original_rows_and_rejects_invalid_circuits() {
     let expected = solver::simulate(&Document::from_bytes(rc).unwrap(), || false).unwrap();
     assert_eq!(summary["rows"], 501);
     assert_eq!(summary["stopTime_s"], 0.005);
+    assert_eq!(
+        summary["integrationStep"],
+        json!({"requested_s":1e-5,"applied_s":1e-5})
+    );
+    let mut analog: Value = serde_json::from_slice(include_bytes!(
+        "../../../examples/buck-analog-open-loop.litzsim"
+    ))
+    .unwrap();
+    analog["simulation"]["timeStep_s"] = json!(2.5e-6);
+    analog["simulation"]["stopTime_s"] = json!(20e-6);
+    std::fs::write(directory.0.join("analog.litzsim"), analog.to_string()).unwrap();
+    let run = directory.run(&["run", "analog.litzsim", "analog.litzwave"], true);
+    let start = directory.run(&["start", "analog.litzsim"], true);
+    let status = directory.run(&["status", start["runDirectory"].as_str().unwrap()], true);
+    assert_eq!(run["integrationStep"], status["integrationStep"]);
+    assert_eq!(run["integrationStep"]["applied_s"], json!(2.5e-6 / 3.0));
+    assert_eq!(run["integrationStep"]["requested_s"], json!(2.5e-6));
+    assert_eq!(run["integrationStep"]["limitingPartId"], "CAR1");
+    assert!(
+        run["integrationStep"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("10")
+    );
     assert_eq!(summary["warnings"], json!([]));
     assert_eq!(
         summary["channels"],
@@ -218,7 +242,7 @@ fn run_publishes_ordered_original_rows_and_rejects_invalid_circuits() {
         unsupported["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("control")
+            .contains("unsupported circuit version: 1")
     );
     assert!(!directory.0.join("pfc.litzwave").exists());
 }
@@ -496,7 +520,7 @@ fn control_connections_are_checked_on_load_and_edit_and_undo_restores_bytes() {
         json!([
             {"op": "add", "type": "gain", "grid": [21, 5]},
             {"op": "connect", "a": "GAIN1.out", "b": "GAIN2.in"},
-            {"op": "setControlTask", "task": {"mode": "fixed", "period_s": 0.125, "phase": 0}},
+            {"op": "setParameter", "id": "RAMP1", "key": "sampleClock", "value": {"mode": "fixed", "frequency_Hz": 8, "phase": 0}},
             {"op": "setRecording", "id": "GAIN2", "quantity": "output", "enabled": true}
         ])
         .to_string(),
@@ -512,8 +536,8 @@ fn control_connections_are_checked_on_load_and_edit_and_undo_restores_bytes() {
     assert_eq!(reopened["diskRevision"], edited["diskRevision"]);
     assert_eq!(reopened["document"], edited["document"]);
     assert_eq!(
-        reopened["document"]["simulation"]["controlTask"]["period_s"],
-        0.125
+        reopened["document"]["parts"]["RAMP1"]["parameters"]["sampleClock"]["frequency_Hz"],
+        8
     );
     assert_eq!(
         reopened["document"]["nets"]["scaled"],
@@ -885,7 +909,7 @@ fn file_commands_round_trip_and_reject_failed_batches() {
     assert_eq!(stored["revision"], after);
     assert_eq!(stored["diskRevision"], edited["diskRevision"]);
     assert_eq!(stored["document"]["layout"]["Q1"]["mirror"], "horizontal");
-    assert_eq!(stored["document"]["version"], 4);
+    assert_eq!(stored["document"]["version"], 5);
     assert_eq!(
         stored["document"]["parts"]["L1"]["record"],
         json!({"voltage": true, "current": true})
@@ -939,7 +963,7 @@ fn file_commands_round_trip_and_reject_failed_batches() {
         rejected["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("control")
+            .contains("unsupported circuit version: 1")
     );
     assert_eq!(std::fs::read(directory.join("pfc.litzsim")).unwrap(), PFC);
 }

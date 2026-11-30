@@ -1,5 +1,5 @@
 use litzsim_core::circuit::Document;
-use litzsim_core::solver::{simulate, simulate_with_warnings};
+use litzsim_core::solver::{simulate, simulate_with_details, simulate_with_warnings};
 use litzsim_core::waves::Waveform;
 use serde_json::{Value, json};
 
@@ -143,70 +143,32 @@ fn measured_averages(wave: &Waveform) -> (Vec<[f64; 2]>, f64) {
 }
 
 #[test]
-fn ccm_buck_matches_quantized_edges_and_independent_pulse_solutions() {
-    let mut delays = Vec::new();
-    for n in [32, 128, 512] {
-        let step = PERIOD / f64::from(n);
-        let width = (DUTY * f64::from(n)).ceil() * step;
-        let mut averages = Vec::new();
-        for (comparator, pulse_width) in [(false, DUTY * PERIOD), (true, width)] {
+fn ccm_buck_matches_analytic_edges_and_independent_pulse_solutions() {
+    let pulse_width = DUTY * PERIOD;
+    let reference = reference_averages(pulse_width);
+    for n in [10, 32, 128, 512] {
+        for comparator in [false, true] {
             let wave = simulate(&document(&buck(n, comparator, 1)), || false).unwrap();
             let edges = gate_edges(&wave, if comparator { "CMP1_out" } else { "PWM_out" });
             assert_eq!(edges.len(), 2 * CYCLES);
-            let mut edge_error = 0.0_f64;
             for (k, pair) in edges.chunks_exact(2).enumerate() {
                 let start = k as f64 * PERIOD;
-                let expected_fall = if comparator {
-                    start + width
-                } else {
-                    (k as f64 + DUTY) * PERIOD
-                };
-                let rise_error = (pair[0].0 - start).abs();
-                let fall_error = (pair[1].0 - expected_fall).abs();
                 assert_eq!([pair[0].1, pair[1].1], [1.0, 0.0]);
-                edge_error = edge_error.max(rise_error).max(fall_error);
-                assert!(rise_error <= EDGE_TOLERANCE && fall_error <= EDGE_TOLERANCE);
-                if comparator {
-                    let delay = pair[1].0 - (k as f64 + DUTY) * PERIOD;
-                    assert!((0.0..=step).contains(&delay));
-                    if k == 0 {
-                        delays.push(delay);
-                    }
-                }
+                assert!((pair[0].0 - start).abs() <= EDGE_TOLERANCE);
+                assert!((pair[1].0 - (start + pulse_width)).abs() <= EDGE_TOLERANCE);
             }
             let (observed, min_current) = measured_averages(&wave);
-            let reference = reference_averages(pulse_width);
-            let mut max_error = [0.0_f64; 2];
             for (actual, expected) in observed.iter().zip(&reference) {
                 for axis in 0..2 {
-                    let error = (actual[axis] - expected[axis]).abs();
-                    max_error[axis] = max_error[axis].max(error);
                     assert!(
-                        error <= 0.01,
-                        "N={n}, comparator={comparator}, axis {axis}: {error}"
+                        (actual[axis] - expected[axis]).abs() <= 0.01,
+                        "N={n}, comparator={comparator}, axis {axis}: {actual:?} vs {expected:?}"
                     );
                 }
             }
-            println!(
-                "N={n}, comparator={comparator}, edge error {edge_error:.4e} s, average errors {max_error:?}, min iL {min_current:.8} A"
-            );
-            averages.push((observed, reference));
-        }
-        let [(pwm, ideal), (cmp, quantized)] = averages.as_slice() else {
-            unreachable!()
-        };
-        for k in 0..CYCLES {
-            for axis in 0..2 {
-                assert!(
-                    (cmp[k][axis] - pwm[k][axis]).abs()
-                        <= (quantized[k][axis] - ideal[k][axis]).abs() + 0.02
-                );
-            }
+            assert!(min_current > 0.0);
         }
     }
-    let ratios: Vec<_> = delays.windows(2).map(|pair| pair[0] / pair[1]).collect();
-    println!("First-cycle crossing delays {delays:?} s, reduction ratios {ratios:?}");
-    assert!(ratios.iter().all(|ratio| (3.9..=4.1).contains(ratio)));
 }
 
 #[test]
@@ -225,7 +187,7 @@ fn carrier_phase_polarity_and_comparator_ties_follow_the_formula() {
             (false, 0.0),
         ] {
             let mut value = json!({
-                "version": 4, "simulation": {"timeStep_s": 0.25, "stopTime_s": 1.0},
+                "version": 5, "simulation": {"timeStep_s": 0.25, "stopTime_s": 1.0},
                 "parts": {
                     "CAR": carrier(waveform, 1.0, phase),
                     "CMP": {"type": "comparator", "parameters": {}, "record": {"output": true}},
@@ -248,12 +210,24 @@ fn carrier_phase_polarity_and_comparator_ties_follow_the_formula() {
                     .find(|row| row[0] == k as f64 / 4.0)
                     .unwrap();
                 assert_eq!(row[column(&wave, "CAR_out")], level);
-                let on = if swapped {
-                    level > threshold
+                // At a tie compare the open interval on the right. This
+                // also checks that a tangent touch does not add a pulse.
+                let position = (k as f64 / 4.0 + phase + 1e-9).fract();
+                let right = if waveform == 1 {
+                    position
                 } else {
-                    threshold > level
+                    1.0 - (2.0 * position - 1.0).abs()
                 };
-                assert_eq!(row[column(&wave, "CMP_out")], f64::from(on));
+                let on = if swapped {
+                    right > threshold
+                } else {
+                    threshold > right
+                };
+                assert_eq!(
+                    row[column(&wave, "CMP_out")],
+                    f64::from(on),
+                    "waveform={waveform}, phase={phase}, swapped={swapped}, threshold={threshold}, tick={k}"
+                );
             }
         }
     }
@@ -266,7 +240,7 @@ fn carrier_phase_polarity_and_comparator_ties_follow_the_formula() {
         let start = k as f64 * PERIOD;
         assert_eq!([pair[0].1, pair[1].1], [0.0, 1.0]);
         assert!((pair[0].0 - (start + PERIOD / 4.0)).abs() <= EDGE_TOLERANCE);
-        assert!((pair[1].0 - (start + 3.0 * PERIOD / 4.0 + PERIOD / 32.0)).abs() <= EDGE_TOLERANCE);
+        assert!((pair[1].0 - (start + 3.0 * PERIOD / 4.0)).abs() <= EDGE_TOLERANCE);
     }
 }
 
@@ -288,34 +262,1488 @@ fn comparator_applies_both_command_changes_inside_one_carrier_cycle() {
 }
 
 #[test]
-fn comparator_gates_diagnose_each_unsupported_timing_mode_and_missing_driver() {
-    let base = buck(32, true, 1);
-    for (kind, needle) in [
-        ("task", "simulation.controlTask"),
-        ("sampler", "ZOH1 (sampler)"),
-        ("dutyPwm", "PWM2 (dutyPwm)"),
-    ] {
-        let mut value = base.clone();
-        match kind {
-            "task" => {
-                value["simulation"]["controlTask"] =
-                    json!({"mode": "fixed", "period_s": PERIOD, "phase": 0})
+fn sampler_and_gate_observe_the_correct_sides_of_close_comparator_edges() {
+    for (waveform, command, crossing, high_before) in
+        [(1, 0.425, 4.25e-6, 1.0), (0, 0.99, 5.05e-6, 0.0)]
+    {
+        for delay in [0.0, 0.3e-12] {
+            let mut value = buck(10, true, waveform);
+            value["simulation"]["stopTime_s"] = json!(9e-6);
+            value["parts"]["CMD"]["parameters"]["value"] = json!(command);
+            value["parts"]["ZOH"] = json!({
+                "type":"sampler", "parameters":{"soc":{"mode":"fixed","phase":1,"frequency_Hz":1.0/(crossing+delay)}},
+                "record":{"output":true}
+            });
+            value["parts"]["GAIN"] =
+                json!({"type":"gain","parameters":{"gain":1},"record":{"output":true}});
+            value["nets"]["gate"]
+                .as_array_mut()
+                .unwrap()
+                .extend([json!("ZOH.in"), json!("GAIN.in")]);
+            let wave = simulate(&document(&value), || false).unwrap();
+            let [cmp, zoh, gain] =
+                ["CMP1_out", "ZOH_out", "GAIN_out"].map(|name| column(&wave, name));
+            let edges = gate_edges(&wave, "CMP1_out");
+            let edge = edges
+                .iter()
+                .find(|(time, level)| {
+                    (*time - crossing).abs() < 1e-12 && *level == 1.0 - high_before
+                })
+                .unwrap()
+                .0;
+            assert!((edge - crossing).abs() < 1e-12);
+            let at_soc = crossing + delay;
+            let row = wave
+                .rows()
+                .rfind(|row| (row[0] - at_soc).abs() <= 8.0 * f64::EPSILON * at_soc)
+                .unwrap();
+            assert_eq!(
+                row[zoh],
+                if delay == 0.0 {
+                    high_before
+                } else {
+                    1.0 - high_before
+                }
+            );
+            assert_eq!(row[cmp], 1.0 - high_before);
+            assert_eq!(row[gain], row[cmp]);
+            if delay != 0.0 {
+                assert!(edge < row[0]);
             }
-            "sampler" => {
-                value["parts"]["ZOH1"] =
-                    json!({"type": kind, "parameters": {"soc": {"mode": "task", "position": 0}}})
-            }
-            "dutyPwm" => {
-                value["parts"]["PWM2"] =
-                    json!({"type": kind, "parameters": {"frequency_Hz": 100_000}})
-            }
-            _ => unreachable!(),
         }
-        let error = simulate(&document(&value), || false).unwrap_err();
-        assert_eq!(error.target_id.as_deref(), Some("CMP1"));
-        assert!(error.message.contains("CMP1") && error.message.contains(needle));
     }
-    let mut value = base;
+}
+
+#[test]
+fn mixed_gates_keep_independent_edge_times_and_output_grid() {
+    let step = 1e-6;
+    let mut value = buck(10, true, 1);
+    value["simulation"]["timeStep_s"] = json!(step);
+    value["simulation"]["stopTime_s"] = json!(13e-6);
+    value["parts"]["CMD"]["parameters"]["value"] = json!(0.425);
+    let digital = buck(10, false, 1);
+    for id in ["Q1", "D1", "L1", "C1", "R1", "PWM", "CMD"] {
+        value["parts"][format!("DIG_{id}")] = digital["parts"][id].clone();
+    }
+    value["parts"]["DIG_CMD"]["parameters"]["value"] = json!(0.25);
+    for (name, pins) in digital["nets"].as_object().unwrap() {
+        let mapped: Vec<_> = pins
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|pin| {
+                let pin = pin.as_str().unwrap();
+                let (id, _) = pin.split_once('.').unwrap();
+                if id == "V1" || id == "GND" || id == "VC" {
+                    None
+                } else {
+                    Some(format!("DIG_{pin}"))
+                }
+            })
+            .collect();
+        if name == "ground" || name == "input" {
+            value["nets"][name]
+                .as_array_mut()
+                .unwrap()
+                .extend(mapped.into_iter().map(Value::from));
+        } else {
+            value["nets"][format!("dig_{name}")] = json!(mapped);
+        }
+    }
+    value["parts"]["ZOH"] = json!({"type":"sampler","parameters":{"soc":{"mode":"fixed","frequency_Hz":1.0/4.5e-6,"phase":1}}});
+    value["nets"]["gate"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("ZOH.in"));
+    let (wave, _, details) = simulate_with_details(&document(&value), |_| false).unwrap();
+    assert_eq!(details.applied_s, step);
+    for (id, time) in [("CMP1_out", 4.25e-6), ("DIG_PWM_out", 2.5e-6)] {
+        assert!((gate_edges(&wave, id)[1].0 - time).abs() <= EDGE_TOLERANCE);
+    }
+    value["simulation"]["timeStep_s"] = json!(2.5e-6);
+    let (dense, _, details) = simulate_with_details(&document(&value), |_| false).unwrap();
+    assert_eq!(details.requested_s, 2.5e-6);
+    assert_eq!(details.applied_s, 2.5e-6 / 3.0);
+    assert_eq!(details.limiting_part_id.as_deref(), Some("CAR1"));
+    value["simulation"]["outputStep_s"] = json!(5e-6);
+    let (sparse, _, _) = simulate_with_details(&document(&value), |_| false).unwrap();
+    assert!(
+        sparse.rows().eq(dense
+            .rows()
+            .filter(|row| [0., 5e-6, 10e-6, 13e-6].contains(&row[0])))
+    );
+    let mut digital = buck(10, false, 1);
+    digital["simulation"]["timeStep_s"] = json!(2.5e-6);
+    digital["parts"]["PWM"]["type"] = json!("pwm");
+    digital["parts"]["PWM"]["parameters"]["duty"] = json!(0.5);
+    digital["parts"].as_object_mut().unwrap().remove("CMD");
+    digital["nets"].as_object_mut().unwrap().remove("command");
+    digital["parts"]["ZOH"] = value["parts"]["ZOH"].clone();
+    digital["nets"]["gate"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("ZOH.in"));
+    let (_, _, details) = simulate_with_details(&document(&digital), |_| false).unwrap();
+    assert_eq!(details.applied_s, details.requested_s);
+}
+
+fn reversed_sawtooth() -> Value {
+    let mut value: Value = serde_json::from_str(include_str!(
+        "../../../examples/buck-analog-open-loop.litzsim"
+    ))
+    .unwrap();
+    value["nets"]["carrier"] = json!(["CAR1.out", "CMP1.plus"]);
+    value["nets"]["command"] = json!(["CMD.out", "CMP1.minus"]);
+    value["parts"]["CMD"]["parameters"]["value"] = json!(0);
+    value
+}
+
+#[test]
+fn reversed_sawtooth_at_zero_has_no_reset_notch() {
+    let mut value = reversed_sawtooth();
+    value["simulation"]["stopTime_s"] = json!(30e-6);
+    let mut results = Vec::new();
+    for step in [1e-6, 0.5e-6] {
+        value["simulation"]["timeStep_s"] = json!(step);
+        let wave = simulate(&document(&value), || false).unwrap();
+        let gate = column(&wave, "CMP1_out");
+        let mut duty = [0.0; 3];
+        for (left, right) in wave.rows().zip(wave.rows().skip(1)) {
+            for (cycle, on) in duty.iter_mut().enumerate() {
+                let start = cycle as f64 * PERIOD;
+                let end = (cycle + 1) as f64 * PERIOD;
+                *on += left[gate] * (right[0].min(end) - left[0].max(start)).max(0.0) / PERIOD;
+            }
+        }
+        assert!(wave.rows().all(|row| row[gate] == 1.0));
+        results.push(duty);
+    }
+    assert!(
+        results
+            .iter()
+            .flatten()
+            .all(|duty| (duty - 1.0).abs() <= 1e-12),
+        "{results:?}"
+    );
+}
+
+fn assert_reversed_sawtooth_stays_off(frequency: f64, input: f64, steps: [f64; 2]) {
+    let mut value = reversed_sawtooth();
+    value["parts"]["CAR1"]["parameters"]["frequency_Hz"] = json!(frequency);
+    value["parts"]["CMD"]["type"] = json!("integrator");
+    value["parts"]["CMD"]["parameters"] = json!({"initialValue":0,"min":0,"max":1});
+    value["parts"]["K"] = json!({"type":"constant","parameters":{"value":input}});
+    value["nets"]["slope"] = json!(["K.out", "CMD.in"]);
+    let period = 1.0 / frequency;
+    value["simulation"]["stopTime_s"] = json!(3.0 * period);
+    let failures: Vec<_> = steps
+        .into_iter()
+        .filter_map(|step| {
+            value["simulation"]["timeStep_s"] = json!(step);
+            match simulate(&document(&value), || false) {
+                Ok(wave) => {
+                    let gate = column(&wave, "CMP1_out");
+                    let duty = wave
+                        .rows()
+                        .zip(wave.rows().skip(1))
+                        .map(|(left, right)| left[gate] * (right[0].min(period) - left[0]).max(0.0))
+                        .sum::<f64>()
+                        / period;
+                    (!wave.rows().all(|row| row[gate] == 0.0))
+                        .then(|| format!("{step} s: first-cycle duty {duty}"))
+                }
+                Err(error) => Some(format!("{step} s: {error}")),
+            }
+        })
+        .collect();
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+#[test]
+fn reversed_sawtooth_with_equal_integrator_slope_stays_off() {
+    assert_reversed_sawtooth_stays_off(131072.0, 131072.0, [1.0 / 2097152.0, 1.0 / 4194304.0]);
+}
+
+#[test]
+fn reversed_sawtooth_with_faster_integrator_stays_off() {
+    assert_reversed_sawtooth_stays_off(100000.0, 200000.0, [1e-6, 0.5e-6]);
+}
+
+#[test]
+fn roots_at_interval_start_apply_the_right_gate_without_an_extra_step() {
+    let mut failures = Vec::new();
+    for start in [0.0, PERIOD] {
+        for step in [1e-6, 0.5e-6] {
+            for (cause, expected) in [
+                ("reset normal", 0.0),
+                ("reset reverse", 1.0),
+                ("ramp", 1.0),
+                ("integrator", 1.0),
+                ("equal constants", 0.0),
+            ] {
+                let mut value = reversed_sawtooth();
+                if cause != "reset reverse" {
+                    value["nets"]["carrier"] = json!(["CAR1.out", "CMP1.minus"]);
+                    value["nets"]["command"] = json!(["CMD.out", "CMP1.plus"]);
+                }
+                match cause {
+                    "ramp" => {
+                        value["parts"]["CAR1"] =
+                            json!({"type":"constant","parameters":{"value":0}});
+                        value["parts"]["CMD"] = json!({"type":"ramp","parameters":{"startTime_s":start,"slope_per_s":1000,"finalValue":1}});
+                    }
+                    "integrator" => {
+                        value["parts"]["CMD"] = json!({"type":"integrator","parameters":{"initialValue":0,"min":0,"max":1}});
+                        value["parts"]["K"] = json!({"type":"step","parameters":{"stepTime_s":start,"before":0,"after":200000}});
+                        value["nets"]["slope"] = json!(["K.out", "CMD.in"]);
+                        if start > 0.0 {
+                            // Match the accumulated value at the activation
+                            // boundary, so the positive-start case is a tie too.
+                            value["parts"]["CMD"]["parameters"]["max"] = json!(2.0);
+                            let tick = (start / step).round();
+                            let elapsed = tick * step - (tick - 1.0) * step;
+                            value["parts"]["REF"] = json!({"type":"step","parameters":{"stepTime_s":start,"before":0,"after":200000.0*elapsed}});
+                            value["parts"]["SUM"] = json!({"type":"sum","parameters":{"inputs":"++","iconShape":"round"}});
+                            value["nets"]["carrier"] = json!(["CAR1.out", "SUM.in1"]);
+                            value["nets"]["threshold"] = json!(["REF.out", "SUM.in2"]);
+                            value["nets"]["comparison"] = json!(["SUM.out", "CMP1.minus"]);
+                        }
+                    }
+                    "equal constants" => {
+                        value["parts"]["CAR1"] =
+                            json!({"type":"constant","parameters":{"value":0}});
+                    }
+                    _ => {}
+                }
+                value["simulation"] = json!({"timeStep_s":step,"stopTime_s":3.0*PERIOD});
+                // Make the first period remain off so the positive-start case
+                // actually transitions at the second carrier reset.
+                if cause == "reset reverse" && start > 0.0 {
+                    value["parts"]["CMD"] = json!({"type":"step","parameters":{"stepTime_s":start,"before":1,"after":0}});
+                }
+                match simulate(&document(&value), || false) {
+                    Ok(wave) => {
+                        let gate = column(&wave, "CMP1_out");
+                        let duty = wave
+                            .rows()
+                            .zip(wave.rows().skip(1))
+                            .map(|(a, b)| {
+                                a[gate] * (b[0].min(start + PERIOD) - a[0].max(start)).max(0.0)
+                                    / PERIOD
+                            })
+                            .sum::<f64>();
+                        let extra_boundary = wave
+                            .rows()
+                            .any(|row| row[0] > start && row[0] < start + 1e-15);
+                        if (duty - expected).abs() > 1e-12 || extra_boundary {
+                            failures.push(format!(
+                                "{cause} {start:e} {step:e}: duty {duty}, expected {expected}, extra boundary {extra_boundary}"
+                            ));
+                        }
+                    }
+                    Err(error) => failures.push(format!("{cause} {start:e} {step:e}: {error}")),
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+fn resolved_roots_near_interval_start_remain_separate() {
+    for start in [0.0, PERIOD] {
+        for step in [1e-6, 0.5e-6] {
+            for (reference, delay) in [(3e-10, 0.3e-12), (1e-9, 1e-12)] {
+                let mut value = buck(10, true, 1);
+                value["simulation"] = json!({"timeStep_s":step,"stopTime_s":3.0*PERIOD});
+                value["parts"]["CAR1"] =
+                    json!({"type":"constant","parameters":{"value":reference}});
+                value["parts"]["CMD"] = json!({"type":"ramp","parameters":{"startTime_s":start,"slope_per_s":1000,"finalValue":1}});
+                for offset in [0.0_f64, 400.0, -400.0] {
+                    let mut value = value.clone();
+                    let mut timing_resolution = 1e-16;
+                    if offset != 0.0 {
+                        value["parts"]["DC"] =
+                            json!({"type":"constant","parameters":{"value":offset}});
+                        value["parts"]["SUM"] =
+                            json!({"type":"sum","parameters":{"inputs":"++","iconShape":"round"}});
+                        value["nets"]["command"] = json!(["CMD.out", "SUM.in1"]);
+                        value["nets"]["bias"] = json!(["DC.out", "SUM.in2"]);
+                        value["nets"]["plus"] = json!(["SUM.out", "CMP1.plus"]);
+                        value["parts"]["CAR1"]["parameters"]["value"] = json!(offset + reference);
+                        timing_resolution += (offset + reference).abs() * 1e-12 / 1000.0;
+                    }
+                    let soc = start + 0.15e-12;
+                    value["parts"]["Z"] = json!({"type":"sampler","parameters":{"soc":{"mode":"fixed","frequency_Hz":1.0/PERIOD,"phase":0.15e-12/PERIOD}},"record":{"output":true}});
+                    value["nets"]["gate"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!("Z.in"));
+                    let wave = simulate(&document(&value), || false).unwrap();
+                    let [(at, high)] = gate_edges(&wave, "CMP1_out")[..] else {
+                        panic!("expected one rising edge")
+                    };
+                    let z = column(&wave, "Z_out");
+                    let sample = wave
+                        .rows()
+                        .filter(|r| (r[0] - soc).abs() < 1e-19)
+                        .last()
+                        .unwrap();
+                    assert_eq!(sample[z], f64::from(at < soc));
+                    assert_eq!(high, 1.0);
+                    assert!(
+                        (at > start || reference <= (offset + reference).abs() * 1e-12)
+                            && (at - start - delay).abs() < timing_resolution,
+                        "{at:e} vs {:e}",
+                        start + delay
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn window_comparator(value: &mut Value, top: f64) {
+    value["parts"]["TOP"] = json!({"type":"constant","parameters":{"value":top}});
+    value["parts"]["LOW"] = json!({"type":"comparator","parameters":{}});
+    value["parts"]["HIGH"] = json!({"type":"comparator","parameters":{}});
+    value["parts"]["SUM"] = json!({"type":"sum","parameters":{"inputs":"++","iconShape":"round"}});
+    value["parts"]["REF"] = json!({"type":"constant","parameters":{"value":1.5}});
+    value["nets"]["command"] = json!(["CMD.out", "LOW.plus", "HIGH.minus"]);
+    value["nets"]["carrier"] = json!(["CAR1.out", "LOW.minus"]);
+    value["nets"]["top"] = json!(["TOP.out", "HIGH.plus"]);
+    value["nets"]["lower"] = json!(["LOW.out", "SUM.in1"]);
+    value["nets"]["upper"] = json!(["HIGH.out", "SUM.in2"]);
+    value["nets"]["both"] = json!(["SUM.out", "CMP1.plus"]);
+    value["nets"]["threshold"] = json!(["REF.out", "CMP1.minus"]);
+}
+
+#[test]
+fn window_comparator_follows_both_threshold_crossings() {
+    let mut value = buck(10, true, 1);
+    value["parts"]["CMD"] =
+        json!({"type":"ramp","parameters":{"startTime_s":0,"slope_per_s":1000,"finalValue":1}});
+    value["parts"]["CAR1"] = json!({"type":"constant","parameters":{"value":0}});
+    window_comparator(&mut value, 0.02);
+    let mut rises = Vec::new();
+    for step in [1e-6, 0.5e-6] {
+        value["simulation"] = json!({"timeStep_s":step,"stopTime_s":30e-6});
+        let wave = simulate(&document(&value), || false).unwrap();
+        let edges = gate_edges(&wave, "CMP1_out");
+        assert_eq!(edges.len(), 2);
+        assert_eq!([edges[0].1, edges[1].1], [1.0, 0.0]);
+        assert!((edges[1].0 - 20e-6).abs() <= EDGE_TOLERANCE);
+        rises.push(edges[0].0);
+    }
+    assert_eq!(rises, [0.0, 0.0]);
+}
+
+#[test]
+fn coincident_comparators_propagate_once_and_soc_reads_the_left_value() {
+    let mut value = buck(10, true, 1);
+    value["simulation"]["stopTime_s"] = json!(9e-6);
+    value["parts"]["CMD"] =
+        json!({"type":"ramp","parameters":{"startTime_s":0,"slope_per_s":1000,"finalValue":1}});
+    value["parts"]["CAR1"] = json!({"type":"constant","parameters":{"value":0.00425}});
+    window_comparator(&mut value, 0.00425);
+    value["parts"].as_object_mut().unwrap().remove("TOP");
+    value["nets"].as_object_mut().unwrap().remove("top");
+    value["nets"]["command"] = json!(["CMD.out", "LOW.plus", "HIGH.plus"]);
+    value["nets"]["carrier"] = json!(["CAR1.out", "LOW.minus", "HIGH.minus"]);
+    for id in ["LOW", "HIGH"] {
+        value["parts"][id]["record"]["output"] = json!(true);
+    }
+    value["parts"]["ZOH"] = json!({"type":"sampler","parameters":{"soc":{"mode":"fixed","frequency_Hz":1.0/4.25e-6,"phase":1}},"record":{"output":true}});
+    value["nets"]["lower"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("ZOH.in"));
+    let wave = simulate(&document(&value), || false).unwrap();
+    let columns = ["LOW_out", "HIGH_out", "CMP1_out", "ZOH_out"].map(|name| column(&wave, name));
+    let around: Vec<_> = wave
+        .rows()
+        .filter(|row| (row[0] - 4.25e-6).abs() < 1e-16)
+        .collect();
+    assert_eq!(around.len(), 2);
+    assert_eq!(around[0][0], around[1][0]);
+    assert_eq!(columns.map(|i| around[0][i]), [0., 0., 0., 0.]);
+    assert_eq!(columns.map(|i| around[1][i]), [1., 1., 1., 0.]);
+
+    value["nets"]["command"] = json!(["CMD.out", "HIGH.plus"]);
+    value["nets"]["gate"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("LOW.plus"));
+    let error = simulate(&document(&value), || false).unwrap_err();
+    assert!(
+        error.message.contains("Algebraic loop")
+            && error.message.contains("CMP1")
+            && error.message.contains("LOW")
+    );
+}
+
+#[test]
+fn recorded_only_comparator_splits_steps_at_narrow_pulse_edges() {
+    let value = json!({
+        "version":5, "simulation":{"timeStep_s":2.5e-6,"stopTime_s":9e-6},"layout":{},
+        "parts":{
+            "CAR":carrier(0,100000.0,0.0),
+            "CMD":{"type":"constant","parameters":{"value":0.99}},
+            "CMP":{"type":"comparator","parameters":{},"record":{"output":true}}
+        },
+        "nets":{"plus":["CAR.out","CMP.plus"],"minus":["CMD.out","CMP.minus"]}
+    });
+    let (wave, _, step) = simulate_with_details(&document(&value), |_| false).unwrap();
+    assert_eq!(step.applied_s, 2.5e-6);
+    let edges = gate_edges(&wave, "CMP_out");
+    assert_eq!(edges.len(), 2);
+    assert_eq!([edges[0].1, edges[1].1], [1., 0.]);
+    assert!((edges[0].0 - 4.95e-6).abs() <= EDGE_TOLERANCE);
+    assert!((edges[1].0 - 5.05e-6).abs() <= EDGE_TOLERANCE);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ComparatorWiring {
+    Direct,
+    Window,
+    Chain,
+    GainSum,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ComparatorInput {
+    Saw,
+    ReverseSaw,
+    Triangle,
+    Ramp,
+    Integrator,
+}
+
+fn reference_fixture(
+    wiring: ComparatorWiring,
+    input: ComparatorInput,
+    start: f64,
+    step: f64,
+    threshold: f64,
+) -> Value {
+    let reverse = input == ComparatorInput::ReverseSaw;
+    let mut value = buck(10, true, 1);
+    value["simulation"] = json!({"timeStep_s":step,"stopTime_s":3.0*PERIOD});
+    value["parts"]["CMD"] = match input {
+        ComparatorInput::Saw | ComparatorInput::ReverseSaw => carrier(1, 100000.0, 0.0),
+        ComparatorInput::Triangle => carrier(0, 100000.0, 0.0),
+        ComparatorInput::Ramp => {
+            json!({"type":"ramp","parameters":{"startTime_s":0,"slope_per_s":50013,"finalValue":1}})
+        }
+        ComparatorInput::Integrator => {
+            value["parts"]["RATE"] = json!({"type":"constant","parameters":{"value":50013}});
+            value["nets"]["rate"] = json!(["RATE.out", "CMD.in"]);
+            json!({"type":"integrator","parameters":{"initialValue":0,"min":0,"max":1}})
+        }
+    };
+    value["parts"]["CAR1"] = json!({"type":"step","parameters":{"stepTime_s":start,"before":if reverse {-1.0} else {2.0},"after":threshold}});
+    let [signal_pin, threshold_pin] = if reverse {
+        ["minus", "plus"]
+    } else {
+        ["plus", "minus"]
+    };
+    match wiring {
+        ComparatorWiring::Window => {
+            window_comparator(
+                &mut value,
+                if reverse {
+                    threshold - 0.2
+                } else {
+                    threshold + 0.2
+                },
+            );
+            if reverse {
+                value["nets"]["command"] = json!(["CMD.out", "LOW.minus", "HIGH.plus"]);
+                value["nets"]["carrier"] = json!(["CAR1.out", "LOW.plus"]);
+                value["nets"]["top"] = json!(["TOP.out", "HIGH.minus"]);
+            }
+        }
+        ComparatorWiring::Direct => {
+            value["nets"]["command"] = json!(["CMD.out", format!("CMP1.{signal_pin}")]);
+            value["nets"]["carrier"] = json!(["CAR1.out", format!("CMP1.{threshold_pin}")]);
+        }
+        ComparatorWiring::Chain | ComparatorWiring::GainSum => {
+            value["parts"]["LOW"] = json!({"type":"comparator","parameters":{}});
+            value["parts"]["REF"] = json!({"type":"constant","parameters":{"value":0.5}});
+            value["nets"]["command"] = json!(["CMD.out", format!("LOW.{signal_pin}")]);
+            value["nets"]["carrier"] = json!(["CAR1.out", format!("LOW.{threshold_pin}")]);
+            value["nets"]["threshold"] = json!(["REF.out", "CMP1.minus"]);
+            value["nets"]["lower"] = json!(["LOW.out", "CMP1.plus"]);
+            if wiring == ComparatorWiring::GainSum {
+                value["parts"]["GAIN"] = json!({"type":"gain","parameters":{"gain":2}});
+                value["parts"]["SUM"] =
+                    json!({"type":"sum","parameters":{"inputs":"++","iconShape":"round"}});
+                value["parts"]["OFFSET"] = json!({"type":"constant","parameters":{"value":0.25}});
+                value["nets"]["lower"] = json!(["LOW.out", "GAIN.in"]);
+                value["nets"]["scaled"] = json!(["GAIN.out", "SUM.in1"]);
+                value["nets"]["offset"] = json!(["OFFSET.out", "SUM.in2"]);
+                value["nets"]["both"] = json!(["SUM.out", "CMP1.plus"]);
+            }
+        }
+    }
+    value
+}
+
+const REFERENCE_STEP: f64 = 1e-9;
+const REFERENCE_CYCLE_TICKS: u32 = 10_000;
+
+fn reference_transitions(
+    wiring: ComparatorWiring,
+    input: ComparatorInput,
+    start: f64,
+    threshold: f64,
+) -> Vec<(f64, f64)> {
+    let mut previous = false;
+    let mut edges = Vec::new();
+    for tick in 0..3 * REFERENCE_CYCLE_TICKS {
+        // The reference samples the middle of each 1 ns cell, using the
+        // independent command formula and Boolean wiring truth table.
+        let time = (f64::from(tick) + 0.5) * REFERENCE_STEP;
+        let phase =
+            (f64::from(tick % REFERENCE_CYCLE_TICKS) + 0.5) / f64::from(REFERENCE_CYCLE_TICKS);
+        let x = match input {
+            ComparatorInput::Saw | ComparatorInput::ReverseSaw => phase,
+            ComparatorInput::Triangle => 1.0 - (2.0 * phase - 1.0).abs(),
+            ComparatorInput::Ramp | ComparatorInput::Integrator => (time * 50013.0).min(1.0),
+        };
+        let window = wiring == ComparatorWiring::Window;
+        let high = time >= start
+            && if input == ComparatorInput::ReverseSaw {
+                x < threshold && (!window || x > threshold - 0.2)
+            } else {
+                x > threshold && (!window || x < threshold + 0.2)
+            };
+        if high != previous {
+            edges.push((f64::from(tick) * REFERENCE_STEP, f64::from(high)));
+            previous = high;
+        }
+    }
+    edges
+}
+
+fn cycle_duty(edges: &[(f64, f64)], start: f64, end: f64) -> f64 {
+    edges
+        .iter()
+        .zip(edges.iter().skip(1).map(|edge| edge.0).chain([end]))
+        .map(|(&(time, high), next)| high * (end.min(next) - start.max(time)).max(0.0) / PERIOD)
+        .sum()
+}
+
+#[test]
+fn comparator_wirings_match_independent_one_ns_reference() {
+    let stopwatch = std::time::Instant::now();
+    let tolerance = REFERENCE_STEP + EDGE_TOLERANCE;
+    let stop = 3.0 * PERIOD;
+    let mut maxima = [0.0_f64; 2];
+    let mut cases = 0;
+    for wiring in [
+        ComparatorWiring::Direct,
+        ComparatorWiring::Window,
+        ComparatorWiring::Chain,
+        ComparatorWiring::GainSum,
+    ] {
+        for input in [
+            ComparatorInput::Saw,
+            ComparatorInput::ReverseSaw,
+            ComparatorInput::Triangle,
+            ComparatorInput::Ramp,
+            ComparatorInput::Integrator,
+        ] {
+            for start in [0.0, PERIOD] {
+                for threshold in [0.250037, 0.425037, 0.750037] {
+                    let expected = reference_transitions(wiring, input, start, threshold);
+                    for step in [1e-6, 0.5e-6] {
+                        let label = format!(
+                            "{wiring:?} {input:?} start={start:e} step={step:e} threshold={threshold}"
+                        );
+                        let value = reference_fixture(wiring, input, start, step, threshold);
+                        let wave = simulate(&document(&value), || false)
+                            .unwrap_or_else(|error| panic!("{label}: {error}"));
+                        let actual: Vec<_> = gate_edges(&wave, "CMP1_out")
+                            .into_iter()
+                            .filter(|edge| edge.0 < stop)
+                            .collect();
+                        assert_eq!(
+                            actual.len(),
+                            expected.len(),
+                            "{label}: {actual:?} vs {expected:?}"
+                        );
+                        for (&(time, high), &(reference, level)) in actual.iter().zip(&expected) {
+                            assert_eq!(high, level, "{label}");
+                            let error = (time - reference).abs();
+                            maxima[0] = maxima[0].max(error);
+                            assert!(error <= tolerance, "{label}: {time:e} vs {reference:e}");
+                        }
+                        for cycle in 0..3 {
+                            let a = f64::from(cycle) * PERIOD;
+                            let b = a + PERIOD;
+                            let transitions = expected
+                                .iter()
+                                .filter(|&&(t, _)| {
+                                    t > 0.0 && t + tolerance >= a && t - tolerance <= b
+                                })
+                                .count();
+                            let error =
+                                (cycle_duty(&actual, a, b) - cycle_duty(&expected, a, b)).abs();
+                            maxima[1] = maxima[1].max(error);
+                            assert!(
+                                error <= transitions as f64 * tolerance / PERIOD + 1e-12,
+                                "{label}, cycle {cycle}: duty error {error:e}"
+                            );
+                        }
+                        cases += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(cases, 240);
+    println!(
+        "{cases} comparator cases in {:?}, max edge error {:.4e} s, max duty error {:.4e}",
+        stopwatch.elapsed(),
+        maxima[0],
+        maxima[1]
+    );
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Boundary {
+    Reset,
+    Integrator,
+    Touch,
+    Start,
+    Hold,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum SignalPath {
+    SharedSum,
+    GainAndSum,
+    UnitPi,
+    SplitReference,
+    CarrierOffset,
+}
+
+fn insert_series(value: &mut Value, net: &str, id: &str, block: Value) {
+    let pins = value["nets"][net].as_array_mut().unwrap();
+    let output = pins
+        .iter_mut()
+        .find(|p| p.as_str().unwrap().ends_with(".out"))
+        .unwrap();
+    let driver = output.clone();
+    *output = json!(format!("{id}.out"));
+    value["parts"][id] = block;
+    value["nets"][format!("{id}_input")] = json!([driver, format!("{id}.in")]);
+}
+
+fn unit_pi() -> Value {
+    json!({"type":"pi","parameters":{"kp":1,"ki":0,"initialIntegral":0,"min":-1000,"max":1000}})
+}
+
+fn check_boundary(
+    boundary: Boundary,
+    start: f64,
+    wiring: ComparatorWiring,
+    step: f64,
+    observe: bool,
+    offset: f64,
+    path: SignalPath,
+) {
+    let mut value = reference_fixture(wiring, ComparatorInput::Saw, start, step, 0.0);
+    let constant = |x: f64| json!({"type":"constant","parameters":{"value":x}});
+    let slope = 100013.0;
+    let target = 0.425037;
+    let ramp = json!({"type":"ramp","parameters":{"startTime_s":start,"slope_per_s":slope,"finalValue":target}});
+    // CMD > CAR1 drives either the gate itself or its upstream comparator.
+    let (plus, minus, expected) = match boundary {
+        Boundary::Reset => (carrier(1, 100000.0, 0.0), constant(0.0), vec![(0.0, 1.0)]),
+        Boundary::Integrator => {
+            value["parts"]["RATE"] = constant(200000.0);
+            value["nets"]["rate"] = json!(["RATE.out", "CAR1.in"]);
+            (
+                carrier(1, 100000.0, 0.0),
+                json!({"type":"integrator","parameters":{"initialValue":0,"min":0,"max":1}}),
+                vec![],
+            )
+        }
+        Boundary::Touch => {
+            let mut ripple = carrier(0, 100000.0, 0.0);
+            ripple["parameters"]["offset"] = json!(0.0);
+            ripple["parameters"]["amplitude_pp"] = json!(0.125);
+            (constant(0.0625), ripple, vec![(0.0, 1.0)])
+        }
+        Boundary::Start => (ramp, constant(0.0), vec![(start, 1.0)]),
+        Boundary::Hold => (
+            constant(target),
+            ramp,
+            vec![(0.0, 1.0), (start + target / slope, 0.0)],
+        ),
+    };
+    value["parts"]["CMD"] = plus;
+    value["parts"]["CAR1"] = minus;
+    value["parts"]["BIAS"] = constant(offset);
+    value["nets"]["bias"] = json!(["BIAS.out", "SHIFT_P.in2", "SHIFT_M.in2"]);
+    for (net, source, sum) in [
+        ("command", "CMD", "SHIFT_P"),
+        ("carrier", "CAR1", "SHIFT_M"),
+    ] {
+        value["parts"][sum] =
+            json!({"type":"sum","parameters":{"inputs":"++","iconShape":"round"}});
+        let pins = value["nets"][net].as_array_mut().unwrap();
+        let driver = pins
+            .iter_mut()
+            .find(|pin| **pin == format!("{source}.out"))
+            .unwrap();
+        *driver = json!(format!("{sum}.out"));
+        value["nets"][format!("raw_{net}")] =
+            json!([format!("{source}.out"), format!("{sum}.in1")]);
+    }
+    if wiring == ComparatorWiring::Window {
+        value["parts"]["TOP"] = constant(offset + 2.0);
+    }
+    match path {
+        SignalPath::SharedSum => {}
+        SignalPath::UnitPi => insert_series(&mut value, "carrier", "BUF", unit_pi()),
+        SignalPath::GainAndSum | SignalPath::SplitReference => {
+            let x = offset / 4.0;
+            value["parts"]["X"] = constant(x);
+            value["parts"]["Y"] = constant(3.0 * x);
+            value["parts"]["S"] =
+                json!({"type":"sum","parameters":{"inputs":"++","iconShape":"round"}});
+            value["nets"]["x"] = json!(["X.out", "S.in1"]);
+            value["nets"]["y"] = json!(["Y.out", "S.in2"]);
+            value["nets"]["s"] = json!(["S.out", "SHIFT_M.in2"]);
+            if path == SignalPath::GainAndSum {
+                value["parts"]["G"] = json!({"type":"gain","parameters":{"gain":4}});
+                value["nets"]["x"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!("G.in"));
+                value["nets"]["bias"] = json!(["G.out", "SHIFT_P.in2"]);
+            } else {
+                value["nets"]["bias"] = json!(["BIAS.out", "SHIFT_P.in2"]);
+            }
+        }
+        SignalPath::CarrierOffset => {
+            // Two synchronous carriers with identical ripple produce the
+            // requested DC shift using their offset parameters.
+            for (id, bias) in [("C_BIAS", offset), ("C_ZERO", 0.0)] {
+                let mut part = carrier(0, 100000.0, 0.0);
+                part["parameters"]["offset"] = json!(bias);
+                value["parts"][id] = part;
+            }
+            value["parts"]["BIAS"] =
+                json!({"type":"sum","parameters":{"inputs":"+-","iconShape":"round"}});
+            value["nets"]["biased"] = json!(["C_BIAS.out", "BIAS.in1"]);
+            value["nets"]["unbiased"] = json!(["C_ZERO.out", "BIAS.in2"]);
+        }
+    }
+    if observe {
+        value["parts"]["Z"] = json!({"type":"sampler","parameters":{"soc":{"mode":"fixed","frequency_Hz":1.0/4.35e-6,"phase":1}},"record":{"output":true}});
+        value["nets"]["gate"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("Z.in"));
+    }
+    let label = format!(
+        "{boundary:?} {wiring:?} start={start:e} step={step:e} ZOH={observe} offset={offset} path={path:?}"
+    );
+    let wave = simulate(&document(&value), || false).unwrap_or_else(|err| panic!("{label}: {err}"));
+    let actual = gate_edges(&wave, "CMP1_out");
+    assert_eq!(
+        actual.len(),
+        expected.len(),
+        "{label}: {actual:?} vs {expected:?}"
+    );
+    for (&(t, high), &(r, level)) in actual.iter().zip(&expected) {
+        assert_eq!(high, level, "{label}");
+        assert!((t - r).abs() <= EDGE_TOLERANCE, "{label}: {t:e} vs {r:e}");
+    }
+    if observe {
+        let zoh = column(&wave, "Z_out");
+        for tick in 1..=6 {
+            let time = f64::from(tick) * 4.35e-6;
+            let sample = wave
+                .rows()
+                .filter(|row| (row[0] - time).abs() < 1e-16)
+                .last()
+                .unwrap();
+            let left = expected
+                .iter()
+                .rev()
+                .find(|&&(edge, _)| edge < time)
+                .map_or(0.0, |edge| edge.1);
+            assert_eq!(sample[zoh], left, "{label}: sample at {time:e}");
+        }
+    }
+    for n in 0..3 {
+        let a = f64::from(n) * PERIOD;
+        let b = a + PERIOD;
+        let count = expected
+            .iter()
+            .filter(|&&(t, _)| t > 0.0 && t >= a - EDGE_TOLERANCE && t <= b + EDGE_TOLERANCE)
+            .count();
+        assert!(
+            (cycle_duty(&actual, a, b) - cycle_duty(&expected, a, b)).abs()
+                <= count as f64 * EDGE_TOLERANCE / PERIOD + 1e-12,
+            "{label}"
+        );
+    }
+}
+
+fn check_boundary_matrix(boundary: Boundary) {
+    let starts: &[f64] = match boundary {
+        Boundary::Start | Boundary::Hold => &[0.0, PERIOD],
+        _ => &[0.0],
+    };
+    for wiring in [
+        ComparatorWiring::Direct,
+        ComparatorWiring::Window,
+        ComparatorWiring::Chain,
+    ] {
+        for &start in starts {
+            for step in [1e-6, 0.5e-6] {
+                for observe in [false, true] {
+                    for offset in [0.0, 400.0, -400.0] {
+                        for path in [
+                            SignalPath::SharedSum,
+                            SignalPath::GainAndSum,
+                            SignalPath::UnitPi,
+                            SignalPath::SplitReference,
+                            SignalPath::CarrierOffset,
+                        ] {
+                            check_boundary(boundary, start, wiring, step, observe, offset, path);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn boundary_reset() {
+    check_boundary_matrix(Boundary::Reset);
+}
+
+#[test]
+fn boundary_integrator() {
+    check_boundary_matrix(Boundary::Integrator);
+}
+
+#[test]
+fn triangle_peak_samples_are_invariant_to_carrier_offset() {
+    for offset in [0.0, 400.0, -400.0] {
+        for step in [1e-6, 0.5e-6] {
+            for observe in [false, true] {
+                let mut value = buck(10, true, 0);
+                value["simulation"] = json!({"timeStep_s":step, "stopTime_s":3.0*PERIOD});
+                value["parts"]["CAR1"]["parameters"]["amplitude_pp"] = json!(0.125);
+                value["parts"]["CAR1"]["parameters"]["offset"] = json!(offset);
+                value["parts"]["CMD"]["parameters"]["value"] = json!(offset + 0.0625);
+                if observe {
+                    value["parts"]["Z"] = json!({"type":"sampler","parameters":{"soc":{"mode":"fixed","frequency_Hz":100000,"phase":0.5}},"record":{"output":true}});
+                    value["nets"]["gate"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!("Z.in"));
+                }
+                for pi in [false, true] {
+                    let mut value = value.clone();
+                    if pi {
+                        insert_series(&mut value, "carrier", "BUF", unit_pi());
+                    }
+                    let wave = simulate(&document(&value), || false).unwrap();
+                    assert_eq!(
+                        gate_edges(&wave, "CMP1_out"),
+                        [(0.0, 1.0)],
+                        "offset={offset}, step={step}, ZOH={observe}"
+                    );
+                    if observe {
+                        let z = column(&wave, "Z_out");
+                        for peak in [0.5, 1.5, 2.5] {
+                            let sample = wave
+                                .rows()
+                                .filter(|r| (r[0] - peak * PERIOD).abs() < 1e-20)
+                                .last()
+                                .unwrap();
+                            assert_eq!(sample[z], 1.0, "peak={peak}, offset={offset}, step={step}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn ramp_with_equivalent_bias_paths_turns_off_at_its_target() {
+    for step in [1e-6, 0.5e-6] {
+        for soc in [None, Some(4.25e-6), Some(4.35e-6)] {
+            let mut v = buck(10, true, 1);
+            v["simulation"] = json!({"timeStep_s":step,"stopTime_s":3.0*PERIOD});
+            v["parts"]["CMD"]["parameters"]["value"] = json!(0.425);
+            v["parts"]["CAR1"] = json!({"type":"ramp","parameters":{"startTime_s":0,"slope_per_s":100000,"finalValue":0.425}});
+            for (id, x) in [("X", 133.4), ("Y", 266.8)] {
+                v["parts"][id] = json!({"type":"constant","parameters":{"value":x}});
+            }
+            v["parts"]["G"] = json!({"type":"gain","parameters":{"gain":3}});
+            for id in ["S", "P", "M"] {
+                v["parts"][id] =
+                    json!({"type":"sum","parameters":{"inputs":"++","iconShape":"round"}});
+            }
+            for (name, pins) in [
+                ("x", vec!["X.out", "G.in", "S.in1"]),
+                ("y", vec!["Y.out", "S.in2"]),
+                ("g", vec!["G.out", "P.in2"]),
+                ("s", vec!["S.out", "M.in2"]),
+                ("r", vec!["CAR1.out", "M.in1"]),
+                ("c", vec!["CMD.out", "P.in1"]),
+                ("command", vec!["P.out", "CMP1.plus"]),
+                ("carrier", vec!["M.out", "CMP1.minus"]),
+            ] {
+                v["nets"][name] = json!(pins);
+            }
+            if let Some(time) = soc {
+                v["parts"]["Z"] = json!({"type":"sampler","parameters":{"soc":{"mode":"fixed","frequency_Hz":1.0/time,"phase":1}},"record":{"output":true}});
+                v["nets"]["gate"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!("Z.in"));
+            }
+            let wave = simulate(&document(&v), || false).unwrap();
+            let edges = gate_edges(&wave, "CMP1_out");
+            assert_eq!(edges.len(), 2, "{edges:?}");
+            assert_eq!(edges[0], (0.0, 1.0));
+            assert_eq!(edges[1].1, 0.0);
+            assert!((edges[1].0 - 4.25e-6).abs() < 1e-16);
+            if let Some(time) = soc {
+                let z = column(&wave, "Z_out");
+                let sample = wave
+                    .rows()
+                    .filter(|r| (r[0] - time).abs() < 1e-20)
+                    .last()
+                    .unwrap();
+                assert_eq!(sample[z], f64::from(time == 4.25e-6));
+            }
+        }
+    }
+}
+
+#[test]
+fn accumulated_roundoff_is_a_tie_for_both_reference_paths() {
+    for cells in [true, false] {
+        let mut v = buck(10, true, 1);
+        v["simulation"]["stopTime_s"] = json!(3.0 * PERIOD);
+        let parts = &mut v["parts"];
+        let sum =
+            |signs: &str| json!({"type":"sum","parameters":{"inputs":signs,"iconShape":"round"}});
+        if cells {
+            parts["X"] = json!({"type":"constant","parameters":{"value":3.65}});
+            parts["CMD"] = sum(&"+".repeat(32));
+            parts["CAR1"] = json!({"type":"gain","parameters":{"gain":32}});
+            let mut pins = vec!["X.out".to_string(), "CAR1.in".to_string()];
+            pins.extend((1..=32).map(|n| format!("CMD.in{n}")));
+            v["nets"]["x"] = json!(pins);
+        } else {
+            parts["CAR1"] = json!({"type":"constant","parameters":{"value":0.425}});
+            parts["B"] = json!({"type":"constant","parameters":{"value":400}});
+            parts["ADD"] = sum("++");
+            parts["SUB"] = sum("+-");
+            parts["G"] = json!({"type":"gain","parameters":{"gain":2}});
+            parts["CMD"] = unit_pi();
+            parts["CMD"]["parameters"]["kp"] = json!(0.5);
+            v["nets"]["carrier"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("ADD.in1"));
+            for (name, pins) in [
+                ("b", vec!["B.out", "ADD.in2", "SUB.in2"]),
+                ("add", vec!["ADD.out", "SUB.in1"]),
+                ("sub", vec!["SUB.out", "G.in"]),
+                ("g", vec!["G.out", "CMD.in"]),
+            ] {
+                v["nets"][name] = json!(pins);
+            }
+        }
+        let wave = simulate(&document(&v), || false).unwrap();
+        assert!(gate_edges(&wave, "CMP1_out").is_empty(), "cells={cells}");
+    }
+}
+
+#[test]
+fn slow_peak_contact_keeps_the_pwm_latch_on() {
+    for bias in [0.0, 400.0, -400.0] {
+        for step in [100e-6, 50e-6] {
+            let mut v = buck(10, true, 0);
+            v["simulation"] = json!({"timeStep_s":step,"stopTime_s":0.03});
+            v["parts"]["CAR1"]["parameters"] = json!({"frequency_Hz":100,"waveform":0,"amplitude_pp":0.015625,"offset":bias,"phase":0.5});
+            v["parts"]["CMD"]["parameters"]["value"] = json!(bias + 0.0078125);
+            v["parts"]["PWM"] = json!({"type":"dutyPwm","parameters":{"frequency_Hz":100},"record":{"output":true}});
+            v["nets"]["gate"] = json!(["PWM.out", "Q1.g"]);
+            v["nets"]["duty"] = json!(["CMP1.out", "PWM.duty"]);
+            let wave = simulate(&document(&v), || false).unwrap();
+            for name in ["PWM_out", "CMP1_out"] {
+                let col = column(&wave, name);
+                assert!(wave.rows().all(|r| r[col] == 1.0), "{bias} {step} {name}");
+            }
+        }
+    }
+}
+
+fn assert_common_trace_bits(base: &Waveform, observed: &Waveform) {
+    let cols: Vec<_> = base
+        .channels()
+        .iter()
+        .map(|c| column(observed, &c.name))
+        .collect();
+    let mut rows = observed.rows().peekable();
+    let mut expected = base.rows().peekable();
+    while let Some(first) = expected.peek() {
+        let time = first[0];
+        while rows.peek().is_some_and(|r| r[0] < time) {
+            rows.next();
+        }
+        let mut actual = Vec::new();
+        while rows.peek().is_some_and(|r| r[0] == time) {
+            let row = rows.next().unwrap();
+            actual.push(cols.iter().map(|&i| row[i].to_bits()).collect::<Vec<_>>());
+        }
+        let mut reference = Vec::new();
+        while expected.peek().is_some_and(|r| r[0] == time) {
+            reference.push(
+                expected
+                    .next()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.to_bits())
+                    .collect::<Vec<_>>(),
+            );
+        }
+        // An observer changing alone can add a second row at the same instant.
+        reference.dedup();
+        actual.dedup();
+        assert_eq!(actual, reference, "common channels at {time:e}");
+    }
+}
+
+#[test]
+fn observation_soc_preserves_sampled_ramp_and_step_integral_bits() {
+    for sample in [true, false] {
+        let threshold = if sample { 0.25 } else { 0.75 };
+        let zoh = |phase| json!({"type":"sampler","parameters":{"soc":{"mode":"fixed","frequency_Hz":100000,"phase":phase}},"record":{"output":true}});
+        let mut v = json!({
+            "version":5,"simulation":{"timeStep_s":1e-5,"stopTime_s":if sample {15e-6} else {11e-6}},"layout":{},
+            "parts":{"V":{"type":"dc","parameters":{"voltage_V":12}},"G":{"type":"ground","parameters":{}},
+            "Q":{"type":"nmos","parameters":{}},"R":{"type":"resistor","parameters":{"resistance_ohm":2.5}},
+            "VM":{"type":"voltmeter","parameters":{}},"C":{"type":"comparator","parameters":{},"record":{"output":true}},
+            "REF":{"type":"constant","parameters":{"value":threshold}}},
+            "nets":{"input":["V.p","Q.d"],"load":["Q.s","R.p","VM.p"],"gnd":["V.n","G.ref","R.n","VM.n"],
+            "gate":["C.out","Q.g"],"src":["SRC.out","OUT.in"],"plus":["OUT.out","C.plus"],"reference":["REF.out","C.minus"]}
+        });
+        v["parts"]["SRC"] = if sample {
+            json!({"type":"ramp","parameters":{"startTime_s":0,"slope_per_s":100000,"finalValue":4}})
+        } else {
+            json!({"type":"step","parameters":{"stepTime_s":1e-5,"before":0,"after":100000}})
+        };
+        v["parts"]["OUT"] = if sample {
+            zoh(0.0)
+        } else {
+            json!({"type":"integrator","parameters":{"initialValue":0,"min":0,"max":10}})
+        };
+        for id in ["SRC", "OUT"] {
+            v["parts"][id]["record"] = json!({"output":true});
+        }
+        let base = simulate(&document(&v), || false).unwrap();
+        v["parts"]["OBS"] = zoh(0.5);
+        v["nets"]["reference"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("OBS.in"));
+        let watch = simulate(&document(&v), || false).unwrap();
+        assert_common_trace_bits(&base, &watch);
+        let obs = column(&watch, "OBS_out");
+        assert_eq!(
+            watch.rows().rfind(|r| r[0] == 5e-6).unwrap()[obs],
+            threshold
+        );
+        assert_eq!(
+            watch.rows().last().unwrap()[column(&watch, "VM_V")],
+            if sample { 0.0 } else { 12.0 }
+        );
+        if sample {
+            // SRC drives the loop through a held input. Adding a comparator
+            // directly to SRC must not promote its off-grid corner to a loop tick.
+            v["parts"]["SRC"]["parameters"]["startTime_s"] = json!(2e-6);
+            let base = simulate(&document(&v), || false).unwrap();
+            v["parts"]["WATCH"] = v["parts"]["C"].clone();
+            v["nets"]["src"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("WATCH.plus"));
+            v["nets"]["reference"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("WATCH.minus"));
+            let watch = simulate(&document(&v), || false).unwrap();
+            assert_common_trace_bits(&base, &watch);
+            let edges = gate_edges(&watch, "WATCH_out");
+            assert_eq!(edges.len(), 1);
+            assert_eq!(edges[0].1, 1.0);
+            assert!((edges[0].0 - 4.5e-6).abs() < 1e-16);
+        }
+    }
+}
+
+#[test]
+fn observation_sources_update_downstream_before_the_next_soc() {
+    let block = |kind: &str, parameters: Value| json!({"type":kind,"parameters":parameters,"record":{"output":true}});
+    let sampler = |phase| {
+        block(
+            "sampler",
+            json!({"soc":{"mode":"fixed","frequency_Hz":100000,"phase":phase}}),
+        )
+    };
+    for (kind, expected) in [
+        ("pwm", 0.0),
+        ("dutyPwm", 0.0),
+        ("step", 1.0),
+        ("ramp", 0.75),
+        ("comparator", 1.0),
+        ("carrier", 0.0),
+    ] {
+        let mut v: Value =
+            serde_json::from_str(include_str!("../../../examples/rc.litzsim")).unwrap();
+        v["parts"]["SRC"] = match kind {
+            "pwm" => block(kind, json!({"frequency_Hz":100000,"duty":0.3})),
+            "dutyPwm" => {
+                v["parts"]["D"] = block("constant", json!({"value":0.3}));
+                v["nets"]["duty"] = json!(["D.out", "SRC.duty"]);
+                block(kind, json!({"frequency_Hz":100000}))
+            }
+            "step" => block(kind, json!({"stepTime_s":3e-6,"before":0,"after":1})),
+            "ramp" => block(
+                kind,
+                json!({"startTime_s":0,"slope_per_s":250000,"finalValue":0.75}),
+            ),
+            "comparator" => {
+                v["parts"]["RAMP"] = block(
+                    "ramp",
+                    json!({"startTime_s":0,"slope_per_s":250000,"finalValue":2}),
+                );
+                v["parts"]["REF"] = block("constant", json!({"value":0.75}));
+                v["nets"]["plus"] = json!(["RAMP.out", "SRC.plus"]);
+                v["nets"]["minus"] = json!(["REF.out", "SRC.minus"]);
+                block(kind, json!({}))
+            }
+            "carrier" => carrier(1, 100000.0, 0.7),
+            _ => unreachable!(),
+        };
+        v["parts"]["GAIN"] = block("gain", json!({"gain":2}));
+        v["parts"]["SUM"] = block("sum", json!({"inputs":"++","iconShape":"round"}));
+        v["parts"]["BIAS"] = block("constant", json!({"value":0.25}));
+        v["parts"]["LIM"] = block("limiter", json!({"min":0.125,"max":0.875}));
+        v["nets"]["raw"] = json!(["SRC.out", "GAIN.in", "SUM.in1", "LIM.in", "DIRECT.in"]);
+        v["nets"]["bias"] = json!(["BIAS.out", "SUM.in2"]);
+        // After a reset the carrier is already rising again. Sample before
+        // the next fine grid tick so both runs see the held reset value.
+        let phase = if kind == "carrier" { 0.305 } else { 0.5 };
+        for (z, driver) in [
+            ("DIRECT", "SRC"),
+            ("SCALED", "GAIN"),
+            ("ADDED", "SUM"),
+            ("LIMITED", "LIM"),
+        ] {
+            v["parts"][z] = sampler(phase);
+            if z != "DIRECT" {
+                v["nets"][z] = json!([format!("{driver}.out"), format!("{z}.in")]);
+            }
+        }
+        if matches!(kind, "pwm" | "dutyPwm") {
+            for (z, net) in [("EDGE_RAW", "raw"), ("EDGE_GAIN", "SCALED")] {
+                v["parts"][z] = sampler(0.3);
+                v["nets"][net]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!(format!("{z}.in")));
+            }
+        }
+        let mut reference = None;
+        for (step, extra) in [(1e-6, false), (10e-6, false), (10e-6, true)] {
+            let mut v = v.clone();
+            v["simulation"] = json!({"timeStep_s":step,"stopTime_s":20e-6});
+            if extra {
+                v["parts"]["EXTRA"] = sampler(0.4);
+                v["nets"]["raw"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!("EXTRA.in"));
+            }
+            let wave = simulate(&document(&v), || false).unwrap();
+            let right_at = |at: f64| wave.rows().rfind(|r| (r[0] - at).abs() < 1e-18).unwrap();
+            let samples = ["DIRECT_out", "SCALED_out", "ADDED_out", "LIMITED_out"]
+                .map(|name| right_at(phase / 100000.0)[column(&wave, name)]);
+            let levels = [
+                expected,
+                2.0 * expected,
+                expected + 0.25,
+                f64::clamp(expected, 0.125, 0.875),
+            ];
+            assert_eq!(samples, levels, "{kind} {step} {extra}");
+            assert_eq!(reference.get_or_insert(samples), &samples);
+            let edge = right_at(3e-6);
+            if matches!(kind, "pwm" | "dutyPwm") {
+                assert_eq!(edge[column(&wave, "EDGE_RAW_out")], 1.0);
+                assert_eq!(edge[column(&wave, "EDGE_GAIN_out")], 2.0);
+            }
+            assert_eq!(
+                edge[column(&wave, "GAIN_out")],
+                2.0 * expected,
+                "{kind} right gain"
+            );
+        }
+    }
+}
+
+#[test]
+fn rc_observation_reads_the_trial_voltage_without_committing_the_half_step() {
+    let mut v: Value = serde_json::from_str(include_str!("../../../examples/rc.litzsim")).unwrap();
+    v["simulation"] = json!({"timeStep_s":1e-5,"stopTime_s":15e-6});
+    for (id, part) in [
+        (
+            "VS",
+            json!({"type":"voltageSensor","parameters":{"gain":1}}),
+        ),
+        (
+            "H",
+            json!({"type":"sampler","parameters":{"soc":{"mode":"fixed","frequency_Hz":100000,"phase":1}},"record":{"output":true}}),
+        ),
+        (
+            "REF",
+            json!({"type":"constant","parameters":{"value":0.04956}}),
+        ),
+        (
+            "C",
+            json!({"type":"comparator","parameters":{},"record":{"output":true}}),
+        ),
+        ("Q", json!({"type":"nmos","parameters":{}})),
+        (
+            "LOAD",
+            json!({"type":"resistor","parameters":{"resistance_ohm":1000}}),
+        ),
+    ] {
+        v["parts"][id] = part;
+    }
+    for (net, pins) in [
+        ("output", vec!["VS.p"]),
+        ("ground", vec!["VS.n", "LOAD.n"]),
+        ("input", vec!["Q.d"]),
+    ] {
+        v["nets"][net]
+            .as_array_mut()
+            .unwrap()
+            .extend(pins.into_iter().map(|p| json!(p)));
+    }
+    for (net, pins) in [
+        ("load", ["Q.s", "LOAD.p"]),
+        ("gate", ["C.out", "Q.g"]),
+        ("sense", ["VS.out", "H.in"]),
+        ("held", ["H.out", "C.plus"]),
+        ("reference", ["REF.out", "C.minus"]),
+    ] {
+        v["nets"][net] = json!(pins);
+    }
+    let base = simulate(&document(&v), || false).unwrap();
+    v["parts"]["OBS"] = v["parts"]["H"].clone();
+    v["parts"]["OBS"]["parameters"]["soc"]["phase"] = json!(0.5);
+    v["nets"]["sense"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("OBS.in"));
+    let watch = simulate(&document(&v), || false).unwrap();
+    assert_common_trace_bits(&base, &watch);
+    v["simulation"]["timeStep_s"] = json!(5e-6);
+    let split = simulate(&document(&v), || false).unwrap();
+    let trial = watch.rows().rfind(|r| r[0] == 5e-6).unwrap();
+    let measured = split.rows().rfind(|r| r[0] == 5e-6).unwrap();
+    assert_eq!(
+        trial[column(&watch, "OBS_out")].to_bits(),
+        measured[column(&split, "VC_V")].to_bits()
+    );
+}
+
+#[test]
+fn monitor_corner_does_not_delay_the_gate_or_change_its_sample() {
+    let end = 4.25e-6;
+    let mut baseline = None;
+    for delta in [None, Some(0.02e-12), Some(0.3e-12)] {
+        let mut v = buck(10, true, 1);
+        v["simulation"]["stopTime_s"] = json!(PERIOD);
+        v["parts"]["CMD"]["parameters"]["value"] = json!(0.425);
+        v["parts"]["CAR1"] = json!({"type":"ramp","parameters":{"startTime_s":0,"slope_per_s":100000,"finalValue":0.425}});
+        v["parts"]["Z"] = json!({"type":"sampler","parameters":{"soc":{"mode":"fixed","frequency_Hz":1.0/(end+0.01e-12),"phase":1}},"record":{"output":true}});
+        v["nets"]["gate"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("Z.in"));
+        if let Some(delta) = delta {
+            v["parts"]["S"] =
+                json!({"type":"step","parameters":{"stepTime_s":end+delta,"before":0,"after":1}});
+            v["parts"]["OBS"] =
+                json!({"type":"comparator","parameters":{},"record":{"output":true}});
+            v["nets"]["obs"] = json!(["S.out", "OBS.plus"]);
+            v["nets"]["command"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("OBS.minus"));
+        }
+        let wave = simulate(&document(&v), || false).unwrap();
+        let edges = gate_edges(&wave, "CMP1_out");
+        assert_eq!(edges.len(), 2);
+        assert_eq!([edges[0].1, edges[1].1], [1.0, 0.0]);
+        assert!((edges[1].0 - end).abs() < 1e-16, "{delta:?}: {edges:?}");
+        let z = column(&wave, "Z_out");
+        assert!(wave.rows().all(|r| r[z] == 0.0));
+        if let Some(base) = &baseline {
+            assert_common_trace_bits(base, &wave);
+            let at = end + delta.unwrap();
+            let monitor = column(&wave, "OBS_out");
+            assert_eq!(
+                wave.rows().rfind(|r| (r[0] - at).abs() < 1e-20).unwrap()[monitor],
+                1.0
+            );
+        } else {
+            baseline = Some(wave);
+        }
+    }
+}
+
+#[test]
+fn pulse_inside_relative_band_can_disappear() {
+    for offset in [0.0, 400.0, -400.0] {
+        let mut v = buck(10, true, 1);
+        v["simulation"]["stopTime_s"] = json!(PERIOD);
+        v["parts"]["CMD"] = json!({"type":"sum","parameters":{"inputs":"++","iconShape":"round"}});
+        v["parts"]["CAR1"] = json!({"type":"constant","parameters":{"value":offset}});
+        for (id, t, a, b) in [
+            ("A", 2e-6, offset, offset + 3e-10),
+            ("B", 6e-6, 0.0, -3e-10),
+        ] {
+            v["parts"][id] =
+                json!({"type":"step","parameters":{"stepTime_s":t,"before":a,"after":b}});
+        }
+        v["nets"]["a"] = json!(["A.out", "CMD.in1"]);
+        v["nets"]["b"] = json!(["B.out", "CMD.in2"]);
+        let wave = simulate(&document(&v), || false).unwrap();
+        let edges = gate_edges(&wave, "CMP1_out");
+        if offset == 0.0 {
+            assert_eq!(edges.len(), 2);
+            assert_eq!([edges[0].1, edges[1].1], [1.0, 0.0]);
+            assert!((edges[0].0 - 2e-6).abs() < 1e-16 && (edges[1].0 - 6e-6).abs() < 1e-16);
+        } else {
+            assert!(edges.is_empty(), "{offset}: {edges:?}");
+        }
+    }
+}
+
+#[test]
+fn comparator_tie_band_scales_with_the_inputs() {
+    for base in [0.0_f64, 0.425, 400.0, -400.0] {
+        for delta in [
+            0.0,
+            base.abs() * 0.5e-12,
+            base.abs() * 2e-12,
+            f64::from_bits(1),
+        ] {
+            let level = base + delta;
+            let mut v = buck(10, true, 1);
+            v["simulation"]["stopTime_s"] = json!(PERIOD);
+            v["parts"]["CMD"]["parameters"]["value"] = json!(level);
+            v["parts"]["CAR1"] = json!({"type":"constant","parameters":{"value":base}});
+            let wave = simulate(&document(&v), || false).unwrap();
+            let gate = column(&wave, "CMP1_out");
+            assert!(
+                wave.rows()
+                    .all(|r| r[gate]
+                        == f64::from(level - base > 1e-12 * level.abs().max(base.abs()))),
+                "base={base}, delta={delta}"
+            );
+        }
+    }
+}
+
+#[test]
+fn window_merges_only_clock_coincident_opposite_edges() {
+    for width in [PERIOD.next_up() - PERIOD, 0.3e-12, 1e-12] {
+        let mut value = buck(10, true, 1);
+        value["simulation"] = json!({"timeStep_s":1e-6,"stopTime_s":3.0*PERIOD});
+        value["parts"]["CMD"] = json!({"type":"ramp","parameters":{"startTime_s":PERIOD,"slope_per_s":1000,"finalValue":1}});
+        value["parts"]["CAR1"] = json!({"type":"constant","parameters":{"value":0}});
+        window_comparator(&mut value, width * 1000.0);
+        let wave = simulate(&document(&value), || false).unwrap();
+        let edges = gate_edges(&wave, "CMP1_out");
+        if width == PERIOD.next_up() - PERIOD {
+            assert!(edges.is_empty(), "{edges:?}");
+        } else {
+            assert_eq!(edges.len(), 2);
+            assert_eq!([edges[0].1, edges[1].1], [1.0, 0.0]);
+            assert!((edges[0].0 - PERIOD).abs() < 1e-16);
+            assert!((edges[1].0 - PERIOD - width).abs() < 1e-16);
+        }
+    }
+}
+
+#[test]
+fn boundary_touch() {
+    check_boundary_matrix(Boundary::Touch);
+}
+
+#[test]
+fn boundary_start() {
+    check_boundary_matrix(Boundary::Start);
+}
+
+#[test]
+fn boundary_hold() {
+    check_boundary_matrix(Boundary::Hold);
+}
+
+#[test]
+fn ramp_and_triangle_cross_within_a_step() {
+    let mut value = buck(10, true, 1);
+    value["simulation"]["stopTime_s"] = json!(9e-6);
+    value["parts"]["CMD"] = json!({"type":"sum","parameters":{"inputs":"++","iconShape":"round"}});
+    value["parts"]["OFFSET"] = json!({"type":"constant","parameters":{"value":0.2}});
+    value["parts"]["RAMP"] =
+        json!({"type":"ramp","parameters":{"startTime_s":0,"slope_per_s":20000,"finalValue":1}});
+    value["nets"]["offset"] = json!(["OFFSET.out", "CMD.in1"]);
+    value["nets"]["ramp"] = json!(["RAMP.out", "CMD.in2"]);
+    let wave = simulate(&document(&value), || false).unwrap();
+    assert!((gate_edges(&wave, "CMP1_out")[1].0 - 2.5e-6).abs() <= EDGE_TOLERANCE);
+    let mut value = buck(10, true, 0);
+    value["simulation"]["stopTime_s"] = json!(9e-6);
+    for duty in [0.99, 1.0] {
+        value["parts"]["CMD"]["parameters"]["value"] = json!(duty);
+        let wave = simulate(&document(&value), || false).unwrap();
+        let edges = gate_edges(&wave, "CMP1_out");
+        if duty == 1.0 {
+            assert_eq!(edges, [(0.0, 1.0)]);
+        } else {
+            assert_eq!(edges.len(), 3);
+            assert!((edges[1].0 - 4.95e-6).abs() <= EDGE_TOLERANCE);
+            assert!((edges[2].0 - 5.05e-6).abs() <= EDGE_TOLERANCE);
+        }
+    }
+}
+
+#[test]
+fn comparator_gate_reports_missing_driver() {
+    let mut value = buck(32, true, 1);
     value["nets"].as_object_mut().unwrap().remove("gate");
     let error = simulate(&document(&value), || false).unwrap_err();
     assert_eq!(error.target_id.as_deref(), Some("Q1"));
@@ -360,7 +1788,13 @@ fn comparator_gate_integrates_only_elapsed_intervals() {
             assert_eq!(row[gate], high);
         }
         let first_end = wave.rows().find(|row| row[0] == 10e-6).unwrap();
-        assert_eq!(first_end[column(&wave, "VC_V")], 0.0);
+        let rise = gate_edges(&wave, "CMP_out")[0].0;
+        assert!((rise - 5e-6).abs() <= EDGE_TOLERANCE);
+        assert_eq!(
+            wave.rows().find(|row| row[0] == rise).unwrap()[column(&wave, "VC_V")],
+            0.0
+        );
+        assert!(first_end[column(&wave, "VC_V")] > 0.0);
         let frequency = 1.0 / 12e-6;
         value["parts"]["PWM2"] =
             json!({"type": "pwm", "parameters": {"frequency_Hz": frequency, "duty": 0.5}});
@@ -468,7 +1902,7 @@ fn feedback_and_timed_switch_change_together_using_one_left_limit() {
     let edge = 15e-6_f64;
     let step = 10e-6;
     let mut value = json!({
-        "version": 4,
+        "version": 5,
         "simulation": {"timeStep_s": step, "stopTime_s": 30e-6},
         "layout": {},
         "parts": {
@@ -551,7 +1985,7 @@ fn feedback_and_timed_switch_change_together_using_one_left_limit() {
 #[test]
 fn comparator_final_switch_rows_match_continuation_and_recording_stride() {
     let mut value = buck(32, true, 1);
-    let edge = (DUTY * 32.0).ceil() * (PERIOD / 32.0);
+    let edge = DUTY * PERIOD;
     let longer = edge + PERIOD / 64.0;
     let until = |value: &mut Value, stop| {
         value["simulation"]["stopTime_s"] = json!(stop);
@@ -560,7 +1994,11 @@ fn comparator_final_switch_rows_match_continuation_and_recording_stride() {
         wave
     };
     let full = until(&mut value, longer);
-    let right = full.rows().filter(|row| row[0] == edge).last().unwrap();
+    let right = full
+        .rows()
+        .filter(|row| (row[0] - edge).abs() <= 8.0 * f64::EPSILON * edge)
+        .last()
+        .unwrap();
     let gate = column(&full, "CMP1_out");
     let pair = |wave: &Waveform| {
         wave.rows()

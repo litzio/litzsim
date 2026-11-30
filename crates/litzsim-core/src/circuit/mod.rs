@@ -303,59 +303,83 @@ pub(crate) struct Simulation {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present"
     )]
-    #[serde(rename = "controlTask")]
-    pub(crate) control_task: Option<ControlTask>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present"
-    )]
     model: Option<String>,
 }
 
+// The four modes share one identity for inheritance and reference editing.
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(tag = "mode", rename_all = "camelCase", deny_unknown_fields)]
-pub enum ControlTask {
+pub(crate) enum SampleTiming {
     Fixed {
-        #[serde(rename = "period_s")]
-        period_s: f64,
+        #[serde(rename = "frequency_Hz")]
+        frequency_hz: f64,
         phase: f64,
     },
     Pwm {
         pwm: String,
         position: f64,
     },
+    OnCenter {
+        pwm: String,
+    },
+    OffCenter {
+        pwm: String,
+    },
 }
 
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(tag = "mode", rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) enum Soc {
-    Task { position: f64 },
-    OnCenter { pwm: String },
-    OffCenter { pwm: String },
-}
-
-impl Soc {
-    pub(crate) fn read(id: &str, parameters: &BTreeMap<String, Value>) -> Result<Self, Error> {
-        let Some(value) = parameters.get("soc").filter(|_| parameters.len() == 1) else {
-            return Err(Error::invalid(
-                id,
-                "Sampler requires a single soc parameter",
-            ));
-        };
-        let soc = Self::deserialize(value)
-            .map_err(|error| Error::invalid(id, format!("Invalid soc: {error}")))?;
-        if let Self::Task { position } = soc {
-            validate_position(id, position)?;
+impl SampleTiming {
+    pub(crate) fn read(id: &str, key: &str, value: &Value) -> Result<Self, Error> {
+        let timing = Self::deserialize(value)
+            .map_err(|error| Error::invalid(id, format!("Invalid {key}: {error}")))?;
+        match &timing {
+            Self::Fixed {
+                frequency_hz,
+                phase,
+            } => {
+                if !frequency_hz.is_finite()
+                    || *frequency_hz <= 0.0
+                    || !(1.0 / frequency_hz).is_finite()
+                    || 1.0 / frequency_hz == 0.0
+                {
+                    return Err(Error::invalid(
+                        id,
+                        "Clock frequency and period must be positive and finite",
+                    ));
+                }
+                validate_position(id, *phase)?;
+            }
+            Self::Pwm { position, .. } => validate_position(id, *position)?,
+            _ if key != "soc" => {
+                return Err(Error::invalid(id, "sampleClock requires fixed or pwm mode"));
+            }
+            _ => {}
         }
-        Ok(soc)
+        Ok(timing)
     }
 
     fn pwm(&self) -> Option<&str> {
         match self {
-            Self::Task { .. } => None,
-            Self::OnCenter { pwm } | Self::OffCenter { pwm } => Some(pwm),
+            Self::Fixed { .. } => None,
+            Self::Pwm { pwm, .. } | Self::OnCenter { pwm } | Self::OffCenter { pwm } => Some(pwm),
         }
+    }
+}
+
+impl Part {
+    pub(crate) fn supports_sample_clock(&self) -> bool {
+        matches!(self.kind.as_str(), "pi" | "integrator" | "step" | "ramp")
+    }
+
+    pub(crate) fn sample_timing(&self, id: &str) -> Result<Option<SampleTiming>, Error> {
+        let key = if self.kind == "sampler" {
+            "soc"
+        } else {
+            "sampleClock"
+        };
+        self.parameters
+            .get(key)
+            .map(|value| SampleTiming::read(id, key, value))
+            .transpose()
     }
 }
 
@@ -409,7 +433,7 @@ impl Document {
 
     pub fn new() -> Self {
         Self(Circuit {
-            version: 4,
+            version: 5,
             parts: BTreeMap::new(),
             nets: BTreeMap::new(),
             layout: BTreeMap::new(),
@@ -418,7 +442,6 @@ impl Document {
                 time_step_s: 1e-6,
                 stop_time_s: 0.001,
                 output_step_s: None,
-                control_task: None,
                 model: None,
             },
         })
@@ -429,6 +452,18 @@ impl Document {
     }
 
     fn read(bytes: &[u8]) -> Result<(Self, bool), Error> {
+        #[derive(Deserialize)]
+        struct FileVersion {
+            version: i32,
+        }
+        let version: FileVersion = serde_json::from_slice(bytes)
+            .map_err(|error| Error::new("invalidCircuit", error.to_string()))?;
+        if version.version != 5 {
+            return Err(Error::invalid(
+                "version",
+                format!("unsupported circuit version: {}", version.version),
+            ));
+        }
         let mut circuit: Circuit = serde_json::from_slice(bytes)
             .map_err(|error| Error::new("invalidCircuit", error.to_string()))?;
         let mut has_legacy_sum = false;
@@ -556,16 +591,13 @@ impl Circuit {
     }
 
     fn validate(&self) -> Result<(), Error> {
-        if self.version != 4 {
+        if self.version != 5 {
             return Err(Error::invalid(
                 "version",
                 format!("unsupported circuit version: {}", self.version),
             ));
         }
         self.simulation.validate()?;
-        if let Some(task) = &self.simulation.control_task {
-            self.validate_control_task(task)?;
-        }
         for (id, part) in &self.parts {
             if !identifier(id) {
                 return Err(Error::invalid(id, "invalid part ID"));
@@ -588,7 +620,13 @@ impl Circuit {
                 ));
             }
             if part.kind == "sampler" {
-                self.validate_soc(id, &part.parameters)?;
+                if part.parameters.len() != 1 || !part.parameters.contains_key("soc") {
+                    return Err(Error::invalid(
+                        id,
+                        "Sampler requires a single soc parameter",
+                    ));
+                }
+                self.validate_part_clock(id, part)?;
                 continue;
             }
             if part.kind == "sum" {
@@ -603,6 +641,10 @@ impl Circuit {
                 continue;
             }
             for (key, value) in &part.parameters {
+                if key == "sampleClock" && part.supports_sample_clock() {
+                    self.validate_part_clock(id, part)?;
+                    continue;
+                }
                 if !definition.defaults.iter().any(|(name, _)| name == key) {
                     return Err(Error::invalid(id, format!("unknown parameter: {key}")));
                 }
@@ -647,49 +689,33 @@ impl Circuit {
         self.connections().validate(self)
     }
 
-    fn validate_control_task(&self, task: &ControlTask) -> Result<(), Error> {
-        let target = "controlTask";
-        match task {
-            ControlTask::Fixed { period_s, phase } => {
-                if !period_s.is_finite() || *period_s <= 0.0 {
-                    return Err(Error::invalid(
-                        target,
-                        "Control task period must be positive and finite",
-                    ));
-                }
-                validate_position(target, *phase)
-            }
-            ControlTask::Pwm { pwm, position } => {
-                self.validate_pwm(target, pwm, true)?;
-                validate_position(target, *position)
-            }
-        }
-    }
-
-    fn validate_soc(&self, id: &str, parameters: &BTreeMap<String, Value>) -> Result<(), Error> {
-        if let Some(pwm) = Soc::read(id, parameters)?.pwm() {
-            self.validate_pwm(id, pwm, false)?;
+    fn validate_part_clock(&self, id: &str, part: &Part) -> Result<(), Error> {
+        if let Some(clock) = part.sample_timing(id)?
+            && let Some(pwm) = clock.pwm()
+        {
+            self.validate_pwm(id, pwm)?;
         }
         Ok(())
     }
 
-    fn validate_pwm(&self, target: &str, pwm: &str, duty_input_only: bool) -> Result<(), Error> {
-        if self
+    fn validate_pwm(&self, target: &str, pwm: &str) -> Result<(), Error> {
+        let part = self
             .parts
             .get(pwm)
-            .is_some_and(|part| part.kind == "dutyPwm" || !duty_input_only && part.kind == "pwm")
-        {
-            return Ok(());
+            .filter(|part| matches!(part.kind.as_str(), "pwm" | "dutyPwm"))
+            .ok_or_else(|| Error::invalid(target, format!("{pwm} must identify a PWM")))?;
+        let frequency = part
+            .parameters
+            .get("frequency_Hz")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
+        if frequency <= 0.0 || !(1.0 / frequency).is_finite() || 1.0 / frequency == 0.0 {
+            return Err(Error::invalid(
+                target,
+                format!("{pwm} must have a positive, finite PWM frequency and period"),
+            ));
         }
-        let expected = if duty_input_only {
-            "a duty input PWM"
-        } else {
-            "a PWM"
-        };
-        Err(Error::invalid(
-            target,
-            format!("{pwm} must identify {expected}"),
-        ))
+        Ok(())
     }
 
     fn require_part(&self, id: &str) -> Result<&Part, Error> {
