@@ -184,6 +184,17 @@ test("every searchable library tile uses the same geometry as placing that part"
   assert.deepEqual(matches("듀티 입력"), ["dutyPwm"]);
   assert.deepEqual(matches("연결"), ["label"]);
   assert.deepEqual(matches("unavailable"), []);
+
+  const [type] = matches("  SHIFT+V  ");
+  const grid = [-3, 7];
+  const { document, layout: placed, receipt } = await call("apply", {
+    document: blank.document, expectedRevision: layout.revision, ops: [{ op: "add", type, grid }],
+  });
+  assert.deepEqual(placed.symbols.map(symbol => [symbol.type, symbol.center]), [[type, [-96, 224]]]);
+  const undone = await call("undo", {
+    document, expectedAfter: receipt.afterRevision, expectedBefore: receipt.beforeRevision, previous: blank.document,
+  });
+  assert.deepEqual(undone.document, blank.document);
 });
 
 test("selecting one wire sends the core terminals and endpoints, even if segment indices change", async () => {
