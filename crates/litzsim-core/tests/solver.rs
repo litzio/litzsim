@@ -147,23 +147,75 @@ fn invalid_label_connections_report_label_ids_and_text() {
     for target in ["STEP_FROM", "STEP_TO", "Step"] {
         assert!(drivers.message.contains(target));
     }
+}
 
+#[test]
+fn labels_match_wired_direct_sensor_feedback() {
     let mut linked: Value =
         serde_json::from_str(include_str!("../../../examples/buck-dual-loop.litzsim")).unwrap();
+    let sampler = linked["nets"]["voltage_feedback"][0]
+        .as_str()
+        .unwrap()
+        .split_once('.')
+        .unwrap()
+        .0
+        .to_owned();
+    linked["parts"].as_object_mut().unwrap().remove(&sampler);
+    linked["layout"].as_object_mut().unwrap().remove(&sampler);
+    let mut wired = linked.clone();
+    wired["nets"]
+        .as_object_mut()
+        .unwrap()
+        .remove("voltage_sample");
+    wired["nets"]["voltage_feedback"] = json!(["VS.out", "ERR_V.in2"]);
     for id in ["SENSOR_FLAG", "CTRL_FLAG"] {
         linked["parts"][id] = json!({"type":"label","parameters":{"text":"feedback"}});
     }
     linked["nets"]["voltage_sample"] = json!(["VS.out", "SENSOR_FLAG.p"]);
     linked["nets"]["voltage_feedback"] = json!(["CTRL_FLAG.p", "ERR_V.in2"]);
-    let error = simulate(&document(&linked), || false).unwrap_err();
-    assert_eq!(error.target_id.as_deref(), Some("VS"));
-    for target in [
-        "must feed a sampler",
-        "SENSOR_FLAG",
-        "CTRL_FLAG",
-        "feedback",
-    ] {
-        assert!(error.message.contains(target));
+    assert_wave_bits(&wired, &linked);
+}
+
+#[test]
+fn direct_voltage_sensor_reads_the_left_limit_at_default_and_explicit_task_ticks() {
+    let mut value: Value = serde_json::from_str(BUCK).unwrap();
+    let edge = 50e-6;
+    value["parts"]["VS"] = json!({"type": "voltageSensor", "parameters": {"gain": 3}});
+    value["parts"]["VM"] = json!({"type": "voltmeter", "parameters": {}});
+    value["parts"]["CTRL"] =
+        json!({"type": "gain", "parameters": {"gain": 2}, "record": {"output": true}});
+    value["nets"]["sw"]
+        .as_array_mut()
+        .unwrap()
+        .extend([json!("VS.p"), json!("VM.p")]);
+    value["nets"]["ground"]
+        .as_array_mut()
+        .unwrap()
+        .extend([json!("VS.n"), json!("VM.n")]);
+    value["nets"]["sense"] = json!(["VS.out", "CTRL.in"]);
+
+    for explicit in [false, true] {
+        let step = edge / if explicit { 3.5 } else { 4.0 };
+        value["simulation"] = json!({"timeStep_s": step, "stopTime_s": edge * 1.5});
+        if explicit {
+            value["simulation"]["controlTask"] =
+                json!({"mode": "fixed", "period_s": 2.0 * edge, "phase": 0.5});
+        }
+        let wave = simulate(&document(&value), || false).unwrap();
+        let [measured, control] = ["VM_V", "CTRL_out"].map(|name| channel(&wave, name));
+        let pair: Vec<_> = wave.rows().filter(|row| row[0] == edge).collect();
+        assert_eq!(pair.len(), 2);
+        assert!((pair[0][measured] - 5.0).abs() < 1e-12);
+        assert!(pair[1][measured].abs() < 1e-12);
+        let previous = if explicit { 0.0 } else { 30.0 };
+        assert!((pair[0][control] - previous).abs() < 1e-12);
+        assert_eq!(pair[1][control], 2.0 * (3.0 * pair[0][measured]));
+        let final_row = wave.rows().last().unwrap();
+        if explicit {
+            assert_eq!(final_row[control], pair[1][control]);
+        } else {
+            assert!((final_row[control] - 6.0 * final_row[measured]).abs() < 1e-12);
+        }
     }
 }
 
@@ -240,11 +292,14 @@ fn buck_soc_matches_the_analytic_ccm_valley_mean_and_peak() {
         );
     }
 
-    value["parts"]["BAD"] = json!({"type": "gain", "parameters": {"gain": 1}});
-    value["nets"]["sense"] = json!(["CS.out", "ZOH.in", "BAD.in"]);
-    let error = simulate(&document(&value), || false).unwrap_err();
-    assert_eq!(error.target_id.as_deref(), Some("CS"));
-    assert!(error.message.contains("must feed a sampler"));
+    value["parts"]["DIRECT"] =
+        json!({"type": "gain", "parameters": {"gain": 1}, "record": {"output": true}});
+    value["nets"]["sense"] = json!(["CS.out", "ZOH.in", "DIRECT.in"]);
+    let wave = simulate(&document(&value), || false).unwrap();
+    let direct = channel(&wave, "DIRECT_out");
+    // The SOC remains at the off midpoint, independent of the direct input.
+    let first_tick = wave.rows().rfind(|row| row[0] == PERIOD).unwrap();
+    assert!((first_tick[direct] - 1.0).abs() <= 1e-6);
 }
 
 #[test]

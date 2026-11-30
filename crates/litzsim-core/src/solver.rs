@@ -178,9 +178,7 @@ pub fn simulate_with_warnings(
                 control.preserve_pwm_inputs(id);
             }
             control.capture(time, false, read)?;
-            if control.due(time) || control.step_control() {
-                control.run_task(true, false, read)?;
-            }
+            control.finish_initial(read)?;
             let mut changed = false;
             for &(id, clock, input) in &initial_pending {
                 let duty = control.duty(input);
@@ -190,6 +188,9 @@ pub fn simulate_with_warnings(
             control.capture_after_latch(time, false, read)?;
             for clock in &clocks {
                 control.set_pwm_output(clock.output, clock.is_high(0.0));
+            }
+            if control.step_control() {
+                changed |= update_comparator_gates(&mut devices, control, time)?;
             }
             if changed {
                 for device in &mut devices {
@@ -228,7 +229,7 @@ pub fn simulate_with_warnings(
         {
             let read = |id: &str, quantity| sense(&devices, x, id, quantity);
             if control.step_control() {
-                control_changed = control.run_step(time, at_stop, read)?;
+                control_changed = control.run_step(time, h, at_stop, read)?;
                 comparator_switching = update_comparator_gates(&mut devices, control, time)?;
             } else {
                 // The duty latch can schedule a new SOC at this same boundary.
