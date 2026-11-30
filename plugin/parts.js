@@ -55,12 +55,15 @@ export function partLabel(type) {
   return PARTS[type]?.label ?? (Object.hasOwn(CONTROL_LABELS, type) ? CONTROL_LABELS[type] : type);
 }
 
-export function libraryCategories({ controlKinds, powerSwitchKinds }) {
+export function libraryCategories({ controlKinds, powerSwitchKinds }, query = "") {
   const coreKinds = { control: controlKinds, switches: powerSwitchKinds };
+  const search = query.trim().toLowerCase();
   return CATEGORIES.map(group => ({
     ...group,
-    parts: [...group.parts, ...(coreKinds[group.id] ?? []).map(type => ({ type, label: partLabel(type) }))],
-  }));
+    parts: [...group.parts, ...(coreKinds[group.id] ?? []).map(type => ({ type, label: partLabel(type) }))]
+      .filter(part => !search || [part.label, part.type, part.key ?? "", group.label]
+        .some(text => text.toLowerCase().includes(search))),
+  })).filter(group => group.parts.length);
 }
 
 export const RECORDING_LABELS = { voltage: "전압 기록", current: "전류 기록", output: "출력 기록" };

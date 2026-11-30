@@ -82,6 +82,23 @@ function Label({ label, tagInk }) {
     fill={tagInk ?? INK} stroke="none" data-label={label.id} data-room={max[axis] - min[axis] - 2 * padding}>{label.text}</text>;
 }
 
+export function SymbolThumbnail({ preview: { symbol, labels } }) {
+  // Keep the same framing when terminal names are hidden in tiles.
+  const bounds = [symbol.bounds, ...labels.map(label => label.bounds)];
+  const left = Math.min(...bounds.map(box => box.min[0])) - 4;
+  const top = Math.min(...bounds.map(box => box.min[1])) - 4;
+  const right = Math.max(...bounds.map(box => box.max[0])) + 4;
+  const bottom = Math.max(...bounds.map(box => box.max[1])) + 4;
+  // A minimum 72-unit view box height caps the scale at 0.5 px per scene unit.
+  const height = Math.max(72, bottom - top);
+  return <svg aria-hidden="true" viewBox={`${left} ${(top + bottom - height) / 2} ${right - left} ${height}`}
+    style={{ display: "block", width: "100%", height: 36, background: PAPER, ...SANS }}
+    stroke={INK} strokeWidth={LINE} strokeLinecap="square" strokeLinejoin="miter">
+    <Symbol symbol={symbol} />
+    {labels.filter(label => label.kind !== "terminal").map(label => <Label key={label.id} label={label} />)}
+  </svg>;
+}
+
 /** Keep each label's ink inside the padding of its core box; squeeze only if a glyph run is wider. */
 function fitLabels(group) {
   for (const text of group.querySelectorAll("text[data-room]")) {

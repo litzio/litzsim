@@ -1,0 +1,24 @@
+import React from "react";
+import { SymbolThumbnail } from "./schematic.jsx";
+
+const tile = {
+  position: "relative", display: "grid", gridTemplateRows: "36px 1fr", alignItems: "center",
+  boxSizing: "border-box", height: 64, minWidth: 0, padding: "2px var(--space-1)",
+  border: "var(--border-width) solid var(--id-color-border)", borderRadius: "var(--id-radius-sm)",
+  background: "var(--id-color-surface)", color: "var(--id-color-text)",
+  font: "inherit", fontSize: "var(--font-size-xs)", lineHeight: "11px", textAlign: "center",
+};
+const shortcut = {
+  position: "absolute", top: 2, right: 3,
+  fontFamily: "var(--font-family-mono)", fontSize: 9,
+  color: "var(--id-color-text-muted)", whiteSpace: "nowrap",
+};
+
+export function PartTile({ part, preview, style, ...buttonProps }) {
+  return <button type="button" aria-label={part.key ? `${part.label} ${part.key}` : part.label}
+    style={{ ...tile, ...style }} {...buttonProps}>
+    {preview ? <SymbolThumbnail preview={preview} /> : <span aria-hidden="true" />}
+    <span style={{ minWidth: 0, wordBreak: "keep-all", overflowWrap: "anywhere" }}>{part.label}</span>
+    {part.key && <kbd aria-hidden="true" style={shortcut}>{part.key}</kbd>}
+  </button>;
+}

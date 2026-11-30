@@ -4,6 +4,7 @@ import {
   formatSI, libraryCategories, parseSI, partLabel, shortcutOf,
 } from "./parts.js";
 import { Schematic, sheetView, contentBounds } from "./schematic.jsx";
+import { PartTile } from "./part-tile.jsx";
 import {
   EMPTY_SELECTION, clipboardShortcut, deleteSelection, editorNotices, errorNotice, failureText, isDirty, nearestPair,
   ownsEditingKeys, pasteClipboard, pwmChoices, renameOps, renameProblem, renamedIds, runBlockReason, selectInBox, selectedSegmentIndex,
@@ -41,8 +42,8 @@ const styles = {
   status: { display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "var(--space-1) var(--space-4)", padding: "var(--space-1) var(--space-3)", border, borderRadius: "var(--id-radius-md)", fontSize: "var(--font-size-sm)", color: "var(--id-color-text-muted)", minHeight: "var(--size-control)" },
   group: { display: "flex", flexDirection: "column", gap: "var(--space-1)" },
   groupTitle: { fontSize: "var(--font-size-xs)", fontWeight: "var(--font-weight-semibold)", color: "var(--id-color-text-muted)", margin: 0 },
-  item: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "var(--space-2)", width: "100%", padding: "var(--space-1) var(--space-2)", border: "none", borderRadius: "var(--id-radius-sm)", background: "transparent", color: "var(--id-color-text)", font: "inherit", fontSize: "var(--font-size-sm)", cursor: "grab", touchAction: "none", textAlign: "left" },
-  kbd: { fontFamily: "var(--font-family-mono)", fontSize: "var(--font-size-xs)", color: "var(--id-color-text-muted)", border: "var(--border-width) solid var(--id-color-border-subtle)", borderRadius: "var(--id-radius-sm)", padding: "0 var(--space-1)", whiteSpace: "nowrap" },
+  libraryGrid: { display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "var(--space-1)" },
+  libraryTile: { cursor: "grab", touchAction: "none" },
   railButton: { width: "var(--size-control)", height: "var(--size-control)", display: "grid", placeItems: "center", border: "none", borderRadius: "var(--id-radius-sm)", background: "transparent", color: "var(--id-color-text-muted)", cursor: "pointer" },
   field: { display: "flex", flexDirection: "column", gap: "var(--space-1)", fontSize: "var(--font-size-sm)" },
   fact: { display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "var(--space-2)", fontSize: "var(--font-size-sm)" },
@@ -350,6 +351,7 @@ export function Editor({ ui, adapter }) {
   const [ghost, setGhost] = useState(null);
   const [suggestion, setSuggestion] = useState(null);
   const [libraryOpen, setLibraryOpen] = useState(true);
+  const [previews, setPreviews] = useState({});
   const [query, setQuery] = useState("");
   const [saving, setSaving] = useState(null);
   const [run, setRun] = useState(null);
@@ -441,13 +443,17 @@ export function Editor({ ui, adapter }) {
     const drawn = await adapter.call("layout", { document: created.document });
     reset({ document: created.document, revision: created.revision, layout: drawn }, null,
       { revision: null, saved: created.revision });
+    return drawn;
   }
 
   useEffect(() => {
     perform(async () => {
-      await loadNew();
+      const drawn = await loadNew();
       const result = await adapter.call("listExamples");
       setExamples(result.examples);
+      const types = libraryCategories(drawn).flatMap(group => group.parts.map(part => part.type));
+      const symbols = await adapter.call("librarySymbols", { types });
+      setPreviews(symbols.previews);
     });
   }, []);
 
@@ -1062,12 +1068,7 @@ export function Editor({ ui, adapter }) {
           : run.state === "canceled" ? <ui.Status tone="neutral" label="중지됨" />
             : <ui.Status tone="error" label="실행 실패" />;
 
-  const query_ = query.trim().toLowerCase();
-  const categories = libraryCategories(sheet.layout).map(group => ({
-    ...group,
-    parts: group.parts.filter(part => !query_ || [part.label, part.type, part.key ?? "", group.label]
-      .some(text => text.toLowerCase().includes(query_))),
-  })).filter(group => group.parts.length);
+  const categories = libraryCategories(sheet.layout, query);
 
   const selectionName = selection?.type === "label" ? `${selection.parameters.text} 라벨` : selectedId;
   const hint = marquee ? `영역 선택 · 소자 ${selected.parts.length} · 도선 ${selected.wires.length}`
@@ -1160,12 +1161,11 @@ export function Editor({ ui, adapter }) {
             <ui.Input value={query} placeholder="부품 검색" aria-label="부품 검색" onChange={event => setQuery(event.target.value)} />
             {categories.map(group => <div key={group.id} ref={node => { groups.current[group.id] = node; }} style={styles.group}>
               <h4 style={styles.groupTitle}>{group.label}</h4>
-              {group.parts.map(part => <button key={part.type} type="button" style={styles.item} data-library={part.type}
+              <div style={styles.libraryGrid}>{group.parts.map(part => <PartTile key={part.type} part={part}
+                preview={previews[part.type]} style={styles.libraryTile} data-library={part.type}
                 title={`${part.label} — 누르면 빈 자리에, 끌면 놓은 자리에 배치`}
                 onPointerDown={event => onLibraryDown(part.type, event)} onPointerMove={onLibraryMove} onPointerUp={onLibraryUp}
-                onClick={event => { if (event.detail === 0) place(part.type, freeSpot(sheet.layout, visibleCenter())); }}>
-                <span>{part.label}</span>{part.key && <kbd style={styles.kbd}>{part.key}</kbd>}
-              </button>)}
+                onClick={event => { if (event.detail === 0) place(part.type, freeSpot(sheet.layout, visibleCenter())); }} />)}</div>
             </div>)}
             {!categories.length && <span style={{ fontSize: "var(--font-size-sm)", color: "var(--id-color-text-muted)" }}>맞는 부품이 없습니다.</span>}
           </aside>}
