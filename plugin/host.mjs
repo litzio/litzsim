@@ -94,9 +94,9 @@ export async function activate() {
     }),
     operations: {
       ping: () => invoke("ping"),
-      new: () => invoke("new"),
+      create: payload => invoke("create", payload),
       listExamples: () => invoke("listExamples", { directory: examples }),
-      openExample: ({ example }) => invoke("openExample", { directory: examples, example }),
+      createExample: ({ file, example }) => invoke("createExample", { directory: examples, file, example }),
       inspect: payload => invoke("inspect", payload),
       layout: payload => invoke("layout", payload),
       librarySymbols: payload => invoke("librarySymbols", payload),
@@ -105,16 +105,7 @@ export async function activate() {
       sourcePreview: payload => invoke("sourcePreview", payload),
       apply: payload => invoke("apply", payload),
       undo: payload => invoke("undo", payload),
-      save: async ({ folder, name, ...payload }) => {
-        if (folder === undefined) return invoke("save", payload);
-        if (typeof name !== "string" || !name || path.basename(name) !== name) {
-          return { ok: false, error: { code: "invalidRequest", message: "Expected a file name without folders." } };
-        }
-        // New circuits are saved without an expected revision, which refuses existing files.
-        const file = path.join(folder, name);
-        const response = await invoke("save", { ...payload, file });
-        return response.ok ? { ...response, file } : response;
-      },
+      save: payload => invoke("save", payload),
       start: payload => invoke("start", payload),
       status: payload => invoke("status", startRequest(payload)),
       stop: payload => invoke("stop", startRequest(payload)),

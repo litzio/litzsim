@@ -364,7 +364,7 @@ export function Editor({ ui, adapter }) {
   const [previews, setPreviews] = useState({});
   const [query, setQuery] = useState("");
   const [quickInsert, setQuickInsert] = useState(null);
-  const [saving, setSaving] = useState(null);
+  const retryCreation = useRef(null);
   const [run, setRun] = useState(null);
   // The last refused edit, stop or status failure, and the shown run's start warning:
   // cards of the window notification center (see `editorNotices`).
@@ -445,33 +445,35 @@ export function Editor({ ui, adapter }) {
     setPendingPin(null);
     setSuggestion(null);
     setHoverSegment(null);
-    setSaving(null);
     setQuickInsert(null);
     fitPending.current = true;
     // A finished run belongs to the previous circuit; an active one stays stoppable.
     setRun(current => (current && ACTIVE.includes(current.state) ? current : null));
   }
 
-  async function loadNew(operation = "new", input) {
-    const created = await adapter.call(operation, input);
-    const drawn = await adapter.call("layout", { document: created.document });
-    reset({ document: created.document, revision: created.revision, layout: drawn }, null,
-      { revision: null, saved: created.revision });
-    return drawn;
+  async function showCircuit(path, opened) {
+    const drawn = await adapter.call("layout", { document: opened.document });
+    reset({ document: opened.document, revision: opened.revision, layout: drawn }, path,
+      { revision: opened.diskRevision, saved: opened.revision });
   }
 
   useEffect(() => {
     perform(async () => {
-      const drawn = await loadNew();
       const result = await adapter.call("listExamples");
       setExamples(result.examples);
-      const types = libraryCategories(drawn).flatMap(group => group.parts.map(part => part.type));
-      const symbols = await adapter.call("librarySymbols", { types });
-      setPreviews(symbols.previews);
     });
   }, []);
 
   const ready = Boolean(sheet);
+  useEffect(() => {
+    if (!ready) return;
+    const types = libraryCategories(sheet.layout).flatMap(group => group.parts.map(part => part.type));
+    perform(async () => {
+      const symbols = await adapter.call("librarySymbols", { types });
+      setPreviews(symbols.previews);
+    });
+  }, [ready]);
+
   useEffect(() => {
     const pane = scrollRef.current;
     if (!pane) return undefined;
@@ -668,9 +670,29 @@ export function Editor({ ui, adapter }) {
     return !dirty || adapter.confirm({ title, message: "저장하지 않은 변경을 버립니다.", confirmLabel: "변경 버리기" });
   }
 
-  function newCircuit() {
+  function createCircuit(example = null) {
     perform(async () => {
-      if (await discardChanges("새 회로를 만들까요?")) await loadNew();
+      const title = example ? "예제 회로 만들기" : "새 회로";
+      if (!(await discardChanges(example ? "예제 회로를 만들까요?" : "새 회로를 만들까요?"))) return;
+      const retry = retryCreation.current?.example === example ? retryCreation.current : null;
+      const path = await adapter.pickNewCircuit({
+        title,
+        defaultName: retry?.name ?? example?.replace(/\.litzsim$/i, "") ?? "circuit",
+        initialPath: retry?.folder,
+      });
+      if (!path) return;
+      retryCreation.current = null;
+      let opened;
+      try {
+        opened = await adapter.call(example ? "createExample" : "create", { file: path, example });
+      } catch (failure) {
+        if (failure.code === "fileExists") {
+          const name = path.split(/[\\/]/).at(-1);
+          retryCreation.current = { example, folder: path.slice(0, -name.length), name: name.replace(/\.litzsim$/i, "") };
+        }
+        throw failure;
+      }
+      await showCircuit(path, opened);
     });
   }
 
@@ -678,45 +700,15 @@ export function Editor({ ui, adapter }) {
     perform(async () => {
       if (!(await discardChanges("다른 회로를 열까요?"))) return;
       const path = await adapter.pickCircuit();
-      if (!path) return;
-      const opened = await adapter.call("inspect", { file: path });
-      const drawn = await adapter.call("layout", { document: opened.document });
-      reset({ document: opened.document, revision: opened.revision, layout: drawn }, path,
-        { revision: opened.diskRevision, saved: opened.revision });
-    });
-  }
-
-  function openExample(example) {
-    perform(async () => {
-      if (await discardChanges("다른 회로를 열까요?")) {
-        await loadNew("openExample", { example });
-      }
+      if (path) await showCircuit(path, await adapter.call("inspect", { file: path }));
     });
   }
 
   function save() {
-    if (!sheet) return;
-    if (!file) {
-      setSaving(current => current ?? { name: "circuit.litzsim" });
-      return;
-    }
     perform(async () => {
       const { sheet: current } = latest.current;
       const saved = await adapter.call("save", { file, document: current.document, expectedDiskRevision: disk.revision });
       setDisk({ revision: saved.diskRevision, saved: current.revision });
-    });
-  }
-
-  function saveAs() {
-    const name = saving.name.trim().replace(/(\.litzsim)?$/i, ".litzsim");
-    perform(async () => {
-      const folder = await adapter.pickFolder();
-      if (!folder) return;
-      const { sheet: current } = latest.current;
-      const saved = await adapter.call("save", { folder, name, document: current.document });
-      setFile(saved.file);
-      setDisk({ revision: saved.diskRevision, saved: current.revision });
-      setSaving(null);
     });
   }
 
@@ -1098,9 +1090,24 @@ export function Editor({ ui, adapter }) {
     if (!pan.current) setPanning(false);
   }
 
+  const circuitActions = <>
+    <ui.Button variant={sheet ? "ghost" : "default"} disabled={busy} onClick={() => createCircuit()}>새 회로…</ui.Button>
+    <ui.Button disabled={busy} onClick={openCircuit}>열기…</ui.Button>
+    <div style={{ width: "8rem", minWidth: 0 }}>
+      <ui.Select label="예제…" hideLabel placeholder="예제…" value=""
+        disabled={busy || !examples.length} onValueChange={createCircuit}
+        options={examples.map(({ file, title, description }) => ({
+          value: file, label: `${title} · ${description}`,
+        }))} />
+    </div>
+  </>;
+
   if (!sheet) {
-    return <ui.ScreenLayout fillHeight description="회로를 준비하는 중입니다.">
-      {error ? <ui.Notice tone="error">{error.message}</ui.Notice> : <ui.Progress label="회로 준비" />}
+    return <ui.ScreenLayout fillHeight>
+      <ui.Notifications items={editorNotices(error, run, start)} />
+      <ui.EmptyState title="회로 시작하기" action={
+        <ui.Toolbar label="회로 시작하기">{circuitActions}</ui.Toolbar>
+      } />
     </ui.ScreenLayout>;
   }
 
@@ -1115,8 +1122,8 @@ export function Editor({ ui, adapter }) {
   const electricalBranch = segment && !sheet.layout.signalNets.includes(segment.netId);
   const wire = selectedCount === 1 ? selected.wires[0] : undefined;
   const selectedWires = new Set(selected.wires);
-  const runReason = runBlockReason({ running, file, hasParts });
-  const fileName = file ? file.split(/[\\/]/).at(-1) : "새 회로";
+  const runReason = runBlockReason({ running, hasParts });
+  const fileName = file.split(/[\\/]/).at(-1);
   // `start` answers before the first progress report; times arrive with `status`.
   const timed = Boolean(run && Number.isFinite(run.simulatedTime) && run.stopTime > 0);
   const progress = timed ? Math.min(1, run.simulatedTime / run.stopTime) : 0;
@@ -1143,12 +1150,10 @@ export function Editor({ ui, adapter }) {
               : selection ? `${selectionName} 선택 · ${ROTATE_SHORTCUT} 회전 · F 좌우 반전 · Shift+F 상하 반전 · Delete 삭제 · 끌어서 이동`
                 : "빈 곳 끌기 영역 선택 · 가운데 버튼 또는 Space+끌기 이동 · R 저항 · Ctrl+' 격자 보기 · Ctrl+Z 되돌리기";
 
-  // Without a saved file there are no runs to show.
-  const shownTab = file ? tab : "circuit";
   function onTabKey(event) {
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
     event.preventDefault();
-    const next = shownTab === "circuit" && file ? "wave" : "circuit";
+    const next = tab === "circuit" ? "wave" : "circuit";
     setTab(next);
     document.getElementById(`litzsim-tab-${next}`)?.focus();
   }
@@ -1163,18 +1168,10 @@ export function Editor({ ui, adapter }) {
   ];
 
   return <ui.ScreenLayout fillHeight
-    description={`${fileName}${dirty ? " · 저장하지 않은 변경" : ""}`}
+    details={`${fileName}${dirty ? " · 저장하지 않은 변경" : ""}`}
     status={runStatus}
-    actions={shownTab === "circuit" && <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "var(--space-3)", minWidth: 0 }}>
-      <ui.Button disabled={busy} onClick={newCircuit}>새 회로</ui.Button>
-      <ui.Button disabled={busy} onClick={openCircuit}>열기</ui.Button>
-      <div style={{ width: "6rem" }}>
-        <ui.Select label="예제" hideLabel placeholder="예제" value=""
-          disabled={busy || !examples.length} onValueChange={openExample}
-          options={examples.map(({ file, title, description }) => ({
-            value: file, label: `${title} · ${description}`,
-          }))} />
-      </div>
+    actions={tab === "circuit" && <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "var(--space-3)", minWidth: 0 }}>
+      {circuitActions}
       <ui.Button disabled={busy} onClick={save}>저장</ui.Button>
       <ui.Button disabled={busy || !history.length} onClick={undo}>되돌리기</ui.Button>
       <ui.Button variant="default" disabled={busy || Boolean(runReason)} title={runReason?.detail}
@@ -1184,28 +1181,18 @@ export function Editor({ ui, adapter }) {
     <ui.Notifications items={editorNotices(error, run, start)} />
     <div role="tablist" aria-label="LitzSim 보기" style={styles.tabs} onKeyDown={onTabKey}>
       {TABS.map(([id, text]) => {
-        const selected = shownTab === id;
-        const disabled = id === "wave" && !file;
+        const selected = tab === id;
         return <button key={id} id={`litzsim-tab-${id}`} type="button" role="tab" aria-selected={selected}
-          aria-controls={`litzsim-panel-${id}`} tabIndex={selected ? 0 : -1} disabled={disabled}
-          title={disabled ? "저장한 회로의 실행 결과를 볼 수 있습니다." : id === "wave" ? "이 회로 폴더의 완료된 실행 파형을 봅니다." : undefined}
-          style={{ ...styles.tab, ...(selected ? styles.tabSelected : null), ...(disabled ? { cursor: "default", opacity: 0.5 } : null) }}
+          aria-controls={`litzsim-panel-${id}`} tabIndex={selected ? 0 : -1}
+          title={id === "wave" ? "이 회로 폴더의 완료된 실행 파형을 봅니다." : undefined}
+          style={{ ...styles.tab, ...(selected ? styles.tabSelected : null) }}
           onClick={() => setTab(id)}>{text}</button>;
       })}
     </div>
     <div style={styles.stack}>
       <section id="litzsim-panel-circuit" role="tabpanel" aria-label="LitzSim 회로 편집기"
-        style={{ ...styles.body, ...styles.pane, ...(shownTab === "circuit" ? null : styles.hidden) }}
+        style={{ ...styles.body, ...styles.pane, ...(tab === "circuit" ? null : styles.hidden) }}
         onKeyDown={onKeyDown} onKeyUp={onKeyUp} onPaste={onPaste}>
-        {saving && <ui.Toolbar label="새 회로 저장">
-          <label style={styles.field}>
-            <span>파일 이름</span>
-            <ui.Input value={saving.name} autoFocus onChange={event => setSaving({ name: event.target.value })}
-              onKeyDown={event => { if (event.key === "Enter") saveAs(); if (event.key === "Escape") setSaving(null); }} />
-          </label>
-          <ui.Button disabled={busy || !saving.name.trim()} onClick={saveAs}>폴더를 고르고 저장</ui.Button>
-          <ui.Button variant="ghost" onClick={() => setSaving(null)}>취소</ui.Button>
-        </ui.Toolbar>}
         <div style={styles.frame}>
           <nav aria-label="부품 분류" style={styles.rail}>
             <button type="button" style={styles.railButton} aria-pressed={libraryOpen} aria-label={libraryOpen ? "부품 라이브러리 접기" : "부품 라이브러리 펼치기"}
@@ -1300,9 +1287,9 @@ export function Editor({ ui, adapter }) {
         </footer>
       </section>
       <div id="litzsim-panel-wave" role="tabpanel" aria-labelledby="litzsim-tab-wave"
-        style={{ ...styles.pane, display: "flex", flexDirection: "column", ...(shownTab === "wave" ? null : styles.hidden) }}>
+        style={{ ...styles.pane, display: "flex", flexDirection: "column", ...(tab === "wave" ? null : styles.hidden) }}>
         <Waveform ui={ui} adapter={adapter} file={file} revision={sheet.revision}
-          completedRun={run?.state === "completed" ? run.runId : null} active={shownTab === "wave"} />
+          completedRun={run?.state === "completed" ? run.runId : null} active={tab === "wave"} />
       </div>
     </div>
   </ui.ScreenLayout>;

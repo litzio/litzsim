@@ -1,7 +1,7 @@
 // Run after `cargo build --release`: node --test plugin
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -55,21 +55,50 @@ const rc = async () => {
 test("clearing the control task keeps a saved control circuit runnable", async () => {
   const file = `${root}examples/buck-voltage-loop.litzsim`;
   const opened = await call("inspect", { file });
-  const settings = { running: false, file, hasParts: true };
+  const settings = { running: false, hasParts: true };
   const reason = overrides => runBlockReason({ ...settings, ...overrides });
   assert.ok(opened.document.simulation.controlTask);
   const cleared = await apply(opened, [{ op: "setControlTask", task: null }]);
   assert.equal(Object.hasOwn(cleared.document.simulation, "controlTask"), false);
   assert.equal(reason(), null);
-  assert.deepEqual(reason({ file: null }), {
-    label: "실행 불가 · 저장 필요", detail: "새 회로는 저장한 뒤 실행할 수 있습니다.",
-  });
   assert.deepEqual(reason({ hasParts: false }), {
     label: "실행 불가 · 빈 회로", detail: "회로가 비어 있습니다.",
   });
   assert.deepEqual(reason({ running: true }), {
     label: null, detail: "실행 중입니다. 중지한 뒤 다시 실행할 수 있습니다.",
   });
+});
+
+test("creating blank and bundled circuits returns a saved revision and never replaces a destination", async () => {
+  const folder = mkdtempSync(path.join(tmpdir(), "litzsim-create-"));
+  try {
+    const directory = path.join(root, "examples");
+    const blank = path.join(folder, "blank.litzsim");
+    const example = "buck.litzsim";
+    const original = path.join(directory, example);
+    const source = readFileSync(original);
+    const copy = path.join(folder, "copy.litzsim");
+    const created = await call("create", { file: blank });
+    assert.deepEqual(created.document.parts, {});
+    const copied = await call("createExample", { directory, example, file: copy });
+    assert.deepEqual(copied.document, (await call("inspect", { file: original })).document);
+    for (const [file, expected] of [[blank, created], [copy, copied]]) {
+      assert.deepEqual(await call("inspect", { file }), expected);
+      const bytes = readFileSync(file);
+      for (const op of ["create", "createExample"]) {
+        const result = await send(op, { directory, example, file });
+        assert.equal(result.ok, false);
+        assert.equal(result.error.code, "fileExists");
+        assert.deepEqual(readFileSync(file), bytes);
+      }
+    }
+    const rejected = path.join(folder, "unknown.litzsim");
+    assert.equal((await send("createExample", { directory, example: "../buck.litzsim", file: rejected })).ok, false);
+    assert.equal(existsSync(rejected), false);
+    assert.deepEqual(readFileSync(original), source);
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
 });
 
 test("circuit clipboard shortcuts leave editable controls and modified keys to the Host", () => {
