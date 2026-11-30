@@ -394,6 +394,7 @@ enum Evaluation {
     Prepare,
     Finish,
     Accept,
+    Observe,
     Late,
     Trial,
     RightProbe { preparing: bool, output: usize },
@@ -447,8 +448,12 @@ pub(super) struct Control<'a> {
     active: bool,
     comparators: Vec<usize>,
     search_sources: Vec<usize>,
+    physical_sources: Vec<usize>,
+    observation_sources: Vec<usize>,
     comparator_paths: BTreeMap<usize, Vec<usize>>,
     trial_inputs: Vec<bool>,
+    drives_power: Vec<bool>,
+    observer_comparators: bool,
     nonlinear_search: Vec<usize>,
     initial_probe_scale: f64,
     step_limit: Option<(&'a str, f64)>,
@@ -612,28 +617,57 @@ impl<'a> Control<'a> {
             blocks[index].deferred = deferred;
         }
 
-        let include_inputs = |ancestors: &mut [bool]| {
-            for &index in order.iter().rev() {
-                if ancestors[index]
-                    && blocks[index].clock.is_none()
-                    && !matches!(
-                        blocks[index].equation,
-                        Equation::Sampler | Equation::Pwm | Equation::DutyPwm { .. }
-                    )
+        // Sampling breaks instantaneous dependence, but both the signal and its
+        // clock source can affect the power stage on a later step.
+        let mut clock_inputs = vec![None; blocks.len()];
+        for (i, (id, part)) in parts.iter().enumerate() {
+            clock_inputs[i] = match part.sample_timing(id)? {
+                Some(
+                    SampleTiming::Pwm { pwm, .. }
+                    | SampleTiming::OnCenter { pwm }
+                    | SampleTiming::OffCenter { pwm },
+                ) => Some(indices[pwm.as_str()]),
+                _ => None,
+            };
+        }
+        let include_inputs = |ancestors: &mut [bool], through_clocks: bool| {
+            let mut pending: Vec<_> = (0..blocks.len()).filter(|&i| ancestors[i]).collect();
+            while let Some(i) = pending.pop() {
+                if !through_clocks
+                    && (blocks[i].clock.is_some()
+                        || matches!(
+                            blocks[i].equation,
+                            Equation::Sampler | Equation::Pwm | Equation::DutyPwm { .. }
+                        ))
                 {
-                    for &driver in &blocks[index].inputs {
+                    continue;
+                }
+                for &driver in blocks[i].inputs.iter().chain(clock_inputs[i].iter()) {
+                    if !ancestors[driver] {
                         ancestors[driver] = true;
+                        pending.push(driver);
                     }
                 }
             }
         };
+        let mut drives_power = vec![false; blocks.len()];
+        for source in gates.values() {
+            drives_power[match *source {
+                GateSource::Comparator { output } => output,
+                GateSource::Pwm(id) => indices[id],
+            }] = true;
+        }
+        for &driver in resistance_inputs.values() {
+            drives_power[driver] = true;
+        }
+        include_inputs(&mut drives_power, true);
         let mut gate_inputs = vec![false; blocks.len()];
         for driver in gates.values() {
             if let GateSource::Comparator { output } = *driver {
                 gate_inputs[output] = true;
             }
         }
-        include_inputs(&mut gate_inputs);
+        include_inputs(&mut gate_inputs, false);
 
         let comparators: Vec<_> = blocks
             .iter()
@@ -648,7 +682,7 @@ impl<'a> Control<'a> {
         for &output in &comparators {
             let mut path = vec![false; blocks.len()];
             path[output] = true;
-            include_inputs(&mut path);
+            include_inputs(&mut path, false);
             comparator_paths.insert(
                 output,
                 path.iter()
@@ -661,7 +695,7 @@ impl<'a> Control<'a> {
         for &index in &comparators {
             ancestors[index] = true;
         }
-        include_inputs(&mut ancestors);
+        include_inputs(&mut ancestors, false);
         let mut step_limit: Option<(&str, f64)> = None;
         let mut search_sources = Vec::new();
         let mut nonlinear_blocks = vec![false; blocks.len()];
@@ -685,6 +719,30 @@ impl<'a> Control<'a> {
                 _ => {}
             }
         }
+        let physical_sources: Vec<_> = search_sources
+            .iter()
+            .copied()
+            .filter(|i| {
+                comparators.iter().any(|output| {
+                    drives_power[*output] && comparator_paths[output].binary_search(i).is_ok()
+                })
+            })
+            .collect();
+        let observation_sources = blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(i, block)| {
+                let monitor_input = search_sources.binary_search(&i).is_ok();
+                let observed_source = !drives_power[i]
+                    && block.clock.is_none()
+                    && matches!(
+                        block.equation,
+                        Equation::Step { .. } | Equation::Ramp { .. } | Equation::Carrier { .. }
+                    );
+                ((monitor_input || observed_source) && physical_sources.binary_search(&i).is_err())
+                    .then_some(i)
+            })
+            .collect();
         let nonlinear_search = comparators
             .iter()
             .copied()
@@ -728,8 +786,12 @@ impl<'a> Control<'a> {
             resistance_inputs,
             resistance_consumers,
             active,
+            observer_comparators: comparators.iter().any(|&i| !drives_power[i]),
+            drives_power,
             comparators,
             search_sources,
+            physical_sources,
+            observation_sources,
             comparator_paths,
             trial_inputs: ancestors,
             nonlinear_search,
@@ -744,15 +806,47 @@ impl<'a> Control<'a> {
         }))
     }
 
-    pub(super) fn next_event(&self, time: f64) -> f64 {
+    pub(super) fn drives_power(&self, index: usize) -> bool {
+        self.drives_power[index]
+    }
+
+    pub(super) fn has_observation_events(&self) -> bool {
+        self.observer_comparators
+            || !self.observation_sources.is_empty()
+            || self.blocks.iter().enumerate().any(|(i, block)| {
+                !self.drives_power[i]
+                    && (block.clock.is_some()
+                        || matches!(
+                            block.equation,
+                            Equation::Sampler | Equation::DutyPwm { .. } | Equation::Pwm
+                        ))
+            })
+    }
+
+    pub(super) fn has_monitor(&self) -> bool {
+        self.observer_comparators
+    }
+
+    pub(super) fn next_event(&self, time: f64, physical: bool) -> f64 {
         let ticks = self
             .blocks
             .iter()
-            .filter_map(|block| block.clock.as_ref())
+            .enumerate()
+            .filter(|(i, _)| self.drives_power[*i] == physical)
+            .filter_map(|(_, block)| block.clock.as_ref())
             .map(LocalClock::next)
-            .chain(self.samplers.iter().map(|sampler| sampler.clock.next()));
-        let corners = self
-            .search_sources
+            .chain(
+                self.samplers
+                    .iter()
+                    .filter(|s| self.drives_power[s.index] == physical)
+                    .map(|s| s.clock.next()),
+            );
+        let sources = if physical {
+            &self.physical_sources
+        } else {
+            &self.observation_sources
+        };
+        let corners = sources
             .iter()
             .map(|&index| self.blocks[index].equation.next_corner(time));
         ticks.chain(corners).fold(f64::INFINITY, f64::min)
@@ -787,8 +881,11 @@ impl<'a> Control<'a> {
         self.outputs[id]
     }
 
-    pub(super) fn set_pwm_output(&mut self, index: usize, high: bool) {
-        self.values[index] = u8::from(high) as f64;
+    pub(super) fn set_pwm_output(&mut self, index: usize, high: bool) -> bool {
+        let value = u8::from(high) as f64;
+        let changed = self.values[index] != value;
+        self.values[index] = value;
+        changed
     }
 
     pub(super) fn gate_high(&self, id: &str, index: usize, time: f64) -> Result<bool, Error> {
@@ -973,6 +1070,43 @@ impl<'a> Control<'a> {
         )
     }
 
+    pub(super) fn observe(
+        &mut self,
+        time: f64,
+        h: f64,
+        crossings: &[super::ComparatorEdge],
+        probe: &mut RightProbe<'a, '_>,
+        sense: impl FnMut(&str, RecordQuantity) -> f64,
+    ) -> Result<bool, Error> {
+        self.evaluate(
+            time,
+            h,
+            Evaluation::Observe,
+            false,
+            crossings,
+            Some(probe),
+            sense,
+        )
+    }
+
+    // Persist observation records and discrete observer clocks. Continuous
+    // integrator histories and every power-path block stay at the accepted point.
+    pub(super) fn retain_observations(&mut self, trial: &Self) {
+        for (i, block) in self.blocks.iter_mut().enumerate() {
+            if !self.drives_power[i] {
+                self.values[i] = trial.values[i];
+                if block.clock.is_some() || matches!(block.equation, Equation::DutyPwm { .. }) {
+                    block.clone_from(&trial.blocks[i]);
+                }
+            }
+        }
+        for (sampler, updated) in self.samplers.iter_mut().zip(&trial.samplers) {
+            if !self.drives_power[sampler.index] {
+                sampler.clone_from(updated);
+            }
+        }
+    }
+
     fn evaluate(
         &mut self,
         time: f64,
@@ -1000,6 +1134,7 @@ impl<'a> Control<'a> {
                 Equation::Sum(_) | Equation::Gain(_) | Equation::Limiter { .. }
             );
             if matches!(block.equation, Equation::Sampler | Equation::Pwm)
+                || evaluation == Evaluation::Observe && self.drives_power[index] && matches!(block.equation, Equation::Comparator)
                 || evaluation == Evaluation::Prepare && block.deferred
                 || evaluation == Evaluation::Finish && !block.deferred
                 // Comparator outputs are held during a trial. The earliest

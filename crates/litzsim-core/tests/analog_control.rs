@@ -1296,9 +1296,181 @@ fn slow_peak_contact_keeps_the_pwm_latch_on() {
     }
 }
 
+fn assert_common_trace_bits(base: &Waveform, observed: &Waveform) {
+    let cols: Vec<_> = base
+        .channels()
+        .iter()
+        .map(|c| column(observed, &c.name))
+        .collect();
+    let mut rows = observed.rows().peekable();
+    let mut expected = base.rows().peekable();
+    while let Some(first) = expected.peek() {
+        let time = first[0];
+        while rows.peek().is_some_and(|r| r[0] < time) {
+            rows.next();
+        }
+        let mut actual = Vec::new();
+        while rows.peek().is_some_and(|r| r[0] == time) {
+            let row = rows.next().unwrap();
+            actual.push(cols.iter().map(|&i| row[i].to_bits()).collect::<Vec<_>>());
+        }
+        let mut reference = Vec::new();
+        while expected.peek().is_some_and(|r| r[0] == time) {
+            reference.push(
+                expected
+                    .next()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.to_bits())
+                    .collect::<Vec<_>>(),
+            );
+        }
+        // An observer changing alone can add a second row at the same instant.
+        reference.dedup();
+        actual.dedup();
+        assert_eq!(actual, reference, "common channels at {time:e}");
+    }
+}
+
+#[test]
+fn observation_soc_preserves_sampled_ramp_and_step_integral_bits() {
+    for sample in [true, false] {
+        let threshold = if sample { 0.25 } else { 0.75 };
+        let zoh = |phase| json!({"type":"sampler","parameters":{"soc":{"mode":"fixed","frequency_Hz":100000,"phase":phase}},"record":{"output":true}});
+        let mut v = json!({
+            "version":5,"simulation":{"timeStep_s":1e-5,"stopTime_s":if sample {15e-6} else {11e-6}},"layout":{},
+            "parts":{"V":{"type":"dc","parameters":{"voltage_V":12}},"G":{"type":"ground","parameters":{}},
+            "Q":{"type":"nmos","parameters":{}},"R":{"type":"resistor","parameters":{"resistance_ohm":2.5}},
+            "VM":{"type":"voltmeter","parameters":{}},"C":{"type":"comparator","parameters":{},"record":{"output":true}},
+            "REF":{"type":"constant","parameters":{"value":threshold}}},
+            "nets":{"input":["V.p","Q.d"],"load":["Q.s","R.p","VM.p"],"gnd":["V.n","G.ref","R.n","VM.n"],
+            "gate":["C.out","Q.g"],"src":["SRC.out","OUT.in"],"plus":["OUT.out","C.plus"],"reference":["REF.out","C.minus"]}
+        });
+        v["parts"]["SRC"] = if sample {
+            json!({"type":"ramp","parameters":{"startTime_s":0,"slope_per_s":100000,"finalValue":4}})
+        } else {
+            json!({"type":"step","parameters":{"stepTime_s":1e-5,"before":0,"after":100000}})
+        };
+        v["parts"]["OUT"] = if sample {
+            zoh(0.0)
+        } else {
+            json!({"type":"integrator","parameters":{"initialValue":0,"min":0,"max":10}})
+        };
+        for id in ["SRC", "OUT"] {
+            v["parts"][id]["record"] = json!({"output":true});
+        }
+        let base = simulate(&document(&v), || false).unwrap();
+        v["parts"]["OBS"] = zoh(0.5);
+        v["nets"]["reference"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("OBS.in"));
+        let watch = simulate(&document(&v), || false).unwrap();
+        assert_common_trace_bits(&base, &watch);
+        let obs = column(&watch, "OBS_out");
+        assert_eq!(
+            watch.rows().rfind(|r| r[0] == 5e-6).unwrap()[obs],
+            threshold
+        );
+        assert_eq!(
+            watch.rows().last().unwrap()[column(&watch, "VM_V")],
+            if sample { 0.0 } else { 12.0 }
+        );
+        if sample {
+            // SRC drives the loop through a held input. Adding a comparator
+            // directly to SRC must not promote its off-grid corner to a loop tick.
+            v["parts"]["SRC"]["parameters"]["startTime_s"] = json!(2e-6);
+            let base = simulate(&document(&v), || false).unwrap();
+            v["parts"]["WATCH"] = v["parts"]["C"].clone();
+            v["nets"]["src"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("WATCH.plus"));
+            v["nets"]["reference"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("WATCH.minus"));
+            let watch = simulate(&document(&v), || false).unwrap();
+            assert_common_trace_bits(&base, &watch);
+            let edges = gate_edges(&watch, "WATCH_out");
+            assert_eq!(edges.len(), 1);
+            assert_eq!(edges[0].1, 1.0);
+            assert!((edges[0].0 - 4.5e-6).abs() < 1e-16);
+        }
+    }
+}
+
+#[test]
+fn rc_observation_reads_the_trial_voltage_without_committing_the_half_step() {
+    let mut v: Value = serde_json::from_str(include_str!("../../../examples/rc.litzsim")).unwrap();
+    v["simulation"] = json!({"timeStep_s":1e-5,"stopTime_s":15e-6});
+    for (id, part) in [
+        (
+            "VS",
+            json!({"type":"voltageSensor","parameters":{"gain":1}}),
+        ),
+        (
+            "H",
+            json!({"type":"sampler","parameters":{"soc":{"mode":"fixed","frequency_Hz":100000,"phase":1}},"record":{"output":true}}),
+        ),
+        (
+            "REF",
+            json!({"type":"constant","parameters":{"value":0.04956}}),
+        ),
+        (
+            "C",
+            json!({"type":"comparator","parameters":{},"record":{"output":true}}),
+        ),
+        ("Q", json!({"type":"nmos","parameters":{}})),
+        (
+            "LOAD",
+            json!({"type":"resistor","parameters":{"resistance_ohm":1000}}),
+        ),
+    ] {
+        v["parts"][id] = part;
+    }
+    for (net, pins) in [
+        ("output", vec!["VS.p"]),
+        ("ground", vec!["VS.n", "LOAD.n"]),
+        ("input", vec!["Q.d"]),
+    ] {
+        v["nets"][net]
+            .as_array_mut()
+            .unwrap()
+            .extend(pins.into_iter().map(|p| json!(p)));
+    }
+    for (net, pins) in [
+        ("load", ["Q.s", "LOAD.p"]),
+        ("gate", ["C.out", "Q.g"]),
+        ("sense", ["VS.out", "H.in"]),
+        ("held", ["H.out", "C.plus"]),
+        ("reference", ["REF.out", "C.minus"]),
+    ] {
+        v["nets"][net] = json!(pins);
+    }
+    let base = simulate(&document(&v), || false).unwrap();
+    v["parts"]["OBS"] = v["parts"]["H"].clone();
+    v["parts"]["OBS"]["parameters"]["soc"]["phase"] = json!(0.5);
+    v["nets"]["sense"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("OBS.in"));
+    let watch = simulate(&document(&v), || false).unwrap();
+    assert_common_trace_bits(&base, &watch);
+    v["simulation"]["timeStep_s"] = json!(5e-6);
+    let split = simulate(&document(&v), || false).unwrap();
+    let trial = watch.rows().rfind(|r| r[0] == 5e-6).unwrap();
+    let measured = split.rows().rfind(|r| r[0] == 5e-6).unwrap();
+    assert_eq!(
+        trial[column(&watch, "OBS_out")].to_bits(),
+        measured[column(&split, "VC_V")].to_bits()
+    );
+}
+
 #[test]
 fn monitor_corner_does_not_delay_the_gate_or_change_its_sample() {
     let end = 4.25e-6;
+    let mut baseline = None;
     for delta in [None, Some(0.02e-12), Some(0.3e-12)] {
         let mut v = buck(10, true, 1);
         v["simulation"]["stopTime_s"] = json!(PERIOD);
@@ -1327,6 +1499,17 @@ fn monitor_corner_does_not_delay_the_gate_or_change_its_sample() {
         assert!((edges[1].0 - end).abs() < 1e-16, "{delta:?}: {edges:?}");
         let z = column(&wave, "Z_out");
         assert!(wave.rows().all(|r| r[z] == 0.0));
+        if let Some(base) = &baseline {
+            assert_common_trace_bits(base, &wave);
+            let at = end + delta.unwrap();
+            let monitor = column(&wave, "OBS_out");
+            assert_eq!(
+                wave.rows().rfind(|r| (r[0] - at).abs() < 1e-20).unwrap()[monitor],
+                1.0
+            );
+        } else {
+            baseline = Some(wave);
+        }
     }
 }
 
