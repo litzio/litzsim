@@ -1055,7 +1055,7 @@ export function Editor({ ui, adapter }) {
   // `start` answers before the first progress report; times arrive with `status`.
   const timed = Boolean(run && Number.isFinite(run.simulatedTime) && run.stopTime > 0);
   const progress = timed ? Math.min(1, run.simulatedTime / run.stopTime) : 0;
-  const runStatus = !run ? null
+  const runStatus = runReason?.label ? <ui.Status tone="warning" label={runReason.label} /> : !run ? null
     : run.state === "running" ? <ui.Status tone="progress" label={`실행 중 ${Math.round(progress * 100)}%`} />
       : run.state === "stopping" ? <ui.Status tone="progress" label="중지하는 중" />
         : run.state === "completed" ? <ui.Status tone="ok" label="실행 완료" />
@@ -1102,7 +1102,7 @@ export function Editor({ ui, adapter }) {
   return <ui.ScreenLayout fillHeight
     description={`${fileName}${dirty ? " · 저장하지 않은 변경" : ""}`}
     status={runStatus}
-    actions={shownTab === "circuit" && <>
+    actions={shownTab === "circuit" && <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "var(--space-3)", minWidth: 0 }}>
       <ui.Button disabled={busy} onClick={newCircuit}>새 회로</ui.Button>
       <ui.Button disabled={busy} onClick={openCircuit}>열기</ui.Button>
       <div style={{ width: "6rem" }}>
@@ -1114,10 +1114,10 @@ export function Editor({ ui, adapter }) {
       </div>
       <ui.Button disabled={busy} onClick={save}>저장</ui.Button>
       <ui.Button disabled={busy || !history.length} onClick={undo}>되돌리기</ui.Button>
-      <ui.Button variant="default" disabled={busy || Boolean(runReason)} title={runReason || undefined}
+      <ui.Button variant="default" disabled={busy || Boolean(runReason)} title={runReason?.detail}
         aria-describedby={runReason ? "litzsim-run-reason" : undefined} onClick={startRun}>실행</ui.Button>
       <ui.Button disabled={!running || run.state === "stopping"} onClick={stopRun}>중지</ui.Button>
-    </>}>
+    </div>}>
     <ui.Notifications items={editorNotices(error, run, start)} />
     <div role="tablist" aria-label="LitzSim 보기" style={styles.tabs} onKeyDown={onTabKey}>
       {TABS.map(([id, text]) => {
@@ -1214,7 +1214,7 @@ export function Editor({ ui, adapter }) {
             {issues && <span style={{ color: "var(--id-color-warning)" }}>{issues}</span>}
             {running && <span style={{ width: "8rem" }}><ui.Progress value={timed ? progress : undefined} label="해석 진행" /></span>}
             {running && timed && <span>{`${formatTime(run.simulatedTime)} / ${formatTime(run.stopTime)}`}</span>}
-            {runReason && <span id="litzsim-run-reason" style={{ overflowWrap: "anywhere" }}>{runReason}</span>}
+            {runReason && <span id="litzsim-run-reason" style={{ overflowWrap: "anywhere" }}>{runReason.detail}</span>}
           </span>
         </footer>
       </section>

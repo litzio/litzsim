@@ -56,13 +56,25 @@ test("the run reason follows the core's missing task diagnostic through edits", 
   const file = `${root}examples/buck-voltage-loop.litzsim`;
   const opened = await call("inspect", { file });
   const settings = { running: false, file, hasParts: true };
-  const reason = sheet => runBlockReason({ ...settings, missingControlTaskParts: sheet.layout.missingControlTaskParts });
+  const reason = (sheet, overrides = {}) => runBlockReason({
+    ...settings, missingControlTaskParts: sheet.layout.missingControlTaskParts, ...overrides,
+  });
   const missing = await apply(opened, [{ op: "setControlTask", task: null }]);
-  assert.equal(reason(missing), "제어 블록(ERR, PI, PWM, REF, VS, ZOH_V)을 쓰려면 회로 속성에서 제어 태스크를 정하세요.");
+  assert.equal(reason(missing)?.label, "실행 불가 · 제어 태스크 필요");
+  assert.equal(reason(missing)?.detail, "제어 블록(ERR, PI, PWM, REF, VS, ZOH_V)을 쓰려면 회로 속성에서 제어 태스크를 정하세요.");
 
   const restored = await apply(missing, [{ op: "setControlTask", task: opened.document.simulation.controlTask }]);
-  assert.equal(reason(restored), "");
-  assert.equal(reason(await apply(await rc(), [])), "");
+  assert.equal(reason(restored), null);
+  assert.equal(reason(await apply(await rc(), [])), null);
+  assert.deepEqual(reason(restored, { file: null }), {
+    label: "실행 불가 · 저장 필요", detail: "새 회로는 저장한 뒤 실행할 수 있습니다.",
+  });
+  assert.deepEqual(reason(restored, { hasParts: false }), {
+    label: "실행 불가 · 빈 회로", detail: "회로가 비어 있습니다.",
+  });
+  assert.deepEqual(reason(missing, { running: true }), {
+    label: null, detail: "실행 중입니다. 중지한 뒤 다시 실행할 수 있습니다.",
+  });
 });
 
 test("circuit clipboard shortcuts leave editable controls and modified keys to the Host", () => {
