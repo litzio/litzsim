@@ -1,0 +1,104 @@
+use std::ffi::OsStr;
+
+const COMMANDS: &[(&str, &str, &str)] = &[
+    (
+        "serve",
+        "",
+        "Read newline-delimited JSON requests from stdin and reply on stdout.",
+    ),
+    (
+        "inspect",
+        "FILE --json",
+        "Read a circuit's document, revision, pins and measurement directions.",
+    ),
+    (
+        "layout",
+        "FILE --json",
+        "Read circuit geometry, including segments with terminals, from and to.",
+    ),
+    (
+        "apply",
+        "FILE --expect REV --ops OPS.json",
+        "Apply a UTF-8 JSON batch to a saved circuit. Get REV from inspect.\nUse litzsim apply --schema for the batch schema and examples.",
+    ),
+    (
+        "undo",
+        "FILE --expect AFTER --before BEFORE --previous SNAPSHOT",
+        "Restore the pre-edit snapshot using the receipt's afterRevision and beforeRevision.",
+    ),
+    (
+        "run",
+        "FILE OUT",
+        "Simulate synchronously and write the waveform to a new OUT file.\nThe JSON response includes channels and waveFile (OUT). Pass waveFile to measure.",
+    ),
+    (
+        "start",
+        "FILE",
+        "Start a background simulation. Pass the returned runDirectory to status.",
+    ),
+    (
+        "status",
+        "RUN_DIR",
+        "Read a background run's state. Measure it once the state is completed.",
+    ),
+    (
+        "stop",
+        "RUN_DIR",
+        "Request cancellation of a background run.",
+    ),
+    (
+        "pin",
+        "RUN_DIR",
+        "Keep a run when old results are automatically removed.",
+    ),
+    (
+        "unpin",
+        "RUN_DIR",
+        "Make a run eligible for automatic removal again.",
+    ),
+    (
+        "delete",
+        "RUN_DIR",
+        "Delete a finished run and its results.",
+    ),
+    (
+        "wave",
+        "RUN_DIR --channel NAME [--channel NAME ...] --from SECONDS --to SECONDS --pixels WIDTH",
+        "Read a waveform view from a completed background run.",
+    ),
+    (
+        "measure",
+        "WAVE_FILE|RUN_DIR --channel NAME [--channel NAME ...] --from SECONDS --to SECONDS",
+        "Measure the waveform file from run or a completed background run directory.\nRead channel names from run or runs. Interval statistics are average, rms,\nminimum and maximum in the channel's unit. Peak-to-peak is maximum minus minimum.",
+    ),
+    (
+        "runs",
+        "DIR|FILE",
+        "List background runs in a circuit folder or for a specific circuit file.",
+    ),
+];
+
+pub fn print(command: Option<&OsStr>) -> bool {
+    if let Some(command) = command {
+        let Some((name, args, description)) = COMMANDS.iter().find(|(name, _, _)| command == *name)
+        else {
+            return false;
+        };
+        println!("Usage: litzsim {}\n\n{description}", syntax(name, args));
+    } else {
+        println!("Usage: litzsim [--help | --version | COMMAND]\n\nCommands:");
+        for (name, args, _) in COMMANDS {
+            println!("  {}", syntax(name, args));
+        }
+        println!("\nUse litzsim COMMAND --help for command details.");
+    }
+    true
+}
+
+fn syntax(name: &str, args: &str) -> String {
+    if args.is_empty() {
+        name.into()
+    } else {
+        format!("{name} {args}")
+    }
+}

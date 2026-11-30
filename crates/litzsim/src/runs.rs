@@ -153,9 +153,7 @@ impl Runs {
         from: f64,
         to: f64,
     ) -> Result<waves::Measurement<'_>, Value> {
-        self.waveform(path)?
-            .measure(channels, from, to)
-            .map_err(|err| error("invalidWaveRequest", err.to_string()))
+        measure_waveform(self.waveform(path)?, channels, from, to)
     }
 
     fn waveform(&mut self, path: PathBuf) -> Result<&waves::Waveform, Value> {
@@ -171,6 +169,16 @@ impl Runs {
         }
         Ok(&self.wave.as_ref().expect("waveform loaded").1)
     }
+}
+
+pub fn measure_waveform<'a>(
+    wave: &'a waves::Waveform,
+    channels: &[String],
+    from: f64,
+    to: f64,
+) -> Result<waves::Measurement<'a>, Value> {
+    wave.measure(channels, from, to)
+        .map_err(|err| error("invalidWaveRequest", err.to_string()))
 }
 
 impl Drop for Runs {
@@ -1077,7 +1085,7 @@ fn error(code: &str, message: impl Into<String>) -> Value {
     json!({ "code": code, "message": message.into() })
 }
 
-fn io_error(err: impl std::fmt::Display) -> Value {
+pub fn io_error(err: impl std::fmt::Display) -> Value {
     error("ioError", err.to_string())
 }
 

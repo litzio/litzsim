@@ -65,6 +65,8 @@ LitzSim 화면은 오류와 경고를 회로도나 파형 위의 상자 대신 L
 
 Rust 1.89 이상에서 `cargo build --release`로 CLI를 빌드합니다. 아래 명령으로 작업 전 파일을 복사하고, JSON 편집 배치를 적용하고, 복사본으로 되돌릴 수 있습니다.
 
+`litzsim --help`는 명령 목록을, `litzsim COMMAND --help`는 각 명령의 사용법을 출력합니다. `litzsim apply --schema`의 JSON 응답에서 `schema`는 코어 편집 타입에서 생성한 JSON Schema입니다. `schema.examples`의 각 항목은 `--ops`에 넘길 JSON 배열 한 개입니다. 예제의 소자 ID와 좌표는 대상 회로의 `inspect`와 `layout` 결과에 맞춥니다.
+
 ```powershell
 $cli = ".\target\release\litzsim.exe"
 Copy-Item examples/buck.litzsim buck.litzsim
@@ -153,7 +155,12 @@ Windows에서 저장 경로 해석이나 교체가 접근 거부 또는 공유 �
 
 ## CLI로 회로 해석하기
 
-`litzsim run FILE OUT`은 RC·RLC·이상 벅의 과도응답을 계산하고 지정한 새 파일에 원본 파형을 저장합니다. 성공하면 행 수, 채널 이름과 단위, 종료 시각, `warnings` 배열을 JSON으로 출력합니다. 실행 예시는 `litzsim run examples/rc.litzsim rc.litzwave`입니다. 출력 경로는 하드 링크를 지원하는 파일시스템의 기존 폴더에 지정합니다. 기존 파일은 보존합니다.
+`litzsim run FILE OUT`은 RC·RLC·이상 벅의 과도응답을 계산하고 지정한 새 파일에 원본 파형을 저장합니다. 성공하면 `waveFile`에 출력 경로(`OUT`)를 담고, 행 수, 채널 이름과 단위, 종료 시각, `warnings` 배열을 JSON으로 출력합니다. 출력 경로는 하드 링크를 지원하는 파일시스템의 기존 폴더에 지정합니다. 기존 파일은 보존합니다.
+
+```powershell
+$result = & $cli run examples/rc.litzsim rc.litzwave | ConvertFrom-Json
+& $cli measure $result.waveFile --channel VC_V --from 0 --to 0.005
+```
 
 결과 파일의 시간은 증가하며, 같은 시각의 두 행은 그 시각의 불연속입니다. 앞 행이 왼쪽 극한, 뒤 행이 오른쪽 극한이고, 한 시각에 세 행 이상은 두지 않습니다. 해석은 PWM, 비교기 구동 NMOS 또는 시간 제어 스위치의 전환 시각을 기록할 때 그 직전 구간의 스위치 상태로 푼 행(왼쪽 극한) 뒤에 오른쪽 극한 행을 하나 더 기록합니다. 오른쪽 극한은 커패시터 전압과 인덕터 전류를 그대로 두고 다음 구간의 스위치 상태로 푼 값입니다. 예를 들어 벅의 하강 에지에서는 게이트 신호가 1에서 0으로, 다이오드 전류가 0에서 인덕터 전류로 바뀌고 인덕터 전류와 출력 전압은 같습니다. 저장 격자 밖의 에지에서도 오른쪽 극한을 풀어 회로 오류를 진단합니다. 저장 간격과 관계없이 이상 제약 충돌은 같은 시각에 진단합니다. 고정 듀티 PWM만 쓰는 회로에서 종료점에 PWM 에지가 있으면 오른쪽 해를 진단하고 왼쪽 행을 저장합니다.
 
@@ -304,7 +311,7 @@ $run = & $cli start buck-probe.litzsim | ConvertFrom-Json
 & $cli measure $run.runDirectory --channel VC_V --channel VP1_V --from 0.0002 --to 0.0008
 ```
 
-`measure`는 두 커서 시각 `from`, `to`(순서 무관)를 받아 신호별로 다음을 반환합니다.
+`measure`는 `run`으로 만든 파형 파일 또는 완료된 백그라운드 실행 폴더를 받습니다. 두 커서 시각 `from`, `to`(초, 순서 무관)를 받아 신호별로 다음을 반환합니다.
 
 - 각 시각에 가장 가까운 원본 행(`from`, `to`의 `row`, `t_s`, `value`)과 그 차이 `delta`(`to.value − from.value`). 같은 거리면 앞 행입니다.
 - 두 시각 사이 구간에서 원본 행을 직선으로 이은 파형의 평균 `average`, RMS `rms`, 최솟값 `minimum`, 최댓값 `maximum`.

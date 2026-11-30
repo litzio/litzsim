@@ -32,6 +32,85 @@ impl Drop for TestDirectory {
 }
 
 #[test]
+fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
+    let folder = TestDirectory::new("edit-help");
+    for (args, usage, detail) in [
+        (&["--help"][..], "Usage: litzsim [", "COMMAND --help"),
+        (
+            &["apply", "--help"],
+            "Usage: litzsim apply ",
+            "apply --schema",
+        ),
+        (&["status", "--help"], "Usage: litzsim status ", "completed"),
+        (&["run", "--help"], "Usage: litzsim run ", "waveFile"),
+        (
+            &["measure", "--help"],
+            "Usage: litzsim measure ",
+            "WAVE_FILE|RUN_DIR",
+        ),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_litzsim"))
+            .args(args)
+            .current_dir(&folder.0)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert!(output.stderr.is_empty());
+        let help = String::from_utf8(output.stdout).unwrap();
+        assert!(help.starts_with(usage) && help.contains(detail), "{help}");
+    }
+    let response = folder.run(&["apply", "--schema"], true);
+    let schema = &response["schema"];
+    assert_eq!(schema["type"], "array");
+    let variants = schema["$defs"]["Operation"]["oneOf"].as_array().unwrap();
+    let cases = [
+        (
+            "buck.litzsim",
+            include_str!("../../../examples/buck.litzsim"),
+            "setParameter",
+            &["op", "id", "key", "value"][..],
+        ),
+        (
+            "rc.litzsim",
+            include_str!("../../../examples/rc.litzsim"),
+            "insertInBranch",
+            &["op", "type", "terminals", "from", "to"],
+        ),
+    ];
+    for (file, document, op, required) in cases {
+        let variant = variants
+            .iter()
+            .find(|item| item["properties"]["op"]["const"] == op)
+            .unwrap();
+        assert_eq!(variant["required"], json!(required));
+        let example = schema["examples"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|batch| batch[0]["op"] == op)
+            .unwrap();
+        std::fs::write(folder.0.join(file), document).unwrap();
+        std::fs::write(folder.0.join("ops.json"), example.to_string()).unwrap();
+        let inspected = folder.run(&["inspect", file, "--json"], true);
+        let applied = folder.run(
+            &[
+                "apply",
+                file,
+                "--expect",
+                inspected["revision"].as_str().unwrap(),
+                "--ops",
+                "ops.json",
+            ],
+            true,
+        );
+        assert_ne!(
+            applied["receipt"]["beforeRevision"],
+            applied["receipt"]["afterRevision"]
+        );
+    }
+}
+
+#[test]
 fn probe_requires_ground_before_run_admission_and_reports_an_unconnected_pin() {
     let directory = TestDirectory::new("probe-diagnostics");
     let file = directory.0.join("probe.litzsim");
@@ -1471,21 +1550,27 @@ fn managed_buck_wave_matches_the_original_rows_and_failed_runs_have_no_wave() {
     // Cursor rows and interval statistics, against the rows joined by lines.
     let cursors = [rows[peak][0] - 3.3e-7, rows[rows.len() / 2][0] + 1.0e-8];
     let (a, b) = (cursors[0].min(cursors[1]), cursors[0].max(cursors[1]));
-    let measured = folder.run(
-        &[
-            "measure",
-            run,
-            "--channel",
-            "L1_A",
-            "--channel",
-            "VC_V",
-            "--from",
-            &a.to_string(),
-            "--to",
-            &b.to_string(),
-        ],
-        true,
-    );
+    let measure = |input| {
+        folder.run(
+            &[
+                "measure",
+                input,
+                "--channel",
+                "L1_A",
+                "--channel",
+                "VC_V",
+                "--from",
+                &a.to_string(),
+                "--to",
+                &b.to_string(),
+            ],
+            true,
+        )
+    };
+    let measured = measure(run);
+    let direct = folder.run(&["run", "buck.litzsim", "buck output.litzwave"], true);
+    assert_eq!(direct["waveFile"], "buck output.litzwave");
+    assert_eq!(measured, measure(direct["waveFile"].as_str().unwrap()));
     assert_eq!(measured["timeRange"], json!([a, b]));
     assert_eq!(measured["deltaTime_s"], b - a);
     assert_eq!(measured["frequency_Hz"], 1.0 / (b - a));
