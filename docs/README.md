@@ -15,6 +15,7 @@
 | [피드백 제어](spikes/2026-11-26-feedback-control.md) | 현황 진단 · 설계 결정 | 이중루프 벅 제어에 무엇이 부족하고, 센서·샘플 갱신을 어떤 순서로 만드는가? |
 | [웹 회로 편집기 아키텍처](spikes/2026-11-26-web-editor-architecture.md) | 전환 설계 | 단독 앱과 Litzio에서 편집 연산·실행·파형 화면을 어떻게 공유하는가? |
 | [웹 파형 표시 스파이크](spikes/2026-11-26-web-waveform-spike.md) | 로컬 성능·정확도 측정 | 1,000만 행의 첫 표시와 입력 응답이 기준을 충족하는가? |
+| [리치오 비서 CLI 시험](spikes/2026-11-30-assistant-cli-trial.md) | 실제 Host 검증 | 비서가 동봉 CLI로 저장 회로를 편집하고 실행 결과를 측정할 수 있는가? |
 | [Litzio에서 LitzSim 사용성](spikes/2026-11-26-litzio-plugin-spike.md) | 검증 스파이크 | 실제 Host에서 편집·실행·파형 보기와 편집 지연 기준을 충족하는가? |
 | [공동 회로 편집](spikes/2026-11-25-circuit-editor.md) | 설계 탐색 · GUI 선행 시제품 | 사람이 선택한 배선과 AI가 편집한 단자가 어떻게 일치하는가? |
 | [논문용 회로도 품질 조사](spikes/2026-11-25-schematic-publication-audit.md) | 현황 진단 · 출판 품질 기준 | RC·벅·2상 PFC 도면에서 어떤 표기와 출력 품질을 보완해야 하는가? |

@@ -72,6 +72,7 @@ fn package_plugin() -> Result<(), Box<dyn Error>> {
     ] {
         fs::copy(source.join(file), output.join(file))?;
     }
+    fs::copy(source.join("bin/SKILL.md"), bin.join("SKILL.md"))?;
     let manifest = "litzio-plugin.json";
     let mut config: Value = serde_json::from_slice(&fs::read(source.join(manifest))?)?;
     config["version"] = json!(env!("CARGO_PKG_VERSION"));
