@@ -179,6 +179,13 @@ test("every searchable library tile uses the same geometry as placing that part"
   assert.deepEqual(matches("듀티 입력"), ["dutyPwm"]);
   assert.deepEqual(matches("캐리어"), ["carrier"]);
   assert.deepEqual(matches("comparator"), ["comparator"]);
+  assert.deepEqual(matches("가변저항"), ["variableResistor"]);
+  const variable = await apply(blank, [{ op: "add", type: "variableResistor", grid: [0, 0] }]);
+  assert.deepEqual(variable.document.parts.VR1.parameters, {});
+  assert.equal(variable.layout.pins["VR1.r"].signalDirection, "input");
+  for (const pin of ["p", "n"]) {
+    assert.equal(variable.layout.pins[`VR1.${pin}`].signalDirection, undefined);
+  }
   const comparator = await apply(blank, [{ op: "add", type: "comparator", grid: [0, 0] }]);
   for (const [name, y] of [["plus", -32], ["minus", 32]]) {
     const terminal = comparator.layout.pins[`CMP1.${name}`];
@@ -377,7 +384,7 @@ test("new control and switch types use the same display names in the library and
   const { layout } = await apply(await rc(), []);
   const entries = libraryCategories(layout).flatMap(group => group.parts);
   for (const [type, label] of [
-    ["integrator", "적분기"], ["pi", "PI 제어기"], ["dutyPwm", "듀티 입력 PWM"], ["carrier", "캐리어"], ["comparator", "비교기"], ["timedSwitch", "시간 스위치"],
+    ["integrator", "적분기"], ["pi", "PI 제어기"], ["dutyPwm", "듀티 입력 PWM"], ["carrier", "캐리어"], ["comparator", "비교기"], ["timedSwitch", "시간 스위치"], ["variableResistor", "가변저항"],
   ]) {
     assert.equal(entries.find(part => part.type === type)?.label, label);
     assert.equal(partLabel(type), label);

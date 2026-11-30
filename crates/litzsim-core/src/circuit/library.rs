@@ -111,6 +111,7 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
             ],
         ),
         "resistor" => (&["p", "n"], &[("resistance_ohm", 1000.0)]),
+        "variableResistor" => (&["p", "n", "r"], &[]),
         "inductor" => (
             &["p", "n"],
             &[("inductance_H", 1e-3), ("initialCurrent_A", 0.0)],
@@ -200,6 +201,7 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
         // The body diode's anode is at S and cathode at D.
         "nmos" => &[[0, -1], [-1, 0], [0, 1]],
         "resistor" | "inductor" | "ammeter" => &[[-1, 0], [1, 0]],
+        "variableResistor" => &[[-1, 0], [1, 0], [0, -1]],
         "diode" => &[[0, 1], [0, -1]],
         "voltageSensor" => &[[0, -1], [0, 1], [1, 0]],
         "currentSensor" => &[[-1, 0], [1, 0], [0, -1]],
@@ -215,6 +217,7 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
     let id_prefix = match kind {
         "dc" | "sine" => "V",
         "resistor" => "R",
+        "variableResistor" => "VR",
         "inductor" => "L",
         "capacitor" => "C",
         "ground" => "GND",
@@ -247,9 +250,8 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
         measurement,
         recording_pins: match kind {
             "nmos" => Some(["d", "s"]),
-            "dc" | "sine" | "resistor" | "inductor" | "capacitor" | "diode" | "timedSwitch" => {
-                Some([pins[0], pins[1]])
-            }
+            "dc" | "sine" | "resistor" | "variableResistor" | "inductor" | "capacitor"
+            | "diode" | "timedSwitch" => Some([pins[0], pins[1]]),
             _ => None,
         },
         id_prefix,
@@ -266,6 +268,7 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
             "dutyPwm" => &[SignalOutput, SignalInput],
             "comparator" => &[SignalInput, SignalInput, SignalOutput],
             "nmos" => &[Electrical, SignalInput, Electrical],
+            "variableResistor" => &[Electrical, Electrical, SignalInput],
             _ => &[],
         },
     })

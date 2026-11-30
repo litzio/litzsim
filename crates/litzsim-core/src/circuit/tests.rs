@@ -912,6 +912,9 @@ fn pwm_clock_references_follow_rename_and_survive_save_and_undo() {
     let reopened = open(&file).unwrap().document;
     assert_eq!(renamed.to_bytes(), reopened.to_bytes());
     let data = json!(reopened);
+    assert_eq!(data["parts"]["VR1"]["type"], "variableResistor");
+    assert_eq!(data["parts"]["VR1"]["parameters"], json!({}));
+    assert_eq!(data["nets"]["load_command"], json!(["LOAD.out", "VR1.r"]));
     assert_eq!(data["simulation"]["controlTask"]["pwm"], "Carrier");
     assert_eq!(
         data["parts"]["ZOH_I"]["parameters"]["soc"]["pwm"],

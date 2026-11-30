@@ -7,7 +7,7 @@
   {
     "file": "buck-dual-loop.litzsim",
     "title": "폐루프(이중루프) 벅 컨버터",
-    "description": "PWM 게이트 신호와 전압·전류 제어 루프의 소프트스타트 및 부하 계단 응답을 관찰합니다."
+    "description": "전압·전류 제어 루프의 소프트스타트와 가변저항의 6 ms 부하 계단 응답을 관찰합니다."
   },
   {
     "file": "buck-analog-open-loop.litzsim",

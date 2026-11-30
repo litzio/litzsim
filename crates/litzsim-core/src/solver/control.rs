@@ -313,6 +313,13 @@ fn midpoint(on: bool, duty: f64) -> f64 {
     if on { duty / 2.0 } else { (1.0 + duty) / 2.0 }
 }
 
+fn resistance_error(id: &str, value: f64, time: f64) -> Error {
+    Error::invalid(
+        id,
+        format!("{id}.r requires a positive, finite resistance, got {value} Ω at {time} s"),
+    )
+}
+
 struct Sampler {
     index: usize,
     clock: SampleClock,
@@ -341,6 +348,8 @@ pub(super) struct Control<'a> {
     probes: Vec<(&'a str, usize)>,
     outputs: BTreeMap<&'a str, usize>,
     gates: BTreeMap<&'a str, GateSource<'a>>,
+    resistance_inputs: BTreeMap<&'a str, usize>,
+    resistance_consumers: BTreeMap<usize, &'a str>,
     step_control: bool,
     task_control: bool,
     clock: TickClock,
@@ -372,25 +381,36 @@ impl<'a> Control<'a> {
             }
         }
         let mut gates = BTreeMap::new();
-        for (id, part) in &circuit.parts {
-            if part.kind != "nmos" {
-                continue;
-            }
-            let terminal = format!("{id}.g");
+        let mut resistance_inputs = BTreeMap::new();
+        let mut resistance_consumers = BTreeMap::new();
+        let signal_input = |id: &str, pin: &str, expected: &str| {
+            let terminal = format!("{id}.{pin}");
             let net = connections.net_of(&terminal);
-            let driver = net
-                .and_then(|net| drivers.get(net))
+            net.and_then(|net| drivers.get(net))
                 .copied()
                 .ok_or_else(|| {
                     let error = Error::invalid(
                         id,
-                        format!("Unconnected signal input {terminal}: expected a gate driver"),
+                        format!("Unconnected signal input {terminal}: expected {expected}"),
                     );
                     match net {
                         Some(net) => connections.nets[net].describe_labels(error, false),
                         None => error,
                     }
-                })?;
+                })
+        };
+        for (id, part) in &circuit.parts {
+            if part.kind == "variableResistor" {
+                let driver = signal_input(id, "r", "a signal output")?;
+                resistance_inputs.insert(id.as_str(), driver);
+                resistance_consumers.entry(driver).or_insert(id.as_str());
+                continue;
+            }
+            if part.kind != "nmos" {
+                continue;
+            }
+            let terminal = format!("{id}.g");
+            let driver = signal_input(id, "g", "a gate driver")?;
             let (source_id, source) = parts[driver];
             let source = match source.kind.as_str() {
                 "pwm" | "dutyPwm" => GateSource::Pwm(source_id),
@@ -443,7 +463,8 @@ impl<'a> Control<'a> {
                 ));
             }
         }
-        let task_control = !step_control && parts.iter().any(|(_, part)| part.kind != "pwm");
+        let task_control = !step_control
+            && (!resistance_inputs.is_empty() || parts.iter().any(|(_, part)| part.kind != "pwm"));
         let clock = task_clock(document)?;
         let mut blocks = Vec::new();
         let mut samplers = Vec::new();
@@ -455,20 +476,7 @@ impl<'a> Control<'a> {
                 .into_iter()
                 .filter(|(_, _, kind)| *kind == PinKind::SignalInput)
             {
-                let terminal = format!("{id}.{pin}");
-                let net = connections.net_of(&terminal);
-                let driver = net.and_then(|net| drivers.get(net));
-                let driver = driver.ok_or_else(|| {
-                    let error = Error::invalid(
-                        id,
-                        format!("Unconnected signal input {terminal}: expected a signal output"),
-                    );
-                    match net {
-                        Some(net) => connections.nets[net].describe_labels(error, false),
-                        None => error,
-                    }
-                })?;
-                inputs.push(*driver);
+                inputs.push(signal_input(id, &pin, "a signal output")?);
             }
             if part.record.output {
                 recorded.push(blocks.len());
@@ -522,6 +530,8 @@ impl<'a> Control<'a> {
             probes,
             outputs: indices,
             gates,
+            resistance_inputs,
+            resistance_consumers,
             step_control,
             task_control,
             clock,
@@ -531,7 +541,7 @@ impl<'a> Control<'a> {
         }))
     }
 
-    fn next_task(&self) -> f64 {
+    pub(super) fn next_task(&self) -> f64 {
         self.clock.time(self.tick)
     }
 
@@ -560,6 +570,19 @@ impl<'a> Control<'a> {
 
     pub(super) fn gate(&self, id: &str) -> GateSource<'a> {
         self.gates[id]
+    }
+
+    pub(super) fn resistance_input(&self, id: &str) -> usize {
+        self.resistance_inputs[id]
+    }
+
+    pub(super) fn resistance(&self, id: &str, index: usize, time: f64) -> Result<f64, Error> {
+        let value = self.values[index];
+        if value.is_finite() && value > 0.0 {
+            Ok(value)
+        } else {
+            Err(resistance_error(id, value, time))
+        }
     }
 
     pub(super) fn output_index(&self, id: &str) -> usize {
@@ -592,7 +615,7 @@ impl<'a> Control<'a> {
     }
 
     pub(super) fn initially_known(&self, index: usize) -> bool {
-        self.due(0.0) && !self.blocks[index].deferred
+        (self.step_control || self.due(0.0)) && !self.blocks[index].deferred
     }
 
     pub(super) fn preserve_pwm_inputs(&mut self, id: &str) {
@@ -664,6 +687,9 @@ impl<'a> Control<'a> {
         for (index, value) in self.captures.drain(..) {
             let block = &self.blocks[index];
             if !value.is_finite() {
+                if let Some(id) = self.resistance_consumers.get(&index) {
+                    return Err(resistance_error(id, value, time));
+                }
                 return Err(Error::invalid(
                     block.id,
                     format!("Non-finite sampler output at {time} s"),
@@ -800,6 +826,9 @@ impl<'a> Control<'a> {
                 Equation::Sampler | Equation::Pwm => unreachable!("outputs updated separately"),
             };
             if !value.is_finite() {
+                if let Some(id) = self.resistance_consumers.get(&index) {
+                    return Err(resistance_error(id, value, time));
+                }
                 return Err(Error::invalid(
                     block.id,
                     format!("Non-finite control output at {time} s"),

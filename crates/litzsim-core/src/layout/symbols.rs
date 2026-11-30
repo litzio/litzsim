@@ -187,6 +187,12 @@ fn strokes(kind: &str) -> Vec<Stroke> {
             [16, 0],
             [32, 0],
         ])],
+        "variableResistor" => {
+            let mut body = strokes("resistor");
+            body.push(line(&[[0, -32], [0, -17], [-12, -17], [12, 12]]));
+            body.push(line(&[[3, 10], [12, 12], [12, 3]]));
+            body
+        }
         "inductor" => {
             let mut strokes = vec![line(&[[-32, 0], [-24, 0]])];
             strokes.extend([-18, -6, 6, 18].map(|x| Stroke::UpperArc {
@@ -566,6 +572,22 @@ pub(super) fn geometry<'a>(
             ));
         }
     }
+    if kind == "variableResistor" {
+        for (pin, mark, delta) in [
+            ("p", "p", [5, 11]),
+            ("n", "n", [-5, 11]),
+            ("r", "r", [-9, 6]),
+        ] {
+            let [x, y] = offset(pin);
+            labels.push(caption(
+                id,
+                LabelKind::Terminal,
+                mark.into(),
+                Some(pin),
+                at([x + delta[0], y + delta[1]]),
+            ));
+        }
+    }
     let mut current_arrow = None;
     let mut meter_mark = match kind {
         "pi" => Some(MeterMark {
@@ -612,8 +634,10 @@ pub(super) fn geometry<'a>(
         }
     }
 
-    let horizontal = (matches!(kind, "resistor" | "ammeter" | "inductor" | "currentSensor")
-        || (measurement.is_none() && CONTROL_SYMBOLS.contains(&kind)))
+    let horizontal = (matches!(
+        kind,
+        "resistor" | "variableResistor" | "ammeter" | "inductor" | "currentSensor"
+    ) || (measurement.is_none() && CONTROL_SYMBOLS.contains(&kind)))
         ^ (placement.rotation.unwrap_or_default() % 180 != 0);
     let width = 10 * id.len() as i64 + 4;
     let value = value_text(&part);

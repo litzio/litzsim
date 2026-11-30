@@ -103,6 +103,16 @@ pub fn simulate_with_warnings(
             _ => None,
         })
         .collect();
+    let variable_resistors: Vec<_> = devices
+        .iter()
+        .enumerate()
+        .filter_map(|(index, device)| match device.kind {
+            Kind::Resistance {
+                input: Some(input), ..
+            } => Some((index, input)),
+            _ => None,
+        })
+        .collect();
     let sampled_clocks: Vec<_> = clocks
         .iter()
         .enumerate()
@@ -158,6 +168,7 @@ pub fn simulate_with_warnings(
                 initial_pending.push((id, clock, input));
             }
         }
+        update_resistances(&mut devices, &variable_resistors, control, 0.0, true)?;
     }
 
     let (mut tick, mut time, mut previous) = (0_u64, 0.0, 0.0);
@@ -192,6 +203,7 @@ pub fn simulate_with_warnings(
             if control.step_control() {
                 changed |= update_comparator_gates(&mut devices, control, time)?;
             }
+            changed |= update_resistances(&mut devices, &variable_resistors, control, time, false)?;
             if changed {
                 for device in &mut devices {
                     device.driven = false;
@@ -224,6 +236,7 @@ pub fn simulate_with_warnings(
         let mut control_changed = false;
         let mut sampled_switching = false;
         let mut comparator_switching = false;
+        let mut resistance_changed = false;
         if time != 0.0
             && let Some(control) = &mut control
         {
@@ -231,6 +244,8 @@ pub fn simulate_with_warnings(
             if control.step_control() {
                 control_changed = control.run_step(time, h, at_stop, read)?;
                 comparator_switching = update_comparator_gates(&mut devices, control, time)?;
+                resistance_changed =
+                    update_resistances(&mut devices, &variable_resistors, control, time, false)?;
             } else {
                 // The duty latch can schedule a new SOC at this same boundary.
                 // Keep its input from before either the known SOCs or the task run.
@@ -240,7 +255,8 @@ pub fn simulate_with_warnings(
                     }
                 }
                 control_changed |= control.capture(time, at_stop, read)?;
-                if control.due(time) {
+                let task_time = control.due(time).then(|| control.next_task());
+                if task_time.is_some() {
                     control_changed |= control.run_task(false, at_stop, read)?;
                 }
                 // The task can set duty for a carrier that starts at this endpoint.
@@ -259,6 +275,15 @@ pub fn simulate_with_warnings(
                 // Its SOC is known only after the duty latch.
                 if latched {
                     control_changed |= control.capture_after_latch(time, at_stop, read)?;
+                }
+                if let Some(task_time) = task_time {
+                    resistance_changed = update_resistances(
+                        &mut devices,
+                        &variable_resistors,
+                        control,
+                        task_time,
+                        false,
+                    )?;
                 }
             }
         }
@@ -317,6 +342,7 @@ pub fn simulate_with_warnings(
         let switching = timed_edge
             || comparator_switching
             || sampled_switching
+            || resistance_changed
             || clocks
                 .iter()
                 .any(|clock| clock.fixed_switches(sample.interior, right));
@@ -382,6 +408,29 @@ fn update_comparator_gates(
         }
     }
     Ok(switched)
+}
+
+fn update_resistances(
+    devices: &mut [Device<'_>],
+    resistors: &[(usize, usize)],
+    control: &Control<'_>,
+    time: f64,
+    known_only: bool,
+) -> Result<bool, Error> {
+    let mut changed = false;
+    for &(index, input) in resistors {
+        if known_only && !control.initially_known(input) {
+            continue;
+        }
+        let device = &mut devices[index];
+        let Kind::Resistance { ohms, .. } = &mut device.kind else {
+            unreachable!("variable resistor");
+        };
+        let next = control.resistance(device.id, input, time)?;
+        changed |= next != *ohms;
+        *ohms = next;
+    }
+    Ok(changed)
 }
 
 fn sense(devices: &[Device<'_>], x: &[f64], id: &str, quantity: RecordQuantity) -> f64 {
@@ -587,7 +636,7 @@ impl SampledDuty {
 }
 
 enum Kind {
-    Resistance(f64),
+    Resistance { ohms: f64, input: Option<usize> },
     Capacitor(f64, f64),
     Inductor(f64, f64),
     Dc(f64),
@@ -645,7 +694,7 @@ impl Device<'_> {
     fn signal(&self, quantity: RecordQuantity, x: &[f64]) -> f64 {
         match (quantity, &self.kind) {
             (RecordQuantity::Voltage, _) => self.voltage(x),
-            (RecordQuantity::Current, Kind::Resistance(ohm)) => self.voltage(x) / ohm,
+            (RecordQuantity::Current, Kind::Resistance { ohms, .. }) => self.voltage(x) / ohms,
             (RecordQuantity::Current, _) => x[self.branch()],
             (RecordQuantity::Output, _) => unreachable!("control output is evaluated separately"),
         }
@@ -789,6 +838,16 @@ fn assemble<'a>(
                 },
             };
             Kind::Nmos(gate)
+        } else if part.kind == "variableResistor" {
+            Kind::Resistance {
+                // Sensor-dependent commands start open for the initial sensor read.
+                ohms: f64::INFINITY,
+                input: Some(
+                    control
+                        .expect("resistor has a control output")
+                        .resistance_input(id),
+                ),
+            }
         } else {
             device_kind(id, part)?
         };
@@ -801,8 +860,8 @@ fn assemble<'a>(
                 (p, Some(n))
             }
         };
-        let branch =
-            (!matches!(kind, Kind::Resistance(_) | Kind::Voltmeter)).then(|| take_index(&mut size));
+        let branch = (!matches!(kind, Kind::Resistance { .. } | Kind::Voltmeter))
+            .then(|| take_index(&mut size));
         let record = Record {
             voltage: part.record.voltage || (!is_control && matches!(kind, Kind::Voltmeter)),
             current: part.record.current || (!is_control && matches!(kind, Kind::Ammeter)),
@@ -853,7 +912,7 @@ fn source_paths(devices: &mut [Device<'_>], step: f64) -> Vec<Warning> {
                 let next = if *a == previous { *b } else { *a };
                 let device = &devices[next];
                 match device.kind {
-                    Kind::Resistance(ohm) => resistance += ohm,
+                    Kind::Resistance { ohms, input: None } => resistance += ohms,
                     Kind::Ammeter => {}
                     _ => break,
                 }
@@ -933,7 +992,10 @@ fn device_kind(id: &str, part: &Part) -> Result<Kind, Error> {
         }
     };
     Ok(match part.kind.as_str() {
-        "resistor" => Kind::Resistance(positive("resistance_ohm")?),
+        "resistor" => Kind::Resistance {
+            ohms: positive("resistance_ohm")?,
+            input: None,
+        },
         "capacitor" => Kind::Capacitor(positive("capacitance_F")?, param("initialVoltage_V")),
         "inductor" => Kind::Inductor(positive("inductance_H")?, param("initialCurrent_A")),
         "dc" => Kind::Dc(param("voltage_V")),
@@ -1077,7 +1139,7 @@ fn resolve_zero_pivot(
     let ideal_voltage = |device: &Device<'_>| {
         !device.is_open_switch()
             && match device.kind {
-                Kind::Resistance(_) | Kind::Voltmeter => false,
+                Kind::Resistance { .. } | Kind::Voltmeter => false,
                 Kind::Inductor(..) => open_inductors.contains(&device.branch()),
                 Kind::Capacitor(..) => {
                     h == 0.0 && device.series_resistance == 0.0 && !free_initial_capacitor(device)
@@ -1097,7 +1159,14 @@ fn resolve_zero_pivot(
             !device.is_open_switch()
                 && !initial_inductor_current(device)
                 && !free_initial_capacitor(device)
-                && !matches!(device.kind, Kind::Voltmeter)
+                && !matches!(
+                    device.kind,
+                    Kind::Voltmeter
+                        | Kind::Resistance {
+                            ohms: f64::INFINITY,
+                            ..
+                        }
+                )
         };
         if !connects {
             continue;
@@ -1280,8 +1349,8 @@ fn stamp(
     let (p, n) = (device.p, device.n);
     match device.kind {
         Kind::Voltmeter => return,
-        Kind::Resistance(resistance) => {
-            let g = 1.0 / resistance;
+        Kind::Resistance { ohms, .. } => {
+            let g = 1.0 / ohms;
             system.add(p, p, g);
             system.add(p, n, -g);
             system.add(n, p, -g);
@@ -1319,7 +1388,7 @@ fn stamp(
             sine_voltage(amplitude, frequency, time),
         ),
         Kind::Ammeter | Kind::Diode | Kind::Nmos(_) | Kind::TimedSwitch(_) => (true, 0.0, 0.0),
-        Kind::Voltmeter | Kind::Resistance(_) => unreachable!(),
+        Kind::Voltmeter | Kind::Resistance { .. } => unreachable!(),
     };
     if voltage {
         system.add(k, p, 1.0);
