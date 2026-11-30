@@ -344,6 +344,12 @@ $run = & $cli start buck-probe.litzsim | ConvertFrom-Json
 
 상주 CLI의 `sourcePreview` 요청에는 `partId`와 작업본 `document` 또는 회로 경로 `file`을 보냅니다. 응답의 `points`는 `[시각(초), 값]` 쌍이며, `events`는 표시할 사건의 `time`(초)과 `kind`를 담습니다. `unit`은 전압 `V`, 제어 출력 `1`, 스위치 상태 `state`(열림 0, 닫힘 1)입니다. `holdSamples`가 참이면 각 값을 다음 점까지 유지하고, `decimated`가 참이면 제어 샘플 일부가 생략되었습니다.
 
+## 기본 예제
+
+플러그인 패키지에는 [개루프 벅 컨버터](examples/buck.litzsim)와 [폐루프(이중루프) 벅 컨버터](examples/buck-dual-loop.litzsim)가 항상 포함됩니다. 앞으로 기능을 추가할 때는 해당 기능을 보여 주는 예제도 함께 담습니다.
+
+회로 화면 위의 **예제**에서 선택하면 저장하지 않은 새 회로가 열립니다. 현재 회로에 저장하지 않은 변경이 있으면 열기 전에 확인합니다. 실행하려면 먼저 사용자 폴더에 저장하세요. 설치 폴더의 예제 원본은 그대로 유지되며 실행 결과는 저장한 회로 쪽에 생성됩니다.
+
 ## 외부 PC에서 설치하기
 
 LitzSim 화면은 SDK 0.23.0을 포함한 Litzio가 필요합니다. Windows x64에 Rust가 없다면 [rustup](https://rustup.rs/)을 설치합니다. PowerShell에서 저장소를 복제하고 기본 Rust 툴체인으로 플러그인을 빌드합니다.
@@ -356,7 +362,7 @@ cargo xtask plugin
 
 1. Litzio에서 **설정 → 플러그인 → 플러그인 추가…**를 열고, 명령이 출력한 `target/plugin/litzsim/` 폴더를 선택합니다.
 2. 목록에서 **LitzSim**을 켜고 **신뢰하고 켜기**를 선택합니다.
-3. 작업 막대에서 **LitzSim**을 열고 빈 새 회로와 부품 라이브러리가 표시되는지 확인합니다. 회로를 열거나 저장하려면 Litzio에서 회로 폴더를 먼저 엽니다.
+3. 작업 막대에서 **LitzSim**을 열고 빈 새 회로와 부품 라이브러리가 표시되는지 확인합니다. **예제**에서 패키지에 포함된 두 기본 회로를 열 수 있습니다. 디스크에서 회로를 열거나 저장하려면 Litzio에서 회로 폴더를 먼저 엽니다.
 
 ### `link.exe`를 찾을 수 없을 때
 

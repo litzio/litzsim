@@ -1,0 +1,12 @@
+[
+  {
+    "file": "buck.litzsim",
+    "title": "개루프 벅 컨버터",
+    "description": "고정 듀티로 스위칭하며 출력 전압과 인덕터 전류를 관찰합니다."
+  },
+  {
+    "file": "buck-dual-loop.litzsim",
+    "title": "폐루프(이중루프) 벅 컨버터",
+    "description": "전압·전류 제어 루프의 소프트스타트와 부하 계단 응답을 관찰합니다."
+  }
+]
