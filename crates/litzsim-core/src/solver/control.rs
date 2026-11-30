@@ -447,8 +447,9 @@ pub(super) struct Control<'a> {
     active: bool,
     comparators: Vec<usize>,
     search_sources: Vec<usize>,
+    comparator_paths: BTreeMap<usize, Vec<usize>>,
     trial_inputs: Vec<bool>,
-    nonlinear_search: bool,
+    nonlinear_search: Vec<usize>,
     initial_probe_scale: f64,
     step_limit: Option<(&'a str, f64)>,
     late_affected: Vec<bool>,
@@ -641,6 +642,21 @@ impl<'a> Control<'a> {
                 matches!(block.equation, Equation::Comparator).then_some(index)
             })
             .collect();
+        // Follow continuous inputs through operators. A held input changes at
+        // its own clock, not at every change of the signal being sampled.
+        let mut comparator_paths: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for &output in &comparators {
+            let mut path = vec![false; blocks.len()];
+            path[output] = true;
+            include_inputs(&mut path);
+            comparator_paths.insert(
+                output,
+                path.iter()
+                    .enumerate()
+                    .filter_map(|(index, &used)| used.then_some(index))
+                    .collect(),
+            );
+        }
         let mut ancestors = gate_inputs.clone();
         for &index in &comparators {
             ancestors[index] = true;
@@ -648,7 +664,7 @@ impl<'a> Control<'a> {
         include_inputs(&mut ancestors);
         let mut step_limit: Option<(&str, f64)> = None;
         let mut search_sources = Vec::new();
-        let mut nonlinear_search = false;
+        let mut nonlinear_blocks = vec![false; blocks.len()];
         for (index, block) in blocks.iter().enumerate() {
             if !ancestors[index] || block.clock.is_some() {
                 continue;
@@ -665,10 +681,19 @@ impl<'a> Control<'a> {
                 Equation::Sensor(..)
                 | Equation::Integrator { .. }
                 | Equation::Pi { .. }
-                | Equation::Limiter { .. } => nonlinear_search = true,
+                | Equation::Limiter { .. } => nonlinear_blocks[index] = true,
                 _ => {}
             }
         }
+        let nonlinear_search = comparators
+            .iter()
+            .copied()
+            .filter(|output| {
+                comparator_paths[output]
+                    .iter()
+                    .any(|&i| nonlinear_blocks[i])
+            })
+            .collect();
         // Probes share the driver's held value and recording events without
         // participating in the dependency graph.
         let probes = signal_probes
@@ -705,6 +730,7 @@ impl<'a> Control<'a> {
             active,
             comparators,
             search_sources,
+            comparator_paths,
             trial_inputs: ancestors,
             nonlinear_search,
             initial_probe_scale: circuit
@@ -894,9 +920,13 @@ impl<'a> Control<'a> {
         Ok(changed)
     }
 
-    pub(super) fn prepare_initial(&mut self) -> Result<(), Error> {
+    pub(super) fn prepare_initial(
+        &mut self,
+        grid_end: f64,
+        clocks: &[super::Clock<'_>],
+    ) -> Result<(), Error> {
         let mut probe = |control: &Self, output, start| {
-            control.right_comparator_level(output, start, |time| {
+            control.right_comparator_level(output, start, grid_end, clocks, |time| {
                 control.probe_comparator(output, start, time, true, &mut |_, _| {
                     unreachable!("sensor-independent block")
                 })
@@ -959,12 +989,6 @@ impl<'a> Control<'a> {
         );
         // A change of slope can place another comparator's root within this
         // very clock instant even when its inputs are distinguishable here.
-        let check_coincident = probe.is_some()
-            && time > 0.0
-            && (!crossings.is_empty()
-                || self.search_sources.iter().any(|&i| {
-                    same_clock_time(time, self.blocks[i].equation.next_corner(time - interval))
-                }));
         let mut changed = false;
         for &index in &self.order {
             if matches!(evaluation, Evaluation::RightProbe { output, .. } if index == output) {
@@ -1012,6 +1036,15 @@ impl<'a> Control<'a> {
                     // All control evaluations merged at this clock instant read
                     // the same left electrical solution, including trial sensors.
                     let mut right_difference = difference;
+                    let check_coincident = probe.is_some()
+                        && time > 0.0
+                        && self.comparator_paths[&index].iter().any(|&i| {
+                            crossings.iter().any(|edge| edge.output == i)
+                                || same_clock_time(
+                                    time,
+                                    self.blocks[i].equation.next_corner(time - interval),
+                                )
+                        });
                     if check_coincident && difference != 0.0 {
                         let mut last = time + super::CLOCK_EPSILON * time;
                         if !same_clock_time(time, last) {
@@ -1025,7 +1058,10 @@ impl<'a> Control<'a> {
                     if right_difference == 0.0
                         && let Some(probe) = &mut probe
                         && self.comparators.binary_search(&index).is_ok()
-                        && (self.nonlinear_search || !self.search_sources.is_empty())
+                        && (self.nonlinear_search(index)
+                            || self.comparator_paths[&index]
+                                .iter()
+                                .any(|i| self.search_sources.binary_search(i).is_ok()))
                     {
                         probe(self, index, time)?
                     } else {
@@ -1124,11 +1160,11 @@ impl<'a> Control<'a> {
         Ok(changed)
     }
 
-    pub(super) fn right_probe_time(&self, start: f64) -> f64 {
+    pub(super) fn right_probe_time(&self, output: usize, start: f64) -> f64 {
         let scale = if start == 0.0 {
             // Absolute roundoff at the origin needs a scale even for slow
             // carriers whose phase does not move at an attosecond probe.
-            self.search_sources
+            self.comparator_paths[&output]
                 .iter()
                 .map(|&index| self.blocks[index].equation.next_corner(start))
                 .fold(self.initial_probe_scale, f64::min)
@@ -1144,16 +1180,39 @@ impl<'a> Control<'a> {
         &self,
         output: usize,
         start: f64,
+        grid_end: f64,
+        clocks: &[super::Clock<'_>],
         mut difference_at: impl FnMut(f64) -> Result<f64, Error>,
     ) -> Result<bool, Error> {
-        let first = self.right_probe_time(start);
-        let corner = self
-            .search_sources
-            .iter()
-            .map(|&i| self.blocks[i].equation.next_corner(start))
-            .fold(f64::INFINITY, f64::min);
-        let horizon = (start + 0.03e-12).max(first);
-        let limit = horizon.min(start + (corner - start) * 0.5);
+        let first = self.right_probe_time(output, start);
+        let mut limit = grid_end;
+        for &i in &self.comparator_paths[&output] {
+            let block = &self.blocks[i];
+            let next = if let Some(clock) = &block.clock {
+                clock.next()
+            } else {
+                match block.equation {
+                    Equation::Sampler => self
+                        .samplers
+                        .iter()
+                        .find(|s| s.index == i)
+                        .expect("compiled sampler")
+                        .clock
+                        .next(),
+                    Equation::Pwm | Equation::DutyPwm { .. } => clocks
+                        .iter()
+                        .find(|clock| clock.output == i)
+                        .expect("compiled PWM")
+                        .next_edge(start),
+                    _ => block.equation.next_corner(start),
+                }
+            };
+            if next > start && !same_clock_time(start, next) && next <= limit {
+                // Sample the interior side, before discontinuous sources snap
+                // to their new value within clock roundoff.
+                limit = next - 2.0 * super::CLOCK_EPSILON * next;
+            }
+        }
         let mut time = first.min(limit);
         while time > start {
             let difference = difference_at(time)?;
@@ -1166,9 +1225,7 @@ impl<'a> Control<'a> {
             }
             time = next;
         }
-        // If a pending corner truncates the evidence, resolve the transition
-        // at that corner using the incoming level up to it (including its SOC).
-        Ok(limit < horizon && self.values[output] > 0.0)
+        Ok(false)
     }
 
     pub(super) fn probe_comparator(
@@ -1217,8 +1274,13 @@ impl<'a> Control<'a> {
         &self.comparators
     }
 
-    pub(super) fn nonlinear_search(&self) -> bool {
-        self.nonlinear_search
+    pub(super) fn nonlinear_search(&self, output: usize) -> bool {
+        self.nonlinear_search.binary_search(&output).is_ok()
+    }
+
+    pub(super) fn raw_difference(&self, output: usize) -> f64 {
+        let inputs = &self.blocks[output].inputs;
+        self.values[inputs[0]] - self.values[inputs[1]]
     }
 
     pub(super) fn difference(&self, output: usize) -> f64 {
@@ -1226,13 +1288,8 @@ impl<'a> Control<'a> {
         let plus = self.values[inputs[0]];
         let minus = self.values[inputs[1]];
         let scale = plus.abs().max(minus.abs());
-        let ulp = if scale == f64::MAX {
-            scale - scale.next_down()
-        } else {
-            scale.next_up() - scale
-        };
         let difference = plus - minus;
-        if difference.abs() <= 4.0 * ulp {
+        if difference.abs() <= 1e-12 * scale {
             0.0
         } else {
             difference

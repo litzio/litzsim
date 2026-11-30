@@ -223,7 +223,7 @@ pub fn simulate_with_details(
         for clock in &clocks {
             control.set_pwm_output(clock.output, clock.is_high(0.0));
         }
-        control.prepare_initial()?;
+        control.prepare_initial(grid_time(1).min(stop), &clocks)?;
         update_comparator_gates(&mut devices, control, 0.0)?;
         for &(id, clock, input) in &sampled_clocks {
             if control.initially_known(input) {
@@ -263,7 +263,15 @@ pub fn simulate_with_details(
             control.capture(time, false, read)?;
             control.finish_initial(
                 &mut |control, output, start| {
-                    probe_right_gate(control, &devices, &clocks, size, output, start)
+                    probe_right_gate(
+                        control,
+                        &devices,
+                        &clocks,
+                        size,
+                        output,
+                        start,
+                        grid_time(1).min(stop),
+                    )
                 },
                 read,
             )?;
@@ -322,8 +330,14 @@ pub fn simulate_with_details(
                 }
             }
             control_changed |= control.capture(time, at_stop, read)?;
+            let grid_end = grid_time(tick + u64::from(on_grid));
+            let probe_end = if at_stop {
+                grid_end
+            } else {
+                grid_end.min(stop)
+            };
             let mut probe = |control: &Control<'_>, output, start| {
-                probe_right_gate(control, &devices, &clocks, size, output, start)
+                probe_right_gate(control, &devices, &clocks, size, output, start, probe_end)
             };
             control_changed |=
                 control.run_step(time, h, at_stop, &crossings, Some(&mut probe), read)?;
@@ -453,7 +467,21 @@ pub fn simulate_with_details(
         }
         crossings.clear();
         let next = if let (Some(search), Some(control)) = (&mut search, &control) {
-            search.find(control, &devices, &clocks, time, next, &mut crossings)?
+            search.find(
+                control,
+                &devices,
+                &clocks,
+                time,
+                next,
+                |at| {
+                    if same_clock_time(at, boundary) {
+                        grid_time(tick + 1)
+                    } else {
+                        boundary
+                    }
+                },
+                &mut crossings,
+            )?
         } else {
             next
         };
@@ -504,6 +532,7 @@ fn probe_right_gate(
     size: usize,
     output: usize,
     start: f64,
+    grid_end: f64,
 ) -> Result<bool, Error> {
     let mut trial_devices = devices.to_vec();
     let mut trial_system = System::new(size);
@@ -523,7 +552,7 @@ fn probe_right_gate(
             &mut read_for_devices(&trial_devices, &trial_system.rhs),
         )
     };
-    control.right_comparator_level(output, start, difference_at)
+    control.right_comparator_level(output, start, grid_end, clocks, difference_at)
 }
 
 struct ComparatorEdge {
@@ -580,15 +609,20 @@ impl<'a> EdgeSearch<'a> {
         clocks: &[Clock<'_>],
         start: f64,
         end: f64,
+        grid_end: impl Fn(f64) -> f64,
         crossings: &mut Vec<ComparatorEdge>,
     ) -> Result<f64, Error> {
         let mut earliest = end;
-        let divisions = if control.nonlinear_search() { 4 } else { 1 };
         for (index, &output) in control.comparator_outputs().iter().enumerate() {
+            let divisions = if control.nonlinear_search(output) {
+                4
+            } else {
+                1
+            };
             let high = control.gate_high("comparator", output, start)?;
             let old_side = |d: f64| if high { d } else { -d };
             let right_high = |search: &mut Self, at| -> Result<bool, Error> {
-                control.right_comparator_level(output, at, |time| {
+                control.right_comparator_level(output, at, grid_end(at), clocks, |time| {
                     search.evaluate(control, devices, clocks, start, time)?;
                     Ok(search.differences[index])
                 })
@@ -612,6 +646,7 @@ impl<'a> EdgeSearch<'a> {
                 let near_root = before > after
                     && after >= 0.0
                     && after <= (before - after) * (CLOCK_EPSILON * right / (right - left));
+                let tied_endpoint = after == 0.0;
                 let unchanged = if near_root {
                     right_high(self, right)? == high
                 } else {
@@ -625,7 +660,7 @@ impl<'a> EdgeSearch<'a> {
                 after = after.min(0.0);
                 let mut candidate = left + (right - left) * (before / (before - after));
                 let first_probe = if start == 0.0 {
-                    control.right_probe_time(start)
+                    control.right_probe_time(output, start)
                 } else {
                     start + MIN_ROOT_INTERVAL
                 };
@@ -638,9 +673,13 @@ impl<'a> EdgeSearch<'a> {
                     }
                     candidate = candidate.max(first_probe);
                     self.evaluate(control, devices, clocks, start, candidate)?;
-                    let difference = old_side(self.differences[index]);
+                    // The band decides whether an edge exists. Locate a confirmed
+                    // edge at pin equality so a coincident SOC reads the left gate.
+                    let difference = old_side(self.control.raw_difference(output));
                     let previous_side = if difference == 0.0 {
-                        right_high(self, candidate)? == high
+                        // When both round to equality, keep the scheduled endpoint
+                        // (e.g. a ramp reaching its target) as the edge.
+                        tied_endpoint || right_high(self, candidate)? == high
                     } else {
                         difference > 0.0
                     };

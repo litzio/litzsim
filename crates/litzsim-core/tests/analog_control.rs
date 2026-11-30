@@ -571,17 +571,29 @@ fn resolved_roots_near_interval_start_remain_separate() {
                         value["nets"]["bias"] = json!(["DC.out", "SUM.in2"]);
                         value["nets"]["plus"] = json!(["SUM.out", "CMP1.plus"]);
                         value["parts"]["CAR1"]["parameters"]["value"] = json!(offset + reference);
-                        // Four ULPs of tie band and one ULP for the two rounded
-                        // input sums, converted to time by the ramp slope.
-                        timing_resolution += 5.0 * (offset.abs().next_up() - offset.abs()) / 1000.0;
+                        timing_resolution += (offset + reference).abs() * 1e-12 / 1000.0;
                     }
+                    let soc = start + 0.15e-12;
+                    value["parts"]["Z"] = json!({"type":"sampler","parameters":{"soc":{"mode":"fixed","frequency_Hz":1.0/PERIOD,"phase":0.15e-12/PERIOD}},"record":{"output":true}});
+                    value["nets"]["gate"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!("Z.in"));
                     let wave = simulate(&document(&value), || false).unwrap();
                     let [(at, high)] = gate_edges(&wave, "CMP1_out")[..] else {
                         panic!("expected one rising edge")
                     };
+                    let z = column(&wave, "Z_out");
+                    let sample = wave
+                        .rows()
+                        .filter(|r| (r[0] - soc).abs() < 1e-19)
+                        .last()
+                        .unwrap();
+                    assert_eq!(sample[z], f64::from(at < soc));
                     assert_eq!(high, 1.0);
                     assert!(
-                        at > start && (at - start - delay).abs() < timing_resolution,
+                        (at > start || reference <= (offset + reference).abs() * 1e-12)
+                            && (at - start - delay).abs() < timing_resolution,
                         "{at:e} vs {:e}",
                         start + delay
                     );
@@ -1224,10 +1236,138 @@ fn ramp_with_equivalent_bias_paths_turns_off_at_its_target() {
 }
 
 #[test]
+fn accumulated_roundoff_is_a_tie_for_both_reference_paths() {
+    for cells in [true, false] {
+        let mut v = buck(10, true, 1);
+        v["simulation"]["stopTime_s"] = json!(3.0 * PERIOD);
+        let parts = &mut v["parts"];
+        let sum =
+            |signs: &str| json!({"type":"sum","parameters":{"inputs":signs,"iconShape":"round"}});
+        if cells {
+            parts["X"] = json!({"type":"constant","parameters":{"value":3.65}});
+            parts["CMD"] = sum(&"+".repeat(32));
+            parts["CAR1"] = json!({"type":"gain","parameters":{"gain":32}});
+            let mut pins = vec!["X.out".to_string(), "CAR1.in".to_string()];
+            pins.extend((1..=32).map(|n| format!("CMD.in{n}")));
+            v["nets"]["x"] = json!(pins);
+        } else {
+            parts["CAR1"] = json!({"type":"constant","parameters":{"value":0.425}});
+            parts["B"] = json!({"type":"constant","parameters":{"value":400}});
+            parts["ADD"] = sum("++");
+            parts["SUB"] = sum("+-");
+            parts["G"] = json!({"type":"gain","parameters":{"gain":2}});
+            parts["CMD"] = unit_pi();
+            parts["CMD"]["parameters"]["kp"] = json!(0.5);
+            v["nets"]["carrier"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("ADD.in1"));
+            for (name, pins) in [
+                ("b", vec!["B.out", "ADD.in2", "SUB.in2"]),
+                ("add", vec!["ADD.out", "SUB.in1"]),
+                ("sub", vec!["SUB.out", "G.in"]),
+                ("g", vec!["G.out", "CMD.in"]),
+            ] {
+                v["nets"][name] = json!(pins);
+            }
+        }
+        let wave = simulate(&document(&v), || false).unwrap();
+        assert!(gate_edges(&wave, "CMP1_out").is_empty(), "cells={cells}");
+    }
+}
+
+#[test]
+fn slow_peak_contact_keeps_the_pwm_latch_on() {
+    for bias in [0.0, 400.0, -400.0] {
+        for step in [100e-6, 50e-6] {
+            let mut v = buck(10, true, 0);
+            v["simulation"] = json!({"timeStep_s":step,"stopTime_s":0.03});
+            v["parts"]["CAR1"]["parameters"] = json!({"frequency_Hz":100,"waveform":0,"amplitude_pp":0.015625,"offset":bias,"phase":0.5});
+            v["parts"]["CMD"]["parameters"]["value"] = json!(bias + 0.0078125);
+            v["parts"]["PWM"] = json!({"type":"dutyPwm","parameters":{"frequency_Hz":100},"record":{"output":true}});
+            v["nets"]["gate"] = json!(["PWM.out", "Q1.g"]);
+            v["nets"]["duty"] = json!(["CMP1.out", "PWM.duty"]);
+            let wave = simulate(&document(&v), || false).unwrap();
+            for name in ["PWM_out", "CMP1_out"] {
+                let col = column(&wave, name);
+                assert!(wave.rows().all(|r| r[col] == 1.0), "{bias} {step} {name}");
+            }
+        }
+    }
+}
+
+#[test]
+fn monitor_corner_does_not_delay_the_gate_or_change_its_sample() {
+    let end = 4.25e-6;
+    for delta in [None, Some(0.02e-12), Some(0.3e-12)] {
+        let mut v = buck(10, true, 1);
+        v["simulation"]["stopTime_s"] = json!(PERIOD);
+        v["parts"]["CMD"]["parameters"]["value"] = json!(0.425);
+        v["parts"]["CAR1"] = json!({"type":"ramp","parameters":{"startTime_s":0,"slope_per_s":100000,"finalValue":0.425}});
+        v["parts"]["Z"] = json!({"type":"sampler","parameters":{"soc":{"mode":"fixed","frequency_Hz":1.0/(end+0.01e-12),"phase":1}},"record":{"output":true}});
+        v["nets"]["gate"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("Z.in"));
+        if let Some(delta) = delta {
+            v["parts"]["S"] =
+                json!({"type":"step","parameters":{"stepTime_s":end+delta,"before":0,"after":1}});
+            v["parts"]["OBS"] =
+                json!({"type":"comparator","parameters":{},"record":{"output":true}});
+            v["nets"]["obs"] = json!(["S.out", "OBS.plus"]);
+            v["nets"]["command"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("OBS.minus"));
+        }
+        let wave = simulate(&document(&v), || false).unwrap();
+        let edges = gate_edges(&wave, "CMP1_out");
+        assert_eq!(edges.len(), 2);
+        assert_eq!([edges[0].1, edges[1].1], [1.0, 0.0]);
+        assert!((edges[1].0 - end).abs() < 1e-16, "{delta:?}: {edges:?}");
+        let z = column(&wave, "Z_out");
+        assert!(wave.rows().all(|r| r[z] == 0.0));
+    }
+}
+
+#[test]
+fn pulse_inside_relative_band_can_disappear() {
+    for offset in [0.0, 400.0, -400.0] {
+        let mut v = buck(10, true, 1);
+        v["simulation"]["stopTime_s"] = json!(PERIOD);
+        v["parts"]["CMD"] = json!({"type":"sum","parameters":{"inputs":"++","iconShape":"round"}});
+        v["parts"]["CAR1"] = json!({"type":"constant","parameters":{"value":offset}});
+        for (id, t, a, b) in [
+            ("A", 2e-6, offset, offset + 3e-10),
+            ("B", 6e-6, 0.0, -3e-10),
+        ] {
+            v["parts"][id] =
+                json!({"type":"step","parameters":{"stepTime_s":t,"before":a,"after":b}});
+        }
+        v["nets"]["a"] = json!(["A.out", "CMD.in1"]);
+        v["nets"]["b"] = json!(["B.out", "CMD.in2"]);
+        let wave = simulate(&document(&v), || false).unwrap();
+        let edges = gate_edges(&wave, "CMP1_out");
+        if offset == 0.0 {
+            assert_eq!(edges.len(), 2);
+            assert_eq!([edges[0].1, edges[1].1], [1.0, 0.0]);
+            assert!((edges[0].0 - 2e-6).abs() < 1e-16 && (edges[1].0 - 6e-6).abs() < 1e-16);
+        } else {
+            assert!(edges.is_empty(), "{offset}: {edges:?}");
+        }
+    }
+}
+
+#[test]
 fn comparator_tie_band_scales_with_the_inputs() {
     for base in [0.0_f64, 0.425, 400.0, -400.0] {
-        let mut level = base;
-        for n in 0..=5 {
+        for delta in [
+            0.0,
+            base.abs() * 0.5e-12,
+            base.abs() * 2e-12,
+            f64::from_bits(1),
+        ] {
+            let level = base + delta;
             let mut v = buck(10, true, 1);
             v["simulation"]["stopTime_s"] = json!(PERIOD);
             v["parts"]["CMD"]["parameters"]["value"] = json!(level);
@@ -1235,10 +1375,11 @@ fn comparator_tie_band_scales_with_the_inputs() {
             let wave = simulate(&document(&v), || false).unwrap();
             let gate = column(&wave, "CMP1_out");
             assert!(
-                wave.rows().all(|r| r[gate] == f64::from(n > 4)),
-                "base={base}, ULPs={n}"
+                wave.rows()
+                    .all(|r| r[gate]
+                        == f64::from(level - base > 1e-12 * level.abs().max(base.abs()))),
+                "base={base}, delta={delta}"
             );
-            level = level.next_up();
         }
     }
 }
