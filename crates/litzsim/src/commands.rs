@@ -203,6 +203,7 @@ struct Request<'a> {
     op: &'a str,
     part_id: Option<&'a str>,
     part_ids: Option<Vec<String>>,
+    types: Option<Vec<String>>,
     text: Option<String>,
     grid: Option<[i32; 2]>,
     file: Option<PathBuf>,
@@ -354,6 +355,33 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
             (None, Some(raw)) => Ok(success(litzsim_core::layout::layout(&document(raw)?))),
             _ => Err(request_error("layout requires either file or document")),
         },
+        "librarySymbols" => {
+            let blank = Document::new();
+            let revision = blank.revision();
+            let mut previews = serde_json::Map::new();
+            for kind in required(request.types, "types")? {
+                let edited = circuit::apply(
+                    &blank,
+                    &revision,
+                    &[Operation::Add {
+                        kind: kind.clone(),
+                        grid: Some([0, 0]),
+                    }],
+                )
+                .map_err(core_error)?;
+                let layout = litzsim_core::layout::layout(&edited.document);
+                let labels: Vec<_> = layout
+                    .labels
+                    .iter()
+                    .filter(|label| label.terminal_id.is_some() || kind == "label")
+                    .collect();
+                previews.insert(
+                    kind,
+                    json!({ "symbol": layout.symbols[0], "labels": labels }),
+                );
+            }
+            Ok(json!({ "ok": true, "previews": previews }))
+        }
         "sourcePreview" => {
             let document = match (request.file, request.document) {
                 (Some(file), None) => circuit::open(&file).map_err(core_error)?.document,

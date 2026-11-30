@@ -154,6 +154,26 @@ test("library labels retain separate drawn segments and classify a remote probe 
   assert.equal(wireStyle(joined.layout.signalNets, net).stroke, "var(--id-color-accent-blue-paper)");
 });
 
+test("every searchable library tile uses the same geometry as placing that part", async () => {
+  const blank = await call("new");
+  const layout = await call("layout", { document: blank.document });
+  const types = libraryCategories(layout).flatMap(group => group.parts.map(part => part.type));
+  const { previews } = await call("librarySymbols", { types });
+  assert.deepEqual(Object.keys(previews).sort(), [...types].sort());
+  for (const type of types) {
+    const { layout: placed } = await apply(blank, [{ op: "add", type, grid: [0, 0] }]);
+    assert.ok(previews[type].symbol.strokes.length, type);
+    assert.deepEqual(previews[type].symbol, placed.symbols[0], type);
+    assert.deepEqual(previews[type].labels,
+      placed.labels.filter(label => label.terminalId || type === "label"), type);
+  }
+  const matches = query => libraryCategories(layout, query).flatMap(group => group.parts.map(part => part.type));
+  assert.deepEqual(matches("  SHIFT+V  "), ["voltmeter"]);
+  assert.deepEqual(matches("듀티 입력"), ["dutyPwm"]);
+  assert.deepEqual(matches("연결"), ["label"]);
+  assert.deepEqual(matches("unavailable"), []);
+});
+
 test("selecting one wire sends the core terminals and endpoints, even if segment indices change", async () => {
   const sheet = await apply(await rc(), []);
   const index = sheet.layout.segments.findIndex(wire => wire.netId === "input");

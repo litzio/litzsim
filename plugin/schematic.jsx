@@ -82,6 +82,20 @@ function Label({ label, tagInk }) {
     fill={tagInk ?? INK} stroke="none" data-label={label.id} data-room={max[axis] - min[axis] - 2 * padding}>{label.text}</text>;
 }
 
+export function SymbolThumbnail({ preview: { symbol, labels } }) {
+  const bounds = [symbol.bounds, ...labels.map(label => label.bounds)];
+  const left = Math.min(...bounds.map(box => box.min[0])) - 4;
+  const top = Math.min(...bounds.map(box => box.min[1])) - 4;
+  const right = Math.max(...bounds.map(box => box.max[0])) + 4;
+  const bottom = Math.max(...bounds.map(box => box.max[1])) + 4;
+  return <svg aria-hidden="true" viewBox={`${left} ${top} ${right - left} ${bottom - top}`}
+    style={{ display: "block", width: "100%", height: 38, background: PAPER, ...SANS }}
+    stroke={INK} strokeWidth={LINE} strokeLinecap="square" strokeLinejoin="miter">
+    <Symbol symbol={symbol} />
+    {labels.map(label => <Label key={label.id} label={label} />)}
+  </svg>;
+}
+
 /** Keep each label's ink inside the padding of its core box; squeeze only if a glyph run is wider. */
 function fitLabels(group) {
   for (const text of group.querySelectorAll("text[data-room]")) {

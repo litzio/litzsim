@@ -99,6 +99,7 @@ export async function activate() {
       openExample: ({ example }) => invoke("openExample", { directory: examples, example }),
       inspect: payload => invoke("inspect", payload),
       layout: payload => invoke("layout", payload),
+      librarySymbols: payload => invoke("librarySymbols", payload),
       copy: payload => invoke("copy", payload),
       paste: payload => invoke("paste", payload),
       sourcePreview: payload => invoke("sourcePreview", payload),
