@@ -183,6 +183,7 @@ fn run_publishes_ordered_original_rows_and_rejects_invalid_circuits() {
     assert_eq!(run["integrationStep"]["applied_s"], json!(2.5e-6 / 3.0));
     assert_eq!(run["integrationStep"]["requested_s"], json!(2.5e-6));
     assert_eq!(run["integrationStep"]["limitingPartId"], "CAR1");
+    assert_eq!(run["integrationStep"]["limitingFrequency_Hz"], 100_000.0);
     assert!(
         run["integrationStep"]["reason"]
             .as_str()

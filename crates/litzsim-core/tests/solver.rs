@@ -221,7 +221,10 @@ fn simultaneous_zohs_capture_previous_values_and_inherited_clocks_conflict() {
         value["nets"]["sum"] = json!(["SUM.out", "INT.in"]);
         let error = simulate(&document(&value), || false).unwrap_err();
         assert_eq!(error.target_id.as_deref(), Some("INT"));
-        assert!(error.message.contains("Conflicting input clocks"));
+        assert_eq!(
+            error.message,
+            "Conflicting input clocks: fixed 100 kHz phase 0 / fixed 10 kHz phase 0; set sampleClock on this block"
+        );
         value["parts"]["INT"]["parameters"]["sampleClock"] = fixed(100000.0, 1.0);
         let stop = 1.0 / 100000.0_f64;
         for end in [stop.next_down(), stop, stop.next_up()] {
@@ -1437,6 +1440,10 @@ fn timed_switch_capacitor_short_is_diagnosed_off_the_recording_grid() {
         assert_eq!(
             error.message,
             "Ideal voltage constraint loop at 0.000755 s: SW1, C1"
+        );
+        assert_eq!(
+            error.hint,
+            Some("Check the listed connections and add series resistance to break the ideal loop.")
         );
     }
 }

@@ -1,3 +1,5 @@
+import { formatSI } from "./parts.js";
+
 // Editor decisions that do not draw anything, kept free of React so `node --test plugin`
 // can check them against real core output.
 export const GRID = 32;
@@ -139,6 +141,86 @@ export function pwmChoices(parts, dutyInputOnly = false) {
     .map(([id]) => ({ value: id, label: id }));
 }
 
+const INHERITS_CLOCK = new Set(["pi", "integrator"]);
+const COMMAND_CLOCK = new Set(["step", "ramp"]);
+
+export function clockProperty(part, inherited) {
+  if (part.type === "sampler") return { key: "soc", clock: part.parameters.soc };
+  if (INHERITS_CLOCK.has(part.type) || COMMAND_CLOCK.has(part.type)) {
+    return {
+      key: "sampleClock",
+      clock: part.parameters.sampleClock ?? null,
+      inherited: INHERITS_CLOCK.has(part.type) ? inherited ?? { state: "unresolved" } : null,
+    };
+  }
+  return null;
+}
+
+export const SAMPLING_POSITIONS = [
+  { value: "pwm", label: "주기 내 위치 지정" },
+  { value: "onCenter", label: "PWM 켜짐 구간 중앙" },
+  { value: "offCenter", label: "PWM 꺼짐 구간 중앙" },
+];
+
+export function clockOptions({ key, inherited }, hasPwm) {
+  const options = [];
+  if (key !== "soc") {
+    options.push({ value: "default", label: inherited ? "입력 샘플링을 따름 (기본)" : "매 해석 스텝" });
+  }
+  const fixed = { value: "fixed", label: "고정 주파수" };
+  if (key === "soc") options.push(fixed);
+  if (hasPwm) options.push({ value: "pwm", label: "PWM 주기에 맞춤" });
+  if (key !== "soc") options.push(fixed);
+  return options;
+}
+
+export function clockParameterOps(id, key, value) {
+  return [{ op: "setParameter", id, key, value }];
+}
+
+export function initialClock(mode, current, pwm) {
+  if (mode === "default") return null;
+  if (mode === "fixed") return { mode, frequency_Hz: 100000, phase: 0 };
+  const reference = current?.pwm ?? pwm;
+  return mode === "pwm" ? { mode, pwm: reference, position: current?.position ?? 0 }
+    : { mode, pwm: reference };
+}
+
+function unitValue(value, unit) {
+  const formatted = formatSI(value);
+  return /[GMkmµnp]$/.test(formatted)
+    ? `${formatted.slice(0, -1)} ${formatted.at(-1)}${unit}`
+    : `${formatted} ${unit}`;
+}
+
+function clockDescription(clock) {
+  switch (clock.mode) {
+    case "fixed": return `고정 ${unitValue(clock.frequency_Hz, "Hz")} · 위상 ${clock.phase}`;
+    case "pwm": return `${clock.pwm} 위치 ${clock.position}`;
+    case "onCenter": return `${clock.pwm} 켜짐 구간 중앙`;
+    case "offCenter": return `${clock.pwm} 꺼짐 구간 중앙`;
+  }
+}
+
+export function inheritedClockText(inherited) {
+  switch (inherited.state) {
+    case "continuous": return "현재: 매 해석 스텝";
+    case "sampled": return `현재: ${clockDescription(inherited.clock)}`;
+    case "conflict":
+      return `${inherited.clocks.map(clockDescription).join(" / ")} · 입력 샘플링 시점이 서로 다릅니다. 갱신 시점을 지정하세요.`;
+    default: return "따를 샘플링 시점을 확인할 수 없습니다. 신호 연결을 확인하세요.";
+  }
+}
+
+export function integrationStepText(step) {
+  if (!step || !(step.applied_s < step.requested_s)) return null;
+  const requested = unitValue(step.requested_s, "s");
+  const applied = unitValue(step.applied_s, "s");
+  const frequency = step.limitingFrequency_Hz && unitValue(step.limitingFrequency_Hz, "Hz");
+  const limit = [step.limitingPartId, frequency].filter(Boolean).join(" ");
+  return [`요청 ${requested} / 적용 ${applied}`, limit, step.reason].filter(Boolean).join(" — ");
+}
+
 const PREVIEW_SOURCES = new Set(["constant", "step", "ramp", "dc", "sine", "pwm", "timedSwitch"]);
 
 export function sourcePreviewRequest(document, partId) {
@@ -150,8 +232,9 @@ export function sourcePreviewRequest(document, partId) {
 
 /** The text a card shows for a core or Host failure; never empty. */
 export function failureText(failure) {
-  const message = failure?.code ? `${failure.code}: ${failure.message ?? ""}` : failure?.message;
-  return message || "알 수 없는 오류가 발생했습니다.";
+  const message = failure?.message || "알 수 없는 오류가 발생했습니다.";
+  const diagnostic = [failure?.code, failure?.targetId, message].filter(Boolean).join(": ");
+  return failure?.hint ? `${diagnostic} — ${failure.hint}` : diagnostic;
 }
 
 /**

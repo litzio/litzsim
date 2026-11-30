@@ -34,6 +34,8 @@ pub struct Error {
     pub code: &'static str,
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub hint: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub target_id: Option<String>,
     /// One-based position in the operation batch.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -49,11 +51,17 @@ impl Error {
         Self {
             code,
             message: message.into(),
+            hint: None,
             target_id: None,
             operation: None,
             expected: None,
             actual: None,
         }
+    }
+
+    pub(crate) fn with_hint(mut self, hint: &'static str) -> Self {
+        self.hint = Some(hint);
+        self
     }
 
     pub(crate) fn invalid(target: &str, message: impl Into<String>) -> Self {
@@ -325,6 +333,30 @@ pub(crate) enum SampleTiming {
     OffCenter {
         pwm: String,
     },
+}
+
+impl fmt::Display for SampleTiming {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Fixed {
+                frequency_hz,
+                phase,
+            } => {
+                let hz = *frequency_hz;
+                let (scale, unit) = match hz {
+                    1e9..1e12 => (1e9, "GHz"),
+                    1e6..1e9 => (1e6, "MHz"),
+                    1e3..1e6 => (1e3, "kHz"),
+                    1.0..1e3 => (1.0, "Hz"),
+                    _ => return write!(f, "fixed {hz:e} Hz phase {phase}"),
+                };
+                write!(f, "fixed {} {unit} phase {phase}", hz / scale)
+            }
+            Self::Pwm { pwm, position } => write!(f, "{pwm} position {position}"),
+            Self::OnCenter { pwm } => write!(f, "{pwm} on-center"),
+            Self::OffCenter { pwm } => write!(f, "{pwm} off-center"),
+        }
+    }
 }
 
 impl SampleTiming {

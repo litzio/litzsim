@@ -14,7 +14,8 @@ import {
 } from "./plot.js";
 import { CATEGORIES, DUTY_UPDATE_LABELS, PARTS, RECORDING_LABELS, ROTATE_SHORTCUT, libraryCategories, partLabel, shortcutOf } from "./parts.js";
 import {
-  clipboardShortcut, deleteSelection, editorNotices, errorNotice, failureText, isDirty, nearestPair, pasteClipboard, pwmChoices, renameOps,
+  SAMPLING_POSITIONS, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, deleteSelection, editorNotices, errorNotice, failureText,
+  inheritedClockText, initialClock, integrationStepText, isDirty, nearestPair, pasteClipboard, pwmChoices, renameOps,
   renameProblem, renamedIds, runBlockReason, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice,
   sumParameterOps, undoRenamed, wireStyle,
 } from "./rules.js";
@@ -58,7 +59,7 @@ test("clearing a local command clock keeps a saved control circuit runnable", as
   const settings = { running: false, hasParts: true };
   const reason = overrides => runBlockReason({ ...settings, ...overrides });
   assert.ok(opened.document.parts.REF.parameters.sampleClock);
-  const cleared = await apply(opened, [{ op: "setParameter", id: "REF", key: "sampleClock", value: null }]);
+  const cleared = await apply(opened, clockParameterOps("REF", "sampleClock", initialClock("default")));
   assert.equal(Object.hasOwn(cleared.document.parts.REF.parameters, "sampleClock"), false);
   assert.equal(reason(), null);
   assert.deepEqual(reason({ hasParts: false }), {
@@ -295,12 +296,62 @@ test("sampler SOC and local clock edits use core PWM references", async () => {
   assert.equal(sheet.layout.pins["ZOH1.out"].signalDirection, "output");
   assert.deepEqual(sheet.document.parts.ZOH1.parameters.soc, { mode: "fixed", frequency_Hz: 100000, phase: 0 });
   const timed = await apply(sheet, [
-    { op: "setParameter", id: "PI1", key: "sampleClock", value: { mode: "pwm", pwm: "PWM2", position: 0.75 } },
-    { op: "setParameter", id: "ZOH1", key: "soc", value: { mode: "onCenter", pwm: "PWM2" } },
+    ...clockParameterOps("PI1", "sampleClock", { ...initialClock("pwm", null, "PWM2"), position: 0.75 }),
+    ...clockParameterOps("ZOH1", "soc", initialClock("onCenter", null, "PWM2")),
     ...renameOps("PWM2", "Carrier"),
   ]);
   assert.equal(timed.document.parts.PI1.parameters.sampleClock.pwm, "Carrier");
   assert.equal(timed.document.parts.ZOH1.parameters.soc.pwm, "Carrier");
+});
+
+test("clock properties show core inheritance and conflicts, and an override replaces inheritance", async () => {
+  async function open(name) {
+    const opened = await call("inspect", { file: `${root}examples/${name}.litzsim` });
+    return { ...opened, layout: await call("layout", { document: opened.document }) };
+  }
+  function property(sheet, id) {
+    return clockProperty(sheet.document.parts[id], sheet.layout.inheritedClocks?.[id]);
+  }
+  const analog = await open("buck-analog-pi");
+  assert.equal(inheritedClockText(property(analog, "PI").inherited), "현재: 매 해석 스텝");
+
+  const dual = await open("buck-dual-loop");
+  assert.equal(inheritedClockText(property(dual, "PI_V").inherited), "현재: PWM 위치 0");
+  assert.deepEqual(property(dual, "PI_I").clock, initialClock("pwm", null, "PWM"));
+  const labels = options => options.map(({ label }) => label);
+  assert.deepEqual(labels(clockOptions(property(dual, "PI_I"), true)), [
+    "입력 샘플링을 따름 (기본)", "PWM 주기에 맞춤", "고정 주파수",
+  ]);
+  assert.deepEqual(labels(clockOptions(property(dual, "REF"), true)), [
+    "매 해석 스텝", "PWM 주기에 맞춤", "고정 주파수",
+  ]);
+  assert.deepEqual(labels(clockOptions(property(dual, "ZOH_I"), true)), [
+    "고정 주파수", "PWM 주기에 맞춤",
+  ]);
+  assert.deepEqual(labels(SAMPLING_POSITIONS), [
+    "주기 내 위치 지정", "PWM 켜짐 구간 중앙", "PWM 꺼짐 구간 중앙",
+  ]);
+  const conflict = await apply(dual, clockParameterOps("PI_I", "sampleClock", initialClock("default")));
+  assert.equal(property(conflict, "PI_I").clock, null);
+  assert.equal(property(conflict, "PI_I").inherited.state, "conflict");
+  assert.equal(
+    inheritedClockText(property(conflict, "PI_I").inherited),
+    "PWM 위치 0 / PWM 켜짐 구간 중앙 · 입력 샘플링 시점이 서로 다릅니다. 갱신 시점을 지정하세요.",
+  );
+  const restored = await apply(conflict, clockParameterOps("PI_I", "sampleClock", initialClock("pwm", null, "PWM")));
+  assert.equal(restored.revision, dual.revision);
+
+  const single = await open("buck-voltage-loop");
+  assert.equal(inheritedClockText(property(single, "PI").inherited), "현재: 고정 10 kHz · 위상 0");
+});
+
+test("integration step text uses the run receipt and only shows a reduction", () => {
+  assert.equal(integrationStepText(undefined), null);
+  assert.equal(integrationStepText({ requested_s: 1e-6, applied_s: 1e-6 }), null);
+  assert.equal(integrationStepText({
+    requested_s: 2.5e-6, applied_s: 2.5e-6 / 3, limitingPartId: "CAR1", limitingFrequency_Hz: 1e5,
+    reason: "NMOS comparator carrier requires at least 10 steps per period",
+  }), "요청 2.5 µs / 적용 833.333 ns — CAR1 100 kHz — NMOS comparator carrier requires at least 10 steps per period");
 });
 
 test("R places a resistor and Shift+R rotates the selection", () => {
@@ -755,6 +806,8 @@ test("notifications: a new error replaces the card, a run warns and fails once, 
   assert.equal(failureText({ code: "staleRevision", message: "changed" }), "staleRevision: changed");
   assert.equal(failureText({ message: "no code" }), "no code");
   assert.ok(failureText({}).length > 0);
+  assert.equal(failureText({ code: "singularCircuit", targetId: "SW1", message: "SW1, C1", hint: "Add resistance." }),
+    "singularCircuit: SW1: SW1, C1 — Add resistance.");
 
   // A different refusal gets a new ID, so a dismissed card does not hide it; the same text
   // (a repeated polling failure) keeps the dismissed card, and the next input clears it.
@@ -770,10 +823,10 @@ test("notifications: a new error replaces the card, a run warns and fails once, 
   assert.equal(warning.severity, "warning");
   assert.match(warning.message, /VDC \(LBL1\), SW \(LBL2\)/);
 
-  const failed = { runId: "r1", state: "failed", error: { code: "singularMatrix", message: "node 3" } };
+  const failed = { runId: "r1", state: "failed", error: { code: "invalidCircuit", targetId: "PI_I", message: "Conflicting input clocks; set sampleClock" } };
   const cards = editorNotices(first, failed, warning);
   assert.deepEqual(cards.map(card => card.id), ["reject:1", "start:r1", "fail:r1"]);
-  assert.equal(cards[2].message, "실행 실패 — singularMatrix: node 3");
+  assert.equal(cards[2].message, "실행 실패 — invalidCircuit: PI_I: Conflicting input clocks; set sampleClock");
   // Polling the same failed run gives the same IDs; a new run drops the old run's cards.
   assert.deepEqual(editorNotices(null, { ...failed }, warning).map(card => card.id), ["start:r1", "fail:r1"]);
   assert.deepEqual(editorNotices(null, { runId: "r2", state: "running" }, warning), []);

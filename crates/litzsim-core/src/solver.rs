@@ -3,6 +3,7 @@
 mod control;
 mod preview;
 
+pub(crate) use control::{InheritedClock, inherited_clocks};
 pub use preview::{SourcePreview, source_preview};
 
 use crate::circuit::{
@@ -55,6 +56,11 @@ pub struct IntegrationStep {
     pub applied_s: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limiting_part_id: Option<String>,
+    #[serde(
+        rename = "limitingFrequency_Hz",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub limiting_frequency_hz: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
@@ -63,13 +69,14 @@ impl IntegrationStep {
     fn from_control(requested_s: f64, control: Option<&Control<'_>>) -> (Self, u64) {
         let limit = control
             .and_then(Control::step_limit)
-            .filter(|&(_, upper)| requested_s > upper && !same_clock_time(requested_s, upper));
-        let divisions = limit.map_or(1, |(_, upper)| (requested_s / upper).ceil() as u64);
+            .filter(|&(_, upper, _)| requested_s > upper && !same_clock_time(requested_s, upper));
+        let divisions = limit.map_or(1, |(_, upper, _)| (requested_s / upper).ceil() as u64);
         (
             Self {
                 requested_s,
                 applied_s: requested_s / divisions as f64,
-                limiting_part_id: limit.map(|(id, _)| id.to_owned()),
+                limiting_part_id: limit.map(|(id, _, _)| id.to_owned()),
+                limiting_frequency_hz: limit.map(|(_, _, frequency)| frequency),
                 reason: limit.map(|_| {
                     "NMOS comparator carrier requires at least 10 steps per period".into()
                 }),
@@ -435,10 +442,10 @@ pub fn simulate_with_details(
             next
         };
         if next <= time {
-            return Err(Error::new(
-                "simulationFailed",
-                "Time step below clock resolution",
-            ));
+            return Err(
+                Error::new("simulationFailed", "Time step below clock resolution")
+                    .with_hint("Increase the integration step or reduce the stop time."),
+            );
         }
         // Solve the right limit at a switch edge even off the recording grid:
         // incompatible switch states must be diagnosed before integrating
@@ -574,10 +581,11 @@ fn record_observations<'a>(
             return Ok(());
         }
         if next <= cursor {
-            return Err(Error::new(
-                "simulationFailed",
-                "Observation below clock resolution",
-            ));
+            return Err(
+                Error::new("simulationFailed", "Observation below clock resolution").with_hint(
+                    "Check the sample frequencies and offsets on recorded control paths.",
+                ),
+            );
         }
         if should_stop(start) {
             return Err(Error::new("simulationCanceled", "Simulation canceled"));
@@ -1763,17 +1771,21 @@ fn resolve_zero_pivot(
                 node = previous;
             }
             let loop_devices = || devices.iter().filter(|device| ids.contains(&device.id));
-            let reason = if loop_devices().any(|device| {
+            let source_loop = loop_devices().any(|device| {
                 initial && device.initial_capacitor == InitialCapacitor::SourceConflict
             }) || (loop_devices()
                 .any(|device| matches!(device.kind, Kind::Capacitor(..)))
-                && loop_devices().any(|device| matches!(device.kind, Kind::Dc(_) | Kind::Sine(..))))
-            {
-                "Ideal voltage constraint loop (add capacitor ESR or source internal resistance)"
-            } else {
-                "Ideal voltage constraint loop"
-            };
-            return Err(report(reason, device.id, &ids));
+                && loop_devices()
+                    .any(|device| matches!(device.kind, Kind::Dc(_) | Kind::Sine(..))));
+            if source_loop {
+                return Err(report(
+                    "Ideal voltage constraint loop (add capacitor ESR or source internal resistance)",
+                    device.id,
+                    &ids,
+                ));
+            }
+            return Err(report("Ideal voltage constraint loop", device.id, &ids)
+                .with_hint("Check the listed connections and add series resistance to break the ideal loop."));
         }
     } else if !paths.contains_key(&None) {
         let boundary: Vec<_> = devices
