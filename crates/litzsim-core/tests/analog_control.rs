@@ -322,6 +322,50 @@ fn comparator_gates_diagnose_each_unsupported_timing_mode_and_missing_driver() {
 }
 
 #[test]
+fn comparator_gate_rejects_integrator_and_pi_before_sampling() {
+    let mut value: Value =
+        serde_json::from_str(include_str!("../../../examples/buck.litzsim")).unwrap();
+    value["simulation"] = json!({"timeStep_s": 10e-6, "stopTime_s": 25e-6});
+    value["parts"].as_object_mut().unwrap().remove("PWM");
+    value["layout"].as_object_mut().unwrap().remove("PWM");
+    value["parts"]["CMD"] = json!({"type": "constant", "parameters": {"value": 10000}});
+    value["parts"]["REF"] = json!({"type": "constant", "parameters": {"value": 0.05}});
+    value["parts"]["CMP"] =
+        json!({"type": "comparator", "parameters": {}, "record": {"output": true}});
+    value["nets"]["gate"] = json!(["CMP.out", "Q1.g"]);
+    value["nets"]["reference"] = json!(["REF.out", "CMP.minus"]);
+    for (id, kind, parameters) in [
+        (
+            "INT",
+            "integrator",
+            json!({"initialValue": 0, "min": -1, "max": 1}),
+        ),
+        (
+            "PI",
+            "pi",
+            json!({"kp": 0, "ki": 1, "initialIntegral": 0, "min": -1, "max": 1}),
+        ),
+    ] {
+        value["parts"][id] =
+            json!({"type": kind, "parameters": parameters, "record": {"output": true}});
+        value["nets"]["command"] = json!(["CMD.out", format!("{id}.in")]);
+        value["nets"]["integrated"] = json!([format!("{id}.out"), "CMP.plus"]);
+        let error = simulate(&document(&value), || {
+            panic!("unsupported comparator circuit entered the sample loop")
+        })
+        .unwrap_err();
+        assert_eq!(error.target_id.as_deref(), Some("CMP"));
+        assert!(
+            error.message.contains("not yet supported")
+                && error.message.contains("CMP")
+                && error.message.contains(&format!("{id} ({kind})")),
+            "{error}"
+        );
+        value["parts"].as_object_mut().unwrap().remove(id);
+    }
+}
+
+#[test]
 fn comparator_final_switch_rows_match_continuation_and_recording_stride() {
     let mut value = buck(32, true, 1);
     let edge = (DUTY * 32.0).ceil() * (PERIOD / 32.0);

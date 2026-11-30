@@ -424,6 +424,21 @@ impl<'a> Control<'a> {
             .collect();
         let step_control = !comparator_ids.is_empty();
         if step_control {
+            let stateful_blocks: Vec<_> = parts
+                .iter()
+                .filter(|(_, part)| matches!(part.kind.as_str(), "integrator" | "pi"))
+                .map(|(id, part)| format!("{id} ({})", part.kind))
+                .collect();
+            if !stateful_blocks.is_empty() {
+                return Err(Error::invalid(
+                    comparator_ids[0],
+                    format!(
+                        "Integrators and PI blocks are not yet supported in comparator gate circuits: drivers {}; blocks {}",
+                        comparator_ids.join(", "),
+                        stateful_blocks.join(", ")
+                    ),
+                ));
+            }
             let mut conflicts: Vec<_> = parts
                 .iter()
                 .filter(|(_, part)| matches!(part.kind.as_str(), "sampler" | "dutyPwm"))
