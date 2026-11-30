@@ -1,8 +1,8 @@
 import React from "react";
 import { formatSI, parseSI } from "./parts.js";
 import {
-  TRACE_COLORS, applyToAll, autoRange, axisFor, defaultRun, formatValue, keepSignals, keepView, niceStep, panRange,
-  readTimeAxis, ticks, timeAxisProblem, zoomAxis, zoomRange,
+  TRACE_COLORS, addPlotSignal, applyToAll, autoRange, axisUnits, defaultRun, formatValue, keepSignals, keepView, niceStep, panRange,
+  readTimeAxis, ticks, timeAxisProblem, toggleSignalAxis, zoomAxis, zoomRange,
 } from "./plot.js";
 import { errorNotice, failureText } from "./rules.js";
 
@@ -181,7 +181,7 @@ function drawGraph(canvas, graph, live) {
     const marks = tickValues(...ranges[axis], settings[axis].step, y1 - y0, LEVEL_SPACING).values;
     for (const value of marks) ctx.fillText(formatValue(value, "", 4), x, yOf(ranges[axis])(value));
     ctx.textBaseline = "top";
-    ctx.fillText([...new Set(signals.map(signal => signal.unit))].join(", "), x, 2);
+    ctx.fillText(axisUnits(signals), x, 2);
   }
   if (!graph.signals.length) {
     ctx.fillStyle = colors.muted;
@@ -219,6 +219,8 @@ function AxisSettings({ ui, index, graph, ranges, onApply, onApplyAll, onClose }
     major: graph.settings.major, minor: graph.settings.minor, left: axisDraft("left"), right: axisDraft("right"),
   }));
   const [problem, setProblem] = React.useState("");
+  const [moved, setMoved] = React.useState(() => new Set());
+  const placed = graph.signals.map(signal => moved.has(signal.name) ? toggleSignalAxis(signal) : signal);
   const set = patch => setDraft(current => ({ ...current, ...patch }));
   const setAxis = (axis, patch) => setDraft(current => ({ ...current, [axis]: { ...current[axis], ...patch } }));
 
@@ -243,7 +245,7 @@ function AxisSettings({ ui, index, graph, ranges, onApply, onApplyAll, onClose }
 
   function submit(apply) {
     try {
-      apply(settings());
+      apply(settings(), moved);
     } catch (failure) {
       setProblem(failure.message);
     }
@@ -257,7 +259,12 @@ function AxisSettings({ ui, index, graph, ranges, onApply, onApplyAll, onClose }
     <ui.Input value={value} disabled={disabled} aria-label={`${label}${unit ? ` (${unit})` : ""}`} size={8} onChange={event => onChange(event.target.value)} />
     {unit && <span>{unit}</span>}
   </label>;
-  const signals = axis => graph.signals.filter(signal => signal.axis === axis);
+  const signals = axis => placed.filter(signal => signal.axis === axis);
+  const move = name => setMoved(current => {
+    const next = new Set(current);
+    if (!next.delete(name)) next.add(name);
+    return next;
+  });
 
   return <div role="dialog" aria-label={`그래프 ${index + 1} 축·격자 설정`} style={styles.dialog}
     onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); onClose(); } }}>
@@ -271,6 +278,13 @@ function AxisSettings({ ui, index, graph, ranges, onApply, onApplyAll, onClose }
       {AXES.map(axis => <React.Fragment key={axis}>
         <h4 style={styles.formHeading}>
           {`${AXIS_NAME[axis]} 축 · ${signals(axis).map(signal => signal.name).join(", ") || "신호 없음"}`}</h4>
+        {signals(axis).length > 0 && <>
+          <span style={styles.formLabel}>신호 이동</span>
+          <span style={styles.tools}>{signals(axis).map(signal => <ui.Button key={signal.name} size="sm" variant="ghost"
+            onClick={() => move(signal.name)}>
+            {`${signal.name} ${AXIS_NAME[toggleSignalAxis(signal).axis]} 축으로 옮기기`}
+          </ui.Button>)}</span>
+        </>}
         <span style={styles.formLabel}>범위</span>
         <span style={styles.pair}>
           {check(draft[axis].auto, auto => setAxis(axis, { auto }), "자동")}
@@ -736,8 +750,11 @@ function WaveformWindow({ ui, adapter, file, revision, completedRun, active }) {
 
   function addSignal(graphId, name) {
     const unit = run.channels.find(channel => channel.name === name)?.unit ?? "";
-    setGraphs(list => list.map(graph => (graph.id !== graphId || graph.signals.some(signal => signal.name === name) ? graph
-      : { ...graph, signals: [...graph.signals, { name, unit, axis: axisFor(graph.signals, unit) }] })));
+    setGraphs(list => list.map(graph => {
+      if (graph.id !== graphId) return graph;
+      const signals = addPlotSignal(graph.signals, name, unit);
+      return signals === graph.signals ? graph : { ...graph, signals };
+    }));
   }
 
   function changeSignal(graphId, name, change) {
@@ -763,9 +780,14 @@ function WaveformWindow({ ui, adapter, file, revision, completedRun, active }) {
     setView([...live.full], "axis", performance.now());
   }
 
-  function applySettings(graphId, settings, all) {
-    setGraphs(list => (all ? applyToAll(list, graphId, settings)
-      : list.map(graph => (graph.id === graphId ? { ...graph, settings } : graph))));
+  function applySettings(graphId, settings, moved, all) {
+    setGraphs(list => {
+      const updated = list.map(graph => graph.id !== graphId ? graph : {
+        ...graph, settings,
+        signals: graph.signals.map(signal => moved.has(signal.name) ? toggleSignalAxis(signal) : signal),
+      });
+      return all ? applyToAll(updated, graphId, settings) : updated;
+    });
     setEditing(null);
   }
 
@@ -809,7 +831,7 @@ function WaveformWindow({ ui, adapter, file, revision, completedRun, active }) {
     <ui.Notifications items={error ? [error] : []} />
     <div ref={areaRef} style={styles.graphs}>
       {!graphs.length && <ui.EmptyState title="그래프를 추가하세요"
-        description="[그래프 추가]로 빈 그래프를 만들고 그래프마다 볼 신호를 고릅니다. 한 그래프에 단위가 다른 두 신호를 넣으면 왼쪽·오른쪽 축을 나눠 씁니다." />}
+        description="[그래프 추가]로 빈 그래프를 만들고 볼 신호를 고릅니다. 새 신호는 왼쪽 축에 놓이며 [축·격자]에서 오른쪽 축으로 옮길 수 있습니다." />}
       {graphs.map((graph, index) => {
         const available = run.channels.filter(channel => !graph.signals.some(signal => signal.name === channel.name))
           .map(channel => ({ value: channel.name, label: `${channel.name} (${channel.unit})` }));
@@ -821,7 +843,7 @@ function WaveformWindow({ ui, adapter, file, revision, completedRun, active }) {
               <span>{signal.name}</span>
               <ui.Button size="sm" variant="ghost" title={`${AXIS_NAME[signal.axis === "left" ? "right" : "left"]} 축으로 옮기기`}
                 aria-label={`${signal.name} ${AXIS_NAME[signal.axis === "left" ? "right" : "left"]} 축으로 옮기기`}
-                onClick={() => changeSignal(graph.id, signal.name, item => [{ ...item, axis: item.axis === "left" ? "right" : "left" }])}>
+                onClick={() => changeSignal(graph.id, signal.name, item => [toggleSignalAxis(item)])}>
                 {signal.axis === "left" ? "좌" : "우"}</ui.Button>
               <ui.Button size="sm" variant="ghost" aria-label={`${signal.name} 빼기`} title="이 그래프에서 빼기"
                 onClick={() => changeSignal(graph.id, signal.name, () => [])}>×</ui.Button>
@@ -862,7 +884,8 @@ function WaveformWindow({ ui, adapter, file, revision, completedRun, active }) {
     </div>}
     {editingIndex >= 0 && <AxisSettings key={editing} ui={ui} index={editingIndex} graph={graphs[editingIndex]}
       ranges={live.ranges.get(editing)} onClose={() => setEditing(null)}
-      onApply={settings => applySettings(editing, settings)} onApplyAll={settings => applySettings(editing, settings, true)} />}
+      onApply={(settings, moved) => applySettings(editing, settings, moved)}
+      onApplyAll={(settings, moved) => applySettings(editing, settings, moved, true)} />}
     <footer style={styles.status}>
       <span>휠 시간축 확대·축소(모든 그래프) · Shift+휠 그 그래프 세로축 · 끌기 이동 · 더블클릭 전체 보기 · 커서 선은 끌어서 옮김</span>
       <span>{`${run.channels.length}개 신호 · 원본 ${run.rows.toLocaleString("ko-KR")}행`}</span>

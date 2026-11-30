@@ -9,7 +9,7 @@ import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { startRequest } from "./host.mjs";
 import {
-  applyToAll, autoRange, axisFor, defaultRun, formatValue, keepSignals, keepView, niceStep, panRange, readTimeAxis, ticks,
+  addPlotSignal, applyToAll, autoRange, axisUnits, defaultRun, formatValue, keepSignals, keepView, niceStep, panRange, readTimeAxis, ticks, toggleSignalAxis,
   timeAxisProblem, zoomAxis, zoomRange,
 } from "./plot.js";
 import { CATEGORIES, DUTY_UPDATE_LABELS, PARTS, RECORDING_LABELS, ROTATE_SHORTCUT, libraryCategories, partLabel, shortcutOf } from "./parts.js";
@@ -478,13 +478,18 @@ test("auto ranges pad the visible extremes; Shift+wheel scales about the pointer
   assert.deepEqual(zoomAxis([0, 10], 0.5, 0.2), [1, 6]);
 });
 
-test("a second unit goes to the right axis; the same unit stays left", () => {
-  const signals = [];
-  signals.push({ name: "VC_V", unit: "V", axis: axisFor(signals, "V") });
-  signals.push({ name: "VM1_V", unit: "V", axis: axisFor(signals, "V") });
-  signals.push({ name: "AM1_A", unit: "A", axis: axisFor(signals, "A") });
-  assert.deepEqual(signals.map(signal => signal.axis), ["left", "left", "right"]);
-  assert.equal(axisFor([{ unit: "A", axis: "right" }], "V"), "left");
+test("mixed units default left and manual moves preserve the selected axis", () => {
+  const reference = addPlotSignal([], "I_REF_out", "1");
+  const signals = addPlotSignal(reference, "L1_A", "A");
+  assert.deepEqual(signals.map(signal => signal.axis), ["left", "left"]);
+  assert.equal(axisUnits(signals), "1, A");
+
+  const moved = [signals[0], toggleSignalAxis(signals[1])];
+  assert.deepEqual(moved.map(signal => signal.axis), ["left", "right"]);
+  assert.deepEqual(toggleSignalAxis(moved[1]), signals[1]);
+  assert.equal(addPlotSignal(moved, "L1_A", "A"), moved);
+  const added = addPlotSignal(moved, "VM1_V", "V");
+  assert.deepEqual(added.map(signal => signal.axis), ["left", "right", "left"]);
 });
 
 test("applying settings to all graphs copies grids and automatic choices, and typed ranges only to the same signals", () => {
