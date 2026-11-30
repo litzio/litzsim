@@ -704,10 +704,10 @@ fn reference_fixture(
         ComparatorInput::Saw | ComparatorInput::ReverseSaw => carrier(1, 100000.0, 0.0),
         ComparatorInput::Triangle => carrier(0, 100000.0, 0.0),
         ComparatorInput::Ramp => {
-            json!({"type":"ramp","parameters":{"startTime_s":0,"slope_per_s":50000,"finalValue":1}})
+            json!({"type":"ramp","parameters":{"startTime_s":0,"slope_per_s":50013,"finalValue":1}})
         }
         ComparatorInput::Integrator => {
-            value["parts"]["RATE"] = json!({"type":"constant","parameters":{"value":50000}});
+            value["parts"]["RATE"] = json!({"type":"constant","parameters":{"value":50013}});
             value["nets"]["rate"] = json!(["RATE.out", "CMD.in"]);
             json!({"type":"integrator","parameters":{"initialValue":0,"min":0,"max":1}})
         }
@@ -780,7 +780,7 @@ fn reference_transitions(
         let x = match input {
             ComparatorInput::Saw | ComparatorInput::ReverseSaw => phase,
             ComparatorInput::Triangle => 1.0 - (2.0 * phase - 1.0).abs(),
-            ComparatorInput::Ramp | ComparatorInput::Integrator => (time * 50000.0).min(1.0),
+            ComparatorInput::Ramp | ComparatorInput::Integrator => (time * 50013.0).min(1.0),
         };
         let window = wiring == ComparatorWiring::Window;
         let high = time >= start
@@ -826,7 +826,7 @@ fn comparator_wirings_match_independent_one_ns_reference() {
             ComparatorInput::Integrator,
         ] {
             for start in [0.0, PERIOD] {
-                for threshold in [0.25, 0.425, 0.75] {
+                for threshold in [0.250037, 0.425037, 0.750037] {
                     let expected = reference_transitions(wiring, input, start, threshold);
                     for step in [1e-6, 0.5e-6] {
                         let label = format!(
@@ -880,6 +880,148 @@ fn comparator_wirings_match_independent_one_ns_reference() {
         maxima[0],
         maxima[1]
     );
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Boundary {
+    Reset,
+    Integrator,
+    Touch,
+    Start,
+    Hold,
+}
+
+fn check_boundary(
+    boundary: Boundary,
+    start: f64,
+    wiring: ComparatorWiring,
+    step: f64,
+    observe: bool,
+) {
+    let mut value = reference_fixture(wiring, ComparatorInput::Saw, start, step, 0.0);
+    let constant = |x: f64| json!({"type":"constant","parameters":{"value":x}});
+    let slope = 100013.0;
+    let target = 0.425037;
+    let ramp = json!({"type":"ramp","parameters":{"startTime_s":start,"slope_per_s":slope,"finalValue":target}});
+    // CMD > CAR1 drives either the gate itself or its upstream comparator.
+    let (plus, minus, expected) = match boundary {
+        Boundary::Reset => (carrier(1, 100000.0, 0.0), constant(0.0), vec![(0.0, 1.0)]),
+        Boundary::Integrator => {
+            value["parts"]["RATE"] = constant(200000.0);
+            value["nets"]["rate"] = json!(["RATE.out", "CAR1.in"]);
+            (
+                carrier(1, 100000.0, 0.0),
+                json!({"type":"integrator","parameters":{"initialValue":0,"min":0,"max":1}}),
+                vec![],
+            )
+        }
+        Boundary::Touch => (constant(1.0), carrier(0, 100000.0, 0.0), vec![(0.0, 1.0)]),
+        Boundary::Start => (ramp, constant(0.0), vec![(start, 1.0)]),
+        Boundary::Hold => (
+            constant(target),
+            ramp,
+            vec![(0.0, 1.0), (start + target / slope, 0.0)],
+        ),
+    };
+    value["parts"]["CMD"] = plus;
+    value["parts"]["CAR1"] = minus;
+    if wiring == ComparatorWiring::Window {
+        value["parts"]["TOP"] = constant(2.0);
+    }
+    if observe {
+        value["parts"]["Z"] = json!({"type":"sampler","parameters":{"soc":{"mode":"fixed","frequency_Hz":1.0/4.35e-6,"phase":1}},"record":{"output":true}});
+        value["nets"]["gate"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("Z.in"));
+    }
+    let label = format!("{boundary:?} {wiring:?} start={start:e} step={step:e} ZOH={observe}");
+    let wave = simulate(&document(&value), || false).unwrap_or_else(|err| panic!("{label}: {err}"));
+    let actual = gate_edges(&wave, "CMP1_out");
+    assert_eq!(
+        actual.len(),
+        expected.len(),
+        "{label}: {actual:?} vs {expected:?}"
+    );
+    for (&(t, high), &(r, level)) in actual.iter().zip(&expected) {
+        assert_eq!(high, level, "{label}");
+        assert!((t - r).abs() <= EDGE_TOLERANCE, "{label}: {t:e} vs {r:e}");
+    }
+    if observe {
+        let zoh = column(&wave, "Z_out");
+        for tick in 1..=6 {
+            let time = f64::from(tick) * 4.35e-6;
+            let sample = wave
+                .rows()
+                .filter(|row| (row[0] - time).abs() < 1e-16)
+                .last()
+                .unwrap();
+            let left = expected
+                .iter()
+                .rev()
+                .find(|&&(edge, _)| edge < time)
+                .map_or(0.0, |edge| edge.1);
+            assert_eq!(sample[zoh], left, "{label}: sample at {time:e}");
+        }
+    }
+    for n in 0..3 {
+        let a = f64::from(n) * PERIOD;
+        let b = a + PERIOD;
+        let count = expected
+            .iter()
+            .filter(|&&(t, _)| t > 0.0 && t >= a - EDGE_TOLERANCE && t <= b + EDGE_TOLERANCE)
+            .count();
+        assert!(
+            (cycle_duty(&actual, a, b) - cycle_duty(&expected, a, b)).abs()
+                <= count as f64 * EDGE_TOLERANCE / PERIOD + 1e-12,
+            "{label}"
+        );
+    }
+}
+
+fn check_boundary_matrix(boundary: Boundary) {
+    let starts: &[f64] = match boundary {
+        Boundary::Start | Boundary::Hold => &[0.0, PERIOD],
+        _ => &[0.0],
+    };
+    for wiring in [
+        ComparatorWiring::Direct,
+        ComparatorWiring::Window,
+        ComparatorWiring::Chain,
+    ] {
+        for &start in starts {
+            for step in [1e-6, 0.5e-6] {
+                for observe in [false, true] {
+                    check_boundary(boundary, start, wiring, step, observe);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn boundary_reset() {
+    check_boundary_matrix(Boundary::Reset);
+}
+
+#[test]
+fn boundary_integrator() {
+    check_boundary_matrix(Boundary::Integrator);
+}
+
+#[test]
+fn boundary_touch() {
+    check_boundary_matrix(Boundary::Touch);
+}
+
+#[test]
+fn boundary_start() {
+    check_boundary_matrix(Boundary::Start);
+}
+
+#[test]
+fn boundary_hold() {
+    check_boundary_matrix(Boundary::Hold);
 }
 
 #[test]

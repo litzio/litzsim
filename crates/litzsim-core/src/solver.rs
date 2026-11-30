@@ -582,6 +582,16 @@ impl<'a> EdgeSearch<'a> {
         for (index, &output) in control.comparator_outputs().iter().enumerate() {
             let high = control.gate_high("comparator", output, start)?;
             let old_side = |d: f64| if high { d } else { -d };
+            let right_high = |search: &mut Self, at| -> Result<bool, Error> {
+                search.evaluate(
+                    control,
+                    devices,
+                    clocks,
+                    start,
+                    control.right_probe_time(at),
+                )?;
+                Ok(search.differences[index] > 0.0)
+            };
             let mut left = start;
             let mut before = old_side(control.difference(output)).max(0.0);
             for part in 1..=divisions {
@@ -594,38 +604,24 @@ impl<'a> EdgeSearch<'a> {
                     continue;
                 }
                 self.evaluate(control, devices, clocks, start, right)?;
-                let after = old_side(self.differences[index]);
-                let mut after = after;
-                // At a reservation, distinguish an endpoint crossing from a touch.
-                // Look beyond only when the estimated root is within clock roundoff.
-                if after >= 0.0 {
-                    let close = before > after
-                        && after <= (before - after) * (CLOCK_EPSILON * right / (right - left));
-                    if close {
-                        let difference = self.differences[index];
-                        let probe = right + 32.0 * CLOCK_EPSILON * right;
-                        self.evaluate(control, devices, clocks, start, probe)?;
-                        let switches = old_side(self.differences[index]) < 0.0;
-                        if switches || high && difference == 0.0 {
-                            save_comparator_edge(
-                                &mut earliest,
-                                crossings,
-                                right,
-                                ComparatorEdge {
-                                    output,
-                                    high: high ^ switches,
-                                    difference,
-                                },
-                            );
-                        }
-                        if switches {
-                            break;
-                        }
-                    }
+                let mut after = old_side(self.differences[index]);
+                // A near-zero endpoint can round to either side of a corner.
+                // Classify its outgoing interval with the same strict comparison
+                // and probe time as an accepted boundary.
+                let near_root = before > after
+                    && after >= 0.0
+                    && after <= (before - after) * (CLOCK_EPSILON * right / (right - left));
+                let unchanged = if near_root {
+                    right_high(self, right)? == high
+                } else {
+                    after >= 0.0
+                };
+                if unchanged {
                     left = right;
                     before = after;
                     continue;
                 }
+                after = after.min(0.0);
                 let mut candidate = left + (right - left) * (before / (before - after));
                 let first_probe = if start == 0.0 {
                     control.right_probe_time(start)
@@ -642,7 +638,12 @@ impl<'a> EdgeSearch<'a> {
                     candidate = candidate.max(first_probe);
                     self.evaluate(control, devices, clocks, start, candidate)?;
                     let difference = old_side(self.differences[index]);
-                    if difference >= 0.0 {
+                    let previous_side = if difference == 0.0 {
+                        right_high(self, candidate)? == high
+                    } else {
+                        difference > 0.0
+                    };
+                    if previous_side {
                         left = candidate;
                         before = difference;
                     } else {
@@ -658,6 +659,8 @@ impl<'a> EdgeSearch<'a> {
                         left + (right - left) * 0.5
                     };
                 }
+                // Resume from the accepted right state. At the origin the relative
+                // clock tolerance vanishes, so use its first safe trial time.
                 if !same_clock_time(start, right) && !(start == 0.0 && right <= first_probe) {
                     let edge = if same_clock_time(right, end) {
                         end
