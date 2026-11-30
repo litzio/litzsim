@@ -1,4 +1,5 @@
 mod commands;
+mod help;
 mod runs;
 
 use serde_json::json;
@@ -18,6 +19,13 @@ fn serve(input: impl BufRead, mut output: impl Write) -> io::Result<()> {
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     match args.as_slice() {
+        [] => {
+            help::print(None);
+        }
+        [flag] if flag == "--help" || flag == "-h" => {
+            help::print(None);
+        }
+        [cmd, flag] if (flag == "--help" || flag == "-h") && help::print(Some(cmd)) => {}
         [flag] if flag == "--version" => println!("litzsim {}", litzsim_core::VERSION),
         [mode, path, flags @ ..]
             if mode == "_supervise"

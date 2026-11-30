@@ -1,5 +1,8 @@
 use crate::runs::{self, Runs};
-use litzsim_core::circuit::{self, Document, Fragment, Operation, SaveMode};
+use litzsim_core::{
+    circuit::{self, Document, Fragment, Operation, SaveMode},
+    waves,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
@@ -48,7 +51,7 @@ pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
         [cmd, path] if cmd == "delete" => return runs::delete(Path::new(path)),
         [cmd, path, options @ ..] if cmd == "wave" => return wave_file(path.into(), options),
         [cmd, path, options @ ..] if cmd == "measure" => {
-            return measure_file(path.into(), options);
+            return measure_file(Path::new(path), options);
         }
         [cmd, path] if cmd == "runs" => {
             let path = Path::new(path);
@@ -57,6 +60,9 @@ pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
             } else {
                 runs::list(path, None)
             };
+        }
+        [cmd, flag] if cmd == "apply" && flag == "--schema" => {
+            return Ok(json!({ "ok": true, "schema": circuit::operation_schema() }));
         }
         [cmd, file, expect, revision, option, input]
             if cmd == "apply" && expect == "--expect" && option == "--ops" =>
@@ -123,19 +129,19 @@ pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
     }))
 }
 
-fn measure_file(path: PathBuf, options: &[OsString]) -> Result<Value, Value> {
+fn measure_file(path: &Path, options: &[OsString]) -> Result<Value, Value> {
     let (channels, from, to, pixels) = wave_options(options)?;
     if pixels.is_some() {
         return Err(usage());
     }
+    let from = required(from, "--from")?;
+    let to = required(to, "--to")?;
+    if path.is_file() {
+        let wave = waves::read(path).map_err(runs::io_error)?;
+        return Ok(success(runs::measure_waveform(&wave, &channels, from, to)?));
+    }
     let mut runs = Runs::default();
-    let measured = runs.measure(
-        path,
-        &channels,
-        required(from, "--from")?,
-        required(to, "--to")?,
-    )?;
-    Ok(success(measured))
+    Ok(success(runs.measure(path.into(), &channels, from, to)?))
 }
 
 type WaveOptions = (Vec<String>, Option<f64>, Option<f64>, Option<u32>);
@@ -178,10 +184,11 @@ fn run(path: &Path, out: &Path) -> Result<Value, Value> {
     let (wave, warnings) =
         litzsim_core::solver::simulate_with_warnings(&opened.document, |_| false)
             .map_err(core_error)?;
-    litzsim_core::waves::write(out, &wave)
+    waves::write(out, &wave)
         .map_err(|error| json!({ "code": "ioError", "message": error.to_string() }))?;
     Ok(json!({
         "ok": true,
+        "waveFile": out.to_str(),
         "rows": wave.rows().len(),
         "channels": wave.channels(),
         "stopTime_s": wave.rows().last().expect("initial sample")[0],
@@ -498,13 +505,5 @@ fn request_error(message: impl Into<String>) -> Value {
 }
 
 fn usage() -> Value {
-    request_error(concat!(
-        "Usage: litzsim --version | serve | inspect FILE --json | layout FILE --json",
-        " | apply FILE --expect REV --ops OPS.json",
-        " | undo FILE --expect AFTER --before BEFORE --previous SNAPSHOT",
-        " | run FILE OUT | start FILE | status RUN_DIR | stop RUN_DIR",
-        " | pin RUN_DIR | unpin RUN_DIR | delete RUN_DIR",
-        " | wave RUN_DIR --channel NAME [--channel NAME...] --from TIME --to TIME --pixels WIDTH",
-        " | measure RUN_DIR --channel NAME [--channel NAME...] --from TIME --to TIME | runs DIR|FILE"
-    ))
+    request_error("Invalid command or arguments. See litzsim --help or litzsim COMMAND --help.")
 }

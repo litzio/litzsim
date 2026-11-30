@@ -9,7 +9,8 @@ mod tests;
 pub(crate) use connections::Connections;
 pub use connections::LabelWarning;
 pub use edit::{
-    EditResult, Fragment, MirrorAxis, NetChange, Operation, Receipt, apply, copy, undo,
+    EditResult, Fragment, MirrorAxis, NetChange, Operation, Receipt, apply, copy, operation_schema,
+    undo,
 };
 #[cfg(windows)]
 pub use file::REPLACE_RETRY_DELAYS;
@@ -19,6 +20,7 @@ pub(crate) use library::PinKind;
 pub use library::{Measurement, PartDefinition, RecordQuantity, part_definition};
 pub(crate) use sum::Sum;
 
+use schemars::JsonSchema;
 use serde::de::{Error as _, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -106,7 +108,7 @@ pub(crate) struct Circuit {
     pub(crate) simulation: Simulation,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Part {
     #[serde(rename = "type")]
@@ -134,7 +136,7 @@ impl Part {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Record {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -206,7 +208,7 @@ impl Part {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Placement {
     #[serde(deserialize_with = "integer")]
@@ -218,16 +220,18 @@ pub(crate) struct Placement {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "optional_integer"
     )]
+    #[schemars(with = "i32", default)]
     pub(crate) rotation: Option<i32>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present"
     )]
+    #[schemars(with = "Mirror", default)]
     pub(crate) mirror: Option<Mirror>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Mirror {
     Horizontal,
@@ -309,7 +313,7 @@ pub(crate) struct Simulation {
     model: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(tag = "mode", rename_all = "camelCase", deny_unknown_fields)]
 pub enum ControlTask {
     Fixed {

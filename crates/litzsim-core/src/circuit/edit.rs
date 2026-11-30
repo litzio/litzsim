@@ -2,11 +2,12 @@ use super::{
     Circuit, ControlTask, Document, Error, Mirror, Part, Placement, RecordQuantity, Soc, Sum,
     part_definition, sum,
 };
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Operation {
     Add {
@@ -32,7 +33,9 @@ pub enum Operation {
     },
     SetParameter {
         id: String,
+        /// Parameter key from inspect's document.parts entry.
         key: String,
+        /// Value in the parameter's units, such as farads for capacitance_F.
         value: Value,
     },
     SetRecording {
@@ -42,10 +45,12 @@ pub enum Operation {
     },
     /// Change an integration, output or control timing setting.
     SetSimulation {
+        /// timeStep_s, stopTime_s or outputStep_s.
         key: String,
         value: f64,
     },
     SetControlTask {
+        /// Set the task, or use null to clear it.
         task: Option<ControlTask>,
     },
     Connect {
@@ -74,15 +79,17 @@ pub enum Operation {
     InsertInBranch {
         #[serde(rename = "type")]
         kind: String,
-        /// The segment's `terminals`; the part's first pin faces `terminals[0]`.
+        /// Copy from layout's segments. For an ammeter, positive current flows
+        /// from terminals[0] (pin p) toward terminals[1] (pin n).
         terminals: [String; 2],
-        /// The segment's scene endpoints, which tell apart cuts with equal terminals.
+        /// The segment's scene coordinates `from` and `to` from layout.
         from: [i64; 2],
         to: [i64; 2],
     },
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+/// A circuit fragment as a JSON object.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Fragment {
     format: FragmentFormat,
@@ -92,13 +99,13 @@ pub struct Fragment {
     nets: Vec<Vec<String>>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, Serialize)]
 enum FragmentFormat {
     #[serde(rename = "litzsim-fragment")]
     Circuit,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
 struct FragmentPart {
     part: Part,
@@ -161,11 +168,30 @@ pub fn copy(document: &Document, part_ids: &[String]) -> Result<Fragment, Error>
     })
 }
 
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum MirrorAxis {
     Horizontal,
     Vertical,
+}
+
+/// The UTF-8 JSON array accepted by both file and in-memory batch editing.
+pub fn operation_schema() -> Value {
+    let mut schema = schemars::schema_for!(Vec<Operation>).to_value();
+    schema["examples"] = serde_json::json!([
+        [Operation::SetParameter {
+            id: "C1".into(),
+            key: "capacitance_F".into(),
+            value: serde_json::json!(0.000002),
+        }],
+        [Operation::InsertInBranch {
+            kind: "ammeter".into(),
+            terminals: ["V1.p".into(), "R1.p".into()],
+            from: [0, 32],
+            to: [96, 32],
+        }],
+    ]);
+    schema
 }
 
 #[derive(Debug, Serialize)]
