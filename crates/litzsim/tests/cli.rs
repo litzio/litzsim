@@ -491,11 +491,11 @@ fn control_connections_are_checked_on_load_and_edit_and_undo_restores_bytes() {
 
     for (terminal, problem) in [
         ("LIM1.out", "multiple outputs"),
-        ("PWM.out", "signal and electrical"),
+        ("V1.p", "signal and electrical"),
     ] {
         let mut malformed = reopened["document"].clone();
-        malformed["parts"]["PWM"] = json!({
-            "type": "pwm", "parameters": {"frequency_Hz": 10000, "duty": 0.5, "high_V": 10}
+        malformed["parts"]["V1"] = json!({
+            "type": "dc", "parameters": {"voltage_V": 5}
         });
         malformed["nets"]["scaled"]
             .as_array_mut()
@@ -806,7 +806,7 @@ fn file_commands_round_trip_and_reject_failed_batches() {
     assert_eq!(stored["revision"], after);
     assert_eq!(stored["diskRevision"], edited["diskRevision"]);
     assert_eq!(stored["document"]["layout"]["Q1"]["mirror"], "horizontal");
-    assert_eq!(stored["document"]["version"], 3);
+    assert_eq!(stored["document"]["version"], 4);
     assert_eq!(
         stored["document"]["parts"]["L1"]["record"],
         json!({"voltage": true, "current": true})

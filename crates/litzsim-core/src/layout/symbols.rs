@@ -35,6 +35,8 @@ const CONTROL_SYMBOLS: &[&str] = &[
     "limiter",
     "integrator",
     "pi",
+    "carrier",
+    "comparator",
 ];
 
 pub(super) fn library_kinds() -> (Vec<&'static str>, Vec<&'static str>) {
@@ -80,6 +82,13 @@ fn control_block(kind: &str) -> Vec<Stroke> {
     }));
     match kind {
         "constant" => body.push(line(&[[-12, 0], [12, 0]])),
+        "carrier" => body.push(line(&[[-12, 7], [0, -7], [12, 7]])),
+        "comparator" => body.extend([
+            line(&[[-15, -32], [-7, -32]]),
+            line(&[[-11, -36], [-11, -28]]),
+            line(&[[-15, 32], [-7, 32]]),
+            line(&[[-5, 9], [8, 0], [-5, -9]]),
+        ]),
         "step" => body.push(line(&[[-12, 6], [0, 6], [0, -6], [12, -6]])),
         "ramp" => body.push(line(&[[-12, 6], [-8, 6], [5, -6], [12, -6]])),
         "sampler" => body.push(line(&[
@@ -270,8 +279,10 @@ fn strokes(kind: &str) -> Vec<Stroke> {
                     filled: false,
                 },
                 line(&[[0, -32], [0, -20]]),
-                line(&[[0, 20], [0, 32]]),
             ];
+            if matches!(kind, "voltmeter" | "sine") {
+                strokes.push(line(&[[0, 20], [0, 32]]));
+            }
             match kind {
                 "voltmeter" => {}
                 "pwm" | "dutyPwm" => strokes.push(line(&[

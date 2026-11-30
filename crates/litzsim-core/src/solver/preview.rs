@@ -1,5 +1,5 @@
 use super::control::{Equation, TickClock, task_clock};
-use super::{Kind, checked_series_resistance, device_kind, same_clock_time, sine_voltage};
+use super::{Clock, Kind, checked_series_resistance, device_kind, same_clock_time, sine_voltage};
 use crate::circuit::{Document, Error};
 use serde::Serialize;
 
@@ -64,10 +64,36 @@ pub fn source_preview(document: &Document, id: &str) -> Result<SourcePreview, Er
             preview.points = points;
             preview.decimated = decimated;
         }
-        "dc" | "sine" | "pwm" | "timedSwitch" => {
+        "pwm" => {
+            preview.unit = "1";
+            let clock = Clock::from_part(id, part, 0)?;
+            let state = |time| u8::from(clock.is_high(time)) as f64;
+            let end = stop.min(3.0 / clock.pulse.frequency);
+            let mut start = 0.0;
+            let mut points = Vec::new();
+            // Plot both limits at the exact edge. The solver evaluates
+            // fixed PWM in the interior of each interval as well.
+            loop {
+                let edge = clock.next_edge(start);
+                let at_end = same_clock_time(edge, end);
+                let limit = if at_end { end } else { edge.min(end) };
+                let value = state(start + (limit - start) / 2.0);
+                points.extend([[start, value], [limit, value]]);
+                if at_end {
+                    let next = clock.next_edge(end);
+                    points.push([end, state(end + (next - end) / 2.0)]);
+                    break;
+                }
+                if edge > end {
+                    break;
+                }
+                start = edge;
+            }
+            preview.points = points;
+        }
+        "dc" | "sine" | "timedSwitch" => {
             checked_series_resistance(id, part)?;
-            let mut clocks = Vec::new();
-            preview.points = match device_kind(id, part, &mut clocks)? {
+            preview.points = match device_kind(id, part)? {
                 Kind::Dc(voltage) => vec![[0.0, voltage], [stop, voltage]],
                 Kind::Sine(amplitude, frequency) => {
                     let end = stop.min(3.0 / frequency.abs());
@@ -77,31 +103,6 @@ pub fn source_preview(document: &Document, id: &str) -> Result<SourcePreview, Er
                             [time, sine_voltage(amplitude, frequency, time)]
                         })
                         .collect()
-                }
-                Kind::Pulse(index) => {
-                    let clock = &clocks[index];
-                    let end = stop.min(3.0 / clock.pulse.frequency);
-                    let mut start = 0.0;
-                    let mut points = Vec::new();
-                    // Plot both limits at the exact edge. The solver evaluates
-                    // fixed PWM in the interior of each interval as well.
-                    loop {
-                        let edge = clock.next_edge(start);
-                        let at_end = same_clock_time(edge, end);
-                        let limit = if at_end { end } else { edge.min(end) };
-                        let value = clock.voltage(start + (limit - start) / 2.0);
-                        points.extend([[start, value], [limit, value]]);
-                        if at_end {
-                            let next = clock.next_edge(end);
-                            points.push([end, clock.voltage(end + (next - end) / 2.0)]);
-                            break;
-                        }
-                        if edge > end {
-                            break;
-                        }
-                        start = edge;
-                    }
-                    points
                 }
                 Kind::TimedSwitch(switch) => {
                     preview.unit = "state";

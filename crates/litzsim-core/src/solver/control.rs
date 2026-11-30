@@ -34,7 +34,18 @@ pub(super) enum Equation {
         min: f64,
         max: f64,
     },
-    DutyPwm,
+    Pwm,
+    DutyPwm {
+        duty: f64,
+    },
+    Carrier {
+        sawtooth: bool,
+        frequency: f64,
+        amplitude: f64,
+        offset: f64,
+        phase: f64,
+    },
+    Comparator,
     Sampler,
 }
 
@@ -106,7 +117,34 @@ impl Equation {
                     _ => Self::Limiter { min, max },
                 }
             }
-            "dutyPwm" => Self::DutyPwm,
+            "pwm" => Self::Pwm,
+            "dutyPwm" => Self::DutyPwm { duty: 0.0 },
+            "carrier" => {
+                let waveform = param("waveform");
+                let frequency = param("frequency_Hz");
+                let amplitude = param("amplitude_pp");
+                let phase = param("phase");
+                if waveform != 0.0 && waveform != 1.0 {
+                    return Err(Error::invalid(
+                        id,
+                        "waveform must be 0 (triangle) or 1 (rising sawtooth)",
+                    ));
+                }
+                if frequency <= 0.0 || amplitude <= 0.0 || !(0.0..1.0).contains(&phase) {
+                    return Err(Error::invalid(
+                        id,
+                        "Carrier requires positive frequency_Hz and amplitude_pp, and phase in [0, 1)",
+                    ));
+                }
+                Self::Carrier {
+                    sawtooth: waveform == 1.0,
+                    frequency,
+                    amplitude,
+                    offset: param("offset"),
+                    phase,
+                }
+            }
+            "comparator" => Self::Comparator,
             "sampler" => Self::Sampler,
             _ => unreachable!("control library and equations use the same block types"),
         })
@@ -128,6 +166,30 @@ impl Equation {
                 final_value,
             } => {
                 ((time - start).max(0.0) * slope).clamp(final_value.min(0.0), final_value.max(0.0))
+            }
+            Self::Carrier {
+                sawtooth,
+                frequency,
+                amplitude,
+                offset,
+                phase,
+            } => {
+                let cycles = time * frequency + phase;
+                // Snap roundoff-separated reset times and the exact quarter
+                // points used by the triangle, including its midpoint ties.
+                let scale = if sawtooth { 1.0 } else { 4.0 };
+                let nearest = (cycles * scale).round() / scale;
+                let position = if same_clock_time(time, (nearest - phase) / frequency) {
+                    nearest.fract()
+                } else {
+                    cycles.fract()
+                };
+                let shape = if sawtooth {
+                    position
+                } else {
+                    1.0 - 2.0 * (position - 0.5).abs()
+                };
+                offset + amplitude * (shape - 0.5)
             }
             _ => unreachable!("expected an independent control source"),
         }
@@ -265,13 +327,22 @@ struct Block<'a> {
     observed: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum GateSource<'a> {
+    Pwm(&'a str),
+    Comparator { id: &'a str, output: usize },
+}
+
 pub(super) struct Control<'a> {
     blocks: Vec<Block<'a>>,
     order: Vec<usize>,
     values: Vec<f64>,
     recorded: Vec<usize>,
     probes: Vec<(&'a str, usize)>,
-    pwm_inputs: BTreeMap<&'a str, usize>,
+    outputs: BTreeMap<&'a str, usize>,
+    gates: BTreeMap<&'a str, GateSource<'a>>,
+    step_control: bool,
+    task_control: bool,
     clock: TickClock,
     tick: u64,
     samplers: Vec<Sampler>,
@@ -286,9 +357,6 @@ impl<'a> Control<'a> {
     ) -> Result<Option<Self>, Error> {
         let circuit = document.circuit();
         let parts: Vec<_> = document.control_parts().collect();
-        if parts.is_empty() {
-            return Ok(None);
-        }
         let indices: BTreeMap<_, _> = parts
             .iter()
             .enumerate()
@@ -303,11 +371,83 @@ impl<'a> Control<'a> {
                 }
             }
         }
+        let mut gates = BTreeMap::new();
+        for (id, part) in &circuit.parts {
+            if part.kind != "nmos" {
+                continue;
+            }
+            let terminal = format!("{id}.g");
+            let net = connections.net_of(&terminal);
+            let driver = net
+                .and_then(|net| drivers.get(net))
+                .copied()
+                .ok_or_else(|| {
+                    let error = Error::invalid(
+                        id,
+                        format!("Unconnected signal input {terminal}: expected a gate driver"),
+                    );
+                    match net {
+                        Some(net) => connections.nets[net].describe_labels(error, false),
+                        None => error,
+                    }
+                })?;
+            let (source_id, source) = parts[driver];
+            let source = match source.kind.as_str() {
+                "pwm" | "dutyPwm" => GateSource::Pwm(source_id),
+                "comparator" => GateSource::Comparator {
+                    id: source_id,
+                    output: driver,
+                },
+                _ => {
+                    return Err(Error::invalid(
+                        id,
+                        format!(
+                            "{terminal} requires a PWM or comparator output, got {source_id}.out"
+                        ),
+                    ));
+                }
+            };
+            gates.insert(id.as_str(), source);
+        }
+        if parts.is_empty() {
+            return Ok(None);
+        }
+
+        let comparator_ids: Vec<_> = gates
+            .values()
+            .filter_map(|driver| match *driver {
+                GateSource::Comparator { id, .. } => Some(id),
+                GateSource::Pwm(_) => None,
+            })
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let step_control = !comparator_ids.is_empty();
+        if step_control {
+            let mut conflicts: Vec<_> = parts
+                .iter()
+                .filter(|(_, part)| matches!(part.kind.as_str(), "sampler" | "dutyPwm"))
+                .map(|(id, part)| format!("{id} ({})", part.kind))
+                .collect();
+            if circuit.simulation.control_task.is_some() {
+                conflicts.push("simulation.controlTask".into());
+            }
+            if !conflicts.is_empty() {
+                return Err(Error::invalid(
+                    comparator_ids[0],
+                    format!(
+                        "Comparator gate drivers {} cannot share a circuit with {}",
+                        comparator_ids.join(", "),
+                        conflicts.join(", ")
+                    ),
+                ));
+            }
+        }
+        let task_control = !step_control && parts.iter().any(|(_, part)| part.kind != "pwm");
         let clock = task_clock(document)?;
         let mut blocks = Vec::new();
         let mut samplers = Vec::new();
         let mut recorded = Vec::new();
-        let mut pwm_inputs = BTreeMap::new();
         for &(id, part) in &parts {
             let mut inputs = Vec::new();
             for (pin, _, _) in part
@@ -346,9 +486,6 @@ impl<'a> Control<'a> {
             }
             if part.record.output {
                 recorded.push(blocks.len());
-            }
-            if part.kind == "dutyPwm" {
-                pwm_inputs.insert(id, blocks.len());
             }
             if part.kind == "sampler" {
                 samplers.push(Sampler {
@@ -397,7 +534,10 @@ impl<'a> Control<'a> {
             values,
             recorded,
             probes,
-            pwm_inputs,
+            outputs: indices,
+            gates,
+            step_control,
+            task_control,
             clock,
             tick: 0,
             captures: Vec::with_capacity(samplers.len()),
@@ -410,23 +550,59 @@ impl<'a> Control<'a> {
     }
 
     pub(super) fn next_event(&self) -> f64 {
+        let task = if self.task_control {
+            self.next_task()
+        } else {
+            f64::INFINITY
+        };
         self.samplers
             .iter()
-            .fold(self.next_task(), |next, sampler| {
-                next.min(sampler.clock.next())
-            })
+            .fold(task, |next, sampler| next.min(sampler.clock.next()))
     }
 
     pub(super) fn due(&self, time: f64) -> bool {
-        same_clock_time(self.next_task(), time)
+        self.task_control && same_clock_time(self.next_task(), time)
     }
 
-    pub(super) fn pwm_input(&self, id: &str) -> Option<usize> {
-        self.pwm_inputs.get(id).copied()
+    pub(super) fn active(&self) -> bool {
+        self.task_control || self.step_control
     }
 
-    pub(super) fn held(&self, index: usize) -> f64 {
-        self.values[index]
+    pub(super) fn step_control(&self) -> bool {
+        self.step_control
+    }
+
+    pub(super) fn gate(&self, id: &str) -> GateSource<'a> {
+        self.gates[id]
+    }
+
+    pub(super) fn output_index(&self, id: &str) -> usize {
+        self.outputs[id]
+    }
+
+    pub(super) fn set_pwm_output(&mut self, index: usize, high: bool) {
+        self.values[index] = u8::from(high) as f64;
+    }
+
+    pub(super) fn gate_high(&self, id: &str, index: usize, time: f64) -> Result<bool, Error> {
+        match self.values[index] {
+            0.0 => Ok(false),
+            1.0 => Ok(true),
+            value => Err(Error::invalid(
+                id,
+                format!(
+                    "{id}.g requires 0 or 1, got {value} from {}.out at {time} s",
+                    self.blocks[index].id
+                ),
+            )),
+        }
+    }
+
+    pub(super) fn duty(&self, index: usize) -> f64 {
+        let Equation::DutyPwm { duty } = self.blocks[index].equation else {
+            unreachable!("sampled PWM")
+        };
+        duty
     }
 
     pub(super) fn initially_known(&self, index: usize) -> bool {
@@ -516,7 +692,7 @@ impl<'a> Control<'a> {
 
     /// Seed duties that can be determined without the initial electrical solve.
     pub(super) fn prepare_initial(&mut self) -> Result<(), Error> {
-        self.evaluate(Some(false), false, |_, _| {
+        self.evaluate(0.0, Some(false), false, |_, _| {
             unreachable!("sensor-independent block")
         })?;
         Ok(())
@@ -530,6 +706,7 @@ impl<'a> Control<'a> {
         sense: impl FnMut(&str, RecordQuantity) -> f64,
     ) -> Result<bool, Error> {
         let changed = self.evaluate(
+            self.next_task(),
             initial_prepared.then_some(true),
             include_unrecorded_changes,
             sense,
@@ -538,18 +715,27 @@ impl<'a> Control<'a> {
         Ok(changed)
     }
 
+    pub(super) fn run_step(
+        &mut self,
+        time: f64,
+        include_unrecorded_changes: bool,
+        sense: impl FnMut(&str, RecordQuantity) -> f64,
+    ) -> Result<bool, Error> {
+        self.evaluate(time, None, include_unrecorded_changes, sense)
+    }
+
     fn evaluate(
         &mut self,
+        time: f64,
         deferred: Option<bool>,
         include_unrecorded_changes: bool,
         mut sense: impl FnMut(&str, RecordQuantity) -> f64,
     ) -> Result<bool, Error> {
-        let time = self.next_task();
         let mut changed = false;
         let period = self.clock.period();
         for &index in &self.order {
             let block = &mut self.blocks[index];
-            if matches!(block.equation, Equation::Sampler)
+            if matches!(block.equation, Equation::Sampler | Equation::Pwm)
                 || deferred.is_some_and(|required| block.deferred != required)
             {
                 continue;
@@ -557,9 +743,10 @@ impl<'a> Control<'a> {
             let input = |pin: usize| self.values[block.inputs[pin]];
             let value = match &mut block.equation {
                 Equation::Sensor(quantity, gain) => sense(block.id, *quantity) * *gain,
-                Equation::Constant(_) | Equation::Step { .. } | Equation::Ramp { .. } => {
-                    block.equation.source_value(time)
-                }
+                Equation::Constant(_)
+                | Equation::Step { .. }
+                | Equation::Ramp { .. }
+                | Equation::Carrier { .. } => block.equation.source_value(time),
                 Equation::Sum(signs) => {
                     let mut terms = signs
                         .iter()
@@ -592,8 +779,14 @@ impl<'a> Control<'a> {
                     }
                     output.clamp(*min, *max)
                 }
-                Equation::DutyPwm => input(0).clamp(0.0, 1.0),
-                Equation::Sampler => unreachable!("samplers capture separately"),
+                Equation::Comparator => u8::from(input(0) > input(1)) as f64,
+                Equation::DutyPwm { duty } => {
+                    let next = input(0).clamp(0.0, 1.0);
+                    changed |= include_unrecorded_changes && next != *duty;
+                    *duty = next;
+                    continue;
+                }
+                Equation::Sampler | Equation::Pwm => unreachable!("outputs updated separately"),
             };
             if !value.is_finite() {
                 return Err(Error::invalid(

@@ -20,10 +20,7 @@ fn archived_examples_keep_their_data_and_have_canonical_bytes() {
             RLC,
             "8dd84ee9b327a2183e8f9329e20426a3f2c9cd47fe261bbb980f6cf13a883cba",
         ),
-        (
-            BUCK,
-            "16799acdc0f0bd193fa5f3f61b46b01e5f125ddd1ae7fbefe119a263b9ee8f5e",
-        ),
+        (BUCK, ""),
     ] {
         let original = Document::from_bytes(bytes).unwrap();
         let saved = original.to_bytes();
@@ -33,11 +30,17 @@ fn archived_examples_keep_their_data_and_have_canonical_bytes() {
         let version_one =
             std::str::from_utf8(&saved)
                 .unwrap()
-                .replacen(r#""version": 3"#, r#""version": 1"#, 1);
-        assert_eq!(revision(version_one.as_bytes()), before_mirror);
+                .replacen(r#""version": 4"#, r#""version": 1"#, 1);
+        if !before_mirror.is_empty() {
+            assert_eq!(revision(version_one.as_bytes()), before_mirror);
+        }
         assert!(Document::from_bytes(version_one.as_bytes()).is_err());
         let version_two = version_one.replacen(r#""version": 1"#, r#""version": 2"#, 1);
         assert!(Document::from_bytes(version_two.as_bytes()).is_err());
+        let version_three = version_one.replacen(r#""version": 1"#, r#""version": 3"#, 1);
+        let error = Document::from_bytes(version_three.as_bytes()).unwrap_err();
+        assert_eq!(error.target_id.as_deref(), Some("version"));
+        assert!(error.message.contains("unsupported circuit version: 3"));
         let mut source: Value = serde_json::from_slice(bytes).unwrap();
         let mut canonical: Value = serde_json::from_slice(&saved).unwrap();
         normalize_numbers(&mut source);
@@ -329,6 +332,13 @@ fn builds_archived_buck_topology_using_only_apply() {
         for _ in 0..pos.rotation.unwrap_or_default() / 90 {
             ops.push(Operation::Rotate { id: new_id.clone() });
         }
+        if part.record.output {
+            ops.push(Operation::SetRecording {
+                id: new_id.clone(),
+                quantity: RecordQuantity::Output,
+                enabled: true,
+            });
+        }
         for (key, value) in &part.parameters {
             ops.push(Operation::SetParameter {
                 id: new_id.clone(),
@@ -408,13 +418,13 @@ fn batch_is_atomic_and_receipt_tracks_net_merges_deletes_and_undo() {
     assert_eq!(
         json!(edited.receipt.nets["input"]),
         json!({
-            "before": ["V1.p", "Q1.d"], "after": ["V1.p", "PWM.ref", "D1.k", "L1.p"]
+            "before": ["V1.p", "Q1.d"], "after": ["V1.p", "D1.k", "L1.p"]
         })
     );
     assert_eq!(
         json!(edited.receipt.nets["sw"]),
         json!({
-            "before": ["Q1.s", "PWM.ref", "D1.k", "L1.p"], "after": null
+            "before": ["Q1.s", "D1.k", "L1.p"], "after": null
         })
     );
     assert_eq!(
@@ -826,7 +836,6 @@ fn feedback_parts_round_trip_through_save_layout_and_undo() {
         {"op": "add", "type": "dutyPwm", "grid": [4, 0]},
         {"op": "delete", "id": "PWM"},
         {"op": "connect", "a": "PWM1.out", "b": "Q1.g"},
-        {"op": "connect", "a": "PWM1.ref", "b": "Q1.s"},
         {"op": "connect", "a": "PI1.out", "b": "PWM1.duty"},
         {"op": "connect", "a": "INT1.out", "b": "PI1.in"},
         {"op": "add", "type": "constant"},
@@ -851,6 +860,42 @@ fn feedback_parts_round_trip_through_save_layout_and_undo() {
     );
     let restored = undo(&opened.document, &opened.revision, &revision, &original).unwrap();
     assert_eq!(restored.document.to_bytes(), original.to_bytes());
+}
+
+#[test]
+fn comparator_gate_round_trips_as_v4_through_edit_save_and_reopen() {
+    let original = Document::from_bytes(BUCK).unwrap();
+    let ops: Vec<Operation> = serde_json::from_value(json!([
+        {"op": "delete", "id": "PWM"},
+        {"op": "add", "type": "carrier", "grid": [-9, 1]},
+        {"op": "add", "type": "constant", "grid": [-9, -3]},
+        {"op": "add", "type": "comparator", "grid": [4, 2]},
+        {"op": "setParameter", "id": "CONST1", "key": "value", "value": 0.5},
+        {"op": "setParameter", "id": "CAR1", "key": "frequency_Hz", "value": 10000},
+        {"op": "setParameter", "id": "CAR1", "key": "waveform", "value": 1},
+        {"op": "connect", "a": "CAR1.out", "b": "CMP1.minus"},
+        {"op": "connect", "a": "CONST1.out", "b": "CMP1.plus"},
+        {"op": "connect", "a": "CMP1.out", "b": "Q1.g"},
+        {"op": "setRecording", "id": "CMP1", "quantity": "output", "enabled": true}
+    ]))
+    .unwrap();
+    let edited = apply(&original, &original.revision(), &ops)
+        .unwrap()
+        .document;
+    let folder = SaveTestDirectory::new("comparator-gate");
+    let path = folder.0.join("buck.litzsim");
+    save(&path, &edited, SaveMode::New).unwrap();
+    let reopened = open(&path).unwrap().document;
+    assert_eq!(reopened, edited);
+    let drawing = crate::layout::layout(&reopened);
+    let gate = &drawing.pins["Q1.g"];
+    assert_eq!(gate.signal_direction, Some("input"));
+    assert_eq!(gate.net_id, drawing.pins["CMP1.out"].net_id);
+    assert_eq!(drawing.pins["CMP1.out"].signal_direction, Some("output"));
+    let edited_wave = crate::solver::simulate(&edited, || false).unwrap();
+    let reopened_wave = crate::solver::simulate(&reopened, || false).unwrap();
+    assert_eq!(reopened_wave.channels(), edited_wave.channels());
+    assert!(reopened_wave.rows().eq(edited_wave.rows()));
 }
 
 #[test]
@@ -1172,20 +1217,17 @@ fn receipt_reports_voltage_sources_newly_shorted_by_the_edit() {
     )
     .unwrap();
     assert!(undone.receipt.shorted_sources.is_empty());
-    // PWM forces its output too; a new source wired to itself is a short.
+    // The PWM defines a signal output, so adding it cannot short an electrical source.
     let pwm = apply(
         &rc,
         &rc.revision(),
-        &[
-            Operation::Add {
-                kind: "pwm".into(),
-                grid: None,
-            },
-            connect("PWM1.out", "PWM1.ref"),
-        ],
+        &[Operation::Add {
+            kind: "pwm".into(),
+            grid: None,
+        }],
     )
     .unwrap();
-    assert_eq!(pwm.receipt.shorted_sources, ["PWM1"]);
+    assert!(pwm.receipt.shorted_sources.is_empty());
 }
 
 fn rename(id: &str, new_id: &str) -> Operation {

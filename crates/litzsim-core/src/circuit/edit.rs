@@ -810,15 +810,10 @@ fn insert_in_branch(
             "expected a part for electrical series insertion",
         ));
     }
-    let mut electrical = definition
-        .pins
-        .iter()
-        .copied()
-        .filter(|pin| !definition.pin_kind(pin).is_signal());
-    let (Some(first), Some(second), None) =
-        (electrical.next(), electrical.next(), electrical.next())
-    else {
-        return Err(Error::invalid(kind, "expected a two-terminal part"));
+    let (first, second) = match definition.pins {
+        &[first, second, "out"] if kind == "currentSensor" => (first, second),
+        &[first, second] => (first, second),
+        _ => return Err(Error::invalid(kind, "expected a two-terminal part")),
     };
     let first_terminal = &terminals[0];
     let kind_at_terminal = document.0.require_pin(first_terminal)?;

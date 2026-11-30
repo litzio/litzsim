@@ -1,5 +1,5 @@
 {
-  "version": 3,
+  "version": 4,
   "simulation": {
     "timeStep_s": 1e-7,
     "stopTime_s": 0.001
@@ -51,8 +51,10 @@
       "type": "pwm",
       "parameters": {
         "frequency_Hz": 10000,
-        "duty": 0.5,
-        "high_V": 10
+        "duty": 0.5
+      },
+      "record": {
+        "output": true
       }
     }
   },
@@ -67,7 +69,6 @@
     ],
     "sw": [
       "Q1.s",
-      "PWM.ref",
       "D1.k",
       "L1.p"
     ],
