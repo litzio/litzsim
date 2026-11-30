@@ -24,8 +24,8 @@ const EDGE_SETTLE: f64 = 1e-6;
 // transitions, but away from the vanishing steps of a relative-only search.
 const MIN_ROOT_INTERVAL: f64 = 1.0 / (1_u64 << 60) as f64;
 
-fn right_probe_time(start: f64) -> f64 {
-    start + MIN_ROOT_INTERVAL.max(2.0 * CLOCK_EPSILON * start)
+fn right_probe_time(start: f64, scale: f64) -> f64 {
+    start + MIN_ROOT_INTERVAL.max(2.0 * CLOCK_EPSILON * scale)
 }
 
 /// Treat roundoff-separated clock boundaries as one event.
@@ -511,7 +511,7 @@ fn probe_right_gate(
         &mut trial_devices,
         &mut trial_system,
         clocks,
-        Sample::step(right_probe_time(start), start),
+        Sample::step(control.right_probe_time(start), start),
     )?;
     control.probe_comparator(
         output,
@@ -627,7 +627,11 @@ impl<'a> EdgeSearch<'a> {
                     continue;
                 }
                 let mut candidate = left + (right - left) * (before / (before - after));
-                let first_probe = start + MIN_ROOT_INTERVAL;
+                let first_probe = if start == 0.0 {
+                    control.right_probe_time(start)
+                } else {
+                    start + MIN_ROOT_INTERVAL
+                };
                 while !same_clock_time(left, right) && right > first_probe {
                     if candidate <= left || candidate >= right {
                         candidate = left + (right - left) * 0.5;
@@ -654,7 +658,7 @@ impl<'a> EdgeSearch<'a> {
                         left + (right - left) * 0.5
                     };
                 }
-                if !same_clock_time(start, right) && !(start == 0.0 && right <= MIN_ROOT_INTERVAL) {
+                if !same_clock_time(start, right) && !(start == 0.0 && right <= first_probe) {
                     let edge = if same_clock_time(right, end) {
                         end
                     } else {
@@ -673,6 +677,18 @@ impl<'a> EdgeSearch<'a> {
                     );
                 }
                 break;
+            }
+        }
+        if crossings.len() > 1 {
+            // Coincident candidates may have been localized to neighboring
+            // floats. Match every transition against the chosen boundary.
+            self.evaluate(control, devices, clocks, start, earliest)?;
+            for edge in crossings {
+                let index = control
+                    .comparator_outputs()
+                    .binary_search(&edge.output)
+                    .expect("scheduled comparator");
+                edge.difference = self.differences[index];
             }
         }
         Ok(earliest)

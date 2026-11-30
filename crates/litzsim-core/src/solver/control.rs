@@ -449,6 +449,7 @@ pub(super) struct Control<'a> {
     search_sources: Vec<usize>,
     trial_inputs: Vec<bool>,
     nonlinear_search: bool,
+    initial_probe_scale: f64,
     step_limit: Option<(&'a str, f64)>,
     late_affected: Vec<bool>,
     samplers: Vec<Sampler>,
@@ -610,32 +611,41 @@ impl<'a> Control<'a> {
             blocks[index].deferred = deferred;
         }
 
-        let mut comparators: Vec<_> = gates
-            .values()
-            .filter_map(|driver| match *driver {
-                GateSource::Comparator { output } => Some(output),
-                GateSource::Pwm(_) => None,
+        let include_inputs = |ancestors: &mut [bool]| {
+            for &index in order.iter().rev() {
+                if ancestors[index]
+                    && blocks[index].clock.is_none()
+                    && !matches!(
+                        blocks[index].equation,
+                        Equation::Sampler | Equation::Pwm | Equation::DutyPwm { .. }
+                    )
+                {
+                    for &driver in &blocks[index].inputs {
+                        ancestors[driver] = true;
+                    }
+                }
+            }
+        };
+        let mut gate_inputs = vec![false; blocks.len()];
+        for driver in gates.values() {
+            if let GateSource::Comparator { output } = *driver {
+                gate_inputs[output] = true;
+            }
+        }
+        include_inputs(&mut gate_inputs);
+
+        let comparators: Vec<_> = blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(index, block)| {
+                matches!(block.equation, Equation::Comparator).then_some(index)
             })
             .collect();
-        comparators.sort_unstable();
-        comparators.dedup();
-        let mut ancestors = vec![false; blocks.len()];
+        let mut ancestors = gate_inputs.clone();
         for &index in &comparators {
             ancestors[index] = true;
         }
-        for &index in order.iter().rev() {
-            if ancestors[index]
-                && blocks[index].clock.is_none()
-                && !matches!(
-                    blocks[index].equation,
-                    Equation::Sampler | Equation::Pwm | Equation::DutyPwm { .. }
-                )
-            {
-                for &driver in &blocks[index].inputs {
-                    ancestors[driver] = true;
-                }
-            }
-        }
+        include_inputs(&mut ancestors);
         let mut step_limit: Option<(&str, f64)> = None;
         let mut search_sources = Vec::new();
         let mut nonlinear_search = false;
@@ -646,7 +656,7 @@ impl<'a> Control<'a> {
             match block.equation {
                 Equation::Carrier { frequency, .. } => {
                     let bound = (1.0 / frequency) / 10.0;
-                    if step_limit.is_none_or(|(_, limit)| bound < limit) {
+                    if gate_inputs[index] && step_limit.is_none_or(|(_, limit)| bound < limit) {
                         step_limit = Some((block.id, bound));
                     }
                     search_sources.push(index);
@@ -697,6 +707,10 @@ impl<'a> Control<'a> {
             search_sources,
             trial_inputs: ancestors,
             nonlinear_search,
+            initial_probe_scale: circuit
+                .simulation
+                .time_step_s
+                .min(circuit.simulation.stop_time_s),
             step_limit,
             late_affected,
             captures: Vec::with_capacity(samplers.len()),
@@ -954,9 +968,11 @@ impl<'a> Control<'a> {
             if matches!(block.equation, Equation::Sampler | Equation::Pwm)
                 || evaluation == Evaluation::Prepare && block.deferred
                 || evaluation == Evaluation::Finish && !block.deferred
-                || trial && (!self.trial_inputs[index] || block.clock.is_some())
-                || matches!(evaluation, Evaluation::RightProbe { .. })
-                    && matches!(block.equation, Equation::Comparator)
+                // Comparator outputs are held during a trial. The earliest
+                // crossing is accepted first, then its right value propagates
+                // through the evaluation order at that boundary.
+                || trial && (!self.trial_inputs[index] || block.clock.is_some()
+                    || matches!(block.equation, Equation::Comparator))
                 || matches!(
                     evaluation,
                     Evaluation::RightProbe {
@@ -1083,6 +1099,20 @@ impl<'a> Control<'a> {
         Ok(changed)
     }
 
+    pub(super) fn right_probe_time(&self, start: f64) -> f64 {
+        let scale = if start == 0.0 {
+            // Absolute roundoff at the origin needs a scale even for slow
+            // carriers whose phase does not move at an attosecond probe.
+            self.search_sources
+                .iter()
+                .map(|&index| self.blocks[index].equation.next_corner(start))
+                .fold(self.initial_probe_scale, f64::min)
+        } else {
+            start
+        };
+        super::right_probe_time(start, scale)
+    }
+
     pub(super) fn probe_comparator(
         &self,
         output: usize,
@@ -1090,7 +1120,7 @@ impl<'a> Control<'a> {
         preparing: bool,
         sense: impl FnMut(&str, RecordQuantity) -> f64,
     ) -> Result<bool, Error> {
-        let time = super::right_probe_time(start);
+        let time = self.right_probe_time(start);
         let mut trial = self.clone();
         trial.evaluate(
             time,
