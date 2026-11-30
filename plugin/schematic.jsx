@@ -83,6 +83,7 @@ function Label({ label, tagInk }) {
 }
 
 export function SymbolThumbnail({ preview: { symbol, labels } }) {
+  // Keep the same framing when terminal names are hidden in tiles.
   const bounds = [symbol.bounds, ...labels.map(label => label.bounds)];
   const left = Math.min(...bounds.map(box => box.min[0])) - 4;
   const top = Math.min(...bounds.map(box => box.min[1])) - 4;
@@ -94,7 +95,7 @@ export function SymbolThumbnail({ preview: { symbol, labels } }) {
     style={{ display: "block", width: "100%", height: 36, background: PAPER, ...SANS }}
     stroke={INK} strokeWidth={LINE} strokeLinecap="square" strokeLinejoin="miter">
     <Symbol symbol={symbol} />
-    {labels.map(label => <Label key={label.id} label={label} />)}
+    {labels.filter(label => label.kind !== "terminal").map(label => <Label key={label.id} label={label} />)}
   </svg>;
 }
 
