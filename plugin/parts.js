@@ -11,6 +11,7 @@ export const CATEGORIES = [
   {
     id: "passive", label: "수동 소자", parts: [
       { type: "resistor", label: "저항", key: "R" },
+      { type: "variableResistor", label: "가변저항" },
       { type: "inductor", label: "인덕터", key: "L" },
       { type: "capacitor", label: "커패시터", key: "C" },
     ],

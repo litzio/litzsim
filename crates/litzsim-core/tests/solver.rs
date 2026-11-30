@@ -19,6 +19,116 @@ fn channel(wave: &litzsim_core::waves::Waveform, name: &str) -> usize {
     wave.channels().iter().position(|c| c.name == name).unwrap()
 }
 
+fn controlled_rc(command: Value) -> Value {
+    let mut circuit: Value = serde_json::from_str(RC).unwrap();
+    circuit["parts"]["R1"] = json!({
+        "type": "variableResistor", "parameters": {},
+        "record": {"voltage": true, "current": true}
+    });
+    circuit["parts"]["CMD"] = command;
+    circuit["nets"]["command"] = json!(["CMD.out", "R1.r"]);
+    circuit["layout"]["CMD"] = json!({"x": 4, "y": 5});
+    circuit
+}
+
+#[test]
+fn constant_resistance_matches_the_fixed_resistor_bits() {
+    let mut fixed: Value = serde_json::from_str(RC).unwrap();
+    fixed["parts"]["R1"]["record"] = json!({"voltage": true, "current": true});
+    let variable = controlled_rc(json!({"type": "constant", "parameters": {"value": 1000}}));
+    assert_wave_bits(&fixed, &variable);
+
+    // The initial sensor read needs a solve with the load open. Its result
+    // must set the resistance before the initial current is recorded.
+    let mut measured = variable;
+    measured["parts"]["CMD"] = json!({"type": "voltageSensor", "parameters": {"gain": 200}});
+    measured["nets"]["input"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("CMD.p"));
+    measured["nets"]["ground"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("CMD.n"));
+    assert_wave_bits(&fixed, &measured);
+}
+
+#[test]
+fn variable_resistance_uses_control_ticks_and_solves_both_limits() {
+    let dt = 1.0 / 1024.0;
+    let edge = 2.0 * dt;
+    let mut circuit = controlled_rc(json!({
+        "type": "step", "parameters": {"stepTime_s": 1.5 * dt, "before": 1000, "after": 500}
+    }));
+    // With ESR the external capacitor voltage can jump as the current changes.
+    circuit["parts"]["C1"]["parameters"]["esr_ohm"] = json!(0);
+    circuit["simulation"] = json!({"timeStep_s": dt, "stopTime_s": 4.0 * dt});
+    let full = simulate(&document(&circuit), || false).unwrap();
+    assert_eq!(
+        full.rows().map(|row| row[0]).collect::<Vec<_>>(),
+        [0.0, dt, edge, edge, 3.0 * dt, 4.0 * dt]
+    );
+    let v = channel(&full, "R1_V");
+    let i = channel(&full, "R1_A");
+    let rows: Vec<_> = full.rows().filter(|row| row[0] == edge).collect();
+    assert!((rows[0][v] - rows[1][v]).abs() < 1e-12);
+    assert_eq!(rows[0][i], rows[0][v] / 1000.0);
+    assert_eq!(rows[1][i], rows[1][v] / 500.0);
+
+    circuit["simulation"]["outputStep_s"] = json!(3.0 * dt);
+    let sparse = simulate(&document(&circuit), || false).unwrap();
+    assert!(
+        sparse
+            .rows()
+            .eq(full.rows().filter(|row| row[0] != dt && row[0] != edge))
+    );
+    for stop in [edge.next_down(), edge, edge.next_up()] {
+        circuit["simulation"]["stopTime_s"] = json!(stop);
+        let short = simulate(&document(&circuit), || false).unwrap();
+        let final_rows: Vec<_> = short.rows().filter(|row| row[0] == stop).collect();
+        assert_eq!(final_rows.len(), 2);
+        for (short, full) in final_rows.into_iter().zip(&rows) {
+            assert!((short[v] - full[v]).abs() < 1e-12);
+            assert!((short[i] - full[i]).abs() < 1e-12);
+        }
+    }
+}
+
+#[test]
+fn invalid_resistance_reports_the_consumer_and_evaluation_time() {
+    let dt: f64 = 1.0 / 1024.0;
+    let edge = 2.0 * dt;
+    let mut circuit = controlled_rc(json!({
+        "type": "step", "parameters": {"stepTime_s": 1.5 * dt, "before": 1, "after": 1}
+    }));
+    circuit["parts"]["GAIN"] = json!({"type": "gain", "parameters": {"gain": 1e308}});
+    circuit["nets"]["command"] = json!(["GAIN.out", "R1.r"]);
+    circuit["nets"]["pre_gain"] = json!(["CMD.out", "GAIN.in"]);
+    circuit["layout"]["GAIN"] = json!({"x": 5, "y": 5});
+    for (after, diagnostic) in [(0.0, "0"), (-1.0, "-"), (2.0, "inf")] {
+        circuit["parts"]["CMD"]["parameters"]["after"] = json!(after);
+        for stop in [edge.next_down(), edge, edge.next_up(), 4.0 * dt] {
+            for output_step in [dt, 3.0 * dt] {
+                circuit["simulation"] =
+                    json!({"timeStep_s": dt, "stopTime_s": stop, "outputStep_s": output_step});
+                let error = simulate(&document(&circuit), || false).unwrap_err();
+                assert_eq!(error.target_id.as_deref(), Some("R1"));
+                assert!(
+                    error
+                        .message
+                        .starts_with("R1.r requires a positive, finite resistance")
+                );
+                assert!(error.message.contains(&format!("got {diagnostic}")));
+                assert!(error.message.ends_with(&format!("at {edge} s")));
+            }
+        }
+    }
+    circuit["parts"]["CMD"]["parameters"]["before"] = json!(0);
+    let error = simulate(&document(&circuit), || false).unwrap_err();
+    assert_eq!(error.target_id.as_deref(), Some("R1"));
+    assert!(error.message.ends_with("at 0 s"));
+}
+
 #[test]
 fn default_control_task_matches_fixed_time_step_bit_for_bit() {
     for fixture in [
