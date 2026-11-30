@@ -159,19 +159,20 @@ const SIMULATION = [
 
 function ControlTaskProperties({ ui, task, parts, disabled, edit }) {
   const choices = pwmChoices(parts, true);
-  const modes = [{ value: "none", label: "없음" }, { value: "fixed", label: "고정 주기" }];
+  const mode = task?.mode ?? "step";
+  const modes = [{ value: "step", label: "해석 간격마다 (기본)" }, { value: "fixed", label: "고정 주기" }];
   if (choices.length) modes.push({ value: "pwm", label: "PWM 동기" });
   const commit = next => edit([{ op: "setControlTask", task: next }]);
   const field = (name, text, unit = "") => <NumberField key={name} ui={ui} owner="controlTask"
     name={name} text={text} unit={unit} value={task[name]} disabled={disabled}
     onCommit={(key, value) => commit({ ...task, [key]: value })} />;
   return <>
-    <ui.Select label="제어 태스크" value={task?.mode ?? "none"} options={modes} disabled={disabled}
-      onValueChange={mode => {
-        if (mode === task?.mode) return;
-        if (mode === "none") commit(null);
-        if (mode === "fixed") commit({ mode, period_s: 1e-5, phase: 0 });
-        if (mode === "pwm") commit({ mode, pwm: choices[0].value, position: 0 });
+    <ui.Select label="제어 태스크" value={mode} options={modes} disabled={disabled}
+      onValueChange={next => {
+        if (next === mode) return;
+        if (next === "step") commit(null);
+        if (next === "fixed") commit({ mode: next, period_s: 1e-5, phase: 0 });
+        if (next === "pwm") commit({ mode: next, pwm: choices[0].value, position: 0 });
       }} />
     {task?.mode === "fixed" && <>{field("period_s", "주기", "s")}{field("phase", "위상 (0–1)")}</>}
     {task?.mode === "pwm" && <>
@@ -1110,7 +1111,7 @@ export function Editor({ ui, adapter }) {
   const electricalBranch = segment && !sheet.layout.signalNets.includes(segment.netId);
   const wire = selectedCount === 1 ? selected.wires[0] : undefined;
   const selectedWires = new Set(selected.wires);
-  const runReason = runBlockReason({ running, file, hasParts, missingControlTaskParts: sheet.layout.missingControlTaskParts });
+  const runReason = runBlockReason({ running, file, hasParts });
   const fileName = file ? file.split(/[\\/]/).at(-1) : "새 회로";
   // `start` answers before the first progress report; times arrive with `status`.
   const timed = Boolean(run && Number.isFinite(run.simulatedTime) && run.stopTime > 0);

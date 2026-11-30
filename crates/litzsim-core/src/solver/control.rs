@@ -187,17 +187,13 @@ fn pwm_frequency(document: &Document, id: &str) -> Result<f64, Error> {
 }
 
 pub(super) fn task_clock(document: &Document) -> Result<TickClock, Error> {
-    Ok(match document.control_task() {
-        Ok(Some(ControlTask::Fixed { period_s, phase })) => TickClock::fixed(*period_s, *phase),
-        Ok(Some(ControlTask::Pwm { pwm, position })) => {
+    let simulation = &document.circuit().simulation;
+    Ok(match &simulation.control_task {
+        Some(ControlTask::Fixed { period_s, phase }) => TickClock::fixed(*period_s, *phase),
+        Some(ControlTask::Pwm { pwm, position }) => {
             TickClock::pwm(pwm_frequency(document, pwm)?, *position)
         }
-        Ok(None) | Err(_) => {
-            return Err(Error::invalid(
-                "controlTask",
-                "Control blocks require a controlTask",
-            ));
-        }
+        None => TickClock::fixed(simulation.time_step_s, 0.0),
     })
 }
 
