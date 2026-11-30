@@ -112,7 +112,8 @@ fn reference_averages(width: f64) -> Vec<[f64; 2]> {
 }
 
 fn measured_averages(wave: &Waveform) -> (Vec<[f64; 2]>, f64) {
-    let mut averages = vec![[0.0; 2]; CYCLES];
+    let cycles = (wave.rows().last().unwrap()[0] / PERIOD).round() as usize;
+    let mut averages = vec![[0.0; 2]; cycles];
     let columns = ["VC_V", "L1_A"].map(|name| column(wave, name));
     let mut rows = wave.rows();
     let mut left = rows.next().unwrap();
@@ -120,8 +121,8 @@ fn measured_averages(wave: &Waveform) -> (Vec<[f64; 2]>, f64) {
     for right in rows {
         min_current = min_current.min(right[columns[1]]);
         if right[0] != left[0] {
-            let start = ((left[0] / PERIOD) as usize).min(CYCLES - 1);
-            let end = ((right[0] / PERIOD) as usize).min(CYCLES - 1);
+            let start = ((left[0] / PERIOD) as usize).min(cycles - 1);
+            let end = ((right[0] / PERIOD) as usize).min(cycles - 1);
             for (k, average) in averages.iter_mut().enumerate().take(end + 1).skip(start) {
                 let a = left[0].max(k as f64 * PERIOD);
                 let b = right[0].min((k + 1) as f64 * PERIOD);
@@ -322,7 +323,7 @@ fn comparator_gates_diagnose_each_unsupported_timing_mode_and_missing_driver() {
 }
 
 #[test]
-fn comparator_gate_rejects_integrator_and_pi_before_sampling() {
+fn comparator_gate_integrates_only_elapsed_intervals() {
     let mut value: Value =
         serde_json::from_str(include_str!("../../../examples/buck.litzsim")).unwrap();
     value["simulation"] = json!({"timeStep_s": 10e-6, "stopTime_s": 25e-6});
@@ -350,18 +351,221 @@ fn comparator_gate_rejects_integrator_and_pi_before_sampling() {
             json!({"type": kind, "parameters": parameters, "record": {"output": true}});
         value["nets"]["command"] = json!(["CMD.out", format!("{id}.in")]);
         value["nets"]["integrated"] = json!([format!("{id}.out"), "CMP.plus"]);
-        let error = simulate(&document(&value), || {
-            panic!("unsupported comparator circuit entered the sample loop")
-        })
-        .unwrap_err();
-        assert_eq!(error.target_id.as_deref(), Some("CMP"));
-        assert!(
-            error.message.contains("not yet supported")
-                && error.message.contains("CMP")
-                && error.message.contains(&format!("{id} ({kind})")),
-            "{error}"
-        );
+        let wave = simulate(&document(&value), || false).unwrap();
+        let integrated = column(&wave, &format!("{id}_out"));
+        let gate = column(&wave, "CMP_out");
+        for (time, expected, high) in [(0.0, 0.0, 0.0), (10e-6, 0.1, 1.0), (25e-6, 0.25, 1.0)] {
+            let row = wave.rows().rfind(|row| row[0] == time).unwrap();
+            assert!((row[integrated] - expected).abs() < 1e-15);
+            assert_eq!(row[gate], high);
+        }
+        let first_end = wave.rows().find(|row| row[0] == 10e-6).unwrap();
+        assert_eq!(first_end[column(&wave, "VC_V")], 0.0);
+        let frequency = 1.0 / 12e-6;
+        value["parts"]["PWM2"] =
+            json!({"type": "pwm", "parameters": {"frequency_Hz": frequency, "duty": 0.5}});
+        let wave = simulate(&document(&value), || false).unwrap();
+        let integrated = column(&wave, &format!("{id}_out"));
+        let gate = column(&wave, "CMP_out");
+        let edge = wave.rows().rfind(|row| row[0] == 0.5 / frequency).unwrap();
+        assert!((edge[integrated] - 0.06).abs() < 1e-15);
+        assert_eq!(edge[gate], 1.0);
+        let final_row = wave.rows().last().unwrap();
+        assert!((final_row[integrated] - 0.25).abs() < 1e-15);
+        value["parts"].as_object_mut().unwrap().remove("PWM2");
         value["parts"].as_object_mut().unwrap().remove(id);
+    }
+}
+
+#[test]
+fn comparator_pi_buck_tracks_five_volts_through_a_ccm_load_step() {
+    for intervals in [128, 512] {
+        let mut value = buck(intervals, true, 1);
+        value["simulation"]["stopTime_s"] = json!(0.03);
+        value["parts"]["CMD"]["parameters"]["value"] = json!(5);
+        value["parts"]["VS"] = json!({"type": "voltageSensor", "parameters": {"gain": 1}});
+        value["parts"]["ERR"] =
+            json!({"type": "sum", "parameters": {"inputs": "+-", "iconShape": "round"}});
+        value["parts"]["PI"] = json!({"type": "pi", "parameters": {
+            "kp": 0.02, "ki": 50, "initialIntegral": DUTY, "min": 0.05, "max": 0.95
+        }});
+        value["parts"]["R2"] = json!({"type": "resistor", "parameters": {"resistance_ohm": 5}});
+        value["parts"]["LOAD"] = json!({"type": "timedSwitch", "parameters": {
+            "switchTime_s": 0.01, "initiallyClosed": 0
+        }});
+        value["nets"]["output"]
+            .as_array_mut()
+            .unwrap()
+            .extend([json!("VS.p"), json!("R2.p")]);
+        value["nets"]["ground"]
+            .as_array_mut()
+            .unwrap()
+            .extend([json!("VS.n"), json!("LOAD.n")]);
+        value["nets"]["load"] = json!(["R2.n", "LOAD.p"]);
+        value["nets"]["command"] = json!(["CMD.out", "ERR.in1"]);
+        value["nets"]["feedback"] = json!(["VS.out", "ERR.in2"]);
+        value["nets"]["error"] = json!(["ERR.out", "PI.in"]);
+        value["nets"]["duty"] = json!(["PI.out", "CMP1.plus"]);
+        let start = std::time::Instant::now();
+        let wave = simulate(&document(&value), || false).unwrap();
+        println!(
+            "N={intervals}, in-memory elapsed {:?}, rows {}",
+            start.elapsed(),
+            wave.rows().len()
+        );
+        let (averages, min_current) = measured_averages(&wave);
+        for (start, end) in [(500, 1000), (2500, 3000)] {
+            let window = &averages[start..end];
+            let mean = window.iter().map(|a| a[0]).sum::<f64>() / window.len() as f64;
+            let max_error = window
+                .iter()
+                .map(|a| (a[0] - 5.0).abs())
+                .fold(0.0, f64::max);
+            println!(
+                "N={intervals}, cycles {start}..{end}, mean error {:.9} V, max cycle error {max_error:.9} V, min iL {min_current:.9} A",
+                (mean - 5.0).abs()
+            );
+            assert!((mean - 5.0).abs() <= 0.020);
+            assert!(max_error <= 0.050);
+        }
+    }
+}
+
+#[test]
+fn initial_comparator_feedback_is_read_before_switching_and_only_once() {
+    let mut value = buck(32, true, 1);
+    value["simulation"]["stopTime_s"] = value["simulation"]["timeStep_s"].clone();
+    value["parts"]["CMD"]["parameters"]["value"] = json!(1);
+    let independent = simulate(&document(&value), || false).unwrap();
+    assert_eq!(
+        independent.rows().next().unwrap()[column(&independent, "CMP1_out")],
+        1.0
+    );
+    value["parts"].as_object_mut().unwrap().remove("CAR1");
+    value["parts"]["VS"] = json!({
+        "type": "voltageSensor", "parameters": {"gain": 1}, "record": {"output": true}
+    });
+    value["parts"]["VSW"] = json!({"type": "voltmeter", "parameters": {}});
+    value["nets"]["sw"]
+        .as_array_mut()
+        .unwrap()
+        .extend([json!("VS.p"), json!("VSW.p")]);
+    value["nets"]["ground"]
+        .as_array_mut()
+        .unwrap()
+        .extend([json!("VS.n"), json!("VSW.n")]);
+    value["nets"]["carrier"] = json!(["VS.out", "CMP1.minus"]);
+    let wave = simulate(&document(&value), || false).unwrap();
+    let initial = wave.rows().next().unwrap();
+    assert_eq!(initial[column(&wave, "VS_out")], 0.0);
+    assert_eq!(initial[column(&wave, "CMP1_out")], 1.0);
+    assert_eq!(initial[column(&wave, "VSW_V")], 12.0);
+    assert_eq!(initial[column(&wave, "L1_A")], 1.85);
+    assert_eq!(initial[column(&wave, "VC_V")], 5.0);
+
+    // Only an already-closed gate can provide a path for the initial iL
+    // once the freewheel diode is removed.
+    value["parts"].as_object_mut().unwrap().remove("D1");
+    value["layout"].as_object_mut().unwrap().remove("D1");
+    value["nets"]["sw"] = json!(["Q1.s", "L1.p", "VS.p", "VSW.p"]);
+    value["nets"]["ground"] = json!(["GND.ref", "V1.n", "C1.n", "R1.n", "VC.n", "VS.n", "VSW.n"]);
+    let error = simulate(&document(&value), || false).unwrap_err();
+    assert_eq!(error.code, "singularCircuit");
+    assert!(
+        error.message.contains("L1") && error.message.contains("at 0 s"),
+        "{error}"
+    );
+    value["nets"]["carrier"] = json!(["ZERO.out", "CMP1.minus"]);
+    value["parts"]["ZERO"] = json!({"type": "constant", "parameters": {"value": 0}});
+    let independent = simulate(&document(&value), || false).unwrap();
+    assert_eq!(
+        independent.rows().next().unwrap()[column(&independent, "VSW_V")],
+        12.0
+    );
+}
+
+#[test]
+fn feedback_and_timed_switch_change_together_using_one_left_limit() {
+    let edge = 15e-6_f64;
+    let step = 10e-6;
+    let mut value = json!({
+        "version": 4,
+        "simulation": {"timeStep_s": step, "stopTime_s": 30e-6},
+        "layout": {},
+        "parts": {
+            "V5": {"type": "dc", "parameters": {"voltage_V": 5}},
+            "V12": {"type": "dc", "parameters": {"voltage_V": 12}},
+            "SW": {"type": "timedSwitch", "parameters": {"switchTime_s": edge, "initiallyClosed": 1}},
+            "Q": {"type": "nmos", "parameters": {}},
+            "L": {"type": "inductor", "parameters": {"inductance_H": 100e-6, "initialCurrent_A": 1}, "record": {"current": true}},
+            "R": {"type": "resistor", "parameters": {"resistance_ohm": 2.5}},
+            "G": {"type": "ground", "parameters": {}},
+            "VM": {"type": "voltmeter", "parameters": {}},
+            "VS": {"type": "voltageSensor", "parameters": {"gain": 1}, "record": {"output": true}},
+            "PI": {"type": "pi", "parameters": {"kp": 1, "ki": 1000, "initialIntegral": 0, "min": -100, "max": 100}, "record": {"output": true}},
+            "REF": {"type": "step", "parameters": {"stepTime_s": edge, "before": 6, "after": 4}},
+            "CMP": {"type": "comparator", "parameters": {}, "record": {"output": true}}
+        },
+        "nets": {
+            "low": ["V5.p", "SW.p"], "high": ["V12.p", "Q.d"],
+            "sw": ["SW.n", "Q.s", "VM.p", "VS.p", "L.p"],
+            "load": ["L.n", "R.p"], "g": ["G.ref", "R.n", "V5.n", "V12.n", "VS.n", "VM.n"],
+            "fb": ["VS.out", "PI.in"], "command": ["PI.out", "CMP.plus"],
+            "reference": ["REF.out", "CMP.minus"], "gate": ["CMP.out", "Q.g"]
+        }
+    });
+    let run = |value: &Value| {
+        let (wave, warnings) = simulate_with_warnings(&document(value), |_| false).unwrap();
+        assert!(warnings.is_empty());
+        wave
+    };
+    let full = run(&value);
+    let [vm, vs, pi, gate, i] =
+        ["VM_V", "VS_out", "PI_out", "CMP_out", "L_A"].map(|name| column(&full, name));
+    let full_edge: Vec<_> = full.rows().filter(|row| row[0] == edge).collect();
+    assert_eq!(full_edge.len(), 2);
+    let [left, right] = full_edge[..] else {
+        unreachable!()
+    };
+    assert_eq!([left[vm], right[vm]], [5.0, 12.0]);
+    assert_eq!([left[gate], right[gate]], [0.0, 1.0]);
+    assert_eq!(right[vs], left[vm]);
+    assert!((left[pi] - 5.05).abs() < 1e-12);
+    assert!((right[pi] - 5.075).abs() < 1e-12);
+    assert_eq!(left[i], right[i]);
+    assert!(right[i] > 0.0);
+    let next = full.rows().rfind(|row| row[0] == 2.0 * step).unwrap();
+    assert_eq!(next[vs], 12.0);
+    assert!((next[pi] - 12.135).abs() < 1e-12);
+    value["simulation"]["outputStep_s"] = json!(3.0 * step);
+    for row in run(&value).rows() {
+        assert!(full.rows().any(|other| {
+            row.iter()
+                .zip(other)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        }));
+    }
+    for stop in [edge.next_down(), edge, edge.next_up()] {
+        value["simulation"]["stopTime_s"] = json!(stop);
+        for stride in [None, Some(3.0 * step)] {
+            let simulation = value["simulation"].as_object_mut().unwrap();
+            if let Some(stride) = stride {
+                simulation.insert("outputStep_s".into(), json!(stride));
+            } else {
+                simulation.remove("outputStep_s");
+            }
+            let short = run(&value);
+            let rows: Vec<_> = short.rows().filter(|row| row[0] == stop).collect();
+            assert_eq!(rows.len(), 2);
+            for (short, long) in rows.iter().zip(&full_edge) {
+                assert!(
+                    short[1..]
+                        .iter()
+                        .zip(&long[1..])
+                        .all(|(a, b)| (a - b).abs() < 1e-12)
+                );
+            }
+        }
     }
 }
 
@@ -432,16 +636,16 @@ fn comparator_right_limit_diagnoses_final_and_unrecorded_shorts() {
     let edge = 755e-6_f64;
     value["simulation"]["timeStep_s"] = json!(edge / 151.0);
     value["parts"]["SW1"] = json!({"type": "nmos", "parameters": {}});
-    value["parts"]["CMD"] =
-        json!({"type": "step", "parameters": {"stepTime_s": edge, "before": 0, "after": 1}});
-    value["parts"]["ZERO"] = json!({"type": "constant", "parameters": {"value": 0}});
+    value["parts"]["REF"] =
+        json!({"type": "step", "parameters": {"stepTime_s": edge, "before": 10, "after": -1}});
+    value["parts"]["VS"] = json!({"type": "voltageSensor", "parameters": {"gain": 1}});
     value["parts"]["CMP1"] =
         json!({"type": "comparator", "parameters": {}, "record": {"output": true}});
-    value["nets"]["ground"] = json!(["V1.n", "C1.n", "GND.ref", "SW1.s"]);
-    value["nets"]["output"] = json!(["R1.n", "C1.p", "SW1.d"]);
+    value["nets"]["ground"] = json!(["V1.n", "C1.n", "GND.ref", "SW1.s", "VS.n"]);
+    value["nets"]["output"] = json!(["R1.n", "C1.p", "SW1.d", "VS.p"]);
     value["nets"]["gate"] = json!(["CMP1.out", "SW1.g"]);
-    value["nets"]["plus"] = json!(["CMD.out", "CMP1.plus"]);
-    value["nets"]["minus"] = json!(["ZERO.out", "CMP1.minus"]);
+    value["nets"]["plus"] = json!(["VS.out", "CMP1.plus"]);
+    value["nets"]["minus"] = json!(["REF.out", "CMP1.minus"]);
     for stop in [edge.next_down(), edge, edge.next_up(), edge + 20e-6] {
         value["simulation"]["stopTime_s"] = json!(stop);
         let mut first = None;

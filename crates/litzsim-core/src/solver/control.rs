@@ -424,21 +424,6 @@ impl<'a> Control<'a> {
             .collect();
         let step_control = !comparator_ids.is_empty();
         if step_control {
-            let stateful_blocks: Vec<_> = parts
-                .iter()
-                .filter(|(_, part)| matches!(part.kind.as_str(), "integrator" | "pi"))
-                .map(|(id, part)| format!("{id} ({})", part.kind))
-                .collect();
-            if !stateful_blocks.is_empty() {
-                return Err(Error::invalid(
-                    comparator_ids[0],
-                    format!(
-                        "Integrators and PI blocks are not yet supported in comparator gate circuits: drivers {}; blocks {}",
-                        comparator_ids.join(", "),
-                        stateful_blocks.join(", ")
-                    ),
-                ));
-            }
             let mut conflicts: Vec<_> = parts
                 .iter()
                 .filter(|(_, part)| matches!(part.kind.as_str(), "sampler" | "dutyPwm"))
@@ -483,20 +468,6 @@ impl<'a> Control<'a> {
                         None => error,
                     }
                 })?;
-                let (sensor_id, source) = parts[*driver];
-                if part.kind != "sampler"
-                    && matches!(source.kind.as_str(), "voltageSensor" | "currentSensor")
-                {
-                    let error = Error::invalid(
-                        sensor_id,
-                        format!(
-                            "Sensor {sensor_id} must feed a sampler before control input {terminal}"
-                        ),
-                    );
-                    return Err(
-                        connections.nets[net.expect("driven net")].describe_labels(error, false)
-                    );
-                }
                 inputs.push(*driver);
             }
             if part.record.output {
@@ -705,11 +676,28 @@ impl<'a> Control<'a> {
         Ok(changed)
     }
 
-    /// Seed duties that can be determined without the initial electrical solve.
+    /// Evaluate commands that do not need the initial electrical solve.
     pub(super) fn prepare_initial(&mut self) -> Result<(), Error> {
-        self.evaluate(0.0, Some(false), false, |_, _| {
+        let interval = if self.step_control {
+            0.0
+        } else {
+            self.clock.period()
+        };
+        self.evaluate(0.0, interval, Some(false), false, |_, _| {
             unreachable!("sensor-independent block")
         })?;
+        Ok(())
+    }
+
+    pub(super) fn finish_initial(
+        &mut self,
+        sense: impl FnMut(&str, RecordQuantity) -> f64,
+    ) -> Result<(), Error> {
+        if self.step_control {
+            self.evaluate(0.0, 0.0, Some(true), false, sense)?;
+        } else if self.due(0.0) {
+            self.run_task(true, false, sense)?;
+        }
         Ok(())
     }
 
@@ -722,6 +710,7 @@ impl<'a> Control<'a> {
     ) -> Result<bool, Error> {
         let changed = self.evaluate(
             self.next_task(),
+            self.clock.period(),
             initial_prepared.then_some(true),
             include_unrecorded_changes,
             sense,
@@ -733,21 +722,22 @@ impl<'a> Control<'a> {
     pub(super) fn run_step(
         &mut self,
         time: f64,
+        h: f64,
         include_unrecorded_changes: bool,
         sense: impl FnMut(&str, RecordQuantity) -> f64,
     ) -> Result<bool, Error> {
-        self.evaluate(time, None, include_unrecorded_changes, sense)
+        self.evaluate(time, h, None, include_unrecorded_changes, sense)
     }
 
     fn evaluate(
         &mut self,
         time: f64,
+        interval: f64,
         deferred: Option<bool>,
         include_unrecorded_changes: bool,
         mut sense: impl FnMut(&str, RecordQuantity) -> f64,
     ) -> Result<bool, Error> {
         let mut changed = false;
-        let period = self.clock.period();
         for &index in &self.order {
             let block = &mut self.blocks[index];
             if matches!(block.equation, Equation::Sampler | Equation::Pwm)
@@ -775,7 +765,9 @@ impl<'a> Control<'a> {
                 Equation::Gain(gain) => *gain * input(0),
                 Equation::Limiter { min, max } => input(0).clamp(*min, *max),
                 Equation::Integrator { state, min, max } => {
-                    *state = (*state + input(0) * period).clamp(*min, *max);
+                    if interval > 0.0 {
+                        *state = (*state + input(0) * interval).clamp(*min, *max);
+                    }
                     *state
                 }
                 Equation::Pi {
@@ -786,7 +778,11 @@ impl<'a> Control<'a> {
                     max,
                 } => {
                     let error = input(0);
-                    let increment = (*ki * error) * period;
+                    let increment = if interval == 0.0 {
+                        0.0
+                    } else {
+                        (*ki * error) * interval
+                    };
                     let integral = *state + increment;
                     let output = *kp * error + integral;
                     if !((output > *max && increment > 0.0) || (output < *min && increment < 0.0)) {
