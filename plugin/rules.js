@@ -172,7 +172,7 @@ export function errorNotice(previous, kind, seq, message) {
 /** A run started with unpaired net labels warns once for that run; the run still goes ahead. */
 export function startNotice(runId, labelWarnings) {
   if (!labelWarnings?.length) return null;
-  const labels = labelWarnings.map(({ partId, text }) => `${partId} (${text})`).join(", ");
+  const labels = labelWarnings.map(({ partId, text }) => `${text} (${partId})`).join(", ");
   return { id: `start:${runId}`, message: `짝 없는 네트 라벨 ${labelWarnings.length}개가 있는 채로 실행합니다: ${labels}`, severity: "warning" };
 }
 

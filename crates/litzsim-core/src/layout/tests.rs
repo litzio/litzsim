@@ -8,6 +8,100 @@ const RLC: &[u8] = include_bytes!("../../../../examples/rlc.litzsim");
 const BUCK: &[u8] = include_bytes!("../../../../examples/buck.litzsim");
 
 #[test]
+fn net_label_tag_keeps_its_terminal_and_rotates_the_text_box() {
+    let example = include_bytes!("../../../../examples/control-signals-labels.litzsim");
+    let original = Document::from_bytes(example).unwrap();
+    let drawing = layout(&original);
+    assert_eq!(drawing.pins["STEP_FROM.p"].at, [256, 0]);
+    assert_eq!(drawing.pins["STEP_TO.p"].at, [224, 64]);
+    assert!(drawing.issues.is_empty(), "{:?}", drawing.issues);
+    for (net, from, to) in [
+        ("step", "STEP1.out", "STEP_FROM.p"),
+        ("step_receiver", "STEP_TO.p", "SUM2.in1"),
+    ] {
+        let segments: Vec<_> = drawing
+            .segments
+            .iter()
+            .filter(|wire| wire.net_id == net)
+            .map(|wire| (wire.from, wire.to))
+            .collect();
+        assert_eq!(segments, [(drawing.pins[from].at, drawing.pins[to].at)]);
+    }
+    for tag in drawing
+        .symbols
+        .iter()
+        .filter(|symbol| symbol.kind == "label")
+    {
+        let pin = drawing.pins[&format!("{}.p", tag.id)].at;
+        for wire in &drawing.segments {
+            if let Some(contact) = Rect::between(wire.from, wire.to).intersection(tag.bounds) {
+                assert_eq!(contact, Rect::point(pin), "{wire:?}");
+            }
+        }
+    }
+
+    let mut value: Value = serde_json::from_slice(example).unwrap();
+    for (rotation, mirror, at, text_rotation, text, width) in [
+        (0, None, [224, 0], None, "Step", 44),
+        (90, None, [192, -32], Some(-90), "긴 라벨 A", 64),
+        (180, Some("horizontal"), [224, -64], None, "Step", 44),
+        (270, Some("vertical"), [256, -32], Some(-90), "Step", 44),
+    ] {
+        let mut placement = json!({"x": 7, "y": -1, "rotation": rotation});
+        if let Some(mirror) = mirror {
+            placement["mirror"] = json!(mirror);
+        }
+        value["layout"]["STEP_FROM"] = placement;
+        value["parts"]["STEP_FROM"]["parameters"]["text"] = json!(text);
+        let sample = document(&value);
+        let drawing = layout(&sample);
+        let tag = drawing
+            .symbols
+            .iter()
+            .find(|symbol| symbol.id == "STEP_FROM")
+            .unwrap();
+        let caption = drawing
+            .labels
+            .iter()
+            .find(|label| label.part_id == tag.id)
+            .unwrap();
+        assert_eq!(drawing.pins["STEP_FROM.p"].at, at);
+        assert_eq!(caption.rotation, text_rotation);
+        assert_eq!(caption.text, text);
+        let (length, cross) = if text_rotation.is_some() {
+            (1, 0)
+        } else {
+            (0, 1)
+        };
+        assert_eq!(
+            caption.bounds.max[length] - caption.bounds.min[length],
+            width
+        );
+        assert_eq!(caption.bounds.max[cross] - caption.bounds.min[cross], 22);
+        assert_eq!(tag.bounds.max[length] - tag.bounds.min[length], width + 16);
+        assert_eq!(tag.bounds.max[cross] - tag.bounds.min[cross], 30);
+        assert_eq!(
+            tag.bounds.intersection(caption.bounds),
+            Some(caption.bounds)
+        );
+        let [Stroke::Polyline { points }] = tag.strokes.as_slice() else {
+            panic!("expected a single tag outline");
+        };
+        assert_eq!(
+            points.as_slice(),
+            [
+                [0, 11],
+                [width as i32 + 8, 11],
+                [width as i32 + 16, 26],
+                [width as i32 + 8, 41],
+                [0, 41],
+                [0, 11],
+            ]
+        );
+    }
+}
+
+#[test]
 fn connected_signal_outputs_hide_only_the_tip() {
     let original: Value = serde_json::from_slice(include_bytes!(
         "../../../../examples/control-signals.litzsim"

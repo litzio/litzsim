@@ -151,6 +151,7 @@ fn invalid_label_connections_report_label_ids_and_text() {
     linked["nets"]["step_receiver"] = json!(["STEP_TO.p", "GND.ref"]);
     let mixed = invalid_document(&linked);
     assert!(mixed.message.contains("signal and electrical"));
+    assert!(mixed.message.contains(r#""Step" (STEP_FROM)"#));
     for target in ["STEP_FROM", "STEP_TO", "Step"] {
         assert!(mixed.message.contains(target));
     }

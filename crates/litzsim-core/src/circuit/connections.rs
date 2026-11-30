@@ -25,7 +25,7 @@ impl Net<'_> {
             let labels = self
                 .labels
                 .iter()
-                .map(|(id, text)| format!("{id} ({text:?})"))
+                .map(|(id, text)| format!("{text:?} ({id})"))
                 .collect::<Vec<_>>()
                 .join(", ");
             error.message.push_str(&format!("; net labels: {labels}"));
@@ -42,6 +42,7 @@ pub(crate) struct Connections<'a> {
     pin_nets: BTreeMap<&'a str, &'a str>,
     drawn_to_resolved: BTreeMap<&'a str, &'a str>,
     pub(crate) warnings: Vec<LabelWarning<'a>>,
+    pub(crate) label_counts: BTreeMap<&'a str, usize>,
 }
 
 impl<'a> Connections<'a> {
@@ -108,13 +109,15 @@ impl Circuit {
         }
 
         let mut warnings = Vec::new();
+        let mut label_counts = BTreeMap::new();
         for group in labels.values() {
+            label_counts.extend(group.iter().map(|&(id, _, _)| (id, group.len())));
             if let [(id, text, _)] = group.as_slice() {
                 warnings.push(LabelWarning {
                     code: "unpairedLabel",
                     part_id: id,
                     text,
-                    message: format!("Label {id} ({text:?}) has no matching label"),
+                    message: format!("Label {text:?} ({id}) has no matching label"),
                 });
             }
             let mut connected = group.iter().filter_map(|&(_, _, net)| net);
@@ -157,6 +160,7 @@ impl Circuit {
             pin_nets,
             drawn_to_resolved,
             warnings,
+            label_counts,
         }
     }
 }

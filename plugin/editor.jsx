@@ -133,7 +133,7 @@ function NameField({ ui, id, disabled, onRename, labelText }) {
     if (owner.current === id) setProblem(reason);
   }
   return <label style={styles.field}>
-    <span>{labelText === undefined ? "이름" : "라벨 이름"}</span>
+    <span>{labelText === undefined ? "이름" : "라벨"}</span>
     <ui.Input value={draft} disabled={disabled} aria-invalid={problem ? true : undefined}
       data-name={labelText === undefined ? id : undefined} data-parameter={labelText === undefined ? undefined : "text"}
       spellCheck={false} autoComplete="off" onChange={event => setDraft(event.target.value)} onBlur={commit}
@@ -234,7 +234,7 @@ function SumProperties({ ui, id, parameters, disabled, commit }) {
   </>;
 }
 
-function Properties({ ui, sheet, selectedId, busy, edit, rename, editLabelText, editSumParameter, adapter }) {
+function Properties({ ui, sheet, selectedId, busy, selectPart, edit, rename, editLabelText, editSumParameter, adapter }) {
   const part = selectedId && sheet.document.parts[selectedId];
   const pins = Object.entries(sheet.layout.pins);
   if (!part) {
@@ -261,7 +261,14 @@ function Properties({ ui, sheet, selectedId, busy, edit, rename, editLabelText, 
       {unpairedLabels.length > 0 && <div style={styles.group}>
         <h4 style={{ margin: 0 }}>짝 없는 라벨 {unpairedLabels.length}</h4>
         <ul style={{ margin: 0, paddingInlineStart: "1.25em", fontSize: "var(--font-size-sm)", overflowWrap: "anywhere" }}>
-          {unpairedLabels.map(({ partId, text }) => <li key={partId}>{partId} ({text})</li>)}
+          {unpairedLabels.map(({ partId, text }) => <li key={partId}>
+            <ui.Button size="sm" variant="ghost" title={partId} disabled={busy}
+              style={{
+                maxWidth: "100%", minHeight: "var(--size-control-compact)", height: "auto",
+                whiteSpace: "normal", overflowWrap: "anywhere", textAlign: "start",
+              }}
+              onClick={() => selectPart(partId)}>{text}</ui.Button>
+          </li>)}
         </ul>
       </div>}
       <p style={{ margin: 0, fontSize: "var(--font-size-sm)", color: "var(--id-color-text-muted)" }}>
@@ -273,15 +280,19 @@ function Properties({ ui, sheet, selectedId, busy, edit, rename, editLabelText, 
   const recordable = symbol?.recordable ?? [];
   const dutyUpdate = DUTY_UPDATE_LABELS[symbol?.dutyUpdateTiming];
   const preview = sourcePreviewRequest(sheet.document, selectedId);
+  const labelCount = sheet.layout.labelCounts?.[selectedId];
   return <>
     <h3 style={{ margin: 0 }}>{partLabel(part.type)}</h3>
     <div style={styles.group}>
-      <NameField ui={ui} id={selectedId} disabled={busy} onRename={rename} />
+      {part.type === "label" ? <>
+        <NameField key={selectedId} ui={ui} id={selectedId} labelText={part.parameters.text}
+          disabled={busy} onRename={editLabelText} />
+        <span style={{ fontSize: "var(--font-size-sm)", color: labelCount === 1 ? "var(--id-color-warning)" : undefined }}>
+          같은 라벨: {labelCount}개
+        </span>
+      </> : <NameField ui={ui} id={selectedId} disabled={busy} onRename={rename} />}
     </div>
-    {part.type === "label" ? <div style={styles.group}>
-      <NameField key={selectedId} ui={ui} id={selectedId} labelText={part.parameters.text}
-        disabled={busy} onRename={editLabelText} />
-    </div> : Object.keys(part.parameters).length > 0 && <div style={styles.group}>
+    {part.type !== "label" && Object.keys(part.parameters).length > 0 && <div style={styles.group}>
       <h4 style={{ margin: 0 }}>값</h4>
       {part.type === "sum" ? <SumProperties key={selectedId} ui={ui} id={selectedId}
         parameters={part.parameters} disabled={busy} commit={editSumParameter} />
@@ -597,7 +608,7 @@ export function Editor({ ui, adapter }) {
         const next = await applyNow([{ op: "setParameter", id, key: "text", value }], {
           review: confirmShortedSources,
         });
-        return next ? null : "라벨 이름 변경을 취소했습니다.";
+        return next ? null : "라벨 변경을 취소했습니다.";
       } catch (failure) {
         return failure.message;
       }
@@ -1043,6 +1054,7 @@ export function Editor({ ui, adapter }) {
       .some(text => text.toLowerCase().includes(query_))),
   })).filter(group => group.parts.length);
 
+  const selectionName = selection?.type === "label" ? `${selection.parameters.text} 라벨` : selectedId;
   const hint = marquee ? `영역 선택 · 소자 ${selected.parts.length} · 도선 ${selected.wires.length}`
     : suggestion && !preview ? `연결 추천: ${suggestion.a} ↔ ${suggestion.b} · Enter 연결 · Esc 취소`
     : preview ? (suggestion ? `놓으면 ${suggestion.a} ↔ ${suggestion.b} 연결을 추천합니다` : "놓을 위치로 끌어 옮기세요")
@@ -1050,7 +1062,7 @@ export function Editor({ ui, adapter }) {
         : wire ? `도선 선택 · ${wire.terminals.join(" – ")} · Delete / Backspace / 우클릭으로 삭제`
           : selectedCount > 1 ? `소자 ${selected.parts.length} · 도선 ${selected.wires.length} 선택 · Delete 삭제 · Esc 해제`
             : electricalBranch ? `가지 ${segment.terminals.join(" – ")} · A 이 가지에 전류계 끼우기`
-              : selection ? `${selectedId} 선택 · ${ROTATE_SHORTCUT} 회전 · F 좌우 반전 · Shift+F 상하 반전 · Delete 삭제 · 끌어서 이동`
+              : selection ? `${selectionName} 선택 · ${ROTATE_SHORTCUT} 회전 · F 좌우 반전 · Shift+F 상하 반전 · Delete 삭제 · 끌어서 이동`
                 : "빈 곳 끌기 영역 선택 · 가운데 버튼 또는 Space+끌기 이동 · R 저항 · Ctrl+' 격자 보기 · Ctrl+Z 되돌리기";
 
   // Without a saved file there are no runs to show.
@@ -1170,6 +1182,7 @@ export function Editor({ ui, adapter }) {
           </div>
           <aside aria-label="속성" style={styles.panel}>
             <Properties ui={ui} sheet={sheet} selectedId={selectedId} busy={busy} edit={edit} rename={rename}
+              selectPart={id => setSelected({ ...EMPTY_SELECTION, parts: [id] })}
               editSumParameter={editSumParameter} editLabelText={editLabelText} adapter={adapter} />
           </aside>
         </div>

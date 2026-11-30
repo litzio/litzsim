@@ -41,10 +41,10 @@ function symbolTransform(symbol) {
   return `translate(${symbol.center[0]} ${symbol.center[1]}) scale(${sx} ${sy}) rotate(${symbol.rotation})`;
 }
 
-function Symbol({ symbol, unpaired }) {
+function Symbol({ symbol, tagInk }) {
   const arrow = symbol.currentArrow;
   return <g>
-    <g transform={symbolTransform(symbol)} stroke={unpaired ? WARNING : undefined}>
+    <g transform={symbolTransform(symbol)} stroke={tagInk}>
       {symbol.strokes.map((stroke, index) => <Stroke key={index} stroke={stroke} />)}
     </g>
     {arrow && <g fill="none">
@@ -71,12 +71,15 @@ function wirePath(segment, jumps) {
   return `${path}L${high} ${y1}`;
 }
 
-function Label({ label }) {
+function Label({ label, tagInk }) {
   const { min, max } = label.bounds;
   const { fontSize, bold, padding } = label.metrics;
-  return <text x={(min[0] + max[0]) / 2} y={(min[1] + max[1]) / 2} fontSize={fontSize}
+  const [x, y] = [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2];
+  const axis = label.rotation ? 1 : 0;
+  return <text x={x} y={y} fontSize={fontSize}
+    transform={label.rotation ? `rotate(${label.rotation} ${x} ${y})` : undefined}
     fontWeight={bold ? 700 : 400} textAnchor="middle" dominantBaseline="central"
-    fill={INK} stroke="none" data-label={label.id} data-room={max[0] - min[0] - 2 * padding}>{label.text}</text>;
+    fill={tagInk ?? INK} stroke="none" data-label={label.id} data-room={max[axis] - min[axis] - 2 * padding}>{label.text}</text>;
 }
 
 /** Keep each label's ink inside the padding of its core box; squeeze only if a glyph run is wider. */
@@ -111,6 +114,9 @@ export function Schematic({
   });
   const moving = preview ? layout.symbols.filter(symbol => preview.ids.includes(symbol.id)) : [];
   const unpairedLabels = new Set(layout.labelWarnings?.map(warning => warning.partId));
+  const tagInk = new Map(layout.symbols.filter(symbol => symbol.type === "label").map(({ id }) => [
+    id, unpairedLabels.has(id) ? WARNING : layout.pins[`${id}.p`].signalDirection ? SIGNAL_INK : INK,
+  ]));
   const sorted = [...layout.jumps].sort((a, b) => a.at[0] - b.at[0]);
   const hovered = layout.segments[hoverSegment];
   return <svg ref={svgRef} role="group" aria-label="회로도" data-revision={layout.revision}
@@ -136,14 +142,14 @@ export function Schematic({
     <g stroke={INK} strokeWidth={LINE} strokeLinecap="square" strokeLinejoin="miter" fill="none" pointerEvents="none">
       {layout.segments.map((segment, index) => <path key={index} d={wirePath(segment, sorted)}
         {...wireStyle(layout.signalNets, segment.netId)} />)}
-      {layout.symbols.map(symbol => <Symbol key={symbol.id} symbol={symbol} unpaired={unpairedLabels.has(symbol.id)} />)}
+      {layout.symbols.map(symbol => <Symbol key={symbol.id} symbol={symbol} tagInk={tagInk.get(symbol.id)} />)}
     </g>
     <g fill={INK} stroke="none" pointerEvents="none">
       {layout.junctions.map((junction, index) => <circle key={index} cx={junction.at[0]} cy={junction.at[1]} r={3.5}
         fill={layout.signalNets.includes(junction.netId) ? SIGNAL_INK : undefined} />)}
     </g>
     <g ref={labels} style={SANS} pointerEvents="none">
-      {layout.labels.map(label => <Label key={label.id} label={label} />)}
+      {layout.labels.map(label => <Label key={label.id} label={label} tagInk={tagInk.get(label.partId)} />)}
     </g>
     <g fill={PAPER} stroke={INK} strokeWidth={1.5} pointerEvents="none">
       {Object.entries(layout.pins).filter(([, pin]) => pin.netId === null).map(([id, pin]) =>
