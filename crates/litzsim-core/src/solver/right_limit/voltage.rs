@@ -1,6 +1,6 @@
 //! DC voltage consistency of one candidate mode, before row elimination.
 use super::{Device, Kind, One, Q, Row, Sample, Signed, ToPrimitive, Zero, exact, insert, zero};
-use crate::solver::within_relative_tie;
+use crate::solver::{component_root, within_relative_tie};
 use std::collections::{BTreeMap, BTreeSet};
 
 struct Edge {
@@ -119,19 +119,32 @@ pub(super) fn reconcile(
     n: usize,
     equations: &mut [Row],
 ) -> Result<(), Vec<usize>> {
-    let mut edges: Vec<_> = devices
-        .iter()
-        .enumerate()
-        .filter_map(|(i, d)| {
-            Some(Edge {
+    // Only the voltage-constraint graph is contracted. Original MNA branches
+    // still determine meter currents, diode directions and right derivatives.
+    let mut components: Vec<_> = (0..=ground).collect();
+    let mut shorts = Vec::new();
+    let mut edges = Vec::new();
+    for (i, d) in devices.iter().enumerate() {
+        let (p, n) = (d.p.unwrap_or(ground), d.n.unwrap_or(ground));
+        if d.is_ideal_short() {
+            let a = component_root(&mut components, p);
+            let b = component_root(&mut components, n);
+            components[a] = b;
+            shorts.push(i);
+        } else if let Some(voltage) = d.ideal_voltage(sample) {
+            edges.push(Edge {
                 device: i,
-                p: d.p.unwrap_or(ground),
-                n: d.n.unwrap_or(ground),
-                voltage: d.ideal_voltage(sample)?,
+                p,
+                n,
+                voltage,
                 residual: Q::zero(),
-            })
-        })
-        .collect();
+            });
+        }
+    }
+    for e in &mut edges {
+        e.p = component_root(&mut components, e.p);
+        e.n = component_root(&mut components, e.n);
+    }
     // This arbitrary forest is used only to certify the cycle residuals.
     let mut forest = Potentials::new(ground + 1);
     for e in &mut edges {
@@ -141,34 +154,20 @@ pub(super) fn reconcile(
         return Ok(());
     }
 
-    let mut graph = vec![Vec::new(); ground + 1];
-    for (i, e) in edges.iter().enumerate() {
-        if e.p == e.n {
-            if e.voltage != 0.0 {
-                return Err(vec![e.device]);
-            }
-            continue;
-        }
-        graph[e.p].push(i);
-        graph[e.n].push(i);
+    if let Some(e) = edges.iter().find(|e| e.p == e.n && e.voltage != 0.0) {
+        return Err(physical_conflict(vec![e.device], &shorts, devices, ground));
     }
-    for group in cycle_groups(&graph, &edges) {
+    let nodes = ground + 1;
+    for group in cycle_groups(nodes, edges.iter().map(|e| (e.p, e.n))) {
         if group.iter().all(|&i| edges[i].residual.is_zero()) {
             continue;
         }
-        if !consistent(&group, &edges, graph.len()) {
-            return Err(group.iter().map(|&i| edges[i].device).collect());
+        if !consistent(&group, &edges, nodes) {
+            let members = group.iter().map(|&i| edges[i].device).collect();
+            return Err(physical_conflict(members, &shorts, devices, ground));
         }
         let members = || group.iter().map(|&i| &edges[i]);
-        let mut canonical = Potentials::new(graph.len());
-        for e in members() {
-            if matches!(
-                devices[e.device].kind,
-                Kind::Diode | Kind::Nmos(_) | Kind::TimedSwitch(_) | Kind::Ammeter
-            ) {
-                canonical.impose(e.p, e.n, Q::zero());
-            }
-        }
+        let mut canonical = Potentials::new(nodes);
         canonical.project(
             members().filter(|e| matches!(devices[e.device].kind, Kind::Dc(_) | Kind::Sine(..))),
         );
@@ -183,12 +182,48 @@ pub(super) fn reconcile(
     Ok(())
 }
 
+// Lift a rejected group to its physical branches. Only shorts on a loop
+// with a rejected voltage belong to the witness. Dangling short paths and
+// other voltage groups sharing this reference must not appear in the error.
+fn physical_conflict(
+    mut members: Vec<usize>,
+    shorts: &[usize],
+    devices: &[Device<'_>],
+    ground: usize,
+) -> Vec<usize> {
+    if shorts.is_empty() {
+        return members;
+    }
+    let voltages = members.len();
+    let physical = members.iter().chain(shorts).map(|&i| {
+        let d = &devices[i];
+        (d.p.unwrap_or(ground), d.n.unwrap_or(ground))
+    });
+    for block in cycle_groups(ground + 1, physical) {
+        if block.iter().any(|&i| i < voltages) {
+            members.extend(
+                block
+                    .into_iter()
+                    .filter(|&i| i >= voltages)
+                    .map(|i| shorts[i - voltages]),
+            );
+        }
+    }
+    members
+}
+
 // Edge blocks of the undirected multigraph. Loops that only meet at a node
 // (notably ground) have independent KVL equations and independent diagnostics.
-fn cycle_groups(graph: &[Vec<usize>], edges: &[Edge]) -> Vec<Vec<usize>> {
+fn cycle_groups(nodes: usize, endpoints: impl Iterator<Item = (usize, usize)>) -> Vec<Vec<usize>> {
+    let mut graph = vec![Vec::new(); nodes];
+    for (i, (p, n)) in endpoints.enumerate() {
+        if p != n {
+            graph[p].push((i, n));
+            graph[n].push((i, p));
+        }
+    }
     struct Search<'a> {
-        graph: &'a [Vec<usize>],
-        edges: &'a [Edge],
+        graph: &'a [Vec<(usize, usize)>],
         seen: Vec<usize>,
         clock: usize,
         stack: Vec<usize>,
@@ -199,11 +234,10 @@ fn cycle_groups(graph: &[Vec<usize>], edges: &[Edge]) -> Vec<Vec<usize>> {
             self.clock += 1;
             self.seen[node] = self.clock;
             let mut low = self.clock;
-            for &i in &self.graph[node] {
+            for &(i, next) in &self.graph[node] {
                 if Some(i) == parent_edge {
                     continue;
                 }
-                let next = self.edges[i].other(node);
                 if self.seen[next] == 0 {
                     let start = self.stack.len();
                     self.stack.push(i);
@@ -224,8 +258,7 @@ fn cycle_groups(graph: &[Vec<usize>], edges: &[Edge]) -> Vec<Vec<usize>> {
         }
     }
     let mut search = Search {
-        graph,
-        edges,
+        graph: &graph,
         seen: vec![0; graph.len()],
         clock: 0,
         stack: Vec::new(),

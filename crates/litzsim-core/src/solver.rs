@@ -1254,12 +1254,22 @@ impl Device<'_> {
             && !self.conducting
     }
 
+    // A wire-equivalent equation in this mode. A storage state or a
+    // time-varying source merely passing through zero is not a short.
+    fn is_ideal_short(&self) -> bool {
+        match self.kind {
+            Kind::Ammeter => true,
+            Kind::Diode | Kind::Nmos(_) | Kind::TimedSwitch(_) => !self.is_open_switch(),
+            Kind::Dc(0.0) | Kind::Sine(0.0, _) | Kind::Sine(_, 0.0) => {
+                self.series_resistance == 0.0
+            }
+            _ => false,
+        }
+    }
+
     fn ideal_voltage(&self, sample: Sample) -> Option<f64> {
         match self.kind {
-            Kind::Ammeter => Some(0.0),
-            Kind::Diode | Kind::Nmos(_) | Kind::TimedSwitch(_) if !self.is_open_switch() => {
-                Some(0.0)
-            }
+            _ if self.is_ideal_short() => Some(0.0),
             Kind::Dc(v) if self.series_resistance == 0.0 => Some(v),
             Kind::Sine(a, f) if self.series_resistance == 0.0 => {
                 Some(sine_voltage(a, f, sample.time))
@@ -2111,6 +2121,14 @@ fn stamp(system: &mut System, device: &Device<'_>, sample: Sample) {
     system.rhs[branch] = rhs;
 }
 
+fn component_root(parent: &mut [usize], mut i: usize) -> usize {
+    while parent[i] != i {
+        parent[i] = parent[parent[i]];
+        i = parent[i];
+    }
+    i
+}
+
 fn node(x: &[f64], index: Node) -> f64 {
     index.map_or(0.0, |index| x[index])
 }
@@ -2188,24 +2206,17 @@ impl System {
             .unwrap_or(self.rhs.len());
         let mut anchors: Vec<_> = (0..=nodes).collect();
         let mut ideal = anchors.clone();
-        fn root(parent: &mut [usize], mut i: usize) -> usize {
-            while parent[i] != i {
-                parent[i] = parent[parent[i]];
-                i = parent[i];
-            }
-            i
-        }
         let mut unique = true;
         for (d, &kind) in devices.iter().zip(&key) {
             let (p, n) = (d.p.unwrap_or(nodes), d.n.unwrap_or(nodes));
             if kind == 1 || kind == 2 {
-                let a = root(&mut anchors, p);
-                let b = root(&mut anchors, n);
+                let a = component_root(&mut anchors, p);
+                let b = component_root(&mut anchors, n);
                 anchors[a] = b;
             }
             if kind >= 2 {
-                let a = root(&mut ideal, p);
-                let b = root(&mut ideal, n);
+                let a = component_root(&mut ideal, p);
+                let b = component_root(&mut ideal, n);
                 if a == b {
                     unique = false;
                     break;
@@ -2213,7 +2224,8 @@ impl System {
                 ideal[a] = b;
             }
         }
-        unique &= (0..nodes).all(|i| root(&mut anchors, i) == root(&mut anchors, nodes));
+        unique &= (0..nodes)
+            .all(|i| component_root(&mut anchors, i) == component_root(&mut anchors, nodes));
         self.uniqueness.insert(key, unique);
         unique
     }

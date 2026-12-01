@@ -994,3 +994,177 @@ fn canonical_parallel_voltage_survives_a_renamed_net_and_the_next_switch() {
         failures.first()
     );
 }
+
+// Two 400 V buses share only the reference for their capacitor pairs.
+fn return_wiring(kind: &str, returns: &[&[&str]], spread: f64) -> Value {
+    let mut d = json!({"version":5,"layout":{},"simulation":{"timeStep_s":1e-7,"stopTime_s":1e-6},
+        "parts":{"G":{"type":"ground","parameters":{}}},"nets":{"g":["G.ref"],"h1":["A.p","B.p"],"h2":["C.p","D.p"]}});
+    for (id, v) in [
+        ("A", 400.0),
+        ("B", 400.0 + spread),
+        ("C", 400.0),
+        ("D", 400.0 - 3e-10),
+    ] {
+        d["parts"][id] = json!({"type":"capacitor","parameters":{"initialVoltage_V":v,"capacitance_F":1e-4,"esr_ohm":0},"record":{"voltage":true}});
+        let net = returns
+            .iter()
+            .position(|pins| pins.contains(&id))
+            .map_or_else(|| "g".to_owned(), |i| format!("return{i}"));
+        let taps = d["nets"]
+            .as_object_mut()
+            .unwrap()
+            .entry(&net)
+            .or_insert_with(|| json!([]));
+        taps.as_array_mut().unwrap().push(json!(format!("{id}.n")));
+        // The same two bias resistors are present in every forward-diode wiring.
+        if kind == "diode" && matches!(id, "B" | "D") {
+            let bias = format!("V{id}");
+            let r = format!("R{id}");
+            taps.as_array_mut().unwrap().push(json!(format!("{r}.n")));
+            d["parts"][&bias] =
+                json!({"type":"dc","parameters":{"voltage_V":if id=="B" {-2} else {1}}});
+            d["parts"][&r] = json!({"type":"resistor","parameters":{"resistance_ohm":1}});
+            d["nets"][&bias] = json!([format!("{bias}.p"), format!("{r}.p")]);
+            d["nets"]["g"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(format!("{bias}.n")));
+        }
+    }
+    for (i, pins) in returns.iter().enumerate() {
+        let id = format!("Z{i}");
+        let net = format!("return{i}");
+        let (mut from, mut to) = match kind {
+            "diode" | "antiparallel" => ("a", "k"),
+            "nmos" => ("d", "s"),
+            _ => ("p", "n"),
+        };
+        // B's open return is below ground; D's is above. Bias the
+        // diode in its forward direction and observe its positive current.
+        if !pins.contains(&"B") {
+            std::mem::swap(&mut from, &mut to);
+        }
+        let parameters = match kind {
+            "timedSwitch" => json!({"initiallyClosed":1,"switchTime_s":1.0}),
+            "dc" => json!({"voltage_V":0}),
+            "sine" => json!({"amplitude_V":0,"frequency_Hz":1000}),
+            _ => json!({}),
+        };
+        let part_type = if kind == "antiparallel" {
+            "diode"
+        } else {
+            kind
+        };
+        d["parts"][&id] = json!({"type":part_type,"parameters":parameters});
+        if kind == "antiparallel" {
+            let reverse = format!("{id}rev");
+            d["parts"][&reverse] = json!({"type":"diode","parameters":{}});
+            d["nets"][&net]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(format!("{reverse}.{from}")));
+            d["nets"]["g"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(format!("{reverse}.{to}")));
+        }
+        if kind == "diode" {
+            d["parts"][&id]["record"] = json!({"current":true});
+        }
+        d["nets"][&net]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(format!("{id}.{to}")));
+        d["nets"]["g"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(format!("{id}.{from}")));
+        if kind == "nmos" {
+            d["parts"]["PWM"] =
+                json!({"type":"pwm","parameters":{"frequency_Hz":10000,"duty":0.5}});
+            let gate = d["nets"]
+                .as_object_mut()
+                .unwrap()
+                .entry("gate")
+                .or_insert_with(|| json!(["PWM.out"]));
+            gate.as_array_mut().unwrap().push(json!(format!("{id}.g")));
+        }
+    }
+    d
+}
+
+#[test]
+fn ideal_shorts_preserve_the_direct_return_voltage_groups() {
+    let shared: &[&[&str]] = &[&["B", "D"]];
+    let single: &[&[&str]] = &[&["B"]];
+    let separate: &[&[&str]] = &[&["B"], &["D"]];
+    let mut failures = Vec::new();
+    for kind in [
+        "ammeter",
+        "timedSwitch",
+        "diode",
+        "nmos",
+        "antiparallel",
+        "dc",
+        "sine",
+    ] {
+        for returns in [&[][..], shared, single, separate] {
+            for spread in [3e-10, 6e-10] {
+                let d = return_wiring(kind, returns, spread);
+                let doc = Document::from_bytes(&serde_json::to_vec(&d).unwrap()).unwrap();
+                let result = simulate(&doc, || false);
+                let passed = match &result {
+                    Ok(w) if spread < 4e-10 => {
+                        let expected = [
+                            (400.0 + (400.0 + spread)) * 0.5,
+                            (400.0 + (400.0 - 3e-10)) * 0.5,
+                        ];
+                        w.rows().last().unwrap()[0] == 1e-6
+                            && w.rows().all(|row| {
+                                ["A_V", "B_V", "C_V", "D_V"]
+                                    .iter()
+                                    .enumerate()
+                                    .all(|(i, id)| row[channel(w, id)] == expected[i / 2])
+                                    && (kind != "diode"
+                                        || (0..returns.len()).all(|i| {
+                                            (row[channel(w, &format!("Z{i}_A"))]
+                                                - if returns[i] == ["B"] { 2.0 } else { 1.0 })
+                                            .abs()
+                                                < 1e-9
+                                        }))
+                            })
+                    }
+                    Err(e) if spread > 4e-10 => {
+                        let ids = e.message.split_once(" at 0 s: ").map(|(_, ids)| {
+                            ids.split(", ").collect::<std::collections::BTreeSet<_>>()
+                        });
+                        let mut expected = std::collections::BTreeSet::from(["A", "B"]);
+                        if !returns.is_empty() {
+                            expected.insert("Z0");
+                        }
+                        if kind == "antiparallel" && !returns.is_empty() {
+                            expected.insert("Z0rev");
+                        }
+                        e.code == "singularCircuit"
+                            && ids.is_some_and(|ids| {
+                                if kind == "diode" {
+                                    // A forward-diode circuit may reject both its open and closed candidates.
+                                    ids.contains("A") && ids.contains("B")
+                                } else {
+                                    ids == expected
+                                }
+                            })
+                    }
+                    _ => false,
+                };
+                if !passed {
+                    failures.push(format!(
+                        "{kind}, {returns:?}, spread={spread}: {:?}",
+                        result.err()
+                    ));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
