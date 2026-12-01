@@ -1,6 +1,7 @@
 //! DC voltage consistency of one candidate mode, before row elimination.
-use super::{Device, Kind, Q, Row, Sample, Signed, ToPrimitive, Zero, exact};
+use super::{Device, Kind, One, Q, Row, Sample, Signed, ToPrimitive, Zero, exact, insert, zero};
 use crate::solver::within_relative_tie;
+use std::collections::{BTreeMap, BTreeSet};
 
 struct Edge {
     device: usize,
@@ -14,6 +15,100 @@ struct Edge {
 impl Edge {
     fn other(&self, node: usize) -> usize {
         if self.p == node { self.n } else { self.p }
+    }
+}
+
+// A component stores exact potential differences; its choice of root is a gauge.
+struct Potentials(Vec<(usize, Q)>);
+
+impl Potentials {
+    fn new(nodes: usize) -> Self {
+        Self((0..nodes).map(|i| (i, Q::zero())).collect())
+    }
+
+    fn root(&self, mut i: usize) -> (usize, Q) {
+        let mut offset = Q::zero();
+        while self.0[i].0 != i {
+            offset += &self.0[i].1;
+            i = self.0[i].0;
+        }
+        (i, offset)
+    }
+
+    // Join independent components, or return the signed loop discrepancy.
+    fn impose(&mut self, p: usize, n: usize, voltage: Q) -> Q {
+        let (a, vp) = self.root(p);
+        let (b, vn) = self.root(n);
+        let residual = voltage - vp + vn;
+        if a == b {
+            return residual;
+        }
+        self.0[a] = (b, residual);
+        Q::zero()
+    }
+
+    fn project<'a>(&mut self, edges: impl Iterator<Item = &'a Edge>) {
+        // Express the targets in the free offsets left by higher-priority
+        // constraints. Reversing a pair negates both ends of its range.
+        let mut ranges = BTreeMap::<(usize, usize), (Q, Q)>::new();
+        for e in edges {
+            let (a, vp) = self.root(e.p);
+            let (b, vn) = self.root(e.n);
+            if a == b {
+                continue;
+            }
+            let target = exact(e.voltage) - vp + vn;
+            let (pair, target) = if a < b {
+                ((a, b), target)
+            } else {
+                ((b, a), -target)
+            };
+            let (lo, hi) = ranges
+                .entry(pair)
+                .or_insert_with(|| (target.clone(), target.clone()));
+            if target < *lo {
+                *lo = target;
+            } else if target > *hi {
+                *hi = target;
+            }
+        }
+        if ranges.is_empty() {
+            return;
+        }
+        let roots: BTreeSet<_> = ranges.keys().flat_map(|&(a, b)| [a, b]).collect();
+        let index: BTreeMap<_, _> = roots
+            .into_iter()
+            .enumerate()
+            .map(|(i, node)| (node, i))
+            .collect();
+        let count = index.len();
+
+        // One equal-weight target per electrical pair: minimize
+        // sum((V_a - V_b - midpoint_ab)^2). These normal equations fix every
+        // branch drop uniquely; free common potentials can be set to zero.
+        let mut rows = vec![zero(count + 1); count];
+        for (&(a, b), (lo, hi)) in &ranges {
+            let midpoint = (lo + hi) / Q::from_integer(2.into());
+            let (i, j) = (index[&a], index[&b]);
+            rows[i][i] += Q::one();
+            rows[j][j] += Q::one();
+            rows[i][j] -= Q::one();
+            rows[j][i] -= Q::one();
+            rows[i][count] += &midpoint;
+            rows[j][count] -= midpoint;
+        }
+        let mut basis = vec![None; count + 1];
+        for row in rows {
+            insert(&mut basis, row);
+        }
+        let at = |node| {
+            basis[index[&node]]
+                .as_ref()
+                .map_or_else(Q::zero, |r| r[count].clone())
+        };
+        for &(a, b) in ranges.keys() {
+            self.impose(a, b, at(a) - at(b));
+        }
     }
 }
 
@@ -37,43 +132,10 @@ pub(super) fn reconcile(
             })
         })
         .collect();
-    // Choose representative equations by electrical data, even within a tie.
-    // Identical ranked branches impose exactly the same oriented voltage.
-    edges.sort_by(|a, b| {
-        let key = |e: &Edge| {
-            (
-                match devices[e.device].kind {
-                    Kind::Capacitor(..) => 2,
-                    Kind::Dc(_) | Kind::Sine(..) => 1,
-                    _ => 0,
-                },
-                e.p.min(e.n),
-                e.p.max(e.n),
-            )
-        };
-        let oriented = |e: &Edge| if e.p <= e.n { e.voltage } else { -e.voltage };
-        key(a)
-            .cmp(&key(b))
-            .then_with(|| oriented(a).total_cmp(&oriented(b)))
-    });
-    let mut forest: Vec<_> = (0..=ground).map(|i| (i, Q::zero())).collect();
-    let reference = |mut i: usize, forest: &[(usize, Q)]| {
-        let mut voltage = Q::zero();
-        while forest[i].0 != i {
-            voltage += &forest[i].1;
-            i = forest[i].0;
-        }
-        (i, voltage)
-    };
-    for edge in &mut edges {
-        let (p, vp) = reference(edge.p, &forest);
-        let (q, vq) = reference(edge.n, &forest);
-        let residual = exact(edge.voltage) - (vp - vq);
-        if p != q {
-            forest[p] = (q, residual);
-        } else {
-            edge.residual = residual;
-        }
+    // This arbitrary forest is used only to certify the cycle residuals.
+    let mut forest = Potentials::new(ground + 1);
+    for e in &mut edges {
+        e.residual = forest.impose(e.p, e.n, exact(e.voltage));
     }
     if edges.iter().all(|e| e.residual.is_zero()) {
         return Ok(());
@@ -91,12 +153,32 @@ pub(super) fn reconcile(
         graph[e.n].push(i);
     }
     for group in cycle_groups(&graph, &edges) {
+        if group.iter().all(|&i| edges[i].residual.is_zero()) {
+            continue;
+        }
         if !consistent(&group, &edges, graph.len()) {
             return Err(group.iter().map(|&i| edges[i].device).collect());
         }
-    }
-    for e in edges.iter().filter(|e| !e.residual.is_zero()) {
-        equations[devices[e.device].branch()][n] += &e.residual;
+        let members = || group.iter().map(|&i| &edges[i]);
+        let mut canonical = Potentials::new(graph.len());
+        for e in members() {
+            if matches!(
+                devices[e.device].kind,
+                Kind::Diode | Kind::Nmos(_) | Kind::TimedSwitch(_) | Kind::Ammeter
+            ) {
+                canonical.impose(e.p, e.n, Q::zero());
+            }
+        }
+        canonical.project(
+            members().filter(|e| matches!(devices[e.device].kind, Kind::Dc(_) | Kind::Sine(..))),
+        );
+        canonical
+            .project(members().filter(|e| matches!(devices[e.device].kind, Kind::Capacitor(..))));
+        for e in members() {
+            let (_, vp) = canonical.root(e.p);
+            let (_, vn) = canonical.root(e.n);
+            equations[devices[e.device].branch()][n] += exact(e.voltage) - (vp - vn);
+        }
     }
     Ok(())
 }

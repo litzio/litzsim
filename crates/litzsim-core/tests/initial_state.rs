@@ -754,16 +754,17 @@ fn relative_voltage_tie_includes_its_boundary_and_commits_one_voltage() {
     }
 }
 
+const CAPACITOR_IDS: [[&str; 3]; 6] = [
+    ["A", "B", "C"],
+    ["A", "C", "B"],
+    ["B", "A", "C"],
+    ["B", "C", "A"],
+    ["C", "A", "B"],
+    ["C", "B", "A"],
+];
+
 #[test]
 fn voltage_groups_are_invariant_under_all_capacitor_id_permutations() {
-    let orders = [
-        ["A", "B", "C"],
-        ["A", "C", "B"],
-        ["B", "A", "C"],
-        ["B", "C", "A"],
-        ["C", "A", "B"],
-        ["C", "B", "A"],
-    ];
     let mut failures = Vec::new();
     for (triangle, offset, acceptable) in [
         (false, 3e-10, false),
@@ -774,7 +775,7 @@ fn voltage_groups_are_invariant_under_all_capacitor_id_permutations() {
         for switched in [false, true] {
             for sign in [1.0, -1.0] {
                 let mut representative = None;
-                for names in orders {
+                for names in CAPACITOR_IDS {
                     let mut d = json!({"version":5,"layout":{},"simulation":{"timeStep_s":1e-7,"stopTime_s":1e-6},
                         "parts":{"G":{"type":"ground","parameters":{}}},"nets":{"g":["G.ref"]}});
                     let voltages = if triangle {
@@ -834,9 +835,24 @@ fn voltage_groups_are_invariant_under_all_capacitor_id_permutations() {
                             let event = if switched { 5e-7 } else { 0.0 };
                             let row = w.rows().filter(|r| r[0] == event).last().unwrap();
                             let values = names.map(|id| row[channel(w, &format!("{id}_V"))]);
+                            // For a triangle, the minimum squared correction splits
+                            // its signed KVL residual equally between the three drops.
+                            let delta = (voltages[2] - 400.0 - 1.0) / 3.0;
+                            let expected = if triangle {
+                                [400.0 + delta, 1.0 + delta, voltages[2] - delta]
+                            } else {
+                                [400.0; 3]
+                            };
+                            // The recorded drops subtract two rounded node voltages.
+                            let matches_projection =
+                                values.iter().zip(expected).all(|(v, expected)| {
+                                    (v - sign * expected).abs()
+                                        <= 2.0 * (401.0_f64.next_up() - 401.0)
+                                });
                             let reference = representative.get_or_insert(values);
                             acceptable
                                 && w.rows().last().unwrap()[0] == 1e-6
+                                && matches_projection
                                 && *reference == values
                                 && (triangle || values.iter().all(|&v| v == values[0]))
                         }
@@ -907,4 +923,74 @@ fn voltage_conflict_reports_the_conducting_diode_path() {
             );
         }
     }
+}
+
+#[test]
+fn canonical_parallel_voltage_survives_a_renamed_net_and_the_next_switch() {
+    let mut failures = Vec::new();
+    for names in CAPACITOR_IDS {
+        let [a, b, c] = names;
+        for common in ["v", "a"] {
+            for sign in [1.0, -1.0] {
+                for reverse_b in [false, true] {
+                    let pair = sign * (400.0 + 400.0000000003) / 2.0;
+                    let third = sign * 399.9999999998;
+                    let (bp, bn, orient) = if reverse_b {
+                        ("n", "p", -1.0)
+                    } else {
+                        ("p", "n", 1.0)
+                    };
+                    let mut d = json!({"version":5,"layout":{},"parts":{"G":{"type":"ground","parameters":{}},"V":{"type":"dc","parameters":{"voltage_V":sign}},
+                      "S":{"type":"timedSwitch","parameters":{"initiallyClosed":0,"switchTime_s":5e-7}}},
+                      "nets":{"g":["G.ref","V.n"],"u":[format!("{a}.p"),format!("{b}.{bp}"),"S.p"],"x":[format!("{c}.p"),"S.n"]}});
+                    d["nets"][common] = json!([
+                        "V.p",
+                        format!("{a}.n"),
+                        format!("{b}.{bn}"),
+                        format!("{c}.n")
+                    ]);
+                    for (id, v) in [
+                        (a, sign * 400.0),
+                        (b, orient * sign * 400.0000000003),
+                        (c, third),
+                    ] {
+                        d["parts"][id] = json!({"type":"capacitor","parameters":{"capacitance_F":1e-4,"esr_ohm":0,"initialVoltage_V":v},"record":{"voltage":true}});
+                    }
+                    for stop in [4e-7, 1e-6] {
+                        d["simulation"] = json!({"timeStep_s":1e-7,"stopTime_s":stop});
+                        let doc = Document::from_bytes(&serde_json::to_vec(&d).unwrap()).unwrap();
+                        let expected = if stop < 5e-7 {
+                            pair
+                        } else {
+                            (pair + third) * 0.5
+                        };
+                        let result = simulate(&doc, || false);
+                        let actual = result.map(|w| {
+                            let row = w.rows().last().unwrap();
+                            assert_eq!(row[0], stop);
+                            [
+                                row[channel(&w, &format!("{a}_V"))],
+                                orient * row[channel(&w, &format!("{b}_V"))],
+                                row[channel(&w, &format!("{c}_V"))],
+                            ]
+                        });
+                        let wanted = [
+                            expected,
+                            expected,
+                            if stop < 5e-7 { third } else { expected },
+                        ];
+                        if actual.as_ref().ok() != Some(&wanted) {
+                            failures.push(format!("{names:?}, {common}, {sign}, reverse={reverse_b}, stop={stop}: {actual:?}, expected {wanted:?}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} mismatches; first: {:?}",
+        failures.len(),
+        failures.first()
+    );
 }
