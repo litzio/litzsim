@@ -1,6 +1,7 @@
 //! Transient modified nodal analysis for the LitzSim circuit document.
 
 mod audit;
+mod constitutive;
 mod control;
 mod potential;
 mod preview;
@@ -1757,7 +1758,7 @@ fn solve_fixed(
         search.f64_iteration();
         system.clear();
         for device in devices.iter() {
-            stamp(system, device, sample);
+            constitutive::assemble_float(system, device, sample);
         }
         search.snapshot(system);
         search.elimination();
@@ -2192,54 +2193,6 @@ fn update_switch(device: &mut Device<'_>, x: &[f64]) -> bool {
     let changed = conducts != device.conducting;
     device.conducting = conducts;
     changed
-}
-
-fn stamp(system: &mut System, device: &Device<'_>, sample: Sample) {
-    let Sample { time, h, .. } = sample;
-    let (p, n) = (device.p, device.n);
-    match device.kind {
-        Kind::Voltmeter => return,
-        Kind::Resistance { ohms, .. } => {
-            let g = 1.0 / ohms;
-            system.add(p, p, g);
-            system.add(p, n, -g);
-            system.add(n, p, -g);
-            system.add(n, n, g);
-            return;
-        }
-        _ => {}
-    }
-    let branch = device.branch();
-    let k = Some(branch);
-    system.add(p, k, 1.0);
-    system.add(n, k, -1.0);
-    let (voltage, coefficient, rhs) = match device.kind {
-        Kind::Diode | Kind::Nmos(_) | Kind::TimedSwitch(_) if device.is_open_switch() => {
-            (false, 1.0, 0.0)
-        }
-        Kind::Inductor(_, current) if h == 0.0 => (false, 1.0, current),
-        Kind::Inductor(inductance, current) => {
-            let z = inductance / h;
-            (true, -z, -z * current)
-        }
-        Kind::Capacitor(capacitance, voltage) => {
-            (true, -(device.series_resistance + h / capacitance), voltage)
-        }
-        Kind::Dc(voltage) => (true, -device.series_resistance, voltage),
-        Kind::Sine(amplitude, frequency) => (
-            true,
-            -device.series_resistance,
-            sine_voltage(amplitude, frequency, time),
-        ),
-        Kind::Ammeter | Kind::Diode | Kind::Nmos(_) | Kind::TimedSwitch(_) => (true, 0.0, 0.0),
-        Kind::Voltmeter | Kind::Resistance { .. } => unreachable!(),
-    };
-    if voltage {
-        system.add(k, p, 1.0);
-        system.add(k, n, -1.0);
-    }
-    system.matrix[branch][branch] += coefficient;
-    system.rhs[branch] = rhs;
 }
 
 fn component_root(parent: &mut [usize], mut i: usize) -> usize {

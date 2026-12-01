@@ -5,6 +5,7 @@
 mod voltage;
 
 use super::audit::ExactRows;
+use super::constitutive::{Dynamics, assemble_exact};
 use super::{Device, Kind, Node, Sample, System, switch_sign};
 use num_rational::BigRational as Q;
 use num_traits::{One, Signed, ToPrimitive, Zero};
@@ -61,78 +62,6 @@ fn insert(basis: &mut [Option<Row>], mut row: Row) -> Option<usize> {
     }
     basis[pivot] = Some(row);
     Some(pivot)
-}
-
-fn add_node(row: &mut Row, node: Node, coefficient: &Q) {
-    if let Some(i) = node {
-        row[i] += coefficient;
-    }
-}
-
-struct Dynamics {
-    initial: Row,
-    // Each row gives one derivative as a linear form on [x,z].
-    derivative: Vec<Row>,
-    sources: Vec<(usize, usize)>,
-}
-
-impl Dynamics {
-    fn new(devices: &[Device<'_>], n: usize, sample: Sample) -> Self {
-        if sample.h > 0.0 {
-            return Self {
-                initial: vec![Q::one()],
-                derivative: vec![zero(n + 1)],
-                sources: Vec::new(),
-            };
-        }
-        let mut initial = vec![Q::one()];
-        let mut sources = Vec::new();
-        for device in devices {
-            match device.kind {
-                Kind::Inductor(_, i) | Kind::Capacitor(_, i) => {
-                    sources.push((device.branch(), initial.len()));
-                    initial.push(exact(i));
-                }
-                Kind::Sine(a, f) => {
-                    let phase = std::f64::consts::TAU * sample.time * f;
-                    sources.push((device.branch(), initial.len()));
-                    initial.extend([
-                        exact(super::sine_voltage(a, f, sample.time)),
-                        exact(a * phase.cos()),
-                    ]);
-                }
-                _ => {}
-            }
-        }
-        let mut derivative = vec![zero(n + initial.len()); initial.len()];
-        let mut i = 1;
-        for device in devices {
-            match device.kind {
-                Kind::Inductor(l, _) => {
-                    let gain = exact(l).recip();
-                    add_node(&mut derivative[i], device.p, &gain);
-                    add_node(&mut derivative[i], device.n, &-gain);
-                    i += 1;
-                }
-                Kind::Capacitor(c, _) => {
-                    derivative[i][device.branch()] = exact(c).recip();
-                    i += 1;
-                }
-                Kind::Sine(_, f) => {
-                    let omega = exact(std::f64::consts::TAU * f);
-                    derivative[i][n + i + 1] = omega.clone();
-                    derivative[i + 1][n + i] = -omega;
-                    i += 2;
-                }
-                _ => {}
-            }
-        }
-        Self {
-            initial,
-            derivative,
-            sources,
-        }
-    }
 }
 
 pub(super) fn tied(device: &Device<'_>, derivatives: &[Row]) -> bool {
@@ -205,63 +134,7 @@ pub(super) fn candidate(
     // Converting an already summed f64 nodal diagonal to a rational would
     // turn cancellation/roundoff into a false exact rank certificate.
     let mut equations = vec![zero(n + d); n];
-    for device in devices {
-        if let Kind::Resistance { ohms, .. } = device.kind {
-            if ohms.is_infinite() {
-                continue;
-            }
-            let g = exact(ohms).recip();
-            for (node, other) in [(device.p, device.n), (device.n, device.p)] {
-                if let Some(i) = node {
-                    equations[i][i] += &g;
-                    add_node(&mut equations[i], other, &-g.clone());
-                }
-            }
-            continue;
-        }
-        let Some(j) = device.branch else {
-            continue;
-        };
-        if let Some(i) = device.p {
-            equations[i][j] += Q::one();
-        }
-        if let Some(i) = device.n {
-            equations[i][j] -= Q::one();
-        }
-        let row = &mut equations[j];
-        let open = device.is_open_switch();
-        if open || (sample.h == 0.0 && matches!(device.kind, Kind::Inductor(..))) {
-            row[j] = Q::one();
-        } else {
-            add_node(row, device.p, &Q::one());
-            add_node(row, device.n, &-Q::one());
-            let h = exact(sample.h);
-            row[j] = match device.kind {
-                Kind::Inductor(l, i) => {
-                    let z = exact(l) / h;
-                    row[n] = &z * exact(i);
-                    -z
-                }
-                Kind::Capacitor(c, v) => {
-                    row[n] = -exact(v);
-                    -exact(device.series_resistance) - h / exact(c)
-                }
-                Kind::Dc(v) => {
-                    row[n] = -exact(v);
-                    -exact(device.series_resistance)
-                }
-                Kind::Sine(a, f) => {
-                    row[n] = -exact(super::sine_voltage(a, f, sample.time));
-                    -exact(device.series_resistance)
-                }
-                _ => Q::zero(),
-            };
-        }
-        if let Some((_, k)) = model.sources.iter().find(|(branch, _)| *branch == j) {
-            row[n] = Q::zero();
-            row[n + k] = -Q::one();
-        }
-    }
+    assemble_exact(&mut equations, devices, sample, &model);
     if let Err(group) = voltage::reconcile(devices, sample, nodes, n, &mut equations) {
         return Candidate::VoltageConflict(group);
     }
