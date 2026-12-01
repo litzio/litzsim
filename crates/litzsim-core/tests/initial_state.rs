@@ -548,3 +548,121 @@ fn bridge_stop_and_recording_stride_preserve_the_electrical_solution() {
         }
     }
 }
+
+#[test]
+fn review_sensor_ground_is_a_voltage_reference_on_either_net() {
+    for ground in ["b", "mid"] {
+        let mut input = json!({"version":5,"simulation":{"timeStep_s":1e-7,"stopTime_s":1e-6},"layout":{},
+            "parts":{"G":{"type":"ground","parameters":{}},"V":{"type":"dc","parameters":{"voltage_V":1}},
+                "R":{"type":"resistor","parameters":{"resistance_ohm":1}},
+                "D1":{"type":"diode","parameters":{},"record":{"current":true}},
+                "D2":{"type":"diode","parameters":{},"record":{"current":true}},
+                "S":{"type":"currentSensor","parameters":{"gain":1},"record":{"output":true}}},
+            "nets":{"v":["V.p","R.p"],"a":["R.n","D1.a","D2.a"],"mid":["D1.k","S.p"],"b":["D2.k","S.n","V.n"]}});
+        input["nets"][ground]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("G.ref"));
+        let w = simulate(
+            &Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap(),
+            || false,
+        )
+        .unwrap();
+        assert_eq!(w.rows().count(), 11);
+        for row in w.rows() {
+            for id in ["D1_A", "D2_A", "S_out"] {
+                assert_eq!(row[channel(&w, id)], 0.5);
+            }
+        }
+    }
+}
+
+#[test]
+fn review_sine_capacitor_history_is_independent_of_buck_edges() {
+    for frequency in [9500, 10000] {
+        let mut input: Value =
+            serde_json::from_str(include_str!("../../../examples/buck.litzsim")).unwrap();
+        input["simulation"] = json!({"timeStep_s":1e-7,"stopTime_s":500e-6});
+        input["parts"]["PWM"]["parameters"]["frequency_Hz"] = json!(frequency);
+        input["parts"]["VX"] =
+            json!({"type":"sine","parameters":{"amplitude_V":10,"frequency_Hz":1000}});
+        input["parts"]["CX"] = json!({"type":"capacitor","parameters":{"capacitance_F":1e-4,"initialVoltage_V":0,"esr_ohm":0},"record":{"current":true,"voltage":true}});
+        input["nets"]["aux"] = json!(["VX.p", "CX.p"]);
+        input["nets"]["ground"]
+            .as_array_mut()
+            .unwrap()
+            .extend([json!("VX.n"), json!("CX.n")]);
+        let run = |input: &Value| {
+            simulate(
+                &Document::from_bytes(&serde_json::to_vec(input).unwrap()).unwrap(),
+                || false,
+            )
+        };
+        let w = run(&input).unwrap();
+        let omega = std::f64::consts::TAU * 1000.0;
+        for row in w.rows() {
+            let phase = omega * row[0];
+            assert!((row[channel(&w, "CX_V")] - 10.0 * phase.sin()).abs() < 1e-12);
+            // A backward-Euler interval reports its secant current, bounded
+            // by half the maximum second derivative times the interval.
+            assert!(
+                (row[channel(&w, "CX_A")] - 1e-3 * omega * phase.cos()).abs()
+                    <= 0.5e-3 * omega * omega * 1e-7 + 1e-8
+            );
+        }
+        let last = w.rows().last().unwrap();
+        assert_eq!(last[0], 500e-6);
+        assert!((last[channel(&w, "CX_A")] + 1e-3 * omega).abs() < 1e-6);
+        input["parts"]["CX"]["parameters"]["initialVoltage_V"] = json!(1e-18);
+        assert!(run(&input).is_err());
+    }
+}
+
+#[test]
+fn signed_source_loop_preserves_capacitor_voltage_across_pwm_edges() {
+    let mut d: Value =
+        serde_json::from_str(include_str!("../../../examples/buck.litzsim")).unwrap();
+    d["simulation"] = json!({"timeStep_s":1e-7,"stopTime_s":5e-4});
+    d["parts"]["VX"] = json!({"type":"sine","parameters":{"frequency_Hz":1000,"amplitude_V":10}});
+    d["parts"]["VB"] = json!({"type":"dc","parameters":{"voltage_V":2}});
+    d["parts"]["CX"] = json!({"type":"capacitor","parameters":{"capacitance_F":1e-4,"initialVoltage_V":-2,"esr_ohm":0},"record":{"voltage":true}});
+    d["nets"]["junction"] = json!(["VX.p", "VB.p"]);
+    d["nets"]["aux"] = json!(["VB.n", "CX.p"]);
+    d["nets"]["ground"]
+        .as_array_mut()
+        .unwrap()
+        .extend([json!("VX.n"), json!("CX.n")]);
+    let w = simulate(
+        &Document::from_bytes(&serde_json::to_vec(&d).unwrap()).unwrap(),
+        || false,
+    )
+    .unwrap();
+    for row in w.rows() {
+        assert!(
+            (row[channel(&w, "CX_V")]
+                - (10.0 * (std::f64::consts::TAU * 1000.0 * row[0]).sin() - 2.0))
+                .abs()
+                < 1e-12
+        );
+    }
+}
+
+#[test]
+fn new_voltage_constraint_rejects_a_real_charge_mismatch_at_the_edge() {
+    let d = json!({"version":5,"layout":{},"simulation":{"timeStep_s":1e-7,"stopTime_s":1e-6},
+        "parts":{"G":{"type":"ground","parameters":{}},
+          "C":{"type":"capacitor","parameters":{"capacitance_F":1e-4,"initialVoltage_V":1e-18,"esr_ohm":0}},
+          "SW":{"type":"timedSwitch","parameters":{"initiallyClosed":0,"switchTime_s":1e-6}}},
+        "nets":{"v":["C.p","SW.p"],"g":["G.ref","C.n","SW.n"]}});
+    let error = simulate(
+        &Document::from_bytes(&serde_json::to_vec(&d).unwrap()).unwrap(),
+        || false,
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "singularCircuit");
+    assert!(
+        error.message.contains("at 0.000001 s")
+            && error.message.contains("SW")
+            && error.message.contains("C")
+    );
+}

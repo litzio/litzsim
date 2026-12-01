@@ -6,7 +6,7 @@ struct Path {
     // Positive branch current (p to n) relative to the sorted endpoint pair.
     direction: f64,
     // Positive meter current relative to positive device current.
-    meters: Vec<(usize, f64, usize)>,
+    meters: Vec<(usize, f64, Node)>,
 }
 
 pub(super) struct Group(Vec<Path>);
@@ -28,7 +28,7 @@ pub(super) fn groups(devices: &[Device<'_>]) -> Vec<Group> {
         let mut seen = BTreeSet::from([index]);
         let mut endpoint = |mut node: Node, outward: f64| {
             let mut incoming = index;
-            while node.is_some() {
+            loop {
                 let neighbors = &incident[&node];
                 if neighbors.len() != 2 {
                     break;
@@ -46,7 +46,7 @@ pub(super) fn groups(devices: &[Device<'_>]) -> Vec<Group> {
                 meters.push((
                     meter.branch(),
                     if from_p { outward } else { -outward },
-                    node.unwrap(),
+                    node,
                 ));
                 node = if from_p { meter.n } else { meter.p };
                 incoming = next;
@@ -85,7 +85,9 @@ impl Path {
 
 impl Group {
     pub(super) fn interior_nodes(&self) -> impl Iterator<Item = usize> + '_ {
-        self.0.iter().flat_map(|p| p.meters.iter().map(|m| m.2))
+        self.0
+            .iter()
+            .flat_map(|p| p.meters.iter().filter_map(|m| m.2))
     }
     pub(super) fn reduce(&self, devices: &[Device<'_>], reduced: &mut [Device<'_>]) {
         // Keep meter equations and the original unknown numbering. Only the
@@ -137,7 +139,8 @@ impl Group {
                 0.0
             };
             let device = &mut devices[path.device];
-            device.conducting = !device.driven && allowed && representative.conducting;
+            device.conducting =
+                !device.driven && allowed && (representative.conducting || representative.driven);
             x[device.branch()] = current;
             for &(meter, sign, _) in &path.meters {
                 x[meter] = sign * current;
@@ -163,6 +166,7 @@ mod tests {
                     branch,
                     record: Record::default(),
                     series_resistance: 0.0,
+                    exact_voltage: None,
                     driven: false,
                     conducting,
                 };

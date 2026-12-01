@@ -1,5 +1,6 @@
 //! Transient modified nodal analysis for the LitzSim circuit document.
 
+mod capacitor_history;
 mod control;
 mod potential;
 mod preview;
@@ -157,6 +158,7 @@ pub fn simulate_with_details(
         IntegrationStep::from_control(settings.time_step_s, control.as_ref());
     let step = integration_step.applied_s;
     let warnings = source_paths(&devices, step);
+    let mut voltage_constraints = capacitor_history::Constraints::new(&devices, size);
     let stop = settings.stop_time_s;
     let stride = settings
         .output_step_s
@@ -318,16 +320,8 @@ pub fn simulate_with_details(
             }
         }
         let x = &system.rhs;
-        for device in &mut devices {
-            let branch = device.branch;
-            match &mut device.kind {
-                // Integrate the ideal capacitor voltage inside the ESR branch.
-                Kind::Capacitor(capacitance, history) => {
-                    *history += (h / *capacitance) * x[branch.expect("capacitor branch")];
-                }
-                Kind::Inductor(_, history) => *history = x[device.branch.expect("inductor branch")],
-                _ => {}
-            }
+        if h > 0.0 {
+            voltage_constraints.commit(&mut devices, x, time, h)?;
         }
         // An endpoint can represent the grid tick a few ULPs to either side.
         let on_grid = same_clock_time(time, grid_time(tick));
@@ -1228,6 +1222,8 @@ struct Device<'a> {
     branch: Option<usize>,
     record: Record,
     series_resistance: f64,
+    // Present only when a dependent voltage needs more than one binary64 term.
+    exact_voltage: Option<Box<num_rational::BigRational>>,
     driven: bool,
     conducting: bool,
 }
@@ -1433,6 +1429,7 @@ fn assemble<'a>(
             branch,
             record,
             series_resistance,
+            exact_voltage: None,
             driven: false,
             conducting: false,
         });

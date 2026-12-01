@@ -88,13 +88,21 @@ impl Dynamics {
             match device.kind {
                 Kind::Inductor(_, i) | Kind::Capacitor(_, i) => {
                     sources.push((device.branch(), initial.len()));
-                    initial.push(exact(i));
+                    initial.push(
+                        device
+                            .exact_voltage
+                            .as_deref()
+                            .cloned()
+                            .unwrap_or_else(|| exact(i)),
+                    );
                 }
                 Kind::Sine(a, f) => {
                     let phase = std::f64::consts::TAU * sample.time * f;
                     sources.push((device.branch(), initial.len()));
-                    let (sin, cos) = phase.sin_cos();
-                    initial.extend([exact(a * sin), exact(a * cos)]);
+                    initial.extend([
+                        exact(super::sine_voltage(a, f, sample.time)),
+                        exact(a * phase.cos()),
+                    ]);
                 }
                 _ => {}
             }
@@ -231,7 +239,11 @@ pub(super) fn candidate(devices: &[Device<'_>], system: &mut System, sample: Sam
                     -z
                 }
                 Kind::Capacitor(c, v) => {
-                    row[n] = -exact(v);
+                    row[n] = -device
+                        .exact_voltage
+                        .as_deref()
+                        .cloned()
+                        .unwrap_or_else(|| exact(v));
                     -exact(device.series_resistance) - h / exact(c)
                 }
                 Kind::Dc(v) => {
@@ -534,6 +546,7 @@ mod tests {
                     branch,
                     record: Record::default(),
                     series_resistance: 0.0,
+                    exact_voltage: None,
                     driven: id == "Q",
                     conducting: false,
                 }
