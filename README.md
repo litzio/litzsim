@@ -173,7 +173,7 @@ $result = & $cli run examples/rc.litzsim rc.litzwave | ConvertFrom-Json
 
 - `linearResidual.maximum`은 수락된 축약 방정식에서 `η = |Ax−b| / max(Σ|a·x|+|b|, 1 V 또는 1 A)`가 가장 큰 행입니다. 무차원 점수 `eta`, 시각(`timeS`, 초), 0부터 시작하는 행 번호, 관련 소자 ID, 부호 있는 잔차와 단위 및 그 행의 원비율을 담습니다. `maxRawRatio`는 분모 하한을 적용하기 전 원비율의 최댓값입니다. 일부 행을 평가할 수 없거나 평가한 행이 없으면 `linearResidual.status`가 `unmeasured`입니다. `maxCapacitorVoltageJump`와 `maxInductorCurrentJump`는 기동 및 전환 경계의 내부 저장 상태 변화 최댓값입니다.
 - `energy`의 값은 J 단위입니다. 공급 일(`suppliedWork`)과 저항·커패시터 ESR·전원 내부 저항의 손실은 시작 우극한과 종료 좌극한의 전력을 사다리꼴 구적한 합계입니다. `continuousResidual`은 저장 에너지 변화와 순공급 일의 차이이며 구적 오차를 포함합니다. `beEndpointResidual`은 후진 오일러 끝점 전력에 `beNumericalDissipation`을 보정한 수지입니다.
-- `modeSearch`에서 `startup`, `boundary`, `positiveStep`, `trial`별로 축약 뒤 독립 선택지 수(`choices`)와 동률 수(`tiedChoices`)의 분포, 동률 미확인 횟수, f64 반복·선형 풀이 호출 수, 정확 인증·고유 조합·캐시 재사용 수, 종료 사유, 정밀 경로 실행시간(`exactTimeS`, 초)을 읽습니다. 시험 풀이는 탐색 집계에 포함됩니다.
+- `modeSearch`에서 `startup`, `boundary`, `positiveStep`, `trial`별로 축약 뒤 독립 선택지 수(`choices`)와 동률 수(`tiedChoices`)의 분포, 동률 미확인 횟수, f64 반복·선형 풀이 호출 수, 정확 인증·고유 조합·캐시 재사용 수, 종료 사유, 정밀 경로 실행시간(`exactTimeS`, 초)을 읽습니다. 센서 판독 뒤 다시 푼 기동 해는 두 탐색 모두 `startup`으로 셉니다. 에지 추정과 관측 전용 풀이는 `trial`로 셉니다. 선형 잔차와 에너지에는 최종 확정한 풀이만 반영합니다.
 
 결과 파일의 시간은 증가하며, 같은 시각의 두 행은 그 시각의 불연속입니다. 앞 행이 왼쪽 극한, 뒤 행이 오른쪽 극한이고, 한 시각에 세 행 이상은 두지 않습니다. 해석은 PWM, 비교기 구동 NMOS 또는 시간 제어 스위치의 전환 시각을 기록할 때 그 직전 구간의 스위치 상태로 푼 행(왼쪽 극한) 뒤에 오른쪽 극한 행을 하나 더 기록합니다. 오른쪽 극한은 커패시터 전압과 인덕터 전류를 그대로 두고 다음 구간의 스위치 상태로 푼 값입니다. 예를 들어 벅의 하강 에지에서는 게이트 신호가 1에서 0으로, 다이오드 전류가 0에서 인덕터 전류로 바뀌고 인덕터 전류와 출력 전압은 같습니다. 저장 격자 밖의 에지에서도 오른쪽 극한을 풀어 회로 오류를 진단합니다. 저장 간격과 관계없이 이상 제약 충돌은 같은 시각에 진단합니다. 고정 듀티 PWM만 쓰는 회로에서 종료점에 PWM 에지가 있으면 오른쪽 해를 진단하고 왼쪽 행을 저장합니다.
 

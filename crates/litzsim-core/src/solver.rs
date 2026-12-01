@@ -369,7 +369,7 @@ pub fn simulate_with_audit(
         system.commit_capacitor_voltages(&mut devices);
         let x = &system.rhs;
         if let Some(audit) = &mut audit {
-            audit.physical(&devices, x, sample);
+            audit.commit_sample(&devices, x, sample);
         }
         // An endpoint can represent the grid tick a few ULPs to either side.
         let on_grid = same_clock_time(time, grid_time(tick));
@@ -549,7 +549,7 @@ pub fn simulate_with_audit(
             )?;
             system.commit_capacitor_voltages(&mut devices);
             if let Some(audit) = &mut audit {
-                audit.physical(&devices, &system.rhs, limit);
+                audit.commit_sample(&devices, &system.rhs, limit);
             }
             // Preserve the single final row for fixed PWM without control.
             if record && (!at_stop || timed_edge || active_control) {

@@ -210,6 +210,10 @@ mod tests {
                         &mut audit,
                     )
                     .unwrap();
+                    audit
+                        .as_mut()
+                        .unwrap()
+                        .commit_sample(&devices, &system.rhs, sample);
                     assert_eq!(system.rhs[3..], [0.5, 0.5]);
                 }
                 let audit = audit.unwrap().finish();

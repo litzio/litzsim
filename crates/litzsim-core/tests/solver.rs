@@ -24,6 +24,65 @@ fn channel(wave: &litzsim_core::waves::Waveform, name: &str) -> usize {
 }
 
 #[test]
+fn audit_commits_only_the_selected_initial_load_solution() {
+    let mut circuit = json!({
+        "version": 5, "layout": {}, "simulation": {"timeStep_s": 1e-6, "stopTime_s": 1e-6},
+        "parts": {
+            "G": {"type": "ground", "parameters": {}},
+            "V": {"type": "dc", "parameters": {"voltage_V": 1}},
+            "A": {"type": "resistor", "parameters": {"resistance_ohm": 1}},
+            "B": {"type": "resistor", "parameters": {"resistance_ohm": 2}},
+            "VR": {"type": "variableResistor", "parameters": {}, "record": {"current": true, "voltage": true}},
+            "S": {"type": "voltageSensor", "parameters": {"gain": 2}}
+        },
+        "nets": {
+            "gnd": ["G.ref", "V.n", "B.n", "VR.n", "S.n"],
+            "vin": ["V.p", "A.p", "S.p"],
+            "out": ["A.n", "B.p", "VR.p"],
+            "cmd": ["VR.r", "S.out"]
+        }
+    });
+    let (measured, _, _, audit) =
+        simulate_with_audit(&document(&circuit), true, |_| false).unwrap();
+    let audit = audit.unwrap();
+
+    circuit["parts"]["S"] = json!({"type": "constant", "parameters": {"value": 2}});
+    circuit["nets"]["gnd"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|pin| pin != "S.n");
+    circuit["nets"]["vin"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|pin| pin != "S.p");
+    let (fixed, _, _, fixed_audit) =
+        simulate_with_audit(&document(&circuit), true, |_| false).unwrap();
+    let fixed_audit = fixed_audit.unwrap();
+    assert_eq!(measured.channels(), fixed.channels());
+    assert_eq!(
+        measured.rows().collect::<Vec<_>>(),
+        fixed.rows().collect::<Vec<_>>()
+    );
+    for row in measured.rows() {
+        assert_eq!(row[channel(&measured, "VR_A")], 0.25);
+        assert_eq!(row[channel(&measured, "VR_V")], 0.5);
+    }
+    assert_eq!(audit.mode_search.startup.solves, 2);
+    assert_eq!(fixed_audit.mode_search.startup.solves, 1);
+    assert_eq!(audit.linear_residual.evaluated_rows, 6);
+    assert_eq!(audit.linear_residual.maximum.as_ref().unwrap().eta, 0.0);
+    assert_eq!(
+        audit.linear_residual.maximum.as_ref().unwrap().part_ids,
+        ["A", "B", "VR"]
+    );
+    assert_eq!(
+        json!(audit.linear_residual),
+        json!(fixed_audit.linear_residual)
+    );
+    assert_eq!(json!(audit.energy), json!(fixed_audit.energy));
+}
+
+#[test]
 fn be_audit_matches_the_independent_series_lc_and_rlc_energy() {
     const STORAGE: f64 = 0.001;
     const E0: f64 = 0.0005;
@@ -1855,6 +1914,22 @@ fn coincident_carrier_uses_pi_output_from_left_limit_gate_measurement() {
     assert_eq!(at(0.0), [[1.0, 0.0, 1.0]]);
     assert_eq!(at(100e-6), [[1.0, 0.0, 1.0], [0.0, 1.0, 0.0]]);
     assert_eq!(at(200e-6), [[0.0, 1.0, 0.0], [1.0, 0.0, 1.0]]);
+
+    // Stop after the first positive step to compare the two committed
+    // samples with an independently driven, already-high gate.
+    value["simulation"]["stopTime_s"] = json!(3e-7);
+    let (_, _, _, latched) = simulate_with_audit(&document(&value), true, |_| false).unwrap();
+    let latched = latched.unwrap();
+    value["parts"]["PWM"]["type"] = json!("pwm");
+    value["parts"]["PWM"]["parameters"]["duty"] = json!(0.5);
+    value["nets"].as_object_mut().unwrap().remove("duty");
+    let (_, _, _, fixed) = simulate_with_audit(&document(&value), true, |_| false).unwrap();
+    let fixed = fixed.unwrap();
+    assert_eq!(latched.mode_search.startup.solves, 2);
+    assert_eq!(fixed.mode_search.startup.solves, 1);
+    assert_eq!(latched.linear_residual.evaluated_rows, 16);
+    assert_eq!(json!(latched.linear_residual), json!(fixed.linear_residual));
+    assert_eq!(json!(latched.energy), json!(fixed.energy));
 }
 
 #[test]

@@ -38,17 +38,37 @@ pub enum ResidualUnit {
 }
 
 #[derive(Default)]
-pub(super) struct Linear {
+struct RowTotals {
     maximum: Option<ResidualMaximum>,
     max_raw: f64,
     evaluated: u64,
     unmeasured: u64,
+}
+
+#[derive(Default)]
+pub(super) struct Linear {
+    committed: RowTotals,
+    pending: RowTotals,
     ends: Vec<usize>,
     terms: Vec<(usize, f64)>,
     rhs: Vec<f64>,
 }
 
 impl Linear {
+    pub(super) fn begin(&mut self) {
+        self.pending = RowTotals::default();
+    }
+
+    pub(super) fn commit(&mut self) {
+        let pending = std::mem::take(&mut self.pending);
+        self.committed.evaluated += pending.evaluated;
+        self.committed.unmeasured += pending.unmeasured;
+        self.committed.max_raw = self.committed.max_raw.max(pending.max_raw);
+        if let Some(maximum) = pending.maximum {
+            self.committed.maximum = Some(maximum);
+        }
+    }
+
     pub(super) fn snapshot(&mut self, system: &System) {
         self.ends.clear();
         self.terms.clear();
@@ -79,7 +99,7 @@ impl Linear {
         x: &[f64],
     ) {
         let Some(rows) = rows else {
-            self.unmeasured += x.len() as u64;
+            self.pending.unmeasured += x.len() as u64;
             return;
         };
         let x: Row = x
@@ -108,14 +128,16 @@ impl Linear {
         reading: Option<Reading>,
     ) {
         let Some(reading) = reading else {
-            self.unmeasured += 1;
+            self.pending.unmeasured += 1;
             return;
         };
-        self.evaluated += 1;
-        self.max_raw = self.max_raw.max(reading.raw);
+        self.pending.evaluated += 1;
+        self.pending.max_raw = self.pending.max_raw.max(reading.raw);
         if self
+            .pending
             .maximum
             .as_ref()
+            .or(self.committed.maximum.as_ref())
             .is_some_and(|max| max.eta >= reading.eta)
         {
             return;
@@ -149,7 +171,7 @@ impl Linear {
                     .collect();
                 (ResidualUnit::A, part_ids)
             };
-        self.maximum = Some(ResidualMaximum {
+        self.pending.maximum = Some(ResidualMaximum {
             eta: reading.eta,
             time_s: sample.time,
             row_index,
@@ -161,17 +183,18 @@ impl Linear {
     }
 
     pub(super) fn finish(self) -> LinearResidual {
-        let measured = self.evaluated != 0 && self.unmeasured == 0;
+        let totals = self.committed;
+        let measured = totals.evaluated != 0 && totals.unmeasured == 0;
         LinearResidual {
             status: if measured {
                 LinearStatus::Measured
             } else {
                 LinearStatus::Unmeasured
             },
-            evaluated_rows: self.evaluated,
-            unmeasured_rows: self.unmeasured,
-            maximum: if measured { self.maximum } else { None },
-            max_raw_ratio: measured.then_some(self.max_raw),
+            evaluated_rows: totals.evaluated,
+            unmeasured_rows: totals.unmeasured,
+            maximum: if measured { totals.maximum } else { None },
+            max_raw_ratio: measured.then_some(totals.max_raw),
         }
     }
 }

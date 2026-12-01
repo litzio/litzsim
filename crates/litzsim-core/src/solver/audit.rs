@@ -200,7 +200,8 @@ impl Collector {
         }
     }
 
-    pub(super) fn physical(&mut self, devices: &[Device<'_>], x: &[f64], sample: Sample) {
+    pub(super) fn commit_sample(&mut self, devices: &[Device<'_>], x: &[f64], sample: Sample) {
+        self.linear.commit();
         let mut delta_energy = 0.0;
         let mut dissipation = 0.0;
         for (index, previous) in &mut self.storage {
@@ -289,7 +290,14 @@ pub(super) struct Search<'a> {
 }
 
 impl<'a> Search<'a> {
-    pub(super) fn new(collector: Option<&'a mut Collector>, phase: Phase) -> Self {
+    pub(super) fn new(mut collector: Option<&'a mut Collector>, phase: Phase) -> Self {
+        // A new candidate for the timeline supersedes any pending observation.
+        // Trials count as search work without touching the pending sample.
+        if phase != Phase::Trial
+            && let Some(audit) = collector.as_deref_mut()
+        {
+            audit.linear.begin();
+        }
         Self {
             collector,
             phase,
