@@ -1,4 +1,8 @@
-use litzsim_core::{circuit::Document, solver::simulate, waves::Waveform};
+use litzsim_core::{
+    circuit::Document,
+    solver::{simulate, simulate_with_audit},
+    waves::Waveform,
+};
 use serde_json::{Value, json};
 
 const L: f64 = 250e-6;
@@ -913,6 +917,15 @@ fn voltage_conflict_reports_the_conducting_diode_path() {
         let result = simulate(&doc, || false);
         if offset < 4e-10 {
             result.unwrap();
+            let (_, _, _, audit) = simulate_with_audit(&doc, true, |_| false).unwrap();
+            let audit = audit.unwrap();
+            assert!(audit.mode_search.startup.exact_certifications > 0);
+            // The unreconciled capacitor RHS differs by 2e-10 V.
+            assert!(audit.linear_residual.maximum.unwrap().eta < 1e-15);
+            let jump = audit.max_capacitor_voltage_jump.unwrap();
+            assert_eq!(jump.part_ids, ["C"]);
+            assert_eq!(jump.time_s, 0.0);
+            assert!(jump.value > 1e-10);
         } else {
             let error = result.unwrap_err();
             assert_eq!(error.code, "singularCircuit", "{}", error.message);

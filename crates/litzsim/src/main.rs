@@ -29,15 +29,25 @@ fn main() -> ExitCode {
         [flag] if flag == "--version" => println!("litzsim {}", litzsim_core::VERSION),
         [mode, path, flags @ ..]
             if mode == "_supervise"
-                && (flags.is_empty() || matches!(flags, [flag] if flag == "--owned")) =>
+                && match flags {
+                    [] => true,
+                    [flag] => flag == "--owned" || flag == "--audit",
+                    [owned, audit] => owned == "--owned" && audit == "--audit",
+                    _ => false,
+                } =>
         {
-            if let Err(error) = runs::supervise(path.as_ref(), !flags.is_empty()) {
+            let owned = flags.first().is_some_and(|flag| flag == "--owned");
+            let audit = flags.last().is_some_and(|flag| flag == "--audit");
+            if let Err(error) = runs::supervise(path.as_ref(), owned, audit) {
                 eprintln!("{error}");
                 return ExitCode::FAILURE;
             }
         }
-        [mode, path] if mode == "_solve" => {
-            if !runs::solve(path.as_ref()) {
+        [mode, path, flags @ ..]
+            if mode == "_solve"
+                && (flags.is_empty() || matches!(flags, [flag] if flag == "--audit")) =>
+        {
+            if !runs::solve(path.as_ref(), !flags.is_empty()) {
                 return ExitCode::FAILURE;
             }
         }

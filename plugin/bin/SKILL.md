@@ -10,3 +10,5 @@ description: "저장된 .litzsim 회로를 편집하고 시뮬레이션을 실�
 경로를 모르면 Litzio 비서 도구 `invoke_plugin_operation`으로 `local.litzsim.list-open-circuits`를 빈 입력 `{}`으로 호출한다. 결과는 최근 조작 순이다. 대상이 여러 개라 식별하기 어렵거나 목록이 비어 있으면 사용자에게 대상을 확인한다. 대상의 `dirty`가 참이면 사용자에게 저장을 요청한 뒤 진행한다.
 
 명령 목록은 동봉 CLI의 `--help`에서, 입력 형식과 예제는 각 명령의 `--help`에서 안내하는 방법으로 확인한다.
+
+해석 감사가 필요하면 `run FILE OUT`의 JSON 응답 또는 `start FILE`로 시작한 `status RUN_DIR`의 완료 응답에서 `audit`를 읽는다. 값과 단위, 최대값의 시각과 관련 소자를 함께 전달한다. `auditStatus`가 `skipped`이거나 `linearResidual.status`가 `unmeasured`이면 해당 감사가 계측되지 않았다고 설명한다.

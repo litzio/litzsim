@@ -164,7 +164,7 @@ impl Group {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Record, Sample, System, solve_sample};
+    use super::super::{Record, Sample, System, audit, solve_sample};
     use super::*;
 
     #[test]
@@ -199,10 +199,25 @@ mod tests {
                     make(names[1], Kind::Diode, Some(1), None, Some(4), labels[1]),
                 ];
                 let mut system = System::new(5);
+                let mut audit = Some(audit::Collector::new(&devices));
                 for sample in [Sample::step(0.0, 0.0), Sample::step(1e-7, 0.0)] {
-                    solve_sample(&mut devices, &mut system, &[], sample).unwrap();
+                    solve_sample(
+                        &mut devices,
+                        &mut system,
+                        &[],
+                        sample,
+                        audit::Phase::accepted(sample),
+                        &mut audit,
+                    )
+                    .unwrap();
                     assert_eq!(system.rhs[3..], [0.5, 0.5]);
                 }
+                let audit = audit.unwrap().finish();
+                // With the restored half-amps the saved reduced KCL rows
+                // have a backward error of 1/3.
+                assert_eq!(audit.linear_residual.maximum.unwrap().eta, 0.0);
+                assert_eq!(audit.mode_search.startup.choices[&1], 1);
+                assert_eq!(audit.mode_search.positive_step.choices[&1], 1);
             }
         }
     }

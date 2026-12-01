@@ -4,6 +4,7 @@
 //! after differentiation on a right-open interval.
 mod voltage;
 
+use super::audit::ExactRows;
 use super::{Device, Kind, Node, Sample, System, switch_sign};
 use num_rational::BigRational as Q;
 use num_traits::{One, Signed, ToPrimitive, Zero};
@@ -18,7 +19,7 @@ fn zero(size: usize) -> Row {
     vec![Q::zero(); size]
 }
 
-fn dot(row: &[Q], vector: &[Q]) -> Q {
+pub(super) fn dot(row: &[Q], vector: &[Q]) -> Q {
     row.iter()
         .zip(vector)
         .filter(|(a, b)| !a.is_zero() && !b.is_zero())
@@ -171,10 +172,16 @@ pub(super) enum Candidate {
     Valid {
         values: Vec<f64>,
         derivatives: Vec<Row>,
+        rows: Option<ExactRows>,
     },
 }
 
-pub(super) fn candidate(devices: &[Device<'_>], system: &mut System, sample: Sample) -> Candidate {
+pub(super) fn candidate(
+    devices: &[Device<'_>],
+    system: &mut System,
+    sample: Sample,
+    observe_rows: bool,
+) -> Candidate {
     let n = system.rhs.len();
     for device in devices {
         match device.kind {
@@ -258,6 +265,7 @@ pub(super) fn candidate(devices: &[Device<'_>], system: &mut System, sample: Sam
     if let Err(group) = voltage::reconcile(devices, sample, nodes, n, &mut equations) {
         return Candidate::VoltageConflict(group);
     }
+    let rows = observe_rows.then(|| ExactRows::new(&equations, &model.initial, n));
     for row in equations {
         insert(&mut basis, row);
     }
@@ -423,6 +431,7 @@ pub(super) fn candidate(devices: &[Device<'_>], system: &mut System, sample: Sam
     Candidate::Valid {
         values,
         derivatives,
+        rows,
     }
 }
 
@@ -549,8 +558,18 @@ mod tests {
             .collect();
         let mut system = System::new(n);
         let sample = Sample::step(0.0, 0.0);
-        solve_fixed(&mut devices, &mut system, sample, false, &[]).unwrap();
-        let Candidate::Valid { derivatives, .. } = candidate(&devices, &mut system, sample) else {
+        use super::super::audit::{Phase, Search};
+        solve_fixed(
+            &mut devices,
+            &mut system,
+            sample,
+            false,
+            &[],
+            &mut Search::new(None, Phase::Startup),
+        )
+        .unwrap();
+        let Candidate::Valid { derivatives, .. } = candidate(&devices, &mut system, sample, false)
+        else {
             panic!("invalid selected mode")
         };
         let slope = 100.0 * 60.0 * std::f64::consts::TAU;
