@@ -28,18 +28,18 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ),
     (
         "run",
-        "FILE OUT",
-        "Simulate synchronously and write the waveform to a new OUT file.\nThe JSON response includes channels, waveFile (OUT), and the requested and applied integrationStep. Pass waveFile to measure.",
+        "FILE OUT [--no-audit]",
+        "Simulate synchronously and write the waveform to a new OUT file.\nThe JSON response includes channels, waveFile (OUT), and integrationStep. Pass waveFile to measure.\nThe JSON includes linear residual, energy balance and mode search metrics by default. Use --no-audit to report auditStatus as skipped.",
     ),
     (
         "start",
-        "FILE",
-        "Start a background simulation. Pass the returned runDirectory to status.",
+        "FILE [--no-audit]",
+        "Start a background simulation. Pass the returned runDirectory to status.\nThe completed status includes audit metrics by default. Use --no-audit to skip collection.",
     ),
     (
         "status",
         "RUN_DIR",
-        "Read a background run's state. Measure it once the state is completed.",
+        "Read a background run's state. Measure it once the state is completed.\nThe completed response includes audit, or auditStatus when collection was skipped.",
     ),
     (
         "stop",

@@ -49,8 +49,12 @@ pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
             let opened = circuit::open(Path::new(file)).map_err(core_error)?;
             return Ok(success(litzsim_core::layout::layout(&opened.document)));
         }
-        [cmd, file, out] if cmd == "run" => return run(Path::new(file), Path::new(out)),
-        [cmd, file] if cmd == "start" => return runs::start_file(file),
+        [cmd, file, out, options @ ..] if cmd == "run" => {
+            return run(Path::new(file), Path::new(out), audit_option(options)?);
+        }
+        [cmd, file, options @ ..] if cmd == "start" => {
+            return runs::start_file(file, audit_option(options)?);
+        }
         [cmd, path] if cmd == "status" => return runs::status(Path::new(path)),
         [cmd, path] if cmd == "stop" => return runs::stop(Path::new(path)),
         [cmd, path] if cmd == "pin" => return runs::pin(Path::new(path), true),
@@ -186,14 +190,25 @@ fn wave_file(path: PathBuf, options: &[OsString]) -> Result<Value, Value> {
     Ok(success(view))
 }
 
-fn run(path: &Path, out: &Path) -> Result<Value, Value> {
+const DEFAULT_AUDIT: bool = true;
+
+fn audit_option(options: &[OsString]) -> Result<bool, Value> {
+    match options {
+        [] => Ok(DEFAULT_AUDIT),
+        [flag] if flag == "--audit" => Ok(true),
+        [flag] if flag == "--no-audit" => Ok(false),
+        _ => Err(usage()),
+    }
+}
+
+fn run(path: &Path, out: &Path, audit_enabled: bool) -> Result<Value, Value> {
     let opened = circuit::open(path).map_err(core_error)?;
-    let (wave, warnings, integration_step) =
-        litzsim_core::solver::simulate_with_details(&opened.document, |_| false)
+    let (wave, warnings, integration_step, audit) =
+        litzsim_core::solver::simulate_with_audit(&opened.document, audit_enabled, |_| false)
             .map_err(core_error)?;
     waves::write(out, &wave)
         .map_err(|error| json!({ "code": "ioError", "message": error.to_string() }))?;
-    Ok(json!({
+    let mut response = json!({
         "ok": true,
         "waveFile": out.to_str(),
         "rows": wave.rows().len(),
@@ -201,7 +216,13 @@ fn run(path: &Path, out: &Path) -> Result<Value, Value> {
         "stopTime_s": wave.rows().last().expect("initial sample")[0],
         "warnings": warnings,
         "integrationStep": integration_step,
-    }))
+    });
+    if let Some(audit) = audit {
+        response["audit"] = json!(audit);
+    } else {
+        response["auditStatus"] = "skipped".into();
+    }
+    Ok(response)
 }
 
 fn inspect_file(path: &Path, known_disk_revision: Option<&str>) -> Result<Value, Value> {
@@ -235,6 +256,7 @@ struct Request<'a> {
     expected_disk_revision: Option<&'a str>,
     directory: Option<PathBuf>,
     run_id: Option<&'a str>,
+    audit: Option<bool>,
     channels: Option<Vec<String>>,
     #[serde(rename = "from_s")]
     from_s: Option<f64>,
@@ -438,6 +460,7 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
             required(request.file, "file")?,
             document(required(request.document, "document")?)?,
             required(request.expected_revision, "expectedRevision")?,
+            request.audit.unwrap_or(DEFAULT_AUDIT),
         ),
         "runs" => match (request.file, request.directory) {
             (Some(file), None) => runs::list_circuit(&file),

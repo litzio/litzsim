@@ -1,6 +1,6 @@
 use litzsim_core::{
     circuit::Document,
-    solver::{simulate, simulate_with_warnings, source_preview},
+    solver::{simulate, simulate_with_audit, simulate_with_warnings, source_preview},
 };
 use serde_json::{Value, json};
 use std::time::Instant;
@@ -21,6 +21,162 @@ fn document(value: &Value) -> Document {
 
 fn channel(wave: &litzsim_core::waves::Waveform, name: &str) -> usize {
     wave.channels().iter().position(|c| c.name == name).unwrap()
+}
+
+#[test]
+fn audit_commits_only_the_selected_initial_load_solution() {
+    let mut circuit = json!({
+        "version": 5, "layout": {}, "simulation": {"timeStep_s": 1e-6, "stopTime_s": 1e-6},
+        "parts": {
+            "G": {"type": "ground", "parameters": {}},
+            "V": {"type": "dc", "parameters": {"voltage_V": 1}},
+            "A": {"type": "resistor", "parameters": {"resistance_ohm": 1}},
+            "B": {"type": "resistor", "parameters": {"resistance_ohm": 2}},
+            "VR": {"type": "variableResistor", "parameters": {}, "record": {"current": true, "voltage": true}},
+            "S": {"type": "voltageSensor", "parameters": {"gain": 2}}
+        },
+        "nets": {
+            "gnd": ["G.ref", "V.n", "B.n", "VR.n", "S.n"],
+            "vin": ["V.p", "A.p", "S.p"],
+            "out": ["A.n", "B.p", "VR.p"],
+            "cmd": ["VR.r", "S.out"]
+        }
+    });
+    let (measured, _, _, audit) =
+        simulate_with_audit(&document(&circuit), true, |_| false).unwrap();
+    let audit = audit.unwrap();
+
+    circuit["parts"]["S"] = json!({"type": "constant", "parameters": {"value": 2}});
+    circuit["nets"]["gnd"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|pin| pin != "S.n");
+    circuit["nets"]["vin"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|pin| pin != "S.p");
+    let (fixed, _, _, fixed_audit) =
+        simulate_with_audit(&document(&circuit), true, |_| false).unwrap();
+    let fixed_audit = fixed_audit.unwrap();
+    assert_eq!(measured.channels(), fixed.channels());
+    assert_eq!(
+        measured.rows().collect::<Vec<_>>(),
+        fixed.rows().collect::<Vec<_>>()
+    );
+    for row in measured.rows() {
+        assert_eq!(row[channel(&measured, "VR_A")], 0.25);
+        assert_eq!(row[channel(&measured, "VR_V")], 0.5);
+    }
+    assert_eq!(audit.mode_search.startup.solves, 2);
+    assert_eq!(fixed_audit.mode_search.startup.solves, 1);
+    assert_eq!(audit.linear_residual.evaluated_rows, 6);
+    assert_eq!(audit.linear_residual.maximum.as_ref().unwrap().eta, 0.0);
+    assert_eq!(
+        audit.linear_residual.maximum.as_ref().unwrap().part_ids,
+        ["A", "B", "VR"]
+    );
+    assert_eq!(
+        json!(audit.linear_residual),
+        json!(fixed_audit.linear_residual)
+    );
+    assert_eq!(json!(audit.energy), json!(fixed_audit.energy));
+}
+
+#[test]
+fn be_audit_matches_the_independent_series_lc_and_rlc_energy() {
+    const STORAGE: f64 = 0.001;
+    const E0: f64 = 0.0005;
+    const EXPECTED_D: f64 = 0.000396602549456214;
+    let period = std::f64::consts::TAU * STORAGE;
+    for (n, resistance) in [(20, 0.0), (100, 0.0), (1000, 0.0), (100, 0.01)] {
+        let h = period / f64::from(n);
+        let mut circuit: Value = serde_json::from_str(RLC).unwrap();
+        circuit["simulation"] = json!({"timeStep_s": h, "stopTime_s": 4.0 * period});
+        circuit["parts"]["V1"]["parameters"] = json!({"voltage_V": 0, "internalResistance_ohm": 0});
+        circuit["parts"]["C1"]["parameters"] =
+            json!({"capacitance_F": STORAGE, "initialVoltage_V": 1, "esr_ohm": 0});
+        circuit["parts"]["L1"]["record"]["current"] = json!(true);
+        if resistance == 0.0 {
+            circuit["parts"].as_object_mut().unwrap().remove("R1");
+            circuit["layout"].as_object_mut().unwrap().remove("R1");
+            circuit["nets"].as_object_mut().unwrap().remove("mid");
+            circuit["nets"]["input"] = json!(["V1.p", "L1.p"]);
+        } else {
+            circuit["parts"]["R1"]["parameters"]["resistance_ohm"] = json!(resistance);
+        }
+        let doc = document(&circuit);
+        let (wave, _, _, audit) = simulate_with_audit(&doc, true, |_| false).unwrap();
+        let audit = audit.unwrap();
+        assert_eq!(wave.rows().len(), (4 * n + 1) as usize);
+        assert!(audit.linear_residual.maximum.unwrap().eta <= 1e-12);
+        let energy = audit.energy;
+        assert!(energy.be_endpoint_residual.value.unwrap().abs() / E0 <= 1e-10);
+        let last = wave.rows().next_back().unwrap();
+        let amplitude = last[channel(&wave, "VC_V")].hypot(last[channel(&wave, "L1_A")]);
+        // Independently apply (I - hA)^(-1) to the two physical states.
+        let k = h / STORAGE;
+        let diagonal = 1.0 + k * resistance;
+        let det = diagonal + k * k;
+        let (mut v, mut i) = (1.0_f64, 0.0);
+        for _ in 0..4 * n {
+            (v, i) = ((diagonal * v + k * i) / det, (i - k * v) / det);
+        }
+        assert!((amplitude - v.hypot(i)).abs() <= 1e-10);
+        if n == 100 && resistance == 0.0 {
+            assert!((energy.be_numerical_dissipation.value.unwrap() - EXPECTED_D).abs() <= 1e-14);
+            assert!((energy.continuous_residual.value.unwrap() + EXPECTED_D).abs() <= 1e-14);
+        }
+    }
+}
+
+#[test]
+fn audit_integrates_physical_power_on_each_side_of_a_switch_edge() {
+    let mut circuit: Value =
+        serde_json::from_str(include_str!("../../../examples/rc-load-step.litzsim")).unwrap();
+    circuit["parts"]["V1"]["parameters"]["internalResistance_ohm"] = json!(50);
+    circuit["parts"]["C1"]["parameters"]["esr_ohm"] = json!(10);
+    for part in ["V1", "C1", "R1", "R2"] {
+        circuit["parts"][part]["record"] = json!({"current": true});
+    }
+    let (wave, _, _, audit) = simulate_with_audit(&document(&circuit), true, |_| false).unwrap();
+    let audit = audit.unwrap();
+    assert_eq!(audit.mode_search.boundary.solves, 1);
+    assert_eq!(audit.mode_search.trial.solves, 1);
+    assert!(audit.max_capacitor_voltage_jump.unwrap().value <= 1e-12);
+    let indices = ["V1_A", "C1_A", "R1_A", "R2_A"].map(|name| channel(&wave, name));
+    let power = |row: &[f64]| {
+        let [source, cap, r1, r2] = indices.map(|index| row[index]);
+        [
+            -5.0 * source,
+            10.0 * cap.powi(2),
+            1000.0 * (r1.powi(2) + r2.powi(2)),
+            50.0 * source.powi(2),
+        ]
+    };
+    let mut totals = [0.0; 4];
+    let mut rows = wave.rows();
+    let mut prior = rows.next().unwrap();
+    for row in rows {
+        let start = power(prior);
+        let end = power(row);
+        for (index, total) in totals.iter_mut().enumerate() {
+            *total += (row[0] - prior[0]) * (start[index] + end[index]) / 2.0;
+        }
+        prior = row;
+    }
+    let energy = audit.energy;
+    for (actual, expected) in [
+        energy.supplied_work,
+        energy.capacitor_esr_loss,
+        energy.resistor_loss,
+        energy.source_internal_loss,
+    ]
+    .into_iter()
+    .zip(totals)
+    {
+        assert!((actual.value.unwrap() - expected).abs() <= 1e-14);
+    }
+    assert!(energy.be_endpoint_residual.value.unwrap().abs() <= 1e-14);
 }
 
 fn controlled_rc(command: Value) -> Value {
@@ -1758,6 +1914,22 @@ fn coincident_carrier_uses_pi_output_from_left_limit_gate_measurement() {
     assert_eq!(at(0.0), [[1.0, 0.0, 1.0]]);
     assert_eq!(at(100e-6), [[1.0, 0.0, 1.0], [0.0, 1.0, 0.0]]);
     assert_eq!(at(200e-6), [[0.0, 1.0, 0.0], [1.0, 0.0, 1.0]]);
+
+    // Stop after the first positive step to compare the two committed
+    // samples with an independently driven, already-high gate.
+    value["simulation"]["stopTime_s"] = json!(3e-7);
+    let (_, _, _, latched) = simulate_with_audit(&document(&value), true, |_| false).unwrap();
+    let latched = latched.unwrap();
+    value["parts"]["PWM"]["type"] = json!("pwm");
+    value["parts"]["PWM"]["parameters"]["duty"] = json!(0.5);
+    value["nets"].as_object_mut().unwrap().remove("duty");
+    let (_, _, _, fixed) = simulate_with_audit(&document(&value), true, |_| false).unwrap();
+    let fixed = fixed.unwrap();
+    assert_eq!(latched.mode_search.startup.solves, 2);
+    assert_eq!(fixed.mode_search.startup.solves, 1);
+    assert_eq!(latched.linear_residual.evaluated_rows, 16);
+    assert_eq!(json!(latched.linear_residual), json!(fixed.linear_residual));
+    assert_eq!(json!(latched.energy), json!(fixed.energy));
 }
 
 #[test]

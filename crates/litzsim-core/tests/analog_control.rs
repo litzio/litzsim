@@ -1,5 +1,7 @@
 use litzsim_core::circuit::Document;
-use litzsim_core::solver::{simulate, simulate_with_details, simulate_with_warnings};
+use litzsim_core::solver::{
+    simulate, simulate_with_audit, simulate_with_details, simulate_with_warnings,
+};
 use litzsim_core::waves::Waveform;
 use serde_json::{Value, json};
 
@@ -1558,15 +1560,23 @@ fn rc_observation_reads_the_trial_voltage_without_committing_the_half_step() {
     ] {
         v["nets"][net] = json!(pins);
     }
-    let base = simulate(&document(&v), || false).unwrap();
+    let (base, _, _, base_audit) = simulate_with_audit(&document(&v), true, |_| false).unwrap();
+    let base_audit = base_audit.unwrap();
     v["parts"]["OBS"] = v["parts"]["H"].clone();
     v["parts"]["OBS"]["parameters"]["soc"]["phase"] = json!(0.5);
     v["nets"]["sense"]
         .as_array_mut()
         .unwrap()
         .push(json!("OBS.in"));
-    let watch = simulate(&document(&v), || false).unwrap();
+    let (watch, _, _, watch_audit) = simulate_with_audit(&document(&v), true, |_| false).unwrap();
+    let watch_audit = watch_audit.unwrap();
     assert_common_trace_bits(&base, &watch);
+    assert!(watch_audit.mode_search.trial.solves > base_audit.mode_search.trial.solves);
+    assert_eq!(
+        json!(watch_audit.linear_residual),
+        json!(base_audit.linear_residual)
+    );
+    assert_eq!(json!(watch_audit.energy), json!(base_audit.energy));
     v["simulation"]["timeStep_s"] = json!(5e-6);
     let split = simulate(&document(&v), || false).unwrap();
     let trial = watch.rows().rfind(|r| r[0] == 5e-6).unwrap();
@@ -1849,7 +1859,9 @@ fn initial_comparator_feedback_is_read_before_switching_and_only_once() {
     let mut value = buck(32, true, 1);
     value["simulation"]["stopTime_s"] = value["simulation"]["timeStep_s"].clone();
     value["parts"]["CMD"]["parameters"]["value"] = json!(1);
-    let independent = simulate(&document(&value), || false).unwrap();
+    let (independent, _, _, independent_audit) =
+        simulate_with_audit(&document(&value), true, |_| false).unwrap();
+    let independent_audit = independent_audit.unwrap();
     assert_eq!(
         independent.rows().next().unwrap()[column(&independent, "CMP1_out")],
         1.0
@@ -1868,7 +1880,21 @@ fn initial_comparator_feedback_is_read_before_switching_and_only_once() {
         .unwrap()
         .extend([json!("VS.n"), json!("VSW.n")]);
     value["nets"]["carrier"] = json!(["VS.out", "CMP1.minus"]);
-    let wave = simulate(&document(&value), || false).unwrap();
+    let (wave, _, _, audit) = simulate_with_audit(&document(&value), true, |_| false).unwrap();
+    let audit = audit.unwrap();
+    assert_eq!(independent_audit.mode_search.startup.solves, 1);
+    assert_eq!(audit.mode_search.startup.solves, 2);
+    // The feedback gate also switches at the stop boundary. Both runs
+    // commit one eight-row startup solve and one positive step.
+    assert_eq!(audit.mode_search.boundary.solves, 1);
+    assert_eq!(independent_audit.mode_search.boundary.solves, 0);
+    assert_eq!(audit.linear_residual.evaluated_rows, 24);
+    assert_eq!(independent_audit.linear_residual.evaluated_rows, 16);
+    assert_eq!(
+        json!(audit.linear_residual.maximum),
+        json!(independent_audit.linear_residual.maximum)
+    );
+    assert_eq!(json!(audit.energy), json!(independent_audit.energy));
     let initial = wave.rows().next().unwrap();
     assert_eq!(initial[column(&wave, "VS_out")], 0.0);
     assert_eq!(initial[column(&wave, "CMP1_out")], 1.0);

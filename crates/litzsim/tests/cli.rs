@@ -1227,6 +1227,55 @@ fn terminal(directory: &TestDirectory, run: &str, state: &str) -> Value {
     }
 }
 
+#[test]
+fn optional_audit_is_published_with_the_completed_waveform() {
+    use std::fs;
+    let folder = TestDirectory::new("audit");
+    let file = "rc-step.litzsim";
+    fs::write(
+        folder.0.join(file),
+        include_bytes!("../../../examples/rc-load-step.litzsim"),
+    )
+    .unwrap();
+    let mut off = folder.run(&["run", file, "off.litzwave", "--no-audit"], true);
+    assert_eq!(
+        off.as_object_mut().unwrap().remove("auditStatus").unwrap(),
+        "skipped"
+    );
+    let mut on = folder.run(&["run", file, "on.litzwave"], true);
+    let mut foreground = on.as_object_mut().unwrap().remove("audit").unwrap();
+    on["waveFile"] = off["waveFile"].clone();
+    assert_eq!(on, off);
+    let bytes = fs::read(folder.0.join("off.litzwave")).unwrap();
+    assert_eq!(fs::read(folder.0.join("on.litzwave")).unwrap(), bytes);
+
+    for args in [vec!["start", file, "--no-audit"], vec!["start", file]] {
+        let started = folder.run(&args, true);
+        assert!(started.get("audit").is_none());
+        let run = started["runDirectory"].as_str().unwrap();
+        let status = terminal(&folder, run, "completed");
+        let path = PathBuf::from(run);
+        assert_eq!(fs::read(path.join("result.litzwave")).unwrap(), bytes);
+        assert!(!path.join("audit.pending").exists());
+        if args.len() == 3 {
+            assert_eq!(status["auditStatus"], "skipped");
+            assert!(status.get("audit").is_none());
+            continue;
+        }
+        let mut background = status["audit"].clone();
+        for phase in ["startup", "boundary", "positiveStep", "trial"] {
+            assert!(background["modeSearch"][phase]["exactTimeS"].is_number());
+            for audit in [&mut foreground, &mut background] {
+                audit["modeSearch"][phase]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("exactTimeS");
+            }
+        }
+        assert_eq!(background, foreground);
+    }
+}
+
 fn write_long_rc(folder: &TestDirectory) {
     let mut document: Value =
         serde_json::from_slice(include_bytes!("../../../examples/rc.litzsim")).unwrap();
@@ -1734,7 +1783,7 @@ fn serve_owns_run_lifetime_and_checks_the_working_revision() {
     let inspection = request(json!({ "op": "inspect", "document": working }));
     let file = folder.0.join("rc.litzsim");
     let mut start = json!({
-        "op": "start", "file": file, "document": working, "expectedRevision": "stale",
+        "op": "start", "file": file, "document": working, "expectedRevision": "stale", "audit": true,
     });
     assert_eq!(request(start.clone())["error"]["code"], "revisionConflict");
     start["expectedRevision"] = inspection["revision"].clone();
@@ -1755,8 +1804,11 @@ fn serve_owns_run_lifetime_and_checks_the_working_revision() {
     drop(input);
     assert!(serve.wait().unwrap().success());
     let run = started["runDirectory"].as_str().unwrap();
-    assert_eq!(folder.run(&["status", run], true)["state"], "canceled");
+    let canceled = folder.run(&["status", run], true);
+    assert_eq!(canceled["state"], "canceled");
+    assert!(canceled.get("audit").is_none());
     assert!(!PathBuf::from(run).join("result.pending").exists());
+    assert!(!PathBuf::from(run).join("audit.pending").exists());
 }
 
 fn is_run_name(id: &str) -> bool {

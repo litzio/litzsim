@@ -1,0 +1,433 @@
+//! Observations of accepted electrical samples and the searches that produced them.
+use super::{Device, Kind, Sample, System, right_limit::Row, switch_sign};
+use crate::circuit::RecordQuantity;
+use num_rational::BigRational as Q;
+mod linear;
+
+use linear::Linear;
+pub use linear::{LinearResidual, LinearStatus, ResidualMaximum, ResidualUnit};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::time::Instant;
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Audit {
+    pub linear_residual: LinearResidual,
+    pub max_capacitor_voltage_jump: Option<Maximum>,
+    pub max_inductor_current_jump: Option<Maximum>,
+    pub energy: Energy,
+    pub mode_search: ModeSearch,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Maximum {
+    pub value: f64,
+    pub unit: String,
+    pub time_s: f64,
+    pub part_ids: Vec<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Quantity {
+    /// Absent numerically when the aggregate exceeds binary64 range.
+    pub value: Option<f64>,
+    pub unit: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Energy {
+    pub supplied_work: Quantity,
+    pub resistor_loss: Quantity,
+    pub capacitor_esr_loss: Quantity,
+    pub source_internal_loss: Quantity,
+    pub stored_energy_change: Quantity,
+    pub continuous_residual: Quantity,
+    pub be_endpoint_residual: Quantity,
+    pub be_numerical_dissipation: Quantity,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModeSearch {
+    pub startup: SearchTotals,
+    pub boundary: SearchTotals,
+    pub positive_step: SearchTotals,
+    pub trial: SearchTotals,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchTotals {
+    pub solves: u64,
+    pub choices: BTreeMap<usize, u64>,
+    pub tied_choices: BTreeMap<usize, u64>,
+    pub unknown_ties: u64,
+    pub exact_search_width: BTreeMap<usize, u64>,
+    pub f64_iterations: u64,
+    pub f64_eliminations: u64,
+    pub exact_certifications: u64,
+    pub distinct_exact_modes: u64,
+    pub exact_cache_reuses: u64,
+    pub outcomes: BTreeMap<SearchOutcome, u64>,
+    pub exact_time_s: f64,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SearchOutcome {
+    #[default]
+    Exhausted,
+    StrictMargins,
+    UniqueStep,
+    NonFiniteSolution,
+    DistinctOutputs,
+    NonUniqueMode,
+    UnboundedMode,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Phase {
+    Startup,
+    Boundary,
+    PositiveStep,
+    Trial,
+}
+
+impl Phase {
+    pub(super) fn accepted(sample: Sample) -> Self {
+        if sample.h > 0.0 {
+            Self::PositiveStep
+        } else if sample.time == 0.0 {
+            Self::Startup
+        } else {
+            Self::Boundary
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Power {
+    source_port: f64,
+    resistor: f64,
+    esr: f64,
+    internal: f64,
+}
+
+impl Power {
+    fn at(devices: &[Device<'_>], x: &[f64]) -> Self {
+        let mut power = Self::default();
+        for d in devices {
+            match d.kind {
+                Kind::Resistance { ohms, .. } if ohms.is_finite() => {
+                    let current = d.signal(RecordQuantity::Current, x);
+                    power.resistor += d.voltage(x) * current;
+                }
+                Kind::Capacitor(..) if d.series_resistance != 0.0 => {
+                    let current = x[d.branch()];
+                    power.esr += (d.series_resistance * current) * current;
+                }
+                Kind::Dc(_) | Kind::Sine(..) => {
+                    let current = x[d.branch()];
+                    let internal = (d.series_resistance * current) * current;
+                    power.source_port -= d.voltage(x) * current;
+                    power.internal += internal;
+                }
+                _ => {}
+            }
+        }
+        power
+    }
+
+    fn integrate(&mut self, start: Self, end: Self, h: f64) {
+        let half = h / 2.0;
+        self.source_port += half * start.source_port + half * end.source_port;
+        self.resistor += half * start.resistor + half * end.resistor;
+        self.esr += half * start.esr + half * end.esr;
+        self.internal += half * start.internal + half * end.internal;
+    }
+
+    fn net(self) -> f64 {
+        self.source_port - self.resistor - self.esr
+    }
+}
+
+fn maximum(
+    max: &mut Option<Maximum>,
+    value: f64,
+    unit: &str,
+    time_s: f64,
+    part_ids: impl FnOnce() -> Vec<String>,
+) {
+    if value.is_finite() && max.as_ref().is_none_or(|previous| value > previous.value) {
+        *max = Some(Maximum {
+            value,
+            unit: unit.into(),
+            time_s,
+            part_ids: part_ids(),
+        });
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Collector {
+    linear: Linear,
+    capacitor_jump: Option<Maximum>,
+    inductor_jump: Option<Maximum>,
+    storage: Vec<(usize, f64)>,
+    right_power: Power,
+    integrated: Power,
+    stored_change: f64,
+    be_residual: f64,
+    dissipation: f64,
+    mode_search: ModeSearch,
+}
+
+impl Collector {
+    pub(super) fn new(devices: &[Device<'_>]) -> Self {
+        Self {
+            storage: devices
+                .iter()
+                .enumerate()
+                .filter_map(|(index, d)| match d.kind {
+                    Kind::Capacitor(_, state) | Kind::Inductor(_, state) => Some((index, state)),
+                    _ => None,
+                })
+                .collect(),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn commit_sample(&mut self, devices: &[Device<'_>], x: &[f64], sample: Sample) {
+        self.linear.commit();
+        let mut delta_energy = 0.0;
+        let mut dissipation = 0.0;
+        for (index, previous) in &mut self.storage {
+            let device = &devices[*index];
+            let (coefficient, state, jump, unit) = match device.kind {
+                Kind::Capacitor(c, u) => (c, u, &mut self.capacitor_jump, "V"),
+                Kind::Inductor(l, i) => (l, i, &mut self.inductor_jump, "A"),
+                _ => unreachable!("storage device"),
+            };
+            let delta = state - *previous;
+            if sample.h > 0.0 {
+                delta_energy += (coefficient * (0.5 * state + 0.5 * *previous)) * delta;
+                dissipation += (coefficient * (0.5 * delta)) * delta;
+            } else {
+                maximum(jump, delta.abs(), unit, sample.time, || {
+                    vec![device.id.into()]
+                });
+            }
+            *previous = state;
+        }
+        let power = Power::at(devices, x);
+        if sample.h > 0.0 {
+            self.stored_change += delta_energy;
+            self.dissipation += dissipation;
+            self.be_residual += delta_energy - sample.h * power.net() + dissipation;
+            self.integrated.integrate(self.right_power, power, sample.h);
+        }
+        self.right_power = power;
+    }
+
+    pub(super) fn finish(self) -> Audit {
+        let joules = |value: f64| Quantity {
+            value: value.is_finite().then_some(value),
+            unit: "J".into(),
+        };
+        Audit {
+            linear_residual: self.linear.finish(),
+            max_capacitor_voltage_jump: self.capacitor_jump,
+            max_inductor_current_jump: self.inductor_jump,
+            energy: Energy {
+                supplied_work: joules(self.integrated.source_port + self.integrated.internal),
+                resistor_loss: joules(self.integrated.resistor),
+                capacitor_esr_loss: joules(self.integrated.esr),
+                source_internal_loss: joules(self.integrated.internal),
+                stored_energy_change: joules(self.stored_change),
+                continuous_residual: joules(self.stored_change - self.integrated.net()),
+                be_endpoint_residual: joules(self.be_residual),
+                be_numerical_dissipation: joules(self.dissipation),
+            },
+            mode_search: self.mode_search,
+        }
+    }
+}
+
+/// Pre-elimination rows after voltage reconciliation, with the accepted state
+/// substituted on the right-hand side. Keep the original rational coefficients.
+pub(super) struct ExactRows {
+    matrix: Vec<Row>,
+    rhs: Row,
+}
+
+impl ExactRows {
+    pub(super) fn new(rows: &[Row], state: &[Q], n: usize) -> Self {
+        Self {
+            matrix: rows.iter().map(|row| row[..n].to_vec()).collect(),
+            rhs: rows
+                .iter()
+                .map(|row| -super::right_limit::dot(&row[n..], state))
+                .collect(),
+        }
+    }
+}
+
+pub(super) struct Search<'a> {
+    collector: Option<&'a mut Collector>,
+    phase: Phase,
+    choices: usize,
+    ties: Option<usize>,
+    iterations: u64,
+    eliminations: u64,
+    exact_start: Option<Instant>,
+    exact_width: Option<usize>,
+    exact_calls: u64,
+    cache_reuses: u64,
+    outcome: SearchOutcome,
+}
+
+impl<'a> Search<'a> {
+    pub(super) fn new(mut collector: Option<&'a mut Collector>, phase: Phase) -> Self {
+        // A new candidate for the timeline supersedes any pending observation.
+        // Trials count as search work without touching the pending sample.
+        if phase != Phase::Trial
+            && let Some(audit) = collector.as_deref_mut()
+        {
+            audit.linear.begin();
+        }
+        Self {
+            collector,
+            phase,
+            choices: 0,
+            ties: None,
+            iterations: 0,
+            eliminations: 0,
+            exact_start: None,
+            exact_width: None,
+            exact_calls: 0,
+            cache_reuses: 0,
+            outcome: SearchOutcome::Exhausted,
+        }
+    }
+
+    pub(super) fn choices(&mut self, devices: &[Device<'_>]) {
+        if self.collector.is_some() {
+            self.choices = devices.iter().filter(|d| switch_sign(d).is_some()).count();
+        }
+    }
+
+    pub(super) fn f64_iteration(&mut self) {
+        self.iterations += 1;
+    }
+    pub(super) fn elimination(&mut self) {
+        self.eliminations += 1;
+    }
+    pub(super) fn ties(&mut self, ties: usize) {
+        self.ties = Some(ties);
+    }
+    pub(super) fn exact_start(&mut self) {
+        if self.collector.is_some() {
+            self.ties = None;
+            self.exact_start = Some(Instant::now());
+        }
+    }
+    pub(super) fn exact_width(&mut self, width: usize, certified: bool) {
+        self.exact_width = Some(width);
+        if certified {
+            self.ties(width);
+        }
+    }
+    pub(super) fn exact_visit(&mut self) {
+        self.exact_calls += 1;
+    }
+    pub(super) fn reuse(&mut self) {
+        self.cache_reuses += 1;
+    }
+    pub(super) fn outcome(&mut self, outcome: SearchOutcome) {
+        self.outcome = outcome;
+    }
+
+    pub(super) fn observes_rows(&self) -> bool {
+        self.collector.is_some() && self.phase != Phase::Trial
+    }
+
+    pub(super) fn snapshot(&mut self, system: &System) {
+        if self.observes_rows()
+            && let Some(audit) = self.collector.as_deref_mut()
+        {
+            audit.linear.snapshot(system);
+        }
+    }
+
+    pub(super) fn accept_f64(&mut self, devices: &[Device<'_>], sample: Sample, x: &[f64]) {
+        if self.observes_rows()
+            && let Some(audit) = self.collector.as_deref_mut()
+        {
+            audit.linear.f64(devices, sample, x);
+        }
+    }
+
+    pub(super) fn accept_exact(
+        &mut self,
+        devices: &[Device<'_>],
+        sample: Sample,
+        rows: Option<ExactRows>,
+        x: &[f64],
+        derivatives: &[Row],
+    ) {
+        if self.collector.is_some() {
+            self.ties(
+                devices
+                    .iter()
+                    .filter(|device| {
+                        switch_sign(device).is_some()
+                            && super::right_limit::tied(device, derivatives)
+                    })
+                    .count(),
+            );
+        }
+        if self.observes_rows()
+            && let Some(audit) = self.collector.as_deref_mut()
+        {
+            audit.linear.exact(devices, sample, rows, x);
+        }
+    }
+}
+
+impl Drop for Search<'_> {
+    fn drop(&mut self) {
+        let Some(audit) = self.collector.as_deref_mut() else {
+            return;
+        };
+        let totals = match self.phase {
+            Phase::Startup => &mut audit.mode_search.startup,
+            Phase::Boundary => &mut audit.mode_search.boundary,
+            Phase::PositiveStep => &mut audit.mode_search.positive_step,
+            Phase::Trial => &mut audit.mode_search.trial,
+        };
+        totals.solves += 1;
+        *totals.choices.entry(self.choices).or_default() += 1;
+        if let Some(ties) = self.ties {
+            *totals.tied_choices.entry(ties).or_default() += 1;
+        } else {
+            totals.unknown_ties += 1;
+        }
+        if let Some(width) = self.exact_width {
+            *totals.exact_search_width.entry(width).or_default() += 1;
+        }
+        totals.f64_iterations += self.iterations;
+        totals.f64_eliminations += self.eliminations;
+        totals.exact_certifications += self.exact_calls;
+        // Enumeration visits each label once. The seeded label, if encountered
+        // again, consumes its cached result without a second certification.
+        totals.distinct_exact_modes += self.exact_calls;
+        totals.exact_cache_reuses += self.cache_reuses;
+        *totals.outcomes.entry(self.outcome).or_default() += 1;
+        if let Some(start) = self.exact_start {
+            totals.exact_time_s += start.elapsed().as_secs_f64();
+        }
+    }
+}

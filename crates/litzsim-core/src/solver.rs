@@ -1,11 +1,16 @@
 //! Transient modified nodal analysis for the LitzSim circuit document.
 
+mod audit;
 mod control;
 mod potential;
 mod preview;
 mod rectifiers;
 mod right_limit;
 
+pub use audit::{
+    Audit, Energy, LinearResidual, LinearStatus, Maximum, ModeSearch, Quantity, ResidualMaximum,
+    ResidualUnit, SearchOutcome, SearchTotals,
+};
 pub(crate) use control::{InheritedClock, inherited_clocks};
 pub use preview::{SourcePreview, source_preview};
 
@@ -149,13 +154,23 @@ pub fn simulate_with_warnings(
 
 pub fn simulate_with_details(
     document: &Document,
-    mut should_stop: impl FnMut(f64) -> bool,
+    should_stop: impl FnMut(f64) -> bool,
 ) -> Result<(Waveform, Vec<Warning>, IntegrationStep), Error> {
+    simulate_with_audit(document, false, should_stop)
+        .map(|(wave, warnings, step, _)| (wave, warnings, step))
+}
+
+pub fn simulate_with_audit(
+    document: &Document,
+    audit_enabled: bool,
+    mut should_stop: impl FnMut(f64) -> bool,
+) -> Result<(Waveform, Vec<Warning>, IntegrationStep, Option<Audit>), Error> {
     let connections = document.circuit().connections();
     let signal_probes = signal_probes(document, &connections);
     let mut control = Control::compile(document, &connections, &signal_probes)?;
     let (mut devices, size, mut clocks) =
         assemble(document, &connections, &signal_probes, control.as_ref())?;
+    let mut audit = audit_enabled.then(|| audit::Collector::new(&devices));
     let mut system = System::new(size);
     let settings = &document.circuit().simulation;
     let (integration_step, divisions) =
@@ -277,7 +292,15 @@ pub fn simulate_with_details(
         // Use the interval's interior state. At an edge the sample is the
         // left limit, and the next interval uses the newly switched state.
         let sample = Sample::step(time, previous);
-        solve_sample(&mut devices, &mut system, &clocks, sample)?;
+        let phase = audit::Phase::accepted(sample);
+        solve_sample(
+            &mut devices,
+            &mut system,
+            &clocks,
+            sample,
+            phase,
+            &mut audit,
+        )?;
         if time == 0.0
             && let Some(control) = &mut control
         {
@@ -298,6 +321,7 @@ pub fn simulate_with_details(
                         start,
                         start,
                         grid_time(1).min(stop),
+                        &mut audit,
                     )
                 },
                 read,
@@ -319,7 +343,14 @@ pub fn simulate_with_details(
                     device.driven = false;
                     device.conducting = false;
                 }
-                solve_sample(&mut devices, &mut system, &clocks, sample)?;
+                solve_sample(
+                    &mut devices,
+                    &mut system,
+                    &clocks,
+                    sample,
+                    phase,
+                    &mut audit,
+                )?;
             }
         }
         if h > 0.0 {
@@ -337,6 +368,9 @@ pub fn simulate_with_details(
         }
         system.commit_capacitor_voltages(&mut devices);
         let x = &system.rhs;
+        if let Some(audit) = &mut audit {
+            audit.commit_sample(&devices, x, sample);
+        }
         // An endpoint can represent the grid tick a few ULPs to either side.
         let on_grid = same_clock_time(time, grid_time(tick));
         let record = stride.is_none_or(|stride| on_grid && tick % stride == 0) || time == stop;
@@ -368,7 +402,7 @@ pub fn simulate_with_details(
             };
             let mut probe = |control: &Control<'_>, output, start| {
                 probe_right_gate(
-                    control, &devices, &clocks, size, output, start, start, probe_end,
+                    control, &devices, &clocks, size, output, start, start, probe_end, &mut audit,
                 )
             };
             control_changed |= control.run_step(
@@ -420,7 +454,12 @@ pub fn simulate_with_details(
                     clock.sampled.is_none() && same_clock_time(clock.next_edge(previous), time)
                 });
         if at_stop && !active_control && !timed_edge && !fixed_edge_at_stop {
-            return Ok((wave, warnings, integration_step));
+            return Ok((
+                wave,
+                warnings,
+                integration_step,
+                audit.map(audit::Collector::finish),
+            ));
         }
         if on_grid {
             tick += 1;
@@ -485,14 +524,33 @@ pub fn simulate_with_details(
                 h: (next - time) * EDGE_SETTLE,
                 ..limit
             };
-            if solve_sample(&mut devices, &mut system, &clocks, trial).is_err() {
+            if solve_sample(
+                &mut devices,
+                &mut system,
+                &clocks,
+                trial,
+                audit::Phase::Trial,
+                &mut audit,
+            )
+            .is_err()
+            {
                 for (d, &(driven, conducting)) in devices.iter_mut().zip(&switches) {
                     d.driven = driven;
                     d.conducting = conducting;
                 }
             }
-            solve_sample(&mut devices, &mut system, &clocks, limit)?;
+            solve_sample(
+                &mut devices,
+                &mut system,
+                &clocks,
+                limit,
+                audit::Phase::Boundary,
+                &mut audit,
+            )?;
             system.commit_capacitor_voltages(&mut devices);
+            if let Some(audit) = &mut audit {
+                audit.commit_sample(&devices, &system.rhs, limit);
+            }
             // Preserve the single final row for fixed PWM without control.
             if record && (!at_stop || timed_edge || active_control) {
                 push_row(
@@ -511,7 +569,12 @@ pub fn simulate_with_details(
             push_row(&mut wave, &devices, &probes, control.as_ref(), time, x)?;
         }
         if at_stop {
-            return Ok((wave, warnings, integration_step));
+            return Ok((
+                wave,
+                warnings,
+                integration_step,
+                audit.map(audit::Collector::finish),
+            ));
         }
         crossings.clear();
         let probe_end = |at| {
@@ -532,6 +595,7 @@ pub fn simulate_with_details(
                 true,
                 probe_end,
                 &mut crossings,
+                &mut audit,
             )?
         } else {
             next
@@ -552,6 +616,7 @@ pub fn simulate_with_details(
                 stride.is_none(),
                 &mut should_stop,
                 &mut wave,
+                &mut audit,
             )?;
         }
         previous = time;
@@ -576,6 +641,7 @@ fn record_observations<'a>(
     record: bool,
     should_stop: &mut impl FnMut(f64) -> bool,
     wave: &mut Waveform,
+    audit: &mut Option<audit::Collector>,
 ) -> Result<(), Error> {
     let mut cursor = start;
     let mut edges = Vec::new();
@@ -589,7 +655,7 @@ fn record_observations<'a>(
         edges.clear();
         if control.has_monitor() {
             next = search.as_deref_mut().expect("monitor search").find(
-                control, devices, clocks, start, cursor, next, false, &grid_end, &mut edges,
+                control, devices, clocks, start, cursor, next, false, &grid_end, &mut edges, audit,
             )?;
         }
         if same_clock_time(next, end) {
@@ -614,6 +680,8 @@ fn record_observations<'a>(
             &mut system,
             clocks,
             Sample::step(next, start),
+            audit::Phase::Trial,
+            audit,
         )?;
         let read = read_for_devices(&trial_devices, &system.rhs);
         if record {
@@ -642,6 +710,7 @@ fn record_observations<'a>(
                 start,
                 at,
                 grid_end(at),
+                audit,
             )
         };
         changed |= trial.observe(next, next - start, &edges, clocks, &mut probe, &read)?;
@@ -722,6 +791,7 @@ fn probe_right_gate(
     accepted: f64,
     start: f64,
     grid_end: f64,
+    audit: &mut Option<audit::Collector>,
 ) -> Result<bool, Error> {
     let mut trial_devices = devices.to_vec();
     let mut trial_system = System::new(size);
@@ -732,6 +802,8 @@ fn probe_right_gate(
             &mut trial_system,
             clocks,
             Sample::step(time, accepted),
+            audit::Phase::Trial,
+            audit,
         )?;
         control.probe_comparator(
             output,
@@ -774,6 +846,7 @@ impl<'a> EdgeSearch<'a> {
         clocks: &[Clock<'_>],
         start: f64,
         time: f64,
+        audit: &mut Option<audit::Collector>,
     ) -> Result<(), Error> {
         self.control.reset_trial(control);
         self.devices.clone_from_slice(devices);
@@ -782,6 +855,8 @@ impl<'a> EdgeSearch<'a> {
             &mut self.system,
             clocks,
             Sample::step(time, start),
+            audit::Phase::Trial,
+            audit,
         )?;
         self.control.trial_differences(
             time,
@@ -802,6 +877,7 @@ impl<'a> EdgeSearch<'a> {
         physical: bool,
         grid_end: impl Fn(f64) -> f64,
         crossings: &mut Vec<ComparatorEdge>,
+        audit: &mut Option<audit::Collector>,
     ) -> Result<f64, Error> {
         let mut earliest = end;
         for (index, &output) in control.comparator_outputs().iter().enumerate() {
@@ -815,9 +891,9 @@ impl<'a> EdgeSearch<'a> {
             };
             let high = control.gate_high("comparator", output, start)?;
             let old_side = |d: f64| if high { d } else { -d };
-            let right_high = |search: &mut Self, at| -> Result<bool, Error> {
+            let right_high = |search: &mut Self, at, audit: &mut _| -> Result<bool, Error> {
                 control.right_comparator_level(output, at, grid_end(at), clocks, |time| {
-                    search.evaluate(control, devices, clocks, accepted, time)?;
+                    search.evaluate(control, devices, clocks, accepted, time, audit)?;
                     Ok(search.differences[index])
                 })
             };
@@ -832,7 +908,7 @@ impl<'a> EdgeSearch<'a> {
                 if same_clock_time(right, left) {
                     continue;
                 }
-                self.evaluate(control, devices, clocks, accepted, right)?;
+                self.evaluate(control, devices, clocks, accepted, right, audit)?;
                 let mut after = old_side(self.differences[index]);
                 // A near-zero endpoint can round to either side of a corner.
                 // Classify its outgoing interval with the same strict comparison
@@ -842,7 +918,7 @@ impl<'a> EdgeSearch<'a> {
                     && after <= (before - after) * (CLOCK_EPSILON * right / (right - left));
                 let tied_endpoint = after == 0.0;
                 let unchanged = if near_root {
-                    right_high(self, right)? == high
+                    right_high(self, right, audit)? == high
                 } else {
                     after >= 0.0
                 };
@@ -866,14 +942,14 @@ impl<'a> EdgeSearch<'a> {
                         }
                     }
                     candidate = candidate.max(first_probe);
-                    self.evaluate(control, devices, clocks, accepted, candidate)?;
+                    self.evaluate(control, devices, clocks, accepted, candidate, audit)?;
                     // The band decides whether an edge exists. Locate a confirmed
                     // edge at pin equality so a coincident SOC reads the left gate.
                     let difference = old_side(self.control.raw_difference(output));
                     let previous_side = if difference == 0.0 {
                         // When both round to equality, keep the scheduled endpoint
                         // (e.g. a ramp reaching its target) as the edge.
-                        tied_endpoint || right_high(self, candidate)? == high
+                        tied_endpoint || right_high(self, candidate, audit)? == high
                     } else {
                         difference > 0.0
                     };
@@ -901,7 +977,7 @@ impl<'a> EdgeSearch<'a> {
                     } else {
                         right
                     };
-                    self.evaluate(control, devices, clocks, accepted, edge)?;
+                    self.evaluate(control, devices, clocks, accepted, edge, audit)?;
                     save_comparator_edge(
                         &mut earliest,
                         crossings,
@@ -919,7 +995,7 @@ impl<'a> EdgeSearch<'a> {
         if crossings.len() > 1 {
             // Coincident candidates may have been localized to neighboring
             // floats. Match every transition against the chosen boundary.
-            self.evaluate(control, devices, clocks, accepted, earliest)?;
+            self.evaluate(control, devices, clocks, accepted, earliest, audit)?;
             for edge in crossings {
                 let index = control
                     .comparator_outputs()
@@ -1610,7 +1686,10 @@ fn solve_sample(
     system: &mut System,
     clocks: &[Clock<'_>],
     sample: Sample,
+    phase: audit::Phase,
+    audit: &mut Option<audit::Collector>,
 ) -> Result<(), Error> {
+    let mut search = audit::Search::new(audit.as_mut(), phase);
     let interior = sample.interior;
     let mut turned_on = false;
     for device in devices.iter_mut() {
@@ -1635,13 +1714,21 @@ fn solve_sample(
         groups
     });
     let result = if groups.is_empty() {
-        solve_fixed(devices, system, sample, turned_on, &groups)
+        solve_fixed(devices, system, sample, turned_on, &groups, &mut search)
     } else {
         let mut reduced = devices.to_vec();
         for group in &groups {
             group.reduce(devices, &mut reduced);
         }
-        solve_fixed(&mut reduced, system, sample, turned_on, &groups).map(|()| {
+        solve_fixed(
+            &mut reduced,
+            system,
+            sample,
+            turned_on,
+            &groups,
+            &mut search,
+        )
+        .map(|()| {
             for (device, solved) in devices.iter_mut().zip(&reduced) {
                 device.conducting = solved.conducting;
             }
@@ -1660,15 +1747,20 @@ fn solve_fixed(
     sample: Sample,
     turned_on: bool,
     rectifiers: &[rectifiers::Group],
+    search: &mut audit::Search<'_>,
 ) -> Result<(), Error> {
+    search.choices(devices);
     system.capacitor_voltages.clear();
     let mut failed_column = 0;
     let mut mna_candidate = false;
     for iteration in 0..=32 {
+        search.f64_iteration();
         system.clear();
         for device in devices.iter() {
             stamp(system, device, sample);
         }
+        search.snapshot(system);
+        search.elimination();
         if let Err(column) = system.solve() {
             failed_column = column;
             if turned_on && iteration == 0 && devices.iter().any(|d| d.conducting) {
@@ -1680,6 +1772,7 @@ fn solve_fixed(
             break;
         }
         if system.rhs.iter().any(|v| !v.is_finite()) {
+            search.outcome(SearchOutcome::NonFiniteSolution);
             return Err(Error::new(
                 "simulationFailed",
                 format!("Non-finite circuit solution at {} s", sample.time),
@@ -1722,6 +1815,7 @@ fn solve_fixed(
                 (sign * margin <= SWITCH_EPSILON).then_some(index)
             })
             .collect();
+        search.ties(ties.len());
         if sample.time != 0.0
             && (ties.is_empty()
                 || (sample.h > 0.0
@@ -1737,11 +1831,18 @@ fn solve_fixed(
                             >= 0.0
                     })))
         {
+            search.outcome(if ties.is_empty() {
+                SearchOutcome::StrictMargins
+            } else {
+                SearchOutcome::UniqueStep
+            });
+            search.accept_f64(devices, sample, &system.rhs);
             return Ok(());
         }
         mna_candidate = true;
         break;
     }
+    search.exact_start();
     let all: Vec<_> = devices
         .iter()
         .enumerate()
@@ -1755,7 +1856,11 @@ fn solve_fixed(
             .iter()
             .map(|&i| devices[i].conducting)
             .collect::<Vec<_>>();
-        (labels, right_limit::candidate(devices, system, sample))
+        search.exact_visit();
+        (
+            labels,
+            right_limit::candidate(devices, system, sample, search.observes_rows()),
+        )
     });
     let switches = if let Some((_, right_limit::Candidate::Valid { derivatives, .. })) = &cached {
         all.iter()
@@ -1765,8 +1870,17 @@ fn solve_fixed(
     } else {
         all.clone()
     };
+    search.exact_width(
+        switches.len(),
+        matches!(&cached, Some((_, right_limit::Candidate::Valid { .. }))),
+    );
     let mut states = vec![false; switches.len()];
-    let mut found: Option<(Vec<f64>, Vec<bool>, Vec<right_limit::Row>)> = None;
+    let mut found: Option<(
+        Vec<f64>,
+        Vec<bool>,
+        Vec<right_limit::Row>,
+        Option<audit::ExactRows>,
+    )> = None;
     let mut uncertified = None;
     let mut voltage_conflict = None;
     loop {
@@ -1779,16 +1893,19 @@ fn solve_fixed(
                 .all(|(&i, &on)| devices[i].conducting == on)
         });
         let mode = if same {
+            search.reuse();
             cached.take().unwrap().1
         } else {
-            right_limit::candidate(devices, system, sample)
+            search.exact_visit();
+            right_limit::candidate(devices, system, sample, search.observes_rows())
         };
         match mode {
             right_limit::Candidate::Valid {
                 values,
                 derivatives,
+                rows,
             } => {
-                if let Some((_, _, prior)) = &found {
+                if let Some((_, _, prior, _)) = &found {
                     if let Some((column, order, left, right)) =
                         right_limit::difference(prior, &derivatives)
                     {
@@ -1810,10 +1927,11 @@ fn solve_fixed(
                             ),
                         );
                         error.target_id = Some(id.into());
+                        search.outcome(SearchOutcome::DistinctOutputs);
                         return Err(error);
                     }
                 } else {
-                    found = Some((values, states.clone(), derivatives));
+                    found = Some((values, states.clone(), derivatives, rows));
                 }
             }
             right_limit::Candidate::NonUnique {
@@ -1831,9 +1949,11 @@ fn solve_fixed(
                 error.message.push_str(&format!(
                     " ({id}: derivative order {order} can take either {low} or {high})"
                 ));
+                search.outcome(SearchOutcome::NonUniqueMode);
                 return Err(error);
             }
             right_limit::Candidate::Unbounded(column) => {
+                search.outcome(SearchOutcome::UnboundedMode);
                 return Err(diagnose_constraint(devices, column, sample));
             }
             right_limit::Candidate::Precision(equation) => uncertified = Some(equation),
@@ -1858,7 +1978,7 @@ fn solve_fixed(
             ),
         ));
     }
-    if let Some((values, states, derivatives)) = found {
+    if let Some((values, states, derivatives, rows)) = found {
         // Round the solved voltage difference once, before rounding either node.
         // Only the accepted initial/edge/positive solve commits these values.
         for (i, d) in devices.iter().enumerate() {
@@ -1880,6 +2000,7 @@ fn solve_fixed(
             devices[index].conducting = closed;
         }
         system.rhs = values;
+        search.accept_exact(devices, sample, rows, &system.rhs, &derivatives);
         return Ok(());
     }
     if let Some(mut group) = voltage_conflict {

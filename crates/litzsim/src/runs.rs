@@ -22,6 +22,7 @@ type Response = Result<Value, Value>;
 const SNAPSHOT: &str = "circuit.litzsim";
 const RESULT: &str = "result.litzwave";
 const STAGED: &str = "result.pending";
+const STAGED_AUDIT: &str = "audit.pending";
 const STATUS: &str = "status.json";
 const WORKER_ERROR: &str = "solver-error.json";
 const CONTROL: &str = "status.lock";
@@ -45,6 +46,12 @@ enum State {
     Failed,
 }
 
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum AuditStatus {
+    Skipped,
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Status {
@@ -65,6 +72,10 @@ struct Status {
     warnings: Vec<solver::Warning>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     integration_step: Option<solver::IntegrationStep>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    audit: Option<solver::Audit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    audit_status: Option<AuditStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<Value>,
 }
@@ -88,10 +99,11 @@ impl Runs {
         file: PathBuf,
         document: Document,
         expected_revision: &str,
+        audit_enabled: bool,
     ) -> Response {
         self.supervisors
             .retain_mut(|child| !matches!(child.try_wait(), Ok(Some(_))));
-        let (response, child) = admit(&file, &document, expected_revision, true)?;
+        let (response, child) = admit(&file, &document, expected_revision, true, audit_enabled)?;
         self.directories.insert(
             response["runId"].as_str().expect("run ID").into(),
             response["runDirectory"]
@@ -194,10 +206,16 @@ impl Drop for Runs {
     }
 }
 
-pub fn start_file(path: &OsStr) -> Response {
+pub fn start_file(path: &OsStr, audit_enabled: bool) -> Response {
     let path = Path::new(path).canonicalize().map_err(io_error)?;
     let opened = circuit::open(&path).map_err(|err| json!(err))?;
-    let (response, _) = admit(&path, &opened.document, &opened.revision, false)?;
+    let (response, _) = admit(
+        &path,
+        &opened.document,
+        &opened.revision,
+        false,
+        audit_enabled,
+    )?;
     Ok(response)
 }
 
@@ -256,6 +274,7 @@ fn admit(
     document: &Document,
     expected_revision: &str,
     owned: bool,
+    audit_enabled: bool,
 ) -> Result<(Value, Child), Value> {
     let revision = document.revision();
     if revision != expected_revision {
@@ -294,12 +313,17 @@ fn admit(
         solver_pid: None,
         warnings: solver::warnings(document),
         integration_step: solver::integration_step(document).ok(),
+        audit: None,
+        audit_status: (!audit_enabled).then_some(AuditStatus::Skipped),
         error: None,
     };
     write_status(&path, &status).map_err(io_error)?;
     command.arg(&path);
     if owned {
         command.arg("--owned").stdin(Stdio::piped());
+    }
+    if audit_enabled {
+        command.arg("--audit");
     }
     let launch = (|| {
         let child = command.spawn().map_err(io_error)?;
@@ -323,10 +347,13 @@ fn admit(
         }
     };
     let pruned = prune(&root, circuit);
-    let response = json!({
+    let mut response = json!({
         "ok": true, "runId": status.run_id, "revision": status.revision,
         "state": status.state, "runDirectory": path, "pruned": pruned,
     });
+    if let Some(audit_status) = status.audit_status {
+        response["auditStatus"] = json!(audit_status);
+    }
     Ok((response, child))
 }
 
@@ -578,7 +605,7 @@ fn run_in_progress() -> Value {
     error("runInProgress", "A run is already active in this directory")
 }
 
-pub fn supervise(path: &Path, owned: bool) -> Result<(), Value> {
+pub fn supervise(path: &Path, owned: bool, audit_enabled: bool) -> Result<(), Value> {
     let root = path
         .parent()
         .ok_or_else(|| error("invalidRequest", "Expected a run directory"))?;
@@ -603,10 +630,10 @@ pub fn supervise(path: &Path, owned: bool) -> Result<(), Value> {
     } else {
         Arc::default()
     };
-    let exit = supervise_solver(path, &owner_closed);
+    let exit = supervise_solver(path, &owner_closed, audit_enabled);
     let _control = control(path)?;
     let mut status = read_json(&path.join(STATUS)).map_err(io_error)?;
-    finish(path, &mut status, exit);
+    finish(path, &mut status, exit, audit_enabled);
     let published = write_status(path, &status).map_err(io_error);
     if published.is_err() && status.state == State::Completed {
         let _ = fs::remove_file(path.join(RESULT));
@@ -615,7 +642,11 @@ pub fn supervise(path: &Path, owned: bool) -> Result<(), Value> {
     published
 }
 
-fn supervise_solver(path: &Path, owner_closed: &AtomicBool) -> Result<Option<ExitStatus>, Value> {
+fn supervise_solver(
+    path: &Path,
+    owner_closed: &AtomicBool,
+    audit_enabled: bool,
+) -> Result<Option<ExitStatus>, Value> {
     if owner_closed.load(Ordering::Acquire) {
         stop_request(path)?;
         return Ok(None);
@@ -623,13 +654,12 @@ fn supervise_solver(path: &Path, owner_closed: &AtomicBool) -> Result<Option<Exi
     if read_status(path)?.state == State::Stopping {
         return Ok(None);
     }
-    let mut worker = Worker(
-        child_command("_solve")?
-            .arg(path)
-            .stdin(Stdio::piped())
-            .spawn()
-            .map_err(io_error)?,
-    );
+    let mut command = child_command("_solve")?;
+    command.arg(path).stdin(Stdio::piped());
+    if audit_enabled {
+        command.arg("--audit");
+    }
+    let mut worker = Worker(command.spawn().map_err(io_error)?);
     {
         let _control = control(path)?;
         let mut status: Status = read_json(&path.join(STATUS)).map_err(io_error)?;
@@ -812,18 +842,29 @@ fn monitor(
     }
 }
 
-fn finish(path: &Path, status: &mut Status, exit: Result<Option<ExitStatus>, Value>) {
+fn finish(
+    path: &Path,
+    status: &mut Status,
+    exit: Result<Option<ExitStatus>, Value>,
+    audit_enabled: bool,
+) {
     let result = match exit {
         Ok(_) if status.state == State::Stopping => {
             status.state = State::Canceled;
             Ok(())
         }
-        Ok(Some(exit)) if exit.success() => fs::rename(path.join(STAGED), path.join(RESULT))
-            .map_err(io_error)
-            .map(|()| {
-                status.state = State::Completed;
-                status.simulated_time = status.stop_time;
-            }),
+        Ok(Some(exit)) if exit.success() => (|| {
+            let audit = if audit_enabled {
+                Some(read_json(&path.join(STAGED_AUDIT)).map_err(io_error)?)
+            } else {
+                None
+            };
+            fs::rename(path.join(STAGED), path.join(RESULT)).map_err(io_error)?;
+            status.audit = audit;
+            status.state = State::Completed;
+            status.simulated_time = status.stop_time;
+            Ok(())
+        })(),
         Ok(Some(exit)) => Err(read_json(&path.join(WORKER_ERROR))
             .unwrap_or_else(|_| error("solverExited", format!("Solver exited with {exit}")))),
         Ok(None) => unreachable!("solver skipped after a stop request"),
@@ -833,13 +874,13 @@ fn finish(path: &Path, status: &mut Status, exit: Result<Option<ExitStatus>, Val
         status.state = State::Failed;
         status.error = Some(error);
     }
-    for name in [STAGED, "status.json.tmp", WORKER_ERROR] {
+    for name in [STAGED, STAGED_AUDIT, "status.json.tmp", WORKER_ERROR] {
         let _ = fs::remove_file(path.join(name));
     }
 }
 
-pub fn solve(path: &Path) -> bool {
-    let result = solve_staged(path);
+pub fn solve(path: &Path, audit_enabled: bool) -> bool {
+    let result = solve_staged(path, audit_enabled);
     if let Err(error) = result {
         let _ = fs::write(path.join(WORKER_ERROR), error.to_string());
         return false;
@@ -847,13 +888,13 @@ pub fn solve(path: &Path) -> bool {
     true
 }
 
-fn solve_staged(path: &Path) -> Result<(), Value> {
+fn solve_staged(path: &Path, audit_enabled: bool) -> Result<(), Value> {
     let owner_closed = watch_eof(io::stdin());
     let opened = circuit::open(&path.join(SNAPSHOT)).map_err(|err| json!(err))?;
     let mut next_poll = Instant::now();
     let mut next_progress = next_poll + Duration::from_millis(100);
     let mut progress_error = None;
-    let wave = solver::simulate_observed(&opened.document, |time| {
+    let result = solver::simulate_with_audit(&opened.document, audit_enabled, |time| {
         if owner_closed.load(Ordering::Acquire) {
             return true;
         }
@@ -886,7 +927,12 @@ fn solve_staged(path: &Path) -> Result<(), Value> {
     if let Some(error) = progress_error {
         return Err(error);
     }
-    waves::stage(&path.join(STAGED), &wave.map_err(|err| json!(err))?).map_err(io_error)
+    let (wave, _, _, audit) = result.map_err(|err| json!(err))?;
+    if let Some(audit) = audit {
+        let bytes = serde_json::to_vec(&audit).map_err(io_error)?;
+        fs::write(path.join(STAGED_AUDIT), bytes).map_err(io_error)?;
+    }
+    waves::stage(&path.join(STAGED), &wave).map_err(io_error)
 }
 
 fn watch_eof(mut input: impl Read + Send + 'static) -> Arc<AtomicBool> {
@@ -1174,7 +1220,7 @@ mod tests {
 
         // In a unit test current_exe is the test runner. The private supervisor
         // arguments make it exit without initializing a solver or replying.
-        let (first, mut child) = admit(&file, &document, &revision, false).unwrap();
+        let (first, mut child) = admit(&file, &document, &revision, false, false).unwrap();
         let path = Path::new(first["runDirectory"].as_str().unwrap());
         assert_eq!(first["state"], "running");
         assert_eq!(
@@ -1187,7 +1233,7 @@ mod tests {
         let failed = status(path).unwrap();
         assert_eq!(failed["state"], "failed");
         assert_eq!(failed["error"]["code"], "supervisorExited");
-        let (next, mut child) = admit(&file, &document, &revision, false).unwrap();
+        let (next, mut child) = admit(&file, &document, &revision, false, false).unwrap();
         assert_ne!(first["runId"], next["runId"]);
         child.wait().unwrap();
         fs::remove_dir_all(directory).unwrap();
