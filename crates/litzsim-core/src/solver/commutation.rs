@@ -1,6 +1,6 @@
 //! Natural exits of a frozen rectifier mode. Trial assembly never runs the
 //! active-set iteration or accepts a storage history.
-use super::constitutive::{Dynamics, assemble_exact};
+use super::constitutive::assemble_exact;
 use super::right_limit::{Row, insert, rectifier_margin as margin};
 use super::{Device, Kind, Node, Sample, Variable, same_clock_time, switch_sign};
 use num_rational::BigRational as Q;
@@ -28,8 +28,31 @@ pub(super) fn next_probe(left: f64, right: f64, before: f64, after: f64) -> f64 
 
 fn rows(devices: &[Device<'_>], n: usize, sample: Sample) -> Vec<Row> {
     let mut m = vec![vec![Q::zero(); n + 1]; n];
-    assemble_exact(&mut m, devices, sample, &Dynamics::new(devices, n, sample));
+    assemble_exact(&mut m, devices, sample, None);
     m
+}
+
+// For a positive step from an event, keep the exact accepted storage RHS.
+fn rows_from(
+    devices: &[Device<'_>],
+    n: usize,
+    sample: Sample,
+    previous: Option<&Root>,
+) -> Vec<Row> {
+    let mut matrix = rows(devices, n, sample);
+    if let Some(root) = previous {
+        for d in devices {
+            if let Some(storage) = d.storage() {
+                let value = root.storage(d).expect("storage coordinate");
+                matrix[d.branch()][n] = match storage.variable {
+                    Variable::Current if sample.h == 0.0 => -value,
+                    Variable::Current => q(storage.scale) / q(sample.h) * value,
+                    Variable::Voltage => -value,
+                };
+            }
+        }
+    }
+    matrix
 }
 
 fn solve(m: Vec<Row>) -> Option<Row> {
@@ -80,7 +103,7 @@ struct Expansion {
 // For storage, multiply each inductive BE row by h. The resulting pencil
 // is linear in h. An affine solution is certified by substitution: its
 // quadratic coefficient must vanish in every storage row.
-fn expansion(devices: &[Device<'_>], n: usize) -> Option<Expansion> {
+fn expand_from(devices: &[Device<'_>], n: usize, previous: Option<&Root>) -> Option<Expansion> {
     let mut frequency = None;
     for d in devices {
         if let Kind::Sine(a, f) = d.kind
@@ -96,7 +119,7 @@ fn expansion(devices: &[Device<'_>], n: usize) -> Option<Expansion> {
         time: 0.0,
         ..Sample::step(1.0, 0.0)
     };
-    let mut matrix = rows(devices, n, anchor);
+    let mut matrix = rows_from(devices, n, anchor, previous);
     let mut base = solve(matrix.clone())?;
     for row in &mut matrix {
         row[n] = Q::zero();
@@ -143,19 +166,31 @@ fn expansion(devices: &[Device<'_>], n: usize) -> Option<Expansion> {
     })
 }
 
+// The center orders monotone half-periods; the oriented sine orders points
+// within one half-period without converting the physical phase to a clock.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct SinePosition {
+    center: Q,
+    oriented: Q,
+}
+
 pub(super) struct Root {
     pub(super) lo: f64,
     pub(super) hi: f64,
     pub(super) branches: Vec<usize>,
     pub(super) left: Row,
     elapsed: Q,
+    display_time: f64,
+    position: Option<SinePosition>,
+    quadratures: Vec<(usize, Q)>,
+    pub(super) right: Vec<f64>,
     // Exact shared phase coordinate and its signed cosine at a source event.
     phase: Option<(f64, Q, f64)>,
 }
 
 impl Root {
     pub(super) fn display(&self, boundary: f64) -> f64 {
-        let middle = self.lo + (self.hi - self.lo) * 0.5;
+        let middle = self.display_time;
         if same_clock_time(middle, boundary) {
             boundary
         } else {
@@ -171,7 +206,7 @@ impl Root {
             }
         })
     }
-    pub(super) fn source(&self, d: &Device<'_>, start: f64) -> Option<(Q, Q)> {
+    pub(super) fn source(&self, d: &Device<'_>) -> Option<(Q, Q)> {
         let Kind::Sine(a, f) = d.kind else {
             return None;
         };
@@ -182,9 +217,16 @@ impl Root {
                 // already carries the source RHS in its frozen port row.
                 let value =
                     voltage(d, &self.left) - q(d.series_resistance) * &self.left[d.branch()];
-                let cycles = (q(start) + &self.elapsed) * q(f);
-                let phase = float(&(&cycles - cycles.round())) * TAU;
-                Some((value, q(a) * q(phase.cos())))
+                let quadrature = if a == 0.0 || f == 0.0 {
+                    q(a)
+                } else {
+                    self.quadratures
+                        .iter()
+                        .find(|(k, _)| *k == d.branch())?
+                        .1
+                        .clone()
+                };
+                Some((value, quadrature))
             }
         }
     }
@@ -254,16 +296,27 @@ fn sine_exit(
     frequency: f64,
     target: &Q,
     descending: bool,
-) -> Option<(f64, f64)> {
+    after: Option<&SinePosition>,
+) -> Option<(f64, f64, SinePosition)> {
     let f = q(frequency);
     let from = q(start) * &f;
     let to = q(end) * &f;
     let offset = if descending { q(0.5) } else { Q::zero() };
     let quarter = q(0.25);
-    let center = (&from - &offset + &quarter).floor() + offset;
+    let mut center = (&from - &offset + &quarter).floor() + &offset;
+    if let Some(previous) = after {
+        center = center.max((&previous.center - &offset).ceil() + &offset);
+    }
     // If the exit of the active monotone piece already passed, the next
     // descending-margin piece contains the first possible exit.
     for middle in [center.clone(), center + Q::one()] {
+        let position = SinePosition {
+            center: middle.clone(),
+            oriented: if descending { -target } else { target.clone() },
+        };
+        if after.is_some_and(|old| position <= *old) {
+            continue;
+        }
         let left = from.clone().max(&middle - &quarter);
         let right = to.clone().min(&middle + &quarter);
         if left >= right {
@@ -292,25 +345,34 @@ fn sine_exit(
                 hi = t;
             }
         }
-        return Some((lo, hi));
+        return Some((lo, hi, position));
     }
     None
 }
 
 impl Expansion {
-    fn exit(&self, devices: &[Device<'_>], j: usize, start: f64, end: f64) -> Option<Root> {
+    fn exit_after(
+        &self,
+        devices: &[Device<'_>],
+        j: usize,
+        start: f64,
+        end: f64,
+        previous: Option<&Root>,
+    ) -> Option<Root> {
         let d = &devices[j];
         let g = margin(d, &self.gain);
         if g.is_zero() {
             return None;
         }
         let coordinate = -margin(d, &self.base) / &g;
-        let (lo, hi, elapsed, phase) = match self.coordinate {
+        let (lo, hi, elapsed, phase, position) = match self.coordinate {
             Coordinate::Elapsed => {
                 if g.is_positive() || coordinate <= Q::zero() {
                     return None;
                 }
-                let t = q(start) + &coordinate;
+                let elapsed =
+                    previous.map_or_else(Q::zero, |root| root.elapsed.clone()) + &coordinate;
+                let t = q(start) + &elapsed;
                 if t > q(end) {
                     return None;
                 }
@@ -319,7 +381,8 @@ impl Expansion {
                 (
                     if rounded > t { near.next_down() } else { near },
                     if rounded < t { near.next_up() } else { near },
-                    coordinate.clone(),
+                    elapsed,
+                    None,
                     None,
                 )
             }
@@ -332,13 +395,21 @@ impl Expansion {
                 let cosine = float(&(Q::one() - &coordinate * &coordinate))
                     .sqrt()
                     .copysign(if g.is_positive() { -1.0 } else { 1.0 });
-                let (lo, hi) = sine_exit(start, end, f, &coordinate, g.is_positive())?;
+                let (lo, hi, position) = sine_exit(
+                    start,
+                    end,
+                    f,
+                    &coordinate,
+                    g.is_positive(),
+                    previous.and_then(|r| r.position.as_ref()),
+                )?;
                 let time = (q(lo) + q(hi)) / q(2.0);
                 (
                     lo,
                     hi,
                     time - q(start),
                     Some((f, coordinate.clone(), cosine)),
+                    Some(position),
                 )
             }
         };
@@ -355,67 +426,259 @@ impl Expansion {
             left,
             elapsed,
             phase,
+            display_time: lo + (hi - lo) * 0.5,
+            position,
+            quadratures: Vec::new(),
+            right: Vec::new(),
         })
     }
 }
 
-pub(super) fn earliest(
+/// A general overlap with no unique certified event equality has no known
+/// physical order. Return the common bracket to the caller; never use part IDs
+/// or a clock midpoint to invent intermediate states.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Unresolved {
+    pub(super) lo: f64,
+    pub(super) hi: f64,
+}
+
+/// Return one display group in physical order. Each root carries its previous
+/// mode's left solution, the branches to toggle and the certified right solve.
+/// Supply None for a fresh accepted interval. After consuming the group in
+/// order, pass the last root as resume, the updated mode and the
+/// original interval origin. This excludes all already-consumed exact phases.
+/// General exits consume their strict witness bracket; resume evaluates the
+/// post-event trial at its upper witness from the event history. General ordering
+/// inside that bracket is limited to one uniquely certified shared state.
+/// Binary64 display time is never the progress cursor within a group.
+/// In a storage-free sine network B selectable branches give at most 2^B
+/// frozen modes. Each mode has at most B exits on each monotone half-period.
+/// A strictly increasing (half-period, oriented sine) visits each at most once.
+/// For DC affine continuations there are M <= 2^B modes. Each admits at most
+/// one affine storage velocity: incremental passivity bounds the distance of
+/// any two fixed-mode affine solutions, ruling out different linear slopes.
+/// With ideal diodes the flow is still contractive in the storage-energy norm.
+/// At a change of velocity the speed strictly decreases (compare time-shifted
+/// trajectories across the corner). On each of at most M constant-velocity
+/// segments each of M modes has at most B isolated affine exits (M*M*B).
+/// An uncertified continuation is reported explicitly; no iteration cap
+/// substitutes for a phase comparison or decides a physical mode.
+pub(super) fn event_sequence(
     devices: &[Device<'_>],
     size: usize,
     start: f64,
     end: f64,
     accepted: &[f64],
-) -> Option<Root> {
+    resume: Option<&Root>,
+) -> Result<Vec<Root>, Unresolved> {
+    let mut events: Vec<Root> = Vec::new();
     if end <= start || !devices.iter().any(|d| switch_sign(d).is_some()) {
-        return None;
+        return Ok(events);
     }
-    let model = expansion(devices, size);
-    let mut candidates: Vec<_> = devices
-        .iter()
-        .enumerate()
-        .filter(|(_, d)| switch_sign(d).is_some())
-        .filter_map(|(j, _)| match &model {
-            Some(m) => m.exit(devices, j, start, end),
-            None => general_exit(devices, size, j, start, end, accepted),
-        })
-        .collect();
-    // All candidates containing the earliest upper endpoint share a time.
-    // A chain of pairwise overlaps need not have a common intersection.
-    let hi = candidates.iter().map(|r| r.hi).min_by(f64::total_cmp)?;
-    candidates.retain(|r| r.lo <= hi);
-    let mut event = candidates.pop()?;
-    let common_state = candidates
-        .iter()
-        .all(|r| r.left == event.left && r.elapsed == event.elapsed && r.phase == event.phase);
-    event.hi = hi;
-    for r in candidates {
-        event.lo = event.lo.max(r.lo);
-        event.branches.extend(r.branches);
+    let mut mode = devices.to_vec();
+    let mut window: Option<(f64, f64)> = None;
+    loop {
+        let previous = events.last().or(resume);
+        let model = expand_from(&mode, size, previous);
+        let general_start = previous.map_or(start, |r| r.hi);
+        if model.is_none() && general_start >= end {
+            break;
+        }
+        let history = previous.map_or_else(Q::zero, |r| r.elapsed.clone());
+        let witness = if model.is_none() {
+            if let Some(cursor) = previous {
+                let h = float(&(q(general_start) - q(start) - &history));
+                let unresolved = Unresolved {
+                    lo: cursor.lo,
+                    hi: cursor.hi,
+                };
+                let x = if h > 0.0 {
+                    solve(rows_from(
+                        &mode,
+                        size,
+                        Sample {
+                            h,
+                            ..Sample::step(general_start, start)
+                        },
+                        previous,
+                    ))
+                    .ok_or(unresolved)?
+                } else {
+                    cursor.right.iter().copied().map(q).collect()
+                };
+                if mode
+                    .iter()
+                    .filter(|d| switch_sign(d).is_some())
+                    .any(|d| margin(d, &x).is_negative())
+                {
+                    // No strict post-transition witness before this violation.
+                    return Err(unresolved);
+                }
+                x
+            } else {
+                accepted.iter().copied().map(q).collect()
+            }
+        } else {
+            Vec::new()
+        };
+        let mut roots: Vec<_> = mode
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| switch_sign(d).is_some())
+            .filter_map(|(j, _)| match &model {
+                Some(m) => m.exit_after(&mode, j, start, end, previous),
+                None => general_exit(&mode, size, j, start, end, &witness, previous),
+            })
+            .collect();
+        if let Some((lo, hi)) = window {
+            roots.retain(|r| r.lo <= hi && lo <= r.hi);
+        }
+        let Some(hi) = roots.iter().map(|r| r.hi).min_by(f64::total_cmp) else {
+            break;
+        };
+        roots.retain(|r| r.lo <= hi);
+        let lo = roots.iter().map(|r| r.lo).max_by(f64::total_cmp).unwrap();
+        let clock = *window.get_or_insert((lo, hi));
+        roots.sort_by(|a, b| {
+            a.position
+                .cmp(&b.position)
+                .then_with(|| a.elapsed.cmp(&b.elapsed))
+                // Equivalent general equalities may have distinct witnesses.
+                // Pick a reproducible bracket even when their states agree.
+                .then_with(|| a.hi.total_cmp(&b.hi))
+                .then_with(|| b.lo.total_cmp(&a.lo))
+        });
+        // After committing a physical transition, replay the rest in strict
+        // phase order. Re-coalescing the suffix could hide a re-entry of the
+        // branch just switched off. Exactly coincident phases remain atomic.
+        if !events.is_empty() && model.is_some() {
+            let first = &roots[0];
+            let simultaneous = roots
+                .iter()
+                .take_while(|r| r.position == first.position && r.elapsed == first.elapsed)
+                .count();
+            roots.truncate(simultaneous);
+        }
+        let mut root = select_event(roots, &mode, size, model.is_some(), Unresolved { lo, hi })?;
+        for &j in &root.branches {
+            mode[j].conducting = !mode[j].conducting;
+        }
+        root.display_time = clock.0 + (clock.1 - clock.0) * 0.5;
+        events.push(root);
+        if model.is_none() {
+            break;
+        }
     }
-    event.branches.sort_unstable();
-    if !common_state {
-        // Distinct equalities in one clock interval: keep actual margins at
-        // the common upper endpoint. The right-limit solve certifies the mode.
-        event.elapsed = q(hi) - q(start);
-        event.left = solve(rows(devices, size, Sample::step(hi, start)))?;
-        event.phase = None;
-    }
-    Some(event)
+    Ok(events)
 }
 
+fn select_event(
+    mut roots: Vec<Root>,
+    mode: &[Device<'_>],
+    size: usize,
+    analytic: bool,
+    unresolved: Unresolved,
+) -> Result<Root, Unresolved> {
+    let branches: Vec<_> = roots.iter().map(|r| r.branches[0]).collect();
+    let mut certified = None;
+    // Latest feasible equality coalesces monotone exits. For a general
+    // group there is no analytic order; only one distinct shared state
+    // may be certified, otherwise report the unresolved bracket.
+    for (i, r) in roots.iter().enumerate().rev() {
+        if branches
+            .iter()
+            .any(|&j| margin(&mode[j], &r.left).is_positive())
+        {
+            continue;
+        }
+        if let Some(right) = certify(mode, size, r, &branches) {
+            if analytic {
+                certified = Some((i, right));
+                break;
+            }
+            if let Some((old, _)) = &certified {
+                let other: &Root = &roots[*old];
+                if other.left != r.left
+                    || other.elapsed != r.elapsed
+                    || other.quadratures != r.quadratures
+                {
+                    return Err(unresolved);
+                }
+            }
+            certified = Some((i, right));
+        }
+    }
+    let (index, right, mut changes) = if let Some((i, right)) = certified {
+        (i, right, branches)
+    } else {
+        if !analytic {
+            return Err(unresolved);
+        }
+        let first = &roots[0];
+        let changes: Vec<_> = roots
+            .iter()
+            .take_while(|r| r.position == first.position && r.elapsed == first.elapsed)
+            .map(|r| r.branches[0])
+            .collect();
+        let right = certify(mode, size, first, &changes).ok_or(unresolved)?;
+        (0, right, changes)
+    };
+    let mut root = roots.swap_remove(index);
+    changes.sort_unstable();
+    root.branches = changes;
+    root.right = right;
+    Ok(root)
+}
+
+fn certify(mode: &[Device<'_>], n: usize, root: &Root, branches: &[usize]) -> Option<Vec<f64>> {
+    let mut right = mode.to_vec();
+    for &j in branches {
+        right[j].conducting = !right[j].conducting;
+    }
+    let at = root.lo + (root.hi - root.lo) * 0.5;
+    match super::right_limit::candidate_at(
+        &right,
+        &mut super::System::new(n),
+        Sample::step(at, at),
+        false,
+        Some(root),
+    ) {
+        super::right_limit::Candidate::Valid { values, .. } => Some(values),
+        _ => None,
+    }
+}
+
+// The general circuit uses binary64 source evaluations. Its root is bounded
+// by strict positive and negative witnesses. The real-source time error scales
+// as source error / margin slope and can exceed 1 ps in a slow beat. The 1 ps
+// acceptance limit applies to the specified benchmarks; display the midpoint.
 fn general_exit(
     devices: &[Device<'_>],
     n: usize,
     j: usize,
     start: f64,
     end: f64,
-    accepted: &[f64],
+    witness: &Row,
+    previous: Option<&Root>,
 ) -> Option<Root> {
     let d = &devices[j];
-    let mut lo = start;
+    let mut lo = previous.map_or(start, |r| r.hi);
+    let history = previous.map_or_else(Q::zero, |r| r.elapsed.clone());
     let mut hi = end;
-    let mut a: Row = accepted.iter().copied().map(q).collect();
-    let trial = |t| solve(rows(devices, n, Sample::step(t, start)));
+    let mut a = witness.clone();
+    let trial = |t| {
+        let h = float(&(q(t) - q(start) - &history));
+        solve(rows_from(
+            devices,
+            n,
+            Sample {
+                h,
+                ..Sample::step(t, start)
+            },
+            previous,
+        ))
+    };
     let mut b = trial(end)?;
     let mut before = margin(d, &a);
     let mut after = margin(d, &b);
@@ -499,48 +762,60 @@ fn general_exit(
         .zip(b)
         .map(|(l, r)| l + (r - l) * &weight)
         .collect();
-    // Restore unrelated histories and excitations at the same sub-ULP time.
-    // Superposition checks dependency against the actual event row. Only
-    // residuals in its null space can be corrected independently.
-    let sample = Sample {
-        time: float(&(q(start) + &elapsed)),
-        h: float(&elapsed),
-        ..Sample::step(hi, start)
-    };
-    let matrix = rows(devices, n, sample);
-    let mut corrections = std::collections::BTreeMap::<(bool, u64), Row>::new();
-    for device in devices {
-        let key = match device.kind {
-            Kind::Sine(_, f) => (true, f.to_bits()),
-            Kind::Storage(_) => (false, device.branch() as u64),
-            _ => continue,
-        };
-        let k = device.branch();
-        let row = &matrix[k];
-        let mut residual = super::right_limit::dot(&row[..n], &left) + &row[n];
-        if let Kind::Sine(amplitude, frequency) = device.kind {
-            let cycles = (q(start) + &elapsed) * q(frequency);
-            let phase = TAU * float(&(&cycles - cycles.round()));
-            residual = voltage(device, &left)
-                - q(device.series_resistance) * &left[k]
-                - q(amplitude) * q(phase.sin());
+    // Restore unrelated storage rows at the sub-clock step length. Their
+    // unit-RHS responses have zero source voltage and must leave the event
+    // equality invariant. Source excitations never need a second evaluation.
+    if devices.iter().any(|d| d.storage().is_some()) {
+        let mut passive = devices.to_vec();
+        for d in &mut passive {
+            if matches!(d.kind, Kind::Sine(..)) {
+                d.kind = Kind::Dc(0.0);
+            }
         }
-        if !residual.is_zero() {
-            corrections.entry(key).or_insert_with(|| vec![Q::zero(); n])[k] = residual;
-        }
-    }
-    for correction in corrections.into_values() {
-        let mut equations = matrix.clone();
-        for (row, value) in equations.iter_mut().zip(correction) {
-            row[n] = value;
-        }
-        let response = solve(equations)?;
-        if margin(d, &response).is_zero() {
-            for (v, delta) in left.iter_mut().zip(response) {
-                *v += delta;
+        let matrix = rows_from(
+            &passive,
+            n,
+            Sample {
+                h: float(&(&elapsed - &history)),
+                ..Sample::step(hi, start)
+            },
+            previous,
+        );
+        for d_storage in devices.iter().filter(|d| d.storage().is_some()) {
+            let k = d_storage.branch();
+            let residual = super::right_limit::dot(&matrix[k][..n], &left) + &matrix[k][n];
+            if residual.is_zero() {
+                continue;
+            }
+            let mut response_rows = matrix.clone();
+            for row in &mut response_rows {
+                row[n] = Q::zero();
+            }
+            response_rows[k][n] = residual;
+            let response = solve(response_rows)?;
+            if margin(d, &response).is_zero() {
+                for (v, delta) in left.iter_mut().zip(response) {
+                    *v += delta;
+                }
             }
         }
     }
+    // Use the same two binary64 source phases and the same interpolation
+    // weight for quadrature as for the source voltage in the MNA port rows.
+    let quadratures = devices
+        .iter()
+        .filter_map(|d| {
+            let Kind::Sine(amplitude, frequency) = d.kind else {
+                return None;
+            };
+            let quad = |t: f64| q(amplitude * (TAU * t * frequency).cos());
+            let l = previous
+                .filter(|r| q(start) + &r.elapsed == q(lo))
+                .and_then(|r| r.source(d))
+                .map_or_else(|| quad(lo), |(_, c)| c);
+            Some((d.branch(), &l + (quad(hi) - &l) * &weight))
+        })
+        .collect();
     Some(Root {
         lo,
         hi,
@@ -548,6 +823,10 @@ fn general_exit(
         left,
         elapsed,
         phase: None,
+        display_time: lo + (hi - lo) * 0.5,
+        position: None,
+        quadratures,
+        right: Vec::new(),
     })
 }
 #[cfg(test)]

@@ -133,7 +133,7 @@ pub(super) fn candidate_at(
     system: &mut System,
     sample: Sample,
     observe_rows: bool,
-    event: Option<(&super::commutation::Root, f64)>,
+    event: Option<&super::commutation::Root>,
 ) -> Candidate {
     let n = system.rhs.len();
     for device in devices {
@@ -159,17 +159,15 @@ pub(super) fn candidate_at(
     // Converting an already summed f64 nodal diagonal to a rational would
     // turn cancellation/roundoff into a false exact rank certificate.
     let mut equations = vec![zero(n + d); n];
-    assemble_exact(&mut equations, devices, sample, &model);
+    assemble_exact(&mut equations, devices, sample, Some(&model));
     if let Err(group) = voltage::reconcile(devices, sample, nodes, n, &mut equations, |d| {
-        let (root, start) = event?;
+        let root = event?;
         if d.series_resistance != 0.0
             || !(matches!(d.kind, Kind::Sine(..)) || d.held_voltage(sample).is_some())
         {
             return None;
         }
-        root.source(d, start)
-            .map(|(v, _)| v)
-            .or_else(|| root.storage(d))
+        root.source(d).map(|(v, _)| v).or_else(|| root.storage(d))
     }) {
         return Candidate::VoltageConflict(group);
     }

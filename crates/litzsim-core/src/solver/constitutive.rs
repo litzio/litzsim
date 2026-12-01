@@ -259,6 +259,9 @@ impl Scalar for Q {
 
 trait Matrix {
     type Value: Scalar;
+    fn state_supplies_rhs(&self, _branch: usize) -> bool {
+        false
+    }
     fn add(&mut self, i: Node, j: Node, v: Self::Value);
     fn rhs(&mut self, branch: usize, value: Self::Value);
 }
@@ -279,6 +282,9 @@ struct ExactMatrix<'a> {
 }
 impl Matrix for ExactMatrix<'_> {
     type Value = Q;
+    fn state_supplies_rhs(&self, branch: usize) -> bool {
+        self.states.get(branch).copied().flatten().is_some()
+    }
     fn add(&mut self, i: Node, j: Node, v: Q) {
         if let (Some(i), Some(j)) = (i, j) {
             self.rows[i][j] += v;
@@ -286,7 +292,7 @@ impl Matrix for ExactMatrix<'_> {
     }
     fn rhs(&mut self, branch: usize, value: Q) {
         let n = self.rows.len();
-        if let Some(k) = self.states[branch] {
+        if let Some(k) = self.states.get(branch).copied().flatten() {
             self.rows[branch][n + k] = -Q::one();
         } else {
             self.rows[branch][n] = -value;
@@ -313,7 +319,8 @@ fn assemble<M: Matrix>(matrix: &mut M, device: &Device<'_>, sample: Sample) {
             let k = Some(branch.index);
             matrix.add(p, k, raw(1.0));
             matrix.add(n, k, raw(-1.0));
-            let (voltage, coefficient, rhs) = branch.backward_euler::<M::Value>(sample);
+            let (voltage, coefficient, rhs) =
+                branch.backward_euler::<M::Value>(sample, matrix.state_supplies_rhs(branch.index));
             if voltage {
                 matrix.add(k, p, raw(1.0));
                 matrix.add(k, n, raw(-1.0));
@@ -331,7 +338,7 @@ impl Branch {
         self,
         time: f64,
         n: usize,
-        event: Option<(&super::commutation::Root, f64, &Device<'_>)>,
+        event: Option<(&super::commutation::Root, &Device<'_>)>,
         initial: &mut Vec<Q>,
         terms: &mut Vec<(usize, Node, Q)>,
     ) -> Option<usize> {
@@ -344,7 +351,7 @@ impl Branch {
             }) => {
                 initial.push(
                     event
-                        .and_then(|(e, _, d)| e.storage(d))
+                        .and_then(|(e, d)| e.storage(d))
                         .unwrap_or_else(|| Q::raw(value)),
                 );
                 let gain = Q::raw(scale).recip();
@@ -360,15 +367,15 @@ impl Branch {
                 amplitude,
                 frequency,
             } => {
-                let (value, quadrature) = event
-                    .and_then(|(e, start, d)| e.source(d, start))
-                    .unwrap_or_else(|| {
-                        let phase = std::f64::consts::TAU * time * frequency;
-                        (
-                            Q::raw(sine_voltage(amplitude, frequency, time)),
-                            Q::raw(amplitude * phase.cos()),
-                        )
-                    });
+                let (value, quadrature) = if let Some((e, d)) = event {
+                    e.source(d).expect("event contains each sine source")
+                } else {
+                    let phase = std::f64::consts::TAU * time * frequency;
+                    (
+                        Q::raw(sine_voltage(amplitude, frequency, time)),
+                        Q::raw(amplitude * phase.cos()),
+                    )
+                };
                 initial.extend([value, quadrature]);
                 let omega = Q::raw(std::f64::consts::TAU * frequency);
                 terms.push((k, Some(n + k + 1), omega.clone()));
@@ -379,7 +386,7 @@ impl Branch {
         Some(k)
     }
 
-    fn backward_euler<S: Scalar>(self, sample: Sample) -> (bool, S, S) {
+    fn backward_euler<S: Scalar>(self, sample: Sample, state_supplies_rhs: bool) -> (bool, S, S) {
         let raw = S::raw;
         match self.law {
             Law::Open => (false, raw(1.0), raw(0.0)),
@@ -391,7 +398,11 @@ impl Branch {
             } => (
                 true,
                 -raw(self.series),
-                raw(sine_voltage(amplitude, frequency, sample.time)),
+                if state_supplies_rhs {
+                    raw(0.0)
+                } else {
+                    raw(sine_voltage(amplitude, frequency, sample.time))
+                },
             ),
             Law::Storage(storage) => storage.companion(sample).row(storage.state, self.series),
         }
@@ -405,11 +416,11 @@ pub(super) fn assemble_exact(
     rows: &mut [Vec<Q>],
     devices: &[Device<'_>],
     sample: Sample,
-    model: &Dynamics,
+    model: Option<&Dynamics>,
 ) {
     let mut matrix = ExactMatrix {
         rows,
-        states: &model.states,
+        states: model.map_or(&[], |m| m.states.as_slice()),
     };
     for device in devices {
         assemble(&mut matrix, device, sample);
@@ -423,15 +434,11 @@ pub(super) struct Dynamics {
 }
 
 impl Dynamics {
-    pub(super) fn new(devices: &[Device<'_>], n: usize, sample: Sample) -> Self {
-        Self::at(devices, n, sample, None)
-    }
-
     pub(super) fn at(
         devices: &[Device<'_>],
         n: usize,
         sample: Sample,
-        event: Option<(&super::commutation::Root, f64)>,
+        event: Option<&super::commutation::Root>,
     ) -> Self {
         let mut initial = vec![Q::one()];
         let mut states = vec![None; n];
@@ -446,7 +453,7 @@ impl Dynamics {
                     states[branch.index] = branch.initial_states(
                         sample.time,
                         n,
-                        event.map(|(root, start)| (root, start, device)),
+                        event.map(|root| (root, device)),
                         &mut initial,
                         &mut terms,
                     );
@@ -485,11 +492,11 @@ mod tests {
             law: Law::Storage(Storage::new(Variable::Current, 1.0, 0.0)),
         };
         let sample = Sample::step(3.0, 0.0);
-        let (voltage, coefficient, rhs) = branch.backward_euler::<f64>(sample);
+        let (voltage, coefficient, rhs) = branch.backward_euler::<f64>(sample, false);
         assert!(voltage);
         assert_eq!(coefficient.to_bits(), (-1.0_f64 / 3.0).to_bits());
         assert_eq!(rhs.to_bits(), (-0.0_f64).to_bits());
-        let (voltage, coefficient, rhs) = branch.backward_euler::<Q>(sample);
+        let (voltage, coefficient, rhs) = branch.backward_euler::<Q>(sample, false);
         assert!(voltage);
         assert_eq!(coefficient, Q::new((-1).into(), 3.into()));
         assert!(rhs.is_zero());
