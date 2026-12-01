@@ -1,7 +1,10 @@
 //! Transient modified nodal analysis for the LitzSim circuit document.
 
 mod control;
+mod potential;
 mod preview;
+mod rectifiers;
+mod right_limit;
 
 pub(crate) use control::{InheritedClock, inherited_clocks};
 pub use preview::{SourcePreview, source_preview};
@@ -18,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 type Node = Option<usize>; // Ground has no row or column.
 const CLOCK_EPSILON: f64 = 8.0 * f64::EPSILON;
 const SWITCH_EPSILON: f64 = 1e-12;
-/// Fraction of the next interval used to settle switch states at an edge.
+/// Fraction of the next interval used only to seed the edge topology.
 const EDGE_SETTLE: f64 = 1e-6;
 
 // Keep origin probes well below independently scheduled sub-picosecond
@@ -27,6 +30,11 @@ const MIN_ROOT_INTERVAL: f64 = 1.0 / (1_u64 << 60) as f64;
 
 fn right_probe_time(start: f64, scale: f64) -> f64 {
     start + MIN_ROOT_INTERVAL.max(2.0 * CLOCK_EPSILON * scale)
+}
+
+// #152 R1': inclusive relative comparison, with no absolute floor at zero.
+fn within_relative_tie(difference: f64, scale: f64) -> bool {
+    difference.abs() <= 1e-12 * scale
 }
 
 /// Treat roundoff-separated clock boundaries as one event.
@@ -110,7 +118,7 @@ pub fn warnings(document: &Document) -> Vec<Warning> {
             .map(|assembled| (assembled, step))
     });
     match assembled {
-        Ok(((mut devices, _, _), step)) => source_paths(&mut devices, step.applied_s),
+        Ok(((devices, _, _), step)) => source_paths(&devices, step.applied_s),
         Err(_) => Vec::new(), // The worker reports invalid circuits through the normal error path.
     }
 }
@@ -153,7 +161,7 @@ pub fn simulate_with_details(
     let (integration_step, divisions) =
         IntegrationStep::from_control(settings.time_step_s, control.as_ref());
     let step = integration_step.applied_s;
-    let warnings = source_paths(&mut devices, step);
+    let warnings = source_paths(&devices, step);
     let stop = settings.stop_time_s;
     let stride = settings
         .output_step_s
@@ -314,18 +322,21 @@ pub fn simulate_with_details(
                 solve_sample(&mut devices, &mut system, &clocks, sample)?;
             }
         }
-        let x = &system.rhs;
-        for device in &mut devices {
-            let branch = device.branch;
-            match &mut device.kind {
-                // Integrate the ideal capacitor voltage inside the ESR branch.
-                Kind::Capacitor(capacitance, history) => {
-                    *history += (h / *capacitance) * x[branch.expect("capacitor branch")];
+        if h > 0.0 {
+            let x = &system.rhs;
+            for device in &mut devices {
+                let branch = device.branch;
+                match &mut device.kind {
+                    Kind::Capacitor(c, stored) => {
+                        *stored += (h / *c) * x[branch.expect("capacitor branch")];
+                    }
+                    Kind::Inductor(_, stored) => *stored = x[branch.expect("inductor branch")],
+                    _ => {}
                 }
-                Kind::Inductor(_, history) => *history = x[device.branch.expect("inductor branch")],
-                _ => {}
             }
         }
+        system.commit_capacitor_voltages(&mut devices);
+        let x = &system.rhs;
         // An endpoint can represent the grid tick a few ULPs to either side.
         let on_grid = same_clock_time(time, grid_time(tick));
         let record = stride.is_none_or(|stride| on_grid && tick % stride == 0) || time == stop;
@@ -466,17 +477,22 @@ pub fn simulate_with_details(
                 h: 0.0,
                 interior: right,
                 interval_start: time,
-                initial: false,
             };
-            // With inductors as exact current sources an off diode can leave
-            // no path for them. A vanishing step first settles which diodes
-            // conduct; its values are not used.
-            let settle = Sample {
+            // Seed the right-limit topology as in existing edge recordings.
+            // Only switch labels survive. The h=0 solve independently checks
+            // the actual storage constraints even if the trial was singular.
+            let trial = Sample {
                 h: (next - time) * EDGE_SETTLE,
                 ..limit
             };
-            solve_sample(&mut devices, &mut system, &clocks, settle)?;
+            if solve_sample(&mut devices, &mut system, &clocks, trial).is_err() {
+                for (d, &(driven, conducting)) in devices.iter_mut().zip(&switches) {
+                    d.driven = driven;
+                    d.conducting = conducting;
+                }
+            }
             solve_sample(&mut devices, &mut system, &clocks, limit)?;
+            system.commit_capacitor_voltages(&mut devices);
             // Preserve the single final row for fixed PWM without control.
             if record && (!at_stop || timed_edge || active_control) {
                 push_row(
@@ -1000,14 +1016,12 @@ fn push_row(
 /// start and for the right limit at a switch edge, where inductors hold their
 /// current and capacitors their voltage. PWM states are those at `interior`.
 /// Time-controlled switches take the state after events at `interval_start`.
-/// `initial` applies the start-only capacitor rules.
 #[derive(Clone, Copy)]
 struct Sample {
     time: f64,
     h: f64,
     interior: f64,
     interval_start: f64,
-    initial: bool,
 }
 
 impl Sample {
@@ -1018,7 +1032,6 @@ impl Sample {
             h,
             interior: time - h / 2.0,
             interval_start: previous,
-            initial: h == 0.0,
         }
     }
 }
@@ -1215,13 +1228,6 @@ enum Gate {
     Comparator { output: usize, high: bool },
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum InitialCapacitor {
-    FixedVoltage,
-    ZeroCurrent,
-    SourceConflict,
-}
-
 #[derive(Clone)]
 struct Device<'a> {
     id: &'a str,
@@ -1231,7 +1237,6 @@ struct Device<'a> {
     branch: Option<usize>,
     record: Record,
     series_resistance: f64,
-    initial_capacitor: InitialCapacitor,
     driven: bool,
     conducting: bool,
 }
@@ -1247,6 +1252,31 @@ impl Device<'_> {
             Kind::Diode | Kind::Nmos(_) | Kind::TimedSwitch(_)
         ) && !self.driven
             && !self.conducting
+    }
+
+    // A wire-equivalent equation in this mode. A storage state or a
+    // time-varying source merely passing through zero is not a short.
+    fn is_ideal_short(&self) -> bool {
+        match self.kind {
+            Kind::Ammeter => true,
+            Kind::Diode | Kind::Nmos(_) | Kind::TimedSwitch(_) => !self.is_open_switch(),
+            Kind::Dc(0.0) | Kind::Sine(0.0, _) | Kind::Sine(_, 0.0) => {
+                self.series_resistance == 0.0
+            }
+            _ => false,
+        }
+    }
+
+    fn ideal_voltage(&self, sample: Sample) -> Option<f64> {
+        match self.kind {
+            _ if self.is_ideal_short() => Some(0.0),
+            Kind::Dc(v) if self.series_resistance == 0.0 => Some(v),
+            Kind::Sine(a, f) if self.series_resistance == 0.0 => {
+                Some(sine_voltage(a, f, sample.time))
+            }
+            Kind::Capacitor(_, v) if sample.h == 0.0 && self.series_resistance == 0.0 => Some(v),
+            _ => None,
+        }
     }
 
     fn voltage(&self, x: &[f64]) -> f64 {
@@ -1437,7 +1467,6 @@ fn assemble<'a>(
             branch,
             record,
             series_resistance,
-            initial_capacitor: InitialCapacitor::FixedVoltage,
             driven: false,
             conducting: false,
         });
@@ -1447,7 +1476,7 @@ fn assemble<'a>(
 
 /// Follow unbranched series resistors and ideal ammeters on either side of a
 /// capacitor, then look for a voltage source across the resulting node pair.
-fn source_paths(devices: &mut [Device<'_>], step: f64) -> Vec<Warning> {
+fn source_paths(devices: &[Device<'_>], step: f64) -> Vec<Warning> {
     let mut attached = BTreeMap::<Node, Vec<usize>>::new();
     let mut sources = BTreeMap::<(Node, Node), Vec<usize>>::new();
     for (index, device) in devices.iter().enumerate() {
@@ -1464,7 +1493,7 @@ fn source_paths(devices: &mut [Device<'_>], step: f64) -> Vec<Warning> {
     let mut warnings = Vec::new();
     for index in 0..devices.len() {
         let cap = &devices[index];
-        let Kind::Capacitor(capacitance, initial) = cap.kind else {
+        let Kind::Capacitor(capacitance, _) = cap.kind else {
             continue;
         };
         let mut resistance = cap.series_resistance;
@@ -1504,18 +1533,6 @@ fn source_paths(devices: &mut [Device<'_>], step: f64) -> Vec<Warning> {
                 time_constant_s: time_constant,
                 time_step_s: step,
             });
-        }
-        if resistance == 0.0 {
-            let aligned_dc = match source.kind {
-                Kind::Dc(voltage) if p == source.p => initial == voltage,
-                Kind::Dc(voltage) => initial == -voltage,
-                _ => false,
-            };
-            devices[index].initial_capacitor = if aligned_dc {
-                InitialCapacitor::ZeroCurrent
-            } else {
-                InitialCapacitor::SourceConflict
-            };
         }
     }
     warnings
@@ -1594,7 +1611,7 @@ fn solve_sample(
     clocks: &[Clock<'_>],
     sample: Sample,
 ) -> Result<(), Error> {
-    let Sample { time, interior, .. } = sample;
+    let interior = sample.interior;
     let mut turned_on = false;
     for device in devices.iter_mut() {
         let driven = match device.kind {
@@ -1609,118 +1626,334 @@ fn solve_sample(
             device.conducting = false;
         }
     }
-    let mut tried_diodes = BTreeSet::new();
-    let mut open_inductors = BTreeSet::new();
+    let groups = system.rectifiers.take().unwrap_or_else(|| {
+        let groups = rectifiers::groups(devices);
+        system.contracted_nodes = groups
+            .iter()
+            .flat_map(rectifiers::Group::interior_nodes)
+            .collect();
+        groups
+    });
+    let result = if groups.is_empty() {
+        solve_fixed(devices, system, sample, turned_on, &groups)
+    } else {
+        let mut reduced = devices.to_vec();
+        for group in &groups {
+            group.reduce(devices, &mut reduced);
+        }
+        solve_fixed(&mut reduced, system, sample, turned_on, &groups).map(|()| {
+            for (device, solved) in devices.iter_mut().zip(&reduced) {
+                device.conducting = solved.conducting;
+            }
+            for group in &groups {
+                group.restore(devices, &reduced, &mut system.rhs);
+            }
+        })
+    };
+    system.rectifiers = Some(groups);
+    result
+}
+
+fn solve_fixed(
+    devices: &mut [Device<'_>],
+    system: &mut System,
+    sample: Sample,
+    turned_on: bool,
+    rectifiers: &[rectifiers::Group],
+) -> Result<(), Error> {
+    system.capacitor_voltages.clear();
+    let mut failed_column = 0;
+    let mut mna_candidate = false;
     for iteration in 0..=32 {
         system.clear();
         for device in devices.iter() {
-            stamp(system, device, sample, &open_inductors);
+            stamp(system, device, sample);
         }
         if let Err(column) = system.solve() {
-            // A newly driven channel can short a voltage source through a
-            // previously conducting ideal diode. Release that state once.
+            failed_column = column;
             if turned_on && iteration == 0 && devices.iter().any(|d| d.conducting) {
-                for device in devices.iter_mut() {
-                    device.conducting = false;
+                for d in devices.iter_mut() {
+                    d.conducting = false;
                 }
                 continue;
             }
-            match resolve_zero_pivot(
-                devices,
-                column,
-                sample,
-                clocks,
-                &tried_diodes,
-                &open_inductors,
-            )? {
-                InitialReturn::Diode(index) => {
-                    tried_diodes.insert(index);
-                    devices[index].conducting = true;
-                }
-                InitialReturn::OpenInductor(branch) => {
-                    open_inductors.insert(branch);
-                }
-            }
-            continue;
+            break;
         }
         if system.rhs.iter().any(|v| !v.is_finite()) {
             return Err(Error::new(
                 "simulationFailed",
-                format!("Non-finite circuit solution at {time} s"),
+                format!("Non-finite circuit solution at {} s", sample.time),
             ));
         }
-        let changed = devices
+        if devices
             .iter_mut()
-            .any(|device| update_switch(device, &system.rhs));
-        if !changed {
-            if !open_inductors.is_empty()
-                && let Some(device) = devices.iter().find(|device| {
-                    device.branch.is_some_and(|branch| {
-                        open_inductors.contains(&branch) && system.rhs[branch] != 0.0
-                    })
-                })
-            {
-                return Err(Error::invalid(
-                    device.id,
-                    "Initial open-inductor state cannot satisfy the specified zero current",
-                ));
-            }
+            .any(|device| update_switch(device, &system.rhs))
+        {
+            continue;
+        }
+        // If the BE state update loses its relative resolution to cancellation,
+        // use the existing exact candidate before rounding the new voltage.
+        if sample.h > 0.0
+            && devices.iter().any(|d| {
+                let Kind::Capacitor(c, stored) = d.kind else {
+                    return false;
+                };
+                if d.series_resistance != 0.0 {
+                    return false;
+                }
+                let delta = (sample.h / c) * system.rhs[d.branch()];
+                let roundoff = f64::EPSILON * stored.abs().max(delta.abs());
+                !within_relative_tie(roundoff, (stored + delta).abs())
+            })
+        {
+            mna_candidate = true;
+            break;
+        }
+        let ties: Vec<_> = devices
+            .iter()
+            .enumerate()
+            .filter_map(|(index, device)| {
+                let sign = switch_sign(device)?;
+                let margin = if device.conducting {
+                    system.rhs[device.branch()]
+                } else {
+                    -device.voltage(&system.rhs)
+                };
+                (sign * margin <= SWITCH_EPSILON).then_some(index)
+            })
+            .collect();
+        if sample.time != 0.0
+            && (ties.is_empty()
+                || (sample.h > 0.0
+                    && system.unique_step(devices, &ties)
+                    && ties.iter().all(|&index| {
+                        let dev = &devices[index];
+                        switch_sign(dev).unwrap()
+                            * if dev.conducting {
+                                system.rhs[dev.branch()]
+                            } else {
+                                -dev.voltage(&system.rhs)
+                            }
+                            >= 0.0
+                    })))
+        {
             return Ok(());
         }
+        mna_candidate = true;
+        break;
     }
-    Err(Error::new(
-        "simulationFailed",
-        format!("Ideal switch states did not converge at {time} s"),
-    ))
-}
-
-enum InitialReturn {
-    Diode(usize),
-    OpenInductor(usize),
-}
-
-fn resolve_zero_pivot(
-    devices: &[Device<'_>],
-    column: usize,
-    sample: Sample,
-    clocks: &[Clock<'_>],
-    tried_diodes: &BTreeSet<usize>,
-    open_inductors: &BTreeSet<usize>,
-) -> Result<InitialReturn, Error> {
-    let Sample {
-        time, h, initial, ..
-    } = sample;
-    let failed_branch = devices.iter().find(|device| device.branch == Some(column));
-    let initial_inductor_current = |device: &Device<'_>| {
-        h == 0.0
-            && matches!(device.kind, Kind::Inductor(..))
-            && !open_inductors.contains(&device.branch())
+    let all: Vec<_> = devices
+        .iter()
+        .enumerate()
+        .filter_map(|(i, d)| switch_sign(d).map(|_| i))
+        .collect();
+    // A rounded MNA solution is a candidate only. If its exact certificate
+    // fails, search every group. If it succeeds, passivity fixes the storage
+    // trajectory; a strictly signed right-hand diode must keep its mode.
+    let mut cached = mna_candidate.then(|| {
+        let labels = all
+            .iter()
+            .map(|&i| devices[i].conducting)
+            .collect::<Vec<_>>();
+        (labels, right_limit::candidate(devices, system, sample))
+    });
+    let switches = if let Some((_, right_limit::Candidate::Valid { derivatives, .. })) = &cached {
+        all.iter()
+            .copied()
+            .filter(|&i| right_limit::tied(&devices[i], derivatives))
+            .collect::<Vec<_>>()
+    } else {
+        all.clone()
     };
-    let free_initial_capacitor =
-        |device: &Device<'_>| initial && device.initial_capacitor == InitialCapacitor::ZeroCurrent;
-    let ideal_voltage = |device: &Device<'_>| {
-        !device.is_open_switch()
-            && match device.kind {
-                Kind::Resistance { .. } | Kind::Voltmeter => false,
-                Kind::Inductor(..) => open_inductors.contains(&device.branch()),
-                Kind::Capacitor(..) => {
-                    h == 0.0 && device.series_resistance == 0.0 && !free_initial_capacitor(device)
+    let mut states = vec![false; switches.len()];
+    let mut found: Option<(Vec<f64>, Vec<bool>, Vec<right_limit::Row>)> = None;
+    let mut uncertified = None;
+    let mut voltage_conflict = None;
+    loop {
+        for (&index, &closed) in switches.iter().zip(&states) {
+            devices[index].conducting = closed;
+        }
+        let same = cached.as_ref().is_some_and(|(labels, _)| {
+            all.iter()
+                .zip(labels)
+                .all(|(&i, &on)| devices[i].conducting == on)
+        });
+        let mode = if same {
+            cached.take().unwrap().1
+        } else {
+            right_limit::candidate(devices, system, sample)
+        };
+        match mode {
+            right_limit::Candidate::Valid {
+                values,
+                derivatives,
+            } => {
+                if let Some((_, _, prior)) = &found {
+                    if let Some((column, order, left, right)) =
+                        right_limit::difference(prior, &derivatives)
+                    {
+                        let device =
+                            devices
+                                .iter()
+                                .find(|d| d.branch == Some(column))
+                                .or_else(|| {
+                                    devices
+                                        .iter()
+                                        .find(|d| d.p == Some(column) || d.n == Some(column))
+                                });
+                        let id = device.map_or("circuit", |d| d.id);
+                        let mut error = Error::new(
+                            "nonUniqueCircuit",
+                            format!(
+                                "Distinct right-limit outputs at {} s: {id}, derivative order {order} can take either {left} or {right}",
+                                sample.time
+                            ),
+                        );
+                        error.target_id = Some(id.into());
+                        return Err(error);
+                    }
+                } else {
+                    found = Some((values, states.clone(), derivatives));
                 }
-                Kind::Dc(_) | Kind::Sine(..) => device.series_resistance == 0.0,
-                _ => true,
             }
-    };
+            right_limit::Candidate::NonUnique {
+                column,
+                order,
+                low,
+                high,
+            } => {
+                let id = devices
+                    .iter()
+                    .find(|d| d.branch == Some(column))
+                    .map_or("node", |d| d.id);
+                let mut error = diagnose_constraint(devices, failed_column, sample);
+                error.code = "nonUniqueCircuit".into();
+                error.message.push_str(&format!(
+                    " ({id}: derivative order {order} can take either {low} or {high})"
+                ));
+                return Err(error);
+            }
+            right_limit::Candidate::Unbounded(column) => {
+                return Err(diagnose_constraint(devices, column, sample));
+            }
+            right_limit::Candidate::Precision(equation) => uncertified = Some(equation),
+            right_limit::Candidate::VoltageConflict(group) => {
+                voltage_conflict.get_or_insert(group);
+            }
+            right_limit::Candidate::Rejected => {}
+        }
+        let Some(bit) = states.iter().position(|v| !*v) else {
+            break;
+        };
+        states[..bit].fill(false);
+        states[bit] = true;
+    }
+    if let Some(equation) = uncertified {
+        return Err(Error::new(
+            "insufficientPrecision",
+            format!(
+                "Unable to certify {equation} at {} s: {}",
+                sample.time,
+                devices.iter().map(|d| d.id).collect::<Vec<_>>().join(", ")
+            ),
+        ));
+    }
+    if let Some((values, states, derivatives)) = found {
+        // Round the solved voltage difference once, before rounding either node.
+        // Only the accepted initial/edge/positive solve commits these values.
+        for (i, d) in devices.iter().enumerate() {
+            if matches!(d.kind, Kind::Capacitor(..)) && d.series_resistance == 0.0 {
+                let at =
+                    |node: Node| node.map_or_else(Default::default, |j| derivatives[0][j].clone());
+                let v = num_traits::ToPrimitive::to_f64(&(at(d.p) - at(d.n)))
+                    .filter(|v| v.is_finite())
+                    .ok_or_else(|| {
+                        Error::invalid(
+                            d.id,
+                            format!("Non-finite capacitor voltage at {} s", sample.time),
+                        )
+                    })?;
+                system.capacitor_voltages.push((i, v));
+            }
+        }
+        for (&index, closed) in switches.iter().zip(states) {
+            devices[index].conducting = closed;
+        }
+        system.rhs = values;
+        return Ok(());
+    }
+    if let Some(mut group) = voltage_conflict {
+        for rectifier in rectifiers {
+            rectifier.include_members(&mut group, devices);
+        }
+        group.sort_unstable_by_key(|&i| (devices[i].branch != Some(failed_column), devices[i].id));
+        group.dedup();
+        let ids: Vec<_> = group.iter().map(|&i| devices[i].id).collect();
+        let mut error = voltage_loop_error(devices, &ids, sample.time);
+        if group.iter().any(|i| switches.contains(i)) {
+            error.message.insert_str(
+                0,
+                "No diode mode satisfies the specified currents and voltages. ",
+            );
+        }
+        return Err(error);
+    }
+    for &index in &switches {
+        devices[index].conducting = false;
+    }
+    let mut error = diagnose_constraint(devices, failed_column, sample);
+    if !switches.is_empty() && error.message.starts_with("Floating node") {
+        let ids: Vec<_> = devices
+            .iter()
+            .filter(|d| !matches!(d.kind, Kind::Voltmeter))
+            .map(|d| d.id)
+            .collect();
+        error.message = format!(
+            "No diode mode satisfies the specified currents and voltages at {} s: {}",
+            sample.time,
+            ids.join(", ")
+        );
+    }
+    Err(error)
+}
 
+fn voltage_loop_error(devices: &[Device<'_>], ids: &[&str], time: f64) -> Error {
+    let members = || devices.iter().filter(|d| ids.contains(&d.id));
+    let source_capacitor = members().any(|d| matches!(d.kind, Kind::Capacitor(..)))
+        && members().any(|d| matches!(d.kind, Kind::Dc(_) | Kind::Sine(..)));
+    let reason = if source_capacitor {
+        "Ideal voltage constraint loop (add capacitor ESR or source internal resistance)"
+    } else {
+        "Ideal voltage constraint loop"
+    };
+    let mut error = Error::new(
+        "singularCircuit",
+        format!("{reason} at {time} s: {}", ids.join(", ")),
+    );
+    error.target_id = Some(ids[0].into());
+    if source_capacitor {
+        error
+    } else {
+        error.with_hint(
+            "Check the listed connections and add series resistance to break the ideal loop.",
+        )
+    }
+}
+
+fn diagnose_constraint(devices: &[Device<'_>], column: usize, sample: Sample) -> Error {
+    let Sample { time, h, .. } = sample;
+    let failed_branch = devices.iter().find(|device| device.branch == Some(column));
+    let initial_inductor_current =
+        |device: &Device<'_>| h == 0.0 && matches!(device.kind, Kind::Inductor(..));
     // For a branch column, look for a second path of ideal voltage constraints.
     // For a node column, find all nodes whose voltages are coupled to it.
     let mut connections = BTreeMap::<Node, Vec<(Node, &str)>>::new();
     for device in devices {
         let connects = if failed_branch.is_some() {
-            device.branch != Some(column) && ideal_voltage(device)
+            device.branch != Some(column) && device.ideal_voltage(sample).is_some()
         } else {
             !device.is_open_switch()
                 && !initial_inductor_current(device)
-                && !free_initial_capacitor(device)
                 && !matches!(
                     device.kind,
                     Kind::Voltmeter
@@ -1763,29 +1996,14 @@ fn resolve_zero_pivot(
         error
     };
     if let Some(device) = failed_branch {
-        if ideal_voltage(device) && paths.contains_key(&device.n) {
+        if device.ideal_voltage(sample).is_some() && paths.contains_key(&device.n) {
             let mut ids = vec![device.id];
             let mut node = device.n;
             while let Some((previous, id)) = paths[&node] {
                 ids.push(id);
                 node = previous;
             }
-            let loop_devices = || devices.iter().filter(|device| ids.contains(&device.id));
-            let source_loop = loop_devices().any(|device| {
-                initial && device.initial_capacitor == InitialCapacitor::SourceConflict
-            }) || (loop_devices()
-                .any(|device| matches!(device.kind, Kind::Capacitor(..)))
-                && loop_devices()
-                    .any(|device| matches!(device.kind, Kind::Dc(_) | Kind::Sine(..))));
-            if source_loop {
-                return Err(report(
-                    "Ideal voltage constraint loop (add capacitor ESR or source internal resistance)",
-                    device.id,
-                    &ids,
-                ));
-            }
-            return Err(report("Ideal voltage constraint loop", device.id, &ids)
-                .with_hint("Check the listed connections and add series resistance to break the ideal loop."));
+            return voltage_loop_error(devices, &ids, time);
         }
     } else if !paths.contains_key(&None) {
         let boundary: Vec<_> = devices
@@ -1802,62 +2020,18 @@ fn resolve_zero_pivot(
             .map(|(_, device)| *device)
             .filter(|device| initial_inductor_current(device));
         if let Some(inductor) = inductors.next() {
-            if initial
-                && boundary.iter().any(|(_, device)| match device.kind {
-                    Kind::Nmos(Gate::Comparator { .. }) => true,
-                    Kind::Nmos(Gate::Clock(clock)) => clocks[clock].sampled.is_some(),
-                    _ => false,
-                })
-            {
-                // With one zero-current inductor and all switches open, KCL
-                // keeps its current zero while the gates are held. Thus L di/dt
-                // is zero and determines the floating island's voltage.
-                if inductors.next().is_none()
-                    && let Kind::Inductor(_, current) = inductor.kind
-                {
-                    if current == 0.0 {
-                        return Ok(InitialReturn::OpenInductor(inductor.branch()));
-                    }
-                    let leaving = |device: &Device<'_>| {
-                        if paths.contains_key(&device.p) {
-                            1.0
-                        } else {
-                            -1.0
-                        }
-                    };
-                    let outgoing = leaving(inductor) * current;
-                    let mut candidates = boundary.iter().filter(|(_, device)| {
-                        device.is_open_switch()
-                            && switch_sign(device).is_some_and(|sign| {
-                                (leaving(device) * sign).is_sign_positive()
-                                    != outgoing.is_sign_positive()
-                            })
-                    });
-                    if let Some(&(index, _)) = candidates.next()
-                        && candidates.next().is_none()
-                        && !tried_diodes.contains(&index)
-                    {
-                        return Ok(InitialReturn::Diode(index));
-                    }
-                }
-                return Err(report(
-                    "Initial inductor return cannot be uniquely determined",
-                    inductor.id,
-                    &ids,
-                ));
-            }
-            return Err(report(
+            return report(
                 "Initial inductor current cutset with no voltage-defined return path",
                 inductor.id,
                 &ids,
-            ));
+            );
         }
         if let Some(id) = ids.first() {
-            return Err(report(
+            return report(
                 "Floating node or island isolated by open switches",
                 id,
                 &ids,
-            ));
+            );
         }
         let ids: Vec<_> = devices
             .iter()
@@ -1865,11 +2039,7 @@ fn resolve_zero_pivot(
             .map(|device| device.id)
             .collect();
         if let Some(id) = ids.first() {
-            return Err(report(
-                "Floating node or island with no ground reference",
-                id,
-                &ids,
-            ));
+            return report("Floating node or island with no ground reference", id, &ids);
         }
     }
 
@@ -1878,7 +2048,7 @@ fn resolve_zero_pivot(
         format!("Circuit matrix has a zero pivot at {time} s"),
     );
     error.target_id = failed_branch.map(|device| device.id.into());
-    Err(error)
+    error
 }
 
 fn switch_sign(device: &Device<'_>) -> Option<f64> {
@@ -1903,15 +2073,8 @@ fn update_switch(device: &mut Device<'_>, x: &[f64]) -> bool {
     changed
 }
 
-fn stamp(
-    system: &mut System,
-    device: &Device<'_>,
-    sample: Sample,
-    open_inductors: &BTreeSet<usize>,
-) {
-    let Sample {
-        time, h, initial, ..
-    } = sample;
+fn stamp(system: &mut System, device: &Device<'_>, sample: Sample) {
+    let Sample { time, h, .. } = sample;
     let (p, n) = (device.p, device.n);
     match device.kind {
         Kind::Voltmeter => return,
@@ -1933,16 +2096,10 @@ fn stamp(
         Kind::Diode | Kind::Nmos(_) | Kind::TimedSwitch(_) if device.is_open_switch() => {
             (false, 1.0, 0.0)
         }
-        Kind::Inductor(_, _) if h == 0.0 && open_inductors.contains(&branch) => (true, 0.0, 0.0),
         Kind::Inductor(_, current) if h == 0.0 => (false, 1.0, current),
         Kind::Inductor(inductance, current) => {
             let z = inductance / h;
             (true, -z, -z * current)
-        }
-        Kind::Capacitor(..)
-            if initial && device.initial_capacitor == InitialCapacitor::ZeroCurrent =>
-        {
-            (false, 1.0, 0.0)
         }
         Kind::Capacitor(capacitance, voltage) => {
             (true, -(device.series_resistance + h / capacitance), voltage)
@@ -1964,11 +2121,23 @@ fn stamp(
     system.rhs[branch] = rhs;
 }
 
+fn component_root(parent: &mut [usize], mut i: usize) -> usize {
+    while parent[i] != i {
+        parent[i] = parent[parent[i]];
+        i = parent[i];
+    }
+    i
+}
+
 fn node(x: &[f64], index: Node) -> f64 {
     index.map_or(0.0, |index| x[index])
 }
 
 struct System {
+    capacitor_voltages: Vec<(usize, f64)>,
+    contracted_nodes: Vec<usize>,
+    uniqueness: BTreeMap<Vec<u8>, bool>,
+    rectifiers: Option<Vec<rectifiers::Group>>,
     matrix: Vec<Vec<f64>>,
     rhs: Vec<f64>,
 }
@@ -1976,9 +2145,89 @@ struct System {
 impl System {
     fn new(size: usize) -> Self {
         Self {
+            capacitor_voltages: Vec::new(),
+            contracted_nodes: Vec::new(),
+            uniqueness: BTreeMap::new(),
+            rectifiers: None,
             matrix: vec![vec![0.0; size]; size],
             rhs: vec![0.0; size],
         }
+    }
+
+    fn commit_capacitor_voltages(&mut self, devices: &mut [Device<'_>]) {
+        for (i, voltage) in self.capacitor_voltages.drain(..) {
+            if let Kind::Capacitor(_, stored) = &mut devices[i].kind {
+                *stored = voltage;
+            }
+        }
+    }
+
+    /// Once the stored history is fixed, BE companions have positive
+    /// incremental resistance. Passivity fixes their voltage and current
+    /// in every solution. With tied diodes removed, every potential must
+    /// still be anchored; with them inserted no ideal loop may carry
+    /// a free circulation. Both conditions depend only on topology.
+    fn unique_step(&mut self, devices: &[Device<'_>], ties: &[usize]) -> bool {
+        let key: Vec<_> = devices
+            .iter()
+            .enumerate()
+            .map(|(i, d)| {
+                if ties.binary_search(&i).is_ok() {
+                    3
+                } else if d.is_open_switch()
+                    || matches!(
+                        d.kind,
+                        Kind::Voltmeter
+                            | Kind::Resistance {
+                                ohms: f64::INFINITY,
+                                ..
+                            }
+                    )
+                {
+                    0
+                } else if matches!(
+                    d.kind,
+                    Kind::Inductor(..) | Kind::Capacitor(..) | Kind::Resistance { .. }
+                ) || d.series_resistance > 0.0
+                {
+                    1
+                } else {
+                    2
+                }
+            })
+            .collect();
+        if let Some(proof) = self.uniqueness.get(&key) {
+            return *proof;
+        }
+        let nodes = devices
+            .iter()
+            .filter_map(|d| d.branch)
+            .min()
+            .unwrap_or(self.rhs.len());
+        let mut anchors: Vec<_> = (0..=nodes).collect();
+        let mut ideal = anchors.clone();
+        let mut unique = true;
+        for (d, &kind) in devices.iter().zip(&key) {
+            let (p, n) = (d.p.unwrap_or(nodes), d.n.unwrap_or(nodes));
+            if kind == 1 || kind == 2 {
+                let a = component_root(&mut anchors, p);
+                let b = component_root(&mut anchors, n);
+                anchors[a] = b;
+            }
+            if kind >= 2 {
+                let a = component_root(&mut ideal, p);
+                let b = component_root(&mut ideal, n);
+                if a == b {
+                    unique = false;
+                    break;
+                }
+                ideal[a] = b;
+            }
+        }
+        unique &= (0..nodes)
+            .all(|i| component_root(&mut anchors, i) == component_root(&mut anchors, nodes));
+        self.uniqueness.insert(key, unique);
+        unique
     }
 
     fn clear(&mut self) {

@@ -1415,7 +1415,7 @@ impl<'a> Control<'a> {
         let minus = self.values[inputs[1]];
         let scale = plus.abs().max(minus.abs());
         let difference = plus - minus;
-        if difference.abs() <= 1e-12 * scale {
+        if super::within_relative_tie(difference, scale) {
             0.0
         } else {
             difference

@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+num-rational = "0.4.2"
+num-traits = "0.2.19"
 schemars = "1"
 serde.workspace = true
 serde_json.workspace = true
