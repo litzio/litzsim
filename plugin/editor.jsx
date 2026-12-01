@@ -6,8 +6,8 @@ import {
 import { Schematic, sheetView, contentBounds } from "./schematic.jsx";
 import { PartTile } from "./part-tile.jsx";
 import {
-  EMPTY_SELECTION, SAMPLING_POSITIONS, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, deleteSelection, editorNotices, errorNotice,
-  failureText, inheritedClockText, initialClock, integrationStepText, isDirty, isDiskDirty, nearestPair, observedDisk, ownsEditingKeys,
+  EMPTY_SELECTION, SAMPLING_POSITIONS, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, deleteSelection, diskChange, editorNotices, errorNotice,
+  failureText, inheritedClockText, initialClock, integrationStepText, isDiskDirty, nearestPair, ownsEditingKeys,
   pasteClipboard, pwmChoices, renameOps, renameProblem, renamedIds, runBlockReason, selectInBox, selectedSegmentIndex,
   selectionBox, sourcePreviewRequest, startNotice, sumParameterOps, undoRenamed,
 } from "./rules.js";
@@ -342,9 +342,9 @@ function Properties({ ui, sheet, selectedId, busy, selectPart, edit, rename, edi
 export function Editor({ ui, adapter }) {
   const { useState, useRef, useEffect, useLayoutEffect } = React;
   const [sheet, setSheet] = useState(null);
-  // Keep the shared base and the latest external revision while a conflict is open.
-  const [storage, setStorage] = useState({ file: null, disk: null, external: null });
-  const { file, external } = storage;
+  // The disk baseline advances when the screen adopts or the user acknowledges a version.
+  const [storage, setStorage] = useState({ file: null, disk: null, pendingDisk: null });
+  const { file, pendingDisk } = storage;
   const [examples, setExamples] = useState([]);
   const [history, setHistory] = useState([]);
   const [selected, setSelected] = useState(EMPTY_SELECTION);
@@ -447,7 +447,7 @@ export function Editor({ ui, adapter }) {
   function reset(next, nextFile, nextDisk) {
     lastActiveAt.current = Date.now();
     commit(next, []);
-    updateStorage({ file: nextFile, disk: nextDisk, external: null });
+    updateStorage({ file: nextFile, disk: nextDisk, pendingDisk: null });
     setDiskProblem("");
     setSelected(EMPTY_SELECTION);
     setPendingPin(null);
@@ -740,30 +740,18 @@ export function Editor({ ui, adapter }) {
 
   async function refreshDisk({ reload = false, background = false } = {}) {
     const { sheet: current, storage } = latest.current;
-    const { file, disk, external } = storage;
-    const observed = observedDisk(storage);
-    const dirty = isDiskDirty(current.revision, storage);
-    // Undo can resolve a pending choice by returning to the original document.
-    // After Keep, the observed external document is the editing baseline.
-    const edited = external?.kind === "kept" ? dirty : isDirty(current.revision, disk.revision);
-    const checkBase = external?.kind === "pending" && !edited;
-    const known = checkBase ? disk : observed;
-    const opened = await adapter.call("inspect", reload ? { file } : { file, expectedDiskRevision: known.diskRevision });
+    const { file, disk, pendingDisk } = storage;
+    const opened = await adapter.call("inspect", reload ? { file } : { file, expectedDiskRevision: disk.diskRevision });
     setDiskProblem("");
-    if (opened.unchanged) {
-      if (external?.kind === "pending" && dirty && !checkBase) return false;
-      if (external && (!dirty || checkBase)) updateStorage({ file, disk: known, external: null });
+    const change = reload ? "reload" : diskChange(current.revision, storage, opened);
+    if (change === "unchanged") {
+      if (pendingDisk) updateStorage({ ...storage, pendingDisk: null });
       return true;
     }
     const nextDisk = { diskRevision: opened.diskRevision, revision: opened.revision };
-    if (!reload && (opened.revision === current.revision || (edited && opened.revision === disk.revision))) {
-      updateStorage({ file, disk: nextDisk, external: null });
-      return true;
-    }
-    if (!reload && edited) {
-      const kind = external?.kind === "kept" && opened.revision === observed.revision ? "kept" : "pending";
-      updateStorage({ ...storage, external: { kind, disk: nextDisk } });
-      return kind === "kept";
+    if (change === "conflict") {
+      if (pendingDisk?.diskRevision !== nextDisk.diskRevision) updateStorage({ ...storage, pendingDisk: nextDisk });
+      return false;
     }
     const drawn = opened.revision === current.revision ? current.layout
       : await adapter.call("layout", { document: opened.document });
@@ -771,7 +759,7 @@ export function Editor({ ui, adapter }) {
         || screenRoot.current?.querySelector("[data-circuit-draft]:focus"))) return false;
     const next = { document: opened.document, revision: opened.revision, layout: drawn };
     commit(next, []);
-    updateStorage({ file, disk: nextDisk, external: null });
+    updateStorage({ file, disk: nextDisk, pendingDisk: null });
     keepSelection(next);
     setPendingPin(null);
     setSuggestion(null);
@@ -860,17 +848,17 @@ export function Editor({ ui, adapter }) {
     perform(async () => {
       if (!(await refreshDisk())) return;
       const { sheet: current, storage } = latest.current;
-      const { file, external } = storage;
-      if (external?.kind === "kept" && isDiskDirty(current.revision, storage) && !(await adapter.confirm({
+      const { file, disk } = storage;
+      if (disk.confirmOverwrite && isDiskDirty(current.revision, storage) && !(await adapter.confirm({
         title: "디스크의 회로를 덮어쓸까요?",
         message: "다른 곳에서 저장한 변경을 화면의 회로로 덮어씁니다.",
         confirmLabel: "덮어쓰기",
       }))) return;
       try {
         const saved = await adapter.call("save", {
-          file, document: current.document, expectedDiskRevision: observedDisk(storage).diskRevision,
+          file, document: current.document, expectedDiskRevision: disk.diskRevision,
         });
-        updateStorage({ file, disk: { diskRevision: saved.diskRevision, revision: current.revision }, external: null });
+        updateStorage({ file, disk: { diskRevision: saved.diskRevision, revision: current.revision }, pendingDisk: null });
       } catch (failure) {
         if (failure.code === "diskRevisionConflict") await refreshDisk();
         throw failure;
@@ -1342,22 +1330,22 @@ export function Editor({ ui, adapter }) {
     actions={tab === "circuit" && <div onFocus={markActivity} onPointerDown={markActivity} onKeyDown={markActivity}
       style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "var(--space-3)", minWidth: 0 }}>
       {circuitActions}
-      <ui.Button disabled={busy || external?.kind === "pending"} onClick={save}>저장</ui.Button>
+      <ui.Button disabled={busy || Boolean(pendingDisk)} onClick={save}>저장</ui.Button>
       <ui.Button disabled={busy || !history.length} onClick={undo}>되돌리기</ui.Button>
-      <ui.Button variant="default" disabled={busy || external?.kind === "pending" || Boolean(runReason)} title={runReason?.detail}
+      <ui.Button variant="default" disabled={busy || Boolean(pendingDisk) || Boolean(runReason)} title={runReason?.detail}
         aria-describedby={runReason ? "litzsim-run-reason" : undefined} onClick={startRun}>실행</ui.Button>
       <ui.Button disabled={!running || run.state === "stopping"} onClick={stopRun}>중지</ui.Button>
     </div>}>
     <ui.Notifications items={editorNotices(error, run, start)} />
     {diskProblem && <ui.Notice tone="error">{diskProblem}</ui.Notice>}
-    {external?.kind === "pending" && <ui.Notice>
+    {pendingDisk && <ui.Notice>
       <div role="status">디스크의 회로가 바뀌었습니다. 어느 버전을 사용할까요?</div>
       <div style={{ display: "flex", flexWrap: "wrap", gap: "var(--space-2)" }}>
         <ui.Button disabled={busy} onClick={() => perform(() => refreshDisk({ reload: true }))}>다시 불러오기</ui.Button>
         <ui.Button disabled={busy} onClick={() => perform(() => {
           const current = latest.current.storage;
-          if (current.external?.kind === "pending" && current.external.disk.diskRevision === external.disk.diskRevision) {
-            updateStorage({ ...current, external: { ...external, kind: "kept" } });
+          if (current.pendingDisk === pendingDisk) {
+            updateStorage({ ...current, disk: { ...pendingDisk, confirmOverwrite: true }, pendingDisk: null });
           }
         })}>내 변경 유지</ui.Button>
       </div>

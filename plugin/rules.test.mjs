@@ -14,7 +14,7 @@ import {
 } from "./plot.js";
 import { CATEGORIES, DUTY_UPDATE_LABELS, PARTS, RECORDING_LABELS, ROTATE_SHORTCUT, libraryCategories, partLabel, shortcutOf } from "./parts.js";
 import {
-  SAMPLING_POSITIONS, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, deleteSelection, editorNotices, errorNotice, failureText,
+  SAMPLING_POSITIONS, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, deleteSelection, diskChange, editorNotices, errorNotice, failureText,
   inheritedClockText, initialClock, integrationStepText, isDirty, isDiskDirty, nearestPair, pasteClipboard, pwmChoices, renameOps,
   renameProblem, renamedIds, runBlockReason, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice,
   sumParameterOps, undoRenamed, wireStyle,
@@ -559,14 +559,38 @@ test("undo after keeping local edits remains dirty against the external disk rev
     const undone = await call("undo", {
       document: local.document, expectedAfter: local.revision, expectedBefore: initial.revision, previous: initial.document,
     });
-    const storage = {
-      disk: { revision: initial.revision, diskRevision: initial.diskRevision },
-      external: { kind: "kept", disk: { revision: external.revision, diskRevision: external.diskRevision } },
-    };
+    const storage = { disk: { revision: external.revision, diskRevision: external.diskRevision, confirmOverwrite: true } };
     assert.equal(undone.layout.revision, initial.revision);
     assert.notEqual(undone.layout.revision, external.revision);
     assert.equal(isDiskDirty(undone.layout.revision, storage), true);
     assert.equal(isDiskDirty(external.revision, storage), false);
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test("another screen restoring the initial value after Keep requires a new conflict decision", async () => {
+  const folder = mkdtempSync(path.join(tmpdir(), "litzsim-restore-"));
+  try {
+    const file = path.join(folder, "circuit.litzsim");
+    copyFileSync(`${root}examples/rc.litzsim`, file);
+    const openedA = await call("inspect", { file });
+    const openedB = await call("inspect", { file });
+    const screenA = await apply(openedA, [{ op: "setSimulation", key: "stopTime_s", value: 0.007 }]);
+    const screenB = await apply(openedB, [{ op: "setSimulation", key: "stopTime_s", value: 0.009 }]);
+    const savedB = await call("save", { file, document: screenB.document, expectedDiskRevision: openedB.diskRevision });
+    const keptA = await call("inspect", { file });
+    const undoneB = await call("undo", {
+      document: screenB.document, expectedAfter: screenB.revision, expectedBefore: openedB.revision, previous: openedB.document,
+    });
+    await call("save", { file, document: undoneB.document, expectedDiskRevision: savedB.diskRevision });
+    const restored = await call("inspect", { file, expectedDiskRevision: keptA.diskRevision });
+    assert.equal(restored.revision, openedA.revision);
+    assert.notEqual(restored.diskRevision, keptA.diskRevision);
+    const storage = { disk: { revision: keptA.revision, diskRevision: keptA.diskRevision, confirmOverwrite: true } };
+    assert.equal(diskChange(screenA.revision, storage, keptA), "unchanged");
+    assert.equal(diskChange(screenA.revision, storage, restored), "conflict");
+    assert.equal(diskChange(keptA.revision, storage, restored), "reload");
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }

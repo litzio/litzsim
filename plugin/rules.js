@@ -50,13 +50,13 @@ export function isDirty(revision, savedRevision) {
   return revision !== savedRevision;
 }
 
-export function observedDisk({ disk, external }) {
-  return external?.disk ?? disk;
+export function isDiskDirty(revision, { disk }) {
+  return Boolean(disk && isDirty(revision, disk.revision));
 }
 
-export function isDiskDirty(revision, storage) {
-  const disk = observedDisk(storage);
-  return Boolean(disk && isDirty(revision, disk.revision));
+export function diskChange(revision, storage, opened) {
+  if (opened.unchanged || opened.diskRevision === storage.disk.diskRevision) return "unchanged";
+  return isDiskDirty(revision, storage) ? "conflict" : "reload";
 }
 
 export function runBlockReason({ running, hasParts }) {
