@@ -1610,7 +1610,7 @@ fn solve_sample(
         }
     }
     let mut tried_diodes = BTreeSet::new();
-    let mut open_inductors = BTreeSet::new();
+    let mut open_inductors = BTreeMap::new();
     for iteration in 0..=32 {
         system.clear();
         for device in devices.iter() {
@@ -1637,8 +1637,8 @@ fn solve_sample(
                     tried_diodes.insert(index);
                     devices[index].conducting = true;
                 }
-                InitialReturn::OpenInductor(branch) => {
-                    open_inductors.insert(branch);
+                InitialReturn::OpenInductor(branch, diodes) => {
+                    open_inductors.insert(branch, diodes);
                 }
             }
             continue;
@@ -1649,6 +1649,34 @@ fn solve_sample(
                 format!("Non-finite circuit solution at {time} s"),
             ));
         }
+        // A provisional zero inductor voltage may forward-bias an island
+        // diode. Restore the specified zero current before closing that path.
+        let mut clamp = None;
+        for (&branch, diodes) in &open_inductors {
+            let mut forward = diodes.iter().copied().filter(|&index| {
+                let diode = &devices[index];
+                diode.is_open_switch()
+                    && switch_sign(diode)
+                        .is_some_and(|sign| sign * diode.voltage(&system.rhs) > SWITCH_EPSILON)
+            });
+            if let Some(index) = forward.next() {
+                if forward.next().is_some() || tried_diodes.contains(&index) {
+                    let inductor = devices.iter().find(|d| d.branch == Some(branch)).unwrap();
+                    return Err(Error::invalid(
+                        inductor.id,
+                        "Initial inductor return cannot be uniquely determined at 0 s",
+                    ));
+                }
+                clamp = Some((branch, index));
+                break;
+            }
+        }
+        if let Some((branch, index)) = clamp {
+            open_inductors.remove(&branch);
+            tried_diodes.insert(index);
+            devices[index].conducting = true;
+            continue;
+        }
         let changed = devices
             .iter_mut()
             .any(|device| update_switch(device, &system.rhs));
@@ -1656,7 +1684,7 @@ fn solve_sample(
             if !open_inductors.is_empty()
                 && let Some(device) = devices.iter().find(|device| {
                     device.branch.is_some_and(|branch| {
-                        open_inductors.contains(&branch) && system.rhs[branch] != 0.0
+                        open_inductors.contains_key(&branch) && system.rhs[branch] != 0.0
                     })
                 })
             {
@@ -1676,7 +1704,7 @@ fn solve_sample(
 
 enum InitialReturn {
     Diode(usize),
-    OpenInductor(usize),
+    OpenInductor(usize, Vec<usize>),
 }
 
 fn resolve_zero_pivot(
@@ -1685,7 +1713,7 @@ fn resolve_zero_pivot(
     sample: Sample,
     clocks: &[Clock<'_>],
     tried_diodes: &BTreeSet<usize>,
-    open_inductors: &BTreeSet<usize>,
+    open_inductors: &BTreeMap<usize, Vec<usize>>,
 ) -> Result<InitialReturn, Error> {
     let Sample {
         time, h, initial, ..
@@ -1694,7 +1722,7 @@ fn resolve_zero_pivot(
     let initial_inductor_current = |device: &Device<'_>| {
         h == 0.0
             && matches!(device.kind, Kind::Inductor(..))
-            && !open_inductors.contains(&device.branch())
+            && !open_inductors.contains_key(&device.branch())
     };
     let free_initial_capacitor =
         |device: &Device<'_>| initial && device.initial_capacitor == InitialCapacitor::ZeroCurrent;
@@ -1702,7 +1730,7 @@ fn resolve_zero_pivot(
         !device.is_open_switch()
             && match device.kind {
                 Kind::Resistance { .. } | Kind::Voltmeter => false,
-                Kind::Inductor(..) => open_inductors.contains(&device.branch()),
+                Kind::Inductor(..) => open_inductors.contains_key(&device.branch()),
                 Kind::Capacitor(..) => {
                     h == 0.0 && device.series_resistance == 0.0 && !free_initial_capacitor(device)
                 }
@@ -1816,7 +1844,12 @@ fn resolve_zero_pivot(
                     && let Kind::Inductor(_, current) = inductor.kind
                 {
                     if current == 0.0 {
-                        return Ok(InitialReturn::OpenInductor(inductor.branch()));
+                        let diodes = boundary
+                            .iter()
+                            .filter(|(_, device)| switch_sign(device).is_some())
+                            .map(|&(index, _)| index)
+                            .collect();
+                        return Ok(InitialReturn::OpenInductor(inductor.branch(), diodes));
                     }
                     let leaving = |device: &Device<'_>| {
                         if paths.contains_key(&device.p) {
@@ -1907,7 +1940,7 @@ fn stamp(
     system: &mut System,
     device: &Device<'_>,
     sample: Sample,
-    open_inductors: &BTreeSet<usize>,
+    open_inductors: &BTreeMap<usize, Vec<usize>>,
 ) {
     let Sample {
         time, h, initial, ..
@@ -1933,7 +1966,9 @@ fn stamp(
         Kind::Diode | Kind::Nmos(_) | Kind::TimedSwitch(_) if device.is_open_switch() => {
             (false, 1.0, 0.0)
         }
-        Kind::Inductor(_, _) if h == 0.0 && open_inductors.contains(&branch) => (true, 0.0, 0.0),
+        Kind::Inductor(_, _) if h == 0.0 && open_inductors.contains_key(&branch) => {
+            (true, 0.0, 0.0)
+        }
         Kind::Inductor(_, current) if h == 0.0 => (false, 1.0, current),
         Kind::Inductor(inductance, current) => {
             let z = inductance / h;
