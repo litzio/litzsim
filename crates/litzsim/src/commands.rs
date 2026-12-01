@@ -43,7 +43,7 @@ fn create_circuit(file: &Path, document: Document) -> Result<Value, Value> {
 pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
     let (result, disk_revision) = match args {
         [cmd, file, flag] if cmd == "inspect" && flag == "--json" => {
-            return inspect_file(Path::new(file));
+            return inspect_file(Path::new(file), None);
         }
         [cmd, file, flag] if cmd == "layout" && flag == "--json" => {
             let opened = circuit::open(Path::new(file)).map_err(core_error)?;
@@ -204,8 +204,11 @@ fn run(path: &Path, out: &Path) -> Result<Value, Value> {
     }))
 }
 
-fn inspect_file(path: &Path) -> Result<Value, Value> {
-    let opened = circuit::open(path).map_err(core_error)?;
+fn inspect_file(path: &Path, known_disk_revision: Option<&str>) -> Result<Value, Value> {
+    let Some(opened) = circuit::open_if_changed(path, known_disk_revision).map_err(core_error)?
+    else {
+        return Ok(json!({ "ok": true, "unchanged": true }));
+    };
     let inspection = opened.document.inspect();
     let mut response = success(inspection);
     response["diskRevision"] = opened.disk_revision.into();
@@ -326,7 +329,7 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
             create_circuit(&file, document)
         }
         "inspect" => match (request.file, request.document) {
-            (Some(file), None) => inspect_file(&file),
+            (Some(file), None) => inspect_file(&file, request.expected_disk_revision),
             (None, Some(raw)) => Ok(success(document(raw)?.inspect())),
             _ => Err(request_error("inspect requires either file or document")),
         },

@@ -6,8 +6,8 @@ import {
 import { Schematic, sheetView, contentBounds } from "./schematic.jsx";
 import { PartTile } from "./part-tile.jsx";
 import {
-  EMPTY_SELECTION, SAMPLING_POSITIONS, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, deleteSelection, editorNotices, errorNotice,
-  failureText, inheritedClockText, initialClock, integrationStepText, isDirty, nearestPair, ownsEditingKeys,
+  EMPTY_SELECTION, SAMPLING_POSITIONS, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, deleteSelection, diskChange, editorNotices, errorNotice,
+  failureText, inheritedClockText, initialClock, integrationStepText, isDiskDirty, nearestPair, ownsEditingKeys,
   pasteClipboard, pwmChoices, renameOps, renameProblem, renamedIds, runBlockReason, selectInBox, selectedSegmentIndex,
   selectionBox, sourcePreviewRequest, startNotice, sumParameterOps, undoRenamed,
 } from "./rules.js";
@@ -19,6 +19,8 @@ import { Waveform } from "./waveform.jsx";
 // circuit change is one core `apply`; every drawing is the core `layout`.
 const GRID = 32;
 const POLL_MS = 250;
+const DISK_POLL_MS = 2000;
+const OPEN_HEARTBEAT_MS = 10_000;
 const ZOOM = { min: 0.25, max: 4, fitMax: 1.25, step: 1.25, margin: 48 };
 const ACTIVE = ["running", "stopping"];
 const BY_KEY = Object.fromEntries(Object.values(PARTS).map(part => [part.key, part]));
@@ -113,6 +115,7 @@ function NumberField({ ui, owner, name, text, unit, value, placeholder, disabled
   return <label style={styles.field}>
     <span>{text}{unit && ` (${unit})`}</span>
     <ui.Input value={draft} disabled={disabled} aria-invalid={invalid || undefined} data-parameter={name}
+      data-circuit-draft={draft !== shown || undefined}
       placeholder={placeholder} onChange={event => setDraft(event.target.value)} onBlur={commit}
       onKeyDown={event => {
         if (event.key === "Enter") { event.preventDefault(); commit(); }
@@ -142,6 +145,7 @@ function NameField({ ui, id, disabled, onRename, labelText }) {
   return <label style={styles.field}>
     <span>{labelText === undefined ? "이름" : "라벨"}</span>
     <ui.Input value={draft} disabled={disabled} aria-invalid={problem ? true : undefined}
+      data-circuit-draft={draft !== value || undefined}
       data-name={labelText === undefined ? id : undefined} data-parameter={labelText === undefined ? undefined : "text"}
       spellCheck={false} autoComplete="off" onChange={event => setDraft(event.target.value)} onBlur={commit}
       onKeyDown={event => {
@@ -214,6 +218,7 @@ function SumProperties({ ui, id, parameters, disabled, commit }) {
     <label style={styles.field}>
       <span>입력 부호</span>
       <ui.Input data-parameter="inputs" value={draft} disabled={disabled} aria-invalid={!!inputError}
+        data-circuit-draft={draft !== inputs || undefined}
         onChange={event => { setDraft(event.target.value); setInputError(null); }}
         onBlur={commitInputs} onKeyDown={event => {
           if (event.key === "Enter") { event.preventDefault(); commitInputs(); }
@@ -337,9 +342,10 @@ function Properties({ ui, sheet, selectedId, busy, selectPart, edit, rename, edi
 export function Editor({ ui, adapter }) {
   const { useState, useRef, useEffect, useLayoutEffect } = React;
   const [sheet, setSheet] = useState(null);
-  const [file, setFile] = useState(null);
+  // The disk baseline advances when the screen adopts or the user acknowledges a version.
+  const [storage, setStorage] = useState({ file: null, disk: null, pendingDisk: null });
+  const { file, pendingDisk } = storage;
   const [examples, setExamples] = useState([]);
-  const [disk, setDisk] = useState(null);
   const [history, setHistory] = useState([]);
   const [selected, setSelected] = useState(EMPTY_SELECTION);
   const selectedCount = selected.parts.length + selected.wires.length;
@@ -382,7 +388,12 @@ export function Editor({ ui, adapter }) {
   const queue = useRef(Promise.resolve());
   const waiting = useRef(0);
   // Queued work reads the newest document and undo snapshots, not a render's copy.
-  const latest = useRef({ sheet: null, history: [] });
+  const latest = useRef({ sheet: null, history: [], storage });
+  const screenRoot = useRef(null);
+  const reportCircuit = useRef(null);
+  const reportActivity = useRef(null);
+  const lastActiveAt = useRef(0);
+  const [diskProblem, setDiskProblem] = useState("");
   const drag = useRef(null);
   const area = useRef(null);
   const backgroundClick = useRef(false);
@@ -423,15 +434,21 @@ export function Editor({ ui, adapter }) {
   }
 
   function commit(next, history) {
-    latest.current = { sheet: next, history };
+    Object.assign(latest.current, { sheet: next, history });
     setSheet(next);
     setHistory(history);
   }
 
+  function updateStorage(next) {
+    latest.current.storage = next;
+    setStorage(next);
+  }
+
   function reset(next, nextFile, nextDisk) {
+    lastActiveAt.current = Date.now();
     commit(next, []);
-    setFile(nextFile);
-    setDisk(nextDisk);
+    updateStorage({ file: nextFile, disk: nextDisk, pendingDisk: null });
+    setDiskProblem("");
     setSelected(EMPTY_SELECTION);
     setPendingPin(null);
     setSuggestion(null);
@@ -445,7 +462,7 @@ export function Editor({ ui, adapter }) {
   async function showCircuit(path, opened) {
     const drawn = await adapter.call("layout", { document: opened.document });
     reset({ document: opened.document, revision: opened.revision, layout: drawn }, path,
-      { revision: opened.diskRevision, saved: opened.revision });
+      { diskRevision: opened.diskRevision, revision: opened.revision });
   }
 
   useEffect(() => {
@@ -654,11 +671,143 @@ export function Editor({ ui, adapter }) {
   }
 
   const hasParts = Boolean(sheet && Object.keys(sheet.document.parts).length);
-  const dirty = Boolean(sheet && disk && isDirty(sheet.revision, disk.saved));
+  const dirty = Boolean(sheet && isDiskDirty(sheet.revision, storage));
   const running = Boolean(run && ACTIVE.includes(run.state));
 
+  useEffect(() => {
+    if (!ready) return undefined;
+    const root = screenRoot.current;
+    const id = Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");
+    let inFlight = false;
+    let pending = false;
+    let activityTimer;
+    let closed = false;
+
+    function publish() {
+      pending = true;
+      if (inFlight) return;
+      pending = false;
+      inFlight = true;
+      const { sheet, storage } = latest.current;
+      const path = closed ? null : storage.file;
+      const report = {
+        id, file: path,
+        lastActiveAt: lastActiveAt.current,
+        dirty: path !== null && isDiskDirty(sheet.revision, storage),
+      };
+      // The next state change or heartbeat restores the entry after a Host reload.
+      adapter.call("reportOpenCircuit", report).catch(() => {}).finally(() => {
+        inFlight = false;
+        if (pending) publish();
+      });
+    }
+
+    function recordActivity() {
+      lastActiveAt.current = Date.now();
+      activityTimer ??= setTimeout(() => {
+        activityTimer = undefined;
+        publish();
+      }, 250);
+    }
+    function onFocus(event) {
+      if (event.target === window && !root.contains(document.activeElement)) return;
+      recordActivity();
+      publish();
+    }
+    root.addEventListener("pointerdown", recordActivity, true);
+    root.addEventListener("keydown", recordActivity, true);
+    root.addEventListener("focusin", onFocus);
+    window.addEventListener("focus", onFocus);
+    reportCircuit.current = publish;
+    reportActivity.current = recordActivity;
+    const heartbeat = setInterval(publish, OPEN_HEARTBEAT_MS);
+    return () => {
+      closed = true;
+      // If the Host cancels this call on unmount, the Node entry expires.
+      publish();
+      reportCircuit.current = null;
+      reportActivity.current = null;
+      clearTimeout(activityTimer);
+      clearInterval(heartbeat);
+      root.removeEventListener("pointerdown", recordActivity, true);
+      root.removeEventListener("keydown", recordActivity, true);
+      root.removeEventListener("focusin", onFocus);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [adapter, ready]);
+
+  useEffect(() => { reportCircuit.current?.(); }, [file, dirty, adapter]);
+
+  async function refreshDisk({ reload = false, background = false } = {}) {
+    const { sheet: current, storage } = latest.current;
+    const { file, disk, pendingDisk } = storage;
+    const opened = await adapter.call("inspect", reload ? { file } : { file, expectedDiskRevision: disk.diskRevision });
+    setDiskProblem("");
+    const change = reload ? "reload" : diskChange(current.revision, storage, opened);
+    if (change === "unchanged") {
+      if (pendingDisk) updateStorage({ ...storage, pendingDisk: null });
+      return true;
+    }
+    const nextDisk = { diskRevision: opened.diskRevision, revision: opened.revision };
+    if (change === "conflict") {
+      if (pendingDisk?.diskRevision !== nextDisk.diskRevision) updateStorage({ ...storage, pendingDisk: nextDisk });
+      return false;
+    }
+    const drawn = opened.revision === current.revision ? current.layout
+      : await adapter.call("layout", { document: opened.document });
+    if (background && (waiting.current || drag.current || area.current || libraryDrag.current
+        || screenRoot.current?.querySelector("[data-circuit-draft]:focus"))) return false;
+    const next = { document: opened.document, revision: opened.revision, layout: drawn };
+    commit(next, []);
+    updateStorage({ file, disk: nextDisk, pendingDisk: null });
+    keepSelection(next);
+    setPendingPin(null);
+    setSuggestion(null);
+    setHoverSegment(null);
+    setQuickInsert(null);
+    return true;
+  }
+
+  useEffect(() => {
+    if (!file) return undefined;
+    let live = true;
+    let checking = false;
+    function checkDisk() {
+      if (checking || waiting.current || drag.current || area.current || libraryDrag.current) return;
+      checking = true;
+      queue.current = queue.current.then(async () => {
+        if (!live || latest.current.storage.file !== file) return;
+        try {
+          await refreshDisk({ background: true });
+        } catch {
+          if (live) setDiskProblem("디스크에서 회로를 읽지 못했습니다.");
+        }
+      }).finally(() => { checking = false; });
+    }
+    function onVisible() {
+      if (!document.hidden) checkDisk();
+    }
+    const root = screenRoot.current;
+    function onFocusIn(event) {
+      if (!root.contains(event.relatedTarget)) checkDisk();
+    }
+    const interval = setInterval(checkDisk, DISK_POLL_MS);
+    root.addEventListener("focusin", onFocusIn);
+    window.addEventListener("focus", checkDisk);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      live = false;
+      clearInterval(interval);
+      root.removeEventListener("focusin", onFocusIn);
+      window.removeEventListener("focus", checkDisk);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [file, adapter]);
+
   async function discardChanges(title) {
-    return !dirty || adapter.confirm({ title, message: "저장하지 않은 변경을 버립니다.", confirmLabel: "변경 버리기" });
+    const { sheet, storage } = latest.current;
+    return !sheet || !isDiskDirty(sheet.revision, storage)
+      || adapter.confirm({ title, message: "저장하지 않은 변경을 버립니다.", confirmLabel: "변경 버리기" });
   }
 
   function createCircuit(example = null) {
@@ -697,15 +846,30 @@ export function Editor({ ui, adapter }) {
 
   function save() {
     perform(async () => {
-      const { sheet: current } = latest.current;
-      const saved = await adapter.call("save", { file, document: current.document, expectedDiskRevision: disk.revision });
-      setDisk({ revision: saved.diskRevision, saved: current.revision });
+      if (!(await refreshDisk())) return;
+      const { sheet: current, storage } = latest.current;
+      const { file, disk } = storage;
+      if (disk.confirmOverwrite && isDiskDirty(current.revision, storage) && !(await adapter.confirm({
+        title: "디스크의 회로를 덮어쓸까요?",
+        message: "다른 곳에서 저장한 변경을 화면의 회로로 덮어씁니다.",
+        confirmLabel: "덮어쓰기",
+      }))) return;
+      try {
+        const saved = await adapter.call("save", {
+          file, document: current.document, expectedDiskRevision: disk.diskRevision,
+        });
+        updateStorage({ file, disk: { diskRevision: saved.diskRevision, revision: current.revision }, pendingDisk: null });
+      } catch (failure) {
+        if (failure.code === "diskRevisionConflict") await refreshDisk();
+        throw failure;
+      }
     });
   }
 
   function startRun() {
     perform(async () => {
-      const { sheet: current } = latest.current;
+      if (!(await refreshDisk())) return;
+      const { sheet: current, storage: { file } } = latest.current;
       const started = await adapter.call("start", { file, document: current.document, expectedRevision: current.revision });
       setStart(startNotice(started.runId, current.layout.labelWarnings));
       setRun(started);
@@ -1159,19 +1323,35 @@ export function Editor({ ui, adapter }) {
     { id: "grid", label: "격자 보기 (Ctrl+')", icon: <span aria-label={showGrid ? "켜짐" : "꺼짐"}>{showGrid ? "✓" : "□"}</span>, visible: !selectedCount, run: () => setShowGrid(show => !show) },
   ];
 
+  const markActivity = () => reportActivity.current?.();
   return <ui.ScreenLayout fillHeight
     details={`${fileName}${dirty ? " · 저장하지 않은 변경" : ""}`}
     status={runStatus}
-    actions={tab === "circuit" && <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "var(--space-3)", minWidth: 0 }}>
+    actions={tab === "circuit" && <div onFocus={markActivity} onPointerDown={markActivity} onKeyDown={markActivity}
+      style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "var(--space-3)", minWidth: 0 }}>
       {circuitActions}
-      <ui.Button disabled={busy} onClick={save}>저장</ui.Button>
+      <ui.Button disabled={busy || Boolean(pendingDisk)} onClick={save}>저장</ui.Button>
       <ui.Button disabled={busy || !history.length} onClick={undo}>되돌리기</ui.Button>
-      <ui.Button variant="default" disabled={busy || Boolean(runReason)} title={runReason?.detail}
+      <ui.Button variant="default" disabled={busy || Boolean(pendingDisk) || Boolean(runReason)} title={runReason?.detail}
         aria-describedby={runReason ? "litzsim-run-reason" : undefined} onClick={startRun}>실행</ui.Button>
       <ui.Button disabled={!running || run.state === "stopping"} onClick={stopRun}>중지</ui.Button>
     </div>}>
     <ui.Notifications items={editorNotices(error, run, start)} />
-    <div role="tablist" aria-label="LitzSim 보기" style={styles.tabs} onKeyDown={onTabKey}>
+    {diskProblem && <ui.Notice tone="error">{diskProblem}</ui.Notice>}
+    {pendingDisk && <ui.Notice>
+      <div role="status">디스크의 회로가 바뀌었습니다. 어느 버전을 사용할까요?</div>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: "var(--space-2)" }}>
+        <ui.Button disabled={busy} onClick={() => perform(() => refreshDisk({ reload: true }))}>다시 불러오기</ui.Button>
+        <ui.Button disabled={busy} onClick={() => perform(() => {
+          const current = latest.current.storage;
+          if (current.pendingDisk === pendingDisk) {
+            updateStorage({ ...current, disk: { ...pendingDisk, confirmOverwrite: true }, pendingDisk: null });
+          }
+        })}>내 변경 유지</ui.Button>
+      </div>
+    </ui.Notice>}
+    <div role="tablist" aria-label="LitzSim 보기" style={styles.tabs} onFocus={markActivity} onPointerDown={markActivity}
+      onKeyDown={event => { markActivity(); onTabKey(event); }}>
       {TABS.map(([id, text]) => {
         const selected = tab === id;
         return <button key={id} id={`litzsim-tab-${id}`} type="button" role="tab" aria-selected={selected}
@@ -1181,7 +1361,7 @@ export function Editor({ ui, adapter }) {
           onClick={() => setTab(id)}>{text}</button>;
       })}
     </div>
-    <div style={styles.stack}>
+    <div ref={screenRoot} style={styles.stack}>
       <section id="litzsim-panel-circuit" role="tabpanel" aria-label="LitzSim 회로 편집기"
         style={{ ...styles.body, ...styles.pane, ...(tab === "circuit" ? null : styles.hidden) }}
         onKeyDown={onKeyDown} onKeyUp={onKeyUp} onPaste={onPaste}>

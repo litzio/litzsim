@@ -725,6 +725,13 @@ fn serves_json_lines_until_stdin_closes() {
     let opened = request(json!({ "op": "inspect", "file": file }), true);
     assert_eq!(opened["diskRevision"], saved["diskRevision"]);
     assert_eq!(opened["document"], edited["document"]);
+    let check = json!({
+        "op": "inspect", "file": file, "expectedDiskRevision": opened["diskRevision"]
+    });
+    assert_eq!(
+        request(check.clone(), true),
+        json!({ "ok": true, "unchanged": true })
+    );
     let mut from_file = directory.run(&["layout", "circuit.litzsim", "--json"], true);
     from_file.as_object_mut().unwrap().remove("ok");
     assert_eq!(from_file, edited["layout"]);
@@ -746,6 +753,7 @@ fn serves_json_lines_until_stdin_closes() {
     let reopened = request(json!({ "op": "inspect", "file": file }), true);
     assert_eq!(reopened["diskRevision"], replaced["diskRevision"]);
     assert_eq!(reopened["document"], blank["document"]);
+    assert_eq!(request(check, true), reopened);
 
     #[cfg(windows)]
     {

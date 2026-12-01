@@ -5,5 +5,33 @@
   "icon": "ChartColumn",
   "entry": "host.mjs",
   "screen": "screen.jsx",
+  "operations": [{
+    "id": "list-open-circuits",
+    "version": 1,
+    "effect": "read",
+    "scope": "host",
+    "assistant": true,
+    "inputSchema": { "type": "object", "additionalProperties": false },
+    "outputSchema": {
+      "type": "object",
+      "required": ["circuits"],
+      "additionalProperties": false,
+      "properties": {
+        "circuits": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["path", "dirty", "lastActiveAt"],
+            "additionalProperties": false,
+            "properties": {
+              "path": { "type": "string" },
+              "dirty": { "type": "boolean" },
+              "lastActiveAt": { "type": "string" }
+            }
+          }
+        }
+      }
+    }
+  }],
   "skills": [{ "id": "cli", "directory": "bin" }]
 }

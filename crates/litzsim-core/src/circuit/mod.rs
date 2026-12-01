@@ -15,7 +15,7 @@ pub use edit::{
 #[cfg(windows)]
 pub use file::REPLACE_RETRY_DELAYS;
 pub(crate) use file::StagedFile;
-pub use file::{Opened, SaveMode, open, save, save_snapshot};
+pub use file::{Opened, SaveMode, open, open_if_changed, save, save_snapshot};
 pub(crate) use library::PinKind;
 pub use library::{Measurement, PartDefinition, RecordQuantity, part_definition};
 pub(crate) use sum::Sum;

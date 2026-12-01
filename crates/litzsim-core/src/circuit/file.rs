@@ -32,13 +32,24 @@ pub enum SaveMode<'a> {
 }
 
 pub fn open(path: &Path) -> Result<Opened, Error> {
+    Ok(open_if_changed(path, None)?.expect("no known disk revision"))
+}
+
+pub fn open_if_changed(
+    path: &Path,
+    known_disk_revision: Option<&str>,
+) -> Result<Option<Opened>, Error> {
     let bytes = fs::read(path).map_err(io_error)?;
+    let disk_revision = revision(&bytes);
+    if known_disk_revision == Some(disk_revision.as_str()) {
+        return Ok(None);
+    }
     let document = Document::from_bytes(&bytes)?;
-    Ok(Opened {
+    Ok(Some(Opened {
         revision: document.revision(),
-        disk_revision: revision(&bytes),
+        disk_revision,
         document,
-    })
+    }))
 }
 
 /// Serialize cooperating saves across processes. Release the OS lock even

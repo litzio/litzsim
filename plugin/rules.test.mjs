@@ -7,15 +7,15 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { startRequest } from "./host.mjs";
+import { openCircuits, startRequest } from "./host.mjs";
 import {
   addPlotSignal, applyToAll, autoRange, axisUnits, defaultRun, formatValue, keepSignals, keepView, niceStep, panRange, readTimeAxis, ticks, toggleSignalAxis,
   plotRanges, resetPlotRanges, tickLabels, timeAxisProblem, zoomAxis, zoomRange,
 } from "./plot.js";
 import { CATEGORIES, DUTY_UPDATE_LABELS, PARTS, RECORDING_LABELS, ROTATE_SHORTCUT, libraryCategories, partLabel, shortcutOf } from "./parts.js";
 import {
-  SAMPLING_POSITIONS, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, deleteSelection, editorNotices, errorNotice, failureText,
-  inheritedClockText, initialClock, integrationStepText, isDirty, nearestPair, pasteClipboard, pwmChoices, renameOps,
+  SAMPLING_POSITIONS, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, deleteSelection, diskChange, editorNotices, errorNotice, failureText,
+  inheritedClockText, initialClock, integrationStepText, isDirty, isDiskDirty, nearestPair, pasteClipboard, pwmChoices, renameOps,
   renameProblem, renamedIds, runBlockReason, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice,
   sumParameterOps, undoRenamed, wireStyle,
 } from "./rules.js";
@@ -52,6 +52,51 @@ const rc = async () => {
   const opened = await call("inspect", { file: `${root}examples/rc.litzsim` });
   return { document: opened.document, revision: opened.revision };
 };
+
+test("open circuit reports track each screen, distinguish activity from heartbeats and expire stale screens", () => {
+  let time = 100_000;
+  const { listOpenCircuits, reportOpenCircuit } = openCircuits(() => time);
+  const report = (id, name, dirty = false, lastActiveAt = time) =>
+    reportOpenCircuit({ id, file: name ? path.resolve(name) : null, dirty, lastActiveAt });
+  const listed = () => listOpenCircuits().circuits;
+  assert.deepEqual(listed(), []);
+  const firstOpenedAt = time;
+  report("a", "first.litzsim");
+  time += 1000;
+  report("b", "second.litzsim", true);
+  time += 1000;
+  report("a", "first.litzsim", false, firstOpenedAt);
+  assert.deepEqual(listed().map(item => [path.basename(item.path), item.dirty]), [
+    ["second.litzsim", true], ["first.litzsim", false],
+  ]);
+  time += 1000;
+  report("a", "first.litzsim", false, time - 200);
+  assert.equal(listed()[0].lastActiveAt, new Date(time - 200).toISOString());
+  report("a", "third.litzsim");
+  assert.ok(!listed().some(item => path.basename(item.path) === "first.litzsim"));
+  report("a", null);
+  assert.equal(listed().length, 1);
+  time += 90_000;
+  assert.deepEqual(listed(), []);
+});
+
+test("a recovered registry orders heartbeats by the screen's last activity", () => {
+  let time = 100_000;
+  const a = { id: "a", file: path.resolve("first.litzsim"), dirty: false, lastActiveAt: 99_000 };
+  const b = { id: "b", file: path.resolve("second.litzsim"), dirty: false, lastActiveAt: 98_000 };
+  const original = openCircuits(() => time);
+  original.reportOpenCircuit(b);
+  original.reportOpenCircuit(a);
+
+  const recovered = openCircuits(() => time);
+  recovered.reportOpenCircuit(a);
+  time += 100;
+  recovered.reportOpenCircuit(b);
+  assert.deepEqual(recovered.listOpenCircuits(), original.listOpenCircuits());
+  assert.deepEqual(recovered.listOpenCircuits().circuits, [a, b].map(({ file, dirty, lastActiveAt }) => ({
+    path: file, dirty, lastActiveAt: new Date(lastActiveAt).toISOString(),
+  })));
+});
 
 test("clearing a local command clock keeps a saved control circuit runnable", async () => {
   const file = `${root}examples/buck-dual-loop.litzsim`;
@@ -499,6 +544,56 @@ test("a new circuit with only a changed simulation setting is unsaved", async ()
     document: timed.document, expectedAfter: timed.revision, expectedBefore: blank.revision, previous: blank.document,
   });
   assert.equal(isDirty(undone.layout.revision, created.revision), false);
+});
+
+test("undo after keeping local edits remains dirty against the external disk revision", async () => {
+  const folder = mkdtempSync(path.join(tmpdir(), "litzsim-revision-"));
+  try {
+    const file = path.join(folder, "circuit.litzsim");
+    copyFileSync(`${root}examples/rc.litzsim`, file);
+    const initial = await call("inspect", { file });
+    const local = await apply(initial, [{ op: "setSimulation", key: "stopTime_s", value: 0.007 }]);
+    const changed = await apply(initial, [{ op: "setSimulation", key: "stopTime_s", value: 0.009 }]);
+    await call("save", { file, document: changed.document, expectedDiskRevision: initial.diskRevision });
+    const external = await call("inspect", { file });
+    const undone = await call("undo", {
+      document: local.document, expectedAfter: local.revision, expectedBefore: initial.revision, previous: initial.document,
+    });
+    const storage = { disk: { revision: external.revision, diskRevision: external.diskRevision, confirmOverwrite: true } };
+    assert.equal(undone.layout.revision, initial.revision);
+    assert.notEqual(undone.layout.revision, external.revision);
+    assert.equal(isDiskDirty(undone.layout.revision, storage), true);
+    assert.equal(isDiskDirty(external.revision, storage), false);
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test("another screen restoring the initial value after Keep requires a new conflict decision", async () => {
+  const folder = mkdtempSync(path.join(tmpdir(), "litzsim-restore-"));
+  try {
+    const file = path.join(folder, "circuit.litzsim");
+    copyFileSync(`${root}examples/rc.litzsim`, file);
+    const openedA = await call("inspect", { file });
+    const openedB = await call("inspect", { file });
+    const screenA = await apply(openedA, [{ op: "setSimulation", key: "stopTime_s", value: 0.007 }]);
+    const screenB = await apply(openedB, [{ op: "setSimulation", key: "stopTime_s", value: 0.009 }]);
+    const savedB = await call("save", { file, document: screenB.document, expectedDiskRevision: openedB.diskRevision });
+    const keptA = await call("inspect", { file });
+    const undoneB = await call("undo", {
+      document: screenB.document, expectedAfter: screenB.revision, expectedBefore: openedB.revision, previous: openedB.document,
+    });
+    await call("save", { file, document: undoneB.document, expectedDiskRevision: savedB.diskRevision });
+    const restored = await call("inspect", { file, expectedDiskRevision: keptA.diskRevision });
+    assert.equal(restored.revision, openedA.revision);
+    assert.notEqual(restored.diskRevision, keptA.diskRevision);
+    const storage = { disk: { revision: keptA.revision, diskRevision: keptA.diskRevision, confirmOverwrite: true } };
+    assert.equal(diskChange(screenA.revision, storage, keptA), "unchanged");
+    assert.equal(diskChange(screenA.revision, storage, restored), "conflict");
+    assert.equal(diskChange(keptA.revision, storage, restored), "reload");
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
 });
 
 test("suggestions never merge two connected nets (review repro: R1 dragged to [1,4])", async () => {
