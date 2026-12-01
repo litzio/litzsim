@@ -1,6 +1,8 @@
 //! Transient modified nodal analysis for the LitzSim circuit document.
 
 mod audit;
+#[allow(dead_code)] // The scheduler consumes this interface in stage 3b.
+mod commutation;
 mod constitutive;
 mod control;
 mod potential;
@@ -951,12 +953,7 @@ impl<'a> EdgeSearch<'a> {
                     }
                     // Secant locates linear edges directly. Bisection guarantees
                     // progress if roundoff stalls the interpolation.
-                    let fraction = before / (before - after);
-                    candidate = if (0.125..=0.875).contains(&fraction) {
-                        left + (right - left) * fraction
-                    } else {
-                        left + (right - left) * 0.5
-                    };
+                    candidate = commutation::next_probe(left, right, before, after);
                 }
                 // Resume from the accepted right state. At the origin the relative
                 // clock tolerance vanishes, so use its first safe trial time.

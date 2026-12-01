@@ -38,7 +38,7 @@ fn subtract(row: &mut [Q], pivot: &[Q], factor: &Q) {
 
 /// Reduced row echelon basis including state columns. Returns the pivot
 /// if this equation adds information to the fixed-mode system.
-fn insert(basis: &mut [Option<Row>], mut row: Row) -> Option<usize> {
+pub(super) fn insert(basis: &mut [Option<Row>], mut row: Row) -> Option<usize> {
     for (i, previous) in basis.iter().enumerate() {
         if let Some(previous) = previous
             && !row[i].is_zero()
@@ -62,6 +62,20 @@ fn insert(basis: &mut [Option<Row>], mut row: Row) -> Option<usize> {
     }
     basis[pivot] = Some(row);
     Some(pivot)
+}
+
+pub(super) fn rectifier_margin(device: &Device<'_>, x: &Row) -> Q {
+    let raw = if device.conducting {
+        x[device.branch()].clone()
+    } else {
+        let v = |node: Node| node.map_or_else(Q::zero, |i| x[i].clone());
+        v(device.n) - v(device.p)
+    };
+    if switch_sign(device) == Some(-1.0) {
+        -raw
+    } else {
+        raw
+    }
 }
 
 pub(super) fn tied(device: &Device<'_>, derivatives: &[Row]) -> bool {
@@ -111,6 +125,16 @@ pub(super) fn candidate(
     sample: Sample,
     observe_rows: bool,
 ) -> Candidate {
+    candidate_at(devices, system, sample, observe_rows, None)
+}
+
+pub(super) fn candidate_at(
+    devices: &[Device<'_>],
+    system: &mut System,
+    sample: Sample,
+    observe_rows: bool,
+    event: Option<(&super::commutation::Root, f64)>,
+) -> Candidate {
     let n = system.rhs.len();
     for device in devices {
         match device.kind {
@@ -126,7 +150,8 @@ pub(super) fn candidate(
             _ => {}
         }
     }
-    let model = Dynamics::new(devices, n, sample);
+    debug_assert!(event.is_none() || sample.h == 0.0);
+    let model = Dynamics::at(devices, n, sample, event);
     let d = model.initial.len();
     let mut basis = vec![None; n + d];
     let nodes = devices.iter().filter_map(|d| d.branch).min().unwrap_or(n);
@@ -135,7 +160,17 @@ pub(super) fn candidate(
     // turn cancellation/roundoff into a false exact rank certificate.
     let mut equations = vec![zero(n + d); n];
     assemble_exact(&mut equations, devices, sample, &model);
-    if let Err(group) = voltage::reconcile(devices, sample, nodes, n, &mut equations) {
+    if let Err(group) = voltage::reconcile(devices, sample, nodes, n, &mut equations, |d| {
+        let (root, start) = event?;
+        if d.series_resistance != 0.0
+            || !(matches!(d.kind, Kind::Sine(..)) || d.held_voltage(sample).is_some())
+        {
+            return None;
+        }
+        root.source(d, start)
+            .map(|(v, _)| v)
+            .or_else(|| root.storage(d))
+    }) {
         return Candidate::VoltageConflict(group);
     }
     let rows = observe_rows.then(|| ExactRows::new(&equations, &model.initial, n));
@@ -221,19 +256,8 @@ pub(super) fn candidate(
         }
     }
     let mut bounds = Vec::new();
-    for (device, sign) in devices
-        .iter()
-        .filter_map(|dev| switch_sign(dev).map(|sign| (dev, sign)))
-    {
-        let margin = |x: &Row| {
-            let raw = if device.conducting {
-                x[device.branch()].clone()
-            } else {
-                let v = |node: Node| node.map_or_else(Q::zero, |i| x[i].clone());
-                v(device.n) - v(device.p)
-            };
-            if sign > 0.0 { raw } else { -raw }
-        };
+    for device in devices.iter().filter(|d| switch_sign(d).is_some()) {
+        let margin = |x: &Row| rectifier_margin(device, x);
         let mut bound: Row = directions.iter().map(&margin).collect();
         let series: Row = derivatives.iter().map(&margin).collect();
         if bound.iter().all(Zero::is_zero) {

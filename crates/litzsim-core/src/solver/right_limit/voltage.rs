@@ -8,6 +8,7 @@ struct Edge {
     p: usize,
     n: usize,
     voltage: f64,
+    exact_voltage: Q,
     // Signed discrepancy relative to a single set of reference node potentials.
     residual: Q,
 }
@@ -57,7 +58,7 @@ impl Potentials {
             if a == b {
                 continue;
             }
-            let target = exact(e.voltage) - vp + vn;
+            let target = e.exact_voltage.clone() - vp + vn;
             let (pair, target) = if a < b {
                 ((a, b), target)
             } else {
@@ -118,6 +119,7 @@ pub(super) fn reconcile(
     ground: usize,
     n: usize,
     equations: &mut [Row],
+    event_voltage: impl Fn(&Device<'_>) -> Option<Q>,
 ) -> Result<(), Vec<usize>> {
     // Only the voltage-constraint graph is contracted. Original MNA branches
     // still determine meter currents, diode directions and right derivatives.
@@ -131,12 +133,15 @@ pub(super) fn reconcile(
             let b = component_root(&mut components, n);
             components[a] = b;
             shorts.push(i);
-        } else if let Some(voltage) = d.ideal_voltage(sample) {
+        } else if let Some(exact_voltage) =
+            event_voltage(d).or_else(|| d.ideal_voltage(sample).map(exact))
+        {
             edges.push(Edge {
                 device: i,
                 p,
                 n,
-                voltage,
+                voltage: exact_voltage.to_f64().unwrap(),
+                exact_voltage,
                 residual: Q::zero(),
             });
         }
@@ -148,13 +153,16 @@ pub(super) fn reconcile(
     // This arbitrary forest is used only to certify the cycle residuals.
     let mut forest = Potentials::new(ground + 1);
     for e in &mut edges {
-        e.residual = forest.impose(e.p, e.n, exact(e.voltage));
+        e.residual = forest.impose(e.p, e.n, e.exact_voltage.clone());
     }
     if edges.iter().all(|e| e.residual.is_zero()) {
         return Ok(());
     }
 
-    if let Some(e) = edges.iter().find(|e| e.p == e.n && e.voltage != 0.0) {
+    if let Some(e) = edges
+        .iter()
+        .find(|e| e.p == e.n && !e.exact_voltage.is_zero())
+    {
         return Err(physical_conflict(vec![e.device], &shorts, devices, ground));
     }
     let nodes = ground + 1;
@@ -179,7 +187,7 @@ pub(super) fn reconcile(
         for e in members() {
             let (_, vp) = canonical.root(e.p);
             let (_, vn) = canonical.root(e.n);
-            equations[devices[e.device].branch()][n] += exact(e.voltage) - (vp - vn);
+            equations[devices[e.device].branch()][n] += e.exact_voltage.clone() - (vp - vn);
         }
     }
     Ok(())

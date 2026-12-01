@@ -331,6 +331,7 @@ impl Branch {
         self,
         time: f64,
         n: usize,
+        event: Option<(&super::commutation::Root, f64, &Device<'_>)>,
         initial: &mut Vec<Q>,
         terms: &mut Vec<(usize, Node, Q)>,
     ) -> Option<usize> {
@@ -341,7 +342,11 @@ impl Branch {
                 scale,
                 state: value,
             }) => {
-                initial.push(Q::raw(value));
+                initial.push(
+                    event
+                        .and_then(|(e, _, d)| e.storage(d))
+                        .unwrap_or_else(|| Q::raw(value)),
+                );
                 let gain = Q::raw(scale).recip();
                 match variable {
                     Variable::Current => {
@@ -355,11 +360,16 @@ impl Branch {
                 amplitude,
                 frequency,
             } => {
-                let phase = std::f64::consts::TAU * time * frequency;
-                initial.extend([
-                    Q::raw(sine_voltage(amplitude, frequency, time)),
-                    Q::raw(amplitude * phase.cos()),
-                ]);
+                let (value, quadrature) = event
+                    .and_then(|(e, start, d)| e.source(d, start))
+                    .unwrap_or_else(|| {
+                        let phase = std::f64::consts::TAU * time * frequency;
+                        (
+                            Q::raw(sine_voltage(amplitude, frequency, time)),
+                            Q::raw(amplitude * phase.cos()),
+                        )
+                    });
+                initial.extend([value, quadrature]);
                 let omega = Q::raw(std::f64::consts::TAU * frequency);
                 terms.push((k, Some(n + k + 1), omega.clone()));
                 terms.push((k + 1, Some(n + k), -omega));
@@ -414,6 +424,15 @@ pub(super) struct Dynamics {
 
 impl Dynamics {
     pub(super) fn new(devices: &[Device<'_>], n: usize, sample: Sample) -> Self {
+        Self::at(devices, n, sample, None)
+    }
+
+    pub(super) fn at(
+        devices: &[Device<'_>],
+        n: usize,
+        sample: Sample,
+        event: Option<(&super::commutation::Root, f64)>,
+    ) -> Self {
         let mut initial = vec![Q::one()];
         let mut states = vec![None; n];
         // Sparse derivative terms are collected until the final state dimension is known.
@@ -424,8 +443,13 @@ impl Dynamics {
                     let Relation::Branch(branch) = relation else {
                         return;
                     };
-                    states[branch.index] =
-                        branch.initial_states(sample.time, n, &mut initial, &mut terms);
+                    states[branch.index] = branch.initial_states(
+                        sample.time,
+                        n,
+                        event.map(|(root, start)| (root, start, device)),
+                        &mut initial,
+                        &mut terms,
+                    );
                 });
             }
         }
