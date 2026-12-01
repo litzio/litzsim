@@ -119,15 +119,6 @@ pub(super) enum Candidate {
     },
 }
 
-pub(super) fn candidate(
-    devices: &[Device<'_>],
-    system: &mut System,
-    sample: Sample,
-    observe_rows: bool,
-) -> Candidate {
-    candidate_at(devices, system, sample, observe_rows, None)
-}
-
 pub(super) fn candidate_at(
     devices: &[Device<'_>],
     system: &mut System,
@@ -473,7 +464,8 @@ mod tests {
             &mut Search::new(None, Phase::Startup),
         )
         .unwrap();
-        let Candidate::Valid { derivatives, .. } = candidate(&devices, &mut system, sample, false)
+        let Candidate::Valid { derivatives, .. } =
+            candidate_at(&devices, &mut system, sample, false, None)
         else {
             panic!("invalid selected mode")
         };

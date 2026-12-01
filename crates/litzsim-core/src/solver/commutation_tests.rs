@@ -171,6 +171,7 @@ fn bridge_rotates_once_per_half_period_including_terminal_zero() {
                 else {
                     panic!("final diagonal has no right limit")
                 };
+                assert_eq!(root.right, values);
                 for d in ds.iter().filter(|d| matches!(d.kind, Kind::Diode)) {
                     assert_eq!(values[d.branch()], 0.0);
                     let expected = if d.conducting {
@@ -235,7 +236,14 @@ fn clamped_buck_ccm_and_dcm_freewheel_exits() {
                         panic!("DCM extinction must admit idle mode")
                     };
                     assert_eq!(values[ds[l].branch()], 0.0);
+                    assert_eq!(root.right, values);
                     assert_eq!(ds[diode].voltage(&values), -3.0);
+                    assert!(!ds[fet].driven && !ds[fet].conducting);
+                    assert!(
+                        event_sequence(ds, n, start, end, &values, Some(&root))
+                            .unwrap()
+                            .is_empty()
+                    );
                     count += 1;
                     current = 0.0;
                 } else {
@@ -710,9 +718,11 @@ fn adjacent_ticks_can_enclose_exits_with_disjoint_blocking_conditions() {
                 // Without the analytic phase ordering the selector must
                 // report this incompatible pair unresolved in either order.
                 for members in [[dh, dl], [dl, dh]] {
-                    let candidates = members.map(|i| m.exit(ds, i, start, end).unwrap()).into();
-                    let Err(interval) =
-                        select_event(candidates, ds, n, false, Unresolved { lo: start, hi: end })
+                    let candidates = members
+                        .map(|i| (i, m.exit(ds, i, start, end).unwrap()))
+                        .into();
+                    let Err(EventError::Unresolved(interval)) =
+                        select_event(candidates, ds, n, false, Bracket { lo: start, hi: end })
                     else {
                         panic!("unordered incompatible equalities")
                     };
@@ -779,4 +789,194 @@ fn adjacent_ticks_can_enclose_exits_with_disjoint_blocking_conditions() {
             });
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum Clamp {
+    Direct,
+    Mixed,
+    ReturnResistor,
+    ReturnMeter,
+    ParallelReturn,
+}
+
+fn check_clamp_reversal(kind: Clamp) {
+    use super::super::{System, audit, solve_sample};
+    let mut input = offset_rectifier(0.0);
+    input["simulation"] = json!({"timeStep_s":0.00025,"stopTime_s":0.00075});
+    input["parts"]["E"] = input["parts"]["D"].clone();
+    input["nets"] = json!({"gnd":["G.ref","V.n","D.k","E.a"],"offset":["V.p","S.n"],
+        "supply":["S.p","R.p"],"load":["R.n","D.a","E.k"]});
+    match kind {
+        Clamp::Mixed => {
+            input["parts"]["S2"] =
+                json!({"type":"sine","parameters":{"amplitude_V":1,"frequency_Hz":2000}});
+            input["parts"]["R2"] = input["parts"]["R"].clone();
+            input["nets"]["gnd"]
+                .as_array_mut()
+                .unwrap()
+                .extend([json!("S2.n"), json!("R2.n")]);
+            input["nets"]["independent"] = json!(["S2.p", "R2.p"]);
+        }
+        Clamp::ReturnResistor | Clamp::ReturnMeter => {
+            input["parts"]["P"] = if matches!(kind, Clamp::ReturnMeter) {
+                json!({"type":"ammeter","parameters":{}})
+            } else {
+                input["parts"]["R"].clone()
+            };
+            input["nets"]["gnd"] = json!(["G.ref", "V.n", "D.k", "P.p"]);
+            input["nets"]["return"] = json!(["P.n", "E.a"]);
+        }
+        Clamp::ParallelReturn => {
+            input["parts"]["F"] = input["parts"]["E"].clone();
+            input["nets"]["gnd"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("F.a"));
+            input["nets"]["load"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("F.k"));
+        }
+        Clamp::Direct => {}
+    }
+    let mut reference = None;
+    for (swap, reverse) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut input = input.clone();
+        let (outgoing, incoming) = if swap { ("E", "D") } else { ("D", "E") };
+        if swap {
+            for pins in input["nets"].as_object_mut().unwrap().values_mut() {
+                for pin in pins.as_array_mut().unwrap() {
+                    let (part, terminal) = pin.as_str().unwrap().split_once('.').unwrap();
+                    if part == "D" || part == "E" {
+                        *pin = json!(format!(
+                            "{}.{}",
+                            if part == "D" { outgoing } else { incoming },
+                            terminal
+                        ));
+                    }
+                }
+            }
+        }
+        circuit(input, |ds, n| {
+            if reverse {
+                ds.reverse();
+            }
+            let mut sys = System::new(n);
+            let start = 0.00025;
+            let end = 0.00075;
+            for time in [0.0, start] {
+                let s = Sample::step(time, 0.0);
+                solve_sample(ds, &mut sys, &[], s, audit::Phase::accepted(s), &mut None).unwrap();
+            }
+            let diodes: Vec<_> = ds
+                .iter()
+                .enumerate()
+                .filter_map(|(i, d)| matches!(d.kind, Kind::Diode).then_some(i))
+                .collect();
+            for &j in &diodes {
+                assert_eq!(ds[j].conducting, ds[j].id == outgoing);
+            }
+            let initial = sys.rhs.iter().copied().map(q).collect();
+            let model = expansion(ds, n);
+            assert_eq!(model.is_none(), matches!(kind, Clamp::Mixed));
+            for &j in &diodes {
+                let exit = match &model {
+                    Some(m) => m.exit(ds, j, start, end),
+                    None => general_exit(ds, n, j, start, end, &initial, None),
+                };
+                assert_eq!(exit.is_some(), ds[j].id == outgoing);
+            }
+            let batch = event_sequence(ds, n, start, end, &sys.rhs, None).unwrap();
+            let [root] = batch.as_slice() else {
+                panic!("one clamp reversal")
+            };
+            check(root, 0.0005, ds);
+            assert_eq!(root.branches, diodes);
+            for &j in &root.branches {
+                ds[j].conducting = !ds[j].conducting;
+                assert_eq!(ds[j].conducting, ds[j].id != outgoing);
+            }
+            // All port voltages and currents vanish at this crossing, including
+            // the independent 2 kHz loop and the meter / load in the return arm.
+            assert!(root.right.iter().all(|x| x.abs() <= 1e-12));
+            if !matches!(kind, Clamp::ParallelReturn) {
+                // Fix the returned physical labels and independently certify
+                // the positive current derivative of the previously locked E.
+                let at = root.display(end);
+                let super::super::right_limit::Candidate::Valid {
+                    values,
+                    derivatives,
+                    ..
+                } = super::super::right_limit::candidate_at(
+                    ds,
+                    &mut sys,
+                    Sample::step(at, at),
+                    false,
+                    Some(root),
+                )
+                else {
+                    panic!("returned labels do not certify")
+                };
+                assert_eq!(values, root.right);
+                let e = ds.iter().find(|d| d.id == incoming).unwrap();
+                let ohms = if matches!(kind, Clamp::ReturnResistor) {
+                    20.0
+                } else {
+                    10.0
+                };
+                assert!((float(&derivatives[1][e.branch()]) - TAU * 1000.0 / ohms).abs() <= 1e-8);
+            }
+            let right = root.right.iter().copied().map(q).collect();
+            let mut ports = Vec::new();
+            for d in ds.iter() {
+                let role = if d.id == outgoing {
+                    "D"
+                } else if d.id == incoming {
+                    "E"
+                } else {
+                    d.id
+                };
+                let port = |row: &Row| (voltage(d, row), d.branch.map(|i| row[i].clone()));
+                ports.push((role.to_owned(), port(&root.left), port(&right)));
+            }
+            ports.sort_by(|a, b| a.0.cmp(&b.0));
+            let state = (root.lo.to_bits(), root.hi.to_bits(), ports);
+            if let Some(prior) = &reference {
+                assert_eq!(&state, prior);
+            } else {
+                reference = Some(state);
+            }
+            let x = solve(rows(ds, n, Sample::step(end, start))).unwrap();
+            for &j in &diodes {
+                let expected = match (ds[j].id, kind) {
+                    (id, _) if id == outgoing => 0.0,
+                    (_, Clamp::ReturnResistor | Clamp::ParallelReturn) => 0.05,
+                    _ => 0.1,
+                };
+                assert!((float(&x[ds[j].branch()]) - expected).abs() <= 1e-12);
+            }
+        });
+    }
+}
+
+#[test]
+fn clamp_reversal_single_sine() {
+    check_clamp_reversal(Clamp::Direct);
+}
+#[test]
+fn clamp_reversal_general() {
+    check_clamp_reversal(Clamp::Mixed);
+}
+#[test]
+fn clamp_reversal_resistive_return() {
+    check_clamp_reversal(Clamp::ReturnResistor);
+}
+#[test]
+fn clamp_reversal_series_current_meter() {
+    check_clamp_reversal(Clamp::ReturnMeter);
+}
+#[test]
+fn clamp_reversal_parallel_return_diodes() {
+    check_clamp_reversal(Clamp::ParallelReturn);
 }

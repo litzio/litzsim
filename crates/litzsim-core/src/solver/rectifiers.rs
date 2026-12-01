@@ -71,6 +71,29 @@ pub(super) fn groups(devices: &[Device<'_>]) -> Vec<Group> {
         .collect()
 }
 
+pub(super) fn reduce<'a>(devices: &[Device<'a>], groups: &[Group]) -> Vec<Device<'a>> {
+    let mut reduced = devices.to_vec();
+    for group in groups {
+        group.reduce(devices, &mut reduced);
+    }
+    reduced
+}
+
+pub(super) fn restore(
+    devices: &mut [Device<'_>],
+    reduced: &[Device<'_>],
+    groups: &[Group],
+    x: &mut [f64],
+    derivatives: &[super::right_limit::Row],
+) {
+    for (device, solved) in devices.iter_mut().zip(reduced) {
+        device.conducting = solved.conducting;
+    }
+    for group in groups {
+        group.restore(devices, reduced, x, derivatives);
+    }
+}
+
 impl Path {
     fn permits(&self, devices: &[Device<'_>], current: f64) -> bool {
         let device = &devices[self.device];
@@ -102,7 +125,7 @@ impl Group {
             .iter()
             .flat_map(|p| p.meters.iter().filter_map(|m| m.2))
     }
-    pub(super) fn reduce(&self, devices: &[Device<'_>], reduced: &mut [Device<'_>]) {
+    fn reduce(&self, devices: &[Device<'_>], reduced: &mut [Device<'_>]) {
         // Keep meter equations and the original unknown numbering. Only the
         // representative carries the total current during the electrical solve.
         let permits = |sign| self.0.iter().any(|path| path.permits(devices, sign));
@@ -129,11 +152,12 @@ impl Group {
         }
     }
 
-    pub(super) fn restore(
+    fn restore(
         &self,
         devices: &mut [Device<'_>],
         reduced: &[Device<'_>],
         x: &mut [f64],
+        derivatives: &[super::right_limit::Row],
     ) {
         let first = &self.0[0];
         let representative = &reduced[first.device];
@@ -143,9 +167,24 @@ impl Group {
             -1.0
         };
         let total = x[representative.branch()] * first.direction * orientation;
-        let count = self.0.iter().filter(|p| p.permits(devices, total)).count();
+        // At a natural zero crossing the instantaneous current is zero. Its
+        // first nonzero exact coefficient chooses the paths on the right;
+        // the instantaneous total is still the current distributed to ports.
+        use num_traits::{Signed, Zero};
+        let direction = derivatives
+            .iter()
+            .map(|x| &x[representative.branch()])
+            .find(|i| !i.is_zero())
+            .map_or(total, |i| {
+                (if i.is_positive() { 1.0 } else { -1.0 }) * first.direction * orientation
+            });
+        let count = self
+            .0
+            .iter()
+            .filter(|p| p.permits(devices, direction))
+            .count();
         for path in &self.0 {
-            let allowed = path.permits(devices, total);
+            let allowed = path.permits(devices, direction);
             let current = if allowed {
                 total * path.direction / count as f64
             } else {

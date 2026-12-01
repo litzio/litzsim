@@ -422,7 +422,7 @@ impl Expansion {
         Some(Root {
             lo,
             hi,
-            branches: vec![j],
+            branches: Vec::new(),
             left,
             elapsed,
             phase,
@@ -434,17 +434,29 @@ impl Expansion {
     }
 }
 
-/// A general overlap with no unique certified event equality has no known
-/// physical order. Return the common bracket to the caller; never use part IDs
-/// or a clock midpoint to invent intermediate states.
+/// Binary64 witness interval for an exit or an intersection of exits.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Unresolved {
+pub(super) struct Bracket {
     pub(super) lo: f64,
     pub(super) hi: f64,
 }
 
+#[derive(Debug)]
+pub(super) enum EventError {
+    /// Only overlapping general equalities without a unique shared state.
+    Unresolved(Bracket),
+    /// No admissible fixed-mode witness at the consumed general upper bound.
+    PostEventWitness(Bracket),
+    /// The exact mode selector's original physical or numerical diagnostic.
+    RightLimit(super::Error),
+    /// A strict exit has no change of physical mode at its restored state.
+    NoTransition(Bracket),
+}
+
 /// Return one display group in physical order. Each root carries its previous
-/// mode's left solution, the branches to toggle and the certified right solve.
+/// mode's left solution, the certified right solve and every physical branch
+/// that actually changed. Frozen-mode exits locate the event equality; the
+/// exact startup/edge mode selector determines the entire post-event mode.
 /// Supply None for a fresh accepted interval. After consuming the group in
 /// order, pass the last root as resume, the updated mode and the
 /// original interval origin. This excludes all already-consumed exact phases.
@@ -471,7 +483,7 @@ pub(super) fn event_sequence(
     end: f64,
     accepted: &[f64],
     resume: Option<&Root>,
-) -> Result<Vec<Root>, Unresolved> {
+) -> Result<Vec<Root>, EventError> {
     let mut events: Vec<Root> = Vec::new();
     if end <= start || !devices.iter().any(|d| switch_sign(d).is_some()) {
         return Ok(events);
@@ -489,7 +501,7 @@ pub(super) fn event_sequence(
         let witness = if model.is_none() {
             if let Some(cursor) = previous {
                 let h = float(&(q(general_start) - q(start) - &history));
-                let unresolved = Unresolved {
+                let bracket = Bracket {
                     lo: cursor.lo,
                     hi: cursor.hi,
                 };
@@ -503,7 +515,7 @@ pub(super) fn event_sequence(
                         },
                         previous,
                     ))
-                    .ok_or(unresolved)?
+                    .ok_or(EventError::PostEventWitness(bracket))?
                 } else {
                     cursor.right.iter().copied().map(q).collect()
                 };
@@ -513,7 +525,7 @@ pub(super) fn event_sequence(
                     .any(|d| margin(d, &x).is_negative())
                 {
                     // No strict post-transition witness before this violation.
-                    return Err(unresolved);
+                    return Err(EventError::PostEventWitness(bracket));
                 }
                 x
             } else {
@@ -526,21 +538,28 @@ pub(super) fn event_sequence(
             .iter()
             .enumerate()
             .filter(|(_, d)| switch_sign(d).is_some())
-            .filter_map(|(j, _)| match &model {
-                Some(m) => m.exit_after(&mode, j, start, end, previous),
-                None => general_exit(&mode, size, j, start, end, &witness, previous),
+            .filter_map(|(j, _)| {
+                let state = match &model {
+                    Some(m) => m.exit_after(&mode, j, start, end, previous),
+                    None => general_exit(&mode, size, j, start, end, &witness, previous),
+                }?;
+                Some((j, state))
             })
             .collect();
         if let Some((lo, hi)) = window {
-            roots.retain(|r| r.lo <= hi && lo <= r.hi);
+            roots.retain(|(_, r)| r.lo <= hi && lo <= r.hi);
         }
-        let Some(hi) = roots.iter().map(|r| r.hi).min_by(f64::total_cmp) else {
+        let Some(hi) = roots.iter().map(|(_, r)| r.hi).min_by(f64::total_cmp) else {
             break;
         };
-        roots.retain(|r| r.lo <= hi);
-        let lo = roots.iter().map(|r| r.lo).max_by(f64::total_cmp).unwrap();
+        roots.retain(|(_, r)| r.lo <= hi);
+        let lo = roots
+            .iter()
+            .map(|(_, r)| r.lo)
+            .max_by(f64::total_cmp)
+            .unwrap();
         let clock = *window.get_or_insert((lo, hi));
-        roots.sort_by(|a, b| {
+        roots.sort_by(|(_, a), (_, b)| {
             a.position
                 .cmp(&b.position)
                 .then_with(|| a.elapsed.cmp(&b.elapsed))
@@ -553,14 +572,14 @@ pub(super) fn event_sequence(
         // phase order. Re-coalescing the suffix could hide a re-entry of the
         // branch just switched off. Exactly coincident phases remain atomic.
         if !events.is_empty() && model.is_some() {
-            let first = &roots[0];
+            let (_, first) = &roots[0];
             let simultaneous = roots
                 .iter()
-                .take_while(|r| r.position == first.position && r.elapsed == first.elapsed)
+                .take_while(|(_, r)| r.position == first.position && r.elapsed == first.elapsed)
                 .count();
             roots.truncate(simultaneous);
         }
-        let mut root = select_event(roots, &mode, size, model.is_some(), Unresolved { lo, hi })?;
+        let mut root = select_event(roots, &mode, size, model.is_some(), Bracket { lo, hi })?;
         for &j in &root.branches {
             mode[j].conducting = !mode[j].conducting;
         }
@@ -574,79 +593,103 @@ pub(super) fn event_sequence(
 }
 
 fn select_event(
-    mut roots: Vec<Root>,
+    mut roots: Vec<(usize, Root)>,
     mode: &[Device<'_>],
     size: usize,
     analytic: bool,
-    unresolved: Unresolved,
-) -> Result<Root, Unresolved> {
-    let branches: Vec<_> = roots.iter().map(|r| r.branches[0]).collect();
-    let mut certified = None;
-    // Latest feasible equality coalesces monotone exits. For a general
-    // group there is no analytic order; only one distinct shared state
-    // may be certified, otherwise report the unresolved bracket.
-    for (i, r) in roots.iter().enumerate().rev() {
-        if branches
+    bracket: Bracket,
+) -> Result<Root, EventError> {
+    // A single equality (also the earliest analytic fallback) owns its
+    // state. Mode selection can switch additional branches locked at zero.
+    let same_state = |a: &Root, b: &Root| {
+        a.elapsed == b.elapsed
+            && a.position == b.position
+            && a.left == b.left
+            && a.quadratures == b.quadratures
+    };
+    if roots[1..].iter().all(|(_, r)| same_state(&roots[0].1, r)) {
+        return resolve_mode(roots.swap_remove(0).1, mode, size);
+    }
+    let exits: Vec<_> = roots.iter().map(|(j, _)| *j).collect();
+    let mut shared: Option<Root> = None;
+    // The earliest analytic equality is needed again only if none can
+    // represent all exits. Keep its result so its mode is solved once.
+    let mut first = None;
+    for (i, (_, r)) in roots.into_iter().enumerate().rev() {
+        let covers = exits
             .iter()
-            .any(|&j| margin(&mode[j], &r.left).is_positive())
-        {
+            .all(|&j| !margin(&mode[j], &r.left).is_positive());
+        if !covers && !(analytic && i == 0) {
             continue;
         }
-        if let Some(right) = certify(mode, size, r, &branches) {
+        let result = resolve_mode(r, mode, size);
+        if covers && let Ok(r) = result {
             if analytic {
-                certified = Some((i, right));
-                break;
+                return Ok(r);
             }
-            if let Some((old, _)) = &certified {
-                let other: &Root = &roots[*old];
-                if other.left != r.left
-                    || other.elapsed != r.elapsed
-                    || other.quadratures != r.quadratures
-                {
-                    return Err(unresolved);
-                }
+            if let Some(other) = &shared
+                && !same_state(other, &r)
+            {
+                return Err(EventError::Unresolved(bracket));
             }
-            certified = Some((i, right));
+            shared = Some(r);
+        } else if analytic && i == 0 {
+            first = Some(result);
         }
     }
-    let (index, right, mut changes) = if let Some((i, right)) = certified {
-        (i, right, branches)
+    if let Some(r) = shared {
+        Ok(r)
+    } else if let Some(result) = first {
+        result
     } else {
-        if !analytic {
-            return Err(unresolved);
-        }
-        let first = &roots[0];
-        let changes: Vec<_> = roots
-            .iter()
-            .take_while(|r| r.position == first.position && r.elapsed == first.elapsed)
-            .map(|r| r.branches[0])
-            .collect();
-        let right = certify(mode, size, first, &changes).ok_or(unresolved)?;
-        (0, right, changes)
-    };
-    let mut root = roots.swap_remove(index);
-    changes.sort_unstable();
-    root.branches = changes;
-    root.right = right;
-    Ok(root)
+        Err(EventError::Unresolved(bracket))
+    }
 }
 
-fn certify(mode: &[Device<'_>], n: usize, root: &Root, branches: &[usize]) -> Option<Vec<f64>> {
-    let mut right = mode.to_vec();
-    for &j in branches {
-        right[j].conducting = !right[j].conducting;
-    }
+fn resolve_mode(mut root: Root, mode: &[Device<'_>], size: usize) -> Result<Root, EventError> {
+    use super::{System, audit, mode_search, rectifiers};
     let at = root.lo + (root.hi - root.lo) * 0.5;
-    match super::right_limit::candidate_at(
-        &right,
-        &mut super::System::new(n),
-        Sample::step(at, at),
-        false,
-        Some(root),
-    ) {
-        super::right_limit::Candidate::Valid { values, .. } => Some(values),
-        _ => None,
+    let sample = Sample::step(at, at);
+    let mut system = System::new(size);
+    let groups = rectifiers::groups(mode);
+    system.contracted_nodes = groups
+        .iter()
+        .flat_map(rectifiers::Group::interior_nodes)
+        .collect();
+    let mut reduced = rectifiers::reduce(mode, &groups);
+    let derivatives = mode_search::select(
+        &mut reduced,
+        &mut system,
+        sample,
+        &groups,
+        &mut audit::Search::new(None, audit::Phase::accepted(sample)),
+        true,
+        0,
+        Some(&root),
+    )
+    .map_err(EventError::RightLimit)?;
+    let mut physical = mode.to_vec();
+    rectifiers::restore(
+        &mut physical,
+        &reduced,
+        &groups,
+        &mut system.rhs,
+        &derivatives,
+    );
+    root.branches = mode
+        .iter()
+        .zip(physical)
+        .enumerate()
+        .filter_map(|(j, (old, new))| (old.conducting != new.conducting).then_some(j))
+        .collect();
+    if root.branches.is_empty() {
+        return Err(EventError::NoTransition(Bracket {
+            lo: root.lo,
+            hi: root.hi,
+        }));
     }
+    root.right = system.rhs;
+    Ok(root)
 }
 
 // The general circuit uses binary64 source evaluations. Its root is bounded
@@ -819,7 +862,7 @@ fn general_exit(
     Some(Root {
         lo,
         hi,
-        branches: vec![j],
+        branches: Vec::new(),
         left,
         elapsed,
         phase: None,
