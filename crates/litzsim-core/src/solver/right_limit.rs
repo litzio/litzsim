@@ -141,7 +141,6 @@ pub(super) fn candidate_at(
             _ => {}
         }
     }
-    debug_assert!(event.is_none() || sample.h == 0.0);
     let model = Dynamics::at(devices, n, sample, event);
     let d = model.initial.len();
     let mut basis = vec![None; n + d];
@@ -151,6 +150,11 @@ pub(super) fn candidate_at(
     // turn cancellation/roundoff into a false exact rank certificate.
     let mut equations = vec![zero(n + d); n];
     assemble_exact(&mut equations, devices, sample, Some(&model));
+    if sample.h > 0.0
+        && let Some(root) = event
+    {
+        root.apply_history(devices, sample, &mut equations);
+    }
     if let Err(group) = voltage::reconcile(devices, sample, nodes, n, &mut equations, |d| {
         let root = event?;
         if d.series_resistance != 0.0
@@ -158,7 +162,11 @@ pub(super) fn candidate_at(
         {
             return None;
         }
-        root.source(d).map(|(v, _)| v).or_else(|| root.storage(d))
+        if sample.h > 0.0 {
+            root.advanced_source(d, sample.h).map(|(v, _)| v)
+        } else {
+            root.source(d).map(|(v, _)| v).or_else(|| root.storage(d))
+        }
     }) {
         return Candidate::VoltageConflict(group);
     }

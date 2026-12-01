@@ -2814,7 +2814,6 @@ fn buck_load_step_and_pwm_falling_edge_share_one_pair_of_rows() {
 
 #[test]
 fn buck_matches_ccm_and_dcm_through_two_pwm_periods() {
-    const STEP: f64 = 0.37e-6;
     const PERIOD: f64 = 100e-6;
     const FALLING: f64 = PERIOD / 2.0;
     for (initial, reference_peak) in [(0.2, 0.30), (0.0, 0.10)] {
@@ -2881,11 +2880,15 @@ fn buck_matches_ccm_and_dcm_through_two_pwm_periods() {
             }
             assert!(saw_falling_edge && saw_rising_edge, "PWM edges absent");
             // Falling edges each period and rising edges between periods.
-            assert_eq!(right_limits, 2 * cycles - 1, "right-limit rows");
+            assert_eq!(
+                right_limits,
+                2 * cycles - 1 + if initial == 0.0 { cycles } else { 0 },
+                "right-limit rows"
+            );
             assert!(maximum_error <= 1e-9, "buck error {maximum_error}");
             assert!((peak - reference_peak).abs() <= 1e-9, "peak {peak}");
             if initial == 0.0 {
-                assert!((zero.unwrap() - (FALLING + 0.1 / 3000.0)).abs() <= STEP);
+                assert!((zero.unwrap() - (FALLING + 0.1 / 3000.0)).abs() <= 1e-12);
             }
             println!(
                 "buck {initial}A cycles={cycles} max_error={maximum_error:e}A peak={peak:.8}A zero={zero:?}s solve={elapsed:?}"

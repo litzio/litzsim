@@ -1,19 +1,19 @@
 //! Transient modified nodal analysis for the LitzSim circuit document.
 
 mod audit;
-#[allow(dead_code)] // The scheduler consumes this interface in stage 3b.
 mod commutation;
 mod constitutive;
 mod control;
 mod mode_search;
+mod natural;
 mod potential;
 mod preview;
 mod rectifiers;
 mod right_limit;
 
 pub use audit::{
-    Audit, Energy, LinearResidual, LinearStatus, Maximum, ModeSearch, Quantity, ResidualMaximum,
-    ResidualUnit, SearchOutcome, SearchTotals,
+    Audit, Commutation, Energy, LinearResidual, LinearStatus, Maximum, MinimumMargin, ModeSearch,
+    Quantity, ResidualMaximum, ResidualUnit, SearchOutcome, SearchTotals, UnresolvedInterval,
 };
 pub(crate) use control::{InheritedClock, inherited_clocks};
 pub use preview::{SourcePreview, source_preview};
@@ -289,6 +289,7 @@ pub fn simulate_with_audit(
         .as_ref()
         .filter(|control| !control.comparator_outputs().is_empty())
         .map(|control| EdgeSearch::new(control, &devices, size));
+    let mut natural = natural::Natural::new(&devices, size);
     loop {
         if should_stop(previous) {
             return Err(Error::new("simulationCanceled", "Simulation canceled"));
@@ -298,14 +299,7 @@ pub fn simulate_with_audit(
         // left limit, and the next interval uses the newly switched state.
         let sample = Sample::step(time, previous);
         let phase = audit::Phase::accepted(sample);
-        solve_sample(
-            &mut devices,
-            &mut system,
-            &clocks,
-            sample,
-            phase,
-            &mut audit,
-        )?;
+        natural.arrive(&mut devices, &mut system, &clocks, sample, &mut audit)?;
         if time == 0.0
             && let Some(control) = &mut control
         {
@@ -365,6 +359,7 @@ pub fn simulate_with_audit(
         }
         // An endpoint can represent the grid tick a few ULPs to either side.
         let on_grid = same_clock_time(time, grid_time(tick));
+        let event = natural.at_event();
         let record = stride.is_none_or(|stride| on_grid && tick % stride == 0) || time == stop;
         // A control tick uses the electrical left limit. Record the held
         // outputs first, except at zero where there is no previous value.
@@ -445,7 +440,7 @@ pub fn simulate_with_audit(
                     }
                     clock.sampled.is_none() && same_clock_time(clock.next_edge(previous), time)
                 });
-        if at_stop && !active_control && !timed_edge && !fixed_edge_at_stop {
+        if at_stop && !event && !active_control && !timed_edge && !fixed_edge_at_stop {
             return Ok((
                 wave,
                 warnings,
@@ -460,18 +455,14 @@ pub fn simulate_with_audit(
         // and diagnose any switch transition.
         let grid = grid_time(tick);
         let boundary = if at_stop { grid } else { stop.min(grid) };
-        let edge = clocks
-            .iter()
-            .zip(&physical_clocks)
-            .filter(|(_, physical)| **physical)
-            .fold(boundary, |next, (pulse, _)| next.min(pulse.next_edge(time)));
-        let edge = timed_switches
-            .iter()
-            .filter(|switch| switch.pending(time))
-            .fold(edge, |next, switch| next.min(switch.at));
-        let edge = control
-            .as_ref()
-            .map_or(edge, |control| edge.min(control.next_event(time, true)));
+        let reserved = next_discontinuity(
+            time,
+            &clocks,
+            &physical_clocks,
+            &timed_switches,
+            control.as_ref(),
+        );
+        let edge = boundary.min(reserved);
         // Merge clocks separated only by floating-point roundoff.
         let next = if same_clock_time(boundary, edge) {
             boundary
@@ -491,7 +482,7 @@ pub fn simulate_with_audit(
         }
         // Solve the right limit at a switch edge even off the recording grid:
         // incompatible switch states must be diagnosed before integrating
-        // past the edge. Restore the switch states for the next time step.
+        // past the edge. Its certified mode starts the next positive interval.
         let right = (time + next) / 2.0;
         let switching = timed_edge
             || comparator_switching
@@ -501,64 +492,32 @@ pub fn simulate_with_audit(
                 .iter()
                 .zip(&physical_clocks)
                 .any(|(clock, &physical)| physical && clock.fixed_switches(sample.interior, right));
-        if switching {
-            let switches: Vec<_> = devices.iter().map(|d| (d.driven, d.conducting)).collect();
-            let limit = Sample {
+        let changed = natural.right_limit(
+            &mut devices,
+            &mut system,
+            &clocks,
+            time,
+            next,
+            switching,
+            &mut audit,
+        )?;
+        let record_right = if changed {
+            event || !at_stop || timed_edge || active_control
+        } else {
+            time != 0.0 && control_changed
+        };
+        // Without a right-limit solve the departure of the next interval may
+        // still replace the electrical right side. Keep one right row.
+        let instant = time == 0.0 || switching || event;
+        if record && record_right && (instant || at_stop) {
+            push_row(
+                &mut wave,
+                &devices,
+                &probes,
+                control.as_ref(),
                 time,
-                h: 0.0,
-                interior: right,
-                interval_start: time,
-            };
-            // Seed the right-limit topology as in existing edge recordings.
-            // Only switch labels survive. The h=0 solve independently checks
-            // the actual storage constraints even if the trial was singular.
-            let trial = Sample {
-                h: (next - time) * EDGE_SETTLE,
-                ..limit
-            };
-            if solve_sample(
-                &mut devices,
-                &mut system,
-                &clocks,
-                trial,
-                audit::Phase::Trial,
-                &mut audit,
-            )
-            .is_err()
-            {
-                for (d, &(driven, conducting)) in devices.iter_mut().zip(&switches) {
-                    d.driven = driven;
-                    d.conducting = conducting;
-                }
-            }
-            solve_sample(
-                &mut devices,
-                &mut system,
-                &clocks,
-                limit,
-                audit::Phase::Boundary,
-                &mut audit,
+                &system.rhs,
             )?;
-            system.accept_storage(&mut devices, limit);
-            if let Some(audit) = &mut audit {
-                audit.commit_sample(&devices, &system.rhs, limit);
-            }
-            // Preserve the single final row for fixed PWM without control.
-            if record && (!at_stop || timed_edge || active_control) {
-                push_row(
-                    &mut wave,
-                    &devices,
-                    &probes,
-                    control.as_ref(),
-                    time,
-                    &system.rhs,
-                )?;
-            }
-            for (device, (driven, conducting)) in devices.iter_mut().zip(switches) {
-                (device.driven, device.conducting) = (driven, conducting);
-            }
-        } else if record && time != 0.0 && control_changed {
-            push_row(&mut wave, &devices, &probes, control.as_ref(), time, x)?;
         }
         if at_stop {
             return Ok((
@@ -592,6 +551,49 @@ pub fn simulate_with_audit(
         } else {
             next
         };
+        // Observe the departure mode up to the last time tied with the stop.
+        let end = if next == stop {
+            let mut end = stop;
+            while same_clock_time(stop, end.next_up()) {
+                end = end.next_up();
+            }
+            end.min(reserved)
+        } else {
+            next
+        };
+        let plan = natural.plan(
+            &mut devices,
+            &mut system,
+            time,
+            next,
+            end,
+            switching,
+            instant,
+            &mut audit,
+        );
+        if !instant {
+            // The accepted endpoint and a different discrete departure share
+            // the stored state but not the mode: record both sides of the grid.
+            if plan.departed != 0
+                && let Some(audit) = &mut audit
+            {
+                audit.grid_change(plan.departed, &devices, &system.rhs);
+            }
+            if record && (record_right || plan.departed != 0) {
+                push_row(
+                    &mut wave,
+                    &devices,
+                    &probes,
+                    control.as_ref(),
+                    time,
+                    &system.rhs,
+                )?;
+            }
+        }
+        if plan.time < next {
+            crossings.clear();
+        }
+        let next = plan.time;
         if has_observations && let Some(control) = &mut control {
             record_observations(
                 control,
@@ -614,6 +616,89 @@ pub fn simulate_with_audit(
         previous = time;
         time = next;
     }
+}
+
+fn next_discontinuity(
+    time: f64,
+    clocks: &[Clock<'_>],
+    physical: &[bool],
+    switches: &[TimedSwitch],
+    control: Option<&Control<'_>>,
+) -> f64 {
+    clocks
+        .iter()
+        .zip(physical)
+        .filter(|(_, p)| **p)
+        .map(|(c, _)| c.next_edge(time))
+        .chain(switches.iter().filter(|s| s.pending(time)).map(|s| s.at))
+        .chain(control.map(|c| c.next_event(time, true)))
+        .fold(f64::INFINITY, f64::min)
+}
+
+fn solve_selected(
+    devices: &mut [Device<'_>],
+    system: &mut System,
+    clocks: &[Clock<'_>],
+    limit: Sample,
+    event: Option<&commutation::Root>,
+    audit: &mut Option<audit::Collector>,
+) -> Result<(), Error> {
+    update_drives(devices, clocks, limit);
+    let groups = rectifiers::groups(devices);
+    let mut reduced = rectifiers::reduce(devices, &groups);
+    system.exact_endpoints.clear();
+    let derivatives = mode_search::select(
+        &mut reduced,
+        system,
+        limit,
+        &groups,
+        &mut audit::Search::new(audit.as_mut(), audit::Phase::accepted(limit)),
+        true,
+        0,
+        event,
+    )?;
+    rectifiers::restore(devices, &reduced, &groups, &mut system.rhs, &derivatives);
+    Ok(())
+}
+
+fn solve_edge(
+    devices: &mut [Device<'_>],
+    system: &mut System,
+    clocks: &[Clock<'_>],
+    limit: Sample,
+    next: f64,
+    event: Option<&commutation::Root>,
+    audit: &mut Option<audit::Collector>,
+) -> Result<(), Error> {
+    let time = limit.time;
+    if event.is_some() {
+        // A coincident natural event supplies the exact storage and source
+        // coordinates of the commanded right limit.
+        return solve_selected(devices, system, clocks, limit, event, audit);
+    }
+    let switches: Vec<_> = devices.iter().map(|d| (d.driven, d.conducting)).collect();
+    // Seed the right-limit topology as in existing edge recordings.
+    // Only switch labels survive. The h=0 solve independently checks
+    // the actual storage constraints even if the trial was singular.
+    let trial = Sample {
+        h: (next - time) * EDGE_SETTLE,
+        ..limit
+    };
+    if solve_sample(devices, system, clocks, trial, audit::Phase::Trial, audit).is_err() {
+        for (d, &(driven, conducting)) in devices.iter_mut().zip(&switches) {
+            d.driven = driven;
+            d.conducting = conducting;
+        }
+    }
+    solve_sample(
+        devices,
+        system,
+        clocks,
+        limit,
+        audit::Phase::Boundary,
+        audit,
+    )?;
+    Ok(())
 }
 
 // Advance observation clocks inside a physical step. Every electrical trial
@@ -1677,15 +1762,7 @@ fn device_kind(id: &str, part: &Part) -> Result<Kind, Error> {
     })
 }
 
-fn solve_sample(
-    devices: &mut [Device<'_>],
-    system: &mut System,
-    clocks: &[Clock<'_>],
-    sample: Sample,
-    phase: audit::Phase,
-    audit: &mut Option<audit::Collector>,
-) -> Result<(), Error> {
-    let mut search = audit::Search::new(audit.as_mut(), phase);
+fn update_drives(devices: &mut [Device<'_>], clocks: &[Clock<'_>], sample: Sample) -> bool {
     let interior = sample.interior;
     let mut turned_on = false;
     for device in devices.iter_mut() {
@@ -1701,6 +1778,19 @@ fn solve_sample(
             device.conducting = false;
         }
     }
+    turned_on
+}
+
+fn solve_sample(
+    devices: &mut [Device<'_>],
+    system: &mut System,
+    clocks: &[Clock<'_>],
+    sample: Sample,
+    phase: audit::Phase,
+    audit: &mut Option<audit::Collector>,
+) -> Result<(), Error> {
+    let mut search = audit::Search::new(audit.as_mut(), phase);
+    let turned_on = update_drives(devices, clocks, sample);
     let groups = system.rectifiers.take().unwrap_or_else(|| {
         let groups = rectifiers::groups(devices);
         system.contracted_nodes = groups
@@ -1739,6 +1829,7 @@ fn solve_fixed(
 ) -> Result<(), Error> {
     search.choices(devices);
     system.exact_endpoints.clear();
+    let confirmed = std::mem::take(&mut system.confirmed);
     let mut failed_column = 0;
     let mut mna_candidate = false;
     for iteration in 0..=32 {
@@ -1795,27 +1886,35 @@ fn solve_fixed(
             })
             .collect();
         search.ties(ties.len());
+        if sample.time != 0.0 && ties.is_empty() {
+            search.outcome(SearchOutcome::StrictMargins);
+            search.accept_f64(devices, sample, &system.rhs, false);
+            return Ok(());
+        }
+        // Inside the tie band a binary64 sign is only a candidate. Passivity
+        // fixes the recorded values; the exact rows of this mode must still
+        // admit every tied margin before the positive endpoint is accepted.
         if sample.time != 0.0
-            && (ties.is_empty()
-                || (sample.h > 0.0
-                    && system.unique_step(devices, &ties, sample)
-                    && ties.iter().all(|&index| {
-                        let dev = &devices[index];
-                        switch_sign(dev).unwrap()
-                            * if dev.conducting {
-                                system.rhs[dev.branch()]
-                            } else {
-                                -dev.voltage(&system.rhs)
-                            }
-                            >= 0.0
-                    })))
+            && sample.h > 0.0
+            && system.unique_step(devices, &ties, sample)
+            && ties.iter().all(|&index| {
+                let dev = &devices[index];
+                switch_sign(dev).unwrap()
+                    * if dev.conducting {
+                        system.rhs[dev.branch()]
+                    } else {
+                        -dev.voltage(&system.rhs)
+                    }
+                    >= 0.0
+            })
+            && ((confirmed && iteration == 0)
+                || matches!(
+                    right_limit::candidate_at(devices, system, sample, false, None),
+                    right_limit::Candidate::Valid { .. }
+                ))
         {
-            search.outcome(if ties.is_empty() {
-                SearchOutcome::StrictMargins
-            } else {
-                SearchOutcome::UniqueStep
-            });
-            search.accept_f64(devices, sample, &system.rhs);
+            search.outcome(SearchOutcome::UniqueStep);
+            search.accept_f64(devices, sample, &system.rhs, true);
             return Ok(());
         }
         mna_candidate = true;
@@ -2007,6 +2106,8 @@ struct System {
     contracted_nodes: Vec<usize>,
     uniqueness: BTreeMap<Vec<Impedance>, bool>,
     rectifiers: Option<Vec<rectifiers::Group>>,
+    /// The planner's exact rows admitted the current mode of the next solve.
+    confirmed: bool,
     matrix: Vec<Vec<f64>>,
     rhs: Vec<f64>,
 }
@@ -2018,6 +2119,7 @@ impl System {
             contracted_nodes: Vec::new(),
             uniqueness: BTreeMap::new(),
             rectifiers: None,
+            confirmed: false,
             matrix: vec![vec![0.0; size]; size],
             rhs: vec![0.0; size],
         }

@@ -7,6 +7,10 @@ use num_rational::BigRational as Q;
 use num_traits::{One, Signed, ToPrimitive, Zero};
 use std::f64::consts::TAU;
 
+#[path = "departure.rs"]
+mod departure;
+pub(super) use departure::departure;
+
 fn q(v: f64) -> Q {
     Q::from_float(v).expect("finite circuit data")
 }
@@ -41,16 +45,7 @@ fn rows_from(
 ) -> Vec<Row> {
     let mut matrix = rows(devices, n, sample);
     if let Some(root) = previous {
-        for d in devices {
-            if let Some(storage) = d.storage() {
-                let value = root.storage(d).expect("storage coordinate");
-                matrix[d.branch()][n] = match storage.variable {
-                    Variable::Current if sample.h == 0.0 => -value,
-                    Variable::Current => q(storage.scale) / q(sample.h) * value,
-                    Variable::Voltage => -value,
-                };
-            }
-        }
+        root.apply_history(devices, sample, &mut matrix);
     }
     matrix
 }
@@ -89,6 +84,42 @@ fn solve(m: Vec<Row>) -> Option<Row> {
         .collect()
 }
 
+// sin(x)/x also supplies the derivatives at zero. Keeping x outside the
+// rounded factor preserves the shared first-order term in the storage rows.
+fn sinc(x: f64) -> Q {
+    q(if x == 0.0 { 1.0 } else { x.sin() / x })
+}
+
+impl Root {
+    pub(super) fn advanced_source(&self, d: &Device<'_>, h: f64) -> Option<(Q, Q)> {
+        let Kind::Sine(_, frequency) = d.kind else {
+            return None;
+        };
+        let (v, c) = self.source(d)?;
+        let angle = q(TAU * frequency) * q(h);
+        let x = float(&angle);
+        let sine = &angle * sinc(x);
+        let half = &angle * q(0.5) * sinc(0.5 * x);
+        let cosine_delta = -q(2.0) * &half * half;
+        Some((
+            &v + &v * &cosine_delta + &c * &sine,
+            &c + &c * cosine_delta - &v * sine,
+        ))
+    }
+}
+
+// Coefficients, histories and the sum of the anchored source and its
+// increment remain rational through elimination. In particular a capacitor
+// never differences two rounded absolute voltages.
+fn trial_from(
+    devices: &[Device<'_>],
+    n: usize,
+    sample: Sample,
+    previous: Option<&Root>,
+) -> Option<Row> {
+    solve(rows_from(devices, n, sample, previous))
+}
+
 enum Coordinate {
     Elapsed,
     Sine(f64),
@@ -120,6 +151,13 @@ fn expand_from(devices: &[Device<'_>], n: usize, previous: Option<&Root>) -> Opt
         ..Sample::step(1.0, 0.0)
     };
     let mut matrix = rows_from(devices, n, anchor, previous);
+    // This expansion separates DC and sine amplitude. The event phase
+    // enters exit_after, not the constant solution of the frozen network.
+    for d in devices {
+        if matches!(d.kind, Kind::Sine(..)) {
+            matrix[d.branch()][n] = Q::zero();
+        }
+    }
     let mut base = solve(matrix.clone())?;
     for row in &mut matrix {
         row[n] = Q::zero();
@@ -174,11 +212,82 @@ struct SinePosition {
     oriented: Q,
 }
 
+/// Storage-free networks with one frequency repeat the same monotone
+/// phase pieces while the topology and resistances stay fixed. Cache only
+/// the proven exit-free prefix, never certify or accept the future mode.
+#[derive(Default)]
+pub(super) struct SinePrefix {
+    key: Vec<u64>,
+    current: Vec<u64>,
+    until: f64,
+}
+impl SinePrefix {
+    pub(super) fn excludes(
+        &mut self,
+        devices: &[Device<'_>],
+        size: usize,
+        start: f64,
+        end: f64,
+        f: f64,
+    ) -> bool {
+        self.current.clear();
+        for d in devices {
+            match d.kind {
+                Kind::Resistance {
+                    ohms,
+                    input: Some(_),
+                } => self.current.push(ohms.to_bits()),
+                Kind::Diode | Kind::Nmos(_) | Kind::TimedSwitch(_) => self
+                    .current
+                    .push(u64::from(d.driven) * 2 + u64::from(d.conducting)),
+                _ => {}
+            }
+        }
+        if self.key == self.current && start <= self.until {
+            return end < self.until;
+        }
+        self.key.clone_from(&self.current);
+        let horizon = start + 1.0 / f;
+        if !horizon.is_finite() || horizon <= end {
+            self.until = start;
+            return false;
+        }
+        let Some(m) = expand_from(devices, size, None) else {
+            self.until = start;
+            return false;
+        };
+        self.until = devices
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| switch_sign(d).is_some())
+            .filter_map(|(i, _)| m.exit_after(devices, i, start, horizon, None).map(|r| r.lo))
+            .fold(horizon, f64::min);
+        end < self.until
+    }
+    pub(super) fn frequency(ds: &[Device<'_>]) -> Option<f64> {
+        let mut freq = None;
+        for d in ds {
+            if d.storage().is_some() {
+                return None;
+            }
+            if let Kind::Sine(a, f) = d.kind
+                && a != 0.0
+                && f > 0.0
+                && freq.replace(f).is_some_and(|v| v != f)
+            {
+                return None;
+            }
+        }
+        freq
+    }
+}
 pub(super) struct Root {
     pub(super) lo: f64,
     pub(super) hi: f64,
     pub(super) branches: Vec<usize>,
+    pub(super) arrival_changes: Vec<usize>,
     pub(super) left: Row,
+    pub(super) endpoint_signs: bool,
     elapsed: Q,
     display_time: f64,
     position: Option<SinePosition>,
@@ -189,6 +298,35 @@ pub(super) struct Root {
 }
 
 impl Root {
+    pub(super) fn apply_history(&self, devices: &[Device<'_>], sample: Sample, matrix: &mut [Row]) {
+        let n = matrix.len();
+        for d in devices {
+            if let Some(storage) = d.storage() {
+                let value = self.storage(d).expect("storage coordinate");
+                matrix[d.branch()][n] = match storage.variable {
+                    Variable::Current if sample.h == 0.0 => -value,
+                    Variable::Current => q(storage.scale) / q(sample.h) * value,
+                    Variable::Voltage => -value,
+                };
+            } else if let Some((value, _)) = self.advanced_source(d, sample.h) {
+                matrix[d.branch()][n] = -value;
+            }
+        }
+    }
+    pub(super) fn left_differs(&self, right: &[f64]) -> bool {
+        self.left.iter().zip(right).any(|(a, b)| float(a) != *b)
+    }
+    pub(super) fn restore_storage(&self, devices: &[Device<'_>], system: &mut super::System) {
+        system.exact_endpoints = devices
+            .iter()
+            .enumerate()
+            .filter_map(|(i, d)| self.storage(d).map(|v| (i, float(&v))))
+            .collect();
+    }
+    pub(super) fn restore_left(&self, devices: &[Device<'_>], system: &mut super::System) {
+        system.rhs = self.left.iter().map(float).collect();
+        self.restore_storage(devices, system);
+    }
     pub(super) fn display(&self, boundary: f64) -> f64 {
         let middle = self.display_time;
         if same_clock_time(middle, boundary) {
@@ -422,7 +560,9 @@ impl Expansion {
         Some(Root {
             lo,
             hi,
+            endpoint_signs: false,
             branches: Vec::new(),
+            arrival_changes: Vec::new(),
             left,
             elapsed,
             phase,
@@ -436,21 +576,25 @@ impl Expansion {
 
 /// Binary64 witness interval for an exit or an intersection of exits.
 #[derive(Debug, Clone, Copy)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the time loop needs only the outcome")
+)]
 pub(super) struct Bracket {
     pub(super) lo: f64,
     pub(super) hi: f64,
 }
 
 #[derive(Debug)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the time loop needs only the outcome")
+)]
 pub(super) enum EventError {
     /// Only overlapping general equalities without a unique shared state.
     Unresolved(Bracket),
-    /// No admissible fixed-mode witness at the consumed general upper bound.
-    PostEventWitness(Bracket),
     /// The exact mode selector's original physical or numerical diagnostic.
     RightLimit(super::Error),
-    /// A strict exit has no change of physical mode at its restored state.
-    NoTransition(Bracket),
 }
 
 /// Return one display group in physical order. Each root carries its previous
@@ -506,7 +650,7 @@ pub(super) fn event_sequence(
                     hi: cursor.hi,
                 };
                 let x = if h > 0.0 {
-                    solve(rows_from(
+                    trial_from(
                         &mode,
                         size,
                         Sample {
@@ -514,8 +658,8 @@ pub(super) fn event_sequence(
                             ..Sample::step(general_start, start)
                         },
                         previous,
-                    ))
-                    .ok_or(EventError::PostEventWitness(bracket))?
+                    )
+                    .ok_or(EventError::Unresolved(bracket))?
                 } else {
                     cursor.right.iter().copied().map(q).collect()
                 };
@@ -525,7 +669,25 @@ pub(super) fn event_sequence(
                     .any(|d| margin(d, &x).is_negative())
                 {
                     // No strict post-transition witness before this violation.
-                    return Err(EventError::PostEventWitness(bracket));
+                    if cursor.endpoint_signs
+                        && cursor.branches.is_empty()
+                        && h > 0.0
+                        && general_start <= end
+                    {
+                        let sample = Sample {
+                            h,
+                            ..Sample::step(general_start, start)
+                        };
+                        let next = positive_boundary(
+                            &mode,
+                            size,
+                            sample,
+                            cursor,
+                            q(general_start) - q(start),
+                        )?;
+                        return Ok(vec![next]);
+                    }
+                    return Err(EventError::Unresolved(bracket));
                 }
                 x
             } else {
@@ -534,6 +696,12 @@ pub(super) fn event_sequence(
         } else {
             Vec::new()
         };
+        // All general margins share the frozen trial at the end of the interval.
+        let terminal = if model.is_none() {
+            general_trial(&mode, size, start, end, previous)
+        } else {
+            None
+        };
         let mut roots: Vec<_> = mode
             .iter()
             .enumerate()
@@ -541,7 +709,16 @@ pub(super) fn event_sequence(
             .filter_map(|(j, _)| {
                 let state = match &model {
                     Some(m) => m.exit_after(&mode, j, start, end, previous),
-                    None => general_exit(&mode, size, j, start, end, &witness, previous),
+                    None => general_exit(
+                        &mode,
+                        size,
+                        j,
+                        start,
+                        end,
+                        &witness,
+                        terminal.as_ref()?,
+                        previous,
+                    ),
                 }?;
                 Some((j, state))
             })
@@ -571,7 +748,7 @@ pub(super) fn event_sequence(
         // After committing a physical transition, replay the rest in strict
         // phase order. Re-coalescing the suffix could hide a re-entry of the
         // branch just switched off. Exactly coincident phases remain atomic.
-        if !events.is_empty() && model.is_some() {
+        if model.is_some() {
             let (_, first) = &roots[0];
             let simultaneous = roots
                 .iter()
@@ -583,7 +760,11 @@ pub(super) fn event_sequence(
         for &j in &root.branches {
             mode[j].conducting = !mode[j].conducting;
         }
-        root.display_time = clock.0 + (clock.1 - clock.0) * 0.5;
+        root.display_time = if model.is_some() {
+            clock.0 + (clock.1 - clock.0) * 0.5
+        } else {
+            root.lo
+        };
         events.push(root);
         if model.is_none() {
             break;
@@ -599,56 +780,94 @@ fn select_event(
     analytic: bool,
     bracket: Bracket,
 ) -> Result<Root, EventError> {
-    // A single equality (also the earliest analytic fallback) owns its
-    // state. Mode selection can switch additional branches locked at zero.
-    let same_state = |a: &Root, b: &Root| {
-        a.elapsed == b.elapsed
-            && a.position == b.position
-            && a.left == b.left
-            && a.quadratures == b.quadratures
-    };
-    if roots[1..].iter().all(|(_, r)| same_state(&roots[0].1, r)) {
-        return resolve_mode(roots.swap_remove(0).1, mode, size);
+    let first = &roots[0].1;
+    if !analytic && roots.len() > 1 {
+        return Err(EventError::Unresolved(bracket));
     }
-    let exits: Vec<_> = roots.iter().map(|(j, _)| *j).collect();
-    let mut shared: Option<Root> = None;
-    // The earliest analytic equality is needed again only if none can
-    // represent all exits. Keep its result so its mode is solved once.
-    let mut first = None;
-    for (i, (_, r)) in roots.into_iter().enumerate().rev() {
-        let covers = exits
+    if mode
+        .iter()
+        .filter(|d| switch_sign(d).is_some())
+        .any(|d| margin(d, &first.left).is_negative())
+    {
+        return Err(EventError::Unresolved(bracket));
+    }
+    resolve_mode(roots.swap_remove(0).1, mode, size)
+}
+
+// A short isolated crossing accepts a new BE endpoint from the lo history.
+fn positive_boundary(
+    mode: &[Device<'_>],
+    size: usize,
+    sample: Sample,
+    origin: &Root,
+    elapsed: Q,
+) -> Result<Root, EventError> {
+    use super::{System, audit, mode_search, rectifiers};
+    let mut system = System::new(size);
+    let groups = rectifiers::groups(mode);
+    system.contracted_nodes = groups
+        .iter()
+        .flat_map(rectifiers::Group::interior_nodes)
+        .collect();
+    let mut reduced = rectifiers::reduce(mode, &groups);
+    let derivatives = mode_search::select(
+        &mut reduced,
+        &mut system,
+        sample,
+        &groups,
+        &mut audit::Search::new(None, audit::Phase::Trial),
+        true,
+        0,
+        Some(origin),
+    )
+    .map_err(EventError::RightLimit)?;
+    let mut physical = mode.to_vec();
+    rectifiers::restore(
+        &mut physical,
+        &reduced,
+        &groups,
+        &mut system.rhs,
+        &derivatives,
+    );
+    let mut left = derivatives[0].clone();
+    rectifiers::restore_exact(&physical, &reduced, &groups, &mut left);
+    let quadratures = mode
+        .iter()
+        .filter_map(|d| {
+            origin
+                .advanced_source(d, sample.h)
+                .map(|(_, c)| (d.branch(), c))
+        })
+        .collect();
+    let root = Root {
+        lo: sample.time,
+        hi: sample.time,
+        display_time: sample.time,
+        elapsed,
+        left,
+        quadratures,
+        right: Vec::new(),
+        position: None,
+        phase: None,
+        arrival_changes: physical
             .iter()
-            .all(|&j| !margin(&mode[j], &r.left).is_positive());
-        if !covers && !(analytic && i == 0) {
-            continue;
-        }
-        let result = resolve_mode(r, mode, size);
-        if covers && let Ok(r) = result {
-            if analytic {
-                return Ok(r);
-            }
-            if let Some(other) = &shared
-                && !same_state(other, &r)
-            {
-                return Err(EventError::Unresolved(bracket));
-            }
-            shared = Some(r);
-        } else if analytic && i == 0 {
-            first = Some(result);
-        }
-    }
-    if let Some(r) = shared {
-        Ok(r)
-    } else if let Some(result) = first {
-        result
-    } else {
-        Err(EventError::Unresolved(bracket))
-    }
+            .zip(mode)
+            .enumerate()
+            .filter_map(|(j, (a, b))| (a.conducting != b.conducting).then_some(j))
+            .collect(),
+        branches: Vec::new(),
+        endpoint_signs: true,
+    };
+    resolve_mode(root, &physical, size)
 }
 
 fn resolve_mode(mut root: Root, mode: &[Device<'_>], size: usize) -> Result<Root, EventError> {
     use super::{System, audit, mode_search, rectifiers};
-    let at = root.lo + (root.hi - root.lo) * 0.5;
+    let at = if root.endpoint_signs {
+        root.lo
+    } else {
+        root.lo + (root.hi - root.lo) * 0.5
+    };
     let sample = Sample::step(at, at);
     let mut system = System::new(size);
     let groups = rectifiers::groups(mode);
@@ -682,14 +901,30 @@ fn resolve_mode(mut root: Root, mode: &[Device<'_>], size: usize) -> Result<Root
         .enumerate()
         .filter_map(|(j, (old, new))| (old.conducting != new.conducting).then_some(j))
         .collect();
-    if root.branches.is_empty() {
-        return Err(EventError::NoTransition(Bracket {
-            lo: root.lo,
-            hi: root.hi,
-        }));
-    }
     root.right = system.rhs;
     Ok(root)
+}
+
+// Frozen-mode trial at `t`, measured from the resumed event's exact
+// coordinate when there is one.
+fn general_trial(
+    devices: &[Device<'_>],
+    n: usize,
+    start: f64,
+    t: f64,
+    previous: Option<&Root>,
+) -> Option<Row> {
+    let history = previous.map_or_else(Q::zero, |r| r.elapsed.clone());
+    let h = float(&(q(t) - q(start) - history));
+    trial_from(
+        devices,
+        n,
+        Sample {
+            h,
+            ..Sample::step(t, start)
+        },
+        previous,
+    )
 }
 
 // The general circuit uses binary64 source evaluations. Its root is bounded
@@ -703,34 +938,21 @@ fn general_exit(
     start: f64,
     end: f64,
     witness: &Row,
+    terminal: &Row,
     previous: Option<&Root>,
 ) -> Option<Root> {
     let d = &devices[j];
     let mut lo = previous.map_or(start, |r| r.hi);
-    let history = previous.map_or_else(Q::zero, |r| r.elapsed.clone());
     let mut hi = end;
     let mut a = witness.clone();
-    let trial = |t| {
-        let h = float(&(q(t) - q(start) - &history));
-        solve(rows_from(
-            devices,
-            n,
-            Sample {
-                h,
-                ..Sample::step(t, start)
-            },
-            previous,
-        ))
-    };
-    let mut b = trial(end)?;
-    let mut before = margin(d, &a);
-    let mut after = margin(d, &b);
+    let trial = |t| general_trial(devices, n, start, t, previous);
+    let before = margin(d, &a);
+    let after = margin(d, terminal);
     if !before.is_positive() || !after.is_negative() {
         return None;
     }
     while lo.next_up() < hi {
-        let t =
-            next_probe(lo, hi, float(&before), float(&after)).clamp(lo.next_up(), hi.next_down());
+        let t = f64::from_bits(lo.to_bits() + (hi.to_bits() - lo.to_bits()) / 2);
         let x = trial(t)?;
         let m = margin(d, &x);
         if m.is_zero() {
@@ -746,14 +968,11 @@ fn general_exit(
                 let sign = margin(d, &row);
                 if sign.is_negative() {
                     hi = probe;
-                    b = row;
-                    after = sign;
                     break;
                 }
                 if sign.is_positive() {
                     lo = probe;
                     a = row;
-                    before = sign;
                 } else {
                     zero_left = probe;
                 }
@@ -770,13 +989,10 @@ fn general_exit(
                 if sign.is_positive() {
                     lo = probe;
                     a = row;
-                    before = sign;
                     break;
                 }
                 if sign.is_negative() {
                     hi = probe;
-                    b = row;
-                    after = sign;
                 } else {
                     zero_right = probe;
                 }
@@ -789,80 +1005,30 @@ fn general_exit(
         if m.is_positive() {
             lo = t;
             a = x;
-            before = m;
         } else {
             hi = t;
-            b = x;
-            after = m;
         }
     }
-    // Solve margin=0 between the two strict signed witnesses. Using the same fraction
-    // for all unknowns preserves KCL and all linear fixed-topology constraints.
-    let weight = &before / (&before - &after);
-    let elapsed = q(lo) - q(start) + (q(hi) - q(lo)) * &weight;
-    let mut left: Row = a
-        .iter()
-        .zip(b)
-        .map(|(l, r)| l + (r - l) * &weight)
-        .collect();
-    // Restore unrelated storage rows at the sub-clock step length. Their
-    // unit-RHS responses have zero source voltage and must leave the event
-    // equality invariant. Source excitations never need a second evaluation.
-    if devices.iter().any(|d| d.storage().is_some()) {
-        let mut passive = devices.to_vec();
-        for d in &mut passive {
-            if matches!(d.kind, Kind::Sine(..)) {
-                d.kind = Kind::Dc(0.0);
-            }
-        }
-        let matrix = rows_from(
-            &passive,
-            n,
-            Sample {
-                h: float(&(&elapsed - &history)),
-                ..Sample::step(hi, start)
-            },
-            previous,
-        );
-        for d_storage in devices.iter().filter(|d| d.storage().is_some()) {
-            let k = d_storage.branch();
-            let residual = super::right_limit::dot(&matrix[k][..n], &left) + &matrix[k][n];
-            if residual.is_zero() {
-                continue;
-            }
-            let mut response_rows = matrix.clone();
-            for row in &mut response_rows {
-                row[n] = Q::zero();
-            }
-            response_rows[k][n] = residual;
-            let response = solve(response_rows)?;
-            if margin(d, &response).is_zero() {
-                for (v, delta) in left.iter_mut().zip(response) {
-                    *v += delta;
-                }
-            }
-        }
-    }
-    // Use the same two binary64 source phases and the same interpolation
-    // weight for quadrature as for the source voltage in the MNA port rows.
+    let elapsed = q(lo) - q(start);
+    let left = a;
     let quadratures = devices
         .iter()
         .filter_map(|d| {
             let Kind::Sine(amplitude, frequency) = d.kind else {
                 return None;
             };
-            let quad = |t: f64| q(amplitude * (TAU * t * frequency).cos());
-            let l = previous
-                .filter(|r| q(start) + &r.elapsed == q(lo))
-                .and_then(|r| r.source(d))
-                .map_or_else(|| quad(lo), |(_, c)| c);
-            Some((d.branch(), &l + (quad(hi) - &l) * &weight))
+            let value = previous
+                .and_then(|r| r.advanced_source(d, float(&(&elapsed - &r.elapsed))))
+                .map_or_else(|| q(amplitude * (TAU * lo * frequency).cos()), |(_, c)| c);
+            Some((d.branch(), value))
         })
         .collect();
     Some(Root {
         lo,
         hi,
+        endpoint_signs: true,
         branches: Vec::new(),
+        arrival_changes: Vec::new(),
         left,
         elapsed,
         phase: None,
