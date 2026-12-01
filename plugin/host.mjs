@@ -12,7 +12,49 @@ export function startRequest({ file, ...payload }) {
   return file === undefined ? payload : { ...payload, directory: path.dirname(file) };
 }
 
+export function openCircuits(now = Date.now) {
+  const screens = new Map();
+  const expiresAfter = 90_000;
+
+  function expire(time) {
+    for (const [id, screen] of screens) {
+      if (time - screen.seenAt >= expiresAfter) screens.delete(id);
+    }
+  }
+
+  return {
+    reportOpenCircuit({ id, file, dirty, idleMs }) {
+      if (typeof id !== "string" || !id || (file !== null &&
+          (typeof file !== "string" || !path.isAbsolute(file) || typeof dirty !== "boolean"))) {
+        throw new Error("Invalid open circuit report.");
+      }
+      const time = now();
+      expire(time);
+      const previous = screens.get(id);
+      if (file === null) {
+        screens.delete(id);
+      } else {
+        const changed = previous?.path !== file || previous?.dirty !== dirty;
+        const activity = Number.isFinite(idleMs) ? time - Math.max(0, idleMs) : 0;
+        const lastActiveAt = changed ? time : Math.max(previous.lastActiveAt, activity);
+        screens.set(id, { path: file, dirty, lastActiveAt, seenAt: time });
+      }
+      return { ok: true };
+    },
+    listOpenCircuits() {
+      expire(now());
+      const circuits = [...screens.values()]
+        .sort((a, b) => b.lastActiveAt - a.lastActiveAt)
+        .map(({ path, dirty, lastActiveAt }) => ({
+          path, dirty, lastActiveAt: new Date(lastActiveAt).toISOString(),
+        }));
+      return { circuits };
+    },
+  };
+}
+
 export async function activate() {
+  const circuits = openCircuits();
   const executable = fileURLToPath(new URL("./bin/litzsim.exe", import.meta.url));
   const examples = fileURLToPath(new URL("./examples/", import.meta.url));
   const child = spawn(executable, ["serve"], {
@@ -93,6 +135,8 @@ export async function activate() {
       message: version ? `LitzSim core ${version} ready` : "LitzSim core unavailable",
     }),
     operations: {
+      reportOpenCircuit: payload => circuits.reportOpenCircuit(payload),
+      "list-open-circuits": () => circuits.listOpenCircuits(),
       ping: () => invoke("ping"),
       create: payload => invoke("create", payload),
       listExamples: () => invoke("listExamples", { directory: examples }),

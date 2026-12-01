@@ -7,7 +7,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { startRequest } from "./host.mjs";
+import { openCircuits, startRequest } from "./host.mjs";
 import {
   addPlotSignal, applyToAll, autoRange, axisUnits, defaultRun, formatValue, keepSignals, keepView, niceStep, panRange, readTimeAxis, ticks, toggleSignalAxis,
   plotRanges, resetPlotRanges, tickLabels, timeAxisProblem, zoomAxis, zoomRange,
@@ -52,6 +52,32 @@ const rc = async () => {
   const opened = await call("inspect", { file: `${root}examples/rc.litzsim` });
   return { document: opened.document, revision: opened.revision };
 };
+
+test("open circuit reports track each screen, distinguish activity from heartbeats and expire stale screens", () => {
+  let time = 100_000;
+  const { listOpenCircuits, reportOpenCircuit } = openCircuits(() => time);
+  const report = (id, name, dirty = false, idleMs = null) =>
+    reportOpenCircuit({ id, file: name ? path.resolve(name) : null, dirty, idleMs });
+  const listed = () => listOpenCircuits().circuits;
+  assert.deepEqual(listed(), []);
+  report("a", "first.litzsim");
+  time += 1000;
+  report("b", "second.litzsim", true);
+  time += 1000;
+  report("a", "first.litzsim");
+  assert.deepEqual(listed().map(item => [path.basename(item.path), item.dirty]), [
+    ["second.litzsim", true], ["first.litzsim", false],
+  ]);
+  time += 1000;
+  report("a", "first.litzsim", false, 200);
+  assert.equal(listed()[0].lastActiveAt, new Date(time - 200).toISOString());
+  report("a", "third.litzsim");
+  assert.ok(!listed().some(item => path.basename(item.path) === "first.litzsim"));
+  report("a", null);
+  assert.equal(listed().length, 1);
+  time += 90_000;
+  assert.deepEqual(listed(), []);
+});
 
 test("clearing a local command clock keeps a saved control circuit runnable", async () => {
   const file = `${root}examples/buck-dual-loop.litzsim`;
