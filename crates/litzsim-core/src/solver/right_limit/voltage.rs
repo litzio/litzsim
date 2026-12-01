@@ -171,8 +171,11 @@ pub(super) fn reconcile(
         canonical.project(
             members().filter(|e| matches!(devices[e.device].kind, Kind::Dc(_) | Kind::Sine(..))),
         );
-        canonical
-            .project(members().filter(|e| matches!(devices[e.device].kind, Kind::Capacitor(..))));
+        canonical.project(members().filter(|e| {
+            devices[e.device]
+                .storage()
+                .is_some_and(|s| s.variable == crate::solver::Variable::Voltage)
+        }));
         for e in members() {
             let (_, vp) = canonical.root(e.p);
             let (_, vn) = canonical.root(e.n);

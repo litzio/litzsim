@@ -12,10 +12,83 @@ struct Port {
     n: Node,
 }
 
-#[derive(Clone, Copy)]
-enum Variable {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Variable {
     Current,
     Voltage,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Storage {
+    pub(super) variable: Variable,
+    pub(super) scale: f64,
+    pub(super) state: f64,
+}
+
+impl Storage {
+    pub(super) fn new(variable: Variable, scale: f64, initial: f64) -> Self {
+        Self {
+            variable,
+            scale,
+            state: initial,
+        }
+    }
+
+    fn companion(self, sample: Sample) -> Companion {
+        let h = sample.h;
+        match self.variable {
+            Variable::Current if h == 0.0 => Companion::HeldCurrent,
+            Variable::Current => Companion::Inductive { l: self.scale, h },
+            Variable::Voltage => Companion::Capacitive { h, c: self.scale },
+        }
+    }
+}
+
+// Keep the operands until the backend is known. Using a rounded f64 impedance
+// here would change both the exact certificate and the endpoint update.
+#[derive(Clone, Copy)]
+enum Companion {
+    HeldCurrent,
+    Inductive { l: f64, h: f64 },
+    Capacitive { h: f64, c: f64 },
+}
+
+impl Companion {
+    fn row<S: Scalar>(self, initial: f64, series: f64) -> (bool, S, S) {
+        let raw = S::raw;
+        match self {
+            Self::HeldCurrent => (false, raw(1.0), raw(initial)),
+            Self::Inductive { l, h } => {
+                let minus_z = -(raw(l) / raw(h));
+                (true, minus_z.clone(), minus_z * raw(initial))
+            }
+            Self::Capacitive { h, c } => (true, -(raw(series) + raw(h) / raw(c)), raw(initial)),
+        }
+    }
+
+    fn voltage_increment(self, current: f64) -> Option<f64> {
+        match self {
+            Self::Capacitive { h, c } if h > 0.0 => Some((h / c) * current),
+            _ => None,
+        }
+    }
+
+    fn endpoint(self, initial: f64, current: f64) -> f64 {
+        match self {
+            Self::Inductive { .. } => current,
+            _ => self
+                .voltage_increment(current)
+                .map_or(initial, |delta| initial + delta),
+        }
+    }
+
+    fn impedance(self, series: f64) -> Impedance {
+        match self {
+            Self::HeldCurrent => Impedance::Open,
+            Self::Capacitive { h: 0.0, .. } if series == 0.0 => Impedance::Ideal,
+            Self::Inductive { .. } | Self::Capacitive { .. } => Impedance::Positive,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -23,15 +96,8 @@ enum Law {
     Short,
     Open,
     Dc(f64),
-    Sine {
-        amplitude: f64,
-        frequency: f64,
-    },
-    Storage {
-        variable: Variable,
-        scale: f64,
-        initial: f64,
-    },
+    Sine { amplitude: f64, frequency: f64 },
+    Storage(Storage),
 }
 
 #[derive(Clone, Copy)]
@@ -48,6 +114,77 @@ enum Relation {
 }
 
 impl Device<'_> {
+    pub(super) fn storage(&self) -> Option<Storage> {
+        match self.kind {
+            Kind::Storage(storage) => Some(storage),
+            _ => None,
+        }
+    }
+
+    pub(super) fn held_voltage(&self, sample: Sample) -> Option<f64> {
+        self.port_voltage_state()
+            .filter(|s| s.companion(sample).impedance(self.series_resistance) == Impedance::Ideal)
+            .map(|s| s.state)
+    }
+
+    pub(super) fn held_current(&self, sample: Sample) -> bool {
+        self.storage()
+            .is_some_and(|s| matches!(s.companion(sample), Companion::HeldCurrent))
+    }
+
+    fn port_voltage_state(&self) -> Option<Storage> {
+        self.storage()
+            .filter(|s| s.variable == Variable::Voltage && self.series_resistance == 0.0)
+    }
+
+    pub(super) fn needs_exact_endpoint(&self, sample: Sample, x: &[f64]) -> bool {
+        let Some(storage) = self.port_voltage_state() else {
+            return false;
+        };
+        let Some(delta) = storage
+            .companion(sample)
+            .voltage_increment(x[self.branch()])
+        else {
+            return false;
+        };
+        let roundoff = f64::EPSILON * storage.state.abs().max(delta.abs());
+        !super::within_relative_tie(roundoff, (storage.state + delta).abs())
+    }
+
+    pub(super) fn exact_endpoint(
+        &self,
+        solution: &[Q],
+        time: f64,
+    ) -> Result<Option<f64>, super::Error> {
+        if self.port_voltage_state().is_none() {
+            return Ok(None);
+        }
+        let at = |node: Node| node.map_or_else(Q::zero, |j| solution[j].clone());
+        num_traits::ToPrimitive::to_f64(&(at(self.p) - at(self.n)))
+            .filter(|v| v.is_finite())
+            .map(Some)
+            .ok_or_else(|| {
+                super::Error::invalid(self.id, format!("Non-finite capacitor voltage at {time} s"))
+            })
+    }
+
+    pub(super) fn step_impedance(&self, sample: Sample) -> Impedance {
+        let mut result = Impedance::Open;
+        self.relations(|relation| {
+            result = match relation {
+                Relation::Conductance(_, r) if r.is_infinite() => Impedance::Open,
+                Relation::Conductance(..) => Impedance::Positive,
+                Relation::Branch(b) => match b.law {
+                    Law::Open => Impedance::Open,
+                    Law::Storage(s) => s.companion(sample).impedance(b.series),
+                    Law::Dc(_) | Law::Sine { .. } if b.series > 0.0 => Impedance::Positive,
+                    _ => Impedance::Ideal,
+                },
+            }
+        });
+        result
+    }
+
     fn relations(&self, mut emit: impl FnMut(Relation)) {
         let port = Port {
             p: self.p,
@@ -61,16 +198,7 @@ impl Device<'_> {
                 amplitude,
                 frequency,
             },
-            Kind::Capacitor(scale, initial) => Law::Storage {
-                variable: Variable::Voltage,
-                scale,
-                initial,
-            },
-            Kind::Inductor(scale, initial) => Law::Storage {
-                variable: Variable::Current,
-                scale,
-                initial,
-            },
+            Kind::Storage(storage) => Law::Storage(storage),
             Kind::Diode | Kind::Nmos(_) | Kind::TimedSwitch(_) if self.is_open_switch() => {
                 Law::Open
             }
@@ -82,6 +210,34 @@ impl Device<'_> {
             series: self.series_resistance,
             law,
         }));
+    }
+}
+
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Impedance {
+    Open,
+    Positive,
+    Ideal,
+    Tied,
+}
+
+impl System {
+    // Exact endpoints are emitted in device order by the selected candidate.
+    // Trial solves may replace that scratch space, but never write a history.
+    pub(super) fn accept_storage(&mut self, devices: &mut [Device<'_>], sample: Sample) {
+        let mut exact = self.exact_endpoints.drain(..).peekable();
+        for (index, device) in devices.iter_mut().enumerate() {
+            let Kind::Storage(storage) = &mut device.kind else {
+                continue;
+            };
+            storage.state = if let Some((_, state)) = exact.next_if(|(i, _)| *i == index) {
+                state
+            } else {
+                storage
+                    .companion(sample)
+                    .endpoint(storage.state, self.rhs[device.branch.unwrap()])
+            };
+        }
     }
 }
 
@@ -180,11 +336,11 @@ impl Branch {
     ) -> Option<usize> {
         let k = initial.len();
         match self.law {
-            Law::Storage {
+            Law::Storage(Storage {
                 variable,
                 scale,
-                initial: value,
-            } => {
+                state: value,
+            }) => {
                 initial.push(Q::raw(value));
                 let gain = Q::raw(scale).recip();
                 match variable {
@@ -227,28 +383,7 @@ impl Branch {
                 -raw(self.series),
                 raw(sine_voltage(amplitude, frequency, sample.time)),
             ),
-            Law::Storage {
-                variable: Variable::Current,
-                initial,
-                ..
-            } if sample.h == 0.0 => (false, raw(1.0), raw(initial)),
-            Law::Storage {
-                variable: Variable::Current,
-                initial,
-                scale,
-            } => {
-                let minus_z = -(raw(scale) / raw(sample.h));
-                (true, minus_z.clone(), minus_z * raw(initial))
-            }
-            Law::Storage {
-                variable: Variable::Voltage,
-                initial,
-                scale,
-            } => (
-                true,
-                -(raw(self.series) + raw(sample.h) / raw(scale)),
-                raw(initial),
-            ),
+            Law::Storage(storage) => storage.companion(sample).row(storage.state, self.series),
         }
     }
 }
@@ -323,11 +458,7 @@ mod tests {
             },
             index: 1,
             series: 0.0,
-            law: Law::Storage {
-                variable: Variable::Current,
-                scale: 1.0,
-                initial: 0.0,
-            },
+            law: Law::Storage(Storage::new(Variable::Current, 1.0, 0.0)),
         };
         let sample = Sample::step(3.0, 0.0);
         let (voltage, coefficient, rhs) = branch.backward_euler::<f64>(sample);

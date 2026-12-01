@@ -125,7 +125,9 @@ impl Power {
                     let current = d.signal(RecordQuantity::Current, x);
                     power.resistor += d.voltage(x) * current;
                 }
-                Kind::Capacitor(..) if d.series_resistance != 0.0 => {
+                Kind::Storage(s)
+                    if s.variable == super::Variable::Voltage && d.series_resistance != 0.0 =>
+                {
                     let current = x[d.branch()];
                     power.esr += (d.series_resistance * current) * current;
                 }
@@ -191,10 +193,7 @@ impl Collector {
             storage: devices
                 .iter()
                 .enumerate()
-                .filter_map(|(index, d)| match d.kind {
-                    Kind::Capacitor(_, state) | Kind::Inductor(_, state) => Some((index, state)),
-                    _ => None,
-                })
+                .filter_map(|(index, d)| d.storage().map(|s| (index, s.state)))
                 .collect(),
             ..Self::default()
         }
@@ -206,10 +205,12 @@ impl Collector {
         let mut dissipation = 0.0;
         for (index, previous) in &mut self.storage {
             let device = &devices[*index];
-            let (coefficient, state, jump, unit) = match device.kind {
-                Kind::Capacitor(c, u) => (c, u, &mut self.capacitor_jump, "V"),
-                Kind::Inductor(l, i) => (l, i, &mut self.inductor_jump, "A"),
-                _ => unreachable!("storage device"),
+            let storage = device.storage().expect("storage device");
+            let coefficient = storage.scale;
+            let state = storage.state;
+            let (jump, unit) = match storage.variable {
+                super::Variable::Voltage => (&mut self.capacitor_jump, "V"),
+                super::Variable::Current => (&mut self.inductor_jump, "A"),
             };
             let delta = state - *previous;
             if sample.h > 0.0 {
