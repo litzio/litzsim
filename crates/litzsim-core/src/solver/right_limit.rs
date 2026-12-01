@@ -88,13 +88,7 @@ impl Dynamics {
             match device.kind {
                 Kind::Inductor(_, i) | Kind::Capacitor(_, i) => {
                     sources.push((device.branch(), initial.len()));
-                    initial.push(
-                        device
-                            .exact_voltage
-                            .as_deref()
-                            .cloned()
-                            .unwrap_or_else(|| exact(i)),
-                    );
+                    initial.push(exact(i));
                 }
                 Kind::Sine(a, f) => {
                     let phase = std::f64::consts::TAU * sample.time * f;
@@ -177,6 +171,58 @@ pub(super) enum Candidate {
     },
 }
 
+/// Compare voltages across the same terminals before row elimination mixes
+/// their units or cancels their scale. The forest stores V(node) - V(parent).
+/// Tied redundant rows take the forest voltage at this instant. Their branch
+/// currents and right-derivative equations remain in the MNA system.
+fn reconcile_voltages(
+    devices: &[Device<'_>],
+    sample: Sample,
+    ground: usize,
+    n: usize,
+    equations: &mut [Row],
+) -> bool {
+    let mut constraints: Vec<_> = devices
+        .iter()
+        .filter_map(|device| device.ideal_voltage(sample).map(|v| (device, v)))
+        .collect();
+    // Preserve zero-drop connections, then sources, then stored voltages.
+    constraints.sort_by_key(|(device, _)| match device.kind {
+        Kind::Capacitor(..) => 2,
+        Kind::Dc(_) | Kind::Sine(..) => 1,
+        _ => 0,
+    });
+    let mut forest: Vec<_> = (0..=ground).map(|i| (i, Q::zero())).collect();
+    let reference = |mut i: usize, forest: &[(usize, Q)]| {
+        let mut voltage = Q::zero();
+        while forest[i].0 != i {
+            voltage += &forest[i].1;
+            i = forest[i].0;
+        }
+        (i, voltage)
+    };
+    for (device, value) in constraints {
+        let (p, vp) = reference(device.p.unwrap_or(ground), &forest);
+        let (q, vq) = reference(device.n.unwrap_or(ground), &forest);
+        let imposed = exact(value);
+        let difference = vp - vq;
+        let residual = imposed.clone() - &difference;
+        if p != q {
+            forest[p] = (q, residual);
+        } else if !residual.is_zero() {
+            let scale = imposed.abs().max(difference.abs());
+            let scale = scale.to_f64().unwrap_or(f64::INFINITY);
+            if !scale.is_finite()
+                || !super::within_relative_tie(residual.to_f64().unwrap_or(f64::INFINITY), scale)
+            {
+                return false;
+            }
+            equations[device.branch()][n] += residual;
+        }
+    }
+    true
+}
+
 pub(super) fn candidate(devices: &[Device<'_>], system: &mut System, sample: Sample) -> Candidate {
     let n = system.rhs.len();
     for device in devices {
@@ -239,11 +285,7 @@ pub(super) fn candidate(devices: &[Device<'_>], system: &mut System, sample: Sam
                     -z
                 }
                 Kind::Capacitor(c, v) => {
-                    row[n] = -device
-                        .exact_voltage
-                        .as_deref()
-                        .cloned()
-                        .unwrap_or_else(|| exact(v));
+                    row[n] = -exact(v);
                     -exact(device.series_resistance) - h / exact(c)
                 }
                 Kind::Dc(v) => {
@@ -261,6 +303,9 @@ pub(super) fn candidate(devices: &[Device<'_>], system: &mut System, sample: Sam
             row[n] = Q::zero();
             row[n + k] = -Q::one();
         }
+    }
+    if !reconcile_voltages(devices, sample, nodes, n, &mut equations) {
+        return Candidate::Rejected;
     }
     for row in equations {
         insert(&mut basis, row);
@@ -546,7 +591,6 @@ mod tests {
                     branch,
                     record: Record::default(),
                     series_resistance: 0.0,
-                    exact_voltage: None,
                     driven: id == "Q",
                     conducting: false,
                 }

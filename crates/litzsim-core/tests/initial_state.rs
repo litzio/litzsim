@@ -666,3 +666,90 @@ fn new_voltage_constraint_rejects_a_real_charge_mismatch_at_the_edge() {
             && error.message.contains("C")
     );
 }
+
+#[test]
+fn voltage_tie_survives_switching_and_an_unloaded_hold() {
+    let mut mismatches = Vec::new();
+    for a in [1e-18, 0.2, 0.25] {
+        for series in [true, false] {
+            for reconnect in [250e-6, 350e-6] {
+                let mut d = json!({"version":5,"layout":{},"simulation":{"timeStep_s":1e-7,"stopTime_s":500e-6},
+                    "parts":{"G":{"type":"ground","parameters":{}},
+                      "V":{"type":"dc","parameters":{"voltage_V":1}},
+                      "A":{"type":"sine","parameters":{"frequency_Hz":1000,"amplitude_V":a}},
+                      "B":{"type":"dc","parameters":{"voltage_V":if series {a} else {1.0}}},
+                      "C":{"type":"capacitor","parameters":{"capacitance_F":1e-4,"initialVoltage_V":1,"esr_ohm":0},"record":{"voltage":true,"current":true}},
+                      "SA":{"type":"timedSwitch","parameters":{"initiallyClosed":1,"switchTime_s":250e-6}},
+                      "SB":{"type":"timedSwitch","parameters":{"initiallyClosed":0,"switchTime_s":reconnect}}},
+                    "nets":{"g":["G.ref","V.n","C.n"],"dc":["V.p","A.n"],"a":["A.p","SA.p"],"b":["B.p","SB.p"],"c":["SA.n","SB.n","C.p"]}});
+                d["nets"][if series { "dc" } else { "g" }]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!("B.n"));
+                let doc = Document::from_bytes(&serde_json::to_vec(&d).unwrap()).unwrap();
+                let expected_voltage = 1.0 + if series { a } else { 0.0 };
+                let case = format!("amplitude={a}, series={series}, reconnect={reconnect}");
+                match simulate(&doc, || false) {
+                    Ok(w) if series || a == 1e-18 => {
+                        let last = w.rows().last().unwrap();
+                        assert_eq!(last[0], 500e-6);
+                        assert!(
+                            (last[channel(&w, "C_V")] - expected_voltage).abs() <= 1e-12,
+                            "{case}"
+                        );
+                        for row in w.rows().filter(|r| r[0] > 250e-6 && r[0] < reconnect) {
+                            assert_eq!(row[channel(&w, "C_A")], 0.0, "{case}");
+                            assert!(
+                                (row[channel(&w, "C_V")] - (1.0 + a)).abs() <= 2e-12,
+                                "{case}"
+                            );
+                        }
+                    }
+                    Err(error) if !series && a != 1e-18 => {
+                        assert_eq!(error.code, "singularCircuit", "{case}");
+                        let (_, ids) = error
+                            .message
+                            .split_once(&format!("at {reconnect} s: "))
+                            .unwrap();
+                        let ids: Vec<_> = ids.split(", ").collect();
+                        assert!(
+                            ["B", "C", "SB"].iter().all(|id| ids.contains(id)),
+                            "{case}: {ids:?}"
+                        );
+                    }
+                    other => mismatches.push(format!("{case}, error={:?}", other.err())),
+                }
+            }
+        }
+    }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}
+
+#[test]
+fn relative_voltage_tie_includes_its_boundary_and_commits_one_voltage() {
+    for source in [1e12, -1e12] {
+        for difference in [1.0, 1.25] {
+            let stored = source - difference * f64::signum(source);
+            let d = json!({"version":5,"layout":{},"simulation":{"timeStep_s":1e-7,"stopTime_s":1e-6},
+                "parts":{"G":{"type":"ground","parameters":{}},
+                    "V":{"type":"dc","parameters":{"voltage_V":source}},
+                    "C":{"type":"capacitor","parameters":{"capacitance_F":1e-4,"initialVoltage_V":stored,"esr_ohm":0},"record":{"voltage":true,"current":true}}},
+                "nets":{"v":["V.p","C.p"],"g":["G.ref","V.n","C.n"]}});
+            let doc = Document::from_bytes(&serde_json::to_vec(&d).unwrap()).unwrap();
+            let result = simulate(&doc, || false);
+            if difference > 1.0 {
+                assert_eq!(result.unwrap_err().code, "singularCircuit");
+            } else {
+                let w = result.unwrap();
+                for row in w.rows() {
+                    assert_eq!(
+                        row[channel(&w, "C_A")],
+                        0.0,
+                        "a tie must not create a charging pulse"
+                    );
+                    assert_eq!(row[channel(&w, "C_V")], source);
+                }
+            }
+        }
+    }
+}

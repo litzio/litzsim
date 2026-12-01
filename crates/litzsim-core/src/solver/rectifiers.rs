@@ -166,7 +166,6 @@ mod tests {
                     branch,
                     record: Record::default(),
                     series_resistance: 0.0,
-                    exact_voltage: None,
                     driven: false,
                     conducting,
                 };
