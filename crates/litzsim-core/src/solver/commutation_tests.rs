@@ -193,6 +193,9 @@ fn clamped_buck_ccm_and_dcm_freewheel_exits() {
                     check(&root, count as f64 * BUCK_PERIOD + 1.0 / 12000.0, ds, start);
                     assert_eq!(root.branches, [diode]);
                     assert!(root.storage(&ds[l]).unwrap().is_zero());
+                    // In this frozen freewheel interval i(h)=i0-3h/L.
+                    let exact = q(start) + q(current) * q(0.001) / q(3.0);
+                    assert!(q(root.lo) <= exact && exact <= q(root.hi));
                     let at = root.display(end);
                     ds[diode].conducting = false;
                     let mut system = super::super::System::new(n);
@@ -253,4 +256,145 @@ fn mixed_frequencies_isolate_a_single_strict_endpoint_exit() {
             super::super::right_limit::Candidate::Valid { .. }
         ));
     });
+}
+
+#[test]
+fn review_single_sine_encloses_physical_root() {
+    let mut input = offset_rectifier(0.6382100965432198);
+    input["nets"]["offset"] = json!(["V.p", "S.p"]);
+    input["nets"]["input"] = json!(["S.n", "D.a"]);
+    circuit(input, |ds, n| {
+        ds.iter_mut().find(|d| d.id == "D").unwrap().conducting = true;
+        let r = earliest(ds, n, 0., 0.00025, &[]).unwrap();
+        // Consecutive floats surrounding asin(exact bias)/(2*pi*1000).
+        assert!(
+            r.lo.to_bits() <= 0x3f1ce0e062bc8d69 && r.hi.to_bits() >= 0x3f1ce0e062bc8d6a,
+            "bracket {:x}..{:x}",
+            r.lo.to_bits(),
+            r.hi.to_bits()
+        );
+        assert!(r.hi.to_bits() - r.lo.to_bits() <= 4);
+    });
+}
+
+#[test]
+fn review_general_plateau_retains_strict_signs() {
+    use super::super::{System, audit, solve_sample};
+    for f in [1000.000001, 1000.001] {
+        let mut input = offset_rectifier(0.);
+        input["simulation"] = json!({"timeStep_s":0.0006,"stopTime_s":0.0009});
+        input["parts"]["V"] =
+            json!({"type":"sine","parameters":{"amplitude_V":1,"frequency_Hz":f}});
+        input["nets"]["gnd"] = json!(["G.ref", "V.p", "R.n"]);
+        input["nets"]["offset"] = json!(["V.n", "S.n"]);
+        circuit(input, |ds, n| {
+            let mut sys = System::new(n);
+            for t in [0., 0.0006] {
+                let sample = Sample::step(t, 0.);
+                solve_sample(
+                    ds,
+                    &mut sys,
+                    &[],
+                    sample,
+                    audit::Phase::accepted(sample),
+                    &mut None,
+                )
+                .unwrap();
+            }
+            let j = ds.iter().position(|d| d.id == "D").unwrap();
+            assert!(ds[j].conducting);
+            let r = earliest(ds, n, 0.0006, 0.0009, &sys.rhs).unwrap();
+            let exact = q(1.5) / (q(1000.) + q(f));
+            let eval = |t| {
+                margin(
+                    &ds[j],
+                    &solve(rows(ds, n, Sample::step(t, 0.0006))).unwrap(),
+                )
+            };
+            eprintln!(
+                "f={f} range={:.18e}..{:.18e} width={} ULP error={:e}s",
+                r.lo,
+                r.hi,
+                r.hi.to_bits() - r.lo.to_bits(),
+                r.display(0.0009) - float(&exact)
+            );
+            assert!(eval(r.lo).is_positive() && eval(r.hi).is_negative());
+            assert!(q(r.lo) <= exact && exact <= q(r.hi));
+            assert!((r.display(0.0009) - float(&exact)).abs() <= 1e-12);
+        });
+    }
+}
+
+#[test]
+fn review_overlapping_roots_are_one_order_independent_state() {
+    let mut expected = None;
+    for swap in [false, true] {
+        for reverse in [false, true] {
+            let (a, b) = if swap { ("Z", "D") } else { ("D", "Z") };
+            let mut input = offset_rectifier(0.5000000000000001);
+            input["parts"]["Z"] = input["parts"]["D"].clone();
+            input["parts"]["V2"] = json!({"type":"dc","parameters":{"voltage_V":0.5}});
+            input["parts"]["S2"] = input["parts"]["S"].clone();
+            input["parts"]["R2"] = input["parts"]["R"].clone();
+            input["nets"] = json!({"gnd":["G.ref","V.n","R.n","V2.n","R2.n"],"offset":["V.p","S.n"],"input":["S.p",format!("{a}.a")],"load":[format!("{a}.k"),"R.p"],"off2":["V2.p","S2.n"],"in2":["S2.p",format!("{b}.a")],"load2":[format!("{b}.k"),"R2.p"]});
+            circuit(input, |ds, n| {
+                if reverse {
+                    ds.reverse();
+                }
+                for d in ds.iter_mut().filter(|d| matches!(d.kind, Kind::Diode)) {
+                    d.conducting = true;
+                }
+                let r = earliest(ds, n, 0., 0.001, &[]).unwrap();
+                let mut ids: Vec<_> = r.branches.iter().map(|&j| ds[j].id).collect();
+                ids.sort();
+                assert_eq!(ids, ["D", "Z"]);
+                let mut ports = Vec::new();
+                for id in ["V", "S", "R", a, "V2", "S2", "R2", b] {
+                    let d = ds.iter().find(|d| d.id == id).unwrap();
+                    let v = voltage(d, &r.left);
+                    let i = d.branch.map_or_else(|| &v / q(10.), |j| r.left[j].clone());
+                    if matches!(d.kind, Kind::Diode) {
+                        assert!(float(&i.abs()) <= 1e-12 && float(&v.abs()) <= 1e-12);
+                    }
+                    ports.push((v, i));
+                }
+                for leg in ports.chunks_exact(4) {
+                    let [(dc, _), (ac, _), (load, ir), (vd, id)] = leg else {
+                        unreachable!()
+                    };
+                    assert!(
+                        float(&(dc + ac - load - vd).abs()) <= 1e-12
+                            && float(&(ir - id).abs()) <= 1e-12
+                    );
+                }
+                let residual = ports[3].1.abs().max(ports[7].1.abs());
+                eprintln!(
+                    "overlap {:x}..{:x} max_margin={:e}A",
+                    r.lo.to_bits(),
+                    r.hi.to_bits(),
+                    float(&residual)
+                );
+                for &j in &r.branches {
+                    ds[j].conducting = false;
+                }
+                let at = r.display(0.001);
+                assert!(matches!(
+                    super::super::right_limit::candidate_at(
+                        ds,
+                        &mut super::super::System::new(n),
+                        Sample::step(at, at),
+                        false,
+                        Some((&r, 0.0))
+                    ),
+                    super::super::right_limit::Candidate::Valid { .. }
+                ));
+                let state = (r.lo.to_bits(), r.hi.to_bits(), ports);
+                if let Some(old) = &expected {
+                    assert_eq!(&state, old);
+                } else {
+                    expected = Some(state);
+                }
+            });
+        }
+    }
 }

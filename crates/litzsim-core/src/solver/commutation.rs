@@ -190,21 +190,61 @@ impl Root {
     }
 }
 
-// In cycles measured from a descending zero, sin(theta) = -sin(2*pi*u).
-// The rising half-period uses the opposite sign. Reduce phase before
-// conversion to binary64, especially near a zero many periods from t=0.
-fn half_wave(u: &Q) -> Q {
-    let edge = q(0.25);
-    if u.abs() <= q(0.125) {
-        return q((TAU * float(u)).sin());
+// Compare sin(2*pi*u) to a rational coefficient at a single trial time.
+// Binary64 times and frequencies give dyadic turns. Halve the angle from
+// a known quadrant using cos(x/2) = +/-sqrt((1+cos(x))/2). Outward integer
+// square roots bound the scalar value, including cancellation near zero.
+// Only this isolated single-frequency root uses higher precision.
+fn half_wave_cmp(u: &Q, target: &Q) -> std::cmp::Ordering {
+    use num_bigint::BigInt;
+    if target.is_zero() {
+        return u.cmp(target);
     }
-    // 1 - cos(delta) must retain the distance from an extremum.
-    let half_sine = q((std::f64::consts::PI * float(&(edge - u.abs()))).sin());
-    let magnitude = Q::one() - q(2.0) * &half_sine * &half_sine;
-    if u.is_negative() {
-        -magnitude
-    } else {
-        magnitude
+    // sin(2*pi*u) = cos(pi*(1/2-2*u)), with the latter argument in [0,1].
+    let half = q(0.5);
+    let mut angle = &half - u * q(2.0);
+    let mut negative = Vec::new();
+    while !angle.is_zero() && !angle.is_one() && angle != half {
+        negative.push(angle > half);
+        angle = if angle > half {
+            Q::one() - angle
+        } else {
+            angle
+        } * q(2.0);
+    }
+    let mut bits = 80;
+    loop {
+        let scale: BigInt = BigInt::one() << bits;
+        let mut low = if angle == half {
+            BigInt::zero()
+        } else if angle.is_one() {
+            -&scale
+        } else {
+            scale.clone()
+        };
+        let mut high = low.clone();
+        for &negate in negative.iter().rev() {
+            let radicand = |value: &BigInt| ((&scale + value) * &scale) >> 1usize;
+            low = radicand(&low).sqrt();
+            let upper = radicand(&high);
+            high = upper.sqrt();
+            if &high * &high != upper {
+                high += 1;
+            }
+            if negate {
+                (low, high) = (-high, -low);
+            }
+        }
+        let target_scaled = target.numer() * &scale;
+        let lower = (&low * target.denom()).cmp(&target_scaled);
+        let upper = (&high * target.denom()).cmp(&target_scaled);
+        if lower.is_gt() || low == high {
+            return lower;
+        }
+        if upper.is_lt() {
+            return upper;
+        }
+        bits *= 2;
     }
 }
 
@@ -229,15 +269,9 @@ fn sine_exit(
         if left >= right {
             continue;
         }
-        let residual = |cycles: &Q| {
-            let sin = half_wave(&(cycles - &middle));
-            if descending {
-                -sin - target
-            } else {
-                target - sin
-            }
-        };
-        if !residual(&left).is_positive() || residual(&right).is_positive() {
+        let crossing = if descending { -target } else { target.clone() };
+        let residual = |cycles: &Q| half_wave_cmp(&(cycles - &middle), &crossing).reverse();
+        if !residual(&left).is_gt() || residual(&right).is_gt() {
             continue;
         }
         let t0 = &left / &f;
@@ -252,7 +286,7 @@ fn sine_exit(
         }
         while lo.next_up() < hi {
             let t = (lo + (hi - lo) * 0.5).clamp(lo.next_up(), hi.next_down());
-            if residual(&(q(t) * &f)).is_positive() {
+            if residual(&(q(t) * &f)).is_gt() {
                 lo = t;
             } else {
                 hi = t;
@@ -336,29 +370,37 @@ pub(super) fn earliest(
         return None;
     }
     let model = expansion(devices, size);
-    let mut first: Option<Root> = None;
-    for (j, d) in devices
+    let mut candidates: Vec<_> = devices
         .iter()
         .enumerate()
         .filter(|(_, d)| switch_sign(d).is_some())
-    {
-        let candidate = match &model {
+        .filter_map(|(j, _)| match &model {
             Some(m) => m.exit(devices, j, start, end),
             None => general_exit(devices, size, j, start, end, accepted),
-        };
-        if let Some(root) = candidate {
-            match &mut first {
-                Some(old)
-                    if old.lo <= root.hi && root.lo <= old.hi && margin(d, &old.left).is_zero() =>
-                {
-                    old.branches.push(j)
-                }
-                Some(old) if old.lo <= root.lo => (),
-                _ => first = Some(root),
-            }
-        }
+        })
+        .collect();
+    // All candidates containing the earliest upper endpoint share a time.
+    // A chain of pairwise overlaps need not have a common intersection.
+    let hi = candidates.iter().map(|r| r.hi).min_by(f64::total_cmp)?;
+    candidates.retain(|r| r.lo <= hi);
+    let mut event = candidates.pop()?;
+    let common_state = candidates
+        .iter()
+        .all(|r| r.left == event.left && r.elapsed == event.elapsed && r.phase == event.phase);
+    event.hi = hi;
+    for r in candidates {
+        event.lo = event.lo.max(r.lo);
+        event.branches.extend(r.branches);
     }
-    first
+    event.branches.sort_unstable();
+    if !common_state {
+        // Distinct equalities in one clock interval: keep actual margins at
+        // the common upper endpoint. The right-limit solve certifies the mode.
+        event.elapsed = q(hi) - q(start);
+        event.left = solve(rows(devices, size, Sample::step(hi, start)))?;
+        event.phase = None;
+    }
+    Some(event)
 }
 
 fn general_exit(
@@ -386,36 +428,57 @@ fn general_exit(
         let x = trial(t)?;
         let m = margin(d, &x);
         if m.is_zero() {
-            // An earlier touch can coexist with the one strict exit.
-            // Keep the bracket on the side containing the sign change.
-            let outgoing = trial(t.next_up())?;
-            let right_margin = margin(d, &outgoing);
-            if right_margin.is_positive() {
-                lo = t.next_up();
-                a = outgoing;
-                before = right_margin;
+            // A zero-valued trial is not a signed witness. Narrow both
+            // sides independently and preserve strict + and - endpoints.
+            // Binary64 evaluation plateaus can exceed the 4-ULP width for
+            // a sign-resolved simple root. Report their observed width.
+            let mut zero_left = t;
+            let mut zero_right = t;
+            while lo.next_up() < zero_left {
+                let probe = f64::from_bits(lo.to_bits() + (zero_left.to_bits() - lo.to_bits()) / 2);
+                let row = trial(probe)?;
+                let sign = margin(d, &row);
+                if sign.is_negative() {
+                    hi = probe;
+                    b = row;
+                    after = sign;
+                    break;
+                }
+                if sign.is_positive() {
+                    lo = probe;
+                    a = row;
+                    before = sign;
+                } else {
+                    zero_left = probe;
+                }
+            }
+            if hi < t {
                 continue;
             }
-            let incoming = if t.next_down() <= lo {
-                a.clone()
-            } else {
-                trial(t.next_down())?
-            };
-            let left_margin = margin(d, &incoming);
-            if left_margin.is_negative() {
-                hi = t.next_down();
-                b = incoming;
-                after = left_margin;
+            while zero_right.next_up() < hi {
+                let probe = f64::from_bits(
+                    zero_right.to_bits() + (hi.to_bits() - zero_right.to_bits()) / 2,
+                );
+                let row = trial(probe)?;
+                let sign = margin(d, &row);
+                if sign.is_positive() {
+                    lo = probe;
+                    a = row;
+                    before = sign;
+                    break;
+                }
+                if sign.is_negative() {
+                    hi = probe;
+                    b = row;
+                    after = sign;
+                } else {
+                    zero_right = probe;
+                }
+            }
+            if lo > t {
                 continue;
             }
-            return Some(Root {
-                lo: t,
-                hi: t,
-                branches: vec![j],
-                left: x,
-                elapsed: q(t) - q(start),
-                phase: None,
-            });
+            break;
         }
         if m.is_positive() {
             lo = t;
@@ -427,7 +490,7 @@ fn general_exit(
             after = m;
         }
     }
-    // Solve margin=0 between adjacent trial states. Using the same fraction
+    // Solve margin=0 between the two strict signed witnesses. Using the same fraction
     // for all unknowns preserves KCL and all linear fixed-topology constraints.
     let weight = &before / (&before - &after);
     let elapsed = q(lo) - q(start) + (q(hi) - q(lo)) * &weight;
