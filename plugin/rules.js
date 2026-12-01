@@ -50,6 +50,15 @@ export function isDirty(revision, savedRevision) {
   return revision !== savedRevision;
 }
 
+export function observedDisk({ disk, external }) {
+  return external?.disk ?? disk;
+}
+
+export function isDiskDirty(revision, storage) {
+  const disk = observedDisk(storage);
+  return Boolean(disk && isDirty(revision, disk.revision));
+}
+
 export function runBlockReason({ running, hasParts }) {
   if (running) return { label: null, detail: "실행 중입니다. 중지한 뒤 다시 실행할 수 있습니다." };
   return hasParts ? null : { label: "실행 불가 · 빈 회로", detail: "회로가 비어 있습니다." };

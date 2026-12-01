@@ -7,7 +7,7 @@ import { Schematic, sheetView, contentBounds } from "./schematic.jsx";
 import { PartTile } from "./part-tile.jsx";
 import {
   EMPTY_SELECTION, SAMPLING_POSITIONS, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, deleteSelection, editorNotices, errorNotice,
-  failureText, inheritedClockText, initialClock, integrationStepText, isDirty, nearestPair, ownsEditingKeys,
+  failureText, inheritedClockText, initialClock, integrationStepText, isDirty, isDiskDirty, nearestPair, observedDisk, ownsEditingKeys,
   pasteClipboard, pwmChoices, renameOps, renameProblem, renamedIds, runBlockReason, selectInBox, selectedSegmentIndex,
   selectionBox, sourcePreviewRequest, startNotice, sumParameterOps, undoRenamed,
 } from "./rules.js";
@@ -342,8 +342,9 @@ function Properties({ ui, sheet, selectedId, busy, selectPart, edit, rename, edi
 export function Editor({ ui, adapter }) {
   const { useState, useRef, useEffect, useLayoutEffect } = React;
   const [sheet, setSheet] = useState(null);
+  // Keep the shared base and the latest external revision while a conflict is open.
   const [storage, setStorage] = useState({ file: null, disk: null, external: null });
-  const { file, disk, external } = storage;
+  const { file, external } = storage;
   const [examples, setExamples] = useState([]);
   const [history, setHistory] = useState([]);
   const [selected, setSelected] = useState(EMPTY_SELECTION);
@@ -391,6 +392,7 @@ export function Editor({ ui, adapter }) {
   const screenRoot = useRef(null);
   const reportCircuit = useRef(null);
   const reportActivity = useRef(null);
+  const lastActiveAt = useRef(0);
   const [diskProblem, setDiskProblem] = useState("");
   const drag = useRef(null);
   const area = useRef(null);
@@ -443,6 +445,7 @@ export function Editor({ ui, adapter }) {
   }
 
   function reset(next, nextFile, nextDisk) {
+    lastActiveAt.current = Date.now();
     commit(next, []);
     updateStorage({ file: nextFile, disk: nextDisk, external: null });
     setDiskProblem("");
@@ -459,7 +462,7 @@ export function Editor({ ui, adapter }) {
   async function showCircuit(path, opened) {
     const drawn = await adapter.call("layout", { document: opened.document });
     reset({ document: opened.document, revision: opened.revision, layout: drawn }, path,
-      { revision: opened.diskRevision, saved: opened.revision });
+      { diskRevision: opened.diskRevision, revision: opened.revision });
   }
 
   useEffect(() => {
@@ -668,7 +671,7 @@ export function Editor({ ui, adapter }) {
   }
 
   const hasParts = Boolean(sheet && Object.keys(sheet.document.parts).length);
-  const dirty = Boolean(sheet && disk && isDirty(sheet.revision, disk.saved));
+  const dirty = Boolean(sheet && isDiskDirty(sheet.revision, storage));
   const running = Boolean(run && ACTIVE.includes(run.state));
 
   useEffect(() => {
@@ -677,7 +680,6 @@ export function Editor({ ui, adapter }) {
     const id = Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");
     let inFlight = false;
     let pending = false;
-    let activityAt = null;
     let activityTimer;
     let closed = false;
 
@@ -688,23 +690,20 @@ export function Editor({ ui, adapter }) {
       inFlight = true;
       const { sheet, storage } = latest.current;
       const path = closed ? null : storage.file;
-      const reportedAt = activityAt;
       const report = {
         id, file: path,
-        idleMs: reportedAt === null ? null : performance.now() - reportedAt,
-        dirty: path !== null && isDirty(sheet.revision, storage.disk.saved),
+        lastActiveAt: lastActiveAt.current,
+        dirty: path !== null && isDiskDirty(sheet.revision, storage),
       };
       // The next state change or heartbeat restores the entry after a Host reload.
-      adapter.call("reportOpenCircuit", report).then(() => {
-        if (activityAt === reportedAt) activityAt = null;
-      }).catch(() => {}).finally(() => {
+      adapter.call("reportOpenCircuit", report).catch(() => {}).finally(() => {
         inFlight = false;
         if (pending) publish();
       });
     }
 
     function recordActivity() {
-      activityAt = performance.now();
+      lastActiveAt.current = Date.now();
       activityTimer ??= setTimeout(() => {
         activityTimer = undefined;
         publish();
@@ -742,19 +741,29 @@ export function Editor({ ui, adapter }) {
   async function refreshDisk({ reload = false, background = false } = {}) {
     const { sheet: current, storage } = latest.current;
     const { file, disk, external } = storage;
-    const edited = isDirty(current.revision, disk.saved);
-    // A pending conflict becomes reloadable when Undo returns to the saved document.
-    const known = external && (edited || external.kind === "kept") ? external.revision : disk.revision;
-    const opened = await adapter.call("inspect", reload ? { file } : { file, expectedDiskRevision: known });
+    const observed = observedDisk(storage);
+    const dirty = isDiskDirty(current.revision, storage);
+    // Undo can resolve a pending choice by returning to the original document.
+    // After Keep, the observed external document is the editing baseline.
+    const edited = external?.kind === "kept" ? dirty : isDirty(current.revision, disk.revision);
+    const checkBase = external?.kind === "pending" && !edited;
+    const known = checkBase ? disk : observed;
+    const opened = await adapter.call("inspect", reload ? { file } : { file, expectedDiskRevision: known.diskRevision });
     setDiskProblem("");
-    if (opened.unchanged) return external?.kind !== "pending";
-    if (!reload && opened.diskRevision === disk.revision) {
-      updateStorage({ ...storage, external: null });
+    if (opened.unchanged) {
+      if (external?.kind === "pending" && dirty && !checkBase) return false;
+      if (external && (!dirty || checkBase)) updateStorage({ file, disk: known, external: null });
+      return true;
+    }
+    const nextDisk = { diskRevision: opened.diskRevision, revision: opened.revision };
+    if (!reload && (opened.revision === current.revision || (edited && opened.revision === disk.revision))) {
+      updateStorage({ file, disk: nextDisk, external: null });
       return true;
     }
     if (!reload && edited) {
-      updateStorage({ ...storage, external: { kind: "pending", revision: opened.diskRevision } });
-      return false;
+      const kind = external?.kind === "kept" && opened.revision === observed.revision ? "kept" : "pending";
+      updateStorage({ ...storage, external: { kind, disk: nextDisk } });
+      return kind === "kept";
     }
     const drawn = opened.revision === current.revision ? current.layout
       : await adapter.call("layout", { document: opened.document });
@@ -762,7 +771,7 @@ export function Editor({ ui, adapter }) {
         || screenRoot.current?.querySelector("[data-circuit-draft]:focus"))) return false;
     const next = { document: opened.document, revision: opened.revision, layout: drawn };
     commit(next, []);
-    updateStorage({ file, disk: { revision: opened.diskRevision, saved: opened.revision }, external: null });
+    updateStorage({ file, disk: nextDisk, external: null });
     keepSelection(next);
     setPendingPin(null);
     setSuggestion(null);
@@ -808,8 +817,8 @@ export function Editor({ ui, adapter }) {
   }, [file, adapter]);
 
   async function discardChanges(title) {
-    const { sheet, storage: { disk } } = latest.current;
-    return !sheet || !isDirty(sheet.revision, disk.saved)
+    const { sheet, storage } = latest.current;
+    return !sheet || !isDiskDirty(sheet.revision, storage)
       || adapter.confirm({ title, message: "저장하지 않은 변경을 버립니다.", confirmLabel: "변경 버리기" });
   }
 
@@ -851,17 +860,17 @@ export function Editor({ ui, adapter }) {
     perform(async () => {
       if (!(await refreshDisk())) return;
       const { sheet: current, storage } = latest.current;
-      const { file, disk, external } = storage;
-      if (external?.kind === "kept" && !(await adapter.confirm({
+      const { file, external } = storage;
+      if (external?.kind === "kept" && isDiskDirty(current.revision, storage) && !(await adapter.confirm({
         title: "디스크의 회로를 덮어쓸까요?",
         message: "다른 곳에서 저장한 변경을 화면의 회로로 덮어씁니다.",
         confirmLabel: "덮어쓰기",
       }))) return;
       try {
         const saved = await adapter.call("save", {
-          file, document: current.document, expectedDiskRevision: external?.revision ?? disk.revision,
+          file, document: current.document, expectedDiskRevision: observedDisk(storage).diskRevision,
         });
-        updateStorage({ file, disk: { revision: saved.diskRevision, saved: current.revision }, external: null });
+        updateStorage({ file, disk: { diskRevision: saved.diskRevision, revision: current.revision }, external: null });
       } catch (failure) {
         if (failure.code === "diskRevisionConflict") await refreshDisk();
         throw failure;
@@ -1347,7 +1356,7 @@ export function Editor({ ui, adapter }) {
         <ui.Button disabled={busy} onClick={() => perform(() => refreshDisk({ reload: true }))}>다시 불러오기</ui.Button>
         <ui.Button disabled={busy} onClick={() => perform(() => {
           const current = latest.current.storage;
-          if (current.external?.kind === "pending" && current.external.revision === external.revision) {
+          if (current.external?.kind === "pending" && current.external.disk.diskRevision === external.disk.diskRevision) {
             updateStorage({ ...current, external: { ...external, kind: "kept" } });
           }
         })}>내 변경 유지</ui.Button>

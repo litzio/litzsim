@@ -23,20 +23,17 @@ export function openCircuits(now = Date.now) {
   }
 
   return {
-    reportOpenCircuit({ id, file, dirty, idleMs }) {
+    reportOpenCircuit({ id, file, dirty, lastActiveAt }) {
       if (typeof id !== "string" || !id || (file !== null &&
-          (typeof file !== "string" || !path.isAbsolute(file) || typeof dirty !== "boolean"))) {
+          (typeof file !== "string" || !path.isAbsolute(file) || typeof dirty !== "boolean"
+            || !Number.isSafeInteger(lastActiveAt) || lastActiveAt < 0 || lastActiveAt > 8.64e15))) {
         throw new Error("Invalid open circuit report.");
       }
       const time = now();
       expire(time);
-      const previous = screens.get(id);
       if (file === null) {
         screens.delete(id);
       } else {
-        const changed = previous?.path !== file || previous?.dirty !== dirty;
-        const activity = Number.isFinite(idleMs) ? time - Math.max(0, idleMs) : 0;
-        const lastActiveAt = changed ? time : Math.max(previous.lastActiveAt, activity);
         screens.set(id, { path: file, dirty, lastActiveAt, seenAt: time });
       }
       return { ok: true };
