@@ -1,0 +1,193 @@
+use super::{Device, Kind, Node, TimedSwitch};
+use std::collections::{BTreeMap, BTreeSet};
+
+struct Path {
+    device: usize,
+    // Positive branch current (p to n) relative to the sorted endpoint pair.
+    direction: f64,
+    // Positive meter current relative to positive device current.
+    meters: Vec<(usize, f64, usize)>,
+}
+
+pub(super) struct Group(Vec<Path>);
+
+pub(super) fn groups(devices: &[Device<'_>]) -> Vec<Group> {
+    let mut incident = BTreeMap::<Node, Vec<usize>>::new();
+    for (index, device) in devices.iter().enumerate() {
+        if !matches!(device.kind, Kind::Voltmeter) {
+            incident.entry(device.p).or_default().push(index);
+            incident.entry(device.n).or_default().push(index);
+        }
+    }
+    let mut paths = BTreeMap::<(Node, Node), Vec<Path>>::new();
+    for (index, device) in devices.iter().enumerate() {
+        if !matches!(device.kind, Kind::Nmos(_) | Kind::Diode) {
+            continue;
+        }
+        let mut meters = Vec::new();
+        let mut seen = BTreeSet::from([index]);
+        let mut endpoint = |mut node: Node, outward: f64| {
+            let mut incoming = index;
+            while node.is_some() {
+                let neighbors = &incident[&node];
+                if neighbors.len() != 2 {
+                    break;
+                }
+                let next = if neighbors[0] == incoming {
+                    neighbors[1]
+                } else {
+                    neighbors[0]
+                };
+                let meter = &devices[next];
+                if !matches!(meter.kind, Kind::Ammeter) || !seen.insert(next) {
+                    break;
+                }
+                let from_p = meter.p == node;
+                meters.push((
+                    meter.branch(),
+                    if from_p { outward } else { -outward },
+                    node.unwrap(),
+                ));
+                node = if from_p { meter.n } else { meter.p };
+                incoming = next;
+            }
+            node
+        };
+        let p = endpoint(device.p, -1.0);
+        let n = endpoint(device.n, 1.0);
+        if p != n {
+            let (key, direction) = if p < n { ((p, n), 1.0) } else { ((n, p), -1.0) };
+            paths.entry(key).or_default().push(Path {
+                device: index,
+                direction,
+                meters,
+            });
+        }
+    }
+    paths
+        .into_values()
+        .filter(|paths| paths.len() > 1)
+        .map(Group)
+        .collect()
+}
+
+impl Path {
+    fn permits(&self, devices: &[Device<'_>], current: f64) -> bool {
+        let device = &devices[self.device];
+        let local = self.direction * current;
+        match device.kind {
+            Kind::Nmos(_) => device.driven || local <= 0.0,
+            Kind::Diode => local >= 0.0,
+            _ => unreachable!(),
+        }
+    }
+}
+
+impl Group {
+    pub(super) fn interior_nodes(&self) -> impl Iterator<Item = usize> + '_ {
+        self.0.iter().flat_map(|p| p.meters.iter().map(|m| m.2))
+    }
+    pub(super) fn reduce(&self, devices: &[Device<'_>], reduced: &mut [Device<'_>]) {
+        // Keep meter equations and the original unknown numbering. Only the
+        // representative carries the total current during the electrical solve.
+        let permits = |sign| self.0.iter().any(|path| path.permits(devices, sign));
+        let short = permits(1.0) && permits(-1.0);
+        let representative = &self.0[0];
+        for path in &self.0 {
+            let device = &mut reduced[path.device];
+            device.driven = false;
+            device.conducting = false;
+            device.kind = Kind::TimedSwitch(TimedSwitch {
+                initially_closed: false,
+                at: f64::MAX,
+            });
+        }
+        let device = &mut reduced[representative.device];
+        if short {
+            device.driven = true;
+        } else {
+            device.kind = Kind::Diode;
+            if !permits(representative.direction) {
+                std::mem::swap(&mut device.p, &mut device.n);
+            }
+            device.conducting = self.0.iter().any(|path| devices[path.device].conducting);
+        }
+    }
+
+    pub(super) fn restore(
+        &self,
+        devices: &mut [Device<'_>],
+        reduced: &[Device<'_>],
+        x: &mut [f64],
+    ) {
+        let first = &self.0[0];
+        let representative = &reduced[first.device];
+        let orientation = if representative.p == devices[first.device].p {
+            1.0
+        } else {
+            -1.0
+        };
+        let total = x[representative.branch()] * first.direction * orientation;
+        let count = self.0.iter().filter(|p| p.permits(devices, total)).count();
+        for path in &self.0 {
+            let allowed = path.permits(devices, total);
+            let current = if allowed {
+                total * path.direction / count as f64
+            } else {
+                0.0
+            };
+            let device = &mut devices[path.device];
+            device.conducting = !device.driven && allowed && representative.conducting;
+            x[device.branch()] = current;
+            for &(meter, sign, _) in &path.meters {
+                x[meter] = sign * current;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Record, Sample, System, solve_sample};
+    use super::*;
+
+    #[test]
+    fn positive_current_split_does_not_depend_on_initial_diode_labels() {
+        for names in [["D1", "D2"], ["D2", "D1"]] {
+            for labels in [[false, false], [false, true], [true, false], [true, true]] {
+                let make = |id, kind, p, n, branch, conducting| Device {
+                    id,
+                    kind,
+                    p,
+                    n,
+                    branch,
+                    record: Record::default(),
+                    series_resistance: 0.0,
+                    driven: false,
+                    conducting,
+                };
+                let mut devices = vec![
+                    make("V", Kind::Dc(1.0), Some(0), None, Some(2), false),
+                    make(
+                        "R",
+                        Kind::Resistance {
+                            ohms: 1.0,
+                            input: None,
+                        },
+                        Some(0),
+                        Some(1),
+                        None,
+                        false,
+                    ),
+                    make(names[0], Kind::Diode, Some(1), None, Some(3), labels[0]),
+                    make(names[1], Kind::Diode, Some(1), None, Some(4), labels[1]),
+                ];
+                let mut system = System::new(5);
+                for sample in [Sample::step(0.0, 0.0), Sample::step(1e-7, 0.0)] {
+                    solve_sample(&mut devices, &mut system, &[], sample).unwrap();
+                    assert_eq!(system.rhs[3..], [0.5, 0.5]);
+                }
+            }
+        }
+    }
+}

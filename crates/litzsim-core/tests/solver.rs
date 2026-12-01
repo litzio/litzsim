@@ -1913,7 +1913,7 @@ fn switching_node_feedback_starts_identically_after_diode_rename() {
         .document;
     assert_eq!(observed(&original), observed(&renamed));
 
-    // Two ideal incoming paths in parallel leave the branch currents undetermined.
+    // Adding an identical return path preserves the gate and power-stage signals.
     value["parts"]["D2"] = json!({"type": "diode", "parameters": {}});
     value["nets"]["ground"]
         .as_array_mut()
@@ -1923,13 +1923,7 @@ fn switching_node_feedback_starts_identically_after_diode_rename() {
         .as_array_mut()
         .unwrap()
         .push(json!("D2.k"));
-    let error = simulate(&document(&value), || false).unwrap_err();
-    assert_eq!(error.code, "singularCircuit");
-    assert_eq!(error.target_id.as_deref(), Some("L1"));
-    assert_eq!(
-        error.message,
-        "Initial inductor return cannot be uniquely determined at 0 s: D1, D2, L1, Q1"
-    );
+    assert_eq!(observed(&document(&value)), observed(&original));
 }
 
 #[test]
@@ -2114,7 +2108,7 @@ fn boost_voltage_feedback_starts_from_zero_current_and_voltage() {
 }
 
 #[test]
-fn boost_startup_diagnoses_parallel_zero_current_returns() {
+fn boost_startup_shares_parallel_return_current() {
     let mut value = boost_startup(true);
     value["parts"]["D2"] = value["parts"]["D1"].clone();
     value["nets"]["sw"]
@@ -2125,15 +2119,54 @@ fn boost_startup_diagnoses_parallel_zero_current_returns() {
         .as_array_mut()
         .unwrap()
         .push(json!("D2.k"));
-    let error = simulate(&document(&value), || false).unwrap_err();
-    assert_eq!(error.target_id.as_deref(), Some("L1"));
-    assert!(
-        error
-            .message
-            .contains("Initial inductor return cannot be uniquely determined")
-    );
+    let wave = simulate(&document(&value), || false).unwrap();
+    for row in wave.rows() {
+        let [first, second, inductor, gate] =
+            ["D1_A", "D2_A", "IL_A", "PWM_out"].map(|id| row[channel(&wave, id)]);
+        assert!((first - second).abs() <= 1e-9);
+        if gate == 0.0 {
+            assert!((first + second - inductor).abs() <= 1e-9);
+        }
+    }
 }
 
+#[test]
+fn series_current_sensors_preserve_parallel_diode_sharing() {
+    let mut circuit = json!({
+        "version":5, "simulation":{"timeStep_s":1e-7,"stopTime_s":5e-7},
+        "parts":{
+            "G":{"type":"ground","parameters":{}},
+            "V":{"type":"dc","parameters":{"voltage_V":1},"record":{"current":true}},
+            "R":{"type":"resistor","parameters":{"resistance_ohm":1}},
+            "D1":{"type":"diode","parameters":{},"record":{"current":true}},
+            "D2":{"type":"diode","parameters":{},"record":{"current":true}}
+        },
+        "nets":{"supply":["V.p","R.p"],"a":["R.n","D1.a","D2.a"],
+                "ref":["G.ref","V.n","D1.k","D2.k"]}, "layout":{}
+    });
+    for count in 0..=2 {
+        if count > 0 {
+            let id = format!("S{count}");
+            let pin = format!("D{count}.a");
+            circuit["parts"][&id] = json!({"type":"currentSensor","parameters":{"gain":1},
+                                            "record":{"output":true}});
+            let a = circuit["nets"]["a"].as_array_mut().unwrap();
+            *a.iter_mut().find(|end| end.as_str() == Some(&pin)).unwrap() =
+                json!(format!("{id}.p"));
+            circuit["nets"][format!("x{count}")] = json!([format!("{id}.n"), pin]);
+        }
+        let wave = simulate(&document(&circuit), || false).unwrap();
+        for row in wave.rows() {
+            assert_eq!(row[channel(&wave, "V_A")], -1.0);
+            for id in ["D1_A", "D2_A"] {
+                assert_eq!(row[channel(&wave, id)], 0.5);
+            }
+            for number in 1..=count {
+                assert_eq!(row[channel(&wave, &format!("S{number}_out"))], 0.5);
+            }
+        }
+    }
+}
 #[test]
 fn voltage_feedback_buck_reaches_reference_in_ten_milliseconds() {
     let wave = simulate(
@@ -2357,6 +2390,10 @@ fn buck_probe_matches_a_two_pin_voltmeter_without_changing_existing_samples() {
 }
 
 fn singular_circuit(parts: Value, nets: Value, reason: &str, ids: &[&str]) {
+    constraint_error(parts, nets, "singularCircuit", reason, ids)
+}
+
+fn constraint_error(parts: Value, nets: Value, code: &str, reason: &str, ids: &[&str]) {
     let mut value = json!({
         "version": 5,
         "layout": {},
@@ -2366,14 +2403,17 @@ fn singular_circuit(parts: Value, nets: Value, reason: &str, ids: &[&str]) {
     });
     value["parts"]["G"] = json!({"type": "ground", "parameters": {}});
     let error = simulate(&document(&value), || false).unwrap_err();
-    assert_eq!(error.code, "singularCircuit", "{error:?}");
+    assert_eq!(error.code, code, "{error:?}");
+    if code == "nonUniqueCircuit" {
+        assert!(error.message.contains("either"));
+    }
     assert!(
         ids.contains(&error.target_id.as_deref().unwrap()),
         "{error:?}"
     );
     let (diagnosis, related) = error.message.split_once(" at 0 s: ").unwrap();
     assert!(diagnosis.starts_with(reason), "{error:?}");
-    let mut related: Vec<_> = related.split(", ").collect();
+    let mut related: Vec<_> = related.split(" (").next().unwrap().split(", ").collect();
     let mut expected = ids.to_vec();
     related.sort_unstable();
     expected.sort_unstable();
@@ -2391,7 +2431,7 @@ fn identifies_parallel_initial_voltage_constraints_and_voltage_source_loops() {
         "Ideal voltage constraint loop (add capacitor ESR or source internal resistance)",
         &["Vin", "Cin"],
     );
-    singular_circuit(
+    constraint_error(
         json!({
             "Vin": {"type": "dc", "parameters": {"voltage_V": 5}},
             "Vdrop": {"type": "dc", "parameters": {"voltage_V": 2}},
@@ -2402,6 +2442,7 @@ fn identifies_parallel_initial_voltage_constraints_and_voltage_source_loops() {
             "output": ["Vdrop.n", "Vout.p"],
             "gnd": ["G.ref", "Vin.n", "Vout.n"]
         }),
+        "nonUniqueCircuit",
         "Ideal voltage constraint loop",
         &["Vin", "Vdrop", "Vout"],
     );
@@ -2412,7 +2453,7 @@ fn identifies_initial_inductor_current_cut_off_by_an_open_diode() {
     singular_circuit(
         json!({
             "Vin": {"type": "dc", "parameters": {"voltage_V": 5}},
-            "L1": {"type": "inductor", "parameters": {"inductance_H": 1e-3, "initialCurrent_A": 0.2}},
+            "L1": {"type": "inductor", "parameters": {"inductance_H": 1e-3, "initialCurrent_A": -0.2}},
             "D1": {"type": "diode", "parameters": {}}
         }),
         json!({
@@ -2426,7 +2467,7 @@ fn identifies_initial_inductor_current_cut_off_by_an_open_diode() {
 }
 
 #[test]
-fn identifies_floating_node_between_open_diodes() {
+fn rejects_forward_diode_chain_across_an_ideal_voltage_source() {
     singular_circuit(
         json!({
             "Vin": {"type": "dc", "parameters": {"voltage_V": 5}},
@@ -2439,8 +2480,8 @@ fn identifies_floating_node_between_open_diodes() {
             "isolated": ["D1.k", "D2.a", "VM.p"],
             "gnd": ["G.ref", "Vin.n", "D2.k", "VM.n"]
         }),
-        "Floating node",
-        &["D1", "D2"],
+        "No diode mode satisfies",
+        &["D1", "D2", "Vin"],
     );
 }
 
