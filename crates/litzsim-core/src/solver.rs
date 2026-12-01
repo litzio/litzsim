@@ -1625,13 +1625,13 @@ fn solve_sample(
         groups
     });
     let result = if groups.is_empty() {
-        solve_fixed(devices, system, sample, turned_on)
+        solve_fixed(devices, system, sample, turned_on, &groups)
     } else {
         let mut reduced = devices.to_vec();
         for group in &groups {
             group.reduce(devices, &mut reduced);
         }
-        solve_fixed(&mut reduced, system, sample, turned_on).map(|()| {
+        solve_fixed(&mut reduced, system, sample, turned_on, &groups).map(|()| {
             for (device, solved) in devices.iter_mut().zip(&reduced) {
                 device.conducting = solved.conducting;
             }
@@ -1649,6 +1649,7 @@ fn solve_fixed(
     system: &mut System,
     sample: Sample,
     turned_on: bool,
+    rectifiers: &[rectifiers::Group],
 ) -> Result<(), Error> {
     system.capacitor_voltages.clear();
     let mut failed_column = 0;
@@ -1757,6 +1758,7 @@ fn solve_fixed(
     let mut states = vec![false; switches.len()];
     let mut found: Option<(Vec<f64>, Vec<bool>, Vec<right_limit::Row>)> = None;
     let mut uncertified = None;
+    let mut voltage_conflict = None;
     loop {
         for (&index, &closed) in switches.iter().zip(&states) {
             devices[index].conducting = closed;
@@ -1825,6 +1827,9 @@ fn solve_fixed(
                 return Err(diagnose_constraint(devices, column, sample));
             }
             right_limit::Candidate::Precision(equation) => uncertified = Some(equation),
+            right_limit::Candidate::VoltageConflict(group) => {
+                voltage_conflict.get_or_insert(group);
+            }
             right_limit::Candidate::Rejected => {}
         }
         let Some(bit) = states.iter().position(|v| !*v) else {
@@ -1867,6 +1872,22 @@ fn solve_fixed(
         system.rhs = values;
         return Ok(());
     }
+    if let Some(mut group) = voltage_conflict {
+        for rectifier in rectifiers {
+            rectifier.include_members(&mut group, devices);
+        }
+        group.sort_unstable_by_key(|&i| (devices[i].branch != Some(failed_column), devices[i].id));
+        group.dedup();
+        let ids: Vec<_> = group.iter().map(|&i| devices[i].id).collect();
+        let mut error = voltage_loop_error(devices, &ids, sample.time);
+        if group.iter().any(|i| switches.contains(i)) {
+            error.message.insert_str(
+                0,
+                "No diode mode satisfies the specified currents and voltages. ",
+            );
+        }
+        return Err(error);
+    }
     for &index in &switches {
         devices[index].conducting = false;
     }
@@ -1884,6 +1905,29 @@ fn solve_fixed(
         );
     }
     Err(error)
+}
+
+fn voltage_loop_error(devices: &[Device<'_>], ids: &[&str], time: f64) -> Error {
+    let members = || devices.iter().filter(|d| ids.contains(&d.id));
+    let source_capacitor = members().any(|d| matches!(d.kind, Kind::Capacitor(..)))
+        && members().any(|d| matches!(d.kind, Kind::Dc(_) | Kind::Sine(..)));
+    let reason = if source_capacitor {
+        "Ideal voltage constraint loop (add capacitor ESR or source internal resistance)"
+    } else {
+        "Ideal voltage constraint loop"
+    };
+    let mut error = Error::new(
+        "singularCircuit",
+        format!("{reason} at {time} s: {}", ids.join(", ")),
+    );
+    error.target_id = Some(ids[0].into());
+    if source_capacitor {
+        error
+    } else {
+        error.with_hint(
+            "Check the listed connections and add series resistance to break the ideal loop.",
+        )
+    }
 }
 
 fn diagnose_constraint(devices: &[Device<'_>], column: usize, sample: Sample) -> Error {
@@ -1949,19 +1993,7 @@ fn diagnose_constraint(devices: &[Device<'_>], column: usize, sample: Sample) ->
                 ids.push(id);
                 node = previous;
             }
-            let loop_devices = || devices.iter().filter(|device| ids.contains(&device.id));
-            let source_loop = loop_devices().any(|d| matches!(d.kind, Kind::Capacitor(..)))
-                && loop_devices().any(|d| matches!(d.kind, Kind::Dc(_) | Kind::Sine(..)));
-            if source_loop {
-                return report(
-                    "Ideal voltage constraint loop (add capacitor ESR or source internal resistance)",
-                    device.id,
-                    &ids,
-                );
-            }
-            return report("Ideal voltage constraint loop", device.id, &ids).with_hint(
-                "Check the listed connections and add series resistance to break the ideal loop.",
-            );
+            return voltage_loop_error(devices, &ids, time);
         }
     } else if !paths.contains_key(&None) {
         let boundary: Vec<_> = devices

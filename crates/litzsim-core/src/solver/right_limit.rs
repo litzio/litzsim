@@ -2,6 +2,8 @@
 //! denotes M x + B z = 0, where x is the MNA solution and z contains
 //! storage and source states. A pure state constraint must also hold
 //! after differentiation on a right-open interval.
+mod voltage;
+
 use super::{Device, Kind, Node, Sample, System, switch_sign};
 use num_rational::BigRational as Q;
 use num_traits::{One, Signed, ToPrimitive, Zero};
@@ -156,6 +158,7 @@ pub(super) fn difference(a: &[Row], b: &[Row]) -> Option<(usize, usize, Q, Q)> {
 }
 
 pub(super) enum Candidate {
+    VoltageConflict(Vec<usize>),
     Rejected,
     Unbounded(usize),
     Precision(&'static str),
@@ -169,58 +172,6 @@ pub(super) enum Candidate {
         values: Vec<f64>,
         derivatives: Vec<Row>,
     },
-}
-
-/// Compare voltages across the same terminals before row elimination mixes
-/// their units or cancels their scale. The forest stores V(node) - V(parent).
-/// Tied redundant rows take the forest voltage at this instant. Their branch
-/// currents and right-derivative equations remain in the MNA system.
-fn reconcile_voltages(
-    devices: &[Device<'_>],
-    sample: Sample,
-    ground: usize,
-    n: usize,
-    equations: &mut [Row],
-) -> bool {
-    let mut constraints: Vec<_> = devices
-        .iter()
-        .filter_map(|device| device.ideal_voltage(sample).map(|v| (device, v)))
-        .collect();
-    // Preserve zero-drop connections, then sources, then stored voltages.
-    constraints.sort_by_key(|(device, _)| match device.kind {
-        Kind::Capacitor(..) => 2,
-        Kind::Dc(_) | Kind::Sine(..) => 1,
-        _ => 0,
-    });
-    let mut forest: Vec<_> = (0..=ground).map(|i| (i, Q::zero())).collect();
-    let reference = |mut i: usize, forest: &[(usize, Q)]| {
-        let mut voltage = Q::zero();
-        while forest[i].0 != i {
-            voltage += &forest[i].1;
-            i = forest[i].0;
-        }
-        (i, voltage)
-    };
-    for (device, value) in constraints {
-        let (p, vp) = reference(device.p.unwrap_or(ground), &forest);
-        let (q, vq) = reference(device.n.unwrap_or(ground), &forest);
-        let imposed = exact(value);
-        let difference = vp - vq;
-        let residual = imposed.clone() - &difference;
-        if p != q {
-            forest[p] = (q, residual);
-        } else if !residual.is_zero() {
-            let scale = imposed.abs().max(difference.abs());
-            let scale = scale.to_f64().unwrap_or(f64::INFINITY);
-            if !scale.is_finite()
-                || !super::within_relative_tie(residual.to_f64().unwrap_or(f64::INFINITY), scale)
-            {
-                return false;
-            }
-            equations[device.branch()][n] += residual;
-        }
-    }
-    true
 }
 
 pub(super) fn candidate(devices: &[Device<'_>], system: &mut System, sample: Sample) -> Candidate {
@@ -304,8 +255,8 @@ pub(super) fn candidate(devices: &[Device<'_>], system: &mut System, sample: Sam
             row[n + k] = -Q::one();
         }
     }
-    if !reconcile_voltages(devices, sample, nodes, n, &mut equations) {
-        return Candidate::Rejected;
+    if let Err(group) = voltage::reconcile(devices, sample, nodes, n, &mut equations) {
+        return Candidate::VoltageConflict(group);
     }
     for row in equations {
         insert(&mut basis, row);
@@ -598,7 +549,7 @@ mod tests {
             .collect();
         let mut system = System::new(n);
         let sample = Sample::step(0.0, 0.0);
-        solve_fixed(&mut devices, &mut system, sample, false).unwrap();
+        solve_fixed(&mut devices, &mut system, sample, false, &[]).unwrap();
         let Candidate::Valid { derivatives, .. } = candidate(&devices, &mut system, sample) else {
             panic!("invalid selected mode")
         };

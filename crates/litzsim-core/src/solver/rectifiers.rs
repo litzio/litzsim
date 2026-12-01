@@ -84,6 +84,19 @@ impl Path {
 }
 
 impl Group {
+    // An ideal short in the reduced circuit stands for all its physical paths.
+    pub(super) fn include_members(&self, conflict: &mut Vec<usize>, devices: &[Device<'_>]) {
+        if conflict.contains(&self.0[0].device) {
+            for path in &self.0 {
+                conflict.push(path.device);
+                for &(branch, _, _) in &path.meters {
+                    if let Some(i) = devices.iter().position(|d| d.branch == Some(branch)) {
+                        conflict.push(i);
+                    }
+                }
+            }
+        }
+    }
     pub(super) fn interior_nodes(&self) -> impl Iterator<Item = usize> + '_ {
         self.0
             .iter()
