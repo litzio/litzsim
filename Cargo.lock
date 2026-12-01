@@ -93,6 +93,7 @@ dependencies = [
 name = "litzsim-core"
 version = "0.1.0"
 dependencies = [
+ "num-bigint",
  "num-rational",
  "num-traits",
  "schemars",

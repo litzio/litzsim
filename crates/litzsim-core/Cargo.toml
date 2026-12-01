@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+num-bigint = "0.4"
 num-rational = "0.4.2"
 num-traits = "0.2.19"
 schemars = "1"
