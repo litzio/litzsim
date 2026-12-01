@@ -11,4 +11,4 @@ description: "저장된 .litzsim 회로를 편집하고 시뮬레이션을 실�
 
 명령 목록은 동봉 CLI의 `--help`에서, 입력 형식과 예제는 각 명령의 `--help`에서 안내하는 방법으로 확인한다.
 
-해석 감사가 필요하면 `run FILE OUT`의 JSON 응답 또는 `start FILE`로 시작한 `status RUN_DIR`의 완료 응답에서 `audit`를 읽는다. 값과 단위, 최대값의 시각과 관련 소자를 함께 전달한다. `auditStatus`가 `skipped`이거나 `linearResidual.status`가 `unmeasured`이면 해당 감사가 계측되지 않았다고 설명한다.
+해석 감사가 필요하면 `run FILE OUT`의 JSON 응답 또는 `start FILE`로 시작한 `status RUN_DIR`의 완료 응답에서 `audit`를 읽는다. 값과 단위, 최대값의 시각과 관련 소자를 함께 전달한다. `auditStatus`가 `skipped`이거나 `linearResidual.status`가 `unmeasured`이면 해당 감사가 계측되지 않았다고 설명한다. `commutation.unresolvedIntervals`가 비어 있지 않거나 `commutation.gridChanges`가 0이 아니면 다이오드 전환이 스텝에 좌우된 구간이 있다고 알리고, `timeStep_s`를 절반으로 줄인 실행과 대조하도록 안내한다.

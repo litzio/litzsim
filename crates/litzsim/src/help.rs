@@ -29,7 +29,7 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     (
         "run",
         "FILE OUT [--no-audit]",
-        "Simulate synchronously and write the waveform to a new OUT file.\nThe JSON response includes channels, waveFile (OUT), and integrationStep. Pass waveFile to measure.\nThe JSON includes linear residual, energy balance and mode search metrics by default. Use --no-audit to report auditStatus as skipped.",
+        "Simulate synchronously and write the waveform to a new OUT file.\nThe JSON response includes channels, waveFile (OUT), and integrationStep. Pass waveFile to measure.\nThe JSON includes linear residual, energy balance, mode search and natural commutation metrics by default. Use --no-audit to report auditStatus as skipped.",
     ),
     (
         "start",
