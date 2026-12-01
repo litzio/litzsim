@@ -19,6 +19,7 @@ use crate::circuit::{
     Connections, Document, Error, Part, PinKind, Record, RecordQuantity, part_definition,
 };
 use crate::waves::{Channel, Waveform};
+use constitutive::{Impedance, Storage, Variable};
 use control::{Control, GateSource};
 use serde::{Deserialize, Serialize};
 use std::collections::btree_map::Entry;
@@ -354,20 +355,7 @@ pub fn simulate_with_audit(
                 )?;
             }
         }
-        if h > 0.0 {
-            let x = &system.rhs;
-            for device in &mut devices {
-                let branch = device.branch;
-                match &mut device.kind {
-                    Kind::Capacitor(c, stored) => {
-                        *stored += (h / *c) * x[branch.expect("capacitor branch")];
-                    }
-                    Kind::Inductor(_, stored) => *stored = x[branch.expect("inductor branch")],
-                    _ => {}
-                }
-            }
-        }
-        system.commit_capacitor_voltages(&mut devices);
+        system.accept_storage(&mut devices, sample);
         let x = &system.rhs;
         if let Some(audit) = &mut audit {
             audit.commit_sample(&devices, x, sample);
@@ -548,7 +536,7 @@ pub fn simulate_with_audit(
                 audit::Phase::Boundary,
                 &mut audit,
             )?;
-            system.commit_capacitor_voltages(&mut devices);
+            system.accept_storage(&mut devices, limit);
             if let Some(audit) = &mut audit {
                 audit.commit_sample(&devices, &system.rhs, limit);
             }
@@ -1288,8 +1276,7 @@ impl SampledDuty {
 #[derive(Clone)]
 enum Kind {
     Resistance { ohms: f64, input: Option<usize> },
-    Capacitor(f64, f64),
-    Inductor(f64, f64),
+    Storage(Storage),
     Dc(f64),
     Sine(f64, f64),
     Diode,
@@ -1351,8 +1338,7 @@ impl Device<'_> {
             Kind::Sine(a, f) if self.series_resistance == 0.0 => {
                 Some(sine_voltage(a, f, sample.time))
             }
-            Kind::Capacitor(_, v) if sample.h == 0.0 && self.series_resistance == 0.0 => Some(v),
-            _ => None,
+            _ => self.held_voltage(sample),
         }
     }
 
@@ -1570,7 +1556,10 @@ fn source_paths(devices: &[Device<'_>], step: f64) -> Vec<Warning> {
     let mut warnings = Vec::new();
     for index in 0..devices.len() {
         let cap = &devices[index];
-        let Kind::Capacitor(capacitance, _) = cap.kind else {
+        let Some(Storage {
+            scale: capacitance, ..
+        }) = cap.storage().filter(|s| s.variable == Variable::Voltage)
+        else {
             continue;
         };
         let mut resistance = cap.series_resistance;
@@ -1652,8 +1641,16 @@ fn device_kind(id: &str, part: &Part) -> Result<Kind, Error> {
             ohms: positive("resistance_ohm")?,
             input: None,
         },
-        "capacitor" => Kind::Capacitor(positive("capacitance_F")?, param("initialVoltage_V")),
-        "inductor" => Kind::Inductor(positive("inductance_H")?, param("initialCurrent_A")),
+        "capacitor" => Kind::Storage(Storage::new(
+            Variable::Voltage,
+            positive("capacitance_F")?,
+            param("initialVoltage_V"),
+        )),
+        "inductor" => Kind::Storage(Storage::new(
+            Variable::Current,
+            positive("inductance_H")?,
+            param("initialCurrent_A"),
+        )),
         "dc" => Kind::Dc(param("voltage_V")),
         "sine" => Kind::Sine(param("amplitude_V"), param("frequency_Hz")),
         "diode" => Kind::Diode,
@@ -1751,7 +1748,7 @@ fn solve_fixed(
     search: &mut audit::Search<'_>,
 ) -> Result<(), Error> {
     search.choices(devices);
-    system.capacitor_voltages.clear();
+    system.exact_endpoints.clear();
     let mut failed_column = 0;
     let mut mna_candidate = false;
     for iteration in 0..=32 {
@@ -1787,18 +1784,9 @@ fn solve_fixed(
         }
         // If the BE state update loses its relative resolution to cancellation,
         // use the existing exact candidate before rounding the new voltage.
-        if sample.h > 0.0
-            && devices.iter().any(|d| {
-                let Kind::Capacitor(c, stored) = d.kind else {
-                    return false;
-                };
-                if d.series_resistance != 0.0 {
-                    return false;
-                }
-                let delta = (sample.h / c) * system.rhs[d.branch()];
-                let roundoff = f64::EPSILON * stored.abs().max(delta.abs());
-                !within_relative_tie(roundoff, (stored + delta).abs())
-            })
+        if devices
+            .iter()
+            .any(|d| d.needs_exact_endpoint(sample, &system.rhs))
         {
             mna_candidate = true;
             break;
@@ -1820,7 +1808,7 @@ fn solve_fixed(
         if sample.time != 0.0
             && (ties.is_empty()
                 || (sample.h > 0.0
-                    && system.unique_step(devices, &ties)
+                    && system.unique_step(devices, &ties, sample)
                     && ties.iter().all(|&index| {
                         let dev = &devices[index];
                         switch_sign(dev).unwrap()
@@ -1983,18 +1971,8 @@ fn solve_fixed(
         // Round the solved voltage difference once, before rounding either node.
         // Only the accepted initial/edge/positive solve commits these values.
         for (i, d) in devices.iter().enumerate() {
-            if matches!(d.kind, Kind::Capacitor(..)) && d.series_resistance == 0.0 {
-                let at =
-                    |node: Node| node.map_or_else(Default::default, |j| derivatives[0][j].clone());
-                let v = num_traits::ToPrimitive::to_f64(&(at(d.p) - at(d.n)))
-                    .filter(|v| v.is_finite())
-                    .ok_or_else(|| {
-                        Error::invalid(
-                            d.id,
-                            format!("Non-finite capacitor voltage at {} s", sample.time),
-                        )
-                    })?;
-                system.capacitor_voltages.push((i, v));
+            if let Some(state) = d.exact_endpoint(&derivatives[0], sample.time)? {
+                system.exact_endpoints.push((i, state));
             }
         }
         for (&index, closed) in switches.iter().zip(states) {
@@ -2041,7 +2019,8 @@ fn solve_fixed(
 
 fn voltage_loop_error(devices: &[Device<'_>], ids: &[&str], time: f64) -> Error {
     let members = || devices.iter().filter(|d| ids.contains(&d.id));
-    let source_capacitor = members().any(|d| matches!(d.kind, Kind::Capacitor(..)))
+    let source_capacitor = members()
+        .any(|d| d.storage().is_some_and(|s| s.variable == Variable::Voltage))
         && members().any(|d| matches!(d.kind, Kind::Dc(_) | Kind::Sine(..)));
     let reason = if source_capacitor {
         "Ideal voltage constraint loop (add capacitor ESR or source internal resistance)"
@@ -2063,10 +2042,9 @@ fn voltage_loop_error(devices: &[Device<'_>], ids: &[&str], time: f64) -> Error 
 }
 
 fn diagnose_constraint(devices: &[Device<'_>], column: usize, sample: Sample) -> Error {
-    let Sample { time, h, .. } = sample;
+    let time = sample.time;
     let failed_branch = devices.iter().find(|device| device.branch == Some(column));
-    let initial_inductor_current =
-        |device: &Device<'_>| h == 0.0 && matches!(device.kind, Kind::Inductor(..));
+    let initial_inductor_current = |device: &Device<'_>| device.held_current(sample);
     // For a branch column, look for a second path of ideal voltage constraints.
     // For a node column, find all nodes whose voltages are coupled to it.
     let mut connections = BTreeMap::<Node, Vec<(Node, &str)>>::new();
@@ -2208,9 +2186,9 @@ fn node(x: &[f64], index: Node) -> f64 {
 }
 
 struct System {
-    capacitor_voltages: Vec<(usize, f64)>,
+    exact_endpoints: Vec<(usize, f64)>,
     contracted_nodes: Vec<usize>,
-    uniqueness: BTreeMap<Vec<u8>, bool>,
+    uniqueness: BTreeMap<Vec<Impedance>, bool>,
     rectifiers: Option<Vec<rectifiers::Group>>,
     matrix: Vec<Vec<f64>>,
     rhs: Vec<f64>,
@@ -2219,7 +2197,7 @@ struct System {
 impl System {
     fn new(size: usize) -> Self {
         Self {
-            capacitor_voltages: Vec::new(),
+            exact_endpoints: Vec::new(),
             contracted_nodes: Vec::new(),
             uniqueness: BTreeMap::new(),
             rectifiers: None,
@@ -2228,45 +2206,20 @@ impl System {
         }
     }
 
-    fn commit_capacitor_voltages(&mut self, devices: &mut [Device<'_>]) {
-        for (i, voltage) in self.capacitor_voltages.drain(..) {
-            if let Kind::Capacitor(_, stored) = &mut devices[i].kind {
-                *stored = voltage;
-            }
-        }
-    }
-
     /// Once the stored history is fixed, BE companions have positive
     /// incremental resistance. Passivity fixes their voltage and current
     /// in every solution. With tied diodes removed, every potential must
     /// still be anchored; with them inserted no ideal loop may carry
     /// a free circulation. Both conditions depend only on topology.
-    fn unique_step(&mut self, devices: &[Device<'_>], ties: &[usize]) -> bool {
+    fn unique_step(&mut self, devices: &[Device<'_>], ties: &[usize], sample: Sample) -> bool {
         let key: Vec<_> = devices
             .iter()
             .enumerate()
             .map(|(i, d)| {
                 if ties.binary_search(&i).is_ok() {
-                    3
-                } else if d.is_open_switch()
-                    || matches!(
-                        d.kind,
-                        Kind::Voltmeter
-                            | Kind::Resistance {
-                                ohms: f64::INFINITY,
-                                ..
-                            }
-                    )
-                {
-                    0
-                } else if matches!(
-                    d.kind,
-                    Kind::Inductor(..) | Kind::Capacitor(..) | Kind::Resistance { .. }
-                ) || d.series_resistance > 0.0
-                {
-                    1
+                    Impedance::Tied
                 } else {
-                    2
+                    d.step_impedance(sample)
                 }
             })
             .collect();
@@ -2283,12 +2236,12 @@ impl System {
         let mut unique = true;
         for (d, &kind) in devices.iter().zip(&key) {
             let (p, n) = (d.p.unwrap_or(nodes), d.n.unwrap_or(nodes));
-            if kind == 1 || kind == 2 {
+            if matches!(kind, Impedance::Positive | Impedance::Ideal) {
                 let a = component_root(&mut anchors, p);
                 let b = component_root(&mut anchors, n);
                 anchors[a] = b;
             }
-            if kind >= 2 {
+            if matches!(kind, Impedance::Ideal | Impedance::Tied) {
                 let a = component_root(&mut ideal, p);
                 let b = component_root(&mut ideal, n);
                 if a == b {

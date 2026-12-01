@@ -144,9 +144,7 @@ impl Linear {
         }
         let (residual_unit, part_ids) =
             if let Some(d) = devices.iter().find(|d| d.branch == Some(row_index)) {
-                let unit = if d.is_open_switch()
-                    || (sample.h == 0.0 && matches!(d.kind, Kind::Inductor(..)))
-                {
+                let unit = if d.is_open_switch() || d.held_current(sample) {
                     ResidualUnit::A
                 } else {
                     ResidualUnit::V

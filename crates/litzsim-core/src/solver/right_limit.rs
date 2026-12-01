@@ -120,7 +120,7 @@ pub(super) fn candidate(
             {
                 return Candidate::Precision("sine source phase or angular frequency");
             }
-            Kind::Inductor(_, history) | Kind::Capacitor(_, history) if !history.is_finite() => {
+            Kind::Storage(s) if !s.state.is_finite() => {
                 return Candidate::Precision("stored-state history");
             }
             _ => {}
@@ -373,7 +373,7 @@ fn projection(bounds: &[Row], variables: usize, target: usize, d: usize) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::solver::{Record, TimedSwitch, solve_fixed};
+    use crate::solver::{Record, Storage, TimedSwitch, Variable, solve_fixed};
 
     #[test]
     fn zero_crossing_bridge_requires_second_order_forward_current() {
@@ -384,7 +384,12 @@ mod tests {
             ("DB", Kind::Diode, Some(1), Some(2)),
             ("DC", Kind::Diode, None, Some(0)),
             ("DD", Kind::Diode, None, Some(1)),
-            ("L", Kind::Inductor(250e-6, 0.0), Some(2), Some(3)),
+            (
+                "L",
+                Kind::Storage(Storage::new(Variable::Current, 250e-6, 0.0)),
+                Some(2),
+                Some(3),
+            ),
             (
                 "Q",
                 Kind::TimedSwitch(TimedSwitch {
@@ -395,7 +400,12 @@ mod tests {
                 None,
             ),
             ("D", Kind::Diode, Some(3), Some(4)),
-            ("C", Kind::Capacitor(470e-6, 0.0), Some(4), None),
+            (
+                "C",
+                Kind::Storage(Storage::new(Variable::Voltage, 470e-6, 0.0)),
+                Some(4),
+                None,
+            ),
             (
                 "R",
                 Kind::Resistance {
