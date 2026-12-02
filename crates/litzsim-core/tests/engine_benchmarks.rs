@@ -2096,3 +2096,58 @@ fn trapezoidal_interleaved_restarts_survive_full_renaming() {
         assert!(dt <= 1e-12 && dy <= 1e-9, "{dt:e}, {dy:e}");
     }
 }
+
+// The three voltage-loop starts previously rejected the whole grid interval
+// because a newly evaluated analytic source disagreed with the held charge.
+#[test]
+fn half_wave_grid_history_certifies_the_conducting_left_root() {
+    let mut input = half_wave(0.);
+    input["simulation"]["stopTime_s"] = json!(0.2);
+    let (wave, audit) = measure(Trapezoidal, "half-wave grid history", &input);
+    println!(
+        "half-wave events={} unresolved={:?}",
+        audit.commutation.natural_events, audit.commutation.unresolved_intervals
+    );
+    let current = channel(&wave, "D_A");
+    for expected_ms in [45.215248287647, 145.215248287000, 165.215248286452] {
+        let expected = expected_ms * 1e-3;
+        let left = wave
+            .rows()
+            .find(|r| (r[0] - expected).abs() < 1e-12 && r[current] == 0.)
+            .unwrap();
+        close(left[0], expected, 1e-12);
+    }
+}
+
+#[test]
+fn capacitor_bridge_certifies_the_grid_coincident_line_zeros() {
+    let mut input = capacitor_bridge();
+    input["simulation"]["stopTime_s"] = json!(0.2);
+    input["parts"]["D3"]["record"] = json!({"voltage":true,"current":true});
+    let (wave, audit) = measure(Trapezoidal, "capacitor bridge grid zeros", &input);
+    let c = audit.commutation;
+    assert!(c.unresolved_intervals.is_empty());
+    // 20 extinctions, 19 subsequent charging pulses, and 20 half-turns
+    // (the last half-turn is the stop boundary).
+    assert_eq!(c.natural_events, 59);
+    let rows: Vec<_> = wave.rows().collect();
+    let [v3, v4, i3, i4] = ["D3_V", "D4_V", "D3_A", "D4_A"].map(|name| channel(&wave, name));
+    for k in 1..=20 {
+        let zero = k as f64 / 100.;
+        let at = rows
+            .iter()
+            .position(|r| (r[0] - zero).abs() < 1e-12)
+            .unwrap();
+        let direction = if k % 2 == 0 { 1. } else { -1. };
+        assert!((rows[at - 1][v4] - rows[at - 1][v3]) * direction < 0.);
+        let mut next = at;
+        while next < rows.len() && (rows[next][0] - zero).abs() < 1e-12 {
+            let r = rows[next];
+            assert_eq!((r[v3], r[v4], r[i3], r[i4]), (0., 0., 0., 0.));
+            next += 1;
+        }
+        if k < 20 {
+            assert!((rows[next][v4] - rows[next][v3]) * direction > 0.);
+        }
+    }
+}

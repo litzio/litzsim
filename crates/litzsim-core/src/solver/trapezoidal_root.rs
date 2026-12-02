@@ -184,24 +184,72 @@ struct Phase {
     start: Q,
     sine: Bounds,
     rate: Bounds,
+    anchor: Option<(Q, Q)>,
 }
 
 impl Phase {
-    fn new(f: f64, start: f64, h: &Q) -> Self {
+    fn new(f: f64, start: f64, h: &Q, anchor: Option<(Q, Q)>) -> Self {
         let (f, start) = (q(f), q(start));
         let t = &start * &f;
-        let reach = q(7.) * &f * h;
+        let radius_bound = anchor
+            .as_ref()
+            .map_or_else(Q::one, |(s, c)| s.abs() + c.abs());
+        let reach = q(7.) * &f * h * radius_bound;
         // |sin'|, |cos'| <= 2*pi*f. Use rational bounds on 2*pi.
         let spread = |(a, b): Bounds| (a - &reach, b + &reach);
-        let sine = spread(sine_bounds(&t));
-        let cosine = spread(sine_bounds(&(t + q(0.25))));
+        let (sine, cosine) = if let Some((s, c)) = &anchor {
+            (
+                spread((s.clone(), s.clone())),
+                spread((c.clone(), c.clone())),
+            )
+        } else {
+            (spread(sine_bounds(&t)), spread(sine_bounds(&(t + q(0.25)))))
+        };
         let rate = product(cosine, (q(6.28) * &f, q(6.29) * &f));
         Self {
             f,
             start,
             sine,
             rate,
+            anchor,
         }
+    }
+
+    fn rotated_bounds(s: &Q, c: &Q, elapsed: &Q, bits: usize) -> Bounds {
+        // Rotate the accepted source and quadrature without differencing
+        // two independently rounded absolute phases.
+        let component = |turns: Q, bits| {
+            let t = &turns - turns.floor();
+            let u = if t <= q(0.25) {
+                t
+            } else if t < q(0.75) {
+                q(0.5) - t
+            } else {
+                t - Q::one()
+            };
+            let (l, r, scale) = half_wave_interval(&u, bits);
+            (Q::new(l, scale.clone()), Q::new(r, scale))
+        };
+        let (a, b) = product((s.clone(), s.clone()), component(elapsed + q(0.25), bits));
+        let (d, e) = product((c.clone(), c.clone()), component(elapsed.clone(), bits));
+        (a + d, b + e)
+    }
+
+    fn compare(&self, h: &Q, target: &Q) -> Option<std::cmp::Ordering> {
+        let Some((s, c)) = &self.anchor else {
+            return Some(sine_cmp(&((&self.start + h) * &self.f), target));
+        };
+        let elapsed = h * &self.f;
+        for bits in [80, 160, 320, 640, 1280] {
+            let (l, r) = Self::rotated_bounds(s, c, &elapsed, bits);
+            if l == r || l > *target {
+                return Some(l.cmp(target));
+            }
+            if r < *target {
+                return Some(std::cmp::Ordering::Less);
+            }
+        }
+        None
     }
 }
 
@@ -219,18 +267,18 @@ fn derivative(p: &Row) -> Row {
 }
 
 impl Margin {
-    fn sign(&self, h: &Q, phase: Option<&Phase>) -> std::cmp::Ordering {
+    fn sign(&self, h: &Q, phase: Option<&Phase>) -> Option<std::cmp::Ordering> {
         let dc = value(&self.dc, h);
         let gain = value(&self.gain, h);
         let Some(phase) = phase.filter(|_| !gain.is_zero()) else {
-            return dc.cmp(&Q::zero());
+            return Some(dc.cmp(&Q::zero()));
         };
-        let order = sine_cmp(&((&phase.start + h) * &phase.f), &(-dc / &gain));
-        if gain.is_positive() {
+        let order = phase.compare(h, &(-dc / &gain))?;
+        Some(if gain.is_positive() {
             order
         } else {
             order.reverse()
-        }
+        })
     }
 
     // At most one downward crossing in this step, and every other
@@ -249,7 +297,7 @@ impl Margin {
         if low > z {
             return Some(false);
         }
-        if self.sign(&z, phase).is_lt() {
+        if self.sign(&z, phase)?.is_lt() {
             return None;
         }
         if dl >= z {
@@ -281,7 +329,7 @@ impl Margin {
                 return None;
             }
         }
-        Some(!self.sign(end, phase).is_gt())
+        Some(!self.sign(end, phase)?.is_gt())
     }
 }
 
@@ -328,12 +376,38 @@ fn event(
         }
     }
     let end = q(end) - q(start);
-    let phase = frequency.map(|f| Phase::new(f, start, &end));
+
     let model = Response::interpolate(ds, n, origin, work)?;
     let rank = model.det.iter().position(|x| !x.is_zero())?;
     if !bounds(&model.det[rank..], &Q::zero(), &end).0.is_positive() {
         return None;
     }
+    let phase = if let Some(f) = frequency {
+        // A singular zero-length pencil can enforce the stored voltage
+        // against the source. Its increment must start at the accepted
+        // binary64 source value and its quadrature.
+        let mut anchor = None;
+        if rank > 0 {
+            for d in ds {
+                if let Kind::Sine(a, w) = d.kind
+                    && a != 0.
+                    && w == f
+                {
+                    let pair = (
+                        q(super::super::sine_voltage(a, f, start)) / q(a),
+                        q(a * (TAU * start * f).cos()) / q(a),
+                    );
+                    if anchor.as_ref().is_some_and(|previous| previous != &pair) {
+                        return None;
+                    }
+                    anchor = Some(pair);
+                }
+            }
+        }
+        Some(Phase::new(f, start, &end, anchor))
+    } else {
+        None
+    };
     let mut margins = Vec::new();
     let mut first = None;
     let mut first_h = f64::INFINITY;
@@ -432,13 +506,13 @@ fn event(
     let width = &end * q(1e-9);
     let a = (&h - &width).max(l.clone());
     let b = (&h + &width).min(r.clone());
-    if m.sign(&a, phase.as_ref()).is_gt() && !m.sign(&b, phase.as_ref()).is_gt() {
+    if m.sign(&a, phase.as_ref())?.is_gt() && !m.sign(&b, phase.as_ref())?.is_gt() {
         l = a;
         r = b;
     }
     for step in 0..160 {
         let mid = (&l + &r) / q(2.);
-        match m.sign(&mid, phase.as_ref()) {
+        match m.sign(&mid, phase.as_ref())? {
             std::cmp::Ordering::Greater => l = mid.clone(),
             std::cmp::Ordering::Less => r = mid.clone(),
             std::cmp::Ordering::Equal => {
@@ -492,8 +566,25 @@ fn event(
             if half != quadrant(&r) {
                 continue;
             }
-            let odd = !(&half / q(2.)).is_integer();
-            let cosine_squared = Q::one() - &sin * &sin;
+            let odd = if let Some((s, c)) = &phase.as_ref()?.anchor {
+                let (low, high) = Phase::rotated_bounds(c, &-s, &(&mid * q(f)), 80);
+                let spread = q(7.) * q(f) * (&r - &l) * (s.abs() + c.abs());
+                if low > spread {
+                    false
+                } else if high < -spread {
+                    true
+                } else {
+                    continue;
+                }
+            } else {
+                !(&half / q(2.)).is_integer()
+            };
+            let radius2 = phase
+                .as_ref()?
+                .anchor
+                .as_ref()
+                .map_or_else(Q::one, |(s, c)| s * s + c * c);
+            let cosine_squared = &radius2 - &sin * &sin;
             let mut c = cosine_squared.to_f64()?.sqrt();
             if !c.is_finite() {
                 continue;
@@ -524,8 +615,8 @@ fn event(
             };
             let lower_mid = (q(c) + q(c.next_down())) / q(2.);
             let upper_mid = (q(c) + q(c.next_up())) / q(2.);
-            if (c != 0. && Q::one() - &max_s * &max_s <= &lower_mid * &lower_mid)
-                || Q::one() - &min_s * &min_s >= &upper_mid * &upper_mid
+            if (c != 0. && &radius2 - &max_s * &max_s <= &lower_mid * &lower_mid)
+                || &radius2 - &min_s * &min_s >= &upper_mid * &upper_mid
             {
                 continue;
             }

@@ -89,6 +89,7 @@ pub(super) struct Natural<'a> {
     origin: f64,
     proposed: f64,
     prefix: Option<(f64, SinePrefix)>,
+    grid_zero_frequency: Option<f64>,
     ahead: System,
     scratch: Vec<Device<'a>>,
     departure: Vec<bool>,
@@ -125,9 +126,11 @@ pub(super) struct Plan {
 
 impl<'a> Natural<'a> {
     pub(super) fn new(devices: &[Device<'a>], size: usize, trapezoidal: bool) -> Self {
+        let dynamic = devices.iter().any(|d| d.storage().is_some());
+        let frequency = commutation::single_frequency(devices);
         Self {
             trapezoidal,
-            dynamic: devices.iter().any(|d| d.storage().is_some()),
+            dynamic,
             instant_solver: Default::default(),
             cache: commutation::EventCache::new(trapezoidal),
             arrival: Arrival::Complementarity,
@@ -136,7 +139,10 @@ impl<'a> Natural<'a> {
             unresolved: false,
             origin: 0.0,
             proposed: 0.0,
-            prefix: SinePrefix::frequency(devices).map(|f| (f, SinePrefix::default())),
+            prefix: frequency
+                .filter(|_| !dynamic)
+                .map(|f| (f, SinePrefix::default())),
+            grid_zero_frequency: frequency.filter(|_| trapezoidal && dynamic),
             ahead: System::new(size),
             scratch: devices.to_vec(),
             departure: Vec::new(),
@@ -571,6 +577,16 @@ impl<'a> Natural<'a> {
                     return plan;
                 }
             }
+        }
+        // At a grid-coincident line zero a rounded voltage can have
+        // either sign. Look through the clock tie for a certified exit
+        // before the ordinary frozen endpoint can keep the old labels.
+        if let Some(upper) = self
+            .grid_zero_frequency
+            .and_then(|f| commutation::line_zero_bound(time, next, f))
+            && self.isolate(devices, size, time, next, upper, None, &mut plan)
+        {
+            return plan;
         }
         if let Some(hi) = witness
             && time < hi

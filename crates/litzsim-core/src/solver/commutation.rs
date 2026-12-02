@@ -259,22 +259,20 @@ impl SinePrefix {
             .fold(horizon, f64::min);
         end < self.until
     }
-    pub(super) fn frequency(ds: &[Device<'_>]) -> Option<f64> {
-        let mut freq = None;
-        for d in ds {
-            if d.storage().is_some() {
-                return None;
-            }
-            if let Kind::Sine(a, f) = d.kind
-                && a != 0.0
-                && f > 0.0
-                && freq.replace(f).is_some_and(|v| v != f)
-            {
-                return None;
-            }
+}
+
+pub(super) fn single_frequency(ds: &[Device<'_>]) -> Option<f64> {
+    let mut freq = None;
+    for d in ds {
+        if let Kind::Sine(a, f) = d.kind
+            && a != 0.0
+            && f > 0.0
+            && freq.replace(f).is_some_and(|v| v != f)
+        {
+            return None;
         }
-        freq
     }
+    freq
 }
 #[derive(Clone)]
 pub(super) struct Root {
@@ -367,12 +365,11 @@ impl Root {
 // a known quadrant using cos(x/2) = +/-sqrt((1+cos(x))/2). Outward integer
 // square roots bound the scalar value, including cancellation near zero.
 // Only this isolated single-frequency root uses higher precision.
-fn half_wave_cmp(u: &Q, target: &Q) -> std::cmp::Ordering {
+fn half_wave_interval(
+    u: &Q,
+    bits: usize,
+) -> (num_bigint::BigInt, num_bigint::BigInt, num_bigint::BigInt) {
     use num_bigint::BigInt;
-    if target.is_zero() {
-        return u.cmp(target);
-    }
-    // sin(2*pi*u) = cos(pi*(1/2-2*u)), with the latter argument in [0,1].
     let half = q(0.5);
     let mut angle = &half - u * q(2.0);
     let mut negative = Vec::new();
@@ -384,29 +381,38 @@ fn half_wave_cmp(u: &Q, target: &Q) -> std::cmp::Ordering {
             angle
         } * q(2.0);
     }
+    let scale: BigInt = BigInt::one() << bits;
+    let mut low = if angle == half {
+        BigInt::zero()
+    } else if angle.is_one() {
+        -&scale
+    } else {
+        scale.clone()
+    };
+    let mut high = low.clone();
+    for &negate in negative.iter().rev() {
+        let radicand = |value: &BigInt| ((&scale + value) * &scale) >> 1usize;
+        low = radicand(&low).sqrt();
+        let upper = radicand(&high);
+        high = upper.sqrt();
+        if &high * &high != upper {
+            high += 1;
+        }
+        if negate {
+            (low, high) = (-high, -low);
+        }
+    }
+    (low, high, scale)
+}
+
+fn half_wave_cmp(u: &Q, target: &Q) -> std::cmp::Ordering {
+    if target.is_zero() {
+        return u.cmp(target);
+    }
+    // sin(2*pi*u) = cos(pi*(1/2-2*u)), with the latter argument in [0,1].
     let mut bits = 80;
     loop {
-        let scale: BigInt = BigInt::one() << bits;
-        let mut low = if angle == half {
-            BigInt::zero()
-        } else if angle.is_one() {
-            -&scale
-        } else {
-            scale.clone()
-        };
-        let mut high = low.clone();
-        for &negate in negative.iter().rev() {
-            let radicand = |value: &BigInt| ((&scale + value) * &scale) >> 1usize;
-            low = radicand(&low).sqrt();
-            let upper = radicand(&high);
-            high = upper.sqrt();
-            if &high * &high != upper {
-                high += 1;
-            }
-            if negate {
-                (low, high) = (-high, -low);
-            }
-        }
+        let (low, high, scale) = half_wave_interval(u, bits);
         let target_scaled = target.numer() * &scale;
         let lower = (&low * target.denom()).cmp(&target_scaled);
         let upper = (&high * target.denom()).cmp(&target_scaled);
@@ -491,6 +497,36 @@ fn sine_exit(
         return Some((lo, hi, position));
     }
     None
+}
+
+// A returned bound encloses the physical half-turn up to its first
+// representable upper time. A rounded grid endpoint alone does not
+// identify the side of the zero. The full mode still has to certify an exit.
+pub(super) fn line_zero_bound(start: f64, end: f64, frequency: f64) -> Option<f64> {
+    let half_turn = (end * frequency * 2.).round();
+    let estimate = half_turn / (2. * frequency);
+    if !estimate.is_finite() || !same_clock_time(estimate, end) || estimate <= start {
+        return None;
+    }
+    let t = q(half_turn) / (q(2.) * q(frequency));
+    let nearest = float(&t);
+    if !same_clock_time(nearest, end) {
+        return None;
+    }
+    let upper = if q(nearest) < t {
+        nearest.next_up()
+    } else {
+        nearest
+    };
+    let (_, hi, _) = sine_exit(
+        start,
+        upper,
+        frequency,
+        &Q::zero(),
+        half_turn.rem_euclid(2.) == 1.,
+        None,
+    )?;
+    Some(hi)
 }
 
 impl Expansion {
