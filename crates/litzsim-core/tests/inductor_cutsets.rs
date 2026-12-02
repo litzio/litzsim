@@ -116,6 +116,7 @@ fn original_bucks_converge_without_false_clamps() {
     for m in [BackwardEuler, Trapezoidal] {
         for (case, reference) in [(SERIES, 2.61976737), (PARALLEL, 5.727422366e-6)] {
             let mut previous = f64::INFINITY;
+            let mut previous_voltage = f64::INFINITY;
             for h in [200e-9, 100e-9, 50e-9] {
                 let mut d = input(case);
                 d["simulation"]["timeStep_s"] = json!(h);
@@ -126,13 +127,13 @@ fn original_bucks_converge_without_false_clamps() {
                 let v = column(&w, "D1_V");
                 let u = column(&w, "C1_V");
                 let (j, k) = (column(&w, "L1_A"), column(&w, "L2_A"));
-                let error = if case == SERIES {
+                let (error, voltage_error) = if case == SERIES {
                     close(w.rows().last().unwrap()[0], 50e-6, 1e-16);
                     let edge = at(&w, 2.7e-6);
                     close(edge[j], edge[k], 1e-14);
                     close(edge[j], edge[column(&w, "D1_A")], 1e-12);
                     close(edge[v], 0., 1e-12);
-                    (edge[j] - reference).abs()
+                    ((edge[j] - reference).abs(), (edge[u] - 22.30465196).abs())
                 } else {
                     assert_eq!(c.natural_events, 1);
                     let idle = w
@@ -142,9 +143,14 @@ fn original_bucks_converge_without_false_clamps() {
                     for r in w.rows().filter(|r| r[0] > idle) {
                         close(-r[v], r[u], 1e-9);
                     }
-                    (idle - reference).abs()
+                    (
+                        (idle - reference).abs(),
+                        (at(&w, idle)[u] - 23.2296066).abs(),
+                    )
                 };
                 assert!(error <= previous * 0.75, "{m:?} {h} {error} {previous}");
+                assert!(voltage_error <= 0.75 * previous_voltage || voltage_error < 1e-7);
+                previous_voltage = voltage_error;
                 previous = error;
             }
         }
@@ -186,6 +192,16 @@ fn antiparallel_clamp_starts_in_the_first_nonzero_direction() {
                     close(r[k], 0., 1e-14);
                     assert!(r[j] > 0.);
                     t = r[0];
+                }
+                // Closed-form convolution of the RL impulse response and sine.
+                let rate = 8. / 220e-6;
+                let omega = TAU * 10000.;
+                let exact = 24. / 220e-6
+                    * (rate * (omega * t).sin() - omega * (omega * t).cos()
+                        + omega * (-rate * t).exp())
+                    / (rate * rate + omega * omega);
+                if h == 0.25e-6 {
+                    close(i, exact, 0.01 * exact);
                 }
                 d["simulation"]["stopTime_s"] = json!(182e-6);
                 let (w, a) = run(&d, m);
