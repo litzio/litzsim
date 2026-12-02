@@ -1,4 +1,4 @@
-use super::reference::cases::{Case, Trace, checked_reference, metrics};
+use super::reference::cases::{Case, Trace, checked_reference, relative_floor, waveform_errors};
 use litzsim_core::{circuit::Document, solver::simulate_with_audit};
 use serde_json::{Value, json};
 fn circuit(case: Case, h: f64) -> Value {
@@ -119,22 +119,13 @@ fn compare(case: Case) {
     let p = case.point();
     let reference = checked_reference(case);
     let expected = reference.events.len();
-    let truth = metrics(&reference);
-    // Unit roundoff is half the spacing above 1. Budget one accumulated
-    // rounding per observation interval on each trajectory, at the finest h.
-    let duration = p.period * p.cycles as f64;
-    let intervals = (duration / (p.step / 4.)).ceil() + (reference.samples.len() - 1) as f64;
-    let nu = intervals * (f64::EPSILON / 2.);
-    let relative_floor = nu / (1. - nu);
+    let relative_floor = relative_floor(case, &reference);
     let mut history = [[0.; 5]; 3];
     for (level, divisor) in [1., 2., 4.].into_iter().enumerate() {
         let run = engine(case, p.step / divisor);
         assert_eq!(run.events.len(), expected, "{case:?} {:?}", run.events);
-        let actual = metrics(&run);
         let mut errors = [0.; 5];
-        for j in 0..4 {
-            errors[j] = (actual[j] - truth[j]).abs() / truth[j].abs();
-        }
+        errors[..4].copy_from_slice(&waveform_errors(case, &run));
         errors[4] = run
             .events
             .iter()

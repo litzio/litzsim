@@ -125,20 +125,32 @@ pub struct Trace {
     pub events: Vec<f64>,
 }
 
+fn sample(p: &Point, t: f64, x: State, feeds: bool) -> [f64; 3] {
+    let output = p.r / (p.r + p.esr) * (x[1] + if feeds { p.esr * x[0] } else { 0. });
+    [t, x[0], output]
+}
+
+struct Segment<'a> {
+    start: f64,
+    end: f64,
+    initial: State,
+    matrix: &'a Matrix,
+    feeds: bool,
+}
+
 pub fn simulate(case: Case, n: usize) -> Trace {
+    walk(case, n, |_| {})
+}
+
+const FINE: usize = 4096;
+
+fn walk(case: Case, n: usize, mut visit: impl FnMut(Segment)) -> Trace {
     assert!(n > 0 && n % 2 == 0); // Both PWM edges fall on observation boundaries.
     let p = case.point();
     let mut x = [p.current, p.voltage, 0., 1., 1.];
     let mut trace = Trace::default();
     let mut conducting = !case.rectifier();
-    let sample = |t: f64, x: State, feeds: bool| {
-        [
-            t,
-            x[0],
-            p.r / (p.r + p.esr) * (x[1] + if feeds { p.esr * x[0] } else { 0. }),
-        ]
-    };
-    trace.samples.push(sample(0., x, case.buck()));
+    trace.samples.push(sample(&p, 0., x, case.buck()));
     for j in 0..n * p.cycles {
         let start = p.period * (j as f64 / n as f64);
         let end = p.period * ((j + 1) as f64 / n as f64);
@@ -152,6 +164,7 @@ pub fn simulate(case: Case, n: usize) -> Trace {
             conducting = true;
         }
         let mut a = matrix(case, &p, gate, conducting, sign);
+        let mut segment_start = start;
         let h = end - start;
         let mut next = advance(&a, x, h);
         let feeds = case.buck() || case.rectifier() || !gate;
@@ -164,19 +177,43 @@ pub fn simulate(case: Case, n: usize) -> Trace {
         };
         if !gate && (conducting || case.rectifier()) && margin(next) < 0. {
             let delta = crossing(&a, x, h, margin);
+            segment_start = start + delta;
+            visit(Segment {
+                start,
+                end: segment_start,
+                initial: x,
+                matrix: &a,
+                feeds: feeds && conducting,
+            });
             x = advance(&a, x, delta);
             if conducting {
                 trace.events.push(start + delta);
             }
             x[0] = 0.;
-            trace.samples.push(sample(start + delta, x, feeds));
+            trace.samples.push(sample(&p, start + delta, x, feeds));
             conducting = !conducting;
             a = matrix(case, &p, gate, conducting, sign);
             next = advance(&a, x, h - delta);
         }
+        visit(Segment {
+            start: segment_start,
+            end,
+            initial: x,
+            matrix: &a,
+            feeds: feeds && conducting,
+        });
         x = next;
-        trace.samples.push(sample(end, x, feeds && conducting));
+        trace.samples.push(sample(&p, end, x, feeds && conducting));
     }
+    // A second row at stop observes the new PWM period's right limit.
+    let stop = p.period * p.cycles as f64;
+    visit(Segment {
+        start: stop,
+        end: stop,
+        initial: x,
+        matrix: &[[0.; 5]; 5],
+        feeds: case.buck() || (case.rectifier() && conducting),
+    });
     trace
 }
 
@@ -200,9 +237,65 @@ pub fn metrics(t: &Trace) -> [f64; 4] {
     ]
 }
 
+// Read only timestamps from the observed rows. Mode selection, root finding
+// and the continuous state remain independent of the observed waveform.
+pub fn waveform_errors(case: Case, observed: &Trace) -> [f64; 4] {
+    let p = case.point();
+    let mut matched = Trace::default();
+    let mut times = observed.samples.iter().map(|row| row[0]).peekable();
+    walk(case, FINE, |segment| {
+        while let Some(&time) = times.peek() {
+            if time > segment.end {
+                break;
+            }
+            assert!(time >= segment.start);
+            let x = advance(segment.matrix, segment.initial, time - segment.start);
+            matched.samples.push(sample(&p, time, x, segment.feeds));
+            times.next();
+            // First row at the boundary is the left limit; a repeated
+            // timestamp belongs to the following mode.
+            if time == segment.end && segment.start < segment.end {
+                break;
+            }
+        }
+    });
+    assert!(
+        times.next().is_none(),
+        "observation beyond reference trajectory"
+    );
+    let actual = metrics(observed);
+    let truth = metrics(&matched);
+    std::array::from_fn(|j| (actual[j] - truth[j]).abs() / truth[j].abs())
+}
+
+pub fn relative_floor(case: Case, reference: &Trace) -> f64 {
+    let p = case.point();
+    let duration = p.period * p.cycles as f64;
+    let intervals = (duration / (p.step / 4.)).ceil() + (reference.samples.len() - 1) as f64;
+    let nu = intervals * (f64::EPSILON / 2.);
+    nu / (1. - nu)
+}
+
+#[test]
+fn exact_half_wave_on_three_observation_grids_is_at_the_roundoff_floor() {
+    let case = Case::Half;
+    let p = case.point();
+    let floor = relative_floor(case, &simulate(case, FINE));
+    for divisor in [1., 2., 4.] {
+        let intervals = (p.period / (p.step / divisor)).round() as usize;
+        let exact = simulate(case, intervals);
+        let errors = waveform_errors(case, &exact);
+        println!("exact half-wave h/{divisor} errors {errors:?}");
+        assert!(
+            errors.iter().all(|&error| error <= floor),
+            "{errors:?} > {floor}"
+        );
+    }
+}
+
 pub fn checked_reference(case: Case) -> Trace {
     let p = case.point();
-    let reference = simulate(case, 4096);
+    let reference = simulate(case, FINE);
     let truth = metrics(&reference);
     let coarse_ref = simulate(case, 2048);
     for (v, w) in metrics(&coarse_ref).into_iter().zip(truth) {
