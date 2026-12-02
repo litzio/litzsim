@@ -8,7 +8,7 @@ use litzsim_core::{
     },
 };
 use serde_json::{Value, json};
-fn circuit(case: Case, h: f64) -> Value {
+pub(super) fn circuit(case: Case, h: f64) -> Value {
     let p = case.point();
     let part = |kind: &str, parameters: Value| json!({"type":kind,"parameters":parameters});
     let mut d = json!({"version":5,"layout":{},"parts":{},"nets":{},
@@ -49,7 +49,10 @@ fn circuit(case: Case, h: f64) -> Value {
     let mut diode = |id: &str| {
         parts[id] = part("diode", json!({}));
     };
-    if matches!(case, Case::Bridge | Case::Pfc) {
+    if matches!(
+        case,
+        Case::Bridge | Case::Pfc | Case::LineDcm | Case::LineMixed
+    ) {
         for id in ["A", "B", "F", "H"] {
             diode(id);
         }
@@ -123,20 +126,7 @@ fn engine(method: IntegrationMethod, case: Case, h: f64) -> Trace {
 }
 
 fn assert_observation_window(run: &Trace, stop: f64) {
-    assert_eq!(
-        run.samples.first().map(|row| row[0]),
-        Some(0.),
-        "observation start"
-    );
-    assert_eq!(
-        run.samples.last().map(|row| row[0]),
-        Some(stop),
-        "observation end"
-    );
-    assert!(
-        run.samples.windows(2).all(|rows| rows[0][0] <= rows[1][0]),
-        "observation times must be nondecreasing"
-    );
+    crate::acceptance::assert_window(run.samples.iter().map(|row| row[0]), stop);
 }
 
 #[test]
@@ -189,12 +179,7 @@ fn compare(method: IntegrationMethod, case: Case) {
             (relative_floor, 0.01)
         };
         let errors = history.map(|row| row[j]);
-        let contracts = errors.windows(2).all(|pair| pair[1] <= 0.75 * pair[0]);
-        let at_floor = errors.iter().all(|&error| error <= floor);
-        if !errors.iter().all(|x| x.is_finite())
-            || errors[2] > finest_limit
-            || !(contracts || at_floor)
-        {
+        if !crate::acceptance::passes(errors, floor, finest_limit) {
             failures.push((name, errors, floor, finest_limit));
         }
     }

@@ -1,15 +1,18 @@
 //! Continuous, test-only state transition. No solver or circuit imports.
 pub mod cases;
+pub mod cllc;
+pub mod coupled;
+pub mod pfc;
 pub type State = [f64; 5];
 pub type Matrix = [State; 5];
 
-fn product(a: &Matrix, x: State) -> State {
+fn product<const N: usize>(a: &[[f64; N]; N], x: [f64; N]) -> [f64; N] {
     a.map(|row| row.iter().zip(x).map(|(v, w)| v * w).sum())
 }
 
 // Taylor action of exp(h A). With ||h A||_inf <= 1 the omitted
 // operator tail after degree 20 is at most e/21! in exact arithmetic.
-pub fn advance(a: &Matrix, mut x: State, h: f64) -> State {
+pub fn advance<const N: usize>(a: &[[f64; N]; N], mut x: [f64; N], h: f64) -> [f64; N] {
     let norm = a
         .iter()
         .map(|row| row.iter().map(|v| v.abs()).sum::<f64>())
@@ -19,7 +22,7 @@ pub fn advance(a: &Matrix, mut x: State, h: f64) -> State {
         let mut term = x;
         for k in 1..=20 {
             term = product(a, term).map(|v| v * (h / n as f64) / k as f64);
-            for j in 0..5 {
+            for j in 0..N {
                 x[j] += term[j];
             }
         }
@@ -28,7 +31,12 @@ pub fn advance(a: &Matrix, mut x: State, h: f64) -> State {
 }
 
 // First sign change in a bracket known to contain a single crossing.
-pub fn crossing(a: &Matrix, x: State, h: f64, margin: impl Fn(State) -> f64) -> f64 {
+pub fn crossing<const N: usize>(
+    a: &[[f64; N]; N],
+    x: [f64; N],
+    h: f64,
+    margin: impl Fn([f64; N]) -> f64,
+) -> f64 {
     let (mut lo, mut hi) = (0., h);
     assert!(margin(x) >= 0. && margin(advance(a, x, h)) <= 0.);
     for _ in 0..52 {
