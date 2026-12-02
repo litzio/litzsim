@@ -445,7 +445,12 @@ pub(in crate::solver) mod comparison {
         });
     }
 
-    pub(in crate::solver) fn run(label: &str, input: &serde_json::Value, expect_strict: bool) {
+    pub(in crate::solver) fn run(
+        label: &str,
+        input: &serde_json::Value,
+        expect_strict: bool,
+        max_delegated: usize,
+    ) {
         let doc =
             crate::circuit::Document::from_bytes(&serde_json::to_vec(input).unwrap()).unwrap();
         ACTIVE.set(Some(Comparison::default()));
@@ -453,6 +458,16 @@ pub(in crate::solver) mod comparison {
         let c = ACTIVE.take().unwrap();
         assert!(!c.counts.is_empty());
         assert_eq!(c.counts.contains_key(&None), expect_strict, "{label}");
+        let delegated: usize = c
+            .counts
+            .iter()
+            .filter_map(|(reason, count)| reason.map(|_| count))
+            .sum();
+        assert!(
+            delegated <= max_delegated,
+            "{label}: {delegated} exact delegations exceed {max_delegated}: {:?}",
+            c.counts
+        );
         eprintln!(
             "{label}: {:?}, instant {:?}, reference {:?}, max scaled difference {:e}",
             c.counts, c.elapsed, c.reference, c.max_scaled_difference

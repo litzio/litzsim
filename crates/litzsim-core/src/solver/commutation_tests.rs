@@ -783,7 +783,7 @@ fn restart_outputs_agree_with_exact_search_at_converter_boundaries() {
     let example = |bytes: &[u8]| serde_json::from_slice::<Value>(bytes).unwrap();
     let mut buck = example(include_bytes!("../../../../examples/buck.litzsim"));
     buck["simulation"]["stopTime_s"] = json!(0.02);
-    run("buck 20 ms", &buck, true);
+    run("buck 20 ms", &buck, true, 2);
     let mut light = example(include_bytes!(
         "../../../../examples/buck-dual-loop.litzsim"
     ));
@@ -791,8 +791,8 @@ fn restart_outputs_agree_with_exact_search_at_converter_boundaries() {
     for k in ["before", "after"] {
         light["parts"]["LOAD"]["parameters"][k] = json!(100);
     }
-    run("light buck", &light, true);
-    run("bridge", &diode_bridge(), false);
+    run("light buck", &light, true, 0);
+    run("bridge", &diode_bridge(), false, 4);
     let clamp = json!({"version":5,"layout":{},"simulation":{"timeStep_s":1e-6,"stopTime_s":0.005},
         "parts":{"G":{"type":"ground","parameters":{}},"S":{"type":"sine","parameters":{"amplitude_V":5,"frequency_Hz":1000}},
         "A":{"type":"dc","parameters":{"voltage_V":2,"internalResistance_ohm":0}},
@@ -804,7 +804,7 @@ fn restart_outputs_agree_with_exact_search_at_converter_boundaries() {
         "C":{"type":"capacitor","parameters":{"capacitance_F":1e-7,"initialVoltage_V":0,"esr_ohm":0},"record":{"voltage":true}}},
         "nets":{"ground":["G.ref","S.n","A.n","B.n","C.n","Z.n"],"input":["S.p","R.p"],
         "upper":["A.p","D.k"],"lower":["B.p","E.a"],"out":["R.n","D.a","E.k","C.p","Z.p"]}});
-    run("clamp", &clamp, true);
+    run("clamp", &clamp, true, 10);
     for (phases, stop) in [(2, 4e-4), (4, 2e-4)] {
         let circuit = commutation_circuits::interleaved_buck(phases, stop);
         let mut text = circuit.to_string();
@@ -818,6 +818,7 @@ fn restart_outputs_agree_with_exact_search_at_converter_boundaries() {
             &format!("renamed {phases} phases"),
             &serde_json::from_str(&text).unwrap(),
             true,
+            0,
         );
     }
 }
