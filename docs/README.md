@@ -9,6 +9,7 @@
 | [리치오와 LitzSim 화면 검토](reviews/desktop-shell.md) | 보관 · Qt 화면 비교 | 탐색기·탭·글꼴·아이콘을 실제 렌더링에서 어떻게 계승했는가? |
 | [MVP 검증 기록](reviews/pfc-validation.md) | 보관 · 검증 기준값 | 해석해, 스위칭·평균 비교, 대용량 파형 성능은 어떤 조건에서 측정했는가? |
 | [이중루프 벅 검증 기록](reviews/buck-dual-loop.md) | Rust · 수치·Host 검증 | 소프트스타트와 CCM 부하 계단에서 이중루프 벅이 사전 합격 기준을 충족하는가? |
+| [대표 회로의 연속해 기준](reviews/reference-solver.md) | Rust · 시험 기준 | 모드별 독립해로 전류·리플·소호 시각과 스텝 축소 수렴을 어떻게 검증하는가? |
 | [엔진 기준 회로 검증 기록](reviews/engine-benchmarks.md) | Rust · 독립 기준해·감사 | 공진 진폭과 소호 시각은 독립해에서 얼마나 벗어나며 예제 감사값은 어떻게 분포하는가? |
 | [Rust 플러그인 아키텍처](spikes/2026-11-26-rust-plugin-architecture.md) | 1차 구현 설계 | 코어를 어떻게 싣고 편집·실행·파형과 로컬 설치를 어떻게 검증하는가? |
 | [샘플 시점(SOC)과 제어 실행](spikes/2026-11-28-sampling-soc.md) | 조사 · 설계 결정 | 센서를 언제 샘플하고 제어를 언제 실행·반영하는가, 다른 도구는 어떻게 다루는가? |
