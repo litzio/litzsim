@@ -1,0 +1,228 @@
+//! Taylor coefficients of a frozen backward-Euler solution at positive zero.
+//! Each storage row is affine in h after scaling inductive rows by h.
+//! The determinant and the source-response numerators therefore have degree
+//! at most the number of stores. Sine and cosine only multiply the RHS.
+use super::*;
+
+struct Response {
+    denominator: Row,
+    numerators: Vec<Row>,
+}
+
+fn determinant(mut matrix: Vec<Row>) -> Q {
+    let mut det = Q::one();
+    for j in 0..matrix.len() {
+        let Some(k) = (j..matrix.len()).find(|&k| !matrix[k][j].is_zero()) else {
+            return Q::zero();
+        };
+        if k != j {
+            matrix.swap(k, j);
+            det = -det;
+        }
+        det *= &matrix[j][j];
+        let (before, after) = matrix.split_at_mut(j + 1);
+        let pivot = &before[j];
+        for r in after {
+            if r[j].is_zero() {
+                continue;
+            }
+            let factor = &r[j] / &pivot[j];
+            for k in j + 1..pivot.len() - 1 {
+                r[k] -= &factor * &pivot[k];
+            }
+        }
+    }
+    det
+}
+
+fn basis(k: usize, count: usize) -> Row {
+    let mut result = vec![Q::one()];
+    for other in (1..=count).filter(|j| *j != k) {
+        let mut next = vec![Q::zero(); result.len() + 1];
+        for (i, c) in result.iter().enumerate() {
+            let weight = c / q(k as f64 - other as f64);
+            next[i] -= &weight * q(other as f64);
+            next[i + 1] += weight;
+        }
+        result = next;
+    }
+    result
+}
+
+fn regular_series(ds: &[Device<'_>], n: usize, at: f64, origin: Option<&Root>) -> Option<Vec<Row>> {
+    let count = 1 + ds.iter().filter(|d| d.storage().is_some()).count();
+    let sources: Vec<_> = ds
+        .iter()
+        .filter_map(|d| {
+            let Kind::Sine(a, f) = d.kind else {
+                return None;
+            };
+            let phase = TAU * at * f;
+            let coords = origin
+                .and_then(|r| r.source(d))
+                .unwrap_or_else(|| (q(a * phase.sin()), q(a * phase.cos())));
+            Some((d.branch(), q(TAU * f), coords))
+        })
+        .collect();
+    // Comparing two modes cross-multiplies their response polynomials.
+    // An exponential polynomial of degree 2d with F frequencies satisfies
+    // a constant-coefficient ODE of order (2d+1)(2F+1).
+    let orders = (2 * count - 1) * (2 * sources.len() + 1) + count;
+    let mut waves = vec![vec![Q::zero(); orders]; sources.len() + 1];
+    waves[0][0] = Q::one();
+    for (i, (_, omega, (v, c))) in sources.iter().enumerate() {
+        let w = &mut waves[i + 1];
+        w[0] = v.clone();
+        w[1] = c * omega;
+        for j in 2..orders {
+            w[j] = -&w[j - 2] * omega * omega / q((j * (j - 1)) as f64);
+        }
+    }
+    let mut response = Response {
+        denominator: vec![Q::zero(); count],
+        numerators: vec![vec![Q::zero(); n]; orders],
+    };
+    for k in 1..=count {
+        let h = q(k as f64);
+        let sample = Sample::step(k as f64, 0.);
+        let mut m = rows_from(ds, n, sample, origin);
+        for (j, _, _) in &sources {
+            m[*j][n] = Q::zero();
+        }
+        for d in ds {
+            if d.storage().is_some_and(|s| s.variable == Variable::Current) {
+                for v in &mut m[d.branch()] {
+                    *v *= &h;
+                }
+            }
+        }
+        let det = determinant(m.clone());
+        if det.is_zero() {
+            return None;
+        }
+        let weights: Vec<_> = basis(k, count).into_iter().map(|v| v * &det).collect();
+        for (c, w) in response.denominator.iter_mut().zip(&weights) {
+            *c += w;
+        }
+        for (i, wave) in waves.iter().enumerate() {
+            if i == 1 {
+                for row in &mut m {
+                    row[n] = Q::zero();
+                }
+            }
+            if i > 0 {
+                m[sources[i - 1].0][n] = -Q::one();
+            }
+            let x = solve(m.clone())?;
+            for j in 0..orders {
+                let factor: Q = weights
+                    .iter()
+                    .take(j + 1)
+                    .enumerate()
+                    .map(|(l, w)| w * &wave[j - l])
+                    .sum();
+                if !factor.is_zero() {
+                    for (out, v) in response.numerators[j].iter_mut().zip(&x) {
+                        *out += v * &factor;
+                    }
+                }
+            }
+            if i > 0 {
+                m[sources[i - 1].0][n] = Q::zero();
+            }
+        }
+    }
+    let d = response.denominator.iter().position(|v| !v.is_zero())?;
+    if response.numerators[..d]
+        .iter()
+        .flatten()
+        .any(|v| !v.is_zero())
+    {
+        return None;
+    }
+    let mut series: Vec<Row> = Vec::new();
+    for (j, row) in response.numerators.into_iter().skip(d).enumerate() {
+        let mut x = row;
+        for (i, a) in response.denominator[d + 1..].iter().take(j).enumerate() {
+            for (v, b) in x.iter_mut().zip(&series[j - i - 1]) {
+                *v -= a * b;
+            }
+        }
+        for v in &mut x {
+            *v /= &response.denominator[d];
+        }
+        series.push(x);
+    }
+    Some(series)
+}
+
+/// Decide the mode that leaves `time` by the backward-Euler margins at
+/// positive zero. The accepted mode stays unless its own expansion has a
+/// negative first coefficient and exactly one other mode is admissible with
+/// one set of outputs. Anything else is left to the interval's
+/// complementarity solve and its diagnostics. Returns whether the mode and
+/// the instantaneous solution in `system` changed.
+pub(in crate::solver) fn departure(
+    ds: &mut [Device<'_>],
+    system: &mut super::super::System,
+    time: f64,
+    origin: Option<&Root>,
+) -> bool {
+    use super::super::{rectifiers, right_limit};
+    let groups = rectifiers::groups(ds);
+    let mut mode = rectifiers::reduce(ds, &groups);
+    let switches: Vec<_> = mode
+        .iter()
+        .enumerate()
+        .filter_map(|(j, d)| switch_sign(d).map(|_| j))
+        .collect();
+    let admissible = |mode: &[Device<'_>], rows: &[Row]| {
+        switches.iter().all(|&j| {
+            !rows
+                .iter()
+                .map(|x| margin(&mode[j], x))
+                .find(|m| !m.is_zero())
+                .is_some_and(|m| m.is_negative())
+        })
+    };
+    let size = system.rhs.len();
+    // A singular or impulsive frozen step has no expansion to judge.
+    if regular_series(&mode, size, time, origin).is_none_or(|x| admissible(&mode, &x)) {
+        return false;
+    }
+    let previous: Vec<_> = ds.iter().map(|d| d.conducting).collect();
+    let mut labels = vec![false; switches.len()];
+    let mut selected: Option<(Vec<bool>, Vec<Row>)> = None;
+    loop {
+        for (&j, &on) in switches.iter().zip(&labels) {
+            mode[j].conducting = on;
+        }
+        if let Some(x) = regular_series(&mode, size, time, origin)
+            && admissible(&mode, &x)
+        {
+            match &selected {
+                Some((_, prior)) if right_limit::difference(prior, &x).is_some() => return false,
+                Some(_) => {}
+                None => selected = Some((labels.clone(), x)),
+            }
+        }
+        let Some(bit) = labels.iter().position(|b| !b) else {
+            break;
+        };
+        labels[..bit].fill(false);
+        labels[bit] = true;
+    }
+    let Some((labels, x)) = selected else {
+        return false;
+    };
+    for (&j, on) in switches.iter().zip(labels) {
+        mode[j].conducting = on;
+    }
+    let mut values = x[0].iter().map(float).collect::<Vec<_>>();
+    rectifiers::restore(ds, &mode, &groups, &mut values, &x);
+    let changed = ds.iter().zip(previous).any(|(d, on)| d.conducting != on);
+    if changed {
+        system.rhs = values;
+    }
+    changed
+}

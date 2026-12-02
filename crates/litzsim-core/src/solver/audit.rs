@@ -18,6 +18,7 @@ pub struct Audit {
     pub max_inductor_current_jump: Option<Maximum>,
     pub energy: Energy,
     pub mode_search: ModeSearch,
+    pub commutation: Commutation,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -27,6 +28,63 @@ pub struct Maximum {
     pub unit: String,
     pub time_s: f64,
     pub part_ids: Vec<String>,
+}
+
+/// Natural rectifier transitions of the accepted timeline. Startup and
+/// commanded edges are not counted.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Commutation {
+    /// Distinct accepted coordinates strictly inside a scheduled interval.
+    pub internal_splits: u64,
+    /// Localized physical transitions. One equality is one event.
+    pub natural_events: u64,
+    /// Physical branches switched by those events.
+    pub changed_branches: u64,
+    /// Events located only by strict endpoint signs of a general margin.
+    pub endpoint_sign_events: u64,
+    /// Splits after which the same mode resumed from a new history.
+    pub same_mode_restarts: u64,
+    /// Branches whose departure at a grid start differed from the accepted mode.
+    pub grid_changes: u64,
+    /// Intervals whose transition was quantized to their end.
+    pub unresolved_intervals: Vec<UnresolvedInterval>,
+    /// Positive endpoints accepted in binary64 with a margin inside the tie
+    /// band that the exact rows did not confirm.
+    pub unverified_endpoints: u64,
+    /// Minima of the recorded binary64 margins at accepted positive endpoints.
+    pub conducting_current: MinimumMargin,
+    pub blocking_voltage: MinimumMargin,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnresolvedInterval {
+    pub start_s: f64,
+    pub end_s: f64,
+    /// Physical branches whose accepted mode differs from the departure.
+    pub changed_branches: usize,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MinimumMargin {
+    pub count: u64,
+    pub minimum: Option<Maximum>,
+}
+
+impl MinimumMargin {
+    fn observe(&mut self, value: f64, unit: &str, time_s: f64, id: &str) {
+        self.count += 1;
+        if self.minimum.as_ref().is_none_or(|m| value < m.value) {
+            self.minimum = Some(Maximum {
+                value,
+                unit: unit.to_owned(),
+                time_s,
+                part_ids: vec![id.to_owned()],
+            });
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -176,6 +234,7 @@ fn maximum(
 #[derive(Default)]
 pub(super) struct Collector {
     linear: Linear,
+    pub(super) commutation: Commutation,
     capacitor_jump: Option<Maximum>,
     inductor_jump: Option<Maximum>,
     storage: Vec<(usize, f64)>,
@@ -197,6 +256,61 @@ impl Collector {
                 .collect(),
             ..Self::default()
         }
+    }
+
+    // Natural limits solve the boundary constitutive equations with the
+    // isolated source and storage coordinates, even when the preceding
+    // integration interval has positive length.
+    pub(super) fn observe_event(
+        &mut self,
+        devices: &[Device<'_>],
+        x: &[f64],
+        root: &super::commutation::Root,
+        sample: Sample,
+    ) {
+        use super::constitutive::{Dynamics, assemble_exact};
+        let n = x.len();
+        let model = Dynamics::at(devices, n, sample, Some(root));
+        let mut matrix = vec![vec![Q::from_integer(0.into()); n + model.initial.len()]; n];
+        assemble_exact(&mut matrix, devices, sample, Some(&model));
+        self.linear.begin();
+        self.linear.exact(
+            devices,
+            sample,
+            Some(ExactRows::new(&matrix, &model.initial, n)),
+            x,
+        );
+    }
+
+    /// One localized event of the arriving display group.
+    pub(super) fn event(&mut self, root: &super::commutation::Root, internal: bool) {
+        let changed = root.arrival_changes.len() + root.branches.len();
+        let c = &mut self.commutation;
+        c.internal_splits += u64::from(internal);
+        if changed == 0 {
+            c.same_mode_restarts += 1;
+        } else {
+            c.natural_events += 1;
+            c.changed_branches += changed as u64;
+            c.endpoint_sign_events += u64::from(root.endpoint_signs);
+        }
+    }
+
+    pub(super) fn unresolved(&mut self, start_s: f64, end_s: f64, changed_branches: usize) {
+        self.commutation
+            .unresolved_intervals
+            .push(UnresolvedInterval {
+                start_s,
+                end_s,
+                changed_branches,
+            });
+    }
+
+    /// The departure of a grid step replaces the accepted endpoint as the
+    /// start of the next interval's power quadrature.
+    pub(super) fn grid_change(&mut self, branches: usize, devices: &[Device<'_>], x: &[f64]) {
+        self.commutation.grid_changes += branches as u64;
+        self.right_power = Power::at(devices, x);
     }
 
     pub(super) fn commit_sample(&mut self, devices: &[Device<'_>], x: &[f64], sample: Sample) {
@@ -225,6 +339,25 @@ impl Collector {
         }
         let power = Power::at(devices, x);
         if sample.h > 0.0 {
+            for d in devices {
+                if let Some(sign) = switch_sign(d) {
+                    if d.conducting {
+                        self.commutation.conducting_current.observe(
+                            sign * x[d.branch()],
+                            "A",
+                            sample.time,
+                            d.id,
+                        );
+                    } else {
+                        self.commutation.blocking_voltage.observe(
+                            -sign * d.voltage(x),
+                            "V",
+                            sample.time,
+                            d.id,
+                        );
+                    }
+                }
+            }
             self.stored_change += delta_energy;
             self.dissipation += dissipation;
             self.be_residual += delta_energy - sample.h * power.net() + dissipation;
@@ -240,6 +373,7 @@ impl Collector {
         };
         Audit {
             linear_residual: self.linear.finish(),
+            commutation: self.commutation,
             max_capacitor_voltage_jump: self.capacitor_jump,
             max_inductor_current_jump: self.inductor_jump,
             energy: Energy {
@@ -351,6 +485,11 @@ impl<'a> Search<'a> {
         self.outcome = outcome;
     }
 
+    /// The solve was not accepted. Count it with the other trials.
+    pub(super) fn discard(&mut self) {
+        self.phase = Phase::Trial;
+    }
+
     pub(super) fn observes_rows(&self) -> bool {
         self.collector.is_some() && self.phase != Phase::Trial
     }
@@ -363,7 +502,31 @@ impl<'a> Search<'a> {
         }
     }
 
-    pub(super) fn accept_f64(&mut self, devices: &[Device<'_>], sample: Sample, x: &[f64]) {
+    /// Accept binary64 values of this mode. `confirmed` tells that the exact
+    /// rows of the mode certified every margin inside the tie band.
+    pub(super) fn accept_f64(
+        &mut self,
+        devices: &[Device<'_>],
+        sample: Sample,
+        x: &[f64],
+        confirmed: bool,
+    ) {
+        if self.phase == Phase::PositiveStep
+            && !confirmed
+            && let Some(audit) = self.collector.as_deref_mut()
+            && devices.iter().any(|d| {
+                switch_sign(d).is_some_and(|sign| {
+                    let margin = if d.conducting {
+                        x[d.branch()]
+                    } else {
+                        -d.voltage(x)
+                    };
+                    sign * margin <= super::SWITCH_EPSILON
+                })
+            })
+        {
+            audit.commutation.unverified_endpoints += 1;
+        }
         if self.observes_rows()
             && let Some(audit) = self.collector.as_deref_mut()
         {

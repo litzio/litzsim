@@ -1030,12 +1030,17 @@ fn renaming_a_buck_capacitor_preserves_output_voltage_within_relative_tolerance(
     use litzsim_core::waves;
 
     let folder = TestDirectory::new("rename-capacitor");
+    let mut input: Value =
+        serde_json::from_slice(include_bytes!("../../../examples/buck.litzsim")).unwrap();
+    for part in ["D1", "Q1"] {
+        input["parts"][part]["record"] = json!({"voltage":true,"current":true});
+    }
     std::fs::write(
         folder.0.join("buck.litzsim"),
-        include_bytes!("../../../examples/buck.litzsim"),
+        serde_json::to_vec(&input).unwrap(),
     )
     .unwrap();
-    folder.run(&["run", "buck.litzsim", "before.litzwave"], true);
+    let first = folder.run(&["run", "buck.litzsim", "before.litzwave"], true);
     let inspect = folder.run(&["inspect", "buck.litzsim", "--json"], true);
     std::fs::write(
         folder.0.join("ops.json"),
@@ -1054,28 +1059,86 @@ fn renaming_a_buck_capacitor_preserves_output_voltage_within_relative_tolerance(
         true,
     );
     assert_eq!(edited["receipt"]["renamed"], json!({"C1": "Zlast"}));
-    folder.run(&["run", "buck.litzsim", "after.litzwave"], true);
+    let second = folder.run(&["run", "buck.litzsim", "after.litzwave"], true);
 
     let before = waves::read(&folder.0.join("before.litzwave")).unwrap();
     let after = waves::read(&folder.0.join("after.litzwave")).unwrap();
     assert_eq!(before.channels(), after.channels());
-    assert_eq!(before.rows().len(), after.rows().len());
-    assert!(before.rows().len() > 0);
     let column = before
         .channels()
         .iter()
         .position(|channel| channel.name == "VC_V")
         .unwrap();
-    for (old, new) in before.rows().zip(after.rows()) {
-        assert_eq!(old[0], new[0]);
-        let (old_voltage, new_voltage) = (old[column], new[column]);
-        let scale = old_voltage.abs().max(new_voltage.abs());
+    // Every PWM edge of this fixture is a grid point. Scheduled rows keep
+    // their count and the bits of their times. The DCM extinctions are roots
+    // of the stored state, whose rounding follows the order of the unknowns:
+    // their rows gather in clusters that agree in number and, to 1e-12, in
+    // time. A cluster holds the lower witness and one or two rows at the next
+    // binary64, because the one-ULP closing step may already end in the right
+    // limit.
+    let scheduled = |time: f64| {
+        let grid = (time / 1e-7).round() * 1e-7;
+        (grid - time).abs() <= 8.0 * f64::EPSILON * time
+    };
+    let split = |wave: &waves::Waveform| {
+        let (grid, events): (Vec<_>, Vec<_>) = wave
+            .rows()
+            .map(|row| (row[0], row[column]))
+            .partition(|&(time, _)| scheduled(time));
+        let mut clusters: Vec<(f64, f64, usize)> = Vec::new();
+        for (time, voltage) in events {
+            match clusters.last_mut() {
+                Some((start, _, rows)) if time - *start <= 1e-12 * time => *rows += 1,
+                _ => clusters.push((time, voltage, 1)),
+            }
+        }
+        (grid, clusters)
+    };
+    let (old_grid, old_events) = split(&before);
+    let (new_grid, new_events) = split(&after);
+    let same_voltage = |time: f64, old: f64, new: f64| {
         assert!(
-            (old_voltage - new_voltage).abs() <= 1e-9 * scale,
-            "VC_V at {} s: {old_voltage} vs {new_voltage}",
-            old[0]
+            (old - new).abs() <= 1e-9 * old.abs().max(new.abs()),
+            "VC_V at {time} s: {old} vs {new}"
+        );
+    };
+    assert_eq!(old_grid.len(), 10_020); // Every scheduled row of the earlier engine.
+    assert_eq!(old_grid.len(), new_grid.len());
+    for (&(old_time, old), &(new_time, new)) in old_grid.iter().zip(&new_grid) {
+        assert_eq!(old_time.to_bits(), new_time.to_bits());
+        same_voltage(old_time, old, new);
+    }
+    assert_eq!(old_events.len(), 10);
+    assert_eq!(old_events.len(), new_events.len());
+    for (&(old_time, old, old_rows), &(new_time, new, new_rows)) in
+        old_events.iter().zip(&new_events)
+    {
+        assert!((old_time - new_time).abs() <= 1e-12 * old_time);
+        assert!((2..=3).contains(&old_rows) && (2..=3).contains(&new_rows));
+        same_voltage(old_time, old, new);
+    }
+    // The same physical branches switch the same number of times.
+    for count in [
+        "naturalEvents",
+        "changedBranches",
+        "internalSplits",
+        "sameModeRestarts",
+        "gridChanges",
+    ] {
+        assert_eq!(
+            first["audit"]["commutation"][count], second["audit"]["commutation"][count],
+            "{count}"
         );
     }
+    assert_eq!(first["audit"]["commutation"]["naturalEvents"], json!(10));
+    assert_eq!(
+        first["audit"]["commutation"]["unresolvedIntervals"],
+        json!([])
+    );
+    assert_eq!(
+        second["audit"]["commutation"]["unresolvedIntervals"],
+        json!([])
+    );
 }
 
 #[test]

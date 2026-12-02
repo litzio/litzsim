@@ -144,10 +144,17 @@ fn bridge_rotates_once_per_half_period_including_terminal_zero() {
             d.conducting = matches!(d.id, "D1" | "D3");
         }
         let mut count = 0;
+        let mut prefix = SinePrefix::default();
+        let mut skipped = 0;
         let mut start = 0.0;
         for tick in 1..=286 {
             let end = (tick as f64 * 7e-6).min(0.002);
-            if let Some(root) = earliest(ds, n, start, end, &[]) {
+            let root = earliest(ds, n, start, end, &[]);
+            if prefix.excludes(ds, n, start, end, 1000.0) {
+                assert!(root.is_none());
+                skipped += 1;
+            }
+            if let Some(root) = root {
                 count += 1;
                 assert_eq!(root.branches.len(), 4);
                 encloses(&root, count, 2000);
@@ -185,6 +192,7 @@ fn bridge_rotates_once_per_half_period_including_terminal_zero() {
             }
             start = end;
         }
+        assert!(skipped > 250);
         assert_eq!(count, 4);
         for d in &*ds {
             assert_eq!(d.conducting, matches!(d.id, "D1" | "D3"));
@@ -214,7 +222,8 @@ fn clamped_buck_ccm_and_dcm_freewheel_exits() {
                     unreachable!()
                 };
                 s.state = current;
-                if let Some(root) = earliest(ds, n, start, end, &[]) {
+                let root = earliest(ds, n, start, end, &[]);
+                if let Some(root) = root {
                     check(&root, count as f64 * BUCK_PERIOD + 1.0 / 12000.0, ds);
                     assert_eq!(root.branches, [diode]);
                     assert!(root.storage(&ds[l]).unwrap().is_zero());
@@ -273,8 +282,14 @@ fn mixed_frequencies_isolate_a_single_strict_endpoint_exit() {
         // sin(theta)*(1+0.5*cos(theta)) has precisely one exit here.
         let root = earliest(ds, n, start, end, &accepted).unwrap();
         check(&root, 0.0005, ds);
-        assert_eq!(root.branches, [j]);
+        assert!(root.branches.is_empty());
+        assert!(margin(&ds[j], &root.left).is_positive());
+        let next = event_sequence(ds, n, start, end, &root.right, Some(&root)).unwrap();
+        assert_eq!(next.len(), 1);
+        assert_eq!(next[0].arrival_changes, [j]);
+        assert_eq!(next[0].lo, root.hi);
         ds[j].conducting = false;
+        let root = &next[0];
         let at = root.display(end);
         let mut system = super::super::System::new(n);
         assert!(matches!(
@@ -318,41 +333,71 @@ fn general_equalities_share_a_state_and_resume_from_the_strict_witness() {
             let start = 0.00025;
             let accepted = solve(rows(ds, n, Sample::step(start, 0.0))).unwrap();
             let values: Vec<_> = accepted.iter().map(float).collect();
-            let first = event_sequence(ds, n, start, 0.00075, &values, None).unwrap();
-            let [off] = first.as_slice() else {
-                panic!("one shared turn-off")
-            };
             let mut states = Vec::new();
-            let mut apply = |r: &Root, ds: &mut [Device<'_>]| {
-                assert_eq!(r.branches.len(), 2);
-                for &j in &r.branches {
+            // Both legs obey one equation. Their exits share the strict
+            // witnesses: the lower one is accepted with both margins still
+            // positive, and the complementarity step to the upper one
+            // switches both branches in one event.
+            let mut shared = |ds: &mut [Device<'_>], end: f64, resume: Option<&Root>, x: &[f64]| {
+                let split = event_sequence(ds, n, start, end, x, resume).unwrap();
+                let [lower] = split.as_slice() else {
+                    panic!("one shared lower witness")
+                };
+                assert!(lower.branches.is_empty() && lower.arrival_changes.is_empty());
+                let margins: Vec<_> = ds
+                    .iter()
+                    .filter(|d| matches!(d.kind, Kind::Diode))
+                    .map(|d| margin(d, &lower.left))
+                    .collect();
+                assert!(margins[0].is_positive() && margins[0] == margins[1]);
+                let mut next =
+                    event_sequence(ds, n, start, end, &lower.right, Some(lower)).unwrap();
+                assert_eq!(next.len(), 1);
+                let event = next.remove(0);
+                assert_eq!(event.lo, lower.hi);
+                assert_eq!(event.arrival_changes.len(), 2);
+                assert!(event.branches.is_empty());
+                for &j in &event.arrival_changes {
                     assert!(matches!(ds[j].kind, Kind::Diode));
-                    assert!(margin(&ds[j], &r.left).is_zero());
                     ds[j].conducting = !ds[j].conducting;
                 }
                 states.push((
-                    r.lo.to_bits(),
-                    r.hi.to_bits(),
-                    r.left.clone(),
-                    r.right.clone(),
+                    lower.lo.to_bits(),
+                    lower.hi.to_bits(),
+                    lower.left.clone(),
+                    event.left.clone(),
+                    event.right.clone(),
                 ));
+                event
             };
-            apply(off, ds);
+            let off = shared(ds, 0.00075, None, &values);
             assert!(
-                event_sequence(ds, n, start, 0.00075, &off.right, Some(off))
+                event_sequence(ds, n, start, 0.00075, &off.right, Some(&off))
                     .unwrap()
                     .is_empty()
             );
-            let second = event_sequence(ds, n, start, 0.00125, &off.right, Some(off)).unwrap();
-            let [on] = second.as_slice() else {
-                panic!("one shared turn-on")
-            };
+            let on = shared(ds, 0.00125, Some(&off), &off.right);
             assert!(on.lo > off.hi && (on.display(0.00125) - 0.001).abs() <= 1e-12);
-            apply(on, ds);
+            // Device order permutes the unknowns of the stored solutions.
+            let ports: Vec<_> = states
+                .iter()
+                .map(|(lo, hi, lower, left, right)| {
+                    let at = |x: &Row| {
+                        let mut values: Vec<_> = ["D", "D2", "R", "R2"]
+                            .iter()
+                            .map(|id| voltage(ds.iter().find(|d| d.id == *id).unwrap(), x))
+                            .collect();
+                        values.sort();
+                        values
+                    };
+                    let right: Row = right.iter().copied().map(q).collect();
+                    (*lo, *hi, at(lower), at(left), at(&right))
+                })
+                .collect();
             if let Some(previous) = &reference {
-                assert_eq!(&states, previous);
+                assert_eq!(&ports, previous);
             } else {
-                reference = Some(states);
+                reference = Some(ports);
             }
         });
     }
@@ -390,7 +435,7 @@ fn review_general_plateau_retains_strict_signs() {
         circuit(input, |ds, n| {
             let mut sys = System::new(n);
             for t in [0., 0.0006] {
-                let sample = Sample::step(t, 0.);
+                let sample = Sample::step(t, t);
                 solve_sample(
                     ds,
                     &mut sys,
@@ -418,9 +463,6 @@ fn review_general_plateau_retains_strict_signs() {
                 r.hi.to_bits() - r.lo.to_bits(),
                 r.display(0.0009) - float(&exact)
             );
-            let before = eval(r.lo);
-            let after = eval(r.hi);
-            let weight = &before / (&before - &after);
             for d in ds.iter().filter(|d| matches!(d.kind, Kind::Sine(..))) {
                 let Kind::Sine(amplitude, freq) = d.kind else {
                     unreachable!()
@@ -429,16 +471,11 @@ fn review_general_plateau_retains_strict_signs() {
                     let theta = TAU * t * freq;
                     (q(amplitude * theta.sin()), q(amplitude * theta.cos()))
                 };
-                let (a, c) = coords(r.lo);
-                let (b, e) = coords(r.hi);
-                assert_eq!(
-                    r.source(d).unwrap(),
-                    (&a + (b - &a) * &weight, &c + (e - &c) * &weight)
-                );
+                assert_eq!(r.source(d).unwrap(), coords(r.lo));
             }
             assert!(eval(r.lo).is_positive() && eval(r.hi).is_negative());
             assert!(q(r.lo) <= exact && exact <= q(r.hi));
-            assert!((r.display(0.0009) - float(&exact)).abs() <= 1e-12);
+            assert_eq!(r.display(0.0009), r.lo);
         });
     }
 }
@@ -501,55 +538,62 @@ fn assert_overlap(bias: f64, cycle: u32, start: f64, end: f64) {
                         both_block
                     );
                 }
-                let r = earliest(ds, n, start, end, &[]).unwrap();
-                let mut ids: Vec<_> = r.branches.iter().map(|&j| ds[j].id).collect();
-                ids.sort();
-                assert_eq!(ids, ["D", "Z"]);
-                let mut ports = Vec::new();
-                for id in ["V", "S", "R", a, "V2", "S2", "R2", b] {
-                    let d = ds.iter().find(|d| d.id == id).unwrap();
-                    let v = voltage(d, &r.left);
-                    let i = d.branch.map_or_else(|| &v / q(10.), |j| r.left[j].clone());
-                    if matches!(d.kind, Kind::Diode) {
+                let events = event_sequence(ds, n, start, end, &[], None).unwrap();
+                assert_eq!(events.len(), 2);
+                let mut snapshots = Vec::new();
+                for (r, id) in events.iter().zip([b, a]) {
+                    assert_eq!(r.branches.len(), 1);
+                    assert_eq!(ds[r.branches[0]].id, id);
+                    for d in ds.iter().filter(|d| switch_sign(d).is_some()) {
+                        assert!(!margin(d, &r.left).is_negative());
+                    }
+                    let mut ports = Vec::new();
+                    for id in ["V", "S", "R", a, "V2", "S2", "R2", b] {
+                        let d = ds.iter().find(|d| d.id == id).unwrap();
+                        let v = voltage(d, &r.left);
+                        let i = d.branch.map_or_else(|| &v / q(10.), |j| r.left[j].clone());
+                        if matches!(d.kind, Kind::Diode) {
+                            assert!(
+                                float(&i.abs()) <= 1e-12 && float(&v.abs()) <= 1e-12,
+                                "cycle={cycle} bias={bias} margin={:e}",
+                                float(&i)
+                            );
+                        }
+                        ports.push((v, i));
+                    }
+                    for leg in ports.chunks_exact(4) {
+                        let [(dc, _), (ac, _), (load, ir), (vd, id)] = leg else {
+                            unreachable!()
+                        };
                         assert!(
-                            float(&i.abs()) <= 1e-12 && float(&v.abs()) <= 1e-12,
-                            "cycle={cycle} bias={bias} margin={:e}",
-                            float(&i)
+                            float(&(dc + ac - load - vd).abs()) <= 1e-12
+                                && float(&(ir - id).abs()) <= 1e-12
                         );
                     }
-                    ports.push((v, i));
-                }
-                for leg in ports.chunks_exact(4) {
-                    let [(dc, _), (ac, _), (load, ir), (vd, id)] = leg else {
-                        unreachable!()
-                    };
-                    assert!(
-                        float(&(dc + ac - load - vd).abs()) <= 1e-12
-                            && float(&(ir - id).abs()) <= 1e-12
+                    let residual = ports[3].1.abs().max(ports[7].1.abs());
+                    eprintln!(
+                        "overlap {:x}..{:x} max_margin={:e}A",
+                        r.lo.to_bits(),
+                        r.hi.to_bits(),
+                        float(&residual)
                     );
+                    for &j in &r.branches {
+                        ds[j].conducting = false;
+                    }
+                    let at = r.display(end);
+                    assert!(matches!(
+                        super::super::right_limit::candidate_at(
+                            ds,
+                            &mut super::super::System::new(n),
+                            Sample::step(at, at),
+                            false,
+                            Some(&r)
+                        ),
+                        super::super::right_limit::Candidate::Valid { .. }
+                    ));
+                    snapshots.push((r.lo.to_bits(), r.hi.to_bits(), ports));
                 }
-                let residual = ports[3].1.abs().max(ports[7].1.abs());
-                eprintln!(
-                    "overlap {:x}..{:x} max_margin={:e}A",
-                    r.lo.to_bits(),
-                    r.hi.to_bits(),
-                    float(&residual)
-                );
-                for &j in &r.branches {
-                    ds[j].conducting = false;
-                }
-                let at = r.display(end);
-                assert!(matches!(
-                    super::super::right_limit::candidate_at(
-                        ds,
-                        &mut super::super::System::new(n),
-                        Sample::step(at, at),
-                        false,
-                        Some(&r)
-                    ),
-                    super::super::right_limit::Candidate::Valid { .. }
-                ));
-                let state = (r.lo.to_bits(), r.hi.to_bits(), ports);
+                let state = snapshots;
                 if let Some(old) = &expected {
                     assert_eq!(&state, old);
                 } else {
@@ -605,7 +649,7 @@ fn slow_beat_reports_binary64_sign_bracket() {
     circuit(input, |ds, n| {
         let mut sys = System::new(n);
         for time in [0.0, start] {
-            let step = Sample::step(time, 0.);
+            let step = Sample::step(time, time);
             solve_sample(
                 ds,
                 &mut sys,
@@ -668,7 +712,7 @@ fn adjacent_ticks_can_enclose_exits_with_disjoint_blocking_conditions() {
                 }
                 let start = 100.00000125_f64;
                 let end = start.next_up();
-                let sample = Sample::step(start, 0.);
+                let sample = Sample::step(start, start);
                 let mut system = System::new(n);
                 solve_sample(
                     ds,
@@ -883,7 +927,8 @@ fn check_clamp_reversal(kind: Clamp) {
             for &j in &diodes {
                 let exit = match &model {
                     Some(m) => m.exit(ds, j, start, end),
-                    None => general_exit(ds, n, j, start, end, &initial, None),
+                    None => general_trial(ds, n, start, end, None)
+                        .and_then(|t| general_exit(ds, n, j, start, end, &initial, &t, None)),
                 };
                 assert_eq!(exit.is_some(), ds[j].id == outgoing);
             }
@@ -892,8 +937,23 @@ fn check_clamp_reversal(kind: Clamp) {
                 panic!("one clamp reversal")
             };
             check(root, 0.0005, ds);
-            assert_eq!(root.branches, diodes);
-            for &j in &root.branches {
+            let continuation;
+            let root = if matches!(kind, Clamp::Mixed) {
+                assert!(root.branches.is_empty());
+                continuation = event_sequence(ds, n, start, end, &root.right, Some(root)).unwrap();
+                assert_eq!(continuation.len(), 1);
+                assert_eq!(continuation[0].arrival_changes, diodes);
+                &continuation[0]
+            } else {
+                root
+            };
+            let changes = if matches!(kind, Clamp::Mixed) {
+                &root.arrival_changes
+            } else {
+                &root.branches
+            };
+            assert_eq!(*changes, diodes);
+            for &j in changes {
                 ds[j].conducting = !ds[j].conducting;
                 assert_eq!(ds[j].conducting, ds[j].id != outgoing);
             }
