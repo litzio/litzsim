@@ -900,7 +900,11 @@ impl<'a> Natural<'a> {
         t: f64,
         audit: &mut Option<audit::Collector>,
     ) -> Side {
-        self.work.root_search.f64_solves += 1;
+        if super::cutsets::requires_coordinates(devices, size) {
+            self.work.root_search.exact_solves += 1;
+        } else {
+            self.work.root_search.f64_solves += 1;
+        }
         match self.frozen(devices, Sample::step(t, time), false, audit) {
             Frozen::Strict => Side::Strict,
             Frozen::Recompute => Side::Admissible,
@@ -1034,8 +1038,18 @@ impl<'a> Natural<'a> {
         let reduced = (!groups.is_empty()).then(|| rectifiers::reduce(devices, &groups));
         let mode = reduced.as_deref().unwrap_or(devices);
         if super::cutsets::requires_coordinates(devices, system.rhs.len()) {
-            let candidate = right_limit::candidate_at(mode, system, sample, false, None);
-            let outcome = match candidate {
+            search.choices(mode);
+            search.exact_start();
+            search.exact_visit();
+            let candidate = right_limit::candidate_at(
+                mode,
+                system,
+                sample,
+                accept && search.observes_rows(),
+                None,
+            );
+            search.discard();
+            let outcome = match &candidate {
                 right_limit::Candidate::Valid {
                     derivatives,
                     values,
@@ -1047,10 +1061,19 @@ impl<'a> Natural<'a> {
                     .iter()
                     .all(|g| g.keeps_paths(devices, mode, &derivatives[0])) =>
                 {
-                    system.rhs = values;
                     if accept {
+                        self.prepared = Some(right_limit::Prepared {
+                            sample: right_limit::Prepared::key(sample),
+                            labels: mode
+                                .iter()
+                                .filter(|d| switch_sign(d).is_some())
+                                .map(|d| d.conducting)
+                                .collect(),
+                            candidate,
+                        });
                         Frozen::Recompute
                     } else {
+                        system.rhs.clone_from(values);
                         Frozen::Strict
                     }
                 }

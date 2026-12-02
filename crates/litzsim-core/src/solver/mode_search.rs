@@ -183,7 +183,7 @@ pub(super) fn select(
     }
     if sample.h == 0.
         && let Some(error) =
-            super::cutsets::incompatible_currents(devices, system.rhs.len(), sample.time)
+            super::cutsets::incompatible_currents(devices, system.rhs.len(), sample.time, event)
     {
         return Err(error);
     }

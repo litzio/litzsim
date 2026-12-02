@@ -12,6 +12,7 @@ pub(super) fn winding(d: &Device<'_>) -> bool {
 pub(super) struct Cuts {
     pub columns: Vec<usize>,
     pub rows: Vec<Option<Row>>,
+    ports: Vec<(usize, usize)>,
 }
 
 impl Cuts {
@@ -54,7 +55,28 @@ impl Cuts {
         for row in boundaries.into_values() {
             insert(&mut rows, row);
         }
-        Self { columns, rows }
+        // Ideal ammeters preserve voltage across an instrumented winding.
+        // Do not contract the resistive and source return paths used for KCL.
+        let mut wires: Vec<_> = (0..=size).collect();
+        for d in devices.iter().filter(|d| matches!(d.kind, Kind::Ammeter)) {
+            let p = component_root(&mut wires, d.p.unwrap_or(size));
+            let n = component_root(&mut wires, d.n.unwrap_or(size));
+            wires[p] = n;
+        }
+        let ports = columns
+            .iter()
+            .map(|&i| {
+                (
+                    component_root(&mut wires, devices[i].p.unwrap_or(size)),
+                    component_root(&mut wires, devices[i].n.unwrap_or(size)),
+                )
+            })
+            .collect();
+        Self {
+            columns,
+            rows,
+            ports,
+        }
     }
 
     pub fn adds_constraint(&self, mut previous: Self) -> bool {
@@ -92,10 +114,10 @@ impl History {
     }
 }
 
-fn parallel(a: &Device, b: &Device) -> Option<i32> {
-    if a.p == b.p && a.n == b.n {
+fn parallel(a: (usize, usize), b: (usize, usize)) -> Option<i32> {
+    if a == b {
         Some(1)
-    } else if a.p == b.n && a.n == b.p {
+    } else if a == (b.1, b.0) {
         Some(-1)
     } else {
         None
@@ -114,10 +136,10 @@ pub(super) fn requires_coordinates(ds: &[Device], size: usize) -> bool {
         .iter()
         .flatten()
         .any(|r| r.iter().filter(|c| !c.is_zero()).nth(1).is_some())
-        || cuts.columns.iter().enumerate().any(|(j, &i)| {
-            cuts.columns[..j]
+        || cuts.ports.iter().enumerate().any(|(j, &port)| {
+            cuts.ports[..j]
                 .iter()
-                .any(|&k| parallel(&ds[i], &ds[k]).is_some())
+                .any(|&other| parallel(port, other).is_some())
         })
 }
 
@@ -140,7 +162,7 @@ impl Cuts {
             let d = &ds[i];
             for (k, &other) in self.columns[..j].iter().enumerate() {
                 let b = &ds[other];
-                if let Some(sign) = parallel(d, b) {
+                if let Some(sign) = parallel(self.ports[j], self.ports[k]) {
                     let mut row = vec![Q::zero(); n];
                     row[j] = exact(d.storage().unwrap().scale);
                     row[k] = -exact(sign as f64 * b.storage().unwrap().scale);
@@ -290,7 +312,12 @@ impl SingletonCuts {
 
 // Even making every rectifying path available cannot repair a nonzero
 // boundary sum here. A command-only switch retains its requested state.
-pub(super) fn incompatible_currents(ds: &[Device], size: usize, time: f64) -> Option<Error> {
+pub(super) fn incompatible_currents(
+    ds: &[Device],
+    size: usize,
+    time: f64,
+    event: Option<&super::commutation::Root>,
+) -> Option<Error> {
     let mut available = ds.to_vec();
     for d in &mut available {
         if super::switch_sign(d).is_some() {
@@ -305,6 +332,9 @@ pub(super) fn incompatible_currents(ds: &[Device], size: usize, time: f64) -> Op
         .columns
         .iter()
         .map(|&i| {
+            if let Some(current) = event.and_then(|root| root.storage(&ds[i])) {
+                return current;
+            }
             ds[i].winding_history.as_ref().map_or_else(
                 || exact(ds[i].storage().unwrap().state),
                 |h| h.current.clone(),

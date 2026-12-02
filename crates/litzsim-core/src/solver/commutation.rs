@@ -320,7 +320,9 @@ impl Root {
             .collect();
     }
     pub(super) fn restore_left(&self, devices: &[Device<'_>], system: &mut super::System) {
-        if super::cutsets::requires_coordinates(devices, system.rhs.len()) {
+        if !self.winding_slopes.is_empty()
+            || super::cutsets::requires_coordinates(devices, system.rhs.len())
+        {
             system.winding_solution = Some(super::cutsets::Endpoint::Event(self.left.clone()));
         }
         system.rhs = self.left.iter().map(float).collect();

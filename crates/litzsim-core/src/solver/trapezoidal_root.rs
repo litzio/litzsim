@@ -690,6 +690,10 @@ pub(in crate::solver) fn trapezoidal_event(
     } = work
         .root_search
         .timed(|w| event(ds, n, start, end, origin, w))?;
+    let mut mode = ds.to_vec();
+    mode[exit].conducting = !mode[exit].conducting;
+    let coupled_currents = super::super::cutsets::requires_coordinates(ds, n)
+        || super::super::cutsets::requires_coordinates(&mode, n);
     // Keep coordinates proved constant by the event equality exactly (e.g.
     // the 2.02 V source at the release of a 2 V clamp). Only a varying
     // coordinate uses the single rounding certified over the isolated root.
@@ -705,15 +709,12 @@ pub(in crate::solver) fn trapezoidal_event(
             }
         };
         let at = coordinate(&root.left);
-        if !(super::super::cutsets::winding(d)
-            && super::super::cutsets::requires_coordinates(ds, n))
+        if !(coupled_currents && super::super::cutsets::winding(d))
             && controls.iter().any(|v| coordinate(v) != at)
         {
             root.rounded_branches.push(d.branch());
         }
     }
-    let mut mode = ds.to_vec();
-    mode[exit].conducting = !mode[exit].conducting;
     let at = root.display_time;
     let solution = solver
         .restart(
