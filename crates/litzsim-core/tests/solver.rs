@@ -129,7 +129,7 @@ fn audit_integrates_physical_power_on_each_side_of_a_switch_edge() {
     {
         assert!((actual.value.unwrap() - expected).abs() <= 1e-14);
     }
-    assert!(energy.be_endpoint_residual.value.unwrap().abs() <= 1e-14);
+    assert!(energy.be_endpoint_residual.unwrap().value.unwrap().abs() <= 1e-14);
 }
 
 fn controlled_rc(command: Value) -> Value {

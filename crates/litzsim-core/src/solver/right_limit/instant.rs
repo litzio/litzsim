@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 pub(in crate::solver) enum Delegate {
     FreeOutput,
     InconsistentState,
+    InductorCutset,
     Margin,
     Forbidden,
     Precision,
@@ -113,6 +114,30 @@ impl Transfer {
             .flatten()
             .map(|r| r[n..].to_vec())
             .collect();
+        // A constraint coupling multiple held currents belongs to the
+        // existing exact mode search (#193, #194), including at zero current.
+        let mut currents = Vec::new();
+        let mut coordinate = 1;
+        for device in devices {
+            if let Some(storage) = device.storage() {
+                if storage.variable == Variable::Current {
+                    currents.push(coordinate);
+                }
+                coordinate += 1;
+            } else if matches!(device.kind, Kind::Sine(..)) {
+                coordinate += 2;
+            }
+        }
+        if constraints.iter().any(|row| {
+            currents
+                .iter()
+                .filter(|&&i| !row[i].is_zero())
+                .take(2)
+                .count()
+                == 2
+        }) {
+            return Err(Delegate::InductorCutset);
+        }
         // Each pure state row w*z = 0 is an exact combination of KCL
         // and branch laws. Keeping its derivative zero closes the isolated
         // inductor cut or the capacitor voltage loop. Full pivot coverage
@@ -201,6 +226,36 @@ pub(in crate::solver) struct Solution {
 }
 
 impl TrapezoidalInstant {
+    pub(in crate::solver) fn restart(
+        &mut self,
+        devices: &mut [Device<'_>],
+        n: usize,
+        sample: Sample,
+        event: Option<&crate::solver::commutation::Root>,
+        work: &mut crate::solver::audit::Work,
+    ) -> Result<Solution, crate::solver::Error> {
+        work.timed(|w| {
+            w.f64_solves += 1;
+            let (out, delegated) = self.solve(devices, n, sample, event)?;
+            w.exact_solves += u64::from(delegated.is_some());
+            #[cfg(test)]
+            if delegated.is_none() {
+                let key: Vec<_> = devices
+                    .iter()
+                    .filter_map(Device::mode_coefficient)
+                    .collect();
+                if self
+                    .modes
+                    .get(&key)
+                    .is_some_and(|plan| plan.as_ref().is_ok_and(|p| !p.constraints.is_empty()))
+                {
+                    comparison::strict_differentiated();
+                }
+            }
+            Ok(out)
+        })
+    }
+
     fn candidate(
         &mut self,
         devices: &[Device<'_>],
@@ -387,6 +442,22 @@ pub(in crate::solver) mod comparison {
         max_scaled_difference: f64,
     }
     thread_local! {static ACTIVE:RefCell<Option<Comparison>>=const {RefCell::new(None)};}
+
+    thread_local! {static DIFFERENTIATED:std::cell::Cell<usize>=const {std::cell::Cell::new(0)};}
+    pub(super) fn strict_differentiated() {
+        DIFFERENTIATED.set(DIFFERENTIATED.get() + 1);
+    }
+    pub(in crate::solver) fn check_differentiated(input: &serde_json::Value) {
+        use crate::solver::{IntegrationMethod, simulate_kernel};
+        let doc =
+            crate::circuit::Document::from_bytes(&serde_json::to_vec(input).unwrap()).unwrap();
+        DIFFERENTIATED.set(0);
+        simulate_kernel(&doc, IntegrationMethod::Trapezoidal, false, |_| false).unwrap();
+        assert!(
+            DIFFERENTIATED.take() > 0,
+            "no strict restart using a differentiated constraint"
+        );
+    }
 
     pub(in crate::solver) fn observe_edge(
         ds: &[Device<'_>],

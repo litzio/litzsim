@@ -168,6 +168,44 @@ pub fn simulate_with_details(
 pub fn simulate_with_audit(
     document: &Document,
     audit_enabled: bool,
+    should_stop: impl FnMut(f64) -> bool,
+) -> Result<(Waveform, Vec<Warning>, IntegrationStep, Option<Audit>), Error> {
+    simulate_kernel(
+        document,
+        IntegrationMethod::BackwardEuler,
+        audit_enabled,
+        should_stop,
+    )
+}
+
+mod integration {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum IntegrationMethod {
+        BackwardEuler,
+        Trapezoidal,
+    }
+}
+
+#[cfg(not(feature = "kernel-comparison"))]
+use integration::IntegrationMethod;
+#[cfg(feature = "kernel-comparison")]
+pub use integration::IntegrationMethod;
+
+/// Internal comparison harness. The CLI and document loader use simulate_with_audit.
+#[cfg(feature = "kernel-comparison")]
+pub fn simulate_for_method(
+    document: &Document,
+    method: IntegrationMethod,
+    audit_enabled: bool,
+    should_stop: impl FnMut(f64) -> bool,
+) -> Result<(Waveform, Vec<Warning>, IntegrationStep, Option<Audit>), Error> {
+    simulate_kernel(document, method, audit_enabled, should_stop)
+}
+
+fn simulate_kernel(
+    document: &Document,
+    method: IntegrationMethod,
+    audit_enabled: bool,
     mut should_stop: impl FnMut(f64) -> bool,
 ) -> Result<(Waveform, Vec<Warning>, IntegrationStep, Option<Audit>), Error> {
     let connections = document.circuit().connections();
@@ -175,7 +213,15 @@ pub fn simulate_with_audit(
     let mut control = Control::compile(document, &connections, &signal_probes)?;
     let (mut devices, size, mut clocks) =
         assemble(document, &connections, &signal_probes, control.as_ref())?;
-    let mut audit = audit_enabled.then(|| audit::Collector::new(&devices));
+    let trapezoidal = method == IntegrationMethod::Trapezoidal;
+    if trapezoidal {
+        for d in &mut devices {
+            if let Kind::Storage(s) = &mut d.kind {
+                s.slope = Some(0.0);
+            }
+        }
+    }
+    let mut audit = audit_enabled.then(|| audit::Collector::new(&devices, trapezoidal));
     let mut system = System::new(size);
     let settings = &document.circuit().simulation;
     let (integration_step, divisions) =
@@ -289,7 +335,7 @@ pub fn simulate_with_audit(
         .as_ref()
         .filter(|control| !control.comparator_outputs().is_empty())
         .map(|control| EdgeSearch::new(control, &devices, size));
-    let mut natural = natural::Natural::new(&devices, size);
+    let mut natural = natural::Natural::new(&devices, size, trapezoidal);
     loop {
         if should_stop(previous) {
             return Err(Error::new("simulationCanceled", "Simulation canceled"));
@@ -300,6 +346,18 @@ pub fn simulate_with_audit(
         let sample = Sample::step(time, previous);
         let phase = audit::Phase::accepted(sample);
         natural.arrive(&mut devices, &mut system, &clocks, sample, &mut audit)?;
+        let event_origin = control.as_ref().and_then(|_| natural.trap_event()).cloned();
+        let from = IntervalStart {
+            time,
+            event: event_origin.as_ref(),
+        };
+        if time == 0.0 && trapezoidal {
+            system.accept_storage(&mut devices, sample)?;
+            natural.restart(&mut devices, &mut system, sample, None)?;
+            if let Some(a) = &mut audit {
+                a.observe_instant(&devices, &system.rhs, None, sample);
+            }
+        }
         if time == 0.0
             && let Some(control) = &mut control
         {
@@ -317,7 +375,7 @@ pub fn simulate_with_audit(
                         &clocks,
                         size,
                         output,
-                        start,
+                        from,
                         start,
                         grid_time(1).min(stop),
                         &mut audit,
@@ -350,9 +408,22 @@ pub fn simulate_with_audit(
                     phase,
                     &mut audit,
                 )?;
+                if trapezoidal {
+                    system.accept_storage(&mut devices, sample)?;
+                    natural.restart(&mut devices, &mut system, sample, None)?;
+                    if let Some(a) = &mut audit {
+                        a.observe_instant(&devices, &system.rhs, None, sample);
+                    }
+                }
             }
         }
-        system.accept_storage(&mut devices, sample);
+        system.accept_storage(&mut devices, sample)?;
+        if time == 0.
+            && natural.depart_instant(&mut devices, &mut system, time)
+            && let Some(a) = &mut audit
+        {
+            a.observe_instant(&devices, &system.rhs, None, sample);
+        }
         let x = &system.rhs;
         if let Some(audit) = &mut audit {
             audit.commit_sample(&devices, x, sample);
@@ -389,7 +460,7 @@ pub fn simulate_with_audit(
             };
             let mut probe = |control: &Control<'_>, output, start| {
                 probe_right_gate(
-                    control, &devices, &clocks, size, output, start, start, probe_end, &mut audit,
+                    control, &devices, &clocks, size, output, from, start, probe_end, &mut audit,
                 )
             };
             control_changed |= control.run_step(
@@ -540,7 +611,7 @@ pub fn simulate_with_audit(
                 control,
                 &devices,
                 &clocks,
-                time,
+                from,
                 time,
                 next,
                 true,
@@ -601,7 +672,7 @@ pub fn simulate_with_audit(
                 &mut clocks,
                 &physical_clocks,
                 size,
-                time,
+                from,
                 next,
                 probe_end,
                 search.as_mut(),
@@ -635,12 +706,45 @@ fn next_discontinuity(
         .fold(f64::INFINITY, f64::min)
 }
 
+#[derive(Clone, Copy)]
+struct IntervalStart<'e> {
+    time: f64,
+    event: Option<&'e commutation::Root>,
+}
+
+impl IntervalStart<'_> {
+    fn trial(
+        self,
+        devices: &mut [Device<'_>],
+        system: &mut System,
+        clocks: &[Clock<'_>],
+        time: f64,
+        audit: &mut Option<audit::Collector>,
+    ) -> Result<(), Error> {
+        let sample = Sample::step(time, self.time);
+        if let Some(root) = self.event {
+            solve_selected(
+                devices,
+                system,
+                clocks,
+                sample,
+                Some(root),
+                audit::Phase::Trial,
+                audit,
+            )
+        } else {
+            solve_sample(devices, system, clocks, sample, audit::Phase::Trial, audit)
+        }
+    }
+}
+
 fn solve_selected(
     devices: &mut [Device<'_>],
     system: &mut System,
     clocks: &[Clock<'_>],
     limit: Sample,
     event: Option<&commutation::Root>,
+    phase: audit::Phase,
     audit: &mut Option<audit::Collector>,
 ) -> Result<(), Error> {
     update_drives(devices, clocks, limit);
@@ -652,7 +756,7 @@ fn solve_selected(
         system,
         limit,
         &groups,
-        &mut audit::Search::new(audit.as_mut(), audit::Phase::accepted(limit)),
+        &mut audit::Search::new(audit.as_mut(), phase),
         true,
         0,
         event,
@@ -682,7 +786,15 @@ fn solve_edge(
             limit,
             event,
         );
-        return solve_selected(devices, system, clocks, limit, event, audit);
+        return solve_selected(
+            devices,
+            system,
+            clocks,
+            limit,
+            event,
+            audit::Phase::accepted(limit),
+            audit,
+        );
     }
     let switches: Vec<_> = devices.iter().map(|d| (d.driven, d.conducting)).collect();
     // Seed the right-limit topology as in existing edge recordings.
@@ -721,7 +833,7 @@ fn record_observations<'a>(
     clocks: &mut [Clock<'a>],
     physical_clocks: &[bool],
     size: usize,
-    start: f64,
+    from: IntervalStart,
     end: f64,
     grid_end: impl Fn(f64) -> f64,
     mut search: Option<&mut EdgeSearch<'a>>,
@@ -732,6 +844,7 @@ fn record_observations<'a>(
     wave: &mut Waveform,
     audit: &mut Option<audit::Collector>,
 ) -> Result<(), Error> {
+    let start = from.time;
     let mut cursor = start;
     let mut edges = Vec::new();
     loop {
@@ -744,7 +857,7 @@ fn record_observations<'a>(
         edges.clear();
         if control.has_monitor() {
             next = search.as_deref_mut().expect("monitor search").find(
-                control, devices, clocks, start, cursor, next, false, &grid_end, &mut edges, audit,
+                control, devices, clocks, from, cursor, next, false, &grid_end, &mut edges, audit,
             )?;
         }
         if same_clock_time(next, end) {
@@ -764,14 +877,7 @@ fn record_observations<'a>(
         let mut trial = control.clone();
         let mut trial_devices = devices.to_vec();
         let mut system = System::new(size);
-        solve_sample(
-            &mut trial_devices,
-            &mut system,
-            clocks,
-            Sample::step(next, start),
-            audit::Phase::Trial,
-            audit,
-        )?;
+        from.trial(&mut trial_devices, &mut system, clocks, next, audit)?;
         let read = read_for_devices(&trial_devices, &system.rhs);
         if record {
             push_row(
@@ -796,7 +902,7 @@ fn record_observations<'a>(
                 clocks,
                 size,
                 output,
-                start,
+                from,
                 at,
                 grid_end(at),
                 audit,
@@ -877,7 +983,7 @@ fn probe_right_gate(
     clocks: &[Clock<'_>],
     size: usize,
     output: usize,
-    accepted: f64,
+    accepted: IntervalStart,
     start: f64,
     grid_end: f64,
     audit: &mut Option<audit::Collector>,
@@ -886,14 +992,7 @@ fn probe_right_gate(
     let mut trial_system = System::new(size);
     let difference_at = |time| {
         trial_devices.clone_from_slice(devices);
-        solve_sample(
-            &mut trial_devices,
-            &mut trial_system,
-            clocks,
-            Sample::step(time, accepted),
-            audit::Phase::Trial,
-            audit,
-        )?;
+        accepted.trial(&mut trial_devices, &mut trial_system, clocks, time, audit)?;
         control.probe_comparator(
             output,
             start,
@@ -933,23 +1032,16 @@ impl<'a> EdgeSearch<'a> {
         control: &Control<'a>,
         devices: &[Device<'a>],
         clocks: &[Clock<'_>],
-        start: f64,
+        start: IntervalStart,
         time: f64,
         audit: &mut Option<audit::Collector>,
     ) -> Result<(), Error> {
         self.control.reset_trial(control);
         self.devices.clone_from_slice(devices);
-        solve_sample(
-            &mut self.devices,
-            &mut self.system,
-            clocks,
-            Sample::step(time, start),
-            audit::Phase::Trial,
-            audit,
-        )?;
+        start.trial(&mut self.devices, &mut self.system, clocks, time, audit)?;
         self.control.trial_differences(
             time,
-            time - start,
+            time - start.time,
             read_for_devices(&self.devices, &self.system.rhs),
             &mut self.differences,
         )
@@ -960,7 +1052,7 @@ impl<'a> EdgeSearch<'a> {
         control: &Control<'a>,
         devices: &[Device<'a>],
         clocks: &[Clock<'_>],
-        accepted: f64,
+        accepted: IntervalStart,
         start: f64,
         end: f64,
         physical: bool,

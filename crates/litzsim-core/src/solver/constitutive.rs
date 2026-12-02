@@ -23,6 +23,7 @@ pub(super) struct Storage {
     pub(super) variable: Variable,
     pub(super) scale: f64,
     pub(super) state: f64,
+    pub(super) slope: Option<f64>,
 }
 
 impl Storage {
@@ -31,11 +32,32 @@ impl Storage {
             variable,
             scale,
             state: initial,
+            slope: None,
         }
+    }
+
+    pub(super) fn exact_history(self, sample: Sample, initial: Q) -> Q {
+        self.companion(sample).row(initial, 0.).2
     }
 
     fn companion(self, sample: Sample) -> Companion {
         let h = sample.h;
+        if h > 0.0
+            && let Some(slope) = self.slope
+        {
+            return match self.variable {
+                Variable::Current => Companion::TrapL {
+                    l: self.scale,
+                    h,
+                    slope,
+                },
+                Variable::Voltage => Companion::TrapC {
+                    c: self.scale,
+                    h,
+                    slope,
+                },
+            };
+        }
         match self.variable {
             Variable::Current if h == 0.0 => Companion::HeldCurrent,
             Variable::Current => Companion::Inductive { l: self.scale, h },
@@ -49,25 +71,44 @@ impl Storage {
 #[derive(Clone, Copy)]
 enum Companion {
     HeldCurrent,
+    TrapL { l: f64, h: f64, slope: f64 },
+    TrapC { c: f64, h: f64, slope: f64 },
     Inductive { l: f64, h: f64 },
     Capacitive { h: f64, c: f64 },
 }
 
 impl Companion {
-    fn row<S: Scalar>(self, initial: f64, series: f64) -> (bool, S, S) {
+    fn row<S: Scalar>(self, initial: S, series: f64) -> (bool, S, S) {
         let raw = S::raw;
         match self {
-            Self::HeldCurrent => (false, raw(1.0), raw(initial)),
+            Self::TrapL { l, h, slope } => {
+                let minus_z = -(raw(2.0) * raw(l) / raw(h));
+                (
+                    true,
+                    minus_z.clone(),
+                    minus_z * initial + -(raw(l) * raw(slope)),
+                )
+            }
+            Self::TrapC { c, h, slope } => {
+                let half = raw(h) / raw(2.0);
+                (
+                    true,
+                    -(raw(series) + half.clone() / raw(c)),
+                    initial + half * raw(slope),
+                )
+            }
+            Self::HeldCurrent => (false, raw(1.0), initial),
             Self::Inductive { l, h } => {
                 let minus_z = -(raw(l) / raw(h));
-                (true, minus_z.clone(), minus_z * raw(initial))
+                (true, minus_z.clone(), minus_z * initial)
             }
-            Self::Capacitive { h, c } => (true, -(raw(series) + raw(h) / raw(c)), raw(initial)),
+            Self::Capacitive { h, c } => (true, -(raw(series) + raw(h) / raw(c)), initial),
         }
     }
 
     fn voltage_increment(self, current: f64) -> Option<f64> {
         match self {
+            Self::TrapC { c, h, slope } => Some((h * 0.5) * (slope + current / c)),
             Self::Capacitive { h, c } if h > 0.0 => Some((h / c) * current),
             _ => None,
         }
@@ -75,7 +116,7 @@ impl Companion {
 
     fn endpoint(self, initial: f64, current: f64) -> f64 {
         match self {
-            Self::Inductive { .. } => current,
+            Self::TrapL { .. } | Self::Inductive { .. } => current,
             _ => self
                 .voltage_increment(current)
                 .map_or(initial, |delta| initial + delta),
@@ -86,7 +127,10 @@ impl Companion {
         match self {
             Self::HeldCurrent => Impedance::Open,
             Self::Capacitive { h: 0.0, .. } if series == 0.0 => Impedance::Ideal,
-            Self::Inductive { .. } | Self::Capacitive { .. } => Impedance::Positive,
+            Self::TrapL { .. }
+            | Self::TrapC { .. }
+            | Self::Inductive { .. }
+            | Self::Capacitive { .. } => Impedance::Positive,
         }
     }
 }
@@ -153,7 +197,9 @@ impl Device<'_> {
     }
 
     pub(super) fn needs_exact_endpoint(&self, sample: Sample, x: &[f64]) -> bool {
-        let Some(storage) = self.port_voltage_state() else {
+        let Some(storage) = self.storage().filter(|s| {
+            s.variable == Variable::Voltage && (s.slope.is_some() || self.series_resistance == 0.)
+        }) else {
             return false;
         };
         let Some(delta) = storage
@@ -162,7 +208,13 @@ impl Device<'_> {
         else {
             return false;
         };
-        let roundoff = f64::EPSILON * storage.state.abs().max(delta.abs());
+        let mut scale = storage.state.abs().max(delta.abs());
+        if let Some(slope) = storage.slope {
+            scale = scale
+                .max((0.5 * sample.h * slope).abs())
+                .max((0.5 * sample.h * x[self.branch()] / storage.scale).abs());
+        }
+        let roundoff = f64::EPSILON * scale;
         !super::within_relative_tie(roundoff, (storage.state + delta).abs())
     }
 
@@ -171,11 +223,17 @@ impl Device<'_> {
         solution: &[Q],
         time: f64,
     ) -> Result<Option<f64>, super::Error> {
-        if self.port_voltage_state().is_none() {
+        if !self.storage().is_some_and(|s| {
+            s.variable == Variable::Voltage && (s.slope.is_some() || self.series_resistance == 0.)
+        }) {
             return Ok(None);
         }
         let at = |node: Node| node.map_or_else(Q::zero, |j| solution[j].clone());
-        num_traits::ToPrimitive::to_f64(&(at(self.p) - at(self.n)))
+        let mut voltage = at(self.p) - at(self.n);
+        if self.series_resistance != 0.0 {
+            voltage -= Q::raw(self.series_resistance) * &solution[self.branch()];
+        }
+        num_traits::ToPrimitive::to_f64(&voltage)
             .filter(|v| v.is_finite())
             .map(Some)
             .ok_or_else(|| {
@@ -283,12 +341,17 @@ impl System {
 
     // Exact endpoints are emitted in device order by the selected candidate.
     // Trial solves may replace that scratch space, but never write a history.
-    pub(super) fn accept_storage(&mut self, devices: &mut [Device<'_>], sample: Sample) {
+    pub(super) fn accept_storage(
+        &mut self,
+        devices: &mut [Device<'_>],
+        sample: Sample,
+    ) -> Result<(), super::Error> {
         if sample.h > 0.0 {
             self.settle_cut_currents(devices);
         }
         let mut exact = self.exact_endpoints.drain(..).peekable();
         for (index, device) in devices.iter_mut().enumerate() {
+            let voltage = device.voltage(&self.rhs);
             let Kind::Storage(storage) = &mut device.kind else {
                 continue;
             };
@@ -299,7 +362,25 @@ impl System {
                     .companion(sample)
                     .endpoint(storage.state, self.rhs[device.branch.unwrap()])
             };
+            if sample.h > 0.0 && storage.slope.is_some() {
+                storage.slope = Some(
+                    match storage.variable {
+                        Variable::Current => voltage,
+                        Variable::Voltage => self.rhs[device.branch.unwrap()],
+                    } / storage.scale,
+                );
+                if !storage.state.is_finite() || !storage.slope.is_some_and(f64::is_finite) {
+                    return Err(super::Error::new(
+                        "insufficientPrecision",
+                        format!(
+                            "Non-finite storage history at {} s: {}",
+                            sample.time, device.id
+                        ),
+                    ));
+                }
+            }
         }
+        Ok(())
     }
 }
 
@@ -381,8 +462,8 @@ fn assemble<M: Matrix>(matrix: &mut M, device: &Device<'_>, sample: Sample) {
             let k = Some(branch.index);
             matrix.add(p, k, raw(1.0));
             matrix.add(n, k, raw(-1.0));
-            let (voltage, coefficient, rhs) =
-                branch.backward_euler::<M::Value>(sample, matrix.state_supplies_rhs(branch.index));
+            let (voltage, coefficient, rhs) = branch
+                .constitutive_row::<M::Value>(sample, matrix.state_supplies_rhs(branch.index));
             if voltage {
                 matrix.add(k, p, raw(1.0));
                 matrix.add(k, n, raw(-1.0));
@@ -410,6 +491,7 @@ impl Branch {
                 variable,
                 scale,
                 state: value,
+                ..
             }) => {
                 initial.push(
                     event
@@ -448,7 +530,7 @@ impl Branch {
         Some(k)
     }
 
-    fn backward_euler<S: Scalar>(self, sample: Sample, state_supplies_rhs: bool) -> (bool, S, S) {
+    fn constitutive_row<S: Scalar>(self, sample: Sample, state_supplies_rhs: bool) -> (bool, S, S) {
         let raw = S::raw;
         match self.law {
             Law::Open => (false, raw(1.0), raw(0.0)),
@@ -466,7 +548,9 @@ impl Branch {
                     raw(sine_voltage(amplitude, frequency, sample.time))
                 },
             ),
-            Law::Storage(storage) => storage.companion(sample).row(storage.state, self.series),
+            Law::Storage(storage) => storage
+                .companion(sample)
+                .row(raw(storage.state), self.series),
         }
     }
 }
@@ -554,11 +638,11 @@ mod tests {
             law: Law::Storage(Storage::new(Variable::Current, 1.0, 0.0)),
         };
         let sample = Sample::step(3.0, 0.0);
-        let (voltage, coefficient, rhs) = branch.backward_euler::<f64>(sample, false);
+        let (voltage, coefficient, rhs) = branch.constitutive_row::<f64>(sample, false);
         assert!(voltage);
         assert_eq!(coefficient.to_bits(), (-1.0_f64 / 3.0).to_bits());
         assert_eq!(rhs.to_bits(), (-0.0_f64).to_bits());
-        let (voltage, coefficient, rhs) = branch.backward_euler::<Q>(sample, false);
+        let (voltage, coefficient, rhs) = branch.constitutive_row::<Q>(sample, false);
         assert!(voltage);
         assert_eq!(coefficient, Q::new((-1).into(), 3.into()));
         assert!(rhs.is_zero());

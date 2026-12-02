@@ -1,4 +1,4 @@
-//! Taylor coefficients of a frozen backward-Euler solution at positive zero.
+//! Taylor coefficients of a frozen discrete solution at positive zero.
 //! Each storage row is affine in h after scaling inductive rows by h.
 //! The determinant and the source-response numerators therefore have degree
 //! at most the number of stores. Sine and cosine only multiply the RHS.
@@ -9,7 +9,7 @@ struct Response {
     numerators: Vec<Row>,
 }
 
-fn determinant(mut matrix: Vec<Row>) -> Q {
+pub(super) fn determinant(mut matrix: Vec<Row>) -> Q {
     let mut det = Q::one();
     for j in 0..matrix.len() {
         let Some(k) = (j..matrix.len()).find(|&k| !matrix[k][j].is_zero()) else {
@@ -35,7 +35,7 @@ fn determinant(mut matrix: Vec<Row>) -> Q {
     det
 }
 
-fn basis(k: usize, count: usize) -> Row {
+pub(super) fn basis(k: usize, count: usize) -> Row {
     let mut result = vec![Q::one()];
     for other in (1..=count).filter(|j| *j != k) {
         let mut next = vec![Q::zero(); result.len() + 1];
@@ -156,7 +156,7 @@ fn regular_series(ds: &[Device<'_>], n: usize, at: f64, origin: Option<&Root>) -
     Some(series)
 }
 
-/// Decide the mode that leaves `time` by the backward-Euler margins at
+/// Decide the mode that leaves `time` by the discrete margins at
 /// positive zero. The accepted mode stays unless its own expansion has a
 /// negative first coefficient and exactly one other mode is admissible with
 /// one set of outputs. Anything else is left to the interval's

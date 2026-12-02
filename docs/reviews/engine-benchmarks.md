@@ -4,6 +4,18 @@
 
 감사 계측을 병합한 main `3f3fc46`의 후진 오일러(BE) 해석 결과에, 자연 전환을 시간 루프에 연결한 뒤([#178](https://github.com/litzio/litzsim/issues/178), 아래 "3단계 b")와 일반 근 탐색의 종료 조건을 바꾼 뒤([#181](https://github.com/litzio/litzsim/issues/181), "3단계 마감")의 결과를 더했다. 달라진 항목은 새 수치를 먼저 적고 이전 수치를 "3단계 b"와 "3단계 이전"으로 남겼다. Windows x64, AMD Ryzen 5 5600X, `stable-x86_64-pc-windows-gnu` Release에서 측정했다. 시험의 개별 시간은 감사 on 상태에서 코어 호출부터 메모리 파형과 감사 반환까지다. 문서 파싱, 독립 기준해 계산, 단언, 파형 파일 쓰기는 이 시간에서 제외했다. CLI 벽시계는 새 프로세스 시작, 입력 읽기, 해석, 감사 JSON, 파형 파일 쓰기·닫기까지 포함한다.
 
+## 4단계 내부 사다리꼴 실행
+
+공개 파일과 CLI는 BE로 실행한다. 공진기와 RC 시험은 기본 시험 묶음에서 내부 사다리꼴 진입점을 사용한다. 같은 회로의 감사 on/off 원본 파형도 비교한다.
+
+| 회로와 측정 창 | 관측 결과 |
+| --- | --- |
+| LC, h=T/100, 4주기 | 연속해 대비 최대 진폭 오차 1.17e−14, 위상 오차 0.00826345 rad, 상대 에너지 편차 2.33e−14 |
+| 고Q RLC, h=T/100, 4주기 | 최대 진폭 오차 1.378e−4, 위상 오차 0.00826299 rad |
+| RC 스위치 에지 뒤 10점 | 최대 0.306899 mV·0.306899 mA, 역방향 증가량 0 |
+| 원본 buck, 100 ns 스텝 | 454.185540077 µs 소호 좌측 iL=iD=0, 우측 vSW=vout=4.880788348 V·diL/dt=0. 75.288056888 µs에는 vout=6.931445002 V로 몸체가 도통하며 vSW=5 V |
+| 모든 소자 ID를 바꾼 2상·4상 인터리브 DCM | 각각 0.4/0.2 ms 완주, 자연 사건 69/65회, 미확정 0건. 대응 좌우 채널의 최대 차 9.031e−12/7.534e−12, 시각 차 3.023e−18/1.661e−18 s |
+
 ## 공진기 진폭과 에너지
 
 직렬 LC·RLC는 0 V 이상 전원, L=1 mH, C=1 mF, ESR=0, 초기 상태 (1 V, 0 A)다. T=2π√(LC), 고정 스텝 h=T/N, 0–4T(약 25.133 ms)로 계산했다. 시험은 독립 상태방정식의 2×2 행렬지수 exp(At)로 연속 궤적을 구하고, 역행렬 (I−hA)⁻¹의 반복 적용으로 BE 기준을 계산한다. 진폭은 마지막 표본의 √(E/E₀)이며 E₀=0.5 mJ다.
@@ -357,7 +369,7 @@ k는 수락 해의 동률 선택지 수다. 실패한 후보 때문에 기동 �
 $env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-gnu'
 cargo build --release
 cargo test --release -p litzsim-core --test engine_benchmarks -- --nocapture --test-threads=1
-cargo test --release -p litzsim-core --test engine_benchmarks -- --ignored --nocapture --test-threads=1
+cargo test --release --features reference-comparison --test reference_solver -- --nocapture
 ```
 
-마지막 명령은 현행 엔진에서 실패하는 4단계 기준 두 개를 실행한다. 3단계 기준은 기본 실행에 들어 있다. 비용의 구조는 시험 `general_root_search_stays_in_binary64_and_certifies_each_extinction_once`가 `buck` 예제의 감사 수로 지킨다(사건당 binary64 시험 풀이 25회 이하, 정확 시험 풀이와 순간 해 인증 각각 사건당 1회 이하, 출발 판정과 남은 구간의 정확 풀이 0회). 실행시간 표는 문서에 적은 회로 정의를 `litzsim run FILE OUT [--no-audit]`에 넣고 두 빌드를 교대로 실행해 다시 잰다. 단계별 비용은 같은 실행의 JSON에서 `audit.commutation.work`와 `audit.modeSearch`를 읽는다. CLI 감사는 자연 전환의 횟수와 분할, 시각 미확정 구간, 수락 끝값의 최소 여유를 보고하지만 사건별 근 구간과 우미분은 내보내지 않는다. 실제 Litzio 비서 세션, 다른 CPU·운전점, 실기나 상용 시뮬레이터 파형은 확인 범위 밖이다. 감사 도입 전 main과의 이중루프 벅 비용 비교 및 동봉 CLI·상주 상태 경로의 감사 대조는 [감사 계측 PR의 결과](https://github.com/litzio/litzsim/pull/168)에 있다.
+마지막 명령은 독립 기준 해석기와 h, h/2, h/4에서 대조한다. BE의 근 탐색 비용은 시험 `general_root_search_stays_in_binary64_and_certifies_each_extinction_once`가 `buck` 예제의 감사 수로 지킨다(사건당 binary64 시험 풀이 25회 이하, 정확 시험 풀이와 순간 해 인증 각각 사건당 1회 이하, 출발 판정과 남은 구간의 정확 풀이 0회). 실행시간 표는 문서에 적은 회로 정의를 `litzsim run FILE OUT [--no-audit]`에 넣고 두 빌드를 교대로 실행해 다시 잰다. 단계별 비용은 같은 실행의 JSON에서 `audit.commutation.work`와 `audit.modeSearch`를 읽는다. CLI 감사는 자연 전환의 횟수와 분할, 시각 미확정 구간, 수락 끝값의 최소 여유를 보고하지만 사건별 근 구간과 우미분은 내보내지 않는다. 실제 Litzio 비서 세션, 다른 CPU·운전점, 실기나 상용 시뮬레이터 파형은 확인 범위 밖이다. 감사 도입 전 main과의 이중루프 벅 비용 비교 및 동봉 CLI·상주 상태 경로의 감사 대조는 [감사 계측 PR의 결과](https://github.com/litzio/litzsim/pull/168)에 있다.

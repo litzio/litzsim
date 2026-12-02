@@ -10,7 +10,10 @@ use std::f64::consts::TAU;
 
 #[path = "departure.rs"]
 mod departure;
+#[path = "trapezoidal_root.rs"]
+mod trapezoidal_root;
 pub(super) use departure::departure;
+pub(super) use trapezoidal_root::trapezoidal_event;
 
 fn q(v: f64) -> Q {
     Q::from_float(v).expect("finite circuit data")
@@ -256,33 +259,36 @@ impl SinePrefix {
             .fold(horizon, f64::min);
         end < self.until
     }
-    pub(super) fn frequency(ds: &[Device<'_>]) -> Option<f64> {
-        let mut freq = None;
-        for d in ds {
-            if d.storage().is_some() {
-                return None;
-            }
-            if let Kind::Sine(a, f) = d.kind
-                && a != 0.0
-                && f > 0.0
-                && freq.replace(f).is_some_and(|v| v != f)
-            {
-                return None;
-            }
-        }
-        freq
-    }
 }
+
+pub(super) fn single_frequency(ds: &[Device<'_>]) -> Option<f64> {
+    let mut freq = None;
+    for d in ds {
+        if let Kind::Sine(a, f) = d.kind
+            && a != 0.0
+            && f > 0.0
+            && freq.replace(f).is_some_and(|v| v != f)
+        {
+            return None;
+        }
+    }
+    freq
+}
+#[derive(Clone)]
 pub(super) struct Root {
     pub(super) lo: f64,
     pub(super) hi: f64,
     pub(super) branches: Vec<usize>,
     pub(super) arrival_changes: Vec<usize>,
     pub(super) left: Row,
+    // A general root proves the single rounding of each accepted coordinate.
+    // Its rational interpolation representative is not the algebraic root.
+    rounded_branches: Vec<usize>,
     elapsed: Q,
     display_time: f64,
     position: Option<SinePosition>,
     pub(super) right: Vec<f64>,
+    pub(super) slopes: Vec<f64>,
     // Exact shared phase coordinate and its signed cosine at a source event.
     phase: Option<(f64, Q, f64)>,
 }
@@ -293,11 +299,7 @@ impl Root {
         for d in devices {
             if let Some(storage) = d.storage() {
                 let value = self.storage(d).expect("storage coordinate");
-                matrix[d.branch()][n] = match storage.variable {
-                    Variable::Current if sample.h == 0.0 => -value,
-                    Variable::Current => q(storage.scale) / q(sample.h) * value,
-                    Variable::Voltage => -value,
-                };
+                matrix[d.branch()][n] = -storage.exact_history(sample, value);
             } else if let Some((value, _)) = self.advanced_source(d, sample.h) {
                 matrix[d.branch()][n] = -value;
             }
@@ -327,19 +329,27 @@ impl Root {
     }
     pub(super) fn storage(&self, d: &Device<'_>) -> Option<Q> {
         let s = d.storage()?;
-        Some(match s.variable {
+        let value = match s.variable {
             Variable::Current => self.left[d.branch()].clone(),
             Variable::Voltage => {
                 voltage(d, &self.left) - q(d.series_resistance) * &self.left[d.branch()]
             }
-        })
+        };
+        Some(self.coordinate(d, value))
+    }
+    fn coordinate(&self, d: &Device, v: Q) -> Q {
+        if self.rounded_branches.contains(&d.branch()) {
+            q(float(&v))
+        } else {
+            v
+        }
     }
     pub(super) fn source(&self, d: &Device<'_>) -> Option<(Q, Q)> {
         let Kind::Sine(a, f) = d.kind else {
             return None;
         };
         match &self.phase {
-            Some((freq, s, c)) if *freq == f => Some((q(a) * s, q(a) * q(*c))),
+            Some((freq, s, c)) if *freq == f => Some((self.coordinate(d, q(a) * s), q(a) * q(*c))),
             _ => {
                 // Only a constant source reaches an event without a phase.
                 let value =
@@ -355,12 +365,11 @@ impl Root {
 // a known quadrant using cos(x/2) = +/-sqrt((1+cos(x))/2). Outward integer
 // square roots bound the scalar value, including cancellation near zero.
 // Only this isolated single-frequency root uses higher precision.
-fn half_wave_cmp(u: &Q, target: &Q) -> std::cmp::Ordering {
+fn half_wave_interval(
+    u: &Q,
+    bits: usize,
+) -> (num_bigint::BigInt, num_bigint::BigInt, num_bigint::BigInt) {
     use num_bigint::BigInt;
-    if target.is_zero() {
-        return u.cmp(target);
-    }
-    // sin(2*pi*u) = cos(pi*(1/2-2*u)), with the latter argument in [0,1].
     let half = q(0.5);
     let mut angle = &half - u * q(2.0);
     let mut negative = Vec::new();
@@ -372,29 +381,38 @@ fn half_wave_cmp(u: &Q, target: &Q) -> std::cmp::Ordering {
             angle
         } * q(2.0);
     }
+    let scale: BigInt = BigInt::one() << bits;
+    let mut low = if angle == half {
+        BigInt::zero()
+    } else if angle.is_one() {
+        -&scale
+    } else {
+        scale.clone()
+    };
+    let mut high = low.clone();
+    for &negate in negative.iter().rev() {
+        let radicand = |value: &BigInt| ((&scale + value) * &scale) >> 1usize;
+        low = radicand(&low).sqrt();
+        let upper = radicand(&high);
+        high = upper.sqrt();
+        if &high * &high != upper {
+            high += 1;
+        }
+        if negate {
+            (low, high) = (-high, -low);
+        }
+    }
+    (low, high, scale)
+}
+
+fn half_wave_cmp(u: &Q, target: &Q) -> std::cmp::Ordering {
+    if target.is_zero() {
+        return u.cmp(target);
+    }
+    // sin(2*pi*u) = cos(pi*(1/2-2*u)), with the latter argument in [0,1].
     let mut bits = 80;
     loop {
-        let scale: BigInt = BigInt::one() << bits;
-        let mut low = if angle == half {
-            BigInt::zero()
-        } else if angle.is_one() {
-            -&scale
-        } else {
-            scale.clone()
-        };
-        let mut high = low.clone();
-        for &negate in negative.iter().rev() {
-            let radicand = |value: &BigInt| ((&scale + value) * &scale) >> 1usize;
-            low = radicand(&low).sqrt();
-            let upper = radicand(&high);
-            high = upper.sqrt();
-            if &high * &high != upper {
-                high += 1;
-            }
-            if negate {
-                (low, high) = (-high, -low);
-            }
-        }
+        let (low, high, scale) = half_wave_interval(u, bits);
         let target_scaled = target.numer() * &scale;
         let lower = (&low * target.denom()).cmp(&target_scaled);
         let upper = (&high * target.denom()).cmp(&target_scaled);
@@ -481,6 +499,36 @@ fn sine_exit(
     None
 }
 
+// A returned bound encloses the physical half-turn up to its first
+// representable upper time. A rounded grid endpoint alone does not
+// identify the side of the zero. The full mode still has to certify an exit.
+pub(super) fn line_zero_bound(start: f64, end: f64, frequency: f64) -> Option<f64> {
+    let half_turn = (end * frequency * 2.).round();
+    let estimate = half_turn / (2. * frequency);
+    if !estimate.is_finite() || !same_clock_time(estimate, end) || estimate <= start {
+        return None;
+    }
+    let t = q(half_turn) / (q(2.) * q(frequency));
+    let nearest = float(&t);
+    if !same_clock_time(nearest, end) {
+        return None;
+    }
+    let upper = if q(nearest) < t {
+        nearest.next_up()
+    } else {
+        nearest
+    };
+    let (_, hi, _) = sine_exit(
+        start,
+        upper,
+        frequency,
+        &Q::zero(),
+        half_turn.rem_euclid(2.) == 1.,
+        None,
+    )?;
+    Some(hi)
+}
+
 impl Expansion {
     fn exit_after(
         &self,
@@ -557,10 +605,12 @@ impl Expansion {
             arrival_changes: Vec::new(),
             left,
             elapsed,
+            rounded_branches: vec![],
             phase,
             display_time: lo + (hi - lo) * 0.5,
             position,
             right: Vec::new(),
+            slopes: Vec::new(),
         })
     }
 }
@@ -579,11 +629,19 @@ pub(super) enum EventError {
 /// can change, so both are part of the coefficient key.
 #[derive(Default)]
 pub(super) struct EventCache {
+    instant: Option<super::right_limit::instant::TrapezoidalInstant>,
     expansions: std::collections::BTreeMap<Vec<u64>, Expansion>,
     limits: std::collections::BTreeMap<(Vec<u64>, Vec<(Q, Q)>), (Vec<usize>, Vec<f64>)>,
 }
 
 impl EventCache {
+    pub(super) fn new(trapezoidal: bool) -> Self {
+        Self {
+            instant: trapezoidal.then(Default::default),
+            ..Self::default()
+        }
+    }
+
     // In the absence of storage, expand_from clears all sine RHS entries
     // before solving. Neither the interval length nor an earlier event's
     // source phase enters these DC and amplitude transfer coefficients.
@@ -775,7 +833,23 @@ fn resolve_mode(
             root.right.clone_from(right);
             return Ok(root);
         }
-        let root = certify_right(root, mode, size)?;
+        let root = if let Some(solver) = &mut cache.instant {
+            let mut physical = mode.to_vec();
+            let (out, _) = solver
+                .solve(&mut physical, size, Sample::step(at, at), Some(&root))
+                .map_err(EventError::RightLimit)?;
+            root.branches = physical
+                .iter()
+                .zip(mode)
+                .enumerate()
+                .filter_map(|(i, (r, l))| (r.conducting != l.conducting).then_some(i))
+                .collect();
+            root.right = out.values;
+            root.slopes = out.slopes;
+            root
+        } else {
+            certify_right(root, mode, size)?
+        };
         if let Some(k) = key {
             if cache.limits.len() >= 16 {
                 cache.limits.clear();
@@ -850,6 +924,25 @@ fn general_trial(
         },
         previous,
     )
+}
+
+pub(super) fn keeps_remainder(
+    devices: &[Device<'_>],
+    size: usize,
+    sample: Sample,
+    root: &Root,
+    work: &mut Work,
+) -> Option<bool> {
+    work.timed(|w| {
+        w.exact_solves += 1;
+        let x = trial_from(devices, size, sample, Some(root))?;
+        Some(
+            devices
+                .iter()
+                .filter(|d| switch_sign(d).is_some())
+                .all(|d| !margin(d, &x).is_negative()),
+        )
+    })
 }
 
 /// Exact sign of the frozen mode at `t`: whether every rectifier inequality
