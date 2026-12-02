@@ -84,7 +84,7 @@ impl Case {
                 supply: 120. * 2_f64.sqrt(),
                 period: 1. / 4000.,
                 cycles: 80,
-                step: 2.5e-6,
+                step: 1.25e-6,
                 esr: 0.,
                 series: 0.,
             },

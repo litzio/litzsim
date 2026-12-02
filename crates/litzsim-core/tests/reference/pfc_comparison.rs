@@ -9,10 +9,11 @@ use super::{
 use litzsim_core::{circuit::Document, solver::simulate_with_audit};
 use serde_json::json;
 
-const RIPPLE: usize = 2;
+// Fixed time resolution of the measurement, independent of the integration step.
+const EXTINCTION_LIMIT_S: f64 = 0.625e-6;
 const EXTINCTION: usize = 5;
 
-fn compare_line(case: Case, selected: impl Fn(usize) -> bool) {
+fn compare_line(case: Case, prepare_record: impl Fn(&mut Trace)) {
     let p = case.point();
     let truth = periodic_reference(case);
     let floor = relative_floor(case, &truth);
@@ -25,7 +26,7 @@ fn compare_line(case: Case, selected: impl Fn(usize) -> bool) {
         assert!(warnings.is_empty(), "{warnings:?}");
         let [line, link, inductor] = ["V_A", "C_V", "L_A"]
             .map(|name| wave.channels().iter().position(|c| c.name == name).unwrap());
-        let run = Trace {
+        let mut run = Trace {
             samples: wave.rows().map(|r| [r[0], -r[line], r[link]]).collect(),
             events: wave
                 .rows()
@@ -36,6 +37,7 @@ fn compare_line(case: Case, selected: impl Fn(usize) -> bool) {
                 .map(|w| w[1][0])
                 .collect(),
         };
+        prepare_record(&mut run);
         acceptance::assert_window(run.samples.iter().map(|r| r[0]), p.period * p.cycles as f64);
         let matched = signed_line(observe(case, run.samples.iter().map(|r| r[0])));
         let actual = quality(&run);
@@ -67,39 +69,44 @@ fn compare_line(case: Case, selected: impl Fn(usize) -> bool) {
             history[level]
         );
     }
-    let mut failures = vec![];
     for (j, name) in LABELS.into_iter().chain(["extinction"]).enumerate() {
+        let errors = history.map(|r| r[j]);
         let (budget, limit) = if j == EXTINCTION {
-            (truth.events.last().unwrap() * floor, p.step / 4.)
+            (truth.events.last().unwrap() * floor, EXTINCTION_LIMIT_S)
         } else {
             (floor, 0.01)
         };
-        let errors = history.map(|r| r[j]);
-        if selected(j) && !acceptance::passes(errors, budget, limit) {
-            failures.push((name, errors));
-        }
+        assert!(
+            acceptance::converges(errors, budget),
+            "{case:?} {name} convergence: {errors:?}, floor {budget}"
+        );
+        assert!(
+            errors[2] <= limit,
+            "{case:?} {name} finest error {} exceeds {limit}",
+            errors[2]
+        );
     }
-    assert!(failures.is_empty(), "{case:?} {failures:?}");
 }
 
 #[test]
-fn periodic_pfc_dcm_line_current_and_extinctions() {
-    compare_line(Case::LineDcm, |j| j != RIPPLE);
+fn periodic_pfc_dcm() {
+    compare_line(Case::LineDcm, |_| {});
 }
 
 #[test]
-#[ignore = "BE ripple error at 0.625 us is 1.23794%, above 1%"]
-fn periodic_pfc_dcm_output_ripple() {
-    compare_line(Case::LineDcm, |j| j == RIPPLE);
+fn periodic_pfc_mixed_ccm_dcm() {
+    compare_line(Case::LineMixed, |_| {});
 }
 
 #[test]
-fn periodic_pfc_mixed_ccm_dcm_line_current_and_ripple() {
-    compare_line(Case::LineMixed, |j| j != EXTINCTION);
-}
-
-#[test]
-#[ignore = "BE maximum extinction time error is 0.646306 us, above 0.625 us"]
-fn periodic_pfc_mixed_ccm_dcm_extinction_times() {
-    compare_line(Case::LineMixed, |j| j == EXTINCTION);
+#[should_panic(expected = "Vpp convergence")]
+fn corrupted_link_voltage_fails_ripple_convergence() {
+    compare_line(Case::LineDcm, |run| {
+        let midpoint = run
+            .samples
+            .iter_mut()
+            .find(|r| (r[0] - 0.010).abs() < 1e-15)
+            .expect("10 ms sample");
+        midpoint[2] += 20.;
+    });
 }
