@@ -645,6 +645,7 @@ fn event(
             position: None,
             right: vec![],
             slopes: vec![],
+            winding_slopes: vec![],
         };
         let mut controls = Vec::new();
         if l != r && !rounded.is_empty() {
@@ -704,7 +705,10 @@ pub(in crate::solver) fn trapezoidal_event(
             }
         };
         let at = coordinate(&root.left);
-        if controls.iter().any(|v| coordinate(v) != at) {
+        if !(super::super::cutsets::winding(d)
+            && super::super::cutsets::requires_coordinates(ds, n))
+            && controls.iter().any(|v| coordinate(v) != at)
+        {
             root.rounded_branches.push(d.branch());
         }
     }
@@ -775,5 +779,6 @@ pub(in crate::solver) fn trapezoidal_event(
         .collect();
     root.right = solution.values;
     root.slopes = solution.slopes;
+    root.winding_slopes = solution.winding_slopes;
     Some(root)
 }

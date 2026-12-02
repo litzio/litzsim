@@ -246,6 +246,7 @@ mod tests {
         for names in [["D1", "D2"], ["D2", "D1"]] {
             for labels in [[false, false], [false, true], [true, false], [true, true]] {
                 let make = |id, kind, p, n, branch, conducting| Device {
+                    winding_history: None,
                     id,
                     kind,
                     p,

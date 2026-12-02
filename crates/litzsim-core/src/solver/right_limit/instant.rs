@@ -223,6 +223,7 @@ pub(in crate::solver) struct TrapezoidalInstant {
 pub(in crate::solver) struct Solution {
     pub(in crate::solver) values: Vec<f64>,
     pub(in crate::solver) slopes: Vec<f64>,
+    pub(in crate::solver) winding_slopes: Row,
 }
 
 impl TrapezoidalInstant {
@@ -263,6 +264,9 @@ impl TrapezoidalInstant {
         time: f64,
         event: Option<&crate::solver::commutation::Root>,
     ) -> Result<Solution, Delegate> {
+        if crate::solver::cutsets::requires_coordinates(devices, n) {
+            return Err(Delegate::InductorCutset);
+        }
         let key = devices
             .iter()
             .filter_map(Device::mode_coefficient)
@@ -350,6 +354,7 @@ impl TrapezoidalInstant {
         Ok(Solution {
             values: evaluate(&plan.values)?,
             slopes: evaluate(&plan.slopes)?,
+            winding_slopes: Vec::new(),
         })
     }
 
@@ -419,6 +424,11 @@ fn exact_solution(
     }
     rectifiers::restore(devices, &reduced, &groups, &mut system.rhs, &series);
     Ok(Solution {
+        winding_slopes: if crate::solver::cutsets::requires_coordinates(devices, n) {
+            crate::solver::cutsets::Cuts::build(devices, n).slopes(devices, y)?
+        } else {
+            vec![]
+        },
         values: system.rhs,
         slopes,
     })

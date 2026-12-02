@@ -463,6 +463,7 @@ mod tests {
                     Some(n - 1)
                 };
                 Device {
+                    winding_history: None,
                     id,
                     kind,
                     p,

@@ -295,50 +295,6 @@ pub(super) enum Impedance {
 }
 
 impl System {
-    /// When an inductor is the only current path across a cut in the accepted
-    /// mode, KCL forces its exact current to zero, so any nonzero result is
-    /// roundoff regardless of its magnitude. This does not select conduction.
-    fn settle_cut_currents(&mut self, devices: &[Device<'_>]) {
-        let nodes = devices
-            .iter()
-            .filter_map(|d| d.branch)
-            .min()
-            .unwrap_or(self.rhs.len());
-        for (index, device) in devices.iter().enumerate() {
-            if !device
-                .storage()
-                .is_some_and(|s| s.variable == Variable::Current)
-            {
-                continue;
-            }
-            if self.rhs[device.branch()] == 0.0 {
-                continue;
-            }
-            let mut island: Vec<usize> = (0..=nodes).collect();
-            for (other, d) in devices.iter().enumerate() {
-                let open = d.is_open_switch()
-                    || matches!(
-                        d.kind,
-                        Kind::Voltmeter
-                            | Kind::Resistance {
-                                ohms: f64::INFINITY,
-                                ..
-                            }
-                    );
-                if other != index && !open {
-                    let a = super::component_root(&mut island, d.p.unwrap_or(nodes));
-                    let b = super::component_root(&mut island, d.n.unwrap_or(nodes));
-                    island[a] = b;
-                }
-            }
-            let p = super::component_root(&mut island, device.p.unwrap_or(nodes));
-            let n = super::component_root(&mut island, device.n.unwrap_or(nodes));
-            if p != n {
-                self.rhs[device.branch()] = 0.0;
-            }
-        }
-    }
-
     // Exact endpoints are emitted in device order by the selected candidate.
     // Trial solves may replace that scratch space, but never write a history.
     pub(super) fn accept_storage(
@@ -347,7 +303,11 @@ impl System {
         sample: Sample,
     ) -> Result<(), super::Error> {
         if sample.h > 0.0 {
-            self.settle_cut_currents(devices);
+            if let Some(x) = self.winding_solution.take() {
+                super::cutsets::accept(devices, &mut self.rhs, x)?;
+            } else {
+                self.singletons.settle(devices, &mut self.rhs);
+            }
         }
         let mut exact = self.exact_endpoints.drain(..).peekable();
         for (index, device) in devices.iter_mut().enumerate() {
@@ -570,6 +530,12 @@ pub(super) fn assemble_exact(
     };
     for device in devices {
         assemble(&mut matrix, device, sample);
+        if sample.h > 0.0
+            && let Some(history) = &device.winding_history
+        {
+            let n = matrix.rows.len();
+            matrix.rows[device.branch()][n] = -history.rhs(device, sample, &history.current);
+        }
     }
 }
 
@@ -596,13 +562,19 @@ impl Dynamics {
                     let Relation::Branch(branch) = relation else {
                         return;
                     };
-                    states[branch.index] = branch.initial_states(
+                    let state = branch.initial_states(
                         sample.time,
                         n,
                         event.map(|root| (root, device)),
                         &mut initial,
                         &mut terms,
                     );
+                    if event.is_none()
+                        && let (Some(k), Some(h)) = (state, &device.winding_history)
+                    {
+                        initial[k] = h.current.clone();
+                    }
+                    states[branch.index] = state;
                 });
             }
         }

@@ -4,6 +4,7 @@ mod audit;
 mod commutation;
 mod constitutive;
 mod control;
+mod cutsets;
 mod mode_search;
 mod natural;
 mod potential;
@@ -353,7 +354,7 @@ fn simulate_kernel(
         };
         if time == 0.0 && trapezoidal {
             system.accept_storage(&mut devices, sample)?;
-            natural.restart(&mut devices, &mut system, sample, None)?;
+            natural.restart_from_accepted_storage(&mut devices, &mut system, sample, None)?;
             if let Some(a) = &mut audit {
                 a.observe_instant(&devices, &system.rhs, None, sample);
             }
@@ -410,7 +411,12 @@ fn simulate_kernel(
                 )?;
                 if trapezoidal {
                     system.accept_storage(&mut devices, sample)?;
-                    natural.restart(&mut devices, &mut system, sample, None)?;
+                    natural.restart_from_accepted_storage(
+                        &mut devices,
+                        &mut system,
+                        sample,
+                        None,
+                    )?;
                     if let Some(a) = &mut audit {
                         a.observe_instant(&devices, &system.rhs, None, sample);
                     }
@@ -751,6 +757,7 @@ fn solve_selected(
     let groups = rectifiers::groups(devices);
     let mut reduced = rectifiers::reduce(devices, &groups);
     system.exact_endpoints.clear();
+    system.winding_solution = None;
     let derivatives = mode_search::select(
         &mut reduced,
         system,
@@ -1481,6 +1488,7 @@ enum Gate {
 
 #[derive(Clone)]
 struct Device<'a> {
+    winding_history: Option<std::sync::Arc<cutsets::History>>,
     id: &'a str,
     kind: Kind,
     p: Node,
@@ -1710,6 +1718,7 @@ fn assemble<'a>(
             ..Default::default()
         };
         devices.push(Device {
+            winding_history: None,
             id,
             kind,
             p: pin_node(id.as_str(), p),
@@ -1933,6 +1942,7 @@ fn solve_fixed(
 ) -> Result<Vec<right_limit::Row>, Error> {
     search.choices(devices);
     system.exact_endpoints.clear();
+    system.winding_solution = None;
     let confirmed = std::mem::take(&mut system.confirmed);
     let seeded = std::mem::take(&mut system.seeded);
     system.exact = false;
@@ -1979,6 +1989,10 @@ fn solve_fixed(
             .iter()
             .any(|d| d.needs_exact_endpoint(sample, &system.rhs))
         {
+            mna_candidate = true;
+            break;
+        }
+        if cutsets::requires_coordinates(devices, system.rhs.len()) {
             mna_candidate = true;
             break;
         }
@@ -2212,6 +2226,8 @@ fn node(x: &[f64], index: Node) -> f64 {
 
 struct System {
     exact_endpoints: Vec<(usize, f64)>,
+    winding_solution: Option<cutsets::Endpoint>,
+    singletons: cutsets::SingletonCuts,
     contracted_nodes: Vec<usize>,
     uniqueness: BTreeMap<Vec<Impedance>, bool>,
     rectifiers: Option<Vec<rectifiers::Group>>,
@@ -2232,6 +2248,8 @@ impl System {
     fn new(size: usize) -> Self {
         Self {
             exact_endpoints: Vec::new(),
+            winding_solution: None,
+            singletons: Default::default(),
             contracted_nodes: Vec::new(),
             uniqueness: BTreeMap::new(),
             rectifiers: None,
