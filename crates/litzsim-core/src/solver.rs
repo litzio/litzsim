@@ -1904,7 +1904,7 @@ fn solve_sample(
         groups
     });
     let result = if groups.is_empty() {
-        solve_fixed(devices, system, sample, turned_on, &groups, &mut search)
+        solve_fixed(devices, system, sample, turned_on, &groups, &mut search).map(drop)
     } else {
         let mut reduced = rectifiers::reduce(devices, &groups);
         solve_fixed(
@@ -1915,8 +1915,8 @@ fn solve_sample(
             &groups,
             &mut search,
         )
-        .map(|()| {
-            rectifiers::restore(devices, &reduced, &groups, &mut system.rhs, &[]);
+        .map(|series| {
+            rectifiers::restore(devices, &reduced, &groups, &mut system.rhs, &series);
         })
     };
     system.rectifiers = Some(groups);
@@ -1930,7 +1930,7 @@ fn solve_fixed(
     turned_on: bool,
     rectifiers: &[rectifiers::Group],
     search: &mut audit::Search<'_>,
-) -> Result<(), Error> {
+) -> Result<Vec<right_limit::Row>, Error> {
     search.choices(devices);
     system.exact_endpoints.clear();
     let confirmed = std::mem::take(&mut system.confirmed);
@@ -1996,10 +1996,10 @@ fn solve_fixed(
             })
             .collect();
         search.ties(ties.len());
-        if sample.time != 0.0 && ties.is_empty() {
+        if sample.time != 0.0 && ties.is_empty() && (sample.h > 0.0 || rectifiers.is_empty()) {
             search.outcome(SearchOutcome::StrictMargins);
             search.accept_f64(devices, sample, &system.rhs, false);
-            return Ok(());
+            return Ok(Vec::new());
         }
         // Inside the tie band a binary64 sign is only a candidate. Passivity
         // fixes the recorded values; the exact rows of this mode must still
@@ -2025,7 +2025,7 @@ fn solve_fixed(
         {
             search.outcome(SearchOutcome::UniqueStep);
             search.accept_f64(devices, sample, &system.rhs, true);
-            return Ok(());
+            return Ok(Vec::new());
         }
         mna_candidate = true;
         break;
@@ -2040,7 +2040,6 @@ fn solve_fixed(
         failed_column,
         None,
     )
-    .map(drop)
 }
 
 fn voltage_loop_error(devices: &[Device<'_>], ids: &[&str], time: f64) -> Error {
