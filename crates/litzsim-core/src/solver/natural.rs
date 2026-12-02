@@ -5,12 +5,31 @@
 //! endpoint is either the discrete complementarity solution of its interval
 //! or the state restored from a localized event. Nothing here ends a run
 //! except the diagnostics of those two solves.
+//!
+//! A mode whose margins have a confirmed form leaves at the exact root of
+//! its event equality (`commutation::event_sequence`). Any other mode is
+//! bracketed by binary64 trials of the frozen mode: `lo` still keeps every
+//! margin and `hi` violates one. Both are then ordinary boundaries of the
+//! timeline. `lo` is accepted like a grid point, and the complementarity
+//! step from `lo` to `hi` switches the mode.
 use super::commutation::{self, Root, SinePrefix};
 use super::{
     Clock, Device, Error, Kind, SWITCH_EPSILON, Sample, SearchOutcome, System, audit, constitutive,
-    rectifiers, right_limit, solve_edge, solve_sample, solve_selected, switch_sign,
+    rectifiers, right_limit, same_clock_time, solve_edge, solve_sample, solve_selected,
+    switch_sign, within_relative_tie,
 };
 use num_traits::Signed;
+use std::collections::BTreeSet;
+
+/// Width at which the bracket of a general exit stops narrowing.
+///
+/// The displayed transition must agree with an independent root of the same
+/// discrete margin within 1 ps. Both witnesses enclose that root, so each is
+/// within the bracket width of it. A quarter of the limit leaves the rest
+/// to the rounding of the trial solves near the root and of the reference.
+/// Where adjacent binary64 times are farther apart than this (beyond about
+/// 2000 s), the search stops at that resolution instead.
+const ROOT_TIME_TOLERANCE: f64 = 0.25e-12;
 
 /// How the state at the next boundary is obtained.
 enum Arrival {
@@ -27,10 +46,33 @@ enum Frozen {
     Strict,
     /// Admissible, but a capacitor endpoint needs the exact update.
     Recompute,
-    /// No violated margin, but one inside the tie band.
-    Tied,
-    /// A violated margin, a changed parallel path or singular rows.
+    /// No binary64 sign: a margin inside the tie band, a parallel path
+    /// whose carrier only the exact representative current decides, or rows
+    /// without a finite binary64 solution, as around a floating potential.
+    Undecided,
+    /// A margin beyond the tie band on the forbidden side.
     Violated,
+}
+
+/// Sign of the departure mode at a trial time.
+enum Side {
+    /// Every margin is outside the tie band: the binary64 solve is accepted.
+    Strict,
+    /// Every margin is admissible, by the exact rows where binary64 ties.
+    Admissible,
+    Violated,
+    Unknown,
+}
+
+/// A boundary placed by the endpoint signs of a general margin.
+struct Split {
+    /// The upper witness, reached by the complementarity step that leaves
+    /// the departure mode. Otherwise the lower witness, which keeps it.
+    upper: bool,
+    /// Strictly inside the scheduled interval.
+    internal: bool,
+    /// Physical branches switched by the arriving step.
+    changed: usize,
 }
 
 pub(super) struct Natural<'a> {
@@ -54,8 +96,20 @@ pub(super) struct Natural<'a> {
     key: Vec<u64>,
     /// The exact rows admitted the departure mode at the planned endpoint.
     confirmed: bool,
+    /// Their certificate, for the solve that accepts that endpoint.
+    prepared: Option<right_limit::Prepared>,
     /// The departure mode stays admissible up to the planned endpoint.
     kept: bool,
+    /// The boundary being reached is a witness of a general exit.
+    split: Option<Split>,
+    /// Upper witness that the mode kept at the lower one has yet to reach.
+    pending: Option<f64>,
+    /// Modes found without a confirmed form. Their topology decides it for
+    /// every state and resistance but isolated ones, and there the general
+    /// bracket still finds the single exit of an affine margin.
+    formless: BTreeSet<Vec<u64>>,
+    /// Search cost since the last accepted sample.
+    work: audit::CommutationWork,
 }
 
 /// Counts of one planned departure for the caller's row and audit.
@@ -87,13 +141,19 @@ impl<'a> Natural<'a> {
             touched: Vec::new(),
             key: Vec::new(),
             confirmed: false,
+            prepared: None,
             kept: false,
+            split: None,
+            pending: None,
+            formless: BTreeSet::new(),
+            work: audit::CommutationWork::default(),
         }
     }
 
-    /// A localized event owns this boundary and its two sides.
+    /// This boundary has its own right-limit solve: a localized event or a
+    /// witness of a general exit.
     pub(super) fn at_event(&self) -> bool {
-        matches!(self.arrival, Arrival::Events)
+        matches!(self.arrival, Arrival::Events) || self.split.is_some()
     }
 
     /// Accept the electrical left state of the boundary chosen by `plan`.
@@ -107,6 +167,9 @@ impl<'a> Natural<'a> {
     ) -> Result<(), Error> {
         self.departure.clear();
         self.departure.extend(devices.iter().map(|d| d.conducting));
+        if let Some(a) = audit {
+            a.commutation.work.absorb(&mut self.work);
+        }
         match self.arrival {
             Arrival::Events => {
                 let first = &self.events[0];
@@ -129,11 +192,13 @@ impl<'a> Natural<'a> {
             Arrival::Presolved => std::mem::swap(&mut system.rhs, &mut self.ahead.rhs),
             Arrival::Complementarity => {
                 match self.history.take() {
-                    Some(root) => {
-                        solve_selected(devices, system, clocks, sample, Some(&root), audit)?
-                    }
+                    Some(root) => self.work.remainder.timed(|_| {
+                        solve_selected(devices, system, clocks, sample, Some(&root), audit)
+                    })?,
                     None => {
                         system.confirmed = std::mem::take(&mut self.confirmed);
+                        system.prepared = self.prepared.take();
+                        let started = std::time::Instant::now();
                         solve_sample(
                             devices,
                             system,
@@ -141,22 +206,30 @@ impl<'a> Natural<'a> {
                             sample,
                             audit::Phase::accepted(sample),
                             audit,
-                        )?
+                        )?;
+                        if self.split.as_ref().is_some_and(|s| s.upper) {
+                            self.work.short_interval.calls += 1;
+                            self.work.short_interval.time_s += started.elapsed().as_secs_f64();
+                        }
                     }
                 }
-                // Without a localized event a changed endpoint mode quantizes
-                // the transition to this boundary: report the interval. While
-                // the departure mode is still admissible there, the selector
-                // only relabeled exactly tied or floating branches.
                 let changed = devices
                     .iter()
                     .zip(&self.departure)
                     .filter(|(d, on)| d.conducting != **on)
                     .count();
-                if sample.h > 0.0
+                if let Some(split) = &mut self.split {
+                    // The witnesses localized this change within their width.
+                    split.changed = changed;
+                } else if sample.h > 0.0
                     && (self.unresolved || (changed != 0 && !self.kept))
                     && let Some(a) = audit
                 {
+                    // Without a localized event a changed endpoint mode
+                    // quantizes the transition to this boundary: report the
+                    // interval. While the departure mode is still admissible
+                    // there, the selector only relabeled exactly tied or
+                    // floating branches.
                     a.unresolved(sample.interval_start, sample.time, changed);
                 }
             }
@@ -182,18 +255,75 @@ impl<'a> Natural<'a> {
             interior: (time + next) / 2.0,
             interval_start: time,
         };
-        let events = if self.at_event() {
+        let events = if matches!(self.arrival, Arrival::Events) {
             self.events.as_slice()
         } else {
             &[]
         };
-        let visible = switching
+        let mut visible = switching
             || events.iter().any(|e| !e.branches.is_empty())
             || events
                 .first()
                 .zip(events.last())
                 .is_some_and(|(first, last)| first.left_differs(&last.right));
-        if switching {
+        if let Some(split) = self.split.take() {
+            // A witness of a general exit is an ordinary boundary with its
+            // own right limit. Without a command its accepted mode already
+            // is the candidate that a commanded edge seeds by a short step.
+            self.scratch.clone_from_slice(devices);
+            self.ahead.rhs.clone_from(&system.rhs);
+            let started = std::time::Instant::now();
+            let solved = if switching {
+                solve_edge(devices, system, clocks, limit, next, None, audit)
+            } else {
+                system.seeded = true;
+                solve_sample(
+                    devices,
+                    system,
+                    clocks,
+                    limit,
+                    audit::Phase::Boundary,
+                    audit,
+                )
+            };
+            self.work.event_limit.calls += 1;
+            self.work.event_limit.time_s += started.elapsed().as_secs_f64();
+            let mut changed = split.changed;
+            match solved {
+                Ok(()) => {
+                    let switched = devices
+                        .iter()
+                        .zip(&self.scratch)
+                        .filter(|(d, left)| d.conducting != left.conducting)
+                        .count();
+                    // Where binary64 rows solve the right limit, the stored
+                    // state determines every unknown: the left values obey
+                    // the same equations and the two sides are one row.
+                    visible |=
+                        switched != 0 || (system.exact && differs(&self.ahead.rhs, &system.rhs));
+                    if !switching {
+                        changed += switched;
+                    }
+                }
+                Err(error) if switching => return Err(error),
+                Err(_) => {
+                    // The accepted left state stands without a certified
+                    // instantaneous solution, as at a grid point.
+                    devices.clone_from_slice(&self.scratch);
+                    system.rhs.clone_from(&self.ahead.rhs);
+                    system.exact_endpoints.clear();
+                    if let Some(a) = audit {
+                        a.unresolved(time, time, 0);
+                    }
+                }
+            }
+            if changed != 0 {
+                self.pending = None;
+            }
+            if let Some(a) = audit {
+                a.split(split.internal, changed);
+            }
+        } else if switching {
             solve_edge(devices, system, clocks, limit, next, events.last(), audit)?;
         } else if let Some(last) = events.last() {
             for e in events {
@@ -231,13 +361,15 @@ impl<'a> Natural<'a> {
         instant: bool,
         audit: &mut Option<audit::Collector>,
     ) -> Plan {
-        let resumed = self.at_event() && !switching;
+        let resumed = matches!(self.arrival, Arrival::Events) && !switching;
+        let witness = self.pending.take().filter(|_| !switching);
         if !resumed {
             self.origin = time;
             self.events.clear();
         }
         self.arrival = Arrival::Complementarity;
         self.confirmed = false;
+        self.prepared = None;
         self.kept = false;
         self.proposed = next;
         self.unresolved = false;
@@ -253,106 +385,308 @@ impl<'a> Natural<'a> {
             // An event's right limit is exact. Only its ties need the
             // discrete expansion before the remainder departs.
             if !strict(devices, &system.rhs) {
-                commutation::departure(devices, system, time, self.events.last());
+                commutation::departure(
+                    devices,
+                    system,
+                    time,
+                    self.events.last(),
+                    false,
+                    &mut self.work.departure,
+                );
             }
-        } else {
-            let mut decided = false;
-            loop {
-                let clear = self
-                    .prefix
-                    .as_mut()
-                    .is_none_or(|(f, p)| p.excludes(devices, size, time, end, *f));
-                if clear {
-                    // A root inside the stop tie leaves the stop itself admissible.
-                    let tie = end != next
-                        && !matches!(
-                            self.frozen(devices, Sample::step(end, time), false, audit),
-                            Frozen::Strict
-                        );
+            let resume = self.events.last();
+            let found = commutation::event_sequence(
+                devices,
+                size,
+                self.origin,
+                end,
+                resume,
+                &mut self.work,
+            );
+            match found {
+                Ok(Some(batch)) if !batch.is_empty() => {
+                    plan.time = batch[0].display(next);
+                    self.events = batch;
+                    self.arrival = Arrival::Events;
+                    return plan;
+                }
+                // The mode entered by the event has no confirmed form. Its
+                // exits are those of an ordinary interval from that state.
+                Ok(None) => {
+                    self.origin = time;
+                    self.events.clear();
+                }
+                other => {
+                    // No further event: the remainder is one complementarity
+                    // solve from the exact state of the last one. A failed
+                    // event certificate leaves the transition undetermined.
+                    self.unresolved = other.is_err();
+                    self.kept = !self.unresolved
+                        && commutation::admissible_at(
+                            devices,
+                            size,
+                            self.origin,
+                            next,
+                            resume,
+                            &mut self.work.remainder,
+                        ) == Some(true);
+                    self.history = self.events.pop();
+                    self.events.clear();
+                    return plan;
+                }
+            }
+        }
+        if let Some(hi) = witness
+            && time < hi
+            && hi <= next
+            && matches!(self.side(devices, size, time, hi, audit), Side::Violated)
+        {
+            // The mode kept at the lower witness leaves by the upper one in
+            // its new history as well: the step between them switches it.
+            plan.time = hi;
+            self.split = Some(Split {
+                upper: true,
+                internal: hi != next,
+                changed: 0,
+            });
+            return plan;
+        }
+        // Otherwise that trial is discarded and the interval proceeds as usual.
+        let mut decided = false;
+        let mut held;
+        loop {
+            held = None;
+            let clear = self
+                .prefix
+                .as_mut()
+                .is_none_or(|(f, p)| p.excludes(devices, size, time, end, *f));
+            if clear {
+                // A root inside the stop tie leaves the stop itself
+                // admissible. Only the exact coordinate of a confirmed form
+                // can lie in that tie.
+                let tie = end != next
+                    && !self.formless.contains(mode_key(devices, &mut self.key))
+                    && !matches!(
+                        self.frozen(devices, Sample::step(end, time), false, audit),
+                        Frozen::Strict
+                    );
+                if !tie {
                     let sample = Sample::step(next, time);
-                    match self.frozen(devices, sample, true, audit) {
-                        Frozen::Strict if !tie => {
+                    let outcome = self.frozen(devices, sample, true, audit);
+                    match outcome {
+                        Frozen::Strict => {
                             self.arrival = Arrival::Presolved;
                             return plan;
                         }
-                        Frozen::Recompute if !tie => return plan,
-                        Frozen::Tied if !tie && self.touches(devices, &system.rhs, sample) => {
+                        Frozen::Recompute => return plan,
+                        Frozen::Undecided
+                            if self.touches(devices, &system.rhs, sample, audit.is_some()) =>
+                        {
                             self.confirmed = true;
                             self.kept = true;
                             return plan;
                         }
-                        _ => {}
+                        _ => held = Some(outcome),
                     }
                 }
-                // The departure mode does not survive the interval. It is the
-                // discrete departure if its start margins are strict in the
-                // start constraints; a positive endpoint equals those only
-                // when the constraints determine every unknown.
-                if decided
-                    || (strict(devices, &system.rhs)
-                        && (instant || system.unique_step(devices, &[], Sample::step(time, time))))
-                {
-                    break;
+            }
+            // The departure mode does not survive the interval. It is the
+            // discrete departure if its start margins are strict in the
+            // start constraints; a positive endpoint equals those only
+            // when the constraints determine every unknown.
+            if decided
+                || (strict(devices, &system.rhs)
+                    && (instant || system.unique_step(devices, &[], Sample::step(time, time))))
+            {
+                break;
+            }
+            decided = true;
+            let before: Vec<_> = devices.iter().map(|d| d.conducting).collect();
+            let settled = strict(devices, &system.rhs);
+            let work = &mut self.work.departure;
+            if !commutation::departure(devices, system, time, None, settled, work) {
+                break;
+            }
+            plan.departed = devices
+                .iter()
+                .zip(before)
+                .filter(|(d, on)| d.conducting != *on)
+                .count();
+        }
+        if !self.formless.contains(mode_key(devices, &mut self.key)) {
+            let found =
+                commutation::event_sequence(devices, size, self.origin, end, None, &mut self.work);
+            match found {
+                Ok(Some(batch)) if !batch.is_empty() => {
+                    plan.time = batch[0].display(next);
+                    self.events = batch;
+                    self.arrival = Arrival::Events;
+                    return plan;
                 }
-                decided = true;
-                let before: Vec<_> = devices.iter().map(|d| d.conducting).collect();
-                if !commutation::departure(devices, system, time, None) {
-                    break;
+                Ok(Some(_)) => {
+                    self.kept = commutation::admissible_at(
+                        devices,
+                        size,
+                        self.origin,
+                        next,
+                        None,
+                        &mut self.work.remainder,
+                    ) == Some(true);
+                    return plan;
                 }
-                plan.departed = devices
-                    .iter()
-                    .zip(before)
-                    .filter(|(d, on)| d.conducting != *on)
-                    .count();
+                Ok(None) => {
+                    mode_key(devices, &mut self.key);
+                    self.formless.insert(self.key.clone());
+                    // The stop tie was observed for a form that does not exist.
+                    held = None;
+                }
+                Err(_) => {
+                    self.unresolved = true;
+                    return plan;
+                }
             }
         }
-        let resume = if resumed { self.events.last() } else { None };
-        let found =
-            commutation::event_sequence(devices, size, self.origin, end, &system.rhs, resume);
-        self.kept = matches!(&found, Ok(batch) if batch.is_empty())
-            && commutation::admissible_at(devices, size, self.origin, next, resume);
-        // A general exit must consume a strictly later binary64 time. When
-        // its lower witness does not, the step to its upper witness may.
-        let found = match found {
-            Ok(batch)
-                if batch
-                    .first()
-                    .is_some_and(|r| r.endpoint_signs && r.display(next) <= time) =>
-            {
-                commutation::close(devices, size, self.origin, &batch[0], resume)
-                    .map(|root| vec![root])
-            }
-            found => found,
-        };
-        match found {
-            Ok(batch)
-                if batch
-                    .first()
-                    .is_some_and(|r| !r.endpoint_signs || r.display(next) > time) =>
-            {
-                plan.time = batch[0].display(next);
-                self.events = batch;
-                self.arrival = Arrival::Events;
-            }
-            other => {
-                // No certified event: the whole interval is one complementarity
-                // solve from the last accepted state. An unordered overlap, a
-                // bracket without progress or a failed event certificate
-                // leaves the transition time undetermined.
-                self.unresolved = !matches!(&other, Ok(batch) if batch.is_empty());
-                self.history = if resumed { self.events.pop() } else { None };
-                self.events.clear();
-            }
-        }
+        let started = std::time::Instant::now();
+        self.work.root_search.calls += 1;
+        self.bracket(devices, system, time, next, held, &mut plan, audit);
+        self.work.root_search.time_s += started.elapsed().as_secs_f64();
         plan
+    }
+
+    /// Bracket the first exit of a departure mode without a confirmed form
+    /// by the signs of its frozen trials, down to `ROOT_TIME_TOLERANCE`.
+    /// Its lower witness becomes the next boundary; the upper one waits in
+    /// `pending`. `held` is the outcome already observed at `next`.
+    fn bracket(
+        &mut self,
+        devices: &[Device<'a>],
+        system: &System,
+        time: f64,
+        next: f64,
+        held: Option<Frozen>,
+        plan: &mut Plan,
+        audit: &mut Option<audit::Collector>,
+    ) {
+        let size = system.rhs.len();
+        let sample = Sample::step(next, time);
+        let outcome = held.unwrap_or_else(|| self.frozen(devices, sample, true, audit));
+        let side = match outcome {
+            Frozen::Strict => {
+                self.arrival = Arrival::Presolved;
+                return;
+            }
+            Frozen::Recompute => return,
+            Frozen::Undecided if self.touches(devices, &system.rhs, sample, audit.is_some()) => {
+                self.confirmed = true;
+                self.kept = true;
+                return;
+            }
+            Frozen::Undecided => self.exact_side(devices, size, time, next),
+            Frozen::Violated => Side::Violated,
+        };
+        match side {
+            Side::Violated => {}
+            // No exit by the endpoint signs. A margin that only reaches zero
+            // at the end is a contact: the endpoint is still solved as a
+            // complementarity problem.
+            Side::Strict | Side::Admissible => {
+                self.kept = true;
+                return;
+            }
+            Side::Unknown => return,
+        }
+        let (mut lo, mut hi) = (time, next);
+        let mut presolved = false;
+        while hi - lo > ROOT_TIME_TOLERANCE {
+            let t = lo + (hi - lo) / 2.0;
+            if t <= lo || t >= hi {
+                break;
+            }
+            match self.side(devices, size, time, t, audit) {
+                Side::Strict => (lo, presolved) = (t, true),
+                Side::Admissible => (lo, presolved) = (t, false),
+                Side::Violated => hi = t,
+                // Without a sign there is no bracket: the interval is one
+                // complementarity solve, reported if its mode changes.
+                Side::Unknown => return,
+            }
+        }
+        // A boundary must be a distinct clock time.
+        let hi = if same_clock_time(hi, next) { next } else { hi };
+        if lo > time && !same_clock_time(lo, time) && !same_clock_time(lo, next) {
+            plan.time = lo;
+            self.pending = Some(hi);
+            self.split = Some(Split {
+                upper: false,
+                internal: true,
+                changed: 0,
+            });
+            if presolved
+                && matches!(
+                    self.frozen(devices, Sample::step(lo, time), true, audit),
+                    Frozen::Strict
+                )
+            {
+                self.arrival = Arrival::Presolved;
+            } else {
+                self.kept = true;
+            }
+        } else if !same_clock_time(hi, time) {
+            // Nothing separates the lower witness from the accepted state or
+            // from the scheduled boundary. The step to the upper one closes
+            // the exit.
+            plan.time = hi;
+            self.split = Some(Split {
+                upper: true,
+                internal: hi != next,
+                changed: 0,
+            });
+        }
+        // Otherwise the exit is closer than the clock resolves: the whole
+        // interval is one complementarity solve, reported by `arrive`.
+    }
+
+    /// Sign of the departure mode kept from `time` to `t`. A binary64 margin
+    /// outside the tie band is a sign; otherwise the exact rows decide.
+    fn side(
+        &mut self,
+        devices: &[Device<'a>],
+        size: usize,
+        time: f64,
+        t: f64,
+        audit: &mut Option<audit::Collector>,
+    ) -> Side {
+        self.work.root_search.f64_solves += 1;
+        match self.frozen(devices, Sample::step(t, time), false, audit) {
+            Frozen::Strict => Side::Strict,
+            Frozen::Recompute => Side::Admissible,
+            Frozen::Violated => Side::Violated,
+            Frozen::Undecided => self.exact_side(devices, size, time, t),
+        }
+    }
+
+    fn exact_side(&mut self, devices: &[Device<'a>], size: usize, time: f64, t: f64) -> Side {
+        let work = &mut self.work.root_search;
+        match commutation::admissible_at(devices, size, time, t, None, work) {
+            Some(true) => Side::Admissible,
+            Some(false) => Side::Violated,
+            None => Side::Unknown,
+        }
     }
 
     /// The departure mode ends inside the tie band without leaving it: the
     /// exact rows admit every margin, and a margin that is exactly zero at
     /// the end had no strictly positive start. A contact or an identically
     /// zero margin is not an exit; the endpoint is still solved and
-    /// confirmed as a complementarity problem.
-    fn touches(&mut self, devices: &[Device<'a>], start: &[f64], sample: Sample) -> bool {
+    /// confirmed as a complementarity problem. `observe` keeps the exact
+    /// rows that the audit of the accepting solve reads.
+    fn touches(
+        &mut self,
+        devices: &[Device<'a>],
+        start: &[f64],
+        sample: Sample,
+        observe: bool,
+    ) -> bool {
         // The verdict is a function of these inputs alone. A circuit resting
         // at a tie repeats them at every step.
         self.key.clear();
@@ -386,7 +720,11 @@ impl<'a> Natural<'a> {
         let reduced = (!groups.is_empty()).then(|| rectifiers::reduce(devices, &groups));
         let mode = reduced.as_deref().unwrap_or(devices);
         let grouped = |j| groups.iter().any(|g| g.contains(j));
-        let touches = match right_limit::candidate_at(mode, &mut self.ahead, sample, false, None) {
+        let started = std::time::Instant::now();
+        self.work.tie_check.calls += 1;
+        self.work.tie_check.exact_solves += 1;
+        let candidate = right_limit::candidate_at(mode, &mut self.ahead, sample, observe, None);
+        let touches = match &candidate {
             right_limit::Candidate::Valid { derivatives, .. } => {
                 groups
                     .iter()
@@ -403,10 +741,21 @@ impl<'a> Natural<'a> {
             }
             _ => false,
         };
-        self.ahead.rectifiers = Some(groups);
+        self.work.tie_check.time_s += started.elapsed().as_secs_f64();
         if touches {
+            // The accepting solve certifies this same mode first.
+            self.prepared = Some(right_limit::Prepared {
+                sample: right_limit::Prepared::key(sample),
+                labels: mode
+                    .iter()
+                    .filter(|d| switch_sign(d).is_some())
+                    .map(|d| d.conducting)
+                    .collect(),
+                candidate,
+            });
             std::mem::swap(&mut self.touched, &mut self.key);
         }
+        self.ahead.rectifiers = Some(groups);
         touches
     }
 
@@ -445,13 +794,13 @@ impl<'a> Natural<'a> {
         search.snapshot(system);
         search.elimination();
         let mut result = if system.solve().is_err() || system.rhs.iter().any(|v| !v.is_finite()) {
-            Frozen::Violated
+            Frozen::Undecided
         } else if let Some(least) = least_margin(mode, &system.rhs).filter(|m| *m <= SWITCH_EPSILON)
         {
             if least < -SWITCH_EPSILON {
                 Frozen::Violated
             } else {
-                Frozen::Tied
+                Frozen::Undecided
             }
         } else if mode
             .iter()
@@ -476,7 +825,7 @@ impl<'a> Natural<'a> {
             });
             if !kept {
                 // The exact representative current decides the paths.
-                result = Frozen::Tied;
+                result = Frozen::Undecided;
             }
         }
         system.rectifiers = Some(groups);
@@ -485,6 +834,34 @@ impl<'a> Natural<'a> {
         }
         result
     }
+}
+
+/// The structure that decides whether a frozen mode has a confirmed form:
+/// its switch states and which commanded resistances are open.
+fn mode_key<'k>(devices: &[Device<'_>], key: &'k mut Vec<u64>) -> &'k Vec<u64> {
+    key.clear();
+    for d in devices {
+        match d.kind {
+            Kind::Resistance {
+                ohms,
+                input: Some(_),
+            } => key.push(u64::from(ohms.is_finite())),
+            Kind::Diode | Kind::Nmos(_) | Kind::TimedSwitch(_) => {
+                key.push(u64::from(d.driven) * 2 + u64::from(d.conducting));
+            }
+            _ => {}
+        }
+    }
+    key
+}
+
+/// The exact right limit of a boundary differs from its binary64 left values
+/// beyond the tie band and the relative resolution of one solve.
+fn differs(left: &[f64], right: &[f64]) -> bool {
+    left.iter().zip(right).any(|(a, b)| {
+        let difference = (a - b).abs();
+        difference > SWITCH_EPSILON && !within_relative_tie(difference, a.abs().max(b.abs()))
+    })
 }
 
 /// Oriented conducting current or blocking reverse voltage of a rectifier.

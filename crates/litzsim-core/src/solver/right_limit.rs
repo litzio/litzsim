@@ -119,6 +119,20 @@ pub(super) enum Candidate {
     },
 }
 
+/// A candidate handed from the planner of a step to its accepting solve.
+pub(super) struct Prepared {
+    pub(super) sample: (u64, u64),
+    /// Conduction of every selectable branch, in device order.
+    pub(super) labels: Vec<bool>,
+    pub(super) candidate: Candidate,
+}
+
+impl Prepared {
+    pub(super) fn key(sample: Sample) -> (u64, u64) {
+        (sample.time.to_bits(), sample.h.to_bits())
+    }
+}
+
 pub(super) fn candidate_at(
     devices: &[Device<'_>],
     system: &mut System,

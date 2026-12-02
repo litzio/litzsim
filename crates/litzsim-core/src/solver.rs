@@ -689,6 +689,8 @@ fn solve_edge(
             d.driven = driven;
             d.conducting = conducting;
         }
+    } else {
+        system.seeded = true;
     }
     solve_sample(
         devices,
@@ -1830,6 +1832,8 @@ fn solve_fixed(
     search.choices(devices);
     system.exact_endpoints.clear();
     let confirmed = std::mem::take(&mut system.confirmed);
+    let seeded = std::mem::take(&mut system.seeded);
+    system.exact = false;
     let mut failed_column = 0;
     let mut mna_candidate = false;
     for iteration in 0..=32 {
@@ -1848,6 +1852,10 @@ fn solve_fixed(
                 }
                 continue;
             }
+            // Singular binary64 rows leave the labels untouched. Seeded or
+            // certified by the planner, they are still the first candidate
+            // of the exact search.
+            mna_candidate = (seeded || system.prepared.is_some()) && iteration == 0;
             break;
         }
         if system.rhs.iter().any(|v| !v.is_finite()) {
@@ -2108,6 +2116,13 @@ struct System {
     rectifiers: Option<Vec<rectifiers::Group>>,
     /// The planner's exact rows admitted the current mode of the next solve.
     confirmed: bool,
+    /// The labels of the next solve are the mode of a short step that just
+    /// left its boundary.
+    seeded: bool,
+    /// Exact candidate that the planner already computed for the next solve.
+    prepared: Option<right_limit::Prepared>,
+    /// The last accepted solve took its values from the exact rows.
+    exact: bool,
     matrix: Vec<Vec<f64>>,
     rhs: Vec<f64>,
 }
@@ -2120,6 +2135,9 @@ impl System {
             uniqueness: BTreeMap::new(),
             rectifiers: None,
             confirmed: false,
+            seeded: false,
+            prepared: None,
+            exact: false,
             matrix: vec![vec![0.0; size]; size],
             rhs: vec![0.0; size],
         }

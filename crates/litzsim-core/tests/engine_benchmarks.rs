@@ -712,10 +712,10 @@ fn same_time(t: f64, edge: f64) -> bool {
 
 #[test]
 fn general_extinctions_in_one_bracket_share_one_localized_event() {
-    // i1/V1 and i2/V2 fall strictly between the same adjacent binary64
-    // times. Neither equality state admits the other branch, but both
-    // currents are still positive at the shared lower witness, and the
-    // complementarity step to the upper witness blocks both diodes.
+    // i1/V1 and i2/V2 reach zero one binary64 step apart, far inside the
+    // width of one bracket. Neither equality state admits the other branch,
+    // but both currents are still positive at the shared lower witness, and
+    // the complementarity step to the upper witness blocks both diodes.
     let mut circuit = json!({"version":5,"layout":{},"simulation":{"timeStep_s":0.4,"stopTime_s":0.4},
         "parts":{"G":{"type":"ground","parameters":{}},"S":{"type":"sine","parameters":{"amplitude_V":1,"frequency_Hz":1}}},
         "nets":{"ground":["G.ref","S.n"],"s":["S.p"]}});
@@ -740,11 +740,14 @@ fn general_extinctions_in_one_bracket_share_one_localized_event() {
         assert_eq!(counts(&audit), [2, 1, branches, 0, 0, 1, 1]);
         let rows: Vec<_> = wave.rows().collect();
         assert_eq!(rows.len(), 5);
-        let lower = rows[1][0];
-        assert!((lower - 1.0 / 3.0).abs() <= 1e-12);
-        assert_eq!(paired_times(&wave), [lower.next_up()]);
+        // The witnesses enclose the root within 1 ps: one conducting row,
+        // then the blocked left and the certified right of the upper one.
+        let (lower, upper) = (rows[1][0], rows[2][0]);
+        assert!(lower < 1.0 / 3.0 && 1.0 / 3.0 < upper && upper - lower <= 1e-12);
+        assert_eq!(paired_times(&wave), [upper]);
         let [first, shared] = ["L0_A", "L1_A"].map(|name| channel(&wave, name));
-        assert!(rows[1][first] > 0.0 && rows[1][first] < 1e-12);
+        // i0 falls at 3 A/s: no more than 3 pA is left 1 ps before its zero.
+        assert!(rows[1][first] > 0.0 && rows[1][first] < 3e-12);
         assert!(rows[1][shared] > 0.0);
         for row in &rows[2..] {
             assert_eq!(row[first], 0.0);
@@ -863,21 +866,22 @@ fn same_mode_resume_splits_the_step_without_a_transition() {
     let (wave, audit) = measure("same-mode resume", &input);
     let current = channel(&wave, "D_A");
     let rows: Vec<_> = wave.rows().collect();
+    // The start, both sides of the split and the end.
     assert_eq!(rows.len(), 4);
-    let lower = 1.0_f64.next_down();
+    let lower = rows[1][0];
     assert_eq!(
         rows.iter().map(|r| r[0].to_bits()).collect::<Vec<_>>(),
         [0.0, lower, lower, 1.1].map(f64::to_bits)
     );
-    // Exact value of the binary64 samples: B - s - s/l with l = 1 - 2^-53.
+    // The split is the last admissible side of the root at 1 s.
+    assert!(lower <= 1.0 && 1.0 - lower <= 1e-12);
+    // Left: the BE current of the step that ends there, B - s - s/l. It
+    // falls at 2 cos(1) - sin(1) = 0.24 A/s, so it is inside the tie band.
     let sample = (TAU * lower * frequency).sin();
-    let scaled = |v: f64| (v * 2.0_f64.powi(53)) as i128;
-    let one = 1_i128 << 53;
-    let numerator = (scaled(bias) - scaled(sample)) * (one - 1) - scaled(sample) * one;
-    let left = numerator as f64 / (one as f64 * (one - 1) as f64);
-    close(left, 1.28622558736e-16, 1e-27);
-    assert!(rows[1][current] > 0.0);
-    assert!((rows[1][current] - left).abs() <= 2.0 * (left.next_up() - left));
+    let left = bias - sample - sample / lower;
+    assert!((-1e-12..=1e-12).contains(&rows[1][current]));
+    close(rows[1][current], left, 1e-12);
+    // Right: the instantaneous conducting current u + u' of the same mode.
     close(rows[2][current], bias - sample - lower.cos(), 1e-9);
     close(rows[2][current], 0.301168679, 1e-9);
     let end = bias - 1.1_f64.sin();
@@ -900,55 +904,77 @@ fn half_wave(esr: f64) -> Value {
         "nets":{"gnd":["G.ref","S.n","R.n","C.n"],"source":["S.p","D.a"],"load":["D.k","C.p","R.p"]}})
 }
 
-// 325 V, 50 Hz half-wave rectifier into 470 uF and 100 ohm at 1 us. The
-// coordinates of the positive-ESR rows are the independent 66-digit result
-// recorded in the design note.
+// 325 V, 50 Hz half-wave rectifier into 470 uF and 100 ohm at 1 us. From the
+// grid state (t_k, U_k) the conducting BE current of a step of length tau is
+// v/R + (v - U_k)/(ESR + tau/C) with v = 325 sin(2 pi 50 (t_k + tau)). Its
+// zero is the independent discrete root of the first extinction. Near that
+// root the rounding of the source samples changes the sign of the margin
+// several times; the run must still extinguish once and stay blocked.
 #[test]
-fn half_wave_extinction_follows_the_resumed_histories() {
-    for (esr, first, second) in [
-        (0.0, None, 0),
-        (0.05, Some(f64::from_bits(0x3F75_75A1_D18D_4A15)), 47),
-        (0.1, Some(f64::from_bits(0x3F75_8E28_6E93_9FBC)), 22),
-    ] {
-        let (wave, audit) = measure("half-wave extinction", &half_wave(esr));
-        let [current, voltage] = ["D_A", "D_V"].map(|name| channel(&wave, name));
+fn half_wave_extinction_is_localized_once_without_reconduction() {
+    for esr in [0.0, 0.05, 0.1] {
+        let mut input = half_wave(esr);
+        input["parts"]["C"]["record"] = json!({"voltage":true,"current":true});
+        let (wave, audit) = measure("half-wave extinction", &input);
+        let [current, voltage, cap_v, cap_i] =
+            ["D_A", "D_V", "C_V", "C_A"].map(|name| channel(&wave, name));
         let grid = |t: f64| ((t * 1e6).round() * 1e-6 - t).abs() <= 1e-15;
-        let inner: Vec<_> = wave.rows().filter(|r| !grid(r[0])).collect();
-        if let Some(first) = first {
-            let ulp = first.next_up() - first;
-            let expected = [
-                first,
-                first + f64::from(second) * ulp,
-                first + f64::from(second + 1) * ulp,
-            ];
-            assert_eq!(
-                inner.iter().map(|r| r[0].to_bits()).collect::<Vec<_>>(),
-                expected.map(f64::to_bits)
-            );
-            for row in &inner[..2] {
-                assert!(row[current] > 0.0 && row[current] < 1e-12);
-                assert_eq!(row[voltage], 0.0);
+        let rows: Vec<_> = wave.rows().collect();
+        let first = rows.iter().position(|r| !grid(r[0])).unwrap();
+        let inner: Vec<_> = rows.iter().filter(|r| !grid(r[0])).collect();
+
+        let before = rows[first - 1];
+        let stored = before[cap_v] - esr * before[cap_i];
+        let conducting = |tau: f64| {
+            let v = 325.0 * (TAU * 50.0 * (before[0] + tau)).sin();
+            v / 100.0 + (v - stored) / (esr + tau / 0.00047)
+        };
+        let (mut lo, mut hi) = (1e-9, 1e-6);
+        assert!(conducting(lo) > 0.0 && conducting(hi) < 0.0);
+        for _ in 0..60 {
+            let middle = 0.5 * (lo + hi);
+            if conducting(middle) > 0.0 {
+                lo = middle;
+            } else {
+                hi = middle;
             }
-            assert_eq!(inner[2][current], 0.0);
-            assert!((-1e-12..=0.0).contains(&inner[2][voltage]));
-            assert_eq!(counts(&audit), [3, 1, 1, 0, 0, 2, 1]);
-        } else {
-            // One coordinate with the conducting left and the blocked right.
-            assert_eq!(inner.len(), 2);
-            let lower = inner[0][0];
-            assert_eq!(lower.to_bits(), inner[1][0].to_bits());
-            assert!(lower > 5215e-6 && lower < 5216e-6);
-            assert!(inner[0][current] > 0.0 && inner[0][current] < 1e-9);
-            assert_eq!(inner[1][current], 0.0);
-            // The conducting right limit v/R + C v' is already forbidden.
-            let phase = TAU * 50.0 * lower;
+        }
+        let root = before[0] + lo;
+        assert!(root > 5215e-6 && root < 5270e-6);
+
+        // Two rows off the grid, both within 1 ps of the root: the last
+        // conducting state and the first blocked one.
+        assert_eq!(inner.len(), 2);
+        for row in &inner {
+            close(row[0], root, 1e-12);
+        }
+        let (lower, upper) = (inner[0], inner[1]);
+        // The current falls at about 15 kA/s: under 15 nA is left 1 ps early.
+        assert!(lower[current] > 0.0 && lower[current] < 1.5e-8);
+        assert_eq!(lower[voltage], 0.0);
+        assert_eq!(upper[current], 0.0);
+        assert!((-1e-9..=0.0).contains(&upper[voltage]));
+        if esr == 0.0 {
+            // Without ESR the capacitor follows the source, so the instant
+            // conducting current v/R + C v' is already forbidden at the
+            // lower witness: the diode blocks there, on its right side.
+            assert_eq!(lower[0].to_bits(), upper[0].to_bits());
+            let phase = TAU * 50.0 * lower[0];
             let instant = 325.0 * phase.sin() / 100.0 + 0.00047 * 325.0 * TAU * 50.0 * phase.cos();
             close(instant, -3.718e-3, 1e-6);
-            assert_eq!(counts(&audit), [1, 1, 1, 0, 0, 0, 1]);
+        } else {
+            // With ESR the small conducting current persists in the instant
+            // solution; the short step to the upper witness blocks it.
+            assert!(lower[0] < upper[0]);
         }
+        // One extinction of one branch, found without a second search.
+        let c = &audit.commutation;
+        assert_eq!((c.natural_events, c.changed_branches), (1, 1));
+        assert!(c.internal_splits <= 2);
+        assert_eq!(c.grid_changes, 0);
+        assert!(c.unresolved_intervals.is_empty());
         // No spurious exit or re-conduction through the rest of the half cycle.
-        let extinction = inner.last().unwrap()[0];
-        for row in wave.rows().filter(|r| r[0] > extinction) {
+        for row in wave.rows().filter(|r| r[0] > upper[0]) {
             assert_eq!(row[current], 0.0);
             assert!(row[voltage] < 0.0);
         }
@@ -1057,26 +1083,35 @@ fn overlapping_phases_are_accepted_in_order_at_one_display_time() {
     assert_eq!(counts(&audit), [2, 2, 2, 0, 0, 0, 0]);
 }
 
-// An independent 2 kHz loop makes both margins general. Their strict sign
-// brackets coincide, so no order is certified and the transition is
-// quantized to the scheduled boundary 3T/4, where both legs block.
+// An independent 2 kHz loop makes both margins general. Their roots are one
+// part in 1e16 apart, far inside one bracket: the lower witness keeps both
+// legs conducting and the step to the upper one blocks both in one event.
+// Their order inside the bracket is not resolved.
 #[test]
-fn unordered_general_overlap_takes_the_audited_boundary_value() {
-    let (wave, audit) = measure("unordered overlap", &biased_rectifiers(true));
+fn general_exits_inside_one_bracket_are_one_localized_event() {
+    let (wave, audit) = measure("general overlap", &biased_rectifiers(true));
+    let rows: Vec<_> = wave.rows().collect();
+    assert_eq!(rows.len(), 4);
+    let root = 7.0 / 12.0 * BRIDGE_PERIOD;
+    let (lower, upper) = (rows[1], rows[2]);
+    assert!(lower[0] < root && root < upper[0] && upper[0] - lower[0] <= 1e-12);
     assert!(paired_times(&wave).is_empty());
-    assert_eq!(wave.rows().len(), 2);
-    let end = wave.rows().last().unwrap();
+    let end = rows[3];
     assert_eq!(end[0], 0.75 * BRIDGE_PERIOD);
     for (leg, bias) in [0.5_f64, 0.5_f64.next_up()].into_iter().enumerate() {
-        assert_eq!(end[channel(&wave, &format!("D{leg}_A"))], 0.0);
-        close(end[channel(&wave, &format!("D{leg}_V"))], bias - 1.0, 1e-12);
+        let [current, voltage] =
+            [format!("D{leg}_A"), format!("D{leg}_V")].map(|name| channel(&wave, &name));
+        // The currents fall at 544 A/s: under 0.6 nA is left 1 ps early.
+        assert!(lower[current] > 0.0 && lower[current] < 6e-10);
+        assert_eq!(lower[voltage], 0.0);
+        assert_eq!(upper[current], 0.0);
+        assert!((-1e-8..0.0).contains(&upper[voltage]));
+        assert_eq!(end[current], 0.0);
+        close(end[voltage], bias - 1.0, 1e-12);
     }
-    assert_eq!(counts(&audit), [0, 0, 0, 0, 1, 0, 0]);
-    let interval = &audit.commutation.unresolved_intervals[0];
-    assert_eq!(
-        (interval.start_s, interval.end_s, interval.changed_branches),
-        (0.0, 0.75 * BRIDGE_PERIOD, 2)
-    );
+    let c = &audit.commutation;
+    assert_eq!((c.natural_events, c.changed_branches), (1, 2));
+    assert!(c.unresolved_intervals.is_empty());
 }
 
 // Each terminal tie is one localized event of the display time, whichever
@@ -1210,16 +1245,16 @@ fn buck_first_extinction_is_the_discrete_root_and_converges() {
         let inner: Vec<_> = wave.rows().filter(|r| !grid(r[0])).collect();
         // The lower witness still conducts a positive inductor current.
         let lower = inner[0];
-        close(lower[0], root, 1e-17);
         assert!(lower[diode] > 0.0 && lower[inductor] == lower[diode]);
         assert_eq!(lower[diode_v], 0.0);
-        let upper = lower[0].next_up();
+        let upper = inner[1][0];
         let blocked = &inner[1..];
         assert!(blocked.iter().all(|r| r[0] == upper && r[diode] == 0.0));
-        close(upper, root, 1e-17);
-        // From the lower state the one-ULP complementarity step opens the
+        // The witnesses enclose the independent discrete root within 1 ps.
+        assert!(lower[0] < root && root < upper && upper - lower[0] <= 1e-12);
+        // From the lower state the short complementarity step opens the
         // inductor unless that lifts the switch node above the 5 V input.
-        let node = lower[output] - 1e-3 * lower[inductor] / (upper - lower[0]);
+        let node = blocked[0][output] - 1e-3 * lower[inductor] / (upper - lower[0]);
         assert!(node > 0.0 && (node - 5.0).abs() > 1e-6);
         if node < 5.0 {
             assert_eq!(blocked.len(), 2);
@@ -1353,9 +1388,9 @@ fn capacitor_input_bridge_localizes_each_diagonal_extinction() {
         assert!(c.unresolved_intervals.is_empty(), "{names:?}: {c:?}");
         assert_eq!(c.grid_changes, 0);
         // Four turn-offs, three turn-ons after the start, and at each of the
-        // three zero crossings the blocked AC side changes the diode that
-        // ties its floating potential.
-        assert_eq!(c.natural_events, 10, "{names:?}");
+        // four zero crossings, the last one at the stop, the blocked AC side
+        // changes the diode that ties its floating potential.
+        assert_eq!(c.natural_events, 11, "{names:?}");
         let times: Vec<_> = positive.iter().chain(&negative).copied().collect();
         if let Some(expected) = &reference {
             for (a, b) in times.iter().zip::<&Vec<f64>>(expected) {
@@ -1421,4 +1456,391 @@ fn bridge_boost_dcm_localizes_the_extinction_of_every_period() {
             reference = Some(found);
         }
     }
+}
+
+// u = sin(theta) (1 + cos(theta)/2) from a 1 kHz and a 2 kHz source in series
+// has no confirmed form. On a 0.3 ms grid it leaves conduction once, at
+// 0.5 ms, where it falls at pi kV/s.
+fn two_tone_rectifier(legs: usize, stop: f64) -> Value {
+    let mut input = offset_rectifier(0.0);
+    input["simulation"] = json!({"timeStep_s":0.3e-3,"stopTime_s":stop});
+    input["parts"]["V"] =
+        json!({"type":"sine","parameters":{"amplitude_V":0.25,"frequency_Hz":2000}});
+    if legs == 2 {
+        input["parts"]["D2"] = input["parts"]["D"].clone();
+        input["parts"]["R2"] = input["parts"]["R"].clone();
+        input["nets"]["input"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("D2.a"));
+        input["nets"]["gnd"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("R2.n"));
+        input["nets"]["load2"] = json!(["D2.k", "R2.p"]);
+    }
+    input
+}
+
+fn two_tone(t: f64) -> f64 {
+    (TAU * 1000.0 * t).sin() + 0.25 * (TAU * 2000.0 * t).sin()
+}
+
+#[test]
+fn general_margin_exit_is_bracketed_within_the_time_tolerance() {
+    let (wave, audit) = measure("two-tone rectifier", &two_tone_rectifier(1, 0.9e-3));
+    let [current, voltage] = ["D_A", "D_V"].map(|name| channel(&wave, name));
+    let rows: Vec<_> = wave.rows().collect();
+    // Start, grid, the two witnesses, and two more grid rows.
+    assert_eq!(rows.len(), 6);
+    close(rows[1][current], two_tone(0.3e-3) / 10.0, 1e-12);
+    let (lower, upper) = (rows[2], rows[3]);
+    assert!(lower[0] < 0.5e-3 && 0.5e-3 < upper[0] && upper[0] - lower[0] <= 1e-12);
+    // 314 A/s: at most 0.32 nA and 3.2 nV are left 1 ps from the root.
+    assert!(lower[current] > 0.0 && lower[current] < 3.2e-10);
+    assert_eq!(lower[voltage], 0.0);
+    assert_eq!(upper[current], 0.0);
+    assert!((-3.2e-9..0.0).contains(&upper[voltage]));
+    for row in &rows[4..] {
+        assert_eq!(row[current], 0.0);
+        close(row[voltage], two_tone(row[0]), 1e-12);
+    }
+    let c = &audit.commutation;
+    assert_eq!((c.natural_events, c.changed_branches), (1, 1));
+    assert!(c.unresolved_intervals.is_empty());
+}
+
+// Two legs obeying one equation leave together and return together, and the
+// order of the unknowns does not move the witnesses.
+#[test]
+fn general_margins_of_one_equation_switch_in_one_event() {
+    let input = two_tone_rectifier(2, 1.2e-3);
+    let mut reference: Option<Vec<u64>> = None;
+    for names in [&[][..], &[("D", "Zd"), ("R2", "A2")], &[("D2", "A0")]] {
+        let (wave, audit) = measure("two-tone rectifier / two legs", &renamed(&input, names));
+        let id = |old: &str| {
+            names
+                .iter()
+                .find(|(from, _)| *from == old)
+                .map_or(old.to_owned(), |(_, new)| (*new).to_owned())
+        };
+        let legs = ["D", "D2"].map(|leg| {
+            [format!("{}_A", id(leg)), format!("{}_V", id(leg))].map(|name| channel(&wave, &name))
+        });
+        let rows: Vec<_> = wave.rows().collect();
+        assert_eq!(rows.len(), 9, "{names:?}");
+        // Off around 0.5 ms and on again around 1 ms.
+        for (pair, root) in [(&rows[2..4], 0.5e-3), (&rows[6..8], 1e-3)] {
+            assert!(pair[0][0] < root && root < pair[1][0] && pair[1][0] - pair[0][0] <= 1e-12);
+        }
+        for [current, voltage] in legs {
+            assert!(rows[2][current] > 0.0 && rows[2][current] < 3.2e-10);
+            assert_eq!(rows[3][current], 0.0);
+            assert!(rows[3][voltage] < 0.0);
+            assert_eq!(rows[6][current], 0.0);
+            assert!(rows[6][voltage] < 0.0 && rows[6][voltage] > -6.4e-9);
+            assert!(rows[7][current] > 0.0 && rows[7][current] < 6.4e-10);
+            close(rows[8][current], two_tone(1.2e-3) / 10.0, 1e-12);
+        }
+        let c = &audit.commutation;
+        assert_eq!((c.natural_events, c.changed_branches), (2, 4), "{names:?}");
+        assert!(c.unresolved_intervals.is_empty());
+        let times: Vec<_> = rows.iter().map(|r| r[0].to_bits()).collect();
+        if let Some(expected) = &reference {
+            assert_eq!(&times, expected, "{names:?}");
+        } else {
+            reference = Some(times);
+        }
+    }
+}
+
+// sin(2 pi 1000 t) - sin(2 pi f t) with f just above 1 kHz conducts between
+// 0.5/(1000 + f) and 1.5/(1000 + f). Near both roots the two binary64
+// samples round to the same value: the margin is a plateau of exact zeros
+// whose width grows as the beat slows down. A zero keeps the mode, so the
+// transition is placed where the samples first differ in sign, and it is
+// still one localized event.
+#[test]
+fn rounded_source_plateau_still_yields_one_localized_exit() {
+    for (frequency, tolerance) in [(1000.000001, 1e-11), (1000.001, 1e-12)] {
+        let mut input = offset_rectifier(0.0);
+        input["simulation"] = json!({"timeStep_s":0.0006,"stopTime_s":0.0009});
+        input["parts"]["V"] =
+            json!({"type":"sine","parameters":{"amplitude_V":1,"frequency_Hz":frequency}});
+        input["nets"]["gnd"] = json!(["G.ref", "V.p", "R.n"]);
+        input["nets"]["offset"] = json!(["V.n", "S.n"]);
+        let (wave, audit) = measure("rounded-source plateau", &input);
+        let [current, voltage] = ["D_A", "D_V"].map(|name| channel(&wave, name));
+        let rows: Vec<_> = wave.rows().collect();
+        // One turn-on in the first step, one extinction in the second.
+        let within = |from: f64, to: f64| -> Vec<&[f64]> {
+            rows.iter()
+                .copied()
+                .filter(|r| r[0] > from && r[0] < to)
+                .collect()
+        };
+        for (group, root) in [
+            (within(0.0, 0.0006), 0.5 / (1000.0 + frequency)),
+            (within(0.0006, 0.0009), 1.5 / (1000.0 + frequency)),
+        ] {
+            assert_eq!(group.len(), 2, "f={frequency}");
+            for row in group {
+                close(row[0], root, tolerance);
+                assert!(row[current] >= 0.0 && row[current] <= 1e-12);
+                assert!(row[voltage] <= 0.0 && row[voltage] >= -1e-12);
+            }
+        }
+        let conducting = rows.iter().find(|r| r[0] == 0.0006).unwrap();
+        assert!(conducting[current] > 0.0 && conducting[voltage] == 0.0);
+        let end = rows.last().unwrap();
+        assert!(end[current] == 0.0 && end[voltage] < 0.0);
+        let c = &audit.commutation;
+        assert_eq!(
+            (c.natural_events, c.changed_branches),
+            (2, 2),
+            "f={frequency}"
+        );
+        assert!(c.unresolved_intervals.is_empty());
+    }
+}
+
+// A 0.1 Hz source against one of 0.1000001 Hz and a 1e-7 larger amplitude:
+// the conducting current falls at only 3e-8 A/s through its zero, so the
+// tie band alone spans tens of microseconds and the rounding of the samples
+// tens of picoseconds. The exact rows still bracket one extinction there.
+#[test]
+fn slow_beat_extinction_is_localized_by_the_exact_rows() {
+    let mut input = offset_rectifier(0.0);
+    input["simulation"] = json!({"timeStep_s":3.0,"stopTime_s":9.0});
+    input["parts"]["S"]["parameters"] = json!({"amplitude_V":1,"frequency_Hz":0.1});
+    input["parts"]["V"] =
+        json!({"type":"sine","parameters":{"amplitude_V":1.0000001,"frequency_Hz":0.1000001}});
+    input["nets"]["gnd"] = json!(["G.ref", "V.p", "R.n"]);
+    input["nets"]["offset"] = json!(["V.n", "S.n"]);
+    let (wave, audit) = measure("slow beat", &input);
+    let [current, voltage] = ["D_A", "D_V"].map(|name| channel(&wave, name));
+    let rows: Vec<_> = wave.rows().collect();
+    let at = |t: f64| rows.iter().find(|r| r[0] == t).unwrap();
+    assert!(at(6.0)[current] > 0.0 && at(9.0)[current] == 0.0 && at(9.0)[voltage] < 0.0);
+    let inner: Vec<_> = rows.iter().filter(|r| r[0] > 6.0 && r[0] < 9.0).collect();
+    assert!(!inner.is_empty() && inner.len() <= 3);
+    for row in &inner {
+        // Reference root of the real-valued sources, to 20 digits.
+        close(row[0], 7.533_614_263_561_553_5, 1e-10);
+        assert!(row[current] >= 0.0 && row[current] <= 1e-12);
+    }
+    let c = &audit.commutation;
+    // The turn-on before 3 s and this extinction.
+    assert_eq!((c.natural_events, c.changed_branches), (2, 2));
+    assert!(c.unresolved_intervals.is_empty());
+}
+
+// An antiparallel clamp behind 10 ohm hands the current from D to E at the
+// zero of its 1 kHz source. An independent 2 kHz loop removes the confirmed
+// form, and the reversal is still one event of both diodes.
+#[test]
+fn general_clamp_reversal_switches_both_diodes_in_one_event() {
+    let mut input = offset_rectifier(0.0);
+    input["simulation"] = json!({"timeStep_s":0.3e-3,"stopTime_s":0.9e-3});
+    input["parts"]["E"] = input["parts"]["D"].clone();
+    input["parts"]["S2"] =
+        json!({"type":"sine","parameters":{"amplitude_V":1,"frequency_Hz":2000}});
+    input["parts"]["R2"] = input["parts"]["R"].clone();
+    input["nets"] = json!({"gnd":["G.ref","V.n","D.k","E.a","S2.n","R2.n"],"offset":["V.p","S.n"],
+        "supply":["S.p","R.p"],"load":["R.n","D.a","E.k"],"independent":["S2.p","R2.p"]});
+    let mut reference: Option<Vec<u64>> = None;
+    for names in [&[][..], &[("D", "Zd")], &[("E", "A0"), ("R", "Zr")]] {
+        let (wave, audit) = measure("general clamp reversal", &renamed(&input, names));
+        let id = |old: &str| {
+            names
+                .iter()
+                .find(|(from, _)| *from == old)
+                .map_or(old.to_owned(), |(_, new)| (*new).to_owned())
+        };
+        let [forward, reverse] = ["D", "E"].map(|d| channel(&wave, &format!("{}_A", id(d))));
+        let rows: Vec<_> = wave.rows().filter(|r| r[0] >= 0.3e-3).collect();
+        assert_eq!(rows.len(), 5, "{names:?}");
+        let source = |t: f64| (TAU * 1000.0 * t).sin() / 10.0;
+        close(rows[0][forward], source(0.3e-3), 1e-12);
+        assert_eq!(rows[0][reverse], 0.0);
+        let (lower, upper) = (rows[1], rows[2]);
+        assert!(lower[0] < 0.5e-3 && 0.5e-3 < upper[0] && upper[0] - lower[0] <= 1e-12);
+        // 628 A/s on either side of the zero.
+        assert!(lower[forward] > 0.0 && lower[forward] < 6.3e-10 && lower[reverse] == 0.0);
+        assert!(upper[reverse] > 0.0 && upper[reverse] < 6.3e-10 && upper[forward] == 0.0);
+        for row in &rows[3..] {
+            assert_eq!(row[forward], 0.0);
+            close(row[reverse], -source(row[0]), 1e-12);
+        }
+        let c = &audit.commutation;
+        assert!(c.unresolved_intervals.is_empty(), "{names:?}");
+        let times: Vec<_> = rows.iter().map(|r| r[0].to_bits()).collect();
+        if let Some(expected) = &reference {
+            assert_eq!(&times, expected, "{names:?}");
+        } else {
+            reference = Some(times);
+        }
+    }
+}
+
+// Two series diodes that both block leave their midpoint floating, so the
+// binary64 rows of that mode are singular. The exact rows keep the pair
+// blocked through the rest and bracket its return to conduction.
+#[test]
+fn blocked_series_diodes_localize_their_return_to_conduction() {
+    let mut series = half_wave(0.0);
+    series["simulation"] = json!({"timeStep_s":1e-5,"stopTime_s":0.025});
+    series["parts"]["E"] =
+        json!({"type":"diode","parameters":{},"record":{"current":true,"voltage":true}});
+    series["nets"]["load"] = json!(["E.k", "C.p", "R.p"]);
+    series["nets"]["link"] = json!(["D.k", "E.a"]);
+    let mut single = half_wave(0.0);
+    single["simulation"] = series["simulation"].clone();
+    let (reference, reference_audit) = measure("half-wave / return", &single);
+    let turn_on = |wave: &Waveform, name: &str| {
+        let current = channel(wave, name);
+        let rows: Vec<_> = wave.rows().collect();
+        rows.windows(2)
+            .filter(|pair| pair[0][0] > 0.01 && pair[0][current] == 0.0 && pair[1][current] > 0.0)
+            .map(|pair| pair[1][0])
+            .collect::<Vec<_>>()
+    };
+    let expected = turn_on(&reference, "D_A");
+    assert_eq!(expected.len(), 1);
+    assert!(expected[0] > 0.022 && expected[0] < 0.023);
+    assert!(reference_audit.commutation.unresolved_intervals.is_empty());
+    for names in [&[][..], &[("D", "Zd"), ("E", "A0")]] {
+        let (wave, audit) = measure("series diodes / return", &renamed(&series, names));
+        let diode = names
+            .iter()
+            .find(|(old, _)| *old == "D")
+            .map_or("D", |(_, new)| new);
+        let found = turn_on(&wave, &format!("{diode}_A"));
+        assert_eq!(found.len(), 1, "{names:?}");
+        close(found[0], expected[0], 1e-12);
+        let c = &audit.commutation;
+        assert!(c.unresolved_intervals.is_empty(), "{names:?}: {c:?}");
+        assert_eq!(c.grid_changes, 0);
+    }
+}
+
+fn interleaved_buck() -> Value {
+    let mut input = json!({"version":5,"layout":{},"simulation":{"timeStep_s":1e-8,"stopTime_s":1.2e-4},
+        "parts":{"G":{"type":"ground","parameters":{}},
+        "V":{"type":"dc","parameters":{"voltage_V":12}},
+        "C":{"type":"capacitor","parameters":{"capacitance_F":1e-4,"initialVoltage_V":0,"esr_ohm":0}},
+        "R":{"type":"resistor","parameters":{"resistance_ohm":20}},
+        "CMD":{"type":"constant","parameters":{"value":0.3}}},
+        "nets":{"gnd":["G.ref","V.n","C.n","R.n"],"in":["V.p"],"out":["C.p","R.p"],"cmd":["CMD.out"]}});
+    for k in 0..2 {
+        let id = |name: &str| format!("{name}{k}");
+        input["parts"][id("Q")] = json!({"type":"nmos","parameters":{}});
+        input["parts"][id("D")] =
+            json!({"type":"diode","parameters":{},"record":{"current":true,"voltage":true}});
+        input["parts"][id("L")] = json!({"type":"inductor",
+            "parameters":{"inductance_H":1e-5,"initialCurrent_A":0},"record":{"current":true}});
+        input["parts"][id("CAR")] = json!({"type":"carrier","parameters":{"waveform":1,
+            "frequency_Hz":100000,"amplitude_pp":1,"offset":0.5,"phase":0.5 * f64::from(k)}});
+        input["parts"][id("K")] = json!({"type":"comparator","parameters":{}});
+        for (net, part, terminal) in [
+            ("in", "Q", "d"),
+            ("gnd", "D", "a"),
+            ("out", "L", "n"),
+            ("cmd", "K", "plus"),
+        ] {
+            input["nets"][net]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(format!("{}.{terminal}", id(part))));
+        }
+        input["nets"][id("sw")] = json!([
+            format!("{}.s", id("Q")),
+            format!("{}.k", id("D")),
+            format!("{}.p", id("L"))
+        ]);
+        input["nets"][id("car")] =
+            json!([format!("{}.out", id("CAR")), format!("{}.minus", id("K"))]);
+        input["nets"][id("gate")] = json!([format!("{}.out", id("K")), format!("{}.g", id("Q"))]);
+    }
+    input
+}
+
+// Two-phase interleaved DCM buck. After a phase extinguishes, its inductor
+// sits behind two blocked rectifiers and carries exactly zero current. A
+// rounding residue stored there instead would have to flow through a
+// rectifier in the next instantaneous solve, and the phase would extinguish
+// again and again within the bracket width. Whether elimination leaves such
+// a residue depends on the order of the unknowns, so renaming must not
+// change the events.
+#[test]
+fn renamed_interleaved_buck_extinguishes_each_phase_once_per_period() {
+    let input = interleaved_buck();
+    let (wave, audit) = measure("interleaved DCM / original", &input);
+    let (other, renamed_audit) = measure(
+        "interleaved DCM / renamed",
+        &renamed(&input, &[("D0", "Zd"), ("L1", "Aa")]),
+    );
+    let c = &audit.commutation;
+    assert!(c.unresolved_intervals.is_empty());
+    assert_eq!(c.natural_events, c.changed_branches);
+    assert_eq!(counts(&audit), counts(&renamed_audit));
+    assert_eq!(wave.rows().len(), other.rows().len());
+    let columns = [
+        ("D0_A", "Zd_A"),
+        ("D1_A", "D1_A"),
+        ("L0_A", "L0_A"),
+        ("L1_A", "Aa_A"),
+    ]
+    .map(|(a, b)| (channel(&wave, a), channel(&other, b)));
+    for (a, b) in wave.rows().zip(other.rows()) {
+        assert_eq!(a[0].to_bits(), b[0].to_bits());
+        for (i, j) in columns {
+            close(a[i], b[j], 1e-9);
+        }
+    }
+    // Twelve periods of 10 us and two phases: no phase extinguishes more than
+    // once in a period, and the first periods still conduct continuously.
+    assert!((10..=24).contains(&c.natural_events), "{c:?}");
+    for (diode, inductor) in [("D0_A", "L0_A"), ("D1_A", "L1_A")] {
+        let [diode, inductor] = [diode, inductor].map(|name| channel(&wave, name));
+        // A blocked phase rests at exactly zero inductor current.
+        assert!(wave.rows().all(|r| r[diode] >= 0.0));
+        assert!(
+            wave.rows()
+                .all(|r| r[inductor] == 0.0 || r[inductor].abs() > 1e-12)
+        );
+    }
+}
+
+// The cost of an extinction without a confirmed form, in solves rather than
+// wall time: the bracket runs on binary64 trials, exact arithmetic enters
+// only where a margin ties, and each extinction pays for one exact
+// certificate of the instantaneous solution that follows it.
+#[test]
+fn general_root_search_stays_in_binary64_and_certifies_each_extinction_once() {
+    let input: Value =
+        serde_json::from_str(include_str!("../../../examples/buck.litzsim")).unwrap();
+    let (_, audit) = measure("buck example / cost", &input);
+    let c = &audit.commutation;
+    let events = c.natural_events;
+    assert_eq!(events, 10);
+    let work = &c.work;
+    // Halving 100 ns down to 0.25 ps takes 19 trials; one more tests the
+    // upper witness from the lower one.
+    assert!(work.root_search.f64_solves <= 25 * events, "{work:?}");
+    assert!(work.root_search.exact_solves <= events, "{work:?}");
+    assert_eq!(work.departure.calls, 0, "{work:?}");
+    assert_eq!(work.remainder.calls, 0, "{work:?}");
+    assert_eq!(work.tie_check.calls, 0, "{work:?}");
+    // The two witnesses of each extinction have a right limit; only the
+    // upper one, where the inductor rests at zero current, needs exact rows.
+    assert_eq!(work.event_limit.calls, 2 * events);
+    let search = &audit.mode_search;
+    assert_eq!(search.positive_step.exact_certifications, 0);
+    assert_eq!(search.trial.exact_certifications, 0);
+    assert!(
+        search.boundary.exact_certifications <= events + 2,
+        "{:?}",
+        search.boundary
+    );
 }
