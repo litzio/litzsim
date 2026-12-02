@@ -161,12 +161,26 @@ fn regular_series(ds: &[Device<'_>], n: usize, at: f64, origin: Option<&Root>) -
 /// negative first coefficient and exactly one other mode is admissible with
 /// one set of outputs. Anything else is left to the interval's
 /// complementarity solve and its diagnostics. Returns whether the mode and
-/// the instantaneous solution in `system` changed.
+/// the instantaneous solution in `system` changed. `settled` tells that the
+/// binary64 margins before the start were strict, so that no tie is expected.
 pub(in crate::solver) fn departure(
     ds: &mut [Device<'_>],
     system: &mut super::super::System,
     time: f64,
     origin: Option<&Root>,
+    settled: bool,
+    work: &mut Work,
+) -> bool {
+    work.timed(|work| decide(ds, system, time, origin, settled, work))
+}
+
+fn decide(
+    ds: &mut [Device<'_>],
+    system: &mut super::super::System,
+    time: f64,
+    origin: Option<&Root>,
+    settled: bool,
+    work: &mut Work,
 ) -> bool {
     use super::super::{rectifiers, right_limit};
     let groups = rectifiers::groups(ds);
@@ -186,17 +200,50 @@ pub(in crate::solver) fn departure(
         })
     };
     let size = system.rhs.len();
+    // The start constraints of the accepted mode settle every branch whose
+    // margin is strictly signed there. With the stored state fixed,
+    // passivity gives every admissible mode the same rectifier currents and
+    // voltages at the start, so none of them relabels such a branch. Only
+    // the branches tied at the start need the discrete expansion. A mode
+    // that the start constraints reject tells nothing about its branches.
+    let tied_at_start = |system: &mut super::super::System, work: &mut Work| -> Vec<usize> {
+        work.exact_solves += 1;
+        let start = Sample::step(time, time);
+        match right_limit::candidate_at(&mode, system, start, false, origin) {
+            right_limit::Candidate::Valid { derivatives, .. } => switches
+                .iter()
+                .copied()
+                .filter(|&j| margin(&mode[j], &derivatives[0]).is_zero())
+                .collect(),
+            _ => switches.clone(),
+        }
+    };
+    // Either test alone can keep the accepted mode. Run the likelier first.
+    let mut tied = None;
+    if settled {
+        let found = tied_at_start(system, work);
+        if found.is_empty() {
+            return false;
+        }
+        tied = Some(found);
+    }
     // A singular or impulsive frozen step has no expansion to judge.
+    work.exact_solves += 1;
     if regular_series(&mode, size, time, origin).is_none_or(|x| admissible(&mode, &x)) {
         return false;
     }
+    let tied = tied.unwrap_or_else(|| tied_at_start(system, work));
+    if tied.is_empty() {
+        return false;
+    }
     let previous: Vec<_> = ds.iter().map(|d| d.conducting).collect();
-    let mut labels = vec![false; switches.len()];
+    let mut labels = vec![false; tied.len()];
     let mut selected: Option<(Vec<bool>, Vec<Row>)> = None;
     loop {
-        for (&j, &on) in switches.iter().zip(&labels) {
+        for (&j, &on) in tied.iter().zip(&labels) {
             mode[j].conducting = on;
         }
+        work.exact_solves += 1;
         if let Some(x) = regular_series(&mode, size, time, origin)
             && admissible(&mode, &x)
         {
@@ -215,7 +262,7 @@ pub(in crate::solver) fn departure(
     let Some((labels, x)) = selected else {
         return false;
     };
-    for (&j, on) in switches.iter().zip(labels) {
+    for (&j, on) in tied.iter().zip(labels) {
         mode[j].conducting = on;
     }
     let mut values = x[0].iter().map(float).collect::<Vec<_>>();

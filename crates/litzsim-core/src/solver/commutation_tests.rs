@@ -8,14 +8,20 @@ const BRIDGE_PERIOD: f64 = 1e-3;
 mod commutation_circuits;
 use commutation_circuits::{clamp_buck, diode_bridge, offset_rectifier};
 
-fn earliest(
+// Exits of a confirmed form. The unit tests do not read the cost counters.
+fn event_sequence(
     devices: &[Device<'_>],
     size: usize,
     start: f64,
     end: f64,
-    accepted: &[f64],
-) -> Option<Root> {
-    let mut batch = event_sequence(devices, size, start, end, accepted, None).unwrap();
+    resume: Option<&Root>,
+) -> Result<Vec<Root>, EventError> {
+    super::event_sequence(devices, size, start, end, resume, &mut Default::default())
+        .map(|batch| batch.expect("confirmed form"))
+}
+
+fn earliest(devices: &[Device<'_>], size: usize, start: f64, end: f64) -> Option<Root> {
+    let mut batch = event_sequence(devices, size, start, end, None).unwrap();
     assert!(
         batch.len() <= 1,
         "this fixture expects at most one physical event per display time"
@@ -124,7 +130,7 @@ fn offset_sine_exits_in_both_directions_but_contact_and_zero_do_not() {
             if dc == 0.5 {
                 for k in [7, 11] {
                     let t = k as f64 / 12000.0;
-                    let root = earliest(ds, n, start, BRIDGE_PERIOD, &[]).unwrap();
+                    let root = earliest(ds, n, start, BRIDGE_PERIOD).unwrap();
                     assert_eq!(root.branches, [j]);
                     encloses(&root, k, 12000);
                     check(&root, t, ds);
@@ -132,7 +138,7 @@ fn offset_sine_exits_in_both_directions_but_contact_and_zero_do_not() {
                     ds[j].conducting = !ds[j].conducting;
                 }
             }
-            assert!(earliest(ds, n, start, BRIDGE_PERIOD, &[]).is_none());
+            assert!(earliest(ds, n, start, BRIDGE_PERIOD).is_none());
         });
     }
 }
@@ -149,7 +155,7 @@ fn bridge_rotates_once_per_half_period_including_terminal_zero() {
         let mut start = 0.0;
         for tick in 1..=286 {
             let end = (tick as f64 * 7e-6).min(0.002);
-            let root = earliest(ds, n, start, end, &[]);
+            let root = earliest(ds, n, start, end);
             if prefix.excludes(ds, n, start, end, 1000.0) {
                 assert!(root.is_none());
                 skipped += 1;
@@ -188,7 +194,7 @@ fn bridge_rotates_once_per_half_period_including_terminal_zero() {
                     };
                     assert!((float(&derivatives[1][d.branch()]) - expected).abs() <= 1e-8);
                 }
-                assert!(earliest(ds, n, at, end, &[]).is_none());
+                assert!(earliest(ds, n, at, end).is_none());
             }
             start = end;
         }
@@ -222,7 +228,7 @@ fn clamped_buck_ccm_and_dcm_freewheel_exits() {
                     unreachable!()
                 };
                 s.state = current;
-                let root = earliest(ds, n, start, end, &[]);
+                let root = earliest(ds, n, start, end);
                 if let Some(root) = root {
                     check(&root, count as f64 * BUCK_PERIOD + 1.0 / 12000.0, ds);
                     assert_eq!(root.branches, [diode]);
@@ -249,7 +255,7 @@ fn clamped_buck_ccm_and_dcm_freewheel_exits() {
                     assert_eq!(ds[diode].voltage(&values), -3.0);
                     assert!(!ds[fet].driven && !ds[fet].conducting);
                     assert!(
-                        event_sequence(ds, n, start, end, &values, Some(&root))
+                        event_sequence(ds, n, start, end, Some(&root))
                             .unwrap()
                             .is_empty()
                     );
@@ -267,150 +273,13 @@ fn clamped_buck_ccm_and_dcm_freewheel_exits() {
 }
 
 #[test]
-fn mixed_frequencies_isolate_a_single_strict_endpoint_exit() {
-    let mut input = offset_rectifier(0.0);
-    input["parts"]["V"] =
-        json!({"type":"sine","parameters":{"amplitude_V":0.25,"frequency_Hz":2000}});
-    circuit(input, |ds, n| {
-        let j = ds.iter().position(|d| d.id == "D").unwrap();
-        ds[j].conducting = true;
-        assert!(expansion(ds, n).is_none());
-        let start = 0.00025;
-        let end = 0.00075;
-        let accepted = solve(rows(ds, n, Sample::step(start, 0.0))).unwrap();
-        let accepted: Vec<_> = accepted.iter().map(float).collect();
-        // sin(theta)*(1+0.5*cos(theta)) has precisely one exit here.
-        let root = earliest(ds, n, start, end, &accepted).unwrap();
-        check(&root, 0.0005, ds);
-        assert!(root.branches.is_empty());
-        assert!(margin(&ds[j], &root.left).is_positive());
-        let next = event_sequence(ds, n, start, end, &root.right, Some(&root)).unwrap();
-        assert_eq!(next.len(), 1);
-        assert_eq!(next[0].arrival_changes, [j]);
-        assert_eq!(next[0].lo, root.hi);
-        ds[j].conducting = false;
-        let root = &next[0];
-        let at = root.display(end);
-        let mut system = super::super::System::new(n);
-        assert!(matches!(
-            super::super::right_limit::candidate_at(
-                ds,
-                &mut system,
-                Sample::step(at, at),
-                false,
-                Some(&root)
-            ),
-            super::super::right_limit::Candidate::Valid { .. }
-        ));
-    });
-}
-
-#[test]
-fn general_equalities_share_a_state_and_resume_from_the_strict_witness() {
-    let mut input = offset_rectifier(0.0);
-    input["parts"]["V"] =
-        json!({"type":"sine","parameters":{"amplitude_V":0.25,"frequency_Hz":2000}});
-    input["parts"]["D2"] = input["parts"]["D"].clone();
-    input["parts"]["R2"] = input["parts"]["R"].clone();
-    input["nets"]["input"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!("D2.a"));
-    input["nets"]["gnd"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!("R2.n"));
-    input["nets"]["load2"] = json!(["D2.k", "R2.p"]);
-    let mut reference = None;
-    for reverse in [false, true] {
-        circuit(input.clone(), |ds, n| {
-            if reverse {
-                ds.reverse();
-            }
-            for d in ds.iter_mut().filter(|d| matches!(d.kind, Kind::Diode)) {
-                d.conducting = true;
-            }
-            let start = 0.00025;
-            let accepted = solve(rows(ds, n, Sample::step(start, 0.0))).unwrap();
-            let values: Vec<_> = accepted.iter().map(float).collect();
-            let mut states = Vec::new();
-            // Both legs obey one equation. Their exits share the strict
-            // witnesses: the lower one is accepted with both margins still
-            // positive, and the complementarity step to the upper one
-            // switches both branches in one event.
-            let mut shared = |ds: &mut [Device<'_>], end: f64, resume: Option<&Root>, x: &[f64]| {
-                let split = event_sequence(ds, n, start, end, x, resume).unwrap();
-                let [lower] = split.as_slice() else {
-                    panic!("one shared lower witness")
-                };
-                assert!(lower.branches.is_empty() && lower.arrival_changes.is_empty());
-                let margins: Vec<_> = ds
-                    .iter()
-                    .filter(|d| matches!(d.kind, Kind::Diode))
-                    .map(|d| margin(d, &lower.left))
-                    .collect();
-                assert!(margins[0].is_positive() && margins[0] == margins[1]);
-                let mut next =
-                    event_sequence(ds, n, start, end, &lower.right, Some(lower)).unwrap();
-                assert_eq!(next.len(), 1);
-                let event = next.remove(0);
-                assert_eq!(event.lo, lower.hi);
-                assert_eq!(event.arrival_changes.len(), 2);
-                assert!(event.branches.is_empty());
-                for &j in &event.arrival_changes {
-                    assert!(matches!(ds[j].kind, Kind::Diode));
-                    ds[j].conducting = !ds[j].conducting;
-                }
-                states.push((
-                    lower.lo.to_bits(),
-                    lower.hi.to_bits(),
-                    lower.left.clone(),
-                    event.left.clone(),
-                    event.right.clone(),
-                ));
-                event
-            };
-            let off = shared(ds, 0.00075, None, &values);
-            assert!(
-                event_sequence(ds, n, start, 0.00075, &off.right, Some(&off))
-                    .unwrap()
-                    .is_empty()
-            );
-            let on = shared(ds, 0.00125, Some(&off), &off.right);
-            assert!(on.lo > off.hi && (on.display(0.00125) - 0.001).abs() <= 1e-12);
-            // Device order permutes the unknowns of the stored solutions.
-            let ports: Vec<_> = states
-                .iter()
-                .map(|(lo, hi, lower, left, right)| {
-                    let at = |x: &Row| {
-                        let mut values: Vec<_> = ["D", "D2", "R", "R2"]
-                            .iter()
-                            .map(|id| voltage(ds.iter().find(|d| d.id == *id).unwrap(), x))
-                            .collect();
-                        values.sort();
-                        values
-                    };
-                    let right: Row = right.iter().copied().map(q).collect();
-                    (*lo, *hi, at(lower), at(left), at(&right))
-                })
-                .collect();
-            if let Some(previous) = &reference {
-                assert_eq!(&ports, previous);
-            } else {
-                reference = Some(ports);
-            }
-        });
-    }
-}
-
-#[test]
 fn review_single_sine_encloses_physical_root() {
     let mut input = offset_rectifier(0.6382100965432198);
     input["nets"]["offset"] = json!(["V.p", "S.p"]);
     input["nets"]["input"] = json!(["S.n", "D.a"]);
     circuit(input, |ds, n| {
         ds.iter_mut().find(|d| d.id == "D").unwrap().conducting = true;
-        let r = earliest(ds, n, 0., 0.00025, &[]).unwrap();
+        let r = earliest(ds, n, 0., 0.00025).unwrap();
         // Consecutive floats surrounding asin(exact bias)/(2*pi*1000).
         assert!(
             r.lo.to_bits() <= 0x3f1ce0e062bc8d69 && r.hi.to_bits() >= 0x3f1ce0e062bc8d6a,
@@ -420,64 +289,6 @@ fn review_single_sine_encloses_physical_root() {
         );
         assert!(r.hi.to_bits() - r.lo.to_bits() <= 4);
     });
-}
-
-#[test]
-fn review_general_plateau_retains_strict_signs() {
-    use super::super::{System, audit, solve_sample};
-    for f in [1000.000001, 1000.001] {
-        let mut input = offset_rectifier(0.);
-        input["simulation"] = json!({"timeStep_s":0.0006,"stopTime_s":0.0009});
-        input["parts"]["V"] =
-            json!({"type":"sine","parameters":{"amplitude_V":1,"frequency_Hz":f}});
-        input["nets"]["gnd"] = json!(["G.ref", "V.p", "R.n"]);
-        input["nets"]["offset"] = json!(["V.n", "S.n"]);
-        circuit(input, |ds, n| {
-            let mut sys = System::new(n);
-            for t in [0., 0.0006] {
-                let sample = Sample::step(t, t);
-                solve_sample(
-                    ds,
-                    &mut sys,
-                    &[],
-                    sample,
-                    audit::Phase::accepted(sample),
-                    &mut None,
-                )
-                .unwrap();
-            }
-            let j = ds.iter().position(|d| d.id == "D").unwrap();
-            assert!(ds[j].conducting);
-            let r = earliest(ds, n, 0.0006, 0.0009, &sys.rhs).unwrap();
-            let exact = q(1.5) / (q(1000.) + q(f));
-            let eval = |t| {
-                margin(
-                    &ds[j],
-                    &solve(rows(ds, n, Sample::step(t, 0.0006))).unwrap(),
-                )
-            };
-            eprintln!(
-                "f={f} range={:.18e}..{:.18e} width={} ULP error={:e}s",
-                r.lo,
-                r.hi,
-                r.hi.to_bits() - r.lo.to_bits(),
-                r.display(0.0009) - float(&exact)
-            );
-            for d in ds.iter().filter(|d| matches!(d.kind, Kind::Sine(..))) {
-                let Kind::Sine(amplitude, freq) = d.kind else {
-                    unreachable!()
-                };
-                let coords = |t: f64| {
-                    let theta = TAU * t * freq;
-                    (q(amplitude * theta.sin()), q(amplitude * theta.cos()))
-                };
-                assert_eq!(r.source(d).unwrap(), coords(r.lo));
-            }
-            assert!(eval(r.lo).is_positive() && eval(r.hi).is_negative());
-            assert!(q(r.lo) <= exact && exact <= q(r.hi));
-            assert_eq!(r.display(0.0009), r.lo);
-        });
-    }
 }
 
 #[test]
@@ -538,7 +349,7 @@ fn assert_overlap(bias: f64, cycle: u32, start: f64, end: f64) {
                         both_block
                     );
                 }
-                let events = event_sequence(ds, n, start, end, &[], None).unwrap();
+                let events = event_sequence(ds, n, start, end, None).unwrap();
                 assert_eq!(events.len(), 2);
                 let mut snapshots = Vec::new();
                 for (r, id) in events.iter().zip([b, a]) {
@@ -612,7 +423,7 @@ fn single_sine_event_at_large_times() {
         circuit(offset_rectifier(0.5), |ds, n| {
             let j = ds.iter().position(|d| d.id == "D").unwrap();
             ds[j].conducting = true;
-            let r = earliest(ds, n, start, end, &[]).unwrap();
+            let r = earliest(ds, n, start, end).unwrap();
             encloses(&r, 12 * i64::from(cycle) + 7, 12000);
             assert!(margin(&ds[j], &r.left).is_zero());
             let source = ds.iter().find(|d| d.id == "S").unwrap();
@@ -633,42 +444,6 @@ fn single_sine_event_at_large_times() {
             ));
         });
     }
-}
-
-#[test]
-fn slow_beat_reports_binary64_sign_bracket() {
-    use super::super::{System, audit, solve_sample};
-    let mut input = offset_rectifier(0.);
-    input["parts"]["S"]["parameters"] = json!({"amplitude_V":1,"frequency_Hz":0.1});
-    input["parts"]["V"] =
-        json!({"type":"sine","parameters":{"amplitude_V":1.0000001,"frequency_Hz":0.1000001}});
-    input["nets"]["gnd"] = json!(["G.ref", "V.p", "R.n"]);
-    input["nets"]["offset"] = json!(["V.n", "S.n"]);
-    let start = 0.6 / 0.1;
-    let end = 0.9 / 0.1;
-    circuit(input, |ds, n| {
-        let mut sys = System::new(n);
-        for time in [0.0, start] {
-            let step = Sample::step(time, time);
-            solve_sample(
-                ds,
-                &mut sys,
-                &[],
-                step,
-                audit::Phase::accepted(step),
-                &mut None,
-            )
-            .unwrap();
-        }
-        let r = earliest(ds, n, start, end, &sys.rhs).unwrap();
-        let d = ds.iter().find(|d| d.id == "D").unwrap();
-        let eval = |at| margin(d, &solve(rows(ds, n, Sample::step(at, start))).unwrap());
-        assert!(eval(r.lo).is_positive() && eval(r.hi).is_negative());
-        eprintln!(
-            "slow beat center error={:.3} ps",
-            (r.display(end) - 7.5336142635615535105) * 1e12
-        );
-    });
 }
 
 #[test]
@@ -759,20 +534,7 @@ fn adjacent_ticks_can_enclose_exits_with_disjoint_blocking_conditions() {
                     );
                 }
 
-                // Without the analytic phase ordering the selector must
-                // report this incompatible pair unresolved in either order.
-                for members in [[dh, dl], [dl, dh]] {
-                    let candidates = members
-                        .map(|i| (i, m.exit(ds, i, start, end).unwrap()))
-                        .into();
-                    let Err(EventError::Unresolved(interval)) =
-                        select_event(candidates, ds, n, false, Bracket { lo: start, hi: end })
-                    else {
-                        panic!("unordered incompatible equalities")
-                    };
-                    assert_eq!((interval.lo, interval.hi), (start, end));
-                }
-                let batch = event_sequence(ds, n, start, end, &system.rhs, None).unwrap();
+                let batch = event_sequence(ds, n, start, end, None).unwrap();
                 assert_eq!(batch.len(), 3);
                 let mut states = Vec::new();
                 let expected = [(dh, h, true), (dh, h, false), (dl, l, false)];
@@ -821,7 +583,7 @@ fn adjacent_ticks_can_enclose_exits_with_disjoint_blocking_conditions() {
                 }
                 let last = batch.last().unwrap();
                 assert!(
-                    event_sequence(ds, n, start, end, &last.right, Some(last))
+                    event_sequence(ds, n, start, end, Some(last))
                         .unwrap()
                         .is_empty()
                 );
@@ -838,7 +600,6 @@ fn adjacent_ticks_can_enclose_exits_with_disjoint_blocking_conditions() {
 #[derive(Clone, Copy)]
 enum Clamp {
     Direct,
-    Mixed,
     ReturnResistor,
     ReturnMeter,
     ParallelReturn,
@@ -852,16 +613,6 @@ fn check_clamp_reversal(kind: Clamp) {
     input["nets"] = json!({"gnd":["G.ref","V.n","D.k","E.a"],"offset":["V.p","S.n"],
         "supply":["S.p","R.p"],"load":["R.n","D.a","E.k"]});
     match kind {
-        Clamp::Mixed => {
-            input["parts"]["S2"] =
-                json!({"type":"sine","parameters":{"amplitude_V":1,"frequency_Hz":2000}});
-            input["parts"]["R2"] = input["parts"]["R"].clone();
-            input["nets"]["gnd"]
-                .as_array_mut()
-                .unwrap()
-                .extend([json!("S2.n"), json!("R2.n")]);
-            input["nets"]["independent"] = json!(["S2.p", "R2.p"]);
-        }
         Clamp::ReturnResistor | Clamp::ReturnMeter => {
             input["parts"]["P"] = if matches!(kind, Clamp::ReturnMeter) {
                 json!({"type":"ammeter","parameters":{}})
@@ -921,44 +672,24 @@ fn check_clamp_reversal(kind: Clamp) {
             for &j in &diodes {
                 assert_eq!(ds[j].conducting, ds[j].id == outgoing);
             }
-            let initial = sys.rhs.iter().copied().map(q).collect();
-            let model = expansion(ds, n);
-            assert_eq!(model.is_none(), matches!(kind, Clamp::Mixed));
+            let model = expansion(ds, n).expect("single-sine clamp");
             for &j in &diodes {
-                let exit = match &model {
-                    Some(m) => m.exit(ds, j, start, end),
-                    None => general_trial(ds, n, start, end, None)
-                        .and_then(|t| general_exit(ds, n, j, start, end, &initial, &t, None)),
-                };
+                let exit = model.exit(ds, j, start, end);
                 assert_eq!(exit.is_some(), ds[j].id == outgoing);
             }
-            let batch = event_sequence(ds, n, start, end, &sys.rhs, None).unwrap();
+            let batch = event_sequence(ds, n, start, end, None).unwrap();
             let [root] = batch.as_slice() else {
                 panic!("one clamp reversal")
             };
             check(root, 0.0005, ds);
-            let continuation;
-            let root = if matches!(kind, Clamp::Mixed) {
-                assert!(root.branches.is_empty());
-                continuation = event_sequence(ds, n, start, end, &root.right, Some(root)).unwrap();
-                assert_eq!(continuation.len(), 1);
-                assert_eq!(continuation[0].arrival_changes, diodes);
-                &continuation[0]
-            } else {
-                root
-            };
-            let changes = if matches!(kind, Clamp::Mixed) {
-                &root.arrival_changes
-            } else {
-                &root.branches
-            };
+            let changes = &root.branches;
             assert_eq!(*changes, diodes);
             for &j in changes {
                 ds[j].conducting = !ds[j].conducting;
                 assert_eq!(ds[j].conducting, ds[j].id != outgoing);
             }
             // All port voltages and currents vanish at this crossing, including
-            // the independent 2 kHz loop and the meter / load in the return arm.
+            // the meter / load in the return arm.
             assert!(root.right.iter().all(|x| x.abs() <= 1e-12));
             if !matches!(kind, Clamp::ParallelReturn) {
                 // Fix the returned physical labels and independently certify
@@ -1023,10 +754,6 @@ fn check_clamp_reversal(kind: Clamp) {
 #[test]
 fn clamp_reversal_single_sine() {
     check_clamp_reversal(Clamp::Direct);
-}
-#[test]
-fn clamp_reversal_general() {
-    check_clamp_reversal(Clamp::Mixed);
 }
 #[test]
 fn clamp_reversal_resistive_return() {

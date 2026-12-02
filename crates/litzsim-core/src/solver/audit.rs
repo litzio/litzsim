@@ -55,6 +55,69 @@ pub struct Commutation {
     /// Minima of the recorded binary64 margins at accepted positive endpoints.
     pub conducting_current: MinimumMargin,
     pub blocking_voltage: MinimumMargin,
+    /// Where locating the transitions spent its solves and wall time.
+    pub work: CommutationWork,
+}
+
+/// Cost of the natural-transition procedure by stage. The exact mode
+/// searches of accepted solves are reported under `modeSearch` instead.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommutationWork {
+    /// Bracketing the first exit of the departure mode.
+    pub root_search: Work,
+    /// Certifying the instantaneous right limit of a localized event.
+    pub event_limit: Work,
+    /// The complementarity step from the lower to the upper witness.
+    pub short_interval: Work,
+    /// Resuming the interrupted interval after an event.
+    pub remainder: Work,
+    /// Deciding the departure mode of an interval from its tied start.
+    pub departure: Work,
+    /// Confirming an endpoint that stays inside the tie band.
+    pub tie_check: Work,
+}
+
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Work {
+    pub calls: u64,
+    /// Binary64 trial solves.
+    pub f64_solves: u64,
+    /// Exact-arithmetic solves or expansions.
+    pub exact_solves: u64,
+    pub time_s: f64,
+}
+
+impl Work {
+    /// Count one call and the wall time of `run`.
+    pub(super) fn timed<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
+        let start = Instant::now();
+        self.calls += 1;
+        let result = run(self);
+        self.time_s += start.elapsed().as_secs_f64();
+        result
+    }
+
+    fn add(&mut self, other: &Self) {
+        self.calls += other.calls;
+        self.f64_solves += other.f64_solves;
+        self.exact_solves += other.exact_solves;
+        self.time_s += other.time_s;
+    }
+}
+
+impl CommutationWork {
+    /// Move the counts gathered since the last accepted sample into `self`.
+    pub(super) fn absorb(&mut self, other: &mut Self) {
+        self.root_search.add(&other.root_search);
+        self.event_limit.add(&other.event_limit);
+        self.short_interval.add(&other.short_interval);
+        self.remainder.add(&other.remainder);
+        self.departure.add(&other.departure);
+        self.tie_check.add(&other.tie_check);
+        *other = Self::default();
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -292,7 +355,21 @@ impl Collector {
         } else {
             c.natural_events += 1;
             c.changed_branches += changed as u64;
-            c.endpoint_sign_events += u64::from(root.endpoint_signs);
+        }
+    }
+
+    /// One witness of a general exit became a boundary. `changed` counts
+    /// the physical branches that switched on arriving there and in its
+    /// right limit.
+    pub(super) fn split(&mut self, internal: bool, changed: usize) {
+        let c = &mut self.commutation;
+        c.internal_splits += u64::from(internal);
+        if changed == 0 {
+            c.same_mode_restarts += 1;
+        } else {
+            c.natural_events += 1;
+            c.changed_branches += changed as u64;
+            c.endpoint_sign_events += 1;
         }
     }
 

@@ -23,16 +23,27 @@ pub(super) fn select(
     // A rounded MNA solution is a candidate only. If its exact certificate
     // fails, search every group. If it succeeds, passivity fixes the storage
     // trajectory; a strictly signed right-hand diode must keep its mode.
+    let prepared = system.prepared.take();
     let mut cached = try_current_mode.then(|| {
         let labels = all
             .iter()
             .map(|&i| devices[i].conducting)
             .collect::<Vec<_>>();
-        search.exact_visit();
-        (
-            labels,
-            right_limit::candidate_at(devices, system, sample, search.observes_rows(), event),
-        )
+        // The planner may already hold this very certificate.
+        let candidate = match prepared {
+            Some(p)
+                if event.is_none()
+                    && p.sample == right_limit::Prepared::key(sample)
+                    && p.labels == labels =>
+            {
+                p.candidate
+            }
+            _ => {
+                search.exact_visit();
+                right_limit::candidate_at(devices, system, sample, search.observes_rows(), event)
+            }
+        };
+        (labels, candidate)
     });
     let switches = if let Some((_, right_limit::Candidate::Valid { derivatives, .. })) = &cached {
         all.iter()
@@ -162,6 +173,7 @@ pub(super) fn select(
             devices[index].conducting = closed;
         }
         system.rhs = values;
+        system.exact = true;
         search.accept_exact(devices, sample, rows, &system.rhs, &derivatives);
         return Ok(derivatives);
     }

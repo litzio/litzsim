@@ -1072,10 +1072,10 @@ fn renaming_a_buck_capacitor_preserves_output_voltage_within_relative_tolerance(
     // Every PWM edge of this fixture is a grid point. Scheduled rows keep
     // their count and the bits of their times. The DCM extinctions are roots
     // of the stored state, whose rounding follows the order of the unknowns:
-    // their rows gather in clusters that agree in number and, to 1e-12, in
-    // time. A cluster holds the lower witness and one or two rows at the next
-    // binary64, because the one-ULP closing step may already end in the right
-    // limit.
+    // their rows gather in clusters that agree in number, in rows and, to
+    // 1e-12, in time. A cluster spans the two witnesses of one extinction,
+    // less than 1 ps apart: the lower one and one or two rows at the upper
+    // one, because the closing step may already end in the right limit.
     let scheduled = |time: f64| {
         let grid = (time / 1e-7).round() * 1e-7;
         (grid - time).abs() <= 8.0 * f64::EPSILON * time
@@ -1088,7 +1088,7 @@ fn renaming_a_buck_capacitor_preserves_output_voltage_within_relative_tolerance(
         let mut clusters: Vec<(f64, f64, usize)> = Vec::new();
         for (time, voltage) in events {
             match clusters.last_mut() {
-                Some((start, _, rows)) if time - *start <= 1e-12 * time => *rows += 1,
+                Some((start, _, rows)) if time - *start <= 1e-12 => *rows += 1,
                 _ => clusters.push((time, voltage, 1)),
             }
         }
@@ -1114,9 +1114,11 @@ fn renaming_a_buck_capacitor_preserves_output_voltage_within_relative_tolerance(
         old_events.iter().zip(&new_events)
     {
         assert!((old_time - new_time).abs() <= 1e-12 * old_time);
-        assert!((2..=3).contains(&old_rows) && (2..=3).contains(&new_rows));
+        assert!((2..=3).contains(&old_rows));
+        assert_eq!(old_rows, new_rows);
         same_voltage(old_time, old, new);
     }
+    assert_eq!(before.rows().len(), after.rows().len());
     // The same physical branches switch the same number of times.
     for count in [
         "naturalEvents",
@@ -1333,6 +1335,16 @@ fn optional_audit_is_published_with_the_completed_waveform() {
                     .as_object_mut()
                     .unwrap()
                     .remove("exactTimeS");
+            }
+        }
+        for audit in [&mut foreground, &mut background] {
+            for stage in audit["commutation"]["work"]
+                .as_object_mut()
+                .unwrap()
+                .values_mut()
+            {
+                assert!(stage["timeS"].is_number());
+                stage.as_object_mut().unwrap().remove("timeS");
             }
         }
         assert_eq!(background, foreground);

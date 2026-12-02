@@ -96,47 +96,6 @@ pub(super) fn restore(
 
 // Lift the exact representative current to physical branches before storing
 // a short positive endpoint as the next event history.
-pub(super) fn restore_exact(
-    devices: &[Device<'_>],
-    reduced: &[Device<'_>],
-    groups: &[Group],
-    x: &mut super::right_limit::Row,
-) {
-    use num_rational::BigRational;
-    use num_traits::{Signed, Zero};
-    for group in groups {
-        let first = &group.0[0];
-        let rep = &reduced[first.device];
-        let aligned = rep.p == devices[first.device].p;
-        let mut total = x[rep.branch()].clone();
-        if (first.direction > 0.) != aligned {
-            total = -total;
-        }
-        let sign = if total.is_positive() {
-            1.
-        } else if total.is_negative() {
-            -1.
-        } else {
-            0.
-        };
-        let count = group.0.iter().filter(|p| p.permits(devices, sign)).count();
-        for p in &group.0 {
-            let mut i = if p.permits(devices, sign) {
-                &total / BigRational::from_integer(count.into())
-            } else {
-                BigRational::zero()
-            };
-            if p.direction < 0. {
-                i = -i;
-            }
-            x[devices[p.device].branch()] = i.clone();
-            for &(meter, dir, _) in &p.meters {
-                x[meter] = if dir < 0. { -&i } else { i.clone() };
-            }
-        }
-    }
-}
-
 impl Path {
     fn permits(&self, devices: &[Device<'_>], current: f64) -> bool {
         let device = &devices[self.device];

@@ -222,9 +222,56 @@ pub(super) enum Impedance {
 }
 
 impl System {
+    /// When an inductor is the only current path across a cut in the accepted
+    /// mode, KCL forces its exact current to zero, so any nonzero result is
+    /// roundoff regardless of its magnitude. This does not select conduction.
+    fn settle_cut_currents(&mut self, devices: &[Device<'_>]) {
+        let nodes = devices
+            .iter()
+            .filter_map(|d| d.branch)
+            .min()
+            .unwrap_or(self.rhs.len());
+        for (index, device) in devices.iter().enumerate() {
+            if !device
+                .storage()
+                .is_some_and(|s| s.variable == Variable::Current)
+            {
+                continue;
+            }
+            if self.rhs[device.branch()] == 0.0 {
+                continue;
+            }
+            let mut island: Vec<usize> = (0..=nodes).collect();
+            for (other, d) in devices.iter().enumerate() {
+                let open = d.is_open_switch()
+                    || matches!(
+                        d.kind,
+                        Kind::Voltmeter
+                            | Kind::Resistance {
+                                ohms: f64::INFINITY,
+                                ..
+                            }
+                    );
+                if other != index && !open {
+                    let a = super::component_root(&mut island, d.p.unwrap_or(nodes));
+                    let b = super::component_root(&mut island, d.n.unwrap_or(nodes));
+                    island[a] = b;
+                }
+            }
+            let p = super::component_root(&mut island, device.p.unwrap_or(nodes));
+            let n = super::component_root(&mut island, device.n.unwrap_or(nodes));
+            if p != n {
+                self.rhs[device.branch()] = 0.0;
+            }
+        }
+    }
+
     // Exact endpoints are emitted in device order by the selected candidate.
     // Trial solves may replace that scratch space, but never write a history.
     pub(super) fn accept_storage(&mut self, devices: &mut [Device<'_>], sample: Sample) {
+        if sample.h > 0.0 {
+            self.settle_cut_currents(devices);
+        }
         let mut exact = self.exact_endpoints.drain(..).peekable();
         for (index, device) in devices.iter_mut().enumerate() {
             let Kind::Storage(storage) = &mut device.kind else {
