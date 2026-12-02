@@ -16,8 +16,16 @@ fn event_sequence(
     end: f64,
     resume: Option<&Root>,
 ) -> Result<Vec<Root>, EventError> {
-    super::event_sequence(devices, size, start, end, resume, &mut Default::default())
-        .map(|batch| batch.expect("confirmed form"))
+    super::event_sequence(
+        devices,
+        size,
+        start,
+        end,
+        resume,
+        &mut Default::default(),
+        &mut Default::default(),
+    )
+    .map(|batch| batch.expect("confirmed form"))
 }
 
 fn earliest(devices: &[Device<'_>], size: usize, start: f64, end: f64) -> Option<Root> {
@@ -151,12 +159,13 @@ fn bridge_rotates_once_per_half_period_including_terminal_zero() {
         }
         let mut count = 0;
         let mut prefix = SinePrefix::default();
+        let mut cache = EventCache::default();
         let mut skipped = 0;
         let mut start = 0.0;
         for tick in 1..=286 {
             let end = (tick as f64 * 7e-6).min(0.002);
             let root = earliest(ds, n, start, end);
-            if prefix.excludes(ds, n, start, end, 1000.0) {
+            if prefix.excludes(ds, n, start, end, 1000.0, &mut cache) {
                 assert!(root.is_none());
                 skipped += 1;
             }
@@ -766,4 +775,110 @@ fn clamp_reversal_series_current_meter() {
 #[test]
 fn clamp_reversal_parallel_return_diodes() {
     check_clamp_reversal(Clamp::ParallelReturn);
+}
+
+#[test]
+fn restart_outputs_agree_with_exact_search_at_converter_boundaries() {
+    use super::super::right_limit::instant::comparison::run;
+    let example = |bytes: &[u8]| serde_json::from_slice::<Value>(bytes).unwrap();
+    let mut buck = example(include_bytes!("../../../../examples/buck.litzsim"));
+    buck["simulation"]["stopTime_s"] = json!(0.02);
+    run("buck 20 ms", &buck, true);
+    let mut light = example(include_bytes!(
+        "../../../../examples/buck-dual-loop.litzsim"
+    ));
+    light["simulation"]["stopTime_s"] = json!(0.004);
+    for k in ["before", "after"] {
+        light["parts"]["LOAD"]["parameters"][k] = json!(100);
+    }
+    run("light buck", &light, true);
+    run("bridge", &diode_bridge(), false);
+    let clamp = json!({"version":5,"layout":{},"simulation":{"timeStep_s":1e-6,"stopTime_s":0.005},
+        "parts":{"G":{"type":"ground","parameters":{}},"S":{"type":"sine","parameters":{"amplitude_V":5,"frequency_Hz":1000}},
+        "A":{"type":"dc","parameters":{"voltage_V":2,"internalResistance_ohm":0}},
+        "B":{"type":"dc","parameters":{"voltage_V":-2,"internalResistance_ohm":0}},
+        "D":{"type":"diode","parameters":{},"record":{"current":true}},
+        "E":{"type":"diode","parameters":{},"record":{"current":true}},
+        "R":{"type":"resistor","parameters":{"resistance_ohm":100}},
+        "Z":{"type":"resistor","parameters":{"resistance_ohm":10000}},
+        "C":{"type":"capacitor","parameters":{"capacitance_F":1e-7,"initialVoltage_V":0,"esr_ohm":0},"record":{"voltage":true}}},
+        "nets":{"ground":["G.ref","S.n","A.n","B.n","C.n","Z.n"],"input":["S.p","R.p"],
+        "upper":["A.p","D.k"],"lower":["B.p","E.a"],"out":["R.n","D.a","E.k","C.p","Z.p"]}});
+    run("clamp", &clamp, true);
+    for (phases, stop) in [(2, 4e-4), (4, 2e-4)] {
+        let circuit = commutation_circuits::interleaved_buck(phases, stop);
+        let mut text = circuit.to_string();
+        for (i, id) in circuit["parts"].as_object().unwrap().keys().enumerate() {
+            let name = format!("{}{id}", if i % 2 == 0 { "Z" } else { "A" });
+            text = text
+                .replace(&format!("\"{id}\":"), &format!("\"{name}\":"))
+                .replace(&format!("\"{id}."), &format!("\"{name}."));
+        }
+        run(
+            &format!("renamed {phases} phases"),
+            &serde_json::from_str(&text).unwrap(),
+            true,
+        );
+    }
+}
+
+#[test]
+fn isolated_inductor_requires_exactly_zero_stored_current() {
+    use super::super::right_limit::instant::{Delegate, TrapezoidalInstant};
+    circuit(clamp_buck(0.0), |devices, size| {
+        let mut solver = TrapezoidalInstant::default();
+        for d in devices.iter_mut() {
+            d.driven = false;
+            d.conducting = false;
+        }
+        let sample = Sample::step(0.0, 0.0);
+        let (idle, reason) = solver.solve(devices, size, sample, None).unwrap();
+        assert_eq!(reason, None);
+        assert_eq!(idle.slopes, [0.0]);
+        // Below the tie width but not zero. An open cut cannot retain this
+        // initial condition. Exact search must choose its conducting return.
+        let inductor = devices.iter_mut().find(|d| d.id == "L1").unwrap();
+        let Kind::Storage(ref mut storage) = inductor.kind else {
+            unreachable!()
+        };
+        storage.state = 1e-16;
+        let (_, reason) = solver.solve(devices, size, sample, None).unwrap();
+        assert_eq!(reason, Some(Delegate::InconsistentState));
+        assert!(devices.iter().find(|d| d.id == "D1").unwrap().conducting);
+    });
+}
+
+#[test]
+fn storage_free_replay_checks_the_commanded_resistance() {
+    let mut input = diode_bridge();
+    input["parts"]["Bias"] =
+        json!({"type":"dc","parameters":{"voltage_V":1,"internalResistance_ohm":0}});
+    input["parts"]["Load"] = json!({"type":"resistor","parameters":{"resistance_ohm":10}});
+    input["nets"]["acMinus"]
+        .as_array_mut()
+        .unwrap()
+        .extend([json!("Bias.n"), json!("Load.n")]);
+    input["nets"]["bias"] = json!(["Bias.p", "Load.p"]);
+    circuit(input, |devices, size| {
+        let mut cache = EventCache::default();
+        let mut work = CommutationWork::default();
+        for d in devices.iter_mut() {
+            d.conducting = matches!(d.id, "D1" | "D3");
+        }
+        let source = devices.iter().find(|d| d.id == "Bias").unwrap().branch();
+        for ohms in [10., 20., 10.] {
+            // Model the frozen output of the existing resistance controller.
+            devices.iter_mut().find(|d| d.id == "Load").unwrap().kind = Kind::Resistance {
+                ohms,
+                input: Some(0),
+            };
+            let group =
+                super::event_sequence(devices, size, 0., 0.00051, None, &mut work, &mut cache)
+                    .unwrap()
+                    .unwrap();
+            let root = &group[0];
+            assert_eq!(root.left[source], -Q::one() / q(ohms));
+            assert_eq!(root.right[source], -1. / ohms);
+        }
+    });
 }

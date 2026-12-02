@@ -48,3 +48,45 @@ pub fn clamp_buck(initial: f64) -> Value {
     value["parts"]["D1"]["record"] = json!({"current":true,"voltage":true});
     value
 }
+
+#[allow(dead_code)]
+pub fn interleaved_buck(phases: u32, stop: f64) -> Value {
+    let mut input = json!({"version":5,"layout":{},"simulation":{"timeStep_s":1e-8,"stopTime_s":stop},
+        "parts":{"G":{"type":"ground","parameters":{}},
+        "V":{"type":"dc","parameters":{"voltage_V":12}},
+        "C":{"type":"capacitor","parameters":{"capacitance_F":1e-4,"initialVoltage_V":0,"esr_ohm":0}},
+        "R":{"type":"resistor","parameters":{"resistance_ohm":20}},
+        "CMD":{"type":"constant","parameters":{"value":0.3}}},
+        "nets":{"gnd":["G.ref","V.n","C.n","R.n"],"in":["V.p"],"out":["C.p","R.p"],"cmd":["CMD.out"]}});
+    for k in 0..phases {
+        let id = |name: &str| format!("{name}{k}");
+        input["parts"][id("Q")] = json!({"type":"nmos","parameters":{}});
+        input["parts"][id("D")] =
+            json!({"type":"diode","parameters":{},"record":{"current":true,"voltage":true}});
+        input["parts"][id("L")] = json!({"type":"inductor",
+            "parameters":{"inductance_H":1e-5,"initialCurrent_A":0},"record":{"current":true}});
+        input["parts"][id("CAR")] = json!({"type":"carrier","parameters":{"waveform":1,
+            "frequency_Hz":100000,"amplitude_pp":1,"offset":0.5,"phase":f64::from(k) / f64::from(phases)}});
+        input["parts"][id("K")] = json!({"type":"comparator","parameters":{}});
+        for (net, part, terminal) in [
+            ("in", "Q", "d"),
+            ("gnd", "D", "a"),
+            ("out", "L", "n"),
+            ("cmd", "K", "plus"),
+        ] {
+            input["nets"][net]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(format!("{}.{terminal}", id(part))));
+        }
+        input["nets"][id("sw")] = json!([
+            format!("{}.s", id("Q")),
+            format!("{}.k", id("D")),
+            format!("{}.p", id("L"))
+        ]);
+        input["nets"][id("car")] =
+            json!([format!("{}.out", id("CAR")), format!("{}.minus", id("K"))]);
+        input["nets"][id("gate")] = json!([format!("{}.out", id("K")), format!("{}.g", id("Q"))]);
+    }
+    input
+}

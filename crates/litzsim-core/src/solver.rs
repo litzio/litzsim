@@ -674,6 +674,14 @@ fn solve_edge(
     if event.is_some() {
         // A coincident natural event supplies the exact storage and source
         // coordinates of the commanded right limit.
+        #[cfg(test)]
+        right_limit::instant::comparison::observe_edge(
+            devices,
+            system.rhs.len(),
+            clocks,
+            limit,
+            event,
+        );
         return solve_selected(devices, system, clocks, limit, event, audit);
     }
     let switches: Vec<_> = devices.iter().map(|d| (d.driven, d.conducting)).collect();
@@ -692,6 +700,8 @@ fn solve_edge(
     } else {
         system.seeded = true;
     }
+    #[cfg(test)]
+    right_limit::instant::comparison::observe_edge(devices, system.rhs.len(), clocks, limit, None);
     solve_sample(
         devices,
         system,

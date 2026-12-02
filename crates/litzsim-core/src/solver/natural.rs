@@ -76,6 +76,7 @@ struct Split {
 }
 
 pub(super) struct Natural<'a> {
+    cache: commutation::EventCache,
     arrival: Arrival,
     events: Vec<Root>,
     /// Exact event state that starts the remainder of an interrupted interval.
@@ -122,6 +123,7 @@ pub(super) struct Plan {
 impl<'a> Natural<'a> {
     pub(super) fn new(devices: &[Device<'a>], size: usize) -> Self {
         Self {
+            cache: Default::default(),
             arrival: Arrival::Complementarity,
             events: Vec::new(),
             history: None,
@@ -276,6 +278,8 @@ impl<'a> Natural<'a> {
             let solved = if switching {
                 solve_edge(devices, system, clocks, limit, next, None, audit)
             } else {
+                #[cfg(test)]
+                right_limit::instant::comparison::observe(devices, system.rhs.len(), limit, None);
                 system.seeded = true;
                 solve_sample(
                     devices,
@@ -327,6 +331,13 @@ impl<'a> Natural<'a> {
             solve_edge(devices, system, clocks, limit, next, events.last(), audit)?;
         } else if let Some(last) = events.last() {
             for e in events {
+                #[cfg(test)]
+                right_limit::instant::comparison::observe(
+                    devices,
+                    system.rhs.len(),
+                    limit,
+                    Some(e),
+                );
                 for &j in &e.branches {
                     devices[j].conducting = !devices[j].conducting;
                 }
@@ -402,6 +413,7 @@ impl<'a> Natural<'a> {
                 end,
                 resume,
                 &mut self.work,
+                &mut self.cache,
             );
             match found {
                 Ok(Some(batch)) if !batch.is_empty() => {
@@ -459,7 +471,7 @@ impl<'a> Natural<'a> {
             let clear = self
                 .prefix
                 .as_mut()
-                .is_none_or(|(f, p)| p.excludes(devices, size, time, end, *f));
+                .is_none_or(|(f, p)| p.excludes(devices, size, time, end, *f, &mut self.cache));
             if clear {
                 // A root inside the stop tie leaves the stop itself
                 // admissible. Only the exact coordinate of a confirmed form
@@ -514,8 +526,15 @@ impl<'a> Natural<'a> {
                 .count();
         }
         if !self.formless.contains(mode_key(devices, &mut self.key)) {
-            let found =
-                commutation::event_sequence(devices, size, self.origin, end, None, &mut self.work);
+            let found = commutation::event_sequence(
+                devices,
+                size,
+                self.origin,
+                end,
+                None,
+                &mut self.work,
+                &mut self.cache,
+            );
             match found {
                 Ok(Some(batch)) if !batch.is_empty() => {
                     plan.time = batch[0].display(next);
