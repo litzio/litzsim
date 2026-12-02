@@ -711,10 +711,11 @@ fn same_time(t: f64, edge: f64) -> bool {
 }
 
 #[test]
-fn ambiguous_general_extinctions_use_one_audited_boundary() {
+fn general_extinctions_in_one_bracket_share_one_localized_event() {
     // i1/V1 and i2/V2 fall strictly between the same adjacent binary64
-    // times. At the later equality the first inductor would be negative,
-    // so the exact selector cannot certify a shared pair of blocked diodes.
+    // times. Neither equality state admits the other branch, but both
+    // currents are still positive at the shared lower witness, and the
+    // complementarity step to the upper witness blocks both diodes.
     let mut circuit = json!({"version":5,"layout":{},"simulation":{"timeStep_s":0.4,"stopTime_s":0.4},
         "parts":{"G":{"type":"ground","parameters":{}},"S":{"type":"sine","parameters":{"amplitude_V":1,"frequency_Hz":1}}},
         "nets":{"ground":["G.ref","S.n"],"s":["S.p"]}});
@@ -733,31 +734,28 @@ fn ambiguous_general_extinctions_use_one_audited_boundary() {
         circuit["nets"][format!("source{j}")] = json!([format!("{v}.p"), format!("{l}.n")]);
         circuit["nets"][format!("free{j}")] = json!([format!("{d}.k"), format!("{l}.p")]);
     }
-    for (second, fallback, strict) in [(3.0_f64.next_up(), 1, 0), (2.0, 0, 1)] {
+    for (second, branches) in [(3.0_f64.next_up(), 2), (2.0, 1)] {
         circuit["parts"]["V1"]["parameters"]["voltage_V"] = json!(second);
-        let (wave, audit) = measure("general overlap", &circuit);
-        assert_eq!(audit.commutation.unresolved_intervals.len(), fallback);
-        assert_eq!(audit.commutation.endpoint_sign_events, strict);
-        let pairs = paired_times(&wave);
-        if fallback == 1 {
-            assert!(pairs.is_empty());
-            assert_eq!(wave.rows().len(), 2);
-            let r = wave.rows().last().unwrap();
-            assert_eq!(r[0], 0.4);
-            for j in 0..2 {
-                close(r[channel(&wave, &format!("L{j}_A"))], 0., 1e-14);
-                close(
-                    r[channel(&wave, &format!("D{j}_V"))],
-                    -3. + (if j == 0 { 1.0 } else { 1.0_f64.next_up() }) / 0.4,
-                    1e-14,
-                );
-            }
+        let (wave, audit) = measure("general extinctions in one bracket", &circuit);
+        assert_eq!(counts(&audit), [2, 1, branches, 0, 0, 1, 1]);
+        let rows: Vec<_> = wave.rows().collect();
+        assert_eq!(rows.len(), 5);
+        let lower = rows[1][0];
+        assert!((lower - 1.0 / 3.0).abs() <= 1e-12);
+        assert_eq!(paired_times(&wave), [lower.next_up()]);
+        let [first, shared] = ["L0_A", "L1_A"].map(|name| channel(&wave, name));
+        assert!(rows[1][first] > 0.0 && rows[1][first] < 1e-12);
+        assert!(rows[1][shared] > 0.0);
+        for row in &rows[2..] {
+            assert_eq!(row[first], 0.0);
+            assert_eq!(row[shared] == 0.0, branches == 2);
         }
-        let doc = Document::from_bytes(&serde_json::to_vec(&circuit).unwrap()).unwrap();
-        assert_same_samples(
-            &wave,
-            &simulate_with_audit(&doc, false, |_| false).unwrap().0,
-        );
+        // The right limit of an extinguished leg blocks its whole supply.
+        let end = rows[4];
+        close(end[channel(&wave, "D0_V")], -3.0, 1e-12);
+        if branches == 2 {
+            close(end[channel(&wave, "D1_V")], -second, 1e-12);
+        }
     }
 }
 
@@ -1267,4 +1265,160 @@ fn examples_accept_only_localized_or_sign_checked_endpoints() {
         ran += 1;
     }
     assert_eq!(ran, 11);
+}
+
+fn extinctions(wave: &Waveform, name: &str) -> Vec<f64> {
+    let current = channel(wave, name);
+    let rows: Vec<_> = wave.rows().collect();
+    rows.windows(2)
+        .filter(|pair| pair[0][current] > 0.0 && pair[1][current] == 0.0)
+        .map(|pair| pair[1][0])
+        .collect()
+}
+
+// Two diodes in one current path leave conduction by the same equation: one
+// localized event that switches both, at the time of the single-diode circuit.
+#[test]
+fn series_diodes_share_one_localized_extinction() {
+    let mut single = half_wave(0.0);
+    single["simulation"]["stopTime_s"] = json!(7e-3);
+    let (reference, reference_audit) = measure("half-wave / one diode", &single);
+    let expected = extinctions(&reference, "D_A");
+    assert_eq!(expected.len(), 1);
+    assert_eq!(counts(&reference_audit), [1, 1, 1, 0, 0, 0, 1]);
+
+    let mut series = single.clone();
+    series["parts"]["E"] =
+        json!({"type":"diode","parameters":{},"record":{"current":true,"voltage":true}});
+    series["nets"]["load"] = json!(["E.k", "C.p", "R.p"]);
+    series["nets"]["link"] = json!(["D.k", "E.a"]);
+    for names in [&[][..], &[("D", "Zd")], &[("E", "A0"), ("C", "Zc")]] {
+        let input = renamed(&series, names);
+        let (wave, audit) = measure("half-wave / two series diodes", &input);
+        let diode = names
+            .iter()
+            .find(|(old, _)| *old == "D")
+            .map_or("D", |(_, new)| new);
+        let found = extinctions(&wave, &format!("{diode}_A"));
+        assert_eq!(found.len(), 1, "{names:?}");
+        assert!((found[0] - expected[0]).abs() <= 1e-12 * expected[0]);
+        // One event opens the path and nothing is quantized to the grid.
+        // Blocking one diode suffices; the other stays tied at zero current.
+        assert_eq!(counts(&audit), [1, 1, 1, 0, 0, 0, 1], "{names:?}");
+        assert_eq!(wave.rows().len(), reference.rows().len());
+    }
+}
+
+fn capacitor_bridge() -> Value {
+    json!({"version":5,"layout":{},"simulation":{"timeStep_s":1e-5,"stopTime_s":0.04},
+        "parts":{"GND":{"type":"ground","parameters":{}},
+        "VAC":{"type":"sine","parameters":{"amplitude_V":325.0,"frequency_Hz":50}},
+        "RL":{"type":"resistor","parameters":{"resistance_ohm":0.5}},
+        "D1":{"type":"diode","parameters":{},"record":{"voltage":true,"current":true}},
+        "D2":{"type":"diode","parameters":{},"record":{"voltage":true,"current":true}},
+        "D3":{"type":"diode","parameters":{}},
+        "D4":{"type":"diode","parameters":{},"record":{"voltage":true,"current":true}},
+        "CB":{"type":"capacitor","parameters":{"capacitance_F":0.00047,"initialVoltage_V":0,"esr_ohm":0}},
+        "RLOAD":{"type":"resistor","parameters":{"resistance_ohm":100.0}},
+        "IAC":{"type":"ammeter","parameters":{}}},
+        "nets":{"a0":["VAC.p","RL.p"],"a2":["RL.n","IAC.p"],"acl":["IAC.n","D1.a","D3.k"],
+            "acn":["VAC.n","D2.a","D4.k"],"pos":["D1.k","D2.k","CB.p","RLOAD.p"],
+            "neg":["D3.a","D4.a","CB.n","RLOAD.n","GND.ref"]}})
+}
+
+// Capacitor-input full bridge over two line cycles: each half cycle one
+// diagonal pair turns off together. Every extinction is localized.
+#[test]
+fn capacitor_input_bridge_localizes_each_diagonal_extinction() {
+    let bridge = capacitor_bridge();
+    let mut reference = None;
+    for names in [
+        &[][..],
+        &[("D1", "Zd1"), ("D4", "A4")],
+        &[("CB", "Zc"), ("D2", "Aa2")],
+    ] {
+        let (wave, audit) = measure("capacitor-input bridge", &renamed(&bridge, names));
+        let id = |old: &str| {
+            names
+                .iter()
+                .find(|(from, _)| *from == old)
+                .map_or(old.to_owned(), |(_, new)| (*new).to_owned())
+        };
+        // D1 and D4 carry the positive half cycles, D2 (and D3) the negative.
+        let positive = extinctions(&wave, &format!("{}_A", id("D1")));
+        let negative = extinctions(&wave, &format!("{}_A", id("D2")));
+        assert_eq!((positive.len(), negative.len()), (2, 2), "{names:?}");
+        assert_eq!(positive, extinctions(&wave, &format!("{}_A", id("D4"))));
+        let c = &audit.commutation;
+        assert!(c.unresolved_intervals.is_empty(), "{names:?}: {c:?}");
+        assert_eq!(c.grid_changes, 0);
+        // Four turn-offs, three turn-ons after the start, and at each of the
+        // three zero crossings the blocked AC side changes the diode that
+        // ties its floating potential.
+        assert_eq!(c.natural_events, 10, "{names:?}");
+        let times: Vec<_> = positive.iter().chain(&negative).copied().collect();
+        if let Some(expected) = &reference {
+            for (a, b) in times.iter().zip::<&Vec<f64>>(expected) {
+                assert!((a - b).abs() <= 1e-12 * a);
+            }
+        } else {
+            reference = Some(times);
+        }
+    }
+}
+
+fn bridge_boost() -> Value {
+    json!({"version":5,"layout":{},"simulation":{"timeStep_s":1e-6,"stopTime_s":1e-3},
+        "parts":{"GND":{"type":"ground","parameters":{}},
+        "VAC":{"type":"sine","parameters":{"amplitude_V":100,"frequency_Hz":50}},
+        "D1":{"type":"diode","parameters":{}},"D2":{"type":"diode","parameters":{}},
+        "D3":{"type":"diode","parameters":{}},"D4":{"type":"diode","parameters":{}},
+        "LB":{"type":"inductor","parameters":{"inductance_H":0.001,"initialCurrent_A":0},
+            "record":{"current":true}},
+        "QB":{"type":"nmos","parameters":{}},
+        "DB":{"type":"diode","parameters":{},"record":{"voltage":true,"current":true}},
+        "CO":{"type":"capacitor","parameters":{"capacitance_F":0.0001,"initialVoltage_V":100,"esr_ohm":0}},
+        "RO":{"type":"resistor","parameters":{"resistance_ohm":200.0}},
+        "PWM":{"type":"pwm","parameters":{"frequency_Hz":20000.0,"duty":0.5}}},
+        "nets":{"acl":["VAC.p","D1.a","D3.k"],"acn":["VAC.n","D2.a","D4.k"],
+            "rp":["D1.k","D2.k","LB.p"],"sw":["LB.n","QB.d","DB.a"],
+            "out":["DB.k","CO.p","RO.p"],
+            "neg":["D3.a","D4.a","QB.s","CO.n","RO.n","GND.ref"],"gate":["PWM.out","QB.g"]}})
+}
+
+// Bridge and boost stage in DCM: the boost diode and the conducting bridge
+// diagonal carry the inductor current in series and extinguish together in
+// every PWM period.
+#[test]
+fn bridge_boost_dcm_localizes_the_extinction_of_every_period() {
+    let stage = bridge_boost();
+    let mut reference: Option<Vec<f64>> = None;
+    for names in [
+        &[][..],
+        &[("DB", "Zb"), ("D1", "A1")],
+        &[("LB", "A0"), ("D4", "Zz")],
+    ] {
+        let (wave, audit) = measure("bridge + boost DCM", &renamed(&stage, names));
+        let diode = names
+            .iter()
+            .find(|(old, _)| *old == "DB")
+            .map_or("DB", |(_, new)| new);
+        let found = extinctions(&wave, &format!("{diode}_A"));
+        // 20 periods of 50 us, each ending discontinuous.
+        assert_eq!(found.len(), 20, "{names:?}");
+        for (period, time) in found.iter().enumerate() {
+            let start = period as f64 * 50e-6;
+            assert!(*time > start + 25e-6 && *time < start + 50e-6);
+        }
+        let c = &audit.commutation;
+        assert!(c.unresolved_intervals.is_empty(), "{names:?}: {c:?}");
+        assert_eq!(c.natural_events, 20, "{names:?}");
+        if let Some(expected) = &reference {
+            for (a, b) in found.iter().zip(expected) {
+                assert!((a - b).abs() <= 1e-12 * a);
+            }
+        } else {
+            reference = Some(found);
+        }
+    }
 }

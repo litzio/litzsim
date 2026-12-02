@@ -586,10 +586,7 @@ pub(super) struct Bracket {
 }
 
 #[derive(Debug)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the time loop needs only the outcome")
-)]
+#[allow(dead_code, reason = "the time loop needs only the outcome")]
 pub(super) enum EventError {
     /// Only overlapping general equalities without a unique shared state.
     Unresolved(Bracket),
@@ -682,7 +679,7 @@ pub(super) fn event_sequence(
                             &mode,
                             size,
                             sample,
-                            cursor,
+                            Some(cursor),
                             q(general_start) - q(start),
                         )?;
                         return Ok(vec![next]);
@@ -781,7 +778,16 @@ fn select_event(
     bracket: Bracket,
 ) -> Result<Root, EventError> {
     let first = &roots[0].1;
-    if !analytic && roots.len() > 1 {
+    // General exits with the same strict witnesses and the same left state
+    // are one root: every branch is still admissible at lo, and the
+    // complementarity step to hi decides together which of them leave.
+    // Series diodes of one current path always share it. Different witness
+    // intervals have no certified order.
+    if !analytic
+        && roots
+            .iter()
+            .any(|(_, r)| r.lo != first.lo || r.hi != first.hi || r.left != first.left)
+    {
         return Err(EventError::Unresolved(bracket));
     }
     if mode
@@ -794,12 +800,33 @@ fn select_event(
     resolve_mode(roots.swap_remove(0).1, mode, size)
 }
 
-// A short isolated crossing accepts a new BE endpoint from the lo history.
+/// The lower witness of a general exit may not lie after the accepted clock
+/// time: it is the accepted state itself, or a neighbor that a scheduled
+/// boundary already represents. Then nothing separates it from that state,
+/// and the complementarity step to the upper witness closes the exit.
+pub(super) fn close(
+    devices: &[Device<'_>],
+    size: usize,
+    start: f64,
+    root: &Root,
+    previous: Option<&Root>,
+) -> Result<Root, EventError> {
+    let history = previous.map_or_else(Q::zero, |r| r.elapsed.clone());
+    let elapsed = q(root.hi) - q(start);
+    let sample = Sample {
+        h: float(&(&elapsed - history)),
+        ..Sample::step(root.hi, start)
+    };
+    positive_boundary(devices, size, sample, previous, elapsed)
+}
+
+// A short isolated crossing accepts a new BE endpoint from the lo history,
+// or from the accepted state when that is the lower witness.
 fn positive_boundary(
     mode: &[Device<'_>],
     size: usize,
     sample: Sample,
-    origin: &Root,
+    origin: Option<&Root>,
     elapsed: Q,
 ) -> Result<Root, EventError> {
     use super::{System, audit, mode_search, rectifiers};
@@ -818,7 +845,7 @@ fn positive_boundary(
         &mut audit::Search::new(None, audit::Phase::Trial),
         true,
         0,
-        Some(origin),
+        origin,
     )
     .map_err(EventError::RightLimit)?;
     let mut physical = mode.to_vec();
@@ -834,9 +861,16 @@ fn positive_boundary(
     let quadratures = mode
         .iter()
         .filter_map(|d| {
-            origin
-                .advanced_source(d, sample.h)
-                .map(|(_, c)| (d.branch(), c))
+            let Kind::Sine(amplitude, frequency) = d.kind else {
+                return None;
+            };
+            let quadrature = origin
+                .and_then(|root| root.advanced_source(d, sample.h))
+                .map_or_else(
+                    || q(amplitude * (TAU * sample.time * frequency).cos()),
+                    |(_, c)| c,
+                );
+            Some((d.branch(), quadrature))
         })
         .collect();
     let root = Root {
@@ -925,6 +959,24 @@ fn general_trial(
         },
         previous,
     )
+}
+
+/// The frozen mode still satisfies every rectifier inequality at `t`: no
+/// exit happened by then, whichever labels a later selector prefers for
+/// branches that are exactly tied or whose potential floats.
+pub(super) fn admissible_at(
+    devices: &[Device<'_>],
+    n: usize,
+    start: f64,
+    t: f64,
+    previous: Option<&Root>,
+) -> bool {
+    general_trial(devices, n, start, t, previous).is_some_and(|x| {
+        devices
+            .iter()
+            .filter(|d| switch_sign(d).is_some())
+            .all(|d| !margin(d, &x).is_negative())
+    })
 }
 
 // The general circuit uses binary64 source evaluations. Its root is bounded

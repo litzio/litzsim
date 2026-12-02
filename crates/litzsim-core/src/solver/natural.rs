@@ -54,6 +54,8 @@ pub(super) struct Natural<'a> {
     key: Vec<u64>,
     /// The exact rows admitted the departure mode at the planned endpoint.
     confirmed: bool,
+    /// The departure mode stays admissible up to the planned endpoint.
+    kept: bool,
 }
 
 /// Counts of one planned departure for the caller's row and audit.
@@ -85,6 +87,7 @@ impl<'a> Natural<'a> {
             touched: Vec::new(),
             key: Vec::new(),
             confirmed: false,
+            kept: false,
         }
     }
 
@@ -125,9 +128,6 @@ impl<'a> Natural<'a> {
             }
             Arrival::Presolved => std::mem::swap(&mut system.rhs, &mut self.ahead.rhs),
             Arrival::Complementarity => {
-                // A confirmed tie keeps the departure mode admissible. The
-                // selector may still relabel exactly tied branches.
-                let touched = self.confirmed;
                 match self.history.take() {
                     Some(root) => {
                         solve_selected(devices, system, clocks, sample, Some(&root), audit)?
@@ -144,15 +144,17 @@ impl<'a> Natural<'a> {
                         )?
                     }
                 }
-                // Without a localized event the endpoint mode quantizes the
-                // transition to this boundary. Report every such interval.
+                // Without a localized event a changed endpoint mode quantizes
+                // the transition to this boundary: report the interval. While
+                // the departure mode is still admissible there, the selector
+                // only relabeled exactly tied or floating branches.
                 let changed = devices
                     .iter()
                     .zip(&self.departure)
                     .filter(|(d, on)| d.conducting != **on)
                     .count();
                 if sample.h > 0.0
-                    && (self.unresolved || (changed != 0 && !touched))
+                    && (self.unresolved || (changed != 0 && !self.kept))
                     && let Some(a) = audit
                 {
                     a.unresolved(sample.interval_start, sample.time, changed);
@@ -236,6 +238,7 @@ impl<'a> Natural<'a> {
         }
         self.arrival = Arrival::Complementarity;
         self.confirmed = false;
+        self.kept = false;
         self.proposed = next;
         self.unresolved = false;
         let mut plan = Plan {
@@ -275,6 +278,7 @@ impl<'a> Natural<'a> {
                         Frozen::Recompute if !tie => return plan,
                         Frozen::Tied if !tie && self.touches(devices, &system.rhs, sample) => {
                             self.confirmed = true;
+                            self.kept = true;
                             return plan;
                         }
                         _ => {}
@@ -305,8 +309,22 @@ impl<'a> Natural<'a> {
         let resume = if resumed { self.events.last() } else { None };
         let found =
             commutation::event_sequence(devices, size, self.origin, end, &system.rhs, resume);
+        self.kept = matches!(&found, Ok(batch) if batch.is_empty())
+            && commutation::admissible_at(devices, size, self.origin, next, resume);
+        // A general exit must consume a strictly later binary64 time. When
+        // its lower witness does not, the step to its upper witness may.
+        let found = match found {
+            Ok(batch)
+                if batch
+                    .first()
+                    .is_some_and(|r| r.endpoint_signs && r.display(next) <= time) =>
+            {
+                commutation::close(devices, size, self.origin, &batch[0], resume)
+                    .map(|root| vec![root])
+            }
+            found => found,
+        };
         match found {
-            // A general bracket must consume a strictly later binary64 time.
             Ok(batch)
                 if batch
                     .first()

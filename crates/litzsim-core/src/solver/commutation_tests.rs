@@ -306,7 +306,7 @@ fn mixed_frequencies_isolate_a_single_strict_endpoint_exit() {
 }
 
 #[test]
-fn overlapping_general_exits_retain_the_unordered_sign_bracket() {
+fn general_equalities_share_a_state_and_resume_from_the_strict_witness() {
     let mut input = offset_rectifier(0.0);
     input["parts"]["V"] =
         json!({"type":"sine","parameters":{"amplitude_V":0.25,"frequency_Hz":2000}});
@@ -321,6 +321,7 @@ fn overlapping_general_exits_retain_the_unordered_sign_bracket() {
         .unwrap()
         .push(json!("R2.n"));
     input["nets"]["load2"] = json!(["D2.k", "R2.p"]);
+    let mut reference = None;
     for reverse in [false, true] {
         circuit(input.clone(), |ds, n| {
             if reverse {
@@ -330,21 +331,73 @@ fn overlapping_general_exits_retain_the_unordered_sign_bracket() {
                 d.conducting = true;
             }
             let start = 0.00025;
-            let left = solve(rows(ds, n, Sample::step(start, 0.0))).unwrap();
-            let x: Vec<_> = left.iter().map(float).collect();
-            let Err(EventError::Unresolved(b)) = event_sequence(ds, n, start, 0.00075, &x, None)
-            else {
-                panic!("general exits have no certified phase order")
+            let accepted = solve(rows(ds, n, Sample::step(start, 0.0))).unwrap();
+            let values: Vec<_> = accepted.iter().map(float).collect();
+            let mut states = Vec::new();
+            // Both legs obey one equation. Their exits share the strict
+            // witnesses: the lower one is accepted with both margins still
+            // positive, and the complementarity step to the upper one
+            // switches both branches in one event.
+            let mut shared = |ds: &mut [Device<'_>], end: f64, resume: Option<&Root>, x: &[f64]| {
+                let split = event_sequence(ds, n, start, end, x, resume).unwrap();
+                let [lower] = split.as_slice() else {
+                    panic!("one shared lower witness")
+                };
+                assert!(lower.branches.is_empty() && lower.arrival_changes.is_empty());
+                let margins: Vec<_> = ds
+                    .iter()
+                    .filter(|d| matches!(d.kind, Kind::Diode))
+                    .map(|d| margin(d, &lower.left))
+                    .collect();
+                assert!(margins[0].is_positive() && margins[0] == margins[1]);
+                let mut next =
+                    event_sequence(ds, n, start, end, &lower.right, Some(lower)).unwrap();
+                assert_eq!(next.len(), 1);
+                let event = next.remove(0);
+                assert_eq!(event.lo, lower.hi);
+                assert_eq!(event.arrival_changes.len(), 2);
+                assert!(event.branches.is_empty());
+                for &j in &event.arrival_changes {
+                    assert!(matches!(ds[j].kind, Kind::Diode));
+                    ds[j].conducting = !ds[j].conducting;
+                }
+                states.push((
+                    lower.lo.to_bits(),
+                    lower.hi.to_bits(),
+                    lower.left.clone(),
+                    event.left.clone(),
+                    event.right.clone(),
+                ));
+                event
             };
-            for d in ds.iter().filter(|d| matches!(d.kind, Kind::Diode)) {
-                assert!(
-                    margin(d, &solve(rows(ds, n, Sample::step(b.lo, start))).unwrap())
-                        .is_positive()
-                );
-                assert!(
-                    margin(d, &solve(rows(ds, n, Sample::step(b.hi, start))).unwrap())
-                        .is_negative()
-                );
+            let off = shared(ds, 0.00075, None, &values);
+            assert!(
+                event_sequence(ds, n, start, 0.00075, &off.right, Some(&off))
+                    .unwrap()
+                    .is_empty()
+            );
+            let on = shared(ds, 0.00125, Some(&off), &off.right);
+            assert!(on.lo > off.hi && (on.display(0.00125) - 0.001).abs() <= 1e-12);
+            // Device order permutes the unknowns of the stored solutions.
+            let ports: Vec<_> = states
+                .iter()
+                .map(|(lo, hi, lower, left, right)| {
+                    let at = |x: &Row| {
+                        let mut values: Vec<_> = ["D", "D2", "R", "R2"]
+                            .iter()
+                            .map(|id| voltage(ds.iter().find(|d| d.id == *id).unwrap(), x))
+                            .collect();
+                        values.sort();
+                        values
+                    };
+                    let right: Row = right.iter().copied().map(q).collect();
+                    (*lo, *hi, at(lower), at(left), at(&right))
+                })
+                .collect();
+            if let Some(previous) = &reference {
+                assert_eq!(&ports, previous);
+            } else {
+                reference = Some(ports);
             }
         });
     }
