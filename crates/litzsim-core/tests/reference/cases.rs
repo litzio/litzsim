@@ -9,6 +9,8 @@ pub enum Case {
     Half,
     Bridge,
     Pfc,
+    LineDcm,
+    LineMixed,
 }
 use Case::*;
 
@@ -68,6 +70,24 @@ impl Case {
                 cycles: 1,
                 step: 10e-6,
             },
+            LineDcm | LineMixed => Point {
+                l: 4e-3,
+                c: 470e-6,
+                r: if self == LineDcm { 1800. } else { 300. },
+                // Half-line periodic shooting at i(0)=0 and v(10 ms)=v(0).
+                voltage: if self == LineDcm {
+                    528.901471539995
+                } else {
+                    320.100020781664
+                },
+                current: 0.,
+                supply: 120. * 2_f64.sqrt(),
+                period: 1. / 4000.,
+                cycles: 80,
+                step: 2.5e-6,
+                esr: 0.,
+                series: 0.,
+            },
             Pfc => Point {
                 period: 0.0005,
                 cycles: 40,
@@ -88,7 +108,7 @@ impl Case {
         matches!(self, Half | Bridge)
     }
     pub fn ac(self) -> bool {
-        self.rectifier() || self == Pfc
+        self.rectifier() || matches!(self, Pfc | LineDcm | LineMixed)
     }
 }
 
@@ -240,9 +260,16 @@ pub fn metrics(t: &Trace) -> [f64; 4] {
 // Read only timestamps from the observed rows. Mode selection, root finding
 // and the continuous state remain independent of the observed waveform.
 pub fn waveform_errors(case: Case, observed: &Trace) -> [f64; 4] {
+    let matched = observe(case, observed.samples.iter().map(|row| row[0]));
+    let actual = metrics(observed);
+    let truth = metrics(&matched);
+    std::array::from_fn(|j| (actual[j] - truth[j]).abs() / truth[j].abs())
+}
+
+pub fn observe(case: Case, times: impl Iterator<Item = f64>) -> Trace {
     let p = case.point();
     let mut matched = Trace::default();
-    let mut times = observed.samples.iter().map(|row| row[0]).peekable();
+    let mut times = times.peekable();
     walk(case, FINE, |segment| {
         while let Some(&time) = times.peek() {
             if time > segment.end {
@@ -263,9 +290,7 @@ pub fn waveform_errors(case: Case, observed: &Trace) -> [f64; 4] {
         times.next().is_none(),
         "observation beyond reference trajectory"
     );
-    let actual = metrics(observed);
-    let truth = metrics(&matched);
-    std::array::from_fn(|j| (actual[j] - truth[j]).abs() / truth[j].abs())
+    matched
 }
 
 pub fn relative_floor(case: Case, reference: &Trace) -> f64 {
@@ -304,7 +329,8 @@ pub fn checked_reference(case: Case) -> Trace {
     let expected = match case {
         Case::BuckCcm => 0,
         Case::Bridge => 2,
-        Case::Pfc => p.cycles,
+        Case::Pfc | Case::LineDcm => p.cycles,
+        Case::LineMixed => 54,
         _ => 1,
     };
     assert_eq!(reference.events.len(), expected);
