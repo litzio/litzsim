@@ -76,6 +76,9 @@ struct Split {
 }
 
 pub(super) struct Natural<'a> {
+    instant_solver: right_limit::instant::TrapezoidalInstant,
+    trapezoidal: bool,
+    dynamic: bool,
     cache: commutation::EventCache,
     arrival: Arrival,
     events: Vec<Root>,
@@ -121,9 +124,12 @@ pub(super) struct Plan {
 }
 
 impl<'a> Natural<'a> {
-    pub(super) fn new(devices: &[Device<'a>], size: usize) -> Self {
+    pub(super) fn new(devices: &[Device<'a>], size: usize, trapezoidal: bool) -> Self {
         Self {
-            cache: Default::default(),
+            trapezoidal,
+            dynamic: devices.iter().any(|d| d.storage().is_some()),
+            instant_solver: Default::default(),
+            cache: commutation::EventCache::new(trapezoidal),
             arrival: Arrival::Complementarity,
             events: Vec::new(),
             history: None,
@@ -150,6 +156,66 @@ impl<'a> Natural<'a> {
             formless: BTreeSet::new(),
             work: audit::CommutationWork::default(),
         }
+    }
+
+    pub(super) fn restart(
+        &mut self,
+        devices: &mut [Device<'a>],
+        system: &mut System,
+        sample: Sample,
+        event: Option<&Root>,
+    ) -> Result<(), Error> {
+        let solution = self.instant_solver.restart(
+            devices,
+            system.rhs.len(),
+            sample,
+            event,
+            &mut self.work.event_limit,
+        )?;
+        Self::set_slopes(devices, &solution.slopes);
+        system.rhs = solution.values;
+        Ok(())
+    }
+
+    fn set_slopes(devices: &mut [Device<'a>], slopes: &[f64]) {
+        let mut slopes = slopes.iter();
+        for d in devices {
+            if let Kind::Storage(s) = &mut d.kind {
+                s.slope = Some(
+                    *slopes
+                        .next()
+                        .expect("each store has an instantaneous slope"),
+                );
+            }
+        }
+        debug_assert!(slopes.next().is_none());
+    }
+
+    /// A continuous right limit supplies one common history to all discrete
+    /// candidates. Keep its derivative even if a tied label changes at h=0+.
+    pub(super) fn depart_instant(
+        &mut self,
+        devices: &mut [Device<'a>],
+        system: &mut System,
+        time: f64,
+    ) -> bool {
+        if !self.trapezoidal || !self.dynamic || strict(devices, &system.rhs) {
+            return false;
+        }
+        commutation::departure(
+            devices,
+            system,
+            time,
+            self.events.last(),
+            false,
+            &mut self.work.departure,
+        )
+    }
+
+    pub(super) fn trap_event(&self) -> Option<&Root> {
+        (self.trapezoidal && matches!(self.arrival, Arrival::Events))
+            .then(|| self.events.last())
+            .flatten()
     }
 
     /// This boundary has its own right-limit solve: a localized event or a
@@ -180,10 +246,10 @@ impl<'a> Natural<'a> {
                 }
                 first.restore_left(devices, system);
                 if let Some(a) = audit {
-                    a.observe_event(
+                    a.observe_instant(
                         devices,
                         &system.rhs,
-                        first,
+                        Some(first),
                         Sample::step(sample.time, sample.time),
                     );
                     for e in &self.events {
@@ -195,7 +261,15 @@ impl<'a> Natural<'a> {
             Arrival::Complementarity => {
                 match self.history.take() {
                     Some(root) => self.work.remainder.timed(|_| {
-                        solve_selected(devices, system, clocks, sample, Some(&root), audit)
+                        solve_selected(
+                            devices,
+                            system,
+                            clocks,
+                            sample,
+                            Some(&root),
+                            audit::Phase::accepted(sample),
+                            audit,
+                        )
                     })?,
                     None => {
                         system.confirmed = std::mem::take(&mut self.confirmed);
@@ -268,7 +342,21 @@ impl<'a> Natural<'a> {
                 .first()
                 .zip(events.last())
                 .is_some_and(|(first, last)| first.left_differs(&last.right));
-        if let Some(split) = self.split.take() {
+        if self.trapezoidal && switching {
+            super::update_drives(devices, clocks, limit);
+            let solution = self.instant_solver.restart(
+                devices,
+                system.rhs.len(),
+                limit,
+                events.last(),
+                &mut self.work.event_limit,
+            )?;
+            Self::set_slopes(devices, &solution.slopes);
+            system.rhs = solution.values;
+            if let Some(a) = audit {
+                a.observe_instant(devices, &system.rhs, events.last(), limit);
+            }
+        } else if let Some(split) = self.split.take() {
             // A witness of a general exit is an ordinary boundary with its
             // own right limit. Without a command its accepted mode already
             // is the candidate that a commanded edge seeds by a short step.
@@ -344,13 +432,22 @@ impl<'a> Natural<'a> {
             }
             system.rhs.clone_from(&last.right);
             last.restore_storage(devices, system);
+            if self.trapezoidal {
+                Self::set_slopes(devices, &last.slopes);
+            }
             if let Some(a) = audit {
-                a.observe_event(devices, &system.rhs, last, limit);
+                a.observe_instant(devices, &system.rhs, Some(last), limit);
             }
         } else {
             return Ok(false);
         }
-        system.accept_storage(devices, limit);
+        system.accept_storage(devices, limit)?;
+        if self.depart_instant(devices, system, time) {
+            visible = true;
+            if let Some(a) = audit {
+                a.observe_instant(devices, &system.rhs, self.trap_event(), limit);
+            }
+        }
         if let Some(a) = audit {
             a.commit_sample(devices, &system.rhs, limit);
         }
@@ -372,7 +469,15 @@ impl<'a> Natural<'a> {
         instant: bool,
         audit: &mut Option<audit::Collector>,
     ) -> Plan {
-        let resumed = matches!(self.arrival, Arrival::Events) && !switching;
+        let resumed = matches!(self.arrival, Arrival::Events)
+            && !switching
+            && !(self.trapezoidal && self.dynamic);
+        let origin = if self.trapezoidal && self.dynamic && matches!(self.arrival, Arrival::Events)
+        {
+            self.events.pop()
+        } else {
+            None
+        };
         let witness = self.pending.take().filter(|_| !switching);
         if !resumed {
             self.origin = time;
@@ -392,6 +497,25 @@ impl<'a> Natural<'a> {
             return plan;
         }
         let size = system.rhs.len();
+        if let Some(root) = origin {
+            let kept = commutation::keeps_remainder(
+                devices,
+                size,
+                Sample::step(next, time),
+                &root,
+                &mut self.work.remainder,
+            ) == Some(true);
+            if !kept
+                && !self.forced
+                && self.isolate(devices, size, time, next, end, Some(&root), &mut plan)
+            {
+                return plan;
+            }
+            self.kept = kept;
+            self.unresolved = !kept;
+            self.history = Some(root);
+            return plan;
+        }
         if resumed {
             // An event's right limit is exact. Only its ties need the
             // discrete expansion before the remainder departs.
@@ -514,16 +638,49 @@ impl<'a> Natural<'a> {
             }
             decided = true;
             let before: Vec<_> = devices.iter().map(|d| d.conducting).collect();
+            if self.trapezoidal && !instant {
+                self.scratch.clone_from_slice(devices);
+                self.ahead.rhs.clone_from(&system.rhs);
+            }
             let settled = strict(devices, &system.rhs);
             let work = &mut self.work.departure;
             if !commutation::departure(devices, system, time, None, settled, work) {
                 break;
+            }
+            if self.trapezoidal && !instant {
+                // Recompute one common continuous history at the accepted
+                // storage, then judge every discrete candidate with it.
+                let at = Sample::step(time, time);
+                if self.restart(devices, system, at, None).is_err() {
+                    devices.clone_from_slice(&self.scratch);
+                    system.rhs.clone_from(&self.ahead.rhs);
+                    if let Some(a) = audit {
+                        a.unresolved(time, time, 0);
+                    }
+                    self.unresolved = true;
+                    return plan;
+                }
+                commutation::departure(
+                    devices,
+                    system,
+                    time,
+                    None,
+                    false,
+                    &mut self.work.departure,
+                );
             }
             plan.departed = devices
                 .iter()
                 .zip(before)
                 .filter(|(d, on)| d.conducting != *on)
                 .count();
+        }
+        if self.trapezoidal && self.dynamic {
+            if self.isolate(devices, size, time, next, end, None, &mut plan) {
+                return plan;
+            }
+            self.unresolved = true;
+            return plan;
         }
         if !self.formless.contains(mode_key(devices, &mut self.key)) {
             let found = commutation::event_sequence(
@@ -565,11 +722,48 @@ impl<'a> Natural<'a> {
                 }
             }
         }
+        if self.trapezoidal {
+            // An uncertified mixed-source exit, even without storage, is
+            // never committed by stepping from one bracket witness to another.
+            self.unresolved = true;
+            return plan;
+        }
         let started = std::time::Instant::now();
         self.work.root_search.calls += 1;
         self.bracket(devices, system, time, next, held, &mut plan, audit);
         self.work.root_search.time_s += started.elapsed().as_secs_f64();
         plan
+    }
+
+    fn isolate(
+        &mut self,
+        devices: &[Device<'a>],
+        size: usize,
+        time: f64,
+        next: f64,
+        end: f64,
+        origin: Option<&Root>,
+        plan: &mut Plan,
+    ) -> bool {
+        let Some(root) = commutation::trapezoidal_event(
+            devices,
+            size,
+            time,
+            end,
+            origin,
+            &mut self.instant_solver,
+            &mut self.work,
+        ) else {
+            return false;
+        };
+        let at = root.display(next);
+        if at <= time {
+            return false;
+        }
+        plan.time = at;
+        self.events = vec![root];
+        self.arrival = Arrival::Events;
+        true
     }
 
     /// Bracket the first exit of a departure mode without a confirmed form
@@ -709,13 +903,17 @@ impl<'a> Natural<'a> {
         // The verdict is a function of these inputs alone. A circuit resting
         // at a tie repeats them at every step.
         self.key.clear();
+        self.key.push(u64::from(self.trapezoidal));
         self.key.push(sample.h.to_bits());
         if self.forced {
             self.key.push(sample.time.to_bits());
         }
         for d in devices {
             match d.kind {
-                Kind::Storage(s) => self.key.push(s.state.to_bits()),
+                Kind::Storage(s) => {
+                    self.key.push(s.state.to_bits());
+                    self.key.extend(s.slope.map(f64::to_bits));
+                }
                 Kind::Resistance {
                     ohms,
                     input: Some(_),

@@ -2,10 +2,8 @@
 //! denotes M x + B z = 0, where x is the MNA solution and z contains
 //! storage and source states. A pure state constraint must also hold
 //! after differentiation on a right-open interval.
-mod voltage;
-// PR 2 will own this evaluator at the trapezoidal restart boundary.
-#[allow(dead_code)]
 pub(super) mod instant;
+mod voltage;
 
 use super::audit::ExactRows;
 use super::constitutive::{Dynamics, assemble_exact};
@@ -152,7 +150,7 @@ pub(super) fn candidate_at(
             {
                 return Candidate::Precision("sine source phase or angular frequency");
             }
-            Kind::Storage(s) if !s.state.is_finite() => {
+            Kind::Storage(s) if !s.state.is_finite() || s.slope.is_some_and(|f| !f.is_finite()) => {
                 return Candidate::Precision("stored-state history");
             }
             _ => {}

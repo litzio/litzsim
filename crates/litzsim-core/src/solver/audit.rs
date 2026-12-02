@@ -166,8 +166,10 @@ pub struct Energy {
     pub source_internal_loss: Quantity,
     pub stored_energy_change: Quantity,
     pub continuous_residual: Quantity,
-    pub be_endpoint_residual: Quantity,
-    pub be_numerical_dissipation: Quantity,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub be_endpoint_residual: Option<Quantity>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub be_numerical_dissipation: Option<Quantity>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -296,6 +298,7 @@ fn maximum(
 
 #[derive(Default)]
 pub(super) struct Collector {
+    trapezoidal: bool,
     linear: Linear,
     pub(super) commutation: Commutation,
     capacitor_jump: Option<Maximum>,
@@ -310,8 +313,9 @@ pub(super) struct Collector {
 }
 
 impl Collector {
-    pub(super) fn new(devices: &[Device<'_>]) -> Self {
+    pub(super) fn new(devices: &[Device<'_>], trapezoidal: bool) -> Self {
         Self {
+            trapezoidal,
             storage: devices
                 .iter()
                 .enumerate()
@@ -324,16 +328,16 @@ impl Collector {
     // Natural limits solve the boundary constitutive equations with the
     // isolated source and storage coordinates, even when the preceding
     // integration interval has positive length.
-    pub(super) fn observe_event(
+    pub(super) fn observe_instant(
         &mut self,
         devices: &[Device<'_>],
         x: &[f64],
-        root: &super::commutation::Root,
+        root: Option<&super::commutation::Root>,
         sample: Sample,
     ) {
         use super::constitutive::{Dynamics, assemble_exact};
         let n = x.len();
-        let model = Dynamics::at(devices, n, sample, Some(root));
+        let model = Dynamics::at(devices, n, sample, root);
         let mut matrix = vec![vec![Q::from_integer(0.into()); n + model.initial.len()]; n];
         assemble_exact(&mut matrix, devices, sample, Some(&model));
         self.linear.begin();
@@ -460,8 +464,8 @@ impl Collector {
                 source_internal_loss: joules(self.integrated.internal),
                 stored_energy_change: joules(self.stored_change),
                 continuous_residual: joules(self.stored_change - self.integrated.net()),
-                be_endpoint_residual: joules(self.be_residual),
-                be_numerical_dissipation: joules(self.dissipation),
+                be_endpoint_residual: (!self.trapezoidal).then(|| joules(self.be_residual)),
+                be_numerical_dissipation: (!self.trapezoidal).then(|| joules(self.dissipation)),
             },
             mode_search: self.mode_search,
         }

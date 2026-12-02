@@ -805,6 +805,8 @@ fn restart_outputs_agree_with_exact_search_at_converter_boundaries() {
         "nets":{"ground":["G.ref","S.n","A.n","B.n","C.n","Z.n"],"input":["S.p","R.p"],
         "upper":["A.p","D.k"],"lower":["B.p","E.a"],"out":["R.n","D.a","E.k","C.p","Z.p"]}});
     run("clamp", &clamp, true, 10);
+    super::super::right_limit::instant::comparison::check_differentiated(&clamp);
+    super::super::right_limit::instant::comparison::check_differentiated(&clamp_buck(0.0));
     for (phases, stop) in [(2, 4e-4), (4, 2e-4)] {
         let circuit = commutation_circuits::interleaved_buck(phases, stop);
         let mut text = circuit.to_string();

@@ -10,7 +10,10 @@ use std::f64::consts::TAU;
 
 #[path = "departure.rs"]
 mod departure;
+#[path = "trapezoidal_root.rs"]
+mod trapezoidal_root;
 pub(super) use departure::departure;
+pub(super) use trapezoidal_root::trapezoidal_event;
 
 fn q(v: f64) -> Q {
     Q::from_float(v).expect("finite circuit data")
@@ -273,16 +276,21 @@ impl SinePrefix {
         freq
     }
 }
+#[derive(Clone)]
 pub(super) struct Root {
     pub(super) lo: f64,
     pub(super) hi: f64,
     pub(super) branches: Vec<usize>,
     pub(super) arrival_changes: Vec<usize>,
     pub(super) left: Row,
+    // A general root proves the single rounding of each accepted coordinate.
+    // Its rational interpolation representative is not the algebraic root.
+    rounded_branches: Vec<usize>,
     elapsed: Q,
     display_time: f64,
     position: Option<SinePosition>,
     pub(super) right: Vec<f64>,
+    pub(super) slopes: Vec<f64>,
     // Exact shared phase coordinate and its signed cosine at a source event.
     phase: Option<(f64, Q, f64)>,
 }
@@ -293,11 +301,7 @@ impl Root {
         for d in devices {
             if let Some(storage) = d.storage() {
                 let value = self.storage(d).expect("storage coordinate");
-                matrix[d.branch()][n] = match storage.variable {
-                    Variable::Current if sample.h == 0.0 => -value,
-                    Variable::Current => q(storage.scale) / q(sample.h) * value,
-                    Variable::Voltage => -value,
-                };
+                matrix[d.branch()][n] = -storage.exact_history(sample, value);
             } else if let Some((value, _)) = self.advanced_source(d, sample.h) {
                 matrix[d.branch()][n] = -value;
             }
@@ -327,19 +331,27 @@ impl Root {
     }
     pub(super) fn storage(&self, d: &Device<'_>) -> Option<Q> {
         let s = d.storage()?;
-        Some(match s.variable {
+        let value = match s.variable {
             Variable::Current => self.left[d.branch()].clone(),
             Variable::Voltage => {
                 voltage(d, &self.left) - q(d.series_resistance) * &self.left[d.branch()]
             }
-        })
+        };
+        Some(self.coordinate(d, value))
+    }
+    fn coordinate(&self, d: &Device, v: Q) -> Q {
+        if self.rounded_branches.contains(&d.branch()) {
+            q(float(&v))
+        } else {
+            v
+        }
     }
     pub(super) fn source(&self, d: &Device<'_>) -> Option<(Q, Q)> {
         let Kind::Sine(a, f) = d.kind else {
             return None;
         };
         match &self.phase {
-            Some((freq, s, c)) if *freq == f => Some((q(a) * s, q(a) * q(*c))),
+            Some((freq, s, c)) if *freq == f => Some((self.coordinate(d, q(a) * s), q(a) * q(*c))),
             _ => {
                 // Only a constant source reaches an event without a phase.
                 let value =
@@ -557,10 +569,12 @@ impl Expansion {
             arrival_changes: Vec::new(),
             left,
             elapsed,
+            rounded_branches: vec![],
             phase,
             display_time: lo + (hi - lo) * 0.5,
             position,
             right: Vec::new(),
+            slopes: Vec::new(),
         })
     }
 }
@@ -579,11 +593,19 @@ pub(super) enum EventError {
 /// can change, so both are part of the coefficient key.
 #[derive(Default)]
 pub(super) struct EventCache {
+    instant: Option<super::right_limit::instant::TrapezoidalInstant>,
     expansions: std::collections::BTreeMap<Vec<u64>, Expansion>,
     limits: std::collections::BTreeMap<(Vec<u64>, Vec<(Q, Q)>), (Vec<usize>, Vec<f64>)>,
 }
 
 impl EventCache {
+    pub(super) fn new(trapezoidal: bool) -> Self {
+        Self {
+            instant: trapezoidal.then(Default::default),
+            ..Self::default()
+        }
+    }
+
     // In the absence of storage, expand_from clears all sine RHS entries
     // before solving. Neither the interval length nor an earlier event's
     // source phase enters these DC and amplitude transfer coefficients.
@@ -775,7 +797,23 @@ fn resolve_mode(
             root.right.clone_from(right);
             return Ok(root);
         }
-        let root = certify_right(root, mode, size)?;
+        let root = if let Some(solver) = &mut cache.instant {
+            let mut physical = mode.to_vec();
+            let (out, _) = solver
+                .solve(&mut physical, size, Sample::step(at, at), Some(&root))
+                .map_err(EventError::RightLimit)?;
+            root.branches = physical
+                .iter()
+                .zip(mode)
+                .enumerate()
+                .filter_map(|(i, (r, l))| (r.conducting != l.conducting).then_some(i))
+                .collect();
+            root.right = out.values;
+            root.slopes = out.slopes;
+            root
+        } else {
+            certify_right(root, mode, size)?
+        };
         if let Some(k) = key {
             if cache.limits.len() >= 16 {
                 cache.limits.clear();
@@ -850,6 +888,25 @@ fn general_trial(
         },
         previous,
     )
+}
+
+pub(super) fn keeps_remainder(
+    devices: &[Device<'_>],
+    size: usize,
+    sample: Sample,
+    root: &Root,
+    work: &mut Work,
+) -> Option<bool> {
+    work.timed(|w| {
+        w.exact_solves += 1;
+        let x = trial_from(devices, size, sample, Some(root))?;
+        Some(
+            devices
+                .iter()
+                .filter(|d| switch_sign(d).is_some())
+                .all(|d| !margin(d, &x).is_negative()),
+        )
+    })
 }
 
 /// Exact sign of the frozen mode at `t`: whether every rectifier inequality
