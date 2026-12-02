@@ -1,1 +1,91 @@
-{"version": 5, "simulation": {"timeStep_s": 1, "stopTime_s": 2}, "parts": {"G": {"type": "ground", "parameters": {}}, "D": {"type": "diode", "parameters": {}, "record": {"current": true, "voltage": true}}, "V": {"type": "dc", "parameters": {"voltage_V": 2}}, "A": {"type": "sine", "parameters": {"amplitude_V": 0.25, "frequency_Hz": 0.25, "internalResistance_ohm": 0}}, "B": {"type": "sine", "parameters": {"amplitude_V": 0.25, "frequency_Hz": 0.75, "internalResistance_ohm": 0}}, "L1": {"type": "inductor", "parameters": {"inductance_H": 1, "initialCurrent_A": 0.75}, "record": {"current": true, "voltage": true}}, "L2": {"type": "inductor", "parameters": {"inductance_H": 1, "initialCurrent_A": 0.75}, "record": {"current": true, "voltage": true}}}, "nets": {"g": ["G.ref", "V.n", "D.a"], "a": ["V.p", "A.n"], "b": ["A.p", "B.n"], "out": ["B.p", "L1.n", "L2.n"], "sw": ["D.k", "L1.p", "L2.p"]}, "layout": {}}
+{
+  "version": 5,
+  "simulation": {
+    "timeStep_s": 1,
+    "stopTime_s": 2
+  },
+  "parts": {
+    "G": {
+      "type": "ground",
+      "parameters": {}
+    },
+    "D": {
+      "type": "diode",
+      "parameters": {},
+      "record": {
+        "current": true,
+        "voltage": true
+      }
+    },
+    "V": {
+      "type": "dc",
+      "parameters": {
+        "voltage_V": 2
+      }
+    },
+    "A": {
+      "type": "sine",
+      "parameters": {
+        "amplitude_V": 0.25,
+        "frequency_Hz": 0.25,
+        "internalResistance_ohm": 0
+      }
+    },
+    "B": {
+      "type": "sine",
+      "parameters": {
+        "amplitude_V": 0.25,
+        "frequency_Hz": 0.75,
+        "internalResistance_ohm": 0
+      }
+    },
+    "L1": {
+      "type": "inductor",
+      "parameters": {
+        "inductance_H": 1,
+        "initialCurrent_A": 0.75
+      },
+      "record": {
+        "current": true,
+        "voltage": true
+      }
+    },
+    "L2": {
+      "type": "inductor",
+      "parameters": {
+        "inductance_H": 1,
+        "initialCurrent_A": 0.75
+      },
+      "record": {
+        "current": true,
+        "voltage": true
+      }
+    }
+  },
+  "nets": {
+    "g": [
+      "G.ref",
+      "V.n",
+      "D.a"
+    ],
+    "a": [
+      "V.p",
+      "A.n"
+    ],
+    "b": [
+      "A.p",
+      "B.n"
+    ],
+    "out": [
+      "B.p",
+      "L1.n",
+      "L2.n"
+    ],
+    "sw": [
+      "D.k",
+      "L1.p",
+      "L2.p"
+    ]
+  },
+  "layout": {}
+}
