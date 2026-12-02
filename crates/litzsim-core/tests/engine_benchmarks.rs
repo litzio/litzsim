@@ -1724,15 +1724,15 @@ fn blocked_series_diodes_localize_their_return_to_conduction() {
     }
 }
 
-fn interleaved_buck() -> Value {
-    let mut input = json!({"version":5,"layout":{},"simulation":{"timeStep_s":1e-8,"stopTime_s":1.2e-4},
+fn interleaved_buck(phases: u32, stop: f64) -> Value {
+    let mut input = json!({"version":5,"layout":{},"simulation":{"timeStep_s":1e-8,"stopTime_s":stop},
         "parts":{"G":{"type":"ground","parameters":{}},
         "V":{"type":"dc","parameters":{"voltage_V":12}},
         "C":{"type":"capacitor","parameters":{"capacitance_F":1e-4,"initialVoltage_V":0,"esr_ohm":0}},
         "R":{"type":"resistor","parameters":{"resistance_ohm":20}},
         "CMD":{"type":"constant","parameters":{"value":0.3}}},
         "nets":{"gnd":["G.ref","V.n","C.n","R.n"],"in":["V.p"],"out":["C.p","R.p"],"cmd":["CMD.out"]}});
-    for k in 0..2 {
+    for k in 0..phases {
         let id = |name: &str| format!("{name}{k}");
         input["parts"][id("Q")] = json!({"type":"nmos","parameters":{}});
         input["parts"][id("D")] =
@@ -1740,7 +1740,7 @@ fn interleaved_buck() -> Value {
         input["parts"][id("L")] = json!({"type":"inductor",
             "parameters":{"inductance_H":1e-5,"initialCurrent_A":0},"record":{"current":true}});
         input["parts"][id("CAR")] = json!({"type":"carrier","parameters":{"waveform":1,
-            "frequency_Hz":100000,"amplitude_pp":1,"offset":0.5,"phase":0.5 * f64::from(k)}});
+            "frequency_Hz":100000,"amplitude_pp":1,"offset":0.5,"phase":f64::from(k) / f64::from(phases)}});
         input["parts"][id("K")] = json!({"type":"comparator","parameters":{}});
         for (net, part, terminal) in [
             ("in", "Q", "d"),
@@ -1774,7 +1774,7 @@ fn interleaved_buck() -> Value {
 // change the events.
 #[test]
 fn renamed_interleaved_buck_extinguishes_each_phase_once_per_period() {
-    let input = interleaved_buck();
+    let input = interleaved_buck(2, 1.2e-4);
     let (wave, audit) = measure("interleaved DCM / original", &input);
     let (other, renamed_audit) = measure(
         "interleaved DCM / renamed",
@@ -1809,6 +1809,92 @@ fn renamed_interleaved_buck_extinguishes_each_phase_once_per_period() {
             wave.rows()
                 .all(|r| r[inductor] == 0.0 || r[inductor].abs() > 1e-12)
         );
+    }
+}
+
+// Exercise the full cost-table runs, with cancellation so a chattering
+// phase fails the test even when simulated time barely advances.
+#[test]
+fn interleaved_dcm_progress_and_waveform_survive_full_renaming() {
+    let run = |input: &Value| {
+        let doc = Document::from_bytes(&serde_json::to_vec(input).unwrap()).unwrap();
+        let start = Instant::now();
+        let (wave, warnings, _, audit) =
+            simulate_with_audit(&doc, true, |_| start.elapsed().as_secs() >= 120).unwrap();
+        assert!(warnings.is_empty());
+        (wave, audit.unwrap())
+    };
+    for (phases, stop, events) in [(2, 4e-4, 69), (4, 2e-4, 65)] {
+        let input = interleaved_buck(phases, stop);
+        let (wave, audit) = run(&input);
+        assert_eq!(audit.commutation.natural_events, events);
+        assert_eq!(audit.commutation.changed_branches, events);
+        assert!(audit.commutation.unresolved_intervals.is_empty());
+        let mut ids: Vec<_> = input["parts"].as_object().unwrap().keys().collect();
+        ids.sort();
+        let all: Vec<_> = ids
+            .iter()
+            .enumerate()
+            .map(|(i, id)| {
+                let prefix = if i % 2 == 0 { "Z" } else { "A" };
+                (id.as_str(), format!("{prefix}{id}"))
+            })
+            .collect();
+        let mut variants = vec![
+            all.iter()
+                .map(|(id, name)| (*id, name.as_str()))
+                .collect::<Vec<_>>(),
+        ];
+        if phases == 2 {
+            variants.push(vec![("C", "OUT_C")]);
+        }
+        let original: Vec<_> = wave.rows().collect();
+        for names in variants {
+            let (other, other_audit) = run(&renamed(&input, &names));
+            assert_eq!(counts(&audit), counts(&other_audit));
+            let rows: Vec<_> = other.rows().collect();
+            assert!(original.len().abs_diff(rows.len()) <= 1);
+            let columns: Vec<_> = wave.channels()[1..]
+                .iter()
+                .map(|c| {
+                    let (id, unit) = c.name.rsplit_once('_').unwrap();
+                    let name = names
+                        .iter()
+                        .find(|(old, _)| *old == id)
+                        .map_or(id, |pair| pair.1);
+                    (channel(&other, &format!("{name}_{unit}")), unit)
+                })
+                .collect();
+            let same_time = |a: &&[f64], b: &&[f64]| a[0] == b[0];
+            let mut groups = rows.chunk_by(same_time);
+            let mut previous = 0.0;
+            let mut extra = 0;
+            for left in original.chunk_by(same_time) {
+                let right = groups.next().unwrap();
+                let t = left[0][0];
+                assert_eq!(t.to_bits(), right[0][0].to_bits());
+                extra += left.len().abs_diff(right.len());
+                // A witness may record both limits on only one run. Compare
+                // both sides with the single sample there.
+                for k in 0..left.len().max(right.len()) {
+                    let a = left[k.min(left.len() - 1)];
+                    let b = right[k.min(right.len() - 1)];
+                    for (i, &(j, unit)) in columns.iter().enumerate() {
+                        // BE inductor voltage is L * delta I / h. Allow the
+                        // existing 1 nA current tolerance at both endpoints.
+                        let tol = if unit == "V" && t > previous {
+                            1e-9 + 2e-9 * 1e-5 / (t - previous)
+                        } else {
+                            1e-9
+                        };
+                        close(a[i + 1], b[j], tol);
+                    }
+                }
+                previous = t;
+            }
+            assert!(groups.next().is_none() && extra <= 1);
+            assert_eq!(previous, stop);
+        }
     }
 }
 

@@ -222,11 +222,9 @@ pub(super) enum Impedance {
 }
 
 impl System {
-    /// An inductor that is the only current path across a cut of open
-    /// branches carries exactly zero current. Binary64 elimination can leave
-    /// a rounding residue there. Inside the tie band it cannot be told from
-    /// a current, and the next instantaneous solve would have to conduct it
-    /// through a rectifier. Store the exact zero instead.
+    /// When an inductor is the only current path across a cut in the accepted
+    /// mode, KCL forces its exact current to zero, so any nonzero result is
+    /// roundoff regardless of its magnitude. This does not select conduction.
     fn settle_cut_currents(&mut self, devices: &[Device<'_>]) {
         let nodes = devices
             .iter()
@@ -240,8 +238,7 @@ impl System {
             {
                 continue;
             }
-            let current = self.rhs[device.branch()];
-            if current == 0.0 || current.abs() > super::SWITCH_EPSILON {
+            if self.rhs[device.branch()] == 0.0 {
                 continue;
             }
             let mut island: Vec<usize> = (0..=nodes).collect();
