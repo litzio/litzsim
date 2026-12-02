@@ -988,6 +988,16 @@ fn save_guards_raw_bytes_and_serializes_competing_writers() {
     only_circuit();
     assert_eq!(fs::read(&path).unwrap(), document.to_bytes());
 
+    // Another writer can create the destination after the New preflight.
+    // Exercise the publication itself, bypassing the early fileExists check.
+    {
+        let staged = StagedFile::write(&path, |_| Ok(())).unwrap();
+        let err = super::file::publish_new(&staged.0, &path).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&path).unwrap(), document.to_bytes());
+    }
+    only_circuit();
+
     // Similar canonical content, different raw bytes.
     fs::write(&path, RC).unwrap();
     let current = open(&path).unwrap();

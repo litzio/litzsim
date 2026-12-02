@@ -130,7 +130,7 @@ fn save_bytes(
         SaveMode::New => {
             // Publish a complete file atomically, with no overwrite even if a
             // program that doesn't take this lock creates the destination.
-            fs::hard_link(&staged.0, &path).map_err(|error| match error.kind() {
+            publish_new(&staged.0, &path).map_err(|error| match error.kind() {
                 io::ErrorKind::AlreadyExists => {
                     Error::new("fileExists", "Circuit file already exists")
                 }
@@ -142,6 +142,33 @@ fn save_bytes(
         }
     }
     Ok(revision(bytes))
+}
+
+// Move the staged file within its directory without replacing an existing
+// name. This avoids publishing a second NTFS link and unlinking the first,
+// which caused ACCESS_DENIED on subsequent replacements of the new file.
+#[cfg(windows)]
+pub(super) fn publish_new(staged: &Path, path: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
+    }
+    // save_path already canonicalized the destination (or its parent).
+    let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+    let from = wide(staged);
+    let to = wide(path);
+    // SAFETY: both buffers contain a NUL-terminated path and live across the call.
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+pub(super) fn publish_new(staged: &Path, path: &Path) -> io::Result<()> {
+    fs::hard_link(staged, path)
 }
 
 pub(super) fn replace_file(
