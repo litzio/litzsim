@@ -120,9 +120,14 @@ fn compare(case: Case) {
     let reference = checked_reference(case);
     let expected = reference.events.len();
     let truth = metrics(&reference);
-    let mut previous = [f64::INFINITY; 5];
-    let mut failures = Vec::new();
-    for divisor in [1., 2., 4.] {
+    // Unit roundoff is half the spacing above 1. Budget one accumulated
+    // rounding per observation interval on each trajectory, at the finest h.
+    let duration = p.period * p.cycles as f64;
+    let intervals = (duration / (p.step / 4.)).ceil() + (reference.samples.len() - 1) as f64;
+    let nu = intervals * (f64::EPSILON / 2.);
+    let relative_floor = nu / (1. - nu);
+    let mut history = [[0.; 5]; 3];
+    for (level, divisor) in [1., 2., 4.].into_iter().enumerate() {
         let run = engine(case, p.step / divisor);
         assert_eq!(run.events.len(), expected, "{case:?} {:?}", run.events);
         let actual = metrics(&run);
@@ -137,20 +142,32 @@ fn compare(case: Case) {
             .map(|(a, b)| (a - b).abs())
             .fold(0., f64::max);
         println!("{case:?} h/{} errors {errors:?}", divisor);
-        for j in 0..4 {
-            if errors[j] >= previous[j]
-                || !errors[j].is_finite()
-                || (divisor == 4. && errors[j] > 0.01)
-            {
-                failures.push((divisor, ["mean", "rms", "peak", "ripple"][j], errors[j]));
-            }
+        history[level] = errors;
+    }
+
+    let mut failures = Vec::new();
+    for (j, name) in ["mean", "rms", "peak", "ripple", "extinction"]
+        .into_iter()
+        .enumerate()
+    {
+        // The waveform errors are relative. Event errors are in seconds.
+        let (floor, finest_limit) = if j == 4 {
+            let Some(&last_event) = reference.events.last() else {
+                continue;
+            };
+            (last_event * relative_floor, p.step / 4.)
+        } else {
+            (relative_floor, 0.01)
+        };
+        let errors = history.map(|row| row[j]);
+        let contracts = errors.windows(2).all(|pair| pair[1] <= 0.75 * pair[0]);
+        let at_floor = errors.iter().all(|&error| error <= floor);
+        if !errors.iter().all(|x| x.is_finite())
+            || errors[2] > finest_limit
+            || !(contracts || at_floor)
+        {
+            failures.push((name, errors, floor, finest_limit));
         }
-        if expected > 0 {
-            if errors[4] >= previous[4] || (divisor == 4. && errors[4] > p.step / 4.) {
-                failures.push((divisor, "extinction", errors[4]));
-            }
-        }
-        previous = errors;
     }
     assert!(failures.is_empty(), "{case:?} failed {failures:?}");
 }
