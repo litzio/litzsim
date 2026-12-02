@@ -115,6 +115,36 @@ fn engine(case: Case, h: f64) -> Trace {
     Trace { samples, events }
 }
 
+fn assert_observation_window(run: &Trace, stop: f64) {
+    assert_eq!(
+        run.samples.first().map(|row| row[0]),
+        Some(0.),
+        "observation start"
+    );
+    assert_eq!(
+        run.samples.last().map(|row| row[0]),
+        Some(stop),
+        "observation end"
+    );
+    assert!(
+        run.samples.windows(2).all(|rows| rows[0][0] <= rows[1][0]),
+        "observation times must be nondecreasing"
+    );
+}
+
+#[test]
+#[should_panic(expected = "observation end")]
+fn truncated_half_wave_fails_even_after_extinction() {
+    let case = Case::Half;
+    let p = case.point();
+    let mut run = engine(case, p.step);
+    run.samples.retain(|row| row[0] <= 0.010);
+    assert_eq!(run.samples.last().unwrap()[0], 0.010);
+    assert_eq!(run.events.len(), 1);
+    assert!(run.events[0] < 0.010);
+    assert_observation_window(&run, p.period * p.cycles as f64);
+}
+
 fn compare(case: Case) {
     let p = case.point();
     let reference = checked_reference(case);
@@ -123,6 +153,7 @@ fn compare(case: Case) {
     let mut history = [[0.; 5]; 3];
     for (level, divisor) in [1., 2., 4.].into_iter().enumerate() {
         let run = engine(case, p.step / divisor);
+        assert_observation_window(&run, p.period * p.cycles as f64);
         assert_eq!(run.events.len(), expected, "{case:?} {:?}", run.events);
         let mut errors = [0.; 5];
         errors[..4].copy_from_slice(&waveform_errors(case, &run));
