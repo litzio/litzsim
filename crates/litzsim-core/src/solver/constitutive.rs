@@ -114,6 +114,21 @@ enum Relation {
 }
 
 impl Device<'_> {
+    /// Mutable coefficient of a fixed circuit's electrical rows or mode.
+    /// Source parameters and wiring are constant over one simulation.
+    pub(super) fn mode_coefficient(&self) -> Option<u64> {
+        match self.kind {
+            Kind::Resistance {
+                ohms,
+                input: Some(_),
+            } => Some(ohms.to_bits()),
+            Kind::Diode | Kind::Nmos(_) | Kind::TimedSwitch(_) => {
+                Some((u64::from(self.driven) << 1) | u64::from(self.conducting))
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn storage(&self) -> Option<Storage> {
         match self.kind {
             Kind::Storage(storage) => Some(storage),

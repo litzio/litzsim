@@ -7,9 +7,19 @@ struct TestDirectory(PathBuf);
 
 impl TestDirectory {
     fn new(name: &str) -> Self {
-        let path = std::env::temp_dir().join(format!("litzsim-cli-{name}-{}", std::process::id()));
-        std::fs::create_dir(&path).unwrap();
-        Self(path)
+        let parent = std::env::temp_dir();
+        for suffix in 0u64.. {
+            let path = parent.join(format!(
+                "litzsim-cli-{name}-{}-{suffix}",
+                std::process::id()
+            ));
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("create test directory: {e}"),
+            }
+        }
+        unreachable!()
     }
 
     fn run(&self, args: &[&str], ok: bool) -> Value {
@@ -246,6 +256,11 @@ fn run_publishes_ordered_original_rows_and_rejects_invalid_circuits() {
             .contains("unsupported circuit version: 1")
     );
     assert!(!directory.0.join("pfc.litzwave").exists());
+    terminal(
+        &directory,
+        start["runDirectory"].as_str().unwrap(),
+        "completed",
+    );
 }
 
 #[test]

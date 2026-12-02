@@ -1,0 +1,476 @@
+//! A fixed-mode transfer from storage and source coordinates to instantaneous
+//! outputs. Exact elimination is amortized across visits to a mode. It proves
+//! rank (including differentiated constraints), without a numerical pivot
+//! threshold. Online evaluation encloses each nonzero coefficient and input.
+use super::{
+    Dynamics, Node, Q, Row, Sample, System, assemble_exact, dot, exact, insert, subtract, zero,
+};
+use crate::solver::{Device, Kind, switch_sign};
+use crate::solver::{SWITCH_EPSILON, Variable, sine_voltage};
+use num_traits::{One, ToPrimitive, Zero};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(in crate::solver) enum Delegate {
+    FreeOutput,
+    InconsistentState,
+    Margin,
+    Forbidden,
+    Precision,
+}
+
+#[derive(Clone, Copy)]
+struct Interval {
+    lo: f64,
+    hi: f64,
+}
+
+impl Interval {
+    fn point(x: f64) -> Self {
+        Self { lo: x, hi: x }
+    }
+
+    fn rational(x: &Q) -> Result<Self, Delegate> {
+        let f = x
+            .to_f64()
+            .filter(|v| v.is_finite())
+            .ok_or(Delegate::Precision)?;
+        Ok(match exact(f).cmp(x) {
+            std::cmp::Ordering::Equal => Self::point(f),
+            std::cmp::Ordering::Less => Self {
+                lo: f,
+                hi: f.next_up(),
+            },
+            std::cmp::Ordering::Greater => Self {
+                lo: f.next_down(),
+                hi: f,
+            },
+        })
+    }
+}
+
+struct Form(Vec<(usize, Interval)>);
+
+impl Form {
+    fn new(terms: &[Q]) -> Result<Self, Delegate> {
+        terms
+            .iter()
+            .enumerate()
+            .filter(|(_, q)| !q.is_zero())
+            .map(|(i, q)| Ok((i, Interval::rational(q)?)))
+            .collect::<Result<_, _>>()
+            .map(Self)
+    }
+
+    fn evaluate(&self, state: &[Interval]) -> Result<(f64, Interval), Delegate> {
+        let mut sum = Interval::point(0.0);
+        for &(i, a) in &self.0 {
+            let b = state[i];
+            let products = [a.lo * b.lo, a.hi * b.lo, a.lo * b.hi, a.hi * b.hi];
+            if !products.iter().all(|v| v.is_finite()) {
+                return Err(Delegate::Precision);
+            }
+            let lo = products
+                .into_iter()
+                .fold(f64::INFINITY, f64::min)
+                .next_down();
+            let hi = products
+                .into_iter()
+                .fold(f64::NEG_INFINITY, f64::max)
+                .next_up();
+            sum.lo = (sum.lo + lo).next_down();
+            sum.hi = (sum.hi + hi).next_up();
+        }
+        let width = sum.hi - sum.lo;
+        let value = sum.lo + 0.5 * width;
+        if !value.is_finite() || width > 128.0 * f64::EPSILON * value.abs().max(1.0) {
+            return Err(Delegate::Precision);
+        }
+        Ok((value, sum))
+    }
+}
+
+struct Transfer {
+    constraints: Vec<Row>,
+    values: Vec<Form>,
+    slopes: Vec<Form>,
+    margins: Vec<Form>,
+}
+
+impl Transfer {
+    fn build(devices: &[Device<'_>], n: usize) -> Result<Self, Delegate> {
+        let sample = Sample::step(0.0, 0.0);
+        let dynamics = Dynamics::at(devices, n, sample, None);
+        let width = n + dynamics.initial.len();
+        let mut equations = vec![zero(width); n];
+        assemble_exact(&mut equations, devices, sample, Some(&dynamics));
+        let mut basis = vec![None; width];
+        for row in equations {
+            insert(&mut basis, row);
+        }
+        let constraints: Vec<_> = basis[n..]
+            .iter()
+            .flatten()
+            .map(|r| r[n..].to_vec())
+            .collect();
+        // Each pure state row w*z = 0 is an exact combination of KCL
+        // and branch laws. Keeping its derivative zero closes the isolated
+        // inductor cut or the capacitor voltage loop. Full pivot coverage
+        // below excludes free translations and ideal circulating currents.
+        for row in &constraints {
+            let mut derivative = zero(width);
+            for (c, f) in row.iter().zip(&dynamics.derivative) {
+                if !c.is_zero() {
+                    subtract(&mut derivative, f, &-c);
+                }
+            }
+            // A higher-order state constraint belongs to exact mode search.
+            if insert(&mut basis, derivative).is_some_and(|j| j >= n) {
+                return Err(Delegate::FreeOutput);
+            }
+        }
+        let outputs = basis[..n]
+            .iter()
+            .map(|r| {
+                r.as_ref()
+                    .map(|r| r[n..].iter().map(|v| -v).collect::<Row>())
+                    .ok_or(Delegate::FreeOutput)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut margins = Vec::new();
+        let mut slopes = Vec::new();
+        let mut state = 1;
+        for d in devices {
+            if let Some(sign) = switch_sign(d) {
+                let mut row = zero(width - n);
+                if d.conducting {
+                    row.clone_from(&outputs[d.branch()]);
+                } else {
+                    if let Some(j) = d.n {
+                        row.clone_from(&outputs[j]);
+                    }
+                    if let Some(j) = d.p {
+                        subtract(&mut row, &outputs[j], &Q::one());
+                    }
+                }
+                if sign < 0.0 {
+                    for c in &mut row {
+                        *c = -c.clone();
+                    }
+                }
+                margins.push(Form::new(&row)?);
+            }
+            if d.storage().is_some() {
+                let derivative = &dynamics.derivative[state];
+                let mut row = derivative[n..].to_vec();
+                for (k, c) in derivative[..n]
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| !c.is_zero())
+                {
+                    subtract(&mut row, &outputs[k], &-c);
+                }
+                slopes.push(Form::new(&row)?);
+                state += 1;
+            } else if matches!(d.kind, Kind::Sine(..)) {
+                state += 2;
+            }
+        }
+        Ok(Self {
+            constraints,
+            margins,
+            slopes,
+            values: outputs
+                .iter()
+                .map(|r| Form::new(r))
+                .collect::<Result<_, _>>()?,
+        })
+    }
+}
+
+/// Belongs to one assembled physical circuit. Labels and adjustable resistance
+/// are the only mutable coefficients. Storage values are always supplied anew.
+#[derive(Default)]
+pub(in crate::solver) struct TrapezoidalInstant {
+    modes: BTreeMap<Vec<u64>, Result<Transfer, Delegate>>,
+}
+
+pub(in crate::solver) struct Solution {
+    pub(in crate::solver) values: Vec<f64>,
+    pub(in crate::solver) slopes: Vec<f64>,
+}
+
+impl TrapezoidalInstant {
+    fn candidate(
+        &mut self,
+        devices: &[Device<'_>],
+        n: usize,
+        time: f64,
+        event: Option<&crate::solver::commutation::Root>,
+    ) -> Result<Solution, Delegate> {
+        let key = devices
+            .iter()
+            .filter_map(Device::mode_coefficient)
+            .collect::<Vec<_>>();
+        let mut z = vec![Interval::point(1.0)];
+        for d in devices {
+            match d.kind {
+                Kind::Storage(s) => {
+                    if !s.state.is_finite() {
+                        return Err(Delegate::Precision);
+                    }
+                    z.push(if let Some(root) = event {
+                        Interval::rational(&root.storage(d).unwrap())?
+                    } else {
+                        Interval::point(s.state)
+                    });
+                }
+                Kind::Sine(a, f) => {
+                    let phase = std::f64::consts::TAU * time * f;
+                    if !phase.is_finite() || !(std::f64::consts::TAU * f).is_finite() {
+                        return Err(Delegate::Precision);
+                    }
+                    if let Some(root) = event {
+                        let (s, c) = root.source(d).unwrap();
+                        z.extend([Interval::rational(&s)?, Interval::rational(&c)?]);
+                    } else {
+                        z.extend([
+                            Interval::point(sine_voltage(a, f, time)),
+                            Interval::point(a * phase.cos()),
+                        ]);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if self.modes.len() >= 16 && !self.modes.contains_key(&key) {
+            self.modes.clear();
+        }
+        let plan = self
+            .modes
+            .entry(key)
+            .or_insert_with(|| Transfer::build(devices, n))
+            .as_ref()
+            .map_err(|e| *e)?;
+        // Check omitted equalities exactly. A nearly consistent voltage loop
+        // needs the existing exact reconciliation, never a residual tolerance.
+        // In a cut with zero held current every term vanishes independently.
+        // A nontrivial sum (e.g. two clamped voltages) needs exact equality.
+        let needs_sum = plan.constraints.iter().any(|row| {
+            row.iter()
+                .zip(&z)
+                .any(|(c, x)| !c.is_zero() && (x.lo != 0.0 || x.hi != 0.0))
+        });
+        if needs_sum {
+            let exact_state = if event.is_some() {
+                Dynamics::at(devices, n, Sample::step(time, time), event).initial
+            } else {
+                z.iter().map(|v| exact(v.lo)).collect()
+            };
+            if plan
+                .constraints
+                .iter()
+                .any(|r| !dot(r, &exact_state).is_zero())
+            {
+                return Err(Delegate::InconsistentState);
+            }
+        }
+        // With strictly complementary branches passivity fixes their labels
+        // on the right. Full rank of the closed equations then fixes y and f.
+        for m in &plan.margins {
+            let (_, bound) = m.evaluate(&z)?;
+            if bound.hi < -SWITCH_EPSILON {
+                return Err(Delegate::Forbidden);
+            }
+            if bound.lo <= SWITCH_EPSILON {
+                return Err(Delegate::Margin);
+            }
+        }
+        let evaluate = |forms: &[Form]| {
+            forms
+                .iter()
+                .map(|f| f.evaluate(&z).map(|(v, _)| v))
+                .collect::<Result<Vec<_>, _>>()
+        };
+        Ok(Solution {
+            values: evaluate(&plan.values)?,
+            slopes: evaluate(&plan.slopes)?,
+        })
+    }
+
+    /// Candidate labels come from the boundary planner. Exact search owns
+    /// every change of mode and every tie that strict signs cannot exclude.
+    pub(in crate::solver) fn solve(
+        &mut self,
+        devices: &mut [Device<'_>],
+        n: usize,
+        sample: Sample,
+        event: Option<&crate::solver::commutation::Root>,
+    ) -> Result<(Solution, Option<Delegate>), crate::solver::Error> {
+        assert_eq!(sample.h, 0.0);
+        match self.candidate(devices, n, sample.time, event) {
+            Ok(solution) => Ok((solution, None)),
+            Err(reason) => Ok((exact_solution(devices, n, sample, event)?, Some(reason))),
+        }
+    }
+}
+
+fn exact_solution(
+    devices: &mut [Device<'_>],
+    n: usize,
+    sample: Sample,
+    event: Option<&crate::solver::commutation::Root>,
+) -> Result<Solution, crate::solver::Error> {
+    use crate::solver::{audit, mode_search, rectifiers};
+    let groups = rectifiers::groups(devices);
+    let mut reduced = rectifiers::reduce(devices, &groups);
+    let mut system = System::new(n);
+    system.contracted_nodes = groups
+        .iter()
+        .flat_map(rectifiers::Group::interior_nodes)
+        .collect();
+    let series = mode_search::select(
+        &mut reduced,
+        &mut system,
+        sample,
+        &groups,
+        &mut audit::Search::new(None, audit::Phase::accepted(sample)),
+        true,
+        0,
+        event,
+    )?;
+    let y = &series[0];
+    let mut slopes = Vec::new();
+    for d in devices.iter() {
+        if let Some(s) = d.storage() {
+            let conjugate = match s.variable {
+                Variable::Current => {
+                    let v = |node: Node| node.map_or_else(Q::zero, |j| y[j].clone());
+                    v(d.p) - v(d.n)
+                }
+                Variable::Voltage => y[d.branch()].clone(),
+            };
+            let value = (conjugate / exact(s.scale))
+                .to_f64()
+                .filter(|x| x.is_finite())
+                .ok_or_else(|| {
+                    crate::solver::Error::new(
+                        "insufficientPrecision",
+                        "Non-finite storage derivative",
+                    )
+                })?;
+            slopes.push(value);
+        }
+    }
+    rectifiers::restore(devices, &reduced, &groups, &mut system.rhs, &series);
+    Ok(Solution {
+        values: system.rhs,
+        slopes,
+    })
+}
+
+#[cfg(test)]
+pub(in crate::solver) mod comparison {
+    use super::{Delegate, Device, Sample, TrapezoidalInstant, exact_solution};
+    use std::collections::BTreeMap;
+    use std::{
+        cell::RefCell,
+        time::{Duration, Instant},
+    };
+
+    #[derive(Default)]
+    struct Comparison {
+        solver: TrapezoidalInstant,
+        counts: BTreeMap<Option<Delegate>, usize>,
+        elapsed: Duration,
+        reference: Duration,
+        max_scaled_difference: f64,
+    }
+    thread_local! {static ACTIVE:RefCell<Option<Comparison>>=const {RefCell::new(None)};}
+
+    pub(in crate::solver) fn observe_edge(
+        ds: &[Device<'_>],
+        n: usize,
+        clocks: &[crate::solver::Clock<'_>],
+        sample: Sample,
+        event: Option<&crate::solver::commutation::Root>,
+    ) {
+        if ACTIVE.with_borrow(|c| c.is_some()) {
+            let mut updated = ds.to_vec();
+            crate::solver::update_drives(&mut updated, clocks, sample);
+            observe(&updated, n, sample, event);
+        }
+    }
+
+    pub(in crate::solver) fn observe(
+        ds: &[Device<'_>],
+        n: usize,
+        sample: Sample,
+        event: Option<&crate::solver::commutation::Root>,
+    ) {
+        ACTIVE.with_borrow_mut(|active| {
+            let Some(c) = active else { return };
+            let mut actual_mode = ds.to_vec();
+            let mut reference_mode = ds.to_vec();
+            let start = Instant::now();
+            let (a, reason) = c.solver.solve(&mut actual_mode, n, sample, event).unwrap();
+            c.elapsed += start.elapsed();
+            let start = Instant::now();
+            let b = exact_solution(&mut reference_mode, n, sample, event).unwrap();
+            c.reference += start.elapsed();
+            *c.counts.entry(reason).or_default() += 1;
+            assert!(
+                actual_mode
+                    .iter()
+                    .zip(reference_mode)
+                    .all(|(a, b)| a.conducting == b.conducting)
+            );
+            assert_eq!(a.values.len(), b.values.len());
+            assert_eq!(a.slopes.len(), b.slopes.len());
+            for (x, y) in a
+                .values
+                .iter()
+                .chain(&a.slopes)
+                .zip(b.values.iter().chain(&b.slopes))
+            {
+                c.max_scaled_difference = c
+                    .max_scaled_difference
+                    .max((x - y).abs() / y.abs().max(1.0));
+                assert!(
+                    (x - y).abs() <= 128.0 * f64::EPSILON * y.abs().max(1.0),
+                    "{x} vs {y} at {}",
+                    sample.time
+                );
+            }
+        });
+    }
+
+    pub(in crate::solver) fn run(
+        label: &str,
+        input: &serde_json::Value,
+        expect_strict: bool,
+        max_delegated: usize,
+    ) {
+        let doc =
+            crate::circuit::Document::from_bytes(&serde_json::to_vec(input).unwrap()).unwrap();
+        ACTIVE.set(Some(Comparison::default()));
+        crate::solver::simulate_with_audit(&doc, false, |_| false).unwrap();
+        let c = ACTIVE.take().unwrap();
+        assert!(!c.counts.is_empty());
+        assert_eq!(c.counts.contains_key(&None), expect_strict, "{label}");
+        let delegated: usize = c
+            .counts
+            .iter()
+            .filter_map(|(reason, count)| reason.map(|_| count))
+            .sum();
+        assert!(
+            delegated <= max_delegated,
+            "{label}: {delegated} exact delegations exceed {max_delegated}: {:?}",
+            c.counts
+        );
+        eprintln!(
+            "{label}: {:?}, instant {:?}, reference {:?}, max scaled difference {:e}",
+            c.counts, c.elapsed, c.reference, c.max_scaled_difference
+        );
+    }
+}

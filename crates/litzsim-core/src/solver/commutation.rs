@@ -230,20 +230,11 @@ impl SinePrefix {
         start: f64,
         end: f64,
         f: f64,
+        cache: &mut EventCache,
     ) -> bool {
         self.current.clear();
-        for d in devices {
-            match d.kind {
-                Kind::Resistance {
-                    ohms,
-                    input: Some(_),
-                } => self.current.push(ohms.to_bits()),
-                Kind::Diode | Kind::Nmos(_) | Kind::TimedSwitch(_) => self
-                    .current
-                    .push(u64::from(d.driven) * 2 + u64::from(d.conducting)),
-                _ => {}
-            }
-        }
+        self.current
+            .extend(devices.iter().filter_map(Device::mode_coefficient));
         if self.key == self.current && start <= self.until {
             return end < self.until;
         }
@@ -253,7 +244,7 @@ impl SinePrefix {
             self.until = start;
             return false;
         }
-        let Some(m) = expand_from(devices, size, None) else {
+        let Some(m) = cache.expansion(devices, size, &self.key, None) else {
             self.until = start;
             return false;
         };
@@ -454,6 +445,19 @@ fn sine_exit(
         if !residual(&left).is_gt() || residual(&right).is_gt() {
             continue;
         }
+        if crossing.is_zero() {
+            // sin is strictly increasing on this piece. Its zero is middle
+            // exactly. The bisection keeps the last strictly earlier float
+            // and the first float at or after the crossing.
+            let t = &middle / &f;
+            let rounded = float(&t);
+            let hi = if q(rounded) < t {
+                rounded.next_up()
+            } else {
+                rounded
+            };
+            return Some((hi.next_down(), hi, position));
+        }
         let t0 = &left / &f;
         let t1 = &right / &f;
         let mut lo = float(&t0);
@@ -570,6 +574,40 @@ pub(super) enum EventError {
     RightLimit(super::Error),
 }
 
+/// Owned by one simulation. Wiring, device order and source parameters are
+/// immutable for that lifetime. Controlled resistances and switch commands
+/// can change, so both are part of the coefficient key.
+#[derive(Default)]
+pub(super) struct EventCache {
+    expansions: std::collections::BTreeMap<Vec<u64>, Expansion>,
+    limits: std::collections::BTreeMap<(Vec<u64>, Vec<(Q, Q)>), (Vec<usize>, Vec<f64>)>,
+}
+
+impl EventCache {
+    // In the absence of storage, expand_from clears all sine RHS entries
+    // before solving. Neither the interval length nor an earlier event's
+    // source phase enters these DC and amplitude transfer coefficients.
+    fn expansion(
+        &mut self,
+        devices: &[Device<'_>],
+        size: usize,
+        key: &[u64],
+        work: Option<&mut Work>,
+    ) -> Option<&Expansion> {
+        if !self.expansions.contains_key(key) {
+            if let Some(w) = work {
+                w.exact_solves += 2;
+            }
+            let model = expand_from(devices, size, None)?;
+            if self.expansions.len() >= 16 {
+                self.expansions.clear();
+            }
+            self.expansions.insert(key.to_vec(), model);
+        }
+        self.expansions.get(key)
+    }
+}
+
 /// Return one display group of the exits of a confirmed form in physical
 /// order, or `None` when the departure mode has no such form: its margins
 /// are then neither affine in time nor a single sine, and the caller
@@ -601,10 +639,11 @@ pub(super) fn event_sequence(
     end: f64,
     resume: Option<&Root>,
     work: &mut CommutationWork,
+    cache: &mut EventCache,
 ) -> Result<Option<Vec<Root>>, EventError> {
     let started = std::time::Instant::now();
     let nested = work.event_limit.time_s;
-    let result = search_events(devices, size, start, end, resume, work);
+    let result = search_events(devices, size, start, end, resume, work, cache);
     work.root_search.calls += 1;
     work.root_search.time_s += started.elapsed().as_secs_f64() - (work.event_limit.time_s - nested);
     result
@@ -617,6 +656,7 @@ fn search_events(
     end: f64,
     resume: Option<&Root>,
     work: &mut CommutationWork,
+    cache: &mut EventCache,
 ) -> Result<Option<Vec<Root>>, EventError> {
     let mut events: Vec<Root> = Vec::new();
     if end <= start || !devices.iter().any(|d| switch_sign(d).is_some()) {
@@ -626,8 +666,20 @@ fn search_events(
     let mut window: Option<(f64, f64)> = None;
     loop {
         let previous = events.last().or(resume);
-        work.root_search.exact_solves += 2;
-        let Some(model) = expand_from(&mode, size, previous) else {
+        let key = (!mode.iter().any(|d| d.storage().is_some())).then(|| {
+            mode.iter()
+                .filter_map(Device::mode_coefficient)
+                .collect::<Vec<_>>()
+        });
+        let local;
+        let model = if let Some(k) = &key {
+            cache.expansion(&mode, size, k, Some(&mut work.root_search))
+        } else {
+            work.root_search.exact_solves += 2;
+            local = expand_from(&mode, size, previous);
+            local.as_ref()
+        };
+        let Some(model) = model else {
             if events.is_empty() {
                 return Ok(None);
             }
@@ -668,7 +720,7 @@ fn search_events(
             .take_while(|(_, r)| r.position == first.position && r.elapsed == first.elapsed)
             .count();
         roots.truncate(simultaneous);
-        let mut root = select_event(roots, &mode, size, &mut work.event_limit)?;
+        let mut root = select_event(roots, &mode, size, &mut work.event_limit, cache, key)?;
         for &j in &root.branches {
             mode[j].conducting = !mode[j].conducting;
         }
@@ -683,6 +735,8 @@ fn select_event(
     mode: &[Device<'_>],
     size: usize,
     work: &mut Work,
+    cache: &mut EventCache,
+    key: Option<Vec<u64>>,
 ) -> Result<Root, EventError> {
     let first = &roots[0].1;
     if mode
@@ -692,16 +746,46 @@ fn select_event(
     {
         return Err(EventError::Unresolved);
     }
-    resolve_mode(roots.swap_remove(0).1, mode, size, work)
+    resolve_mode(roots.swap_remove(0).1, mode, size, work, cache, key)
 }
 
 fn resolve_mode(
-    root: Root,
+    mut root: Root,
     mode: &[Device<'_>],
     size: usize,
     work: &mut Work,
+    cache: &mut EventCache,
+    key: Option<Vec<u64>>,
 ) -> Result<Root, EventError> {
-    work.timed(|_| certify_right(root, mode, size))
+    work.timed(|_| {
+        // A repeat must have exactly the same excitations AND quadratures.
+        // The bracket and the physical progress cursor always come from the
+        // current event search. Never replay a prior time or a failed solve.
+        let at = root.lo + (root.hi - root.lo) * 0.5;
+        let key = key
+            .filter(|_| {
+                mode.iter().all(|d| match d.kind {
+                    Kind::Sine(_, f) => (TAU * at * f).is_finite(),
+                    _ => true,
+                })
+            })
+            .map(|k| (k, mode.iter().filter_map(|d| root.source(d)).collect()));
+        if let Some((branches, right)) = key.as_ref().and_then(|k| cache.limits.get(k)) {
+            root.branches.clone_from(branches);
+            root.right.clone_from(right);
+            return Ok(root);
+        }
+        let root = certify_right(root, mode, size)?;
+        if let Some(k) = key {
+            if cache.limits.len() >= 16 {
+                cache.limits.clear();
+            }
+            cache
+                .limits
+                .insert(k, (root.branches.clone(), root.right.clone()));
+        }
+        Ok(root)
+    })
 }
 
 fn certify_right(mut root: Root, mode: &[Device<'_>], size: usize) -> Result<Root, EventError> {

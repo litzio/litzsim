@@ -3,6 +3,9 @@
 //! storage and source states. A pure state constraint must also hold
 //! after differentiation on a right-open interval.
 mod voltage;
+// PR 2 will own this evaluator at the trapezoidal restart boundary.
+#[allow(dead_code)]
+pub(super) mod instant;
 
 use super::audit::ExactRows;
 use super::constitutive::{Dynamics, assemble_exact};
