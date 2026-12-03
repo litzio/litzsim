@@ -297,6 +297,41 @@ impl Transfer {
     }
 }
 
+/// Demonstration-only access to the exact affine forms used by restart.
+pub(in crate::solver) fn spike_forms(
+    devices: &[Device<'_>],
+    size: usize,
+) -> Option<(Vec<Vec<f64>>, Vec<Vec<f64>>, Vec<usize>)> {
+    let transfer = Transfer::build(devices, size).ok()?;
+    let width = Dynamics::at(devices, size, Sample::step(0., 0.), None)
+        .initial
+        .len();
+    // Support a homogeneous singleton constraint (e.g. an isolated L at
+    // zero current). Leave coupled or driven constraints on the MNA path.
+    let zero = transfer
+        .constraints
+        .iter()
+        .map(|row| {
+            let mut terms = row.iter().enumerate().filter(|(_, c)| !c.is_zero());
+            let (j, _) = terms.next()?;
+            (j != 0 && terms.next().is_none()).then_some(j)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let dense = |forms: &[Form]| {
+        forms
+            .iter()
+            .map(|form| {
+                let mut row = vec![0.; width];
+                for (j, _, value) in &form.0 {
+                    row[*j] = value.to_f64().filter(|v| v.is_finite())?;
+                }
+                Some(row)
+            })
+            .collect::<Option<Vec<_>>>()
+    };
+    Some((dense(&transfer.values)?, dense(&transfer.slopes)?, zero))
+}
+
 /// Belongs to one assembled physical circuit. Labels and adjustable resistance
 /// are the only mutable coefficients. Storage values are always supplied anew.
 #[derive(Default)]

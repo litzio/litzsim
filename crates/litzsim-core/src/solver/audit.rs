@@ -646,6 +646,10 @@ impl<'a> Search<'a> {
         self.phase = Phase::Trial;
     }
 
+    pub(super) fn spike_trial(&self) -> bool {
+        self.phase == Phase::Trial
+    }
+
     pub(super) fn records_rows(&self) -> bool {
         self.phase != Phase::Trial
     }

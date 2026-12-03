@@ -310,6 +310,10 @@ impl System {
             }
         }
         let reduction = self.voltage_modes.get(devices, self.rhs.len(), sample);
+        if sample.h > 0. {
+            super::mode_spike::accepted(self.spike_exponential);
+        }
+        let mut exponential = self.spike_endpoints.drain(..).peekable();
         let mut exact = self.exact_endpoints.drain(..).peekable();
         for (index, device) in devices.iter_mut().enumerate() {
             let voltage = device.voltage(&self.rhs);
@@ -317,6 +321,8 @@ impl System {
                 continue;
             };
             storage.state = if let Some((_, state)) = exact.next_if(|(i, _)| *i == index) {
+                state
+            } else if let Some((_, state)) = exponential.next_if(|(i, _)| *i == index) {
                 state
             } else if reduction.as_ref().is_some_and(|r| r.contains(index)) {
                 voltage

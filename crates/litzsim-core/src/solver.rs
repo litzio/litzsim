@@ -8,6 +8,8 @@ mod cutsets;
 mod dependent;
 mod factor;
 mod mode_search;
+mod mode_spike;
+mod mode_spike_reduced;
 mod natural;
 mod potential;
 mod preview;
@@ -336,6 +338,7 @@ fn simulate_kernel(
         update_resistances(&mut devices, &variable_resistors, control, 0.0, true)?;
     }
 
+    let mut spike_trace = mode_spike::Run::new(step, trapezoidal, audit.is_some())?;
     let (mut tick, mut time, mut previous) = (0_u64, 0.0, 0.0);
     let mut crossings = Vec::new();
     let mut search = control
@@ -353,6 +356,7 @@ fn simulate_kernel(
         let sample = Sample::step(time, previous);
         let phase = audit::Phase::accepted(sample);
         natural.arrive(&mut devices, &mut system, &clocks, sample, &mut audit)?;
+        spike_trace.observe(time, "arrival", &devices, &crossings);
         let event_origin = control.as_ref().and_then(|_| natural.trap_event()).cloned();
         let from = IntervalStart {
             time,
@@ -605,6 +609,7 @@ fn simulate_kernel(
             command_history,
             &mut audit,
         )?;
+        spike_trace.observe(time, "right", &devices, &[]);
         let record_right = if changed {
             event || !at_stop || timed_edge || active_control
         } else {
@@ -694,6 +699,7 @@ fn simulate_kernel(
                 )?;
             }
         }
+        spike_trace.observe(time, "departure", &devices, &[]);
         if plan.time < next {
             crossings.clear();
         }
@@ -1068,7 +1074,7 @@ impl<'a> EdgeSearch<'a> {
         Self {
             control: control.clone(),
             devices: devices.to_vec(),
-            system: System::new(size),
+            system: System::new(size).spike_purpose(mode_spike::Purpose::Comparator),
             subdivision_differences: Default::default(),
             differences: vec![0.0; control.comparator_outputs().len()],
         }
@@ -2367,6 +2373,9 @@ fn node(x: &[f64], index: Node) -> f64 {
 }
 
 struct System {
+    spike_purpose: mode_spike::Purpose,
+    spike_endpoints: Vec<(usize, f64)>,
+    spike_exponential: bool,
     factors: factor::Cache,
     voltage_modes: dependent::Cache,
     sharing: Vec<right_limit::sharing::Range>,
@@ -2398,13 +2407,37 @@ impl System {
         bounded: bool,
         search: &mut audit::Search,
     ) -> Result<Option<Vec<cutsets::bounds::Bound>>, usize> {
+        self.spike_endpoints.clear();
+        self.spike_exponential = false;
         let reduction = self.voltage_modes.get(devices, self.rhs.len(), sample);
         let capture_rows = search.records_rows();
         if bounded || reduction.is_some() {
             search.elimination();
+            mode_spike::count(self.spike_purpose, search.spike_trial(), sample, 2);
             cutsets::bounds::solve(self, devices, sample, reduction.as_deref(), capture_rows)
                 .map(Some)
         } else {
+            let reduced = sample.h > 0.
+                && self.contracted_nodes.is_empty()
+                && devices.iter().all(|d| {
+                    d.winding_history.is_none() && d.storage().is_none_or(|s| s.slope.is_none())
+                })
+                && mode_spike::solve_reduced(
+                    self.spike_purpose,
+                    search.spike_trial(),
+                    devices,
+                    sample,
+                    &mut self.rhs,
+                    &mut self.spike_endpoints,
+                );
+            if reduced && mode_spike::exponential() {
+                self.spike_exponential = true;
+                return Ok(None);
+            }
+            if reduced && !capture_rows {
+                return Ok(None);
+            }
+            // For BE acceptance, keep a snapshot of the original discrete rows.
             self.clear();
             for d in devices {
                 constitutive::assemble_float(self, d, sample);
@@ -2413,13 +2446,20 @@ impl System {
                 self.original_rows.snapshot(&self.matrix, &self.rhs);
             }
             self.factors
-                .solve(devices, sample, &mut self.matrix, &mut self.rhs, search)
+                .solve(
+                    devices,
+                    sample,
+                    &mut self.matrix,
+                    &mut self.rhs,
+                    search,
+                    self.spike_purpose,
+                )
                 .map(|()| None)
         }
     }
 
     fn uncertified_row(&self, search: &mut audit::Search) -> Option<usize> {
-        if !search.records_rows() {
+        if self.spike_exponential || !search.records_rows() {
             return None;
         }
         let row = self.original_rows.uncertified_row(&self.rhs)?;
@@ -2445,6 +2485,9 @@ impl System {
     }
     fn new(size: usize) -> Self {
         Self {
+            spike_purpose: mode_spike::Purpose::Other,
+            spike_endpoints: Vec::new(),
+            spike_exponential: false,
             factors: Default::default(),
             voltage_modes: Default::default(),
             sharing: Vec::new(),
@@ -2462,6 +2505,11 @@ impl System {
             rhs: vec![0.0; size],
             original_rows: Default::default(),
         }
+    }
+
+    fn spike_purpose(mut self, purpose: mode_spike::Purpose) -> Self {
+        self.spike_purpose = purpose;
+        self
     }
 
     /// Once the stored history is fixed, BE companions have positive

@@ -25,6 +25,7 @@ impl Cache {
         matrix: &mut [Vec<f64>],
         rhs: &mut [f64],
         search: &mut audit::Search,
+        purpose: super::mode_spike::Purpose,
     ) -> Result<(), usize> {
         // One System owns one circuit. Stamp the effective devices after
         // rectifier contraction, including the representative's orientation.
@@ -43,9 +44,11 @@ impl Cache {
             }
         }
         if let Some(factors) = self.modes.get(&self.key) {
+            super::mode_spike::count(purpose, search.spike_trial(), sample, 0);
             factors.apply(rhs);
             return Ok(());
         }
+        super::mode_spike::count(purpose, search.spike_trial(), sample, 1);
         search.elimination();
         let factors = Factors::build(matrix)?;
         factors.apply(rhs);

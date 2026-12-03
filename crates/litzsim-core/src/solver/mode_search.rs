@@ -14,6 +14,8 @@ pub(super) fn select(
     failed_column: usize,
     event: Option<&Root>,
 ) -> Result<Vec<right_limit::Row>, Error> {
+    system.spike_endpoints.clear();
+    system.spike_exponential = false;
     search.exact_start();
     let all: Vec<_> = devices
         .iter()

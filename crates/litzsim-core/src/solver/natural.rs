@@ -148,7 +148,7 @@ impl<'a> Natural<'a> {
             grid_zero_frequency: frequency.filter(|_| trapezoidal && dynamic),
             multi_source_loop,
             locked_phases: Default::default(),
-            ahead: System::new(size),
+            ahead: System::new(size).spike_purpose(super::mode_spike::Purpose::Natural),
             scratch: devices.to_vec(),
             departure: Vec::new(),
             rectifying: devices
@@ -279,6 +279,8 @@ impl<'a> Natural<'a> {
         if let Some(a) = audit {
             a.commutation.work.absorb(&mut self.work);
         }
+        system.spike_endpoints.clear();
+        system.spike_exponential = false;
         match self.arrival {
             Arrival::Events => {
                 let first = &self.events[0];
@@ -301,6 +303,8 @@ impl<'a> Natural<'a> {
             Arrival::Presolved => {
                 std::mem::swap(&mut system.rhs, &mut self.ahead.rhs);
                 system.winding_solution = self.ahead.winding_solution.take();
+                std::mem::swap(&mut system.spike_endpoints, &mut self.ahead.spike_endpoints);
+                system.spike_exponential = self.ahead.spike_exponential;
             }
             Arrival::Complementarity => {
                 let history = self.history.take();
