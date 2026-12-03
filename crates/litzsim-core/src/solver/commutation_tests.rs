@@ -826,7 +826,11 @@ fn isolated_inductor_requires_exactly_zero_stored_current() {
             d.conducting = false;
         }
         let sample = Sample::step(0.0, 0.0);
-        let (idle, reason) = solver.solve(devices, size, sample, None).unwrap();
+        let mut delegations = 0;
+        let (idle, reason) = solver
+            .solve(devices, size, sample, None, || delegations += 1)
+            .unwrap();
+        assert_eq!(delegations, 0);
         assert_eq!(reason, None);
         assert_eq!(idle.slopes, [0.0]);
         // Below the tie width but not zero. An open cut cannot retain this
@@ -836,7 +840,10 @@ fn isolated_inductor_requires_exactly_zero_stored_current() {
             unreachable!()
         };
         storage.state = 1e-16;
-        let (_, reason) = solver.solve(devices, size, sample, None).unwrap();
+        let (_, reason) = solver
+            .solve(devices, size, sample, None, || delegations += 1)
+            .unwrap();
+        assert_eq!(delegations, 1);
         assert_eq!(reason, Some(Delegate::InconsistentState));
         assert!(devices.iter().find(|d| d.id == "D1").unwrap().conducting);
     });

@@ -1,5 +1,5 @@
 //! Binary64 elimination for ordinary (unbounded, unreduced-coordinate) MNA rows.
-use super::{Device, Kind, Sample, audit, same_clock_time};
+use super::{Device, Kind, Sample, audit};
 use std::collections::BTreeMap;
 
 fn row_scale(coefficients: impl Iterator<Item = f64>) -> f64 {
@@ -53,19 +53,21 @@ impl Cache {
         }
         // Classify grid roundoff as fixed, but keep the exact h bits in the
         // key. Families differ only in retention, never in the matrix solved.
-        let fixed = sample.h > 0.
-            && same_clock_time(sample.time, sample.interval_start + self.nominal_step);
+        let fixed = sample.is_fixed_h(self.nominal_step);
         let modes = if fixed {
             &mut self.fixed
         } else {
             &mut self.trial
         };
         if let Some(factors) = modes.get(&self.key) {
+            search.factor_cache_hit();
+            search.triangular_substitution();
             factors.apply(rhs);
             return Ok(());
         }
-        search.elimination();
+        search.elimination(sample);
         let factors = Factors::build(matrix)?;
+        search.triangular_substitution();
         factors.apply(rhs);
         if modes.len() == 32 {
             modes.clear();

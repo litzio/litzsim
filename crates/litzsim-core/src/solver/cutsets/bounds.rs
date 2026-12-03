@@ -1,7 +1,7 @@
 //! Follow one binary64 elimination with outward-rounded bounds. The central
 //! values are the MNA solution; the bounds also include the rounding of the
 //! previous independent winding coordinates in the companion history.
-use super::super::{Device, Node, Sample, System, constitutive, switch_sign};
+use super::super::{Device, Node, Sample, System, audit, constitutive, switch_sign};
 use constitutive::{Matrix, Scalar};
 use num_traits::ToPrimitive;
 use std::ops::{Add, Div, Mul, Neg};
@@ -203,6 +203,7 @@ pub(in crate::solver) fn solve(
     sample: Sample,
     reduction: Option<&super::super::dependent::Reduction>,
     capture_rows: bool,
+    search: &mut audit::Search,
 ) -> Result<Vec<Bound>, usize> {
     let n = system.rhs.len();
     let mut matrix = Equations(vec![vec![Bound::default(); n + 1]; n]);
@@ -269,7 +270,7 @@ pub(in crate::solver) fn solve(
     if capture_rows {
         system.original_rows.snapshot(&system.matrix, &system.rhs);
     }
-    let mut x = eliminate(matrix)?;
+    let mut x = eliminate(matrix, || search.triangular_substitution())?;
     for (k, offset) in offsets {
         x[k] = x[k] + offset;
     }
@@ -290,7 +291,7 @@ pub(in crate::solver) fn solve(
     Ok(x)
 }
 
-fn eliminate(mut matrix: Equations) -> Result<Vec<Bound>, usize> {
+fn eliminate(mut matrix: Equations, substituting: impl FnOnce()) -> Result<Vec<Bound>, usize> {
     let n = matrix.0.len();
     for k in 0..n {
         let pivot = (k..n)
@@ -318,6 +319,7 @@ fn eliminate(mut matrix: Equations) -> Result<Vec<Bound>, usize> {
             }
         }
     }
+    substituting();
     let mut x = vec![Bound::default(); n];
     for (i, row) in matrix.0.iter().enumerate().rev() {
         let mut b = row[n];
@@ -433,7 +435,7 @@ pub(in crate::solver) fn strict_over_step(
             1.,
         );
     }
-    eliminate(matrix).is_ok_and(|x| strict(ds, std::iter::empty(), &x, 0.))
+    eliminate(matrix, || {}).is_ok_and(|x| strict(ds, std::iter::empty(), &x, 0.))
 }
 
 pub(in crate::solver) fn violated(ds: &[Device], x: &[Bound]) -> bool {

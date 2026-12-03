@@ -18,7 +18,7 @@ mod right_limit;
 pub use audit::{
     Audit, Commutation, Energy, LinearResidual, LinearStatus, Maximum, MinimumMargin, ModeSearch,
     Quantity, RectifierSharing, ResidualMaximum, ResidualUnit, SearchOutcome, SearchTotals,
-    SharedBranch, UnresolvedInterval,
+    SharedBranch, UnresolvedInterval, WorkCounters,
 };
 pub(crate) use control::{InheritedClock, inherited_clocks};
 pub use preview::{SourcePreview, source_preview};
@@ -229,12 +229,12 @@ fn simulate_kernel(
             }
         }
     }
-    let mut audit = audit_enabled.then(|| audit::Collector::new(&devices, trapezoidal));
     let settings = &document.circuit().simulation;
     let (integration_step, divisions) =
         IntegrationStep::from_control(settings.time_step_s, control.as_ref());
     let step = integration_step.applied_s;
     let mut system = System::with_step(size, step);
+    let mut audit = audit_enabled.then(|| audit::Collector::new(&devices, trapezoidal, step));
     let warnings = source_paths(&devices, step);
     let stop = settings.stop_time_s;
     let stride = settings
@@ -549,7 +549,7 @@ fn simulate_kernel(
                 wave,
                 warnings,
                 integration_step,
-                audit.map(audit::Collector::finish),
+                audit.map(|collector| natural.finish_audit(collector)),
             ));
         }
         if on_grid {
@@ -629,7 +629,7 @@ fn simulate_kernel(
                 wave,
                 warnings,
                 integration_step,
-                audit.map(audit::Collector::finish),
+                audit.map(|collector| natural.finish_audit(collector)),
             ));
         }
         crossings.clear();
@@ -1036,6 +1036,9 @@ fn probe_right_gate(
     let mut trial_system = System::new(size);
     let difference_at = |time| {
         trial_devices.clone_from_slice(devices);
+        if let Some(audit) = audit.as_mut() {
+            audit.work_counters.comparator_trial_solves += 1;
+        }
         accepted.trial(&mut trial_devices, &mut trial_system, clocks, time, audit)?;
         control.probe_comparator(
             output,
@@ -1089,6 +1092,9 @@ impl<'a> EdgeSearch<'a> {
     ) -> Result<(), Error> {
         self.control.reset_trial(control);
         self.devices.clone_from_slice(devices);
+        if let Some(audit) = audit.as_mut() {
+            audit.work_counters.comparator_trial_solves += 1;
+        }
         start.trial(&mut self.devices, &mut self.system, clocks, time, audit)?;
         self.control.trial_differences(
             time,
@@ -1350,6 +1356,10 @@ struct Sample {
 }
 
 impl Sample {
+    fn is_fixed_h(self, nominal_step: f64) -> bool {
+        self.h > 0.0 && same_clock_time(self.time, self.interval_start + nominal_step)
+    }
+
     fn step(time: f64, previous: f64) -> Self {
         let h = time - previous;
         Self {
@@ -2173,11 +2183,13 @@ fn solve_fixed(
                     }
                     >= 0.0
             })
-            && ((confirmed && iteration == 0)
-                || matches!(
+            && ((confirmed && iteration == 0) || {
+                search.exact_delegation();
+                matches!(
                     right_limit::candidate_at(devices, system, sample, false, None),
                     right_limit::Candidate::Valid { .. }
-                ))
+                )
+            })
         {
             if let Some(row) = system.uncertified_row(search) {
                 failed_column = row;
@@ -2409,9 +2421,16 @@ impl System {
         let reduction = self.voltage_modes.get(devices, self.rhs.len(), sample);
         let capture_rows = search.records_rows();
         if bounded || reduction.is_some() {
-            search.elimination();
-            cutsets::bounds::solve(self, devices, sample, reduction.as_deref(), capture_rows)
-                .map(Some)
+            search.elimination(sample);
+            cutsets::bounds::solve(
+                self,
+                devices,
+                sample,
+                reduction.as_deref(),
+                capture_rows,
+                search,
+            )
+            .map(Some)
         } else if reduced_trial
             && !capture_rows
             && sample.h > 0.
