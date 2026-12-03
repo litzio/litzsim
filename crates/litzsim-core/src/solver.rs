@@ -769,6 +769,13 @@ impl IntervalStart<'_> {
     ) -> Result<(), Error> {
         let sample = Sample::step(time, self.time);
         if let Some(root) = self.event {
+            update_drives(devices, clocks, sample);
+            let mut search = audit::Search::new(audit.as_mut(), phase);
+            if system.try_event_step(devices, sample, None, &mut search) {
+                return Ok(());
+            }
+            search.discard();
+            drop(search);
             solve_selected(devices, system, clocks, sample, Some(root), phase, audit)
         } else {
             solve_sample(devices, system, clocks, sample, phase, audit)
@@ -2402,6 +2409,7 @@ struct System {
     seeded: bool,
     /// Exact candidate that the planner already computed for the next solve.
     prepared: Option<right_limit::Prepared>,
+    remainder_rows: Option<commutation::RemainderRows>,
     /// The last accepted solve took its values from the exact rows.
     exact: bool,
     matrix: Vec<Vec<f64>>,
@@ -2427,6 +2435,7 @@ impl System {
                 devices,
                 sample,
                 reduction.as_deref(),
+                false,
                 capture_rows,
                 search,
             )
@@ -2449,6 +2458,81 @@ impl System {
                 .solve(devices, sample, &mut self.matrix, &mut self.rhs, search)
                 .map(|()| None)
         }
+    }
+
+    /// The accepted binary64 histories enclose the original event storage to
+    /// within one rounding. Require the same strict mode throughout that box.
+    fn try_event_step(
+        &mut self,
+        devices: &[Device<'_>],
+        sample: Sample,
+        commit_event: Option<&commutation::Root>,
+        search: &mut audit::Search<'_>,
+    ) -> bool {
+        let size = self.rhs.len();
+        if sample.h <= 0.0
+            || devices.iter().any(|d| matches!(d.kind, Kind::Sine(..)))
+            || self.voltage_modes.get(devices, size, sample).is_some()
+            || cutsets::requires_coordinates(devices, size)
+            || !self
+                .rectifiers
+                .get_or_insert_with(|| rectifiers::groups(devices))
+                .is_empty()
+        {
+            return false;
+        }
+        self.exact_endpoints.clear();
+        self.winding_solution = None;
+        self.exact = false;
+        self.sharing.clear();
+        search.choices(devices);
+        search.f64_iteration();
+        search.elimination(sample);
+        let Ok(bounds) = cutsets::bounds::solve(
+            self,
+            devices,
+            sample,
+            None,
+            true,
+            search.records_rows(),
+            search,
+        ) else {
+            return false;
+        };
+        if !cutsets::bounds::strict(devices, std::iter::empty(), &bounds, 0.) {
+            return false;
+        }
+        let enclosed_trial = self.comparator_trial
+            && self.trial_modes.solve(devices, sample, &mut self.rhs)
+            && self
+                .rhs
+                .iter()
+                .zip(&bounds)
+                .all(|(&v, b)| b.lo <= v && v <= b.hi);
+        if !enclosed_trial {
+            for (v, b) in self.rhs.iter_mut().zip(&bounds) {
+                *v = b.value;
+            }
+        }
+        if devices
+            .iter()
+            .any(|d| d.needs_exact_endpoint(sample, &self.rhs))
+            || self.uncertified_row(search).is_some()
+        {
+            return false;
+        }
+        if let Some(root) = commit_event {
+            let Some(endpoints) =
+                cutsets::bounds::remainder_voltages(devices, sample, root, &bounds)
+            else {
+                return false;
+            };
+            self.exact_endpoints = endpoints;
+        }
+        search.ties(0);
+        search.outcome(SearchOutcome::StrictMargins);
+        search.accept_f64(devices, sample, self, false);
+        true
     }
 
     fn uncertified_row(&self, search: &mut audit::Search) -> Option<usize> {
@@ -2492,6 +2576,7 @@ impl System {
             confirmed: false,
             seeded: false,
             prepared: None,
+            remainder_rows: None,
             exact: false,
             matrix: vec![vec![0.0; size]; size],
             rhs: vec![0.0; size],

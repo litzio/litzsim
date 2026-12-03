@@ -181,7 +181,6 @@ pub(super) fn candidate_at(
     }
     let model = Dynamics::at(devices, n, sample, event);
     let d = model.initial.len();
-    let mut basis = vec![None; n + d];
     let nodes = devices.iter().filter_map(|d| d.branch).min().unwrap_or(n);
     // Assemble conductances from the original binary64 component values.
     // Converting an already summed f64 nodal diagonal to a rational would
@@ -210,9 +209,20 @@ pub(super) fn candidate_at(
         return Candidate::VoltageConflict(group);
     }
     let rows = observe_rows.then(|| ExactRows::new(&equations, &model.initial, n));
-    for row in equations {
-        insert(&mut basis, row);
-    }
+    let reused = system
+        .remainder_rows
+        .take()
+        .and_then(|r| r.into_basis(&equations));
+    let mut basis = match reused {
+        Some(basis) => basis,
+        None => {
+            let mut basis = vec![None; n + d];
+            for row in equations {
+                insert(&mut basis, row);
+            }
+            basis
+        }
+    };
 
     loop {
         let constraints: Vec<Row> = basis[n..].iter().flatten().cloned().collect();

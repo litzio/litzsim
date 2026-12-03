@@ -307,12 +307,19 @@ impl<'a> Natural<'a> {
             Arrival::Presolved => {
                 std::mem::swap(&mut system.rhs, &mut self.ahead.rhs);
                 system.winding_solution = self.ahead.winding_solution.take();
+                if let Some(root) = self.history.take() {
+                    system.exact_endpoints = std::mem::take(&mut self.ahead.exact_endpoints);
+                    system.sharing.clear();
+                    system.exact = false;
+                    self.accepted_origin = Some(root);
+                }
             }
             Arrival::Complementarity => {
                 let history = self.history.take();
                 match history.as_ref() {
                     Some(root) => self.work.remainder.timed(|_| {
-                        solve_selected(
+                        system.remainder_rows = self.ahead.remainder_rows.take();
+                        let result = solve_selected(
                             devices,
                             system,
                             clocks,
@@ -320,7 +327,9 @@ impl<'a> Natural<'a> {
                             Some(root),
                             audit::Phase::accepted(sample),
                             audit,
-                        )
+                        );
+                        system.remainder_rows = None;
+                        result
                     })?,
                     None => {
                         system.confirmed = std::mem::take(&mut self.confirmed);
@@ -584,6 +593,7 @@ impl<'a> Natural<'a> {
         self.arrival = Arrival::Complementarity;
         self.confirmed = false;
         self.prepared = None;
+        self.ahead.remainder_rows = None;
         self.kept = false;
         self.proposed = next;
         self.unresolved = false;
@@ -608,12 +618,32 @@ impl<'a> Natural<'a> {
             return Ok(plan);
         }
         if let Some(root) = origin {
+            let sample = Sample::step(next, time);
+            let fast = self.ahead.remainder_rows.is_none()
+                && self.work.remainder.timed(|work| {
+                    let mut search =
+                        audit::Search::new(audit.as_mut(), audit::Phase::accepted(sample));
+                    let fast = self
+                        .ahead
+                        .try_event_step(devices, sample, Some(&root), &mut search);
+                    if !fast {
+                        search.discard();
+                    }
+                    work.f64_solves += u64::from(fast);
+                    fast
+                });
+            if fast {
+                self.arrival = Arrival::Presolved;
+                self.history = Some(root);
+                return Ok(plan);
+            }
             let kept = commutation::keeps_remainder(
                 devices,
                 size,
-                Sample::step(next, time),
+                sample,
                 &root,
                 &mut self.work.remainder,
+                Some(&mut self.ahead.remainder_rows),
             ) == Some(true);
             if !kept
                 && (!self.forced
@@ -920,6 +950,7 @@ impl<'a> Natural<'a> {
                                 sample,
                                 root,
                                 &mut self.work.remainder,
+                                (end == next).then_some(&mut self.ahead.remainder_rows),
                             ) == Some(true)
                         }
                         None => matches!(
@@ -973,6 +1004,7 @@ impl<'a> Natural<'a> {
                         trial,
                         root,
                         &mut self.work.remainder,
+                        (upper == next).then_some(&mut self.ahead.remainder_rows),
                     ) == Some(true)
                 } else {
                     matches!(self.frozen(devices, trial, false, audit), Frozen::Strict)

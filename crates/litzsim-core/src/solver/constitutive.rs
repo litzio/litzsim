@@ -37,6 +37,10 @@ impl Storage {
     }
 
     pub(super) fn exact_history(self, sample: Sample, initial: Q) -> Q {
+        self.history(sample, initial)
+    }
+
+    pub(super) fn history<S: Scalar>(self, sample: Sample, initial: S) -> S {
         self.companion(sample).row(initial, 0.).2
     }
 

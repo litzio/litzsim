@@ -1,8 +1,11 @@
 //! Follow one binary64 elimination with outward-rounded bounds. The central
 //! values are the MNA solution; the bounds also include the rounding of the
 //! previous independent winding coordinates in the companion history.
-use super::super::{Device, Node, Sample, System, audit, constitutive, switch_sign};
+use super::super::{
+    Device, Node, Sample, System, Variable, audit, commutation::Root, constitutive, switch_sign,
+};
 use constitutive::{Matrix, Scalar};
+use num_rational::BigRational;
 use num_traits::ToPrimitive;
 use std::ops::{Add, Div, Mul, Neg};
 
@@ -44,6 +47,58 @@ impl Bound {
         let at = |n: Node| n.map_or(Self::raw(0.), |i| x[i]);
         at(d.p) + -at(d.n)
     }
+
+    /// Check the rounding cell around `base + increment` without rounding
+    /// away the interval width by adding `base` to both endpoints.
+    fn round_from(self, base: f64) -> Option<f64> {
+        let value = base + self.value;
+        let error = self + -(Self::raw(value) + -Self::raw(base));
+        let lower = (value.next_down() - value) * 0.5;
+        let upper = (value.next_up() - value) * 0.5;
+        (lower.is_finite() && upper.is_finite() && lower < error.lo && error.hi < upper)
+            .then_some(value)
+    }
+}
+
+/// Preserve one rounding of the accepted capacitor charge from the exact
+/// event. Only the input coordinate's discarded part is recovered from the
+/// root. The increment and its rounding cell use binary64 intervals.
+pub(in crate::solver) fn remainder_voltages(
+    ds: &[Device<'_>],
+    sample: Sample,
+    root: &Root,
+    solution: &[Bound],
+) -> Option<Vec<(usize, f64)>> {
+    ds.iter()
+        .enumerate()
+        .filter_map(|(i, device)| {
+            let storage = device
+                .storage()
+                .filter(|s| s.variable == Variable::Voltage)?;
+            Some((i, device, storage))
+        })
+        .map(|(i, device, storage)| {
+            let rounded = storage.state;
+            let remainder = root.storage(device)? - BigRational::from_float(rounded)?;
+            let offset = Bound::enclosing(remainder.to_f64()?);
+            let half_step = Bound::raw(sample.h) / Bound::raw(2.0);
+            let velocity =
+                Bound::raw(storage.slope?) + solution[device.branch()] / Bound::raw(storage.scale);
+            (offset + half_step * velocity)
+                .round_from(rounded)
+                .map(|v| (i, v))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+#[test]
+fn rounding_an_event_increment_requires_one_rounding_cell() {
+    let base = 1.0;
+    let inc = f64::EPSILON;
+    assert_eq!(Bound::enclosing(inc * 0.125).round_from(base), Some(base));
+    assert_eq!(Bound::enclosing(inc * 0.5).round_from(base), None);
+    assert_eq!(Bound::enclosing(-inc * 0.25).round_from(base), None);
 }
 
 impl Add for Bound {
@@ -202,6 +257,7 @@ pub(in crate::solver) fn solve(
     ds: &[Device],
     sample: Sample,
     reduction: Option<&super::super::dependent::Reduction>,
+    event_history: bool,
     capture_rows: bool,
     search: &mut audit::Search,
 ) -> Result<Vec<Bound>, usize> {
@@ -209,6 +265,12 @@ pub(in crate::solver) fn solve(
     let mut matrix = Equations(vec![vec![Bound::default(); n + 1]; n]);
     for d in ds {
         constitutive::assemble(&mut matrix, d, sample);
+        if event_history && let Some(storage) = d.storage() {
+            matrix.rhs(
+                d.branch(),
+                storage.history(sample, Bound::enclosing(storage.state)),
+            );
+        }
         if reduction.is_some()
             && let super::super::Kind::Sine(a, f) = d.kind
         {
@@ -251,6 +313,11 @@ pub(in crate::solver) fn solve(
                 .transpose()
                 .map_err(|_| k)?;
             (Bound::enclosing(storage.state), slope)
+        } else if event_history {
+            (
+                Bound::enclosing(storage.state),
+                storage.slope.map(Bound::raw),
+            )
         } else {
             (Bound::raw(storage.state), storage.slope.map(Bound::raw))
         };
