@@ -102,6 +102,7 @@ mod tests {
                 "buck-dual-loop.litzsim",
                 "buck-analog-open-loop.litzsim",
                 "buck-analog-pi.litzsim",
+                "pfc.litzsim",
             ] {
                 assert!(catalog.iter().any(|entry| entry["file"] == file));
                 assert_eq!(fs::read(output.join(file))?, fs::read(source.join(file))?);

@@ -63,5 +63,10 @@
     "file": "clamp-buck.litzsim",
     "title": "출력 전압 클램프 벅 컨버터",
     "description": "3 V로 출력을 고정했을 때 인덕터 전류가 감소하고 환류 다이오드 전류가 끊기는 시점을 관찰합니다."
+  },
+  {
+    "file": "pfc.litzsim",
+    "title": "2상 인터리브드 토템폴 PFC",
+    "description": "상별 평균 전류 제어와 180° 인터리브에 따른 입력 전류 리플 및 링크 전압을 관찰합니다."
   }
 ]

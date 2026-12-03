@@ -416,6 +416,8 @@ $run = & $cli start buck-probe.litzsim | ConvertFrom-Json
 - [아날로그 개루프 벅](examples/buck-analog-open-loop.litzsim)은 100 kHz 상승 톱니파와 5/12 상수 지령을 비교해 NMOS를 구동합니다. `litzsim run examples/buck-analog-open-loop.litzsim buck-analog-open-loop.litzwave`로 실행하고 `CAR1_out`, `CMD_out`, `CMP1_out`, `VC_V`, `L1_A`를 확인할 수 있습니다.
 - [아날로그 PI 폐루프 벅](examples/buck-analog-pi.litzsim)은 출력 전압 센서를 합산 블록에 직결하고, PI 출력으로 비교기를 구동해 5 V를 추종합니다. 10 ms에 5 Ω이 병렬 연결됩니다. `litzsim run examples/buck-analog-pi.litzsim buck-analog-pi.litzwave`로 실행하고 `VC_V`와 `L1_A`에서 부하 계단 응답을 확인할 수 있습니다.
 
+- [2상 인터리브드 토템폴 PFC](examples/pfc.litzsim)는 각 상의 전류를 계통 전압에 비례하도록 제어합니다. 21 ms 동안의 입력 역률, 180° 인터리브에 따른 리플 상쇄와 영교차 전류 인계를 [검증 기록](docs/reviews/totem-pole-current-control.md)에서 확인할 수 있습니다.
+
 [예제 카탈로그](examples/catalog.json)에는 해석기 검증에 쓰는 회로도 있습니다. 반파 정류기(커패시터 입력), 다이오드 브리지, 브리지+부스트에서는 정류 전류를 관찰할 수 있습니다. 부스트 DCM, 동기 벅, 2상 인터리브 벅, 직렬 인덕터 벅, 병렬 인덕터 부스트, 클램프 벅에서는 스위칭 주기에 따른 인덕터 전류를 확인할 수 있습니다.
 
 **예제…**에서 회로를 고른 뒤 위치와 이름을 확정하면 사본을 만들어 바로 엽니다. 설치 폴더의 예제 원본은 그대로 유지되며 실행 결과는 사본이 있는 폴더에 생성됩니다.

@@ -421,6 +421,7 @@ fn examples_are_connected_clear_and_deterministic() {
         BUCK,
         include_bytes!("../../../../examples/buck-analog-open-loop.litzsim"),
         include_bytes!("../../../../examples/buck-analog-pi.litzsim"),
+        include_bytes!("../../../../examples/pfc.litzsim"),
     ] {
         let document = Document::from_bytes(bytes).unwrap();
         let result = layout(&document);

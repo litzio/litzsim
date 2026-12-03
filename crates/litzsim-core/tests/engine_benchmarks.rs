@@ -1324,6 +1324,7 @@ fn examples_accept_only_localized_or_sign_checked_endpoints() {
         .map(|entry| entry["file"].as_str().unwrap())
         .collect();
     assert_eq!(bundled.len(), catalog.len());
+    let mut ran = 0;
     for entry in std::fs::read_dir(folder).unwrap() {
         let path = entry.unwrap().path();
         if path.extension().is_none_or(|e| e != "litzsim") {
@@ -1332,9 +1333,6 @@ fn examples_accept_only_localized_or_sign_checked_endpoints() {
         let label = path.file_name().unwrap().to_str().unwrap();
         let in_catalog = bundled.remove(label);
         let parsed = Document::from_bytes(&std::fs::read(&path).unwrap());
-        if !in_catalog && label == "pfc.litzsim" && parsed.is_err() {
-            continue; // The archived version 1 PFC is rejected before solving.
-        }
         let doc = parsed.unwrap_or_else(|error| panic!("{label}: {error:?}"));
         if in_catalog {
             let issues = litzsim_core::layout::layout(&doc).issues;
@@ -1345,7 +1343,9 @@ fn examples_accept_only_localized_or_sign_checked_endpoints() {
         assert_sign_checked(BackwardEuler, label, &doc, &wave, &audit);
         assert!(audit.commutation.unresolved_intervals.is_empty(), "{label}");
         close(wave.rows().last().unwrap()[0], doc.stop_time_s(), 1e-15);
+        ran += 1;
     }
+    assert_eq!(ran, 21);
     assert!(bundled.is_empty(), "missing catalog files: {bundled:?}");
 }
 

@@ -245,7 +245,7 @@ fn run_publishes_ordered_original_rows_and_rejects_invalid_circuits() {
     );
     assert!(!directory.0.join("unsupported.litzwave").exists());
 
-    let pfc = include_bytes!("../../../examples/pfc.litzsim");
+    let pfc = include_bytes!("../../../tests/fixtures/archived-pfc-v1.litzsim");
     std::fs::write(directory.0.join("pfc.litzsim"), pfc).unwrap();
     let unsupported = directory.run(&["run", "pfc.litzsim", "pfc.litzwave"], false);
     assert_eq!(unsupported["error"]["code"], "invalidCircuit");
@@ -863,7 +863,7 @@ fn replacing_a_readonly_circuit_reports_the_destination() {
 #[test]
 fn file_commands_round_trip_and_reject_failed_batches() {
     const BUCK: &[u8] = include_bytes!("../../../examples/buck.litzsim");
-    const PFC: &[u8] = include_bytes!("../../../examples/pfc.litzsim");
+    const PFC: &[u8] = include_bytes!("../../../tests/fixtures/archived-pfc-v1.litzsim");
     let cleanup = TestDirectory::new("file");
     let directory = &cleanup.0;
     std::fs::write(directory.join("buck.litzsim"), BUCK).unwrap();
