@@ -2097,6 +2097,13 @@ fn trapezoidal_interleaved_restarts_survive_full_renaming() {
     }
 }
 
+fn add_third_harmonic(input: &mut Value) {
+    input["parts"]["H"] =
+        json!({"type":"sine","parameters":{"frequency_Hz":150,"amplitude_V":3.25}});
+    input["nets"]["source"] = json!(["S.p", "H.n"]);
+    input["nets"]["line"] = json!(["H.p", "D.a"]);
+}
+
 // Closed form on each side: v/R + C v' during conduction, exponential
 // discharge from the last crest until the rising line catches the capacitor.
 #[test]
@@ -2107,10 +2114,7 @@ fn half_wave_charge_and_extinctions_match_the_continuous_reference() {
         input["simulation"]["stopTime_s"] = json!(stop);
         input["parts"]["C"]["record"] = json!({"voltage":true,"current":true});
         if harmonic {
-            input["parts"]["H"] =
-                json!({"type":"sine","parameters":{"frequency_Hz":150,"amplitude_V":3.25}});
-            input["nets"]["source"] = json!(["S.p", "H.n"]);
-            input["nets"]["line"] = json!(["H.p", "D.a"]);
+            add_third_harmonic(&mut input);
         }
         let (wave, audit) = measure(Trapezoidal, "half-wave charge", &input);
         let c = &audit.commutation;
@@ -2459,6 +2463,55 @@ fn strict_driven_charge_steps_require_no_exact_mode_certification() {
     assert!(search.positive_step.f64_eliminations >= 1000);
     assert_eq!(search.positive_step.exact_certifications, 0);
     assert_eq!(search.trial.exact_certifications, 0);
+}
+
+#[test]
+fn a_full_period_harmonic_step_cannot_silently_keep_conducting() {
+    let mut input = half_wave(0.);
+    add_third_harmonic(&mut input);
+    input["simulation"] = json!({"timeStep_s":0.020,"stopTime_s":0.020});
+    input["parts"]["C"]["record"] = json!({"voltage":true,"current":true});
+    let doc = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
+    for audit in [true, false] {
+        match simulate_for_method(&doc, Trapezoidal, audit, |_| false) {
+            Err(e) => assert_eq!(e.code, "insufficientPrecision"),
+            Ok((w, _, _, a)) => {
+                // v_s/R + C v_s' is negative at 7 ms. Charge can only
+                // discharge through R after the first extinction.
+                let r = w.rows().last().unwrap();
+                assert!((r[channel(&w, "C_V")] - 233.807).abs() < 0.01);
+                assert_eq!(r[channel(&w, "D_A")], 0.);
+                if let Some(a) = a {
+                    assert!(
+                        a.commutation.natural_events > 0
+                            || !a.commutation.unresolved_intervals.is_empty()
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_strict_variable_load_uses_no_exact_root_solves() {
+    let mut d = half_wave(0.);
+    d["simulation"]["stopTime_s"] = json!(0.001);
+    d["parts"]["R"] = json!({"type":"variableResistor","parameters":{}});
+    d["parts"]["carrier"] = json!({"type":"carrier","parameters":{"waveform":1,"frequency_Hz":50,"amplitude_pp":20,"offset":100,"phase":0}});
+    d["nets"]["command"] = json!(["carrier.out", "R.r"]);
+    d["parts"]["C"]["record"] = json!({"voltage":true,"current":true});
+    let (w, a) = measure(Trapezoidal, "variable-load conducting half-wave", &d);
+    assert_eq!(a.commutation.natural_events, 0);
+    assert!(a.commutation.unresolved_intervals.is_empty());
+    assert_eq!(a.commutation.work.root_search.exact_solves, 0);
+    assert_eq!(a.mode_search.positive_step.exact_certifications, 0);
+    let [v, i, j] = ["C_V", "C_A", "D_A"].map(|s| channel(&w, s));
+    for r in w.rows() {
+        let phase = TAU * 50. * r[0];
+        close(r[v], 325. * phase.sin(), 1e-12);
+        close(r[i], 0.00047 * 325. * TAU * 50. * phase.cos(), 1e-12);
+        assert!(r[j] > 46.);
+    }
 }
 
 #[test]

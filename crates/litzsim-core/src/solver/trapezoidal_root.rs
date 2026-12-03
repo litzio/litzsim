@@ -5,7 +5,9 @@ use super::*;
 use crate::solver::right_limit::instant::TrapezoidalInstant;
 #[path = "multitone.rs"]
 mod multitone;
-pub(in crate::solver) use multitone::{common_endpoint, locked_witnesses};
+pub(in crate::solver) use multitone::{
+    common_endpoint, keeps_multitone_interval, locked_witnesses,
+};
 
 fn value(p: &[Q], x: &Q) -> Q {
     p.iter().rev().fold(Q::zero(), |y, a| y * x + a)

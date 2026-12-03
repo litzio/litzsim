@@ -92,7 +92,7 @@ pub(super) struct Natural<'a> {
     proposed: f64,
     prefix: Option<(f64, SinePrefix)>,
     grid_zero_frequency: Option<f64>,
-    locked_frequency: Option<f64>,
+    multi_source_loop: bool,
     locked_phases: BTreeMap<Vec<u64>, Option<Vec<f64>>>,
     ahead: System,
     scratch: Vec<Device<'a>>,
@@ -132,17 +132,13 @@ impl<'a> Natural<'a> {
     pub(super) fn new(devices: &[Device<'a>], size: usize, trapezoidal: bool) -> Self {
         let dynamic = devices.iter().any(|d| d.storage().is_some());
         let frequency = commutation::single_frequency(devices);
-        let locked_frequency = frequency.filter(|_| {
-            trapezoidal && dynamic && super::dependent::active(devices, Sample::step(1., 0.)) && {
-                let mut closed = devices.to_vec();
-                for d in &mut closed {
-                    if switch_sign(d).is_some() {
-                        d.conducting = true;
-                    }
-                }
-                super::dependent::Reduction::build(&closed, size).rank() != 0
-            }
-        });
+        let multi_source_loop = trapezoidal
+            && dynamic
+            && frequency.is_none()
+            && devices
+                .iter()
+                .any(|d| matches!(d.kind, Kind::Sine(a,f) if a!=0. && f!=0.))
+            && super::dependent::Cache::default().possible(devices, size, Sample::step(1., 0.));
         Self {
             trapezoidal,
             dynamic,
@@ -160,7 +156,7 @@ impl<'a> Natural<'a> {
                 .filter(|_| !dynamic)
                 .map(|f| (f, SinePrefix::default())),
             grid_zero_frequency: frequency.filter(|_| trapezoidal && dynamic),
-            locked_frequency,
+            multi_source_loop,
             locked_phases: Default::default(),
             ahead: System::new(size),
             scratch: devices.to_vec(),
@@ -366,7 +362,8 @@ impl<'a> Natural<'a> {
                         }
                         let size = system.rhs.len();
                         if super::dependent::active(devices, sample)
-                            && super::dependent::Reduction::switchable(&self.scratch, size)
+                            && (self.multi_source_loop
+                                || super::dependent::Reduction::switchable(&self.scratch, size))
                         {
                             let certified = self.work.remainder.timed(|w| {
                                 commutation::common_endpoint(
@@ -566,7 +563,7 @@ impl<'a> Natural<'a> {
         switching: bool,
         instant: bool,
         audit: &mut Option<audit::Collector>,
-    ) -> Plan {
+    ) -> Result<Plan, Error> {
         let resumed = matches!(self.arrival, Arrival::Events)
             && !switching
             && !(self.trapezoidal && self.dynamic);
@@ -592,53 +589,20 @@ impl<'a> Natural<'a> {
             departed: 0,
         };
         if !self.rectifying {
-            return plan;
+            return Ok(plan);
         }
         let size = system.rhs.len();
-        if let Some(f) = self.locked_frequency {
-            let key: Vec<_> = devices
-                .iter()
-                .filter_map(Device::mode_coefficient)
-                .collect();
-            if self.locked_phases.len() >= 32 && !self.locked_phases.contains_key(&key) {
-                self.locked_phases.clear();
-            }
-            let phases = self.locked_phases.entry(key).or_insert_with(|| {
-                commutation::locked_witnesses(devices, size, f, &mut self.work.root_search)
-            });
-            let Some(phases) = phases else {
-                self.unresolved = true;
-                self.history = origin;
-                return plan;
-            };
-            let mut witnesses: Vec<_> = phases
-                .iter()
-                .map(|&phase| ((time * f - phase).floor() + 1. + phase) / f)
-                .filter(|&t| t > time && t <= end)
-                .collect();
-            witnesses.sort_by(f64::total_cmp);
-            for upper in witnesses {
-                let trial = Sample::step(upper, time);
-                let permitted = if let Some(root) = &origin {
-                    commutation::keeps_remainder(
-                        devices,
-                        size,
-                        trial,
-                        root,
-                        &mut self.work.remainder,
-                    ) == Some(true)
-                } else {
-                    matches!(self.frozen(devices, trial, false, audit), Frozen::Strict)
-                };
-                if permitted {
-                    continue;
-                }
-                if !self.isolate(devices, size, time, next, upper, origin.as_ref(), &mut plan) {
-                    self.unresolved = true;
-                    self.history = origin;
-                }
-                return plan;
-            }
+        if self.interior(
+            devices,
+            system,
+            time,
+            next,
+            end,
+            origin.as_ref(),
+            &mut plan,
+            audit,
+        )? {
+            return Ok(plan);
         }
         if let Some(root) = origin {
             let kept = commutation::keeps_remainder(
@@ -657,12 +621,12 @@ impl<'a> Natural<'a> {
                     || root.has_phase_history())
                 && self.isolate(devices, size, time, next, end, Some(&root), &mut plan)
             {
-                return plan;
+                return Ok(plan);
             }
             self.kept = kept;
             self.unresolved = !kept;
             self.history = Some(root);
-            return plan;
+            return Ok(plan);
         }
         if resumed {
             // An event's right limit is exact. Only its ties need the
@@ -692,7 +656,7 @@ impl<'a> Natural<'a> {
                     plan.time = batch[0].display(next);
                     self.events = batch;
                     self.arrival = Arrival::Events;
-                    return plan;
+                    return Ok(plan);
                 }
                 // The mode entered by the event has no confirmed form. Its
                 // exits are those of an ordinary interval from that state.
@@ -716,7 +680,7 @@ impl<'a> Natural<'a> {
                         ) == Some(true);
                     self.history = self.events.pop();
                     self.events.clear();
-                    return plan;
+                    return Ok(plan);
                 }
             }
         }
@@ -728,7 +692,7 @@ impl<'a> Natural<'a> {
             .and_then(|f| commutation::line_zero_bound(time, next, f))
             && self.isolate(devices, size, time, next, upper, None, &mut plan)
         {
-            return plan;
+            return Ok(plan);
         }
         if let Some(hi) = witness
             && time < hi
@@ -743,7 +707,7 @@ impl<'a> Natural<'a> {
                 internal: hi != next,
                 changed: 0,
             });
-            return plan;
+            return Ok(plan);
         }
         // Otherwise that trial is discarded and the interval proceeds as usual.
         let mut decided = false;
@@ -770,15 +734,15 @@ impl<'a> Natural<'a> {
                     match outcome {
                         Frozen::Strict => {
                             self.arrival = Arrival::Presolved;
-                            return plan;
+                            return Ok(plan);
                         }
-                        Frozen::Recompute => return plan,
+                        Frozen::Recompute => return Ok(plan),
                         Frozen::Undecided
                             if self.touches(devices, &system.rhs, sample, audit.is_some()) =>
                         {
                             self.confirmed = true;
                             self.kept = true;
-                            return plan;
+                            return Ok(plan);
                         }
                         _ => held = Some(outcome),
                     }
@@ -819,7 +783,7 @@ impl<'a> Natural<'a> {
                         a.unresolved(time, time, 0);
                     }
                     self.unresolved = true;
-                    return plan;
+                    return Ok(plan);
                 }
                 commutation::departure(
                     devices,
@@ -835,13 +799,17 @@ impl<'a> Natural<'a> {
                 .zip(before)
                 .filter(|(d, on)| d.conducting != *on)
                 .count();
+            // A change of departure labels changes the frozen equations as well.
+            if self.interior(devices, system, time, next, end, None, &mut plan, audit)? {
+                return Ok(plan);
+            }
         }
         if self.trapezoidal && self.dynamic {
             if self.isolate(devices, size, time, next, end, None, &mut plan) {
-                return plan;
+                return Ok(plan);
             }
             self.unresolved = true;
-            return plan;
+            return Ok(plan);
         }
         if !self.formless.contains(mode_key(devices, &mut self.key)) {
             let found = commutation::event_sequence(
@@ -858,7 +826,7 @@ impl<'a> Natural<'a> {
                     plan.time = batch[0].display(next);
                     self.events = batch;
                     self.arrival = Arrival::Events;
-                    return plan;
+                    return Ok(plan);
                 }
                 Ok(Some(_)) => {
                     self.kept = commutation::admissible_at(
@@ -869,7 +837,7 @@ impl<'a> Natural<'a> {
                         None,
                         &mut self.work.remainder,
                     ) == Some(true);
-                    return plan;
+                    return Ok(plan);
                 }
                 Ok(None) => {
                     mode_key(devices, &mut self.key);
@@ -879,7 +847,7 @@ impl<'a> Natural<'a> {
                 }
                 Err(_) => {
                     self.unresolved = true;
-                    return plan;
+                    return Ok(plan);
                 }
             }
         }
@@ -887,13 +855,136 @@ impl<'a> Natural<'a> {
             // An uncertified mixed-source exit, even without storage, is
             // never committed by stepping from one bracket witness to another.
             self.unresolved = true;
-            return plan;
+            return Ok(plan);
         }
         let started = std::time::Instant::now();
         self.work.root_search.calls += 1;
         self.bracket(devices, system, time, next, held, &mut plan, audit);
         self.work.root_search.time_s += started.elapsed().as_secs_f64();
-        plan
+        Ok(plan)
+    }
+
+    /// A strict endpoint may follow a complete forbidden excursion. Certify
+    /// the entire trial-length interval before returning an unsplit plan.
+    fn interior(
+        &mut self,
+        devices: &[Device<'a>],
+        system: &mut System,
+        time: f64,
+        next: f64,
+        end: f64,
+        origin: Option<&Root>,
+        plan: &mut Plan,
+        audit: &mut Option<audit::Collector>,
+    ) -> Result<bool, Error> {
+        let size = system.rhs.len();
+        let sample = Sample::step(end, time);
+        if self.grid_zero_frequency.is_none() && !self.multi_source_loop {
+            return Ok(false);
+        }
+        let reduction = system.voltage_modes.get(devices, size, sample);
+        let single = self.grid_zero_frequency.filter(|_| reduction.is_some());
+        // Endpoint signs alone cannot exclude an excursion of a driven loop.
+        // Use ordinary interval rows first. The witnesses or exact pencil
+        // below are needed only when that whole-interval proof is inconclusive.
+        if (single.is_none() && !self.multi_source_loop)
+            || super::cutsets::bounds::strict_over_step(
+                devices,
+                size,
+                sample,
+                reduction.as_deref(),
+                origin,
+            )
+        {
+            return Ok(false);
+        }
+        if self.multi_source_loop {
+            let clear = commutation::keeps_multitone_interval(
+                devices,
+                size,
+                time,
+                end,
+                origin,
+                &mut self.work.root_search,
+            );
+            if !clear {
+                if !self.isolate(devices, size, time, next, end, origin, plan) {
+                    let endpoint_kept = match origin {
+                        Some(root) => {
+                            commutation::keeps_remainder(
+                                devices,
+                                size,
+                                sample,
+                                root,
+                                &mut self.work.remainder,
+                            ) == Some(true)
+                        }
+                        None => matches!(
+                            self.frozen(devices, Sample::step(next, time), false, audit),
+                            Frozen::Strict
+                        ),
+                    };
+                    if endpoint_kept {
+                        return Err(Error::new(
+                            "insufficientPrecision",
+                            format!(
+                                "Unable to exclude an interior rectifier exit over {time} to {next} s"
+                            ),
+                        ));
+                    }
+
+                    self.unresolved = true;
+                    self.history = origin.cloned();
+                }
+                return Ok(true);
+            }
+        }
+        if let Some(f) = single {
+            let key: Vec<_> = devices
+                .iter()
+                .filter_map(Device::mode_coefficient)
+                .collect();
+            if self.locked_phases.len() >= 32 && !self.locked_phases.contains_key(&key) {
+                self.locked_phases.clear();
+            }
+            let phases = self.locked_phases.entry(key).or_insert_with(|| {
+                commutation::locked_witnesses(devices, size, f, &mut self.work.root_search)
+            });
+            let Some(phases) = phases else {
+                self.unresolved = true;
+                self.history = origin.cloned();
+                return Ok(true);
+            };
+            let mut witnesses: Vec<_> = phases
+                .iter()
+                .map(|&phase| ((time * f - phase).floor() + 1. + phase) / f)
+                .filter(|&t| t > time && t <= end)
+                .collect();
+            witnesses.sort_by(f64::total_cmp);
+            for upper in witnesses {
+                let trial = Sample::step(upper, time);
+                let permitted = if let Some(root) = origin {
+                    commutation::keeps_remainder(
+                        devices,
+                        size,
+                        trial,
+                        root,
+                        &mut self.work.remainder,
+                    ) == Some(true)
+                } else {
+                    matches!(self.frozen(devices, trial, false, audit), Frozen::Strict)
+                };
+                if permitted {
+                    continue;
+                }
+                if !self.isolate(devices, size, time, next, upper, origin, plan) {
+                    self.unresolved = true;
+                    self.history = origin.cloned();
+                }
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn isolate(

@@ -256,39 +256,68 @@ impl Trial {
         {
             return Some(true);
         }
-        let mut rate = bounds(&derivative(&form[0]), &z, end);
-        for (j, tone) in self.tones.iter().enumerate() {
-            let s = 2 * j + 1;
-            let c = s + 1;
-            let omega = (q(6.28) * q(tone.f), q(6.29) * q(tone.f));
-            for (k, v) in [(s, s), (c, c)] {
-                rate = add(
-                    rate,
-                    product(bounds(&derivative(&form[k]), &z, end), domain[v].clone()),
-                );
-            }
-            rate = add(
-                rate,
-                product(
-                    bounds(&form[s], &z, end),
-                    product(omega.clone(), domain[c].clone()),
-                ),
-            );
-            rate = add(
-                rate,
-                product(
-                    bounds(&form[c], &z, end),
-                    product((-omega.1, -omega.0), domain[s].clone()),
-                ),
-            );
-        }
+        let rate = self.rate(form, &z, end, domain, false);
         if !rate.0.is_negative() {
+            return Some(false);
+        }
+        // A diode leaving conduction can start the blocking interval with
+        // zero voltage and zero first derivative. Convexity then bounds the
+        // first derivative from below by its value at the departure.
+        if !self.rate(form, &z, end, domain, true).0.is_negative()
+            && !self
+                .rate(form, &z, &z, &self.box_at(&z, &z, 160), false)
+                .0
+                .is_negative()
+        {
             return Some(false);
         }
         if !rate.1.is_negative() {
             return None;
         }
         Some(!self.sign(form, end)?.is_gt())
+    }
+    // Differentiate each polynomial times its oscillation at the same trial
+    // time. Keep 2*pi enclosed tightly enough to resolve cancellation at a
+    // tangent contact. The bounds below are consecutive 30-place decimals.
+    fn rate(&self, form: &Form, l: &Q, r: &Q, domain: &[Bounds], second: bool) -> Bounds {
+        let tau = Q::new(
+            6283185307179586476925286766559i128.into(),
+            10u128.pow(30).into(),
+        );
+        let upper = &tau + Q::new(1.into(), 10u128.pow(30).into());
+        let dp = |p: &Row| bounds(&derivative(p), l, r);
+        let ddp = |p: &Row| bounds(&derivative(&derivative(p)), l, r);
+        let mut out = if second { ddp(&form[0]) } else { dp(&form[0]) };
+        for (i, t) in self.tones.iter().enumerate() {
+            let omega = (&tau * q(t.f), &upper * q(t.f));
+            let s = 2 * i + 1;
+            for (k, rot, sgn) in [(s, s + 1, 1.), (s + 1, s, -1.)] {
+                let p = &form[k];
+                let v = bounds(p, l, r);
+                let deriv = if second { ddp(p) } else { dp(p) };
+                out = add(out, product(deriv, domain[k].clone()));
+                let cross = if second {
+                    product((q(2.), q(2.)), dp(p))
+                } else {
+                    v.clone()
+                };
+                out = add(
+                    out,
+                    product(
+                        product(product((q(sgn), q(sgn)), omega.clone()), cross),
+                        domain[rot].clone(),
+                    ),
+                );
+                if second {
+                    let term = product(
+                        product(product(omega.clone(), omega.clone()), v),
+                        domain[k].clone(),
+                    );
+                    out = add(out, (-term.1, -term.0));
+                }
+            }
+        }
+        out
     }
 }
 
@@ -314,6 +343,35 @@ fn project(form: &Form, exit: &Form, pivot: usize) -> Form {
             out
         })
         .collect()
+}
+
+pub(in crate::solver) fn keeps_multitone_interval(
+    ds: &[Device],
+    n: usize,
+    start: f64,
+    end: f64,
+    origin: Option<&Root>,
+    work: &mut Work,
+) -> bool {
+    work.timed(|w| {
+        let Some(trial) = Trial::new(ds, start, origin, super::frequencies(ds)) else {
+            return false;
+        };
+        let Some(model) = Pencil::build(ds, n, &trial.tones, origin, w) else {
+            return false;
+        };
+        let h = q(end) - q(start);
+        let z = Q::zero();
+        if !bounds(&model.det, &z, &h).0.is_positive() {
+            return false;
+        }
+        let domain = trial.box_at(&z, &h, 96);
+        ds.iter().filter(|d| switch_sign(d).is_some()).all(|d| {
+            let m = model.form(|r| margin(d, r));
+            let m = model.shape(&m).unwrap_or(m);
+            trial.exit(&m, &h, &domain) == Some(false)
+        })
+    })
 }
 
 pub(super) fn event(

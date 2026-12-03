@@ -662,7 +662,7 @@ fn simulate_kernel(
             switching,
             instant,
             &mut audit,
-        );
+        )?;
         if !instant {
             // The accepted endpoint and a different discrete departure share
             // the stored state but not the mode: record both sides of the grid.

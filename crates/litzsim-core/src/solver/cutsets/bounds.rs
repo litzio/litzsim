@@ -3,6 +3,7 @@
 //! previous independent winding coordinates in the companion history.
 use super::super::{Device, Node, Sample, System, audit, constitutive, switch_sign};
 use constitutive::{Matrix, Scalar};
+use num_traits::ToPrimitive;
 use std::ops::{Add, Div, Mul, Neg};
 
 #[derive(Clone, Copy, Default)]
@@ -265,6 +266,29 @@ pub(in crate::solver) fn solve(
         offsets.push((k, current));
     }
     search.snapshot(system);
+    let mut x = eliminate(matrix)?;
+    for (k, offset) in offsets {
+        x[k] = x[k] + offset;
+    }
+    for (i, value) in x.iter().enumerate() {
+        if !value.value.is_finite() || !value.lo.is_finite() || !value.hi.is_finite() {
+            return Err(i);
+        }
+        system.rhs[i] = value.value;
+    }
+    if let Some(plan) = reduction {
+        for (i, d) in ds.iter().enumerate().filter(|(i, _)| plan.contains(*i)) {
+            let drop = Bound::voltage(d, &x);
+            if !super::super::within_relative_tie(drop.hi - drop.lo, drop.value.abs()) {
+                return Err(ds[i].branch());
+            }
+        }
+    }
+    Ok(x)
+}
+
+fn eliminate(mut matrix: Equations) -> Result<Vec<Bound>, usize> {
+    let n = matrix.0.len();
     for k in 0..n {
         let pivot = (k..n)
             .max_by(|&a, &b| {
@@ -306,24 +330,107 @@ pub(in crate::solver) fn solve(
             return Err(i);
         }
     }
-    for (k, offset) in offsets {
-        x[k] = x[k] + offset;
-    }
-    for (i, value) in x.iter().enumerate() {
-        if !value.value.is_finite() || !value.lo.is_finite() || !value.hi.is_finite() {
-            return Err(i);
-        }
-        system.rhs[i] = value.value;
-    }
-    if let Some(plan) = reduction {
-        for (i, d) in ds.iter().enumerate().filter(|(i, _)| plan.contains(*i)) {
-            let drop = Bound::voltage(d, &x);
-            if !super::super::within_relative_tie(drop.hi - drop.lo, drop.value.abs()) {
-                return Err(ds[i].branch());
-            }
-        }
-    }
     Ok(x)
+}
+
+// Enclose the same frozen trapezoidal equations for every partial step from
+// the accepted history. In the limit h -> 0 the normalized inductor row
+// holds current. The capacitor rows still include the differentiated KVL.
+pub(in crate::solver) fn strict_over_step(
+    ds: &[Device],
+    n: usize,
+    sample: Sample,
+    plan: Option<&super::super::dependent::Reduction>,
+    origin: Option<&super::super::commutation::Root>,
+) -> bool {
+    let raw = Bound::raw;
+    let mut matrix = Equations(vec![vec![Bound::default(); n + 1]; n]);
+    // Bound the exact difference of the two binary64 clock coordinates.
+    let h = Bound {
+        value: sample.h,
+        lo: 0.,
+        hi: sample.h.next_up(),
+    };
+    let half = h * raw(0.5);
+    let enclosing = |q: num_rational::BigRational| q.to_f64().map(Bound::enclosing);
+    let swept_phase = |d: &Device| -> Option<(Bound, Bound)> {
+        let super::super::Kind::Sine(a, f) = d.kind else {
+            return None;
+        };
+        let (s, c, radius, direction) = match origin {
+            Some(root) => {
+                let (s, c) = root.source(d)?;
+                let (s, c) = (enclosing(s)?, enclosing(c)?);
+                let radius = raw(s.lo.abs().max(s.hi.abs())) + raw(c.lo.abs().max(c.hi.abs()));
+                (s, c, radius, 1.)
+            }
+            None => {
+                let (s, c) = phase(a, f, sample.time);
+                (s, c, raw(a.abs()), -1.)
+            }
+        };
+        // From an event propagate the common quadratures forward. On a
+        // grid interval enclose backwards from the terminal source sample.
+        let angle = raw(std::f64::consts::TAU.next_up()) * raw(f) * h;
+        let spread = angle * radius;
+        let widen = |v: Bound| Bound {
+            value: v.value,
+            lo: (v.lo - spread.hi).next_down(),
+            hi: (v.hi + spread.hi).next_up(),
+        };
+        let delta = raw(direction) * angle;
+        Some((s + delta * widen(c), c + -(delta * widen(s))))
+    };
+    for d in ds {
+        constitutive::assemble(&mut matrix, d, sample);
+        if matches!(d.kind, super::super::Kind::Sine(..)) {
+            let Some((v, _)) = swept_phase(d) else {
+                return false;
+            };
+            matrix.rhs(d.branch(), v);
+        }
+        if let Some(s) = d.storage() {
+            let Some(slope) = s.slope else { return false };
+            if d.winding_history.is_some() {
+                return false;
+            }
+            let k = d.branch();
+            let state = match origin {
+                Some(r) => {
+                    let Some(v) = r.storage(d).and_then(enclosing) else {
+                        return false;
+                    };
+                    v
+                }
+                None => raw(s.state),
+            };
+            let rhs = state + half * raw(slope);
+            if s.variable == super::super::Variable::Voltage {
+                matrix.0[k][k] = -(raw(d.series_resistance) + half / raw(s.scale));
+            } else {
+                let v = half / raw(s.scale);
+                matrix.0[k].fill(raw(0.));
+                matrix.add(Some(k), d.p, -v);
+                matrix.add(Some(k), d.n, v);
+                matrix.0[k][k] = raw(1.);
+            }
+            matrix.rhs(k, rhs);
+        }
+    }
+    if let Some(plan) = plan {
+        plan.apply(
+            ds,
+            &mut matrix.0,
+            |i| match ds[i].kind {
+                super::super::Kind::Sine(_, f) => {
+                    raw(std::f64::consts::TAU * f) * swept_phase(&ds[i]).unwrap().1
+                }
+                _ => raw(0.),
+            },
+            1.,
+        );
+    }
+    eliminate(matrix).is_ok_and(|x| strict(ds, std::iter::empty(), &x, 0.))
 }
 
 pub(in crate::solver) fn violated(ds: &[Device], x: &[Bound]) -> bool {
