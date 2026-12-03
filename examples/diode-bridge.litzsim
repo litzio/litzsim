@@ -1,0 +1,106 @@
+{
+  "version": 5,
+  "layout": {
+    "V": {
+      "x": 0,
+      "y": 8
+    },
+    "D1": {
+      "x": 8,
+      "y": 4
+    },
+    "D2": {
+      "x": 15,
+      "y": 4
+    },
+    "D4": {
+      "x": 8,
+      "y": 12
+    },
+    "D3": {
+      "x": 15,
+      "y": 12
+    },
+    "R": {
+      "x": 22,
+      "y": 8,
+      "rotation": 90
+    },
+    "G": {
+      "x": 0,
+      "y": 18
+    }
+  },
+  "simulation": {
+    "timeStep_s": 7e-06,
+    "stopTime_s": 0.003
+  },
+  "parts": {
+    "G": {
+      "type": "ground",
+      "parameters": {}
+    },
+    "V": {
+      "type": "sine",
+      "parameters": {
+        "amplitude_V": 1,
+        "frequency_Hz": 1000,
+        "internalResistance_ohm": 0
+      }
+    },
+    "R": {
+      "type": "resistor",
+      "parameters": {
+        "resistance_ohm": 10
+      },
+      "record": {
+        "voltage": true
+      }
+    },
+    "D1": {
+      "type": "diode",
+      "parameters": {},
+      "record": {
+        "current": true
+      }
+    },
+    "D2": {
+      "type": "diode",
+      "parameters": {},
+      "record": {
+        "current": true
+      }
+    },
+    "D3": {
+      "type": "diode",
+      "parameters": {}
+    },
+    "D4": {
+      "type": "diode",
+      "parameters": {}
+    }
+  },
+  "nets": {
+    "acPlus": [
+      "V.p",
+      "D1.a",
+      "D4.k"
+    ],
+    "acMinus": [
+      "G.ref",
+      "V.n",
+      "D2.a",
+      "D3.k"
+    ],
+    "dcPlus": [
+      "R.p",
+      "D1.k",
+      "D2.k"
+    ],
+    "dcMinus": [
+      "R.n",
+      "D3.a",
+      "D4.a"
+    ]
+  }
+}

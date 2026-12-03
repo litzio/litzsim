@@ -1,0 +1,149 @@
+{
+  "version": 5,
+  "simulation": {
+    "timeStep_s": 1e-07,
+    "stopTime_s": 6e-05
+  },
+  "parts": {
+    "V1": {
+      "type": "dc",
+      "parameters": {
+        "voltage_V": 48
+      }
+    },
+    "R1": {
+      "type": "resistor",
+      "parameters": {
+        "resistance_ohm": 120
+      }
+    },
+    "C1": {
+      "type": "capacitor",
+      "parameters": {
+        "capacitance_F": 1e-05,
+        "initialVoltage_V": 22,
+        "esr_ohm": 0
+      }
+    },
+    "GND": {
+      "type": "ground",
+      "parameters": {}
+    },
+    "VC": {
+      "type": "voltmeter",
+      "parameters": {}
+    },
+    "Q1": {
+      "type": "nmos",
+      "parameters": {}
+    },
+    "D1": {
+      "type": "diode",
+      "parameters": {}
+    },
+    "PWM": {
+      "type": "pwm",
+      "parameters": {
+        "frequency_Hz": 100000,
+        "duty": 0.27
+      }
+    },
+    "L1": {
+      "type": "inductor",
+      "parameters": {
+        "inductance_H": 5e-06,
+        "initialCurrent_A": 0
+      },
+      "record": {
+        "current": true,
+        "voltage": true
+      }
+    },
+    "L2": {
+      "type": "inductor",
+      "parameters": {
+        "inductance_H": 1e-05,
+        "initialCurrent_A": 0
+      },
+      "record": {
+        "voltage": true
+      }
+    }
+  },
+  "nets": {
+    "input": [
+      "V1.p",
+      "Q1.d"
+    ],
+    "gate": [
+      "PWM.out",
+      "Q1.g"
+    ],
+    "sw": [
+      "Q1.s",
+      "D1.k",
+      "L1.p"
+    ],
+    "output": [
+      "C1.p",
+      "R1.p",
+      "VC.p",
+      "L2.n"
+    ],
+    "ground": [
+      "GND.ref",
+      "V1.n",
+      "D1.a",
+      "C1.n",
+      "R1.n",
+      "VC.n"
+    ],
+    "mid1": [
+      "L1.n",
+      "L2.p"
+    ]
+  },
+  "layout": {
+    "V1": {
+      "x": 0,
+      "y": 8
+    },
+    "Q1": {
+      "x": 10,
+      "y": 2
+    },
+    "PWM": {
+      "x": 4,
+      "y": 3
+    },
+    "D1": {
+      "x": 14,
+      "y": 9
+    },
+    "L1": {
+      "x": 18,
+      "y": 4
+    },
+    "C1": {
+      "x": 31,
+      "y": 9
+    },
+    "R1": {
+      "x": 38,
+      "y": 9,
+      "rotation": 90
+    },
+    "VC": {
+      "x": 45,
+      "y": 9
+    },
+    "GND": {
+      "x": 14,
+      "y": 16
+    },
+    "L2": {
+      "x": 25,
+      "y": 4
+    }
+  }
+}

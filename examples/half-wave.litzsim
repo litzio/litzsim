@@ -1,0 +1,85 @@
+{
+  "version": 5,
+  "layout": {
+    "S": {
+      "x": 0,
+      "y": 6
+    },
+    "D": {
+      "x": 6,
+      "y": 2,
+      "rotation": 90
+    },
+    "C": {
+      "x": 12,
+      "y": 6
+    },
+    "R": {
+      "x": 18,
+      "y": 6,
+      "rotation": 90
+    },
+    "G": {
+      "x": 0,
+      "y": 12
+    }
+  },
+  "simulation": {
+    "timeStep_s": 2e-05,
+    "stopTime_s": 0.06
+  },
+  "parts": {
+    "G": {
+      "type": "ground",
+      "parameters": {}
+    },
+    "S": {
+      "type": "sine",
+      "parameters": {
+        "frequency_Hz": 50,
+        "amplitude_V": 325
+      }
+    },
+    "D": {
+      "type": "diode",
+      "parameters": {},
+      "record": {
+        "current": true
+      }
+    },
+    "C": {
+      "type": "capacitor",
+      "parameters": {
+        "capacitance_F": 0.00047,
+        "initialVoltage_V": 0,
+        "esr_ohm": 0.05
+      },
+      "record": {
+        "voltage": true
+      }
+    },
+    "R": {
+      "type": "resistor",
+      "parameters": {
+        "resistance_ohm": 100
+      }
+    }
+  },
+  "nets": {
+    "gnd": [
+      "G.ref",
+      "S.n",
+      "R.n",
+      "C.n"
+    ],
+    "source": [
+      "S.p",
+      "D.a"
+    ],
+    "load": [
+      "D.k",
+      "C.p",
+      "R.p"
+    ]
+  }
+}
