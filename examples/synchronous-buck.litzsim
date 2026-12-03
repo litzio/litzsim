@@ -1,0 +1,190 @@
+{
+  "version": 5,
+  "simulation": {
+    "timeStep_s": 1e-07,
+    "stopTime_s": 6e-05
+  },
+  "parts": {
+    "V1": {
+      "type": "dc",
+      "parameters": {
+        "voltage_V": 48
+      }
+    },
+    "R1": {
+      "type": "resistor",
+      "parameters": {
+        "resistance_ohm": 120
+      }
+    },
+    "C1": {
+      "type": "capacitor",
+      "parameters": {
+        "capacitance_F": 1e-05,
+        "initialVoltage_V": 22,
+        "esr_ohm": 0
+      }
+    },
+    "GND": {
+      "type": "ground",
+      "parameters": {}
+    },
+    "VC": {
+      "type": "voltmeter",
+      "parameters": {}
+    },
+    "Q1": {
+      "type": "nmos",
+      "parameters": {}
+    },
+    "D1": {
+      "type": "diode",
+      "parameters": {}
+    },
+    "PWM": {
+      "type": "pwm",
+      "parameters": {
+        "frequency_Hz": 100000,
+        "duty": 0.27
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "L1": {
+      "type": "inductor",
+      "parameters": {
+        "inductance_H": 1.4985507246376809e-05,
+        "initialCurrent_A": 0
+      },
+      "record": {
+        "current": true
+      }
+    },
+    "Q2": {
+      "type": "nmos",
+      "parameters": {}
+    },
+    "CAR1": {
+      "type": "carrier",
+      "parameters": {
+        "waveform": 1,
+        "frequency_Hz": 100000,
+        "amplitude_pp": 1,
+        "offset": 0.5,
+        "phase": 0
+      }
+    },
+    "CMD": {
+      "type": "constant",
+      "parameters": {
+        "value": 0.3
+      }
+    },
+    "CMP1": {
+      "type": "comparator",
+      "parameters": {},
+      "record": {
+        "output": true
+      }
+    }
+  },
+  "nets": {
+    "input": [
+      "V1.p",
+      "Q1.d"
+    ],
+    "gate": [
+      "PWM.out",
+      "Q1.g"
+    ],
+    "sw": [
+      "Q1.s",
+      "D1.k",
+      "L1.p",
+      "Q2.d"
+    ],
+    "output": [
+      "C1.p",
+      "R1.p",
+      "VC.p",
+      "L1.n"
+    ],
+    "ground": [
+      "GND.ref",
+      "V1.n",
+      "D1.a",
+      "C1.n",
+      "R1.n",
+      "VC.n",
+      "Q2.s"
+    ],
+    "carrier": [
+      "CAR1.out",
+      "CMP1.plus"
+    ],
+    "threshold": [
+      "CMD.out",
+      "CMP1.minus"
+    ],
+    "lowgate": [
+      "CMP1.out",
+      "Q2.g"
+    ]
+  },
+  "layout": {
+    "V1": {
+      "x": 0,
+      "y": 8
+    },
+    "Q1": {
+      "x": 10,
+      "y": 2
+    },
+    "PWM": {
+      "x": 4,
+      "y": 3
+    },
+    "D1": {
+      "x": 14,
+      "y": 9
+    },
+    "L1": {
+      "x": 18,
+      "y": 4
+    },
+    "C1": {
+      "x": 31,
+      "y": 9
+    },
+    "R1": {
+      "x": 38,
+      "y": 9,
+      "rotation": 90
+    },
+    "VC": {
+      "x": 45,
+      "y": 9
+    },
+    "GND": {
+      "x": 19,
+      "y": 21
+    },
+    "Q2": {
+      "x": 19,
+      "y": 12
+    },
+    "CAR1": {
+      "x": 1,
+      "y": 13
+    },
+    "CMD": {
+      "x": 1,
+      "y": 18
+    },
+    "CMP1": {
+      "x": 8,
+      "y": 15
+    }
+  }
+}

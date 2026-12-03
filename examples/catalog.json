@@ -18,5 +18,50 @@
     "file": "buck-analog-pi.litzsim",
     "title": "아날로그 PI 폐루프 벅 컨버터",
     "description": "출력 전압 센서를 PI 제어 경로에 직결하고 10 ms 부하 계단 응답을 관찰합니다."
+  },
+  {
+    "file": "half-wave.litzsim",
+    "title": "커패시터 입력 반파 정류기",
+    "description": "50 Hz 전원의 양의 반주기마다 흐르는 충전 전류와 출력 전압 리플을 관찰합니다."
+  },
+  {
+    "file": "diode-bridge.litzsim",
+    "title": "다이오드 브리지 정류기",
+    "description": "교류의 두 반주기에서 도통하는 다이오드와 저항 부하의 전파 정류 전압을 비교합니다."
+  },
+  {
+    "file": "bridge-boost.litzsim",
+    "title": "브리지 정류기와 부스트 컨버터",
+    "description": "정류기 뒤의 인덕터 전류와 부스트 다이오드 전류를 20 kHz 스위칭 주기에 맞춰 비교합니다."
+  },
+  {
+    "file": "boost-dcm.litzsim",
+    "title": "불연속 전도 부스트 컨버터",
+    "description": "각 주기에서 인덕터 전류가 0 A에 머무는 구간과 출력 전압을 관찰합니다."
+  },
+  {
+    "file": "synchronous-buck.litzsim",
+    "title": "동기 벅 컨버터",
+    "description": "상·하측 게이트 신호와 인덕터 전류를 같은 시간축에서 비교합니다."
+  },
+  {
+    "file": "interleaved-buck.litzsim",
+    "title": "2상 인터리브 벅 컨버터",
+    "description": "반 주기 어긋나게 구동한 두 상의 인덕터 전류와 공통 출력 전압을 관찰합니다."
+  },
+  {
+    "file": "buck-series-inductors.litzsim",
+    "title": "직렬 인덕터 벅 컨버터",
+    "description": "직렬인 5 µH·10 µH 인덕터의 공통 전류와 각 권선의 전압을 비교합니다."
+  },
+  {
+    "file": "boost-parallel-inductors.litzsim",
+    "title": "병렬 인덕터 부스트 컨버터",
+    "description": "병렬인 두 인덕터의 전류 분담과 출력 전압을 관찰합니다."
+  },
+  {
+    "file": "clamp-buck.litzsim",
+    "title": "출력 전압 클램프 벅 컨버터",
+    "description": "3 V로 출력을 고정했을 때 인덕터 전류가 감소하고 환류 다이오드 전류가 끊기는 시점을 관찰합니다."
   }
 ]

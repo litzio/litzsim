@@ -1,0 +1,221 @@
+{
+  "version": 5,
+  "simulation": {
+    "timeStep_s": 1e-07,
+    "stopTime_s": 0.00012
+  },
+  "parts": {
+    "G": {
+      "type": "ground",
+      "parameters": {}
+    },
+    "V": {
+      "type": "dc",
+      "parameters": {
+        "voltage_V": 12
+      }
+    },
+    "C": {
+      "type": "capacitor",
+      "parameters": {
+        "capacitance_F": 0.0001,
+        "initialVoltage_V": 0,
+        "esr_ohm": 0
+      },
+      "record": {
+        "voltage": true
+      }
+    },
+    "R": {
+      "type": "resistor",
+      "parameters": {
+        "resistance_ohm": 20
+      }
+    },
+    "CMD": {
+      "type": "constant",
+      "parameters": {
+        "value": 0.3
+      }
+    },
+    "Q0": {
+      "type": "nmos",
+      "parameters": {}
+    },
+    "D0": {
+      "type": "diode",
+      "parameters": {}
+    },
+    "L0": {
+      "type": "inductor",
+      "parameters": {
+        "inductance_H": 1e-05,
+        "initialCurrent_A": 0
+      },
+      "record": {
+        "current": true
+      }
+    },
+    "CAR0": {
+      "type": "carrier",
+      "parameters": {
+        "waveform": 1,
+        "frequency_Hz": 100000,
+        "amplitude_pp": 1,
+        "offset": 0.5,
+        "phase": 0.0
+      }
+    },
+    "K0": {
+      "type": "comparator",
+      "parameters": {}
+    },
+    "Q1": {
+      "type": "nmos",
+      "parameters": {}
+    },
+    "D1": {
+      "type": "diode",
+      "parameters": {}
+    },
+    "L1": {
+      "type": "inductor",
+      "parameters": {
+        "inductance_H": 1e-05,
+        "initialCurrent_A": 0
+      },
+      "record": {
+        "current": true
+      }
+    },
+    "CAR1": {
+      "type": "carrier",
+      "parameters": {
+        "waveform": 1,
+        "frequency_Hz": 100000,
+        "amplitude_pp": 1,
+        "offset": 0.5,
+        "phase": 0.5
+      }
+    },
+    "K1": {
+      "type": "comparator",
+      "parameters": {}
+    }
+  },
+  "nets": {
+    "gnd": [
+      "G.ref",
+      "V.n",
+      "C.n",
+      "R.n",
+      "D0.a",
+      "D1.a"
+    ],
+    "out": [
+      "C.p",
+      "R.p",
+      "L0.n",
+      "L1.n"
+    ],
+    "cmd": [
+      "CMD.out",
+      "K0.plus",
+      "K1.plus"
+    ],
+    "in": [
+      "V.p",
+      "Q0.d",
+      "Q1.d"
+    ],
+    "sw0": [
+      "Q0.s",
+      "D0.k",
+      "L0.p"
+    ],
+    "car0": [
+      "CAR0.out",
+      "K0.minus"
+    ],
+    "gate0": [
+      "K0.out",
+      "Q0.g"
+    ],
+    "sw1": [
+      "Q1.s",
+      "D1.k",
+      "L1.p"
+    ],
+    "car1": [
+      "CAR1.out",
+      "K1.minus"
+    ],
+    "gate1": [
+      "K1.out",
+      "Q1.g"
+    ]
+  },
+  "layout": {
+    "V": {
+      "x": 0,
+      "y": 12
+    },
+    "CMD": {
+      "x": 5,
+      "y": 11
+    },
+    "G": {
+      "x": 0,
+      "y": 25
+    },
+    "C": {
+      "x": 35,
+      "y": 13
+    },
+    "R": {
+      "x": 42,
+      "y": 13,
+      "rotation": 90
+    },
+    "Q0": {
+      "x": 18,
+      "y": 2
+    },
+    "D0": {
+      "x": 22,
+      "y": 8
+    },
+    "L0": {
+      "x": 28,
+      "y": 4
+    },
+    "CAR0": {
+      "x": 5,
+      "y": 4
+    },
+    "K0": {
+      "x": 12,
+      "y": 3
+    },
+    "Q1": {
+      "x": 18,
+      "y": 16
+    },
+    "D1": {
+      "x": 22,
+      "y": 22
+    },
+    "L1": {
+      "x": 28,
+      "y": 18
+    },
+    "CAR1": {
+      "x": 5,
+      "y": 18
+    },
+    "K1": {
+      "x": 12,
+      "y": 17
+    }
+  }
+}
