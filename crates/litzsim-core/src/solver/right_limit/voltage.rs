@@ -225,7 +225,10 @@ fn physical_conflict(
 
 // Edge blocks of the undirected multigraph. Loops that only meet at a node
 // (notably ground) have independent KVL equations and independent diagnostics.
-fn cycle_groups(nodes: usize, endpoints: impl Iterator<Item = (usize, usize)>) -> Vec<Vec<usize>> {
+pub(in crate::solver) fn cycle_groups(
+    nodes: usize,
+    endpoints: impl Iterator<Item = (usize, usize)>,
+) -> Vec<Vec<usize>> {
     let mut graph = vec![Vec::new(); nodes];
     for (i, (p, n)) in endpoints.enumerate() {
         if p != n {

@@ -51,6 +51,8 @@ pub(super) fn basis(k: usize, count: usize) -> Row {
 
 fn regular_series(ds: &[Device<'_>], n: usize, at: f64, origin: Option<&Root>) -> Option<Vec<Row>> {
     let count = 1 + ds.iter().filter(|d| d.storage().is_some()).count();
+    let reduction = crate::solver::dependent::active(ds, Sample::step(1., 0.))
+        .then(|| crate::solver::dependent::Reduction::build(ds, n));
     let sources: Vec<_> = ds
         .iter()
         .filter_map(|d| {
@@ -78,6 +80,18 @@ fn regular_series(ds: &[Device<'_>], n: usize, at: f64, origin: Option<&Root>) -
             w[j] = -&w[j - 2] * omega * omega / q((j * (j - 1)) as f64);
         }
     }
+    let quadratures = reduction.as_ref().is_some_and(|r| r.driven(ds));
+    if quadratures {
+        for (_, omega, (v, c)) in &sources {
+            let mut w = vec![Q::zero(); orders];
+            w[0] = c * omega;
+            w[1] = -v * omega * omega;
+            for j in 2..orders {
+                w[j] = -&w[j - 2] * omega * omega / q((j * (j - 1)) as f64);
+            }
+            waves.push(w);
+        }
+    }
     let mut response = Response {
         denominator: vec![Q::zero(); count],
         numerators: vec![vec![Q::zero(); n]; orders],
@@ -88,6 +102,9 @@ fn regular_series(ds: &[Device<'_>], n: usize, at: f64, origin: Option<&Root>) -
         let mut m = rows_from(ds, n, sample, origin);
         for (j, _, _) in &sources {
             m[*j][n] = Q::zero();
+        }
+        if quadratures {
+            reduction.as_ref()?.forcing(ds, &mut m, |_| Q::zero(), -1.);
         }
         for d in ds {
             if d.storage().is_some_and(|s| s.variable == Variable::Current) {
@@ -110,7 +127,15 @@ fn regular_series(ds: &[Device<'_>], n: usize, at: f64, origin: Option<&Root>) -
                     row[n] = Q::zero();
                 }
             }
-            if i > 0 {
+            if i > sources.len() {
+                let branch = sources[i - sources.len() - 1].0;
+                reduction.as_ref()?.forcing(
+                    ds,
+                    &mut m,
+                    |j| q(f64::from(ds[j].branch() == branch)),
+                    -1.,
+                );
+            } else if i > 0 {
                 m[sources[i - 1].0][n] = -Q::one();
             }
             let x = solve(m.clone())?;
@@ -127,7 +152,7 @@ fn regular_series(ds: &[Device<'_>], n: usize, at: f64, origin: Option<&Root>) -
                     }
                 }
             }
-            if i > 0 {
+            if i > 0 && i <= sources.len() {
                 m[sources[i - 1].0][n] = Q::zero();
             }
         }
@@ -237,6 +262,8 @@ fn decide(
         return false;
     }
     let previous: Vec<_> = ds.iter().map(|d| d.conducting).collect();
+    let kvl = crate::solver::dependent::active(&mode, Sample::step(1., 0.))
+        .then(|| crate::solver::dependent::Reduction::build(&mode, size));
     let mut labels = vec![false; tied.len()];
     let mut selected: Option<(Vec<bool>, Vec<Row>)> = None;
     loop {
@@ -244,7 +271,12 @@ fn decide(
             mode[j].conducting = on;
         }
         work.exact_solves += 1;
-        if let Some(x) = regular_series(&mode, size, time, origin)
+        let compatible = kvl.as_ref().is_none_or(|old| {
+            let proposed = crate::solver::dependent::Reduction::build(&mode, size);
+            &proposed == old || proposed.conflict(&mode, time, origin).is_none()
+        });
+        if compatible
+            && let Some(x) = regular_series(&mode, size, time, origin)
             && admissible(&mode, &x)
         {
             match &selected {

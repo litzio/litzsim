@@ -309,6 +309,7 @@ impl System {
                 self.singletons.settle(devices, &mut self.rhs);
             }
         }
+        let reduction = self.voltage_modes.get(devices, self.rhs.len(), sample);
         let mut exact = self.exact_endpoints.drain(..).peekable();
         for (index, device) in devices.iter_mut().enumerate() {
             let voltage = device.voltage(&self.rhs);
@@ -317,6 +318,8 @@ impl System {
             };
             storage.state = if let Some((_, state)) = exact.next_if(|(i, _)| *i == index) {
                 state
+            } else if reduction.as_ref().is_some_and(|r| r.contains(index)) {
+                voltage
             } else {
                 storage
                     .companion(sample)

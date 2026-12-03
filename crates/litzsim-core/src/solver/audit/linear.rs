@@ -86,7 +86,13 @@ impl Linear {
             let end = self.ends[index];
             let pairs = self.terms[start..end].iter().map(|&(col, a)| (a, x[col]));
             let reading = measure(self.rhs[index], pairs);
-            self.observe(index, devices, sample, reading);
+            self.observe(
+                index,
+                devices,
+                sample,
+                self.terms[start..end].first().map(|e| e.0),
+                reading,
+            );
             start = end;
         }
     }
@@ -115,6 +121,7 @@ impl Linear {
                 index,
                 devices,
                 sample,
+                row.iter().position(|c| !c.is_zero()),
                 exact_measure(b, pairs.map(|(a, x)| a * x)),
             );
         }
@@ -125,6 +132,7 @@ impl Linear {
         row_index: usize,
         devices: &[Device<'_>],
         sample: Sample,
+        first_term: Option<usize>,
         reading: Option<Reading>,
     ) {
         let Some(reading) = reading else {
@@ -144,7 +152,15 @@ impl Linear {
         }
         let (residual_unit, part_ids) =
             if let Some(d) = devices.iter().find(|d| d.branch == Some(row_index)) {
-                let unit = if d.is_open_switch() || d.held_current(sample) {
+                // A positive-step C row containing only branch currents is
+                // the differentiated constraint, normalized to amperes.
+                let differentiated = d.storage().is_some_and(|s| {
+                    s.variable == crate::solver::Variable::Voltage && s.slope.is_some()
+                }) && sample.h > 0.
+                    && first_term
+                        .zip(devices.iter().filter_map(|d| d.branch).min())
+                        .is_some_and(|(column, nodes)| column >= nodes);
+                let unit = if d.is_open_switch() || d.held_current(sample) || differentiated {
                     ResidualUnit::A
                 } else {
                     ResidualUnit::V

@@ -2110,25 +2110,229 @@ fn trapezoidal_interleaved_restarts_survive_full_renaming() {
     }
 }
 
-// The three voltage-loop starts previously rejected the whole grid interval
-// because a newly evaluated analytic source disagreed with the held charge.
+fn add_third_harmonic(input: &mut Value) {
+    input["parts"]["H"] =
+        json!({"type":"sine","parameters":{"frequency_Hz":150,"amplitude_V":3.25}});
+    input["nets"]["source"] = json!(["S.p", "H.n"]);
+    input["nets"]["line"] = json!(["H.p", "D.a"]);
+}
+
+// Closed form on each side: v/R + C v' during conduction, exponential
+// discharge from the last crest until the rising line catches the capacitor.
 #[test]
-fn half_wave_grid_history_certifies_the_conducting_left_root() {
-    let mut input = half_wave(0.);
-    input["simulation"]["stopTime_s"] = json!(0.2);
-    let (wave, audit) = measure(Trapezoidal, "half-wave grid history", &input);
-    println!(
-        "half-wave events={} unresolved={:?}",
-        audit.commutation.natural_events, audit.commutation.unresolved_intervals
-    );
-    let current = channel(&wave, "D_A");
-    for expected_ms in [45.215248287647, 145.215248287000, 165.215248286452] {
-        let expected = expected_ms * 1e-3;
-        let left = wave
-            .rows()
-            .find(|r| (r[0] - expected).abs() < 1e-12 && r[current] == 0.)
-            .unwrap();
-        close(left[0], expected, 1e-12);
+fn half_wave_charge_and_extinctions_match_the_continuous_reference() {
+    for harmonic in [false, true] {
+        let mut input = half_wave(0.);
+        let stop = if harmonic { 0.025 } else { 0.2 };
+        input["simulation"]["stopTime_s"] = json!(stop);
+        input["parts"]["C"]["record"] = json!({"voltage":true,"current":true});
+        if harmonic {
+            add_third_harmonic(&mut input);
+        }
+        let (wave, audit) = measure(Trapezoidal, "half-wave charge", &input);
+        let c = &audit.commutation;
+        assert!(
+            c.unresolved_intervals.is_empty(),
+            "{:?}",
+            c.unresolved_intervals
+        );
+        assert_eq!(c.natural_events, if harmonic { 2 } else { 19 });
+        let [u, i, di, dv] = ["C_V", "C_A", "D_A", "D_V"].map(|s| channel(&wave, s));
+        let source = |t: f64| {
+            325. * (TAU * 50. * t).sin()
+                + if harmonic {
+                    3.25 * (TAU * 150. * t).sin()
+                } else {
+                    0.
+                }
+        };
+        let slope = |t: f64| {
+            325. * TAU * 50. * (TAU * 50. * t).cos()
+                + if harmonic {
+                    3.25 * TAU * 150. * (TAU * 150. * t).cos()
+                } else {
+                    0.
+                }
+        };
+        let root = |mut a: f64, mut b: f64, fun: &dyn Fn(f64) -> f64| {
+            for _ in 0..60 {
+                let t = (a + b) / 2.;
+                if fun(t) > 0. { a = t } else { b = t }
+            }
+            (a + b) / 2.
+        };
+        let off = root(0.005, 0.006, &|t| source(t) / 100. + 0.00047 * slope(t));
+        let discharge = |t: f64| source(off) * (-(t - off) / 0.047).exp();
+        let on = root(0.020, 0.025, &|t| discharge(t) - source(t));
+        if harmonic {
+            close(off, 0.005233990793, 0.5e-12);
+            close(on, 0.022371236061, 0.5e-12);
+        }
+        let rows: Vec<_> = wave.rows().collect();
+        let mut events = vec![];
+        let energy = &audit.energy;
+        let quadrature = |power: &dyn Fn(&[f64]) -> f64| {
+            rows.windows(2)
+                .map(|pair| (pair[1][0] - pair[0][0]) * 0.5 * (power(pair[0]) + power(pair[1])))
+                .sum::<f64>()
+        };
+        let stored = 0.5 * 0.00047 * rows.last().unwrap()[u].powi(2);
+        let work = quadrature(&|r| source(r[0]) * r[di]);
+        let loss = quadrature(&|r| r[u].powi(2) / 100.);
+        close(energy.stored_energy_change.value.unwrap(), stored, 1e-10);
+        close(energy.supplied_work.value.unwrap(), work, 1e-10);
+        close(
+            energy.continuous_residual.value.unwrap(),
+            stored + loss - work,
+            2e-10,
+        );
+        for r in rows.windows(2).filter(|r| r[0][0] == r[1][0]) {
+            close(r[0][u], r[1][u], 1e-12);
+            close(r[0][dv], 0., 1e-13);
+            close(r[0][di], 0., 1e-13);
+            events.push(r[0][0]);
+        }
+        assert_eq!(events.len(), c.natural_events as usize, "{events:?}");
+        for (k, &t) in events.iter().enumerate() {
+            let reference = (k / 2) as f64 * 0.020 + if k % 2 == 0 { off } else { on };
+            // h=1 us gives a sub-ps trapezoidal RC discharge timing error.
+            close(t, reference, 1e-12);
+        }
+        if harmonic {
+            let mut sparse = renamed(&input, &[("C", "ZC"), ("H", "AA"), ("D", "ZD")]);
+            sparse["simulation"]["outputStep_s"] = json!(10e-6);
+            let (other, stats) = measure(Trapezoidal, "harmonic half-wave / sparse", &sparse);
+            assert_eq!(stats.commutation.natural_events, c.natural_events);
+            assert!(stats.commutation.unresolved_intervals.is_empty());
+            let cols = ["ZC_V", "ZC_A", "ZD_A", "ZD_V"].map(|name| channel(&other, name));
+            let mut cursor = 0;
+            for p in other.rows() {
+                while rows[cursor][0] + 1e-15 < p[0] {
+                    cursor += 1;
+                }
+                // Sparse recording can keep only the right side of a boundary.
+                let end = rows[cursor..].partition_point(|r| r[0] <= p[0] + 1e-15);
+                assert!(rows[cursor..cursor + end].iter().any(|r| {
+                    [u, i, di, dv]
+                        .into_iter()
+                        .zip(cols)
+                        .all(|(a, b)| (r[a] - p[b]).abs() < 5e-11)
+                }));
+            }
+        } else {
+            let (be, be_audit) = measure(BackwardEuler, "half-wave / BE reference", &input);
+            assert_eq!(be_audit.commutation.natural_events, 19);
+            assert!(be_audit.commutation.unresolved_intervals.is_empty());
+            let j = channel(&be, "D_A");
+            let v = channel(&be, "C_V");
+            let physical = |t: f64| {
+                let elapsed = (t - off).rem_euclid(0.020);
+                if t < off || elapsed >= on - off {
+                    (source(t), source(t) / 100. + 0.00047 * slope(t))
+                } else {
+                    (discharge(off + elapsed), 0.)
+                }
+            };
+            // Compare integral observables, including the effect of BE's
+            // discrete extinction on the following capacitor discharge.
+            let metrics = |points: &[(f64, f64, f64)]| {
+                let mut mean = 0.;
+                let mut rms = 0.;
+                let mut peak = 0f64;
+                let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+                for r in points.windows(2) {
+                    let h = r[1].0 - r[0].0;
+                    mean += h * 0.5 * (r[0].2 + r[1].2);
+                    rms += h * 0.5 * (r[0].2.powi(2) + r[1].2.powi(2));
+                    peak = peak.max(r[0].2);
+                    if r[1].0 >= stop - 0.020 {
+                        lo = lo.min(r[1].1);
+                        hi = hi.max(r[1].1);
+                    }
+                }
+                [mean / stop, (rms / stop).sqrt(), peak, hi - lo]
+            };
+            let reference: Vec<_> = (0..=200000)
+                .map(|k| {
+                    let t = k as f64 * 1e-6;
+                    let (v, i) = physical(t);
+                    (t, v, i)
+                })
+                .collect();
+            for (actual, truth) in
+                metrics(&be.rows().map(|r| (r[0], r[v], r[j])).collect::<Vec<_>>())
+                    .into_iter()
+                    .zip(metrics(&reference))
+            {
+                close(actual, truth, 0.01 * truth);
+            }
+        }
+        for r in rows {
+            if r[di] > 0. {
+                close(r[u], source(r[0]), 3e-11);
+                close(r[i], 0.00047 * slope(r[0]), 3e-11);
+            } else {
+                close(r[i], -r[u] / 100., 2e-12);
+                let since = (r[0] - off + 1e-12).rem_euclid(0.020) - 1e-12;
+                close(r[u], discharge(off + since), 1e-8);
+            }
+        }
+    }
+}
+
+#[test]
+fn series_and_parallel_capacitors_keep_individual_charges() {
+    for series in [true, false] {
+        let mut input = half_wave(0.);
+        input["simulation"] = json!({"timeStep_s":0.0001,"stopTime_s":0.025});
+        input["parts"]["C"]["record"] = json!({"voltage":true,"current":true});
+        input["parts"]["C"]["parameters"]["capacitance_F"] =
+            json!(if series { 0.00094 } else { 0.00017 });
+        input["parts"]["B"] = input["parts"]["C"].clone();
+        if series {
+            input["nets"]["gnd"] = json!(["G.ref", "S.n", "R.n", "B.n"]);
+            input["nets"]["mid"] = json!(["C.n", "B.p"]);
+        } else {
+            input["parts"]["B"]["parameters"]["capacitance_F"] = json!(0.00030);
+            input["nets"]["gnd"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("B.n"));
+            input["nets"]["load"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("B.p"));
+        }
+        for names in [&[][..], &[("C", "A"), ("B", "Z")][..]] {
+            let (wave, audit) = measure(Trapezoidal, "split capacitor", &renamed(&input, names));
+            let [c, b] = if names.is_empty() {
+                ["C", "B"]
+            } else {
+                ["A", "Z"]
+            };
+            let [u1, u2, i1, i2] = [
+                format!("{c}_V"),
+                format!("{b}_V"),
+                format!("{c}_A"),
+                format!("{b}_A"),
+            ]
+            .map(|s| channel(&wave, &s));
+            assert!(audit.commutation.unresolved_intervals.is_empty());
+            assert_eq!(audit.commutation.natural_events, 2);
+            let diode = channel(&wave, "D_A");
+            for r in wave.rows() {
+                let v = 325. * (TAU * 50. * r[0]).sin();
+                let rate = if r[diode] > 0. {
+                    close(r[u1], if series { v / 2. } else { v }, 2e-12);
+                    325. * TAU * 50. * (TAU * 50. * r[0]).cos()
+                } else {
+                    -(if series { 2. * r[u1] } else { r[u1] }) / 0.047
+                };
+                close(r[u2], r[u1], 2e-12);
+                close(r[i1], rate * if series { 0.00047 } else { 0.00017 }, 2e-12);
+                close(r[i2], rate * if series { 0.00047 } else { 0.00030 }, 2e-12);
+            }
+        }
     }
 }
 
@@ -2137,6 +2341,7 @@ fn capacitor_bridge_certifies_the_grid_coincident_line_zeros() {
     let mut input = capacitor_bridge();
     input["simulation"]["stopTime_s"] = json!(0.2);
     input["parts"]["D3"]["record"] = json!({"voltage":true,"current":true});
+    input["parts"]["CB"]["record"] = json!({"voltage":true,"current":true});
     let (wave, audit) = measure(Trapezoidal, "capacitor bridge grid zeros", &input);
     let c = audit.commutation;
     assert!(c.unresolved_intervals.is_empty());
@@ -2144,6 +2349,27 @@ fn capacitor_bridge_certifies_the_grid_coincident_line_zeros() {
     // (the last half-turn is the stop boundary).
     assert_eq!(c.natural_events, 59);
     let rows: Vec<_> = wave.rows().collect();
+    let vc = channel(&wave, "CB_V");
+    // Full-wave rectification leaves a scalar Lipschitz ODE, including
+    // across rail commutations. RK4 below uses only the independent equation.
+    let rate = |t: f64, u: f64| {
+        ((325. * (TAU * 50. * t).sin().abs() - u).max(0.) / 0.5 - u / 100.) / 0.00047
+    };
+    let mut u = 0.;
+    let mut worst = 0f64;
+    for pair in rows.windows(2) {
+        let h = (pair[1][0] - pair[0][0]) / 32.;
+        for j in 0..32 {
+            let t = pair[0][0] + f64::from(j) * h;
+            let k1 = rate(t, u);
+            let k2 = rate(t + h / 2., u + h * k1 / 2.);
+            let k3 = rate(t + h / 2., u + h * k2 / 2.);
+            let k4 = rate(t + h, u + h * k3);
+            u += h * (k1 + 2. * k2 + 2. * k3 + k4) / 6.;
+        }
+        worst = worst.max((u - pair[1][vc]).abs());
+    }
+    assert!(worst < 0.01, "bridge capacitor maximum error {worst} V");
     let [v3, v4, i3, i4] = ["D3_V", "D4_V", "D3_A", "D4_A"].map(|name| channel(&wave, name));
     for k in 1..=20 {
         let zero = k as f64 / 100.;
@@ -2163,4 +2389,254 @@ fn capacitor_bridge_certifies_the_grid_coincident_line_zeros() {
             assert!((rows[next][v4] - rows[next][v3]) * direction > 0.);
         }
     }
+}
+
+#[test]
+fn voltage_clamp_keeps_rail_charge_and_releases_into_the_rc_load() {
+    let d: Value = serde_json::from_str(include_str!("dependent-clamp.litzsim")).unwrap();
+    let (w, a) = measure(Trapezoidal, "voltage clamp", &d);
+    let c = &a.commutation;
+    println!("clamp counts {:?}", counts(&a));
+    assert!(
+        c.unresolved_intervals.is_empty(),
+        "{:?}",
+        c.unresolved_intervals
+    );
+    assert_eq!(c.natural_events, 20);
+    let [u, i, up, down] = ["C_V", "C_A", "D_A", "E_A"].map(|s| channel(&w, s));
+    let rows: Vec<_> = w.rows().collect();
+    for r in &rows {
+        if r[up] > 0. || r[down] > 0. {
+            close(r[u], if r[up] > 0. { 2. } else { -2. }, 1e-14);
+            close(r[i], 0., 1e-15);
+        } else {
+            close(
+                r[i],
+                (5. * (TAU * 1000. * r[0]).sin() - r[u]) / 100. - r[u] / 10000.,
+                1e-14,
+            );
+        }
+    }
+    for sides in rows.windows(2).filter(|s| s[0][0] == s[1][0]) {
+        close(sides[0][u], sides[1][u], 1e-14);
+    }
+}
+
+#[test]
+fn unresolved_closure_requires_a_common_charge_and_next_history() {
+    // The diode contact depends on elapsed time alone; the two independent
+    // AC loads cannot determine a shared source phase from that equality.
+    let mut d = json!({"version":5,"layout":{},"simulation":{"timeStep_s":0.75,"stopTime_s":1.5},
+        "parts":{"G":{"type":"ground","parameters":{}},
+        "V":{"type":"dc","parameters":{"voltage_V":3,"internalResistance_ohm":0}},
+        "K":{"type":"dc","parameters":{"voltage_V":1,"internalResistance_ohm":0}},
+        "R":{"type":"resistor","parameters":{"resistance_ohm":1}},
+        "C":{"type":"capacitor","parameters":{"capacitance_F":1,"initialVoltage_V":0,"esr_ohm":0},"record":{"voltage":true,"current":true}},
+        "D":{"type":"diode","parameters":{},"record":{"voltage":true,"current":true}}},
+        "nets":{"g":["G.ref","C.n","V.n","K.n"],"feed":["V.p","R.p"],"v":["R.n","D.a","C.p"],"k":["D.k","K.p"]}});
+    for (id, f) in [("A", 1.), ("B", 2.)] {
+        d["parts"][id] = json!({"type":"sine","parameters":{"frequency_Hz":f,"amplitude_V":1,"internalResistance_ohm":1}});
+        let load = format!("R{id}");
+        d["parts"][&load] = json!({"type":"resistor","parameters":{"resistance_ohm":1}});
+        d["nets"][id] = json!([format!("{id}.p"), format!("{load}.p")]);
+        for name in [id, &load] {
+            d["nets"]["g"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(format!("{name}.n")));
+        }
+    }
+    let (w, a) = measure(Trapezoidal, "unresolved voltage clamp", &d);
+    assert_eq!(a.commutation.natural_events, 0);
+    assert_eq!(a.commutation.unresolved_intervals.len(), 1);
+    let [u, i, j] = ["C_V", "C_A", "D_A"].map(|s| channel(&w, s));
+    for r in w.rows().filter(|r| r[0] > 0.) {
+        assert_eq!(r[u], 1.);
+        assert_eq!(r[i], 0.);
+        assert_eq!(r[j], 2.);
+    }
+    // Now the second charge is coupled to the first through a resistor.
+    // The enclosure alone no longer fixes the independent RC trajectory.
+    d["parts"]["E"] = d["parts"]["C"].clone();
+    d["parts"]["F"] = d["parts"]["R"].clone();
+    d["nets"]["v"].as_array_mut().unwrap().push(json!("F.p"));
+    d["nets"]["e"] = json!(["F.n", "E.p"]);
+    d["nets"]["g"].as_array_mut().unwrap().push(json!("E.n"));
+    let doc = Document::from_bytes(&serde_json::to_vec(&d).unwrap()).unwrap();
+    let error = simulate_for_method(&doc, Trapezoidal, false, |_| false).unwrap_err();
+    assert_eq!(error.code, "insufficientPrecision");
+}
+
+#[test]
+fn strict_driven_charge_steps_require_no_exact_mode_certification() {
+    let mut d = half_wave(0.);
+    d["simulation"]["stopTime_s"] = json!(0.001);
+    let (_, audit) = measure(Trapezoidal, "strict conducting half-wave", &d);
+    let search = &audit.mode_search;
+    assert!(search.positive_step.f64_eliminations >= 1000);
+    assert_eq!(search.positive_step.exact_certifications, 0);
+    assert_eq!(search.trial.exact_certifications, 0);
+}
+
+#[test]
+fn a_full_period_harmonic_step_cannot_silently_keep_conducting() {
+    let mut input = half_wave(0.);
+    add_third_harmonic(&mut input);
+    input["simulation"] = json!({"timeStep_s":0.020,"stopTime_s":0.020});
+    input["parts"]["C"]["record"] = json!({"voltage":true,"current":true});
+    let doc = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
+    for audit in [true, false] {
+        match simulate_for_method(&doc, Trapezoidal, audit, |_| false) {
+            Err(e) => assert_eq!(e.code, "insufficientPrecision"),
+            Ok((w, _, _, a)) => {
+                // v_s/R + C v_s' is negative at 7 ms. Charge can only
+                // discharge through R after the first extinction.
+                let r = w.rows().last().unwrap();
+                assert!((r[channel(&w, "C_V")] - 233.807).abs() < 0.01);
+                assert_eq!(r[channel(&w, "D_A")], 0.);
+                if let Some(a) = a {
+                    assert!(
+                        a.commutation.natural_events > 0
+                            || !a.commutation.unresolved_intervals.is_empty()
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn equivalent_signed_tones_preserve_the_wave_and_the_coarse_step_diagnostic() {
+    let mut input = half_wave(0.);
+    add_third_harmonic(&mut input);
+    input["simulation"]["stopTime_s"] = json!(0.025);
+    input["parts"]["C"]["record"] = json!({"voltage":true,"current":true});
+    let (reference, audit) = measure(Trapezoidal, "harmonic half-wave", &input);
+    assert_eq!(audit.commutation.natural_events, 2);
+    assert!(audit.commutation.unresolved_intervals.is_empty());
+
+    for reversed in [&[][..], &["S", "H"][..], &["S"][..]] {
+        let mut equivalent = input.clone();
+        for &source in reversed {
+            let parameters = &mut equivalent["parts"][source]["parameters"];
+            for key in ["amplitude_V", "frequency_Hz"] {
+                parameters[key] = json!(-parameters[key].as_f64().unwrap());
+            }
+        }
+        if !reversed.is_empty() {
+            let (wave, audit) = measure(Trapezoidal, "reversed harmonic source", &equivalent);
+            assert_same_samples(&reference, &wave);
+            assert_eq!(audit.commutation.natural_events, 2);
+            assert!(audit.commutation.unresolved_intervals.is_empty());
+        }
+        equivalent["simulation"] = json!({"timeStep_s":0.020,"stopTime_s":0.020});
+        let doc = Document::from_bytes(&serde_json::to_vec(&equivalent).unwrap()).unwrap();
+        for audit in [true, false] {
+            let result = simulate_for_method(&doc, Trapezoidal, audit, |_| false);
+            assert_eq!(result.unwrap_err().code, "insufficientPrecision");
+        }
+    }
+}
+
+#[test]
+fn a_strict_variable_load_uses_no_exact_root_solves() {
+    let mut d = half_wave(0.);
+    d["simulation"]["stopTime_s"] = json!(0.001);
+    d["parts"]["R"] = json!({"type":"variableResistor","parameters":{}});
+    d["parts"]["carrier"] = json!({"type":"carrier","parameters":{"waveform":1,"frequency_Hz":50,"amplitude_pp":20,"offset":100,"phase":0}});
+    d["nets"]["command"] = json!(["carrier.out", "R.r"]);
+    d["parts"]["C"]["record"] = json!({"voltage":true,"current":true});
+    let (w, a) = measure(Trapezoidal, "variable-load conducting half-wave", &d);
+    assert_eq!(a.commutation.natural_events, 0);
+    assert!(a.commutation.unresolved_intervals.is_empty());
+    assert_eq!(a.commutation.work.root_search.exact_solves, 0);
+    assert_eq!(a.mode_search.positive_step.exact_certifications, 0);
+    let [v, i, j] = ["C_V", "C_A", "D_A"].map(|s| channel(&w, s));
+    for r in w.rows() {
+        let phase = TAU * 50. * r[0];
+        close(r[v], 325. * phase.sin(), 1e-12);
+        close(r[i], 0.00047 * 325. * TAU * 50. * phase.cos(), 1e-12);
+        assert!(r[j] > 46.);
+    }
+}
+
+#[test]
+fn command_cannot_join_unequal_held_voltages() {
+    let mut d = rc_step();
+    d["parts"].as_object_mut().unwrap().remove("R");
+    d["nets"].as_object_mut().unwrap().remove("edge");
+    d["nets"]["out"] = json!(["S.n", "C.p"]);
+    // With the switch open there is no path to change the stored charge.
+    for v in [1., 1f64.next_up()] {
+        d["parts"]["C"]["parameters"]["initialVoltage_V"] = json!(v);
+        let doc = Document::from_bytes(&serde_json::to_vec(&d).unwrap()).unwrap();
+        let run = simulate_for_method(&doc, Trapezoidal, true, |_| false);
+        if v == 1. {
+            let w = run.unwrap().0;
+            assert!(w.rows().all(|r| r[channel(&w, "C_V")] == 1.));
+        } else {
+            let e = run.unwrap_err();
+            assert!(e.message.to_lowercase().contains("voltage"), "{e:?}");
+        }
+    }
+}
+
+#[test]
+fn an_independent_command_preserves_the_driven_harmonic_charge() {
+    let mut d = half_wave(0.);
+    d["simulation"]["stopTime_s"] = json!(0.00073);
+    d["parts"]["T"] = json!({"type":"sine","parameters":{"amplitude_V":3.25,"frequency_Hz":150,"internalResistance_ohm":0}});
+    d["nets"]["gnd"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|v| v != "S.n");
+    d["nets"]["gnd"].as_array_mut().unwrap().push(json!("T.n"));
+    d["nets"]["mid"] = json!(["T.p", "S.n"]);
+    d["parts"]["K"] =
+        json!({"type":"timedSwitch","parameters":{"initiallyClosed":0,"switchTime_s":0.0007135}});
+    d["parts"]["X"] = d["parts"]["R"].clone();
+    d["nets"]["gnd"].as_array_mut().unwrap().push(json!("K.n"));
+    d["nets"]["load"].as_array_mut().unwrap().push(json!("X.p"));
+    d["nets"]["edge"] = json!(["X.n", "K.p"]);
+    d["parts"]["C"]["record"] = json!({"voltage":true,"current":true});
+    let (w, a) = measure(Trapezoidal, "harmonic charge across load edge", &d);
+    let [u, i] = ["C_V", "C_A"].map(|s| channel(&w, s));
+    assert_eq!(a.commutation.natural_events, 0);
+    assert!(a.commutation.unresolved_intervals.is_empty());
+    for r in w.rows() {
+        let t = TAU * 50. * r[0];
+        close(r[u], 325. * t.sin() + 3.25 * (3. * t).sin(), 1e-12);
+        close(
+            r[i],
+            0.00047 * TAU * 50. * (325. * t.cos() + 9.75 * (3. * t).cos()),
+            1e-11,
+        );
+    }
+}
+
+#[test]
+fn unequal_parallel_capacitors_keep_the_initial_state_diagnostic() {
+    let mut d = half_wave(0.);
+    d["parts"]["C"]["parameters"]["initialVoltage_V"] = json!(1.);
+    d["parts"]["B"] = d["parts"]["C"].clone();
+    d["parts"]["B"]["parameters"]["initialVoltage_V"] = json!(1f64.next_up());
+    d["nets"]["load"].as_array_mut().unwrap().push(json!("B.p"));
+    d["nets"]["gnd"].as_array_mut().unwrap().push(json!("B.n"));
+    let doc = Document::from_bytes(&serde_json::to_vec(&d).unwrap()).unwrap();
+    let e = simulate_for_method(&doc, Trapezoidal, false, |_| false).unwrap_err();
+    assert!(
+        e.message.contains("voltage") || e.message.contains("Voltage"),
+        "{e:?}"
+    );
+}
+
+#[test]
+fn a_locked_sinusoid_extinguishes_inside_a_full_period_step() {
+    let mut d = half_wave(0.);
+    d["simulation"] = json!({"timeStep_s":0.020,"stopTime_s":0.020});
+    let (w, a) = measure(Trapezoidal, "coarse source-locked half wave", &d);
+    assert!(a.commutation.unresolved_intervals.is_empty());
+    assert_eq!(a.commutation.natural_events, 1);
+    let event = w.rows().find(|r| r[0] > 0.).unwrap();
+    close(event[0], 0.005215248291738566, 1e-12);
 }

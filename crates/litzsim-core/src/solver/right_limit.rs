@@ -4,6 +4,7 @@
 //! after differentiation on a right-open interval.
 pub(super) mod instant;
 mod voltage;
+pub(super) use voltage::cycle_groups;
 
 use super::audit::ExactRows;
 use super::constitutive::{Dynamics, assemble_exact};
@@ -142,6 +143,13 @@ pub(super) fn candidate_at(
     event: Option<&super::commutation::Root>,
 ) -> Candidate {
     let n = system.rhs.len();
+    if sample.h == 0.
+        && super::dependent::active(devices, Sample::step(1., 0.))
+        && let Some(group) =
+            super::dependent::Reduction::build(devices, n).conflict(devices, sample.time, event)
+    {
+        return Candidate::VoltageConflict(group);
+    }
     for device in devices {
         match device.kind {
             Kind::Sine(_, f)
@@ -170,6 +178,7 @@ pub(super) fn candidate_at(
     {
         root.apply_history(devices, sample, &mut equations);
     }
+    super::dependent::exact(devices, &mut equations, sample, event);
     if let Err(group) = voltage::reconcile(devices, sample, nodes, n, &mut equations, |d| {
         let root = event?;
         if d.series_resistance != 0.0

@@ -5,6 +5,7 @@ mod commutation;
 mod constitutive;
 mod control;
 mod cutsets;
+mod dependent;
 mod mode_search;
 mod natural;
 mod potential;
@@ -423,9 +424,26 @@ fn simulate_kernel(
                 }
             }
         }
+        let timed_edge = time != 0.0
+            && timed_switches
+                .iter()
+                .any(|switch| same_clock_time(switch.at, time));
+        // Keep the certified left mode and its incoming history available until
+        // the controller has decided whether there is a physical command.
+        let command_history = if trapezoidal
+            && (timed_edge || active_control || !clocks.is_empty())
+            && natural.trap_event().is_none()
+        {
+            system
+                .voltage_modes
+                .get(&devices, size, sample)
+                .map(|plan| commutation::CommandHistory::new(&devices, sample, plan))
+        } else {
+            None
+        };
         system.accept_storage(&mut devices, sample)?;
         if time == 0.
-            && natural.depart_instant(&mut devices, &mut system, time)
+            && natural.depart_instant(&mut devices, &mut system, time)?
             && let Some(a) = &mut audit
         {
             a.observe_instant(&devices, &system.rhs, None, sample);
@@ -503,10 +521,6 @@ fn simulate_kernel(
         if record && time == 0.0 {
             push_row(&mut wave, &devices, &probes, control.as_ref(), time, x)?;
         }
-        let timed_edge = time != 0.0
-            && timed_switches
-                .iter()
-                .any(|switch| same_clock_time(switch.at, time));
         let fixed_edge_at_stop = at_stop
             && clocks
                 .iter()
@@ -576,6 +590,7 @@ fn simulate_kernel(
             time,
             next,
             switching,
+            command_history,
             &mut audit,
         )?;
         let record_right = if changed {
@@ -647,7 +662,7 @@ fn simulate_kernel(
             switching,
             instant,
             &mut audit,
-        );
+        )?;
         if !instant {
             // The accepted endpoint and a different discrete departure share
             // the stored state but not the mode: record both sides of the grid.
@@ -2063,7 +2078,22 @@ fn solve_fixed(
                     SWITCH_EPSILON,
                 ) && system.unique_step(devices, &[], sample)
             });
-        if sample.time != 0.0 && ties.is_empty() && direction_proven {
+        let voltage = system
+            .voltage_modes
+            .get(devices, system.rhs.len(), sample)
+            .is_some();
+        let voltage_proven = !voltage
+            || bounds.as_ref().is_some_and(|x| {
+                cutsets::bounds::strict(
+                    devices,
+                    rectifiers
+                        .iter()
+                        .filter_map(|g| g.direction_branch(devices)),
+                    x,
+                    0.,
+                )
+            });
+        if sample.time != 0.0 && ties.is_empty() && direction_proven && voltage_proven {
             search.outcome(SearchOutcome::StrictMargins);
             search.accept_f64(devices, sample, &system.rhs, false);
             return Ok(Vec::new());
@@ -2073,6 +2103,7 @@ fn solve_fixed(
         // admit every tied margin before the positive endpoint is accepted.
         if sample.time != 0.0
             && sample.h > 0.0
+            && !voltage
             && system.unique_step(devices, &ties, sample)
             && ties.iter().all(|&index| {
                 let dev = &devices[index];
@@ -2278,6 +2309,7 @@ fn node(x: &[f64], index: Node) -> f64 {
 }
 
 struct System {
+    voltage_modes: dependent::Cache,
     exact_endpoints: Vec<(usize, f64)>,
     winding_solution: Option<cutsets::Endpoint>,
     singletons: cutsets::SingletonCuts,
@@ -2306,8 +2338,19 @@ impl System {
         search: &mut audit::Search,
     ) -> Result<Option<Vec<cutsets::bounds::Bound>>, usize> {
         search.elimination();
-        if bounded {
-            return cutsets::bounds::solve(self, devices, sample, search).map(Some);
+
+        let reduction = self.voltage_modes.get(devices, self.rhs.len(), sample);
+        let voltage = reduction.is_some();
+        if bounded || voltage {
+            return cutsets::bounds::solve(
+                self,
+                devices,
+                sample,
+                search,
+                reduction.as_deref(),
+                voltage,
+            )
+            .map(Some);
         }
         self.clear();
         for d in devices {
@@ -2335,6 +2378,7 @@ impl System {
     }
     fn new(size: usize) -> Self {
         Self {
+            voltage_modes: Default::default(),
             exact_endpoints: Vec::new(),
             winding_solution: None,
             singletons: Default::default(),
