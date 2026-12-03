@@ -4,6 +4,7 @@ mod audit;
 mod commutation;
 mod constitutive;
 mod control;
+mod cutsets;
 mod mode_search;
 mod natural;
 mod potential;
@@ -353,7 +354,7 @@ fn simulate_kernel(
         };
         if time == 0.0 && trapezoidal {
             system.accept_storage(&mut devices, sample)?;
-            natural.restart(&mut devices, &mut system, sample, None)?;
+            natural.restart_from_accepted_storage(&mut devices, &mut system, sample, None)?;
             if let Some(a) = &mut audit {
                 a.observe_instant(&devices, &system.rhs, None, sample);
             }
@@ -410,7 +411,12 @@ fn simulate_kernel(
                 )?;
                 if trapezoidal {
                     system.accept_storage(&mut devices, sample)?;
-                    natural.restart(&mut devices, &mut system, sample, None)?;
+                    natural.restart_from_accepted_storage(
+                        &mut devices,
+                        &mut system,
+                        sample,
+                        None,
+                    )?;
                     if let Some(a) = &mut audit {
                         a.observe_instant(&devices, &system.rhs, None, sample);
                     }
@@ -751,6 +757,7 @@ fn solve_selected(
     let groups = rectifiers::groups(devices);
     let mut reduced = rectifiers::reduce(devices, &groups);
     system.exact_endpoints.clear();
+    system.winding_solution = None;
     let derivatives = mode_search::select(
         &mut reduced,
         system,
@@ -1481,6 +1488,7 @@ enum Gate {
 
 #[derive(Clone)]
 struct Device<'a> {
+    winding_history: Option<std::sync::Arc<cutsets::History>>,
     id: &'a str,
     kind: Kind,
     p: Node,
@@ -1710,6 +1718,7 @@ fn assemble<'a>(
             ..Default::default()
         };
         devices.push(Device {
+            winding_history: None,
             id,
             kind,
             p: pin_node(id.as_str(), p),
@@ -1904,7 +1913,16 @@ fn solve_sample(
         groups
     });
     let result = if groups.is_empty() {
-        solve_fixed(devices, system, sample, turned_on, &groups, &mut search)
+        solve_fixed(
+            devices,
+            system,
+            sample,
+            turned_on,
+            &groups,
+            None,
+            &mut search,
+        )
+        .map(drop)
     } else {
         let mut reduced = rectifiers::reduce(devices, &groups);
         solve_fixed(
@@ -1913,10 +1931,11 @@ fn solve_sample(
             sample,
             turned_on,
             &groups,
+            Some(devices),
             &mut search,
         )
-        .map(|()| {
-            rectifiers::restore(devices, &reduced, &groups, &mut system.rhs, &[]);
+        .map(|series| {
+            rectifiers::restore(devices, &reduced, &groups, &mut system.rhs, &series);
         })
     };
     system.rectifiers = Some(groups);
@@ -1929,37 +1948,67 @@ fn solve_fixed(
     sample: Sample,
     turned_on: bool,
     rectifiers: &[rectifiers::Group],
+    physical: Option<&[Device<'_>]>,
     search: &mut audit::Search<'_>,
-) -> Result<(), Error> {
+) -> Result<Vec<right_limit::Row>, Error> {
     search.choices(devices);
     system.exact_endpoints.clear();
+    system.winding_solution = None;
     let confirmed = std::mem::take(&mut system.confirmed);
     let seeded = std::mem::take(&mut system.seeded);
     system.exact = false;
+    let coupled = cutsets::requires_coordinates(devices, system.rhs.len());
+    if coupled
+        && system.prepared.as_ref().is_some_and(|p| {
+            p.sample == right_limit::Prepared::key(sample)
+                && p.labels.iter().copied().eq(devices
+                    .iter()
+                    .filter(|d| switch_sign(d).is_some())
+                    .map(|d| d.conducting))
+        })
+    {
+        return mode_search::select(devices, system, sample, rectifiers, search, true, 0, None);
+    }
     let mut failed_column = 0;
     let mut mna_candidate = false;
     for iteration in 0..=32 {
         search.f64_iteration();
-        system.clear();
-        for device in devices.iter() {
-            constitutive::assemble_float(system, device, sample);
-        }
-        search.snapshot(system);
-        search.elimination();
-        if let Err(column) = system.solve() {
-            failed_column = column;
-            if turned_on && iteration == 0 && devices.iter().any(|d| d.conducting) {
-                for d in devices.iter_mut() {
-                    d.conducting = false;
+        let coupled = if iteration == 0 {
+            coupled
+        } else {
+            cutsets::requires_coordinates(devices, system.rhs.len())
+        };
+        let directional = || {
+            rectifiers
+                .iter()
+                .filter(|g| physical.is_some_and(|ds| g.directional(ds)))
+        };
+        let certify_direction = !coupled
+            && sample.time > 0.
+            && sample.h == 0.
+            && directional().any(|g| g.direction_branch(devices).is_some());
+        let bounds = match system.solve_mode(
+            devices,
+            sample,
+            (coupled && sample.h > 0.) || certify_direction,
+            search,
+        ) {
+            Ok(bounds) => bounds,
+            Err(column) => {
+                failed_column = column;
+                if turned_on && iteration == 0 && devices.iter().any(|d| d.conducting) {
+                    for d in devices.iter_mut() {
+                        d.conducting = false;
+                    }
+                    continue;
                 }
-                continue;
+                // Singular binary64 rows leave the labels untouched. Seeded or
+                // certified by the planner, they are still the first candidate
+                // of the exact search.
+                mna_candidate = (seeded || system.prepared.is_some()) && iteration == 0;
+                break;
             }
-            // Singular binary64 rows leave the labels untouched. Seeded or
-            // certified by the planner, they are still the first candidate
-            // of the exact search.
-            mna_candidate = (seeded || system.prepared.is_some()) && iteration == 0;
-            break;
-        }
+        };
         if system.rhs.iter().any(|v| !v.is_finite()) {
             search.outcome(SearchOutcome::NonFiniteSolution);
             return Err(Error::new(
@@ -1982,6 +2031,15 @@ fn solve_fixed(
             mna_candidate = true;
             break;
         }
+        if coupled {
+            system.winding_solution = bounds
+                .as_deref()
+                .and_then(|x| system.recover_strict(devices, rectifiers, sample, x));
+            if system.winding_solution.is_none() {
+                mna_candidate = true;
+                break;
+            }
+        }
         let ties: Vec<_> = devices
             .iter()
             .enumerate()
@@ -1996,10 +2054,19 @@ fn solve_fixed(
             })
             .collect();
         search.ties(ties.len());
-        if sample.time != 0.0 && ties.is_empty() {
+        let direction_proven = !certify_direction
+            || bounds.as_deref().is_some_and(|x| {
+                cutsets::bounds::strict(
+                    devices,
+                    directional().filter_map(|g| g.direction_branch(devices)),
+                    x,
+                    SWITCH_EPSILON,
+                ) && system.unique_step(devices, &[], sample)
+            });
+        if sample.time != 0.0 && ties.is_empty() && direction_proven {
             search.outcome(SearchOutcome::StrictMargins);
             search.accept_f64(devices, sample, &system.rhs, false);
-            return Ok(());
+            return Ok(Vec::new());
         }
         // Inside the tie band a binary64 sign is only a candidate. Passivity
         // fixes the recorded values; the exact rows of this mode must still
@@ -2025,7 +2092,7 @@ fn solve_fixed(
         {
             search.outcome(SearchOutcome::UniqueStep);
             search.accept_f64(devices, sample, &system.rhs, true);
-            return Ok(());
+            return Ok(Vec::new());
         }
         mna_candidate = true;
         break;
@@ -2040,7 +2107,6 @@ fn solve_fixed(
         failed_column,
         None,
     )
-    .map(drop)
 }
 
 fn voltage_loop_error(devices: &[Device<'_>], ids: &[&str], time: f64) -> Error {
@@ -2213,6 +2279,8 @@ fn node(x: &[f64], index: Node) -> f64 {
 
 struct System {
     exact_endpoints: Vec<(usize, f64)>,
+    winding_solution: Option<cutsets::Endpoint>,
+    singletons: cutsets::SingletonCuts,
     contracted_nodes: Vec<usize>,
     uniqueness: BTreeMap<Vec<Impedance>, bool>,
     rectifiers: Option<Vec<rectifiers::Group>>,
@@ -2230,9 +2298,46 @@ struct System {
 }
 
 impl System {
+    fn solve_mode(
+        &mut self,
+        devices: &[Device],
+        sample: Sample,
+        bounded: bool,
+        search: &mut audit::Search,
+    ) -> Result<Option<Vec<cutsets::bounds::Bound>>, usize> {
+        search.elimination();
+        if bounded {
+            return cutsets::bounds::solve(self, devices, sample, search).map(Some);
+        }
+        self.clear();
+        for d in devices {
+            constitutive::assemble_float(self, d, sample);
+        }
+        search.snapshot(self);
+        self.solve().map(|()| None)
+    }
+
+    fn recover_strict(
+        &mut self,
+        devices: &[Device],
+        groups: &[rectifiers::Group],
+        sample: Sample,
+        x: &[cutsets::bounds::Bound],
+    ) -> Option<cutsets::Endpoint> {
+        (cutsets::bounds::strict(
+            devices,
+            groups.iter().filter_map(|g| g.direction_branch(devices)),
+            x,
+            0.,
+        ) && self.unique_step(devices, &[], sample))
+        .then(|| cutsets::recover(devices, x))
+        .flatten()
+    }
     fn new(size: usize) -> Self {
         Self {
             exact_endpoints: Vec::new(),
+            winding_solution: None,
+            singletons: Default::default(),
             contracted_nodes: Vec::new(),
             uniqueness: BTreeMap::new(),
             rectifiers: None,

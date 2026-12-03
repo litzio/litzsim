@@ -1,0 +1,31 @@
+{
+  "version": 5,
+  "simulation": {"timeStep_s": 1e-6, "stopTime_s": 2.5e-6},
+  "parts": {
+    "G": {"type":"ground","parameters":{}},
+    "D1": {"type":"diode","parameters":{},"record":{"current":true}},
+    "D2": {"type":"diode","parameters":{},"record":{"current":true}},
+    "V0": {"type":"dc","parameters":{"voltage_V":24}},
+    "V1": {"type":"dc","parameters":{"voltage_V":120}},
+    "V2": {"type":"dc","parameters":{"voltage_V":2.1881101929514033}},
+    "VS": {"type":"sine","parameters":{"amplitude_V":5,"frequency_Hz":65536}},
+    "VX": {"type":"dc","parameters":{"voltage_V":12}},
+    "R0": {"type":"resistor","parameters":{"resistance_ohm":0.0025634765625}},
+    "R1": {"type":"resistor","parameters":{"resistance_ohm":0.0128173828125}},
+    "R2": {"type":"resistor","parameters":{"resistance_ohm":5}},
+    "RS": {"type":"resistor","parameters":{"resistance_ohm":5}},
+    "RX": {"type":"resistor","parameters":{"resistance_ohm":12}},
+    "S": {"type":"timedSwitch","parameters":{"initiallyClosed":1,"switchTime_s":1.1e-6}}
+  },
+  "nets": {
+    "g": ["G.ref","D1.k","D2.a","V0.n","V1.p","V2.p","VS.n","VX.p"],
+    "sw": ["D1.a","D2.k","R0.n","R1.n","R2.n","RS.n","RX.n"],
+    "dc0": ["V0.p","R0.p"],
+    "dc1": ["V1.n","R1.p"],
+    "dc2": ["V2.n","R2.p"],
+    "sine": ["VS.p","RS.p"],
+    "bias": ["VX.n","S.p"],
+    "switched": ["S.n","RX.p"]
+  },
+  "layout": {}
+}

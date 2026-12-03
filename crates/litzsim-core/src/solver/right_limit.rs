@@ -463,6 +463,7 @@ mod tests {
                     Some(n - 1)
                 };
                 Device {
+                    winding_history: None,
                     id,
                     kind,
                     p,
@@ -484,6 +485,7 @@ mod tests {
             sample,
             false,
             &[],
+            None,
             &mut Search::new(None, Phase::Startup),
         )
         .unwrap();

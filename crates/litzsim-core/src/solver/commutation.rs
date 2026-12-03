@@ -289,6 +289,7 @@ pub(super) struct Root {
     position: Option<SinePosition>,
     pub(super) right: Vec<f64>,
     pub(super) slopes: Vec<f64>,
+    pub(super) winding_slopes: Row,
     // Exact shared phase coordinate and its signed cosine at a source event.
     phase: Option<(f64, Q, f64)>,
 }
@@ -299,7 +300,10 @@ impl Root {
         for d in devices {
             if let Some(storage) = d.storage() {
                 let value = self.storage(d).expect("storage coordinate");
-                matrix[d.branch()][n] = -storage.exact_history(sample, value);
+                matrix[d.branch()][n] = -match &d.winding_history {
+                    Some(history) => history.rhs(d, sample, &value),
+                    None => storage.exact_history(sample, value),
+                };
             } else if let Some((value, _)) = self.advanced_source(d, sample.h) {
                 matrix[d.branch()][n] = -value;
             }
@@ -316,6 +320,11 @@ impl Root {
             .collect();
     }
     pub(super) fn restore_left(&self, devices: &[Device<'_>], system: &mut super::System) {
+        if !self.winding_slopes.is_empty()
+            || super::cutsets::requires_coordinates(devices, system.rhs.len())
+        {
+            system.winding_solution = Some(super::cutsets::Endpoint::Event(self.left.clone()));
+        }
         system.rhs = self.left.iter().map(float).collect();
         self.restore_storage(devices, system);
     }
@@ -611,6 +620,7 @@ impl Expansion {
             position,
             right: Vec::new(),
             slopes: Vec::new(),
+            winding_slopes: vec![],
         })
     }
 }
@@ -846,6 +856,7 @@ fn resolve_mode(
                 .collect();
             root.right = out.values;
             root.slopes = out.slopes;
+            root.winding_slopes = out.winding_slopes;
             root
         } else {
             certify_right(root, mode, size)?

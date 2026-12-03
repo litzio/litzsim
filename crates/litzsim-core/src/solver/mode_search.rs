@@ -175,7 +175,17 @@ pub(super) fn select(
         system.rhs = values;
         system.exact = true;
         search.accept_exact(devices, sample, rows, &system.rhs, &derivatives);
+        if sample.h > 0.0 && super::cutsets::requires_coordinates(devices, system.rhs.len()) {
+            system.winding_solution =
+                Some(super::cutsets::Endpoint::Discrete(derivatives[0].clone()));
+        }
         return Ok(derivatives);
+    }
+    if sample.h == 0.
+        && let Some(error) =
+            super::cutsets::incompatible_currents(devices, system.rhs.len(), sample.time, event)
+    {
+        return Err(error);
     }
     if let Some(mut group) = voltage_conflict {
         for rectifier in rectifiers {

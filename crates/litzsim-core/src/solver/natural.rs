@@ -14,9 +14,9 @@
 //! step from `lo` to `hi` switches the mode.
 use super::commutation::{self, Root, SinePrefix};
 use super::{
-    Clock, Device, Error, Kind, SWITCH_EPSILON, Sample, SearchOutcome, System, audit, constitutive,
-    rectifiers, right_limit, same_clock_time, solve_edge, solve_sample, solve_selected,
-    switch_sign, within_relative_tie,
+    Clock, Device, Error, Kind, SWITCH_EPSILON, Sample, SearchOutcome, System, audit, rectifiers,
+    right_limit, same_clock_time, solve_edge, solve_sample, solve_selected, switch_sign,
+    within_relative_tie,
 };
 use num_traits::Signed;
 use std::collections::BTreeSet;
@@ -86,6 +86,7 @@ pub(super) struct Natural<'a> {
     history: Option<Root>,
     /// The search could not order or certify a transition in this interval.
     unresolved: bool,
+    cut_restart: bool,
     origin: f64,
     proposed: f64,
     prefix: Option<(f64, SinePrefix)>,
@@ -137,6 +138,7 @@ impl<'a> Natural<'a> {
             events: Vec::new(),
             history: None,
             unresolved: false,
+            cut_restart: false,
             origin: 0.0,
             proposed: 0.0,
             prefix: frequency
@@ -164,7 +166,10 @@ impl<'a> Natural<'a> {
         }
     }
 
-    pub(super) fn restart(
+    /// Handoff after the caller certifies and records the left storage.
+    /// Evaluate the right mode at zero width and install only its outputs
+    /// and slopes. A restart alone does not localize a natural event.
+    pub(super) fn restart_from_accepted_storage(
         &mut self,
         devices: &mut [Device<'a>],
         system: &mut System,
@@ -179,6 +184,7 @@ impl<'a> Natural<'a> {
             &mut self.work.event_limit,
         )?;
         Self::set_slopes(devices, &solution.slopes);
+        super::cutsets::restart(devices, &solution.winding_slopes);
         system.rhs = solution.values;
         Ok(())
     }
@@ -227,7 +233,7 @@ impl<'a> Natural<'a> {
     /// This boundary has its own right-limit solve: a localized event or a
     /// witness of a general exit.
     pub(super) fn at_event(&self) -> bool {
-        matches!(self.arrival, Arrival::Events) || self.split.is_some()
+        matches!(self.arrival, Arrival::Events) || self.split.is_some() || self.cut_restart
     }
 
     /// Accept the electrical left state of the boundary chosen by `plan`.
@@ -239,6 +245,7 @@ impl<'a> Natural<'a> {
         sample: Sample,
         audit: &mut Option<audit::Collector>,
     ) -> Result<(), Error> {
+        self.cut_restart = false;
         self.departure.clear();
         self.departure.extend(devices.iter().map(|d| d.conducting));
         if let Some(a) = audit {
@@ -263,7 +270,10 @@ impl<'a> Natural<'a> {
                     }
                 }
             }
-            Arrival::Presolved => std::mem::swap(&mut system.rhs, &mut self.ahead.rhs),
+            Arrival::Presolved => {
+                std::mem::swap(&mut system.rhs, &mut self.ahead.rhs);
+                system.winding_solution = self.ahead.winding_solution.take();
+            }
             Arrival::Complementarity => {
                 match self.history.take() {
                     Some(root) => self.work.remainder.timed(|_| {
@@ -303,16 +313,26 @@ impl<'a> Natural<'a> {
                 if let Some(split) = &mut self.split {
                     // The witnesses localized this change within their width.
                     split.changed = changed;
-                } else if sample.h > 0.0
-                    && (self.unresolved || (changed != 0 && !self.kept))
-                    && let Some(a) = audit
-                {
+                } else if sample.h > 0.0 && (self.unresolved || (changed != 0 && !self.kept)) {
                     // Without a localized event a changed endpoint mode
                     // quantizes the transition to this boundary: report the
                     // interval. While the departure mode is still admissible
                     // there, the selector only relabeled exactly tied or
                     // floating branches.
-                    a.unresolved(sample.interval_start, sample.time, changed);
+                    if let Some(a) = audit {
+                        a.unresolved(sample.interval_start, sample.time, changed);
+                    }
+                    if self.trapezoidal && changed > 0 {
+                        self.scratch.clone_from_slice(devices);
+                        for (d, &on) in self.scratch.iter_mut().zip(&self.departure) {
+                            d.conducting = on;
+                        }
+                        let cuts = super::cutsets::Cuts::build(devices, system.rhs.len());
+                        self.cut_restart = cuts.adds_constraint(super::cutsets::Cuts::build(
+                            &self.scratch,
+                            system.rhs.len(),
+                        ));
+                    }
                 }
             }
         }
@@ -342,25 +362,19 @@ impl<'a> Natural<'a> {
         } else {
             &[]
         };
-        let mut visible = switching
+        let mut visible = self.cut_restart
+            || switching
             || events.iter().any(|e| !e.branches.is_empty())
             || events
                 .first()
                 .zip(events.last())
                 .is_some_and(|(first, last)| first.left_differs(&last.right));
-        if self.trapezoidal && switching {
+        if self.trapezoidal && (switching || self.cut_restart) {
             super::update_drives(devices, clocks, limit);
-            let solution = self.instant_solver.restart(
-                devices,
-                system.rhs.len(),
-                limit,
-                events.last(),
-                &mut self.work.event_limit,
-            )?;
-            Self::set_slopes(devices, &solution.slopes);
-            system.rhs = solution.values;
+            let anchor = events.last().cloned();
+            self.restart_from_accepted_storage(devices, system, limit, anchor.as_ref())?;
             if let Some(a) = audit {
-                a.observe_instant(devices, &system.rhs, events.last(), limit);
+                a.observe_instant(devices, &system.rhs, anchor.as_ref(), limit);
             }
         } else if let Some(split) = self.split.take() {
             // A witness of a general exit is an ordinary boundary with its
@@ -440,6 +454,7 @@ impl<'a> Natural<'a> {
             last.restore_storage(devices, system);
             if self.trapezoidal {
                 Self::set_slopes(devices, &last.slopes);
+                super::cutsets::restart(devices, &last.winding_slopes);
             }
             if let Some(a) = audit {
                 a.observe_instant(devices, &system.rhs, Some(last), limit);
@@ -667,7 +682,10 @@ impl<'a> Natural<'a> {
                 // Recompute one common continuous history at the accepted
                 // storage, then judge every discrete candidate with it.
                 let at = Sample::step(time, time);
-                if self.restart(devices, system, at, None).is_err() {
+                if self
+                    .restart_from_accepted_storage(devices, system, at, None)
+                    .is_err()
+                {
                     devices.clone_from_slice(&self.scratch);
                     system.rhs.clone_from(&self.ahead.rhs);
                     if let Some(a) = audit {
@@ -885,8 +903,12 @@ impl<'a> Natural<'a> {
         t: f64,
         audit: &mut Option<audit::Collector>,
     ) -> Side {
+        let outcome = self.frozen(devices, Sample::step(t, time), false, audit);
         self.work.root_search.f64_solves += 1;
-        match self.frozen(devices, Sample::step(t, time), false, audit) {
+        if self.ahead.exact {
+            self.work.root_search.exact_solves += 1;
+        }
+        match outcome {
             Frozen::Strict => Side::Strict,
             Frozen::Recompute => Side::Admissible,
             Frozen::Violated => Side::Violated,
@@ -942,7 +964,7 @@ impl<'a> Natural<'a> {
                 _ => {}
             }
         }
-        if self.key == self.touched {
+        if self.key == self.touched && devices.iter().all(|d| d.winding_history.is_none()) {
             return true;
         }
         let groups = self
@@ -1018,15 +1040,61 @@ impl<'a> Natural<'a> {
         });
         let reduced = (!groups.is_empty()).then(|| rectifiers::reduce(devices, &groups));
         let mode = reduced.as_deref().unwrap_or(devices);
+        system.winding_solution = None;
+        let coupled = super::cutsets::requires_coordinates(devices, system.rhs.len());
         search.choices(mode);
         search.f64_iteration();
-        system.clear();
-        for device in mode {
-            constitutive::assemble_float(system, device, sample);
+        let solve = system.solve_mode(mode, sample, coupled, &mut search);
+        if let Ok(Some(x)) = &solve {
+            system.winding_solution = system.recover_strict(mode, &groups, sample, x);
         }
-        search.snapshot(system);
-        search.elimination();
-        let mut result = if system.solve().is_err() || system.rhs.iter().any(|v| !v.is_finite()) {
+        system.exact = coupled && system.winding_solution.is_none();
+        if system.exact {
+            search.exact_start();
+            search.exact_visit();
+            let candidate = right_limit::candidate_at(
+                mode,
+                system,
+                sample,
+                accept && search.observes_rows(),
+                None,
+            );
+            search.discard();
+            let outcome = match &candidate {
+                right_limit::Candidate::Valid {
+                    derivatives,
+                    values,
+                    ..
+                } if mode.iter().all(|d| {
+                    switch_sign(d).is_none()
+                        || right_limit::rectifier_margin(d, &derivatives[0]).is_positive()
+                }) && groups
+                    .iter()
+                    .all(|g| g.keeps_paths(devices, mode, &derivatives[0])) =>
+                {
+                    if accept {
+                        self.prepared = Some(right_limit::Prepared {
+                            sample: right_limit::Prepared::key(sample),
+                            labels: mode
+                                .iter()
+                                .filter(|d| switch_sign(d).is_some())
+                                .map(|d| d.conducting)
+                                .collect(),
+                            candidate,
+                        });
+                        Frozen::Recompute
+                    } else {
+                        system.rhs.clone_from(values);
+                        Frozen::Strict
+                    }
+                }
+                right_limit::Candidate::Rejected => Frozen::Violated,
+                _ => Frozen::Undecided,
+            };
+            system.rectifiers = Some(groups);
+            return outcome;
+        }
+        let mut result = if solve.is_err() || system.rhs.iter().any(|v| !v.is_finite()) {
             Frozen::Undecided
         } else if let Some(least) = least_margin(mode, &system.rhs).filter(|m| *m <= SWITCH_EPSILON)
         {

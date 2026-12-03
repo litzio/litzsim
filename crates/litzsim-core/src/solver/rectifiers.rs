@@ -109,6 +109,13 @@ impl Path {
 }
 
 impl Group {
+    pub(super) fn directional(&self, physical: &[Device<'_>]) -> bool {
+        self.0.iter().any(|p| !physical[p.device].driven)
+    }
+    pub(super) fn direction_branch(&self, reduced: &[Device<'_>]) -> Option<usize> {
+        let d = &reduced[self.0[0].device];
+        (d.driven || d.conducting).then(|| d.branch())
+    }
     // An ideal short in the reduced circuit stands for all its physical paths.
     pub(super) fn include_members(&self, conflict: &mut Vec<usize>, devices: &[Device<'_>]) {
         if conflict.contains(&self.0[0].device) {
@@ -242,10 +249,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cancelling_feeds_choose_the_rising_diode_at_the_opening_edge() {
+        use super::super::{Document, assemble, solve_edge};
+        let doc = Document::from_bytes(include_bytes!(
+            "../../tests/cutsets/cancelling-feeds.litzsim"
+        ))
+        .unwrap();
+        let connections = doc.circuit().connections();
+        let (mut devices, size, clocks) =
+            assemble(&doc, &connections, &BTreeMap::new(), None).unwrap();
+        let mut system = System::new(size);
+        let edge = 1.1e-6;
+        let mut audit = None;
+        solve_sample(
+            &mut devices,
+            &mut system,
+            &clocks,
+            Sample::step(edge, 1e-6),
+            audit::Phase::PositiveStep,
+            &mut audit,
+        )
+        .unwrap();
+        assert!(devices.iter().find(|d| d.id == "D2").unwrap().conducting);
+        solve_edge(
+            &mut devices,
+            &mut system,
+            &clocks,
+            Sample::step(edge, edge),
+            2e-6,
+            None,
+            &mut audit,
+        )
+        .unwrap();
+        // R1 = 5 R0, V1 = -5 V0; VS cancels V2 at the edge.
+        // Only VS has a derivative, positive into the clamp at 1.1 µs.
+        for id in ["D1", "D2"] {
+            let d = devices.iter().find(|d| d.id == id).unwrap();
+            assert_eq!(system.rhs[d.branch()], 0., "{id}");
+            assert_eq!(d.conducting, id == "D1", "{id}");
+        }
+    }
+
+    #[test]
     fn positive_current_split_does_not_depend_on_initial_diode_labels() {
         for names in [["D1", "D2"], ["D2", "D1"]] {
             for labels in [[false, false], [false, true], [true, false], [true, true]] {
                 let make = |id, kind, p, n, branch, conducting| Device {
+                    winding_history: None,
                     id,
                     kind,
                     p,
