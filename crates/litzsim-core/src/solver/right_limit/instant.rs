@@ -100,18 +100,21 @@ impl Form {
         }
         // Rank and every rectifier margin are already certified.
         // Resolve cancellation in just this output or derivative.
-        let coordinates = exact_state();
-        let value: Q = self.0.iter().map(|(i, _, q)| q * &coordinates[*i]).sum();
-        let rounded = value
-            .to_f64()
-            .filter(|v| v.is_finite())
-            .ok_or(Delegate::Precision)?;
+        let rounded = self.rounded(exact_state())?;
         // Outputs can feed a sensed value, and slopes feed the
         // next departure. Keep ties on the exact search path.
         if rounded.abs() <= SWITCH_EPSILON {
             return Err(Delegate::Margin);
         }
         Ok(rounded)
+    }
+
+    fn rounded(&self, coordinates: &[Q]) -> Result<f64, Delegate> {
+        let value: Q = self.0.iter().map(|(i, _, q)| q * &coordinates[*i]).sum();
+        value
+            .to_f64()
+            .filter(|v| v.is_finite())
+            .ok_or(Delegate::Precision)
     }
 }
 
@@ -354,7 +357,20 @@ impl TrialTransfer {
 /// are the only mutable coefficients. Storage values are always supplied anew.
 #[derive(Default)]
 pub(in crate::solver) struct TrapezoidalInstant {
-    modes: BTreeMap<Vec<u64>, Result<Transfer, Delegate>>,
+    modes: BTreeMap<Vec<u64>, CachedMode>,
+}
+
+struct CachedMode {
+    transfer: Result<Transfer, Delegate>,
+    // Index of the one rectifier whose label exact search changed.
+    neighbor: Option<usize>,
+}
+
+fn mode_key(devices: &[Device<'_>]) -> Vec<u64> {
+    devices
+        .iter()
+        .filter_map(Device::mode_coefficient)
+        .collect()
 }
 
 pub(in crate::solver) struct Solution {
@@ -381,15 +397,12 @@ impl TrapezoidalInstant {
             w.exact_solves += u64::from(delegated.is_some());
             #[cfg(test)]
             if delegated.is_none() {
-                let key: Vec<_> = devices
-                    .iter()
-                    .filter_map(Device::mode_coefficient)
-                    .collect();
-                if self
-                    .modes
-                    .get(&key)
-                    .is_some_and(|plan| plan.as_ref().is_ok_and(|p| !p.constraints.is_empty()))
-                {
+                let key = mode_key(devices);
+                if self.modes.get(&key).is_some_and(|mode| {
+                    mode.transfer
+                        .as_ref()
+                        .is_ok_and(|p| !p.constraints.is_empty())
+                }) {
                     comparison::strict_differentiated();
                 }
             }
@@ -401,16 +414,15 @@ impl TrapezoidalInstant {
         &mut self,
         devices: &[Device<'_>],
         n: usize,
-        time: f64,
+        sample: Sample,
         event: Option<&crate::solver::commutation::Root>,
+        changed_label: bool,
     ) -> Result<Solution, Delegate> {
         if crate::solver::cutsets::requires_coordinates(devices, n) {
             return Err(Delegate::InductorCutset);
         }
-        let key = devices
-            .iter()
-            .filter_map(Device::mode_coefficient)
-            .collect::<Vec<_>>();
+        let time = sample.time;
+        let key = mode_key(devices);
         let mut z = vec![Interval::point(1.0)];
         for d in devices {
             match d.kind {
@@ -448,9 +460,19 @@ impl TrapezoidalInstant {
         let plan = self
             .modes
             .entry(key)
-            .or_insert_with(|| Transfer::build(devices, n))
+            .or_insert_with(|| CachedMode {
+                transfer: Transfer::build(devices, n),
+                neighbor: None,
+            })
+            .transfer
             .as_ref()
             .map_err(|e| *e)?;
+        if changed_label && !plan.constraints.is_empty() {
+            // For a different label require full rank before differentiation.
+            // Strict complementarity and the passive difference-power identity
+            // then force any other admissible output to satisfy these same rows.
+            return Err(Delegate::FreeOutput);
+        }
         // Check omitted equalities exactly. A nearly consistent voltage loop
         // needs the existing exact reconciliation, never a residual tolerance.
         // In a cut with zero held current every term vanishes independently.
@@ -493,15 +515,28 @@ impl TrapezoidalInstant {
         let evaluate = |forms: &[Form]| {
             forms
                 .iter()
-                .map(|form| form.output(&z, exact_state))
+                .map(|form| {
+                    if changed_label {
+                        // Match the exact path's single rounding of the newly
+                        // selected mode, including the derivatives used as history.
+                        form.rounded(exact_state())
+                    } else {
+                        form.output(&z, exact_state)
+                    }
+                })
                 .collect::<Result<Vec<_>, _>>()
         };
         let values = evaluate(&plan.values)?;
-        if !plan
-            .original_rows
-            .iter()
-            .all(|row| row.certified(&values, &z))
-        {
+        let certified = if changed_label {
+            audit::ExactRows::instant(devices, n, sample, event)
+                .uncertified_row(&values)
+                .is_none()
+        } else {
+            plan.original_rows
+                .iter()
+                .all(|row| row.certified(&values, &z))
+        };
+        if !certified {
             return Err(Delegate::Residual);
         }
         Ok(Solution {
@@ -512,8 +547,8 @@ impl TrapezoidalInstant {
         })
     }
 
-    /// Candidate labels come from the boundary planner. Exact search owns
-    /// every change of mode and every tie that strict signs cannot exclude.
+    /// Try the boundary planner's labels first. An alternate previously
+    /// selected by exact search is only a proposal and must be certified again.
     pub(in crate::solver) fn solve(
         &mut self,
         devices: &mut [Device<'_>],
@@ -523,9 +558,22 @@ impl TrapezoidalInstant {
         delegating: impl FnOnce(),
     ) -> Result<(Solution, Option<Delegate>), crate::solver::Error> {
         assert_eq!(sample.h, 0.0);
-        match self.candidate(devices, n, sample.time, event) {
+        match self.candidate(devices, n, sample, event, false) {
             Ok(solution) => Ok((solution, None)),
             Err(reason) => {
+                let key = (event.is_none()
+                    && matches!(reason, Delegate::FreeOutput | Delegate::InconsistentState))
+                .then(|| mode_key(devices));
+                if let Some(index) = key.as_ref().and_then(|key| self.modes.get(key)?.neighbor) {
+                    devices[index].conducting = !devices[index].conducting;
+                    if let Ok(solution) = self.candidate(devices, n, sample, event, true) {
+                        return Ok((solution, None));
+                    }
+                    devices[index].conducting = !devices[index].conducting;
+                }
+                let previous = key
+                    .as_ref()
+                    .map(|_| devices.iter().map(|d| d.conducting).collect::<Vec<_>>());
                 delegating();
                 let solution = exact_solution(devices, n, sample, event)?;
                 if let Some(row) = audit::ExactRows::instant(devices, n, sample, event)
@@ -549,6 +597,17 @@ impl TrapezoidalInstant {
                     );
                     error.target_id = parts.first().map(|id| (*id).into());
                     return Err(error);
+                }
+                if let Some((key, previous)) = key.zip(previous)
+                    && let Some(mode) = self.modes.get_mut(&key)
+                    && crate::solver::rectifiers::groups(devices).is_empty()
+                {
+                    let mut changes = devices.iter().zip(previous).enumerate().filter_map(
+                        |(i, (d, was_closed))| {
+                            (switch_sign(d).is_some() && d.conducting != was_closed).then_some(i)
+                        },
+                    );
+                    mode.neighbor = changes.next().filter(|_| changes.next().is_none());
                 }
                 Ok((solution, Some(reason)))
             }
