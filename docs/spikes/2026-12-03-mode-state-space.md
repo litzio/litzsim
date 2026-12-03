@@ -2,6 +2,8 @@
 
 2026-12-03 · [#239](https://github.com/litzio/litzsim/issues/239) · 기준 main `9f7fba8d6de46c9f8b4299c3a5142341a67dc43d`.
 
+소유자는 첫 PFC 속도 목표를 같은 정확도에서 PLECS 가변 스텝 DOPRI보다 빠르게 설정했다. 당시 참고 수치는 약 4.4 s였다. 이 스파이크는 카운터 추가 뒤에 검토하고, 적분법 변경 여부는 별도로 판정한다. [PFC 속도 목표](https://github.com/litzio/litzsim/issues/163#issuecomment-7371151279) · [작업 순서 승인](https://github.com/litzio/litzsim/issues/163#issuecomment-7374094255)
+
 ## 측정 전 판정 기준
 
 - 140 ms PFC의 기본 BE 설정에서 같은 회로, 제어, 초기조건과 출력 간격을 사용한다. 비교기와 자연 전환의 횟수·순서·방향이 일치하고, 대응 근 시각의 절댓값 차이는 0.25 ps 이하여야 한다. 일치가 깨지면 최초 차이와 적용한 풀이 경로를 기록한다.
@@ -28,6 +30,21 @@
 
 명목 h는 비트가 같거나 `|h−h_nominal|≤8 ε t`인 요청이다. 명목 h에 해당한 262,635개 요청 중 비트가 정확히 같은 것은 4개(적중 2·미스 2)였다. 분류만 근사이며 실제 캐시 키는 기존과 같이 정확한 h 비트다. 비교기에서 전체 미스의 91.4%가 생겼다. 자연 플래너의 157,430개 수락 후보는 기존 모드를 끝점까지 유지할 수 있는지 확인하는 호출이다. 감사의 자연 사건·근 탐색 호출·근 인증 유리수 풀이가 모두 0이어서 PFC 표에는 별도 자연 근 비용이 없다. 정식 #238 계수와 집계 단위는 별도로 맞춰야 한다.
 
+### 고정 h의 캐시 퇴출
+
+[#241](https://github.com/litzio/litzsim/pull/241)의 계수는 적중 852,008, 고정 h 미스 58,081, 시험 h 미스 683,953, 삼각 대입 1,594,041, 비교기 시험 1,366,876회다. 위 임시 표의 명목 h 미스 58,083회와 2회 차이는 `h−h_nominal`을 직접 비교한 분류와 #241의 `same_clock_time(t₁, t₀+h_nominal)` 분류 차이다. #241은 비교기 우극한 판정을 포함하고 시험 결과 공유는 한 번 센다. 위 표에서는 `EdgeSearch`의 MNA 요청만 비교기 행에 넣었다. 두 집계의 전체 적중과 미스 합계는 같다.
+
+[추가 계측 커밋 `47bba9b128f7`](https://github.com/litzio/litzsim/commit/47bba9b128f799be75083a64604dd942d3c05425)에서 #241 분류로 재측정했다. 실제 캐시가 32개에서 비워질 때 이전에 고정 h로 요청한 키에 퇴출을 유발한 분류를 기록했다. 같은 요청열에서 시험 h를 받지 않는 32개 고정 h 전용 캐시도 재생했다. 실제 행과 대입은 그대로 실행했고 main 파형과 파일 SHA-256이 같았다.
+
+| 경로 | 실제 고정 h 미스 | 처음 본 키 | 시험 h 삽입에 퇴출 | 고정 h 삽입에 퇴출 | 고정 h 전용 재생 미스 | 시험 h가 비운 횟수 | 고정 h가 비운 횟수 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 비교기 | 50,741 | 101 | 46,258 | 4,382 | 114 | 18,519 | 2,676 |
+| 자연 플래너 | 7,340 | 85 | 7,161 | 94 | 96 | 1,298 | 20 |
+| 기타 | 0 | 0 | 0 | 0 | 0 | 673 | 0 |
+| 합계 | 58,081 | 186 | 53,419 | 4,476 | 210 | 20,490 | 2,696 |
+
+고정 h 미스 58,081회 중 53,419회(92.0%)는 시험 h 삽입 때 이미 있던 키가 함께 지워진 경우였다. 고정 h 전용 재생에서는 미스가 210회로 줄었다. 전용 캐시에도 남는 미스에는 격자 차감으로 생긴 서로 다른 h 비트와 모드 키, 고정 h 키끼리의 퇴출이 섞여 있다. 비교기와 자연 플래너는 별도 `System`을 쓰므로 비교기 시험 키는 자연 플래너의 캐시를 비우지 않는다. 자연 플래너 쪽의 시험 h는 PFC에서 주로 모드 전환으로 쪼개진 끝점이다. 캐시를 분리한 제품 실행의 CPU나 다른 회로의 변화를 이 재생으로 판정하지 않는다.
+
 ## 시범 경로
 
 [시범 커밋 `1be36ad09f92950ab92333c402240278aed181f2`](https://github.com/litzio/litzsim/commit/1be36ad09f92950ab92333c402240278aed181f2). `right_limit/instant.rs`의 `Transfer`가 정확 산술로 만든 고정 모드의 미분식과 출력식을 꺼내 쓴다. PFC 상태는 L1·L2 전류와 Cdc 내부 전압 3개다. DC와 정현파의 끝점 값은 외부 입력 좌표로 평가한다. 대수 출력은 기존 노드·가지 벡터로 복원하여 비교기 입력, 센서와 다이오드 여유에 이전 읽기 함수를 그대로 사용한다.
@@ -45,7 +62,7 @@ BE에서는 `EdgeSearch`의 양의 h 시험과 `Natural::frozen`의 시험 호�
 | 격자차 대비 관측량 | 두 창의 18개 관측량이 모두 통과했다. 최대 상대 차 1.185e−8은 후반 창 1상 추종 RMSE였고, 격자차 대비 시범 차의 최대는 전반 3.02e−6, 후반 5.14e−6으로 0.1보다 작았다. DC 링크 최대 400 V 편차도 기존 PLECS 집계와 함께 비교했다. |
 | CPU | main 9.547 / 7.609 / 6.141 s, 시범 3.891 / 4.016 / 3.516 s. 중앙값 **7.609 → 3.891 s**(−48.9%). 벽시계 중앙값 **9.125 → 4.147 s**. 전환 시각 기준 실패로 같은 정확도의 속도 목표 달성은 판정하지 않는다. |
 
-AMD Ryzen 5 5600X 논리 CPU 11, Windows x64, Rust 1.100.0 GNU release. `run INPUT OUTPUT --audit`의 입출력·해석·감사·종료를 포함한 프로세스 사용자+커널 CPU와 벽시계다. 한 쌍 예열 후 순서를 뒤집으며 세 쌍을 실행했다. 시간 측정에는 추가 계수·전환 기록을 끄고, 별도 계수 실행의 기준 파형 SHA-256이 순정 main과 일치하는지 확인했다. 공유 PC의 부하로 main의 CPU와 벽시계 변동 폭이 크다.
+AMD Ryzen 5 5600X 논리 CPU 11, Windows x64, Rust 1.100.0 GNU release. `run INPUT OUTPUT --audit`의 입출력·해석·감사·종료를 포함한 프로세스 사용자+커널 CPU와 벽시계다. 한 쌍 예열 후 순서를 뒤집으며 세 쌍을 실행했다. 시간 측정에는 추가 계수·전환 기록을 끄고, 별도 계수 실행의 기준 파형 SHA-256이 순정 main과 일치하는지 확인했다. 공유 PC의 부하로 main의 CPU와 벽시계 변동 폭이 크다. 기준 경로의 추가 계수만 켜고 끈 별도 3쌍에서는 CPU 중앙값 10.172 s → 9.922 s, 벽시계 20.957 s → 16.996 s였다. 동일 시범 실행 파일에서 BE 축소와 전환 추적은 끈 상태였다. 공유 부하의 변동이 커 이 차로 계수 자체의 CPU 오버헤드를 확정하지 않는다.
 
 자연 경로의 별도 확인에는 `examples/buck.litzsim`(1 ms, h=100 ns)을 썼다. 두 모드를 만들어 자연 근의 f64 시험 200회(기준 캐시 적중 6·미스 194)를 모두 대체했다. 유리수 근 풀이 4회는 전후 같았다. 감사의 자연 사건 10회·가지 변경 12개와 모드 기록 32행의 시각·순서·방향이 일치했다. 전후 최대 η 2.62508e−16, 미계측과 L·C 경계 점프 0이다.
 
@@ -87,15 +104,21 @@ $env:RUSTUP_TOOLCHAIN = "stable-x86_64-pc-windows-gnu"
 git switch --detach 9f7fba8d6de46c9f8b4299c3a5142341a67dc43d
 cargo build --release
 Copy-Item target/release/litzsim.exe target/239-main.exe
-git switch spike/mode-state-space-prototype
+git switch --detach 1be36ad09f92950ab92333c402240278aed181f2
 cargo build --release
 Copy-Item target/release/litzsim.exe target/239-prototype.exe
+git switch spike/mode-state-space-prototype
+cargo build --release
+Copy-Item target/release/litzsim.exe target/239-eviction.exe
 $runner = "docs/spikes/mode-state-space/run.py"
 $common = @("--work", "target/239-results", "--main", "target/239-main.exe",
             "--prototype", "target/239-prototype.exe", "--cpu", "11")
 python -B $runner counts @common
 python -B $runner be @common
 python -B $runner natural @common
+$env:LITZSIM_SPIKE_EVICTION = "1"
+& target/239-eviction.exe run examples/pfc.litzsim target/239-results/eviction.wave --audit
+Remove-Item Env:LITZSIM_SPIKE_EVICTION
 $plecsPid = Get-NetTCPConnection -LocalPort 1080 -State Listen |
     Select-Object -ExpandProperty OwningProcess -Unique
 $demo = Get-ChildItem $env:PLECS_DEMOS -Recurse -Filter boost_converter.plecs |
