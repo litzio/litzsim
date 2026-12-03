@@ -682,6 +682,7 @@ impl<'a> Control<'a> {
                 Equation::Sensor(..)
                 | Equation::Integrator { .. }
                 | Equation::Pi { .. }
+                | Equation::Multiply
                 | Equation::Limiter { .. } => nonlinear_blocks[index] = true,
                 _ => {}
             }

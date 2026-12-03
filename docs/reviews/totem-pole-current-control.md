@@ -85,3 +85,5 @@ Windows GNU release(rustc 1.100.0, Ryzen 5 5600X), 감사 off, 140 ms 구간에�
 cargo test --release --test totem_pole voltage_loop -- --exact --nocapture
 cargo test --release --test totem_pole voltage_loop_benchmark -- --ignored --exact --nocapture
 ```
+
+곱셈기를 비교기 경로의 비선형 교차 탐색에 포함한 뒤 같은 PFC 예제를 1 µs로 다시 실행했다. 두 적분법 모두 반부하·전부하의 평균 전압, 최대 편차, 역률, 상별 RMSE, 계단 후 최대 편차와 정착 시간이 수정 전 시험 출력과 일치했다. 감사 off 단독 1회 실행은 BE 14.626초, 사다리꼴 43.781초였다.
