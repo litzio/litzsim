@@ -850,6 +850,49 @@ fn isolated_inductor_requires_exactly_zero_stored_current() {
 }
 
 #[test]
+fn instant_restart_recertifies_the_previous_exact_mode() {
+    use super::super::right_limit::instant::{Delegate, TrapezoidalInstant};
+    circuit(clamp_buck(0.125), |devices, size| {
+        let mut solver = TrapezoidalInstant::default();
+        let sample = Sample::step(0.0, 0.0);
+        let index = |id| devices.iter().position(|d| d.id == id).unwrap();
+        let (diode, switch, inductor) = (index("D1"), index("Q1"), index("L1"));
+        for (driven, reason, voltage) in [
+            (false, Delegate::InconsistentState, 0.0),
+            (true, Delegate::FreeOutput, 5.0),
+        ] {
+            for expected in [Some(reason), None] {
+                devices[switch].driven = driven;
+                devices[switch].conducting = false;
+                devices[diode].conducting = driven;
+                let (right, delegated) = solver.solve(devices, size, sample, None, || {}).unwrap();
+                assert_eq!(delegated, expected);
+                assert_eq!(devices[diode].conducting, !driven);
+                let branch = &devices[inductor];
+                assert_eq!(right.values[branch.branch()], 0.125);
+                assert_eq!(branch.voltage(&right.values), voltage - 3.0);
+                assert_eq!(
+                    right.slopes,
+                    [(voltage - 3.0) / branch.storage().unwrap().scale]
+                );
+            }
+        }
+        // The same incoming labels can need a different return path.
+        devices[switch].driven = false;
+        devices[switch].conducting = false;
+        devices[diode].conducting = false;
+        let Kind::Storage(ref mut storage) = devices[inductor].kind else {
+            unreachable!()
+        };
+        storage.state = -0.125;
+        let (_, delegated) = solver.solve(devices, size, sample, None, || {}).unwrap();
+        assert_eq!(delegated, Some(Delegate::InconsistentState));
+        assert!(devices[switch].conducting);
+        assert!(!devices[diode].conducting);
+    });
+}
+
+#[test]
 fn storage_free_replay_checks_the_commanded_resistance() {
     let mut input = diode_bridge();
     input["parts"]["Bias"] =
