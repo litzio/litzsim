@@ -15,6 +15,7 @@ fn row_scale(coefficients: impl Iterator<Item = f64>) -> f64 {
 pub(super) struct Cache {
     modes: BTreeMap<Vec<u64>, Factors>,
     key: Vec<u64>,
+    eviction: super::mode_spike::Eviction,
 }
 
 impl Cache {
@@ -45,6 +46,13 @@ impl Cache {
         }
         if let Some(factors) = self.modes.get(&self.key) {
             super::mode_spike::count(purpose, search.spike_trial(), sample, 0);
+            self.eviction.observe(
+                purpose,
+                sample,
+                &self.key,
+                true,
+                None::<std::iter::Empty<_>>,
+            );
             factors.apply(rhs);
             return Ok(());
         }
@@ -52,7 +60,15 @@ impl Cache {
         search.elimination();
         let factors = Factors::build(matrix)?;
         factors.apply(rhs);
-        if self.modes.len() == 32 {
+        let full = self.modes.len() == 32;
+        self.eviction.observe(
+            purpose,
+            sample,
+            &self.key,
+            false,
+            full.then(|| self.modes.keys()),
+        );
+        if full {
             self.modes.clear();
         }
         self.modes.insert(self.key.clone(), factors);

@@ -3,6 +3,7 @@ use super::{
     mode_spike_reduced::{Cache, Method},
 };
 use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufWriter, Write};
 
 #[derive(Clone, Copy, Debug)]
@@ -21,6 +22,7 @@ struct Counts {
     values: [[[[u64; 3]; 4]; 2]; 3],
     reduced: [[u64; 3]; 3],
     accepted: [u64; 2],
+    eviction: Option<[[u64; 7]; 3]>,
 }
 
 thread_local! {
@@ -85,6 +87,66 @@ pub(super) fn accepted(exponential: bool) {
     });
 }
 
+// Observe the real cache and replay a separate 32-entry cache with only
+// fixed-h requests. Neither replay nor instrumentation changes the solve.
+#[derive(Default)]
+pub(super) struct Eviction {
+    last_eviction: BTreeMap<Vec<u64>, Option<bool>>,
+    fixed_only: BTreeSet<Vec<u64>>,
+}
+
+impl Eviction {
+    pub(super) fn observe<'a>(
+        &mut self,
+        purpose: Purpose,
+        sample: Sample,
+        key: &[u64],
+        hit: bool,
+        cleared: Option<impl Iterator<Item = &'a Vec<u64>>>,
+    ) {
+        COUNTS.with_borrow_mut(|slot| {
+            let Some(counts) = slot else { return };
+            let Some(rows) = &mut counts.eviction else {
+                return;
+            };
+            let row = &mut rows[purpose as usize];
+            // Match PR #241's fixed step classifier.
+            let fixed = sample.h > 0.
+                && super::same_clock_time(sample.time, sample.interval_start + counts.step);
+            if fixed {
+                if hit {
+                    row[0] += 1;
+                } else {
+                    let bucket = match self.last_eviction.get(key) {
+                        Some(Some(true)) => 2,
+                        Some(Some(false)) => 3,
+                        _ => 1,
+                    };
+                    row[bucket] += 1;
+                }
+                if !self.fixed_only.contains(key) {
+                    row[4] += 1;
+                    if self.fixed_only.len() == 32 {
+                        self.fixed_only.clear();
+                    }
+                    self.fixed_only.insert(key.to_vec());
+                }
+            }
+            if let Some(keys) = cleared {
+                row[if fixed { 6 } else { 5 }] += 1;
+                for evicted in keys {
+                    if let Some(mark) = self.last_eviction.get_mut(evicted) {
+                        *mark = Some(!fixed);
+                    }
+                }
+            }
+            if fixed {
+                self.last_eviction.insert(key.to_vec(), None);
+            }
+        });
+    }
+}
+
 pub(super) struct Run {
     trace: Option<BufWriter<std::fs::File>>,
     states: Vec<(usize, bool, bool)>,
@@ -104,13 +166,15 @@ impl Run {
             Err(_) => None,
         };
         METHOD.set(method);
-        if std::env::var_os("LITZSIM_SPIKE_COUNTS").is_some() {
+        let eviction = std::env::var_os("LITZSIM_SPIKE_EVICTION").is_some();
+        if eviction || std::env::var_os("LITZSIM_SPIKE_COUNTS").is_some() {
             COUNTS.with_borrow_mut(|s| {
                 *s = Some(Counts {
                     step,
                     values: Default::default(),
                     reduced: Default::default(),
                     accepted: Default::default(),
+                    eviction: eviction.then(Default::default),
                 })
             });
         }
@@ -166,6 +230,16 @@ impl Drop for Run {
                         "reduced,{},build,solved,fallback,{build},{solved},{fallback}",
                         PURPOSES[p]
                     );
+                }
+                if let Some(eviction) = counts.eviction {
+                    for (p, [hit, cold, lost_trial, lost_fixed, shadow_miss, flush_trial, flush_fixed])
+                        in eviction.into_iter().enumerate()
+                    {
+                        eprintln!(
+                            "eviction,{},hit,cold,lost_trial,lost_fixed,shadow_miss,flush_trial,flush_fixed,{hit},{cold},{lost_trial},{lost_fixed},{shadow_miss},{flush_trial},{flush_fixed}",
+                            PURPOSES[p],
+                        );
+                    }
                 }
                 for (p, phases) in counts.values.iter().enumerate() {
                     for (t, lengths) in phases.iter().enumerate() {

@@ -84,8 +84,8 @@ def values(case, wave, grid):
 
 def metrics(case, grid, series):
     if case == "demo_boost":
-        keep = grid >= 0.098
-        t, v = grid[keep], series[0, keep]
+        first = round(0.098 / (grid[1] - grid[0]))
+        t, v = grid[first:], series[0, first:]
         return np.array([np.trapezoid(v, t) / (t[-1] - t[0]), np.ptp(v)])
     original = electrical_metrics(case, grid, series)
     if case == "buck_analog_pi":
