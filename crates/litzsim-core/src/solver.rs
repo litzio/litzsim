@@ -1978,21 +1978,37 @@ fn solve_fixed(
         } else {
             cutsets::requires_coordinates(devices, system.rhs.len())
         };
-        let solve = system.solve_mode(devices, sample, coupled, search);
-        if let Err(column) = solve {
-            failed_column = column;
-            if turned_on && iteration == 0 && devices.iter().any(|d| d.conducting) {
-                for d in devices.iter_mut() {
-                    d.conducting = false;
+        let directional = || {
+            rectifiers
+                .iter()
+                .filter(|g| physical.is_some_and(|ds| g.directional(ds)))
+        };
+        let certify_direction = !coupled
+            && sample.time > 0.
+            && sample.h == 0.
+            && directional().any(|g| g.direction_branch(devices).is_some());
+        let bounds = match system.solve_mode(
+            devices,
+            sample,
+            (coupled && sample.h > 0.) || certify_direction,
+            search,
+        ) {
+            Ok(bounds) => bounds,
+            Err(column) => {
+                failed_column = column;
+                if turned_on && iteration == 0 && devices.iter().any(|d| d.conducting) {
+                    for d in devices.iter_mut() {
+                        d.conducting = false;
+                    }
+                    continue;
                 }
-                continue;
+                // Singular binary64 rows leave the labels untouched. Seeded or
+                // certified by the planner, they are still the first candidate
+                // of the exact search.
+                mna_candidate = (seeded || system.prepared.is_some()) && iteration == 0;
+                break;
             }
-            // Singular binary64 rows leave the labels untouched. Seeded or
-            // certified by the planner, they are still the first candidate
-            // of the exact search.
-            mna_candidate = (seeded || system.prepared.is_some()) && iteration == 0;
-            break;
-        }
+        };
         if system.rhs.iter().any(|v| !v.is_finite()) {
             search.outcome(SearchOutcome::NonFiniteSolution);
             return Err(Error::new(
@@ -2016,9 +2032,9 @@ fn solve_fixed(
             break;
         }
         if coupled {
-            system.winding_solution = solve
-                .unwrap()
-                .and_then(|x| system.recover_strict(devices, rectifiers, sample, &x));
+            system.winding_solution = bounds
+                .as_deref()
+                .and_then(|x| system.recover_strict(devices, rectifiers, sample, x));
             if system.winding_solution.is_none() {
                 mna_candidate = true;
                 break;
@@ -2038,14 +2054,16 @@ fn solve_fixed(
             })
             .collect();
         search.ties(ties.len());
-        let direction_tie = sample.h == 0.0
-            && rectifiers.iter().any(|group| {
-                physical.is_some_and(|ds| group.directional(ds))
-                    && group
-                        .direction_branch(devices)
-                        .is_some_and(|k| system.rhs[k].abs() <= SWITCH_EPSILON)
+        let direction_proven = !certify_direction
+            || bounds.as_deref().is_some_and(|x| {
+                cutsets::bounds::strict(
+                    devices,
+                    directional().filter_map(|g| g.direction_branch(devices)),
+                    x,
+                    SWITCH_EPSILON,
+                ) && system.unique_step(devices, &[], sample)
             });
-        if sample.time != 0.0 && ties.is_empty() && !direction_tie {
+        if sample.time != 0.0 && ties.is_empty() && direction_proven {
             search.outcome(SearchOutcome::StrictMargins);
             search.accept_f64(devices, sample, &system.rhs, false);
             return Ok(Vec::new());
@@ -2284,11 +2302,11 @@ impl System {
         &mut self,
         devices: &[Device],
         sample: Sample,
-        coupled: bool,
+        bounded: bool,
         search: &mut audit::Search,
     ) -> Result<Option<Vec<cutsets::bounds::Bound>>, usize> {
         search.elimination();
-        if coupled && sample.h > 0. {
+        if bounded {
             return cutsets::bounds::solve(self, devices, sample, search).map(Some);
         }
         self.clear();
@@ -2306,9 +2324,14 @@ impl System {
         sample: Sample,
         x: &[cutsets::bounds::Bound],
     ) -> Option<cutsets::Endpoint> {
-        (cutsets::bounds::strict(devices, groups, x) && self.unique_step(devices, &[], sample))
-            .then(|| cutsets::recover(devices, x))
-            .flatten()
+        (cutsets::bounds::strict(
+            devices,
+            groups.iter().filter_map(|g| g.direction_branch(devices)),
+            x,
+            0.,
+        ) && self.unique_step(devices, &[], sample))
+        .then(|| cutsets::recover(devices, x))
+        .flatten()
     }
     fn new(size: usize) -> Self {
         Self {

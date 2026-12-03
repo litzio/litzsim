@@ -1,7 +1,7 @@
 //! Follow one binary64 elimination with outward-rounded bounds. The central
 //! values are the MNA solution; the bounds also include the rounding of the
 //! previous independent winding coordinates in the companion history.
-use super::super::{Device, Node, Sample, System, audit, constitutive, rectifiers, switch_sign};
+use super::super::{Device, Node, Sample, System, audit, constitutive, switch_sign};
 use constitutive::{Matrix, Scalar};
 use std::ops::{Add, Div, Mul, Neg};
 
@@ -176,7 +176,7 @@ pub(in crate::solver) fn solve(
     // terms cancel algebraically, so their enclosure widths do not pollute
     // the voltage (and thus the trapezoidal end slope) at small h.
     let mut offsets = Vec::new();
-    for d in ds.iter().filter(|d| super::winding(d)) {
+    for d in ds.iter().filter(|d| sample.h > 0. && super::winding(d)) {
         let k = d.branch();
         let storage = d.storage().unwrap();
         let (current, slope) = if let Some(history) = &d.winding_history {
@@ -257,7 +257,12 @@ pub(in crate::solver) fn solve(
     Ok(x)
 }
 
-pub(in crate::solver) fn strict(ds: &[Device], groups: &[rectifiers::Group], x: &[Bound]) -> bool {
+pub(in crate::solver) fn strict(
+    ds: &[Device],
+    mut directions: impl Iterator<Item = usize>,
+    x: &[Bound],
+    direction_margin: f64,
+) -> bool {
     ds.iter().all(|d| {
         switch_sign(d).is_none_or(|sign| {
             let m = if d.conducting {
@@ -267,8 +272,5 @@ pub(in crate::solver) fn strict(ds: &[Device], groups: &[rectifiers::Group], x: 
             };
             (if sign > 0. { m.lo } else { -m.hi }) > super::super::SWITCH_EPSILON
         })
-    }) && groups
-        .iter()
-        .filter_map(|g| g.direction_branch(ds))
-        .all(|k| !x[k].crosses_zero())
+    }) && directions.all(|k| x[k].hi < -direction_margin || x[k].lo > direction_margin)
 }
