@@ -580,7 +580,6 @@ fn event(
             display_time: float(&t),
             elapsed: mid,
             sources: vec![],
-            rounded_branches: vec![],
             left,
             branches: vec![],
             arrival_changes: vec![],
@@ -639,30 +638,10 @@ pub(in crate::solver) fn trapezoidal_event(
         .timed(|w| event(ds, n, start, end, origin, w))?;
     let mut mode = ds.to_vec();
     mode[exit].conducting = !mode[exit].conducting;
-    let coupled_currents = super::super::cutsets::requires_coordinates(ds, n)
-        || super::super::cutsets::requires_coordinates(&mode, n);
-    // Keep coordinates proved constant by the event equality exactly (e.g.
-    // the 2.02 V source at the release of a 2 V clamp). Only a varying
-    // coordinate uses the single rounding certified over the isolated root.
-    for d in ds
-        .iter()
-        .filter(|d| d.storage().is_some() || matches!(d.kind, Kind::Sine(..)))
-    {
-        let coordinate = |x: &Row| {
-            if d.storage().is_some_and(|s| s.variable == Variable::Current) {
-                x[d.branch()].clone()
-            } else {
-                voltage(d, x) - q(d.series_resistance) * &x[d.branch()]
-            }
-        };
-        let at = coordinate(&root.left);
-        if root.tones.is_empty()
-            && !(coupled_currents && super::super::cutsets::winding(d))
-            && controls.iter().any(|v| coordinate(v) != at)
-        {
-            root.rounded_branches.push(d.branch());
-        }
-    }
+    // The projected rows preserve the event equality at every control
+    // state and at the representative. Keep those coordinates together
+    // through the right limit and remainder. Rounding the source and
+    // storage separately can turn exact contact into a strict margin.
     let at = root.display_time;
     let solution = solver
         .restart(
@@ -683,7 +662,6 @@ pub(in crate::solver) fn trapezoidal_event(
         |a: f64, b: f64| (a - b).abs() <= 128. * f64::EPSILON * a.abs().max(b.abs()).max(1.);
     for (index, left) in controls.into_iter().enumerate() {
         let mut vertex = root.clone();
-        vertex.rounded_branches.clear();
         vertex.left = left;
         if let Some(tones) = phase_controls.get(index) {
             vertex.tones.clone_from(tones);
