@@ -3,8 +3,8 @@
 //! `plan` chooses the next boundary, `arrive` accepts the electrical state
 //! there and `right_limit` commits the outgoing state. An accepted positive
 //! endpoint is either the discrete complementarity solution of its interval
-//! or the state restored from a localized event. Nothing here ends a run
-//! except the diagnostics of those two solves.
+//! or the state restored from a localized event. If the interval can contain
+//! an unlocalized exit, acceptance also requires a certified next history.
 //!
 //! A mode whose margins have a confirmed form leaves at the exact root of
 //! its event equality (`commutation::event_sequence`). Any other mode is
