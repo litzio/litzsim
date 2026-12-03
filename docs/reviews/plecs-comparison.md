@@ -116,6 +116,90 @@ PFC BE의 전체 시간은 원본 CLI에서 9.38–13.67 s, 별도 계측 CLI에
 - 이 비교에서 RL 브리지의 LitzSim 종료 이후 파형과 이탈 시각을 얻지 못했다. PLECS의 내부 분배 알고리즘, 소자 순서 변경 시의 불변성, 유한 소자 저항에서의 실기 분담은 확인하지 않았다.
 - 고정 스텝 내부 보간 시각, 각 근의 독립 오차 상한, PSIM·실기와의 대조와 간격 수렴은 확인하지 않았다. 측정 시간에는 PLECS 응답 직렬화·파싱과 LitzSim의 파일 쓰기 등 서로 다른 비용이 포함된다.
 
+## 경부하 PI 벅 (#251)
+
+[#251](https://github.com/litzio/litzsim/issues/251) · LitzSim main `d73454f903f558ad3e25638478cdf9bb79a59b31` (#247 포함).
+
+### 입력 및 사전 판정 기준
+
+[#246의 입력](engine-benchmarks.md#사다리꼴-재시작의-모드-재인증-246)과 같이 `examples/buck-analog-pi.litzsim`의 R1·R2를 각각 200 Ω으로 두었다. 10 ms에 R2를 병렬 투입해 유효 부하를 200 Ω에서 100 Ω으로 바꾼다. 양쪽 모델 모두 초기 1.85 A·5 V를 유지한다. 12 V 입력, 100 µH·220 µF, 5 V 지령, PI 이득·출력 한계·조건부 적분 정지, 100 kHz 상승 톱니파와 비교기는 기존 PI 벅과 같다. PLECS는 비교 모델의 임시 사본에 L1 전류 출력만 추가로 계측한다. PLECS PI는 연속 상태로 적분하고 LitzSim PI는 수락 간격의 끝점 오차로 적분한다.
+
+두 도구 모두 30 ms까지 실행한다. LitzSim의 해석 간격과 양쪽의 기록 간격은 78.125 ns다. 양끝을 포함한 5–10 ms와 25–30 ms 창에서 위의 공통 격자 집계법을 적용했다. PWM 평균은 0/1 게이트의 시간 평균이며, PLECS의 Q1 도통 프로브와 LitzSim의 `CMP1_out`을 사용했다. 전압과 인덕터 전류는 각각 `VC_V`, `L1_A`와 대응한다.
+
+제품 기준은 기존 DOPRI 설정(RelTol 10⁻³, AbsTol·초기 스텝 Auto, MaxStep 20 ms, Refine 1)이다. 정밀 기준 후보는 RelTol만 10⁻⁴, 10⁻⁵, 10⁻⁶으로 좁혀 확인한다. 10⁻⁵→10⁻⁶ 변화가 모든 관측량에서 해당 L3 허용치의 10분의 1 이내일 때 마지막 결과를 정밀 기준으로 채택한다. 두 기준 각각에 대해 위와 같이 부호 있는 상대차 Δ를 계산한다. 평균(PWM 포함)·RMS·피크는 |Δ| ≤ 1%, 리플은 |Δ| ≤ 5%이며, 두 창의 모든 관측량이 한도 이내면 해당 기준에 합격한다. 두 기준에 합격하고 제품 DOPRI보다 CPU 중앙값이 작으면 이 조건의 동일 L3 속도 목표를 충족한다. [L3 계약](../purpose.md#정확도와-속도) · [사다리꼴 공개 기준 #163](https://github.com/litzio/litzsim/issues/163#issuecomment-7378934592) · [PLECS RPC 해석 옵션](https://docs.plexim.com/plecs/5.0/scripting/#solveropts)
+
+### CPU 측정 방법
+
+방법별 예열 1회 뒤 DOPRI → BE → 사다리꼴 순서로 세 라운드를 실행했다. 모든 CPU 시간은 사용자+커널 합이다. PLECS는 모델을 한 번 연 뒤 제품 설정의 RPC 호출 전후 서버 CPU 증가분을 사용했다. 이 값에는 파형 계산과 RPC 응답 직렬화가 포함된다. LitzSim은 회로 읽기, 해석, 파형 파일 쓰기, JSON 반환 및 종료까지 Release CLI 전체를 재고 매번 `auditStatus: skipped`를 확인했다. 정밀 DOPRI와 감사 작업량은 시간 측정이 끝난 뒤 별도로 실행했다. [부스트 시범의 CPU 측정 방식](plecs-demo-baseline.md#시범-비교의-사전-기준)
+
+### DOPRI의 완주 실패
+
+PLECS 5.0.10 Standalone의 제품 설정은 예열과 세 라운드 모두 PI 블록에서 연속 영교차 1,001회를 보고하고 중단했다. 전류 프로브 없이 부하만 바꾼 별도 제품 설정 실행에서도 같은 진단을 확인했다. 정밀 기준 후보인 RelTol 10⁻⁴, 10⁻⁵, 10⁻⁶도 각각 같은 진단으로 중단했다. PI C-Script가 등록한 두 영교차 신호는 제한 전 출력과 상·하한의 차다. 진단으로 확인된 범위는 PI 블록까지다. [PLECS 연속 영교차 진단](https://docs.plexim.com/plecs/5.0/using-plecs/error-messages/#encountered-1001-consecutive-zero-crossings)
+
+### 관측량
+
+LitzSim은 두 방법 모두 세 라운드에 걸쳐 30 ms를 완주했고, 같은 방법의 파형은 SHA-256이 일치했다. 제품·정밀 DOPRI에서 비교할 격자 파형을 받지 못해 두 기준에 대한 상대차, 수렴 및 L3 합격 여부는 모두 판정 보류다. 표의 PWM 평균은 0–1 비율이다.
+
+| 창 (ms) | 방법 | 출력 평균 (V) | 출력 리플 (Vpp) | L1 평균 (A) | L1 RMS (A) | L1 피크 (A) | PWM 평균 | 제품 / 정밀 Δ·L3 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 5–10 | BE | 5.855171393 | 0.628437827 | 0.001616166 | 0.005803993 | 0.039816825 | 0.055312500 | 보류 / 보류 |
+| 5–10 | 사다리꼴 | 5.855230131 | 0.628519518 | 0.001615793 | 0.005802873 | 0.039734090 | 0.055312500 | 보류 / 보류 |
+| 25–30 | BE | 5.261821095 | 0.123871280 | 0.055636096 | 0.082381833 | 0.204321539 | 0.272218750 | 보류 / 보류 |
+| 25–30 | 사다리꼴 | 5.261818256 | 0.123857788 | 0.055637059 | 0.082382871 | 0.204323590 | 0.272218750 | 보류 / 보류 |
+
+### CPU 결과
+
+2026-12-04 08:11–08:14 KST · Windows 11 x64 · Ryzen 5 5600X · Rust 1.100.0 GNU Release. 공유 PC에서 다른 작업량과 CPU 배치를 통제하지 않았다. 이 환경의 CPU 시간 표본 간격은 약 15.625 ms다.
+
+| 방법 | 라운드 1 (s) | 라운드 2 (s) | 라운드 3 (s) | 중앙값 (s) | 측정 범위 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| PLECS DOPRI | 0.953125 | 0.859375 | 1.046875 | 0.953125 | 진단 중단까지 |
+| LitzSim BE | 2.781250 | 2.781250 | 2.703125 | 2.781250 | 전체 CLI |
+| LitzSim 사다리꼴 | 33.500000 | 31.218750 | 32.500000 | 32.500000 | 전체 CLI |
+
+같은 h에서 사다리꼴의 완주 CPU 중앙값은 BE의 11.69배였다. DOPRI 표본은 종료 진단까지의 CPU다. 이 운전점의 동일 L3 속도 목표와 대표 회로 공개 기준은 판정 보류다.
+
+### 감사 작업량
+
+같은 입력의 별도 감사 실행에서 `audit.workCounters`를 읽었다. 기준 커밋의 사다리꼴 카운터 일곱 개는 #246의 재인증 적용 후 수치와 일치했다.
+
+| `workCounters` 키 | BE | 사다리꼴 |
+| --- | ---: | ---: |
+| `factorCacheHits` | 403,201 | 1,193,972 |
+| `factorMissesFixedH` | 67 | 67 |
+| `factorMissesTrialH` | 35,983 | 5,761 |
+| `triangularSubstitutions` | 436,250 | 1,199,799 |
+| `comparatorTrialSolves` | 1,619,123 | 1,607,221 |
+| `naturalRootTrialSolves` | 59,628 | 8,943 |
+| `exactDelegations` | 2,985 | 14,910 |
+
+### 미검증 범위
+
+- PLECS PI의 영교차 반복 원인과 발생 시각, 대체 모델의 동등성, 정밀 기준해는 확인하지 못했다. PI와 영교차 설정을 유지했다.
+- 한 운전점과 한 LitzSim 해석 간격의 관측량·CPU만 측정했다. 격자 사이 파형 극값, 적분 간격 수렴, L1·L2 계약, 제어 실현 차이를 제거한 전력단 비교, #248·#249가 반영된 해석기와 다른 대표 회로는 이 측정 범위 밖이다.
+
+### 재현
+
+Windows에서 Python 3와 NumPy 2.x, GNU 링커를 사용한다. PLECS Standalone을 실행하고 RPC 포트 1080을 활성화한다. 아래 명령은 측정 기준 커밋에서 일반 BE CLI를 빌드하며, 이 문서와 스크립트가 있는 작업 트리에서 같은 소스의 사다리꼴 비교 CLI를 준비한다. 보고한 수치를 재현하려면 두 빌드의 기준 커밋을 일치시킨다.
+
+```powershell
+$env:RUSTUP_TOOLCHAIN = "stable-x86_64-pc-windows-gnu"
+New-Item -ItemType Directory target/plecs-251-source
+git archive --format=tar -o target/plecs-251-source.tar d73454f
+tar -xf target/plecs-251-source.tar -C target/plecs-251-source
+$manifest = "target/plecs-251-source/Cargo.toml"
+cargo build --release -p litzsim --manifest-path $manifest --target-dir target/plecs-251-be
+python -B docs/reviews/plecs/prepare_cli.py target/plecs-251-source --method-only
+cargo build --release -p litzsim --manifest-path $manifest --target-dir target/plecs-251-build
+$plecsPid = Get-NetTCPConnection -LocalPort 1080 -State Listen |
+    Select-Object -ExpandProperty OwningProcess -Unique
+python -B docs/reviews/plecs/run_light_pi.py --plecs-pid $plecsPid `
+    --be-cli target/plecs-251-be/release/litzsim.exe `
+    --trap-cli target/plecs-251-build/release/litzsim.exe --work target/plecs-251-results
+```
+
+[실행·집계 스크립트](plecs/run_light_pi.py)는 모델을 고유한 이름으로 열고 닫는다. 실행별 파형과 `summary.json`은 새 `--work` 폴더에 둔다. [비교 CLI 준비 스크립트](plecs/prepare_cli.py)의 `--method-only`는 환경 변수로 적분법을 선택하는 분기만 임시 소스에 추가한다.
+
 ## 재현
 
 저장소 루트에서 Python 3와 NumPy 2.x로 [RPC·CLI 실행 스크립트](plecs/run_comparison.py)와 [집계 스크립트](plecs/summarize.py)를 실행한다. RPC 스크립트는 각 모델을 고유한 이름의 임시 사본으로 열고 그 사본을 닫는다. `CASE`에는 `bridge_rl`, `buck`, `buck_analog_pi`, `pfc`를 넣는다.
