@@ -1157,8 +1157,9 @@ impl<'a> EdgeSearch<'a> {
                 } else {
                     start + MIN_ROOT_INTERVAL
                 };
+                let mut last_side = None;
                 while !same_clock_time(left, right) && right > first_probe {
-                    if candidate <= left || candidate >= right {
+                    if !(left < candidate && candidate < right) {
                         candidate = left + (right - left) * 0.5;
                         if candidate <= left || candidate >= right {
                             break;
@@ -1179,12 +1180,19 @@ impl<'a> EdgeSearch<'a> {
                     if previous_side {
                         left = candidate;
                         before = difference;
+                        if last_side == Some(previous_side) {
+                            after *= 0.5;
+                        }
                     } else {
                         right = candidate;
                         after = difference;
+                        if last_side == Some(previous_side) {
+                            before *= 0.5;
+                        }
                     }
-                    // Secant locates linear edges directly. Bisection guarantees
-                    // progress if roundoff stalls the interpolation.
+                    // Illinois weights the retained endpoint to avoid stalling.
+                    // These values only propose the next probe.
+                    last_side = Some(previous_side);
                     candidate = commutation::next_probe(left, right, before, after);
                 }
                 // Resume from the accepted right state. At the origin the relative

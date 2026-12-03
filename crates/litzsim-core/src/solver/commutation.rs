@@ -29,7 +29,7 @@ fn voltage(d: &Device<'_>, x: &Row) -> Q {
 }
 pub(super) fn next_probe(left: f64, right: f64, before: f64, after: f64) -> f64 {
     let fraction = before / (before - after);
-    if (0.125..=0.875).contains(&fraction) {
+    if 0.0 < fraction && fraction < 1.0 {
         left + (right - left) * fraction
     } else {
         left + (right - left) * 0.5
