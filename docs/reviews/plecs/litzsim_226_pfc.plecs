@@ -1,0 +1,1954 @@
+Plecs {
+  Name "litzsim_226_pfc"
+  Version "5.0"
+  CircuitModel "ContStateSpace"
+  StartTime "0"
+  TimeSpan "0.14"
+  Solver "dopri"
+  MaxStep "0.02"
+  InitStep "-1"
+  FixedStep "1e-06"
+  Refine "1"
+  TurnOnThreshold "0"
+  ZCStepSize "1e-9"
+  RelTol "1e-3"
+  AbsTol "-1"
+  InitialState "1"
+  Terminal {
+    Type Output
+    Index "1"
+  }
+  Terminal {
+    Type Output
+    Index "2"
+  }
+  Terminal {
+    Type Output
+    Index "3"
+  }
+  Terminal {
+    Type Output
+    Index "4"
+  }
+  Terminal {
+    Type Output
+    Index "5"
+  }
+  Terminal {
+    Type Output
+    Index "6"
+  }
+  Terminal {
+    Type Output
+    Index "7"
+  }
+  Terminal {
+    Type Output
+    Index "8"
+  }
+  Terminal {
+    Type Output
+    Index "9"
+  }
+  Terminal {
+    Type Output
+    Index "10"
+  }
+  Terminal {
+    Type Output
+    Index "11"
+  }
+  Terminal {
+    Type Output
+    Index "12"
+  }
+  Terminal {
+    Type Output
+    Index "13"
+  }
+  Terminal {
+    Type Output
+    Index "14"
+  }
+  Terminal {
+    Type Output
+    Index "15"
+  }
+  Terminal {
+    Type Output
+    Index "16"
+  }
+  Schematic {
+    Component {
+      Type ACVoltageSource
+      Name "Vac"
+      Show on
+      Position [75, 210]
+      Direction down
+      Flipped on
+      LabelPosition south
+      Parameter {
+        Variable "V"
+        Value "339.4112549695428"
+        Show off
+      }
+      Parameter {
+        Variable "w"
+        Value "2*pi*50"
+        Show off
+      }
+      Parameter {
+        Variable "phi"
+        Value "0"
+        Show off
+      }
+    }
+    Component {
+      Type Ground
+      Name "GND"
+      Show on
+      Position [590, 355]
+      Direction up
+      Flipped off
+      LabelPosition south
+    }
+    Component {
+      Type Capacitor
+      Name "Cdc"
+      Show on
+      Position [525, 210]
+      Direction down
+      Flipped on
+      LabelPosition south
+      Parameter {
+        Variable "C"
+        Value "0.00204"
+        Show off
+      }
+      Parameter {
+        Variable "v_init"
+        Value "400"
+        Show off
+      }
+    }
+    Component {
+      Type Resistor
+      Name "Rbase"
+      Show on
+      Position [590, 210]
+      Direction down
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "R"
+        Value "27.77777777777778"
+        Show off
+      }
+    }
+    Component {
+      Type Resistor
+      Name "Rstep"
+      Show on
+      Position [665, 165]
+      Direction down
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "R"
+        Value "27.77777777777778"
+        Show off
+      }
+    }
+    Component {
+      Type Switch
+      Name "Load"
+      Show on
+      Position [665, 255]
+      Direction up
+      Flipped on
+      LabelPosition south
+      Parameter {
+        Variable "s_init"
+        Value "0"
+        Show off
+      }
+    }
+    Component {
+      Type Step
+      Name "LoadStep"
+      Show on
+      Position [665, 310]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Time"
+        Value "0.04"
+        Show off
+      }
+      Parameter {
+        Variable "Before"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "After"
+        Value "1"
+        Show off
+      }
+      Parameter {
+        Variable "DataType"
+        Value "10"
+        Show off
+      }
+    }
+    Component {
+      Type Mosfet
+      Name "Q1H"
+      Show on
+      Position [175, 130]
+      Direction down
+      Flipped on
+      LabelPosition south
+      Parameter {
+        Variable "Ron"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "s_init"
+        Value "0"
+        Show off
+      }
+    }
+    Component {
+      Type Diode
+      Name "DQ1H"
+      Show on
+      Position [215, 130]
+      Direction up
+      Flipped on
+      LabelPosition south
+      Parameter {
+        Variable "Vf"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "Ron"
+        Value "0"
+        Show off
+      }
+    }
+    Component {
+      Type Mosfet
+      Name "Q1L"
+      Show on
+      Position [175, 265]
+      Direction down
+      Flipped on
+      LabelPosition south
+      Parameter {
+        Variable "Ron"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "s_init"
+        Value "0"
+        Show off
+      }
+    }
+    Component {
+      Type Diode
+      Name "DQ1L"
+      Show on
+      Position [215, 265]
+      Direction up
+      Flipped on
+      LabelPosition south
+      Parameter {
+        Variable "Vf"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "Ron"
+        Value "0"
+        Show off
+      }
+    }
+    Component {
+      Type Mosfet
+      Name "Q2H"
+      Show on
+      Position [295, 130]
+      Direction down
+      Flipped on
+      LabelPosition south
+      Parameter {
+        Variable "Ron"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "s_init"
+        Value "0"
+        Show off
+      }
+    }
+    Component {
+      Type Diode
+      Name "DQ2H"
+      Show on
+      Position [335, 130]
+      Direction up
+      Flipped on
+      LabelPosition south
+      Parameter {
+        Variable "Vf"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "Ron"
+        Value "0"
+        Show off
+      }
+    }
+    Component {
+      Type Mosfet
+      Name "Q2L"
+      Show on
+      Position [295, 265]
+      Direction down
+      Flipped on
+      LabelPosition south
+      Parameter {
+        Variable "Ron"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "s_init"
+        Value "0"
+        Show off
+      }
+    }
+    Component {
+      Type Diode
+      Name "DQ2L"
+      Show on
+      Position [335, 265]
+      Direction up
+      Flipped on
+      LabelPosition south
+      Parameter {
+        Variable "Vf"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "Ron"
+        Value "0"
+        Show off
+      }
+    }
+    Component {
+      Type Mosfet
+      Name "Q3H"
+      Show on
+      Position [415, 130]
+      Direction down
+      Flipped on
+      LabelPosition south
+      Parameter {
+        Variable "Ron"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "s_init"
+        Value "0"
+        Show off
+      }
+    }
+    Component {
+      Type Diode
+      Name "DQ3H"
+      Show on
+      Position [455, 130]
+      Direction up
+      Flipped on
+      LabelPosition south
+      Parameter {
+        Variable "Vf"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "Ron"
+        Value "0"
+        Show off
+      }
+    }
+    Component {
+      Type Mosfet
+      Name "Q3L"
+      Show on
+      Position [415, 265]
+      Direction down
+      Flipped on
+      LabelPosition south
+      Parameter {
+        Variable "Ron"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "s_init"
+        Value "0"
+        Show off
+      }
+    }
+    Component {
+      Type Diode
+      Name "DQ3L"
+      Show on
+      Position [455, 265]
+      Direction up
+      Flipped on
+      LabelPosition south
+      Parameter {
+        Variable "Vf"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "Ron"
+        Value "0"
+        Show off
+      }
+    }
+    Component {
+      Type Inductor
+      Name "L1"
+      Show on
+      Position [115, 175]
+      Direction left
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "L"
+        Value "0.0004"
+        Show off
+      }
+      Parameter {
+        Variable "i_init"
+        Value "0"
+        Show off
+      }
+    }
+    Component {
+      Type Inductor
+      Name "L2"
+      Show on
+      Position [115, 205]
+      Direction left
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "L"
+        Value "0.0004"
+        Show off
+      }
+      Parameter {
+        Variable "i_init"
+        Value "0"
+        Show off
+      }
+    }
+    Component {
+      Type PlecsProbe
+      Name "Probe_Cdc"
+      Show on
+      Position [60, 400]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Probe {
+        Component "Cdc"
+        Path ""
+        Signals {"Capacitor voltage"}
+      }
+    }
+    Component {
+      Type Function
+      Name "Verror"
+      Show on
+      Position [145, 400]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "f(u)"
+        Value "400-u"
+        Show off
+      }
+    }
+    Component {
+      Type CScript
+      Name "G"
+      Show on
+      Position [230, 400]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "NumInputs"
+        Value "1"
+        Show off
+      }
+      Parameter {
+        Variable "NumOutputs"
+        Value "1"
+        Show off
+      }
+      Parameter {
+        Variable "NumContStates"
+        Value "1"
+        Show off
+      }
+      Parameter {
+        Variable "NumDiscStates"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "NumZCSignals"
+        Value "2"
+        Show off
+      }
+      Parameter {
+        Variable "DirectFeedthrough"
+        Value "1"
+        Show off
+      }
+      Parameter {
+        Variable "Ts"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "Parameters"
+        Value ""
+        Show off
+      }
+      Parameter {
+        Variable "LangStandard"
+        Value "2"
+        Show off
+      }
+      Parameter {
+        Variable "GnuExtensions"
+        Value "2"
+        Show off
+      }
+      Parameter {
+        Variable "RuntimeCheck"
+        Value "2"
+        Show off
+      }
+      Parameter {
+        Variable "Declarations"
+        Value "const double kp = 0.00055, ki = 0.04;\nconst double lower = 0, upper = 0.2;"
+        Show off
+      }
+      Parameter {
+        Variable "StartFcn"
+        Value "ContState(0) = 0.05;"
+        Show off
+      }
+      Parameter {
+        Variable "OutputFcn"
+        Value "const double raw = kp * Input(0) + ContState(0);\nZCSignal(0) = raw - lower;\nZCSignal(1) = raw - upper;\nOutput(0) = raw < lower ? lower : (raw > upper ? upper : raw);"
+        Show off
+      }
+      Parameter {
+        Variable "DerivativeFcn"
+        Value "const double raw = kp * Input(0) + ContState(0);\nconst double dx = ki * Input(0);\nContDeriv(0) = ((raw >= upper && dx > 0) || (raw <= lower && dx < 0)) ? 0 : dx;"
+        Show off
+      }
+    }
+    Component {
+      Type PlecsProbe
+      Name "Probe_Vac"
+      Show on
+      Position [60, 465]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Probe {
+        Component "Vac"
+        Path ""
+        Signals {"Source voltage"}
+      }
+    }
+    Component {
+      Type Constant
+      Name "Zero"
+      Show on
+      Position [225, 485]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Value"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "DataType"
+        Value "10"
+        Show off
+      }
+    }
+    Component {
+      Type SignalMux
+      Name "ReferenceInputs"
+      Show on
+      Position [330, 420]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Width"
+        Value "2"
+        Show off
+      }
+    }
+    Component {
+      Type Function
+      Name "Iref"
+      Show on
+      Position [400, 420]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "f(u)"
+        Value "u[1]*u[2]"
+        Show off
+      }
+    }
+    Component {
+      Type RelationalOperator
+      Name "Cmp3H"
+      Show on
+      Position [350, 480]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Operator"
+        Value "6"
+        Show off
+      }
+    }
+    Component {
+      Type RelationalOperator
+      Name "Cmp3L"
+      Show on
+      Position [350, 530]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Operator"
+        Value "6"
+        Show off
+      }
+    }
+    Component {
+      Type PlecsProbe
+      Name "Probe_L1"
+      Show on
+      Position [60, 655]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Probe {
+        Component "L1"
+        Path ""
+        Signals {"Inductor current"}
+      }
+    }
+    Component {
+      Type SignalMux
+      Name "ErrorInputs1"
+      Show on
+      Position [150, 655]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Width"
+        Value "2"
+        Show off
+      }
+    }
+    Component {
+      Type Function
+      Name "Ierror1"
+      Show on
+      Position [225, 655]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "f(u)"
+        Value "u[1]-u[2]"
+        Show off
+      }
+    }
+    Component {
+      Type CScript
+      Name "PI1"
+      Show on
+      Position [310, 655]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "NumInputs"
+        Value "1"
+        Show off
+      }
+      Parameter {
+        Variable "NumOutputs"
+        Value "1"
+        Show off
+      }
+      Parameter {
+        Variable "NumContStates"
+        Value "1"
+        Show off
+      }
+      Parameter {
+        Variable "NumDiscStates"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "NumZCSignals"
+        Value "2"
+        Show off
+      }
+      Parameter {
+        Variable "DirectFeedthrough"
+        Value "1"
+        Show off
+      }
+      Parameter {
+        Variable "Ts"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "Parameters"
+        Value ""
+        Show off
+      }
+      Parameter {
+        Variable "LangStandard"
+        Value "2"
+        Show off
+      }
+      Parameter {
+        Variable "GnuExtensions"
+        Value "2"
+        Show off
+      }
+      Parameter {
+        Variable "RuntimeCheck"
+        Value "2"
+        Show off
+      }
+      Parameter {
+        Variable "Declarations"
+        Value "const double kp = 0.008, ki = 12;\nconst double lower = -0.5, upper = 0.5;"
+        Show off
+      }
+      Parameter {
+        Variable "StartFcn"
+        Value "ContState(0) = 0;"
+        Show off
+      }
+      Parameter {
+        Variable "OutputFcn"
+        Value "const double raw = kp * Input(0) + ContState(0);\nZCSignal(0) = raw - lower;\nZCSignal(1) = raw - upper;\nOutput(0) = raw < lower ? lower : (raw > upper ? upper : raw);"
+        Show off
+      }
+      Parameter {
+        Variable "DerivativeFcn"
+        Value "const double raw = kp * Input(0) + ContState(0);\nconst double dx = ki * Input(0);\nContDeriv(0) = ((raw >= upper && dx > 0) || (raw <= lower && dx < 0)) ? 0 : dx;"
+        Show off
+      }
+    }
+    Component {
+      Type SignalMux
+      Name "DutyInputs1"
+      Show on
+      Position [400, 655]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Width"
+        Value "3"
+        Show off
+      }
+    }
+    Component {
+      Type Function
+      Name "Duty1"
+      Show on
+      Position [475, 655]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "f(u)"
+        Value "0.0025*u[1]+u[2]-u[3]"
+        Show off
+      }
+    }
+    Component {
+      Type TriangleGenerator
+      Name "Car1"
+      Show on
+      Position [470, 700]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Min"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "Max"
+        Value "1"
+        Show off
+      }
+      Parameter {
+        Variable "f"
+        Value "62500"
+        Show off
+      }
+      Parameter {
+        Variable "DutyCycle"
+        Value "1"
+        Show off
+      }
+      Parameter {
+        Variable "Delay"
+        Value "0"
+        Show off
+      }
+    }
+    Component {
+      Type RelationalOperator
+      Name "Cmp1H"
+      Show on
+      Position [590, 655]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Operator"
+        Value "6"
+        Show off
+      }
+    }
+    Component {
+      Type RelationalOperator
+      Name "Cmp1L"
+      Show on
+      Position [590, 700]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Operator"
+        Value "6"
+        Show off
+      }
+    }
+    Component {
+      Type PlecsProbe
+      Name "Probe_L2"
+      Show on
+      Position [60, 760]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Probe {
+        Component "L2"
+        Path ""
+        Signals {"Inductor current"}
+      }
+    }
+    Component {
+      Type SignalMux
+      Name "ErrorInputs2"
+      Show on
+      Position [150, 760]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Width"
+        Value "2"
+        Show off
+      }
+    }
+    Component {
+      Type Function
+      Name "Ierror2"
+      Show on
+      Position [225, 760]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "f(u)"
+        Value "u[1]-u[2]"
+        Show off
+      }
+    }
+    Component {
+      Type CScript
+      Name "PI2"
+      Show on
+      Position [310, 760]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "NumInputs"
+        Value "1"
+        Show off
+      }
+      Parameter {
+        Variable "NumOutputs"
+        Value "1"
+        Show off
+      }
+      Parameter {
+        Variable "NumContStates"
+        Value "1"
+        Show off
+      }
+      Parameter {
+        Variable "NumDiscStates"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "NumZCSignals"
+        Value "2"
+        Show off
+      }
+      Parameter {
+        Variable "DirectFeedthrough"
+        Value "1"
+        Show off
+      }
+      Parameter {
+        Variable "Ts"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "Parameters"
+        Value ""
+        Show off
+      }
+      Parameter {
+        Variable "LangStandard"
+        Value "2"
+        Show off
+      }
+      Parameter {
+        Variable "GnuExtensions"
+        Value "2"
+        Show off
+      }
+      Parameter {
+        Variable "RuntimeCheck"
+        Value "2"
+        Show off
+      }
+      Parameter {
+        Variable "Declarations"
+        Value "const double kp = 0.008, ki = 12;\nconst double lower = -0.5, upper = 0.5;"
+        Show off
+      }
+      Parameter {
+        Variable "StartFcn"
+        Value "ContState(0) = 0;"
+        Show off
+      }
+      Parameter {
+        Variable "OutputFcn"
+        Value "const double raw = kp * Input(0) + ContState(0);\nZCSignal(0) = raw - lower;\nZCSignal(1) = raw - upper;\nOutput(0) = raw < lower ? lower : (raw > upper ? upper : raw);"
+        Show off
+      }
+      Parameter {
+        Variable "DerivativeFcn"
+        Value "const double raw = kp * Input(0) + ContState(0);\nconst double dx = ki * Input(0);\nContDeriv(0) = ((raw >= upper && dx > 0) || (raw <= lower && dx < 0)) ? 0 : dx;"
+        Show off
+      }
+    }
+    Component {
+      Type SignalMux
+      Name "DutyInputs2"
+      Show on
+      Position [400, 760]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Width"
+        Value "3"
+        Show off
+      }
+    }
+    Component {
+      Type Function
+      Name "Duty2"
+      Show on
+      Position [475, 760]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "f(u)"
+        Value "0.0025*u[1]+u[2]-u[3]"
+        Show off
+      }
+    }
+    Component {
+      Type TriangleGenerator
+      Name "Car2"
+      Show on
+      Position [470, 805]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Min"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "Max"
+        Value "1"
+        Show off
+      }
+      Parameter {
+        Variable "f"
+        Value "62500"
+        Show off
+      }
+      Parameter {
+        Variable "DutyCycle"
+        Value "1"
+        Show off
+      }
+      Parameter {
+        Variable "Delay"
+        Value "8e-06"
+        Show off
+      }
+    }
+    Component {
+      Type RelationalOperator
+      Name "Cmp2H"
+      Show on
+      Position [590, 760]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Operator"
+        Value "6"
+        Show off
+      }
+    }
+    Component {
+      Type RelationalOperator
+      Name "Cmp2L"
+      Show on
+      Position [590, 805]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Operator"
+        Value "6"
+        Show off
+      }
+    }
+    Component {
+      Type Output
+      Name "v_link"
+      Show on
+      Position [875, 395]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Index"
+        Value "1"
+        Show off
+      }
+    }
+    Component {
+      Type Output
+      Name "i_phase1"
+      Show on
+      Position [875, 440]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Index"
+        Value "2"
+        Show off
+      }
+    }
+    Component {
+      Type Output
+      Name "i_phase2"
+      Show on
+      Position [875, 485]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Index"
+        Value "3"
+        Show off
+      }
+    }
+    Component {
+      Type Output
+      Name "i_ref"
+      Show on
+      Position [875, 530]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Index"
+        Value "4"
+        Show off
+      }
+    }
+    Component {
+      Type Output
+      Name "gate1H"
+      Show on
+      Position [875, 575]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Index"
+        Value "5"
+        Show off
+      }
+    }
+    Component {
+      Type Output
+      Name "gate1L"
+      Show on
+      Position [875, 620]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Index"
+        Value "6"
+        Show off
+      }
+    }
+    Component {
+      Type Output
+      Name "gate2H"
+      Show on
+      Position [875, 665]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Index"
+        Value "7"
+        Show off
+      }
+    }
+    Component {
+      Type Output
+      Name "gate2L"
+      Show on
+      Position [875, 710]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Index"
+        Value "8"
+        Show off
+      }
+    }
+    Component {
+      Type Output
+      Name "gate3H"
+      Show on
+      Position [875, 755]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Index"
+        Value "9"
+        Show off
+      }
+    }
+    Component {
+      Type Output
+      Name "gate3L"
+      Show on
+      Position [875, 800]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Index"
+        Value "10"
+        Show off
+      }
+    }
+    Component {
+      Type PlecsProbe
+      Name "Probe_body1H"
+      Show on
+      Position [585, 850]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Probe {
+        Component "DQ1H"
+        Path ""
+        Signals {"Diode conductivity"}
+      }
+    }
+    Component {
+      Type Output
+      Name "body1H"
+      Show on
+      Position [740, 850]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Index"
+        Value "11"
+        Show off
+      }
+    }
+    Component {
+      Type PlecsProbe
+      Name "Probe_body1L"
+      Show on
+      Position [585, 895]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Probe {
+        Component "DQ1L"
+        Path ""
+        Signals {"Diode conductivity"}
+      }
+    }
+    Component {
+      Type Output
+      Name "body1L"
+      Show on
+      Position [740, 895]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Index"
+        Value "12"
+        Show off
+      }
+    }
+    Component {
+      Type PlecsProbe
+      Name "Probe_body2H"
+      Show on
+      Position [585, 940]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Probe {
+        Component "DQ2H"
+        Path ""
+        Signals {"Diode conductivity"}
+      }
+    }
+    Component {
+      Type Output
+      Name "body2H"
+      Show on
+      Position [740, 940]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Index"
+        Value "13"
+        Show off
+      }
+    }
+    Component {
+      Type PlecsProbe
+      Name "Probe_body2L"
+      Show on
+      Position [585, 985]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Probe {
+        Component "DQ2L"
+        Path ""
+        Signals {"Diode conductivity"}
+      }
+    }
+    Component {
+      Type Output
+      Name "body2L"
+      Show on
+      Position [740, 985]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Index"
+        Value "14"
+        Show off
+      }
+    }
+    Component {
+      Type PlecsProbe
+      Name "Probe_body3H"
+      Show on
+      Position [585, 1030]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Probe {
+        Component "DQ3H"
+        Path ""
+        Signals {"Diode conductivity"}
+      }
+    }
+    Component {
+      Type Output
+      Name "body3H"
+      Show on
+      Position [740, 1030]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Index"
+        Value "15"
+        Show off
+      }
+    }
+    Component {
+      Type PlecsProbe
+      Name "Probe_body3L"
+      Show on
+      Position [585, 1075]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Probe {
+        Component "DQ3L"
+        Path ""
+        Signals {"Diode conductivity"}
+      }
+    }
+    Component {
+      Type Output
+      Name "body3L"
+      Show on
+      Position [740, 1075]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Index"
+        Value "16"
+        Show off
+      }
+    }
+    Connection {
+      Type Wire
+      SrcComponent "Rstep"
+      SrcTerminal 1
+      DstComponent "Load"
+      DstTerminal 2
+    }
+    Connection {
+      Type Signal
+      SrcComponent "LoadStep"
+      SrcTerminal 1
+      DstComponent "Load"
+      DstTerminal 3
+    }
+    Connection {
+      Type Wire
+      SrcComponent "Cdc"
+      SrcTerminal 1
+      Points [525, 65]
+      Branch {
+        DstComponent "Rbase"
+        DstTerminal 2
+      }
+      Branch {
+        DstComponent "Rstep"
+        DstTerminal 2
+      }
+      Branch {
+        DstComponent "Q1H"
+        DstTerminal 1
+      }
+      Branch {
+        DstComponent "DQ1H"
+        DstTerminal 2
+      }
+      Branch {
+        DstComponent "Q2H"
+        DstTerminal 1
+      }
+      Branch {
+        DstComponent "DQ2H"
+        DstTerminal 2
+      }
+      Branch {
+        DstComponent "Q3H"
+        DstTerminal 1
+      }
+      Branch {
+        DstComponent "DQ3H"
+        DstTerminal 2
+      }
+    }
+    Connection {
+      Type Wire
+      SrcComponent "GND"
+      SrcTerminal 1
+      Points [525, 330]
+      Branch {
+        DstComponent "Cdc"
+        DstTerminal 2
+      }
+      Branch {
+        DstComponent "Rbase"
+        DstTerminal 1
+      }
+      Branch {
+        DstComponent "Load"
+        DstTerminal 1
+      }
+      Branch {
+        DstComponent "Q1L"
+        DstTerminal 2
+      }
+      Branch {
+        DstComponent "DQ1L"
+        DstTerminal 1
+      }
+      Branch {
+        DstComponent "Q2L"
+        DstTerminal 2
+      }
+      Branch {
+        DstComponent "DQ2L"
+        DstTerminal 1
+      }
+      Branch {
+        DstComponent "Q3L"
+        DstTerminal 2
+      }
+      Branch {
+        DstComponent "DQ3L"
+        DstTerminal 1
+      }
+    }
+    Connection {
+      Type Wire
+      SrcComponent "Vac"
+      SrcTerminal 1
+      Points [75, 155]
+      Branch {
+        DstComponent "L1"
+        DstTerminal 1
+      }
+      Branch {
+        DstComponent "L2"
+        DstTerminal 1
+      }
+    }
+    Connection {
+      Type Wire
+      SrcComponent "L1"
+      SrcTerminal 2
+      Points [175, 200]
+      Branch {
+        DstComponent "Q1H"
+        DstTerminal 2
+      }
+      Branch {
+        DstComponent "Q1L"
+        DstTerminal 1
+      }
+      Branch {
+        DstComponent "DQ1H"
+        DstTerminal 1
+      }
+      Branch {
+        DstComponent "DQ1L"
+        DstTerminal 2
+      }
+    }
+    Connection {
+      Type Wire
+      SrcComponent "L2"
+      SrcTerminal 2
+      Points [295, 200]
+      Branch {
+        DstComponent "Q2H"
+        DstTerminal 2
+      }
+      Branch {
+        DstComponent "Q2L"
+        DstTerminal 1
+      }
+      Branch {
+        DstComponent "DQ2H"
+        DstTerminal 1
+      }
+      Branch {
+        DstComponent "DQ2L"
+        DstTerminal 2
+      }
+    }
+    Connection {
+      Type Wire
+      SrcComponent "Vac"
+      SrcTerminal 2
+      Points [415, 200]
+      Branch {
+        DstComponent "Q3H"
+        DstTerminal 2
+      }
+      Branch {
+        DstComponent "Q3L"
+        DstTerminal 1
+      }
+      Branch {
+        DstComponent "DQ3H"
+        DstTerminal 1
+      }
+      Branch {
+        DstComponent "DQ3L"
+        DstTerminal 2
+      }
+    }
+    Connection {
+      Type Signal
+      SrcComponent "Probe_Cdc"
+      SrcTerminal 1
+      Points [110, 400]
+      Branch {
+        DstComponent "Verror"
+        DstTerminal 1
+      }
+      Branch {
+        DstComponent "v_link"
+        DstTerminal 1
+      }
+    }
+    Connection {
+      Type Signal
+      SrcComponent "Verror"
+      SrcTerminal 2
+      DstComponent "G"
+      DstTerminal 1
+    }
+    Connection {
+      Type Signal
+      SrcComponent "G"
+      SrcTerminal 2
+      DstComponent "ReferenceInputs"
+      DstTerminal 3
+    }
+    Connection {
+      Type Signal
+      SrcComponent "ReferenceInputs"
+      SrcTerminal 1
+      DstComponent "Iref"
+      DstTerminal 1
+    }
+    Connection {
+      Type Signal
+      SrcComponent "Probe_Vac"
+      SrcTerminal 1
+      Points [165, 465]
+      Branch {
+        DstComponent "ReferenceInputs"
+        DstTerminal 2
+      }
+      Branch {
+        DstComponent "Cmp3H"
+        DstTerminal 2
+      }
+      Branch {
+        DstComponent "Cmp3L"
+        DstTerminal 1
+      }
+      Branch {
+        DstComponent "DutyInputs1"
+        DstTerminal 2
+      }
+      Branch {
+        DstComponent "DutyInputs2"
+        DstTerminal 2
+      }
+    }
+    Connection {
+      Type Signal
+      SrcComponent "Zero"
+      SrcTerminal 1
+      Points [270, 485]
+      Branch {
+        DstComponent "Cmp3H"
+        DstTerminal 1
+      }
+      Branch {
+        DstComponent "Cmp3L"
+        DstTerminal 2
+      }
+    }
+    Connection {
+      Type Signal
+      SrcComponent "Cmp3H"
+      SrcTerminal 3
+      Points [450, 480]
+      Branch {
+        DstComponent "Q3H"
+        DstTerminal 3
+      }
+      Branch {
+        DstComponent "DutyInputs1"
+        DstTerminal 3
+      }
+      Branch {
+        DstComponent "DutyInputs2"
+        DstTerminal 3
+      }
+      Branch {
+        DstComponent "gate3H"
+        DstTerminal 1
+      }
+    }
+    Connection {
+      Type Signal
+      SrcComponent "Cmp3L"
+      SrcTerminal 3
+      Points [455, 530]
+      Branch {
+        DstComponent "Q3L"
+        DstTerminal 3
+      }
+      Branch {
+        DstComponent "gate3L"
+        DstTerminal 1
+      }
+    }
+    Connection {
+      Type Signal
+      SrcComponent "Iref"
+      SrcTerminal 2
+      Points [485, 420]
+      Branch {
+        DstComponent "ErrorInputs1"
+        DstTerminal 2
+      }
+      Branch {
+        DstComponent "ErrorInputs2"
+        DstTerminal 2
+      }
+      Branch {
+        DstComponent "i_ref"
+        DstTerminal 1
+      }
+    }
+    Connection {
+      Type Signal
+      SrcComponent "Probe_L1"
+      SrcTerminal 1
+      Points [105, 655]
+      Branch {
+        DstComponent "ErrorInputs1"
+        DstTerminal 3
+      }
+      Branch {
+        DstComponent "i_phase1"
+        DstTerminal 1
+      }
+    }
+    Connection {
+      Type Signal
+      SrcComponent "ErrorInputs1"
+      SrcTerminal 1
+      DstComponent "Ierror1"
+      DstTerminal 1
+    }
+    Connection {
+      Type Signal
+      SrcComponent "Ierror1"
+      SrcTerminal 2
+      DstComponent "PI1"
+      DstTerminal 1
+    }
+    Connection {
+      Type Signal
+      SrcComponent "PI1"
+      SrcTerminal 2
+      DstComponent "DutyInputs1"
+      DstTerminal 4
+    }
+    Connection {
+      Type Signal
+      SrcComponent "DutyInputs1"
+      SrcTerminal 1
+      DstComponent "Duty1"
+      DstTerminal 1
+    }
+    Connection {
+      Type Signal
+      SrcComponent "Duty1"
+      SrcTerminal 2
+      Points [540, 655]
+      Branch {
+        DstComponent "Cmp1H"
+        DstTerminal 1
+      }
+      Branch {
+        DstComponent "Cmp1L"
+        DstTerminal 2
+      }
+    }
+    Connection {
+      Type Signal
+      SrcComponent "Car1"
+      SrcTerminal 1
+      Points [530, 700]
+      Branch {
+        DstComponent "Cmp1H"
+        DstTerminal 2
+      }
+      Branch {
+        DstComponent "Cmp1L"
+        DstTerminal 1
+      }
+    }
+    Connection {
+      Type Signal
+      SrcComponent "Cmp1H"
+      SrcTerminal 3
+      Points [650, 655]
+      Branch {
+        DstComponent "Q1H"
+        DstTerminal 3
+      }
+      Branch {
+        DstComponent "gate1H"
+        DstTerminal 1
+      }
+    }
+    Connection {
+      Type Signal
+      SrcComponent "Cmp1L"
+      SrcTerminal 3
+      Points [650, 700]
+      Branch {
+        DstComponent "Q1L"
+        DstTerminal 3
+      }
+      Branch {
+        DstComponent "gate1L"
+        DstTerminal 1
+      }
+    }
+    Connection {
+      Type Signal
+      SrcComponent "Probe_L2"
+      SrcTerminal 1
+      Points [105, 760]
+      Branch {
+        DstComponent "ErrorInputs2"
+        DstTerminal 3
+      }
+      Branch {
+        DstComponent "i_phase2"
+        DstTerminal 1
+      }
+    }
+    Connection {
+      Type Signal
+      SrcComponent "ErrorInputs2"
+      SrcTerminal 1
+      DstComponent "Ierror2"
+      DstTerminal 1
+    }
+    Connection {
+      Type Signal
+      SrcComponent "Ierror2"
+      SrcTerminal 2
+      DstComponent "PI2"
+      DstTerminal 1
+    }
+    Connection {
+      Type Signal
+      SrcComponent "PI2"
+      SrcTerminal 2
+      DstComponent "DutyInputs2"
+      DstTerminal 4
+    }
+    Connection {
+      Type Signal
+      SrcComponent "DutyInputs2"
+      SrcTerminal 1
+      DstComponent "Duty2"
+      DstTerminal 1
+    }
+    Connection {
+      Type Signal
+      SrcComponent "Duty2"
+      SrcTerminal 2
+      Points [540, 760]
+      Branch {
+        DstComponent "Cmp2H"
+        DstTerminal 1
+      }
+      Branch {
+        DstComponent "Cmp2L"
+        DstTerminal 2
+      }
+    }
+    Connection {
+      Type Signal
+      SrcComponent "Car2"
+      SrcTerminal 1
+      Points [530, 805]
+      Branch {
+        DstComponent "Cmp2H"
+        DstTerminal 2
+      }
+      Branch {
+        DstComponent "Cmp2L"
+        DstTerminal 1
+      }
+    }
+    Connection {
+      Type Signal
+      SrcComponent "Cmp2H"
+      SrcTerminal 3
+      Points [650, 760]
+      Branch {
+        DstComponent "Q2H"
+        DstTerminal 3
+      }
+      Branch {
+        DstComponent "gate2H"
+        DstTerminal 1
+      }
+    }
+    Connection {
+      Type Signal
+      SrcComponent "Cmp2L"
+      SrcTerminal 3
+      Points [650, 805]
+      Branch {
+        DstComponent "Q2L"
+        DstTerminal 3
+      }
+      Branch {
+        DstComponent "gate2L"
+        DstTerminal 1
+      }
+    }
+    Connection {
+      Type Signal
+      SrcComponent "Probe_body1H"
+      SrcTerminal 1
+      DstComponent "body1H"
+      DstTerminal 1
+    }
+    Connection {
+      Type Signal
+      SrcComponent "Probe_body1L"
+      SrcTerminal 1
+      DstComponent "body1L"
+      DstTerminal 1
+    }
+    Connection {
+      Type Signal
+      SrcComponent "Probe_body2H"
+      SrcTerminal 1
+      DstComponent "body2H"
+      DstTerminal 1
+    }
+    Connection {
+      Type Signal
+      SrcComponent "Probe_body2L"
+      SrcTerminal 1
+      DstComponent "body2L"
+      DstTerminal 1
+    }
+    Connection {
+      Type Signal
+      SrcComponent "Probe_body3H"
+      SrcTerminal 1
+      DstComponent "body3H"
+      DstTerminal 1
+    }
+    Connection {
+      Type Signal
+      SrcComponent "Probe_body3L"
+      SrcTerminal 1
+      DstComponent "body3L"
+      DstTerminal 1
+    }
+  }
+}

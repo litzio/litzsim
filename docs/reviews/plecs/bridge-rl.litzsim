@@ -1,0 +1,130 @@
+{
+  "version": 5,
+  "simulation": {
+    "timeStep_s": 1E-05,
+    "stopTime_s": 0.02
+  },
+  "parts": {
+    "G": {
+      "type": "ground",
+      "parameters": {}
+    },
+    "V": {
+      "type": "sine",
+      "parameters": {
+        "internalResistance_ohm": 0.5,
+        "amplitude_V": 100,
+        "frequency_Hz": 50
+      }
+    },
+    "R": {
+      "type": "resistor",
+      "parameters": {
+        "resistance_ohm": 10
+      },
+      "record": {
+        "voltage": true
+      }
+    },
+    "D1": {
+      "type": "diode",
+      "parameters": {},
+      "record": {
+        "current": true
+      }
+    },
+    "D2": {
+      "type": "diode",
+      "parameters": {},
+      "record": {
+        "current": true
+      }
+    },
+    "D3": {
+      "type": "diode",
+      "parameters": {},
+      "record": {
+        "current": true
+      }
+    },
+    "D4": {
+      "type": "diode",
+      "parameters": {},
+      "record": {
+        "current": true
+      }
+    },
+    "L": {
+      "type": "inductor",
+      "parameters": {
+        "initialCurrent_A": 0,
+        "inductance_H": 0.1
+      },
+      "record": {
+        "current": true
+      }
+    }
+  },
+  "nets": {
+    "acPlus": [
+      "V.p",
+      "D1.a",
+      "D3.k"
+    ],
+    "acMinus": [
+      "G.ref",
+      "V.n",
+      "D2.a",
+      "D4.k"
+    ],
+    "dcPlus": [
+      "L.p",
+      "D1.k",
+      "D2.k"
+    ],
+    "dcMinus": [
+      "R.n",
+      "D3.a",
+      "D4.a"
+    ],
+    "load": [
+      "L.n",
+      "R.p"
+    ]
+  },
+  "layout": {
+    "V": {
+      "x": 0,
+      "y": 8
+    },
+    "D1": {
+      "x": 8,
+      "y": 4
+    },
+    "D2": {
+      "x": 15,
+      "y": 4
+    },
+    "D4": {
+      "x": 8,
+      "y": 12
+    },
+    "D3": {
+      "x": 15,
+      "y": 12
+    },
+    "R": {
+      "x": 22,
+      "y": 8,
+      "rotation": 90
+    },
+    "G": {
+      "x": 0,
+      "y": 18
+    },
+    "L": {
+      "x": 22,
+      "y": 2
+    }
+  }
+}

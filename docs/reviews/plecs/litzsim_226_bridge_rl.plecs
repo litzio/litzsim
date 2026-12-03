@@ -1,0 +1,601 @@
+Plecs {
+  Name "litzsim_226_bridge_rl"
+  Version "5.0"
+  CircuitModel "ContStateSpace"
+  StartTime "0"
+  TimeSpan "0.02"
+  Solver "dopri"
+  MaxStep "0.02"
+  InitStep "-1"
+  FixedStep "1e-05"
+  Refine "1"
+  TurnOnThreshold "0"
+  ZCStepSize "1e-9"
+  RelTol "1e-3"
+  AbsTol "-1"
+  InitialState "1"
+  Terminal {
+    Type Output
+    Index "1"
+  }
+  Terminal {
+    Type Output
+    Index "2"
+  }
+  Terminal {
+    Type Output
+    Index "3"
+  }
+  Terminal {
+    Type Output
+    Index "4"
+  }
+  Terminal {
+    Type Output
+    Index "5"
+  }
+  Terminal {
+    Type Output
+    Index "6"
+  }
+  Terminal {
+    Type Output
+    Index "7"
+  }
+  Terminal {
+    Type Output
+    Index "8"
+  }
+  Terminal {
+    Type Output
+    Index "9"
+  }
+  Schematic {
+    Component {
+      Type ACVoltageSource
+      Name "Vac"
+      Show on
+      Position [75, 175]
+      Direction down
+      Flipped on
+      LabelPosition south
+      Parameter {
+        Variable "V"
+        Value "100"
+        Show off
+      }
+      Parameter {
+        Variable "w"
+        Value "2*pi*50"
+        Show off
+      }
+      Parameter {
+        Variable "phi"
+        Value "0"
+        Show off
+      }
+    }
+    Component {
+      Type Resistor
+      Name "Rs"
+      Show on
+      Position [145, 110]
+      Direction left
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "R"
+        Value "0.5"
+        Show off
+      }
+    }
+    Component {
+      Type Diode
+      Name "D1"
+      Show on
+      Position [225, 85]
+      Direction up
+      Flipped on
+      LabelPosition south
+      Parameter {
+        Variable "Vf"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "Ron"
+        Value "0"
+        Show off
+      }
+    }
+    Component {
+      Type Diode
+      Name "D2"
+      Show on
+      Position [340, 85]
+      Direction up
+      Flipped on
+      LabelPosition south
+      Parameter {
+        Variable "Vf"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "Ron"
+        Value "0"
+        Show off
+      }
+    }
+    Component {
+      Type Diode
+      Name "D3"
+      Show on
+      Position [225, 235]
+      Direction up
+      Flipped on
+      LabelPosition south
+      Parameter {
+        Variable "Vf"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "Ron"
+        Value "0"
+        Show off
+      }
+    }
+    Component {
+      Type Diode
+      Name "D4"
+      Show on
+      Position [340, 235]
+      Direction up
+      Flipped on
+      LabelPosition south
+      Parameter {
+        Variable "Vf"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "Ron"
+        Value "0"
+        Show off
+      }
+    }
+    Component {
+      Type Inductor
+      Name "L"
+      Show on
+      Position [425, 125]
+      Direction up
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "L"
+        Value "0.1"
+        Show off
+      }
+      Parameter {
+        Variable "i_init"
+        Value "0"
+        Show off
+      }
+    }
+    Component {
+      Type Resistor
+      Name "R"
+      Show on
+      Position [425, 220]
+      Direction up
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "R"
+        Value "10"
+        Show off
+      }
+    }
+    Component {
+      Type Ground
+      Name "G"
+      Show on
+      Position [360, 185]
+      Direction up
+      Flipped off
+      LabelPosition south
+    }
+    Component {
+      Type PlecsProbe
+      Name "Probe_i_load"
+      Show on
+      Position [585, 45]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Probe {
+        Component "L"
+        Path ""
+        Signals {"Inductor current"}
+      }
+    }
+    Component {
+      Type Output
+      Name "i_load"
+      Show on
+      Position [740, 45]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Index"
+        Value "1"
+        Show off
+      }
+    }
+    Component {
+      Type PlecsProbe
+      Name "Probe_i_d1"
+      Show on
+      Position [585, 90]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Probe {
+        Component "D1"
+        Path ""
+        Signals {"Diode current"}
+      }
+    }
+    Component {
+      Type Output
+      Name "i_d1"
+      Show on
+      Position [740, 90]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Index"
+        Value "2"
+        Show off
+      }
+    }
+    Component {
+      Type PlecsProbe
+      Name "Probe_s_d1"
+      Show on
+      Position [585, 270]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Probe {
+        Component "D1"
+        Path ""
+        Signals {"Diode conductivity"}
+      }
+    }
+    Component {
+      Type Output
+      Name "s_d1"
+      Show on
+      Position [740, 270]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Index"
+        Value "3"
+        Show off
+      }
+    }
+    Component {
+      Type PlecsProbe
+      Name "Probe_i_d2"
+      Show on
+      Position [585, 135]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Probe {
+        Component "D2"
+        Path ""
+        Signals {"Diode current"}
+      }
+    }
+    Component {
+      Type Output
+      Name "i_d2"
+      Show on
+      Position [740, 135]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Index"
+        Value "4"
+        Show off
+      }
+    }
+    Component {
+      Type PlecsProbe
+      Name "Probe_s_d2"
+      Show on
+      Position [585, 315]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Probe {
+        Component "D2"
+        Path ""
+        Signals {"Diode conductivity"}
+      }
+    }
+    Component {
+      Type Output
+      Name "s_d2"
+      Show on
+      Position [740, 315]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Index"
+        Value "5"
+        Show off
+      }
+    }
+    Component {
+      Type PlecsProbe
+      Name "Probe_i_d3"
+      Show on
+      Position [585, 180]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Probe {
+        Component "D3"
+        Path ""
+        Signals {"Diode current"}
+      }
+    }
+    Component {
+      Type Output
+      Name "i_d3"
+      Show on
+      Position [740, 180]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Index"
+        Value "6"
+        Show off
+      }
+    }
+    Component {
+      Type PlecsProbe
+      Name "Probe_s_d3"
+      Show on
+      Position [585, 360]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Probe {
+        Component "D3"
+        Path ""
+        Signals {"Diode conductivity"}
+      }
+    }
+    Component {
+      Type Output
+      Name "s_d3"
+      Show on
+      Position [740, 360]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Index"
+        Value "7"
+        Show off
+      }
+    }
+    Component {
+      Type PlecsProbe
+      Name "Probe_i_d4"
+      Show on
+      Position [585, 225]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Probe {
+        Component "D4"
+        Path ""
+        Signals {"Diode current"}
+      }
+    }
+    Component {
+      Type Output
+      Name "i_d4"
+      Show on
+      Position [740, 225]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Index"
+        Value "8"
+        Show off
+      }
+    }
+    Component {
+      Type PlecsProbe
+      Name "Probe_s_d4"
+      Show on
+      Position [585, 405]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Probe {
+        Component "D4"
+        Path ""
+        Signals {"Diode conductivity"}
+      }
+    }
+    Component {
+      Type Output
+      Name "s_d4"
+      Show on
+      Position [740, 405]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Index"
+        Value "9"
+        Show off
+      }
+    }
+    Connection {
+      Type Wire
+      SrcComponent "Vac"
+      SrcTerminal 1
+      Points [75, 110]
+      DstComponent "Rs"
+      DstTerminal 1
+    }
+    Connection {
+      Type Wire
+      SrcComponent "Rs"
+      SrcTerminal 2
+      Points [225, 160]
+      Branch {
+        DstComponent "D1"
+        DstTerminal 1
+      }
+      Branch {
+        DstComponent "D3"
+        DstTerminal 2
+      }
+    }
+    Connection {
+      Type Wire
+      SrcComponent "Vac"
+      SrcTerminal 2
+      Points [340, 158]
+      Branch {
+        DstComponent "D2"
+        DstTerminal 1
+      }
+      Branch {
+        DstComponent "D4"
+        DstTerminal 2
+      }
+      Branch {
+        DstComponent "G"
+        DstTerminal 1
+      }
+    }
+    Connection {
+      Type Wire
+      SrcComponent "L"
+      SrcTerminal 1
+      Points [340, 40]
+      Branch {
+        DstComponent "D1"
+        DstTerminal 2
+      }
+      Branch {
+        DstComponent "D2"
+        DstTerminal 2
+      }
+    }
+    Connection {
+      Type Wire
+      SrcComponent "L"
+      SrcTerminal 2
+      DstComponent "R"
+      DstTerminal 1
+    }
+    Connection {
+      Type Wire
+      SrcComponent "R"
+      SrcTerminal 2
+      Points [340, 280]
+      Branch {
+        DstComponent "D3"
+        DstTerminal 1
+      }
+      Branch {
+        DstComponent "D4"
+        DstTerminal 1
+      }
+    }
+    Connection {
+      Type Signal
+      SrcComponent "Probe_i_load"
+      SrcTerminal 1
+      DstComponent "i_load"
+      DstTerminal 1
+    }
+    Connection {
+      Type Signal
+      SrcComponent "Probe_i_d1"
+      SrcTerminal 1
+      DstComponent "i_d1"
+      DstTerminal 1
+    }
+    Connection {
+      Type Signal
+      SrcComponent "Probe_s_d1"
+      SrcTerminal 1
+      DstComponent "s_d1"
+      DstTerminal 1
+    }
+    Connection {
+      Type Signal
+      SrcComponent "Probe_i_d2"
+      SrcTerminal 1
+      DstComponent "i_d2"
+      DstTerminal 1
+    }
+    Connection {
+      Type Signal
+      SrcComponent "Probe_s_d2"
+      SrcTerminal 1
+      DstComponent "s_d2"
+      DstTerminal 1
+    }
+    Connection {
+      Type Signal
+      SrcComponent "Probe_i_d3"
+      SrcTerminal 1
+      DstComponent "i_d3"
+      DstTerminal 1
+    }
+    Connection {
+      Type Signal
+      SrcComponent "Probe_s_d3"
+      SrcTerminal 1
+      DstComponent "s_d3"
+      DstTerminal 1
+    }
+    Connection {
+      Type Signal
+      SrcComponent "Probe_i_d4"
+      SrcTerminal 1
+      DstComponent "i_d4"
+      DstTerminal 1
+    }
+    Connection {
+      Type Signal
+      SrcComponent "Probe_s_d4"
+      SrcTerminal 1
+      DstComponent "s_d4"
+      DstTerminal 1
+    }
+  }
+}
