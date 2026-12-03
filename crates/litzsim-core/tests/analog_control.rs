@@ -2170,3 +2170,62 @@ fn product_crosses_comparator_threshold_twice_inside_one_step() {
         }
     }
 }
+
+#[cfg(feature = "kernel-comparison")]
+#[test]
+fn buck_three_crossings_keeps_the_first_rising_edge() {
+    use litzsim_core::solver::{
+        IntegrationMethod::{BackwardEuler, Trapezoidal},
+        simulate_for_method,
+    };
+
+    let mut circuit: Value = serde_json::from_str(include_str!(
+        "../../../examples/buck-analog-open-loop.litzsim"
+    ))
+    .unwrap();
+    circuit["layout"] = json!({});
+    circuit.as_object_mut().unwrap().remove("bends");
+    circuit["simulation"] = json!({"timeStep_s":5e-6, "stopTime_s":150e-6});
+    let parts = &mut circuit["parts"];
+    parts["CAR1"]["parameters"]["frequency_Hz"] = json!(20_000);
+    parts["L1"]["parameters"]["inductance_H"] = json!(500e-6);
+    parts["Q1"]["record"] = json!({"current": true});
+    parts.as_object_mut().unwrap().remove("CMD");
+    parts["Z"] = json!({"type":"constant", "parameters":{"value":0}});
+    parts["M1"] = json!({"type":"multiply", "parameters":{}});
+    parts["M2"] = parts["M1"].clone();
+    for (index, threshold) in [(1, 0.409), (2, 0.4165), (3, 0.424)] {
+        parts[format!("K{index}")] = json!({"type":"constant", "parameters":{"value":threshold}});
+        parts[format!("S{index}")] =
+            json!({"type":"sum", "parameters":{"inputs":"+-", "iconShape":"round"}});
+    }
+    let nets = &mut circuit["nets"];
+    nets["carrier"] = json!(["CAR1.out", "S1.in1", "S2.in1", "S3.in1"]);
+    nets["zero"] = json!(["Z.out", "CMP1.minus"]);
+    nets["command"] = json!(["M2.out", "CMP1.plus"]);
+    for index in 1..=3 {
+        nets[format!("offset{index}")] = json!([format!("K{index}.out"), format!("S{index}.in2")]);
+    }
+    nets["s1"] = json!(["S1.out", "M1.a"]);
+    nets["s2"] = json!(["S2.out", "M1.b"]);
+    nets["s3"] = json!(["S3.out", "M2.b"]);
+    nets["m1"] = json!(["M1.out", "M2.a"]);
+
+    let circuit = document(&circuit);
+    for method in [BackwardEuler, Trapezoidal] {
+        let (wave, _, step, _) = simulate_for_method(&circuit, method, true, |_| false).unwrap();
+        assert_eq!(step.applied_s, 5e-6);
+        let first_rise = gate_edges(&wave, "CMP1_out")
+            .into_iter()
+            .find(|&(_, level)| level == 1.0)
+            .expect("first rising edge")
+            .0;
+        // The 100 ns reference resolves all three roots. The 5 us step must
+        // preserve the first rise at 0.409 of the 50 us carrier period.
+        assert!(
+            (first_rise - 20.450e-6).abs() <= EDGE_TOLERANCE,
+            "{method:?}: first rise at {} us, expected 20.450 us",
+            first_rise * 1e6
+        );
+    }
+}
