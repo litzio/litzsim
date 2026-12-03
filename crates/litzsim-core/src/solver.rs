@@ -1033,11 +1033,14 @@ struct ComparatorEdge {
     difference: f64,
 }
 
+const NONLINEAR_SUBDIVISIONS: usize = 4;
+
 struct EdgeSearch<'a> {
     control: Control<'a>,
     devices: Vec<Device<'a>>,
     system: System,
     differences: Vec<f64>,
+    subdivision_differences: [Vec<f64>; NONLINEAR_SUBDIVISIONS],
 }
 
 impl<'a> EdgeSearch<'a> {
@@ -1046,6 +1049,7 @@ impl<'a> EdgeSearch<'a> {
             control: control.clone(),
             devices: devices.to_vec(),
             system: System::new(size),
+            subdivision_differences: Default::default(),
             differences: vec![0.0; control.comparator_outputs().len()],
         }
     }
@@ -1083,13 +1087,19 @@ impl<'a> EdgeSearch<'a> {
         crossings: &mut Vec<ComparatorEdge>,
         audit: &mut Option<audit::Collector>,
     ) -> Result<f64, Error> {
+        // All comparators see the same accepted circuit and control state in this
+        // search. Each subdivision endpoint already yields every comparator's
+        // difference. Start a fresh set when the interval or state changes.
+        for differences in &mut self.subdivision_differences {
+            differences.clear();
+        }
         let mut earliest = end;
         for (index, &output) in control.comparator_outputs().iter().enumerate() {
             if control.drives_power(output) != physical {
                 continue;
             }
             let divisions = if control.nonlinear_search(output) {
-                4
+                NONLINEAR_SUBDIVISIONS
             } else {
                 1
             };
@@ -1112,8 +1122,17 @@ impl<'a> EdgeSearch<'a> {
                 if same_clock_time(right, left) {
                     continue;
                 }
-                self.evaluate(control, devices, clocks, accepted, right, audit)?;
-                let mut after = old_side(self.differences[index]);
+                let slot = part * NONLINEAR_SUBDIVISIONS / divisions - 1;
+                let difference = if self.subdivision_differences[slot].is_empty() {
+                    self.evaluate(control, devices, clocks, accepted, right, audit)?;
+                    if index + 1 < self.differences.len() {
+                        self.subdivision_differences[slot].clone_from(&self.differences);
+                    }
+                    self.differences[index]
+                } else {
+                    self.subdivision_differences[slot][index]
+                };
+                let mut after = old_side(difference);
                 // A near-zero endpoint can round to either side of a corner.
                 // Classify its outgoing interval with the same strict comparison
                 // and probe time as an accepted boundary.
