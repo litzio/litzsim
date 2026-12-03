@@ -119,7 +119,7 @@ pub(super) struct Plan {
 }
 
 impl<'a> Natural<'a> {
-    pub(super) fn new(devices: &[Device<'a>], size: usize, trapezoidal: bool) -> Self {
+    pub(super) fn new(devices: &[Device<'a>], size: usize, trapezoidal: bool, step: f64) -> Self {
         let dynamic = devices.iter().any(|d| d.storage().is_some());
         let frequency = commutation::single_frequency(devices);
         let multi_source_loop = trapezoidal
@@ -148,7 +148,7 @@ impl<'a> Natural<'a> {
             grid_zero_frequency: frequency.filter(|_| trapezoidal && dynamic),
             multi_source_loop,
             locked_phases: Default::default(),
-            ahead: System::new(size),
+            ahead: System::with_step(size, step),
             scratch: devices.to_vec(),
             departure: Vec::new(),
             rectifying: devices
@@ -1259,7 +1259,7 @@ impl<'a> Natural<'a> {
         let coupled = super::cutsets::requires_coordinates(devices, system.rhs.len());
         search.choices(mode);
         search.f64_iteration();
-        let solve = system.solve_mode(mode, sample, coupled, &mut search);
+        let solve = system.solve_mode(mode, sample, coupled, !accept, &mut search);
         if !coupled
             && let Ok(Some(x)) = &solve
             && super::cutsets::bounds::violated(mode, x)

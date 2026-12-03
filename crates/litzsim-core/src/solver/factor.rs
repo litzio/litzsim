@@ -1,5 +1,5 @@
 //! Binary64 elimination for ordinary (unbounded, unreduced-coordinate) MNA rows.
-use super::{Device, Kind, Sample, audit};
+use super::{Device, Kind, Sample, audit, same_clock_time};
 use std::collections::BTreeMap;
 
 fn row_scale(coefficients: impl Iterator<Item = f64>) -> f64 {
@@ -13,11 +13,20 @@ fn row_scale(coefficients: impl Iterator<Item = f64>) -> f64 {
 
 #[derive(Default)]
 pub(super) struct Cache {
-    modes: BTreeMap<Vec<u64>, Factors>,
+    fixed: BTreeMap<Vec<u64>, Factors>,
+    trial: BTreeMap<Vec<u64>, Factors>,
+    nominal_step: f64,
     key: Vec<u64>,
 }
 
 impl Cache {
+    pub(super) fn with_step(nominal_step: f64) -> Self {
+        Self {
+            nominal_step,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn solve(
         &mut self,
         devices: &[Device],
@@ -42,17 +51,26 @@ impl Cache {
                 self.key.push(u64::from(storage.slope.is_some()));
             }
         }
-        if let Some(factors) = self.modes.get(&self.key) {
+        // Classify grid roundoff as fixed, but keep the exact h bits in the
+        // key. Families differ only in retention, never in the matrix solved.
+        let fixed = sample.h > 0.
+            && same_clock_time(sample.time, sample.interval_start + self.nominal_step);
+        let modes = if fixed {
+            &mut self.fixed
+        } else {
+            &mut self.trial
+        };
+        if let Some(factors) = modes.get(&self.key) {
             factors.apply(rhs);
             return Ok(());
         }
         search.elimination();
         let factors = Factors::build(matrix)?;
         factors.apply(rhs);
-        if self.modes.len() == 32 {
-            self.modes.clear();
+        if modes.len() == 32 {
+            modes.clear();
         }
-        self.modes.insert(self.key.clone(), factors);
+        modes.insert(self.key.clone(), factors);
         Ok(())
     }
 }

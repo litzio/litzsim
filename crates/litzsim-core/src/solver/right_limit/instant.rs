@@ -297,6 +297,59 @@ impl Transfer {
     }
 }
 
+/// The exact rank proof and original rows are shared with the restart
+/// transfer. Only unconstrained storage and isolated zero coordinates have
+/// the same independent update under both discrete companion laws.
+pub(in crate::solver) struct TrialTransfer {
+    pub(in crate::solver) outputs: Vec<TrialForm>,
+    pub(in crate::solver) slopes: Vec<TrialForm>,
+    pub(in crate::solver) fixed_zero: Vec<usize>,
+    original_rows: Vec<InstantRow>,
+}
+
+pub(in crate::solver) type TrialForm = Vec<(usize, f64)>;
+
+impl TrialTransfer {
+    pub(in crate::solver) fn build(devices: &[Device], size: usize) -> Option<Self> {
+        let transfer = Transfer::build(devices, size).ok()?;
+        let fixed_zero = transfer
+            .constraints
+            .iter()
+            .map(|row| {
+                let mut terms = row.iter().enumerate().filter(|(_, c)| !c.is_zero());
+                let (j, _) = terms.next()?;
+                (j != 0 && terms.next().is_none()).then_some(j)
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let float_forms = |forms: Vec<Form>| {
+            forms
+                .into_iter()
+                .map(|form| {
+                    form.0
+                        .into_iter()
+                        .map(|(j, _, q)| Some((j, q.to_f64().filter(|v| v.is_normal())?)))
+                        .collect::<Option<_>>()
+                })
+                .collect::<Option<_>>()
+        };
+        Some(Self {
+            outputs: float_forms(transfer.values)?,
+            slopes: float_forms(transfer.slopes)?,
+            fixed_zero,
+            original_rows: transfer.original_rows,
+        })
+    }
+
+    pub(in crate::solver) fn certifies(&self, values: &[f64], coordinates: &[f64]) -> bool {
+        self.original_rows.iter().all(|row| {
+            audit::certifies_row(
+                row.state.map_or(row.rhs, |j| coordinates[j]),
+                row.terms.iter().map(|&(j, a)| (a, values[j])),
+            )
+        })
+    }
+}
+
 /// Belongs to one assembled physical circuit. Labels and adjustable resistance
 /// are the only mutable coefficients. Storage values are always supplied anew.
 #[derive(Default)]
