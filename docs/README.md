@@ -12,6 +12,7 @@
 | [2상 토템폴 PFC 전류·전압 제어](reviews/totem-pole-current-control.md) | Rust · 검증 기록 | 영교차 전류 인계와 50% → 100% 부하 계단에서 추종 오차·역률·링크 편차와 정착 시간은 얼마인가? |
 | [대표 회로의 연속해 기준](reviews/reference-solver.md) | Rust · 시험 기준 | 브리지 PFC의 THD·역률·리플과 결합 권선·CLLC의 전류·ZVS·충전 전력을 어떤 독립해와 비교하는가? |
 | [엔진 기준 회로 검증 기록](reviews/engine-benchmarks.md) | Rust · 독립 기준해·감사 | 공진 진폭과 소호 시각은 독립해에서 얼마나 벗어나며 예제 감사값은 어떻게 분포하는가? |
+| [대표 회로 실행 안정성 점검](reviews/stability-audit.md) | Rust · 실행 감사 | 기본 예제와 흔한 변형은 두 적분법과 두 간격에서 어디까지 실행되는가? |
 | [Rust 플러그인 아키텍처](spikes/2026-11-26-rust-plugin-architecture.md) | 1차 구현 설계 | 코어를 어떻게 싣고 편집·실행·파형과 로컬 설치를 어떻게 검증하는가? |
 | [샘플 시점(SOC)과 제어 실행](spikes/2026-11-28-sampling-soc.md) | 조사 · 설계 결정 | 센서를 언제 샘플하고 제어를 언제 실행·반영하는가, 다른 도구는 어떻게 다루는가? |
 | [아날로그 제어 기본 전환](spikes/2026-11-30-analog-control.md) | 설계 제안 | 캐리어·비교기로 스위치를 언제 구동하고, 아날로그 PI 벅을 어떻게 검증하는가? |
