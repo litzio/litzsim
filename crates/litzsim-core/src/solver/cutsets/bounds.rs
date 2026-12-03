@@ -36,6 +36,9 @@ impl Bound {
     fn crosses_zero(self) -> bool {
         self.lo <= 0.0 && self.hi >= 0.0
     }
+    fn signed_unit(self) -> bool {
+        self.lo == self.hi && self.value.abs() == 1.
+    }
     pub fn voltage(d: &Device, x: &[Self]) -> Self {
         let at = |n: Node| n.map_or(Self::raw(0.), |i| x[i]);
         at(d.p) + -at(d.n)
@@ -51,10 +54,24 @@ impl Add for Bound {
         if b.zero() {
             return self;
         }
+        // TwoSum gives the sign of the discarded part, including exact
+        // cancellation. Widen only on the side where rounding lost it.
+        let sum = |a: f64, b: f64, upper: bool| {
+            let s = a + b;
+            let bb = s - a;
+            let tail = (a - (s - bb)) + (b - bb);
+            if upper && (!tail.is_finite() || tail > 0.) {
+                s.next_up()
+            } else if !upper && (!tail.is_finite() || tail < 0.) {
+                s.next_down()
+            } else {
+                s
+            }
+        };
         Self {
             value: self.value + b.value,
-            lo: (self.lo + b.lo).next_down(),
-            hi: (self.hi + b.hi).next_up(),
+            lo: sum(self.lo, b.lo, false),
+            hi: sum(self.hi, b.hi, true),
         }
     }
 }
@@ -73,6 +90,12 @@ impl Mul for Bound {
     fn mul(self, b: Self) -> Self {
         if self.zero() || b.zero() {
             return Self::raw(0.);
+        }
+        if self.signed_unit() {
+            return if self.value > 0. { b } else { -b };
+        }
+        if b.signed_unit() {
+            return if b.value > 0. { self } else { -self };
         }
         let p = [
             self.lo * b.lo,
@@ -97,14 +120,23 @@ impl Div for Bound {
                 hi: f64::INFINITY,
             };
         }
-        let mut result = self
-            * Self {
-                value: 1. / b.value,
-                lo: (1. / b.hi).next_down(),
-                hi: (1. / b.lo).next_up(),
-            };
-        result.value = self.value / b.value;
-        result
+        if self.zero() {
+            return self;
+        }
+        if b.signed_unit() {
+            return if b.value > 0. { self } else { -self };
+        }
+        let q = [
+            self.lo / b.lo,
+            self.lo / b.hi,
+            self.hi / b.lo,
+            self.hi / b.hi,
+        ];
+        Self {
+            value: self.value / b.value,
+            lo: q.into_iter().fold(f64::INFINITY, f64::min).next_down(),
+            hi: q.into_iter().fold(f64::NEG_INFINITY, f64::max).next_up(),
+        }
     }
 }
 
@@ -131,19 +163,6 @@ pub(in crate::solver) fn solve(
     let mut matrix = Equations(vec![vec![Bound::default(); n + 1]; n]);
     for d in ds {
         constitutive::assemble(&mut matrix, d, sample);
-        if let Some(history) = &d.winding_history {
-            let storage = d.storage().unwrap();
-            let l = Bound::raw(storage.scale);
-            let h = Bound::raw(sample.h);
-            let current = Bound::enclosing(storage.state);
-            let rhs = if let Some(f) = &history.slope {
-                let slope = super::display(f).map_err(|_| d.branch())?;
-                -(Bound::raw(2.) * l / h) * current + -(l * Bound::enclosing(slope))
-            } else {
-                -(l / h) * current
-            };
-            matrix.rhs(d.branch(), rhs);
-        }
     }
     if search.observes_rows() {
         for (i, row) in matrix.0.iter().enumerate() {
@@ -152,8 +171,39 @@ pub(in crate::solver) fn solve(
             }
             system.rhs[i] = row[n].value;
         }
-        search.snapshot(system);
     }
+    // Change unknowns to i - i0 in each winding column. The two Z*i0
+    // terms cancel algebraically, so their enclosure widths do not pollute
+    // the voltage (and thus the trapezoidal end slope) at small h.
+    let mut offsets = Vec::new();
+    for d in ds.iter().filter(|d| super::winding(d)) {
+        let k = d.branch();
+        let storage = d.storage().unwrap();
+        let (current, slope) = if let Some(history) = &d.winding_history {
+            let slope = history
+                .slope
+                .as_ref()
+                .map(|f| super::display(f).map(Bound::enclosing))
+                .transpose()
+                .map_err(|_| k)?;
+            (Bound::enclosing(storage.state), slope)
+        } else {
+            (Bound::raw(storage.state), storage.slope.map(Bound::raw))
+        };
+        let forcing = slope.map_or_else(Bound::default, |f| -(Bound::raw(storage.scale) * f));
+        if search.observes_rows() {
+            system.rhs[k] = matrix.0[k][k].value * current.value + forcing.value;
+        }
+        matrix.rhs(k, forcing);
+        if let Some(p) = d.p {
+            matrix.0[p][n] = matrix.0[p][n] + -current;
+        }
+        if let Some(q) = d.n {
+            matrix.0[q][n] = matrix.0[q][n] + current;
+        }
+        offsets.push((k, current));
+    }
+    search.snapshot(system);
     for k in 0..n {
         let pivot = (k..n)
             .max_by(|&a, &b| {
@@ -187,13 +237,22 @@ pub(in crate::solver) fn solve(
             b = b + -(*c * *v);
         }
         x[i] = b / row[i];
-        if ![x[i].lo, x[i].value, x[i].hi]
-            .into_iter()
-            .all(f64::is_finite)
+        if !(x[i].lo <= x[i].value && x[i].value <= x[i].hi)
+            || ![x[i].lo, x[i].value, x[i].hi]
+                .into_iter()
+                .all(f64::is_finite)
         {
             return Err(i);
         }
-        system.rhs[i] = x[i].value;
+    }
+    for (k, offset) in offsets {
+        x[k] = x[k] + offset;
+    }
+    for (i, value) in x.iter().enumerate() {
+        if !value.value.is_finite() || !value.lo.is_finite() || !value.hi.is_finite() {
+            return Err(i);
+        }
+        system.rhs[i] = value.value;
     }
     Ok(x)
 }

@@ -293,12 +293,16 @@ fn converter(boost: bool, parallel: bool, initial: f64, weights: &[f64]) -> Valu
 
 #[test]
 fn strict_ccm_winding_steps_need_one_elimination_and_no_exact_candidate() {
-    for boost in [false, true] {
-        let (_, audit) = run(&converter(boost, true, 10., &[1., 2.]), BackwardEuler);
-        let steps = &audit.mode_search.positive_step;
-        assert_eq!(steps.f64_eliminations, steps.solves);
-        assert_eq!(steps.exact_certifications + steps.exact_cache_reuses, 0);
-        assert_eq!(audit.mode_search.trial.exact_certifications, 0);
+    for method in [BackwardEuler, Trapezoidal] {
+        for boost in [false, true] {
+            for parallel in [false, true] {
+                let (_, audit) = run(&converter(boost, parallel, 10., &[1., 2.]), method);
+                let steps = &audit.mode_search.positive_step;
+                assert_eq!(steps.f64_eliminations, steps.solves);
+                assert_eq!(steps.exact_certifications + steps.exact_cache_reuses, 0);
+                assert_eq!(audit.mode_search.trial.exact_certifications, 0);
+            }
+        }
     }
 }
 
