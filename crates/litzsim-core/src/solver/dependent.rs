@@ -271,7 +271,8 @@ impl Reduction {
         for (free, terms) in &self.independent {
             let mut row = vec![S::raw(0.); width];
             for &(i, v) in terms {
-                let c = S::raw(v) * S::raw(ds[i].storage().unwrap().scale);
+                // Normalize the charge equation to volts at the free port.
+                let c = S::raw(v) * capacitance_ratio::<S>(ds, i, *free);
                 for (out, x) in row.iter_mut().zip(&matrix[ds[i].branch()]) {
                     *out = out.clone() + c.clone() * x.clone();
                 }
@@ -282,7 +283,8 @@ impl Reduction {
             let row = &mut matrix[ds[r.pivot].branch()];
             row.fill(S::raw(0.));
             for &(i, v) in &r.caps {
-                row[ds[i].branch()] = S::raw(v) / S::raw(ds[i].storage().unwrap().scale);
+                // The differentiated KVL row has units of amperes.
+                row[ds[i].branch()] = S::raw(v) * capacitance_ratio::<S>(ds, r.pivot, i);
             }
         }
         self.forcing(ds, matrix, derivative, rhs_sign);
@@ -298,9 +300,21 @@ impl Reduction {
         let n = matrix.len();
         for r in &self.rows {
             matrix[ds[r.pivot].branch()][n] = r.sources.iter().fold(S::raw(0.), |sum, &(i, v)| {
-                sum + S::raw(-rhs_sign * v) * derivative(i)
+                sum + S::raw(-rhs_sign * v)
+                    * S::raw(ds[r.pivot].storage().unwrap().scale)
+                    * derivative(i)
             });
         }
+    }
+}
+
+fn capacitance_ratio<S: Scalar>(ds: &[Device], a: usize, b: usize) -> S {
+    let a = ds[a].storage().unwrap().scale;
+    let b = ds[b].storage().unwrap().scale;
+    if a == b {
+        S::raw(1.)
+    } else {
+        S::raw(a) / S::raw(b)
     }
 }
 
