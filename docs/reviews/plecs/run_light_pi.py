@@ -27,20 +27,28 @@ METRICS = ("voltage_mean_V", "voltage_ripple_Vpp", "current_mean_A",
            "current_rms_A", "current_peak_A", "pwm_mean")
 
 
-def prepare_inputs(work, model):
+def prepare_inputs(work, model, *, rated=False, pi_without_zc=False):
     example = CASES["buck_analog_pi"]
     circuit = json.loads(example.read_text(encoding="utf-8"))
-    for part in ("R1", "R2"):
-        circuit["parts"][part]["parameters"]["resistance_ohm"] = 200
-    source = work / "light-pi.litzsim"
+    if not rated:
+        for part in ("R1", "R2"):
+            circuit["parts"][part]["parameters"]["resistance_ohm"] = 200
+    source = work / ("rated-pi.litzsim" if rated else "light-pi.litzsim")
     source.write_text(json.dumps(circuit, indent=2), encoding="utf-8")
 
     basename = "litzsim_226_buck_analog_pi"
     original = (HERE / f"{basename}.plecs").read_text(encoding="ascii")
     text = replace_once(original, f'Name "{basename}"', f'Name "{model.stem}"')
-    for resistance in ("2.5", "5"):
-        text = replace_once(text, f'Variable "R"\n        Value "{resistance}"',
-                            'Variable "R"\n        Value "200"')
+    if not rated:
+        for resistance in ("2.5", "5"):
+            text = replace_once(text, f'Variable "R"\n        Value "{resistance}"',
+                                'Variable "R"\n        Value "200"')
+    if pi_without_zc:
+        # Keep the original output clamp and conditional derivative while
+        # testing the model without its two explicit C-Script events.
+        text = replace_once(text, 'Variable "NumZCSignals"\n        Value "2"',
+                            'Variable "NumZCSignals"\n        Value "0"')
+        text = replace_once(text, r"ZCSignal(0) = raw - lower;\nZCSignal(1) = raw - upper;\n", "")
     # Clone the existing voltage probe, output and signal connection for L1.
     terminal = '  Terminal {\n    Type Output\n    Index "7"\n  }\n'
     text = replace_once(text, "  Schematic {", terminal + "  Schematic {")
@@ -118,6 +126,39 @@ def observe(grid, voltage, current, pwm):
     return np.asarray(rows)
 
 
+def solver_options(grid):
+    return {"Solver": "dopri", "TimeSpan": float(grid[-1]), "Refine": 1, "Timeout": 90,
+            "OutputTimes": grid.tolist(), "OutputTimesOption": "specified"}
+
+
+def recording_grid(settings):
+    stop, step = settings["stopTime_s"], settings["timeStep_s"]
+    grid = np.arange(round(stop / step) + 1) * step
+    grid[-1] = stop
+    return grid
+
+
+def verify_rated(work, model_dir):
+    results = []
+    for candidate, label in ((False, "rated-original"), (True, "rated-pi-without-zc")):
+        model = model_dir / f"litzsim_251_rated_{uuid4().hex}.plecs"
+        _, settings = prepare_inputs(work, model, rated=True, pi_without_zc=candidate)
+        grid = recording_grid(settings)
+        rpc("plecs.load", str(model))
+        try:
+            result = rpc("plecs.simulate", model.stem, {
+                "SolverOpts": {**solver_options(grid), "RelTol": TOLERANCES[0]}})
+            save_plecs_data(work / label, result, grid)
+            results.append(result)
+        finally:
+            rpc("plecs.close", model.stem)
+    # Identical recorded waveforms establish the 1e-4 metric gate and preserve
+    # the original comparison's displayed deltas for any unchanged LitzSim run.
+    if any(not np.array_equal(results[0][key], results[1][key]) for key in ("Time", "Values")):
+        raise ValueError("rated waveforms differ; assess the acceptance criteria before use")
+    print("rated original and candidate: identical recording grids and waveforms", flush=True)
+
+
 def delta(values, reference):
     if values is None or reference is None:
         return None
@@ -135,11 +176,8 @@ def as_list(values):
 
 
 def compare(args, model, source, settings, get_cpu, server):
-    stop, step = settings["stopTime_s"], settings["timeStep_s"]
-    grid = np.arange(round(stop / step) + 1) * step
-    grid[-1] = stop
-    options = {"Solver": "dopri", "TimeSpan": stop, "Refine": 1, "Timeout": 90,
-               "OutputTimes": grid.tolist(), "OutputTimesOption": "specified"}
+    grid = recording_grid(settings)
+    options = solver_options(grid)
     durations = {method: [] for method in METHODS}
     observations = {method: [] for method in METHODS}
     dopri_errors = []
@@ -187,6 +225,7 @@ def compare(args, model, source, settings, get_cpu, server):
     refinement = [delta(new, old) for old, new in zip(references, references[1:])]
     summary = {
         "timing_start": started, "timing_end": stopped,
+        "pi_without_zc": args.pi_without_zc,
         "windows_s": WINDOWS, "metrics": METRICS, "limits_percent": LIMITS.tolist(),
         "dopri_refinement": {
             "relative_tolerances": TOLERANCES,
@@ -223,6 +262,8 @@ def main():
     parser.add_argument("--work", required=True, type=Path, help="fresh output directory")
     parser.add_argument("--be-cli", required=True, type=Path, help="unmodified Release CLI")
     parser.add_argument("--trap-cli", required=True, type=Path, help="method-selection Release CLI")
+    parser.add_argument("--pi-without-zc", action="store_true",
+                        help="verify the rated model before using the PI without explicit zero crossings")
     args = parser.parse_args()
     args.work = args.work.resolve()
     args.be_cli = args.be_cli.resolve(strict=True)
@@ -249,8 +290,10 @@ def main():
         raise ctypes.WinError(ctypes.get_last_error())
     try:
         with TemporaryDirectory(dir=args.work) as tmp:
+            if args.pi_without_zc:
+                verify_rated(args.work, Path(tmp))
             model = Path(tmp) / f"litzsim_251_{uuid4().hex}.plecs"
-            source, settings = prepare_inputs(args.work, model)
+            source, settings = prepare_inputs(args.work, model, pi_without_zc=args.pi_without_zc)
             summary = compare(args, model, source, settings, get_cpu, server)
     finally:
         kernel.CloseHandle(server)
