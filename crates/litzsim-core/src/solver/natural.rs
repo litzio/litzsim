@@ -14,22 +14,12 @@
 //! step from `lo` to `hi` switches the mode.
 use super::commutation::{self, Root, SinePrefix};
 use super::{
-    Clock, Device, Error, Kind, SWITCH_EPSILON, Sample, SearchOutcome, System, audit, rectifiers,
-    right_limit, same_clock_time, solve_edge, solve_sample, solve_selected, switch_sign,
-    within_relative_tie,
+    Clock, Device, Error, Kind, ROOT_TIME_TOLERANCE, SWITCH_EPSILON, Sample, SearchOutcome, System,
+    audit, rectifiers, right_limit, same_clock_time, solve_edge, solve_sample, solve_selected,
+    switch_sign, within_relative_tie,
 };
 use num_traits::Signed;
 use std::collections::{BTreeMap, BTreeSet};
-
-/// Width at which the bracket of a general exit stops narrowing.
-///
-/// The displayed transition must agree with an independent root of the same
-/// discrete margin within 1 ps. Both witnesses enclose that root, so each is
-/// within the bracket width of it. A quarter of the limit leaves the rest
-/// to the rounding of the trial solves near the root and of the reference.
-/// Where adjacent binary64 times are farther apart than this (beyond about
-/// 2000 s), the search stops at that resolution instead.
-const ROOT_TIME_TOLERANCE: f64 = 0.25e-12;
 
 /// How the state at the next boundary is obtained.
 enum Arrival {

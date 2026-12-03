@@ -33,6 +33,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 type Node = Option<usize>; // Ground has no row or column.
 const CLOCK_EPSILON: f64 = 8.0 * f64::EPSILON;
+/// Width used to localize comparison and general commutation roots, in seconds.
+/// A quarter of the 1 ps event-time budget leaves room for rounding.
+pub const ROOT_TIME_TOLERANCE: f64 = 0.25e-12;
 const SWITCH_EPSILON: f64 = 1e-12;
 /// Fraction of the next interval used only to seed the edge topology.
 const EDGE_SETTLE: f64 = 1e-6;
@@ -1158,6 +1161,13 @@ impl<'a> EdgeSearch<'a> {
                     start + MIN_ROOT_INTERVAL
                 };
                 while !same_clock_time(left, right) && right > first_probe {
+                    // Keep resolving brackets that touch either interval boundary.
+                    if right - left <= ROOT_TIME_TOLERANCE
+                        && !same_clock_time(left, start)
+                        && !same_clock_time(right, end)
+                    {
+                        break;
+                    }
                     if candidate <= left || candidate >= right {
                         candidate = left + (right - left) * 0.5;
                         if candidate <= left || candidate >= right {
