@@ -43,11 +43,14 @@ impl Cache {
             }
         }
         if let Some(factors) = self.modes.get(&self.key) {
+            search.factor_cache_hit();
+            search.triangular_substitution();
             factors.apply(rhs);
             return Ok(());
         }
-        search.elimination();
+        search.elimination(sample);
         let factors = Factors::build(matrix)?;
+        search.triangular_substitution();
         factors.apply(rhs);
         if self.modes.len() == 32 {
             self.modes.clear();

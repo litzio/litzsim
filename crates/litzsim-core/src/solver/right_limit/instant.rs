@@ -323,7 +323,9 @@ impl TrapezoidalInstant {
         work.timed(|w| {
             w.f64_solves += 1;
             let (out, delegated) = self.solve(devices, n, sample, event)?;
-            w.exact_solves += u64::from(delegated.is_some());
+            let delegations = u64::from(delegated.is_some());
+            w.exact_solves += delegations;
+            w.exact_delegations += delegations;
             #[cfg(test)]
             if delegated.is_none() {
                 let key: Vec<_> = devices

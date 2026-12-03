@@ -428,8 +428,9 @@ mod tests {
                     make(names[1], Kind::Diode, Some(1), None, Some(4), labels[1]),
                 ];
                 let mut system = System::new(5);
-                let mut audit = Some(audit::Collector::new(&devices, false));
-                for sample in [Sample::step(0.0, 0.0), Sample::step(1e-7, 0.0)] {
+                let step = 1e-7;
+                let mut audit = Some(audit::Collector::new(&devices, false, step));
+                for sample in [Sample::step(0.0, 0.0), Sample::step(step, 0.0)] {
                     solve_sample(
                         &mut devices,
                         &mut system,

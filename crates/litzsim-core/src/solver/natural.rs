@@ -257,6 +257,12 @@ impl<'a> Natural<'a> {
             .flatten()
     }
 
+    pub(super) fn finish_audit(&self, mut collector: audit::Collector) -> audit::Audit {
+        // The final right limit can do work after the last call to arrive.
+        self.work.count_solver_work(&mut collector.work_counters);
+        collector.finish()
+    }
+
     /// This boundary has its own right-limit solve: a localized event or a
     /// witness of a general exit.
     pub(super) fn at_event(&self) -> bool {

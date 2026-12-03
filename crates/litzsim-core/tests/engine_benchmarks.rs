@@ -21,6 +21,36 @@ const BUCK_PERIOD: f64 = 100e-6;
 const BRIDGE_PERIOD: f64 = 1e-3;
 
 #[test]
+fn audit_work_counters_for_three_fixed_steps() {
+    let circuit = json!({
+        "version":5, "layout":{}, "simulation":{"timeStep_s":0.125,"stopTime_s":0.375},
+        "parts":{
+            "G":{"type":"ground","parameters":{}},
+            "V":{"type":"dc","parameters":{"voltage_V":1,"internalResistance_ohm":0}},
+            "R":{"type":"resistor","parameters":{"resistance_ohm":1},"record":{"current":true}}
+        },
+        "nets":{"gnd":["G.ref","V.n","R.n"],"supply":["V.p","R.p"]}
+    });
+    let document = Document::from_bytes(&serde_json::to_vec(&circuit).unwrap()).unwrap();
+    let (_, _, _, audit) = simulate_with_audit(&document, true, |_| false).unwrap();
+    // Startup builds an h=0 factor and delegates certification to the exact
+    // mode search. The first positive step builds the fixed-h factor, and
+    // the remaining two steps reuse it.
+    assert_eq!(
+        serde_json::to_value(audit.unwrap().work_counters).unwrap(),
+        json!({
+            "factorCacheHits": 2,
+            "factorMissesFixedH": 1,
+            "factorMissesTrialH": 1,
+            "triangularSubstitutions": 4,
+            "comparatorTrialSolves": 0,
+            "naturalRootTrialSolves": 0,
+            "exactDelegations": 1
+        })
+    );
+}
+
+#[test]
 fn trapezoidal_startup_certifies_the_instant_current() {
     let document = Document::from_bytes(include_bytes!("instant-kcl.litzsim")).unwrap();
     let (wave, _, _, audit) = simulate_for_method(&document, Trapezoidal, true, |_| false).unwrap();
