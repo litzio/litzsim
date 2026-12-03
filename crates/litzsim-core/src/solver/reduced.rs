@@ -1,6 +1,6 @@
 //! Fixed-mode previews with the same companion laws as the accepting MNA solve.
 use super::right_limit::instant::{TrialForm, TrialTransfer};
-use super::{Device, Kind, Sample, Variable, audit, sine_voltage};
+use super::{Device, Kind, Sample, sine_voltage};
 use nalgebra::{DMatrix, linalg::Schur};
 use std::collections::{BTreeMap, VecDeque};
 
@@ -70,6 +70,14 @@ fn dot(form: &TrialForm, coordinates: &[f64]) -> f64 {
 
 impl Mode {
     fn build(devices: &[Device], size: usize) -> Option<Self> {
+        // The exact transfer constructs angular-frequency coefficients, even
+        // though a preview only needs the supplied source values.
+        if devices
+            .iter()
+            .any(|d| matches!(d.kind, Kind::Sine(_, f) if !(std::f64::consts::TAU * f).is_finite()))
+        {
+            return None;
+        }
         let transfer = TrialTransfer::build(devices, size)?;
         let (mut storage, mut sources) = (Vec::new(), Vec::new());
         let mut width = 1;
@@ -177,23 +185,10 @@ impl Mode {
         // exposed. They also cover zero-dimensional modes.
         values.iter().all(|v| v.is_finite())
             && self.transfer.certifies(values, &self.coordinates)
-            && self.storage.iter().all(|s| {
-                let d = &devices[s.device];
-                let initial = d.storage().unwrap();
-                let rate = match initial.variable {
-                    Variable::Current => d.voltage(values),
-                    Variable::Voltage => values[d.branch()],
-                } / initial.scale;
-                audit::certifies_row(
-                    initial.state,
-                    [
-                        (1., self.coordinates[s.index]),
-                        (-h, rate),
-                        (-h, initial.slope.unwrap_or(0.)),
-                    ]
-                    .into_iter(),
-                )
-            })
+            && self
+                .storage
+                .iter()
+                .all(|s| devices[s.device].certifies_storage_trial(sample, values))
     }
 }
 
@@ -217,6 +212,25 @@ fn solve_schur(t: &DMatrix<f64>, h: f64, rhs: &mut [f64]) {
         } else {
             rhs[j] = above(j) / d;
             end = j;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DMatrix, solve_schur};
+
+    #[test]
+    fn schur_back_substitution_keeps_the_complex_pair_coupled() {
+        let t = DMatrix::from_row_slice(3, 3, &[-2., 7., 5., -3., -2., -2., 0., 0., -1.]);
+        let h = 0.25;
+        let expected = [2., -3., 4.];
+        let mut rhs = std::array::from_fn::<_, 3, _>(|i| {
+            expected[i] - h * (0..3).map(|j| t[(i, j)] * expected[j]).sum::<f64>()
+        });
+        solve_schur(&t, h, &mut rhs);
+        for (actual, expected) in rhs.into_iter().zip(expected) {
+            assert!((actual - expected).abs() < 1e-14);
         }
     }
 }

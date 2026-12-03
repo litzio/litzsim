@@ -196,6 +196,22 @@ impl Device<'_> {
             .filter(|s| s.variable == Variable::Voltage && self.series_resistance == 0.0)
     }
 
+    pub(super) fn certifies_storage_trial(&self, sample: Sample, x: &[f64]) -> bool {
+        let storage = self.storage().expect("trial storage coordinate");
+        let (_, coefficient, history) = storage
+            .companion(sample)
+            .row(storage.state, self.series_resistance);
+        super::audit::certifies_row(
+            history,
+            [
+                (1.0, super::node(x, self.p)),
+                (-1.0, super::node(x, self.n)),
+                (coefficient, x[self.branch()]),
+            ]
+            .into_iter(),
+        )
+    }
+
     pub(super) fn needs_exact_endpoint(&self, sample: Sample, x: &[f64]) -> bool {
         let Some(storage) = self.storage().filter(|s| {
             s.variable == Variable::Voltage && (s.slope.is_some() || self.series_resistance == 0.)
