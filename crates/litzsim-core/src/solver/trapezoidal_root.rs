@@ -588,6 +588,7 @@ fn event(
             position: None,
             tones: vec![],
             right: vec![],
+            sharing: vec![],
             slopes: vec![],
             winding_slopes: vec![],
         };
@@ -729,6 +730,7 @@ pub(in crate::solver) fn trapezoidal_event(
         .filter_map(|(i, (l, r))| (l.conducting != r.conducting).then_some(i))
         .collect();
     root.right = solution.values;
+    root.sharing = solution.sharing;
     root.slopes = solution.slopes;
     root.winding_slopes = solution.winding_slopes;
     Some(root)

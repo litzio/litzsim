@@ -308,6 +308,7 @@ pub(in crate::solver) struct Solution {
     pub(in crate::solver) values: Vec<f64>,
     pub(in crate::solver) slopes: Vec<f64>,
     pub(in crate::solver) winding_slopes: Row,
+    pub(in crate::solver) sharing: Vec<super::sharing::Range>,
 }
 
 impl TrapezoidalInstant {
@@ -452,6 +453,7 @@ impl TrapezoidalInstant {
             values,
             slopes: evaluate(&plan.slopes)?,
             winding_slopes: Vec::new(),
+            sharing: Vec::new(),
         })
     }
 
@@ -553,6 +555,7 @@ fn exact_solution(
         },
         values: system.rhs,
         slopes,
+        sharing: system.sharing,
     })
 }
 

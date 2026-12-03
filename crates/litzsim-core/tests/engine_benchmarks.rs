@@ -73,6 +73,99 @@ fn linear_audit_includes_only_recorded_observation_solves() {
     assert_eq!(full.evaluated_rows, grid.evaluated_rows + 3 * 8);
 }
 
+#[test]
+fn inductive_bridge_reports_the_same_minimum_current_in_sensors_and_waves() {
+    let source = include_str!("../../../docs/reviews/plecs/bridge-rl.litzsim");
+    let mut probed: Value = serde_json::from_str(source).unwrap();
+    probed["parts"]["Probe"] = json!({
+        "type": "currentSensor", "parameters": {"gain": 1}, "record": {"output": true}
+    });
+    let ac = probed["nets"]["acPlus"].as_array_mut().unwrap();
+    ac.retain(|pin| pin != "D1.a");
+    ac.push(json!("Probe.n"));
+    probed["nets"]["probe"] = json!(["Probe.p", "D1.a"]);
+    let original = Document::from_bytes(source.as_bytes()).unwrap();
+    let probed = Document::from_bytes(&serde_json::to_vec(&probed).unwrap()).unwrap();
+
+    for method in [BackwardEuler, Trapezoidal] {
+        let (wave, _, _, audit) = simulate_for_method(&probed, method, true, |_| false).unwrap();
+        let audit = audit.unwrap();
+        assert_eq!(audit.linear_residual.unmeasured_rows, 0);
+        assert!(audit.linear_residual.maximum.as_ref().unwrap().eta <= 1e-12);
+        assert_sign_checked(
+            method,
+            "RL bridge with series probe",
+            &probed,
+            &wave,
+            &audit,
+        );
+        let (plain, _, _, _) = simulate_for_method(&original, method, false, |_| false).unwrap();
+        assert_eq!(wave.rows().last().unwrap()[0], 0.02);
+        let current = channel(&wave, "L_A");
+        let diodes = ["D1_A", "D2_A", "D3_A", "D4_A"].map(|name| channel(&wave, name));
+        let sensor = channel(&wave, "Probe_out");
+        let middle = wave.rows().filter(|row| row[0] == 0.01).last().unwrap();
+        assert!(middle[current] > 0.0);
+        close(middle[sensor], -middle[diodes[0]], 1e-12);
+        for row in wave.rows() {
+            let [d1, d2, d3, d4] = diodes.map(|column| row[column]);
+            close(d1 + d2, row[current], 1e-12);
+            close(d3 + d4, row[current], 1e-12);
+            if [d1, d2, d3, d4].iter().all(|&i| i > 0.0) {
+                let line = 200.0 * (TAU * 50.0 * row[0]).sin();
+                close(d1, (row[current] + line) / 2.0, 1e-12);
+                close(d4, d1, 1e-12);
+                close(d2, (row[current] - line) / 2.0, 1e-12);
+                close(d3, d2, 1e-12);
+            }
+        }
+        let plain_mid = plain.rows().filter(|row| row[0] == 0.01).last().unwrap();
+        close(middle[current], plain_mid[channel(&plain, "L_A")], 1e-12);
+        let share = audit
+            .rectifier_sharing
+            .iter()
+            .find(|share| share.end_s == 0.01)
+            .unwrap();
+        assert!(share.start_s <= share.end_s);
+        assert_eq!(share.branches.len(), 4);
+        for (index, branch) in share.branches.iter().enumerate() {
+            assert_eq!(branch.part_id, format!("D{}", index + 1));
+            close(branch.lower_a.unwrap(), 0.0, 1e-12);
+            close(branch.upper_a.unwrap(), middle[current], 1e-12);
+            close(branch.representative_a, middle[current] / 2.0, 1e-12);
+            close(middle[diodes[index]], branch.representative_a, 1e-12);
+        }
+    }
+}
+
+#[test]
+fn trapezoidal_restart_audits_inductive_bridge_sharing_at_startup() {
+    let mut input: Value = serde_json::from_str(include_str!(
+        "../../../docs/reviews/plecs/bridge-rl.litzsim"
+    ))
+    .unwrap();
+    input["simulation"]["stopTime_s"] = json!(1e-5);
+    input["parts"]["L"]["parameters"]["initialCurrent_A"] = json!(1.0);
+    let document = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
+    let (_, _, _, audit) = simulate_for_method(&document, Trapezoidal, true, |_| false).unwrap();
+    let audit = audit.unwrap();
+    let startup: Vec<_> = audit
+        .rectifier_sharing
+        .iter()
+        .filter(|share| share.start_s == 0.0 && share.end_s == 0.0)
+        .collect();
+    // Both the initial solve and the separate slope restart accept the face.
+    assert_eq!(startup.len(), 2);
+    for share in startup {
+        assert_eq!(share.branches.len(), 4);
+        for branch in &share.branches {
+            assert_eq!(branch.lower_a, Some(0.0));
+            assert_eq!(branch.upper_a, Some(1.0));
+            assert_eq!(branch.representative_a, 0.5);
+        }
+    }
+}
+
 fn channel(wave: &Waveform, name: &str) -> usize {
     wave.channels().iter().position(|c| c.name == name).unwrap()
 }

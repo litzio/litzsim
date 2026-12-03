@@ -11,7 +11,7 @@ struct Path {
 
 pub(super) struct Group(Vec<Path>);
 
-pub(super) fn groups(devices: &[Device<'_>]) -> Vec<Group> {
+fn paths(devices: &[Device<'_>]) -> BTreeMap<(Node, Node), Vec<Path>> {
     let mut incident = BTreeMap::<Node, Vec<usize>>::new();
     for (index, device) in devices.iter().enumerate() {
         if !matches!(device.kind, Kind::Voltmeter) {
@@ -65,9 +65,114 @@ pub(super) fn groups(devices: &[Device<'_>]) -> Vec<Group> {
         }
     }
     paths
-        .into_values()
-        .filter(|paths| paths.len() > 1)
-        .map(Group)
+}
+
+/// Branches whose variation can be a rectifier current or its series probe.
+pub(super) fn current_columns(devices: &[Device<'_>], n: usize) -> (Vec<bool>, Vec<bool>) {
+    let mut physical = vec![false; n];
+    let mut internal = vec![false; n];
+    for path in paths(devices).values().flatten() {
+        let device = &devices[path.device];
+        if device.series_resistance == 0.0 {
+            physical[device.branch()] = true;
+            internal[device.branch()] = true;
+            for &(branch, _, _) in &path.meters {
+                internal[branch] = true;
+            }
+        }
+    }
+    (physical, internal)
+}
+
+/// Remove the redundant KVL rows of a pure ideal-rectifier circulation
+/// in a frozen response. The replacement applies the same squared-current
+/// objective, without counting a series probe a second time.
+pub(super) fn constrain_circulations(devices: &[Device<'_>], rows: &mut [super::right_limit::Row]) {
+    use super::right_limit::{Row, insert};
+    use num_rational::BigRational as Q;
+    use num_traits::{One, Zero};
+
+    let n = rows.len();
+    let (physical, internal) = current_columns(devices, n);
+    let mut basis = vec![None; n];
+    let nodes = devices.iter().filter_map(|d| d.branch).min().unwrap_or(n);
+    let closed = |d: &Device<'_>| {
+        d.branch.is_some_and(|j| internal[j])
+            && (d.driven || d.conducting || matches!(d.kind, Kind::Ammeter))
+    };
+    for i in 0..nodes {
+        let mut kcl = vec![Q::zero(); n];
+        for d in devices.iter().filter(|d| closed(d)) {
+            if d.p == Some(i) {
+                kcl[d.branch()] += Q::one();
+            }
+            if d.n == Some(i) {
+                kcl[d.branch()] -= Q::one();
+            }
+        }
+        insert(&mut basis, kcl);
+    }
+    for j in devices.iter().filter(|d| closed(d)).map(Device::branch) {
+        if basis[j].is_some() {
+            continue;
+        }
+        // The corresponding combination of original short rows vanishes
+        // identically: its coefficients are a circulation of the incidence
+        // matrix. Thus the row at j can be replaced independently of h.
+        let mut row: Row = basis
+            .iter()
+            .zip(&physical)
+            .map(|(r, &count)| {
+                if count {
+                    r.as_ref().map_or_else(Q::zero, |r| -&r[j])
+                } else {
+                    Q::zero()
+                }
+            })
+            .collect();
+        if physical[j] {
+            row[j] = Q::one();
+        }
+        row.push(Q::zero());
+        rows[j] = row;
+    }
+}
+
+pub(super) fn groups(devices: &[Device<'_>]) -> Vec<Group> {
+    let paths = paths(devices);
+    let mut graph = BTreeMap::<Node, Vec<Node>>::new();
+    if paths.values().any(|group| group.len() > 1) {
+        for &(p, n) in paths.keys() {
+            graph.entry(p).or_default().push(n);
+            graph.entry(n).or_default().push(p);
+        }
+    }
+    paths
+        .into_iter()
+        .filter_map(|((p, n), paths)| {
+            if paths.len() < 2 {
+                return None;
+            }
+            // The shortcut is valid when the total on this edge cannot
+            // circulate through other rectifier paths. In a larger cycle the
+            // exact objective must see the individual physical members.
+            let mut pending = vec![p];
+            let mut seen = BTreeSet::from([p]);
+            while let Some(at) = pending.pop() {
+                for &next in &graph[&at] {
+                    if at == p && next == n {
+                        continue;
+                    }
+                    if next == n {
+                        return None;
+                    }
+                    if seen.insert(next) {
+                        pending.push(next);
+                    }
+                }
+            }
+            Some(Group(paths))
+        })
         .collect()
 }
 

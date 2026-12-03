@@ -178,6 +178,7 @@ impl<'a> Natural<'a> {
         system: &mut System,
         sample: Sample,
         event: Option<&Root>,
+        audit: &mut Option<audit::Collector>,
     ) -> Result<(), Error> {
         let solution = self.instant_solver.restart(
             devices,
@@ -189,6 +190,9 @@ impl<'a> Natural<'a> {
         Self::set_slopes(devices, &solution.slopes);
         super::cutsets::restart(devices, &solution.winding_slopes);
         system.rhs = solution.values;
+        if let Some(a) = audit {
+            a.observe_sharing(devices, sample, &solution.sharing, &system.rhs);
+        }
         Ok(())
     }
 
@@ -213,6 +217,7 @@ impl<'a> Natural<'a> {
         devices: &mut [Device<'a>],
         system: &mut System,
         time: f64,
+        audit: &mut Option<audit::Collector>,
     ) -> Result<bool, Error> {
         if !self.trapezoidal || !self.dynamic || strict(devices, &system.rhs) {
             return Ok(false);
@@ -240,6 +245,7 @@ impl<'a> Natural<'a> {
                 system,
                 Sample::step(time, time),
                 origin.as_ref(),
+                audit,
             )?;
         }
         Ok(changed)
@@ -436,7 +442,7 @@ impl<'a> Natural<'a> {
                     None => None,
                 },
             };
-            self.restart_from_accepted_storage(devices, system, limit, anchor.as_ref())?;
+            self.restart_from_accepted_storage(devices, system, limit, anchor.as_ref(), audit)?;
             if let Some(a) = audit {
                 a.observe_instant(devices, &system.rhs, anchor.as_ref(), limit);
             }
@@ -522,12 +528,13 @@ impl<'a> Natural<'a> {
             }
             if let Some(a) = audit {
                 a.observe_instant(devices, &system.rhs, Some(last), limit);
+                a.observe_sharing(devices, limit, &last.sharing, &system.rhs);
             }
         } else {
             return Ok(false);
         }
         system.accept_storage(devices, limit)?;
-        if self.depart_instant(devices, system, time)? {
+        if self.depart_instant(devices, system, time, audit)? {
             visible = true;
             if let Some(a) = audit {
                 a.observe_instant(devices, &system.rhs, self.trap_event(), limit);
@@ -764,7 +771,7 @@ impl<'a> Natural<'a> {
                 // storage, then judge every discrete candidate with it.
                 let at = Sample::step(time, time);
                 if self
-                    .restart_from_accepted_storage(devices, system, at, None)
+                    .restart_from_accepted_storage(devices, system, at, None, audit)
                     .is_err()
                 {
                     devices.clone_from_slice(&self.scratch);
