@@ -1317,21 +1317,36 @@ fn buck_first_extinction_is_the_discrete_root_and_converges() {
 #[test]
 fn examples_accept_only_localized_or_sign_checked_endpoints() {
     let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples");
+    let catalog: Vec<Value> =
+        serde_json::from_str(include_str!("../../../examples/catalog.json")).unwrap();
+    let mut bundled: std::collections::BTreeSet<_> = catalog
+        .iter()
+        .map(|entry| entry["file"].as_str().unwrap())
+        .collect();
+    assert_eq!(bundled.len(), catalog.len());
     let mut ran = 0;
     for entry in std::fs::read_dir(folder).unwrap() {
         let path = entry.unwrap().path();
         if path.extension().is_none_or(|e| e != "litzsim") {
             continue;
         }
-        let doc = Document::from_bytes(&std::fs::read(&path).unwrap()).unwrap();
-        let label = path.file_name().unwrap().to_string_lossy().into_owned();
+        let label = path.file_name().unwrap().to_str().unwrap();
+        let in_catalog = bundled.remove(label);
+        let parsed = Document::from_bytes(&std::fs::read(&path).unwrap());
+        let doc = parsed.unwrap_or_else(|error| panic!("{label}: {error:?}"));
+        if in_catalog {
+            let issues = litzsim_core::layout::layout(&doc).issues;
+            assert!(issues.is_empty(), "{label}: {issues:?}");
+        }
         let (wave, _, _, audit) = simulate_with_audit(&doc, true, |_| false).unwrap();
         let audit = audit.unwrap();
-        assert_sign_checked(BackwardEuler, &label, &doc, &wave, &audit);
+        assert_sign_checked(BackwardEuler, label, &doc, &wave, &audit);
         assert!(audit.commutation.unresolved_intervals.is_empty(), "{label}");
+        close(wave.rows().last().unwrap()[0], doc.stop_time_s(), 1e-15);
         ran += 1;
     }
-    assert_eq!(ran, 12);
+    assert_eq!(ran, 21);
+    assert!(bundled.is_empty(), "missing catalog files: {bundled:?}");
 }
 
 fn extinctions(wave: &Waveform, name: &str) -> Vec<f64> {

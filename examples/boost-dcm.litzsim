@@ -1,0 +1,134 @@
+{
+  "version": 5,
+  "simulation": {
+    "timeStep_s": 1e-07,
+    "stopTime_s": 6e-05
+  },
+  "parts": {
+    "V1": {
+      "type": "dc",
+      "parameters": {
+        "voltage_V": 48
+      }
+    },
+    "R1": {
+      "type": "resistor",
+      "parameters": {
+        "resistance_ohm": 120
+      }
+    },
+    "C1": {
+      "type": "capacitor",
+      "parameters": {
+        "capacitance_F": 1e-05,
+        "initialVoltage_V": 72,
+        "esr_ohm": 0
+      }
+    },
+    "GND": {
+      "type": "ground",
+      "parameters": {}
+    },
+    "VC": {
+      "type": "voltmeter",
+      "parameters": {}
+    },
+    "Q1": {
+      "type": "nmos",
+      "parameters": {}
+    },
+    "D1": {
+      "type": "diode",
+      "parameters": {}
+    },
+    "PWM": {
+      "type": "pwm",
+      "parameters": {
+        "frequency_Hz": 100000,
+        "duty": 0.27
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "L1": {
+      "type": "inductor",
+      "parameters": {
+        "inductance_H": 1.5e-05,
+        "initialCurrent_A": 0
+      },
+      "record": {
+        "current": true
+      }
+    }
+  },
+  "nets": {
+    "input": [
+      "V1.p",
+      "L1.p"
+    ],
+    "gate": [
+      "PWM.out",
+      "Q1.g"
+    ],
+    "sw": [
+      "Q1.d",
+      "D1.a",
+      "L1.n"
+    ],
+    "output": [
+      "C1.p",
+      "R1.p",
+      "VC.p",
+      "D1.k"
+    ],
+    "ground": [
+      "GND.ref",
+      "V1.n",
+      "Q1.s",
+      "C1.n",
+      "R1.n",
+      "VC.n"
+    ]
+  },
+  "layout": {
+    "V1": {
+      "x": 0,
+      "y": 8
+    },
+    "L1": {
+      "x": 8,
+      "y": 2
+    },
+    "PWM": {
+      "x": 9,
+      "y": 9
+    },
+    "Q1": {
+      "x": 16,
+      "y": 9
+    },
+    "D1": {
+      "x": 22,
+      "y": 2,
+      "rotation": 90
+    },
+    "C1": {
+      "x": 28,
+      "y": 9
+    },
+    "R1": {
+      "x": 35,
+      "y": 9,
+      "rotation": 90
+    },
+    "VC": {
+      "x": 42,
+      "y": 9
+    },
+    "GND": {
+      "x": 16,
+      "y": 16
+    }
+  }
+}

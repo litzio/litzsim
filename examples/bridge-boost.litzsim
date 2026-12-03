@@ -1,0 +1,172 @@
+{
+  "version": 5,
+  "layout": {
+    "VAC": {
+      "x": 0,
+      "y": 8
+    },
+    "D1": {
+      "x": 7,
+      "y": 4
+    },
+    "D2": {
+      "x": 14,
+      "y": 4
+    },
+    "D3": {
+      "x": 7,
+      "y": 12
+    },
+    "D4": {
+      "x": 14,
+      "y": 12
+    },
+    "LB": {
+      "x": 20,
+      "y": 2
+    },
+    "QB": {
+      "x": 26,
+      "y": 8
+    },
+    "PWM": {
+      "x": 20,
+      "y": 8
+    },
+    "DB": {
+      "x": 31,
+      "y": 2,
+      "rotation": 90
+    },
+    "CO": {
+      "x": 37,
+      "y": 8
+    },
+    "RO": {
+      "x": 44,
+      "y": 8,
+      "rotation": 90
+    },
+    "GND": {
+      "x": 26,
+      "y": 17
+    }
+  },
+  "simulation": {
+    "timeStep_s": 1e-06,
+    "stopTime_s": 0.001
+  },
+  "parts": {
+    "GND": {
+      "type": "ground",
+      "parameters": {}
+    },
+    "VAC": {
+      "type": "sine",
+      "parameters": {
+        "amplitude_V": 100,
+        "frequency_Hz": 50
+      }
+    },
+    "D1": {
+      "type": "diode",
+      "parameters": {}
+    },
+    "D2": {
+      "type": "diode",
+      "parameters": {}
+    },
+    "D3": {
+      "type": "diode",
+      "parameters": {}
+    },
+    "D4": {
+      "type": "diode",
+      "parameters": {}
+    },
+    "LB": {
+      "type": "inductor",
+      "parameters": {
+        "inductance_H": 0.001,
+        "initialCurrent_A": 0
+      },
+      "record": {
+        "current": true
+      }
+    },
+    "QB": {
+      "type": "nmos",
+      "parameters": {}
+    },
+    "DB": {
+      "type": "diode",
+      "parameters": {},
+      "record": {
+        "current": true
+      }
+    },
+    "CO": {
+      "type": "capacitor",
+      "parameters": {
+        "capacitance_F": 0.0001,
+        "initialVoltage_V": 100,
+        "esr_ohm": 0
+      },
+      "record": {
+        "voltage": true
+      }
+    },
+    "RO": {
+      "type": "resistor",
+      "parameters": {
+        "resistance_ohm": 200.0
+      }
+    },
+    "PWM": {
+      "type": "pwm",
+      "parameters": {
+        "frequency_Hz": 20000.0,
+        "duty": 0.5
+      }
+    }
+  },
+  "nets": {
+    "acl": [
+      "VAC.p",
+      "D1.a",
+      "D3.k"
+    ],
+    "acn": [
+      "VAC.n",
+      "D2.a",
+      "D4.k"
+    ],
+    "rp": [
+      "D1.k",
+      "D2.k",
+      "LB.p"
+    ],
+    "sw": [
+      "LB.n",
+      "QB.d",
+      "DB.a"
+    ],
+    "out": [
+      "DB.k",
+      "CO.p",
+      "RO.p"
+    ],
+    "neg": [
+      "D3.a",
+      "D4.a",
+      "QB.s",
+      "CO.n",
+      "RO.n",
+      "GND.ref"
+    ],
+    "gate": [
+      "PWM.out",
+      "QB.g"
+    ]
+  }
+}
