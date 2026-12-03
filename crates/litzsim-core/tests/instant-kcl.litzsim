@@ -1,0 +1,27 @@
+{
+  "version": 5,
+  "layout": {},
+  "bends": {},
+  "simulation": {"timeStep_s": 1e-9, "stopTime_s": 2e-9},
+  "parts": {
+    "G": {"type": "ground", "parameters": {}},
+    "V1": {"type": "dc", "parameters": {"voltage_V": 24}},
+    "V2": {"type": "dc", "parameters": {"voltage_V": 0.00001}},
+    "C": {
+      "type": "capacitor",
+      "parameters": {"initialVoltage_V": 24, "capacitance_F": 0.001, "esr_ohm": 0},
+      "record": {"current": true}
+    },
+    "R": {
+      "type": "resistor",
+      "parameters": {"resistance_ohm": 0.0001},
+      "record": {"voltage": true, "current": true}
+    }
+  },
+  "nets": {
+    "ground": ["G.ref", "V1.n", "R.n"],
+    "cell": ["V1.p", "V2.n"],
+    "top": ["V2.p", "C.p"],
+    "shunt": ["C.n", "R.p"]
+  }
+}

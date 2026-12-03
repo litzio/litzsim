@@ -1,4 +1,4 @@
-use super::{Device, Kind, Q, Row, Sample};
+use super::{Device, ExactRows, Kind, Q, Row, Sample};
 use num_traits::{One, Signed, ToPrimitive, Zero};
 use serde::{Deserialize, Serialize};
 
@@ -83,7 +83,7 @@ impl FloatRows {
 
     pub(in crate::solver) fn uncertified_row(&self, x: &[f64]) -> Option<usize> {
         self.readings(x)
-            .position(|(_, reading)| reading.is_none_or(|r| r.eta > 1e-12))
+            .position(|(_, reading)| !certified(reading))
     }
 }
 
@@ -144,22 +144,12 @@ impl Linear {
             self.pending.unmeasured += x.len() as u64;
             return;
         };
-        let x: Row = x
-            .iter()
-            .map(|&v| Q::from_float(v).expect("finite accepted solution"))
-            .collect();
-        for (index, (row, b)) in rows.matrix.iter().zip(&rows.rhs).enumerate() {
-            let pairs = row
-                .iter()
-                .zip(&x)
-                .filter(|(a, x)| !a.is_zero() && !x.is_zero());
-            self.observe(
-                index,
-                devices,
-                sample,
-                row.iter().position(|c| !c.is_zero()),
-                exact_measure(b, pairs.map(|(a, x)| a * x)),
-            );
+        let Some(x) = rational_values(x) else {
+            self.pending.unmeasured += x.len() as u64;
+            return;
+        };
+        for (index, (first_term, reading)) in exact_readings(&rows, &x).enumerate() {
+            self.observe(index, devices, sample, first_term, reading);
         }
     }
 
@@ -300,6 +290,44 @@ fn measure(b: f64, pairs: impl Iterator<Item = (f64, f64)> + Clone) -> Option<Re
         .map(|(a, x)| Some(Q::from_float(a)? * Q::from_float(x)?))
         .collect::<Option<Row>>()?;
     exact_measure(&b, terms.into_iter())
+}
+
+fn certified(reading: Option<Reading>) -> bool {
+    reading.is_some_and(|r| r.eta <= 1e-12)
+}
+
+pub(in crate::solver) fn certifies_row(
+    b: f64,
+    pairs: impl Iterator<Item = (f64, f64)> + Clone,
+) -> bool {
+    certified(measure(b, pairs))
+}
+
+fn rational_values(x: &[f64]) -> Option<Row> {
+    x.iter().map(|&v| Q::from_float(v)).collect()
+}
+
+fn exact_readings<'a>(
+    rows: &'a ExactRows,
+    x: &'a Row,
+) -> impl Iterator<Item = (Option<usize>, Option<Reading>)> + 'a {
+    rows.matrix.iter().zip(&rows.rhs).map(move |(row, b)| {
+        let pairs = row
+            .iter()
+            .zip(x)
+            .filter(|(a, x)| !a.is_zero() && !x.is_zero());
+        (
+            row.iter().position(|c| !c.is_zero()),
+            exact_measure(b, pairs.map(|(a, x)| a * x)),
+        )
+    })
+}
+
+pub(super) fn uncertified_exact_row(rows: &ExactRows, x: &[f64]) -> Option<usize> {
+    let Some(x) = rational_values(x) else {
+        return Some(0);
+    };
+    exact_readings(rows, &x).position(|(_, reading)| !certified(reading))
 }
 
 #[cfg(test)]

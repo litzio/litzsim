@@ -5,7 +5,7 @@
 use super::{
     Dynamics, Node, Q, Row, Sample, System, assemble_exact, dot, exact, insert, subtract, zero,
 };
-use crate::solver::{Device, Kind, switch_sign};
+use crate::solver::{Device, Kind, audit, switch_sign};
 use crate::solver::{SWITCH_EPSILON, Variable, sine_voltage};
 use num_traits::{One, ToPrimitive, Zero};
 use std::collections::BTreeMap;
@@ -18,6 +18,7 @@ pub(in crate::solver) enum Delegate {
     Margin,
     Forbidden,
     Precision,
+    Residual,
 }
 
 #[derive(Clone, Copy)]
@@ -126,10 +127,54 @@ impl Interval {
 }
 
 struct Transfer {
+    original_rows: Vec<InstantRow>,
     constraints: Vec<Row>,
     values: Vec<Form>,
     slopes: Vec<Form>,
     margins: Vec<Form>,
+}
+
+struct InstantRow {
+    terms: Vec<(usize, f64)>,
+    rhs: f64,
+    state: Option<usize>,
+}
+
+impl InstantRow {
+    fn new(row: &[Q], n: usize) -> Result<Self, Delegate> {
+        // An original branch RHS is either constant or a single held
+        // coordinate. Elimination has not combined any of these rows.
+        let mut state = None;
+        for (j, value) in row[n + 1..]
+            .iter()
+            .enumerate()
+            .filter(|(_, q)| !q.is_zero())
+        {
+            if *value != -Q::one() || state.replace(j + 1).is_some() || !row[n].is_zero() {
+                return Err(Delegate::Precision);
+            }
+        }
+        let finite = |q: &Q| {
+            q.to_f64()
+                .filter(|x| x.is_finite())
+                .ok_or(Delegate::Precision)
+        };
+        Ok(Self {
+            terms: row[..n]
+                .iter()
+                .enumerate()
+                .filter(|(_, q)| !q.is_zero())
+                .map(|(j, q)| Ok((j, finite(q)?)))
+                .collect::<Result<_, _>>()?,
+            rhs: -finite(&row[n])?,
+            state,
+        })
+    }
+
+    fn certified(&self, values: &[f64], z: &[Interval]) -> bool {
+        let rhs = self.state.map_or(Ok(self.rhs), |j| z[j].midpoint());
+        rhs.is_ok_and(|b| audit::certifies_row(b, self.terms.iter().map(|&(j, a)| (a, values[j]))))
+    }
 }
 
 impl Transfer {
@@ -139,6 +184,10 @@ impl Transfer {
         let width = n + dynamics.initial.len();
         let mut equations = vec![zero(width); n];
         assemble_exact(&mut equations, devices, sample, Some(&dynamics));
+        let original_rows = equations
+            .iter()
+            .map(|row| InstantRow::new(row, n))
+            .collect::<Result<_, _>>()?;
         let mut basis = vec![None; width];
         for row in equations {
             insert(&mut basis, row);
@@ -236,6 +285,7 @@ impl Transfer {
             }
         }
         Ok(Self {
+            original_rows,
             constraints,
             margins,
             slopes,
@@ -390,8 +440,16 @@ impl TrapezoidalInstant {
                 .map(|form| form.output(&z, exact_state))
                 .collect::<Result<Vec<_>, _>>()
         };
+        let values = evaluate(&plan.values)?;
+        if !plan
+            .original_rows
+            .iter()
+            .all(|row| row.certified(&values, &z))
+        {
+            return Err(Delegate::Residual);
+        }
         Ok(Solution {
-            values: evaluate(&plan.values)?,
+            values,
             slopes: evaluate(&plan.slopes)?,
             winding_slopes: Vec::new(),
         })
@@ -409,7 +467,32 @@ impl TrapezoidalInstant {
         assert_eq!(sample.h, 0.0);
         match self.candidate(devices, n, sample.time, event) {
             Ok(solution) => Ok((solution, None)),
-            Err(reason) => Ok((exact_solution(devices, n, sample, event)?, Some(reason))),
+            Err(reason) => {
+                let solution = exact_solution(devices, n, sample, event)?;
+                if let Some(row) = audit::ExactRows::instant(devices, n, sample, event)
+                    .uncertified_row(&solution.values)
+                {
+                    let mut parts: Vec<_> = devices
+                        .iter()
+                        .filter(|d| d.branch == Some(row) || d.p == Some(row) || d.n == Some(row))
+                        .map(|d| d.id)
+                        .collect();
+                    if parts.is_empty() {
+                        parts.extend(devices.iter().map(|d| d.id));
+                    }
+                    let mut error = crate::solver::Error::new(
+                        "insufficientPrecision",
+                        format!(
+                            "Unable to certify instantaneous row {row} at {} s: {}",
+                            sample.time,
+                            parts.join(", ")
+                        ),
+                    );
+                    error.target_id = parts.first().map(|id| (*id).into());
+                    return Err(error);
+                }
+                Ok((solution, Some(reason)))
+            }
         }
     }
 }

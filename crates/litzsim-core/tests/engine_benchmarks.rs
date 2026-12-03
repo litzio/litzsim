@@ -21,6 +21,28 @@ const BUCK_PERIOD: f64 = 100e-6;
 const BRIDGE_PERIOD: f64 = 1e-3;
 
 #[test]
+fn trapezoidal_startup_certifies_the_instant_current() {
+    let document = Document::from_bytes(include_bytes!("instant-kcl.litzsim")).unwrap();
+    let (wave, _, _, audit) = simulate_for_method(&document, Trapezoidal, true, |_| false).unwrap();
+    let audit = audit.unwrap();
+    let maximum = audit.linear_residual.maximum.unwrap();
+    assert!(maximum.eta <= 1e-12, "{maximum:?}");
+    assert_eq!(audit.linear_residual.unmeasured_rows, 0);
+    let initial = wave.rows().next().unwrap();
+    assert_eq!(initial[0], 0.0);
+    close(initial[channel(&wave, "C_A")], 0.1, 1e-12);
+    close(
+        initial[channel(&wave, "R_A")],
+        initial[channel(&wave, "C_A")],
+        1e-12,
+    );
+    assert_eq!(audit.commutation.work.event_limit.exact_solves, 1);
+    let (without_audit, _, _, _) =
+        simulate_for_method(&document, Trapezoidal, false, |_| false).unwrap();
+    assert_eq!(initial, without_audit.rows().next().unwrap());
+}
+
+#[test]
 fn short_observation_step_keeps_the_source_voltage() {
     let document = Document::from_bytes(OBSERVED_BUCK.as_bytes()).unwrap();
     let (wave, _, _, audit) = simulate_with_audit(&document, true, |_| false).unwrap();

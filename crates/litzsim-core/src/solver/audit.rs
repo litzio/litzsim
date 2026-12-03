@@ -4,8 +4,8 @@ use crate::circuit::RecordQuantity;
 use num_rational::BigRational as Q;
 mod linear;
 
-pub(super) use linear::FloatRows;
 use linear::Linear;
+pub(super) use linear::{FloatRows, certifies_row};
 pub use linear::{LinearResidual, LinearStatus, ResidualMaximum, ResidualUnit};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -339,16 +339,11 @@ impl Collector {
         root: Option<&super::commutation::Root>,
         sample: Sample,
     ) {
-        use super::constitutive::{Dynamics, assemble_exact};
-        let n = x.len();
-        let model = Dynamics::at(devices, n, sample, root);
-        let mut matrix = vec![vec![Q::from_integer(0.into()); n + model.initial.len()]; n];
-        assemble_exact(&mut matrix, devices, sample, Some(&model));
         self.linear.begin();
         self.linear.exact(
             devices,
             sample,
-            Some(ExactRows::new(&matrix, &model.initial, n)),
+            Some(ExactRows::instant(devices, x.len(), sample, root)),
             x,
         );
     }
@@ -484,6 +479,23 @@ pub(super) struct ExactRows {
 }
 
 impl ExactRows {
+    pub(in crate::solver) fn instant(
+        devices: &[Device<'_>],
+        n: usize,
+        sample: Sample,
+        root: Option<&super::commutation::Root>,
+    ) -> Self {
+        use super::constitutive::{Dynamics, assemble_exact};
+        let model = Dynamics::at(devices, n, sample, root);
+        let mut matrix = vec![vec![Q::from_integer(0.into()); n + model.initial.len()]; n];
+        assemble_exact(&mut matrix, devices, sample, Some(&model));
+        Self::new(&matrix, &model.initial, n)
+    }
+
+    pub(in crate::solver) fn uncertified_row(&self, x: &[f64]) -> Option<usize> {
+        linear::uncertified_exact_row(self, x)
+    }
+
     pub(super) fn new(rows: &[Row], state: &[Q], n: usize) -> Self {
         Self {
             matrix: rows.iter().map(|row| row[..n].to_vec()).collect(),
