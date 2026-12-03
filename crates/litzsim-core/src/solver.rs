@@ -424,6 +424,23 @@ fn simulate_kernel(
                 }
             }
         }
+        let timed_edge = time != 0.0
+            && timed_switches
+                .iter()
+                .any(|switch| same_clock_time(switch.at, time));
+        // Keep the certified left mode and its incoming history available until
+        // the controller has decided whether there is a physical command.
+        let command_history = if trapezoidal
+            && (timed_edge || active_control || !clocks.is_empty())
+            && natural.trap_event().is_none()
+        {
+            system
+                .voltage_modes
+                .get(&devices, size, sample)
+                .map(|plan| commutation::CommandHistory::new(&devices, sample, plan))
+        } else {
+            None
+        };
         system.accept_storage(&mut devices, sample)?;
         if time == 0.
             && natural.depart_instant(&mut devices, &mut system, time)?
@@ -504,10 +521,6 @@ fn simulate_kernel(
         if record && time == 0.0 {
             push_row(&mut wave, &devices, &probes, control.as_ref(), time, x)?;
         }
-        let timed_edge = time != 0.0
-            && timed_switches
-                .iter()
-                .any(|switch| same_clock_time(switch.at, time));
         let fixed_edge_at_stop = at_stop
             && clocks
                 .iter()
@@ -577,6 +590,7 @@ fn simulate_kernel(
             time,
             next,
             switching,
+            command_history,
             &mut audit,
         )?;
         let record_right = if changed {

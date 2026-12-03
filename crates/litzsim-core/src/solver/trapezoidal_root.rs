@@ -577,6 +577,7 @@ fn event(
             hi,
             display_time: float(&t),
             elapsed: mid,
+            sources: vec![],
             rounded_branches: vec![],
             left,
             branches: vec![],

@@ -278,6 +278,82 @@ pub(super) fn single_frequency(ds: &[Device<'_>]) -> Option<f64> {
     }
     freq
 }
+/// Replay a positive left interval only when rounding its capacitor voltages
+/// separately has lost an equality required by the instantaneous solve.
+pub(super) struct CommandHistory<'a> {
+    devices: Vec<Device<'a>>,
+    sample: Sample,
+    plan: std::sync::Arc<super::dependent::Reduction>,
+}
+
+impl<'a> CommandHistory<'a> {
+    pub(super) fn new(
+        devices: &[Device<'a>],
+        sample: Sample,
+        plan: std::sync::Arc<super::dependent::Reduction>,
+    ) -> Self {
+        Self {
+            devices: devices.to_vec(),
+            sample,
+            plan,
+        }
+    }
+    pub(super) fn anchor(
+        self,
+        held: &[Device],
+        n: usize,
+        origin: Option<&Root>,
+        work: &mut Work,
+    ) -> Result<Option<Root>, super::Error> {
+        let time = self.sample.time;
+        if self.plan.conflict(held, time, None).is_none() && origin.is_none() {
+            return Ok(None);
+        }
+        work.timed(|w| {
+            w.exact_solves += 1;
+            let left = trial_from(&self.devices, n, self.sample, origin).ok_or_else(|| {
+                super::Error::new(
+                    "insufficientPrecision",
+                    "Unable to restore capacitor charge at the commanded edge",
+                )
+            })?;
+            let sources = self
+                .devices
+                .iter()
+                .filter_map(|d| {
+                    let Kind::Sine(a, f) = d.kind else {
+                        return None;
+                    };
+                    let (v, c) = origin
+                        .and_then(|r| r.advanced_source(d, self.sample.h))
+                        .unwrap_or_else(|| {
+                            let phase = TAU * time * f;
+                            (q(a * phase.sin()), q(a * phase.cos()))
+                        });
+                    Some((d.branch(), v, c))
+                })
+                .collect();
+            Ok(Some(Root {
+                lo: time,
+                hi: time,
+                display_time: time,
+                elapsed: q(self.sample.h),
+                left,
+                sources,
+                tones: vec![],
+                phase: None,
+                position: None,
+                rounded_branches: vec![],
+                branches: vec![],
+                arrival_changes: vec![],
+                right: vec![],
+                slopes: vec![],
+                winding_slopes: vec![],
+            }))
+        })
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Root {
     pub(super) lo: f64,
@@ -299,6 +375,8 @@ pub(super) struct Root {
     // At a dependent-storage crossing the event equality can constrain a
     // linear combination of source values and quadratures.
     tones: Vec<(f64, Q, Q)>,
+    // At a command the source coordinates come from the accepted left rows.
+    sources: Vec<(usize, Q, Q)>,
 }
 
 impl Root {
@@ -364,6 +442,9 @@ impl Root {
         let Kind::Sine(a, f) = d.kind else {
             return None;
         };
+        if let Some((_, v, c)) = self.sources.iter().find(|(j, _, _)| *j == d.branch()) {
+            return Some((v.clone(), c.clone()));
+        }
         if let Some((_, sine, cosine)) = self.tones.iter().find(|(w, _, _)| *w == f) {
             return Some((q(a) * sine, q(a) * cosine));
         }
@@ -624,6 +705,7 @@ impl Expansion {
             arrival_changes: Vec::new(),
             left,
             elapsed,
+            sources: vec![],
             rounded_branches: vec![],
             phase,
             tones: vec![],

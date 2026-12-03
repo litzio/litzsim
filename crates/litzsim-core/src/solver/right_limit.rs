@@ -144,7 +144,6 @@ pub(super) fn candidate_at(
 ) -> Candidate {
     let n = system.rhs.len();
     if sample.h == 0.
-        && (sample.time == 0. || event.is_some())
         && super::dependent::active(devices, Sample::step(1., 0.))
         && let Some(group) =
             super::dependent::Reduction::build(devices, n).conflict(devices, sample.time, event)

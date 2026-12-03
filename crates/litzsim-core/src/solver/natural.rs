@@ -84,6 +84,7 @@ pub(super) struct Natural<'a> {
     events: Vec<Root>,
     /// Exact event state that starts the remainder of an interrupted interval.
     history: Option<Root>,
+    accepted_origin: Option<Root>,
     /// The search could not order or certify a transition in this interval.
     unresolved: bool,
     storage_restart: bool,
@@ -150,6 +151,7 @@ impl<'a> Natural<'a> {
             arrival: Arrival::Complementarity,
             events: Vec::new(),
             history: None,
+            accepted_origin: None,
             unresolved: false,
             storage_restart: false,
             origin: 0.0,
@@ -279,6 +281,7 @@ impl<'a> Natural<'a> {
         audit: &mut Option<audit::Collector>,
     ) -> Result<(), Error> {
         self.storage_restart = false;
+        self.accepted_origin = None;
         self.departure.clear();
         self.departure.extend(devices.iter().map(|d| d.conducting));
         if let Some(a) = audit {
@@ -395,6 +398,7 @@ impl<'a> Natural<'a> {
                             ));
                     }
                 }
+                self.accepted_origin = history;
             }
         }
         Ok(())
@@ -410,6 +414,7 @@ impl<'a> Natural<'a> {
         time: f64,
         next: f64,
         switching: bool,
+        left: Option<commutation::CommandHistory>,
         audit: &mut Option<audit::Collector>,
     ) -> Result<bool, Error> {
         let limit = Sample {
@@ -432,7 +437,18 @@ impl<'a> Natural<'a> {
                 .is_some_and(|(first, last)| first.left_differs(&last.right));
         if self.trapezoidal && (switching || self.storage_restart) {
             super::update_drives(devices, clocks, limit);
-            let anchor = events.last().cloned();
+            let anchor = match events.last() {
+                Some(e) => Some(e.clone()),
+                None => match left {
+                    Some(left) => left.anchor(
+                        devices,
+                        system.rhs.len(),
+                        self.accepted_origin.as_ref(),
+                        &mut self.work.event_limit,
+                    )?,
+                    None => None,
+                },
+            };
             self.restart_from_accepted_storage(devices, system, limit, anchor.as_ref())?;
             if let Some(a) = audit {
                 a.observe_instant(devices, &system.rhs, anchor.as_ref(), limit);
