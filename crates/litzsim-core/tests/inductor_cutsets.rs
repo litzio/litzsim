@@ -292,6 +292,40 @@ fn converter(boost: bool, parallel: bool, initial: f64, weights: &[f64]) -> Valu
 }
 
 #[test]
+fn strict_ccm_winding_steps_need_one_elimination_and_no_exact_candidate() {
+    for boost in [false, true] {
+        let (_, audit) = run(&converter(boost, true, 10., &[1., 2.]), BackwardEuler);
+        let steps = &audit.mode_search.positive_step;
+        assert_eq!(steps.f64_eliminations, steps.solves);
+        assert_eq!(steps.exact_certifications + steps.exact_cache_reuses, 0);
+        assert_eq!(audit.mode_search.trial.exact_certifications, 0);
+    }
+}
+
+#[test]
+fn synchronous_buck_delegates_only_tied_command_edges() {
+    let mut d = converter(false, false, 0., &[1.]);
+    d["simulation"]["stopTime_s"] = json!(500e-6);
+    d["parts"]["L1"]["parameters"]["inductance_H"] = json!(1. / (1. / 22e-6 + 1. / 47e-6));
+    d["parts"]["Q2"] = d["parts"]["Q1"].clone();
+    d["parts"]["CAR1"] = json!({"type":"carrier","parameters":{"waveform":1,"frequency_Hz":100000,"amplitude_pp":1,"offset":0.5,"phase":0}});
+    d["parts"]["CMD"] = json!({"type":"constant","parameters":{"value":0.30}});
+    d["parts"]["CMP1"] = json!({"type":"comparator","parameters":{},"record":{"output":true}});
+    d["nets"]["sw"].as_array_mut().unwrap().push(json!("Q2.d"));
+    d["nets"]["ground"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("Q2.s"));
+    d["nets"]["carrier"] = json!(["CAR1.out", "CMP1.plus"]);
+    d["nets"]["threshold"] = json!(["CMD.out", "CMP1.minus"]);
+    d["nets"]["lowgate"] = json!(["CMP1.out", "Q2.g"]);
+    let (_, audit) = run(&d, BackwardEuler);
+    let edges = &audit.mode_search.boundary;
+    assert!(edges.solves > 200);
+    assert!(edges.exact_certifications <= 4);
+}
+
+#[test]
 fn split_buck_and_boost_match_the_equivalent_winding() {
     for m in [BackwardEuler, Trapezoidal] {
         for boost in [false, true] {
