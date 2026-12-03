@@ -793,17 +793,8 @@ fn restart_outputs_agree_with_exact_search_at_converter_boundaries() {
     }
     run("light buck", &light, true, 0);
     run("bridge", &diode_bridge(), false, 4);
-    let clamp = json!({"version":5,"layout":{},"simulation":{"timeStep_s":1e-6,"stopTime_s":0.005},
-        "parts":{"G":{"type":"ground","parameters":{}},"S":{"type":"sine","parameters":{"amplitude_V":5,"frequency_Hz":1000}},
-        "A":{"type":"dc","parameters":{"voltage_V":2,"internalResistance_ohm":0}},
-        "B":{"type":"dc","parameters":{"voltage_V":-2,"internalResistance_ohm":0}},
-        "D":{"type":"diode","parameters":{},"record":{"current":true}},
-        "E":{"type":"diode","parameters":{},"record":{"current":true}},
-        "R":{"type":"resistor","parameters":{"resistance_ohm":100}},
-        "Z":{"type":"resistor","parameters":{"resistance_ohm":10000}},
-        "C":{"type":"capacitor","parameters":{"capacitance_F":1e-7,"initialVoltage_V":0,"esr_ohm":0},"record":{"voltage":true}}},
-        "nets":{"ground":["G.ref","S.n","A.n","B.n","C.n","Z.n"],"input":["S.p","R.p"],
-        "upper":["A.p","D.k"],"lower":["B.p","E.a"],"out":["R.n","D.a","E.k","C.p","Z.p"]}});
+    let clamp: Value =
+        serde_json::from_str(include_str!("../../tests/dependent-clamp.litzsim")).unwrap();
     run("clamp", &clamp, true, 10);
     super::super::right_limit::instant::comparison::check_differentiated(&clamp);
     super::super::right_limit::instant::comparison::check_differentiated(&clamp_buck(0.0));
