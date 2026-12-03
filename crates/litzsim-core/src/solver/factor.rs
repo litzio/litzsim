@@ -13,11 +13,20 @@ fn row_scale(coefficients: impl Iterator<Item = f64>) -> f64 {
 
 #[derive(Default)]
 pub(super) struct Cache {
-    modes: BTreeMap<Vec<u64>, Factors>,
+    fixed: BTreeMap<Vec<u64>, Factors>,
+    trial: BTreeMap<Vec<u64>, Factors>,
+    nominal_step: f64,
     key: Vec<u64>,
 }
 
 impl Cache {
+    pub(super) fn with_step(nominal_step: f64) -> Self {
+        Self {
+            nominal_step,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn solve(
         &mut self,
         devices: &[Device],
@@ -42,7 +51,15 @@ impl Cache {
                 self.key.push(u64::from(storage.slope.is_some()));
             }
         }
-        if let Some(factors) = self.modes.get(&self.key) {
+        // Classify grid roundoff as fixed, but keep the exact h bits in the
+        // key. Families differ only in retention, never in the matrix solved.
+        let fixed = sample.is_fixed_h(self.nominal_step);
+        let modes = if fixed {
+            &mut self.fixed
+        } else {
+            &mut self.trial
+        };
+        if let Some(factors) = modes.get(&self.key) {
             search.factor_cache_hit();
             search.triangular_substitution();
             factors.apply(rhs);
@@ -52,10 +69,10 @@ impl Cache {
         let factors = Factors::build(matrix)?;
         search.triangular_substitution();
         factors.apply(rhs);
-        if self.modes.len() == 32 {
-            self.modes.clear();
+        if modes.len() == 32 {
+            modes.clear();
         }
-        self.modes.insert(self.key.clone(), factors);
+        modes.insert(self.key.clone(), factors);
         Ok(())
     }
 }
@@ -142,9 +159,35 @@ impl Factors {
 
 #[cfg(test)]
 mod tests {
-    use super::Factors;
+    use super::{Cache, Factors, Sample, audit};
     use num_rational::BigRational;
     use num_traits::ToPrimitive;
+
+    #[test]
+    fn trial_evictions_keep_the_fixed_grid_factor() {
+        let step = 1e-6;
+        let mut cache = Cache::with_step(step);
+        let mut search = audit::Search::new(None, audit::Phase::Trial);
+        let start = 0.123;
+        let fixed = Sample::step(start + step, start);
+        assert_ne!(fixed.h.to_bits(), step.to_bits());
+        let mut solve = |cache: &mut Cache, sample, coefficient| {
+            let mut rhs = [8.0];
+            cache
+                .solve(&[], sample, &mut [vec![coefficient]], &mut rhs, &mut search)
+                .unwrap();
+            rhs[0]
+        };
+        assert_eq!(solve(&mut cache, fixed, 2.0), 4.0);
+        for i in 1..=40 {
+            assert_eq!(
+                solve(&mut cache, Sample::step(step / (i + 1) as f64, 0.), 4.0),
+                2.0
+            );
+        }
+        // A singular matrix would fail if the cached factor were evicted.
+        assert_eq!(solve(&mut cache, fixed, 0.0), 4.0);
+    }
 
     #[test]
     fn scaled_rl_bridge_keeps_the_exact_blocking_margin_sign() {

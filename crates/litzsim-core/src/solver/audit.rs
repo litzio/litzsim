@@ -644,9 +644,7 @@ impl<'a> Search<'a> {
     pub(super) fn elimination(&mut self, sample: Sample) {
         self.eliminations += 1;
         if let Some(audit) = &mut self.collector {
-            if sample.h > 0.0
-                && super::same_clock_time(sample.time, sample.interval_start + audit.fixed_h)
-            {
+            if sample.is_fixed_h(audit.fixed_h) {
                 audit.work_counters.factor_misses_fixed_h += 1;
             } else {
                 audit.work_counters.factor_misses_trial_h += 1;

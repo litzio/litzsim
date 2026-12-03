@@ -12,6 +12,7 @@ mod natural;
 mod potential;
 mod preview;
 mod rectifiers;
+mod reduced;
 mod right_limit;
 
 pub use audit::{
@@ -228,11 +229,11 @@ fn simulate_kernel(
             }
         }
     }
-    let mut system = System::new(size);
     let settings = &document.circuit().simulation;
     let (integration_step, divisions) =
         IntegrationStep::from_control(settings.time_step_s, control.as_ref());
     let step = integration_step.applied_s;
+    let mut system = System::with_step(size, step);
     let mut audit = audit_enabled.then(|| audit::Collector::new(&devices, trapezoidal, step));
     let warnings = source_paths(&devices, step);
     let stop = settings.stop_time_s;
@@ -341,8 +342,8 @@ fn simulate_kernel(
     let mut search = control
         .as_ref()
         .filter(|control| !control.comparator_outputs().is_empty())
-        .map(|control| EdgeSearch::new(control, &devices, size));
-    let mut natural = natural::Natural::new(&devices, size, trapezoidal);
+        .map(|control| EdgeSearch::new(control, &devices, size, step));
+    let mut natural = natural::Natural::new(&devices, size, trapezoidal, step);
     loop {
         if should_stop(previous) {
             return Err(Error::new("simulationCanceled", "Simulation canceled"));
@@ -1067,11 +1068,14 @@ struct EdgeSearch<'a> {
 }
 
 impl<'a> EdgeSearch<'a> {
-    fn new(control: &Control<'a>, devices: &[Device<'a>], size: usize) -> Self {
+    fn new(control: &Control<'a>, devices: &[Device<'a>], size: usize, step: f64) -> Self {
         Self {
             control: control.clone(),
             devices: devices.to_vec(),
-            system: System::new(size),
+            system: System {
+                comparator_trial: true,
+                ..System::with_step(size, step)
+            },
             subdivision_differences: Default::default(),
             differences: vec![0.0; control.comparator_outputs().len()],
         }
@@ -1352,6 +1356,10 @@ struct Sample {
 }
 
 impl Sample {
+    fn is_fixed_h(self, nominal_step: f64) -> bool {
+        self.h > 0.0 && same_clock_time(self.time, self.interval_start + nominal_step)
+    }
+
     fn step(time: f64, previous: f64) -> Self {
         let h = time - previous;
         Self {
@@ -2059,6 +2067,7 @@ fn solve_fixed(
             devices,
             sample,
             (coupled && sample.h > 0.) || certify_direction,
+            system.comparator_trial && rectifiers.is_empty(),
             search,
         ) {
             Ok(bounds) => bounds,
@@ -2375,6 +2384,8 @@ fn node(x: &[f64], index: Node) -> f64 {
 }
 
 struct System {
+    comparator_trial: bool,
+    trial_modes: reduced::Cache,
     factors: factor::Cache,
     voltage_modes: dependent::Cache,
     sharing: Vec<right_limit::sharing::Range>,
@@ -2404,6 +2415,7 @@ impl System {
         devices: &[Device],
         sample: Sample,
         bounded: bool,
+        reduced_trial: bool,
         search: &mut audit::Search,
     ) -> Result<Option<Vec<cutsets::bounds::Bound>>, usize> {
         let reduction = self.voltage_modes.get(devices, self.rhs.len(), sample);
@@ -2419,6 +2431,12 @@ impl System {
                 search,
             )
             .map(Some)
+        } else if reduced_trial
+            && !capture_rows
+            && sample.h > 0.
+            && self.trial_modes.solve(devices, sample, &mut self.rhs)
+        {
+            Ok(None)
         } else {
             self.clear();
             for d in devices {
@@ -2460,6 +2478,8 @@ impl System {
     }
     fn new(size: usize) -> Self {
         Self {
+            comparator_trial: false,
+            trial_modes: Default::default(),
             factors: Default::default(),
             voltage_modes: Default::default(),
             sharing: Vec::new(),
@@ -2476,6 +2496,13 @@ impl System {
             matrix: vec![vec![0.0; size]; size],
             rhs: vec![0.0; size],
             original_rows: Default::default(),
+        }
+    }
+
+    fn with_step(size: usize, step: f64) -> Self {
+        Self {
+            factors: factor::Cache::with_step(step),
+            ..Self::new(size)
         }
     }
 
