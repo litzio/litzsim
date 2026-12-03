@@ -6,7 +6,7 @@ use litzsim_core::{
         simulate_for_method,
     },
 };
-const CIRCUIT: &[u8] = include_bytes!("../../../examples/pfc.litzsim");
+const CIRCUIT: &[u8] = include_bytes!("../../../tests/fixtures/pfc-current-control.litzsim");
 fn grid_voltage(us: usize) -> f64 {
     240.0 * 2.0_f64.sqrt() * (std::f64::consts::TAU * 50.0 * us as f64 * 1e-6).sin()
 }
@@ -168,4 +168,113 @@ fn grid_refinement() {
             println!("{method:?} h={h} bus={range:?} at 20 ms={at_cycle}");
         }
     }
+}
+
+const VOLTAGE_LOOP: &[u8] = include_bytes!("../../../examples/pfc.litzsim");
+
+fn check_voltage_response(
+    wave: &litzsim_core::waves::Waveform,
+    method: litzsim_core::solver::IntegrationMethod,
+    h: f64,
+) {
+    let col = |name: &str| wave.channels().iter().position(|c| c.name == name).unwrap();
+    let [link, g, i1, i2, reference] = ["Cdc_V", "G_out", "L1_A", "L2_A", "Iref_out"].map(col);
+    let mut rows = Vec::new();
+    for row in wave.rows() {
+        let us = (row[0] * 1e6).round() as usize;
+        assert!((us as f64 * 1e-6 - row[0]).abs() < 1e-14);
+        if us == rows.len() {
+            rows.push(row);
+        } else {
+            assert_eq!(us + 1, rows.len());
+            rows[us] = row;
+        }
+    }
+    // Trailing line-cycle mean; settling requires all subsequent means to stay in band.
+    let step = 40000;
+    let cycle = 20000;
+    let end = rows.len() - 1;
+    assert_eq!(end, 140_000);
+    let mut integral = vec![0.0; end + 1];
+    for us in 1..=end {
+        integral[us] = integral[us - 1] + 0.5 * (rows[us - 1][link] + rows[us][link]);
+    }
+    let mean = |us: usize| (integral[us] - integral[us - cycle]) / cycle as f64;
+    let last_out = (step..=end).rfind(|&us| (mean(us) - 400.).abs() > 4.);
+    let settling = last_out.map_or(0, |us| us + 1 - step);
+    for (label, last) in [("half", step), ("full", end)] {
+        let first = last - cycle;
+        let (mut vi, mut vv, mut ii) = (0., 0., 0.);
+        let mut mse = [0.; 2];
+        for us in first..=last {
+            let w = if us == first || us == last { 0.5 } else { 1. };
+            let v = grid_voltage(us);
+            let i = rows[us][i1] + rows[us][i2];
+            vi += w * v * i;
+            vv += w * v * v;
+            ii += w * i * i;
+            assert!((rows[us][reference] - rows[us][g] * v).abs() < 1e-8);
+        }
+        for start in (first..last).step_by(16) {
+            for (phase, c) in [i1, i2].into_iter().enumerate() {
+                let avg = (0..=16)
+                    .map(|k| {
+                        let us = start + k;
+                        let w = if k == 0 || k == 16 { 0.5 } else { 1. };
+                        w * (rows[us][c] - rows[us][g] * grid_voltage(us))
+                    })
+                    .sum::<f64>()
+                    / 16.;
+                mse[phase] += avg * avg;
+            }
+        }
+        let rmse = mse.map(|s| (s / (cycle / 16) as f64).sqrt());
+        let pf = vi / (vv * ii).sqrt();
+        let peak = rows[first..=last]
+            .iter()
+            .map(|r| (r[link] - 400.).abs())
+            .fold(0., f64::max);
+        let transient = rows[step..]
+            .iter()
+            .map(|r| (r[link] - 400.).abs())
+            .fold(0., f64::max);
+        println!(
+            "{method:?} {h} {label} mean={} peak={peak} PF={pf} RMSE={rmse:?} post_peak={transient} settling_us={settling}",
+            mean(last)
+        );
+        assert!((mean(last) - 400.).abs() <= 4. && pf >= 0.99);
+    }
+}
+
+fn voltage_response(h: f64, repetitions: usize) {
+    let mut data: serde_json::Value = serde_json::from_slice(VOLTAGE_LOOP).unwrap();
+    data["simulation"]["timeStep_s"] = h.into();
+    let doc = Document::from_bytes(&serde_json::to_vec(&data).unwrap()).unwrap();
+    let mut times = [Vec::new(), Vec::new()];
+    for _ in 0..repetitions {
+        for (idx, method) in [BackwardEuler, Trapezoidal].into_iter().enumerate() {
+            let start = std::time::Instant::now();
+            let (wave, warnings, _, _) =
+                simulate_for_method(&doc, method, false, |_| false).unwrap();
+            times[idx].push(start.elapsed().as_secs_f64());
+            assert!(warnings.is_empty());
+            check_voltage_response(&wave, method, h);
+        }
+    }
+    for (method, mut samples) in [BackwardEuler, Trapezoidal].into_iter().zip(times) {
+        samples.sort_by(f64::total_cmp);
+        println!("{method:?} median={} s", samples[repetitions / 2]);
+    }
+}
+
+#[test]
+fn voltage_loop() {
+    voltage_response(1e-6, 1);
+}
+
+#[test]
+#[ignore = "three alternating pairs and half-step comparison"]
+fn voltage_loop_benchmark() {
+    voltage_response(1e-6, 3);
+    voltage_response(0.5e-6, 1);
 }

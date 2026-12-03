@@ -2116,3 +2116,57 @@ fn comparator_right_limit_diagnoses_final_and_unrecorded_shorts() {
         }
     }
 }
+
+#[cfg(feature = "kernel-comparison")]
+#[test]
+fn product_crosses_comparator_threshold_twice_inside_one_step() {
+    use litzsim_core::solver::{
+        IntegrationMethod::{BackwardEuler, Trapezoidal},
+        simulate_for_method,
+    };
+    let circuit = document(&json!({
+        "version":5, "simulation":{"timeStep_s":10e-6,"stopTime_s":60e-6}, "layout":{},
+        "parts":{
+            "X":{"type":"ramp","parameters":{"startTime_s":0,"slope_per_s":20000,"finalValue":1}},
+            "One":{"type":"constant","parameters":{"value":1}},
+            "Complement":{"type":"sum","parameters":{"inputs":"+-","iconShape":"round"}},
+            "Product":{"type":"multiply","parameters":{}},
+            "Threshold":{"type":"constant","parameters":{"value":0.2475}},
+            "Cmp":{"type":"comparator","parameters":{},"record":{"output":true}},
+            "V":{"type":"dc","parameters":{"voltage_V":10}},
+            "R":{"type":"resistor","parameters":{"resistance_ohm":10}},
+            "Q":{"type":"nmos","parameters":{},"record":{"current":true}},
+            "GND":{"type":"ground","parameters":{}}
+        },
+        "nets":{
+            "x":["X.out","Complement.in2","Product.a"], "one":["One.out","Complement.in1"],
+            "complement":["Complement.out","Product.b"], "product":["Product.out","Cmp.plus"],
+            "threshold":["Threshold.out","Cmp.minus"], "gate":["Cmp.out","Q.g"],
+            "supply":["V.p","R.p"], "load":["R.n","Q.d"], "return":["Q.s","GND.ref","V.n"]
+        }
+    }));
+    for method in [BackwardEuler, Trapezoidal] {
+        let (wave, warnings, step, _) =
+            simulate_for_method(&circuit, method, false, |_| false).unwrap();
+        assert!(warnings.is_empty());
+        assert_eq!(step.applied_s, 10e-6);
+        let edges = gate_edges(&wave, "Cmp_out");
+        // x(1-x) = 0.2475 at x = 0.45 and 0.55 on the 50 us ramp.
+        assert_eq!(edges.len(), 2, "{method:?}: {edges:?}");
+        for ((time, level), (expected, gate)) in
+            edges.into_iter().zip([(22.5e-6, 1.), (27.5e-6, 0.)])
+        {
+            assert!((time - expected).abs() <= EDGE_TOLERANCE);
+            assert_eq!(level, gate);
+        }
+        let gate = column(&wave, "Cmp_out");
+        let current = column(&wave, "Q_A");
+        for row in wave.rows() {
+            assert!(
+                (row[current] - row[gate]).abs() < 1e-9,
+                "{method:?} at {} s",
+                row[0]
+            );
+        }
+    }
+}

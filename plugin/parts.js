@@ -42,6 +42,7 @@ const CONTROL_LABELS = {
   constant: "상수 지령",
   step: "계단 지령",
   ramp: "램프 지령",
+  multiply: "곱셈",
   sum: "합산",
   gain: "이득",
   sampler: "샘플러",

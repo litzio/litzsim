@@ -9,7 +9,7 @@
 | [리치오와 LitzSim 화면 검토](reviews/desktop-shell.md) | 보관 · Qt 화면 비교 | 탐색기·탭·글꼴·아이콘을 실제 렌더링에서 어떻게 계승했는가? |
 | [MVP 검증 기록](reviews/pfc-validation.md) | 보관 · 검증 기준값 | 해석해, 스위칭·평균 비교, 대용량 파형 성능은 어떤 조건에서 측정했는가? |
 | [이중루프 벅 검증 기록](reviews/buck-dual-loop.md) | Rust · 수치·Host 검증 | 소프트스타트와 CCM 부하 계단에서 이중루프 벅이 사전 합격 기준을 충족하는가? |
-| [2상 토템폴 PFC 평균 전류 제어](reviews/totem-pole-current-control.md) | Rust · 검증 기록 | 두 영교차에서 전류를 어떻게 인계하며 추종 오차·역률·링크 리플은 얼마인가? |
+| [2상 토템폴 PFC 전류·전압 제어](reviews/totem-pole-current-control.md) | Rust · 검증 기록 | 영교차 전류 인계와 50% → 100% 부하 계단에서 추종 오차·역률·링크 편차와 정착 시간은 얼마인가? |
 | [대표 회로의 연속해 기준](reviews/reference-solver.md) | Rust · 시험 기준 | 브리지 PFC의 THD·역률·리플과 결합 권선·CLLC의 전류·ZVS·충전 전력을 어떤 독립해와 비교하는가? |
 | [엔진 기준 회로 검증 기록](reviews/engine-benchmarks.md) | Rust · 독립 기준해·감사 | 공진 진폭과 소호 시각은 독립해에서 얼마나 벗어나며 예제 감사값은 어떻게 분포하는가? |
 | [Rust 플러그인 아키텍처](spikes/2026-11-26-rust-plugin-architecture.md) | 1차 구현 설계 | 코어를 어떻게 싣고 편집·실행·파형과 로컬 설치를 어떻게 검증하는가? |

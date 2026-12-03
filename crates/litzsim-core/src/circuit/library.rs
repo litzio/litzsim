@@ -160,6 +160,7 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
                 ("finalValue", 1.0),
             ],
         ),
+        "multiply" => (&["a", "b", "out"], &[]),
         "sum" => (&["out"], &[]),
         "sampler" => (&["in", "out"], &[]),
         "gain" => (&["in", "out"], &[("gain", 1.0)]),
@@ -211,7 +212,7 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
         "pwm" => &[[0, -1]],
         "dutyPwm" => &[[0, -1], [-1, 0]],
         "carrier" => &[[1, 0]],
-        "comparator" => &[[-1, -1], [-1, 1], [1, 0]],
+        "comparator" | "multiply" => &[[-1, -1], [-1, 1], [1, 0]],
         _ => &[[0, -1], [0, 1]],
     };
     let id_prefix = match kind {
@@ -237,6 +238,7 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
         "ramp" => "RAMP",
         "sum" => "SUM",
         "sampler" => "ZOH",
+        "multiply" => "MUL",
         "gain" => "GAIN",
         "limiter" => "LIM",
         "integrator" => "INT",
@@ -266,7 +268,7 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
             "sampler" | "gain" | "limiter" | "integrator" | "pi" => &[SignalInput, SignalOutput],
             "pwm" | "carrier" => &[SignalOutput],
             "dutyPwm" => &[SignalOutput, SignalInput],
-            "comparator" => &[SignalInput, SignalInput, SignalOutput],
+            "comparator" | "multiply" => &[SignalInput, SignalInput, SignalOutput],
             "nmos" => &[Electrical, SignalInput, Electrical],
             "variableResistor" => &[Electrical, Electrical, SignalInput],
             _ => &[],
