@@ -230,6 +230,16 @@ fn simulate_kernel(
     let (integration_step, divisions) =
         IntegrationStep::from_control(settings.time_step_s, control.as_ref());
     let step = integration_step.applied_s;
+    // Spike #224: compare a fixed fraction of the applied integration grid.
+    let root_width = std::env::var("LITZSIM_SPIKE_ROOT_REL")
+        .ok()
+        .and_then(|value| match value.as_str() {
+            "1e-3" => Some(1e-3),
+            "1e-4" => Some(1e-4),
+            "1e-6" => Some(1e-6),
+            _ => None,
+        })
+        .map(|relative| relative * step);
     let warnings = source_paths(&devices, step);
     let stop = settings.stop_time_s;
     let stride = settings
@@ -337,8 +347,11 @@ fn simulate_kernel(
     let mut search = control
         .as_ref()
         .filter(|control| !control.comparator_outputs().is_empty())
-        .map(|control| EdgeSearch::new(control, &devices, size));
+        .map(|control| EdgeSearch::new(control, &devices, size, root_width));
     let mut natural = natural::Natural::new(&devices, size, trapezoidal);
+    if let Some(width) = root_width {
+        natural.set_root_width(width);
+    }
     loop {
         if should_stop(previous) {
             return Err(Error::new("simulationCanceled", "Simulation canceled"));
@@ -1041,15 +1054,22 @@ struct EdgeSearch<'a> {
     system: System,
     differences: Vec<f64>,
     subdivision_differences: [Vec<f64>; NONLINEAR_SUBDIVISIONS],
+    root_width: Option<f64>,
 }
 
 impl<'a> EdgeSearch<'a> {
-    fn new(control: &Control<'a>, devices: &[Device<'a>], size: usize) -> Self {
+    fn new(
+        control: &Control<'a>,
+        devices: &[Device<'a>],
+        size: usize,
+        root_width: Option<f64>,
+    ) -> Self {
         Self {
             control: control.clone(),
             devices: devices.to_vec(),
             system: System::new(size),
             subdivision_differences: Default::default(),
+            root_width,
             differences: vec![0.0; control.comparator_outputs().len()],
         }
     }
@@ -1158,6 +1178,14 @@ impl<'a> EdgeSearch<'a> {
                     start + MIN_ROOT_INTERVAL
                 };
                 while !same_clock_time(left, right) && right > first_probe {
+                    // Retain the original search where a bracket still
+                    // touches the start or a scheduled boundary.
+                    if self.root_width.is_some_and(|width| right - left <= width)
+                        && !same_clock_time(left, start)
+                        && !same_clock_time(right, end)
+                    {
+                        break;
+                    }
                     if candidate <= left || candidate >= right {
                         candidate = left + (right - left) * 0.5;
                         if candidate <= left || candidate >= right {

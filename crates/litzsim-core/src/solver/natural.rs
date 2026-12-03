@@ -113,6 +113,7 @@ pub(super) struct Natural<'a> {
     split: Option<Split>,
     /// Upper witness that the mode kept at the lower one has yet to reach.
     pending: Option<f64>,
+    root_width: f64,
     /// Modes found without a confirmed form. Their topology decides it for
     /// every state and resistance but isolated ones, and there the general
     /// bracket still finds the single exit of an affine margin.
@@ -129,6 +130,10 @@ pub(super) struct Plan {
 }
 
 impl<'a> Natural<'a> {
+    pub(super) fn set_root_width(&mut self, width: f64) {
+        self.root_width = width;
+    }
+
     pub(super) fn new(devices: &[Device<'a>], size: usize, trapezoidal: bool) -> Self {
         let dynamic = devices.iter().any(|d| d.storage().is_some());
         let frequency = commutation::single_frequency(devices);
@@ -174,6 +179,7 @@ impl<'a> Natural<'a> {
             kept: false,
             split: None,
             pending: None,
+            root_width: ROOT_TIME_TOLERANCE,
             formless: BTreeSet::new(),
             work: audit::CommutationWork::default(),
         }
@@ -1062,7 +1068,7 @@ impl<'a> Natural<'a> {
         }
         let (mut lo, mut hi) = (time, next);
         let mut presolved = false;
-        while hi - lo > ROOT_TIME_TOLERANCE {
+        while hi - lo > self.root_width {
             let t = lo + (hi - lo) / 2.0;
             if t <= lo || t >= hi {
                 break;
