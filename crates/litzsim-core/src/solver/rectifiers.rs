@@ -109,6 +109,10 @@ impl Path {
 }
 
 impl Group {
+    pub(super) fn direction_branch(&self, reduced: &[Device<'_>]) -> Option<usize> {
+        let d = &reduced[self.0[0].device];
+        (d.driven || d.conducting).then(|| d.branch())
+    }
     // An ideal short in the reduced circuit stands for all its physical paths.
     pub(super) fn include_members(&self, conflict: &mut Vec<usize>, devices: &[Device<'_>]) {
         if conflict.contains(&self.0[0].device) {

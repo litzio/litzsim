@@ -2010,7 +2010,10 @@ fn solve_fixed(
             })
             .collect();
         search.ties(ties.len());
-        if sample.time != 0.0 && ties.is_empty() && (sample.h > 0.0 || rectifiers.is_empty()) {
+        let direction_tie = sample.h == 0.0 && rectifiers.iter().any(|group| {
+            group.direction_branch(devices).is_some_and(|k| system.rhs[k].abs() <= SWITCH_EPSILON)
+        });
+        if sample.time != 0.0 && ties.is_empty() && !direction_tie {
             search.outcome(SearchOutcome::StrictMargins);
             search.accept_f64(devices, sample, &system.rhs, false);
             return Ok(Vec::new());
