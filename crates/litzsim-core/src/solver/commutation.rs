@@ -13,7 +13,7 @@ mod departure;
 #[path = "trapezoidal_root.rs"]
 mod trapezoidal_root;
 pub(super) use departure::departure;
-pub(super) use trapezoidal_root::trapezoidal_event;
+pub(super) use trapezoidal_root::{common_endpoint, locked_witnesses, trapezoidal_event};
 
 fn q(v: f64) -> Q {
     Q::from_float(v).expect("finite circuit data")
@@ -51,6 +51,7 @@ fn rows_from(
     if let Some(root) = previous {
         root.apply_history(devices, sample, &mut matrix);
     }
+    super::dependent::exact(devices, &mut matrix, sample, previous);
     matrix
 }
 
@@ -95,6 +96,9 @@ fn sinc(x: f64) -> Q {
 }
 
 impl Root {
+    pub(super) fn has_phase_history(&self) -> bool {
+        !self.tones.is_empty()
+    }
     pub(super) fn advanced_source(&self, d: &Device<'_>, h: f64) -> Option<(Q, Q)> {
         let Kind::Sine(_, frequency) = d.kind else {
             return None;
@@ -292,6 +296,9 @@ pub(super) struct Root {
     pub(super) winding_slopes: Row,
     // Exact shared phase coordinate and its signed cosine at a source event.
     phase: Option<(f64, Q, f64)>,
+    // At a dependent-storage crossing the event equality can constrain a
+    // linear combination of source values and quadratures.
+    tones: Vec<(f64, Q, Q)>,
 }
 
 impl Root {
@@ -357,6 +364,9 @@ impl Root {
         let Kind::Sine(a, f) = d.kind else {
             return None;
         };
+        if let Some((_, sine, cosine)) = self.tones.iter().find(|(w, _, _)| *w == f) {
+            return Some((q(a) * sine, q(a) * cosine));
+        }
         match &self.phase {
             Some((freq, s, c)) if *freq == f => Some((self.coordinate(d, q(a) * s), q(a) * q(*c))),
             _ => {
@@ -616,6 +626,7 @@ impl Expansion {
             elapsed,
             rounded_branches: vec![],
             phase,
+            tones: vec![],
             display_time: lo + (hi - lo) * 0.5,
             position,
             right: Vec::new(),

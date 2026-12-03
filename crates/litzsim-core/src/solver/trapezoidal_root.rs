@@ -3,6 +3,9 @@
 //! affine. Cramer's rule bounds each polynomial degree by the storage count.
 use super::*;
 use crate::solver::right_limit::instant::TrapezoidalInstant;
+#[path = "multitone.rs"]
+mod multitone;
+pub(in crate::solver) use multitone::{common_endpoint, locked_witnesses};
 
 fn value(p: &[Q], x: &Q) -> Q {
     p.iter().rev().fold(Q::zero(), |y, a| y * x + a)
@@ -51,82 +54,7 @@ impl Response {
         origin: Option<&Root>,
         work: &mut Work,
     ) -> Option<Self> {
-        let count = 1 + ds.iter().filter(|d| d.storage().is_some()).count();
-        let mut det = vec![Q::zero(); count];
-        let mut coefficients = vec![vec![Q::zero(); n]; count];
-        let mut sine = coefficients.clone();
-        let sources: Vec<_> = ds
-            .iter()
-            .filter_map(|d| match d.kind {
-                Kind::Sine(a, f) if a != 0. && f != 0. => Some((d.branch(), q(a))),
-                _ => None,
-            })
-            .collect();
-        for k in 1..=count {
-            let h = k as f64;
-            let mut matrix = rows_from(ds, n, Sample::step(h, 0.0), origin);
-            for d in ds {
-                if d.storage().is_some_and(|s| s.variable == Variable::Current) {
-                    for c in &mut matrix[d.branch()] {
-                        *c *= q(h);
-                    }
-                }
-            }
-            let determinant = departure::determinant(matrix.clone());
-            if determinant.is_zero() {
-                return None;
-            }
-            work.exact_solves += 1;
-            for (j, _) in &sources {
-                matrix[*j][n] = Q::zero();
-            }
-            let x = solve(matrix.clone())?;
-            let gain = if sources.is_empty() {
-                None
-            } else {
-                for row in &mut matrix {
-                    row[n] = Q::zero();
-                }
-                for (j, a) in &sources {
-                    matrix[*j][n] = -a;
-                }
-                work.exact_solves += 1;
-                Some(solve(matrix)?)
-            };
-            for (order, ((out, c), weight)) in coefficients
-                .iter_mut()
-                .zip(&mut det)
-                .zip(departure::basis(k, count))
-                .enumerate()
-            {
-                let weight = weight * &determinant;
-                *c += &weight;
-                if let Some(g) = &gain {
-                    for (a, b) in sine[order].iter_mut().zip(g) {
-                        *a += b * &weight;
-                    }
-                }
-                for (a, b) in out.iter_mut().zip(&x) {
-                    *a += b * &weight;
-                }
-            }
-        }
-        let d = det.iter().position(|x| !x.is_zero())?;
-        let common = (0..d)
-            .take_while(|&k| coefficients[k].iter().chain(&sine[k]).all(Zero::is_zero))
-            .count();
-        let sign = det[d].signum();
-        for c in det
-            .iter_mut()
-            .chain(coefficients.iter_mut().chain(&mut sine).flatten())
-        {
-            *c *= &sign;
-        }
-        Some(Self {
-            det: det.split_off(common),
-            rows: coefficients.split_off(common),
-            sine: sine.split_off(common),
-        })
+        multitone::single_response(ds, n, origin, work)
     }
 }
 
@@ -355,6 +283,21 @@ struct Isolated {
     root: Root,
     exit: usize,
     controls: Vec<Row>,
+    phase_controls: Vec<Vec<(f64, Q, Q)>>,
+}
+
+fn frequencies(ds: &[Device]) -> Vec<f64> {
+    let mut frequencies = Vec::new();
+    for d in ds {
+        if let Kind::Sine(a, f) = d.kind
+            && a != 0.
+            && f != 0.
+            && !frequencies.contains(&f)
+        {
+            frequencies.push(f);
+        }
+    }
+    frequencies
 }
 
 fn event(
@@ -365,16 +308,13 @@ fn event(
     origin: Option<&Root>,
     work: &mut Work,
 ) -> Option<Isolated> {
-    let mut frequency = None;
-    for d in ds {
-        if let Kind::Sine(a, f) = d.kind
-            && a != 0.
-            && f != 0.
-            && frequency.replace(f).is_some_and(|v| v != f)
-        {
-            return None;
-        }
+    let frequencies = frequencies(ds);
+    if frequencies.len() > 1
+        || (!frequencies.is_empty() && crate::solver::dependent::Reduction::sine_loop(ds, n))
+    {
+        return multitone::event(ds, n, start, end, origin, work, frequencies);
     }
+    let frequency = frequencies.first().copied();
     let end = q(end) - q(start);
 
     let model = Response::interpolate(ds, n, origin, work)?;
@@ -643,6 +583,7 @@ fn event(
             arrival_changes: vec![],
             phase,
             position: None,
+            tones: vec![],
             right: vec![],
             slopes: vec![],
             winding_slopes: vec![],
@@ -669,6 +610,7 @@ fn event(
             root,
             exit: branch,
             controls,
+            phase_controls: vec![],
         });
     }
     None
@@ -687,6 +629,7 @@ pub(in crate::solver) fn trapezoidal_event(
         mut root,
         exit,
         controls,
+        phase_controls,
     } = work
         .root_search
         .timed(|w| event(ds, n, start, end, origin, w))?;
@@ -709,7 +652,8 @@ pub(in crate::solver) fn trapezoidal_event(
             }
         };
         let at = coordinate(&root.left);
-        if !(coupled_currents && super::super::cutsets::winding(d))
+        if root.tones.is_empty()
+            && !(coupled_currents && super::super::cutsets::winding(d))
             && controls.iter().any(|v| coordinate(v) != at)
         {
             root.rounded_branches.push(d.branch());
@@ -733,10 +677,13 @@ pub(in crate::solver) fn trapezoidal_event(
     // interval procedure rather than treating a rational midpoint as a root.
     let within_roundoff =
         |a: f64, b: f64| (a - b).abs() <= 128. * f64::EPSILON * a.abs().max(b.abs()).max(1.);
-    for left in controls {
+    for (index, left) in controls.into_iter().enumerate() {
         let mut vertex = root.clone();
         vertex.rounded_branches.clear();
         vertex.left = left;
+        if let Some(tones) = phase_controls.get(index) {
+            vertex.tones.clone_from(tones);
+        }
         if let Some((f, sine, _)) = &mut vertex.phase {
             let source = ds
                 .iter()

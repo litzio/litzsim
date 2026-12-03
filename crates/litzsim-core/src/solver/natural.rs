@@ -19,7 +19,7 @@ use super::{
     within_relative_tie,
 };
 use num_traits::Signed;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Width at which the bracket of a general exit stops narrowing.
 ///
@@ -86,11 +86,13 @@ pub(super) struct Natural<'a> {
     history: Option<Root>,
     /// The search could not order or certify a transition in this interval.
     unresolved: bool,
-    cut_restart: bool,
+    storage_restart: bool,
     origin: f64,
     proposed: f64,
     prefix: Option<(f64, SinePrefix)>,
     grid_zero_frequency: Option<f64>,
+    locked_frequency: Option<f64>,
+    locked_phases: BTreeMap<Vec<u64>, Option<Vec<f64>>>,
     ahead: System,
     scratch: Vec<Device<'a>>,
     departure: Vec<bool>,
@@ -129,6 +131,17 @@ impl<'a> Natural<'a> {
     pub(super) fn new(devices: &[Device<'a>], size: usize, trapezoidal: bool) -> Self {
         let dynamic = devices.iter().any(|d| d.storage().is_some());
         let frequency = commutation::single_frequency(devices);
+        let locked_frequency = frequency.filter(|_| {
+            trapezoidal && dynamic && super::dependent::active(devices, Sample::step(1., 0.)) && {
+                let mut closed = devices.to_vec();
+                for d in &mut closed {
+                    if switch_sign(d).is_some() {
+                        d.conducting = true;
+                    }
+                }
+                super::dependent::Reduction::build(&closed, size).rank() != 0
+            }
+        });
         Self {
             trapezoidal,
             dynamic,
@@ -138,13 +151,15 @@ impl<'a> Natural<'a> {
             events: Vec::new(),
             history: None,
             unresolved: false,
-            cut_restart: false,
+            storage_restart: false,
             origin: 0.0,
             proposed: 0.0,
             prefix: frequency
                 .filter(|_| !dynamic)
                 .map(|f| (f, SinePrefix::default())),
             grid_zero_frequency: frequency.filter(|_| trapezoidal && dynamic),
+            locked_frequency,
+            locked_phases: Default::default(),
             ahead: System::new(size),
             scratch: devices.to_vec(),
             departure: Vec::new(),
@@ -210,18 +225,36 @@ impl<'a> Natural<'a> {
         devices: &mut [Device<'a>],
         system: &mut System,
         time: f64,
-    ) -> bool {
+    ) -> Result<bool, Error> {
         if !self.trapezoidal || !self.dynamic || strict(devices, &system.rhs) {
-            return false;
+            return Ok(false);
         }
-        commutation::departure(
+        let before = system
+            .voltage_modes
+            .get(devices, system.rhs.len(), Sample::step(1., 0.));
+        let changed = commutation::departure(
             devices,
             system,
             time,
             self.events.last(),
             false,
             &mut self.work.departure,
-        )
+        );
+        if changed
+            && before
+                != system
+                    .voltage_modes
+                    .get(devices, system.rhs.len(), Sample::step(1., 0.))
+        {
+            let origin = self.events.last().cloned();
+            self.restart_from_accepted_storage(
+                devices,
+                system,
+                Sample::step(time, time),
+                origin.as_ref(),
+            )?;
+        }
+        Ok(changed)
     }
 
     pub(super) fn trap_event(&self) -> Option<&Root> {
@@ -233,7 +266,7 @@ impl<'a> Natural<'a> {
     /// This boundary has its own right-limit solve: a localized event or a
     /// witness of a general exit.
     pub(super) fn at_event(&self) -> bool {
-        matches!(self.arrival, Arrival::Events) || self.split.is_some() || self.cut_restart
+        matches!(self.arrival, Arrival::Events) || self.split.is_some() || self.storage_restart
     }
 
     /// Accept the electrical left state of the boundary chosen by `plan`.
@@ -245,7 +278,7 @@ impl<'a> Natural<'a> {
         sample: Sample,
         audit: &mut Option<audit::Collector>,
     ) -> Result<(), Error> {
-        self.cut_restart = false;
+        self.storage_restart = false;
         self.departure.clear();
         self.departure.extend(devices.iter().map(|d| d.conducting));
         if let Some(a) = audit {
@@ -275,14 +308,15 @@ impl<'a> Natural<'a> {
                 system.winding_solution = self.ahead.winding_solution.take();
             }
             Arrival::Complementarity => {
-                match self.history.take() {
+                let history = self.history.take();
+                match history.as_ref() {
                     Some(root) => self.work.remainder.timed(|_| {
                         solve_selected(
                             devices,
                             system,
                             clocks,
                             sample,
-                            Some(&root),
+                            Some(root),
                             audit::Phase::accepted(sample),
                             audit,
                         )
@@ -322,16 +356,43 @@ impl<'a> Natural<'a> {
                     if let Some(a) = audit {
                         a.unresolved(sample.interval_start, sample.time, changed);
                     }
-                    if self.trapezoidal && changed > 0 {
+                    if self.trapezoidal {
                         self.scratch.clone_from_slice(devices);
                         for (d, &on) in self.scratch.iter_mut().zip(&self.departure) {
                             d.conducting = on;
                         }
-                        let cuts = super::cutsets::Cuts::build(devices, system.rhs.len());
-                        self.cut_restart = cuts.adds_constraint(super::cutsets::Cuts::build(
-                            &self.scratch,
-                            system.rhs.len(),
-                        ));
+                        let size = system.rhs.len();
+                        if super::dependent::active(devices, sample)
+                            && super::dependent::Reduction::switchable(&self.scratch, size)
+                        {
+                            let certified = self.work.remainder.timed(|w| {
+                                commutation::common_endpoint(
+                                    &self.scratch,
+                                    devices,
+                                    size,
+                                    sample,
+                                    history.as_ref(),
+                                    w,
+                                )
+                            });
+                            if !certified {
+                                devices.clone_from_slice(&self.scratch);
+                                return Err(Error::new(
+                                    "insufficientPrecision",
+                                    format!(
+                                        "Unable to certify the capacitor charge and right-limit history over {} to {} s",
+                                        sample.interval_start, sample.time
+                                    ),
+                                ));
+                            }
+                            self.storage_restart = changed > 0;
+                        }
+                        let cuts = super::cutsets::Cuts::build(devices, size);
+                        self.storage_restart |= changed > 0
+                            && cuts.adds_constraint(super::cutsets::Cuts::build(
+                                &self.scratch,
+                                system.rhs.len(),
+                            ));
                     }
                 }
             }
@@ -362,14 +423,14 @@ impl<'a> Natural<'a> {
         } else {
             &[]
         };
-        let mut visible = self.cut_restart
+        let mut visible = self.storage_restart
             || switching
             || events.iter().any(|e| !e.branches.is_empty())
             || events
                 .first()
                 .zip(events.last())
                 .is_some_and(|(first, last)| first.left_differs(&last.right));
-        if self.trapezoidal && (switching || self.cut_restart) {
+        if self.trapezoidal && (switching || self.storage_restart) {
             super::update_drives(devices, clocks, limit);
             let anchor = events.last().cloned();
             self.restart_from_accepted_storage(devices, system, limit, anchor.as_ref())?;
@@ -463,7 +524,7 @@ impl<'a> Natural<'a> {
             return Ok(false);
         }
         system.accept_storage(devices, limit)?;
-        if self.depart_instant(devices, system, time) {
+        if self.depart_instant(devices, system, time)? {
             visible = true;
             if let Some(a) = audit {
                 a.observe_instant(devices, &system.rhs, self.trap_event(), limit);
@@ -518,6 +579,51 @@ impl<'a> Natural<'a> {
             return plan;
         }
         let size = system.rhs.len();
+        if let Some(f) = self.locked_frequency {
+            let key: Vec<_> = devices
+                .iter()
+                .filter_map(Device::mode_coefficient)
+                .collect();
+            if self.locked_phases.len() >= 32 && !self.locked_phases.contains_key(&key) {
+                self.locked_phases.clear();
+            }
+            let phases = self.locked_phases.entry(key).or_insert_with(|| {
+                commutation::locked_witnesses(devices, size, f, &mut self.work.root_search)
+            });
+            let Some(phases) = phases else {
+                self.unresolved = true;
+                self.history = origin;
+                return plan;
+            };
+            let mut witnesses: Vec<_> = phases
+                .iter()
+                .map(|&phase| ((time * f - phase).floor() + 1. + phase) / f)
+                .filter(|&t| t > time && t <= end)
+                .collect();
+            witnesses.sort_by(f64::total_cmp);
+            for upper in witnesses {
+                let trial = Sample::step(upper, time);
+                let permitted = if let Some(root) = &origin {
+                    commutation::keeps_remainder(
+                        devices,
+                        size,
+                        trial,
+                        root,
+                        &mut self.work.remainder,
+                    ) == Some(true)
+                } else {
+                    matches!(self.frozen(devices, trial, false, audit), Frozen::Strict)
+                };
+                if permitted {
+                    continue;
+                }
+                if !self.isolate(devices, size, time, next, upper, origin.as_ref(), &mut plan) {
+                    self.unresolved = true;
+                    self.history = origin;
+                }
+                return plan;
+            }
+        }
         if let Some(root) = origin {
             let kept = commutation::keeps_remainder(
                 devices,
@@ -527,7 +633,12 @@ impl<'a> Natural<'a> {
                 &mut self.work.remainder,
             ) == Some(true);
             if !kept
-                && !self.forced
+                && (!self.forced
+                    || system
+                        .voltage_modes
+                        .get(devices, size, Sample::step(next, time))
+                        .is_some()
+                    || root.has_phase_history())
                 && self.isolate(devices, size, time, next, end, Some(&root), &mut plan)
             {
                 return plan;
@@ -1045,10 +1156,31 @@ impl<'a> Natural<'a> {
         search.choices(mode);
         search.f64_iteration();
         let solve = system.solve_mode(mode, sample, coupled, &mut search);
-        if let Ok(Some(x)) = &solve {
+        if !coupled
+            && let Ok(Some(x)) = &solve
+            && super::cutsets::bounds::violated(mode, x)
+        {
+            search.discard();
+            system.rectifiers = Some(groups);
+            return Frozen::Violated;
+        }
+        if coupled && let Ok(Some(x)) = &solve {
             system.winding_solution = system.recover_strict(mode, &groups, sample, x);
         }
-        system.exact = coupled && system.winding_solution.is_none();
+        let voltage_certified = match &solve {
+            Ok(Some(x)) if !coupled => super::cutsets::bounds::strict(
+                mode,
+                groups.iter().filter_map(|g| g.direction_branch(mode)),
+                x,
+                0.,
+            ),
+            Err(_) => system
+                .voltage_modes
+                .get(mode, system.rhs.len(), sample)
+                .is_none(),
+            _ => true,
+        };
+        system.exact = (coupled && system.winding_solution.is_none()) || !voltage_certified;
         if system.exact {
             search.exact_start();
             search.exact_visit();

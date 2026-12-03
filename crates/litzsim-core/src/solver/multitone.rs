@@ -1,0 +1,697 @@
+//! A common elapsed-time pencil with one sine and cosine column per frequency.
+//! At a simple exit eliminate one excitation with the event equality. The
+//! remaining excitation box and the Bernstein controls in elapsed time enclose
+//! the left state, all source quadratures and the instantaneous restart.
+use super::*;
+use crate::solver::dependent::Reduction;
+
+type Polynomial = Row;
+type Form = Vec<Polynomial>;
+
+fn sin_range(turns: &Q, bits: usize) -> Bounds {
+    let t = turns - turns.floor();
+    let u = if t <= q(0.25) {
+        t
+    } else if t < q(0.75) {
+        q(0.5) - t
+    } else {
+        t - Q::one()
+    };
+    let (lo, hi, scale) = half_wave_interval(&u, bits);
+    (Q::new(lo, scale.clone()), Q::new(hi, scale))
+}
+
+fn add(a: Bounds, b: Bounds) -> Bounds {
+    (a.0 + b.0, a.1 + b.1)
+}
+fn midpoint(b: &Bounds) -> Q {
+    (&b.0 + &b.1) / q(2.)
+}
+
+struct Tone {
+    f: f64,
+    origin: Option<(Q, Q)>,
+}
+impl Tone {
+    fn components(&self, start: &Q, h: &Q, bits: usize) -> [Bounds; 2] {
+        let f = q(self.f);
+        if let Some((s, c)) = &self.origin {
+            let angle = h * f;
+            let sine = sin_range(&angle, bits);
+            let cos = sin_range(&(angle + q(0.25)), bits);
+            let scaled = |a: &Q, x: Bounds| product((a.clone(), a.clone()), x);
+            [
+                add(scaled(s, cos.clone()), scaled(c, sine.clone())),
+                add(scaled(c, cos), scaled(&-s, sine)),
+            ]
+        } else {
+            let angle = (start + h) * f;
+            [sin_range(&angle, bits), sin_range(&(angle + q(0.25)), bits)]
+        }
+    }
+}
+
+struct Pencil {
+    det: Polynomial,
+    // Polynomial by excitation, then power of h, then physical output.
+    columns: Vec<Vec<Row>>,
+}
+impl Pencil {
+    fn build(
+        ds: &[Device],
+        n: usize,
+        tones: &[Tone],
+        origin: Option<&Root>,
+        work: &mut Work,
+    ) -> Option<Self> {
+        let reduction = Reduction::build(ds, n);
+        let count = 1 + ds.iter().filter(|d| d.storage().is_some()).count() - reduction.rank();
+        let excitations = 1 + 2 * tones.len();
+        let mut det = vec![Q::zero(); count];
+        let mut columns = vec![vec![vec![Q::zero(); n]; count]; excitations];
+        for k in 1..=count {
+            let sample = Sample::step(k as f64, 0.);
+            let mut matrix = rows_from(ds, n, sample, origin);
+            for d in ds {
+                if d.storage().is_some_and(|s| s.variable == Variable::Current) {
+                    for c in &mut matrix[d.branch()] {
+                        *c *= q(k as f64);
+                    }
+                }
+                if matches!(d.kind, Kind::Sine(..)) {
+                    matrix[d.branch()][n] = Q::zero();
+                }
+            }
+            reduction.forcing(ds, &mut matrix, |_| Q::zero(), -1.);
+            let determinant = departure::determinant(matrix.clone());
+            if determinant.is_zero() {
+                return None;
+            }
+            let weights: Vec<_> = departure::basis(k, count)
+                .into_iter()
+                .map(|v| v * &determinant)
+                .collect();
+            for (out, w) in det.iter_mut().zip(&weights) {
+                *out += w;
+            }
+            for (j, column) in columns.iter_mut().enumerate() {
+                if j > 0 {
+                    for r in &mut matrix {
+                        r[n] = Q::zero();
+                    }
+                    let f = tones[(j - 1) / 2].f;
+                    if j % 2 == 1 {
+                        for d in ds {
+                            if let Kind::Sine(a, w) = d.kind
+                                && w == f
+                            {
+                                matrix[d.branch()][n] = -q(a);
+                            }
+                        }
+                    } else {
+                        reduction.forcing(
+                            ds,
+                            &mut matrix,
+                            |i| match ds[i].kind {
+                                Kind::Sine(a, w) if w == f => q(a) * q(TAU * f),
+                                _ => Q::zero(),
+                            },
+                            -1.,
+                        );
+                    }
+                }
+                if matrix.iter().all(|r| r[n].is_zero()) {
+                    continue;
+                }
+                work.exact_solves += 1;
+                let x = solve(matrix.clone())?;
+                for (row, w) in column.iter_mut().zip(&weights) {
+                    for (out, v) in row.iter_mut().zip(&x) {
+                        *out += w * v;
+                    }
+                }
+            }
+        }
+        let rank = det.iter().position(|v| !v.is_zero())?;
+        let common = (0..rank)
+            .take_while(|&k| columns.iter().all(|c| c[k].iter().all(Zero::is_zero)))
+            .count();
+        let sign = det[rank].signum();
+        det.drain(..common);
+        for c in &mut det {
+            *c *= &sign;
+        }
+        for column in &mut columns {
+            column.drain(..common);
+            for c in column.iter_mut().flatten() {
+                *c *= &sign;
+            }
+        }
+        Some(Self { det, columns })
+    }
+
+    fn form(&self, f: impl Fn(&Row) -> Q) -> Form {
+        self.columns
+            .iter()
+            .map(|column| {
+                let mut p = column.iter().map(&f).collect();
+                trim(&mut p);
+                p
+            })
+            .collect()
+    }
+
+    /// Remove the positive common denominator only when the complete
+    /// margin is independent of the trial length apart from its phases.
+    fn shape(&self, form: &Form) -> Option<Form> {
+        let k = self.det.iter().position(|x| !x.is_zero())?;
+        form.iter()
+            .map(|p| {
+                let c = p.get(k).cloned().unwrap_or_default() / &self.det[k];
+                (0..self.det.len().max(p.len()))
+                    .all(|i| {
+                        p.get(i).cloned().unwrap_or_default()
+                            == &c * self.det.get(i).cloned().unwrap_or_default()
+                    })
+                    .then(|| if c.is_zero() { vec![] } else { vec![c] })
+            })
+            .collect()
+    }
+}
+
+struct Trial {
+    start: Q,
+    tones: Vec<Tone>,
+}
+
+impl Trial {
+    fn new(
+        ds: &[Device],
+        start: f64,
+        origin: Option<&Root>,
+        frequencies: Vec<f64>,
+    ) -> Option<Self> {
+        let tones = frequencies
+            .into_iter()
+            .map(|f| {
+                let d = ds
+                    .iter()
+                    .find(|d| matches!(d.kind, Kind::Sine(a,w) if w==f && a!=0.))?;
+                let Kind::Sine(a, _) = d.kind else {
+                    unreachable!()
+                };
+                let origin = origin
+                    .and_then(|r| r.source(d))
+                    .map(|(s, c)| (s / q(a), c / q(a)));
+                Some(Tone { f, origin })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self {
+            start: q(start),
+            tones,
+        })
+    }
+    fn box_at(&self, l: &Q, r: &Q, bits: usize) -> Vec<Bounds> {
+        let mut b = vec![(Q::one(), Q::one())];
+        let mid = (l + r) / q(2.);
+        for tone in &self.tones {
+            let radius = tone
+                .origin
+                .as_ref()
+                .map_or_else(Q::one, |(s, c)| s.abs() + c.abs());
+            let spread = (r - l) * q(3.5) * q(tone.f) * radius;
+            for (lo, hi) in tone.components(&self.start, &mid, bits) {
+                b.push((lo - &spread, hi + &spread));
+            }
+        }
+        b
+    }
+    fn sign(&self, form: &Form, h: &Q) -> Option<std::cmp::Ordering> {
+        for bits in [96, 192, 384] {
+            let range = evaluate(form, h, h, &self.box_at(h, h, bits));
+            if range.0.is_positive() || range.0 == range.1 {
+                return Some(range.0.cmp(&Q::zero()));
+            }
+            if range.1.is_negative() {
+                return Some(std::cmp::Ordering::Less);
+            }
+        }
+        None
+    }
+    fn exit(&self, form: &Form, end: &Q, domain: &[Bounds]) -> Option<bool> {
+        let z = Q::zero();
+        if form.iter().all(Vec::is_empty) || evaluate(form, &z, end, domain).0.is_positive() {
+            return Some(false);
+        }
+        if self.sign(form, &z)?.is_lt() {
+            return None;
+        }
+        // One connected negative arc in each period. From an admissible
+        // start to a strictly negative witness within one turn there is
+        // exactly one downward zero even if the derivative changes sign.
+        if self.tones.len() == 1
+            && q(self.tones[0].f) * end <= Q::one()
+            && form.iter().all(|p| p.len() <= 1)
+            && self.sign(form, end)?.is_lt()
+        {
+            return Some(true);
+        }
+        let mut rate = bounds(&derivative(&form[0]), &z, end);
+        for (j, tone) in self.tones.iter().enumerate() {
+            let s = 2 * j + 1;
+            let c = s + 1;
+            let omega = (q(6.28) * q(tone.f), q(6.29) * q(tone.f));
+            for (k, v) in [(s, s), (c, c)] {
+                rate = add(
+                    rate,
+                    product(bounds(&derivative(&form[k]), &z, end), domain[v].clone()),
+                );
+            }
+            rate = add(
+                rate,
+                product(
+                    bounds(&form[s], &z, end),
+                    product(omega.clone(), domain[c].clone()),
+                ),
+            );
+            rate = add(
+                rate,
+                product(
+                    bounds(&form[c], &z, end),
+                    product((-omega.1, -omega.0), domain[s].clone()),
+                ),
+            );
+        }
+        if !rate.0.is_negative() {
+            return Some(false);
+        }
+        if !rate.1.is_negative() {
+            return None;
+        }
+        Some(!self.sign(form, end)?.is_gt())
+    }
+}
+
+fn evaluate(form: &Form, l: &Q, r: &Q, domain: &[Bounds]) -> Bounds {
+    form.iter()
+        .zip(domain)
+        .fold((Q::zero(), Q::zero()), |sum, (p, b)| {
+            add(sum, product(bounds(p, l, r), b.clone()))
+        })
+}
+
+fn project(form: &Form, exit: &Form, pivot: usize) -> Form {
+    form.iter()
+        .enumerate()
+        .map(|(k, p)| {
+            let mut out = convolution(p, &exit[pivot]);
+            let minus = convolution(&form[pivot], &exit[k]);
+            out.resize(out.len().max(minus.len()), Q::zero());
+            for (v, m) in out.iter_mut().zip(minus) {
+                *v -= m;
+            }
+            trim(&mut out);
+            out
+        })
+        .collect()
+}
+
+pub(super) fn event(
+    ds: &[Device],
+    n: usize,
+    start: f64,
+    end: f64,
+    origin: Option<&Root>,
+    work: &mut Work,
+    frequencies: Vec<f64>,
+) -> Option<Isolated> {
+    let trial = Trial::new(ds, start, origin, frequencies)?;
+    let model = Pencil::build(ds, n, &trial.tones, origin, work)?;
+    let end = q(end) - q(start);
+    let zero = Q::zero();
+    if !bounds(&model.det, &zero, &end).0.is_positive() {
+        return None;
+    }
+    let domain = trial.box_at(&zero, &end, 96);
+    let mut exits = Vec::new();
+    for (i, d) in ds
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| switch_sign(d).is_some())
+    {
+        let m = model.form(|r| margin(d, r));
+        let m = model.shape(&m).unwrap_or(m);
+        if trial.exit(&m, &end, &domain)? {
+            let (mut lo, mut hi) = (0., float(&end));
+            for _ in 0..55 {
+                let h = (lo + hi) / 2.;
+                let poly = |p: &Row| p.iter().rev().fold(0., |v, a| v * h + float(a));
+                let mut v = poly(&m[0]);
+                for (j, tone) in trial.tones.iter().enumerate() {
+                    let phase = TAU * tone.f * (start + h);
+                    v += poly(&m[2 * j + 1]) * phase.sin() + poly(&m[2 * j + 2]) * phase.cos();
+                }
+                if v > 0. { lo = h } else { hi = h }
+            }
+            exits.push((q(hi), i, m));
+        }
+    }
+    exits.sort_by(|a, b| a.0.cmp(&b.0));
+    let (estimate, exit, m) = exits.into_iter().next()?;
+    let pivot = (1..m.len())
+        .filter(|&i| {
+            let (l, r) = bounds(&m[i], &zero, &end);
+            l.signum() == r.signum() && !l.is_zero()
+        })
+        .max_by(|&a, &b| {
+            value(&m[a], &estimate)
+                .abs()
+                .cmp(&value(&m[b], &estimate).abs())
+        })?;
+    let det = convolution(&model.det, &m[pivot]);
+    let mut outputs: Vec<_> = (0..n)
+        .map(|i| project(&model.form(|r| r[i].clone()), &m, pivot))
+        .collect();
+    for j in 1..m.len() {
+        let mut phase = vec![vec![]; m.len()];
+        phase[j] = model.det.clone();
+        outputs.push(project(&phase, &m, pivot));
+    }
+    // Enclose the elapsed time and every independent phase on that same
+    // bracket. Physical zeros implied by the exit are polynomial zeros.
+    let (mut l, mut r) = (zero, end.clone());
+    let width = &end * q(1e-8);
+    let a = (&estimate - &width).max(l.clone());
+    let b = (&estimate + &width).min(r.clone());
+    if trial.sign(&m, &a)?.is_gt() && !trial.sign(&m, &b)?.is_gt() {
+        l = a;
+        r = b;
+    }
+    for pass in 0..130 {
+        let mid = (&l + &r) / q(2.);
+        match trial.sign(&m, &mid)? {
+            std::cmp::Ordering::Greater => l = mid.clone(),
+            std::cmp::Ordering::Less => r = mid.clone(),
+            std::cmp::Ordering::Equal => {
+                l = mid.clone();
+                r = mid.clone();
+            }
+        }
+        if pass % 6 != 0 || float(&(&trial.start + &l)) != float(&(&trial.start + &r)) {
+            continue;
+        }
+        let box_ = trial.box_at(&l, &r, 160);
+        let denom = bounds(&det, &l, &r);
+        if denom.0.is_zero() || denom.0.signum() != denom.1.signum() {
+            continue;
+        }
+        let reciprocal = (denom.1.recip(), denom.0.recip());
+        let single = |form: &Form| {
+            let (lo, hi) = product(evaluate(form, &l, &r, &box_), reciprocal.clone());
+            float(&lo) == float(&hi) && float(&lo).is_finite()
+        };
+        if !outputs.iter().all(single) {
+            continue;
+        }
+        let vals = |forms: &[Form], h: &Q, phase: &[Q]| -> Row {
+            let d = value(&det, h);
+            forms
+                .iter()
+                .map(|form| {
+                    form.iter()
+                        .zip(phase)
+                        .map(|(p, c)| value(p, h) * c)
+                        .sum::<Q>()
+                        / &d
+                })
+                .collect()
+        };
+        let coordinates = vals(
+            &outputs,
+            &mid,
+            &trial
+                .box_at(&mid, &mid, 160)
+                .iter()
+                .map(midpoint)
+                .collect::<Vec<_>>(),
+        );
+        let unpack = |x: &[Q]| {
+            trial
+                .tones
+                .iter()
+                .zip(x[n..].chunks_exact(2))
+                .map(|(t, sc)| (t.f, sc[0].clone(), sc[1].clone()))
+                .collect()
+        };
+        let time = &trial.start + &mid;
+        let mut root = Root {
+            lo: float(&(&trial.start + &l)),
+            hi: float(&(&trial.start + &r)),
+            display_time: float(&time),
+            elapsed: mid,
+            left: coordinates[..n].to_vec(),
+            tones: unpack(&coordinates),
+            rounded_branches: vec![],
+            phase: None,
+            position: None,
+            right: vec![],
+            branches: vec![],
+            arrival_changes: vec![],
+            slopes: vec![],
+            winding_slopes: vec![],
+        };
+        if q(root.lo) > &trial.start + &l {
+            root.lo = root.lo.next_down();
+        }
+        if q(root.hi) < &trial.start + &r {
+            root.hi = root.hi.next_up();
+        }
+        let degree = outputs
+            .iter()
+            .flatten()
+            .map(Vec::len)
+            .chain([det.len()])
+            .max()?
+            - 1;
+        let w = bernstein(&det, degree, &l, &r);
+        if w.iter().any(|x| x.signum() != denom.0.signum()) {
+            continue;
+        }
+        // A scaled cross-polytope encloses the phase box using two vertices
+        // per active coordinate instead of an exponential corner enumeration.
+        let center: Row = box_.iter().map(midpoint).collect();
+        let axes: Vec<_> = (1..box_.len())
+            .filter(|&k| {
+                k != pivot && box_[k].0 != box_[k].1 && outputs.iter().any(|f| !f[k].is_empty())
+            })
+            .collect();
+        let mut vertices = vec![center.clone()];
+        for &k in &axes {
+            let radius = (&box_[k].1 - &center[k]) * q(axes.len() as f64);
+            for delta in [-&radius, radius] {
+                let mut v = center.clone();
+                v[k] += delta;
+                vertices.push(v);
+            }
+        }
+        let mut controls = Vec::new();
+        let mut phase_controls = Vec::new();
+        for v in vertices {
+            let control: Vec<_> = outputs
+                .iter()
+                .map(|f| {
+                    let mut p = vec![Q::zero(); degree + 1];
+                    for (column, x) in f.iter().zip(&v) {
+                        for (c, a) in p.iter_mut().zip(column) {
+                            *c += a * x;
+                        }
+                    }
+                    bernstein(&p, degree, &l, &r)
+                })
+                .collect();
+            for (k, weight) in w.iter().enumerate() {
+                let point: Row = control.iter().map(|b| &b[k] / weight).collect();
+                if ds
+                    .iter()
+                    .any(|d| switch_sign(d).is_some() && margin(d, &point).is_negative())
+                {
+                    return None;
+                }
+                controls.push(point[..n].to_vec());
+                phase_controls.push(unpack(&point));
+            }
+        }
+        return Some(Isolated {
+            root,
+            exit,
+            controls,
+            phase_controls,
+        });
+    }
+    None
+}
+
+// A unique forced closure need not have a reportable event time to have
+// a unique endpoint. At contact the outgoing zero voltage is precisely the
+// added KVL equality. If all storage is then fixed and the new mode stays
+// admissible, every possible contact in the enclosure gives the same charge
+// and the same next derivative at the grid boundary.
+pub(in crate::solver) fn common_endpoint(
+    before: &[Device],
+    after: &[Device],
+    size: usize,
+    sample: Sample,
+    origin: Option<&Root>,
+    work: &mut Work,
+) -> bool {
+    let prove = || -> Option<bool> {
+        let frequencies = super::frequencies(before);
+        let trial = Trial::new(before, sample.interval_start, origin, frequencies)?;
+        let h = q(sample.h);
+        let z = Q::zero();
+        let domain = trial.box_at(&z, &h, 96);
+        let departure = Pencil::build(before, size, &trial.tones, origin, work)?;
+        if !bounds(&departure.det, &z, &h).0.is_positive() {
+            return None;
+        }
+        let mut changes = Vec::new();
+        for (i, d) in before
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| switch_sign(d).is_some())
+        {
+            let form = departure.form(|r| margin(d, r));
+            let exit = trial.exit(&form, &h, &domain)?;
+            if exit != (d.conducting != after[i].conducting) {
+                return None;
+            }
+            if !exit && !evaluate(&form, &z, &h, &domain).0.is_positive() {
+                return None;
+            }
+            if exit {
+                changes.push((i, form));
+            }
+        }
+        if changes.is_empty() {
+            return Some(true);
+        }
+        let [(i, exit)] = changes.as_slice() else {
+            return None;
+        };
+        if before[*i].conducting || !Reduction::build(after, size).fixes_storage(after) {
+            return None;
+        }
+        let arrival = Pencil::build(after, size, &trial.tones, None, work)?;
+        if !bounds(&arrival.det, &z, &h).0.is_positive() {
+            return None;
+        }
+        let margins: Vec<_> = after
+            .iter()
+            .filter(|d| switch_sign(d).is_some())
+            .map(|d| arrival.form(|r| margin(d, r)))
+            .collect();
+        let (mut l, mut r) = (z, h.clone());
+        for _ in 0..64 {
+            let region = trial.box_at(&l, &h, 128);
+            if margins
+                .iter()
+                .all(|m| evaluate(m, &l, &h, &region).0.is_positive())
+            {
+                return Some(true);
+            }
+            let mid = (&l + &r) / q(2.);
+            if trial.sign(exit, &mid)?.is_gt() {
+                l = mid;
+            } else {
+                r = mid;
+            }
+        }
+        None
+    };
+    let mut prove = prove;
+    prove() == Some(true)
+}
+
+// A strict negative witness in each negative arc prevents a complete
+// excursion of a source-locked sinusoid being hidden by two positive ends.
+// Multiplying the binary64 estimate by the certified trigonometric intervals
+// decides its sign. The estimate itself never decides a transition.
+fn negative_phase(form: &Form) -> Option<Option<f64>> {
+    let c = |k: usize| form[k].first().cloned().unwrap_or_default();
+    let (dc, s, c) = (c(0), c(1), c(2));
+    if !dc.is_negative() && &dc * &dc >= &s * &s + &c * &c {
+        return Some(None);
+    }
+    let scale = s.abs().max(c.abs());
+    if scale.is_zero() {
+        return Some(Some(0.));
+    }
+    let phase = (-float(&(&s / &scale))).atan2(-float(&(&c / &scale))) / TAU;
+    let turns = phase.rem_euclid(1.);
+    let t = q(turns);
+    for bits in [96, 192, 384] {
+        let domain = [
+            (Q::one(), Q::one()),
+            sin_range(&t, bits),
+            sin_range(&(&t + q(0.25)), bits),
+        ];
+        if evaluate(form, &Q::zero(), &Q::zero(), &domain)
+            .1
+            .is_negative()
+        {
+            return Some(Some(turns));
+        }
+    }
+    None
+}
+
+pub(in crate::solver) fn locked_witnesses(
+    ds: &[Device],
+    n: usize,
+    f: f64,
+    work: &mut Work,
+) -> Option<Vec<f64>> {
+    let reduction = Reduction::build(ds, n);
+    if reduction.rank() == 0 {
+        return Some(vec![]);
+    }
+    let model = Pencil::build(ds, n, &[Tone { f, origin: None }], None, work)?;
+    let mut phases = Vec::new();
+    for d in ds.iter().filter(|d| switch_sign(d).is_some()) {
+        let mut m = model.form(|r| margin(d, r));
+        // With free charge the DC term may change. The two source gains
+        // do not depend on history. Recheck the actual margin at the
+        // proposed phase before using it as an exit witness.
+        if !reduction.fixes_storage(ds) {
+            m[0].clear();
+        }
+        if let Some(m) = model.shape(&m)
+            && let Some(turns) = negative_phase(&m)?
+        {
+            phases.push(turns);
+        }
+    }
+    Some(phases)
+}
+
+pub(super) fn single_response(
+    ds: &[Device],
+    n: usize,
+    origin: Option<&Root>,
+    work: &mut Work,
+) -> Option<Response> {
+    let tones: Vec<_> = super::frequencies(ds)
+        .into_iter()
+        .map(|f| Tone { f, origin: None })
+        .collect();
+    let Pencil { det, columns } = Pencil::build(ds, n, &tones, origin, work)?;
+    let mut iter = columns.into_iter();
+    let rows = iter.next()?;
+    let sine = iter
+        .next()
+        .unwrap_or_else(|| vec![vec![Q::zero(); n]; rows.len()]);
+    if iter.any(|c| c.iter().flatten().any(|v| !v.is_zero())) {
+        return None;
+    }
+    Some(Response { det, rows, sine })
+}

@@ -141,6 +141,49 @@ impl Div for Bound {
 }
 
 struct Equations(Vec<Vec<Bound>>);
+
+// Enclose the mathematical phase as well as the binary64 source sample.
+// fma reduces the dyadic turn modulo a quarter in one rounding. Taylor
+// through x^17 (sin) and x^16 (cos) on |x| <= 0.8 has remainder < 2e-17.
+// On this interval the absolute terms sum to < 2.3. The recurrence,
+// summation, reduced argument and rounded 2*pi cost < 64 eps in total.
+fn phase(a: f64, f: f64, t: f64) -> (Bound, Bound) {
+    use std::f64::consts::TAU;
+    let quarters = (4. * (f * t)).round();
+    let x = TAU * f.mul_add(t, -0.25 * quarters);
+    let (sample, quadrature) = (TAU * t * f).sin_cos();
+    let enclose = |center: f64, v: f64, radius: f64| {
+        let mut b = Bound::raw(a)
+            * Bound {
+                value: v,
+                lo: (center - radius).next_down(),
+                hi: (center + radius).next_up(),
+            };
+        b.lo = b.lo.min(b.value);
+        b.hi = b.hi.max(b.value);
+        b
+    };
+    if quarters.abs() >= 2f64.powi(52) || x.abs() > 0.8 {
+        return (enclose(0., sample, 1.), enclose(0., quadrature, 1.));
+    }
+    let (mut s, mut c) = (x, 1.);
+    let (mut st, mut ct) = (s, c);
+    for k in 1..=8 {
+        st *= -x * x / f64::from((2 * k) * (2 * k + 1));
+        ct *= -x * x / f64::from((2 * k) * (2 * k - 1));
+        s += st;
+        c += ct;
+    }
+    let sr = 64. * f64::EPSILON * x.abs() + 8. * f64::from_bits(1);
+    let cr = 64. * f64::EPSILON;
+    let (s, c, es, ec) = match (quarters as i64).rem_euclid(4) {
+        0 => (s, c, sr, cr),
+        1 => (c, -s, cr, sr),
+        2 => (-s, -c, sr, cr),
+        _ => (-c, s, cr, sr),
+    };
+    (enclose(s, sample, es), enclose(c, quadrature, ec))
+}
 impl Matrix for Equations {
     type Value = Bound;
     fn add(&mut self, i: Node, j: Node, v: Bound) {
@@ -158,11 +201,29 @@ pub(in crate::solver) fn solve(
     ds: &[Device],
     sample: Sample,
     search: &mut audit::Search,
+    reduction: Option<&super::super::dependent::Reduction>,
+    certify_sources: bool,
 ) -> Result<Vec<Bound>, usize> {
     let n = system.rhs.len();
     let mut matrix = Equations(vec![vec![Bound::default(); n + 1]; n]);
     for d in ds {
         constitutive::assemble(&mut matrix, d, sample);
+        if certify_sources && let super::super::Kind::Sine(a, f) = d.kind {
+            matrix.rhs(d.branch(), phase(a, f, sample.time).0);
+        }
+    }
+    if let Some(plan) = reduction {
+        plan.apply(
+            ds,
+            &mut matrix.0,
+            |i| match ds[i].kind {
+                super::super::Kind::Sine(a, f) => {
+                    Bound::raw(std::f64::consts::TAU * f) * phase(a, f, sample.time).1
+                }
+                _ => Bound::raw(0.),
+            },
+            1.,
+        );
     }
     if search.observes_rows() {
         for (i, row) in matrix.0.iter().enumerate() {
@@ -254,7 +315,28 @@ pub(in crate::solver) fn solve(
         }
         system.rhs[i] = value.value;
     }
+    if let Some(plan) = reduction {
+        for (i, d) in ds.iter().enumerate().filter(|(i, _)| plan.contains(*i)) {
+            let drop = Bound::voltage(d, &x);
+            if !super::super::within_relative_tie(drop.hi - drop.lo, drop.value.abs()) {
+                return Err(ds[i].branch());
+            }
+        }
+    }
     Ok(x)
+}
+
+pub(in crate::solver) fn violated(ds: &[Device], x: &[Bound]) -> bool {
+    ds.iter().any(|d| {
+        switch_sign(d).is_some_and(|sign| {
+            let m = if d.conducting {
+                x[d.branch()]
+            } else {
+                -Bound::voltage(d, x)
+            };
+            (if sign > 0. { m.hi } else { -m.lo }) < -super::super::SWITCH_EPSILON
+        })
+    })
 }
 
 pub(in crate::solver) fn strict(
