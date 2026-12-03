@@ -50,7 +50,7 @@ impl Interval {
     }
 }
 
-struct Form(Vec<(usize, Interval)>);
+struct Form(Vec<(usize, Interval, Q)>);
 
 impl Form {
     fn new(terms: &[Q]) -> Result<Self, Delegate> {
@@ -58,14 +58,14 @@ impl Form {
             .iter()
             .enumerate()
             .filter(|(_, q)| !q.is_zero())
-            .map(|(i, q)| Ok((i, Interval::rational(q)?)))
+            .map(|(i, q)| Ok((i, Interval::rational(q)?, q.clone())))
             .collect::<Result<_, _>>()
             .map(Self)
     }
 
-    fn evaluate(&self, state: &[Interval]) -> Result<(f64, Interval), Delegate> {
+    fn enclosure(&self, state: &[Interval]) -> Result<Interval, Delegate> {
         let mut sum = Interval::point(0.0);
-        for &(i, a) in &self.0 {
+        for &(i, a, _) in &self.0 {
             let b = state[i];
             let products = [a.lo * b.lo, a.hi * b.lo, a.lo * b.hi, a.hi * b.hi];
             if !products.iter().all(|v| v.is_finite()) {
@@ -82,12 +82,46 @@ impl Form {
             sum.lo = (sum.lo + lo).next_down();
             sum.hi = (sum.hi + hi).next_up();
         }
-        let width = sum.hi - sum.lo;
-        let value = sum.lo + 0.5 * width;
+        if sum.lo.is_finite() && sum.hi.is_finite() {
+            Ok(sum)
+        } else {
+            Err(Delegate::Precision)
+        }
+    }
+    fn output<'a>(
+        &self,
+        state: &[Interval],
+        exact_state: impl FnOnce() -> &'a Row,
+    ) -> Result<f64, Delegate> {
+        let bound = self.enclosure(state)?;
+        if let Ok(value) = bound.midpoint() {
+            return Ok(value);
+        }
+        // Rank and every rectifier margin are already certified.
+        // Resolve cancellation in just this output or derivative.
+        let coordinates = exact_state();
+        let value: Q = self.0.iter().map(|(i, _, q)| q * &coordinates[*i]).sum();
+        let rounded = value
+            .to_f64()
+            .filter(|v| v.is_finite())
+            .ok_or(Delegate::Precision)?;
+        // Outputs can feed a sensed value, and slopes feed the
+        // next departure. Keep ties on the exact search path.
+        if rounded.abs() <= SWITCH_EPSILON {
+            return Err(Delegate::Margin);
+        }
+        Ok(rounded)
+    }
+}
+
+impl Interval {
+    fn midpoint(self) -> Result<f64, Delegate> {
+        let width = self.hi - self.lo;
+        let value = self.lo + 0.5 * width;
         if !value.is_finite() || width > 128.0 * f64::EPSILON * value.abs().max(1.0) {
             return Err(Delegate::Precision);
         }
-        Ok((value, sum))
+        Ok(value)
     }
 }
 
@@ -320,24 +354,29 @@ impl TrapezoidalInstant {
                 .zip(&z)
                 .any(|(c, x)| !c.is_zero() && (x.lo != 0.0 || x.hi != 0.0))
         });
-        if needs_sum {
-            let exact_state = if event.is_some() {
-                Dynamics::at(devices, n, Sample::step(time, time), event).initial
-            } else {
-                z.iter().map(|v| exact(v.lo)).collect()
-            };
-            if plan
+        let coordinates = std::cell::OnceCell::new();
+        let exact_state = || {
+            coordinates.get_or_init(|| {
+                if event.is_some() {
+                    Dynamics::at(devices, n, Sample::step(time, time), event).initial
+                } else {
+                    z.iter().map(|v| exact(v.lo)).collect()
+                }
+            })
+        };
+        if needs_sum
+            && plan
                 .constraints
                 .iter()
-                .any(|r| !dot(r, &exact_state).is_zero())
-            {
-                return Err(Delegate::InconsistentState);
-            }
+                .any(|r| !dot(r, exact_state()).is_zero())
+        {
+            return Err(Delegate::InconsistentState);
         }
         // With strictly complementary branches passivity fixes their labels
         // on the right. Full rank of the closed equations then fixes y and f.
         for m in &plan.margins {
-            let (_, bound) = m.evaluate(&z)?;
+            let bound = m.enclosure(&z)?;
+            bound.midpoint()?;
             if bound.hi < -SWITCH_EPSILON {
                 return Err(Delegate::Forbidden);
             }
@@ -348,7 +387,7 @@ impl TrapezoidalInstant {
         let evaluate = |forms: &[Form]| {
             forms
                 .iter()
-                .map(|f| f.evaluate(&z).map(|(v, _)| v))
+                .map(|form| form.output(&z, exact_state))
                 .collect::<Result<Vec<_>, _>>()
         };
         Ok(Solution {
@@ -452,6 +491,34 @@ pub(in crate::solver) mod comparison {
         max_scaled_difference: f64,
     }
     thread_local! {static ACTIVE:RefCell<Option<Comparison>>=const {RefCell::new(None)};}
+
+    #[test]
+    fn wide_output_uses_original_coordinates_and_delegates_a_tie() {
+        use super::{Form, Interval, Q};
+        use num_traits::One;
+
+        // These event coordinates round to the same binary64 value.
+        // Their scaled difference is exactly 1/3, 0, or -1/3.
+        let scale = Q::from_integer((1_i64 << 54).into());
+        let coefficient = &scale / Q::from_integer(3.into());
+        let form = Form::new(&[coefficient.clone(), -coefficient]).unwrap();
+        for (offset, expected) in [
+            (1, Ok(1.0 / 3.0)),
+            (0, Err(Delegate::Margin)),
+            (-1, Ok(-1.0 / 3.0)),
+        ] {
+            let state = vec![Q::one() + Q::from_integer(offset.into()) / &scale, Q::one()];
+            let bounds: Vec<_> = state
+                .iter()
+                .map(|x| Interval::rational(x).unwrap())
+                .collect();
+            assert_eq!(
+                form.enclosure(&bounds).unwrap().midpoint(),
+                Err(Delegate::Precision)
+            );
+            assert_eq!(form.output(&bounds, || &state), expected);
+        }
+    }
 
     thread_local! {static DIFFERENTIATED:std::cell::Cell<usize>=const {std::cell::Cell::new(0)};}
     pub(super) fn strict_differentiated() {
