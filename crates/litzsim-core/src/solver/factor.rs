@@ -44,11 +44,13 @@ impl Cache {
         }
         if let Some(factors) = self.modes.get(&self.key) {
             factors.apply(rhs);
+            search.substitution();
             return Ok(());
         }
         search.elimination();
         let factors = Factors::build(matrix)?;
         factors.apply(rhs);
+        search.substitution();
         if self.modes.len() == 32 {
             self.modes.clear();
         }

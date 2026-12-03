@@ -1,6 +1,6 @@
 use litzsim_core::solver::{
     IntegrationMethod,
-    IntegrationMethod::{BackwardEuler, Trapezoidal},
+    IntegrationMethod::{BackwardEuler, Sdirk2, Trapezoidal},
     simulate_for_method,
 };
 mod commutation_circuits;
@@ -280,11 +280,12 @@ fn equal_width_rlc_steps_share_one_factorization() {
     let mut circuit = resonator(100, 1.0);
     let h = 2f64.powi(-16);
     circuit["simulation"] = json!({"timeStep_s": h, "stopTime_s": 8.0 * h});
-    for method in [BackwardEuler, Trapezoidal] {
+    for (method, substitutions) in [(BackwardEuler, 8), (Trapezoidal, 8), (Sdirk2, 16)] {
         let (_, audit) = measure(method, "fixed RLC", &circuit);
         let steps = audit.mode_search.positive_step;
         assert_eq!(steps.solves, 8);
         assert_eq!(steps.f64_eliminations, 1);
+        assert_eq!(steps.f64_substitutions, substitutions);
         assert_eq!(audit.linear_residual.unmeasured_rows, 0);
     }
 }
@@ -395,6 +396,21 @@ fn trapezoidal_resonator_tracks_continuous_amplitude_and_phase() {
             close(energy, 0.0, 1e-10);
         }
     }
+}
+
+#[test]
+fn sdirk2_lossless_resonator_matches_its_stability_function() {
+    let (wave, _) = measure(Sdirk2, "SDIRK2 lossless LC", &resonator(100, 0.0));
+    let gamma = 1.0 - 2.0_f64.sqrt() / 2.0;
+    let theta = TAU / 100.0;
+    let amplitude_ratio_squared = (1.0 + 2.0 * gamma.powi(2) * theta.powi(2))
+        / (1.0 + 2.0 * gamma.powi(2) * theta.powi(2) + gamma.powi(4) * theta.powi(4));
+    let phase_per_step = ((1.0 - 2.0 * gamma) * theta).atan() + 2.0 * (gamma * theta).atan();
+    let last = wave.rows().next_back().unwrap();
+    let v = last[channel(&wave, "VC_V")];
+    let i = last[channel(&wave, "L1_A")];
+    close(v.hypot(i), amplitude_ratio_squared.powi(200), 1e-10);
+    close((-i).atan2(v), 400.0 * phase_per_step - 4.0 * TAU, 1e-10);
 }
 
 #[test]

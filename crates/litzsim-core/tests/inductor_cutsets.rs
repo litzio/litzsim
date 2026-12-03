@@ -187,6 +187,9 @@ fn antiparallel_clamp_starts_in_the_first_nonzero_direction() {
                             ((220e-6 - 4. * dt) * i + 0.5 * dt * (u(t) + u(r[0])))
                                 / (220e-6 + 4. * dt)
                         }
+                        IntegrationMethod::Sdirk2 => {
+                            unreachable!("test enumerates BE and trapezoidal")
+                        }
                     };
                     close(r[j], i, 1e-12);
                     close(r[k], 0., 1e-14);

@@ -13,6 +13,7 @@ mod potential;
 mod preview;
 mod rectifiers;
 mod right_limit;
+mod sdirk2;
 
 pub use audit::{
     Audit, Commutation, Energy, LinearResidual, LinearStatus, Maximum, MinimumMargin, ModeSearch,
@@ -190,6 +191,7 @@ mod integration {
     pub enum IntegrationMethod {
         BackwardEuler,
         Trapezoidal,
+        Sdirk2,
     }
 }
 
@@ -228,8 +230,10 @@ fn simulate_kernel(
             }
         }
     }
-    let mut audit = audit_enabled.then(|| audit::Collector::new(&devices, trapezoidal));
+    let mut audit = audit_enabled
+        .then(|| audit::Collector::new(&devices, method != IntegrationMethod::BackwardEuler));
     let mut system = System::new(size);
+    system.sdirk2 = method == IntegrationMethod::Sdirk2;
     let settings = &document.circuit().simulation;
     let (integration_step, divisions) =
         IntegrationStep::from_control(settings.time_step_s, control.as_ref());
@@ -343,6 +347,7 @@ fn simulate_kernel(
         .filter(|control| !control.comparator_outputs().is_empty())
         .map(|control| EdgeSearch::new(control, &devices, size));
     let mut natural = natural::Natural::new(&devices, size, trapezoidal);
+    natural.enable_sdirk2(system.sdirk2);
     loop {
         if should_stop(previous) {
             return Err(Error::new("simulationCanceled", "Simulation canceled"));
@@ -357,6 +362,7 @@ fn simulate_kernel(
         let from = IntervalStart {
             time,
             event: event_origin.as_ref(),
+            sdirk2: system.sdirk2,
         };
         if time == 0.0 && trapezoidal {
             system.accept_storage(&mut devices, sample)?;
@@ -743,6 +749,7 @@ fn next_discontinuity(
 struct IntervalStart<'e> {
     time: f64,
     event: Option<&'e commutation::Root>,
+    sdirk2: bool,
 }
 
 impl IntervalStart<'_> {
@@ -767,6 +774,7 @@ impl IntervalStart<'_> {
         audit: &mut Option<audit::Collector>,
     ) -> Result<(), Error> {
         let sample = Sample::step(time, self.time);
+        system.sdirk2 = self.sdirk2;
         if let Some(root) = self.event {
             solve_selected(devices, system, clocks, sample, Some(root), phase, audit)
         } else {
@@ -812,6 +820,9 @@ fn solve_edge(
     event: Option<&commutation::Root>,
     audit: &mut Option<audit::Collector>,
 ) -> Result<(), Error> {
+    if let Some(a) = audit {
+        a.integration_work.commanded_limit_calls += 1;
+    }
     let time = limit.time;
     if event.is_some() {
         // A coincident natural event supplies the exact storage and source
@@ -1966,6 +1977,9 @@ fn solve_sample(
 ) -> Result<(), Error> {
     let mut search = audit::Search::new(audit.as_mut(), phase);
     let turned_on = update_drives(devices, clocks, sample);
+    if system.sdirk2 && sample.h > 0.0 && devices.iter().any(|d| d.storage().is_some()) {
+        return sdirk2::select(devices, system, sample, &mut search);
+    }
     let groups = system.rectifiers.take().unwrap_or_else(|| {
         let groups = rectifiers::groups(devices);
         system.contracted_nodes = groups
@@ -2367,6 +2381,7 @@ fn node(x: &[f64], index: Node) -> f64 {
 }
 
 struct System {
+    sdirk2: bool,
     factors: factor::Cache,
     voltage_modes: dependent::Cache,
     sharing: Vec<right_limit::sharing::Range>,
@@ -2402,8 +2417,10 @@ impl System {
         let capture_rows = search.records_rows();
         if bounded || reduction.is_some() {
             search.elimination();
-            cutsets::bounds::solve(self, devices, sample, reduction.as_deref(), capture_rows)
-                .map(Some)
+            let bounds =
+                cutsets::bounds::solve(self, devices, sample, reduction.as_deref(), capture_rows)?;
+            search.substitution();
+            Ok(Some(bounds))
         } else {
             self.clear();
             for d in devices {
@@ -2445,6 +2462,7 @@ impl System {
     }
     fn new(size: usize) -> Self {
         Self {
+            sdirk2: false,
             factors: Default::default(),
             voltage_modes: Default::default(),
             sharing: Vec::new(),

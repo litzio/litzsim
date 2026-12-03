@@ -19,3 +19,7 @@ reference-comparison = ["kernel-comparison"]
 
 [dev-dependencies]
 litzsim-core = { path = ".", features = ["kernel-comparison"] }
+
+[[example]]
+name = "sdirk2_compare"
+required-features = ["kernel-comparison"]

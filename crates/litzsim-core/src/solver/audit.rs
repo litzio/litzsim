@@ -21,8 +21,20 @@ pub struct Audit {
     pub energy: Energy,
     pub mode_search: ModeSearch,
     pub commutation: Commutation,
+    #[serde(default)]
+    pub integration_work: IntegrationWork,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rectifier_sharing: Vec<RectifierSharing>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IntegrationWork {
+    pub commanded_limit_calls: u64,
+    pub trapezoidal_restart_calls: u64,
+    pub stage_one_negative_margins: u64,
+    pub stage_one_group_label_changes: u64,
+    pub first_stage_one_violation_s: Option<f64>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -213,6 +225,8 @@ pub struct SearchTotals {
     pub f64_iterations: u64,
     pub f64_eliminations: u64,
     #[serde(default)]
+    pub f64_substitutions: u64,
+    #[serde(default)]
     pub residual_delegations: u64,
     pub exact_certifications: u64,
     pub distinct_exact_modes: u64,
@@ -325,6 +339,7 @@ pub(super) struct Collector {
     trapezoidal: bool,
     linear: Linear,
     pub(super) commutation: Commutation,
+    pub(super) integration_work: IntegrationWork,
     capacitor_jump: Option<Maximum>,
     inductor_jump: Option<Maximum>,
     storage: Vec<(usize, f64)>,
@@ -507,6 +522,7 @@ impl Collector {
         Audit {
             linear_residual: self.linear.finish(),
             commutation: self.commutation,
+            integration_work: self.integration_work,
             max_capacitor_voltage_jump: self.capacitor_jump,
             max_inductor_current_jump: self.inductor_jump,
             energy: Energy {
@@ -568,6 +584,7 @@ pub(super) struct Search<'a> {
     ties: Option<usize>,
     iterations: u64,
     eliminations: u64,
+    substitutions: u64,
     residual_delegations: u64,
     exact_start: Option<Instant>,
     exact_width: Option<usize>,
@@ -592,6 +609,7 @@ impl<'a> Search<'a> {
             ties: None,
             iterations: 0,
             eliminations: 0,
+            substitutions: 0,
             residual_delegations: 0,
             exact_start: None,
             exact_width: None,
@@ -612,6 +630,20 @@ impl<'a> Search<'a> {
     }
     pub(super) fn elimination(&mut self) {
         self.eliminations += 1;
+    }
+    pub(super) fn substitution(&mut self) {
+        self.substitutions += 1;
+    }
+    pub(super) fn stage_one(&mut self, time: f64, violations: usize, group_changes: usize) {
+        if self.phase == Phase::PositiveStep
+            && (violations != 0 || group_changes != 0)
+            && let Some(audit) = self.collector.as_deref_mut()
+        {
+            let work = &mut audit.integration_work;
+            work.stage_one_negative_margins += violations as u64;
+            work.stage_one_group_label_changes += group_changes as u64;
+            work.first_stage_one_violation_s.get_or_insert(time);
+        }
     }
     pub(super) fn residual_delegation(&mut self) {
         self.residual_delegations += 1;
@@ -759,6 +791,7 @@ impl Drop for Search<'_> {
         }
         totals.f64_iterations += self.iterations;
         totals.f64_eliminations += self.eliminations;
+        totals.f64_substitutions += self.substitutions;
         totals.residual_delegations += self.residual_delegations;
         totals.exact_certifications += self.exact_calls;
         // Enumeration visits each label once. The seeded label, if encountered

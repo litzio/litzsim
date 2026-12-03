@@ -68,6 +68,7 @@ struct Split {
 pub(super) struct Natural<'a> {
     instant_solver: right_limit::instant::TrapezoidalInstant,
     trapezoidal: bool,
+    sdirk2: bool,
     dynamic: bool,
     cache: commutation::EventCache,
     arrival: Arrival,
@@ -131,6 +132,7 @@ impl<'a> Natural<'a> {
             && super::dependent::Cache::default().possible(devices, size, Sample::step(1., 0.));
         Self {
             trapezoidal,
+            sdirk2: false,
             dynamic,
             instant_solver: Default::default(),
             cache: commutation::EventCache::new(trapezoidal),
@@ -169,6 +171,10 @@ impl<'a> Natural<'a> {
         }
     }
 
+    pub(super) fn enable_sdirk2(&mut self, enabled: bool) {
+        self.sdirk2 = enabled && self.dynamic;
+    }
+
     /// Handoff after the caller certifies and records the left storage.
     /// Evaluate the right mode at zero width and install only its outputs
     /// and slopes. A restart alone does not localize a natural event.
@@ -180,6 +186,9 @@ impl<'a> Natural<'a> {
         event: Option<&Root>,
         audit: &mut Option<audit::Collector>,
     ) -> Result<(), Error> {
+        if let Some(a) = audit {
+            a.integration_work.trapezoidal_restart_calls += 1;
+        }
         let solution = self.instant_solver.restart(
             devices,
             system.rhs.len(),
@@ -301,6 +310,9 @@ impl<'a> Natural<'a> {
             Arrival::Presolved => {
                 std::mem::swap(&mut system.rhs, &mut self.ahead.rhs);
                 system.winding_solution = self.ahead.winding_solution.take();
+                if self.sdirk2 {
+                    system.exact_endpoints = std::mem::take(&mut self.ahead.exact_endpoints);
+                }
             }
             Arrival::Complementarity => {
                 let history = self.history.take();
@@ -735,7 +747,8 @@ impl<'a> Natural<'a> {
                         }
                         Frozen::Recompute => return Ok(plan),
                         Frozen::Undecided
-                            if self.touches(devices, &system.rhs, sample, audit.is_some()) =>
+                            if !self.sdirk2
+                                && self.touches(devices, &system.rhs, sample, audit.is_some()) =>
                         {
                             self.confirmed = true;
                             self.kept = true;
@@ -808,7 +821,9 @@ impl<'a> Natural<'a> {
             self.unresolved = true;
             return Ok(plan);
         }
-        if !self.formless.contains(mode_key(devices, &mut self.key)) {
+        if !(self.sdirk2 && self.dynamic)
+            && !self.formless.contains(mode_key(devices, &mut self.key))
+        {
             let found = commutation::event_sequence(
                 devices,
                 size,
@@ -1038,7 +1053,9 @@ impl<'a> Natural<'a> {
                 return;
             }
             Frozen::Recompute => return,
-            Frozen::Undecided if self.touches(devices, &system.rhs, sample, audit.is_some()) => {
+            Frozen::Undecided
+                if !self.sdirk2 && self.touches(devices, &system.rhs, sample, audit.is_some()) =>
+            {
                 self.confirmed = true;
                 self.kept = true;
                 return;
@@ -1132,6 +1149,10 @@ impl<'a> Natural<'a> {
     }
 
     fn exact_side(&mut self, devices: &[Device<'a>], size: usize, time: f64, t: f64) -> Side {
+        if self.sdirk2 {
+            // A stage has already attempted the fixed-mode exact rows.
+            return Side::Unknown;
+        }
         let work = &mut self.work.root_search;
         match commutation::admissible_at(devices, size, time, t, None, work) {
             Some(true) => Side::Admissible,
@@ -1245,6 +1266,19 @@ impl<'a> Natural<'a> {
         };
         let mut search = audit::Search::new(audit.as_mut(), phase);
         let system = &mut self.ahead;
+        if self.sdirk2 && self.dynamic {
+            return match super::sdirk2::frozen(devices, system, sample, &mut search) {
+                Ok(true) => Frozen::Strict,
+                Ok(false) => {
+                    search.discard();
+                    Frozen::Violated
+                }
+                Err(_) => {
+                    search.discard();
+                    Frozen::Undecided
+                }
+            };
+        }
         let groups = system.rectifiers.take().unwrap_or_else(|| {
             let groups = rectifiers::groups(devices);
             system.contracted_nodes = groups
