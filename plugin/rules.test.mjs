@@ -461,7 +461,7 @@ test("the control library, recording and wire styles follow the core layout", as
   assert.equal(control.label, "제어");
   assert.deepEqual(control.parts.map(part => [part.type, part.key]), [
     ["pwm", "P"], ["voltageSensor", undefined], ["currentSensor", undefined], ["constant", undefined],
-    ["step", undefined], ["ramp", undefined], ["sum", undefined], ["gain", undefined], ["sampler", undefined], ["limiter", undefined],
+    ["step", undefined], ["ramp", undefined], ["sum", undefined], ["multiply", undefined], ["gain", undefined], ["sampler", undefined], ["limiter", undefined],
     ["integrator", undefined], ["pi", undefined], ["carrier", undefined], ["comparator", undefined], ["dutyPwm", undefined],
   ]);
   assert.ok(categories.find(group => group.id === "switches").parts.some(part => part.type === "timedSwitch"));
@@ -506,11 +506,38 @@ test("the control library, recording and wire styles follow the core layout", as
   assert.match(invalid.error.message, /^inputs /);
 });
 
+test("multiply keeps its signal pins, symbol and connections after saving and reopening", async () => {
+  const folder = mkdtempSync(path.join(tmpdir(), "litzsim-multiply-"));
+  try {
+    const file = path.join(folder, "multiply.litzsim");
+    const blank = await call("create", { file });
+    const sheet = await apply(blank, [
+      { op: "add", type: "multiply", grid: [6, 5] },
+      { op: "add", type: "constant", grid: [0, 4] },
+      { op: "connect", a: "CONST1.out", b: "MUL1.a" },
+      { op: "connect", a: "CONST1.out", b: "MUL1.b" },
+      { op: "setRecording", id: "MUL1", quantity: "output", enabled: true },
+    ]);
+    await call("save", { file, document: sheet.document, expectedDiskRevision: blank.diskRevision });
+    const opened = await call("inspect", { file });
+    assert.deepEqual(opened.document, sheet.document);
+    const layout = await call("layout", { document: opened.document });
+    assert.deepEqual(layout.issues, []);
+    assert.deepEqual(["a", "b", "out"].map(pin => layout.pins["MUL1." + pin].signalDirection),
+      ["input", "input", "output"]);
+    const symbol = layout.symbols.find(s => s.id === "MUL1");
+    assert.deepEqual(symbol.strokes.slice(4, 6).map(s => s.points),
+      [[[-8, -8], [8, 8]], [[-8, 8], [8, -8]]]);
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
 test("new control and switch types use the same display names in the library and properties", async () => {
   const { layout } = await apply(await rc(), []);
   const entries = libraryCategories(layout).flatMap(group => group.parts);
   for (const [type, label] of [
-    ["integrator", "적분기"], ["pi", "PI 제어기"], ["dutyPwm", "듀티 입력 PWM"], ["carrier", "캐리어"], ["comparator", "비교기"], ["timedSwitch", "시간 스위치"], ["variableResistor", "가변저항"],
+    ["multiply", "곱셈"], ["integrator", "적분기"], ["pi", "PI 제어기"], ["dutyPwm", "듀티 입력 PWM"], ["carrier", "캐리어"], ["comparator", "비교기"], ["timedSwitch", "시간 스위치"], ["variableResistor", "가변저항"],
   ]) {
     assert.equal(entries.find(part => part.type === type)?.label, label);
     assert.equal(partLabel(type), label);

@@ -30,6 +30,7 @@ const CONTROL_SYMBOLS: &[&str] = &[
     "step",
     "ramp",
     "sum",
+    "multiply",
     "gain",
     "sampler",
     "limiter",
@@ -92,6 +93,7 @@ fn control_block(kind: &str) -> Vec<Stroke> {
             [3, -8],
             [12, -8],
         ])),
+        "multiply" => body.extend([line(&[[-8, -8], [8, 8]]), line(&[[-8, 8], [8, -8]])]),
         "gain" => body.extend([
             line(&[[-6, -9], [-6, 9]]),
             line(&[[6, -9], [-6, 0], [6, 9]]),

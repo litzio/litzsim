@@ -1,0 +1,548 @@
+{
+  "version": 5,
+  "simulation": {
+    "timeStep_s": 1e-06,
+    "stopTime_s": 0.021,
+    "outputStep_s": 1e-06
+  },
+  "parts": {
+    "Vac": {
+      "type": "sine",
+      "parameters": {
+        "amplitude_V": 339.4112549695428,
+        "frequency_Hz": 50
+      }
+    },
+    "Vs": {
+      "type": "voltageSensor",
+      "parameters": {
+        "gain": 1
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "Cdc": {
+      "type": "capacitor",
+      "parameters": {
+        "capacitance_F": 0.00204,
+        "initialVoltage_V": 400
+      },
+      "record": {
+        "voltage": true
+      }
+    },
+    "Load": {
+      "type": "resistor",
+      "parameters": {
+        "resistance_ohm": 13.88888888888889
+      }
+    },
+    "GND": {
+      "type": "ground",
+      "parameters": {}
+    },
+    "Zero": {
+      "type": "constant",
+      "parameters": {
+        "value": 0
+      }
+    },
+    "L1": {
+      "type": "inductor",
+      "parameters": {
+        "inductance_H": 0.0004,
+        "initialCurrent_A": 0
+      },
+      "record": {
+        "current": true
+      }
+    },
+    "Car1": {
+      "type": "carrier",
+      "parameters": {
+        "frequency_Hz": 62500,
+        "amplitude_pp": 1,
+        "offset": 0.5,
+        "phase": 0.0,
+        "waveform": 1
+      }
+    },
+    "Q1H": {
+      "type": "nmos",
+      "parameters": {},
+      "record": {
+        "current": true
+      }
+    },
+    "Cmp1H": {
+      "type": "comparator",
+      "parameters": {},
+      "record": {
+        "output": true
+      }
+    },
+    "Q1L": {
+      "type": "nmos",
+      "parameters": {},
+      "record": {
+        "current": true
+      }
+    },
+    "Cmp1L": {
+      "type": "comparator",
+      "parameters": {},
+      "record": {
+        "output": true
+      }
+    },
+    "L2": {
+      "type": "inductor",
+      "parameters": {
+        "inductance_H": 0.0004,
+        "initialCurrent_A": 0
+      },
+      "record": {
+        "current": true
+      }
+    },
+    "Car2": {
+      "type": "carrier",
+      "parameters": {
+        "frequency_Hz": 62500,
+        "amplitude_pp": 1,
+        "offset": 0.5,
+        "phase": 0.5,
+        "waveform": 1
+      }
+    },
+    "Q2H": {
+      "type": "nmos",
+      "parameters": {},
+      "record": {
+        "current": true
+      }
+    },
+    "Cmp2H": {
+      "type": "comparator",
+      "parameters": {},
+      "record": {
+        "output": true
+      }
+    },
+    "Q2L": {
+      "type": "nmos",
+      "parameters": {},
+      "record": {
+        "current": true
+      }
+    },
+    "Cmp2L": {
+      "type": "comparator",
+      "parameters": {},
+      "record": {
+        "output": true
+      }
+    },
+    "Q3H": {
+      "type": "nmos",
+      "parameters": {},
+      "record": {
+        "current": true
+      }
+    },
+    "Cmp3H": {
+      "type": "comparator",
+      "parameters": {},
+      "record": {
+        "output": true
+      }
+    },
+    "Q3L": {
+      "type": "nmos",
+      "parameters": {},
+      "record": {
+        "current": true
+      }
+    },
+    "Cmp3L": {
+      "type": "comparator",
+      "parameters": {},
+      "record": {
+        "output": true
+      }
+    },
+    "Iref": {
+      "type": "gain",
+      "parameters": {
+        "gain": 0.1
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "Feed": {
+      "type": "gain",
+      "parameters": {
+        "gain": 0.0025
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "CS1": {
+      "type": "currentSensor",
+      "parameters": {
+        "gain": 1
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "Error1": {
+      "type": "sum",
+      "parameters": {
+        "inputs": "+-",
+        "iconShape": "round"
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "PI1": {
+      "type": "pi",
+      "parameters": {
+        "kp": 0.008,
+        "ki": 12,
+        "initialIntegral": 0,
+        "min": -0.5,
+        "max": 0.5
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "Duty1": {
+      "type": "sum",
+      "parameters": {
+        "inputs": "++-",
+        "iconShape": "round"
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "CS2": {
+      "type": "currentSensor",
+      "parameters": {
+        "gain": 1
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "Error2": {
+      "type": "sum",
+      "parameters": {
+        "inputs": "+-",
+        "iconShape": "round"
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "PI2": {
+      "type": "pi",
+      "parameters": {
+        "kp": 0.008,
+        "ki": 12,
+        "initialIntegral": 0,
+        "min": -0.5,
+        "max": 0.5
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "Duty2": {
+      "type": "sum",
+      "parameters": {
+        "inputs": "++-",
+        "iconShape": "round"
+      },
+      "record": {
+        "output": true
+      }
+    }
+  },
+  "nets": {
+    "ac": [
+      "Vac.p",
+      "Vs.p",
+      "CS1.p",
+      "CS2.p"
+    ],
+    "neutral": [
+      "Vac.n",
+      "Vs.n",
+      "Q3H.s",
+      "Q3L.d"
+    ],
+    "dc": [
+      "Cdc.p",
+      "Load.p",
+      "Q1H.d",
+      "Q2H.d",
+      "Q3H.d"
+    ],
+    "ret": [
+      "Cdc.n",
+      "Load.n",
+      "GND.ref",
+      "Q1L.s",
+      "Q2L.s",
+      "Q3L.s"
+    ],
+    "zero": [
+      "Zero.out",
+      "Cmp3H.plus",
+      "Cmp3L.minus"
+    ],
+    "pol": [
+      "Vs.out",
+      "Cmp3H.minus",
+      "Cmp3L.plus",
+      "Iref.in",
+      "Feed.in"
+    ],
+    "sw1": [
+      "L1.n",
+      "Q1H.s",
+      "Q1L.d"
+    ],
+    "car1": [
+      "Car1.out",
+      "Cmp1H.minus",
+      "Cmp1L.plus"
+    ],
+    "Cmp1H": [
+      "Cmp1H.out",
+      "Q1H.g"
+    ],
+    "Cmp1L": [
+      "Cmp1L.out",
+      "Q1L.g"
+    ],
+    "sw2": [
+      "L2.n",
+      "Q2H.s",
+      "Q2L.d"
+    ],
+    "car2": [
+      "Car2.out",
+      "Cmp2H.minus",
+      "Cmp2L.plus"
+    ],
+    "Cmp2H": [
+      "Cmp2H.out",
+      "Q2H.g"
+    ],
+    "Cmp2L": [
+      "Cmp2L.out",
+      "Q2L.g"
+    ],
+    "Cmp3H": [
+      "Cmp3H.out",
+      "Q3H.g",
+      "Duty1.in2",
+      "Duty2.in2"
+    ],
+    "Cmp3L": [
+      "Cmp3L.out",
+      "Q3L.g"
+    ],
+    "reference": [
+      "Iref.out",
+      "Error1.in1",
+      "Error2.in1"
+    ],
+    "feedforward": [
+      "Feed.out",
+      "Duty1.in1",
+      "Duty2.in1"
+    ],
+    "CS1branch": [
+      "CS1.n",
+      "L1.p"
+    ],
+    "CS1": [
+      "CS1.out",
+      "Error1.in2"
+    ],
+    "Error1": [
+      "Error1.out",
+      "PI1.in"
+    ],
+    "PI1": [
+      "PI1.out",
+      "Duty1.in3"
+    ],
+    "Duty1": [
+      "Duty1.out",
+      "Cmp1H.plus",
+      "Cmp1L.minus"
+    ],
+    "CS2branch": [
+      "CS2.n",
+      "L2.p"
+    ],
+    "CS2": [
+      "CS2.out",
+      "Error2.in2"
+    ],
+    "Error2": [
+      "Error2.out",
+      "PI2.in"
+    ],
+    "PI2": [
+      "PI2.out",
+      "Duty2.in3"
+    ],
+    "Duty2": [
+      "Duty2.out",
+      "Cmp2H.plus",
+      "Cmp2L.minus"
+    ]
+  },
+  "layout": {
+    "Vac": {
+      "x": 4,
+      "y": 8
+    },
+    "Vs": {
+      "x": 4,
+      "y": 20
+    },
+    "Cdc": {
+      "x": 70,
+      "y": 9
+    },
+    "Load": {
+      "x": 79,
+      "y": 9,
+      "rotation": 90
+    },
+    "GND": {
+      "x": 70,
+      "y": 17
+    },
+    "Zero": {
+      "x": 54,
+      "y": 35
+    },
+    "L1": {
+      "x": 19,
+      "y": 5
+    },
+    "Car1": {
+      "x": 25,
+      "y": 41
+    },
+    "Q1H": {
+      "x": 30,
+      "y": 4
+    },
+    "Cmp1H": {
+      "x": 25,
+      "y": 29
+    },
+    "Q1L": {
+      "x": 30,
+      "y": 16
+    },
+    "Cmp1L": {
+      "x": 35,
+      "y": 34
+    },
+    "L2": {
+      "x": 19,
+      "y": 13
+    },
+    "Car2": {
+      "x": 41,
+      "y": 41
+    },
+    "Q2H": {
+      "x": 46,
+      "y": 4
+    },
+    "Cmp2H": {
+      "x": 41,
+      "y": 29
+    },
+    "Q2L": {
+      "x": 46,
+      "y": 16
+    },
+    "Cmp2L": {
+      "x": 51,
+      "y": 34
+    },
+    "Q3H": {
+      "x": 62,
+      "y": 4
+    },
+    "Cmp3H": {
+      "x": 57,
+      "y": 29
+    },
+    "Q3L": {
+      "x": 62,
+      "y": 16
+    },
+    "Cmp3L": {
+      "x": 67,
+      "y": 34
+    },
+    "Iref": {
+      "x": 10,
+      "y": 66
+    },
+    "Feed": {
+      "x": 10,
+      "y": 46
+    },
+    "CS1": {
+      "x": 12,
+      "y": 5
+    },
+    "Error1": {
+      "x": 35,
+      "y": 61
+    },
+    "PI1": {
+      "x": 35,
+      "y": 53
+    },
+    "Duty1": {
+      "x": 35,
+      "y": 46
+    },
+    "CS2": {
+      "x": 12,
+      "y": 13
+    },
+    "Error2": {
+      "x": 51,
+      "y": 61
+    },
+    "PI2": {
+      "x": 51,
+      "y": 53
+    },
+    "Duty2": {
+      "x": 51,
+      "y": 46
+    }
+  }
+}

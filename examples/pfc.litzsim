@@ -2,7 +2,7 @@
   "version": 5,
   "simulation": {
     "timeStep_s": 1e-06,
-    "stopTime_s": 0.021,
+    "stopTime_s": 0.14,
     "outputStep_s": 1e-06
   },
   "parts": {
@@ -33,10 +33,8 @@
       }
     },
     "Load": {
-      "type": "resistor",
-      "parameters": {
-        "resistance_ohm": 13.88888888888889
-      }
+      "type": "variableResistor",
+      "parameters": {}
     },
     "GND": {
       "type": "ground",
@@ -173,10 +171,8 @@
       }
     },
     "Iref": {
-      "type": "gain",
-      "parameters": {
-        "gain": 0.1
-      },
+      "type": "multiply",
+      "parameters": {},
       "record": {
         "output": true
       }
@@ -273,6 +269,46 @@
       "record": {
         "output": true
       }
+    },
+    "Vlink": {
+      "type": "voltageSensor",
+      "parameters": {
+        "gain": 1
+      }
+    },
+    "Vset": {
+      "type": "constant",
+      "parameters": {
+        "value": 400
+      }
+    },
+    "Verror": {
+      "type": "sum",
+      "parameters": {
+        "inputs": "+-",
+        "iconShape": "round"
+      }
+    },
+    "G": {
+      "type": "pi",
+      "parameters": {
+        "kp": 0.00055,
+        "ki": 0.04,
+        "min": 0,
+        "max": 0.2,
+        "initialIntegral": 0.05
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "Rstep": {
+      "type": "step",
+      "parameters": {
+        "before": 27.77777777777778,
+        "after": 13.88888888888889,
+        "stepTime_s": 0.04
+      }
     }
   },
   "nets": {
@@ -293,7 +329,8 @@
       "Load.p",
       "Q1H.d",
       "Q2H.d",
-      "Q3H.d"
+      "Q3H.d",
+      "Vlink.p"
     ],
     "ret": [
       "Cdc.n",
@@ -301,7 +338,8 @@
       "GND.ref",
       "Q1L.s",
       "Q2L.s",
-      "Q3L.s"
+      "Q3L.s",
+      "Vlink.n"
     ],
     "zero": [
       "Zero.out",
@@ -312,7 +350,7 @@
       "Vs.out",
       "Cmp3H.minus",
       "Cmp3L.plus",
-      "Iref.in",
+      "Iref.a",
       "Feed.in"
     ],
     "sw1": [
@@ -412,6 +450,26 @@
       "Duty2.out",
       "Cmp2H.plus",
       "Cmp2L.minus"
+    ],
+    "vset": [
+      "Vset.out",
+      "Verror.in1"
+    ],
+    "vlink": [
+      "Vlink.out",
+      "Verror.in2"
+    ],
+    "verror": [
+      "Verror.out",
+      "G.in"
+    ],
+    "conductance": [
+      "G.out",
+      "Iref.b"
+    ],
+    "resistance": [
+      "Rstep.out",
+      "Load.r"
     ]
   },
   "layout": {
@@ -543,6 +601,26 @@
     "Duty2": {
       "x": 51,
       "y": 46
+    },
+    "Vlink": {
+      "x": 87,
+      "y": 9
+    },
+    "Vset": {
+      "x": -21,
+      "y": 58
+    },
+    "Verror": {
+      "x": -12,
+      "y": 66
+    },
+    "G": {
+      "x": -2,
+      "y": 66
+    },
+    "Rstep": {
+      "x": 90,
+      "y": 20
     }
   }
 }

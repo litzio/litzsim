@@ -19,6 +19,7 @@ pub(super) enum Equation {
         final_value: f64,
     },
     Sum(Vec<f64>),
+    Multiply,
     Gain(f64),
     Limiter {
         min: f64,
@@ -89,6 +90,7 @@ impl Equation {
                 }
             }
             "sum" => Self::Sum(part.sum().expect("validated sum").signs().collect()),
+            "multiply" => Self::Multiply,
             "gain" => Self::Gain(param("gain")),
             "limiter" | "integrator" | "pi" => {
                 let (min, max) = (param("min"), param("max"));
@@ -1110,7 +1112,10 @@ impl<'a> Control<'a> {
             let block = &self.blocks[index];
             let passthrough = matches!(
                 block.equation,
-                Equation::Sum(_) | Equation::Gain(_) | Equation::Limiter { .. }
+                Equation::Multiply
+                    | Equation::Sum(_)
+                    | Equation::Gain(_)
+                    | Equation::Limiter { .. }
             );
             if matches!(block.equation, Equation::Sampler)
                 || clocks.is_empty() && matches!(block.equation, Equation::Pwm)
@@ -1229,6 +1234,7 @@ impl<'a> Control<'a> {
                     let first = terms.next().expect("sum has at least one input");
                     terms.fold(first, |total, term| total + term)
                 }
+                Equation::Multiply => input(0) * input(1),
                 Equation::Gain(gain) => *gain * input(0),
                 Equation::Limiter { min, max } => input(0).clamp(*min, *max),
                 Equation::Integrator { state, min, max } => {
