@@ -371,14 +371,14 @@ pub(in crate::solver) fn strict_over_step(
         };
         // From an event propagate the common quadratures forward. On a
         // grid interval enclose backwards from the terminal source sample.
-        let angle = raw(std::f64::consts::TAU.next_up()) * raw(f) * h;
-        let spread = angle * radius;
+        let angle_width = raw(std::f64::consts::TAU.next_up()) * raw(f.abs()) * h;
+        let spread = angle_width * radius;
         let widen = |v: Bound| Bound {
             value: v.value,
             lo: (v.lo - spread.hi).next_down(),
             hi: (v.hi + spread.hi).next_up(),
         };
-        let delta = raw(direction) * angle;
+        let delta = raw(direction * f.signum()) * angle_width;
         Some((s + delta * widen(c), c + -(delta * widen(s))))
     };
     for d in ds {

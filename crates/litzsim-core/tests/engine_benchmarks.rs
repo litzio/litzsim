@@ -2493,6 +2493,39 @@ fn a_full_period_harmonic_step_cannot_silently_keep_conducting() {
 }
 
 #[test]
+fn equivalent_signed_tones_preserve_the_wave_and_the_coarse_step_diagnostic() {
+    let mut input = half_wave(0.);
+    add_third_harmonic(&mut input);
+    input["simulation"]["stopTime_s"] = json!(0.025);
+    input["parts"]["C"]["record"] = json!({"voltage":true,"current":true});
+    let (reference, audit) = measure(Trapezoidal, "harmonic half-wave", &input);
+    assert_eq!(audit.commutation.natural_events, 2);
+    assert!(audit.commutation.unresolved_intervals.is_empty());
+
+    for reversed in [&[][..], &["S", "H"][..], &["S"][..]] {
+        let mut equivalent = input.clone();
+        for &source in reversed {
+            let parameters = &mut equivalent["parts"][source]["parameters"];
+            for key in ["amplitude_V", "frequency_Hz"] {
+                parameters[key] = json!(-parameters[key].as_f64().unwrap());
+            }
+        }
+        if !reversed.is_empty() {
+            let (wave, audit) = measure(Trapezoidal, "reversed harmonic source", &equivalent);
+            assert_same_samples(&reference, &wave);
+            assert_eq!(audit.commutation.natural_events, 2);
+            assert!(audit.commutation.unresolved_intervals.is_empty());
+        }
+        equivalent["simulation"] = json!({"timeStep_s":0.020,"stopTime_s":0.020});
+        let doc = Document::from_bytes(&serde_json::to_vec(&equivalent).unwrap()).unwrap();
+        for audit in [true, false] {
+            let result = simulate_for_method(&doc, Trapezoidal, audit, |_| false);
+            assert_eq!(result.unwrap_err().code, "insufficientPrecision");
+        }
+    }
+}
+
+#[test]
 fn a_strict_variable_load_uses_no_exact_root_solves() {
     let mut d = half_wave(0.);
     d["simulation"]["stopTime_s"] = json!(0.001);

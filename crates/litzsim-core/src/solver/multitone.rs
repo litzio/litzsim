@@ -219,7 +219,7 @@ impl Trial {
                 .origin
                 .as_ref()
                 .map_or_else(Q::one, |(s, c)| s.abs() + c.abs());
-            let spread = (r - l) * q(3.5) * q(tone.f) * radius;
+            let spread = (r - l) * q(3.5) * q(tone.f.abs()) * radius;
             for (lo, hi) in tone.components(&self.start, &mid, bits) {
                 b.push((lo - &spread, hi + &spread));
             }
@@ -250,7 +250,7 @@ impl Trial {
         // start to a strictly negative witness within one turn there is
         // exactly one downward zero even if the derivative changes sign.
         if self.tones.len() == 1
-            && q(self.tones[0].f) * end <= Q::one()
+            && q(self.tones[0].f.abs()) * end <= Q::one()
             && form.iter().all(|p| p.len() <= 1)
             && self.sign(form, end)?.is_lt()
         {
@@ -289,7 +289,8 @@ impl Trial {
         let ddp = |p: &Row| bounds(&derivative(&derivative(p)), l, r);
         let mut out = if second { ddp(&form[0]) } else { dp(&form[0]) };
         for (i, t) in self.tones.iter().enumerate() {
-            let omega = (&tau * q(t.f), &upper * q(t.f));
+            let f = q(t.f);
+            let omega = product((tau.clone(), upper.clone()), (f.clone(), f));
             let s = 2 * i + 1;
             for (k, rot, sgn) in [(s, s + 1, 1.), (s + 1, s, -1.)] {
                 let p = &form[k];
@@ -753,4 +754,24 @@ pub(super) fn single_response(
         return None;
     }
     Some(Response { det, rows, sine })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_negative_endpoint_after_multiple_turns_cannot_certify_a_unique_exit() {
+        // cos starts at +1 and crosses down at both 1/4 and 5/4 turns.
+        let form = vec![vec![], vec![], vec![Q::one()]];
+        let end = q(1.5);
+        for f in [-1., 1.] {
+            let trial = Trial {
+                start: Q::zero(),
+                tones: vec![Tone { f, origin: None }],
+            };
+            let domain = trial.box_at(&Q::zero(), &end, 96);
+            assert_eq!(trial.exit(&form, &end, &domain), None);
+        }
+    }
 }

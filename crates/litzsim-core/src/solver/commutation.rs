@@ -272,13 +272,15 @@ pub(super) fn single_frequency(ds: &[Device<'_>]) -> Option<f64> {
     for d in ds {
         if let Kind::Sine(a, f) = d.kind
             && a != 0.0
-            && f > 0.0
+            && f != 0.0
             && freq.replace(f).is_some_and(|v| v != f)
         {
             return None;
         }
     }
-    freq
+    // The single-tone clock advances in positive turns. Establish that
+    // every active source shares one frequency before choosing that clock.
+    freq.filter(|&f| f > 0.0)
 }
 /// Replay a positive left interval only when rounding its capacitor voltages
 /// separately has lost an equality required by the instantaneous solve.
