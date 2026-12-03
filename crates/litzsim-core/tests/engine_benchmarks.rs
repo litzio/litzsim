@@ -128,6 +128,20 @@ fn resonator(n: u32, resistance: f64) -> Value {
     circuit
 }
 
+#[test]
+fn equal_width_rlc_steps_share_one_factorization() {
+    let mut circuit = resonator(100, 1.0);
+    let h = 2f64.powi(-16);
+    circuit["simulation"] = json!({"timeStep_s": h, "stopTime_s": 8.0 * h});
+    for method in [BackwardEuler, Trapezoidal] {
+        let (_, audit) = measure(method, "fixed RLC", &circuit);
+        let steps = audit.mode_search.positive_step;
+        assert_eq!(steps.solves, 8);
+        assert_eq!(steps.f64_eliminations, 1);
+        assert_eq!(audit.linear_residual.unmeasured_rows, 0);
+    }
+}
+
 // Closed-form exp(At) for the underdamped series RLC with A = [[0, 1/C],
 // [-1/L, -R/L]]. Apply exp(-alpha*t) * [I*cos(w*t) + (A+alpha*I)*sin(w*t)/w].
 fn resonant_state(resistance: f64, time: f64) -> [f64; 2] {

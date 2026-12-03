@@ -6,6 +6,7 @@ mod constitutive;
 mod control;
 mod cutsets;
 mod dependent;
+mod factor;
 mod mode_search;
 mod natural;
 mod potential;
@@ -2309,6 +2310,7 @@ fn node(x: &[f64], index: Node) -> f64 {
 }
 
 struct System {
+    factors: factor::Cache,
     voltage_modes: dependent::Cache,
     exact_endpoints: Vec<(usize, f64)>,
     winding_solution: Option<cutsets::Endpoint>,
@@ -2337,11 +2339,10 @@ impl System {
         bounded: bool,
         search: &mut audit::Search,
     ) -> Result<Option<Vec<cutsets::bounds::Bound>>, usize> {
-        search.elimination();
-
         let reduction = self.voltage_modes.get(devices, self.rhs.len(), sample);
         let voltage = reduction.is_some();
         if bounded || voltage {
+            search.elimination();
             return cutsets::bounds::solve(
                 self,
                 devices,
@@ -2357,7 +2358,9 @@ impl System {
             constitutive::assemble_float(self, d, sample);
         }
         search.snapshot(self);
-        self.solve().map(|()| None)
+        self.factors
+            .solve(devices, sample, &mut self.matrix, &mut self.rhs, search)?;
+        Ok(None)
     }
 
     fn recover_strict(
@@ -2378,6 +2381,7 @@ impl System {
     }
     fn new(size: usize) -> Self {
         Self {
+            factors: Default::default(),
             voltage_modes: Default::default(),
             exact_endpoints: Vec::new(),
             winding_solution: None,
@@ -2456,41 +2460,5 @@ impl System {
         if let (Some(row), Some(column)) = (row, column) {
             self.matrix[row][column] += value;
         }
-    }
-
-    /// Gaussian elimination with partial pivoting. The solution replaces rhs.
-    /// A zero pivot returns its column in the original unknown ordering.
-    fn solve(&mut self) -> Result<(), usize> {
-        let size = self.rhs.len();
-        for k in 0..size {
-            let mut pivot = k;
-            for i in k + 1..size {
-                if self.matrix[i][k].abs() > self.matrix[pivot][k].abs() {
-                    pivot = i;
-                }
-            }
-            if self.matrix[pivot][k] == 0.0 {
-                return Err(k);
-            }
-            self.matrix.swap(k, pivot);
-            self.rhs.swap(k, pivot);
-            let (head, tail) = self.matrix.split_at_mut(k + 1);
-            let upper = &head[k];
-            for (index, row) in tail.iter_mut().enumerate() {
-                let factor = row[k] / upper[k];
-                // Only the trailing part of the elimination row is read again.
-                for (value, coefficient) in row[k + 1..].iter_mut().zip(&upper[k + 1..]) {
-                    *value -= factor * coefficient;
-                }
-                self.rhs[k + 1 + index] -= factor * self.rhs[k];
-            }
-        }
-        for i in (0..size).rev() {
-            for j in i + 1..size {
-                self.rhs[i] -= self.matrix[i][j] * self.rhs[j];
-            }
-            self.rhs[i] /= self.matrix[i][i];
-        }
-        Ok(())
     }
 }
