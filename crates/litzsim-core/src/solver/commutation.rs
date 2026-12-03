@@ -912,7 +912,7 @@ fn resolve_mode(
     cache: &mut EventCache,
     key: Option<Vec<u64>>,
 ) -> Result<Root, EventError> {
-    work.timed(|_| {
+    work.timed(|work| {
         // A repeat must have exactly the same excitations AND quadratures.
         // The bracket and the physical progress cursor always come from the
         // current event search. Never replay a prior time or a failed solve.
@@ -933,7 +933,15 @@ fn resolve_mode(
         let root = if let Some(solver) = &mut cache.instant {
             let mut physical = mode.to_vec();
             let (out, _) = solver
-                .solve(&mut physical, size, Sample::step(at, at), Some(&root))
+                .solve(
+                    &mut physical,
+                    size,
+                    Sample::step(at, at),
+                    Some(&root),
+                    || {
+                        work.exact_delegations += 1;
+                    },
+                )
                 .map_err(EventError::RightLimit)?;
             root.branches = physical
                 .iter()
@@ -947,6 +955,7 @@ fn resolve_mode(
             root.winding_slopes = out.winding_slopes;
             root
         } else {
+            work.exact_delegations += 1;
             certify_right(root, mode, size)?
         };
         if let Some(k) = key.filter(|_| root.sharing.is_empty()) {

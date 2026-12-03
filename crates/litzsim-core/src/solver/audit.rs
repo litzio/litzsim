@@ -21,8 +21,22 @@ pub struct Audit {
     pub energy: Energy,
     pub mode_search: ModeSearch,
     pub commutation: Commutation,
+    #[serde(default)]
+    pub work_counters: WorkCounters,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rectifier_sharing: Vec<RectifierSharing>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkCounters {
+    pub factor_cache_hits: u64,
+    pub factor_misses_fixed_h: u64,
+    pub factor_misses_trial_h: u64,
+    pub triangular_substitutions: u64,
+    pub comparator_trial_solves: u64,
+    pub natural_root_trial_solves: u64,
+    pub exact_delegations: u64,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -108,6 +122,8 @@ pub struct Work {
     /// Exact-arithmetic solves or expansions.
     pub exact_solves: u64,
     pub time_s: f64,
+    #[serde(skip)]
+    pub(super) exact_delegations: u64,
 }
 
 impl Work {
@@ -125,10 +141,18 @@ impl Work {
         self.f64_solves += other.f64_solves;
         self.exact_solves += other.exact_solves;
         self.time_s += other.time_s;
+        self.exact_delegations += other.exact_delegations;
     }
 }
 
 impl CommutationWork {
+    pub(super) fn count_solver_work(&self, counters: &mut WorkCounters) {
+        counters.natural_root_trial_solves +=
+            self.root_search.f64_solves + self.root_search.exact_solves;
+        counters.exact_delegations +=
+            self.event_limit.exact_delegations + self.tie_check.exact_solves;
+    }
+
     /// Move the counts gathered since the last accepted sample into `self`.
     pub(super) fn absorb(&mut self, other: &mut Self) {
         self.root_search.add(&other.root_search);
@@ -322,6 +346,8 @@ fn maximum(
 
 #[derive(Default)]
 pub(super) struct Collector {
+    fixed_h: f64,
+    pub(super) work_counters: WorkCounters,
     trapezoidal: bool,
     linear: Linear,
     pub(super) commutation: Commutation,
@@ -338,9 +364,10 @@ pub(super) struct Collector {
 }
 
 impl Collector {
-    pub(super) fn new(devices: &[Device<'_>], trapezoidal: bool) -> Self {
+    pub(super) fn new(devices: &[Device<'_>], trapezoidal: bool, fixed_h: f64) -> Self {
         Self {
             trapezoidal,
+            fixed_h,
             storage: devices
                 .iter()
                 .enumerate()
@@ -499,7 +526,10 @@ impl Collector {
         self.right_power = power;
     }
 
-    pub(super) fn finish(self) -> Audit {
+    pub(super) fn finish(mut self) -> Audit {
+        self.commutation
+            .work
+            .count_solver_work(&mut self.work_counters);
         let joules = |value: f64| Quantity {
             value: value.is_finite().then_some(value),
             unit: "J".into(),
@@ -507,6 +537,7 @@ impl Collector {
         Audit {
             linear_residual: self.linear.finish(),
             commutation: self.commutation,
+            work_counters: self.work_counters,
             max_capacitor_voltage_jump: self.capacitor_jump,
             max_inductor_current_jump: self.inductor_jump,
             energy: Energy {
@@ -610,8 +641,27 @@ impl<'a> Search<'a> {
     pub(super) fn f64_iteration(&mut self) {
         self.iterations += 1;
     }
-    pub(super) fn elimination(&mut self) {
+    pub(super) fn elimination(&mut self, sample: Sample) {
         self.eliminations += 1;
+        if let Some(audit) = &mut self.collector {
+            if sample.h > 0.0
+                && super::same_clock_time(sample.time, sample.interval_start + audit.fixed_h)
+            {
+                audit.work_counters.factor_misses_fixed_h += 1;
+            } else {
+                audit.work_counters.factor_misses_trial_h += 1;
+            }
+        }
+    }
+    pub(super) fn factor_cache_hit(&mut self) {
+        if let Some(audit) = &mut self.collector {
+            audit.work_counters.factor_cache_hits += 1;
+        }
+    }
+    pub(super) fn triangular_substitution(&mut self) {
+        if let Some(audit) = &mut self.collector {
+            audit.work_counters.triangular_substitutions += 1;
+        }
     }
     pub(super) fn residual_delegation(&mut self) {
         self.residual_delegations += 1;
@@ -619,7 +669,13 @@ impl<'a> Search<'a> {
     pub(super) fn ties(&mut self, ties: usize) {
         self.ties = Some(ties);
     }
+    pub(super) fn exact_delegation(&mut self) {
+        if let Some(audit) = &mut self.collector {
+            audit.work_counters.exact_delegations += 1;
+        }
+    }
     pub(super) fn exact_start(&mut self) {
+        self.exact_delegation();
         if self.collector.is_some() {
             self.ties = None;
             self.exact_start = Some(Instant::now());

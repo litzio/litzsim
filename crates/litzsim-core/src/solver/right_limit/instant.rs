@@ -322,7 +322,9 @@ impl TrapezoidalInstant {
     ) -> Result<Solution, crate::solver::Error> {
         work.timed(|w| {
             w.f64_solves += 1;
-            let (out, delegated) = self.solve(devices, n, sample, event)?;
+            let (out, delegated) = self.solve(devices, n, sample, event, || {
+                w.exact_delegations += 1;
+            })?;
             w.exact_solves += u64::from(delegated.is_some());
             #[cfg(test)]
             if delegated.is_none() {
@@ -465,11 +467,13 @@ impl TrapezoidalInstant {
         n: usize,
         sample: Sample,
         event: Option<&crate::solver::commutation::Root>,
+        delegating: impl FnOnce(),
     ) -> Result<(Solution, Option<Delegate>), crate::solver::Error> {
         assert_eq!(sample.h, 0.0);
         match self.candidate(devices, n, sample.time, event) {
             Ok(solution) => Ok((solution, None)),
             Err(reason) => {
+                delegating();
                 let solution = exact_solution(devices, n, sample, event)?;
                 if let Some(row) = audit::ExactRows::instant(devices, n, sample, event)
                     .uncertified_row(&solution.values)
@@ -647,7 +651,10 @@ pub(in crate::solver) mod comparison {
             let mut actual_mode = ds.to_vec();
             let mut reference_mode = ds.to_vec();
             let start = Instant::now();
-            let (a, reason) = c.solver.solve(&mut actual_mode, n, sample, event).unwrap();
+            let (a, reason) = c
+                .solver
+                .solve(&mut actual_mode, n, sample, event, || {})
+                .unwrap();
             c.elapsed += start.elapsed();
             let start = Instant::now();
             let b = exact_solution(&mut reference_mode, n, sample, event).unwrap();
