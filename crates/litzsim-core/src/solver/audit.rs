@@ -2,6 +2,7 @@
 use super::{Device, Kind, Sample, System, right_limit::Row, switch_sign};
 use crate::circuit::RecordQuantity;
 use num_rational::BigRational as Q;
+use num_traits::ToPrimitive;
 mod linear;
 
 use linear::Linear;
@@ -20,6 +21,25 @@ pub struct Audit {
     pub energy: Energy,
     pub mode_search: ModeSearch,
     pub commutation: Commutation,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rectifier_sharing: Vec<RectifierSharing>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RectifierSharing {
+    pub start_s: f64,
+    pub end_s: f64,
+    pub branches: Vec<SharedBranch>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedBranch {
+    pub part_id: String,
+    pub lower_a: Option<f64>,
+    pub upper_a: Option<f64>,
+    pub representative_a: f64,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -314,6 +334,7 @@ pub(super) struct Collector {
     be_residual: f64,
     dissipation: f64,
     mode_search: ModeSearch,
+    rectifier_sharing: Vec<RectifierSharing>,
 }
 
 impl Collector {
@@ -346,6 +367,38 @@ impl Collector {
             Some(ExactRows::instant(devices, x.len(), sample, root)),
             x,
         );
+    }
+
+    pub(super) fn observe_sharing(
+        &mut self,
+        devices: &[Device<'_>],
+        sample: Sample,
+        ranges: &[super::right_limit::sharing::Range],
+        values: &[f64],
+    ) {
+        if ranges.is_empty() {
+            return;
+        }
+        let branches = ranges
+            .iter()
+            .map(|range| {
+                let device = devices
+                    .iter()
+                    .find(|d| d.branch == Some(range.branch))
+                    .unwrap();
+                SharedBranch {
+                    part_id: device.id.into(),
+                    lower_a: range.low.as_ref().and_then(ToPrimitive::to_f64),
+                    upper_a: range.high.as_ref().and_then(ToPrimitive::to_f64),
+                    representative_a: values[range.branch],
+                }
+            })
+            .collect();
+        self.rectifier_sharing.push(RectifierSharing {
+            start_s: sample.interval_start,
+            end_s: sample.time,
+            branches,
+        });
     }
 
     /// One localized event of the arriving display group.
@@ -467,6 +520,7 @@ impl Collector {
                 be_numerical_dissipation: (!self.trapezoidal).then(|| joules(self.dissipation)),
             },
             mode_search: self.mode_search,
+            rectifier_sharing: self.rectifier_sharing,
         }
     }
 }
@@ -634,6 +688,20 @@ impl<'a> Search<'a> {
                 .record(self.phase == Phase::Observation, |linear| {
                     linear.f64(devices, sample, &system.original_rows, x);
                 });
+        }
+    }
+
+    pub(super) fn accept_sharing(
+        &mut self,
+        devices: &[Device<'_>],
+        sample: Sample,
+        ranges: &[super::right_limit::sharing::Range],
+        values: &[f64],
+    ) {
+        if !matches!(self.phase, Phase::Trial)
+            && let Some(audit) = &mut self.collector
+        {
+            audit.observe_sharing(devices, sample, ranges, values);
         }
     }
 

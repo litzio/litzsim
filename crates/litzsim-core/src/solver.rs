@@ -16,7 +16,8 @@ mod right_limit;
 
 pub use audit::{
     Audit, Commutation, Energy, LinearResidual, LinearStatus, Maximum, MinimumMargin, ModeSearch,
-    Quantity, ResidualMaximum, ResidualUnit, SearchOutcome, SearchTotals, UnresolvedInterval,
+    Quantity, RectifierSharing, ResidualMaximum, ResidualUnit, SearchOutcome, SearchTotals,
+    SharedBranch, UnresolvedInterval,
 };
 pub(crate) use control::{InheritedClock, inherited_clocks};
 pub use preview::{SourcePreview, source_preview};
@@ -359,7 +360,13 @@ fn simulate_kernel(
         };
         if time == 0.0 && trapezoidal {
             system.accept_storage(&mut devices, sample)?;
-            natural.restart_from_accepted_storage(&mut devices, &mut system, sample, None)?;
+            natural.restart_from_accepted_storage(
+                &mut devices,
+                &mut system,
+                sample,
+                None,
+                &mut audit,
+            )?;
             if let Some(a) = &mut audit {
                 a.observe_instant(&devices, &system.rhs, None, sample);
             }
@@ -421,6 +428,7 @@ fn simulate_kernel(
                         &mut system,
                         sample,
                         None,
+                        &mut audit,
                     )?;
                     if let Some(a) = &mut audit {
                         a.observe_instant(&devices, &system.rhs, None, sample);
@@ -447,7 +455,7 @@ fn simulate_kernel(
         };
         system.accept_storage(&mut devices, sample)?;
         if time == 0.
-            && natural.depart_instant(&mut devices, &mut system, time)?
+            && natural.depart_instant(&mut devices, &mut system, time, &mut audit)?
             && let Some(a) = &mut audit
         {
             a.observe_instant(&devices, &system.rhs, None, sample);
@@ -2059,7 +2067,8 @@ fn solve_fixed(
                 // Singular binary64 rows leave the labels untouched. Seeded or
                 // certified by the planner, they are still the first candidate
                 // of the exact search.
-                mna_candidate = (seeded || system.prepared.is_some()) && iteration == 0;
+                mna_candidate =
+                    (seeded || system.prepared.is_some() || sample.time > 0.) && iteration == 0;
                 break;
             }
         };
@@ -2360,6 +2369,7 @@ fn node(x: &[f64], index: Node) -> f64 {
 struct System {
     factors: factor::Cache,
     voltage_modes: dependent::Cache,
+    sharing: Vec<right_limit::sharing::Range>,
     exact_endpoints: Vec<(usize, f64)>,
     winding_solution: Option<cutsets::Endpoint>,
     singletons: cutsets::SingletonCuts,
@@ -2437,6 +2447,7 @@ impl System {
         Self {
             factors: Default::default(),
             voltage_modes: Default::default(),
+            sharing: Vec::new(),
             exact_endpoints: Vec::new(),
             winding_solution: None,
             singletons: Default::default(),

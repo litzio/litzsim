@@ -351,6 +351,7 @@ impl<'a> CommandHistory<'a> {
                 branches: vec![],
                 arrival_changes: vec![],
                 right: vec![],
+                sharing: vec![],
                 slopes: vec![],
                 winding_slopes: vec![],
             }))
@@ -372,6 +373,7 @@ pub(super) struct Root {
     display_time: f64,
     position: Option<SinePosition>,
     pub(super) right: Vec<f64>,
+    pub(super) sharing: Vec<super::right_limit::sharing::Range>,
     pub(super) slopes: Vec<f64>,
     pub(super) winding_slopes: Row,
     // Exact shared phase coordinate and its signed cosine at a source event.
@@ -716,6 +718,7 @@ impl Expansion {
             display_time: lo + (hi - lo) * 0.5,
             position,
             right: Vec::new(),
+            sharing: vec![],
             slopes: Vec::new(),
             winding_slopes: vec![],
         })
@@ -952,13 +955,14 @@ fn resolve_mode(
                 .filter_map(|(i, (r, l))| (r.conducting != l.conducting).then_some(i))
                 .collect();
             root.right = out.values;
+            root.sharing = out.sharing;
             root.slopes = out.slopes;
             root.winding_slopes = out.winding_slopes;
             root
         } else {
             certify_right(root, mode, size)?
         };
-        if let Some(k) = key {
+        if let Some(k) = key.filter(|_| root.sharing.is_empty()) {
             if cache.limits.len() >= 16 {
                 cache.limits.clear();
             }
@@ -1007,6 +1011,7 @@ fn certify_right(mut root: Root, mode: &[Device<'_>], size: usize) -> Result<Roo
         .filter_map(|(j, (old, new))| (old.conducting != new.conducting).then_some(j))
         .collect();
     root.right = system.rhs;
+    root.sharing = system.sharing;
     Ok(root)
 }
 
