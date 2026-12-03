@@ -1265,7 +1265,13 @@ impl<'a> Natural<'a> {
         let coupled = super::cutsets::requires_coordinates(devices, system.rhs.len());
         search.choices(mode);
         search.f64_iteration();
-        let solve = system.solve_mode(mode, sample, coupled, !accept, &mut search);
+        let solve = system.solve_mode(
+            mode,
+            sample,
+            coupled,
+            !accept && groups.is_empty(),
+            &mut search,
+        );
         if !coupled
             && let Ok(Some(x)) = &solve
             && super::cutsets::bounds::violated(mode, x)

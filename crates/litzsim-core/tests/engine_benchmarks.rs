@@ -51,6 +51,43 @@ fn audit_work_counters_for_three_fixed_steps() {
 }
 
 #[test]
+fn direct_parallel_rectifier_trials_keep_mna_substitutions() {
+    // Parallel branches are reduced even when there are no interior nodes.
+    // A sine-driven comparator forces positive trial steps through that mode.
+    let circuit = json!({
+        "version":5, "layout":{}, "simulation":{"timeStep_s":1e-5,"stopTime_s":0.004},
+        "parts":{
+            "V1":{"type":"sine","parameters":{"amplitude_V":5,"frequency_Hz":500}},
+            "R1":{"type":"resistor","parameters":{"resistance_ohm":1000}},
+            "C1":{"type":"resistor","parameters":{"resistance_ohm":2000}},
+            "GND":{"type":"ground","parameters":{}},
+            "VC":{"type":"voltmeter","parameters":{}},
+            "SEN":{"type":"voltageSensor","parameters":{"gain":1}},
+            "REF":{"type":"constant","parameters":{"value":2}},
+            "CMP":{"type":"comparator","parameters":{},"record":{"output":true}},
+            "Q":{"type":"nmos","parameters":{}},
+            "LOAD":{"type":"resistor","parameters":{"resistance_ohm":100}},
+            "D1":{"type":"diode","parameters":{}},
+            "D2":{"type":"diode","parameters":{}}
+        },
+        "nets":{
+            "input":["V1.p","R1.p","LOAD.p"],
+            "output":["R1.n","C1.p","VC.p","SEN.p","D1.k","D2.k"],
+            "ground":["GND.ref","V1.n","C1.n","VC.n","SEN.n","Q.s","D1.a","D2.a"],
+            "ref":["REF.out","CMP.minus"],"sense":["SEN.out","CMP.plus"],
+            "switchload":["LOAD.n","Q.d"],"gate":["CMP.out","Q.g"]
+        }
+    });
+    for (method, substitutions) in [(BackwardEuler, 2120), (Trapezoidal, 2100)] {
+        let (_, audit) = measure(method, "parallel rectifier / comparator", &circuit);
+        let work = audit.work_counters;
+        assert_eq!(work.comparator_trial_solves, 1714, "{method:?}");
+        assert_eq!(work.natural_root_trial_solves, 2, "{method:?}");
+        assert_eq!(work.triangular_substitutions, substitutions, "{method:?}");
+    }
+}
+
+#[test]
 fn audit_counts_exact_certification_of_a_tied_positive_step() {
     let document = Document::from_bytes(
         br#"{

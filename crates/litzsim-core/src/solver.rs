@@ -2067,7 +2067,7 @@ fn solve_fixed(
             devices,
             sample,
             (coupled && sample.h > 0.) || certify_direction,
-            system.comparator_trial,
+            system.comparator_trial && rectifiers.is_empty(),
             search,
         ) {
             Ok(bounds) => bounds,
@@ -2434,7 +2434,6 @@ impl System {
         } else if reduced_trial
             && !capture_rows
             && sample.h > 0.
-            && self.contracted_nodes.is_empty()
             && self.trial_modes.solve(devices, sample, &mut self.rhs)
         {
             Ok(None)
