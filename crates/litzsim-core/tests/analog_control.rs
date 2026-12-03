@@ -1595,10 +1595,10 @@ fn rc_observation_reads_the_trial_voltage_without_committing_the_half_step() {
     let watch_audit = watch_audit.unwrap();
     assert_common_trace_bits(&base, &watch);
     assert!(watch_audit.mode_search.trial.solves > base_audit.mode_search.trial.solves);
-    assert_eq!(
-        json!(watch_audit.linear_residual),
-        json!(base_audit.linear_residual)
-    );
+    // One recorded off-grid observation adds six electrical equations.
+    let mut expected_residual = json!(base_audit.linear_residual);
+    expected_residual["evaluatedRows"] = json!(base_audit.linear_residual.evaluated_rows + 6);
+    assert_eq!(json!(watch_audit.linear_residual), expected_residual);
     assert_eq!(json!(watch_audit.energy), json!(base_audit.energy));
     v["simulation"]["timeStep_s"] = json!(5e-6);
     let split = simulate(&document(&v), || false).unwrap();

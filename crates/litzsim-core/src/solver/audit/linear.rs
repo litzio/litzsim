@@ -1,4 +1,4 @@
-use super::{Device, Kind, Q, Row, Sample, System};
+use super::{Device, Kind, Q, Row, Sample};
 use num_traits::{One, Signed, ToPrimitive, Zero};
 use serde::{Deserialize, Serialize};
 
@@ -49,9 +49,42 @@ struct RowTotals {
 pub(super) struct Linear {
     committed: RowTotals,
     pending: RowTotals,
+}
+
+#[derive(Default)]
+pub(in crate::solver) struct FloatRows {
     ends: Vec<usize>,
     terms: Vec<(usize, f64)>,
     rhs: Vec<f64>,
+}
+
+impl FloatRows {
+    pub(in crate::solver) fn snapshot(&mut self, matrix: &[Vec<f64>], rhs: &[f64]) {
+        self.ends.clear();
+        self.terms.clear();
+        self.rhs.clear();
+        self.rhs.extend_from_slice(rhs);
+        for row in matrix {
+            self.terms
+                .extend(row.iter().copied().enumerate().filter(|&(_, a)| a != 0.0));
+            self.ends.push(self.terms.len());
+        }
+    }
+
+    fn readings(&self, x: &[f64]) -> impl Iterator<Item = (Option<usize>, Option<Reading>)> {
+        let mut start = 0;
+        self.ends.iter().zip(&self.rhs).map(move |(&end, &b)| {
+            let terms = &self.terms[start..end];
+            start = end;
+            let pairs = terms.iter().map(|&(col, a)| (a, x[col]));
+            (terms.first().map(|term| term.0), measure(b, pairs))
+        })
+    }
+
+    pub(in crate::solver) fn uncertified_row(&self, x: &[f64]) -> Option<usize> {
+        self.readings(x)
+            .position(|(_, reading)| reading.is_none_or(|r| r.eta > 1e-12))
+    }
 }
 
 impl Linear {
@@ -64,36 +97,39 @@ impl Linear {
         self.committed.evaluated += pending.evaluated;
         self.committed.unmeasured += pending.unmeasured;
         self.committed.max_raw = self.committed.max_raw.max(pending.max_raw);
-        if let Some(maximum) = pending.maximum {
+        if let Some(maximum) = pending.maximum
+            && self
+                .committed
+                .maximum
+                .as_ref()
+                .is_none_or(|prior| maximum.eta > prior.eta)
+        {
             self.committed.maximum = Some(maximum);
         }
     }
 
-    pub(super) fn snapshot(&mut self, system: &System) {
-        self.ends.clear();
-        self.terms.clear();
-        self.rhs.clone_from(&system.rhs);
-        for row in &system.matrix {
-            self.terms
-                .extend(row.iter().copied().enumerate().filter(|&(_, a)| a != 0.0));
-            self.ends.push(self.terms.len());
+    // Observations are written while the next physical sample may be pending.
+    // Commit their rows without replacing that sample or advancing energy.
+    pub(super) fn record(&mut self, observation: bool, measure: impl FnOnce(&mut Self)) {
+        if observation {
+            let pending = std::mem::take(&mut self.pending);
+            measure(self);
+            self.commit();
+            self.pending = pending;
+        } else {
+            measure(self);
         }
     }
 
-    pub(super) fn f64(&mut self, devices: &[Device<'_>], sample: Sample, x: &[f64]) {
-        let mut start = 0;
-        for index in 0..self.rhs.len() {
-            let end = self.ends[index];
-            let pairs = self.terms[start..end].iter().map(|&(col, a)| (a, x[col]));
-            let reading = measure(self.rhs[index], pairs);
-            self.observe(
-                index,
-                devices,
-                sample,
-                self.terms[start..end].first().map(|e| e.0),
-                reading,
-            );
-            start = end;
+    pub(super) fn f64(
+        &mut self,
+        devices: &[Device<'_>],
+        sample: Sample,
+        rows: &FloatRows,
+        x: &[f64],
+    ) {
+        for (index, (first_term, reading)) in rows.readings(x).enumerate() {
+            self.observe(index, devices, sample, first_term, reading);
         }
     }
 

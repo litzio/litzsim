@@ -4,6 +4,7 @@ use crate::circuit::RecordQuantity;
 use num_rational::BigRational as Q;
 mod linear;
 
+pub(super) use linear::FloatRows;
 use linear::Linear;
 pub use linear::{LinearResidual, LinearStatus, ResidualMaximum, ResidualUnit};
 use serde::{Deserialize, Serialize};
@@ -191,6 +192,8 @@ pub struct SearchTotals {
     pub exact_search_width: BTreeMap<usize, u64>,
     pub f64_iterations: u64,
     pub f64_eliminations: u64,
+    #[serde(default)]
+    pub residual_delegations: u64,
     pub exact_certifications: u64,
     pub distinct_exact_modes: u64,
     pub exact_cache_reuses: u64,
@@ -216,6 +219,7 @@ pub(super) enum Phase {
     Startup,
     Boundary,
     PositiveStep,
+    Observation,
     Trial,
 }
 
@@ -498,6 +502,7 @@ pub(super) struct Search<'a> {
     ties: Option<usize>,
     iterations: u64,
     eliminations: u64,
+    residual_delegations: u64,
     exact_start: Option<Instant>,
     exact_width: Option<usize>,
     exact_calls: u64,
@@ -509,7 +514,7 @@ impl<'a> Search<'a> {
     pub(super) fn new(mut collector: Option<&'a mut Collector>, phase: Phase) -> Self {
         // A new candidate for the timeline supersedes any pending observation.
         // Trials count as search work without touching the pending sample.
-        if phase != Phase::Trial
+        if !matches!(phase, Phase::Trial | Phase::Observation)
             && let Some(audit) = collector.as_deref_mut()
         {
             audit.linear.begin();
@@ -521,6 +526,7 @@ impl<'a> Search<'a> {
             ties: None,
             iterations: 0,
             eliminations: 0,
+            residual_delegations: 0,
             exact_start: None,
             exact_width: None,
             exact_calls: 0,
@@ -540,6 +546,9 @@ impl<'a> Search<'a> {
     }
     pub(super) fn elimination(&mut self) {
         self.eliminations += 1;
+    }
+    pub(super) fn residual_delegation(&mut self) {
+        self.residual_delegations += 1;
     }
     pub(super) fn ties(&mut self, ties: usize) {
         self.ties = Some(ties);
@@ -571,16 +580,12 @@ impl<'a> Search<'a> {
         self.phase = Phase::Trial;
     }
 
-    pub(super) fn observes_rows(&self) -> bool {
-        self.collector.is_some() && self.phase != Phase::Trial
+    pub(super) fn records_rows(&self) -> bool {
+        self.phase != Phase::Trial
     }
 
-    pub(super) fn snapshot(&mut self, system: &System) {
-        if self.observes_rows()
-            && let Some(audit) = self.collector.as_deref_mut()
-        {
-            audit.linear.snapshot(system);
-        }
+    pub(super) fn observes_rows(&self) -> bool {
+        self.collector.is_some() && self.phase != Phase::Trial
     }
 
     /// Accept binary64 values of this mode. `confirmed` tells that the exact
@@ -589,9 +594,10 @@ impl<'a> Search<'a> {
         &mut self,
         devices: &[Device<'_>],
         sample: Sample,
-        x: &[f64],
+        system: &System,
         confirmed: bool,
     ) {
+        let x = &system.rhs;
         if self.phase == Phase::PositiveStep
             && !confirmed
             && let Some(audit) = self.collector.as_deref_mut()
@@ -611,7 +617,11 @@ impl<'a> Search<'a> {
         if self.observes_rows()
             && let Some(audit) = self.collector.as_deref_mut()
         {
-            audit.linear.f64(devices, sample, x);
+            audit
+                .linear
+                .record(self.phase == Phase::Observation, |linear| {
+                    linear.f64(devices, sample, &system.original_rows, x);
+                });
         }
     }
 
@@ -637,7 +647,11 @@ impl<'a> Search<'a> {
         if self.observes_rows()
             && let Some(audit) = self.collector.as_deref_mut()
         {
-            audit.linear.exact(devices, sample, rows, x);
+            audit
+                .linear
+                .record(self.phase == Phase::Observation, |linear| {
+                    linear.exact(devices, sample, rows, x);
+                });
         }
     }
 }
@@ -651,7 +665,7 @@ impl Drop for Search<'_> {
             Phase::Startup => &mut audit.mode_search.startup,
             Phase::Boundary => &mut audit.mode_search.boundary,
             Phase::PositiveStep => &mut audit.mode_search.positive_step,
-            Phase::Trial => &mut audit.mode_search.trial,
+            Phase::Trial | Phase::Observation => &mut audit.mode_search.trial,
         };
         totals.solves += 1;
         *totals.choices.entry(self.choices).or_default() += 1;
@@ -665,6 +679,7 @@ impl Drop for Search<'_> {
         }
         totals.f64_iterations += self.iterations;
         totals.f64_eliminations += self.eliminations;
+        totals.residual_delegations += self.residual_delegations;
         totals.exact_certifications += self.exact_calls;
         // Enumeration visits each label once. The seeded label, if encountered
         // again, consumes its cached result without a second certification.

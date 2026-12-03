@@ -2,6 +2,15 @@
 use super::{Device, Kind, Sample, audit};
 use std::collections::BTreeMap;
 
+fn row_scale(coefficients: impl Iterator<Item = f64>) -> f64 {
+    let scale = coefficients.map(f64::abs).fold(0.0, f64::max);
+    if scale > 0.0 && scale.is_finite() {
+        scale
+    } else {
+        1.0
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Cache {
     modes: BTreeMap<Vec<u64>, Factors>,
@@ -49,6 +58,7 @@ impl Cache {
 }
 
 struct Factors {
+    row_scales: Vec<f64>,
     pivots: Vec<usize>,
     lower_columns: Vec<f64>,
     upper_rows: Vec<f64>,
@@ -56,6 +66,16 @@ struct Factors {
 
 impl Factors {
     fn build(matrix: &mut [Vec<f64>]) -> Result<Self, usize> {
+        let row_scales = matrix
+            .iter_mut()
+            .map(|row| {
+                let scale = row_scale(row.iter().copied());
+                for coefficient in row {
+                    *coefficient /= scale;
+                }
+                scale
+            })
+            .collect();
         let n = matrix.len();
         let mut pivots = Vec::with_capacity(n);
         let mut lower_columns = Vec::new();
@@ -84,6 +104,7 @@ impl Factors {
             }
         }
         Ok(Self {
+            row_scales,
             pivots,
             lower_columns,
             upper_rows,
@@ -91,6 +112,9 @@ impl Factors {
     }
 
     fn apply(&self, rhs: &mut [f64]) {
+        for (value, scale) in rhs.iter_mut().zip(&self.row_scales) {
+            *value /= scale;
+        }
         let mut lower = self.lower_columns.as_slice();
         for (k, &pivot) in self.pivots.iter().enumerate() {
             rhs.swap(k, pivot);
@@ -110,5 +134,46 @@ impl Factors {
             rhs[i] /= row[0];
             upper = rest;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Factors;
+    use num_rational::BigRational;
+    use num_traits::ToPrimitive;
+
+    #[test]
+    fn scaled_rl_bridge_keeps_the_exact_blocking_margin_sign() {
+        // Original MNA rows at the short BE step in #182 with D2/D4 on.
+        let impedance = 21_462_288_296.445_6;
+        let history = -112_887_940_822.993_09;
+        let source = -2.629_913_761_485_418_4;
+        let mut matrix = [
+            vec![0., 0., 0., 0., 1., 0., 0., -1., 0., 1.],
+            vec![0., 0.1, 0., -0.1, 0., 0., 1., 1., 0., 0.],
+            vec![0., 0., 0., 0., -1., -1., 0., 0., 1., 0.],
+            vec![0., -0.1, 0., 0.1, 0., 0., 0., 0., -1., 0.],
+            vec![0., 0., 0., 0., 1., 0., 0., 0., 0., 0.],
+            vec![0., 0., -1., 0., 0., 0., 0., 0., 0., 0.],
+            vec![0., 0., 0., 0., 0., 0., 1., 0., 0., 0.],
+            vec![-1., 1., 0., 0., 0., 0., 0., 0., 0., 0.],
+            vec![0., 0., 1., -1., 0., 0., 0., 0., -impedance, 0.],
+            vec![1., 0., 0., 0., 0., 0., 0., 0., 0., -0.5],
+        ];
+        let mut rhs = [0., 0., 0., 0., 0., 0., 0., 0., history, source];
+        Factors::build(&mut matrix).unwrap().apply(&mut rhs);
+
+        // KCL gives the same I in R, L and the source. KVL gives
+        // -(L/h + R + Rs) I = history + source, and V(D1) = source + Rs I.
+        let q = |v| BigRational::from_float(v).unwrap();
+        let current = -(q(history) + q(source)) / (q(impedance) + q(0.1).recip() + q(0.5));
+        let exact_margin = (-(q(source) + q(0.5) * current)).to_f64().unwrap();
+        let margin = rhs[2] - rhs[0];
+        assert!((-1.5e-7..-1.3e-7).contains(&exact_margin));
+        assert!(
+            (margin - exact_margin).abs() <= 1e-12,
+            "D1 blocking margin {margin:e} V, exact {exact_margin:e} V"
+        );
     }
 }

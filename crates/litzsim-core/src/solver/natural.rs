@@ -1277,7 +1277,28 @@ impl<'a> Natural<'a> {
                 .is_none(),
             _ => true,
         };
-        system.exact = (coupled && system.winding_solution.is_none()) || !voltage_certified;
+        let mut result = if solve.is_err() || system.rhs.iter().any(|v| !v.is_finite()) {
+            Frozen::Undecided
+        } else if let Some(least) = least_margin(mode, &system.rhs).filter(|m| *m <= SWITCH_EPSILON)
+        {
+            if least < -SWITCH_EPSILON {
+                Frozen::Violated
+            } else {
+                Frozen::Undecided
+            }
+        } else if mode
+            .iter()
+            .any(|d| d.needs_exact_endpoint(sample, &system.rhs))
+        {
+            Frozen::Recompute
+        } else {
+            Frozen::Strict
+        };
+        system.exact = (coupled && system.winding_solution.is_none())
+            || !voltage_certified
+            || (accept
+                && matches!(result, Frozen::Strict)
+                && system.uncertified_row(&mut search).is_some());
         if system.exact {
             search.exact_start();
             search.exact_visit();
@@ -1323,26 +1344,11 @@ impl<'a> Natural<'a> {
             system.rectifiers = Some(groups);
             return outcome;
         }
-        let mut result = if solve.is_err() || system.rhs.iter().any(|v| !v.is_finite()) {
-            Frozen::Undecided
-        } else if let Some(least) = least_margin(mode, &system.rhs).filter(|m| *m <= SWITCH_EPSILON)
-        {
-            if least < -SWITCH_EPSILON {
-                Frozen::Violated
-            } else {
-                Frozen::Undecided
-            }
-        } else if mode
-            .iter()
-            .any(|d| d.needs_exact_endpoint(sample, &system.rhs))
-        {
-            Frozen::Recompute
-        } else {
+        if matches!(result, Frozen::Strict) {
             search.ties(0);
             search.outcome(SearchOutcome::StrictMargins);
-            search.accept_f64(mode, sample, &system.rhs, false);
-            Frozen::Strict
-        };
+            search.accept_f64(mode, sample, system, false);
+        }
         if let (Frozen::Strict, Some(reduced)) = (&result, &reduced) {
             // The reduced short hides which parallel path carries the current.
             self.scratch.clone_from_slice(devices);
