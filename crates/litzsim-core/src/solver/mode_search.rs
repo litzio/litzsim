@@ -63,9 +63,14 @@ pub(super) fn select(
         Vec<bool>,
         Vec<right_limit::Row>,
         Option<audit::ExactRows>,
+        Vec<right_limit::sharing::Range>,
     )> = None;
     let mut uncertified = None;
     let mut voltage_conflict = None;
+    let mut sharing_difference = None;
+    let mut union = vec![false; switches.len()];
+    let mut internal = None;
+    let mut unique_potential = true;
     loop {
         for (&index, &closed) in switches.iter().zip(&states) {
             devices[index].conducting = closed;
@@ -87,11 +92,17 @@ pub(super) fn select(
                 values,
                 derivatives,
                 rows,
+                sharing,
+                unique_potential: unique_mode_potential,
             } => {
-                if let Some((_, _, prior, _)) = &found {
+                unique_potential &= unique_mode_potential;
+                if let Some((_, _, prior, _, _)) = &found {
                     if let Some((column, order, left, right)) =
                         right_limit::difference(prior, &derivatives)
                     {
+                        let internal = internal.get_or_insert_with(|| {
+                            rectifiers::current_columns(devices, derivatives[0].len()).1
+                        });
                         let device =
                             devices
                                 .iter()
@@ -110,11 +121,25 @@ pub(super) fn select(
                             ),
                         );
                         error.target_id = Some(id.into());
-                        search.outcome(SearchOutcome::DistinctOutputs);
-                        return Err(error);
+                        if !right_limit::same_external(prior, &derivatives, internal) {
+                            search.outcome(SearchOutcome::DistinctOutputs);
+                            return Err(error);
+                        }
+                        sharing_difference.get_or_insert(error);
                     }
-                } else {
-                    found = Some((values, states.clone(), derivatives, rows));
+                }
+                for (any, &on) in union.iter_mut().zip(&states) {
+                    *any |= on;
+                }
+                // With identical voltages, any admissible current of a
+                // smaller mode is feasible with all its tied rectifiers
+                // closed. Only this superset can certify the global minimum.
+                if found.as_ref().is_none_or(|(_, prior, _, _, old_sharing)| {
+                    (!sharing.is_empty() || !old_sharing.is_empty())
+                        && states.iter().filter(|&&on| on).count()
+                            > prior.iter().filter(|&&on| on).count()
+                }) {
+                    found = Some((values, states.clone(), derivatives, rows, sharing));
                 }
             }
             right_limit::Candidate::NonUnique {
@@ -161,7 +186,19 @@ pub(super) fn select(
             ),
         ));
     }
-    if let Some((values, states, derivatives, rows)) = found {
+    if let Some((values, states, derivatives, rows, sharing)) = found {
+        if let Some(error) = sharing_difference
+            && (sharing.is_empty() || union != states)
+        {
+            search.outcome(SearchOutcome::DistinctOutputs);
+            return Err(error);
+        }
+        if !sharing.is_empty() && !unique_potential {
+            search.outcome(SearchOutcome::NonUniqueMode);
+            let mut error = diagnose_constraint(devices, failed_column, sample);
+            error.code = "nonUniqueCircuit".into();
+            return Err(error);
+        }
         // Round the solved voltage difference once, before rounding either node.
         // Only the accepted initial/edge/positive solve commits these values.
         for (i, d) in devices.iter().enumerate() {
@@ -174,6 +211,7 @@ pub(super) fn select(
         }
         system.rhs = values;
         system.exact = true;
+        search.accept_sharing(devices, sample, &sharing, &system.rhs);
         search.accept_exact(devices, sample, rows, &system.rhs, &derivatives);
         if sample.h > 0.0 && super::cutsets::requires_coordinates(devices, system.rhs.len()) {
             system.winding_solution =

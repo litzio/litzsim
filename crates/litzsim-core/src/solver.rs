@@ -2040,7 +2040,8 @@ fn solve_fixed(
                 // Singular binary64 rows leave the labels untouched. Seeded or
                 // certified by the planner, they are still the first candidate
                 // of the exact search.
-                mna_candidate = (seeded || system.prepared.is_some()) && iteration == 0;
+                mna_candidate =
+                    (seeded || system.prepared.is_some() || sample.time > 0.) && iteration == 0;
                 break;
             }
         };

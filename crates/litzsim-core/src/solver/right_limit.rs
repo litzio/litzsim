@@ -3,6 +3,7 @@
 //! storage and source states. A pure state constraint must also hold
 //! after differentiation on a right-open interval.
 pub(super) mod instant;
+pub(super) mod sharing;
 mod voltage;
 pub(super) use voltage::cycle_groups;
 
@@ -103,6 +104,18 @@ pub(super) fn difference(a: &[Row], b: &[Row]) -> Option<(usize, usize, Q, Q)> {
     None
 }
 
+pub(super) fn same_external(a: &[Row], b: &[Row], internal: &[bool]) -> bool {
+    let empty = zero(internal.len());
+    (0..a.len().max(b.len())).all(|order| {
+        a.get(order)
+            .unwrap_or(&empty)
+            .iter()
+            .zip(b.get(order).unwrap_or(&empty))
+            .zip(internal)
+            .all(|((left, right), &inside)| inside || left == right)
+    })
+}
+
 pub(super) enum Candidate {
     VoltageConflict(Vec<usize>),
     Rejected,
@@ -118,6 +131,8 @@ pub(super) enum Candidate {
         values: Vec<f64>,
         derivatives: Vec<Row>,
         rows: Option<ExactRows>,
+        sharing: Vec<sharing::Range>,
+        unique_potential: bool,
     },
 }
 
@@ -296,10 +311,9 @@ pub(super) fn candidate_at(
             bounds.push(bound);
         }
     }
+    let mut sharing = Vec::new();
     if !directions.is_empty() {
-        // Each free circulation is subject to all conducting branches'
-        // one-sided current constraints, even when its MNA column is free.
-        // Project those inequalities before declaring the mode non-unique.
+        let mut fixed = Vec::new();
         let mut ambiguous = None;
         for (j, direction) in directions.iter().enumerate() {
             match projection(&bounds, directions.len(), j, derivatives.len()) {
@@ -316,26 +330,37 @@ pub(super) fn candidate_at(
                             low: a.clone(),
                             high: b.clone(),
                         });
-                        continue;
-                    }
-                    for (x, amount) in derivatives.iter_mut().zip(value) {
-                        for (v, component) in x.iter_mut().zip(direction) {
-                            *v += component * &amount;
-                        }
+                    } else {
+                        fixed.push((direction, value));
                     }
                 }
                 Err(()) => return Candidate::Rejected,
             }
         }
         if let Some(witness) = ambiguous {
-            return witness;
+            let Some((representative, ranges)) =
+                sharing::representative(devices, &derivatives, &directions, &bounds)
+            else {
+                return witness;
+            };
+            derivatives = representative;
+            sharing = ranges;
+        } else {
+            for (direction, value) in fixed {
+                sharing::translate(&mut derivatives, direction, value);
+            }
         }
     }
-    match super::potential::representative(devices, &derivatives, nodes, &system.contracted_nodes) {
-        super::potential::Potential::Minimum => {}
+    let unique_potential = match super::potential::representative(
+        devices,
+        &derivatives,
+        nodes,
+        &system.contracted_nodes,
+    ) {
+        super::potential::Potential::Minimum { unique } => unique,
         super::potential::Potential::Unbounded(i) => return Candidate::Unbounded(i),
         super::potential::Potential::NotMinimum => return Candidate::Rejected,
-    }
+    };
     let Some(values) = derivatives[0]
         .iter()
         .map(ToPrimitive::to_f64)
@@ -350,12 +375,40 @@ pub(super) fn candidate_at(
         values,
         derivatives,
         rows,
+        sharing,
+        unique_potential,
     }
 }
 
 /// Fourier-Motzkin elimination only on a singular mode's free currents.
 /// Constants are ordered lexicographically by their right derivatives.
 fn projection(bounds: &[Row], variables: usize, target: usize, d: usize) -> Result<(Row, Row), ()> {
+    match limits(bounds, variables, target)? {
+        (Some(a), Some(b)) => Ok((a, b)),
+        (Some(a), None) => {
+            let mut b = a.clone();
+            b[0] += Q::one();
+            Ok((a, b))
+        }
+        (None, Some(b)) => {
+            let mut a = b.clone();
+            a[0] -= Q::one();
+            Ok((a, b))
+        }
+        (None, None) => {
+            let a = zero(d);
+            let mut b = a.clone();
+            b[0] = Q::one();
+            Ok((a, b))
+        }
+    }
+}
+
+fn limits(
+    bounds: &[Row],
+    variables: usize,
+    target: usize,
+) -> Result<(Option<Row>, Option<Row>), ()> {
     let mut rows = bounds.to_vec();
     for i in (0..variables).filter(|&i| i != target) {
         let mut next: Vec<_> = rows.iter().filter(|r| r[i].is_zero()).cloned().collect();
@@ -394,27 +447,16 @@ fn projection(bounds: &[Row], variables: usize, target: usize, d: usize) -> Resu
             upper = Some(value);
         }
     }
-    match (lower, upper) {
-        (Some(a), Some(b)) if a > b => Err(()),
-        (Some(a), Some(b)) => Ok((a, b)),
-        (Some(a), None) => {
-            let mut b = a.clone();
-            b[0] += Q::one();
-            Ok((a, b))
-        }
-        (None, Some(b)) => {
-            let mut a = b.clone();
-            a[0] -= Q::one();
-            Ok((a, b))
-        }
-        (None, None) => {
-            let a = zero(d);
-            let mut b = a.clone();
-            b[0] = Q::one();
-            Ok((a, b))
-        }
+    if lower
+        .as_ref()
+        .zip(upper.as_ref())
+        .is_some_and(|(a, b)| a > b)
+    {
+        return Err(());
     }
+    Ok((lower, upper))
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;

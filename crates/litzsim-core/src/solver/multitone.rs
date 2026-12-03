@@ -3,7 +3,7 @@
 //! remaining excitation box and the Bernstein controls in elapsed time enclose
 //! the left state, all source quadratures and the instantaneous restart.
 use super::*;
-use crate::solver::dependent::Reduction;
+use crate::solver::{dependent::Reduction, rectifiers};
 
 type Polynomial = Row;
 type Form = Vec<Polynomial>;
@@ -83,9 +83,13 @@ impl Pencil {
                 }
             }
             reduction.forcing(ds, &mut matrix, |_| Q::zero(), -1.);
-            let determinant = departure::determinant(matrix.clone());
+            let mut determinant = departure::determinant(matrix.clone());
             if determinant.is_zero() {
-                return None;
+                rectifiers::constrain_circulations(ds, &mut matrix);
+                determinant = departure::determinant(matrix.clone());
+                if determinant.is_zero() {
+                    return None;
+                }
             }
             let weights: Vec<_> = departure::basis(k, count)
                 .into_iter()
