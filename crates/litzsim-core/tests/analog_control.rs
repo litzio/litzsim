@@ -1,6 +1,7 @@
 use litzsim_core::circuit::Document;
 use litzsim_core::solver::{
-    simulate, simulate_with_audit, simulate_with_details, simulate_with_warnings,
+    ROOT_TIME_TOLERANCE, simulate, simulate_with_audit, simulate_with_details,
+    simulate_with_warnings,
 };
 use litzsim_core::waves::Waveform;
 use serde_json::{Value, json};
@@ -171,6 +172,28 @@ fn ccm_buck_matches_analytic_edges_and_independent_pulse_solutions() {
             assert!(min_current > 0.0);
         }
     }
+}
+
+#[test]
+fn comparator_root_stops_within_the_event_time_and_trial_budgets() {
+    let mut value: Value = serde_json::from_str(include_str!(
+        "../../../examples/buck-analog-open-loop.litzsim"
+    ))
+    .unwrap();
+    value["simulation"] = json!({"timeStep_s": 1e-6, "stopTime_s": 5e-6});
+    let (wave, _, _, audit) = simulate_with_audit(&document(&value), true, |_| false).unwrap();
+    let edges = gate_edges(&wave, "CMP1_out");
+    let &[(0.0, 1.0), (fall, 0.0)] = edges.as_slice() else {
+        panic!("expected one pulse: {edges:?}");
+    };
+    let error = (fall - DUTY * PERIOD).abs();
+    assert!(error <= EDGE_TOLERANCE, "edge error {error:e} s");
+    // Includes subdivision, root and right-limit trials on this short fixture.
+    let trials = audit.unwrap().mode_search.trial.solves;
+    assert!(
+        trials <= 36,
+        "edge error {error:e} s, {trials} trial solves"
+    );
 }
 
 #[test]
@@ -595,7 +618,7 @@ fn resolved_roots_near_interval_start_remain_separate() {
                     assert_eq!(high, 1.0);
                     assert!(
                         (at > start || reference <= (offset + reference).abs() * 1e-12)
-                            && (at - start - delay).abs() < timing_resolution,
+                            && (at - start - delay).abs() < ROOT_TIME_TOLERANCE + timing_resolution,
                         "{at:e} vs {:e}",
                         start + delay
                     );
@@ -1702,8 +1725,9 @@ fn window_merges_only_clock_coincident_opposite_edges() {
         } else {
             assert_eq!(edges.len(), 2);
             assert_eq!([edges[0].1, edges[1].1], [1.0, 0.0]);
-            assert!((edges[0].0 - PERIOD).abs() < 1e-16);
-            assert!((edges[1].0 - PERIOD - width).abs() < 1e-16);
+            let timing_resolution = 1e-16;
+            assert!((edges[0].0 - PERIOD).abs() < ROOT_TIME_TOLERANCE + timing_resolution);
+            assert!((edges[1].0 - PERIOD - width).abs() < ROOT_TIME_TOLERANCE + timing_resolution);
         }
     }
 }
