@@ -109,6 +109,9 @@ impl Path {
 }
 
 impl Group {
+    pub(super) fn directional(&self, physical: &[Device<'_>]) -> bool {
+        self.0.iter().any(|p| !physical[p.device].driven)
+    }
     pub(super) fn direction_branch(&self, reduced: &[Device<'_>]) -> Option<usize> {
         let d = &reduced[self.0[0].device];
         (d.driven || d.conducting).then(|| d.branch())

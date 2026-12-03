@@ -14,9 +14,9 @@
 //! step from `lo` to `hi` switches the mode.
 use super::commutation::{self, Root, SinePrefix};
 use super::{
-    Clock, Device, Error, Kind, SWITCH_EPSILON, Sample, SearchOutcome, System, audit, constitutive,
-    rectifiers, right_limit, same_clock_time, solve_edge, solve_sample, solve_selected,
-    switch_sign, within_relative_tie,
+    Clock, Device, Error, Kind, SWITCH_EPSILON, Sample, SearchOutcome, System, audit, rectifiers,
+    right_limit, same_clock_time, solve_edge, solve_sample, solve_selected, switch_sign,
+    within_relative_tie,
 };
 use num_traits::Signed;
 use std::collections::BTreeSet;
@@ -270,7 +270,10 @@ impl<'a> Natural<'a> {
                     }
                 }
             }
-            Arrival::Presolved => std::mem::swap(&mut system.rhs, &mut self.ahead.rhs),
+            Arrival::Presolved => {
+                std::mem::swap(&mut system.rhs, &mut self.ahead.rhs);
+                system.winding_solution = self.ahead.winding_solution.take();
+            }
             Arrival::Complementarity => {
                 match self.history.take() {
                     Some(root) => self.work.remainder.timed(|_| {
@@ -900,12 +903,12 @@ impl<'a> Natural<'a> {
         t: f64,
         audit: &mut Option<audit::Collector>,
     ) -> Side {
-        if super::cutsets::requires_coordinates(devices, size) {
+        let outcome = self.frozen(devices, Sample::step(t, time), false, audit);
+        self.work.root_search.f64_solves += 1;
+        if self.ahead.exact {
             self.work.root_search.exact_solves += 1;
-        } else {
-            self.work.root_search.f64_solves += 1;
         }
-        match self.frozen(devices, Sample::step(t, time), false, audit) {
+        match outcome {
             Frozen::Strict => Side::Strict,
             Frozen::Recompute => Side::Admissible,
             Frozen::Violated => Side::Violated,
@@ -1037,8 +1040,16 @@ impl<'a> Natural<'a> {
         });
         let reduced = (!groups.is_empty()).then(|| rectifiers::reduce(devices, &groups));
         let mode = reduced.as_deref().unwrap_or(devices);
-        if super::cutsets::requires_coordinates(devices, system.rhs.len()) {
-            search.choices(mode);
+        system.winding_solution = None;
+        let coupled = super::cutsets::requires_coordinates(devices, system.rhs.len());
+        search.choices(mode);
+        search.f64_iteration();
+        let solve = system.solve_mode(mode, sample, coupled, &mut search);
+        if let Ok(Some(x)) = &solve {
+            system.winding_solution = system.recover_strict(mode, &groups, sample, x);
+        }
+        system.exact = coupled && system.winding_solution.is_none();
+        if system.exact {
             search.exact_start();
             search.exact_visit();
             let candidate = right_limit::candidate_at(
@@ -1083,15 +1094,7 @@ impl<'a> Natural<'a> {
             system.rectifiers = Some(groups);
             return outcome;
         }
-        search.choices(mode);
-        search.f64_iteration();
-        system.clear();
-        for device in mode {
-            constitutive::assemble_float(system, device, sample);
-        }
-        search.snapshot(system);
-        search.elimination();
-        let mut result = if system.solve().is_err() || system.rhs.iter().any(|v| !v.is_finite()) {
+        let mut result = if solve.is_err() || system.rhs.iter().any(|v| !v.is_finite()) {
             Frozen::Undecided
         } else if let Some(least) = least_margin(mode, &system.rhs).filter(|m| *m <= SWITCH_EPSILON)
         {

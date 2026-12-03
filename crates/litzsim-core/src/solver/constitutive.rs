@@ -344,7 +344,7 @@ impl System {
     }
 }
 
-trait Scalar:
+pub(super) trait Scalar:
     Clone + Neg<Output = Self> + Div<Output = Self> + Add<Output = Self> + Mul<Output = Self>
 {
     fn raw(v: f64) -> Self;
@@ -360,7 +360,7 @@ impl Scalar for Q {
     }
 }
 
-trait Matrix {
+pub(super) trait Matrix {
     type Value: Scalar;
     fn state_supplies_rhs(&self, _branch: usize) -> bool {
         false
@@ -403,7 +403,7 @@ impl Matrix for ExactMatrix<'_> {
     }
 }
 
-fn assemble<M: Matrix>(matrix: &mut M, device: &Device<'_>, sample: Sample) {
+pub(super) fn assemble<M: Matrix>(matrix: &mut M, device: &Device<'_>, sample: Sample) {
     let raw = M::Value::raw;
     device.relations(|relation| match relation {
         Relation::Conductance(Port { p, n }, ohms) => {

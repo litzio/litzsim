@@ -485,6 +485,7 @@ mod tests {
             sample,
             false,
             &[],
+            None,
             &mut Search::new(None, Phase::Startup),
         )
         .unwrap();

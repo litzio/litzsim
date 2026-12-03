@@ -1,4 +1,5 @@
 //! KCL constraints on the oriented winding currents for one accepted topology.
+pub(super) mod bounds;
 use super::right_limit::{Row, insert};
 use super::{Device, Error, Kind, Sample, Variable, component_root};
 use num_rational::BigRational as Q;
@@ -131,16 +132,21 @@ pub(super) fn requires_coordinates(ds: &[Device], size: usize) -> bool {
     if ds.iter().filter(|d| winding(d)).nth(1).is_none() {
         return false;
     }
-    let cuts = Cuts::build(ds, size);
-    cuts.rows
-        .iter()
-        .flatten()
-        .any(|r| r.iter().filter(|c| !c.is_zero()).nth(1).is_some())
-        || cuts.ports.iter().enumerate().any(|(j, &port)| {
-            cuts.ports[..j]
-                .iter()
-                .any(|&other| parallel(port, other).is_some())
-        })
+    Cuts::build(ds, size).coupled()
+}
+
+impl Cuts {
+    fn coupled(&self) -> bool {
+        self.rows
+            .iter()
+            .flatten()
+            .any(|r| r.iter().filter(|c| !c.is_zero()).nth(1).is_some())
+            || self.ports.iter().enumerate().any(|(j, &port)| {
+                self.ports[..j]
+                    .iter()
+                    .any(|&other| parallel(port, other).is_some())
+            })
+    }
 }
 
 impl Cuts {
@@ -212,12 +218,169 @@ impl Cuts {
 pub(super) enum Endpoint {
     Discrete(Row),
     Event(Row),
+    Coordinates {
+        states: Vec<(usize, History)>,
+        coupled: bool,
+    },
+}
+
+/// Each port contributes its oriented total current to B. Free totals come
+/// from the bounded solve; dependent totals are determined by the cut rows.
+/// Within a port, equal flux increments preserve every circulating flux.
+pub(super) fn recover(ds: &[Device], x: &[bounds::Bound]) -> Option<Endpoint> {
+    use super::constitutive::Scalar;
+    use super::right_limit::dot;
+    let cuts = Cuts::build(ds, x.len());
+    let mut ports: Vec<Vec<(usize, i32)>> = Vec::new();
+    for (j, &port) in cuts.ports.iter().enumerate() {
+        if let Some((group, sign)) = ports.iter_mut().find_map(|g| {
+            let direction = parallel(port, cuts.ports[g[0].0])?;
+            Some((g, direction))
+        }) {
+            group.push((j, sign));
+        } else {
+            ports.push(vec![(j, 1)]);
+        }
+    }
+    let mut basis = vec![None; ports.len()];
+    for row in cuts.rows.iter().flatten() {
+        insert(
+            &mut basis,
+            ports.iter().map(|g| row[g[0].0].clone()).collect(),
+        );
+    }
+    let mut history = Vec::new();
+    for slope in [false, true] {
+        let mut old = Vec::new();
+        let mut solved = Vec::new();
+        for &i in &cuts.columns {
+            let d = &ds[i];
+            let s = d.storage()?;
+            if slope && s.slope.is_none() {
+                break;
+            }
+            let prior = d.winding_history.as_deref();
+            let value = if slope {
+                prior
+                    .and_then(|h| h.slope.as_ref())
+                    .cloned()
+                    .unwrap_or_else(|| exact(s.slope.unwrap()))
+            } else {
+                prior.map_or_else(|| exact(s.state), |h| h.current.clone())
+            };
+            old.push(value);
+            solved.push(if slope {
+                bounds::Bound::voltage(d, x) / bounds::Bound::raw(s.scale)
+            } else {
+                x[d.branch()]
+            });
+        }
+        if old.is_empty() {
+            break;
+        }
+        // A newly formed cut may only hold on the right of a restart.
+        if cuts.rows.iter().flatten().any(|r| !dot(r, &old).is_zero()) {
+            return None;
+        }
+        let mut totals = vec![Q::zero(); ports.len()];
+        for (k, group) in ports.iter().enumerate() {
+            if basis[k].is_none() {
+                let total = group
+                    .iter()
+                    .fold(bounds::Bound::raw(0.), |sum, &(j, sign)| {
+                        sum + if sign > 0 { solved[j] } else { -solved[j] }
+                    });
+                if !super::within_relative_tie(total.hi - total.lo, total.value.abs()) {
+                    return None;
+                }
+                totals[k] = Q::from_float(total.value)?;
+            }
+        }
+        for (k, row) in basis.iter().enumerate() {
+            if let Some(r) = row {
+                totals[k] = -dot(r, &totals);
+            }
+        }
+        for (k, (group, total)) in ports.iter().zip(totals).enumerate() {
+            // Slopes share the instantaneous voltage, hence their flux
+            // differences are zero regardless of the preceding topology.
+            let old_total: Q = if slope {
+                Q::zero()
+            } else {
+                group
+                    .iter()
+                    .map(|&(j, s)| if s > 0 { old[j].clone() } else { -&old[j] })
+                    .sum()
+            };
+            let gains: Row = group
+                .iter()
+                .map(|&(j, _)| exact(ds[cuts.columns[j]].storage().unwrap().scale).recip())
+                .collect();
+            if slope {
+                // The previous trapezoidal half-step also contributes flux.
+                let flux0 = &old[group[0].0] / &gains[0];
+                if group.iter().zip(&gains).skip(1).any(|(&(j, sign), gain)| {
+                    old[j] != (if sign > 0 { flux0.clone() } else { -&flux0 }) * gain
+                }) {
+                    return None;
+                }
+            }
+            let flux = (total - old_total) / gains.iter().sum::<Q>();
+            for (&(j, sign), gain) in group.iter().zip(gains) {
+                let delta = gain * &flux;
+                let mut value = if sign > 0 { delta } else { -delta };
+                if !slope {
+                    value += &old[j];
+                }
+                let v = display(&value).ok()?;
+                let b = solved[j];
+                if v < b.lo.next_down()
+                    || v > b.hi.next_up()
+                    || (value.is_zero()
+                        && !(b.lo == 0. && b.hi == 0.)
+                        && !basis[k]
+                            .as_ref()
+                            .is_some_and(|r| r.iter().filter(|c| !c.is_zero()).count() == 1))
+                    || (!value.is_zero()
+                        && (b.lo <= 0. && b.hi >= 0.
+                            || !super::within_relative_tie(b.hi - b.lo, v.abs())))
+                {
+                    return None;
+                }
+                if slope {
+                    let (_, h): &mut (usize, History) =
+                        history.iter_mut().find(|(i, _)| *i == cuts.columns[j])?;
+                    h.slope = Some(value);
+                } else {
+                    history.push((
+                        cuts.columns[j],
+                        History {
+                            current: value,
+                            slope: None,
+                        },
+                    ));
+                }
+            }
+        }
+    }
+    Some(Endpoint::Coordinates {
+        states: history,
+        coupled: cuts.coupled(),
+    })
 }
 
 pub(super) fn accept(ds: &mut [Device], rhs: &mut [f64], endpoint: Endpoint) -> Result<(), Error> {
+    if let Endpoint::Coordinates { states, coupled } = endpoint {
+        for (i, state) in states {
+            rhs[ds[i].branch()] = display(&state.current)?;
+            ds[i].winding_history = coupled.then(|| Arc::new(state));
+        }
+        return Ok(());
+    }
     let cuts = Cuts::build(ds, rhs.len());
     let x = match &endpoint {
         Endpoint::Discrete(x) | Endpoint::Event(x) => x,
+        Endpoint::Coordinates { .. } => unreachable!(),
     };
     let currents = cuts
         .columns
@@ -230,6 +393,7 @@ pub(super) fn accept(ds: &mut [Device], rhs: &mut [f64], endpoint: Endpoint) -> 
     let currents = match endpoint {
         Endpoint::Event(_) => currents,
         Endpoint::Discrete(_) => cuts.coordinates(ds, currents)?,
+        Endpoint::Coordinates { .. } => unreachable!(),
     };
     let slopes = if cuts
         .columns
