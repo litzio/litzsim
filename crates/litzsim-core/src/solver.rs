@@ -2174,11 +2174,13 @@ fn solve_fixed(
                     }
                     >= 0.0
             })
-            && ((confirmed && iteration == 0)
-                || matches!(
+            && ((confirmed && iteration == 0) || {
+                search.exact_delegation();
+                matches!(
                     right_limit::candidate_at(devices, system, sample, false, None),
                     right_limit::Candidate::Valid { .. }
-                ))
+                )
+            })
         {
             if let Some(row) = system.uncertified_row(search) {
                 failed_column = row;

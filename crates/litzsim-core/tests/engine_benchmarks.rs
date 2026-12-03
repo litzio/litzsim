@@ -51,6 +51,35 @@ fn audit_work_counters_for_three_fixed_steps() {
 }
 
 #[test]
+fn audit_counts_exact_certification_of_a_tied_positive_step() {
+    let document = Document::from_bytes(
+        br#"{
+        "version":5,"layout":{},"simulation":{"timeStep_s":0.000001,"stopTime_s":0.000001},
+        "parts":{
+            "G":{"type":"ground","parameters":{}},
+            "V":{"type":"dc","parameters":{"voltage_V":0,"internalResistance_ohm":0}},
+            "D":{"type":"diode","parameters":{},"record":{"current":true}},
+            "R":{"type":"resistor","parameters":{"resistance_ohm":100}}
+        },
+        "nets":{"gnd":["G.ref","V.n","R.n"],"supply":["V.p","D.a"],"load":["D.k","R.p"]}
+    }"#,
+    )
+    .unwrap();
+    let (_, _, _, audit) = simulate_with_audit(&document, true, |_| false).unwrap();
+    let audit = audit.unwrap();
+    assert_eq!(
+        audit
+            .mode_search
+            .positive_step
+            .outcomes
+            .get(&litzsim_core::solver::SearchOutcome::UniqueStep),
+        Some(&1)
+    );
+    // One startup search and one inline certification of the positive step.
+    assert_eq!(audit.work_counters.exact_delegations, 2);
+}
+
+#[test]
 fn trapezoidal_startup_certifies_the_instant_current() {
     let document = Document::from_bytes(include_bytes!("instant-kcl.litzsim")).unwrap();
     let (wave, _, _, audit) = simulate_for_method(&document, Trapezoidal, true, |_| false).unwrap();

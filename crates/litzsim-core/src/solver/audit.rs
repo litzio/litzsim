@@ -149,7 +149,8 @@ impl CommutationWork {
     pub(super) fn count_solver_work(&self, counters: &mut WorkCounters) {
         counters.natural_root_trial_solves +=
             self.root_search.f64_solves + self.root_search.exact_solves;
-        counters.exact_delegations += self.event_limit.exact_delegations;
+        counters.exact_delegations +=
+            self.event_limit.exact_delegations + self.tie_check.exact_solves;
     }
 
     /// Move the counts gathered since the last accepted sample into `self`.
@@ -668,9 +669,14 @@ impl<'a> Search<'a> {
     pub(super) fn ties(&mut self, ties: usize) {
         self.ties = Some(ties);
     }
-    pub(super) fn exact_start(&mut self) {
+    pub(super) fn exact_delegation(&mut self) {
         if let Some(audit) = &mut self.collector {
             audit.work_counters.exact_delegations += 1;
+        }
+    }
+    pub(super) fn exact_start(&mut self) {
+        self.exact_delegation();
+        if self.collector.is_some() {
             self.ties = None;
             self.exact_start = Some(Instant::now());
         }
