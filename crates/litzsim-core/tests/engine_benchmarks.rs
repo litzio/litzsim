@@ -14,10 +14,64 @@ use serde_json::{Value, json};
 use std::{f64::consts::TAU, time::Instant};
 
 const RLC: &str = include_str!("../../../examples/rlc.litzsim");
+const OBSERVED_BUCK: &str = include_str!("observed-buck-short-step.litzsim");
 const STORAGE: f64 = 0.001;
 const RESONANT_PERIOD: f64 = TAU * STORAGE;
 const BUCK_PERIOD: f64 = 100e-6;
 const BRIDGE_PERIOD: f64 = 1e-3;
+
+#[test]
+fn trapezoidal_startup_certifies_the_instant_current() {
+    let document = Document::from_bytes(include_bytes!("instant-kcl.litzsim")).unwrap();
+    let (wave, _, _, audit) = simulate_for_method(&document, Trapezoidal, true, |_| false).unwrap();
+    let audit = audit.unwrap();
+    let maximum = audit.linear_residual.maximum.unwrap();
+    assert!(maximum.eta <= 1e-12, "{maximum:?}");
+    assert_eq!(audit.linear_residual.unmeasured_rows, 0);
+    let initial = wave.rows().next().unwrap();
+    assert_eq!(initial[0], 0.0);
+    close(initial[channel(&wave, "C_A")], 0.1, 1e-12);
+    close(
+        initial[channel(&wave, "R_A")],
+        initial[channel(&wave, "C_A")],
+        1e-12,
+    );
+    assert_eq!(audit.commutation.work.event_limit.exact_solves, 1);
+    let (without_audit, _, _, _) =
+        simulate_for_method(&document, Trapezoidal, false, |_| false).unwrap();
+    assert_eq!(initial, without_audit.rows().next().unwrap());
+}
+
+#[test]
+fn short_observation_step_keeps_the_source_voltage() {
+    let document = Document::from_bytes(OBSERVED_BUCK.as_bytes()).unwrap();
+    let (wave, _, _, audit) = simulate_with_audit(&document, true, |_| false).unwrap();
+    let voltage = channel(&wave, "V1_V");
+    let observation = wave
+        .rows()
+        .find(|row| (row[0] - 20.000_000_15e-6).abs() < 1e-18)
+        .expect("off-grid sampler observation");
+    close(observation[voltage], 12.0, 1e-12);
+    let residual = audit.unwrap().linear_residual;
+    assert_eq!(residual.unmeasured_rows, 0);
+    assert!(residual.maximum.unwrap().eta <= 1e-12);
+}
+
+#[test]
+fn linear_audit_includes_only_recorded_observation_solves() {
+    let mut fixture: Value = serde_json::from_str(OBSERVED_BUCK).unwrap();
+    let full = Document::from_bytes(OBSERVED_BUCK.as_bytes()).unwrap();
+    fixture["simulation"]["outputStep_s"] = fixture["simulation"]["timeStep_s"].clone();
+    let grid = Document::from_bytes(&serde_json::to_vec(&fixture).unwrap()).unwrap();
+    let (_, _, _, full) = simulate_with_audit(&full, true, |_| false).unwrap();
+    let (_, _, _, grid) = simulate_with_audit(&grid, true, |_| false).unwrap();
+    let full = full.unwrap().linear_residual;
+    let grid = grid.unwrap().linear_residual;
+    assert_eq!(full.unmeasured_rows, 0);
+    assert_eq!(grid.unmeasured_rows, 0);
+    // Three off-grid sampler observations each contribute eight equations.
+    assert_eq!(full.evaluated_rows, grid.evaluated_rows + 3 * 8);
+}
 
 fn channel(wave: &Waveform, name: &str) -> usize {
     wave.channels().iter().position(|c| c.name == name).unwrap()

@@ -746,19 +746,23 @@ impl IntervalStart<'_> {
         time: f64,
         audit: &mut Option<audit::Collector>,
     ) -> Result<(), Error> {
+        self.solve(devices, system, clocks, time, audit::Phase::Trial, audit)
+    }
+
+    fn solve(
+        self,
+        devices: &mut [Device<'_>],
+        system: &mut System,
+        clocks: &[Clock<'_>],
+        time: f64,
+        phase: audit::Phase,
+        audit: &mut Option<audit::Collector>,
+    ) -> Result<(), Error> {
         let sample = Sample::step(time, self.time);
         if let Some(root) = self.event {
-            solve_selected(
-                devices,
-                system,
-                clocks,
-                sample,
-                Some(root),
-                audit::Phase::Trial,
-                audit,
-            )
+            solve_selected(devices, system, clocks, sample, Some(root), phase, audit)
         } else {
-            solve_sample(devices, system, clocks, sample, audit::Phase::Trial, audit)
+            solve_sample(devices, system, clocks, sample, phase, audit)
         }
     }
 }
@@ -903,7 +907,12 @@ fn record_observations<'a>(
         let mut trial = control.clone();
         let mut trial_devices = devices.to_vec();
         let mut system = System::new(size);
-        from.trial(&mut trial_devices, &mut system, clocks, next, audit)?;
+        let phase = if record {
+            audit::Phase::Observation
+        } else {
+            audit::Phase::Trial
+        };
+        from.solve(&mut trial_devices, &mut system, clocks, next, phase, audit)?;
         let read = read_for_devices(&trial_devices, &system.rhs);
         if record {
             push_row(
@@ -2124,8 +2133,13 @@ fn solve_fixed(
                 )
             });
         if sample.time != 0.0 && ties.is_empty() && direction_proven && voltage_proven {
+            if let Some(row) = system.uncertified_row(search) {
+                failed_column = row;
+                mna_candidate = true;
+                break;
+            }
             search.outcome(SearchOutcome::StrictMargins);
-            search.accept_f64(devices, sample, &system.rhs, false);
+            search.accept_f64(devices, sample, system, false);
             return Ok(Vec::new());
         }
         // Inside the tie band a binary64 sign is only a candidate. Passivity
@@ -2151,8 +2165,13 @@ fn solve_fixed(
                     right_limit::Candidate::Valid { .. }
                 ))
         {
+            if let Some(row) = system.uncertified_row(search) {
+                failed_column = row;
+                mna_candidate = true;
+                break;
+            }
             search.outcome(SearchOutcome::UniqueStep);
-            search.accept_f64(devices, sample, &system.rhs, true);
+            search.accept_f64(devices, sample, system, true);
             return Ok(Vec::new());
         }
         mna_candidate = true;
@@ -2358,6 +2377,7 @@ struct System {
     exact: bool,
     matrix: Vec<Vec<f64>>,
     rhs: Vec<f64>,
+    original_rows: audit::FloatRows,
 }
 
 impl System {
@@ -2369,27 +2389,32 @@ impl System {
         search: &mut audit::Search,
     ) -> Result<Option<Vec<cutsets::bounds::Bound>>, usize> {
         let reduction = self.voltage_modes.get(devices, self.rhs.len(), sample);
-        let voltage = reduction.is_some();
-        if bounded || voltage {
+        let capture_rows = search.records_rows();
+        if bounded || reduction.is_some() {
             search.elimination();
-            return cutsets::bounds::solve(
-                self,
-                devices,
-                sample,
-                search,
-                reduction.as_deref(),
-                voltage,
-            )
-            .map(Some);
+            cutsets::bounds::solve(self, devices, sample, reduction.as_deref(), capture_rows)
+                .map(Some)
+        } else {
+            self.clear();
+            for d in devices {
+                constitutive::assemble_float(self, d, sample);
+            }
+            if capture_rows {
+                self.original_rows.snapshot(&self.matrix, &self.rhs);
+            }
+            self.factors
+                .solve(devices, sample, &mut self.matrix, &mut self.rhs, search)
+                .map(|()| None)
         }
-        self.clear();
-        for d in devices {
-            constitutive::assemble_float(self, d, sample);
+    }
+
+    fn uncertified_row(&self, search: &mut audit::Search) -> Option<usize> {
+        if !search.records_rows() {
+            return None;
         }
-        search.snapshot(self);
-        self.factors
-            .solve(devices, sample, &mut self.matrix, &mut self.rhs, search)?;
-        Ok(None)
+        let row = self.original_rows.uncertified_row(&self.rhs)?;
+        search.residual_delegation();
+        Some(row)
     }
 
     fn recover_strict(
@@ -2424,6 +2449,7 @@ impl System {
             exact: false,
             matrix: vec![vec![0.0; size]; size],
             rhs: vec![0.0; size],
+            original_rows: Default::default(),
         }
     }
 

@@ -1,7 +1,7 @@
 //! Follow one binary64 elimination with outward-rounded bounds. The central
 //! values are the MNA solution; the bounds also include the rounding of the
 //! previous independent winding coordinates in the companion history.
-use super::super::{Device, Node, Sample, System, audit, constitutive, switch_sign};
+use super::super::{Device, Node, Sample, System, constitutive, switch_sign};
 use constitutive::{Matrix, Scalar};
 use num_traits::ToPrimitive;
 use std::ops::{Add, Div, Mul, Neg};
@@ -201,15 +201,16 @@ pub(in crate::solver) fn solve(
     system: &mut System,
     ds: &[Device],
     sample: Sample,
-    search: &mut audit::Search,
     reduction: Option<&super::super::dependent::Reduction>,
-    certify_sources: bool,
+    capture_rows: bool,
 ) -> Result<Vec<Bound>, usize> {
     let n = system.rhs.len();
     let mut matrix = Equations(vec![vec![Bound::default(); n + 1]; n]);
     for d in ds {
         constitutive::assemble(&mut matrix, d, sample);
-        if certify_sources && let super::super::Kind::Sine(a, f) = d.kind {
+        if reduction.is_some()
+            && let super::super::Kind::Sine(a, f) = d.kind
+        {
             matrix.rhs(d.branch(), phase(a, f, sample.time).0);
         }
     }
@@ -226,7 +227,7 @@ pub(in crate::solver) fn solve(
             1.,
         );
     }
-    if search.observes_rows() {
+    if capture_rows {
         for (i, row) in matrix.0.iter().enumerate() {
             for (out, c) in system.matrix[i].iter_mut().zip(row) {
                 *out = c.value;
@@ -253,7 +254,7 @@ pub(in crate::solver) fn solve(
             (Bound::raw(storage.state), storage.slope.map(Bound::raw))
         };
         let forcing = slope.map_or_else(Bound::default, |f| -(Bound::raw(storage.scale) * f));
-        if search.observes_rows() {
+        if capture_rows {
             system.rhs[k] = matrix.0[k][k].value * current.value + forcing.value;
         }
         matrix.rhs(k, forcing);
@@ -265,7 +266,9 @@ pub(in crate::solver) fn solve(
         }
         offsets.push((k, current));
     }
-    search.snapshot(system);
+    if capture_rows {
+        system.original_rows.snapshot(&system.matrix, &system.rhs);
+    }
     let mut x = eliminate(matrix)?;
     for (k, offset) in offsets {
         x[k] = x[k] + offset;

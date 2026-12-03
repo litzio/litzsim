@@ -1,0 +1,171 @@
+{
+  "version": 5,
+  "parts": {
+    "C1": {
+      "type": "capacitor",
+      "parameters": {
+        "capacitance_F": 0.00022,
+        "esr_ohm": 0.0,
+        "initialVoltage_V": 5.0
+      }
+    },
+    "CAR1": {
+      "type": "constant",
+      "parameters": {
+        "value": 3e-10
+      }
+    },
+    "CMD": {
+      "type": "ramp",
+      "parameters": {
+        "finalValue": 1.0,
+        "slope_per_s": 1000.0,
+        "startTime_s": 0.00001
+      }
+    },
+    "CMP1": {
+      "type": "comparator",
+      "parameters": {},
+      "record": {
+        "output": true
+      }
+    },
+    "D1": {
+      "type": "diode",
+      "parameters": {}
+    },
+    "GND": {
+      "type": "ground",
+      "parameters": {}
+    },
+    "L1": {
+      "type": "inductor",
+      "parameters": {
+        "inductance_H": 0.0001,
+        "initialCurrent_A": 1.85
+      },
+      "record": {
+        "current": true
+      }
+    },
+    "Q1": {
+      "type": "nmos",
+      "parameters": {}
+    },
+    "R1": {
+      "type": "resistor",
+      "parameters": {
+        "resistance_ohm": 2.5
+      }
+    },
+    "V1": {
+      "type": "dc",
+      "parameters": {
+        "voltage_V": 12.0
+      },
+      "record": {
+        "voltage": true
+      }
+    },
+    "VC": {
+      "type": "voltmeter",
+      "parameters": {}
+    },
+    "Z": {
+      "type": "sampler",
+      "parameters": {
+        "soc": {
+          "frequency_Hz": 99999.99999999999,
+          "mode": "fixed",
+          "phase": 1.5e-8
+        }
+      },
+      "record": {
+        "output": true
+      }
+    }
+  },
+  "nets": {
+    "carrier": [
+      "CAR1.out",
+      "CMP1.minus"
+    ],
+    "command": [
+      "CMD.out",
+      "CMP1.plus"
+    ],
+    "gate": [
+      "CMP1.out",
+      "Q1.g",
+      "Z.in"
+    ],
+    "ground": [
+      "GND.ref",
+      "V1.n",
+      "D1.a",
+      "C1.n",
+      "R1.n",
+      "VC.n"
+    ],
+    "input": [
+      "V1.p",
+      "Q1.d"
+    ],
+    "output": [
+      "L1.n",
+      "C1.p",
+      "R1.p",
+      "VC.p"
+    ],
+    "sw": [
+      "Q1.s",
+      "D1.k",
+      "L1.p"
+    ]
+  },
+  "layout": {
+    "C1": {
+      "x": 16,
+      "y": 5
+    },
+    "D1": {
+      "x": 11,
+      "y": 5
+    },
+    "GND": {
+      "x": 11,
+      "y": 7
+    },
+    "L1": {
+      "x": 13,
+      "y": 4
+    },
+    "Q1": {
+      "x": 8,
+      "y": 2
+    },
+    "R1": {
+      "x": 20,
+      "y": 5,
+      "rotation": 90
+    },
+    "V1": {
+      "x": 0,
+      "y": 5
+    },
+    "VC": {
+      "x": 24,
+      "y": 5
+    }
+  },
+  "bends": {
+    "Q1.d": {
+      "x": 0,
+      "y": 1
+    }
+  },
+  "simulation": {
+    "timeStep_s": 5e-7,
+    "stopTime_s": 0.000030000000000000004
+  }
+}
