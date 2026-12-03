@@ -2801,3 +2801,223 @@ fn a_locked_sinusoid_extinguishes_inside_a_full_period_step() {
     let event = w.rows().find(|r| r[0] > 0.).unwrap();
     close(event[0], 0.005215248291738566, 1e-12);
 }
+
+fn exit_time(start: f64, end: f64, margin: impl Fn(f64) -> f64) -> f64 {
+    assert!(margin(start) >= 0.0 && margin(end) < 0.0);
+    let (mut lo, mut hi) = (start, end);
+    for _ in 0..60 {
+        let mid = (lo + hi) / 2.0;
+        if margin(mid) >= 0.0 {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    (lo + hi) / 2.0
+}
+
+#[test]
+fn half_wave_with_esr_preserves_the_natural_boundary() {
+    let (r, esr, c) = (100.0, 0.05, 470e-6);
+    let omega = TAU * 50.0;
+    let source = |t: f64| 325.0 * (omega * t).sin();
+    let k = 1.0 / (esr * c);
+    let particular = |t: f64| {
+        325.0 * k * (k * (omega * t).sin() - omega * (omega * t).cos()) / (k * k + omega * omega)
+    };
+    for h in [20e-6, 10e-6] {
+        let mut input: Value =
+            serde_json::from_str(include_str!("../../../examples/half-wave.litzsim")).unwrap();
+        input["simulation"]["timeStep_s"] = json!(h);
+        input["parts"]["C"]["record"]["current"] = json!(true);
+        input["parts"]["D"]["record"]["voltage"] = json!(true);
+        let (wave, audit) = measure(Trapezoidal, "half-wave with ESR", &input);
+        assert!(
+            audit.commutation.unresolved_intervals.is_empty(),
+            "{:?}",
+            audit.commutation.unresolved_intervals
+        );
+        assert_eq!(audit.commutation.natural_events, 5);
+        let [cv, ci, dv, di] = ["C_V", "C_A", "D_V", "D_A"].map(|s| channel(&wave, s));
+        let u = |row: &[f64]| row[cv] - esr * row[ci];
+        let rows: Vec<_> = wave.rows().collect();
+        let pairs: Vec<_> = rows
+            .windows(2)
+            .enumerate()
+            .filter(|(_, pair)| pair[0][0] == pair[1][0] && pair[0][0] > 0.0)
+            .collect();
+        assert_eq!(pairs.len(), 5);
+        let (mut start, mut u_start) = (0.0, 0.0);
+        for (j, &(index, pair)) in pairs.iter().enumerate() {
+            let on = j % 2 == 0;
+            let continuous = |t: f64| {
+                if on {
+                    particular(t) + (u_start - particular(start)) * (-k * (t - start)).exp()
+                } else {
+                    u_start * (-(t - start) / ((r + esr) * c)).exp()
+                }
+            };
+            let cycle = (j / 2) as f64 * 0.02;
+            let t_ref = if on {
+                exit_time(cycle + 0.005, cycle + 0.006, |t| {
+                    source(t) / r + (source(t) - continuous(t)) / esr
+                })
+            } else {
+                exit_time(cycle + 0.02, cycle + 0.025, |t| {
+                    r * continuous(t) / (r + esr) - source(t)
+                })
+            };
+            let [left, right] = [pair[0], pair[1]];
+            let [before, after] = [rows[index - 1], rows[index + 2]];
+            let t = left[0];
+            assert!(before[0] < t_ref && t_ref < after[0]);
+            let discrete = |t: f64| {
+                let g = (t - before[0]) / (2.0 * c);
+                if on {
+                    source(t) / r + (source(t) - u(before) - g * before[ci]) / (esr + g)
+                } else {
+                    r * u(before) * (r + esr - g) / ((r + esr) * (r + esr + g)) - source(t)
+                }
+            };
+            close(t, exit_time(before[0], after[0], discrete), 1e-12);
+            // The exact contact has zero diode current and voltage on both
+            // sides. The next interval must use the outgoing capacitor slope.
+            for row in [left, right] {
+                close(row[di], 0.0, 1e-12);
+                close(row[dv], 0.0, 1e-12);
+            }
+            close(u(left), u(right), 1e-12);
+            close(right[ci], -right[cv] / r, 1e-12);
+            close(
+                u(after) - u(right),
+                (after[0] - t) / (2.0 * c) * (right[ci] + after[ci]),
+                1e-12,
+            );
+            let new_u = continuous(t_ref);
+            for row in [before, left, right, after] {
+                let time = row[0];
+                let stored = if time <= t_ref {
+                    continuous(time)
+                } else if on {
+                    new_u * (-(time - t_ref) / ((r + esr) * c)).exp()
+                } else {
+                    particular(time) + (new_u - particular(t_ref)) * (-k * (time - t_ref)).exp()
+                };
+                let conducts = if time <= t_ref { on } else { !on };
+                let output = if conducts {
+                    source(time)
+                } else {
+                    stored * r / (r + esr)
+                };
+                close(u(row), stored, 0.01 * 325.0);
+                close(row[cv], output, 0.01 * 325.0);
+                close(
+                    row[di],
+                    if conducts {
+                        (output - stored) / esr + output / r
+                    } else {
+                        0.0
+                    },
+                    0.01 * omega * 325.0 * c,
+                );
+            }
+            if on {
+                assert!(before[di] > 0.0 && after[dv] < 0.0);
+                assert_eq!(after[di], 0.0);
+            } else {
+                assert!(before[dv] < 0.0 && after[di] > 0.0);
+            }
+            (start, u_start) = (t_ref, new_u);
+        }
+    }
+}
+
+#[test]
+fn synchronous_buck_diode_handoff_preserves_the_inductor_and_capacitor() {
+    let (l, c) = (1.4985507246376809e-5, 10e-6);
+    for (resistance, initial_voltage, expected_events) in [(120.0, 22.0, 2), (240.0, 0.0, 1)] {
+        let alpha = 1.0 / (2.0 * resistance * c);
+        let omega = (1.0_f64 / (l * c) - alpha * alpha).sqrt();
+        // Closed-form output voltage and its derivative for a clamped node.
+        let advance = |[i, v]: [f64; 2], drive: f64, dt: f64| {
+            let a = v - drive;
+            let b = ((i - v / resistance) / c + alpha * a) / omega;
+            let (sin, cos) = (omega * dt).sin_cos();
+            let decay = (-alpha * dt).exp();
+            let offset = a * cos + b * sin;
+            let out = drive + decay * offset;
+            let slope = decay * (omega * (b * cos - a * sin) - alpha * offset);
+            [c * slope + out / resistance, out]
+        };
+        for h in [100e-9, 50e-9] {
+            let mut input: Value =
+                serde_json::from_str(include_str!("../../../examples/synchronous-buck.litzsim"))
+                    .unwrap();
+            input["simulation"]["timeStep_s"] = json!(h);
+            input["parts"]["R1"]["parameters"]["resistance_ohm"] = json!(resistance);
+            input["parts"]["C1"]["parameters"]["initialVoltage_V"] = json!(initial_voltage);
+            input["parts"]["D1"]["record"] = json!({"current":true,"voltage":true});
+            input["parts"]["Q2"]["record"] = json!({"current":true});
+            let (wave, audit) = measure(Trapezoidal, "synchronous buck handoff", &input);
+            assert!(audit.commutation.unresolved_intervals.is_empty());
+            assert_eq!(audit.commutation.natural_events, expected_events);
+            let [il, vc, id, vd, iq, gate] =
+                ["L1_A", "VC_V", "D1_A", "D1_V", "Q2_A", "CMP1_out"].map(|s| channel(&wave, s));
+            let rows: Vec<_> = wave.rows().collect();
+            let mut state = [0.0, initial_voltage];
+            let mut checked = 0;
+            for cycle in 0..6 {
+                let start = (cycle as f64 * 10.0 + 3.0) * 1e-6;
+                let end = start + 7e-6;
+                let edge = advance(state, 48.0, 2.7e-6);
+                let dead_time_clamp = if edge[0] > 0.0 { 0.0 } else { 48.0 };
+                state = advance(edge, dead_time_clamp, 0.3e-6);
+                assert!(edge[0] * state[0] > 0.0);
+                let continuous = |t: f64| advance(state, 0.0, t - start);
+                let finish = continuous(end);
+                if state[0] > 0.0 && finish[0] < 0.0 {
+                    let t_ref = exit_time(start, end, |t| continuous(t)[0]);
+                    let mut pairs = rows.windows(2).enumerate().filter(|(_, pair)| {
+                        pair[0][0] == pair[1][0] && (pair[0][0] - t_ref).abs() < h
+                    });
+                    let (index, pair) = pairs.next().expect("one localized D1 extinction");
+                    assert!(pairs.next().is_none());
+                    let [before, left, right, after] =
+                        [rows[index - 1], pair[0], pair[1], rows[index + 2]];
+                    let discrete = |t: f64| {
+                        let a = (t - before[0]) / (2.0 * l);
+                        let b = (t - before[0]) / (2.0 * c);
+                        let [i, v] = [before[il], before[vc]];
+                        let out = (v + b * (2.0 * i - v / resistance - a * v))
+                            / (1.0 + b * (1.0 / resistance + a));
+                        i - a * (v + out)
+                    };
+                    close(left[0], exit_time(before[0], after[0], discrete), 1e-12);
+                    assert_eq!(left[il], 0.0);
+                    assert_eq!(right[il], left[il]);
+                    assert_eq!(right[vc], left[vc]);
+                    assert!(before[id] > 0.0 && before[il] > 0.0 && after[il] < 0.0);
+                    assert_eq!(after[id], 0.0);
+                    for row in [before, left, right, after] {
+                        assert_eq!(row[gate], 1.0);
+                        assert_eq!(row[vd], 0.0);
+                        close(row[il], row[id] - row[iq], 1e-12);
+                        let [i, v] = continuous(row[0]);
+                        close(row[il], i, 0.01 * 48.0 * 2.7e-6 / l);
+                        close(row[vc], v, 0.01 * 48.0);
+                    }
+                    let dt = after[0] - right[0];
+                    close(after[il], -dt / (2.0 * l) * (right[vc] + after[vc]), 1e-12);
+                    close(
+                        after[vc] - right[vc],
+                        dt / (2.0 * c) * (after[il] - (right[vc] + after[vc]) / resistance),
+                        1e-12,
+                    );
+                    checked += 1;
+                }
+                state = finish;
+            }
+            assert_eq!(checked, expected_events);
+        }
+    }
+}

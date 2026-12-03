@@ -515,7 +515,6 @@ pub(super) fn event(
             left: coordinates[..n].to_vec(),
             tones: unpack(&coordinates),
             sources: vec![],
-            rounded_branches: vec![],
             phase: None,
             position: None,
             right: vec![],

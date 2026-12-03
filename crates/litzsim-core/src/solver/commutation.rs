@@ -347,7 +347,6 @@ impl<'a> CommandHistory<'a> {
                 tones: vec![],
                 phase: None,
                 position: None,
-                rounded_branches: vec![],
                 branches: vec![],
                 arrival_changes: vec![],
                 right: vec![],
@@ -366,9 +365,6 @@ pub(super) struct Root {
     pub(super) branches: Vec<usize>,
     pub(super) arrival_changes: Vec<usize>,
     pub(super) left: Row,
-    // A general root proves the single rounding of each accepted coordinate.
-    // Its rational interpolation representative is not the algebraic root.
-    rounded_branches: Vec<usize>,
     elapsed: Q,
     display_time: f64,
     position: Option<SinePosition>,
@@ -429,20 +425,12 @@ impl Root {
     }
     pub(super) fn storage(&self, d: &Device<'_>) -> Option<Q> {
         let s = d.storage()?;
-        let value = match s.variable {
+        Some(match s.variable {
             Variable::Current => self.left[d.branch()].clone(),
             Variable::Voltage => {
                 voltage(d, &self.left) - q(d.series_resistance) * &self.left[d.branch()]
             }
-        };
-        Some(self.coordinate(d, value))
-    }
-    fn coordinate(&self, d: &Device, v: Q) -> Q {
-        if self.rounded_branches.contains(&d.branch()) {
-            q(float(&v))
-        } else {
-            v
-        }
+        })
     }
     pub(super) fn source(&self, d: &Device<'_>) -> Option<(Q, Q)> {
         let Kind::Sine(a, f) = d.kind else {
@@ -455,7 +443,7 @@ impl Root {
             return Some((q(a) * sine, q(a) * cosine));
         }
         match &self.phase {
-            Some((freq, s, c)) if *freq == f => Some((self.coordinate(d, q(a) * s), q(a) * q(*c))),
+            Some((freq, s, c)) if *freq == f => Some((q(a) * s, q(a) * q(*c))),
             _ => {
                 // Only a constant source reaches an event without a phase.
                 let value =
@@ -712,7 +700,6 @@ impl Expansion {
             left,
             elapsed,
             sources: vec![],
-            rounded_branches: vec![],
             phase,
             tones: vec![],
             display_time: lo + (hi - lo) * 0.5,
