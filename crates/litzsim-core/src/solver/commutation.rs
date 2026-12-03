@@ -58,11 +58,20 @@ fn rows_from(
 }
 
 fn solve(m: Vec<Row>) -> Option<Row> {
+    frozen_values(eliminate(m))
+}
+
+fn eliminate(m: Vec<Row>) -> Vec<Option<Row>> {
     let n = m.len();
     let mut basis = vec![None; n + 1];
     for row in m {
         insert(&mut basis, row);
     }
+    basis
+}
+
+fn frozen_values(mut basis: Vec<Option<Row>>) -> Option<Row> {
+    let n = basis.len() - 1;
     if basis[n].is_some() {
         return None;
     }
@@ -89,6 +98,21 @@ fn solve(m: Vec<Row>) -> Option<Row> {
         .iter()
         .map(|r| r.as_ref().map(|r| -&r[n]))
         .collect()
+}
+
+/// The planner's eliminated original rows. Selection can reuse them only
+/// when no rectifier reduction or voltage reconciliation changed the rows.
+pub(super) struct RemainderRows {
+    sample: (u64, u64),
+    kept: Option<bool>,
+    rows: Vec<Row>,
+    basis: Vec<Option<Row>>,
+}
+
+impl RemainderRows {
+    pub(super) fn into_basis(self, rows: &[Row]) -> Option<Vec<Option<Row>>> {
+        (self.rows == rows).then_some(self.basis)
+    }
 }
 
 // sin(x)/x also supplies the derivatives at zero. Keeping x outside the
@@ -1041,16 +1065,36 @@ pub(super) fn keeps_remainder(
     sample: Sample,
     root: &Root,
     work: &mut Work,
+    saved: Option<&mut Option<RemainderRows>>,
 ) -> Option<bool> {
+    let key = super::right_limit::Prepared::key(sample);
+    if let Some(rows) = saved.as_deref().and_then(Option::as_ref)
+        && rows.sample == key
+    {
+        return rows.kept;
+    }
     work.timed(|w| {
         w.exact_solves += 1;
-        let x = trial_from(devices, size, sample, Some(root))?;
-        Some(
+        let kept = |x: Row| {
             devices
                 .iter()
                 .filter(|d| switch_sign(d).is_some())
-                .all(|d| !margin(d, &x).is_negative()),
-        )
+                .all(|d| !margin(d, &x).is_negative())
+        };
+        if let Some(saved) = saved {
+            let rows = rows_from(devices, size, sample, Some(root));
+            let basis = eliminate(rows.clone());
+            let kept = frozen_values(basis.clone()).map(kept);
+            *saved = Some(RemainderRows {
+                sample: key,
+                kept,
+                rows,
+                basis,
+            });
+            kept
+        } else {
+            trial_from(devices, size, sample, Some(root)).map(kept)
+        }
     })
 }
 
