@@ -6,7 +6,7 @@ use std::sync::Barrier;
 const RC: &[u8] = include_bytes!("../../../../examples/rc.litzsim");
 const RLC: &[u8] = include_bytes!("../../../../examples/rlc.litzsim");
 const BUCK: &[u8] = include_bytes!("../../../../examples/buck.litzsim");
-const PFC: &[u8] = include_bytes!("../../../../examples/pfc.litzsim");
+const PFC: &[u8] = include_bytes!("../../../../tests/fixtures/archived-pfc-v1.litzsim");
 
 #[test]
 fn archived_examples_keep_their_data_and_have_canonical_bytes() {

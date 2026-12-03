@@ -1323,9 +1323,7 @@ fn examples_accept_only_localized_or_sign_checked_endpoints() {
         if path.extension().is_none_or(|e| e != "litzsim") {
             continue;
         }
-        let Ok(doc) = Document::from_bytes(&std::fs::read(&path).unwrap()) else {
-            continue; // The archived version 1 PFC is rejected before solving.
-        };
+        let doc = Document::from_bytes(&std::fs::read(&path).unwrap()).unwrap();
         let label = path.file_name().unwrap().to_string_lossy().into_owned();
         let (wave, _, _, audit) = simulate_with_audit(&doc, true, |_| false).unwrap();
         let audit = audit.unwrap();
@@ -1333,7 +1331,7 @@ fn examples_accept_only_localized_or_sign_checked_endpoints() {
         assert!(audit.commutation.unresolved_intervals.is_empty(), "{label}");
         ran += 1;
     }
-    assert_eq!(ran, 11);
+    assert_eq!(ran, 12);
 }
 
 fn extinctions(wave: &Waveform, name: &str) -> Vec<f64> {

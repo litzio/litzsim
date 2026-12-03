@@ -18,5 +18,10 @@
     "file": "buck-analog-pi.litzsim",
     "title": "아날로그 PI 폐루프 벅 컨버터",
     "description": "출력 전압 센서를 PI 제어 경로에 직결하고 10 ms 부하 계단 응답을 관찰합니다."
+  },
+  {
+    "file": "pfc.litzsim",
+    "title": "2상 인터리브드 토템폴 PFC",
+    "description": "상별 평균 전류 제어와 180° 인터리브에 따른 입력 전류 리플 및 링크 전압을 관찰합니다."
   }
 ]
