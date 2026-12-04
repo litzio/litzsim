@@ -252,6 +252,14 @@ function Properties({ ui, sheet, selectedId, busy, selectPart, edit, rename, edi
         {SIMULATION.map(([name, text, unit, placeholder]) => <NumberField key={name} ui={ui} owner="simulation"
           name={name} text={text} unit={unit} placeholder={placeholder} value={simulation[name]} disabled={busy}
           onCommit={(key, value) => edit([{ op: "setSimulation", key, value }])} />)}
+        <ui.Select label="적분법" value={simulation.integrationMethod} disabled={busy}
+          options={[
+            { value: "trapezoidal", label: "사다리꼴" },
+            { value: "backwardEuler", label: "후진 오일러" },
+          ]}
+          onValueChange={value => {
+            if (value !== simulation.integrationMethod) edit([{ op: "setSimulation", key: "integrationMethod", value }]);
+          }} />
       </div>
       {missing.length > 0 && <div style={styles.group}>
         <h4 style={{ margin: 0 }}>미접속 단자 {missing.length}</h4>

@@ -128,23 +128,9 @@ PLECS 측정 중 서버 CPU를 제외한 시스템 동시 부하의 블록별 �
 
 ## 재현
 
-Windows GNU Release와 Python NumPy·SciPy를 썼다. 아래 명령은 기준 소스를 복사해 비교 CLI와 13개 h₀ 입력을 만든다. 재생성 입력 13개는 측정 파일과 바이트 단위로 일치했다. 다른 후보는 등록표의 종료·제어·초기조건을 유지하고 `timeStep_s`를 바꾼다. PFC에서 1 µs가 요청 스텝의 정수 배가 되지 않으면 기록 간격 설정을 제거하고 실제 스텝에 기록한 뒤 공통 격자로 보간한다. [입력 생성기](release-criterion/fixtures.py)
+Windows GNU Release와 Python NumPy·SciPy를 썼다. 이 기록의 v5 기준 빌드 도구와 명령은 [`cf1ec2a`의 재현 절](https://github.com/litzio/litzsim/blob/cf1ec2a/docs/reviews/release-criterion-result-2026-12-04.md#재현)에 남아 있다. 현재 v6에서는 [입력 생성기](release-criterion/fixtures.py)로 같은 13개 h₀ 입력을 만들고 사본마다 `simulation.integrationMethod`를 지정한다. 다른 후보는 등록표의 종료·제어·초기조건을 유지하고 `timeStep_s`를 바꾼다. PFC에서 1 µs가 요청 스텝의 정수 배가 되지 않으면 기록 간격 설정을 제거하고 실제 스텝에 기록한 뒤 공통 격자로 보간한다.
 
-```powershell
-$work = "target/release-criterion"
-New-Item -ItemType Directory -Force "$work/source" | Out-Null
-git archive --format=tar --output="$work/source.tar" f094cc0
-tar -xf "$work/source.tar" -C "$work/source"
-python -B docs/reviews/plecs/prepare_cli.py "$work/source" --method-only
-python -B docs/reviews/release-criterion/fixtures.py "$work/replay-inputs"
-Push-Location "$work/source"
-cargo +stable-x86_64-pc-windows-gnu build --release --locked -p litzsim
-Pop-Location
-```
-
-비교 CLI에서 BE는 환경 변수 `LITZSIM_COMPARE_TRAPEZOID`를 제거하고, 사다리꼴은 1로 지정해 `litzsim run INPUT OUT --audit`를 실행한다. 시간용 임시 빌드는 CLI의 동일 파일 명령을 한 프로세스에서 반복하도록 했다. 배치 중간 파형은 기록한 뒤 지우고 마지막 파형 해시를 감사 켬과 대조했다. PLECS는 기존 [RPC 비교 실행기](plecs/run_comparison.py)와 [경부하 PI 입력 준비기](plecs/run_light_pi.py)를 사용했다. 첫 RPC 시도는 서버 점유 상태였고 이후 로컬 연결에서 기준을 확보했다. PLECS 프로세스의 시작·종료·재시작은 하지 않았다.
-
-로컬 재실행 스크립트·원시 파형·실행 JSON·시간 표본은 `target/release-criterion/`에 보관했다. PR에는 재사용할 입력 생성기와 독립 연속해만 포함한다.
+로컬 재실행 스크립트·원시 파형·실행 JSON·시간 표본은 당시 작업 트리의 `target/release-criterion/`에 보관했다. 저장소에는 재사용할 입력 생성기와 독립 연속해를 포함했다.
 
 ## 저장소 검증
 

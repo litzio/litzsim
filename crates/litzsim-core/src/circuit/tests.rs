@@ -10,7 +10,7 @@ const PFC: &[u8] = include_bytes!("../../../../tests/fixtures/archived-pfc-v1.li
 
 #[test]
 fn archived_examples_keep_their_data_and_have_canonical_bytes() {
-    // Compare against the canonical v1 baseline after reverting only the version bump.
+    // Compare against the canonical v1 baseline without v6 simulation metadata.
     for (bytes, before_mirror) in [
         (
             RC,
@@ -27,10 +27,10 @@ fn archived_examples_keep_their_data_and_have_canonical_bytes() {
         let reopened = Document::from_bytes(&saved).unwrap();
         assert_eq!(original, reopened);
         assert_eq!(saved, reopened.to_bytes());
-        let version_one =
-            std::str::from_utf8(&saved)
-                .unwrap()
-                .replacen(r#""version": 5"#, r#""version": 1"#, 1);
+        let version_one = std::str::from_utf8(&saved)
+            .unwrap()
+            .replacen(r#""version": 6"#, r#""version": 1"#, 1)
+            .replace(",\n    \"integrationMethod\": \"trapezoidal\"", "");
         if !before_mirror.is_empty() {
             assert_eq!(revision(version_one.as_bytes()), before_mirror);
         }
@@ -49,7 +49,12 @@ fn archived_examples_keep_their_data_and_have_canonical_bytes() {
         let error = Document::from_bytes(version_three.as_bytes()).unwrap_err();
         assert_eq!(error.target_id.as_deref(), Some("version"));
         assert!(error.message.contains("unsupported circuit version: 3"));
+        let version_five = version_one.replacen(r#""version": 1"#, r#""version": 5"#, 1);
+        let error = Document::from_bytes(version_five.as_bytes()).unwrap_err();
+        assert_eq!(error.target_id.as_deref(), Some("version"));
+        assert!(error.message.contains("unsupported circuit version: 5"));
         let mut source: Value = serde_json::from_slice(bytes).unwrap();
+        source["simulation"]["integrationMethod"] = json!("trapezoidal");
         let mut canonical: Value = serde_json::from_slice(&saved).unwrap();
         normalize_numbers(&mut source);
         normalize_numbers(&mut canonical);
@@ -482,25 +487,48 @@ fn batch_is_atomic_and_receipt_tracks_net_merges_deletes_and_undo() {
         edited.receipt.nets["input"].before
     );
 
-    let setting = |key: &str, value| Operation::SetSimulation {
+    let setting = |key: &str, value: Value| Operation::SetSimulation {
         key: key.into(),
         value,
     };
     let timed = apply(
         &document,
         &revision,
-        &[setting("stopTime_s", 10.0), setting("outputStep_s", 1e-3)],
+        &[
+            setting("stopTime_s", json!(10.0)),
+            setting("outputStep_s", json!(1e-3)),
+        ],
     )
     .unwrap();
     let saved = Document::from_bytes(&timed.document.to_bytes()).unwrap();
     assert_eq!(
         json!(saved)["simulation"],
-        json!({ "timeStep_s": 1e-7, "stopTime_s": 10.0, "outputStep_s": 1e-3 })
+        json!({ "timeStep_s": 1e-7, "stopTime_s": 10.0, "outputStep_s": 1e-3, "integrationMethod": "trapezoidal" })
     );
+    for method in ["backwardEuler", "trapezoidal"] {
+        let edited = apply(
+            &document,
+            &revision,
+            &[setting("integrationMethod", json!(method))],
+        )
+        .unwrap();
+        let reopened = Document::from_bytes(&edited.document.to_bytes()).unwrap();
+        assert_eq!(json!(reopened)["simulation"]["integrationMethod"], method);
+    }
+    let mut invalid = json!(saved);
+    for value in [json!("unknown"), Value::Null, json!(1)] {
+        invalid["simulation"]["integrationMethod"] = value;
+        let error = Document::from_bytes(&serde_json::to_vec(&invalid).unwrap()).unwrap_err();
+        assert!(error.message.contains("simulation.integrationMethod"));
+    }
     for (ops, target) in [
-        (vec![setting("timeStep_s", 0.0)], "timeStep_s"),
-        (vec![setting("outputStep_s", 1.5e-7)], "outputStep_s"),
-        (vec![setting("model", 1.0)], "simulation"),
+        (vec![setting("timeStep_s", json!(0.0))], "timeStep_s"),
+        (vec![setting("outputStep_s", json!(1.5e-7))], "outputStep_s"),
+        (vec![setting("model", json!(1.0))], "simulation"),
+        (
+            vec![setting("integrationMethod", json!("unknown"))],
+            "simulation.integrationMethod",
+        ),
     ] {
         let error = apply(&document, &revision, &ops).unwrap_err();
         assert_eq!(error.code, "operationFailed");

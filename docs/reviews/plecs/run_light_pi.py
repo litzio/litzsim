@@ -15,7 +15,7 @@ from uuid import uuid4
 import numpy as np
 
 from prepare_cli import replace_once
-from run_comparison import CASES, HERE, RpcError, rpc, save_plecs_data
+from run_comparison import CASES, HERE, RpcError, method_input, rpc, save_plecs_data
 from summarize import read_wave, right_grid
 
 
@@ -82,12 +82,9 @@ def run_plecs(name, work, label, options, tolerance, get_cpu, server, grid):
     return cpu, observe(grid, voltage, current, pwm), None
 
 
-def run_cli(cli, method, source, path, get_cpu, audit=False):
+def run_cli(cli, source, path, get_cpu, audit=False):
     env = os.environ.copy()
     env.pop("LITZSIM_COMPARE_TRACE", None)
-    env.pop("LITZSIM_COMPARE_TRAPEZOID", None)
-    if method == "trap":
-        env["LITZSIM_COMPARE_TRAPEZOID"] = "1"
     command = [str(cli), "run", str(source), str(path)]
     if not audit:
         command.append("--no-audit")
@@ -181,7 +178,8 @@ def compare(args, model, source, settings, get_cpu, server):
     durations = {method: [] for method in METHODS}
     observations = {method: [] for method in METHODS}
     dopri_errors = []
-    binaries = {"be": args.be_cli, "trap": args.trap_cli}
+    inputs = {method: method_input(source, args.work / f"light-pi-{method}.litzsim", method)
+              for method in ("be", "trap")}
 
     started = datetime.now().astimezone().isoformat(timespec="seconds")
     rpc("plecs.load", str(model))
@@ -197,7 +195,7 @@ def compare(args, model, source, settings, get_cpu, server):
                     dopri_errors.append(error)
                 else:
                     wave = args.work / f"{label}.wave"
-                    cpu = run_cli(binaries[method], method, source, wave, get_cpu)
+                    cpu = run_cli(args.cli, inputs[method], wave, get_cpu)
                     channels = right_grid(read_wave(wave), grid)
                     values = observe(grid, channels["VC_V"], channels["L1_A"],
                                      channels["CMP1_out"])
@@ -250,9 +248,9 @@ def compare(args, model, source, settings, get_cpu, server):
             "cpu_seconds": durations[method],
             "median_cpu_seconds": statistics.median(durations[method]),
         }
-    for method, cli in binaries.items():
+    for method, circuit in inputs.items():
         summary["methods"][method]["work_counters"] = run_cli(
-            cli, method, source, args.work / f"{method}-audit.wave", get_cpu, audit=True)
+            args.cli, circuit, args.work / f"{method}-audit.wave", get_cpu, audit=True)
     return summary
 
 
@@ -260,14 +258,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--plecs-pid", required=True, type=int, help="server listening on 1080")
     parser.add_argument("--work", required=True, type=Path, help="fresh output directory")
-    parser.add_argument("--be-cli", required=True, type=Path, help="unmodified Release CLI")
-    parser.add_argument("--trap-cli", required=True, type=Path, help="method-selection Release CLI")
+    parser.add_argument("--cli", required=True, type=Path, help="Release CLI")
     parser.add_argument("--pi-without-zc", action="store_true",
                         help="verify the rated model before using the PI without explicit zero crossings")
     args = parser.parse_args()
     args.work = args.work.resolve()
-    args.be_cli = args.be_cli.resolve(strict=True)
-    args.trap_cli = args.trap_cli.resolve(strict=True)
+    args.cli = args.cli.resolve(strict=True)
     if "plecs.simulate" not in rpc("system.listMethods"):
         parser.error("PLECS RPC is unavailable")
     args.work.mkdir(parents=True)

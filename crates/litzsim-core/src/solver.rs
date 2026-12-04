@@ -183,24 +183,16 @@ pub fn simulate_with_audit(
 ) -> Result<(Waveform, Vec<Warning>, IntegrationStep, Option<Audit>), Error> {
     simulate_kernel(
         document,
-        IntegrationMethod::BackwardEuler,
+        document.circuit().simulation.integration_method,
         audit_enabled,
         should_stop,
     )
 }
 
-mod integration {
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum IntegrationMethod {
-        BackwardEuler,
-        Trapezoidal,
-    }
-}
-
 #[cfg(not(feature = "kernel-comparison"))]
-use integration::IntegrationMethod;
+use crate::circuit::IntegrationMethod;
 #[cfg(feature = "kernel-comparison")]
-pub use integration::IntegrationMethod;
+pub use crate::circuit::IntegrationMethod;
 
 /// Internal comparison harness. The CLI and document loader use simulate_with_audit.
 #[cfg(feature = "kernel-comparison")]

@@ -920,6 +920,7 @@ fn file_commands_round_trip_and_reject_failed_batches() {
         {"op":"mirror","id":"Q1","axis":"horizontal"},
         {"op":"setParameter","id":"R1","key":"resistance_ohm","value":47},
         {"op":"rename","id":"VC","newId":"Vout"},
+        {"op":"setSimulation","key":"integrationMethod","value":"backwardEuler"},
         {"op":"setRecording","id":"L1","quantity":"voltage","enabled":true},
         {"op":"setRecording","id":"L1","quantity":"current","enabled":true}
     ]"#,
@@ -933,7 +934,11 @@ fn file_commands_round_trip_and_reject_failed_batches() {
     assert_eq!(stored["revision"], after);
     assert_eq!(stored["diskRevision"], edited["diskRevision"]);
     assert_eq!(stored["document"]["layout"]["Q1"]["mirror"], "horizontal");
-    assert_eq!(stored["document"]["version"], 5);
+    assert_eq!(stored["document"]["version"], 6);
+    assert_eq!(
+        stored["document"]["simulation"]["integrationMethod"],
+        "backwardEuler"
+    );
     assert_eq!(
         stored["document"]["parts"]["L1"]["record"],
         json!({"voltage": true, "current": true})

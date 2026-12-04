@@ -227,26 +227,18 @@ BE는 사전 기준인 중앙값에서 DOPRI보다 빨랐고 3라운드에서는
 
 ### 재현
 
-Windows에서 Python 3와 NumPy 2.x, GNU 링커를 사용한다. PLECS Standalone을 실행하고 RPC 포트 1080을 활성화한다. 아래 명령은 측정 기준 커밋에서 일반 BE CLI를 빌드하며, 이 문서와 스크립트가 있는 작업 트리에서 같은 소스의 사다리꼴 비교 CLI를 준비한다. 보고한 수치를 재현하려면 두 빌드의 기준 커밋을 일치시킨다.
+Windows에서 Python 3와 NumPy 2.x, GNU 링커를 사용한다. PLECS Standalone의 RPC 포트 1080이 응답하는 상태에서 실행한다. 현재 소스에서는 두 방식 모두 같은 Release CLI를 사용한다. 당시 빌드로 재현하려면 [`cf1ec2a`의 경부하 PI 재현 절](https://github.com/litzio/litzsim/blob/cf1ec2a/docs/reviews/plecs-comparison.md#재현)을 따른다.
 
 ```powershell
 $env:RUSTUP_TOOLCHAIN = "stable-x86_64-pc-windows-gnu"
-New-Item -ItemType Directory target/plecs-251-source
-git archive --format=tar -o target/plecs-251-source.tar d73454f
-tar -xf target/plecs-251-source.tar -C target/plecs-251-source
-$manifest = "target/plecs-251-source/Cargo.toml"
-cargo build --release -p litzsim --manifest-path $manifest --target-dir target/plecs-251-be
-python -B docs/reviews/plecs/prepare_cli.py target/plecs-251-source --method-only
-cargo build --release -p litzsim --manifest-path $manifest --target-dir target/plecs-251-build
+cargo build --release -p litzsim
 $plecsPid = Get-NetTCPConnection -LocalPort 1080 -State Listen |
     Select-Object -ExpandProperty OwningProcess -Unique
 python -B docs/reviews/plecs/run_light_pi.py --plecs-pid $plecsPid `
-    --be-cli target/plecs-251-be/release/litzsim.exe `
-    --trap-cli target/plecs-251-build/release/litzsim.exe `
-    --pi-without-zc --work target/plecs-251-reference
+    --cli target/release/litzsim.exe --pi-without-zc --work target/plecs-251-reference
 ```
 
-[실행·집계 스크립트](plecs/run_light_pi.py)는 모델을 고유한 이름으로 열고 닫는다. `--pi-without-zc`를 쓰면 먼저 정격 부하 채택 확인을 수행한다. 이 옵션을 빼고 새 폴더에서 실행하면 기존 PI 모델의 중단을 재현한다. 실행별 파형과 `summary.json`은 새 `--work` 폴더에 둔다. [비교 CLI 준비 스크립트](plecs/prepare_cli.py)의 `--method-only`는 환경 변수로 적분법을 선택하는 분기만 임시 소스에 추가한다.
+[실행·집계 스크립트](plecs/run_light_pi.py)는 각각의 임시 회로 사본에 `simulation.integrationMethod`를 지정하고, PLECS 모델을 고유한 이름으로 열고 닫는다. `--pi-without-zc`는 먼저 정격 부하에서 채택 모델을 확인한다. 이 옵션을 빼고 새 폴더에서 실행하면 기존 PI 모델의 중단을 재현한다. 실행별 파형과 `summary.json`은 새 `--work` 폴더에 둔다.
 
 ## 재현
 
@@ -258,15 +250,15 @@ cargo build --release -p litzsim --target-dir target
 python docs/reviews/plecs/run_comparison.py CASE --work target/plecs-results --cli target/release/litzsim.exe
 
 New-Item -ItemType Directory target/plecs-source
-git archive --format=tar -o target/plecs-source.tar 4e0fe819
+git archive --format=tar -o target/plecs-source.tar HEAD
 tar -xf target/plecs-source.tar -C target/plecs-source
 python docs/reviews/plecs/prepare_cli.py target/plecs-source
 cargo build --release -p litzsim --manifest-path target/plecs-source/Cargo.toml --target-dir target/plecs-build
 $cli = "target/plecs-build/release/litzsim.exe"
 python docs/reviews/plecs/run_comparison.py CASE --work target/plecs-results --skip-plecs --cli $cli --label be_solve --trace
 Copy-Item target/plecs-results/CASE-be_solve.trace target/plecs-results/CASE-be.trace
-$env:LITZSIM_COMPARE_TRAPEZOID = "1"
-python docs/reviews/plecs/run_comparison.py CASE --work target/plecs-results --skip-plecs --cli $cli --label trap --trace
-Remove-Item Env:LITZSIM_COMPARE_TRAPEZOID
+python docs/reviews/plecs/run_comparison.py CASE --work target/plecs-results --skip-plecs --cli $cli --label trap --method trap --trace
 python docs/reviews/plecs/summarize.py target/plecs-results CASE
 ```
+
+현재 비교 스크립트는 임시 v6 회로의 `simulation.integrationMethod`로 적분법을 선택한다. 소스 사본 패치는 모드 추적과 해석 시간만 계측한다.
