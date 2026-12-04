@@ -3,7 +3,9 @@
 //! storage and source states. A pure state constraint must also hold
 //! after differentiation on a right-open interval.
 pub(super) mod instant;
+mod series;
 pub(super) mod sharing;
+pub(super) use series::Cache;
 mod voltage;
 pub(super) use voltage::cycle_groups;
 
@@ -213,94 +215,49 @@ pub(super) fn candidate_at(
         .remainder_rows
         .take()
         .and_then(|r| r.into_basis(&equations));
-    let mut basis = match reused {
-        Some(basis) => basis,
-        None => {
-            let mut basis = vec![None; n + d];
-            for row in equations {
-                insert(&mut basis, row);
-            }
-            basis
-        }
+    let mut uncached;
+    // Bound per-mode transfer size for larger circuits.
+    let cache = system
+        .instant_series
+        .as_mut()
+        .filter(|_| n <= 64 && d <= 16);
+    let cached = cache.is_some();
+    let plan = if let Some(cache) = cache {
+        debug_assert_eq!(sample.h, 0.0);
+        cache.plan(
+            equations,
+            &model.derivative,
+            devices,
+            nodes,
+            &system.contracted_nodes,
+        )
+    } else {
+        uncached = match series::Plan::build(
+            equations,
+            &model.derivative,
+            nodes,
+            &system.contracted_nodes,
+            reused,
+            Some(&model.initial),
+        ) {
+            Ok(plan) => plan,
+            Err(candidate) => return candidate,
+        };
+        &mut uncached
     };
-
-    loop {
-        let constraints: Vec<Row> = basis[n..].iter().flatten().cloned().collect();
-        let mut added = false;
-        for row in constraints {
-            if !dot(&row[n..], &model.initial).is_zero() {
-                return Candidate::Rejected;
-            }
-            let mut differentiated = zero(n + d);
-            for (factor, derivative) in row[n..].iter().zip(&model.derivative) {
-                if !factor.is_zero() {
-                    subtract(&mut differentiated, derivative, &-factor);
-                }
-            }
-            added |= insert(&mut basis, differentiated).is_some();
-        }
-        if !added {
-            break;
-        }
+    if cached && !plan.consistent(&model.initial) {
+        return Candidate::Rejected;
     }
-
-    // A free common potential is orthogonal to each admissible voltage
-    // translation at the minimum-norm representative. Binding diode
-    // inequalities are tested by the corresponding closed candidates.
-    let mut gauges = Vec::new();
-    let mut directions = Vec::new();
-    let mut free_columns = Vec::new();
-    for j in 0..n {
-        if basis[j].is_some() {
-            continue;
-        }
-        let mut direction = zero(n + d);
-        for i in 0..n {
-            direction[i] = if i == j {
-                Q::one()
-            } else {
-                basis[i].as_ref().map_or_else(Q::zero, |row| -&row[j])
-            };
-        }
-        if model
-            .derivative
-            .iter()
-            .any(|row| !dot(row, &direction).is_zero())
-        {
-            return Candidate::Precision("fixed-mode storage derivative");
-        }
-        if direction[nodes..n].iter().any(|v| !v.is_zero()) {
-            free_columns.push(j);
-            directions.push(direction);
-        } else {
-            for &i in &system.contracted_nodes {
-                direction[i] = Q::zero();
-            }
-            gauges.push(direction);
-        }
+    if !plan.precise {
+        return Candidate::Precision("fixed-mode storage derivative");
     }
-    for gauge in gauges {
-        insert(&mut basis, gauge);
-    }
-    let mut state = model.initial.clone();
-    let mut derivatives = Vec::new();
-    // The direct sum of two mode dynamics has dimension at most 2d.
-    for _ in 0..2 * d {
-        let x: Row = basis[..n]
-            .iter()
-            .map(|r| r.as_ref().map_or_else(Q::zero, |r| -dot(&r[n..], &state)))
-            .collect();
-        let combined: Row = x.iter().chain(&state).cloned().collect();
-        state = model
-            .derivative
-            .iter()
-            .map(|row| dot(row, &combined))
-            .collect();
-        derivatives.push(x);
-        if state.iter().all(Zero::is_zero) {
-            break;
-        }
-    }
+    let mut derivatives = if cached {
+        plan.evaluate(&model.derivative, &model.initial)
+    } else {
+        plan.direct(&model.derivative, &model.initial)
+    };
+    let directions = &plan.directions;
+    let free_columns = &plan.free_columns;
     let mut bounds = Vec::new();
     for device in devices.iter().filter(|d| switch_sign(d).is_some()) {
         let margin = |x: &Row| rectifier_margin(device, x);
@@ -349,7 +306,7 @@ pub(super) fn candidate_at(
         }
         if let Some(witness) = ambiguous {
             let Some((representative, ranges)) =
-                sharing::representative(devices, &derivatives, &directions, &bounds)
+                sharing::representative(devices, &derivatives, directions, &bounds)
             else {
                 return witness;
             };

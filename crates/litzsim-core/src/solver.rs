@@ -822,7 +822,7 @@ fn solve_selected(
         limit,
         &groups,
         &mut audit::Search::new(audit.as_mut(), phase),
-        true,
+        mode_search::Seed::Current,
         0,
         event,
     )?;
@@ -2069,7 +2069,16 @@ fn solve_fixed(
                     .map(|d| d.conducting))
         })
     {
-        return mode_search::select(devices, system, sample, rectifiers, search, true, 0, None);
+        return mode_search::select(
+            devices,
+            system,
+            sample,
+            rectifiers,
+            search,
+            mode_search::Seed::Current,
+            0,
+            None,
+        );
     }
     let mut failed_column = 0;
     let mut mna_candidate = false;
@@ -2235,7 +2244,11 @@ fn solve_fixed(
         sample,
         rectifiers,
         search,
-        mna_candidate,
+        if mna_candidate {
+            mode_search::Seed::Current
+        } else {
+            mode_search::Seed::None
+        },
         failed_column,
         None,
     )
@@ -2428,6 +2441,7 @@ struct System {
     seeded: bool,
     /// Exact candidate that the planner already computed for the next solve.
     prepared: Option<right_limit::Prepared>,
+    instant_series: Option<right_limit::Cache>,
     remainder_rows: Option<commutation::RemainderRows>,
     /// The last accepted solve took its values from the exact rows.
     exact: bool,
@@ -2599,6 +2613,7 @@ impl System {
             confirmed: false,
             seeded: false,
             prepared: None,
+            instant_series: None,
             remainder_rows: None,
             exact: false,
             matrix: vec![vec![0.0; size]; size],
