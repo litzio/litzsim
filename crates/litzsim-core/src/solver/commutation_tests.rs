@@ -828,7 +828,7 @@ fn isolated_inductor_requires_exactly_zero_stored_current() {
         let sample = Sample::step(0.0, 0.0);
         let mut delegations = 0;
         let (idle, reason) = solver
-            .solve(devices, size, sample, None, || delegations += 1)
+            .solve(devices, size, sample, None, &mut 0, || delegations += 1)
             .unwrap();
         assert_eq!(delegations, 0);
         assert_eq!(reason, None);
@@ -841,7 +841,7 @@ fn isolated_inductor_requires_exactly_zero_stored_current() {
         };
         storage.state = 1e-16;
         let (_, reason) = solver
-            .solve(devices, size, sample, None, || delegations += 1)
+            .solve(devices, size, sample, None, &mut 0, || delegations += 1)
             .unwrap();
         assert_eq!(delegations, 1);
         assert_eq!(reason, Some(Delegate::InconsistentState));
@@ -865,7 +865,9 @@ fn instant_restart_recertifies_the_previous_exact_mode() {
                 devices[switch].driven = driven;
                 devices[switch].conducting = false;
                 devices[diode].conducting = driven;
-                let (right, delegated) = solver.solve(devices, size, sample, None, || {}).unwrap();
+                let (right, delegated) = solver
+                    .solve(devices, size, sample, None, &mut 0, || {})
+                    .unwrap();
                 assert_eq!(delegated, expected);
                 assert_eq!(devices[diode].conducting, !driven);
                 let branch = &devices[inductor];
@@ -885,7 +887,9 @@ fn instant_restart_recertifies_the_previous_exact_mode() {
             unreachable!()
         };
         storage.state = -0.125;
-        let (_, delegated) = solver.solve(devices, size, sample, None, || {}).unwrap();
+        let (_, delegated) = solver
+            .solve(devices, size, sample, None, &mut 0, || {})
+            .unwrap();
         assert_eq!(delegated, Some(Delegate::InconsistentState));
         assert!(devices[switch].conducting);
         assert!(!devices[diode].conducting);

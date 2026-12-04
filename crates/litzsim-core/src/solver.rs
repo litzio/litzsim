@@ -1,6 +1,8 @@
 //! Transient modified nodal analysis for the LitzSim circuit document.
 
 mod audit;
+mod thread_cpu;
+pub use thread_cpu::thread_cycles;
 mod commutation;
 mod constitutive;
 mod control;
@@ -343,7 +345,7 @@ fn simulate_kernel(
         .as_ref()
         .filter(|control| !control.comparator_outputs().is_empty())
         .map(|control| EdgeSearch::new(control, &devices, size, step));
-    let mut natural = natural::Natural::new(&devices, size, trapezoidal, step);
+    let mut natural = natural::Natural::new(&devices, size, trapezoidal, step, audit.is_some());
     loop {
         if should_stop(previous) {
             return Err(Error::new("simulationCanceled", "Simulation canceled"));
@@ -353,7 +355,14 @@ fn simulate_kernel(
         // left limit, and the next interval uses the newly switched state.
         let sample = Sample::step(time, previous);
         let phase = audit::Phase::accepted(sample);
-        natural.arrive(&mut devices, &mut system, &clocks, sample, &mut audit)?;
+        natural.arrive(
+            &mut devices,
+            &mut system,
+            &clocks,
+            sample,
+            !crossings.is_empty(),
+            &mut audit,
+        )?;
         let event_origin = control.as_ref().and_then(|_| natural.trap_event()).cloned();
         let from = IntervalStart {
             time,
@@ -666,6 +675,9 @@ fn simulate_kernel(
         } else {
             next
         };
+        if let Some(a) = &mut audit {
+            a.retain_event_rows(!crossings.is_empty());
+        }
         let plan = natural.plan(
             &mut devices,
             &mut system,
@@ -694,6 +706,9 @@ fn simulate_kernel(
                     &system.rhs,
                 )?;
             }
+        }
+        if let Some(a) = &mut audit {
+            a.start_interval(&devices, &system.rhs);
         }
         if plan.time < next {
             crossings.clear();
@@ -2443,7 +2458,9 @@ impl System {
         } else if reduced_trial
             && !capture_rows
             && sample.h > 0.
-            && self.trial_modes.solve(devices, sample, &mut self.rhs)
+            && self
+                .trial_modes
+                .solve(devices, sample, &mut self.rhs, search)
         {
             Ok(None)
         } else {
@@ -2503,7 +2520,9 @@ impl System {
             return false;
         }
         let enclosed_trial = self.comparator_trial
-            && self.trial_modes.solve(devices, sample, &mut self.rhs)
+            && self
+                .trial_modes
+                .solve(devices, sample, &mut self.rhs, search)
             && self
                 .rhs
                 .iter()

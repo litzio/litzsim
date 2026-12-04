@@ -45,7 +45,15 @@ fn audit_work_counters_for_three_fixed_steps() {
             "triangularSubstitutions": 4,
             "comparatorTrialSolves": 0,
             "naturalRootTrialSolves": 0,
-            "exactDelegations": 1
+            "exactDelegations": 1,
+            "departureExactSolves": 0,
+            "rootPencilAssemblies": 0,
+            "rootDeterminants": 0,
+            "rootRationalBisections": 0,
+            "remainderExactSolves": 0,
+            "modeCandidateVisits": 6,
+            "schurBuilds": 0,
+            "schurSolves": 0
         })
     );
 }
@@ -2205,6 +2213,13 @@ fn general_root_search_stays_in_binary64_and_certifies_each_extinction_once() {
     // The two witnesses of each extinction have a right limit; only the
     // upper one, where the inductor rests at zero current, needs exact rows.
     assert_eq!(work.event_limit.calls, 2 * events);
+    let rows = audit.event_step_residual.unwrap();
+    for stage in [rows.natural, rows.short_endpoint] {
+        assert_eq!(stage.violations, 0);
+        assert_eq!(stage.rows.unmeasured_rows, 0);
+        assert!(stage.rows.evaluated_rows >= events);
+        assert!(stage.rows.maximum.unwrap().eta <= 1e-12);
+    }
     let search = &audit.mode_search;
     assert_eq!(search.positive_step.exact_certifications, 0);
     assert_eq!(search.trial.exact_certifications, 0);
@@ -2270,6 +2285,11 @@ fn trapezoidal_buck_extinctions_restart_at_fixed_storage() {
     }
     input["simulation"]["stopTime_s"] = json!(455e-6);
     let (wave, audit) = measure(Trapezoidal, "buck extinction", &input);
+    let rows = audit.event_step_residual.as_ref().unwrap();
+    assert_eq!(rows.natural.violations, 0);
+    assert_eq!(rows.natural.rows.unmeasured_rows, 0);
+    assert!(rows.natural.rows.evaluated_rows > 0);
+    assert!(rows.natural.rows.maximum.as_ref().unwrap().eta <= 1e-12);
     let [di, dv, li, lv, mv, vo] =
         ["D1_A", "D1_V", "L1_A", "L1_V", "Q1_V", "VC_V"].map(|s| channel(&wave, s));
     println!("unresolved {:?}", audit.commutation.unresolved_intervals);

@@ -453,6 +453,7 @@ fn event(
         r = b;
     }
     for step in 0..160 {
+        work.rational_bisections += 1;
         let mid = (&l + &r) / q(2.);
         match m.sign(&mid, phase.as_ref())? {
             std::cmp::Ordering::Greater => l = mid.clone(),

@@ -19,7 +19,7 @@ pub enum LinearStatus {
     Unmeasured,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResidualMaximum {
     pub eta: f64,
@@ -31,24 +31,26 @@ pub struct ResidualMaximum {
     pub raw_ratio: f64,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum ResidualUnit {
     A,
     V,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct RowTotals {
     maximum: Option<ResidualMaximum>,
     max_raw: f64,
     evaluated: u64,
     unmeasured: u64,
+    violations: u64,
 }
 
 #[derive(Default)]
 pub(super) struct Linear {
     committed: RowTotals,
     pending: RowTotals,
+    pub(super) retain_pending_max: bool,
 }
 
 #[derive(Default)]
@@ -92,8 +94,21 @@ impl Linear {
         self.pending = RowTotals::default();
     }
 
+    pub(super) fn copy_pending_to(&self, destination: &mut Self, expected_rows: usize) {
+        let mut totals = self.pending.clone();
+        if totals.evaluated == 0 && totals.unmeasured == 0 {
+            totals.unmeasured = expected_rows as u64;
+        }
+        destination.merge(totals);
+    }
+
     pub(super) fn commit(&mut self) {
         let pending = std::mem::take(&mut self.pending);
+        self.merge(pending);
+    }
+
+    fn merge(&mut self, pending: RowTotals) {
+        self.committed.violations += pending.violations;
         self.committed.evaluated += pending.evaluated;
         self.committed.unmeasured += pending.unmeasured;
         self.committed.max_raw = self.committed.max_raw.max(pending.max_raw);
@@ -166,12 +181,17 @@ impl Linear {
             return;
         };
         self.pending.evaluated += 1;
+        self.pending.violations += u64::from(reading.eta > ETA_LIMIT);
         self.pending.max_raw = self.pending.max_raw.max(reading.raw);
         if self
             .pending
             .maximum
             .as_ref()
-            .or(self.committed.maximum.as_ref())
+            .or(self
+                .committed
+                .maximum
+                .as_ref()
+                .filter(|_| !self.retain_pending_max))
             .is_some_and(|max| max.eta >= reading.eta)
         {
             return;
@@ -220,6 +240,14 @@ impl Linear {
             residual_unit,
             raw_ratio: reading.raw,
         });
+    }
+
+    pub(super) fn finish_event(self) -> super::EventRows {
+        let violations = self.committed.violations;
+        let maximum = self.committed.maximum.clone();
+        let mut rows = self.finish();
+        rows.maximum = maximum;
+        super::EventRows { violations, rows }
     }
 
     pub(super) fn finish(self) -> LinearResidual {
@@ -292,8 +320,10 @@ fn measure(b: f64, pairs: impl Iterator<Item = (f64, f64)> + Clone) -> Option<Re
     exact_measure(&b, terms.into_iter())
 }
 
+const ETA_LIMIT: f64 = 1e-12;
+
 fn certified(reading: Option<Reading>) -> bool {
-    reading.is_some_and(|r| r.eta <= 1e-12)
+    reading.is_some_and(|r| r.eta <= ETA_LIMIT)
 }
 
 pub(in crate::solver) fn certifies_row(

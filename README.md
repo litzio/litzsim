@@ -173,9 +173,12 @@ $result = & $cli run examples/rc.litzsim rc.litzwave | ConvertFrom-Json
 
 비교기와 자연 전환의 양의 시험 간격에서는 지원되는 회로 모드의 축소 상태공간을 재사용합니다. 각 시험은 기존 BE 또는 사다리꼴 동반 모델의 원식으로 확인하며, 축소나 인증이 실패하면 기존 MNA로 풉니다. MNA는 고정 간격과 시험 간격의 분해를 따로 보관합니다. [검증 조건과 결과](docs/reviews/engine-benchmarks.md#모드별-축소-시험-풀이-244)
 
-- `workCounters`는 행렬 분해 캐시 적중, 고정·시험 간격 분해 시도, 삼각 대입, 비교기·자연 근 시험 풀이, 정확 경로 위임을 고정 키로 보고합니다. [집계 범위와 대표 회로 기준값](docs/reviews/engine-benchmarks.md#결정적-작업량-카운터-238)
+Windows에서는 감사 설정과 관계없이 실행 완료 JSON의 `solverThreadCycles`에 솔버 스레드의 사이클 차이를 기록합니다. 회로 읽기와 결과 파일 쓰기는 측정 구간 밖입니다.
+
+- `workCounters`는 행렬 분해·삼각 대입·시험 풀이·정확 위임과 함께 출발·잔여 구간의 정확 풀이, 유리수 근 탐색, 모드 후보 방문과 Schur 계산의 작업량을 보고합니다. [집계 범위와 대표 회로 기준값](docs/reviews/engine-benchmarks.md#결정적-작업량-카운터-238) · [추가 계측 키](docs/reviews/engine-benchmarks.md#작업량과-스레드-사이클)
+- `eventStepResidual`은 자연 전환 직전의 양의 스텝(`natural`), 비교기 교차 도착(`comparator`), 전환 브래킷의 짧은 끝값(`shortEndpoint`)에서 원식 행을 평가합니다. 각 항목에 평가·미측정 행 수, 최댓값과 L2 기준 `η ≤ 1e−12`를 넘은 행 수(`violations`)가 들어갑니다.
 - `linearResidual.maximum`은 수락되거나 파형에 기록된 축약 방정식에서 `η = |Ax−b| / max(Σ|a·x|+|b|, 1 V 또는 1 A)`가 가장 큰 행입니다. 후진 오일러와 사다리꼴은 일반 LU 분해에 행 최대 절댓값 스케일을 사용합니다. 배정밀도 해를 수락하거나 기록하기 전에 원식으로 η ≤ 1e−12를 확인하고, 인증에 실패하면 정확 경로로 넘깁니다. 무차원 점수 `eta`, 시각(`timeS`, 초), 0부터 시작하는 행 번호, 관련 소자 ID, 부호 있는 잔차와 단위 및 그 행의 원비율을 담습니다. `maxRawRatio`는 분모 하한을 적용하기 전 원비율의 최댓값입니다. 일부 행을 평가할 수 없거나 평가한 행이 없으면 `linearResidual.status`가 `unmeasured`입니다. `maxCapacitorVoltageJump`와 `maxInductorCurrentJump`는 기동 및 전환 경계의 내부 저장 상태 변화 최댓값입니다.
-- `energy`의 값은 J 단위입니다. 공급 일(`suppliedWork`)과 저항·커패시터 ESR·전원 내부 저항의 손실은 시작 우극한과 종료 좌극한의 전력을 사다리꼴 구적한 합계입니다. `continuousResidual`은 저장 에너지 변화와 순공급 일의 차이이며 구적 오차를 포함합니다. `beEndpointResidual`은 후진 오일러 끝점 전력에 `beNumericalDissipation`을 보정한 수지입니다.
+- `energy`의 값은 J 단위입니다. 공급 일(`suppliedWork`)과 저항·커패시터 ESR·전원 내부 저항의 손실은 시작 우극한과 종료 좌극한의 전력을 사다리꼴 구적한 합계입니다. `continuousResidual`은 저장 에너지 변화와 순공급 일의 차이이며 구적 오차를 포함합니다. `beEndpointResidual`은 후진 오일러 끝점 전력에 `beNumericalDissipation`을 보정한 수지입니다. 사다리꼴 감사의 `trapezoidalMidpoint`는 시작 우극한과 끝 좌극한의 평균 전압·전류에서 계산한 이산 수지와 구간별 최대 절댓값을 냅니다. 적용한 구간 수와 제외한 구간 수를 함께 기록합니다.
 - `rectifierSharing`은 분담이 여러 가지인 이상 정류 가지에 대표값을 쓴 수락 지점을 보고합니다. 각 구간의 시작·끝 시각(`startS`, `endS`, 초)과 끝점에서의 가지별 소자 ID, 가능한 전류 범위(`lowerA`, `upperA`)와 대표 전류(`representativeA`)를 담습니다. 순간 해는 두 시각이 같으며, 한쪽으로 무계인 범위는 해당 경계를 `null`로 표시합니다.
 - `modeSearch`에서 `startup`, `boundary`, `positiveStep`, `trial`별로 축약 뒤 독립 선택지 수(`choices`)와 동률 수(`tiedChoices`)의 분포, 동률 미확인 횟수, f64 반복·선형 풀이 호출 수, 정확 인증·고유 조합·캐시 재사용 수, 잔차 인증 실패에 따른 정확 위임 수(`residualDelegations`), 종료 사유, 정밀 경로 실행시간(`exactTimeS`, 초)을 읽습니다. 센서 판독 뒤 다시 푼 기동 해는 두 탐색 모두 `startup`으로 셉니다. 에지 추정과 관측 전용 풀이의 탐색 비용은 `trial`로 셉니다. 파형에 기록된 관측 행은 선형 잔차에 포함하고 에너지는 수락된 물리 구간에서 누적합니다.
 - `commutation`은 자연 전환의 집계입니다. 기동과 PWM·스위치 명령에 따른 전환은 세지 않습니다.
@@ -185,7 +188,7 @@ $result = & $cli run examples/rc.litzsim rc.litzwave | ConvertFrom-Json
   - `gridChanges`는 스텝 시작에서 직전 스텝 끝과 다른 상태로 출발한 가지 수입니다(위의 동률 사례).
   - `unresolvedIntervals`는 전환을 스텝 끝으로 늦춘 구간의 시작·끝 시각(`startS`, `endS`, 초)과 바뀐 가지 수입니다. 비어 있지 않으면 스텝을 줄여 대조합니다.
   - `conductingCurrent`와 `blockingVoltage`는 수락한 양의 스텝 끝에서 관측한 도통 전류(A)와 차단 역전압(V)의 개수, 그리고 최솟값의 시각과 소자입니다. 기록된 배정밀도 값을 그대로 보고하므로 0이어야 할 값이 −1e−12 범위의 반올림 음수로 나올 수 있습니다. `unverifiedEndpoints`는 ±1 pA·1 pV 안의 값을 정확 산술로 확인하지 못한 채 수락한 끝값 수이며 0이어야 합니다.
-  - `work`는 전환을 찾는 데 든 계산입니다. 전환 시각 탐색(`rootSearch`), 전환 시각의 오른쪽 극한(`eventLimit`), 전환 직전과 직후 시각 사이의 짧은 구간(`shortInterval`), 식으로 찾은 전환 뒤의 남은 구간(`remainder`), 스텝 시작의 동률 판정(`departure`), 0에 머무는 스텝 끝의 확인(`tieCheck`)마다 호출 수(`calls`), 배정밀도 시험 풀이 수(`f64Solves`), 정확 산술 풀이 수(`exactSolves`), 시간(`timeS`, 초)을 냅니다. `eventLimit`과 `shortInterval`의 시간에는 그 풀이가 부른 `modeSearch`의 정밀 경로 시간이 들어 있습니다.
+  - `work`는 전환을 찾는 데 든 계산입니다. 전환 시각 탐색(`rootSearch`), 전환 시각의 오른쪽 극한(`eventLimit`), 전환 직전과 직후 시각 사이의 짧은 구간(`shortInterval`), 식으로 찾은 전환 뒤의 남은 구간(`remainder`), 스텝 시작의 동률 판정(`departure`), 0에 머무는 스텝 끝의 확인(`tieCheck`)마다 호출 수(`calls`), 배정밀도 시험 풀이 수(`f64Solves`), 정확 산술 풀이 수(`exactSolves`), 시간(`timeS`, 초)을 냅니다. `eventLimit`과 `shortInterval`의 시간에는 그 풀이가 부른 `modeSearch`의 정밀 경로 시간이 들어 있습니다. Windows에서는 단계별 스레드 사이클(`threadCycles`)도 기록합니다.
 
 결과 파일의 시간은 증가하며, 같은 시각의 두 행은 그 시각의 불연속입니다. 앞 행이 왼쪽 극한, 뒤 행이 오른쪽 극한이고, 한 시각에 세 행 이상은 두지 않습니다. 해석은 PWM, 비교기 구동 NMOS 또는 시간 제어 스위치의 전환 시각을 기록할 때 그 직전 구간의 스위치 상태로 푼 행(왼쪽 극한) 뒤에 오른쪽 극한 행을 하나 더 기록합니다. 오른쪽 극한은 커패시터 전압과 인덕터 전류를 그대로 두고 다음 구간의 스위치 상태로 푼 값입니다. 예를 들어 벅의 하강 에지에서는 게이트 신호가 1에서 0으로, 다이오드 전류가 0에서 인덕터 전류로 바뀌고 인덕터 전류와 출력 전압은 같습니다. 저장 격자 밖의 에지에서도 오른쪽 극한을 풀어 회로 오류를 진단합니다. 저장 간격과 관계없이 이상 제약 충돌은 같은 시각에 진단합니다. 고정 듀티 PWM만 쓰는 회로에서 종료점에 PWM 에지가 있으면 오른쪽 해를 진단하고 왼쪽 행을 저장합니다.
 

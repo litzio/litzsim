@@ -406,6 +406,45 @@ pub(super) struct Root {
 }
 
 impl Root {
+    pub(super) fn elapsed_since(&self, origin: Option<&Self>) -> f64 {
+        origin.map_or_else(
+            || float(&self.elapsed),
+            |r| float(&(&self.elapsed - &r.elapsed)),
+        )
+    }
+
+    pub(super) fn event_rows(
+        &self,
+        devices: &[Device<'_>],
+        sample: Sample,
+        origin: Option<&Self>,
+    ) -> super::audit::ExactRows {
+        let n = self.left.len();
+        let mut matrix = rows(devices, n, sample);
+        if let Some(origin) = origin {
+            origin.apply_history(devices, sample, &mut matrix);
+        }
+        for d in devices {
+            if let Some((source, _)) = self.source(d) {
+                matrix[d.branch()][n] = -source;
+            }
+        }
+        if super::dependent::active(devices, sample) {
+            super::dependent::Reduction::build(devices, n).apply(
+                devices,
+                &mut matrix,
+                |i| match devices[i].kind {
+                    Kind::Sine(_, f) => self
+                        .source(&devices[i])
+                        .map_or_else(Q::zero, |(_, c)| q(TAU * f) * c),
+                    _ => Q::zero(),
+                },
+                -1.,
+            );
+        }
+        super::audit::ExactRows::new(&matrix, &[Q::one()], n)
+    }
+
     pub(super) fn apply_history(&self, devices: &[Device<'_>], sample: Sample, matrix: &mut [Row]) {
         let n = matrix.len();
         for d in devices {
@@ -822,7 +861,13 @@ pub(super) fn event_sequence(
 ) -> Result<Option<Vec<Root>>, EventError> {
     let started = std::time::Instant::now();
     let nested = work.event_limit.time_s;
+    let nested_cycles = work.event_limit.thread_cycles.unwrap_or_default();
+    let start_cycles = work.root_search.start_cycles();
     let result = search_events(devices, size, start, end, resume, work, cache);
+    work.root_search.add_cycles(
+        start_cycles,
+        work.event_limit.thread_cycles.unwrap_or_default() - nested_cycles,
+    );
     work.root_search.calls += 1;
     work.root_search.time_s += started.elapsed().as_secs_f64() - (work.event_limit.time_s - nested);
     result
@@ -962,6 +1007,7 @@ fn resolve_mode(
                     size,
                     Sample::step(at, at),
                     Some(&root),
+                    &mut work.mode_candidate_visits,
                     || {
                         work.exact_delegations += 1;
                     },
@@ -980,7 +1026,7 @@ fn resolve_mode(
             root
         } else {
             work.exact_delegations += 1;
-            certify_right(root, mode, size)?
+            certify_right(root, mode, size, work)?
         };
         if let Some(k) = key.filter(|_| root.sharing.is_empty()) {
             if cache.limits.len() >= 16 {
@@ -994,7 +1040,12 @@ fn resolve_mode(
     })
 }
 
-fn certify_right(mut root: Root, mode: &[Device<'_>], size: usize) -> Result<Root, EventError> {
+fn certify_right(
+    mut root: Root,
+    mode: &[Device<'_>],
+    size: usize,
+    work: &mut Work,
+) -> Result<Root, EventError> {
     use super::{System, audit, mode_search, rectifiers};
     let at = root.lo + (root.hi - root.lo) * 0.5;
     let sample = Sample::step(at, at);
@@ -1005,17 +1056,19 @@ fn certify_right(mut root: Root, mode: &[Device<'_>], size: usize) -> Result<Roo
         .flat_map(rectifiers::Group::interior_nodes)
         .collect();
     let mut reduced = rectifiers::reduce(mode, &groups);
+    let mut search = audit::Search::new(None, audit::Phase::accepted(sample));
     let derivatives = mode_search::select(
         &mut reduced,
         &mut system,
         sample,
         &groups,
-        &mut audit::Search::new(None, audit::Phase::accepted(sample)),
+        &mut search,
         true,
         0,
         Some(&root),
-    )
-    .map_err(EventError::RightLimit)?;
+    );
+    work.mode_candidate_visits += search.visits();
+    let derivatives = derivatives.map_err(EventError::RightLimit)?;
     let mut physical = mode.to_vec();
     rectifiers::restore(
         &mut physical,

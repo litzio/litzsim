@@ -203,9 +203,12 @@ fn audit_option(options: &[OsString]) -> Result<bool, Value> {
 
 fn run(path: &Path, out: &Path, audit_enabled: bool) -> Result<Value, Value> {
     let opened = circuit::open(path).map_err(core_error)?;
+    let start_cycles = litzsim_core::solver::thread_cycles();
     let (wave, warnings, integration_step, audit) =
         litzsim_core::solver::simulate_with_audit(&opened.document, audit_enabled, |_| false)
             .map_err(core_error)?;
+    let solver_thread_cycles =
+        start_cycles.and_then(|start| litzsim_core::solver::thread_cycles()?.checked_sub(start));
     waves::write(out, &wave)
         .map_err(|error| json!({ "code": "ioError", "message": error.to_string() }))?;
     let mut response = json!({
@@ -217,6 +220,9 @@ fn run(path: &Path, out: &Path, audit_enabled: bool) -> Result<Value, Value> {
         "warnings": warnings,
         "integrationStep": integration_step,
     });
+    if let Some(cycles) = solver_thread_cycles {
+        response["solverThreadCycles"] = cycles.into();
+    }
     if let Some(audit) = audit {
         response["audit"] = json!(audit);
     } else {
