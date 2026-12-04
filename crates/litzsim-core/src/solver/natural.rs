@@ -259,6 +259,7 @@ impl<'a> Natural<'a> {
             self.events.last(),
             false,
             &mut self.work.departure,
+            &mut self.instant_solver.series,
         );
         if changed
             && before
@@ -764,6 +765,7 @@ impl<'a> Natural<'a> {
                     self.events.last(),
                     false,
                     &mut self.work.departure,
+                    &mut self.instant_solver.series,
                 );
             }
             let resume = self.events.last();
@@ -905,7 +907,15 @@ impl<'a> Natural<'a> {
             }
             let settled = strict(devices, &system.rhs);
             let work = &mut self.work.departure;
-            if !commutation::departure(devices, system, time, None, settled, work) {
+            if !commutation::departure(
+                devices,
+                system,
+                time,
+                None,
+                settled,
+                work,
+                &mut self.instant_solver.series,
+            ) {
                 break;
             }
             if self.trapezoidal && !instant {
@@ -931,6 +941,7 @@ impl<'a> Natural<'a> {
                     None,
                     false,
                     &mut self.work.departure,
+                    &mut self.instant_solver.series,
                 );
             }
             plan.departed = devices
