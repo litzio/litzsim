@@ -204,6 +204,30 @@ fn derivative(p: &Row) -> Row {
 }
 
 impl Margin {
+    /// Propose the same dyadic cell that the initial bisections would reach.
+    /// The chord only locates a cell. Once the caller has proved a single
+    /// exit, exact opposite signs certify the cell without moving the root.
+    fn trial_cell(&self, lo: &Q, hi: &Q, phase: &Phase, depth: u32) -> Option<(Q, Q)> {
+        let estimate = |h: &Q| {
+            let (lower, upper) = match &phase.anchor {
+                Some((s, c)) => Phase::rotated_bounds(s, c, &(h * &phase.f), 112),
+                None => multitone::sin_range(&((&phase.start + h) * &phase.f), 112),
+            };
+            value(&self.dc, h) + value(&self.gain, h) * (lower + upper) / q(2.)
+        };
+        let (a, b) = (estimate(lo), estimate(hi));
+        if !(a.is_positive() && b.is_negative()) {
+            return None;
+        }
+        let count = q(f64::from(1_u32 << depth));
+        let cell = (&a * &count / (&a - b)).floor();
+        let width = (hi - lo) / count;
+        let lower = lo + cell * &width;
+        let upper = &lower + width;
+        (self.sign(&lower, Some(phase))?.is_gt() && self.sign(&upper, Some(phase))?.is_lt())
+            .then_some((lower, upper))
+    }
+
     fn sign(&self, h: &Q, phase: Option<&Phase>) -> Option<std::cmp::Ordering> {
         let dc = value(&self.dc, h);
         let gain = value(&self.gain, h);
@@ -533,11 +557,21 @@ fn event(
     let width = &end * q(1e-9);
     let a = (&h - &width).max(l.clone());
     let b = (&h + &width).min(r.clone());
+    const MIN_BISECTIONS_BEFORE_ROUNDING: u32 = 24;
+    let mut skipped = 0;
     if m.sign(&a, phase.as_ref())?.is_gt() && !m.sign(&b, phase.as_ref())?.is_gt() {
         l = a;
         r = b;
+        if let Some((a, b)) = phase
+            .as_ref()
+            .and_then(|phase| m.trial_cell(&l, &r, phase, MIN_BISECTIONS_BEFORE_ROUNDING))
+        {
+            l = a;
+            r = b;
+            skipped = MIN_BISECTIONS_BEFORE_ROUNDING;
+        }
     }
-    for step in 0..160 {
+    for step in skipped..160 {
         work.rational_bisections += 1;
         let mid = (&l + &r) / q(2.);
         match m.sign(&mid, phase.as_ref())? {
@@ -548,7 +582,7 @@ fn event(
                 r = mid.clone();
             }
         }
-        if step < 24 && l != r {
+        if step < MIN_BISECTIONS_BEFORE_ROUNDING && l != r {
             continue;
         }
         let (dl, dr) = bounds(&det, &l, &r);

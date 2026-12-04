@@ -102,7 +102,13 @@ impl Cache {
             // prefix certificate then excludes an exit over the entire probe.
             let upper = length.next_up();
             let det = polynomial(&plan.det, span(0., upper));
-            if det.finite() && det.lo > 0. && margins.iter().all(|m| m.keeps(&phases, upper)) {
+            if det.finite()
+                && det.lo > 0.
+                && margins
+                    .iter()
+                    .zip(&plan.margins)
+                    .all(|(m, transfer)| transfer.zero || m.keeps(&phases, upper))
+            {
                 return Ok(None);
             }
             return Err(Delegation::Bracket);
@@ -138,10 +144,17 @@ impl Cache {
             && derivative.finite()
             && derivative.hi < 0.
             && margins.iter().enumerate().all(|(j, m)| {
-                plan.margins[j].surface == plan.margins[i].surface || m.keeps(&phases, r)
+                let other = &plan.margins[j];
+                other.zero || other.surface == plan.margins[i].surface || m.keeps(&phases, r)
             }))
         {
             return Err(Delegation::Order);
+        }
+        // A structural zero cannot precede the exit, but it is still a
+        // tied label at the boundary. Preserve the exact path's enclosing
+        // control states for selecting that label and its representative.
+        if plan.margins.iter().any(|m| m.zero) {
+            return Err(Delegation::Tie);
         }
         let exit = plan.margins[i].exit;
         let sample = Sample {
@@ -366,6 +379,8 @@ struct Transfer {
     exit: usize,
     surface: usize,
     tied: bool,
+    // An exact zero for every history and phase input of this fixed mode.
+    zero: bool,
     // Power of h, then history inputs followed by the phase inputs.
     coefficients: Vec<Vec<Bound>>,
 }
@@ -586,6 +601,7 @@ impl Plan {
             .into_iter()
             .zip(forms)
             .map(|(exit, form)| {
+                let zero = form.iter().flatten().all(Zero::is_zero);
                 let degree = form
                     .iter()
                     .position(|r| r.iter().any(|v| !v.is_zero()))
@@ -618,6 +634,7 @@ impl Plan {
                     exit,
                     surface,
                     tied: false,
+                    zero,
                     coefficients,
                 }
             })
