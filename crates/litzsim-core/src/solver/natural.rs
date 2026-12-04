@@ -856,10 +856,23 @@ impl<'a> Natural<'a> {
                 // can lie in that tie.
                 let tie = end != next
                     && !self.formless.contains(mode_key(devices, &mut self.key))
-                    && !matches!(
-                        self.frozen(devices, Sample::step(end, time), false, audit),
-                        Frozen::Strict
-                    );
+                    && match self.frozen(devices, Sample::step(end, time), false, audit) {
+                        Frozen::Strict => false,
+                        // A zero margin can persist through the stop tie. Prove
+                        // the whole interval before using the usual endpoint
+                        // checks: a genuine exit can still lie after next.
+                        Frozen::Undecided if self.trapezoidal && self.dynamic => {
+                            !commutation::keeps_multitone_interval(
+                                devices,
+                                size,
+                                time,
+                                end,
+                                None,
+                                &mut self.work.root_search,
+                            )
+                        }
+                        _ => true,
+                    };
                 if !tie {
                     let sample = Sample::step(next, time);
                     let outcome = self.frozen(devices, sample, true, audit);

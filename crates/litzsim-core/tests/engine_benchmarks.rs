@@ -1766,6 +1766,56 @@ fn capacitor_bridge() -> Value {
             "neg":["D3.a","D4.a","CB.n","RLOAD.n","GND.ref"]}})
 }
 
+#[test]
+fn trapezoidal_finishes_capacitor_bridge_off_grid() {
+    let mut input = capacitor_bridge();
+    input["simulation"] = json!({"timeStep_s":13e-6,"stopTime_s":31e-3});
+    input["parts"]["CB"]["record"] = json!({"voltage":true});
+    assert_trapezoidal_stop_with_tied_rectifiers(input, "CB_V", 8);
+}
+
+#[test]
+fn trapezoidal_finishes_series_diode_half_wave() {
+    let mut input = half_wave(0.);
+    input["simulation"]["stopTime_s"] = json!(7e-3);
+    input["parts"]["E"] =
+        json!({"type":"diode","parameters":{},"record":{"current":true,"voltage":true}});
+    input["nets"]["load"] = json!(["E.k", "C.p", "R.p"]);
+    input["nets"]["link"] = json!(["D.k", "E.a"]);
+    input["parts"]["C"]["record"] = json!({"voltage":true});
+    assert_trapezoidal_stop_with_tied_rectifiers(input, "C_V", 1);
+}
+
+fn assert_trapezoidal_stop_with_tied_rectifiers(mut input: Value, voltage: &str, events: u64) {
+    let end = input["simulation"]["stopTime_s"].as_f64().unwrap();
+    let (wave, audit) = measure(Trapezoidal, voltage, &input);
+    assert_eq!(wave.rows().last().unwrap()[0], end);
+    assert_eq!(audit.commutation.natural_events, events);
+    assert!(audit.commutation.unresolved_intervals.is_empty());
+    assert_eq!(audit.linear_residual.unmeasured_rows, 0);
+    assert!(audit.linear_residual.maximum.unwrap().eta <= 1e-12);
+    let event_rows = audit.event_step_residual.unwrap().natural;
+    assert_eq!(event_rows.rows.unmeasured_rows, 0);
+    assert_eq!(event_rows.violations, 0);
+    assert_eq!(audit.max_capacitor_voltage_jump.unwrap().value, 0.);
+
+    let step = input["simulation"]["timeStep_s"].as_f64().unwrap();
+    input["simulation"]["timeStep_s"] = json!(step / 4.);
+    let (reference, _) = measure(BackwardEuler, "quarter-step BE", &input);
+    let channel = [voltage.to_owned()];
+    let statistics = |wave: &Waveform| {
+        let measurement = wave.measure(&channel, 0., end).unwrap();
+        let s = &measurement.channels[0];
+        [s.average.unwrap(), s.rms.unwrap(), s.maximum.unwrap()]
+    };
+    let actual = statistics(&wave);
+    let expected = statistics(&reference);
+    println!("{voltage}: average/RMS/peak {actual:?}, BE h/4 {expected:?}");
+    for (actual, expected) in actual.into_iter().zip(expected) {
+        assert!((actual - expected).abs() <= 0.01 * expected.abs());
+    }
+}
+
 // Capacitor-input full bridge over two line cycles: each half cycle one
 // diagonal pair turns off together. Every extinction is localized.
 #[test]
