@@ -1829,9 +1829,32 @@ fn trapezoidal_finishes_bridge_with_a_series_diode() {
 }
 
 #[test]
-#[ignore = "issue #287: the zero-current conducting label must release at line zero"]
 fn trapezoidal_finishes_series_diode_half_wave_after_line_zero() {
-    assert_trapezoidal_stop_with_tied_rectifiers(series_diode_half_wave(35e-3), "C_V", None);
+    let zero = 10e-3_f64;
+    for (stop, events) in [
+        (zero - 2e-12, Some(1)),
+        (zero.next_down(), None),
+        (zero, Some(2)),
+        (zero.next_up(), Some(2)),
+        (zero + 2e-12, Some(2)),
+    ] {
+        let input = series_diode_half_wave(stop);
+        let (wave, audit) = measure(Trapezoidal, "series diode line zero", &input);
+        assert_eq!(wave.rows().last().unwrap()[0], stop);
+        if let Some(events) = events {
+            assert_eq!(audit.commutation.natural_events, events);
+        }
+        assert!(audit.commutation.unresolved_intervals.is_empty());
+        assert_eq!(audit.commutation.unverified_endpoints, 0);
+        assert_eq!(audit.linear_residual.unmeasured_rows, 0);
+        assert!(audit.linear_residual.maximum.unwrap().eta <= 1e-12);
+        let event_rows = audit.event_step_residual.unwrap().natural;
+        assert_eq!(event_rows.rows.unmeasured_rows, 0);
+        assert_eq!(event_rows.violations, 0);
+        assert_eq!(audit.max_capacitor_voltage_jump.unwrap().value, 0.);
+        let d_v = channel(&wave, "D_V");
+        assert!(wave.rows().last().unwrap()[d_v] <= 0.);
+    }
 }
 
 fn assert_trapezoidal_stop_with_tied_rectifiers(
