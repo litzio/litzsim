@@ -21,6 +21,39 @@ const BUCK_PERIOD: f64 = 100e-6;
 const BRIDGE_PERIOD: f64 = 1e-3;
 
 #[test]
+fn shared_comparator_bracket_preserves_independent_pwm_pulse() {
+    let mut circuit: Value =
+        serde_json::from_str(include_str!("comparator-order.litzsim")).unwrap();
+    let (wave, _) = measure(Trapezoidal, "independent PWM pulse", &circuit);
+    let [gate, current] = ["CMP4_out", "R4_A"].map(|name| channel(&wave, name));
+    assert!(
+        wave.rows().any(|row| (6e-6..9e-6).contains(&row[0])
+            && row[gate] == 1.0
+            && (row[current] - 1.0).abs() <= 1e-12),
+        "Q4 must deliver the 1 A pulse before the independent comparator switches",
+    );
+
+    circuit["parts"]["CH"] = json!({
+        "type":"capacitor","parameters":{"capacitance_F":1e-12,"initialVoltage_V":0,"esr_ohm":0},
+        "record":{"voltage":true}
+    });
+    let ground = circuit["nets"]["gnd"].as_array_mut().unwrap();
+    *ground.iter_mut().find(|pin| **pin == "R4.n").unwrap() = json!("CH.n");
+    circuit["nets"]["hold"] = json!(["R4.n", "CH.p"]);
+    let (wave, _) = measure(Trapezoidal, "held PWM pulse", &circuit);
+    let voltage = channel(&wave, "CH_V");
+    let end = wave
+        .rows()
+        .find(|row| (row[0] - 8e-6).abs() < 1e-15)
+        .unwrap();
+    assert!(
+        (0.491..0.492).contains(&end[voltage]),
+        "held voltage is {}",
+        end[voltage]
+    );
+}
+
+#[test]
 fn audit_work_counters_for_three_fixed_steps() {
     let circuit = json!({
         "version":5, "layout":{}, "simulation":{"timeStep_s":0.125,"stopTime_s":0.375},

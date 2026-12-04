@@ -1442,6 +1442,7 @@ impl<'a> Control<'a> {
     pub(super) fn comparator_curve(
         &self,
         output: usize,
+        origin: f64,
         start: f64,
         end: f64,
         model: &super::commutation::ComparatorModel<'_>,
@@ -1449,7 +1450,13 @@ impl<'a> Control<'a> {
     ) -> Option<super::commutation::Curve> {
         use super::{commutation::Curve, constitutive::Scalar, cutsets::bounds::Bound};
         let bound = |lo: f64, hi: f64| Bound { lo, hi, value: lo };
-        let elapsed = Curve(bound(0., (end - start).next_up()), Bound::raw(1.));
+        let elapsed = Curve(
+            bound(
+                (start - origin).next_down().max(0.),
+                (end - origin).next_up(),
+            ),
+            Bound::raw(1.),
+        );
         let number = Curve::constant;
         let path = &self.comparator_paths[&output];
         curves.resize(self.values.len(), number(0.));
@@ -1469,6 +1476,8 @@ impl<'a> Control<'a> {
                         if block.equation.next_corner(start) <= end
                             || block.equation.saw_resets_at(start)
                             || block.equation.saw_resets_at(end)
+                            || matches!(block.equation, Equation::Step { at, .. }
+                                if start > origin && same_clock_time(at, start))
                         {
                             return None;
                         }
@@ -1529,6 +1538,28 @@ impl<'a> Control<'a> {
         }
         let inputs = &self.blocks[output].inputs;
         Some(curves[inputs[0]] + number(-1.) * curves[inputs[1]])
+    }
+
+    pub(super) fn comparator_keeps_side(
+        &self,
+        output: usize,
+        high: bool,
+        origin: f64,
+        start: f64,
+        end: f64,
+        model: &super::commutation::ComparatorModel<'_>,
+        curves: &mut Vec<super::commutation::Curve>,
+    ) -> bool {
+        let Some(curve) = self.comparator_curve(output, origin, start, end, model, curves) else {
+            return false;
+        };
+        let (plus, minus) = self.oriented_pins(output, high);
+        let scale = [plus, minus]
+            .into_iter()
+            .map(|i| curves[i].0.lo.abs().max(curves[i].0.hi.abs()))
+            .fold(0., f64::max);
+        let margin = if high { curve.0.lo } else { -curve.0.hi };
+        margin.is_finite() && margin > 0. && !super::within_relative_tie(margin, scale)
     }
 
     pub(super) fn difference(&self, output: usize) -> f64 {

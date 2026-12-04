@@ -237,6 +237,13 @@ impl Cache {
 }
 
 impl ComparatorModel<'_> {
+    pub(in crate::solver) fn restrict(&mut self, lo: f64, hi: f64) {
+        self.length = span(lo, hi);
+        self.interval_phases.clear();
+        self.interval_phases.extend(self.phases.jets(self.length));
+        self.interval_det = Jet::polynomial(self.det, self.length);
+    }
+
     fn sensor(&self, id: &str) -> &MarginForm {
         &self.sensors[self
             .sensors

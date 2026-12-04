@@ -1170,8 +1170,15 @@ impl<'a> EdgeSearch<'a> {
         {
             return Some((hi, orient * difference));
         }
+        let mut others = Vec::new();
+        for (i, &peer) in control.comparator_outputs().iter().enumerate() {
+            let level = control.gate_high("comparator", peer, start).ok()?;
+            if control.oriented_pins(peer, level) != pins {
+                others.push((i, peer, level));
+            }
+        }
         let (lo, hi) = {
-            let model = self.root_models.comparator_model(
+            let mut model = self.root_models.comparator_model(
                 devices,
                 self.system.rhs.len(),
                 start,
@@ -1179,7 +1186,7 @@ impl<'a> EdgeSearch<'a> {
                 &mut audit::Work::default(),
             )?;
             let slope = control
-                .comparator_curve(output, start, end, &model, &mut self.curves)?
+                .comparator_curve(output, start, start, end, &model, &mut self.curves)?
                 .1;
             if !(if high { slope.hi < 0. } else { slope.lo > 0. }) {
                 return None;
@@ -1213,16 +1220,47 @@ impl<'a> EdgeSearch<'a> {
                     (r, b) = (time, d);
                 }
             }
-            bracket?
+            let (lo, hi) = bracket?;
+            if !(left < lo
+                && hi < right
+                && (hi - lo) <= ROOT_TIME_TOLERANCE
+                && !same_clock_time(start, lo)
+                && !same_clock_time(hi, end))
+            {
+                return None;
+            }
+            // The upper witness becomes the actual command time. Exclude
+            // independent edges over the entire bracket and its clock tie band.
+            if !others.is_empty() {
+                let first = (lo - 2. * CLOCK_EPSILON * lo).max(start);
+                let last = (hi + 2. * CLOCK_EPSILON * hi).min(end);
+                model.restrict(
+                    (first - start).next_down().max(0.),
+                    (last - start).next_up(),
+                );
+                if !others.iter().all(|&(_, peer, high)| {
+                    control.comparator_keeps_side(
+                        peer,
+                        high,
+                        start,
+                        first,
+                        last,
+                        &model,
+                        &mut self.curves,
+                    )
+                }) {
+                    return None;
+                }
+            }
+            (lo, hi)
         };
-        if !(left < lo
-            && hi < right
-            && (hi - lo) <= ROOT_TIME_TOLERANCE
-            && !same_clock_time(start, lo)
-            && !same_clock_time(hi, end))
-        {
-            return None;
-        }
+        let other_sides_match = |values: &[f64]| {
+            others.iter().all(
+                |&(i, _, high)| {
+                    if high { values[i] > 0. } else { values[i] < 0. }
+                },
+            )
+        };
         self.evaluate(control, devices, clocks, accepted, lo, audit)
             .ok()?;
         let matching_mode = |trial: &[Device]| {
@@ -1230,12 +1268,18 @@ impl<'a> EdgeSearch<'a> {
                 trial.driven == accepted.driven && trial.conducting == accepted.conducting
             })
         };
-        if orient * self.control.raw_difference(output) <= 0. || !matching_mode(&self.devices) {
+        if orient * self.control.raw_difference(output) <= 0.
+            || !matching_mode(&self.devices)
+            || !other_sides_match(&self.differences)
+        {
             return None;
         }
         self.evaluate(control, devices, clocks, accepted, hi, audit)
             .ok()?;
-        if orient * self.control.raw_difference(output) >= 0. || !matching_mode(&self.devices) {
+        if orient * self.control.raw_difference(output) >= 0.
+            || !matching_mode(&self.devices)
+            || !other_sides_match(&self.differences)
+        {
             return None;
         }
         let difference = self.differences[index];
