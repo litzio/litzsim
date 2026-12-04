@@ -256,6 +256,14 @@ pub(super) fn select(
         search.accept_sharing(devices, sample, &sharing, &system.rhs);
         system.sharing = sharing;
         search.accept_exact(devices, sample, rows, &system.rhs, &derivatives);
+        if event.is_some()
+            && search.is_positive_step()
+            && devices
+                .iter()
+                .any(|d| switch_sign(d).is_some() && right_limit::tied(d, &derivatives))
+        {
+            search.tie_cut(audit::TieCut::EventHistory);
+        }
         if sample.h > 0.0 && super::cutsets::requires_coordinates(devices, system.rhs.len()) {
             system.winding_solution =
                 Some(super::cutsets::Endpoint::Discrete(derivatives[0].clone()));

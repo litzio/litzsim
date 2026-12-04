@@ -1449,6 +1449,40 @@ impl<'a> Natural<'a> {
         let started = std::time::Instant::now();
         let cycles = self.work.tie_check.start_cycles();
         self.work.tie_check.calls += 1;
+        let structural = if groups.is_empty()
+            && !super::cutsets::requires_coordinates(mode, self.ahead.rhs.len())
+            && self
+                .ahead
+                .voltage_modes
+                .get(mode, self.ahead.rhs.len(), sample)
+                .is_none()
+        {
+            self.ahead
+                .tie_cuts
+                .certify(mode, self.ahead.rhs.len(), sample)
+                .and_then(|proof| {
+                    proof
+                        .cuts()
+                        .iter()
+                        .all(|&i| margin(&mode[i], start).is_some_and(|m| m <= SWITCH_EPSILON))
+                        .then_some(())
+                        .ok_or(audit::TieCut::Margin)
+                })
+        } else {
+            Err(audit::TieCut::Unsupported)
+        };
+        if observe {
+            let reason = structural
+                .as_ref()
+                .map_or_else(|&reason| reason, |()| audit::TieCut::Certified);
+            *self.work.tie_cut.entry(reason).or_default() += 1;
+        }
+        if structural.is_ok() {
+            self.work.tie_check.add_cycles(cycles, 0);
+            self.work.tie_check.time_s += started.elapsed().as_secs_f64();
+            self.ahead.rectifiers = Some(groups);
+            return true;
+        }
         self.work.tie_check.exact_solves += 1;
         let candidate = right_limit::step_candidate(
             mode,
