@@ -173,6 +173,8 @@ $result = & $cli run examples/rc.litzsim rc.litzwave | ConvertFrom-Json
 
 비교기와 자연 전환의 양의 시험 간격에서는 지원되는 회로 모드의 축소 상태공간을 재사용합니다. 각 시험은 기존 BE 또는 사다리꼴 동반 모델의 원식으로 확인하며, 축소나 인증이 실패하면 기존 MNA로 풉니다. MNA는 고정 간격과 시험 간격의 분해를 따로 보관합니다. [검증 조건과 결과](docs/reviews/engine-benchmarks.md#모드별-축소-시험-풀이-244)
 
+내부 사다리꼴 재시작의 동률 정확 탐색은 같은 진입 모드에서 직전에 선택한 정류 라벨 변경을 먼저 시험합니다. 현재 저장 상태와 전원에서 정확 후보를 인증한 뒤 기존 동률 순서로 최종 라벨을 고릅니다. 후보가 인증되지 않으면 진입 모드에서 기존 탐색을 수행합니다. [검증 조건과 결과](docs/reviews/engine-benchmarks.md#0-a-동률의-이웃-모드-재인증-262)
+
 Windows에서는 감사 설정과 관계없이 실행 완료 JSON의 `solverThreadCycles`에 솔버 스레드의 사이클 차이를 기록합니다. 회로 읽기와 결과 파일 쓰기는 측정 구간 밖입니다.
 
 - `workCounters`는 행렬 분해·삼각 대입·시험 풀이·정확 위임과 함께 출발·잔여 구간의 정확 풀이, 유리수 근 탐색, 모드 후보 방문과 Schur 계산의 작업량을 보고합니다. [집계 범위와 대표 회로 기준값](docs/reviews/engine-benchmarks.md#결정적-작업량-카운터-238) · [추가 계측 키](docs/reviews/engine-benchmarks.md#작업량과-스레드-사이클)
