@@ -2449,6 +2449,10 @@ fn trapezoidal_interleaved_restarts_survive_full_renaming() {
         );
         assert!(ba.commutation.unresolved_intervals.is_empty());
         assert_eq!(aa.commutation.natural_events, ba.commutation.natural_events);
+        if phases == 2 {
+            assert!(aa.commutation.reduced_roots > 0);
+            assert!(ba.commutation.reduced_roots > 0);
+        }
         let ids: Vec<_> = a.channels()[1..]
             .iter()
             .map(|c| {
@@ -2508,6 +2512,11 @@ fn half_wave_charge_and_extinctions_match_the_continuous_reference() {
             c.unresolved_intervals
         );
         assert_eq!(c.natural_events, if harmonic { 2 } else { 19 });
+        if !harmonic {
+            // The differentiated KVL row is fixed during each conducting
+            // segment. Only distinct binary64 grid widths need factors.
+            assert!(audit.work_counters.factor_misses_fixed_h < 128);
+        }
         let [u, i, di, dv] = ["C_V", "C_A", "D_A", "D_V"].map(|s| channel(&wave, s));
         let source = |t: f64| {
             325. * (TAU * 50. * t).sin()
@@ -2725,6 +2734,9 @@ fn capacitor_bridge_certifies_the_grid_coincident_line_zeros() {
     // 20 extinctions, 19 subsequent charging pulses, and 20 half-turns
     // (the last half-turn is the stop boundary).
     assert_eq!(c.natural_events, 59);
+    // The series diodes hit zero together. Their shared capacitor path
+    // does not supply a winding cut to certify the tied labels.
+    assert_eq!(c.reduced_roots, 0);
     let rows: Vec<_> = wave.rows().collect();
     let vc = channel(&wave, "CB_V");
     // Full-wave rectification leaves a scalar Lipschitz ODE, including
@@ -2780,6 +2792,7 @@ fn voltage_clamp_keeps_rail_charge_and_releases_into_the_rc_load() {
         c.unresolved_intervals
     );
     assert_eq!(c.natural_events, 20);
+    assert_eq!(c.reduced_roots, c.natural_events);
     let [u, i, up, down] = ["C_V", "C_A", "D_A", "E_A"].map(|s| channel(&w, s));
     let rows: Vec<_> = w.rows().collect();
     for r in &rows {
@@ -2850,7 +2863,10 @@ fn strict_driven_charge_steps_require_no_exact_mode_certification() {
     d["simulation"]["stopTime_s"] = json!(0.001);
     let (_, audit) = measure(Trapezoidal, "strict conducting half-wave", &d);
     let search = &audit.mode_search;
-    assert!(search.positive_step.f64_eliminations >= 1000);
+    assert_eq!(search.positive_step.f64_iterations, 1000);
+    assert!(audit.work_counters.triangular_substitutions >= 1000);
+    assert!(search.positive_step.f64_eliminations <= 32);
+    assert!(audit.work_counters.factor_cache_hits >= 1000 - 32);
     assert_eq!(search.positive_step.exact_certifications, 0);
     assert_eq!(search.trial.exact_certifications, 0);
 }

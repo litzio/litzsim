@@ -126,6 +126,20 @@ pub struct Commutation {
     pub work: CommutationWork,
 }
 
+/// Reason for sending a reduced natural-root trial through the exact path.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RootDelegation {
+    History,
+    Structure,
+    Phase,
+    Bracket,
+    Order,
+    Tie,
+    Recovery,
+    Restart,
+}
+
 /// Cost of the natural-transition procedure by stage. The exact mode
 /// searches of accepted solves are reported under `modeSearch` instead.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -137,6 +151,9 @@ pub struct CommutationWork {
     pub(super) reduced_roots: u64,
     #[serde(skip)]
     pub(super) root_reconstructions: u64,
+    /// Why a candidate was sent through the exact natural-root path.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub root_delegations: std::collections::BTreeMap<RootDelegation, u64>,
     /// Certifying the instantaneous right limit of a localized event.
     pub event_limit: Work,
     /// The complementarity step from the lower to the upper witness.
@@ -262,6 +279,9 @@ impl CommutationWork {
         self.root_search.add(&other.root_search);
         self.reduced_roots += other.reduced_roots;
         self.root_reconstructions += other.root_reconstructions;
+        for (reason, count) in std::mem::take(&mut other.root_delegations) {
+            *self.root_delegations.entry(reason).or_default() += count;
+        }
         self.event_limit.add(&other.event_limit);
         self.short_interval.add(&other.short_interval);
         self.remainder.add(&other.remainder);

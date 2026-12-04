@@ -20,8 +20,8 @@ mod tie_cut;
 
 pub use audit::{
     Audit, Commutation, Energy, LinearResidual, LinearStatus, Maximum, MinimumMargin, ModeSearch,
-    Quantity, RectifierSharing, ResidualMaximum, ResidualUnit, SearchOutcome, SearchTotals,
-    SharedBranch, TieCut, UnresolvedInterval, WorkCounters,
+    Quantity, RectifierSharing, ResidualMaximum, ResidualUnit, RootDelegation, SearchOutcome,
+    SearchTotals, SharedBranch, TieCut, UnresolvedInterval, WorkCounters,
 };
 pub(crate) use control::{InheritedClock, inherited_clocks};
 pub use preview::{SourcePreview, source_preview};
@@ -2497,7 +2497,9 @@ impl System {
         let reduction = self.voltage_modes.get(devices, self.rhs.len(), sample);
         let capture_rows = search.records_rows();
         if bounded || reduction.is_some() {
-            search.elimination(sample);
+            if reduction.is_none() {
+                search.elimination(sample);
+            }
             cutsets::bounds::solve(
                 self,
                 devices,

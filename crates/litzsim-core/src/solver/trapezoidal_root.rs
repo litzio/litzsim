@@ -3,11 +3,10 @@
 //! affine. Cramer's rule bounds each polynomial degree by the storage count.
 use super::*;
 use crate::solver::right_limit::instant::TrapezoidalInstant;
-use crate::solver::{
-    ROOT_TIME_TOLERANCE, audit,
-    cutsets::{Cuts, winding},
-    reduced,
-};
+use crate::solver::{ROOT_TIME_TOLERANCE, audit, cutsets::winding};
+#[path = "root_certificate.rs"]
+mod root_certificate;
+pub(in crate::solver) use root_certificate::Cache as RootCache;
 #[path = "multitone.rs"]
 mod multitone;
 pub(in crate::solver) use multitone::PencilCache;
@@ -706,89 +705,6 @@ fn event(
     None
 }
 
-// Restore the exact event equality in the original mode at one certified
-// elapsed time. The displaced winding equation is still an acceptance row.
-fn relative_cut(
-    ds: &[Device<'_>],
-    n: usize,
-    start: f64,
-    end: f64,
-    trials: &mut reduced::Cache,
-    work: &mut Work,
-) -> Option<Isolated> {
-    if ds.iter().any(|d| matches!(d.kind, Kind::Sine(..))) {
-        return None;
-    }
-    let mut windings = ds.iter().filter(|d| winding(d));
-    let winding = windings.next()?;
-    if windings.next().is_some() {
-        return None;
-    }
-    let (exit, h, l, r) = trials.crossing(ds, n, start, end, work)?;
-    let mut opened = ds.to_vec();
-    opened[exit].conducting = false;
-    if !Cuts::build(&opened, n).adds_constraint(Cuts::build(ds, n)) {
-        return None;
-    }
-    let start_q = q(start);
-    let tau = q(h);
-    let time = float(&(&start_q + &tau));
-    if same_clock_time(time, start) || same_clock_time(time, end) {
-        return None;
-    }
-    let (lo, hi) = (
-        float(&(&start_q + q(l))).next_down(),
-        float(&(&start_q + q(r))).next_up(),
-    );
-    if same_clock_time(hi, end) || (hi - lo).next_up() > ROOT_TIME_TOLERANCE {
-        return None;
-    }
-    let sample = Sample {
-        h,
-        ..Sample::step(time, start)
-    };
-    let mut original = rows(ds, n, sample);
-    let certificate = audit::ExactRows::new(&original, &[Q::one()], n);
-    original[winding.branch()].fill(Q::zero());
-    original[winding.branch()][ds[exit].branch()] = Q::one();
-    work.exact_solves += 1;
-    let left = solve(original)?;
-    let values: Vec<_> = left.iter().map(float).collect();
-    if !margin(&ds[exit], &left).is_zero()
-        || ds
-            .iter()
-            .enumerate()
-            .filter(|(_, d)| switch_sign(d).is_some())
-            .any(|(i, d)| i != exit && !margin(d, &left).is_positive())
-        || certificate.uncertified_row(&values).is_some()
-    {
-        return None;
-    }
-    Some(Isolated {
-        root: Root {
-            lo,
-            hi,
-            display_time: time,
-            elapsed: tau,
-            relative_start: Some(start),
-            left,
-            sources: vec![],
-            phase: None,
-            position: None,
-            tones: vec![],
-            right: vec![],
-            sharing: vec![],
-            branches: vec![],
-            arrival_changes: vec![],
-            slopes: vec![],
-            winding_slopes: vec![],
-        },
-        exit,
-        controls: vec![],
-        phase_controls: vec![],
-    })
-}
-
 pub(in crate::solver) fn trapezoidal_event(
     ds: &[Device<'_>],
     n: usize,
@@ -798,21 +714,27 @@ pub(in crate::solver) fn trapezoidal_event(
     solver: &mut TrapezoidalInstant,
     work: &mut CommutationWork,
     cache: &mut PencilCache,
-    trials: &mut reduced::Cache,
+    trials: &mut RootCache,
 ) -> Option<Root> {
-    if origin.is_none() {
-        let before = work.root_search.exact_solves;
-        let isolated = work
-            .root_search
-            .timed(|w| relative_cut(ds, n, start, end, trials, w));
-        work.root_reconstructions += work.root_search.exact_solves - before;
-        if let Some(isolated) = isolated
-            && let Some(root) = certify_restart(ds, n, solver, work, isolated)
-        {
-            work.reduced_roots += 1;
-            return Some(root);
+    let attempt = work
+        .root_search
+        .timed(|w| trials.isolate(ds, n, start, end, origin, w));
+    let reason = match attempt {
+        Ok(None) => return None,
+        Ok(Some(isolated)) => {
+            work.root_reconstructions += 1;
+            if let Some(root) = certify_restart(ds, n, solver, work, isolated) {
+                work.reduced_roots += 1;
+                return Some(root);
+            }
+            audit::RootDelegation::Restart
         }
-    }
+        Err(reason) => {
+            work.root_reconstructions += u64::from(reason == audit::RootDelegation::Recovery);
+            reason
+        }
+    };
+    *work.root_delegations.entry(reason).or_default() += 1;
     let isolated = work
         .root_search
         .timed(|w| event(ds, n, start, end, origin, w, cache))?;
@@ -852,8 +774,17 @@ fn certify_restart(
         && mode
             .iter()
             .zip(ds)
-            .enumerate()
-            .any(|(i, (r, l))| (r.conducting != l.conducting) != (i == exit))
+            .filter(|(r, l)| r.conducting != l.conducting)
+            .count()
+            != 1
+    {
+        return None;
+    }
+    if root.relative_start.is_some()
+        && mode
+            .iter()
+            .zip(ds)
+            .any(|(r, l)| r.conducting != l.conducting && !margin(l, &root.left).is_zero())
     {
         return None;
     }
