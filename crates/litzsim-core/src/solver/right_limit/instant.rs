@@ -621,6 +621,8 @@ impl TrapezoidalInstant {
                 let hint = tie_mode
                     .as_ref()
                     .map_or(&[][..], |mode| &mode.exact_neighbor);
+                let spike = (reason == Delegate::Margin && crate::solver::gauge_spike::enabled())
+                    .then(|| crate::solver::gauge_spike::InstantInput::new(devices));
                 let solution = exact_solution(
                     devices,
                     n,
@@ -629,6 +631,7 @@ impl TrapezoidalInstant {
                     visits,
                     hint,
                     Some(&mut self.series),
+                    spike,
                 )?;
                 if let Some(row) = audit::ExactRows::instant(devices, n, sample, event)
                     .uncertified_row(&solution.values)
@@ -687,6 +690,7 @@ fn exact_solution(
     visits: &mut u64,
     hint: &[usize],
     cache: Option<&mut super::Cache>,
+    spike: Option<crate::solver::gauge_spike::InstantInput>,
 ) -> Result<Solution, crate::solver::Error> {
     use crate::solver::{audit, mode_search, rectifiers};
     let groups = rectifiers::groups(devices);
@@ -742,6 +746,30 @@ fn exact_solution(
         }
     }
     rectifiers::restore(devices, &reduced, &groups, &mut system.rhs, &series);
+    if let Some(input) = spike {
+        let elapsed = input.started.elapsed().as_nanos();
+        let onset = input.onset(devices, &series);
+        crate::solver::gauge_spike::observe(
+            devices,
+            sample,
+            &series,
+            &system.rhs,
+            "margin",
+            elapsed,
+            onset,
+            event,
+        );
+        crate::solver::gauge_spike::observe(
+            devices,
+            sample,
+            &series,
+            &system.rhs,
+            "margin-zero-order",
+            elapsed,
+            onset,
+            event,
+        );
+    }
     Ok(Solution {
         winding_slopes: if crate::solver::cutsets::requires_coordinates(devices, n) {
             crate::solver::cutsets::Cuts::build(devices, n).slopes(devices, y)?
@@ -848,8 +876,17 @@ pub(in crate::solver) mod comparison {
                 .unwrap();
             c.elapsed += start.elapsed();
             let start = Instant::now();
-            let b =
-                exact_solution(&mut reference_mode, n, sample, event, &mut 0, &[], None).unwrap();
+            let b = exact_solution(
+                &mut reference_mode,
+                n,
+                sample,
+                event,
+                &mut 0,
+                &[],
+                None,
+                None,
+            )
+            .unwrap();
             c.reference += start.elapsed();
             *c.counts.entry(reason).or_default() += 1;
             assert!(

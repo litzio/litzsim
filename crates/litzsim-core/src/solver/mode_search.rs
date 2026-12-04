@@ -260,6 +260,18 @@ pub(super) fn select(
             system.winding_solution =
                 Some(super::cutsets::Endpoint::Discrete(derivatives[0].clone()));
         }
+        if super::gauge_spike::enabled() && search.gauge_positive() {
+            super::gauge_spike::observe(
+                devices,
+                sample,
+                &derivatives,
+                &system.rhs,
+                "positive",
+                search.gauge_exact_ns(),
+                false,
+                event,
+            );
+        }
         return Ok(derivatives);
     }
     if sample.h == 0.

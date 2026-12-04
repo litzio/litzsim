@@ -994,6 +994,12 @@ impl<'a> Search<'a> {
             audit.work_counters.exact_delegations += 1;
         }
     }
+    pub(super) fn gauge_positive(&self) -> bool {
+        self.collector.is_some()
+            && matches!(self.phase, Phase::PositiveStep)
+            && self.ties == Some(1)
+    }
+
     pub(super) fn exact_start(&mut self) {
         self.exact_delegation();
         if self.collector.is_some() {
@@ -1001,6 +1007,11 @@ impl<'a> Search<'a> {
             self.exact_start = Some(Instant::now());
         }
     }
+    pub(super) fn gauge_exact_ns(&self) -> u128 {
+        self.exact_start
+            .map_or(0, |started| started.elapsed().as_nanos())
+    }
+
     pub(super) fn exact_width(&mut self, width: usize, certified: bool) {
         self.exact_width = Some(width);
         if certified {

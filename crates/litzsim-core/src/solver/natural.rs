@@ -66,6 +66,7 @@ struct Split {
 }
 
 pub(super) struct Natural<'a> {
+    gauge_left: f64,
     instant_solver: right_limit::instant::TrapezoidalInstant,
     pencil_cache: commutation::PencilCache,
     tie_series: right_limit::Cache,
@@ -148,6 +149,7 @@ impl<'a> Natural<'a> {
         Self {
             trapezoidal,
             dynamic,
+            gauge_left: 0.,
             instant_solver: Default::default(),
             pencil_cache: Default::default(),
             tie_series: Default::default(),
@@ -317,6 +319,7 @@ impl<'a> Natural<'a> {
         comparator: bool,
         audit: &mut Option<audit::Collector>,
     ) -> Result<(), Error> {
+        self.gauge_left = sample.interval_start;
         self.storage_restart = false;
         self.accepted_origin = None;
         self.departure.clear();
@@ -352,8 +355,12 @@ impl<'a> Natural<'a> {
                             Sample::step(sample.time, sample.time),
                         );
                     }
-                    for e in &self.events {
+                    let mut spike_mode = super::gauge_spike::enabled().then(|| devices.to_vec());
+                    for (index, e) in self.events.iter().enumerate() {
                         a.event(e, sample.time != self.proposed);
+                        if let Some(mode) = &mut spike_mode {
+                            super::gauge_spike::natural(mode, e, sample, index == 0);
+                        }
                     }
                 }
             }
@@ -592,6 +599,16 @@ impl<'a> Natural<'a> {
                 self.pending = None;
             }
             if let Some(a) = audit {
+                if super::gauge_spike::enabled() {
+                    super::gauge_spike::split(
+                        devices,
+                        &self.departure,
+                        &self.scratch,
+                        Sample::step(time, self.gauge_left),
+                        switching,
+                        changed,
+                    );
+                }
                 a.split(split.internal, changed);
             }
         } else if switching {
@@ -1474,6 +1491,13 @@ impl<'a> Natural<'a> {
         };
         self.work.tie_check.add_cycles(cycles, 0);
         self.work.tie_check.time_s += started.elapsed().as_secs_f64();
+        if super::gauge_spike::enabled() {
+            eprintln!(
+                "G276 touch {:.17e} {}",
+                sample.time,
+                started.elapsed().as_nanos()
+            );
+        }
         if touches {
             // The accepting solve certifies this same mode first.
             self.prepared = Some(right_limit::Prepared {

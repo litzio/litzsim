@@ -9,6 +9,7 @@ mod control;
 mod cutsets;
 mod dependent;
 mod factor;
+mod gauge_spike;
 mod mode_search;
 mod natural;
 mod potential;

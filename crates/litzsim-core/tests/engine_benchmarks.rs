@@ -1830,6 +1830,46 @@ fn bridge_boost() -> Value {
             "neg":["D3.a","D4.a","QB.s","CO.n","RO.n","GND.ref"],"gate":["PWM.out","QB.g"]}})
 }
 
+#[test]
+#[ignore = "exhaustive replay for issue #276"]
+fn gauge_quotient_replay() {
+    use sha2::{Digest, Sha256};
+    let case = std::env::var("LITZSIM_GAUGE_CASE").unwrap();
+    let (mut input, stop, method) = match case.as_str() {
+        "bridge-be" => (capacitor_bridge(), 0.2, BackwardEuler),
+        "bridge-trap" => (capacitor_bridge(), 0.2, Trapezoidal),
+        "boost-trap" => (bridge_boost(), 0.01, Trapezoidal),
+        _ => panic!("unknown replay case {case}"),
+    };
+    input["simulation"]["stopTime_s"] = json!(stop);
+    let doc = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
+    let (wave, warnings, integration, audit) =
+        simulate_for_method(&doc, method, true, |_| false).unwrap();
+    assert!(warnings.is_empty());
+    let audit = audit.unwrap();
+    assert_eq!(wave.rows().last().unwrap()[0], stop);
+    println!(
+        "G276 condition {case} {integration:?} unresolved={} unverified={}",
+        audit.commutation.unresolved_intervals.len(),
+        audit.commutation.unverified_endpoints
+    );
+
+    let mut hash = Sha256::new();
+    for v in wave.rows().flatten() {
+        hash.update(v.to_bits().to_le_bytes());
+    }
+    println!(
+        "G276 audit {} {:?} {:.9} {} {} {} {:x}",
+        case,
+        audit.mode_search.positive_step.tied_choices,
+        audit.mode_search.positive_step.exact_time_s,
+        audit.commutation.work.tie_check.calls,
+        audit.commutation.natural_events,
+        audit.commutation.endpoint_sign_events,
+        hash.finalize()
+    );
+}
+
 // Bridge and boost stage in DCM: the boost diode and the conducting bridge
 // diagonal carry the inductor current in series and extinguish together in
 // every PWM period.
