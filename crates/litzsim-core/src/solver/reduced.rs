@@ -69,6 +69,19 @@ impl Cache {
         self.mode(devices, size, || work.schur_builds += 1)?
             .crossing(devices, size, start, end, work)
     }
+
+    pub(super) fn keeps_dc_interval(
+        &mut self,
+        devices: &[Device],
+        size: usize,
+        length: f64,
+        work: &mut super::audit::Work,
+    ) -> bool {
+        self.mode(devices, size, || work.schur_builds += 1)
+            .is_some_and(|mode| {
+                mode.sources.is_empty() && mode.dc_enclosure(devices, length) == Some(true)
+            })
+    }
 }
 
 struct StorageCoordinate {
@@ -230,6 +243,60 @@ impl Mode {
                 .storage
                 .iter()
                 .all(|s| devices[s.device].certifies_storage_trial(sample, values))
+    }
+
+    // Solve for (z(h) - z(0))/(theta*h). Holding the common factor outside
+    // the interval solve preserves the start value, including exact zero.
+    fn dc_enclosure(&self, devices: &[Device], length: f64) -> Option<bool> {
+        let n = self.dynamic.len();
+        let mut coordinates = vec![Bound::raw(0.); self.coordinates.len()];
+        coordinates[0] = Bound::raw(1.);
+        let mut matrix = vec![vec![Bound::raw(0.); n + 1]; n];
+        let trap = devices[self.storage.first()?.device]
+            .storage()?
+            .slope
+            .is_some();
+        let width = length.next_up();
+        let length = Bound {
+            value: length,
+            lo: 0.,
+            hi: width,
+        };
+        let weight = Bound::raw(if trap { 0.5 } else { 1. });
+        let step = length * weight;
+        let mut slopes = Vec::with_capacity(self.storage.len());
+        for s in &self.storage {
+            let device = &devices[s.device];
+            let stored = device.storage()?;
+            if stored.slope.is_some() != trap {
+                return None;
+            }
+            let derivative = stored.slope.unwrap_or(0.);
+            if s.fixed_zero && (stored.state != 0. || derivative != 0.) {
+                return None;
+            }
+            coordinates[s.index] = Bound::raw(stored.state);
+            slopes.push(Bound::raw(derivative));
+        }
+        for (j, &i) in self.dynamic.iter().enumerate() {
+            let form = &self.transfer.slope_bounds[i];
+            for (col, &k) in self.dynamic.iter().enumerate() {
+                if let Some(&(_, a)) = form.iter().find(|&&(i, _)| i == self.storage[k].index) {
+                    matrix[j][col] = -(step * a);
+                }
+            }
+            matrix[j][j] = matrix[j][j] + Bound::raw(1.);
+            matrix[j][n] = slopes[i] + enclosed_dot(form, &coordinates);
+        }
+        let mut increments = vec![Bound::raw(0.); coordinates.len()];
+        for (&i, v) in self.dynamic.iter().zip(solve_enclosed(matrix)?) {
+            increments[self.storage[i].index] = v;
+        }
+        Some(self.transfer.margin_bounds.iter().all(|form| {
+            let base = enclosed_dot(form, &coordinates);
+            let gain = enclosed_dot(form, &increments);
+            (base.lo >= 0. && gain.lo >= 0.) || (base + step * gain).lo >= 0.
+        }))
     }
 
     // Bound z(h) and dz/dh using the original transfer coefficients. The

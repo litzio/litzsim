@@ -442,6 +442,14 @@ impl SingletonCuts {
         if !ds.iter().any(|d| winding(d) && rhs[d.branch()] != 0.) {
             return;
         }
+        for &branch in self.branches(ds, rhs.len()) {
+            if rhs[branch] != 0. {
+                rhs[branch] = 0.;
+            }
+        }
+    }
+
+    pub(super) fn branches(&mut self, ds: &[Device], size: usize) -> &[usize] {
         let carries = |d: &Device| {
             !d.is_open_switch()
                 && !matches!(
@@ -456,7 +464,7 @@ impl SingletonCuts {
             self.paths.clear();
             self.paths.extend(ds.iter().map(carries));
             self.branches.clear();
-            let cuts = Cuts::build(ds, rhs.len());
+            let cuts = Cuts::build(ds, size);
             for (j, row) in cuts.rows.iter().enumerate() {
                 if row
                     .as_ref()
@@ -466,11 +474,7 @@ impl SingletonCuts {
                 }
             }
         }
-        for &branch in &self.branches {
-            if rhs[branch] != 0. {
-                rhs[branch] = 0.;
-            }
-        }
+        &self.branches
     }
 }
 
