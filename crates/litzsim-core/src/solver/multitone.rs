@@ -196,7 +196,30 @@ impl Pencil {
                 work.determinants += 1;
                 determinant = departure::determinant(matrix.clone());
                 if determinant.is_zero() {
-                    return None;
+                    let mut normalized = matrix.clone();
+                    let nodes = ds.iter().filter_map(|d| d.branch).min().unwrap_or(n);
+                    for i in 0..nodes {
+                        if matrix.iter().all(|r| r[i].is_zero())
+                            && ds
+                                .iter()
+                                .all(|d| d.p != Some(i) && d.n != Some(i) || d.is_open_switch())
+                        {
+                            // Open branches impose zero current, so this KCL
+                            // is redundant for every step length and forcing.
+                            // Complete the determinant with the unit gauge;
+                            // solve the original rows for the same minimum-norm
+                            // representative as the other exact frozen trials.
+                            normalized[i][i] = Q::one();
+                        }
+                    }
+                    if normalized == matrix {
+                        return None;
+                    }
+                    work.determinants += 1;
+                    determinant = departure::determinant(normalized);
+                    if determinant.is_zero() {
+                        return None;
+                    }
                 }
             }
             let weights: Vec<_> = departure::basis(k, count)

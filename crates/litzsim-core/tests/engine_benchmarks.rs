@@ -1771,26 +1771,53 @@ fn trapezoidal_finishes_capacitor_bridge_off_grid() {
     let mut input = capacitor_bridge();
     input["simulation"] = json!({"timeStep_s":13e-6,"stopTime_s":31e-3});
     input["parts"]["CB"]["record"] = json!({"voltage":true});
-    assert_trapezoidal_stop_with_tied_rectifiers(input, "CB_V", 8);
+    assert_trapezoidal_stop_with_tied_rectifiers(input, "CB_V", Some(8));
 }
 
-#[test]
-fn trapezoidal_finishes_series_diode_half_wave() {
+fn series_diode_half_wave(stop: f64) -> Value {
     let mut input = half_wave(0.);
-    input["simulation"]["stopTime_s"] = json!(7e-3);
+    input["simulation"]["stopTime_s"] = json!(stop);
     input["parts"]["E"] =
         json!({"type":"diode","parameters":{},"record":{"current":true,"voltage":true}});
     input["nets"]["load"] = json!(["E.k", "C.p", "R.p"]);
     input["nets"]["link"] = json!(["D.k", "E.a"]);
     input["parts"]["C"]["record"] = json!({"voltage":true});
-    assert_trapezoidal_stop_with_tied_rectifiers(input, "C_V", 1);
+    input
 }
 
-fn assert_trapezoidal_stop_with_tied_rectifiers(mut input: Value, voltage: &str, events: u64) {
+#[test]
+fn trapezoidal_finishes_series_diode_half_wave() {
+    assert_trapezoidal_stop_with_tied_rectifiers(series_diode_half_wave(7e-3), "C_V", Some(1));
+}
+
+#[test]
+fn trapezoidal_finishes_bridge_with_a_series_diode() {
+    let mut input = capacitor_bridge();
+    input["simulation"] = json!({"timeStep_s":13e-6,"stopTime_s":31e-3});
+    input["parts"]["E"] = json!({"type":"diode","parameters":{}});
+    input["nets"]["pos"][0] = json!("E.k");
+    input["nets"]["link"] = json!(["D1.k", "E.a"]);
+    input["parts"]["CB"]["record"] = json!({"voltage":true});
+    assert_trapezoidal_stop_with_tied_rectifiers(input, "CB_V", None);
+}
+
+#[test]
+#[ignore = "issue #287: the zero-current conducting label must release at line zero"]
+fn trapezoidal_finishes_series_diode_half_wave_after_line_zero() {
+    assert_trapezoidal_stop_with_tied_rectifiers(series_diode_half_wave(35e-3), "C_V", None);
+}
+
+fn assert_trapezoidal_stop_with_tied_rectifiers(
+    mut input: Value,
+    voltage: &str,
+    events: Option<u64>,
+) {
     let end = input["simulation"]["stopTime_s"].as_f64().unwrap();
     let (wave, audit) = measure(Trapezoidal, voltage, &input);
     assert_eq!(wave.rows().last().unwrap()[0], end);
-    assert_eq!(audit.commutation.natural_events, events);
+    if let Some(events) = events {
+        assert_eq!(audit.commutation.natural_events, events);
+    }
     assert!(audit.commutation.unresolved_intervals.is_empty());
     assert_eq!(audit.linear_residual.unmeasured_rows, 0);
     assert!(audit.linear_residual.maximum.unwrap().eta <= 1e-12);
