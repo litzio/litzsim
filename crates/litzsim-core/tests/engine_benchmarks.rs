@@ -1857,6 +1857,14 @@ fn trapezoidal_finishes_series_diode_half_wave_after_line_zero() {
     }
 }
 
+#[test]
+fn trapezoidal_finishes_harmonic_half_wave_after_line_zero() {
+    let mut input = series_diode_half_wave(10e-3);
+    input["simulation"]["timeStep_s"] = json!(20e-6);
+    add_third_harmonic(&mut input);
+    assert_trapezoidal_stop_with_tied_rectifiers(input, "C_V", Some(2));
+}
+
 fn assert_trapezoidal_stop_with_tied_rectifiers(
     mut input: Value,
     voltage: &str,

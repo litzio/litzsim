@@ -390,6 +390,35 @@ impl Trial {
         }
         None
     }
+
+    // Independent phase boxes cannot round a second sine to exact zero at
+    // a common quadrature. Test the rational clock candidate in every
+    // excitation, then require the complete exit equality.
+    fn quadrature_root(&self, form: &Form, estimate: &Q, end: &Q) -> Option<Q> {
+        let turns = |tone: &Tone, h: &Q| {
+            let time = if tone.origin.is_some() {
+                h.clone()
+            } else {
+                &self.start + h
+            };
+            time * q(tone.f) * q(4.)
+        };
+        let tone = self.tones.first()?;
+        let quarter = turns(tone, estimate).round();
+        let mut h = quarter / (q(tone.f) * q(4.));
+        if tone.origin.is_none() {
+            h -= &self.start;
+        }
+        if !h.is_positive()
+            || &h > end
+            || self.tones.iter().any(|tone| !turns(tone, &h).is_integer())
+        {
+            return None;
+        }
+        let range = evaluate(form, &h, &h, &self.box_at(&h, &h, 96));
+        (range.0.is_zero() && range.1.is_zero()).then_some(h)
+    }
+
     fn exit(&self, form: &Form, end: &Q, domain: &[Bounds]) -> Option<bool> {
         let z = Q::zero();
         if form.iter().all(Vec::is_empty) || evaluate(form, &z, end, domain).0.is_positive() {
@@ -589,7 +618,10 @@ pub(super) fn event(
     let width = &end * q(1e-8);
     let a = (&estimate - &width).max(l.clone());
     let b = (&estimate + &width).min(r.clone());
-    if trial.sign(&m, &a)?.is_gt() && !trial.sign(&m, &b)?.is_gt() {
+    if let Some(h) = trial.quadrature_root(&m, &estimate, &end) {
+        l = h.clone();
+        r = h;
+    } else if trial.sign(&m, &a)?.is_gt() && !trial.sign(&m, &b)?.is_gt() {
         l = a;
         r = b;
     }

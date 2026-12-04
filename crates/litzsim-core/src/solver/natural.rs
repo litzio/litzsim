@@ -90,6 +90,7 @@ pub(super) struct Natural<'a> {
     proposed: f64,
     prefix: Option<(f64, SinePrefix)>,
     grid_zero_frequency: Option<f64>,
+    grid_zero_tones: Vec<f64>,
     multi_source_loop: bool,
     locked_phases: BTreeMap<Vec<u64>, Option<Vec<f64>>>,
     ahead: System,
@@ -172,6 +173,17 @@ impl<'a> Natural<'a> {
                 .filter(|_| !dynamic)
                 .map(|f| (f, SinePrefix::default())),
             grid_zero_frequency: frequency.filter(|_| trapezoidal && dynamic),
+            grid_zero_tones: if trapezoidal && dynamic && forced && frequency.is_none() {
+                devices
+                    .iter()
+                    .filter_map(|d| match d.kind {
+                        Kind::Sine(a, f) if a != 0. && f != 0. => Some(f),
+                        _ => None,
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            },
             multi_source_loop,
             locked_phases: Default::default(),
             ahead: System::with_step(size, step),
@@ -821,7 +833,10 @@ impl<'a> Natural<'a> {
         // before the ordinary frozen endpoint can keep the old labels.
         if let Some(upper) = self
             .grid_zero_frequency
-            .and_then(|f| commutation::line_zero_bound(time, next, f))
+            .into_iter()
+            .chain(self.grid_zero_tones.iter().copied())
+            .filter_map(|f| commutation::line_zero_bound(time, next, f))
+            .max_by(f64::total_cmp)
             && self.isolate(devices, size, time, next, upper, None, &mut plan)
         {
             return Ok(plan);
