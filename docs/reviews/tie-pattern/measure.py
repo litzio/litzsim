@@ -41,12 +41,14 @@ def prepare():
 def run(tag, circuit, method, audit, binary="diag", mode=None):
     stamp = datetime.now().astimezone().isoformat(timespec="seconds")
     env = os.environ.copy()
-    for key in ("LITZSIM_257_ROWS", "LITZSIM_257_PHASES", "LITZSIM_COMPARE_TRAPEZOID"):
+    for key in ("LITZSIM_257_ROWS", "LITZSIM_257_PHASES", "LITZSIM_257_CYCLES", "LITZSIM_COMPARE_TRAPEZOID"):
         env.pop(key, None)
     if method == "trap":
         env["LITZSIM_COMPARE_TRAPEZOID"] = "1"
     if mode:
         env[f"LITZSIM_257_{mode}"] = "1"
+    if mode == "CYCLES":
+        env["LITZSIM_257_PHASES"] = "1"
     exe = WORK / (f"{binary}.exe" if binary == "diag" else f"main-{method}.exe")
     source = ROOT / "examples/pfc.litzsim" if circuit == "pfc" else WORK / f"{circuit}.litzsim"
     out = WORK / f"{tag}.litzwave"
@@ -67,10 +69,11 @@ def run(tag, circuit, method, audit, binary="diag", mode=None):
     (WORK / f"{tag}.jsonl").write_bytes(stderr)
     result = dict(tag=tag, stamp=stamp, cpu=cpu, wall=wall, other_cores=(busy-cpu)/wall,
                   audit=report.get("auditStatus"), sha=hashlib.file_digest(out.open("rb"), "sha256").hexdigest())
-    if mode == "PHASES":
+    if mode in ("PHASES", "CYCLES"):
         phases = json.loads(stderr)
         t, cycles = phases["phase_s"], phases["phase_cycles"]
         result['phase_cycles'] = cycles
+        result['solver_thread_cycles'] = report.get('solverThreadCycles')
         result['work_counters'] = (report.get('audit') or {}).get('workCounters')
         result.update({key: t[key] for key in KEYS})
         result["audit_output"] += wall - sum(t.values())
@@ -133,5 +136,9 @@ if __name__ == "__main__":
             compare_dump_rows("dump", tag)
     elif sys.argv[1] == "phases":
         phases()
+    elif sys.argv[1] == "cycles":
+        for circuit in ("buck", "pfc"):
+            for method in ("be", "trap"):
+                run(f"cycles-{circuit}-{method}", circuit, method, False, mode="CYCLES")
     elif sys.argv[1] == "verify":
         verify()

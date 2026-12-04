@@ -46,7 +46,12 @@ impl Run {
         if TIMING.get() {
             CURRENT.set(Phase::Other);
             LAST.set(Some(Instant::now()));
-            LAST_CYCLES.set(super::thread_cycles());
+            LAST_CYCLES.set(
+                std::env::var_os("LITZSIM_257_CYCLES")
+                    .is_some()
+                    .then(super::thread_cycles)
+                    .flatten(),
+            );
         }
         Self
     }
@@ -84,8 +89,10 @@ fn transition(to: Phase) -> Phase {
     if let Some(last) = LAST.replace(Some(now)) {
         TOTALS.with_borrow_mut(|t| t[from as usize] += now - last);
     }
-    let current = super::thread_cycles();
-    if let Some((now, last)) = current.zip(LAST_CYCLES.replace(current)) {
+    if let Some(last) = LAST_CYCLES.get()
+        && let Some(now) = super::thread_cycles()
+    {
+        LAST_CYCLES.set(Some(now));
         CYCLES.with_borrow_mut(|c| c[from as usize] += now.saturating_sub(last));
     }
     from

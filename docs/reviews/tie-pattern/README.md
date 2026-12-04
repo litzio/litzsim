@@ -3,8 +3,8 @@
 Windows x64의 GNU Rust release CLI에서 실행한다. PLECS는 사용하지 않는다.
 `LITZSIM_COMPARE_TRAPEZOID`는 이 진단 브랜치와 기준 사다리꼴 CLI에서
 적분법만 선택한다. `LITZSIM_257_ROWS`는 브리지의 정확 탐색과 출발을,
-`LITZSIM_257_PHASES`는 중첩을 뺀 단계별 벽시계와 #255의 스레드 사이클을 표준 오류에 기록한다.
-두 진단 환경 변수는 따로 켠다. 정확 해의 유리수 값은 파형과 별도로 저장한다.
+`LITZSIM_257_PHASES`는 중첩을 뺀 단계별 벽시계를 표준 오류에 기록한다.
+별도 실행에서 `LITZSIM_257_CYCLES`를 함께 켜면 #255의 스레드 사이클을 단계별로 읽는다. 정확 해의 유리수 값은 파형과 별도로 저장한다.
 
 ```powershell
 $env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-gnu'
@@ -23,6 +23,7 @@ Copy-Item target/diag257-current/trap-build/release/litzsim.exe target/diag257-c
 python -B docs/reviews/tie-pattern/measure.py dump
 python -B docs/reviews/tie-pattern/measure.py repeat-dump
 python -B docs/reviews/tie-pattern/measure.py phases
+python -B docs/reviews/tie-pattern/measure.py cycles
 python -B docs/reviews/tie-pattern/measure.py verify
 python -B docs/reviews/tie-pattern/analyze.py target/diag257-current/dump.jsonl
 ```
