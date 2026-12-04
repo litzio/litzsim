@@ -30,7 +30,7 @@ impl Scalar for Bound {
 }
 
 impl Bound {
-    fn finite(self) -> bool {
+    pub(in crate::solver) fn finite(self) -> bool {
         self.value.is_finite() && self.lo.is_finite() && self.hi.is_finite()
     }
 
@@ -350,7 +350,13 @@ pub(in crate::solver) fn solve(
     if capture_rows {
         system.original_rows.snapshot(&system.matrix, &system.rhs);
     }
-    let mut x = eliminate(matrix, || search.triangular_substitution())?;
+    let mut x = if reduction.is_some() {
+        system
+            .factors
+            .solve_bounded(ds, sample, &matrix.0, search)?
+    } else {
+        eliminate(matrix, || search.triangular_substitution())?
+    };
     for (k, offset) in offsets {
         x[k] = x[k] + offset;
     }
@@ -373,6 +379,15 @@ pub(in crate::solver) fn solve(
 
 #[inline]
 fn forward<const CERTIFY: bool>(rows: &mut [Vec<Bound>]) -> Result<(), usize> {
+    factorize::<CERTIFY>(rows, |_| {}, |_, _, _| {})
+}
+
+#[inline]
+fn factorize<const CERTIFY: bool>(
+    rows: &mut [Vec<Bound>],
+    mut swapped: impl FnMut(usize),
+    mut eliminated: impl FnMut(usize, usize, Bound),
+) -> Result<(), usize> {
     let n = rows.len();
     for k in 0..n {
         let pivot = (k..n)
@@ -385,16 +400,18 @@ fn forward<const CERTIFY: bool>(rows: &mut [Vec<Bound>]) -> Result<(), usize> {
             })
             .unwrap();
         rows.swap(pivot, k);
+        swapped(pivot);
         let (done, rest) = rows.split_at_mut(k + 1);
         let upper = &done[k];
         if upper[k].crosses_zero() {
             return Err(k);
         }
-        for row in rest {
+        for (i, row) in rest.iter_mut().enumerate() {
             if row[k].zero() {
                 continue;
             }
             let factor = row[k] / upper[k];
+            eliminated(k, k + 1 + i, factor);
             if CERTIFY && !factor.finite() {
                 return Err(k);
             }
@@ -412,19 +429,19 @@ fn forward<const CERTIFY: bool>(rows: &mut [Vec<Bound>]) -> Result<(), usize> {
 #[inline]
 fn substitute<const CERTIFY: bool>(rows: &[Vec<Bound>], rhs: usize) -> Result<Vec<Bound>, usize> {
     let mut x = vec![Bound::default(); rows.len()];
-    substitute_into::<CERTIFY>(rows, rhs, &mut x)?;
+    substitute_into::<CERTIFY>(rows, |i| rows[i][rhs], &mut x)?;
     Ok(x)
 }
 
 #[inline]
 fn substitute_into<const CERTIFY: bool>(
     rows: &[Vec<Bound>],
-    rhs: usize,
+    rhs: impl Fn(usize) -> Bound,
     x: &mut [Bound],
 ) -> Result<(), usize> {
     let n = rows.len();
     for (i, row) in rows.iter().enumerate().rev() {
-        let mut b = row[rhs];
+        let mut b = rhs(i);
         for (c, v) in row[i + 1..n].iter().zip(&x[i + 1..]) {
             b = b + -(*c * *v);
             if CERTIFY && !b.finite() {
@@ -443,6 +460,46 @@ fn eliminate(mut matrix: Equations, substituting: impl FnOnce()) -> Result<Vec<B
     forward::<false>(&mut matrix.0)?;
     substituting();
     substitute::<false>(&matrix.0, matrix.0.len())
+}
+
+pub(in crate::solver) struct BoundedFactors {
+    upper: Vec<Vec<Bound>>,
+    pivots: Vec<usize>,
+    lower: Vec<Vec<(usize, Bound)>>,
+}
+
+impl BoundedFactors {
+    pub(in crate::solver) fn build(rows: &[Vec<Bound>]) -> Result<Self, usize> {
+        let n = rows.len();
+        let mut upper: Vec<_> = rows.iter().map(|r| r[..n].to_vec()).collect();
+        let mut pivots = Vec::with_capacity(n);
+        let mut lower = vec![vec![]; n];
+        factorize::<false>(
+            &mut upper,
+            |pivot| pivots.push(pivot),
+            |column, row, factor| lower[column].push((row, factor)),
+        )?;
+        Ok(Self {
+            upper,
+            pivots,
+            lower,
+        })
+    }
+
+    pub(in crate::solver) fn apply(&self, rows: &[Vec<Bound>]) -> Result<Vec<Bound>, usize> {
+        let n = rows.len();
+        let mut rhs: Vec<_> = rows.iter().map(|row| row[n]).collect();
+        for (k, (&pivot, updates)) in self.pivots.iter().zip(&self.lower).enumerate() {
+            rhs.swap(k, pivot);
+            let value = rhs[k];
+            for &(i, factor) in updates {
+                rhs[i] = rhs[i] + -(factor * value);
+            }
+        }
+        let mut x = vec![Bound::default(); n];
+        substitute_into::<false>(&self.upper, |i| rhs[i], &mut x)?;
+        Ok(x)
+    }
 }
 
 pub(in crate::solver) fn solve_enclosed(matrix: Vec<Vec<Bound>>) -> Option<Vec<Bound>> {
@@ -501,7 +558,7 @@ pub(in crate::solver) fn strict_over_step(
     workspace.solution.resize(n, Bound::default());
     let safe = assembled
         && forward::<false>(&mut matrix.0).is_ok()
-        && substitute_into::<false>(&matrix.0, n, &mut workspace.solution).is_ok()
+        && substitute_into::<false>(&matrix.0, |i| matrix.0[i][n], &mut workspace.solution).is_ok()
         && strict(ds, std::iter::empty(), &workspace.solution, 0.);
     workspace.rows = matrix.0;
     safe

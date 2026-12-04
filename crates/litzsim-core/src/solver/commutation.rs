@@ -14,7 +14,7 @@ mod departure;
 mod trapezoidal_root;
 pub(super) use departure::departure;
 pub(super) use trapezoidal_root::{
-    PencilCache, common_endpoint, dc_prefix, keeps_multitone_interval, locked_witnesses,
+    PencilCache, RootCache, common_endpoint, dc_prefix, keeps_multitone_interval, locked_witnesses,
     trapezoidal_event,
 };
 

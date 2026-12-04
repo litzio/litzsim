@@ -8,7 +8,7 @@ use crate::solver::{dependent::Reduction, rectifiers};
 type Polynomial = Row;
 type Form = Vec<Polynomial>;
 
-fn sin_range(turns: &Q, bits: usize) -> Bounds {
+pub(super) fn sin_range(turns: &Q, bits: usize) -> Bounds {
     let t = turns - turns.floor();
     let u = if t <= q(0.25) {
         t

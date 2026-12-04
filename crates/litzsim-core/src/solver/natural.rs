@@ -71,6 +71,7 @@ pub(super) struct Natural<'a> {
     tie_series: right_limit::Cache,
     use_event_rows_for_linear: bool,
     root_trials: super::reduced::Cache,
+    root_models: commutation::RootCache,
     dc_sweep: Option<super::cutsets::bounds::DcSweep>,
     sweep_workspace: super::cutsets::bounds::SweepWorkspace,
     trapezoidal: bool,
@@ -153,6 +154,7 @@ impl<'a> Natural<'a> {
             tie_series: Default::default(),
             use_event_rows_for_linear: false,
             root_trials: Default::default(),
+            root_models: Default::default(),
             dc_sweep: (dynamic && !forced)
                 .then(|| super::cutsets::bounds::DcSweep::new(devices, step, trapezoidal)),
             sweep_workspace: Default::default(),
@@ -1250,7 +1252,7 @@ impl<'a> Natural<'a> {
             &mut self.instant_solver,
             &mut self.work,
             &mut self.pencil_cache,
-            &mut self.root_trials,
+            &mut self.root_models,
         ) else {
             return false;
         };
