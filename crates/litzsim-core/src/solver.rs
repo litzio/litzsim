@@ -1092,7 +1092,7 @@ struct EdgeSearch<'a> {
     system: System,
     differences: Vec<f64>,
     subdivision_differences: [Vec<f64>; NONLINEAR_SUBDIVISIONS],
-    trapezoidal: bool,
+    shared_brackets: bool,
     root_models: commutation::RootCache,
     curves: Vec<commutation::Curve>,
     certified: Vec<((usize, usize), f64, f64, f64)>,
@@ -1115,7 +1115,7 @@ impl<'a> EdgeSearch<'a> {
             },
             subdivision_differences: Default::default(),
             differences: vec![0.0; control.comparator_outputs().len()],
-            trapezoidal,
+            shared_brackets: trapezoidal && control.independent_comparators(),
             root_models: Default::default(),
             curves: Vec::new(),
             certified: Vec::new(),
@@ -1365,7 +1365,7 @@ impl<'a> EdgeSearch<'a> {
                     before = after;
                     continue;
                 }
-                if self.trapezoidal
+                if self.shared_brackets
                     && physical
                     && accepted.event.is_none()
                     && self.system.rectifiers.as_ref().is_some_and(Vec::is_empty)

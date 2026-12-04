@@ -454,6 +454,7 @@ pub(super) struct Control<'a> {
     physical_sources: Vec<usize>,
     observation_sources: Vec<usize>,
     comparator_paths: BTreeMap<usize, Vec<usize>>,
+    independent_comparators: bool,
     trial_inputs: Vec<bool>,
     drives_power: Vec<bool>,
     observer_comparators: bool,
@@ -643,6 +644,23 @@ impl<'a> Control<'a> {
                 matches!(block.equation, Equation::Comparator).then_some(index)
             })
             .collect();
+        // Every comparator participates in the bracket proof, including
+        // recorded outputs. Start at their input drivers so a comparator is
+        // reached only by a real dependency, including through held values
+        // and PWM clock references. The union of the ancestor closures is
+        // enough to decide if any comparator output can affect these inputs.
+        let mut bracket_inputs = vec![false; blocks.len()];
+        for &output in &comparators {
+            for &driver in blocks[output]
+                .inputs
+                .iter()
+                .chain(clock_inputs[output].iter())
+            {
+                bracket_inputs[driver] = true;
+            }
+        }
+        include_inputs(&mut bracket_inputs, true);
+        let independent_comparators = !comparators.iter().any(|&i| bracket_inputs[i]);
         // Follow continuous inputs through operators. A held input changes at
         // its own clock, not at every change of the signal being sampled.
         let mut comparator_paths: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
@@ -761,6 +779,7 @@ impl<'a> Control<'a> {
             physical_sources,
             observation_sources,
             comparator_paths,
+            independent_comparators,
             trial_inputs: ancestors,
             nonlinear_search,
             initial_probe_scale: circuit
@@ -1405,6 +1424,10 @@ impl<'a> Control<'a> {
 
     pub(super) fn comparator_outputs(&self) -> &[usize] {
         &self.comparators
+    }
+
+    pub(super) fn independent_comparators(&self) -> bool {
+        self.independent_comparators
     }
 
     pub(super) fn nonlinear_search(&self, output: usize) -> bool {
