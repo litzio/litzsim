@@ -2714,6 +2714,12 @@ fn capacitor_bridge_certifies_the_grid_coincident_line_zeros() {
     input["parts"]["D3"]["record"] = json!({"voltage":true,"current":true});
     input["parts"]["CB"]["record"] = json!({"voltage":true,"current":true});
     let (wave, audit) = measure(Trapezoidal, "capacitor bridge grid zeros", &input);
+    use litzsim_core::solver::TieCut;
+    // The structural path must run in both stages. Conservation and the
+    // recorded rail swap below still hold when event steps are delegated.
+    assert!(audit.mode_search.positive_step.tie_cut[&TieCut::Certified] > 15_000);
+    assert!(audit.commutation.work.tie_cut[&TieCut::Certified] > 15_000);
+    assert!(audit.mode_search.positive_step.tie_cut[&TieCut::EventHistory] > 0);
     let c = audit.commutation;
     assert!(c.unresolved_intervals.is_empty());
     // 20 extinctions, 19 subsequent charging pulses, and 20 half-turns

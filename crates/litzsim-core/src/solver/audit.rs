@@ -147,6 +147,8 @@ pub struct CommutationWork {
     pub departure: Work,
     /// Confirming an endpoint that stays inside the tie band.
     pub tie_check: Work,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tie_cut: BTreeMap<TieCut, u64>,
 }
 
 #[derive(Debug, Default, Clone, Copy, Serialize, Deserialize)]
@@ -265,6 +267,9 @@ impl CommutationWork {
         self.remainder.add(&other.remainder);
         self.departure.add(&other.departure);
         self.tie_check.add(&other.tie_check);
+        for (reason, calls) in &other.tie_cut {
+            *self.tie_cut.entry(*reason).or_default() += calls;
+        }
         *other = Self::new(other.root_search.thread_cycles.map(|_| 0));
     }
 }
@@ -358,6 +363,19 @@ pub struct SearchTotals {
     pub exact_cache_reuses: u64,
     pub outcomes: BTreeMap<SearchOutcome, u64>,
     pub exact_time_s: f64,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tie_cut: BTreeMap<TieCut, u64>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TieCut {
+    Certified,
+    NoCut,
+    Representative,
+    Margin,
+    Unsupported,
+    EventHistory,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
@@ -930,6 +948,38 @@ pub(super) struct Search<'a> {
 }
 
 impl<'a> Search<'a> {
+    pub(super) fn is_positive_step(&self) -> bool {
+        self.phase == Phase::PositiveStep
+    }
+
+    pub(super) fn tie_cut(&mut self, result: TieCut) {
+        if let Some(audit) = &mut self.collector {
+            *audit
+                .mode_search
+                .positive_step
+                .tie_cut
+                .entry(result)
+                .or_default() += 1;
+        }
+    }
+
+    pub(super) fn accept_tie_cut(
+        &mut self,
+        devices: &[Device<'_>],
+        sample: Sample,
+        rows: Option<ExactRows>,
+        x: &[f64],
+        ties: usize,
+    ) {
+        self.ties(ties);
+        self.tie_cut(TieCut::Certified);
+        if let Some(audit) = &mut self.collector {
+            audit
+                .linear
+                .record(false, |linear| linear.exact(devices, sample, rows, x));
+        }
+    }
+
     pub(super) fn new(mut collector: Option<&'a mut Collector>, phase: Phase) -> Self {
         // A new candidate for the timeline supersedes any pending observation.
         // Trials count as search work without touching the pending sample.
