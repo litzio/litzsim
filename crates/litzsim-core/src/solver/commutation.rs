@@ -546,21 +546,24 @@ fn half_wave_interval(
     bits: usize,
 ) -> (num_bigint::BigInt, num_bigint::BigInt, num_bigint::BigInt) {
     use num_bigint::BigInt;
-    let half = q(0.5);
-    let mut angle = &half - u * q(2.0);
+    // A dyadic turn only needs doubling, reflection and comparison.
+    // Work over the fixed denominator to retain the exact half-angle sequence.
+    let half = u.denom();
+    let one = half << 1usize;
+    let mut angle = half - (u.numer() << 2usize);
     let mut negative = Vec::new();
-    while !angle.is_zero() && !angle.is_one() && angle != half {
-        negative.push(angle > half);
-        angle = if angle > half {
-            Q::one() - angle
-        } else {
-            angle
-        } * q(2.0);
+    while !angle.is_zero() && angle != one && angle != *half {
+        let reflected = angle > *half;
+        negative.push(reflected);
+        if reflected {
+            angle = &one - angle;
+        }
+        angle <<= 1usize;
     }
     let scale: BigInt = BigInt::one() << bits;
-    let mut low = if angle == half {
+    let mut low = if angle == *half {
         BigInt::zero()
-    } else if angle.is_one() {
+    } else if angle == one {
         -&scale
     } else {
         scale.clone()

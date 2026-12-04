@@ -389,7 +389,7 @@ struct CachedMode {
     transfer: Result<Transfer, Delegate>,
     // Index of the one rectifier whose label exact search changed.
     neighbor: Option<usize>,
-    // Label flips from the last certified tie for this entry mode.
+    // Label flips from the last certified exact search for this entry mode.
     exact_neighbor: Vec<usize>,
 }
 
@@ -613,7 +613,11 @@ impl TrapezoidalInstant {
                     .as_ref()
                     .map(|_| devices.iter().map(|d| d.conducting).collect::<Vec<_>>());
                 delegating();
-                let tie_key = (reason == Delegate::Margin).then(|| mode_key(devices));
+                // Event controls often enter with the same incompatible seed.
+                // The exact search rechecks the cached labels and still
+                // enumerates the remaining ties in canonical order.
+                let tie_key =
+                    (event.is_some() || reason == Delegate::Margin).then(|| mode_key(devices));
                 let tie_mode = tie_key.as_ref().and_then(|key| self.modes.get_mut(key));
                 let tie_entry = tie_mode
                     .as_ref()

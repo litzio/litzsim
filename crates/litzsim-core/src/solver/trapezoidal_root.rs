@@ -15,7 +15,10 @@ pub(in crate::solver) use multitone::{
 };
 
 fn value(p: &[Q], x: &Q) -> Q {
-    p.iter().rev().fold(Q::zero(), |y, a| y * x + a)
+    let Some((last, rest)) = p.split_last() else {
+        return Q::zero();
+    };
+    rest.iter().rev().fold(last.clone(), |y, a| y * x + a)
 }
 
 fn trim(p: &mut Row) {
@@ -26,8 +29,11 @@ fn trim(p: &mut Row) {
 
 // Rational interval Horner evaluation for 0 <= lo <= hi.
 fn bounds(p: &[Q], lo: &Q, hi: &Q) -> (Q, Q) {
-    let (mut l, mut u) = (Q::zero(), Q::zero());
-    for a in p.iter().rev() {
+    let Some((last, rest)) = p.split_last() else {
+        return (Q::zero(), Q::zero());
+    };
+    let (mut l, mut u) = (last.clone(), last.clone());
+    for a in rest.iter().rev() {
         l = &l * if l.is_negative() { hi } else { lo } + a;
         u = &u * if u.is_negative() { lo } else { hi } + a;
     }
@@ -81,38 +87,98 @@ fn convolution(a: &Row, b: &Row) -> Row {
         return vec![];
     }
     let mut out = vec![Q::zero(); a.len() + b.len() - 1];
-    for (j, x) in a.iter().enumerate() {
-        for (k, y) in b.iter().enumerate() {
+    for (j, x) in a.iter().enumerate().filter(|(_, x)| !x.is_zero()) {
+        for (k, y) in b.iter().enumerate().filter(|(_, y)| !y.is_zero()) {
             out[j + k] += x * y;
         }
     }
     out
 }
 
-fn sine_cmp(turns: &Q, target: &Q) -> std::cmp::Ordering {
+// Fixed-point enclosure of sin(2*pi*u) for a folded turn in [-1/4, 1/4].
+// The half-angle comparison resolves signs inside this enclosure.
+fn sine_enclosure(u: &Q) -> Bounds {
+    use num_bigint::BigInt;
+    use std::sync::LazyLock;
+    const BITS: usize = 128;
+    // Floor(2*pi*2^128).
+    static TAU_SCALED: LazyLock<BigInt> =
+        LazyLock::new(|| BigInt::parse_bytes(b"6487ED5110B4611A62633145C06E0E689", 16).unwrap());
+    let scale = BigInt::one() << BITS;
+    let t = u.abs();
+    let cosine = t > q(0.125);
+    let t = if cosine { q(0.25) - t } else { t };
+    let x = t.numer() * &*TAU_SCALED / t.denom();
+    let x2 = (&x * &x) >> BITS;
+    let mut term = if cosine { scale.clone() } else { x };
+    let mut sum = term.clone();
+    for k in 1..=20 {
+        let degree = if cosine { 2 * k } else { 2 * k + 1 };
+        term = ((term * &x2) >> BITS) / (degree * (degree - 1));
+        if k % 2 == 1 {
+            sum -= &term;
+        } else {
+            sum += &term;
+        }
+    }
+    // Argument error is <2 units. Truncating x^2 costs <1 unit,
+    // so each Taylor term has error <2 units by the recurrence
+    // (x^2 < 0.64 and the divisor is at least 2). The alternating
+    // remainder at x <= pi/4 is <1 unit after degree 40/41.
+    if u.is_negative() {
+        sum = -sum;
+    }
+    (Q::new(&sum - 64, scale.clone()), Q::new(sum + 64, scale))
+}
+
+fn fold_turn(turns: &Q) -> Q {
     let t = turns - turns.floor();
     if t <= q(0.25) {
-        half_wave_cmp(&t, target)
+        t
     } else if t < q(0.75) {
-        half_wave_cmp(&(q(0.5) - t), target)
+        q(0.5) - t
     } else {
-        half_wave_cmp(&(t - Q::one()), target)
+        t - Q::one()
     }
 }
 
-fn sine_bounds(turns: &Q) -> Bounds {
-    // A libm estimate only seeds the bounds. The dyadic half-angle
-    // comparison verifies both ends against the actual phase.
-    let angle = float(&(turns - turns.floor())) * TAU;
-    let estimate = q(angle.sin());
-    let mut width = q(1e-14);
-    loop {
-        let (l, r) = (&estimate - &width, &estimate + &width);
-        if !sine_cmp(turns, &l).is_lt() && !sine_cmp(turns, &r).is_gt() {
-            return (l, r);
+#[cfg(test)]
+#[test]
+fn fixed_point_phase_encloses_half_angle_reference() {
+    for u in [
+        0.,
+        1e-20,
+        0.125_f64.next_down(),
+        0.125,
+        0.125_f64.next_up(),
+        0.25_f64.next_down(),
+        0.25,
+    ] {
+        for u in [q(u), q(-u)] {
+            let (lo, hi) = sine_enclosure(&u);
+            // Near zero, the last square root magnifies the reference
+            // interval. Use enough precision for the small-angle case.
+            let (a, b, scale) = half_wave_interval(&u, 256);
+            assert!(
+                lo <= Q::new(a, scale.clone()) && Q::new(b, scale) <= hi,
+                "{u}"
+            );
         }
-        width *= q(2.);
     }
+}
+
+fn sine_cmp(turns: &Q, target: &Q) -> std::cmp::Ordering {
+    let u = fold_turn(turns);
+    if !target.is_zero() {
+        let (lo, hi) = sine_enclosure(&u);
+        if lo > *target {
+            return std::cmp::Ordering::Greater;
+        }
+        if hi < *target {
+            return std::cmp::Ordering::Less;
+        }
+    }
+    half_wave_cmp(&u, target)
 }
 
 struct Phase {
@@ -139,7 +205,10 @@ impl Phase {
                 spread((c.clone(), c.clone())),
             )
         } else {
-            (spread(sine_bounds(&t)), spread(sine_bounds(&(t + q(0.25)))))
+            (
+                spread(sine_enclosure(&fold_turn(&t))),
+                spread(sine_enclosure(&fold_turn(&(t + q(0.25))))),
+            )
         };
         let rate = product(cosine, (q(6.28) * &f, q(6.29) * &f));
         Self {
@@ -210,7 +279,7 @@ impl Margin {
         let estimate = |h: &Q| {
             let (lower, upper) = match &phase.anchor {
                 Some((s, c)) => Phase::rotated_bounds(s, c, &(h * &phase.f), 112),
-                None => multitone::sin_range(&((&phase.start + h) * &phase.f), 112),
+                None => sine_enclosure(&fold_turn(&((&phase.start + h) * &phase.f))),
             };
             value(&self.dc, h) + value(&self.gain, h) * (lower + upper) / q(2.)
         };

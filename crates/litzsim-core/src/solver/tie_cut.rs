@@ -208,6 +208,13 @@ pub(super) struct Cut {
 }
 
 impl Cut {
+    pub(super) fn stamp_gradient(&self, row: &mut [Q]) {
+        let sign = Q::raw(if self.up { 1. } else { -1. });
+        for &i in &self.nodes {
+            row[i] = sign.clone();
+        }
+    }
+
     pub(super) fn gradient<'a>(&self, voltage: impl Fn(usize) -> &'a Q) -> Q {
         let sum: Q = self.nodes.iter().map(|&i| voltage(i)).sum();
         if self.up { sum } else { -sum }

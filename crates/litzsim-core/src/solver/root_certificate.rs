@@ -6,6 +6,7 @@ use crate::solver::{
     constitutive::Scalar,
     cutsets::{Cuts, bounds::Bound},
     dependent::Reduction,
+    tie_cut,
 };
 use std::collections::VecDeque;
 
@@ -113,7 +114,7 @@ impl Cache {
         let radius = 0.48 * ROOT_TIME_TOLERANCE;
         let (l, r) = (h - radius, h + radius);
         let m = &margins[i];
-        if plan.margins[i].tied {
+        if plan.margins[i].tied && !plan.single_voltage_coordinate {
             return Err(Delegation::Tie);
         }
         if !(0. < l
@@ -147,10 +148,21 @@ impl Cache {
         {
             return Err(Delegation::Order);
         }
-        // A structural zero cannot precede the exit, but it is still a
-        // tied label at the boundary. Preserve the exact path's enclosing
-        // control states for selecting that label and its representative.
-        if plan.margins.iter().any(|m| m.zero) {
+        // A conducting cut can lose its minimum-norm representative while
+        // its current stays zero. Prove the cut gradients through the far
+        // side of the bracket before accepting an ordinary margin's exit.
+        if plan
+            .cuts
+            .iter()
+            .any(|(_, form)| !bind(form, &inputs).keeps(&phases, r))
+        {
+            return Err(Delegation::Order);
+        }
+        // In a single-coordinate affine pencil, a zero transfer is a
+        // structural identity and a proportional transfer has the same exit.
+        // Recovery verifies both equalities before the exact right limit
+        // chooses the representative. Keep enclosing controls for other ties.
+        if !plan.single_voltage_coordinate && plan.margins.iter().any(|m| m.zero) {
             return Err(Delegation::Tie);
         }
         let exit = plan.margins[i].exit;
@@ -242,6 +254,11 @@ struct Plan {
     inputs: Vec<Input>,
     det: Vec<Bound>,
     margins: Vec<Transfer>,
+    cuts: Vec<(tie_cut::Cut, Vec<Vec<Bound>>)>,
+    // One voltage history and one source value, with no differentiated
+    // voltage constraints. Recovery checks the rank after imposing the exit
+    // equality in place of the source coordinate.
+    single_voltage_coordinate: bool,
 }
 
 struct Transfer {
@@ -256,21 +273,25 @@ struct Transfer {
 
 impl Transfer {
     fn bind(&self, inputs: &[Bound]) -> MarginForm {
-        let mut form = vec![vec![]; 1 + self.coefficients[0].len() - inputs.len()];
-        for row in &self.coefficients {
-            let dc = inputs
-                .iter()
-                .zip(row)
-                .fold(Bound::raw(0.), |s, (&v, &c)| s + v * c);
-            for (p, coefficient) in form
-                .iter_mut()
-                .zip(std::iter::once(dc).chain(row[inputs.len()..].iter().copied()))
-            {
-                p.push(coefficient);
-            }
-        }
-        MarginForm(form)
+        bind(&self.coefficients, inputs)
     }
+}
+
+fn bind(coefficients: &[Vec<Bound>], inputs: &[Bound]) -> MarginForm {
+    let mut form = vec![vec![]; 1 + coefficients[0].len() - inputs.len()];
+    for row in coefficients {
+        let dc = inputs
+            .iter()
+            .zip(row)
+            .fold(Bound::raw(0.), |s, (&v, &c)| s + v * c);
+        for (p, coefficient) in form
+            .iter_mut()
+            .zip(std::iter::once(dc).chain(row[inputs.len()..].iter().copied()))
+        {
+            p.push(coefficient);
+        }
+    }
+    MarginForm(form)
 }
 
 fn exit_row(d: &Device, width: usize) -> Row {
@@ -332,8 +353,16 @@ impl Plan {
             .map(|&f| phase_rows(ds, n, &reduction, differentiated, f))
             .collect();
         let mut det = vec![Q::zero(); count];
-        let mut forms = vec![vec![vec![Q::zero(); width]; count]; exits.len()];
-        let exits_rows: Vec<_> = exits.iter().map(|&i| exit_row(&ds[i], n)).collect();
+        // Include every conducting cut for the interval check. Keeping cuts
+        // even when a blocking inequality forbids translation is conservative.
+        let cuts = tie_cut::positive_step_cuts(ds, |i| ds[i].conducting);
+        let mut exits_rows: Vec<_> = exits.iter().map(|&i| exit_row(&ds[i], n)).collect();
+        for cut in &cuts {
+            let mut row = vec![Q::zero(); n];
+            cut.stamp_gradient(&mut row);
+            exits_rows.push(row);
+        }
+        let mut forms = vec![vec![vec![Q::zero(); width]; count]; exits_rows.len()];
         for k in 1..=count {
             let sample = Sample::step(k as f64, 0.);
             let mut matrix = rows(ds, n, sample);
@@ -376,7 +405,7 @@ impl Plan {
             // Solve the transposed equations for margin functionals only.
             // Multiplying each functional by the symbolic RHS gives every
             // input's margin numerator at this interpolation point.
-            let mut basis = vec![None; n + exits.len()];
+            let mut basis = vec![None; n + exits_rows.len()];
             work.exact_solves += 1;
             for j in 0..n {
                 let row = matrix
@@ -416,6 +445,18 @@ impl Plan {
             .map(|v| enclosing(&(v * &sign)))
             .collect();
         let mut surfaces = Vec::new();
+        let cuts: Vec<_> = cuts
+            .into_iter()
+            .zip(forms.split_off(exits.len()))
+            .filter(|(_, form)| form.iter().flatten().any(|v| !v.is_zero()))
+            .map(|(cut, form)| {
+                let coefficients: Vec<Vec<_>> = form
+                    .iter()
+                    .map(|row| row.iter().map(|c| enclosing(&(c * &sign))).collect())
+                    .collect();
+                (cut, coefficients)
+            })
+            .collect();
         let mut margins: Vec<_> = exits
             .into_iter()
             .zip(forms)
@@ -479,17 +520,22 @@ impl Plan {
         if det
             .iter()
             .chain(margins.iter().flat_map(|m| m.coefficients.iter().flatten()))
+            .chain(cuts.iter().flat_map(|(_, form)| form.iter().flatten()))
             .any(|b| !b.finite())
         {
             return None;
         }
+        let single_voltage_coordinate =
+            storage == 1 && windings.is_empty() && reduction.rank() == 0 && frequencies.len() == 1;
         Some(Self {
+            single_voltage_coordinate,
             reduction,
             frequencies,
             phase_rhs,
             inputs,
             det,
             margins,
+            cuts,
         })
     }
 
@@ -606,9 +652,13 @@ impl Plan {
         let values: Vec<_> = left.iter().map(float).collect();
         if !values.iter().all(|v| v.is_finite())
             || !margin(&ds[exit], &left).is_zero()
+            || self
+                .cuts
+                .iter()
+                .any(|(cut, _)| cut.gradient(|i| &left[i]).is_negative())
             || self.margins.iter().any(|m| {
                 let g = margin(&ds[m.exit], &left);
-                if m.surface == transfer.surface {
+                if m.zero || m.surface == transfer.surface {
                     !g.is_zero()
                 } else {
                     !g.is_positive()
@@ -731,7 +781,7 @@ impl Phases {
                 return None;
             }
             let pair = [turns.clone(), turns + q(0.25)].map(|t| {
-                let (lo, hi) = sin_range(&t, 112);
+                let (lo, hi) = sine_enclosure(&fold_turn(&t));
                 span(enclosing(&lo).lo, enclosing(&hi).hi)
             });
             phases.push((pair, w));
