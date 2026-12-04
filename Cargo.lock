@@ -111,6 +111,7 @@ dependencies = [
  "litzsim-core",
  "nalgebra",
  "num-bigint",
+ "num-integer",
  "num-rational",
  "num-traits",
  "schemars",

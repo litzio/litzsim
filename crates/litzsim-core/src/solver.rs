@@ -2441,6 +2441,7 @@ struct System {
     seeded: bool,
     /// Exact candidate that the planner already computed for the next solve.
     prepared: Option<right_limit::Prepared>,
+    instant_series: Option<right_limit::Cache>,
     remainder_rows: Option<commutation::RemainderRows>,
     /// The last accepted solve took its values from the exact rows.
     exact: bool,
@@ -2612,6 +2613,7 @@ impl System {
             confirmed: false,
             seeded: false,
             prepared: None,
+            instant_series: None,
             remainder_rows: None,
             exact: false,
             matrix: vec![vec![0.0; size]; size],

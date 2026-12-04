@@ -382,6 +382,7 @@ impl TrialTransfer {
 #[derive(Default)]
 pub(in crate::solver) struct TrapezoidalInstant {
     modes: BTreeMap<Vec<u64>, CachedMode>,
+    series: super::Cache,
 }
 
 struct CachedMode {
@@ -620,7 +621,15 @@ impl TrapezoidalInstant {
                 let hint = tie_mode
                     .as_ref()
                     .map_or(&[][..], |mode| &mode.exact_neighbor);
-                let solution = exact_solution(devices, n, sample, event, visits, hint)?;
+                let solution = exact_solution(
+                    devices,
+                    n,
+                    sample,
+                    event,
+                    visits,
+                    hint,
+                    Some(&mut self.series),
+                )?;
                 if let Some(row) = audit::ExactRows::instant(devices, n, sample, event)
                     .uncertified_row(&solution.values)
                 {
@@ -677,11 +686,14 @@ fn exact_solution(
     event: Option<&crate::solver::commutation::Root>,
     visits: &mut u64,
     hint: &[usize],
+    cache: Option<&mut super::Cache>,
 ) -> Result<Solution, crate::solver::Error> {
     use crate::solver::{audit, mode_search, rectifiers};
     let groups = rectifiers::groups(devices);
     let mut reduced = rectifiers::reduce(devices, &groups);
     let mut system = System::new(n);
+    let mut cache = cache;
+    system.instant_series = cache.as_deref_mut().map(std::mem::take);
     system.contracted_nodes = groups
         .iter()
         .flat_map(rectifiers::Group::interior_nodes)
@@ -702,6 +714,9 @@ fn exact_solution(
         event,
     );
     *visits += search.visits();
+    if let Some(cache) = cache {
+        *cache = system.instant_series.take().unwrap();
+    }
     let series = series?;
     let y = &series[0];
     let mut slopes = Vec::new();
@@ -833,7 +848,8 @@ pub(in crate::solver) mod comparison {
                 .unwrap();
             c.elapsed += start.elapsed();
             let start = Instant::now();
-            let b = exact_solution(&mut reference_mode, n, sample, event, &mut 0, &[]).unwrap();
+            let b =
+                exact_solution(&mut reference_mode, n, sample, event, &mut 0, &[], None).unwrap();
             c.reference += start.elapsed();
             *c.counts.entry(reason).or_default() += 1;
             assert!(
