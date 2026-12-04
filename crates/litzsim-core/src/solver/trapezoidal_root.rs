@@ -5,6 +5,7 @@ use super::*;
 use crate::solver::right_limit::instant::TrapezoidalInstant;
 #[path = "multitone.rs"]
 mod multitone;
+pub(in crate::solver) use multitone::PencilCache;
 pub(in crate::solver) use multitone::{
     common_endpoint, keeps_multitone_interval, locked_witnesses,
 };
@@ -55,8 +56,9 @@ impl Response {
         n: usize,
         origin: Option<&Root>,
         work: &mut Work,
+        cache: &mut PencilCache,
     ) -> Option<Self> {
-        multitone::single_response(ds, n, origin, work)
+        multitone::single_response(ds, n, origin, work, cache)
     }
 }
 
@@ -309,6 +311,7 @@ fn event(
     end: f64,
     origin: Option<&Root>,
     work: &mut Work,
+    cache: &mut PencilCache,
 ) -> Option<Isolated> {
     let frequencies = frequencies(ds);
     if frequencies.len() > 1
@@ -319,7 +322,7 @@ fn event(
     let frequency = frequencies.first().copied();
     let end = q(end) - q(start);
 
-    let model = Response::interpolate(ds, n, origin, work)?;
+    let model = Response::interpolate(ds, n, origin, work, cache)?;
     let rank = model.det.iter().position(|x| !x.is_zero())?;
     if !bounds(&model.det[rank..], &Q::zero(), &end).0.is_positive() {
         return None;
@@ -627,6 +630,7 @@ pub(in crate::solver) fn trapezoidal_event(
     origin: Option<&Root>,
     solver: &mut TrapezoidalInstant,
     work: &mut CommutationWork,
+    cache: &mut PencilCache,
 ) -> Option<Root> {
     let Isolated {
         mut root,
@@ -635,7 +639,7 @@ pub(in crate::solver) fn trapezoidal_event(
         phase_controls,
     } = work
         .root_search
-        .timed(|w| event(ds, n, start, end, origin, w))?;
+        .timed(|w| event(ds, n, start, end, origin, w, cache))?;
     let mut mode = ds.to_vec();
     mode[exit].conducting = !mode[exit].conducting;
     // The projected rows preserve the event equality at every control

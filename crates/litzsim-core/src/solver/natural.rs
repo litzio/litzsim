@@ -67,6 +67,8 @@ struct Split {
 
 pub(super) struct Natural<'a> {
     instant_solver: right_limit::instant::TrapezoidalInstant,
+    pencil_cache: commutation::PencilCache,
+    audit_event_step: bool,
     trapezoidal: bool,
     dynamic: bool,
     cache: commutation::EventCache,
@@ -133,6 +135,8 @@ impl<'a> Natural<'a> {
             trapezoidal,
             dynamic,
             instant_solver: Default::default(),
+            pencil_cache: Default::default(),
+            audit_event_step: false,
             cache: commutation::EventCache::new(trapezoidal),
             arrival: Arrival::Complementarity,
             events: Vec::new(),
@@ -293,12 +297,16 @@ impl<'a> Natural<'a> {
                 }
                 first.restore_left(devices, system);
                 if let Some(a) = audit {
-                    a.observe_instant(
-                        devices,
-                        &system.rhs,
-                        Some(first),
-                        Sample::step(sample.time, sample.time),
-                    );
+                    if self.audit_event_step {
+                        first.observe_positive_step(a, devices, sample, &system.rhs);
+                    } else {
+                        a.observe_instant(
+                            devices,
+                            &system.rhs,
+                            Some(first),
+                            Sample::step(sample.time, sample.time),
+                        );
+                    }
                     for e in &self.events {
                         a.event(e, sample.time != self.proposed);
                     }
@@ -596,6 +604,7 @@ impl<'a> Natural<'a> {
         self.ahead.remainder_rows = None;
         self.kept = false;
         self.proposed = next;
+        self.audit_event_step = false;
         self.unresolved = false;
         let mut plan = Plan {
             time: next,
@@ -1040,6 +1049,7 @@ impl<'a> Natural<'a> {
             origin,
             &mut self.instant_solver,
             &mut self.work,
+            &mut self.pencil_cache,
         ) else {
             return false;
         };
@@ -1048,6 +1058,8 @@ impl<'a> Natural<'a> {
             return false;
         }
         plan.time = at;
+        self.audit_event_step =
+            origin.is_none() && devices.iter().all(|d| !matches!(d.kind, Kind::Sine(..)));
         self.events = vec![root];
         self.arrival = Arrival::Events;
         true

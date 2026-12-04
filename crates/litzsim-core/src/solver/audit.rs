@@ -396,6 +396,17 @@ impl Collector {
         );
     }
 
+    pub(super) fn observe_event_step(
+        &mut self,
+        devices: &[Device<'_>],
+        sample: Sample,
+        rows: ExactRows,
+        x: &[f64],
+    ) {
+        self.linear.begin();
+        self.linear.exact(devices, sample, Some(rows), x);
+    }
+
     pub(super) fn observe_sharing(
         &mut self,
         devices: &[Device<'_>],

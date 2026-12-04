@@ -14,7 +14,7 @@ mod departure;
 mod trapezoidal_root;
 pub(super) use departure::departure;
 pub(super) use trapezoidal_root::{
-    common_endpoint, keeps_multitone_interval, locked_witnesses, trapezoidal_event,
+    PencilCache, common_endpoint, keeps_multitone_interval, locked_witnesses, trapezoidal_event,
 };
 
 fn q(v: f64) -> Q {
@@ -406,6 +406,19 @@ pub(super) struct Root {
 }
 
 impl Root {
+    pub(super) fn observe_positive_step(
+        &self,
+        collector: &mut super::audit::Collector,
+        devices: &[Device<'_>],
+        mut sample: Sample,
+        x: &[f64],
+    ) {
+        sample.h = float(&self.elapsed);
+        let original = rows_from(devices, x.len(), sample, None);
+        let rows = super::audit::ExactRows::new(&original, &[Q::one()], x.len());
+        collector.observe_event_step(devices, sample, rows, x);
+    }
+
     pub(super) fn apply_history(&self, devices: &[Device<'_>], sample: Sample, matrix: &mut [Row]) {
         let n = matrix.len();
         for d in devices {
