@@ -1232,6 +1232,65 @@ fn half_wave(esr: f64) -> Value {
         "nets":{"gnd":["G.ref","S.n","R.n","C.n"],"source":["S.p","D.a"],"load":["D.k","C.p","R.p"]}})
 }
 
+#[test]
+fn dc_boost_finds_both_exits_inside_a_coarse_step() {
+    let mut input: Value =
+        serde_json::from_str(include_str!("../../../examples/boost-dcm.litzsim")).unwrap();
+    for id in ["Q1", "PWM"] {
+        input["parts"].as_object_mut().unwrap().remove(id);
+        input["layout"].as_object_mut().unwrap().remove(id);
+    }
+    input["nets"].as_object_mut().unwrap().remove("gate");
+    input["nets"]["sw"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|v| v != "Q1.d");
+    input["nets"]["ground"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|v| v != "Q1.s");
+    input["parts"]["L1"]["parameters"]["initialCurrent_A"] = json!(0.1);
+    input["parts"]["C1"]["parameters"]["capacitance_F"] = json!(1e-6);
+    input["parts"]["C1"]["parameters"]["initialVoltage_V"] = json!(50.);
+    input["parts"]["D1"]["record"] = json!({"voltage":true,"current":true});
+    input["simulation"]["stopTime_s"] = json!(50e-6);
+
+    // Coarse-to-fine timing bounds come from the independent RLC and
+    // free-discharge companion equations in the #261 verification.
+    for (method, tolerances) in [(BackwardEuler, [121., 24.]), (Trapezoidal, [2.85, 2.61])] {
+        let mut transitions = |h| {
+            input["simulation"]["timeStep_s"] = json!(h);
+            let (wave, audit) = measure(method, "DC boost interior exits", &input);
+            assert_eq!(audit.commutation.natural_events, 2, "{method:?}, h={h}");
+            assert_eq!(audit.commutation.changed_branches, 2);
+            assert!(audit.commutation.unresolved_intervals.is_empty());
+            assert_eq!(audit.commutation.unverified_endpoints, 0);
+            let voltage = wave
+                .channels()
+                .iter()
+                .position(|c| c.name == "D1_V")
+                .unwrap();
+            let current = wave
+                .channels()
+                .iter()
+                .position(|c| c.name == "D1_A")
+                .unwrap();
+            let mut rows = wave.rows();
+            assert!(rows.next().unwrap()[current] > 0.);
+            let off = rows.find(|r| r[voltage] < 0. && r[current] == 0.).unwrap();
+            let on = rows.find(|r| r[voltage] == 0.).unwrap();
+            assert!(rows.all(|r| r[voltage] == 0. && r[current] >= 0.));
+            [off[0], on[0]]
+        };
+        let fine = transitions(10e-9);
+        for h in [5e-6, 50e-6] {
+            for ((coarse, fine), ns) in transitions(h).into_iter().zip(fine).zip(tolerances) {
+                assert!((coarse - fine).abs() <= ns * 1e-9, "{method:?}, h={h}");
+            }
+        }
+    }
+}
+
 // 325 V, 50 Hz half-wave rectifier into 470 uF and 100 ohm at 1 us. From the
 // grid state (t_k, U_k) the conducting BE current of a step of length tau is
 // v/R + (v - U_k)/(ESR + tau/C) with v = 325 sin(2 pi 50 (t_k + tau)). Its

@@ -6,7 +6,7 @@ use super::super::{
 };
 use constitutive::{Matrix, Scalar};
 use num_rational::BigRational;
-use num_traits::ToPrimitive;
+use num_traits::{ToPrimitive, Zero};
 use std::ops::{Add, Div, Mul, Neg};
 
 #[derive(Clone, Copy, Default)]
@@ -418,6 +418,7 @@ pub(in crate::solver) fn strict_over_step(
     sample: Sample,
     plan: Option<&super::super::dependent::Reduction>,
     origin: Option<&super::super::commutation::Root>,
+    dc_cuts: Option<&[usize]>,
 ) -> bool {
     let raw = Bound::raw;
     let mut matrix = Equations(vec![vec![Bound::default(); n + 1]; n]);
@@ -428,7 +429,13 @@ pub(in crate::solver) fn strict_over_step(
         hi: sample.h.next_up(),
     };
     let half = h * raw(0.5);
-    let enclosing = |q: num_rational::BigRational| q.to_f64().map(Bound::enclosing);
+    let enclosing = |q: &BigRational| {
+        if dc_cuts.is_some() && q.is_zero() {
+            Some(raw(0.))
+        } else {
+            q.to_f64().filter(|v| v.is_finite()).map(Bound::enclosing)
+        }
+    };
     let swept_phase = |d: &Device| -> Option<(Bound, Bound)> {
         let super::super::Kind::Sine(a, f) = d.kind else {
             return None;
@@ -436,7 +443,7 @@ pub(in crate::solver) fn strict_over_step(
         let (s, c, radius, direction) = match origin {
             Some(root) => {
                 let (s, c) = root.source(d)?;
-                let (s, c) = (enclosing(s)?, enclosing(c)?);
+                let (s, c) = (enclosing(&s)?, enclosing(&c)?);
                 let radius = raw(s.lo.abs().max(s.hi.abs())) + raw(c.lo.abs().max(c.hi.abs()));
                 (s, c, radius, 1.)
             }
@@ -466,25 +473,37 @@ pub(in crate::solver) fn strict_over_step(
             matrix.rhs(d.branch(), v);
         }
         if let Some(s) = d.storage() {
-            let Some(slope) = s.slope else { return false };
-            if d.winding_history.is_some() {
+            let k = d.branch();
+            let (initial, slope) = if let Some(history) = &d.winding_history {
+                if dc_cuts.is_none() {
+                    return false;
+                }
+                let slope = history.slope.as_ref().map(enclosing);
+                if matches!(slope, Some(None)) {
+                    return false;
+                }
+                (enclosing(&history.current), slope.flatten())
+            } else {
+                (Some(raw(s.state)), s.slope.map(raw))
+            };
+            let state = origin.map_or(initial, |r| r.storage(d).as_ref().and_then(enclosing));
+            let Some(state) = state else { return false };
+            if dc_cuts.is_none() && slope.is_none() {
                 return false;
             }
-            let k = d.branch();
-            let state = match origin {
-                Some(r) => {
-                    let Some(v) = r.storage(d).and_then(enclosing) else {
-                        return false;
-                    };
-                    v
-                }
-                None => raw(s.state),
-            };
-            let rhs = state + half * raw(slope);
+            let step = if slope.is_some() { half } else { h };
+            let slope = slope.unwrap_or_default();
+            let rhs = state + step * slope;
             if s.variable == super::super::Variable::Voltage {
-                matrix.0[k][k] = -(raw(d.series_resistance) + half / raw(s.scale));
+                matrix.0[k][k] = -(raw(d.series_resistance) + step / raw(s.scale));
+            } else if state.zero() && dc_cuts.is_some_and(|cuts| cuts.contains(&k)) {
+                // KCL fixes this current to zero. Cancel h from the
+                // companion equation so its voltage stays defined at h=0.
+                matrix.0[k][k] = raw(0.);
+                matrix.rhs(k, -(raw(s.scale) * slope));
+                continue;
             } else {
-                let v = half / raw(s.scale);
+                let v = step / raw(s.scale);
                 matrix.0[k].fill(raw(0.));
                 matrix.add(Some(k), d.p, -v);
                 matrix.add(Some(k), d.n, v);

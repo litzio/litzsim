@@ -690,6 +690,18 @@ impl<'a> Natural<'a> {
         }
         if let Some(root) = origin {
             let sample = root.relative_remainder(Sample::step(next, time));
+            if self.dc_interior(
+                devices,
+                system,
+                time,
+                next,
+                end,
+                Some(&root),
+                &mut plan,
+                audit,
+            ) {
+                return Ok(plan);
+            }
             let fast = self.ahead.remainder_rows.is_none()
                 && self.work.remainder.timed(|work| {
                     let mut search =
@@ -705,17 +717,16 @@ impl<'a> Natural<'a> {
                 });
             if fast {
                 self.arrival = Arrival::Presolved;
-                self.history = Some(root);
-                return Ok(plan);
             }
-            let kept = commutation::keeps_remainder(
-                devices,
-                size,
-                sample,
-                &root,
-                &mut self.work.remainder,
-                Some(&mut self.ahead.remainder_rows),
-            ) == Some(true);
+            let kept = fast
+                || commutation::keeps_remainder(
+                    devices,
+                    size,
+                    sample,
+                    &root,
+                    &mut self.work.remainder,
+                    Some(&mut self.ahead.remainder_rows),
+                ) == Some(true);
             if !kept
                 && (!self.forced
                     || system
@@ -838,20 +849,27 @@ impl<'a> Natural<'a> {
                 if !tie {
                     let sample = Sample::step(next, time);
                     let outcome = self.frozen(devices, sample, true, audit);
-                    match outcome {
+                    let accepted = match outcome {
                         Frozen::Strict => {
                             self.arrival = Arrival::Presolved;
-                            return Ok(plan);
+                            true
                         }
-                        Frozen::Recompute => return Ok(plan),
+                        Frozen::Recompute => true,
                         Frozen::Undecided
                             if self.touches(devices, &system.rhs, sample, audit.is_some()) =>
                         {
                             self.confirmed = true;
                             self.kept = true;
-                            return Ok(plan);
+                            true
                         }
-                        _ => held = Some(outcome),
+                        _ => {
+                            held = Some(outcome);
+                            false
+                        }
+                    };
+                    if accepted {
+                        self.dc_interior(devices, system, time, next, end, None, &mut plan, audit);
+                        return Ok(plan);
                     }
                 }
             }
@@ -970,7 +988,84 @@ impl<'a> Natural<'a> {
         self.bracket(devices, system, time, next, held, &mut plan, audit);
         self.work.root_search.add_cycles(cycles, 0);
         self.work.root_search.time_s += started.elapsed().as_secs_f64();
+        if self.split.is_none() && (self.kept || matches!(self.arrival, Arrival::Presolved)) {
+            self.dc_interior(devices, system, time, next, end, None, &mut plan, audit);
+        }
         Ok(plan)
+    }
+
+    /// An admissible DC endpoint may follow a complete forbidden excursion.
+    /// The bounds use the same frozen equations and histories as the trials.
+    fn dc_interior(
+        &mut self,
+        ds: &[Device<'a>],
+        system: &mut System,
+        time: f64,
+        next: f64,
+        end: f64,
+        origin: Option<&Root>,
+        plan: &mut Plan,
+        audit: &mut Option<audit::Collector>,
+    ) -> bool {
+        if self.forced || !self.dynamic || !ds.iter().any(|d| switch_sign(d).is_some()) {
+            return false;
+        }
+        let size = system.rhs.len();
+        let sample = Sample::step(end, time);
+        if origin.is_none()
+            && self
+                .root_trials
+                .keeps_dc_interval(ds, size, sample.h, &mut self.work.root_search)
+        {
+            return false;
+        }
+        let sample = origin.map_or(sample, |root| root.relative_remainder(sample));
+        let reduction = system.voltage_modes.get(ds, size, sample);
+        let cuts = system.singletons.branches(ds, size);
+        if super::cutsets::bounds::strict_over_step(
+            ds,
+            size,
+            sample,
+            reduction.as_deref(),
+            origin,
+            Some(cuts),
+        ) {
+            return false;
+        }
+        let upper = match commutation::dc_prefix(
+            ds,
+            size,
+            time,
+            end,
+            origin,
+            &mut self.work.root_search,
+            &mut self.pencil_cache,
+        ) {
+            Some(None) => return false,
+            Some(Some(upper)) => Some(upper),
+            None => None,
+        };
+        self.arrival = Arrival::Complementarity;
+        self.confirmed = false;
+        self.prepared = None;
+        self.kept = false;
+        if let Some(upper) = upper {
+            if self.trapezoidal {
+                if self.isolate(ds, size, time, next, upper, origin, plan) {
+                    return true;
+                }
+            } else {
+                self.bracket(ds, system, time, upper.min(next), None, plan, audit);
+                if let Some(split) = &mut self.split {
+                    split.internal = plan.time != next;
+                    return true;
+                }
+            }
+        }
+        self.arrival = Arrival::Complementarity;
+        self.unresolved = true;
+        self.history = origin.cloned();
+        true
     }
 
     /// A strict endpoint may follow a complete forbidden excursion. Certify
@@ -1003,6 +1098,7 @@ impl<'a> Natural<'a> {
                 sample,
                 reduction.as_deref(),
                 origin,
+                None,
             )
         {
             return Ok(false);
