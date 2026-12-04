@@ -575,6 +575,33 @@ fn paired_times(wave: &Waveform) -> Vec<f64> {
 }
 
 #[test]
+fn bridge_waveform_reopens_after_a_grid_sample_and_event_share_one_time() {
+    let mut input: Value =
+        serde_json::from_str(include_str!("../../../examples/diode-bridge.litzsim")).unwrap();
+    input["simulation"]["stopTime_s"] = json!(0.05);
+    let path = std::env::temp_dir().join(format!(
+        "litzsim-bridge-grid-event-{}.litzwave",
+        std::process::id()
+    ));
+    for method in [BackwardEuler, Trapezoidal] {
+        let (wave, audit) = measure(method, "50 ms grid-coincident bridge", &input);
+        litzsim_core::waves::write(&path, &wave).unwrap();
+        let reopened = litzsim_core::waves::read(&path);
+        std::fs::remove_file(&path).unwrap();
+        let reopened = reopened.unwrap();
+        assert_eq!(reopened.rows().len(), wave.rows().len());
+        assert_eq!(reopened.rows().last().unwrap()[0], 0.05);
+        let limits: Vec<_> = reopened.rows().filter(|row| row[0] == 0.0455).collect();
+        assert_eq!(limits.len(), 2);
+        let load = channel(&reopened, "R_V");
+        assert!(limits[0][load] > 0.0);
+        assert_eq!(limits[1][load], 0.0);
+        assert_eq!(audit.commutation.natural_events, 100);
+        assert_eq!(audit.commutation.changed_branches, 400);
+    }
+}
+
+#[test]
 fn rectifier_commutates_at_zeros_including_the_stop() {
     let end: f64 = 2e-3;
     let runs = [end.next_down(), end, end.next_up()].map(|stop| {
