@@ -16,6 +16,8 @@ use std::time::Instant;
 #[serde(rename_all = "camelCase")]
 pub struct Audit {
     pub linear_residual: LinearResidual,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_step_residual: Option<EventStepResidual>,
     pub max_capacitor_voltage_jump: Option<Maximum>,
     pub max_inductor_current_jump: Option<Maximum>,
     pub energy: Energy,
@@ -27,8 +29,24 @@ pub struct Audit {
     pub rectifier_sharing: Vec<RectifierSharing>,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct EventStepResidual {
+    pub natural: EventRows,
+    pub comparator: EventRows,
+    pub short_endpoint: EventRows,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventRows {
+    #[serde(flatten)]
+    pub rows: LinearResidual,
+    pub violations: u64,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct WorkCounters {
     pub factor_cache_hits: u64,
     pub factor_misses_fixed_h: u64,
@@ -37,6 +55,14 @@ pub struct WorkCounters {
     pub comparator_trial_solves: u64,
     pub natural_root_trial_solves: u64,
     pub exact_delegations: u64,
+    pub departure_exact_solves: u64,
+    pub root_pencil_assemblies: u64,
+    pub root_determinants: u64,
+    pub root_rational_bisections: u64,
+    pub remainder_exact_solves: u64,
+    pub mode_candidate_visits: u64,
+    pub schur_builds: u64,
+    pub schur_solves: u64,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -124,16 +150,43 @@ pub struct Work {
     pub time_s: f64,
     #[serde(skip)]
     pub(super) exact_delegations: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_cycles: Option<u64>,
+    #[serde(skip)]
+    pub(super) pencil_assemblies: u64,
+    #[serde(skip)]
+    pub(super) determinants: u64,
+    #[serde(skip)]
+    pub(super) rational_bisections: u64,
+    #[serde(skip)]
+    pub(super) selected_exact_solves: u64,
+    #[serde(skip)]
+    pub(super) mode_candidate_visits: u64,
 }
 
 impl Work {
     /// Count one call and the wall time of `run`.
     pub(super) fn timed<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
         let start = Instant::now();
+        let cycles = self.start_cycles();
         self.calls += 1;
         let result = run(self);
+        self.add_cycles(cycles, 0);
         self.time_s += start.elapsed().as_secs_f64();
         result
+    }
+
+    pub(super) fn start_cycles(&self) -> Option<u64> {
+        self.thread_cycles.and_then(|_| super::thread_cycles())
+    }
+
+    pub(super) fn add_cycles(&mut self, start: Option<u64>, nested_cycles: u64) {
+        if let Some(total) = &mut self.thread_cycles {
+            *total += start
+                .and_then(|start| super::thread_cycles()?.checked_sub(start))
+                .unwrap_or_default()
+                .saturating_sub(nested_cycles);
+        }
     }
 
     fn add(&mut self, other: &Self) {
@@ -142,15 +195,45 @@ impl Work {
         self.exact_solves += other.exact_solves;
         self.time_s += other.time_s;
         self.exact_delegations += other.exact_delegations;
+        if let Some(cycles) = other.thread_cycles {
+            *self.thread_cycles.get_or_insert(0) += cycles;
+        }
+        self.pencil_assemblies += other.pencil_assemblies;
+        self.determinants += other.determinants;
+        self.rational_bisections += other.rational_bisections;
+        self.selected_exact_solves += other.selected_exact_solves;
+        self.mode_candidate_visits += other.mode_candidate_visits;
     }
 }
 
 impl CommutationWork {
+    pub(super) fn new(thread_cycles: Option<u64>) -> Self {
+        let stage = Work {
+            thread_cycles,
+            ..Work::default()
+        };
+        Self {
+            root_search: stage,
+            event_limit: stage,
+            short_interval: stage,
+            remainder: stage,
+            departure: stage,
+            tie_check: stage,
+        }
+    }
     pub(super) fn count_solver_work(&self, counters: &mut WorkCounters) {
         counters.natural_root_trial_solves +=
             self.root_search.f64_solves + self.root_search.exact_solves;
         counters.exact_delegations +=
             self.event_limit.exact_delegations + self.tie_check.exact_solves;
+        counters.departure_exact_solves += self.departure.selected_exact_solves;
+        counters.root_pencil_assemblies += self.root_search.pencil_assemblies;
+        counters.root_determinants += self.root_search.determinants;
+        counters.root_rational_bisections += self.root_search.rational_bisections;
+        counters.remainder_exact_solves +=
+            self.remainder.exact_solves + self.remainder.selected_exact_solves;
+        counters.mode_candidate_visits +=
+            self.event_limit.mode_candidate_visits + self.departure.mode_candidate_visits;
     }
 
     /// Move the counts gathered since the last accepted sample into `self`.
@@ -161,7 +244,7 @@ impl CommutationWork {
         self.remainder.add(&other.remainder);
         self.departure.add(&other.departure);
         self.tie_check.add(&other.tie_check);
-        *other = Self::default();
+        *other = Self::new(other.root_search.thread_cycles.map(|_| 0));
     }
 }
 
@@ -215,6 +298,17 @@ pub struct Energy {
     pub be_endpoint_residual: Option<Quantity>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub be_numerical_dissipation: Option<Quantity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trapezoidal_midpoint: Option<MidpointEnergy>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MidpointEnergy {
+    pub residual: Quantity,
+    pub max_absolute_residual: Option<Maximum>,
+    pub measured_intervals: u64,
+    pub excluded_intervals: u64,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -327,6 +421,78 @@ impl Power {
     }
 }
 
+#[derive(Default)]
+struct MidpointBalance {
+    right: Vec<f64>,
+    open_switches: Vec<bool>,
+    voltage_modes: super::dependent::Cache,
+    elapsed: Option<f64>,
+    residual: f64,
+    maximum: Option<Maximum>,
+    measured: u64,
+    excluded: u64,
+}
+
+impl MidpointBalance {
+    fn start(&mut self, devices: &[Device<'_>], x: &[f64]) {
+        self.right.clear();
+        self.right.extend_from_slice(x);
+        self.open_switches.clear();
+        self.open_switches
+            .extend(devices.iter().map(Device::is_open_switch));
+    }
+
+    fn observe(&mut self, devices: &[Device<'_>], end: &[f64], sample: Sample, delta_energy: f64) {
+        let h = self.elapsed.take().unwrap_or(sample.h);
+        // Tellegen applies to the averages on one fixed mode. A driven
+        // dependent capacitor uses a differentiated constraint, and does not
+        // necessarily integrate its current by the trapezoidal rule.
+        if self.right.len() != end.len()
+            || devices.iter().zip(&self.open_switches).any(|(d, &open)| {
+                d.is_open_switch() != open || d.storage().is_some_and(|s| s.slope.is_none())
+            })
+            || self
+                .voltage_modes
+                .get(devices, end.len(), sample)
+                .is_some_and(|mode| mode.driven(devices))
+        {
+            self.excluded += 1;
+            return;
+        }
+        let mut net = 0.;
+        for d in devices {
+            let v = || 0.5 * d.voltage(&self.right) + 0.5 * d.voltage(end);
+            let i = || 0.5 * self.right[d.branch()] + 0.5 * end[d.branch()];
+            match d.kind {
+                Kind::Resistance { ohms, .. } if ohms.is_finite() => {
+                    let v = v();
+                    net -= (v / ohms) * v;
+                }
+                Kind::Storage(s)
+                    if s.variable == super::Variable::Voltage && d.series_resistance != 0.0 =>
+                {
+                    let i = i();
+                    net -= (d.series_resistance * i) * i;
+                }
+                // The port work already subtracts the loss in the source's
+                // internal resistor.
+                Kind::Dc(_) | Kind::Sine(..) => net -= v() * i(),
+                _ => {}
+            }
+        }
+        let residual = delta_energy - h * net;
+        self.measured += 1;
+        self.residual += residual;
+        maximum(
+            &mut self.maximum,
+            residual.abs(),
+            "J",
+            sample.time,
+            Vec::new,
+        );
+    }
+}
+
 fn maximum(
     max: &mut Option<Maximum>,
     value: f64,
@@ -347,14 +513,19 @@ fn maximum(
 #[derive(Default)]
 pub(super) struct Collector {
     fixed_h: f64,
+    pub(super) exact_candidate_solves: u64,
     pub(super) work_counters: WorkCounters,
     trapezoidal: bool,
     linear: Linear,
+    natural_rows: Linear,
+    comparator_rows: Linear,
+    short_endpoint_rows: Linear,
     pub(super) commutation: Commutation,
     capacitor_jump: Option<Maximum>,
     inductor_jump: Option<Maximum>,
     storage: Vec<(usize, f64)>,
     right_power: Power,
+    midpoint: MidpointBalance,
     integrated: Power,
     stored_change: f64,
     be_residual: f64,
@@ -377,6 +548,108 @@ impl Collector {
         }
     }
 
+    pub(super) fn observe_localized_arrival(
+        &mut self,
+        devices: &[Device<'_>],
+        sample: Sample,
+        events: &[super::commutation::Root],
+        history: Option<&super::commutation::Root>,
+        relative_elapsed: bool,
+        left: &[f64],
+        comparator: bool,
+        use_event_rows_for_linear: bool,
+    ) {
+        let elapsed_origin = if relative_elapsed { None } else { history };
+        let first = &events[0];
+        let h = first.elapsed_since(elapsed_origin);
+        if h > 0. {
+            if self.trapezoidal && sample.h > 0. {
+                self.midpoint.elapsed = Some(h);
+            }
+            let step = Sample { h, ..sample };
+            let rows = first.event_rows(devices, step, history);
+            self.observe_event_step(
+                devices,
+                step,
+                rows,
+                left,
+                comparator,
+                use_event_rows_for_linear,
+            );
+        }
+        if events.len() > 1 {
+            let mut mode = devices.to_vec();
+            for pair in events.windows(2) {
+                let (prior, event) = (&pair[0], &pair[1]);
+                for &j in prior.branches.iter().chain(&event.arrival_changes) {
+                    mode[j].conducting = !mode[j].conducting;
+                }
+                let h = event.elapsed_since(Some(prior));
+                if h > 0. {
+                    let step = Sample { h, ..sample };
+                    let rows = event.event_rows(&mode, step, Some(prior));
+                    let left: Vec<_> = event
+                        .left
+                        .iter()
+                        .map(|q| q.to_f64().expect("finite event output"))
+                        .collect();
+                    self.observe_event_step(&mode, step, rows, &left, comparator, false);
+                }
+            }
+        }
+    }
+
+    fn observe_event_step(
+        &mut self,
+        devices: &[Device<'_>],
+        sample: Sample,
+        rows: ExactRows,
+        x: &[f64],
+        comparator: bool,
+        use_event_rows_for_linear: bool,
+    ) {
+        let mut observed = Linear::default();
+        observed.exact(devices, sample, Some(rows), x);
+        if comparator {
+            observed.copy_pending_to(&mut self.comparator_rows, x.len());
+        }
+        observed.copy_pending_to(&mut self.natural_rows, x.len());
+        if use_event_rows_for_linear {
+            // The DC arrival's positive rows are also its accepted linear
+            // rows. Move the same reading into the timeline's pending sample.
+            self.linear.replace_pending(observed);
+        }
+    }
+
+    pub(super) fn start_interval(&mut self, devices: &[Device<'_>], x: &[f64]) {
+        if self.trapezoidal {
+            self.midpoint.start(devices, x);
+        }
+    }
+
+    pub(super) fn retain_event_rows(&mut self, retain: bool) {
+        self.linear.retain_pending_max = retain;
+    }
+
+    pub(super) fn observe_event_endpoint(
+        &mut self,
+        comparator: bool,
+        witness: Option<bool>,
+        size: usize,
+    ) {
+        if comparator {
+            self.linear.copy_pending_to(&mut self.comparator_rows, size);
+        }
+        if let Some(upper) = witness {
+            let rows = if upper {
+                &mut self.short_endpoint_rows
+            } else {
+                &mut self.natural_rows
+            };
+            self.linear.copy_pending_to(rows, size);
+        }
+    }
+
     // Natural limits solve the boundary constitutive equations with the
     // isolated source and storage coordinates, even when the preceding
     // integration interval has positive length.
@@ -394,17 +667,6 @@ impl Collector {
             Some(ExactRows::instant(devices, x.len(), sample, root)),
             x,
         );
-    }
-
-    pub(super) fn observe_event_step(
-        &mut self,
-        devices: &[Device<'_>],
-        sample: Sample,
-        rows: ExactRows,
-        x: &[f64],
-    ) {
-        self.linear.begin();
-        self.linear.exact(devices, sample, Some(rows), x);
     }
 
     pub(super) fn observe_sharing(
@@ -529,6 +791,9 @@ impl Collector {
                     }
                 }
             }
+            if self.trapezoidal {
+                self.midpoint.observe(devices, x, sample, delta_energy);
+            }
             self.stored_change += delta_energy;
             self.dissipation += dissipation;
             self.be_residual += delta_energy - sample.h * power.net() + dissipation;
@@ -547,6 +812,11 @@ impl Collector {
         };
         Audit {
             linear_residual: self.linear.finish(),
+            event_step_residual: Some(EventStepResidual {
+                natural: self.natural_rows.finish_event(),
+                comparator: self.comparator_rows.finish_event(),
+                short_endpoint: self.short_endpoint_rows.finish_event(),
+            }),
             commutation: self.commutation,
             work_counters: self.work_counters,
             max_capacitor_voltage_jump: self.capacitor_jump,
@@ -560,6 +830,12 @@ impl Collector {
                 continuous_residual: joules(self.stored_change - self.integrated.net()),
                 be_endpoint_residual: (!self.trapezoidal).then(|| joules(self.be_residual)),
                 be_numerical_dissipation: (!self.trapezoidal).then(|| joules(self.dissipation)),
+                trapezoidal_midpoint: self.trapezoidal.then(|| MidpointEnergy {
+                    residual: joules(self.midpoint.residual),
+                    max_absolute_residual: self.midpoint.maximum,
+                    measured_intervals: self.midpoint.measured,
+                    excluded_intervals: self.midpoint.excluded,
+                }),
             },
             mode_search: self.mode_search,
             rectifier_sharing: self.rectifier_sharing,
@@ -696,6 +972,22 @@ impl<'a> Search<'a> {
             self.ties(width);
         }
     }
+    pub(super) fn visits(&self) -> u64 {
+        self.iterations + self.exact_calls + self.cache_reuses
+    }
+
+    pub(super) fn schur_build(&mut self) {
+        if let Some(audit) = &mut self.collector {
+            audit.work_counters.schur_builds += 1;
+        }
+    }
+
+    pub(super) fn schur_solve(&mut self) {
+        if let Some(audit) = &mut self.collector {
+            audit.work_counters.schur_solves += 1;
+        }
+    }
+
     pub(super) fn exact_visit(&mut self) {
         self.exact_calls += 1;
     }
@@ -803,9 +1095,12 @@ impl<'a> Search<'a> {
 
 impl Drop for Search<'_> {
     fn drop(&mut self) {
+        let visits = self.visits();
         let Some(audit) = self.collector.as_deref_mut() else {
             return;
         };
+        audit.work_counters.mode_candidate_visits += visits;
+        audit.exact_candidate_solves += self.exact_calls;
         let totals = match self.phase {
             Phase::Startup => &mut audit.mode_search.startup,
             Phase::Boundary => &mut audit.mode_search.boundary,

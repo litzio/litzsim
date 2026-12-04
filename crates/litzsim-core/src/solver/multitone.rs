@@ -86,6 +86,7 @@ impl PencilCache {
         }) {
             return Some(&self.0[i]);
         }
+        work.determinants += 1;
         let determinant = departure::determinant(matrix.to_vec());
         if determinant.is_zero() {
             return None;
@@ -147,6 +148,7 @@ impl Pencil {
         let mut columns = vec![vec![vec![Q::zero(); n]; count]; excitations];
         for k in 1..=count {
             let sample = Sample::step(k as f64, 0.);
+            work.pencil_assemblies += 1;
             let mut matrix = rows_from(ds, n, sample, origin);
             for d in ds {
                 if d.storage().is_some_and(|s| s.variable == Variable::Current) {
@@ -183,9 +185,11 @@ impl Pencil {
                 }
                 continue;
             }
+            work.determinants += 1;
             let mut determinant = departure::determinant(matrix.clone());
             if determinant.is_zero() {
                 rectifiers::constrain_circulations(ds, &mut matrix);
+                work.determinants += 1;
                 determinant = departure::determinant(matrix.clone());
                 if determinant.is_zero() {
                     return None;
@@ -551,6 +555,7 @@ pub(super) fn event(
         r = b;
     }
     for pass in 0..130 {
+        work.rational_bisections += 1;
         let mid = (&l + &r) / q(2.);
         match trial.sign(&m, &mid)? {
             std::cmp::Ordering::Greater => l = mid.clone(),

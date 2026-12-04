@@ -68,7 +68,7 @@ struct Split {
 pub(super) struct Natural<'a> {
     instant_solver: right_limit::instant::TrapezoidalInstant,
     pencil_cache: commutation::PencilCache,
-    audit_event_step: bool,
+    use_event_rows_for_linear: bool,
     trapezoidal: bool,
     dynamic: bool,
     cache: commutation::EventCache,
@@ -77,6 +77,7 @@ pub(super) struct Natural<'a> {
     /// Exact event state that starts the remainder of an interrupted interval.
     history: Option<Root>,
     accepted_origin: Option<Root>,
+    audit_origin: Option<Root>,
     /// The search could not order or certify a transition in this interval.
     unresolved: bool,
     storage_restart: bool,
@@ -121,7 +122,13 @@ pub(super) struct Plan {
 }
 
 impl<'a> Natural<'a> {
-    pub(super) fn new(devices: &[Device<'a>], size: usize, trapezoidal: bool, step: f64) -> Self {
+    pub(super) fn new(
+        devices: &[Device<'a>],
+        size: usize,
+        trapezoidal: bool,
+        step: f64,
+        audit_enabled: bool,
+    ) -> Self {
         let dynamic = devices.iter().any(|d| d.storage().is_some());
         let frequency = commutation::single_frequency(devices);
         let multi_source_loop = trapezoidal
@@ -136,12 +143,13 @@ impl<'a> Natural<'a> {
             dynamic,
             instant_solver: Default::default(),
             pencil_cache: Default::default(),
-            audit_event_step: false,
+            use_event_rows_for_linear: false,
             cache: commutation::EventCache::new(trapezoidal),
             arrival: Arrival::Complementarity,
             events: Vec::new(),
             history: None,
             accepted_origin: None,
+            audit_origin: None,
             unresolved: false,
             storage_restart: false,
             origin: 0.0,
@@ -169,7 +177,12 @@ impl<'a> Natural<'a> {
             split: None,
             pending: None,
             formless: BTreeSet::new(),
-            work: audit::CommutationWork::default(),
+            work: audit::CommutationWork::new(
+                audit_enabled
+                    .then(super::thread_cycles)
+                    .flatten()
+                    .map(|_| 0),
+            ),
         }
     }
 
@@ -280,6 +293,7 @@ impl<'a> Natural<'a> {
         system: &mut System,
         clocks: &[Clock<'_>],
         sample: Sample,
+        comparator: bool,
         audit: &mut Option<audit::Collector>,
     ) -> Result<(), Error> {
         self.storage_restart = false;
@@ -287,6 +301,7 @@ impl<'a> Natural<'a> {
         self.departure.clear();
         self.departure.extend(devices.iter().map(|d| d.conducting));
         if let Some(a) = audit {
+            a.retain_event_rows(comparator || self.split.is_some());
             a.commutation.work.absorb(&mut self.work);
         }
         match self.arrival {
@@ -297,9 +312,18 @@ impl<'a> Natural<'a> {
                 }
                 first.restore_left(devices, system);
                 if let Some(a) = audit {
-                    if self.audit_event_step {
-                        first.observe_positive_step(a, devices, sample, &system.rhs);
-                    } else {
+                    let history = self.audit_origin.take();
+                    a.observe_localized_arrival(
+                        devices,
+                        sample,
+                        &self.events,
+                        history.as_ref(),
+                        self.trapezoidal && self.dynamic,
+                        &system.rhs,
+                        comparator,
+                        self.use_event_rows_for_linear,
+                    );
+                    if !self.use_event_rows_for_linear {
                         a.observe_instant(
                             devices,
                             &system.rhs,
@@ -325,7 +349,8 @@ impl<'a> Natural<'a> {
             Arrival::Complementarity => {
                 let history = self.history.take();
                 match history.as_ref() {
-                    Some(root) => self.work.remainder.timed(|_| {
+                    Some(root) => self.work.remainder.timed(|work| {
+                        let before = audit.as_ref().map(|a| a.exact_candidate_solves);
                         system.remainder_rows = self.ahead.remainder_rows.take();
                         let result = solve_selected(
                             devices,
@@ -337,12 +362,19 @@ impl<'a> Natural<'a> {
                             audit,
                         );
                         system.remainder_rows = None;
+                        if let Some((a, before)) = audit.as_ref().zip(before) {
+                            work.selected_exact_solves += a.exact_candidate_solves - before;
+                        }
                         result
                     })?,
                     None => {
                         system.confirmed = std::mem::take(&mut self.confirmed);
                         system.prepared = self.prepared.take();
                         let started = std::time::Instant::now();
+                        let short = self.split.as_ref().is_some_and(|s| s.upper);
+                        let cycles = short
+                            .then(|| self.work.short_interval.start_cycles())
+                            .flatten();
                         solve_sample(
                             devices,
                             system,
@@ -351,7 +383,8 @@ impl<'a> Natural<'a> {
                             audit::Phase::accepted(sample),
                             audit,
                         )?;
-                        if self.split.as_ref().is_some_and(|s| s.upper) {
+                        if short {
+                            self.work.short_interval.add_cycles(cycles, 0);
                             self.work.short_interval.calls += 1;
                             self.work.short_interval.time_s += started.elapsed().as_secs_f64();
                         }
@@ -417,6 +450,16 @@ impl<'a> Natural<'a> {
                 self.accepted_origin = history;
             }
         }
+        if !matches!(self.arrival, Arrival::Events)
+            && sample.h > 0.
+            && let Some(a) = audit
+        {
+            a.observe_event_endpoint(
+                comparator,
+                self.split.as_ref().map(|split| split.upper),
+                system.rhs.len(),
+            );
+        }
         Ok(())
     }
 
@@ -476,6 +519,7 @@ impl<'a> Natural<'a> {
             self.scratch.clone_from_slice(devices);
             self.ahead.rhs.clone_from(&system.rhs);
             let started = std::time::Instant::now();
+            let cycles = self.work.event_limit.start_cycles();
             let solved = if switching {
                 solve_edge(devices, system, clocks, limit, next, None, audit)
             } else {
@@ -492,6 +536,7 @@ impl<'a> Natural<'a> {
                 )
             };
             self.work.event_limit.calls += 1;
+            self.work.event_limit.add_cycles(cycles, 0);
             self.work.event_limit.time_s += started.elapsed().as_secs_f64();
             let mut changed = split.changed;
             match solved {
@@ -593,6 +638,11 @@ impl<'a> Natural<'a> {
         } else {
             None
         };
+        self.audit_origin = if audit.is_some() {
+            origin.clone()
+        } else {
+            None
+        };
         let witness = self.pending.take().filter(|_| !switching);
         if !resumed {
             self.origin = time;
@@ -604,7 +654,7 @@ impl<'a> Natural<'a> {
         self.ahead.remainder_rows = None;
         self.kept = false;
         self.proposed = next;
-        self.audit_event_step = false;
+        self.use_event_rows_for_linear = false;
         self.unresolved = false;
         let mut plan = Plan {
             time: next,
@@ -696,6 +746,9 @@ impl<'a> Natural<'a> {
             match found {
                 Ok(Some(batch)) if !batch.is_empty() => {
                     plan.time = batch[0].display(next);
+                    if audit.is_some() {
+                        self.audit_origin = self.events.last().cloned();
+                    }
                     self.events = batch;
                     self.arrival = Arrival::Events;
                     return Ok(plan);
@@ -900,8 +953,10 @@ impl<'a> Natural<'a> {
             return Ok(plan);
         }
         let started = std::time::Instant::now();
+        let cycles = self.work.root_search.start_cycles();
         self.work.root_search.calls += 1;
         self.bracket(devices, system, time, next, held, &mut plan, audit);
+        self.work.root_search.add_cycles(cycles, 0);
         self.work.root_search.time_s += started.elapsed().as_secs_f64();
         Ok(plan)
     }
@@ -1058,7 +1113,7 @@ impl<'a> Natural<'a> {
             return false;
         }
         plan.time = at;
-        self.audit_event_step =
+        self.use_event_rows_for_linear =
             origin.is_none() && devices.iter().all(|d| !matches!(d.kind, Kind::Sine(..)));
         self.events = vec![root];
         self.arrival = Arrival::Events;
@@ -1133,6 +1188,9 @@ impl<'a> Natural<'a> {
                 internal: true,
                 changed: 0,
             });
+            if let Some(a) = audit {
+                a.retain_event_rows(true);
+            }
             if presolved
                 && matches!(
                     self.frozen(devices, Sample::step(lo, time), true, audit),
@@ -1241,6 +1299,7 @@ impl<'a> Natural<'a> {
         let mode = reduced.as_deref().unwrap_or(devices);
         let grouped = |j| groups.iter().any(|g| g.contains(j));
         let started = std::time::Instant::now();
+        let cycles = self.work.tie_check.start_cycles();
         self.work.tie_check.calls += 1;
         self.work.tie_check.exact_solves += 1;
         let candidate = right_limit::candidate_at(mode, &mut self.ahead, sample, observe, None);
@@ -1261,6 +1320,7 @@ impl<'a> Natural<'a> {
             }
             _ => false,
         };
+        self.work.tie_check.add_cycles(cycles, 0);
         self.work.tie_check.time_s += started.elapsed().as_secs_f64();
         if touches {
             // The accepting solve certifies this same mode first.

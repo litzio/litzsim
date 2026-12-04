@@ -1325,6 +1325,21 @@ fn optional_audit_is_published_with_the_completed_waveform() {
     let mut on = folder.run(&["run", file, "on.litzwave"], true);
     let mut foreground = on.as_object_mut().unwrap().remove("audit").unwrap();
     on["waveFile"] = off["waveFile"].clone();
+    for response in [&mut on, &mut off] {
+        let cycles = response
+            .as_object_mut()
+            .unwrap()
+            .remove("solverThreadCycles");
+        if cfg!(windows) {
+            assert!(
+                cycles
+                    .and_then(|value| value.as_u64())
+                    .is_some_and(|n| n > 0)
+            );
+        } else {
+            assert!(cycles.is_none());
+        }
+    }
     assert_eq!(on, off);
     let bytes = fs::read(folder.0.join("off.litzwave")).unwrap();
     assert_eq!(fs::read(folder.0.join("on.litzwave")).unwrap(), bytes);
@@ -1334,6 +1349,11 @@ fn optional_audit_is_published_with_the_completed_waveform() {
         assert!(started.get("audit").is_none());
         let run = started["runDirectory"].as_str().unwrap();
         let status = terminal(&folder, run, "completed");
+        if cfg!(windows) {
+            assert!(status["solverThreadCycles"].as_u64().is_some_and(|n| n > 0));
+        } else {
+            assert!(status.get("solverThreadCycles").is_none());
+        }
         let path = PathBuf::from(run);
         assert_eq!(fs::read(path.join("result.litzwave")).unwrap(), bytes);
         assert!(!path.join("audit.pending").exists());
@@ -1359,7 +1379,10 @@ fn optional_audit_is_published_with_the_completed_waveform() {
                 .values_mut()
             {
                 assert!(stage["timeS"].is_number());
-                stage.as_object_mut().unwrap().remove("timeS");
+                let stage = stage.as_object_mut().unwrap();
+                stage.remove("timeS");
+                let cycles = stage.remove("threadCycles");
+                assert_eq!(cycles.is_some_and(|value| value.is_u64()), cfg!(windows));
             }
         }
         assert_eq!(background, foreground);
