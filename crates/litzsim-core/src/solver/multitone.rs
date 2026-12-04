@@ -3,7 +3,7 @@
 //! remaining excitation box and the Bernstein controls in elapsed time enclose
 //! the left state, all source quadratures and the instantaneous restart.
 use super::*;
-use crate::solver::{dependent::Reduction, rectifiers};
+use crate::solver::{dependent::Reduction, rectifiers, tie_cut};
 
 type Polynomial = Row;
 type Form = Vec<Polynomial>;
@@ -296,6 +296,25 @@ impl Pencil {
             .collect()
     }
 
+    fn margins(&self, ds: &[Device]) -> (Vec<(usize, Form)>, Vec<tie_cut::Cut>) {
+        let mut forms: Vec<_> = ds
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| switch_sign(d).is_some())
+            .map(|(i, d)| (i, self.form(|r| margin(d, r))))
+            .collect();
+        let cuts = tie_cut::positive_step_cuts(ds, |i| {
+            forms
+                .iter()
+                .any(|(j, m)| *j == i && m.iter().all(Vec::is_empty))
+        });
+        forms.extend(
+            cuts.iter()
+                .map(|cut| (cut.branch, self.form(|r| cut.gradient(|i| &r[i])))),
+        );
+        (forms, cuts)
+    }
+
     /// Remove the positive common denominator only when the complete
     /// margin is independent of the trial length apart from its phases.
     fn shape(&self, form: &Form) -> Option<Form> {
@@ -502,8 +521,7 @@ pub(in crate::solver) fn keeps_multitone_interval(
             return false;
         }
         let domain = trial.box_at(&z, &h, 96);
-        ds.iter().filter(|d| switch_sign(d).is_some()).all(|d| {
-            let m = model.form(|r| margin(d, r));
+        model.margins(ds).0.into_iter().all(|(_, m)| {
             let m = model.shape(&m).unwrap_or(m);
             trial.exit(&m, &h, &domain) == Some(false)
         })
@@ -528,12 +546,8 @@ pub(super) fn event(
     }
     let domain = trial.box_at(&zero, &end, 96);
     let mut exits = Vec::new();
-    for (i, d) in ds
-        .iter()
-        .enumerate()
-        .filter(|(_, d)| switch_sign(d).is_some())
-    {
-        let m = model.form(|r| margin(d, r));
+    let (margins, cuts) = model.margins(ds);
+    for (i, m) in margins {
         let m = model.shape(&m).unwrap_or(m);
         if trial.exit(&m, &end, &domain)? {
             let (mut lo, mut hi) = (0., float(&end));
@@ -711,6 +725,9 @@ pub(super) fn event(
                 if ds
                     .iter()
                     .any(|d| switch_sign(d).is_some() && margin(d, &point).is_negative())
+                    || cuts
+                        .iter()
+                        .any(|cut| cut.gradient(|i| &point[i]).is_negative())
                 {
                     return None;
                 }

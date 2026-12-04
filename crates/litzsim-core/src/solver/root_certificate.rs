@@ -94,10 +94,13 @@ impl Cache {
         let Some((i, h)) = first else {
             // A speculative line-zero probe can keep every margin. The same
             // prefix certificate then excludes an exit over the entire probe.
+            // A zero-current conducting label can still leave the minimum
+            // norm through a cut. Delegate its representative to the pencil.
             let upper = length.next_up();
             let det = polynomial(&plan.det, span(0., upper));
             if det.finite()
                 && det.lo > 0.
+                && !plan.margins.iter().any(|m| m.zero && ds[m.exit].conducting)
                 && margins
                     .iter()
                     .zip(&plan.margins)
