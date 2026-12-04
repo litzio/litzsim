@@ -81,9 +81,10 @@ fn regular_series(
     // a constant-coefficient ODE of order (2d+1)(2F+1).
     let orders = (2 * count - 1) * (2 * sources.len() + 1) + count;
     let quadratures = reduction.as_ref().is_some_and(|r| r.driven(ds));
-    // Limit the size of each stored transfer. Larger circuits use the direct
-    // expansion with the same order and the same regularity test.
-    if n <= 32 && count <= 4 && sources.len() <= 2 {
+    // Without a sinusoid only the polynomial RHS contributes. Evaluate it
+    // directly instead of constructing a transfer for all RHS coordinates.
+    // Also bound the size of each stored transfer.
+    if !sources.is_empty() && n <= 32 && count <= 4 && sources.len() <= 2 {
         let mut coordinates = Vec::new();
         let samples = (1..=count)
             .map(|k| {
