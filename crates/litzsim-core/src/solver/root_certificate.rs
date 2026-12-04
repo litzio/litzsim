@@ -110,7 +110,7 @@ impl Cache {
         let radius = 0.48 * ROOT_TIME_TOLERANCE;
         let (l, r) = (h - radius, h + radius);
         let m = &margins[i];
-        if plan.margins[i].tied {
+        if plan.margins[i].tied && !plan.single_voltage_coordinate {
             return Err(Delegation::Tie);
         }
         if !(0. < l
@@ -144,10 +144,11 @@ impl Cache {
         {
             return Err(Delegation::Order);
         }
-        // A structural zero cannot precede the exit, but it is still a
-        // tied label at the boundary. Preserve the exact path's enclosing
-        // control states for selecting that label and its representative.
-        if plan.margins.iter().any(|m| m.zero) {
+        // In a single-coordinate affine pencil, a zero transfer is a
+        // structural identity and a proportional transfer has the same exit.
+        // Recovery verifies both equalities before the exact right limit
+        // chooses the representative. Keep enclosing controls for other ties.
+        if !plan.single_voltage_coordinate && plan.margins.iter().any(|m| m.zero) {
             return Err(Delegation::Tie);
         }
         let exit = plan.margins[i].exit;
@@ -239,6 +240,10 @@ struct Plan {
     inputs: Vec<Input>,
     det: Vec<Bound>,
     margins: Vec<Transfer>,
+    // One voltage history and one source value, with no differentiated
+    // voltage constraints. Recovery checks the rank after imposing the exit
+    // equality in place of the source coordinate.
+    single_voltage_coordinate: bool,
 }
 
 struct Transfer {
@@ -480,7 +485,10 @@ impl Plan {
         {
             return None;
         }
+        let single_voltage_coordinate =
+            storage == 1 && windings.is_empty() && reduction.rank() == 0 && frequencies.len() == 1;
         Some(Self {
+            single_voltage_coordinate,
             reduction,
             frequencies,
             phase_rhs,
@@ -605,7 +613,7 @@ impl Plan {
             || !margin(&ds[exit], &left).is_zero()
             || self.margins.iter().any(|m| {
                 let g = margin(&ds[m.exit], &left);
-                if m.surface == transfer.surface {
+                if m.zero || m.surface == transfer.surface {
                     !g.is_zero()
                 } else {
                     !g.is_positive()
@@ -728,7 +736,7 @@ impl Phases {
                 return None;
             }
             let pair = [turns.clone(), turns + q(0.25)].map(|t| {
-                let (lo, hi) = sin_range(&t, 112);
+                let (lo, hi) = sine_enclosure(&fold_turn(&t));
                 span(enclosing(&lo).lo, enclosing(&hi).hi)
             });
             phases.push((pair, w));

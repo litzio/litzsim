@@ -165,68 +165,57 @@ impl Pencil {
             if differentiated {
                 reduction.forcing(ds, &mut matrix, |_| Q::zero(), -1.);
             }
-            if tones.is_empty()
-                && n <= 64
-                && let Some(point) = cache
+            let point = if n <= 64 {
+                cache
                     .as_deref_mut()
                     .and_then(|cache| cache.point(&matrix, k, count, work))
-            {
-                let rhs: Row = matrix.iter().map(|r| r[n].clone()).collect();
-                let values: Row = point
-                    .negative_inverse
-                    .iter()
-                    .map(|transfer| crate::solver::right_limit::dot(transfer, &rhs))
-                    .collect();
-                for ((coefficient, row), weight) in
-                    det.iter_mut().zip(&mut columns[0]).zip(&point.weights)
-                {
-                    *coefficient += weight;
-                    if !weight.is_zero() {
-                        for (out, value) in row.iter_mut().zip(&values) {
-                            *out += weight * value;
-                        }
-                    }
-                }
-                continue;
-            }
-            work.determinants += 1;
-            let mut determinant = departure::determinant(matrix.clone());
-            if determinant.is_zero() {
-                rectifiers::constrain_circulations(ds, &mut matrix);
+            } else {
+                None
+            };
+            let weights;
+            let weights = if let Some(point) = point {
+                &point.weights
+            } else {
                 work.determinants += 1;
-                determinant = departure::determinant(matrix.clone());
+                let mut determinant = departure::determinant(matrix.clone());
                 if determinant.is_zero() {
-                    let mut normalized = matrix.clone();
-                    let nodes = ds.iter().filter_map(|d| d.branch).min().unwrap_or(n);
-                    for i in 0..nodes {
-                        if matrix.iter().all(|r| r[i].is_zero())
-                            && ds
-                                .iter()
-                                .all(|d| d.p != Some(i) && d.n != Some(i) || d.is_open_switch())
-                        {
-                            // Open branches impose zero current, so this KCL
-                            // is redundant for every step length and forcing.
-                            // Complete the determinant with the unit gauge;
-                            // solve the original rows for the same minimum-norm
-                            // representative as the other exact frozen trials.
-                            normalized[i][i] = Q::one();
+                    rectifiers::constrain_circulations(ds, &mut matrix);
+                    work.determinants += 1;
+                    determinant = departure::determinant(matrix.clone());
+                    if determinant.is_zero() {
+                        let mut normalized = matrix.clone();
+                        let nodes = ds.iter().filter_map(|d| d.branch).min().unwrap_or(n);
+                        for i in 0..nodes {
+                            if matrix.iter().all(|r| r[i].is_zero())
+                                && ds
+                                    .iter()
+                                    .all(|d| d.p != Some(i) && d.n != Some(i) || d.is_open_switch())
+                            {
+                                // Open branches impose zero current, so this KCL
+                                // is redundant for every step length and forcing.
+                                // Complete the determinant with the unit gauge;
+                                // solve the original rows for the same minimum-norm
+                                // representative as the other exact frozen trials.
+                                normalized[i][i] = Q::one();
+                            }
+                        }
+                        if normalized == matrix {
+                            return None;
+                        }
+                        work.determinants += 1;
+                        determinant = departure::determinant(normalized);
+                        if determinant.is_zero() {
+                            return None;
                         }
                     }
-                    if normalized == matrix {
-                        return None;
-                    }
-                    work.determinants += 1;
-                    determinant = departure::determinant(normalized);
-                    if determinant.is_zero() {
-                        return None;
-                    }
                 }
-            }
-            let weights: Vec<_> = departure::basis(k, count)
-                .into_iter()
-                .map(|v| v * &determinant)
-                .collect();
-            for (out, w) in det.iter_mut().zip(&weights) {
+                weights = departure::basis(k, count)
+                    .into_iter()
+                    .map(|v| v * &determinant)
+                    .collect::<Row>();
+                &weights
+            };
+            for (out, w) in det.iter_mut().zip(weights) {
                 *out += w;
             }
             for (j, column) in columns.iter_mut().enumerate() {
@@ -258,9 +247,18 @@ impl Pencil {
                 if matrix.iter().all(|r| r[n].is_zero()) {
                     continue;
                 }
-                work.exact_solves += 1;
-                let x = solve(matrix.clone())?;
-                for (row, w) in column.iter_mut().zip(&weights) {
+                let x = if let Some(point) = point {
+                    let rhs: Row = matrix.iter().map(|r| r[n].clone()).collect();
+                    point
+                        .negative_inverse
+                        .iter()
+                        .map(|row| crate::solver::right_limit::dot(row, &rhs))
+                        .collect()
+                } else {
+                    work.exact_solves += 1;
+                    solve(matrix.clone())?
+                };
+                for (row, w) in column.iter_mut().zip(weights) {
                     for (out, v) in row.iter_mut().zip(&x) {
                         *out += w * v;
                     }
