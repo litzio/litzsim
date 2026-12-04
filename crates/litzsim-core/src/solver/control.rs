@@ -1416,6 +1416,121 @@ impl<'a> Control<'a> {
         self.values[inputs[0]] - self.values[inputs[1]]
     }
 
+    pub(super) fn oriented_pins(&self, output: usize, high: bool) -> (usize, usize) {
+        let inputs = &self.blocks[output].inputs;
+        if high {
+            (inputs[0], inputs[1])
+        } else {
+            (inputs[1], inputs[0])
+        }
+    }
+
+    pub(super) fn has_peer_crossing(&self, output: usize, high: bool, start: f64) -> bool {
+        let pins = self.oriented_pins(output, high);
+        self.comparators.iter().copied().any(|peer| {
+            peer != output
+                && self.drives_power(peer)
+                && self
+                    .gate_high("comparator", peer, start)
+                    .is_ok_and(|level| self.oriented_pins(peer, level) == pins)
+        })
+    }
+
+    /// Bound the continuous trial inputs and their rates over a single source
+    /// segment. Sampled values, comparators and clock outputs stay held just as
+    /// in Evaluation::Trial. Any source corner inside the interval delegates.
+    pub(super) fn comparator_curve(
+        &self,
+        output: usize,
+        start: f64,
+        end: f64,
+        model: &super::commutation::ComparatorModel<'_>,
+        curves: &mut Vec<super::commutation::Curve>,
+    ) -> Option<super::commutation::Curve> {
+        use super::{commutation::Curve, constitutive::Scalar, cutsets::bounds::Bound};
+        let bound = |lo: f64, hi: f64| Bound { lo, hi, value: lo };
+        let elapsed = Curve(bound(0., (end - start).next_up()), Bound::raw(1.));
+        let number = Curve::constant;
+        let path = &self.comparator_paths[&output];
+        curves.resize(self.values.len(), number(0.));
+        for &index in &self.order {
+            if path.binary_search(&index).is_err() || index == output {
+                continue;
+            }
+            let block = &self.blocks[index];
+            let input = |i: usize| curves[block.inputs[i]];
+            let curve = if block.clock.is_some() {
+                number(self.values[index])
+            } else {
+                match block.equation {
+                    Equation::Sensor(_, gain) => number(gain) * model.enclose(block.id),
+                    Equation::Constant(v) => number(v),
+                    Equation::Step { .. } | Equation::Ramp { .. } | Equation::Carrier { .. } => {
+                        if block.equation.next_corner(start) <= end
+                            || block.equation.saw_resets_at(start)
+                            || block.equation.saw_resets_at(end)
+                        {
+                            return None;
+                        }
+                        let a = block.equation.source_value(start);
+                        let b = block.equation.left_value(end);
+                        let rate = match block.equation {
+                            Equation::Carrier {
+                                sawtooth,
+                                frequency,
+                                amplitude,
+                                ..
+                            } => {
+                                // The source is affine between its scheduled corners.
+                                // If roundoff hides its direction, use the old search.
+                                if a == b && amplitude != 0. {
+                                    return None;
+                                }
+                                let sign = if b < a { -1. } else { 1. };
+                                Bound::raw(sign * amplitude.abs())
+                                    * Bound::raw(frequency)
+                                    * Bound::raw(if sawtooth { 1. } else { 2. })
+                            }
+                            Equation::Ramp { slope, .. } if a != b => Bound::raw(slope),
+                            Equation::Ramp { .. } => return None,
+                            _ => Bound::raw(0.),
+                        };
+                        Curve(bound(a.min(b).next_down(), a.max(b).next_up()), rate)
+                    }
+                    Equation::Sum(ref signs) => signs
+                        .iter()
+                        .enumerate()
+                        .fold(number(0.), |sum, (i, &sign)| sum + number(sign) * input(i)),
+                    Equation::Multiply => input(0) * input(1),
+                    Equation::Gain(gain) => number(gain) * input(0),
+                    Equation::Limiter { min, max } => input(0).clamp(min, max),
+                    Equation::Integrator { state, min, max } => {
+                        (number(state) + input(0) * elapsed).clamp(min, max)
+                    }
+                    Equation::Pi {
+                        state,
+                        kp,
+                        ki,
+                        min,
+                        max,
+                    } => (number(kp) * input(0)
+                        + (number(state) + number(ki) * input(0) * elapsed))
+                        .clamp(min, max),
+                    Equation::Sampler
+                    | Equation::Pwm
+                    | Equation::DutyPwm { .. }
+                    | Equation::Comparator => number(self.values[index]),
+                }
+            };
+            if !(curve.0.finite() && curve.1.finite()) {
+                return None;
+            }
+            curves[index] = curve;
+        }
+        let inputs = &self.blocks[output].inputs;
+        Some(curves[inputs[0]] + number(-1.) * curves[inputs[1]])
+    }
+
     pub(super) fn difference(&self, output: usize) -> f64 {
         let inputs = &self.blocks[output].inputs;
         let plus = self.values[inputs[0]];

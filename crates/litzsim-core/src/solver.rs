@@ -345,7 +345,7 @@ fn simulate_kernel(
     let mut search = control
         .as_ref()
         .filter(|control| !control.comparator_outputs().is_empty())
-        .map(|control| EdgeSearch::new(control, &devices, size, step));
+        .map(|control| EdgeSearch::new(control, &devices, size, step, trapezoidal));
     let mut natural = natural::Natural::new(&devices, size, trapezoidal, step, audit.is_some());
     loop {
         if should_stop(previous) {
@@ -1091,10 +1091,20 @@ struct EdgeSearch<'a> {
     system: System,
     differences: Vec<f64>,
     subdivision_differences: [Vec<f64>; NONLINEAR_SUBDIVISIONS],
+    trapezoidal: bool,
+    root_models: commutation::RootCache,
+    curves: Vec<commutation::Curve>,
+    certified: Vec<((usize, usize), f64, f64, f64)>,
 }
 
 impl<'a> EdgeSearch<'a> {
-    fn new(control: &Control<'a>, devices: &[Device<'a>], size: usize, step: f64) -> Self {
+    fn new(
+        control: &Control<'a>,
+        devices: &[Device<'a>],
+        size: usize,
+        step: f64,
+        trapezoidal: bool,
+    ) -> Self {
         Self {
             control: control.clone(),
             devices: devices.to_vec(),
@@ -1104,6 +1114,10 @@ impl<'a> EdgeSearch<'a> {
             },
             subdivision_differences: Default::default(),
             differences: vec![0.0; control.comparator_outputs().len()],
+            trapezoidal,
+            root_models: Default::default(),
+            curves: Vec::new(),
+            certified: Vec::new(),
         }
     }
 
@@ -1130,6 +1144,105 @@ impl<'a> EdgeSearch<'a> {
         )
     }
 
+    fn certify_crossing(
+        &mut self,
+        control: &Control<'a>,
+        devices: &[Device<'a>],
+        clocks: &[Clock<'_>],
+        accepted: IntervalStart,
+        end: f64,
+        left: f64,
+        right: f64,
+        before: f64,
+        after: f64,
+        index: usize,
+        output: usize,
+        high: bool,
+        audit: &mut Option<audit::Collector>,
+    ) -> Option<(f64, f64)> {
+        let start = accepted.time;
+        let orient = if high { 1. } else { -1. };
+        let pins = control.oriented_pins(output, high);
+        if let Some(&(_, _, hi, difference)) = self
+            .certified
+            .iter()
+            .find(|&&(p, endpoint, _, _)| p == pins && endpoint == right)
+        {
+            return Some((hi, orient * difference));
+        }
+        let (lo, hi) = {
+            let model = self.root_models.comparator_model(
+                devices,
+                self.system.rhs.len(),
+                start,
+                end,
+                &mut audit::Work::default(),
+            )?;
+            let slope = control
+                .comparator_curve(output, start, end, &model, &mut self.curves)?
+                .1;
+            if !(if high { slope.hi < 0. } else { slope.lo > 0. }) {
+                return None;
+            }
+            let (mut l, mut r) = (left, right);
+            let (mut a, mut b) = (before, after);
+            let mut bracket = None;
+            for _ in 0..8 {
+                let time = l + (r - l) * (a / (a - b));
+                if !(l < time && time < r) {
+                    return None;
+                }
+                self.control.reset_trial(control);
+                self.control
+                    .trial_differences(
+                        time,
+                        time - start,
+                        |id, _| model.estimate(id, time - start),
+                        &mut self.differences,
+                    )
+                    .ok()?;
+                let d = orient * self.control.raw_difference(output);
+                let radius = ROOT_TIME_TOLERANCE * 0.45;
+                if d.abs() <= radius * 0.5 * if high { -slope.hi } else { slope.lo } {
+                    bracket = Some((time - radius, time + radius));
+                    break;
+                }
+                if d > 0. {
+                    (l, a) = (time, d);
+                } else {
+                    (r, b) = (time, d);
+                }
+            }
+            bracket?
+        };
+        if !(left < lo
+            && hi < right
+            && (hi - lo) <= ROOT_TIME_TOLERANCE
+            && !same_clock_time(start, lo)
+            && !same_clock_time(hi, end))
+        {
+            return None;
+        }
+        self.evaluate(control, devices, clocks, accepted, lo, audit)
+            .ok()?;
+        let matching_mode = |trial: &[Device]| {
+            trial.iter().zip(devices).all(|(trial, accepted)| {
+                trial.driven == accepted.driven && trial.conducting == accepted.conducting
+            })
+        };
+        if orient * self.control.raw_difference(output) <= 0. || !matching_mode(&self.devices) {
+            return None;
+        }
+        self.evaluate(control, devices, clocks, accepted, hi, audit)
+            .ok()?;
+        if orient * self.control.raw_difference(output) >= 0. || !matching_mode(&self.devices) {
+            return None;
+        }
+        let difference = self.differences[index];
+        self.certified.push((pins, right, hi, orient * difference));
+        Some((hi, difference))
+    }
+
     fn find(
         &mut self,
         control: &Control<'a>,
@@ -1149,6 +1262,7 @@ impl<'a> EdgeSearch<'a> {
         for differences in &mut self.subdivision_differences {
             differences.clear();
         }
+        self.certified.clear();
         let mut earliest = end;
         for (index, &output) in control.comparator_outputs().iter().enumerate() {
             if control.drives_power(output) != physical {
@@ -1205,6 +1319,33 @@ impl<'a> EdgeSearch<'a> {
                     left = right;
                     before = after;
                     continue;
+                }
+                if self.trapezoidal
+                    && physical
+                    && accepted.event.is_none()
+                    && self.system.rectifiers.as_ref().is_some_and(Vec::is_empty)
+                    && start > 0.
+                    && before > 0.
+                    && after < 0.
+                    // Amortize the interval certificate when the same
+                    // oriented input pair drives more than one gate.
+                    && control.has_peer_crossing(output, high, start)
+                    && let Some((edge, difference)) = self.certify_crossing(
+                        control, devices, clocks, accepted, end, left, right, before, after, index,
+                        output, high, audit,
+                    )
+                {
+                    save_comparator_edge(
+                        &mut earliest,
+                        crossings,
+                        edge,
+                        ComparatorEdge {
+                            output,
+                            high: !high,
+                            difference,
+                        },
+                    );
+                    break;
                 }
                 after = after.min(0.0);
                 let mut candidate = left + (right - left) * (before / (before - after));

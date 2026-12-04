@@ -7,6 +7,7 @@ use crate::solver::{ROOT_TIME_TOLERANCE, audit, cutsets::winding};
 #[path = "root_certificate.rs"]
 mod root_certificate;
 pub(in crate::solver) use root_certificate::Cache as RootCache;
+pub(in crate::solver) use root_certificate::{ComparatorModel, Curve};
 #[path = "multitone.rs"]
 mod multitone;
 pub(in crate::solver) use multitone::PencilCache;

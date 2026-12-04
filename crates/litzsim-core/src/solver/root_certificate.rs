@@ -14,12 +14,13 @@ pub(in crate::solver) struct Cache(VecDeque<Entry>);
 
 struct Entry {
     key: Vec<u64>,
+    sensors: bool,
     plan: Option<Plan>,
     seen_once: bool,
 }
 
 impl Cache {
-    fn plan(&mut self, ds: &[Device], n: usize, work: &mut Work) -> Option<&Plan> {
+    fn plan(&mut self, ds: &[Device], n: usize, sensors: bool, work: &mut Work) -> Option<&Plan> {
         // The cache belongs to one run. Stamps and ports of that circuit are
         // fixed. The mode coefficients and choice of companion law complete
         // the structure of every exact interpolation row. RHS values do not.
@@ -30,10 +31,14 @@ impl Cache {
                     .or_else(|| d.storage().map(|s| u64::from(s.slope.is_some())))
             })
             .collect();
-        if let Some(i) = self.0.iter().position(|e| e.key == key) {
+        if let Some(i) = self
+            .0
+            .iter()
+            .position(|e| e.key == key && e.sensors == sensors)
+        {
             let entry = &mut self.0[i];
             if entry.seen_once {
-                entry.plan = Plan::build(ds, n, work);
+                entry.plan = Plan::build(ds, n, sensors, work);
                 entry.seen_once = false;
             }
             return entry.plan.as_ref();
@@ -49,10 +54,11 @@ impl Cache {
         let plan = if seen_once {
             None
         } else {
-            Plan::build(ds, n, work)
+            Plan::build(ds, n, sensors, work)
         };
         self.0.push_back(Entry {
             key,
+            sensors,
             plan,
             seen_once,
         });
@@ -77,7 +83,7 @@ impl Cache {
         {
             return Err(Delegation::History);
         }
-        let plan = self.plan(ds, n, work).ok_or(Delegation::Structure)?;
+        let plan = self.plan(ds, n, false, work).ok_or(Delegation::Structure)?;
         let length = q(end) - q(start);
         let phases = Phases::new(&plan.frequencies, start, &length).ok_or(Delegation::Phase)?;
         let inputs: Vec<_> = plan.inputs.iter().map(|input| input.read(ds)).collect();
@@ -171,6 +177,126 @@ impl Cache {
     }
 }
 
+/// The same elapsed-time pencil as the natural certificate, bound to one
+/// accepted state and checked for fixed topology over the search interval.
+pub(in crate::solver) struct ComparatorModel<'a> {
+    phases: Phases,
+    det: &'a [Bound],
+    sensors: Vec<(&'a str, MarginForm)>,
+    length: Bound,
+    interval_phases: Vec<Jet>,
+    interval_det: Jet,
+}
+
+impl Cache {
+    pub(in crate::solver) fn comparator_model<'p, 'a>(
+        &'p mut self,
+        ds: &[Device<'a>],
+        n: usize,
+        start: f64,
+        end: f64,
+        work: &mut Work,
+    ) -> Option<ComparatorModel<'p>>
+    where
+        'a: 'p,
+    {
+        if ds.iter().any(|d| d.winding_history.is_some()) {
+            return None;
+        }
+        let plan = self.plan(ds, n, true, work)?;
+        let length = (end - start).next_up();
+        let phases = Phases::for_comparator(&plan.frequencies, start, length)?;
+        let interval = span(0., length);
+        let interval_det = Jet::polynomial(&plan.det, interval);
+        let det = interval_det.0[0];
+        if !(det.finite() && det.lo > 0.) {
+            return None;
+        }
+        let inputs: Vec<_> = plan.inputs.iter().map(|input| input.read(ds)).collect();
+        let interval_phases: Vec<_> = phases.jets(interval).collect();
+        if !plan.margins.iter().all(|m| {
+            let form = m.bind(&inputs);
+            let jet = form.jet_with(interval, interval_phases.iter().copied());
+            form.keeps_with(&phases, length, jet)
+        }) {
+            return None;
+        }
+        Some(ComparatorModel {
+            phases,
+            det: &plan.det,
+            sensors: plan
+                .sensors
+                .iter()
+                .map(|(i, coefficients)| (ds[*i].id, MarginForm::bind(coefficients, &inputs)))
+                .collect(),
+            length: interval,
+            interval_phases,
+            interval_det,
+        })
+    }
+}
+
+impl ComparatorModel<'_> {
+    fn sensor(&self, id: &str) -> &MarginForm {
+        &self.sensors[self
+            .sensors
+            .binary_search_by_key(&id, |x| x.0)
+            .expect("control sensor")]
+        .1
+    }
+
+    pub(in crate::solver) fn estimate(&self, id: &str, h: f64) -> f64 {
+        self.sensor(id).estimate(&self.phases, h) / estimate_polynomial(self.det, h)
+    }
+
+    pub(in crate::solver) fn enclose(&self, id: &str) -> Curve {
+        let [v, d, _] = self
+            .sensor(id)
+            .jet_with(self.length, self.interval_phases.iter().copied())
+            .0;
+        let [den, den_d, _] = self.interval_det.0;
+        let value = v / den;
+        Curve(value, (d + -(value * den_d)) / den)
+    }
+}
+
+/// Value and elapsed-time derivative over one interval.
+#[derive(Clone, Copy)]
+pub(in crate::solver) struct Curve(pub Bound, pub Bound);
+
+impl Curve {
+    pub(in crate::solver) fn constant(v: f64) -> Self {
+        Self(Bound::raw(v), Bound::raw(0.))
+    }
+
+    pub(in crate::solver) fn clamp(self, lo: f64, hi: f64) -> Self {
+        let Self(v, d) = self;
+        let value = span(v.lo.clamp(lo, hi), v.hi.clamp(lo, hi));
+        let slope = if v.hi <= lo || v.lo >= hi {
+            Bound::raw(0.)
+        } else if v.lo < lo || v.hi > hi {
+            span(0_f64.min(d.lo), 0_f64.max(d.hi))
+        } else {
+            d
+        };
+        Self(value, slope)
+    }
+}
+
+impl std::ops::Add for Curve {
+    type Output = Self;
+    fn add(self, rhs: Self) -> Self {
+        Self(self.0 + rhs.0, self.1 + rhs.1)
+    }
+}
+
+impl std::ops::Mul for Curve {
+    type Output = Self;
+    fn mul(self, rhs: Self) -> Self {
+        Self(self.0 * rhs.0, self.1 * rhs.0 + self.0 * rhs.1)
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Input {
     State(usize),
@@ -226,6 +352,7 @@ struct Plan {
     inputs: Vec<Input>,
     det: Vec<Bound>,
     margins: Vec<Transfer>,
+    sensors: Vec<(usize, Vec<Vec<Bound>>)>,
 }
 
 struct Transfer {
@@ -238,8 +365,14 @@ struct Transfer {
 
 impl Transfer {
     fn bind(&self, inputs: &[Bound]) -> MarginForm {
-        let mut form = vec![vec![]; 1 + self.coefficients[0].len() - inputs.len()];
-        for row in &self.coefficients {
+        MarginForm::bind(&self.coefficients, inputs)
+    }
+}
+
+impl MarginForm {
+    fn bind(coefficients: &[Vec<Bound>], inputs: &[Bound]) -> Self {
+        let mut form = vec![vec![]; 1 + coefficients[0].len() - inputs.len()];
+        for row in coefficients {
             let dc = inputs
                 .iter()
                 .zip(row)
@@ -251,7 +384,7 @@ impl Transfer {
                 p.push(coefficient);
             }
         }
-        MarginForm(form)
+        Self(form)
     }
 }
 
@@ -272,7 +405,7 @@ fn exit_row(d: &Device, width: usize) -> Row {
 }
 
 impl Plan {
-    fn build(ds: &[Device], n: usize, work: &mut Work) -> Option<Self> {
+    fn build(ds: &[Device], n: usize, with_sensors: bool, work: &mut Work) -> Option<Self> {
         let frequencies = frequencies(ds);
         let reduction = Reduction::build(ds, n);
         let sample = Sample::step(1., 0.);
@@ -314,8 +447,28 @@ impl Plan {
             .map(|&f| phase_rows(ds, n, &reduction, differentiated, f))
             .collect();
         let mut det = vec![Q::zero(); count];
-        let mut forms = vec![vec![vec![Q::zero(); width]; count]; exits.len()];
-        let exits_rows: Vec<_> = exits.iter().map(|&i| exit_row(&ds[i], n)).collect();
+        let mut functionals: Vec<_> = exits.iter().map(|&i| exit_row(&ds[i], n)).collect();
+        let mut sensor_indices = Vec::new();
+        if with_sensors {
+            for (i, d) in ds.iter().enumerate() {
+                let mut row = vec![Q::zero(); n];
+                match d.kind {
+                    Kind::Voltmeter => {
+                        if let Some(p) = d.p {
+                            row[p] += Q::one();
+                        }
+                        if let Some(n) = d.n {
+                            row[n] -= Q::one();
+                        }
+                    }
+                    Kind::Ammeter => row[d.branch()] = Q::one(),
+                    _ => continue,
+                }
+                sensor_indices.push(i);
+                functionals.push(row);
+            }
+        }
+        let mut forms = vec![vec![vec![Q::zero(); width]; count]; functionals.len()];
         for k in 1..=count {
             let sample = Sample::step(k as f64, 0.);
             let mut matrix = rows(ds, n, sample);
@@ -355,16 +508,16 @@ impl Plan {
             for (c, w) in det.iter_mut().zip(&weights) {
                 *c += w;
             }
-            // Solve the transposed equations for margin functionals only.
+            // Solve the transposed equations for the requested functionals.
             // Multiplying each functional by the symbolic RHS gives every
             // input's margin numerator at this interpolation point.
-            let mut basis = vec![None; n + exits.len()];
+            let mut basis = vec![None; n + functionals.len()];
             work.exact_solves += 1;
             for j in 0..n {
                 let row = matrix
                     .iter()
                     .map(|r| r[j].clone())
-                    .chain(exits_rows.iter().map(|r| -&r[j]))
+                    .chain(functionals.iter().map(|r| -&r[j]))
                     .collect();
                 if insert(&mut basis, row)? >= n {
                     return None;
@@ -397,6 +550,30 @@ impl Plan {
             .iter()
             .map(|v| enclosing(&(v * &sign)))
             .collect();
+        let sensors = sensor_indices
+            .into_iter()
+            .zip(forms.drain(exits.len()..))
+            .map(|(i, form)| {
+                // Unlike a sign-only margin, a sensor keeps its physical scale.
+                // Cancel only the time factor shared with the determinant.
+                if form[..rank].iter().flatten().any(|q| !q.is_zero()) {
+                    return None;
+                }
+                let coefficients = form[rank..]
+                    .iter()
+                    .map(|r| {
+                        r.iter()
+                            .map(|c| enclosing(&(c * &sign)))
+                            .collect::<Vec<_>>()
+                    })
+                    .collect::<Vec<_>>();
+                coefficients
+                    .iter()
+                    .flatten()
+                    .all(|b| b.finite())
+                    .then_some((i, coefficients))
+            })
+            .collect::<Option<_>>()?;
         let mut surfaces = Vec::new();
         let mut margins: Vec<_> = exits
             .into_iter()
@@ -470,6 +647,7 @@ impl Plan {
             inputs,
             det,
             margins,
+            sensors,
         })
     }
 
@@ -701,6 +879,52 @@ fn span(lo: f64, hi: f64) -> Bound {
 struct Phases(Vec<([Bound; 2], Bound)>);
 
 impl Phases {
+    // An outward binary64 phase anchor is sufficient for the interval safety
+    // check. The existing exact anchor remains for natural-root recovery.
+    fn for_comparator(frequencies: &[f64], start: f64, length: f64) -> Option<Self> {
+        let tau = span(TAU.next_down(), TAU.next_up());
+        let mut phases = Vec::with_capacity(frequencies.len());
+        for &f in frequencies {
+            let w = Bound::raw(f) * tau;
+            if !(w.hi * length < 0.1) {
+                return None;
+            }
+            let turns = Bound::raw(start) * Bound::raw(f);
+            let quarter = (turns.value * 4.).round();
+            if !(quarter.abs() < (1_u64 << 50) as f64) {
+                return None;
+            }
+            let x = (turns + Bound::raw(-0.25 * quarter)) * tau;
+            if !(x.lo >= -0.8 && x.hi <= 0.8) {
+                return None;
+            }
+            let square = x * x;
+            let series = |offset: usize, degree: usize| {
+                let mut term = Bound::raw(1.);
+                let mut total = term;
+                for k in 1..=degree {
+                    let power = 2 * k + offset;
+                    term = -(term * square) / Bound::raw((power * (power - 1)) as f64);
+                    total = total + term;
+                }
+                total
+            };
+            // For |x| <= 0.8 the first omitted terms x^17/17! and
+            // x^18/18! bound the errors of the two alternating series.
+            let tail = span(-1e-16, 1e-16);
+            let sine = x * series(1, 7) + tail;
+            let cosine = series(0, 8) + tail;
+            let pair = match (quarter as i64).rem_euclid(4) {
+                0 => [sine, cosine],
+                1 => [cosine, -sine],
+                2 => [-sine, -cosine],
+                _ => [-cosine, sine],
+            };
+            phases.push((pair, w));
+        }
+        Some(Self(phases))
+    }
+
     fn new(frequencies: &[f64], time: f64, length: &Q) -> Option<Self> {
         let mut phases = Vec::new();
         for &f in frequencies {
@@ -786,12 +1010,20 @@ fn polynomial(p: &[Bound], h: Bound) -> Bound {
     p.iter().rev().fold(Bound::raw(0.), |v, &c| v * h + c)
 }
 
+fn estimate_polynomial(p: &[Bound], h: f64) -> f64 {
+    p.iter().rev().fold(0_f64, |v, a| v.mul_add(h, a.value))
+}
+
 struct MarginForm(Vec<Vec<Bound>>);
 
 impl MarginForm {
     fn jet(&self, phases: &Phases, h: Bound) -> Jet {
+        self.jet_with(h, phases.jets(h))
+    }
+
+    fn jet_with(&self, h: Bound, phases: impl Iterator<Item = Jet>) -> Jet {
         let mut total = Jet::polynomial(&self.0[0], h).0;
-        for (p, phase) in self.0[1..].iter().zip(phases.jets(h)) {
+        for (p, phase) in self.0[1..].iter().zip(phases) {
             for (v, term) in total.iter_mut().zip(Jet::polynomial(p, h).product(phase).0) {
                 *v = *v + term;
             }
@@ -800,7 +1032,7 @@ impl MarginForm {
     }
 
     fn estimate(&self, phase: &Phases, h: f64) -> f64 {
-        let eval = |p: &[Bound]| p.iter().rev().fold(0_f64, |v, a| v.mul_add(h, a.value));
+        let eval = |p: &[Bound]| estimate_polynomial(p, h);
         self.0[1..]
             .iter()
             .zip(phase.estimates(h))
@@ -808,7 +1040,15 @@ impl MarginForm {
     }
 
     fn keeps(&self, phase: &Phases, end: f64) -> bool {
-        let [range, derivative, curvature] = self.jet(phase, span(0., end)).0;
+        self.keeps_with(phase, end, self.jet(phase, span(0., end)))
+    }
+
+    fn keeps_with(
+        &self,
+        phase: &Phases,
+        end: f64,
+        Jet([range, derivative, curvature]): Jet,
+    ) -> bool {
         if !range.finite() || !derivative.finite() || !curvature.finite() {
             return false;
         }
@@ -848,4 +1088,22 @@ fn secant(margin: &MarginForm, phase: &Phases, end: f64, work: &mut Work) -> Opt
         }
     }
     Some(if a < -b { lo } else { hi })
+}
+
+#[cfg(test)]
+#[test]
+fn comparator_phase_encloses_exact_quadratures_across_quarter_turns() {
+    for cycle in [0., 1., 7., 100_000.] {
+        for quarter in [0., 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875] {
+            let start: f64 = (cycle + quarter) / 50.;
+            for time in [start.next_down(), start, start.next_up()] {
+                let actual = Phases::for_comparator(&[50.], time, 1e-6).unwrap();
+                let turns = q(time) * q(50.);
+                for (i, bound) in actual.0[0].0.into_iter().enumerate() {
+                    let (lo, hi) = sin_range(&(&turns + q(i as f64 * 0.25)), 112);
+                    assert!(q(bound.lo) <= lo && q(bound.hi) >= hi, "{time} {i}");
+                }
+            }
+        }
+    }
 }

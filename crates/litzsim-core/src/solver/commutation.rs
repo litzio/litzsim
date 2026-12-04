@@ -14,8 +14,8 @@ mod departure;
 mod trapezoidal_root;
 pub(super) use departure::departure;
 pub(super) use trapezoidal_root::{
-    PencilCache, RootCache, common_endpoint, dc_prefix, keeps_multitone_interval, locked_witnesses,
-    trapezoidal_event,
+    ComparatorModel, Curve, PencilCache, RootCache, common_endpoint, dc_prefix,
+    keeps_multitone_interval, locked_witnesses, trapezoidal_event,
 };
 
 fn q(v: f64) -> Q {
