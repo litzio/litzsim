@@ -881,6 +881,18 @@ impl ExactRows {
         root: Option<&super::commutation::Root>,
     ) -> Self {
         use super::constitutive::{Dynamics, assemble_exact};
+        // Without event coordinates or exact winding history, the branch
+        // stamps already use the same source and storage values as Dynamics.
+        // Take the stamped RHS directly.
+        if root.is_none() && devices.iter().all(|d| d.winding_history.is_none()) {
+            let mut matrix = vec![vec![Q::from_integer(0.into()); n + 1]; n];
+            assemble_exact(&mut matrix, devices, sample, None);
+            let rhs = matrix
+                .iter_mut()
+                .map(|row| -row.pop().expect("augmented row"))
+                .collect();
+            return Self { matrix, rhs };
+        }
         let model = Dynamics::at(devices, n, sample, root);
         let mut matrix = vec![vec![Q::from_integer(0.into()); n + model.initial.len()]; n];
         assemble_exact(&mut matrix, devices, sample, Some(&model));
