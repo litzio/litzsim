@@ -8,17 +8,17 @@ Windows x64의 GNU Rust release CLI에서 실행한다. PLECS는 사용하지 �
 
 ```powershell
 $env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-gnu'
-cargo build --release
-New-Item -ItemType Directory -Force target/diag257-current/main-source
-Copy-Item target/release/litzsim.exe target/diag257-current/diag.exe
+cargo build --release --target-dir target/diag257-current/diagnostic-build
+New-Item -ItemType Directory -Force target/diag257-current/main-pure, target/diag257-current/main-source
+Copy-Item target/diag257-current/diagnostic-build/release/litzsim.exe target/diag257-current/diag.exe
 git archive --format=tar -o target/diag257-current/main-source.tar c87203a
+tar -xf target/diag257-current/main-source.tar -C target/diag257-current/main-pure
 tar -xf target/diag257-current/main-source.tar -C target/diag257-current/main-source
-$baseline = 'target/diag257-current/main-source/Cargo.toml'
-cargo build --release -p litzsim --manifest-path $baseline --target-dir target/diag257-current/main-build
-Copy-Item target/diag257-current/main-build/release/litzsim.exe target/diag257-current/main-be.exe
+cargo build --release -p litzsim --manifest-path target/diag257-current/main-pure/Cargo.toml --target-dir target/diag257-current/baseline-build
+Copy-Item target/diag257-current/baseline-build/release/litzsim.exe target/diag257-current/main-be.exe
 python -B docs/reviews/plecs/prepare_cli.py target/diag257-current/main-source --method-only
-cargo build --release -p litzsim --manifest-path $baseline --target-dir target/diag257-current/main-build
-Copy-Item target/diag257-current/main-build/release/litzsim.exe target/diag257-current/main-trap.exe
+cargo build --release -p litzsim --manifest-path target/diag257-current/main-source/Cargo.toml --target-dir target/diag257-current/trap-build
+Copy-Item target/diag257-current/trap-build/release/litzsim.exe target/diag257-current/main-trap.exe
 
 python -B docs/reviews/tie-pattern/measure.py dump
 python -B docs/reviews/tie-pattern/measure.py repeat-dump
