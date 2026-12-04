@@ -68,6 +68,7 @@ struct Split {
 pub(super) struct Natural<'a> {
     instant_solver: right_limit::instant::TrapezoidalInstant,
     pencil_cache: commutation::PencilCache,
+    tie_series: right_limit::Cache,
     use_event_rows_for_linear: bool,
     root_trials: super::reduced::Cache,
     dc_sweep: Option<super::cutsets::bounds::DcSweep>,
@@ -149,6 +150,7 @@ impl<'a> Natural<'a> {
             dynamic,
             instant_solver: Default::default(),
             pencil_cache: Default::default(),
+            tie_series: Default::default(),
             use_event_rows_for_linear: false,
             root_trials: Default::default(),
             dc_sweep: (dynamic && !forced)
@@ -1435,7 +1437,13 @@ impl<'a> Natural<'a> {
         let cycles = self.work.tie_check.start_cycles();
         self.work.tie_check.calls += 1;
         self.work.tie_check.exact_solves += 1;
-        let candidate = right_limit::candidate_at(mode, &mut self.ahead, sample, observe, None);
+        let candidate = right_limit::step_candidate(
+            mode,
+            &mut self.ahead,
+            sample,
+            observe,
+            &mut self.tie_series,
+        );
         let touches = match &candidate {
             right_limit::Candidate::Valid { derivatives, .. } => {
                 groups

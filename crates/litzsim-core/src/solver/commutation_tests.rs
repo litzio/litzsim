@@ -55,6 +55,64 @@ fn circuit(input: Value, run: impl FnOnce(&mut [Device<'_>], usize)) {
     run(&mut devices, n);
 }
 
+#[test]
+fn step_tie_transfer_uses_current_history_and_coefficient_rows() {
+    use super::super::{System, right_limit};
+
+    let mut input = diode_bridge();
+    input["nets"]["acMinus"] = json!(["V.n", "D2.a", "D3.k"]);
+    input["nets"]["dcMinus"]
+        .as_array_mut()
+        .unwrap()
+        .extend([json!("G.ref"), json!("C.n")]);
+    input["nets"]["dcPlus"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("C.p"));
+    input["parts"]["C"] = json!({"type": "capacitor", "parameters": {
+        "capacitance_F": 1e-4, "initialVoltage_V": 2., "esr_ohm": 0.
+    }});
+    circuit(input, |devices, n| {
+        let tie = devices.iter().position(|d| d.id == "D4").unwrap();
+        devices[tie].conducting = true;
+        let mut system = System::new(n);
+        let mut cache = right_limit::Cache::default();
+        let mut last = None;
+        for (time, h, state) in [
+            (0.00075, 1e-5, 2.),
+            (0.0008, 1e-5, 3.),
+            (0.0008, 1e-5, 3.),
+            (0.0008, 2e-5, 3.),
+        ] {
+            let cap = devices.iter_mut().find(|d| d.id == "C").unwrap();
+            let Kind::Storage(storage) = &mut cap.kind else {
+                unreachable!()
+            };
+            storage.state = state;
+            let sample = Sample {
+                h,
+                ..Sample::step(time, time - h)
+            };
+            let reference = right_limit::candidate_at(devices, &mut system, sample, true, None);
+            let cached =
+                right_limit::step_candidate(devices, &mut system, sample, true, &mut cache);
+            let (
+                right_limit::Candidate::Valid { derivatives: a, .. },
+                right_limit::Candidate::Valid { derivatives: b, .. },
+            ) = (reference, cached)
+            else {
+                panic!("the blocked bridge should have an admissible zero-current tie");
+            };
+            assert!(margin(&devices[tie], &a[0]).is_zero());
+            assert_eq!(a, b);
+            if let Some((old_h, old_state, old)) = last {
+                assert_eq!(a == old, (h, state) == (old_h, old_state));
+            }
+            last = Some((h, state, a));
+        }
+    });
+}
+
 fn check(root: &Root, expected: f64, devices: &[Device<'_>]) {
     let time = root.display(expected + 1.0);
     let width = (root.hi - root.lo) / (root.hi.next_up() - root.hi);
