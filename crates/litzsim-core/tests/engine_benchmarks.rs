@@ -175,6 +175,40 @@ fn linear_audit_includes_only_recorded_observation_solves() {
     assert_eq!(grid.unmeasured_rows, 0);
     // Three off-grid sampler observations each contribute eight equations.
     assert_eq!(full.evaluated_rows, grid.evaluated_rows + 3 * 8);
+
+    // A recording-only comparator can add a crossing at an already
+    // accepted grid endpoint. Its maximum must survive that late discovery.
+    let mut monitored: Value =
+        serde_json::from_str(include_str!("../../../examples/buck.litzsim")).unwrap();
+    let controller: Value = serde_json::from_str(include_str!(
+        "../../../examples/buck-analog-open-loop.litzsim"
+    ))
+    .unwrap();
+    for part in ["CMD", "CAR1", "CMP1"] {
+        monitored["parts"][part] = controller["parts"][part].clone();
+    }
+    monitored["parts"]["CMD"]["parameters"]["value"] = json!(0.2);
+    monitored["parts"]["CAR1"]["parameters"]["frequency_Hz"] = json!(20_000);
+    monitored["parts"]["CMP1"]["record"]["output"] = json!(true);
+    monitored["nets"]["compare-command"] = json!(["CMD.out", "CMP1.plus"]);
+    monitored["nets"]["compare-carrier"] = json!(["CAR1.out", "CMP1.minus"]);
+    let monitored = Document::from_bytes(&serde_json::to_vec(&monitored).unwrap()).unwrap();
+    for method in [BackwardEuler, Trapezoidal] {
+        let (_, _, _, audit) = simulate_for_method(&monitored, method, true, |_| false).unwrap();
+        let comparator = audit.unwrap().event_step_residual.unwrap().comparator;
+        assert_eq!(comparator.rows.evaluated_rows, 160);
+        assert_eq!(comparator.rows.unmeasured_rows, 0);
+        assert_eq!(comparator.violations, 0);
+        assert!(
+            comparator
+                .rows
+                .maximum
+                .expect("measured comparator rows")
+                .eta
+                <= 1e-12,
+            "{method:?}"
+        );
+    }
 }
 
 #[test]

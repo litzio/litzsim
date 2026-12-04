@@ -292,6 +292,7 @@ fn simulate_kernel(
     let has_observations = control
         .as_ref()
         .is_some_and(Control::has_observation_events);
+    let has_monitor = control.as_ref().is_some_and(Control::has_monitor);
     let active_control = control.as_ref().is_some_and(Control::active);
     let electrical_channels = probes.iter().map(|&(index, quantity)| {
         let unit = quantity.unit();
@@ -676,7 +677,9 @@ fn simulate_kernel(
             next
         };
         if let Some(a) = &mut audit {
-            a.retain_event_rows(!crossings.is_empty());
+            // A recording-only crossing can be added to this endpoint after
+            // the planner has already observed its accepted rows.
+            a.retain_event_rows(!crossings.is_empty() || has_monitor);
         }
         let plan = natural.plan(
             &mut devices,
