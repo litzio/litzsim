@@ -69,6 +69,7 @@ pub(super) struct Natural<'a> {
     instant_solver: right_limit::instant::TrapezoidalInstant,
     pencil_cache: commutation::PencilCache,
     use_event_rows_for_linear: bool,
+    root_trials: super::reduced::Cache,
     trapezoidal: bool,
     dynamic: bool,
     cache: commutation::EventCache,
@@ -144,6 +145,7 @@ impl<'a> Natural<'a> {
             instant_solver: Default::default(),
             pencil_cache: Default::default(),
             use_event_rows_for_linear: false,
+            root_trials: Default::default(),
             cache: commutation::EventCache::new(trapezoidal),
             arrival: Arrival::Complementarity,
             events: Vec::new(),
@@ -284,6 +286,16 @@ impl<'a> Natural<'a> {
     /// witness of a general exit.
     pub(super) fn at_event(&self) -> bool {
         matches!(self.arrival, Arrival::Events) || self.split.is_some() || self.storage_restart
+    }
+
+    pub(super) fn arrival_sample(&self, sample: Sample) -> Sample {
+        match self.arrival {
+            Arrival::Events => self.events[0].relative_arrival(sample),
+            Arrival::Complementarity | Arrival::Presolved => self
+                .history
+                .as_ref()
+                .map_or(sample, |root| root.relative_remainder(sample)),
+        }
     }
 
     /// Accept the electrical left state of the boundary chosen by `plan`.
@@ -677,7 +689,7 @@ impl<'a> Natural<'a> {
             return Ok(plan);
         }
         if let Some(root) = origin {
-            let sample = Sample::step(next, time);
+            let sample = root.relative_remainder(Sample::step(next, time));
             let fast = self.ahead.remainder_rows.is_none()
                 && self.work.remainder.timed(|work| {
                     let mut search =
@@ -1105,6 +1117,7 @@ impl<'a> Natural<'a> {
             &mut self.instant_solver,
             &mut self.work,
             &mut self.pencil_cache,
+            &mut self.root_trials,
         ) else {
             return false;
         };

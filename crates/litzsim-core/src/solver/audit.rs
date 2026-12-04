@@ -100,6 +100,12 @@ pub struct Commutation {
     pub internal_splits: u64,
     /// Localized physical transitions. One equality is one event.
     pub natural_events: u64,
+    /// Accepted roots located by certified reduced trials.
+    #[serde(default)]
+    pub reduced_roots: u64,
+    /// One-coordinate exact restorations attempted by the reduced path.
+    #[serde(default)]
+    pub root_reconstructions: u64,
     /// Physical branches switched by those events.
     pub changed_branches: u64,
     /// Events located only by strict endpoint signs of a general margin.
@@ -127,6 +133,10 @@ pub struct Commutation {
 pub struct CommutationWork {
     /// Bracketing the first exit of the departure mode.
     pub root_search: Work,
+    #[serde(skip)]
+    pub(super) reduced_roots: u64,
+    #[serde(skip)]
+    pub(super) root_reconstructions: u64,
     /// Certifying the instantaneous right limit of a localized event.
     pub event_limit: Work,
     /// The complementarity step from the lower to the upper witness.
@@ -162,6 +172,10 @@ pub struct Work {
     pub(super) selected_exact_solves: u64,
     #[serde(skip)]
     pub(super) mode_candidate_visits: u64,
+    #[serde(skip)]
+    pub(super) schur_builds: u64,
+    #[serde(skip)]
+    pub(super) schur_solves: u64,
 }
 
 impl Work {
@@ -203,6 +217,8 @@ impl Work {
         self.rational_bisections += other.rational_bisections;
         self.selected_exact_solves += other.selected_exact_solves;
         self.mode_candidate_visits += other.mode_candidate_visits;
+        self.schur_builds += other.schur_builds;
+        self.schur_solves += other.schur_solves;
     }
 }
 
@@ -219,6 +235,7 @@ impl CommutationWork {
             remainder: stage,
             departure: stage,
             tie_check: stage,
+            ..Self::default()
         }
     }
     pub(super) fn count_solver_work(&self, counters: &mut WorkCounters) {
@@ -234,11 +251,15 @@ impl CommutationWork {
             self.remainder.exact_solves + self.remainder.selected_exact_solves;
         counters.mode_candidate_visits +=
             self.event_limit.mode_candidate_visits + self.departure.mode_candidate_visits;
+        counters.schur_builds += self.root_search.schur_builds;
+        counters.schur_solves += self.root_search.schur_solves;
     }
 
     /// Move the counts gathered since the last accepted sample into `self`.
     pub(super) fn absorb(&mut self, other: &mut Self) {
         self.root_search.add(&other.root_search);
+        self.reduced_roots += other.reduced_roots;
+        self.root_reconstructions += other.root_reconstructions;
         self.event_limit.add(&other.event_limit);
         self.short_interval.add(&other.short_interval);
         self.remainder.add(&other.remainder);
@@ -806,6 +827,8 @@ impl Collector {
         self.commutation
             .work
             .count_solver_work(&mut self.work_counters);
+        self.commutation.reduced_roots = self.commutation.work.reduced_roots;
+        self.commutation.root_reconstructions = self.commutation.work.root_reconstructions;
         let joules = |value: f64| Quantity {
             value: value.is_finite().then_some(value),
             unit: "J".into(),

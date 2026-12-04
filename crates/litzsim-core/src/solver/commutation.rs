@@ -366,6 +366,7 @@ impl<'a> CommandHistory<'a> {
                 hi: time,
                 display_time: time,
                 elapsed: q(self.sample.h),
+                relative_start: None,
                 left,
                 sources,
                 tones: vec![],
@@ -390,6 +391,7 @@ pub(super) struct Root {
     pub(super) arrival_changes: Vec<usize>,
     pub(super) left: Row,
     elapsed: Q,
+    pub(super) relative_start: Option<f64>,
     display_time: f64,
     position: Option<SinePosition>,
     pub(super) right: Vec<f64>,
@@ -411,6 +413,22 @@ impl Root {
             || float(&self.elapsed),
             |r| float(&(&self.elapsed - &r.elapsed)),
         )
+    }
+
+    pub(super) fn relative_arrival(&self, sample: Sample) -> Sample {
+        self.relative_start.map_or(sample, |_| Sample {
+            h: float(&self.elapsed),
+            ..sample
+        })
+    }
+
+    pub(super) fn relative_remainder(&self, sample: Sample) -> Sample {
+        self.relative_start
+            .filter(|_| sample.h > 0.)
+            .map_or(sample, |start| Sample {
+                h: float(&(q(sample.time) - q(start) - &self.elapsed)),
+                ..sample
+            })
     }
 
     pub(super) fn event_rows(
@@ -762,6 +780,7 @@ impl Expansion {
             arrival_changes: Vec::new(),
             left,
             elapsed,
+            relative_start: None,
             sources: vec![],
             phase,
             tones: vec![],

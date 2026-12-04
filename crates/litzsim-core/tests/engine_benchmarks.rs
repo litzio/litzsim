@@ -2324,6 +2324,7 @@ fn trapezoidal_buck_extinctions_restart_at_fixed_storage() {
     assert_eq!(rows.natural.rows.unmeasured_rows, 0);
     assert!(rows.natural.rows.evaluated_rows > 0);
     assert!(rows.natural.rows.maximum.as_ref().unwrap().eta <= 1e-12);
+    assert!(audit.commutation.reduced_roots > 0);
     let [di, dv, li, lv, mv, vo] =
         ["D1_A", "D1_V", "L1_A", "L1_V", "Q1_V", "VC_V"].map(|s| channel(&wave, s));
     println!("unresolved {:?}", audit.commutation.unresolved_intervals);

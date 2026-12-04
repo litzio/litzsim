@@ -1,6 +1,8 @@
 //! Fixed-mode previews with the same companion laws as the accepting MNA solve.
+use super::constitutive::Scalar;
+use super::cutsets::bounds::{Bound, solve_enclosed};
 use super::right_limit::instant::{TrialForm, TrialTransfer};
-use super::{Device, Kind, Sample, sine_voltage};
+use super::{Device, Kind, ROOT_TIME_TOLERANCE, Sample, sine_voltage, switch_sign};
 use nalgebra::{DMatrix, linalg::Schur};
 use std::collections::{BTreeMap, VecDeque};
 
@@ -22,10 +24,20 @@ impl Cache {
         values: &mut [f64],
         search: &mut super::audit::Search<'_>,
     ) -> bool {
+        self.mode(devices, values.len(), || search.schur_build())
+            .is_some_and(|mode| mode.solve(devices, sample, values, || search.schur_solve()))
+    }
+
+    fn mode(
+        &mut self,
+        devices: &[Device],
+        size: usize,
+        building: impl FnOnce(),
+    ) -> Option<&mut Mode> {
         self.key.clear();
         for d in devices {
             if d.winding_history.is_some() {
-                return false;
+                return None;
             }
             // A controlled resistance is held at the accepted value by the
             // time loop for this trial. Its effective ohms are part of the key.
@@ -41,13 +53,21 @@ impl Cache {
             }
             self.order.push_back(self.key.clone());
             self.modes
-                .insert(self.key.clone(), Mode::build(devices, values.len(), search));
+                .insert(self.key.clone(), Mode::build(devices, size, building));
         }
-        self.modes
-            .get_mut(&self.key)
-            .unwrap()
-            .as_mut()
-            .is_some_and(|mode| mode.solve(devices, sample, values, search))
+        self.modes.get_mut(&self.key)?.as_mut()
+    }
+
+    pub(super) fn crossing(
+        &mut self,
+        devices: &[Device],
+        size: usize,
+        start: f64,
+        end: f64,
+        work: &mut super::audit::Work,
+    ) -> Option<(usize, f64, f64, f64)> {
+        self.mode(devices, size, || work.schur_builds += 1)?
+            .crossing(devices, size, start, end, work)
     }
 }
 
@@ -74,12 +94,13 @@ fn dot(form: &TrialForm, coordinates: &[f64]) -> f64 {
     form.iter().map(|&(j, a)| a * coordinates[j]).sum()
 }
 
+fn enclosed_dot(form: &[(usize, Bound)], coordinates: &[Bound]) -> Bound {
+    form.iter()
+        .fold(Bound::raw(0.), |sum, &(i, a)| sum + a * coordinates[i])
+}
+
 impl Mode {
-    fn build(
-        devices: &[Device],
-        size: usize,
-        search: &mut super::audit::Search<'_>,
-    ) -> Option<Self> {
+    fn build(devices: &[Device], size: usize, building: impl FnOnce()) -> Option<Self> {
         // The exact transfer constructs angular-frequency coefficients, even
         // though a preview only needs the supplied source values.
         if devices
@@ -135,7 +156,7 @@ impl Mode {
         let (q, t) = if n == 0 {
             (a.clone(), a)
         } else {
-            search.schur_build();
+            building();
             Schur::try_new(a, f64::EPSILON, 128)?.unpack()
         };
         Some(Self {
@@ -156,7 +177,7 @@ impl Mode {
         devices: &[Device],
         sample: Sample,
         values: &mut [f64],
-        search: &mut super::audit::Search<'_>,
+        solving: impl FnOnce(),
     ) -> bool {
         // A mixed companion family does not have one common I - theta*h*A.
         let trap = self
@@ -190,7 +211,7 @@ impl Mode {
             self.schur_rhs[i] = (0..n).map(|j| self.q[(j, i)] * self.step_rhs[j]).sum();
         }
         if n != 0 {
-            search.schur_solve();
+            solving();
         }
         solve_schur(&self.t, h, &mut self.schur_rhs);
         for (i, &j) in self.dynamic.iter().enumerate() {
@@ -209,6 +230,165 @@ impl Mode {
                 .storage
                 .iter()
                 .all(|s| devices[s.device].certifies_storage_trial(sample, values))
+    }
+
+    // Bound z(h) and dz/dh using the original transfer coefficients. The
+    // Schur factors locate the root but do not enter its sign proof.
+    fn enclosure(&self, devices: &[Device], length: Bound, rate: bool) -> Option<Vec<Bound>> {
+        let n = self.dynamic.len();
+        let mut coordinates = vec![Bound::raw(0.); self.coordinates.len()];
+        coordinates[0] = Bound::raw(1.);
+        let mut matrix = vec![vec![Bound::raw(0.); n + 1]; n];
+        let mut slope = Vec::with_capacity(n);
+        let half = length * Bound::raw(0.5);
+        for (j, &i) in self.dynamic.iter().enumerate() {
+            let s = &self.storage[i];
+            let initial = devices[s.device].storage()?;
+            let form = &self.transfer.slope_bounds[i];
+            let b = Bound::raw(initial.slope?) + enclosed_dot(form, &coordinates);
+            slope.push(Bound::raw(initial.slope?));
+            for (col, &k) in self.dynamic.iter().enumerate() {
+                if let Some(&(_, a)) = form.iter().find(|&&(i, _)| i == self.storage[k].index) {
+                    matrix[j][col] = -(half * a);
+                }
+            }
+            matrix[j][j] = matrix[j][j] + Bound::raw(1.);
+            matrix[j][n] = Bound::raw(initial.state) + half * b;
+        }
+        let state = solve_enclosed(matrix.clone())?;
+        for (&i, v) in self.dynamic.iter().zip(state) {
+            coordinates[self.storage[i].index] = v;
+        }
+        if rate {
+            // (I - h A/2) z' = (slope0 + g(z))/2.
+            for (j, &i) in self.dynamic.iter().enumerate() {
+                matrix[j][n] = (slope[j]
+                    + enclosed_dot(&self.transfer.slope_bounds[i], &coordinates))
+                    * Bound::raw(0.5);
+            }
+            let state = solve_enclosed(matrix)?;
+            coordinates[0] = Bound::raw(0.);
+            for (&i, v) in self.dynamic.iter().zip(state) {
+                coordinates[self.storage[i].index] = v;
+            }
+        }
+        Some(
+            self.transfer
+                .margin_bounds
+                .iter()
+                .map(|m| enclosed_dot(m, &coordinates))
+                .collect(),
+        )
+    }
+
+    fn crossing(
+        &mut self,
+        devices: &[Device],
+        size: usize,
+        start: f64,
+        end: f64,
+        work: &mut super::audit::Work,
+    ) -> Option<(usize, f64, f64, f64)> {
+        if !self.sources.is_empty()
+            || self.storage.iter().any(|s| {
+                let initial = devices[s.device].storage().unwrap();
+                initial.slope.is_none()
+                    || (s.fixed_zero && (initial.state != 0. || initial.slope != Some(0.)))
+            })
+        {
+            return None;
+        }
+        let length = end - start;
+        let start_margins = self.enclosure(devices, Bound::raw(0.), false)?;
+        let end_margins = self.enclosure(devices, Bound::raw(length), false)?;
+        let (index, (a, b)) = start_margins
+            .iter()
+            .zip(&end_margins)
+            .enumerate()
+            .find(|&(_, (a, b))| a.lo > 0. && b.hi < 0.)?;
+        let span = Bound {
+            value: length * 0.5,
+            lo: 0.,
+            hi: length.next_up(),
+        };
+        let margins = self.enclosure(devices, span, false)?;
+        if margins
+            .iter()
+            .enumerate()
+            .any(|(i, m)| i != index && !(m.lo > 0.))
+            || !(self.enclosure(devices, span, true)?[index].hi < 0.)
+        {
+            return None;
+        }
+        let (branch, device) = devices
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| switch_sign(d).is_some())
+            .nth(index)?;
+        if !device.conducting {
+            return None;
+        }
+        let sign = switch_sign(device)?;
+        let mut values = vec![0.; size];
+        let (mut lo, mut hi, mut a, mut b) = (0., length, a.value, b.value);
+        let mut evaluate = |mode: &mut Self, h| {
+            work.f64_solves += 1;
+            mode.solve(
+                devices,
+                Sample {
+                    h,
+                    ..Sample::step(start + h, start)
+                },
+                &mut values,
+                || work.schur_solves += 1,
+            )
+            .then(|| sign * values[device.branch()])
+        };
+        for _ in 0..64 {
+            if hi - lo <= ROOT_TIME_TOLERANCE * 0.5 {
+                break;
+            }
+            let h = super::commutation::next_probe(lo, hi, a, b);
+            let value = evaluate(self, h)?;
+            if value > 0. {
+                (lo, a) = (h, value);
+            } else {
+                (hi, b) = (h, value);
+            }
+        }
+        if hi - lo > ROOT_TIME_TOLERANCE * 0.5 {
+            return None;
+        }
+        let secant =
+            |lo: f64, hi: f64, a: f64, b: f64| (lo + (hi - lo) * (a / (a - b))).clamp(lo, hi);
+        let first = secant(lo, hi, a, b);
+        // Verify a binary64 bracket around the prediction. The witnesses are
+        // intentionally wider than the final secant rounding error.
+        let radius = ROOT_TIME_TOLERANCE * 0.24;
+        let (left, right) = (first - radius, first + radius);
+        if !(0. < left && right < length && (right - left).next_up() <= ROOT_TIME_TOLERANCE)
+            || !(self.enclosure(devices, Bound::raw(left), false)?[index].lo > 0.)
+            || !(self.enclosure(devices, Bound::raw(right), false)?[index].hi < 0.)
+        {
+            return None;
+        }
+        for _ in 0..12 {
+            let h = secant(lo, hi, a, b);
+            if h <= lo || h >= hi {
+                break;
+            }
+            let value = evaluate(self, h)?;
+            if value == 0. {
+                return (left <= h && h <= right).then_some((branch, h, left, right));
+            }
+            if value > 0. {
+                (lo, a) = (h, value);
+            } else {
+                (hi, b) = (h, value);
+            }
+        }
+        let h = if a < -b { lo } else { hi };
+        (left <= h && h <= right).then_some((branch, h, left, right))
     }
 }
 
