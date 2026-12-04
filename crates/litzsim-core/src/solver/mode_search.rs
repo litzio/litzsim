@@ -4,13 +4,19 @@ use super::{
     diagnose_constraint, rectifiers, right_limit, switch_sign, voltage_loop_error,
 };
 
+pub(super) enum Seed<'a> {
+    None,
+    Current,
+    Neighbor(&'a [usize]),
+}
+
 pub(super) fn select(
     devices: &mut [Device<'_>],
     system: &mut System,
     sample: Sample,
     rectifiers: &[rectifiers::Group],
     search: &mut audit::Search<'_>,
-    try_current_mode: bool,
+    seed: Seed<'_>,
     failed_column: usize,
     event: Option<&Root>,
 ) -> Result<Vec<right_limit::Row>, Error> {
@@ -24,7 +30,26 @@ pub(super) fn select(
     // fails, search every group. If it succeeds, passivity fixes the storage
     // trajectory; a strictly signed right-hand diode must keep its mode.
     let prepared = system.prepared.take();
-    let mut cached = try_current_mode.then(|| {
+    let mut cached = (!matches!(seed, Seed::None)).then(|| {
+        if let Seed::Neighbor(changes) = seed {
+            for &i in changes {
+                devices[i].conducting = !devices[i].conducting;
+            }
+            search.exact_visit();
+            let candidate =
+                right_limit::candidate_at(devices, system, sample, search.observes_rows(), event);
+            if matches!(candidate, right_limit::Candidate::Valid { .. }) {
+                // Let the same tie enumeration choose the canonical labels.
+                // In particular, do not prefer this seed over a tied mode.
+                return (
+                    all.iter().map(|&i| devices[i].conducting).collect(),
+                    candidate,
+                );
+            }
+            for &i in changes {
+                devices[i].conducting = !devices[i].conducting;
+            }
+        }
         let labels = all
             .iter()
             .map(|&i| devices[i].conducting)

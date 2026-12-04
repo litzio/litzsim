@@ -850,6 +850,54 @@ fn isolated_inductor_requires_exactly_zero_stored_current() {
 }
 
 #[test]
+fn instant_tie_recertifies_the_neighbor_when_source_polarity_changes() {
+    use crate::solver::{System, audit, mode_search};
+    let input = serde_json::from_slice(include_bytes!("../../../../examples/bridge-boost.litzsim"))
+        .unwrap();
+    circuit(input, |devices, size| {
+        for device in &mut *devices {
+            device.conducting = matches!(device.id, "D4" | "DB");
+        }
+        let index = |id| devices.iter().position(|d| d.id == id).unwrap();
+        let hint = [index("D1"), index("DB")];
+        // Compare corresponding phases away from the boost diode's 100 V
+        // clamp at the line peak. The held state and entry labels are equal.
+        for (time, conducting) in [(25e-6, ["D1", "D4"]), (10e-3 + 25e-6, ["D2", "D3"])] {
+            let sample = Sample::step(time, time);
+            let solve = |seed| {
+                let mut mode = devices.to_vec();
+                let mut search = audit::Search::new(None, audit::Phase::accepted(sample));
+                let rows = mode_search::select(
+                    &mut mode,
+                    &mut System::new(size),
+                    sample,
+                    &[],
+                    &mut search,
+                    seed,
+                    0,
+                    None,
+                )
+                .unwrap();
+                let labels = mode
+                    .iter()
+                    .filter(|d| d.conducting)
+                    .map(|d| d.id)
+                    .collect::<Vec<_>>();
+                (rows, labels, search.visits())
+            };
+            let (reference, original_labels, original_visits) = solve(mode_search::Seed::Current);
+            let (actual, labels, visits) = solve(mode_search::Seed::Neighbor(&hint));
+            assert_eq!(labels, conducting);
+            assert_eq!(labels, original_labels);
+            assert_eq!(actual, reference);
+            if time == 25e-6 {
+                assert!(visits < original_visits);
+            }
+        }
+    });
+}
+
+#[test]
 fn instant_restart_recertifies_the_previous_exact_mode() {
     use super::super::right_limit::instant::{Delegate, TrapezoidalInstant};
     circuit(clamp_buck(0.125), |devices, size| {

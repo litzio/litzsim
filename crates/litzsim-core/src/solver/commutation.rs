@@ -1082,7 +1082,7 @@ fn certify_right(
         sample,
         &groups,
         &mut search,
-        true,
+        mode_search::Seed::Current,
         0,
         Some(&root),
     );
