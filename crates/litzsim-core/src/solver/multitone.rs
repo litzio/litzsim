@@ -617,6 +617,7 @@ pub(super) fn event(
             hi: float(&(&trial.start + &r)),
             display_time: float(&time),
             elapsed: mid,
+            relative_start: None,
             left: coordinates[..n].to_vec(),
             tones: unpack(&coordinates),
             sources: vec![],

@@ -351,10 +351,10 @@ fn simulate_kernel(
         if should_stop(previous) {
             return Err(Error::new("simulationCanceled", "Simulation canceled"));
         }
-        let h = time - previous;
         // Use the interval's interior state. At an edge the sample is the
         // left limit, and the next interval uses the newly switched state.
-        let sample = Sample::step(time, previous);
+        let sample = natural.arrival_sample(Sample::step(time, previous));
+        let h = sample.h;
         let phase = audit::Phase::accepted(sample);
         natural.arrive(
             &mut devices,
@@ -787,6 +787,7 @@ impl IntervalStart<'_> {
     ) -> Result<(), Error> {
         let sample = Sample::step(time, self.time);
         if let Some(root) = self.event {
+            let sample = root.relative_remainder(sample);
             update_drives(devices, clocks, sample);
             let mut search = audit::Search::new(audit.as_mut(), phase);
             if system.try_event_step(devices, sample, None, &mut search) {

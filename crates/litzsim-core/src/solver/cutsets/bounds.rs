@@ -405,6 +405,10 @@ fn eliminate(mut matrix: Equations, substituting: impl FnOnce()) -> Result<Vec<B
     Ok(x)
 }
 
+pub(in crate::solver) fn solve_enclosed(matrix: Vec<Vec<Bound>>) -> Option<Vec<Bound>> {
+    eliminate(Equations(matrix), || {}).ok()
+}
+
 // Enclose the same frozen trapezoidal equations for every partial step from
 // the accepted history. In the limit h -> 0 the normalized inductor row
 // holds current. The capacitor rows still include the differentiated KVL.

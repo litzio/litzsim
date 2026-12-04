@@ -5,6 +5,7 @@
 use super::{
     Dynamics, Node, Q, Row, Sample, System, assemble_exact, dot, exact, insert, subtract, zero,
 };
+use crate::solver::cutsets::bounds::Bound;
 use crate::solver::{Device, Kind, audit, switch_sign};
 use crate::solver::{SWITCH_EPSILON, Variable, sine_voltage};
 use num_traits::{One, ToPrimitive, Zero};
@@ -307,6 +308,8 @@ pub(in crate::solver) struct TrialTransfer {
     pub(in crate::solver) outputs: Vec<TrialForm>,
     pub(in crate::solver) slopes: Vec<TrialForm>,
     pub(in crate::solver) fixed_zero: Vec<usize>,
+    pub(in crate::solver) slope_bounds: Vec<Vec<(usize, Bound)>>,
+    pub(in crate::solver) margin_bounds: Vec<Vec<(usize, Bound)>>,
     original_rows: Vec<InstantRow>,
 }
 
@@ -324,20 +327,41 @@ impl TrialTransfer {
                 (j != 0 && terms.next().is_none()).then_some(j)
             })
             .collect::<Option<Vec<_>>>()?;
-        let float_forms = |forms: Vec<Form>| {
+        let float_forms = |forms: &[Form]| {
             forms
-                .into_iter()
+                .iter()
                 .map(|form| {
                     form.0
-                        .into_iter()
-                        .map(|(j, _, q)| Some((j, q.to_f64().filter(|v| v.is_normal())?)))
+                        .iter()
+                        .map(|(j, _, q)| Some((*j, q.to_f64().filter(|v| v.is_normal())?)))
                         .collect::<Option<_>>()
                 })
                 .collect::<Option<_>>()
         };
+        let bounds = |forms: &[Form]| {
+            forms
+                .iter()
+                .map(|f| {
+                    f.0.iter()
+                        .map(|(j, b, q)| {
+                            (
+                                *j,
+                                Bound {
+                                    value: q.to_f64().unwrap(),
+                                    lo: b.lo,
+                                    hi: b.hi,
+                                },
+                            )
+                        })
+                        .collect()
+                })
+                .collect()
+        };
         Some(Self {
-            outputs: float_forms(transfer.values)?,
-            slopes: float_forms(transfer.slopes)?,
+            outputs: float_forms(&transfer.values)?,
+            slopes: float_forms(&transfer.slopes)?,
+            slope_bounds: bounds(&transfer.slopes),
+            margin_bounds: bounds(&transfer.margins),
             fixed_zero,
             original_rows: transfer.original_rows,
         })
