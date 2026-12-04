@@ -142,7 +142,9 @@ impl Pencil {
         mut cache: Option<&mut PencilCache>,
     ) -> Option<Self> {
         let reduction = Reduction::build(ds, n);
-        let count = 1 + ds.iter().filter(|d| d.storage().is_some()).count() - reduction.rank();
+        let differentiated = crate::solver::dependent::active(ds, Sample::step(1., 0.));
+        let count = 1 + ds.iter().filter(|d| d.storage().is_some()).count()
+            - if differentiated { reduction.rank() } else { 0 };
         let excitations = 1 + 2 * tones.len();
         let mut det = vec![Q::zero(); count];
         let mut columns = vec![vec![vec![Q::zero(); n]; count]; excitations];
@@ -160,7 +162,9 @@ impl Pencil {
                     matrix[d.branch()][n] = Q::zero();
                 }
             }
-            reduction.forcing(ds, &mut matrix, |_| Q::zero(), -1.);
+            if differentiated {
+                reduction.forcing(ds, &mut matrix, |_| Q::zero(), -1.);
+            }
             if tones.is_empty()
                 && n <= 64
                 && let Some(point) = cache

@@ -288,6 +288,83 @@ fn bernstein(poly: &[Q], degree: usize, lo: &Q, hi: &Q) -> Row {
     b
 }
 
+/// Certify a DC trial interval, or give an upper witness for its first exit.
+/// The prefix before the witness box is admissible. Inside that box every
+/// margin is either nonnegative or strictly decreasing, so a sign bracket
+/// cannot skip an earlier forbidden excursion.
+pub(in crate::solver) fn dc_prefix(
+    ds: &[Device<'_>],
+    n: usize,
+    start: f64,
+    end: f64,
+    origin: Option<&Root>,
+    work: &mut Work,
+    cache: &mut PencilCache,
+) -> Option<Option<f64>> {
+    let model = work.timed(|w| Response::interpolate(ds, n, origin, w, cache))?;
+    let width = |t| q(t) - q(start);
+    let det = &model.det[model.det.iter().position(|v| !v.is_zero())?..];
+    let margins: Vec<Row> = ds
+        .iter()
+        .filter(|d| switch_sign(d).is_some())
+        .filter_map(|d| {
+            let mut p: Row = model.rows.iter().map(|r| margin(d, r)).collect();
+            trim(&mut p);
+            // h^k is strictly positive for positive trial lengths.
+            let first = p.iter().position(|v| !v.is_zero()).unwrap_or(p.len());
+            p.drain(..first);
+            if p.iter().all(|c| !c.is_negative()) {
+                return None;
+            }
+            // A nonnegative quadratic can touch zero at a nondyadic
+            // length. Certify it directly so subdivision does not stall.
+            if let [c, b, a] = &p[..]
+                && a.is_positive()
+                && q(4.) * a * c >= b * b
+            {
+                return None;
+            }
+            Some(p)
+        })
+        .collect();
+    let mut pending = vec![(start, end)];
+    while let Some((l, r)) = pending.pop() {
+        let (lo, hi) = (width(l), width(r));
+        let coefficients = |p: &[Q]| bernstein(p, p.len().saturating_sub(1), &lo, &hi);
+        if coefficients(det).iter().all(Signed::is_positive) {
+            let mut exit = false;
+            let mut ordered = true;
+            for p in &margins {
+                let b = coefficients(p);
+                if b.iter().all(|c| !c.is_negative()) {
+                    continue;
+                }
+                if b[0].is_negative()
+                    || !b.last()?.is_negative()
+                    || !b.windows(2).all(|w| w[0] > w[1])
+                {
+                    ordered = false;
+                    break;
+                }
+                exit = true;
+            }
+            if ordered {
+                if exit {
+                    return Some(Some(r));
+                }
+                continue;
+            }
+        }
+        let mid = l + (r - l) * 0.5;
+        if r - l <= ROOT_TIME_TOLERANCE || !(l < mid && mid < r) {
+            return None;
+        }
+        pending.push((mid, r));
+        pending.push((l, mid));
+    }
+    Some(None)
+}
+
 struct Isolated {
     root: Root,
     exit: usize,

@@ -159,6 +159,28 @@ pub(super) fn candidate_at(
     observe_rows: bool,
     event: Option<&super::commutation::Root>,
 ) -> Candidate {
+    candidate(devices, system, sample, observe_rows, event, None)
+}
+
+pub(super) fn step_candidate(
+    devices: &[Device<'_>],
+    system: &mut System,
+    sample: Sample,
+    observe_rows: bool,
+    cache: &mut Cache,
+) -> Candidate {
+    debug_assert!(sample.h > 0.0);
+    candidate(devices, system, sample, observe_rows, None, Some(cache))
+}
+
+fn candidate(
+    devices: &[Device<'_>],
+    system: &mut System,
+    sample: Sample,
+    observe_rows: bool,
+    event: Option<&super::commutation::Root>,
+    step_cache: Option<&mut Cache>,
+) -> Candidate {
     let n = system.rhs.len();
     if sample.h == 0.
         && super::dependent::active(devices, Sample::step(1., 0.))
@@ -181,7 +203,7 @@ pub(super) fn candidate_at(
             _ => {}
         }
     }
-    let model = Dynamics::at(devices, n, sample, event);
+    let mut model = Dynamics::at(devices, n, sample, event);
     let d = model.initial.len();
     let nodes = devices.iter().filter_map(|d| d.branch).min().unwrap_or(n);
     // Assemble conductances from the original binary64 component values.
@@ -216,14 +238,36 @@ pub(super) fn candidate_at(
         .take()
         .and_then(|r| r.into_basis(&equations));
     let mut uncached;
-    // Bound per-mode transfer size for larger circuits.
-    let cache = system
-        .instant_series
-        .as_mut()
-        .filter(|_| n <= 64 && d <= 16);
+    let cache =
+        if let Some(cache) = step_cache.filter(|_| (1..=16).contains(&n) && reused.is_none()) {
+            // At h > 0 the only affine coordinate is the constant 1 and there
+            // are no time derivatives. Give each nonzero reconciled RHS its own
+            // held coordinate. The key includes these positions, so a zero RHS
+            // stays fixed only while it is zero. This lets the transfer prove
+            // identities such as a cutset current with no independent injection.
+            for row in &mut equations {
+                let rhs = -row.pop().expect("positive step row has an RHS");
+                if !rhs.is_zero() {
+                    row.resize(n + model.initial.len(), Q::zero());
+                    row.push(-Q::one());
+                    model.initial.push(rhs);
+                }
+            }
+            let width = n + model.initial.len();
+            for row in &mut equations {
+                row.resize(width, Q::zero());
+            }
+            model.derivative = vec![zero(width); model.initial.len()];
+            Some(cache)
+        } else {
+            // Bound per-mode transfer size for larger circuits.
+            system.instant_series.as_mut().filter(|_| {
+                debug_assert_eq!(sample.h, 0.0);
+                n <= 64 && d <= 16
+            })
+        };
     let cached = cache.is_some();
     let plan = if let Some(cache) = cache {
-        debug_assert_eq!(sample.h, 0.0);
         cache.plan(
             equations,
             &model.derivative,
