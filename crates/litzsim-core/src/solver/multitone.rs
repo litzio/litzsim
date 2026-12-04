@@ -56,6 +56,71 @@ struct Pencil {
     // Polynomial by excitation, then power of h, then physical output.
     columns: Vec<Vec<Row>>,
 }
+
+/// Prepared interpolation rows for a constant coefficient matrix. Stored
+/// histories remain in the RHS and never enter the equality key.
+#[derive(Default)]
+pub(in crate::solver) struct PencilCache(Vec<InterpolationPoint>);
+
+struct InterpolationPoint {
+    point: (usize, usize),
+    coefficients: Vec<Row>,
+    weights: Row,
+    negative_inverse: Vec<Row>,
+}
+
+impl PencilCache {
+    fn point(
+        &mut self,
+        matrix: &[Row],
+        k: usize,
+        count: usize,
+        work: &mut Work,
+    ) -> Option<&InterpolationPoint> {
+        let n = matrix.len();
+        let key = (k, count);
+        if let Some(i) = self.0.iter().position(|p| {
+            p.point == key
+                && p.coefficients.len() == n
+                && p.coefficients.iter().zip(matrix).all(|(a, b)| a == &b[..n])
+        }) {
+            return Some(&self.0[i]);
+        }
+        let determinant = departure::determinant(matrix.to_vec());
+        if determinant.is_zero() {
+            return None;
+        }
+        work.exact_solves += 1;
+        let mut basis = vec![None; 2 * n];
+        for (i, row) in matrix.iter().enumerate() {
+            let mut augmented = row[..n].to_vec();
+            augmented.resize(2 * n, Q::zero());
+            augmented[n + i] = -Q::one();
+            if insert(&mut basis, augmented)? >= n {
+                return None;
+            }
+        }
+        let entry = InterpolationPoint {
+            point: key,
+            coefficients: matrix.iter().map(|row| row[..n].to_vec()).collect(),
+            weights: departure::basis(k, count)
+                .into_iter()
+                .map(|w| w * &determinant)
+                .collect(),
+            negative_inverse: basis
+                .into_iter()
+                .take(n)
+                .map(|row| row.map(|r| r[n..].to_vec()))
+                .collect::<Option<_>>()?,
+        };
+        if self.0.len() == 24 {
+            self.0.remove(0);
+        }
+        self.0.push(entry);
+        self.0.last()
+    }
+}
+
 impl Pencil {
     fn build(
         ds: &[Device],
@@ -63,6 +128,17 @@ impl Pencil {
         tones: &[Tone],
         origin: Option<&Root>,
         work: &mut Work,
+    ) -> Option<Self> {
+        Self::assemble(ds, n, tones, origin, work, None)
+    }
+
+    fn assemble(
+        ds: &[Device],
+        n: usize,
+        tones: &[Tone],
+        origin: Option<&Root>,
+        work: &mut Work,
+        mut cache: Option<&mut PencilCache>,
     ) -> Option<Self> {
         let reduction = Reduction::build(ds, n);
         let count = 1 + ds.iter().filter(|d| d.storage().is_some()).count() - reduction.rank();
@@ -83,6 +159,30 @@ impl Pencil {
                 }
             }
             reduction.forcing(ds, &mut matrix, |_| Q::zero(), -1.);
+            if tones.is_empty()
+                && n <= 64
+                && let Some(point) = cache
+                    .as_deref_mut()
+                    .and_then(|cache| cache.point(&matrix, k, count, work))
+            {
+                let rhs: Row = matrix.iter().map(|r| r[n].clone()).collect();
+                let values: Row = point
+                    .negative_inverse
+                    .iter()
+                    .map(|transfer| crate::solver::right_limit::dot(transfer, &rhs))
+                    .collect();
+                for ((coefficient, row), weight) in
+                    det.iter_mut().zip(&mut columns[0]).zip(&point.weights)
+                {
+                    *coefficient += weight;
+                    if !weight.is_zero() {
+                        for (out, value) in row.iter_mut().zip(&values) {
+                            *out += weight * value;
+                        }
+                    }
+                }
+                continue;
+            }
             let mut determinant = departure::determinant(matrix.clone());
             if determinant.is_zero() {
                 rectifiers::constrain_circulations(ds, &mut matrix);
@@ -743,12 +843,13 @@ pub(super) fn single_response(
     n: usize,
     origin: Option<&Root>,
     work: &mut Work,
+    cache: &mut PencilCache,
 ) -> Option<Response> {
     let tones: Vec<_> = super::frequencies(ds)
         .into_iter()
         .map(|f| Tone { f, origin: None })
         .collect();
-    let Pencil { det, columns } = Pencil::build(ds, n, &tones, origin, work)?;
+    let Pencil { det, columns } = Pencil::assemble(ds, n, &tones, origin, work, Some(cache))?;
     let mut iter = columns.into_iter();
     let rows = iter.next()?;
     let sine = iter
@@ -763,6 +864,27 @@ pub(super) fn single_response(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interpolation_point_reuses_coefficients_with_a_fresh_rhs() {
+        let mut cache = PencilCache::default();
+        let mut work = Work::default();
+        let mut rows = vec![vec![q(0.), q(3.), q(4.)], vec![q(2.), q(1.), q(5.)]];
+        for (rhs, coefficient, builds) in [(4., 2., 1), (-7., 2., 1), (-7., 5., 2)] {
+            rows[0][2] = q(rhs);
+            rows[1][0] = q(coefficient);
+            let expected = solve(rows.clone()).unwrap();
+            let point = cache.point(&rows, 1, 3, &mut work).unwrap();
+            let rhs = [rows[0][2].clone(), rows[1][2].clone()];
+            let reconstructed: Row = point
+                .negative_inverse
+                .iter()
+                .map(|r| crate::solver::right_limit::dot(r, &rhs))
+                .collect();
+            assert_eq!(reconstructed, expected);
+            assert_eq!(work.exact_solves, builds);
+        }
+    }
 
     #[test]
     fn a_negative_endpoint_after_multiple_turns_cannot_certify_a_unique_exit() {
