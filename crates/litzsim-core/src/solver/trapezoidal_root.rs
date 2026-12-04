@@ -527,18 +527,28 @@ fn event(
     } else {
         None
     };
-    let mut margins = Vec::new();
-    let mut first = None;
-    let mut first_h = f64::INFINITY;
-    for (j, d) in ds
+    let form = |f: &dyn Fn(&Row) -> Q| Margin {
+        dc: model.rows.iter().map(f).collect(),
+        gain: model.sine.iter().map(f).collect(),
+    };
+    let mut margins: Vec<_> = ds
         .iter()
         .enumerate()
         .filter(|(_, d)| switch_sign(d).is_some())
-    {
-        let mut m = Margin {
-            dc: model.rows.iter().map(|r| margin(d, r)).collect(),
-            gain: model.sine.iter().map(|r| margin(d, r)).collect(),
-        };
+        .map(|(j, d)| (j, form(&|r| margin(d, r))))
+        .collect();
+    let cuts = crate::solver::tie_cut::positive_step_cuts(ds, |i| {
+        margins
+            .iter()
+            .any(|(j, m)| *j == i && m.dc.iter().chain(&m.gain).all(Zero::is_zero))
+    });
+    margins.extend(
+        cuts.iter()
+            .map(|cut| (cut.branch, form(&|r| cut.gradient(|i| &r[i])))),
+    );
+    let mut first = None;
+    let mut first_h = f64::INFINITY;
+    for (index, (j, m)) in margins.iter_mut().enumerate() {
         while m.dc.first().is_some_and(Zero::is_zero) && m.gain[0].is_zero() {
             m.dc.remove(0);
             m.gain.remove(0);
@@ -557,13 +567,12 @@ fn event(
             }
             if r < first_h {
                 first_h = r;
-                first = Some((margins.len(), j));
+                first = Some((index, *j));
             }
         }
-        margins.push(m);
     }
     let (index, branch) = first?;
-    let m = &margins[index];
+    let m = &margins[index].1;
     let source_root = !m.gain.is_empty();
     if !source_root && phase.is_some() {
         return None;
@@ -617,7 +626,7 @@ fn event(
     });
     let admissible: Vec<_> = margins
         .iter()
-        .map(|v| project(v.dc.clone(), v.gain.clone()))
+        .map(|(_, v)| project(v.dc.clone(), v.gain.clone()))
         .collect();
     let (mut l, mut r) = (Q::zero(), end.clone());
     // Narrow from the approximation only after confirming both signs.

@@ -199,61 +199,150 @@ impl Check {
     }
 }
 
+/// A conducting bridge of the positive-step graph carries exactly zero
+/// current by KCL. Opening it permits translation of the detached component.
+pub(super) struct Cut {
+    pub(super) branch: usize,
+    nodes: Vec<usize>,
+    up: bool,
+}
+
+impl Cut {
+    pub(super) fn stamp_gradient(&self, row: &mut [Q]) {
+        let sign = Q::raw(if self.up { 1. } else { -1. });
+        for &i in &self.nodes {
+            row[i] = sign.clone();
+        }
+    }
+
+    pub(super) fn gradient<'a>(&self, voltage: impl Fn(usize) -> &'a Q) -> Q {
+        let sum: Q = self.nodes.iter().map(|&i| voltage(i)).sum();
+        if self.up { sum } else { -sum }
+    }
+}
+
+struct Topology<'a, 'd> {
+    devices: &'a [Device<'d>],
+    ground: usize,
+    impedance: Vec<Impedance>,
+}
+
+impl<'a, 'd> Topology<'a, 'd> {
+    fn new(devices: &'a [Device<'d>], sample: Sample) -> Option<Self> {
+        Some(Self {
+            devices,
+            ground: devices.iter().filter_map(|d| d.branch).min()?,
+            impedance: devices.iter().map(|d| d.step_impedance(sample)).collect(),
+        })
+    }
+
+    fn ends(&self, d: &Device) -> (usize, usize) {
+        (d.p.unwrap_or(self.ground), d.n.unwrap_or(self.ground))
+    }
+
+    fn components(&self, skip: &dyn Fn(usize) -> bool, ideal: bool) -> Option<Vec<usize>> {
+        let mut parent: Vec<_> = (0..=self.ground).collect();
+        for (i, d) in self.devices.iter().enumerate() {
+            let impedance = self.impedance[i];
+            if skip(i) || impedance == Impedance::Open || (ideal && impedance != Impedance::Ideal) {
+                continue;
+            }
+            let (p, n) = self.ends(d);
+            let a = component_root(&mut parent, p);
+            let b = component_root(&mut parent, n);
+            if ideal && a == b {
+                return None;
+            }
+            parent[a] = b;
+        }
+        Some(
+            (0..=self.ground)
+                .map(|i| component_root(&mut parent, i))
+                .collect(),
+        )
+    }
+
+    fn cuts(&self) -> Vec<Cut> {
+        let mut cuts = Vec::new();
+        for (i, d) in self.devices.iter().enumerate() {
+            let Some(sign) = switch_sign(d).filter(|_| d.conducting) else {
+                continue;
+            };
+            let (p, n) = self.ends(d);
+            let (a, k) = if sign > 0. { (p, n) } else { (n, p) };
+            let parts = self.components(&|j| i == j, false).unwrap();
+            let ground = parts[self.ground];
+            let (island, up) = if parts[a] == ground && parts[k] != ground {
+                (parts[k], true)
+            } else if parts[k] == ground && parts[a] != ground {
+                (parts[a], false)
+            } else {
+                continue;
+            };
+            let nodes = (0..self.ground).filter(|&j| parts[j] == island).collect();
+            cuts.push(Cut {
+                branch: i,
+                nodes,
+                up,
+            });
+        }
+        cuts
+    }
+}
+
+pub(super) fn positive_step_cuts(
+    devices: &[Device<'_>],
+    identically_tied: impl Fn(usize) -> bool,
+) -> Vec<Cut> {
+    if !devices
+        .iter()
+        .enumerate()
+        .any(|(i, d)| d.conducting && switch_sign(d).is_some() && identically_tied(i))
+    {
+        return Vec::new();
+    }
+    let Some(graph) = Topology::new(devices, Sample::step(1., 0.)) else {
+        return Vec::new();
+    };
+    let mut cuts = graph.cuts();
+    cuts.retain(|cut| {
+        identically_tied(cut.branch)
+            && !devices.iter().enumerate().any(|(i, d)| {
+                let Some(sign) = switch_sign(d) else {
+                    return false;
+                };
+                if d.conducting || !identically_tied(i) {
+                    return false;
+                }
+                // A permanently tight blocking inequality can forbid the
+                // proposed translation even though the cut current is zero.
+                let (p, n) = graph.ends(d);
+                let (a, k) = if sign > 0. { (p, n) } else { (n, p) };
+                let (rising, falling) = if cut.up { (a, k) } else { (k, a) };
+                cut.nodes.contains(&rising) && !cut.nodes.contains(&falling)
+            })
+    });
+    cuts
+}
+
 impl Transfer {
     fn build(devices: &[Device<'_>], size: usize, sample: Sample) -> Result<Self, TieCut> {
-        let ground = devices
-            .iter()
-            .filter_map(|d| d.branch)
-            .min()
-            .ok_or(TieCut::NoCut)?;
-        let ends = |d: &Device| (d.p.unwrap_or(ground), d.n.unwrap_or(ground));
-        let impedance: Vec<_> = devices.iter().map(|d| d.step_impedance(sample)).collect();
-        let components = |skip: &dyn Fn(usize) -> bool, ideal: bool| {
-            let mut parent: Vec<_> = (0..=ground).collect();
-            for (i, d) in devices.iter().enumerate() {
-                if skip(i)
-                    || impedance[i] == Impedance::Open
-                    || (ideal && impedance[i] != Impedance::Ideal)
-                {
-                    continue;
-                }
-                let (p, n) = ends(d);
-                let (a, b) = (
-                    component_root(&mut parent, p),
-                    component_root(&mut parent, n),
-                );
-                if ideal && a == b {
-                    return None;
-                }
-                parent[a] = b;
-            }
-            Some(
-                (0..=ground)
-                    .map(|i| component_root(&mut parent, i))
-                    .collect::<Vec<_>>(),
-            )
-        };
-        let mut cuts = Vec::new();
-        for (i, d) in devices.iter().enumerate() {
-            if d.conducting && switch_sign(d).is_some() {
-                let (p, n) = ends(d);
-                let parts = components(&|j| i == j, false).unwrap();
-                if parts[p] != parts[n] {
-                    cuts.push((i, parts));
-                }
-            }
-        }
+        let topology = Topology::new(devices, sample).ok_or(TieCut::NoCut)?;
+        let ground = topology.ground;
+        let cuts = topology.cuts();
         if cuts.is_empty() {
             return Err(TieCut::NoCut);
         }
         // With the cut branches closed, the positive companions and the ideal
         // forest give an invertible system with no dependent voltage rows.
-        let full = components(&|_| false, false).unwrap();
-        if components(&|_| false, true).is_none() || full.iter().any(|&r| r != full[ground]) {
+        let full = topology.components(&|_| false, false).unwrap();
+        if topology.components(&|_| false, true).is_none()
+            || full.iter().any(|&r| r != full[ground])
+        {
             return Err(TieCut::Unsupported);
         }
-        let is_cut = |i| cuts.iter().any(|(j, _)| *j == i);
-        let open = components(&is_cut, false).unwrap();
+        let is_cut = |i| cuts.iter().any(|cut| cut.branch == i);
+        let open = topology.components(&is_cut, false).unwrap();
         // The existing potential contract requires two-sided bounds against
         // ground even when the minimum would exist without them.
         for reverse in [false, true] {
@@ -268,7 +357,7 @@ impl Transfer {
                     if d.conducting && !is_cut(i) {
                         continue;
                     }
-                    let (p, n) = ends(d);
+                    let (p, n) = topology.ends(d);
                     let (a, k) = if (switch_sign(d) == Some(1.)) != reverse {
                         (p, n)
                     } else {
@@ -348,38 +437,15 @@ impl Transfer {
             }
             margins.push(Check::new(&row).ok_or(TieCut::Margin)?);
         }
-        // Opening a cut admits translation away from the diode inequality.
-        // Its directional derivative of the squared norm is the signed sum
-        // of the voltages on the detached side. These translations generate
-        // the feasible cone because the cut edges form a tree of components.
-        let mut gradients = Vec::new();
-        for (i, parts) in &cuts {
-            let d = &devices[*i];
-            let (p, n) = ends(d);
-            let (a, k) = if switch_sign(d) == Some(1.) {
-                (p, n)
-            } else {
-                (n, p)
-            };
-            let (island, up) = if parts[k] == parts[ground] {
-                (parts[a], false)
-            } else {
-                (parts[k], true)
-            };
-            let mut gradient = zero_row(inputs.len());
-            for (j, row) in columns[..ground].iter().enumerate() {
-                if parts[j] == island {
-                    for (sum, x) in gradient.iter_mut().zip(row) {
-                        if up {
-                            *sum += x;
-                        } else {
-                            *sum -= x;
-                        }
-                    }
-                }
-            }
-            gradients.push(Check::new(&gradient).ok_or(TieCut::Representative)?);
-        }
+        let gradients = cuts
+            .iter()
+            .map(|cut| {
+                let row = (0..inputs.len())
+                    .map(|i| cut.gradient(|j| &columns[j][i]))
+                    .collect();
+                Check::new(&row).ok_or(TieCut::Representative)
+            })
+            .collect::<Result<_, _>>()?;
         let endpoints = devices
             .iter()
             .enumerate()
@@ -405,7 +471,7 @@ impl Transfer {
             endpoints,
             margins,
             gradients,
-            cuts: cuts.into_iter().map(|(i, _)| i).collect(),
+            cuts: cuts.into_iter().map(|cut| cut.branch).collect(),
         })
     }
 }
