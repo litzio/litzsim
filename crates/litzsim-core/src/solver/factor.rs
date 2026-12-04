@@ -1,5 +1,8 @@
-//! Binary64 elimination for ordinary (unbounded, unreduced-coordinate) MNA rows.
-use super::{Device, Kind, Sample, audit};
+//! Fixed and trial MNA factorization caches.
+use super::{
+    Device, Kind, Sample, audit,
+    cutsets::bounds::{Bound, BoundedFactors},
+};
 use std::collections::BTreeMap;
 
 fn row_scale(coefficients: impl Iterator<Item = f64>) -> f64 {
@@ -15,6 +18,8 @@ fn row_scale(coefficients: impl Iterator<Item = f64>) -> f64 {
 pub(super) struct Cache {
     fixed: BTreeMap<Vec<u64>, Factors>,
     trial: BTreeMap<Vec<u64>, Factors>,
+    bounded_fixed: BTreeMap<Vec<u64>, BoundedFactors>,
+    bounded_trial: BTreeMap<Vec<u64>, BoundedFactors>,
     nominal_step: f64,
     key: Vec<u64>,
 }
@@ -27,14 +32,7 @@ impl Cache {
         }
     }
 
-    pub(super) fn solve(
-        &mut self,
-        devices: &[Device],
-        sample: Sample,
-        matrix: &mut [Vec<f64>],
-        rhs: &mut [f64],
-        search: &mut audit::Search,
-    ) -> Result<(), usize> {
+    fn key(&mut self, devices: &[Device], sample: Sample) {
         // One System owns one circuit. Stamp the effective devices after
         // rectifier contraction, including the representative's orientation.
         // Storage history only changes A when its companion law changes.
@@ -51,6 +49,17 @@ impl Cache {
                 self.key.push(u64::from(storage.slope.is_some()));
             }
         }
+    }
+
+    pub(super) fn solve(
+        &mut self,
+        devices: &[Device],
+        sample: Sample,
+        matrix: &mut [Vec<f64>],
+        rhs: &mut [f64],
+        search: &mut audit::Search,
+    ) -> Result<(), usize> {
+        self.key(devices, sample);
         // Classify grid roundoff as fixed, but keep the exact h bits in the
         // key. Families differ only in retention, never in the matrix solved.
         let fixed = sample.is_fixed_h(self.nominal_step);
@@ -74,6 +83,36 @@ impl Cache {
         }
         modes.insert(self.key.clone(), factors);
         Ok(())
+    }
+
+    /// Dependent-voltage rows share the fixed/trial key and retention
+    /// policy. Their outward-rounded factors stay separate from binary64.
+    pub(super) fn solve_bounded(
+        &mut self,
+        devices: &[Device],
+        sample: Sample,
+        rows: &[Vec<Bound>],
+        search: &mut audit::Search,
+    ) -> Result<Vec<Bound>, usize> {
+        self.key(devices, sample);
+        let modes = if sample.is_fixed_h(self.nominal_step) {
+            &mut self.bounded_fixed
+        } else {
+            &mut self.bounded_trial
+        };
+        let factors = if let Some(factors) = modes.get(&self.key) {
+            search.factor_cache_hit();
+            factors
+        } else {
+            search.elimination(sample);
+            let factors = BoundedFactors::build(rows)?;
+            if modes.len() == 32 {
+                modes.clear();
+            }
+            modes.entry(self.key.clone()).or_insert(factors)
+        };
+        search.triangular_substitution();
+        factors.apply(rows)
     }
 }
 
