@@ -184,6 +184,7 @@ impl<'a> Natural<'a> {
         event: Option<&Root>,
         audit: &mut Option<audit::Collector>,
     ) -> Result<(), Error> {
+        let _phase = diagnostic_257::scope(Phase257::Right);
         let solution = self.instant_solver.restart(
             devices,
             system.rhs.len(),
@@ -282,6 +283,7 @@ impl<'a> Natural<'a> {
         sample: Sample,
         audit: &mut Option<audit::Collector>,
     ) -> Result<(), Error> {
+        let _phase = diagnostic_257::scope(Phase257::Propagation);
         self.storage_restart = false;
         self.accepted_origin = None;
         self.departure.clear();
@@ -433,6 +435,7 @@ impl<'a> Natural<'a> {
         left: Option<commutation::CommandHistory>,
         audit: &mut Option<audit::Collector>,
     ) -> Result<bool, Error> {
+        let _phase = diagnostic_257::scope(Phase257::Right);
         let limit = Sample {
             time,
             h: 0.0,
@@ -584,6 +587,7 @@ impl<'a> Natural<'a> {
         instant: bool,
         audit: &mut Option<audit::Collector>,
     ) -> Result<Plan, Error> {
+        let _phase = diagnostic_257::scope(Phase257::Propagation);
         let resumed = matches!(self.arrival, Arrival::Events)
             && !switching
             && !(self.trapezoidal && self.dynamic);
@@ -1041,6 +1045,7 @@ impl<'a> Natural<'a> {
         origin: Option<&Root>,
         plan: &mut Plan,
     ) -> bool {
+        let _phase = diagnostic_257::scope(Phase257::Roots);
         let Some(root) = commutation::trapezoidal_event(
             devices,
             size,
@@ -1079,6 +1084,7 @@ impl<'a> Natural<'a> {
         plan: &mut Plan,
         audit: &mut Option<audit::Collector>,
     ) {
+        let _phase = diagnostic_257::scope(Phase257::Roots);
         let size = system.rhs.len();
         let sample = Sample::step(next, time);
         let outcome = held.unwrap_or_else(|| self.frozen(devices, sample, true, audit));
@@ -1486,3 +1492,5 @@ fn least_margin(devices: &[Device<'_>], x: &[f64]) -> Option<f64> {
 fn strict(devices: &[Device<'_>], x: &[f64]) -> bool {
     least_margin(devices, x).is_none_or(|m| m > SWITCH_EPSILON)
 }
+
+use super::{Phase257, diagnostic_257};

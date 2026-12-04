@@ -557,6 +557,8 @@ impl TrapezoidalInstant {
         event: Option<&crate::solver::commutation::Root>,
         delegating: impl FnOnce(),
     ) -> Result<(Solution, Option<Delegate>), crate::solver::Error> {
+        use crate::solver::{Phase257, diagnostic_257 as diag};
+        let _phase = diag::scope(Phase257::Right);
         assert_eq!(sample.h, 0.0);
         match self.candidate(devices, n, sample, event, false) {
             Ok(solution) => Ok((solution, None)),
@@ -575,7 +577,13 @@ impl TrapezoidalInstant {
                     .as_ref()
                     .map(|_| devices.iter().map(|d| d.conducting).collect::<Vec<_>>());
                 delegating();
-                let solution = exact_solution(devices, n, sample, event)?;
+                let dump = diag::detailed() && reason == Delegate::Margin;
+                let before = dump.then(|| diag::labels(devices));
+                let started = dump.then(std::time::Instant::now);
+                diag::MARGIN.set(dump);
+                let solution = exact_solution(devices, n, sample, event);
+                diag::MARGIN.set(false);
+                let solution = solution?;
                 if let Some(row) = audit::ExactRows::instant(devices, n, sample, event)
                     .uncertified_row(&solution.values)
                 {
@@ -608,6 +616,13 @@ impl TrapezoidalInstant {
                         },
                     );
                     mode.neighbor = changes.next().filter(|_| changes.next().is_none());
+                }
+                if let Some(started) = started {
+                    let seconds = started.elapsed().as_secs_f64();
+                    diag::row(
+                        serde_json::json!({"margin":sample.time, "event":event.is_some(),
+                        "seconds":seconds, "before":before, "after":diag::labels(devices)}),
+                    );
                 }
                 Ok((solution, Some(reason)))
             }

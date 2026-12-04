@@ -14,6 +14,11 @@ pub(super) fn select(
     failed_column: usize,
     event: Option<&Root>,
 ) -> Result<Vec<right_limit::Row>, Error> {
+    use super::diagnostic_257 as diag;
+    let dump = diag::MARGIN.get();
+    let started = dump.then(std::time::Instant::now);
+    let counts_before = dump.then(|| search.diagnostic_counts());
+    let mut valid_labels = Vec::new();
     search.exact_start();
     let all: Vec<_> = devices
         .iter()
@@ -70,6 +75,7 @@ pub(super) fn select(
     } else {
         all.clone()
     };
+    let initial_valid = matches!(&cached, Some((_, right_limit::Candidate::Valid { .. })));
     search.exact_width(
         switches.len(),
         matches!(&cached, Some((_, right_limit::Candidate::Valid { .. }))),
@@ -112,6 +118,9 @@ pub(super) fn select(
                 sharing,
                 unique_potential: unique_mode_potential,
             } => {
+                if dump {
+                    valid_labels.push(diag::labels(devices));
+                }
                 unique_potential &= unique_mode_potential;
                 if let Some((_, _, prior, _, _)) = &found {
                     if let Some((column, order, left, right)) =
@@ -225,6 +234,27 @@ pub(super) fn select(
         }
         for (&index, closed) in switches.iter().zip(states) {
             devices[index].conducting = closed;
+        }
+        if let Some(started) = started {
+            let seconds = started.elapsed().as_secs_f64();
+            let (solves, reuses) = search.diagnostic_counts();
+            let counts_before = counts_before.unwrap();
+            let solves = solves - counts_before.0;
+            let reuses = reuses - counts_before.1;
+            let switches: Vec<_> = switches.iter().map(|&i| devices[i].id).collect();
+            let ports: Vec<_> = devices
+                .iter()
+                .filter(|d| switch_sign(d).is_some())
+                .map(|d| (d.id, d.p, d.n, d.branch(), switch_sign(d).unwrap() as i32))
+                .collect();
+            let exact_values: Vec<_> = derivatives[0].iter().map(ToString::to_string).collect();
+            diag::row(serde_json::json!({"search":sample.time, "k":switches.len(),
+                "switches":switches, "initial_valid":initial_valid,
+                "zero_ties":diag::zero_ties(devices,&derivatives[0]), "exact_solves":solves,
+                "reuses":reuses, "walk":solves + reuses - 1, "seconds":seconds,
+                "valid_labels":valid_labels, "selected":diag::labels(devices),
+                "ports":ports, "exact_values":exact_values,
+                "sharing":sharing.len(), "unique_potential":unique_potential}));
         }
         system.rhs = values;
         system.exact = true;

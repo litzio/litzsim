@@ -180,11 +180,18 @@ pub fn simulate_with_audit(
 ) -> Result<(Waveform, Vec<Warning>, IntegrationStep, Option<Audit>), Error> {
     simulate_kernel(
         document,
-        IntegrationMethod::BackwardEuler,
+        if std::env::var_os("LITZSIM_COMPARE_TRAPEZOID").is_some() {
+            IntegrationMethod::Trapezoidal
+        } else {
+            IntegrationMethod::BackwardEuler
+        },
         audit_enabled,
         should_stop,
     )
 }
+
+mod diagnostic_257;
+use diagnostic_257::Phase as Phase257;
 
 mod integration {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -216,6 +223,7 @@ fn simulate_kernel(
     audit_enabled: bool,
     mut should_stop: impl FnMut(f64) -> bool,
 ) -> Result<(Waveform, Vec<Warning>, IntegrationStep, Option<Audit>), Error> {
+    let _diagnostic = diagnostic_257::Run::start();
     let connections = document.circuit().connections();
     let signal_probes = signal_probes(document, &connections);
     let mut control = Control::compile(document, &connections, &signal_probes)?;
@@ -443,18 +451,22 @@ fn simulate_kernel(
                 .any(|switch| same_clock_time(switch.at, time));
         // Keep the certified left mode and its incoming history available until
         // the controller has decided whether there is a physical command.
-        let command_history = if trapezoidal
-            && (timed_edge || active_control || !clocks.is_empty())
-            && natural.trap_event().is_none()
-        {
-            system
-                .voltage_modes
-                .get(&devices, size, sample)
-                .map(|plan| commutation::CommandHistory::new(&devices, sample, plan))
-        } else {
-            None
-        };
-        system.accept_storage(&mut devices, sample)?;
+        let command_history = diagnostic_257::measure(Phase257::Right, || {
+            if trapezoidal
+                && (timed_edge || active_control || !clocks.is_empty())
+                && natural.trap_event().is_none()
+            {
+                system
+                    .voltage_modes
+                    .get(&devices, size, sample)
+                    .map(|plan| commutation::CommandHistory::new(&devices, sample, plan))
+            } else {
+                None
+            }
+        });
+        diagnostic_257::measure(Phase257::Propagation, || {
+            system.accept_storage(&mut devices, sample)
+        })?;
         if time == 0.
             && natural.depart_instant(&mut devices, &mut system, time, &mut audit)?
             && let Some(a) = &mut audit
@@ -1039,6 +1051,7 @@ fn probe_right_gate(
     grid_end: f64,
     audit: &mut Option<audit::Collector>,
 ) -> Result<bool, Error> {
+    let _phase = diagnostic_257::scope(Phase257::Comparator);
     let mut trial_devices = devices.to_vec();
     let mut trial_system = System::new(size);
     let difference_at = |time| {
@@ -1124,6 +1137,7 @@ impl<'a> EdgeSearch<'a> {
         crossings: &mut Vec<ComparatorEdge>,
         audit: &mut Option<audit::Collector>,
     ) -> Result<f64, Error> {
+        let _phase = diagnostic_257::scope(Phase257::Comparator);
         // All comparators see the same accepted circuit and control state in this
         // search. Each subdivision endpoint already yields every comparator's
         // difference. Start a fresh set when the interval or state changes.
@@ -1339,6 +1353,7 @@ fn push_row(
     time: f64,
     x: &[f64],
 ) -> Result<(), Error> {
+    let _phase = diagnostic_257::scope(Phase257::AuditOutput);
     let signals = probes
         .iter()
         .map(|&(index, quantity)| devices[index].signal(quantity, x))

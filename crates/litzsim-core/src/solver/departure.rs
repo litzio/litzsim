@@ -196,7 +196,16 @@ pub(in crate::solver) fn departure(
     settled: bool,
     work: &mut Work,
 ) -> bool {
-    work.timed(|work| decide(ds, system, time, origin, settled, work))
+    use crate::solver::{Phase257, diagnostic_257 as diag};
+    let _phase = diag::scope(Phase257::Departure);
+    let mut trace = diag::Departure::default();
+    let before = *work;
+    let started = diag::detailed().then(std::time::Instant::now);
+    let changed = work.timed(|work| decide(ds, system, time, origin, settled, work, &mut trace));
+    if let Some(started) = started {
+        trace.record(time, started.elapsed(), changed, before, *work);
+    }
+    changed
 }
 
 fn decide(
@@ -206,6 +215,7 @@ fn decide(
     origin: Option<&Root>,
     settled: bool,
     work: &mut Work,
+    trace: &mut crate::solver::diagnostic_257::Departure,
 ) -> bool {
     use super::super::{rectifiers, right_limit};
     let groups = rectifiers::groups(ds);
@@ -254,7 +264,10 @@ fn decide(
     }
     // A singular or impulsive frozen step has no expansion to judge.
     work.exact_solves += 1;
-    if regular_series(&mode, size, time, origin).is_none_or(|x| admissible(&mode, &x)) {
+    if regular_series(&mode, size, time, origin).is_none_or(|x| {
+        trace.series(&mode, &x, true);
+        admissible(&mode, &x)
+    }) {
         return false;
     }
     let tied = tied.unwrap_or_else(|| tied_at_start(system, work));
@@ -277,7 +290,10 @@ fn decide(
         });
         if compatible
             && let Some(x) = regular_series(&mode, size, time, origin)
-            && admissible(&mode, &x)
+            && {
+                trace.series(&mode, &x, false);
+                admissible(&mode, &x)
+            }
         {
             match &selected {
                 Some((_, prior)) if right_limit::difference(prior, &x).is_some() => return false,

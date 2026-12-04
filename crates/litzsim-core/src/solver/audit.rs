@@ -387,6 +387,7 @@ impl Collector {
         root: Option<&super::commutation::Root>,
         sample: Sample,
     ) {
+        let _phase = diagnostic_257::scope(Phase257::AuditOutput);
         self.linear.begin();
         self.linear.exact(
             devices,
@@ -403,6 +404,7 @@ impl Collector {
         rows: ExactRows,
         x: &[f64],
     ) {
+        let _phase = diagnostic_257::scope(Phase257::AuditOutput);
         self.linear.begin();
         self.linear.exact(devices, sample, Some(rows), x);
     }
@@ -414,6 +416,7 @@ impl Collector {
         ranges: &[super::right_limit::sharing::Range],
         values: &[f64],
     ) {
+        let _phase = diagnostic_257::scope(Phase257::AuditOutput);
         if ranges.is_empty() {
             return;
         }
@@ -441,6 +444,7 @@ impl Collector {
 
     /// One localized event of the arriving display group.
     pub(super) fn event(&mut self, root: &super::commutation::Root, internal: bool) {
+        let _phase = diagnostic_257::scope(Phase257::AuditOutput);
         let changed = root.arrival_changes.len() + root.branches.len();
         let c = &mut self.commutation;
         c.internal_splits += u64::from(internal);
@@ -456,6 +460,7 @@ impl Collector {
     /// the physical branches that switched on arriving there and in its
     /// right limit.
     pub(super) fn split(&mut self, internal: bool, changed: usize) {
+        let _phase = diagnostic_257::scope(Phase257::AuditOutput);
         let c = &mut self.commutation;
         c.internal_splits += u64::from(internal);
         if changed == 0 {
@@ -468,6 +473,7 @@ impl Collector {
     }
 
     pub(super) fn unresolved(&mut self, start_s: f64, end_s: f64, changed_branches: usize) {
+        let _phase = diagnostic_257::scope(Phase257::AuditOutput);
         self.commutation
             .unresolved_intervals
             .push(UnresolvedInterval {
@@ -480,11 +486,13 @@ impl Collector {
     /// The departure of a grid step replaces the accepted endpoint as the
     /// start of the next interval's power quadrature.
     pub(super) fn grid_change(&mut self, branches: usize, devices: &[Device<'_>], x: &[f64]) {
+        let _phase = diagnostic_257::scope(Phase257::AuditOutput);
         self.commutation.grid_changes += branches as u64;
         self.right_power = Power::at(devices, x);
     }
 
     pub(super) fn commit_sample(&mut self, devices: &[Device<'_>], x: &[f64], sample: Sample) {
+        let _phase = diagnostic_257::scope(Phase257::AuditOutput);
         self.linear.commit();
         let mut delta_energy = 0.0;
         let mut dissipation = 0.0;
@@ -538,6 +546,7 @@ impl Collector {
     }
 
     pub(super) fn finish(mut self) -> Audit {
+        let _phase = diagnostic_257::scope(Phase257::AuditOutput);
         self.commutation
             .work
             .count_solver_work(&mut self.work_counters);
@@ -696,6 +705,10 @@ impl<'a> Search<'a> {
             self.ties(width);
         }
     }
+    pub(super) fn diagnostic_counts(&self) -> (u64, u64) {
+        (self.exact_calls as u64, self.cache_reuses as u64)
+    }
+
     pub(super) fn exact_visit(&mut self) {
         self.exact_calls += 1;
     }
@@ -728,6 +741,7 @@ impl<'a> Search<'a> {
         system: &System,
         confirmed: bool,
     ) {
+        let _phase = diagnostic_257::scope(Phase257::AuditOutput);
         let x = &system.rhs;
         if self.phase == Phase::PositiveStep
             && !confirmed
@@ -778,6 +792,7 @@ impl<'a> Search<'a> {
         x: &[f64],
         derivatives: &[Row],
     ) {
+        let _phase = diagnostic_257::scope(Phase257::AuditOutput);
         if self.collector.is_some() {
             self.ties(
                 devices
@@ -836,3 +851,5 @@ impl Drop for Search<'_> {
         }
     }
 }
+
+use super::{Phase257, diagnostic_257};

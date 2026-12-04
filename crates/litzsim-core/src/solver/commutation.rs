@@ -833,6 +833,7 @@ pub(super) fn event_sequence(
     work: &mut CommutationWork,
     cache: &mut EventCache,
 ) -> Result<Option<Vec<Root>>, EventError> {
+    let _phase = diagnostic_257::scope(Phase257::Roots);
     let started = std::time::Instant::now();
     let nested = work.event_limit.time_s;
     let result = search_events(devices, size, start, end, resume, work, cache);
@@ -949,6 +950,7 @@ fn resolve_mode(
     cache: &mut EventCache,
     key: Option<Vec<u64>>,
 ) -> Result<Root, EventError> {
+    let _phase = diagnostic_257::scope(Phase257::Right);
     work.timed(|work| {
         // A repeat must have exactly the same excitations AND quadratures.
         // The bracket and the physical progress cursor always come from the
@@ -1134,3 +1136,5 @@ pub(super) fn admissible_at(
 #[cfg(test)]
 #[path = "commutation_tests.rs"]
 mod tests;
+
+use super::{Phase257, diagnostic_257};
