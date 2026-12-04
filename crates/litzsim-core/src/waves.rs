@@ -41,6 +41,15 @@ impl Waveform {
     }
 
     pub(crate) fn push(&mut self, time: f64, signals: impl Iterator<Item = f64>) {
+        let width = self.channels.len();
+        // A grid sample and successive events can share one displayed time.
+        // Keep the first left limit and replace the right limit as events arrive.
+        if let Some(pair_start) = self.samples.len().checked_sub(2 * width)
+            && self.samples[pair_start + width] == time
+            && self.samples[pair_start] == time
+        {
+            self.samples.truncate(pair_start + width);
+        }
         self.samples.push(time);
         self.samples.extend(signals);
     }
@@ -203,8 +212,15 @@ mod tests {
             (4.0, 1.0),
         ];
         for (t, v) in samples {
+            if t == 2.0 && v == 1.0 {
+                step.push(t, [3.0].into_iter());
+            }
             step.push(t, [v].into_iter());
         }
+        assert_eq!(
+            step.rows().map(|row| (row[0], row[1])).collect::<Vec<_>>(),
+            samples
+        );
         let channels = ["probe".to_string()];
         let measure = |from, to| {
             let mut measured = step.measure(&channels, from, to).unwrap();
@@ -240,10 +256,10 @@ mod tests {
         stage(&path, &step).unwrap();
         assert_eq!(read(&path).unwrap().rows().len(), 6);
         fs::remove_file(&path).unwrap();
-        let mut triple = Waveform::new(step.channels()[1..].iter().cloned());
-        for (t, v) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (1.0, 2.0)] {
-            triple.push(t, [v].into_iter());
-        }
+        let triple = Waveform {
+            channels: step.channels().to_vec(),
+            samples: vec![0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 2.0],
+        };
         stage(&path, &triple).unwrap();
         assert!(read(&path).is_err());
         fs::remove_file(&path).unwrap();
