@@ -382,7 +382,7 @@ impl TrialTransfer {
 #[derive(Default)]
 pub(in crate::solver) struct TrapezoidalInstant {
     modes: BTreeMap<Vec<u64>, CachedMode>,
-    series: super::Cache,
+    pub(in crate::solver) series: super::Cache,
 }
 
 struct CachedMode {

@@ -15,30 +15,45 @@ struct Port {
 
 #[derive(Eq, Hash, PartialEq)]
 struct Structure {
-    equations: Vec<Row>,
-    derivative: Vec<Row>,
     ports: Vec<Port>,
-    nodes: usize,
-    contracted: Vec<usize>,
+    equations: Equations,
+}
+
+#[derive(Eq, Hash, PartialEq)]
+enum Equations {
+    Instant {
+        rows: Vec<Row>,
+        derivative: Vec<Row>,
+        nodes: usize,
+        contracted: Vec<usize>,
+    },
+    Departure(DepartureRows),
+}
+
+#[derive(Eq, Hash, PartialEq)]
+pub(in crate::solver) struct DepartureRows {
+    pub samples: Vec<Vec<Row>>,
+    pub tones: Vec<(usize, Q)>,
+    pub quadratures: Vec<Row>,
+}
+
+enum CachedPlan {
+    Instant(Plan),
+    Departure(Option<DeparturePlan>),
 }
 
 /// Lives for one trapezoidal run. A hit never reuses a state, margin, or label
 /// decision. Voltage reconciliation runs before the exact structural lookup.
 #[derive(Default)]
-pub(in crate::solver) struct Cache(HashMap<Structure, Plan>);
+pub(in crate::solver) struct Cache(HashMap<Structure, CachedPlan>);
 
 impl Cache {
-    pub(super) fn plan(
+    fn entry(
         &mut self,
-        equations: Vec<Row>,
-        derivative: &[Row],
         devices: &[Device<'_>],
-        nodes: usize,
-        contracted: &[usize],
-    ) -> &mut Plan {
+        equations: Equations,
+    ) -> std::collections::hash_map::Entry<'_, Structure, CachedPlan> {
         let key = Structure {
-            equations,
-            derivative: derivative.to_vec(),
             ports: devices
                 .iter()
                 .map(|d| Port {
@@ -49,29 +64,107 @@ impl Cache {
                     sign: switch_sign(d).map(f64::to_bits),
                 })
                 .collect(),
-            nodes,
-            contracted: contracted.to_vec(),
+            equations,
         };
         if self.0.len() >= 128 && !self.0.contains_key(&key) {
             self.0.clear();
         }
+        self.0.entry(key)
+    }
+
+    pub(super) fn plan(
+        &mut self,
+        equations: Vec<Row>,
+        derivative: &[Row],
+        devices: &[Device<'_>],
+        nodes: usize,
+        contracted: &[usize],
+    ) -> &mut Plan {
         // Without an initial state, build only the structure. Inconsistency
         // and precision are checked in that order when evaluating the plan.
-        match self.0.entry(key) {
+        let plan = match self.entry(
+            devices,
+            Equations::Instant {
+                rows: equations,
+                derivative: derivative.to_vec(),
+                nodes,
+                contracted: contracted.to_vec(),
+            },
+        ) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
-                let plan = Plan::build(
-                    entry.key().equations.clone(),
-                    derivative,
-                    nodes,
-                    contracted,
-                    None,
-                    None,
-                )
-                .unwrap_or_else(|_| unreachable!("structural reduction has no initial state"));
-                entry.insert(plan)
+                let Equations::Instant { rows, .. } = &entry.key().equations else {
+                    unreachable!()
+                };
+                let plan = Plan::build(rows.clone(), derivative, nodes, contracted, None, None)
+                    .unwrap_or_else(|_| unreachable!("structural reduction has no initial state"));
+                entry.insert(CachedPlan::Instant(plan))
             }
+        };
+        let CachedPlan::Instant(plan) = plan else {
+            unreachable!()
+        };
+        plan
+    }
+
+    pub(in crate::solver) fn departure(
+        &mut self,
+        devices: &[Device<'_>],
+        rows: DepartureRows,
+        build: impl FnOnce(&DepartureRows) -> Option<DeparturePlan>,
+    ) -> Option<&DeparturePlan> {
+        let plan = self
+            .entry(devices, Equations::Departure(rows))
+            .or_insert_with_key(|key| {
+                let Equations::Departure(rows) = &key.equations else {
+                    unreachable!()
+                };
+                CachedPlan::Departure(build(rows))
+            });
+        let CachedPlan::Departure(plan) = plan else {
+            unreachable!()
+        };
+        plan.as_ref()
+    }
+}
+
+pub(in crate::solver) struct DeparturePlan {
+    poles: Vec<Vec<Form>>,
+    regular: Vec<Vec<Form>>,
+}
+
+impl DeparturePlan {
+    pub(in crate::solver) fn new(rows: Vec<Vec<Row>>, poles: usize) -> Self {
+        let mut forms = rows
+            .iter()
+            .map(|order| order.iter().map(Form::new).collect());
+        Self {
+            poles: forms.by_ref().take(poles).collect(),
+            regular: forms.collect(),
         }
+    }
+
+    pub(in crate::solver) fn evaluate(&self, initial: &[Q]) -> Option<Vec<Row>> {
+        let (coordinates, denominator) = integer_coordinates(initial);
+        if self
+            .poles
+            .iter()
+            .flatten()
+            .any(|row| !row.apply(&coordinates).is_zero())
+        {
+            return None;
+        }
+        Some(
+            self.regular
+                .iter()
+                .map(|order| {
+                    order
+                        .iter()
+                        .map(|row| row.evaluate(&coordinates, &denominator))
+                        .collect()
+                })
+                .collect(),
+        )
     }
 }
 
@@ -209,25 +302,14 @@ impl Plan {
         let transfer = self
             .transfer
             .get_or_insert_with(|| Order::build(&self.outputs, derivative));
-        let denominator = common_denominator(initial);
-        let coordinates: Vec<_> = initial
-            .iter()
-            .map(|x| x.numer() * (&denominator / x.denom()))
-            .collect();
+        let (coordinates, denominator) = integer_coordinates(initial);
         let mut rows = Vec::new();
         for order in transfer {
             rows.push(
                 order
                     .outputs
                     .iter()
-                    .map(|row| {
-                        let numerator = row.apply(&coordinates);
-                        if numerator.is_zero() {
-                            Q::zero()
-                        } else {
-                            Q::new(numerator, &row.denominator * &denominator)
-                        }
-                    })
+                    .map(|row| row.evaluate(&coordinates, &denominator))
                     .collect(),
             );
             if !order
@@ -253,6 +335,15 @@ fn common_denominator(row: &[Q]) -> BigInt {
         .fold(BigInt::one(), |denominator, x| denominator.lcm(x.denom()))
 }
 
+fn integer_coordinates(initial: &[Q]) -> (Vec<BigInt>, BigInt) {
+    let denominator = common_denominator(initial);
+    let coordinates = initial
+        .iter()
+        .map(|x| x.numer() * (&denominator / x.denom()))
+        .collect();
+    (coordinates, denominator)
+}
+
 /// Evaluate each form with integer products and one rational reduction.
 /// Both vectors use a common denominator, so the zero test needs no division.
 struct Form {
@@ -274,6 +365,15 @@ impl Form {
 
     fn apply(&self, coordinates: &[BigInt]) -> BigInt {
         self.terms.iter().map(|(i, a)| a * &coordinates[*i]).sum()
+    }
+
+    fn evaluate(&self, coordinates: &[BigInt], denominator: &BigInt) -> Q {
+        let numerator = self.apply(coordinates);
+        if numerator.is_zero() {
+            Q::zero()
+        } else {
+            Q::new(numerator, &self.denominator * denominator)
+        }
     }
 }
 

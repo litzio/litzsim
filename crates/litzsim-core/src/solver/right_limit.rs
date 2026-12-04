@@ -3,7 +3,7 @@
 //! storage and source states. A pure state constraint must also hold
 //! after differentiation on a right-open interval.
 pub(super) mod instant;
-mod series;
+pub(super) mod series;
 pub(super) mod sharing;
 pub(super) use series::Cache;
 mod voltage;
