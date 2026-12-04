@@ -16,11 +16,12 @@ mod preview;
 mod rectifiers;
 mod reduced;
 mod right_limit;
+mod tie_cut;
 
 pub use audit::{
     Audit, Commutation, Energy, LinearResidual, LinearStatus, Maximum, MinimumMargin, ModeSearch,
     Quantity, RectifierSharing, ResidualMaximum, ResidualUnit, RootDelegation, SearchOutcome,
-    SearchTotals, SharedBranch, UnresolvedInterval, WorkCounters,
+    SearchTotals, SharedBranch, TieCut, UnresolvedInterval, WorkCounters,
 };
 pub(crate) use control::{InheritedClock, inherited_clocks};
 pub use preview::{SourcePreview, source_preview};
@@ -2423,6 +2424,39 @@ fn solve_fixed(
         mna_candidate = true;
         break;
     }
+    if mna_candidate
+        && sample.h > 0.
+        && search.is_positive_step()
+        && rectifiers.is_empty()
+        && !cutsets::requires_coordinates(devices, system.rhs.len())
+        && system
+            .voltage_modes
+            .get(devices, system.rhs.len(), sample)
+            .is_none()
+    {
+        let result = system.tie_cuts.certify(devices, system.rhs.len(), sample);
+        let reason = match result {
+            Ok(certificate) => {
+                let ties = certificate.cuts().len();
+                if let Some((values, endpoints)) = certificate.round() {
+                    let rows = search
+                        .observes_rows()
+                        .then(|| audit::ExactRows::instant(devices, values.len(), sample, None));
+                    system.prepared = None;
+                    system.rhs = values;
+                    system.exact_endpoints = endpoints;
+                    system.winding_solution = None;
+                    system.exact = true;
+                    system.sharing.clear();
+                    search.accept_tie_cut(devices, sample, rows, &system.rhs, ties);
+                    return Ok(Vec::new());
+                }
+                audit::TieCut::Unsupported
+            }
+            Err(reason) => reason,
+        };
+        search.tie_cut(reason);
+    }
     mode_search::select(
         devices,
         system,
@@ -2612,6 +2646,7 @@ struct System {
     trial_modes: reduced::Cache,
     factors: factor::Cache,
     voltage_modes: dependent::Cache,
+    tie_cuts: tie_cut::Cache,
     sharing: Vec<right_limit::sharing::Range>,
     exact_endpoints: Vec<(usize, f64)>,
     winding_solution: Option<cutsets::Endpoint>,
@@ -2800,6 +2835,7 @@ impl System {
             confirmed: false,
             seeded: false,
             prepared: None,
+            tie_cuts: Default::default(),
             instant_series: None,
             remainder_rows: None,
             exact: false,

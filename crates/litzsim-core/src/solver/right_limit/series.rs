@@ -1,7 +1,7 @@
 use super::{Candidate, Device, Node, Q, Row, dot, insert, subtract, switch_sign, zero};
 use num_bigint::BigInt;
 use num_integer::Integer;
-use num_traits::{One, Zero};
+use num_traits::{One, ToPrimitive, Zero};
 use std::collections::HashMap;
 
 #[derive(Eq, Hash, PartialEq)]
@@ -335,7 +335,7 @@ fn common_denominator(row: &[Q]) -> BigInt {
         .fold(BigInt::one(), |denominator, x| denominator.lcm(x.denom()))
 }
 
-fn integer_coordinates(initial: &[Q]) -> (Vec<BigInt>, BigInt) {
+pub(in crate::solver) fn integer_coordinates(initial: &[Q]) -> (Vec<BigInt>, BigInt) {
     let denominator = common_denominator(initial);
     let coordinates = initial
         .iter()
@@ -346,13 +346,13 @@ fn integer_coordinates(initial: &[Q]) -> (Vec<BigInt>, BigInt) {
 
 /// Evaluate each form with integer products and one rational reduction.
 /// Both vectors use a common denominator, so the zero test needs no division.
-struct Form {
+pub(in crate::solver) struct Form {
     denominator: BigInt,
     terms: Vec<(usize, BigInt)>,
 }
 
 impl Form {
-    fn new(row: &Row) -> Self {
+    pub(in crate::solver) fn new(row: &Row) -> Self {
         let denominator = common_denominator(row);
         let terms = row
             .iter()
@@ -374,6 +374,17 @@ impl Form {
         } else {
             Q::new(numerator, &self.denominator * denominator)
         }
+    }
+
+    pub(in crate::solver) fn round(
+        &self,
+        coordinates: &[BigInt],
+        denominator: &BigInt,
+    ) -> Option<f64> {
+        if self.terms.is_empty() {
+            return Some(0.);
+        }
+        Q::new_raw(self.apply(coordinates), &self.denominator * denominator).to_f64()
     }
 }
 

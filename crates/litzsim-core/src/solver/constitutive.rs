@@ -243,9 +243,7 @@ impl Device<'_> {
         solution: &[Q],
         time: f64,
     ) -> Result<Option<f64>, super::Error> {
-        if !self.storage().is_some_and(|s| {
-            s.variable == Variable::Voltage && (s.slope.is_some() || self.series_resistance == 0.)
-        }) {
+        if !self.has_exact_voltage_endpoint() {
             return Ok(None);
         }
         let at = |node: Node| node.map_or_else(Q::zero, |j| solution[j].clone());
@@ -259,6 +257,12 @@ impl Device<'_> {
             .ok_or_else(|| {
                 super::Error::invalid(self.id, format!("Non-finite capacitor voltage at {time} s"))
             })
+    }
+
+    pub(super) fn has_exact_voltage_endpoint(&self) -> bool {
+        self.storage().is_some_and(|s| {
+            s.variable == Variable::Voltage && (s.slope.is_some() || self.series_resistance == 0.)
+        })
     }
 
     pub(super) fn step_impedance(&self, sample: Sample) -> Impedance {
