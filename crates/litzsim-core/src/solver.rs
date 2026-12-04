@@ -9,6 +9,8 @@ mod control;
 mod cutsets;
 mod dependent;
 mod factor;
+#[cfg(test)]
+mod falsification;
 mod mode_search;
 mod natural;
 mod potential;

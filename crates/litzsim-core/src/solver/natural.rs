@@ -650,6 +650,8 @@ impl<'a> Natural<'a> {
         } else {
             None
         };
+        #[cfg(test)]
+        super::falsification::observe_step(devices, system.rhs.len(), time, end, origin.as_ref());
         self.audit_origin = if audit.is_some() {
             origin.clone()
         } else {

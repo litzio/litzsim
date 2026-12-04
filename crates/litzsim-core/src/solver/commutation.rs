@@ -8,6 +8,8 @@ use num_rational::BigRational as Q;
 use num_traits::{One, Signed, ToPrimitive, Zero};
 use std::f64::consts::TAU;
 
+#[cfg(test)]
+pub(super) use trapezoidal_root::REPLAY_ENABLED;
 #[path = "departure.rs"]
 mod departure;
 #[path = "trapezoidal_root.rs"]

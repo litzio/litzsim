@@ -11,6 +11,8 @@ use crate::solver::{
 #[path = "multitone.rs"]
 mod multitone;
 pub(in crate::solver) use multitone::PencilCache;
+#[cfg(test)]
+pub(in crate::solver) use multitone::falsification::ENABLED as REPLAY_ENABLED;
 pub(in crate::solver) use multitone::{
     common_endpoint, keeps_multitone_interval, locked_witnesses,
 };
@@ -739,7 +741,12 @@ pub(in crate::solver) fn trapezoidal_event(
     let isolated = work
         .root_search
         .timed(|w| event(ds, n, start, end, origin, w, cache))?;
-    certify_restart(ds, n, solver, work, isolated)
+    #[cfg(test)]
+    let exit = isolated.exit;
+    let root = certify_restart(ds, n, solver, work, isolated)?;
+    #[cfg(test)]
+    multitone::falsification::observe(ds, n, start, end, origin, exit, &root);
+    Some(root)
 }
 
 fn certify_restart(
