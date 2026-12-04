@@ -2734,9 +2734,11 @@ fn capacitor_bridge_certifies_the_grid_coincident_line_zeros() {
     // 20 extinctions, 19 subsequent charging pulses, and 20 half-turns
     // (the last half-turn is the stop boundary).
     assert_eq!(c.natural_events, 59);
-    // The series diodes hit zero together. Their shared capacitor path
-    // does not supply a winding cut to certify the tied labels.
+    // An identically zero cut stays admissible up to the charging onset,
+    // but its tied label still needs the exact restart certificate.
     assert_eq!(c.reduced_roots, 0);
+    assert_eq!(c.work.root_delegations.values().sum::<u64>(), 59);
+    assert!(audit.work_counters.root_rational_bisections <= 100);
     let rows: Vec<_> = wave.rows().collect();
     let vc = channel(&wave, "CB_V");
     // Full-wave rectification leaves a scalar Lipschitz ODE, including
