@@ -28,6 +28,8 @@ use sha2::{Digest, Sha256};
 use std::fmt;
 use std::{borrow::Cow, collections::BTreeMap};
 
+const FILE_VERSION: i32 = 6;
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Error {
@@ -307,11 +309,30 @@ pub(crate) struct Simulation {
     )]
     pub(crate) output_step_s: Option<f64>,
     #[serde(
+        rename = "integrationMethod",
+        default,
+        deserialize_with = "integration_method"
+    )]
+    pub(crate) integration_method: IntegrationMethod,
+    #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present"
     )]
     model: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum IntegrationMethod {
+    BackwardEuler,
+    #[default]
+    Trapezoidal,
+}
+
+fn integration_method<'de, D: Deserializer<'de>>(value: D) -> Result<IntegrationMethod, D::Error> {
+    IntegrationMethod::deserialize(value)
+        .map_err(|error| D::Error::custom(format!("simulation.integrationMethod: {error}")))
 }
 
 // The four modes share one identity for inheritance and reference editing.
@@ -465,7 +486,7 @@ impl Document {
 
     pub fn new() -> Self {
         Self(Circuit {
-            version: 5,
+            version: FILE_VERSION,
             parts: BTreeMap::new(),
             nets: BTreeMap::new(),
             layout: BTreeMap::new(),
@@ -474,6 +495,7 @@ impl Document {
                 time_step_s: 1e-6,
                 stop_time_s: 0.001,
                 output_step_s: None,
+                integration_method: IntegrationMethod::default(),
                 model: None,
             },
         })
@@ -490,7 +512,7 @@ impl Document {
         }
         let version: FileVersion = serde_json::from_slice(bytes)
             .map_err(|error| Error::new("invalidCircuit", error.to_string()))?;
-        if version.version != 5 {
+        if version.version != FILE_VERSION {
             return Err(Error::invalid(
                 "version",
                 format!("unsupported circuit version: {}", version.version),
@@ -623,7 +645,7 @@ impl Circuit {
     }
 
     fn validate(&self) -> Result<(), Error> {
-        if self.version != 5 {
+        if self.version != FILE_VERSION {
             return Err(Error::invalid(
                 "version",
                 format!("unsupported circuit version: {}", self.version),

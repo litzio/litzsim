@@ -519,7 +519,7 @@ fn adjacent_ticks_can_enclose_exits_with_disjoint_blocking_conditions() {
     // 1 V peak, two 10-ohm loads from H to s and from s to L.
     let h = 1.0_f64.next_down();
     let l = h.next_down().next_down();
-    let input = json!({"version":5,"layout":{},"simulation":{"timeStep_s":1e-8,"stopTime_s":101.0},
+    let input = json!({"version":6,"layout":{},"simulation":{"timeStep_s":1e-8,"stopTime_s":101.0},
         "parts":{
             "G":{"type":"ground","parameters":{}},
             "S":{"type":"sine","parameters":{"frequency_Hz":1000000,"amplitude_V":1}},

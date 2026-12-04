@@ -13,6 +13,7 @@
 | [대표 회로의 연속해 기준](reviews/reference-solver.md) | Rust · 시험 기준 | 브리지 PFC의 THD·역률·리플과 결합 권선·CLLC의 전류·ZVS·충전 전력을 어떤 독립해와 비교하는가? |
 | [엔진 기준 회로 검증 기록](reviews/engine-benchmarks.md) | Rust · 독립 기준해·감사 | 공진 진폭과 소호 시각은 독립해에서 얼마나 벗어나며 예제 감사값은 어떻게 분포하는가? |
 | [사다리꼴 공개 기준 재측정](reviews/release-criterion-result-2026-12-04.md) | 실측 · 공개 판정 | 현재 main이 같은 정확도의 시간 한도와 안전·외부 속도 기준을 충족하는가? |
+| [v6 사다리꼴 공개 기준 판정](reviews/release-criterion-v6-result.md) | 실측 · v6 공개 | v6의 대표 회로가 사전 등록한 공개 조건과 파형 회귀를 통과했는가? |
 | [대표 회로 실행 안정성 점검](reviews/stability-audit.md) | Rust · 실행 감사 | 기본 예제와 흔한 변형은 두 적분법과 두 간격에서 어디까지 실행되는가? |
 | [PLECS와 대표 회로 비교](reviews/plecs-comparison.md) | Rust · 외부 해석기 실측 | 같은 회로의 파형·전환·실행시간은 PLECS와 얼마나 다른가? |
 | [PLECS 예제 기반 대표 회로 조사](reviews/plecs-demo-baseline.md) | 외부 기준선 · 제안 및 시범 | 어떤 설치 예제를 대표 회로로 삼고 같은 이상 부스트 회로를 두 도구에서 어떻게 비교하는가? |

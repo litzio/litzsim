@@ -888,8 +888,11 @@ pub(in crate::solver) mod comparison {
         expect_strict: bool,
         max_delegated: usize,
     ) {
+        let mut input = input.clone();
+        // The delegation budgets below were established for backward Euler.
+        input["simulation"]["integrationMethod"] = serde_json::json!("backwardEuler");
         let doc =
-            crate::circuit::Document::from_bytes(&serde_json::to_vec(input).unwrap()).unwrap();
+            crate::circuit::Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
         ACTIVE.set(Some(Comparison::default()));
         crate::solver::simulate_with_audit(&doc, false, |_| false).unwrap();
         let c = ACTIVE.take().unwrap();

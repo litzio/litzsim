@@ -14,23 +14,7 @@ def replace_once(code, anchor, replacement):
     return code.replace(anchor, replacement, 1)
 
 
-def patch_solver(code, method_only=False):
-    old = block("""
-        IntegrationMethod::BackwardEuler,
-        audit_enabled,
-        should_stop,""", 8)
-    new = block("""
-        if std::env::var_os("LITZSIM_COMPARE_TRAPEZOID").is_some() {
-            IntegrationMethod::Trapezoidal
-        } else {
-            IntegrationMethod::BackwardEuler
-        },
-        audit_enabled,
-        should_stop,""", 8)
-    code = replace_once(code, old, new)
-    if method_only:
-        return code
-
+def patch_solver(code):
     settings = "    let settings = &document.circuit().simulation;"
     trace_setup = block("""
         let mut compare_trace =
@@ -78,7 +62,6 @@ def patch_commands(code):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source_copy", type=Path)
-    parser.add_argument("--method-only", action="store_true", help="omit timers and mode traces")
     args = parser.parse_args()
     root = args.source_copy.resolve()
     output = Path(__file__).resolve().parents[3] / "target"
@@ -87,10 +70,9 @@ def main():
 
     solver = root / "crates/litzsim-core/src/solver.rs"
     commands = root / "crates/litzsim/src/commands.rs"
-    new_solver = patch_solver(solver.read_text(encoding="utf-8"), args.method_only)
-    if not args.method_only:
-        new_commands = patch_commands(commands.read_text(encoding="utf-8"))
-        commands.write_text(new_commands, encoding="utf-8")
+    new_solver = patch_solver(solver.read_text(encoding="utf-8"))
+    new_commands = patch_commands(commands.read_text(encoding="utf-8"))
+    commands.write_text(new_commands, encoding="utf-8")
     solver.write_text(new_solver, encoding="utf-8")
 
 

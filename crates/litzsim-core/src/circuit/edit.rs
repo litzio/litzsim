@@ -1,5 +1,6 @@
 use super::{
-    Circuit, Document, Error, Mirror, Part, Placement, RecordQuantity, Sum, part_definition, sum,
+    Circuit, Document, Error, IntegrationMethod, Mirror, Part, Placement, RecordQuantity, Sum,
+    part_definition, sum,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -44,11 +45,12 @@ pub enum Operation {
         quantity: RecordQuantity,
         enabled: bool,
     },
-    /// Change the requested integration step, stop time or recording interval.
+    /// Change a simulation setting.
     SetSimulation {
-        /// timeStep_s, stopTime_s or outputStep_s.
+        /// timeStep_s, stopTime_s, outputStep_s or integrationMethod.
         key: String,
-        value: f64,
+        /// Time in seconds, or "trapezoidal" / "backwardEuler" for integrationMethod.
+        value: Value,
     },
     Connect {
         a: String,
@@ -509,10 +511,21 @@ impl Circuit {
             }
             Operation::SetSimulation { key, value } => {
                 let simulation = &mut self.simulation;
+                let seconds = || {
+                    value.as_f64().ok_or_else(|| {
+                        Error::invalid(key, "expected positive finite simulation time")
+                    })
+                };
                 match key.as_str() {
-                    "timeStep_s" => simulation.time_step_s = *value,
-                    "stopTime_s" => simulation.stop_time_s = *value,
-                    "outputStep_s" => simulation.output_step_s = Some(*value),
+                    "timeStep_s" => simulation.time_step_s = seconds()?,
+                    "stopTime_s" => simulation.stop_time_s = seconds()?,
+                    "outputStep_s" => simulation.output_step_s = Some(seconds()?),
+                    "integrationMethod" => {
+                        simulation.integration_method = IntegrationMethod::deserialize(value)
+                            .map_err(|error| {
+                                Error::invalid("simulation.integrationMethod", error.to_string())
+                            })?;
+                    }
                     _ => {
                         return Err(Error::invalid(
                             "simulation",

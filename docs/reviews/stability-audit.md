@@ -140,4 +140,4 @@
 | 경부하 100 ns | 35.600–35.700 | 35.643041397 | −0.100314 / 26.441064 | 1.88e−4 / 1.09e−5 |
 | 경부하 50 ns | 35.600–35.650 | 35.643041397 | −0.012231 / 26.441888 | 4.71e−5 / 2.49e−6 |
 
-같은 예제·초기조건·제어로 Windows GNU release에서 대조했다. 재현은 [비교 CLI 준비 스크립트](plecs/prepare_cli.py)로 소스 사본을 빌드한 뒤 `LITZSIM_COMPARE_TRAPEZOID=1`을 설정하고 `litzsim run INPUT OUTPUT --audit`를 실행한다. 두 독립해 및 경계 검사는 `cargo test --release -p litzsim-core --test engine_benchmarks`에서 실행된다. 대조 범위는 위 구간과 회로이며 다른 운전점과 실기 분담은 검증 범위 밖이다.
+같은 예제·초기조건·제어로 Windows GNU release에서 대조했다. 현재 v6에서 재현하려면 입력의 `simulation.integrationMethod`에 `"trapezoidal"`을 지정하고 `litzsim run INPUT OUTPUT --audit`를 실행한다. 당시 비교 빌드는 [`cf1ec2a`의 검증 기록](https://github.com/litzio/litzsim/blob/cf1ec2a/docs/reviews/stability-audit.md)을 따른다. 두 독립해 및 경계 검사는 `cargo test --release -p litzsim-core --test engine_benchmarks`에서 실행된다. 대조 범위는 위 구간과 회로이며 다른 운전점과 실기 분담은 검증 범위 밖이다.

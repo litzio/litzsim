@@ -22,6 +22,14 @@ CASES = {
     "buck_analog_pi": REPO / "examples/buck-analog-pi.litzsim",
     "pfc": REPO / "examples/pfc.litzsim",
 }
+INTEGRATION_METHODS = {"be": "backwardEuler", "trap": "trapezoidal"}
+
+
+def method_input(source, output, method):
+    circuit = json.loads(source.read_text(encoding="utf-8"))
+    circuit["simulation"]["integrationMethod"] = INTEGRATION_METHODS[method]
+    output.write_text(json.dumps(circuit, indent=2) + "\n", encoding="utf-8")
+    return output
 
 
 class RpcError(Exception):
@@ -145,6 +153,7 @@ def main():
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument("--cli", type=Path, help="Release CLI executable")
     parser.add_argument("--label", default="be", help="label for the selected CLI")
+    parser.add_argument("--method", choices=INTEGRATION_METHODS, default="be")
     parser.add_argument("--skip-plecs", action="store_true")
     parser.add_argument("--trace", action="store_true", help="capture one untimed mode trace")
     args = parser.parse_args()
@@ -156,7 +165,9 @@ def main():
     if not args.skip_plecs:
         run_plecs(args.case, source, work, args.repeat)
     if args.cli:
-        run_cli(args.case, source, work, args.repeat, args.cli.resolve(), args.label, args.trace)
+        with TemporaryDirectory(dir=work) as tmp:
+            circuit = method_input(source, Path(tmp) / source.name, args.method)
+            run_cli(args.case, circuit, work, args.repeat, args.cli.resolve(), args.label, args.trace)
 
 
 if __name__ == "__main__":
