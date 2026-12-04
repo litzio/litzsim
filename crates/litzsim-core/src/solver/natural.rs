@@ -70,6 +70,8 @@ pub(super) struct Natural<'a> {
     pencil_cache: commutation::PencilCache,
     use_event_rows_for_linear: bool,
     root_trials: super::reduced::Cache,
+    dc_sweep: Option<super::cutsets::bounds::DcSweep>,
+    sweep_workspace: super::cutsets::bounds::SweepWorkspace,
     trapezoidal: bool,
     dynamic: bool,
     cache: commutation::EventCache,
@@ -131,6 +133,9 @@ impl<'a> Natural<'a> {
         audit_enabled: bool,
     ) -> Self {
         let dynamic = devices.iter().any(|d| d.storage().is_some());
+        let forced = devices
+            .iter()
+            .any(|d| matches!(d.kind, Kind::Sine(a, f) if a != 0. && f != 0.));
         let frequency = commutation::single_frequency(devices);
         let multi_source_loop = trapezoidal
             && dynamic
@@ -146,6 +151,9 @@ impl<'a> Natural<'a> {
             pencil_cache: Default::default(),
             use_event_rows_for_linear: false,
             root_trials: Default::default(),
+            dc_sweep: (dynamic && !forced)
+                .then(|| super::cutsets::bounds::DcSweep::new(devices, step, trapezoidal)),
+            sweep_workspace: Default::default(),
             cache: commutation::EventCache::new(trapezoidal),
             arrival: Arrival::Complementarity,
             events: Vec::new(),
@@ -168,9 +176,7 @@ impl<'a> Natural<'a> {
             rectifying: devices
                 .iter()
                 .any(|d| matches!(d.kind, Kind::Diode | Kind::Nmos(_))),
-            forced: devices
-                .iter()
-                .any(|d| matches!(d.kind, Kind::Sine(a, f) if a != 0.0 && f != 0.0)),
+            forced,
             touched: Vec::new(),
             key: Vec::new(),
             confirmed: false,
@@ -690,16 +696,18 @@ impl<'a> Natural<'a> {
         }
         if let Some(root) = origin {
             let sample = root.relative_remainder(Sample::step(next, time));
-            if self.dc_interior(
-                devices,
-                system,
-                time,
-                next,
-                end,
-                Some(&root),
-                &mut plan,
-                audit,
-            ) {
+            if self.dc_sweep.is_some()
+                && self.dc_interior(
+                    devices,
+                    system,
+                    time,
+                    next,
+                    end,
+                    Some(&root),
+                    &mut plan,
+                    audit,
+                )
+            {
                 return Ok(plan);
             }
             let fast = self.ahead.remainder_rows.is_none()
@@ -868,7 +876,11 @@ impl<'a> Natural<'a> {
                         }
                     };
                     if accepted {
-                        self.dc_interior(devices, system, time, next, end, None, &mut plan, audit);
+                        if self.dc_sweep.is_some() {
+                            self.dc_interior(
+                                devices, system, time, next, end, None, &mut plan, audit,
+                            );
+                        }
                         return Ok(plan);
                     }
                 }
@@ -988,7 +1000,10 @@ impl<'a> Natural<'a> {
         self.bracket(devices, system, time, next, held, &mut plan, audit);
         self.work.root_search.add_cycles(cycles, 0);
         self.work.root_search.time_s += started.elapsed().as_secs_f64();
-        if self.split.is_none() && (self.kept || matches!(self.arrival, Arrival::Presolved)) {
+        if self.dc_sweep.is_some()
+            && self.split.is_none()
+            && (self.kept || matches!(self.arrival, Arrival::Presolved))
+        {
             self.dc_interior(devices, system, time, next, end, None, &mut plan, audit);
         }
         Ok(plan)
@@ -1007,11 +1022,18 @@ impl<'a> Natural<'a> {
         plan: &mut Plan,
         audit: &mut Option<audit::Collector>,
     ) -> bool {
-        if self.forced || !self.dynamic || !ds.iter().any(|d| switch_sign(d).is_some()) {
-            return false;
-        }
         let size = system.rhs.len();
         let sample = Sample::step(end, time);
+        let swept = origin.map_or(sample, |root| root.relative_remainder(sample));
+        if self
+            .dc_sweep
+            .as_mut()
+            .unwrap()
+            .keeps(ds, system, swept, origin)
+            || !ds.iter().any(|d| switch_sign(d).is_some())
+        {
+            return false;
+        }
         if origin.is_none()
             && self
                 .root_trials
@@ -1019,7 +1041,7 @@ impl<'a> Natural<'a> {
         {
             return false;
         }
-        let sample = origin.map_or(sample, |root| root.relative_remainder(sample));
+        let sample = swept;
         let reduction = system.voltage_modes.get(ds, size, sample);
         let cuts = system.singletons.branches(ds, size);
         if super::cutsets::bounds::strict_over_step(
@@ -1029,6 +1051,7 @@ impl<'a> Natural<'a> {
             reduction.as_deref(),
             origin,
             Some(cuts),
+            &mut self.sweep_workspace,
         ) {
             return false;
         }
@@ -1099,6 +1122,7 @@ impl<'a> Natural<'a> {
                 reduction.as_deref(),
                 origin,
                 None,
+                &mut self.sweep_workspace,
             )
         {
             return Ok(false);

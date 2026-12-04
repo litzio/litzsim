@@ -9,6 +9,9 @@ use num_rational::BigRational;
 use num_traits::{ToPrimitive, Zero};
 use std::ops::{Add, Div, Mul, Neg};
 
+mod dc;
+pub(in crate::solver) use dc::DcSweep;
+
 #[derive(Clone, Copy, Default)]
 pub(in crate::solver) struct Bound {
     pub value: f64,
@@ -27,6 +30,10 @@ impl Scalar for Bound {
 }
 
 impl Bound {
+    fn finite(self) -> bool {
+        self.value.is_finite() && self.lo.is_finite() && self.hi.is_finite()
+    }
+
     fn enclosing(value: f64) -> Self {
         Self {
             value,
@@ -198,6 +205,12 @@ impl Div for Bound {
 
 struct Equations(Vec<Vec<Bound>>);
 
+#[derive(Default)]
+pub(in crate::solver) struct SweepWorkspace {
+    rows: Vec<Vec<Bound>>,
+    solution: Vec<Bound>,
+}
+
 // Enclose the mathematical phase as well as the binary64 source sample.
 // fma reduces the dyadic turn modulo a quarter in one rounding. Taylor
 // through x^17 (sin) and x^16 (cos) on |x| <= 0.8 has remainder < 2e-17.
@@ -358,20 +371,21 @@ pub(in crate::solver) fn solve(
     Ok(x)
 }
 
-fn eliminate(mut matrix: Equations, substituting: impl FnOnce()) -> Result<Vec<Bound>, usize> {
-    let n = matrix.0.len();
+#[inline]
+fn forward<const CERTIFY: bool>(rows: &mut [Vec<Bound>]) -> Result<(), usize> {
+    let n = rows.len();
     for k in 0..n {
         let pivot = (k..n)
             .max_by(|&a, &b| {
-                matrix.0[a][k]
+                rows[a][k]
                     .value
                     .abs()
-                    .total_cmp(&matrix.0[b][k].value.abs())
+                    .total_cmp(&rows[b][k].value.abs())
                     .then(b.cmp(&a))
             })
             .unwrap();
-        matrix.0.swap(pivot, k);
-        let (done, rest) = matrix.0.split_at_mut(k + 1);
+        rows.swap(pivot, k);
+        let (done, rest) = rows.split_at_mut(k + 1);
         let upper = &done[k];
         if upper[k].crosses_zero() {
             return Err(k);
@@ -381,32 +395,86 @@ fn eliminate(mut matrix: Equations, substituting: impl FnOnce()) -> Result<Vec<B
                 continue;
             }
             let factor = row[k] / upper[k];
+            if CERTIFY && !factor.finite() {
+                return Err(k);
+            }
             for (v, c) in row[k + 1..].iter_mut().zip(&upper[k + 1..]) {
                 *v = *v + -(factor * *c);
+                if CERTIFY && !v.finite() {
+                    return Err(k);
+                }
             }
         }
     }
-    substituting();
-    let mut x = vec![Bound::default(); n];
-    for (i, row) in matrix.0.iter().enumerate().rev() {
-        let mut b = row[n];
+    Ok(())
+}
+
+#[inline]
+fn substitute<const CERTIFY: bool>(rows: &[Vec<Bound>], rhs: usize) -> Result<Vec<Bound>, usize> {
+    let mut x = vec![Bound::default(); rows.len()];
+    substitute_into::<CERTIFY>(rows, rhs, &mut x)?;
+    Ok(x)
+}
+
+#[inline]
+fn substitute_into<const CERTIFY: bool>(
+    rows: &[Vec<Bound>],
+    rhs: usize,
+    x: &mut [Bound],
+) -> Result<(), usize> {
+    let n = rows.len();
+    for (i, row) in rows.iter().enumerate().rev() {
+        let mut b = row[rhs];
         for (c, v) in row[i + 1..n].iter().zip(&x[i + 1..]) {
             b = b + -(*c * *v);
+            if CERTIFY && !b.finite() {
+                return Err(i);
+            }
         }
         x[i] = b / row[i];
-        if !(x[i].lo <= x[i].value && x[i].value <= x[i].hi)
-            || ![x[i].lo, x[i].value, x[i].hi]
-                .into_iter()
-                .all(f64::is_finite)
-        {
+        if !(x[i].lo <= x[i].value && x[i].value <= x[i].hi) || !x[i].finite() {
             return Err(i);
         }
     }
-    Ok(x)
+    Ok(())
+}
+
+fn eliminate(mut matrix: Equations, substituting: impl FnOnce()) -> Result<Vec<Bound>, usize> {
+    forward::<false>(&mut matrix.0)?;
+    substituting();
+    substitute::<false>(&matrix.0, matrix.0.len())
 }
 
 pub(in crate::solver) fn solve_enclosed(matrix: Vec<Vec<Bound>>) -> Option<Vec<Bound>> {
     eliminate(Equations(matrix), || {}).ok()
+}
+
+// Normalize the storage row over h in [0, H]. Return the RHS multipliers
+// for the accepted storage and its slope, respectively.
+fn sweep_storage(
+    matrix: &mut Equations,
+    d: &Device<'_>,
+    s: constitutive::Storage,
+    step: Bound,
+    cut: bool,
+) -> (Bound, Bound) {
+    let raw = Bound::raw;
+    let k = d.branch();
+    if s.variable == Variable::Voltage {
+        matrix.0[k][k] = -(raw(d.series_resistance) + step / raw(s.scale));
+    } else if cut {
+        // KCL fixes this current to zero. Cancel h from the companion
+        // equation so its voltage stays defined at h=0.
+        matrix.0[k][k] = raw(0.);
+        return (raw(0.), -raw(s.scale));
+    } else {
+        let v = step / raw(s.scale);
+        matrix.0[k].fill(raw(0.));
+        matrix.add(Some(k), d.p, -v);
+        matrix.add(Some(k), d.n, v);
+        matrix.0[k][k] = raw(1.);
+    }
+    (raw(1.), step)
 }
 
 // Enclose the same frozen trapezoidal equations for every partial step from
@@ -419,9 +487,35 @@ pub(in crate::solver) fn strict_over_step(
     plan: Option<&super::super::dependent::Reduction>,
     origin: Option<&super::super::commutation::Root>,
     dc_cuts: Option<&[usize]>,
+    workspace: &mut SweepWorkspace,
+) -> bool {
+    // Keep the dense storage across trials. A failed solve can leave
+    // overwritten entries and a permuted row order, so refill every slot.
+    let mut matrix = Equations(std::mem::take(&mut workspace.rows));
+    matrix.0.resize_with(n, || vec![Bound::default(); n + 1]);
+    for row in &mut matrix.0 {
+        row.resize(n + 1, Bound::default());
+        row.fill(Bound::default());
+    }
+    let assembled = assemble_sweep(&mut matrix, ds, sample, plan, origin, dc_cuts);
+    workspace.solution.resize(n, Bound::default());
+    let safe = assembled
+        && forward::<false>(&mut matrix.0).is_ok()
+        && substitute_into::<false>(&matrix.0, n, &mut workspace.solution).is_ok()
+        && strict(ds, std::iter::empty(), &workspace.solution, 0.);
+    workspace.rows = matrix.0;
+    safe
+}
+
+fn assemble_sweep(
+    matrix: &mut Equations,
+    ds: &[Device],
+    sample: Sample,
+    plan: Option<&super::super::dependent::Reduction>,
+    origin: Option<&Root>,
+    dc_cuts: Option<&[usize]>,
 ) -> bool {
     let raw = Bound::raw;
-    let mut matrix = Equations(vec![vec![Bound::default(); n + 1]; n]);
     // Bound the exact difference of the two binary64 clock coordinates.
     let h = Bound {
         value: sample.h,
@@ -465,7 +559,7 @@ pub(in crate::solver) fn strict_over_step(
         Some((s + delta * widen(c), c + -(delta * widen(s))))
     };
     for d in ds {
-        constitutive::assemble(&mut matrix, d, sample);
+        constitutive::assemble(matrix, d, sample);
         if matches!(d.kind, super::super::Kind::Sine(..)) {
             let Some((v, _)) = swept_phase(d) else {
                 return false;
@@ -493,23 +587,11 @@ pub(in crate::solver) fn strict_over_step(
             }
             let step = if slope.is_some() { half } else { h };
             let slope = slope.unwrap_or_default();
-            let rhs = state + step * slope;
-            if s.variable == super::super::Variable::Voltage {
-                matrix.0[k][k] = -(raw(d.series_resistance) + step / raw(s.scale));
-            } else if state.zero() && dc_cuts.is_some_and(|cuts| cuts.contains(&k)) {
-                // KCL fixes this current to zero. Cancel h from the
-                // companion equation so its voltage stays defined at h=0.
-                matrix.0[k][k] = raw(0.);
-                matrix.rhs(k, -(raw(s.scale) * slope));
-                continue;
-            } else {
-                let v = step / raw(s.scale);
-                matrix.0[k].fill(raw(0.));
-                matrix.add(Some(k), d.p, -v);
-                matrix.add(Some(k), d.n, v);
-                matrix.0[k][k] = raw(1.);
-            }
-            matrix.rhs(k, rhs);
+            let cut = s.variable == Variable::Current
+                && state.zero()
+                && dc_cuts.is_some_and(|cuts| cuts.contains(&k));
+            let (state_gain, slope_gain) = sweep_storage(matrix, d, s, step, cut);
+            matrix.rhs(k, state_gain * state + slope_gain * slope);
         }
     }
     if let Some(plan) = plan {
@@ -525,7 +607,7 @@ pub(in crate::solver) fn strict_over_step(
             1.,
         );
     }
-    eliminate(matrix, || {}).is_ok_and(|x| strict(ds, std::iter::empty(), &x, 0.))
+    true
 }
 
 pub(in crate::solver) fn violated(ds: &[Device], x: &[Bound]) -> bool {
