@@ -11,6 +11,7 @@ mod mode_search;
 mod natural;
 mod potential;
 mod preview;
+mod propagator;
 mod rectifiers;
 mod reduced;
 mod right_limit;
@@ -210,6 +211,36 @@ pub fn simulate_for_method(
     simulate_kernel(document, method, audit_enabled, should_stop)
 }
 
+#[cfg(feature = "kernel-comparison")]
+pub fn simulate_propagator_spike(
+    document: &Document,
+    method: &str,
+    measure: bool,
+) -> Result<(Waveform, serde_json::Value), Error> {
+    let (integrator, propagator) = match method {
+        "be" => (IntegrationMethod::BackwardEuler, None),
+        "trap" => (IntegrationMethod::Trapezoidal, None),
+        "exp" => (
+            IntegrationMethod::BackwardEuler,
+            Some(propagator::Method::Exponential),
+        ),
+        "pade" => (
+            IntegrationMethod::BackwardEuler,
+            Some(propagator::Method::Pade23),
+        ),
+        _ => return Err(Error::new("spikeMethod", "Use be, trap, exp, or pade")),
+    };
+    propagator::RUN.replace(Some(propagator::Run::new(propagator, measure)));
+    let result = simulate_kernel(document, integrator, false, |_| false);
+    let run = propagator::RUN.take().unwrap();
+    result.map(|(wave, warnings, step, _)| {
+        (
+            wave,
+            serde_json::json!({"work": run.work, "warnings": warnings, "step": step}),
+        )
+    })
+}
+
 fn simulate_kernel(
     document: &Document,
     method: IntegrationMethod,
@@ -230,9 +261,18 @@ fn simulate_kernel(
         }
     }
     let settings = &document.circuit().simulation;
+    // The spike explicitly compares actual h, 2h and 4h with the same
+    // controller. The ordinary entry points keep the carrier step limit.
+    let spike = propagator::RUN.with_borrow(Option::is_some);
+    let step_control = if spike { None } else { control.as_ref() };
     let (integration_step, divisions) =
-        IntegrationStep::from_control(settings.time_step_s, control.as_ref());
+        IntegrationStep::from_control(settings.time_step_s, step_control);
     let step = integration_step.applied_s;
+    propagator::RUN.with_borrow_mut(|slot| {
+        if let Some(run) = slot {
+            run.step = step;
+        }
+    });
     let mut system = System::with_step(size, step);
     let mut audit = audit_enabled.then(|| audit::Collector::new(&devices, trapezoidal, step));
     let warnings = source_paths(&devices, step);
@@ -2036,6 +2076,7 @@ fn solve_fixed(
 ) -> Result<Vec<right_limit::Row>, Error> {
     search.choices(devices);
     system.exact_endpoints.clear();
+    system.propagated_endpoints.clear();
     system.winding_solution = None;
     let confirmed = std::mem::take(&mut system.confirmed);
     let seeded = std::mem::take(&mut system.seeded);
@@ -2075,6 +2116,7 @@ fn solve_fixed(
             sample,
             (coupled && sample.h > 0.) || certify_direction,
             system.comparator_trial && rectifiers.is_empty(),
+            true,
             search,
         ) {
             Ok(bounds) => bounds,
@@ -2109,9 +2151,10 @@ fn solve_fixed(
         }
         // If the BE state update loses its relative resolution to cancellation,
         // use the existing exact candidate before rounding the new voltage.
-        if devices
-            .iter()
-            .any(|d| d.needs_exact_endpoint(sample, &system.rhs))
+        if system.propagated_endpoints.is_empty()
+            && devices
+                .iter()
+                .any(|d| d.needs_exact_endpoint(sample, &system.rhs))
         {
             mna_candidate = true;
             break;
@@ -2397,6 +2440,7 @@ struct System {
     voltage_modes: dependent::Cache,
     sharing: Vec<right_limit::sharing::Range>,
     exact_endpoints: Vec<(usize, f64)>,
+    propagated_endpoints: Vec<(usize, f64)>,
     winding_solution: Option<cutsets::Endpoint>,
     singletons: cutsets::SingletonCuts,
     contracted_nodes: Vec<usize>,
@@ -2424,11 +2468,41 @@ impl System {
         sample: Sample,
         bounded: bool,
         reduced_trial: bool,
+        allow_propagator: bool,
         search: &mut audit::Search,
     ) -> Result<Option<Vec<cutsets::bounds::Bound>>, usize> {
+        self.propagated_endpoints.clear();
+        let started = propagator::RUN.with_borrow(|slot| {
+            slot.as_ref()
+                .is_some_and(|run| run.measure && sample.h > 0.)
+                .then(std::time::Instant::now)
+        });
         let reduction = self.voltage_modes.get(devices, self.rhs.len(), sample);
         let capture_rows = search.records_rows();
-        if bounded || reduction.is_some() {
+        let propagated = allow_propagator
+            && sample.h > 0.
+            && propagator::RUN.with_borrow_mut(|slot| {
+                let Some(run) = slot.as_mut().filter(|run| run.method.is_some()) else {
+                    return false;
+                };
+                if bounded
+                    || reduction.is_some()
+                    || !self.contracted_nodes.is_empty()
+                    || devices.iter().any(|d| d.winding_history.is_some())
+                {
+                    run.no_transfer();
+                    return false;
+                }
+                run.solve(
+                    devices,
+                    sample,
+                    &mut self.rhs,
+                    &mut self.propagated_endpoints,
+                )
+            });
+        let result = if propagated {
+            Ok(None)
+        } else if bounded || reduction.is_some() {
             search.elimination(sample);
             cutsets::bounds::solve(
                 self,
@@ -2457,7 +2531,12 @@ impl System {
             self.factors
                 .solve(devices, sample, &mut self.matrix, &mut self.rhs, search)
                 .map(|()| None)
+        };
+        if let Some(started) = started {
+            propagator::RUN
+                .with_borrow_mut(|slot| slot.as_mut().unwrap().elapsed(started, propagated));
         }
+        result
     }
 
     /// The accepted binary64 histories enclose the original event storage to
@@ -2568,6 +2647,7 @@ impl System {
             voltage_modes: Default::default(),
             sharing: Vec::new(),
             exact_endpoints: Vec::new(),
+            propagated_endpoints: Vec::new(),
             winding_solution: None,
             singletons: Default::default(),
             contracted_nodes: Vec::new(),

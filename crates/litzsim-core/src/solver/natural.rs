@@ -285,6 +285,7 @@ impl<'a> Natural<'a> {
         if let Some(a) = audit {
             a.commutation.work.absorb(&mut self.work);
         }
+        system.propagated_endpoints.clear();
         match self.arrival {
             Arrival::Events => {
                 let first = &self.events[0];
@@ -306,6 +307,10 @@ impl<'a> Natural<'a> {
             }
             Arrival::Presolved => {
                 std::mem::swap(&mut system.rhs, &mut self.ahead.rhs);
+                std::mem::swap(
+                    &mut system.propagated_endpoints,
+                    &mut self.ahead.propagated_endpoints,
+                );
                 system.winding_solution = self.ahead.winding_solution.take();
                 if let Some(root) = self.history.take() {
                     system.exact_endpoints = std::mem::take(&mut self.ahead.exact_endpoints);
@@ -1302,6 +1307,7 @@ impl<'a> Natural<'a> {
             sample,
             coupled,
             !accept && groups.is_empty(),
+            accept,
             &mut search,
         );
         if !coupled
@@ -1337,9 +1343,10 @@ impl<'a> Natural<'a> {
             } else {
                 Frozen::Undecided
             }
-        } else if mode
-            .iter()
-            .any(|d| d.needs_exact_endpoint(sample, &system.rhs))
+        } else if system.propagated_endpoints.is_empty()
+            && mode
+                .iter()
+                .any(|d| d.needs_exact_endpoint(sample, &system.rhs))
         {
             Frozen::Recompute
         } else {
