@@ -67,6 +67,8 @@ struct Split {
 
 pub(super) struct Natural<'a> {
     instant_solver: right_limit::instant::TrapezoidalInstant,
+    pencil_cache: commutation::PencilCache,
+    use_event_rows_for_linear: bool,
     trapezoidal: bool,
     dynamic: bool,
     cache: commutation::EventCache,
@@ -140,6 +142,8 @@ impl<'a> Natural<'a> {
             trapezoidal,
             dynamic,
             instant_solver: Default::default(),
+            pencil_cache: Default::default(),
+            use_event_rows_for_linear: false,
             cache: commutation::EventCache::new(trapezoidal),
             arrival: Arrival::Complementarity,
             events: Vec::new(),
@@ -317,13 +321,16 @@ impl<'a> Natural<'a> {
                         self.trapezoidal && self.dynamic,
                         &system.rhs,
                         comparator,
+                        self.use_event_rows_for_linear,
                     );
-                    a.observe_instant(
-                        devices,
-                        &system.rhs,
-                        Some(first),
-                        Sample::step(sample.time, sample.time),
-                    );
+                    if !self.use_event_rows_for_linear {
+                        a.observe_instant(
+                            devices,
+                            &system.rhs,
+                            Some(first),
+                            Sample::step(sample.time, sample.time),
+                        );
+                    }
                     for e in &self.events {
                         a.event(e, sample.time != self.proposed);
                     }
@@ -647,6 +654,7 @@ impl<'a> Natural<'a> {
         self.ahead.remainder_rows = None;
         self.kept = false;
         self.proposed = next;
+        self.use_event_rows_for_linear = false;
         self.unresolved = false;
         let mut plan = Plan {
             time: next,
@@ -1096,6 +1104,7 @@ impl<'a> Natural<'a> {
             origin,
             &mut self.instant_solver,
             &mut self.work,
+            &mut self.pencil_cache,
         ) else {
             return false;
         };
@@ -1104,6 +1113,8 @@ impl<'a> Natural<'a> {
             return false;
         }
         plan.time = at;
+        self.use_event_rows_for_linear =
+            origin.is_none() && devices.iter().all(|d| !matches!(d.kind, Kind::Sine(..)));
         self.events = vec![root];
         self.arrival = Arrival::Events;
         true

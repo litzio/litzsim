@@ -557,6 +557,7 @@ impl Collector {
         relative_elapsed: bool,
         left: &[f64],
         comparator: bool,
+        use_event_rows_for_linear: bool,
     ) {
         let elapsed_origin = if relative_elapsed { None } else { history };
         let first = &events[0];
@@ -567,7 +568,14 @@ impl Collector {
             }
             let step = Sample { h, ..sample };
             let rows = first.event_rows(devices, step, history);
-            self.observe_event_step(devices, step, rows, left, comparator);
+            self.observe_event_step(
+                devices,
+                step,
+                rows,
+                left,
+                comparator,
+                use_event_rows_for_linear,
+            );
         }
         if events.len() > 1 {
             let mut mode = devices.to_vec();
@@ -585,7 +593,7 @@ impl Collector {
                         .iter()
                         .map(|q| q.to_f64().expect("finite event output"))
                         .collect();
-                    self.observe_event_step(&mode, step, rows, &left, comparator);
+                    self.observe_event_step(&mode, step, rows, &left, comparator, false);
                 }
             }
         }
@@ -598,6 +606,7 @@ impl Collector {
         rows: ExactRows,
         x: &[f64],
         comparator: bool,
+        use_event_rows_for_linear: bool,
     ) {
         let mut observed = Linear::default();
         observed.exact(devices, sample, Some(rows), x);
@@ -605,6 +614,11 @@ impl Collector {
             observed.copy_pending_to(&mut self.comparator_rows, x.len());
         }
         observed.copy_pending_to(&mut self.natural_rows, x.len());
+        if use_event_rows_for_linear {
+            // The DC arrival's positive rows are also its accepted linear
+            // rows. Move the same reading into the timeline's pending sample.
+            self.linear.replace_pending(observed);
+        }
     }
 
     pub(super) fn start_interval(&mut self, devices: &[Device<'_>], x: &[f64]) {

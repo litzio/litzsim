@@ -94,6 +94,10 @@ impl Linear {
         self.pending = RowTotals::default();
     }
 
+    pub(super) fn replace_pending(&mut self, observation: Self) {
+        self.pending = observation.pending;
+    }
+
     pub(super) fn copy_pending_to(&self, destination: &mut Self, expected_rows: usize) {
         let mut totals = self.pending.clone();
         if totals.evaluated == 0 && totals.unmeasured == 0 {
