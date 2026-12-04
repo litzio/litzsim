@@ -15,7 +15,13 @@ pub(super) struct Cache {
 }
 
 impl Cache {
-    pub(super) fn solve(&mut self, devices: &[Device], sample: Sample, values: &mut [f64]) -> bool {
+    pub(super) fn solve(
+        &mut self,
+        devices: &[Device],
+        sample: Sample,
+        values: &mut [f64],
+        search: &mut super::audit::Search<'_>,
+    ) -> bool {
         self.key.clear();
         for d in devices {
             if d.winding_history.is_some() {
@@ -35,13 +41,13 @@ impl Cache {
             }
             self.order.push_back(self.key.clone());
             self.modes
-                .insert(self.key.clone(), Mode::build(devices, values.len()));
+                .insert(self.key.clone(), Mode::build(devices, values.len(), search));
         }
         self.modes
             .get_mut(&self.key)
             .unwrap()
             .as_mut()
-            .is_some_and(|mode| mode.solve(devices, sample, values))
+            .is_some_and(|mode| mode.solve(devices, sample, values, search))
     }
 }
 
@@ -69,7 +75,11 @@ fn dot(form: &TrialForm, coordinates: &[f64]) -> f64 {
 }
 
 impl Mode {
-    fn build(devices: &[Device], size: usize) -> Option<Self> {
+    fn build(
+        devices: &[Device],
+        size: usize,
+        search: &mut super::audit::Search<'_>,
+    ) -> Option<Self> {
         // The exact transfer constructs angular-frequency coefficients, even
         // though a preview only needs the supplied source values.
         if devices
@@ -125,6 +135,7 @@ impl Mode {
         let (q, t) = if n == 0 {
             (a.clone(), a)
         } else {
+            search.schur_build();
             Schur::try_new(a, f64::EPSILON, 128)?.unpack()
         };
         Some(Self {
@@ -140,7 +151,13 @@ impl Mode {
         })
     }
 
-    fn solve(&mut self, devices: &[Device], sample: Sample, values: &mut [f64]) -> bool {
+    fn solve(
+        &mut self,
+        devices: &[Device],
+        sample: Sample,
+        values: &mut [f64],
+        search: &mut super::audit::Search<'_>,
+    ) -> bool {
         // A mixed companion family does not have one common I - theta*h*A.
         let trap = self
             .storage
@@ -171,6 +188,9 @@ impl Mode {
         let n = self.dynamic.len();
         for i in 0..n {
             self.schur_rhs[i] = (0..n).map(|j| self.q[(j, i)] * self.step_rhs[j]).sum();
+        }
+        if n != 0 {
+            search.schur_solve();
         }
         solve_schur(&self.t, h, &mut self.schur_rhs);
         for (i, &j) in self.dynamic.iter().enumerate() {

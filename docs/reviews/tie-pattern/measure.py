@@ -12,7 +12,7 @@ from time import perf_counter
 from datetime import datetime
 
 ROOT = Path(__file__).resolve().parents[3]
-WORK = ROOT / "target/diag257"
+WORK = ROOT / "target/diag257-current"
 KEYS = ("propagation", "comparator", "roots", "right", "departure", "audit_output", "other")
 kernel = c.WinDLL("kernel32", use_last_error=True)
 kernel.GetProcessTimes.argtypes = [c.c_void_p] + [c.POINTER(c.c_uint64)] * 4
@@ -68,7 +68,10 @@ def run(tag, circuit, method, audit, binary="diag", mode=None):
     result = dict(tag=tag, stamp=stamp, cpu=cpu, wall=wall, other_cores=(busy-cpu)/wall,
                   audit=report.get("auditStatus"), sha=hashlib.file_digest(out.open("rb"), "sha256").hexdigest())
     if mode == "PHASES":
-        t = json.loads(stderr)["phase_s"]
+        phases = json.loads(stderr)
+        t, cycles = phases["phase_s"], phases["phase_cycles"]
+        result['phase_cycles'] = cycles
+        result['work_counters'] = (report.get('audit') or {}).get('workCounters')
         result.update({key: t[key] for key in KEYS})
         result["audit_output"] += wall - sum(t.values())
         result["remaining_wall_with_comparator"] = wall - result["propagation"] - result["roots"]
@@ -77,6 +80,8 @@ def run(tag, circuit, method, audit, binary="diag", mode=None):
         # One simulation thread. Its removed CPU cannot exceed its removed wall.
         result["remaining_cpu_floor"] = cpu - removed
     print(json.dumps(result), flush=True)
+    with (WORK / f'{tag}.sample.json').open('w', encoding='utf-8') as f:
+        json.dump(result, f)
     return result
 
 

@@ -24,6 +24,8 @@ thread_local! {
     static DETAILS: Cell<bool> = const { Cell::new(false) };
     static CURRENT: Cell<Phase> = const { Cell::new(Phase::Other) };
     static LAST: Cell<Option<Instant>> = const { Cell::new(None) };
+    static LAST_CYCLES: Cell<Option<u64>> = const { Cell::new(None) };
+    static CYCLES: RefCell<[u64; 7]> = RefCell::default();
     static TOTALS: RefCell<[Duration; 7]> = RefCell::default();
     static ROWS: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
     pub(super) static MARGIN: Cell<bool> = const { Cell::new(false) };
@@ -44,6 +46,7 @@ impl Run {
         if TIMING.get() {
             CURRENT.set(Phase::Other);
             LAST.set(Some(Instant::now()));
+            LAST_CYCLES.set(super::thread_cycles());
         }
         Self
     }
@@ -53,13 +56,19 @@ impl Drop for Run {
         if TIMING.replace(false) {
             transition(Phase::Other);
             let t = TOTALS.take().map(|x| x.as_secs_f64());
-            eprintln!(
-                "{}",
-                json!({"phase_s": {
-                    "other":t[0], "propagation":t[1], "comparator":t[2], "roots":t[3],
-                    "right":t[4], "departure":t[5], "audit_output":t[6]
-                }})
-            );
+            let c = CYCLES.take();
+            let keys = [
+                "other",
+                "propagation",
+                "comparator",
+                "roots",
+                "right",
+                "departure",
+                "audit_output",
+            ];
+            let times: std::collections::BTreeMap<_, _> = keys.into_iter().zip(t).collect();
+            let cycles: std::collections::BTreeMap<_, _> = keys.into_iter().zip(c).collect();
+            eprintln!("{}", json!({"phase_s": times, "phase_cycles": cycles}));
         }
         if DETAILS.replace(false) {
             for r in ROWS.take() {
@@ -74,6 +83,10 @@ fn transition(to: Phase) -> Phase {
     let from = CURRENT.replace(to);
     if let Some(last) = LAST.replace(Some(now)) {
         TOTALS.with_borrow_mut(|t| t[from as usize] += now - last);
+    }
+    let current = super::thread_cycles();
+    if let Some((now, last)) = current.zip(LAST_CYCLES.replace(current)) {
+        CYCLES.with_borrow_mut(|c| c[from as usize] += now.saturating_sub(last));
     }
     from
 }

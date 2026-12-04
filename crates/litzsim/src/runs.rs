@@ -76,8 +76,16 @@ struct Status {
     audit: Option<solver::Audit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     audit_status: Option<AuditStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    solver_thread_cycles: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<Value>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct StagedMetrics {
+    audit: Option<solver::Audit>,
+    thread_cycles: Option<u64>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -315,6 +323,7 @@ fn admit(
         integration_step: solver::integration_step(document).ok(),
         audit: None,
         audit_status: (!audit_enabled).then_some(AuditStatus::Skipped),
+        solver_thread_cycles: None,
         error: None,
     };
     write_status(&path, &status).map_err(io_error)?;
@@ -854,13 +863,16 @@ fn finish(
             Ok(())
         }
         Ok(Some(exit)) if exit.success() => (|| {
-            let audit = if audit_enabled {
-                Some(read_json(&path.join(STAGED_AUDIT)).map_err(io_error)?)
-            } else {
-                None
-            };
+            let metrics: StagedMetrics = read_json(&path.join(STAGED_AUDIT)).map_err(io_error)?;
+            if audit_enabled && metrics.audit.is_none() {
+                return Err(error(
+                    "solverExited",
+                    "Solver completed without its requested audit",
+                ));
+            }
             fs::rename(path.join(STAGED), path.join(RESULT)).map_err(io_error)?;
-            status.audit = audit;
+            status.audit = metrics.audit;
+            status.solver_thread_cycles = metrics.thread_cycles;
             status.state = State::Completed;
             status.simulated_time = status.stop_time;
             Ok(())
@@ -894,6 +906,7 @@ fn solve_staged(path: &Path, audit_enabled: bool) -> Result<(), Value> {
     let mut next_poll = Instant::now();
     let mut next_progress = next_poll + Duration::from_millis(100);
     let mut progress_error = None;
+    let start_cycles = solver::thread_cycles();
     let result = solver::simulate_with_audit(&opened.document, audit_enabled, |time| {
         if owner_closed.load(Ordering::Acquire) {
             return true;
@@ -924,14 +937,17 @@ fn solve_staged(path: &Path, audit_enabled: bool) -> Result<(), Value> {
             }
         }
     });
+    let thread_cycles = start_cycles.and_then(|start| solver::thread_cycles()?.checked_sub(start));
     if let Some(error) = progress_error {
         return Err(error);
     }
     let (wave, _, _, audit) = result.map_err(|err| json!(err))?;
-    if let Some(audit) = audit {
-        let bytes = serde_json::to_vec(&audit).map_err(io_error)?;
-        fs::write(path.join(STAGED_AUDIT), bytes).map_err(io_error)?;
-    }
+    let bytes = serde_json::to_vec(&StagedMetrics {
+        audit,
+        thread_cycles,
+    })
+    .map_err(io_error)?;
+    fs::write(path.join(STAGED_AUDIT), bytes).map_err(io_error)?;
     waves::stage(&path.join(STAGED), &wave).map_err(io_error)
 }
 

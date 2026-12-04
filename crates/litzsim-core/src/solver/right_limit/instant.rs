@@ -391,9 +391,16 @@ impl TrapezoidalInstant {
     ) -> Result<Solution, crate::solver::Error> {
         work.timed(|w| {
             w.f64_solves += 1;
-            let (out, delegated) = self.solve(devices, n, sample, event, || {
-                w.exact_delegations += 1;
-            })?;
+            let (out, delegated) = self.solve(
+                devices,
+                n,
+                sample,
+                event,
+                &mut w.mode_candidate_visits,
+                || {
+                    w.exact_delegations += 1;
+                },
+            )?;
             w.exact_solves += u64::from(delegated.is_some());
             #[cfg(test)]
             if delegated.is_none() {
@@ -555,11 +562,13 @@ impl TrapezoidalInstant {
         n: usize,
         sample: Sample,
         event: Option<&crate::solver::commutation::Root>,
+        visits: &mut u64,
         delegating: impl FnOnce(),
     ) -> Result<(Solution, Option<Delegate>), crate::solver::Error> {
         use crate::solver::{Phase257, diagnostic_257 as diag};
         let _phase = diag::scope(Phase257::Right);
         assert_eq!(sample.h, 0.0);
+        *visits += 1;
         match self.candidate(devices, n, sample, event, false) {
             Ok(solution) => Ok((solution, None)),
             Err(reason) => {
@@ -568,6 +577,7 @@ impl TrapezoidalInstant {
                 .then(|| mode_key(devices));
                 if let Some(index) = key.as_ref().and_then(|key| self.modes.get(key)?.neighbor) {
                     devices[index].conducting = !devices[index].conducting;
+                    *visits += 1;
                     if let Ok(solution) = self.candidate(devices, n, sample, event, true) {
                         return Ok((solution, None));
                     }
@@ -581,7 +591,7 @@ impl TrapezoidalInstant {
                 let before = dump.then(|| diag::labels(devices));
                 let started = dump.then(std::time::Instant::now);
                 diag::MARGIN.set(dump);
-                let solution = exact_solution(devices, n, sample, event);
+                let solution = exact_solution(devices, n, sample, event, visits);
                 diag::MARGIN.set(false);
                 let solution = solution?;
                 if let Some(row) = audit::ExactRows::instant(devices, n, sample, event)
@@ -635,6 +645,7 @@ fn exact_solution(
     n: usize,
     sample: Sample,
     event: Option<&crate::solver::commutation::Root>,
+    visits: &mut u64,
 ) -> Result<Solution, crate::solver::Error> {
     use crate::solver::{audit, mode_search, rectifiers};
     let groups = rectifiers::groups(devices);
@@ -644,16 +655,19 @@ fn exact_solution(
         .iter()
         .flat_map(rectifiers::Group::interior_nodes)
         .collect();
+    let mut search = audit::Search::new(None, audit::Phase::accepted(sample));
     let series = mode_search::select(
         &mut reduced,
         &mut system,
         sample,
         &groups,
-        &mut audit::Search::new(None, audit::Phase::accepted(sample)),
+        &mut search,
         true,
         0,
         event,
-    )?;
+    );
+    *visits += search.visits();
+    let series = series?;
     let y = &series[0];
     let mut slopes = Vec::new();
     for d in devices.iter() {
@@ -780,11 +794,11 @@ pub(in crate::solver) mod comparison {
             let start = Instant::now();
             let (a, reason) = c
                 .solver
-                .solve(&mut actual_mode, n, sample, event, || {})
+                .solve(&mut actual_mode, n, sample, event, &mut 0, || {})
                 .unwrap();
             c.elapsed += start.elapsed();
             let start = Instant::now();
-            let b = exact_solution(&mut reference_mode, n, sample, event).unwrap();
+            let b = exact_solution(&mut reference_mode, n, sample, event, &mut 0).unwrap();
             c.reference += start.elapsed();
             *c.counts.entry(reason).or_default() += 1;
             assert!(

@@ -243,6 +243,8 @@ fn decide(
     // that the start constraints reject tells nothing about its branches.
     let tied_at_start = |system: &mut super::super::System, work: &mut Work| -> Vec<usize> {
         work.exact_solves += 1;
+        work.selected_exact_solves += 1;
+        work.mode_candidate_visits += 1;
         let start = Sample::step(time, time);
         match right_limit::candidate_at(&mode, system, start, false, origin) {
             right_limit::Candidate::Valid { derivatives, .. } => switches
@@ -264,6 +266,8 @@ fn decide(
     }
     // A singular or impulsive frozen step has no expansion to judge.
     work.exact_solves += 1;
+    work.selected_exact_solves += 1;
+    work.mode_candidate_visits += 1;
     if regular_series(&mode, size, time, origin).is_none_or(|x| {
         trace.series(&mode, &x, true);
         admissible(&mode, &x)
@@ -284,10 +288,12 @@ fn decide(
             mode[j].conducting = on;
         }
         work.exact_solves += 1;
+        work.mode_candidate_visits += 1;
         let compatible = kvl.as_ref().is_none_or(|old| {
             let proposed = crate::solver::dependent::Reduction::build(&mode, size);
             &proposed == old || proposed.conflict(&mode, time, origin).is_none()
         });
+        work.selected_exact_solves += u64::from(compatible);
         if compatible
             && let Some(x) = regular_series(&mode, size, time, origin)
             && {
