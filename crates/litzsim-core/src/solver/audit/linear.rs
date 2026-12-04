@@ -285,12 +285,21 @@ fn exact_measure(b: &Q, terms: impl Iterator<Item = Q>) -> Option<Reading> {
         scale += term.abs();
         residual += term;
     }
-    if scale.is_zero() {
+    if residual.is_zero() {
         return Some(Reading::default());
     }
     let absolute = residual.abs();
-    let raw = (&absolute / &scale).to_f64()?;
-    let eta = (absolute / scale.max(Q::one())).to_f64()?;
+    // Round the unreduced quotient directly from its exact integer operands.
+    let raw = Q::new_raw(
+        absolute.numer() * scale.denom(),
+        absolute.denom() * scale.numer(),
+    )
+    .to_f64()?;
+    let eta = if scale.numer() >= scale.denom() {
+        raw
+    } else {
+        absolute.to_f64()?
+    };
     let residual = residual.to_f64()?;
     residual
         .is_finite()
@@ -352,7 +361,16 @@ fn exact_readings<'a>(
             .filter(|(a, x)| !a.is_zero() && !x.is_zero());
         (
             row.iter().position(|c| !c.is_zero()),
-            exact_measure(b, pairs.map(|(a, x)| a * x)),
+            exact_measure(
+                b,
+                pairs.map(|(a, x)| {
+                    if a.denom().is_one() && a.numer().magnitude().is_one() {
+                        if a.is_negative() { -x } else { x.clone() }
+                    } else {
+                        a * x
+                    }
+                }),
+            ),
         )
     })
 }
@@ -386,5 +404,15 @@ mod tests {
         assert_eq!(single(f64::MIN_POSITIVE, 0.0, f64::MIN_POSITIVE).raw, 1.0);
         assert_eq!(single(f64::MAX, f64::MAX, 2.0).eta, 1.0 / 3.0);
         assert!(measure(0.0, [(f64::INFINITY, 0.0)].into_iter()).is_none());
+
+        let q = |numer: i64, denom: i64| Q::new(numer.into(), denom.into());
+        let large_scale = exact_measure(&q(1, 3), [q(-1, 6), q(2, 3)].into_iter()).unwrap();
+        assert_eq!(large_scale.residual, 1.0 / 6.0);
+        assert_eq!(large_scale.raw, 1.0 / 7.0);
+        assert_eq!(large_scale.eta, large_scale.raw);
+        let small_scale = exact_measure(&q(1, 8), [q(1, 16)].into_iter()).unwrap();
+        assert_eq!(small_scale.residual, -1.0 / 16.0);
+        assert_eq!(small_scale.raw, 1.0 / 3.0);
+        assert_eq!(small_scale.eta, 1.0 / 16.0);
     }
 }
