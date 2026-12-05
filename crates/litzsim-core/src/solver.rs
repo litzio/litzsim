@@ -2624,12 +2624,7 @@ impl System {
         origin: Option<&commutation::Root>,
         search: &mut audit::Search<'_>,
     ) -> bool {
-        if sample.h <= 0.
-            || self
-                .voltage_modes
-                .get(devices, self.rhs.len(), sample)
-                .is_some()
-        {
+        if sample.h <= 0. {
             return false;
         }
         search.choices(devices);

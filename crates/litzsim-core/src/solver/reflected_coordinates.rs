@@ -170,7 +170,9 @@ impl Coordinates {
         sample: Sample,
     ) -> Option<Projection> {
         let n = original.len();
-        if Cuts::build(ds, n).adds_constraint(self.permanent.clone()) {
+        if Cuts::build(ds, n).adds_constraint(self.permanent.clone())
+            || super::dependent::Reduction::build(ds, n).rank() != 0
+        {
             return None;
         }
         let nodes = ds.iter().filter_map(|d| d.branch).min()?;
