@@ -472,6 +472,7 @@ impl Cache {
                 winding_slopes: vec![],
             },
             exit,
+            simultaneous: vec![],
             controls: vec![],
             phase_controls: vec![],
         }))
