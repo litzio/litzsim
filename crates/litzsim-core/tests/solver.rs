@@ -24,6 +24,38 @@ fn channel(wave: &litzsim_core::waves::Waveform, name: &str) -> usize {
 }
 
 #[test]
+fn transformer_keeps_two_component_history_without_a_winding_cut() {
+    let mut input: Value =
+        serde_json::from_str(include_str!("../../../examples/ideal-transformer.litzsim")).unwrap();
+    let h = 2_f64.powi(-20);
+    input["parts"]["L1"] = json!({
+        "type": "inductor", "parameters": {"inductance_H": h, "initialCurrent_A": 0}
+    });
+    input["nets"]["secondary"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("R1.p"));
+    input["nets"]["load"] = json!(["AM1.n", "L1.p"]);
+    input["nets"]["return"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("L1.n"));
+    input["simulation"] = json!({
+        "integrationMethod": "trapezoidal", "timeStep_s": h, "stopTime_s": 5.0 * h
+    });
+    let (wave, _, _, _) = simulate_with_audit(&document(&input), true, |_| false).unwrap();
+    let row = wave.rows().find(|row| row[0] == 4.0 * h).unwrap();
+
+    // The secondary is 8 V in series with 2/9 ohm. With h == L,
+    // i_next = (i + s/2 + 4) / (10/9) and s_next = 8 - 2*i_next/9.
+    // Keeping the two components gives 0x1.a36e2eb1c432dp+1 at 4h.
+    assert_eq!(
+        row[channel(&wave, "VM1_V")].to_bits(),
+        0x400a_36e2_eb1c_432d
+    );
+}
+
+#[test]
 fn audit_commits_only_the_selected_initial_load_solution() {
     let mut circuit = json!({
         "version": 7, "layout": {}, "simulation": {"timeStep_s": 1e-6, "stopTime_s": 1e-6},

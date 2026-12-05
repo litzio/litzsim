@@ -498,11 +498,11 @@ impl Coordinates {
         // enclosure. Validate both histories against the direct exact
         // transfer before any accepted state can change.
         let certify = |values: Row, bounds: Vec<Bound>| {
-            if values.iter().zip(bounds).any(|(q, b)| {
-                q.to_f64() != Some(b.value)
-                    || !b.finite()
-                    || !super::within_relative_tie(b.hi - b.lo, b.value.abs())
-            }) {
+            if values
+                .iter()
+                .zip(bounds)
+                .any(|(q, b)| !matches_reduced_winding(q, b))
+            {
                 return None;
             }
             Some(values)
@@ -526,7 +526,7 @@ impl Coordinates {
                         }),
                 )
                 .collect(),
-            coupled: self.pivots.iter().any(Option::is_some),
+            retain_history: true,
         })
     }
 
@@ -575,6 +575,32 @@ pub(super) fn series_equalities(original: &[Row], nodes: usize) -> Vec<(usize, u
                 .then_some((a, b, ka == kb))
         })
         .collect()
+}
+
+fn matches_reduced_winding(value: &Q, bound: Bound) -> bool {
+    if !bound.finite() {
+        return false;
+    }
+    if bound.lo == bound.hi {
+        // Rounding to the point is insufficient, including underflow to zero.
+        return bound.value == bound.lo && *value == Q::raw(bound.lo);
+    }
+    value.to_f64() == Some(bound.value)
+        && super::within_relative_tie(bound.hi - bound.lo, bound.value.abs())
+}
+
+#[test]
+fn reduced_winding_point_requires_exact_value() {
+    let underflow = Q::new(1.into(), num_bigint::BigInt::from(1) << 1076_usize);
+    assert_eq!(underflow.to_f64(), Some(0.));
+    assert!(!matches_reduced_winding(&underflow, Bound::default()));
+    assert!(matches_reduced_winding(&Q::zero(), Bound::default()));
+
+    let point = Bound::raw(1.);
+    let rounds_to_point = Q::one() + Q::raw(2_f64.powi(-54));
+    assert_eq!(rounds_to_point.to_f64(), Some(1.));
+    assert!(!matches_reduced_winding(&rounds_to_point, point));
+    assert!(matches_reduced_winding(&Q::one(), point));
 }
 
 fn certify_windings(values: Row, bounds: Vec<Bound>) -> Option<Row> {
@@ -863,7 +889,7 @@ impl ModeCache {
             values,
             windings: Endpoint::Coordinates {
                 states,
-                coupled: coordinates.pivots.iter().any(Option::is_some),
+                retain_history: coordinates.pivots.iter().any(Option::is_some),
             },
             storage,
             rows,
