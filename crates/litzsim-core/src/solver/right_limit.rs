@@ -12,6 +12,7 @@ pub(super) use voltage::cycle_groups;
 use super::audit::ExactRows;
 use super::constitutive::{Dynamics, assemble_exact};
 use super::{Device, Kind, Node, Sample, System, switch_sign};
+use num_bigint::BigInt;
 use num_rational::BigRational as Q;
 use num_traits::{One, Signed, ToPrimitive, Zero};
 
@@ -67,6 +68,63 @@ pub(super) fn insert(basis: &mut [Option<Row>], mut row: Row) -> Option<usize> {
     }
     basis[pivot] = Some(row);
     Some(pivot)
+}
+
+/// Build the same reduced row echelon basis as repeated insertion.
+/// Clear each input row's denominators, then use fraction-free Gauss–Jordan.
+/// The updated entries are bordered minors divided by the previous pivot
+/// (Sylvester's identity), so each division is exact, including after row
+/// swaps and skipped columns. Only the final rows need rational reduction.
+pub(super) fn reduce(rows: Vec<Row>, width: usize) -> Vec<Option<Row>> {
+    let mut matrix: Vec<_> = rows
+        .iter()
+        .map(|row| series::integer_coordinates(row).0)
+        .collect();
+    let mut pivots = Vec::new();
+    let mut previous = BigInt::one();
+    for column in 0..width {
+        let rank = pivots.len();
+        let Some(index) = (rank..matrix.len()).find(|&i| !matrix[i][column].is_zero()) else {
+            continue;
+        };
+        matrix.swap(rank, index);
+        let (above, rest) = matrix.split_at_mut(rank);
+        let (pivot_row, below) = rest.split_first_mut().unwrap();
+        let pivot = &pivot_row[column];
+        for row in above.iter_mut().chain(below) {
+            let factor = std::mem::take(&mut row[column]);
+            if factor.is_zero() && pivot == &previous {
+                continue;
+            }
+            for (entry, other) in row.iter_mut().zip(pivot_row.iter()) {
+                if !entry.is_zero() || (!factor.is_zero() && !other.is_zero()) {
+                    *entry = (&*entry * pivot - &factor * other) / &previous;
+                }
+            }
+            row[column] = BigInt::zero();
+        }
+        previous = pivot.clone();
+        pivots.push(column);
+        if pivots.len() == matrix.len() {
+            break;
+        }
+    }
+    let mut basis = vec![None; width];
+    for (column, row) in pivots.into_iter().zip(matrix) {
+        let pivot = &row[column];
+        basis[column] = Some(
+            row.iter()
+                .map(|value| {
+                    if value.is_zero() {
+                        Q::zero()
+                    } else {
+                        Q::new(value.clone(), pivot.clone())
+                    }
+                })
+                .collect(),
+        );
+    }
+    basis
 }
 
 pub(super) fn rectifier_margin(device: &Device<'_>, x: &Row) -> Q {
@@ -317,6 +375,9 @@ fn candidate(
     if !plan.precise {
         return Candidate::Precision("fixed-mode storage derivative");
     }
+    if sample.h == 0. && plan.rejects_initial(devices, &model.initial) {
+        return Candidate::Rejected;
+    }
     let mut derivatives = if cached {
         plan.evaluate(&model.derivative, &model.initial)
     } else {
@@ -495,6 +556,33 @@ fn limits(
 mod tests {
     use super::*;
     use crate::solver::{Record, Storage, TimedSwitch, Variable, solve_fixed};
+
+    #[test]
+    fn fraction_free_reduction_matches_incremental_basis() {
+        // A skipped column and a pivot swap, with both dependent and
+        // independent augmented rows and nonintegral input coefficients.
+        let input = [
+            [0, 0, 2, 4, 2],
+            [0, 3, 2, 1, 4],
+            [0, 6, 4, 2, 8],
+            [0, 3, 4, 5, 7],
+            [0, 0, 0, 0, 0],
+        ];
+        let rows: Vec<Row> = input
+            .into_iter()
+            .enumerate()
+            .map(|(i, row)| {
+                row.into_iter()
+                    .map(|x| Q::new(x.into(), (i + 1).into()))
+                    .collect()
+            })
+            .collect();
+        let mut expected = vec![None; 5];
+        for row in &rows {
+            insert(&mut expected, row.clone());
+        }
+        assert_eq!(reduce(rows, 5), expected);
+    }
 
     #[test]
     fn zero_crossing_bridge_requires_second_order_forward_current() {

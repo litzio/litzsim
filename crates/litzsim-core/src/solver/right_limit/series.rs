@@ -1,7 +1,7 @@
 use super::{Candidate, Device, Node, Q, Row, dot, insert, subtract, switch_sign, zero};
 use num_bigint::BigInt;
 use num_integer::Integer;
-use num_traits::{One, ToPrimitive, Zero};
+use num_traits::{One, Signed, ToPrimitive, Zero};
 use std::collections::HashMap;
 
 #[derive(Eq, Hash, PartialEq)]
@@ -188,13 +188,7 @@ impl Plan {
     ) -> Result<Self, Candidate> {
         let n = equations.len();
         let d = derivative.len();
-        let mut basis = reused.unwrap_or_else(|| {
-            let mut basis = vec![None; n + d];
-            for row in equations {
-                insert(&mut basis, row);
-            }
-            basis
-        });
+        let mut basis = reused.unwrap_or_else(|| super::reduce(equations, n + d));
 
         loop {
             let constraints: Vec<Row> = basis[n..].iter().flatten().cloned().collect();
@@ -282,6 +276,26 @@ impl Plan {
             .all(|row| dot(row, initial).is_zero())
     }
 
+    /// Reject a strictly forbidden order-zero margin before building the
+    /// derivative transfer. A margin affected by a free current still needs
+    /// the usual feasibility check, and a zero margin needs higher orders.
+    pub(super) fn rejects_initial(&self, devices: &[Device], initial: &Row) -> bool {
+        if self.transfer.is_some() {
+            return false;
+        }
+        let output: Row = self.outputs.iter().map(|row| dot(row, initial)).collect();
+        devices
+            .iter()
+            .filter(|d| switch_sign(d).is_some())
+            .any(|d| {
+                super::rectifier_margin(d, &output).is_negative()
+                    && self
+                        .directions
+                        .iter()
+                        .all(|row| super::rectifier_margin(d, row).is_zero())
+            })
+    }
+
     pub(super) fn direct(&self, derivative: &[Row], initial: &Row) -> Vec<Row> {
         let mut state = initial.clone();
         let mut rows = Vec::new();
@@ -332,6 +346,7 @@ struct Order {
 
 fn common_denominator(row: &[Q]) -> BigInt {
     row.iter()
+        .filter(|x| !x.denom().is_one())
         .fold(BigInt::one(), |denominator, x| denominator.lcm(x.denom()))
 }
 
@@ -339,7 +354,15 @@ pub(in crate::solver) fn integer_coordinates(initial: &[Q]) -> (Vec<BigInt>, Big
     let denominator = common_denominator(initial);
     let coordinates = initial
         .iter()
-        .map(|x| x.numer() * (&denominator / x.denom()))
+        .map(|x| {
+            if x.is_zero() || x.denom() == &denominator {
+                x.numer().clone()
+            } else if x.denom().is_one() {
+                x.numer() * &denominator
+            } else {
+                x.numer() * (&denominator / x.denom())
+            }
+        })
         .collect();
     (coordinates, denominator)
 }
