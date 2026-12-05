@@ -128,7 +128,7 @@ PLECS 측정 중 서버 CPU를 제외한 시스템 동시 부하의 블록별 �
 
 ## 재현
 
-Windows GNU Release와 Python NumPy·SciPy를 썼다. 이 기록의 v5 기준 빌드 도구와 명령은 [`cf1ec2a`의 재현 절](https://github.com/litzio/litzsim/blob/cf1ec2a/docs/reviews/release-criterion-result-2026-12-04.md#재현)에 남아 있다. 현재 v6에서는 [입력 생성기](release-criterion/fixtures.py)로 같은 13개 h₀ 입력을 만들고 사본마다 `simulation.integrationMethod`를 지정한다. 다른 후보는 등록표의 종료·제어·초기조건을 유지하고 `timeStep_s`를 바꾼다. PFC에서 1 µs가 요청 스텝의 정수 배가 되지 않으면 기록 간격 설정을 제거하고 실제 스텝에 기록한 뒤 공통 격자로 보간한다.
+Windows GNU Release와 Python NumPy·SciPy를 썼다. 이 기록의 v5 기준 빌드 도구와 명령은 [`cf1ec2a`의 재현 절](https://github.com/litzio/litzsim/blob/cf1ec2a/docs/reviews/release-criterion-result-2026-12-04.md#재현)에 남아 있다. 현재 v7에서는 [입력 생성기](release-criterion/fixtures.py)로 같은 13개 h₀ 입력을 만들고 사본마다 `simulation.integrationMethod`를 지정한다. 다른 후보는 등록표의 종료·제어·초기조건을 유지하고 `timeStep_s`를 바꾼다. PFC에서 1 µs가 요청 스텝의 정수 배가 되지 않으면 기록 간격 설정을 제거하고 실제 스텝에 기록한 뒤 공통 격자로 보간한다.
 
 로컬 재실행 스크립트·원시 파형·실행 JSON·시간 표본은 당시 작업 트리의 `target/release-criterion/`에 보관했다. 저장소에는 재사용할 입력 생성기와 독립 연속해를 포함했다.
 

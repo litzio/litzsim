@@ -1,5 +1,5 @@
 {
-  "version": 6,
+  "version": 7,
   "layout": {},
   "simulation": {
     "timeStep_s": 1E-06,

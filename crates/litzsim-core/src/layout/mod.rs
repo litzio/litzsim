@@ -1,7 +1,7 @@
 mod routing;
 mod symbols;
 
-use crate::circuit::{Document, Error, LabelWarning, RecordQuantity};
+use crate::circuit::{Document, Error, LabelWarning, RecordQuantity, TRANSFORMER_KIND};
 use crate::solver::{InheritedClock, inherited_clocks};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -233,7 +233,20 @@ struct Obstacle<'a> {
 }
 
 /// Compute the schematic from the normalized document, in scene units.
-pub fn layout(document: &Document) -> Layout<'_> {
+pub fn layout(document: &Document) -> Result<Layout<'_>, Error> {
+    if let Some((id, _)) = document
+        .circuit()
+        .parts
+        .iter()
+        .find(|(_, part)| part.kind == TRANSFORMER_KIND)
+    {
+        let mut error = Error::new(
+            "unsupportedLayout",
+            format!("Schematic layout does not support ideal transformer {id}"),
+        );
+        error.target_id = Some(id.clone());
+        return Err(error);
+    }
     let mut connections = document.circuit().connections();
     let signal_nets = connections.signal_nets().collect();
     let inherited_clocks = inherited_clocks(document, &connections).unwrap_or_default();
@@ -322,7 +335,7 @@ pub fn layout(document: &Document) -> Layout<'_> {
         }
     }
     routing::route(document, &obstacles, &mut result);
-    result
+    Ok(result)
 }
 
 /// Split a net at one routed segment of this document's layout. Returns the
@@ -334,7 +347,7 @@ pub(crate) fn branch_cut(
     from: Point,
     to: Point,
 ) -> Result<(String, Vec<String>), Error> {
-    let result = layout(document);
+    let result = layout(document)?;
     let Some(cut) = result.segments.iter().position(|segment| {
         segment.from == from
             && segment.to == to

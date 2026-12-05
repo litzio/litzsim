@@ -94,6 +94,10 @@ impl PartDefinition {
     }
 }
 
+pub(crate) const TRANSFORMER_KIND: &str = "idealTransformer";
+pub(crate) const TRANSFORMER_PINS: [&str; 4] = ["p1", "n1", "p2", "n2"];
+pub(crate) const TURNS_RATIO: &str = "turnsRatio";
+
 pub fn part_definition(kind: &str) -> Option<PartDefinition> {
     use PinKind::{Electrical, SignalInput, SignalOutput};
 
@@ -124,6 +128,7 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
                 ("esr_ohm", 1e-6),
             ],
         ),
+        TRANSFORMER_KIND => (&TRANSFORMER_PINS, &[(TURNS_RATIO, 1.0)]),
         "ground" => (&["ref"], &[]),
         "diode" => (&["a", "k"], &[]),
         "nmos" => (&["d", "g", "s"], &[]),
@@ -197,6 +202,7 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
         _ => None,
     };
     let pin_offsets: &[_] = match kind {
+        TRANSFORMER_KIND => &[[-1, -1], [-1, 1], [1, -1], [1, 1]],
         "ground" => &[[0, -1]],
         "voltageProbe" | "label" => &[[0, 1]],
         // The body diode's anode is at S and cathode at D.
@@ -221,6 +227,7 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
         "variableResistor" => "VR",
         "inductor" => "L",
         "capacitor" => "C",
+        TRANSFORMER_KIND => "T",
         "ground" => "GND",
         "diode" => "D",
         "nmos" => "Q",
