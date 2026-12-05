@@ -3,7 +3,7 @@
 use crate::acceptance::assert_window;
 use litzsim_core::{
     circuit::{Document, Error},
-    solver::{IdealTransformer, IntegrationMethod, simulate_with_transformers},
+    solver::{IntegrationMethod, simulate_for_method, simulate_with_audit},
     waves::Waveform,
 };
 use serde_json::{Value, json};
@@ -25,15 +25,13 @@ pub enum Fixture {
 
 struct Circuit {
     doc: Value,
-    transformer: Option<IdealTransformer<'static>>,
 }
 
 impl Circuit {
     fn new(h: f64, stop: f64) -> Self {
         let mut circuit = Self {
-            doc: json!({"version":6, "layout":{}, "parts":{}, "nets":{},
+            doc: json!({"version":7, "layout":{}, "parts":{}, "nets":{},
                 "simulation":{"timeStep_s":h,"stopTime_s":stop}}),
-            transformer: None,
         };
         circuit.part("G", "ground", json!({}), &[("ref", "g")]);
         circuit
@@ -116,6 +114,15 @@ impl Circuit {
         );
     }
 
+    fn transformer(&mut self, ratio: f64, [p1, n1, p2, n2]: [&str; 4]) {
+        self.part(
+            "T1",
+            "idealTransformer",
+            json!({"turnsRatio":ratio}),
+            &[("p1", p1), ("n1", n1), ("p2", p2), ("n2", n2)],
+        );
+    }
+
     fn windings(&mut self, l: [f64; 2], m: f64, initial: [f64; 2]) {
         for (j, (meter, a, b, leak, inner, end)) in [
             ("I1", "P1", "X1", "L1", "T1P", "N1"),
@@ -138,21 +145,26 @@ impl Circuit {
                 m.abs(),
                 initial[0] + m.signum() * initial[1],
             );
-            self.transformer = Some(IdealTransformer {
-                id: "T1",
-                terminals: if m.is_sign_positive() {
-                    ["L1.n", "V1.n", "L2.n", "V2.n"]
-                } else {
-                    ["L1.n", "V1.n", "V2.n", "L2.n"]
-                },
-                ratio: 1.,
-            });
+            let [p2, n2] = if m.is_sign_positive() {
+                ["T2P", "N2"]
+            } else {
+                ["N2", "T2P"]
+            };
+            self.transformer(1., ["T1P", "N1", p2, n2]);
         }
     }
 }
 
 fn document(fixture: Fixture, h: f64, stop: f64) -> Circuit {
     use crate::reference::{cllc, coupled::*};
+    if matches!(fixture, Fixture::Cllc) {
+        let mut doc: Value =
+            serde_json::from_str(include_str!("../../../../examples/reference/cllc.litzsim"))
+                .unwrap();
+        doc["simulation"]["timeStep_s"] = json!(h);
+        doc["simulation"]["stopTime_s"] = json!(stop);
+        return Circuit { doc };
+    }
     let mut c = Circuit::new(h, stop);
     match fixture {
         Fixture::Lc(m) | Fixture::LcBe(m) => {
@@ -224,19 +236,22 @@ fn document(fixture: Fixture, h: f64, stop: f64) -> Circuit {
                 .unwrap()
                 .push(json!("L2.p"));
             c.doc["nets"].as_object_mut().unwrap().remove("X2");
-            c.doc["nets"]["T2N"] = json!(["I2.p"]);
+            c.doc["nets"]["T2N"] = json!(["I2.p", "T1.n2"]);
             c.doc["nets"]["N2"]
                 .as_array_mut()
                 .unwrap()
                 .push(json!("I2.n"));
-            c.transformer.as_mut().unwrap().terminals[3] = "I2.p";
+            c.doc["nets"]["N2"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|p| p != "T1.n2");
             c.sine("Drive", "P1", "g", sign * 1000., 1000.);
             c.meter("Return", "ammeter", "N1", "g");
             c.dc("BatteryPlus", "bp", "g", cllc::BUS / 2., 0.);
             c.dc("BatteryMinus", "bn", "g", -cllc::BUS / 2., 0.);
             receiver(&mut c, "P2", "N2");
         }
-        Fixture::Cllc => cllc_fixture(&mut c),
+        Fixture::Cllc => unreachable!(),
         Fixture::MissedZvs | Fixture::MissedZvsTurnOn => {
             missed_fixture(&mut c, matches!(fixture, Fixture::MissedZvsTurnOn))
         }
@@ -264,51 +279,6 @@ fn mosfet(c: &mut Circuit, label: &str, d: &str, s: &str, gate: &str, oss: f64, 
     c.meter(&body, "ammeter", s, &branch);
     c.meter(&format!("Vds{label}"), "voltmeter", d, s);
     c.c(&format!("C{label}"), d, s, oss, initial, 0.);
-}
-
-fn cllc_fixture(c: &mut Circuit) {
-    let j1 = 17.428330529811;
-    let j2 = -7.7303281266845;
-    c.dc("Bus", "bus", "g", 400., 0.);
-    c.dc("Bat", "battery", "bn", 400., 0.);
-    c.meter("Ibat", "ammeter", "bp", "battery");
-    c.meter("I1", "ammeter", "legA", "primaryC");
-    c.c("Cr1", "primaryC", "primaryL", 0.4e-6, 58.493183586271, 0.6);
-    c.l("L1", "primaryL", "primaryDot", 10e-6, j1);
-    c.l("Lm", "primaryDot", "legB", 100e-6, j1 + j2 / 0.9);
-    c.c("Cr2", "recA", "secondaryL", 0.4e-6, -54.819811031377, 0.6);
-    c.l("L2", "secondaryL", "secondaryDot", 10e-6, j2);
-    receiver(c, "recA", "recB");
-    c.transformer = Some(IdealTransformer {
-        id: "T1",
-        terminals: ["L1.n", "Lm.n", "L2.n", "Vab.n"],
-        ratio: 0.9,
-    });
-    c.part(
-        "Threshold",
-        "constant",
-        json!({"value":0.02}),
-        &[("out", "threshold")],
-    );
-    for (label, phase) in [("P", 0.74), ("N", 0.24)] {
-        let wave = format!("carrier{label}");
-        c.part(
-            &format!("Carrier{label}"),
-            "carrier",
-            json!({"waveform":0,"frequency_Hz":100000.,"amplitude_pp":1.,"offset":0.,"phase":phase}),
-            &[("out", &wave)],
-        );
-        c.part(
-            &format!("Cmp{label}"),
-            "comparator",
-            json!({}),
-            &[("plus", &wave), ("minus", "threshold"), ("out", label)],
-        );
-    }
-    mosfet(c, "Ah", "bus", "legA", "P", 1e-9, 0.);
-    mosfet(c, "Al", "legA", "g", "N", 1e-9, 400.);
-    mosfet(c, "Bh", "bus", "legB", "N", 1e-9, 400.);
-    mosfet(c, "Bl", "legB", "g", "P", 1e-9, 0.);
 }
 
 fn missed_fixture(c: &mut Circuit, turn_on: bool) {
@@ -341,28 +311,20 @@ fn missed_fixture(c: &mut Circuit, turn_on: bool) {
 }
 
 pub fn run(fixture: Fixture, h: f64, stop: f64) -> Result<Waveform, Error> {
-    let fixture_circuit = document(fixture, h, stop);
-    let doc = Document::from_bytes(&serde_json::to_vec(&fixture_circuit.doc).unwrap()).unwrap();
-    let method = if matches!(fixture, Fixture::LcBe(_)) {
-        IntegrationMethod::BackwardEuler
-    } else {
-        IntegrationMethod::Trapezoidal
-    };
+    let mut c = document(fixture, h, stop);
+    if matches!(fixture, Fixture::LcBe(_)) {
+        c.doc["simulation"]["integrationMethod"] = json!("backwardEuler");
+    }
+    let doc = Document::from_bytes(&serde_json::to_vec(&c.doc).unwrap()).unwrap();
     let audit = matches!(fixture, Fixture::Cllc);
     let mut progress = 0.;
-    let (wave, warnings, _, report) = simulate_with_transformers(
-        &doc,
-        method,
-        fixture_circuit.transformer.as_slice(),
-        audit,
-        |at| {
-            if audit && at >= progress {
-                eprintln!("{fixture:?} h={h}: reached {at} s");
-                progress += 1e-6;
-            }
-            false
-        },
-    )?;
+    let (wave, warnings, _, report) = simulate_with_audit(&doc, audit, |at| {
+        if audit && at >= progress {
+            eprintln!("{fixture:?} h={h}: reached {at} s");
+            progress += 1e-6;
+        }
+        false
+    })?;
     if let Some(report) = report {
         assert_audit(&report);
         assert_eq!(report.commutation.natural_events, 8);
@@ -446,23 +408,11 @@ fn transformer_tap_current_sharing() {
         );
         c.diode("D1", "x", "g");
         c.diode("D2", "g", "a");
-        let t = IdealTransformer {
-            id: "T1",
-            terminals: ["PrimaryV.p", "PrimaryV.n", "SecondaryV.p", "SecondaryV.n"],
-            ratio: 1.0,
-        };
+        let p2 = if instrument_secondary { "dot2" } else { "x" };
+        c.transformer(1.0, ["dot1", "g", p2, "g"]);
         let document = Document::from_bytes(&serde_json::to_vec(&c.doc).unwrap()).unwrap();
-        for method in [
-            IntegrationMethod::BackwardEuler,
-            IntegrationMethod::Trapezoidal,
-        ] {
-            let result = simulate_with_transformers(
-                &document,
-                method,
-                std::slice::from_ref(&t),
-                true,
-                |_| false,
-            );
+        for method in METHODS {
+            let result = simulate_for_method(&document, method, true, |_| false);
             let error = result.err().expect("tap must produce no waveform");
             assert_eq!(error.code, "nonUniqueCircuit");
             assert_eq!(error.target_id.as_deref(), Some("T1"));
@@ -517,14 +467,9 @@ fn load_and_meter(c: &mut Circuit) {
     c.resistance("R", "load", "g", 2.0);
 }
 
-fn meters(
-    c: &Circuit,
-    method: IntegrationMethod,
-    t: &IdealTransformer,
-) -> (Waveform, litzsim_core::solver::Audit) {
+fn meters(c: &Circuit, method: IntegrationMethod) -> (Waveform, litzsim_core::solver::Audit) {
     let doc = Document::from_bytes(&serde_json::to_vec(&c.doc).unwrap()).unwrap();
-    let (wave, _, _, audit) =
-        simulate_with_transformers(&doc, method, std::slice::from_ref(t), true, |_| false).unwrap();
+    let (wave, _, _, audit) = simulate_for_method(&doc, method, true, |_| false).unwrap();
     (wave, audit.unwrap())
 }
 
@@ -543,15 +488,13 @@ fn transformer_ratio_polarity_and_power() {
             let mut c = Circuit::new(1e-6, 4e-6);
             load_and_meter(&mut c);
             c.dc("Drive", "source", "g", 12., 1.);
-            let mut t = IdealTransformer {
-                id: "T1",
-                terminals: ["V1.p", "V1.n", "V2.p", "V2.n"],
-                ratio: 1.5,
+            let [p2, n2] = if reverse {
+                ["g", "dot2"]
+            } else {
+                ["dot2", "g"]
             };
-            if reverse {
-                t.terminals.swap(2, 3);
-            }
-            let (wave, audit) = meters(&c, method, &t);
+            c.transformer(1.5, ["dot1", "g", p2, n2]);
+            let (wave, audit) = meters(&c, method);
             for row in wave.rows() {
                 let [_, i1, i2, v1, v2] = row else {
                     unreachable!()
@@ -592,12 +535,8 @@ fn reflected_rl_converges() {
             c.meter("V2", "voltmeter", "dot2", "g");
             c.diode("D", "diode", "load");
             c.resistance("R", "load", "g", 2.);
-            let t = IdealTransformer {
-                id: "T1",
-                terminals: ["V1.p", "V1.n", "V2.p", "V2.n"],
-                ratio: 1.5,
-            };
-            let (wave, audit) = meters(&c, method, &t);
+            c.transformer(1.5, ["dot1", "g", "dot2", "g"]);
+            let (wave, audit) = meters(&c, method);
             assert_window(wave.rows().map(|r| r[0]), stop);
             assert_audit(&audit);
             assert_eq!(audit.commutation.natural_events, 1);
@@ -646,11 +585,7 @@ fn transformer_rejects_unsupported_connections() {
             let mut c = Circuit::new(1e-6, 5e-6);
             c.meter("V1", "voltmeter", "dot1", "g");
             c.meter("V2", "voltmeter", "dot2", "g");
-            let t = IdealTransformer {
-                id: "T1",
-                terminals: ["V1.p", "V1.n", "V2.p", "V2.n"],
-                ratio: 1.5,
-            };
+            c.transformer(1.5, ["dot1", "g", "dot2", "g"]);
             let ids = match case {
                 "parallel source" => {
                     c.dc("Ideal", "g", "dot1", 0., 0.);
@@ -687,7 +622,7 @@ fn transformer_rejects_unsupported_connections() {
                 _ => unreachable!(),
             };
             let doc = Document::from_bytes(&serde_json::to_vec(&c.doc).unwrap()).unwrap();
-            let error = simulate_with_transformers(&doc, method, &[t], true, |_| false)
+            let error = simulate_for_method(&doc, method, true, |_| false)
                 .err()
                 .expect(case);
             let message = error.to_string();
@@ -713,13 +648,9 @@ fn zero_current_clamp_delegates_the_interval() {
         c.diode("Upper", "secondary", "g");
         c.diode("Lower", "low", "secondary");
         c.meter("P2", "voltmeter", "secondary", "g");
-        let t = IdealTransformer {
-            id: "T1",
-            terminals: ["Sine.p", "Offset.n", "Load.p", "Load.n"],
-            ratio: 1.,
-        };
+        c.transformer(1., ["primary", "g", "secondary", "return"]);
         let doc = Document::from_bytes(&serde_json::to_vec(&c.doc).unwrap()).unwrap();
-        let result = simulate_with_transformers(&doc, method, &[t], true, |_| false);
+        let result = simulate_for_method(&doc, method, true, |_| false);
         match result {
             Ok((wave, _, _, audit)) => {
                 let col = wave

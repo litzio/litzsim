@@ -261,4 +261,4 @@ python docs/reviews/plecs/run_comparison.py CASE --work target/plecs-results --s
 python docs/reviews/plecs/summarize.py target/plecs-results CASE
 ```
 
-현재 비교 스크립트는 임시 v6 회로의 `simulation.integrationMethod`로 적분법을 선택한다. 소스 사본 패치는 모드 추적과 해석 시간만 계측한다.
+현재 비교 스크립트는 임시 v7 회로의 `simulation.integrationMethod`로 적분법을 선택한다. 소스 사본 패치는 모드 추적과 해석 시간만 계측한다.

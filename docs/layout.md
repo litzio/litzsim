@@ -2,6 +2,8 @@
 
 `litzsim_core::layout::layout(document)`과 `litzsim layout FILE --json`은 같은 기하를 계산한다. 상주 CLI의 성공한 `apply` 응답은 편집 결과와 같은 revision의 기하를 `layout`에 담는다.
 
+`idealTransformer`가 들어 있는 문서의 도면을 요청하면 `unsupportedLayout`과 해당 소자 ID를 반환한다. 편집기는 이 진단을 받은 파일을 시트에 올리기 전에 열기를 중단한다.
+
 노드 전압계(`voltageProbe`)는 V 표시가 들어간 원과 측정 노드를 가리키는 화살표를 쓴다. 기본 배치의 유일한 단자 `p`는 기호 중심에서 아래로 1격자에 있다. 전기 네트에서는 해석의 기준 접지를 사용한다. 신호 네트에서는 `p`를 `signalDirection: "input"`으로 표시하고 구동 출력을 읽는다.
 
 가변저항(`variableResistor`)은 저항 기호에 제어 화살표를 더한다. 기본 배치에서 전기 단자 `p`와 `n`은 중심에서 왼쪽과 오른쪽으로 각각 1격자, 신호 입력 `r`은 위로 1격자에 있다. 코어가 세 단자명과 위치를 반환하며 플러그인은 가변저항을 수동 소자 분류에 표시한다.

@@ -1,23 +1,17 @@
 use litzsim_core::{
-    circuit::{Document, Error},
-    solver::{Audit, IntegrationMethod, simulate_for_method},
-    waves::Waveform,
+    circuit::Document,
+    solver::{IntegrationMethod, simulate_for_method},
 };
 
 #[test]
 fn equivalent_bridge_crest() {
     let doc =
         Document::from_bytes(include_bytes!("commutation_circuits/bridge-crest.litzsim")).unwrap();
-    check_crest(&doc, &[], |doc, method| {
-        simulate_for_method(doc, method, true, |_| false)
-            .map(|(wave, _, _, audit)| (wave, audit.unwrap()))
-    });
+    check_crest(&doc, &[]);
 }
 
-#[cfg(feature = "reference-comparison")]
 #[test]
 fn reflected_bridge_crest() {
-    use litzsim_core::solver::{IdealTransformer, simulate_with_transformers};
     use serde_json::{Value, json};
 
     let mut input: Value =
@@ -28,34 +22,20 @@ fn reflected_bridge_crest() {
         "parameters": {"inductance_H": 2e-5, "initialCurrent_A": 0}
     });
     input["parts"]["Bat"]["parameters"] = json!({"voltage_V": 5.99, "internalResistance_ohm": 2});
-    input["nets"]["g"] = json!(["G.ref", "Drive.n"]);
-    input["nets"]["p"] = json!(["L1.n"]);
-    input["nets"]["s"] = json!(["L2.p"]);
-    input["nets"]["n"] = json!(["Ret.n"]);
+    input["parts"]["T1"] = json!({
+        "type": "idealTransformer",
+        "parameters": {"turnsRatio": 2}
+    });
+    input["nets"]["g"] = json!(["G.ref", "Drive.n", "T1.n1"]);
+    input["nets"]["p"] = json!(["L1.n", "T1.p1"]);
+    input["nets"]["s"] = json!(["L2.p", "T1.p2"]);
+    input["nets"]["n"] = json!(["Ret.n", "T1.n2"]);
     input["nets"]["a"][0] = json!("L2.n");
     let doc = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
-    let transformer = IdealTransformer {
-        id: "T1",
-        terminals: ["L1.n", "G.ref", "L2.p", "Ret.n"],
-        ratio: 2.0,
-    };
-    check_crest(&doc, &["T1"], |doc, method| {
-        simulate_with_transformers(
-            doc,
-            method,
-            std::slice::from_ref(&transformer),
-            true,
-            |_| false,
-        )
-        .map(|(wave, _, _, audit)| (wave, audit.unwrap()))
-    });
+    check_crest(&doc, &["T1"]);
 }
 
-fn check_crest(
-    doc: &Document,
-    extra_ids: &[&str],
-    simulate: impl Fn(&Document, IntegrationMethod) -> Result<(Waveform, Audit), Error>,
-) {
+fn check_crest(doc: &Document, extra_ids: &[&str]) {
     const REFERENCES: [(IntegrationMethod, f64); 2] = [
         (IntegrationMethod::BackwardEuler, 1.366e-3),
         (IntegrationMethod::Trapezoidal, 1.382e-3),
@@ -63,8 +43,9 @@ fn check_crest(
 
     let mut failures = Vec::new();
     for (method, reference) in REFERENCES {
-        match simulate(doc, method) {
-            Ok((wave, audit)) => {
+        match simulate_for_method(doc, method, true, |_| false) {
+            Ok((wave, _, _, audit)) => {
+                let audit = audit.unwrap();
                 let current = wave
                     .channels()
                     .iter()

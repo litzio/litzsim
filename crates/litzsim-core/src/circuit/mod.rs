@@ -28,7 +28,9 @@ use sha2::{Digest, Sha256};
 use std::fmt;
 use std::{borrow::Cow, collections::BTreeMap};
 
-const FILE_VERSION: i32 = 6;
+pub(crate) use library::{TRANSFORMER_KIND, TRANSFORMER_PINS, TURNS_RATIO};
+
+const FILE_VERSION: i32 = 7;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -708,6 +710,18 @@ impl Circuit {
                         format!("invalid value for parameter: {key}"),
                     ));
                 }
+            }
+            if part.kind == TRANSFORMER_KIND
+                && part
+                    .parameters
+                    .get(TURNS_RATIO)
+                    .and_then(Value::as_f64)
+                    .is_some_and(|n| n <= 0.0)
+            {
+                return Err(Error::invalid(
+                    id,
+                    "Ideal transformer turnsRatio must be positive",
+                ));
             }
             let optional = definition.series_resistance().map(|(key, _)| key);
             for (key, _) in definition.defaults {

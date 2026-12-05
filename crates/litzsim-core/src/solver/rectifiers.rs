@@ -369,7 +369,7 @@ mod tests {
         .unwrap();
         let connections = doc.circuit().connections();
         let (mut devices, size, clocks) =
-            assemble(&doc, &connections, &BTreeMap::new(), None, &[]).unwrap();
+            assemble(&doc, &connections, &BTreeMap::new(), None).unwrap();
         let mut system = System::new(size);
         let edge = 1.1e-6;
         let mut audit = None;
