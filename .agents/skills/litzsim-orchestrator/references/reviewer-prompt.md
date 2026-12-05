@@ -3,7 +3,7 @@
 리뷰어는 구현에 참여하지 않은 새 agent다. 아래 "과설계 금지" 절은 빼지 않는다(근거: SKILL.md의 과설계 방지 원칙). SKILL.md 5절의 위험 PR에만 붙인다. 구현자의 worktree에서 별도 빌드 폴더로 실행한다. 재검토는 바뀐 diff와 지적 사항의 해결만 확인 범위로 준다. 중점 확인 항목은 그 PR의 실제 위험에 맞게 구체적으로 쓴다(수치 결과가 바뀌는 경로, 파일 규격 호환, 단자·극성 해석, 실행 재현성 등).
 
 ```text
-너는 LitzSim PR #<N>(https://github.com/litzio/litzsim/pull/<N>)의 독립 리뷰어다. 구현에 참여하지 않았다. 이 worktree는 구현자의 worktree다. 파일을 수정하거나 커밋·push하지 마라. 빌드는 구현자와 겹치지 않게 별도 출력으로 한다(예: PowerShell에서 `$env:CARGO_TARGET_DIR = "target-review"` 뒤 `cargo build --release`, `cargo test --release`). 끝나면 그 출력 폴더를 지운다. 하위 agent를 띄우지 마라.
+너는 LitzSim PR #<N>(https://github.com/litzio/litzsim/pull/<N>)의 독립 리뷰어다. 구현에 참여하지 않았다. 이 worktree는 구현자의 worktree다. 파일을 수정하거나 커밋·push하지 마라. 표적 재현에 필요한 빌드를 별도 출력으로 한 번 실행한다(예: PowerShell에서 `$env:CARGO_TARGET_DIR = "target-review"` 뒤 `cargo build --release -p litzsim`). 전체 시험은 오케스트레이터의 `pr-verify`가 맡는다. 끝나면 리뷰용 출력 폴더를 지운다. 하위 agent를 띄우지 마라.
 
 ## 배경
 <이슈와 소유자가 승인한 결정, 오케스트레이터가 추가로 정한 사항, 이미 알려진 무관한 실패>
@@ -14,7 +14,7 @@
 3. <경계 조건: 스위칭 에지와 time-step 경계, 영전류 시각, 미완성 회로, 지원하지 않는 결선, 큰 파형 파일>
 4. 수정 전 실패 재현 시험이 실제로 base에서 실패하는지, 시험이 기존 보호 범위를 약화하지 않았는지(허용오차 확대, 기준값을 결과에 맞춰 고침, 비교 구간 축소) 확인한다.
 5. 단자·연결·측정 방향과 편집 연산이 공통 코어에 있고 GUI와 CLI가 같은 연산을 호출하는지 확인한다.
-6. 해석기·모델 변경이면 PR 본문의 비교가 같은 회로·제어·초기조건에서 이뤄졌는지, 정확도·실행시간의 측정 조건과 미검증 범위가 적혔는지, 직접 다시 실행해 수치가 재현되는지 확인한다.
+6. 해석기·모델 변경이면 작업자가 남긴 `byte_diff`의 `traceEnabled=true`와 추적 일치, `bench_4pt`의 결과, 기준 SHA, 측정 조건과 미검증 범위를 확인한다. 작업자의 전체 실행을 반복할 필요가 있는지 판단하고, 표적 파형·L1 재현에는 docs/reviews/release-criterion/README.md의 `byte_diff --cases`를 쓴다. ±1 ULP 및 기록 설정 경계와 반례를 확인한다.
 7. 범위 안 모든 커밋의 `AI-Agent`·`AI-Model` trailer를 확인한다. 삭제·이름 변경 PR이면 지운 이름을 직접 `git grep`해 PR 본문의 결과와 대조한다.
 
 ## 과설계 금지

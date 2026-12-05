@@ -91,7 +91,7 @@ Litzio `1aa333dc8`의 격리된 Host와 Windows Chrome의 밝은 한국어 화�
 
 ## 재현과 한계
 
-[등록 입력 생성기](release-criterion/fixtures.py), [독립 연속해](release-criterion/continuous.py), [PLECS 비교 도구](plecs-comparison.md#재현)를 사용했다. #288의 비추적 실행 조합 스크립트는 저장소에 없어서 같은 등록 조건의 스윕·배치·부하 집계는 다시 구성했다. 현재 소스는 비교 입력의 `simulation.integrationMethod`로 적분법을 지정한다. 실행 입력, 감사 JSON, 외부 기준 파형 및 표본은 작업 트리의 무시된 빌드 출력 폴더에 남겼다.
+[등록 입력 생성기](release-criterion/fixtures.py), [독립 연속해](release-criterion/continuous.py), [PLECS 비교 도구](plecs-comparison.md#재현)를 사용했다. 이 공개 측정의 스윕은 당시 등록 조건으로 실행했다. PR 간 파형·감사 대조와 교대 CPU 측정은 [해석기 회귀 검증](release-criterion/README.md) 절차를 따른다. 실행 입력, 감사 JSON, 외부 기준 파형 및 표본은 작업 트리의 무시된 빌드 출력 폴더에 남겼다.
 
 L1의 PWM·SOC 순서와 시험 풀이의 상태 비오염은 기존 회귀 시험 범위에서 확인했다. 등록 운전점 밖의 전체 궤적을 독립적으로 검증하지 않았다. PLECS 기준은 문서화한 같은 회로·기록 격자에서의 기준이며, 다른 PC의 시간과 다른 회로의 적합성은 검증 범위 밖이다.
 

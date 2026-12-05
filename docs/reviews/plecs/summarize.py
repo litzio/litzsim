@@ -1,6 +1,7 @@
 """Summarize the outputs of run_comparison.py on a common recording grid."""
 import argparse
 import json
+import os
 from pathlib import Path
 import struct
 
@@ -9,14 +10,39 @@ import numpy as np
 from run_comparison import CASES
 
 
-def read_wave(path):
-    data = path.read_bytes()
-    magic, rows, header_length = struct.unpack_from("<8sQI", data)
+WAVE_PREFIX = struct.Struct("<8sQI")
+WAVE_VALUE = struct.Struct("<d")
+
+
+def read_wave_header(source):
+    prefix = source.read(WAVE_PREFIX.size)
+    if len(prefix) != WAVE_PREFIX.size:
+        raise ValueError("truncated LitzSim waveform header")
+    magic, rows, header_length = WAVE_PREFIX.unpack(prefix)
     if magic != b"LITZWV02":
         raise ValueError("unexpected LitzSim waveform format")
-    offset = 20 + header_length
-    names = [entry["name"] for entry in json.loads(data[20:offset])]
-    wave = np.frombuffer(data, dtype="<f8", offset=offset).reshape(rows, len(names)).T
+    payload_size = os.fstat(source.fileno()).st_size - WAVE_PREFIX.size - header_length
+    if payload_size < 0:
+        raise ValueError("truncated LitzSim waveform header")
+    names = [entry["name"] for entry in json.loads(source.read(header_length))]
+    if not names or len(names) != len(set(names)) or payload_size != rows * len(names) * WAVE_VALUE.size:
+        raise ValueError("invalid LitzSim waveform dimensions")
+    return rows, names
+
+
+def read_wave_stop(path):
+    with path.open("rb") as source:
+        rows, names = read_wave_header(source)
+        if not rows or "time" not in names:
+            raise ValueError("LitzSim waveform has no time sample")
+        source.seek(((rows - 1) * len(names) + names.index("time")) * WAVE_VALUE.size, os.SEEK_CUR)
+        return WAVE_VALUE.unpack(source.read(WAVE_VALUE.size))[0]
+
+
+def read_wave(path):
+    with path.open("rb") as source:
+        rows, names = read_wave_header(source)
+        wave = np.frombuffer(source.read(), dtype="<f8").reshape(rows, len(names)).T
     return dict(zip(names, wave))
 
 
