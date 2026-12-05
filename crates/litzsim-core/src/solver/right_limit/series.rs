@@ -599,6 +599,10 @@ impl Form {
         self.terms.iter().map(|(i, a)| a * &coordinates[*i]).sum()
     }
 
+    pub(in crate::solver) fn is_zero_at(&self, coordinates: &[BigInt]) -> bool {
+        self.apply(coordinates).is_zero()
+    }
+
     pub(in crate::solver) fn evaluate(&self, coordinates: &[BigInt], denominator: &BigInt) -> Q {
         let numerator = self.apply(coordinates);
         if numerator.is_zero() {
