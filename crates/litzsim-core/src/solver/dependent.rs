@@ -166,22 +166,27 @@ impl Reduction {
         self.rows.len()
     }
 
-    // The two extreme rectifier modes bound every possible ideal voltage
-    // loop. Equal row spaces give every intermediate mode the same H and g.
-    pub fn switchable(ds: &[Device], size: usize) -> bool {
-        let mut mode = ds.to_vec();
-        for d in &mut mode {
-            if super::switch_sign(d).is_some() {
-                d.conducting = false;
-            }
-        }
-        let open = Self::build(&mode, size);
-        for d in &mut mode {
-            if super::switch_sign(d).is_some() {
-                d.conducting = true;
-            }
-        }
-        Self::build(&mode, size) != open
+    /// Coordinates determined by ideal voltage rows alone. Leave coupled
+    /// or independent charge histories to the ordinary storage solve.
+    pub fn source_locked_coordinates(
+        &self,
+        source: impl Fn(usize) -> Option<Q>,
+    ) -> Option<Vec<(usize, Q)>> {
+        self.rows
+            .iter()
+            .filter_map(|row| {
+                let &[(i, coefficient)] = row.caps.as_slice() else {
+                    return None;
+                };
+                Some(
+                    row.sources
+                        .iter()
+                        .map(|&(j, gain)| Some(Q::raw(gain) * source(j)?))
+                        .sum::<Option<Q>>()
+                        .map(|value| (i, -value / Q::raw(coefficient))),
+                )
+            })
+            .collect()
     }
 
     pub fn conflict(

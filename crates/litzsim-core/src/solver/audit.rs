@@ -177,6 +177,18 @@ pub struct Work {
     /// Exact-arithmetic solves or expansions.
     pub exact_solves: u64,
     pub time_s: f64,
+    #[serde(default)]
+    pub interval_subdivisions: u64,
+    #[serde(default)]
+    pub interval_checks: u64,
+    #[serde(default)]
+    pub interval_fast_clears: u64,
+    #[serde(default)]
+    pub interval_exact_delegations: u64,
+    #[serde(default)]
+    pub interval_event_attributions: u64,
+    #[serde(default)]
+    pub interval_start_recomputations: u64,
     #[serde(skip)]
     pub(super) exact_delegations: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -224,6 +236,12 @@ impl Work {
 
     fn add(&mut self, other: &Self) {
         self.calls += other.calls;
+        self.interval_checks += other.interval_checks;
+        self.interval_fast_clears += other.interval_fast_clears;
+        self.interval_subdivisions += other.interval_subdivisions;
+        self.interval_exact_delegations += other.interval_exact_delegations;
+        self.interval_event_attributions += other.interval_event_attributions;
+        self.interval_start_recomputations += other.interval_start_recomputations;
         self.f64_solves += other.f64_solves;
         self.exact_solves += other.exact_solves;
         self.time_s += other.time_s;
@@ -786,16 +804,6 @@ impl Collector {
             c.changed_branches += changed as u64;
             c.endpoint_sign_events += 1;
         }
-    }
-
-    pub(super) fn unresolved(&mut self, start_s: f64, end_s: f64, changed_branches: usize) {
-        self.commutation
-            .unresolved_intervals
-            .push(UnresolvedInterval {
-                start_s,
-                end_s,
-                changed_branches,
-            });
     }
 
     /// The departure of a grid step replaces the accepted endpoint as the

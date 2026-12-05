@@ -211,29 +211,25 @@ pub(in crate::solver) struct SweepWorkspace {
     solution: Vec<Bound>,
 }
 
-// Enclose the mathematical phase as well as the binary64 source sample.
+// Enclose the mathematical phase.
 // fma reduces the dyadic turn modulo a quarter in one rounding. Taylor
 // through x^17 (sin) and x^16 (cos) on |x| <= 0.8 has remainder < 2e-17.
 // On this interval the absolute terms sum to < 2.3. The recurrence,
 // summation, reduced argument and rounded 2*pi cost < 64 eps in total.
-fn phase(a: f64, f: f64, t: f64) -> (Bound, Bound) {
+pub(in crate::solver) fn unit_phase(f: f64, t: f64) -> (Bound, Bound) {
     use std::f64::consts::TAU;
+    if t == 0. || f == 0. {
+        return (Bound::raw(0.), Bound::raw(1.));
+    }
     let quarters = (4. * (f * t)).round();
     let x = TAU * f.mul_add(t, -0.25 * quarters);
-    let (sample, quadrature) = (TAU * t * f).sin_cos();
-    let enclose = |center: f64, v: f64, radius: f64| {
-        let mut b = Bound::raw(a)
-            * Bound {
-                value: v,
-                lo: (center - radius).next_down(),
-                hi: (center + radius).next_up(),
-            };
-        b.lo = b.lo.min(b.value);
-        b.hi = b.hi.max(b.value);
-        b
+    let enclose = |value: f64, radius: f64| Bound {
+        value,
+        lo: (value - radius).next_down(),
+        hi: (value + radius).next_up(),
     };
     if quarters.abs() >= 2f64.powi(52) || x.abs() > 0.8 {
-        return (enclose(0., sample, 1.), enclose(0., quadrature, 1.));
+        return (enclose(0., 1.), enclose(0., 1.));
     }
     let (mut s, mut c) = (x, 1.);
     let (mut st, mut ct) = (s, c);
@@ -251,8 +247,23 @@ fn phase(a: f64, f: f64, t: f64) -> (Bound, Bound) {
         2 => (-s, -c, sr, cr),
         _ => (-c, s, cr, sr),
     };
-    (enclose(s, sample, es), enclose(c, quadrature, ec))
+    (enclose(s, es), enclose(c, ec))
 }
+
+/// Include the original floating source stamp as well as its mathematical value.
+pub(in crate::solver) fn phase(a: f64, f: f64, t: f64) -> (Bound, Bound) {
+    let (sine, cosine) = unit_phase(f, t);
+    let (sample, quadrature) = (std::f64::consts::TAU * t * f).sin_cos();
+    let include = |mut phase: Bound, value| {
+        phase.value = value;
+        let mut b = Bound::raw(a) * phase;
+        b.lo = b.lo.min(b.value);
+        b.hi = b.hi.max(b.value);
+        b
+    };
+    (include(sine, sample), include(cosine, quadrature))
+}
+
 impl Matrix for Equations {
     type Value = Bound;
     fn add(&mut self, i: Node, j: Node, v: Bound) {

@@ -1,5 +1,5 @@
 //! Interval certificate for one transverse exit of a fixed trapezoidal mode.
-use super::multitone::sin_range;
+use super::multitone::{DrivenInterval, sin_range};
 use super::*;
 use crate::solver::audit::RootDelegation as Delegation;
 use crate::solver::{
@@ -11,7 +11,10 @@ use crate::solver::{
 use std::collections::VecDeque;
 
 #[derive(Default)]
-pub(in crate::solver) struct Cache(VecDeque<Entry>);
+pub(in crate::solver) struct Cache {
+    entries: VecDeque<Entry>,
+    grid: Bound,
+}
 
 struct Entry {
     key: Vec<u64>,
@@ -20,28 +23,40 @@ struct Entry {
 }
 
 impl Cache {
+    pub(in crate::solver) fn new(step: f64) -> Self {
+        // The band is only a cache lookup criterion. The exact width of
+        // each candidate must be enclosed by it.
+        let radius = step / (1_u64 << 30) as f64;
+        Self {
+            grid: span((step - radius).next_down(), (step + radius).next_up()),
+            ..Self::default()
+        }
+    }
+
     fn plan(&mut self, ds: &[Device], n: usize, work: &mut Work) -> Option<&Plan> {
-        // The cache belongs to one run. Stamps and ports of that circuit are
-        // fixed. The mode coefficients and choice of companion law complete
-        // the structure of every exact interpolation row. RHS values do not.
-        let key: Vec<_> = ds
-            .iter()
-            .filter_map(|d| {
+        // Only mode coefficients and companion laws enter the structural key.
+        let coefficients = || {
+            ds.iter().filter_map(|d| {
                 d.mode_coefficient()
                     .or_else(|| d.storage().map(|s| u64::from(s.slope.is_some())))
             })
-            .collect();
-        if let Some(i) = self.0.iter().position(|e| e.key == key) {
-            let entry = &mut self.0[i];
+        };
+        if let Some(i) = self
+            .entries
+            .iter()
+            .position(|e| e.key.iter().copied().eq(coefficients()))
+        {
+            let entry = &mut self.entries[i];
             if entry.seen_once {
                 entry.plan = Plan::build(ds, n, work);
                 entry.seen_once = false;
             }
             return entry.plan.as_ref();
         }
-        if self.0.len() == 24 {
-            self.0.pop_front();
+        if self.entries.len() == 24 {
+            self.entries.pop_front();
         }
+        let key = coefficients().collect();
         // A continuously commanded coefficient may never repeat. Do not
         // pay for a second elimination on the first visit to such a mode.
         let seen_once = ds
@@ -52,12 +67,276 @@ impl Cache {
         } else {
             Plan::build(ds, n, work)
         };
-        self.0.push_back(Entry {
+        self.entries.push_back(Entry {
             key,
             plan,
             seen_once,
         });
-        self.0.back()?.plan.as_ref()
+        self.entries.back()?.plan.as_ref()
+    }
+
+    pub(in crate::solver) fn driven_interval(
+        &mut self,
+        ds: &[Device],
+        n: usize,
+        sample: Sample,
+        origin: Option<&Root>,
+        clock: Option<f64>,
+        work: &mut Work,
+    ) -> Option<DrivenInterval> {
+        if !(sample.h > 0. && sample.h.is_finite()) {
+            return None;
+        }
+        let grid = self.grid;
+        let plan = self.plan(ds, n, work)?;
+        let length = sample.h.next_up();
+        let width = span(0., length);
+        // A narrow band around the nominal grid width amortizes the
+        // coefficient bounds. Other widths and exact event origins keep
+        // using the full transfer certificate.
+        if origin.is_none()
+            && plan.inputs.len() + 2 * plan.frequencies.len() <= 16
+            && grid.lo <= sample.h.next_down()
+            && length <= grid.hi
+            && let Some(sweep) = plan.grid.get_or_init(|| GridSweep::build(plan, grid))
+        {
+            let input_count = plan.inputs.len();
+            // Small pencils need only their current history and one
+            // enclosed phase pair per frequency. Fill those coordinates
+            // once without allocating or binding any polynomials.
+            let mut coordinates = [Bound::default(); 16];
+            let (inputs, phases) = coordinates.split_at_mut(input_count);
+            for (out, &input) in inputs.iter_mut().zip(&plan.inputs) {
+                *out = input.read(ds);
+            }
+            for (pair, &f) in phases.chunks_exact_mut(2).zip(&plan.frequencies) {
+                let (sine, cosine) =
+                    crate::solver::cutsets::bounds::unit_phase(f, sample.interval_start);
+                pair.copy_from_slice(&[sine, cosine]);
+            }
+            let inputs = &coordinates[..input_count];
+            // Tight point evaluations are needed only for a certified
+            // endpoint contact whose descending margin could leave at a
+            // clock boundary. Use absolute phase to avoid adding the
+            // start-phase enclosure width to a near-zero terminal value.
+            let clock_points = std::cell::OnceCell::new();
+            let at_clock = |form: &[Vec<Bound>]| {
+                let bounds = clock_points
+                    .get_or_init(|| {
+                        let clock = clock?;
+                        let lower = (clock - 0.75 * crate::solver::CLOCK_EPSILON * clock).next_up();
+                        if !(same_clock_time(clock, sample.time)
+                            && sample.interval_start < lower
+                            && lower < sample.time
+                            && (sample.time - lower).next_up() <= ROOT_TIME_TOLERANCE
+                            && (lower - sample.interval_start).next_down() >= grid.lo
+                            && same_clock_time(lower, clock))
+                        {
+                            return None;
+                        }
+                        Some([lower, sample.time].map(|time| {
+                            let h = time - sample.interval_start;
+                            let h = span(h.next_down(), h.next_up());
+                            let x = inputs
+                                .iter()
+                                .copied()
+                                .chain(plan.frequencies.iter().flat_map(|&f| {
+                                    let (sin, cos) =
+                                        crate::solver::cutsets::bounds::unit_phase(f, time);
+                                    [sin, cos]
+                                }))
+                                .collect::<Vec<_>>();
+                            (h, x)
+                        }))
+                    })
+                    .as_ref()?;
+                let eval = |(h, x): &(Bound, Vec<Bound>)| {
+                    form.iter().rev().fold(Bound::raw(0.), |v, row| {
+                        v * *h
+                            + row
+                                .iter()
+                                .zip(x)
+                                .fold(Bound::raw(0.), |sum, (&c, &x)| sum + c * x)
+                    })
+                };
+                let before = eval(&bounds[0]);
+                let after = eval(&bounds[1]);
+                if !before.finite() || !after.finite() {
+                    return None;
+                }
+                if after.lo >= 0. {
+                    Some(false)
+                } else if before.lo >= 0. && after.hi < 0. {
+                    Some(true)
+                } else {
+                    None
+                }
+            };
+            if let Some(verdict) =
+                sweep.certify(plan, &coordinates, clock.map(|_| at_clock), sample.time)
+            {
+                return Some(verdict);
+            }
+        }
+        let Some(phases) =
+            Phases::enclosed(&plan.frequencies, sample.interval_start, length, ds, origin)
+        else {
+            return None;
+        };
+        let inputs: Option<Vec<_>> = plan
+            .inputs
+            .iter()
+            .map(|input| {
+                if let (Input::State(i), Some(root)) = (input, origin) {
+                    return root.storage(&ds[*i]).as_ref().map(enclosing);
+                }
+                Some(input.read(ds))
+            })
+            .collect();
+        let Some(inputs) = inputs.filter(|inputs| inputs.iter().all(|v| v.finite())) else {
+            return None;
+        };
+        let det = polynomial(&plan.det, width);
+        if !(det.finite() && det.lo > 0.) {
+            return None;
+        }
+        // First bound the polynomial over the entire interval. Compute
+        // derivative jets only for margins this coarse check cannot prove.
+        let phase_bounds: Vec<_> = phases
+            .0
+            .iter()
+            .flat_map(|&(initial, rate)| {
+                let radius = initial.iter().fold(Bound::raw(0.), |sum, b| {
+                    sum + Bound::raw(b.lo.abs().max(b.hi.abs()))
+                });
+                let spread = span(-length, length) * rate * radius;
+                initial.map(|v| v + spread)
+            })
+            .collect();
+        let mut dc_exit = false;
+        let mut keeps = |form: &[Vec<Bound>]| {
+            let bound = form.iter().rev().fold(Bound::raw(0.), |acc, row| {
+                width * acc
+                    + row
+                        .iter()
+                        .zip(inputs.iter().chain(&phase_bounds))
+                        .fold(Bound::raw(0.), |sum, (&a, &b)| sum + a * b)
+            });
+            if bound.finite() && bound.lo > 0. {
+                return true;
+            }
+            let margin = bind(form, &inputs);
+            if margin.keeps(&phases, length) {
+                return true;
+            }
+            if plan.frequencies.is_empty() {
+                let rate = margin.jet(&phases, width).0[1];
+                let left = margin.jet(&phases, Bound::raw(0.)).0[0];
+                let right = margin.jet(&phases, span(sample.h.next_down(), length)).0[0];
+                if rate.finite()
+                    && left.finite()
+                    && right.finite()
+                    && rate.hi < 0.
+                    && left.lo >= 0.
+                    && right.hi < 0.
+                {
+                    dc_exit = true;
+                    return true;
+                }
+            }
+            false
+        };
+        let exact = std::cell::OnceCell::new();
+        let keeps_from_event = |margin: &Transfer| {
+            let Some(root) = origin else {
+                return false;
+            };
+            let [_, slope, _] = margin.bind(&inputs).jet(&phases, width).0;
+            if !slope.finite() || slope.lo < 0. {
+                return false;
+            }
+            // An outward interval may lose an exact equality at h=0.
+            // Reuse the accepted event coordinates in that coefficient.
+            let initial = exact.get_or_init(|| plan.origin_inputs(ds, root));
+            initial
+                .as_ref()
+                .is_some_and(|x| !crate::solver::right_limit::dot(&margin.initial, x).is_negative())
+        };
+        let ordered = plan
+            .margins
+            .iter()
+            .all(|m| m.zero || keeps(&m.coefficients) || keeps_from_event(m))
+            && plan.cuts.iter().all(|(_, form)| keeps(form));
+        ordered.then_some(if dc_exit {
+            DrivenInterval::ExitBefore {
+                lower: sample.interval_start,
+                upper: sample.time,
+                witness: sample.time,
+            }
+        } else {
+            DrivenInterval::Clear
+        })
+    }
+
+    pub(in crate::solver) fn clock_departure(
+        &mut self,
+        ds: &[Device],
+        n: usize,
+        sample: Sample,
+        work: &mut Work,
+    ) -> Option<()> {
+        let before = clock_departure_left(sample.interval_start, sample.time)?;
+        let plan = self.plan(ds, n, work)?;
+        if !plan.absolute_phase {
+            return None;
+        }
+        let length = sample.h.next_up();
+        let width = span(0., length);
+        let det = polynomial(&plan.det, width);
+        if !det.finite() || det.lo <= 0. {
+            return None;
+        }
+        let phases = Phases::enclosed(&plan.frequencies, sample.interval_start, length, ds, None)?;
+        let inputs: Vec<_> = plan.inputs.iter().map(|input| input.read(ds)).collect();
+        let forms = plan
+            .margins
+            .iter()
+            .filter(|m| !m.zero)
+            .map(|m| &m.coefficients)
+            .chain(plan.cuts.iter().map(|(_, form)| form));
+        let mut exit = None;
+        for form in forms {
+            if bind(form, &inputs).keeps(&phases, length) {
+                continue;
+            }
+            let nonzero = |c: Bound| c.lo != 0. || c.hi != 0.;
+            let mut active = (0..form[0].len()).filter(|&i| form.iter().any(|row| nonzero(row[i])));
+            let i = active.next()?;
+            let k = i.checked_sub(inputs.len())?;
+            if active.next().is_some() || exit.is_some_and(|j| j != i) {
+                return None;
+            }
+            let first = form.iter().position(|row| nonzero(row[i]))?;
+            let factor = form[first..]
+                .iter()
+                .rev()
+                .fold(Bound::raw(0.), |p, row| p * width + row[i]);
+            let f = plan.frequencies[k / 2];
+            let turns = (Bound::raw(sample.time) + -Bound::raw(before)) * Bound::raw(f.abs());
+            if !factor.finite() || !turns.finite() || turns.hi >= 0.5 {
+                return None;
+            }
+            let phase = |t| {
+                let (sin, cos) = crate::solver::cutsets::bounds::unit_phase(f, t);
+                [sin, cos][k % 2]
+            };
+            if (factor * phase(before)).lo > 0. && (factor * phase(sample.time)).hi < 0. {
+                exit = Some(i);
+            } else {
+                return None;
+            }
+        }
+        exit.map(|_| ())
     }
 
     pub(super) fn isolate(
@@ -199,6 +478,12 @@ impl Cache {
     }
 }
 
+pub(super) fn clock_departure_left(start: f64, end: f64) -> Option<f64> {
+    let left = (start - 0.75 * crate::solver::CLOCK_EPSILON * start).next_up();
+    (left < start && same_clock_time(left, start) && (end - left).next_up() <= ROOT_TIME_TOLERANCE)
+        .then_some(left)
+}
+
 #[derive(Clone, Copy)]
 enum Input {
     State(usize),
@@ -248,6 +533,8 @@ impl Input {
 }
 
 struct Plan {
+    grid: std::cell::OnceCell<Option<GridSweep>>,
+    absolute_phase: bool,
     reduction: Reduction,
     frequencies: Vec<f64>,
     phase_rhs: Vec<Vec<[Q; 2]>>,
@@ -261,12 +548,199 @@ struct Plan {
     single_voltage_coordinate: bool,
 }
 
+/// Each row acts on the accepted history and the start phase. Endpoint,
+/// derivative and curvature enclosures share the same fixed-mode pencil.
+struct GridSweep {
+    weight: Bound,
+    forms: Vec<GridForm>,
+}
+
+struct GridForm {
+    terms: Vec<(usize, [Bound; 5])>,
+    clock_factor: Option<usize>,
+}
+
+impl GridSweep {
+    fn build(plan: &Plan, grid: Bound) -> Option<Self> {
+        // A singular zero-width companion can anchor the phase in the
+        // accepted source sample. Keep the general certificate for it.
+        if !plan.absolute_phase && !plan.frequencies.is_empty() {
+            return None;
+        }
+        let width = span(0., grid.hi);
+        let det = polynomial(&plan.det, width);
+        if !(det.finite() && det.lo > 0.) {
+            return None;
+        }
+        let unit = Bound::raw(1.);
+        let zero = Bound::raw(0.);
+        let rates: Vec<_> = plan
+            .frequencies
+            .iter()
+            .map(|&f| {
+                let rate = Bound::raw(f) * span(TAU.next_down(), TAU.next_up());
+                let angle = rate * width;
+                (angle.finite() && angle.lo.abs().max(angle.hi.abs()) <= 0.1).then_some(rate)
+            })
+            .collect::<Option<_>>()?;
+        let forms = plan
+            .margins
+            .iter()
+            .filter(|m| !m.zero)
+            .map(|m| &m.coefficients)
+            .chain(plan.cuts.iter().map(|(_, f)| f))
+            .map(|form| {
+                let column = |j| form.iter().map(|row| row[j]).collect::<Vec<_>>();
+                let mut active = (0..form[0].len())
+                    .filter(|&j| form.iter().any(|r| r[j].lo != 0. || r[j].hi != 0.));
+                // A nonvanishing polynomial times one phase component
+                // has exactly the zeros of that component in the clock cell.
+                let clock_factor = active.next().filter(|&j| {
+                    if j < plan.inputs.len() || active.next().is_some() {
+                        return false;
+                    }
+                    let factor = polynomial(&column(j), grid);
+                    factor.finite() && (factor.lo > 0. || factor.hi < 0.)
+                });
+                let terms = (0..form[0].len())
+                    .filter_map(|j| {
+                        let at = |h| {
+                            if j < plan.inputs.len() {
+                                return Jet::polynomial(&column(j), h);
+                            }
+                            let k = j - plan.inputs.len();
+                            let phase = if k % 2 == 0 {
+                                [unit, zero]
+                            } else {
+                                [zero, unit]
+                            };
+                            let response = Phases(vec![(phase, rates[k / 2])]);
+                            let base = plan.inputs.len() + k / 2 * 2;
+                            let mut jet = [zero; 3];
+                            for (i, phase) in response.jets(h).enumerate() {
+                                let term = Jet::polynomial(&column(base + i), h).product(phase);
+                                for (a, b) in jet.iter_mut().zip(term.0) {
+                                    *a = *a + b;
+                                }
+                            }
+                            Jet(jet)
+                        };
+                        let [value, slope, curvature] = at(width).0;
+                        let row = [form[0][j], at(grid).0[0], slope, curvature, value];
+                        (!row.iter().all(|b| b.lo == 0. && b.hi == 0.)).then_some((j, row))
+                    })
+                    .collect();
+                GridForm {
+                    terms,
+                    clock_factor,
+                }
+            })
+            .collect();
+        Some(Self {
+            weight: width * width / Bound::raw(8.),
+            forms,
+        })
+    }
+
+    fn certify(
+        &self,
+        plan: &Plan,
+        inputs: &[Bound],
+        clock: Option<impl Fn(&[Vec<Bound>]) -> Option<bool>>,
+        end: f64,
+    ) -> Option<DrivenInterval> {
+        let mut crosses = false;
+        let mut clock_contact = None;
+        let coefficients = plan
+            .margins
+            .iter()
+            .filter(|m| !m.zero)
+            .map(|m| &m.coefficients)
+            .chain(plan.cuts.iter().map(|(_, form)| form));
+        for (form, coefficients) in self.forms.iter().zip(coefficients) {
+            let dot = |k| {
+                form.terms
+                    .iter()
+                    .fold(Bound::raw(0.), |sum, &(j, row)| sum + row[k] * inputs[j])
+            };
+            let mut lower = 0.;
+            for &(j, row) in &form.terms {
+                let c = row[4];
+                let x = inputs[j];
+                let product = |a: f64| a.mul_add(if a >= 0. { x.lo } else { x.hi }, lower);
+                lower = if x.lo == x.hi {
+                    (if x.lo >= 0. { c.lo } else { c.hi }).mul_add(x.lo, lower)
+                } else {
+                    product(c.lo).min(product(c.hi))
+                };
+                if !lower.is_finite() || !c.finite() || !x.finite() {
+                    lower = f64::NEG_INFINITY;
+                    break;
+                }
+                lower = lower.next_down();
+            }
+            if lower > 0. {
+                continue;
+            }
+            let left = dot(0);
+            let right = dot(1);
+            let rate = dot(2);
+            if !left.finite() || !right.finite() || !rate.finite() {
+                return None;
+            }
+            if rate.lo >= 0. && left.lo >= 0. || rate.hi <= 0. && right.lo > 0. {
+                continue;
+            }
+            if rate.hi < 0. && left.lo >= 0. {
+                if let Some(at_clock) = &clock {
+                    if let Some(event) = at_clock(coefficients) {
+                        if event {
+                            if let Some(previous) = clock_contact
+                                && (form.clock_factor.is_none() || previous != form.clock_factor)
+                            {
+                                return None;
+                            }
+                            clock_contact = Some(form.clock_factor);
+                        }
+                        continue;
+                    }
+                }
+                if right.hi < 0. {
+                    crosses = true;
+                    continue;
+                }
+            }
+            let curvature = dot(3);
+            let loss = self.weight * span(0., curvature.hi.max(0.));
+            if !curvature.finite()
+                || !loss.finite()
+                || (left.lo.min(right.lo) - loss.hi).next_down() <= 0.
+            {
+                return None;
+            }
+        }
+        Some(if crosses {
+            DrivenInterval::ExitBefore {
+                lower: f64::NEG_INFINITY,
+                upper: end,
+                witness: end,
+            }
+        } else if clock_contact.is_some() {
+            DrivenInterval::AtClock
+        } else {
+            DrivenInterval::Clear
+        })
+    }
+}
+
 struct Transfer {
     exit: usize,
     surface: usize,
     tied: bool,
     // An exact zero for every history and phase input of this fixed mode.
     zero: bool,
+    // Exact zero-width coefficient for an event history.
+    initial: Row,
     // Power of h, then history inputs followed by the phase inputs.
     coefficients: Vec<Vec<Bound>>,
 }
@@ -311,6 +785,33 @@ fn exit_row(d: &Device, width: usize) -> Row {
 }
 
 impl Plan {
+    fn origin_inputs(&self, ds: &[Device], root: &Root) -> Option<Row> {
+        let mut inputs: Row = self
+            .inputs
+            .iter()
+            .map(|input| match *input {
+                Input::State(i) => root.storage(&ds[i]),
+                _ => {
+                    let b = input.read(ds);
+                    // Winding derivatives can have a wider enclosure than
+                    // a single binary64 value. Delegate that exact history.
+                    (b.lo == b.hi).then(|| q(b.value))
+                }
+            })
+            .collect::<Option<_>>()?;
+        for &frequency in &self.frequencies {
+            let d = ds
+                .iter()
+                .find(|d| matches!(d.kind, Kind::Sine(a,f) if a!=0. && f==frequency))?;
+            let Kind::Sine(a, _) = d.kind else {
+                unreachable!()
+            };
+            let (v, c) = root.source(d)?;
+            inputs.extend([v / q(a), c / q(a)]);
+        }
+        Some(inputs)
+    }
+
     fn build(ds: &[Device], n: usize, work: &mut Work) -> Option<Self> {
         let frequencies = frequencies(ds);
         let reduction = Reduction::build(ds, n);
@@ -482,6 +983,7 @@ impl Plan {
                     .iter()
                     .map(|r| r.iter().map(enclosing).collect())
                     .collect();
+                let initial = canonical[0].clone();
                 let surface = surfaces
                     .iter()
                     .position(|form| form == &canonical)
@@ -495,6 +997,7 @@ impl Plan {
                     surface,
                     tied: false,
                     zero,
+                    initial,
                     coefficients,
                 }
             })
@@ -528,6 +1031,8 @@ impl Plan {
         let single_voltage_coordinate =
             storage == 1 && windings.is_empty() && reduction.rank() == 0 && frequencies.len() == 1;
         Some(Self {
+            grid: Default::default(),
+            absolute_phase: rank == 0,
             single_voltage_coordinate,
             reduction,
             frequencies,
@@ -771,6 +1276,47 @@ fn span(lo: f64, hi: f64) -> Bound {
 struct Phases(Vec<([Bound; 2], Bound)>);
 
 impl Phases {
+    fn enclosed(
+        frequencies: &[f64],
+        time: f64,
+        length: f64,
+        ds: &[Device],
+        origin: Option<&Root>,
+    ) -> Option<Self> {
+        frequencies
+            .iter()
+            .map(|&f| {
+                let w = Bound::raw(f) * span(TAU.next_down(), TAU.next_up());
+                let advance = w * Bound::raw(length);
+                if !advance.finite() || advance.hi.abs().max(advance.lo.abs()) > 0.1 {
+                    return None;
+                }
+                let (s, c) = if let Some(root) = origin {
+                    let mut pair = None;
+                    for d in ds {
+                        if let Kind::Sine(a, frequency) = d.kind
+                            && a != 0.
+                            && frequency == f
+                        {
+                            let (v, c) = root.source(d)?;
+                            let candidate = (v / q(a), c / q(a));
+                            if pair.as_ref().is_some_and(|p| *p != candidate) {
+                                return None;
+                            }
+                            pair = Some(candidate);
+                        }
+                    }
+                    let (s, c) = pair?;
+                    (enclosing(&s), enclosing(&c))
+                } else {
+                    crate::solver::cutsets::bounds::phase(1., f, time)
+                };
+                Some(([s, c], w))
+            })
+            .collect::<Option<Vec<_>>>()
+            .map(Self)
+    }
+
     fn new(frequencies: &[f64], time: f64, length: &Q) -> Option<Self> {
         let mut phases = Vec::new();
         for &f in frequencies {
