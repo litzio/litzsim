@@ -88,6 +88,8 @@ ESR 비교 파일은 [`cllc-esr.litzsim`](plecs/cllc-esr.litzsim)과 [`litzsim_2
 
 LitzSim은 각 실행을 `T1`을 포함한 정류 모드의 구간 인증 실패로 종료했다. 큰 격자의 오류 구간은 PLECS의 첫 송신 레일 접촉을, 작은 격자의 오류 구간은 첫 수신 대각선 반전을 포함한다. [변압기 회로의 구간 수락 조건](../../crates/litzsim-core/src/solver/natural.rs#L328)이 미확정 구간에서 중단을 반환하는 것을 코드에서 확인했다. ESR 비교의 L1 감사와 정착은 10건 모두 미확보다. 이 결과는 [구간 인증 후속 이슈 #310](https://github.com/litzio/litzsim/issues/310)에 기록했다. 이상 회로의 BE 저장 이력 문제 [#309](https://github.com/litzio/litzsim/issues/309)와 별개로 재현된다.
 
+[#305](https://github.com/litzio/litzsim/pull/305)의 head `2a5ac7ad271577de578fe5e02578c62e55e85bf8`도 별도 GNU Release 빌드로 같은 ESR 회로의 사다리꼴 10 ns를 한 번 실행했다. 40–50 ns의 `insufficientPrecision`, `T1` 및 진단 문구가 기준 main과 일치했고 파형 파일은 생성되지 않았다. 이 head의 BE와 다른 스텝은 미검증이다.
+
 직렬 10 mΩ과 충전 2 mF 링크는 별도 초기 진단으로 LitzSim 사다리꼴 40·20 ns를 250 ns까지 실행했다. 4건 모두 첫 레일 접촉과 정류 반전을 포함하는 구간을 완주했고 L1을 통과했다. 최대 η는 1.05×10⁻¹⁶ 이하다. 이 짧은 진단에서 10–20 µs 정착이나 L3를 판정할 수는 없다.
 
 ## LitzSim 사다리
