@@ -104,7 +104,11 @@ pub(super) fn voltage_conflict(ds: &[Device], nodes: usize, sample: Sample) -> O
 /// Inspect the voltage nullspace after releasing tied closed rectifiers.
 /// All finite passive branches preserve their voltage differences in a
 /// translation of the same mode and state trajectory.
-pub(super) fn potential(ds: &[Device], x: &[Row], nodes: usize) -> super::potential::Potential {
+pub(super) fn potential(
+    ds: &[Device],
+    x: &super::right_limit::Series,
+    nodes: usize,
+) -> super::potential::Potential {
     use super::potential::Potential;
     let mut basis = vec![None; nodes];
     for d in ds {
@@ -116,7 +120,7 @@ pub(super) fn potential(ds: &[Device], x: &[Row], nodes: usize) -> super::potent
             }
             let mut row = vec![Q::zero(); nodes];
             port(&mut row, d.p, d.n, &Q::one());
-            if switch_sign(d).is_some() && x.iter().all(|r| r[d.branch()].is_zero()) {
+            if switch_sign(d).is_some() && x.zero_column(d.branch()) {
                 continue;
             }
             row
@@ -140,7 +144,7 @@ pub(super) fn potential(ds: &[Device], x: &[Row], nodes: usize) -> super::potent
                 return Potential::Unbounded(j);
             }
         }
-        if x.iter().any(|r| !dot(&direction, &r[..nodes]).is_zero()) {
+        if !x.all_zero(|r| dot(&direction, &r[..nodes]).is_zero()) {
             // A binding zero-current clamp could make this direction
             // infeasible. Delegate when the unconstrained representative
             // cannot certify the minimum.

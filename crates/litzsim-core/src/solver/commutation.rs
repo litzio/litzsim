@@ -1098,7 +1098,7 @@ fn certify_right(
         &reduced,
         &groups,
         &mut system.rhs,
-        &derivatives,
+        derivatives.iter(),
     );
     root.branches = mode
         .iter()
