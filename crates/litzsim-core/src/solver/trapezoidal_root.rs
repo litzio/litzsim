@@ -11,7 +11,8 @@ pub(in crate::solver) use root_certificate::Cache as RootCache;
 mod multitone;
 pub(in crate::solver) use multitone::PencilCache;
 pub(in crate::solver) use multitone::{
-    certify_driven_interval, common_endpoint, keeps_multitone_interval, locked_witnesses,
+    DrivenInterval, WitnessBracket, certify_driven_interval, common_endpoint,
+    keeps_multitone_interval, locked_witnesses,
 };
 
 fn value(p: &[Q], x: &Q) -> Q {

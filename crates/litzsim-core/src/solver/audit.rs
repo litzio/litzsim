@@ -114,9 +114,6 @@ pub struct Commutation {
     pub same_mode_restarts: u64,
     /// Branches whose departure at a grid start differed from the accepted mode.
     pub grid_changes: u64,
-    /// Remainders certified from the first representable clock after an event.
-    #[serde(default)]
-    pub next_clock_certificates: u64,
     /// Intervals whose transition was quantized to their end.
     pub unresolved_intervals: Vec<UnresolvedInterval>,
     /// Positive endpoints accepted in binary64 with a margin inside the tie
@@ -180,6 +177,16 @@ pub struct Work {
     /// Exact-arithmetic solves or expansions.
     pub exact_solves: u64,
     pub time_s: f64,
+    #[serde(default)]
+    pub interval_subdivisions: u64,
+    #[serde(default)]
+    pub interval_checks: u64,
+    #[serde(default)]
+    pub interval_fast_clears: u64,
+    #[serde(default)]
+    pub interval_exact_delegations: u64,
+    #[serde(default)]
+    pub interval_event_attributions: u64,
     #[serde(skip)]
     pub(super) exact_delegations: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -227,6 +234,11 @@ impl Work {
 
     fn add(&mut self, other: &Self) {
         self.calls += other.calls;
+        self.interval_checks += other.interval_checks;
+        self.interval_fast_clears += other.interval_fast_clears;
+        self.interval_subdivisions += other.interval_subdivisions;
+        self.interval_exact_delegations += other.interval_exact_delegations;
+        self.interval_event_attributions += other.interval_event_attributions;
         self.f64_solves += other.f64_solves;
         self.exact_solves += other.exact_solves;
         self.time_s += other.time_s;
@@ -789,10 +801,6 @@ impl Collector {
             c.changed_branches += changed as u64;
             c.endpoint_sign_events += 1;
         }
-    }
-
-    pub(super) fn next_clock_certificate(&mut self) {
-        self.commutation.next_clock_certificates += 1;
     }
 
     pub(super) fn unresolved(&mut self, start_s: f64, end_s: f64, changed_branches: usize) {

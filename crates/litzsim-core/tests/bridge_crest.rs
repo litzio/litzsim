@@ -7,7 +7,7 @@ use litzsim_core::{
 fn equivalent_bridge_crest() {
     let doc =
         Document::from_bytes(include_bytes!("commutation_circuits/bridge-crest.litzsim")).unwrap();
-    check_crest(&doc, &[]);
+    check_crest(&doc);
 }
 
 #[test]
@@ -32,10 +32,10 @@ fn reflected_bridge_crest() {
     input["nets"]["n"] = json!(["Ret.n", "T1.n2"]);
     input["nets"]["a"][0] = json!("L2.n");
     let doc = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
-    check_crest(&doc, &["T1"]);
+    check_crest(&doc);
 }
 
-fn check_crest(doc: &Document, extra_ids: &[&str]) {
+fn check_crest(doc: &Document) {
     const REFERENCES: [(IntegrationMethod, f64); 2] = [
         (IntegrationMethod::BackwardEuler, 1.366e-3),
         (IntegrationMethod::Trapezoidal, 1.382e-3),
@@ -68,27 +68,11 @@ fn check_crest(doc: &Document, extra_ids: &[&str]) {
                     || last[current] != 0.
                     || !commutation.unresolved_intervals.is_empty()
                 {
-                    failures.push((method, peak));
+                    failures.push((method, format!("peak={peak} A")));
                 }
             }
             Err(error) => {
-                eprintln!("{method:?} h=20 us {error}");
-                assert_eq!(error.code, "insufficientPrecision", "{error}");
-                let has_time = error
-                    .message
-                    .split_whitespace()
-                    .zip(error.message.split_whitespace().skip(1))
-                    .any(|(value, unit)| unit.starts_with('s') && value.parse::<f64>().is_ok());
-                assert!(has_time, "{error}");
-                assert!(
-                    ["DAp", "DBp", "DnA", "DnB"]
-                        .iter()
-                        .any(|id| error.message.contains(id)),
-                    "{error}"
-                );
-                for id in extra_ids {
-                    assert!(error.message.contains(id), "{error}");
-                }
+                failures.push((method, error.to_string()));
             }
         }
     }

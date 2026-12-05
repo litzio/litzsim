@@ -114,7 +114,8 @@ pub(super) struct Natural<'a> {
     split: Option<Split>,
     /// Upper witness that the mode kept at the lower one has yet to reach.
     pending: Option<f64>,
-    departed_split: bool,
+    driven_bracket: Option<commutation::WitnessBracket<'a>>,
+    driven_witness: Option<f64>,
     /// Modes found without a confirmed form. Their topology decides it for
     /// every state and resistance but isolated ones, and there the general
     /// bracket still finds the single exit of an affine margin.
@@ -206,7 +207,8 @@ impl<'a> Natural<'a> {
             kept: false,
             split: None,
             pending: None,
-            departed_split: false,
+            driven_bracket: None,
+            driven_witness: None,
             formless: BTreeSet::new(),
             work: audit::CommutationWork::new(
                 audit_enabled
@@ -530,7 +532,6 @@ impl<'a> Natural<'a> {
         left: Option<commutation::CommandHistory>,
         audit: &mut Option<audit::Collector>,
     ) -> Result<bool, Error> {
-        self.departed_split = false;
         let limit = Sample {
             time,
             h: 0.0,
@@ -624,7 +625,6 @@ impl<'a> Natural<'a> {
             }
             if changed != 0 {
                 self.pending = None;
-                self.departed_split = split.upper && !switching;
             }
             if let Some(a) = audit {
                 a.split(split.internal, changed);
@@ -685,7 +685,12 @@ impl<'a> Natural<'a> {
         instant: bool,
         audit: &mut Option<audit::Collector>,
     ) -> Result<Plan, Error> {
-        let pencil = (self.trapezoidal || self.reflected) && self.dynamic;
+        let driven_witness = self.driven_witness.take().filter(|_| !switching);
+        let (next, end) = driven_witness
+            .filter(|&t| time < t && t < next)
+            .map_or((next, end), |t| (t, t));
+        let pencil =
+            (self.trapezoidal || self.reflected || driven_witness.is_some()) && self.dynamic;
         let resumed = matches!(self.arrival, Arrival::Events) && !switching && !pencil;
         let origin = if pencil && matches!(self.arrival, Arrival::Events) {
             self.events.pop()
@@ -698,6 +703,10 @@ impl<'a> Natural<'a> {
             None
         };
         let witness = self.pending.take().filter(|_| !switching);
+        self.driven_bracket = self
+            .driven_bracket
+            .take()
+            .filter(|bracket| !switching && bracket.lo == time);
         if !resumed {
             self.origin = time;
             self.events.clear();
@@ -784,11 +793,16 @@ impl<'a> Natural<'a> {
             {
                 return Ok(plan);
             }
-            if kept
+            if (kept || driven_witness.is_some())
                 && !interval_certified
                 && self.driven_sweep.is_some()
-                && !self.keeps_driven(devices, system, time, end, Some(&root), audit)
+                && let verdict = self.driven_interval(devices, system, time, end, Some(&root))
+                && verdict != Some(commutation::DrivenInterval::Clear)
             {
+                let end = match verdict {
+                    Some(commutation::DrivenInterval::ExitBefore { upper, .. }) => upper,
+                    _ => end,
+                };
                 self.arrival = Arrival::Complementarity;
                 if self.isolate(devices, size, time, next, end, Some(&root), &mut plan) {
                     return Ok(plan);
@@ -928,8 +942,15 @@ impl<'a> Natural<'a> {
                     if contact || matches!(outcome, Frozen::Strict | Frozen::Recompute) {
                         if !interval_certified
                             && self.driven_sweep.is_some()
-                            && !self.keeps_driven(devices, system, time, end, None, audit)
+                            && let verdict = self.driven_interval(devices, system, time, end, None)
+                            && verdict != Some(commutation::DrivenInterval::Clear)
                         {
+                            let end = match verdict {
+                                Some(commutation::DrivenInterval::ExitBefore { upper, .. }) => {
+                                    upper
+                                }
+                                _ => end,
+                            };
                             if !self.isolate(devices, size, time, next, end, None, &mut plan) {
                                 return Err(interval_error(devices, time, next));
                             }
@@ -938,6 +959,14 @@ impl<'a> Natural<'a> {
                                 || !same_clock_time(self.events[0].hi, next)
                             {
                                 self.prepared = None;
+                                if let Some(commutation::DrivenInterval::ExitBefore {
+                                    witness, ..
+                                }) = verdict
+                                    && plan.time < witness
+                                    && witness < next
+                                {
+                                    self.driven_witness = Some(witness);
+                                }
                                 return Ok(plan);
                             }
                             // The certified first exit is at the existing
@@ -1039,6 +1068,14 @@ impl<'a> Natural<'a> {
             }
         }
         if pencil {
+            let end = if self.driven_sweep.is_some()
+                && let Some(commutation::DrivenInterval::ExitBefore { upper, .. }) =
+                    self.driven_interval(devices, system, time, end, None)
+            {
+                upper
+            } else {
+                end
+            };
             if self.isolate(devices, size, time, next, end, None, &mut plan) {
                 return Ok(plan);
             }
@@ -1106,17 +1143,17 @@ impl<'a> Natural<'a> {
         Ok(plan)
     }
 
-    fn keeps_driven(
+    fn driven_interval(
         &mut self,
         devices: &[Device<'a>],
         system: &mut System,
         time: f64,
         end: f64,
         origin: Option<&Root>,
-        audit: &mut Option<audit::Collector>,
-    ) -> bool {
+    ) -> Option<commutation::DrivenInterval> {
         let sample = Sample::step(end, time);
         let sample = origin.map_or(sample, |root| root.relative_remainder(sample));
+        self.work.root_search.interval_checks += 1;
         if self
             .driven_sweep
             .as_mut()
@@ -1130,24 +1167,23 @@ impl<'a> Natural<'a> {
                 &mut self.work.root_search,
             )
         {
-            return true;
+            self.work.root_search.interval_fast_clears += 1;
+            return Some(commutation::DrivenInterval::Clear);
         }
-        let certified = commutation::certify_driven_interval(
+        let verdict = commutation::certify_driven_interval(
             devices,
             system.rhs.len(),
             time,
             end,
             origin,
-            origin.is_some() || self.departed_split,
+            self.driven_bracket.as_ref(),
             &mut self.work.root_search,
             Some(&mut self.pencil_cache),
         );
-        if certified == Some(true)
-            && let Some(a) = audit
-        {
-            a.next_clock_certificate();
+        if verdict != Some(commutation::DrivenInterval::Clear) {
+            self.work.root_search.interval_exact_delegations += 1;
         }
-        certified.is_some()
+        verdict
     }
 
     /// An admissible DC endpoint may follow a complete forbidden excursion.
@@ -1462,6 +1498,14 @@ impl<'a> Natural<'a> {
         if lo > time && !same_clock_time(lo, time) && !same_clock_time(lo, next) {
             plan.time = lo;
             self.pending = Some(hi);
+            if self.driven_sweep.is_some() {
+                self.driven_bracket = Some(commutation::WitnessBracket {
+                    start: time,
+                    lo,
+                    hi,
+                    departure: devices.to_vec(),
+                });
+            }
             self.split = Some(Split {
                 upper: false,
                 internal: true,

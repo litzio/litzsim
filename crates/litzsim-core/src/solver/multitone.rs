@@ -456,12 +456,16 @@ impl Trial {
         }
         Some(!self.sign(form, end)?.is_gt())
     }
-    fn keeps_between(&self, form: &Form, first: &Q, end: &Q, depth: u8) -> bool {
+    fn keeps_between(&self, form: &Form, first: &Q, end: &Q, depth: u8, strict: bool) -> bool {
         let domain = self.box_at(first, end, 96);
-        if evaluate(form, first, end, &domain).0.is_positive() {
+        let admits = |x: &Q| x.is_positive() || (!strict && x.is_zero());
+        if admits(&evaluate(form, first, end, &domain).0) {
             return true;
         }
-        let admissible = |h| self.sign(form, h).is_some_and(|sign| !sign.is_lt());
+        let admissible = |h| {
+            self.sign(form, h)
+                .is_some_and(|sign| sign.is_gt() || (!strict && sign.is_eq()))
+        };
         if !admissible(first) || !admissible(end) {
             return false;
         }
@@ -478,12 +482,52 @@ impl Trial {
         {
             return true;
         }
+        let left = evaluate(form, first, first, &self.box_at(first, first, 160)).0;
+        let right = evaluate(form, end, end, &self.box_at(end, end, 160)).0;
+        let width = end - first;
+        if admits(&(left.min(right) - curvature.1.max(Q::zero()) * &width * &width / q(8.))) {
+            return true;
+        }
         // Each child still describes partial steps from the original
         // history, not a re-integration from its own lower bound.
         let middle = (first + end) / q(2.);
         depth > 0
-            && self.keeps_between(form, first, &middle, depth - 1)
-            && self.keeps_between(form, &middle, end, depth - 1)
+            && self.keeps_between(form, first, &middle, depth - 1, strict)
+            && self.keeps_between(form, &middle, end, depth - 1, strict)
+    }
+
+    // Find the first cell containing a transverse exit, with every
+    // earlier cell admissible under the same partial-step equations.
+    fn first_exit_cell(&self, forms: &[Form], end: &Q, work: &mut Work) -> Option<Option<Bounds>> {
+        let mut pending = vec![(Q::zero(), end.clone(), 0)];
+        while let Some((lo, hi, depth)) = pending.pop() {
+            let domain = self.box_at(&lo, &hi, 96);
+            let mut exit = false;
+            let ordered = forms.iter().all(|m| {
+                if self.keeps_between(m, &lo, &hi, 0, false) {
+                    return true;
+                }
+                let crossing = self.sign(m, &lo).is_some_and(|s| !s.is_lt())
+                    && self.sign(m, &hi).is_some_and(|s| s.is_lt())
+                    && self.rate(m, &lo, &hi, &domain, false).1.is_negative();
+                exit |= crossing;
+                crossing
+            });
+            if ordered {
+                if exit {
+                    return Some(Some((lo, hi)));
+                }
+                continue;
+            }
+            if depth == 20 {
+                return None;
+            }
+            work.interval_subdivisions += 1;
+            let mid = (&lo + &hi) / q(2.);
+            pending.push((mid.clone(), hi, depth + 1));
+            pending.push((lo, mid, depth + 1));
+        }
+        Some(None)
     }
 
     // Differentiate each polynomial times its oscillation at the same trial
@@ -540,6 +584,97 @@ fn evaluate(form: &Form, l: &Q, r: &Q, domain: &[Bounds]) -> Bounds {
         })
 }
 
+/// The incoming history for a witness bracket whose lower endpoint was kept.
+/// Its floating-point witness signs must be certified before an attribution.
+pub(in crate::solver) struct WitnessBracket<'a> {
+    pub(in crate::solver) start: f64,
+    pub(in crate::solver) lo: f64,
+    pub(in crate::solver) hi: f64,
+    pub(in crate::solver) departure: Vec<Device<'a>>,
+}
+
+impl WitnessBracket<'_> {
+    fn certifies(&self, ds: &[Device], n: usize, branch: usize, work: &mut Work) -> Option<()> {
+        let trial = Trial::new(&self.departure, self.start, None, super::frequencies(ds))?;
+        let model = Pencil::build(&self.departure, n, &trial.tones, None, work)?;
+        let (lo, hi) = (q(self.lo) - q(self.start), q(self.hi) - q(self.start));
+        if !lo.is_positive() || !bounds(&model.det, &lo, &hi).0.is_positive() {
+            return None;
+        }
+        let (margins, cuts) = model.margins(&self.departure)?;
+        let physical = margins.len() - cuts.len();
+        let domain = trial.box_at(&lo, &hi, 160);
+        margins
+            .iter()
+            .enumerate()
+            .all(|(i, (index, form))| {
+                if i < physical && *index == branch {
+                    trial.sign(form, &lo).is_some_and(|s| s.is_gt())
+                        && trial.sign(form, &hi).is_some_and(|s| s.is_lt())
+                        && trial.rate(form, &lo, &hi, &domain, false).1.is_negative()
+                } else {
+                    trial.keeps_between(form, &lo, &hi, 0, false)
+                }
+            })
+            .then_some(())
+    }
+}
+
+fn abs_max((lo, hi): Bounds) -> Q {
+    lo.abs().max(hi.abs())
+}
+
+fn attributes_prefix(
+    trial: &Trial,
+    model: &Pencil,
+    margins: &[(usize, Form)],
+    physical: usize,
+    branches: &[usize],
+    width: &Q,
+    right: &Q,
+    end: &Q,
+) -> bool {
+    let zero = Q::zero();
+    let domain = trial.box_at(&zero, right, 160);
+    let det = bounds(&model.det, &zero, right).0;
+    if !det.is_positive() {
+        return false;
+    }
+    let det_rate = abs_max(bounds(&derivative(&model.det), &zero, right));
+    let mut attributed = false;
+    for (i, (index, form)) in margins.iter().enumerate() {
+        if trial.keeps_between(form, &zero, end, 0, false) {
+            continue;
+        }
+        if i >= physical || !branches.contains(index) {
+            return false;
+        }
+        let initial = evaluate(form, &zero, &zero, &trial.box_at(&zero, &zero, 160));
+        let rate = trial.rate(form, &zero, right, &domain, false);
+        if initial.1.is_positive()
+            || (rate.0.is_negative()
+                && trial
+                    .rate(form, &zero, right, &domain, true)
+                    .0
+                    .is_negative())
+            || !trial.keeps_between(form, right, end, 0, true)
+        {
+            return false;
+        }
+        // Bound the derivative in the physical margin's units by the
+        // quotient rule. The bracket has a positive right witness, so the
+        // mean value bound also applies to any negative value in its prefix.
+        // Require the bound even with zero allowance for state rounding.
+        let numerator = abs_max(evaluate(form, &zero, right, &domain));
+        let slope = abs_max(rate) / &det + numerator * &det_rate / (&det * &det);
+        if abs_max(initial) / &det > slope * width {
+            return false;
+        }
+        attributed = true;
+    }
+    attributed
+}
+
 fn project(form: &Form, exit: &Form, pivot: usize) -> Form {
     form.iter()
         .enumerate()
@@ -564,21 +699,26 @@ pub(in crate::solver) fn keeps_multitone_interval(
     origin: Option<&Root>,
     work: &mut Work,
 ) -> bool {
-    certify_driven_interval(ds, n, start, end, origin, false, work, None).is_some()
+    certify_driven_interval(ds, n, start, end, origin, None, work, None)
+        == Some(DrivenInterval::Clear)
 }
 
-/// The result distinguishes an ordinary certificate from one whose first
-/// representable time follows an already committed exact event.
+#[derive(Clone, Copy, PartialEq)]
+pub(in crate::solver) enum DrivenInterval {
+    Clear,
+    ExitBefore { upper: f64, witness: f64 },
+}
+
 pub(in crate::solver) fn certify_driven_interval(
     ds: &[Device],
     n: usize,
     start: f64,
     end: f64,
     origin: Option<&Root>,
-    allow_clock_start: bool,
+    witness_bracket: Option<&WitnessBracket<'_>>,
     work: &mut Work,
     cache: Option<&mut PencilCache>,
-) -> Option<bool> {
+) -> Option<DrivenInterval> {
     work.timed(|w| {
         let mut trial = Trial::new(ds, start, origin, super::frequencies(ds))?;
         let model = Pencil::assemble(ds, n, &trial.tones, origin, w, cache, None)?;
@@ -620,28 +760,72 @@ pub(in crate::solver) fn certify_driven_interval(
                 }
             }
         }
-        let domain = trial.box_at(&z, &h, 96);
-        let (margins, _) = model.margins(ds)?;
-        let mut from_next_clock = false;
-        for (_, m) in margins {
-            let m = model.shape(&m).unwrap_or(m);
-            if trial.exit(&m, &h, &domain) == Some(false) || trial.keeps_between(&m, &z, &h, 8) {
-                continue;
-            }
-            if !allow_clock_start {
-                return None;
-            }
-            let first = q(start.next_up()) - &event_time;
-            if !first.is_positive()
-                || first > h
-                || (trial.sign(&m, &first) != Some(std::cmp::Ordering::Greater)
-                    || !trial.keeps_between(&m, &first, &h, 8))
+        let (margins, cuts) = model.margins(ds)?;
+        let physical = margins.len() - cuts.len();
+        let event = if let Some(root) = origin {
+            Some((root.lo, root.hi, root.branches.clone()))
+        } else {
+            witness_bracket.map(|bracket| {
+                let changed = ds
+                    .iter()
+                    .zip(&bracket.departure)
+                    .enumerate()
+                    .filter(|(_, (right, left))| right.conducting != left.conducting)
+                    .map(|(i, _)| i)
+                    .collect();
+                (bracket.lo, bracket.hi, changed)
+            })
+        };
+        if let Some((lo, hi, branches)) = event
+            && !branches.is_empty()
+            && lo <= start
+            && start <= hi
+            && hi < end
+        {
+            let (lo, hi) = (q(lo), q(hi));
+            let width = &hi - &lo;
+            if lo <= event_time
+                && event_time < hi
+                && width <= q(crate::solver::ROOT_TIME_TOLERANCE)
+                && attributes_prefix(
+                    &trial,
+                    &model,
+                    &margins,
+                    physical,
+                    &branches,
+                    &width,
+                    &(&hi - &event_time),
+                    &h,
+                )
+                && (origin.is_some()
+                    || (branches.len() == 1
+                        && witness_bracket.is_some_and(|bracket| {
+                            bracket.certifies(ds, n, branches[0], w).is_some()
+                        })))
             {
-                return None;
+                w.interval_event_attributions += 1;
+                return Some(DrivenInterval::Clear);
             }
-            from_next_clock = true;
         }
-        Some(from_next_clock)
+        let forms: Vec<_> = margins
+            .into_iter()
+            .map(|(_, m)| model.shape(&m).unwrap_or(m))
+            .collect();
+        let Some((_, hi)) = trial.first_exit_cell(&forms, &h, w)? else {
+            return Some(DrivenInterval::Clear);
+        };
+        let midpoint = &h / q(2.);
+        let upper = float(&(&event_time + &hi));
+        let witness = if midpoint > hi
+            && forms
+                .iter()
+                .any(|m| trial.sign(m, &midpoint).is_some_and(|s| s.is_lt()))
+        {
+            float(&(&event_time + &midpoint))
+        } else {
+            upper
+        };
+        (upper > start && witness <= end).then_some(DrivenInterval::ExitBefore { upper, witness })
     })
 }
 
