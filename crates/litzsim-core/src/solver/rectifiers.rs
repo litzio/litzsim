@@ -17,6 +17,10 @@ fn paths(devices: &[Device<'_>]) -> BTreeMap<(Node, Node), Vec<Path>> {
         if !matches!(device.kind, Kind::Voltmeter) {
             incident.entry(device.p).or_default().push(index);
             incident.entry(device.n).or_default().push(index);
+            if let Some((p2, n2, _)) = device.transformer() {
+                incident.entry(p2).or_default().push(index);
+                incident.entry(n2).or_default().push(index);
+            }
         }
     }
     let mut paths = BTreeMap::<(Node, Node), Vec<Path>>::new();
@@ -139,6 +143,9 @@ pub(super) fn constrain_circulations(devices: &[Device<'_>], rows: &mut [super::
 }
 
 pub(super) fn groups(devices: &[Device<'_>]) -> Vec<Group> {
+    if super::has_transformer(devices) {
+        return Vec::new();
+    }
     let paths = paths(devices);
     let mut graph = BTreeMap::<Node, Vec<Node>>::new();
     if paths.values().any(|group| group.len() > 1) {
@@ -362,7 +369,7 @@ mod tests {
         .unwrap();
         let connections = doc.circuit().connections();
         let (mut devices, size, clocks) =
-            assemble(&doc, &connections, &BTreeMap::new(), None).unwrap();
+            assemble(&doc, &connections, &BTreeMap::new(), None, &[]).unwrap();
         let mut system = System::new(size);
         let edge = 1.1e-6;
         let mut audit = None;

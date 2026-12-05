@@ -1407,6 +1407,12 @@ impl<'a> Control<'a> {
         &self.comparators
     }
 
+    pub(super) fn has_electrical_sensors(&self) -> bool {
+        self.blocks
+            .iter()
+            .any(|b| matches!(b.equation, Equation::Sensor(..)))
+    }
+
     pub(super) fn nonlinear_search(&self, output: usize) -> bool {
         self.nonlinear_search.binary_search(&output).is_ok()
     }

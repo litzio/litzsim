@@ -51,8 +51,68 @@ fn circuit(input: Value, run: impl FnOnce(&mut [Device<'_>], usize)) {
     let connections = doc.circuit().connections();
     let probes = signal_probes(&doc, &connections);
     let control = Control::compile(&doc, &connections, &probes).unwrap();
-    let (mut devices, n, _) = assemble(&doc, &connections, &probes, control.as_ref()).unwrap();
+    let (mut devices, n, _) = assemble(&doc, &connections, &probes, control.as_ref(), &[]).unwrap();
     run(&mut devices, n);
+}
+
+#[test]
+fn transformer_zero_current_clamp_cannot_certify_a_step_across_the_minimum() {
+    use super::super::{IdealTransformer, audit, tie_cut};
+
+    let input = json!({
+        "version":6, "layout":{},
+        "simulation":{"timeStep_s":1e-6,"stopTime_s":750.5e-6},
+        "parts":{
+            "G":{"type":"ground","parameters":{}},
+            "Offset":{"type":"dc","parameters":{"voltage_V":99.9999,"internalResistance_ohm":1.}},
+            "Sine":{"type":"sine","parameters":{"amplitude_V":100.,"frequency_Hz":1000.}},
+            "Rail":{"type":"dc","parameters":{"voltage_V":-100.}},
+            "Load":{"type":"resistor","parameters":{"resistance_ohm":1.}},
+            "Upper":{"type":"diode","parameters":{}},
+            "Lower":{"type":"diode","parameters":{}}
+        },
+        "nets":{
+            "g":["G.ref","Offset.n","Rail.n","Upper.k"],
+            "offset":["Offset.p","Sine.n"],
+            "primary":["Sine.p"],
+            "secondary":["Load.p","Lower.k","Upper.a"],
+            "return":["Load.n"],
+            "rail":["Rail.p","Lower.a"]
+        }
+    });
+    let doc = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
+    let connections = doc.circuit().connections();
+    let (mut devices, size, _) = assemble(
+        &doc,
+        &connections,
+        &signal_probes(&doc, &connections),
+        None,
+        &[IdealTransformer {
+            id: "T1",
+            terminals: ["Sine.p", "Offset.n", "Load.p", "Load.n"],
+            ratio: 1.,
+        }],
+    )
+    .unwrap();
+    let upper = devices.iter().position(|d| d.id == "Upper").unwrap();
+    devices[upper].conducting = true;
+    let (start, end) = (749.5e-6, 750.5e-6);
+    for time in [start, end] {
+        let frozen = trial_from(&devices, size, Sample::step(time, start), None).unwrap();
+        assert!(frozen[devices[upper].branch()].is_zero());
+    }
+    assert!(matches!(
+        tie_cut::Cache::default().certify(&devices, size, Sample::step(end, start)),
+        Err(audit::TieCut::Unsupported)
+    ));
+    assert!(!keeps_multitone_interval(
+        &devices,
+        size,
+        start,
+        end,
+        None,
+        &mut Default::default(),
+    ));
 }
 
 #[test]

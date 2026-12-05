@@ -20,9 +20,12 @@ impl Cuts {
     pub fn build(devices: &[Device<'_>], size: usize) -> Self {
         let mut islands: Vec<_> = (0..=size).collect();
         let mut columns = Vec::new();
+        let mut transformers = Vec::new();
         for (i, d) in devices.iter().enumerate() {
             if winding(d) {
                 columns.push(i);
+            } else if let Some(port) = d.transformer() {
+                transformers.push((d, port));
             } else if !d.is_open_switch()
                 && !matches!(
                     d.kind,
@@ -39,6 +42,16 @@ impl Cuts {
             }
         }
         let mut boundaries = std::collections::BTreeMap::new();
+        let offset = transformers.len();
+        let width = offset + columns.len();
+        for (j, (d, (p2, n2, ratio))) in transformers.into_iter().enumerate() {
+            for (node, coefficient) in [(d.p, 1.0), (d.n, -1.0), (p2, -ratio), (n2, ratio)] {
+                let root = component_root(&mut islands, node.unwrap_or(size));
+                boundaries
+                    .entry(root)
+                    .or_insert_with(|| vec![Q::zero(); width])[j] += exact(coefficient);
+            }
+        }
         for (j, &i) in columns.iter().enumerate() {
             let d = &devices[i];
             let p = component_root(&mut islands, d.p.unwrap_or(size));
@@ -46,16 +59,21 @@ impl Cuts {
             if p != n {
                 boundaries
                     .entry(p)
-                    .or_insert_with(|| vec![Q::zero(); columns.len()])[j] = Q::one();
+                    .or_insert_with(|| vec![Q::zero(); width])[offset + j] = Q::one();
                 boundaries
                     .entry(n)
-                    .or_insert_with(|| vec![Q::zero(); columns.len()])[j] = -Q::one();
+                    .or_insert_with(|| vec![Q::zero(); width])[offset + j] = -Q::one();
             }
         }
-        let mut rows = vec![None; columns.len()];
+        let mut rows = vec![None; width];
         for row in boundaries.into_values() {
             insert(&mut rows, row);
         }
+        let rows = rows
+            .into_iter()
+            .skip(offset)
+            .map(|row| row.map(|r| r.into_iter().skip(offset).collect()))
+            .collect();
         // Ideal ammeters preserve voltage across an instrumented winding.
         // Do not contract the resistive and source return paths used for KCL.
         let mut wires: Vec<_> = (0..=size).collect();
@@ -129,10 +147,78 @@ pub(super) fn requires_coordinates(ds: &[Device], size: usize) -> bool {
     if ds.iter().any(|d| d.winding_history.is_some()) {
         return true;
     }
-    if ds.iter().filter(|d| winding(d)).nth(1).is_none() {
+    if ds.iter().filter(|d| winding(d)).nth(1).is_none() && !super::has_transformer(ds) {
         return false;
     }
     Cuts::build(ds, size).coupled()
+}
+
+pub(super) fn initialize(ds: &mut [Device], size: usize) -> Result<(), Error> {
+    let mut available = ds.to_vec();
+    for d in &mut available {
+        if super::switch_sign(d).is_some() {
+            d.conducting = true;
+        }
+    }
+    let cuts = Cuts::build(&available, size);
+    let input: Row = cuts
+        .columns
+        .iter()
+        .map(|&i| exact(ds[i].storage().unwrap().state))
+        .collect();
+    if cuts
+        .rows
+        .iter()
+        .flatten()
+        .all(|r| super::right_limit::dot(r, &input).is_zero())
+    {
+        return Ok(());
+    }
+    // Keep earlier external winding currents independent first. Try another
+    // coordinate choice when the reconstructed display value would change.
+    fn restore(input: &Row, basis: Vec<Option<Row>>, j: usize) -> Option<Row> {
+        if j == input.len() {
+            let result: Row = basis
+                .iter()
+                .take(input.len())
+                .map(|r| r.as_ref().map(|r| -&r[input.len()]))
+                .collect::<Option<_>>()?;
+            return result
+                .iter()
+                .zip(input)
+                .all(|(a, b)| a.to_f64() == b.to_f64())
+                .then_some(result);
+        }
+        let mut anchored = basis.clone();
+        let mut row = vec![Q::zero(); input.len() + 1];
+        row[j] = Q::one();
+        row[input.len()] = -&input[j];
+        if insert(&mut anchored, row).is_some_and(|pivot| pivot < input.len())
+            && let Some(values) = restore(input, anchored, j + 1)
+        {
+            return Some(values);
+        }
+        restore(input, basis, j + 1)
+    }
+    let mut basis = cuts.rows.clone();
+    basis.push(None);
+    for r in basis.iter_mut().flatten() {
+        r.push(Q::zero());
+    }
+    let Some(values) = restore(&input, basis, 0) else {
+        return Err(super::transformer_error(
+            ds,
+            0.0,
+            "Incompatible held inductor currents in reflected cutset",
+        ));
+    };
+    for (&i, current) in cuts.columns.iter().zip(values) {
+        ds[i].winding_history = Some(Arc::new(History {
+            current,
+            slope: None,
+        }));
+    }
+    Ok(())
 }
 
 impl Cuts {
@@ -228,6 +314,9 @@ pub(super) enum Endpoint {
 /// from the bounded solve; dependent totals are determined by the cut rows.
 /// Within a port, equal flux increments preserve every circulating flux.
 pub(super) fn recover(ds: &[Device], x: &[bounds::Bound]) -> Option<Endpoint> {
+    if super::has_transformer(ds) {
+        return None;
+    }
     use super::constitutive::Scalar;
     use super::right_limit::dot;
     let cuts = Cuts::build(ds, x.len());
@@ -493,7 +582,7 @@ pub(super) fn incompatible_currents(
         }
     }
     let cuts = Cuts::build(&available, size);
-    if cuts.columns.len() < 2 {
+    if cuts.columns.len() < 2 && !super::has_transformer(ds) {
         return None;
     }
     let currents: Row = cuts
@@ -513,6 +602,13 @@ pub(super) fn incompatible_currents(
         let sum = super::right_limit::dot(row, &currents);
         if sum.is_zero() {
             continue;
+        }
+        if super::has_transformer(ds) {
+            return Some(super::transformer_error(
+                ds,
+                time,
+                "Incompatible held inductor currents in reflected cutset",
+            ));
         }
         let ids: Vec<_> = row
             .iter()

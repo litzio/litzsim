@@ -121,6 +121,7 @@ pub(super) fn same_external(a: &[Row], b: &[Row], internal: &[bool]) -> bool {
 pub(super) enum Candidate {
     VoltageConflict(Vec<usize>),
     Rejected,
+    DelegatedPotential,
     Unbounded(usize),
     Precision(&'static str),
     NonUnique {
@@ -159,7 +160,21 @@ pub(super) fn candidate_at(
     observe_rows: bool,
     event: Option<&super::commutation::Root>,
 ) -> Candidate {
-    candidate(devices, system, sample, observe_rows, event, None)
+    if sample.h > 0.0 && super::has_transformer(devices) && event.is_none() {
+        let mut cache = std::mem::take(&mut system.reflected_steps);
+        let result = candidate(
+            devices,
+            system,
+            sample,
+            observe_rows,
+            None,
+            Some(&mut cache),
+        );
+        system.reflected_steps = cache;
+        result
+    } else {
+        candidate(devices, system, sample, observe_rows, event, None)
+    }
 }
 
 pub(super) fn step_candidate(
@@ -206,6 +221,11 @@ fn candidate(
     let mut model = Dynamics::at(devices, n, sample, event);
     let d = model.initial.len();
     let nodes = devices.iter().filter_map(|d| d.branch).min().unwrap_or(n);
+    let transformer = super::has_transformer(devices);
+    if transformer && let Some(group) = super::transformer::voltage_conflict(devices, nodes, sample)
+    {
+        return Candidate::VoltageConflict(group);
+    }
     // Assemble conductances from the original binary64 component values.
     // Converting an already summed f64 nodal diagonal to a rational would
     // turn cancellation/roundoff into a false exact rank certificate.
@@ -238,34 +258,36 @@ fn candidate(
         .take()
         .and_then(|r| r.into_basis(&equations));
     let mut uncached;
-    let cache =
-        if let Some(cache) = step_cache.filter(|_| (1..=16).contains(&n) && reused.is_none()) {
-            // At h > 0 the only affine coordinate is the constant 1 and there
-            // are no time derivatives. Give each nonzero reconciled RHS its own
-            // held coordinate. The key includes these positions, so a zero RHS
-            // stays fixed only while it is zero. This lets the transfer prove
-            // identities such as a cutset current with no independent injection.
-            for row in &mut equations {
-                let rhs = -row.pop().expect("positive step row has an RHS");
-                if !rhs.is_zero() {
-                    row.resize(n + model.initial.len(), Q::zero());
-                    row.push(-Q::one());
-                    model.initial.push(rhs);
-                }
+    let max_step_size = if transformer { 64 } else { 16 };
+    let cache = if let Some(cache) =
+        step_cache.filter(|_| (1..=max_step_size).contains(&n) && reused.is_none())
+    {
+        // At h > 0 the only affine coordinate is the constant 1 and there
+        // are no time derivatives. Give each nonzero reconciled RHS its own
+        // held coordinate. The key includes these positions, so a zero RHS
+        // stays fixed only while it is zero. This lets the transfer prove
+        // identities such as a cutset current with no independent injection.
+        for row in &mut equations {
+            let rhs = -row.pop().expect("positive step row has an RHS");
+            if !rhs.is_zero() {
+                row.resize(n + model.initial.len(), Q::zero());
+                row.push(-Q::one());
+                model.initial.push(rhs);
             }
-            let width = n + model.initial.len();
-            for row in &mut equations {
-                row.resize(width, Q::zero());
-            }
-            model.derivative = vec![zero(width); model.initial.len()];
-            Some(cache)
-        } else {
-            // Bound per-mode transfer size for larger circuits.
-            system.instant_series.as_mut().filter(|_| {
-                debug_assert_eq!(sample.h, 0.0);
-                n <= 64 && d <= 16
-            })
-        };
+        }
+        let width = n + model.initial.len();
+        for row in &mut equations {
+            row.resize(width, Q::zero());
+        }
+        model.derivative = vec![zero(width); model.initial.len()];
+        Some(cache)
+    } else {
+        // Bound per-mode transfer size for larger circuits.
+        system.instant_series.as_mut().filter(|_| {
+            debug_assert_eq!(sample.h, 0.0);
+            n <= 64 && d <= 16
+        })
+    };
     let cached = cache.is_some();
     let plan = if let Some(cache) = cache {
         cache.plan(
@@ -362,15 +384,16 @@ fn candidate(
             }
         }
     }
-    let unique_potential = match super::potential::representative(
-        devices,
-        &derivatives,
-        nodes,
-        &system.contracted_nodes,
-    ) {
+    let potential = if transformer {
+        super::transformer::potential(devices, &derivatives, nodes)
+    } else {
+        super::potential::representative(devices, &derivatives, nodes, &system.contracted_nodes)
+    };
+    let unique_potential = match potential {
         super::potential::Potential::Minimum { unique } => unique,
         super::potential::Potential::Unbounded(i) => return Candidate::Unbounded(i),
         super::potential::Potential::NotMinimum => return Candidate::Rejected,
+        super::potential::Potential::Delegated => return Candidate::DelegatedPotential,
     };
     let Some(values) = derivatives[0]
         .iter()

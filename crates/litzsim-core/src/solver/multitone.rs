@@ -130,7 +130,7 @@ impl Pencil {
         origin: Option<&Root>,
         work: &mut Work,
     ) -> Option<Self> {
-        Self::assemble(ds, n, tones, origin, work, None)
+        Self::assemble(ds, n, tones, origin, work, None, None)
     }
 
     fn assemble(
@@ -140,6 +140,7 @@ impl Pencil {
         origin: Option<&Root>,
         work: &mut Work,
         mut cache: Option<&mut PencilCache>,
+        columns_needed: Option<&[bool]>,
     ) -> Option<Self> {
         let reduction = Reduction::build(ds, n);
         let differentiated = crate::solver::dependent::active(ds, Sample::step(1., 0.));
@@ -152,6 +153,9 @@ impl Pencil {
             let sample = Sample::step(k as f64, 0.);
             work.pencil_assemblies += 1;
             let mut matrix = rows_from(ds, n, sample, origin);
+            if crate::solver::has_transformer(ds) {
+                crate::solver::transformer::fix_pencil_gauges(ds, &mut matrix);
+            }
             for d in ds {
                 if d.storage().is_some_and(|s| s.variable == Variable::Current) {
                     for c in &mut matrix[d.branch()] {
@@ -252,7 +256,14 @@ impl Pencil {
                     point
                         .negative_inverse
                         .iter()
-                        .map(|row| crate::solver::right_limit::dot(row, &rhs))
+                        .enumerate()
+                        .map(|(j, row)| {
+                            if columns_needed.is_none_or(|needs| needs[j]) {
+                                crate::solver::right_limit::dot(row, &rhs)
+                            } else {
+                                Q::zero()
+                            }
+                        })
                         .collect()
                 } else {
                     work.exact_solves += 1;
@@ -294,7 +305,7 @@ impl Pencil {
             .collect()
     }
 
-    fn margins(&self, ds: &[Device]) -> (Vec<(usize, Form)>, Vec<tie_cut::Cut>) {
+    fn margins(&self, ds: &[Device]) -> Option<(Vec<(usize, Form)>, Vec<tie_cut::Cut>)> {
         let mut forms: Vec<_> = ds
             .iter()
             .enumerate()
@@ -305,12 +316,12 @@ impl Pencil {
             forms
                 .iter()
                 .any(|(j, m)| *j == i && m.iter().all(Vec::is_empty))
-        });
+        })?;
         forms.extend(
             cuts.iter()
                 .map(|cut| (cut.branch, self.form(|r| cut.gradient(|i| &r[i])))),
         );
-        (forms, cuts)
+        Some((forms, cuts))
     }
 
     /// Remove the positive common denominator only when the complete
@@ -548,7 +559,10 @@ pub(in crate::solver) fn keeps_multitone_interval(
             return false;
         }
         let domain = trial.box_at(&z, &h, 96);
-        model.margins(ds).0.into_iter().all(|(_, m)| {
+        let Some((margins, _)) = model.margins(ds) else {
+            return false;
+        };
+        margins.into_iter().all(|(_, m)| {
             let m = model.shape(&m).unwrap_or(m);
             trial.exit(&m, &h, &domain) == Some(false)
         })
@@ -573,7 +587,7 @@ pub(super) fn event(
     }
     let domain = trial.box_at(&zero, &end, 96);
     let mut exits = Vec::new();
-    let (margins, cuts) = model.margins(ds);
+    let (margins, cuts) = model.margins(ds)?;
     for (i, m) in margins {
         let m = model.shape(&m).unwrap_or(m);
         if trial.exit(&m, &end, &domain)? {
@@ -924,12 +938,34 @@ pub(super) fn single_response(
     origin: Option<&Root>,
     work: &mut Work,
     cache: &mut PencilCache,
+    margins_only: bool,
 ) -> Option<Response> {
     let tones: Vec<_> = super::frequencies(ds)
         .into_iter()
         .map(|f| Tone { f, origin: None })
         .collect();
-    let Pencil { det, columns } = Pencil::assemble(ds, n, &tones, origin, work, Some(cache))?;
+    let selected = margins_only.then(|| {
+        let mut needed = vec![false; n];
+        for d in ds.iter().filter(|d| switch_sign(d).is_some()) {
+            if d.conducting {
+                needed[d.branch()] = true;
+            } else {
+                for node in [d.p, d.n].into_iter().flatten() {
+                    needed[node] = true;
+                }
+            }
+        }
+        needed
+    });
+    let Pencil { det, columns } = Pencil::assemble(
+        ds,
+        n,
+        &tones,
+        origin,
+        work,
+        Some(cache),
+        selected.as_deref(),
+    )?;
     let mut iter = columns.into_iter();
     let rows = iter.next()?;
     let sine = iter

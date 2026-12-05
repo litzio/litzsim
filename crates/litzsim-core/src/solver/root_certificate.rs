@@ -355,7 +355,7 @@ impl Plan {
         let mut det = vec![Q::zero(); count];
         // Include every conducting cut for the interval check. Keeping cuts
         // even when a blocking inequality forbids translation is conservative.
-        let cuts = tie_cut::positive_step_cuts(ds, |i| ds[i].conducting);
+        let cuts = tie_cut::positive_step_cuts(ds, |i| ds[i].conducting)?;
         let mut exits_rows: Vec<_> = exits.iter().map(|&i| exit_row(&ds[i], n)).collect();
         for cut in &cuts {
             let mut row = vec![Q::zero(); n];

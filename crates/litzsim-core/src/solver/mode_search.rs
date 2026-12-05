@@ -108,6 +108,7 @@ pub(super) fn select(
         Vec<right_limit::sharing::Range>,
     )> = None;
     let mut uncertified = None;
+    let mut delegated_potential = false;
     let mut voltage_conflict = None;
     let mut sharing_difference = None;
     let mut union = vec![false; switches.len()];
@@ -204,6 +205,13 @@ pub(super) fn select(
             }
             right_limit::Candidate::Unbounded(column) => {
                 search.outcome(SearchOutcome::UnboundedMode);
+                if super::has_transformer(devices) {
+                    return Err(super::transformer_error(
+                        devices,
+                        sample.time,
+                        "Ideal transformer differential voltage is undetermined because both ports lack a return path",
+                    ));
+                }
                 return Err(diagnose_constraint(devices, column, sample));
             }
             right_limit::Candidate::Precision(equation) => uncertified = Some(equation),
@@ -211,6 +219,7 @@ pub(super) fn select(
                 voltage_conflict.get_or_insert(group);
             }
             right_limit::Candidate::Rejected => {}
+            right_limit::Candidate::DelegatedPotential => delegated_potential = true,
         }
         let Some(bit) = states.iter().position(|v| !*v) else {
             break;
@@ -270,6 +279,15 @@ pub(super) fn select(
         }
         return Ok(derivatives);
     }
+    if delegated_potential {
+        let mut error = super::transformer_error(
+            devices,
+            sample.time,
+            "Unable to certify the representative voltage of an ideal transformer zero-current clamp",
+        );
+        error.code = "insufficientPrecision".into();
+        return Err(error);
+    }
     if sample.h == 0.
         && let Some(error) =
             super::cutsets::incompatible_currents(devices, system.rhs.len(), sample.time, event)
@@ -277,6 +295,17 @@ pub(super) fn select(
         return Err(error);
     }
     if let Some(mut group) = voltage_conflict {
+        if group.iter().any(|&i| devices[i].transformer().is_some()) {
+            let reason = if group
+                .iter()
+                .any(|&i| devices[i].held_voltage(sample).is_some())
+            {
+                "Unsupported held capacitor voltage constraint through ideal transformer"
+            } else {
+                "Ideal voltage constraint loop through ideal transformer"
+            };
+            return Err(super::transformer_error(devices, sample.time, reason));
+        }
         for rectifier in rectifiers {
             rectifier.include_members(&mut group, devices);
         }

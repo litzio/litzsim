@@ -159,6 +159,12 @@ struct Branch {
 enum Relation {
     Conductance(Port, f64),
     Branch(Branch),
+    Transformer {
+        primary: Port,
+        secondary: Port,
+        index: usize,
+        ratio: f64,
+    },
 }
 
 impl Device<'_> {
@@ -271,6 +277,7 @@ impl Device<'_> {
             result = match relation {
                 Relation::Conductance(_, r) if r.is_infinite() => Impedance::Open,
                 Relation::Conductance(..) => Impedance::Positive,
+                Relation::Transformer { .. } => Impedance::Ideal,
                 Relation::Branch(b) => match b.law {
                     Law::Open => Impedance::Open,
                     Law::Storage(s) => s.companion(sample).impedance(b.series),
@@ -288,6 +295,14 @@ impl Device<'_> {
             n: self.n,
         };
         let law = match self.kind {
+            Kind::IdealTransformer { p2, n2, ratio } => {
+                return emit(Relation::Transformer {
+                    primary: port,
+                    secondary: Port { p: p2, n: n2 },
+                    index: self.branch(),
+                    ratio,
+                });
+            }
             Kind::Voltmeter => return,
             Kind::Resistance { ohms, .. } => return emit(Relation::Conductance(port, ohms)),
             Kind::Dc(v) => Law::Dc(v),
@@ -433,6 +448,25 @@ impl Matrix for ExactMatrix<'_> {
 pub(super) fn assemble<M: Matrix>(matrix: &mut M, device: &Device<'_>, sample: Sample) {
     let raw = M::Value::raw;
     device.relations(|relation| match relation {
+        Relation::Transformer {
+            primary,
+            secondary,
+            index,
+            ratio,
+        } => {
+            let first = Some(index);
+            let second = Some(index + 1);
+            for (port, column) in [(primary, first), (secondary, second)] {
+                matrix.add(port.p, column, raw(1.0));
+                matrix.add(port.n, column, raw(-1.0));
+            }
+            matrix.add(first, primary.p, raw(1.0));
+            matrix.add(first, primary.n, raw(-1.0));
+            matrix.add(first, secondary.p, raw(-ratio));
+            matrix.add(first, secondary.n, raw(ratio));
+            matrix.add(second, first, raw(ratio));
+            matrix.add(second, second, raw(1.0));
+        }
         Relation::Conductance(Port { p, n }, ohms) => {
             let g = if ohms.is_infinite() {
                 raw(0.0)

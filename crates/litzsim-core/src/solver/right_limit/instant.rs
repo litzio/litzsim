@@ -452,7 +452,9 @@ impl TrapezoidalInstant {
         event: Option<&crate::solver::commutation::Root>,
         changed_label: bool,
     ) -> Result<Solution, Delegate> {
-        if crate::solver::cutsets::requires_coordinates(devices, n) {
+        if crate::solver::has_transformer(devices)
+            || crate::solver::cutsets::requires_coordinates(devices, n)
+        {
             return Err(Delegate::InductorCutset);
         }
         let time = sample.time;
@@ -814,7 +816,7 @@ pub(in crate::solver) mod comparison {
         let doc =
             crate::circuit::Document::from_bytes(&serde_json::to_vec(input).unwrap()).unwrap();
         DIFFERENTIATED.set(0);
-        simulate_kernel(&doc, IntegrationMethod::Trapezoidal, false, |_| false).unwrap();
+        simulate_kernel(&doc, IntegrationMethod::Trapezoidal, &[], false, |_| false).unwrap();
         assert!(
             DIFFERENTIATED.take() > 0,
             "no strict restart using a differentiated constraint"

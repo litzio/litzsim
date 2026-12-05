@@ -75,6 +75,7 @@ pub(super) struct Natural<'a> {
     dc_sweep: Option<super::cutsets::bounds::DcSweep>,
     sweep_workspace: super::cutsets::bounds::SweepWorkspace,
     trapezoidal: bool,
+    reflected: bool,
     dynamic: bool,
     cache: commutation::EventCache,
     arrival: Arrival,
@@ -149,6 +150,7 @@ impl<'a> Natural<'a> {
             && super::dependent::Cache::default().possible(devices, size, Sample::step(1., 0.));
         Self {
             trapezoidal,
+            reflected: super::has_transformer(devices),
             dynamic,
             instant_solver: Default::default(),
             pencil_cache: Default::default(),
@@ -331,6 +333,18 @@ impl<'a> Natural<'a> {
         comparator: bool,
         audit: &mut Option<audit::Collector>,
     ) -> Result<(), Error> {
+        if self.reflected && self.unresolved && sample.h > 0.0 {
+            let mut error = super::transformer_error(
+                devices,
+                sample.time,
+                &format!(
+                    "Unable to certify the rectifier mode over the interval starting at {} s",
+                    sample.interval_start
+                ),
+            );
+            error.code = "insufficientPrecision".into();
+            return Err(error);
+        }
         self.storage_restart = false;
         self.accepted_origin = None;
         self.departure.clear();
@@ -664,11 +678,9 @@ impl<'a> Natural<'a> {
         instant: bool,
         audit: &mut Option<audit::Collector>,
     ) -> Result<Plan, Error> {
-        let resumed = matches!(self.arrival, Arrival::Events)
-            && !switching
-            && !(self.trapezoidal && self.dynamic);
-        let origin = if self.trapezoidal && self.dynamic && matches!(self.arrival, Arrival::Events)
-        {
+        let pencil = (self.trapezoidal || self.reflected) && self.dynamic;
+        let resumed = matches!(self.arrival, Arrival::Events) && !switching && !pencil;
+        let origin = if pencil && matches!(self.arrival, Arrival::Events) {
             self.events.pop()
         } else {
             None
@@ -984,7 +996,7 @@ impl<'a> Natural<'a> {
                 return Ok(plan);
             }
         }
-        if self.trapezoidal && self.dynamic {
+        if pencil {
             if self.isolate(devices, size, time, next, end, None, &mut plan) {
                 return Ok(plan);
             }
@@ -1116,7 +1128,7 @@ impl<'a> Natural<'a> {
         self.prepared = None;
         self.kept = false;
         if let Some(upper) = upper {
-            if self.trapezoidal {
+            if self.trapezoidal || self.reflected {
                 if self.isolate(ds, size, time, next, upper, origin, plan) {
                     return true;
                 }
@@ -1437,6 +1449,15 @@ impl<'a> Natural<'a> {
         sample: Sample,
         observe: bool,
     ) -> bool {
+        if self.reflected
+            && devices
+                .iter()
+                .any(|d| d.conducting && switch_sign(d).is_some())
+        {
+            // The ordinary tie cache certifies only an endpoint. The pencil
+            // must also account for a conducting zero-current clamp.
+            return false;
+        }
         // The verdict is a function of these inputs alone. A circuit resting
         // at a tie repeats them at every step.
         self.key.clear();
@@ -1633,7 +1654,8 @@ impl<'a> Natural<'a> {
         } else {
             Frozen::Strict
         };
-        system.exact = (coupled && system.winding_solution.is_none())
+        system.exact = super::has_transformer(devices)
+            || (coupled && system.winding_solution.is_none())
             || !voltage_certified
             || (accept
                 && matches!(result, Frozen::Strict)

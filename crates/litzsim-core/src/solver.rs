@@ -17,6 +17,7 @@ mod rectifiers;
 mod reduced;
 mod right_limit;
 mod tie_cut;
+mod transformer;
 
 pub use audit::{
     Audit, Commutation, Energy, LinearResidual, LinearStatus, Maximum, MinimumMargin, ModeSearch,
@@ -135,7 +136,7 @@ pub fn warnings(document: &Document) -> Vec<Warning> {
             control.as_ref(),
         )
         .0;
-        assemble(document, &connections, &probes, control.as_ref())
+        assemble(document, &connections, &probes, control.as_ref(), &[])
             .map(|assembled| (assembled, step))
     });
     match assembled {
@@ -184,6 +185,7 @@ pub fn simulate_with_audit(
     simulate_kernel(
         document,
         document.circuit().simulation.integration_method,
+        &[],
         audit_enabled,
         should_stop,
     )
@@ -202,20 +204,46 @@ pub fn simulate_for_method(
     audit_enabled: bool,
     should_stop: impl FnMut(f64) -> bool,
 ) -> Result<(Waveform, Vec<Warning>, IntegrationStep, Option<Audit>), Error> {
-    simulate_kernel(document, method, audit_enabled, should_stop)
+    simulate_kernel(document, method, &[], audit_enabled, should_stop)
+}
+
+/// Internal fixture input. Nodes are identified by already connected terminals.
+#[doc(hidden)]
+pub struct IdealTransformer<'a> {
+    pub id: &'a str,
+    pub terminals: [&'a str; 4],
+    pub ratio: f64,
+}
+
+#[cfg(feature = "reference-comparison")]
+#[doc(hidden)]
+pub fn simulate_with_transformers(
+    document: &Document,
+    method: IntegrationMethod,
+    transformers: &[IdealTransformer<'_>],
+    audit_enabled: bool,
+    should_stop: impl FnMut(f64) -> bool,
+) -> Result<(Waveform, Vec<Warning>, IntegrationStep, Option<Audit>), Error> {
+    simulate_kernel(document, method, transformers, audit_enabled, should_stop)
 }
 
 fn simulate_kernel(
     document: &Document,
     method: IntegrationMethod,
+    transformers: &[IdealTransformer<'_>],
     audit_enabled: bool,
     mut should_stop: impl FnMut(f64) -> bool,
 ) -> Result<(Waveform, Vec<Warning>, IntegrationStep, Option<Audit>), Error> {
     let connections = document.circuit().connections();
     let signal_probes = signal_probes(document, &connections);
     let mut control = Control::compile(document, &connections, &signal_probes)?;
-    let (mut devices, size, mut clocks) =
-        assemble(document, &connections, &signal_probes, control.as_ref())?;
+    let (mut devices, size, mut clocks) = assemble(
+        document,
+        &connections,
+        &signal_probes,
+        control.as_ref(),
+        transformers,
+    )?;
     let trapezoidal = method == IntegrationMethod::Trapezoidal;
     if trapezoidal {
         for d in &mut devices {
@@ -340,6 +368,10 @@ fn simulate_kernel(
         .filter(|control| !control.comparator_outputs().is_empty())
         .map(|control| EdgeSearch::new(control, &devices, size, step));
     let mut natural = natural::Natural::new(&devices, size, trapezoidal, step, audit.is_some());
+    if !transformers.is_empty() {
+        update_drives(&mut devices, &clocks, Sample::step(0.0, 0.0));
+        cutsets::initialize(&mut devices, size)?;
+    }
     loop {
         if should_stop(previous) {
             return Err(Error::new("simulationCanceled", "Simulation canceled"));
@@ -1110,6 +1142,16 @@ impl<'a> EdgeSearch<'a> {
         audit: &mut Option<audit::Collector>,
     ) -> Result<(), Error> {
         self.control.reset_trial(control);
+        if has_transformer(devices) && !control.has_electrical_sensors() {
+            // An independent command can be located without imposing a
+            // trial endpoint beyond an unprocessed physical commutation.
+            return self.control.trial_differences(
+                time,
+                time - start.time,
+                |_, _| unreachable!("no electrical sensor"),
+                &mut self.differences,
+            );
+        }
         self.devices.clone_from_slice(devices);
         if let Some(audit) = audit.as_mut() {
             audit.work_counters.comparator_trial_solves += 1;
@@ -1337,7 +1379,12 @@ fn update_resistances(
 }
 
 fn sense(devices: &[Device<'_>], x: &[f64], id: &str, quantity: RecordQuantity) -> f64 {
-    let index = devices
+    let end = if has_transformer(devices) {
+        devices.partition_point(|d| d.transformer().is_none())
+    } else {
+        devices.len()
+    };
+    let index = devices[..end]
         .binary_search_by_key(&id, |device| device.id)
         .expect("sensor has an electrical device");
     devices[index].signal(quantity, x)
@@ -1573,6 +1620,7 @@ enum Kind {
     TimedSwitch(TimedSwitch),
     Voltmeter,
     Ammeter,
+    IdealTransformer { p2: Node, n2: Node, ratio: f64 },
 }
 
 #[derive(Clone, Copy)]
@@ -1596,6 +1644,13 @@ struct Device<'a> {
 }
 
 impl Device<'_> {
+    fn transformer(&self) -> Option<(Node, Node, f64)> {
+        match self.kind {
+            Kind::IdealTransformer { p2, n2, ratio } => Some((p2, n2, ratio)),
+            _ => None,
+        }
+    }
+
     fn branch(&self) -> usize {
         self.branch.expect("device has a branch equation")
     }
@@ -1695,6 +1750,7 @@ fn assemble<'a>(
     connections: &Connections<'a>,
     signal_probes: &BTreeMap<&str, &str>,
     control: Option<&Control<'a>>,
+    transformers: &[IdealTransformer<'a>],
 ) -> Result<(Vec<Device<'a>>, usize, Vec<Clock<'a>>), Error> {
     check_probe_reference(document, signal_probes)?;
     let circuit = document.circuit();
@@ -1825,6 +1881,64 @@ fn assemble<'a>(
             conducting: false,
         });
     }
+    for t in transformers {
+        if !t.ratio.is_finite() || t.ratio <= 0.0 {
+            return Err(Error::invalid(
+                t.id,
+                "Ideal transformer n must be finite and positive",
+            ));
+        }
+        let mut ports = [None; 4];
+        for ((node, terminal), pin) in ports
+            .iter_mut()
+            .zip(t.terminals)
+            .zip(["p1", "n1", "p2", "n2"])
+        {
+            *node = connections
+                .net_of(terminal)
+                .and_then(|net| nodes.get(net).copied())
+                .ok_or_else(|| {
+                    Error::invalid(
+                        t.id,
+                        format!("{}.{pin}: unconnected transformer pin ({terminal})", t.id),
+                    )
+                })?;
+        }
+        let [p, n, p2, n2] = ports;
+        for (pin, a, b) in [("p1/n1", p, n), ("p2/n2", p2, n2)] {
+            if let Some(source) = devices.iter().find(|d| {
+                matches!(d.kind, Kind::Dc(_) | Kind::Sine(..))
+                    && d.series_resistance == 0.0
+                    && ((d.p, d.n) == (a, b) || (d.p, d.n) == (b, a))
+            }) {
+                return Err(Error::invalid(
+                    t.id,
+                    format!(
+                        "{} {pin}: ideal voltage source {} is directly in parallel",
+                        t.id, source.id
+                    ),
+                ));
+            }
+        }
+        let branch = size;
+        size += 2;
+        devices.push(Device {
+            id: t.id,
+            kind: Kind::IdealTransformer {
+                p2,
+                n2,
+                ratio: t.ratio,
+            },
+            p,
+            n,
+            branch: Some(branch),
+            winding_history: None,
+            record: Record::default(),
+            series_resistance: 0.0,
+            driven: false,
+            conducting: false,
+        });
+    }
     Ok((devices, size, clocks))
 }
 
@@ -1839,6 +1953,10 @@ fn source_paths(devices: &[Device<'_>], step: f64) -> Vec<Warning> {
         }
         attached.entry(device.p).or_default().push(index);
         attached.entry(device.n).or_default().push(index);
+        if let Some((p, n, _)) = device.transformer() {
+            attached.entry(p).or_default().push(index);
+            attached.entry(n).or_default().push(index);
+        }
         if matches!(device.kind, Kind::Dc(_) | Kind::Sine(..)) {
             let pair = (device.p.min(device.n), device.p.max(device.n));
             sources.entry(pair).or_default().push(index);
@@ -2046,6 +2164,18 @@ fn solve_fixed(
     physical: Option<&[Device<'_>]>,
     search: &mut audit::Search<'_>,
 ) -> Result<Vec<right_limit::Row>, Error> {
+    if has_transformer(devices) {
+        return mode_search::select(
+            devices,
+            system,
+            sample,
+            rectifiers,
+            search,
+            mode_search::Seed::Current,
+            0,
+            None,
+        );
+    }
     search.choices(devices);
     system.exact_endpoints.clear();
     system.winding_solution = None;
@@ -2305,6 +2435,13 @@ fn voltage_loop_error(devices: &[Device<'_>], ids: &[&str], time: f64) -> Error 
 }
 
 fn diagnose_constraint(devices: &[Device<'_>], column: usize, sample: Sample) -> Error {
+    if has_transformer(devices) {
+        return transformer_error(
+            devices,
+            sample.time,
+            "Singular or inconsistent ideal transformer circuit",
+        );
+    }
     let time = sample.time;
     let failed_branch = devices.iter().find(|device| device.branch == Some(column));
     let initial_inductor_current = |device: &Device<'_>| device.held_current(sample);
@@ -2414,6 +2551,33 @@ fn diagnose_constraint(devices: &[Device<'_>], column: usize, sample: Sample) ->
     error
 }
 
+fn has_transformer(devices: &[Device<'_>]) -> bool {
+    // Assembly appends all internal two-ports after the document devices.
+    devices.last().is_some_and(|d| d.transformer().is_some())
+}
+
+fn transformer_error(devices: &[Device<'_>], time: f64, reason: &str) -> Error {
+    let ids: Vec<_> = devices
+        .iter()
+        .map(|d| {
+            if d.transformer().is_some() {
+                format!("{} (p1/n1, p2/n2)", d.id)
+            } else {
+                d.id.to_owned()
+            }
+        })
+        .collect();
+    let mut error = Error::new(
+        "singularCircuit",
+        format!("{reason} at {time} s: {}", ids.join(", ")),
+    );
+    error.target_id = devices
+        .iter()
+        .find(|d| d.transformer().is_some())
+        .map(|d| d.id.into());
+    error
+}
+
 fn switch_sign(device: &Device<'_>) -> Option<f64> {
     match device.kind {
         Kind::Diode => Some(1.0),
@@ -2469,6 +2633,7 @@ struct System {
     /// Exact candidate that the planner already computed for the next solve.
     prepared: Option<right_limit::Prepared>,
     instant_series: Option<right_limit::Cache>,
+    reflected_steps: right_limit::Cache,
     remainder_rows: Option<commutation::RemainderRows>,
     /// The last accepted solve took its values from the exact rows.
     exact: bool,
@@ -2535,6 +2700,7 @@ impl System {
     ) -> bool {
         let size = self.rhs.len();
         if sample.h <= 0.0
+            || has_transformer(devices)
             || devices.iter().any(|d| matches!(d.kind, Kind::Sine(..)))
             || self.voltage_modes.get(devices, size, sample).is_some()
             || cutsets::requires_coordinates(devices, size)
@@ -2644,6 +2810,7 @@ impl System {
             prepared: None,
             tie_cuts: Default::default(),
             instant_series: None,
+            reflected_steps: Default::default(),
             remainder_rows: None,
             exact: false,
             matrix: vec![vec![0.0; size]; size],
@@ -2665,6 +2832,9 @@ impl System {
     /// still be anchored; with them inserted no ideal loop may carry
     /// a free circulation. Both conditions depend only on topology.
     fn unique_step(&mut self, devices: &[Device<'_>], ties: &[usize], sample: Sample) -> bool {
+        if has_transformer(devices) {
+            return false;
+        }
         let key: Vec<_> = devices
             .iter()
             .enumerate()

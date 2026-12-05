@@ -80,6 +80,7 @@ impl Cache {
     ) -> Result<Certified<'_>, TieCut> {
         if sample.h <= 0. || !(1..=16).contains(&size) || devices.iter().any(|d| {
             d.winding_history.is_some()
+                || d.transformer().is_some()
                 || matches!(d.kind, Kind::Sine(_, f) if !(std::f64::consts::TAU * f).is_finite())
         }) {
             return Err(TieCut::Unsupported);
@@ -293,16 +294,19 @@ impl<'a, 'd> Topology<'a, 'd> {
 pub(super) fn positive_step_cuts(
     devices: &[Device<'_>],
     identically_tied: impl Fn(usize) -> bool,
-) -> Vec<Cut> {
+) -> Option<Vec<Cut>> {
     if !devices
         .iter()
         .enumerate()
         .any(|(i, d)| d.conducting && switch_sign(d).is_some() && identically_tied(i))
     {
-        return Vec::new();
+        return Some(Vec::new());
+    }
+    if super::has_transformer(devices) {
+        return None;
     }
     let Some(graph) = Topology::new(devices, Sample::step(1., 0.)) else {
-        return Vec::new();
+        return Some(Vec::new());
     };
     let mut cuts = graph.cuts();
     cuts.retain(|cut| {
@@ -322,7 +326,7 @@ pub(super) fn positive_step_cuts(
                 cut.nodes.contains(&rising) && !cut.nodes.contains(&falling)
             })
     });
-    cuts
+    Some(cuts)
 }
 
 impl Transfer {

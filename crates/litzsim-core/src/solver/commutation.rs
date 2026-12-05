@@ -1155,7 +1155,11 @@ pub(super) fn keeps_remainder(
             devices
                 .iter()
                 .filter(|d| switch_sign(d).is_some())
-                .all(|d| !margin(d, &x).is_negative())
+                .all(|d| {
+                    let value = margin(d, &x);
+                    !value.is_negative()
+                        && !(super::has_transformer(devices) && d.conducting && value.is_zero())
+                })
         };
         if let Some(saved) = saved {
             let rows = rows_from(devices, size, sample, Some(root));
