@@ -1,7 +1,7 @@
 mod routing;
 mod symbols;
 
-use crate::circuit::{Document, Error, LabelWarning, RecordQuantity, TRANSFORMER_KIND};
+use crate::circuit::{Document, Error, LabelWarning, RecordQuantity};
 use crate::solver::{InheritedClock, inherited_clocks};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -234,19 +234,6 @@ struct Obstacle<'a> {
 
 /// Compute the schematic from the normalized document, in scene units.
 pub fn layout(document: &Document) -> Result<Layout<'_>, Error> {
-    if let Some((id, _)) = document
-        .circuit()
-        .parts
-        .iter()
-        .find(|(_, part)| part.kind == TRANSFORMER_KIND)
-    {
-        let mut error = Error::new(
-            "unsupportedLayout",
-            format!("Schematic layout does not support ideal transformer {id}"),
-        );
-        error.target_id = Some(id.clone());
-        return Err(error);
-    }
     let mut connections = document.circuit().connections();
     let signal_nets = connections.signal_nets().collect();
     let inherited_clocks = inherited_clocks(document, &connections).unwrap_or_default();

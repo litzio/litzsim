@@ -30,6 +30,20 @@ use std::{borrow::Cow, collections::BTreeMap};
 
 pub(crate) use library::{TRANSFORMER_KIND, TRANSFORMER_PINS, TURNS_RATIO};
 
+fn numeric_parameter(id: &str, kind: &str, key: &str, value: &Value) -> Result<f64, Error> {
+    let number = value
+        .as_f64()
+        .filter(|n| n.is_finite())
+        .ok_or_else(|| Error::invalid(id, format!("invalid value for parameter: {key}")))?;
+    if kind == TRANSFORMER_KIND && key == TURNS_RATIO && number <= 0.0 {
+        return Err(Error::invalid(
+            id,
+            "Ideal transformer turnsRatio must be positive",
+        ));
+    }
+    Ok(number)
+}
+
 const FILE_VERSION: i32 = 7;
 
 #[derive(Debug, Serialize)]
@@ -704,24 +718,7 @@ impl Circuit {
                 if !definition.defaults.iter().any(|(name, _)| name == key) {
                     return Err(Error::invalid(id, format!("unknown parameter: {key}")));
                 }
-                if !value.as_f64().is_some_and(f64::is_finite) {
-                    return Err(Error::invalid(
-                        id,
-                        format!("invalid value for parameter: {key}"),
-                    ));
-                }
-            }
-            if part.kind == TRANSFORMER_KIND
-                && part
-                    .parameters
-                    .get(TURNS_RATIO)
-                    .and_then(Value::as_f64)
-                    .is_some_and(|n| n <= 0.0)
-            {
-                return Err(Error::invalid(
-                    id,
-                    "Ideal transformer turnsRatio must be positive",
-                ));
+                numeric_parameter(id, &part.kind, key, value)?;
             }
             let optional = definition.series_resistance().map(|(key, _)| key);
             for (key, _) in definition.defaults {
