@@ -1771,6 +1771,7 @@ pub(super) fn event(
             exit,
             simultaneous: vec![],
             controls,
+            homogeneous: Vec::new(),
             phase_controls,
         });
     }

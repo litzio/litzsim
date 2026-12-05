@@ -1,16 +1,30 @@
 //! A single instantaneous mode certified on an entire DC event hull.
 use super::*;
 use crate::solver::constitutive::Scalar;
-use crate::solver::right_limit::{rectifier_margin, reduce, series};
+use crate::solver::right_limit::{
+    rectifier_margin, reduce,
+    series::{self, Form, HomogeneousPoint},
+};
 use crate::solver::{
     commutation::Root,
     cutsets::bounds::BoundedFactors,
     reflected_coordinates::{Coordinates, enclosure},
     transformer,
 };
+use num_bigint::BigInt;
+use num_integer::Integer;
 
 #[derive(Default)]
-pub(super) struct Cache(BTreeMap<Vec<u64>, Option<series::ProjectedPlan>>);
+pub(super) struct Cache(BTreeMap<Vec<u64>, Option<Plan>>);
+
+struct Plan {
+    original: Vec<Row>,
+    projected: series::ProjectedPlan,
+    history: Vec<Form>,
+    history_scale: BigInt,
+    margins: Vec<Form>,
+    outputs: Vec<Form>,
+}
 
 impl Cache {
     pub(super) fn certify(
@@ -19,7 +33,7 @@ impl Cache {
         n: usize,
         sample: Sample,
         root: &Root,
-        controls: &[Row],
+        controls: &[HomogeneousPoint],
     ) -> Option<Solution> {
         if n > 64 || ds.iter().any(|d| matches!(d.kind, Kind::Sine(..))) {
             return None;
@@ -28,9 +42,6 @@ impl Cache {
         if !crate::solver::rectifiers::groups(ds).is_empty() {
             return None;
         }
-        let model = Dynamics::at(ds, n, sample, Some(root));
-        let mut original = vec![zero(n + model.initial.len()); n];
-        assemble_exact(&mut original, ds, sample, Some(&model));
         let key = mode_key(ds);
         if self.0.len() >= 24 && !self.0.contains_key(&key) {
             self.0.clear();
@@ -38,16 +49,19 @@ impl Cache {
         let plan = self
             .0
             .entry(key)
-            .or_insert_with(|| build(ds, n, nodes, sample, &model, &original))
+            .or_insert_with(|| build(ds, n, nodes, sample, root))
             .as_ref()?;
+        let initial: Row = std::iter::once(Q::one())
+            .chain(ds.iter().filter_map(|d| root.storage(d)))
+            .collect();
         let candidates: Vec<_> = ds.iter().filter(|d| switch_sign(d).is_some()).collect();
-        let representative = plan.evaluate(&model.initial)?;
+        let representative = plan.projected.evaluate(&initial)?;
         let orders = candidates
             .iter()
             .map(|d| {
                 representative
                     .iter()
-                    .take(model.initial.len())
+                    .take(initial.len())
                     .map(|row| rectifier_margin(d, row))
                     .enumerate()
                     .find(|(_, m)| !m.is_zero())
@@ -60,41 +74,44 @@ impl Cache {
         // proved when the transfer was built.
         let y = representative.first()?;
         let (values, slopes) = round_outputs(ds, y)?;
-        if audit::ExactRows::new(&original, &model.initial, n)
+        if audit::ExactRows::new(&plan.original, &initial, n)
             .uncertified_row(&values)
             .is_some()
         {
             return None;
         }
-        let mut vertex = root.clone();
-        for left in controls {
-            vertex.left.clone_from(left);
-            let state = Dynamics::at(ds, n, sample, Some(&vertex)).initial;
-            let series = plan.evaluate(&state)?;
+        for point in controls {
+            let mut input = point.coordinates.clone();
+            input.push(point.weight.clone());
+            let state: Vec<_> = plan
+                .history
+                .iter()
+                .map(|f| f.scaled_numerator(&plan.history_scale, &input))
+                .collect();
+            let weight = &point.weight * &plan.history_scale;
+            let mut vertex = plan.projected.vertex(&state, &weight)?;
+            for (form, &reference) in plan.outputs.iter().zip(values.iter().chain(&slopes)) {
+                let value = vertex.round(form)?;
+                if (value - reference).abs()
+                    > 128. * f64::EPSILON * value.abs().max(reference.abs()).max(1.)
+                {
+                    return None;
+                }
+            }
             // Lower orders are exact equalities at every vertex. The first
             // decisive order uses a strict outward lower bound. These linear
             // tests prove the same statements for every convex combination.
-            for (d, &k) in candidates.iter().zip(&orders) {
-                for i in 0..k {
-                    if series
-                        .get(i)
-                        .is_some_and(|y| !rectifier_margin(d, y).is_zero())
+            for order in 0..=orders.iter().copied().max().unwrap_or(0) {
+                for (form, &decisive) in plan.margins.iter().zip(&orders) {
+                    if (order < decisive && !vertex.is_zero(form))
+                        || (order == decisive && vertex.round(form)?.next_down() <= 0.)
                     {
                         return None;
                     }
                 }
-                if enclosure(&rectifier_margin(d, series.get(k)?))?.lo <= 0. {
-                    return None;
+                if orders.iter().any(|&k| k > order) {
+                    vertex.advance();
                 }
-            }
-            let (v, s) = round_outputs(ds, series.first()?)?;
-            if !v
-                .iter()
-                .chain(&s)
-                .zip(values.iter().chain(&slopes))
-                .all(|(&a, &b)| (a - b).abs() <= 128. * f64::EPSILON * a.abs().max(b.abs()).max(1.))
-            {
-                return None;
             }
         }
         let winding_slopes = if crate::solver::cutsets::requires_coordinates(ds, n) {
@@ -113,17 +130,13 @@ impl Cache {
     }
 }
 
-fn build(
-    ds: &[Device],
-    n: usize,
-    nodes: usize,
-    sample: Sample,
-    model: &Dynamics,
-    original: &[Row],
-) -> Option<series::ProjectedPlan> {
+fn build(ds: &[Device], n: usize, nodes: usize, sample: Sample, root: &Root) -> Option<Plan> {
     if !transformer::pure_gauge(ds, nodes) {
         return None;
     }
+    let model = Dynamics::at(ds, n, sample, Some(root));
+    let mut original = vec![zero(n + model.initial.len()); n];
+    assemble_exact(&mut original, ds, sample, Some(&model));
     let roots = transformer::gauge_components(ds, nodes);
     if ds.iter().any(|d| {
         switch_sign(d).is_some()
@@ -133,7 +146,7 @@ fn build(
         return None;
     }
     let coordinates = Coordinates::build(ds, n);
-    let projection = coordinates.projection(ds, original, sample)?;
+    let projection = coordinates.projection(ds, &original, sample)?;
     let d = model.initial.len();
     let enclosed = projection
         .square
@@ -159,23 +172,77 @@ fn build(
         .take(n)
         .map(|row| Some(row?[n..].iter().map(|x| -x).collect()))
         .collect::<Option<Vec<_>>>()?;
-    series::ProjectedPlan::build(original, outputs, &model.derivative)
+    let projected = series::ProjectedPlan::build(&original, outputs, &model.derivative)?;
+    let rows = projected.outputs();
+    let width = rows.first()?.len();
+    let form = |f: &dyn Fn(&Row) -> Q| {
+        Form::new(
+            &(0..width)
+                .map(|j| {
+                    let column = rows.iter().map(|r| r[j].clone()).collect();
+                    f(&column)
+                })
+                .collect(),
+        )
+    };
+    let mut unit = zero(n + 1);
+    unit[n] = Q::one();
+    let mut history = vec![Form::new(&unit)];
+    let mut output_forms: Vec<_> = rows.iter().map(Form::new).collect();
+    for (d, s) in ds.iter().filter_map(|d| d.storage().map(|s| (d, s))) {
+        let mut row = zero(n + 1);
+        match s.variable {
+            Variable::Current => row[d.branch()] = Q::one(),
+            Variable::Voltage => {
+                if let Some(p) = d.p {
+                    row[p] += Q::one();
+                }
+                if let Some(n) = d.n {
+                    row[n] -= Q::one();
+                }
+                row[d.branch()] -= Q::raw(d.series_resistance);
+            }
+        }
+        history.push(Form::new(&row));
+        output_forms.push(form(&|row| slope(d, s, row)));
+    }
+    if history.len() != model.initial.len() {
+        return None;
+    }
+    let history_scale = history
+        .iter()
+        .fold(BigInt::one(), |d, f| d.lcm(f.denominator()));
+    let margins = ds
+        .iter()
+        .filter(|d| switch_sign(d).is_some())
+        .map(|d| form(&|row| rectifier_margin(d, row)))
+        .collect();
+    Some(Plan {
+        original,
+        projected,
+        history,
+        history_scale,
+        margins,
+        outputs: output_forms,
+    })
 }
 
-fn round_outputs(ds: &[Device], y: &[Q]) -> Option<(Vec<f64>, Vec<f64>)> {
-    let round = |v: &Q| v.to_f64().filter(|v| v.is_finite());
+fn slope(d: &Device, s: crate::solver::constitutive::Storage, y: &Row) -> Q {
     let nodes = |j: Node| j.map_or_else(Q::zero, |j| y[j].clone());
+    let conjugate = match s.variable {
+        Variable::Current => nodes(d.p) - nodes(d.n),
+        Variable::Voltage => y[d.branch()].clone(),
+    };
+    conjugate / Q::raw(s.scale)
+}
+
+fn round_outputs(ds: &[Device], y: &Row) -> Option<(Vec<f64>, Vec<f64>)> {
+    let round = |v: &Q| v.to_f64().filter(|v| v.is_finite());
     let values = y.iter().map(round).collect::<Option<Vec<_>>>()?;
     let slopes = ds
         .iter()
         .filter_map(|d| d.storage().map(|s| (d, s)))
-        .map(|(d, s)| {
-            let conjugate = match s.variable {
-                Variable::Current => nodes(d.p) - nodes(d.n),
-                Variable::Voltage => y[d.branch()].clone(),
-            };
-            round(&(conjugate / Q::raw(s.scale)))
-        })
+        .map(|(d, s)| round(&slope(d, s, y)))
         .collect::<Option<Vec<_>>>()?;
     Some((values, slopes))
 }

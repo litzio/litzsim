@@ -3,7 +3,9 @@
 //! affine. Cramer's rule bounds each polynomial degree by the storage count.
 use super::*;
 use crate::solver::right_limit::instant::TrapezoidalInstant;
+use crate::solver::right_limit::series::{HomogeneousPoint, integer_coordinates};
 use crate::solver::{ROOT_TIME_TOLERANCE, audit, cutsets::winding};
+use num_bigint::BigInt;
 #[path = "root_certificate.rs"]
 mod root_certificate;
 pub(in crate::solver) use root_certificate::Cache as RootCache;
@@ -107,6 +109,75 @@ fn remainder(mut p: Row, modulus: &[Q]) -> Row {
         trim(&mut p);
     }
     p
+}
+
+/// Reduce every output by the same modulus. Only the high powers need a
+/// division; the resulting linear map is shared by the denominator, node
+/// voltages, currents, and event margins.
+struct EventProjection {
+    degree: usize,
+    powers: Vec<Vec<BigInt>>,
+    denominator: BigInt,
+}
+
+impl EventProjection {
+    fn new(modulus: &[Q], width: usize) -> Self {
+        use crate::solver::right_limit::series::integer_coordinates;
+        use num_integer::Integer;
+
+        let degree = modulus.len() - 1;
+        let mut powers = Vec::new();
+        let mut denominator = BigInt::one();
+        // The number of excess powers is bounded by the storage order.
+        for power in degree..width {
+            let mut monomial = vec![Q::zero(); power + 1];
+            monomial[power] = Q::one();
+            let (integers, scale) = integer_coordinates(&remainder(monomial, modulus));
+            denominator = denominator.lcm(&scale);
+            powers.push((integers, scale));
+        }
+        let powers = powers
+            .into_iter()
+            .map(|(row, scale)| {
+                let gain = &denominator / scale;
+                row.into_iter().map(|c| c * &gain).collect()
+            })
+            .collect();
+        Self {
+            degree,
+            powers,
+            denominator,
+        }
+    }
+
+    fn apply(&self, poly: &[Q]) -> Row {
+        use crate::solver::right_limit::series::integer_coordinates;
+
+        if poly.len() <= self.degree {
+            let mut row = poly.to_vec();
+            trim(&mut row);
+            return row;
+        }
+        let (coefficients, scale) = integer_coordinates(poly);
+        let (low, high) = coefficients.split_at(self.degree);
+        let mut projected: Vec<_> = low.iter().map(|v| v * &self.denominator).collect();
+        for (value, power) in high.iter().zip(&self.powers).filter(|(v, _)| !v.is_zero()) {
+            for (sum, c) in projected
+                .iter_mut()
+                .zip(power)
+                .filter(|(_, c)| !c.is_zero())
+            {
+                *sum += value * c;
+            }
+        }
+        let denominator = scale * &self.denominator;
+        let mut row: Row = projected
+            .into_iter()
+            .map(|v| Q::new(v, denominator.clone()))
+            .collect();
+        trim(&mut row);
+        row
+    }
 }
 
 struct Response {
@@ -422,12 +493,22 @@ impl Margin {
 // root without rounding away correlations such as KCL across a cut. On
 // [lo, hi] each polynomial is a convex combination of its coefficients.
 fn bernstein(poly: &[Q], degree: usize, lo: &Q, hi: &Q) -> Row {
-    use crate::solver::right_limit::series::integer_coordinates;
-    use num_bigint::BigInt;
-
-    let (mut coefficients, denominator) = integer_coordinates(&poly[..poly.len().min(degree + 1)]);
-    coefficients.resize(degree + 1, BigInt::zero());
+    let (coefficients, denominator) = integer_coordinates(&poly[..poly.len().min(degree + 1)]);
     let (ends, endpoint_denominator) = integer_coordinates(&[lo.clone(), hi.clone()]);
+    let (b, scale) = bernstein_integers(coefficients, degree, &ends, &endpoint_denominator);
+    let denominator = denominator * scale;
+    b.into_iter()
+        .map(|value| Q::new(value, denominator.clone()))
+        .collect()
+}
+
+fn bernstein_integers(
+    mut coefficients: Vec<BigInt>,
+    degree: usize,
+    ends: &[BigInt],
+    endpoint_denominator: &BigInt,
+) -> (Vec<BigInt>, BigInt) {
+    coefficients.resize(degree + 1, BigInt::zero());
     let mut scale = BigInt::one();
     let mut b = vec![coefficients.pop().unwrap()];
     for j in (0..degree).rev() {
@@ -435,7 +516,7 @@ fn bernstein(poly: &[Q], degree: usize, lo: &Q, hi: &Q) -> Row {
         // At order d the common denominator is the input denominator
         // times endpoint_denominator^d * d!. The two products of each
         // Horner stage are therefore integral at this scale.
-        scale *= &endpoint_denominator * d;
+        scale *= endpoint_denominator * d;
         let c = &coefficients[j] * &scale;
         let mut next = vec![c; d + 1];
         for (i, v) in b.iter().enumerate() {
@@ -444,10 +525,57 @@ fn bernstein(poly: &[Q], degree: usize, lo: &Q, hi: &Q) -> Row {
         }
         b = next;
     }
-    let denominator = denominator * scale;
-    b.into_iter()
-        .map(|value| Q::new(value, denominator.clone()))
-        .collect()
+    (b, scale)
+}
+
+fn homogeneous_controls(
+    det: &Row,
+    outputs: &[Row],
+    degree: usize,
+    lo: &Q,
+    hi: &Q,
+    positive: bool,
+) -> Option<Vec<HomogeneousPoint>> {
+    // The polynomial denominator and the Bernstein scale cancel in every
+    // column, leaving one integer weight for each vertex.
+    let coefficients = det
+        .iter()
+        .chain(outputs.iter().flatten())
+        .cloned()
+        .collect::<Row>();
+    let (integers, _) = integer_coordinates(&coefficients);
+    let (ends, scale) = integer_coordinates(&[lo.clone(), hi.clone()]);
+    let mut start = det.len();
+    let weights = bernstein_integers(integers[..start].to_vec(), degree, &ends, &scale).0;
+    if weights
+        .iter()
+        .any(|w| w.is_zero() || w.is_positive() != positive)
+    {
+        return None;
+    }
+    let mut vertices: Vec<_> = weights
+        .into_iter()
+        .map(|weight| HomogeneousPoint {
+            weight: if positive { weight } else { -weight },
+            coordinates: Vec::with_capacity(outputs.len()),
+        })
+        .collect();
+    for row in outputs {
+        let values = bernstein_integers(
+            integers[start..start + row.len()].to_vec(),
+            degree,
+            &ends,
+            &scale,
+        )
+        .0;
+        start += row.len();
+        for (vertex, value) in vertices.iter_mut().zip(values) {
+            vertex
+                .coordinates
+                .push(if positive { value } else { -value });
+        }
+    }
+    Some(vertices)
 }
 
 // Search the first admissible-to-forbidden cell in time order. Bernstein
@@ -574,6 +702,7 @@ struct Isolated {
     exit: usize,
     simultaneous: Vec<usize>,
     controls: Vec<Row>,
+    homogeneous: Vec<HomogeneousPoint>,
     phase_controls: Vec<Vec<(f64, Q, Q)>>,
 }
 
@@ -744,6 +873,8 @@ fn recover_event(
     }
     // At an AC exit the branch equality fixes the shared source coordinate
     // sin = -dc/gain. At a DC exit use arithmetic modulo the exit polynomial.
+    let projection =
+        reduced_scale.map(|_| EventProjection::new(&m.dc, model.det.len().max(model.rows.len())));
     let project = |a: Row, b: Row| {
         if source_root {
             let mut out = convolution(&a, &m.gain);
@@ -754,6 +885,8 @@ fn recover_event(
             }
             trim(&mut out);
             out
+        } else if let Some(plan) = &projection {
+            plan.apply(&a)
         } else {
             remainder(a, &m.dc)
         }
@@ -1026,20 +1159,30 @@ fn recover_event(
             winding_slopes: vec![],
         };
         let mut controls = Vec::new();
+        let mut homogeneous = Vec::new();
         if l != r && !rounded.is_empty() {
             let degree = outputs.iter().map(Vec::len).chain([det.len()]).max()? - 1;
-            let weights = bernstein(&det, degree, &l, &r);
-            if weights.iter().any(|w| w.signum() != denom.signum()) {
-                continue;
-            }
-            let homogeneous: Vec<_> = outputs
-                .iter()
-                .map(|p| bernstein(p, degree, &l, &r))
-                .collect();
-            for (i, w) in weights.iter().enumerate() {
-                let state: Row = homogeneous.iter().map(|b| &b[i] / w).collect();
-                if state != root.left && controls.last() != Some(&state) {
-                    controls.push(state);
+            if reduced_scale.is_some() {
+                let Some(vertices) =
+                    homogeneous_controls(&det, &outputs, degree, &l, &r, denom.is_positive())
+                else {
+                    continue;
+                };
+                homogeneous = vertices;
+            } else {
+                let weights = bernstein(&det, degree, &l, &r);
+                if weights.iter().any(|w| w.signum() != denom.signum()) {
+                    continue;
+                }
+                let homogeneous: Vec<_> = outputs
+                    .iter()
+                    .map(|p| bernstein(p, degree, &l, &r))
+                    .collect();
+                for (i, w) in weights.iter().enumerate() {
+                    let state: Row = homogeneous.iter().map(|b| &b[i] / w).collect();
+                    if state != root.left && controls.last() != Some(&state) {
+                        controls.push(state);
+                    }
                 }
             }
         }
@@ -1054,6 +1197,7 @@ fn recover_event(
                 .map(|i| margins[i].0)
                 .collect(),
             controls,
+            homogeneous,
             phase_controls: vec![],
         });
     }
@@ -1226,6 +1370,7 @@ fn certify_restart(
         exit,
         simultaneous,
         controls,
+        homogeneous,
         phase_controls,
     } = isolated;
     let mut mode = ds.to_vec();
@@ -1275,12 +1420,12 @@ fn certify_restart(
             n,
             Sample::step(at, at),
             &root,
-            &controls,
+            &homogeneous,
             &mut work.event_limit,
         )
     {
         #[cfg(test)]
-        shadow::hull();
+        shadow::compare_controls(&mode, n, &root, &homogeneous, &solution);
         return Some(finish_restart(root, ds, &mode, solution));
     }
     let solution = solver
@@ -1318,6 +1463,13 @@ fn certify_restart(
     // interval procedure rather than treating a rational midpoint as a root.
     let within_roundoff =
         |a: f64, b: f64| (a - b).abs() <= 128. * f64::EPSILON * a.abs().max(b.abs()).max(1.);
+    let mut controls = controls;
+    for point in homogeneous {
+        let left = point.into_row();
+        if left != root.left && controls.last() != Some(&left) {
+            controls.push(left);
+        }
+    }
     for (index, left) in controls.into_iter().enumerate() {
         let mut vertex = root.clone();
         vertex.left = left;
@@ -1402,9 +1554,53 @@ mod shadow {
         }
     }
 
-    pub(super) fn hull() {
-        if COMPARED.get().is_some() {
-            HULL.set(HULL.get() + 1);
+    pub(super) fn compare_controls(
+        ds: &[Device],
+        n: usize,
+        root: &Root,
+        controls: &[HomogeneousPoint],
+        solution: &crate::solver::right_limit::instant::Solution,
+    ) {
+        if COMPARED.get().is_none() {
+            return;
+        }
+        HULL.set(HULL.get() + 1);
+        let mut cache = crate::solver::right_limit::Cache::default();
+        let sample = Sample::step(root.display_time, root.display_time);
+        let mut mode = ds.to_vec();
+        let mut vertex = root.clone();
+        for p in controls {
+            vertex.left = p
+                .coordinates
+                .iter()
+                .map(|v| Q::new(v.clone(), p.weight.clone()))
+                .collect();
+            mode.clone_from_slice(ds);
+            let limit = crate::solver::right_limit::instant::exact_solution(
+                &mut mode,
+                n,
+                sample,
+                Some(&vertex),
+                &mut 0,
+                &[],
+                Some(&mut cache),
+            )
+            .expect("exact restart at the same Bernstein control point");
+            assert!(
+                mode.iter()
+                    .zip(ds)
+                    .all(|(a, b)| a.conducting == b.conducting)
+            );
+            assert!(limit.sharing.is_empty());
+            assert!(
+                limit
+                    .values
+                    .iter()
+                    .chain(&limit.slopes)
+                    .zip(solution.values.iter().chain(&solution.slopes))
+                    .all(|(&a, &b)| (a - b).abs()
+                        <= 128. * f64::EPSILON * a.abs().max(b.abs()).max(1.))
+            );
         }
     }
 

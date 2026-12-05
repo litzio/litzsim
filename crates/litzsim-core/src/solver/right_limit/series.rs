@@ -297,6 +297,7 @@ pub(super) struct ProjectedPlan {
     transfer: Rc<Transfer>,
     free: Vec<usize>,
     constraints: Vec<Row>,
+    constraint_forms: Vec<Form>,
 }
 
 impl ProjectedPlan {
@@ -345,10 +346,12 @@ impl ProjectedPlan {
                 row
             })
             .collect::<Vec<_>>();
+        let constraints: Vec<_> = constraints.into_iter().flatten().collect();
         Some(Self {
             transfer: Rc::new(Transfer::new(&outputs, &derivative)),
             free,
-            constraints: constraints.into_iter().flatten().collect(),
+            constraint_forms: constraints.iter().map(Form::new).collect(),
+            constraints,
         })
     }
 
@@ -364,6 +367,58 @@ impl ProjectedPlan {
             Rc::clone(&self.transfer),
             &self.free.iter().map(|&j| state[j].clone()).collect(),
         ))
+    }
+
+    pub(super) fn outputs(&self) -> &[Row] {
+        &self.transfer.outputs
+    }
+
+    pub(super) fn vertex(&self, state: &[BigInt], weight: &BigInt) -> Option<Vertex<'_>> {
+        if self.constraint_forms.iter().any(|f| !f.is_zero_at(state)) {
+            return None;
+        }
+        Some(Vertex {
+            transfer: &self.transfer,
+            state: (
+                self.free.iter().map(|&j| state[j].clone()).collect(),
+                weight.clone(),
+            ),
+        })
+    }
+}
+
+pub(super) struct Vertex<'a> {
+    transfer: &'a Transfer,
+    state: (Vec<BigInt>, BigInt),
+}
+
+/// Coordinates in original output order with a common positive weight.
+pub(in crate::solver) struct HomogeneousPoint {
+    pub(in crate::solver) coordinates: Vec<BigInt>,
+    pub(in crate::solver) weight: BigInt,
+}
+
+impl HomogeneousPoint {
+    pub(in crate::solver) fn into_row(self) -> Row {
+        self.coordinates
+            .into_iter()
+            .map(|v| Q::new(v, self.weight.clone()))
+            .collect()
+    }
+}
+
+impl Vertex<'_> {
+    pub(super) fn advance(&mut self) {
+        self.transfer.advance(&mut self.state);
+    }
+
+    pub(super) fn round(&self, form: &Form) -> Option<f64> {
+        form.round(&self.state.0, &self.state.1)
+            .filter(|v| v.is_finite())
+    }
+
+    pub(super) fn is_zero(&self, form: &Form) -> bool {
+        form.is_zero_at(&self.state.0)
     }
 }
 
@@ -597,6 +652,15 @@ impl Form {
 
     fn apply(&self, coordinates: &[BigInt]) -> BigInt {
         self.terms.iter().map(|(i, a)| a * &coordinates[*i]).sum()
+    }
+
+    /// Apply the form with an output scale divisible by its denominator.
+    pub(super) fn scaled_numerator(&self, scale: &BigInt, coordinates: &[BigInt]) -> BigInt {
+        self.apply(coordinates) * (scale / &self.denominator)
+    }
+
+    pub(super) fn denominator(&self) -> &BigInt {
+        &self.denominator
     }
 
     pub(in crate::solver) fn is_zero_at(&self, coordinates: &[BigInt]) -> bool {
