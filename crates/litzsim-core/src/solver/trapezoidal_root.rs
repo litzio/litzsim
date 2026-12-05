@@ -367,18 +367,32 @@ impl Margin {
 // root without rounding away correlations such as KCL across a cut. On
 // [lo, hi] each polynomial is a convex combination of its coefficients.
 fn bernstein(poly: &[Q], degree: usize, lo: &Q, hi: &Q) -> Row {
-    let mut b = vec![poly.get(degree).cloned().unwrap_or_default()];
+    use crate::solver::right_limit::series::integer_coordinates;
+    use num_bigint::BigInt;
+
+    let (mut coefficients, denominator) = integer_coordinates(&poly[..poly.len().min(degree + 1)]);
+    coefficients.resize(degree + 1, BigInt::zero());
+    let (ends, endpoint_denominator) = integer_coordinates(&[lo.clone(), hi.clone()]);
+    let mut scale = BigInt::one();
+    let mut b = vec![coefficients.pop().unwrap()];
     for j in (0..degree).rev() {
         let d = b.len();
-        let c = poly.get(j).cloned().unwrap_or_default();
+        // At order d the common denominator is the input denominator
+        // times endpoint_denominator^d * d!. The two products of each
+        // Horner stage are therefore integral at this scale.
+        scale *= &endpoint_denominator * d;
+        let c = &coefficients[j] * &scale;
         let mut next = vec![c; d + 1];
         for (i, v) in b.iter().enumerate() {
-            next[i] += v * lo * q((d - i) as f64) / q(d as f64);
-            next[i + 1] += v * hi * q((i + 1) as f64) / q(d as f64);
+            next[i] += v * &ends[0] * (d - i);
+            next[i + 1] += v * &ends[1] * (i + 1);
         }
         b = next;
     }
-    b
+    let denominator = denominator * scale;
+    b.into_iter()
+        .map(|value| Q::new(value, denominator.clone()))
+        .collect()
 }
 
 // Search the first admissible-to-forbidden cell in time order. Bernstein

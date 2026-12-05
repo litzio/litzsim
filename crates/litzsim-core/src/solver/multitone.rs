@@ -3,7 +3,10 @@
 //! remaining excitation box and the Bernstein controls in elapsed time enclose
 //! the left state, all source quadratures and the instantaneous restart.
 use super::*;
+use crate::solver::right_limit::series::integer_coordinates;
 use crate::solver::{dependent::Reduction, rectifiers, tie_cut};
+use num_bigint::BigInt;
+use num_integer::Integer;
 
 type Polynomial = Row;
 type Form = Vec<Polynomial>;
@@ -102,7 +105,78 @@ struct InterpolationPoint {
     point: (usize, usize),
     coefficients: Vec<Row>,
     weights: Row,
-    negative_inverse: Vec<Row>,
+    basis_weights: Vec<BigInt>,
+    negative_adjugate: Vec<Vec<(usize, BigInt)>>,
+    denominator: BigInt,
+}
+
+impl InterpolationPoint {
+    fn numerators(&self, rhs: &[BigInt], needed: Option<&[bool]>) -> Vec<BigInt> {
+        self.negative_adjugate
+            .iter()
+            .enumerate()
+            .map(|(j, row)| {
+                if needed.is_none_or(|needs| needs[j]) {
+                    row.iter().map(|(i, a)| a * &rhs[*i]).sum()
+                } else {
+                    BigInt::zero()
+                }
+            })
+            .collect()
+    }
+}
+
+/// Accumulate the outer products of Lagrange coefficients and sample
+/// responses with a common positive denominator. Reduce each output
+/// coefficient only once, after all sampled responses have contributed.
+struct InterpolationSum {
+    rows: Vec<Vec<BigInt>>,
+    denominator: BigInt,
+}
+
+impl InterpolationSum {
+    fn add(&mut self, weights: &[BigInt], mut values: Vec<BigInt>, denominator: BigInt) {
+        let common = self.denominator.lcm(&denominator);
+        if common != self.denominator {
+            let scale = &common / &self.denominator;
+            for out in self.rows.iter_mut().flatten().filter(|v| !v.is_zero()) {
+                *out *= &scale;
+            }
+        }
+        if common != denominator {
+            let scale = &common / denominator;
+            for value in values.iter_mut().filter(|v| !v.is_zero()) {
+                *value *= &scale;
+            }
+        }
+        self.denominator = common;
+        for (row, weight) in self.rows.iter_mut().zip(weights) {
+            for (out, value) in row
+                .iter_mut()
+                .zip(&values)
+                .filter(|(_, value)| !value.is_zero())
+            {
+                *out += weight * value;
+            }
+        }
+    }
+
+    fn finish(self) -> Vec<Row> {
+        self.rows
+            .into_iter()
+            .map(|row| {
+                row.into_iter()
+                    .map(|v| {
+                        if v.is_zero() {
+                            Q::zero()
+                        } else {
+                            Q::new(v, self.denominator.clone())
+                        }
+                    })
+                    .collect()
+            })
+            .collect()
+    }
 }
 
 impl PencilCache {
@@ -128,27 +202,46 @@ impl PencilCache {
             return None;
         }
         work.exact_solves += 1;
-        let mut basis = vec![None; 2 * n];
-        for (i, row) in matrix.iter().enumerate() {
-            let mut augmented = row[..n].to_vec();
-            augmented.resize(2 * n, Q::zero());
-            augmented[n + i] = -Q::one();
-            if insert(&mut basis, augmented)? >= n {
-                return None;
-            }
-        }
+        let augmented = matrix
+            .iter()
+            .enumerate()
+            .map(|(i, row)| {
+                let mut augmented = row[..n].to_vec();
+                augmented.resize(2 * n, Q::zero());
+                augmented[n + i] = -Q::one();
+                augmented
+            })
+            .collect();
+        let basis = crate::solver::right_limit::reduce(augmented, 2 * n);
+        let weights = departure::basis(k, count);
+        let (basis_weights, basis_denominator) = integer_coordinates(&weights);
+        // The interpolated numerator uses det(A) * x. Cancel the
+        // inverse's determinant here, once for the unchanged matrix.
+        let adjugate: Row = basis
+            .into_iter()
+            .take(n)
+            .collect::<Option<Vec<_>>>()?
+            .into_iter()
+            .flat_map(|r| r.into_iter().skip(n).map(|v| v * &determinant))
+            .collect();
+        let (adjugate, adjugate_denominator) = integer_coordinates(&adjugate);
+        let mut adjugate = adjugate.into_iter();
         let entry = InterpolationPoint {
             point: key,
             coefficients: matrix.iter().map(|row| row[..n].to_vec()).collect(),
-            weights: departure::basis(k, count)
-                .into_iter()
-                .map(|w| w * &determinant)
+            weights: weights.iter().map(|w| w * &determinant).collect(),
+            basis_weights,
+            negative_adjugate: (0..n)
+                .map(|_| {
+                    adjugate
+                        .by_ref()
+                        .take(n)
+                        .enumerate()
+                        .filter(|(_, v)| !v.is_zero())
+                        .collect()
+                })
                 .collect(),
-            negative_inverse: basis
-                .into_iter()
-                .take(n)
-                .map(|row| row.map(|r| r[n..].to_vec()))
-                .collect::<Option<_>>()?,
+            denominator: adjugate_denominator * basis_denominator,
         };
         if self.0.len() == 24 {
             self.0.remove(0);
@@ -188,7 +281,12 @@ impl Pencil {
             - if differentiated { reduction.rank() } else { 0 };
         let excitations = 1 + 2 * tones.len();
         let mut det = vec![Q::zero(); count];
-        let mut columns = vec![vec![vec![Q::zero(); n]; count]; excitations];
+        let mut columns: Vec<_> = (0..excitations)
+            .map(|_| InterpolationSum {
+                rows: vec![vec![BigInt::zero(); n]; count],
+                denominator: BigInt::one(),
+            })
+            .collect();
         for k in 1..=count {
             let sample = Sample::step(k as f64, 0.);
             work.pencil_assemblies += 1;
@@ -290,31 +388,23 @@ impl Pencil {
                 if matrix.iter().all(|r| r[n].is_zero()) {
                     continue;
                 }
-                let x = if let Some(point) = point {
+                if let Some(point) = point {
                     let rhs: Row = matrix.iter().map(|r| r[n].clone()).collect();
-                    point
-                        .negative_inverse
-                        .iter()
-                        .enumerate()
-                        .map(|(j, row)| {
-                            if columns_needed.is_none_or(|needs| needs[j]) {
-                                crate::solver::right_limit::dot(row, &rhs)
-                            } else {
-                                Q::zero()
-                            }
-                        })
-                        .collect()
+                    let (rhs, denominator) = integer_coordinates(&rhs);
+                    column.add(
+                        &point.basis_weights,
+                        point.numerators(&rhs, columns_needed),
+                        &point.denominator * denominator,
+                    );
                 } else {
                     work.exact_solves += 1;
-                    solve(matrix.clone())?
-                };
-                for (row, w) in column.iter_mut().zip(weights) {
-                    for (out, v) in row.iter_mut().zip(&x) {
-                        *out += w * v;
-                    }
+                    let (values, value_denominator) = integer_coordinates(&solve(matrix.clone())?);
+                    let (weights, weight_denominator) = integer_coordinates(weights);
+                    column.add(&weights, values, value_denominator * weight_denominator);
                 }
             }
         }
+        let mut columns: Vec<_> = columns.into_iter().map(InterpolationSum::finish).collect();
         let rank = det.iter().position(|v| !v.is_zero())?;
         let common = (0..rank)
             .take_while(|&k| columns.iter().all(|c| c[k].iter().all(Zero::is_zero)))
@@ -1774,12 +1864,19 @@ mod tests {
             let expected = solve(rows.clone()).unwrap();
             let point = cache.point(&rows, 1, 3, &mut work).unwrap();
             let rhs = [rows[0][2].clone(), rows[1][2].clone()];
-            let reconstructed: Row = point
-                .negative_inverse
-                .iter()
-                .map(|r| crate::solver::right_limit::dot(r, &rhs))
-                .collect();
-            assert_eq!(reconstructed, expected);
+            let (coordinates, denominator) = integer_coordinates(&rhs);
+            let mut sum = InterpolationSum {
+                rows: vec![vec![BigInt::zero(); 2]; 3],
+                denominator: BigInt::one(),
+            };
+            sum.add(
+                &point.basis_weights,
+                point.numerators(&coordinates, None),
+                &point.denominator * denominator,
+            );
+            for (row, weight) in sum.finish().into_iter().zip(&point.weights) {
+                assert_eq!(row, expected.iter().map(|v| v * weight).collect::<Row>());
+            }
             assert_eq!(work.exact_solves, builds);
         }
     }
