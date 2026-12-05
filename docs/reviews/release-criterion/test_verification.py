@@ -13,11 +13,32 @@ import unittest
 from unittest.mock import patch
 
 from byte_diff import compare, first_wave_difference
+from event_clusters import compare_clusters, trace_clusters
 from main_baseline import CLI_NAME, baseline, build_settings, cache_lock, use_baseline
 from verification import METHODS, ROOT, check_l1, collect, deterministic_audit, fixtures, inputs, variants
 
 
 class VerificationTests(unittest.TestCase):
+    def test_contact_clusters_keep_final_directions_and_first_time(self):
+        with TemporaryDirectory() as directory:
+            trace = Path(directory) / "switch-gate.trace"
+            first = 46e-9
+            simultaneous = [(first, {("QBh", "mode"): 1, ("QAl", "mode"): 1})]
+            for gap_ps, count, first_branch in [(0.005, 1, "QBh"), (5, 2, "QBh"), (243, 2, "QAl")]:
+                with self.subTest(gap_ps=gap_ps):
+                    intermediate = {"QAl": 0, "QBh": 0}
+                    intermediate[first_branch] = 1
+                    trace.write_text(
+                        "0,QAl:0:0,QBh:0:0\n"
+                        f"{first},QAl:0:{intermediate['QAl']},QBh:0:{intermediate['QBh']}\n"
+                        f"{first + gap_ps * 1e-12},QAl:0:1,QBh:0:1\n",
+                        encoding="utf-8",
+                    )
+                    groups = trace_clusters(trace)
+                    self.assertEqual(len(groups), count)
+                    self.assertEqual(compare_clusters(groups, simultaneous),
+                                     (True, 0.) if count == 1 else (False, None))
+
     def test_suites_keep_registered_conditions_and_inject_both_methods(self):
         regression = inputs("regression")
         examples = list((ROOT / "examples").glob("*.litzsim"))

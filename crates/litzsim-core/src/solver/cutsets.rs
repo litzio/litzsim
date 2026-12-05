@@ -10,6 +10,7 @@ pub(super) fn winding(d: &Device<'_>) -> bool {
     d.storage().is_some_and(|s| s.variable == Variable::Current)
 }
 
+#[derive(Clone)]
 pub(super) struct Cuts {
     pub columns: Vec<usize>,
     pub rows: Vec<Option<Row>>,

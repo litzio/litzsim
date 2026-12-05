@@ -3,6 +3,7 @@ import unittest
 import numpy as np
 
 from compare_cllc import event_sequence
+from event_clusters import compare_clusters
 from run_cllc import cli_contact
 
 
@@ -30,14 +31,18 @@ class CllcEventsTest(unittest.TestCase):
                for device in ("Al", "Bh")]
         flip = {"leftRail": 1, "rightRail": -1, "time_s": 51e-9}
         original = event_sequence({"zvs": zvs, "receiverRailTransitions": [flip]})
-        self.assertEqual(list(map(len, original)), [2, 1])
-        self.assertNotEqual(original, event_sequence({
+        self.assertEqual([len(changes) for _, changes in original], [2, 2])
+        self.assertFalse(compare_clusters(original, event_sequence({
             "zvs": zvs, "receiverRailTransitions": [{**flip, "time_s": 49e-9}],
-        }))
-        self.assertNotEqual(original, event_sequence({
+        }))[0])
+        self.assertFalse(compare_clusters(original, event_sequence({
             "zvs": [zvs[0], {**zvs[1], "contact_s": 50.5e-9}],
             "receiverRailTransitions": [flip],
-        }))
+        }))[0])
+        self.assertEqual(compare_clusters(original, event_sequence({
+            "zvs": [zvs[0], {**zvs[1], "contact_s": 50e-9 + 0.005e-12}],
+            "receiverRailTransitions": [flip],
+        })), (True, 0.))
 
 
 if __name__ == "__main__":

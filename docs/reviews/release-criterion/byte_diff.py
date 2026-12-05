@@ -5,6 +5,7 @@ from itertools import zip_longest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from event_clusters import compare_clusters, trace_clusters
 from main_baseline import use_baseline
 from verification import (METHODS, cli_path, collect, digest, file_digest, input_hashes, inputs,
                           main_inputs, require_inputs, variants, write_report)
@@ -93,6 +94,13 @@ def compare(args, baseline_cli, cache, work):
             if not trace_match:
                 result["firstTraceDifference"] = first_trace_difference(
                     main_work / "switch-gate.trace", head_work / "switch-gate.trace")
+                main_events = trace_clusters(main_work / "switch-gate.trace")
+                head_events = trace_clusters(head_work / "switch-gate.trace")
+                matched, difference = compare_clusters(head_events, main_events)
+                result["eventClusters"] = {
+                    "baselineCount": len(main_events), "headCount": len(head_events),
+                    "sequenceMatches": matched, "maximumTimeDifference_s": difference,
+                }
         print(f"{name}: {'match' if result['match'] else 'different'}", flush=True)
         if "firstWaveDifference" in result:
             print(f"  first waveform difference: {result['firstWaveDifference']}", flush=True)

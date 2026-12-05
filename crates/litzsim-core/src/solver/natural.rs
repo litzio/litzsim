@@ -713,9 +713,20 @@ impl<'a> Natural<'a> {
                 && self.work.remainder.timed(|work| {
                     let mut search =
                         audit::Search::new(audit.as_mut(), audit::Phase::accepted(sample));
-                    let fast = self
-                        .ahead
-                        .try_event_step(devices, sample, Some(&root), &mut search);
+                    let fast = if super::has_transformer(devices) {
+                        // A clear DC prefix above covers the remainder.
+                        self.dc_sweep.is_some()
+                            && next <= end
+                            && self.ahead.try_reflected_step(
+                                devices,
+                                sample,
+                                Some(&root),
+                                &mut search,
+                            )
+                    } else {
+                        self.ahead
+                            .try_event_step(devices, sample, Some(&root), &mut search)
+                    };
                     if !fast {
                         search.discard();
                     }
@@ -1365,12 +1376,12 @@ impl<'a> Natural<'a> {
         ) {
             return Ok(false);
         }
-        let cached = if !self.trapezoidal && origin.is_none() {
+        let cached = if (!self.trapezoidal && origin.is_none()) || super::has_transformer(ds) {
             self.root_models.driven_interval(
                 ds,
                 size,
                 sample,
-                None,
+                origin,
                 None,
                 &mut self.work.root_search,
             )
@@ -1856,6 +1867,13 @@ impl<'a> Natural<'a> {
         let reduced = (!groups.is_empty()).then(|| rectifiers::reduce(devices, &groups));
         let mode = reduced.as_deref().unwrap_or(devices);
         system.winding_solution = None;
+        if groups.is_empty()
+            && super::has_transformer(mode)
+            && system.try_reflected_step(mode, sample, None, &mut search)
+        {
+            system.rectifiers = Some(groups);
+            return Frozen::Strict;
+        }
         let coupled = super::cutsets::requires_coordinates(devices, system.rhs.len());
         search.choices(mode);
         search.f64_iteration();

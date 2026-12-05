@@ -30,6 +30,19 @@ pub(super) fn fix_pencil_gauges(ds: &[Device], matrix: &mut [Row]) {
         .filter_map(|d| d.branch)
         .min()
         .unwrap_or(matrix.len());
+    let roots = gauge_components(ds, nodes);
+    for (i, row) in matrix[..nodes].iter_mut().enumerate() {
+        if roots[i] != roots[nodes] {
+            for (j, coefficient) in row[..nodes].iter_mut().enumerate() {
+                if roots[i] == roots[j] {
+                    *coefficient += Q::one();
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn gauge_components(ds: &[Device], nodes: usize) -> Vec<usize> {
     let sample = Sample::step(1.0, 0.0);
     let mut components: Vec<_> = (0..=nodes).collect();
     let mut join = |p: Node, n: Node| {
@@ -45,18 +58,9 @@ pub(super) fn fix_pencil_gauges(ds: &[Device], matrix: &mut [Row]) {
             join(p2, n2);
         }
     }
-    let roots: Vec<_> = (0..=nodes)
+    (0..=nodes)
         .map(|j| component_root(&mut components, j))
-        .collect();
-    for (i, row) in matrix[..nodes].iter_mut().enumerate() {
-        if roots[i] != roots[nodes] {
-            for (j, coefficient) in row[..nodes].iter_mut().enumerate() {
-                if roots[i] == roots[j] {
-                    *coefficient += Q::one();
-                }
-            }
-        }
-    }
+        .collect()
 }
 
 /// Compare the rank increment of the transformer rows with and without held
