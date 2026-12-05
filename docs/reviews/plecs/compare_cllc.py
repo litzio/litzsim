@@ -11,6 +11,10 @@ from run_cllc import STEPS_NS, STOP, store
 SCALES = {"primaryPeak_A": 20, "primaryRms_A": 20, "secondaryRms_A": 20,
           "magnetizingPeak_A": 20, "chargePower_W": 4000}
 MAX_EDGE_BRACKET_S = 1e-15
+EVENT_FIELDS = (
+    ("zvs", ("gate_s", "device"), "contact_s"),
+    ("receiverRailTransitions", ("leftRail", "rightRail"), "time_s"),
+)
 
 
 def reference_events(path):
@@ -54,6 +58,21 @@ def reference_events(path):
     return {"zvs": zvs, "receiverRailTransitions": receiver}
 
 
+def event_sequence(solution):
+    events = sorted(
+        (entry[coordinate], (key, *(entry[label] for label in labels)))
+        for key, labels, coordinate in EVENT_FIELDS
+        for entry in solution[key]
+        if entry.get(coordinate) is not None
+    )
+    groups = []
+    for time, label in events:
+        if not groups or time - groups[-1][0] > MAX_EDGE_BRACKET_S:
+            groups.append((time, []))
+        groups[-1][1].append(label)
+    return [sorted(labels) for _, labels in groups]
+
+
 def score(actual, reference, fraction=1):
     if actual.get("error"):
         return {"passed": False, "error": actual["error"]}
@@ -61,11 +80,8 @@ def score(actual, reference, fraction=1):
               (0.01 * max(abs(reference[name]), scale if abs(reference[name]) < 0.01 * scale else 0))
               for name, scale in SCALES.items()}
     event_errors = []
-    matched = True
-    for key, labels, coordinate in (
-        ("zvs", ("gate_s", "device"), "contact_s"),
-        ("receiverRailTransitions", ("leftRail", "rightRail"), "time_s"),
-    ):
+    matched = event_sequence(actual) == event_sequence(reference)
+    for key, labels, coordinate in EVENT_FIELDS:
         a, b = actual[key], reference[key]
         if len(a) != len(b):
             matched = False
@@ -77,7 +93,8 @@ def score(actual, reference, fraction=1):
                 continue
             event_errors.append(abs(left[coordinate] - right[coordinate]) * 1e9)
     zvs = len(actual["zvs"]) == 8 and all(
-        entry.get("gateMinusBodyOn") and abs(entry["gateMinus_V"]) <= 4e-6 for entry in actual["zvs"]
+        entry.get("contact_s") is not None and entry.get("gateMinusBodyOn")
+        and abs(entry["gateMinus_V"]) <= 4e-6 for entry in actual["zvs"]
     )
     max_event_ns = max(event_errors, default=None)
     passed = (actual["settled"] and actual["chargePower_W"] > 0 and matched and zvs
