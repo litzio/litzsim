@@ -418,7 +418,7 @@ impl TrapezoidalInstant {
         n: usize,
         sample: Sample,
         root: &crate::solver::commutation::Root,
-        controls: &[Row],
+        controls: &[super::series::HomogeneousPoint],
         work: &mut crate::solver::audit::Work,
     ) -> Option<Solution> {
         work.timed(|w| {
@@ -726,7 +726,7 @@ impl TrapezoidalInstant {
     }
 }
 
-fn exact_solution(
+pub(in crate::solver) fn exact_solution(
     devices: &mut [Device<'_>],
     n: usize,
     sample: Sample,

@@ -491,6 +491,7 @@ impl Cache {
             exit,
             simultaneous: vec![],
             controls: vec![],
+            homogeneous: vec![],
             phase_controls: vec![],
         }))
     }
