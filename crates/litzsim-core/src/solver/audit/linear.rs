@@ -53,7 +53,7 @@ pub(super) struct Linear {
     pub(super) retain_pending_max: bool,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(in crate::solver) struct FloatRows {
     ends: Vec<usize>,
     terms: Vec<(usize, f64)>,
@@ -72,6 +72,10 @@ impl FloatRows {
             result.rhs.push(-row[n].to_f64()?);
         }
         Some(result)
+    }
+
+    pub(in crate::solver) fn set_rhs(&mut self, row: usize, rhs: f64) {
+        self.rhs[row] = rhs;
     }
 
     pub(in crate::solver) fn snapshot(&mut self, matrix: &[Vec<f64>], rhs: &[f64]) {
