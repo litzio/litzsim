@@ -632,13 +632,15 @@ impl<'a> Natural<'a> {
         let (next, end) = driven_witness
             .filter(|&t| time < t && t < next)
             .map_or((next, end), |t| (t, t));
-        let pencil = (self.trapezoidal
-            || self.reflected
-            || driven_witness.is_some()
-            || self.driven_sweep.is_some() && matches!(self.arrival, Arrival::Events))
-            && self.dynamic;
-        let resumed = matches!(self.arrival, Arrival::Events) && !switching && !pencil;
-        let origin = if pencil && matches!(self.arrival, Arrival::Events) {
+        let continuing = matches!(self.arrival, Arrival::Events);
+        let pencil = self.dynamic
+            && (self.trapezoidal
+                || self.reflected
+                || driven_witness.is_some()
+                || continuing && self.driven_sweep.is_some())
+            || continuing && self.events.last().is_some_and(Root::has_phase_history);
+        let resumed = continuing && !switching && !pencil;
+        let origin = if pencil && continuing {
             self.events.pop()
         } else {
             None
@@ -812,7 +814,7 @@ impl<'a> Natural<'a> {
                     // event certificate leaves the transition undetermined.
                     let root = self.events.pop().unwrap();
                     self.events.clear();
-                    if self.driven_sweep.is_some() {
+                    if self.driven_sweep.is_some() && (self.dynamic || other.is_err()) {
                         if self.certify_driven_remainder(
                             devices,
                             system,
@@ -942,6 +944,7 @@ impl<'a> Natural<'a> {
                                 if let Some(commutation::DrivenInterval::ExitBefore {
                                     witness, ..
                                 }) = verdict
+                                    && self.dynamic
                                     && plan.time < witness
                                     && witness < next
                                 {
@@ -1081,6 +1084,7 @@ impl<'a> Natural<'a> {
                 }
                 Ok(Some(_)) => {
                     if !interval_certified
+                        && self.dynamic
                         && self.driven_sweep.is_some()
                         && self.certify_driven_remainder(
                             devices, system, time, next, end, None, &mut plan,
@@ -1248,6 +1252,7 @@ impl<'a> Natural<'a> {
         self.driven_bracket = None;
         self.prepared = None;
         if let Some(witness) = witness
+            && self.dynamic
             && plan.time < witness
             && witness < next
         {

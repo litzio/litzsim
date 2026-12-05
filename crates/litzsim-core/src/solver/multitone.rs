@@ -592,6 +592,56 @@ impl Trial {
     // time. Keep 2*pi enclosed tightly enough to resolve cancellation at a
     // tangent contact. The bounds below are consecutive 30-place decimals.
     fn rate(&self, form: &Form, l: &Q, r: &Q, domain: &[Bounds], second: bool) -> Bounds {
+        if let [a, b] = self.tones.as_slice()
+            && a.origin.is_some() == b.origin.is_some()
+            && !self.stamp
+            && form.iter().all(|p| p.len() <= 1)
+        {
+            // Keep the correlated phase difference when two source terms
+            // almost cancel. Apply the derivative to their exact frequency
+            // coefficients before bounding the sum and the difference.
+            let coefficient = |j: usize| form[j].first().cloned().unwrap_or_default();
+            let rate_coefficients = |tone: &Tone, f: &Q, j: usize| {
+                let (mut s, mut c) = (coefficient(j), coefficient(j + 1));
+                if let Some((sin, cos)) = &tone.origin {
+                    (s, c) = (&s * cos - &c * sin, &s * sin + &c * cos);
+                }
+                if second {
+                    (-s * f * f, -c * f * f)
+                } else {
+                    (-c * f, s * f)
+                }
+            };
+            let (f, g) = (q(a.f), q(b.f));
+            let (sa, ca) = rate_coefficients(a, &f, 1);
+            let (sb, cb) = rate_coefficients(b, &g, 3);
+            let start = if a.origin.is_some() {
+                Q::zero()
+            } else {
+                self.start.clone()
+            };
+            let quadratures = |frequency: &Q| {
+                let phase = (&start + (l + r) / q(2.)) * frequency;
+                let spread = (r - l) * q(3.5) * frequency.abs();
+                [phase.clone(), phase + q(0.25)].map(|t| {
+                    let (lo, hi) = sin_range(&t, 96);
+                    (lo - &spread, hi + &spread)
+                })
+            };
+            let [s, c] = quadratures(&f);
+            let [mean_s, mean_c] = quadratures(&((&f + &g) / q(2.)));
+            let [difference, _] = quadratures(&((&g - &f) / q(2.)));
+            let scale = |v: Q, bounds| product((v.clone(), v), bounds);
+            let common = add(scale(sa + &sb, s), scale(ca + &cb, c));
+            let beat = add(scale(q(2.) * sb, mean_c), scale(-q(2.) * cb, mean_s));
+            let omega = tau_bounds();
+            let multiplier = if second {
+                product(omega.clone(), omega)
+            } else {
+                omega
+            };
+            return product(add(common, product(difference, beat)), multiplier);
+        }
         let dp = |p: &Row| bounds(&derivative(p), l, r);
         let ddp = |p: &Row| bounds(&derivative(&derivative(p)), l, r);
         let mut out = if second { ddp(&form[0]) } else { dp(&form[0]) };
@@ -1411,15 +1461,29 @@ pub(super) fn event(
             value(&m[a], &estimate)
                 .abs()
                 .cmp(&value(&m[b], &estimate).abs())
-        })?;
-    let det = convolution(&model.det, &m[pivot]);
+        });
+    if pivot.is_none() && m[1..].iter().any(|p| !p.is_empty()) {
+        return None;
+    }
+    // Some rectifier margins do not depend on the driven coordinates even
+    // when those coordinates appear in other rows. Reduce each coefficient
+    // modulo the exit polynomial, as in the DC root path, and keep all phase
+    // enclosures for the other outputs.
+    let project_rows = |form: &Form| match pivot {
+        Some(pivot) => project(form, &m, pivot),
+        None => form.iter().map(|p| remainder(p.clone(), &m[0])).collect(),
+    };
+    let det = match pivot {
+        Some(pivot) => convolution(&model.det, &m[pivot]),
+        None => remainder(model.det.clone(), &m[0]),
+    };
     let mut outputs: Vec<_> = (0..n)
-        .map(|i| project(&model.form(|r| r[i].clone()), &m, pivot))
+        .map(|i| project_rows(&model.form(|r| r[i].clone())))
         .collect();
     for j in 1..m.len() {
         let mut phase = vec![vec![]; m.len()];
         phase[j] = model.det.clone();
-        outputs.push(project(&phase, &m, pivot));
+        outputs.push(project_rows(&phase));
     }
     // Enclose the elapsed time and every independent phase on that same
     // bracket. Physical zeros implied by the exit are polynomial zeros.
@@ -1532,7 +1596,9 @@ pub(super) fn event(
         let center: Row = box_.iter().map(midpoint).collect();
         let axes: Vec<_> = (1..box_.len())
             .filter(|&k| {
-                k != pivot && box_[k].0 != box_[k].1 && outputs.iter().any(|f| !f[k].is_empty())
+                Some(k) != pivot
+                    && box_[k].0 != box_[k].1
+                    && outputs.iter().any(|f| !f[k].is_empty())
             })
             .collect();
         let mut vertices = vec![center.clone()];
