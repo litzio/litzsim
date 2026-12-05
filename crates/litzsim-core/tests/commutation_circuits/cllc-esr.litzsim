@@ -1,0 +1,351 @@
+{
+  "layout": {},
+  "nets": {
+    "N": [
+      "CmpN.out",
+      "QAl.g",
+      "QBh.g"
+    ],
+    "P": [
+      "CmpP.out",
+      "QAh.g",
+      "QBl.g"
+    ],
+    "battery": [
+      "Bat.p",
+      "Ibat.n"
+    ],
+    "bn": [
+      "Bat.n",
+      "DnA.a",
+      "DnB.a"
+    ],
+    "bp": [
+      "Ibat.p",
+      "DAp.k",
+      "DBp.k"
+    ],
+    "bus": [
+      "Bus.p",
+      "QAh.d",
+      "VdsAh.p",
+      "CAh.p",
+      "QBh.d",
+      "VdsBh.p",
+      "CBh.p"
+    ],
+    "carrierN": [
+      "CarrierN.out",
+      "CmpN.plus"
+    ],
+    "carrierP": [
+      "CarrierP.out",
+      "CmpP.plus"
+    ],
+    "g": [
+      "G.ref",
+      "Bus.n",
+      "Dal.p",
+      "VdsAl.n",
+      "CAl.n",
+      "Dbl.p",
+      "VdsBl.n",
+      "CBl.n"
+    ],
+    "legA": [
+      "I1.p",
+      "Dah.p",
+      "VdsAh.n",
+      "CAh.n",
+      "QAl.d",
+      "VdsAl.p",
+      "CAl.p"
+    ],
+    "legB": [
+      "Lm.n",
+      "Dbh.p",
+      "VdsBh.n",
+      "CBh.n",
+      "QBl.d",
+      "VdsBl.p",
+      "CBl.p",
+      "T1.n1"
+    ],
+    "primaryC": [
+      "I1.n",
+      "Cr1.p"
+    ],
+    "primaryDot": [
+      "L1.n",
+      "Lm.p",
+      "T1.p1"
+    ],
+    "primaryL": [
+      "Cr1.n",
+      "L1.p"
+    ],
+    "qAh": [
+      "QAh.s",
+      "Dah.n"
+    ],
+    "qAl": [
+      "QAl.s",
+      "Dal.n"
+    ],
+    "qBh": [
+      "QBh.s",
+      "Dbh.n"
+    ],
+    "qBl": [
+      "QBl.s",
+      "Dbl.n"
+    ],
+    "recA": [
+      "Cr2.p",
+      "DAp.a",
+      "DnA.k",
+      "Vab.p"
+    ],
+    "recB": [
+      "DBp.a",
+      "DnB.k",
+      "Vab.n",
+      "T1.n2"
+    ],
+    "secondaryDot": [
+      "L2.n",
+      "T1.p2"
+    ],
+    "secondaryL": [
+      "Cr2.n",
+      "L2.p"
+    ],
+    "threshold": [
+      "Threshold.out",
+      "CmpP.minus",
+      "CmpN.minus"
+    ]
+  },
+  "parts": {
+    "Bat": {
+      "parameters": {
+        "internalResistance_ohm": 0.0,
+        "voltage_V": 400.0
+      },
+      "type": "dc"
+    },
+    "Bus": {
+      "parameters": {
+        "internalResistance_ohm": 0.0,
+        "voltage_V": 400.0
+      },
+      "type": "dc"
+    },
+    "CAh": {
+      "parameters": {
+        "capacitance_F": 1e-09,
+        "esr_ohm": 1.0,
+        "initialVoltage_V": 0.0
+      },
+      "type": "capacitor"
+    },
+    "CAl": {
+      "parameters": {
+        "capacitance_F": 1e-09,
+        "esr_ohm": 1.0,
+        "initialVoltage_V": 400.0
+      },
+      "type": "capacitor"
+    },
+    "CBh": {
+      "parameters": {
+        "capacitance_F": 1e-09,
+        "esr_ohm": 1.0,
+        "initialVoltage_V": 400.0
+      },
+      "type": "capacitor"
+    },
+    "CBl": {
+      "parameters": {
+        "capacitance_F": 1e-09,
+        "esr_ohm": 1.0,
+        "initialVoltage_V": 0.0
+      },
+      "type": "capacitor"
+    },
+    "CarrierN": {
+      "parameters": {
+        "amplitude_pp": 1.0,
+        "frequency_Hz": 100000.0,
+        "offset": 0.0,
+        "phase": 0.24,
+        "waveform": 0
+      },
+      "type": "carrier"
+    },
+    "CarrierP": {
+      "parameters": {
+        "amplitude_pp": 1.0,
+        "frequency_Hz": 100000.0,
+        "offset": 0.0,
+        "phase": 0.74,
+        "waveform": 0
+      },
+      "type": "carrier"
+    },
+    "CmpN": {
+      "parameters": {},
+      "type": "comparator"
+    },
+    "CmpP": {
+      "parameters": {},
+      "type": "comparator"
+    },
+    "Cr1": {
+      "parameters": {
+        "capacitance_F": 4e-07,
+        "esr_ohm": 0.6,
+        "initialVoltage_V": 58.493183586271
+      },
+      "type": "capacitor"
+    },
+    "Cr2": {
+      "parameters": {
+        "capacitance_F": 4e-07,
+        "esr_ohm": 0.6,
+        "initialVoltage_V": -54.819811031377
+      },
+      "type": "capacitor"
+    },
+    "DAp": {
+      "parameters": {},
+      "record": {
+        "current": true
+      },
+      "type": "diode"
+    },
+    "DBp": {
+      "parameters": {},
+      "record": {
+        "current": true
+      },
+      "type": "diode"
+    },
+    "Dah": {
+      "parameters": {},
+      "type": "ammeter"
+    },
+    "Dal": {
+      "parameters": {},
+      "type": "ammeter"
+    },
+    "Dbh": {
+      "parameters": {},
+      "type": "ammeter"
+    },
+    "Dbl": {
+      "parameters": {},
+      "type": "ammeter"
+    },
+    "DnA": {
+      "parameters": {},
+      "record": {
+        "current": true
+      },
+      "type": "diode"
+    },
+    "DnB": {
+      "parameters": {},
+      "record": {
+        "current": true
+      },
+      "type": "diode"
+    },
+    "G": {
+      "parameters": {},
+      "type": "ground"
+    },
+    "I1": {
+      "parameters": {},
+      "type": "ammeter"
+    },
+    "Ibat": {
+      "parameters": {},
+      "type": "ammeter"
+    },
+    "L1": {
+      "parameters": {
+        "inductance_H": 1e-05,
+        "initialCurrent_A": 17.428330529811
+      },
+      "type": "inductor"
+    },
+    "L2": {
+      "parameters": {
+        "inductance_H": 1e-05,
+        "initialCurrent_A": -7.7303281266845
+      },
+      "type": "inductor"
+    },
+    "Lm": {
+      "parameters": {
+        "inductance_H": 0.0001,
+        "initialCurrent_A": 8.83907705571711
+      },
+      "type": "inductor"
+    },
+    "QAh": {
+      "parameters": {},
+      "type": "nmos"
+    },
+    "QAl": {
+      "parameters": {},
+      "type": "nmos"
+    },
+    "QBh": {
+      "parameters": {},
+      "type": "nmos"
+    },
+    "QBl": {
+      "parameters": {},
+      "type": "nmos"
+    },
+    "T1": {
+      "parameters": {
+        "turnsRatio": 0.9
+      },
+      "type": "idealTransformer"
+    },
+    "Threshold": {
+      "parameters": {
+        "value": 0.02
+      },
+      "type": "constant"
+    },
+    "Vab": {
+      "parameters": {},
+      "type": "voltmeter"
+    },
+    "VdsAh": {
+      "parameters": {},
+      "type": "voltmeter"
+    },
+    "VdsAl": {
+      "parameters": {},
+      "type": "voltmeter"
+    },
+    "VdsBh": {
+      "parameters": {},
+      "type": "voltmeter"
+    },
+    "VdsBl": {
+      "parameters": {},
+      "type": "voltmeter"
+    }
+  },
+  "simulation": {
+    "stopTime_s": 5.5e-08,
+    "timeStep_s": 1e-08
+  },
+  "version": 7
+}

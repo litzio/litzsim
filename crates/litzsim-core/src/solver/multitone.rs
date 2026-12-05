@@ -1643,6 +1643,7 @@ pub(super) fn event(
         return Some(Isolated {
             root,
             exit,
+            simultaneous: vec![],
             controls,
             phase_controls,
         });

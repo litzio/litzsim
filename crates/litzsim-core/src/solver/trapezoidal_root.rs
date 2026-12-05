@@ -381,6 +381,33 @@ fn bernstein(poly: &[Q], degree: usize, lo: &Q, hi: &Q) -> Row {
     b
 }
 
+// Search the first admissible-to-forbidden cell in time order. Bernstein
+// coefficients enclose the polynomial and their differences enclose its
+// derivative, even when a whole-step Horner bound loses cancellations.
+fn dc_exit_cell(poly: &[Q], end: &Q, work: &mut Work) -> Option<Option<(Q, Q)>> {
+    let mut pending = vec![(Q::zero(), end.clone())];
+    while let Some((lo, hi)) = pending.pop() {
+        let b = bernstein(poly, poly.len().saturating_sub(1), &lo, &hi);
+        if b.iter().all(|c| !c.is_negative()) {
+            continue;
+        }
+        if b[0].is_negative() {
+            return None;
+        }
+        if b.last()?.is_negative() && b.windows(2).all(|w| w[0] > w[1]) {
+            return Some(Some((lo, hi)));
+        }
+        if &hi - &lo <= q(ROOT_TIME_TOLERANCE) {
+            return None;
+        }
+        work.interval_subdivisions += 1;
+        let mid = (&lo + &hi) / q(2.);
+        pending.push((mid.clone(), hi));
+        pending.push((lo, mid));
+    }
+    Some(None)
+}
+
 /// Certify a DC trial interval, or give an upper witness for its first exit.
 /// The prefix before the witness box is admissible. Inside that box every
 /// margin is either nonnegative or strictly decreasing, so a sign bracket
@@ -476,6 +503,7 @@ pub(in crate::solver) fn dc_prefix(
 struct Isolated {
     root: Root,
     exit: usize,
+    simultaneous: Vec<usize>,
     controls: Vec<Row>,
     phase_controls: Vec<Vec<(f64, Q, Q)>>,
 }
@@ -564,6 +592,8 @@ fn event(
     );
     let mut first = None;
     let mut first_h = f64::INFINITY;
+    let mut exiting = Vec::new();
+    let mut common_upper = end.clone();
     for (index, (j, m)) in margins.iter_mut().enumerate() {
         while m.dc.first().is_some_and(Zero::is_zero) && m.gain[0].is_zero() {
             m.dc.remove(0);
@@ -571,8 +601,16 @@ fn event(
         }
         trim(&mut m.dc);
         trim(&mut m.gain);
-        if m.exit(&end, phase.as_ref())? {
-            let (mut l, mut r) = (0., float(&end));
+        let cell = match m.exit(&end, phase.as_ref()) {
+            Some(true) => Some((Q::zero(), end.clone())),
+            Some(false) => None,
+            None if phase.is_none() => dc_exit_cell(&m.dc, &end, work)?,
+            None => return None,
+        };
+        if let Some((lower, upper)) = cell {
+            exiting.push(index);
+            common_upper = common_upper.min(upper.clone());
+            let (mut l, mut r) = (float(&lower), float(&upper));
             let dc: Vec<_> = m.dc.iter().map(float).collect();
             let g: Vec<_> = m.gain.iter().map(float).collect();
             for _ in 0..60 {
@@ -583,11 +621,11 @@ fn event(
             }
             if r < first_h {
                 first_h = r;
-                first = Some((index, *j));
+                first = Some((index, *j, lower));
             }
         }
     }
-    let (index, branch) = first?;
+    let (index, branch, lower) = first?;
     let m = &margins[index].1;
     let source_root = !m.gain.is_empty();
     if !source_root && phase.is_some() {
@@ -644,7 +682,15 @@ fn event(
         .iter()
         .map(|(_, v)| project(v.dc.clone(), v.gain.clone()))
         .collect();
-    let (mut l, mut r) = (Q::zero(), end.clone());
+    // Each exit cell proves its own prefix and strict descent. Keep the
+    // selected root inside their common upper bound so the sign test below
+    // cannot see a later recovery of any competing margin.
+    if lower >= common_upper
+        || (common_upper < end && m.sign(&common_upper, phase.as_ref())?.is_gt())
+    {
+        return None;
+    }
+    let (mut l, mut r) = (lower, common_upper);
     // Narrow from the approximation only after confirming both signs.
     let h = q(first_h);
     let width = &end * q(1e-9);
@@ -826,6 +872,13 @@ fn event(
         return Some(Isolated {
             root,
             exit: branch,
+            // In DC, a zero polynomial remainder proves equality at
+            // the same root, including at every Bernstein control state.
+            simultaneous: exiting
+                .into_iter()
+                .filter(|&i| frequency.is_none() && i != index && admissible[i].is_empty())
+                .map(|i| margins[i].0)
+                .collect(),
             controls,
             phase_controls: vec![],
         });
@@ -879,16 +932,46 @@ fn certify_restart(
     let Isolated {
         mut root,
         exit,
+        simultaneous,
         controls,
         phase_controls,
     } = isolated;
     let mut mode = ds.to_vec();
     mode[exit].conducting = !mode[exit].conducting;
+    for &branch in &simultaneous {
+        mode[branch].conducting = !mode[branch].conducting;
+    }
     // The projected rows preserve the event equality at every control
     // state and at the representative. Keep those coordinates together
     // through the right limit and remainder. Rounding the source and
     // storage separately can turn exact contact into a strict margin.
     let at = root.display_time;
+    if !simultaneous.is_empty() {
+        // A simultaneous exit can also release other voltage constraints.
+        // Use a short frozen trial to suggest labels, then certify the
+        // representative and all controls at h=0 with the usual solver.
+        let mut probe = mode.clone();
+        let sample = Sample {
+            h: ROOT_TIME_TOLERANCE,
+            ..Sample::step(at, at)
+        };
+        for _ in 0..4 {
+            let Some(values) = trial_from(&probe, n, sample, Some(&root)) else {
+                break;
+            };
+            let mut changed = false;
+            for d in probe.iter_mut().filter(|d| switch_sign(d).is_some()) {
+                if margin(d, &values).is_negative() {
+                    d.conducting = !d.conducting;
+                    changed = true;
+                }
+            }
+            if !changed {
+                mode = probe;
+                break;
+            }
+        }
+    }
     let solution = solver
         .restart(
             &mut mode,
