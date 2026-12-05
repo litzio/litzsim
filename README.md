@@ -120,7 +120,7 @@ $edited = & $cli apply buck.litzsim --expect $before.revision --ops ops.json | C
 
 [변압기 부하 예제](examples/ideal-transformer.litzsim)는 플러그인의 예제 목록에 포함됩니다. 플러그인에서 파일을 열고 실행하거나 `litzsim run examples/ideal-transformer.litzsim transformer.litzwave`로 실행합니다. `litzsim measure transformer.litzwave --channel VM1_V --channel AM1_A --from 0 --to 4e-6`로 2차의 8 V와 4 A를 확인할 수 있습니다. 회로 편집기의 [수동 소자]에서 이상 변압기를 배치하고, 속성에서 양수 권수비(1차 ÷ 2차)를 편집합니다. 두 권선의 점은 `p1`과 `p2` 쪽에 표시됩니다. 점 극성을 바꾸려면 해당 권선의 배선을 맞바꿉니다.
 
-[등록 CLLC 운전점](examples/reference/cllc.litzsim)도 CLI에서 2.5 ns 사다리꼴 스텝으로 20 µs까지 실행할 수 있습니다. 2차 탭에 저항 없는 순환 경로가 있어 가지 전류가 비유일하면 `nonUniqueCircuit`과 관련 소자 ID를 반환합니다.
+[등록 CLLC 운전점](examples/reference/cllc.litzsim)도 CLI에서 2.5 ns 사다리꼴 스텝으로 20 µs까지 실행할 수 있습니다. CLI의 `--audit`으로 후진 오일러 게이트 전환에서 저장량 연속성을 확인할 수 있습니다. [등록 CLLC 검증 기록](docs/reviews/cllc-validation.md#후진-오일러-게이트-에지-저장량-309)을 참고하세요. 2차 탭에 저항 없는 순환 경로가 있어 가지 전류가 비유일하면 `nonUniqueCircuit`과 관련 소자 ID를 반환합니다.
 
 `simulation.integrationMethod`를 생략하면 사다리꼴(`"trapezoidal"`)로 해석합니다. 후진 오일러는 `"backwardEuler"`로 지정합니다. 다른 값은 필드 이름이 포함된 오류로 거절합니다. `inspect --json`은 적용되는 값을 `document.simulation.integrationMethod`에 표시합니다. 기존 회로의 적분법을 바꾸려면 `apply`에 `[{"op":"setSimulation","key":"integrationMethod","value":"backwardEuler"}]`를 넘깁니다. 플러그인에서는 소자를 선택하지 않은 상태에서 **해석 설정 → 적분법**으로 바꿉니다.
 

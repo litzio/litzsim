@@ -18,7 +18,7 @@ pub enum Fixture {
     Series(f64),
     Forward,
     Floating(f64),
-    Cllc,
+    Cllc(IntegrationMethod),
     MissedZvs,
     MissedZvsTurnOn,
 }
@@ -157,12 +157,13 @@ impl Circuit {
 
 fn document(fixture: Fixture, h: f64, stop: f64) -> Circuit {
     use crate::reference::{cllc, coupled::*};
-    if matches!(fixture, Fixture::Cllc) {
+    if let Fixture::Cllc(method) = fixture {
         let mut doc: Value =
             serde_json::from_str(include_str!("../../../../examples/reference/cllc.litzsim"))
                 .unwrap();
         doc["simulation"]["timeStep_s"] = json!(h);
         doc["simulation"]["stopTime_s"] = json!(stop);
+        doc["simulation"]["integrationMethod"] = json!(method);
         return Circuit { doc };
     }
     let mut c = Circuit::new(h, stop);
@@ -251,7 +252,7 @@ fn document(fixture: Fixture, h: f64, stop: f64) -> Circuit {
             c.dc("BatteryMinus", "bn", "g", -cllc::BUS / 2., 0.);
             receiver(&mut c, "P2", "N2");
         }
-        Fixture::Cllc => unreachable!(),
+        Fixture::Cllc(_) => unreachable!(),
         Fixture::MissedZvs | Fixture::MissedZvsTurnOn => {
             missed_fixture(&mut c, matches!(fixture, Fixture::MissedZvsTurnOn))
         }
@@ -316,7 +317,7 @@ pub fn run(fixture: Fixture, h: f64, stop: f64) -> Result<Waveform, Error> {
         c.doc["simulation"]["integrationMethod"] = json!("backwardEuler");
     }
     let doc = Document::from_bytes(&serde_json::to_vec(&c.doc).unwrap()).unwrap();
-    let audit = matches!(fixture, Fixture::Cllc);
+    let audit = matches!(fixture, Fixture::Cllc(_));
     let mut progress = 0.;
     let (wave, warnings, _, report) = simulate_with_audit(&doc, audit, |at| {
         if audit && at >= progress {
@@ -325,8 +326,12 @@ pub fn run(fixture: Fixture, h: f64, stop: f64) -> Result<Waveform, Error> {
         }
         false
     })?;
-    if let Some(report) = report {
-        assert_audit(&report);
+    if audit {
+        assert_audit(report.as_ref().expect("CLLC audit"));
+    }
+    if let Some(report) =
+        report.filter(|_| matches!(fixture, Fixture::Cllc(IntegrationMethod::Trapezoidal)))
+    {
         assert_eq!(report.commutation.natural_events, 8);
         let column = wave
             .channels()
