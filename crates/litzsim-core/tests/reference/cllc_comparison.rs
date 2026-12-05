@@ -2,6 +2,7 @@
 use crate::acceptance::{passes, roundoff};
 use crate::reference::cllc::*;
 use crate::stage5::{Fixture, observe, run};
+use litzsim_core::solver::IntegrationMethod;
 
 #[test]
 fn floating_receiver_first_diagonal() {
@@ -65,11 +66,16 @@ fn floating_receiver_first_diagonal() {
 
 #[test]
 fn settled_charge_and_both_clamps_through_every_turn_on() {
+    // Include the first gate release at 5 µs in the same storage audit.
+    let stop = HALF + 10e-9;
+    let wave = run(Fixture::Cllc(IntegrationMethod::BackwardEuler), 10e-9, stop).unwrap();
+    crate::acceptance::assert_window(wave.rows().map(|row| row[0]), stop);
+
     let truth = settled();
     let floor = roundoff(8000 + 4 * 8 + 4096); // finest steps, event side rows, reference grid
     let compare = |h| {
         let rows = observe(
-            Fixture::Cllc,
+            Fixture::Cllc(IntegrationMethod::Trapezoidal),
             h,
             STOP,
             [
