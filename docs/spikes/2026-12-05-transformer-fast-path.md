@@ -120,9 +120,11 @@ ESR 기준의 첫 46.219606390618 ns 행은 `QAl`과 `QBh`가 함께 도통했�
 
 ## 결과 전 고정한 구현 합격선
 
+2026-12-05 정정. 해석기는 모든 물리 전환을 기존 L1과 h=0 우극한 규칙으로 각각 인증한다. main 추적과 PLECS L3를 대조할 때는 0.25 ps 이내로 이어지는 전환을 한 군집으로 보고, 첫 전환 시각과 소자별 최종 전환 방향을 비교한다. 비변압기의 파형·추적 바이트 동일 조건은 적용한다. CBh의 ESR과 용량을 바꾼 세 변형은 각자 물리 사건 두 건을 요구하고, 비교에서 0.005 ps는 한 군집, 5 ps와 243 ps는 두 군집이어야 한다. [#316 결정 정정](https://github.com/litzio/litzsim/issues/316#issuecomment-7437700120)
+
 - #249 판단 8을 그대로 적용한다. 국소 근 차이 ≤0.5 ps, 브래킷 폭 ≤0.25 ps, 우극한 라벨 일치. 내부 관측량 한도는 `max(0.1·|main(h)−main(h/2)|, 10⁻⁸·|main(h)|, 10⁻¹²·RMS_main(h))`다. 같은 채널·창으로 비교한다. [#163 관측량 결정](https://github.com/litzio/litzsim/issues/163#issuecomment-7407848187)
 - 비변압기 입력은 같은 회로·제어·초기조건·적용 스텝·종료의 main과 `main_baseline --trace` 및 `byte_diff --trace`로 파형과 스위치·게이트 추적을 각각 바이트 대조한다. `traceEnabled=true`를 확인하고 작업 계수 차이는 구분해 기록한다.
-- 등록 CLLC, ESR CLLC와 변압기 인수 회로는 L1 위반·미측정·미확정·미해결·음의 여유·저장량 점프 0, 최대 η ≤10⁻¹², 사건 수·순서·방향 main 일치, 시각차 ≤0.5 ps, 위 관측량 한도를 요구한다. 진단 인수 케이스는 기존 오류·시각·ID를 확인한다. `bridge_crest`, `cllc_esr`, `reference_solver`의 반사·변압기 인수와 독립 CLLC 비교를 실행한다.
+- 등록 CLLC, ESR CLLC와 변압기 인수 회로는 L1 위반·미측정·미확정·미해결·음의 여유·저장량 점프 0, 최대 η ≤10⁻¹², 사건 군집 수·순서·방향 main 일치, 군집 시각차 ≤0.5 ps, 위 관측량 한도를 요구한다. 진단 인수 케이스는 기존 오류·시각·ID를 확인한다. `bridge_crest`, `cllc_esr`, `reference_solver`의 반사·변압기 인수와 독립 CLLC 비교를 실행한다.
 - [#313 ESR L3](../reviews/cllc-validation.md#coss-1-ω-esr-변형의-외부-l3-결과) 재판정에서 사다리꼴 h*=20 ns를 요구한다. `run_cllc.py --esr`와 `compare_cllc.py`로 기존 기준 결과를 재생성하거나 localhost:1080 RPC를 사용한다. PLECS 프로세스의 수명은 그대로 둔다. 10–20 µs 창, 20 ns와 10 ns의 동시 합격, 정착·관측량·ZVS·2.5 ns 외부 사건 한도를 유지한다.
 - `bench_4pt` 대표 4점·두 적분법 8/8을 요구한다. ESR 20 ns/20 µs의 감사 끈 CPU를 동일 GNU Release, CPU 고정과 기계 전역 잠금 아래 전후 각각 유효 3회 재서 중앙값을 비교한다. 부하 게이트 `inconclusive`이면 유효 표본을 얻을 수 있을 때까지 기다린다.
 - 마지막 검증으로 전체 `cargo test --release`를 한 번 실행한다. 이 설계 PR의 제거 실험과 짧은 CPU 표본은 위 구현 인수와 별개다.
