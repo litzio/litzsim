@@ -13,6 +13,7 @@ pub(in crate::solver) struct DcSweep {
 
 struct Margins {
     stores: Vec<(usize, bool)>,
+    sources: Vec<usize>,
     input: Vec<Bound>,
     // Constant lower bound followed by nonzero storage/slope coefficients.
     forms: Vec<(f64, Vec<(usize, Bound)>)>,
@@ -92,7 +93,7 @@ impl DcSweep {
             .unwrap()
             .1
             .as_mut()
-            .is_some_and(|f| f.keeps(ds, origin, self.trapezoidal))
+            .is_some_and(|f| f.keeps(ds, sample, origin, self.trapezoidal))
     }
 }
 
@@ -113,11 +114,13 @@ impl Margins {
         } * Bound::raw(if trap { 0.5 } else { 1. });
         let mut stores = Vec::new();
         let mut rhs = Vec::new();
+        let mut sources = Vec::new();
         for (i, d) in ds.iter().enumerate() {
-            if matches!(d.kind, super::super::super::Kind::Sine(..)) {
-                return None;
-            }
             constitutive::assemble(&mut matrix, d, sample);
+            if matches!(d.kind, super::super::super::Kind::Sine(..)) {
+                matrix.rhs(d.branch(), Bound::default());
+                sources.push(i);
+            }
             if let Some(s) = d.storage() {
                 let k = d.branch();
                 let cut = s.variable == Variable::Current && cuts.contains(&k);
@@ -128,6 +131,7 @@ impl Margins {
                 rhs.push((k, if trap { slope } else { Bound::default() }));
             }
         }
+        rhs.extend(sources.iter().map(|&i| (ds[i].branch(), Bound::raw(1.))));
         for row in &mut matrix.0 {
             row.resize(n + 1 + rhs.len(), Bound::default());
         }
@@ -145,8 +149,23 @@ impl Margins {
             .map(|j| substitute::<true>(&matrix.0, j))
             .collect::<Result<Vec<_>, _>>()
             .ok()?;
+        let make_form = |evaluate: &dyn Fn(&[Bound]) -> Bound| {
+            let base = evaluate(&responses[0]);
+            let terms: Vec<_> = responses[1..]
+                .iter()
+                .enumerate()
+                .map(|(j, x)| (j, evaluate(x)))
+                .filter(|(_, b)| !b.zero())
+                .collect();
+            if !base.finite() || terms.iter().any(|(_, b)| !b.finite()) {
+                return None;
+            }
+            Some((base.lo, terms))
+        };
         let mut forms = Vec::new();
-        for (d, sign) in ds.iter().filter_map(|d| switch_sign(d).map(|s| (d, s))) {
+        let mut zeros = vec![false; ds.len()];
+        for (i, d) in ds.iter().enumerate() {
+            let Some(sign) = switch_sign(d) else { continue };
             let margin = |x: &[Bound]| {
                 let b = if d.conducting {
                     x[d.branch()]
@@ -155,27 +174,35 @@ impl Margins {
                 };
                 if sign > 0. { b } else { -b }
             };
-            let base = margin(&responses[0]);
-            let terms: Vec<_> = responses[1..]
-                .iter()
-                .enumerate()
-                .map(|(j, x)| (j, margin(x)))
-                .filter(|(_, b)| !b.zero())
-                .collect();
-            if !base.finite() || terms.iter().any(|(_, b)| !b.finite()) {
-                return None;
+            let form = make_form(&margin)?;
+            if !sources.is_empty() && responses.iter().all(|x| margin(x).zero()) {
+                zeros[i] = true;
+            } else {
+                forms.push(form);
             }
-            forms.push((base.lo, terms));
         }
-        let input = vec![Bound::default(); 2 * stores.len()];
+        if !sources.is_empty() {
+            let cuts = super::super::super::tie_cut::positive_step_cuts(ds, |i| zeros[i])?;
+            for cut in cuts {
+                forms.push(make_form(&|x| cut.bounded_gradient(x))?);
+            }
+        }
+        let input = vec![Bound::default(); 2 * stores.len() + sources.len()];
         Some(Self {
             stores,
+            sources,
             input,
             forms,
         })
     }
 
-    fn keeps(&mut self, ds: &[Device<'_>], origin: Option<&Root>, trap: bool) -> bool {
+    fn keeps(
+        &mut self,
+        ds: &[Device<'_>],
+        sample: Sample,
+        origin: Option<&Root>,
+        trap: bool,
+    ) -> bool {
         for (slots, &(i, cut)) in self.input.chunks_exact_mut(2).zip(&self.stores) {
             let d = &ds[i];
             let s = d.storage().unwrap();
@@ -204,6 +231,43 @@ impl Margins {
             slots[0] = state;
             slots[1] = slope;
         }
+        for (slot, &i) in self.input[2 * self.stores.len()..]
+            .iter_mut()
+            .zip(&self.sources)
+        {
+            let d = &ds[i];
+            let super::super::super::Kind::Sine(a, f) = d.kind else {
+                unreachable!();
+            };
+            let (center, radius) = if let Some(root) = origin {
+                let Some((v, c)) = root.source(d) else {
+                    return false;
+                };
+                let (Some(v), Some(c)) = (v.to_f64(), c.to_f64()) else {
+                    return false;
+                };
+                (
+                    Bound::enclosing(v),
+                    Bound::enclosing(v.abs()) + Bound::enclosing(c.abs()),
+                )
+            } else {
+                (phase(a, f, sample.time).0, Bound::raw(a.abs()))
+            };
+            let spread = (Bound::raw(std::f64::consts::TAU.next_up())
+                * Bound::raw(f.abs())
+                * Bound::raw(sample.h.next_up())
+                * radius)
+                .hi;
+            *slot = center
+                + Bound {
+                    value: 0.,
+                    lo: -spread,
+                    hi: spread,
+                };
+            if !slot.finite() {
+                return false;
+            }
+        }
         self.forms.iter().all(|(base, form)| {
             let mut lower = *base;
             for &(j, c) in form {
@@ -224,7 +288,7 @@ impl Margins {
                 }
                 lower = lower.next_down();
             }
-            lower >= 0.
+            lower >= 0. && (self.sources.is_empty() || lower > 0.)
         })
     }
 }

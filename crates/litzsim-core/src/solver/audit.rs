@@ -114,6 +114,9 @@ pub struct Commutation {
     pub same_mode_restarts: u64,
     /// Branches whose departure at a grid start differed from the accepted mode.
     pub grid_changes: u64,
+    /// Remainders certified from the first representable clock after an event.
+    #[serde(default)]
+    pub next_clock_certificates: u64,
     /// Intervals whose transition was quantized to their end.
     pub unresolved_intervals: Vec<UnresolvedInterval>,
     /// Positive endpoints accepted in binary64 with a margin inside the tie
@@ -786,6 +789,10 @@ impl Collector {
             c.changed_branches += changed as u64;
             c.endpoint_sign_events += 1;
         }
+    }
+
+    pub(super) fn next_clock_certificate(&mut self) {
+        self.commutation.next_clock_certificates += 1;
     }
 
     pub(super) fn unresolved(&mut self, start_s: f64, end_s: f64, changed_branches: usize) {

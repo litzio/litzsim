@@ -216,6 +216,11 @@ impl Cut {
         }
     }
 
+    pub(super) fn bounded_gradient(&self, x: &[Bound]) -> Bound {
+        let sum = self.nodes.iter().fold(Bound::raw(0.), |sum, &i| sum + x[i]);
+        if self.up { sum } else { -sum }
+    }
+
     pub(super) fn gradient<'a>(&self, voltage: impl Fn(usize) -> &'a Q) -> Q {
         let sum: Q = self.nodes.iter().map(|&i| voltage(i)).sum();
         if self.up { sum } else { -sum }

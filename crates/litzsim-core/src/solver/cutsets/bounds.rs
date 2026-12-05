@@ -216,7 +216,7 @@ pub(in crate::solver) struct SweepWorkspace {
 // through x^17 (sin) and x^16 (cos) on |x| <= 0.8 has remainder < 2e-17.
 // On this interval the absolute terms sum to < 2.3. The recurrence,
 // summation, reduced argument and rounded 2*pi cost < 64 eps in total.
-fn phase(a: f64, f: f64, t: f64) -> (Bound, Bound) {
+pub(in crate::solver) fn phase(a: f64, f: f64, t: f64) -> (Bound, Bound) {
     use std::f64::consts::TAU;
     let quarters = (4. * (f * t)).round();
     let x = TAU * f.mul_add(t, -0.25 * quarters);

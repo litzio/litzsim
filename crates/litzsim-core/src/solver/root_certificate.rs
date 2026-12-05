@@ -60,6 +60,89 @@ impl Cache {
         self.0.back()?.plan.as_ref()
     }
 
+    pub(in crate::solver) fn keeps_interval(
+        &mut self,
+        ds: &[Device],
+        n: usize,
+        sample: Sample,
+        origin: Option<&Root>,
+        work: &mut Work,
+    ) -> bool {
+        if !(sample.h > 0. && sample.h.is_finite()) {
+            return false;
+        }
+        let Some(plan) = self.plan(ds, n, work) else {
+            return false;
+        };
+        let length = sample.h.next_up();
+        let width = span(0., length);
+        let det = polynomial(&plan.det, width);
+        if !(det.finite() && det.lo > 0.) {
+            return false;
+        }
+        let Some(phases) =
+            Phases::enclosed(&plan.frequencies, sample.interval_start, length, ds, origin)
+        else {
+            return false;
+        };
+        let inputs: Option<Vec<_>> = plan
+            .inputs
+            .iter()
+            .map(|input| {
+                if let (Input::State(i), Some(root)) = (input, origin) {
+                    return root.storage(&ds[*i]).as_ref().map(enclosing);
+                }
+                Some(input.read(ds))
+            })
+            .collect();
+        let Some(inputs) = inputs.filter(|inputs| inputs.iter().all(|v| v.finite())) else {
+            return false;
+        };
+        // First bound the polynomial over the entire interval. Compute
+        // derivative jets only for margins this coarse check cannot prove.
+        let phase_bounds: Vec<_> = phases
+            .0
+            .iter()
+            .flat_map(|&(initial, rate)| {
+                let radius = initial.iter().fold(Bound::raw(0.), |sum, b| {
+                    sum + Bound::raw(b.lo.abs().max(b.hi.abs()))
+                });
+                let spread = span(-length, length) * rate * radius;
+                initial.map(|v| v + spread)
+            })
+            .collect();
+        let keeps = |form: &[Vec<Bound>]| {
+            let bound = form.iter().rev().fold(Bound::raw(0.), |acc, row| {
+                width * acc
+                    + row
+                        .iter()
+                        .zip(inputs.iter().chain(&phase_bounds))
+                        .fold(Bound::raw(0.), |sum, (&a, &b)| sum + a * b)
+            });
+            (bound.finite() && bound.lo > 0.) || bind(form, &inputs).keeps(&phases, length)
+        };
+        let exact = std::cell::OnceCell::new();
+        let keeps_from_event = |margin: &Transfer| {
+            let Some(root) = origin else {
+                return false;
+            };
+            let [_, slope, _] = margin.bind(&inputs).jet(&phases, width).0;
+            if !slope.finite() || slope.lo < 0. {
+                return false;
+            }
+            // An outward interval may lose an exact equality at h=0.
+            // Reuse the accepted event coordinates in that coefficient.
+            let initial = exact.get_or_init(|| plan.origin_inputs(ds, root));
+            initial
+                .as_ref()
+                .is_some_and(|x| !crate::solver::right_limit::dot(&margin.initial, x).is_negative())
+        };
+        plan.margins
+            .iter()
+            .all(|m| m.zero || keeps(&m.coefficients) || keeps_from_event(m))
+            && plan.cuts.iter().all(|(_, form)| keeps(form))
+    }
+
     pub(super) fn isolate(
         &mut self,
         ds: &[Device],
@@ -267,6 +350,8 @@ struct Transfer {
     tied: bool,
     // An exact zero for every history and phase input of this fixed mode.
     zero: bool,
+    // Exact zero-width coefficient for an event history.
+    initial: Row,
     // Power of h, then history inputs followed by the phase inputs.
     coefficients: Vec<Vec<Bound>>,
 }
@@ -311,6 +396,33 @@ fn exit_row(d: &Device, width: usize) -> Row {
 }
 
 impl Plan {
+    fn origin_inputs(&self, ds: &[Device], root: &Root) -> Option<Row> {
+        let mut inputs: Row = self
+            .inputs
+            .iter()
+            .map(|input| match *input {
+                Input::State(i) => root.storage(&ds[i]),
+                _ => {
+                    let b = input.read(ds);
+                    // Winding derivatives can have a wider enclosure than
+                    // a single binary64 value. Delegate that exact history.
+                    (b.lo == b.hi).then(|| q(b.value))
+                }
+            })
+            .collect::<Option<_>>()?;
+        for &frequency in &self.frequencies {
+            let d = ds
+                .iter()
+                .find(|d| matches!(d.kind, Kind::Sine(a,f) if a!=0. && f==frequency))?;
+            let Kind::Sine(a, _) = d.kind else {
+                unreachable!()
+            };
+            let (v, c) = root.source(d)?;
+            inputs.extend([v / q(a), c / q(a)]);
+        }
+        Some(inputs)
+    }
+
     fn build(ds: &[Device], n: usize, work: &mut Work) -> Option<Self> {
         let frequencies = frequencies(ds);
         let reduction = Reduction::build(ds, n);
@@ -482,6 +594,7 @@ impl Plan {
                     .iter()
                     .map(|r| r.iter().map(enclosing).collect())
                     .collect();
+                let initial = canonical[0].clone();
                 let surface = surfaces
                     .iter()
                     .position(|form| form == &canonical)
@@ -495,6 +608,7 @@ impl Plan {
                     surface,
                     tied: false,
                     zero,
+                    initial,
                     coefficients,
                 }
             })
@@ -771,6 +885,47 @@ fn span(lo: f64, hi: f64) -> Bound {
 struct Phases(Vec<([Bound; 2], Bound)>);
 
 impl Phases {
+    fn enclosed(
+        frequencies: &[f64],
+        time: f64,
+        length: f64,
+        ds: &[Device],
+        origin: Option<&Root>,
+    ) -> Option<Self> {
+        frequencies
+            .iter()
+            .map(|&f| {
+                let w = Bound::raw(f) * span(TAU.next_down(), TAU.next_up());
+                let advance = w * Bound::raw(length);
+                if !advance.finite() || advance.hi.abs().max(advance.lo.abs()) > 0.1 {
+                    return None;
+                }
+                let (s, c) = if let Some(root) = origin {
+                    let mut pair = None;
+                    for d in ds {
+                        if let Kind::Sine(a, frequency) = d.kind
+                            && a != 0.
+                            && frequency == f
+                        {
+                            let (v, c) = root.source(d)?;
+                            let candidate = (v / q(a), c / q(a));
+                            if pair.as_ref().is_some_and(|p| *p != candidate) {
+                                return None;
+                            }
+                            pair = Some(candidate);
+                        }
+                    }
+                    let (s, c) = pair?;
+                    (enclosing(&s), enclosing(&c))
+                } else {
+                    crate::solver::cutsets::bounds::phase(1., f, time)
+                };
+                Some(([s, c], w))
+            })
+            .collect::<Option<Vec<_>>>()
+            .map(Self)
+    }
+
     fn new(frequencies: &[f64], time: f64, length: &Q) -> Option<Self> {
         let mut phases = Vec::new();
         for &f in frequencies {

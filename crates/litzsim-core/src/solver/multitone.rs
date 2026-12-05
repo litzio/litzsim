@@ -188,21 +188,9 @@ impl Pencil {
                     determinant = departure::determinant(matrix.clone());
                     if determinant.is_zero() {
                         let mut normalized = matrix.clone();
-                        let nodes = ds.iter().filter_map(|d| d.branch).min().unwrap_or(n);
-                        for i in 0..nodes {
-                            if matrix.iter().all(|r| r[i].is_zero())
-                                && ds
-                                    .iter()
-                                    .all(|d| d.p != Some(i) && d.n != Some(i) || d.is_open_switch())
-                            {
-                                // Open branches impose zero current, so this KCL
-                                // is redundant for every step length and forcing.
-                                // Complete the determinant with the unit gauge;
-                                // solve the original rows for the same minimum-norm
-                                // representative as the other exact frozen trials.
-                                normalized[i][i] = Q::one();
-                            }
-                        }
+                        // Complete the determinant in the same minimum-norm
+                        // voltage gauge as the solve of the original rows.
+                        crate::solver::transformer::fix_pencil_gauges(ds, &mut normalized);
                         if normalized == matrix {
                             return None;
                         }
@@ -236,7 +224,7 @@ impl Pencil {
                                 matrix[d.branch()][n] = -q(a);
                             }
                         }
-                    } else {
+                    } else if differentiated {
                         reduction.forcing(
                             ds,
                             &mut matrix,
@@ -468,6 +456,36 @@ impl Trial {
         }
         Some(!self.sign(form, end)?.is_gt())
     }
+    fn keeps_between(&self, form: &Form, first: &Q, end: &Q, depth: u8) -> bool {
+        let domain = self.box_at(first, end, 96);
+        if evaluate(form, first, end, &domain).0.is_positive() {
+            return true;
+        }
+        let admissible = |h| self.sign(form, h).is_some_and(|sign| !sign.is_lt());
+        if !admissible(first) || !admissible(end) {
+            return false;
+        }
+        let rate = self.rate(form, first, end, &domain, false);
+        let curvature = self.rate(form, first, end, &domain, true);
+        if !rate.0.is_negative()
+            || !rate.1.is_positive()
+            || !curvature.1.is_positive()
+            || (!curvature.0.is_negative()
+                && !self
+                    .rate(form, first, first, &self.box_at(first, first, 160), false)
+                    .0
+                    .is_negative())
+        {
+            return true;
+        }
+        // Each child still describes partial steps from the original
+        // history, not a re-integration from its own lower bound.
+        let middle = (first + end) / q(2.);
+        depth > 0
+            && self.keeps_between(form, first, &middle, depth - 1)
+            && self.keeps_between(form, &middle, end, depth - 1)
+    }
+
     // Differentiate each polynomial times its oscillation at the same trial
     // time. Keep 2*pi enclosed tightly enough to resolve cancellation at a
     // tangent contact. The bounds below are consecutive 30-place decimals.
@@ -546,26 +564,84 @@ pub(in crate::solver) fn keeps_multitone_interval(
     origin: Option<&Root>,
     work: &mut Work,
 ) -> bool {
+    certify_driven_interval(ds, n, start, end, origin, false, work, None).is_some()
+}
+
+/// The result distinguishes an ordinary certificate from one whose first
+/// representable time follows an already committed exact event.
+pub(in crate::solver) fn certify_driven_interval(
+    ds: &[Device],
+    n: usize,
+    start: f64,
+    end: f64,
+    origin: Option<&Root>,
+    allow_clock_start: bool,
+    work: &mut Work,
+    cache: Option<&mut PencilCache>,
+) -> Option<bool> {
     work.timed(|w| {
-        let Some(trial) = Trial::new(ds, start, origin, super::frequencies(ds)) else {
-            return false;
-        };
-        let Some(model) = Pencil::build(ds, n, &trial.tones, origin, w) else {
-            return false;
-        };
-        let h = q(end) - q(start);
+        let mut trial = Trial::new(ds, start, origin, super::frequencies(ds))?;
+        let model = Pencil::assemble(ds, n, &trial.tones, origin, w, cache, None)?;
+        let event_time = origin
+            .and_then(|r| r.relative_start.map(|t| q(t) + &r.elapsed))
+            .unwrap_or_else(|| q(start));
+        let h = q(end) - &event_time;
+        if !h.is_positive() {
+            return None;
+        }
         let z = Q::zero();
-        if !bounds(&model.det, &z, &h).0.is_positive() {
-            return false;
+        let rank = model.det.iter().position(|c| !c.is_zero())?;
+        if !bounds(&model.det[rank..], &z, &h).0.is_positive() {
+            return None;
+        }
+        if rank > 0
+            && origin.is_none()
+            && let [tone] = trial.tones.as_mut_slice()
+        {
+            // Match the single-frequency exact pencil's accepted binary64
+            // source in a singular zero-width companion model.
+            for d in ds {
+                if let Kind::Sine(a, f) = d.kind
+                    && a != 0.
+                    && f == tone.f
+                {
+                    let pair = (
+                        q(crate::solver::sine_voltage(a, f, start)) / q(a),
+                        q(a * (TAU * start * f).cos()) / q(a),
+                    );
+                    if tone
+                        .origin
+                        .as_ref()
+                        .is_some_and(|previous| *previous != pair)
+                    {
+                        return None;
+                    }
+                    tone.origin = Some(pair);
+                }
+            }
         }
         let domain = trial.box_at(&z, &h, 96);
-        let Some((margins, _)) = model.margins(ds) else {
-            return false;
-        };
-        margins.into_iter().all(|(_, m)| {
+        let (margins, _) = model.margins(ds)?;
+        let mut from_next_clock = false;
+        for (_, m) in margins {
             let m = model.shape(&m).unwrap_or(m);
-            trial.exit(&m, &h, &domain) == Some(false)
-        })
+            if trial.exit(&m, &h, &domain) == Some(false) || trial.keeps_between(&m, &z, &h, 8) {
+                continue;
+            }
+            if !allow_clock_start {
+                return None;
+            }
+            let first = q(start.next_up()) - &event_time;
+            if !first.is_positive()
+                || first > h
+                || (trial.sign(&m, &first) != Some(std::cmp::Ordering::Greater)
+                    || !trial.keeps_between(&m, &first, &h, 8))
+            {
+                return None;
+            }
+            from_next_clock = true;
+        }
+        Some(from_next_clock)
     })
 }
 
