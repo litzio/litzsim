@@ -1101,6 +1101,7 @@ const NONLINEAR_SUBDIVISIONS: usize = 4;
 
 struct EdgeSearch<'a> {
     control: Control<'a>,
+    has_electrical_sensors: bool,
     devices: Vec<Device<'a>>,
     system: System,
     differences: Vec<f64>,
@@ -1111,6 +1112,7 @@ impl<'a> EdgeSearch<'a> {
     fn new(control: &Control<'a>, devices: &[Device<'a>], size: usize, step: f64) -> Self {
         Self {
             control: control.clone(),
+            has_electrical_sensors: control.has_electrical_sensors(),
             devices: devices.to_vec(),
             system: System {
                 comparator_trial: true,
@@ -1131,7 +1133,7 @@ impl<'a> EdgeSearch<'a> {
         audit: &mut Option<audit::Collector>,
     ) -> Result<(), Error> {
         self.control.reset_trial(control);
-        if !control.has_electrical_sensors() {
+        if !self.has_electrical_sensors {
             // An independent command can be located without imposing a
             // trial endpoint beyond an unprocessed physical commutation.
             return self.control.trial_differences(
