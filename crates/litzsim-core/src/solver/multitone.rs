@@ -1125,6 +1125,7 @@ pub(in crate::solver) fn keeps_multitone_interval(
 #[derive(Clone, Copy, PartialEq)]
 pub(in crate::solver) enum DrivenInterval {
     Clear,
+    AtClock,
     ExitBefore { upper: f64, witness: f64 },
 }
 

@@ -162,7 +162,7 @@ impl<'a> Natural<'a> {
             tie_series: Default::default(),
             use_event_rows_for_linear: false,
             root_trials: Default::default(),
-            root_models: Default::default(),
+            root_models: commutation::RootCache::new(step),
             dc_sweep: (dynamic && !forced)
                 .then(|| super::cutsets::bounds::DcSweep::new(devices, step, trapezoidal)),
             driven_sweep: (forced && (dynamic || frequency.is_none()))
@@ -818,7 +818,7 @@ impl<'a> Natural<'a> {
             if (kept || driven_witness.is_some())
                 && !interval_certified
                 && self.driven_sweep.is_some()
-                && let verdict = self.driven_interval(devices, system, time, end, Some(&root))
+                && let verdict = self.driven_interval(devices, system, time, end, Some(&root), None)
                 && verdict != Some(commutation::DrivenInterval::Clear)
             {
                 let end = match verdict {
@@ -964,8 +964,21 @@ impl<'a> Natural<'a> {
                     if contact || matches!(outcome, Frozen::Strict | Frozen::Recompute) {
                         if !interval_certified
                             && self.driven_sweep.is_some()
-                            && let verdict = self.driven_interval(devices, system, time, end, None)
-                            && verdict != Some(commutation::DrivenInterval::Clear)
+                            && let verdict = self.driven_interval(
+                                devices,
+                                system,
+                                time,
+                                end,
+                                None,
+                                contact.then_some(next),
+                            )
+                            && !matches!(
+                                verdict,
+                                Some(
+                                    commutation::DrivenInterval::Clear
+                                        | commutation::DrivenInterval::AtClock
+                                )
+                            )
                         {
                             let end = match verdict {
                                 Some(commutation::DrivenInterval::ExitBefore { upper, .. }) => {
@@ -1097,7 +1110,7 @@ impl<'a> Natural<'a> {
         if pencil {
             let end = if self.driven_sweep.is_some()
                 && let Some(commutation::DrivenInterval::ExitBefore { upper, .. }) =
-                    self.driven_interval(devices, system, time, end, None)
+                    self.driven_interval(devices, system, time, end, None, None)
             {
                 upper
             } else {
@@ -1177,6 +1190,7 @@ impl<'a> Natural<'a> {
         time: f64,
         end: f64,
         origin: Option<&Root>,
+        clock: Option<f64>,
     ) -> Option<commutation::DrivenInterval> {
         let sample = Sample::step(end, time);
         let sample = origin.map_or(sample, |root| root.relative_remainder(sample));
@@ -1186,16 +1200,27 @@ impl<'a> Natural<'a> {
             .as_mut()
             .unwrap()
             .keeps(devices, system, sample, origin)
-            || self.root_models.keeps_interval(
-                devices,
-                system.rhs.len(),
-                sample,
-                origin,
-                &mut self.work.root_search,
-            )
         {
             self.work.root_search.interval_fast_clears += 1;
             return Some(commutation::DrivenInterval::Clear);
+        }
+        if let Some(verdict) = self.root_models.driven_interval(
+            devices,
+            system.rhs.len(),
+            sample,
+            origin,
+            clock,
+            &mut self.work.root_search,
+        ) {
+            if matches!(
+                verdict,
+                commutation::DrivenInterval::Clear | commutation::DrivenInterval::AtClock
+            ) {
+                self.work.root_search.interval_fast_clears += 1;
+            } else {
+                self.work.root_search.interval_exact_delegations += 1;
+            }
+            return Some(verdict);
         }
         let verdict = commutation::certify_driven_interval(
             devices,
