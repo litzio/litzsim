@@ -1198,7 +1198,7 @@ Plecs {
       Type Resistor
       Name "RCAh"
       Show on
-      Position [50, 75]
+      Position [150, 85]
       Direction left
       Flipped off
       LabelPosition south
@@ -1212,7 +1212,7 @@ Plecs {
       Type Resistor
       Name "RCAl"
       Show on
-      Position [50, 75]
+      Position [150, 205]
       Direction left
       Flipped off
       LabelPosition south
@@ -1226,7 +1226,7 @@ Plecs {
       Type Resistor
       Name "RCBh"
       Show on
-      Position [50, 75]
+      Position [260, 85]
       Direction left
       Flipped off
       LabelPosition south
@@ -1240,7 +1240,7 @@ Plecs {
       Type Resistor
       Name "RCBl"
       Show on
-      Position [50, 75]
+      Position [260, 205]
       Direction left
       Flipped off
       LabelPosition south

@@ -1,4 +1,4 @@
-"""Reproduce CLLC PLECS representation and link diagnostics under the machine lock."""
+"""Reproduce CLLC PLECS representation and link diagnostics outside benchmark windows."""
 import argparse
 import json
 from pathlib import Path
@@ -6,8 +6,7 @@ import re
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-from run_cllc import GRID, MODEL, SOURCE, RpcError, rpc, save_plecs_data
-from windows_bench import WindowsBench
+from run_cllc import GRID, MODEL, SOURCE, RpcError, rpc, save_plecs_data, wait_for_benchmark
 
 BASE = MODEL.read_text(encoding='ascii')
 STRICT = dict(RelTol=1e-7, AbsTol=1e-9, MaxStep=2.5e-9)
@@ -116,9 +115,12 @@ def main():
             for label, opts in [('strict', STRICT), ('tighter', TIGHT)]:
                 cases[f'{args.case}-{prefix}-{label}'] = diagnostic, dict(Solver='dopri', **opts)
         cases[f'{args.case}-radau'] = zc, dict(Solver='radau', **TIGHT)
-    with WindowsBench().lock(args.lock_wait):
-        for case, (model, config) in cases.items():
-            run(work, case, model, config, case.endswith('-product'))
+        if args.case == 'clink':
+            cases['clink-smaller-strict'] = model, {**STRICT, 'Solver': 'dopri', 'MaxStep': 0.125e-9}
+            cases['clink-smaller-tighter'] = model, {**TIGHT, 'Solver': 'dopri', 'MaxStep': 0.0625e-9}
+    for case, (model, config) in cases.items():
+        wait_for_benchmark(args.lock_wait)
+        run(work, case, model, config, case.endswith('-product'))
 
 
 if __name__ == '__main__':

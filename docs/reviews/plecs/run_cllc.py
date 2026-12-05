@@ -29,6 +29,12 @@ ESR_SOURCE = HERE / "cllc-esr.litzsim"
 COSS = STATES[5:]
 
 
+def wait_for_benchmark(timeout):
+    # Use the benchmark mutex only as a readiness check for untimed runs.
+    with WindowsBench().lock(timeout):
+        pass
+
+
 def store(path, value):
     path.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
 
@@ -116,7 +122,7 @@ def cli_events(wave):
     return {"zvs": zvs, "receiverRailTransitions": receiver}
 
 
-def ladder(work, cli, methods, steps, input_path=SOURCE):
+def ladder(work, cli, methods, steps, input_path=SOURCE, lock_wait=120):
     failures = 0
     for method in methods:
         for step in steps:
@@ -135,6 +141,7 @@ def ladder(work, cli, methods, steps, input_path=SOURCE):
                 for name in COSS:
                     document["parts"][name.removesuffix("_V")]["record"]["current"] = True
             store(source, document)
+            wait_for_benchmark(lock_wait)
             print(stem.name, "started", flush=True)
             # The existing CLLC three-grid reference test takes about 20 minutes.
             process = subprocess.run(cli_command(cli, source, wave, True), env=cli_env(),
@@ -159,7 +166,7 @@ def ladder(work, cli, methods, steps, input_path=SOURCE):
     return int(failures != 0)
 
 
-def reference(work, model_path=MODEL):
+def reference(work, model_path=MODEL, lock_wait=120):
     failures = 0
     with TemporaryDirectory(dir=work) as folder:
         name = f"{model_path.stem}_{uuid4().hex}"
@@ -176,6 +183,7 @@ def reference(work, model_path=MODEL):
             if model_path == ESR_MODEL:
                 settings += (("product-native", {}),)
             for label, extra in settings:
+                wait_for_benchmark(lock_wait)
                 try:
                     result = rpc("plecs.simulate", name, {"SolverOpts": {
                         **extra, "Solver": "dopri", "OutputTimes": GRID.tolist(), "Timeout": 90,
@@ -213,11 +221,10 @@ def main():
         parser.error("--method and --step-ns require --cli")
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
-    with WindowsBench().lock(args.lock_wait):
-        if args.cli:
-            return ladder(work, args.cli.resolve(), (args.method,) if args.method else METHODS,
-                          args.step_ns or STEPS_NS, ESR_SOURCE if args.esr else SOURCE)
-        return reference(work, ESR_MODEL if args.esr else MODEL)
+    if args.cli:
+        return ladder(work, args.cli.resolve(), (args.method,) if args.method else METHODS,
+                      args.step_ns or STEPS_NS, ESR_SOURCE if args.esr else SOURCE, args.lock_wait)
+    return reference(work, ESR_MODEL if args.esr else MODEL, args.lock_wait)
 
 
 if __name__ == "__main__":

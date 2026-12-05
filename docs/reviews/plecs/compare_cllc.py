@@ -112,10 +112,12 @@ def main():
         ladder_results[path.stem] = {**result, "l3": score(result, reference)}
     qualified = {result["applied_s"] for name, result in ladder_results.items()
                  if name.startswith("trapezoidal-") and result["l3"]["passed"]}
-    h_star = max((step for step in qualified if step / 2 in qualified), default=None)
-    store(args.output, {"convergence": convergence, "product": product, "reference": solutions,
-                        "ladder": ladder_results, "hStar_s": h_star if convergence["passed"] else None})
     expected = 2 * len(STEPS_NS)
+    h_star = None
+    if convergence["passed"] and len(ladder_results) == expected:
+        h_star = max((step for step in qualified if step / 2 in qualified), default=None)
+    store(args.output, {"convergence": convergence, "product": product, "reference": solutions,
+                        "ladder": ladder_results, "hStar_s": h_star})
     print(f"Reference convergence {convergence['passed']}; product L3 {product['passed']}; "
           f"h* {h_star}; ladder reports {len(ladder_results)}/{expected}")
 
