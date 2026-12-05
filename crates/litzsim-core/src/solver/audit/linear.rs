@@ -61,6 +61,19 @@ pub(in crate::solver) struct FloatRows {
 }
 
 impl FloatRows {
+    pub(in crate::solver) fn from_exact(rows: &[Row]) -> Option<Self> {
+        let n = rows.len();
+        let mut result = Self::default();
+        for row in rows {
+            for (j, c) in row[..n].iter().enumerate().filter(|(_, c)| !c.is_zero()) {
+                result.terms.push((j, c.to_f64()?));
+            }
+            result.ends.push(result.terms.len());
+            result.rhs.push(-row[n].to_f64()?);
+        }
+        Some(result)
+    }
+
     pub(in crate::solver) fn snapshot(&mut self, matrix: &[Vec<f64>], rhs: &[f64]) {
         self.ends.clear();
         self.terms.clear();

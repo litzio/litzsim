@@ -62,6 +62,13 @@ fn solve(m: Vec<Row>) -> Option<Row> {
     frozen_values(eliminate(m))
 }
 
+#[cfg(test)]
+pub(super) fn dc_test_values(devices: &[Device], n: usize, sample: Sample) -> Option<Row> {
+    let mut original = rows_from(devices, n, sample, None);
+    super::transformer::fix_pencil_gauges(devices, &mut original);
+    solve(original)
+}
+
 fn eliminate(m: Vec<Row>) -> Vec<Option<Row>> {
     let n = m.len();
     let mut basis = vec![None; n + 1];
