@@ -17,7 +17,7 @@
 | [해석기 회귀 검증](reviews/release-criterion/README.md) | 도구 · 비교 절차 | main 기준을 재사용해 파형·L1을 대조하고 같은 PC에서 CPU 비용을 어떻게 측정하는가? |
 | [대표 회로 실행 안정성 점검](reviews/stability-audit.md) | Rust · 실행 감사 | 기본 예제와 흔한 변형은 두 적분법과 두 간격에서 어디까지 실행되는가? |
 | [PLECS와 대표 회로 비교](reviews/plecs-comparison.md) | Rust · 외부 해석기 실측 | 같은 회로의 파형·전환·실행시간은 PLECS와 얼마나 다른가? |
-| [등록 CLLC의 PLECS 검증](reviews/cllc-validation.md) | Rust · 외부 검증 | 등록 CLLC의 정착·전류·전력·사건과 동일 정확도 실행시간을 어떻게 비교하는가? |
+| [등록 CLLC의 PLECS 검증](reviews/cllc-validation.md) | Rust · 외부 검증 | 등록 이상 회로의 기준해 확보 결과와 Coss 1 Ω ESR 변형의 L3·동일 정확도 실행시간은 무엇인가? |
 | [PLECS 예제 기반 대표 회로 조사](reviews/plecs-demo-baseline.md) | 외부 기준선 · 제안 및 시범 | 어떤 설치 예제를 대표 회로로 삼고 같은 이상 부스트 회로를 두 도구에서 어떻게 비교하는가? |
 | [Rust 플러그인 아키텍처](spikes/2026-11-26-rust-plugin-architecture.md) | 1차 구현 설계 | 코어를 어떻게 싣고 편집·실행·파형과 로컬 설치를 어떻게 검증하는가? |
 | [샘플 시점(SOC)과 제어 실행](spikes/2026-11-28-sampling-soc.md) | 조사 · 설계 결정 | 센서를 언제 샘플하고 제어를 언제 실행·반영하는가, 다른 도구는 어떻게 다루는가? |

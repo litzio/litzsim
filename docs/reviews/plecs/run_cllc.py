@@ -84,6 +84,28 @@ def metrics(wave, *, terminal_voltages=False, coss_esr=0.0):
     }
 
 
+def cli_contact(time, vds, current, start, end, eps):
+    clamped = (np.abs(vds) <= 4e-6) & (current > 0)
+    if not clamped[end]:
+        return None
+    first = end
+    while first and time[first - 1] >= start - eps and clamped[first - 1]:
+        first -= 1
+    if first and abs(time[first - 1] - time[first]) <= eps:
+        return float(time[first])
+
+    # At the boundary of an ideal diode's on interval, both event sides can
+    # report zero current. Require a native event pair at the first clamp
+    # after a blocking sample, followed immediately by forward conduction.
+    left, right = first - 2, first - 1
+    if (left >= 1 and time[left] >= start - eps and time[left - 1] < time[left]
+            and time[left] == time[right] and abs(vds[left - 1]) > 4e-6
+            and np.all(np.abs(vds[left:first]) <= 4e-6)
+            and np.all(current[left:first] == 0)):
+        return float(time[right])
+    return None
+
+
 def cli_events(wave):
     time = wave["time"]
     eps = 8 * np.spacing(STOP)
@@ -98,17 +120,10 @@ def cli_events(wave):
         end = gate_rows[0]
         for device in targets:
             vds = wave[f"Vds{device}_V"]
-            conducting = wave[f"D{device.lower()}_A"] > 0
-            clamped = (np.abs(vds) <= 4e-6) & conducting
-            contact = None
-            if clamped[end]:
-                first = end
-                while first and time[first - 1] >= start - eps and clamped[first - 1]:
-                    first -= 1
-                if first and abs(time[first - 1] - time[first]) <= eps:
-                    contact = float(time[first])
+            current = wave[f"D{device.lower()}_A"]
             zvs.append({"gate_s": gate, "device": device, "gateMinus_V": float(vds[end]),
-                        "gateMinusBodyOn": bool(conducting[end]), "contact_s": contact})
+                        "gateMinusBodyOn": bool(current[end] > 0),
+                        "contact_s": cli_contact(time, vds, current, start, end, eps)})
 
     # Record rectifier rail transitions only when the native left/right rows
     # actually show them. Current may be exactly zero at the reversal.
