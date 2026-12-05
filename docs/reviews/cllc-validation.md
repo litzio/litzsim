@@ -48,7 +48,42 @@
 
 각 레그에서 두 Coss 전압과 이상 링크는 `V_Coss,상 + V_Coss,하 = 400 V`를 만족해야 한다. PLECS는 이 제약을 가진 `Bus/CAh/CAl`, `Bus/CBh/CBl`를 지목했다. 링크 전압이 고정이면 레그 중점으로 들어가는 두 Coss 전류의 합은 `(Coss,상 + Coss,하) × dVleg/dt`다. 이 관계로 진단용 모델의 레그마다 하측에 2 nF만 두었는데, 스위칭 시 `Bus/CBl`의 상태·전원 종속 오류가 남았다. 축소 모델에는 `CBl` 전압 점프 오류도 있었다. [PLECS의 상태·전원 종속 진단](https://docs.plexim.com/plecs/5.0/using-plecs/error-messages/#state-source-dependency-of-components)
 
-동일 회로에서 외부 검증을 계속하려면 이 종속 제약을 지원하는 기준 해석 경로가 필요하다. PLECS 이상 소자 경로를 유지해야 한다면 양쪽 모델에 동일한 유한 저항을 넣는 별도 운전점을 소유자가 먼저 결정해야 한다. 이 변경은 Coss 충·방전과 접촉 시각에 영향을 줄 수 있다.
+### 후속 진단과 비교 전용 입력
+
+모든 실행은 localhost RPC로 수행했다. 아래 표에서 정밀·추가 정밀 DOPRI는 사전 등록의 두 설정이고, 확장 정밀도는 PLECS의 `ExtendedMatrixPrecision=1`이다.
+
+| 입력 | 설정 | 확인한 결과 |
+| --- | --- | --- |
+| 등록 이상 회로 | DOPRI 정밀·추가 정밀·제품, Auto, RADAU, Discrete 2.5 ns | `Bus`와 두 레그 Coss의 `State/source dependence in components` 및 스위칭 중 상태·전원 종속 |
+| 등록 이상 회로 | 네 이상 Switch를 Ron=0 MOSFET으로 교체, 역병렬 다이오드 유지 | 정밀 DOPRI에서 같은 상태·전원 종속 |
+| 등록 이상 회로 | Bus를 Constant 400 V + Controlled Voltage Source로 교체 | 정밀 DOPRI에서 같은 상태·전원 종속 |
+| 등록 이상 회로 | 레그마다 하측 2 nF로 좌표 축소 | 스위칭 중 `Bus/CBl` 상태·전원 종속 및 `CBl` 전압 점프 |
+| Bus 직렬 10 mΩ | DOPRI 정밀·추가 정밀·제품, 영교차 간격 축소, 확장 정밀도, RADAU | DOPRI 정밀·제품에서 강성 진단. 추가 정밀은 약 −10.8 pV → 0 V의 `CAl`·`CBh` 점프로 거절했다. 영교차 간격 축소·확장 정밀도에서도 해가 확보되지 않았고 RADAU도 상태 불연속으로 중단됐다. |
+| 400 V로 충전한 2 mF 링크 | 같은 DOPRI·보정·RADAU 경로 | 제품 DOPRI는 20 µs 완주. 정밀 DOPRI 두 설정은 `CAh`·`CBl`의 약 −1.16 nV → 0 V 점프로 거절했다. 영교차 간격 축소·확장 정밀도·RADAU에서도 정밀해가 없었다. |
+| Coss마다 1 Ω ESR, 400 V 링크 유지 | DOPRI 정밀·추가 정밀·제품 및 제품 고유 시각 | 모두 20 µs 완주. 두 정밀 실행은 정착과 기준 수렴을, 제품 DOPRI는 같은 L3를 충족했다. |
+
+ESR 비교 파일은 [`cllc-esr.litzsim`](plecs/cllc-esr.litzsim)과 [`litzsim_296_cllc_esr.plecs`](plecs/litzsim_296_cllc_esr.plecs)다. LitzSim은 각 Coss의 ESR 필드를 사용하고, PLECS는 동일 1 Ω 저항을 각 Coss와 직렬로 연결한다. PLECS에서 ZVS 단자 전압은 `vCoss + 1 Ω × iCoss`로, LitzSim에서 정착용 저장 전압은 `vDS − 1 Ω × iCoss`로 계산했다. 다른 조건은 위 원본 비교 표와 같다.
+
+| ESR 비교 지표 | PLECS 정밀 | PLECS 추가 정밀 | PLECS 제품 |
+| --- | ---: | ---: | ---: |
+| 1차 피크 (A) | 18.678756 | 18.678756 | 18.678756 |
+| 1차 RMS (A) | 13.423572 | 13.423572 | 13.423572 |
+| 2차 RMS (A) | 9.851413 | 9.851413 | 9.851413 |
+| 평균 충전 전력 (W) | 3640.624831 | 3640.624831 | 3640.624831 |
+| Lm 피크 (A) | 8.951029 | 8.951029 | 8.951029 |
+| 주기 최대 변화 (A / V) | 0.007208 / 0.041907 | 0.007208 / 0.041907 | 0.007208 / 0.041907 |
+
+정밀 두 실행의 최대 관측량 변화는 L3 한도의 8.75×10⁻¹¹배, 대응 사건의 최대 시각차는 3.95×10⁻¹⁰ ns였다. PLECS 고유 시각에 나온 1 fs 이내의 좌우 표본 쌍을 사용했다. 두 정밀 실행과 제품 실행에서 네 턴온의 Vds는 0 V였고 각 목표 몸체 다이오드는 접촉부터 게이트 직전까지 계속 도통했다. 추가 정밀해의 접촉은 게이트 해제 뒤 46.143–46.160 ns, 네 정류 반전은 194.744–194.976 ns였으며 대각선 순서·방향은 등록 회로와 같았다. 제품 실행의 최대 사건 차는 2.55×10⁻¹⁰ ns였다.
+
+| ESR 비교의 요청 스텝 (ns) | BE | 사다리꼴 | 두 적분법의 진단 구간 (ns) |
+| ---: | --- | --- | --- |
+| 40 | `insufficientPrecision` | `insufficientPrecision` | 40–80 |
+| 20 | `insufficientPrecision` | `insufficientPrecision` | 40–60 |
+| 10 | `insufficientPrecision` | `insufficientPrecision` | 40–50 |
+| 5 | `insufficientPrecision` | `insufficientPrecision` | 190–195 |
+| 2.5 | `insufficientPrecision` | `insufficientPrecision` | 192.5–195 |
+
+LitzSim은 각 실행을 `T1`을 포함한 정류 모드의 구간 인증 실패로 종료했다. 큰 격자의 오류 구간은 PLECS의 첫 송신 레일 접촉을, 작은 격자의 오류 구간은 첫 수신 대각선 반전을 포함한다. [변압기 회로의 구간 수락 조건](../../crates/litzsim-core/src/solver/natural.rs#L328)이 미확정 구간에서 중단을 반환하는 것을 코드에서 확인했다. ESR 비교의 L1 감사와 정착은 10건 모두 미확보다. 이 조건은 이상 회로의 BE 저장 이력 문제 [#309](https://github.com/litzio/litzsim/issues/309)와 별개로 재현된다.
 
 ## LitzSim 사다리
 
@@ -103,7 +138,7 @@ BE 10 ns의 감사 최댓값은 5 µs 게이트 해제에서 `CAh`의 86.569 µV
 | LitzSim 사다리꼴 h* · 감사 끔 | 미측정 | 미측정 | — |
 | PLECS 제품 DOPRI · 지정 격자 | 미측정 | 미측정 | — |
 
-정밀 DOPRI가 완료되지 않아 외부 기준 수렴, 상대 오차, 사건 시각의 일치, h*, 제품 DOPRI의 동일 정확도 자격을 확인할 수 없었다. 진단 중단까지의 시간은 실행시간 표본에서 제외했다. 이 결과는 등록한 400 V 웜 스타트에 해당한다. 냉기동·경부하·미도달 ZVS·폐루프는 이 외부 비교 범위에 포함되지 않는다.
+이상 회로에서는 PLECS 정밀해를 확보하지 못했다. ESR 비교에서는 PLECS 기준해와 제품 DOPRI의 정확도를 확인했으나 LitzSim이 사다리 전 구간에서 중단됐다. 동일 입력에서 두 해석기가 모두 충족한 L3와 h*가 확보되지 않아 실행시간 표본을 수집하지 않았다. 이 결과는 등록 조건에서 출발한 400 V 웜 스타트에 해당한다. 냉기동·경부하·미도달 ZVS·폐루프는 이 외부 비교 범위에 포함되지 않는다.
 
 ## 재현
 
@@ -113,4 +148,10 @@ cargo build --release -p litzsim
 target/release/litzsim.exe run examples/reference/cllc.litzsim target/cllc-original.wave --audit
 python -B docs/reviews/plecs/run_cllc.py --work target/cllc-validation/plecs
 python -B docs/reviews/plecs/run_cllc.py --work target/cllc-validation/ladder --cli target/release/litzsim.exe
+python -B docs/reviews/plecs/diagnose_cllc.py exact --work target/cllc-validation/exact-diagnostics
+python -B docs/reviews/plecs/diagnose_cllc.py rbus --work target/cllc-validation/rbus-diagnostics
+python -B docs/reviews/plecs/diagnose_cllc.py clink --work target/cllc-validation/clink-diagnostics
+python -B docs/reviews/plecs/run_cllc.py --esr --work target/cllc-validation/esr-reference
+python -B docs/reviews/plecs/run_cllc.py --esr --work target/cllc-validation/esr-ladder --cli target/release/litzsim.exe
+python -B docs/reviews/plecs/compare_cllc.py target/cllc-validation/esr-reference target/cllc-validation/esr-ladder target/cllc-validation/esr-score.json
 ```

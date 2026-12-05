@@ -14,6 +14,7 @@ from summarize import read_wave
 
 sys.path.insert(0, str(HERE.parent / "release-criterion"))
 from verification import METHODS, check_l1, cli_command, cli_env, cli_reply, require_stop
+from windows_bench import WindowsBench
 
 
 STOP = 20e-6
@@ -23,6 +24,9 @@ GRID[-1] = STOP
 STATES = ("L1_A", "L2_A", "Lm_A", "Cr1_V", "Cr2_V", "CAh_V", "CAl_V", "CBh_V", "CBl_V")
 MODEL = HERE / "litzsim_296_cllc.plecs"
 SOURCE = REPO / "examples/reference/cllc.litzsim"
+ESR_MODEL = HERE / "litzsim_296_cllc_esr.plecs"
+ESR_SOURCE = HERE / "cllc-esr.litzsim"
+COSS = STATES[5:]
 
 
 def store(path, value):
@@ -44,13 +48,15 @@ def interpolate(time, values, grid):
     return result
 
 
-def metrics(wave, *, terminal_voltages=False):
+def metrics(wave, *, terminal_voltages=False, coss_esr=0.0):
     names = (*STATES, "Ibat_A")
     values = np.asarray([wave[name] for name in names])
     if terminal_voltages:
         # LitzSim reports the physical part terminals, which include ESR.
         # The PLECS capacitor probe is inside the discrete series resistor.
         values[3:5] -= 0.6 * values[:2]
+        if coss_esr:
+            values[5:9] -= coss_esr * np.asarray([wave[name.replace("_V", "_A")] for name in COSS])
     samples = interpolate(wave["time"], values, GRID)
     drift = np.abs(np.diff(samples[:len(STATES), ::4000], axis=1))
     drift_i, drift_v = drift[:3].max(), drift[3:].max()
@@ -110,7 +116,7 @@ def cli_events(wave):
     return {"zvs": zvs, "receiverRailTransitions": receiver}
 
 
-def ladder(work, cli, methods, steps):
+def ladder(work, cli, methods, steps, input_path=SOURCE):
     failures = 0
     for method in methods:
         for step in steps:
@@ -119,11 +125,15 @@ def ladder(work, cli, methods, steps):
             source, wave = Path(str(stem) + ".litzsim"), Path(str(stem) + ".wave")
             if wave.exists():
                 raise FileExistsError(f"{wave.name}: use a fresh output directory")
-            document = json.loads(SOURCE.read_text(encoding="utf-8"))
+            document = json.loads(input_path.read_text(encoding="utf-8"))
+            coss_esr = document["parts"]["CAh"]["parameters"]["esr_ohm"]
             document["simulation"].update(integrationMethod=method, timeStep_s=step * 1e-9)
             for name in STATES:
                 part, quantity = name.split("_")
                 document["parts"][part]["record"] = {"current" if quantity == "A" else "voltage": True}
+            if coss_esr:
+                for name in COSS:
+                    document["parts"][name.removesuffix("_V")]["record"]["current"] = True
             store(source, document)
             print(stem.name, "started", flush=True)
             # The existing CLLC three-grid reference test takes about 20 minutes.
@@ -139,7 +149,8 @@ def ladder(work, cli, methods, steps):
                 data = read_wave(wave)
                 audit = reply["audit"]
                 result = {"applied_s": reply["integrationStep"]["applied_s"],
-                          "l1": check_l1("cllc", audit), **metrics(data, terminal_voltages=True),
+                          "l1": check_l1("cllc", audit),
+                          **metrics(data, terminal_voltages=True, coss_esr=coss_esr),
                           **cli_events(data),
                           "maxCapacitorVoltageJump": audit["maxCapacitorVoltageJump"],
                           "maxInductorCurrentJump": audit["maxInductorCurrentJump"]}
@@ -148,20 +159,23 @@ def ladder(work, cli, methods, steps):
     return int(failures != 0)
 
 
-def reference(work):
+def reference(work, model_path=MODEL):
     failures = 0
     with TemporaryDirectory(dir=work) as folder:
-        name = f"{MODEL.stem}_{uuid4().hex}"
+        name = f"{model_path.stem}_{uuid4().hex}"
         path = Path(folder) / (name + ".plecs")
-        model = MODEL.read_text(encoding="ascii").replace(f'Name "{MODEL.stem}"', f'Name "{name}"', 1)
+        model = model_path.read_text(encoding="ascii").replace(f'Name "{model_path.stem}"', f'Name "{name}"', 1)
         path.write_text(model, encoding="ascii")
         rpc("plecs.load", str(path))
         try:
-            for label, extra in (
+            settings = (
                 ("strict", {"RelTol": 1e-7, "AbsTol": 1e-9, "MaxStep": 2.5e-9}),
                 ("tighter", {"RelTol": 1e-9, "AbsTol": 1e-11, "MaxStep": 1.25e-9}),
                 ("product", {}),
-            ):
+            )
+            if model_path == ESR_MODEL:
+                settings += (("product-native", {}),)
+            for label, extra in settings:
                 try:
                     result = rpc("plecs.simulate", name, {"SolverOpts": {
                         **extra, "Solver": "dopri", "OutputTimes": GRID.tolist(), "Timeout": 90,
@@ -169,15 +183,17 @@ def reference(work):
                     }})
                 except RpcError as error:
                     failures += 1
-                    diagnostic = str(error).replace(name, MODEL.stem)
+                    diagnostic = str(error).replace(name, model_path.stem)
                     store(work / f"{label}.json", {"error": diagnostic})
                     print(label, diagnostic, flush=True)
                 else:
                     save_plecs_data(work / label, result, GRID if label == "product" else None)
+                    names = (*STATES, "DAp", "DBp", "DnA", "DnB", "Dah", "Dal",
+                             "Dbh", "Dbl", "Gpos", "Gneg", "Ibat_A")
+                    if model_path == ESR_MODEL:
+                        names += tuple(name.replace("_V", "_A") for name in COSS)
                     wave = {"time": np.asarray(result["Time"]),
-                            **dict(zip((*STATES, "DAp", "DBp", "DnA", "DnB", "Dah", "Dal",
-                                        "Dbh", "Dbl", "Gpos", "Gneg", "Ibat_A"),
-                                       np.asarray(result["Values"]), strict=True))}
+                            **dict(zip(names, np.asarray(result["Values"]), strict=True))}
                     store(work / f"{label}.json", metrics(wave))
         finally:
             rpc("plecs.close", name)
@@ -188,6 +204,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--cli", type=Path)
+    parser.add_argument("--esr", action="store_true", help="use the comparison-only Coss ESR circuit")
+    parser.add_argument("--lock-wait", type=float, default=120)
     parser.add_argument("--method", choices=METHODS)
     parser.add_argument("--step-ns", type=float, choices=STEPS_NS, action="append")
     args = parser.parse_args()
@@ -195,10 +213,11 @@ def main():
         parser.error("--method and --step-ns require --cli")
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
-    if args.cli:
-        return ladder(work, args.cli.resolve(), (args.method,) if args.method else METHODS,
-                      args.step_ns or STEPS_NS)
-    return reference(work)
+    with WindowsBench().lock(args.lock_wait):
+        if args.cli:
+            return ladder(work, args.cli.resolve(), (args.method,) if args.method else METHODS,
+                          args.step_ns or STEPS_NS, ESR_SOURCE if args.esr else SOURCE)
+        return reference(work, ESR_MODEL if args.esr else MODEL)
 
 
 if __name__ == "__main__":
