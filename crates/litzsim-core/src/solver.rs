@@ -2664,12 +2664,24 @@ impl System {
         }) else {
             return false;
         };
+        self.accept_reflected_step(devices, sample, origin, step, search);
+        true
+    }
+
+    fn accept_reflected_step(
+        &mut self,
+        devices: &[Device<'_>],
+        sample: Sample,
+        _origin: Option<&commutation::Root>,
+        step: reflected_coordinates::Step,
+        search: &mut audit::Search<'_>,
+    ) {
         #[cfg(test)]
         right_limit::instant::comparison::check_reflected_step(
             devices,
             self.rhs.len(),
             sample,
-            origin,
+            _origin,
             &step,
         );
         self.rhs = step.values;
@@ -2681,7 +2693,6 @@ impl System {
         search.ties(0);
         search.outcome(SearchOutcome::StrictMargins);
         search.accept_f64(devices, sample, self, false);
-        true
     }
 
     fn solve_mode(

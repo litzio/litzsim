@@ -6,7 +6,7 @@ use super::audit::FloatRows;
 use super::commutation::Root;
 use super::constitutive::{Scalar, assemble_exact};
 use super::cutsets::{
-    Endpoint,
+    Cuts, Endpoint, History,
     bounds::{self, Bound},
 };
 use super::dependent::Reduction;
@@ -16,7 +16,7 @@ use super::{Device, Kind, Sample, Variable, switch_sign, transformer};
 use num_bigint::BigInt;
 use num_integer::Integer;
 use num_rational::BigRational as Q;
-use num_traits::{One, Zero};
+use num_traits::{One, ToPrimitive, Zero};
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 type Form = Vec<(usize, Bound)>;
@@ -80,7 +80,7 @@ impl Input {
         }
     }
 
-    fn bound(self, ds: &[Device], root: Option<&Root>) -> Option<Bound> {
+    fn bound(self, ds: &[Device], root: Option<&Root>, exact: &Q) -> Option<Bound> {
         let value = match self {
             Self::State(i) if root.is_none() && ds[i].winding_history.is_none() => {
                 ds[i].storage()?.state
@@ -90,7 +90,19 @@ impl Input {
                 Kind::Dc(value) => value,
                 _ => return None,
             },
-            _ => return enclose(&self.exact(ds, root)?),
+            _ => {
+                let value = exact.to_f64()?;
+                let bound = if exact.is_zero() {
+                    Bound::default()
+                } else {
+                    Bound {
+                        value,
+                        lo: value.next_down(),
+                        hi: value.next_up(),
+                    }
+                };
+                return bound.finite().then_some(bound);
+            }
         };
         value.is_finite().then(|| Bound::raw(value))
     }
@@ -100,7 +112,9 @@ struct Mode {
     scale: f64,
     inputs: Vec<Input>,
     constraints: Vec<Row>,
+    constraint_forms: Vec<series::Form>,
     determinant: Vec<Bound>,
+    positive_determinant: bool,
     root_coefficients: std::cell::OnceCell<RootCoefficients>,
     margins: Vec<Margin>,
     a: Vec<Row>,
@@ -112,6 +126,7 @@ struct Mode {
     points: RefCell<BTreeMap<u64, Option<Point>>>,
     reduction: Reduction,
     coordinates: Coordinates,
+    mode_cuts: Cuts,
     permanent_cut: bool,
 }
 
@@ -235,6 +250,14 @@ struct Margin {
     direct: [Row; 2],
     indirect: Row,
     numerator: Vec<Form>,
+    bernstein: std::cell::OnceCell<Option<Vec<Form>>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Prefix {
+    Clear,
+    Exit,
+    Uncertain,
 }
 
 fn form(row: &[Bound]) -> Form {
@@ -261,6 +284,35 @@ fn bind(form: &Form, input: &[Bound]) -> Bound {
             hi: hi(c.lo).max(hi(c.hi)).next_up(),
         }
     })
+}
+
+impl Margin {
+    fn bernstein(&self, width: usize) -> Option<&[Form]> {
+        // On [0, 1], b_i is the sum of a_j * C(i,j)/C(n,j).
+        // Apply the transform to input coefficients once per mode, keeping
+        // the basis conversion and the online dot product outward-rounded.
+        self.bernstein
+            .get_or_init(|| {
+                let degree = self.numerator.len() - 1;
+                (0..=degree)
+                    .map(|i| {
+                        let mut ratio = Bound::raw(1.);
+                        let mut row = vec![Bound::default(); width];
+                        for (j, coefficients) in self.numerator.iter().enumerate().take(i + 1) {
+                            if j > 0 {
+                                ratio = ratio * Bound::raw((i - j + 1) as f64)
+                                    / Bound::raw((degree - j + 1) as f64);
+                            }
+                            for &(k, coefficient) in coefficients {
+                                row[k] = row[k] + ratio * coefficient;
+                            }
+                        }
+                        row.iter().all(|c| c.finite()).then(|| form(&row))
+                    })
+                    .collect()
+            })
+            .as_deref()
+    }
 }
 
 fn linear_combination(row: &[Q], matrix: &[Row], width: usize) -> Row {
@@ -343,6 +395,25 @@ impl Cache {
 
     pub(super) fn step(&mut self, ds: &[Device], sample: Sample, n: usize) -> Option<Step> {
         self.mode(ds, n, sample)?.step(ds, sample, n)
+    }
+
+    pub(super) fn plan(
+        &mut self,
+        ds: &[Device],
+        sample: Sample,
+        n: usize,
+    ) -> Option<(Prefix, Option<Step>)> {
+        let mode = self.mode(ds, n, sample)?;
+        let input = mode.history(ds, sample, None)?;
+        let (z, denominator) = series::integer_coordinates(&input);
+        if !mode.compatible(&z) {
+            return None;
+        }
+        let prefix = mode.prefix(ds, sample, None, &input);
+        let step = (prefix != Prefix::Exit)
+            .then(|| mode.endpoint(ds, sample, n, &z, &denominator))
+            .flatten();
+        Some((prefix, step))
     }
 }
 
@@ -658,14 +729,22 @@ impl Mode {
                 direct,
                 indirect,
                 numerator,
+                bernstein: Default::default(),
             });
         }
         let coordinates = Coordinates::build(ds, n);
         let permanent_cut = coordinates.includes_mode_cuts(ds, n);
+        let mode_cuts = Cuts::build(ds, n);
         Some(Self {
             scale,
             inputs,
+            constraint_forms: constraints
+                .iter()
+                .filter(|r| r.iter().any(|c| !c.is_zero()))
+                .map(series::Form::new)
+                .collect(),
             constraints,
+            positive_determinant: positive(&determinant, 1.),
             determinant,
             root_coefficients: Default::default(),
             margins,
@@ -678,6 +757,7 @@ impl Mode {
             points: RefCell::default(),
             reduction,
             coordinates,
+            mode_cuts,
             permanent_cut,
         })
     }
@@ -832,25 +912,39 @@ impl Mode {
     }
 
     fn step(&self, ds: &[Device], sample: Sample, n: usize) -> Option<Step> {
+        let input = self.history(ds, sample, None)?;
+        let (z, denominator) = series::integer_coordinates(&input);
+        self.compatible(&z)
+            .then(|| self.endpoint(ds, sample, n, &z, &denominator))
+            .flatten()
+    }
+
+    fn history(&self, ds: &[Device], sample: Sample, root: Option<&Root>) -> Option<Row> {
         let u = sample.h / self.scale;
         if !u.is_normal()
             || u > 1.
             || !self
                 .reduction
-                .keeps_dc_history(ds, sample.interval_start, None)
-            || !self.coordinates.keeps_history(ds, None)
+                .keeps_dc_history(ds, sample.interval_start, root)
+            || !self.coordinates.keeps_history(ds, root)
         {
             return None;
         }
-        let input = self
-            .inputs
-            .iter()
-            .map(|i| i.exact(ds, None))
-            .collect::<Option<Row>>()?;
-        if self.constraints.iter().any(|r| !dot(r, &input).is_zero()) {
-            return None;
-        }
-        let (z, denominator) = series::integer_coordinates(&input);
+        self.inputs.iter().map(|i| i.exact(ds, root)).collect()
+    }
+
+    fn compatible(&self, z: &[BigInt]) -> bool {
+        self.constraint_forms.iter().all(|form| form.is_zero_at(z))
+    }
+
+    fn endpoint(
+        &self,
+        ds: &[Device],
+        sample: Sample,
+        n: usize,
+        z: &[BigInt],
+        denominator: &BigInt,
+    ) -> Option<Step> {
         let mut points = self.points.borrow_mut();
         let key = sample.h.to_bits();
         if points.len() >= 32 && !points.contains_key(&key) {
@@ -860,7 +954,7 @@ impl Mode {
             .entry(key)
             .or_insert_with(|| self.point(ds, sample, n))
             .as_ref()?;
-        let round = |f: &series::Form| f.round(&z, &denominator);
+        let round = |f: &series::Form| f.round(z, denominator);
         let enclosure = |value: f64, exact_zero| {
             value.is_finite().then_some(if exact_zero {
                 Bound::default()
@@ -873,12 +967,12 @@ impl Mode {
             })
         };
         let enclosed = |f: &series::Form| {
-            let (value, exact_zero) = f.round_with_zero(&z, &denominator)?;
+            let (value, exact_zero) = f.round_with_zero(z, denominator)?;
             enclosure(value, exact_zero)
         };
         let winding = |f: &series::Form, independent| {
             if independent {
-                let (hi, lo, exact_zero) = f.round_pair(&z, &denominator)?;
+                let (hi, lo, exact_zero) = f.round_pair(z, denominator)?;
                 Some((enclosure(hi, exact_zero)?, lo))
             } else {
                 Some((enclosed(f)?, 0.))
@@ -909,10 +1003,36 @@ impl Mode {
             if !bounds::strict(ds, std::iter::empty(), &output, 0.) {
                 return None;
             }
-            let solution = point
-                .outputs
+            // Storage commit only needs the winding currents and their
+            // derivatives. The latter are exact (Vp - Vn) / L forms of the
+            // same output, before either node voltage is rounded.
+            let cuts = &self.mode_cuts;
+            let currents = cuts
+                .columns
                 .iter()
-                .map(|f| f.evaluate(&z, &denominator))
+                .map(|&i| point.outputs[ds[i].branch()].evaluate(z, denominator))
+                .collect();
+            let slopes = point
+                .slopes
+                .iter()
+                .map(|f| f.evaluate(z, denominator))
+                .collect();
+            let currents = cuts.coordinates(ds, currents).ok()?;
+            let slopes = cuts.coordinates(ds, slopes).ok()?;
+            let states = cuts
+                .columns
+                .iter()
+                .copied()
+                .zip(currents.into_iter().zip(slopes))
+                .map(|(i, (current, slope))| {
+                    (
+                        i,
+                        History {
+                            current,
+                            slope: Some(slope),
+                        },
+                    )
+                })
                 .collect();
             let storage = point
                 .capacitor_voltages
@@ -922,7 +1042,14 @@ impl Mode {
                     value.is_finite().then_some((*i, value))
                 })
                 .collect::<Option<_>>()?;
-            (output, Endpoint::Discrete(solution), storage)
+            (
+                output,
+                Endpoint::Coordinates {
+                    states,
+                    retain_history: true,
+                },
+                storage,
+            )
         };
         if self.reduction.rank() == 0 && !bounds::strict(ds, std::iter::empty(), &output, 0.) {
             return None;
@@ -949,58 +1076,64 @@ impl Mode {
     }
 
     fn keeps(&self, ds: &[Device], sample: Sample, root: Option<&Root>) -> bool {
-        if !self.coordinates.keeps_history(ds, root)
-            || !self
-                .reduction
-                .keeps_dc_history(ds, sample.interval_start, root)
-        {
+        let Some(input) = self.history(ds, sample, root) else {
+            return false;
+        };
+        if self.constraints.iter().any(|r| !dot(r, &input).is_zero()) {
             return false;
         }
+        self.prefix(ds, sample, root, &input) == Prefix::Clear
+    }
+
+    fn prefix(&self, ds: &[Device], sample: Sample, root: Option<&Root>, input: &Row) -> Prefix {
         let end = (sample.h.next_up() / self.scale).next_up();
-        if end > 1. || !positive(&self.determinant, end) {
-            return false;
+        if end > 1. || !(self.positive_determinant || positive(&self.determinant, end)) {
+            return Prefix::Uncertain;
         }
         let Some(bounds) = self
             .inputs
             .iter()
-            .map(|i| i.bound(ds, root))
+            .zip(input)
+            .map(|(i, x)| i.bound(ds, root, x))
             .collect::<Option<Vec<_>>>()
         else {
-            return false;
+            return Prefix::Uncertain;
         };
-        let exact = std::cell::OnceCell::new();
-        let exact = || {
-            exact
-                .get_or_init(|| {
-                    self.inputs
-                        .iter()
-                        .map(|i| i.exact(ds, root))
-                        .collect::<Option<Row>>()
+        let mut strict_start = true;
+        let mut exit = false;
+        let mut clear = true;
+        for m in &self.margins {
+            if m.bernstein(input.len()).is_some_and(|forms| {
+                forms.iter().all(|f| {
+                    let value = bind(f, &bounds);
+                    value.finite() && value.lo > 0.
                 })
-                .as_ref()
-        };
-        if !self
-            .constraints
-            .iter()
-            .all(|r| r.iter().all(Zero::is_zero) || exact().is_some_and(|x| dot(r, x).is_zero()))
-        {
-            return false;
-        }
-        self.margins.iter().all(|m| {
+            }) {
+                continue;
+            }
             let mut polynomial: Vec<_> = m.numerator.iter().map(|f| bind(f, &bounds)).collect();
+            strict_start &= polynomial[0].finite() && polynomial[0].lo > 0.;
             if positive(&polynomial, end) {
-                return true;
+                continue;
             }
             if polynomial[0].lo > 0. || polynomial[0].hi < 0. {
-                return false;
+                let h = Bound::raw(sample.h / self.scale);
+                let terminal = polynomial
+                    .iter()
+                    .rev()
+                    .fold(Bound::default(), |v, &c| v * h + c);
+                exit |= terminal.finite() && terminal.hi < 0.;
+                clear = false;
+                continue;
             }
             // Initial zero coefficients are properties of the exact
             // input and pencil, not small residuals. Since det(0)=1,
             // the first nonzero coefficient of the response and of its
             // numerator coincide.
-            let Some(x) = exact() else { return false };
+            let x = input;
             let mut leading = dot(&m.direct[0], x);
             let mut coefficients = None;
+            let mut positive_after_contact = false;
             for k in 0..polynomial.len() {
                 if k > 0 {
                     let z = coefficients
@@ -1019,15 +1152,22 @@ impl Mode {
                     }
                 }
                 if !leading.is_zero() {
-                    let Some(b) = enclose(&leading) else {
-                        return false;
-                    };
-                    polynomial[k] = b;
-                    return positive(&polynomial[k..], end);
+                    if let Some(b) = enclose(&leading) {
+                        polynomial[k] = b;
+                        positive_after_contact = positive(&polynomial[k..], end);
+                    }
+                    break;
                 }
             }
-            false
-        })
+            clear &= positive_after_contact;
+        }
+        if clear {
+            Prefix::Clear
+        } else if self.permanent_cut && strict_start && exit {
+            Prefix::Exit
+        } else {
+            Prefix::Uncertain
+        }
     }
 }
 
@@ -1150,6 +1290,35 @@ mod tests {
             );
             assert!(mode.keeps(&ds, Sample::step(left, 0.), None));
             assert!(!mode.keeps(&ds, Sample::step(end, 0.), None));
+            let mut cache = Cache::new(end);
+            let (prefix, endpoint) = cache.plan(&ds, Sample::step(left, 0.), n).unwrap();
+            assert!(prefix == Prefix::Clear);
+            assert!(cache.plan(&ds, Sample::step(end, 0.), n).unwrap().0 != Prefix::Clear);
+            if mode.reduction.rank() != 0 {
+                let step = endpoint.expect("dependent capacitor endpoint");
+                let mut reference = ds.clone();
+                let mut actual = ds.clone();
+                let mut reference_values = step.values.clone();
+                let mut actual_values = step.values;
+                cutsets::accept(
+                    &mut reference,
+                    &mut reference_values,
+                    Endpoint::Discrete(reproduced),
+                )
+                .unwrap();
+                cutsets::accept(&mut actual, &mut actual_values, step.windings).unwrap();
+                assert_eq!(actual_values, reference_values);
+                for (a, b) in actual
+                    .iter()
+                    .zip(&reference)
+                    .filter(|(d, _)| cutsets::winding(d))
+                {
+                    let a = a.winding_history.as_ref().unwrap();
+                    let b = b.winding_history.as_ref().unwrap();
+                    assert_eq!(a.current, b.current);
+                    assert_eq!(a.slope, b.slope);
+                }
+            }
             let mut work = solver::audit::CommutationWork::default();
             let mut pencil = commutation::PencilCache::default();
             let upper =

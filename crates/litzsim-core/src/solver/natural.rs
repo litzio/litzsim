@@ -707,6 +707,7 @@ impl<'a> Natural<'a> {
                     next,
                     end,
                     Some(&root),
+                    None,
                     &mut plan,
                     audit,
                 )?
@@ -920,7 +921,40 @@ impl<'a> Natural<'a> {
                     };
                 if !tie {
                     let sample = Sample::step(next, time);
-                    let outcome = self.frozen(devices, sample, true, audit);
+                    let proof = (self.reflected
+                        && self.trapezoidal
+                        && self.dc_sweep.is_some()
+                        && end == next
+                        && self.ahead.storage_pencil.nominal(sample)
+                        && self
+                            .ahead
+                            .rectifiers
+                            .as_ref()
+                            .map_or_else(|| rectifiers::groups(devices).is_empty(), Vec::is_empty))
+                    .then(|| self.ahead.storage_pencil.plan(devices, sample, size))
+                    .flatten();
+                    let (prefix, step) =
+                        proof.map_or((None, None), |(prefix, step)| (Some(prefix), step));
+                    // A strictly admissible start and a negative witness use
+                    // the same pencil. The root solver still proves the
+                    // prefix and the new right limit before accepting an exit.
+                    if prefix == Some(super::storage_pencil::Prefix::Exit)
+                        && self.isolate_reduced(devices, size, time, next, &mut plan)
+                    {
+                        return Ok(plan);
+                    }
+                    let outcome = if let Some(step) = step {
+                        self.ahead.rectifiers.get_or_insert_with(Vec::new);
+                        let mut search =
+                            audit::Search::new(audit.as_mut(), audit::Phase::PositiveStep);
+                        search.choices(devices);
+                        search.f64_iteration();
+                        self.ahead
+                            .accept_reflected_step(devices, sample, None, step, &mut search);
+                        Frozen::Strict
+                    } else {
+                        self.frozen_with_storage(devices, sample, true, prefix.is_none(), audit)
+                    };
                     let contact = matches!(outcome, Frozen::Undecided)
                         && self.touches(devices, &system.rhs, sample, audit.is_some());
                     if contact || matches!(outcome, Frozen::Strict | Frozen::Recompute) {
@@ -982,7 +1016,7 @@ impl<'a> Natural<'a> {
                         self.kept = contact;
                         if self.dc_sweep.is_some() {
                             self.dc_interior(
-                                devices, system, time, next, end, None, &mut plan, audit,
+                                devices, system, time, next, end, None, prefix, &mut plan, audit,
                             )?;
                         }
                         return Ok(plan);
@@ -1154,7 +1188,9 @@ impl<'a> Natural<'a> {
         }
         let dc_certified = self.dc_sweep.is_some();
         if dc_certified
-            && self.dc_interior(devices, system, time, next, end, None, &mut plan, audit)?
+            && self.dc_interior(
+                devices, system, time, next, end, None, None, &mut plan, audit,
+            )?
         {
             return Ok(plan);
         }
@@ -1345,15 +1381,18 @@ impl<'a> Natural<'a> {
         next: f64,
         end: f64,
         origin: Option<&Root>,
+        prefix: Option<super::storage_pencil::Prefix>,
         plan: &mut Plan,
         audit: &mut Option<audit::Collector>,
     ) -> Result<bool, Error> {
         let size = system.rhs.len();
         let sample = Sample::step(end, time);
         let swept = origin.map_or(sample, |root| root.relative_remainder(sample));
-        if self.reflected
-            && self.trapezoidal
-            && system.storage_pencil.keeps(ds, size, swept, origin)
+        if prefix == Some(super::storage_pencil::Prefix::Clear)
+            || prefix.is_none()
+                && self.reflected
+                && self.trapezoidal
+                && system.storage_pencil.keeps(ds, size, swept, origin)
         {
             return Ok(false);
         }
@@ -1552,34 +1591,61 @@ impl<'a> Natural<'a> {
     ) -> bool {
         // An earlier witness from chronological subdivision can precede
         // recovery at the original endpoint. Keep that exact path.
-        let reduced = (self.trapezoidal && self.reflected && origin.is_none() && end == next)
-            .then(|| {
-                commutation::reduced_transformer_event(
-                    devices,
-                    size,
-                    time,
-                    end,
-                    &mut self.instant_solver,
-                    &mut self.work,
-                    &mut self.ahead.storage_pencil,
-                )
-            })
-            .flatten();
-        let Some(root) = reduced.or_else(|| {
-            commutation::trapezoidal_event(
-                devices,
-                size,
-                time,
-                end,
-                origin,
-                &mut self.instant_solver,
-                &mut self.work,
-                &mut self.pencil_cache,
-                &mut self.root_models,
-            )
-        }) else {
+        if self.trapezoidal
+            && self.reflected
+            && origin.is_none()
+            && end == next
+            && self.isolate_reduced(devices, size, time, next, plan)
+        {
+            return true;
+        }
+        let Some(root) = commutation::trapezoidal_event(
+            devices,
+            size,
+            time,
+            end,
+            origin,
+            &mut self.instant_solver,
+            &mut self.work,
+            &mut self.pencil_cache,
+            &mut self.root_models,
+        ) else {
             return false;
         };
+        self.arrive_at_root(devices, time, next, origin, root, plan)
+    }
+
+    fn isolate_reduced(
+        &mut self,
+        devices: &[Device<'a>],
+        size: usize,
+        time: f64,
+        next: f64,
+        plan: &mut Plan,
+    ) -> bool {
+        let Some(root) = commutation::reduced_transformer_event(
+            devices,
+            size,
+            time,
+            next,
+            &mut self.instant_solver,
+            &mut self.work,
+            &mut self.ahead.storage_pencil,
+        ) else {
+            return false;
+        };
+        self.arrive_at_root(devices, time, next, None, root, plan)
+    }
+
+    fn arrive_at_root(
+        &mut self,
+        devices: &[Device<'a>],
+        time: f64,
+        next: f64,
+        origin: Option<&Root>,
+        root: Root,
+        plan: &mut Plan,
+    ) -> bool {
         let at = root.display(next);
         if at <= time {
             return false;
@@ -1877,6 +1943,17 @@ impl<'a> Natural<'a> {
         accept: bool,
         audit: &mut Option<audit::Collector>,
     ) -> Frozen {
+        self.frozen_with_storage(devices, sample, accept, true, audit)
+    }
+
+    fn frozen_with_storage(
+        &mut self,
+        devices: &[Device<'a>],
+        sample: Sample,
+        accept: bool,
+        allow_storage: bool,
+        audit: &mut Option<audit::Collector>,
+    ) -> Frozen {
         let phase = if accept {
             audit::Phase::PositiveStep
         } else {
@@ -1898,7 +1975,7 @@ impl<'a> Natural<'a> {
         system.exact_endpoints.clear();
         if groups.is_empty()
             && super::has_transformer(mode)
-            && system.try_reflected_step(mode, sample, None, true, &mut search)
+            && system.try_reflected_step(mode, sample, None, allow_storage, &mut search)
         {
             system.rectifiers = Some(groups);
             return Frozen::Strict;

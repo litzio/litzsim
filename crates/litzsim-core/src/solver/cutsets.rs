@@ -240,7 +240,7 @@ impl Cuts {
     // Keep both the cut equalities and circulating flux differences. The right
     // sides come from the certified interval (including its history). A newly
     // formed cut can have a nonzero discrete left derivative.
-    fn coordinates(&self, ds: &[Device], values: Row) -> Result<Row, Error> {
+    pub(super) fn coordinates(&self, ds: &[Device], values: Row) -> Result<Row, Error> {
         let n = values.len();
         let mut basis = vec![None; n + 1];
         let mut add = |mut r: Row| {
