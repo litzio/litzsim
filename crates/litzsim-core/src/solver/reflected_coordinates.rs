@@ -409,28 +409,25 @@ impl Coordinates {
         x: &mut [Bound],
     ) -> Option<()> {
         let nodes = ds.iter().filter_map(|d| d.branch).min()?;
+        self.restore_currents(ds, &series_equalities(original, nodes), currents, x)
+    }
+
+    fn restore_currents(
+        &self,
+        ds: &[Device],
+        equalities: &[(usize, usize, bool)],
+        currents: &Row,
+        x: &mut [Bound],
+    ) -> Option<()> {
         let mut assigned = vec![None; x.len()];
         for (&i, value) in self.permanent.columns.iter().zip(currents) {
             assigned[ds[i].branch()] = Some(value.clone());
         }
-        let equalities: Vec<_> = original[..nodes]
-            .iter()
-            .filter_map(|row| {
-                let mut terms = row.iter().enumerate().filter(|(_, c)| !c.is_zero());
-                let ((a, ka), (b, kb)) = (terms.next()?, terms.next()?);
-                (a >= nodes
-                    && b >= nodes
-                    && terms.next().is_none()
-                    && (ka.is_one() || ka == &-Q::one())
-                    && (kb.is_one() || kb == &-Q::one()))
-                    .then_some((a, b, ka == kb))
-            })
-            .collect();
         // At an unbranched node both currents come from the same exact
         // coordinate. Preserve their single rounding in the recorded values.
-        for _ in &equalities {
+        for _ in equalities {
             let mut advanced = false;
-            for &(a, b, reverse) in &equalities {
+            for &(a, b, reverse) in equalities {
                 let oriented = |q: &Q| if reverse { -q } else { q.clone() };
                 match (&assigned[a], &assigned[b]) {
                     (Some(left), Some(right)) if oriented(left) != *right => return None,
@@ -466,18 +463,15 @@ impl Coordinates {
     pub(super) fn endpoint_from_outputs(
         &self,
         ds: &[Device],
-        original: &[Row],
+        equalities: &[(usize, usize, bool)],
         x: &mut [Bound],
         slopes: &[Bound],
     ) -> Option<Endpoint> {
-        if !self.keeps_history(ds, None) {
-            return None;
-        }
         let currents = self.recover(ds, x, false)?;
         let mut values: Row = slopes.iter().map(|b| Q::raw(b.value)).collect();
         self.project(&mut values);
         let slopes = certify_windings(values, slopes.to_vec())?;
-        self.restore_series_currents(ds, original, &currents, x)?;
+        self.restore_currents(ds, equalities, &currents, x)?;
         Some(Endpoint::Coordinates {
             states: self
                 .permanent
@@ -527,6 +521,22 @@ impl Coordinates {
         }
         rows
     }
+}
+
+pub(super) fn series_equalities(original: &[Row], nodes: usize) -> Vec<(usize, usize, bool)> {
+    original[..nodes]
+        .iter()
+        .filter_map(|row| {
+            let mut terms = row.iter().enumerate().filter(|(_, c)| !c.is_zero());
+            let ((a, ka), (b, kb)) = (terms.next()?, terms.next()?);
+            (a >= nodes
+                && b >= nodes
+                && terms.next().is_none()
+                && (ka.is_one() || ka == &-Q::one())
+                && (kb.is_one() || kb == &-Q::one()))
+                .then_some((a, b, ka == kb))
+        })
+        .collect()
 }
 
 fn certify_windings(values: Row, bounds: Vec<Bound>) -> Option<Row> {

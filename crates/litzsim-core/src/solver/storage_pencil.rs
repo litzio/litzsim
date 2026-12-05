@@ -2,6 +2,7 @@
 //! The exact row basis proves equivalence for h > 0. The interval plan
 //! proves the sign on a whole prefix, leaving exit isolation to the
 //! existing chronological exact path.
+use super::audit::FloatRows;
 use super::commutation::Root;
 use super::constitutive::{Scalar, assemble_exact};
 use super::cutsets::{
@@ -9,7 +10,7 @@ use super::cutsets::{
     bounds::{self, Bound},
 };
 use super::dependent::Reduction;
-use super::reflected_coordinates::{Coordinates, Step, enclosure as enclose};
+use super::reflected_coordinates::{Coordinates, Step, enclosure as enclose, series_equalities};
 use super::right_limit::{Row, dot, insert, reduce, series};
 use super::{Device, Kind, Sample, Variable, switch_sign, transformer};
 use num_bigint::BigInt;
@@ -43,6 +44,19 @@ enum Input {
 }
 
 impl Input {
+    fn coefficient(self, ds: &[Device], sample: Sample) -> (usize, Q) {
+        match self {
+            Self::State(i) | Self::Slope(i) => {
+                let mut storage = ds[i].storage().unwrap();
+                let slope = matches!(self, Self::Slope(_));
+                storage.slope = Some(if slope { 1. } else { 0. });
+                let state = if slope { Q::zero() } else { Q::one() };
+                (i, storage.exact_history(sample, state))
+            }
+            Self::Source(i) => (i, Q::one()),
+        }
+    }
+
     fn exact(self, ds: &[Device], root: Option<&Root>) -> Option<Q> {
         match self {
             Self::State(i) => {
@@ -211,6 +225,9 @@ struct Point {
     outputs: Vec<series::Form>,
     slopes: Vec<series::Form>,
     capacitor_voltages: Vec<(usize, series::Form)>,
+    original: FloatRows,
+    rhs: Vec<(usize, series::Form)>,
+    series_equalities: Vec<(usize, usize, bool)>,
 }
 
 struct Margin {
@@ -384,20 +401,7 @@ impl Mode {
                 row.resize(n + 1 + width, Q::zero());
             }
             for (j, &input) in inputs.iter().enumerate() {
-                let (i, coefficient) = match input {
-                    Input::State(i) => {
-                        let s = ds[i].storage()?;
-                        let mut unit = s;
-                        unit.slope = Some(0.);
-                        (i, unit.exact_history(sample, Q::one()))
-                    }
-                    Input::Slope(i) => {
-                        let mut unit = ds[i].storage()?;
-                        unit.slope = Some(1.);
-                        (i, unit.exact_history(sample, Q::zero()))
-                    }
-                    Input::Source(i) => (i, Q::one()),
-                };
+                let (i, coefficient) = input.coefficient(ds, sample);
                 rows[ds[i].branch()][n + 1 + j] = coefficient;
             }
             reduction.apply(ds, &mut rows, |_| Q::zero(), -1.);
@@ -766,8 +770,8 @@ impl Mode {
         Some((self.scale, det, rows))
     }
 
-    fn point(&self, h: f64) -> Option<Point> {
-        let u = Q::from_float(h / self.scale)?;
+    fn point(&self, ds: &[Device], sample: Sample, n: usize) -> Option<Point> {
+        let u = Q::from_float(sample.h / self.scale)?;
         let order = self.a.len();
         let matrix = self
             .a
@@ -791,7 +795,26 @@ impl Mode {
         let (z, z_denominator) =
             series::integer_coordinates(&z.into_iter().flatten().collect::<Row>());
         let build = |f: &Output| f.form(&u, &z, &z_denominator);
+        // These rows precede voltage-loop reduction and gauge completion.
+        // Their RHS uses the same exact histories as the reduced solve.
+        let mut original = vec![vec![Q::zero(); n + 1]; n];
+        assemble_exact(&mut original, ds, sample, None);
+        let mut rhs = BTreeMap::new();
+        for (j, &input) in self.inputs.iter().enumerate() {
+            let (i, coefficient) = input.coefficient(ds, sample);
+            let row = ds[i].branch();
+            original[row][n] = Q::zero();
+            rhs.entry(row)
+                .or_insert_with(|| vec![Q::zero(); self.inputs.len()])[j] = coefficient;
+        }
+        let nodes = ds.iter().filter_map(|d| d.branch).min()?;
         Some(Point {
+            original: FloatRows::from_exact(&original)?,
+            rhs: rhs
+                .into_iter()
+                .map(|(i, row)| (i, series::Form::new(&row)))
+                .collect(),
+            series_equalities: series_equalities(&original, nodes),
             outputs: self.outputs.iter().map(build).collect(),
             slopes: self.slopes.iter().map(build).collect(),
             capacitor_voltages: self
@@ -829,7 +852,7 @@ impl Mode {
         }
         let point = points
             .entry(key)
-            .or_insert_with(|| self.point(sample.h))
+            .or_insert_with(|| self.point(ds, sample, n))
             .as_ref()?;
         let round = |f: &series::Form| f.round(&z, &denominator);
         let enclosed = |f: &series::Form| {
@@ -852,8 +875,6 @@ impl Mode {
         if !bounds::strict(ds, std::iter::empty(), &output, 0.) {
             return None;
         }
-        let mut original = vec![vec![Q::zero(); n + 1]; n];
-        assemble_exact(&mut original, ds, sample, None);
         let (windings, storage) = if self.reduction.rank() == 0 {
             if !self.permanent_cut {
                 return None;
@@ -863,9 +884,12 @@ impl Mode {
                 .iter()
                 .map(enclosed)
                 .collect::<Option<Vec<_>>>()?;
-            let windings =
-                self.coordinates
-                    .endpoint_from_outputs(ds, &original, &mut output, &slopes)?;
+            let windings = self.coordinates.endpoint_from_outputs(
+                ds,
+                &point.series_equalities,
+                &mut output,
+                &slopes,
+            )?;
             (windings, Vec::new())
         } else {
             let solution = point
@@ -887,7 +911,10 @@ impl Mode {
         if storage.is_empty() && ds.iter().any(|d| d.needs_exact_endpoint(sample, &values)) {
             return None;
         }
-        let rows = super::audit::FloatRows::from_exact(&original)?;
+        let mut rows = point.original.clone();
+        for (row, rhs) in &point.rhs {
+            rows.set_rhs(*row, round(rhs)?);
+        }
         if rows.uncertified_row(&values).is_some() {
             return None;
         }
@@ -1091,7 +1118,7 @@ mod tests {
                 .unwrap();
             let (coordinates, denominator) = series::integer_coordinates(&inputs);
             let reproduced: Row = mode
-                .point(left)
+                .point(&ds, Sample::step(left, 0.), n)
                 .unwrap()
                 .outputs
                 .iter()

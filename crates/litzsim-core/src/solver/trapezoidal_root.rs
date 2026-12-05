@@ -65,9 +65,19 @@ impl IntegerPolynomial {
     }
 
     fn bounds(&self, left: &Q, right: &Q) -> Bounds {
+        let (l, r, denominator) = self.horner(left, right);
+        (Q::new(l, denominator.clone()), Q::new(r, denominator))
+    }
+
+    fn horner(
+        &self,
+        left: &Q,
+        right: &Q,
+    ) -> (num_bigint::BigInt, num_bigint::BigInt, num_bigint::BigInt) {
+        use num_bigint::BigInt;
         use num_integer::Integer;
         let Some((last, rest)) = self.0.split_last() else {
-            return (Q::zero(), Q::zero());
+            return (BigInt::zero(), BigInt::zero(), BigInt::one());
         };
         let d = left.denom().lcm(right.denom());
         let a = left.numer() * (&d / left.denom());
@@ -82,7 +92,7 @@ impl IntegerPolynomial {
             l = &l * if l.is_negative() { &b } else { &a } + &term;
             r = &r * if r.is_negative() { &a } else { &b } + term;
         }
-        (Q::new(l, power.clone()), Q::new(r, power))
+        (l, r, power)
     }
 }
 
@@ -845,9 +855,16 @@ fn recover_event(
         if !check_rounding && l != r {
             continue;
         }
-        let (dl, dr) = integer_det
-            .as_ref()
-            .map_or_else(|| bounds(&det, &l, &r), |p| p.bounds(&l, &r));
+        let denominator_bounds = integer_det.as_ref().map(|p| p.horner(&l, &r));
+        let (dl, dr) = denominator_bounds.as_ref().map_or_else(
+            || bounds(&det, &l, &r),
+            |(a, b, d)| {
+                (
+                    Q::new_raw(a.clone(), d.clone()),
+                    Q::new_raw(b.clone(), d.clone()),
+                )
+            },
+        );
         if dl.is_zero() || dl.signum() != dr.signum() {
             continue;
         }
@@ -881,8 +898,29 @@ fn recover_event(
             let f = float(&v[0]);
             f.is_finite() && v.iter().all(|x| float(x) == f)
         };
-        let rounded_state = if let Some(p) = &integer_rounded {
-            p.iter().all(|p| rounds(p.bounds(&l, &r)))
+        let rounded_state = if let Some((polys, (a, b, d))) =
+            integer_rounded.as_ref().zip(denominator_bounds.as_ref())
+        {
+            // Convert the exact corner ratios directly. Both integer Horner
+            // intervals have positive denominators and neither corner
+            // division needs a reduced fraction for binary64 rounding.
+            polys.iter().all(|p| {
+                let (lo, hi, scale) = p.horner(&l, &r);
+                let quotients = [lo * d, hi * d];
+                let divisors = [a * &scale, b * scale];
+                let round = |v: &num_bigint::BigInt, w: &num_bigint::BigInt| {
+                    if w.is_negative() {
+                        float(&Q::new_raw(-v, -w))
+                    } else {
+                        float(&Q::new_raw(v.clone(), w.clone()))
+                    }
+                };
+                let f = round(&quotients[0], &divisors[0]);
+                f.is_finite()
+                    && round(&quotients[0], &divisors[1]) == f
+                    && round(&quotients[1], &divisors[0]) == f
+                    && round(&quotients[1], &divisors[1]) == f
+            })
         } else {
             rounded.iter().all(|p| rounds(bounds(p, &l, &r)))
         };
