@@ -11,7 +11,7 @@ use super::cutsets::{
 };
 use super::dependent::Reduction;
 use super::reflected_coordinates::{Coordinates, Step, enclosure as enclose, series_equalities};
-use super::right_limit::{Row, dot, insert, reduce, series};
+use super::right_limit::{Row, dot, reduce, series};
 use super::{Device, Kind, Sample, Variable, switch_sign, transformer};
 use num_bigint::BigInt;
 use num_integer::Integer;
@@ -21,14 +21,6 @@ use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 type Form = Vec<(usize, Bound)>;
 type Modes = BTreeMap<Vec<u64>, Option<Rc<Mode>>>;
-
-fn basis(rows: Vec<Row>, width: usize) -> Vec<Option<Row>> {
-    let mut basis = vec![None; width];
-    for row in rows {
-        insert(&mut basis, row);
-    }
-    basis
-}
 
 #[derive(Default)]
 pub(super) struct Cache {
@@ -512,7 +504,7 @@ impl Mode {
         let mut constraints = Vec::new();
         let block = n + width;
         loop {
-            let basis = basis(rows, 2 * block);
+            let basis = reduce(rows, 2 * block);
             let rank = basis[..n].iter().flatten().count();
             if rank == n {
                 rows = basis.into_iter().take(n).collect::<Option<_>>()?;
@@ -535,7 +527,7 @@ impl Mode {
 
         // x + u U V x = b0 + u b1. V is the exact row-space basis of
         // the dynamic block. Its pivot columns of U V give U directly.
-        let basis = basis(
+        let basis = reduce(
             rows.iter().map(|r| r[block..block + n].to_vec()).collect(),
             n,
         );

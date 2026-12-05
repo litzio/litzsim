@@ -71,12 +71,8 @@ pub(super) fn dc_test_values(devices: &[Device], n: usize, sample: Sample) -> Op
 }
 
 fn eliminate(m: Vec<Row>) -> Vec<Option<Row>> {
-    let n = m.len();
-    let mut basis = vec![None; n + 1];
-    for row in m {
-        insert(&mut basis, row);
-    }
-    basis
+    let width = m.len() + 1;
+    super::right_limit::reduce(m, width)
 }
 
 fn frozen_values(mut basis: Vec<Option<Row>>) -> Option<Row> {
