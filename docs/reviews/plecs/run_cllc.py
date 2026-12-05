@@ -111,11 +111,14 @@ def cli_events(wave):
 
 
 def ladder(work, cli, methods, steps):
+    failures = 0
     for method in methods:
         for step in steps:
             stem = work / f"{method}-{step:g}ns"
             # Keep the fractional step in the filename.
             source, wave = Path(str(stem) + ".litzsim"), Path(str(stem) + ".wave")
+            if wave.exists():
+                raise FileExistsError(f"{wave.name}: use a fresh output directory")
             document = json.loads(SOURCE.read_text(encoding="utf-8"))
             document["simulation"].update(integrationMethod=method, timeStep_s=step * 1e-9)
             for name in STATES:
@@ -130,6 +133,7 @@ def ladder(work, cli, methods, steps):
                 reply = cli_reply(process.stdout, process.stderr, process.returncode)
                 require_stop(STOP, wave, stem.name)
             except ValueError as error:
+                failures += 1
                 result = {"error": str(error)}
             else:
                 data = read_wave(wave)
@@ -141,9 +145,11 @@ def ladder(work, cli, methods, steps):
                           "maxInductorCurrentJump": audit["maxInductorCurrentJump"]}
             store(Path(str(stem) + ".json"), result)
             print(stem.name, "error" if "error" in result else "complete", flush=True)
+    return int(failures != 0)
 
 
 def reference(work):
+    failures = 0
     with TemporaryDirectory(dir=work) as folder:
         name = f"{MODEL.stem}_{uuid4().hex}"
         path = Path(folder) / (name + ".plecs")
@@ -162,6 +168,7 @@ def reference(work):
                         "OutputTimesOption": "specified" if label == "product" else "additional",
                     }})
                 except RpcError as error:
+                    failures += 1
                     diagnostic = str(error).replace(name, MODEL.stem)
                     store(work / f"{label}.json", {"error": diagnostic})
                     print(label, diagnostic, flush=True)
@@ -174,6 +181,7 @@ def reference(work):
                     store(work / f"{label}.json", metrics(wave))
         finally:
             rpc("plecs.close", name)
+    return int(failures != 0)
 
 
 def main():
@@ -188,11 +196,10 @@ def main():
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
     if args.cli:
-        ladder(work, args.cli.resolve(), (args.method,) if args.method else METHODS,
-               args.step_ns or STEPS_NS)
-    else:
-        reference(work)
+        return ladder(work, args.cli.resolve(), (args.method,) if args.method else METHODS,
+                      args.step_ns or STEPS_NS)
+    return reference(work)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
