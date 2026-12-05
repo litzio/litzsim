@@ -2997,7 +2997,7 @@ fn voltage_clamp_keeps_rail_charge_and_releases_into_the_rc_load() {
 }
 
 #[test]
-fn unresolved_closure_requires_a_common_charge_and_next_history() {
+fn polynomial_closure_preserves_charge_and_next_history_with_independent_tones() {
     // The diode contact depends on elapsed time alone; the two independent
     // AC loads cannot determine a shared source phase from that equality.
     let mut d = json!({"version":7,"layout":{},"simulation":{"timeStep_s":0.75,"stopTime_s":1.5},
@@ -3020,11 +3020,23 @@ fn unresolved_closure_requires_a_common_charge_and_next_history() {
                 .push(json!(format!("{name}.n")));
         }
     }
-    let doc = Document::from_bytes(&serde_json::to_vec(&d).unwrap()).unwrap();
-    for audit in [false, true] {
-        let error = simulate_for_method(&doc, Trapezoidal, audit, |_| false).unwrap_err();
-        assert_eq!(error.code, "insufficientPrecision");
-        assert!(error.message.contains("(D)"), "{error}");
+    let (wave, audit) = measure(Trapezoidal, "voltage clamp with independent tones", &d);
+    assert_eq!(audit.commutation.natural_events, 1);
+    assert!(audit.commutation.unresolved_intervals.is_empty());
+    // u(h) = 3h/(1+h/2) from the accepted 3 A initial derivative.
+    let [u, i, j] = ["C_V", "C_A", "D_A"].map(|name| channel(&wave, name));
+    let sides: Vec<_> = wave
+        .rows()
+        .filter(|r| (r[0] - 0.4).abs() <= 0.5e-12)
+        .collect();
+    assert_eq!(sides.len(), 2);
+    assert_eq!(sides[0][u], 1.);
+    assert_eq!(sides[0][i], 2.);
+    assert_eq!(sides[0][j], 0.);
+    for r in wave.rows().skip(2) {
+        assert_eq!(r[u], 1.);
+        assert_eq!(r[i], 0.);
+        assert_eq!(r[j], 2.);
     }
     // Now the second charge is coupled to the first through a resistor.
     // The enclosure alone no longer fixes the independent RC trajectory.
@@ -3033,9 +3045,39 @@ fn unresolved_closure_requires_a_common_charge_and_next_history() {
     d["nets"]["v"].as_array_mut().unwrap().push(json!("F.p"));
     d["nets"]["e"] = json!(["F.n", "E.p"]);
     d["nets"]["g"].as_array_mut().unwrap().push(json!("E.n"));
-    let doc = Document::from_bytes(&serde_json::to_vec(&d).unwrap()).unwrap();
-    let error = simulate_for_method(&doc, Trapezoidal, false, |_| false).unwrap_err();
-    assert_eq!(error.code, "insufficientPrecision");
+    let (wave, audit) = measure(
+        Trapezoidal,
+        "coupled voltage clamp with independent tones",
+        &d,
+    );
+    assert_eq!(audit.commutation.natural_events, 1);
+    assert!(audit.commutation.unresolved_intervals.is_empty());
+    // Before contact, trapezoidal gives v = h*u/(2+h) and
+    // u = h*(6-2*u+v)/2. At u=1 the positive root solves 5*h²+6*h-4=0.
+    let h = (116_f64.sqrt() - 6.) / 10.;
+    let held = h / (2. + h);
+    let [u, v, i, j] = ["C_V", "E_V", "C_A", "D_A"].map(|name| channel(&wave, name));
+    let sides: Vec<_> = wave
+        .rows()
+        .filter(|r| (r[0] - h).abs() <= 0.5e-12)
+        .collect();
+    assert_eq!(sides.len(), 2);
+    for r in &sides {
+        assert_eq!(r[u], 1.);
+        close(r[v], held, 1e-12);
+    }
+    close(sides[0][i], 1. + held, 1e-12);
+    assert_eq!(sides[1][i], 0.);
+    close(sides[1][j], 1. + held, 1e-12);
+    let decay = |dt| (1. - dt / 2.) / (1. + dt / 2.);
+    let last = wave.rows().last().unwrap();
+    assert_eq!(last[0], 1.5);
+    assert_eq!(last[u], 1.);
+    close(
+        last[v],
+        1. + (held - 1.) * decay(0.75 - h) * decay(0.75),
+        1e-12,
+    );
 }
 
 #[test]

@@ -45,7 +45,7 @@ fn unresolved_mixed_frequency_cut_reports_its_diode() {
 }
 
 #[test]
-fn unresolved_parallel_buck_with_independent_tones_reports_its_diode() {
+fn independent_tones_preserve_the_parallel_buck_extinction() {
     let mut d = input(PARALLEL);
     // Two isolated sinusoidal loads exercise the production mixed-frequency
     // delegation without changing a single row of the buck's electrical block.
@@ -62,11 +62,17 @@ fn unresolved_parallel_buck_with_independent_tones_reports_its_diode() {
             .unwrap()
             .push(json!(format!("R{id}.n")));
     }
-    let doc = Document::from_bytes(&serde_json::to_vec(&d).unwrap()).unwrap();
-    for audit in [false, true] {
-        let error = simulate_for_method(&doc, Trapezoidal, audit, |_| false).unwrap_err();
-        assert_eq!(error.code, "insufficientPrecision");
-        assert!(error.message.contains("D1"), "{error}");
+    let (plain, _) = run(&input(PARALLEL), Trapezoidal);
+    let (wave, audit) = run(&d, Trapezoidal);
+    assert!(audit.commutation.unresolved_intervals.is_empty());
+    assert_eq!(audit.commutation.natural_events, 1);
+    assert_eq!(wave.channels(), plain.channels());
+    assert_eq!(wave.rows().len(), plain.rows().len());
+    for (actual, expected) in wave.rows().zip(plain.rows()) {
+        close(actual[0], expected[0], 0.5e-12);
+        for (&a, &b) in actual[1..].iter().zip(&expected[1..]) {
+            close(a, b, 1e-12);
+        }
     }
 }
 
