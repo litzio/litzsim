@@ -2,7 +2,7 @@
 
 `litzsim_core::layout::layout(document)`과 `litzsim layout FILE --json`은 같은 기하를 계산한다. 상주 CLI의 성공한 `apply` 응답은 편집 결과와 같은 revision의 기하를 `layout`에 담는다.
 
-`idealTransformer`가 들어 있는 문서의 도면을 요청하면 `unsupportedLayout`과 해당 소자 ID를 반환한다. 편집기는 이 진단을 받은 파일을 시트에 올리기 전에 열기를 중단한다.
+`idealTransformer`는 서로 마주 보는 두 권선으로 그린다. 기본 배치에서 왼쪽은 `p1/n1`, 오른쪽은 `p2/n2`이고, 위쪽 `p1/p2` 리드 옆에 검은 점을 둔다. 코어가 단자명·권수비(N₁/N₂)와 기호를 반환한다. 회전·반전은 기호와 단자·점을 함께 옮긴다. 포트의 전기적 극성을 바꾸려면 해당 포트의 단자 연결을 맞바꾼다.
 
 노드 전압계(`voltageProbe`)는 V 표시가 들어간 원과 측정 노드를 가리키는 화살표를 쓴다. 기본 배치의 유일한 단자 `p`는 기호 중심에서 아래로 1격자에 있다. 전기 네트에서는 해석의 기준 접지를 사용한다. 신호 네트에서는 `p`를 `signalDirection: "input"`으로 표시하고 구동 출력을 읽는다.
 

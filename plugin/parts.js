@@ -13,6 +13,7 @@ export const CATEGORIES = [
       { type: "resistor", label: "저항", key: "R" },
       { type: "variableResistor", label: "가변저항" },
       { type: "inductor", label: "인덕터", key: "L" },
+      { type: "idealTransformer", label: "이상 변압기" },
       { type: "capacitor", label: "커패시터", key: "C" },
     ],
   },
@@ -76,6 +77,7 @@ export const DUTY_UPDATE_LABELS = { cycleStart: "주기 시작" };
 export const PARAMETERS = {
   resistance_ohm: ["저항", "Ω"],
   inductance_H: ["인덕턴스", "H"],
+  turnsRatio: ["권수비 (1차 ÷ 2차)", ""],
   initialCurrent_A: ["초기 전류", "A"],
   capacitance_F: ["커패시턴스", "F"],
   initialVoltage_V: ["초기 전압", "V"],
