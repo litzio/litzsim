@@ -187,6 +187,8 @@ pub struct Work {
     pub interval_exact_delegations: u64,
     #[serde(default)]
     pub interval_event_attributions: u64,
+    #[serde(default)]
+    pub interval_start_recomputations: u64,
     #[serde(skip)]
     pub(super) exact_delegations: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -239,6 +241,7 @@ impl Work {
         self.interval_subdivisions += other.interval_subdivisions;
         self.interval_exact_delegations += other.interval_exact_delegations;
         self.interval_event_attributions += other.interval_event_attributions;
+        self.interval_start_recomputations += other.interval_start_recomputations;
         self.f64_solves += other.f64_solves;
         self.exact_solves += other.exact_solves;
         self.time_s += other.time_s;

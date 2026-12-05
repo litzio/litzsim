@@ -115,6 +115,8 @@ pub(super) struct Natural<'a> {
     /// Upper witness that the mode kept at the lower one has yet to reach.
     pending: Option<f64>,
     driven_bracket: Option<commutation::WitnessBracket<'a>>,
+    driven_grid_start: Option<Vec<bool>>,
+    driven_accepted: Option<commutation::AcceptedRows<'a>>,
     driven_witness: Option<f64>,
     /// Modes found without a confirmed form. Their topology decides it for
     /// every state and resistance but isolated ones, and there the general
@@ -208,6 +210,8 @@ impl<'a> Natural<'a> {
             split: None,
             pending: None,
             driven_bracket: None,
+            driven_grid_start: None,
+            driven_accepted: None,
             driven_witness: None,
             formless: BTreeSet::new(),
             work: audit::CommutationWork::new(
@@ -354,6 +358,14 @@ impl<'a> Natural<'a> {
         }
         self.storage_restart = false;
         self.accepted_origin = None;
+        self.driven_accepted = (!self.trapezoidal
+            && self.driven_sweep.is_some()
+            && self.split.is_some()
+            && sample.h > 0.0)
+            .then(|| commutation::AcceptedRows {
+                start: sample.interval_start,
+                devices: devices.to_vec(),
+            });
         self.departure.clear();
         self.departure.extend(devices.iter().map(|d| d.conducting));
         if let Some(a) = audit {
@@ -504,6 +516,11 @@ impl<'a> Natural<'a> {
                     }
                 }
                 self.accepted_origin = history;
+            }
+        }
+        if let Some(accepted) = &mut self.driven_accepted {
+            for (before, after) in accepted.devices.iter_mut().zip(devices.iter()) {
+                before.conducting = after.conducting;
             }
         }
         if !matches!(self.arrival, Arrival::Events)
@@ -707,6 +724,11 @@ impl<'a> Natural<'a> {
             .driven_bracket
             .take()
             .filter(|bracket| !switching && bracket.lo == time);
+        self.driven_grid_start = (!switching
+            && (!instant || self.driven_accepted.is_some())
+            && time > 0.0
+            && !self.trapezoidal)
+            .then(Vec::new);
         if !resumed {
             self.origin = time;
             self.events.clear();
@@ -1048,9 +1070,14 @@ impl<'a> Natural<'a> {
             }
             plan.departed = devices
                 .iter()
-                .zip(before)
-                .filter(|(d, on)| d.conducting != *on)
+                .zip(&before)
+                .filter(|(d, on)| d.conducting != **on)
                 .count();
+            if plan.departed > 0
+                && let Some(labels) = &mut self.driven_grid_start
+            {
+                *labels = before;
+            }
             // A change of departure labels changes the frozen equations as well.
             interval_certified = false;
             if self.interior(
@@ -1177,6 +1204,8 @@ impl<'a> Natural<'a> {
             end,
             origin,
             self.driven_bracket.as_ref(),
+            self.driven_grid_start.as_deref(),
+            self.driven_accepted.as_ref(),
             &mut self.work.root_search,
             Some(&mut self.pencil_cache),
         );
