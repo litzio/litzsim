@@ -1118,15 +1118,20 @@ pub(in crate::solver) fn keeps_multitone_interval(
     origin: Option<&Root>,
     work: &mut Work,
 ) -> bool {
-    certify_driven_interval(ds, n, start, end, origin, None, None, None, work, None)
-        == Some(DrivenInterval::Clear)
+    certify_driven_interval(
+        ds, n, start, end, origin, None, None, None, false, work, None,
+    ) == Some(DrivenInterval::Clear)
 }
 
 #[derive(Clone, Copy, PartialEq)]
 pub(in crate::solver) enum DrivenInterval {
     Clear,
     AtClock,
-    ExitBefore { upper: f64, witness: f64 },
+    ExitBefore {
+        lower: f64,
+        upper: f64,
+        witness: f64,
+    },
 }
 
 pub(in crate::solver) fn certify_driven_interval(
@@ -1138,6 +1143,7 @@ pub(in crate::solver) fn certify_driven_interval(
     witness_bracket: Option<&WitnessBracket<'_>>,
     grid_start: Option<&[bool]>,
     accepted: Option<&AcceptedRows<'_>>,
+    clock_departure: bool,
     work: &mut Work,
     mut cache: Option<&mut PencilCache>,
 ) -> Option<DrivenInterval> {
@@ -1248,6 +1254,54 @@ pub(in crate::solver) fn certify_driven_interval(
         let negative = forms
             .iter()
             .any(|m| evaluate(m, &z, &z, &initial).1.is_negative());
+        if clock_departure && origin.is_none() {
+            // A zero of a length-independent phase surface can round to
+            // the left clock. Prove its signed bracket and every other
+            // margin up to the proposed upper witness.
+            if let Some(left) = super::root_certificate::clock_departure_left(start, end) {
+                let before = q(left) - &event_time;
+                let domain = trial.box_at(&before, &h, 96);
+                let mut crossing: Option<Form> = None;
+                if margins.iter().all(|(_, form)| {
+                    if trial.keeps_between(form, &z, &h, 0, false) {
+                        return true;
+                    }
+                    let Some(shape) = model.shape(form) else {
+                        return false;
+                    };
+                    if let Some(other) = &crossing {
+                        let factor = |f: &Form| {
+                            f.iter()
+                                .map(|p| p.first().cloned().unwrap_or_default())
+                                .collect::<Row>()
+                        };
+                        let (a, b) = (factor(other), factor(&shape));
+                        let k = a.iter().position(|x| !x.is_zero()).unwrap();
+                        return b[k].signum() == a[k].signum()
+                            && a.iter().zip(&b).all(|(x, y)| x * &b[k] == y * &a[k]);
+                    }
+                    if trial.sign(&shape, &before).is_some_and(|s| s.is_gt())
+                        && trial.sign(&shape, &h).is_some_and(|s| s.is_lt())
+                        && trial
+                            .rate(&shape, &before, &h, &domain, false)
+                            .1
+                            .is_negative()
+                    {
+                        crossing = Some(shape);
+                        true
+                    } else {
+                        false
+                    }
+                }) && crossing.is_some()
+                {
+                    return Some(DrivenInterval::ExitBefore {
+                        lower: start,
+                        upper: end,
+                        witness: end,
+                    });
+                }
+            }
+        }
         let exit = if negative {
             None
         } else {
@@ -1283,9 +1337,16 @@ pub(in crate::solver) fn certify_driven_interval(
             w.interval_start_recomputations += 1;
             return Some(DrivenInterval::Clear);
         }
-        let (_, hi) = exit??;
+        let (lo, hi) = exit??;
         let midpoint = &h / q(2.);
         let upper = float(&(&event_time + &hi));
+        let lo = &event_time + lo;
+        let lower = float(&lo);
+        let lower = if q(lower) < lo {
+            lower.next_up()
+        } else {
+            lower
+        };
         let witness = if midpoint > hi
             && forms
                 .iter()
@@ -1295,7 +1356,11 @@ pub(in crate::solver) fn certify_driven_interval(
         } else {
             upper
         };
-        (upper > start && witness <= end).then_some(DrivenInterval::ExitBefore { upper, witness })
+        (upper > start && witness <= end).then_some(DrivenInterval::ExitBefore {
+            lower,
+            upper,
+            witness,
+        })
     })
 }
 
@@ -1517,87 +1582,6 @@ pub(super) fn event(
         });
     }
     None
-}
-
-// A unique forced closure need not have a reportable event time to have
-// a unique endpoint. At contact the outgoing zero voltage is precisely the
-// added KVL equality. If all storage is then fixed and the new mode stays
-// admissible, every possible contact in the enclosure gives the same charge
-// and the same next derivative at the grid boundary.
-pub(in crate::solver) fn common_endpoint(
-    before: &[Device],
-    after: &[Device],
-    size: usize,
-    sample: Sample,
-    origin: Option<&Root>,
-    work: &mut Work,
-) -> bool {
-    let prove = || -> Option<bool> {
-        let frequencies = super::frequencies(before);
-        let trial = Trial::new(before, sample.interval_start, origin, frequencies)?;
-        let h = q(sample.h);
-        let z = Q::zero();
-        let domain = trial.box_at(&z, &h, 96);
-        let departure = Pencil::build(before, size, &trial.tones, origin, work)?;
-        if !bounds(&departure.det, &z, &h).0.is_positive() {
-            return None;
-        }
-        let mut changes = Vec::new();
-        for (i, d) in before
-            .iter()
-            .enumerate()
-            .filter(|(_, d)| switch_sign(d).is_some())
-        {
-            let form = departure.form(|r| margin(d, r));
-            let exit = trial.exit(&form, &h, &domain)?;
-            if exit != (d.conducting != after[i].conducting) {
-                return None;
-            }
-            if !exit && !evaluate(&form, &z, &h, &domain).0.is_positive() {
-                return None;
-            }
-            if exit {
-                changes.push((i, form));
-            }
-        }
-        if changes.is_empty() {
-            return Some(true);
-        }
-        let [(i, exit)] = changes.as_slice() else {
-            return None;
-        };
-        if before[*i].conducting || !Reduction::build(after, size).fixes_storage(after) {
-            return None;
-        }
-        let arrival = Pencil::build(after, size, &trial.tones, None, work)?;
-        if !bounds(&arrival.det, &z, &h).0.is_positive() {
-            return None;
-        }
-        let margins: Vec<_> = after
-            .iter()
-            .filter(|d| switch_sign(d).is_some())
-            .map(|d| arrival.form(|r| margin(d, r)))
-            .collect();
-        let (mut l, mut r) = (z, h.clone());
-        for _ in 0..64 {
-            let region = trial.box_at(&l, &h, 128);
-            if margins
-                .iter()
-                .all(|m| evaluate(m, &l, &h, &region).0.is_positive())
-            {
-                return Some(true);
-            }
-            let mid = (&l + &r) / q(2.);
-            if trial.sign(exit, &mid)?.is_gt() {
-                l = mid;
-            } else {
-                r = mid;
-            }
-        }
-        None
-    };
-    let mut prove = prove;
-    prove() == Some(true)
 }
 
 // A strict negative witness in each negative arc prevents a complete

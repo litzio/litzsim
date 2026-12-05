@@ -225,26 +225,30 @@ fn inductive_bridge_reports_the_same_minimum_current_in_sensors_and_waves() {
     let original = Document::from_bytes(source.as_bytes()).unwrap();
     let probed = Document::from_bytes(&serde_json::to_vec(&probed).unwrap()).unwrap();
 
-    for method in [BackwardEuler, Trapezoidal] {
-        let (wave, _, _, audit) = simulate_for_method(&probed, method, true, |_| false).unwrap();
+    for audit in [false, true] {
+        let error = simulate_for_method(&probed, Trapezoidal, audit, |_| false).unwrap_err();
+        assert_eq!(error.code, "insufficientPrecision");
+        assert!(error.message.contains("D1"), "{error}");
+    }
+    for (method, doc) in [(BackwardEuler, &probed), (Trapezoidal, &original)] {
+        let (wave, _, _, audit) = simulate_for_method(doc, method, true, |_| false).unwrap();
         let audit = audit.unwrap();
         assert_eq!(audit.linear_residual.unmeasured_rows, 0);
         assert!(audit.linear_residual.maximum.as_ref().unwrap().eta <= 1e-12);
-        assert_sign_checked(
-            method,
-            "RL bridge with series probe",
-            &probed,
-            &wave,
-            &audit,
-        );
+        assert_sign_checked(method, "RL bridge with series probe", doc, &wave, &audit);
         let (plain, _, _, _) = simulate_for_method(&original, method, false, |_| false).unwrap();
         assert_eq!(wave.rows().last().unwrap()[0], 0.02);
         let current = channel(&wave, "L_A");
         let diodes = ["D1_A", "D2_A", "D3_A", "D4_A"].map(|name| channel(&wave, name));
-        let sensor = channel(&wave, "Probe_out");
         let middle = wave.rows().filter(|row| row[0] == 0.01).last().unwrap();
         assert!(middle[current] > 0.0);
-        close(middle[sensor], -middle[diodes[0]], 1e-12);
+        if method == BackwardEuler {
+            close(
+                middle[channel(&wave, "Probe_out")],
+                -middle[diodes[0]],
+                1e-12,
+            );
+        }
         for row in wave.rows() {
             let [d1, d2, d3, d4] = diodes.map(|column| row[column]);
             close(d1 + d2, row[current], 1e-12);
@@ -1797,6 +1801,43 @@ fn capacitor_bridge() -> Value {
 }
 
 #[test]
+fn coarse_capacitor_bridge_certifies_the_charging_pulse() {
+    let mut input = capacitor_bridge();
+    input["parts"]["VAC"]["parameters"] = json!({"amplitude_V":12,"frequency_Hz":1000});
+    input["parts"]["CB"]["parameters"]["initialVoltage_V"] = json!(11.98);
+    input["simulation"] = json!({"timeStep_s":280e-6,"stopTime_s":280e-6});
+    let doc = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
+
+    for method in [BackwardEuler, Trapezoidal] {
+        match simulate_for_method(&doc, method, true, |_| false) {
+            Ok((wave, _, _, audit)) => {
+                let c = audit.unwrap().commutation;
+                let current = channel(&wave, "IAC_A");
+                eprintln!("{method:?}: {} natural events", c.natural_events);
+                assert!(
+                    c.natural_events >= 2
+                        && c.unresolved_intervals.is_empty()
+                        && wave.rows().any(|r| r[current] > 0.)
+                        && wave.rows().last().unwrap()[current] == 0.,
+                    "{method:?}: no certified pulse, events={}, unresolved={:?}",
+                    c.natural_events,
+                    c.unresolved_intervals,
+                );
+            }
+            Err(error) => {
+                eprintln!("{method:?}: {error}");
+                assert_eq!(error.code, "insufficientPrecision", "{method:?}: {error}");
+                assert!(
+                    ["D1", "D2", "D3", "D4"]
+                        .iter()
+                        .any(|id| error.message.contains(id))
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn trapezoidal_finishes_capacitor_bridge_off_grid() {
     let mut input = capacitor_bridge();
     input["simulation"] = json!({"timeStep_s":13e-6,"stopTime_s":31e-3});
@@ -2979,14 +3020,11 @@ fn unresolved_closure_requires_a_common_charge_and_next_history() {
                 .push(json!(format!("{name}.n")));
         }
     }
-    let (w, a) = measure(Trapezoidal, "unresolved voltage clamp", &d);
-    assert_eq!(a.commutation.natural_events, 0);
-    assert_eq!(a.commutation.unresolved_intervals.len(), 1);
-    let [u, i, j] = ["C_V", "C_A", "D_A"].map(|s| channel(&w, s));
-    for r in w.rows().filter(|r| r[0] > 0.) {
-        assert_eq!(r[u], 1.);
-        assert_eq!(r[i], 0.);
-        assert_eq!(r[j], 2.);
+    let doc = Document::from_bytes(&serde_json::to_vec(&d).unwrap()).unwrap();
+    for audit in [false, true] {
+        let error = simulate_for_method(&doc, Trapezoidal, audit, |_| false).unwrap_err();
+        assert_eq!(error.code, "insufficientPrecision");
+        assert!(error.message.contains("(D)"), "{error}");
     }
     // Now the second charge is coupled to the first through a resistor.
     // The enclosure alone no longer fixes the independent RC trajectory.

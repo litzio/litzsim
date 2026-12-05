@@ -34,47 +34,18 @@ fn at(w: &Waveform, t: f64) -> &[f64] {
 }
 
 #[test]
-fn mixed_frequency_cut_preserves_left_equations_and_restarts_the_right_slope() {
-    let (w, a) = run(
-        &input(include_str!("cutsets/mixed-clamp.litzsim")),
-        Trapezoidal,
-    );
-    let points: Vec<_> = w.rows().collect();
-    assert_eq!(
-        points.iter().map(|p| p[0]).collect::<Vec<_>>(),
-        [0., 1., 1., 2.]
-    );
-    for i in ["L1", "L2"] {
-        let v = column(&w, &format!("{i}_V"));
-        let j = column(&w, &format!("{i}_A"));
-        for (k, expected) in [-2., 0.5, 0., 0.].iter().enumerate() {
-            close(points[k][v], *expected, 1e-12);
-        }
-        for (k, expected) in [0.75, 0., 0., 0.].iter().enumerate() {
-            close(points[k][j], *expected, 1e-12);
-        }
-        for (left, right) in [(0, 1), (2, 3)] {
-            close(
-                points[right][j] - points[left][j],
-                (points[left][v] + points[right][v]) / 2.,
-                1e-12,
-            );
-        }
+fn unresolved_mixed_frequency_cut_reports_its_diode() {
+    let d = input(include_str!("cutsets/mixed-clamp.litzsim"));
+    let doc = Document::from_bytes(&serde_json::to_vec(&d).unwrap()).unwrap();
+    for audit in [false, true] {
+        let error = simulate_for_method(&doc, Trapezoidal, audit, |_| false).unwrap_err();
+        assert_eq!(error.code, "insufficientPrecision");
+        assert!(error.message.contains("0 to 1 s (D)"), "{error}");
     }
-    let c = a.commutation;
-    assert_eq!(
-        (
-            c.natural_events,
-            c.unverified_endpoints,
-            c.unresolved_intervals.len()
-        ),
-        (0, 0, 1)
-    );
-    assert_eq!(c.unresolved_intervals[0].end_s, 1.);
 }
 
 #[test]
-fn delegated_parallel_buck_records_discrete_left_and_continuous_right() {
+fn unresolved_parallel_buck_with_independent_tones_reports_its_diode() {
     let mut d = input(PARALLEL);
     // Two isolated sinusoidal loads exercise the production mixed-frequency
     // delegation without changing a single row of the buck's electrical block.
@@ -91,24 +62,12 @@ fn delegated_parallel_buck_records_discrete_left_and_continuous_right() {
             .unwrap()
             .push(json!(format!("R{id}.n")));
     }
-    let (w, a) = run(&d, Trapezoidal);
-    let sw = column(&w, "D1_V");
-    let sides: Vec<_> = w.rows().filter(|r| (r[0] - 5.8e-6).abs() < 1e-17).collect();
-    assert_eq!(sides.len(), 2);
-    // Independent two-state trapezoidal solution rounded to six decimals.
-    close(-sides[0][sw], 33.717280, 1e-6);
-    close(-sides[1][sw], 23.228342, 1e-6);
-    close(-at(&w, 5.9e-6)[sw], 23.226407, 1e-6);
-    let c = a.commutation;
-    assert_eq!(
-        (
-            c.natural_events,
-            c.unverified_endpoints,
-            c.unresolved_intervals.len()
-        ),
-        (0, 0, 1)
-    );
-    close(c.unresolved_intervals[0].end_s, 5.8e-6, 1e-17);
+    let doc = Document::from_bytes(&serde_json::to_vec(&d).unwrap()).unwrap();
+    for audit in [false, true] {
+        let error = simulate_for_method(&doc, Trapezoidal, audit, |_| false).unwrap_err();
+        assert_eq!(error.code, "insufficientPrecision");
+        assert!(error.message.contains("D1"), "{error}");
+    }
 }
 
 #[test]

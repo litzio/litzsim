@@ -189,24 +189,6 @@ impl Reduction {
             .collect()
     }
 
-    // The two extreme rectifier modes bound every possible ideal voltage
-    // loop. Equal row spaces give every intermediate mode the same H and g.
-    pub fn switchable(ds: &[Device], size: usize) -> bool {
-        let mut mode = ds.to_vec();
-        for d in &mut mode {
-            if super::switch_sign(d).is_some() {
-                d.conducting = false;
-            }
-        }
-        let open = Self::build(&mode, size);
-        for d in &mut mode {
-            if super::switch_sign(d).is_some() {
-                d.conducting = true;
-            }
-        }
-        Self::build(&mode, size) != open
-    }
-
     pub fn conflict(
         &self,
         ds: &[Device],

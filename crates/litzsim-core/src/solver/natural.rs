@@ -85,9 +85,6 @@ pub(super) struct Natural<'a> {
     history: Option<Root>,
     accepted_origin: Option<Root>,
     audit_origin: Option<Root>,
-    /// The search could not order or certify a transition in this interval.
-    unresolved: bool,
-    storage_restart: bool,
     origin: f64,
     proposed: f64,
     prefix: Option<(f64, SinePrefix)>,
@@ -165,7 +162,7 @@ impl<'a> Natural<'a> {
             root_models: commutation::RootCache::new(step),
             dc_sweep: (dynamic && !forced)
                 .then(|| super::cutsets::bounds::DcSweep::new(devices, step, trapezoidal)),
-            driven_sweep: (forced && (dynamic || frequency.is_none()))
+            driven_sweep: forced
                 .then(|| super::cutsets::bounds::DcSweep::new(devices, step, trapezoidal)),
             sweep_workspace: Default::default(),
             cache: commutation::EventCache::new(trapezoidal),
@@ -174,8 +171,6 @@ impl<'a> Natural<'a> {
             history: None,
             accepted_origin: None,
             audit_origin: None,
-            unresolved: false,
-            storage_restart: false,
             origin: 0.0,
             proposed: 0.0,
             prefix: frequency
@@ -321,7 +316,7 @@ impl<'a> Natural<'a> {
     /// This boundary has its own right-limit solve: a localized event or a
     /// witness of a general exit.
     pub(super) fn at_event(&self) -> bool {
-        matches!(self.arrival, Arrival::Events) || self.split.is_some() || self.storage_restart
+        matches!(self.arrival, Arrival::Events) || self.split.is_some()
     }
 
     pub(super) fn arrival_sample(&self, sample: Sample) -> Sample {
@@ -344,19 +339,6 @@ impl<'a> Natural<'a> {
         comparator: bool,
         audit: &mut Option<audit::Collector>,
     ) -> Result<(), Error> {
-        if self.reflected && self.unresolved && sample.h > 0.0 {
-            let mut error = super::transformer_error(
-                devices,
-                sample.time,
-                &format!(
-                    "Unable to certify the rectifier mode over the interval starting at {} s",
-                    sample.interval_start
-                ),
-            );
-            error.code = "insufficientPrecision".into();
-            return Err(error);
-        }
-        self.storage_restart = false;
         self.accepted_origin = None;
         self.driven_accepted = (!self.trapezoidal
             && self.driven_sweep.is_some()
@@ -466,54 +448,8 @@ impl<'a> Natural<'a> {
                 if let Some(split) = &mut self.split {
                     // The witnesses localized this change within their width.
                     split.changed = changed;
-                } else if sample.h > 0.0 && (self.unresolved || (changed != 0 && !self.kept)) {
-                    // Without a localized event a changed endpoint mode
-                    // quantizes the transition to this boundary: report the
-                    // interval. While the departure mode is still admissible
-                    // there, the selector only relabeled exactly tied or
-                    // floating branches.
-                    if let Some(a) = audit {
-                        a.unresolved(sample.interval_start, sample.time, changed);
-                    }
-                    if self.trapezoidal {
-                        self.scratch.clone_from_slice(devices);
-                        for (d, &on) in self.scratch.iter_mut().zip(&self.departure) {
-                            d.conducting = on;
-                        }
-                        let size = system.rhs.len();
-                        if super::dependent::active(devices, sample)
-                            && (self.multi_source_loop
-                                || super::dependent::Reduction::switchable(&self.scratch, size))
-                        {
-                            let certified = self.work.remainder.timed(|w| {
-                                commutation::common_endpoint(
-                                    &self.scratch,
-                                    devices,
-                                    size,
-                                    sample,
-                                    history.as_ref(),
-                                    w,
-                                )
-                            });
-                            if !certified {
-                                devices.clone_from_slice(&self.scratch);
-                                return Err(Error::new(
-                                    "insufficientPrecision",
-                                    format!(
-                                        "Unable to certify the capacitor charge and right-limit history over {} to {} s",
-                                        sample.interval_start, sample.time
-                                    ),
-                                ));
-                            }
-                            self.storage_restart = changed > 0;
-                        }
-                        let cuts = super::cutsets::Cuts::build(devices, size);
-                        self.storage_restart |= changed > 0
-                            && cuts.adds_constraint(super::cutsets::Cuts::build(
-                                &self.scratch,
-                                system.rhs.len(),
-                            ));
-                    }
+                } else if sample.h > 0.0 && changed != 0 && !self.kept {
+                    return Err(interval_error(devices, sample.interval_start, sample.time));
                 }
                 self.accepted_origin = history;
             }
@@ -560,14 +496,13 @@ impl<'a> Natural<'a> {
         } else {
             &[]
         };
-        let mut visible = self.storage_restart
-            || switching
+        let mut visible = switching
             || events.iter().any(|e| !e.branches.is_empty())
             || events
                 .first()
                 .zip(events.last())
                 .is_some_and(|(first, last)| first.left_differs(&last.right));
-        if self.trapezoidal && (switching || self.storage_restart) {
+        if self.trapezoidal && switching {
             super::update_drives(devices, clocks, limit);
             let anchor = match events.last() {
                 Some(e) => Some(e.clone()),
@@ -629,16 +564,7 @@ impl<'a> Natural<'a> {
                     }
                 }
                 Err(error) if switching => return Err(error),
-                Err(_) => {
-                    // The accepted left state stands without a certified
-                    // instantaneous solution, as at a grid point.
-                    devices.clone_from_slice(&self.scratch);
-                    system.rhs.clone_from(&self.ahead.rhs);
-                    system.exact_endpoints.clear();
-                    if let Some(a) = audit {
-                        a.unresolved(time, time, 0);
-                    }
-                }
+                Err(_) => return Err(interval_error(devices, time, time)),
             }
             if changed != 0 {
                 self.pending = None;
@@ -706,8 +632,11 @@ impl<'a> Natural<'a> {
         let (next, end) = driven_witness
             .filter(|&t| time < t && t < next)
             .map_or((next, end), |t| (t, t));
-        let pencil =
-            (self.trapezoidal || self.reflected || driven_witness.is_some()) && self.dynamic;
+        let pencil = (self.trapezoidal
+            || self.reflected
+            || driven_witness.is_some()
+            || self.driven_sweep.is_some() && matches!(self.arrival, Arrival::Events))
+            && self.dynamic;
         let resumed = matches!(self.arrival, Arrival::Events) && !switching && !pencil;
         let origin = if pencil && matches!(self.arrival, Arrival::Events) {
             self.events.pop()
@@ -740,7 +669,6 @@ impl<'a> Natural<'a> {
         self.kept = false;
         self.proposed = next;
         self.use_event_rows_for_linear = false;
-        self.unresolved = false;
         let mut plan = Plan {
             time: next,
             departed: 0,
@@ -775,7 +703,7 @@ impl<'a> Natural<'a> {
                     Some(&root),
                     &mut plan,
                     audit,
-                )
+                )?
             {
                 return Ok(plan);
             }
@@ -831,8 +759,10 @@ impl<'a> Natural<'a> {
                 }
                 return Err(interval_error(devices, time, next));
             }
-            self.kept = kept;
-            self.unresolved = !kept;
+            if !kept {
+                return Err(interval_error(devices, time, next));
+            }
+            self.kept = true;
             self.history = Some(root);
             return Ok(plan);
         }
@@ -880,18 +810,32 @@ impl<'a> Natural<'a> {
                     // No further event: the remainder is one complementarity
                     // solve from the exact state of the last one. A failed
                     // event certificate leaves the transition undetermined.
-                    self.unresolved = other.is_err();
-                    self.kept = !self.unresolved
-                        && commutation::admissible_at(
-                            devices,
-                            size,
-                            self.origin,
-                            next,
-                            resume,
-                            &mut self.work.remainder,
-                        ) == Some(true);
-                    self.history = self.events.pop();
+                    let root = self.events.pop().unwrap();
                     self.events.clear();
+                    if self.driven_sweep.is_some() {
+                        if self.certify_driven_remainder(
+                            devices,
+                            system,
+                            time,
+                            next,
+                            end,
+                            Some(&root),
+                            &mut plan,
+                        )? {
+                            return Ok(plan);
+                        }
+                    } else if other.is_err() {
+                        return Err(interval_error(devices, time, next));
+                    }
+                    self.kept = commutation::admissible_at(
+                        devices,
+                        size,
+                        self.origin,
+                        next,
+                        Some(&root),
+                        &mut self.work.remainder,
+                    ) == Some(true);
+                    self.history = Some(root);
                     return Ok(plan);
                 }
             }
@@ -963,6 +907,7 @@ impl<'a> Natural<'a> {
                         && self.touches(devices, &system.rhs, sample, audit.is_some());
                     if contact || matches!(outcome, Frozen::Strict | Frozen::Recompute) {
                         if !interval_certified
+                            && self.prefix.is_none()
                             && self.driven_sweep.is_some()
                             && let verdict = self.driven_interval(
                                 devices,
@@ -1019,7 +964,7 @@ impl<'a> Natural<'a> {
                         if self.dc_sweep.is_some() {
                             self.dc_interior(
                                 devices, system, time, next, end, None, &mut plan, audit,
-                            );
+                            )?;
                         }
                         return Ok(plan);
                     }
@@ -1065,11 +1010,7 @@ impl<'a> Natural<'a> {
                 {
                     devices.clone_from_slice(&self.scratch);
                     system.rhs.clone_from(&self.ahead.rhs);
-                    if let Some(a) = audit {
-                        a.unresolved(time, time, 0);
-                    }
-                    self.unresolved = true;
-                    return Ok(plan);
+                    return Err(interval_error(devices, time, time));
                 }
                 commutation::departure(
                     devices,
@@ -1119,8 +1060,7 @@ impl<'a> Natural<'a> {
             if self.isolate(devices, size, time, next, end, None, &mut plan) {
                 return Ok(plan);
             }
-            self.unresolved = true;
-            return Ok(plan);
+            return Err(interval_error(devices, time, next));
         }
         if !self.formless.contains(mode_key(devices, &mut self.key)) {
             let found = commutation::event_sequence(
@@ -1140,6 +1080,14 @@ impl<'a> Natural<'a> {
                     return Ok(plan);
                 }
                 Ok(Some(_)) => {
+                    if !interval_certified
+                        && self.driven_sweep.is_some()
+                        && self.certify_driven_remainder(
+                            devices, system, time, next, end, None, &mut plan,
+                        )?
+                    {
+                        return Ok(plan);
+                    }
                     self.kept = commutation::admissible_at(
                         devices,
                         size,
@@ -1157,15 +1105,37 @@ impl<'a> Natural<'a> {
                     held = None;
                 }
                 Err(_) => {
-                    self.unresolved = true;
-                    return Ok(plan);
+                    if self.driven_sweep.is_some() {
+                        if self.certify_driven_remainder(
+                            devices, system, time, next, end, None, &mut plan,
+                        )? {
+                            return Ok(plan);
+                        }
+                        self.kept = true;
+                        return Ok(plan);
+                    }
+                    return Err(interval_error(devices, time, next));
                 }
             }
         }
         if self.trapezoidal {
             // An uncertified mixed-source exit, even without storage, is
             // never committed by stepping from one bracket witness to another.
-            self.unresolved = true;
+            if self.driven_sweep.is_some() {
+                if self
+                    .certify_driven_remainder(devices, system, time, next, end, None, &mut plan)?
+                {
+                    return Ok(plan);
+                }
+                self.kept = true;
+                return Ok(plan);
+            }
+            return Err(interval_error(devices, time, next));
+        }
+        let dc_certified = self.dc_sweep.is_some();
+        if dc_certified
+            && self.dc_interior(devices, system, time, next, end, None, &mut plan, audit)?
+        {
             return Ok(plan);
         }
         let started = std::time::Instant::now();
@@ -1174,13 +1144,116 @@ impl<'a> Natural<'a> {
         self.bracket(devices, system, time, next, held, &mut plan, audit);
         self.work.root_search.add_cycles(cycles, 0);
         self.work.root_search.time_s += started.elapsed().as_secs_f64();
-        if self.dc_sweep.is_some()
-            && self.split.is_none()
-            && (self.kept || matches!(self.arrival, Arrival::Presolved))
+        if !interval_certified
+            && self.driven_sweep.is_some()
+            && self.certify_driven_remainder(devices, system, time, next, end, None, &mut plan)?
         {
-            self.dc_interior(devices, system, time, next, end, None, &mut plan, audit);
+            return Ok(plan);
+        }
+        if dc_certified && self.split.is_some() {
+            return Err(interval_error(devices, time, next));
         }
         Ok(plan)
+    }
+
+    /// A proposed endpoint does not rule out an excursion before it.
+    /// For a certified first exit, isolate using its upper witness.
+    fn certify_driven_remainder(
+        &mut self,
+        devices: &[Device<'a>],
+        system: &mut System,
+        time: f64,
+        next: f64,
+        end: f64,
+        origin: Option<&Root>,
+        plan: &mut Plan,
+    ) -> Result<bool, Error> {
+        if self.split.as_ref().is_some_and(|split| split.upper)
+            && (plan.time - time).next_up() <= ROOT_TIME_TOLERANCE
+        {
+            // Only the accepted sliver needs a proof when the bracket's
+            // lower side is the starting clock.
+            self.work.root_search.interval_checks += 1;
+            if origin.is_none()
+                && self
+                    .root_models
+                    .clock_departure(
+                        devices,
+                        system.rhs.len(),
+                        Sample::step(plan.time, time),
+                        &mut self.work.root_search,
+                    )
+                    .is_some()
+            {
+                self.work.root_search.interval_fast_clears += 1;
+                return Ok(false);
+            }
+            self.work.root_search.interval_exact_delegations += 1;
+            if let Some(commutation::DrivenInterval::ExitBefore { .. }) =
+                commutation::certify_driven_interval(
+                    devices,
+                    system.rhs.len(),
+                    time,
+                    plan.time,
+                    origin,
+                    None,
+                    None,
+                    None,
+                    true,
+                    &mut self.work.root_search,
+                    Some(&mut self.pencil_cache),
+                )
+            {
+                return Ok(false);
+            }
+        }
+        let clock = self.split.as_ref().and_then(|split| {
+            let hi = if split.upper {
+                plan.time
+            } else {
+                self.pending?
+            };
+            same_clock_time(hi, next).then_some(next)
+        });
+        let (upper, witness) = match self.driven_interval(devices, system, time, end, origin, clock)
+        {
+            Some(commutation::DrivenInterval::Clear) if self.split.is_none() => return Ok(false),
+            Some(commutation::DrivenInterval::AtClock) if clock.is_some() => return Ok(false),
+            Some(commutation::DrivenInterval::ExitBefore {
+                lower,
+                upper,
+                witness,
+            }) => {
+                if let Some(split) = &self.split {
+                    let (lo, hi) = if split.upper {
+                        (time, plan.time)
+                    } else {
+                        (plan.time, self.pending.unwrap())
+                    };
+                    // The prefix is proved up to the ordered cell. Within
+                    // the cell the existing sign bracket locates its exit.
+                    if lo >= lower && lo <= upper && (hi <= upper || same_clock_time(hi, upper)) {
+                        return Ok(false);
+                    }
+                }
+                (upper, Some(witness))
+            }
+            _ => (end, None),
+        };
+        if !self.isolate(devices, system.rhs.len(), time, next, upper, origin, plan) {
+            return Err(interval_error(devices, time, next));
+        }
+        self.pending = None;
+        self.split = None;
+        self.driven_bracket = None;
+        self.prepared = None;
+        if let Some(witness) = witness
+            && plan.time < witness
+            && witness < next
+        {
+            self.driven_witness = Some(witness);
+        }
+        Ok(true)
     }
 
     fn driven_interval(
@@ -1231,6 +1304,7 @@ impl<'a> Natural<'a> {
             self.driven_bracket.as_ref(),
             self.driven_grid_start.as_deref(),
             self.driven_accepted.as_ref(),
+            false,
             &mut self.work.root_search,
             Some(&mut self.pencil_cache),
         );
@@ -1252,7 +1326,7 @@ impl<'a> Natural<'a> {
         origin: Option<&Root>,
         plan: &mut Plan,
         audit: &mut Option<audit::Collector>,
-    ) -> bool {
+    ) -> Result<bool, Error> {
         let size = system.rhs.len();
         let sample = Sample::step(end, time);
         let swept = origin.map_or(sample, |root| root.relative_remainder(sample));
@@ -1263,14 +1337,14 @@ impl<'a> Natural<'a> {
             .keeps(ds, system, swept, origin)
             || !ds.iter().any(|d| switch_sign(d).is_some())
         {
-            return false;
+            return Ok(false);
         }
         if origin.is_none()
             && self
                 .root_trials
                 .keeps_dc_interval(ds, size, sample.h, &mut self.work.root_search)
         {
-            return false;
+            return Ok(false);
         }
         let sample = swept;
         let reduction = system.voltage_modes.get(ds, size, sample);
@@ -1284,18 +1358,35 @@ impl<'a> Natural<'a> {
             Some(cuts),
             &mut self.sweep_workspace,
         ) {
-            return false;
+            return Ok(false);
         }
-        let upper = match commutation::dc_prefix(
-            ds,
-            size,
-            time,
-            end,
-            origin,
-            &mut self.work.root_search,
-            &mut self.pencil_cache,
-        ) {
-            Some(None) => return false,
+        let cached = if !self.trapezoidal && origin.is_none() {
+            self.root_models.driven_interval(
+                ds,
+                size,
+                sample,
+                None,
+                None,
+                &mut self.work.root_search,
+            )
+        } else {
+            None
+        };
+        let prefix = match cached {
+            Some(commutation::DrivenInterval::Clear) => Some(None),
+            Some(commutation::DrivenInterval::ExitBefore { upper, .. }) => Some(Some(upper)),
+            _ => commutation::dc_prefix(
+                ds,
+                size,
+                time,
+                end,
+                origin,
+                &mut self.work.root_search,
+                &mut self.pencil_cache,
+            ),
+        };
+        let upper = match prefix {
+            Some(None) => return Ok(false),
             Some(Some(upper)) => Some(upper),
             None => None,
         };
@@ -1306,20 +1397,17 @@ impl<'a> Natural<'a> {
         if let Some(upper) = upper {
             if self.trapezoidal || self.reflected {
                 if self.isolate(ds, size, time, next, upper, origin, plan) {
-                    return true;
+                    return Ok(true);
                 }
             } else {
                 self.bracket(ds, system, time, upper.min(next), None, plan, audit);
                 if let Some(split) = &mut self.split {
                     split.internal = plan.time != next;
-                    return true;
+                    return Ok(true);
                 }
             }
         }
-        self.arrival = Arrival::Complementarity;
-        self.unresolved = true;
-        self.history = origin.cloned();
-        true
+        Err(interval_error(ds, time, next))
     }
 
     /// A strict endpoint may follow a complete forbidden excursion. Certify
@@ -1372,36 +1460,10 @@ impl<'a> Natural<'a> {
                 &mut self.work.root_search,
             );
             if !clear {
-                if !self.isolate(devices, size, time, next, end, origin, plan) {
-                    let endpoint_kept = match origin {
-                        Some(root) => {
-                            commutation::keeps_remainder(
-                                devices,
-                                size,
-                                sample,
-                                root,
-                                &mut self.work.remainder,
-                                (end == next).then_some(&mut self.ahead.remainder_rows),
-                            ) == Some(true)
-                        }
-                        None => matches!(
-                            self.frozen(devices, Sample::step(next, time), false, audit),
-                            Frozen::Strict
-                        ),
-                    };
-                    if endpoint_kept {
-                        return Err(Error::new(
-                            "insufficientPrecision",
-                            format!(
-                                "Unable to exclude an interior rectifier exit over {time} to {next} s"
-                            ),
-                        ));
-                    }
-
-                    self.unresolved = true;
-                    self.history = origin.cloned();
+                if self.isolate(devices, size, time, next, end, origin, plan) {
+                    return Ok(true);
                 }
-                return Ok(true);
+                return Err(interval_error(devices, time, next));
             }
             *certified = true;
         }
@@ -1417,9 +1479,7 @@ impl<'a> Natural<'a> {
                 commutation::locked_witnesses(devices, size, f, &mut self.work.root_search)
             });
             let Some(phases) = phases else {
-                self.unresolved = true;
-                self.history = origin.cloned();
-                return Ok(true);
+                return Err(interval_error(devices, time, next));
             };
             let mut witnesses: Vec<_> = phases
                 .iter()
@@ -1445,8 +1505,7 @@ impl<'a> Natural<'a> {
                     continue;
                 }
                 if !self.isolate(devices, size, time, next, upper, origin, plan) {
-                    self.unresolved = true;
-                    self.history = origin.cloned();
+                    return Err(interval_error(devices, time, next));
                 }
                 return Ok(true);
             }

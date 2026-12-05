@@ -806,16 +806,6 @@ impl Collector {
         }
     }
 
-    pub(super) fn unresolved(&mut self, start_s: f64, end_s: f64, changed_branches: usize) {
-        self.commutation
-            .unresolved_intervals
-            .push(UnresolvedInterval {
-                start_s,
-                end_s,
-                changed_branches,
-            });
-    }
-
     /// The departure of a grid step replaces the accepted endpoint as the
     /// start of the next interval's power quadrature.
     pub(super) fn grid_change(&mut self, branches: usize, devices: &[Device<'_>], x: &[f64]) {

@@ -213,7 +213,8 @@ impl Cache {
                 initial.map(|v| v + spread)
             })
             .collect();
-        let keeps = |form: &[Vec<Bound>]| {
+        let mut dc_exit = false;
+        let mut keeps = |form: &[Vec<Bound>]| {
             let bound = form.iter().rev().fold(Bound::raw(0.), |acc, row| {
                 width * acc
                     + row
@@ -221,7 +222,29 @@ impl Cache {
                         .zip(inputs.iter().chain(&phase_bounds))
                         .fold(Bound::raw(0.), |sum, (&a, &b)| sum + a * b)
             });
-            (bound.finite() && bound.lo > 0.) || bind(form, &inputs).keeps(&phases, length)
+            if bound.finite() && bound.lo > 0. {
+                return true;
+            }
+            let margin = bind(form, &inputs);
+            if margin.keeps(&phases, length) {
+                return true;
+            }
+            if plan.frequencies.is_empty() {
+                let rate = margin.jet(&phases, width).0[1];
+                let left = margin.jet(&phases, Bound::raw(0.)).0[0];
+                let right = margin.jet(&phases, span(sample.h.next_down(), length)).0[0];
+                if rate.finite()
+                    && left.finite()
+                    && right.finite()
+                    && rate.hi < 0.
+                    && left.lo >= 0.
+                    && right.hi < 0.
+                {
+                    dc_exit = true;
+                    return true;
+                }
+            }
+            false
         };
         let exact = std::cell::OnceCell::new();
         let keeps_from_event = |margin: &Transfer| {
@@ -239,12 +262,81 @@ impl Cache {
                 .as_ref()
                 .is_some_and(|x| !crate::solver::right_limit::dot(&margin.initial, x).is_negative())
         };
-        (plan
+        let ordered = plan
             .margins
             .iter()
             .all(|m| m.zero || keeps(&m.coefficients) || keeps_from_event(m))
-            && plan.cuts.iter().all(|(_, form)| keeps(form)))
-        .then_some(DrivenInterval::Clear)
+            && plan.cuts.iter().all(|(_, form)| keeps(form));
+        ordered.then_some(if dc_exit {
+            DrivenInterval::ExitBefore {
+                lower: sample.interval_start,
+                upper: sample.time,
+                witness: sample.time,
+            }
+        } else {
+            DrivenInterval::Clear
+        })
+    }
+
+    pub(in crate::solver) fn clock_departure(
+        &mut self,
+        ds: &[Device],
+        n: usize,
+        sample: Sample,
+        work: &mut Work,
+    ) -> Option<()> {
+        let before = clock_departure_left(sample.interval_start, sample.time)?;
+        let plan = self.plan(ds, n, work)?;
+        if !plan.absolute_phase {
+            return None;
+        }
+        let length = sample.h.next_up();
+        let width = span(0., length);
+        let det = polynomial(&plan.det, width);
+        if !det.finite() || det.lo <= 0. {
+            return None;
+        }
+        let phases = Phases::enclosed(&plan.frequencies, sample.interval_start, length, ds, None)?;
+        let inputs: Vec<_> = plan.inputs.iter().map(|input| input.read(ds)).collect();
+        let forms = plan
+            .margins
+            .iter()
+            .filter(|m| !m.zero)
+            .map(|m| &m.coefficients)
+            .chain(plan.cuts.iter().map(|(_, form)| form));
+        let mut exit = None;
+        for form in forms {
+            if bind(form, &inputs).keeps(&phases, length) {
+                continue;
+            }
+            let nonzero = |c: Bound| c.lo != 0. || c.hi != 0.;
+            let mut active = (0..form[0].len()).filter(|&i| form.iter().any(|row| nonzero(row[i])));
+            let i = active.next()?;
+            let k = i.checked_sub(inputs.len())?;
+            if active.next().is_some() || exit.is_some_and(|j| j != i) {
+                return None;
+            }
+            let first = form.iter().position(|row| nonzero(row[i]))?;
+            let factor = form[first..]
+                .iter()
+                .rev()
+                .fold(Bound::raw(0.), |p, row| p * width + row[i]);
+            let f = plan.frequencies[k / 2];
+            let turns = (Bound::raw(sample.time) + -Bound::raw(before)) * Bound::raw(f.abs());
+            if !factor.finite() || !turns.finite() || turns.hi >= 0.5 {
+                return None;
+            }
+            let phase = |t| {
+                let (sin, cos) = crate::solver::cutsets::bounds::unit_phase(f, t);
+                [sin, cos][k % 2]
+            };
+            if (factor * phase(before)).lo > 0. && (factor * phase(sample.time)).hi < 0. {
+                exit = Some(i);
+            } else {
+                return None;
+            }
+        }
+        exit.map(|_| ())
     }
 
     pub(super) fn isolate(
@@ -386,6 +478,12 @@ impl Cache {
     }
 }
 
+pub(super) fn clock_departure_left(start: f64, end: f64) -> Option<f64> {
+    let left = (start - 0.75 * crate::solver::CLOCK_EPSILON * start).next_up();
+    (left < start && same_clock_time(left, start) && (end - left).next_up() <= ROOT_TIME_TOLERANCE)
+        .then_some(left)
+}
+
 #[derive(Clone, Copy)]
 enum Input {
     State(usize),
@@ -466,7 +564,7 @@ impl GridSweep {
     fn build(plan: &Plan, grid: Bound) -> Option<Self> {
         // A singular zero-width companion can anchor the phase in the
         // accepted source sample. Keep the general certificate for it.
-        if !plan.absolute_phase {
+        if !plan.absolute_phase && !plan.frequencies.is_empty() {
             return None;
         }
         let width = span(0., grid.hi);
@@ -623,6 +721,7 @@ impl GridSweep {
         }
         Some(if crosses {
             DrivenInterval::ExitBefore {
+                lower: f64::NEG_INFINITY,
                 upper: end,
                 witness: end,
             }
