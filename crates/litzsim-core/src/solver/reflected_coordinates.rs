@@ -36,6 +36,35 @@ struct Mode {
     coefficients: Vec<Vec<(usize, Q)>>,
 }
 
+struct Correction {
+    estimate: Vec<Bound>,
+    error: Vec<Bound>,
+}
+
+impl Correction {
+    fn rounded(&self) -> impl Iterator<Item = Bound> {
+        self.estimate
+            .iter()
+            .zip(&self.error)
+            .map(|(v, e)| Bound::raw(v.value) + *e)
+    }
+
+    fn split(&self, columns: &[usize], n: usize) -> Option<(Row, Vec<Bound>)> {
+        let mut center = vec![Q::zero(); n];
+        let mut error = vec![Bound::default(); n];
+        for ((&j, v), e) in columns.iter().zip(&self.estimate).zip(&self.error) {
+            if !e.finite() {
+                return None;
+            }
+            // A^-1 b lies in v + e. Keep the sum of the two binary64
+            // centers exact and propagate only the uncertainty in e.
+            center[j] = Q::raw(v.value) + Q::raw(e.value);
+            error[j] = *e + -Bound::raw(e.value);
+        }
+        Some((center, error))
+    }
+}
+
 pub(in crate::solver) struct Projection {
     pub rows: Vec<usize>,
     pub columns: Vec<usize>,
@@ -299,17 +328,69 @@ impl Coordinates {
             .collect();
         let mut values: Row = winding.iter().map(|v| Q::raw(v.value)).collect();
         self.project(&mut values);
-        for (value, b) in values.iter().zip(winding) {
-            let v = value.to_f64()?;
-            if !b.finite()
-                || v < b.lo.next_down()
-                || v > b.hi.next_up()
-                || !super::within_relative_tie(b.hi - b.lo, v.abs())
-            {
-                return None;
+        certify_windings(values, winding)
+    }
+
+    fn recover_centered(
+        &self,
+        ds: &[Device],
+        held: &[Q],
+        mode: &Mode,
+        solution: &Correction,
+        x: &mut [Bound],
+        with_slopes: bool,
+    ) -> Option<(Row, Option<Row>)> {
+        let (center, error) = solution.split(&mode.columns, x.len())?;
+        let branches = self.permanent.columns.iter().map(|&i| ds[i].branch());
+        let mut currents: Row = branches
+            .clone()
+            .zip(held)
+            .map(|(j, state)| &center[j] + state)
+            .collect();
+        // The held state satisfies the permanent cuts. Apply the same
+        // exact reconstruction to the center and to the interval error
+        // before rounding any winding current.
+        self.project(&mut currents);
+        let mut current_error: Vec<_> = branches.clone().map(|j| error[j]).collect();
+        for (k, row) in self.pivots.iter().enumerate() {
+            if let Some(row) = row {
+                current_error[k] = row
+                    .iter()
+                    .zip(&current_error)
+                    .filter(|(c, _)| !c.is_zero())
+                    .try_fold(Bound::default(), |sum, (c, &e)| {
+                        Some(sum + -enclosure(c)? * e)
+                    })?;
             }
         }
-        Some(values)
+        let winding = currents
+            .iter()
+            .zip(current_error)
+            .map(|(q, e)| Some(enclosure(q)? + e))
+            .collect::<Option<Vec<_>>>()?;
+        for (j, &bound) in branches.zip(&winding) {
+            x[j] = bound;
+        }
+        let currents = certify_windings(currents, winding)?;
+        let slopes = if with_slopes {
+            let mut slopes = Vec::with_capacity(currents.len());
+            let mut bounds = Vec::with_capacity(currents.len());
+            for &i in &self.permanent.columns {
+                let d = &ds[i];
+                let scale = d.storage()?.scale;
+                let at = |node: Option<usize>| node.map_or_else(Q::zero, |j| center[j].clone());
+                // Evaluate the winding drop on the exact center. Only the
+                // residual correction error is propagated as node intervals.
+                let slope = (at(d.p) - at(d.n)) / Q::raw(scale);
+                bounds.push(enclosure(&slope)? + Bound::voltage(d, &error) / Bound::raw(scale));
+                slopes.push(slope);
+            }
+            self.project(&mut slopes);
+            Some(certify_windings(slopes, bounds)?)
+        } else {
+            None
+        };
+        Some((currents, slopes))
     }
 
     fn restore_series_currents(
@@ -403,6 +484,20 @@ impl Coordinates {
     }
 }
 
+fn certify_windings(values: Row, bounds: Vec<Bound>) -> Option<Row> {
+    for (value, b) in values.iter().zip(bounds) {
+        let v = value.to_f64()?;
+        if !b.finite()
+            || v < b.lo.next_down()
+            || v > b.hi.next_up()
+            || !super::within_relative_tie(b.hi - b.lo, v.abs())
+        {
+            return None;
+        }
+    }
+    Some(values)
+}
+
 fn gauge(ds: &[Device], rows: &mut [Row]) {
     // Each open-switch law fixes i=0. Remove those terms from KCL before
     // using the zero sum of KCL within a floating island.
@@ -428,11 +523,14 @@ fn mode_key(ds: &[Device], h: f64) -> Vec<u64> {
 }
 
 impl Mode {
-    fn solve(&self, rhs: Row) -> Option<Vec<Bound>> {
+    fn solve(&self, rhs: Row) -> Option<Correction> {
         let estimate = self
             .factors
             .apply_rhs(rhs.iter().map(enclosure).collect::<Option<_>>()?)
             .ok()?;
+        if estimate.iter().any(|b| !b.value.is_finite()) {
+            return None;
+        }
         let x: Row = estimate.iter().map(|b| Q::raw(b.value)).collect();
         // Solve for a correction from the original exact residual. This
         // retains the interval pivot proof without amplifying roundoff in
@@ -446,13 +544,7 @@ impl Mode {
             })
             .collect::<Option<_>>()?;
         let error = self.factors.apply_rhs(residual).ok()?;
-        Some(
-            estimate
-                .into_iter()
-                .zip(error)
-                .map(|(v, e)| Bound::raw(v.value) + e)
-                .collect(),
-        )
+        Some(Correction { estimate, error })
     }
 }
 
@@ -550,7 +642,7 @@ impl ModeCache {
         search.triangular_substitution();
         let solution = mode.solve(rhs)?;
         let mut x = vec![Bound::default(); n];
-        for (&j, value) in mode.columns.iter().zip(solution) {
+        for (&j, value) in mode.columns.iter().zip(solution.rounded()) {
             x[j] = value;
         }
         if sample.h > 0. {
@@ -565,26 +657,45 @@ impl ModeCache {
                     x[ds[coordinates.permanent.columns[k]].branch()] = value;
                 }
             }
-            for (&i, state) in coordinates.permanent.columns.iter().zip(held) {
+            for (&i, state) in coordinates.permanent.columns.iter().zip(&held) {
                 let branch = ds[i].branch();
-                x[branch] = x[branch] + enclosure(&state)?;
+                x[branch] = x[branch] + enclosure(state)?;
             }
         }
         if !x.iter().all(|b| b.finite()) || !bounds::strict(ds, std::iter::empty(), &x, 0.) {
             return None;
         }
-        let currents = coordinates.recover(ds, &x, false)?;
-        let slopes = if sample.h == 0.
+        let with_slopes = sample.h == 0.
             || ds
                 .iter()
                 .filter_map(Device::storage)
-                .any(|s| s.slope.is_some())
-        {
-            Some(coordinates.recover(ds, &x, true)?)
-        } else {
-            None
+                .any(|s| s.slope.is_some());
+        let recovered = (|| {
+            let currents = coordinates.recover(ds, &x, false)?;
+            let slopes = if with_slopes {
+                Some(coordinates.recover(ds, &x, true)?)
+            } else {
+                None
+            };
+            coordinates.restore_series_currents(ds, &original, &currents, &mut x)?;
+            Some((currents, slopes))
+        })();
+        let (currents, slopes) = match recovered {
+            Some(values) => values,
+            None if sample.h > 0. => {
+                let values = coordinates.recover_centered(
+                    ds,
+                    &held,
+                    mode,
+                    &solution,
+                    &mut x,
+                    with_slopes,
+                )?;
+                coordinates.restore_series_currents(ds, &original, &values.0, &mut x)?;
+                values
+            }
+            None => return None,
         };
-        coordinates.restore_series_currents(ds, &original, &currents, &mut x)?;
         let values: Vec<_> = x.iter().map(|b| b.value).collect();
         if ds.iter().any(|d| d.needs_exact_endpoint(sample, &values)) {
             return None;

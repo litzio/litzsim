@@ -824,6 +824,7 @@ pub(in crate::solver) mod comparison {
         let super::super::Candidate::Valid {
             values,
             derivatives,
+            rows,
             ..
         } = super::super::candidate_at(ds, &mut system, sample, true, event)
         else {
@@ -837,6 +838,26 @@ pub(in crate::solver) mod comparison {
                 (a - b).abs() <= 128. * f64::EPSILON * b.abs().max(1.),
                 "{a} vs {b}"
             );
+        }
+        assert!(rows.unwrap().uncertified_row(&step.values).is_none());
+        if sample.h > 0. {
+            use num_traits::{Signed, Zero};
+            let cutsets::Endpoint::Coordinates { states, .. } = &step.windings else {
+                panic!("reflected step must return winding coordinates");
+            };
+            let exact = &derivatives[0];
+            let at = |node: Option<usize>| node.map_or_else(super::Q::zero, |j| exact[j].clone());
+            let tolerance = super::Q::from_float(1e-12).unwrap();
+            for (i, history) in states {
+                let d = &ds[*i];
+                let current = &exact[d.branch()];
+                assert!((&history.current - current).abs() <= &tolerance * current.abs());
+                if let Some(slope) = &history.slope {
+                    let expected = (at(d.p) - at(d.n))
+                        / super::Q::from_float(d.storage().unwrap().scale).unwrap();
+                    assert!((slope - &expected).abs() <= &tolerance * expected.abs());
+                }
+            }
         }
         if sample.h == 0. {
             let exact_slopes = cutsets::Cuts::build(ds, n)
@@ -861,8 +882,24 @@ pub(in crate::solver) mod comparison {
             "../../../tests/commutation_circuits/cllc-esr.litzsim"
         ))
         .unwrap();
-        input["simulation"]["stopTime_s"] = serde_json::json!(230e-9);
         input["simulation"]["timeStep_s"] = serde_json::json!(20e-9);
+        // The first step loses the dependent slope if node potentials are
+        // rounded separately before applying the differentiated cut.
+        input["simulation"]["stopTime_s"] = serde_json::json!(20e-9);
+        let first =
+            crate::circuit::Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
+        let (_, _, _, audit) =
+            simulate_kernel(&first, IntegrationMethod::Trapezoidal, true, |_| false).unwrap();
+        assert!(
+            audit
+                .unwrap()
+                .mode_search
+                .positive_step
+                .exact_search_width
+                .is_empty()
+        );
+
+        input["simulation"]["stopTime_s"] = serde_json::json!(230e-9);
         let doc =
             crate::circuit::Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
         REFLECTED_STEPS.set(Some([0; 2]));
