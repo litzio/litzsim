@@ -30,6 +30,8 @@
 
 2 mF 링크에서 정밀 DOPRI가 `CAh`·`CBl`의 약 −1.16 nV에서 0 V로의 전환을 거절했다. 이상 다이오드의 접촉 조건은 0 V이며, 접촉 전 자유 구간의 전압은 연속이다. PLECS Switch Manager의 상대 영교차 내부 간격 `ZCStepSize`를 `10⁻⁹`에서 `10⁻¹²`로 줄이는 보정 진단을 등록한다. 약 1,000배 작은 탐색 이동으로 전압 잔차가 pV 크기가 되는지 확인한다. 두 정밀 실행의 RelTol·AbsTol·MaxStep과 L3 한도를 유지하고, 제품 실행은 종전 설정을 사용한다. [PLECS 사용자 매뉴얼](https://www.plexim.com/files/plecsmanual.pdf#page=161)
 
+전원 직렬 저항과 충전 링크 모두 정밀 DOPRI에서 기준해를 제공하지 못했고, 영교차 간격 축소 후에도 저장 전압 불연속 진단이 남았다. 세 번째 비교 입력은 **400 V 이상 링크를 유지하고 네 Coss 각각에 직렬 ESR 1 Ω**만 추가한다. 이 저항이 전원에 대한 저장 전압의 직접 제약과 스위칭 시 커패시터 자체의 직접 단락을 모두 제거한다. `R×Coss`는 1 ns로 데드타임의 0.5%이고 자유 구간의 초기 추정 저항 전압은 소자당 약 8.7 V로 400 V의 약 2.2%다. 유한 ESR의 영향은 양쪽 회로에 동일하게 적용하고, 기존과 같은 ZVS·정류 범주인지는 실행에서 확인한다. 정착에는 ESR을 뺀 저장 전압을, ZVS에는 외부 스위치 단자 전압을 쓴다.
+
 ## PLECS 회로와 실행 결과
 
 [`litzsim_296_cllc.plecs`](plecs/litzsim_296_cllc.plecs)를 PLECS Standalone의 localhost:1080에서 `plecs.load`로 열고 정밀·추가 정밀·제품 DOPRI를 `plecs.simulate`로 각각 실행했다. 모델 로드는 성공했고 세 실행은 모두 `State/source dependence in components`와 `State/source-dependence during switching`으로 중단됐다. 반환 파형이 없어 기준 수렴과 외부 L3를 판정할 수 없다.
