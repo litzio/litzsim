@@ -69,10 +69,10 @@ fn cllc_esr_certifies_simultaneous_rail_contact() {
 #[test]
 fn cllc_esr_asymmetries_keep_two_physical_contacts() {
     let original = include_bytes!("commutation_circuits/cllc-esr.litzsim");
-    for (parameter, value, first) in [
-        ("esr_ohm", 1.00001, "VdsBh_V"),
-        ("esr_ohm", 1.01, "VdsBh_V"),
-        ("capacitance_F", 1.01e-9, "VdsAl_V"),
+    for (parameter, value, first, clusters) in [
+        ("esr_ohm", 1.00001, "VdsBh_V", 1),
+        ("esr_ohm", 1.01, "VdsBh_V", 2),
+        ("capacitance_F", 1.01e-9, "VdsAl_V", 2),
     ] {
         let mut input: serde_json::Value = serde_json::from_slice(original).unwrap();
         input["parts"]["CBh"]["parameters"][parameter] = value.into();
@@ -93,7 +93,9 @@ fn cllc_esr_asymmetries_keep_two_physical_contacts() {
         } else {
             "VdsAl_V"
         };
-        assert!(time(first) < time(other), "CBh {parameter}={value}");
+        let gap = time(other) - time(first);
+        assert!(gap > 0., "CBh {parameter}={value}");
+        assert_eq!(1 + usize::from(gap > 0.25e-12), clusters, "gap {gap} s");
         let audit = audit.unwrap();
         assert_eq!(audit.commutation.natural_events, 2);
         assert_eq!(audit.commutation.changed_branches, 2);

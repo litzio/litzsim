@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 fn equivalent_bridge_crest() {
     let doc =
         Document::from_bytes(include_bytes!("commutation_circuits/bridge-crest.litzsim")).unwrap();
-    check_crest(&doc);
+    check_crest(&doc, 1.);
 }
 
 #[test]
@@ -31,7 +31,7 @@ fn reflected_bridge_crest() {
     input["nets"]["n"] = json!(["Ret.n", "T1.n2"]);
     input["nets"]["a"][0] = json!("L2.n");
     let doc = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
-    check_crest(&doc);
+    check_crest(&doc, 2.);
 }
 
 #[test]
@@ -116,7 +116,11 @@ fn check_event_or_diagnostic(input: &Value, onset: f64, both_half_cycles: bool) 
     }
 }
 
-fn check_crest(doc: &Document) {
+fn check_crest(doc: &Document, ratio: f64) {
+    let drive = |t: f64| 12. * (std::f64::consts::TAU * 1000. * t).sin();
+    let margin = |t| (11.98 - drive(t)) / ratio;
+    assert!(margin(240e-6) > 0. && margin(260e-6) > 0.);
+    assert!(margin(250e-6) <= -0.019 / ratio);
     const REFERENCES: [(IntegrationMethod, f64); 2] = [
         (IntegrationMethod::BackwardEuler, 1.366e-3),
         (IntegrationMethod::Trapezoidal, 1.382e-3),
@@ -135,12 +139,47 @@ fn check_crest(doc: &Document) {
                 let peak = wave.rows().map(|r| r[current]).fold(0.0_f64, f64::max);
                 let onset = (11.98_f64 / 12.0).asin() / (std::f64::consts::TAU * 1000.0);
                 let onset_row = wave.rows().find(|r| (r[0] - onset).abs() <= 0.5e-12);
+                // The previous accepted positive row supplies the same
+                // storage history to the independent scalar extinction
+                // equation. The reflected and original R and L are equal.
+                let (left, zero) = wave
+                    .rows()
+                    .zip(wave.rows().skip(1))
+                    .find(|(a, b)| a[current] > 0. && b[current] == 0.)
+                    .expect("positive conduction followed by extinction");
+                let trial = |t: f64| {
+                    let h = t - left[0];
+                    let forcing = drive(t) - 11.98;
+                    let force = match method {
+                        IntegrationMethod::BackwardEuler => forcing,
+                        IntegrationMethod::Trapezoidal => {
+                            (drive(left[0]) - 11.98 - 9. * left[current] + forcing) * 0.5
+                        }
+                    };
+                    90e-6 * left[current] + h * force
+                };
+                assert!(trial(zero[0] - 0.5e-12) > 0.);
+                assert!(trial(zero[0] + 0.5e-12) < 0.);
+                assert!(
+                    wave.rows()
+                        .filter(|r| r[0] > zero[0])
+                        .all(|r| r[current] == 0.)
+                );
                 let last = wave.rows().last().unwrap();
+                let check_rows = |rows: &litzsim_core::solver::LinearResidual| {
+                    assert_eq!(rows.unmeasured_rows, 0);
+                    assert!(rows.maximum.as_ref().unwrap().eta <= 1e-12);
+                };
+                check_rows(&audit.linear_residual);
+                let natural = &audit.event_step_residual.as_ref().unwrap().natural;
+                check_rows(&natural.rows);
+                assert_eq!(natural.violations, 0);
                 let commutation = audit.commutation;
                 eprintln!(
-                    "{method:?} h=20 us peak={peak} A events={} onset={:?} unresolved={:?}",
+                    "{method:?} h=20 us peak={peak} A events={} onset={:?} extinction={} s unresolved={:?}",
                     commutation.natural_events,
                     onset_row.map(|r| r[0]),
+                    zero[0],
                     commutation.unresolved_intervals,
                 );
                 if !(0.5 * reference..=2.0 * reference).contains(&peak)

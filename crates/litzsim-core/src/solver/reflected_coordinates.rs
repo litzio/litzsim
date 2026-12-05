@@ -68,7 +68,8 @@ impl Correction {
 pub(in crate::solver) struct Projection {
     pub rows: Vec<usize>,
     pub columns: Vec<usize>,
-    square: Vec<Row>,
+    pub(in crate::solver) square: Vec<Row>,
+    pub(in crate::solver) differentiated: Vec<usize>,
 }
 
 pub(super) struct Step {
@@ -232,12 +233,14 @@ impl Coordinates {
         // branch columns, and every original KCL right-hand side is zero.
         gauge(ds, &mut matrix);
         let mut columns: Vec<_> = (0..n).collect();
+        let mut differentiated = Vec::new();
         for (k, row) in self.pivots.iter().enumerate() {
             let Some(row) = row else { continue };
             let pivot = branches[k];
             if sample.h == 0. {
                 // At h=0 KCL recovers the dependent winding current.
                 // Replace its prescribed current with the differentiated cut.
+                differentiated.push(pivot);
                 matrix[pivot].fill(Q::zero());
                 for (&i, coefficient) in self.permanent.columns.iter().zip(row) {
                     let d = &ds[i];
@@ -285,6 +288,7 @@ impl Coordinates {
             rows,
             columns,
             square,
+            differentiated,
         })
     }
 
@@ -293,6 +297,7 @@ impl Coordinates {
             rows,
             columns,
             square,
+            ..
         } = self.projection(ds, original, sample)?;
         let enclosed = square
             .iter()

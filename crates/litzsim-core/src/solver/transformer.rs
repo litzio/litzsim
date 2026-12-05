@@ -43,6 +43,22 @@ pub(super) fn fix_pencil_gauges(ds: &[Device], matrix: &mut [Row]) {
 }
 
 pub(super) fn gauge_components(ds: &[Device], nodes: usize) -> Vec<usize> {
+    components(ds, nodes, true)
+}
+
+/// A sufficient structural proof for strict right-limit labels. If ordinary
+/// passive paths already fix both transformer drops, the remaining voltage
+/// directions are exactly the common translations fixed by the gauge rows.
+pub(super) fn pure_gauge(ds: &[Device], nodes: usize) -> bool {
+    let passive = components(ds, nodes, false);
+    let same = |p: Node, n: Node| passive[p.unwrap_or(nodes)] == passive[n.unwrap_or(nodes)];
+    ds.iter().all(|d| {
+        d.transformer()
+            .is_none_or(|(p2, n2, _)| same(d.p, d.n) && same(p2, n2))
+    })
+}
+
+fn components(ds: &[Device], nodes: usize, include_transformer: bool) -> Vec<usize> {
     let sample = Sample::step(1.0, 0.0);
     let mut components: Vec<_> = (0..=nodes).collect();
     let mut join = |p: Node, n: Node| {
@@ -51,11 +67,13 @@ pub(super) fn gauge_components(ds: &[Device], nodes: usize) -> Vec<usize> {
         components[a] = b;
     };
     for d in ds {
-        if d.step_impedance(sample) != Impedance::Open {
-            join(d.p, d.n);
-        }
         if let Some((p2, n2, _)) = d.transformer() {
-            join(p2, n2);
+            if include_transformer {
+                join(d.p, d.n);
+                join(p2, n2);
+            }
+        } else if d.step_impedance(sample) != Impedance::Open {
+            join(d.p, d.n);
         }
     }
     (0..=nodes)
