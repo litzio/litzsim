@@ -1,7 +1,6 @@
 """Build and cache an archived main CLI and its audited regression results."""
 import argparse
 from contextlib import contextmanager
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -94,51 +93,62 @@ def build_settings(root):
     return digest({"environment": env, "cargoConfigs": configs})
 
 
-def build_cli(args, identity, staging, published):
+def archive_source(sha, staging):
     archive = staging / "source.tar"
     source = staging / "source"
-    subprocess.run(["git", "archive", "--format=tar", f"--output={archive}", identity["mainSha"]],
+    subprocess.run(["git", "archive", "--format=tar", f"--output={archive}", sha],
                    cwd=ROOT, check=True)
     source.mkdir()
     with tarfile.open(archive) as tar:
         tar.extractall(source, filter="data")
     archive.unlink()
+    return source
+
+
+def build_cli(args, identity, source, published):
     if args.trace:
         from prepare_cli import patch_solver
 
         solver = source / "crates/litzsim-core/src/solver.rs"
         solver.write_text(patch_solver(solver.read_text(encoding="utf-8")), encoding="utf-8")
-    target_dir = staging / "build"
+    target_dir = source.parent / "build"
     subprocess.run(["cargo", *args.toolchain_args, "build", "--release", "--locked", "-p",
                     "litzsim", "--bin", "litzsim", "--target", identity["target"],
                     "--target-dir", str(target_dir)], cwd=source, stdout=sys.stderr, check=True)
     shutil.copy2(target_dir / identity["target"] / "release" / CLI_NAME, published / CLI_NAME)
 
 
-def baseline(args):
-    started = time.perf_counter()
-    args.toolchain_args = ["+" + args.toolchain] if args.toolchain else []
-    sha, documents = main_inputs(args.main, "regression")
-    rustc = execute(["rustc", *args.toolchain_args, "-Vv"], cwd=ROOT).strip()
+def cache_identity(args, sha, hashes, root, source):
+    rustc = execute(["rustc", *args.toolchain_args, "-Vv"], cwd=source).strip()
+    cargo = execute(["cargo", *args.toolchain_args, "-V"], cwd=source).strip()
     target = args.target or next(line.removeprefix("host: ") for line in rustc.splitlines()
                                  if line.startswith("host: "))
     if not re.fullmatch(r"[\w-]+", target):
         raise ValueError("--target must be a native Rust target triple")
-    cases = variants(documents, documents, METHODS)
-    hashes = input_hashes(cases)
-    root = cache_root()
-    identity = {
-        "schema": CACHE_SCHEMA, "mainSha": sha, "rustc": rustc, "target": target,
-        "cargoLockSha256": hashlib.sha256(subprocess.check_output(
-            ["git", "show", f"{sha}:Cargo.lock"], cwd=ROOT
-        )).hexdigest(),
+    return {
+        "schema": CACHE_SCHEMA, "mainSha": sha, "rustc": rustc, "cargo": cargo, "target": target,
+        "cargoLockSha256": file_digest(source / "Cargo.lock"),
         "inputsSha256": digest(hashes),
         "summaryCodeSha256": file_digest(ROOT / "docs/reviews/release-criterion/verification.py"),
+        "waveReaderSha256": file_digest(ROOT / "docs/reviews/plecs/summarize.py"),
         "tracePatchSha256": file_digest(ROOT / "docs/reviews/plecs/prepare_cli.py") if args.trace else None,
         "buildOptions": build_settings(root),
     }
-    entry = root / digest(identity)
-    with cache_lock(root):
+
+
+def baseline(args):
+    started = time.perf_counter()
+    args.toolchain_args = ["+" + args.toolchain] if args.toolchain else []
+    sha, documents = main_inputs(args.main, "regression")
+    cases = variants(documents, documents, METHODS)
+    hashes = input_hashes(cases)
+    root = cache_root()
+    with cache_lock(root), TemporaryDirectory(prefix=".stage-", dir=root) as directory:
+        staging = Path(directory)
+        (staging / ".litzsim-staging").touch()
+        source = archive_source(sha, staging)
+        identity = cache_identity(args, sha, hashes, root, source)
+        entry = root / digest(identity)
         prune(root, entry)
         report = entry / "baseline.json"
         if entry.is_symlink() or entry.is_junction():
@@ -150,21 +160,18 @@ def baseline(args):
             if args.cache_only:
                 raise FileNotFoundError(f"cache miss for main {sha[:12]} and current build settings; --cache-only")
             hit = False
-            with TemporaryDirectory(prefix=".stage-", dir=root) as directory:
-                staging = Path(directory)
-                (staging / ".litzsim-staging").touch()
-                published = staging / "publish"
-                published.mkdir()
-                build_cli(args, identity, staging, published)
-                results = {}
-                for name, doc in cases.items():
-                    print(f"main {name}", file=sys.stderr, flush=True)
-                    results[name] = collect(published / CLI_NAME, name, doc, staging / "run", args.trace)
-                write_report(published / "baseline.json", {
-                    "identity": identity, "cliSha256": file_digest(published / CLI_NAME),
-                    "inputHashes": hashes, "results": results, "resultsSha256": digest(results),
-                })
-                published.rename(entry)
+            published = staging / "publish"
+            published.mkdir()
+            build_cli(args, identity, source, published)
+            results = {}
+            for name, doc in cases.items():
+                print(f"main {name}", file=sys.stderr, flush=True)
+                results[name] = collect(published / CLI_NAME, name, doc, staging / "run", args.trace)
+            write_report(published / "baseline.json", {
+                "identity": identity, "cliSha256": file_digest(published / CLI_NAME),
+                "inputHashes": hashes, "results": results, "resultsSha256": digest(results),
+            })
+            published.rename(entry)
     elapsed = time.perf_counter() - started
     print(f"cache {'hit' if hit else 'miss'} ({elapsed:.3f} s), main {sha[:12]}",
           file=sys.stderr)

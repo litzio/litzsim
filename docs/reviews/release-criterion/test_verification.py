@@ -89,16 +89,30 @@ class VerificationTests(unittest.TestCase):
         args = SimpleNamespace(toolchain=None, main="origin/main", target=None, trace=False,
                                cache_only=False)
         documents = {"sample": {"simulation": {}}}
+        probes = []
 
-        def fake_build(args, identity, staging, published):
-            self.assertFalse((staging.parent / "baseline.json").exists())
+        def fake_archive(sha, staging):
+            source = staging / "source"
+            source.mkdir()
+            (source / "Cargo.lock").write_bytes(b"Cargo.lock")
+            return source
+
+        def fake_probe(command, *, cwd):
+            self.assertEqual(cwd.name, "source")
+            probes.append((command, cwd))
+            return "host: test-target" if command[0] == "rustc" else "cargo 1.100.0"
+
+        def fake_build(args, identity, source, published):
+            self.assertFalse((source.parent / "baseline.json").exists())
+            self.assertEqual(probes[-2:], [(["rustc", "-Vv"], source), (["cargo", "-V"], source)])
+            self.assertEqual(identity["cargo"], "cargo 1.100.0")
             (published / CLI_NAME).write_bytes(b"fake CLI")
 
         with (TemporaryDirectory() as directory,
               patch("main_baseline.cache_root", return_value=Path(directory)),
               patch("main_baseline.main_inputs", return_value=("a" * 40, documents)),
-              patch("main_baseline.execute", return_value="host: test-target"),
-              patch("main_baseline.subprocess.check_output", return_value=b"Cargo.lock"),
+              patch("main_baseline.archive_source", side_effect=fake_archive),
+              patch("main_baseline.execute", side_effect=fake_probe),
               patch("main_baseline.build_cli", side_effect=fake_build) as build,
               patch("main_baseline.collect", return_value={"rows": 1}) as collect,
               patch("builtins.print")):
@@ -144,19 +158,19 @@ class VerificationTests(unittest.TestCase):
               self.assertRaisesRegex(ValueError, "requires a baseline generated")):
             compare(args, None, cache, None)
 
-    def test_collect_rejects_shortened_rc_in_cli_response_or_waveform(self):
+    def test_collect_rejects_shortened_rc_regardless_of_cli_response(self):
         doc = inputs("regression")["ex-rc"]
         header = b'[{"name":"time"}]'
         truncated = struct.pack("<8sQI", b"LITZWV02", 2, len(header)) + header + struct.pack("<2d", 0, .0025)
         with TemporaryDirectory() as directory:
             work = Path(directory)
-            for reported, stage in ((.0025, "CLI response"), (.005, "waveform")):
+            for reported in (.0025, .005):
                 def short_run(cli, source, wave, trace=None):
                     wave.write_bytes(truncated)
                     return {"stopTime_s": reported}
 
                 with (patch("verification.run_cli", side_effect=short_run),
-                      self.assertRaisesRegex(ValueError, stage + " stopTime_s")):
+                      self.assertRaisesRegex(ValueError, "waveform stopTime_s")):
                     collect(None, "ex-rc", doc, work)
 
     @unittest.skipUnless(os.name == "nt", "requires Windows kernel APIs")
@@ -193,20 +207,33 @@ class BenchmarkTests(unittest.TestCase):
                     time_cli(SimpleNamespace(job=True), "cli", source, wave)
                 start.assert_called_once()
 
-    def test_timed_pfc_rejects_success_response_at_half_duration(self):
+    def test_timed_pfc_validates_waveform_instead_of_cli_response(self):
         from bench_4pt import time_cli
 
         platform = SimpleNamespace(job=True, cpu_seconds=lambda _: 0.1)
-        with TemporaryDirectory() as directory, patch("bench_4pt.subprocess.Popen") as popen:
+        with TemporaryDirectory() as directory:
             work = Path(directory)
             source = work / "pfc.litzsim"
             fixtures.write(source, inputs("representative")["pfc"])
-            process = popen.return_value.__enter__.return_value
-            process.communicate.return_value = (
-                '{"ok":true,"auditStatus":"skipped","stopTime_s":0.07}', "")
-            process.returncode = 0
-            with self.assertRaisesRegex(ValueError, "requested 0.14, got 0.07"):
-                time_cli(platform, "head.exe", source, work / "pfc.wave")
+            wave = work / "pfc.wave"
+            header = b'[{"name":"VC_V"},{"name":"time"}]'
+            prefix = struct.pack("<8sQI", b"LITZWV02", 2, len(header)) + header
+            with patch("bench_4pt.subprocess.Popen") as popen:
+                process = popen.return_value.__enter__.return_value
+                process.returncode = 0
+                process.communicate.return_value = (
+                    '{"ok":true,"auditStatus":"skipped","stopTime_s":0.14}', "")
+                def write_wave(stop):
+                    wave.write_bytes(prefix + struct.pack("<4d", 0, 0, 400, stop))
+                    return process.communicate.return_value
+
+                process.communicate.side_effect = lambda **kwargs: write_wave(.07)
+                with self.assertRaisesRegex(ValueError, "timed waveform stopTime_s: requested 0.14, got 0.07"):
+                    time_cli(platform, "head.exe", source, wave)
+                process.communicate.side_effect = lambda **kwargs: write_wave(.14)
+                process.communicate.return_value = (
+                    '{"ok":true,"auditStatus":"skipped","stopTime_s":0.07}', "")
+                self.assertEqual(time_cli(platform, "head.exe", source, wave)[0], .1)
 
     @unittest.skipUnless(os.name == "nt", "requires Windows Job Objects")
     def test_force_killing_benchmark_owner_terminates_child_tree(self):

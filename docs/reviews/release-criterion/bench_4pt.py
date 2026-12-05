@@ -44,7 +44,7 @@ def time_cli(platform, cli, source, wave):
         reply = cli_reply(stdout, stderr, process.returncode)
     if reply.get("auditStatus") != "skipped":
         raise ValueError("timed run must skip audit")
-    require_stop(requested_stop, reply.get("stopTime_s"), "timed CLI response")
+    require_stop(requested_stop, wave, "timed waveform")
     return cpu, wall
 
 
@@ -134,7 +134,7 @@ def add_work_counters(clis, doc, work, row):
         wave = work / f"audit-{side}.wave"
         wave.unlink(missing_ok=True)
         reply = run_cli(cli, source, wave)
-        require_stop(doc["simulation"]["stopTime_s"], reply.get("stopTime_s"), "audit CLI response")
+        require_stop(doc["simulation"]["stopTime_s"], wave, "audit waveform")
         counters[side] = reply["audit"]["workCounters"]
     row["workCounters"] = counters
     if counters["baseline"] == counters["head"] and abs(row.get("medianDeltaPercent", 0)) > SLOWDOWN_LIMIT:

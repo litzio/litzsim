@@ -147,10 +147,12 @@ def cli_reply(stdout, stderr, returncode):
     return reply
 
 
-def require_stop(expected, actual, where):
+def require_stop(expected, wave, where):
+    from summarize import read_wave_stop
+
+    actual = read_wave_stop(wave)
     # The solver's time grid uses a relative binary64 clock tolerance.
-    if not isinstance(actual, (float, int)) or not math.isclose(
-            actual, expected, rel_tol=0.0, abs_tol=8 * math.ulp(expected)):
+    if not math.isclose(actual, expected, rel_tol=0.0, abs_tol=8 * math.ulp(expected)):
         raise ValueError(f"{where} stopTime_s: requested {expected}, got {actual}")
 
 
@@ -224,12 +226,10 @@ def collect(cli, case, document, work, trace=False):
     if trace_path is not None:
         trace_path.unlink(missing_ok=True)
     reply = run_cli(cli, source, wave, trace=trace_path)
-    stop = document["simulation"]["stopTime_s"]
-    require_stop(stop, reply.get("stopTime_s"), f"{case} CLI response")
+    require_stop(document["simulation"]["stopTime_s"], wave, f"{case} waveform")
     if trace_path is not None and not trace_path.is_file():
         raise ValueError("--trace requires a trace-enabled CLI built with prepare_cli.py")
     data = read_wave(wave)
-    require_stop(stop, float(data["time"][-1]) if len(data["time"]) else None, f"{case} waveform")
     audit = deterministic_audit(reply["audit"])
     return {
         "waveSha256": file_digest(wave),
