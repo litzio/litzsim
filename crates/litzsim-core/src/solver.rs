@@ -17,6 +17,7 @@ mod rectifiers;
 mod reduced;
 mod reflected_coordinates;
 mod right_limit;
+mod storage_pencil;
 mod tie_cut;
 mod transformer;
 
@@ -345,6 +346,9 @@ fn simulate_kernel(
         .map(|control| EdgeSearch::new(control, &devices, size, step));
     let mut natural = natural::Natural::new(&devices, size, trapezoidal, step, audit.is_some());
     if has_transformer(&devices) {
+        if trapezoidal {
+            natural.share_storage_pencil(&mut system);
+        }
         update_drives(&mut devices, &clocks, Sample::step(0.0, 0.0));
         cutsets::initialize(&mut devices, size)?;
     }
@@ -822,7 +826,7 @@ fn solve_selected(
     if event.is_some()
         && groups.is_empty()
         && has_transformer(devices)
-        && system.try_reflected_step(devices, limit, event, &mut search)
+        && system.try_reflected_step(devices, limit, event, false, &mut search)
     {
         return Ok(());
     }
@@ -2153,7 +2157,7 @@ fn solve_fixed(
     if has_transformer(devices) {
         if !turned_on
             && system.prepared.is_none()
-            && system.try_reflected_step(devices, sample, None, search)
+            && system.try_reflected_step(devices, sample, None, rectifiers.is_empty(), search)
         {
             return Ok(right_limit::Series::default());
         }
@@ -2625,6 +2629,7 @@ struct System {
     instant_series: Option<right_limit::Cache>,
     reflected_steps: right_limit::Cache,
     reflected_coordinates: reflected_coordinates::Cache,
+    storage_pencil: storage_pencil::Cache,
     remainder_rows: Option<commutation::RemainderRows>,
     /// The last accepted solve took its values from the exact rows.
     exact: bool,
@@ -2639,6 +2644,7 @@ impl System {
         devices: &[Device<'_>],
         sample: Sample,
         origin: Option<&commutation::Root>,
+        allow_storage: bool,
         search: &mut audit::Search<'_>,
     ) -> bool {
         if sample.h <= 0. {
@@ -2646,10 +2652,16 @@ impl System {
         }
         search.choices(devices);
         search.f64_iteration();
-        let Some(step) =
+        let size = self.rhs.len();
+        let reduced = if allow_storage && origin.is_none() && self.storage_pencil.nominal(sample) {
+            self.storage_pencil.step(devices, sample, size)
+        } else {
+            None
+        };
+        let Some(step) = reduced.or_else(|| {
             self.reflected_coordinates
-                .step(devices, sample, self.rhs.len(), origin, search)
-        else {
+                .step(devices, sample, size, origin, search)
+        }) else {
             return false;
         };
         #[cfg(test)]
@@ -2841,6 +2853,7 @@ impl System {
             instant_series: None,
             reflected_steps: Default::default(),
             reflected_coordinates: Default::default(),
+            storage_pencil: Default::default(),
             remainder_rows: None,
             exact: false,
             matrix: vec![vec![0.0; size]; size],
@@ -2852,6 +2865,7 @@ impl System {
     fn with_step(size: usize, step: f64) -> Self {
         Self {
             factors: factor::Cache::with_step(step),
+            storage_pencil: storage_pencil::Cache::new(step),
             ..Self::new(size)
         }
     }

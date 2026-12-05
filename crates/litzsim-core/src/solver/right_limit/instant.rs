@@ -842,6 +842,20 @@ pub(in crate::solver) mod comparison {
         assert!(rows.unwrap().uncertified_row(&step.values).is_none());
         if sample.h > 0. {
             use num_traits::{Signed, Zero};
+            if let cutsets::Endpoint::Discrete(solution) = &step.windings {
+                let cuts = cutsets::Cuts::build(ds, n);
+                for &i in &cuts.columns {
+                    let branch = ds[i].branch();
+                    assert_eq!(solution[branch], derivatives[0][branch]);
+                }
+                assert_eq!(
+                    cuts.slopes(ds, solution).unwrap(),
+                    cuts.slopes(ds, &derivatives[0]).unwrap()
+                );
+                counts[1] += 1;
+                REFLECTED_STEPS.set(Some(counts));
+                return;
+            }
             let cutsets::Endpoint::Coordinates { states, .. } = &step.windings else {
                 panic!("reflected step must return winding coordinates");
             };

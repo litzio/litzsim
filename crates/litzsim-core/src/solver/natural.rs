@@ -131,6 +131,10 @@ pub(super) struct Plan {
 }
 
 impl<'a> Natural<'a> {
+    pub(super) fn share_storage_pencil(&mut self, system: &mut System) {
+        self.ahead.storage_pencil = system.storage_pencil.share();
+    }
+
     pub(super) fn new(
         devices: &[Device<'a>],
         size: usize,
@@ -389,8 +393,8 @@ impl<'a> Natural<'a> {
             Arrival::Presolved => {
                 std::mem::swap(&mut system.rhs, &mut self.ahead.rhs);
                 system.winding_solution = self.ahead.winding_solution.take();
+                system.exact_endpoints = std::mem::take(&mut self.ahead.exact_endpoints);
                 if let Some(root) = self.history.take() {
-                    system.exact_endpoints = std::mem::take(&mut self.ahead.exact_endpoints);
                     system.sharing.clear();
                     system.exact = false;
                     self.accepted_origin = Some(root);
@@ -721,6 +725,7 @@ impl<'a> Natural<'a> {
                                 devices,
                                 sample,
                                 Some(&root),
+                                false,
                                 &mut search,
                             )
                     } else {
@@ -1346,6 +1351,12 @@ impl<'a> Natural<'a> {
         let size = system.rhs.len();
         let sample = Sample::step(end, time);
         let swept = origin.map_or(sample, |root| root.relative_remainder(sample));
+        if self.reflected
+            && self.trapezoidal
+            && system.storage_pencil.keeps(ds, size, swept, origin)
+        {
+            return Ok(false);
+        }
         if self
             .dc_sweep
             .as_mut()
@@ -1867,9 +1878,10 @@ impl<'a> Natural<'a> {
         let reduced = (!groups.is_empty()).then(|| rectifiers::reduce(devices, &groups));
         let mode = reduced.as_deref().unwrap_or(devices);
         system.winding_solution = None;
+        system.exact_endpoints.clear();
         if groups.is_empty()
             && super::has_transformer(mode)
-            && system.try_reflected_step(mode, sample, None, &mut search)
+            && system.try_reflected_step(mode, sample, None, true, &mut search)
         {
             system.rectifiers = Some(groups);
             return Frozen::Strict;

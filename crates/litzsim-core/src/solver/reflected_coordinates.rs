@@ -80,7 +80,7 @@ pub(super) struct Step {
     pub winding_slopes: Row,
 }
 
-fn enclosure(value: &Q) -> Option<Bound> {
+pub(super) fn enclosure(value: &Q) -> Option<Bound> {
     let rounded = value.to_f64()?;
     if !rounded.is_finite() {
         return None;
@@ -143,6 +143,10 @@ impl Coordinates {
         self.compatible(ds, &self.held_currents(ds, origin))
     }
 
+    pub(super) fn includes_mode_cuts(&self, ds: &[Device], n: usize) -> bool {
+        !Cuts::build(ds, n).adds_constraint(self.permanent.clone())
+    }
+
     fn project(&self, values: &mut Row) {
         for (k, row) in self.pivots.iter().enumerate() {
             if let Some(row) = row {
@@ -202,8 +206,7 @@ impl Coordinates {
         sample: Sample,
     ) -> Option<Projection> {
         let n = original.len();
-        if Cuts::build(ds, n).adds_constraint(self.permanent.clone())
-            || super::dependent::Reduction::build(ds, n).rank() != 0
+        if !self.includes_mode_cuts(ds, n) || super::dependent::Reduction::build(ds, n).rank() != 0
         {
             return None;
         }
@@ -451,6 +454,43 @@ impl Coordinates {
             }
         }
         Some(())
+    }
+
+    /// Recover exact accepted cut equalities from independently rounded
+    /// endpoint and winding-drop functionals of the same reduced solve.
+    pub(super) fn endpoint_from_outputs(
+        &self,
+        ds: &[Device],
+        original: &[Row],
+        x: &mut [Bound],
+        slopes: &[Bound],
+    ) -> Option<Endpoint> {
+        if !self.keeps_history(ds, None) {
+            return None;
+        }
+        let currents = self.recover(ds, x, false)?;
+        let mut values: Row = slopes.iter().map(|b| Q::raw(b.value)).collect();
+        self.project(&mut values);
+        let slopes = certify_windings(values, slopes.to_vec())?;
+        self.restore_series_currents(ds, original, &currents, x)?;
+        Some(Endpoint::Coordinates {
+            states: self
+                .permanent
+                .columns
+                .iter()
+                .copied()
+                .zip(
+                    currents
+                        .into_iter()
+                        .zip(slopes)
+                        .map(|(current, slope)| History {
+                            current,
+                            slope: Some(slope),
+                        }),
+                )
+                .collect(),
+            coupled: self.pivots.iter().any(Option::is_some),
+        })
     }
 
     pub(in crate::solver) fn normalized_pencil(

@@ -234,6 +234,24 @@ impl Reduction {
         })
     }
 
+    /// The DC mode's differentiated KVL has zero source derivative.
+    /// Keep both the recorded charge and its prior derivative on that mode.
+    pub(super) fn keeps_dc_history(
+        &self,
+        ds: &[Device],
+        time: f64,
+        origin: Option<&super::commutation::Root>,
+    ) -> bool {
+        self.conflict(ds, time, origin).is_none()
+            && self.rows.iter().all(|row| {
+                row.caps
+                    .iter()
+                    .map(|&(i, c)| Some(Q::raw(c) * Q::from_float(ds[i].storage()?.slope?)?))
+                    .sum::<Option<Q>>()
+                    .is_some_and(|sum| sum.is_zero())
+            })
+    }
+
     // In the union of possible rectifier labels, a redundant ideal-source
     // row may eliminate a sine coordinate from the reduced basis. Inspect
     // edge blocks to include it if any voltage loop can bind it to charge.

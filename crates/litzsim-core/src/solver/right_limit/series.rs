@@ -499,6 +499,17 @@ pub(in crate::solver) struct Form {
 }
 
 impl Form {
+    pub(in crate::solver) fn from_integers(row: Vec<BigInt>, denominator: BigInt) -> Self {
+        Self {
+            denominator,
+            terms: row
+                .into_iter()
+                .enumerate()
+                .filter(|(_, c)| !c.is_zero())
+                .collect(),
+        }
+    }
+
     pub(in crate::solver) fn new(row: &Row) -> Self {
         let denominator = common_denominator(row);
         let terms = row
@@ -514,7 +525,7 @@ impl Form {
         self.terms.iter().map(|(i, a)| a * &coordinates[*i]).sum()
     }
 
-    fn evaluate(&self, coordinates: &[BigInt], denominator: &BigInt) -> Q {
+    pub(in crate::solver) fn evaluate(&self, coordinates: &[BigInt], denominator: &BigInt) -> Q {
         let numerator = self.apply(coordinates);
         if numerator.is_zero() {
             Q::zero()
@@ -532,6 +543,21 @@ impl Form {
             return Some(0.);
         }
         Q::new_raw(self.apply(coordinates), &self.denominator * denominator).to_f64()
+    }
+
+    pub(in crate::solver) fn round_with_zero(
+        &self,
+        coordinates: &[BigInt],
+        denominator: &BigInt,
+    ) -> Option<(f64, bool)> {
+        let numerator = self.apply(coordinates);
+        if numerator.is_zero() {
+            return Some((0., true));
+        }
+        Some((
+            Q::new_raw(numerator, &self.denominator * denominator).to_f64()?,
+            false,
+        ))
     }
 }
 
