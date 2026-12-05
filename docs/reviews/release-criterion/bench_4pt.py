@@ -1,6 +1,7 @@
 """Measure paired Release CLI process CPU on the four representative cases."""
 import argparse
 from contextlib import nullcontext
+import json
 from pathlib import Path
 import statistics
 import subprocess
@@ -9,7 +10,8 @@ import time
 
 from main_baseline import use_baseline
 from verification import (METHODS, cli_command, cli_env, cli_path, cli_reply, digest,
-                          file_digest, inputs, json_bytes, run_cli, variants, write_report)
+                          file_digest, inputs, json_bytes, main_inputs, require_inputs,
+                          require_stop, run_cli, variants, write_report)
 from windows_bench import WindowsBench
 
 
@@ -23,8 +25,11 @@ SLOWDOWN_LIMIT = 5.0
 
 
 def time_cli(platform, cli, source, wave):
+    if not getattr(platform, "job", None):
+        raise RuntimeError("benchmark child launch requires an active Windows job")
     # The CLI refuses to overwrite a previous run's waveform.
     wave.unlink(missing_ok=True)
+    requested_stop = json.loads(source.read_bytes())["simulation"]["stopTime_s"]
     start = time.perf_counter()
     with subprocess.Popen(cli_command(cli, source, wave, False), env=cli_env(),
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8") as process:
@@ -39,6 +44,7 @@ def time_cli(platform, cli, source, wave):
         reply = cli_reply(stdout, stderr, process.returncode)
     if reply.get("auditStatus") != "skipped":
         raise ValueError("timed run must skip audit")
+    require_stop(requested_stop, reply.get("stopTime_s"), "timed CLI response")
     return cpu, wall
 
 
@@ -127,7 +133,9 @@ def add_work_counters(clis, doc, work, row):
     for side, cli in clis.items():
         wave = work / f"audit-{side}.wave"
         wave.unlink(missing_ok=True)
-        counters[side] = run_cli(cli, source, wave)["audit"]["workCounters"]
+        reply = run_cli(cli, source, wave)
+        require_stop(doc["simulation"]["stopTime_s"], reply.get("stopTime_s"), "audit CLI response")
+        counters[side] = reply["audit"]["workCounters"]
     row["workCounters"] = counters
     if counters["baseline"] == counters["head"] and abs(row.get("medianDeltaPercent", 0)) > SLOWDOWN_LIMIT:
         row["warning"] = "Identical work counters and >5% CPU change; check timing noise."
@@ -145,6 +153,7 @@ def main():
     baseline = parser.add_mutually_exclusive_group(required=True)
     baseline.add_argument("--baseline", type=Path, help="cache directory returned by main_baseline")
     baseline.add_argument("--baseline-cli", type=cli_path)
+    parser.add_argument("--main", help="input inventory commit for --baseline-cli; defaults to origin/main")
     parser.add_argument("--head", type=cli_path, required=True)
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--cpu", type=int, help="logical CPU; defaults to the highest allowed CPU")
@@ -152,6 +161,8 @@ def main():
     parser.add_argument("--cases", choices=("representative", "all"), default="representative")
     parser.add_argument("--method", choices=METHODS, help="time one method; defaults to both")
     args = parser.parse_args()
+    if args.baseline is not None and args.main is not None:
+        parser.error("--main is only used with --baseline-cli; a cache supplies its own main SHA")
     if not 0 <= args.lock_wait <= 3600:
         parser.error("--lock-wait must be in 0..3600 seconds")
     platform = WindowsBench()
@@ -167,6 +178,11 @@ def main():
         reference = (use_baseline(args.baseline, work) if args.baseline is not None else
                      nullcontext((args.baseline_cli, None)))
         with reference as (cli, cache), platform.lock(args.lock_wait), platform.keep_awake():
+            revision = cache["identity"]["mainSha"] if cache is not None else args.main or "origin/main"
+            sha, expected = main_inputs(revision, args.cases)
+            require_inputs(expected, docs, set(expected) | docs.keys())
+            report["mainSha"] = sha
+            platform.protect_children()
             clis = {"baseline": cli, "head": args.head}
             report["cliSha256"] = {side: file_digest(binary) for side, binary in clis.items()}
             if cache is not None:

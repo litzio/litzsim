@@ -1,17 +1,20 @@
 """Fast regression checks for the verification scripts (no solver runs)."""
+from copy import deepcopy
+import json
 from pathlib import Path
 import os
 import struct
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from byte_diff import first_wave_difference
-from main_baseline import CLI_NAME, baseline, cache_lock, use_baseline
-from verification import METHODS, ROOT, check_l1, deterministic_audit, fixtures, inputs, variants
+from byte_diff import compare, first_wave_difference
+from main_baseline import CLI_NAME, baseline, build_settings, cache_lock, use_baseline
+from verification import METHODS, ROOT, check_l1, collect, deterministic_audit, fixtures, inputs, variants
 
 
 class VerificationTests(unittest.TestCase):
@@ -83,7 +86,8 @@ class VerificationTests(unittest.TestCase):
                 pass
 
     def test_baseline_publishes_once_and_readers_verify_the_manifest(self):
-        args = SimpleNamespace(toolchain=None, main="origin/main", target=None, trace=False)
+        args = SimpleNamespace(toolchain=None, main="origin/main", target=None, trace=False,
+                               cache_only=False)
         documents = {"sample": {"simulation": {}}}
 
         def fake_build(args, identity, staging, published):
@@ -92,20 +96,68 @@ class VerificationTests(unittest.TestCase):
 
         with (TemporaryDirectory() as directory,
               patch("main_baseline.cache_root", return_value=Path(directory)),
-              patch("main_baseline.git", return_value="a" * 40),
+              patch("main_baseline.main_inputs", return_value=("a" * 40, documents)),
               patch("main_baseline.execute", return_value="host: test-target"),
               patch("main_baseline.subprocess.check_output", return_value=b"Cargo.lock"),
-              patch("main_baseline.inputs", return_value=documents),
               patch("main_baseline.build_cli", side_effect=fake_build) as build,
               patch("main_baseline.collect", return_value={"rows": 1}) as collect,
               patch("builtins.print")):
             entry = baseline(args)
             self.assertEqual(baseline(args), entry)
+            args.cache_only = True
+            with (patch.dict(os.environ, {"CARGO_BUILD_RUSTFLAGS": "--invalid-litzsim-review-cache-flag"}),
+                  self.assertRaisesRegex(FileNotFoundError, "cache miss")):
+                baseline(args)
             self.assertEqual(build.call_count, 1)
             self.assertEqual(collect.call_count, 2)
             with TemporaryDirectory() as work, use_baseline(entry, Path(work)) as (cli, report):
                 self.assertEqual(cli.read_bytes(), b"fake CLI")
                 self.assertEqual(len(report["results"]), 2)
+
+    def test_ancestor_cargo_configuration_changes_cache_key(self):
+        with TemporaryDirectory() as directory:
+            parent = Path(directory)
+            folder = parent / ".cargo"
+            folder.mkdir()
+            config = folder / "config.toml"
+            config.write_text('[build]\nrustflags = ["-Copt-level=2"]\n', encoding="utf-8")
+            original = build_settings(parent / "cache")
+            config.write_text('[build]\nrustflags = ["-Copt-level=3"]\n', encoding="utf-8")
+            self.assertNotEqual(build_settings(parent / "cache"), original)
+
+    def test_default_compare_rejects_removed_rc_and_shortened_pi(self):
+        expected = inputs("regression")
+        candidate = deepcopy(expected)
+        del candidate["ex-rc"]
+        candidate["pi"]["simulation"]["stopTime_s"] = 0.001
+        args = SimpleNamespace(cases=None, head_input=[], main="main", trace=True)
+        with (patch("byte_diff.main_inputs", return_value=("a" * 40, expected)),
+              patch("byte_diff.inputs", return_value=candidate),
+              self.assertRaisesRegex(ValueError, "missing=\\['ex-rc'\\], changed=\\['pi'\\]")):
+            compare(args, None, None, None)
+
+    def test_default_compare_rejects_cache_without_traces(self):
+        expected = inputs("regression")
+        args = SimpleNamespace(cases=["ex-rc"], head_input=[], main=None, trace=True)
+        cache = {"identity": {"mainSha": "a" * 40, "tracePatchSha256": None}}
+        with (patch("byte_diff.main_inputs", return_value=("a" * 40, expected)),
+              self.assertRaisesRegex(ValueError, "requires a baseline generated")):
+            compare(args, None, cache, None)
+
+    def test_collect_rejects_shortened_rc_in_cli_response_or_waveform(self):
+        doc = inputs("regression")["ex-rc"]
+        header = b'[{"name":"time"}]'
+        truncated = struct.pack("<8sQI", b"LITZWV02", 2, len(header)) + header + struct.pack("<2d", 0, .0025)
+        with TemporaryDirectory() as directory:
+            work = Path(directory)
+            for reported, stage in ((.0025, "CLI response"), (.005, "waveform")):
+                def short_run(cli, source, wave, trace=None):
+                    wave.write_bytes(truncated)
+                    return {"stopTime_s": reported}
+
+                with (patch("verification.run_cli", side_effect=short_run),
+                      self.assertRaisesRegex(ValueError, stage + " stopTime_s")):
+                    collect(None, "ex-rc", doc, work)
 
     @unittest.skipUnless(os.name == "nt", "requires Windows kernel APIs")
     def test_machine_mutex_excludes_another_process(self):
@@ -129,6 +181,8 @@ class BenchmarkTests(unittest.TestCase):
 
         with TemporaryDirectory() as directory:
             wave = Path(directory) / "output.wave"
+            source = Path(directory) / "input.litzsim"
+            source.write_text('{"simulation":{"stopTime_s":0.14}}', encoding="utf-8")
             wave.touch()
             def check_then_stop(*args, **kwargs):
                 self.assertFalse(wave.exists())
@@ -136,8 +190,84 @@ class BenchmarkTests(unittest.TestCase):
 
             with patch("bench_4pt.subprocess.Popen", side_effect=check_then_stop) as start:
                 with self.assertRaisesRegex(RuntimeError, "stop before launching CLI"):
-                    time_cli(None, "cli", "input", wave)
+                    time_cli(SimpleNamespace(job=True), "cli", source, wave)
                 start.assert_called_once()
+
+    def test_timed_pfc_rejects_success_response_at_half_duration(self):
+        from bench_4pt import time_cli
+
+        platform = SimpleNamespace(job=True, cpu_seconds=lambda _: 0.1)
+        with TemporaryDirectory() as directory, patch("bench_4pt.subprocess.Popen") as popen:
+            work = Path(directory)
+            source = work / "pfc.litzsim"
+            fixtures.write(source, inputs("representative")["pfc"])
+            process = popen.return_value.__enter__.return_value
+            process.communicate.return_value = (
+                '{"ok":true,"auditStatus":"skipped","stopTime_s":0.07}', "")
+            process.returncode = 0
+            with self.assertRaisesRegex(ValueError, "requested 0.14, got 0.07"):
+                time_cli(platform, "head.exe", source, work / "pfc.wave")
+
+    @unittest.skipUnless(os.name == "nt", "requires Windows Job Objects")
+    def test_force_killing_benchmark_owner_terminates_child_tree(self):
+        # Sleeping child and grandchild prove teardown without running any benchmark.
+        import ctypes as ct
+        from ctypes import wintypes as win
+        from windows_bench import WindowsBench
+
+        kernel = ct.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.argtypes = (win.DWORD, win.BOOL, win.DWORD)
+        kernel.OpenProcess.restype = win.HANDLE
+        kernel.WaitForSingleObject.argtypes = (win.HANDLE, win.DWORD)
+        kernel.TerminateProcess.argtypes = (win.HANDLE, win.UINT)
+        kernel.CloseHandle.argtypes = (win.HANDLE,)
+        child = ("import json, os, subprocess, sys, time; "
+                 "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+                 "from pathlib import Path; ready = Path(sys.argv[1]); "
+                 "tmp = ready.with_suffix('.tmp'); tmp.write_text(json.dumps([os.getpid(), child.pid])); "
+                 "tmp.rename(ready); time.sleep(60)")
+        owner = """from pathlib import Path
+import sys
+from unittest.mock import patch
+from bench_4pt import time_cli
+from windows_bench import WindowsBench
+platform = WindowsBench()
+source = Path(sys.argv[1])
+with platform.lock(1):
+    platform.protect_children()
+    command = [sys.executable, '-c', sys.argv[2], str(source.with_suffix('.ready'))]
+    with patch('bench_4pt.cli_command', return_value=command):
+        time_cli(platform, sys.executable, source, source.with_suffix('.wave'))
+"""
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / "input.litzsim"
+            source.write_text('{"simulation":{"stopTime_s":0.14}}', encoding="utf-8")
+            ready = source.with_suffix(".ready")
+            with subprocess.Popen([sys.executable, "-B", "-c", owner, str(source), child],
+                                  cwd=Path(__file__).parent) as process:
+                handles = []
+                try:
+                    deadline = time.monotonic() + 5
+                    while not ready.exists() and process.poll() is None and time.monotonic() < deadline:
+                        time.sleep(.02)
+                    for pid in json.loads(ready.read_text()):
+                        handle = kernel.OpenProcess(0x100001, False, pid)
+                        self.assertTrue(handle)
+                        handles.append(handle)
+                    with self.assertRaises(TimeoutError), WindowsBench().lock(.05):
+                        pass
+                    process.kill()
+                    process.wait(timeout=5)
+                    with WindowsBench().lock(1):
+                        for handle in handles:
+                            self.assertEqual(kernel.WaitForSingleObject(handle, 3000), 0)
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                    for handle in handles:
+                        if kernel.WaitForSingleObject(handle, 0) != 0:
+                            kernel.TerminateProcess(handle, 1)
+                        kernel.CloseHandle(handle)
 
     def test_classifies_cpu_limits_and_overlap(self):
         from bench_4pt import classify

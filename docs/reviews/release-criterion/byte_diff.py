@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 
 from main_baseline import use_baseline
 from verification import (METHODS, cli_path, collect, digest, file_digest, input_hashes, inputs,
-                          variants, write_report)
+                          main_inputs, require_inputs, variants, write_report)
 
 
 def first_wave_difference(baseline, head):
@@ -51,19 +51,24 @@ def first_trace_difference(baseline, head):
 
 def compare(args, baseline_cli, cache, work):
     documents = inputs("regression")
-    names = args.cases or list(documents)
-    if len(set(names)) != len(names) or set(names) - documents.keys():
-        raise ValueError("choose unique regression cases from: " + ", ".join(documents))
-    main_inputs = variants(documents, names, METHODS, args.baseline_input)
+    reference = cache["identity"]["mainSha"] if cache is not None else args.main or "origin/main"
+    sha, expected = main_inputs(reference, "regression")
+    names = args.cases or list(dict.fromkeys((*expected, *documents)))
+    require_inputs(expected, documents, names, args.head_input)
+    if len(set(names)) != len(names):
+        raise ValueError("choose unique regression cases")
+    if cache is not None and args.trace and not cache["identity"]["tracePatchSha256"]:
+        raise ValueError("trace comparison requires a baseline generated with main_baseline --trace")
+    baseline_inputs = variants({**documents, **expected}, names, METHODS, args.baseline_input)
     head_inputs = variants(documents, names, METHODS, args.head_input)
-    main_hashes, head_hashes = input_hashes(main_inputs), input_hashes(head_inputs)
+    main_hashes, head_hashes = input_hashes(baseline_inputs), input_hashes(head_inputs)
     results = {}
     for name, document in head_inputs.items():
         main_work, head_work = work / "baseline", work / "head"
         cached = (cache is not None and cache["inputHashes"].get(name) == main_hashes[name]
                   and bool(cache["identity"]["tracePatchSha256"]) == args.trace)
         baseline = (cache["results"][name] if cached else
-                    collect(baseline_cli, name, main_inputs[name], main_work, args.trace))
+                    collect(baseline_cli, name, baseline_inputs[name], main_work, args.trace))
         head = collect(args.head, name, document, head_work, args.trace)
         wave_match = baseline["waveSha256"] == head["waveSha256"]
         trace_match = baseline["traceSha256"] == head["traceSha256"]
@@ -80,7 +85,7 @@ def compare(args, baseline_cli, cache, work):
             "match": wave_match and trace_match and audit_match and not work_diff,
         }
         if not wave_match or not trace_match:
-            if cached and collect(baseline_cli, name, main_inputs[name], main_work, args.trace) != baseline:
+            if cached and collect(baseline_cli, name, baseline_inputs[name], main_work, args.trace) != baseline:
                 raise ValueError(f"{name}: rerun differs from cached baseline")
             if not wave_match:
                 result["firstWaveDifference"] = first_wave_difference(
@@ -95,6 +100,7 @@ def compare(args, baseline_cli, cache, work):
             print(f"  first trace difference: {result['firstTraceDifference']}", flush=True)
     report = {
         "traceEnabled": args.trace,
+        "mainSha": sha,
         "cliSha256": {"baseline": file_digest(baseline_cli), "head": file_digest(args.head)},
         "cases": results,
         "matches": sum(pair["match"] for pair in results.values()),
@@ -122,13 +128,22 @@ def main():
     baseline = parser.add_mutually_exclusive_group(required=True)
     baseline.add_argument("--baseline", type=Path, help="cache directory returned by main_baseline")
     baseline.add_argument("--baseline-cli", type=cli_path)
+    parser.add_argument("--main", help="input inventory commit for --baseline-cli; defaults to origin/main")
     parser.add_argument("--head", type=cli_path, required=True)
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--cases", nargs="+", help="subset of named cases; defaults to the regression suite")
     parser.add_argument("--baseline-input", action="append", default=[], metavar="CASE=PATH")
     parser.add_argument("--head-input", action="append", default=[], metavar="CASE=PATH")
-    parser.add_argument("--trace", action="store_true", help="compare switch and gate traces from instrumented CLIs")
+    trace = parser.add_mutually_exclusive_group()
+    trace.add_argument("--trace", dest="trace", action="store_true", default=True,
+                       help="require switch and gate traces from instrumented CLIs (default)")
+    trace.add_argument("--wave-only", dest="trace", action="store_false",
+                       help="diagnostic only: compare waveforms and audit without trace evidence")
     args = parser.parse_args()
+    if args.baseline is not None and args.main is not None:
+        parser.error("--main is only used with --baseline-cli; a cache supplies its own main SHA")
+    if not args.trace and not args.cases:
+        parser.error("--wave-only requires explicit --cases; full verification requires traces")
     with TemporaryDirectory(prefix="litzsim-diff-") as directory:
         work = Path(directory)
         reference = (use_baseline(args.baseline, work) if args.baseline is not None else
@@ -140,6 +155,7 @@ def main():
     print(f"{report['matches']}/{size} match, {report['waveMatches']}/{size} waveforms match, "
           f"L1 failed runs: {report['l1FailedRuns']}, maximum eta "
           f"{report['baseline']['maxEta']:.6g} / {report['head']['maxEta']:.6g}")
+    print(f"switch/gate trace: {'required and compared' if args.trace else 'not checked (diagnostic only)'}")
     return int(report["matches"] != size or report["l1FailedRuns"] != 0)
 
 

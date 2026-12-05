@@ -6,8 +6,11 @@ import json
 import math
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
+import tarfile
+from tempfile import TemporaryDirectory
 
 import fixtures
 
@@ -21,8 +24,9 @@ ETA_LIMIT = 1e-12
 TRACE_ENV = "LITZSIM_COMPARE_TRACE"
 
 
-def inputs(suite):
-    registered = fixtures.cases()
+def inputs(suite, root=ROOT, registered=None):
+    if registered is None:
+        registered = fixtures.cases()
     if suite == "representative":
         registered = {name: registered[name] for name in REPRESENTATIVE}
     elif suite == "all":
@@ -38,9 +42,38 @@ def inputs(suite):
         # Match the ordinary example audit; reference/ has its own registered tests.
         documents.update(
             (f"ex-{path.stem}", fixtures.read(path))
-            for path in sorted((ROOT / "examples").glob("*.litzsim"))
+            for path in sorted((root / "examples").glob("*.litzsim"))
         )
     return documents
+
+
+def main_inputs(revision, suite):
+    sha = execute(["git", "rev-parse", "--verify", "--end-of-options", revision + "^{commit}"],
+                  cwd=ROOT).strip()
+    definitions = "docs/reviews/release-criterion/fixtures.py"
+    with TemporaryDirectory(prefix="litzsim-inputs-") as directory:
+        root = Path(directory)
+        archive = root / "inputs.tar"
+        subprocess.run(
+            ["git", "archive", "--format=tar", f"--output={archive}", sha, definitions, "examples",
+             "crates/litzsim-core/tests/engine_benchmarks.rs",
+             "crates/litzsim-core/tests/dependent-clamp.litzsim"],
+            cwd=ROOT, check=True,
+        )
+        with tarfile.open(archive) as source:
+            source.extractall(root, filter="data")
+        registered = runpy.run_path(str(root / definitions))["cases"]()
+        return sha, inputs(suite, root, registered)
+
+
+def require_inputs(reference, candidate, selected, explicit=()):
+    approved = {item.partition("=")[0] for item in explicit}
+    missing = sorted(set(selected) - candidate.keys())
+    changed = sorted(name for name in selected if name in reference and name in candidate
+                     and name not in approved and digest(reference[name]) != digest(candidate[name]))
+    if missing or changed:
+        raise ValueError(f"input inventory differs from main: missing={missing}, changed={changed}; "
+                         "restore the inventory or pass explicit input overrides for intentional comparisons")
 
 
 def variants(documents, names, methods, overrides=()):
@@ -114,6 +147,13 @@ def cli_reply(stdout, stderr, returncode):
     return reply
 
 
+def require_stop(expected, actual, where):
+    # The solver's time grid uses a relative binary64 clock tolerance.
+    if not isinstance(actual, (float, int)) or not math.isclose(
+            actual, expected, rel_tol=0.0, abs_tol=8 * math.ulp(expected)):
+        raise ValueError(f"{where} stopTime_s: requested {expected}, got {actual}")
+
+
 def run_cli(cli, source, wave, audit=True, trace=None):
     process = subprocess.run(cli_command(cli, source, wave, audit), env=cli_env(trace),
                              capture_output=True, encoding="utf-8", timeout=600, check=False)
@@ -184,9 +224,12 @@ def collect(cli, case, document, work, trace=False):
     if trace_path is not None:
         trace_path.unlink(missing_ok=True)
     reply = run_cli(cli, source, wave, trace=trace_path)
+    stop = document["simulation"]["stopTime_s"]
+    require_stop(stop, reply.get("stopTime_s"), f"{case} CLI response")
     if trace_path is not None and not trace_path.is_file():
         raise ValueError("--trace requires a trace-enabled CLI built with prepare_cli.py")
     data = read_wave(wave)
+    require_stop(stop, float(data["time"][-1]) if len(data["time"]) else None, f"{case} waveform")
     audit = deterministic_audit(reply["audit"])
     return {
         "waveSha256": file_digest(wave),

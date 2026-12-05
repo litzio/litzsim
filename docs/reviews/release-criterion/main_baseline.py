@@ -12,9 +12,10 @@ import sys
 import tarfile
 from tempfile import TemporaryDirectory
 import time
+import tomllib
 
 from verification import (METHODS, ROOT, collect, digest, execute, file_digest,
-                          input_hashes, inputs, variants, write_report)
+                          input_hashes, main_inputs, variants, write_report)
 
 
 CACHE_SCHEMA = 1
@@ -72,8 +73,25 @@ def prune(root, current):
                 shutil.rmtree(entry)
 
 
-def git(*args):
-    return execute(["git", *args], cwd=ROOT)
+def build_settings(root):
+    # The archive is staged directly under root. Cargo reads its ancestor
+    # configs and CARGO_HOME in addition to the configs already in main's SHA.
+    cargo_home = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo"))
+    if not cargo_home.is_absolute():
+        raise ValueError("CARGO_HOME must be absolute for an archived baseline build")
+    configs = {}
+    for folder in dict.fromkeys((cargo_home, *(parent / ".cargo" for parent in (root, *root.parents)))):
+        for name in ("config", "config.toml"):
+            path = folder / name
+            if path.is_file():
+                if "include" in tomllib.loads(path.read_text(encoding="utf-8")):
+                    raise ValueError(f"Cargo config includes are unsupported by the cache: {path}")
+                configs[str(path)] = file_digest(path)
+    names = {"PATH", "CC", "CXX", "AR", "CFLAGS", "CXXFLAGS", "LDFLAGS", "LIB", "INCLUDE",
+             "LIBRARY_PATH", "SDKROOT", "RUSTFLAGS", "RUSTDOCFLAGS"}
+    env = {name: value for name, value in os.environ.items()
+           if name.upper() in names or name.upper().startswith(("CARGO_", "RUSTC", "RUSTUP_", "CC_", "AR_"))}
+    return digest({"environment": env, "cargoConfigs": configs})
 
 
 def build_cli(args, identity, staging, published):
@@ -100,15 +118,15 @@ def build_cli(args, identity, staging, published):
 def baseline(args):
     started = time.perf_counter()
     args.toolchain_args = ["+" + args.toolchain] if args.toolchain else []
-    sha = git("rev-parse", "--verify", "--end-of-options", args.main + "^{commit}").strip()
+    sha, documents = main_inputs(args.main, "regression")
     rustc = execute(["rustc", *args.toolchain_args, "-Vv"], cwd=ROOT).strip()
     target = args.target or next(line.removeprefix("host: ") for line in rustc.splitlines()
                                  if line.startswith("host: "))
     if not re.fullmatch(r"[\w-]+", target):
         raise ValueError("--target must be a native Rust target triple")
-    documents = inputs("regression")
     cases = variants(documents, documents, METHODS)
     hashes = input_hashes(cases)
+    root = cache_root()
     identity = {
         "schema": CACHE_SCHEMA, "mainSha": sha, "rustc": rustc, "target": target,
         "cargoLockSha256": hashlib.sha256(subprocess.check_output(
@@ -117,11 +135,8 @@ def baseline(args):
         "inputsSha256": digest(hashes),
         "summaryCodeSha256": file_digest(ROOT / "docs/reviews/release-criterion/verification.py"),
         "tracePatchSha256": file_digest(ROOT / "docs/reviews/plecs/prepare_cli.py") if args.trace else None,
-        "buildOptions": digest({name: value for name, value in os.environ.items()
-                                if name.startswith(("RUSTFLAGS", "RUSTC", "CARGO_ENCODED_RUSTFLAGS",
-                                                    "CARGO_TARGET_", "CARGO_PROFILE_RELEASE_"))}),
+        "buildOptions": build_settings(root),
     }
-    root = cache_root()
     entry = root / digest(identity)
     with cache_lock(root):
         prune(root, entry)
@@ -132,6 +147,8 @@ def baseline(args):
             os.utime(entry)
             hit = True
         else:
+            if args.cache_only:
+                raise FileNotFoundError(f"cache miss for main {sha[:12]} and current build settings; --cache-only")
             hit = False
             with TemporaryDirectory(prefix=".stage-", dir=root) as directory:
                 staging = Path(directory)
@@ -180,6 +197,7 @@ def main():
     parser.add_argument("--toolchain", help="rustup toolchain name, without +")
     parser.add_argument("--target", help="native Rust target triple; defaults to the rustc host")
     parser.add_argument("--trace", action="store_true", help="instrument the archive with the PLECS trace patch")
+    parser.add_argument("--cache-only", action="store_true", help="fail on a cache miss without building")
     print(baseline(parser.parse_args()))
 
 

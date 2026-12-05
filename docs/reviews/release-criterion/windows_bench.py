@@ -16,6 +16,19 @@ class ProcessorTimes(ct.Structure):
                 ("reserved", ct.c_int64 * 2), ("reserved2", win.ULONG)]
 
 
+class JobBasicLimits(ct.Structure):
+    _fields_ = [("processTime", ct.c_int64), ("jobTime", ct.c_int64), ("flags", win.DWORD),
+                ("minWorkingSet", ct.c_size_t), ("maxWorkingSet", ct.c_size_t),
+                ("activeProcesses", win.DWORD), ("affinity", ct.c_size_t),
+                ("priority", win.DWORD), ("scheduling", win.DWORD)]
+
+
+class JobExtendedLimits(ct.Structure):
+    _fields_ = [("basic", JobBasicLimits), ("io", ct.c_uint64 * 6),
+                ("processMemory", ct.c_size_t), ("jobMemory", ct.c_size_t),
+                ("peakProcessMemory", ct.c_size_t), ("peakJobMemory", ct.c_size_t)]
+
+
 class WindowsBench:
     def __init__(self):
         if os.name != "nt":
@@ -39,6 +52,10 @@ class WindowsBench:
         self.set_mask = api("SetProcessAffinityMask", win.BOOL, win.HANDLE, ct.c_size_t)
         self.process_times = api("GetProcessTimes", win.BOOL, win.HANDLE,
                                  *([ct.POINTER(win.FILETIME)] * 4))
+        self.create_job = api("CreateJobObjectW", win.HANDLE, ct.c_void_p, win.LPCWSTR)
+        self.set_job = api("SetInformationJobObject", win.BOOL, win.HANDLE, win.DWORD,
+                           ct.c_void_p, win.DWORD)
+        self.assign_job = api("AssignProcessToJobObject", win.BOOL, win.HANDLE, win.HANDLE)
         if api("GetActiveProcessorGroupCount", win.WORD)() != 1:
             raise OSError("bench_4pt requires one Windows processor group")
         self.cpu_count = api("GetActiveProcessorCount", win.DWORD, win.WORD)(0)
@@ -51,6 +68,21 @@ class WindowsBench:
         if not result:
             raise ct.WinError(ct.get_last_error())
         return result
+
+    def protect_children(self):
+        """Bind this one-shot benchmark process and every child before spawning."""
+        job = self.checked(self.create_job(None, None))
+        limits = JobExtendedLimits()
+        limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        try:
+            self.checked(self.set_job(job, 9, ct.byref(limits), ct.sizeof(limits)))
+            self.checked(self.assign_job(job, self.process))
+        except BaseException:
+            self.close(job)
+            raise
+        # The handle is non-inheritable. Only OS process teardown may close it:
+        # closing it here would also terminate this benchmark process.
+        self.job = job
 
     @contextmanager
     def lock(self, timeout_seconds):

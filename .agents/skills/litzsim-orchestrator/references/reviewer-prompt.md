@@ -14,7 +14,7 @@
 3. <경계 조건: 스위칭 에지와 time-step 경계, 영전류 시각, 미완성 회로, 지원하지 않는 결선, 큰 파형 파일>
 4. 수정 전 실패 재현 시험이 실제로 base에서 실패하는지, 시험이 기존 보호 범위를 약화하지 않았는지(허용오차 확대, 기준값을 결과에 맞춰 고침, 비교 구간 축소) 확인한다.
 5. 단자·연결·측정 방향과 편집 연산이 공통 코어에 있고 GUI와 CLI가 같은 연산을 호출하는지 확인한다.
-6. 해석기·모델 변경이면 작업자가 남긴 `byte_diff`와 `bench_4pt`의 결과, 기준 SHA, 측정 조건과 미검증 범위를 확인한다. 작업자의 전체 실행을 반복할 필요가 있는지 판단하고, 표적 파형·L1 재현에는 docs/reviews/release-criterion/README.md의 `byte_diff --cases`를 쓴다. ±1 ULP 및 기록 설정 경계와 반례를 확인한다.
+6. 해석기·모델 변경이면 작업자가 남긴 `byte_diff`의 `traceEnabled=true`와 추적 일치, `bench_4pt`의 결과, 기준 SHA, 측정 조건과 미검증 범위를 확인한다. 작업자의 전체 실행을 반복할 필요가 있는지 판단하고, 표적 파형·L1 재현에는 docs/reviews/release-criterion/README.md의 `byte_diff --cases`를 쓴다. ±1 ULP 및 기록 설정 경계와 반례를 확인한다.
 7. 범위 안 모든 커밋의 `AI-Agent`·`AI-Model` trailer를 확인한다. 삭제·이름 변경 PR이면 지운 이름을 직접 `git grep`해 PR 본문의 결과와 대조한다.
 
 ## 과설계 금지

@@ -4,6 +4,14 @@
 
 ```powershell
 $scripts = 'docs/reviews/release-criterion'
+$traceMain = python "$scripts/main_baseline.py" --main origin/main --trace
+New-Item -ItemType Directory -Path target/trace-head
+git archive --format=tar --output=target/trace-head.tar HEAD
+tar -xf target/trace-head.tar -C target/trace-head
+python docs/reviews/plecs/prepare_cli.py target/trace-head
+cargo build --release --locked -p litzsim --manifest-path target/trace-head/Cargo.toml --target-dir target/trace-build
+python "$scripts/byte_diff.py" --trace --baseline "$traceMain" --head target/trace-build/release/litzsim.exe --report target/trace-diff.json
+
 $main = python "$scripts/main_baseline.py" --main origin/main
 cargo build --release --locked -p litzsim
 $head = 'target/release/litzsim.exe'
@@ -15,7 +23,7 @@ GNU 도구 체인을 쓰는 PC에서는 NumPy가 설치된 Python을 먼저 확�
 
 ## 기준 캐시
 
-`main_baseline`은 지정한 커밋을 `git archive`로 꺼내 Release CLI를 빌드한다. 키에는 main SHA, `rustc -Vv`, 빌드 대상, `Cargo.lock`, 실제 실행 입력 목록과 요약 코드의 해시가 들어간다. 기본 위치는 `%LOCALAPPDATA%/LitzSim/main-baseline`이다. `LITZSIM_BASELINE_CACHE`로 LitzSim worktree 밖의 다른 위치를 지정할 수 있다.
+`main_baseline`은 지정한 커밋을 `git archive`로 꺼내 그 커밋의 입력으로 Release CLI와 기준 결과를 만든다. 키에는 main SHA, `rustc -Vv`, 빌드 대상, `Cargo.lock`, 입력 목록과 요약 코드, Cargo 설정 파일과 빌드 관련 환경 변수의 해시가 들어간다. 기본 위치는 `%LOCALAPPDATA%/LitzSim/main-baseline`이다. `LITZSIM_BASELINE_CACHE`로 LitzSim worktree 밖의 다른 위치를 지정할 수 있다. `--cache-only`는 캐시가 없으면 빌드 없이 오류를 반환한다.
 
 완성된 CLI와 회귀 요약을 잠금 아래 한 번에 게시한다. 30일 동안 쓰지 않은 키와 오래된 미완성 스테이징 디렉터리는 다음 캐시 조회 시 정리한다. stdout은 기준 디렉터리, stderr는 hit/miss 및 소요 시간을 출력한다. `byte_diff`와 `bench_4pt`의 `--baseline-cli`에 Release CLI를 직접 넘길 수도 있다.
 
@@ -25,17 +33,7 @@ GNU 도구 체인을 쓰는 PC에서는 NumPy가 설치된 Python을 먼저 확�
 
 표적 재현에는 `--cases ex-rc`처럼 케이스를 고른다. 바꾼 회로 사본 또는 지원 파일 규격이 다른 양쪽 입력은 `--head-input ex-rc=경로`와 `--baseline-input ex-rc=경로`로 지정한다. 두 입력의 해시를 각각 남기며 기준 입력 해시가 캐시와 다르면 기준 CLI로 다시 실행한다. 의도한 파형 차이의 관측량 한도나 PLECS L3는 [기존 비교 도구](../plecs-comparison.md#재현)로 확인한다.
 
-전환 추적이 필요한 해석기 PR에서는 기준 생성과 비교 양쪽에 `--trace`를 추가한다. 변경본도 별도 소스 사본에 [PLECS 계측 도구](../plecs/prepare_cli.py)를 적용해 Release CLI를 만든 다음 `--head`에 넘긴다. 예를 들어 커밋한 head를 계측하려면 다음과 같이 실행한다.
-
-```powershell
-New-Item -ItemType Directory -Path target/trace-head
-git archive --format=tar --output=target/trace-head.tar HEAD
-tar -xf target/trace-head.tar -C target/trace-head
-python docs/reviews/plecs/prepare_cli.py target/trace-head
-cargo build --release --locked -p litzsim --manifest-path target/trace-head/Cargo.toml --target-dir target/trace-build
-$traceMain = python "$scripts/main_baseline.py" --main origin/main --trace
-python "$scripts/byte_diff.py" --trace --baseline "$traceMain" --head target/trace-build/release/litzsim.exe --report target/trace-diff.json
-```
+해석기 PR의 필수 합격 근거에는 위처럼 양쪽 [계측 빌드](../plecs/prepare_cli.py)의 전환·게이트 추적을 포함하고, JSON의 `traceEnabled: true`를 확인한다. `byte_diff`는 기본으로 추적을 요구한다. `--wave-only`는 `--cases`로 고른 입력의 파형·감사 진단에 사용한다. 기본 전체 대조는 main의 입력 목록을 별도로 읽어 누락이나 변경을 확인한다. CLI 응답과 파형의 마지막 시각이 요청 종료 시각까지 도달해야 한다.
 
 ## 비용 측정
 
@@ -45,7 +43,7 @@ python "$scripts/byte_diff.py" --trace --baseline "$traceMain" --head target/tra
 
 해석 프로세스를 제외한 동시 부하가 시스템 전체 5개 또는 고정 논리 CPU 0.20개 상당을 넘으면 해당 쌍을 버린다. 케이스별 유효 쌍 5개와 재시도 최대 5회를 적용한다. 부족하면 버린 쌍을 포함한 기록과 함께 `inconclusive`를 출력하고 종료 상태는 2다. 유효 쌍이 모이면 우선 CPU 중앙값이 기준 대비 +5% 이내인지 판정한다. 그 밖은 전체 표본 범위가 겹치면 `범위 겹침`, 겹치지 않으면 `초과`로 판정한다. `초과`의 종료 상태는 1이다. 작업 계수가 같고 중앙값이 5% 넘게 변하면 잡음 경고를 붙인다.
 
-기계 전역 잠금의 기본 대기 상한은 120초다. `--lock-wait`로 조정한다. 측정 프로세스가 살아 있는 동안만 유휴 절전을 막는다. 계측이 없는 Release CLI를 기준과 변경본 양쪽에 쓴다.
+기계 전역 잠금의 기본 대기 상한은 120초다. `--lock-wait`로 조정한다. 측정 프로세스가 살아 있는 동안만 유휴 절전을 막는다. Windows Job Object로 강제 종료 시 자식 프로세스 트리를 정리한다. 양쪽에서 일반 Release CLI를 사용하고, 요청 종료 시각까지 완주한 응답만 표본으로 받아들인다.
 
 ## 스크립트 시험
 
