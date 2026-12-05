@@ -223,6 +223,7 @@ impl Output {
 
 struct Point {
     outputs: Vec<series::Form>,
+    non_winding: Vec<usize>,
     slopes: Vec<series::Form>,
     capacitor_voltages: Vec<(usize, series::Form)>,
     original: FloatRows,
@@ -808,6 +809,10 @@ impl Mode {
                 .or_insert_with(|| vec![Q::zero(); self.inputs.len()])[j] = coefficient;
         }
         let nodes = ds.iter().filter_map(|d| d.branch).min()?;
+        let mut is_winding = vec![false; n];
+        for d in ds.iter().filter(|d| super::cutsets::winding(d)) {
+            is_winding[d.branch()] = true;
+        }
         Some(Point {
             original: FloatRows::from_exact(&original)?,
             rhs: rhs
@@ -816,6 +821,7 @@ impl Mode {
                 .collect(),
             series_equalities: series_equalities(&original, nodes),
             outputs: self.outputs.iter().map(build).collect(),
+            non_winding: (0..n).filter(|&i| !is_winding[i]).collect(),
             slopes: self.slopes.iter().map(build).collect(),
             capacitor_voltages: self
                 .capacitor_voltages
@@ -855,8 +861,7 @@ impl Mode {
             .or_insert_with(|| self.point(ds, sample, n))
             .as_ref()?;
         let round = |f: &series::Form| f.round(&z, &denominator);
-        let enclosed = |f: &series::Form| {
-            let (value, exact_zero) = f.round_with_zero(&z, &denominator)?;
+        let enclosure = |value: f64, exact_zero| {
             value.is_finite().then_some(if exact_zero {
                 Bound::default()
             } else {
@@ -867,31 +872,43 @@ impl Mode {
                 }
             })
         };
-        let mut output = point
-            .outputs
-            .iter()
-            .map(enclosed)
-            .collect::<Option<Vec<_>>>()?;
-        if !bounds::strict(ds, std::iter::empty(), &output, 0.) {
-            return None;
-        }
-        let (windings, storage) = if self.reduction.rank() == 0 {
+        let enclosed = |f: &series::Form| {
+            let (value, exact_zero) = f.round_with_zero(&z, &denominator)?;
+            enclosure(value, exact_zero)
+        };
+        let winding = |f: &series::Form, independent| {
+            if independent {
+                let (hi, lo, exact_zero) = f.round_pair(&z, &denominator)?;
+                Some((enclosure(hi, exact_zero)?, lo))
+            } else {
+                Some((enclosed(f)?, 0.))
+            }
+        };
+        let (output, windings, storage) = if self.reduction.rank() == 0 {
             if !self.permanent_cut {
                 return None;
             }
-            let slopes = point
-                .slopes
-                .iter()
-                .map(enclosed)
-                .collect::<Option<Vec<_>>>()?;
+            let mut output = vec![Bound::default(); n];
+            for &i in &point.non_winding {
+                output[i] = enclosed(&point.outputs[i])?;
+            }
             let windings = self.coordinates.endpoint_from_outputs(
                 ds,
                 &point.series_equalities,
                 &mut output,
-                &slopes,
+                |i, independent| winding(&point.outputs[i], independent),
+                |i, independent| winding(&point.slopes[i], independent),
             )?;
-            (windings, Vec::new())
+            (output, windings, Vec::new())
         } else {
+            let output = point
+                .outputs
+                .iter()
+                .map(enclosed)
+                .collect::<Option<Vec<_>>>()?;
+            if !bounds::strict(ds, std::iter::empty(), &output, 0.) {
+                return None;
+            }
             let solution = point
                 .outputs
                 .iter()
@@ -905,8 +922,11 @@ impl Mode {
                     value.is_finite().then_some((*i, value))
                 })
                 .collect::<Option<_>>()?;
-            (Endpoint::Discrete(solution), storage)
+            (output, Endpoint::Discrete(solution), storage)
         };
+        if self.reduction.rank() == 0 && !bounds::strict(ds, std::iter::empty(), &output, 0.) {
+            return None;
+        }
         let values: Vec<_> = output.iter().map(|b| b.value).collect();
         if storage.is_empty() && ds.iter().any(|d| d.needs_exact_endpoint(sample, &values)) {
             return None;

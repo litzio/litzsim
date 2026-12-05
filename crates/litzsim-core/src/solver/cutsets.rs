@@ -307,7 +307,7 @@ pub(super) enum Endpoint {
     Event(Row),
     Coordinates {
         states: Vec<(usize, History)>,
-        coupled: bool,
+        retain_history: bool,
     },
 }
 
@@ -455,15 +455,19 @@ pub(super) fn recover(ds: &[Device], x: &[bounds::Bound]) -> Option<Endpoint> {
     }
     Some(Endpoint::Coordinates {
         states: history,
-        coupled: cuts.coupled(),
+        retain_history: cuts.coupled(),
     })
 }
 
 pub(super) fn accept(ds: &mut [Device], rhs: &mut [f64], endpoint: Endpoint) -> Result<(), Error> {
-    if let Endpoint::Coordinates { states, coupled } = endpoint {
+    if let Endpoint::Coordinates {
+        states,
+        retain_history,
+    } = endpoint
+    {
         for (i, state) in states {
             rhs[ds[i].branch()] = display(&state.current)?;
-            ds[i].winding_history = coupled.then(|| Arc::new(state));
+            ds[i].winding_history = retain_history.then(|| Arc::new(state));
         }
         return Ok(());
     }
