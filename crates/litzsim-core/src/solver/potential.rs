@@ -8,6 +8,7 @@ use num_traits::{Signed, Zero};
 pub(super) enum Potential {
     Minimum { unique: bool },
     NotMinimum,
+    Delegated,
     Unbounded(usize),
 }
 

@@ -216,12 +216,19 @@ impl Linear {
                     ResidualUnit::V
                 };
                 (unit, vec![d.id.into()])
+            } else if let Some(d) = devices
+                .iter()
+                .find(|d| d.transformer().is_some() && d.branch().checked_add(1) == Some(row_index))
+            {
+                (ResidualUnit::A, vec![d.id.into()])
             } else {
                 let part_ids = devices
                     .iter()
                     .filter(|d| {
-                        d.p != d.n
-                            && (d.p == Some(row_index) || d.n == Some(row_index))
+                        ((d.p != d.n && (d.p == Some(row_index) || d.n == Some(row_index)))
+                            || d.transformer().is_some_and(|(p, n, _)| {
+                                p != n && (p == Some(row_index) || n == Some(row_index))
+                            }))
                             && !matches!(
                                 d.kind,
                                 Kind::Voltmeter

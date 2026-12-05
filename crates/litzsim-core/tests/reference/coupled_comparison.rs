@@ -5,6 +5,12 @@ use crate::stage5::{Fixture, observe, run};
 
 const CHANNELS: [&str; 4] = ["I1_A", "I2_A", "V1_V", "V2_V"];
 
+// The scheduler reserves the grid coordinate for a command tied at clock
+// precision. Match the analytic edge's side before scoring its voltage jump.
+fn clock_tie(t: f64, edge: f64) -> bool {
+    (t - edge).abs() <= 8. * f64::EPSILON * t.max(edge)
+}
+
 fn check<const N: usize>(errors: [[f64; N]; 3], floors: [f64; N], limits: [f64; N]) {
     for j in 0..N {
         let series = errors.map(|row| row[j]);
@@ -18,7 +24,6 @@ fn check<const N: usize>(errors: [[f64; N]; 3], floors: [f64; N], limits: [f64; 
 }
 
 #[test]
-#[ignore = "stage 5 coupled-inductor circuit format and integrators"]
 fn coupled_lc_modes_phase_amplitude_and_energy() {
     for be in [false, true] {
         // BE's damping over four slow periods needs a finer mesh for a 1%
@@ -79,7 +84,6 @@ fn coupled_lc_modes_phase_amplitude_and_energy() {
 }
 
 #[test]
-#[ignore = "stage 5 coupled-inductor circuit format and cutset diagnostics"]
 fn coupled_cutsets_preserve_winding_currents_and_diagnose_missing_return() {
     let stop = 100e-6;
     for fixture in [
@@ -104,12 +108,21 @@ fn coupled_cutsets_preserve_winding_currents_and_diagnose_missing_return() {
                     Fixture::Series(sign) => series_at(t, sign),
                     Fixture::Open => open_at(t),
                     Fixture::Clamped => {
-                        if t == OPEN_EDGE && !right {
+                        if clock_tie(t, OPEN_EDGE) && !right {
                             let after = rows[idx + 1].1;
                             assert_eq!(&actual[..2], &after[..2], "h=0 current jump");
                             saw_clamp_jump = actual[3] == 0. && after[3] == 3.;
                         }
-                        switched_cut_at(t, right, true).unwrap()
+                        switched_cut_at(
+                            if clock_tie(t, OPEN_EDGE) {
+                                OPEN_EDGE
+                            } else {
+                                t
+                            },
+                            right,
+                            true,
+                        )
+                        .unwrap()
                     }
                     _ => unreachable!(),
                 };
@@ -120,7 +133,13 @@ fn coupled_cutsets_preserve_winding_currents_and_diagnose_missing_return() {
                 }
             }
             if matches!(fixture, Fixture::Clamped) {
-                assert!(saw_clamp_jump);
+                assert!(
+                    saw_clamp_jump,
+                    "h={step}, edge rows {:?}",
+                    rows.iter()
+                        .filter(|r| (r.0 - OPEN_EDGE).abs() < 1e-12)
+                        .collect::<Vec<_>>()
+                );
             }
             errors
         });
@@ -150,7 +169,6 @@ fn coupled_cutsets_preserve_winding_currents_and_diagnose_missing_return() {
 }
 
 #[test]
-#[ignore = "stage 5 coupled-inductor circuit format and natural rectification"]
 fn forward_rectifier_extinction_reconduction_and_winding_waveforms() {
     let truth = Forward::new();
     let budget = (250e-6 / 0.25e-6_f64).ceil() as usize + 4;
@@ -174,14 +192,22 @@ fn forward_rectifier_extinction_reconduction_and_winding_waveforms() {
                     "discontinuous winding current at {t}"
                 );
             }
-            let reference = truth.at(t, right);
+            let command = [100e-6, 200e-6]
+                .into_iter()
+                .find(|&edge| clock_tie(t, edge))
+                .unwrap_or(t);
+            let reference = truth.at(command, right);
             errors[0] = errors[0].max((i1 - reference[0]).abs());
             errors[1] = errors[1].max((i2 - reference[1]).abs());
             assert!(
                 diode >= 0. && (diode + i2).abs() <= 1e-12,
                 "diode KCL at {t}"
             );
-            assert!((v1 - reference[2]).abs() <= 1e-12);
+            assert!(
+                (v1 - reference[2]).abs() <= 1e-12,
+                "h={h}: {t}, right={right}, obtained {v1}, expected {}",
+                reference[2]
+            );
             let off = v2 < 0.;
             if off {
                 assert_eq!(diode, 0.);
@@ -199,7 +225,7 @@ fn forward_rectifier_extinction_reconduction_and_winding_waveforms() {
         assert!(events[0].1 && !events[1].1);
         assert!((events[1].0 - 200e-6).abs() <= 1e-15);
         // The 100 µs pulse edge must be recorded; its left/right peak is 0.4 A.
-        assert!(rows.iter().any(|row| row.0 == 100e-6));
+        assert!(rows.iter().any(|row| clock_tie(row.0, 100e-6)));
         errors[2] = (peak - 0.4).abs();
         errors[3] = (events[0].0 - truth.extinction).abs();
         errors

@@ -4,7 +4,6 @@ use crate::reference::cllc::*;
 use crate::stage5::{Fixture, observe, run};
 
 #[test]
-#[ignore = "stage 5 floating receiver circuit and winding format"]
 fn floating_receiver_first_diagonal() {
     for sign in [1., -1.] {
         let floor = roundoff(1000 + 2 + 52); // finest intervals, rail limits, bisection
@@ -65,11 +64,10 @@ fn floating_receiver_first_diagonal() {
 }
 
 #[test]
-#[ignore = "stage 5 CLLC circuit and winding format"]
 fn settled_charge_and_both_clamps_through_every_turn_on() {
     let truth = settled();
     let floor = roundoff(8000 + 4 * 8 + 4096); // finest steps, event side rows, reference grid
-    let errors = [10e-9, 5e-9, 2.5e-9].map(|h| {
+    let compare = |h| {
         let rows = observe(
             Fixture::Cllc,
             h,
@@ -137,6 +135,11 @@ fn settled_charge_and_both_clamps_through_every_turn_on() {
             (p - ref_p).abs(),
             zvs_error,
         ]
+    };
+    let errors = std::thread::scope(|scope| {
+        [10e-9, 5e-9, 2.5e-9]
+            .map(|h| scope.spawn(move || compare(h)))
+            .map(|trial| trial.join().unwrap())
     });
 
     let p_ref = 3641.181494887;
@@ -151,7 +154,6 @@ fn settled_charge_and_both_clamps_through_every_turn_on() {
 }
 
 #[test]
-#[ignore = "stage 5 reverse leg circuit and winding format"]
 fn missed_zvs_observed_before_gate_then_voltage_conflict() {
     let expected = missed_vds(MISSED_GATE);
     let floor = roundoff(40 + 1); // finest intervals and one reference exponential
@@ -177,5 +179,5 @@ fn missed_zvs_observed_before_gate_then_voltage_conflict() {
         assert!(error.message.contains(&format!("at {MISSED_GATE} s")));
         (actual / expected - 1.).abs()
     });
-    assert!(passes(errors, floor, 0.01));
+    assert!(passes(errors, floor, 0.01), "{errors:?}");
 }

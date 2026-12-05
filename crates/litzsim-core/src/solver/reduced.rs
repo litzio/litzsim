@@ -36,7 +36,7 @@ impl Cache {
     ) -> Option<&mut Mode> {
         self.key.clear();
         for d in devices {
-            if d.winding_history.is_some() {
+            if d.winding_history.is_some() || d.transformer().is_some() {
                 return None;
             }
             // A controlled resistance is held at the accepted value by the

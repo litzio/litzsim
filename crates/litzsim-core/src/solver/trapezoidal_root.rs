@@ -68,7 +68,7 @@ impl Response {
         work: &mut Work,
         cache: &mut PencilCache,
     ) -> Option<Self> {
-        multitone::single_response(ds, n, origin, work, cache)
+        multitone::single_response(ds, n, origin, work, cache, false)
     }
 }
 
@@ -393,7 +393,22 @@ pub(in crate::solver) fn dc_prefix(
     work: &mut Work,
     cache: &mut PencilCache,
 ) -> Option<Option<f64>> {
-    let model = work.timed(|w| Response::interpolate(ds, n, origin, w, cache))?;
+    let model = work.timed(|w| {
+        if crate::solver::has_transformer(ds) {
+            multitone::single_response(ds, n, origin, w, cache, true)
+        } else {
+            Response::interpolate(ds, n, origin, w, cache)
+        }
+    })?;
+    if crate::solver::has_transformer(ds)
+        && ds.iter().any(|d| {
+            d.conducting
+                && switch_sign(d).is_some()
+                && model.rows.iter().all(|r| margin(d, r).is_zero())
+        })
+    {
+        return None;
+    }
     let width = |t| q(t) - q(start);
     let det = &model.det[model.det.iter().position(|v| !v.is_zero())?..];
     let margins: Vec<Row> = ds
@@ -541,7 +556,7 @@ fn event(
         margins
             .iter()
             .any(|(j, m)| *j == i && m.dc.iter().chain(&m.gain).all(Zero::is_zero))
-    });
+    })?;
     margins.extend(
         cuts.iter()
             .map(|cut| (cut.branch, form(&|r| cut.gradient(|i| &r[i])))),
