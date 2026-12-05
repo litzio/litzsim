@@ -17,6 +17,17 @@
 
 사건 절대 한도는 200 ns 데드타임을 분해할 수 있도록 기존 CLLC 설계의 2.5 ns를 적용한다. [PFC의 소호 기준](reference-solver.md#독립-이산해로-정한-비교-격자)은 대응 사건의 절대 시각차를 쓰는 방식의 근거이고, #163의 [공개 기준](https://github.com/litzio/litzsim/issues/163#issuecomment-7406554090)과 [관측량 한도](https://github.com/litzio/litzsim/issues/163#issuecomment-7407848187)는 각각 동일 정확도 사다리와 내부 회귀를 다룬다.
 
+### 외부 기준의 후속 사전 등록
+
+먼저 400 V 이상 전원과 4개 Coss의 방정식을 유지한 채 PLECS의 Auto·RADAU·Discrete(2.5 ns), 저항 0 Ω의 MOSFET 블록과 상수 400 V로 구동한 Controlled Voltage Source를 진단한다. 정확도·시간 판정에는 위에서 등록한 DOPRI를 쓴다. 후보 표현에서도 상태·전원 종속 제약을 해소하지 못하면 아래 입력을 순서대로 시도한다. 등록 예제와 #301 인수 입력은 그대로 둔다.
+
+| 비교 입력 | 양쪽 공통 변경 및 사전 근거 |
+| --- | --- |
+| 링크 직렬 저항 | Bus의 400 V 이상 전원에 **10 mΩ**을 직렬로 둔다. 20 A에 대한 전압 강하 0.20 V는 400 V의 0.05%다. 초기 전압과 Coss를 유지한다. 자유 레그의 400 V 이동에 필요한 전하 0.8 µC가 초기 약 17.4 A에서 약 46 ns에 이동하는 척도이므로 200 ns 데드타임에 충분한 여유가 남을 것으로 예상한다. |
+| 충전 DC 링크 | 직렬 저항 모델이 등록 정밀 DOPRI 두 설정에서 이용 가능한 기준을 내지 못하면 Bus 전원을 **400 V로 초기화한 2 mF** 이상 링크 커패시터로 교체한다. 20 A가 20 µs 동안 계속 공급되어도 전압 변화의 척도는 0.20 V다. 배터리는 400 V 이상 전원을 유지하며, 같은 정착 전압 한도 0.4 V를 링크 커패시터에도 적용한다. |
+
+각 입력에서 ZVS 연속 도통과 정류 사건의 수·순서·방향으로 같은 동작 범주인지 확인한다. 정착, 사건 한도, 창, 사다리는 위 등록값을 그대로 적용한다. 해당 PLECS 파형이 기준 수렴을 통과한 경우 같은 입력의 사다리와 외부 L3를 판정한다.
+
 ## PLECS 회로와 실행 결과
 
 [`litzsim_296_cllc.plecs`](plecs/litzsim_296_cllc.plecs)를 PLECS Standalone의 localhost:1080에서 `plecs.load`로 열고 정밀·추가 정밀·제품 DOPRI를 `plecs.simulate`로 각각 실행했다. 모델 로드는 성공했고 세 실행은 모두 `State/source dependence in components`와 `State/source-dependence during switching`으로 중단됐다. 반환 파형이 없어 기준 수렴과 외부 L3를 판정할 수 없다.
@@ -56,7 +67,7 @@
 
 10건 모두 요청 스텝으로 20 µs까지 완주했다. 행 위반·미측정·미확정·미해결 및 음의 정류 여유는 모두 0이다. 저장량 점프 항목은 감사의 커패시터 전압과 인덕터 전류 중 0보다 큰 최댓값을 기록한 항목 수다. 사다리꼴 다섯 스텝은 L1과 정착을 통과했다. BE 다섯 스텝은 저장량 점프와 정착 기준 초과를 기록했다.
 
-BE 10 ns의 감사 최댓값은 5 µs 게이트 해제에서 `CAh`의 86.569 µV였다. 그 시각의 파형 좌우 행에는 모두 400 V가 기록됐다. 해제 직전의 1차 전류 17.3138 A를 레그 용량 2 nF와 `EDGE_SETTLE × 10 ns = 10 fs`에 적용하면 `i × Δt/C ≈ 86.569 µV`다. 코드에서 BE 명령 에지의 양의 시험 풀이와 h=0 풀이가 같은 시스템을 쓰고, 변압기 모드 탐색은 `exact_endpoints`를 비우지 않은 채 추가한다. 이후 저장량 수락이 앞의 일치 항목을 소비하므로, 양의 시험 풀이의 끝값이 저장 이력에 섞이는 경로가 관측된 크기와 맞는다. 시험 저장 좌표의 유입을 막고 파형·감사·후속 이력을 함께 확인하는 엔진 이슈를 제안한다. [BE 에지 풀이](../../crates/litzsim-core/src/solver.rs#L832) · [정확 모드 저장 좌표](../../crates/litzsim-core/src/solver/mode_search.rs#L251) · [저장량 수락](../../crates/litzsim-core/src/solver/constitutive.rs#L339)
+BE 10 ns의 감사 최댓값은 5 µs 게이트 해제에서 `CAh`의 86.569 µV였다. 그 시각의 파형 좌우 행에는 모두 400 V가 기록됐다. 해제 직전의 1차 전류 17.3138 A를 레그 용량 2 nF와 `EDGE_SETTLE × 10 ns = 10 fs`에 적용하면 `i × Δt/C ≈ 86.569 µV`다. 코드에서 BE 명령 에지의 양의 시험 풀이와 h=0 풀이가 같은 시스템을 쓰고, 변압기 모드 탐색은 `exact_endpoints`를 비우지 않은 채 추가한다. 이후 저장량 수락이 앞의 일치 항목을 소비하므로, 양의 시험 풀이의 끝값이 저장 이력에 섞이는 경로가 관측된 크기와 맞는다. 시험 저장 좌표의 유입을 막고 파형·감사·후속 이력을 함께 확인하는 엔진 이슈 [#309](https://github.com/litzio/litzsim/issues/309)에 기록했다. [BE 에지 풀이](../../crates/litzsim-core/src/solver.rs#L832) · [정확 모드 저장 좌표](../../crates/litzsim-core/src/solver/mode_search.rs#L251) · [저장량 수락](../../crates/litzsim-core/src/solver/constitutive.rs#L339)
 
 | 방식 · 적용 스텝 | 1차 피크 (A) | 1차 RMS (A) | 2차 RMS (A) | 평균 충전 전력 (W) | Lm 피크 (A) |
 | --- | ---: | ---: | ---: | ---: | ---: |
