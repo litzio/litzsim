@@ -383,6 +383,7 @@ impl TrialTransfer {
 pub(in crate::solver) struct TrapezoidalInstant {
     modes: BTreeMap<Vec<u64>, CachedMode>,
     pub(in crate::solver) series: super::Cache,
+    reflected_coordinates: crate::solver::reflected_coordinates::Cache,
 }
 
 struct CachedMode {
@@ -597,6 +598,28 @@ impl TrapezoidalInstant {
     ) -> Result<(Solution, Option<Delegate>), crate::solver::Error> {
         assert_eq!(sample.h, 0.0);
         *visits += 1;
+        if crate::solver::has_transformer(devices) {
+            let mut search = audit::Search::new(None, audit::Phase::Trial);
+            if let Some(step) =
+                self.reflected_coordinates
+                    .step(devices, sample, n, event, &mut search)
+                && audit::ExactRows::instant(devices, n, sample, event)
+                    .uncertified_row(&step.values)
+                    .is_none()
+            {
+                #[cfg(test)]
+                comparison::check_reflected_step(devices, n, sample, event, &step);
+                return Ok((
+                    Solution {
+                        values: step.values,
+                        slopes: step.slopes,
+                        winding_slopes: step.winding_slopes,
+                        sharing: Vec::new(),
+                    },
+                    None,
+                ));
+            }
+        }
         match self.candidate(devices, n, sample, event, false) {
             Ok(solution) => Ok((solution, None)),
             Err(reason) => {
@@ -778,6 +801,76 @@ pub(in crate::solver) mod comparison {
         max_scaled_difference: f64,
     }
     thread_local! {static ACTIVE:RefCell<Option<Comparison>>=const {RefCell::new(None)};}
+
+    thread_local! {
+        static REFLECTED_STEPS: std::cell::Cell<Option<[usize; 2]>> = const {
+            std::cell::Cell::new(None)
+        };
+    }
+
+    pub(in crate::solver) fn check_reflected_step(
+        ds: &[Device<'_>],
+        n: usize,
+        sample: Sample,
+        event: Option<&crate::solver::commutation::Root>,
+        step: &crate::solver::reflected_coordinates::Step,
+    ) {
+        use crate::solver::{System, cutsets};
+        use num_traits::ToPrimitive;
+        let Some(mut counts) = REFLECTED_STEPS.get() else {
+            return;
+        };
+        let mut system = System::new(n);
+        let super::super::Candidate::Valid {
+            values,
+            derivatives,
+            ..
+        } = super::super::candidate_at(ds, &mut system, sample, true, event)
+        else {
+            panic!(
+                "exact candidate rejected a fast acceptance at {}",
+                sample.time
+            );
+        };
+        for (&a, &b) in step.values.iter().zip(&values) {
+            assert!(
+                (a - b).abs() <= 128. * f64::EPSILON * b.abs().max(1.),
+                "{a} vs {b}"
+            );
+        }
+        if sample.h == 0. {
+            let exact_slopes = cutsets::Cuts::build(ds, n)
+                .slopes(ds, &derivatives[0])
+                .unwrap();
+            for (a, b) in step.winding_slopes.iter().zip(exact_slopes) {
+                let (a, b) = (a.to_f64().unwrap(), b.to_f64().unwrap());
+                assert!(
+                    (a - b).abs() <= 128. * f64::EPSILON * b.abs().max(1.),
+                    "{a} vs {b}"
+                );
+            }
+        }
+        counts[usize::from(sample.h > 0.)] += 1;
+        REFLECTED_STEPS.set(Some(counts));
+    }
+
+    #[test]
+    fn reflected_cut_and_gauge_agree_with_original_rows() {
+        use crate::solver::{IntegrationMethod, simulate_kernel};
+        let mut input: serde_json::Value = serde_json::from_slice(include_bytes!(
+            "../../../tests/commutation_circuits/cllc-esr.litzsim"
+        ))
+        .unwrap();
+        input["simulation"]["stopTime_s"] = serde_json::json!(230e-9);
+        input["simulation"]["timeStep_s"] = serde_json::json!(20e-9);
+        let doc =
+            crate::circuit::Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
+        REFLECTED_STEPS.set(Some([0; 2]));
+        let result = simulate_kernel(&doc, IntegrationMethod::Trapezoidal, true, |_| false);
+        let counts = REFLECTED_STEPS.take().unwrap();
+        result.unwrap();
+        assert!(counts.iter().all(|&n| n > 0), "{counts:?}");
+    }
 
     #[test]
     fn wide_output_uses_original_coordinates_and_delegates_a_tie() {

@@ -104,6 +104,59 @@ fn transformer_zero_current_clamp_cannot_certify_a_step_across_the_minimum() {
         None,
         &mut Default::default(),
     ));
+    let mut fast = super::super::reflected_coordinates::Cache::default();
+    let sample = Sample::step(end, start);
+    let mut search = audit::Search::new(None, audit::Phase::Trial);
+    assert!(
+        fast.step(&devices, sample, size, None, &mut search)
+            .is_none()
+    );
+}
+
+#[test]
+fn transformer_tap_with_series_meter_does_not_certify_current_sharing() {
+    use super::super::{audit, reflected_coordinates};
+    circuit(
+        json!({
+            "version":7, "layout":{},
+            "simulation":{"timeStep_s":1e-6,"stopTime_s":4e-6},
+            "parts":{
+                "G":{"type":"ground","parameters":{}},
+                "A_drive":{"type":"dc","parameters":{"voltage_V":1.,"internalResistance_ohm":1.}},
+                "P_drive":{"type":"dc","parameters":{"voltage_V":-2.,"internalResistance_ohm":1.}},
+                "Tap":{"type":"ammeter","parameters":{}},
+                "Primary":{"type":"ammeter","parameters":{}},
+                "Secondary":{"type":"ammeter","parameters":{}},
+                "D1":{"type":"diode","parameters":{}},
+                "D2":{"type":"diode","parameters":{}},
+                "T1":{"type":"idealTransformer","parameters":{"turnsRatio":1.}}
+            },
+            "nets":{
+                "g":["G.ref","A_drive.n","P_drive.n","T1.n1","T1.n2","D1.k","D2.a"],
+                "a":["A_drive.p","Tap.p","D2.k"],
+                "p":["P_drive.p","Primary.p"],
+                "dot1":["Primary.n","T1.p1"],
+                "x":["Tap.n","Secondary.p","D1.a"],
+                "dot2":["Secondary.n","T1.p2"]
+            }
+        }),
+        |ds, n| {
+            let mut cache = reflected_coordinates::Cache::default();
+            let mut search = audit::Search::new(None, audit::Phase::Trial);
+            for code in 0..4 {
+                for d in ds.iter_mut() {
+                    match d.id {
+                        "D1" => d.conducting = code & 1 != 0,
+                        "D2" => d.conducting = code & 2 != 0,
+                        _ => {}
+                    }
+                }
+                for sample in [Sample::step(0., 0.), Sample::step(1e-6, 0.)] {
+                    assert!(cache.step(ds, sample, n, None, &mut search).is_none());
+                }
+            }
+        },
+    );
 }
 
 #[test]

@@ -414,7 +414,7 @@ fn factorize<const CERTIFY: bool>(
         swapped(pivot);
         let (done, rest) = rows.split_at_mut(k + 1);
         let upper = &done[k];
-        if upper[k].crosses_zero() {
+        if upper[k].crosses_zero() || CERTIFY && !upper[k].finite() {
             return Err(k);
         }
         for (i, row) in rest.iter_mut().enumerate() {
@@ -481,11 +481,19 @@ pub(in crate::solver) struct BoundedFactors {
 
 impl BoundedFactors {
     pub(in crate::solver) fn build(rows: &[Vec<Bound>]) -> Result<Self, usize> {
+        Self::factorized::<false>(rows)
+    }
+
+    pub(in crate::solver) fn certified(rows: &[Vec<Bound>]) -> Result<Self, usize> {
+        Self::factorized::<true>(rows)
+    }
+
+    fn factorized<const CERTIFY: bool>(rows: &[Vec<Bound>]) -> Result<Self, usize> {
         let n = rows.len();
         let mut upper: Vec<_> = rows.iter().map(|r| r[..n].to_vec()).collect();
         let mut pivots = Vec::with_capacity(n);
         let mut lower = vec![vec![]; n];
-        factorize::<false>(
+        factorize::<CERTIFY>(
             &mut upper,
             |pivot| pivots.push(pivot),
             |column, row, factor| lower[column].push((row, factor)),
@@ -499,7 +507,11 @@ impl BoundedFactors {
 
     pub(in crate::solver) fn apply(&self, rows: &[Vec<Bound>]) -> Result<Vec<Bound>, usize> {
         let n = rows.len();
-        let mut rhs: Vec<_> = rows.iter().map(|row| row[n]).collect();
+        self.apply_rhs(rows.iter().map(|row| row[n]).collect())
+    }
+
+    pub(in crate::solver) fn apply_rhs(&self, mut rhs: Vec<Bound>) -> Result<Vec<Bound>, usize> {
+        let n = rhs.len();
         for (k, (&pivot, updates)) in self.pivots.iter().zip(&self.lower).enumerate() {
             rhs.swap(k, pivot);
             let value = rhs[k];

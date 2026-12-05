@@ -15,6 +15,7 @@ mod potential;
 mod preview;
 mod rectifiers;
 mod reduced;
+mod reflected_coordinates;
 mod right_limit;
 mod tie_cut;
 mod transformer;
@@ -815,12 +816,20 @@ fn solve_selected(
     let mut reduced = rectifiers::reduce(devices, &groups);
     system.exact_endpoints.clear();
     system.winding_solution = None;
+    let mut search = audit::Search::new(audit.as_mut(), phase);
+    if event.is_some()
+        && groups.is_empty()
+        && has_transformer(devices)
+        && system.try_reflected_step(devices, limit, event, &mut search)
+    {
+        return Ok(());
+    }
     let derivatives = mode_search::select(
         &mut reduced,
         system,
         limit,
         &groups,
-        &mut audit::Search::new(audit.as_mut(), phase),
+        &mut search,
         mode_search::Seed::Current,
         0,
         event,
@@ -1122,7 +1131,7 @@ impl<'a> EdgeSearch<'a> {
         audit: &mut Option<audit::Collector>,
     ) -> Result<(), Error> {
         self.control.reset_trial(control);
-        if has_transformer(devices) && !control.has_electrical_sensors() {
+        if !control.has_electrical_sensors() {
             // An independent command can be located without imposing a
             // trial endpoint beyond an unprocessed physical commutation.
             return self.control.trial_differences(
@@ -1359,11 +1368,7 @@ fn update_resistances(
 }
 
 fn sense(devices: &[Device<'_>], x: &[f64], id: &str, quantity: RecordQuantity) -> f64 {
-    let end = if has_transformer(devices) {
-        devices.partition_point(|d| d.transformer().is_none())
-    } else {
-        devices.len()
-    };
+    let end = devices.partition_point(|d| d.transformer().is_none());
     let index = devices[..end]
         .binary_search_by_key(&id, |device| device.id)
         .expect("sensor has an electrical device");
@@ -2129,6 +2134,12 @@ fn solve_fixed(
     system.exact_endpoints.clear();
     system.winding_solution = None;
     if has_transformer(devices) {
+        if !turned_on
+            && system.prepared.is_none()
+            && system.try_reflected_step(devices, sample, None, search)
+        {
+            return Ok(right_limit::Series::default());
+        }
         return mode_search::select(
             devices,
             system,
@@ -2596,6 +2607,7 @@ struct System {
     prepared: Option<right_limit::Prepared>,
     instant_series: Option<right_limit::Cache>,
     reflected_steps: right_limit::Cache,
+    reflected_coordinates: reflected_coordinates::Cache,
     remainder_rows: Option<commutation::RemainderRows>,
     /// The last accepted solve took its values from the exact rows.
     exact: bool,
@@ -2605,6 +2617,49 @@ struct System {
 }
 
 impl System {
+    fn try_reflected_step(
+        &mut self,
+        devices: &[Device<'_>],
+        sample: Sample,
+        origin: Option<&commutation::Root>,
+        search: &mut audit::Search<'_>,
+    ) -> bool {
+        if sample.h <= 0.
+            || self
+                .voltage_modes
+                .get(devices, self.rhs.len(), sample)
+                .is_some()
+        {
+            return false;
+        }
+        search.choices(devices);
+        search.f64_iteration();
+        let Some(step) =
+            self.reflected_coordinates
+                .step(devices, sample, self.rhs.len(), origin, search)
+        else {
+            return false;
+        };
+        #[cfg(test)]
+        right_limit::instant::comparison::check_reflected_step(
+            devices,
+            self.rhs.len(),
+            sample,
+            origin,
+            &step,
+        );
+        self.rhs = step.values;
+        self.winding_solution = Some(step.windings);
+        self.exact_endpoints = step.storage;
+        self.original_rows = step.rows;
+        self.sharing.clear();
+        self.exact = false;
+        search.ties(0);
+        search.outcome(SearchOutcome::StrictMargins);
+        search.accept_f64(devices, sample, self, false);
+        true
+    }
+
     fn solve_mode(
         &mut self,
         devices: &[Device],
@@ -2773,6 +2828,7 @@ impl System {
             tie_cuts: Default::default(),
             instant_series: None,
             reflected_steps: Default::default(),
+            reflected_coordinates: Default::default(),
             remainder_rows: None,
             exact: false,
             matrix: vec![vec![0.0; size]; size],

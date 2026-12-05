@@ -6,6 +6,7 @@ use crate::solver::{
     constitutive::Scalar,
     cutsets::{Cuts, bounds::Bound},
     dependent::Reduction,
+    reflected_coordinates::Coordinates,
     tie_cut,
 };
 use std::collections::VecDeque;
@@ -89,12 +90,20 @@ impl Cache {
         }
         let grid = self.grid;
         let plan = self.plan(ds, n, work)?;
+        if plan
+            .coordinates
+            .as_ref()
+            .is_some_and(|c| !c.keeps_history(ds, origin))
+        {
+            return None;
+        }
         let length = sample.h.next_up();
         let width = span(0., length);
         // A narrow band around the nominal grid width amortizes the
         // coefficient bounds. Other widths and exact event origins keep
         // using the full transfer certificate.
-        if origin.is_none()
+        if plan.coordinates.is_none()
+            && origin.is_none()
             && plan.inputs.len() + 2 * plan.frequencies.len() <= 16
             && grid.lo <= sample.h.next_down()
             && length <= grid.hi
@@ -252,7 +261,7 @@ impl Cache {
                 return false;
             };
             let [_, slope, _] = margin.bind(&inputs).jet(&phases, width).0;
-            if !slope.finite() || slope.lo < 0. {
+            if !slope.finite() || slope.lo < 0. || (plan.coordinates.is_some() && slope.lo == 0.) {
                 return false;
             }
             // An outward interval may lose an exact equality at h=0.
@@ -285,6 +294,9 @@ impl Cache {
         sample: Sample,
         work: &mut Work,
     ) -> Option<()> {
+        if crate::solver::has_transformer(ds) {
+            return None;
+        }
         let before = clock_departure_left(sample.interval_start, sample.time)?;
         let plan = self.plan(ds, n, work)?;
         if !plan.absolute_phase {
@@ -356,6 +368,11 @@ impl Cache {
             })
         {
             return Err(Delegation::History);
+        }
+        // The reduced transfer certifies an interval. Reconstruct reflected
+        // event states and any simultaneous contacts with the exact pencil.
+        if crate::solver::has_transformer(ds) {
+            return Err(Delegation::Structure);
         }
         let plan = self.plan(ds, n, work).ok_or(Delegation::Structure)?;
         let length = q(end) - q(start);
@@ -537,6 +554,7 @@ struct Plan {
     grid: std::cell::OnceCell<Option<GridSweep>>,
     absolute_phase: bool,
     reduction: Reduction,
+    coordinates: Option<Coordinates>,
     frequencies: Vec<f64>,
     phase_rhs: Vec<Vec<[Q; 2]>>,
     inputs: Vec<Input>,
@@ -796,7 +814,15 @@ impl Plan {
                     let b = input.read(ds);
                     // Winding derivatives can have a wider enclosure than
                     // a single binary64 value. Delegate that exact history.
-                    (b.lo == b.hi).then(|| q(b.value))
+                    if let Input::Slope(i) = *input
+                        && let Some(slope) =
+                            ds[i].winding_history.as_ref().and_then(|h| h.slope.clone())
+                        && self.coordinates.is_some()
+                    {
+                        Some(slope)
+                    } else {
+                        (b.lo == b.hi).then(|| q(b.value))
+                    }
                 }
             })
             .collect::<Option<_>>()?;
@@ -818,6 +844,14 @@ impl Plan {
         let reduction = Reduction::build(ds, n);
         let sample = Sample::step(1., 0.);
         let differentiated = crate::solver::dependent::active(ds, sample);
+        let coordinates = crate::solver::has_transformer(ds).then(|| Coordinates::build(ds, n));
+        if coordinates.is_some() && (differentiated || !frequencies.is_empty()) {
+            return None;
+        }
+        let selected = match &coordinates {
+            Some(c) => Some(c.projection(ds, &rows(ds, n, sample), sample)?),
+            None => None,
+        };
         let mut inputs = Vec::new();
         let mut windings = Vec::new();
         let mut storage = 0;
@@ -840,9 +874,13 @@ impl Plan {
             }
         }
         // Bound one-time and retained work for large or high-order modes.
-        let order = storage - if differentiated { reduction.rank() } else { 0 };
+        let order = storage
+            - if differentiated { reduction.rank() } else { 0 }
+            - coordinates.as_ref().map_or(0, Coordinates::rank);
+        let dimension = selected.as_ref().map_or(n, |p| p.columns.len());
         if n > 64
-            || order > 6
+            || (coordinates.is_some() && dimension > 43)
+            || order > if coordinates.is_some() { 8 } else { 6 }
             || exits.is_empty()
             || (frequencies.is_empty() && windings.is_empty())
         {
@@ -857,7 +895,11 @@ impl Plan {
         let mut det = vec![Q::zero(); count];
         // Include every conducting cut for the interval check. Keeping cuts
         // even when a blocking inequality forbids translation is conservative.
-        let cuts = tie_cut::positive_step_cuts(ds, |i| ds[i].conducting)?;
+        let cuts = if coordinates.is_some() {
+            Vec::new()
+        } else {
+            tie_cut::positive_step_cuts(ds, |i| ds[i].conducting)?
+        };
         let mut exits_rows: Vec<_> = exits.iter().map(|&i| exit_row(&ds[i], n)).collect();
         for cut in &cuts {
             let mut row = vec![Q::zero(); n];
@@ -867,12 +909,34 @@ impl Plan {
         let mut forms = vec![vec![vec![Q::zero(); width]; count]; exits_rows.len()];
         for k in 1..=count {
             let sample = Sample::step(k as f64, 0.);
-            let mut matrix = rows(ds, n, sample);
+            let mut matrix = if let Some(c) = &coordinates {
+                c.normalized_pencil(ds, sample, n, q(k as f64))
+            } else {
+                rows(ds, n, sample)
+            };
             for row in &mut matrix {
                 row[n] = Q::zero();
                 row.resize(n + 1 + width, Q::zero());
             }
             for (j, input) in inputs.iter().enumerate() {
+                if coordinates.is_some() {
+                    match *input {
+                        Input::State(i) if winding(&ds[i]) => {
+                            if let Some(p) = ds[i].p {
+                                matrix[p][n + 1 + j] = Q::one();
+                            }
+                            if let Some(q) = ds[i].n {
+                                matrix[q][n + 1 + j] = -Q::one();
+                            }
+                            continue;
+                        }
+                        Input::Slope(i) if winding(&ds[i]) => {
+                            matrix[ds[i].branch()][n + 1 + j] = q(ds[i].storage()?.scale);
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
                 let (row, c) = input.stamp(ds, sample);
                 matrix[row][n + 1 + j] = c;
             }
@@ -885,15 +949,30 @@ impl Plan {
                     row[n + 2 + inputs.len() + 2 * j] = quadrature.clone();
                 }
             }
-            for &i in &windings {
-                for c in &mut matrix[i] {
-                    *c *= q(k as f64);
+            if let Some(p) = &selected {
+                matrix = p
+                    .rows
+                    .iter()
+                    .map(|&i| {
+                        p.columns
+                            .iter()
+                            .copied()
+                            .chain(n..=n + width)
+                            .map(|j| matrix[i][j].clone())
+                            .collect()
+                    })
+                    .collect();
+            } else {
+                for &i in &windings {
+                    for c in &mut matrix[i] {
+                        *c *= q(k as f64);
+                    }
                 }
             }
             work.pencil_assemblies += 1;
             work.determinants += 1;
             let determinant =
-                departure::determinant(matrix.iter().map(|r| r[..=n].to_vec()).collect());
+                departure::determinant(matrix.iter().map(|r| r[..=dimension].to_vec()).collect());
             if determinant.is_zero() {
                 return None;
             }
@@ -907,26 +986,28 @@ impl Plan {
             // Solve the transposed equations for margin functionals only.
             // Multiplying each functional by the symbolic RHS gives every
             // input's margin numerator at this interpolation point.
-            let mut basis = vec![None; n + exits_rows.len()];
+            let mut basis = vec![None; dimension + exits_rows.len()];
             work.exact_solves += 1;
-            for j in 0..n {
+            for j in 0..dimension {
+                let physical = selected.as_ref().map_or(j, |p| p.columns[j]);
                 let row = matrix
                     .iter()
                     .map(|r| r[j].clone())
-                    .chain(exits_rows.iter().map(|r| -&r[j]))
+                    .chain(exits_rows.iter().map(|r| -&r[physical]))
                     .collect();
-                if insert(&mut basis, row)? >= n {
+                if insert(&mut basis, row)? >= dimension {
                     return None;
                 }
             }
             for (j, form) in forms.iter_mut().enumerate() {
                 for c in 0..width {
-                    let transfer: Q = basis[..n]
+                    let transfer: Q = basis[..dimension]
                         .iter()
                         .zip(&matrix)
                         .filter_map(|(t, row)| {
-                            let t = &t.as_ref()?[n + j];
-                            (!t.is_zero() && !row[n + 1 + c].is_zero()).then(|| t * &row[n + 1 + c])
+                            let t = &t.as_ref()?[dimension + j];
+                            (!t.is_zero() && !row[dimension + 1 + c].is_zero())
+                                .then(|| t * &row[dimension + 1 + c])
                         })
                         .sum();
                     for (row, weight) in form.iter_mut().zip(&weights) {
@@ -1003,6 +1084,9 @@ impl Plan {
                 }
             })
             .collect();
+        if coordinates.is_some() && margins.iter().any(|m| m.zero) {
+            return None;
+        }
         for i in 0..margins.len() {
             if margins
                 .iter()
@@ -1036,6 +1120,7 @@ impl Plan {
             absolute_phase: rank == 0,
             single_voltage_coordinate,
             reduction,
+            coordinates,
             frequencies,
             phase_rhs,
             inputs,
