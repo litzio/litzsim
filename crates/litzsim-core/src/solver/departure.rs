@@ -492,7 +492,9 @@ fn decide(
             && admissible(&mode, &x)
         {
             match &selected {
-                Some((_, prior)) if right_limit::difference(prior, &x).is_some() => return false,
+                Some((_, prior)) if right_limit::difference(prior.iter(), x.iter()).is_some() => {
+                    return false;
+                }
                 Some(_) => {}
                 None => selected = Some((labels.clone(), x)),
             }
@@ -510,7 +512,7 @@ fn decide(
         mode[j].conducting = on;
     }
     let mut values = x[0].iter().map(float).collect::<Vec<_>>();
-    rectifiers::restore(ds, &mode, &groups, &mut values, &x);
+    rectifiers::restore(ds, &mode, &groups, &mut values, x.iter());
     let changed = ds.iter().zip(previous).any(|(d, on)| d.conducting != on);
     if changed {
         system.rhs = values;

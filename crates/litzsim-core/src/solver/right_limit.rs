@@ -5,7 +5,7 @@
 pub(super) mod instant;
 pub(super) mod series;
 pub(super) mod sharing;
-pub(super) use series::Cache;
+pub(super) use series::{Cache, Series};
 mod voltage;
 pub(super) use voltage::cycle_groups;
 
@@ -141,39 +141,62 @@ pub(super) fn rectifier_margin(device: &Device<'_>, x: &Row) -> Q {
     }
 }
 
-pub(super) fn tied(device: &Device<'_>, derivatives: &[Row]) -> bool {
-    derivatives.iter().all(|x| {
-        if device.conducting {
-            x[device.branch()].is_zero()
-        } else {
-            let at = |n: Node| n.map_or_else(Q::zero, |i| x[i].clone());
-            at(device.p) == at(device.n)
-        }
-    })
+pub(super) fn tied(device: &Device<'_>, derivatives: &Series) -> bool {
+    if device.conducting {
+        derivatives.zero_column(device.branch())
+    } else {
+        derivatives.all_zero(|row| rectifier_margin(device, row).is_zero())
+    }
 }
 
-pub(super) fn difference(a: &[Row], b: &[Row]) -> Option<(usize, usize, Q, Q)> {
-    let empty = zero(a[0].len());
-    for k in 0..a.len().max(b.len()) {
-        let left = a.get(k).unwrap_or(&empty);
-        let right = b.get(k).unwrap_or(&empty);
+pub(super) fn difference<'a>(
+    mut a: impl Iterator<Item = &'a Row>,
+    mut b: impl Iterator<Item = &'a Row>,
+) -> Option<(usize, usize, Q, Q)> {
+    let mut k = 0;
+    loop {
+        let left = a.next();
+        let right = b.next();
+        let empty;
+        let (left, right) = match (left, right) {
+            (Some(left), Some(right)) => (left, right),
+            (Some(row), None) => {
+                empty = zero(row.len());
+                (row, &empty)
+            }
+            (None, Some(row)) => {
+                empty = zero(row.len());
+                (&empty, row)
+            }
+            (None, None) => return None,
+        };
         if let Some(j) = left.iter().zip(right).position(|(x, y)| x != y) {
             return Some((j, k, left[j].clone(), right[j].clone()));
         }
+        k += 1;
     }
-    None
 }
 
-pub(super) fn same_external(a: &[Row], b: &[Row], internal: &[bool]) -> bool {
+pub(super) fn same_external(a: &Series, b: &Series, internal: &[bool]) -> bool {
     let empty = zero(internal.len());
-    (0..a.len().max(b.len())).all(|order| {
-        a.get(order)
+    let mut a = a.iter();
+    let mut b = b.iter();
+    loop {
+        let left = a.next();
+        let right = b.next();
+        if left.is_none() && right.is_none() {
+            return true;
+        }
+        if left
             .unwrap_or(&empty)
             .iter()
-            .zip(b.get(order).unwrap_or(&empty))
+            .zip(right.unwrap_or(&empty))
             .zip(internal)
-            .all(|((left, right), &inside)| inside || left == right)
-    })
+            .any(|((left, right), &inside)| !inside && left != right)
+        {
+            return false;
+        }
+    }
 }
 
 pub(super) enum Candidate {
@@ -190,7 +213,7 @@ pub(super) enum Candidate {
     },
     Valid {
         values: Vec<f64>,
-        derivatives: Vec<Row>,
+        derivatives: Series,
         rows: Option<ExactRows>,
         sharing: Vec<sharing::Range>,
         unique_potential: bool,
@@ -375,9 +398,6 @@ fn candidate(
     if !plan.precise {
         return Candidate::Precision("fixed-mode storage derivative");
     }
-    if sample.h == 0. && plan.rejects_initial(devices, &model.initial) {
-        return Candidate::Rejected;
-    }
     let mut derivatives = if cached {
         plan.evaluate(&model.derivative, &model.initial)
     } else {
@@ -389,28 +409,29 @@ fn candidate(
     for device in devices.iter().filter(|d| switch_sign(d).is_some()) {
         let margin = |x: &Row| rectifier_margin(device, x);
         let mut bound: Row = directions.iter().map(&margin).collect();
-        let series: Row = derivatives.iter().map(&margin).collect();
         if bound.iter().all(Zero::is_zero) {
             // Cayley-Hamilton certifies zero after d exact zero coefficients.
-            if series
+            if derivatives
                 .iter()
                 .take(d)
+                .map(&margin)
                 .find(|v| !v.is_zero())
-                .is_some_and(Signed::is_negative)
+                .is_some_and(|v| v.is_negative())
             {
                 return Candidate::Rejected;
             }
         } else {
-            bound.extend(series);
+            bound.extend(derivatives.iter().map(&margin));
             bounds.push(bound);
         }
     }
     let mut sharing = Vec::new();
     if !directions.is_empty() {
+        let mut expanded: Vec<Row> = derivatives.iter().cloned().collect();
         let mut fixed = Vec::new();
         let mut ambiguous = None;
         for (j, direction) in directions.iter().enumerate() {
-            match projection(&bounds, directions.len(), j, derivatives.len()) {
+            match projection(&bounds, directions.len(), j, expanded.len()) {
                 Ok((value, high)) => {
                     if let Some((k, (a, b))) = value
                         .iter()
@@ -433,17 +454,18 @@ fn candidate(
         }
         if let Some(witness) = ambiguous {
             let Some((representative, ranges)) =
-                sharing::representative(devices, &derivatives, directions, &bounds)
+                sharing::representative(devices, &expanded, directions, &bounds)
             else {
                 return witness;
             };
-            derivatives = representative;
+            expanded = representative;
             sharing = ranges;
         } else {
             for (direction, value) in fixed {
-                sharing::translate(&mut derivatives, direction, value);
+                sharing::translate(&mut expanded, direction, value);
             }
         }
+        derivatives = Series::from_rows(expanded);
     }
     let potential = if transformer {
         super::transformer::potential(devices, &derivatives, nodes)

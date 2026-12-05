@@ -19,7 +19,7 @@ pub(super) fn select(
     seed: Seed<'_>,
     failed_column: usize,
     event: Option<&Root>,
-) -> Result<Vec<right_limit::Row>, Error> {
+) -> Result<right_limit::Series, Error> {
     search.exact_start();
     let all: Vec<_> = devices
         .iter()
@@ -103,7 +103,7 @@ pub(super) fn select(
     let mut found: Option<(
         Vec<f64>,
         Vec<bool>,
-        Vec<right_limit::Row>,
+        right_limit::Series,
         Option<audit::ExactRows>,
         Vec<right_limit::sharing::Range>,
     )> = None;
@@ -141,7 +141,7 @@ pub(super) fn select(
                 unique_potential &= unique_mode_potential;
                 if let Some((_, _, prior, _, _)) = &found {
                     if let Some((column, order, left, right)) =
-                        right_limit::difference(prior, &derivatives)
+                        right_limit::difference(prior.iter(), derivatives.iter())
                     {
                         let internal = internal.get_or_insert_with(|| {
                             rectifiers::current_columns(devices, derivatives[0].len()).1

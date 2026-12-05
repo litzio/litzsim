@@ -1,8 +1,13 @@
 use super::{Candidate, Device, Node, Q, Row, dot, insert, subtract, switch_sign, zero};
 use num_bigint::BigInt;
 use num_integer::Integer;
-use num_traits::{One, Signed, ToPrimitive, Zero};
-use std::collections::HashMap;
+use num_traits::{One, ToPrimitive, Zero};
+use std::{
+    cell::{OnceCell, RefCell},
+    collections::HashMap,
+    ops::Index,
+    rc::Rc,
+};
 
 #[derive(Eq, Hash, PartialEq)]
 struct Port {
@@ -170,11 +175,11 @@ impl DeparturePlan {
 
 pub(super) struct Plan {
     constraints: Vec<Row>,
-    outputs: Vec<Row>,
+    outputs: Rc<Vec<Row>>,
     pub(super) directions: Vec<Row>,
     pub(super) free_columns: Vec<usize>,
     pub(super) precise: bool,
-    transfer: Option<Vec<Order>>,
+    transfer: Option<Rc<Transfer>>,
 }
 
 impl Plan {
@@ -262,7 +267,7 @@ impl Plan {
 
         Ok(Self {
             constraints,
-            outputs,
+            outputs: Rc::new(outputs),
             directions,
             free_columns,
             precise,
@@ -276,72 +281,191 @@ impl Plan {
             .all(|row| dot(row, initial).is_zero())
     }
 
-    /// Reject a strictly forbidden order-zero margin before building the
-    /// derivative transfer. A margin affected by a free current still needs
-    /// the usual feasibility check, and a zero margin needs higher orders.
-    pub(super) fn rejects_initial(&self, devices: &[Device], initial: &Row) -> bool {
-        if self.transfer.is_some() {
-            return false;
-        }
-        let output: Row = self.outputs.iter().map(|row| dot(row, initial)).collect();
-        devices
-            .iter()
-            .filter(|d| switch_sign(d).is_some())
-            .any(|d| {
-                super::rectifier_margin(d, &output).is_negative()
-                    && self
-                        .directions
-                        .iter()
-                        .all(|row| super::rectifier_margin(d, row).is_zero())
-            })
-    }
-
-    pub(super) fn direct(&self, derivative: &[Row], initial: &Row) -> Vec<Row> {
-        let mut state = initial.clone();
-        let mut rows = Vec::new();
-        // The direct sum of two mode dynamics has dimension at most 2d.
-        for _ in 0..2 * state.len() {
-            let output: Row = self.outputs.iter().map(|row| dot(row, &state)).collect();
-            let combined: Row = output.iter().chain(&state).cloned().collect();
-            state = derivative.iter().map(|row| dot(row, &combined)).collect();
-            rows.push(output);
-            if state.iter().all(Zero::is_zero) {
-                break;
-            }
-        }
-        rows
-    }
-
-    pub(super) fn evaluate(&mut self, derivative: &[Row], initial: &Row) -> Vec<Row> {
+    pub(super) fn evaluate(&mut self, derivative: &[Row], initial: &Row) -> Series {
         let transfer = self
             .transfer
-            .get_or_insert_with(|| Order::build(&self.outputs, derivative));
-        let (coordinates, denominator) = integer_coordinates(initial);
-        let mut rows = Vec::new();
-        for order in transfer {
-            rows.push(
-                order
-                    .outputs
-                    .iter()
-                    .map(|row| row.evaluate(&coordinates, &denominator))
-                    .collect(),
-            );
-            if !order
-                .next
-                .iter()
-                .rev()
-                .any(|row| !row.apply(&coordinates).is_zero())
-            {
-                break;
-            }
-        }
-        rows
+            .get_or_insert_with(|| Rc::new(Transfer::new(&self.outputs, derivative)));
+        Series::new(Rc::clone(transfer), initial)
+    }
+
+    pub(super) fn direct(&self, derivative: &[Row], initial: &Row) -> Series {
+        Series::new(Rc::new(Transfer::new(&self.outputs, derivative)), initial)
     }
 }
 
-struct Order {
-    outputs: Vec<Form>,
-    next: Vec<Form>,
+// y = F z and z' = A z. Compile A only when a consumer needs order one.
+// Cache these maps, not powers of A: successive orders need one matrix-vector
+// product each, and each state and output remains exactly rational.
+struct Transfer {
+    outputs: Rc<Vec<Row>>,
+    derivative: Vec<Row>,
+    output_forms: OnceCell<Vec<Form>>,
+    transition: OnceCell<Matrix>,
+}
+
+impl Transfer {
+    fn new(outputs: &Rc<Vec<Row>>, derivative: &[Row]) -> Self {
+        Self {
+            outputs: Rc::clone(outputs),
+            derivative: derivative.to_vec(),
+            output_forms: OnceCell::new(),
+            transition: OnceCell::new(),
+        }
+    }
+
+    fn advance(&self, state: &mut (Vec<BigInt>, BigInt)) {
+        let transition = self.transition.get_or_init(|| {
+            let n = self.outputs.len();
+            let coefficients: Vec<_> = self
+                .derivative
+                .iter()
+                .flat_map(|row| {
+                    let mut result = row[n..].to_vec();
+                    for (factor, output) in row[..n].iter().zip(self.outputs.iter()) {
+                        if !factor.is_zero() {
+                            subtract(&mut result, output, &-factor);
+                        }
+                    }
+                    result
+                })
+                .collect();
+            let (integers, denominator) = integer_coordinates(&coefficients);
+            let rows = integers
+                .chunks(self.derivative.len())
+                .map(|row| {
+                    row.iter()
+                        .enumerate()
+                        .filter(|(_, x)| !x.is_zero())
+                        .map(|(i, x)| (i, x.clone()))
+                        .collect()
+                })
+                .collect();
+            Matrix { rows, denominator }
+        });
+        state.0 = transition
+            .rows
+            .iter()
+            .map(|row| row.iter().map(|(i, a)| a * &state.0[*i]).sum())
+            .collect();
+        state.1 *= &transition.denominator;
+        // A common divisor can keep the shared denominator small, especially
+        // when the applied state repeatedly cancels part of the matrix scale.
+        let divisor = state.0.iter().fold(state.1.clone(), |gcd, x| gcd.gcd(x));
+        if !divisor.is_one() {
+            state.1 /= &divisor;
+            for x in &mut state.0 {
+                *x /= &divisor;
+            }
+        }
+    }
+}
+
+struct Matrix {
+    rows: Vec<Vec<(usize, BigInt)>>,
+    denominator: BigInt,
+}
+
+/// A candidate's rows, memoized in order. Keep the former 2d bound for
+/// comparisons across modes and the same stop at the first zero next state.
+#[derive(Default)]
+pub(in crate::solver) struct Series {
+    rows: Vec<OnceCell<Option<Row>>>,
+    recurrence: Option<Recurrence>,
+}
+
+struct Recurrence {
+    transfer: Rc<Transfer>,
+    state: RefCell<(Vec<BigInt>, BigInt)>,
+}
+
+impl Series {
+    fn new(transfer: Rc<Transfer>, initial: &Row) -> Self {
+        Self {
+            rows: (0..2 * initial.len()).map(|_| OnceCell::new()).collect(),
+            recurrence: Some(Recurrence {
+                transfer,
+                state: RefCell::new(integer_coordinates(initial)),
+            }),
+        }
+    }
+
+    pub(super) fn from_rows(rows: Vec<Row>) -> Self {
+        Self {
+            rows: rows
+                .into_iter()
+                .map(|row| OnceCell::from(Some(row)))
+                .collect(),
+            recurrence: None,
+        }
+    }
+
+    fn get(&self, order: usize) -> Option<&Row> {
+        // An indexed consumer can jump ahead. Fill only the missing suffix,
+        // since the recurrence state is shared by all readers of this series.
+        let slot = self.rows.get(order)?;
+        if slot.get().is_none() {
+            let start = self.rows[..order]
+                .iter()
+                .rposition(|row| row.get().is_some())
+                .map_or(0, |i| i + 1);
+            let rec = self.recurrence.as_ref().unwrap();
+            let mut state = rec.state.borrow_mut();
+            for k in start..=order {
+                let current = &self.rows[k];
+                let row = if k != 0 && self.rows[k - 1].get().unwrap().is_none() {
+                    None
+                } else {
+                    if k != 0 {
+                        rec.transfer.advance(&mut state);
+                    }
+                    (k == 0 || state.0.iter().any(|x| !x.is_zero())).then(|| {
+                        rec.transfer
+                            .output_forms
+                            .get_or_init(|| rec.transfer.outputs.iter().map(Form::new).collect())
+                            .iter()
+                            .map(|form| form.evaluate(&state.0, &state.1))
+                            .collect()
+                    })
+                };
+                current.set(row).unwrap();
+            }
+        }
+        slot.get()?.as_ref()
+    }
+
+    pub(in crate::solver) fn first(&self) -> Option<&Row> {
+        self.get(0)
+    }
+
+    pub(in crate::solver) fn iter(&self) -> impl Iterator<Item = &Row> + Clone {
+        (0..self.rows.len()).map_while(|k| self.get(k))
+    }
+
+    pub(in crate::solver) fn all_zero(&self, test: impl FnMut(&Row) -> bool) -> bool {
+        // Every linear output of the fixed-mode recurrence obeys its
+        // degree-d characteristic polynomial. Projected sharing rows have
+        // their own representatives, so inspect their full stored sequence.
+        let limit = self
+            .recurrence
+            .as_ref()
+            .map_or(self.rows.len(), |r| r.transfer.derivative.len());
+        self.iter().take(limit).all(test)
+    }
+
+    pub(in crate::solver) fn zero_column(&self, column: usize) -> bool {
+        self.recurrence
+            .as_ref()
+            .is_some_and(|r| r.transfer.outputs[column].iter().all(Zero::is_zero))
+            || self.all_zero(|row| row[column].is_zero())
+    }
+}
+
+impl Index<usize> for Series {
+    type Output = Row;
+
+    fn index(&self, index: usize) -> &Self::Output {
+        self.get(index).expect("available right-limit derivative")
+    }
 }
 
 fn common_denominator(row: &[Q]) -> BigInt {
@@ -411,57 +535,6 @@ impl Form {
     }
 }
 
-impl Order {
-    fn build(outputs: &[Row], derivative: &[Row]) -> Vec<Self> {
-        let n = outputs.len();
-        let d = derivative.len();
-        // y = F z and z' = A z after substituting the exact output rows.
-        let transition: Vec<Row> = derivative
-            .iter()
-            .map(|row| {
-                let mut result = row[n..].to_vec();
-                for (factor, output) in row[..n].iter().zip(outputs) {
-                    if !factor.is_zero() {
-                        subtract(&mut result, output, &-factor);
-                    }
-                }
-                result
-            })
-            .collect();
-        let advance = |rows: &[Row]| {
-            rows.iter()
-                .map(|row| {
-                    let mut result = zero(d);
-                    for (factor, term) in row.iter().zip(&transition) {
-                        if !factor.is_zero() {
-                            subtract(&mut result, term, &-factor);
-                        }
-                    }
-                    result
-                })
-                .collect::<Vec<Row>>()
-        };
-        let mut output = outputs.to_vec();
-        let mut next = transition.clone();
-        let mut orders = Vec::with_capacity(2 * d);
-        for _ in 0..2 * d {
-            let subsequent_output = advance(&output);
-            let subsequent_state = advance(&next);
-            let stops = next.iter().flatten().all(Zero::is_zero);
-            orders.push(Self {
-                outputs: output.iter().map(Form::new).collect(),
-                next: next.iter().map(Form::new).collect(),
-            });
-            if stops {
-                break;
-            }
-            output = subsequent_output;
-            next = subsequent_state;
-        }
-        orders
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -481,7 +554,14 @@ mod tests {
             let plan = cache.plan(equations(coefficient), &derivative, &[], 1, &[]);
             assert_eq!(plan.transfer.is_some(), reused);
             let rows = plan.evaluate(&derivative, &initial);
-            assert_eq!(rows, expected.map(|y| vec![y]));
+            assert_eq!(rows[0], vec![expected[0].clone()]);
+            let rec = rows.recurrence.as_ref().unwrap();
+            assert_eq!(rec.transfer.transition.get().is_some(), reused);
+            assert!(rows.rows[1].get().is_none());
+            assert_eq!(
+                rows.iter().cloned().collect::<Vec<_>>(),
+                expected.map(|y| vec![y])
+            );
             assert_eq!(cache.0.len(), if coefficient == 2 { 1 } else { 2 });
         }
     }

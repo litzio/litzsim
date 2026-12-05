@@ -1181,7 +1181,7 @@ impl<'a> Search<'a> {
         sample: Sample,
         rows: Option<ExactRows>,
         x: &[f64],
-        derivatives: &[Row],
+        derivatives: &super::right_limit::Series,
     ) {
         if self.collector.is_some() {
             self.ties(
