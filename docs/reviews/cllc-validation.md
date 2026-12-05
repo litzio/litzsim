@@ -62,6 +62,7 @@
 | 등록 이상 회로 | 레그마다 하측 2 nF로 좌표 축소 | 스위칭 중 `Bus/CBl` 상태·전원 종속 및 `CBl` 전압 점프 |
 | Bus 직렬 10 mΩ | DOPRI 정밀·추가 정밀·제품, 영교차 간격 축소, 확장 정밀도, RADAU | DOPRI 정밀·제품에서 강성 진단. 추가 정밀은 약 −10.8 pV → 0 V의 `CAl`·`CBh` 점프로 거절했다. 영교차 간격 축소·확장 정밀도에서도 해가 확보되지 않았고 RADAU도 상태 불연속으로 중단됐다. |
 | 400 V로 충전한 2 mF 링크 | 같은 DOPRI·보정·RADAU 경로 | 제품 DOPRI는 20 µs 완주. 정밀 DOPRI 두 설정은 `CAh`·`CBl`의 약 −1.16 nV → 0 V 점프로 거절했다. 영교차 간격 축소·확장 정밀도·RADAU에서도 정밀해가 없었다. |
+| 400 V로 충전한 2 mF 링크 | 기존 정밀 RelTol·AbsTol, MaxStep 0.125 / 0.0625 ns | 두 실행 모두 상태 불연속으로 중단됐다. 0.125 ns에서 `CAh`·`CBl`이 약 −1.166 nV → 0 V, 0.0625 ns에서 `CAl`·`CBh`가 약 −10.81 pV → 0 V였다. |
 | Coss마다 1 Ω ESR, 400 V 링크 유지 | DOPRI 정밀·추가 정밀·제품 및 제품 고유 시각 | 모두 20 µs 완주. 두 정밀 실행은 정착과 기준 수렴을, 제품 DOPRI는 같은 L3를 충족했다. |
 
 ESR 비교 파일은 [`cllc-esr.litzsim`](plecs/cllc-esr.litzsim)과 [`litzsim_296_cllc_esr.plecs`](plecs/litzsim_296_cllc_esr.plecs)다. LitzSim은 각 Coss의 ESR 필드를 사용하고, PLECS는 동일 1 Ω 저항을 각 Coss와 직렬로 연결한다. PLECS에서 ZVS 단자 전압은 `vCoss + 1 Ω × iCoss`로, LitzSim에서 정착용 저장 전압은 `vDS − 1 Ω × iCoss`로 계산했다. 다른 조건은 위 원본 비교 표와 같다.
