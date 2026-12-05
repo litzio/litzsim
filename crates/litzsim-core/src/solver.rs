@@ -219,6 +219,7 @@ fn simulate_kernel(
     let mut control = Control::compile(document, &connections, &signal_probes)?;
     let (mut devices, size, mut clocks) =
         assemble(document, &connections, &signal_probes, control.as_ref())?;
+    let sensor_devices = sensor_device_count(&devices);
     let trapezoidal = method == IntegrationMethod::Trapezoidal;
     if trapezoidal {
         for d in &mut devices {
@@ -385,7 +386,8 @@ fn simulate_kernel(
         if time == 0.0
             && let Some(control) = &mut control
         {
-            let read = |id: &str, quantity| sense(&devices, &system.rhs, id, quantity);
+            let read =
+                |id: &str, quantity| sense(&devices[..sensor_devices], &system.rhs, id, quantity);
             for &(id, _, _) in &initial_pending {
                 control.preserve_pwm_inputs(id);
             }
@@ -492,7 +494,7 @@ fn simulate_kernel(
         if time != 0.0
             && let Some(control) = &mut control
         {
-            let read = |id: &str, quantity| sense(&devices, x, id, quantity);
+            let read = |id: &str, quantity| sense(&devices[..sensor_devices], x, id, quantity);
             for &(id, index, _) in &sampled_clocks {
                 if clocks[index].cycle_starts_at(time) {
                     control.preserve_pwm_inputs(id);
@@ -1030,6 +1032,7 @@ fn read_for_devices<'a>(
     devices: &'a [Device<'_>],
     x: &'a [f64],
 ) -> impl Fn(&str, RecordQuantity) -> f64 + 'a {
+    let devices = &devices[..sensor_device_count(devices)];
     move |id, quantity| sense(devices, x, id, quantity)
 }
 
@@ -1102,6 +1105,7 @@ const NONLINEAR_SUBDIVISIONS: usize = 4;
 struct EdgeSearch<'a> {
     control: Control<'a>,
     has_electrical_sensors: bool,
+    sensor_devices: usize,
     devices: Vec<Device<'a>>,
     system: System,
     differences: Vec<f64>,
@@ -1113,6 +1117,7 @@ impl<'a> EdgeSearch<'a> {
         Self {
             control: control.clone(),
             has_electrical_sensors: control.has_electrical_sensors(),
+            sensor_devices: sensor_device_count(devices),
             devices: devices.to_vec(),
             system: System {
                 comparator_trial: true,
@@ -1151,7 +1156,14 @@ impl<'a> EdgeSearch<'a> {
         self.control.trial_differences(
             time,
             time - start.time,
-            read_for_devices(&self.devices, &self.system.rhs),
+            |id, quantity| {
+                sense(
+                    &self.devices[..self.sensor_devices],
+                    &self.system.rhs,
+                    id,
+                    quantity,
+                )
+            },
             &mut self.differences,
         )
     }
@@ -1369,9 +1381,12 @@ fn update_resistances(
     Ok(changed)
 }
 
+fn sensor_device_count(devices: &[Device<'_>]) -> usize {
+    devices.partition_point(|d| d.transformer().is_none())
+}
+
 fn sense(devices: &[Device<'_>], x: &[f64], id: &str, quantity: RecordQuantity) -> f64 {
-    let end = devices.partition_point(|d| d.transformer().is_none());
-    let index = devices[..end]
+    let index = devices
         .binary_search_by_key(&id, |device| device.id)
         .expect("sensor has an electrical device");
     devices[index].signal(quantity, x)

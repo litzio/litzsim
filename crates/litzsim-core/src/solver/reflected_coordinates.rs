@@ -15,7 +15,10 @@ use num_traits::{One, ToPrimitive, Zero};
 use std::collections::BTreeMap;
 
 #[derive(Default)]
-pub(super) struct Cache {
+pub(super) struct Cache(Option<Box<ModeCache>>);
+
+#[derive(Default)]
+struct ModeCache {
     coordinates: Option<Coordinates>,
     modes: BTreeMap<Vec<u64>, Option<Mode>>,
 }
@@ -455,6 +458,23 @@ impl Mode {
 
 impl Cache {
     pub(super) fn step(
+        &mut self,
+        ds: &[Device],
+        sample: Sample,
+        n: usize,
+        event: Option<&Root>,
+        search: &mut audit::Search,
+    ) -> Option<Step> {
+        // The ordinary MNA and comparator trial workspaces do not need to
+        // reserve space for weighted cuts or reflected factorization maps.
+        self.0
+            .get_or_insert_with(Box::default)
+            .step(ds, sample, n, event, search)
+    }
+}
+
+impl ModeCache {
+    fn step(
         &mut self,
         ds: &[Device],
         sample: Sample,
