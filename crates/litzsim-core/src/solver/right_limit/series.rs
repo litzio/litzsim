@@ -293,6 +293,80 @@ impl Plan {
     }
 }
 
+pub(super) struct ProjectedPlan {
+    transfer: Rc<Transfer>,
+    free: Vec<usize>,
+    constraints: Vec<Row>,
+}
+
+impl ProjectedPlan {
+    // The projected solve supplies a unique output map. The original
+    // rows still need to hold on an invariant subspace of the state space.
+    pub(super) fn build(rows: &[Row], outputs: Vec<Row>, derivative: &[Row]) -> Option<Self> {
+        let n = outputs.len();
+        let d = derivative.len();
+        let apply = |row: &[Q]| {
+            let mut result = row[n..].to_vec();
+            for (c, y) in row[..n].iter().zip(&outputs).filter(|(c, _)| !c.is_zero()) {
+                subtract(&mut result, y, &-c);
+            }
+            result
+        };
+        let constraints = super::reduce(rows.iter().map(|r| apply(r)).collect(), d);
+        let transition: Vec<_> = derivative.iter().map(|r| apply(r)).collect();
+        let mut invariant = constraints.clone();
+        for c in constraints.iter().flatten() {
+            let mut next = zero(d);
+            for (factor, row) in c.iter().zip(&transition).filter(|(c, _)| !c.is_zero()) {
+                subtract(&mut next, row, &-factor);
+            }
+            if insert(&mut invariant, next).is_some() {
+                return None;
+            }
+        }
+        // Substitute the held-state cuts into the output and derivative
+        // rows. Only the free state coordinates advance in the recurrence.
+        let free: Vec<_> = (0..d).filter(|&j| constraints[j].is_none()).collect();
+        let project = |mut row: Row| {
+            for (j, cut) in constraints.iter().enumerate() {
+                if let Some(cut) = cut {
+                    let factor = row[j].clone();
+                    subtract(&mut row, cut, &factor);
+                }
+            }
+            free.iter().map(|&j| row[j].clone()).collect::<Row>()
+        };
+        let outputs = Rc::new(outputs.into_iter().map(project).collect());
+        let derivative = free
+            .iter()
+            .map(|&j| {
+                let mut row = zero(n);
+                row.extend(project(transition[j].clone()));
+                row
+            })
+            .collect::<Vec<_>>();
+        Some(Self {
+            transfer: Rc::new(Transfer::new(&outputs, &derivative)),
+            free,
+            constraints: constraints.into_iter().flatten().collect(),
+        })
+    }
+
+    pub(super) fn evaluate(&self, state: &[Q]) -> Option<Series> {
+        if self
+            .constraints
+            .iter()
+            .any(|row| !dot(row, state).is_zero())
+        {
+            return None;
+        }
+        Some(Series::new(
+            Rc::clone(&self.transfer),
+            &self.free.iter().map(|&j| state[j].clone()).collect(),
+        ))
+    }
+}
+
 // y = F z and z' = A z. Compile A only when a consumer needs order one.
 // Cache these maps, not powers of A: successive orders need one matrix-vector
 // product each, and each state and output remains exactly rational.
@@ -399,7 +473,7 @@ impl Series {
         }
     }
 
-    fn get(&self, order: usize) -> Option<&Row> {
+    pub(super) fn get(&self, order: usize) -> Option<&Row> {
         // An indexed consumer can jump ahead. Fill only the missing suffix,
         // since the recurrence state is shared by all readers of this series.
         let slot = self.rows.get(order)?;

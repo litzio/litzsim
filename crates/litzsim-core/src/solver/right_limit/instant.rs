@@ -11,6 +11,8 @@ use crate::solver::{SWITCH_EPSILON, Variable, sine_voltage};
 use num_traits::{One, ToPrimitive, Zero};
 use std::collections::BTreeMap;
 
+mod hull;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(in crate::solver) enum Delegate {
     FreeOutput,
@@ -384,6 +386,7 @@ pub(in crate::solver) struct TrapezoidalInstant {
     modes: BTreeMap<Vec<u64>, CachedMode>,
     pub(in crate::solver) series: super::Cache,
     reflected_coordinates: crate::solver::reflected_coordinates::Cache,
+    hull_modes: hull::Cache,
 }
 
 struct CachedMode {
@@ -409,6 +412,21 @@ pub(in crate::solver) struct Solution {
 }
 
 impl TrapezoidalInstant {
+    pub(in crate::solver) fn restart_hull(
+        &mut self,
+        devices: &[Device<'_>],
+        n: usize,
+        sample: Sample,
+        root: &crate::solver::commutation::Root,
+        controls: &[Row],
+        work: &mut crate::solver::audit::Work,
+    ) -> Option<Solution> {
+        work.timed(|w| {
+            w.mode_candidate_visits += 1;
+            self.hull_modes.certify(devices, n, sample, root, controls)
+        })
+    }
+
     pub(in crate::solver) fn restart(
         &mut self,
         devices: &mut [Device<'_>],
@@ -787,6 +805,7 @@ fn exact_solution(
 pub(in crate::solver) mod comparison {
     use super::{Delegate, Device, Sample, TrapezoidalInstant, exact_solution};
     use std::collections::BTreeMap;
+
     use std::{
         cell::RefCell,
         time::{Duration, Instant},

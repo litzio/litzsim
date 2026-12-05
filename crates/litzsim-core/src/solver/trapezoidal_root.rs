@@ -1132,7 +1132,7 @@ pub(in crate::solver) fn reduced_transformer_event(
             .then_some(root)
     })?;
     work.root_reconstructions += 1;
-    let root = certify_restart(ds, n, solver, work, isolated)?;
+    let root = certify_restart(ds, n, solver, work, isolated, true)?;
     #[cfg(test)]
     shadow::compare(ds, n, start, end, &root);
     work.reduced_roots += 1;
@@ -1157,7 +1157,7 @@ pub(in crate::solver) fn trapezoidal_event(
         Ok(None) => return None,
         Ok(Some(isolated)) => {
             work.root_reconstructions += 1;
-            if let Some(root) = certify_restart(ds, n, solver, work, isolated) {
+            if let Some(root) = certify_restart(ds, n, solver, work, isolated, false) {
                 work.reduced_roots += 1;
                 return Some(root);
             }
@@ -1172,7 +1172,7 @@ pub(in crate::solver) fn trapezoidal_event(
     let isolated = work
         .root_search
         .timed(|w| event(ds, n, start, end, origin, w, cache))?;
-    certify_restart(ds, n, solver, work, isolated)
+    certify_restart(ds, n, solver, work, isolated, false)
 }
 
 fn certify_restart(
@@ -1181,6 +1181,7 @@ fn certify_restart(
     solver: &mut TrapezoidalInstant,
     work: &mut CommutationWork,
     isolated: Isolated,
+    allow_hull: bool,
 ) -> Option<Root> {
     let Isolated {
         root,
@@ -1224,6 +1225,25 @@ fn certify_restart(
                 break;
             }
         }
+    }
+    if allow_hull
+        && super::super::has_transformer(ds)
+        && root.phase.is_none()
+        && root.tones.is_empty()
+        && phase_controls.is_empty()
+        && root.relative_start.is_none()
+        && let Some(solution) = solver.restart_hull(
+            &mode,
+            n,
+            Sample::step(at, at),
+            &root,
+            &controls,
+            &mut work.event_limit,
+        )
+    {
+        #[cfg(test)]
+        shadow::hull();
+        return Some(finish_restart(root, ds, &mode, solution));
     }
     let solution = solver
         .restart(
@@ -1335,11 +1355,18 @@ mod shadow {
     thread_local! {
         static BRACKET: Cell<Option<(Q, Q)>> = const { Cell::new(None) };
         static COMPARED: Cell<Option<u64>> = const { Cell::new(None) };
+        static HULL: Cell<u64> = const { Cell::new(0) };
     }
 
     pub(super) fn bracket(start: f64, scale: &Q, lower: &Q, upper: &Q) {
         if COMPARED.get().is_some() {
             BRACKET.set(Some((q(start) + scale * lower, q(start) + scale * upper)));
+        }
+    }
+
+    pub(super) fn hull() {
+        if COMPARED.get().is_some() {
+            HULL.set(HULL.get() + 1);
         }
     }
 
@@ -1357,8 +1384,15 @@ mod shadow {
             &mut PencilCache::default(),
         )
         .expect("exact first exit from the same left history");
-        let exact = certify_restart(ds, n, &mut TrapezoidalInstant::default(), &mut work, exact)
-            .expect("exact restart including all Bernstein controls");
+        let exact = certify_restart(
+            ds,
+            n,
+            &mut TrapezoidalInstant::default(),
+            &mut work,
+            exact,
+            false,
+        )
+        .expect("exact restart including all Bernstein controls");
         assert!(lo <= q(exact.lo) && q(exact.hi) <= hi);
         assert!(&hi - &lo <= q(ROOT_TIME_TOLERANCE));
         assert!((reduced.elapsed_since(None) - exact.elapsed_since(None)).abs() <= 0.5e-12);
@@ -1379,6 +1413,7 @@ mod shadow {
         let (_, _, _, audit) =
             simulate_for_method(&doc, IntegrationMethod::Trapezoidal, true, |_| false).unwrap();
         assert_eq!(COMPARED.take(), Some(8));
+        assert_eq!(HULL.take(), 8);
         let audit = audit.unwrap().commutation;
         assert_eq!(audit.natural_events, 8);
         assert_eq!(audit.reduced_roots, 8);
