@@ -34,6 +34,16 @@
 
 2 mF 링크의 초기 구간을 LitzSim에서도 확인한 뒤, PLECS에서 국소 보간에 쓰이는 시간 구간을 줄이는 진단을 추가한다. 원래 두 정밀 실행의 RelTol·AbsTol을 유지하면서 MaxStep을 각각 **0.125 / 0.0625 ns**로 줄인다. 이 쌍도 원래의 수렴·정착·사건 기준으로 판정한다.
 
+### Coss 1 Ω ESR 변형의 외부 L3 사전 등록
+
+[#296의 ESR 비교 결정](https://github.com/litzio/litzsim/issues/296)에 따라 #312가 병합된 main `09e67d7`에서 [LitzSim ESR 입력](plecs/cllc-esr.litzsim)과 [PLECS ESR 입력](plecs/litzsim_296_cllc_esr.plecs)을 대조한다. 두 입력은 등록 회로의 네 1 nF Coss에 각각 직렬 1 Ω을 두고 회로의 나머지 요소·제어·초기조건을 유지한다.
+
+정착에는 Coss 소자의 저장 전압을 쓴다. LitzSim 단자값에서 같은 극성의 `1 Ω × iCoss`를 빼고, PLECS에서는 저항 안쪽의 Coss 전압을 읽는다. ZVS에는 ESR을 포함한 외부 D–S 단자 전압을 쓴다. 그 단자는 0 V·0 Ω 이상 몸체 다이오드와 병렬이므로 다이오드가 도통할 때 0 V로 구속된다. PLECS에서는 `vCoss + 1 Ω × iCoss`로 복원한다. 따라서 기존 ZVS 전압과 도통 조건을 그대로 적용할 수 있다.
+
+위 표의 관측량, 10–20 µs 창, 2.5 ns 공통 격자, 정착 한도, ZVS 조건 및 L1·L3 합격선을 그대로 적용한다. 사건은 등록 범위인 0–20 µs 내부에서 비교한다. 두 정밀 DOPRI의 수·순서·방향은 같아야 하고 시각차는 ≤0.25 ns, 관측량 차이는 L3 한도의 1/10 이내여야 한다. 기준해 대비 사다리의 사건 한도는 ≤2.5 ns다. BE·사다리꼴 각각 40/20/10/5/2.5 ns를 실행하며 h₀=10 ns, 사다리꼴 h*는 자신과 정확히 절반인 스텝이 모두 L1·L3를 통과하는 가장 큰 적용 스텝이다.
+
+시간 비교에는 같은 L3를 충족하는 DOPRI 설정 중 가장 느슨한 것을 쓴다. 제품 설정부터 확인하고, 필요하면 사전 등록된 두 정밀 설정을 느슨한 순으로 확인한다. 감사 끈 사다리꼴 h*와 PLECS의 지정 격자 RPC를 전역 측정 잠금 아래 예열 후 교대하며, 유효 표본 다섯 쌍의 중앙값을 기록한다. 사용자+커널 CPU와 벽시계의 LitzSim/PLECS 비율을 각각 보고한다. CLLC의 속도 합격선은 #296 결정 A4에 따라 소유자가 정한다.
+
 ## PLECS 회로와 실행 결과
 
 [`litzsim_296_cllc.plecs`](plecs/litzsim_296_cllc.plecs)를 PLECS Standalone의 localhost:1080에서 `plecs.load`로 열고 정밀·추가 정밀·제품 DOPRI를 `plecs.simulate`로 각각 실행했다. 모델 로드는 성공했고 세 실행은 모두 `State/source dependence in components`와 `State/source-dependence during switching`으로 중단됐다. 반환 파형이 없어 기준 수렴과 외부 L3를 판정할 수 없다.
