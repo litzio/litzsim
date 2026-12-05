@@ -1,0 +1,198 @@
+"""Collect the pre-registered CLLC DOPRI reference and LitzSim audit ladder."""
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from uuid import uuid4
+
+import numpy as np
+
+from run_comparison import HERE, REPO, RpcError, rpc, save_plecs_data
+from summarize import read_wave
+
+sys.path.insert(0, str(HERE.parent / "release-criterion"))
+from verification import METHODS, check_l1, cli_command, cli_env, cli_reply, require_stop
+
+
+STOP = 20e-6
+STEPS_NS = (40, 20, 10, 5, 2.5)
+GRID = np.arange(8001) * 2.5e-9
+GRID[-1] = STOP
+STATES = ("L1_A", "L2_A", "Lm_A", "Cr1_V", "Cr2_V", "CAh_V", "CAl_V", "CBh_V", "CBl_V")
+MODEL = HERE / "litzsim_296_cllc.plecs"
+SOURCE = REPO / "examples/reference/cllc.litzsim"
+
+
+def store(path, value):
+    path.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
+
+
+def interpolate(time, values, grid):
+    # At duplicate event times use the right row as the start of the next
+    # segment and the left row as the end of the preceding segment.
+    eps = 8 * np.spacing(STOP)
+    left = np.searchsorted(time, grid + eps, side="right") - 1
+    if np.any(left < 0) or grid[-1] > time[-1] + eps:
+        raise ValueError("waveform does not cover the registered grid")
+    right = np.minimum(left + 1, len(time) - 1)
+    between = np.abs(time[left] - grid) > eps
+    result = values[..., left].copy()
+    fraction = (grid[between] - time[left[between]]) / (time[right[between]] - time[left[between]])
+    result[..., between] += (values[..., right[between]] - result[..., between]) * fraction
+    return result
+
+
+def metrics(wave, *, terminal_voltages=False):
+    names = (*STATES, "Ibat_A")
+    values = np.asarray([wave[name] for name in names])
+    if terminal_voltages:
+        # LitzSim reports the physical part terminals, which include ESR.
+        # The PLECS capacitor probe is inside the discrete series resistor.
+        values[3:5] -= 0.6 * values[:2]
+    samples = interpolate(wave["time"], values, GRID)
+    drift = np.abs(np.diff(samples[:len(STATES), ::4000], axis=1))
+    drift_i, drift_v = drift[:3].max(), drift[3:].max()
+    primary, secondary, magnetizing = samples[:3, 4000:]
+    battery = samples[-1, 4000:]
+    time = GRID[4000:]
+    duration = time[-1] - time[0]
+
+    def rms(values):
+        return float(np.sqrt(np.trapezoid(values**2, time) / duration))
+
+    return {
+        "maxPeriodCurrentChange_A": float(drift_i),
+        "maxPeriodVoltageChange_V": float(drift_v),
+        "settled": bool(drift_i <= 0.02 and drift_v <= 0.4),
+        "primaryPeak_A": float(np.max(np.abs(primary))), "primaryRms_A": rms(primary),
+        "secondaryRms_A": rms(secondary), "magnetizingPeak_A": float(np.max(np.abs(magnetizing))),
+        "chargePower_W": float(400 * np.trapezoid(battery, time) / duration),
+    }
+
+
+def cli_events(wave):
+    time = wave["time"]
+    eps = 8 * np.spacing(STOP)
+    zvs = []
+    for half, targets in enumerate((("Al", "Bh"), ("Ah", "Bl")) * 2):
+        start = half * 5e-6
+        gate = start + 200e-9
+        gate_rows = np.flatnonzero(np.abs(time - gate) <= eps)
+        if len(gate_rows) < 2 or time[gate_rows[0]] != time[gate_rows[1]]:
+            zvs.append({"gate_s": gate, "reason": "gate left/right rows missing"})
+            continue
+        end = gate_rows[0]
+        for device in targets:
+            vds = wave[f"Vds{device}_V"]
+            conducting = wave[f"D{device.lower()}_A"] > 0
+            clamped = (np.abs(vds) <= 4e-6) & conducting
+            contact = None
+            if clamped[end]:
+                first = end
+                while first and time[first - 1] >= start - eps and clamped[first - 1]:
+                    first -= 1
+                if first and abs(time[first - 1] - time[first]) <= eps:
+                    contact = float(time[first])
+            zvs.append({"gate_s": gate, "device": device, "gateMinus_V": float(vds[end]),
+                        "gateMinusBodyOn": bool(conducting[end]), "contact_s": contact})
+
+    # Record rectifier rail transitions only when the native left/right rows
+    # actually show them. Current may be exactly zero at the reversal.
+    time_pairs = np.flatnonzero((np.diff(time) == 0) & (time[:-1] > 0) & (time[:-1] < STOP))
+    voltage = wave["Vab_V"]
+    receiver = []
+    for row in time_pairs:
+        states = [int(np.sign(v)) if abs(abs(v) - 400) <= 4e-6 else 0 for v in voltage[row:row + 2]]
+        if states[0] != states[1]:
+            receiver.append({"time_s": float(time[row]), "leftRail": states[0], "rightRail": states[1]})
+    return {"zvs": zvs, "receiverRailTransitions": receiver}
+
+
+def ladder(work, cli, methods, steps):
+    for method in methods:
+        for step in steps:
+            stem = work / f"{method}-{step:g}ns"
+            # Keep the fractional step in the filename.
+            source, wave = Path(str(stem) + ".litzsim"), Path(str(stem) + ".wave")
+            document = json.loads(SOURCE.read_text(encoding="utf-8"))
+            document["simulation"].update(integrationMethod=method, timeStep_s=step * 1e-9)
+            for name in STATES:
+                part, quantity = name.split("_")
+                document["parts"][part]["record"] = {"current" if quantity == "A" else "voltage": True}
+            store(source, document)
+            print(stem.name, "started", flush=True)
+            # The existing CLLC three-grid reference test takes about 20 minutes.
+            process = subprocess.run(cli_command(cli, source, wave, True), env=cli_env(),
+                                     capture_output=True, encoding="utf-8", check=False)
+            try:
+                reply = cli_reply(process.stdout, process.stderr, process.returncode)
+                require_stop(STOP, wave, stem.name)
+            except ValueError as error:
+                result = {"error": str(error)}
+            else:
+                data = read_wave(wave)
+                audit = reply["audit"]
+                result = {"applied_s": reply["integrationStep"]["applied_s"],
+                          "l1": check_l1("cllc", audit), **metrics(data, terminal_voltages=True),
+                          **cli_events(data),
+                          "maxCapacitorVoltageJump": audit["maxCapacitorVoltageJump"],
+                          "maxInductorCurrentJump": audit["maxInductorCurrentJump"]}
+            store(Path(str(stem) + ".json"), result)
+            print(stem.name, "error" if "error" in result else "complete", flush=True)
+
+
+def reference(work):
+    with TemporaryDirectory(dir=work) as folder:
+        name = f"{MODEL.stem}_{uuid4().hex}"
+        path = Path(folder) / (name + ".plecs")
+        model = MODEL.read_text(encoding="ascii").replace(f'Name "{MODEL.stem}"', f'Name "{name}"', 1)
+        path.write_text(model, encoding="ascii")
+        rpc("plecs.load", str(path))
+        try:
+            for label, extra in (
+                ("strict", {"RelTol": 1e-7, "AbsTol": 1e-9, "MaxStep": 2.5e-9}),
+                ("tighter", {"RelTol": 1e-9, "AbsTol": 1e-11, "MaxStep": 1.25e-9}),
+                ("product", {}),
+            ):
+                try:
+                    result = rpc("plecs.simulate", name, {"SolverOpts": {
+                        **extra, "Solver": "dopri", "OutputTimes": GRID.tolist(), "Timeout": 90,
+                        "OutputTimesOption": "specified" if label == "product" else "additional",
+                    }})
+                except RpcError as error:
+                    diagnostic = str(error).replace(name, MODEL.stem)
+                    store(work / f"{label}.json", {"error": diagnostic})
+                    print(label, diagnostic, flush=True)
+                else:
+                    save_plecs_data(work / label, result, GRID if label == "product" else None)
+                    wave = {"time": np.asarray(result["Time"]),
+                            **dict(zip((*STATES, "DAp", "DBp", "DnA", "DnB", "Dah", "Dal",
+                                        "Dbh", "Dbl", "Gpos", "Gneg", "Ibat_A"),
+                                       np.asarray(result["Values"]), strict=True))}
+                    store(work / f"{label}.json", metrics(wave))
+        finally:
+            rpc("plecs.close", name)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--work", type=Path, required=True)
+    parser.add_argument("--cli", type=Path)
+    parser.add_argument("--method", choices=METHODS)
+    parser.add_argument("--step-ns", type=float, choices=STEPS_NS, action="append")
+    args = parser.parse_args()
+    if (args.method or args.step_ns) and not args.cli:
+        parser.error("--method and --step-ns require --cli")
+    work = args.work.resolve()
+    work.mkdir(parents=True, exist_ok=True)
+    if args.cli:
+        ladder(work, args.cli.resolve(), (args.method,) if args.method else METHODS,
+               args.step_ns or STEPS_NS)
+    else:
+        reference(work)
+
+
+if __name__ == "__main__":
+    main()
