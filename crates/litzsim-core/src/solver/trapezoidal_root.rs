@@ -41,6 +41,51 @@ fn bounds(p: &[Q], lo: &Q, hi: &Q) -> (Q, Q) {
     (l, u)
 }
 
+// The reduced pencil has one common coefficient denominator. Delay
+// rational reduction until the two Horner endpoints are complete.
+struct IntegerPolynomial(Vec<num_bigint::BigInt>, num_bigint::BigInt);
+
+impl IntegerPolynomial {
+    fn new(row: &[Q]) -> Self {
+        let (coefficients, denominator) =
+            crate::solver::right_limit::series::integer_coordinates(row);
+        Self(coefficients, denominator)
+    }
+
+    fn sign(&self, u: &Q) -> std::cmp::Ordering {
+        let Some((last, rest)) = self.0.split_last() else {
+            return std::cmp::Ordering::Equal;
+        };
+        let mut power = num_bigint::BigInt::from(1);
+        let numerator = rest.iter().rev().fold(last.clone(), |v, c| {
+            power *= u.denom();
+            v * u.numer() + c * &power
+        });
+        numerator.cmp(&num_bigint::BigInt::ZERO)
+    }
+
+    fn bounds(&self, left: &Q, right: &Q) -> Bounds {
+        use num_integer::Integer;
+        let Some((last, rest)) = self.0.split_last() else {
+            return (Q::zero(), Q::zero());
+        };
+        let d = left.denom().lcm(right.denom());
+        let a = left.numer() * (&d / left.denom());
+        let b = right.numer() * (&d / right.denom());
+        let mut power = self.1.clone();
+        let mut unit = num_bigint::BigInt::from(1);
+        let (mut l, mut r) = (last.clone(), last.clone());
+        for c in rest.iter().rev() {
+            power *= &d;
+            unit *= &d;
+            let term = c * &unit;
+            l = &l * if l.is_negative() { &b } else { &a } + &term;
+            r = &r * if r.is_negative() { &a } else { &b } + term;
+        }
+        (Q::new(l, power.clone()), Q::new(r, power))
+    }
+}
+
 fn remainder(mut p: Row, modulus: &[Q]) -> Row {
     trim(&mut p);
     while p.len() >= modulus.len() {
@@ -551,12 +596,43 @@ fn event(
     {
         return multitone::event(ds, n, start, end, origin, work, frequencies);
     }
-    let frequency = frequencies.first().copied();
-    let end = q(end) - q(start);
-
     let model = Response::interpolate(ds, n, origin, work, cache)?;
+    recover_event(
+        ds,
+        n,
+        start,
+        end,
+        frequencies.first().copied(),
+        model,
+        None,
+        work,
+    )
+}
+
+fn recover_event(
+    ds: &[Device<'_>],
+    n: usize,
+    start: f64,
+    end: f64,
+    frequency: Option<f64>,
+    model: Response,
+    reduced_scale: Option<f64>,
+    work: &mut Work,
+) -> Option<Isolated> {
+    let scale = q(reduced_scale.unwrap_or(1.));
+    let end = (q(end) - q(start)) / &scale;
     let rank = model.det.iter().position(|x| !x.is_zero())?;
-    if !bounds(&model.det[rank..], &Q::zero(), &end).0.is_positive() {
+    let denominator_positive = if reduced_scale.is_some() {
+        let p = model
+            .det
+            .iter()
+            .map(super::super::reflected_coordinates::enclosure)
+            .collect::<Option<Vec<_>>>()?;
+        super::super::storage_pencil::positive(&p, float(&end).next_up())
+    } else {
+        bounds(&model.det[rank..], &Q::zero(), &end).0.is_positive()
+    };
+    if !denominator_positive {
         return None;
     }
     let phase = if let Some(f) = frequency {
@@ -604,42 +680,53 @@ fn event(
         cuts.iter()
             .map(|cut| (cut.branch, form(&|r| cut.gradient(|i| &r[i])))),
     );
-    let mut first = None;
-    let mut first_h = f64::INFINITY;
-    let mut exiting = Vec::new();
-    let mut common_upper = end.clone();
-    for (index, (j, m)) in margins.iter_mut().enumerate() {
-        while m.dc.first().is_some_and(Zero::is_zero) && m.gain[0].is_zero() {
-            m.dc.remove(0);
-            m.gain.remove(0);
-        }
-        trim(&mut m.dc);
-        trim(&mut m.gain);
-        let cell = match m.exit(&end, phase.as_ref()) {
-            Some(true) => Some((Q::zero(), end.clone())),
-            Some(false) => None,
-            None if phase.is_none() => dc_exit_cell(&m.dc, &end, work)?,
-            None => return None,
-        };
-        if let Some((lower, upper)) = cell {
-            exiting.push(index);
-            common_upper = common_upper.min(upper.clone());
-            let (mut l, mut r) = (float(&lower), float(&upper));
-            let dc: Vec<_> = m.dc.iter().map(float).collect();
-            let g: Vec<_> = m.gain.iter().map(float).collect();
-            for _ in 0..60 {
-                let h = (l + r) * 0.5;
-                let ev = |v: &[f64]| v.iter().rev().fold(0., |y, a| y * h + a);
-                let v = ev(&dc) + ev(&g) * frequency.map_or(0., |f| (TAU * (start + h) * f).sin());
-                if v > 0. { l = h } else { r = h }
+    let (index, branch, lower, common_upper, first_h, exiting) = if let Some(scale) = reduced_scale
+    {
+        isolate_reduced(&mut margins, &end, scale)?
+    } else {
+        let mut first = None;
+        let mut first_h = f64::INFINITY;
+        let mut exiting = Vec::new();
+        let mut common_upper = end.clone();
+        for (index, (j, m)) in margins.iter_mut().enumerate() {
+            while m.dc.first().is_some_and(Zero::is_zero) && m.gain[0].is_zero() {
+                m.dc.remove(0);
+                m.gain.remove(0);
             }
-            if r < first_h {
-                first_h = r;
-                first = Some((index, *j, lower));
+            trim(&mut m.dc);
+            trim(&mut m.gain);
+            let cell = match m.exit(&end, phase.as_ref()) {
+                Some(true) => Some((Q::zero(), end.clone())),
+                Some(false) => None,
+                None if phase.is_none() => dc_exit_cell(&m.dc, &end, work)?,
+                None => return None,
+            };
+            if let Some((lower, upper)) = cell {
+                exiting.push(index);
+                common_upper = common_upper.min(upper.clone());
+                let (mut l, mut r) = (float(&lower), float(&upper));
+                let dc: Vec<_> = m.dc.iter().map(float).collect();
+                let g: Vec<_> = m.gain.iter().map(float).collect();
+                for _ in 0..60 {
+                    let h = (l + r) * 0.5;
+                    let ev = |v: &[f64]| v.iter().rev().fold(0., |y, a| y * h + a);
+                    let v =
+                        ev(&dc) + ev(&g) * frequency.map_or(0., |f| (TAU * (start + h) * f).sin());
+                    if v > 0. { l = h } else { r = h }
+                }
+                if r < first_h {
+                    first_h = r;
+                    first = Some((index, *j, lower));
+                }
             }
         }
+        let (index, branch, lower) = first?;
+        (index, branch, lower, common_upper, first_h, exiting)
+    };
+    #[cfg(test)]
+    if reduced_scale.is_some() {
+        shadow::bracket(start, &scale, &lower, &common_upper);
     }
-    let (index, branch, lower) = first?;
     let m = &margins[index].1;
     let source_root = !m.gain.is_empty();
     if !source_root && phase.is_some() {
@@ -724,10 +811,23 @@ fn event(
             skipped = MIN_BISECTIONS_BEFORE_ROUNDING;
         }
     }
+    let integer_polynomial = reduced_scale.map(|_| IntegerPolynomial::new(&m.dc));
+    let integer_det = reduced_scale.map(|_| IntegerPolynomial::new(&det));
+    let integer_rounded = reduced_scale.map(|_| {
+        rounded
+            .iter()
+            .map(|p| IntegerPolynomial::new(p))
+            .collect::<Vec<_>>()
+    });
+    let sign = |u: &Q| {
+        integer_polynomial
+            .as_ref()
+            .map_or_else(|| m.sign(u, phase.as_ref()), |p| Some(p.sign(u)))
+    };
     for step in skipped..160 {
         work.rational_bisections += 1;
         let mid = (&l + &r) / q(2.);
-        match m.sign(&mid, phase.as_ref())? {
+        match sign(&mid)? {
             std::cmp::Ordering::Greater => l = mid.clone(),
             std::cmp::Ordering::Less => r = mid.clone(),
             std::cmp::Ordering::Equal => {
@@ -735,43 +835,65 @@ fn event(
                 r = mid.clone();
             }
         }
-        if step < MIN_BISECTIONS_BEFORE_ROUNDING && l != r {
+        // State rounding cells can be much narrower than the time cell.
+        // On the reduced path cheaply refine signs before testing all rows.
+        let check_rounding = if reduced_scale.is_some() {
+            step >= 48 && step % 4 == 0
+        } else {
+            step >= MIN_BISECTIONS_BEFORE_ROUNDING
+        };
+        if !check_rounding && l != r {
             continue;
         }
-        let (dl, dr) = bounds(&det, &l, &r);
+        let (dl, dr) = integer_det
+            .as_ref()
+            .map_or_else(|| bounds(&det, &l, &r), |p| p.bounds(&l, &r));
         if dl.is_zero() || dl.signum() != dr.signum() {
             continue;
         }
         // The row time and all quantities below must round from the same
         // isolated root, including an exit coincident with a reserved edge.
-        if float(&(q(start) + &l)) != float(&(q(start) + &r)) {
+        if float(&(q(start) + &l * &scale)) != float(&(q(start) + &r * &scale)) {
             continue;
         }
-        let denom = value(&det, &mid);
-        if admissible.iter().any(|p| {
-            let (a, b) = bounds(p, &l, &r);
-            if denom.is_positive() {
-                a.is_negative()
+        let point = |p: &Row| {
+            if reduced_scale.is_some() {
+                IntegerPolynomial::new(p).bounds(&mid, &mid).0
             } else {
-                b.is_positive()
+                value(p, &mid)
             }
-        }) {
+        };
+        let denom = point(&det);
+        if reduced_scale.is_none()
+            && admissible.iter().any(|p| {
+                let (a, b) = bounds(p, &l, &r);
+                if denom.is_positive() {
+                    a.is_negative()
+                } else {
+                    b.is_positive()
+                }
+            })
+        {
             continue;
         }
-        let rounds = |p: &Row| {
-            let (a, b) = bounds(p, &l, &r);
+        let rounds = |(a, b): Bounds| {
             let v = [&a / &dl, &a / &dr, &b / &dl, &b / &dr];
             let f = float(&v[0]);
             f.is_finite() && v.iter().all(|x| float(x) == f)
         };
-        if !rounded.iter().all(rounds) {
+        let rounded_state = if let Some(p) = &integer_rounded {
+            p.iter().all(|p| rounds(p.bounds(&l, &r)))
+        } else {
+            rounded.iter().all(|p| rounds(bounds(p, &l, &r)))
+        };
+        if !rounded_state {
             continue;
         }
-        let left: Row = outputs.iter().map(|p| value(p, &mid) / &denom).collect();
+        let left: Row = outputs.iter().map(|p| point(p) / &denom).collect();
         if left.iter().any(|v| !float(v).is_finite()) {
             return None;
         }
-        let t = q(start) + &mid;
+        let t = q(start) + &mid * &scale;
         let phase = if let Some(f) = frequency {
             let sin = -value(&m.dc, &mid) / value(&m.gain, &mid);
             // The sign of the quadrature must be constant on the bracket.
@@ -839,7 +961,7 @@ fn event(
         } else {
             None
         };
-        let (a, b) = (q(start) + &l, q(start) + &r);
+        let (a, b) = (q(start) + &l * &scale, q(start) + &r * &scale);
         let (mut lo, mut hi) = (float(&a), float(&b));
         if q(lo) > a {
             lo = lo.next_down()
@@ -851,7 +973,7 @@ fn event(
             lo,
             hi,
             display_time: float(&t),
-            elapsed: mid,
+            elapsed: mid * &scale,
             relative_start: None,
             sources: vec![],
             left,
@@ -900,6 +1022,123 @@ fn event(
     None
 }
 
+// The secant proposes a cell. A derivative enclosure proves transverse
+// descent in the cell after a certified prefix. Every margin must stay positive
+// through the bracket or be proved to vanish at exactly the same root.
+fn isolate_reduced(
+    margins: &mut [(usize, Margin)],
+    end: &Q,
+    scale: f64,
+) -> Option<(usize, usize, Q, Q, f64, Vec<usize>)> {
+    use crate::solver::{
+        constitutive::Scalar, cutsets::bounds::Bound, reflected_coordinates::enclosure,
+        storage_pencil::positive,
+    };
+    let enclose = |p: &[Q]| p.iter().map(enclosure).collect::<Option<Vec<_>>>();
+    let end_box = enclosure(end)?;
+    let eval = |p: &[Bound], u: Bound| p.iter().rev().fold(Bound::default(), |v, &c| v * u + c);
+    let descending = |p: &Row, lo, hi| {
+        let Some(d) = enclose(&derivative(p)) else {
+            return false;
+        };
+        let bound = eval(&d, Bound { value: hi, lo, hi });
+        bound.finite() && bound.hi < 0.
+    };
+    let mut polys = Vec::new();
+    let mut first = None;
+    for (i, (_, m)) in margins.iter_mut().enumerate() {
+        trim(&mut m.dc);
+        let k = m.dc.iter().position(|c| !c.is_zero())?;
+        m.dc.drain(..k);
+        let p = enclose(&m.dc)?;
+        let terminal = eval(&p, end_box);
+        if terminal.finite() && terminal.hi < 0. && p[0].lo > 0. {
+            let (mut lo, mut hi) = (0., end_box.lo);
+            let (mut a, mut b) = (p[0].value, terminal.value);
+            for _ in 0..48 {
+                let t = super::next_probe(lo, hi, a, b);
+                if t <= lo || t >= hi {
+                    break;
+                }
+                let y = eval(&p, Bound::raw(t)).value;
+                if y > 0. {
+                    (lo, a) = (t, y);
+                } else {
+                    (hi, b) = (t, y);
+                }
+                if (hi - lo) * scale < ROOT_TIME_TOLERANCE / 8. {
+                    break;
+                }
+            }
+            let h = lo + (hi - lo) * 0.5;
+            if first.is_none_or(|(_, prior)| h < prior) {
+                first = Some((i, h));
+            }
+        }
+        polys.push(p);
+    }
+    let (i, h) = first?;
+    let radius = ROOT_TIME_TOLERANCE / (4. * scale);
+    let (a, b) = (h - radius, h + radius);
+    let signs = |p: &[Bound]| {
+        let before = eval(p, Bound::raw(a));
+        let after = eval(p, Bound::raw(b));
+        before.finite() && after.finite() && before.lo > 0. && after.hi < 0.
+    };
+    if !(a > 0.
+        && b < end_box.lo
+        && (Bound::raw(b) + -Bound::raw(a)).hi * scale <= ROOT_TIME_TOLERANCE
+        && signs(&polys[i])
+        && positive(&polys[i], a)
+        && descending(&margins[i].1.dc, a, b))
+    {
+        return None;
+    }
+    let mut simultaneous = vec![i];
+    for (j, p) in polys.iter().enumerate().filter(|(j, _)| *j != i) {
+        if positive(p, b) {
+            continue;
+        }
+        if !(signs(p)
+            && positive(p, a)
+            && descending(&margins[j].1.dc, a, b)
+            && remainder(margins[j].1.dc.clone(), &margins[i].1.dc).is_empty())
+        {
+            return None;
+        }
+        simultaneous.push(j);
+    }
+    Some((i, margins[i].0, q(a), q(b), h, simultaneous))
+}
+
+pub(in crate::solver) fn reduced_transformer_event(
+    ds: &[Device<'_>],
+    n: usize,
+    start: f64,
+    end: f64,
+    solver: &mut TrapezoidalInstant,
+    work: &mut CommutationWork,
+    storage: &mut crate::solver::storage_pencil::Cache,
+) -> Option<Root> {
+    let isolated = work.root_search.timed(|w| {
+        let (scale, det, rows) = storage.root_response(ds, n, Sample::step(end, start))?;
+        let model = Response {
+            det,
+            rows,
+            sine: Vec::new(),
+        };
+        let root = recover_event(ds, n, start, end, None, model, Some(scale), w)?;
+        (!same_clock_time(root.root.lo, start) && !same_clock_time(root.root.hi, end))
+            .then_some(root)
+    })?;
+    work.root_reconstructions += 1;
+    let root = certify_restart(ds, n, solver, work, isolated)?;
+    #[cfg(test)]
+    shadow::compare(ds, n, start, end, &root);
+    work.reduced_roots += 1;
+    Some(root)
+}
+
 pub(in crate::solver) fn trapezoidal_event(
     ds: &[Device<'_>],
     n: usize,
@@ -944,7 +1183,7 @@ fn certify_restart(
     isolated: Isolated,
 ) -> Option<Root> {
     let Isolated {
-        mut root,
+        root,
         exit,
         simultaneous,
         controls,
@@ -1062,9 +1301,18 @@ fn certify_restart(
             return None;
         }
     }
+    Some(finish_restart(root, ds, &mode, solution))
+}
+
+fn finish_restart(
+    mut root: Root,
+    ds: &[Device],
+    mode: &[Device],
+    solution: crate::solver::right_limit::instant::Solution,
+) -> Root {
     root.branches = ds
         .iter()
-        .zip(&mode)
+        .zip(mode)
         .enumerate()
         .filter_map(|(i, (l, r))| (l.conducting != r.conducting).then_some(i))
         .collect();
@@ -1072,5 +1320,69 @@ fn certify_restart(
     root.sharing = solution.sharing;
     root.slopes = solution.slopes;
     root.winding_slopes = solution.winding_slopes;
-    Some(root)
+    root
+}
+
+#[cfg(test)]
+mod shadow {
+    use super::*;
+    use crate::{
+        circuit::Document,
+        solver::{IntegrationMethod, simulate_for_method},
+    };
+    use std::cell::Cell;
+
+    thread_local! {
+        static BRACKET: Cell<Option<(Q, Q)>> = const { Cell::new(None) };
+        static COMPARED: Cell<Option<u64>> = const { Cell::new(None) };
+    }
+
+    pub(super) fn bracket(start: f64, scale: &Q, lower: &Q, upper: &Q) {
+        if COMPARED.get().is_some() {
+            BRACKET.set(Some((q(start) + scale * lower, q(start) + scale * upper)));
+        }
+    }
+
+    pub(super) fn compare(ds: &[Device], n: usize, start: f64, end: f64, reduced: &Root) {
+        let Some(count) = COMPARED.get() else { return };
+        let (lo, hi) = BRACKET.take().unwrap();
+        let mut work = CommutationWork::default();
+        let exact = event(
+            ds,
+            n,
+            start,
+            end,
+            None,
+            &mut work.root_search,
+            &mut PencilCache::default(),
+        )
+        .expect("exact first exit from the same left history");
+        let exact = certify_restart(ds, n, &mut TrapezoidalInstant::default(), &mut work, exact)
+            .expect("exact restart including all Bernstein controls");
+        assert!(lo <= q(exact.lo) && q(exact.hi) <= hi);
+        assert!(&hi - &lo <= q(ROOT_TIME_TOLERANCE));
+        assert!((reduced.elapsed_since(None) - exact.elapsed_since(None)).abs() <= 0.5e-12);
+        assert_eq!(reduced.branches, exact.branches);
+        COMPARED.set(Some(count + 1));
+    }
+
+    #[test]
+    fn esr_first_brackets_and_right_modes_match_exact_shadow() {
+        let mut input: serde_json::Value = serde_json::from_slice(include_bytes!(
+            "../../../../docs/reviews/plecs/cllc-esr.litzsim"
+        ))
+        .unwrap();
+        input["simulation"]["timeStep_s"] = serde_json::json!(20e-9);
+        input["simulation"]["stopTime_s"] = serde_json::json!(20e-6);
+        let doc = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
+        COMPARED.set(Some(0));
+        let (_, _, _, audit) =
+            simulate_for_method(&doc, IntegrationMethod::Trapezoidal, true, |_| false).unwrap();
+        assert_eq!(COMPARED.take(), Some(8));
+        let audit = audit.unwrap().commutation;
+        assert_eq!(audit.natural_events, 8);
+        assert_eq!(audit.reduced_roots, 8);
+        assert!(audit.work.root_delegations.is_empty());
+        assert_eq!(audit.work.root_search.exact_solves, 0);
+    }
 }

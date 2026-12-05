@@ -1550,17 +1550,34 @@ impl<'a> Natural<'a> {
         origin: Option<&Root>,
         plan: &mut Plan,
     ) -> bool {
-        let Some(root) = commutation::trapezoidal_event(
-            devices,
-            size,
-            time,
-            end,
-            origin,
-            &mut self.instant_solver,
-            &mut self.work,
-            &mut self.pencil_cache,
-            &mut self.root_models,
-        ) else {
+        // An earlier witness from chronological subdivision can precede
+        // recovery at the original endpoint. Keep that exact path.
+        let reduced = (self.trapezoidal && self.reflected && origin.is_none() && end == next)
+            .then(|| {
+                commutation::reduced_transformer_event(
+                    devices,
+                    size,
+                    time,
+                    end,
+                    &mut self.instant_solver,
+                    &mut self.work,
+                    &mut self.ahead.storage_pencil,
+                )
+            })
+            .flatten();
+        let Some(root) = reduced.or_else(|| {
+            commutation::trapezoidal_event(
+                devices,
+                size,
+                time,
+                end,
+                origin,
+                &mut self.instant_solver,
+                &mut self.work,
+                &mut self.pencil_cache,
+                &mut self.root_models,
+            )
+        }) else {
             return false;
         };
         let at = root.display(next);

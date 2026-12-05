@@ -87,6 +87,7 @@ struct Mode {
     inputs: Vec<Input>,
     constraints: Vec<Row>,
     determinant: Vec<Bound>,
+    root_coefficients: std::cell::OnceCell<RootCoefficients>,
     margins: Vec<Margin>,
     a: Vec<Row>,
     z0: Vec<Row>,
@@ -98,6 +99,64 @@ struct Mode {
     reduction: Reduction,
     coordinates: Coordinates,
     permanent_cut: bool,
+}
+
+// A=M/D. At degree k, det(I+uA) uses denominator D^k.
+struct RootCoefficients {
+    determinant: Vec<BigInt>,
+    matrix: Vec<Vec<BigInt>>,
+    powers: Vec<BigInt>,
+}
+
+impl RootCoefficients {
+    fn build(a: &[Row]) -> Self {
+        let order = a.len();
+        let entries: Row = a.iter().flatten().cloned().collect();
+        let (integers, denominator) = series::integer_coordinates(&entries);
+        let matrix: Vec<_> = integers.chunks(order.max(1)).map(<[_]>::to_vec).collect();
+        let mut determinant = vec![BigInt::one()];
+        let mut powers = vec![BigInt::one()];
+        let mut adj: Vec<Vec<_>> = (0..order)
+            .map(|i| (0..order).map(|j| BigInt::from(u8::from(i == j))).collect())
+            .collect();
+        for k in 1..=order {
+            let mut product: Vec<Vec<BigInt>> = matrix
+                .iter()
+                .map(|row| {
+                    (0..order)
+                        .map(|j| {
+                            row.iter()
+                                .zip(&adj)
+                                .filter(|(c, _)| !c.is_zero())
+                                .map(|(c, r)| c * &r[j])
+                                .sum()
+                        })
+                        .collect()
+                })
+                .collect();
+            // The trace divided by k is an integer characteristic
+            // coefficient of M. No per-entry rational reduction is needed.
+            let trace: BigInt = product.iter().enumerate().map(|(i, row)| &row[i]).sum();
+            debug_assert!(trace.is_multiple_of(&BigInt::from(k)));
+            let c = trace / k;
+            for (i, row) in product.iter_mut().enumerate() {
+                for value in row.iter_mut() {
+                    *value = -std::mem::take(value);
+                }
+                row[i] += &c;
+            }
+            determinant.push(c);
+            powers.push(powers.last().unwrap() * &denominator);
+            adj = product;
+        }
+        determinant.push(BigInt::ZERO);
+        powers.push(powers.last().unwrap() * denominator);
+        Self {
+            determinant,
+            matrix,
+            powers,
+        }
+    }
 }
 
 struct Output {
@@ -253,6 +312,15 @@ impl Cache {
             .entry(key)
             .or_insert_with(|| Mode::build(ds, n, self.step).map(Rc::new));
         mode.clone()
+    }
+
+    pub(super) fn root_response(
+        &mut self,
+        ds: &[Device],
+        n: usize,
+        sample: Sample,
+    ) -> Option<(f64, Row, Vec<Row>)> {
+        self.mode(ds, n, sample)?.root_response(ds, sample)
     }
 
     pub(super) fn step(&mut self, ds: &[Device], sample: Sample, n: usize) -> Option<Step> {
@@ -594,6 +662,7 @@ impl Mode {
             inputs,
             constraints,
             determinant,
+            root_coefficients: Default::default(),
             margins,
             a,
             z0,
@@ -606,6 +675,95 @@ impl Mode {
             coordinates,
             permanent_cut,
         })
+    }
+
+    fn root_response(&self, ds: &[Device], sample: Sample) -> Option<(f64, Row, Vec<Row>)> {
+        if !self.permanent_cut
+            || !self.coordinates.keeps_history(ds, None)
+            || !self
+                .reduction
+                .keeps_dc_history(ds, sample.interval_start, None)
+            || sample.h.next_up() / self.scale > 1.
+        {
+            return None;
+        }
+        let input = self
+            .inputs
+            .iter()
+            .map(|i| i.exact(ds, None))
+            .collect::<Option<Row>>()?;
+        if self.constraints.iter().any(|r| !dot(r, &input).is_zero()) {
+            return None;
+        }
+        // The same homogeneous response as the outward sweep, with
+        // exact coefficients for the exit equality and reconstruction.
+        let coefficients = self
+            .root_coefficients
+            .get_or_init(|| RootCoefficients::build(&self.a));
+        let RootCoefficients {
+            determinant,
+            matrix,
+            powers,
+        } = coefficients;
+        let order = matrix.len();
+        let base: Row = self
+            .z0
+            .iter()
+            .chain(&self.z1)
+            .map(|r| dot(r, &input))
+            .collect();
+        let (base, state_denominator) = series::integer_coordinates(&base);
+        let (b0, b1) = base.split_at(order);
+        // The numerator of z uses denominator S*D^k at order k.
+        let mut z = vec![b0.to_vec()];
+        for k in 1..=order {
+            let next = matrix
+                .iter()
+                .enumerate()
+                .map(|(i, row)| {
+                    let feedback: BigInt = row
+                        .iter()
+                        .zip(&z[k - 1])
+                        .filter(|(c, _)| !c.is_zero())
+                        .map(|(c, x)| c * x)
+                        .sum();
+                    &determinant[k] * &b0[i] + &determinant[k - 1] * &powers[1] * &b1[i] - feedback
+                })
+                .collect();
+            z.push(next);
+        }
+        let (input, denominator) = series::integer_coordinates(&input);
+        let mut rows = vec![Vec::with_capacity(self.outputs.len()); order + 2];
+        for out in &self.outputs {
+            let (a, b) = out.direct.split_at(input.len());
+            let direct = |r: &[BigInt]| {
+                r.iter()
+                    .zip(&input)
+                    .filter(|(c, _)| !c.is_zero())
+                    .map(|(c, x)| c * x)
+                    .sum::<BigInt>()
+            };
+            let direct_denominator = &denominator * &out.direct_denominator;
+            let feedback_denominator = &state_denominator * &out.feedback_denominator;
+            let common = direct_denominator.lcm(&feedback_denominator);
+            let direct_scale = &common / direct_denominator;
+            let (a, b) = (direct(a) * &direct_scale, direct(b) * direct_scale);
+            let feedback_scale = &common / feedback_denominator;
+            for (k, row) in rows.iter_mut().enumerate() {
+                let mut numerator = &determinant[k] * &a;
+                if k > 0 {
+                    let gain: BigInt = out.feedback.iter().map(|(i, c)| &z[k - 1][*i] * c).sum();
+                    numerator += (&determinant[k - 1] * &b - gain * &feedback_scale) * &powers[1];
+                }
+                row.push(Q::new(numerator, &common * &powers[k]));
+            }
+        }
+        let det = determinant
+            .iter()
+            .zip(powers)
+            .map(|(c, d)| Q::new(c.clone(), d.clone()))
+            .collect();
+        Some((self.scale, det, rows))
     }
 
     fn point(&self, h: f64) -> Option<Point> {
@@ -826,7 +984,7 @@ impl Mode {
     }
 }
 
-fn positive(p: &[Bound], end: f64) -> bool {
+pub(super) fn positive(p: &[Bound], end: f64) -> bool {
     let h = Bound {
         value: end,
         lo: 0.,
