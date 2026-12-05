@@ -79,7 +79,8 @@ description: Orchestrate several LitzSim GitHub issues end to end by planning wa
 ## 3. 작업자 실행
 
 - 이슈마다 새 Paseo worktree를 `baseBranch: "origin/main"`에서 branch-off로 만든다(로컬 `main`은 낡았을 수 있다). 브랜치 이름은 기존 관례대로 `feat/…`, `fix/…`, `docs/…`를 쓴다. 병합 직후의 worktree를 재사용하지 않는다. 선행 PR의 head에서 갈라 미리 시작시키는 것은 선행 PR이 승인돼 병합 검증 중일 때만 하고, 지시문 첫 문단에 선행 PR 번호와 "선행 PR이 병합되면 origin/main을 merge한 뒤 PR을 만든다. 30분이 지나도 병합되지 않으면 보고한다"를 넣는다.
-- 지시문에 그 이슈의 **로컬 검사 명령**을 적는다. Rust 기본은 `cargo build --release`와 `cargo test --release` 전체이며, 웹 화면이 생기면 그 패키지의 빌드·시험 명령을 더한다. 해석기·소자 모델을 바꾸면 이에 더해 [Rust 재구축](../../../docs/rebuild.md)의 기준과 같은 조건의 비교 실행을 적는다. 각 worktree는 자기 빌드 출력(`target/` 등)을 쓴다(다른 checkout의 빌드 폴더를 공유하지 않는다).
+- 지시문에 그 이슈의 **수정 전 재현과 표적 인수 시험 명령**을 적는다. 작업자는 자기 worktree 출력으로 필요한 빌드·시험을 실행한다. 전체 Release 빌드·시험은 병합 전 `pr-verify`에서 맡는다.
+- 해석기·소자 모델을 바꾸는 작업자에게 [해석기 회귀 검증](../../../docs/reviews/release-criterion/README.md)의 `main_baseline`, `byte_diff`, `bench_4pt`와 실제 기준 SHA를 지정한다. 같은 입력의 파형·전환 추적 바이트 대조, L1 감사, 대표 4점 비용을 확인한다. 파형이 바뀌면 관측량 한도로 판정하고 해석 결과를 바꾸는 PR에서 PLECS L3를 확인한다. 공유 PC의 측정 단계가 다른 측정·빌드와 겹치지 않도록 배정과 시작을 조절한다. 전체 35점 측정과 공개 기준 표 갱신은 이정표에서 한다. [검증 단계 소유자 결정](https://github.com/litzio/litzsim/issues/163#issuecomment-7428060358)
 - 지시문에 적는 사실 전제(이미 되는 동작, 지원하는 결선, 검사가 쓰는 예제 파일)는 코드나 문서로 확인한 뒤 쓴다. 확인하지 않은 전제는 "확인 필요"로 표시한다.
 - 작업자는 쓰기와 네트워크가 가능한 모드로 만든다. 지시문은 파일 쓰기 도구로 파일에 쓰고, 공통 규칙은 띄울 때마다 [worker-prompt.md](references/worker-prompt.md)의 블록을 그 파일에서 읽어 그대로 붙인다. 줄이거나 고친 세션 사본을 돌려쓰지 않는다. 공통 규칙이 모자라거나 길면 worker-prompt.md를 고치는 PR을 낸다.
 - **작업자 한 명은 PR 하나만 맡는다.** PR이 병합되면 그 작업자의 일은 끝난다. 같은 작업자에게 이어서 맡기는 것은 같은 PR의 리뷰 지적 반영, 충돌 해결, 병합 검증 실패 수정, 한 이슈를 나눈 바로 다음 조각일 때만 한다. 이어서 맡기기 전에 컨텍스트 사용량(`get_agent_status`의 `contextWindowUsedTokens`)을 확인하고 절반을 넘었으면 새 작업자로 바꾼다.
@@ -117,6 +118,7 @@ description: Orchestrate several LitzSim GitHub issues end to end by planning wa
 - 붙이는 기준(위험 PR): 해석기·소자 모델·적분·PFC 축약 방정식, `*.litzsim` 규격과 직렬화·저장 경로, 단자·네트·프로브 극성과 편집 연산(공통 코어), 실행 스냅샷(`runs/`)과 재현성, 대용량 파형 저장·요약(피크 보존), 배포물 구성(설치 파일·런타임 동봉), 파일 삭제·이동이 있는 탐색기 동작. 작은 UI·문구·테스트만·문서만의 수정은 오케스트레이터 확인으로 대신한다.
 - 리뷰어는 구현에 참여하지 않은 새 agent이고, 프롬프트는 [reviewer-prompt.md](references/reviewer-prompt.md)를 쓴다. 이 PR에서 특히 위험한 지점을 중점 확인 항목으로 구체적으로 적는다.
 - 리뷰어는 구현자의 worktree를 같이 쓰며 별도 빌드 출력(예: `CARGO_TARGET_DIR=target-review`)을 쓴다. 리뷰어가 도는 동안 구현자에게 수정·push를 맡기지 않는다.
+- 표적 재현과 반례 탐색에 필요한 빌드를 한 번 실행한다. 파형이나 감사 근거를 다시 볼 때는 `byte_diff --cases`로 대상 입력을 고른다. 전체 시험은 6절의 `pr-verify`에서 실행한다.
 - 리뷰 중 구현자가 head를 바꾸면 리뷰어에게 최종 head 기준으로 판정하라고 알린다.
 - APPROVE 뒤 구현자가 main을 merge하면서 해석기·코어 경로의 충돌을 풀었으면, 같은 리뷰어에게 merge 커밋만 확인 범위로 다시 보게 한다(PR #85). 표시 문자열·캡처만 바뀌었으면 오케스트레이터 확인으로 대신하고 그 판단을 병합 기록에 쓴다.
 - 해석기 사건 시각(적분 격자, PWM 에지, 제어 샘플, 스위치 전환, 종료 시각)이 바뀌는 PR은 리뷰어에게 종료 시각을 사건 경계와 ±1 ULP로 흔든 실행과 기록 설정(저장 간격, 출력 기록)을 바꾼 실행의 결과·진단이 같은지 보게 한다. PR #84·#85·#87에서 매번 이 경계에서 결함이 나왔다.
