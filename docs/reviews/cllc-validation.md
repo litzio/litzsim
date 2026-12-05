@@ -32,6 +32,8 @@
 
 전원 직렬 저항과 충전 링크 모두 정밀 DOPRI에서 기준해를 제공하지 못했고, 영교차 간격 축소 후에도 저장 전압 불연속 진단이 남았다. 세 번째 비교 입력은 **400 V 이상 링크를 유지하고 네 Coss 각각에 직렬 ESR 1 Ω**만 추가한다. 이 저항이 전원에 대한 저장 전압의 직접 제약과 스위칭 시 커패시터 자체의 직접 단락을 모두 제거한다. `R×Coss`는 1 ns로 데드타임의 0.5%이고 자유 구간의 초기 추정 저항 전압은 소자당 약 8.7 V로 400 V의 약 2.2%다. 유한 ESR의 영향은 양쪽 회로에 동일하게 적용하고, 기존과 같은 ZVS·정류 범주인지는 실행에서 확인한다. 정착에는 ESR을 뺀 저장 전압을, ZVS에는 외부 스위치 단자 전압을 쓴다.
 
+2 mF 링크의 초기 구간을 LitzSim에서도 확인한 뒤, PLECS에서 국소 보간에 쓰이는 시간 구간을 줄이는 진단을 추가한다. 원래 두 정밀 실행의 RelTol·AbsTol을 유지하면서 MaxStep을 각각 **0.125 / 0.0625 ns**로 줄인다. 이 쌍도 원래의 수렴·정착·사건 기준으로 판정한다.
+
 ## PLECS 회로와 실행 결과
 
 [`litzsim_296_cllc.plecs`](plecs/litzsim_296_cllc.plecs)를 PLECS Standalone의 localhost:1080에서 `plecs.load`로 열고 정밀·추가 정밀·제품 DOPRI를 `plecs.simulate`로 각각 실행했다. 모델 로드는 성공했고 세 실행은 모두 `State/source dependence in components`와 `State/source-dependence during switching`으로 중단됐다. 반환 파형이 없어 기준 수렴과 외부 L3를 판정할 수 없다.
