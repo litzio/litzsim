@@ -1966,7 +1966,13 @@ impl<'a> Natural<'a> {
         if let (Frozen::Strict, Some(reduced)) = (&result, &reduced) {
             // The reduced short hides which parallel path carries the current.
             self.scratch.clone_from_slice(devices);
-            rectifiers::restore(&mut self.scratch, reduced, &groups, &mut system.rhs, &[]);
+            rectifiers::restore(
+                &mut self.scratch,
+                reduced,
+                &groups,
+                &mut system.rhs,
+                std::iter::empty(),
+            );
             let kept = devices.iter().zip(&self.scratch).all(|(d, s)| {
                 d.conducting == s.conducting
                     && switch_sign(s).is_none_or(|sign| {

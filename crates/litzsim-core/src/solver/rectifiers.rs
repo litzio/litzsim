@@ -191,18 +191,18 @@ pub(super) fn reduce<'a>(devices: &[Device<'a>], groups: &[Group]) -> Vec<Device
     reduced
 }
 
-pub(super) fn restore(
+pub(super) fn restore<'a>(
     devices: &mut [Device<'_>],
     reduced: &[Device<'_>],
     groups: &[Group],
     x: &mut [f64],
-    derivatives: &[super::right_limit::Row],
+    derivatives: impl Iterator<Item = &'a super::right_limit::Row> + Clone,
 ) {
     for (device, solved) in devices.iter_mut().zip(reduced) {
         device.conducting = solved.conducting;
     }
     for group in groups {
-        group.restore(devices, reduced, x, derivatives);
+        group.restore(devices, reduced, x, derivatives.clone());
     }
 }
 
@@ -306,12 +306,12 @@ impl Group {
         }
     }
 
-    fn restore(
+    fn restore<'a>(
         &self,
         devices: &mut [Device<'_>],
         reduced: &[Device<'_>],
         x: &mut [f64],
-        derivatives: &[super::right_limit::Row],
+        derivatives: impl Iterator<Item = &'a super::right_limit::Row> + Clone,
     ) {
         let first = &self.0[0];
         let representative = &reduced[first.device];
@@ -326,7 +326,6 @@ impl Group {
         // the instantaneous total is still the current distributed to ports.
         use num_traits::{Signed, Zero};
         let direction = derivatives
-            .iter()
             .map(|x| &x[representative.branch()])
             .find(|i| !i.is_zero())
             .map_or(total, |i| {

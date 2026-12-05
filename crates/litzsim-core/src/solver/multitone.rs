@@ -7,6 +7,7 @@ use crate::solver::right_limit::series::integer_coordinates;
 use crate::solver::{dependent::Reduction, rectifiers, tie_cut};
 use num_bigint::BigInt;
 use num_integer::Integer;
+use std::collections::VecDeque;
 
 type Polynomial = Row;
 type Form = Vec<Polynomial>;
@@ -99,10 +100,14 @@ pub(in crate::solver) struct AcceptedRows<'a> {
 /// Prepared interpolation rows for a constant coefficient matrix. Stored
 /// histories remain in the RHS and never enter the equality key.
 #[derive(Default)]
-pub(in crate::solver) struct PencilCache(Vec<InterpolationPoint>);
+pub(in crate::solver) struct PencilCache(VecDeque<ModePoints>);
+
+struct ModePoints {
+    first_coefficients: Vec<Row>,
+    points: Vec<Option<InterpolationPoint>>,
+}
 
 struct InterpolationPoint {
-    point: (usize, usize),
     coefficients: Vec<Row>,
     weights: Row,
     basis_weights: Vec<BigInt>,
@@ -180,21 +185,55 @@ impl InterpolationSum {
 }
 
 impl PencilCache {
-    fn point(
-        &mut self,
-        matrix: &[Row],
-        k: usize,
-        count: usize,
-        work: &mut Work,
-    ) -> Option<&InterpolationPoint> {
-        let n = matrix.len();
-        let key = (k, count);
-        if let Some(i) = self.0.iter().position(|p| {
-            p.point == key
-                && p.coefficients.len() == n
-                && p.coefficients.iter().zip(matrix).all(|(a, b)| a == &b[..n])
+    fn mode(&mut self, first: &[Row], count: usize) -> &mut ModePoints {
+        const MAX_MODES: usize = 8;
+        const MAX_POINTS: usize = 80;
+        // Different labels can stamp the same pencil, for example when a
+        // driven branch's old conducting flag does not change its rows.
+        // Group by the first point's coefficients and validate every hit.
+        let mode = if let Some(pos) = self.0.iter().position(|m| {
+            m.points.len() == count && same_coefficients(&m.first_coefficients, first)
         }) {
-            return Some(&self.0[i]);
+            self.0.remove(pos).unwrap()
+        } else {
+            while self.0.len() == MAX_MODES
+                || count + self.0.iter().map(|m| m.points.len()).sum::<usize>() > MAX_POINTS
+            {
+                self.0.pop_front();
+            }
+            ModePoints {
+                first_coefficients: first
+                    .iter()
+                    .map(|row| row[..first.len()].to_vec())
+                    .collect(),
+                points: (0..count).map(|_| None).collect(),
+            }
+        };
+        self.0.push_back(mode);
+        self.0.back_mut().unwrap()
+    }
+}
+
+fn same_coefficients(stored: &[Row], matrix: &[Row]) -> bool {
+    stored.len() == matrix.len()
+        && stored
+            .iter()
+            .zip(matrix)
+            .all(|(a, b)| a == &b[..matrix.len()])
+}
+
+impl ModePoints {
+    fn point(&mut self, matrix: &[Row], k: usize, work: &mut Work) -> Option<&InterpolationPoint> {
+        let n = matrix.len();
+        let count = self.points.len();
+        let slot = &mut self.points[k - 1];
+        // Mode and interpolation index only select the slot. The exact
+        // coefficient comparison also covers changes in differentiated rows.
+        if slot
+            .as_ref()
+            .is_some_and(|p| same_coefficients(&p.coefficients, matrix))
+        {
+            return slot.as_ref();
         }
         work.determinants += 1;
         let determinant = departure::determinant(matrix.to_vec());
@@ -227,7 +266,6 @@ impl PencilCache {
         let (adjugate, adjugate_denominator) = integer_coordinates(&adjugate);
         let mut adjugate = adjugate.into_iter();
         let entry = InterpolationPoint {
-            point: key,
             coefficients: matrix.iter().map(|row| row[..n].to_vec()).collect(),
             weights: weights.iter().map(|w| w * &determinant).collect(),
             basis_weights,
@@ -243,11 +281,8 @@ impl PencilCache {
                 .collect(),
             denominator: adjugate_denominator * basis_denominator,
         };
-        if self.0.len() == 24 {
-            self.0.remove(0);
-        }
-        self.0.push(entry);
-        self.0.last()
+        *slot = Some(entry);
+        slot.as_ref()
     }
 }
 
@@ -268,7 +303,7 @@ impl Pencil {
         tones: &[Tone],
         origin: Option<&Root>,
         work: &mut Work,
-        mut cache: Option<&mut PencilCache>,
+        cache: Option<&mut PencilCache>,
         columns_needed: Option<&[bool]>,
         deltas: &[StartDelta],
     ) -> Option<Self> {
@@ -287,6 +322,8 @@ impl Pencil {
                 denominator: BigInt::one(),
             })
             .collect();
+        let mut cache = cache.filter(|_| n <= 64);
+        let mut cached_mode = None;
         for k in 1..=count {
             let sample = Sample::step(k as f64, 0.);
             work.pencil_assemblies += 1;
@@ -318,13 +355,12 @@ impl Pencil {
             if differentiated {
                 reduction.forcing(ds, &mut matrix, |_| Q::zero(), -1.);
             }
-            let point = if n <= 64 {
-                cache
-                    .as_deref_mut()
-                    .and_then(|cache| cache.point(&matrix, k, count, work))
-            } else {
-                None
-            };
+            if k == 1 {
+                cached_mode = cache.take().map(|cache| cache.mode(&matrix, count));
+            }
+            let point = cached_mode
+                .as_deref_mut()
+                .and_then(|mode| mode.point(&matrix, k, work));
             let weights;
             let weights = if let Some(point) = point {
                 &point.weights
@@ -1862,7 +1898,7 @@ mod tests {
             rows[0][2] = q(rhs);
             rows[1][0] = q(coefficient);
             let expected = solve(rows.clone()).unwrap();
-            let point = cache.point(&rows, 1, 3, &mut work).unwrap();
+            let point = cache.mode(&rows, 3).point(&rows, 1, &mut work).unwrap();
             let rhs = [rows[0][2].clone(), rows[1][2].clone()];
             let (coordinates, denominator) = integer_coordinates(&rhs);
             let mut sum = InterpolationSum {

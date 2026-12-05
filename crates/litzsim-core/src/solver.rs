@@ -825,7 +825,13 @@ fn solve_selected(
         0,
         event,
     )?;
-    rectifiers::restore(devices, &reduced, &groups, &mut system.rhs, &derivatives);
+    rectifiers::restore(
+        devices,
+        &reduced,
+        &groups,
+        &mut system.rhs,
+        derivatives.iter(),
+    );
     Ok(())
 }
 
@@ -2102,7 +2108,7 @@ fn solve_sample(
             &mut search,
         )
         .map(|series| {
-            rectifiers::restore(devices, &reduced, &groups, &mut system.rhs, &series);
+            rectifiers::restore(devices, &reduced, &groups, &mut system.rhs, series.iter());
         })
     };
     system.rectifiers = Some(groups);
@@ -2117,7 +2123,7 @@ fn solve_fixed(
     rectifiers: &[rectifiers::Group],
     physical: Option<&[Device<'_>]>,
     search: &mut audit::Search<'_>,
-) -> Result<Vec<right_limit::Row>, Error> {
+) -> Result<right_limit::Series, Error> {
     // Endpoint coordinates belong to one solve, including when the exact
     // search follows a positive trial at the same gate edge.
     system.exact_endpoints.clear();
@@ -2278,7 +2284,7 @@ fn solve_fixed(
             }
             search.outcome(SearchOutcome::StrictMargins);
             search.accept_f64(devices, sample, system, false);
-            return Ok(Vec::new());
+            return Ok(right_limit::Series::default());
         }
         // Inside the tie band a binary64 sign is only a candidate. Passivity
         // fixes the recorded values; the exact rows of this mode must still
@@ -2312,7 +2318,7 @@ fn solve_fixed(
             }
             search.outcome(SearchOutcome::UniqueStep);
             search.accept_f64(devices, sample, system, true);
-            return Ok(Vec::new());
+            return Ok(right_limit::Series::default());
         }
         mna_candidate = true;
         break;
@@ -2342,7 +2348,7 @@ fn solve_fixed(
                     system.exact = true;
                     system.sharing.clear();
                     search.accept_tie_cut(devices, sample, rows, &system.rhs, ties);
-                    return Ok(Vec::new());
+                    return Ok(right_limit::Series::default());
                 }
                 audit::TieCut::Unsupported
             }

@@ -155,6 +155,8 @@ fn step_tie_transfer_uses_current_history_and_coefficient_rows() {
                 panic!("the blocked bridge should have an admissible zero-current tie");
             };
             assert!(margin(&devices[tie], &a[0]).is_zero());
+            let a: Vec<_> = a.iter().cloned().collect();
+            let b: Vec<_> = b.iter().cloned().collect();
             assert_eq!(a, b);
             if let Some((old_h, old_state, old)) = last {
                 assert_eq!(a == old, (h, state) == (old_h, old_state));
@@ -998,7 +1000,7 @@ fn instant_tie_recertifies_the_neighbor_when_source_polarity_changes() {
             let (actual, labels, visits) = solve(mode_search::Seed::Neighbor(&hint));
             assert_eq!(labels, conducting);
             assert_eq!(labels, original_labels);
-            assert_eq!(actual, reference);
+            assert!(actual.iter().eq(reference.iter()));
             if time == 25e-6 {
                 assert!(visits < original_visits);
             }

@@ -1,4 +1,3 @@
-use super::right_limit::Row;
 use super::{Device, Kind, switch_sign};
 use num_traits::{Signed, Zero};
 
@@ -14,7 +13,7 @@ pub(super) enum Potential {
 
 pub(super) fn representative(
     devices: &[Device<'_>],
-    x: &[Row],
+    x: &super::right_limit::Series,
     nodes: usize,
     omitted: &[usize],
 ) -> Potential {
@@ -30,9 +29,9 @@ pub(super) fn representative(
         let p = d.p.unwrap_or(nodes);
         let n = d.n.unwrap_or(nodes);
         if let Some(sign) = switch_sign(d) {
-            if x.iter().all(|r| r[d.branch()].is_zero()) {
+            if x.zero_column(d.branch()) {
                 let (a, k) = if sign > 0.0 { (p, n) } else { (n, p) };
-                let tight = x.iter().all(|r| {
+                let tight = x.all_zero(|r| {
                     let voltage = |i: usize| {
                         if i == nodes {
                             num_rational::BigRational::zero()
@@ -122,7 +121,7 @@ pub(super) fn representative(
         if (0..nodes).any(|i| selected[index(i)] && !omitted.contains(&i)) {
             unique = false;
         }
-        for row in x {
+        for row in x.iter() {
             let gradient: num_rational::BigRational = (0..nodes)
                 .filter(|&i| selected[index(i)] && !omitted.contains(&i))
                 .map(|i| &row[i])

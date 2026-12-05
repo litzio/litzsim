@@ -747,7 +747,7 @@ fn exact_solution(
             slopes.push(value);
         }
     }
-    rectifiers::restore(devices, &reduced, &groups, &mut system.rhs, &series);
+    rectifiers::restore(devices, &reduced, &groups, &mut system.rhs, series.iter());
     Ok(Solution {
         winding_slopes: if crate::solver::cutsets::requires_coordinates(devices, n) {
             crate::solver::cutsets::Cuts::build(devices, n).slopes(devices, y)?
