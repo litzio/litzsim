@@ -15,6 +15,7 @@ mod potential;
 mod preview;
 mod rectifiers;
 mod reduced;
+mod reflected_coordinates;
 mod right_limit;
 mod tie_cut;
 mod transformer;
@@ -218,6 +219,7 @@ fn simulate_kernel(
     let mut control = Control::compile(document, &connections, &signal_probes)?;
     let (mut devices, size, mut clocks) =
         assemble(document, &connections, &signal_probes, control.as_ref())?;
+    let sensor_devices = sensor_device_count(&devices);
     let trapezoidal = method == IntegrationMethod::Trapezoidal;
     if trapezoidal {
         for d in &mut devices {
@@ -384,7 +386,8 @@ fn simulate_kernel(
         if time == 0.0
             && let Some(control) = &mut control
         {
-            let read = |id: &str, quantity| sense(&devices, &system.rhs, id, quantity);
+            let read =
+                |id: &str, quantity| sense(&devices[..sensor_devices], &system.rhs, id, quantity);
             for &(id, _, _) in &initial_pending {
                 control.preserve_pwm_inputs(id);
             }
@@ -491,7 +494,7 @@ fn simulate_kernel(
         if time != 0.0
             && let Some(control) = &mut control
         {
-            let read = |id: &str, quantity| sense(&devices, x, id, quantity);
+            let read = |id: &str, quantity| sense(&devices[..sensor_devices], x, id, quantity);
             for &(id, index, _) in &sampled_clocks {
                 if clocks[index].cycle_starts_at(time) {
                     control.preserve_pwm_inputs(id);
@@ -815,12 +818,20 @@ fn solve_selected(
     let mut reduced = rectifiers::reduce(devices, &groups);
     system.exact_endpoints.clear();
     system.winding_solution = None;
+    let mut search = audit::Search::new(audit.as_mut(), phase);
+    if event.is_some()
+        && groups.is_empty()
+        && has_transformer(devices)
+        && system.try_reflected_step(devices, limit, event, &mut search)
+    {
+        return Ok(());
+    }
     let derivatives = mode_search::select(
         &mut reduced,
         system,
         limit,
         &groups,
-        &mut audit::Search::new(audit.as_mut(), phase),
+        &mut search,
         mode_search::Seed::Current,
         0,
         event,
@@ -1021,6 +1032,7 @@ fn read_for_devices<'a>(
     devices: &'a [Device<'_>],
     x: &'a [f64],
 ) -> impl Fn(&str, RecordQuantity) -> f64 + 'a {
+    let devices = &devices[..sensor_device_count(devices)];
     move |id, quantity| sense(devices, x, id, quantity)
 }
 
@@ -1092,6 +1104,8 @@ const NONLINEAR_SUBDIVISIONS: usize = 4;
 
 struct EdgeSearch<'a> {
     control: Control<'a>,
+    has_electrical_sensors: bool,
+    sensor_devices: usize,
     devices: Vec<Device<'a>>,
     system: System,
     differences: Vec<f64>,
@@ -1102,6 +1116,8 @@ impl<'a> EdgeSearch<'a> {
     fn new(control: &Control<'a>, devices: &[Device<'a>], size: usize, step: f64) -> Self {
         Self {
             control: control.clone(),
+            has_electrical_sensors: control.has_electrical_sensors(),
+            sensor_devices: sensor_device_count(devices),
             devices: devices.to_vec(),
             system: System {
                 comparator_trial: true,
@@ -1122,7 +1138,7 @@ impl<'a> EdgeSearch<'a> {
         audit: &mut Option<audit::Collector>,
     ) -> Result<(), Error> {
         self.control.reset_trial(control);
-        if has_transformer(devices) && !control.has_electrical_sensors() {
+        if !self.has_electrical_sensors {
             // An independent command can be located without imposing a
             // trial endpoint beyond an unprocessed physical commutation.
             return self.control.trial_differences(
@@ -1140,7 +1156,14 @@ impl<'a> EdgeSearch<'a> {
         self.control.trial_differences(
             time,
             time - start.time,
-            read_for_devices(&self.devices, &self.system.rhs),
+            |id, quantity| {
+                sense(
+                    &self.devices[..self.sensor_devices],
+                    &self.system.rhs,
+                    id,
+                    quantity,
+                )
+            },
             &mut self.differences,
         )
     }
@@ -1358,13 +1381,12 @@ fn update_resistances(
     Ok(changed)
 }
 
+fn sensor_device_count(devices: &[Device<'_>]) -> usize {
+    devices.partition_point(|d| d.transformer().is_none())
+}
+
 fn sense(devices: &[Device<'_>], x: &[f64], id: &str, quantity: RecordQuantity) -> f64 {
-    let end = if has_transformer(devices) {
-        devices.partition_point(|d| d.transformer().is_none())
-    } else {
-        devices.len()
-    };
-    let index = devices[..end]
+    let index = devices
         .binary_search_by_key(&id, |device| device.id)
         .expect("sensor has an electrical device");
     devices[index].signal(quantity, x)
@@ -2129,6 +2151,12 @@ fn solve_fixed(
     system.exact_endpoints.clear();
     system.winding_solution = None;
     if has_transformer(devices) {
+        if !turned_on
+            && system.prepared.is_none()
+            && system.try_reflected_step(devices, sample, None, search)
+        {
+            return Ok(right_limit::Series::default());
+        }
         return mode_search::select(
             devices,
             system,
@@ -2596,6 +2624,7 @@ struct System {
     prepared: Option<right_limit::Prepared>,
     instant_series: Option<right_limit::Cache>,
     reflected_steps: right_limit::Cache,
+    reflected_coordinates: reflected_coordinates::Cache,
     remainder_rows: Option<commutation::RemainderRows>,
     /// The last accepted solve took its values from the exact rows.
     exact: bool,
@@ -2605,6 +2634,44 @@ struct System {
 }
 
 impl System {
+    fn try_reflected_step(
+        &mut self,
+        devices: &[Device<'_>],
+        sample: Sample,
+        origin: Option<&commutation::Root>,
+        search: &mut audit::Search<'_>,
+    ) -> bool {
+        if sample.h <= 0. {
+            return false;
+        }
+        search.choices(devices);
+        search.f64_iteration();
+        let Some(step) =
+            self.reflected_coordinates
+                .step(devices, sample, self.rhs.len(), origin, search)
+        else {
+            return false;
+        };
+        #[cfg(test)]
+        right_limit::instant::comparison::check_reflected_step(
+            devices,
+            self.rhs.len(),
+            sample,
+            origin,
+            &step,
+        );
+        self.rhs = step.values;
+        self.winding_solution = Some(step.windings);
+        self.exact_endpoints = step.storage;
+        self.original_rows = step.rows;
+        self.sharing.clear();
+        self.exact = false;
+        search.ties(0);
+        search.outcome(SearchOutcome::StrictMargins);
+        search.accept_f64(devices, sample, self, false);
+        true
+    }
+
     fn solve_mode(
         &mut self,
         devices: &[Device],
@@ -2773,6 +2840,7 @@ impl System {
             tie_cuts: Default::default(),
             instant_series: None,
             reflected_steps: Default::default(),
+            reflected_coordinates: Default::default(),
             remainder_rows: None,
             exact: false,
             matrix: vec![vec![0.0; size]; size],

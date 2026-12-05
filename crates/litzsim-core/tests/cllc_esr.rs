@@ -65,3 +65,57 @@ fn cllc_esr_certifies_simultaneous_rail_contact() {
         );
     }
 }
+
+#[test]
+fn cllc_esr_asymmetries_keep_two_physical_contacts() {
+    let original = include_bytes!("commutation_circuits/cllc-esr.litzsim");
+    for (parameter, value, first) in [
+        ("esr_ohm", 1.00001, "VdsBh_V"),
+        ("esr_ohm", 1.01, "VdsBh_V"),
+        ("capacitance_F", 1.01e-9, "VdsAl_V"),
+    ] {
+        let mut input: serde_json::Value = serde_json::from_slice(original).unwrap();
+        input["parts"]["CBh"]["parameters"][parameter] = value.into();
+        let doc = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
+        let (wave, _, _, audit) =
+            simulate_for_method(&doc, IntegrationMethod::Trapezoidal, true, |_| false)
+                .unwrap_or_else(|error| panic!("CBh {parameter}={value}: {error}"));
+        let time = |channel| {
+            let column = wave
+                .channels()
+                .iter()
+                .position(|c| c.name == channel)
+                .unwrap();
+            wave.rows().find(|r| r[column] == 0.).unwrap()[0]
+        };
+        let other = if first == "VdsAl_V" {
+            "VdsBh_V"
+        } else {
+            "VdsAl_V"
+        };
+        assert!(time(first) < time(other), "CBh {parameter}={value}");
+        let audit = audit.unwrap();
+        assert_eq!(audit.commutation.natural_events, 2);
+        assert_eq!(audit.commutation.changed_branches, 2);
+        assert!(audit.commutation.unresolved_intervals.is_empty());
+        assert_eq!(audit.commutation.unverified_endpoints, 0);
+        assert!(audit.commutation.conducting_current.minimum.unwrap().value >= 0.);
+        assert!(audit.commutation.blocking_voltage.minimum.unwrap().value >= 0.);
+        assert!(
+            audit
+                .max_capacitor_voltage_jump
+                .is_none_or(|jump| jump.value == 0.)
+        );
+        assert!(
+            audit
+                .max_inductor_current_jump
+                .is_none_or(|jump| jump.value == 0.)
+        );
+        assert_eq!(audit.linear_residual.unmeasured_rows, 0);
+        assert!(audit.linear_residual.maximum.unwrap().eta <= 1e-12);
+        let natural = audit.event_step_residual.unwrap().natural;
+        assert_eq!(natural.violations, 0);
+        assert_eq!(natural.rows.unmeasured_rows, 0);
+        assert!(natural.rows.maximum.unwrap().eta <= 1e-12);
+    }
+}

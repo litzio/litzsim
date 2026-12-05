@@ -6,17 +6,12 @@ from pathlib import Path
 import numpy as np
 
 from run_cllc import STEPS_NS, STOP, store
+from event_clusters import clusters, compare_clusters
 
 
 SCALES = {"primaryPeak_A": 20, "primaryRms_A": 20, "secondaryRms_A": 20,
           "magnetizingPeak_A": 20, "chargePower_W": 4000}
 MAX_EDGE_BRACKET_S = 1e-15
-EVENT_FIELDS = (
-    ("zvs", ("gate_s", "device"), "contact_s"),
-    ("receiverRailTransitions", ("leftRail", "rightRail"), "time_s"),
-)
-
-
 def reference_events(path):
     with np.load(path) as source:
         time, values = source["time"], source["values"]
@@ -59,18 +54,15 @@ def reference_events(path):
 
 
 def event_sequence(solution):
-    events = sorted(
-        (entry[coordinate], (key, *(entry[label] for label in labels)))
-        for key, labels, coordinate in EVENT_FIELDS
-        for entry in solution[key]
-        if entry.get(coordinate) is not None
-    )
-    groups = []
-    for time, label in events:
-        if not groups or time - groups[-1][0] > MAX_EDGE_BRACKET_S:
-            groups.append((time, []))
-        groups[-1][1].append(label)
-    return [sorted(labels) for _, labels in groups]
+    contacts = [(entry["contact_s"], {("body", entry["device"]): 1})
+                for entry in solution["zvs"] if entry["contact_s"] is not None]
+    rails = []
+    for entry in solution["receiverRailTransitions"]:
+        left, right = entry["leftRail"], entry["rightRail"]
+        changes = {("receiver", rail): int(right == rail)
+                   for rail in (-1, 1) if (left == rail) != (right == rail)}
+        rails.append((entry["time_s"], changes))
+    return clusters(contacts + rails)
 
 
 def score(actual, reference, fraction=1):
@@ -79,24 +71,14 @@ def score(actual, reference, fraction=1):
     errors = {name: abs(actual[name] - reference[name]) /
               (0.01 * max(abs(reference[name]), scale if abs(reference[name]) < 0.01 * scale else 0))
               for name, scale in SCALES.items()}
-    event_errors = []
-    matched = event_sequence(actual) == event_sequence(reference)
-    for key, labels, coordinate in EVENT_FIELDS:
-        a, b = actual[key], reference[key]
-        if len(a) != len(b):
-            matched = False
-            continue
-        for left, right in zip(a, b):
-            if (any(left.get(label) != right.get(label) for label in labels)
-                    or left.get(coordinate) is None or right.get(coordinate) is None):
-                matched = False
-                continue
-            event_errors.append(abs(left[coordinate] - right[coordinate]) * 1e9)
+    matched, event_error = compare_clusters(event_sequence(actual), event_sequence(reference))
+    matched &= [(e["gate_s"], e["device"]) for e in actual["zvs"]] == [
+        (e["gate_s"], e["device"]) for e in reference["zvs"]]
     zvs = len(actual["zvs"]) == 8 and all(
         entry.get("contact_s") is not None and entry.get("gateMinusBodyOn")
         and abs(entry["gateMinus_V"]) <= 4e-6 for entry in actual["zvs"]
     )
-    max_event_ns = max(event_errors, default=None)
+    max_event_ns = None if event_error is None else event_error * 1e9
     passed = (actual["settled"] and actual["chargePower_W"] > 0 and matched and zvs
               and max_event_ns is not None and max_event_ns <= 2.5 * fraction
               and max(errors.values()) <= fraction and actual.get("l1", {"passed": True})["passed"])
