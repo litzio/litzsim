@@ -29,7 +29,7 @@ fn archived_examples_keep_their_data_and_have_canonical_bytes() {
         assert_eq!(saved, reopened.to_bytes());
         let version_one = std::str::from_utf8(&saved)
             .unwrap()
-            .replacen(r#""version": 6"#, r#""version": 1"#, 1)
+            .replacen(r#""version": 7"#, r#""version": 1"#, 1)
             .replace(",\n    \"integrationMethod\": \"trapezoidal\"", "");
         if !before_mirror.is_empty() {
             assert_eq!(revision(version_one.as_bytes()), before_mirror);
@@ -53,6 +53,10 @@ fn archived_examples_keep_their_data_and_have_canonical_bytes() {
         let error = Document::from_bytes(version_five.as_bytes()).unwrap_err();
         assert_eq!(error.target_id.as_deref(), Some("version"));
         assert!(error.message.contains("unsupported circuit version: 5"));
+        let version_six = version_one.replacen(r#""version": 1"#, r#""version": 6"#, 1);
+        let error = Document::from_bytes(version_six.as_bytes()).unwrap_err();
+        assert_eq!(error.target_id.as_deref(), Some("version"));
+        assert!(error.message.contains("unsupported circuit version: 6"));
         let mut source: Value = serde_json::from_slice(bytes).unwrap();
         source["simulation"]["integrationMethod"] = json!("trapezoidal");
         let mut canonical: Value = serde_json::from_slice(&saved).unwrap();
@@ -86,6 +90,53 @@ fn archived_examples_keep_their_data_and_have_canonical_bytes() {
     assert_eq!(
         json!(with_stride)["simulation"]["outputStep_s"],
         json!(4e-7)
+    );
+}
+
+#[test]
+fn transformer_document_requires_positive_ratio_and_fixed_pins() {
+    let mut document: Value = serde_json::from_slice(include_bytes!(
+        "../../../../examples/ideal-transformer.litzsim"
+    ))
+    .unwrap();
+    let read = |document: &Value| Document::from_bytes(&serde_json::to_vec(document).unwrap());
+
+    for invalid in [json!(0), json!(-1), json!("1"), Value::Null] {
+        document["parts"]["T1"]["parameters"]["turnsRatio"] = invalid;
+        let error = read(&document).unwrap_err();
+        assert_eq!(error.target_id.as_deref(), Some("T1"));
+        assert!(error.message.contains("turnsRatio"));
+    }
+    document["parts"]["T1"]["parameters"] = json!({});
+    assert!(
+        read(&document)
+            .unwrap_err()
+            .message
+            .contains("missing parameter: turnsRatio")
+    );
+    document["parts"]["T1"]["parameters"] = json!({"turnsRatio": 2, "polarity": -1});
+    assert!(
+        read(&document)
+            .unwrap_err()
+            .message
+            .contains("unknown parameter: polarity")
+    );
+    document["parts"]["T1"]["parameters"] = json!({"turnsRatio": 2});
+    document["parts"]["T1"]["record"] = json!({"voltage": true});
+    assert!(
+        read(&document)
+            .unwrap_err()
+            .message
+            .contains("does not support waveform recording")
+    );
+    document["parts"]["T1"]
+        .as_object_mut()
+        .unwrap()
+        .remove("record");
+    document["nets"]["primary"][1] = json!("T1.p");
+    assert_eq!(
+        read(&document).unwrap_err().target_id.as_deref(),
+        Some("T1.p")
     );
 }
 
@@ -553,7 +604,7 @@ fn label_text_changes_connections_while_part_rename_preserves_them() {
         .document;
     assert_eq!(before.inspect().label_warnings.len(), 2);
     assert_eq!(
-        crate::layout::layout(&before).label_counts,
+        crate::layout::layout(&before).unwrap().label_counts,
         BTreeMap::from([("LABEL1", 1), ("LABEL2", 1)])
     );
     let set_text = Operation::SetParameter {
@@ -566,7 +617,9 @@ fn label_text_changes_connections_while_part_rename_preserves_them() {
     assert!(joined.receipt.nets.is_empty());
     assert!(joined.document.inspect().label_warnings.is_empty());
     assert_eq!(
-        crate::layout::layout(&joined.document).label_counts,
+        crate::layout::layout(&joined.document)
+            .unwrap()
+            .label_counts,
         BTreeMap::from([("LABEL1", 2), ("LABEL2", 2)])
     );
     let rename = Operation::Rename {
@@ -891,8 +944,8 @@ fn feedback_parts_round_trip_through_save_layout_and_undo() {
     assert_eq!(opened.document, edited.document);
     assert_eq!(opened.revision, edited.receipt.after_revision);
     assert_eq!(
-        json!(crate::layout::layout(&opened.document)),
-        json!(crate::layout::layout(&edited.document)),
+        json!(crate::layout::layout(&opened.document).unwrap()),
+        json!(crate::layout::layout(&edited.document).unwrap()),
     );
     let restored = undo(&opened.document, &opened.revision, &revision, &original).unwrap();
     assert_eq!(restored.document.to_bytes(), original.to_bytes());
@@ -923,7 +976,7 @@ fn comparator_gate_round_trips_as_v5_through_edit_save_and_reopen() {
     save(&path, &edited, SaveMode::New).unwrap();
     let reopened = open(&path).unwrap().document;
     assert_eq!(reopened, edited);
-    let drawing = crate::layout::layout(&reopened);
+    let drawing = crate::layout::layout(&reopened).unwrap();
     let gate = &drawing.pins["Q1.g"];
     assert_eq!(gate.signal_direction, Some("input"));
     assert_eq!(gate.net_id, drawing.pins["CMP1.out"].net_id);
@@ -1328,7 +1381,7 @@ fn rename_updates_every_reference_round_trips_and_names_the_channel() {
     );
     assert_eq!(edited.document.layout_bend("Q_high.d"), Some([0, 1]));
 
-    let drawn = crate::layout::layout(&edited.document);
+    let drawn = crate::layout::layout(&edited.document).unwrap();
     assert!(drawn.labels.iter().any(|label| label.text == "Vout"));
     assert!(
         drawn

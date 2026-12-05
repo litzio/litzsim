@@ -42,6 +42,128 @@ impl Drop for TestDirectory {
 }
 
 #[test]
+fn transformer_file_runs_measures_and_round_trips_through_save() {
+    let folder = TestDirectory::new("transformer");
+    let file = "transformer.litzsim";
+    let source = include_bytes!("../../../examples/ideal-transformer.litzsim");
+    let path = folder.0.join(file);
+    std::fs::write(&path, source).unwrap();
+    let inspected = folder.run(&["inspect", file, "--json"], true);
+    let layout = folder.run(&["layout", file, "--json"], false);
+    assert_eq!(layout["error"]["code"], "unsupportedLayout");
+    assert_eq!(layout["error"]["targetId"], "T1");
+    assert_eq!(std::fs::read(&path).unwrap(), source);
+
+    let wave = "transformer.litzwave";
+    folder.run(&["run", file, wave], true);
+    let stats = folder.run(
+        &[
+            "measure",
+            wave,
+            "--channel",
+            "VM1_V",
+            "--channel",
+            "AM1_A",
+            "--from",
+            "0",
+            "--to",
+            "4e-6",
+        ],
+        true,
+    );
+    assert!((stats["channels"][0]["average"].as_f64().unwrap() - 8.0).abs() < 1e-12);
+    assert!((stats["channels"][1]["average"].as_f64().unwrap() - 4.0).abs() < 1e-12);
+
+    let ops = folder.0.join("ops.json");
+    let apply = || {
+        folder.run(
+            &[
+                "apply",
+                file,
+                "--expect",
+                inspected["revision"].as_str().unwrap(),
+                "--ops",
+                "ops.json",
+            ],
+            true,
+        )
+    };
+    std::fs::write(
+        &ops,
+        br#"[{"op":"setParameter","id":"T1","key":"turnsRatio","value":1.5},
+        {"op":"rotate","id":"T1"},{"op":"mirror","id":"T1","axis":"horizontal"}]"#,
+    )
+    .unwrap();
+    let saved = apply();
+    let reopened = folder.run(&["inspect", file, "--json"], true);
+    assert_eq!(reopened["document"], saved["document"]);
+    assert_eq!(reopened["pinNets"], inspected["pinNets"]);
+    assert_eq!(
+        reopened["document"]["parts"]["T1"]["parameters"]["turnsRatio"],
+        1.5
+    );
+    assert_eq!(reopened["document"]["layout"]["T1"]["rotation"], 90);
+    assert_eq!(reopened["document"]["layout"]["T1"]["mirror"], "horizontal");
+
+    let mut unsupported = reopened["document"].clone();
+    unsupported["parts"]["V1"]["parameters"]["internalResistance_ohm"] = json!(0);
+    std::fs::write(path, unsupported.to_string()).unwrap();
+    let rejected = folder.run(&["run", file, "unsupported.litzwave"], false);
+    assert_eq!(rejected["error"]["code"], "invalidCircuit");
+    assert_eq!(rejected["error"]["targetId"], "T1");
+    assert!(
+        rejected["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("p1/n1: ideal voltage source V1 is directly in parallel")
+    );
+    assert!(!folder.0.join("unsupported.litzwave").exists());
+}
+
+#[test]
+fn transformer_tap_cli_reports_non_unique_circulation() {
+    let folder = TestDirectory::new("transformer-tap");
+    let file = "tap.litzsim";
+    let mut circuit = json!({
+        "version": 7,
+        "parts": {
+            "A_drive": {"type":"dc","parameters":{"voltage_V":1,"internalResistance_ohm":1}},
+            "P_drive": {"type":"dc","parameters":{"voltage_V":-2,"internalResistance_ohm":1}},
+            "G": {"type":"ground","parameters":{}},
+            "Tap": {"type":"ammeter","parameters":{}},
+            "Primary": {"type":"ammeter","parameters":{}},
+            "PrimaryV": {"type":"voltmeter","parameters":{}},
+            "SecondaryV": {"type":"voltmeter","parameters":{}},
+            "D1": {"type":"diode","parameters":{}},
+            "D2": {"type":"diode","parameters":{}},
+            "T1": {"type":"idealTransformer","parameters":{"turnsRatio":1}}
+        },
+        "nets": {
+            "a": ["A_drive.p","Tap.p","D2.k"],
+            "p": ["P_drive.p","Primary.p"],
+            "dot1": ["Primary.n","PrimaryV.p","T1.p1"],
+            "x": ["Tap.n","SecondaryV.p","D1.a","T1.p2"],
+            "g": ["G.ref","A_drive.n","P_drive.n","PrimaryV.n","SecondaryV.n",
+                "D1.k","D2.a","T1.n1","T1.n2"]
+        },
+        "layout": {},
+        "simulation": {"timeStep_s":1e-6,"stopTime_s":4e-6}
+    });
+    for method in ["backwardEuler", "trapezoidal"] {
+        circuit["simulation"]["integrationMethod"] = method.into();
+        std::fs::write(folder.0.join(file), circuit.to_string()).unwrap();
+        let rejected = folder.run(&["run", file, "tap.litzwave"], false);
+        assert_eq!(rejected["error"]["code"], "nonUniqueCircuit");
+        assert_eq!(rejected["error"]["targetId"], "T1");
+        let message = rejected["error"]["message"].as_str().unwrap();
+        for evidence in ["at 0 s", "T1", "Tap", "D1", "D2"] {
+            assert!(message.contains(evidence), "{method}: {message}");
+        }
+        assert!(!folder.0.join("tap.litzwave").exists());
+    }
+}
+
+#[test]
 fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
     let folder = TestDirectory::new("edit-help");
     for (args, usage, detail) in [
@@ -770,6 +892,24 @@ fn serves_json_lines_until_stdin_closes() {
     assert_eq!(reopened["document"], blank["document"]);
     assert_eq!(request(check, true), reopened);
 
+    // The editor inspects the file, then requires a drawing before opening a sheet.
+    let transformer_dir = TestDirectory::new("transformer-layout");
+    let transformer = transformer_dir.0.join("transformer.litzsim");
+    let bytes = include_bytes!("../../../examples/ideal-transformer.litzsim");
+    std::fs::write(&transformer, bytes).unwrap();
+    let transformer_opened = request(json!({"op": "inspect", "file": transformer}), true);
+    let rejected = request(
+        json!({"op": "layout", "document": transformer_opened["document"]}),
+        false,
+    );
+    assert_eq!(rejected["error"]["code"], "unsupportedLayout");
+    assert_eq!(rejected["error"]["targetId"], "T1");
+    assert_eq!(
+        request(json!({"op": "inspect", "file": transformer}), true),
+        transformer_opened
+    );
+    assert_eq!(std::fs::read(transformer).unwrap(), bytes);
+
     #[cfg(windows)]
     {
         use litzsim_core::circuit::REPLACE_RETRY_DELAYS;
@@ -934,7 +1074,7 @@ fn file_commands_round_trip_and_reject_failed_batches() {
     assert_eq!(stored["revision"], after);
     assert_eq!(stored["diskRevision"], edited["diskRevision"]);
     assert_eq!(stored["document"]["layout"]["Q1"]["mirror"], "horizontal");
-    assert_eq!(stored["document"]["version"], 6);
+    assert_eq!(stored["document"]["version"], 7);
     assert_eq!(
         stored["document"]["simulation"]["integrationMethod"],
         "backwardEuler"

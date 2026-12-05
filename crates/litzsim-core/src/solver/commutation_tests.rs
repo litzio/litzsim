@@ -51,16 +51,16 @@ fn circuit(input: Value, run: impl FnOnce(&mut [Device<'_>], usize)) {
     let connections = doc.circuit().connections();
     let probes = signal_probes(&doc, &connections);
     let control = Control::compile(&doc, &connections, &probes).unwrap();
-    let (mut devices, n, _) = assemble(&doc, &connections, &probes, control.as_ref(), &[]).unwrap();
+    let (mut devices, n, _) = assemble(&doc, &connections, &probes, control.as_ref()).unwrap();
     run(&mut devices, n);
 }
 
 #[test]
 fn transformer_zero_current_clamp_cannot_certify_a_step_across_the_minimum() {
-    use super::super::{IdealTransformer, audit, tie_cut};
+    use super::super::{audit, tie_cut};
 
     let input = json!({
-        "version":6, "layout":{},
+        "version":7, "layout":{},
         "simulation":{"timeStep_s":1e-6,"stopTime_s":750.5e-6},
         "parts":{
             "G":{"type":"ground","parameters":{}},
@@ -69,31 +69,22 @@ fn transformer_zero_current_clamp_cannot_certify_a_step_across_the_minimum() {
             "Rail":{"type":"dc","parameters":{"voltage_V":-100.}},
             "Load":{"type":"resistor","parameters":{"resistance_ohm":1.}},
             "Upper":{"type":"diode","parameters":{}},
-            "Lower":{"type":"diode","parameters":{}}
+            "Lower":{"type":"diode","parameters":{}},
+            "T1":{"type":"idealTransformer","parameters":{"turnsRatio":1.}}
         },
         "nets":{
-            "g":["G.ref","Offset.n","Rail.n","Upper.k"],
+            "g":["G.ref","Offset.n","Rail.n","Upper.k","T1.n1"],
             "offset":["Offset.p","Sine.n"],
-            "primary":["Sine.p"],
-            "secondary":["Load.p","Lower.k","Upper.a"],
-            "return":["Load.n"],
+            "primary":["Sine.p","T1.p1"],
+            "secondary":["Load.p","Lower.k","Upper.a","T1.p2"],
+            "return":["Load.n","T1.n2"],
             "rail":["Rail.p","Lower.a"]
         }
     });
     let doc = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
     let connections = doc.circuit().connections();
-    let (mut devices, size, _) = assemble(
-        &doc,
-        &connections,
-        &signal_probes(&doc, &connections),
-        None,
-        &[IdealTransformer {
-            id: "T1",
-            terminals: ["Sine.p", "Offset.n", "Load.p", "Load.n"],
-            ratio: 1.,
-        }],
-    )
-    .unwrap();
+    let (mut devices, size, _) =
+        assemble(&doc, &connections, &signal_probes(&doc, &connections), None).unwrap();
     let upper = devices.iter().position(|d| d.id == "Upper").unwrap();
     devices[upper].conducting = true;
     let (start, end) = (749.5e-6, 750.5e-6);
@@ -579,7 +570,7 @@ fn adjacent_ticks_can_enclose_exits_with_disjoint_blocking_conditions() {
     // 1 V peak, two 10-ohm loads from H to s and from s to L.
     let h = 1.0_f64.next_down();
     let l = h.next_down().next_down();
-    let input = json!({"version":6,"layout":{},"simulation":{"timeStep_s":1e-8,"stopTime_s":101.0},
+    let input = json!({"version":7,"layout":{},"simulation":{"timeStep_s":1e-8,"stopTime_s":101.0},
         "parts":{
             "G":{"type":"ground","parameters":{}},
             "S":{"type":"sine","parameters":{"frequency_Hz":1000000,"amplitude_V":1}},

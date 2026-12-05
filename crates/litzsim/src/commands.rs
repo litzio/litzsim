@@ -47,7 +47,9 @@ pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
         }
         [cmd, file, flag] if cmd == "layout" && flag == "--json" => {
             let opened = circuit::open(Path::new(file)).map_err(core_error)?;
-            return Ok(success(litzsim_core::layout::layout(&opened.document)));
+            return Ok(success(
+                litzsim_core::layout::layout(&opened.document).map_err(core_error)?,
+            ));
         }
         [cmd, file, out, options @ ..] if cmd == "run" => {
             return run(Path::new(file), Path::new(out), audit_option(options)?);
@@ -393,7 +395,7 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
             let before = required(request.expected_before, "expectedBefore")?;
             let previous = document(required(request.previous, "previous")?)?;
             let undone = circuit::undo(&current, after, before, &previous).map_err(core_error)?;
-            let layout = litzsim_core::layout::layout(&undone.document);
+            let layout = litzsim_core::layout::layout(&undone.document).map_err(core_error)?;
             Ok(
                 json!({ "ok": true, "document": undone.document, "receipt": undone.receipt, "layout": layout }),
             )
@@ -401,9 +403,13 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
         "layout" => match (request.file, request.document) {
             (Some(file), None) => {
                 let opened = circuit::open(&file).map_err(core_error)?;
-                Ok(success(litzsim_core::layout::layout(&opened.document)))
+                Ok(success(
+                    litzsim_core::layout::layout(&opened.document).map_err(core_error)?,
+                ))
             }
-            (None, Some(raw)) => Ok(success(litzsim_core::layout::layout(&document(raw)?))),
+            (None, Some(raw)) => Ok(success(
+                litzsim_core::layout::layout(&document(raw)?).map_err(core_error)?,
+            )),
             _ => Err(request_error("layout requires either file or document")),
         },
         "librarySymbols" => {
@@ -420,7 +426,7 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
                     }],
                 )
                 .map_err(core_error)?;
-                let layout = litzsim_core::layout::layout(&edited.document);
+                let layout = litzsim_core::layout::layout(&edited.document).map_err(core_error)?;
                 let labels: Vec<_> = layout
                     .labels
                     .iter()
@@ -489,7 +495,7 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
 
 fn apply_reply(document: &Document, expected: &str, ops: &[Operation]) -> Result<Value, Value> {
     let edited = circuit::apply(document, expected, ops).map_err(core_error)?;
-    let layout = litzsim_core::layout::layout(&edited.document);
+    let layout = litzsim_core::layout::layout(&edited.document).map_err(core_error)?;
     Ok(
         json!({ "ok": true, "document": edited.document, "receipt": edited.receipt, "layout": layout }),
     )

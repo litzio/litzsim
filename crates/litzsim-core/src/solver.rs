@@ -30,6 +30,7 @@ pub use preview::{SourcePreview, source_preview};
 use crate::circuit::{
     Connections, Document, Error, Part, PinKind, Record, RecordQuantity, part_definition,
 };
+use crate::circuit::{TRANSFORMER_KIND, TRANSFORMER_PINS, TURNS_RATIO};
 use crate::waves::{Channel, Waveform};
 use constitutive::{Impedance, Storage, Variable};
 use control::{Control, GateSource};
@@ -136,7 +137,7 @@ pub fn warnings(document: &Document) -> Vec<Warning> {
             control.as_ref(),
         )
         .0;
-        assemble(document, &connections, &probes, control.as_ref(), &[])
+        assemble(document, &connections, &probes, control.as_ref())
             .map(|assembled| (assembled, step))
     });
     match assembled {
@@ -185,7 +186,6 @@ pub fn simulate_with_audit(
     simulate_kernel(
         document,
         document.circuit().simulation.integration_method,
-        &[],
         audit_enabled,
         should_stop,
     )
@@ -204,46 +204,20 @@ pub fn simulate_for_method(
     audit_enabled: bool,
     should_stop: impl FnMut(f64) -> bool,
 ) -> Result<(Waveform, Vec<Warning>, IntegrationStep, Option<Audit>), Error> {
-    simulate_kernel(document, method, &[], audit_enabled, should_stop)
-}
-
-/// Internal fixture input. Nodes are identified by already connected terminals.
-#[doc(hidden)]
-pub struct IdealTransformer<'a> {
-    pub id: &'a str,
-    pub terminals: [&'a str; 4],
-    pub ratio: f64,
-}
-
-#[cfg(feature = "reference-comparison")]
-#[doc(hidden)]
-pub fn simulate_with_transformers(
-    document: &Document,
-    method: IntegrationMethod,
-    transformers: &[IdealTransformer<'_>],
-    audit_enabled: bool,
-    should_stop: impl FnMut(f64) -> bool,
-) -> Result<(Waveform, Vec<Warning>, IntegrationStep, Option<Audit>), Error> {
-    simulate_kernel(document, method, transformers, audit_enabled, should_stop)
+    simulate_kernel(document, method, audit_enabled, should_stop)
 }
 
 fn simulate_kernel(
     document: &Document,
     method: IntegrationMethod,
-    transformers: &[IdealTransformer<'_>],
     audit_enabled: bool,
     mut should_stop: impl FnMut(f64) -> bool,
 ) -> Result<(Waveform, Vec<Warning>, IntegrationStep, Option<Audit>), Error> {
     let connections = document.circuit().connections();
     let signal_probes = signal_probes(document, &connections);
     let mut control = Control::compile(document, &connections, &signal_probes)?;
-    let (mut devices, size, mut clocks) = assemble(
-        document,
-        &connections,
-        &signal_probes,
-        control.as_ref(),
-        transformers,
-    )?;
+    let (mut devices, size, mut clocks) =
+        assemble(document, &connections, &signal_probes, control.as_ref())?;
     let trapezoidal = method == IntegrationMethod::Trapezoidal;
     if trapezoidal {
         for d in &mut devices {
@@ -368,7 +342,7 @@ fn simulate_kernel(
         .filter(|control| !control.comparator_outputs().is_empty())
         .map(|control| EdgeSearch::new(control, &devices, size, step));
     let mut natural = natural::Natural::new(&devices, size, trapezoidal, step, audit.is_some());
-    if !transformers.is_empty() {
+    if has_transformer(&devices) {
         update_drives(&mut devices, &clocks, Sample::step(0.0, 0.0));
         cutsets::initialize(&mut devices, size)?;
     }
@@ -1750,7 +1724,6 @@ fn assemble<'a>(
     connections: &Connections<'a>,
     signal_probes: &BTreeMap<&str, &str>,
     control: Option<&Control<'a>>,
-    transformers: &[IdealTransformer<'a>],
 ) -> Result<(Vec<Device<'a>>, usize, Vec<Clock<'a>>), Error> {
     check_probe_reference(document, signal_probes)?;
     let circuit = document.circuit();
@@ -1819,7 +1792,7 @@ fn assemble<'a>(
         }
     }
     for (id, part) in &circuit.parts {
-        if matches!(part.kind.as_str(), "ground" | "label")
+        if matches!(part.kind.as_str(), "ground" | "label" | TRANSFORMER_KIND)
             || signal_probes.contains_key(id.as_str())
         {
             continue;
@@ -1881,30 +1854,15 @@ fn assemble<'a>(
             conducting: false,
         });
     }
-    for t in transformers {
-        if !t.ratio.is_finite() || t.ratio <= 0.0 {
-            return Err(Error::invalid(
-                t.id,
-                "Ideal transformer n must be finite and positive",
-            ));
+    // Preserve branch order and keep two-ports after the single-port devices.
+    for (id, part) in &circuit.parts {
+        if part.kind != TRANSFORMER_KIND {
+            continue;
         }
-        let mut ports = [None; 4];
-        for ((node, terminal), pin) in ports
-            .iter_mut()
-            .zip(t.terminals)
-            .zip(["p1", "n1", "p2", "n2"])
-        {
-            *node = connections
-                .net_of(terminal)
-                .and_then(|net| nodes.get(net).copied())
-                .ok_or_else(|| {
-                    Error::invalid(
-                        t.id,
-                        format!("{}.{pin}: unconnected transformer pin ({terminal})", t.id),
-                    )
-                })?;
-        }
-        let [p, n, p2, n2] = ports;
+        let [p, n, p2, n2] = TRANSFORMER_PINS.map(|pin| pin_node(id.as_str(), pin));
+        let ratio = part.parameters[TURNS_RATIO]
+            .as_f64()
+            .expect("validated ratio");
         for (pin, a, b) in [("p1/n1", p, n), ("p2/n2", p2, n2)] {
             if let Some(source) = devices.iter().find(|d| {
                 matches!(d.kind, Kind::Dc(_) | Kind::Sine(..))
@@ -1912,10 +1870,10 @@ fn assemble<'a>(
                     && ((d.p, d.n) == (a, b) || (d.p, d.n) == (b, a))
             }) {
                 return Err(Error::invalid(
-                    t.id,
+                    id,
                     format!(
                         "{} {pin}: ideal voltage source {} is directly in parallel",
-                        t.id, source.id
+                        id, source.id
                     ),
                 ));
             }
@@ -1923,12 +1881,8 @@ fn assemble<'a>(
         let branch = size;
         size += 2;
         devices.push(Device {
-            id: t.id,
-            kind: Kind::IdealTransformer {
-                p2,
-                n2,
-                ratio: t.ratio,
-            },
+            id,
+            kind: Kind::IdealTransformer { p2, n2, ratio },
             p,
             n,
             branch: Some(branch),
@@ -2552,7 +2506,7 @@ fn diagnose_constraint(devices: &[Device<'_>], column: usize, sample: Sample) ->
 }
 
 fn has_transformer(devices: &[Device<'_>]) -> bool {
-    // Assembly appends all internal two-ports after the document devices.
+    // Assembly appends all two-ports after the other devices.
     devices.last().is_some_and(|d| d.transformer().is_some())
 }
 

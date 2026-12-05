@@ -1,0 +1,26 @@
+{
+  "version": 7,
+  "parts": {
+    "AM1": {"type": "ammeter", "parameters": {}},
+    "GND": {"type": "ground", "parameters": {}},
+    "R1": {"type": "resistor", "parameters": {"resistance_ohm": 2}},
+    "T1": {"type": "idealTransformer", "parameters": {"turnsRatio": 2}},
+    "V1": {"type": "dc", "parameters": {"voltage_V": 18, "internalResistance_ohm": 1}},
+    "VM1": {"type": "voltmeter", "parameters": {}}
+  },
+  "nets": {
+    "primary": ["V1.p", "T1.p1"],
+    "secondary": ["T1.p2", "AM1.p", "VM1.p"],
+    "load": ["AM1.n", "R1.p"],
+    "return": ["V1.n", "T1.n1", "T1.n2", "R1.n", "VM1.n", "GND.ref"]
+  },
+  "layout": {
+    "AM1": {"x": 7, "y": 1},
+    "GND": {"x": 2, "y": 5},
+    "R1": {"x": 9, "y": 2, "rotation": 90},
+    "T1": {"x": 4, "y": 2},
+    "V1": {"x": 2, "y": 2},
+    "VM1": {"x": 11, "y": 2}
+  },
+  "simulation": {"timeStep_s": 0.000001, "stopTime_s": 0.000004}
+}
