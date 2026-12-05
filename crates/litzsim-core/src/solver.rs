@@ -2118,6 +2118,10 @@ fn solve_fixed(
     physical: Option<&[Device<'_>]>,
     search: &mut audit::Search<'_>,
 ) -> Result<Vec<right_limit::Row>, Error> {
+    // Endpoint coordinates belong to one solve, including when the exact
+    // search follows a positive trial at the same gate edge.
+    system.exact_endpoints.clear();
+    system.winding_solution = None;
     if has_transformer(devices) {
         return mode_search::select(
             devices,
@@ -2131,8 +2135,6 @@ fn solve_fixed(
         );
     }
     search.choices(devices);
-    system.exact_endpoints.clear();
-    system.winding_solution = None;
     let confirmed = std::mem::take(&mut system.confirmed);
     let seeded = std::mem::take(&mut system.seeded);
     system.exact = false;
