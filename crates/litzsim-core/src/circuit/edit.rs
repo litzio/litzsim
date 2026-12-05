@@ -1,6 +1,6 @@
 use super::{
     Circuit, Document, Error, IntegrationMethod, Mirror, Part, Placement, RecordQuantity, Sum,
-    part_definition, sum,
+    numeric_parameter, part_definition, sum,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -476,13 +476,8 @@ impl Circuit {
                     revised.parameters.insert(key.clone(), value.clone());
                     self.validate_part_clock(id, &revised)?;
                     value.clone()
-                } else if let Some(value) = value.as_f64().filter(|value| value.is_finite()) {
-                    value.into()
                 } else {
-                    return Err(Error::invalid(
-                        id,
-                        format!("invalid value for parameter: {key}"),
-                    ));
+                    numeric_parameter(id, &part.kind, key, value)?.into()
                 };
                 self.parts
                     .get_mut(id)

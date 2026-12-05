@@ -1,7 +1,7 @@
 // Run after `cargo build --release`: node --test plugin
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -147,6 +147,90 @@ test("creating blank and bundled circuits returns a saved revision and never rep
   }
 });
 
+test("every example survives the editor's inspect, layout, save and reopen requests", async () => {
+  const folder = mkdtempSync(path.join(tmpdir(), "litzsim-example-save-"));
+  try {
+    const examples = path.join(root, "examples");
+    for (const name of readdirSync(examples, { recursive: true }).filter(name => name.endsWith(".litzsim"))) {
+      const file = path.join(folder, path.basename(name));
+      copyFileSync(path.join(examples, name), file);
+      const opened = await call("inspect", { file });
+      assert.equal((await call("layout", { document: opened.document })).revision, opened.revision, name);
+      await call("save", { file, document: opened.document, expectedDiskRevision: opened.diskRevision });
+      const reopened = await call("inspect", { file });
+      assert.deepEqual(reopened.document, opened.document, name);
+      assert.equal(reopened.revision, opened.revision, name);
+    }
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test("editor operations build and rewire a 2:1 transformer and read both meter traces", async () => {
+  const folder = mkdtempSync(path.join(tmpdir(), "litzsim-transformer-screen-"));
+  try {
+    const file = path.join(folder, "sine-transformer.litzsim");
+    const blank = await call("create", { file });
+    const add = (type, grid) => ({ op: "add", type, grid });
+    const set = (id, key, value) => ({ op: "setParameter", id, key, value });
+    const connect = (a, b) => ({ op: "connect", a, b });
+    const placed = await apply(blank, [
+      add("idealTransformer", [8, 4]),
+      { op: "rotate", id: "T1" },
+    ]);
+    assert.deepEqual(Object.fromEntries(Object.entries(placed.layout.pins).map(([id, pin]) => [id, pin.at])),
+      { "T1.p1": [288, 96], "T1.n1": [224, 96], "T1.p2": [288, 160], "T1.n2": [224, 160] });
+    assert.deepEqual(placed.layout.issues, []);
+    const deleted = await apply(placed, [{ op: "delete", id: "T1" }]);
+    assert.deepEqual(deleted.document, blank.document);
+    const invalid = await send("apply", {
+      document: placed.document, expectedRevision: placed.revision, ops: [set("T1", "turnsRatio", 0)],
+    });
+    assert.equal(invalid.ok, false);
+    assert.equal(invalid.error.targetId, "T1");
+
+    const sheet = await apply(placed, [
+      ...Array.from({ length: 3 }, () => ({ op: "rotate", id: "T1" })),
+      add("sine", [1, 4]), add("resistor", [4, 1]), add("resistor", [13, 4]), add("ground", [1, 8]),
+      add("voltmeter", [4, 4]), add("voltmeter", [17, 4]), { op: "rotate", id: "R2" },
+      set("V1", "amplitude_V", 18), set("R1", "resistance_ohm", 1), set("R2", "resistance_ohm", 2),
+      set("T1", "turnsRatio", 2),
+      { op: "setSimulation", key: "timeStep_s", value: 0.0001 },
+      { op: "setSimulation", key: "stopTime_s", value: 0.01 },
+      connect("V1.p", "R1.p"), connect("R1.n", "T1.p1"), connect("VM1.p", "T1.p1"),
+      connect("T1.p2", "R2.p"), connect("VM2.p", "R2.p"),
+      ...["V1.n", "T1.n1", "T1.n2", "R2.n", "VM1.n", "VM2.n"].map(pin => connect("GND1.ref", pin)),
+    ]);
+    await call("save", { file, document: sheet.document, expectedDiskRevision: blank.diskRevision });
+    const reopened = await call("inspect", { file });
+    assert.deepEqual(reopened.document, sheet.document);
+    const reversed = await apply(sheet, [
+      { op: "disconnect", pin: "T1.p2" }, { op: "disconnect", pin: "T1.n2" },
+      connect("T1.n2", "R2.p"), connect("T1.p2", "GND1.ref"),
+    ]);
+    for (const [circuit, secondary] of [[reopened, 8], [reversed, -8]]) {
+      const { runId } = await call("start", { file, document: circuit.document, expectedRevision: circuit.revision });
+      let status;
+      do {
+        status = await call("status", startRequest({ file, runId }));
+        if (status.state === "running") await new Promise(resolve => setTimeout(resolve, 50));
+      } while (status.state === "running");
+      assert.equal(status.state, "completed", JSON.stringify(status.error));
+      const request = startRequest({ file, runId, channels: ["VM1_V", "VM2_V"], from_s: 0, to_s: 0.005 });
+      const wave = await call("wave", { ...request, pixels: 200 });
+      const stats = await call("measure", request);
+      // At the 50 Hz positive crest, the 1 ohm series resistor sees the 8 ohm
+      // reflected load. Hence V1 = 18 * 8/9 and V2 = ±V1/2.
+      for (const [index, expected] of [16, secondary].entries()) {
+        assert.ok(Math.abs(stats.channels[index].to.value - expected) < 1e-12);
+        assert.ok(wave.channels[index].points.some(point => Math.abs(point.value - expected) < 1e-12));
+      }
+    }
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
 test("circuit clipboard shortcuts leave editable controls and modified keys to the Host", () => {
   const target = { closest: () => null };
   const event = { target, ctrlKey: true, key: "c" };
@@ -255,6 +339,11 @@ test("every searchable library tile uses the same geometry as placing that part"
   assert.deepEqual(matches("캐리어"), ["carrier"]);
   assert.deepEqual(matches("comparator"), ["comparator"]);
   assert.deepEqual(matches("가변저항"), ["variableResistor"]);
+  assert.deepEqual(matches("이상 변압기"), ["idealTransformer"]);
+  const transformer = previews.idealTransformer;
+  assert.deepEqual(transformer.labels.map(label => label.text), ["p1", "n1", "p2", "n2"]);
+  assert.deepEqual(transformer.symbol.strokes.filter(stroke => stroke.kind === "circle" && stroke.filled)
+    .map(stroke => stroke.center), [[-22, -23], [22, -23]]);
   const variable = await apply(blank, [{ op: "add", type: "variableResistor", grid: [0, 0] }]);
   assert.deepEqual(variable.document.parts.VR1.parameters, {});
   assert.equal(variable.layout.pins["VR1.r"].signalDirection, "input");

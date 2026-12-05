@@ -49,9 +49,12 @@ fn transformer_file_runs_measures_and_round_trips_through_save() {
     let path = folder.0.join(file);
     std::fs::write(&path, source).unwrap();
     let inspected = folder.run(&["inspect", file, "--json"], true);
-    let layout = folder.run(&["layout", file, "--json"], false);
-    assert_eq!(layout["error"]["code"], "unsupportedLayout");
-    assert_eq!(layout["error"]["targetId"], "T1");
+    let layout = folder.run(&["layout", file, "--json"], true);
+    assert_eq!(layout["revision"], inspected["revision"]);
+    assert_eq!(layout["issues"], json!([]));
+    for pin in ["T1.p1", "T1.n1", "T1.p2", "T1.n2"] {
+        assert_eq!(layout["pins"][pin]["netId"], inspected["pinNets"][pin]);
+    }
     assert_eq!(std::fs::read(&path).unwrap(), source);
 
     let wave = "transformer.litzwave";
@@ -891,24 +894,6 @@ fn serves_json_lines_until_stdin_closes() {
     assert_eq!(reopened["diskRevision"], replaced["diskRevision"]);
     assert_eq!(reopened["document"], blank["document"]);
     assert_eq!(request(check, true), reopened);
-
-    // The editor inspects the file, then requires a drawing before opening a sheet.
-    let transformer_dir = TestDirectory::new("transformer-layout");
-    let transformer = transformer_dir.0.join("transformer.litzsim");
-    let bytes = include_bytes!("../../../examples/ideal-transformer.litzsim");
-    std::fs::write(&transformer, bytes).unwrap();
-    let transformer_opened = request(json!({"op": "inspect", "file": transformer}), true);
-    let rejected = request(
-        json!({"op": "layout", "document": transformer_opened["document"]}),
-        false,
-    );
-    assert_eq!(rejected["error"]["code"], "unsupportedLayout");
-    assert_eq!(rejected["error"]["targetId"], "T1");
-    assert_eq!(
-        request(json!({"op": "inspect", "file": transformer}), true),
-        transformer_opened
-    );
-    assert_eq!(std::fs::read(transformer).unwrap(), bytes);
 
     #[cfg(windows)]
     {

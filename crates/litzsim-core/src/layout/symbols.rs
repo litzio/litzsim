@@ -2,7 +2,10 @@ use super::{
     Arrow, GRID_PITCH, Issue, Label, LabelKind, LabelMetrics, MeterMark, Obstacle, Pin, Point,
     Rect, Stroke, Symbol, Target, add, scene,
 };
-use crate::circuit::{LayoutPart, Measurement, Mirror, PinKind, Placement, Sum, part_definition};
+use crate::circuit::{
+    LayoutPart, Measurement, Mirror, PinKind, Placement, Sum, TRANSFORMER_KIND, TURNS_RATIO,
+    part_definition,
+};
 use std::collections::BTreeMap;
 
 type LocalPoint = [i32; 2];
@@ -166,6 +169,31 @@ fn output_tip([column, row]: LocalPoint) -> Stroke {
     ])
 }
 
+fn transformer_strokes() -> Vec<Stroke> {
+    let definition = part_definition(TRANSFORMER_KIND).expect("defined transformer");
+    let pitch = GRID_PITCH as i32;
+    let mut strokes = Vec::new();
+    // Each winding starts at its dotted terminal, with the lobes facing inward.
+    for winding in definition.pin_offsets.chunks_exact(2) {
+        let p = winding[0].map(|n| n * pitch);
+        let n = winding[1].map(|n| n * pitch);
+        let side = p[0].signum();
+        let x = side * 15;
+        let bulge = x - side * 12;
+        strokes.push(line(&[p, [x, p[1]], [x, -24]]));
+        strokes.extend([-24, -12, 0, 12].map(|y| Stroke::Cubic {
+            points: [[x, y], [bulge, y], [bulge, y + 12], [x, y + 12]],
+        }));
+        strokes.push(line(&[[x, 24], [x, n[1]], n]));
+        strokes.push(Stroke::Circle {
+            center: [side * 22, p[1] + 9],
+            radius: 3,
+            filled: true,
+        });
+    }
+    strokes
+}
+
 fn strokes(kind: &str) -> Vec<Stroke> {
     match kind {
         "comparator" => vec![
@@ -204,6 +232,7 @@ fn strokes(kind: &str) -> Vec<Stroke> {
             strokes.push(line(&[[24, 0], [32, 0]]));
             strokes
         }
+        TRANSFORMER_KIND => transformer_strokes(),
         "capacitor" | "dc" => {
             let bottom = if kind == "dc" { 8 } else { 15 };
             vec![
@@ -376,6 +405,17 @@ pub(super) fn ink_bounds(
 }
 
 fn value_text(part: &LayoutPart<'_>) -> Option<String> {
+    if part.kind == TRANSFORMER_KIND {
+        let ratio = part.parameters[TURNS_RATIO]
+            .as_f64()
+            .expect("validated ratio");
+        return Some(if (0.001..10000.0).contains(&ratio) {
+            let rounded = format!("{ratio:.3}");
+            format!("{}:1", rounded.trim_end_matches('0').trim_end_matches('.'))
+        } else {
+            format!("{ratio:.3e}:1")
+        });
+    }
     let (key, unit, scale) = match part.kind {
         "resistor" => ("resistance_ohm", "Ω", 1.0),
         "inductor" => ("inductance_H", "H", 1.0),
@@ -590,6 +630,26 @@ pub(super) fn geometry<'a>(
             ));
         }
     }
+    let transformer_side_leads =
+        kind == TRANSFORMER_KIND && placement.rotation.unwrap_or_default() % 180 == 0;
+    if kind == TRANSFORMER_KIND {
+        for &pin in definition.pins {
+            let [x, y] = offset(pin);
+            // Leave the outward path of each lead clear in both orientations.
+            let anchor = if transformer_side_leads {
+                [x.signum() * 19, y.signum() * 43]
+            } else {
+                [x.signum() * 46, y.signum() * 18]
+            };
+            labels.push(caption(
+                id,
+                LabelKind::Terminal,
+                pin.into(),
+                Some(pin),
+                at(anchor),
+            ));
+        }
+    }
     let mut current_arrow = None;
     let mut meter_mark = match kind {
         "pi" => Some(MeterMark {
@@ -638,7 +698,12 @@ pub(super) fn geometry<'a>(
 
     let horizontal = (matches!(
         kind,
-        "resistor" | "variableResistor" | "ammeter" | "inductor" | "currentSensor"
+        "resistor"
+            | "variableResistor"
+            | "ammeter"
+            | "inductor"
+            | "currentSensor"
+            | TRANSFORMER_KIND
     ) || (measurement.is_none() && CONTROL_SYMBOLS.contains(&kind)))
         ^ (placement.rotation.unwrap_or_default() % 180 != 0);
     let width = 10 * id.len() as i64 + 4;
@@ -651,9 +716,10 @@ pub(super) fn geometry<'a>(
             center,
         )
     } else if horizontal {
+        let terminal_gap = if transformer_side_leads { 18 } else { 0 };
         (
-            [center[0], bounds.min[1] - 14],
-            [center[0], bounds.max[1] + 13],
+            [center[0], bounds.min[1] - 14 - terminal_gap],
+            [center[0], bounds.max[1] + 13 + terminal_gap],
         )
     } else {
         let value_width = value
