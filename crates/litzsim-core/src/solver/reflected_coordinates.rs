@@ -458,19 +458,57 @@ impl Coordinates {
         Some(())
     }
 
-    /// Recover exact accepted cut equalities from independently rounded
-    /// endpoint and winding-drop functionals of the same reduced solve.
+    /// Keep two binary64 components for each independent coordinate. The
+    /// history stores their exact sum and the exact cut reconstruction.
     pub(super) fn endpoint_from_outputs(
         &self,
         ds: &[Device],
         equalities: &[(usize, usize, bool)],
         x: &mut [Bound],
-        slopes: &[Bound],
+        mut current_at: impl FnMut(usize, bool) -> Option<(Bound, f64)>,
+        mut slope_at: impl FnMut(usize, bool) -> Option<(Bound, f64)>,
     ) -> Option<Endpoint> {
-        let currents = self.recover(ds, x, false)?;
-        let mut values: Row = slopes.iter().map(|b| Q::raw(b.value)).collect();
-        self.project(&mut values);
-        let slopes = certify_windings(values, slopes.to_vec())?;
+        let mut currents = Vec::with_capacity(self.pivots.len());
+        let mut slopes = Vec::with_capacity(self.pivots.len());
+        let mut current_bounds = Vec::with_capacity(self.pivots.len());
+        let mut slope_bounds = Vec::with_capacity(self.pivots.len());
+        let two_components = |bound: Bound, lo| Q::raw(bound.value) + Q::raw(lo);
+        for (k, (&i, pivot)) in self.permanent.columns.iter().zip(&self.pivots).enumerate() {
+            let branch = ds[i].branch();
+            let independent = pivot.is_none();
+            let (current, current_lo) = current_at(branch, independent)?;
+            let (slope, slope_lo) = slope_at(k, independent)?;
+            currents.push(if independent {
+                two_components(current, current_lo)
+            } else {
+                Q::zero()
+            });
+            slopes.push(if independent {
+                two_components(slope, slope_lo)
+            } else {
+                Q::zero()
+            });
+            current_bounds.push(current);
+            slope_bounds.push(slope);
+            x[branch] = current;
+        }
+        self.project(&mut currents);
+        self.project(&mut slopes);
+        // The old projection could move a dependent winding out of its
+        // enclosure. Validate both histories against the direct exact
+        // transfer before any accepted state can change.
+        let certify = |values: Row, bounds: Vec<Bound>| {
+            if values.iter().zip(bounds).any(|(q, b)| {
+                q.to_f64() != Some(b.value)
+                    || !b.finite()
+                    || !super::within_relative_tie(b.hi - b.lo, b.value.abs())
+            }) {
+                return None;
+            }
+            Some(values)
+        };
+        let currents = certify(currents, current_bounds)?;
+        let slopes = certify(slopes, slope_bounds)?;
         self.restore_currents(ds, equalities, &currents, x)?;
         Some(Endpoint::Coordinates {
             states: self

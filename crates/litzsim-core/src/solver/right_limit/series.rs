@@ -633,6 +633,25 @@ impl Form {
             false,
         ))
     }
+
+    /// Split the exact dot product without normalizing its ratio. Both
+    /// roundings operate on the same numerator and denominator.
+    pub(in crate::solver) fn round_pair(
+        &self,
+        coordinates: &[BigInt],
+        denominator: &BigInt,
+    ) -> Option<(f64, f64, bool)> {
+        let numerator = self.apply(coordinates);
+        if numerator.is_zero() {
+            return Some((0., 0., true));
+        }
+        let ratio = Q::new_raw(numerator, &self.denominator * denominator);
+        let hi = ratio.to_f64().filter(|v| v.is_finite())?;
+        let high = Q::from_float(hi)?;
+        let residual = ratio.numer() * high.denom() - high.numer() * ratio.denom();
+        let lo = Q::new_raw(residual, ratio.denom() * high.denom()).to_f64()?;
+        lo.is_finite().then_some((hi, lo, false))
+    }
 }
 
 #[cfg(test)]
