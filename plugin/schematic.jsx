@@ -208,11 +208,16 @@ export function Schematic({
         <rect {...boxProps(symbol.bounds, 6)} strokeWidth={1} strokeDasharray="4 3" />
       </g>)}
     </g>}
-    {ghost && <g pointerEvents="none" stroke={ACCENT} fill="none" strokeDasharray="4 3">
+    {/* The dragged library part shows the symbol the core will place, at the drop grid point. */}
+    {ghost && (ghost.symbol ? <g pointerEvents="none" stroke={ACCENT} fill="none" opacity={0.55}
+      transform={`translate(${ghost.at[0]} ${ghost.at[1]})`} data-ghost="">
+      <g strokeWidth={LINE}>{ghost.symbol.strokes.map((stroke, index) => <Stroke key={index} stroke={stroke} />)}</g>
+      <rect {...boxProps(ghost.symbol.bounds, 6)} strokeWidth={1} strokeDasharray="4 3" />
+    </g> : <g pointerEvents="none" stroke={ACCENT} fill="none" strokeDasharray="4 3" data-ghost="">
       <rect x={ghost.at[0] - 32} y={ghost.at[1] - 32} width={64} height={64} />
       <text x={ghost.at[0]} y={ghost.at[1]} textAnchor="middle" dominantBaseline="central" stroke="none"
         fill={ACCENT} fontSize={13} style={SANS}>{ghost.label}</text>
-    </g>}
+    </g>)}
     {suggestion && <g pointerEvents="none" stroke={ACCENT} fill="none">
       <line x1={suggestion.from[0]} y1={suggestion.from[1]} x2={suggestion.to[0]} y2={suggestion.to[1]}
         strokeWidth={2} strokeDasharray="5 4" />

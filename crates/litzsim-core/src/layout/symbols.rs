@@ -1,6 +1,6 @@
 use super::{
     Arrow, GRID_PITCH, Issue, Label, LabelKind, LabelMetrics, MeterMark, Obstacle, Pin, Point,
-    Rect, Stroke, Symbol, Target, add, scene,
+    Rect, Stroke, Symbol, Target, add, lead_direction, scene,
 };
 use crate::circuit::{
     DIGITAL_PWM_KIND, LayoutPart, Measurement, Mirror, PinKind, Placement, Sum, TRANSFORMER_KIND,
@@ -16,17 +16,21 @@ fn line(points: &[LocalPoint]) -> Stroke {
     }
 }
 
-fn diode(x: i32) -> [Stroke; 2] {
+/// A diode pointing up, centered on `[x, 0]`, `2 * half` tall.
+fn diode(x: i32, half: i32) -> [Stroke; 2] {
     [
-        line(&[[x - 8, -7], [x + 8, -7]]),
+        line(&[[x - half - 1, -half], [x + half + 1, -half]]),
         Stroke::FilledTriangle {
-            points: [[x - 7, 7], [x, -7], [x + 7, 7]],
+            points: [[x - half, half], [x, -half], [x + half, half]],
         },
     ]
 }
 
 // Signal blocks that share the rectangular symbol and label placement.
 const CONTROL_SYMBOLS: &[&str] = &[
+    "pwm",
+    "dutyPwm",
+    DIGITAL_PWM_KIND,
     "voltageSensor",
     "currentSensor",
     "constant",
@@ -41,17 +45,16 @@ const CONTROL_SYMBOLS: &[&str] = &[
     "pi",
     "carrier",
     "comparator",
-    DIGITAL_PWM_KIND,
 ];
 
 pub(super) fn library_kinds() -> (Vec<&'static str>, Vec<&'static str>) {
     CONTROL_SYMBOLS
         .iter()
         .copied()
-        // The editor palette exposes the digital PWM in a later change.
-        .filter(|&kind| kind != DIGITAL_PWM_KIND)
-        // These two parts have their own circuit symbols.
-        .chain(["dutyPwm", "timedSwitch"])
+        // The editor lists the fixed-duty PWM itself, with its shortcut.
+        .filter(|&kind| kind != "pwm")
+        // The timed switch has its own circuit symbol.
+        .chain(["timedSwitch"])
         .partition(|kind| {
             let definition = part_definition(kind).expect("defined library part");
             definition
@@ -90,7 +93,28 @@ fn control_block(kind: &str) -> Vec<Stroke> {
     match kind {
         "constant" => body.push(line(&[[-12, 0], [12, 0]])),
         "step" => body.push(line(&[[-12, 6], [0, 6], [0, -6], [12, -6]])),
-        "ramp" => body.push(line(&[[-12, 6], [-8, 6], [5, -6], [12, -6]])),
+        // No upper flat, so the ramp does not read as the limiter.
+        "ramp" => body.push(line(&[[-12, 8], [-6, 8], [10, -8]])),
+        "pwm" | "dutyPwm" => body.push(line(&[
+            [-13, 6],
+            [-7, 6],
+            [-7, -6],
+            [7, -6],
+            [7, 6],
+            [13, 6],
+        ])),
+        // Gate A's pulse beside its output and gate B's complement below.
+        DIGITAL_PWM_KIND => body.extend([
+            line(&[
+                [-12, -26],
+                [-6, -26],
+                [-6, -38],
+                [4, -38],
+                [4, -26],
+                [12, -26],
+            ]),
+            line(&[[-12, 26], [-8, 26], [-8, 38], [6, 38], [6, 26], [12, 26]]),
+        ]),
         "sampler" => body.push(line(&[
             [-12, 8],
             [-5, 8],
@@ -210,20 +234,20 @@ fn strokes(kind: &str) -> Vec<Stroke> {
         ],
         "resistor" => vec![line(&[
             [-32, 0],
-            [-16, 0],
-            [-13, -5],
-            [-8, 5],
-            [-3, -5],
-            [2, 5],
-            [7, -5],
-            [12, 5],
-            [16, 0],
+            [-24, 0],
+            [-20, -8],
+            [-12, 8],
+            [-4, -8],
+            [4, 8],
+            [12, -8],
+            [20, 8],
+            [24, 0],
             [32, 0],
         ])],
         "variableResistor" => {
             let mut body = strokes("resistor");
-            body.push(line(&[[0, -32], [0, -17], [-12, -17], [12, 12]]));
-            body.push(line(&[[3, 10], [12, 12], [12, 3]]));
+            body.push(line(&[[0, -32], [0, -20], [-14, -20], [12, 12]]));
+            body.push(line(&[[3, 8], [12, 12], [10, 2]]));
             body
         }
         "inductor" => {
@@ -252,8 +276,8 @@ fn strokes(kind: &str) -> Vec<Stroke> {
             line(&[[-3, 6], [3, 6]]),
         ],
         "diode" => {
-            let mut strokes = vec![line(&[[0, 32], [0, 7]]), line(&[[0, -7], [0, -32]])];
-            strokes.extend(diode(0));
+            let mut strokes = vec![line(&[[0, 32], [0, 10]]), line(&[[0, -10], [0, -32]])];
+            strokes.extend(diode(0, 10));
             strokes
         }
         "timedSwitch" => vec![
@@ -276,7 +300,7 @@ fn strokes(kind: &str) -> Vec<Stroke> {
                     points: [[-16, 0], [-8, -4], [-8, 4]],
                 },
             ];
-            strokes.extend(diode(13));
+            strokes.extend(diode(13, 7));
             strokes.extend([[0, -20], [0, 20], [4, 20]].map(|center| Stroke::Circle {
                 center,
                 radius: 1,
@@ -313,7 +337,7 @@ fn strokes(kind: &str) -> Vec<Stroke> {
             line(&[[0, 12], [0, 32]]),
             line(&[[-4, 24], [0, 30], [4, 24]]),
         ],
-        "voltmeter" | "pwm" | "dutyPwm" | "sine" => {
+        "voltmeter" | "sine" => {
             let mut strokes = vec![
                 Stroke::Circle {
                     center: [0, 0],
@@ -321,32 +345,17 @@ fn strokes(kind: &str) -> Vec<Stroke> {
                     filled: false,
                 },
                 line(&[[0, -32], [0, -20]]),
+                line(&[[0, 20], [0, 32]]),
             ];
-            if matches!(kind, "voltmeter" | "sine") {
-                strokes.push(line(&[[0, 20], [0, 32]]));
-            }
-            match kind {
-                "voltmeter" => {}
-                "pwm" | "dutyPwm" => strokes.push(line(&[
-                    [-13, 6],
-                    [-7, 6],
-                    [-7, -6],
-                    [7, -6],
-                    [7, 6],
-                    [13, 6],
-                ])),
-                "sine" => strokes.extend([
+            if kind == "sine" {
+                strokes.extend([
                     Stroke::Cubic {
                         points: [[-14, 0], [-10, -15], [-5, -15], [0, 0]],
                     },
                     Stroke::Cubic {
                         points: [[0, 0], [5, 15], [10, 15], [14, 0]],
                     },
-                ]),
-                _ => unreachable!(),
-            }
-            if kind == "dutyPwm" {
-                strokes.push(line(&[[-32, 0], [-20, 0]]));
+                ]);
             }
             strokes
         }
@@ -425,7 +434,7 @@ fn value_text(part: &LayoutPart<'_>) -> Option<String> {
         "capacitor" => ("capacitance_F", "F", 1.0),
         "dc" => ("voltage_V", "V", 1.0),
         "sine" => ("amplitude_V", "V RMS", std::f64::consts::FRAC_1_SQRT_2),
-        "pwm" | DIGITAL_PWM_KIND => ("frequency_Hz", "Hz", 1.0),
+        "pwm" | "dutyPwm" | DIGITAL_PWM_KIND => ("frequency_Hz", "Hz", 1.0),
         "timedSwitch" => ("switchTime_s", "s", 1.0),
         _ => return None,
     };
@@ -617,22 +626,6 @@ pub(super) fn geometry<'a>(
             ));
         }
     }
-    if kind == "variableResistor" {
-        for (pin, mark, delta) in [
-            ("p", "p", [5, 11]),
-            ("n", "n", [-5, 11]),
-            ("r", "r", [-9, 6]),
-        ] {
-            let [x, y] = offset(pin);
-            labels.push(caption(
-                id,
-                LabelKind::Terminal,
-                mark.into(),
-                Some(pin),
-                at([x + delta[0], y + delta[1]]),
-            ));
-        }
-    }
     let transformer_side_leads =
         kind == TRANSFORMER_KIND && placement.rotation.unwrap_or_default() % 180 == 0;
     if kind == TRANSFORMER_KIND {
@@ -720,10 +713,14 @@ pub(super) fn geometry<'a>(
         )
     } else if horizontal {
         let terminal_gap = if transformer_side_leads { 18 } else { 0 };
-        (
-            [center[0], bounds.min[1] - 14 - terminal_gap],
-            [center[0], bounds.max[1] + 13 + terminal_gap],
-        )
+        let above = [center[0], bounds.min[1] - 14 - terminal_gap];
+        let below = [center[0], bounds.max[1] + 13 + terminal_gap];
+        // A signal terminal occupies the top of these two series parts.
+        if matches!(kind, "variableResistor" | "currentSensor") {
+            (below, above)
+        } else {
+            (above, below)
+        }
     } else {
         let value_width = value
             .as_ref()
@@ -755,6 +752,7 @@ pub(super) fn geometry<'a>(
         recordable: definition.recordable(),
         duty_update_timing: definition.duty_update_timing,
         choices: definition.choices,
+        clock: None,
         current_arrow,
         meter_mark,
     };
@@ -772,8 +770,7 @@ pub(super) fn place_labels<'a>(
     let pin_clearance: Vec<_> = pins
         .iter()
         .map(|(id, pin)| {
-            let center = owners[pin.part_id].center;
-            let direction = [pin.at[0] - center[0], pin.at[1] - center[1]];
+            let direction = lead_direction(owners[pin.part_id], pin.at);
             // Leave room for a wire to leave a terminal along its lead.
             let end = add(pin.at, direction.map(|n| n / 2));
             let bounds = Rect::between(pin.at, end);
