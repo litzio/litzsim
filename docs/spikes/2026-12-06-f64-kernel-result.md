@@ -2,7 +2,7 @@
 
 - **판정은 실패다.** [#334 사전 판정선](https://github.com/litzio/litzsim/issues/334)의 L1·L3·완주 조건에 미달했다.
 - **핵심 수치.** ESR은 20 µs까지 완주했고 CPU 37.9 ms였다. 기존 ZVS 판독에서 접촉 8건을 확인하지 못했다. 140 ms PFC는 PLECS 지표 10/10을 충족했고, 등록 12점 중 6점에서 진단이 발생했다.
-- **소유자 결정 요청.** [12-06 결정](https://github.com/litzio/litzsim/issues/163)에 따라 기본 경로 전환을 보류하고 CLLC 속도 작업을 현 수준에서 닫을지 확인해 달라.
+- **후속.** [12-06 결정](https://github.com/litzio/litzsim/issues/163#issuecomment-7449948531)에서 실패 시 처리를 미리 정했다. 기본 경로 전환은 하지 않고, CLLC 속도는 현 수준(ESR 0.41 s, 등록 0.98 s)에서 닫는다.
 
 실험 코드는 [`spike/334-f64-kernel`의 `866c392`](https://github.com/litzio/litzsim/commit/866c392107dd2fd6230c1e98d4d0c0405de3cae5)에 있다. 기준 main은 `174ad36c6aa93d5070cdfdfdf4412211cf5951c2`다.
 
