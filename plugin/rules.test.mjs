@@ -566,7 +566,7 @@ test("the control library, recording and wire styles follow the core layout", as
     ["pwm", "P"], ["dutyPwm", undefined], ["digitalPwm", undefined], ["voltageSensor", undefined], ["currentSensor", undefined],
     ["constant", undefined], ["step", undefined], ["ramp", undefined], ["sum", undefined], ["multiply", undefined], ["gain", undefined],
     ["sampler", undefined], ["limiter", undefined], ["integrator", undefined], ["pi", undefined], ["transferFunction", undefined], ["carrier", undefined],
-    ["comparator", undefined],
+    ["comparator", undefined], ["not", undefined],
   ]);
   assert.equal(partLabel("digitalPwm"), "디지털 PWM");
   assert.ok(categories.find(group => group.id === "switches").parts.some(part => part.type === "timedSwitch"));
@@ -642,10 +642,38 @@ test("new control and switch types use the same display names in the library and
   const { layout } = await apply(await rc(), []);
   const entries = libraryCategories(layout).flatMap(group => group.parts);
   for (const [type, label] of [
-    ["multiply", "곱셈"], ["integrator", "적분기"], ["pi", "PI 제어기"], ["transferFunction", "전달함수"], ["dutyPwm", "듀티 입력 PWM"], ["carrier", "캐리어"], ["comparator", "비교기"], ["timedSwitch", "시간 스위치"], ["variableResistor", "가변저항"],
+    ["multiply", "곱셈"], ["integrator", "적분기"], ["pi", "PI 제어기"], ["transferFunction", "전달함수"], ["dutyPwm", "듀티 입력 PWM"], ["carrier", "캐리어"], ["comparator", "비교기"], ["not", "NOT 게이트"], ["timedSwitch", "시간 스위치"], ["variableResistor", "가변저항"],
   ]) {
     assert.equal(entries.find(part => part.type === type)?.label, label);
     assert.equal(partLabel(type), label);
+  }
+});
+
+test("a NOT of a continuous signal on a gate fails the run with the core diagnostic", async () => {
+  const folder = mkdtempSync(path.join(tmpdir(), "litzsim-not-gate-"));
+  try {
+    const file = path.join(folder, "synchronous-buck.litzsim");
+    copyFileSync(`${root}examples/synchronous-buck.litzsim`, file);
+    // The editor connects any signal output to the NOT; only the core judges the gate.
+    const sheet = await apply(await call("inspect", { file }), [
+      { op: "add", type: "not", grid: [13, 15] },
+      { op: "disconnect", pin: "Q2.g" },
+      { op: "connect", a: "CMD.out", b: "NOT1.in" },
+      { op: "connect", a: "NOT1.out", b: "Q2.g" },
+    ]);
+    assert.equal(sheet.layout.symbols.find(symbol => symbol.id === "NOT1").type, "not");
+    const started = await call("start", { file, document: sheet.document, expectedRevision: sheet.revision });
+    let status = started;
+    while (["running", "stopping"].includes(status.state)) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+      status = await call("status", startRequest({ file, runId: started.runId }));
+    }
+    assert.equal(status.state, "failed");
+    const [card] = editorNotices(null, status, null);
+    assert.equal(card.message, "실행 실패 — invalidCircuit: NOT1: NOT1 drives Q2.g but inverts CMD.out: "
+      + "a NOT driving a gate requires a PWM, comparator or digital PWM gate output");
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
   }
 });
 
