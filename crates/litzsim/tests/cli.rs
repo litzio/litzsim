@@ -1838,6 +1838,11 @@ fn managed_buck_wave_matches_the_original_rows_and_failed_runs_have_no_wave() {
     let completed = terminal(&folder, run, "completed");
     assert_eq!(completed["simulatedTime"], completed["stopTime"]);
     let result = PathBuf::from(run).join("result.litzwave");
+    // The waveform file itself gives the same view as its run folder.
+    assert_eq!(
+        wave_request(&folder, result.to_str().unwrap(), true, "0", "0.001", "40"),
+        wave_request(&folder, run, true, "0", "0.001", "40")
+    );
     let wave = litzsim_core::waves::read(&result).unwrap();
     let rows: Vec<_> = wave.rows().collect();
     let peak = (0..rows.len())

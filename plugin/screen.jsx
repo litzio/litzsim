@@ -1,21 +1,14 @@
 import { Editor } from "./editor.jsx";
+import { WAVEFORM_SCREEN, coreCall } from "./rules.js";
 
-// The only layer that touches Litzio: file pickers, confirmation, UI parts, the
-// plugin invoke channel and the plugin storage that remembers the view (folded
-// library groups, hidden panels). A standalone shell can supply the same adapter.
-export default function Screen({ React, ui, invoke, storage, pickPath, confirm }) {
+// The circuit screen (`main`). This is the only layer of it that touches Litzio: file
+// pickers, confirmation, UI parts, the plugin invoke channel, the plugin storage that
+// remembers the view (folded library groups, hidden panels) and the last result, the
+// channel to the waveform screen and the file Litzio asked to open. A standalone shell
+// can supply the same adapter.
+export default function Screen({ React, ui, invoke, storage, pickPath, confirm, openScreen, channel, fileOpen }) {
   const adapter = React.useMemo(() => ({
-    async call(operation, input = {}) {
-      const response = await invoke(operation, input);
-      if (response?.ok !== true) {
-        const error = new Error(response?.error?.message ?? "LitzSim core did not complete the request.");
-        error.code = response?.error?.code;
-        error.targetId = response?.error?.targetId;
-        error.hint = response?.error?.hint;
-        throw error;
-      }
-      return response;
-    },
+    call: coreCall(invoke),
     async pickCircuit() {
       return (await pickPath({ kind: "file", extensions: [".litzsim"] }))?.path ?? null;
     },
@@ -24,6 +17,11 @@ export default function Screen({ React, ui, invoke, storage, pickPath, confirm }
     },
     confirm,
     storage,
-  }), [invoke, pickPath, confirm, storage]);
-  return <Editor ui={ui} adapter={adapter} />;
+    channel,
+    /** Resolves false when this Litzio cannot open the waveform screen. */
+    async openScreen() {
+      return typeof openScreen === "function" && openScreen(WAVEFORM_SCREEN, { beside: true });
+    },
+  }), [invoke, pickPath, confirm, storage, channel, openScreen]);
+  return <Editor ui={ui} adapter={adapter} fileOpen={fileOpen} />;
 }

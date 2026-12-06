@@ -1,20 +1,25 @@
-import { integrationStepText } from "./rules.js";
 import React from "react";
 import { formatSI, parseSI } from "./parts.js";
 import {
   TRACE_COLORS, addPlotSignal, applyToAll, axisUnits, defaultRun, formatValue, keepSignals, keepView, niceStep, panRange,
   plotRanges, readTimeAxis, resetPlotRanges, tickLabels, ticks, timeAxisProblem, toggleSignalAxis, zoomAxis, zoomRange,
 } from "./plot.js";
-import { errorNotice, failureText } from "./rules.js";
+import {
+  HELLO_SIGNAL, PROGRESS_EXPIRES_MS, errorNotice, failureText, fileKey, fileName, integrationStepText, postSignal, readSignal,
+  resultSession, resultStatus, waveViewSession,
+} from "./rules.js";
 
-// PSIM-style waveform window. Every probe of a completed run is recorded; the user
+// PSIM-style waveform window, a Litzio screen of its own beside the circuit screen or
+// in another window. It shows the last result: the circuit screen signals a completed
+// run over the screen channel, and a window that opens later reads the same pointer
+// from the plugin storage. Every probe of a completed run is recorded; the user
 // adds empty graphs and picks the signals of each. Graphs, axes, grids and cursors
-// are screen state only and never written to the circuit. All data comes from the
-// core: `wave` (per-pixel extremes of original rows) and `measure` (cursor rows and
-// interval statistics). Canvases are drawn directly from input handlers and core
-// replies, not through React renders, and a reply for an older view is dropped.
-// The window stays mounted behind the circuit tab; while hidden it neither asks
-// the core nor draws, and catches up when shown again.
+// are screen state only, remembered in the plugin storage and never written to the
+// circuit. All data comes from the core: `wave` (per-pixel extremes of original rows)
+// and `measure` (cursor rows and interval statistics). Canvases are drawn directly from
+// input handlers and core replies, not through React renders, and a reply for an older
+// view is dropped. A window without width (a hidden tab) does not ask for traces and
+// catches up when it is shown again.
 const MARGIN = { left: 64, right: 64, top: 22, bottom: 20 };
 const WHEEL = 0.0015;
 // Grid lines are about this many CSS pixels apart when their step is automatic.
@@ -24,6 +29,9 @@ const AXES = ["left", "right"];
 const AXIS_NAME = { left: "왼쪽", right: "오른쪽" };
 const freshAxis = () => ({ auto: true, min: null, max: null, step: null });
 const freshSettings = () => ({ major: true, minor: false, left: freshAxis(), right: freshAxis() });
+// The single entry of the run list when the result is a waveform file.
+const FILE_RUN = "file";
+const SAVE_VIEW_MS = 300;
 
 const border = "var(--border-width) solid var(--id-color-border)";
 const subtle = "var(--border-width) solid var(--id-color-border-subtle)";
@@ -62,6 +70,7 @@ const READOUT = [["signal", "신호"], ["a", "A 값"], ["b", "B 값"], ["delta",
 const shownChannels = (graphs, channels) => [...new Set(graphs.flatMap(graph => graph.signals.map(signal => signal.name)))]
   .filter(name => channels?.some(channel => channel.name === name));
 const colorOf = (run, name) => TRACE_COLORS[Math.max(0, run?.channels.findIndex(channel => channel.name === name) ?? 0) % TRACE_COLORS.length];
+const runKeyOf = (source, runId) => (source && runId ? `${JSON.stringify(source)}\n${runId}` : null);
 const runTime = run => new Date(run.startedAt).toLocaleString("ko-KR", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
 /** The plot rectangle inside a canvas, in CSS pixels. Hit tests and drawing share it. */
@@ -360,9 +369,18 @@ function TimeAxis({ ui, live, full, step, onApply, onAuto }) {
   </div>;
 }
 
-function WaveformWindow({ ui, adapter, file, revision, completedRun, active }) {
+function WaveformWindow({ ui, adapter }) {
   const { useState, useRef, useEffect, useLayoutEffect } = React;
-  const [runs, setRuns] = useState(null);
+  // The result to show (a run of a circuit file, or a waveform file) and whether the
+  // storage has answered; what the circuit screens last said about their circuits and runs.
+  const [result, setResult] = useState(null);
+  const [restored, setRestored] = useState(false);
+  const [revisions, setRevisions] = useState({});
+  const [progress, setProgress] = useState(null);
+  const [, setClock] = useState(0);
+  const [reload, setReload] = useState(0);
+  // The run list as read for `loaded.source`; it stays shown while a newer result loads.
+  const [loaded, setLoaded] = useState(null);
   const [runId, setRunId] = useState(null);
   const [graphs, setGraphs] = useState([]);
   const [cursorsOn, setCursorsOn] = useState(false);
@@ -378,20 +396,28 @@ function WaveformWindow({ ui, adapter, file, revision, completedRun, active }) {
   const canvasRefs = useRef(new Map());
   const detach = useRef(new Map());
   const nextId = useRef(1);
+  const session = useRef(null);
+  session.current ??= resultSession(adapter.storage);
+  const viewState = useRef(null);
+  viewState.current ??= waveViewSession(adapter.storage);
   // Live drawing state, read by native input handlers between React renders.
   const live = useRef({
     view: [0, 1], full: [0, 1], exact: null, ranges: new Map(), cursor: [0, 0], seq: 0, frames: 0,
     waiting: false, measuring: false, measureAgain: false, measureSeq: 0, input: null, drag: null, width: 0, closed: false,
-    stale: false, measureStale: false, runsKey: null, completed: null, onView: null,
+    stale: false, request: 0, onView: null, viewReady: false, viewDirty: false, saveTimer: null,
     extremes: new Map(), autoRanges: new WeakMap(),
   }).current;
+  const runs = loaded?.runs ?? null;
+  const source = loaded?.source ?? null;
+  const file = source?.file;
   const run = runs?.find(item => item.runId === runId) ?? null;
+  const runKey = runKeyOf(source, run?.runId);
+  // What `wave`, `measure`, `pin` and `delete` are asked about: the waveform file or the run of the circuit file.
+  const target = run?.waveFile ? { waveFile: run.waveFile } : { file, runId: run?.runId };
   const appliedStep = integrationStepText(run?.integrationStep);
-  Object.assign(live, { runs, run, graphs, cursorsOn, timeStep, active });
-  // The newest run this session completed; a run that starts later does not clear it.
-  if (completedRun) live.completed = completedRun;
-  const preferred = live.completed;
+  Object.assign(live, { runs, run, runKey, target, source, graphs, cursorsOn, timeStep });
   const channelKey = shownChannels(graphs, run?.channels).join("\n");
+  const circuitRevision = file ? revisions[fileKey(file)] ?? null : null;
 
   function setError(message) {
     const seq = ++errorSeq.current;
@@ -404,40 +430,159 @@ function WaveformWindow({ ui, adapter, file, revision, completedRun, active }) {
     return () => { live.closed = true; };
   }, []);
 
-  // Runs of the circuit file (and older runs of unknown circuit) are read when the window
-  // is shown for a new circuit file or a newly completed run, which then becomes the
-  // shown run. Graphs keep their signals (see `runId`).
+  // Signals of the circuit screens, and the last result for a window that opened after
+  // its signal (first opened, moved to another window, reloaded). The channel does not
+  // replay, so the window also asks the circuit screens to repeat their state.
   useEffect(() => {
-    if (!active || !file) return;
-    const key = `${file}\n${preferred ?? ""}`;
-    if (live.runsKey === key) return;
-    live.runsKey = key;
-    adapter.call("runs", { file }).then(response => {
-      if (live.closed || live.runsKey !== key) return;
-      setError("");
-      setRuns(response.runs);
-      setRunId(defaultRun(response.runs, preferred));
-    }).catch(failure => {
-      if (live.closed) return;
-      live.runsKey = null;
-      fail(failure);
+    let open = true;
+    function onSignal(message) {
+      const signal = readSignal(message);
+      if (!open || !signal) return;
+      if (signal.type === "result") {
+        setResult(session.current.receive(signal));
+        setRestored(true);
+        setProgress(null);
+      } else if (signal.type === "circuit") {
+        setRevisions(known => ({ ...known, [fileKey(signal.file)]: signal.revision }));
+      } else if (signal.type === "progress") {
+        setProgress({ ...signal, at: Date.now() });
+      }
+    }
+    let unsubscribe;
+    try {
+      unsubscribe = adapter.channel?.subscribe?.(onSignal);
+    } catch { /* without the channel the window still shows the stored result */ }
+    postSignal(adapter.channel, HELLO_SIGNAL);
+    session.current.restore().then(stored => {
+      if (!open) return;
+      if (stored) setResult(stored);
+      setRestored(true);
     });
-  }, [active, file, preferred]);
+    return () => {
+      open = false;
+      try { unsubscribe?.(); } catch { /* the Host already dropped the subscription */ }
+    };
+  }, []);
+
+  // The remembered graphs, time range and cursors, unless the user already works in this window.
+  useEffect(() => {
+    let open = true;
+    viewState.current.restore().then(stored => {
+      live.viewReady = true;
+      if (!open) return;
+      if (!stored) {
+        if (live.viewDirty) saveView();
+        return;
+      }
+      nextId.current = stored.graphs.length + 1;
+      const kept = stored.graphs.map((graph, index) => ({ id: index + 1, ...graph }));
+      setGraphs(live.run ? keepSignals(kept, live.run.channels) : kept);
+      setTimeStep(stored.timeStep);
+      if (stored.view) {
+        if (live.run) live.view = keepView(stored.view, stored.full, live.full);
+        else [live.view, live.full] = [[...stored.view], [...stored.full]];
+        live.onView?.(live.view);
+        live.seq += 1;
+        fetchExact();
+      }
+      if (stored.cursor) live.cursor = stored.cursor.map(t => (live.run ? Math.min(Math.max(t, live.full[0]), live.full[1]) : t));
+      setCursorsOn(stored.cursorsOn);
+    });
+    const root = rootRef.current;
+    const touch = () => viewState.current.touch();
+    const touches = ["pointerdown", "keydown", "wheel"];
+    touches.forEach(type => root.addEventListener(type, touch, { capture: true, passive: true }));
+    return () => {
+      open = false;
+      touches.forEach(type => root.removeEventListener(type, touch, { capture: true }));
+      // A change still waiting for its save is written now; the Host finishes it after the tab closes.
+      if (live.saveTimer !== null) {
+        clearTimeout(live.saveTimer);
+        writeView();
+      }
+    };
+  }, []);
+
+  function writeView() {
+    live.saveTimer = null;
+    viewState.current.save({
+      graphs: live.graphs.map(({ signals, settings }) => ({ signals, settings })),
+      view: live.view, full: live.full, timeStep: live.timeStep, cursorsOn: live.cursorsOn, cursor: live.cursor,
+    });
+  }
+
+  /** Remember the view shortly after its last change; nothing is written before the stored view was read. */
+  function saveView() {
+    if (!live.viewReady) {
+      live.viewDirty = true;
+      return;
+    }
+    clearTimeout(live.saveTimer);
+    live.saveTimer = setTimeout(writeView, SAVE_VIEW_MS);
+  }
+
+  const viewSaved = useRef(false);
+  useEffect(() => {
+    // The first render has nothing of the user's to save.
+    if (viewSaved.current) saveView();
+    viewSaved.current = true;
+  }, [graphs, timeStep, cursorsOn]);
+
+  // A progress report that stops coming (its circuit screen closed) expires.
+  useEffect(() => {
+    if (!progress) return undefined;
+    const timer = setTimeout(() => setClock(tick => tick + 1), PROGRESS_EXPIRES_MS + 50);
+    return () => clearTimeout(timer);
+  }, [progress]);
+
+  // The saved circuit's revision until a circuit screen tells its working revision.
+  useEffect(() => {
+    if (!file) return;
+    const key = fileKey(file);
+    adapter.call("inspect", { file }).then(opened => {
+      if (!live.closed) setRevisions(known => (known[key] ? known : { ...known, [key]: opened.revision }));
+    }).catch(() => { /* an unreadable circuit only leaves the result unmarked */ });
+  }, [file]);
+
+  // The result's data: the runs of its circuit file (and older runs of unknown circuit),
+  // of which the signalled run becomes the shown one, or the header of its waveform
+  // file. Graphs keep their signals (see `runKey`).
+  const resultKey = result ? JSON.stringify(result) : null;
+  useEffect(() => {
+    if (!result) return;
+    const request = ++live.request;
+    const reading = result.waveFile
+      ? adapter.call("waveInfo", { waveFile: result.waveFile }).then(info => [{
+        runId: FILE_RUN, state: "completed", waveFile: result.waveFile, rows: info.rows, timeRange: info.timeRange, channels: info.channels,
+      }])
+      : adapter.call("runs", { file: result.file }).then(response => response.runs);
+    reading.then(list => {
+      if (live.closed || request !== live.request) return;
+      setError("");
+      setLoaded({ source: result, runs: list });
+      setRunId(defaultRun(list, result.runId ?? FILE_RUN));
+    }).catch(failure => {
+      if (!live.closed && request === live.request) fail(failure);
+    });
+  }, [resultKey, reload]);
 
   /** Pinning and deleting are core operations; the window only shows their result. */
   function togglePin() {
     const current = live.run;
-    adapter.call(current.pinned ? "unpin" : "pin", { file, runId: current.runId }).then(response => {
+    const shown = live.source;
+    adapter.call(current.pinned ? "unpin" : "pin", live.target).then(response => {
       if (live.closed) return;
       setError("");
-      setRuns(list => list.map(item => (item.runId === response.runId ? { ...item, pinned: response.pinned } : item)));
+      setLoaded(state => (state?.source !== shown ? state : {
+        ...state, runs: state.runs.map(item => (item.runId === response.runId ? { ...item, pinned: response.pinned } : item)),
+      }));
     }).catch(failure => {
       if (!live.closed) fail(failure);
     });
   }
 
   async function deleteRun() {
-    const current = live.run;
+    const [current, shown, request] = [live.run, live.source, live.target];
     try {
       const confirmed = await adapter.confirm({
         title: "실행 삭제",
@@ -445,19 +590,18 @@ function WaveformWindow({ ui, adapter, file, revision, completedRun, active }) {
         confirmLabel: "삭제",
       });
       if (!confirmed || live.closed) return;
-      await adapter.call("delete", { file, runId: current.runId });
-      if (live.closed) return;
+      await adapter.call("delete", request);
+      if (live.closed || live.source !== shown) return;
       setError("");
       const remaining = live.runs.filter(item => item.runId !== current.runId);
-      setRuns(remaining);
-      setRunId(defaultRun(remaining, live.completed));
+      setLoaded({ source: shown, runs: remaining });
+      setRunId(defaultRun(remaining, shown.runId));
     } catch (failure) {
       if (!live.closed) fail(failure);
     }
   }
 
   function drawAll() {
-    if (!live.active) return;
     for (const graph of live.graphs) {
       const canvas = canvases.current.get(graph.id);
       if (canvas?.clientWidth) drawGraph(canvas, graph, live);
@@ -469,21 +613,22 @@ function WaveformWindow({ ui, adapter, file, revision, completedRun, active }) {
     const current = live.run;
     const channels = shownChannels(live.graphs, current?.channels);
     const canvas = canvases.current.values().next().value;
-    if (!current || !channels.length || !canvas?.clientWidth || live.closed) return;
-    if (!live.active) {
+    if (!current || !channels.length || live.closed) return;
+    // A hidden tab has no width to draw for: ask when it is shown (see the resize observer).
+    if (!canvas?.clientWidth) {
       live.stale = true;
       return;
     }
     if (live.waiting) return;
-    const seq = live.seq;
+    const [seq, key] = [live.seq, live.runKey];
     const view = [...live.view];
     const box = plotBox(canvas);
     live.waiting = true;
     const sent = performance.now();
     adapter.call("wave", {
-      file, runId: current.runId, channels, from_s: view[0], to_s: view[1], pixels: Math.max(1, Math.round(box.x1 - box.x0)),
+      ...live.target, channels, from_s: view[0], to_s: view[1], pixels: Math.max(1, Math.round(box.x1 - box.x0)),
     }).then(response => {
-      if (seq !== live.seq || live.run?.runId !== current.runId || live.closed) return;
+      if (seq !== live.seq || live.runKey !== key || live.closed) return;
       const received = performance.now();
       live.exact = { view, pixels: Math.round(box.x1 - box.x0), series: new Map(response.channels.map(series => [series.name, series])) };
       drawAll();
@@ -516,10 +661,6 @@ function WaveformWindow({ ui, adapter, file, revision, completedRun, active }) {
     const current = live.run;
     const channels = shownChannels(live.graphs, current?.channels);
     if (!current || !live.cursorsOn || live.closed) return;
-    if (!live.active) {
-      live.measureStale = true;
-      return;
-    }
     live.measureSeq += 1;
     if (!channels.length) {
       setReadout(null);
@@ -531,10 +672,10 @@ function WaveformWindow({ ui, adapter, file, revision, completedRun, active }) {
     }
     live.measuring = true;
     live.measureAgain = false;
-    const seq = live.measureSeq;
+    const [seq, key] = [live.measureSeq, live.runKey];
     const cursor = [...live.cursor];
-    adapter.call("measure", { file, runId: current.runId, channels, from_s: cursor[0], to_s: cursor[1] }).then(response => {
-      if (seq === live.measureSeq && live.run?.runId === current.runId && !live.closed) setReadout({ cursor, ...response });
+    adapter.call("measure", { ...live.target, channels, from_s: cursor[0], to_s: cursor[1] }).then(response => {
+      if (seq === live.measureSeq && live.runKey === key && !live.closed) setReadout({ cursor, ...response });
     }).catch(failure => { if (!live.closed) fail(failure); })
       .finally(() => {
         live.measuring = false;
@@ -549,6 +690,7 @@ function WaveformWindow({ ui, adapter, file, revision, completedRun, active }) {
     live.input = { seq: live.seq, kind, at };
     drawAll();
     fetchExact();
+    saveView();
   }
 
   function fullView(at, graphId) {
@@ -627,6 +769,7 @@ function WaveformWindow({ ui, adapter, file, revision, completedRun, active }) {
       if (next[0] !== live.view[0]) setView(next, "drag", event.timeStamp);
     },
     pointerup(graphId, canvas, event) {
+      if (live.drag?.cursor !== undefined) saveView();
       live.drag = null;
       if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
     },
@@ -672,20 +815,6 @@ function WaveformWindow({ ui, adapter, file, revision, completedRun, active }) {
     return canvasRefs.current.get(graphId);
   }
 
-  // Coming back to the window draws what it has and asks for what it skipped while hidden.
-  useLayoutEffect(() => {
-    if (!active) return;
-    drawAll();
-    if (live.stale) {
-      live.stale = false;
-      fetchExact();
-    }
-    if (live.measureStale) {
-      live.measureStale = false;
-      fetchMeasure();
-    }
-  }, [active]);
-
   // Another run replaces only the data: graphs, settings, the time range and cursors stay
   // where the run still has rows, and signals it did not record leave their graphs.
   useLayoutEffect(() => {
@@ -701,17 +830,17 @@ function WaveformWindow({ ui, adapter, file, revision, completedRun, active }) {
     live.seq += 1;
     setGraphs(list => keepSignals(list, run.channels));
     setReadout(null);
-  }, [runId]);
+  }, [runKey]);
 
   // A single bucket yields exact extrema from all original rows with a small reply.
   // Reuse these for all graphs in this run, even while the X axis is zoomed.
   useLayoutEffect(() => {
-    if (!active || !run) return undefined;
+    if (!run) return undefined;
     const channels = shownChannels(live.graphs, run.channels).filter(name => !live.extremes.has(name));
     if (!channels.length) return undefined;
     let canceled = false;
     adapter.call("wave", {
-      file, runId, channels, from_s: run.timeRange[0], to_s: run.timeRange[1], pixels: 1,
+      ...target, channels, from_s: run.timeRange[0], to_s: run.timeRange[1], pixels: 1,
     }).then(response => {
       if (canceled) return;
       for (const { name, minimum, maximum } of response.channels) live.extremes.set(name, [minimum, maximum]);
@@ -721,12 +850,12 @@ function WaveformWindow({ ui, adapter, file, revision, completedRun, active }) {
       drawAll();
     }).catch(failure => { if (!canceled) fail(failure); });
     return () => { canceled = true; };
-  }, [active, file, runId, channelKey]);
+  }, [runKey, channelKey]);
 
   useLayoutEffect(() => {
     live.seq += 1;
     fetchExact();
-  }, [runId, channelKey]);
+  }, [runKey, channelKey]);
 
   // Settings, cursors and graph changes redraw from the live state after each render.
   useLayoutEffect(() => drawAll());
@@ -734,7 +863,7 @@ function WaveformWindow({ ui, adapter, file, revision, completedRun, active }) {
   useEffect(() => {
     if (cursorsOn) fetchMeasure();
     else setReadout(null);
-  }, [runId, channelKey, cursorsOn]);
+  }, [runKey, channelKey, cursorsOn]);
 
   useEffect(() => {
     const area = areaRef.current;
@@ -743,8 +872,10 @@ function WaveformWindow({ ui, adapter, file, revision, completedRun, active }) {
       const canvas = canvases.current.values().next().value;
       const width = canvas ? Math.round(plotBox(canvas).x1 - plotBox(canvas).x0) : 0;
       drawAll();
-      if (width && width !== live.width) {
+      // A new width, or a tab shown again after a view or result changed behind it.
+      if (width && (width !== live.width || live.stale)) {
         live.width = width;
+        live.stale = false;
         live.seq += 1;
         fetchExact();
       }
@@ -815,7 +946,7 @@ function WaveformWindow({ ui, adapter, file, revision, completedRun, active }) {
   const completed = runs?.filter(item => item.state === "completed") ?? [];
   const runOptions = completed.map(item => ({
     value: item.runId,
-    label: `${runTime(item)} · ${formatValue(item.timeRange[1] - item.timeRange[0], "s", 4)}${item.revision === revision ? " · 현재 회로" : ""}${item.circuit === null ? " · 이전 형식" : ""}${item.pinned ? " · 고정" : ""}`,
+    label: `${runTime(item)} · ${formatValue(item.timeRange[1] - item.timeRange[0], "s", 4)}${item.revision === circuitRevision ? " · 현재 회로" : ""}${item.circuit === null ? " · 이전 형식" : ""}${item.pinned ? " · 고정" : ""}`,
   }));
   const editingIndex = graphs.findIndex(graph => graph.id === editing);
   // The core sends A as `from`, B as `to` and their differences; the screen only formats them.
@@ -827,21 +958,41 @@ function WaveformWindow({ ui, adapter, file, revision, completedRun, active }) {
     };
   }) ?? [];
 
-  if (!runs || !run) {
-    return <section aria-label="LitzSim 파형 창" style={styles.body}>
-      {error ? <ui.Notice tone="error">{error.message}</ui.Notice>
-        : !runs ? <ui.Progress label="실행 기록 읽기" />
-          : <ui.EmptyState title="완료된 실행이 없습니다" description="[회로] 탭에서 [실행]을 누르고 완료되면 이 탭에서 파형을 볼 수 있습니다." />}
-    </section>;
+  function openCircuit() {
+    Promise.resolve().then(() => adapter.openCircuit()).then(opened => {
+      if (opened === false) setError("회로 화면을 열 수 없습니다.");
+    }, fail);
   }
 
-  return <section ref={rootRef} aria-label="LitzSim 파형 창" style={styles.body}>
+  const circuitButton = <ui.Button title="LitzSim 회로 화면을 엽니다." data-open-circuit="" onClick={openCircuit}>회로</ui.Button>;
+  const shownName = source ? fileName(source.waveFile ?? source.file) : result ? fileName(result.waveFile ?? result.file) : undefined;
+  const status = resultStatus({ run, circuitRevision, progress, now: Date.now() });
+  const frame = content => <ui.ScreenLayout fillHeight details={shownName} actions={circuitButton}
+    status={status.length > 0 && <span style={styles.tools} data-result-status="">
+      {status.map(item => <ui.Status key={item.label} tone={item.tone} label={item.label} />)}</span>}>
+    <ui.Notifications items={error ? [error] : []} />
+    <section ref={rootRef} aria-label="LitzSim 파형 창" style={styles.body} data-result={resultKey ?? undefined}>{content}</section>
+  </ui.ScreenLayout>;
+
+  if (!runs || !run) {
+    return frame(!restored ? <ui.Progress label="마지막 결과 읽기" />
+      : !result ? <ui.EmptyState title="표시할 결과가 없습니다"
+        description="회로 화면에서 [실행]을 누르면 완료된 결과가 이 화면에 나타나고, 다시 실행하면 새 결과로 바뀝니다. 탐색기에서 .litzwave 파일을 열어도 됩니다." />
+        : !runs ? (error ? <ui.Notice tone="error">
+          <div>{error.message}</div>
+          <ui.Button onClick={() => { setError(""); setReload(count => count + 1); }}>다시 읽기</ui.Button>
+        </ui.Notice> : <ui.Progress label="실행 기록 읽기" />)
+          : <ui.EmptyState title="완료된 실행이 없습니다" description="회로 화면에서 [실행]을 누르고 완료되면 이 화면에서 파형을 볼 수 있습니다." />);
+  }
+
+  return frame(<>
     <div style={styles.tools}>
-      <ui.Select label="실행 기록" hideLabel value={runId} options={runOptions} onValueChange={setRunId} />
-      <ui.Button aria-pressed={run.pinned} title="고정한 실행은 자동 정리에서 빠집니다. 고정하지 않은 실행은 회로마다 최근 10개만 남습니다."
-        onClick={togglePin}>{run.pinned ? "고정 해제" : "고정"}</ui.Button>
-      <ui.Button variant="destructive" title="이 실행의 폴더를 지웁니다." onClick={deleteRun}>삭제</ui.Button>
-      {run.revision !== revision && <ui.Status tone="warning" label="현재 회로와 다른 실행" />}
+      {run.waveFile ? <span style={styles.formLabel}>파형 파일</span> : <>
+        <ui.Select label="실행 기록" hideLabel value={runId} options={runOptions} onValueChange={setRunId} />
+        <ui.Button aria-pressed={run.pinned} title="고정한 실행은 자동 정리에서 빠집니다. 고정하지 않은 실행은 회로마다 최근 10개만 남습니다."
+          onClick={togglePin}>{run.pinned ? "고정 해제" : "고정"}</ui.Button>
+        <ui.Button variant="destructive" title="이 실행의 폴더를 지웁니다." onClick={deleteRun}>삭제</ui.Button>
+      </>}
       <span style={{ flex: 1 }} />
       <ui.Button aria-pressed={cursorsOn} onClick={toggleCursors}>{cursorsOn ? "커서 끄기" : "커서"}</ui.Button>
       <ui.Button onClick={() => fullView(performance.now())}>전체 보기</ui.Button>
@@ -849,7 +1000,6 @@ function WaveformWindow({ ui, adapter, file, revision, completedRun, active }) {
       <ui.Button variant="default" onClick={addGraph}>그래프 추가</ui.Button>
     </div>
     <TimeAxis ui={ui} live={live} full={run.timeRange} step={timeStep} onApply={applyTimeAxis} onAuto={autoTimeAxis} />
-    <ui.Notifications items={error ? [error] : []} />
     <div ref={areaRef} style={styles.graphs}>
       {!graphs.length && <ui.EmptyState title="그래프를 추가하세요"
         description="[그래프 추가]로 빈 그래프를 만들고 볼 신호를 고릅니다. 새 신호는 왼쪽 축에 놓이며 [축·격자]에서 오른쪽 축으로 옮길 수 있습니다." />}
@@ -912,8 +1062,7 @@ function WaveformWindow({ ui, adapter, file, revision, completedRun, active }) {
       <span>휠 시간축 확대·축소(모든 그래프) · Shift+휠 그 그래프 세로축 · 끌기 이동 · 더블클릭 전체 보기 · 커서 선은 끌어서 옮김</span>
       <span>{`${run.channels.length}개 신호 · 원본 ${run.rows.toLocaleString("ko-KR")}행`}</span>
     </footer>
-  </section>;
+  </>);
 }
 
-// The editor re-renders on every hover and run poll; the window only needs its own props.
-export const Waveform = React.memo(WaveformWindow);
+export const Waveform = WaveformWindow;

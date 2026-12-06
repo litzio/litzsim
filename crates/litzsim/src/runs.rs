@@ -178,19 +178,36 @@ impl Runs {
         measure_waveform(self.waveform(path)?, channels, from, to)
     }
 
+    /// The waveform of a completed run folder, or of a waveform file given directly.
     fn waveform(&mut self, path: PathBuf) -> Result<&waves::Waveform, Value> {
-        if read_status(&path)?.state != State::Completed {
+        let file = path.is_file();
+        if !file && read_status(&path)?.state != State::Completed {
             return Err(error(
                 "runNotCompleted",
                 "Waveforms are available only for completed runs",
             ));
         }
         if self.wave.as_ref().is_none_or(|cached| cached.0 != path) {
-            let waveform = waves::read(&path.join(RESULT)).map_err(io_error)?;
+            let result = if file {
+                path.clone()
+            } else {
+                path.join(RESULT)
+            };
+            let waveform = waves::read(&result).map_err(io_error)?;
             self.wave = Some((path, waveform));
         }
         Ok(&self.wave.as_ref().expect("waveform loaded").1)
     }
+}
+
+/// Rows, time range and signals of a waveform file, read from its header.
+pub fn wave_info(file: &Path) -> Response {
+    let summary = waves::summary(file).map_err(io_error)?;
+    Ok(ok(json!({
+        "rows": summary.rows,
+        "timeRange": summary.time_range,
+        "channels": summary.channels,
+    })))
 }
 
 pub fn measure_waveform<'a>(
