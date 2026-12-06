@@ -1,7 +1,7 @@
 # 전달함수 1단계 설계
 
-- **범위** · 1단계는 연속 전달함수(분모 3차 이하, 초기 상태 지정)만 넣는다. 이산 전달함수는 #337 v8의 `pwmIsr`를 쓰는 2단계로 둔다.
-- **해석기** · 시계 없는 `pi`·`integrator`와 같은 매 스텝 제어 경로에서 계산한다. 새 정확 인증 경로는 없다. 적분법은 소유자가 정한다(추천: 사다리꼴).
+- **범위** · 1단계는 연속 전달함수(분모 3차 이하, 초기 상태 지정)만 넣는다. 이산 전달함수는 #337이 v8에 넣은 `pwmIsr`를 쓰는 2단계로 둔다.
+- **해석기** · 시계 없는 `pi`·`integrator`와 같은 매 스텝 제어 경로에서 계산한다. 새 정확 인증 경로는 없다. 적분법은 사다리꼴이다(소유자 결정).
 - **검증** · 해석해 시험 5종과 PLECS `buck_converter_with_digital_controls` 연속 구성 대조의 판정선을 아래에 고정한다.
 
 ## 1단계 범위
@@ -13,11 +13,11 @@
 | `totem_pole_bridgeless_boost_pfc_converter` | 50 kHz ZOH 오차 → `kp + ki·s/(s²+ω²)`, ω = 2π·50 | [기준선](../reviews/plecs-demo-baseline.md#부족한-부품과-제어-우선순위)의 유일한 부족 항목이 풀린다. L3 대조는 대표 세트 작업에서 한다. |
 | `half_bridge_llc_converter_with_analysis_tools` | 연속 `wp0/s`, `(s/wz1+1)/(s/wp1+1)` | 보상기만 표현된다. 권선·가변 주파수 PWM이 남는다. |
 | `dual_active_bridge_converter` | 이산 2차, Ts 200 µs | 2단계. 권선·위상 PWM이 남는다. |
-| `synchronous_buck_converter` | 연속 PID | #337 뒤 원본 보상기로 대조할 수 있다. |
+| `synchronous_buck_converter` | 연속 PID | #337의 디지털 PWM과 함께 원본 보상기로 대조할 수 있다. |
 | OBCM 토템폴 PFC의 PR | 연속 2차 | 1단계로 표현한다. |
 | OBCM CLLC 보상기 | Type II/III 또는 2P2Z·3P3Z 가정 | 연속은 1단계, 이산은 2단계. 폐루프는 가변 주파수 PWM 뒤다. |
 
-- **연속 먼저.** 새로 열리는 토템폴과 PLECS 대조 예제가 연속이다. 이산형은 여는 대표 회로가 없고 시계가 #337 v8에 걸린다.
+- **연속 먼저.** 새로 열리는 토템폴과 PLECS 대조 예제가 연속이다. 이산형은 여는 대표 회로가 없고 시계가 #337의 v8 규칙에 걸린다.
 - **차수·계수.** `numerator`, `denominator`는 s 내림차순 숫자 배열이다(PLECS와 같다). 분모 차수 `n`은 1–3, 분자 차수는 `n` 이하다(직접 전달 허용). 값은 유한하고 분모 최고차항은 0이 아니어야 하며 코어가 정규화한다. PR은 2차, Type III는 3차이고 더 높은 차수는 직렬로 잇는다. `n = 0`은 `gain`을 쓰라고 진단한다.
 - **초기 상태.** `initialState`는 아래 정준형 `x`의 길이 `n` 배열이고 생략하면 0이다. PLECS `X0`의 상태 순서는 확인하지 않았다(대조 예제는 모두 0).
 - **포화·와인드업.** 블록에 두지 않는다. PLECS 전달함수에도 없고 원본은 별도 포화 블록을 쓰므로 기존 `limiter`를 뒤에 둔다. 정준형 상태의 클램프는 후속이다.
@@ -35,18 +35,18 @@
 
 ## 해석기 연결
 
-- [`Equation`](../../crates/litzsim-core/src/solver/control.rs#L8)에 정규화 계수·`x`·`uₖ₋₁` 항을 추가하고 [`from_part`](../../crates/litzsim-core/src/solver/control.rs#L56)에서 검증한다. [`evaluate`의 `Integrator`·`Pi` 갱신](../../crates/litzsim-core/src/solver/control.rs#L1241) 옆에서 같은 `interval`로 갱신한다.
-- [`reset_trial`](../../crates/litzsim-core/src/solver/control.rs#L1385)이 상태를 되돌리고 [`retain_observations`](../../crates/litzsim-core/src/solver/control.rs#L1075)는 연속 적분기와 같게 다룬다. [`resolve_timing`](../../crates/litzsim-core/src/solver/control.rs#L1506)에서 시계를 끊고 [`supports_sample_clock`](../../crates/litzsim-core/src/circuit/mod.rs#L438)에는 넣지 않는다.
-- 예정 사건이 없어 [`next_discontinuity`](../../crates/litzsim-core/src/solver.rs#L750)와 [수락 루프](../../crates/litzsim-core/src/solver.rs#L519)는 바꾸지 않는다.
+- [`Equation`](../../crates/litzsim-core/src/solver/control.rs#L11)에 정규화 계수·`x`·`uₖ₋₁` 항을 추가하고 [`from_part`](../../crates/litzsim-core/src/solver/control.rs#L67)에서 검증한다. [`evaluate`의 `Integrator`·`Pi` 갱신](../../crates/litzsim-core/src/solver/control.rs#L1395) 옆에서 같은 `interval`로 갱신한다.
+- [`reset_trial`](../../crates/litzsim-core/src/solver/control.rs#L1546)이 상태를 되돌리고 [`retain_observations`](../../crates/litzsim-core/src/solver/control.rs#L1229)는 연속 적분기와 같게 다룬다. [`resolve_timing`](../../crates/litzsim-core/src/solver/control.rs#L1730)에서 시계를 끊고 [`supports_sample_clock`](../../crates/litzsim-core/src/circuit/mod.rs#L487)에는 넣지 않는다.
+- 예정 사건이 없어 [`next_discontinuity`](../../crates/litzsim-core/src/solver.rs#L769)와 [수락 루프](../../crates/litzsim-core/src/solver.rs#L530)는 바꾸지 않는다.
 
 ## 파일과 편집 계약 제안
 
-#337 v8 병합 뒤 [`FILE_VERSION`](../../crates/litzsim-core/src/circuit/mod.rs#L47)을 8→9로 올린다. 이전 버전 읽기는 두지 않고 등록 예제·README 규격·저장→재열기 시험을 함께 갱신한다.
+#337의 v8 다음으로 [`FILE_VERSION`](../../crates/litzsim-core/src/circuit/mod.rs#L68)을 8→9로 올린다. 이전 버전 읽기는 두지 않고 등록 예제·README 규격·저장→재열기 시험을 함께 갱신한다.
 
 | 위치 | 내용 |
 | --- | --- |
 | 새 `transferFunction` | 신호 `in`·`out`, 기호 `TF`, 제어 라이브러리. 기본값 `numerator: [1]`, `denominator: [1e-4, 1]`. |
-| 형식 | 첫 숫자 배열 파라미터다. [코어 소자 정의](../../crates/litzsim-core/src/circuit/library.rs#L101)가 검증하고 `apply --schema`·`inspect --json`에 배열로 노출한다. |
+| 형식 | 첫 숫자 배열 파라미터다. [코어 소자 정의](../../crates/litzsim-core/src/circuit/library.rs#L104)가 검증하고 `apply --schema`·`inspect --json`에 배열로 노출한다. |
 | 편집 | `setParameter`로 배열을 바꾼다. 분모 차수가 바뀌어 길이가 틀린 `initialState`는 공통 코어가 같은 연산에서 지우고 알린다. 화면과 CLI가 같은 연산을 쓴다. |
 | 화면·기록 | 속성 칸은 공백·쉼표 구분 계수를 받고 코어 진단을 표시한다. 출력은 `<ID>_out`이다. |
 
@@ -76,3 +76,5 @@
 연속 전달함수의 매 스텝 적분을 회로 기본값과 같은 사다리꼴로 하시겠습니까, 기존 `integrator`·`pi`와 같은 후진 직사각형으로 하시겠습니까?
 
 **추천** · 사다리꼴. 독립 계산에서 PR 정현(h = 1 µs, 0.2 s) 오차는 후진 4.8e−3, 사다리꼴 2.6e−7, 1차 지연은 1.8e−3 대 3.1e−6이었다. 후진의 수치 감쇠가 PR 공진 이득을 깎는다. 비용은 직전 입력 저장 하나다. 대가로 시변 입력에서 `kp + ki/s` 전달함수와 `pi`가 O(h)만큼 다르며, 통일은 별도 결정이다.
+
+**결정(2026-12-06)** · 소유자가 사다리꼴을 승인했다. [#163 기록](https://github.com/litzio/litzsim/issues/163)
