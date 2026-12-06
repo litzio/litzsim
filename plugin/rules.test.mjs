@@ -18,6 +18,7 @@ import {
   inheritedClockText, initialClock, integrationStepText, isDirty, isDiskDirty, nearestPair, pasteClipboard, renameOps,
   renameProblem, renamedIds, runBlockReason, samplingPositions, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice,
   sumParameterOps, undoRenamed, wireStyle,
+  DEFAULT_VIEW, PANEL_SHORTCUTS, VIEW_KEY, libraryGroups, panelShortcut, toggleAllGroups, toggleGroup, viewSession, viewSettings, viewStore,
 } from "./rules.js";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -1130,4 +1131,134 @@ test("a digital PWM offers its SOC to samplers and its ISR to PI blocks, and nam
   const edited = await apply({ document: opened.document, revision: opened.revision },
     [{ op: "setParameter", id: "DPWM1", key: "shadowLoad", value: "both" }]);
   assert.equal(edited.document.parts.DPWM1.parameters.shadowLoad, "both");
+});
+
+test("library groups fold one by one, a search opens every match, and folding never hides or adds a core part", async () => {
+  const layout = await call("layout", { document: (await rc()).document });
+  const all = libraryCategories(layout);
+  const types = groups => groups.flatMap(group => group.parts.map(part => part.type));
+
+  let collapsed = toggleGroup([], "control");
+  collapsed = toggleGroup(collapsed, "meters");
+  const folded = libraryGroups(all, collapsed);
+  assert.deepEqual(folded.filter(group => !group.open).map(group => group.id), ["control", "meters"]);
+  // Folding is a flag on the core's list: the groups, their order and their parts stay the same.
+  assert.deepEqual(folded.map(({ open, ...group }) => group), all);
+  assert.ok(types(folded).includes("pi") && layout.controlKinds.includes("pi"));
+
+  // A search shows its matches even inside folded groups and does not change the folding.
+  const found = libraryGroups(libraryCategories(layout, "PI"), collapsed, "PI");
+  assert.ok(found.every(group => group.open));
+  assert.ok(types(found).includes("pi"));
+  assert.deepEqual(collapsed, ["control", "meters"]);
+  assert.equal(libraryGroups(all, collapsed, "   ").find(group => group.id === "control").open, false);
+
+  assert.deepEqual(toggleGroup(collapsed, "control"), ["meters"]);
+  // One button: fold everything while any group is open, then unfold everything.
+  const everything = toggleAllGroups(all, collapsed);
+  assert.deepEqual(everything, all.map(group => group.id));
+  assert.ok(libraryGroups(all, everything).every(group => !group.open));
+  assert.deepEqual(toggleAllGroups(all, everything), []);
+  // A stored ID of a group that no longer exists folds nothing.
+  assert.ok(libraryGroups(all, ["removedGroup"]).every(group => group.open));
+});
+
+test("the remembered view falls back field by field, and a storage failure leaves a working default", async () => {
+  assert.deepEqual(viewSettings(undefined), DEFAULT_VIEW);
+  assert.deepEqual(viewSettings("broken"), DEFAULT_VIEW);
+  assert.deepEqual(viewSettings({ libraryOpen: "no", propertiesOpen: false, collapsedGroups: ["control", 7, "control", null] }),
+    { libraryOpen: true, propertiesOpen: false, collapsedGroups: ["control"] });
+  assert.deepEqual(viewSettings({ collapsedGroups: "control" }).collapsedGroups, []);
+
+  const kept = new Map();
+  const store = viewStore({ get: async key => kept.get(key), set: async (key, value) => { kept.set(key, value); } });
+  assert.equal(await store.load(), null);
+  const view = { libraryOpen: false, propertiesOpen: false, collapsedGroups: ["meters"] };
+  assert.equal(await store.save(view), true);
+  assert.deepEqual([...kept.keys()], [VIEW_KEY]);
+  assert.deepEqual(await store.load(), view);
+  // The view holds only panel and folding flags: nothing of the circuit reaches storage.
+  assert.deepEqual(Object.keys(kept.get(VIEW_KEY)).sort(), ["collapsedGroups", "libraryOpen", "propertiesOpen"]);
+
+  // Saves are applied in the order they were made, even when an earlier write is slower.
+  const writes = [];
+  const slow = viewStore({
+    get: async () => undefined,
+    set: (key, value) => new Promise(resolve => setTimeout(() => { writes.push(value.propertiesOpen); resolve(); }, value.propertiesOpen ? 20 : 0)),
+  });
+  await Promise.all([slow.save({ ...view, propertiesOpen: true }), slow.save(view)]);
+  assert.deepEqual(writes, [true, false]);
+
+  const failing = viewStore({ get: async () => { throw new Error("offline"); }, set: async () => { throw new Error("offline"); } });
+  assert.equal(await failing.load(), null);
+  assert.equal(await failing.save(view), false);
+  assert.equal(await failing.save(view), false);
+  // A Host that gives the screen no storage behaves the same way.
+  const missing = viewStore(undefined);
+  assert.equal(await missing.load(), null);
+  assert.equal(await missing.save(view), false);
+});
+
+test("Ctrl+[ and Ctrl+] toggle the panels and are not part or clipboard shortcuts", () => {
+  assert.equal(panelShortcut({ key: "[", ctrlKey: true }), "library");
+  assert.equal(panelShortcut({ key: "]", ctrlKey: true }), "properties");
+  assert.deepEqual(PANEL_SHORTCUTS, { library: "Ctrl+[", properties: "Ctrl+]" });
+  assert.equal(panelShortcut({ key: "]" }), null);
+  // Cmd+[ and Cmd+] stay the browser's Back and Forward on macOS.
+  assert.equal(panelShortcut({ key: "[", metaKey: true }), null);
+  assert.equal(panelShortcut({ key: "]", metaKey: true }), null);
+  assert.equal(panelShortcut({ key: "]", ctrlKey: true, metaKey: true }), null);
+  assert.equal(panelShortcut({ key: "]", ctrlKey: true, shiftKey: true }), null);
+  assert.equal(panelShortcut({ key: "]", ctrlKey: true, altKey: true }), null);
+  for (const key of ["[", "]"]) {
+    assert.equal(shortcutOf({ key, ctrlKey: true }), "");
+    assert.equal(clipboardShortcut({ key, ctrlKey: true, target: {} }), null);
+    assert.equal(Object.values(PARTS).some(part => part.key === key), false);
+  }
+});
+
+test("a storage reply that arrives after the user started working does not rearrange the editor", async () => {
+  const remembered = { libraryOpen: true, propertiesOpen: false, collapsedGroups: ["meters"] };
+  /** Storage whose read stays pending until `reply()`, like a slow Host. */
+  function slowStorage() {
+    let reply;
+    const pending = new Promise(resolve => { reply = () => resolve(remembered); });
+    const writes = [];
+    return { storage: { get: () => pending, set: async (key, value) => { writes.push(value); } }, reply, writes };
+  }
+
+  // Nothing touched yet: the late reply is the view to show.
+  const idle = slowStorage();
+  const untouched = viewSession(idle.storage);
+  const restoring = untouched.restore();
+  assert.deepEqual(untouched.view, DEFAULT_VIEW);
+  idle.reply();
+  assert.deepEqual(await restoring, remembered);
+  assert.deepEqual(untouched.view, remembered);
+
+  // Review repro: the user opened a circuit and is typing in a property field (a press in the
+  // editor) while the read is pending. The reply must not hide the panel under the field.
+  const typing = slowStorage();
+  const session = viewSession(typing.storage);
+  const late = session.restore();
+  session.touch();
+  typing.reply();
+  assert.equal(await late, null);
+  assert.equal(session.view.propertiesOpen, true);
+  assert.deepEqual(typing.writes, []);
+  // The next change starts from what the user sees and is what gets remembered.
+  assert.deepEqual(session.change(view => ({ collapsedGroups: toggleGroup(view.collapsedGroups, "control") })),
+    { ...DEFAULT_VIEW, collapsedGroups: ["control"] });
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.deepEqual(typing.writes, [{ libraryOpen: true, propertiesOpen: true, collapsedGroups: ["control"] }]);
+
+  // A panel change made before the reply wins over it as well.
+  const toggling = slowStorage();
+  const changed = viewSession(toggling.storage);
+  const dropped = changed.restore();
+  changed.change(() => ({ libraryOpen: false }));
+  toggling.reply();
+  assert.equal(await dropped, null);
+  assert.equal(changed.view.libraryOpen, false);
+  assert.equal(changed.view.propertiesOpen, true);
 });

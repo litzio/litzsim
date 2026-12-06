@@ -1,8 +1,9 @@
 import { Editor } from "./editor.jsx";
 
-// The only layer that touches Litzio: file pickers, confirmation, UI parts and
-// the plugin invoke channel. A standalone shell can supply the same adapter.
-export default function Screen({ React, ui, invoke, pickPath, confirm }) {
+// The only layer that touches Litzio: file pickers, confirmation, UI parts, the
+// plugin invoke channel and the plugin storage that remembers the view (folded
+// library groups, hidden panels). A standalone shell can supply the same adapter.
+export default function Screen({ React, ui, invoke, storage, pickPath, confirm }) {
   const adapter = React.useMemo(() => ({
     async call(operation, input = {}) {
       const response = await invoke(operation, input);
@@ -22,6 +23,7 @@ export default function Screen({ React, ui, invoke, pickPath, confirm }) {
       return (await pickPath({ ...options, kind: "newFile", extension: ".litzsim" }))?.path ?? null;
     },
     confirm,
-  }), [invoke, pickPath, confirm]);
+    storage,
+  }), [invoke, pickPath, confirm, storage]);
   return <Editor ui={ui} adapter={adapter} />;
 }
