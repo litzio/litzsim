@@ -67,7 +67,7 @@ impl Timer {
 /// reaches the duty through a SOC sampler of the same PWM.
 fn leg(timer: Timer, command: Value, step: f64, stop: f64) -> Value {
     json!({
-        "version": 9,
+        "version": 10,
         "simulation": {"timeStep_s": step, "stopTime_s": stop},
         "layout": {},
         "parts": {
@@ -812,10 +812,10 @@ fn example_saves_and_reopens_identically() {
     assert_eq!(reopened, document);
     assert_eq!(reopened.to_bytes(), saved);
     let text = std::str::from_utf8(&saved).unwrap();
-    let older = text.replacen("\"version\": 9", "\"version\": 8", 1);
+    let older = text.replacen("\"version\": 10", "\"version\": 9", 1);
     let error = Document::from_bytes(older.as_bytes()).unwrap_err();
     assert_eq!(error.target_id.as_deref(), Some("version"));
-    assert!(error.message.contains("unsupported circuit version: 8"));
+    assert!(error.message.contains("unsupported circuit version: 9"));
 }
 
 // An ISR one ulp before the next SOC cannot be ordered before that SOC, so

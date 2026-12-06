@@ -29,7 +29,7 @@ fn archived_examples_keep_their_data_and_have_canonical_bytes() {
         assert_eq!(saved, reopened.to_bytes());
         let version_one = std::str::from_utf8(&saved)
             .unwrap()
-            .replacen(r#""version": 9"#, r#""version": 1"#, 1)
+            .replacen(r#""version": 10"#, r#""version": 1"#, 1)
             .replace(",\n    \"integrationMethod\": \"trapezoidal\"", "");
         if !before_mirror.is_empty() {
             assert_eq!(revision(version_one.as_bytes()), before_mirror);
@@ -1664,7 +1664,7 @@ fn transfer_function_arrays_edit_save_and_reopen() {
     assert_eq!(reopened.document, document);
     assert_eq!(reopened.document.to_bytes(), document.to_bytes());
     let stored: Value = serde_json::from_slice(&document.to_bytes()).unwrap();
-    assert_eq!(stored["version"], 9);
+    assert_eq!(stored["version"], 10);
     assert_eq!(
         stored["parts"]["TF1"]["parameters"]["denominator"],
         json!([1.0, 0.0, 98696.044])

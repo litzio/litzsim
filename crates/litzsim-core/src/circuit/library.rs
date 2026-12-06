@@ -104,6 +104,7 @@ pub(crate) const TRANSFORMER_PINS: [&str; 4] = ["p1", "n1", "p2", "n2"];
 pub(crate) const TURNS_RATIO: &str = "turnsRatio";
 pub(crate) const DIGITAL_PWM_KIND: &str = "digitalPwm";
 pub(crate) const TRANSFER_FUNCTION_KIND: &str = "transferFunction";
+pub(crate) const NOT_KIND: &str = "not";
 
 pub fn part_definition(kind: &str) -> Option<PartDefinition> {
     use PinKind::{Electrical, SignalInput, SignalOutput};
@@ -201,6 +202,7 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
             ],
         ),
         TRANSFER_FUNCTION_KIND => (&["in", "out"], &[]),
+        NOT_KIND => (&["in", "out"], &[]),
         _ => return None,
     };
     let measurement = match kind {
@@ -231,9 +233,13 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
         "currentSensor" => &[[-1, 0], [1, 0], [0, -1]],
         "constant" | "step" | "ramp" => &[[1, 0]],
         "sum" => &[[1, 0]],
-        "sampler" | "gain" | "limiter" | "integrator" | "pi" | TRANSFER_FUNCTION_KIND => {
-            &[[-1, 0], [1, 0]]
-        }
+        "sampler"
+        | "gain"
+        | "limiter"
+        | "integrator"
+        | "pi"
+        | TRANSFER_FUNCTION_KIND
+        | NOT_KIND => &[[-1, 0], [1, 0]],
         "pwm" => &[[1, 0]],
         "dutyPwm" => &[[1, 0], [-1, 0]],
         DIGITAL_PWM_KIND => &[[-1, 0], [1, -1], [1, 1]],
@@ -272,6 +278,7 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
         "integrator" => "INT",
         "pi" => "PI",
         TRANSFER_FUNCTION_KIND => "TF",
+        NOT_KIND => "NOT",
         _ => "AM",
     };
     Some(PartDefinition {
@@ -311,9 +318,13 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
             "voltageSensor" | "currentSensor" => &[Electrical, Electrical, SignalOutput],
             "constant" | "step" | "ramp" => &[SignalOutput],
             "sum" => &[SignalOutput],
-            "sampler" | "gain" | "limiter" | "integrator" | "pi" | TRANSFER_FUNCTION_KIND => {
-                &[SignalInput, SignalOutput]
-            }
+            "sampler"
+            | "gain"
+            | "limiter"
+            | "integrator"
+            | "pi"
+            | TRANSFER_FUNCTION_KIND
+            | NOT_KIND => &[SignalInput, SignalOutput],
             "pwm" | "carrier" => &[SignalOutput],
             "dutyPwm" => &[SignalOutput, SignalInput],
             DIGITAL_PWM_KIND => &[SignalInput, SignalOutput, SignalOutput],

@@ -20,7 +20,8 @@ const COMMANDS: &[(&str, &str, &str)] = &[
         "apply",
         "FILE --expect REV --ops OPS.json",
         "Apply a UTF-8 JSON batch to a saved circuit. Get REV from inspect.\nUse litzsim apply --schema for the batch schema and examples.\nUse setParameter with soc on sampler or with sampleClock on pi, integrator, step or ramp.
-Set transferFunction numerator, denominator and initialState to number arrays in descending powers of s.",
+Set transferFunction numerator, denominator and initialState to number arrays in descending powers of s.
+A not output drives an nmos g only when its input is a pwm, dutyPwm, comparator or digitalPwm gate output, or such a not.",
     ),
     (
         "undo",

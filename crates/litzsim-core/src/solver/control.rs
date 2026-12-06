@@ -1,7 +1,7 @@
 use super::digital_pwm;
 use super::same_clock_time;
 use crate::circuit::{
-    Connections, DIGITAL_PWM_KIND, Document, Error, MAX_TRANSFER_ORDER, Part, PinKind,
+    Connections, DIGITAL_PWM_KIND, Document, Error, MAX_TRANSFER_ORDER, NOT_KIND, Part, PinKind,
     RecordQuantity, SampleTiming, TRANSFER_FUNCTION_KIND, TransferFunction,
 };
 use crate::waves::Channel;
@@ -64,6 +64,11 @@ pub(super) enum Equation {
     },
     Comparator,
     Sampler,
+    /// 1 for a zero input, otherwise 0. A NOT of a digital PWM gate is set
+    /// after that PWM's boundary events, like the gate itself.
+    Not {
+        digital: bool,
+    },
 }
 
 impl Equation {
@@ -168,6 +173,7 @@ impl Equation {
             }
             "comparator" => Self::Comparator,
             "sampler" => Self::Sampler,
+            NOT_KIND => Self::Not { digital: false },
             TRANSFER_FUNCTION_KIND => Self::TransferFunction(Box::new(StateSpace::new(
                 &TransferFunction::read(id, &part.parameters)?,
             ))),
@@ -584,7 +590,8 @@ pub(super) struct Control<'a> {
     recorded: Vec<usize>,
     probes: Vec<(&'a str, usize)>,
     outputs: BTreeMap<&'a str, usize>,
-    gates: BTreeMap<&'a str, GateSource<'a>>,
+    /// Each switch's gate source and whether a NOT chain inverts it.
+    gates: BTreeMap<&'a str, (GateSource<'a>, bool)>,
     resistance_inputs: BTreeMap<&'a str, usize>,
     resistance_consumers: BTreeMap<usize, &'a str>,
     active: bool,
@@ -602,6 +609,8 @@ pub(super) struct Control<'a> {
     late_affected: Vec<bool>,
     samplers: Vec<Sampler>,
     captures: Vec<(usize, f64)>,
+    /// NOT gates of digital PWM gates, in evaluation order.
+    digital_nots: Vec<usize>,
 }
 
 pub(super) type RightProbe<'a, 'b> =
@@ -637,6 +646,7 @@ impl<'a> Control<'a> {
             format!("{id}.{name}")
         };
         let mut gates = BTreeMap::new();
+        let mut gate_inverters = Vec::new();
         let mut resistance_inputs = BTreeMap::new();
         let mut resistance_consumers = BTreeMap::new();
         let signal_input = |id: &str, pin: &str, expected: &str| {
@@ -666,35 +676,56 @@ impl<'a> Control<'a> {
                 continue;
             }
             let terminal = format!("{id}.g");
-            let driver = signal_input(id, "g", "a gate driver")?;
-            if driver >= parts.len() {
+            let mut driver = signal_input(id, "g", "a gate driver")?;
+            // A NOT chain switches the gate at its source's own transitions.
+            let mut inverters: Vec<usize> = Vec::new();
+            while driver < parts.len() && parts[driver].1.kind == NOT_KIND {
+                if let Some(start) = inverters.iter().position(|&i| i == driver) {
+                    let ids: Vec<_> = inverters[start..].iter().map(|&i| parts[i].0).collect();
+                    return Err(Error::invalid(
+                        parts[driver].0,
+                        format!("Algebraic loop: {}", ids.join(", ")),
+                    ));
+                }
+                inverters.push(driver);
+                driver = signal_input(parts[driver].0, "in", "a signal output")?;
+            }
+            let source = if driver >= parts.len() {
                 let (pwm, name, _) = extras[driver - parts.len()];
                 if !matches!(name, "gateA" | "gateB") {
                     unreachable!("only digital PWM gates are signal outputs");
                 }
-                gates.insert(
-                    id.as_str(),
-                    GateSource::Digital {
-                        pwm,
-                        b: name == "gateB",
-                    },
-                );
-                continue;
-            }
-            let (source_id, source) = parts[driver];
-            let source = match source.kind.as_str() {
-                "pwm" | "dutyPwm" => GateSource::Pwm(source_id),
-                "comparator" => GateSource::Comparator { output: driver },
-                _ => {
-                    return Err(Error::invalid(
-                        id,
-                        format!(
-                            "{terminal} requires a PWM or comparator output, got {source_id}.out"
-                        ),
-                    ));
+                GateSource::Digital {
+                    pwm,
+                    b: name == "gateB",
+                }
+            } else {
+                let (source_id, source) = parts[driver];
+                match source.kind.as_str() {
+                    "pwm" | "dutyPwm" => GateSource::Pwm(source_id),
+                    "comparator" => GateSource::Comparator { output: driver },
+                    _ => {
+                        let Some(&not) = inverters.last() else {
+                            return Err(Error::invalid(
+                                id,
+                                format!(
+                                    "{terminal} requires a PWM or comparator output, got {source_id}.out"
+                                ),
+                            ));
+                        };
+                        let not = parts[not].0;
+                        return Err(Error::invalid(
+                            not,
+                            format!(
+                                "{not} drives {terminal} but inverts {source_id}.out: a NOT driving \
+                                 a gate requires a PWM, comparator or digital PWM gate output"
+                            ),
+                        ));
+                    }
                 }
             };
-            gates.insert(id.as_str(), source);
+            gates.insert(id.as_str(), (source, inverters.len() % 2 == 1));
+            gate_inverters.extend(inverters);
         }
         if parts.is_empty() {
             return Ok(None);
@@ -711,7 +742,7 @@ impl<'a> Control<'a> {
                 .filter(|(_, _, kind)| *kind == PinKind::SignalInput)
             {
                 let driver = signal_input(id, &pin, "a signal output")?;
-                if driver >= parts.len() {
+                if driver >= parts.len() && part.kind != NOT_KIND {
                     return Err(gate_consumer_error(id, &pin, &extra_name(driver)));
                 }
                 inputs.push(driver);
@@ -767,9 +798,50 @@ impl<'a> Control<'a> {
         let graph: Vec<_> = blocks
             .iter()
             .zip(&parts)
-            .map(|(block, &(_, part))| (block.id, immediate_inputs(part, &block.inputs)))
+            .map(|(block, &(_, part))| {
+                // Digital PWM outputs are set by the solver, not evaluated.
+                let inputs = if block.inputs.iter().any(|&driver| driver >= parts.len()) {
+                    &[]
+                } else {
+                    immediate_inputs(part, &block.inputs)
+                };
+                (block.id, inputs)
+            })
             .collect();
         let order = evaluation_order(&graph, true)?;
+        // Digital PWM gates and NOTs of them drive switch gates and further NOTs only.
+        let mut digital_nots = Vec::new();
+        for &index in &order {
+            let driver = blocks[index].inputs.first().copied();
+            if matches!(blocks[index].equation, Equation::Not { .. })
+                && driver.is_some_and(|d| d >= parts.len() || digital_nots.contains(&d))
+            {
+                blocks[index].equation = Equation::Not { digital: true };
+                digital_nots.push(index);
+            }
+        }
+        let digital_source = |driver: usize| {
+            (driver < parts.len() && digital_nots.contains(&driver)).then(|| parts[driver].0)
+        };
+        for (block, &(id, part)) in blocks.iter().zip(&parts) {
+            if matches!(block.equation, Equation::Not { .. }) {
+                continue;
+            }
+            let pins = part
+                .pins()
+                .into_iter()
+                .filter(|(_, _, kind)| *kind == PinKind::SignalInput);
+            for ((pin, _, _), &driver) in pins.zip(&block.inputs) {
+                if let Some(source) = digital_source(driver) {
+                    return Err(digital_not_consumer_error(id, &pin, source));
+                }
+            }
+        }
+        for (&id, &driver) in &resistance_inputs {
+            if let Some(source) = digital_source(driver) {
+                return Err(digital_not_consumer_error(id, "r", source));
+            }
+        }
         let mut timings: Vec<Vec<SampleTiming>> = vec![Vec::new(); parts.len()];
         for &index in &order {
             let block = &blocks[index];
@@ -830,7 +902,10 @@ impl<'a> Control<'a> {
             }
         };
         let mut drives_power = vec![false; blocks.len()];
-        for source in gates.values() {
+        for &inverter in &gate_inverters {
+            drives_power[inverter] = true;
+        }
+        for (source, _) in gates.values() {
             drives_power[match *source {
                 GateSource::Comparator { output } => output,
                 GateSource::Pwm(id) | GateSource::Digital { pwm: id, .. } => indices[id],
@@ -851,7 +926,7 @@ impl<'a> Control<'a> {
         }
         include_inputs(&mut drives_power, true);
         let mut gate_inputs = vec![false; blocks.len()];
-        for driver in gates.values() {
+        for (driver, _) in gates.values() {
             if let GateSource::Comparator { output } = *driver {
                 gate_inputs[output] = true;
             }
@@ -967,6 +1042,9 @@ impl<'a> Control<'a> {
                 *value = shadow;
             }
         }
+        for &index in &digital_nots {
+            values[index] = not(values[blocks[index].inputs[0]]);
+        }
         let late_affected = vec![false; blocks.len()];
         let active = blocks
             .iter()
@@ -999,6 +1077,7 @@ impl<'a> Control<'a> {
             late_affected,
             captures: Vec::with_capacity(samplers.len()),
             samplers,
+            digital_nots,
         }))
     }
 
@@ -1056,7 +1135,7 @@ impl<'a> Control<'a> {
         self.step_limit
     }
 
-    pub(super) fn gate(&self, id: &str) -> GateSource<'a> {
+    pub(super) fn gate(&self, id: &str) -> (GateSource<'a>, bool) {
         self.gates[id]
     }
 
@@ -1125,6 +1204,12 @@ impl<'a> Control<'a> {
             changed |= value != self.values[slot]
                 && (include_unrecorded_changes || self.blocks[slot].observed);
             self.values[slot] = value;
+        }
+        for &index in &self.digital_nots {
+            let value = not(self.values[self.blocks[index].inputs[0]]);
+            changed |= value != self.values[index]
+                && (include_unrecorded_changes || self.blocks[index].observed);
+            self.values[index] = value;
         }
         changed
     }
@@ -1372,8 +1457,12 @@ impl<'a> Control<'a> {
                     | Equation::Sum(_)
                     | Equation::Gain(_)
                     | Equation::Limiter { .. }
+                    | Equation::Not { digital: false }
             );
-            if matches!(block.equation, Equation::Sampler | Equation::DigitalOutput)
+            if matches!(
+                block.equation,
+                Equation::Sampler | Equation::DigitalOutput | Equation::Not { digital: true }
+            )
                 || clocks.is_empty() && matches!(block.equation, Equation::Pwm)
                 || evaluation == Evaluation::Observe && self.drives_power[index] && matches!(block.equation, Equation::Comparator)
                 || evaluation == Evaluation::Prepare && block.deferred
@@ -1521,6 +1610,7 @@ impl<'a> Control<'a> {
                 }
                 Equation::TransferFunction(space) => space.advance(input(0), interval),
                 Equation::Comparator => u8::from(comparator_high) as f64,
+                Equation::Not { .. } => not(input(0)),
                 Equation::Pwm => pwm_level(None),
                 Equation::DutyPwm { duty } => {
                     *duty = input(0).clamp(0.0, 1.0);
@@ -1758,6 +1848,21 @@ fn signal_drivers<'a>(
     Ok(drivers)
 }
 
+/// PLECS Logical Operator NOT: a nonzero input is true.
+fn not(input: f64) -> f64 {
+    f64::from(input == 0.0)
+}
+
+fn digital_not_consumer_error(id: &str, pin: &str, source: &str) -> Error {
+    Error::invalid(
+        id,
+        format!(
+            "{id}.{pin} cannot use {source}.out: a NOT of a digital PWM gate drives NMOS gates \
+             and NOT inputs only"
+        ),
+    )
+}
+
 fn gate_consumer_error(id: &str, pin: &str, source: &str) -> Error {
     Error::invalid(
         id,
@@ -1796,7 +1901,8 @@ fn check_isr_inputs(
             Equation::Sum(_)
             | Equation::Gain(_)
             | Equation::Limiter { .. }
-            | Equation::Multiply => true,
+            | Equation::Multiply
+            | Equation::Not { .. } => true,
             _ => {
                 return Err(Error::invalid(
                     id,
@@ -1852,8 +1958,9 @@ fn resolve_timing(
         return Ok(None);
     }
     let mut inherited = Vec::new();
-    for driver in inputs {
-        for timing in &timings[*driver] {
+    // Digital PWM gates carry no sample clock.
+    for driver in inputs.iter().filter_map(|&driver| timings.get(driver)) {
+        for timing in driver {
             if !inherited.contains(timing) {
                 inherited.push(timing.clone());
             }
