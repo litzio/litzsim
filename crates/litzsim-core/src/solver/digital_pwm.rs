@@ -160,8 +160,27 @@ impl DigitalPwm {
         let tie = |what: &str| {
             Error::invalid(id, format!("{what} is below clock resolution at {time} s"))
         };
+        // SOC, ISR and the half-period boundary run in this kind order at one
+        // accepted boundary. Their nominal times must not decrease in that
+        // order: otherwise SOC k+1 could overwrite the sample of ISR k, or a
+        // load could precede the ISR it should wait for.
+        let mut previous: Option<(&str, u64, f64)> = None;
+        let mut in_order = |kind: &'static str, index: u64, at: f64| match previous {
+            Some((earlier, number, before)) if before > at => Err(Error::invalid(
+                id,
+                format!(
+                    "{kind} {index} at {at} s would follow {earlier} {number} at {before} s \
+                     in one accepted boundary at {time} s; their order is below clock resolution"
+                ),
+            )),
+            _ => {
+                previous = Some((kind, index, at));
+                Ok(())
+            }
+        };
         if due(s.soc_time(self.next_soc)) {
             let soc = self.next_soc;
+            in_order("SOC", soc, s.soc_time(soc))?;
             self.ticks[0] = Some(soc);
             self.next_soc += 1;
             if s.isr_delay > 0.0 && same_clock_time(s.soc_time(soc), s.isr_time(soc)) {
@@ -170,29 +189,25 @@ impl DigitalPwm {
         }
         if due(s.isr_time(self.next_isr)) {
             let isr = self.next_isr;
-            // An ISR merged with the next SOC would read that SOC's sample.
-            let next = s.soc_time(isr + 1);
-            if same_clock_time(s.isr_time(isr), next) {
-                return Err(Error::invalid(
-                    id,
-                    format!(
-                        "ISR {isr} and the next SOC at {next} s are within clock \
-                         resolution; reduce isrDelay_s"
-                    ),
-                ));
-            }
+            in_order("ISR", isr, s.isr_time(isr))?;
             self.ticks[1] = Some(isr);
             self.next_isr += 1;
         }
         let mut request = self.request_a;
         if due(s.half_time(self.next_half)) {
             let half = self.next_half;
+            let zero = half % 2 == 0;
+            let load = (zero && s.load_zero) || (!zero && s.load_prd);
+            in_order(
+                if load { "load" } else { "PWM half" },
+                half,
+                s.half_time(half),
+            )?;
             self.next_half += 1;
             if same_clock_time(s.half_time(self.next_half), time) {
                 return Err(tie("PWM half period"));
             }
-            let zero = half % 2 == 0;
-            if (zero && s.load_zero) || (!zero && s.load_prd) {
+            if load {
                 self.active = shadow;
                 self.ticks[2] = Some(half);
             }

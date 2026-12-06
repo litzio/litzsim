@@ -843,7 +843,10 @@ fn isr_at_the_next_soc_within_resolution_is_diagnosed() {
         };
         let (id, text) = diagnostic(&circuit(period.next_down()));
         assert_eq!(id.as_deref(), Some("DPWM1"), "{method}: {text}");
-        assert!(text.contains("next SOC"), "{method}: {text}");
+        assert!(
+            text.contains("ISR 0") && text.contains("SOC 1"),
+            "{method}: {text}"
+        );
 
         let wave = run(&circuit(period - 64.0 * ulp));
         let (load, row) = first_at(&wave, "DPWM1_duty", 1.0);
@@ -855,4 +858,94 @@ fn isr_at_the_next_soc_within_resolution_is_diagnosed() {
             "{method}: {on}"
         );
     }
+}
+
+// A grid point or the stop time between ISR k and SOC k+1 can merge both
+// into one accepted boundary although their nominal times are resolved.
+// Processing SOC k+1 first would hand its sample to ISR k, so the boundary
+// is diagnosed before any load or gate. The same holds for an ISR nominally
+// after the load it would precede.
+#[test]
+fn events_processed_out_of_nominal_order_are_diagnosed() {
+    let period = 1.0 / DYADIC_F;
+    let u = period.next_up() - period;
+    let half = period / 2.0;
+    let zero = |delay: f64, step: f64, stop: f64| {
+        let timer = Timer {
+            delay,
+            dead: period / 16.0,
+            ..Timer::new(DYADIC_F)
+        };
+        leg(timer, step_command(period / 4.0, 0.0, 1.0), step, stop)
+    };
+    let prd = {
+        let timer = Timer {
+            soc_prd: true,
+            delay: period - 16.0 * u,
+            load: "prd",
+            dead: period / 16.0,
+            ..Timer::new(DYADIC_F)
+        };
+        leg(
+            timer,
+            step_command(0.75 * period, 0.0, 1.0),
+            (1.5 * period - 8.0 * u) / 64.0,
+            2.0 * period,
+        )
+    };
+    let late_isr = {
+        let timer = Timer {
+            delay: half.next_up(),
+            load: "prd",
+            dead: period / 16.0,
+            ..Timer::new(DYADIC_F)
+        };
+        leg(timer, constant(0.5), period / 32.0, 2.0 * period)
+    };
+    let mut mismatches = Vec::new();
+    for method in ["trapezoidal", "backwardEuler"] {
+        for (case, mut value, first, second) in [
+            (
+                "grid",
+                zero(period - 12.0 * u, (period - 6.0 * u) / 32.0, 1.5 * period),
+                "SOC 1",
+                "ISR 0",
+            ),
+            (
+                "stop",
+                zero(period - 12.0 * u, period / 32.0, period - 6.0 * u),
+                "SOC 1",
+                "ISR 0",
+            ),
+            ("prd", prd.clone(), "SOC 1", "ISR 0"),
+            ("load", late_isr.clone(), "ISR 0", "load 1"),
+        ] {
+            value["simulation"]["integrationMethod"] = json!(method);
+            let outcome = match simulate(&document(&value), || false) {
+                Ok(_) => "completed without a diagnostic".to_string(),
+                Err(error)
+                    if error.target_id.as_deref() == Some("DPWM1")
+                        && error.message.contains(first)
+                        && error.message.contains(second) =>
+                {
+                    continue;
+                }
+                Err(error) => error.message,
+            };
+            mismatches.push(format!("{method} {case}: {outcome}"));
+        }
+        // One ulp early completes before the PRD load and applies there.
+        let timer = Timer {
+            delay: half.next_down(),
+            load: "prd",
+            dead: period / 16.0,
+            initial: 0.25,
+            ..Timer::new(DYADIC_F)
+        };
+        let mut value = leg(timer, constant(0.5), period / 32.0, 2.0 * period);
+        value["simulation"]["integrationMethod"] = json!(method);
+        let (load, row) = first_at(&run(&value), "DPWM1_duty", 0.5);
+        assert_eq!((load, row[0]), (half, half), "{method}");
+    }
+    assert!(mismatches.is_empty(), "{mismatches:#?}");
 }
