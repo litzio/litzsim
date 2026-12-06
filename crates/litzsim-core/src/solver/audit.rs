@@ -612,6 +612,39 @@ pub(super) struct Collector {
 }
 
 impl Collector {
+    #[cfg(feature = "kernel-comparison")]
+    pub(super) fn observe_comparison(
+        &mut self,
+        devices: &[Device<'_>],
+        sample: Sample,
+        rows: &FloatRows,
+        x: &[f64],
+    ) {
+        self.linear.begin();
+        self.linear.f64(devices, sample, rows, x);
+        if sample.h == 0. {
+            for device in devices {
+                if let Some(sign) = switch_sign(device) {
+                    if device.conducting {
+                        self.commutation.conducting_current.observe(
+                            sign * x[device.branch()],
+                            "A",
+                            sample.time,
+                            device.id,
+                        );
+                    } else {
+                        self.commutation.blocking_voltage.observe(
+                            -sign * device.voltage(x),
+                            "V",
+                            sample.time,
+                            device.id,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     pub(super) fn new(devices: &[Device<'_>], trapezoidal: bool, fixed_h: f64) -> Self {
         Self {
             trapezoidal,

@@ -8,7 +8,11 @@ mod constitutive;
 mod control;
 mod cutsets;
 mod dependent;
+#[cfg(feature = "kernel-comparison")]
+mod f64_kernel;
 mod factor;
+#[cfg(feature = "kernel-comparison")]
+pub use f64_kernel::simulate_f64;
 mod mode_search;
 mod natural;
 mod potential;

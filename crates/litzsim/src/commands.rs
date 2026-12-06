@@ -54,6 +54,15 @@ pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
         [cmd, file, out, options @ ..] if cmd == "run" => {
             return run(Path::new(file), Path::new(out), audit_option(options)?);
         }
+        #[cfg(feature = "kernel-comparison")]
+        [cmd, file, out, options @ ..] if cmd == "run-f64" => {
+            return run_with(
+                Path::new(file),
+                Path::new(out),
+                audit_option(options)?,
+                litzsim_core::solver::simulate_f64,
+            );
+        }
         [cmd, file, options @ ..] if cmd == "start" => {
             return runs::start_file(file, audit_option(options)?);
         }
@@ -204,11 +213,32 @@ fn audit_option(options: &[OsString]) -> Result<bool, Value> {
 }
 
 fn run(path: &Path, out: &Path, audit_enabled: bool) -> Result<Value, Value> {
+    run_with(path, out, audit_enabled, |document, audit| {
+        litzsim_core::solver::simulate_with_audit(document, audit, |_| false)
+    })
+}
+
+fn run_with(
+    path: &Path,
+    out: &Path,
+    audit_enabled: bool,
+    solve: impl FnOnce(
+        &circuit::Document,
+        bool,
+    ) -> Result<
+        (
+            waves::Waveform,
+            Vec<litzsim_core::solver::Warning>,
+            litzsim_core::solver::IntegrationStep,
+            Option<litzsim_core::solver::Audit>,
+        ),
+        circuit::Error,
+    >,
+) -> Result<Value, Value> {
     let opened = circuit::open(path).map_err(core_error)?;
     let start_cycles = litzsim_core::solver::thread_cycles();
     let (wave, warnings, integration_step, audit) =
-        litzsim_core::solver::simulate_with_audit(&opened.document, audit_enabled, |_| false)
-            .map_err(core_error)?;
+        solve(&opened.document, audit_enabled).map_err(core_error)?;
     let solver_thread_cycles =
         start_cycles.and_then(|start| litzsim_core::solver::thread_cycles()?.checked_sub(start));
     waves::write(out, &wave)
