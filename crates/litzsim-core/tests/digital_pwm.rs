@@ -862,9 +862,10 @@ fn isr_at_the_next_soc_within_resolution_is_diagnosed() {
 
 // A grid point or the stop time between ISR k and SOC k+1 can merge both
 // into one accepted boundary although their nominal times are resolved.
-// ISR k reads only the sample of SOC k, so the boundary is diagnosed before
-// any load or gate (rule 3). An ISR later than a load beyond resolution but
-// merged with it by the grid would hand the load a later value (rule 2).
+// The boundary then spans more than one clock resolution and is diagnosed
+// before any load or gate (rule 1); otherwise ISR k would read the sample of
+// SOC k+1. An ISR later than a load beyond resolution but merged with it by
+// the grid would hand the load a later value, and is diagnosed the same way.
 #[test]
 fn events_processed_out_of_nominal_order_are_diagnosed() {
     let period = 1.0 / DYADIC_F;
@@ -1017,7 +1018,7 @@ fn isr_at_half_period_loads_at_every_prd() {
 // A request edge scheduled 12 ulp before a PRD load is outside resolution,
 // but a grid point or the stop time between them merges both into one
 // accepted boundary. Replacing the pending edge with the loaded duty would
-// drop the turn-off, so the boundary is diagnosed (rule 2). Separated, A
+// drop the turn-off, so the boundary is diagnosed (rule 1). Separated, A
 // turns off at the edge and back on a dead time after the load. A PRD
 // boundary without a load replaces the edge the same way.
 #[test]
@@ -1082,4 +1083,86 @@ fn request_edge_merged_with_a_later_load_is_diagnosed() {
         );
     }
     assert!(mismatches.is_empty(), "{mismatches:#?}");
+}
+
+// Clock ties are not transitive: a turn-off request at H−6v, the PRD load at
+// H and ISR 0 at H+6v each tie with their neighbour, but the set spans 12v,
+// beyond resolution, and the load would drop the turn-off. The boundary is
+// diagnosed with its earliest and latest events, also when the run stops at
+// H. A grid point at H−9v separates the turn-off, which then takes effect.
+#[test]
+fn boundary_spanning_more_than_resolution_is_diagnosed() {
+    let period = 1.0 / DYADIC_F;
+    let half = period / 2.0;
+    let v = half.next_up() - half;
+    let circuit = |method: &str, step: f64, stop: f64| {
+        let timer = Timer {
+            delay: half + 6.0 * v,
+            load: "prd",
+            dead: period / 16.0,
+            initial: 1.0 - 6.0 * f64::EPSILON,
+            ..Timer::new(DYADIC_F)
+        };
+        let mut value = leg(timer, constant(1.0), step, stop);
+        value["simulation"]["integrationMethod"] = json!(method);
+        value
+    };
+    let mut mismatches = Vec::new();
+    for method in ["trapezoidal", "backwardEuler"] {
+        for (case, stop) in [("3T/4", 0.75 * period), ("H", half)] {
+            let value = circuit(method, period / 32.0, stop);
+            let outcome = match simulate(&document(&value), || false) {
+                Ok(_) => "completed without a diagnostic".to_string(),
+                Err(error)
+                    if error.target_id.as_deref() == Some("DPWM1")
+                        && error.message.contains("gate request 0")
+                        && error.message.contains("ISR 0") =>
+                {
+                    continue;
+                }
+                Err(error) => error.message,
+            };
+            mismatches.push(format!("{method} stop {case}: {outcome}"));
+        }
+        let stop = 0.75 * period;
+        let wave = run(&circuit(method, (half - 9.0 * v) / 16.0, stop));
+        assert_edges(
+            &observed_edges(&wave, stop),
+            &[
+                (period / 16.0, 0, 1.0),
+                (half - 6.0 * v, 0, 0.0),
+                (half + period / 16.0, 0, 1.0),
+            ],
+        );
+    }
+    assert!(mismatches.is_empty(), "{mismatches:#?}");
+}
+
+// At 250 kHz, duty 0.01 and 20 ns dead time, the A turn-on after each PRD
+// request lands on ZERO within an ulp in many periods. The whole run follows
+// the hand schedule without a diagnostic.
+#[test]
+fn turn_on_within_an_ulp_of_zero_follows_the_schedule() {
+    let (duty, dead, periods) = (0.01, 20e-9, 2_500);
+    let near_zero = (0..periods)
+        .filter(|&n| {
+            let zero = f64::from(n + 1) / F;
+            let on = (f64::from(n) + 1.0 - duty / 2.0) / F + dead;
+            on != zero && (on - zero).abs() <= zero - zero.next_down()
+        })
+        .count();
+    assert!(near_zero > 0);
+    let stop = f64::from(periods) * T;
+    for method in ["trapezoidal", "backwardEuler"] {
+        let timer = Timer {
+            dead,
+            ..Timer::new(F)
+        };
+        let mut value = leg(timer, constant(duty), 1e-7, stop);
+        value["simulation"]["integrationMethod"] = json!(method);
+        let wave = run(&value);
+        let halves = 2 * periods + 1;
+        let expected = hand_edges(timer, &active_duties(timer, |_| duty, halves), stop);
+        assert_edges(&observed_edges(&wave, stop), &expected);
+    }
 }

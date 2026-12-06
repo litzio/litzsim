@@ -83,6 +83,22 @@ impl Settings {
     fn half_time(&self, half: u64) -> f64 {
         ((half / 2) as f64 + if half % 2 == 1 { 0.5 } else { 0.0 }) / self.frequency
     }
+
+    /// Request A at the start of a half period and its change inside it.
+    /// Request A while the up-down counter is below the duty: the counter
+    /// rises from ZERO and falls from PRD.
+    fn request(&self, half: u64, duty: f64) -> (bool, f64) {
+        let period = (half / 2) as f64;
+        if duty <= 0.0 {
+            (false, f64::INFINITY)
+        } else if duty >= 1.0 {
+            (true, f64::INFINITY)
+        } else if half % 2 == 0 {
+            (true, (period + duty / 2.0) / self.frequency)
+        } else {
+            (false, (period + 1.0 - duty / 2.0) / self.frequency)
+        }
+    }
 }
 
 /// Recorded outputs after the solver's boundary, in channel order.
@@ -160,72 +176,81 @@ impl DigitalPwm {
         let tie = |what: &str| {
             Error::invalid(id, format!("{what} is below clock resolution at {time} s"))
         };
-        // SOC, ISR, the half-period boundary and gate request edges run in
-        // this kind order at one accepted boundary. Nominal times tied within
-        // clock resolution follow that order; outside resolution they must
-        // not decrease in it, or a load could precede the ISR it should wait
-        // for or replace an earlier request edge. Turn-on expiry follows the
-        // dead-time rule instead.
-        let mut previous: Option<(&str, u64, f64)> = None;
-        let mut in_order = |kind: &'static str, index: u64, at: f64| match previous {
-            Some((earlier, number, before)) if before > at && !same_clock_time(before, at) => {
-                Err(Error::invalid(
+        let half = self.next_half;
+        let zero = half % 2 == 0;
+        let half_due = due(s.half_time(half));
+        let load = half_due && ((zero && s.load_zero) || (!zero && s.load_prd));
+        let (start, edge) = s.request(half, if load { shadow } else { self.active });
+        // The scheduled events due here, in the design's kind order. Clock
+        // ties are not transitive, so the whole set must lie within one
+        // clock resolution; only then does the kind order stand for time.
+        let events = [
+            due(s.soc_time(self.next_soc))
+                .then(|| ("SOC", Some(self.next_soc), s.soc_time(self.next_soc))),
+            due(s.isr_time(self.next_isr))
+                .then(|| ("ISR", Some(self.next_isr), s.isr_time(self.next_isr))),
+            due(self.edge).then(|| ("gate request", Some(self.next_half - 1), self.edge)),
+            half_due.then(|| {
+                (
+                    if load { "load" } else { "PWM half" },
+                    Some(half),
+                    s.half_time(half),
+                )
+            }),
+            (half_due && due(edge)).then(|| ("gate request", Some(half), edge)),
+            due(self.turn_on[0]).then(|| ("gate A turn-on", None, self.turn_on[0])),
+            due(self.turn_on[1]).then(|| ("gate B turn-on", None, self.turn_on[1])),
+        ];
+        let mut span = events.iter().flatten();
+        if let Some(&first) = span.next() {
+            let (low, high) = span.fold((first, first), |(low, high), &event| {
+                (
+                    if event.2 < low.2 { event } else { low },
+                    if event.2 > high.2 { event } else { high },
+                )
+            });
+            if !same_clock_time(low.2, high.2) {
+                let name = |(kind, index, at): (&str, Option<u64>, f64)| match index {
+                    Some(index) => format!("{kind} {index} at {at} s"),
+                    None => format!("{kind} at {at} s"),
+                };
+                return Err(Error::invalid(
                     id,
                     format!(
-                        "{kind} {index} at {at} s would follow {earlier} {number} at {before} s \
-                     in one accepted boundary at {time} s; their order is below clock resolution"
+                        "events in one accepted boundary at {time} s span from {} to {}, \
+                         beyond clock resolution",
+                        name(low),
+                        name(high)
                     ),
-                ))
+                ));
             }
-            _ => {
-                previous = Some((kind, index, at));
-                Ok(())
-            }
-        };
-        if due(s.soc_time(self.next_soc)) {
-            let soc = self.next_soc;
-            in_order("SOC", soc, s.soc_time(soc))?;
+        }
+        if let Some((_, Some(soc), at)) = events[0] {
             self.ticks[0] = Some(soc);
             self.next_soc += 1;
-            if s.isr_delay > 0.0 && same_clock_time(s.soc_time(soc), s.isr_time(soc)) {
+            if s.isr_delay > 0.0 && same_clock_time(at, s.isr_time(soc)) {
                 return Err(tie("isrDelay_s"));
             }
         }
-        if due(s.isr_time(self.next_isr)) {
-            let isr = self.next_isr;
+        if let Some((_, Some(isr), at)) = events[1] {
             // An ISR reads only the sample of the SOC that scheduled it, so
             // SOC k+1 must not be processed with ISR k even when they tie.
             if self.next_soc > isr + 1 {
                 return Err(Error::invalid(
                     id,
                     format!(
-                        "ISR {isr} at {} s would read SOC {} at {} s in one accepted \
+                        "ISR {isr} at {at} s would read SOC {} at {} s in one accepted \
                          boundary at {time} s; an ISR reads only the SOC that scheduled it",
-                        s.isr_time(isr),
                         isr + 1,
                         s.soc_time(isr + 1)
                     ),
                 ));
             }
-            in_order("ISR", isr, s.isr_time(isr))?;
             self.ticks[1] = Some(isr);
             self.next_isr += 1;
         }
         let mut request = self.request_a;
-        if due(s.half_time(self.next_half)) {
-            let half = self.next_half;
-            let zero = half % 2 == 0;
-            let load = (zero && s.load_zero) || (!zero && s.load_prd);
-            in_order(
-                if load { "load" } else { "PWM half" },
-                half,
-                s.half_time(half),
-            )?;
-            // A request edge of the ending half period due here is a gate
-            // event after the boundary; a tie lets the new request replace it.
-            if due(self.edge) {
-                in_order("gate request", half - 1, self.edge)?;
-            }
+        if half_due {
             self.next_half += 1;
             if same_clock_time(s.half_time(self.next_half), time) {
                 return Err(tie("PWM half period"));
@@ -234,25 +259,13 @@ impl DigitalPwm {
                 self.active = shadow;
                 self.ticks[2] = Some(half);
             }
-            // Request A while the up-down counter is below the duty. The
-            // counter rises from ZERO and falls from PRD.
-            let duty = self.active;
-            let period = (half / 2) as f64;
-            (request, self.edge) = if duty <= 0.0 {
-                (false, f64::INFINITY)
-            } else if duty >= 1.0 {
-                (true, f64::INFINITY)
-            } else if zero {
-                (true, (period + duty / 2.0) / s.frequency)
-            } else {
-                (false, (period + 1.0 - duty / 2.0) / s.frequency)
-            };
-            if due(self.edge) {
-                in_order("gate request", half, self.edge)?;
+            // A request edge of the ending half period due here is replaced
+            // by the new half period's request.
+            (request, self.edge) = (start, edge);
+            if events[4].is_some() {
                 (request, self.edge) = (!request, f64::INFINITY);
             }
-        } else if due(self.edge) {
-            in_order("gate request", self.next_half - 1, self.edge)?;
+        } else if events[2].is_some() {
             (request, self.edge) = (!request, f64::INFINITY);
         }
         let before = self.gates;
