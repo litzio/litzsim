@@ -14,9 +14,9 @@ import {
 } from "./plot.js";
 import { CATEGORIES, CHOICES, DUTY_UPDATE_LABELS, PARAMETERS, PARTS, RECORDING_LABELS, ROTATE_SHORTCUT, libraryCategories, partLabel, shortcutOf } from "./parts.js";
 import {
-  DIGITAL_CLOCK_MODES, SAMPLING_POSITIONS, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, deleteSelection, digitalPwmChoices, diskChange, editorNotices, errorNotice, failureText,
-  inheritedClockText, initialClock, integrationStepText, isDirty, isDiskDirty, nearestPair, pasteClipboard, pwmChoices, renameOps,
-  renameProblem, renamedIds, runBlockReason, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice,
+  clipboardShortcut, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming, deleteSelection, diskChange, editorNotices, errorNotice, failureText,
+  inheritedClockText, initialClock, integrationStepText, isDirty, isDiskDirty, nearestPair, pasteClipboard, renameOps,
+  renameProblem, renamedIds, runBlockReason, samplingPositions, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice,
   sumParameterOps, undoRenamed, wireStyle,
 } from "./rules.js";
 
@@ -46,6 +46,12 @@ async function call(op, payload = {}) {
 async function apply(sheet, ops) {
   const response = await call("apply", { document: sheet.document, expectedRevision: sheet.revision, ops });
   return { document: response.document, revision: response.layout.revision, layout: response.layout };
+}
+
+/** The clock parameter of a part as the core's layout describes it. */
+function coreClock(sheet, id) {
+  return clockProperty(sheet.document.parts[id], sheet.layout.symbols.find(symbol => symbol.id === id),
+    sheet.layout.inheritedClocks?.[id]);
 }
 
 const rc = async () => {
@@ -423,15 +429,17 @@ test("sampler SOC and local clock edits use core PWM references", async () => {
     { op: "add", type: "sampler", grid: [0, 8] },
     { op: "add", type: "pi" },
   ]);
-  assert.deepEqual(pwmChoices(sheet.document.parts).map(choice => choice.value), ["PWM1", "PWM2"]);
-  assert.deepEqual(pwmChoices(sheet.document.parts, true).map(choice => choice.value), ["PWM2"]);
+  const references = (id, mode) => clockReferences(coreClock(sheet, id), mode);
+  assert.deepEqual(references("ZOH1", "onCenter"), ["PWM1", "PWM2"]);
+  assert.deepEqual(references("PI1", "pwm"), ["PWM1", "PWM2"]);
+  assert.deepEqual(references("PI1", "fixed"), []);
   assert.equal(partLabel("sampler"), "샘플러");
   assert.equal(sheet.layout.pins["ZOH1.in"].signalDirection, "input");
   assert.equal(sheet.layout.pins["ZOH1.out"].signalDirection, "output");
   assert.deepEqual(sheet.document.parts.ZOH1.parameters.soc, { mode: "fixed", frequency_Hz: 100000, phase: 0 });
   const timed = await apply(sheet, [
-    ...clockParameterOps("PI1", "sampleClock", { ...initialClock("pwm", null, "PWM2"), position: 0.75 }),
-    ...clockParameterOps("ZOH1", "soc", initialClock("onCenter", null, "PWM2")),
+    ...clockParameterOps("PI1", "sampleClock", { ...initialClock("pwm", null, ["PWM2"]), position: 0.75 }),
+    ...clockParameterOps("ZOH1", "soc", initialClock("onCenter", null, ["PWM2"])),
     ...renameOps("PWM2", "Carrier"),
   ]);
   assert.equal(timed.document.parts.PI1.parameters.sampleClock.pwm, "Carrier");
@@ -443,28 +451,31 @@ test("clock properties show core inheritance and conflicts, and an override repl
     const opened = await call("inspect", { file: `${root}examples/${name}.litzsim` });
     return { ...opened, layout: await call("layout", { document: opened.document }) };
   }
-  function property(sheet, id) {
-    return clockProperty(sheet.document.parts[id], sheet.layout.inheritedClocks?.[id]);
-  }
+  const property = coreClock;
   const analog = await open("buck-analog-pi");
   assert.equal(inheritedClockText(property(analog, "PI").inherited), "현재: 매 해석 스텝");
 
   const dual = await open("buck-dual-loop");
   assert.equal(inheritedClockText(property(dual, "PI_V").inherited), "현재: PWM 위치 0");
-  assert.deepEqual(property(dual, "PI_I").clock, initialClock("pwm", null, "PWM"));
+  assert.deepEqual(property(dual, "PI_I").clock, initialClock("pwm", null, ["PWM"]));
   const labels = options => options.map(({ label }) => label);
-  assert.deepEqual(labels(clockOptions(property(dual, "PI_I"), true)), [
+  assert.deepEqual(labels(clockOptions(property(dual, "PI_I"))), [
     "입력 샘플링을 따름 (기본)", "PWM 주기에 맞춤", "고정 주파수",
   ]);
-  assert.deepEqual(labels(clockOptions(property(dual, "REF"), true)), [
+  assert.deepEqual(labels(clockOptions(property(dual, "REF"))), [
     "매 해석 스텝", "PWM 주기에 맞춤", "고정 주파수",
   ]);
-  assert.deepEqual(labels(clockOptions(property(dual, "ZOH_I"), true)), [
+  assert.deepEqual(labels(clockOptions(property(dual, "ZOH_I"))), [
     "고정 주파수", "PWM 주기에 맞춤",
   ]);
-  assert.deepEqual(labels(SAMPLING_POSITIONS), [
+  assert.deepEqual(labels(samplingPositions(property(dual, "ZOH_I"))), [
     "주기 내 위치 지정", "PWM 켜짐 구간 중앙", "PWM 꺼짐 구간 중앙",
   ]);
+  // A PI takes only a position within the period, so it gets no position list.
+  assert.deepEqual(labels(samplingPositions(property(dual, "PI_I"))), ["주기 내 위치 지정"]);
+  assert.equal(clockTiming("offCenter"), "pwm");
+  // Without a PWM on the sheet the core offers no mode that needs one.
+  assert.deepEqual(labels(clockOptions(property(analog, "PI"))), ["입력 샘플링을 따름 (기본)", "고정 주파수"]);
   const conflict = await apply(dual, clockParameterOps("PI_I", "sampleClock", initialClock("default")));
   assert.equal(property(conflict, "PI_I").clock, null);
   assert.equal(property(conflict, "PI_I").inherited.state, "conflict");
@@ -472,7 +483,7 @@ test("clock properties show core inheritance and conflicts, and an override repl
     inheritedClockText(property(conflict, "PI_I").inherited),
     "PWM 위치 0 / PWM 켜짐 구간 중앙 · 입력 샘플링 시점이 서로 다릅니다. 갱신 시점을 지정하세요.",
   );
-  const restored = await apply(conflict, clockParameterOps("PI_I", "sampleClock", initialClock("pwm", null, "PWM")));
+  const restored = await apply(conflict, clockParameterOps("PI_I", "sampleClock", initialClock("pwm", null, ["PWM"])));
   assert.equal(restored.revision, dual.revision);
 
   const single = await open("buck-voltage-loop");
@@ -1050,18 +1061,28 @@ test("a digital PWM offers its SOC to samplers and its ISR to PI blocks, and nam
   const opened = await call("inspect", { file: `${root}examples/digital-pwm-buck.litzsim` });
   const layout = await call("layout", { document: opened.document });
   const { parts } = opened.document;
-  assert.deepEqual(digitalPwmChoices(parts), [{ value: "DPWM1", label: "DPWM1" }]);
-  assert.deepEqual(pwmChoices(parts).map(choice => choice.value), ["LOAD"]);
-  const values = (id, ...flags) => clockOptions(clockProperty(parts[id], layout.inheritedClocks?.[id]), ...flags).map(option => option.value);
-  assert.deepEqual(values("ZOH_V", true, true), ["fixed", "pwm", "pwmSoc"]);
-  assert.deepEqual(values("PI_V", true, true), ["default", "pwm", "fixed", "pwmIsr"]);
-  assert.deepEqual(values("PI_V", true), ["default", "pwm", "fixed"]);
-  const ramp = { type: "ramp", parameters: {} };
-  assert.ok(!clockOptions(clockProperty(ramp), true, true).some(option => DIGITAL_CLOCK_MODES.has(option.value)));
-  // Switching between a carrier PWM and a digital PWM takes a reference of the new kind.
-  assert.deepEqual(initialClock("pwmSoc", { mode: "pwm", pwm: "LOAD", position: 0 }, "DPWM1"), { mode: "pwmSoc", pwm: "DPWM1" });
-  assert.deepEqual(initialClock("pwm", parts.ZOH_V.parameters.soc, "LOAD"), { mode: "pwm", pwm: "LOAD", position: 0 });
-  assert.deepEqual(initialClock("pwmIsr", parts.PI_V.parameters.sampleClock, "OTHER"), parts.PI_V.parameters.sampleClock);
+  const sheet = { ...opened, layout };
+  // The core decides which modes and references each part may take; the screen lists them.
+  const values = id => clockOptions(coreClock(sheet, id)).map(option => option.value);
+  assert.deepEqual(values("ZOH_V"), ["fixed", "pwm", "pwmSoc"]);
+  assert.deepEqual(values("PI_V"), ["default", "pwm", "fixed", "pwmIsr"]);
+  assert.deepEqual(clockReferences(coreClock(sheet, "ZOH_V"), "pwmSoc"), ["DPWM1"]);
+  assert.deepEqual(clockReferences(coreClock(sheet, "PI_V"), "pwmIsr"), ["DPWM1"]);
+  assert.deepEqual(clockReferences(coreClock(sheet, "ZOH_V"), "pwm"), ["LOAD"]);
+  assert.equal(clockReferenceLabel("pwmSoc"), "기준 디지털 PWM");
+  assert.equal(clockReferenceLabel("pwm"), "기준 PWM");
+  // Every listed choice is one the core accepts.
+  for (const id of ["ZOH_V", "PI_V"]) {
+    const property = coreClock(sheet, id);
+    for (const { mode, references } of property.modes) {
+      const value = { ...initialClock(mode, null, references), ...(mode === "pwm" ? { position: 0 } : {}) };
+      await apply(sheet, clockParameterOps(id, property.key, value));
+    }
+  }
+  // Switching modes keeps the reference only when the new mode also allows it.
+  assert.deepEqual(initialClock("pwmSoc", { mode: "pwm", pwm: "LOAD", position: 0 }, ["DPWM1"]), { mode: "pwmSoc", pwm: "DPWM1" });
+  assert.deepEqual(initialClock("pwm", parts.ZOH_V.parameters.soc, ["LOAD"]), { mode: "pwm", pwm: "LOAD", position: 0 });
+  assert.deepEqual(initialClock("pwmIsr", parts.PI_V.parameters.sampleClock, ["OTHER", "DPWM1"]), parts.PI_V.parameters.sampleClock);
   assert.equal(inheritedClockText({ state: "sampled", clock: parts.ZOH_V.parameters.soc }), "현재: DPWM1 SOC");
   const symbol = layout.symbols.find(symbol => symbol.id === "DPWM1");
   for (const [name, options] of symbol.choices) {

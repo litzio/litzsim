@@ -1,7 +1,7 @@
 mod routing;
 mod symbols;
 
-use crate::circuit::{Document, Error, LabelWarning, RecordQuantity};
+use crate::circuit::{ClockChoices, Document, Error, LabelWarning, RecordQuantity};
 use crate::solver::{InheritedClock, inherited_clocks};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -94,6 +94,9 @@ pub struct Symbol<'a> {
     /// Text parameters and their allowed values, the default first.
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     pub choices: &'static [(&'static str, &'static [&'static str])],
+    /// The clock parameter and the modes and references the sheet allows for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clock: Option<ClockChoices<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub current_arrow: Option<Arrow>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -275,7 +278,8 @@ pub fn layout(document: &Document) -> Result<Layout<'_>, Error> {
         let measurement = inspection.measurements.get(part.id);
         let id = part.id;
         let connected = |pin: &str| inspection.pin_nets[&format!("{id}.{pin}")].is_some();
-        let (symbol, labels) = symbols::geometry(part, measurement, connected);
+        let (mut symbol, labels) = symbols::geometry(part, measurement, connected);
+        symbol.clock = document.circuit().clock_choices(id);
         for (pin, _, kind) in document.circuit().parts[symbol.id].pins() {
             let id = format!("{}.{pin}", symbol.id);
             let at = scene(inspection.pin_positions[&id]);

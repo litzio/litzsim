@@ -449,22 +449,30 @@ impl SampleTiming {
                 validate_position(id, *phase)?;
             }
             Self::Pwm { position, .. } => validate_position(id, *position)?,
-            Self::PwmIsr { .. } if key == "soc" => {
-                return Err(Error::invalid(
-                    id,
-                    "soc requires fixed, pwm, onCenter, offCenter or pwmSoc mode",
-                ));
-            }
-            Self::PwmIsr { .. } => {}
-            _ if key != "soc" => {
-                return Err(Error::invalid(
-                    id,
-                    "sampleClock requires fixed, pwm or pwmIsr mode",
-                ));
-            }
             _ => {}
         }
         Ok(timing)
+    }
+
+    /// Every mode, with whether its reference is a digital PWM.
+    const MODES: [(&'static str, Option<bool>); 6] = [
+        ("fixed", None),
+        ("pwm", Some(false)),
+        ("onCenter", Some(false)),
+        ("offCenter", Some(false)),
+        ("pwmSoc", Some(true)),
+        ("pwmIsr", Some(true)),
+    ];
+
+    fn mode(&self) -> &'static str {
+        match self {
+            Self::Fixed { .. } => "fixed",
+            Self::Pwm { .. } => "pwm",
+            Self::OnCenter { .. } => "onCenter",
+            Self::OffCenter { .. } => "offCenter",
+            Self::PwmSoc { .. } => "pwmSoc",
+            Self::PwmIsr { .. } => "pwmIsr",
+        }
     }
 
     fn pwm(&self) -> Option<&str> {
@@ -483,9 +491,48 @@ impl SampleTiming {
     }
 }
 
+/// Why a part kind's clock parameter rejects a mode, if it does. Validation
+/// and the editor's list of selectable modes both read this one rule.
+fn clock_mode_problem(kind: &str, mode: &str) -> Option<&'static str> {
+    if kind == "sampler" {
+        (mode == "pwmIsr").then_some("soc requires fixed, pwm, onCenter, offCenter or pwmSoc mode")
+    } else if !matches!(mode, "fixed" | "pwm" | "pwmIsr") {
+        Some("sampleClock requires fixed, pwm or pwmIsr mode")
+    } else if mode == "pwmIsr" && kind != "pi" {
+        Some("pwmIsr sampleClock requires a PI")
+    } else {
+        None
+    }
+}
+
+/// A part's clock parameter and what the sheet currently lets it be set to.
+#[derive(Debug, Serialize)]
+pub struct ClockChoices<'a> {
+    pub key: &'static str,
+    /// Whether the part must always have this parameter.
+    pub required: bool,
+    pub modes: Vec<ClockMode<'a>>,
+}
+
+/// A selectable clock mode. `references` lists the parts a referring mode may name.
+#[derive(Debug, Serialize)]
+pub struct ClockMode<'a> {
+    pub mode: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub references: Option<Vec<&'a str>>,
+}
+
 impl Part {
     pub(crate) fn supports_sample_clock(&self) -> bool {
         matches!(self.kind.as_str(), "pi" | "integrator" | "step" | "ramp")
+    }
+
+    fn clock_key(&self) -> Option<&'static str> {
+        if self.kind == "sampler" {
+            Some("soc")
+        } else {
+            self.supports_sample_clock().then_some("sampleClock")
+        }
     }
 
     pub(crate) fn sample_timing(&self, id: &str) -> Result<Option<SampleTiming>, Error> {
@@ -494,10 +541,14 @@ impl Part {
         } else {
             "sampleClock"
         };
-        self.parameters
-            .get(key)
-            .map(|value| SampleTiming::read(id, key, value))
-            .transpose()
+        let Some(value) = self.parameters.get(key) else {
+            return Ok(None);
+        };
+        let timing = SampleTiming::read(id, key, value)?;
+        match clock_mode_problem(&self.kind, timing.mode()) {
+            Some(problem) => Err(Error::invalid(id, problem)),
+            None => Ok(Some(timing)),
+        }
     }
 }
 
@@ -812,15 +863,41 @@ impl Circuit {
     }
 
     fn validate_part_clock(&self, id: &str, part: &Part) -> Result<(), Error> {
-        if let Some(clock) = part.sample_timing(id)? {
-            if matches!(clock, SampleTiming::PwmIsr { .. }) && part.kind != "pi" {
-                return Err(Error::invalid(id, "pwmIsr sampleClock requires a PI"));
-            }
-            if let Some(pwm) = clock.pwm() {
-                self.validate_pwm(id, pwm, clock.digital())?;
-            }
+        if let Some(clock) = part.sample_timing(id)?
+            && let Some(pwm) = clock.pwm()
+        {
+            self.validate_pwm(id, pwm, clock.digital())?;
         }
         Ok(())
+    }
+
+    /// The clock modes `id` accepts, and for each referring mode the parts
+    /// that pass the reference check. A mode without a candidate is left out.
+    pub(crate) fn clock_choices(&self, id: &str) -> Option<ClockChoices<'_>> {
+        let part = self.parts.get(id)?;
+        let key = part.clock_key()?;
+        let modes = SampleTiming::MODES
+            .into_iter()
+            .filter(|(mode, _)| clock_mode_problem(&part.kind, mode).is_none())
+            .filter_map(|(mode, digital)| {
+                let references = digital.map(|digital| {
+                    self.parts
+                        .keys()
+                        .map(String::as_str)
+                        .filter(|pwm| self.validate_pwm(id, pwm, digital).is_ok())
+                        .collect::<Vec<_>>()
+                });
+                references
+                    .as_ref()
+                    .is_none_or(|parts| !parts.is_empty())
+                    .then_some(ClockMode { mode, references })
+            })
+            .collect();
+        Some(ClockChoices {
+            key,
+            required: part.kind == "sampler",
+            modes,
+        })
     }
 
     fn validate_pwm(&self, target: &str, pwm: &str, digital: bool) -> Result<(), Error> {

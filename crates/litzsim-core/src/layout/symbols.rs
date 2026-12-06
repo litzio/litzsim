@@ -752,6 +752,7 @@ pub(super) fn geometry<'a>(
         recordable: definition.recordable(),
         duty_update_timing: definition.duty_update_timing,
         choices: definition.choices,
+        clock: None,
         current_arrow,
         meter_mark,
     };

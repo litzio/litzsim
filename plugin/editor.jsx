@@ -6,9 +6,9 @@ import {
 import { Schematic, sheetView, contentBounds } from "./schematic.jsx";
 import { PartTile } from "./part-tile.jsx";
 import {
-  DIGITAL_CLOCK_MODES, EMPTY_SELECTION, SAMPLING_POSITIONS, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, deleteSelection, digitalPwmChoices, diskChange, editorNotices, errorNotice,
+  EMPTY_SELECTION, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming, deleteSelection, diskChange, editorNotices, errorNotice,
   failureText, inheritedClockText, initialClock, integrationStepText, isDiskDirty, nearestPair, ownsEditingKeys,
-  pasteClipboard, pwmChoices, renameOps, renameProblem, renamedIds, runBlockReason, selectInBox, selectedSegmentIndex,
+  pasteClipboard, renameOps, renameProblem, renamedIds, runBlockReason, samplingPositions, selectInBox, selectedSegmentIndex,
   selectionBox, sourcePreviewRequest, startNotice, sumParameterOps, undoRenamed,
 } from "./rules.js";
 import { SourcePreview } from "./source-preview.jsx";
@@ -162,23 +162,19 @@ const SIMULATION = [
   ["outputStep_s", "저장 간격", "s", "모든 스텝"],
 ];
 
-function ClockProperties({ ui, property, id, parts, disabled, edit }) {
+function ClockProperties({ ui, property, id, disabled, edit }) {
   const { key, clock, inherited } = property;
   const mode = clock?.mode ?? "default";
-  const digital = DIGITAL_CLOCK_MODES.has(mode);
-  const references = { false: pwmChoices(parts), true: digitalPwmChoices(parts) };
-  const choices = references[digital];
-  const sampler = key === "soc";
-  const timing = clock?.pwm && !digital ? "pwm" : mode;
-  const modes = clockOptions(property, references.false.length > 0, references.true.length > 0);
+  const timing = clockTiming(mode);
+  const positions = samplingPositions(property);
   const commit = value => edit(clockParameterOps(id, key, value));
   const clockField = (name, text, unit) => <NumberField key={name} ui={ui} owner={id} name={name}
     text={text} unit={unit} value={clock[name]} disabled={disabled} format={unit ? formatSI : String}
     onCommit={(_, value) => commit({ ...clock, [name]: value })} />;
   return <>
-    <ui.Select label={sampler ? "샘플링 시점" : "갱신 시점"} value={timing} options={modes} disabled={disabled}
-      onValueChange={next => {
-        if (next !== timing) commit(initialClock(next, clock, references[DIGITAL_CLOCK_MODES.has(next)][0]?.value));
+    <ui.Select label={key === "soc" ? "샘플링 시점" : "갱신 시점"} value={timing} options={clockOptions(property)}
+      disabled={disabled} onValueChange={next => {
+        if (next !== timing) commit(initialClock(next, clock, clockReferences(property, next)));
       }} />
     {!clock && inherited && <span style={{ ...styles.field, color: inherited.state === "conflict"
       ? "var(--id-color-warning)" : "var(--id-color-text-muted)" }}>
@@ -188,11 +184,12 @@ function ClockProperties({ ui, property, id, parts, disabled, edit }) {
       {clockField("frequency_Hz", "주파수", "Hz")}
       {clockField("phase", "위상 (0–1)")}
     </>}
-    {clock?.pwm && <ui.Select label={digital ? "기준 디지털 PWM" : "기준 PWM"} value={clock.pwm} options={choices} disabled={disabled}
+    {clock?.pwm && <ui.Select label={clockReferenceLabel(mode)} value={clock.pwm} disabled={disabled}
+      options={clockReferences(property, mode).map(id => ({ value: id, label: id }))}
       onValueChange={pwm => commit({ ...clock, pwm })} />}
-    {sampler && timing === "pwm" && <ui.Select label="샘플링 위치" value={mode} options={SAMPLING_POSITIONS} disabled={disabled}
-      onValueChange={next => {
-        if (next !== mode) commit(initialClock(next, clock, clock.pwm));
+    {timing === "pwm" && positions.length > 1 && <ui.Select label="샘플링 위치" value={mode} options={positions}
+      disabled={disabled} onValueChange={next => {
+        if (next !== mode) commit(initialClock(next, clock, clockReferences(property, next)));
       }} />}
     {mode === "pwm" && clockField("position", "주기 내 위치 (0–1)")}
   </>;
@@ -290,7 +287,7 @@ function Properties({ ui, sheet, selectedId, busy, selectPart, edit, rename, edi
   const dutyUpdate = DUTY_UPDATE_LABELS[symbol?.dutyUpdateTiming];
   const preview = sourcePreviewRequest(sheet.document, selectedId);
   const labelCount = sheet.layout.labelCounts?.[selectedId];
-  const clock = clockProperty(part, sheet.layout.inheritedClocks?.[selectedId]);
+  const clock = clockProperty(part, symbol, sheet.layout.inheritedClocks?.[selectedId]);
   const parameters = Object.entries(part.parameters).filter(([name]) => name !== clock?.key);
   const choices = Object.fromEntries(symbol?.choices ?? []);
   return <>
@@ -323,7 +320,7 @@ function Properties({ ui, sheet, selectedId, busy, selectPart, edit, rename, edi
     </div>}
     {clock && <div style={styles.group}>
       <ClockProperties key={selectedId} ui={ui} property={clock} id={selectedId}
-        parts={sheet.document.parts} disabled={busy} edit={edit} />
+        disabled={busy} edit={edit} />
     </div>}
     {preview && <SourcePreview key={JSON.stringify([sheet.revision, selectedId])} adapter={adapter} request={preview} />}
     {dutyUpdate && <div style={styles.fact}><span>듀티 갱신 시점</span><span>{dutyUpdate}</span></div>}

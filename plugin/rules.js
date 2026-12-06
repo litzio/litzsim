@@ -145,64 +145,74 @@ export function sumParameterOps(id, key, value) {
   return [{ op: "setParameter", id, key, value }];
 }
 
-export function pwmChoices(parts, dutyInputOnly = false) {
-  return Object.entries(parts).filter(([, part]) => part.type === "dutyPwm" || (!dutyInputOnly && part.type === "pwm"))
-    .map(([id]) => ({ value: id, label: id }));
-}
-
-export function digitalPwmChoices(parts) {
-  return Object.entries(parts).filter(([, part]) => part.type === "digitalPwm").map(([id]) => ({ value: id, label: id }));
-}
-
-/** Clock modes that refer to a digital PWM: its SOC for a sampler and its ISR for a PI. */
-export const DIGITAL_CLOCK_MODES = new Set(["pwmSoc", "pwmIsr"]);
-
 const INHERITS_CLOCK = new Set(["pi", "integrator"]);
-const COMMAND_CLOCK = new Set(["step", "ramp"]);
 
-export function clockProperty(part, inherited) {
-  if (part.type === "sampler") return { key: "soc", type: part.type, clock: part.parameters.soc };
-  if (INHERITS_CLOCK.has(part.type) || COMMAND_CLOCK.has(part.type)) {
-    return {
-      key: "sampleClock",
-      type: part.type,
-      clock: part.parameters.sampleClock ?? null,
-      inherited: INHERITS_CLOCK.has(part.type) ? inherited ?? { state: "unresolved" } : null,
-    };
-  }
-  return null;
+/**
+ * The clock parameter of a part. The core's `symbol.clock` names the key and
+ * lists the modes and reference parts the sheet allows; this only shows them.
+ */
+export function clockProperty(part, symbol, inherited) {
+  const choices = symbol?.clock;
+  if (!choices) return null;
+  return {
+    key: choices.key,
+    required: choices.required,
+    modes: choices.modes,
+    clock: part.parameters[choices.key] ?? null,
+    inherited: INHERITS_CLOCK.has(part.type) ? inherited ?? { state: "unresolved" } : null,
+  };
 }
 
-export const SAMPLING_POSITIONS = [
-  { value: "pwm", label: "주기 내 위치 지정" },
-  { value: "onCenter", label: "PWM 켜짐 구간 중앙" },
-  { value: "offCenter", label: "PWM 꺼짐 구간 중앙" },
-];
+const TIMING_LABELS = {
+  fixed: "고정 주파수",
+  pwm: "PWM 주기에 맞춤",
+  pwmSoc: "디지털 PWM의 SOC",
+  pwmIsr: "디지털 PWM의 ISR",
+};
+// Positions within a PWM period are shown as one timing with a second list.
+const POSITION_LABELS = {
+  pwm: "주기 내 위치 지정",
+  onCenter: "PWM 켜짐 구간 중앙",
+  offCenter: "PWM 꺼짐 구간 중앙",
+};
+const REFERENCE_LABELS = { pwmSoc: "기준 디지털 PWM", pwmIsr: "기준 디지털 PWM" };
 
-export function clockOptions({ key, type, inherited }, hasPwm, hasDigitalPwm = false) {
-  const options = [];
-  if (key !== "soc") {
-    options.push({ value: "default", label: inherited ? "입력 샘플링을 따름 (기본)" : "매 해석 스텝" });
-  }
-  const fixed = { value: "fixed", label: "고정 주파수" };
-  if (key === "soc") options.push(fixed);
-  if (hasPwm) options.push({ value: "pwm", label: "PWM 주기에 맞춤" });
-  if (key !== "soc") options.push(fixed);
-  if (hasDigitalPwm && key === "soc") options.push({ value: "pwmSoc", label: "디지털 PWM의 SOC" });
-  if (hasDigitalPwm && type === "pi") options.push({ value: "pwmIsr", label: "디지털 PWM의 ISR" });
-  return options;
+/** The timing list entry a clock mode belongs to. */
+export function clockTiming(mode) {
+  return mode in POSITION_LABELS ? "pwm" : mode;
+}
+
+export function clockOptions({ required, modes, inherited }) {
+  const allowed = new Set(modes.map(({ mode }) => mode));
+  const order = required ? ["fixed", "pwm", "pwmSoc", "pwmIsr"] : ["pwm", "fixed", "pwmSoc", "pwmIsr"];
+  const options = order.filter(mode => allowed.has(mode)).map(mode => ({ value: mode, label: TIMING_LABELS[mode] }));
+  return required ? options
+    : [{ value: "default", label: inherited ? "입력 샘플링을 따름 (기본)" : "매 해석 스텝" }, ...options];
+}
+
+export function samplingPositions({ modes }) {
+  return modes.filter(({ mode }) => mode in POSITION_LABELS)
+    .map(({ mode }) => ({ value: mode, label: POSITION_LABELS[mode] }));
+}
+
+/** The parts the core allows `mode` to refer to. */
+export function clockReferences({ modes }, mode) {
+  return modes.find(entry => entry.mode === mode)?.references ?? [];
+}
+
+export function clockReferenceLabel(mode) {
+  return REFERENCE_LABELS[mode] ?? "기준 PWM";
 }
 
 export function clockParameterOps(id, key, value) {
   return [{ op: "setParameter", id, key, value }];
 }
 
-export function initialClock(mode, current, pwm) {
+export function initialClock(mode, current, references = []) {
   if (mode === "default") return null;
   if (mode === "fixed") return { mode, frequency_Hz: 100000, phase: 0 };
-  // A digital PWM and a carrier PWM are different references; keep one only within its kind.
-  const sameKind = current && DIGITAL_CLOCK_MODES.has(current.mode) === DIGITAL_CLOCK_MODES.has(mode);
-  const reference = (sameKind ? current.pwm : undefined) ?? pwm;
+  // Keep the current reference when the new mode also allows it.
+  const reference = references.includes(current?.pwm) ? current.pwm : references[0];
   return mode === "pwm" ? { mode, pwm: reference, position: current?.position ?? 0 }
     : { mode, pwm: reference };
 }

@@ -339,6 +339,82 @@ fn every_library_symbol_keeps_the_design_rules() {
 }
 
 #[test]
+fn symbols_list_the_clock_modes_and_references_validation_accepts() {
+    let example = include_bytes!("../../../../examples/digital-pwm-buck.litzsim");
+    let sheet = document(&serde_json::from_slice(example).unwrap());
+    let result = layout(&sheet);
+    let clock = |id: &str| {
+        let symbol = result
+            .symbols
+            .iter()
+            .find(|symbol| symbol.id == id)
+            .unwrap();
+        serde_json::to_value(&symbol.clock).unwrap()
+    };
+    // LOAD is a carrier PWM and DPWM1 a digital one; each mode lists only its kind.
+    assert_eq!(
+        clock("ZOH_V"),
+        json!({"key": "soc", "required": true, "modes": [
+            {"mode": "fixed"},
+            {"mode": "pwm", "references": ["LOAD"]},
+            {"mode": "onCenter", "references": ["LOAD"]},
+            {"mode": "offCenter", "references": ["LOAD"]},
+            {"mode": "pwmSoc", "references": ["DPWM1"]}
+        ]})
+    );
+    assert_eq!(
+        clock("PI_V"),
+        json!({"key": "sampleClock", "required": false, "modes": [
+            {"mode": "fixed"},
+            {"mode": "pwm", "references": ["LOAD"]},
+            {"mode": "pwmIsr", "references": ["DPWM1"]}
+        ]})
+    );
+    assert_eq!(clock("DPWM1"), Value::Null);
+
+    // Every listed choice passes validation, and the unlisted ones do not.
+    for (id, key) in [("ZOH_V", "soc"), ("PI_V", "sampleClock")] {
+        let listed = clock(id)["modes"].clone();
+        for mode in ["fixed", "pwm", "onCenter", "offCenter", "pwmSoc", "pwmIsr"] {
+            for reference in ["LOAD", "DPWM1"] {
+                let value = match mode {
+                    "fixed" => json!({"mode": mode, "frequency_Hz": 1000.0, "phase": 0.0}),
+                    "pwm" => json!({"mode": mode, "pwm": reference, "position": 0.0}),
+                    _ => json!({"mode": mode, "pwm": reference}),
+                };
+                let allowed = listed.as_array().unwrap().iter().any(|entry| {
+                    entry["mode"] == mode
+                        && entry["references"]
+                            .as_array()
+                            .is_none_or(|parts| parts.contains(&json!(reference)))
+                });
+                let edit = Operation::SetParameter {
+                    id: id.into(),
+                    key: key.into(),
+                    value,
+                };
+                let accepted = apply(&sheet, &sheet.revision(), &[edit]).is_ok();
+                assert_eq!(accepted, allowed, "{id} {mode} {reference}");
+            }
+        }
+    }
+
+    // Without a PWM on the sheet no mode that needs one is offered.
+    let add = Operation::Add {
+        kind: "sampler".into(),
+        grid: Some([0, 0]),
+    };
+    let rc = document(&serde_json::from_slice(RC).unwrap());
+    let sampled = apply(&rc, &rc.revision(), &[add]).unwrap().document;
+    let symbols = layout(&sampled).symbols;
+    let sampler = symbols.iter().find(|symbol| symbol.kind == "sampler");
+    assert_eq!(
+        serde_json::to_value(&sampler.unwrap().clock).unwrap()["modes"],
+        json!([{"mode": "fixed"}])
+    );
+}
+
+#[test]
 fn a_wire_leaves_and_meets_terminals_along_their_leads() {
     // A shunt capacitor one row below a series resistor: both corners cost one
     // turn and the same length, but only one continues the capacitor's lead.
