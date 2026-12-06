@@ -2,7 +2,6 @@ use crate::big_digit::{self, BigDigit, BigDigits};
 
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cmp;
 use core::cmp::Ordering;
 use core::default::Default;
 use core::fmt;
@@ -239,37 +238,38 @@ impl Integer for BigUint {
     /// Calculates the Greatest Common Divisor (GCD) of the number and `other`.
     #[inline]
     fn gcd(&self, other: &Self) -> Self {
-        #[inline]
-        fn twos(x: &BigUint) -> u64 {
-            x.trailing_zeros().unwrap_or(0)
-        }
+        use dashu_int::{ops::Gcd, UBig};
 
-        // Stein's algorithm
         if self.is_zero() {
             return other.clone();
         }
-        if other.is_zero() {
+        if other.is_zero() || self == other {
             return self.clone();
         }
-        let mut m = self.clone();
-        let mut n = other.clone();
 
-        // find common factors of 2
-        let shift = cmp::min(twos(&n), twos(&m));
-
-        // divide m and n by 2 until odd
-        // m inside loop
-        n >>= twos(&n);
-
-        while !m.is_zero() {
-            m >>= twos(&m);
-            if n > m {
-                mem::swap(&mut n, &mut m)
+        // These targets use the same little-endian sequence of u64 limbs
+        // in both libraries. Fall back to the portable byte representation
+        // where Dashu may choose a different limb type.
+        #[cfg(all(
+            target_pointer_width = "64",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        {
+            let lhs = UBig::from_words(&self.data);
+            let rhs = UBig::from_words(&other.data);
+            Self {
+                data: BigDigits::from_slice(lhs.gcd(rhs).as_words()),
             }
-            m -= &n;
         }
-
-        n << shift
+        #[cfg(not(all(
+            target_pointer_width = "64",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )))]
+        {
+            let lhs = UBig::from_le_bytes(&self.to_bytes_le());
+            let rhs = UBig::from_le_bytes(&other.to_bytes_le());
+            Self::from_bytes_le(&lhs.gcd(rhs).to_le_bytes())
+        }
     }
 
     /// Calculates the Lowest Common Multiple (LCM) of the number and `other`.
