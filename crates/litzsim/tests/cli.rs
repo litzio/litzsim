@@ -128,7 +128,7 @@ fn transformer_tap_cli_reports_non_unique_circulation() {
     let folder = TestDirectory::new("transformer-tap");
     let file = "tap.litzsim";
     let mut circuit = json!({
-        "version": 8,
+        "version": 9,
         "parts": {
             "A_drive": {"type":"dc","parameters":{"voltage_V":1,"internalResistance_ohm":1}},
             "P_drive": {"type":"dc","parameters":{"voltage_V":-2,"internalResistance_ohm":1}},
@@ -243,6 +243,44 @@ fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
             applied["receipt"]["afterRevision"]
         );
     }
+    // Transfer function coefficients are number arrays in the schema
+    // example, in the edited file and in inspect.
+    let example = schema["examples"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|batch| {
+            batch
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|op| op["value"].is_array())
+        })
+        .unwrap();
+    let file = "buck-transfer-function.litzsim";
+    std::fs::write(
+        folder.0.join(file),
+        include_str!("../../../examples/buck-transfer-function.litzsim"),
+    )
+    .unwrap();
+    std::fs::write(folder.0.join("ops.json"), example.to_string()).unwrap();
+    let inspected = folder.run(&["inspect", file, "--json"], true);
+    folder.run(
+        &[
+            "apply",
+            file,
+            "--expect",
+            inspected["revision"].as_str().unwrap(),
+            "--ops",
+            "ops.json",
+        ],
+        true,
+    );
+    let inspected = folder.run(&["inspect", file, "--json"], true);
+    assert_eq!(
+        inspected["document"]["parts"]["TF1"]["parameters"],
+        json!({"numerator": [1.0, 0.0], "denominator": [1.0, 0.0, 98696.044]})
+    );
 }
 
 #[test]
@@ -1059,7 +1097,7 @@ fn file_commands_round_trip_and_reject_failed_batches() {
     assert_eq!(stored["revision"], after);
     assert_eq!(stored["diskRevision"], edited["diskRevision"]);
     assert_eq!(stored["document"]["layout"]["Q1"]["mirror"], "horizontal");
-    assert_eq!(stored["document"]["version"], 8);
+    assert_eq!(stored["document"]["version"], 9);
     assert_eq!(
         stored["document"]["simulation"]["integrationMethod"],
         "backwardEuler"

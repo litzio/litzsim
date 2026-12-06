@@ -3,8 +3,8 @@ use super::{
     Rect, Stroke, Symbol, Target, add, lead_direction, scene,
 };
 use crate::circuit::{
-    DIGITAL_PWM_KIND, LayoutPart, Measurement, Mirror, PinKind, Placement, Sum, TRANSFORMER_KIND,
-    TURNS_RATIO, part_definition,
+    DIGITAL_PWM_KIND, LayoutPart, Measurement, Mirror, PinKind, Placement, Sum,
+    TRANSFER_FUNCTION_KIND, TRANSFORMER_KIND, TURNS_RATIO, part_definition,
 };
 use std::collections::BTreeMap;
 
@@ -43,6 +43,7 @@ const CONTROL_SYMBOLS: &[&str] = &[
     "limiter",
     "integrator",
     "pi",
+    TRANSFER_FUNCTION_KIND,
     "carrier",
     "comparator",
 ];
@@ -656,6 +657,10 @@ pub(super) fn geometry<'a>(
             at: center,
             text: "∫",
         }),
+        TRANSFER_FUNCTION_KIND => Some(MeterMark {
+            at: center,
+            text: "TF",
+        }),
         _ => None,
     };
     if let Some(measurement) = measurement {
@@ -752,6 +757,7 @@ pub(super) fn geometry<'a>(
         recordable: definition.recordable(),
         duty_update_timing: definition.duty_update_timing,
         choices: definition.choices,
+        arrays: definition.arrays.iter().map(|&(key, _)| key).collect(),
         clock: None,
         current_arrow,
         meter_mark,

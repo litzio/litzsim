@@ -145,6 +145,11 @@ export function sumParameterOps(id, key, value) {
   return [{ op: "setParameter", id, key, value }];
 }
 
+/** The text shown for a number-array parameter. The core parses what is typed back. */
+export function arrayText(value) {
+  return Array.isArray(value) ? value.join(", ") : "";
+}
+
 const INHERITS_CLOCK = new Set(["pi", "integrator"]);
 
 /**

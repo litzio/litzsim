@@ -1,6 +1,7 @@
 use super::{
     Circuit, Document, Error, IntegrationMethod, Mirror, Part, Placement, RecordQuantity, Sum,
-    choice_parameter, numeric_parameter, part_definition, sum,
+    TRANSFER_FUNCTION_KIND, TransferFunction, choice_parameter, numeric_parameter, part_definition,
+    sum, transfer,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -40,6 +41,9 @@ pub enum Operation {
         /// Use sampleClock on pi, integrator, step or ramp with fixed or pwm, or null to clear.
         /// Use sampleClock pwmIsr only on pi. pwmSoc and pwmIsr refer to a digitalPwm.
         /// digitalPwm socEvent is "zero" or "prd"; shadowLoad is "zero", "prd" or "both".
+        /// transferFunction numerator, denominator and initialState take an array of
+        /// numbers in descending powers of s, or the same numbers as text separated by
+        /// spaces or commas. Null or blank text clears initialState to zero.
         value: Value,
     },
     SetRecording {
@@ -212,6 +216,18 @@ pub fn operation_schema() -> Value {
                 value: serde_json::json!({"mode": "pwmIsr", "pwm": "DPWM1"}),
             },
         ],
+        [
+            Operation::SetParameter {
+                id: "TF1".into(),
+                key: "numerator".into(),
+                value: serde_json::json!([1, 0]),
+            },
+            Operation::SetParameter {
+                id: "TF1".into(),
+                key: "denominator".into(),
+                value: serde_json::json!([1, 0, 98696.044]),
+            },
+        ],
         [Operation::InsertInBranch {
             kind: "ammeter".into(),
             terminals: ["V1.p".into(), "R1.p".into()],
@@ -241,6 +257,18 @@ pub struct Receipt {
     pub renamed: BTreeMap<String, String>,
     /// Voltage sources whose two terminals share one net after, but not before.
     pub shorted_sources: Vec<String>,
+    /// Parameters that an operation changed beyond the one it set.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notices: Vec<Notice>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Notice {
+    pub target_id: String,
+    /// One-based position in the operation batch.
+    pub operation: usize,
+    pub message: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -263,6 +291,7 @@ pub fn apply(
         .keys()
         .map(|id| (id.as_str(), id.as_str()))
         .collect();
+    let mut notices = Vec::new();
     let mut remaining = ops.iter().enumerate().peekable();
     while let Some((index, op)) = remaining.next() {
         let result = match op {
@@ -285,15 +314,23 @@ pub fn apply(
                     origins.insert(new_id, origin);
                 }
             }),
-            Operation::Delete { id } => next.0.apply(op).map(|()| {
+            Operation::Delete { id } => next.0.apply(op).map(|_| {
                 origins.remove(id.as_str());
             }),
-            _ => next.0.apply(op),
+            _ => next.0.apply(op).map(|notice| {
+                notices.extend(notice.map(|(target_id, message)| Notice {
+                    target_id,
+                    operation: index + 1,
+                    message,
+                }));
+            }),
         };
         result.map_err(|error| operation_failed(error, index))?;
     }
+    let mut receipt = receipt(document, &next, before, &origins);
+    receipt.notices = notices;
     Ok(EditResult {
-        receipt: receipt(document, &next, before, &origins),
+        receipt,
         document: next,
     })
 }
@@ -349,7 +386,8 @@ fn check_revision(document: &Document, expected: &str) -> Result<String, Error> 
 }
 
 impl Circuit {
-    fn apply(&mut self, op: &Operation) -> Result<(), Error> {
+    /// Returns a notice for a parameter that the operation also changed.
+    fn apply(&mut self, op: &Operation) -> Result<Option<(String, String)>, Error> {
         match op {
             Operation::Add { kind, grid } => {
                 let definition = part_definition(kind)
@@ -397,6 +435,13 @@ impl Circuit {
                                 .choices
                                 .iter()
                                 .map(|&(key, allowed)| (key.to_owned(), allowed[0].into())),
+                        )
+                        .chain(
+                            definition
+                                .arrays
+                                .iter()
+                                .filter(|(_, default)| !default.is_empty())
+                                .map(|&(key, default)| (key.to_owned(), default.to_vec().into())),
                         )
                         .collect()
                 };
@@ -464,7 +509,12 @@ impl Circuit {
                     }
                     self.validate_part_clock(id, &revised)?;
                     self.parts.insert(id.clone(), revised);
-                    return Ok(());
+                    return Ok(None);
+                }
+                if part.kind == TRANSFER_FUNCTION_KIND {
+                    let (revised, notice) = transfer_parameter(id, part, key, value)?;
+                    self.parts.insert(id.clone(), revised);
+                    return Ok(notice.map(|message| (id.clone(), message)));
                 }
                 if !part.parameters.contains_key(key) {
                     return Err(Error::invalid(id, format!("unknown parameter: {key}")));
@@ -593,7 +643,7 @@ impl Circuit {
                 unreachable!("applied by `apply`")
             }
         }
-        Ok(())
+        Ok(None)
     }
 
     fn paste(&mut self, fragment: &Fragment, grid: Option<[i32; 2]>) -> Result<(), Error> {
@@ -810,6 +860,47 @@ impl Circuit {
     }
 }
 
+/// Set one number array of a transfer function. A denominator of another
+/// order clears an initial state of the old length in the same operation.
+fn transfer_parameter(
+    id: &str,
+    part: &Part,
+    key: &str,
+    value: &Value,
+) -> Result<(Part, Option<String>), Error> {
+    let definition = part_definition(&part.kind).expect("validated part");
+    let Some(&(_, default)) = definition.arrays.iter().find(|(name, _)| *name == key) else {
+        return Err(Error::invalid(id, format!("unknown parameter: {key}")));
+    };
+    let mut revised = part.clone();
+    match transfer::edited_numbers(id, key, value)? {
+        Some(numbers) => revised.parameters.insert(key.into(), numbers),
+        None if default.is_empty() => revised.parameters.remove(key),
+        None => {
+            return Err(Error::invalid(
+                id,
+                format!("{key} must have at least one coefficient"),
+            ));
+        }
+    };
+    let mut notice = None;
+    if key == "denominator"
+        && let Some(order) = revised.parameters[key]
+            .as_array()
+            .and_then(|d| d.len().checked_sub(1))
+        && let Some(state) = revised.parameters.get(transfer::INITIAL_STATE)
+        && state.as_array().is_some_and(|state| state.len() != order)
+    {
+        let length = state.as_array().map_or(0, Vec::len);
+        revised.parameters.remove(transfer::INITIAL_STATE);
+        notice = Some(format!(
+            "initialState cleared: it had {length} values and the denominator now has order {order}"
+        ));
+    }
+    TransferFunction::read(id, &revised.parameters)?;
+    Ok((revised, notice))
+}
+
 fn remove_branches<'a>(
     document: &mut Document,
     cuts: impl Iterator<Item = (usize, &'a Operation)>,
@@ -987,6 +1078,7 @@ fn receipt(
             .map(|(&id, &old)| (old.to_owned(), id.to_owned()))
             .collect(),
         shorted_sources: Vec::new(),
+        notices: Vec::new(),
     };
     for (id, part) in &after.0.parts {
         match origins.get(id.as_str()).copied() {

@@ -1,0 +1,169 @@
+use super::{Error, TRANSFER_FUNCTION_KIND, part_definition};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+/// The highest denominator order. Higher orders are connected in series.
+pub(crate) const MAX_ORDER: usize = 3;
+pub(super) const INITIAL_STATE: &str = "initialState";
+
+/// A continuous transfer function normalized to a monic denominator,
+/// `H(s) = d + (cₙ₋₁sⁿ⁻¹ + … + c₀)/(sⁿ + aₙ₋₁sⁿ⁻¹ + … + a₀)`, for the
+/// controllable canonical realization `x₁' = x₂, …, xₙ' = u − Σaᵢxᵢ₊₁`,
+/// `y = Σcᵢxᵢ₊₁ + d·u`.
+#[derive(Debug, PartialEq)]
+pub(crate) struct TransferFunction {
+    /// a₀ … aₙ₋₁.
+    pub(crate) a: Vec<f64>,
+    /// c₀ … cₙ₋₁.
+    pub(crate) c: Vec<f64>,
+    pub(crate) d: f64,
+    /// x₁ … xₙ. Zero when the file omits `initialState`.
+    pub(crate) initial_state: Vec<f64>,
+}
+
+impl TransferFunction {
+    /// Validate a part's `numerator`, `denominator` and optional
+    /// `initialState`, each stored as an array of finite numbers.
+    pub(crate) fn read(id: &str, parameters: &BTreeMap<String, Value>) -> Result<Self, Error> {
+        let definition = part_definition(TRANSFER_FUNCTION_KIND).expect("defined part");
+        if let Some(key) = parameters
+            .keys()
+            .find(|key| !definition.arrays.iter().any(|(name, _)| name == key))
+        {
+            return Err(Error::invalid(id, format!("unknown parameter: {key}")));
+        }
+        let array = |key: &str| {
+            parameters
+                .get(key)
+                .map(|value| stored_numbers(id, key, value))
+                .transpose()
+        };
+        let required = |key: &str| {
+            array(key)?.ok_or_else(|| Error::invalid(id, format!("missing parameter: {key}")))
+        };
+        let numerator = required("numerator")?;
+        let denominator = required("denominator")?;
+        let Some(order) = denominator.len().checked_sub(1).filter(|&order| order > 0) else {
+            return Err(Error::invalid(
+                id,
+                "denominator must have order 1 to 3 (2 to 4 coefficients); use a gain for a constant",
+            ));
+        };
+        if order > MAX_ORDER {
+            return Err(Error::invalid(
+                id,
+                format!(
+                    "denominator order {order} exceeds 3; connect transfer functions in series"
+                ),
+            ));
+        }
+        let lead = denominator[0];
+        if lead == 0.0 {
+            return Err(Error::invalid(
+                id,
+                "denominator leading coefficient must be nonzero",
+            ));
+        }
+        if numerator.is_empty() {
+            return Err(Error::invalid(
+                id,
+                "numerator must have at least one coefficient",
+            ));
+        }
+        if numerator.len() > denominator.len() {
+            return Err(Error::invalid(
+                id,
+                format!(
+                    "numerator order {} exceeds denominator order {order}",
+                    numerator.len() - 1
+                ),
+            ));
+        }
+        // Coefficients of s⁰ … sⁿ divided by the leading denominator coefficient.
+        let ascending = |coefficients: &[f64], power: usize| {
+            coefficients
+                .len()
+                .checked_sub(power + 1)
+                .map_or(0.0, |index| coefficients[index] / lead)
+        };
+        let a: Vec<_> = (0..order).map(|i| ascending(&denominator, i)).collect();
+        let d = ascending(&numerator, order);
+        let c: Vec<_> = (0..order)
+            .map(|i| ascending(&numerator, i) - d * a[i])
+            .collect();
+        if !a
+            .iter()
+            .chain(&c)
+            .chain([&d])
+            .all(|value| value.is_finite())
+        {
+            return Err(Error::invalid(
+                id,
+                "coefficients overflow when divided by the leading denominator coefficient",
+            ));
+        }
+        let initial_state = match array(INITIAL_STATE)? {
+            None => vec![0.0; order],
+            Some(state) if state.len() == order => state,
+            Some(_) => {
+                return Err(Error::invalid(
+                    id,
+                    format!(
+                        "initialState must have {order} values for denominator order {order}, or be omitted"
+                    ),
+                ));
+            }
+        };
+        Ok(Self {
+            a,
+            c,
+            d,
+            initial_state,
+        })
+    }
+
+    pub(crate) fn order(&self) -> usize {
+        self.a.len()
+    }
+}
+
+fn stored_numbers(id: &str, key: &str, value: &Value) -> Result<Vec<f64>, Error> {
+    value
+        .as_array()
+        .and_then(|items| {
+            items
+                .iter()
+                .map(|item| item.as_f64().filter(|number| number.is_finite()))
+                .collect::<Option<Vec<_>>>()
+        })
+        .ok_or_else(|| Error::invalid(id, format!("{key} must be an array of finite numbers")))
+}
+
+/// An edited number array: a JSON array, or text with the numbers separated
+/// by spaces or commas. None clears an optional array (null or blank text).
+pub(super) fn edited_numbers(id: &str, key: &str, value: &Value) -> Result<Option<Value>, Error> {
+    let numbers = match value {
+        Value::Null => return Ok(None),
+        Value::String(text) => {
+            let words: Vec<_> = text
+                .split(|c: char| c == ',' || c.is_whitespace())
+                .filter(|word| !word.is_empty())
+                .collect();
+            if words.is_empty() {
+                return Ok(None);
+            }
+            words
+                .into_iter()
+                .map(|word| word.parse::<f64>().ok().filter(|number| number.is_finite()))
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| {
+                    Error::invalid(
+                        id,
+                        format!("{key} must be finite numbers separated by spaces or commas"),
+                    )
+                })?
+        }
+        _ => stored_numbers(id, key, value)?,
+    };
+    Ok(Some(numbers.into()))
+}

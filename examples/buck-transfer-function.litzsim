@@ -1,0 +1,334 @@
+{
+  "version": 9,
+  "simulation": {
+    "timeStep_s": 2e-08,
+    "stopTime_s": 0.005,
+    "outputStep_s": 2e-07
+  },
+  "parts": {
+    "V1": {
+      "type": "dc",
+      "parameters": {
+        "voltage_V": 28
+      }
+    },
+    "Q1": {
+      "type": "nmos",
+      "parameters": {}
+    },
+    "D1": {
+      "type": "diode",
+      "parameters": {}
+    },
+    "L1": {
+      "type": "inductor",
+      "parameters": {
+        "inductance_H": 5e-05,
+        "initialCurrent_A": 0
+      },
+      "record": {
+        "current": true
+      }
+    },
+    "C1": {
+      "type": "capacitor",
+      "parameters": {
+        "capacitance_F": 0.0005,
+        "initialVoltage_V": 0,
+        "esr_ohm": 0
+      },
+      "record": {
+        "voltage": true
+      }
+    },
+    "R1": {
+      "type": "resistor",
+      "parameters": {
+        "resistance_ohm": 3
+      }
+    },
+    "GND": {
+      "type": "ground",
+      "parameters": {}
+    },
+    "VS": {
+      "type": "voltageSensor",
+      "parameters": {
+        "gain": 1
+      }
+    },
+    "REF": {
+      "type": "constant",
+      "parameters": {
+        "value": 15
+      }
+    },
+    "ERR": {
+      "type": "sum",
+      "parameters": {
+        "inputs": "|+-",
+        "iconShape": "round"
+      }
+    },
+    "GAIN": {
+      "type": "gain",
+      "parameters": {
+        "gain": 0.3
+      }
+    },
+    "TF1": {
+      "type": "transferFunction",
+      "parameters": {
+        "numerator": [
+          9.362055475993844e-05,
+          1.0
+        ],
+        "denominator": [
+          1.097620297185485e-05,
+          1.0
+        ]
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "KI": {
+      "type": "gain",
+      "parameters": {
+        "gain": 3141.592653589793
+      }
+    },
+    "INT": {
+      "type": "integrator",
+      "parameters": {
+        "initialValue": 0.1,
+        "min": -1000000000.0,
+        "max": 1000000000.0
+      }
+    },
+    "SUM": {
+      "type": "sum",
+      "parameters": {
+        "inputs": "|++",
+        "iconShape": "round"
+      }
+    },
+    "LIM": {
+      "type": "limiter",
+      "parameters": {
+        "min": 0.1,
+        "max": 0.9
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "CAR": {
+      "type": "carrier",
+      "parameters": {
+        "waveform": 0,
+        "frequency_Hz": 100000,
+        "amplitude_pp": 1,
+        "offset": 0.5,
+        "phase": 0
+      }
+    },
+    "CMP": {
+      "type": "comparator",
+      "parameters": {}
+    },
+    "LG1": {
+      "type": "label",
+      "parameters": {
+        "text": "gate"
+      }
+    },
+    "LG2": {
+      "type": "label",
+      "parameters": {
+        "text": "gate"
+      }
+    },
+    "LV1": {
+      "type": "label",
+      "parameters": {
+        "text": "vout"
+      }
+    },
+    "LV2": {
+      "type": "label",
+      "parameters": {
+        "text": "vout"
+      }
+    }
+  },
+  "nets": {
+    "input": [
+      "V1.p",
+      "Q1.d"
+    ],
+    "sw": [
+      "Q1.s",
+      "D1.k",
+      "L1.p"
+    ],
+    "output": [
+      "L1.n",
+      "C1.p",
+      "R1.p",
+      "VS.p"
+    ],
+    "ground": [
+      "GND.ref",
+      "V1.n",
+      "D1.a",
+      "C1.n",
+      "R1.n",
+      "VS.n"
+    ],
+    "vout_sense": [
+      "VS.out",
+      "LV1.p"
+    ],
+    "vout_feedback": [
+      "LV2.p",
+      "ERR.in2"
+    ],
+    "reference": [
+      "REF.out",
+      "ERR.in1"
+    ],
+    "error": [
+      "ERR.out",
+      "GAIN.in"
+    ],
+    "scaled": [
+      "GAIN.out",
+      "TF1.in"
+    ],
+    "lead": [
+      "TF1.out",
+      "KI.in",
+      "SUM.in1"
+    ],
+    "ki": [
+      "KI.out",
+      "INT.in"
+    ],
+    "integral": [
+      "INT.out",
+      "SUM.in2"
+    ],
+    "command": [
+      "SUM.out",
+      "LIM.in"
+    ],
+    "modulation": [
+      "LIM.out",
+      "CMP.plus"
+    ],
+    "carrier": [
+      "CAR.out",
+      "CMP.minus"
+    ],
+    "gate_drive": [
+      "CMP.out",
+      "LG1.p"
+    ],
+    "gate": [
+      "LG2.p",
+      "Q1.g"
+    ]
+  },
+  "layout": {
+    "V1": {
+      "x": -2,
+      "y": 4
+    },
+    "Q1": {
+      "x": 6,
+      "y": 2
+    },
+    "D1": {
+      "x": 6,
+      "y": 6
+    },
+    "L1": {
+      "x": 9,
+      "y": 4
+    },
+    "C1": {
+      "x": 15,
+      "y": 6
+    },
+    "R1": {
+      "x": 19,
+      "y": 6,
+      "rotation": 90
+    },
+    "VS": {
+      "x": 23,
+      "y": 6
+    },
+    "GND": {
+      "x": 15,
+      "y": 8
+    },
+    "REF": {
+      "x": -6,
+      "y": 12
+    },
+    "ERR": {
+      "x": -2,
+      "y": 12
+    },
+    "GAIN": {
+      "x": 2,
+      "y": 12
+    },
+    "TF1": {
+      "x": 6,
+      "y": 12
+    },
+    "KI": {
+      "x": 8,
+      "y": 15
+    },
+    "INT": {
+      "x": 11,
+      "y": 15
+    },
+    "SUM": {
+      "x": 12,
+      "y": 12
+    },
+    "LIM": {
+      "x": 16,
+      "y": 12
+    },
+    "CAR": {
+      "x": 16,
+      "y": 16
+    },
+    "CMP": {
+      "x": 20,
+      "y": 13
+    },
+    "LG1": {
+      "x": 23,
+      "y": 12
+    },
+    "LG2": {
+      "x": 3,
+      "y": 1
+    },
+    "LV1": {
+      "x": 25,
+      "y": 5
+    },
+    "LV2": {
+      "x": -4,
+      "y": 15
+    }
+  }
+}

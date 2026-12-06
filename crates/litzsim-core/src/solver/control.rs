@@ -1,7 +1,8 @@
 use super::digital_pwm;
 use super::same_clock_time;
 use crate::circuit::{
-    Connections, DIGITAL_PWM_KIND, Document, Error, Part, PinKind, RecordQuantity, SampleTiming,
+    Connections, DIGITAL_PWM_KIND, Document, Error, MAX_TRANSFER_ORDER, Part, PinKind,
+    RecordQuantity, SampleTiming, TRANSFER_FUNCTION_KIND, TransferFunction,
 };
 use crate::waves::Channel;
 use serde::Serialize;
@@ -40,6 +41,8 @@ pub(super) enum Equation {
         min: f64,
         max: f64,
     },
+    /// Boxed so the other blocks keep their size.
+    TransferFunction(Box<StateSpace>),
     Pwm,
     DutyPwm {
         duty: f64,
@@ -165,6 +168,9 @@ impl Equation {
             }
             "comparator" => Self::Comparator,
             "sampler" => Self::Sampler,
+            TRANSFER_FUNCTION_KIND => Self::TransferFunction(Box::new(StateSpace::new(
+                &TransferFunction::read(id, &part.parameters)?,
+            ))),
             _ => unreachable!("control library and equations use the same block types"),
         })
     }
@@ -255,6 +261,100 @@ impl Equation {
             _ => self.source_value(time),
         }
     }
+}
+
+/// The controllable canonical realization of a transfer function, advanced
+/// with the trapezoidal rule
+/// `(I − hA/2)xₖ = (I + hA/2)xₖ₋₁ + (h/2)B(uₖ₋₁ + uₖ)`.
+#[derive(Clone)]
+pub(super) struct StateSpace {
+    order: usize,
+    a: [f64; MAX_TRANSFER_ORDER],
+    c: [f64; MAX_TRANSFER_ORDER],
+    d: f64,
+    state: [f64; MAX_TRANSFER_ORDER],
+    /// The input of the previous evaluation, None before the first.
+    input: Option<f64>,
+}
+
+impl StateSpace {
+    fn new(function: &TransferFunction) -> Self {
+        let mut space = Self {
+            order: function.order(),
+            a: [0.0; MAX_TRANSFER_ORDER],
+            c: [0.0; MAX_TRANSFER_ORDER],
+            d: function.d,
+            state: [0.0; MAX_TRANSFER_ORDER],
+            input: None,
+        };
+        space.a[..space.order].copy_from_slice(&function.a);
+        space.c[..space.order].copy_from_slice(&function.c);
+        space.state[..space.order].copy_from_slice(&function.initial_state);
+        space
+    }
+
+    /// Advance over `interval` to the input `u` and return the output.
+    fn advance(&mut self, u: f64, interval: f64) -> f64 {
+        let n = self.order;
+        if interval > 0.0
+            && let Some(previous) = self.input
+        {
+            let half = interval / 2.0;
+            // ẋ = Ax + Bu with A's superdiagonal of ones, last row −a and B = eₙ.
+            let derivative = |x: &[f64; MAX_TRANSFER_ORDER], row: usize| {
+                if row + 1 < n {
+                    x[row + 1]
+                } else {
+                    -(0..n).map(|j| self.a[j] * x[j]).sum::<f64>()
+                }
+            };
+            let mut matrix = [[0.0; MAX_TRANSFER_ORDER]; MAX_TRANSFER_ORDER];
+            let mut rhs = [0.0; MAX_TRANSFER_ORDER];
+            for row in 0..n {
+                matrix[row][row] = 1.0;
+                if row + 1 < n {
+                    matrix[row][row + 1] = -half;
+                } else {
+                    for (j, a) in self.a[..n].iter().enumerate() {
+                        matrix[row][j] += half * a;
+                    }
+                }
+                rhs[row] = self.state[row] + half * derivative(&self.state, row);
+            }
+            rhs[n - 1] += half * (previous + u);
+            self.state[..n].copy_from_slice(&solve(&mut matrix, &mut rhs, n)[..n]);
+        }
+        self.input = Some(u);
+        (0..n).map(|j| self.c[j] * self.state[j]).sum::<f64>() + self.d * u
+    }
+}
+
+/// Gaussian elimination with partial pivoting for the leading `n` rows.
+fn solve(
+    matrix: &mut [[f64; MAX_TRANSFER_ORDER]; MAX_TRANSFER_ORDER],
+    rhs: &mut [f64; MAX_TRANSFER_ORDER],
+    n: usize,
+) -> [f64; MAX_TRANSFER_ORDER] {
+    for column in 0..n {
+        let pivot = (column..n)
+            .max_by(|&i, &j| matrix[i][column].abs().total_cmp(&matrix[j][column].abs()))
+            .expect("nonempty column");
+        matrix.swap(column, pivot);
+        rhs.swap(column, pivot);
+        for row in column + 1..n {
+            let factor = matrix[row][column] / matrix[column][column];
+            for j in column..n {
+                matrix[row][j] -= factor * matrix[column][j];
+            }
+            rhs[row] -= factor * rhs[column];
+        }
+    }
+    let mut x = [0.0; MAX_TRANSFER_ORDER];
+    for row in (0..n).rev() {
+        let known: f64 = (row + 1..n).map(|j| matrix[row][j] * x[j]).sum();
+        x[row] = (rhs[row] - known) / matrix[row][row];
+    }
+    x
 }
 
 #[derive(Clone, Copy)]
@@ -804,6 +904,7 @@ impl<'a> Control<'a> {
                 Equation::Sensor(..)
                 | Equation::Integrator { .. }
                 | Equation::Pi { .. }
+                | Equation::TransferFunction(_)
                 | Equation::Multiply
                 | Equation::Limiter { .. } => nonlinear_blocks[index] = true,
                 _ => {}
@@ -1418,6 +1519,7 @@ impl<'a> Control<'a> {
                     }
                     output.clamp(*min, *max)
                 }
+                Equation::TransferFunction(space) => space.advance(input(0), interval),
                 Equation::Comparator => u8::from(comparator_high) as f64,
                 Equation::Pwm => pwm_level(None),
                 Equation::DutyPwm { duty } => {
@@ -1559,6 +1661,9 @@ impl<'a> Control<'a> {
                         state: accepted, ..
                     },
                 ) => *state = *accepted,
+                (Equation::TransferFunction(space), Equation::TransferFunction(accepted)) => {
+                    space.clone_from(accepted);
+                }
                 _ => {}
             }
         }
@@ -1726,7 +1831,8 @@ fn inherits_clock(part: &Part) -> bool {
 }
 
 /// Signal clocks propagate through combinational blocks. Samplers and explicit
-/// clocks replace them, and PWM and comparator outputs carry no sample clock.
+/// clocks replace them. PWM, comparator and continuous transfer function
+/// outputs carry no sample clock.
 fn resolve_timing(
     index: usize,
     id: &str,
@@ -1741,7 +1847,7 @@ fn resolve_timing(
     }
     if matches!(
         part.kind.as_str(),
-        "pwm" | "dutyPwm" | "comparator" | DIGITAL_PWM_KIND
+        "pwm" | "dutyPwm" | "comparator" | DIGITAL_PWM_KIND | TRANSFER_FUNCTION_KIND
     ) {
         return Ok(None);
     }
