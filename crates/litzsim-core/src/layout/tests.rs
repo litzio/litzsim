@@ -94,14 +94,84 @@ fn net_label_tag_keeps_its_terminal_and_rotates_the_text_box() {
         assert_eq!(
             points.as_slice(),
             [
-                [0, 11],
-                [width as i32 + 8, 11],
-                [width as i32 + 16, 26],
-                [width as i32 + 8, 41],
-                [0, 41],
-                [0, 11],
+                [0, 17],
+                [width as i32 + 8, 17],
+                [width as i32 + 16, 32],
+                [width as i32 + 8, 47],
+                [0, 47],
+                [0, 17],
             ]
         );
+    }
+}
+
+#[test]
+fn net_label_tag_is_symmetric_about_its_terminal_in_every_orientation() {
+    let example = include_bytes!("../../../../examples/control-signals-labels.litzsim");
+    let mut value: Value = serde_json::from_slice(example).unwrap();
+    for rotation in [0, 90, 180, 270] {
+        for mirror in [None, Some("horizontal"), Some("vertical")] {
+            let mut placement = json!({"x": 7, "y": -1, "rotation": rotation});
+            if let Some(mirror) = mirror {
+                placement["mirror"] = json!(mirror);
+            }
+            value["layout"]["STEP_FROM"] = placement;
+            let sample = document(&value);
+            let drawing = layout(&sample);
+            let case = format!("rotation {rotation}, mirror {mirror:?}");
+            let tag = drawing
+                .symbols
+                .iter()
+                .find(|symbol| symbol.id == "STEP_FROM")
+                .unwrap();
+            let caption = drawing
+                .labels
+                .iter()
+                .find(|label| label.part_id == tag.id)
+                .unwrap();
+            let pin = drawing.pins["STEP_FROM.p"].at;
+            // The tag runs along one axis from its terminal; the other axis crosses the wire.
+            let length = usize::from(caption.rotation.is_some());
+            let cross = 1 - length;
+            assert_eq!(
+                pin[cross] - tag.bounds.min[cross],
+                tag.bounds.max[cross] - pin[cross],
+                "{case}: outline about the terminal row"
+            );
+            assert_eq!(
+                pin[cross] - caption.bounds.min[cross],
+                caption.bounds.max[cross] - pin[cross],
+                "{case}: text about the terminal row"
+            );
+            // The terminal is on the flat end, and the text has the same margin on both
+            // sides of the body between the flat end and the shoulder of the point.
+            let flat_is_min = pin[length] == tag.bounds.min[length];
+            assert!(
+                flat_is_min || pin[length] == tag.bounds.max[length],
+                "{case}: terminal on the flat end"
+            );
+            let (near, far) = if flat_is_min {
+                (
+                    caption.bounds.min[length] - tag.bounds.min[length],
+                    tag.bounds.max[length] - 8 - caption.bounds.max[length],
+                )
+            } else {
+                (
+                    tag.bounds.max[length] - caption.bounds.max[length],
+                    caption.bounds.min[length] - (tag.bounds.min[length] + 8),
+                )
+            };
+            assert_eq!(
+                near, far,
+                "{case}: text between the flat end and the shoulder"
+            );
+            // The point of the tag lies on the terminal row as well.
+            let [Stroke::Polyline { points }] = tag.strokes.as_slice() else {
+                panic!("expected a single tag outline");
+            };
+            let rows: Vec<_> = points.iter().map(|point| point[1] - 32).collect();
+            assert_eq!(rows, [-15, -15, 0, 15, 15, -15], "{case}");
+        }
     }
 }
 
