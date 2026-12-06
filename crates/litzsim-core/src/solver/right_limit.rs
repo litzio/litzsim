@@ -70,21 +70,21 @@ pub(super) fn insert(basis: &mut [Option<Row>], mut row: Row) -> Option<usize> {
     Some(pivot)
 }
 
-/// Build the same reduced row echelon basis as repeated insertion.
-/// Clear each input row's denominators, then use fraction-free Gauss–Jordan.
-/// The updated entries are bordered minors divided by the previous pivot
-/// (Sylvester's identity), so each division is exact, including after row
-/// swaps and skipped columns. Only the final rows need rational reduction.
+/// Reduce exact rows to their canonical RREF. Keep integer rows primitive
+/// during elimination so that a zero in the pivot column needs no work.
 pub(super) fn reduce(rows: Vec<Row>, width: usize) -> Vec<Option<Row>> {
+    use num_integer::Integer;
     let mut matrix: Vec<_> = rows
         .iter()
         .map(|row| series::integer_coordinates(row).0)
         .collect();
     let mut pivots = Vec::new();
-    let mut previous = BigInt::one();
     for column in 0..width {
         let rank = pivots.len();
-        let Some(index) = (rank..matrix.len()).find(|&i| !matrix[i][column].is_zero()) else {
+        let Some(index) = (rank..matrix.len())
+            .filter(|&i| !matrix[i][column].is_zero())
+            .min_by_key(|&i| matrix[i][column].bits())
+        else {
             continue;
         };
         matrix.swap(rank, index);
@@ -92,18 +92,37 @@ pub(super) fn reduce(rows: Vec<Row>, width: usize) -> Vec<Option<Row>> {
         let (pivot_row, below) = rest.split_first_mut().unwrap();
         let pivot = &pivot_row[column];
         for row in above.iter_mut().chain(below) {
-            let factor = std::mem::take(&mut row[column]);
-            if factor.is_zero() && pivot == &previous {
+            let entry = std::mem::take(&mut row[column]);
+            if entry.is_zero() {
                 continue;
             }
-            for (entry, other) in row.iter_mut().zip(pivot_row.iter()) {
-                if !entry.is_zero() || (!factor.is_zero() && !other.is_zero()) {
-                    *entry = (&*entry * pivot - &factor * other) / &previous;
+            // Cross-multiply by coprime factors, then remove content. Each
+            // operation is a nonzero row scaling or an exact row addition.
+            let common = pivot.gcd(&entry);
+            let scale = pivot / &common;
+            let factor = entry / common;
+            for (j, (value, other)) in row.iter_mut().zip(pivot_row.iter()).enumerate() {
+                if j != column {
+                    if !value.is_zero() && !scale.is_one() {
+                        *value *= &scale;
+                    }
+                    if !other.is_zero() {
+                        *value -= &factor * other;
+                    }
                 }
             }
-            row[column] = BigInt::zero();
+            let content = row
+                .iter()
+                .filter(|x| !x.is_zero())
+                .fold(BigInt::zero(), |gcd, value| {
+                    if gcd.is_one() { gcd } else { gcd.gcd(value) }
+                });
+            if !content.is_zero() && !content.is_one() {
+                for value in row.iter_mut().filter(|x| !x.is_zero()) {
+                    *value /= &content;
+                }
+            }
         }
-        previous = pivot.clone();
         pivots.push(column);
         if pivots.len() == matrix.len() {
             break;
@@ -604,6 +623,22 @@ mod tests {
             insert(&mut expected, row.clone());
         }
         assert_eq!(reduce(rows, 5), expected);
+    }
+
+    #[test]
+    fn integer_reduction_preserves_signed_factors_and_dependent_rows() {
+        let magnitude = BigInt::one() << 130usize;
+        let a = Q::new(-magnitude.clone(), 3.into());
+        let b = Q::new(magnitude, 5.into());
+        let first = vec![a.clone(), Q::zero(), b.clone(), Q::one()];
+        let second = vec![Q::from_integer(2.into()), b, Q::zero(), a];
+        let dependent = first.iter().zip(&second).map(|(a, b)| a + b).collect();
+        let rows = vec![first, second, dependent];
+        let mut expected = vec![None; 4];
+        for row in &rows {
+            insert(&mut expected, row.clone());
+        }
+        assert_eq!(reduce(rows, 4), expected);
     }
 
     #[test]
