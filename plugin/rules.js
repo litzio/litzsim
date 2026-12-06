@@ -299,3 +299,73 @@ export function editorNotices(error, run, start) {
     ? { id: `fail:${run.runId}`, message: `실행 실패 — ${failureText(run.error)}`, severity: "error" } : null;
   return [error, run && start?.id === `start:${run.runId}` ? start : null, failed].filter(Boolean);
 }
+
+// Folded library groups and hidden panels are screen state. They live in the plugin's
+// Host storage (the `storage` prop of a Litzio screen), never in the circuit file.
+export const VIEW_KEY = "editorView";
+export const DEFAULT_VIEW = Object.freeze({ libraryOpen: true, propertiesOpen: true, collapsedGroups: Object.freeze([]) });
+const MAX_COLLAPSED = 64;
+
+/** A stored view with every missing or malformed field replaced by its default. */
+export function viewSettings(stored) {
+  const value = stored && typeof stored === "object" && !Array.isArray(stored) ? stored : {};
+  const flag = name => typeof value[name] === "boolean" ? value[name] : DEFAULT_VIEW[name];
+  const collapsed = Array.isArray(value.collapsedGroups) ? value.collapsedGroups.filter(id => typeof id === "string") : [];
+  return {
+    libraryOpen: flag("libraryOpen"),
+    propertiesOpen: flag("propertiesOpen"),
+    collapsedGroups: [...new Set(collapsed)].slice(0, MAX_COLLAPSED),
+  };
+}
+
+/**
+ * Reads and writes the view through the Host storage. A Host without storage or a failed
+ * call never throws: `load` answers null (keep the defaults) and `save` answers false.
+ * Saves run in order so the last change is the one that stays.
+ */
+export function viewStore(storage) {
+  let tail = Promise.resolve();
+  return {
+    async load() {
+      try {
+        const stored = await storage.get(VIEW_KEY);
+        return stored === undefined || stored === null ? null : viewSettings(stored);
+      } catch {
+        return null;
+      }
+    },
+    save(view) {
+      tail = tail.then(() => storage.set(VIEW_KEY, viewSettings(view))).then(() => true, () => false);
+      return tail;
+    },
+  };
+}
+
+/**
+ * Library groups as shown: the core's categories (already filtered by the search) with an
+ * `open` flag. A search opens every group that has a match and leaves the folding untouched.
+ */
+export function libraryGroups(categories, collapsedGroups, query = "") {
+  const searching = Boolean(query.trim());
+  return categories.map(group => ({ ...group, open: searching || !collapsedGroups.includes(group.id) }));
+}
+
+export function toggleGroup(collapsedGroups, id) {
+  return collapsedGroups.includes(id) ? collapsedGroups.filter(other => other !== id) : [...collapsedGroups, id];
+}
+
+/** Fold every group while any is open; unfold all once every group is folded. */
+export function toggleAllGroups(categories, collapsedGroups) {
+  const ids = categories.map(group => group.id);
+  return ids.every(id => collapsedGroups.includes(id)) ? [] : ids;
+}
+
+export const PANEL_SHORTCUTS = { library: "Ctrl+[", properties: "Ctrl+]" };
+
+/** Ctrl+[ and Ctrl+] toggle the left and right panels, also while a field has focus. */
+export function panelShortcut(event) {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return null;
+  if (event.key === "[") return "library";
+  if (event.key === "]") return "properties";
+  return null;
+}

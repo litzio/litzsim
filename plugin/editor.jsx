@@ -6,16 +6,16 @@ import {
 import { Schematic, sheetView, contentBounds } from "./schematic.jsx";
 import { PartTile } from "./part-tile.jsx";
 import {
-  EMPTY_SELECTION, arrayText, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming, deleteSelection, diskChange, editorNotices, errorNotice,
-  failureText, inheritedClockText, initialClock, integrationStepText, isDiskDirty, nearestPair, ownsEditingKeys,
-  pasteClipboard, renameOps, renameProblem, renamedIds, runBlockReason, samplingPositions, selectInBox, selectedSegmentIndex,
-  selectionBox, sourcePreviewRequest, startNotice, sumParameterOps, undoRenamed,
+  DEFAULT_VIEW, EMPTY_SELECTION, PANEL_SHORTCUTS, arrayText, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming, deleteSelection, diskChange, editorNotices, errorNotice,
+  failureText, inheritedClockText, initialClock, integrationStepText, isDiskDirty, libraryGroups, nearestPair, ownsEditingKeys,
+  panelShortcut, pasteClipboard, renameOps, renameProblem, renamedIds, runBlockReason, samplingPositions, selectInBox, selectedSegmentIndex,
+  selectionBox, sourcePreviewRequest, startNotice, sumParameterOps, toggleAllGroups, toggleGroup, undoRenamed, viewStore,
 } from "./rules.js";
 import { SourcePreview } from "./source-preview.jsx";
 import { Waveform } from "./waveform.jsx";
 
 // The editor owns only screen state: selection, drag previews, hover, the
-// collapsed library and the undo snapshots it hands back to the core. Every
+// folded library groups, the hidden panels and the undo snapshots it hands back to the core. Every
 // circuit change is one core `apply`; every drawing is the core `layout`.
 const GRID = 32;
 const POLL_MS = 250;
@@ -39,18 +39,25 @@ const styles = {
   hidden: { visibility: "hidden" },
   frame: { display: "flex", flex: 1, minHeight: 0, border, borderRadius: "var(--id-radius-md)", overflow: "hidden", background: "var(--id-color-surface)" },
   rail: { width: "var(--layout-activity-bar-width-icons)", flex: "none", display: "flex", flexDirection: "column", alignItems: "center", gap: "var(--space-1)", padding: "var(--space-2) 0", borderRight: border, background: "var(--id-color-surface-subtle)" },
-  library: { width: "var(--layout-sidebar-width-narrow)", flex: "none", overflow: "auto", borderRight: border, padding: "var(--space-3)", display: "flex", flexDirection: "column", gap: "var(--space-3)" },
+  library: { width: "var(--layout-sidebar-width-narrow)", flex: "none", overflow: "auto", borderRight: border, padding: "var(--space-3)", display: "flex", flexDirection: "column", gap: "var(--space-2)" },
   canvas: { flex: 1, minWidth: 0, overflow: "auto", background: "var(--id-color-canvas)", outline: "none" },
   panel: { width: "var(--layout-sidebar-width)", flex: "none", overflow: "auto", borderLeft: border, padding: "var(--space-3)", display: "flex", flexDirection: "column", gap: "var(--space-4)" },
   status: { display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "var(--space-1) var(--space-4)", padding: "var(--space-1) var(--space-3)", border, borderRadius: "var(--id-radius-md)", fontSize: "var(--font-size-sm)", color: "var(--id-color-text-muted)", minHeight: "var(--size-control)" },
   group: { display: "flex", flexDirection: "column", gap: "var(--space-1)" },
-  groupTitle: { fontSize: "var(--font-size-xs)", fontWeight: "var(--font-weight-semibold)", color: "var(--id-color-text-muted)", margin: 0 },
+  groupTitle: { margin: 0, fontSize: "var(--font-size-xs)", fontWeight: "var(--font-weight-semibold)" },
+  // A folder row: the whole width folds and unfolds its group.
+  groupToggle: { display: "flex", alignItems: "center", gap: "var(--space-1)", width: "100%", minHeight: "var(--size-control-compact)", padding: "0 var(--space-1)", border: "none", borderRadius: "var(--id-radius-sm)", background: "transparent", color: "var(--id-color-text-muted)", font: "inherit", textAlign: "start", cursor: "pointer" },
+  groupCount: { marginInlineStart: "auto", fontWeight: "var(--font-weight-regular, 400)", fontVariantNumeric: "tabular-nums" },
+  libraryHead: { display: "flex", alignItems: "center", gap: "var(--space-1)" },
+  panelHead: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "var(--space-2)", minWidth: 0 },
+  iconButton: { width: "var(--size-control-compact)", height: "var(--size-control-compact)", flex: "none", display: "grid", placeItems: "center", padding: 0, border: "none", borderRadius: "var(--id-radius-sm)", background: "transparent", color: "var(--id-color-text-muted)", cursor: "pointer" },
+  reveal: { position: "absolute", top: "var(--space-3)", right: "var(--space-3)", zIndex: 2, display: "flex", alignItems: "center", gap: "var(--space-1)", height: "var(--size-control)", padding: "0 var(--space-2)", border, borderRadius: "var(--id-radius-md)", background: "var(--id-color-surface)", boxShadow: "var(--shadow-overlay)", color: "var(--id-color-text)", font: "inherit", fontSize: "var(--font-size-sm)", cursor: "pointer" },
   libraryGrid: { display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "var(--space-1)" },
   libraryTile: { cursor: "grab", touchAction: "none" },
   railButton: { width: "var(--size-control)", height: "var(--size-control)", display: "grid", placeItems: "center", border: "none", borderRadius: "var(--id-radius-sm)", background: "transparent", color: "var(--id-color-text-muted)", cursor: "pointer" },
   field: { display: "flex", flexDirection: "column", gap: "var(--space-1)", fontSize: "var(--font-size-sm)" },
   fact: { display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "var(--space-2)", fontSize: "var(--font-size-sm)" },
-  hint: { position: "absolute", transform: "translate(-50%, -100%)", zIndex: 1 },
+  hint: { position: "absolute", zIndex: 1 },
   stage: { position: "relative", flex: 1, minWidth: 0, display: "flex" },
   quickInsert: {
     position: "absolute", zIndex: 3, boxSizing: "border-box", display: "flex", flexDirection: "column",
@@ -69,9 +76,15 @@ const ICONS = {
   control: "M3 16h4V8h5v8h5V8h4",
   connections: "M6 21V4h10l3 4-3 4H6",
   meters: "M12 4a8 8 0 1 0 0 16a8 8 0 1 0 0-16M9 15l3-7 3 7M10 13h4",
+  properties: "M4 5h16v14H4zM15 5v14",
+  folded: "M9 6l6 6-6 6",
+  unfolded: "M6 9l6 6 6-6",
+  foldAll: "M7 4l5 5 5-5M7 20l5-5 5 5",
+  unfoldAll: "M7 9l5-5 5 5M7 15l5 5 5-5",
+  hide: "M6 6l6 6-6 6M13 6l6 6-6 6",
 };
 
-const Icon = ({ name }) => <svg width={18} height={18} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+const Icon = ({ name, size = 18 }) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
   strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={ICONS[name]} /></svg>;
 
 const formatTime = seconds => `${formatSI(seconds)} s`;
@@ -268,7 +281,13 @@ function ArrayField({ ui, id, name, value, disabled, commit }) {
   </label>;
 }
 
-function Properties({ ui, sheet, selectedId, busy, selectPart, edit, rename, editLabelText, editSumParameter, editArrayParameter, adapter }) {
+function Properties({ ui, sheet, selectedId, busy, selectPart, edit, rename, editLabelText, editSumParameter, editArrayParameter, adapter, onHide }) {
+  const hideLabel = `속성 패널 숨기기 (${PANEL_SHORTCUTS.properties})`;
+  const head = title => <div style={styles.panelHead}>
+    <h3 style={{ margin: 0, minWidth: 0, overflowWrap: "anywhere" }}>{title}</h3>
+    <button type="button" style={styles.iconButton} aria-label={hideLabel} title={hideLabel} data-properties-hide=""
+      onClick={onHide}><Icon name="hide" size={16} /></button>
+  </div>;
   const part = selectedId && sheet.document.parts[selectedId];
   const pins = Object.entries(sheet.layout.pins);
   if (!part) {
@@ -276,7 +295,7 @@ function Properties({ ui, sheet, selectedId, busy, selectPart, edit, rename, edi
     const unpairedLabels = sheet.layout.labelWarnings ?? [];
     const { simulation } = sheet.document;
     return <>
-      <h3 style={{ margin: 0 }}>회로</h3>
+      {head("회로")}
       <div style={styles.group}>
         <div style={styles.fact}><span>소자</span><span>{Object.keys(sheet.document.parts).length}</span></div>
         <div style={styles.fact}><span>네트</span><span>{Object.keys(sheet.document.nets).length}</span></div>
@@ -327,7 +346,7 @@ function Properties({ ui, sheet, selectedId, busy, selectPart, edit, rename, edi
   const parameters = Object.entries(part.parameters).filter(([name]) => name !== clock?.key && !arrays.includes(name));
   const choices = Object.fromEntries(symbol?.choices ?? []);
   return <>
-    <h3 style={{ margin: 0 }}>{partLabel(part.type)}</h3>
+    {head(partLabel(part.type))}
     <div style={styles.group}>
       {part.type === "label" ? <>
         <NameField key={selectedId} ui={ui} id={selectedId} labelText={part.parameters.text}
@@ -408,7 +427,10 @@ export function Editor({ ui, adapter }) {
   const [preview, setPreview] = useState(null);
   const [ghost, setGhost] = useState(null);
   const [suggestion, setSuggestion] = useState(null);
-  const [libraryOpen, setLibraryOpen] = useState(true);
+  // Folded groups and hidden panels: screen state remembered in the Host's plugin storage.
+  const [panels, setPanels] = useState(DEFAULT_VIEW);
+  const { libraryOpen, propertiesOpen, collapsedGroups } = panels;
+  const panelState = useRef({ view: DEFAULT_VIEW, touched: false, store: null });
   const [previews, setPreviews] = useState({});
   const [query, setQuery] = useState("");
   const [quickInsert, setQuickInsert] = useState(null);
@@ -454,6 +476,46 @@ export function Editor({ ui, adapter }) {
   const circuitClipboard = useRef({ pending: null, local: null });
   const frame = useRef(null);
   const groups = useRef({});
+  const symbolClick = useRef({ down: null, first: null });
+
+  // The remembered view arrives once; a change made before it arrives wins. Storage
+  // failures leave the defaults and the screen keeps working.
+  useEffect(() => {
+    const state = panelState.current;
+    let live = true;
+    state.store = viewStore(adapter.storage);
+    state.store.load().then(stored => {
+      if (!live || !stored || state.touched) return;
+      state.view = stored;
+      setPanels(stored);
+    });
+    return () => { live = false; };
+  }, [adapter]);
+
+  function updatePanels(change) {
+    const state = panelState.current;
+    const next = { ...state.view, ...change(state.view) };
+    state.view = next;
+    state.touched = true;
+    setPanels(next);
+    state.store?.save(next);
+  }
+
+  function togglePanel(name) {
+    const panel = screenRoot.current?.querySelector(name === "library" ? "[data-panel='library']" : "[data-panel='properties']");
+    // A field of the panel being hidden applies its draft (blur) before it goes away.
+    if (panel?.contains(document.activeElement)) {
+      document.activeElement.blur();
+      scrollRef.current?.focus({ preventScroll: true });
+    }
+    updatePanels(view => ({ [`${name}Open`]: !view[`${name}Open`] }));
+  }
+
+  function showGroup(id) {
+    setQuery("");
+    updatePanels(view => ({ libraryOpen: true, collapsedGroups: view.collapsedGroups.filter(other => other !== id) }));
+    requestAnimationFrame(() => groups.current[id]?.scrollIntoView({ block: "start" }));
+  }
 
   function setError(message) {
     const seq = ++errorSeq.current;
@@ -985,12 +1047,6 @@ export function Editor({ ui, adapter }) {
     if (next?.created.length) setSuggestion(nearestPair(next.layout, next.created[0]));
   }
 
-  function insertAmmeter(index) {
-    const segment = sheet.layout.segments[index];
-    if (!segment || sheet.layout.signalNets.includes(segment.netId)) return;
-    edit([{ op: "insertInBranch", type: "ammeter", terminals: segment.terminals, from: segment.from, to: segment.to }]);
-  }
-
   function confirmShortedSources({ receipt }) {
     return !receipt.shortedSources.length || adapter.confirm({
       title: "전압원을 단락할까요?",
@@ -1033,6 +1089,7 @@ export function Editor({ ui, adapter }) {
     if (space.current || (event.button !== 0 && event.button !== 2)) return;
     event.stopPropagation();
     scrollRef.current.focus({ preventScroll: true });
+    if (event.button === 0) symbolClick.current.down = id;
     setPendingPin(null);
     setSuggestion(null);
     setHoverSegment(null);
@@ -1139,6 +1196,7 @@ export function Editor({ ui, adapter }) {
     setSuggestion(null);
     if (active.revision !== sheet.revision) return;
     if (!active.moved) setSelected({ ...EMPTY_SELECTION, parts: [active.id] });
+    else symbolClick.current.down = null;
     if (!active.dx && !active.dy) return;
     const ops = active.ids.map(id => {
       const symbol = sheet.layout.symbols.find(item => item.id === id);
@@ -1161,8 +1219,18 @@ export function Editor({ ui, adapter }) {
   }
 
   function onSchematicClick(event) {
-    if (event.detail === 1) firstBackgroundClick.current = backgroundClick.current;
+    const pressed = symbolClick.current;
+    if (event.detail === 1) {
+      firstBackgroundClick.current = backgroundClick.current;
+      pressed.first = pressed.down;
+    }
     if (event.detail !== 2) return;
+    // Double-clicking a part asks for its properties: show the panel if it is hidden.
+    if (pressed.down && pressed.down === pressed.first) {
+      pressed.first = null;
+      if (!panelState.current.view.propertiesOpen) updatePanels(() => ({ propertiesOpen: true }));
+      return;
+    }
     const eligible = firstBackgroundClick.current && backgroundClick.current;
     firstBackgroundClick.current = false;
     if (!eligible) return;
@@ -1264,6 +1332,12 @@ export function Editor({ ui, adapter }) {
   }
 
   function onKeyDown(event) {
+    const panel = sheet && panelShortcut(event);
+    if (panel) {
+      event.preventDefault();
+      togglePanel(panel);
+      return;
+    }
     if (!sheet || ownsEditingKeys(event.target)) return;
     const clipboard = clipboardShortcut(event);
     if (clipboard === "copy" && selected.parts.length) {
@@ -1296,7 +1370,6 @@ export function Editor({ ui, adapter }) {
       if (shortcut === ROTATE_SHORTCUT && selectedId) edit([{ op: "rotate", id: selectedId }]);
       else if (shortcut === "F" && selectedId) edit([{ op: "mirror", id: selectedId, axis: "horizontal" }]);
       else if (shortcut === "Shift+F" && selectedId) edit([{ op: "mirror", id: selectedId, axis: "vertical" }]);
-      else if (shortcut === "A" && electricalBranch) insertAmmeter(hoverSegment);
       else if (BY_KEY[shortcut]) place(BY_KEY[shortcut].type);
       else handled = false;
     }
@@ -1337,8 +1410,6 @@ export function Editor({ ui, adapter }) {
   const issues = [count("overlap") && `겹침 ${count("overlap")}`, count("routeFailed") && `배선 실패 ${count("routeFailed")}`]
     .filter(Boolean).join(" · ");
   const selection = selectedId && sheet.document.parts[selectedId];
-  const segment = hoverSegment !== null ? sheet.layout.segments[hoverSegment] : null;
-  const electricalBranch = segment && !sheet.layout.signalNets.includes(segment.netId);
   const wire = selectedCount === 1 ? selected.wires[0] : undefined;
   const selectedWires = new Set(selected.wires);
   const runReason = runBlockReason({ running, hasParts });
@@ -1354,7 +1425,12 @@ export function Editor({ ui, adapter }) {
           : run.state === "canceled" ? <ui.Status tone="neutral" label="중지됨" />
             : <ui.Status tone="error" label="실행 실패" />;
 
-  const categories = libraryCategories(sheet.layout, query);
+  const categories = libraryGroups(libraryCategories(sheet.layout, query), collapsedGroups, query);
+  const searching = Boolean(query.trim());
+  const allFolded = categories.every(group => !group.open);
+  const foldAllLabel = allFolded ? "모두 펼치기" : "모두 접기";
+  const libraryLabel = `부품 라이브러리 ${libraryOpen ? "접기" : "펼치기"} (${PANEL_SHORTCUTS.library})`;
+  const revealLabel = `속성 패널 표시 (${PANEL_SHORTCUTS.properties})`;
   const quickParts = quickInsert ? libraryCategories(sheet.layout, quickInsert.query).flatMap(group => group.parts) : [];
   const quickWidth = Math.min(256, canvasSize[0]);
   const quickHeight = Math.min(240, canvasSize[1]);
@@ -1366,9 +1442,8 @@ export function Editor({ ui, adapter }) {
       : pendingPin ? `${pendingPin}에서 연결할 단자를 누르세요 · Esc 취소`
         : wire ? `도선 선택 · ${wire.terminals.join(" – ")} · Delete / Backspace / 우클릭으로 삭제`
           : selectedCount > 1 ? `소자 ${selected.parts.length} · 도선 ${selected.wires.length} 선택 · Delete 삭제 · Esc 해제`
-            : electricalBranch ? `가지 ${segment.terminals.join(" – ")} · A 이 가지에 전류계 끼우기`
-              : selection ? `${selectionName} 선택 · ${ROTATE_SHORTCUT} 회전 · F 좌우 반전 · Shift+F 상하 반전 · Delete 삭제 · 끌어서 이동`
-                : "빈 곳 끌기 영역 선택 · 가운데 버튼 또는 Space+끌기 이동 · R 저항 · Ctrl+' 격자 보기 · Ctrl+Z 되돌리기";
+            : selection ? `${selectionName} 선택 · ${ROTATE_SHORTCUT} 회전 · F 좌우 반전 · Shift+F 상하 반전 · Delete 삭제 · 끌어서 이동`
+              : "빈 곳 끌기 영역 선택 · 가운데 버튼 또는 Space+끌기 이동 · R 저항 · Ctrl+' 격자 보기 · Ctrl+Z 되돌리기";
 
   function onTabKey(event) {
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
@@ -1382,7 +1457,6 @@ export function Editor({ ui, adapter }) {
     { id: "rotate", label: `회전 (${ROTATE_SHORTCUT})`, icon: null, visible: Boolean(selection), disabled: busy, run: () => edit([{ op: "rotate", id: selectedId }]) },
     { id: "mirror-h", label: "좌우 반전 (F)", icon: null, visible: Boolean(selection), disabled: busy, run: () => edit([{ op: "mirror", id: selectedId, axis: "horizontal" }]) },
     { id: "mirror-v", label: "상하 반전 (Shift+F)", icon: null, visible: Boolean(selection), disabled: busy, run: () => edit([{ op: "mirror", id: selectedId, axis: "vertical" }]) },
-    { id: "insert", label: "이 가지에 전류계 끼우기 (A)", icon: null, visible: Boolean(electricalBranch), run: () => insertAmmeter(hoverSegment) },
     { id: "delete", label: wire ? "도선 삭제" : "삭제 (Delete)", icon: null, danger: true, visible: selectedCount > 0, disabled: busy, run: () => edit(deleteSelection(selected)) },
     { id: "grid", label: "격자 보기 (Ctrl+')", icon: <span aria-label={showGrid ? "켜짐" : "꺼짐"}>{showGrid ? "✓" : "□"}</span>, visible: !selectedCount, run: () => setShowGrid(show => !show) },
   ];
@@ -1431,26 +1505,44 @@ export function Editor({ ui, adapter }) {
         onKeyDown={onKeyDown} onKeyUp={onKeyUp} onPaste={onPaste}>
         <div style={styles.frame}>
           <nav aria-label="부품 분류" style={styles.rail}>
-            <button type="button" style={styles.railButton} aria-pressed={libraryOpen} aria-label={libraryOpen ? "부품 라이브러리 접기" : "부품 라이브러리 펼치기"}
-              title={libraryOpen ? "부품 라이브러리 접기" : "부품 라이브러리 펼치기"} onClick={() => setLibraryOpen(open => !open)}>
+            <button type="button" style={styles.railButton} aria-pressed={libraryOpen} aria-label={libraryLabel}
+              title={libraryLabel} onClick={() => togglePanel("library")}>
               <Icon name="library" />
             </button>
             {CATEGORIES.map(group => <button key={group.id} type="button" style={styles.railButton} aria-label={group.label} title={group.label}
-              onClick={() => {
-                setLibraryOpen(true);
-                setQuery("");
-                requestAnimationFrame(() => groups.current[group.id]?.scrollIntoView({ block: "start" }));
-              }}><Icon name={group.id} /></button>)}
+              onClick={() => showGroup(group.id)}><Icon name={group.id} /></button>)}
           </nav>
-          {libraryOpen && <aside aria-label="부품 라이브러리" style={styles.library}>
-            <ui.Input value={query} placeholder="부품 검색" aria-label="부품 검색" onChange={event => setQuery(event.target.value)} />
-            {categories.map(group => <div key={group.id} ref={node => { groups.current[group.id] = node; }} style={styles.group}>
-              <h4 style={styles.groupTitle}>{group.label}</h4>
-              <div style={styles.libraryGrid}>{group.parts.map(part => <PartTile key={part.type} part={part}
+          {libraryOpen && <aside aria-label="부품 라이브러리" data-panel="library" style={styles.library}>
+            <div style={styles.libraryHead}>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <ui.Input value={query} placeholder="부품 검색" aria-label="부품 검색" onChange={event => setQuery(event.target.value)} />
+              </div>
+              <button type="button" style={{ ...styles.iconButton, opacity: searching ? 0.4 : 1, cursor: searching ? "default" : "pointer" }}
+                disabled={searching} aria-label={foldAllLabel} data-library-fold-all=""
+                title={searching ? "검색 중에는 맞는 분류를 모두 펼쳐 보여 줍니다." : foldAllLabel}
+                onClick={() => updatePanels(view => ({ collapsedGroups: toggleAllGroups(categories, view.collapsedGroups) }))}>
+                <Icon name={allFolded ? "unfoldAll" : "foldAll"} size={16} />
+              </button>
+            </div>
+            {categories.map(group => <div key={group.id} ref={node => { groups.current[group.id] = node; }} style={styles.group}
+              data-library-group={group.id}>
+              <h4 style={styles.groupTitle}>
+                <button type="button" style={{ ...styles.groupToggle, cursor: searching ? "default" : "pointer" }}
+                  aria-expanded={group.open} aria-controls={`litzsim-library-${group.id}`} aria-disabled={searching || undefined}
+                  title={searching ? undefined : group.open ? `${group.label} 접기` : `${group.label} 펼치기`}
+                  onClick={() => {
+                    if (!searching) updatePanels(view => ({ collapsedGroups: toggleGroup(view.collapsedGroups, group.id) }));
+                  }}>
+                  <Icon name={group.open ? "unfolded" : "folded"} size={14} />
+                  <span>{group.label}</span>
+                  <span style={styles.groupCount} aria-label={`부품 ${group.parts.length}개`}>{group.parts.length}</span>
+                </button>
+              </h4>
+              {group.open && <div id={`litzsim-library-${group.id}`} style={styles.libraryGrid}>{group.parts.map(part => <PartTile key={part.type} part={part}
                 preview={previews[part.type]} style={styles.libraryTile} data-library={part.type}
                 title={`${part.label} — 누르면 빈 자리에, 끌면 놓은 자리에 배치`}
                 onPointerDown={event => onLibraryDown(part.type, event)} onPointerMove={onLibraryMove} onPointerUp={onLibraryUp}
-                onClick={event => { if (event.detail === 0) place(part.type, freeSpot(sheet.layout, visibleCenter())); }} />)}</div>
+                onClick={event => { if (event.detail === 0) place(part.type, freeSpot(sheet.layout, visibleCenter())); }} />)}</div>}
             </div>)}
             {!categories.length && <span style={{ fontSize: "var(--font-size-sm)", color: "var(--id-color-text-muted)" }}>맞는 부품이 없습니다.</span>}
           </aside>}
@@ -1467,17 +1559,10 @@ export function Editor({ ui, adapter }) {
                   onSymbolDown={onSymbolDown} onPinDown={onPinDown} onSegmentEnter={index => {
                     if (!drag.current && !area.current && !pan.current) setHoverSegment(index);
                   }}
-                  onBackgroundDown={onBackgroundDown} onPointerStart={() => { backgroundClick.current = false; }}
+                  onBackgroundDown={onBackgroundDown} onPointerStart={() => { backgroundClick.current = false; symbolClick.current.down = null; }}
                   onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerCancel}
                   onClick={onSchematicClick} />
-                {electricalBranch && !preview && <div style={{
-                  ...styles.hint,
-                  left: scaled((segment.from[0] + segment.to[0]) / 2 - view.x),
-                  top: scaled((segment.from[1] + segment.to[1]) / 2 - view.y) - 10,
-                }}>
-                  <ui.Button size="sm" disabled={busy} onClick={() => insertAmmeter(hoverSegment)}>이 가지에 전류계 끼우기 (A)</ui.Button>
-                </div>}
-                {suggestion && !preview && <div style={{ ...styles.hint, transform: "none", left: scaled(suggestion.to[0] - view.x) + 12, top: scaled(suggestion.to[1] - view.y) + 12 }}>
+                {suggestion && !preview && <div style={{ ...styles.hint, left: scaled(suggestion.to[0] - view.x) + 12, top: scaled(suggestion.to[1] - view.y) + 12 }}>
                   <ui.Button size="sm" disabled={busy} onClick={() => acceptSuggestion()}>{`${suggestion.a} ↔ ${suggestion.b} 연결 (Enter)`}</ui.Button>
                 </div>}
               </div>
@@ -1499,6 +1584,11 @@ export function Editor({ ui, adapter }) {
               </div>
               {!quickParts.length && <span role="status">검색 결과 없음</span>}
             </div>}
+            {!propertiesOpen && <button type="button" style={styles.reveal} aria-label={revealLabel} title={revealLabel}
+              data-properties-show="" onClick={() => togglePanel("properties")}>
+              <Icon name="properties" size={16} />
+              <span>{selection ? `${selectionName} 속성` : "속성"}</span>
+            </button>}
             <div role="toolbar" aria-label="확대" style={styles.zoom}>
               <ui.Button size="sm" variant="ghost" aria-label="축소" title="축소 (-)" onClick={() => zoomCenter(1 / ZOOM.step)}>−</ui.Button>
               <span style={styles.zoomValue} data-zoom={zoom}>{`${Math.round(zoom * 100)}%`}</span>
@@ -1506,12 +1596,13 @@ export function Editor({ ui, adapter }) {
               <ui.Button size="sm" variant="ghost" title="전체 보기 (Home, Ctrl+0)" onClick={fitAll}>전체 보기</ui.Button>
             </div>
           </div>
-          <aside aria-label="속성" style={styles.panel}>
+          {propertiesOpen && <aside aria-label="속성" data-panel="properties" style={styles.panel}>
             <Properties ui={ui} sheet={sheet} selectedId={selectedId} busy={busy} edit={edit} rename={rename}
+              onHide={() => togglePanel("properties")}
               selectPart={id => setSelected({ ...EMPTY_SELECTION, parts: [id] })}
               editSumParameter={editSumParameter} editArrayParameter={editArrayParameter}
               editLabelText={editLabelText} adapter={adapter} />
-          </aside>
+          </aside>}
         </div>
         <footer style={styles.status} aria-live="polite">
           <span data-hint="">{hint}</span>
