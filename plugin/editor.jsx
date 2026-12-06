@@ -9,7 +9,7 @@ import {
   DEFAULT_VIEW, EMPTY_SELECTION, PANEL_SHORTCUTS, arrayText, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming, deleteSelection, diskChange, editorNotices, errorNotice,
   failureText, inheritedClockText, initialClock, integrationStepText, isDiskDirty, libraryGroups, nearestPair, ownsEditingKeys,
   panelShortcut, pasteClipboard, renameOps, renameProblem, renamedIds, runBlockReason, samplingPositions, selectInBox, selectedSegmentIndex,
-  selectionBox, sourcePreviewRequest, startNotice, sumParameterOps, toggleAllGroups, toggleGroup, undoRenamed, viewStore,
+  selectionBox, sourcePreviewRequest, startNotice, sumParameterOps, toggleAllGroups, toggleGroup, undoRenamed, viewSession,
 } from "./rules.js";
 import { SourcePreview } from "./source-preview.jsx";
 import { Waveform } from "./waveform.jsx";
@@ -430,7 +430,8 @@ export function Editor({ ui, adapter }) {
   // Folded groups and hidden panels: screen state remembered in the Host's plugin storage.
   const [panels, setPanels] = useState(DEFAULT_VIEW);
   const { libraryOpen, propertiesOpen, collapsedGroups } = panels;
-  const panelState = useRef({ view: DEFAULT_VIEW, touched: false, store: null });
+  const viewState = useRef(null);
+  viewState.current ??= viewSession(adapter.storage);
   const [previews, setPreviews] = useState({});
   const [query, setQuery] = useState("");
   const [quickInsert, setQuickInsert] = useState(null);
@@ -478,27 +479,16 @@ export function Editor({ ui, adapter }) {
   const groups = useRef({});
   const symbolClick = useRef({ down: null, first: null });
 
-  // The remembered view arrives once; a change made before it arrives wins. Storage
-  // failures leave the defaults and the screen keeps working.
+  // The remembered view arrives once and only rearranges a screen the user has not started
+  // working in (see `viewSession`). Storage failures leave the defaults.
   useEffect(() => {
-    const state = panelState.current;
     let live = true;
-    state.store = viewStore(adapter.storage);
-    state.store.load().then(stored => {
-      if (!live || !stored || state.touched) return;
-      state.view = stored;
-      setPanels(stored);
-    });
+    viewState.current.restore().then(stored => { if (live && stored) setPanels(stored); });
     return () => { live = false; };
-  }, [adapter]);
+  }, []);
 
   function updatePanels(change) {
-    const state = panelState.current;
-    const next = { ...state.view, ...change(state.view) };
-    state.view = next;
-    state.touched = true;
-    setPanels(next);
-    state.store?.save(next);
+    setPanels(viewState.current.change(change));
   }
 
   function togglePanel(name) {
@@ -621,7 +611,10 @@ export function Editor({ ui, adapter }) {
     }
     const target = anchor.current;
     const last = shown.current;
-    shown.current = { x: current.view.x, y: current.view.y, zoom: current.zoom };
+    const left = pane.getBoundingClientRect().left;
+    shown.current = { x: current.view.x, y: current.view.y, zoom: current.zoom, left };
+    // The library opened or closed: the pane's left edge moved, the drawing stays on screen.
+    if (last?.left !== undefined) pane.scrollLeft += left - last.left;
     if (target) {
       anchor.current = null;
       pane.scrollLeft = (target.scene[0] - current.view.x) * current.zoom - target.at[0];
@@ -838,6 +831,10 @@ export function Editor({ ui, adapter }) {
       recordActivity();
       publish();
     }
+    // Any press in the editor is the user starting to work: a later view restore is dropped.
+    const touchView = () => viewState.current.touch();
+    const touches = ["pointerdown", "keydown", "wheel", "paste"];
+    touches.forEach(type => root.addEventListener(type, touchView, { capture: true, passive: true }));
     root.addEventListener("pointerdown", recordActivity, true);
     root.addEventListener("keydown", recordActivity, true);
     root.addEventListener("focusin", onFocus);
@@ -853,6 +850,7 @@ export function Editor({ ui, adapter }) {
       reportActivity.current = null;
       clearTimeout(activityTimer);
       clearInterval(heartbeat);
+      touches.forEach(type => root.removeEventListener(type, touchView, { capture: true }));
       root.removeEventListener("pointerdown", recordActivity, true);
       root.removeEventListener("keydown", recordActivity, true);
       root.removeEventListener("focusin", onFocus);
@@ -1228,7 +1226,7 @@ export function Editor({ ui, adapter }) {
     // Double-clicking a part asks for its properties: show the panel if it is hidden.
     if (pressed.down && pressed.down === pressed.first) {
       pressed.first = null;
-      if (!panelState.current.view.propertiesOpen) updatePanels(() => ({ propertiesOpen: true }));
+      if (!viewState.current.view.propertiesOpen) updatePanels(() => ({ propertiesOpen: true }));
       return;
     }
     const eligible = firstBackgroundClick.current && backgroundClick.current;

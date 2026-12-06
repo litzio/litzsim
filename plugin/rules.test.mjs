@@ -18,7 +18,7 @@ import {
   inheritedClockText, initialClock, integrationStepText, isDirty, isDiskDirty, nearestPair, pasteClipboard, renameOps,
   renameProblem, renamedIds, runBlockReason, samplingPositions, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice,
   sumParameterOps, undoRenamed, wireStyle,
-  DEFAULT_VIEW, PANEL_SHORTCUTS, VIEW_KEY, libraryGroups, panelShortcut, toggleAllGroups, toggleGroup, viewSettings, viewStore,
+  DEFAULT_VIEW, PANEL_SHORTCUTS, VIEW_KEY, libraryGroups, panelShortcut, toggleAllGroups, toggleGroup, viewSession, viewSettings, viewStore,
 } from "./rules.js";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -1204,6 +1204,10 @@ test("Ctrl+[ and Ctrl+] toggle the panels and are not part or clipboard shortcut
   assert.equal(panelShortcut({ key: "]", ctrlKey: true }), "properties");
   assert.deepEqual(PANEL_SHORTCUTS, { library: "Ctrl+[", properties: "Ctrl+]" });
   assert.equal(panelShortcut({ key: "]" }), null);
+  // Cmd+[ and Cmd+] stay the browser's Back and Forward on macOS.
+  assert.equal(panelShortcut({ key: "[", metaKey: true }), null);
+  assert.equal(panelShortcut({ key: "]", metaKey: true }), null);
+  assert.equal(panelShortcut({ key: "]", ctrlKey: true, metaKey: true }), null);
   assert.equal(panelShortcut({ key: "]", ctrlKey: true, shiftKey: true }), null);
   assert.equal(panelShortcut({ key: "]", ctrlKey: true, altKey: true }), null);
   for (const key of ["[", "]"]) {
@@ -1211,4 +1215,50 @@ test("Ctrl+[ and Ctrl+] toggle the panels and are not part or clipboard shortcut
     assert.equal(clipboardShortcut({ key, ctrlKey: true, target: {} }), null);
     assert.equal(Object.values(PARTS).some(part => part.key === key), false);
   }
+});
+
+test("a storage reply that arrives after the user started working does not rearrange the editor", async () => {
+  const remembered = { libraryOpen: true, propertiesOpen: false, collapsedGroups: ["meters"] };
+  /** Storage whose read stays pending until `reply()`, like a slow Host. */
+  function slowStorage() {
+    let reply;
+    const pending = new Promise(resolve => { reply = () => resolve(remembered); });
+    const writes = [];
+    return { storage: { get: () => pending, set: async (key, value) => { writes.push(value); } }, reply, writes };
+  }
+
+  // Nothing touched yet: the late reply is the view to show.
+  const idle = slowStorage();
+  const untouched = viewSession(idle.storage);
+  const restoring = untouched.restore();
+  assert.deepEqual(untouched.view, DEFAULT_VIEW);
+  idle.reply();
+  assert.deepEqual(await restoring, remembered);
+  assert.deepEqual(untouched.view, remembered);
+
+  // Review repro: the user opened a circuit and is typing in a property field (a press in the
+  // editor) while the read is pending. The reply must not hide the panel under the field.
+  const typing = slowStorage();
+  const session = viewSession(typing.storage);
+  const late = session.restore();
+  session.touch();
+  typing.reply();
+  assert.equal(await late, null);
+  assert.equal(session.view.propertiesOpen, true);
+  assert.deepEqual(typing.writes, []);
+  // The next change starts from what the user sees and is what gets remembered.
+  assert.deepEqual(session.change(view => ({ collapsedGroups: toggleGroup(view.collapsedGroups, "control") })),
+    { ...DEFAULT_VIEW, collapsedGroups: ["control"] });
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.deepEqual(typing.writes, [{ libraryOpen: true, propertiesOpen: true, collapsedGroups: ["control"] }]);
+
+  // A panel change made before the reply wins over it as well.
+  const toggling = slowStorage();
+  const changed = viewSession(toggling.storage);
+  const dropped = changed.restore();
+  changed.change(() => ({ libraryOpen: false }));
+  toggling.reply();
+  assert.equal(await dropped, null);
+  assert.equal(changed.view.libraryOpen, false);
+  assert.equal(changed.view.propertiesOpen, true);
 });

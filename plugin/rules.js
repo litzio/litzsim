@@ -342,6 +342,36 @@ export function viewStore(storage) {
 }
 
 /**
+ * The view of one open editor. The remembered view is applied only while the user has not
+ * started working: `restore` answers null once `touch` or `change` ran, however late the
+ * storage replies, so a late reply never closes a panel under a field being typed in.
+ */
+export function viewSession(storage) {
+  const store = viewStore(storage);
+  let view = DEFAULT_VIEW;
+  let touched = false;
+  return {
+    get view() { return view; },
+    /** The user pressed a pointer or key in the editor. */
+    touch() { touched = true; },
+    /** The stored view to show, or null when there is none or the user already works with this one. */
+    async restore() {
+      const stored = await store.load();
+      if (!stored || touched) return null;
+      view = stored;
+      return view;
+    },
+    /** A panel or folding change by the user: shown at once and saved. */
+    change(update) {
+      touched = true;
+      view = { ...view, ...update(view) };
+      store.save(view);
+      return view;
+    },
+  };
+}
+
+/**
  * Library groups as shown: the core's categories (already filtered by the search) with an
  * `open` flag. A search opens every group that has a match and leaves the folding untouched.
  */
@@ -362,9 +392,12 @@ export function toggleAllGroups(categories, collapsedGroups) {
 
 export const PANEL_SHORTCUTS = { library: "Ctrl+[", properties: "Ctrl+]" };
 
-/** Ctrl+[ and Ctrl+] toggle the left and right panels, also while a field has focus. */
+/**
+ * Ctrl+[ and Ctrl+] toggle the left and right panels, also while a field has focus.
+ * Only Ctrl: Cmd+[ and Cmd+] are the browser's Back and Forward on macOS.
+ */
 export function panelShortcut(event) {
-  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return null;
+  if (!event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return null;
   if (event.key === "[") return "library";
   if (event.key === "]") return "properties";
   return null;
