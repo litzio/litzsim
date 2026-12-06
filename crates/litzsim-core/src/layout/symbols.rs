@@ -3,8 +3,8 @@ use super::{
     Rect, Stroke, Symbol, Target, add, scene,
 };
 use crate::circuit::{
-    LayoutPart, Measurement, Mirror, PinKind, Placement, Sum, TRANSFORMER_KIND, TURNS_RATIO,
-    part_definition,
+    DIGITAL_PWM_KIND, LayoutPart, Measurement, Mirror, PinKind, Placement, Sum, TRANSFORMER_KIND,
+    TURNS_RATIO, part_definition,
 };
 use std::collections::BTreeMap;
 
@@ -41,12 +41,15 @@ const CONTROL_SYMBOLS: &[&str] = &[
     "pi",
     "carrier",
     "comparator",
+    DIGITAL_PWM_KIND,
 ];
 
 pub(super) fn library_kinds() -> (Vec<&'static str>, Vec<&'static str>) {
     CONTROL_SYMBOLS
         .iter()
         .copied()
+        // The editor palette exposes the digital PWM in a later change.
+        .filter(|&kind| kind != DIGITAL_PWM_KIND)
         // These two parts have their own circuit symbols.
         .chain(["dutyPwm", "timedSwitch"])
         .partition(|kind| {
@@ -422,7 +425,7 @@ fn value_text(part: &LayoutPart<'_>) -> Option<String> {
         "capacitor" => ("capacitance_F", "F", 1.0),
         "dc" => ("voltage_V", "V", 1.0),
         "sine" => ("amplitude_V", "V RMS", std::f64::consts::FRAC_1_SQRT_2),
-        "pwm" => ("frequency_Hz", "Hz", 1.0),
+        "pwm" | DIGITAL_PWM_KIND => ("frequency_Hz", "Hz", 1.0),
         "timedSwitch" => ("switchTime_s", "s", 1.0),
         _ => return None,
     };
@@ -751,6 +754,7 @@ pub(super) fn geometry<'a>(
         strokes,
         recordable: definition.recordable(),
         duty_update_timing: definition.duty_update_timing,
+        choices: definition.choices,
         current_arrow,
         meter_mark,
     };

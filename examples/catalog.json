@@ -45,6 +45,11 @@
     "description": "상·하측 게이트 신호와 인덕터 전류를 같은 시간축에서 비교합니다."
   },
   {
+    "file": "digital-pwm-buck.litzsim",
+    "title": "디지털 PWM 동기 벅 컨버터",
+    "description": "SOC 표본, 100 ns 뒤 ISR, 꼭짓점 섀도 로드와 20 ns 데드타임으로 구동한 동기 벅의 200 Hz 부하 응답을 관찰합니다."
+  },
+  {
     "file": "interleaved-buck.litzsim",
     "title": "2상 인터리브 벅 컨버터",
     "description": "반 주기 어긋나게 구동한 두 상의 인덕터 전류와 공통 출력 전압을 관찰합니다."

@@ -8,6 +8,7 @@ mod constitutive;
 mod control;
 mod cutsets;
 mod dependent;
+mod digital_pwm;
 mod factor;
 mod mode_search;
 mod natural;
@@ -32,7 +33,7 @@ pub use preview::{SourcePreview, source_preview};
 use crate::circuit::{
     Connections, Document, Error, Part, PinKind, Record, RecordQuantity, part_definition,
 };
-use crate::circuit::{TRANSFORMER_KIND, TRANSFORMER_PINS, TURNS_RATIO};
+use crate::circuit::{DIGITAL_PWM_KIND, TRANSFORMER_KIND, TRANSFORMER_PINS, TURNS_RATIO};
 use crate::waves::{Channel, Waveform};
 use constitutive::{Impedance, Storage, Variable};
 use control::{Control, GateSource};
@@ -287,6 +288,11 @@ fn simulate_kernel(
             .drives_power(clock.output)
     };
     let physical_clocks: Vec<_> = clocks.iter().map(physical_clock).collect();
+    let digital_clocks: Vec<_> = clocks
+        .iter()
+        .enumerate()
+        .filter_map(|(index, clock)| clock.digital.is_some().then_some(index))
+        .collect();
     let has_observations = control
         .as_ref()
         .is_some_and(Control::has_observation_events);
@@ -320,7 +326,7 @@ fn simulate_kernel(
     // can set their gates before the initial electrical solve.
     let mut initial_pending = Vec::new();
     if let Some(control) = &mut control {
-        for clock in &clocks {
+        for clock in clocks.iter().filter(|clock| clock.digital.is_none()) {
             control.set_pwm_output(clock.output, clock.is_high(0.0));
         }
         control.prepare_initial(grid_time(1).min(stop), &clocks)?;
@@ -419,8 +425,13 @@ fn simulate_kernel(
                 changed |= clocks[clock].latch_initial(duty) && physical_clocks[clock];
                 control.latch_pwm(id, 0, clocks[clock].pulse.frequency, duty);
             }
-            for clock in &clocks {
+            for clock in clocks.iter().filter(|clock| clock.digital.is_none()) {
                 control.set_pwm_output(clock.output, clock.is_high(0.0));
+            }
+            // Both gates are off in the initial solution. The events at zero
+            // apply the first load and the first turn-on after the dead time.
+            for &index in &digital_clocks {
+                changed |= advance_digital(&mut clocks[index], control, time, false)?.0;
             }
             changed |= update_comparator_gates(&mut devices, control, time)?;
             changed |= update_resistances(&mut devices, &variable_resistors, control, time, false)?;
@@ -536,6 +547,12 @@ fn simulate_kernel(
                     latched = true;
                 }
             }
+            for &index in &digital_clocks {
+                let (switched, recorded) =
+                    advance_digital(&mut clocks[index], control, time, at_stop)?;
+                sampled_switching |= switched;
+                control_changed |= recorded;
+            }
             let pending_resistances =
                 read_resistances(control, &devices, &variable_resistors, time)?;
             comparator_switching = update_comparator_gates(&mut devices, control, time)?;
@@ -558,7 +575,9 @@ fn simulate_kernel(
                     if !physical {
                         return false;
                     }
-                    clock.sampled.is_none() && same_clock_time(clock.next_edge(previous), time)
+                    clock.sampled.is_none()
+                        && clock.digital.is_none()
+                        && same_clock_time(clock.next_edge(previous), time)
                 });
         if at_stop && !event && !active_control && !timed_edge && !fixed_edge_at_stop {
             return Ok((
@@ -1032,6 +1051,22 @@ fn record_observations<'a>(
     }
 }
 
+/// Run a digital PWM's load, gate and dead-time events after the control
+/// graph's SOC and ISR at this boundary. Returns whether a gate changed and
+/// whether a recorded output changed.
+fn advance_digital(
+    clock: &mut Clock<'_>,
+    control: &mut Control<'_>,
+    time: f64,
+    include_unrecorded_changes: bool,
+) -> Result<(bool, bool), Error> {
+    let digital = clock.digital.as_mut().expect("digital PWM");
+    let switched = digital.advance(clock.id, time, control.shadow(clock.output))?;
+    let recorded =
+        control.set_digital_outputs(clock.output, digital.outputs(), include_unrecorded_changes);
+    Ok((switched, recorded))
+}
+
 fn read_for_devices<'a>(
     devices: &'a [Device<'_>],
     x: &'a [f64],
@@ -1491,6 +1526,7 @@ struct Clock<'a> {
     output: usize,
     pulse: Pulse,
     sampled: Option<SampledDuty>,
+    digital: Option<digital_pwm::DigitalPwm>,
 }
 
 #[derive(Clone)]
@@ -1503,6 +1539,19 @@ struct SampledDuty {
 impl<'a> Clock<'a> {
     fn from_part(id: &'a str, part: &Part, output: usize) -> Result<Self, Error> {
         let param = |key: &str| part.parameters[key].as_f64().expect("validated parameter");
+        if part.kind == DIGITAL_PWM_KIND {
+            let settings = digital_pwm::Settings::read(id, part)?;
+            return Ok(Self {
+                id,
+                output,
+                pulse: Pulse {
+                    frequency: settings.frequency,
+                    duty: 0.0,
+                },
+                sampled: None,
+                digital: Some(digital_pwm::DigitalPwm::new(settings)),
+            });
+        }
         let frequency = param("frequency_Hz");
         if frequency <= 0.0 {
             return Err(Error::invalid(id, "frequency_Hz must be positive"));
@@ -1521,10 +1570,14 @@ impl<'a> Clock<'a> {
                 falling: f64::INFINITY,
                 high: false,
             }),
+            digital: None,
         })
     }
 
     fn next_edge(&self, time: f64) -> f64 {
+        if let Some(digital) = &self.digital {
+            return digital.next_edge();
+        }
         self.sampled.as_ref().map_or_else(
             || self.pulse.next_edge(time),
             |sampled| {
@@ -1563,7 +1616,9 @@ impl<'a> Clock<'a> {
     }
 
     fn fixed_switches(&self, left: f64, right: f64) -> bool {
-        self.sampled.is_none() && self.pulse.is_high(left) != self.pulse.is_high(right)
+        self.sampled.is_none()
+            && self.digital.is_none()
+            && self.pulse.is_high(left) != self.pulse.is_high(right)
     }
 
     fn latch_initial(&mut self, duty: f64) -> bool {
@@ -1633,6 +1688,7 @@ enum Kind {
 enum Gate {
     Clock(usize),
     Comparator { output: usize, high: bool },
+    Digital { clock: usize, b: bool },
 }
 
 #[derive(Clone)]
@@ -1817,7 +1873,7 @@ fn assemble<'a>(
     let mut clocks = Vec::new();
     let mut clock_indices = BTreeMap::new();
     for (id, part) in &circuit.parts {
-        if matches!(part.kind.as_str(), "pwm" | "dutyPwm") {
+        if matches!(part.kind.as_str(), "pwm" | "dutyPwm" | DIGITAL_PWM_KIND) {
             let output = control.expect("PWM is a control block").output_index(id);
             clock_indices.insert(id.as_str(), clocks.len());
             clocks.push(Clock::from_part(id, part, output)?);
@@ -1838,6 +1894,10 @@ fn assemble<'a>(
         let kind = if part.kind == "nmos" {
             let gate = match control.expect("NMOS has a control output").gate(id) {
                 GateSource::Pwm(id) => Gate::Clock(clock_indices[id]),
+                GateSource::Digital { pwm, b } => Gate::Digital {
+                    clock: clock_indices[pwm],
+                    b,
+                },
                 GateSource::Comparator { output, .. } => Gate::Comparator {
                     output,
                     high: false,
@@ -2080,6 +2140,9 @@ fn update_drives(devices: &mut [Device<'_>], clocks: &[Clock<'_>], sample: Sampl
     for device in devices.iter_mut() {
         let driven = match device.kind {
             Kind::Nmos(Gate::Clock(clock)) => clocks[clock].is_high(interior),
+            Kind::Nmos(Gate::Digital { clock, b }) => {
+                clocks[clock].digital.as_ref().expect("digital PWM").gate(b)
+            }
             Kind::Nmos(Gate::Comparator { high, .. }) => high,
             Kind::TimedSwitch(switch) => switch.closed(sample.interval_start),
             _ => continue,

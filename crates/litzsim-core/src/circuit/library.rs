@@ -44,6 +44,8 @@ pub struct PartDefinition {
     pub voltage_source: bool,
     /// When the PWM captures the duty for its next switching period.
     pub duty_update_timing: Option<&'static str>,
+    /// Text parameters and their allowed values. The first value is the default.
+    pub choices: &'static [(&'static str, &'static [&'static str])],
     /// Terminal roles in pin order. An empty slice means all are electrical.
     pin_kinds: &'static [PinKind],
 }
@@ -97,6 +99,7 @@ impl PartDefinition {
 pub(crate) const TRANSFORMER_KIND: &str = "idealTransformer";
 pub(crate) const TRANSFORMER_PINS: [&str; 4] = ["p1", "n1", "p2", "n2"];
 pub(crate) const TURNS_RATIO: &str = "turnsRatio";
+pub(crate) const DIGITAL_PWM_KIND: &str = "digitalPwm";
 
 pub fn part_definition(kind: &str) -> Option<PartDefinition> {
     use PinKind::{Electrical, SignalInput, SignalOutput};
@@ -138,6 +141,15 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
         ),
         "pwm" => (&["out"], &[("frequency_Hz", 10000.0), ("duty", 0.5)]),
         "dutyPwm" => (&["out", "duty"], &[("frequency_Hz", 10000.0)]),
+        DIGITAL_PWM_KIND => (
+            &["duty", "gateA", "gateB"],
+            &[
+                ("frequency_Hz", 100000.0),
+                ("isrDelay_s", 0.0),
+                ("deadTime_s", 0.0),
+                ("initialDuty", 0.0),
+            ],
+        ),
         "carrier" => (
             &["out"],
             &[
@@ -217,6 +229,7 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
         "sampler" | "gain" | "limiter" | "integrator" | "pi" => &[[-1, 0], [1, 0]],
         "pwm" => &[[0, -1]],
         "dutyPwm" => &[[0, -1], [-1, 0]],
+        DIGITAL_PWM_KIND => &[[-1, 0], [1, -1], [1, 1]],
         "carrier" => &[[1, 0]],
         "comparator" | "multiply" => &[[-1, -1], [-1, 1], [1, 0]],
         _ => &[[0, -1], [0, 1]],
@@ -233,6 +246,7 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
         "nmos" => "Q",
         "timedSwitch" => "SW",
         "pwm" | "dutyPwm" => "PWM",
+        DIGITAL_PWM_KIND => "DPWM",
         "carrier" => "CAR",
         "comparator" => "CMP",
         "voltmeter" => "VM",
@@ -266,6 +280,14 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
         id_prefix,
         voltage_source: matches!(kind, "dc" | "sine"),
         duty_update_timing: (kind == "dutyPwm").then_some("cycleStart"),
+        choices: if kind == DIGITAL_PWM_KIND {
+            &[
+                ("socEvent", &["zero", "prd"]),
+                ("shadowLoad", &["zero", "prd", "both"]),
+            ]
+        } else {
+            &[]
+        },
         pin_kinds: match kind {
             "voltageProbe" => &[PinKind::VoltageProbe],
             "label" => &[PinKind::NetLabel],
@@ -275,6 +297,7 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
             "sampler" | "gain" | "limiter" | "integrator" | "pi" => &[SignalInput, SignalOutput],
             "pwm" | "carrier" => &[SignalOutput],
             "dutyPwm" => &[SignalOutput, SignalInput],
+            DIGITAL_PWM_KIND => &[SignalInput, SignalOutput, SignalOutput],
             "comparator" | "multiply" => &[SignalInput, SignalInput, SignalOutput],
             "nmos" => &[Electrical, SignalInput, Electrical],
             "variableResistor" => &[Electrical, Electrical, SignalInput],

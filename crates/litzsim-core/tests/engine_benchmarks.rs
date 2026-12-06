@@ -23,7 +23,7 @@ const BRIDGE_PERIOD: f64 = 1e-3;
 #[test]
 fn audit_work_counters_for_three_fixed_steps() {
     let circuit = json!({
-        "version":7, "layout":{}, "simulation":{"timeStep_s":0.125,"stopTime_s":0.375,"integrationMethod":"backwardEuler"},
+        "version":8, "layout":{}, "simulation":{"timeStep_s":0.125,"stopTime_s":0.375,"integrationMethod":"backwardEuler"},
         "parts":{
             "G":{"type":"ground","parameters":{}},
             "V":{"type":"dc","parameters":{"voltage_V":1,"internalResistance_ohm":0}},
@@ -63,7 +63,7 @@ fn direct_parallel_rectifier_trials_keep_mna_substitutions() {
     // Parallel branches are reduced even when there are no interior nodes.
     // A sine-driven comparator forces positive trial steps through that mode.
     let circuit = json!({
-        "version":7, "layout":{}, "simulation":{"timeStep_s":1e-5,"stopTime_s":0.004},
+        "version":8, "layout":{}, "simulation":{"timeStep_s":1e-5,"stopTime_s":0.004},
         "parts":{
             "V1":{"type":"sine","parameters":{"amplitude_V":5,"frequency_Hz":500}},
             "R1":{"type":"resistor","parameters":{"resistance_ohm":1000}},
@@ -99,7 +99,7 @@ fn direct_parallel_rectifier_trials_keep_mna_substitutions() {
 fn audit_counts_exact_certification_of_a_tied_positive_step() {
     let document = Document::from_bytes(
         br#"{
-        "version":7,"layout":{},"simulation":{"timeStep_s":0.000001,"stopTime_s":0.000001,"integrationMethod":"backwardEuler"},
+        "version":8,"layout":{},"simulation":{"timeStep_s":0.000001,"stopTime_s":0.000001,"integrationMethod":"backwardEuler"},
         "parts":{
             "G":{"type":"ground","parameters":{}},
             "V":{"type":"dc","parameters":{"voltage_V":0,"internalResistance_ohm":0}},
@@ -682,7 +682,7 @@ fn rectifier_contact_and_identically_zero_have_no_extra_rows() {
 
 fn double_bridge() -> Value {
     let mut circuit = json!({
-        "version":7, "layout":{}, "simulation":{"timeStep_s":1e-6,"stopTime_s":5e-6},
+        "version":8, "layout":{}, "simulation":{"timeStep_s":1e-6,"stopTime_s":5e-6},
         "parts":{
             "G":{"type":"ground","parameters":{}},
             "V":{"type":"dc","parameters":{"voltage_V":5,"internalResistance_ohm":0}},
@@ -909,7 +909,7 @@ fn clamped_buck_preserves_dcm_event_at_stop_and_with_sparse_recording() {
 
 fn rc_step() -> Value {
     json!({
-        "version":7, "layout":{}, "simulation":{"timeStep_s":0.1e-6,"stopTime_s":15e-6},
+        "version":8, "layout":{}, "simulation":{"timeStep_s":0.1e-6,"stopTime_s":15e-6},
         "parts":{
             "G":{"type":"ground","parameters":{}},
             "V":{"type":"dc","parameters":{"voltage_V":1,"internalResistance_ohm":0}},
@@ -956,7 +956,7 @@ fn trapezoidal_rc_restarts_without_an_edge_oscillation() {
 fn coincident_natural_and_command_edges_capture_the_electrical_left_limit() {
     for command in ["pwm", "comparator", "switch", "control"] {
         let mut input = json!({
-            "version":7,"layout":{},"simulation":{"timeStep_s":0.09375,"stopTime_s":0.625},
+            "version":8,"layout":{},"simulation":{"timeStep_s":0.09375,"stopTime_s":0.625},
             "parts":{
                 "G":{"type":"ground","parameters":{}},
                 "V":{"type":"dc","parameters":{"voltage_V":1}},
@@ -1072,7 +1072,7 @@ fn general_extinctions_in_one_bracket_share_one_localized_event() {
     // width of one bracket. Neither equality state admits the other branch,
     // but both currents are still positive at the shared lower witness, and
     // the complementarity step to the upper witness blocks both diodes.
-    let mut circuit = json!({"version":7,"layout":{},"simulation":{"timeStep_s":0.4,"stopTime_s":0.4},
+    let mut circuit = json!({"version":8,"layout":{},"simulation":{"timeStep_s":0.4,"stopTime_s":0.4},
         "parts":{"G":{"type":"ground","parameters":{}},"S":{"type":"sine","parameters":{"amplitude_V":1,"frequency_Hz":1}}},
         "nets":{"ground":["G.ref","S.n"],"s":["S.p"]}});
     for (j, (initial, volts)) in [(1.0, 3.0), (1.0_f64.next_up(), 3.0_f64.next_up())]
@@ -1183,7 +1183,7 @@ fn resting_inductor_survives_an_independent_load_edge() {
 
 #[test]
 fn ordinary_grid_keeps_the_conducting_rectifier_endpoint() {
-    let input = json!({"version":7,"layout":{},"simulation":{"timeStep_s":1e-6,"stopTime_s":2e-6},
+    let input = json!({"version":8,"layout":{},"simulation":{"timeStep_s":1e-6,"stopTime_s":2e-6},
         "parts":{"G":{"type":"ground","parameters":{}},
         "S":{"type":"sine","parameters":{"frequency_Hz":50,"amplitude_V":325}},
         "D":{"type":"diode","parameters":{},"record":{"current":true,"voltage":true}},
@@ -1214,7 +1214,7 @@ fn ordinary_grid_keeps_the_conducting_rectifier_endpoint() {
 fn same_mode_resume_splits_the_step_without_a_transition() {
     let bias = 2.0 * 1.0_f64.sin();
     let frequency = 1.0 / TAU;
-    let input = json!({"version":7,"layout":{},"simulation":{"timeStep_s":1.1,"stopTime_s":1.1},
+    let input = json!({"version":8,"layout":{},"simulation":{"timeStep_s":1.1,"stopTime_s":1.1},
         "parts":{"G":{"type":"ground","parameters":{}},
         "B":{"type":"dc","parameters":{"voltage_V":bias,"internalResistance_ohm":0}},
         "S":{"type":"sine","parameters":{"frequency_Hz":frequency,"amplitude_V":1}},
@@ -1255,7 +1255,7 @@ fn same_mode_resume_splits_the_step_without_a_transition() {
 }
 
 fn half_wave(esr: f64) -> Value {
-    json!({"version":7,"layout":{},"simulation":{"timeStep_s":1e-6,"stopTime_s":10e-3},
+    json!({"version":8,"layout":{},"simulation":{"timeStep_s":1e-6,"stopTime_s":10e-3},
         "parts":{"G":{"type":"ground","parameters":{}},
         "S":{"type":"sine","parameters":{"frequency_Hz":50,"amplitude_V":325}},
         "D":{"type":"diode","parameters":{},"record":{"current":true,"voltage":true}},
@@ -1402,7 +1402,7 @@ fn half_wave_extinction_is_localized_once_without_reconduction() {
 }
 
 fn parallel_lc(step: f64) -> Value {
-    json!({"version":7,"layout":{},"simulation":{"timeStep_s":step,"stopTime_s":3.0*step},
+    json!({"version":8,"layout":{},"simulation":{"timeStep_s":step,"stopTime_s":3.0*step},
         "parts":{"G":{"type":"ground","parameters":{}},
         "S":{"type":"sine","parameters":{"amplitude_V":0.5,"frequency_Hz":2.0/TAU}},
         "D":{"type":"diode","parameters":{},"record":{"current":true,"voltage":true}},
@@ -1449,7 +1449,7 @@ fn parallel_lc_departs_from_the_grid_in_the_discrete_mode() {
 }
 
 fn biased_rectifiers(second_loop: bool) -> Value {
-    let mut input = json!({"version":7,"layout":{},
+    let mut input = json!({"version":8,"layout":{},
         "simulation":{"timeStep_s":0.75*BRIDGE_PERIOD,"stopTime_s":0.75*BRIDGE_PERIOD},
         "parts":{"G":{"type":"ground","parameters":{}}},"nets":{"gnd":["G.ref"]}});
     for (leg, bias) in [0.5_f64, 0.5_f64.next_up()].into_iter().enumerate() {
@@ -1737,7 +1737,7 @@ fn examples_accept_only_localized_or_sign_checked_endpoints() {
         }
         ran += 1;
     }
-    assert_eq!(ran, 22);
+    assert_eq!(ran, 23);
     assert!(bundled.is_empty(), "missing catalog files: {bundled:?}");
 }
 
@@ -1784,7 +1784,7 @@ fn series_diodes_share_one_localized_extinction() {
 }
 
 fn capacitor_bridge() -> Value {
-    json!({"version":7,"layout":{},"simulation":{"timeStep_s":1e-5,"stopTime_s":0.04},
+    json!({"version":8,"layout":{},"simulation":{"timeStep_s":1e-5,"stopTime_s":0.04},
         "parts":{"GND":{"type":"ground","parameters":{}},
         "VAC":{"type":"sine","parameters":{"amplitude_V":325.0,"frequency_Hz":50}},
         "RL":{"type":"resistor","parameters":{"resistance_ohm":0.5}},
@@ -1991,7 +1991,7 @@ fn capacitor_input_bridge_localizes_each_diagonal_extinction() {
 }
 
 fn bridge_boost() -> Value {
-    json!({"version":7,"layout":{},"simulation":{"timeStep_s":1e-6,"stopTime_s":1e-3},
+    json!({"version":8,"layout":{},"simulation":{"timeStep_s":1e-6,"stopTime_s":1e-3},
         "parts":{"GND":{"type":"ground","parameters":{}},
         "VAC":{"type":"sine","parameters":{"amplitude_V":100,"frequency_Hz":50}},
         "D1":{"type":"diode","parameters":{}},"D2":{"type":"diode","parameters":{}},
@@ -3000,7 +3000,7 @@ fn voltage_clamp_keeps_rail_charge_and_releases_into_the_rc_load() {
 fn polynomial_closure_preserves_charge_and_next_history_with_independent_tones() {
     // The diode contact depends on elapsed time alone; the two independent
     // AC loads cannot determine a shared source phase from that equality.
-    let mut d = json!({"version":7,"layout":{},"simulation":{"timeStep_s":0.75,"stopTime_s":1.5},
+    let mut d = json!({"version":8,"layout":{},"simulation":{"timeStep_s":0.75,"stopTime_s":1.5},
         "parts":{"G":{"type":"ground","parameters":{}},
         "V":{"type":"dc","parameters":{"voltage_V":3,"internalResistance_ohm":0}},
         "K":{"type":"dc","parameters":{"voltage_V":1,"internalResistance_ohm":0}},

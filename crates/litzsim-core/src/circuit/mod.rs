@@ -28,7 +28,7 @@ use sha2::{Digest, Sha256};
 use std::fmt;
 use std::{borrow::Cow, collections::BTreeMap};
 
-pub(crate) use library::{TRANSFORMER_KIND, TRANSFORMER_PINS, TURNS_RATIO};
+pub(crate) use library::{DIGITAL_PWM_KIND, TRANSFORMER_KIND, TRANSFORMER_PINS, TURNS_RATIO};
 
 fn numeric_parameter(id: &str, kind: &str, key: &str, value: &Value) -> Result<f64, Error> {
     let number = value
@@ -44,7 +44,28 @@ fn numeric_parameter(id: &str, kind: &str, key: &str, value: &Value) -> Result<f
     Ok(number)
 }
 
-const FILE_VERSION: i32 = 7;
+/// A text parameter from the part's allowed values. None if `key` is not one.
+fn choice_parameter<'a>(
+    id: &str,
+    kind: &str,
+    key: &str,
+    value: &'a Value,
+) -> Result<Option<&'a str>, Error> {
+    let Some((_, allowed)) = part_definition(kind)
+        .and_then(|definition| definition.choices.iter().find(|(name, _)| *name == key))
+    else {
+        return Ok(None);
+    };
+    match value.as_str() {
+        Some(text) if allowed.contains(&text) => Ok(Some(text)),
+        _ => Err(Error::invalid(
+            id,
+            format!("{key} must be one of {}", allowed.join(", ")),
+        )),
+    }
+}
+
+const FILE_VERSION: i32 = 8;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -370,6 +391,14 @@ pub(crate) enum SampleTiming {
     OffCenter {
         pwm: String,
     },
+    /// The start-of-conversion event of a digital PWM.
+    PwmSoc {
+        pwm: String,
+    },
+    /// The interrupt that completes after a digital PWM's SOC.
+    PwmIsr {
+        pwm: String,
+    },
 }
 
 impl fmt::Display for SampleTiming {
@@ -392,6 +421,8 @@ impl fmt::Display for SampleTiming {
             Self::Pwm { pwm, position } => write!(f, "{pwm} position {position}"),
             Self::OnCenter { pwm } => write!(f, "{pwm} on-center"),
             Self::OffCenter { pwm } => write!(f, "{pwm} off-center"),
+            Self::PwmSoc { pwm } => write!(f, "{pwm} SOC"),
+            Self::PwmIsr { pwm } => write!(f, "{pwm} ISR"),
         }
     }
 }
@@ -418,8 +449,18 @@ impl SampleTiming {
                 validate_position(id, *phase)?;
             }
             Self::Pwm { position, .. } => validate_position(id, *position)?,
+            Self::PwmIsr { .. } if key == "soc" => {
+                return Err(Error::invalid(
+                    id,
+                    "soc requires fixed, pwm, onCenter, offCenter or pwmSoc mode",
+                ));
+            }
+            Self::PwmIsr { .. } => {}
             _ if key != "soc" => {
-                return Err(Error::invalid(id, "sampleClock requires fixed or pwm mode"));
+                return Err(Error::invalid(
+                    id,
+                    "sampleClock requires fixed, pwm or pwmIsr mode",
+                ));
             }
             _ => {}
         }
@@ -429,8 +470,16 @@ impl SampleTiming {
     fn pwm(&self) -> Option<&str> {
         match self {
             Self::Fixed { .. } => None,
-            Self::Pwm { pwm, .. } | Self::OnCenter { pwm } | Self::OffCenter { pwm } => Some(pwm),
+            Self::Pwm { pwm, .. }
+            | Self::OnCenter { pwm }
+            | Self::OffCenter { pwm }
+            | Self::PwmSoc { pwm }
+            | Self::PwmIsr { pwm } => Some(pwm),
         }
+    }
+
+    fn digital(&self) -> bool {
+        matches!(self, Self::PwmSoc { .. } | Self::PwmIsr { .. })
     }
 }
 
@@ -715,13 +764,21 @@ impl Circuit {
                     self.validate_part_clock(id, part)?;
                     continue;
                 }
+                if choice_parameter(id, &part.kind, key, value)?.is_some() {
+                    continue;
+                }
                 if !definition.defaults.iter().any(|(name, _)| name == key) {
                     return Err(Error::invalid(id, format!("unknown parameter: {key}")));
                 }
                 numeric_parameter(id, &part.kind, key, value)?;
             }
             let optional = definition.series_resistance().map(|(key, _)| key);
-            for (key, _) in definition.defaults {
+            for key in definition
+                .defaults
+                .iter()
+                .map(|(key, _)| key)
+                .chain(definition.choices.iter().map(|(key, _)| key))
+            {
                 if Some(*key) != optional && !part.parameters.contains_key(*key) {
                     return Err(Error::invalid(id, format!("missing parameter: {key}")));
                 }
@@ -755,20 +812,38 @@ impl Circuit {
     }
 
     fn validate_part_clock(&self, id: &str, part: &Part) -> Result<(), Error> {
-        if let Some(clock) = part.sample_timing(id)?
-            && let Some(pwm) = clock.pwm()
-        {
-            self.validate_pwm(id, pwm)?;
+        if let Some(clock) = part.sample_timing(id)? {
+            if matches!(clock, SampleTiming::PwmIsr { .. }) && part.kind != "pi" {
+                return Err(Error::invalid(id, "pwmIsr sampleClock requires a PI"));
+            }
+            if let Some(pwm) = clock.pwm() {
+                self.validate_pwm(id, pwm, clock.digital())?;
+            }
         }
         Ok(())
     }
 
-    fn validate_pwm(&self, target: &str, pwm: &str) -> Result<(), Error> {
+    fn validate_pwm(&self, target: &str, pwm: &str, digital: bool) -> Result<(), Error> {
         let part = self
             .parts
             .get(pwm)
-            .filter(|part| matches!(part.kind.as_str(), "pwm" | "dutyPwm"))
-            .ok_or_else(|| Error::invalid(target, format!("{pwm} must identify a PWM")))?;
+            .filter(|part| {
+                if digital {
+                    part.kind == DIGITAL_PWM_KIND
+                } else {
+                    matches!(part.kind.as_str(), "pwm" | "dutyPwm")
+                }
+            })
+            .ok_or_else(|| {
+                Error::invalid(
+                    target,
+                    if digital {
+                        format!("{pwm} must identify a digital PWM")
+                    } else {
+                        format!("{pwm} must identify a PWM")
+                    },
+                )
+            })?;
         let frequency = part
             .parameters
             .get("frequency_Hz")
