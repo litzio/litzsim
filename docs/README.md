@@ -20,6 +20,7 @@
 | [PLECS와 대표 회로 비교](reviews/plecs-comparison.md) | Rust · 외부 해석기 실측 | 같은 회로의 파형·전환·실행시간은 PLECS와 얼마나 다른가? |
 | [등록 CLLC의 PLECS 검증](reviews/cllc-validation.md) | Rust · 외부 검증 | 등록 이상 회로의 기준해 확보 결과와 Coss 1 Ω ESR 변형의 L3·동일 정확도 실행시간은 무엇인가? |
 | [디지털 PWM 1단계 검증](reviews/digital-pwm-validation.md) | Rust · 사건 시험·외부 검증 | 손 계산 시각표와 PLECS 대조에서 SOC·ISR·로드·데드타임과 동기 벅 L3가 합격선을 충족하는가? |
+| [연속 전달함수 검증](reviews/transfer-function-validation.md) | Rust · 해석해·외부 검증 | 연속 전달함수가 해석해 판정선과 PLECS 연속 보상기 벅 L3를 충족하고 기존 회로를 바꾸지 않는가? |
 | [PLECS 예제 기반 대표 회로 조사](reviews/plecs-demo-baseline.md) | 외부 기준선 · 제안 및 시범 | 어떤 설치 예제를 대표 회로로 삼고 같은 이상 부스트 회로를 두 도구에서 어떻게 비교하는가? |
 | [Rust 플러그인 아키텍처](spikes/2026-11-26-rust-plugin-architecture.md) | 1차 구현 설계 | 코어를 어떻게 싣고 편집·실행·파형과 로컬 설치를 어떻게 검증하는가? |
 | [샘플 시점(SOC)과 제어 실행](spikes/2026-11-28-sampling-soc.md) | 조사 · 설계 결정 | 센서를 언제 샘플하고 제어를 언제 실행·반영하는가, 다른 도구는 어떻게 다루는가? |

@@ -14,7 +14,7 @@ import {
 } from "./plot.js";
 import { CATEGORIES, CHOICES, DUTY_UPDATE_LABELS, PARAMETERS, PARTS, RECORDING_LABELS, ROTATE_SHORTCUT, libraryCategories, partLabel, shortcutOf } from "./parts.js";
 import {
-  clipboardShortcut, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming, deleteSelection, diskChange, editorNotices, errorNotice, failureText,
+  arrayText, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming, deleteSelection, diskChange, editorNotices, errorNotice, failureText,
   inheritedClockText, initialClock, integrationStepText, isDirty, isDiskDirty, nearestPair, pasteClipboard, renameOps,
   renameProblem, renamedIds, runBlockReason, samplingPositions, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice,
   sumParameterOps, undoRenamed, wireStyle,
@@ -562,7 +562,8 @@ test("the control library, recording and wire styles follow the core layout", as
   assert.deepEqual(control.parts.map(part => [part.type, part.key]), [
     ["pwm", "P"], ["dutyPwm", undefined], ["digitalPwm", undefined], ["voltageSensor", undefined], ["currentSensor", undefined],
     ["constant", undefined], ["step", undefined], ["ramp", undefined], ["sum", undefined], ["multiply", undefined], ["gain", undefined],
-    ["sampler", undefined], ["limiter", undefined], ["integrator", undefined], ["pi", undefined], ["carrier", undefined], ["comparator", undefined],
+    ["sampler", undefined], ["limiter", undefined], ["integrator", undefined], ["pi", undefined], ["transferFunction", undefined], ["carrier", undefined],
+    ["comparator", undefined],
   ]);
   assert.equal(partLabel("digitalPwm"), "디지털 PWM");
   assert.ok(categories.find(group => group.id === "switches").parts.some(part => part.type === "timedSwitch"));
@@ -638,11 +639,47 @@ test("new control and switch types use the same display names in the library and
   const { layout } = await apply(await rc(), []);
   const entries = libraryCategories(layout).flatMap(group => group.parts);
   for (const [type, label] of [
-    ["multiply", "곱셈"], ["integrator", "적분기"], ["pi", "PI 제어기"], ["dutyPwm", "듀티 입력 PWM"], ["carrier", "캐리어"], ["comparator", "비교기"], ["timedSwitch", "시간 스위치"], ["variableResistor", "가변저항"],
+    ["multiply", "곱셈"], ["integrator", "적분기"], ["pi", "PI 제어기"], ["transferFunction", "전달함수"], ["dutyPwm", "듀티 입력 PWM"], ["carrier", "캐리어"], ["comparator", "비교기"], ["timedSwitch", "시간 스위치"], ["variableResistor", "가변저항"],
   ]) {
     assert.equal(entries.find(part => part.type === type)?.label, label);
     assert.equal(partLabel(type), label);
   }
+});
+
+test("transfer function coefficients are typed as text and checked only by the core", async () => {
+  const blank = await call("new");
+  const sheet = await apply(blank, [{ op: "add", type: "transferFunction", grid: [0, 0] }]);
+  const symbol = sheet.layout.symbols.find(item => item.id === "TF1");
+  assert.deepEqual(symbol.arrays, ["numerator", "denominator", "initialState"]);
+  assert.equal(symbol.meterMark.text, "TF");
+  assert.deepEqual(symbol.arrays.map(name => PARAMETERS[name][0]),
+    ["분자 계수 (s 내림차순)", "분모 계수 (s 내림차순)", "초기 상태 (비우면 0)"]);
+  assert.deepEqual(symbol.arrays.map(name => arrayText(sheet.document.parts.TF1.parameters[name])),
+    ["1", "0.0001, 1", ""]);
+  // The field sends the typed text unchanged; the core returns the arrays.
+  const typed = await apply(sheet, [
+    { op: "setParameter", id: "TF1", key: "numerator", value: "1 0" },
+    { op: "setParameter", id: "TF1", key: "denominator", value: "1, 0,98696.044" },
+    { op: "setParameter", id: "TF1", key: "initialState", value: "0.5, -2" },
+  ]);
+  assert.deepEqual(typed.document.parts.TF1.parameters,
+    { numerator: [1, 0], denominator: [1, 0, 98696.044], initialState: [0.5, -2] });
+  assert.equal(arrayText(typed.document.parts.TF1.parameters.denominator), "1, 0, 98696.044");
+  const reordered = await send("apply", {
+    document: typed.document, expectedRevision: typed.revision,
+    ops: [{ op: "setParameter", id: "TF1", key: "denominator", value: "1e-4 1" }],
+  });
+  assert.equal(reordered.ok, true);
+  assert.equal(reordered.document.parts.TF1.parameters.initialState, undefined);
+  assert.deepEqual(reordered.receipt.notices.map(notice => [notice.targetId, notice.message]),
+    [["TF1", "initialState cleared: it had 2 values and the denominator now has order 1"]]);
+  const refused = await send("apply", {
+    document: typed.document, expectedRevision: typed.revision,
+    ops: [{ op: "setParameter", id: "TF1", key: "denominator", value: "1, x" }],
+  });
+  assert.equal(refused.ok, false);
+  assert.equal(refused.error.targetId, "TF1");
+  assert.equal(refused.error.message, "denominator must be finite numbers separated by spaces or commas");
 });
 
 test("properties request a preview for the selected source using the current document", async () => {

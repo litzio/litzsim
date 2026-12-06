@@ -29,7 +29,7 @@ fn archived_examples_keep_their_data_and_have_canonical_bytes() {
         assert_eq!(saved, reopened.to_bytes());
         let version_one = std::str::from_utf8(&saved)
             .unwrap()
-            .replacen(r#""version": 8"#, r#""version": 1"#, 1)
+            .replacen(r#""version": 9"#, r#""version": 1"#, 1)
             .replace(",\n    \"integrationMethod\": \"trapezoidal\"", "");
         if !before_mirror.is_empty() {
             assert_eq!(revision(version_one.as_bytes()), before_mirror);
@@ -61,6 +61,10 @@ fn archived_examples_keep_their_data_and_have_canonical_bytes() {
         let error = Document::from_bytes(version_seven.as_bytes()).unwrap_err();
         assert_eq!(error.target_id.as_deref(), Some("version"));
         assert!(error.message.contains("unsupported circuit version: 7"));
+        let version_eight = version_one.replacen(r#""version": 1"#, r#""version": 8"#, 1);
+        let error = Document::from_bytes(version_eight.as_bytes()).unwrap_err();
+        assert_eq!(error.target_id.as_deref(), Some("version"));
+        assert!(error.message.contains("unsupported circuit version: 8"));
         let mut source: Value = serde_json::from_slice(bytes).unwrap();
         source["simulation"]["integrationMethod"] = json!("trapezoidal");
         let mut canonical: Value = serde_json::from_slice(&saved).unwrap();
@@ -1517,4 +1521,177 @@ fn rename_rejects_invalid_or_taken_ids_without_changing_the_document() {
     assert!(chained.receipt.created.is_empty() && chained.receipt.deleted.is_empty());
     // Its parameters moved with the capacitor, so the new R1 is not a modification.
     assert!(chained.receipt.modified.is_empty());
+}
+
+#[test]
+fn transfer_function_arrays_edit_save_and_reopen() {
+    let blank = Document::new();
+    let added = apply(
+        &blank,
+        &blank.revision(),
+        &[Operation::Add {
+            kind: "transferFunction".into(),
+            grid: Some([0, 0]),
+        }],
+    )
+    .unwrap()
+    .document;
+    assert_eq!(
+        json!(added.0.parts["TF1"].parameters),
+        json!({"numerator": [1.0], "denominator": [1e-4, 1.0]})
+    );
+    let drawing = json!(crate::layout::layout(&added).unwrap());
+    assert_eq!(
+        drawing["symbols"][0]["arrays"],
+        json!(["numerator", "denominator", "initialState"])
+    );
+    assert_eq!(drawing["symbols"][0]["meterMark"]["text"], "TF");
+    let set = |key: &str, value: Value| Operation::SetParameter {
+        id: "TF1".into(),
+        key: key.into(),
+        value,
+    };
+    // The editor sends the typed text; files and the CLI use arrays.
+    let edited = apply(
+        &added,
+        &added.revision(),
+        &[
+            set("numerator", json!("1, 0")),
+            set("denominator", json!([1, 0, 98696.044])),
+            set("initialState", json!(" 0.5\t-2 ")),
+        ],
+    )
+    .unwrap();
+    assert!(edited.receipt.notices.is_empty());
+    assert!(json!(edited.receipt).get("notices").is_none());
+    let document = edited.document;
+    assert_eq!(
+        json!(document.0.parts["TF1"].parameters),
+        json!({"numerator": [1.0, 0.0], "denominator": [1.0, 0.0, 98696.044], "initialState": [0.5, -2.0]})
+    );
+    // A denominator of another order clears the old initial state and says so.
+    let reordered = apply(
+        &document,
+        &document.revision(),
+        &[set("denominator", json!("1e-4 1"))],
+    )
+    .unwrap();
+    assert!(
+        !reordered.document.0.parts["TF1"]
+            .parameters
+            .contains_key("initialState")
+    );
+    assert_eq!(
+        json!(reordered.receipt)["notices"],
+        json!([{"targetId": "TF1", "operation": 1, "message":
+            "initialState cleared: it had 2 values and the denominator now has order 1"}])
+    );
+    let same_order = apply(
+        &document,
+        &document.revision(),
+        &[set("denominator", json!([2, 0, 1]))],
+    )
+    .unwrap();
+    assert!(same_order.receipt.notices.is_empty());
+    assert_eq!(
+        same_order.document.0.parts["TF1"].parameters["initialState"],
+        json!([0.5, -2.0])
+    );
+    let cleared = apply(
+        &document,
+        &document.revision(),
+        &[set("initialState", Value::Null)],
+    )
+    .unwrap()
+    .document;
+    assert!(
+        !cleared.0.parts["TF1"]
+            .parameters
+            .contains_key("initialState")
+    );
+
+    for (key, value, message) in [
+        ("denominator", json!("2"), "use a gain for a constant"),
+        (
+            "denominator",
+            json!([0, 1]),
+            "leading coefficient must be nonzero",
+        ),
+        ("denominator", json!("1 2 3 4 5"), "order 4 exceeds 3"),
+        (
+            "denominator",
+            json!(""),
+            "must have at least one coefficient",
+        ),
+        (
+            "numerator",
+            json!("1 2 3 4"),
+            "numerator order 3 exceeds denominator order 2",
+        ),
+        (
+            "numerator",
+            Value::Null,
+            "must have at least one coefficient",
+        ),
+        (
+            "numerator",
+            json!("1, x"),
+            "finite numbers separated by spaces or commas",
+        ),
+        (
+            "numerator",
+            json!("1 inf"),
+            "finite numbers separated by spaces or commas",
+        ),
+        ("numerator", json!(1), "must be an array of finite numbers"),
+        (
+            "initialState",
+            json!([1]),
+            "initialState must have 2 values",
+        ),
+        ("gain", json!(1), "unknown parameter: gain"),
+    ] {
+        let error = apply(&document, &document.revision(), &[set(key, value)]).unwrap_err();
+        assert_eq!(error.code, "operationFailed");
+        assert_eq!(error.target_id.as_deref(), Some("TF1"));
+        assert!(error.message.contains(message), "{key}: {}", error.message);
+    }
+
+    let folder = SaveTestDirectory::new("transfer-function");
+    let path = folder.0.join("tf.litzsim");
+    save(&path, &document, SaveMode::New).unwrap();
+    let reopened = open(&path).unwrap();
+    assert_eq!(reopened.document, document);
+    assert_eq!(reopened.document.to_bytes(), document.to_bytes());
+    let stored: Value = serde_json::from_slice(&document.to_bytes()).unwrap();
+    assert_eq!(stored["version"], 9);
+    assert_eq!(
+        stored["parts"]["TF1"]["parameters"]["denominator"],
+        json!([1.0, 0.0, 98696.044])
+    );
+    let inspected = json!(reopened.document.inspect());
+    assert_eq!(
+        inspected["document"]["parts"]["TF1"]["parameters"]["initialState"],
+        json!([0.5, -2.0])
+    );
+    // The file is checked by the same rules.
+    for (key, value) in [
+        ("initialState", json!([0.5])),
+        ("numerator", json!([1, "2"])),
+        ("denominator", json!(1)),
+    ] {
+        let mut file = stored.clone();
+        file["parts"]["TF1"]["parameters"][key] = value;
+        let error = Document::from_bytes(&serde_json::to_vec(&file).unwrap()).unwrap_err();
+        assert_eq!(error.target_id.as_deref(), Some("TF1"), "{key}");
+    }
+    let schema = json!(operation_schema());
+    assert!(
+        schema["examples"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|batch| batch.as_array().unwrap())
+            .any(|op| op["key"] == "denominator" && op["value"].is_array())
+    );
 }
