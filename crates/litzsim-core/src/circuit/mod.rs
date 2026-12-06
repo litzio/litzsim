@@ -31,7 +31,8 @@ use std::fmt;
 use std::{borrow::Cow, collections::BTreeMap};
 
 pub(crate) use library::{
-    DIGITAL_PWM_KIND, TRANSFER_FUNCTION_KIND, TRANSFORMER_KIND, TRANSFORMER_PINS, TURNS_RATIO,
+    DIGITAL_PWM_KIND, NOT_KIND, TRANSFER_FUNCTION_KIND, TRANSFORMER_KIND, TRANSFORMER_PINS,
+    TURNS_RATIO,
 };
 
 fn numeric_parameter(id: &str, kind: &str, key: &str, value: &Value) -> Result<f64, Error> {
@@ -69,7 +70,7 @@ fn choice_parameter<'a>(
     }
 }
 
-const FILE_VERSION: i32 = 9;
+const FILE_VERSION: i32 = 10;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]

@@ -342,6 +342,7 @@ fn simulate_kernel(
             }
         }
         update_resistances(&mut devices, &variable_resistors, control, 0.0, true)?;
+        hold_unknown_inverted_gates(&mut devices, control, &initial_pending);
     }
 
     let (mut tick, mut time, mut previous) = (0_u64, 0.0, 0.0);
@@ -434,6 +435,7 @@ fn simulate_kernel(
                 changed |= advance_digital(&mut clocks[index], control, time, false)?.0;
             }
             changed |= update_comparator_gates(&mut devices, control, time)?;
+            changed |= release_held_gates(&mut devices);
             changed |= update_resistances(&mut devices, &variable_resistors, control, time, false)?;
             control.capture_after_latch(time, false, read_for_devices(&devices, &system.rhs))?;
             if changed {
@@ -1388,13 +1390,50 @@ fn update_comparator_gates(
 ) -> Result<bool, Error> {
     let mut switched = false;
     for device in devices {
-        if let Kind::Nmos(Gate::Comparator { output, high }) = &mut device.kind {
+        if let Kind::Nmos(Gate::Comparator { output, high, .. }) = &mut device.kind {
             let next = control.gate_high(device.id, *output, time)?;
             switched |= next != *high;
             *high = next;
         }
     }
     Ok(switched)
+}
+
+/// Inverted gates of sensor-dependent commands stay open for the initial
+/// sensor read, like the gates of those commands themselves.
+fn hold_unknown_inverted_gates(
+    devices: &mut [Device<'_>],
+    control: &Control<'_>,
+    pending: &[(&str, usize, usize)],
+) {
+    for device in devices {
+        match &mut device.kind {
+            Kind::Nmos(Gate::Comparator {
+                output,
+                inverted: true,
+                held,
+                ..
+            }) => *held = !control.initially_known(*output),
+            Kind::Nmos(Gate::Clock {
+                clock,
+                inverted: true,
+                held,
+            }) => *held = pending.iter().any(|&(_, index, _)| index == *clock),
+            _ => {}
+        }
+    }
+}
+
+fn release_held_gates(devices: &mut [Device<'_>]) -> bool {
+    let mut released = false;
+    for device in devices {
+        if let Kind::Nmos(Gate::Clock { held, .. } | Gate::Comparator { held, .. }) =
+            &mut device.kind
+        {
+            released |= std::mem::take(held);
+        }
+    }
+    released
 }
 
 fn update_resistances(
@@ -1684,11 +1723,26 @@ enum Kind {
     IdealTransformer { p2: Node, n2: Node, ratio: f64 },
 }
 
+/// `inverted` drives the switch with the opposite level at the same event.
+/// `held` keeps an inverted gate open until its source is known at zero.
 #[derive(Clone, Copy)]
 enum Gate {
-    Clock(usize),
-    Comparator { output: usize, high: bool },
-    Digital { clock: usize, b: bool },
+    Clock {
+        clock: usize,
+        inverted: bool,
+        held: bool,
+    },
+    Comparator {
+        output: usize,
+        high: bool,
+        inverted: bool,
+        held: bool,
+    },
+    Digital {
+        clock: usize,
+        b: bool,
+        inverted: bool,
+    },
 }
 
 #[derive(Clone)]
@@ -1892,15 +1946,23 @@ fn assemble<'a>(
         }
         let series_resistance = checked_series_resistance(id, part)?;
         let kind = if part.kind == "nmos" {
-            let gate = match control.expect("NMOS has a control output").gate(id) {
-                GateSource::Pwm(id) => Gate::Clock(clock_indices[id]),
+            let (source, inverted) = control.expect("NMOS has a control output").gate(id);
+            let gate = match source {
+                GateSource::Pwm(id) => Gate::Clock {
+                    clock: clock_indices[id],
+                    inverted,
+                    held: false,
+                },
                 GateSource::Digital { pwm, b } => Gate::Digital {
                     clock: clock_indices[pwm],
                     b,
+                    inverted,
                 },
                 GateSource::Comparator { output, .. } => Gate::Comparator {
                     output,
                     high: false,
+                    inverted,
+                    held: false,
                 },
             };
             Kind::Nmos(gate)
@@ -2139,11 +2201,16 @@ fn update_drives(devices: &mut [Device<'_>], clocks: &[Clock<'_>], sample: Sampl
     let mut turned_on = false;
     for device in devices.iter_mut() {
         let driven = match device.kind {
-            Kind::Nmos(Gate::Clock(clock)) => clocks[clock].is_high(interior),
-            Kind::Nmos(Gate::Digital { clock, b }) => {
-                clocks[clock].digital.as_ref().expect("digital PWM").gate(b)
+            Kind::Nmos(Gate::Clock { held: true, .. } | Gate::Comparator { held: true, .. }) => {
+                false
             }
-            Kind::Nmos(Gate::Comparator { high, .. }) => high,
+            Kind::Nmos(Gate::Clock {
+                clock, inverted, ..
+            }) => clocks[clock].is_high(interior) != inverted,
+            Kind::Nmos(Gate::Digital { clock, b, inverted }) => {
+                clocks[clock].digital.as_ref().expect("digital PWM").gate(b) != inverted
+            }
+            Kind::Nmos(Gate::Comparator { high, inverted, .. }) => high != inverted,
             Kind::TimedSwitch(switch) => switch.closed(sample.interval_start),
             _ => continue,
         };

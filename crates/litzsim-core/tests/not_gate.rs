@@ -1,0 +1,435 @@
+//! NOT gates: complementary switch drive from one command and 0/1 signal
+//! inversion. The criteria are fixed in issue #344 before the results.
+use litzsim_core::circuit::Document;
+use litzsim_core::solver::{simulate, simulate_with_audit};
+use litzsim_core::waves::Waveform;
+use serde_json::{Value, json};
+
+const PERIOD: f64 = 1e-5;
+const VDC: f64 = 10.0;
+/// A conducting switch shorts its terminals and the other blocks VDC.
+const VOLTAGE_TOLERANCE: f64 = 1e-9;
+/// The comparator edge tolerance of tests/analog_control.rs.
+const EDGE_TOLERANCE: f64 = 1e-12;
+
+fn document(value: &Value) -> Document {
+    Document::from_bytes(&serde_json::to_vec(value).unwrap()).unwrap()
+}
+
+fn column(wave: &Waveform, channel: &str) -> usize {
+    wave.channels()
+        .iter()
+        .position(|c| c.name == channel)
+        .unwrap_or_else(|| panic!("missing channel {channel}"))
+}
+
+/// A half-bridge whose midpoint returns through a resistor to VDC / 2.
+/// Both switches on would short the supply; both off leaves the midpoint at
+/// VDC / 2, so either error shows in the recorded switch voltages.
+fn bridge(control: Value, nets: Value) -> Value {
+    let mut value = json!({
+        "version": 10,
+        "simulation": {"timeStep_s": PERIOD / 10.0, "stopTime_s": 5.0 * PERIOD},
+        "parts": {
+            "V1": {"type": "dc", "parameters": {"voltage_V": VDC}},
+            "VREF": {"type": "dc", "parameters": {"voltage_V": VDC / 2.0}},
+            "Q1": {"type": "nmos", "parameters": {}, "record": {"voltage": true}},
+            "Q2": {"type": "nmos", "parameters": {}, "record": {"voltage": true}},
+            "R1": {"type": "resistor", "parameters": {"resistance_ohm": 10}},
+            "GND": {"type": "ground", "parameters": {}}
+        },
+        "nets": {
+            "dc": ["V1.p", "Q1.d"],
+            "mid": ["Q1.s", "Q2.d", "R1.p"],
+            "ref": ["R1.n", "VREF.p"],
+            "ground": ["GND.ref", "V1.n", "VREF.n", "Q2.s"]
+        },
+        "layout": {}
+    });
+    for (id, part) in control.as_object().unwrap() {
+        value["parts"][id] = part.clone();
+    }
+    for (net, pins) in nets.as_object().unwrap() {
+        value["nets"][net] = pins.clone();
+    }
+    value
+}
+
+fn comparator_bridge(command: Value, carrier: Value) -> Value {
+    bridge(
+        json!({
+            "CMD": command,
+            "CAR": carrier,
+            "CMP": {"type": "comparator", "parameters": {}, "record": {"output": true}},
+            "NOT1": {"type": "not", "parameters": {}, "record": {"output": true}}
+        }),
+        json!({
+            "command": ["CMD.out", "CMP.plus"],
+            "carrier": ["CAR.out", "CMP.minus"],
+            "high": ["CMP.out", "Q1.g", "NOT1.in"],
+            "low": ["NOT1.out", "Q2.g"]
+        }),
+    )
+}
+
+fn carrier(sawtooth: bool) -> Value {
+    json!({"type": "carrier", "parameters": {
+        "waveform": u8::from(sawtooth), "frequency_Hz": 1.0 / PERIOD,
+        "amplitude_pp": 1, "offset": 0.5, "phase": 0
+    }})
+}
+
+fn constant(value: f64) -> Value {
+    json!({"type": "constant", "parameters": {"value": value}})
+}
+
+fn edges(wave: &Waveform, channel: usize) -> Vec<(f64, f64)> {
+    let mut rows = wave.rows();
+    let mut previous = rows.next().unwrap().to_vec();
+    let mut edges = Vec::new();
+    for row in rows {
+        if row[channel] != previous[channel] {
+            assert_eq!(
+                row[0], previous[0],
+                "a transition records both limits at one time"
+            );
+            edges.push((row[0], row[channel]));
+        }
+        previous = row.to_vec();
+    }
+    edges
+}
+
+/// Checks every recorded row and returns the high-side gate edges.
+fn assert_complementary(wave: &Waveform, high: &str, low: &str) -> Vec<(f64, f64)> {
+    let [high, low, q1, q2] = [high, low, "Q1_V", "Q2_V"].map(|name| column(wave, name));
+    for row in wave.rows() {
+        let time = row[0];
+        assert!(
+            matches!((row[high], row[low]), (0.0, 1.0) | (1.0, 0.0)),
+            "gates {} and {} at {time} s",
+            row[high],
+            row[low]
+        );
+        for (gate, voltage) in [(high, q1), (low, q2)] {
+            let expected = if row[gate] == 1.0 { 0.0 } else { VDC };
+            assert!(
+                (row[voltage] - expected).abs() <= VOLTAGE_TOLERANCE,
+                "switch voltage {} with gate {} at {time} s",
+                row[voltage],
+                row[gate]
+            );
+        }
+    }
+    let high_edges = edges(wave, high);
+    let low_edges: Vec<_> = edges(wave, low)
+        .into_iter()
+        .map(|(time, level)| (time, 1.0 - level))
+        .collect();
+    assert_eq!(high_edges, low_edges, "switching times differ");
+    high_edges
+}
+
+fn json(value: impl serde::Serialize) -> Value {
+    serde_json::to_value(value).unwrap()
+}
+
+/// Audit counts without measured run time and CPU cycles.
+fn counts(value: impl serde::Serialize) -> Value {
+    fn strip(value: &mut Value) {
+        match value {
+            Value::Object(map) => {
+                map.retain(|key, _| !matches!(key.as_str(), "timeS" | "threadCycles"));
+                map.values_mut().for_each(strip);
+            }
+            Value::Array(items) => items.iter_mut().for_each(strip),
+            _ => {}
+        }
+    }
+    let mut value = json(value);
+    strip(&mut value);
+    value
+}
+
+/// Recording every step or every microsecond keeps the events, diagnostics
+/// and the samples on the coarser grid.
+fn assert_stride_invariant(value: &Value) {
+    let mut coarse = value.clone();
+    coarse["simulation"]["outputStep_s"] = json!(PERIOD / 10.0);
+    let run = |value: &Value| simulate_with_audit(&document(value), true, |_| false).unwrap();
+    let (fine_wave, fine_warnings, fine_step, fine_audit) = run(value);
+    let (coarse_wave, coarse_warnings, coarse_step, coarse_audit) = run(&coarse);
+    assert_eq!(json(&fine_warnings), json(&coarse_warnings));
+    assert_eq!(json(&fine_step), json(&coarse_step));
+    let [fine_audit, coarse_audit] = [fine_audit, coarse_audit].map(|audit| {
+        let audit = audit.unwrap();
+        (counts(audit.commutation), counts(audit.work_counters))
+    });
+    assert_eq!(fine_audit, coarse_audit);
+    let mut fine_rows = fine_wave.rows();
+    for row in coarse_wave.rows() {
+        assert!(
+            fine_rows.any(|fine| fine == row),
+            "coarse row at {} s is not recorded every step",
+            row[0]
+        );
+    }
+}
+
+#[test]
+fn one_comparator_and_a_not_switch_both_bridge_gates_together() {
+    let value = comparator_bridge(constant(0.3), carrier(false));
+    let wave = simulate(&document(&value), || false).unwrap();
+    let edges = assert_complementary(&wave, "CMP_out", "NOT1_out");
+    // Turn-off at 0.15 T and turn-on at 0.85 T of each triangle period.
+    assert_eq!(edges.len(), 10);
+    for (k, pair) in edges.chunks_exact(2).enumerate() {
+        let start = k as f64 * PERIOD;
+        assert_eq!([pair[0].1, pair[1].1], [0.0, 1.0]);
+        assert!((pair[0].0 - (start + 0.15 * PERIOD)).abs() <= EDGE_TOLERANCE);
+        assert!((pair[1].0 - (start + 0.85 * PERIOD)).abs() <= EDGE_TOLERANCE);
+    }
+    assert_stride_invariant(&value);
+}
+
+#[test]
+fn comparator_ties_and_continuous_crossings_switch_both_gates_together() {
+    let ramp = json!({"type": "ramp", "parameters": {
+        "startTime_s": 0, "slope_per_s": 1.0 / (5.0 * PERIOD), "finalValue": 1
+    }});
+    // Triangle ties at a midpoint, at its peak and at its valley, a ramp
+    // crossing inside steps, and sawtooth resets at the command level.
+    for (command, sawtooth) in [
+        (constant(0.5), false),
+        (constant(1.0), false),
+        (constant(0.0), false),
+        (ramp.clone(), false),
+        (constant(0.0), true),
+        (constant(1.0), true),
+        (constant(0.5), true),
+        (ramp, true),
+    ] {
+        let value = comparator_bridge(command.clone(), carrier(sawtooth));
+        let wave = simulate(&document(&value), || false).unwrap();
+        let edges = assert_complementary(&wave, "CMP_out", "NOT1_out");
+        let constant_level = command["parameters"]["value"].as_f64();
+        if !matches!(constant_level, Some(0.0 | 1.0)) {
+            assert!(!edges.is_empty(), "{command} with sawtooth {sawtooth}");
+        }
+        assert_stride_invariant(&value);
+    }
+}
+
+#[test]
+fn command_step_at_a_sawtooth_reset_switches_both_gates_together() {
+    let step = json!({"type": "step", "parameters": {
+        "stepTime_s": 2.0 * PERIOD, "before": 0.25, "after": 0.75
+    }});
+    let value = comparator_bridge(step, carrier(true));
+    let wave = simulate(&document(&value), || false).unwrap();
+    let edges = assert_complementary(&wave, "CMP_out", "NOT1_out");
+    assert!(
+        edges
+            .iter()
+            .any(|&(time, level)| level == 1.0 && (time - 2.0 * PERIOD).abs() <= EDGE_TOLERANCE)
+    );
+    assert_stride_invariant(&value);
+}
+
+#[test]
+fn pwm_digital_pwm_and_not_chains_switch_both_gates_together() {
+    let pwm = bridge(
+        json!({
+            "PWM": {"type": "pwm", "parameters": {"frequency_Hz": 1.0 / PERIOD, "duty": 0.3},
+                    "record": {"output": true}},
+            "NOT1": {"type": "not", "parameters": {}, "record": {"output": true}}
+        }),
+        json!({"high": ["PWM.out", "Q1.g", "NOT1.in"], "low": ["NOT1.out", "Q2.g"]}),
+    );
+    let digital = bridge(
+        json!({
+            "DUTY": constant(0.3),
+            "DPWM": {"type": "digitalPwm", "parameters": {
+                "frequency_Hz": 1.0 / PERIOD, "socEvent": "zero", "isrDelay_s": 0,
+                "shadowLoad": "zero", "deadTime_s": 0, "initialDuty": 0.3
+            }, "record": {"output": true}},
+            "NOT1": {"type": "not", "parameters": {}, "record": {"output": true}}
+        }),
+        json!({
+            "duty": ["DUTY.out", "DPWM.duty"],
+            "high": ["DPWM.gateA", "Q1.g", "NOT1.in"],
+            "low": ["NOT1.out", "Q2.g"]
+        }),
+    );
+    // Two NOTs: the high side is the first NOT and the low side the second.
+    let mut chain = comparator_bridge(constant(0.3), carrier(false));
+    chain["parts"]["NOT2"] = json!({"type": "not", "parameters": {}, "record": {"output": true}});
+    chain["nets"]["high"] = json!(["CMP.out", "NOT1.in"]);
+    chain["nets"]["low"] = json!(["NOT1.out", "Q1.g", "NOT2.in"]);
+    chain["nets"]["inverted"] = json!(["NOT2.out", "Q2.g"]);
+    for (value, high, low, count) in [
+        (&pwm, "PWM_out", "NOT1_out", 10),
+        // Centered on each zero: off at kT + 0.15 T and on at kT + 0.85 T.
+        (&digital, "DPWM_gateA", "NOT1_out", 10),
+        (&chain, "NOT1_out", "NOT2_out", 10),
+    ] {
+        let wave = simulate(&document(value), || false).unwrap();
+        let edges = assert_complementary(&wave, high, low);
+        assert_eq!(edges.len(), count, "{high}: {edges:?}");
+        assert_stride_invariant(value);
+    }
+}
+
+/// A sensor-dependent gate is open for the initial sensor read, and so is
+/// its NOT. The midpoint then reads VDC / 2 through the load.
+#[test]
+fn sensor_dependent_inverted_gates_stay_open_for_the_initial_read() {
+    let mut comparator = bridge(
+        json!({
+            "VS": {"type": "voltageSensor", "parameters": {"gain": 1}},
+            "HALF": constant(VDC / 4.0),
+            "CMP": {"type": "comparator", "parameters": {}, "record": {"output": true}},
+            "NOT1": {"type": "not", "parameters": {}, "record": {"output": true}}
+        }),
+        json!({
+            "sense": ["VS.out", "CMP.plus"],
+            "threshold": ["HALF.out", "CMP.minus"],
+            "high": ["CMP.out", "Q1.g", "NOT1.in"],
+            "low": ["NOT1.out", "Q2.g"]
+        }),
+    );
+    comparator["nets"]["mid"] = json!(["Q1.s", "Q2.d", "R1.p", "VS.p"]);
+    comparator["nets"]["ground"] = json!(["GND.ref", "V1.n", "VREF.n", "Q2.s", "VS.n"]);
+    let mut duty = bridge(
+        json!({
+            "VS": {"type": "voltageSensor", "parameters": {"gain": 0.1}},
+            "PWM": {"type": "dutyPwm", "parameters": {"frequency_Hz": 1.0 / PERIOD},
+                    "record": {"output": true}},
+            "NOT1": {"type": "not", "parameters": {}, "record": {"output": true}}
+        }),
+        json!({
+            "sense": ["VS.out", "PWM.duty"],
+            "high": ["PWM.out", "Q1.g", "NOT1.in"],
+            "low": ["NOT1.out", "Q2.g"]
+        }),
+    );
+    duty["nets"] = comparator["nets"].clone();
+    duty["nets"].as_object_mut().unwrap().remove("threshold");
+    duty["nets"]["sense"] = json!(["VS.out", "PWM.duty"]);
+    duty["nets"]["high"] = json!(["PWM.out", "Q1.g", "NOT1.in"]);
+    for (value, high) in [(&comparator, "CMP_out"), (&duty, "PWM_out")] {
+        let wave = simulate(&document(value), || false).unwrap();
+        let first = wave.rows().next().unwrap();
+        assert_eq!(first[0], 0.0);
+        assert_eq!(first[column(&wave, high)], 1.0, "{high}");
+        assert_complementary(&wave, high, "NOT1_out");
+        assert_stride_invariant(value);
+    }
+}
+
+#[test]
+fn not_of_a_continuous_signal_cannot_drive_a_gate() {
+    let error = |value: &Value| simulate(&document(value), || false).unwrap_err();
+    let mut direct = comparator_bridge(constant(0.3), carrier(false));
+    direct["nets"]["high"] = json!(["CMP.out", "Q1.g"]);
+    direct["nets"]["command"] = json!(["CMD.out", "CMP.plus", "NOT1.in"]);
+    let rejected = error(&direct);
+    assert_eq!(rejected.target_id.as_deref(), Some("NOT1"));
+    assert!(
+        rejected
+            .message
+            .contains("NOT1 drives Q2.g but inverts CMD.out"),
+        "{}",
+        rejected.message
+    );
+
+    // Through a chain, the NOT that receives the continuous signal is named.
+    let mut chain = direct.clone();
+    chain["parts"]["NOT2"] = json!({"type": "not", "parameters": {}});
+    chain["nets"]["command"] = json!(["CMD.out", "CMP.plus", "NOT2.in"]);
+    chain["nets"]["middle"] = json!(["NOT2.out", "NOT1.in"]);
+    let rejected = error(&chain);
+    assert_eq!(rejected.target_id.as_deref(), Some("NOT2"));
+    assert!(rejected.message.contains("inverts CMD.out"));
+
+    let mut cycle = direct.clone();
+    cycle["parts"]["NOT2"] = json!({"type": "not", "parameters": {}});
+    cycle["nets"]["command"] = json!(["CMD.out", "CMP.plus"]);
+    cycle["nets"]["low"] = json!(["NOT1.out", "Q2.g", "NOT2.in"]);
+    cycle["nets"]["middle"] = json!(["NOT2.out", "NOT1.in"]);
+    assert!(error(&cycle).message.starts_with("Algebraic loop: "));
+
+    // A NOT of a digital PWM gate keeps that gate's NMOS-only use.
+    let mut digital = bridge(
+        json!({
+            "DUTY": constant(0.3),
+            "DPWM": {"type": "digitalPwm", "parameters": {
+                "frequency_Hz": 1.0 / PERIOD, "socEvent": "zero", "isrDelay_s": 0,
+                "shadowLoad": "zero", "deadTime_s": 0, "initialDuty": 0.3
+            }},
+            "NOT1": {"type": "not", "parameters": {}},
+            "G": {"type": "gain", "parameters": {"gain": 2}}
+        }),
+        json!({
+            "duty": ["DUTY.out", "DPWM.duty"],
+            "high": ["DPWM.gateA", "Q1.g", "NOT1.in"],
+            "low": ["NOT1.out", "Q2.g", "G.in"]
+        }),
+    );
+    let rejected = error(&digital);
+    assert_eq!(rejected.target_id.as_deref(), Some("G"));
+    assert!(
+        rejected.message.contains("G.in cannot use NOT1.out"),
+        "{}",
+        rejected.message
+    );
+    digital["parts"].as_object_mut().unwrap().remove("G");
+    digital["nets"]["low"] = json!(["NOT1.out", "Q2.g"]);
+    simulate(&document(&digital), || false).unwrap();
+}
+
+#[test]
+fn not_outputs_feed_samplers_and_operations_at_their_source_events() {
+    let mut value = comparator_bridge(constant(0.3), carrier(false));
+    for (id, part) in [
+        ("ZOH_CMP", "sampler"),
+        ("ZOH_NOT", "sampler"),
+        ("MUL", "multiply"),
+    ] {
+        value["parts"][id] = json!({"type": part, "parameters": {}, "record": {"output": true}});
+    }
+    // Samples at the comparator edges and between them.
+    let soc = json!({"mode": "fixed", "frequency_Hz": 20.0 / PERIOD, "phase": 0});
+    value["parts"]["ZOH_CMP"]["parameters"]["soc"] = soc.clone();
+    value["parts"]["ZOH_NOT"]["parameters"]["soc"] = soc;
+    value["parts"]["THREE"] = constant(3.0);
+    value["nets"]["high"] = json!(["CMP.out", "Q1.g", "NOT1.in", "ZOH_CMP.in"]);
+    value["nets"]["low"] = json!(["NOT1.out", "Q2.g", "ZOH_NOT.in", "MUL.a"]);
+    value["nets"]["three"] = json!(["THREE.out", "MUL.b"]);
+    // PLECS Logical Operator NOT: only an exact zero is false.
+    let levels = [-0.5, -0.0, 0.0, 1e-300, 1.0];
+    for (k, level) in levels.into_iter().enumerate() {
+        value["parts"][format!("C{k}")] = constant(level);
+        value["parts"][format!("N{k}")] =
+            json!({"type": "not", "parameters": {}, "record": {"output": true}});
+        value["nets"][format!("level{k}")] = json!([format!("C{k}.out"), format!("N{k}.in")]);
+    }
+    let wave = simulate(&document(&value), || false).unwrap();
+    let edges = assert_complementary(&wave, "CMP_out", "NOT1_out");
+    assert_eq!(edges.len(), 10);
+    let [zoh_cmp, zoh_not, not, mul] =
+        ["ZOH_CMP_out", "ZOH_NOT_out", "NOT1_out", "MUL_out"].map(|name| column(&wave, name));
+    let mut sampled = false;
+    for row in wave.rows() {
+        assert_eq!(row[mul], 3.0 * row[not], "at {} s", row[0]);
+        if row[0] > 0.0 {
+            assert_eq!(row[zoh_not], 1.0 - row[zoh_cmp], "at {} s", row[0]);
+            sampled |= row[zoh_not] == 1.0;
+        }
+        for (k, level) in levels.into_iter().enumerate() {
+            let output = row[column(&wave, &format!("N{k}_out"))];
+            assert_eq!(output, f64::from(level == 0.0), "NOT {level}");
+        }
+    }
+    assert!(sampled);
+}

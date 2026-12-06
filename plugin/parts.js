@@ -55,6 +55,7 @@ const CONTROL_LABELS = {
   digitalPwm: "디지털 PWM",
   carrier: "캐리어",
   comparator: "비교기",
+  not: "NOT 게이트",
   timedSwitch: "시간 스위치",
 };
 
