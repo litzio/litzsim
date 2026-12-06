@@ -604,6 +604,26 @@ fn common_denominator(row: &[Q]) -> BigInt {
 }
 
 pub(in crate::solver) fn integer_coordinates(initial: &[Q]) -> (Vec<BigInt>, BigInt) {
+    // Binary64 storage, including split windings, usually shares a dyadic
+    // grid. On that grid LCM and exact division are shifts. Event
+    // coordinates may have arbitrary denominators and take the general path.
+    let dyadic = |x: &Q| {
+        let d = x.denom();
+        (d.sign() == num_bigint::Sign::Plus)
+            .then(|| d.trailing_zeros())
+            .flatten()
+            .filter(|&shift| shift + 1 == d.bits())
+    };
+    if let Some(shifts) = initial.iter().map(dyadic).collect::<Option<Vec<_>>>() {
+        let width = shifts.iter().copied().max().unwrap_or(0);
+        let coordinates = initial
+            .iter()
+            .zip(shifts)
+            .map(|(x, shift)| x.numer() << (width - shift))
+            .collect();
+        return (coordinates, BigInt::one() << width);
+    }
+
     let denominator = common_denominator(initial);
     let coordinates = initial
         .iter()
@@ -650,7 +670,16 @@ impl Form {
         Self { denominator, terms }
     }
 
-    fn apply(&self, coordinates: &[BigInt]) -> BigInt {
+    /// Express the same coefficients over a multiple of the current denominator.
+    pub(in crate::solver) fn rescaled(&self, denominator: &BigInt) -> Self {
+        let scale = denominator / &self.denominator;
+        Self {
+            denominator: denominator.clone(),
+            terms: self.terms.iter().map(|(i, c)| (*i, c * &scale)).collect(),
+        }
+    }
+
+    pub(in crate::solver) fn apply(&self, coordinates: &[BigInt]) -> BigInt {
         self.terms.iter().map(|(i, a)| a * &coordinates[*i]).sum()
     }
 
@@ -659,7 +688,7 @@ impl Form {
         self.apply(coordinates) * (scale / &self.denominator)
     }
 
-    pub(super) fn denominator(&self) -> &BigInt {
+    pub(in crate::solver) fn denominator(&self) -> &BigInt {
         &self.denominator
     }
 

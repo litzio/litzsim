@@ -119,6 +119,7 @@ struct Mode {
     reduction: Reduction,
     coordinates: Coordinates,
     mode_cuts: Cuts,
+    winding_rounding: Option<WindingRounding>,
     permanent_cut: bool,
 }
 
@@ -236,6 +237,131 @@ struct Point {
     original: FloatRows,
     rhs: Vec<(usize, series::Form)>,
     series_equalities: Vec<(usize, usize, bool)>,
+    winding_transfer: Option<[WindingTransfer; 2]>,
+}
+
+struct WindingTransfer {
+    denominator: BigInt,
+    rows: Vec<series::Form>,
+}
+
+impl WindingTransfer {
+    fn new<'a>(forms: impl Iterator<Item = &'a series::Form> + Clone) -> Self {
+        let denominator = forms
+            .clone()
+            .fold(BigInt::one(), |d, f| d.lcm(f.denominator()));
+        let rows = forms.map(|f| f.rescaled(&denominator)).collect();
+        Self { denominator, rows }
+    }
+}
+
+struct WindingRounding {
+    pivots: Vec<Option<series::Form>>,
+}
+
+impl WindingRounding {
+    fn new(ds: &[Device], cuts: &Cuts) -> Self {
+        let mut rows = Vec::new();
+        cuts.coordinate_constraints(ds, |r| rows.push(r));
+        let pivots = reduce(rows, cuts.columns.len())
+            .into_iter()
+            .enumerate()
+            .map(|(i, row)| {
+                row.map(|mut r| {
+                    r[i] = Q::zero();
+                    series::Form::new(&r)
+                })
+            })
+            .collect();
+        Self { pivots }
+    }
+
+    fn apply(
+        &self,
+        transfer: &WindingTransfer,
+        z: &[BigInt],
+        denominator: &BigInt,
+        outputs: Option<&[Bound]>,
+        ds: &[Device],
+        cuts: &Cuts,
+    ) -> Option<Row> {
+        let denominator = &transfer.denominator * denominator;
+        let numerators: Vec<_> = transfer.rows.iter().map(|f| f.apply(z)).collect();
+        let rounded = |i: usize| {
+            outputs
+                .map(|x| x[ds[cuts.columns[i]].branch()].value)
+                .or_else(|| Q::new_raw(numerators[i].clone(), denominator.clone()).to_f64())
+                .filter(|v| v.is_finite())
+        };
+        let rounded: Vec<_> = (0..self.pivots.len()).map(rounded).collect::<Option<_>>()?;
+        self.round(numerators, &denominator, &rounded)
+    }
+
+    fn round(&self, numerators: Vec<BigInt>, denominator: &BigInt, rounded: &[f64]) -> Option<Row> {
+        let exact = || {
+            numerators
+                .iter()
+                .map(|n| Q::new(n.clone(), denominator.clone()))
+                .collect()
+        };
+        let mut result: Row = self
+            .pivots
+            .iter()
+            .zip(rounded)
+            .map(|(pivot, &v)| {
+                if pivot.is_none() {
+                    Q::raw(v)
+                } else {
+                    Q::zero()
+                }
+            })
+            .collect();
+        // Rounding free coordinates preserves the sign unless a nonzero
+        // exact value underflows. Keep the old exact solution in that case.
+        if rounded
+            .iter()
+            .zip(&numerators)
+            .any(|(&v, n)| v == 0. && !n.is_zero())
+        {
+            return Some(exact());
+        }
+        if self.pivots.iter().all(Option::is_none) {
+            return Some(result);
+        }
+        let (free, scale) = series::integer_coordinates(&result);
+        let changes: Vec<_> = self
+            .pivots
+            .iter()
+            .zip(&numerators)
+            .zip(free)
+            .map(|((pivot, n), v)| {
+                if pivot.is_none() {
+                    n * &scale - v * denominator
+                } else {
+                    BigInt::ZERO
+                }
+            })
+            .collect();
+        let common = denominator * &scale;
+        for (i, row) in self.pivots.iter().enumerate() {
+            let Some(row) = row else { continue };
+            // The pivot changes by B times (old_free - rounded_free).
+            // Work on integer numerators until the sign and display checks
+            // choose between the reconstructed and original representatives.
+            let base = &numerators[i] * &scale * row.denominator();
+            let candidate = base + row.apply(&changes);
+            let divisor = &common * row.denominator();
+            let raw = Q::new_raw(candidate, divisor);
+            if raw.numer().sign() != numerators[i].sign()
+                || raw.to_f64().filter(|v| v.is_finite())? != rounded[i]
+            {
+                return Some(exact());
+            }
+            let (num, den) = raw.into_raw();
+            result[i] = Q::new(num, den);
+        }
+        Some(result)
+    }
 }
 
 struct Margin {
@@ -727,7 +853,10 @@ impl Mode {
         let coordinates = Coordinates::build(ds, n);
         let permanent_cut = coordinates.includes_mode_cuts(ds, n);
         let mode_cuts = Cuts::build(ds, n);
+        let winding_rounding =
+            (reduction.rank() != 0).then(|| WindingRounding::new(ds, &mode_cuts));
         Some(Self {
+            winding_rounding,
             scale,
             inputs,
             constraint_forms: constraints
@@ -885,16 +1014,30 @@ impl Mode {
         for d in ds.iter().filter(|d| super::cutsets::winding(d)) {
             is_winding[d.branch()] = true;
         }
+        let outputs: Vec<_> = self.outputs.iter().map(build).collect();
+        let slopes: Vec<_> = self.slopes.iter().map(build).collect();
+        let winding_transfer = self.winding_rounding.as_ref().map(|_| {
+            [
+                WindingTransfer::new(
+                    self.mode_cuts
+                        .columns
+                        .iter()
+                        .map(|&i| &outputs[ds[i].branch()]),
+                ),
+                WindingTransfer::new(slopes.iter()),
+            ]
+        });
         Some(Point {
+            winding_transfer,
             original: FloatRows::from_exact(&original)?,
             rhs: rhs
                 .into_iter()
                 .map(|(i, row)| (i, series::Form::new(&row)))
                 .collect(),
             series_equalities: series_equalities(&original, nodes),
-            outputs: self.outputs.iter().map(build).collect(),
+            outputs,
             non_winding: (0..n).filter(|&i| !is_winding[i]).collect(),
-            slopes: self.slopes.iter().map(build).collect(),
+            slopes,
             capacitor_voltages: self
                 .capacitor_voltages
                 .iter()
@@ -999,18 +1142,10 @@ impl Mode {
             // derivatives. The latter are exact (Vp - Vn) / L forms of the
             // same output, before either node voltage is rounded.
             let cuts = &self.mode_cuts;
-            let currents = cuts
-                .columns
-                .iter()
-                .map(|&i| point.outputs[ds[i].branch()].evaluate(z, denominator))
-                .collect();
-            let slopes = point
-                .slopes
-                .iter()
-                .map(|f| f.evaluate(z, denominator))
-                .collect();
-            let currents = cuts.coordinates(ds, currents).ok()?;
-            let slopes = cuts.coordinates(ds, slopes).ok()?;
+            let [current, slope] = point.winding_transfer.as_ref()?;
+            let rounding = self.winding_rounding.as_ref()?;
+            let currents = rounding.apply(current, z, denominator, Some(&output), ds, cuts)?;
+            let slopes = rounding.apply(slope, z, denominator, None, ds, cuts)?;
             let states = cuts
                 .columns
                 .iter()
@@ -1202,6 +1337,27 @@ mod tests {
     use crate::circuit::Document;
     use crate::solver::{self, Control, commutation, cutsets};
     use num_traits::Signed;
+
+    #[test]
+    fn winding_rounding_keeps_the_affine_constraint_or_the_original_history() {
+        let rounding = WindingRounding {
+            pivots: vec![Some(series::Form::new(&vec![Q::zero(), Q::one()])), None],
+        };
+        let denominator = BigInt::from(3);
+        let rounded = [7. / 3., 1. / 3.];
+        let projected = rounding
+            .round(vec![7.into(), 1.into()], &denominator, &rounded)
+            .unwrap();
+        assert_eq!(projected[1], Q::raw(rounded[1]));
+        assert_eq!(&projected[0] + &projected[1], Q::new(8.into(), 3.into()));
+        assert_eq!(projected[0].to_f64(), Some(rounded[0]));
+
+        // Rounding the free winding would move the pivot away from exact zero.
+        let fallback = rounding
+            .round(vec![0.into(), 1.into()], &denominator, &[0., rounded[1]])
+            .unwrap();
+        assert_eq!(fallback, vec![Q::zero(), Q::new(1.into(), 3.into())]);
+    }
 
     #[test]
     fn cllc_frozen_mode_interior_exit() {
