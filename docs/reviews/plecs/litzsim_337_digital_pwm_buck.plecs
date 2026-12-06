@@ -1,0 +1,726 @@
+Plecs {
+  Name "litzsim_337_digital_pwm_buck"
+  Version "5.0"
+  CircuitModel "ContStateSpace"
+  StartTime "0"
+  TimeSpan "0.01"
+  Solver "auto"
+  MaxStep "1e-3"
+  InitStep "-1"
+  FixedStep "1e-3"
+  Refine "1"
+  TurnOnThreshold "0"
+  ZCStepSize "1e-9"
+  RelTol "1e-4"
+  AbsTol "-1"
+  InitialState "1"
+  Terminal {
+    Type Output
+    Index "1"
+  }
+  Terminal {
+    Type Output
+    Index "2"
+  }
+  Terminal {
+    Type Output
+    Index "3"
+  }
+  Terminal {
+    Type Output
+    Index "4"
+  }
+  Terminal {
+    Type Output
+    Index "5"
+  }
+  Terminal {
+    Type Output
+    Index "6"
+  }
+  Terminal {
+    Type Output
+    Index "7"
+  }
+  Schematic {
+    Component {
+      Type DCVoltageSource
+      Name "V_dc"
+      Show on
+      Position [40, 140]
+      Direction down
+      Flipped on
+      LabelPosition south
+      Parameter {
+        Variable "V"
+        Value "12"
+        Show off
+      }
+    }
+    Component {
+      Type MosfetWithDiode
+      Name "FETD1"
+      Show on
+      Position [195, 80]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Ron"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "s_init"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "thermal"
+        Value ""
+        Show off
+      }
+      Parameter {
+        Variable "Rth"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "T_init"
+        Value "0"
+        Show off
+      }
+    }
+    Component {
+      Type MosfetWithDiode
+      Name "FETD2"
+      Show on
+      Position [195, 160]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Ron"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "s_init"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "thermal"
+        Value ""
+        Show off
+      }
+      Parameter {
+        Variable "Rth"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "T_init"
+        Value "0"
+        Show off
+      }
+    }
+    Component {
+      Type Inductor
+      Name "L1"
+      Show on
+      Position [260, 120]
+      Direction left
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "L"
+        Value "30e-6"
+        Show off
+      }
+      Parameter {
+        Variable "i_init"
+        Value "0"
+        Show off
+      }
+    }
+    Component {
+      Type Resistor
+      Name "Rl"
+      Show on
+      Position [300, 120]
+      Direction left
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "R"
+        Value "1e-3"
+        Show off
+      }
+    }
+    Component {
+      Type Ammeter
+      Name "Am1"
+      Show on
+      Position [330, 120]
+      Direction left
+      Flipped on
+      LabelPosition south
+    }
+    Component {
+      Type Capacitor
+      Name "Cout"
+      Show on
+      Position [350, 160]
+      Direction down
+      Flipped on
+      LabelPosition south
+      Parameter {
+        Variable "C"
+        Value "15e-6"
+        Show off
+      }
+      Parameter {
+        Variable "v_init"
+        Value "0"
+        Show off
+      }
+    }
+    Component {
+      Type Resistor
+      Name "Rc_esr"
+      Show on
+      Position [350, 210]
+      Direction down
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "R"
+        Value "7.5e-3"
+        Show off
+      }
+    }
+    Component {
+      Type Ammeter
+      Name "AmLoad"
+      Show on
+      Position [400, 120]
+      Direction left
+      Flipped on
+      LabelPosition south
+    }
+    Component {
+      Type Resistor
+      Name "FixedLoad"
+      Show on
+      Position [440, 180]
+      Direction down
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "R"
+        Value "5"
+        Show off
+      }
+    }
+    Component {
+      Type Switch
+      Name "S1"
+      Show on
+      Position [480, 150]
+      Direction up
+      Flipped on
+      LabelPosition south
+      Parameter {
+        Variable "s_init"
+        Value "0"
+        Show off
+      }
+    }
+    Component {
+      Type Resistor
+      Name "SwitchedLoad"
+      Show on
+      Position [480, 210]
+      Direction down
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "R"
+        Value "5"
+        Show off
+      }
+    }
+    Component {
+      Type Voltmeter
+      Name "Vm1"
+      Show on
+      Position [525, 180]
+      Direction down
+      Flipped on
+      LabelPosition south
+    }
+    Component {
+      Type Ground
+      Name "G"
+      Show on
+      Position [195, 260]
+      Direction up
+      Flipped off
+      LabelPosition south
+    }
+    Component {
+      Type PulseGenerator
+      Name "LoadPulse"
+      Show on
+      Position [420, 60]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Hi"
+        Value "1"
+        Show off
+      }
+      Parameter {
+        Variable "Lo"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "f"
+        Value "200"
+        Show off
+      }
+      Parameter {
+        Variable "DutyCycle"
+        Value "0.5"
+        Show off
+      }
+      Parameter {
+        Variable "Delay"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "DataType"
+        Value "10"
+        Show off
+      }
+    }
+    Component {
+      Type CScript
+      Name "DPWM"
+      Show on
+      Position [300, 320]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "NumInputs"
+        Value "1"
+        Show off
+      }
+      Parameter {
+        Variable "NumOutputs"
+        Value "4"
+        Show off
+      }
+      Parameter {
+        Variable "NumContStates"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "NumDiscStates"
+        Value "14"
+        Show off
+      }
+      Parameter {
+        Variable "NumZCSignals"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "DirectFeedthrough"
+        Value "1"
+        Show off
+      }
+      Parameter {
+        Variable "Ts"
+        Value "[0, -1; -2, 0]"
+        Show off
+      }
+      Parameter {
+        Variable "Parameters"
+        Value "1"
+        Show off
+      }
+      Parameter {
+        Variable "LangStandard"
+        Value "2"
+        Show off
+      }
+      Parameter {
+        Variable "GnuExtensions"
+        Value "2"
+        Show off
+      }
+      Parameter {
+        Variable "RuntimeCheck"
+        Value "2"
+        Show off
+      }
+      Parameter {
+        Variable "Declarations"
+        Value "#include <float.h>\n#include <math.h>\n/* Independent timer for the LitzSim digital PWM comparison (#337).\n   250 kHz symmetric PWM. Period n: ZERO n/f, PRD (n+1/2)/f.\n   SOC at ZERO, ISR 100 ns after SOC, shadow load at PRD,\n   complementary gates with 20 ns turn-on dead time.\n   Order at one instant: SOC, ISR, load, gate request, turn-off and\n   cancellation, then turn-on that is still requested. */\n#define FSW 250e3\n#define TSW (1.0 / FSW)\n#define ISR_DELAY 100e-9\n#define DEAD 20e-9\n#define KP 0.08\n#define KI 80.0\n#define OUT_MIN 0.01\n#define OUT_MAX 0.99\n#define VREF 5.0\n#define D0 (5.0 / 12.0)\n#define CLOSED_LOOP (ParamRealData(0, 0) != 0)\n#define NEVER DBL_MAX\nenum { N_SOC, N_ISR, N_HALF, SAMPLE, INTEGRAL, SHADOW, ACTIVE, REQUEST_A,\n       EDGE, ON_A, ON_B, GATE_A, GATE_B, STARTED, NSTATE };\nstatic int at_time(double event, double t)\n{\n  return event != NEVER && fabs(event - t) <= 1e-15 + 1e-12 * fabs(t);\n}\nstatic double soc_time(double n) { return n / FSW; }\nstatic double isr_time(double n) { return n / FSW + ISR_DELAY; }\nstatic double half_time(double k)\n{\n  double n = floor(k / 2.0);\n  return (n + (k - 2.0 * n) * 0.5) / FSW;\n}\nstatic double next_event(const double *s)\n{\n  double t = soc_time(s[N_SOC]);\n  if (isr_time(s[N_ISR]) < t) t = isr_time(s[N_ISR]);\n  if (half_time(s[N_HALF]) < t) t = half_time(s[N_HALF]);\n  if (s[EDGE] < t) t = s[EDGE];\n  if (s[ON_A] < t) t = s[ON_A];\n  if (s[ON_B] < t) t = s[ON_B];\n  return t;\n}\nstatic void run_events(double *s, double t, double vout, int closed)\n{\n  int request;\n  if (at_time(soc_time(s[N_SOC]), t)) {\n    double command = soc_time(s[N_SOC]) >= 2.5e-3 * (1.0 - 1e-12) ? 0.45 : D0;\n    s[SAMPLE] = closed ? vout : command;\n    s[N_SOC] += 1;\n  }\n  if (at_time(isr_time(s[N_ISR]), t)) {\n    if (closed) {\n      double error = VREF - s[SAMPLE];\n      double increment = KI * error * TSW;\n      double integral = s[INTEGRAL] + increment;\n      double out = KP * error + integral;\n      if (!((out > OUT_MAX && increment > 0) || (out < OUT_MIN && increment < 0)))\n        s[INTEGRAL] = integral;\n      s[SHADOW] = out < OUT_MIN ? OUT_MIN : (out > OUT_MAX ? OUT_MAX : out);\n    } else {\n      s[SHADOW] = s[SAMPLE];\n    }\n    s[N_ISR] += 1;\n  }\n  request = (int)s[REQUEST_A];\n  if (at_time(half_time(s[N_HALF]), t)) {\n    double k = s[N_HALF];\n    double n = floor(k / 2.0);\n    int zero = (k - 2.0 * n) == 0.0;\n    double d;\n    s[N_HALF] += 1;\n    if (!zero) s[ACTIVE] = s[SHADOW];\n    d = s[ACTIVE];\n    if (d <= 0.0) { request = 0; s[EDGE] = NEVER; }\n    else if (d >= 1.0) { request = 1; s[EDGE] = NEVER; }\n    else if (zero) { request = 1; s[EDGE] = (n + d / 2.0) / FSW; }\n    else { request = 0; s[EDGE] = (n + 1.0 - d / 2.0) / FSW; }\n  } else if (at_time(s[EDGE], t)) {\n    request = !request;\n    s[EDGE] = NEVER;\n  }\n  if (request != (int)s[REQUEST_A] || s[STARTED] == 0.0) {\n    s[STARTED] = 1.0;\n    s[REQUEST_A] = request;\n    if (request) {\n      s[GATE_B] = 0.0; s[ON_B] = NEVER;\n      if (s[GATE_A] == 0.0) s[ON_A] = t + DEAD;\n    } else {\n      s[GATE_A] = 0.0; s[ON_A] = NEVER;\n      if (s[GATE_B] == 0.0) s[ON_B] = t + DEAD;\n    }\n  }\n  if (at_time(s[ON_A], t)) { s[ON_A] = NEVER; s[GATE_A] = s[REQUEST_A] != 0.0; }\n  if (at_time(s[ON_B], t)) { s[ON_B] = NEVER; s[GATE_B] = s[REQUEST_A] == 0.0; }\n}\n"
+        Show off
+      }
+      Parameter {
+        Variable "StartFcn"
+        Value "int i;\nfor (i = 0; i < NSTATE; i++) DiscState(i) = 0.0;\nDiscState(INTEGRAL) = D0;\nDiscState(SHADOW) = D0;\nDiscState(ACTIVE) = D0;\nDiscState(EDGE) = NEVER;\nDiscState(ON_A) = NEVER;\nDiscState(ON_B) = NEVER;"
+        Show off
+      }
+      Parameter {
+        Variable "OutputFcn"
+        Value "double s[NSTATE];\nint i;\nfor (i = 0; i < NSTATE; i++) s[i] = DiscState(i);\nif (at_time(next_event(s), CurrentTime))\n  run_events(s, CurrentTime, InputSignal(0, 0), CLOSED_LOOP);\nOutputSignal(0, 0) = s[GATE_A];\nOutputSignal(0, 1) = s[GATE_B];\nOutputSignal(0, 2) = s[ACTIVE];\nOutputSignal(0, 3) = s[SHADOW];\nNextSampleHit = next_event(s);"
+        Show off
+      }
+      Parameter {
+        Variable "UpdateFcn"
+        Value "double s[NSTATE];\nint i;\nfor (i = 0; i < NSTATE; i++) s[i] = DiscState(i);\nif (at_time(next_event(s), CurrentTime))\n  run_events(s, CurrentTime, InputSignal(0, 0), CLOSED_LOOP);\nfor (i = 0; i < NSTATE; i++) DiscState(i) = s[i];"
+        Show off
+      }
+      Parameter {
+        Variable "DerivativeFcn"
+        Value ""
+        Show off
+      }
+      Parameter {
+        Variable "TerminateFcn"
+        Value ""
+        Show off
+      }
+      Parameter {
+        Variable "StoreCustomStateFcn"
+        Value ""
+        Show off
+      }
+      Parameter {
+        Variable "RestoreCustomStateFcn"
+        Value ""
+        Show off
+      }
+    }
+    Component {
+      Type SignalDemux
+      Name "Demux"
+      Show on
+      Position [380, 320]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Width"
+        Value "4"
+        Show off
+      }
+    }
+    Component {
+      Type Output
+      Name "v_out"
+      Show on
+      Position [640, 40]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Index"
+        Value "1"
+        Show off
+      }
+    }
+    Component {
+      Type Output
+      Name "i_l"
+      Show on
+      Position [640, 80]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Index"
+        Value "2"
+        Show off
+      }
+    }
+    Component {
+      Type Output
+      Name "i_load"
+      Show on
+      Position [640, 120]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Index"
+        Value "3"
+        Show off
+      }
+    }
+    Component {
+      Type Output
+      Name "gate_a"
+      Show on
+      Position [640, 160]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Index"
+        Value "4"
+        Show off
+      }
+    }
+    Component {
+      Type Output
+      Name "gate_b"
+      Show on
+      Position [640, 200]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Index"
+        Value "5"
+        Show off
+      }
+    }
+    Component {
+      Type Output
+      Name "duty"
+      Show on
+      Position [640, 240]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Index"
+        Value "6"
+        Show off
+      }
+    }
+    Component {
+      Type Output
+      Name "shadow"
+      Show on
+      Position [640, 280]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Index"
+        Value "7"
+        Show off
+      }
+    }
+    Connection {
+      Type Wire
+      SrcComponent "V_dc"
+      SrcTerminal 1
+      Branch {
+        DstComponent "FETD1"
+        DstTerminal 1
+      }
+    }
+    Connection {
+      Type Wire
+      SrcComponent "FETD1"
+      SrcTerminal 2
+      Branch {
+        DstComponent "FETD2"
+        DstTerminal 1
+      }
+      Branch {
+        DstComponent "L1"
+        DstTerminal 1
+      }
+    }
+    Connection {
+      Type Wire
+      SrcComponent "L1"
+      SrcTerminal 2
+      Branch {
+        DstComponent "Rl"
+        DstTerminal 1
+      }
+    }
+    Connection {
+      Type Wire
+      SrcComponent "Rl"
+      SrcTerminal 2
+      Branch {
+        DstComponent "Am1"
+        DstTerminal 1
+      }
+    }
+    Connection {
+      Type Wire
+      SrcComponent "Am1"
+      SrcTerminal 2
+      Branch {
+        DstComponent "Cout"
+        DstTerminal 1
+      }
+      Branch {
+        DstComponent "AmLoad"
+        DstTerminal 1
+      }
+      Branch {
+        DstComponent "Vm1"
+        DstTerminal 1
+      }
+    }
+    Connection {
+      Type Wire
+      SrcComponent "Cout"
+      SrcTerminal 2
+      Branch {
+        DstComponent "Rc_esr"
+        DstTerminal 1
+      }
+    }
+    Connection {
+      Type Wire
+      SrcComponent "AmLoad"
+      SrcTerminal 2
+      Branch {
+        DstComponent "FixedLoad"
+        DstTerminal 1
+      }
+      Branch {
+        DstComponent "S1"
+        DstTerminal 2
+      }
+    }
+    Connection {
+      Type Wire
+      SrcComponent "S1"
+      SrcTerminal 1
+      Branch {
+        DstComponent "SwitchedLoad"
+        DstTerminal 1
+      }
+    }
+    Connection {
+      Type Wire
+      SrcComponent "G"
+      SrcTerminal 1
+      Branch {
+        DstComponent "V_dc"
+        DstTerminal 2
+      }
+      Branch {
+        DstComponent "FETD2"
+        DstTerminal 2
+      }
+      Branch {
+        DstComponent "Rc_esr"
+        DstTerminal 2
+      }
+      Branch {
+        DstComponent "FixedLoad"
+        DstTerminal 2
+      }
+      Branch {
+        DstComponent "SwitchedLoad"
+        DstTerminal 2
+      }
+      Branch {
+        DstComponent "Vm1"
+        DstTerminal 2
+      }
+    }
+    Connection {
+      Type Signal
+      SrcComponent "LoadPulse"
+      SrcTerminal 1
+      DstComponent "S1"
+      DstTerminal 3
+    }
+    Connection {
+      Type Signal
+      SrcComponent "Vm1"
+      SrcTerminal 3
+      Branch {
+        DstComponent "DPWM"
+        DstTerminal 1
+      }
+      Branch {
+        DstComponent "v_out"
+        DstTerminal 1
+      }
+    }
+    Connection {
+      Type Signal
+      SrcComponent "DPWM"
+      SrcTerminal 2
+      DstComponent "Demux"
+      DstTerminal 1
+    }
+    Connection {
+      Type Signal
+      SrcComponent "Demux"
+      SrcTerminal 2
+      Branch {
+        DstComponent "FETD1"
+        DstTerminal 3
+      }
+      Branch {
+        DstComponent "gate_a"
+        DstTerminal 1
+      }
+    }
+    Connection {
+      Type Signal
+      SrcComponent "Demux"
+      SrcTerminal 3
+      Branch {
+        DstComponent "FETD2"
+        DstTerminal 3
+      }
+      Branch {
+        DstComponent "gate_b"
+        DstTerminal 1
+      }
+    }
+    Connection {
+      Type Signal
+      SrcComponent "Am1"
+      SrcTerminal 3
+      DstComponent "i_l"
+      DstTerminal 1
+    }
+    Connection {
+      Type Signal
+      SrcComponent "AmLoad"
+      SrcTerminal 3
+      DstComponent "i_load"
+      DstTerminal 1
+    }
+    Connection {
+      Type Signal
+      SrcComponent "Demux"
+      SrcTerminal 4
+      DstComponent "duty"
+      DstTerminal 1
+    }
+    Connection {
+      Type Signal
+      SrcComponent "Demux"
+      SrcTerminal 5
+      DstComponent "shadow"
+      DstTerminal 1
+    }
+  }
+}
