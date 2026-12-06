@@ -817,3 +817,42 @@ fn example_saves_and_reopens_identically() {
     assert_eq!(error.target_id.as_deref(), Some("version"));
     assert!(error.message.contains("unsupported circuit version: 7"));
 }
+
+// An ISR one ulp before the next SOC cannot be ordered before that SOC, so
+// it would read the next sample and apply it a period early. Both methods
+// reject it with the PWM ID; 32 ulp is resolved and loads one period later.
+#[test]
+fn isr_at_the_next_soc_within_resolution_is_diagnosed() {
+    let period = 1.0 / DYADIC_F;
+    let ulp = period - period.next_down();
+    for method in ["trapezoidal", "backwardEuler"] {
+        let circuit = |delay: f64| {
+            let timer = Timer {
+                delay,
+                dead: period / 16.0,
+                ..Timer::new(DYADIC_F)
+            };
+            let mut value = leg(
+                timer,
+                step_command(period / 4.0, 0.0, 1.0),
+                period / 32.0,
+                3.0 * period,
+            );
+            value["simulation"]["integrationMethod"] = json!(method);
+            value
+        };
+        let (id, text) = diagnostic(&circuit(period.next_down()));
+        assert_eq!(id.as_deref(), Some("DPWM1"), "{method}: {text}");
+        assert!(text.contains("next SOC"), "{method}: {text}");
+
+        let wave = run(&circuit(period - 64.0 * ulp));
+        let (load, row) = first_at(&wave, "DPWM1_duty", 1.0);
+        assert_eq!(load, 2.0 * period, "{method}");
+        assert_eq!(row[column(&wave, "DPWM1_loadTick")], 4.0);
+        let (on, _) = first_at(&wave, "DPWM1_gateA", 1.0);
+        assert!(
+            (on - (2.0 * period + period / 16.0)).abs() <= EDGE_LIMIT,
+            "{method}: {on}"
+        );
+    }
+}

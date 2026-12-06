@@ -161,16 +161,27 @@ impl DigitalPwm {
             Error::invalid(id, format!("{what} is below clock resolution at {time} s"))
         };
         if due(s.soc_time(self.next_soc)) {
-            self.ticks[0] = Some(self.next_soc);
+            let soc = self.next_soc;
+            self.ticks[0] = Some(soc);
             self.next_soc += 1;
-            if s.isr_delay > 0.0
-                && same_clock_time(s.soc_time(self.next_soc - 1), s.isr_time(self.next_soc - 1))
-            {
+            if s.isr_delay > 0.0 && same_clock_time(s.soc_time(soc), s.isr_time(soc)) {
                 return Err(tie("isrDelay_s"));
             }
         }
         if due(s.isr_time(self.next_isr)) {
-            self.ticks[1] = Some(self.next_isr);
+            let isr = self.next_isr;
+            // An ISR merged with the next SOC would read that SOC's sample.
+            let next = s.soc_time(isr + 1);
+            if same_clock_time(s.isr_time(isr), next) {
+                return Err(Error::invalid(
+                    id,
+                    format!(
+                        "ISR {isr} and the next SOC at {next} s are within clock \
+                         resolution; reduce isrDelay_s"
+                    ),
+                ));
+            }
+            self.ticks[1] = Some(isr);
             self.next_isr += 1;
         }
         let mut request = self.request_a;
