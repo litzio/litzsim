@@ -862,14 +862,15 @@ fn isr_at_the_next_soc_within_resolution_is_diagnosed() {
 
 // A grid point or the stop time between ISR k and SOC k+1 can merge both
 // into one accepted boundary although their nominal times are resolved.
-// Processing SOC k+1 first would hand its sample to ISR k, so the boundary
-// is diagnosed before any load or gate. The same holds for an ISR nominally
-// after the load it would precede.
+// ISR k reads only the sample of SOC k, so the boundary is diagnosed before
+// any load or gate (rule 3). An ISR later than a load beyond resolution but
+// merged with it by the grid would hand the load a later value (rule 2).
 #[test]
 fn events_processed_out_of_nominal_order_are_diagnosed() {
     let period = 1.0 / DYADIC_F;
     let u = period.next_up() - period;
     let half = period / 2.0;
+    let v = half.next_up() - half;
     let zero = |delay: f64, step: f64, stop: f64| {
         let timer = Timer {
             delay,
@@ -895,12 +896,12 @@ fn events_processed_out_of_nominal_order_are_diagnosed() {
     };
     let late_isr = {
         let timer = Timer {
-            delay: half.next_up(),
+            delay: half + 12.0 * v,
             load: "prd",
             dead: period / 16.0,
             ..Timer::new(DYADIC_F)
         };
-        leg(timer, constant(0.5), period / 32.0, 2.0 * period)
+        leg(timer, constant(0.5), (half + 6.0 * v) / 16.0, 2.0 * period)
     };
     let mut mismatches = Vec::new();
     for method in ["trapezoidal", "backwardEuler"] {
@@ -934,18 +935,81 @@ fn events_processed_out_of_nominal_order_are_diagnosed() {
             };
             mismatches.push(format!("{method} {case}: {outcome}"));
         }
-        // One ulp early completes before the PRD load and applies there.
-        let timer = Timer {
-            delay: half.next_down(),
-            load: "prd",
-            dead: period / 16.0,
-            initial: 0.25,
-            ..Timer::new(DYADIC_F)
-        };
-        let mut value = leg(timer, constant(0.5), period / 32.0, 2.0 * period);
-        value["simulation"]["integrationMethod"] = json!(method);
-        let (load, row) = first_at(&run(&value), "DPWM1_duty", 0.5);
-        assert_eq!((load, row[0]), (half, half), "{method}");
     }
     assert!(mismatches.is_empty(), "{mismatches:#?}");
+}
+
+// An ISR one ulp before or after a PRD load ties with it within clock
+// resolution, so the kind order (ISR before load) applies it at that PRD.
+#[test]
+fn isr_tied_with_a_load_within_resolution_loads_there() {
+    let period = 1.0 / DYADIC_F;
+    let half = period / 2.0;
+    for method in ["trapezoidal", "backwardEuler"] {
+        for delay in [half.next_down(), half.next_up()] {
+            let timer = Timer {
+                delay,
+                load: "prd",
+                dead: period / 16.0,
+                initial: 0.25,
+                ..Timer::new(DYADIC_F)
+            };
+            let mut value = leg(timer, constant(0.5), period / 32.0, 2.0 * period);
+            value["simulation"]["integrationMethod"] = json!(method);
+            let wave = run(&value);
+            let (load, row) = first_at(&wave, "DPWM1_duty", 0.5);
+            assert_eq!(load, half, "{method} {delay}");
+            assert_eq!(
+                row[column(&wave, "DPWM1_loadTick")],
+                1.0,
+                "{method} {delay}"
+            );
+            assert_eq!(row[column(&wave, "DPWM1_isrTick")], 0.0, "{method} {delay}");
+        }
+    }
+}
+
+// At 250 kHz an ISR delay of T/2 computes within a few ulp of each PRD, on
+// either side. Every period loads the sample of its own SOC at that PRD.
+#[test]
+fn isr_at_half_period_loads_at_every_prd() {
+    let periods = 2_500;
+    for method in ["trapezoidal", "backwardEuler"] {
+        let timer = Timer {
+            delay: T / 2.0,
+            load: "prd",
+            dead: 20e-9,
+            ..Timer::new(F)
+        };
+        let command = json!({"type": "ramp", "parameters": {"startTime_s": 0.0, "slope_per_s": 50.0, "finalValue": 1.0}});
+        let mut value = leg(timer, command, 1e-7, f64::from(periods) * T);
+        value["simulation"]["integrationMethod"] = json!(method);
+        let wave = run(&value);
+        let [load, isr, duty, sample] =
+            ["DPWM1_loadTick", "DPWM1_isrTick", "DPWM1_duty", "ZOH_out"]
+                .map(|name| column(&wave, name));
+        let mut previous = -1.0;
+        let mut loads = 0;
+        let mut last_duty = -1.0;
+        for row in wave.rows() {
+            if row[load] == previous {
+                continue;
+            }
+            previous = row[load];
+            let half = row[load];
+            assert_eq!(half, f64::from(2 * loads + 1), "{method} at {}", row[0]);
+            let expected = half / 2.0 * T;
+            assert!(
+                (row[0] - expected).abs() <= EDGE_LIMIT,
+                "{method} load {half} at {}",
+                row[0]
+            );
+            assert_eq!(row[isr], (half - 1.0) / 2.0, "{method} load {half}");
+            assert_eq!(row[duty], row[sample], "{method} load {half}");
+            assert!(row[duty] > last_duty, "{method} load {half}");
+            last_duty = row[duty];
+            loads += 1;
+        }
+        assert_eq!(loads, periods, "{method}");
+    }
 }

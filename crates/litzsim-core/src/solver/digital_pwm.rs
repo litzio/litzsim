@@ -161,18 +161,20 @@ impl DigitalPwm {
             Error::invalid(id, format!("{what} is below clock resolution at {time} s"))
         };
         // SOC, ISR and the half-period boundary run in this kind order at one
-        // accepted boundary. Their nominal times must not decrease in that
-        // order: otherwise SOC k+1 could overwrite the sample of ISR k, or a
+        // accepted boundary. Nominal times tied within clock resolution follow
+        // that order; outside resolution they must not decrease in it, or a
         // load could precede the ISR it should wait for.
         let mut previous: Option<(&str, u64, f64)> = None;
         let mut in_order = |kind: &'static str, index: u64, at: f64| match previous {
-            Some((earlier, number, before)) if before > at => Err(Error::invalid(
-                id,
-                format!(
-                    "{kind} {index} at {at} s would follow {earlier} {number} at {before} s \
+            Some((earlier, number, before)) if before > at && !same_clock_time(before, at) => {
+                Err(Error::invalid(
+                    id,
+                    format!(
+                        "{kind} {index} at {at} s would follow {earlier} {number} at {before} s \
                      in one accepted boundary at {time} s; their order is below clock resolution"
-                ),
-            )),
+                    ),
+                ))
+            }
             _ => {
                 previous = Some((kind, index, at));
                 Ok(())
@@ -189,6 +191,20 @@ impl DigitalPwm {
         }
         if due(s.isr_time(self.next_isr)) {
             let isr = self.next_isr;
+            // An ISR reads only the sample of the SOC that scheduled it, so
+            // SOC k+1 must not be processed with ISR k even when they tie.
+            if self.next_soc > isr + 1 {
+                return Err(Error::invalid(
+                    id,
+                    format!(
+                        "ISR {isr} at {} s would read SOC {} at {} s in one accepted \
+                         boundary at {time} s; an ISR reads only the SOC that scheduled it",
+                        s.isr_time(isr),
+                        isr + 1,
+                        s.soc_time(isr + 1)
+                    ),
+                ));
+            }
             in_order("ISR", isr, s.isr_time(isr))?;
             self.ticks[1] = Some(isr);
             self.next_isr += 1;
