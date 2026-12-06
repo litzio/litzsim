@@ -228,6 +228,16 @@ impl Target {
     }
 }
 
+/// Direction in which a terminal's lead leaves its symbol. A terminal off both
+/// axes of the symbol has its lead along the symbol's x axis.
+fn lead_direction(symbol: &Symbol<'_>, pin: Point) -> Point {
+    let mut direction = [pin[0] - symbol.center[0], pin[1] - symbol.center[1]];
+    if direction[0] != 0 && direction[1] != 0 {
+        direction[usize::from(symbol.rotation % 180 == 0)] = 0;
+    }
+    direction
+}
+
 struct Obstacle<'a> {
     target: Target,
     bounds: Rect,

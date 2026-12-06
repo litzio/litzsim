@@ -12,9 +12,9 @@ import {
   addPlotSignal, applyToAll, autoRange, axisUnits, defaultRun, formatValue, keepSignals, keepView, niceStep, panRange, readTimeAxis, ticks, toggleSignalAxis,
   plotRanges, resetPlotRanges, tickLabels, timeAxisProblem, zoomAxis, zoomRange,
 } from "./plot.js";
-import { CATEGORIES, DUTY_UPDATE_LABELS, PARTS, RECORDING_LABELS, ROTATE_SHORTCUT, libraryCategories, partLabel, shortcutOf } from "./parts.js";
+import { CATEGORIES, CHOICES, DUTY_UPDATE_LABELS, PARAMETERS, PARTS, RECORDING_LABELS, ROTATE_SHORTCUT, libraryCategories, partLabel, shortcutOf } from "./parts.js";
 import {
-  SAMPLING_POSITIONS, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, deleteSelection, diskChange, editorNotices, errorNotice, failureText,
+  DIGITAL_CLOCK_MODES, SAMPLING_POSITIONS, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, deleteSelection, digitalPwmChoices, diskChange, editorNotices, errorNotice, failureText,
   inheritedClockText, initialClock, integrationStepText, isDirty, isDiskDirty, nearestPair, pasteClipboard, pwmChoices, renameOps,
   renameProblem, renamedIds, runBlockReason, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice,
   sumParameterOps, undoRenamed, wireStyle,
@@ -549,10 +549,11 @@ test("the control library, recording and wire styles follow the core layout", as
   const control = categories.find(group => group.id === "control");
   assert.equal(control.label, "제어");
   assert.deepEqual(control.parts.map(part => [part.type, part.key]), [
-    ["pwm", "P"], ["voltageSensor", undefined], ["currentSensor", undefined], ["constant", undefined],
-    ["step", undefined], ["ramp", undefined], ["sum", undefined], ["multiply", undefined], ["gain", undefined], ["sampler", undefined], ["limiter", undefined],
-    ["integrator", undefined], ["pi", undefined], ["carrier", undefined], ["comparator", undefined], ["dutyPwm", undefined],
+    ["pwm", "P"], ["dutyPwm", undefined], ["digitalPwm", undefined], ["voltageSensor", undefined], ["currentSensor", undefined],
+    ["constant", undefined], ["step", undefined], ["ramp", undefined], ["sum", undefined], ["multiply", undefined], ["gain", undefined],
+    ["sampler", undefined], ["limiter", undefined], ["integrator", undefined], ["pi", undefined], ["carrier", undefined], ["comparator", undefined],
   ]);
+  assert.equal(partLabel("digitalPwm"), "디지털 PWM");
   assert.ok(categories.find(group => group.id === "switches").parts.some(part => part.type === "timedSwitch"));
   const future = libraryCategories({ controlKinds: ["futureBlock"] }).find(group => group.id === "control").parts.at(-1);
   assert.deepEqual(future, { type: "futureBlock", label: "futureBlock" });
@@ -1043,4 +1044,32 @@ test("notifications: a new error replaces the card, a run warns and fails once, 
   assert.deepEqual(editorNotices(null, { runId: "r2", state: "running" }, warning), []);
   assert.deepEqual(editorNotices(null, null, null), []);
   assert.ok(editorNotices(first, failed, warning).every(card => card.id && card.message));
+});
+
+test("a digital PWM offers its SOC to samplers and its ISR to PI blocks, and names its text choices", async () => {
+  const opened = await call("inspect", { file: `${root}examples/digital-pwm-buck.litzsim` });
+  const layout = await call("layout", { document: opened.document });
+  const { parts } = opened.document;
+  assert.deepEqual(digitalPwmChoices(parts), [{ value: "DPWM1", label: "DPWM1" }]);
+  assert.deepEqual(pwmChoices(parts).map(choice => choice.value), ["LOAD"]);
+  const values = (id, ...flags) => clockOptions(clockProperty(parts[id], layout.inheritedClocks?.[id]), ...flags).map(option => option.value);
+  assert.deepEqual(values("ZOH_V", true, true), ["fixed", "pwm", "pwmSoc"]);
+  assert.deepEqual(values("PI_V", true, true), ["default", "pwm", "fixed", "pwmIsr"]);
+  assert.deepEqual(values("PI_V", true), ["default", "pwm", "fixed"]);
+  const ramp = { type: "ramp", parameters: {} };
+  assert.ok(!clockOptions(clockProperty(ramp), true, true).some(option => DIGITAL_CLOCK_MODES.has(option.value)));
+  // Switching between a carrier PWM and a digital PWM takes a reference of the new kind.
+  assert.deepEqual(initialClock("pwmSoc", { mode: "pwm", pwm: "LOAD", position: 0 }, "DPWM1"), { mode: "pwmSoc", pwm: "DPWM1" });
+  assert.deepEqual(initialClock("pwm", parts.ZOH_V.parameters.soc, "LOAD"), { mode: "pwm", pwm: "LOAD", position: 0 });
+  assert.deepEqual(initialClock("pwmIsr", parts.PI_V.parameters.sampleClock, "OTHER"), parts.PI_V.parameters.sampleClock);
+  assert.equal(inheritedClockText({ state: "sampled", clock: parts.ZOH_V.parameters.soc }), "현재: DPWM1 SOC");
+  const symbol = layout.symbols.find(symbol => symbol.id === "DPWM1");
+  for (const [name, options] of symbol.choices) {
+    assert.ok(CHOICES[name][0], name);
+    assert.deepEqual(Object.keys(CHOICES[name][1]), options);
+  }
+  for (const name of Object.keys(parts.DPWM1.parameters).filter(name => !CHOICES[name])) assert.ok(PARAMETERS[name], name);
+  const edited = await apply({ document: opened.document, revision: opened.revision },
+    [{ op: "setParameter", id: "DPWM1", key: "shadowLoad", value: "both" }]);
+  assert.equal(edited.document.parts.DPWM1.parameters.shadowLoad, "both");
 });

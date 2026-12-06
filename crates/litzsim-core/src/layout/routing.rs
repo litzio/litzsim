@@ -1,6 +1,6 @@
 use super::{
     GRID_PITCH, Issue, JUMP_RADIUS, Jump, Junction, Layout, Obstacle, Pin, Point, Rect, Segment,
-    Target, add, scene,
+    Target, add, lead_direction, scene,
 };
 use crate::circuit::Document;
 use std::cmp::Reverse;
@@ -25,7 +25,8 @@ impl Axis {
 type Tree = BTreeMap<Point, Vec<Point>>;
 type GridPins<'a> = BTreeMap<Point, Vec<(&'a str, &'a Pin<'a>)>>;
 type State = (Point, Option<Axis>);
-type Cost = (usize, i64);
+// Bends including terminals met across their leads, wire turns, then length.
+type Cost = (usize, usize, i64);
 
 // Search a grid of representative rows and columns rather than stepping over
 // every empty cell between distant terminals. The steps still follow the grid.
@@ -82,6 +83,8 @@ struct Board<'a, 'b> {
     obstacles: &'b [Obstacle<'a>],
     pins: GridPins<'b>,
     bends: BTreeMap<Point, BTreeSet<&'a str>>,
+    // Lead axes of the terminals at each point.
+    leads: BTreeMap<Point, Vec<Axis>>,
     wires: BTreeMap<Point, Occupied<'a>>,
 }
 
@@ -97,7 +100,7 @@ fn estimate((point, previous_axis): State, goal: Point) -> Cost {
         (false, true) => usize::from(previous_axis == Some(Axis::Horizontal)),
         (false, false) => 0,
     };
-    (turns, distance(point, goal))
+    (turns, turns, distance(point, goal))
 }
 
 impl Board<'_, '_> {
@@ -106,6 +109,7 @@ impl Board<'_, '_> {
         net: &str,
         start: Point,
         incoming_axis: Option<Axis>,
+        lead: Option<Axis>,
         goals: &BTreeSet<Point>,
         avoid: &BTreeSet<Point>,
     ) -> Option<Vec<Point>> {
@@ -115,15 +119,23 @@ impl Board<'_, '_> {
         {
             return None;
         }
-        let lower_bound = |state| {
+        let lower_bound = |state: State| {
             goals
                 .iter()
-                .map(|&goal| estimate(state, goal))
+                .map(|&goal| {
+                    let (bends, turns, length) = estimate(state, goal);
+                    // A straight run can only arrive along its own axis.
+                    let arrival = (state.0 != goal
+                        && (state.0[0] == goal[0] || state.0[1] == goal[1]))
+                        .then(|| Axis::between(state.0, goal));
+                    let across = arrival.is_some_and(|axis| self.across_lead(goal, axis));
+                    (bends + usize::from(across), turns, length)
+                })
                 .min()
                 .unwrap()
         };
         let initial = (start, incoming_axis);
-        let start_cost: Cost = (0, 0);
+        let start_cost: Cost = (0, 0, 0);
         let mut best = HashMap::from([(initial, (start_cost, None))]);
         let mut queue = BinaryHeap::new();
         let mut sequence = 0;
@@ -137,7 +149,7 @@ impl Board<'_, '_> {
         )));
 
         // Keep a heavily obstructed edit from searching the full Cartesian grid.
-        const MAX_EXPANDED: usize = 4096;
+        const MAX_EXPANDED: usize = 16384;
         let mut expanded = 0;
         while let Some(Reverse((_, _, _, cost, state @ (point, previous_axis)))) = queue.pop() {
             if best[&state].0 != cost {
@@ -169,7 +181,15 @@ impl Board<'_, '_> {
                 }
                 let next_state = (next, Some(axis));
                 let turn = usize::from(previous_axis.is_some_and(|prev| prev != axis));
-                let next_cost = (cost.0 + turn, cost.1 + distance(point, next));
+                // Leaving or meeting a terminal across its lead looks like a
+                // bend at the terminal.
+                let across = usize::from(point == start && lead.is_some_and(|lead| lead != axis))
+                    + usize::from(goal && self.across_lead(next, axis));
+                let next_cost = (
+                    cost.0 + turn + across,
+                    cost.1 + turn,
+                    cost.2 + distance(point, next),
+                );
                 if best
                     .get(&next_state)
                     .is_some_and(|(old, _)| *old <= next_cost)
@@ -180,7 +200,11 @@ impl Board<'_, '_> {
                 let bound = lower_bound(next_state);
                 sequence += 1;
                 queue.push(Reverse((
-                    (next_cost.0 + bound.0, next_cost.1 + bound.1),
+                    (
+                        next_cost.0 + bound.0,
+                        next_cost.1 + bound.1,
+                        next_cost.2 + bound.2,
+                    ),
                     bound,
                     sequence,
                     next_cost,
@@ -189,6 +213,12 @@ impl Board<'_, '_> {
             }
         }
         None
+    }
+
+    fn across_lead(&self, point: Point, axis: Axis) -> bool {
+        self.leads
+            .get(&point)
+            .is_some_and(|leads| !leads.contains(&axis))
     }
 
     fn allows_node(&self, net: &str, point: Point, endpoint: bool) -> bool {
@@ -252,6 +282,7 @@ impl Board<'_, '_> {
         &self,
         net: &str,
         start: Point,
+        lead: Option<Axis>,
         waypoints: &[Point],
         goals: &BTreeSet<Point>,
         tree: &Tree,
@@ -267,6 +298,7 @@ impl Board<'_, '_> {
         let mut path = vec![start];
         let mut avoid: BTreeSet<_> = tree.keys().copied().collect();
         let mut incoming_axis = None;
+        let mut lead = lead;
         for (i, &waypoint) in waypoints.iter().enumerate() {
             let previous = *path.last().unwrap();
             if waypoint == previous {
@@ -280,6 +312,7 @@ impl Board<'_, '_> {
                 net,
                 previous,
                 incoming_axis,
+                lead.take(),
                 &BTreeSet::from([waypoint]),
                 &avoid,
             )?;
@@ -292,7 +325,8 @@ impl Board<'_, '_> {
             .filter(|goal| !path[..path.len() - 1].contains(goal))
             .copied()
             .collect();
-        let leg = self.path(net, *path.last().unwrap(), incoming_axis, &goals, &avoid)?;
+        let last = *path.last().unwrap();
+        let leg = self.path(net, last, incoming_axis, lead, &goals, &avoid)?;
         path.extend(leg.into_iter().skip(1));
         Some(path)
     }
@@ -305,6 +339,7 @@ pub(super) fn route<'a>(
 ) {
     let Layout {
         pins,
+        symbols,
         segments,
         junctions,
         jumps,
@@ -329,6 +364,19 @@ pub(super) fn route<'a>(
         }
     }
 
+    // A net label's terminal is on the flat end of its tag, not on a lead.
+    let leads: BTreeMap<&str, Axis> = symbols
+        .iter()
+        .filter(|symbol| symbol.kind != "label")
+        .flat_map(|symbol| {
+            pins.iter()
+                .filter(move |(_, pin)| pin.part_id == symbol.id)
+                .map(move |(id, pin)| {
+                    let direction = lead_direction(symbol, pin.at);
+                    (id.as_str(), Axis::between([0, 0], direction))
+                })
+        })
+        .collect();
     let mut bends: BTreeMap<Point, BTreeSet<&str>> = BTreeMap::new();
     for (net, terminals) in document.layout_nets() {
         for terminal in terminals.iter().filter(|_| terminals.len() > 1) {
@@ -337,11 +385,16 @@ pub(super) fn route<'a>(
             }
         }
     }
+    let mut lead_points: BTreeMap<Point, Vec<Axis>> = BTreeMap::new();
+    for (&id, &axis) in &leads {
+        lead_points.entry(pins[id].at).or_default().push(axis);
+    }
     let mut board = Board {
         grid: Grid::new(grid_pins.keys().chain(bends.keys()).copied(), obstacles),
         obstacles,
         pins: grid_pins,
         bends,
+        leads: lead_points,
         wires: BTreeMap::new(),
     };
 
@@ -375,7 +428,8 @@ pub(super) fn route<'a>(
                 .into_iter()
                 .chain(root_bend.filter(|_| !connected))
                 .collect();
-            if let Some(path) = board.branch(net, start, &required, &goals, &tree) {
+            let lead = leads.get(id.as_str()).copied();
+            if let Some(path) = board.branch(net, start, lead, &required, &goals, &tree) {
                 for edge in path.windows(2) {
                     let (a, b) = (edge[0], edge[1]);
                     tree.entry(a).or_default().push(b);
@@ -518,10 +572,11 @@ mod tests {
             obstacles: &[],
             pins: BTreeMap::new(),
             bends: BTreeMap::new(),
+            leads: BTreeMap::new(),
             wires: BTreeMap::new(),
         };
         let path = board
-            .path("net", start, None, &goals, &BTreeSet::new())
+            .path("net", start, None, None, &goals, &BTreeSet::new())
             .unwrap();
         assert_eq!(path.last(), Some(&[128, 0]));
         assert!(path.iter().all(|point| point[1] == 0));

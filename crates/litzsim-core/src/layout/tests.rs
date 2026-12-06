@@ -247,6 +247,135 @@ fn buck_probe_routes_its_only_terminal_without_overlapping_labels() {
     assert!(result.issues.is_empty(), "{:?}", result.issues);
 }
 
+/// docs/design-rules.md: the rules every library symbol has to keep.
+#[test]
+fn every_library_symbol_keeps_the_design_rules() {
+    let blank = document(&json!({
+        "version": 8, "parts": {}, "nets": {}, "layout": {},
+        "simulation": {"timeStep_s": 0.001, "stopTime_s": 1}
+    }));
+    let (control, switches) = symbols::library_kinds();
+    let electrical = [
+        "dc",
+        "sine",
+        "ground",
+        "resistor",
+        "variableResistor",
+        "inductor",
+        "idealTransformer",
+        "capacitor",
+        "diode",
+        "nmos",
+        "pwm",
+        "ammeter",
+        "voltmeter",
+        "voltageProbe",
+    ];
+    for kind in electrical.into_iter().chain(control).chain(switches) {
+        let add = Operation::Add {
+            kind: kind.into(),
+            grid: Some([0, 0]),
+        };
+        let placed = apply(&blank, &blank.revision(), &[add]).unwrap().document;
+        let result = layout(&placed);
+        let symbol = &result.symbols[0];
+        assert!(result.issues.is_empty(), "{kind}: {:?}", result.issues);
+        // The body stays inside the 3 x 3 grid cells around its center.
+        let Rect { min, max } = symbol.bounds;
+        assert!(
+            min[0] >= -48 && min[1] >= -48 && max[0] <= 48 && max[1] <= 48,
+            "{kind}: {:?}",
+            symbol.bounds
+        );
+        let pins: Vec<_> = result.pins.values().collect();
+        for pin in &pins {
+            let [x, y] = pin.at;
+            // Terminals are grid points one pitch from the center, on the symbol's edge.
+            assert!(
+                x % GRID_PITCH == 0 && y % GRID_PITCH == 0,
+                "{kind}: {:?}",
+                pin.at
+            );
+            assert!(x.abs().max(y.abs()) == GRID_PITCH, "{kind}: {:?}", pin.at);
+            assert!(
+                x == min[0] || x == max[0] || y == min[1] || y == max[1],
+                "{kind}"
+            );
+            // A lead ends at its terminal, so a wire continues it without a bend.
+            let [dx, dy] = lead_direction(symbol, pin.at);
+            let tip = [pin.at[0] as i32, pin.at[1] as i32];
+            let back = [tip[0] - dx.signum() as i32, tip[1] - dy.signum() as i32];
+            assert!(
+                symbol.strokes.iter().any(|stroke| matches!(stroke,
+                Stroke::Polyline { points } if points.windows(2).any(|edge| {
+                    let on = |at: [i32; 2]| {
+                        let [a, b] = [edge[0], edge[1]];
+                        (b[0] - a[0]) * (at[1] - a[1]) == (b[1] - a[1]) * (at[0] - a[0])
+                            && at[0] >= a[0].min(b[0]) && at[0] <= a[0].max(b[0])
+                            && at[1] >= a[1].min(b[1]) && at[1] <= a[1].max(b[1])
+                    };
+                    on(tip) && on(back)
+                }))),
+                "{kind}: no lead ends at {:?}",
+                pin.at
+            );
+            // Signals flow left to right; a control terminal of a power part sits across its body.
+            let power = pins.iter().any(|pin| pin.signal_direction.is_none());
+            match pin.signal_direction {
+                Some("input") if !power => {
+                    assert!(x < 0 || y != 0, "{kind}: input at {:?}", pin.at)
+                }
+                Some("output") if !power => assert_eq!(x, GRID_PITCH, "{kind}: output"),
+                _ => {}
+            }
+        }
+        // Two terminals never share a grid point.
+        for (i, a) in pins.iter().enumerate() {
+            for b in &pins[i + 1..] {
+                assert_ne!(a.at, b.at, "{kind}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_wire_leaves_and_meets_terminals_along_their_leads() {
+    // A shunt capacitor one row below a series resistor: both corners cost one
+    // turn and the same length, but only one continues the capacitor's lead.
+    let fixture = json!({
+        "version": 8,
+        "parts": {
+            "R1": {"type":"resistor","parameters":{"resistance_ohm":1}},
+            "C1": {"type":"capacitor","parameters":{"capacitance_F":1e-6,"initialVoltage_V":0}},
+            "C2": {"type":"capacitor","parameters":{"capacitance_F":1e-6,"initialVoltage_V":0}}
+        },
+        "nets": {"out": ["R1.n", "C1.p", "C2.p"]},
+        "layout": {"R1":{"x":0,"y":0},"C1":{"x":3,"y":2},"C2":{"x":6,"y":2}},
+        "simulation": {"timeStep_s":0.001,"stopTime_s":1}
+    });
+    let document = document(&fixture);
+    let result = layout(&document);
+    assert!(result.issues.is_empty(), "{:?}", result.issues);
+    check_geometry(&document, &result);
+    let mut wires: Vec<_> = result
+        .segments
+        .iter()
+        .map(|wire| Rect::between(wire.from, wire.to))
+        .map(|wire| [wire.min, wire.max])
+        .collect();
+    wires.sort_unstable();
+    // The rail runs on the resistor's row and each capacitor drops straight from it.
+    assert_eq!(
+        wires,
+        [
+            [[32, 0], [96, 0]],
+            [[96, 0], [96, 32]],
+            [[96, 0], [192, 0]],
+            [[192, 0], [192, 32]],
+        ]
+    );
+}
+
 fn document(value: &Value) -> Document {
     Document::from_bytes(&serde_json::to_vec(value).unwrap()).unwrap()
 }
@@ -612,7 +741,7 @@ fn crossing_has_one_horizontal_jump_and_continuous_vertical_run_in_both_net_orde
     }
 
     let mut buck: Value = serde_json::from_slice(BUCK).unwrap();
-    buck["bends"]["Q1.g"] = json!({"x":5,"y":0});
+    buck["bends"]["Q1.g"] = json!({"x":5,"y":-1});
     let doc = document(&buck);
     let result = layout(&doc);
     assert!(result.issues.is_empty(), "{:?}", result.issues);

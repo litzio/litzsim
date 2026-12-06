@@ -51,6 +51,7 @@ const CONTROL_LABELS = {
   integrator: "적분기",
   pi: "PI 제어기",
   dutyPwm: "듀티 입력 PWM",
+  digitalPwm: "디지털 PWM",
   carrier: "캐리어",
   comparator: "비교기",
   timedSwitch: "시간 스위치",
@@ -100,6 +101,15 @@ export const PARAMETERS = {
   max: ["상한", ""],
   initiallyClosed: ["초기 닫힘 (0/1)", ""],
   switchTime_s: ["스위치 전환 시각", "s"],
+  isrDelay_s: ["ISR 지연", "s"],
+  deadTime_s: ["데드타임", "s"],
+  initialDuty: ["초기 듀티", ""],
+};
+
+/** Names for the text parameters whose allowed values the core lists in a symbol's `choices`. */
+export const CHOICES = {
+  socEvent: ["SOC 시점", { zero: "카운터 0 (ZERO)", prd: "카운터 정점 (PRD)" }],
+  shadowLoad: ["섀도 로드 시점", { zero: "카운터 0 (ZERO)", prd: "카운터 정점 (PRD)", both: "ZERO와 PRD" }],
 };
 
 const PREFIXES = [[1e9, "G"], [1e6, "M"], [1e3, "k"], [1, ""], [1e-3, "m"], [1e-6, "µ"], [1e-9, "n"], [1e-12, "p"]];

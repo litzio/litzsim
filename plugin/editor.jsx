@@ -1,12 +1,12 @@
 import React from "react";
 import {
-  CATEGORIES, DUTY_UPDATE_LABELS, PARTS, PARAMETERS, RECORDING_LABELS, ROTATE_SHORTCUT,
+  CATEGORIES, CHOICES, DUTY_UPDATE_LABELS, PARTS, PARAMETERS, RECORDING_LABELS, ROTATE_SHORTCUT,
   formatSI, libraryCategories, parseSI, partLabel, shortcutOf,
 } from "./parts.js";
 import { Schematic, sheetView, contentBounds } from "./schematic.jsx";
 import { PartTile } from "./part-tile.jsx";
 import {
-  EMPTY_SELECTION, SAMPLING_POSITIONS, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, deleteSelection, diskChange, editorNotices, errorNotice,
+  DIGITAL_CLOCK_MODES, EMPTY_SELECTION, SAMPLING_POSITIONS, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, deleteSelection, digitalPwmChoices, diskChange, editorNotices, errorNotice,
   failureText, inheritedClockText, initialClock, integrationStepText, isDiskDirty, nearestPair, ownsEditingKeys,
   pasteClipboard, pwmChoices, renameOps, renameProblem, renamedIds, runBlockReason, selectInBox, selectedSegmentIndex,
   selectionBox, sourcePreviewRequest, startNotice, sumParameterOps, undoRenamed,
@@ -164,11 +164,13 @@ const SIMULATION = [
 
 function ClockProperties({ ui, property, id, parts, disabled, edit }) {
   const { key, clock, inherited } = property;
-  const choices = pwmChoices(parts);
   const mode = clock?.mode ?? "default";
+  const digital = DIGITAL_CLOCK_MODES.has(mode);
+  const references = { false: pwmChoices(parts), true: digitalPwmChoices(parts) };
+  const choices = references[digital];
   const sampler = key === "soc";
-  const timing = clock?.pwm ? "pwm" : mode;
-  const modes = clockOptions(property, choices.length > 0);
+  const timing = clock?.pwm && !digital ? "pwm" : mode;
+  const modes = clockOptions(property, references.false.length > 0, references.true.length > 0);
   const commit = value => edit(clockParameterOps(id, key, value));
   const clockField = (name, text, unit) => <NumberField key={name} ui={ui} owner={id} name={name}
     text={text} unit={unit} value={clock[name]} disabled={disabled} format={unit ? formatSI : String}
@@ -176,7 +178,7 @@ function ClockProperties({ ui, property, id, parts, disabled, edit }) {
   return <>
     <ui.Select label={sampler ? "샘플링 시점" : "갱신 시점"} value={timing} options={modes} disabled={disabled}
       onValueChange={next => {
-        if (next !== timing) commit(initialClock(next, clock, choices[0]?.value));
+        if (next !== timing) commit(initialClock(next, clock, references[DIGITAL_CLOCK_MODES.has(next)][0]?.value));
       }} />
     {!clock && inherited && <span style={{ ...styles.field, color: inherited.state === "conflict"
       ? "var(--id-color-warning)" : "var(--id-color-text-muted)" }}>
@@ -186,7 +188,7 @@ function ClockProperties({ ui, property, id, parts, disabled, edit }) {
       {clockField("frequency_Hz", "주파수", "Hz")}
       {clockField("phase", "위상 (0–1)")}
     </>}
-    {clock?.pwm && <ui.Select label="기준 PWM" value={clock.pwm} options={choices} disabled={disabled}
+    {clock?.pwm && <ui.Select label={digital ? "기준 디지털 PWM" : "기준 PWM"} value={clock.pwm} options={choices} disabled={disabled}
       onValueChange={pwm => commit({ ...clock, pwm })} />}
     {sampler && timing === "pwm" && <ui.Select label="샘플링 위치" value={mode} options={SAMPLING_POSITIONS} disabled={disabled}
       onValueChange={next => {
@@ -290,6 +292,7 @@ function Properties({ ui, sheet, selectedId, busy, selectPart, edit, rename, edi
   const labelCount = sheet.layout.labelCounts?.[selectedId];
   const clock = clockProperty(part, sheet.layout.inheritedClocks?.[selectedId]);
   const parameters = Object.entries(part.parameters).filter(([name]) => name !== clock?.key);
+  const choices = Object.fromEntries(symbol?.choices ?? []);
   return <>
     <h3 style={{ margin: 0 }}>{partLabel(part.type)}</h3>
     <div style={styles.group}>
@@ -309,6 +312,11 @@ function Properties({ ui, sheet, selectedId, busy, selectPart, edit, rename, edi
           ? <ui.Select key={name} label="파형" value={String(value)} disabled={busy}
             options={[{ value: "0", label: "삼각파" }, { value: "1", label: "상승 톱니파" }]}
             onValueChange={next => edit([{ op: "setParameter", id: selectedId, key: name, value: Number(next) }])} />
+          : choices[name] ? <ui.Select key={name} label={CHOICES[name]?.[0] ?? name} value={value} disabled={busy}
+            options={choices[name].map(option => ({ value: option, label: CHOICES[name]?.[1][option] ?? option }))}
+            onValueChange={next => {
+              if (next !== value) edit([{ op: "setParameter", id: selectedId, key: name, value: next }]);
+            }} />
           : <NumberField key={name} ui={ui} owner={selectedId}
         name={name} text={(PARAMETERS[name] ?? [name])[0]} unit={(PARAMETERS[name] ?? [name, ""])[1]} value={value}
         disabled={busy} onCommit={(key, next) => edit([{ op: "setParameter", id: selectedId, key, value: next }])} />)}
@@ -1156,7 +1164,9 @@ export function Editor({ ui, adapter }) {
     if (!active || (!active.moved && Math.hypot(event.clientX - active.x, event.clientY - active.y) < 5)) return;
     active.moved = true;
     const at = sceneFromClient(event.clientX, event.clientY);
-    setGhost(at ? { at: gridOf(at).map(value => value * GRID), label: partLabel(active.type) } : null);
+    setGhost(at ? {
+      at: gridOf(at).map(value => value * GRID), label: partLabel(active.type), symbol: previews[active.type]?.symbol,
+    } : null);
   }
 
   function onLibraryUp(event) {

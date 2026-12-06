@@ -150,14 +150,22 @@ export function pwmChoices(parts, dutyInputOnly = false) {
     .map(([id]) => ({ value: id, label: id }));
 }
 
+export function digitalPwmChoices(parts) {
+  return Object.entries(parts).filter(([, part]) => part.type === "digitalPwm").map(([id]) => ({ value: id, label: id }));
+}
+
+/** Clock modes that refer to a digital PWM: its SOC for a sampler and its ISR for a PI. */
+export const DIGITAL_CLOCK_MODES = new Set(["pwmSoc", "pwmIsr"]);
+
 const INHERITS_CLOCK = new Set(["pi", "integrator"]);
 const COMMAND_CLOCK = new Set(["step", "ramp"]);
 
 export function clockProperty(part, inherited) {
-  if (part.type === "sampler") return { key: "soc", clock: part.parameters.soc };
+  if (part.type === "sampler") return { key: "soc", type: part.type, clock: part.parameters.soc };
   if (INHERITS_CLOCK.has(part.type) || COMMAND_CLOCK.has(part.type)) {
     return {
       key: "sampleClock",
+      type: part.type,
       clock: part.parameters.sampleClock ?? null,
       inherited: INHERITS_CLOCK.has(part.type) ? inherited ?? { state: "unresolved" } : null,
     };
@@ -171,7 +179,7 @@ export const SAMPLING_POSITIONS = [
   { value: "offCenter", label: "PWM 꺼짐 구간 중앙" },
 ];
 
-export function clockOptions({ key, inherited }, hasPwm) {
+export function clockOptions({ key, type, inherited }, hasPwm, hasDigitalPwm = false) {
   const options = [];
   if (key !== "soc") {
     options.push({ value: "default", label: inherited ? "입력 샘플링을 따름 (기본)" : "매 해석 스텝" });
@@ -180,6 +188,8 @@ export function clockOptions({ key, inherited }, hasPwm) {
   if (key === "soc") options.push(fixed);
   if (hasPwm) options.push({ value: "pwm", label: "PWM 주기에 맞춤" });
   if (key !== "soc") options.push(fixed);
+  if (hasDigitalPwm && key === "soc") options.push({ value: "pwmSoc", label: "디지털 PWM의 SOC" });
+  if (hasDigitalPwm && type === "pi") options.push({ value: "pwmIsr", label: "디지털 PWM의 ISR" });
   return options;
 }
 
@@ -190,7 +200,9 @@ export function clockParameterOps(id, key, value) {
 export function initialClock(mode, current, pwm) {
   if (mode === "default") return null;
   if (mode === "fixed") return { mode, frequency_Hz: 100000, phase: 0 };
-  const reference = current?.pwm ?? pwm;
+  // A digital PWM and a carrier PWM are different references; keep one only within its kind.
+  const sameKind = current && DIGITAL_CLOCK_MODES.has(current.mode) === DIGITAL_CLOCK_MODES.has(mode);
+  const reference = (sameKind ? current.pwm : undefined) ?? pwm;
   return mode === "pwm" ? { mode, pwm: reference, position: current?.position ?? 0 }
     : { mode, pwm: reference };
 }
@@ -208,6 +220,8 @@ function clockDescription(clock) {
     case "pwm": return `${clock.pwm} 위치 ${clock.position}`;
     case "onCenter": return `${clock.pwm} 켜짐 구간 중앙`;
     case "offCenter": return `${clock.pwm} 꺼짐 구간 중앙`;
+    case "pwmSoc": return `${clock.pwm} SOC`;
+    case "pwmIsr": return `${clock.pwm} ISR`;
   }
 }
 
