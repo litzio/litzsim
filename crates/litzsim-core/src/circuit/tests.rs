@@ -29,7 +29,7 @@ fn archived_examples_keep_their_data_and_have_canonical_bytes() {
         assert_eq!(saved, reopened.to_bytes());
         let version_one = std::str::from_utf8(&saved)
             .unwrap()
-            .replacen(r#""version": 7"#, r#""version": 1"#, 1)
+            .replacen(r#""version": 8"#, r#""version": 1"#, 1)
             .replace(",\n    \"integrationMethod\": \"trapezoidal\"", "");
         if !before_mirror.is_empty() {
             assert_eq!(revision(version_one.as_bytes()), before_mirror);
@@ -57,6 +57,10 @@ fn archived_examples_keep_their_data_and_have_canonical_bytes() {
         let error = Document::from_bytes(version_six.as_bytes()).unwrap_err();
         assert_eq!(error.target_id.as_deref(), Some("version"));
         assert!(error.message.contains("unsupported circuit version: 6"));
+        let version_seven = version_one.replacen(r#""version": 1"#, r#""version": 7"#, 1);
+        let error = Document::from_bytes(version_seven.as_bytes()).unwrap_err();
+        assert_eq!(error.target_id.as_deref(), Some("version"));
+        assert!(error.message.contains("unsupported circuit version: 7"));
         let mut source: Value = serde_json::from_slice(bytes).unwrap();
         source["simulation"]["integrationMethod"] = json!("trapezoidal");
         let mut canonical: Value = serde_json::from_slice(&saved).unwrap();
