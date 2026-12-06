@@ -1013,3 +1013,73 @@ fn isr_at_half_period_loads_at_every_prd() {
         assert_eq!(loads, periods, "{method}");
     }
 }
+
+// A request edge scheduled 12 ulp before a PRD load is outside resolution,
+// but a grid point or the stop time between them merges both into one
+// accepted boundary. Replacing the pending edge with the loaded duty would
+// drop the turn-off, so the boundary is diagnosed (rule 2). Separated, A
+// turns off at the edge and back on a dead time after the load. A PRD
+// boundary without a load replaces the edge the same way.
+#[test]
+fn request_edge_merged_with_a_later_load_is_diagnosed() {
+    let period = 1.0 / DYADIC_F;
+    let half = period / 2.0;
+    let v = half.next_up() - half;
+    let circuit = |method: &str, load: &'static str, step: f64, stop: f64| {
+        let timer = Timer {
+            delay: period / 4.0,
+            load,
+            dead: period / 16.0,
+            initial: 1.0 - 12.0 * f64::EPSILON,
+            ..Timer::new(DYADIC_F)
+        };
+        let mut value = leg(timer, constant(1.0), step, stop);
+        value["simulation"]["integrationMethod"] = json!(method);
+        value
+    };
+    let mut mismatches = Vec::new();
+    for method in ["trapezoidal", "backwardEuler"] {
+        for (case, load, step, stop, boundary) in [
+            (
+                "grid",
+                "prd",
+                (half - 6.0 * v) / 16.0,
+                0.75 * period,
+                "load 1",
+            ),
+            ("stop", "prd", period / 32.0, half - 6.0 * v, "load 1"),
+            (
+                "no load",
+                "zero",
+                (half - 6.0 * v) / 16.0,
+                0.75 * period,
+                "PWM half 1",
+            ),
+        ] {
+            let value = circuit(method, load, step, stop);
+            let outcome = match simulate(&document(&value), || false) {
+                Ok(_) => "completed without a diagnostic".to_string(),
+                Err(error)
+                    if error.target_id.as_deref() == Some("DPWM1")
+                        && error.message.contains("gate request")
+                        && error.message.contains(boundary) =>
+                {
+                    continue;
+                }
+                Err(error) => error.message,
+            };
+            mismatches.push(format!("{method} {case}: {outcome}"));
+        }
+        let stop = 0.75 * period;
+        let wave = run(&circuit(method, "prd", period / 32.0, stop));
+        assert_edges(
+            &observed_edges(&wave, stop),
+            &[
+                (period / 16.0, 0, 1.0),
+                (half - 12.0 * v, 0, 0.0),
+                (half + period / 16.0, 0, 1.0),
+            ],
+        );
+    }
+    assert!(mismatches.is_empty(), "{mismatches:#?}");
+}

@@ -160,10 +160,12 @@ impl DigitalPwm {
         let tie = |what: &str| {
             Error::invalid(id, format!("{what} is below clock resolution at {time} s"))
         };
-        // SOC, ISR and the half-period boundary run in this kind order at one
-        // accepted boundary. Nominal times tied within clock resolution follow
-        // that order; outside resolution they must not decrease in it, or a
-        // load could precede the ISR it should wait for.
+        // SOC, ISR, the half-period boundary and gate request edges run in
+        // this kind order at one accepted boundary. Nominal times tied within
+        // clock resolution follow that order; outside resolution they must
+        // not decrease in it, or a load could precede the ISR it should wait
+        // for or replace an earlier request edge. Turn-on expiry follows the
+        // dead-time rule instead.
         let mut previous: Option<(&str, u64, f64)> = None;
         let mut in_order = |kind: &'static str, index: u64, at: f64| match previous {
             Some((earlier, number, before)) if before > at && !same_clock_time(before, at) => {
@@ -219,6 +221,11 @@ impl DigitalPwm {
                 half,
                 s.half_time(half),
             )?;
+            // A request edge of the ending half period due here is a gate
+            // event after the boundary; a tie lets the new request replace it.
+            if due(self.edge) {
+                in_order("gate request", half - 1, self.edge)?;
+            }
             self.next_half += 1;
             if same_clock_time(s.half_time(self.next_half), time) {
                 return Err(tie("PWM half period"));
@@ -241,9 +248,11 @@ impl DigitalPwm {
                 (false, (period + 1.0 - duty / 2.0) / s.frequency)
             };
             if due(self.edge) {
+                in_order("gate request", half, self.edge)?;
                 (request, self.edge) = (!request, f64::INFINITY);
             }
         } else if due(self.edge) {
+            in_order("gate request", self.next_half - 1, self.edge)?;
             (request, self.edge) = (!request, f64::INFINITY);
         }
         let before = self.gates;
