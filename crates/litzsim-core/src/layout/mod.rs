@@ -94,6 +94,9 @@ pub struct Symbol<'a> {
     /// Text parameters and their allowed values, the default first.
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     pub choices: &'static [(&'static str, &'static [&'static str])],
+    /// Number-array parameters, in editing order. Optional ones may be absent.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub arrays: Vec<&'static str>,
     /// The clock parameter and the modes and references the sheet allows for it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clock: Option<ClockChoices<'a>>,

@@ -6,7 +6,7 @@ import {
 import { Schematic, sheetView, contentBounds } from "./schematic.jsx";
 import { PartTile } from "./part-tile.jsx";
 import {
-  EMPTY_SELECTION, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming, deleteSelection, diskChange, editorNotices, errorNotice,
+  EMPTY_SELECTION, arrayText, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming, deleteSelection, diskChange, editorNotices, errorNotice,
   failureText, inheritedClockText, initialClock, integrationStepText, isDiskDirty, nearestPair, ownsEditingKeys,
   pasteClipboard, renameOps, renameProblem, renamedIds, runBlockReason, samplingPositions, selectInBox, selectedSegmentIndex,
   selectionBox, sourcePreviewRequest, startNotice, sumParameterOps, undoRenamed,
@@ -233,7 +233,42 @@ function SumProperties({ ui, id, parameters, disabled, commit }) {
   </>;
 }
 
-function Properties({ ui, sheet, selectedId, busy, selectPart, edit, rename, editLabelText, editSumParameter, adapter }) {
+/** Coefficients are typed as text separated by spaces or commas. The core parses
+ * them; a refusal or a change to another parameter is shown under the field. */
+function ArrayField({ ui, id, name, value, disabled, commit }) {
+  const shown = arrayText(value);
+  const [draft, setDraft] = React.useState(shown);
+  const [problem, setProblem] = React.useState(null);
+  const [notice, setNotice] = React.useState(null);
+  const pending = React.useRef(false);
+  React.useEffect(() => { setDraft(shown); setProblem(null); }, [shown]);
+  async function commitDraft() {
+    if (disabled || pending.current || draft === shown) return;
+    pending.current = true;
+    try {
+      const result = await commit(id, name, draft);
+      setProblem(result?.problem ?? null);
+      setNotice(result?.notices.join(" ") || null);
+    } finally {
+      pending.current = false;
+    }
+  }
+  const [text] = PARAMETERS[name] ?? [name];
+  return <label style={styles.field}>
+    <span>{text}</span>
+    <ui.Input data-parameter={name} value={draft} disabled={disabled} aria-invalid={!!problem}
+      data-circuit-draft={draft !== shown || undefined}
+      onChange={event => { setDraft(event.target.value); setProblem(null); }}
+      onBlur={commitDraft} onKeyDown={event => {
+        if (event.key === "Enter") { event.preventDefault(); commitDraft(); }
+        if (event.key === "Escape") { setDraft(shown); setProblem(null); }
+      }} />
+    {problem && <span role="alert" style={{ color: "var(--id-color-danger)", fontSize: "var(--font-size-xs)" }}>{problem}</span>}
+    {notice && <span role="status" style={{ color: "var(--id-color-text-muted)", fontSize: "var(--font-size-xs)" }}>{notice}</span>}
+  </label>;
+}
+
+function Properties({ ui, sheet, selectedId, busy, selectPart, edit, rename, editLabelText, editSumParameter, editArrayParameter, adapter }) {
   const part = selectedId && sheet.document.parts[selectedId];
   const pins = Object.entries(sheet.layout.pins);
   if (!part) {
@@ -288,7 +323,8 @@ function Properties({ ui, sheet, selectedId, busy, selectPart, edit, rename, edi
   const preview = sourcePreviewRequest(sheet.document, selectedId);
   const labelCount = sheet.layout.labelCounts?.[selectedId];
   const clock = clockProperty(part, symbol, sheet.layout.inheritedClocks?.[selectedId]);
-  const parameters = Object.entries(part.parameters).filter(([name]) => name !== clock?.key);
+  const arrays = symbol?.arrays ?? [];
+  const parameters = Object.entries(part.parameters).filter(([name]) => name !== clock?.key && !arrays.includes(name));
   const choices = Object.fromEntries(symbol?.choices ?? []);
   return <>
     <h3 style={{ margin: 0 }}>{partLabel(part.type)}</h3>
@@ -301,8 +337,10 @@ function Properties({ ui, sheet, selectedId, busy, selectPart, edit, rename, edi
         </span>
       </> : <NameField ui={ui} id={selectedId} disabled={busy} onRename={rename} />}
     </div>
-    {part.type !== "label" && parameters.length > 0 && <div style={styles.group}>
+    {part.type !== "label" && parameters.length + arrays.length > 0 && <div style={styles.group}>
       <h4 style={{ margin: 0 }}>값</h4>
+      {arrays.map(name => <ArrayField key={`${selectedId}:${name}`} ui={ui} id={selectedId} name={name}
+        value={part.parameters[name]} disabled={busy} commit={editArrayParameter} />)}
       {part.type === "sum" ? <SumProperties key={selectedId} ui={ui} id={selectedId}
         parameters={part.parameters} disabled={busy} commit={editSumParameter} />
         : parameters.map(([name, value]) => name === "waveform" && part.type === "carrier"
@@ -624,7 +662,7 @@ export function Editor({ ui, adapter }) {
     } else {
       keepSelection(next, response.receipt.created[0], response.receipt.renamed);
     }
-    return { ...next, created: response.receipt.created };
+    return { ...next, created: response.receipt.created, notices: response.receipt.notices ?? [] };
   }
 
   /** Resolves to the name field's reason when the core refuses the name, else null. */
@@ -648,6 +686,17 @@ export function Editor({ ui, adapter }) {
         return null;
       } catch (failure) {
         return failure.message;
+      }
+    });
+  }
+
+  function editArrayParameter(id, key, text) {
+    return perform(async () => {
+      try {
+        const next = await applyNow([{ op: "setParameter", id, key, value: text }]);
+        return { problem: null, notices: next.notices.map(notice => notice.message) };
+      } catch (failure) {
+        return { problem: failure.message, notices: [] };
       }
     });
   }
@@ -1460,7 +1509,8 @@ export function Editor({ ui, adapter }) {
           <aside aria-label="속성" style={styles.panel}>
             <Properties ui={ui} sheet={sheet} selectedId={selectedId} busy={busy} edit={edit} rename={rename}
               selectPart={id => setSelected({ ...EMPTY_SELECTION, parts: [id] })}
-              editSumParameter={editSumParameter} editLabelText={editLabelText} adapter={adapter} />
+              editSumParameter={editSumParameter} editArrayParameter={editArrayParameter}
+              editLabelText={editLabelText} adapter={adapter} />
           </aside>
         </div>
         <footer style={styles.status} aria-live="polite">

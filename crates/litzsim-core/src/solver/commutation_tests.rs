@@ -60,7 +60,7 @@ fn transformer_zero_current_clamp_cannot_certify_a_step_across_the_minimum() {
     use super::super::{audit, tie_cut};
 
     let input = json!({
-        "version":8, "layout":{},
+        "version":9, "layout":{},
         "simulation":{"timeStep_s":1e-6,"stopTime_s":750.5e-6},
         "parts":{
             "G":{"type":"ground","parameters":{}},
@@ -118,7 +118,7 @@ fn transformer_tap_with_series_meter_does_not_certify_current_sharing() {
     use super::super::{audit, reflected_coordinates};
     circuit(
         json!({
-            "version":8, "layout":{},
+            "version":9, "layout":{},
             "simulation":{"timeStep_s":1e-6,"stopTime_s":4e-6},
             "parts":{
                 "G":{"type":"ground","parameters":{}},
@@ -625,7 +625,7 @@ fn adjacent_ticks_can_enclose_exits_with_disjoint_blocking_conditions() {
     // 1 V peak, two 10-ohm loads from H to s and from s to L.
     let h = 1.0_f64.next_down();
     let l = h.next_down().next_down();
-    let input = json!({"version":8,"layout":{},"simulation":{"timeStep_s":1e-8,"stopTime_s":101.0},
+    let input = json!({"version":9,"layout":{},"simulation":{"timeStep_s":1e-8,"stopTime_s":101.0},
         "parts":{
             "G":{"type":"ground","parameters":{}},
             "S":{"type":"sine","parameters":{"frequency_Hz":1000000,"amplitude_V":1}},

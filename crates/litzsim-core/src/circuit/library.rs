@@ -46,6 +46,9 @@ pub struct PartDefinition {
     pub duty_update_timing: Option<&'static str>,
     /// Text parameters and their allowed values. The first value is the default.
     pub choices: &'static [(&'static str, &'static [&'static str])],
+    /// Number-array parameters and their defaults. An empty default marks an
+    /// optional array that is omitted from new parts.
+    pub arrays: &'static [(&'static str, &'static [f64])],
     /// Terminal roles in pin order. An empty slice means all are electrical.
     pin_kinds: &'static [PinKind],
 }
@@ -100,6 +103,7 @@ pub(crate) const TRANSFORMER_KIND: &str = "idealTransformer";
 pub(crate) const TRANSFORMER_PINS: [&str; 4] = ["p1", "n1", "p2", "n2"];
 pub(crate) const TURNS_RATIO: &str = "turnsRatio";
 pub(crate) const DIGITAL_PWM_KIND: &str = "digitalPwm";
+pub(crate) const TRANSFER_FUNCTION_KIND: &str = "transferFunction";
 
 pub fn part_definition(kind: &str) -> Option<PartDefinition> {
     use PinKind::{Electrical, SignalInput, SignalOutput};
@@ -196,6 +200,7 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
                 ("max", 1.0),
             ],
         ),
+        TRANSFER_FUNCTION_KIND => (&["in", "out"], &[]),
         _ => return None,
     };
     let measurement = match kind {
@@ -226,7 +231,9 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
         "currentSensor" => &[[-1, 0], [1, 0], [0, -1]],
         "constant" | "step" | "ramp" => &[[1, 0]],
         "sum" => &[[1, 0]],
-        "sampler" | "gain" | "limiter" | "integrator" | "pi" => &[[-1, 0], [1, 0]],
+        "sampler" | "gain" | "limiter" | "integrator" | "pi" | TRANSFER_FUNCTION_KIND => {
+            &[[-1, 0], [1, 0]]
+        }
         "pwm" => &[[1, 0]],
         "dutyPwm" => &[[1, 0], [-1, 0]],
         DIGITAL_PWM_KIND => &[[-1, 0], [1, -1], [1, 1]],
@@ -264,6 +271,7 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
         "limiter" => "LIM",
         "integrator" => "INT",
         "pi" => "PI",
+        TRANSFER_FUNCTION_KIND => "TF",
         _ => "AM",
     };
     Some(PartDefinition {
@@ -288,13 +296,24 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
         } else {
             &[]
         },
+        arrays: if kind == TRANSFER_FUNCTION_KIND {
+            &[
+                ("numerator", &[1.0]),
+                ("denominator", &[1e-4, 1.0]),
+                ("initialState", &[]),
+            ]
+        } else {
+            &[]
+        },
         pin_kinds: match kind {
             "voltageProbe" => &[PinKind::VoltageProbe],
             "label" => &[PinKind::NetLabel],
             "voltageSensor" | "currentSensor" => &[Electrical, Electrical, SignalOutput],
             "constant" | "step" | "ramp" => &[SignalOutput],
             "sum" => &[SignalOutput],
-            "sampler" | "gain" | "limiter" | "integrator" | "pi" => &[SignalInput, SignalOutput],
+            "sampler" | "gain" | "limiter" | "integrator" | "pi" | TRANSFER_FUNCTION_KIND => {
+                &[SignalInput, SignalOutput]
+            }
             "pwm" | "carrier" => &[SignalOutput],
             "dutyPwm" => &[SignalOutput, SignalInput],
             DIGITAL_PWM_KIND => &[SignalInput, SignalOutput, SignalOutput],

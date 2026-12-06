@@ -50,6 +50,7 @@ const CONTROL_LABELS = {
   limiter: "리미터",
   integrator: "적분기",
   pi: "PI 제어기",
+  transferFunction: "전달함수",
   dutyPwm: "듀티 입력 PWM",
   digitalPwm: "디지털 PWM",
   carrier: "캐리어",
@@ -104,6 +105,9 @@ export const PARAMETERS = {
   isrDelay_s: ["ISR 지연", "s"],
   deadTime_s: ["데드타임", "s"],
   initialDuty: ["초기 듀티", ""],
+  numerator: ["분자 계수 (s 내림차순)", ""],
+  denominator: ["분모 계수 (s 내림차순)", ""],
+  initialState: ["초기 상태 (비우면 0)", ""],
 };
 
 /** Names for the text parameters whose allowed values the core lists in a symbol's `choices`. */

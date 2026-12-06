@@ -5,12 +5,13 @@ mod library;
 mod sum;
 #[cfg(test)]
 mod tests;
+mod transfer;
 
 pub(crate) use connections::Connections;
 pub use connections::LabelWarning;
 pub use edit::{
-    EditResult, Fragment, MirrorAxis, NetChange, Operation, Receipt, apply, copy, operation_schema,
-    undo,
+    EditResult, Fragment, MirrorAxis, NetChange, Notice, Operation, Receipt, apply, copy,
+    operation_schema, undo,
 };
 #[cfg(windows)]
 pub use file::REPLACE_RETRY_DELAYS;
@@ -19,6 +20,7 @@ pub use file::{Opened, SaveMode, open, open_if_changed, save, save_snapshot};
 pub(crate) use library::PinKind;
 pub use library::{Measurement, PartDefinition, RecordQuantity, part_definition};
 pub(crate) use sum::Sum;
+pub(crate) use transfer::{MAX_ORDER as MAX_TRANSFER_ORDER, TransferFunction};
 
 use schemars::JsonSchema;
 use serde::de::{Error as _, MapAccess, Visitor};
@@ -28,7 +30,9 @@ use sha2::{Digest, Sha256};
 use std::fmt;
 use std::{borrow::Cow, collections::BTreeMap};
 
-pub(crate) use library::{DIGITAL_PWM_KIND, TRANSFORMER_KIND, TRANSFORMER_PINS, TURNS_RATIO};
+pub(crate) use library::{
+    DIGITAL_PWM_KIND, TRANSFER_FUNCTION_KIND, TRANSFORMER_KIND, TRANSFORMER_PINS, TURNS_RATIO,
+};
 
 fn numeric_parameter(id: &str, kind: &str, key: &str, value: &Value) -> Result<f64, Error> {
     let number = value
@@ -65,7 +69,7 @@ fn choice_parameter<'a>(
     }
 }
 
-const FILE_VERSION: i32 = 8;
+const FILE_VERSION: i32 = 9;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -175,7 +179,11 @@ impl Part {
         {
             self.parameters.insert(key.into(), default.into());
         }
-        for value in self.parameters.values_mut() {
+        let numbers = self.parameters.values_mut().flat_map(|value| match value {
+            Value::Array(items) => items.iter_mut().collect(),
+            value => vec![value],
+        });
+        for value in numbers {
             if let Some(number) = value.as_f64() {
                 *value = number.into();
             }
@@ -801,6 +809,10 @@ impl Circuit {
             }
             if part.kind == "sum" {
                 Sum::read(id, &part.parameters)?;
+                continue;
+            }
+            if part.kind == TRANSFER_FUNCTION_KIND {
+                TransferFunction::read(id, &part.parameters)?;
                 continue;
             }
             if part.kind == "label" {
