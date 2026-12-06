@@ -240,16 +240,10 @@ impl Cuts {
     // Keep both the cut equalities and circulating flux differences. The right
     // sides come from the certified interval (including its history). A newly
     // formed cut can have a nonzero discrete left derivative.
-    pub(super) fn coordinates(&self, ds: &[Device], values: Row) -> Result<Row, Error> {
-        let n = values.len();
-        let mut basis = vec![None; n + 1];
-        let mut add = |mut r: Row| {
-            let value = super::right_limit::dot(&r, &values);
-            r.push(-value);
-            insert(&mut basis, r);
-        };
+    pub(super) fn coordinate_constraints(&self, ds: &[Device], mut visit: impl FnMut(Row)) {
+        let n = self.columns.len();
         for row in self.rows.iter().flatten() {
-            add(row.clone());
+            visit(row.clone());
         }
         for (j, &i) in self.columns.iter().enumerate() {
             let d = &ds[i];
@@ -259,11 +253,21 @@ impl Cuts {
                     let mut row = vec![Q::zero(); n];
                     row[j] = exact(d.storage().unwrap().scale);
                     row[k] = -exact(sign as f64 * b.storage().unwrap().scale);
-                    add(row);
+                    visit(row);
                     break;
                 }
             }
         }
+    }
+
+    pub(super) fn coordinates(&self, ds: &[Device], values: Row) -> Result<Row, Error> {
+        let n = values.len();
+        let mut basis = vec![None; n + 1];
+        self.coordinate_constraints(ds, |mut row| {
+            let value = super::right_limit::dot(&row, &values);
+            row.push(-value);
+            insert(&mut basis, row);
+        });
         let mut out = vec![Q::zero(); n];
         for j in 0..n {
             if basis[j].is_none() {
