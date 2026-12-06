@@ -24,7 +24,10 @@ LitzSim `not`은 이 표를 따른다. 입력이 정확히 0일 때만 1을 내�
   - 반전 게이트는 원래 게이트와 같은 사건·같은 경계에서 반대로 전환한다.
   - 새 근 찾기·예약 사건·정확 인증 경로는 만들지 않았다.
 - **거부.** 연속 신호의 NOT이 `g`를 구동하면 그 NOT의 ID로 거부한다. 진단은 `NOT1 drives Q2.g but inverts CMD.out: a NOT driving a gate requires a PWM, comparator or digital PWM gate output`이다. NOT끼리의 순환은 기존 대수 루프 진단으로 거부한다.
-- **초기 상태.** 센서에 의존하는 게이트는 기존 규칙대로 첫 센서 읽기 동안 열려 있다. 그 게이트의 NOT도 함께 열어 두고, 첫 읽기 뒤 원래 게이트와 함께 다시 푼다.
+- **초기 상태.** 시각 0의 초기 전기 해에서 원래 게이트가 열려 있으면 그 반전 게이트도 연다. 시각 0의 사건에서 원래 게이트와 함께 다시 정한다.
+  - 원래 게이트가 초기 해에서 열려 있는 경우는 기존 규칙으로 정해져 있다. 센서에 의존하는 비교기·듀티 입력 PWM은 첫 센서 읽기 동안 열려 있다. `digitalPwm`은 센서와 관계없이 두 게이트를 끈 초기 해를 구한다.
+  - 고정 `pwm`과 초기에 값이 정해지는 비교기의 반전 게이트는 첫 해부터 반대 레벨로 구동한다.
+  - 처음 구현은 디지털 PWM의 반전 게이트를 보류하지 않았다. 그 결과 첫 SOC가 하측이 닫힌 중점 0 V를 읽었다(리뷰 P1). 반전 여부와 보류를 게이트 원천과 분리한 공통 구동(`Drive`)으로 바꾸고, 원천별 초기 규칙 하나로 보류를 정하도록 고쳤다.
 - **일반 신호.** NOT 출력은 샘플러·곱셈 등 기존 신호 블록의 입력으로 쓸 수 있다. 같은 경계에서는 기존의 오른쪽 출력 전파 규칙을 따른다. 연속 신호의 NOT은 매 스텝 평가한다. 근 찾기는 하지 않는다.
 - **디지털 PWM 게이트의 NOT.** 원래 게이트처럼 경계 사건 뒤에 갱신한다. 쓰임새도 원래 게이트와 같게 NMOS `g`와 다른 NOT의 입력으로 제한한다. 이 범위를 벗어나면 그 블록의 ID로 거부한다.
 
@@ -48,7 +51,7 @@ LitzSim `not`은 이 표를 따른다. 입력이 정확히 0일 때만 1을 내�
 - 1 µs 기록 행은 전체 기록 행의 부분열이다.
 - 감사 비교에서 실행 시간과 CPU 주기는 뺐다.
 
-시험 7개는 `cargo test --release`에서 합계 0.01 s, debug에서 약 0.07 s에 끝난다.
+시험 8개는 `cargo test --release`에서 합계 0.01 s에 끝난다.
 
 | 시험 | 조건 | 잡는 결함 |
 | --- | --- | --- |
@@ -57,12 +60,14 @@ LitzSim `not`은 이 표를 따른다. 입력이 정확히 0일 때만 1을 내�
 | `command_step_at_a_sawtooth_reset_switches_both_gates_together` | 톱니파 리셋 시각의 지령 계단 | 리셋과 교차가 겹친 경계에서 반전 게이트가 갱신되지 않음 |
 | `pwm_digital_pwm_and_not_chains_switch_both_gates_together` | `pwm`, `digitalPwm` `gateA`, 2단 NOT 사슬 | 디지털 경계 사건 뒤 NOT 갱신 누락, 짝수 반전 처리 오류 |
 | `sensor_dependent_inverted_gates_stay_open_for_the_initial_read` | 센서 전압 비교기·센서 듀티 `dutyPwm` | 첫 센서 읽기 전에 반전 게이트가 닫힘 |
+| `digital_pwm_inverted_gate_stays_open_for_the_first_soc` | 리뷰 재현 폐루프: 센서 → ZOH(`pwmSoc`) → `digitalPwm` 듀티, `gateA`의 NOT이 하측. 두 적분법 | 첫 SOC 전에 반전 게이트가 닫혀 표본·듀티가 0으로 고정됨 |
 | `not_of_a_continuous_signal_cannot_drive_a_gate` | 연속 신호 직접·2단 사슬, NOT 순환, 디지털 NOT → 이득 | 허용되지 않는 구동이 실행되거나 다른 ID로 진단됨 |
 | `not_outputs_feed_samplers_and_operations_at_their_source_events` | NOT → 곱셈(×3)·ZOH, 상수 진리값 | 일반 블록 입력에서 NOT 값·전파 시각 오류 |
 
 - 위 결함은 변형으로 확인했다.
   - 초기 열림을 지우면 센서 시험이 실패한다.
   - 디지털 NOT 갱신을 지우면 PWM·디지털 PWM 시험이 실패한다.
+  - 디지털 반전 게이트 보류가 없던 처음 구현에서는 폐루프 시험이 실패한다. 후진 오일러의 첫 표본·적용 듀티가 (0, 0)이었고, 기대값은 (0.5, 0.5)다.
 - 에지 시각 허용치는 기존 `analog_control.rs`의 `EDGE_TOLERANCE` 1e−12 s를 그대로 썼다. 격자 시각을 누적하면 2.0000000000000005e−5 s 같은 값이 나오므로 1e−15 s는 맞지 않는다. 같은 행에서 상측과 하측 에지가 같은지는 허용치 없이 비교한다.
 
 ## 두 비교기 대조

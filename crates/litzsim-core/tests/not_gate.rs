@@ -327,6 +327,67 @@ fn sensor_dependent_inverted_gates_stay_open_for_the_initial_read() {
     }
 }
 
+/// A digital PWM solves zero with both gates off, so a NOT of its gate is
+/// open too for the first SOC. The sensed midpoint is then VDC / 2 through
+/// the load, and the first sample and applied duty are 0.1 * 5 V = 0.5. The
+/// same loop with the low side on `gateB` (no dead time) is the reference.
+#[test]
+fn digital_pwm_inverted_gate_stays_open_for_the_first_soc() {
+    let closed_loop = |low: &str, method: &str| {
+        let mut value = bridge(
+            json!({
+                "VS": {"type": "voltageSensor", "parameters": {"gain": 0.1}},
+                "ZOH": {"type": "sampler", "parameters": {
+                    "soc": {"mode": "pwmSoc", "pwm": "DPWM"}
+                }, "record": {"output": true}},
+                "DPWM": {"type": "digitalPwm", "parameters": {
+                    "frequency_Hz": 1.0 / PERIOD, "socEvent": "zero", "isrDelay_s": 0,
+                    "shadowLoad": "zero", "deadTime_s": 0, "initialDuty": 0.3
+                }, "record": {"output": true}},
+                "NOT1": {"type": "not", "parameters": {}}
+            }),
+            json!({
+                "sense": ["VS.out", "ZOH.in"],
+                "duty": ["ZOH.out", "DPWM.duty"],
+                "high": ["DPWM.gateA", "Q1.g", "NOT1.in"]
+            }),
+        );
+        value["nets"]["mid"] = json!(["Q1.s", "Q2.d", "R1.p", "VS.p"]);
+        value["nets"]["ground"] = json!(["GND.ref", "V1.n", "VREF.n", "Q2.s", "VS.n"]);
+        value["nets"]["low"] = json!([low, "Q2.g"]);
+        value["simulation"]["integrationMethod"] = json!(method);
+        value
+    };
+    for method in ["backwardEuler", "trapezoidal"] {
+        let inverted = closed_loop("NOT1.out", method);
+        let mut direct = closed_loop("DPWM.gateB", method);
+        direct["parts"].as_object_mut().unwrap().remove("NOT1");
+        direct["nets"]["high"] = json!(["DPWM.gateA", "Q1.g"]);
+        let [inverted_wave, direct_wave] =
+            [&inverted, &direct].map(|value| simulate(&document(value), || false).unwrap());
+        let channels = ["ZOH_out", "DPWM_duty", "DPWM_gateA", "Q1_V", "Q2_V"];
+        let first_after_zero = |wave: &Waveform| {
+            let row = wave.rows().find(|row| row[0] > 0.0).unwrap().to_vec();
+            channels.map(|channel| row[column(wave, channel)])
+        };
+        // The first SOC reads 0.5 and the first load applies it.
+        let [sample, duty, ..] = first_after_zero(&inverted_wave);
+        assert_eq!((sample, duty), (0.5, 0.5), "{method}");
+        for channel in channels {
+            let [a, b] = [&inverted_wave, &direct_wave].map(|wave| {
+                let index = column(wave, channel);
+                wave.rows()
+                    .map(|row| (row[0], row[index]))
+                    .collect::<Vec<_>>()
+            });
+            assert_eq!(a, b, "{method} {channel}");
+        }
+        let gate = column(&inverted_wave, "DPWM_gateA");
+        assert!(!edges(&inverted_wave, gate).is_empty(), "{method}");
+        assert_stride_invariant(&inverted);
+    }
+}
+
 #[test]
 fn not_of_a_continuous_signal_cannot_drive_a_gate() {
     let error = |value: &Value| simulate(&document(value), || false).unwrap_err();

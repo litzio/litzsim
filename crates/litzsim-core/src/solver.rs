@@ -1390,7 +1390,11 @@ fn update_comparator_gates(
 ) -> Result<bool, Error> {
     let mut switched = false;
     for device in devices {
-        if let Kind::Nmos(Gate::Comparator { output, high, .. }) = &mut device.kind {
+        if let Kind::Nmos(Drive {
+            gate: Gate::Comparator { output, high },
+            ..
+        }) = &mut device.kind
+        {
             let next = control.gate_high(device.id, *output, time)?;
             switched |= next != *high;
             *high = next;
@@ -1399,27 +1403,27 @@ fn update_comparator_gates(
     Ok(switched)
 }
 
-/// Inverted gates of sensor-dependent commands stay open for the initial
-/// sensor read, like the gates of those commands themselves.
+/// The initial electrical solve keeps a gate open while its command waits
+/// for that solve: a sensor-dependent comparator or duty, and every digital
+/// PWM gate (both gates off at zero). An inverted drive of such a gate is
+/// open too; the events at zero release it with the gate itself.
 fn hold_unknown_inverted_gates(
     devices: &mut [Device<'_>],
     control: &Control<'_>,
     pending: &[(&str, usize, usize)],
 ) {
     for device in devices {
-        match &mut device.kind {
-            Kind::Nmos(Gate::Comparator {
-                output,
-                inverted: true,
-                held,
-                ..
-            }) => *held = !control.initially_known(*output),
-            Kind::Nmos(Gate::Clock {
-                clock,
-                inverted: true,
-                held,
-            }) => *held = pending.iter().any(|&(_, index, _)| index == *clock),
-            _ => {}
+        if let Kind::Nmos(Drive {
+            gate,
+            inverted: true,
+            held,
+        }) = &mut device.kind
+        {
+            *held = match *gate {
+                Gate::Clock(clock) => pending.iter().any(|&(_, index, _)| index == clock),
+                Gate::Comparator { output, .. } => !control.initially_known(output),
+                Gate::Digital { .. } => true,
+            };
         }
     }
 }
@@ -1427,9 +1431,7 @@ fn hold_unknown_inverted_gates(
 fn release_held_gates(devices: &mut [Device<'_>]) -> bool {
     let mut released = false;
     for device in devices {
-        if let Kind::Nmos(Gate::Clock { held, .. } | Gate::Comparator { held, .. }) =
-            &mut device.kind
-        {
+        if let Kind::Nmos(Drive { held, .. }) = &mut device.kind {
             released |= std::mem::take(held);
         }
     }
@@ -1716,33 +1718,28 @@ enum Kind {
     Dc(f64),
     Sine(f64, f64),
     Diode,
-    Nmos(Gate),
+    Nmos(Drive),
     TimedSwitch(TimedSwitch),
     Voltmeter,
     Ammeter,
     IdealTransformer { p2: Node, n2: Node, ratio: f64 },
 }
 
-/// `inverted` drives the switch with the opposite level at the same event.
-/// `held` keeps an inverted gate open until its source is known at zero.
 #[derive(Clone, Copy)]
 enum Gate {
-    Clock {
-        clock: usize,
-        inverted: bool,
-        held: bool,
-    },
-    Comparator {
-        output: usize,
-        high: bool,
-        inverted: bool,
-        held: bool,
-    },
-    Digital {
-        clock: usize,
-        b: bool,
-        inverted: bool,
-    },
+    Clock(usize),
+    Comparator { output: usize, high: bool },
+    Digital { clock: usize, b: bool },
+}
+
+/// An NMOS gate drive. `inverted` drives the switch with the opposite level
+/// of `gate` at the same event. `held` keeps an inverted drive open while
+/// its source gate is open by the initial rule at zero.
+#[derive(Clone, Copy)]
+struct Drive {
+    gate: Gate,
+    inverted: bool,
+    held: bool,
 }
 
 #[derive(Clone)]
@@ -1948,24 +1945,21 @@ fn assemble<'a>(
         let kind = if part.kind == "nmos" {
             let (source, inverted) = control.expect("NMOS has a control output").gate(id);
             let gate = match source {
-                GateSource::Pwm(id) => Gate::Clock {
-                    clock: clock_indices[id],
-                    inverted,
-                    held: false,
-                },
+                GateSource::Pwm(id) => Gate::Clock(clock_indices[id]),
                 GateSource::Digital { pwm, b } => Gate::Digital {
                     clock: clock_indices[pwm],
                     b,
-                    inverted,
                 },
                 GateSource::Comparator { output, .. } => Gate::Comparator {
                     output,
                     high: false,
-                    inverted,
-                    held: false,
                 },
             };
-            Kind::Nmos(gate)
+            Kind::Nmos(Drive {
+                gate,
+                inverted,
+                held: false,
+            })
         } else if part.kind == "variableResistor" {
             Kind::Resistance {
                 // Sensor-dependent commands start open for the initial sensor read.
@@ -2201,16 +2195,17 @@ fn update_drives(devices: &mut [Device<'_>], clocks: &[Clock<'_>], sample: Sampl
     let mut turned_on = false;
     for device in devices.iter_mut() {
         let driven = match device.kind {
-            Kind::Nmos(Gate::Clock { held: true, .. } | Gate::Comparator { held: true, .. }) => {
-                false
+            Kind::Nmos(Drive { held: true, .. }) => false,
+            Kind::Nmos(Drive { gate, inverted, .. }) => {
+                let high = match gate {
+                    Gate::Clock(clock) => clocks[clock].is_high(interior),
+                    Gate::Digital { clock, b } => {
+                        clocks[clock].digital.as_ref().expect("digital PWM").gate(b)
+                    }
+                    Gate::Comparator { high, .. } => high,
+                };
+                high != inverted
             }
-            Kind::Nmos(Gate::Clock {
-                clock, inverted, ..
-            }) => clocks[clock].is_high(interior) != inverted,
-            Kind::Nmos(Gate::Digital { clock, b, inverted }) => {
-                clocks[clock].digital.as_ref().expect("digital PWM").gate(b) != inverted
-            }
-            Kind::Nmos(Gate::Comparator { high, inverted, .. }) => high != inverted,
             Kind::TimedSwitch(switch) => switch.closed(sample.interval_start),
             _ => continue,
         };
