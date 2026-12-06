@@ -165,7 +165,7 @@ fn connected_signal_outputs_hide_only_the_tip() {
 #[test]
 fn sum_slots_place_inputs_in_order_on_the_grid() {
     let mut circuit = json!({
-        "version": 7, "simulation": {"timeStep_s": 1, "stopTime_s": 1},
+        "version": 8, "simulation": {"timeStep_s": 1, "stopTime_s": 1},
         "parts": {"SUM": {"type": "sum", "parameters": {"inputs": "|++", "iconShape": "round"}}},
         "nets": {}, "layout": {"SUM": {"x": 0, "y": 0}}
     });
@@ -426,6 +426,7 @@ fn examples_are_connected_clear_and_deterministic() {
         include_bytes!("../../../../examples/buck-analog-open-loop.litzsim"),
         include_bytes!("../../../../examples/buck-analog-pi.litzsim"),
         include_bytes!("../../../../examples/pfc.litzsim"),
+        include_bytes!("../../../../examples/digital-pwm-buck.litzsim"),
     ] {
         let document = Document::from_bytes(bytes).unwrap();
         let result = layout(&document);
@@ -564,7 +565,7 @@ fn example_voltmeters_take_manhattan_paths_to_their_rails() {
 fn crossing_has_one_horizontal_jump_and_continuous_vertical_run_in_both_net_orders() {
     for (horizontal, vertical) in [("a", "b"), ("b", "a")] {
         let mut fixture = json!({
-            "version": 7,
+            "version": 8,
             "parts": {
                 "left": {"type":"ground","parameters":{}},
                 "right": {"type":"ground","parameters":{}},
@@ -1059,7 +1060,7 @@ fn insert_in_branch_leaves_unrouted_terminals_on_the_original_net() {
 #[test]
 fn insert_in_branch_rejects_an_ammeter_that_would_overlap_a_symbol() {
     let doc = document(&json!({
-        "version": 7,
+        "version": 8,
         "simulation": { "timeStep_s": 1e-6, "stopTime_s": 0.001 },
         "parts": {
             "R1": {"type":"resistor","parameters":{"resistance_ohm":1}},

@@ -91,6 +91,9 @@ pub struct Symbol<'a> {
     pub recordable: &'static [RecordQuantity],
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duty_update_timing: Option<&'static str>,
+    /// Text parameters and their allowed values, the default first.
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub choices: &'static [(&'static str, &'static [&'static str])],
     #[serde(skip_serializing_if = "Option::is_none")]
     pub current_arrow: Option<Arrow>,
     #[serde(skip_serializing_if = "Option::is_none")]

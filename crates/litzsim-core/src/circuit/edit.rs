@@ -1,6 +1,6 @@
 use super::{
     Circuit, Document, Error, IntegrationMethod, Mirror, Part, Placement, RecordQuantity, Sum,
-    numeric_parameter, part_definition, sum,
+    choice_parameter, numeric_parameter, part_definition, sum,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -36,8 +36,10 @@ pub enum Operation {
         /// Parameter key from inspect's document.parts entry.
         key: String,
         /// Numeric value in the parameter's units, or the documented structured value.
-        /// Use soc on sampler with fixed, pwm, onCenter or offCenter.
+        /// Use soc on sampler with fixed, pwm, onCenter, offCenter or pwmSoc.
         /// Use sampleClock on pi, integrator, step or ramp with fixed or pwm, or null to clear.
+        /// Use sampleClock pwmIsr only on pi. pwmSoc and pwmIsr refer to a digitalPwm.
+        /// digitalPwm socEvent is "zero" or "prd"; shadowLoad is "zero", "prd" or "both".
         value: Value,
     },
     SetRecording {
@@ -193,6 +195,23 @@ pub fn operation_schema() -> Value {
             key: "sampleClock".into(),
             value: serde_json::json!({"mode": "pwm", "pwm": "PWM", "position": 0}),
         }],
+        [
+            Operation::SetParameter {
+                id: "DPWM1".into(),
+                key: "shadowLoad".into(),
+                value: serde_json::json!("prd"),
+            },
+            Operation::SetParameter {
+                id: "ZOH_V".into(),
+                key: "soc".into(),
+                value: serde_json::json!({"mode": "pwmSoc", "pwm": "DPWM1"}),
+            },
+            Operation::SetParameter {
+                id: "PI_V".into(),
+                key: "sampleClock".into(),
+                value: serde_json::json!({"mode": "pwmIsr", "pwm": "DPWM1"}),
+            },
+        ],
         [Operation::InsertInBranch {
             kind: "ammeter".into(),
             terminals: ["V1.p".into(), "R1.p".into()],
@@ -373,6 +392,12 @@ impl Circuit {
                         .defaults
                         .iter()
                         .map(|&(key, value)| (key.to_owned(), value.into()))
+                        .chain(
+                            definition
+                                .choices
+                                .iter()
+                                .map(|&(key, allowed)| (key.to_owned(), allowed[0].into())),
+                        )
                         .collect()
                 };
                 let [x, y] = grid.unwrap_or_default();
@@ -475,6 +500,8 @@ impl Circuit {
                     let mut revised = part.clone();
                     revised.parameters.insert(key.clone(), value.clone());
                     self.validate_part_clock(id, &revised)?;
+                    value.clone()
+                } else if choice_parameter(id, &part.kind, key, value)?.is_some() {
                     value.clone()
                 } else {
                     numeric_parameter(id, &part.kind, key, value)?.into()
@@ -593,7 +620,7 @@ impl Circuit {
                 && let Some(pwm) = timing.pwm()
                 && !fragment.parts.contains_key(pwm)
             {
-                self.validate_pwm(id, pwm)?;
+                self.validate_pwm(id, pwm, timing.digital())?;
             }
         }
         let mut ids = BTreeMap::new();

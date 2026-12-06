@@ -1,5 +1,8 @@
+use super::digital_pwm;
 use super::same_clock_time;
-use crate::circuit::{Connections, Document, Error, Part, PinKind, RecordQuantity, SampleTiming};
+use crate::circuit::{
+    Connections, DIGITAL_PWM_KIND, Document, Error, Part, PinKind, RecordQuantity, SampleTiming,
+};
 use crate::waves::Channel;
 use serde::Serialize;
 use std::collections::{BTreeMap, VecDeque};
@@ -41,6 +44,14 @@ pub(super) enum Equation {
     DutyPwm {
         duty: f64,
     },
+    /// Writes the shadow duty at each ISR. `outputs` is the first block
+    /// holding the solver's gate, active duty and event tick outputs.
+    DigitalPwm {
+        shadow: f64,
+        outputs: usize,
+    },
+    /// A digital PWM output set by the solver after its boundary events.
+    DigitalOutput,
     Carrier {
         sawtooth: bool,
         frequency: f64,
@@ -123,6 +134,10 @@ impl Equation {
             }
             "pwm" => Self::Pwm,
             "dutyPwm" => Self::DutyPwm { duty: 0.0 },
+            DIGITAL_PWM_KIND => Self::DigitalPwm {
+                shadow: digital_pwm::Settings::read(id, part)?.initial_duty,
+                outputs: usize::MAX,
+            },
             "carrier" => {
                 let waveform = param("waveform");
                 let frequency = param("frequency_Hz");
@@ -247,6 +262,8 @@ pub(super) struct TickClock {
     period: f64,
     frequency: Option<f64>,
     pub(super) position: f64,
+    /// A delay after each PWM tick, as for a digital PWM's ISR.
+    delay: f64,
 }
 
 impl TickClock {
@@ -255,6 +272,7 @@ impl TickClock {
             period,
             frequency: None,
             position,
+            delay: 0.0,
         }
     }
 
@@ -263,13 +281,27 @@ impl TickClock {
             period: 1.0 / frequency,
             frequency: Some(frequency),
             position,
+            delay: 0.0,
+        }
+    }
+
+    fn digital(settings: digital_pwm::Settings, isr: bool) -> Self {
+        Self {
+            delay: if isr { settings.isr_delay } else { 0.0 },
+            ..Self::pwm(settings.frequency, settings.soc_position)
         }
     }
 
     pub(super) fn time(self, tick: u64) -> f64 {
         let cycle = tick as f64 + self.position;
-        self.frequency
-            .map_or_else(|| cycle * self.period, |frequency| cycle / frequency)
+        let time = self
+            .frequency
+            .map_or_else(|| cycle * self.period, |frequency| cycle / frequency);
+        if self.delay == 0.0 {
+            time
+        } else {
+            time + self.delay
+        }
     }
 
     pub(super) fn period(self) -> f64 {
@@ -302,6 +334,10 @@ pub(super) fn periodic_clock(
         SampleTiming::Pwm { pwm, position } => {
             TickClock::pwm(pwm_frequency(document, pwm)?, *position)
         }
+        SampleTiming::PwmSoc { pwm } | SampleTiming::PwmIsr { pwm } => TickClock::digital(
+            digital_pwm::Settings::of(document, pwm)?,
+            matches!(timing, SampleTiming::PwmIsr { .. }),
+        ),
         _ => unreachable!("center timing uses the current duty"),
     })
 }
@@ -424,6 +460,8 @@ struct Sampler {
 #[derive(Clone)]
 struct Block<'a> {
     id: &'a str,
+    /// Output name in the recorded channel `<id>_<name>`.
+    name: &'static str,
     equation: Equation,
     inputs: Vec<usize>,
     deferred: bool,
@@ -435,6 +473,7 @@ struct Block<'a> {
 pub(super) enum GateSource<'a> {
     Pwm(&'a str),
     Comparator { output: usize },
+    Digital { pwm: &'a str, b: bool },
 }
 
 #[derive(Clone)]
@@ -481,7 +520,22 @@ impl<'a> Control<'a> {
             .enumerate()
             .map(|(index, &(id, _))| (id, index))
             .collect();
-        let drivers = signal_drivers(document, connections, &indices)?;
+        // Digital PWM outputs follow all part blocks, in part order.
+        let mut extra_outputs = BTreeMap::new();
+        let mut extras = Vec::new();
+        for &(id, part) in &parts {
+            if part.kind == DIGITAL_PWM_KIND {
+                for name in digital_pwm::OUTPUTS {
+                    extra_outputs.insert(format!("{id}.{name}"), parts.len() + extras.len());
+                    extras.push((id, name, part.record.output));
+                }
+            }
+        }
+        let drivers = signal_drivers(document, connections, &indices, &extra_outputs)?;
+        let extra_name = |driver: usize| {
+            let (id, name, _) = extras[driver - parts.len()];
+            format!("{id}.{name}")
+        };
         let mut gates = BTreeMap::new();
         let mut resistance_inputs = BTreeMap::new();
         let mut resistance_consumers = BTreeMap::new();
@@ -501,6 +555,9 @@ impl<'a> Control<'a> {
         for (id, part) in &circuit.parts {
             if part.kind == "variableResistor" {
                 let driver = signal_input(id, "r", "a signal output")?;
+                if driver >= parts.len() {
+                    return Err(gate_consumer_error(id, "r", &extra_name(driver)));
+                }
                 resistance_inputs.insert(id.as_str(), driver);
                 resistance_consumers.entry(driver).or_insert(id.as_str());
                 continue;
@@ -510,6 +567,20 @@ impl<'a> Control<'a> {
             }
             let terminal = format!("{id}.g");
             let driver = signal_input(id, "g", "a gate driver")?;
+            if driver >= parts.len() {
+                let (pwm, name, _) = extras[driver - parts.len()];
+                if !matches!(name, "gateA" | "gateB") {
+                    unreachable!("only digital PWM gates are signal outputs");
+                }
+                gates.insert(
+                    id.as_str(),
+                    GateSource::Digital {
+                        pwm,
+                        b: name == "gateB",
+                    },
+                );
+                continue;
+            }
             let (source_id, source) = parts[driver];
             let source = match source.kind.as_str() {
                 "pwm" | "dutyPwm" => GateSource::Pwm(source_id),
@@ -539,7 +610,11 @@ impl<'a> Control<'a> {
                 .into_iter()
                 .filter(|(_, _, kind)| *kind == PinKind::SignalInput)
             {
-                inputs.push(signal_input(id, &pin, "a signal output")?);
+                let driver = signal_input(id, &pin, "a signal output")?;
+                if driver >= parts.len() {
+                    return Err(gate_consumer_error(id, &pin, &extra_name(driver)));
+                }
+                inputs.push(driver);
             }
             if part.record.output {
                 recorded.push(blocks.len());
@@ -554,13 +629,39 @@ impl<'a> Control<'a> {
                     boundary_input: None,
                 });
             }
+            let mut equation = Equation::from_part(id, part)?;
+            let name = if let Equation::DigitalPwm { outputs, .. } = &mut equation {
+                *outputs = parts.len()
+                    + extras
+                        .iter()
+                        .position(|&(pwm, _, _)| pwm == id)
+                        .expect("digital PWM outputs");
+                "shadow"
+            } else {
+                "out"
+            };
             blocks.push(Block {
                 id,
-                equation: Equation::from_part(id, part)?,
+                name,
+                equation,
                 inputs,
                 deferred: false,
                 clock: None,
                 observed: part.record.output,
+            });
+        }
+        for &(id, name, observed) in &extras {
+            if observed {
+                recorded.push(blocks.len());
+            }
+            blocks.push(Block {
+                id,
+                name,
+                equation: Equation::DigitalOutput,
+                inputs: Vec::new(),
+                deferred: false,
+                clock: None,
+                observed,
             });
         }
         let graph: Vec<_> = blocks
@@ -581,6 +682,15 @@ impl<'a> Control<'a> {
                     blocks[index].clock = Some(LocalClock::new(document, &timing)?);
                 }
             }
+            if part.kind == DIGITAL_PWM_KIND {
+                check_isr_inputs(&blocks, &parts, index)?;
+                blocks[index].clock = Some(LocalClock::new(
+                    document,
+                    &SampleTiming::PwmIsr {
+                        pwm: parts[index].0.to_owned(),
+                    },
+                )?);
+            }
             blocks[index].deferred = deferred;
         }
 
@@ -592,7 +702,9 @@ impl<'a> Control<'a> {
                 Some(
                     SampleTiming::Pwm { pwm, .. }
                     | SampleTiming::OnCenter { pwm }
-                    | SampleTiming::OffCenter { pwm },
+                    | SampleTiming::OffCenter { pwm }
+                    | SampleTiming::PwmSoc { pwm }
+                    | SampleTiming::PwmIsr { pwm },
                 ) => Some(indices[pwm.as_str()]),
                 _ => None,
             };
@@ -621,8 +733,18 @@ impl<'a> Control<'a> {
         for source in gates.values() {
             drives_power[match *source {
                 GateSource::Comparator { output } => output,
-                GateSource::Pwm(id) => indices[id],
+                GateSource::Pwm(id) | GateSource::Digital { pwm: id, .. } => indices[id],
             }] = true;
+        }
+        // Digital PWM events are always accepted boundaries, even when no
+        // switch uses its gates.
+        for (index, block) in blocks.iter().enumerate() {
+            if matches!(
+                block.equation,
+                Equation::DigitalPwm { .. } | Equation::DigitalOutput
+            ) {
+                drives_power[index] = true;
+            }
         }
         for &driver in resistance_inputs.values() {
             drives_power[driver] = true;
@@ -738,7 +860,12 @@ impl<'a> Control<'a> {
                 Ok((id, driver))
             })
             .collect::<Result<_, Error>>()?;
-        let values = vec![0.0; blocks.len()];
+        let mut values = vec![0.0; blocks.len()];
+        for (value, block) in values.iter_mut().zip(&blocks) {
+            if let Equation::DigitalPwm { shadow, .. } = block.equation {
+                *value = shadow;
+            }
+        }
         let late_affected = vec![false; blocks.len()];
         let active = blocks
             .iter()
@@ -872,6 +999,33 @@ impl<'a> Control<'a> {
             unreachable!("sampled PWM")
         };
         duty
+    }
+
+    pub(super) fn shadow(&self, index: usize) -> f64 {
+        let Equation::DigitalPwm { shadow, .. } = self.blocks[index].equation else {
+            unreachable!("digital PWM")
+        };
+        shadow
+    }
+
+    /// Publish a digital PWM's outputs after its boundary events.
+    pub(super) fn set_digital_outputs(
+        &mut self,
+        index: usize,
+        values: [f64; digital_pwm::OUTPUTS.len()],
+        include_unrecorded_changes: bool,
+    ) -> bool {
+        let Equation::DigitalPwm { outputs, .. } = self.blocks[index].equation else {
+            unreachable!("digital PWM")
+        };
+        let mut changed = false;
+        for (offset, value) in values.into_iter().enumerate() {
+            let slot = outputs + offset;
+            changed |= value != self.values[slot]
+                && (include_unrecorded_changes || self.blocks[slot].observed);
+            self.values[slot] = value;
+        }
+        changed
     }
 
     pub(super) fn initially_known(&self, index: usize) -> bool {
@@ -1118,7 +1272,7 @@ impl<'a> Control<'a> {
                     | Equation::Gain(_)
                     | Equation::Limiter { .. }
             );
-            if matches!(block.equation, Equation::Sampler)
+            if matches!(block.equation, Equation::Sampler | Equation::DigitalOutput)
                 || clocks.is_empty() && matches!(block.equation, Equation::Pwm)
                 || evaluation == Evaluation::Observe && self.drives_power[index] && matches!(block.equation, Equation::Comparator)
                 || evaluation == Evaluation::Prepare && block.deferred
@@ -1273,7 +1427,14 @@ impl<'a> Control<'a> {
                     }
                     pwm_level(Some(*duty))
                 }
-                Equation::Sampler => unreachable!("output captured before evaluation"),
+                Equation::DigitalPwm { shadow, .. } => {
+                    // Every ISR input block rejects a non-finite output.
+                    *shadow = input(0).clamp(0.0, 1.0);
+                    *shadow
+                }
+                Equation::Sampler | Equation::DigitalOutput => {
+                    unreachable!("output captured or set before evaluation")
+                }
             };
             if !value.is_finite() {
                 if let Some(id) = self.resistance_consumers.get(&index) {
@@ -1452,7 +1613,7 @@ impl<'a> Control<'a> {
     pub(super) fn channels(&self) -> impl Iterator<Item = Channel> + '_ {
         self.recorded
             .iter()
-            .map(|&index| format!("{}_out", self.blocks[index].id))
+            .map(|&index| format!("{}_{}", self.blocks[index].id, self.blocks[index].name))
             .chain(self.probes.iter().map(|&(id, _)| id.into()))
             .map(|name| Channel {
                 name,
@@ -1469,21 +1630,84 @@ impl<'a> Control<'a> {
     }
 }
 
+/// `extra_outputs` gives the blocks of outputs other than a part's first block.
 fn signal_drivers<'a>(
     document: &'a Document,
     connections: &Connections<'a>,
     indices: &BTreeMap<&'a str, usize>,
+    extra_outputs: &BTreeMap<String, usize>,
 ) -> Result<BTreeMap<&'a str, usize>, Error> {
     let mut drivers = BTreeMap::new();
     for (&id, net) in connections.nets.iter().filter(|(_, net)| net.signal) {
         for terminal in &net.terminals {
             if document.circuit().require_pin(terminal)? == PinKind::SignalOutput {
                 let (part, _) = terminal.split_once('.').expect("validated terminal");
-                drivers.insert(id, indices[part]);
+                let index = extra_outputs
+                    .get(&terminal[..])
+                    .copied()
+                    .unwrap_or(indices[part]);
+                drivers.insert(id, index);
             }
         }
     }
     Ok(drivers)
+}
+
+fn gate_consumer_error(id: &str, pin: &str, source: &str) -> Error {
+    Error::invalid(
+        id,
+        format!("{id}.{pin} cannot use {source}: digital PWM gates drive NMOS gates only"),
+    )
+}
+
+/// An ISR reads only its own PWM's SOC samples, constants, PIs clocked by
+/// the same ISR and operations on them.
+fn check_isr_inputs(
+    blocks: &[Block<'_>],
+    parts: &[(&str, &Part)],
+    pwm: usize,
+) -> Result<(), Error> {
+    let id = blocks[pwm].id;
+    let mut pending = blocks[pwm].inputs.clone();
+    let mut seen = vec![false; blocks.len()];
+    while let Some(index) = pending.pop() {
+        if std::mem::replace(&mut seen[index], true) {
+            continue;
+        }
+        let (source, part) = parts[index];
+        let own = match part.sample_timing(source)? {
+            Some(SampleTiming::PwmSoc { pwm }) => {
+                pwm == id && matches!(blocks[index].equation, Equation::Sampler)
+            }
+            Some(SampleTiming::PwmIsr { pwm }) => {
+                pwm == id && matches!(blocks[index].equation, Equation::Pi { .. })
+            }
+            _ => false,
+        };
+        let follow = match blocks[index].equation {
+            Equation::Constant(_) => false,
+            Equation::Sampler if own => false,
+            Equation::Pi { .. } if own => true,
+            Equation::Sum(_)
+            | Equation::Gain(_)
+            | Equation::Limiter { .. }
+            | Equation::Multiply => true,
+            _ => {
+                return Err(Error::invalid(
+                    id,
+                    format!(
+                        "{id}.duty reads {source}: an ISR input must be a {id} SOC sampler \
+                         (soc pwmSoc), a constant, a PI with sampleClock pwmIsr of {id}, \
+                         or an operation on them"
+                    ),
+                ));
+            }
+        };
+        if follow {
+            pending.extend(&blocks[index].inputs);
+        }
+    }
+    Ok(())
 }
 
 fn input_driver(
@@ -1515,7 +1739,10 @@ fn resolve_timing(
         timings[index].push(timing.clone());
         return Ok(Some(timing));
     }
-    if matches!(part.kind.as_str(), "pwm" | "dutyPwm" | "comparator") {
+    if matches!(
+        part.kind.as_str(),
+        "pwm" | "dutyPwm" | "comparator" | DIGITAL_PWM_KIND
+    ) {
         return Ok(None);
     }
     let mut inherited = Vec::new();
@@ -1585,7 +1812,7 @@ pub(crate) fn inherited_clocks<'a>(
         .enumerate()
         .map(|(index, (id, _))| (*id, index))
         .collect();
-    let drivers = signal_drivers(document, connections, &indices)?;
+    let drivers = signal_drivers(document, connections, &indices, &BTreeMap::new())?;
     let inputs: Vec<Vec<_>> = parts
         .iter()
         .map(|&(id, part)| {
