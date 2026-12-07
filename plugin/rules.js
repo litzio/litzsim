@@ -470,6 +470,12 @@ export function failureText(failure) {
   return failure?.hint ? `${diagnostic} — ${failure.hint}` : diagnostic;
 }
 
+export function expressionProblem(failure) {
+  return [failure.message, failure.reason && `원인: ${failure.reason}`,
+    failure.path && `위치: ${failure.path}`,
+    failure.chain?.length && `참조: ${failure.chain.join(" → ")}`].filter(Boolean).join(" · ");
+}
+
 /**
  * The one error card of a slot: a different message replaces the previous card under a new ID
  * (`<kind>:<seq>`), the same message keeps the card (repeated polling or redraw failures stay
@@ -621,6 +627,10 @@ export function coreCall(invoke) {
       error.code = response?.error?.code;
       error.targetId = response?.error?.targetId;
       error.hint = response?.error?.hint;
+      error.reason = response?.error?.reason;
+      error.path = response?.error?.path;
+      error.chain = response?.error?.chain;
+      error.uses = response?.error?.uses;
       throw error;
     }
     return response;

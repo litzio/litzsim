@@ -801,6 +801,31 @@ test("transfer function coefficients are typed as text and checked only by the c
   assert.equal(refused.ok, false);
   assert.equal(refused.error.targetId, "TF1");
   assert.equal(refused.error.message, "denominator must be finite numbers separated by spaces or commas");
+
+  const invoke = coreCall(send);
+  const input = { document: sheet.document, expectedRevision: sheet.revision };
+  const ops = [
+    { op: "setVariable", name: "f_c", value: "2k" },
+    { op: "setParameter", id: "TF1", key: "expression", value: "f_c/(s+f_c)" },
+  ];
+  const draft = await invoke("preview", { ...input, ops });
+  assert.equal(draft.revision, sheet.revision);
+  assert.deepEqual(draft.transferFunctions.TF1.source, { expression: "f_c/(s+f_c)" });
+  const accepted = await invoke("apply", { ...input, ops });
+  assert.deepEqual(draft.transferFunctions, accepted.layout.transferFunctions);
+  assert.deepEqual(draft.resolvedParameters.TF1, { numerator: [2000], denominator: [1, 2000] });
+
+  const restore = { expectedBefore: sheet.revision, expectedAfter: accepted.layout.revision };
+  const undone = await invoke("undo", { ...restore, document: accepted.document, previous: sheet.document });
+  const redone = await invoke("redo", { ...restore, document: undone.document, next: accepted.document });
+  assert.deepEqual(redone.document, accepted.document);
+  await assert.rejects(invoke("redo", { ...restore, document: redone.document, next: accepted.document }),
+    error => error.code === "revisionConflict");
+  await assert.rejects(invoke("apply", {
+    document: redone.document, expectedRevision: redone.layout.revision,
+    ops: [{ op: "removeVariable", name: "f_c" }],
+  }), error => error.reason === "inUse" && error.path === "/variables/f_c"
+    && error.uses.join() === "/parts/TF1/parameters/expression");
 });
 
 test("properties request a preview for the selected source using the current document", async () => {

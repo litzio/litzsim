@@ -1,19 +1,19 @@
 import React from "react";
 import {
   CATEGORIES, CHOICES, DUTY_UPDATE_LABELS, PARTS, PARAMETERS, RECORDING_LABELS, ROTATE_SHORTCUT,
-  formatSI, libraryCategories, orderedParameters, parseSI, partLabel, shortcutOf, sinePeakFromInput, sineRmsFromPeak,
+  formatSI, libraryCategories, orderedParameters, parseSI, partLabel, scalarInput, shortcutOf, sinePeakFromInput, sineRmsFromPeak,
 } from "./parts.js";
 import { Schematic, sheetView, contentBounds } from "./schematic.jsx";
 import { PartTile } from "./part-tile.jsx";
 import {
   DEFAULT_VIEW, EMPTY_SELECTION, PANEL_SHORTCUTS, ambiguousText, arrayText, checkConnection, circuitSignal, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming, connectOp, deleteSelection, diskChange, editorNotices, errorNotice,
-  failureText, fileName, fileOpenRequest, inheritedClockText, initialClock, integrationStepText, isDiskDirty, libraryGroups, nearestPair, ownsEditingKeys,
+  expressionProblem, failureText, fileName, fileOpenRequest, inheritedClockText, initialClock, integrationStepText, isDiskDirty, libraryGroups, nearestPair, ownsEditingKeys,
   panelShortcut, pasteClipboard, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runSignal, sameFile, samplingPositions, selectInBox, selectedSegmentIndex,
   selectionBox, sourcePreviewRequest, startNotice, sumParameterOps, toggleAllGroups, toggleGroup, undoRenamed, viewSession, wireHint, wireSelectionAt, wireSource, wireTarget,
 } from "./rules.js";
-import { SourcePreview } from "./source-preview.jsx";
+import { SourcePreview, useEditPreview } from "./source-preview.jsx";
 import { TransferFunctionPanel } from "./transfer-function-panel.jsx";
-import { COEFFICIENT_KEYS, transferParameterOps } from "./transfer-function.js";
+import { COEFFICIENT_KEYS } from "./transfer-function.js";
 
 // The editor owns only screen state: selection, drag previews, hover, the
 // folded library groups, the hidden panels and the undo snapshots it hands back to the core. Every
@@ -55,6 +55,13 @@ const styles = {
   field: { display: "flex", flexDirection: "column", gap: "var(--space-1)", fontSize: "var(--font-size-sm)" },
   fact: { display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "var(--space-2)", fontSize: "var(--font-size-sm)" },
   hint: { position: "absolute", zIndex: 1 },
+  inlineLabel: {
+    position: "absolute", zIndex: 2, display: "grid", gap: "var(--space-1)",
+    padding: "var(--space-1)", border, borderRadius: "var(--id-radius-sm)",
+    background: "var(--id-color-surface)", boxShadow: "var(--shadow-overlay)",
+    color: "var(--id-color-danger)", fontSize: "var(--font-size-xs)", overflowWrap: "anywhere",
+  },
+  inlineLabelInput: { width: "100%", minWidth: 0, color: "var(--id-color-text)", font: "inherit", fontSize: "var(--font-size-sm)" },
   stage: { position: "relative", flex: 1, minWidth: "var(--layout-sidebar-width)", display: "flex" },
   quickInsert: {
     position: "absolute", zIndex: 3, boxSizing: "border-box", display: "flex", flexDirection: "column",
@@ -112,42 +119,57 @@ function freeSpot(layout, near) {
 }
 
 function NumberField({ ui, owner, name, text, unit, value, placeholder, disabled, onCommit, format = formatSI,
-  toParameter = Number, invalidMessage = "숫자 또는 4.7k, 10u 같은 값을 입력하세요." }) {
-  const shown = value === undefined ? "" : format(value);
+  toParameter = Number, context, resolved, formulaRms = false,
+  invalidMessage = "숫자 또는 4.7k, 10u 같은 값을 입력하세요." }) {
+  const shown = typeof value === "string" ? value : value === undefined ? "" : format(value);
   const [draft, setDraft] = React.useState(shown);
-  const [invalid, setInvalid] = React.useState(false);
+  const [problem, setProblem] = React.useState(null);
   const sending = React.useRef(false);
-  React.useEffect(() => { setDraft(shown); setInvalid(false); }, [owner, value]);
+  React.useLayoutEffect(() => { setDraft(shown); setProblem(null); }, [owner, value]);
+  const next = context ? scalarInput(draft) : parseSI(draft);
+  const parameter = typeof next === "string" ? next : toParameter(next);
+  const ops = [{ op: "setParameter", id: owner, key: name, value: parameter }];
+  const preview = useEditPreview(context, draft !== shown && draft.trim() && parameter !== undefined ? ops : null);
+  const error = problem ?? (preview?.error && expressionProblem(preview.error));
+  const evaluated = preview?.response?.resolvedParameters[owner]?.[name]
+    ?? (draft === shown ? resolved : undefined);
   async function commit() {
     if (disabled || sending.current) return;
-    if (draft === shown) return setInvalid(false);
-    const next = parseSI(draft);
-    const parameter = toParameter(next);
-    if (!Number.isFinite(parameter)) return setInvalid(true);
-    setInvalid(false);
+    if (draft === shown) return;
+    if (!draft.trim() || (typeof parameter !== "string" && !Number.isFinite(parameter))) return setProblem(invalidMessage);
+    setProblem(null);
     if (next === value) {
       setDraft(shown);
       return;
     }
     sending.current = true;
     try {
-      await onCommit(name, parameter);
+      const result = await onCommit(name, parameter);
+      if (result?.problem) setProblem(expressionProblem(result.problem));
     } finally {
       sending.current = false;
     }
   }
   return <label style={styles.field}>
     <span>{text}{unit && ` (${unit})`}</span>
-    <ui.Input value={draft} disabled={disabled} aria-invalid={invalid || undefined} data-parameter={name}
+    <ui.Input value={draft} disabled={disabled} aria-invalid={!!error} data-parameter={name}
       data-circuit-draft={draft !== shown || undefined}
-      placeholder={placeholder} onChange={event => setDraft(event.target.value)} onBlur={commit}
+      placeholder={placeholder} onChange={event => { setDraft(event.target.value); setProblem(null); }} onBlur={commit}
       onKeyDown={event => {
         if (event.key === "Enter") { event.preventDefault(); commit(); }
-        if (event.key === "Escape") { setDraft(shown); setInvalid(false); }
+        if (event.key === "Escape") { setDraft(shown); setProblem(null); }
       }} />
-    {invalid && <span style={{ color: "var(--id-color-danger)", fontSize: "var(--font-size-xs)" }}>
-      {invalidMessage}</span>}
+    {typeof next === "string" && Number.isFinite(evaluated) && <span style={formulaMuted}>
+      계산 결과 {formatSI(evaluated)}{unit && ` ${unit}`}
+      {formulaRms && ` · RMS ${formatSI(sineRmsFromPeak(evaluated))} V`}</span>}
+    {error && <FormulaProblem message={error} />}
   </label>;
+}
+
+const formulaMuted = { color: "var(--id-color-text-muted)", fontSize: "var(--font-size-xs)", overflowWrap: "anywhere" };
+
+function FormulaProblem({ message }) {
+  return <span role="alert" style={{ ...formulaMuted, color: "var(--id-color-danger)" }}>{message}</span>;
 }
 
 /** Enter or blur commits the text. Esc restores the accepted value. */
@@ -178,6 +200,62 @@ function NameField({ ui, id, disabled, onRename, labelText }) {
       }} />
     {problem && <span role="alert" style={{ color: "var(--id-color-danger)", fontSize: "var(--font-size-xs)" }}>{problem}</span>}
   </label>;
+}
+
+function InlineLabel({ value, position, rename, close }) {
+  const input = React.useRef(null);
+  const submitting = React.useRef(false);
+  const [draft, setDraft] = React.useState(value);
+  const [problem, setProblem] = React.useState(null);
+  const [pending, setPending] = React.useState(false);
+  const problemId = React.useId();
+
+  React.useLayoutEffect(() => {
+    input.current.focus({ preventScroll: true });
+    input.current.select();
+  }, []);
+
+  async function submit() {
+    if (submitting.current) return;
+    submitting.current = true;
+    if (draft === value) {
+      close();
+      return;
+    }
+    setPending(true);
+    const reason = await rename(draft);
+    if (!input.current) return;
+    if (reason === null) close();
+    else {
+      submitting.current = false;
+      setPending(false);
+      setProblem(reason ?? "라벨 이름을 변경하지 못했습니다.");
+      input.current.focus({ preventScroll: true });
+    }
+  }
+
+  return <div style={{ ...styles.inlineLabel, ...position }}>
+    <input ref={input} aria-label="네트 라벨 이름" aria-invalid={Boolean(problem)}
+      aria-describedby={problem ? problemId : undefined} data-circuit-draft=""
+      value={draft} readOnly={pending} autoComplete="off" spellCheck={false}
+      style={styles.inlineLabelInput}
+      onChange={event => { setDraft(event.target.value); setProblem(null); }}
+      onBlur={() => { if (!problem) submit(); }}
+      onKeyUp={event => event.stopPropagation()}
+      onKeyDown={event => {
+        event.stopPropagation();
+        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+        if (event.key !== "Enter" && event.key !== "Escape") return;
+        event.preventDefault();
+        if (submitting.current) return;
+        if (event.key === "Enter") submit();
+        else {
+          submitting.current = true;
+          close();
+        }
+      }} />
+    {problem && <span id={problemId} role="alert">{problem}</span>}
+  </div>;
 }
 
 const SIMULATION = [
@@ -271,8 +349,8 @@ function ArrayField({ ui, id, name, value, disabled, commit }) {
     pending.current = true;
     try {
       const result = await commit(id, name, draft);
-      setProblem(result?.problem ?? null);
-      setNotice(result?.notices.join(" ") || null);
+      setProblem(result?.problem ? expressionProblem(result.problem) : null);
+      setNotice(result?.notices?.join(" ") || null);
     } finally {
       pending.current = false;
     }
@@ -292,13 +370,93 @@ function ArrayField({ ui, id, name, value, disabled, commit }) {
   </label>;
 }
 
-function Properties({ ui, sheet, selectedId, busy, selectPart, edit, rename, editLabelText, editSumParameter, editArrayParameter, editTransferFunction, adapter, onHide }) {
+function VariableUses({ ui, paths, selectPart }) {
+  if (!paths.length) return <span style={formulaMuted}>사용처 없음</span>;
+  return <ul aria-label="직접 사용처" style={{ ...formulaMuted, margin: 0, paddingInlineStart: "1.25em" }}>
+    {paths.map(path => {
+      const [, section, target] = path.split("/");
+      const id = target?.replaceAll("~1", "/").replaceAll("~0", "~");
+      return <li key={path}>{section === "parts" ? <ui.Button type="button" size="sm" variant="ghost"
+        style={{ maxWidth: "100%", whiteSpace: "normal", textAlign: "start", overflowWrap: "anywhere", height: "auto" }}
+        onClick={() => selectPart(id)}>{path}</ui.Button> : path}</li>;
+    })}
+  </ul>;
+}
+
+function VariableForm({ ui, context, busy, variable, name, variables, commit, selectPart }) {
+  const adding = !variable;
+  const source = adding ? "" : String(variable.source);
+  const [newName, setNewName] = React.useState("");
+  const [draft, setDraft] = React.useState(source);
+  const [failure, setFailure] = React.useState(null);
+  React.useLayoutEffect(() => { setDraft(source); setFailure(null); }, [source, variable?.source]);
+  const target = name ?? newName.trim();
+  const duplicate = adding && Object.hasOwn(variables, target);
+  const changed = adding || draft !== source;
+  const ops = changed && target && draft.trim() && !duplicate
+    ? [{ op: "setVariable", name: target, value: scalarInput(draft) }] : null;
+  const preview = useEditPreview(context, ops);
+  const problem = failure ?? preview?.error;
+  const value = preview?.response?.variables[target]?.value ?? variable?.value;
+  async function apply(operations) {
+    const result = await commit(operations);
+    setFailure(result?.problem ?? null);
+    if (result && !result.problem && adding) {
+      setNewName("");
+      setDraft("");
+    }
+  }
+  return <form style={styles.group} aria-label={name ?? "변수 추가"} onSubmit={event => {
+    event.preventDefault();
+    if (!busy && ops) apply(ops);
+  }}>
+    {adding ? <label style={styles.field}>
+      <span>변수 이름</span>
+      <ui.Input value={newName} disabled={busy} data-circuit-draft={!!newName || undefined}
+        onChange={event => { setNewName(event.target.value); setFailure(null); }} />
+    </label> : <strong style={{ overflowWrap: "anywhere" }}>{name}</strong>}
+    <label style={styles.field}>
+      <span>수식 또는 값</span>
+      <ui.Input value={draft} disabled={busy} data-circuit-draft={draft !== source || undefined} aria-invalid={!!problem}
+        onChange={event => { setDraft(event.target.value); setFailure(null); }} />
+    </label>
+    {Number.isFinite(value) && <span style={formulaMuted}>
+      {preview?.response || !changed ? "계산 결과" : "현재 계산 결과"} {formatSI(value)}</span>}
+    {duplicate && <FormulaProblem message="이미 정의된 변수 이름입니다." />}
+    {problem && <FormulaProblem message={expressionProblem(problem)} />}
+    {!adding && <VariableUses ui={ui} paths={problem?.uses ?? variable.uses} selectPart={selectPart} />}
+    <div style={styles.fact}>
+      <ui.Button type="submit" size="sm" disabled={busy || !ops}>{adding ? "변수 추가" : "변경 적용"}</ui.Button>
+      {!adding && <ui.Button type="button" size="sm" variant="ghost" disabled={busy}
+        onClick={() => apply([{ op: "removeVariable", name }])}>삭제</ui.Button>}
+    </div>
+  </form>;
+}
+
+function Properties({ ui, sheet, selectedId, busy, selectPart, jumpToPart, edit, rename, editLabelText, editSumParameter, editArrayParameter, editDraft, adapter, onHide }) {
+  const [tab, setTab] = React.useState("properties");
+  const context = { adapter, document: sheet.document, revision: sheet.revision };
+  const variables = sheet.layout.variables;
   const hideLabel = `속성 패널 숨기기 (${PANEL_SHORTCUTS.properties})`;
-  const head = title => <div style={styles.panelHead}>
+  const head = title => <><div style={styles.panelHead}>
     <h3 style={{ margin: 0, minWidth: 0, overflowWrap: "anywhere" }}>{title}</h3>
     <button type="button" style={styles.iconButton} aria-label={hideLabel} title={hideLabel} data-properties-hide=""
       onClick={onHide}><Icon name="hide" size={16} /></button>
-  </div>;
+  </div>
+    <div role="group" aria-label="속성 보기" style={styles.fact}>
+      <ui.Button size="sm" aria-pressed={tab === "properties"} onClick={() => setTab("properties")}>속성</ui.Button>
+      <ui.Button size="sm" aria-pressed={tab === "variables"} onClick={() => setTab("variables")}>변수 관리</ui.Button>
+    </div>
+  </>;
+  if (tab === "variables") {
+    const goToUse = id => { jumpToPart(id); setTab("properties"); };
+    const props = { ui, context, busy, variables, commit: editDraft, selectPart: goToUse };
+    return <>
+      {head("회로 변수")}
+      {Object.entries(variables).map(([name, variable]) => <VariableForm key={name} {...props} name={name} variable={variable} />)}
+      <VariableForm key="new-variable" {...props} />
+    </>;
+  }
   const part = selectedId && sheet.document.parts[selectedId];
   const pins = Object.entries(sheet.layout.pins);
   if (!part) {
@@ -358,20 +516,22 @@ function Properties({ ui, sheet, selectedId, busy, selectPart, edit, rename, edi
   const arrayField = name => <ArrayField key={`${selectedId}:${name}`} ui={ui} id={selectedId} name={name}
     value={part.parameters[name]} disabled={busy} commit={editArrayParameter} />;
   const parameters = orderedParameters(part.type, part.parameters)
-    .filter(([name]) => name !== clock?.key && !arrays.includes(name));
+    .filter(([name]) => name !== clock?.key && !arrays.includes(name) && !(transfer && name === "expression"));
   const choices = Object.fromEntries(symbol?.choices ?? []);
-  const setParameter = (key, value) => edit([{ op: "setParameter", id: selectedId, key, value }]);
+  const setParameter = (key, value) => editDraft([{ op: "setParameter", id: selectedId, key, value }]);
+  const resolved = sheet.layout.resolvedParameters[selectedId];
   const sineAmplitudeField = (isRms, peak) => <NumberField ui={ui} owner={selectedId}
     name={isRms ? "amplitude_RMS" : "amplitude_V"}
     text={isRms ? "실효값 (RMS)" : PARAMETERS.amplitude_V[0]} unit="V"
     value={isRms ? sineRmsFromPeak(peak) : peak} disabled={busy}
+    context={isRms ? undefined : context} resolved={resolved.amplitude_V} formulaRms={!isRms}
     toParameter={value => sinePeakFromInput(value, isRms)}
     invalidMessage="0 이상의 유한한 전압을 입력하세요."
     onCommit={(_, next) => next === peak ? undefined : setParameter("amplitude_V", next)} />;
   return <>
     {head(partLabel(part.type))}
     {transfer && <TransferFunctionPanel key={selectedId} ui={ui} parameters={part.parameters} disabled={busy}
-      commit={next => editTransferFunction(selectedId, next)} arrayFields={COEFFICIENT_KEYS.map(arrayField)} />}
+      id={selectedId} display={sheet.layout.transferFunctions[selectedId]} context={context} commit={editDraft} />}
     <div style={styles.group}>
       {part.type === "label" ? <>
         <NameField key={selectedId} ui={ui} id={selectedId} labelText={part.parameters.text}
@@ -389,7 +549,7 @@ function Properties({ ui, sheet, selectedId, busy, selectPart, edit, rename, edi
         : parameters.map(([name, value]) => part.type === "sine" && name === "amplitude_V"
           ? <React.Fragment key={name}>
             {sineAmplitudeField(false, value)}
-            {sineAmplitudeField(true, value)}
+            {typeof value === "number" && sineAmplitudeField(true, value)}
           </React.Fragment>
           : name === "waveform" && part.type === "carrier"
           ? <ui.Select key={name} label={PARAMETERS.waveform[0]} value={String(value)} disabled={busy}
@@ -402,7 +562,7 @@ function Properties({ ui, sheet, selectedId, busy, selectPart, edit, rename, edi
             }} />
           : <NumberField key={name} ui={ui} owner={selectedId}
         name={name} text={(PARAMETERS[name] ?? [name])[0]} unit={(PARAMETERS[name] ?? [name, ""])[1]} value={value}
-        disabled={busy} onCommit={setParameter} />)}
+        disabled={busy} context={context} resolved={resolved[name]} onCommit={setParameter} />)}
     </div>}
     {clock && <div style={styles.group}>
       <ClockProperties key={selectedId} ui={ui} property={clock} id={selectedId}
@@ -446,6 +606,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const { file, pendingDisk } = storage;
   const [examples, setExamples] = useState([]);
   const [history, setHistory] = useState([]);
+  const [redoHistory, setRedoHistory] = useState([]);
   const [selected, setSelected] = useState(EMPTY_SELECTION);
   const selectedCount = selected.parts.length + selected.wires.length;
   const selectedId = selectedCount === 1 ? selected.parts[0] : undefined;
@@ -466,6 +627,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const [previews, setPreviews] = useState({});
   const [query, setQuery] = useState("");
   const [quickInsert, setQuickInsert] = useState(null);
+  const [inlineLabelId, setInlineLabelId] = useState(null);
   const retryCreation = useRef(null);
   const [run, setRun] = useState(null);
   const latestRun = useRef(null);
@@ -493,7 +655,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const queue = useRef(Promise.resolve());
   const waiting = useRef(0);
   // Queued work reads the newest document and undo snapshots, not a render's copy.
-  const latest = useRef({ sheet: null, history: [], storage });
+  const latest = useRef({ sheet: null, history: [], redoHistory: [], storage });
   const screenRoot = useRef(null);
   const reportCircuit = useRef(null);
   const reportActivity = useRef(null);
@@ -575,10 +737,11 @@ export function Editor({ ui, adapter, fileOpen }) {
     return result;
   }
 
-  function commit(next, history) {
-    Object.assign(latest.current, { sheet: next, history });
+  function commit(next, history, redoHistory = []) {
+    Object.assign(latest.current, { sheet: next, history, redoHistory });
     setSheet(next);
     setHistory(history);
+    setRedoHistory(redoHistory);
   }
 
   function updateStorage(next) {
@@ -596,6 +759,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     setSuggestion(null);
     setHoverSegment(null);
     setQuickInsert(null);
+    setInlineLabelId(null);
     fitPending.current = true;
     // A finished run belongs to the previous circuit; an active one stays stoppable.
     setRun(current => (current && ACTIVE.includes(current.state) ? current : null));
@@ -754,7 +918,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     if (review && !(await review(response))) return undefined;
     const next = sheetOf(response);
     frame.current = { kind, started, received: performance.now(), revision: next.revision };
-    commit(next, [...undoable, { previous: before.document, receipt: response.receipt }]);
+    commit(next, [...undoable, { previous: before.document, next: next.document, receipt: response.receipt }]);
     if (!Object.keys(before.document.parts).length && Object.keys(next.document.parts).length) fitPending.current = true;
     setHoverSegment(null);
     if (kind === "paste") {
@@ -793,21 +957,19 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   function editArrayParameter(id, key, text) {
-    return editArrays(() => [{ op: "setParameter", id, key, value: text }]);
+    return editDraft([{ op: "setParameter", id, key, value: text }]);
   }
 
-  function editTransferFunction(id, next) {
-    return editArrays(() => transferParameterOps(id, latest.current.sheet.document.parts[id].parameters, next));
-  }
-
-  function editArrays(operations) {
+  function editDraft(ops) {
     return perform(async () => {
       try {
-        const ops = operations();
-        const next = ops.length ? await applyNow(ops) : null;
-        return { problem: null, notices: next?.notices.map(notice => notice.message) ?? [] };
-      } catch (failure) {
-        return { problem: failure.message, notices: [] };
+        if (latest.current.sheet !== sheet) {
+          return { problem: { reason: "revisionConflict", message: "회로가 바뀌었습니다. 초안을 확인하고 다시 적용하세요." } };
+        }
+        const next = await applyNow(ops);
+        return { notices: next.notices.map(notice => notice.message) };
+      } catch (problem) {
+        return { problem };
       }
     });
   }
@@ -825,21 +987,24 @@ export function Editor({ ui, adapter, fileOpen }) {
     });
   }
 
-  function undo() {
+  function restoreEdit(operation) {
     perform(async () => {
-      const { sheet: current, history: undoable } = latest.current;
-      const last = undoable.at(-1);
+      const { sheet: current, history: undoable, redoHistory: redoable } = latest.current;
+      const undoing = operation === "undo";
+      const last = (undoing ? undoable : redoable).at(-1);
       if (!last) return;
-      const response = await adapter.call("undo", {
+      const response = await adapter.call(operation, {
         document: current.document, expectedAfter: last.receipt.afterRevision,
-        expectedBefore: last.receipt.beforeRevision, previous: last.previous,
+        expectedBefore: last.receipt.beforeRevision,
+        ...(undoing ? { previous: last.previous } : { next: last.next }),
       });
       const next = sheetOf(response);
-      commit(next, undoable.slice(0, -1));
+      if (undoing) commit(next, undoable.slice(0, -1), [...redoable, last]);
+      else commit(next, [...undoable, last], redoable.slice(0, -1));
       setSuggestion(null);
       clearWire();
       setHoverSegment(null);
-      keepSelection(next, undefined, undoRenamed(last.receipt));
+      keepSelection(next, undefined, undoing ? undoRenamed(last.receipt) : last.receipt.renamed);
     });
   }
 
@@ -943,6 +1108,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     setSuggestion(null);
     setHoverSegment(null);
     setQuickInsert(null);
+    setInlineLabelId(null);
     return true;
   }
 
@@ -1464,10 +1630,12 @@ export function Editor({ ui, adapter, fileOpen }) {
       pressed.first = pressed.down;
     }
     if (event.detail !== 2) return;
-    // Double-clicking a part asks for its properties: show the panel if it is hidden.
     if (pressed.down && pressed.down === pressed.first) {
+      const id = pressed.down;
       pressed.first = null;
-      if (!viewState.current.view.propertiesOpen) updatePanels(() => ({ propertiesOpen: true }));
+      if (sheet.document.parts[id]?.type === "label") {
+        if (!waiting.current) setInlineLabelId(id);
+      } else if (!viewState.current.view.propertiesOpen) updatePanels(() => ({ propertiesOpen: true }));
       return;
     }
     const eligible = firstBackgroundClick.current && backgroundClick.current;
@@ -1479,6 +1647,11 @@ export function Editor({ ui, adapter, fileOpen }) {
     setQuickInsert({
       grid: gridOf(scene), x: event.clientX - box.left, y: event.clientY - box.top, query: "", index: 0,
     });
+  }
+
+  function closeInlineLabel() {
+    setInlineLabelId(null);
+    scrollRef.current?.focus({ preventScroll: true });
   }
 
   function closeQuickInsert() {
@@ -1590,7 +1763,8 @@ export function Editor({ ui, adapter, fileOpen }) {
     if (event.key === " ") {
       space.current = true;
       setPanning(true);
-    } else if (modifier && !event.shiftKey && key === "z") undo();
+    } else if (modifier && !event.altKey && key === "z") restoreEdit(event.shiftKey ? "redo" : "undo");
+    else if (modifier && !event.altKey && !event.shiftKey && key === "y") restoreEdit("redo");
     else if (modifier && key === "s") save();
     else if (event.ctrlKey && !event.shiftKey && !event.altKey && key === "'") setShowGrid(show => !show);
     else if (event.key === "Home" || (modifier && key === "0")) fitAll();
@@ -1645,6 +1819,18 @@ export function Editor({ ui, adapter, fileOpen }) {
   const view = sheetView(sheet.layout, canvasSize.map(value => value / zoom));
   geometry.current = { view, zoom };
   const scaled = value => value * zoom;
+  const labelBounds = inlineLabelId && sheet.layout.labels.find(label => label.partId === inlineLabelId)?.bounds;
+  const inlineLabelPosition = labelBounds && (() => {
+    const pane = scrollRef.current;
+    const width = Math.min(192, pane.clientWidth);
+    const x = scaled((labelBounds.min[0] + labelBounds.max[0]) / 2 - view.x);
+    const y = scaled((labelBounds.min[1] + labelBounds.max[1]) / 2 - view.y);
+    return {
+      width, boxSizing: "border-box",
+      left: Math.max(pane.scrollLeft, Math.min(x - width / 2, pane.scrollLeft + pane.clientWidth - width)),
+      top: Math.max(pane.scrollTop, Math.min(y - 16, pane.scrollTop + pane.clientHeight - 64)),
+    };
+  })();
   const count = code => sheet.layout.issues.filter(issue => issue.code === code).length;
   const issues = [count("overlap") && `겹침 ${count("overlap")}`, count("routeFailed") && `배선 실패 ${count("routeFailed")}`]
     .filter(Boolean).join(" · ");
@@ -1725,7 +1911,8 @@ export function Editor({ ui, adapter, fileOpen }) {
       style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "var(--space-3)", minWidth: 0 }}>
       {circuitActions}
       <ui.Button disabled={busy || Boolean(pendingDisk)} onClick={save}>저장</ui.Button>
-      <ui.Button disabled={busy || !history.length} onClick={undo}>되돌리기</ui.Button>
+      <ui.Button disabled={busy || !history.length} title="Ctrl+Z" onClick={() => restoreEdit("undo")}>되돌리기</ui.Button>
+      <ui.Button disabled={busy || !redoHistory.length} title="Ctrl+Y / Ctrl+Shift+Z" onClick={() => restoreEdit("redo")}>다시 실행</ui.Button>
       <ui.Button variant="default" disabled={busy || Boolean(pendingDisk) || Boolean(runReason)} title={runReason?.detail}
         aria-describedby={runReason ? "litzsim-run-reason" : undefined} onClick={startRun}>실행</ui.Button>
       <ui.Button disabled={!running || run.state === "stopping"} onClick={stopRun}>중지</ui.Button>
@@ -1787,6 +1974,9 @@ export function Editor({ ui, adapter, fileOpen }) {
                   onBackgroundDown={onBackgroundDown} onPointerStart={onPointerStart}
                   onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerCancel}
                   onClick={onSchematicClick} />
+                {inlineLabelPosition && <InlineLabel key={inlineLabelId}
+                  value={sheet.document.parts[inlineLabelId].parameters.text} position={inlineLabelPosition}
+                  rename={value => editLabelText(inlineLabelId, value)} close={closeInlineLabel} />}
                 {suggestion && !preview && <div style={{ ...styles.hint, left: scaled(suggestion.to[0] - view.x) + 12, top: scaled(suggestion.to[1] - view.y) + 12 }}>
                   <ui.Button size="sm" disabled={busy} onClick={() => acceptSuggestion()}>{`${suggestion.a} ↔ ${suggestion.b} 연결 (Enter)`}</ui.Button>
                 </div>}
@@ -1822,10 +2012,17 @@ export function Editor({ ui, adapter, fileOpen }) {
             </div>
           </div>
           {propertiesOpen && <aside aria-label="속성" data-panel="properties" style={styles.panel}>
-            <Properties ui={ui} sheet={sheet} selectedId={selectedId} busy={busy} edit={edit} rename={rename}
+            <Properties key={file} ui={ui} sheet={sheet} selectedId={selectedId} busy={busy} edit={edit} rename={rename}
               onHide={() => togglePanel("properties")}
               selectPart={id => setSelected({ ...EMPTY_SELECTION, parts: [id] })}
-              editSumParameter={editSumParameter} editArrayParameter={editArrayParameter} editTransferFunction={editTransferFunction}
+              jumpToPart={id => {
+                const symbol = sheet.layout.symbols.find(item => item.id === id);
+                if (!symbol) return;
+                const pane = scrollRef.current;
+                setSelected({ ...EMPTY_SELECTION, parts: [id] });
+                zoomTo(zoom, symbol.center, [pane.clientWidth / 2, pane.clientHeight / 2]);
+              }}
+              editSumParameter={editSumParameter} editArrayParameter={editArrayParameter} editDraft={editDraft}
               editLabelText={editLabelText} adapter={adapter} />
           </aside>}
         </div>
