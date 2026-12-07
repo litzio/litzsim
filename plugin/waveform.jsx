@@ -70,7 +70,7 @@ const READOUT = [["signal", "신호"], ["a", "A 값"], ["b", "B 값"], ["delta",
 const shownChannels = (graphs, channels) => [...new Set(graphs.flatMap(graph => graph.signals.map(signal => signal.name)))]
   .filter(name => channels?.some(channel => channel.name === name));
 const colorOf = (run, name) => TRACE_COLORS[Math.max(0, run?.channels.findIndex(channel => channel.name === name) ?? 0) % TRACE_COLORS.length];
-const runKeyOf = (source, runId) => (source && runId ? `${JSON.stringify(source)}\n${runId}` : null);
+const runKeyOf = (source, runId, load) => (source && runId ? `${JSON.stringify(source)}\n${runId}\n${load}` : null);
 const runTime = run => new Date(run.startedAt).toLocaleString("ko-KR", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
 /** The plot rectangle inside a canvas, in CSS pixels. Hit tests and drawing share it. */
@@ -379,6 +379,8 @@ function WaveformWindow({ ui, adapter }) {
   const [progress, setProgress] = useState(null);
   const [, setClock] = useState(0);
   const [reload, setReload] = useState(0);
+  // Results taken so far: one opened again is read again (see `resultSession`).
+  const [opens, setOpens] = useState(0);
   // The run list as read for `loaded.source`; it stays shown while a newer result loads.
   const [loaded, setLoaded] = useState(null);
   const [runId, setRunId] = useState(null);
@@ -411,7 +413,7 @@ function WaveformWindow({ ui, adapter }) {
   const source = loaded?.source ?? null;
   const file = source?.file;
   const run = runs?.find(item => item.runId === runId) ?? null;
-  const runKey = runKeyOf(source, run?.runId);
+  const runKey = runKeyOf(source, run?.runId, loaded?.load);
   // What `wave`, `measure`, `pin` and `delete` are asked about: the waveform file or the run of the circuit file.
   const target = run?.waveFile ? { waveFile: run.waveFile } : { file, runId: run?.runId };
   const appliedStep = integrationStepText(run?.integrationStep);
@@ -440,6 +442,7 @@ function WaveformWindow({ ui, adapter }) {
       if (!open || !signal) return;
       if (signal.type === "result") {
         setResult(session.current.receive(signal));
+        setOpens(session.current.opens);
         setRestored(true);
         setProgress(null);
       } else if (signal.type === "circuit") {
@@ -456,6 +459,7 @@ function WaveformWindow({ ui, adapter }) {
     session.current.restore().then(stored => {
       if (!open) return;
       if (stored) setResult(stored);
+      setOpens(session.current.opens);
       setRestored(true);
     });
     return () => {
@@ -559,12 +563,12 @@ function WaveformWindow({ ui, adapter }) {
     reading.then(list => {
       if (live.closed || request !== live.request) return;
       setError("");
-      setLoaded({ source: result, runs: list });
+      setLoaded({ source: result, runs: list, load: request });
       setRunId(defaultRun(list, result.runId ?? FILE_RUN));
     }).catch(failure => {
       if (!live.closed && request === live.request) fail(failure);
     });
-  }, [resultKey, reload]);
+  }, [resultKey, opens, reload]);
 
   /** Pinning and deleting are core operations; the window only shows their result. */
   function togglePin() {
@@ -594,7 +598,7 @@ function WaveformWindow({ ui, adapter }) {
       if (live.closed || live.source !== shown) return;
       setError("");
       const remaining = live.runs.filter(item => item.runId !== current.runId);
-      setLoaded({ source: shown, runs: remaining });
+      setLoaded(state => ({ ...state, source: shown, runs: remaining }));
       setRunId(defaultRun(remaining, shown.runId));
     } catch (failure) {
       if (!live.closed) fail(failure);

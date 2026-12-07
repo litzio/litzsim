@@ -2077,6 +2077,73 @@ fn managed_buck_wave_matches_the_original_rows_and_failed_runs_have_no_wave() {
 }
 
 #[test]
+fn serve_reads_a_waveform_file_again_after_it_is_replaced() {
+    let folder = TestDirectory::new("serve-wave-file");
+    let mut circuit: Value =
+        serde_json::from_slice(include_bytes!("../../../examples/rc.litzsim")).unwrap();
+    std::fs::write(folder.0.join("rc.litzsim"), circuit.to_string()).unwrap();
+    circuit["parts"]["V1"]["parameters"]["voltage_V"] = json!(10.0);
+    std::fs::write(folder.0.join("rc-10v.litzsim"), circuit.to_string()).unwrap();
+    folder.run(&["run", "rc.litzsim", "shown.litzwave"], true);
+    folder.run(&["run", "rc-10v.litzsim", "other.litzwave"], true);
+    let shown = folder.0.join("shown.litzwave");
+    let fresh = |file: &str| {
+        let args = [
+            "measure",
+            file,
+            "--channel",
+            "VC_V",
+            "--from",
+            "0",
+            "--to",
+            "0.005",
+        ];
+        folder.run(&args, true)["channels"].clone()
+    };
+    let (first, second) = (fresh("shown.litzwave"), fresh("other.litzwave"));
+    assert_ne!(first, second);
+
+    let mut serve = Command::new(env!("CARGO_BIN_EXE_litzsim"))
+        .arg("serve")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = serve.stdin.take().unwrap();
+    let mut output = BufReader::new(serve.stdout.take().unwrap());
+    let mut request = |json: Value| -> Value {
+        writeln!(input, "{json}").unwrap();
+        let mut response = String::new();
+        output.read_line(&mut response).unwrap();
+        serde_json::from_str(&response).unwrap()
+    };
+    let measure = json!({
+        "op": "measure", "waveFile": shown, "channels": ["VC_V"], "from_s": 0.0, "to_s": 0.005,
+    });
+    let wave = json!({
+        "op": "wave", "waveFile": shown, "channels": ["VC_V"], "from_s": 0.0, "to_s": 0.005, "pixels": 4,
+    });
+    assert_eq!(request(measure.clone())["channels"], first);
+    let before = request(wave.clone());
+    assert_eq!(before["ok"], true, "{before}");
+    // The same session is asked again and answers from memory.
+    assert_eq!(request(measure.clone())["channels"], first);
+
+    // Another result takes the place of the file the session has read.
+    std::fs::copy(folder.0.join("other.litzwave"), &shown).unwrap();
+    assert_eq!(request(measure.clone())["channels"], second);
+    let after = request(wave);
+    assert_eq!(after["ok"], true, "{after}");
+    assert_ne!(after["channels"], before["channels"]);
+
+    // A replaced file that is no waveform is refused, not answered from memory.
+    std::fs::write(&shown, b"not a waveform").unwrap();
+    assert_eq!(request(measure)["error"]["code"], "ioError");
+    drop(input);
+    assert!(serve.wait().unwrap().success());
+}
+
+#[test]
 fn serve_owns_run_lifetime_and_checks_the_working_revision() {
     let folder = TestDirectory::new("serve-runs");
     let mut serve = Command::new(env!("CARGO_BIN_EXE_litzsim"))

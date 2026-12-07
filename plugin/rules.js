@@ -508,17 +508,56 @@ export function postSignal(channel, signal) {
   }
 }
 
+/** How long a result waits for the storage to answer before the open screens are signalled anyway. */
+export const PUBLISH_WAIT_MS = 5000;
+
+// The publication in progress for each storage; the next one starts after it.
+const publishing = new WeakMap();
+
 /**
  * The circuit screen's side of a result: remember it for waveform screens that open
- * later (the channel does not replay), then signal the ones that are open now. Neither
- * a failed storage nor a failed channel stops the other.
+ * later (the channel does not replay), then signal the ones that are open now. The
+ * signal waits for the storage write to end: a waveform screen that mounts in between
+ * hears no earlier signal and would read the result before this one, so it must still
+ * be subscribed when this one is signalled. Results are written and signalled in the
+ * order they were published. A storage that fails, or does not answer in
+ * `PUBLISH_WAIT_MS`, does not stop the signal, and a failed channel does not stop the
+ * write. Resolves to whether the result was stored.
  */
-export function publishResult({ storage, channel }, pointer) {
+export function publishResult({ storage, channel }, pointer, wait = PUBLISH_WAIT_MS) {
   const result = resultPointer(pointer);
   if (!result) return Promise.resolve(false);
-  const saved = Promise.resolve().then(() => storage.set(RESULT_KEY, result)).then(() => true, () => false);
-  postSignal(channel, { type: "result", ...result });
-  return saved;
+  const queue = storage !== null && typeof storage === "object" ? storage : null;
+  const earlier = (queue && publishing.get(queue)) || Promise.resolve();
+  const published = earlier.then(() => {
+    let timer;
+    const stored = Promise.resolve().then(() => storage.set(RESULT_KEY, result)).then(() => true, () => false);
+    const late = new Promise(resolve => { timer = setTimeout(resolve, wait, false); });
+    return Promise.race([stored, late]).then(done => {
+      clearTimeout(timer);
+      postSignal(channel, { type: "result", ...result });
+      return done;
+    });
+  });
+  if (queue) publishing.set(queue, published);
+  return published;
+}
+
+/**
+ * The circuit screen's reports of the run it polls: every state goes to the open
+ * waveform screens, and a completed run is published once as the last result.
+ */
+export function runReporter(adapter) {
+  let published = null;
+  return function report(file, run) {
+    const signal = runSignal(file, run);
+    if (!signal) return Promise.resolve(false);
+    if (signal.type !== "result") return Promise.resolve(postSignal(adapter.channel, signal));
+    // A run ID is unique only in its circuit's folder, so the circuit file is part of what was published.
+    if (sameResult(published, signal)) return Promise.resolve(false);
+    published = resultPointer(signal);
+    return publishResult(adapter, signal);
+  };
 }
 
 /**
@@ -526,18 +565,24 @@ export function publishResult({ storage, channel }, pointer) {
  * another window, reloaded) reads the last result from the storage; a result signalled
  * meanwhile is newer, so a storage reply that arrives after it is dropped. A storage
  * that fails or holds something else leaves the screen empty, never broken.
+ *
+ * `opens` counts the results taken. Every one is read anew, also when it names what the
+ * screen already shows: a waveform file opened again may have been replaced.
  */
 export function resultSession(storage) {
   let result = null;
   let signalled = false;
+  let opens = 0;
   return {
     get result() { return result; },
+    get opens() { return opens; },
     /** A result signal from the circuit screen. */
     receive(signal) {
       const next = resultPointer(signal);
       if (!next) return null;
       signalled = true;
       result = next;
+      opens += 1;
       return result;
     },
     async restore() {
@@ -549,6 +594,7 @@ export function resultSession(storage) {
       }
       if (!stored || signalled) return null;
       result = stored;
+      opens += 1;
       return result;
     },
   };

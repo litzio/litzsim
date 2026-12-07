@@ -20,7 +20,7 @@ import {
   sumParameterOps, undoRenamed, wireStyle,
   DEFAULT_VIEW, PANEL_SHORTCUTS, VIEW_KEY, libraryGroups, panelShortcut, toggleAllGroups, toggleGroup, viewSession, viewSettings, viewStore,
   FILE_ACTIONS, HELLO_SIGNAL, PROGRESS_EXPIRES_MS, RESULT_KEY, WAVEFORM_SCREEN, WAVE_VIEW_KEY, circuitSignal, coreCall, fileName, fileOpenRequest,
-  postSignal, publishResult, readSignal, resultPointer, resultSession, resultStatus, runSignal, sameFile, sameResult, waveViewSession, waveViewSettings,
+  postSignal, publishResult, readSignal, resultPointer, resultSession, resultStatus, runReporter, runSignal, sameFile, sameResult, waveViewSession, waveViewSettings,
 } from "./rules.js";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -1447,6 +1447,97 @@ test("screens: of two circuits the last finished run is shown, and a waveform sc
   assert.equal(await publishResult({ storage: kept, channel: undefined }, { ...pointer, runId: "20261207-101601" }), true);
   assert.equal(kept.kept.get(RESULT_KEY).runId, "20261207-101601");
   assert.equal(await publishResult({ storage: kept, channel: lone }, { runId: "no file" }), false);
+});
+
+test("screens: a waveform screen that mounts while the result is still being stored ends on the new result", async () => {
+  const open = screenChannels();
+  const storage = memoryStorage();
+  const [a, b] = [{ file: "C:\\work\\rc.litzsim", runId: "20261207-101500" }, { file: "C:\\work\\rc.litzsim", runId: "20261207-101502" }];
+  const circuit = { storage, channel: open() };
+  await publishResult(circuit, a);
+
+  // The Host answers the storage write late. Meanwhile the open waveform screen is moved to
+  // another window: its subscription ends and a new one starts, which reads the storage.
+  let finish;
+  const held = { get: storage.get, set: async (key, value) => { await new Promise(resolve => { finish = resolve; }); return storage.set(key, value); } };
+  const first = resultSession(held);
+  const close = open().subscribe(message => first.receive(readSignal(message)));
+  const publishing = publishResult({ storage: held, channel: circuit.channel }, b);
+  await new Promise(resolve => setImmediate(resolve));
+  close();
+  const moved = resultSession(held);
+  open().subscribe(message => moved.receive(readSignal(message)));
+  assert.deepEqual(await moved.restore(), a);
+  finish();
+  assert.equal(await publishing, true);
+  assert.deepEqual(moved.result, b);
+  assert.deepEqual(storage.kept.get(RESULT_KEY), b);
+
+  // A storage that never answers does not keep the open screens waiting for ever.
+  const patient = resultSession(undefined);
+  const stop = open().subscribe(message => patient.receive(readSignal(message)));
+  assert.equal(await publishResult({ storage: { set: () => new Promise(() => {}) }, channel: circuit.channel }, a, 20), false);
+  assert.deepEqual(patient.result, a);
+  stop();
+
+  // Results published one after another are stored and signalled in that order, however long each write takes.
+  const order = [];
+  const waits = [];
+  const uneven = { set: (key, value) => new Promise(resolve => { waits.push(() => { order.push(`set ${value.runId}`); resolve(); }); }) };
+  const heard = open();
+  heard.subscribe(message => order.push(`post ${message.runId}`));
+  const both = [publishResult({ storage: uneven, channel: circuit.channel }, a), publishResult({ storage: uneven, channel: circuit.channel }, b)];
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(waits.length, 1);
+  waits[0]();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(waits.length, 2);
+  waits[1]();
+  await Promise.all(both);
+  assert.deepEqual(order, ["set 20261207-101500", "post 20261207-101500", "set 20261207-101502", "post 20261207-101502"]);
+});
+
+test("screens: runs of two circuits in different folders are both delivered when their run IDs are equal", async () => {
+  const open = screenChannels();
+  const storage = memoryStorage();
+  const circuit = { storage, channel: open() };
+  const heard = [];
+  open().subscribe(message => heard.push(readSignal(message)));
+  const report = runReporter(circuit);
+  // Run IDs are the admission second, unique only inside one circuit folder.
+  const done = { runId: "20261207-091232", state: "completed" };
+  const [rc, buck] = ["C:\\work\\a\\rc.litzsim", "C:\\work\\b\\buck.litzsim"];
+  assert.equal(await report(rc, { ...done, state: "running", simulatedTime: 1, stopTime: 2 }), true);
+  assert.equal(await report(rc, done), true);
+  // The same completed state polled or rendered again is not published twice.
+  assert.equal(await report(rc, { ...done }), false);
+  assert.equal(await report(buck, done), true);
+  assert.deepEqual(heard.filter(signal => signal.type === "result"), [
+    { type: "result", file: rc, runId: done.runId }, { type: "result", file: buck, runId: done.runId },
+  ]);
+  assert.deepEqual(storage.kept.get(RESULT_KEY), { file: buck, runId: done.runId });
+  assert.equal(await report(buck, done), false);
+  assert.equal(await report(null, done), false);
+});
+
+test("screens: opening the same waveform file again is a new lookup", async () => {
+  const open = screenChannels();
+  const storage = memoryStorage();
+  const circuit = { storage, channel: open() };
+  const session = resultSession(storage);
+  open().subscribe(message => session.receive(readSignal(message)));
+  assert.equal(session.opens, 0);
+  await publishResult(circuit, { waveFile: "C:\\work\\out.litzwave" });
+  assert.equal(session.opens, 1);
+  // The file may have been replaced since: the screen reads it again, not its earlier answer.
+  await publishResult(circuit, { waveFile: "C:\\work\\out.litzwave" });
+  assert.equal(session.opens, 2);
+  assert.deepEqual(session.result, { waveFile: "C:\\work\\out.litzwave" });
+  const late = resultSession(storage);
+  await late.restore();
+  assert.equal(late.opens, 1);
+  assert.equal(late.receive({ type: "other" }), null);
+  assert.equal(late.opens, 1);
 });
 
 test("screens: signals are checked before use and a progress report expires", () => {

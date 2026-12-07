@@ -98,7 +98,25 @@ struct Reservation {
 pub struct Runs {
     directories: HashMap<String, PathBuf>,
     supervisors: Vec<Child>,
-    wave: Option<(PathBuf, waves::Waveform)>,
+    wave: Option<(PathBuf, Stamp, waves::Waveform)>,
+}
+
+/// Tells the result file a waveform was read from apart from one written to the same
+/// path afterwards.
+#[derive(PartialEq)]
+struct Stamp {
+    length: u64,
+    modified: Option<SystemTime>,
+}
+
+impl Stamp {
+    fn of(file: &Path) -> io::Result<Self> {
+        let metadata = fs::metadata(file)?;
+        Ok(Self {
+            length: metadata.len(),
+            modified: metadata.modified().ok(),
+        })
+    }
 }
 
 impl Runs {
@@ -179,6 +197,8 @@ impl Runs {
     }
 
     /// The waveform of a completed run folder, or of a waveform file given directly.
+    /// The rows stay in memory while the file they were read from is still the one at
+    /// that path; a file replaced since is read again.
     fn waveform(&mut self, path: PathBuf) -> Result<&waves::Waveform, Value> {
         let file = path.is_file();
         if !file && read_status(&path)?.state != State::Completed {
@@ -187,16 +207,23 @@ impl Runs {
                 "Waveforms are available only for completed runs",
             ));
         }
-        if self.wave.as_ref().is_none_or(|cached| cached.0 != path) {
-            let result = if file {
-                path.clone()
-            } else {
-                path.join(RESULT)
-            };
+        let result = if file {
+            path.clone()
+        } else {
+            path.join(RESULT)
+        };
+        let stamp = Stamp::of(&result).map_err(io_error)?;
+        if self
+            .wave
+            .as_ref()
+            .is_none_or(|cached| cached.0 != path || cached.1 != stamp)
+        {
+            // A file that cannot be read leaves nothing to answer from.
+            self.wave = None;
             let waveform = waves::read(&result).map_err(io_error)?;
-            self.wave = Some((path, waveform));
+            self.wave = Some((path, stamp, waveform));
         }
-        Ok(&self.wave.as_ref().expect("waveform loaded").1)
+        Ok(&self.wave.as_ref().expect("waveform loaded").2)
     }
 }
 
