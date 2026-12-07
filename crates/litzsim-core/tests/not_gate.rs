@@ -494,3 +494,129 @@ fn not_outputs_feed_samplers_and_operations_at_their_source_events() {
     }
     assert!(sampled);
 }
+
+/// The registered synchronous buck driven by one comparator: triangle
+/// carrier, 0.1 -> 0.9 ramp command, the conditions of
+/// docs/reviews/not-gate/compare_inverted.py `triangle-ramp-low` (#352).
+/// The low side is the NOT of the high-side comparator or a comparator on
+/// swapped inputs.
+fn low_duty_synchronous_buck(not: bool) -> Value {
+    const STOP: f64 = 2e-4;
+    let mut value: Value =
+        serde_json::from_str(include_str!("../../../examples/synchronous-buck.litzsim")).unwrap();
+    value["simulation"] = json!({"timeStep_s": 1e-7, "stopTime_s": STOP});
+    for id in ["PWM", "CMP1"] {
+        value["parts"].as_object_mut().unwrap().remove(id);
+        value["layout"].as_object_mut().unwrap().remove(id);
+    }
+    for net in ["gate", "carrier", "threshold", "lowgate"] {
+        value["nets"].as_object_mut().unwrap().remove(net);
+    }
+    value["parts"]["CAR1"]["parameters"]["waveform"] = json!(0);
+    let record = json!({"output": true});
+    value["parts"]["RAMP"] = json!({"type": "ramp", "parameters": {
+        "startTime_s": 0, "slope_per_s": 0.8 / STOP, "finalValue": 0.8
+    }});
+    value["parts"]["OFFSET"] = constant(0.1);
+    value["parts"]["CMD"] =
+        json!({"type": "sum", "parameters": {"inputs": "|++", "iconShape": "round"}});
+    value["parts"]["CMP_H"] = json!({"type": "comparator", "parameters": {}, "record": record});
+    value["nets"]["ramp"] = json!(["RAMP.out", "CMD.in1"]);
+    value["nets"]["offset"] = json!(["OFFSET.out", "CMD.in2"]);
+    value["nets"]["command"] = json!(["CMD.out", "CMP_H.plus"]);
+    value["nets"]["carrier"] = json!(["CAR1.out", "CMP_H.minus"]);
+    if not {
+        value["parts"]["LOW"] = json!({"type": "not", "parameters": {}, "record": record});
+        value["nets"]["high"] = json!(["CMP_H.out", "Q1.g", "LOW.in"]);
+    } else {
+        value["parts"]["LOW"] = json!({"type": "comparator", "parameters": {}, "record": record});
+        value["nets"]["command"] = json!(["CMD.out", "CMP_H.plus", "LOW.minus"]);
+        value["nets"]["carrier"] = json!(["CAR1.out", "CMP_H.minus", "LOW.plus"]);
+        value["nets"]["high"] = json!(["CMP_H.out", "Q1.g"]);
+    }
+    value["nets"]["low"] = json!(["LOW.out", "Q2.g"]);
+    value
+}
+
+/// The L1 audit of docs/reviews/release-criterion/verification.py: measured
+/// rows within eta 1e-12, no unverified or unresolved interval, no negative
+/// rectifier margin and no storage jump.
+fn assert_l1(audit: &Value) {
+    let residuals = std::iter::once(&audit["linearResidual"]).chain(
+        audit["eventStepResidual"]
+            .as_object()
+            .into_iter()
+            .flat_map(|events| events.values()),
+    );
+    for (k, residual) in residuals.enumerate() {
+        assert_eq!(residual["unmeasuredRows"], 0, "{residual}");
+        if k == 0 || residual["evaluatedRows"] != 0 {
+            assert_eq!(residual["status"], "measured", "{residual}");
+            assert!(
+                residual["maximum"]["eta"].as_f64().unwrap() <= 1e-12,
+                "{residual}"
+            );
+        }
+        if k != 0 {
+            assert_eq!(residual["violations"], 0, "{residual}");
+        }
+    }
+    let commutation = &audit["commutation"];
+    assert_eq!(commutation["unverifiedEndpoints"], 0);
+    assert_eq!(commutation["unresolvedIntervals"], json!([]));
+    for field in ["conductingCurrent", "blockingVoltage"] {
+        let minimum = &commutation[field]["minimum"];
+        assert!(
+            minimum.is_null() || minimum["value"].as_f64().unwrap() >= 0.0,
+            "{field} {minimum}"
+        );
+    }
+    for field in ["maxCapacitorVoltageJump", "maxInductorCurrentJump"] {
+        let maximum = &audit[field];
+        assert!(
+            maximum.is_null() || maximum["value"] == 0.0,
+            "{field} {maximum}"
+        );
+    }
+}
+
+#[test]
+fn low_duty_synchronous_buck_enters_the_low_side_diode_at_the_current_reversal() {
+    let mut waves = Vec::new();
+    for not in [true, false] {
+        let value = low_duty_synchronous_buck(not);
+        let (wave, warnings, _, audit) =
+            simulate_with_audit(&document(&value), true, |_| false).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(wave.rows().last().unwrap()[0], 2e-4);
+        assert_l1(&json(audit.unwrap()));
+        assert_eq!(
+            wave.rows().collect::<Vec<_>>(),
+            simulate(&document(&value), || false)
+                .unwrap()
+                .rows()
+                .collect::<Vec<_>>()
+        );
+        waves.push(wave);
+    }
+    // Both drives switch the same edges, so the runs are identical.
+    assert_eq!(waves[0].channels(), waves[1].channels());
+    assert!(waves[0].rows().eq(waves[1].rows()));
+    let wave = &waves[0];
+    let [high, low, current] = ["CMP_H_out", "LOW_out", "L1_A"].map(|name| column(wave, name));
+    assert!(wave.rows().all(|row| row[high] + row[low] == 1.0));
+    // With the low side on and a negative output, the inductor current rises
+    // through zero in the 35 us step. The low-side diode enters there: a
+    // natural event records both limits at zero current.
+    let entry: Vec<_> = wave
+        .rows()
+        .filter(|row| 35e-6 < row[0] && row[0] < 35.1e-6)
+        .collect();
+    assert_eq!(entry.len(), 2, "{entry:?}");
+    assert_eq!(entry[0][0], entry[1][0]);
+    assert!(
+        entry
+            .iter()
+            .all(|row| row[low] == 1.0 && row[current] == 0.0)
+    );
+}
