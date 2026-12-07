@@ -184,7 +184,7 @@ fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
         (
             &["apply", "--help"],
             "Usage: litzsim apply ",
-            "Circuit files use version 15 and can open versions 13 and 14",
+            "Circuit files use version 16 and can open versions 13, 14 and 15",
         ),
         (
             &["apply", "--help"],
@@ -355,7 +355,7 @@ fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
     );
     let reopened = folder.run(&["inspect", file, "--json"], true);
     assert_eq!(reopened["revision"], applied["receipt"]["afterRevision"]);
-    assert_eq!(reopened["document"]["version"], 15);
+    assert_eq!(reopened["document"]["version"], 16);
     for (id, kind) in [("SIN1", "sin"), ("COS1", "cos"), ("ATAN21", "atan2")] {
         assert_eq!(reopened["document"]["parts"][id]["type"], kind);
         assert_eq!(reopened["document"]["parts"][id]["parameters"], json!({}));
@@ -407,7 +407,7 @@ fn clarke_park_applies_saves_and_reopens_with_dynamic_zero_pins() {
     );
     let reopened = folder.run(&["inspect", file, "--json"], true);
     assert_eq!(reopened["revision"], first["receipt"]["afterRevision"]);
-    assert_eq!(reopened["document"]["version"], 15);
+    assert_eq!(reopened["document"]["version"], 16);
     assert_eq!(
         reopened["document"]["parts"]["AB2DQ1"]["parameters"]["alignment"],
         "sin"
@@ -1247,7 +1247,8 @@ fn file_commands_round_trip_and_reject_failed_batches() {
         {"op":"rename","id":"VC","newId":"Vout"},
         {"op":"setSimulation","key":"integrationMethod","value":"backwardEuler"},
         {"op":"setRecording","id":"L1","quantity":"voltage","enabled":true},
-        {"op":"setRecording","id":"L1","quantity":"current","enabled":true}
+        {"op":"setRecording","id":"L1","quantity":"current","enabled":true},
+        {"op":"setShowName","id":"R1","show":false}
     ]"#,
     )
     .unwrap();
@@ -1259,7 +1260,8 @@ fn file_commands_round_trip_and_reject_failed_batches() {
     assert_eq!(stored["revision"], after);
     assert_eq!(stored["diskRevision"], edited["diskRevision"]);
     assert_eq!(stored["document"]["layout"]["Q1"]["mirror"], "horizontal");
-    assert_eq!(stored["document"]["version"], 15);
+    assert_eq!(stored["document"]["version"], 16);
+    assert_eq!(stored["document"]["parts"]["R1"]["showName"], false);
     assert_eq!(
         stored["document"]["simulation"]["integrationMethod"],
         "backwardEuler"

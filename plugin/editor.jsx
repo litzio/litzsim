@@ -7,7 +7,7 @@ import { Schematic, sheetView, contentBounds } from "./schematic.jsx";
 import { PartTile } from "./part-tile.jsx";
 import {
   DEFAULT_VIEW, EMPTY_SELECTION, PANEL_SHORTCUTS, ambiguousText, arrayText, checkConnection, circuitSignal, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming, connectOp, deleteSelection, diskChange, editorNotices, errorNotice,
-  RECORDING_QUANTITIES, RECORDING_VIEW_SHORTCUT, recordedParts,
+  NAME_VIEW_SHORTCUT, RECORDING_QUANTITIES, RECORDING_VIEW_SHORTCUT, recordedParts,
   expressionProblem, failureText, fileName, fileOpenRequest, inheritedClockText, initialClock, integrationStepText, isDiskDirty, libraryGroups, nearestPair, ownsEditingKeys,
   panelShortcut, pasteClipboard, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runSignal, sameFile, samplingPositions, selectInBox, selectedSegmentIndex,
   selectionBox, sourcePreviewRequest, startNotice, sumParameterOps, toggleAllGroups, toggleGroup, undoRenamed, viewSession, wireHint, wireSelectionAt, wireSource, wireTarget,
@@ -580,6 +580,11 @@ function Properties({ ui, sheet, selectedId, busy, selectPart, jumpToPart, edit,
       </> : part.type === "ground" ? (
         <span>기준 접지 (0 V · 모든 접지 기호는 같은 기준 노드로 연결됩니다)</span>
       ) : <NameField ui={ui} id={selectedId} disabled={busy} onRename={rename} />}
+      {part.type !== "label" && <label style={styles.fact}>
+        <span>이름 표시</span>
+        <input type="checkbox" checked={part.showName !== false} disabled={busy}
+          onChange={event => edit([{ op: "setShowName", id: selectedId, show: event.target.checked }])} />
+      </label>}
     </div>
     {part.type !== "label" && parameters.length + arrays.length > 0 && <div style={styles.group}>
       <h4 style={{ margin: 0 }}>값</h4>
@@ -652,6 +657,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const selectedId = selectedCount === 1 ? selected.parts[0] : undefined;
   const [marquee, setMarquee] = useState(null);
   const [showGrid, setShowGrid] = useState(true);
+  const [showNames, setShowNames] = useState(true);
   const [showRecording, setShowRecording] = useState(false);
   const [recordingHover, setRecordingHover] = useState(null);
   const recordings = useMemo(() => sheet && recordedParts(sheet), [sheet]);
@@ -1813,6 +1819,9 @@ export function Editor({ ui, adapter, fileOpen }) {
     else if (event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey && key === ";") {
       if (!event.repeat) setShowRecording(show => !show);
     }
+    else if (event.ctrlKey && !event.metaKey && event.shiftKey && !event.altKey && event.code === "Semicolon") {
+      if (!event.repeat) setShowNames(show => !show);
+    }
     else if (event.key === "Home" || (modifier && key === "0")) fitAll();
     else if (!modifier && (event.key === "+" || event.key === "=")) zoomCenter(ZOOM.step);
     else if (!modifier && event.key === "-") zoomCenter(1 / ZOOM.step);
@@ -1948,6 +1957,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     { id: "mirror-v", label: "상하 반전 (Shift+F)", icon: null, visible: Boolean(selection), disabled: busy, run: () => edit([{ op: "mirror", id: selectedId, axis: "vertical" }]) },
     { id: "delete", label: wire ? "도선 삭제" : "삭제 (Delete)", icon: null, danger: true, visible: selectedCount > 0, disabled: busy, run: () => edit(deleteSelection(selected)) },
     { id: "grid", label: "격자 보기 (Ctrl+')", icon: <span aria-label={showGrid ? "켜짐" : "꺼짐"}>{showGrid ? "✓" : "□"}</span>, visible: !selectedCount, run: () => setShowGrid(show => !show) },
+    { id: "names", label: `이름 표시 (${NAME_VIEW_SHORTCUT})`, icon: <span aria-label={showNames ? "켜짐" : "꺼짐"}>{showNames ? "✓" : "□"}</span>, visible: !selectedCount, run: () => setShowNames(show => !show) },
     { id: "recording", label: `기록 표시 (${RECORDING_VIEW_SHORTCUT})`, icon: <span aria-label={showRecording ? "켜짐" : "꺼짐"}>{showRecording ? "✓" : "□"}</span>, visible: !selectedCount, run: () => setShowRecording(show => !show) },
   ];
 
@@ -2014,7 +2024,7 @@ export function Editor({ ui, adapter, fileOpen }) {
               onPointerLeave={() => { pointer.current = null; setHoverSegment(null); }}>
               <div style={{ position: "relative", width: scaled(view.width), height: scaled(view.height) }}>
                 <Schematic layout={sheet.layout} view={view} zoom={zoom} svgRef={svgRef} selectedIds={selected.parts} pendingPin={wiring?.source.pin}
-                  hoverSegment={hoverSegment} selectedWires={selectedWires} showGrid={showGrid} marquee={marquee}
+                  hoverSegment={hoverSegment} selectedWires={selectedWires} showGrid={showGrid} showNames={showNames} marquee={marquee}
                   recordings={recordings} recordingHover={recordingHover} showRecording={showRecording}
                   preview={preview} ghost={ghost} suggestion={suggestion}
                   wiring={wiring?.mode === "press" ? null : wiring} verdict={aimedCheck && (aimedCheck.ok ? "ok" : "refused")} joined={aimedCheck?.ok ? aimedCheck : null}

@@ -324,7 +324,7 @@ fn source_phase_initial_conditions_preview_and_round_trip() {
         input["version"] = json!(13);
         let legacy = document(&input);
         let stored: Value = serde_json::from_slice(&legacy.to_bytes()).unwrap();
-        assert_eq!(stored["version"], 15);
+        assert_eq!(stored["version"], 16);
         assert!(
             stored["parts"]["V"]["parameters"]
                 .get("phase_deg")

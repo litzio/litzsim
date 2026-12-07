@@ -115,7 +115,7 @@ function RecordingBadge({ symbol, tag }) {
 
 export function Schematic({
   layout, view, zoom, svgRef, selectedIds, pendingPin, hoverSegment, selectedWires, showGrid, marquee, preview, ghost, suggestion, wiring, verdict, joined,
-  recordings, recordingHover, showRecording,
+  recordings, recordingHover, showRecording, showNames,
   onSymbolDown, onPinDown, onSegmentDown, onBackgroundDown, onPointerMove, onPointerUp, onPointerCancel,
   onPointerStart, onClick,
 }) {
@@ -189,7 +189,8 @@ export function Schematic({
         fill={layout.signalNets.includes(junction.netId) ? SIGNAL_INK : undefined} />)}
     </g>
     <g ref={labels} style={SANS} pointerEvents="none">
-      {layout.labels.map(label => <Label key={label.id} label={label} tagInk={tagInk.get(label.partId)} />)}
+      {layout.labels.filter(label => showNames || label.kind !== "id" || tagInk.has(label.partId))
+        .map(label => <Label key={label.id} label={label} tagInk={tagInk.get(label.partId)} />)}
     </g>
     <g fill={PAPER} stroke={INK} strokeWidth={1.5} pointerEvents="none">
       {Object.entries(layout.pins).filter(([, pin]) => pin.netId === null).map(([id, pin]) =>

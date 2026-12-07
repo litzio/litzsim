@@ -9,6 +9,81 @@ const BUCK: &[u8] = include_bytes!("../../../../examples/buck.litzsim");
 const PFC: &[u8] = include_bytes!("../../../../tests/fixtures/archived-pfc-v1.litzsim");
 
 #[test]
+fn show_name_is_versioned_and_only_omits_block_id_captions() {
+    let mut input: Value = serde_json::from_slice(RC).unwrap();
+    input["parts"]["NET"] = json!({"type": "label", "parameters": {"text": "INPUT"}});
+    input["layout"]["NET"] = json!({"x": -5, "y": -5});
+    let from = |value: &Value| Document::from_bytes(&serde_json::to_vec(value).unwrap());
+    input["version"] = json!(15);
+    let original = from(&input).unwrap();
+    for show in [true, false] {
+        input["parts"]["R1"]["showName"] = json!(show);
+        let error = from(&input).unwrap_err();
+        assert_eq!(error.target_id.as_deref(), Some("version"));
+        assert!(
+            error
+                .message
+                .contains("showName requires circuit version 16")
+        );
+    }
+    input["version"] = json!(16);
+    input["parts"]["R1"]["showName"] = json!(true);
+    assert_eq!(from(&input).unwrap(), original);
+    input["parts"]["R1"]["showName"] = Value::Null;
+    assert_eq!(from(&input).unwrap_err().code, "invalidCircuit");
+    input["parts"]["R1"]
+        .as_object_mut()
+        .unwrap()
+        .remove("showName");
+    input["parts"]["NET"]["showName"] = json!(false);
+    assert_eq!(from(&input).unwrap_err().target_id.as_deref(), Some("NET"));
+
+    let set = |id: &str, show| Operation::SetShowName {
+        id: id.into(),
+        show,
+    };
+    let revision = original.revision();
+    let error = apply(&original, &revision, &[set("NET", false)]).unwrap_err();
+    assert_eq!(error.code, "operationFailed");
+    assert_eq!(error.target_id.as_deref(), Some("NET"));
+    let hidden = apply(&original, &revision, &[set("R1", false), set("GND", false)])
+        .unwrap()
+        .document;
+    let saved = hidden.to_bytes();
+    let reopened = Document::from_bytes(&saved).unwrap();
+    assert_eq!(reopened, hidden);
+    let stored: Value = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(stored["version"], 16);
+    assert_eq!(stored["parts"]["R1"]["showName"], false);
+    assert_eq!(stored["parts"]["GND"]["showName"], false);
+    assert!(stored["parts"]["V1"].get("showName").is_none());
+    let layout = crate::layout::layout(&reopened).unwrap();
+    let labels: BTreeMap<_, _> = layout
+        .labels
+        .iter()
+        .map(|label| (label.id.as_str(), label.text.as_str()))
+        .collect();
+    assert!(!labels.contains_key("R1:id"));
+    assert!(!labels.contains_key("GND:id"));
+    for (id, text) in [
+        ("R1:value", "1 kΩ"),
+        ("NET:id", "INPUT"),
+        ("VC.p:polarity", "+"),
+        ("V1:id", "V1"),
+    ] {
+        assert_eq!(labels[id], text);
+    }
+    let shown = apply(
+        &hidden,
+        &hidden.revision(),
+        &[set("R1", true), set("GND", true)],
+    )
+    .unwrap()
+    .document;
+    assert_eq!(shown.revision(), revision);
+}
+
+#[test]
 fn archived_examples_keep_their_data_and_have_canonical_bytes() {
     // Compare against the canonical v1 baseline without v6 simulation metadata.
     for (bytes, before_mirror) in [
@@ -29,7 +104,7 @@ fn archived_examples_keep_their_data_and_have_canonical_bytes() {
         assert_eq!(saved, reopened.to_bytes());
         let version_one = std::str::from_utf8(&saved)
             .unwrap()
-            .replacen(r#""version": 15"#, r#""version": 1"#, 1)
+            .replacen(r#""version": 16"#, r#""version": 1"#, 1)
             .replace(",\n    \"integrationMethod\": \"trapezoidal\"", "");
         if !before_mirror.is_empty() {
             assert_eq!(revision(version_one.as_bytes()), before_mirror);
@@ -1664,7 +1739,7 @@ fn transfer_function_arrays_edit_save_and_reopen() {
     assert_eq!(reopened.document, document);
     assert_eq!(reopened.document.to_bytes(), document.to_bytes());
     let stored: Value = serde_json::from_slice(&document.to_bytes()).unwrap();
-    assert_eq!(stored["version"], 15);
+    assert_eq!(stored["version"], 16);
     assert_eq!(
         stored["parts"]["TF1"]["parameters"]["denominator"],
         json!([1.0, 0.0, 98696.044])
@@ -1724,7 +1799,7 @@ fn sine_phase_defaults_survive_legacy_file_upgrade_and_edit() {
     )
     .unwrap();
     let stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(stored["version"], 15);
+    assert_eq!(stored["version"], 16);
     assert!(
         stored["parts"]["V"]["parameters"]
             .get("phase_deg")
@@ -1831,7 +1906,7 @@ fn sine_theta_output_edits_keep_wiring_until_disconnected_and_round_trip() {
     )
     .unwrap();
     let stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(stored["version"], 15);
+    assert_eq!(stored["version"], 16);
     assert_eq!(
         stored["parts"]["Va"]["parameters"]["thetaOutput"],
         "minusPiToPi"
