@@ -329,6 +329,36 @@ test("library labels retain separate drawn segments and classify a remote probe 
   assert.equal(wireStyle(joined.layout.signalNets, net).stroke, "var(--id-color-accent-blue-paper)");
 });
 
+test("library search retries Korean keyboard input and unfinished syllables after a direct miss", async () => {
+  const blank = await call("new");
+  const layout = await call("layout", { document: blank.document });
+  const matches = query => libraryCategories(layout, query).flatMap(group => group.parts.map(part => part.type));
+  for (const [query, expected] of [
+    [" fkqpf ", ["label"]],
+    ["wjgkd", ["resistor", "variableResistor"]],
+    ["라ㅂ", ["label"]],
+    ["전압ㄱ", ["voltmeter", "voltageProbe"]],
+    ["클라ㅋ", ["abcToAlphaBeta", "alphaBetaToAbc"]],
+    ["spxm fkqpf", ["label"]],
+    ["sin", ["sine", "sin"]],
+    ["pi", ["pi"]],
+    ["pwm", ["pwm", "dutyPwm", "digitalPwm"]],
+    ["dc", ["dc"]],
+    ["mosfet", ["nmos"]],
+  ]) {
+    assert.deepEqual(matches(query), expected, query);
+  }
+
+  // Unlisted core kinds use their names as labels, letting the search tests
+  // exercise jamo that the current library names do not contain.
+  const extraKinds = { controlKinds: ["빠 짜 따 까 싸 얘 예", "값과", "장치", "ㅇㅊ"] };
+  const extraMatches = query => libraryCategories(extraKinds, query).flatMap(group => group.parts.map(part => part.type));
+  assert.deepEqual(extraMatches("Qk Wk Ek Rk Tk dO dP"), ["빠 짜 따 까 싸 얘 예"]);
+  assert.deepEqual(extraMatches("갑ㅅㄱㅗㅏ"), ["값과"]);
+  assert.deepEqual(extraMatches("wkd"), ["장치"]);
+  assert.deepEqual(extraMatches("dc"), ["dc"], "a direct type match wins over ㅇㅊ");
+});
+
 test("every searchable library tile uses the same geometry as placing that part", async () => {
   const blank = await call("new");
   const layout = await call("layout", { document: blank.document });

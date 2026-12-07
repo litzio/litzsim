@@ -70,15 +70,48 @@ export function partLabel(type) {
   return PARTS[type]?.label ?? (Object.hasOwn(CONTROL_LABELS, type) ? CONTROL_LABELS[type] : type);
 }
 
+const QWERTY_JAMO = "ㅁㅠㅊㅇㄷㄹㅎㅗㅑㅓㅏㅣㅡㅜㅐㅔㅂㄱㄴㅅㅕㅍㅈㅌㅛㅋ";
+const SHIFT_JAMO = { Q: "ㅃ", W: "ㅉ", E: "ㄸ", R: "ㄲ", T: "ㅆ", O: "ㅒ", P: "ㅖ" };
+const COMPOUND_JAMO = {
+  ㅘ: "ㅗㅏ", ㅙ: "ㅗㅐ", ㅚ: "ㅗㅣ", ㅝ: "ㅜㅓ", ㅞ: "ㅜㅔ", ㅟ: "ㅜㅣ", ㅢ: "ㅡㅣ",
+  ㄳ: "ㄱㅅ", ㄵ: "ㄴㅈ", ㄶ: "ㄴㅎ", ㄺ: "ㄹㄱ", ㄻ: "ㄹㅁ", ㄼ: "ㄹㅂ",
+  ㄽ: "ㄹㅅ", ㄾ: "ㄹㅌ", ㄿ: "ㄹㅍ", ㅀ: "ㄹㅎ", ㅄ: "ㅂㅅ",
+};
+
+function hangulJamo(text) {
+  // NFD splits syllables into positional jamo. Match them as the same
+  // compatibility jamo that an unfinished IME input can contain.
+  return text.normalize("NFD")
+    .replace(/[ᄀ-ᄒ]/g, char => "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ"[char.charCodeAt(0) - 0x1100])
+    .replace(/[ᅡ-ᅵ]/g, char => "ㅏㅐㅑㅒㅓㅔㅕㅖㅗㅘㅙㅚㅛㅜㅝㅞㅟㅠㅡㅢㅣ"[char.charCodeAt(0) - 0x1161])
+    .replace(/[ᆨ-ᇂ]/g, char => "ㄱㄲㄳㄴㄵㄶㄷㄹㄺㄻㄼㄽㄾㄿㅀㅁㅂㅄㅅㅆㅇㅈㅊㅋㅌㅍㅎ"[char.charCodeAt(0) - 0x11a8])
+    .replace(/[ㅘㅙㅚㅝㅞㅟㅢㄳㄵㄶㄺㄻㄼㄽㄾㄿㅀㅄ]/g, char => COMPOUND_JAMO[char]);
+}
+
 export function libraryCategories({ controlKinds, powerSwitchKinds }, query = "") {
   const coreKinds = { control: controlKinds, switches: powerSwitchKinds };
-  const search = query.trim().toLowerCase();
-  return CATEGORIES.map(group => ({
+  const trimmed = query.trim();
+  const search = trimmed.toLowerCase();
+  const categories = CATEGORIES.map(group => ({
     ...group,
-    parts: [...group.parts, ...(coreKinds[group.id] ?? []).map(type => ({ type, label: partLabel(type) }))]
-      .filter(part => !search || [part.label, part.type, part.key ?? "", group.label]
-        .some(text => text.toLowerCase().includes(search))),
+    parts: [...group.parts, ...(coreKinds[group.id] ?? []).map(type => ({ type, label: partLabel(type) }))],
+  }));
+  const filter = matches => categories.map(group => ({
+    ...group,
+    parts: group.parts.filter(part => [part.label, part.type, part.key ?? "", group.label]
+      .some(text => matches(text.toLowerCase()))),
   })).filter(group => group.parts.length);
+  const direct = filter(text => text.includes(search));
+  if (direct.length) return direct;
+
+  if (/^[A-Za-z ]+$/.test(trimmed)) {
+    const jamo = trimmed.replace(/[A-Za-z]/g, key =>
+      SHIFT_JAMO[key] ?? QWERTY_JAMO[key.toLowerCase().charCodeAt(0) - 97]);
+    return filter(text => hangulJamo(text).includes(jamo));
+  }
+  if (!/\p{Script=Hangul}/u.test(trimmed)) return direct;
+  const jamo = hangulJamo(search);
+  return filter(text => hangulJamo(text).includes(jamo));
 }
 
 export const RECORDING_LABELS = { voltage: "전압 기록", current: "전류 기록", output: "출력 기록" };
