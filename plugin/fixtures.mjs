@@ -1,0 +1,39 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { createInterface } from "node:readline";
+import { after, before } from "node:test";
+import { fileURLToPath } from "node:url";
+
+export const root = fileURLToPath(new URL("..", import.meta.url));
+const executable = ["litzsim.exe", "litzsim"].map(name => `${root}target/release/${name}`).find(existsSync);
+let core;
+let lines;
+
+before(() => {
+  assert.ok(executable, "build the core first: cargo build --release");
+  core = spawn(executable, ["serve"], { stdio: ["pipe", "pipe", "inherit"] });
+  lines = createInterface({ input: core.stdout })[Symbol.asyncIterator]();
+});
+after(() => core.stdin.end());
+
+export async function send(op, payload = {}) {
+  core.stdin.write(JSON.stringify({ ...payload, op }) + "\n");
+  return JSON.parse((await lines.next()).value);
+}
+
+export async function call(op, payload = {}) {
+  const response = await send(op, payload);
+  assert.equal(response.ok, true, JSON.stringify(response.error));
+  return response;
+}
+
+export async function apply(sheet, ops) {
+  const response = await call("apply", { document: sheet.document, expectedRevision: sheet.revision, ops });
+  return { document: response.document, revision: response.layout.revision, layout: response.layout };
+}
+
+export function memoryStorage() {
+  const kept = new Map();
+  return { kept, get: async key => kept.get(key), set: async (key, value) => { kept.set(key, structuredClone(value)); } };
+}
