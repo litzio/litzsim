@@ -58,7 +58,7 @@ fn transformer_keeps_two_component_history_without_a_winding_cut() {
 #[test]
 fn audit_commits_only_the_selected_initial_load_solution() {
     let mut circuit = json!({
-        "version": 14, "layout": {}, "simulation": {"timeStep_s": 1e-6, "stopTime_s": 1e-6},
+        "version": 16, "layout": {}, "simulation": {"timeStep_s": 1e-6, "stopTime_s": 1e-6},
         "parts": {
             "G": {"type": "ground", "parameters": {}},
             "V": {"type": "dc", "parameters": {"voltage_V": 1}},
@@ -284,7 +284,7 @@ fn invalid_resistance_reports_the_consumer_and_evaluation_time() {
 fn local_integrators_use_nominal_intervals_and_dependency_order() {
     for [slow, fast] in [["A", "Z"], ["Z", "A"]] {
         let mut value = json!({
-            "version": 14, "layout": {},
+            "version": 16, "layout": {},
             "simulation": {"timeStep_s": 3e-6, "stopTime_s": 110e-6},
             "parts": {
                 "ONE": {"type": "constant", "parameters": {"value": 1}},
@@ -326,7 +326,7 @@ fn local_integrators_use_nominal_intervals_and_dependency_order() {
 fn simultaneous_zohs_capture_previous_values_and_inherited_clocks_conflict() {
     for (upstream, downstream) in [("A", "Z"), ("Z", "A")] {
         let mut value = json!({
-            "version":14, "layout":{},
+            "version":16, "layout":{},
             "simulation":{"timeStep_s":3e-6,"stopTime_s":20e-6},
             "parts":{"ONE":{"type":"constant","parameters":{"value":1}}},
             "nets":{
@@ -823,7 +823,7 @@ fn sum_uses_numbered_inputs_in_list_order() {
         ("-", vec![7.0], -7.0),
     ] {
         let mut value = json!({
-            "version": 14,
+            "version": 16,
             "simulation": {"stopTime_s": 1, "timeStep_s": 1},
             "parts": {"SUM": {"type": "sum", "parameters": {
                 "inputs": inputs, "iconShape": "round"
@@ -984,7 +984,7 @@ fn assert_decimated_ramp_preview_matches_wave(doc: &Document) {
 #[test]
 fn source_preview_matches_ideal_source_records_and_preserves_pwm_edges() {
     let mut circuit = json!({
-        "version": 14,
+        "version": 16,
         "simulation": { "timeStep_s": 0.03125, "stopTime_s": 0.6875 },
         "parts": {
             "V": { "type": "dc", "parameters": { "voltage_V": 2 }, "record": {"voltage": true} },
@@ -1065,7 +1065,7 @@ fn source_preview_matches_ideal_source_records_and_preserves_pwm_edges() {
 #[test]
 fn source_preview_keeps_both_pwm_values_when_falling_edge_rounds_to_stop() {
     let circuit = json!({
-        "version": 14,
+        "version": 16,
         "simulation": {
             "timeStep_s": 0.000001, "stopTime_s": 0.000011
         },
@@ -1769,19 +1769,19 @@ fn timed_switch_opening_reports_the_floating_node_at_the_edge() {
 #[test]
 fn integrator_and_pi_update_at_each_tick_and_saturate_without_winding_up() {
     let value = json!({
-        "version": 14,
+        "version": 16,
         "layout": {},
         "simulation": {"timeStep_s": 0.25, "stopTime_s": 1.5},
         "parts": {
             "S": {"type": "step", "parameters": {"before": 2, "after": -1, "stepTime_s": 0.75, "sampleClock": fixed(4.0,0.0)}},
             "R": {"type": "step", "parameters": {"before": 0, "after": 2, "stepTime_s": 1.5, "sampleClock": fixed(4.0,0.0)}},
-            "E": {"type": "sum", "parameters": {"sign1": 1, "sign2": 1}},
+            "E": {"type": "sum", "parameters": {"inputs": "|++", "iconShape": "round"}},
             "I": {"type": "integrator", "parameters": {"initialValue": 0.25, "min": -0.25, "max": 1}, "record": {"output": true}},
             "PI": {"type": "pi", "parameters": {"kp": 0.25, "ki": 1, "initialIntegral": 0.25, "min": -0.5, "max": 1}, "record": {"output": true}},
             "GP": {"type": "gain", "parameters": {"gain": 0.17}},
             "GI": {"type": "gain", "parameters": {"gain": 0.3}},
             "II": {"type": "integrator", "parameters": {"initialValue": 0.125, "min": -1, "max": 1}},
-            "SUM": {"type": "sum", "parameters": {"sign1": 1, "sign2": 1}, "record": {"output": true}},
+            "SUM": {"type": "sum", "parameters": {"inputs": "|++", "iconShape": "round"}, "record": {"output": true}},
             "UNCLAMPED": {"type": "pi", "parameters": {"kp": 0.17, "ki": 0.3, "initialIntegral": 0.125, "min": -1, "max": 1}, "record": {"output": true}},
             "NEG": {"type": "constant", "parameters": {"value": -1}},
             "UNWIND": {"type": "pi", "parameters": {"kp": 0, "ki": 1, "initialIntegral": 2, "min": 0, "max": 1, "sampleClock": fixed(4.0,0.0)}, "record": {"output": true}}
@@ -1888,7 +1888,8 @@ fn coincident_carrier_uses_pi_output_from_left_limit_gate_measurement() {
     }));
     value["simulation"] = json!({"timeStep_s": 3e-7, "stopTime_s": 210e-6});
     value["parts"]["REF"] = json!({"type": "constant", "parameters": {"value": 1}});
-    value["parts"]["ERROR"] = json!({"type": "sum", "parameters": {"sign1": 1, "sign2": -1}});
+    value["parts"]["ERROR"] =
+        json!({"type": "sum", "parameters": {"inputs": "|+-", "iconShape": "round"}});
     value["nets"]["reference"] = json!(["REF.out", "ERROR.in1"]);
     value["parts"]["SAMPLE"] = json!({"type": "sampler", "parameters": {"soc": {"mode": "fixed", "frequency_Hz": 10000, "phase": 0}}, "record": {"output": true}});
     value["nets"]["gate"]
@@ -1929,15 +1930,17 @@ fn coincident_carrier_uses_pi_output_from_left_limit_gate_measurement() {
 
 #[test]
 fn duty_pwm_holds_until_carrier_start_and_clamps_without_extra_gate_edges() {
-    let mut value =
-        buck_with_duty_input(json!({"type": "sum", "parameters": {"sign1": 1, "sign2": 1}}));
+    let mut value = buck_with_duty_input(
+        json!({"type": "sum", "parameters": {"inputs": "|++", "iconShape": "round"}}),
+    );
     value["simulation"] = json!({
         "timeStep_s": 3e-6, "stopTime_s": 470e-6
     });
     value["parts"]["A"] = json!({"type": "step", "parameters": {"before": 0.25, "after": 1.5, "stepTime_s": 70e-6, "sampleClock": fixed(1.0/70e-6,0.0)}});
     value["parts"]["B"] = json!({"type": "step", "parameters": {"before": 0, "after": -2, "stepTime_s": 210e-6, "sampleClock": fixed(1.0/70e-6,0.0)}});
     value["parts"]["C"] = json!({"type": "step", "parameters": {"before": 0, "after": 1, "stepTime_s": 350e-6, "sampleClock": fixed(1.0/70e-6,0.0)}});
-    value["parts"]["OFFSET"] = json!({"type": "sum", "parameters": {"sign1": 1, "sign2": 1}});
+    value["parts"]["OFFSET"] =
+        json!({"type": "sum", "parameters": {"inputs": "|++", "iconShape": "round"}});
     value["nets"]["a"] = json!(["A.out", "COMMAND.in1"]);
     value["nets"]["b"] = json!(["B.out", "OFFSET.in1"]);
     value["nets"]["c"] = json!(["C.out", "OFFSET.in2"]);
@@ -2195,7 +2198,7 @@ fn boost_startup_matches_the_first_five_cycle_averages() {
 
 fn boost_startup(first_cycle_off: bool) -> Value {
     let mut value = json!({
-        "version": 14,
+        "version": 16,
         "simulation": {"timeStep_s": 1e-7, "stopTime_s": 5e-4},
         "parts": {
             "V1": {"type":"dc","parameters":{"voltage_V":10}},
@@ -2300,7 +2303,7 @@ fn boost_startup_shares_parallel_return_current() {
 #[test]
 fn series_current_sensors_preserve_parallel_diode_sharing() {
     let mut circuit = json!({
-        "version":14, "simulation":{"timeStep_s":1e-7,"stopTime_s":5e-7},
+        "version":16, "simulation":{"timeStep_s":1e-7,"stopTime_s":5e-7},
         "parts":{
             "G":{"type":"ground","parameters":{}},
             "V":{"type":"dc","parameters":{"voltage_V":1},"record":{"current":true}},
@@ -2563,7 +2566,7 @@ fn singular_circuit(parts: Value, nets: Value, reason: &str, ids: &[&str]) {
 
 fn constraint_error(parts: Value, nets: Value, code: &str, reason: &str, ids: &[&str]) {
     let mut value = json!({
-        "version": 14,
+        "version": 16,
         "layout": {},
         "simulation": {"timeStep_s": 1e-6, "stopTime_s": 1e-5},
         "parts": parts,
@@ -2711,7 +2714,7 @@ fn rc_and_rlc_converge_to_the_step_response() {
 
 fn inrush(step: f64, initial: f64) -> Value {
     json!({
-        "version": 14,
+        "version": 16,
         "layout": {},
         "simulation": {"timeStep_s": step, "stopTime_s": 5e-6},
         "parts": {
@@ -2969,7 +2972,7 @@ fn output_stride_preserves_grid_samples_and_the_off_grid_stop() {
 #[test]
 fn nmos_body_diode_conducts_source_to_drain_while_gate_is_low() {
     let value = json!({
-        "version": 14,
+        "version": 16,
         "layout": {},
         "simulation": {"timeStep_s": 0.37e-6, "stopTime_s": 100e-6},
         "parts": {

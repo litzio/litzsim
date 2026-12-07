@@ -150,7 +150,7 @@ fn variable_values(source: &BTreeMap<String, Value>) -> Result<BTreeMap<&str, f6
     Ok(values)
 }
 
-/// True only for fields that can carry a v14 expression.
+/// True only for fields that can carry an expression.
 fn has_formulas(kind: &str, parameters: &BTreeMap<String, Value>) -> bool {
     if kind == TRANSFER_FUNCTION_KIND {
         parameters.contains_key(EXPRESSION)

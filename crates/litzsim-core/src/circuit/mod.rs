@@ -68,9 +68,6 @@ fn choice_parameter<'a>(
 }
 
 const FILE_VERSION: i32 = 16;
-const THETA_FILE_VERSION: i32 = 15;
-const FORMULA_FILE_VERSION: i32 = 14;
-const NUMERIC_FILE_VERSION: i32 = 13;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -744,14 +741,10 @@ impl Document {
         #[derive(Deserialize)]
         struct FileVersion {
             version: i32,
-            variables: Option<serde::de::IgnoredAny>,
         }
         let version: FileVersion = serde_json::from_slice(bytes)
             .map_err(|error| Error::new("invalidCircuit", error.to_string()))?;
-        if !matches!(
-            version.version,
-            FILE_VERSION | THETA_FILE_VERSION | FORMULA_FILE_VERSION | NUMERIC_FILE_VERSION
-        ) {
+        if version.version != FILE_VERSION {
             return Err(Error::invalid(
                 "version",
                 format!("unsupported circuit version: {}", version.version),
@@ -759,40 +752,6 @@ impl Document {
         }
         let mut circuit: Circuit = serde_json::from_slice(bytes)
             .map_err(|error| Error::new("invalidCircuit", error.to_string()))?;
-        if version.version == NUMERIC_FILE_VERSION
-            && (version.variables.is_some() || circuit.contains_formulas())
-        {
-            return Err(Error::invalid(
-                "version",
-                "Variables and formulas require circuit version 14",
-            ));
-        }
-        if version.version < THETA_FILE_VERSION
-            && circuit
-                .parts
-                .values()
-                .any(|part| part.parameters.contains_key("thetaOutput"))
-        {
-            return Err(Error::invalid(
-                "version",
-                "thetaOutput requires circuit version 15",
-            ));
-        }
-        if version.version < FILE_VERSION
-            && circuit.parts.values().any(|part| part.show_name.is_some())
-        {
-            return Err(Error::invalid(
-                "version",
-                "showName requires circuit version 16",
-            ));
-        }
-        circuit.version = FILE_VERSION;
-        let mut has_legacy_sum = false;
-        for (id, part) in &mut circuit.parts {
-            if part.kind == "sum" {
-                has_legacy_sum |= Sum::migrate_legacy(id, &mut part.parameters)?;
-            }
-        }
         for source in circuit.variables.values_mut() {
             variables::normalize_variable_source(source);
         }
@@ -810,22 +769,18 @@ impl Document {
                 part.normalize_parameters();
             }
         }
-        let mut has_explicit_resistance_defaults = false;
-        let mut has_explicit_visible_name = false;
+        let mut needs_canonical_save = false;
         for position in circuit.layout.values_mut() {
             position.normalize_orientation();
         }
         for part in circuit.parts.values_mut() {
-            has_explicit_resistance_defaults |= part.series_resistance_at_default().is_some();
-            has_explicit_visible_name |= part.show_name == Some(true);
+            needs_canonical_save |=
+                part.series_resistance_at_default().is_some() || part.show_name == Some(true);
             part.normalize_parameters();
         }
-        // Preserve unchanged legacy sum snapshots even with explicit resistance defaults.
         Ok((
             Self(circuit, projection.map(Projection::new)),
-            version.version != FILE_VERSION
-                || has_explicit_visible_name
-                || (has_explicit_resistance_defaults && !has_legacy_sum),
+            needs_canonical_save,
         ))
     }
 

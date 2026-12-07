@@ -45,34 +45,6 @@ impl Sum {
         Ok(Self { slots, round })
     }
 
-    pub(super) fn migrate_legacy(
-        id: &str,
-        parameters: &mut BTreeMap<String, Value>,
-    ) -> Result<bool, Error> {
-        if !parameters.contains_key("sign1") && !parameters.contains_key("sign2") {
-            return Ok(false);
-        }
-        if parameters.len() != 2 {
-            return Err(Error::invalid(
-                id,
-                "expected only sign1 and sign2 in a legacy sum",
-            ));
-        }
-        let mut inputs = String::from("|");
-        for key in ["sign1", "sign2"] {
-            inputs.push(match parameters.get(key).and_then(Value::as_f64) {
-                Some(1.0) => '+',
-                Some(-1.0) => '-',
-                _ => return Err(Error::invalid(id, format!("{key} must be +1 or -1"))),
-            });
-        }
-        *parameters = BTreeMap::from([
-            ("inputs".into(), inputs.into()),
-            ("iconShape".into(), DEFAULT_SHAPE.into()),
-        ]);
-        Ok(true)
-    }
-
     pub(crate) fn signs(&self) -> impl Iterator<Item = f64> + '_ {
         self.slots.iter().filter_map(|slot| match slot {
             b'+' => Some(1.0),

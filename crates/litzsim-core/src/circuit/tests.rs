@@ -9,24 +9,12 @@ const BUCK: &[u8] = include_bytes!("../../../../examples/buck.litzsim");
 const PFC: &[u8] = include_bytes!("../../../../tests/fixtures/archived-pfc-v1.litzsim");
 
 #[test]
-fn show_name_is_versioned_and_only_omits_block_id_captions() {
+fn show_name_only_omits_block_id_captions() {
     let mut input: Value = serde_json::from_slice(RC).unwrap();
     input["parts"]["NET"] = json!({"type": "label", "parameters": {"text": "INPUT"}});
     input["layout"]["NET"] = json!({"x": -5, "y": -5});
     let from = |value: &Value| Document::from_bytes(&serde_json::to_vec(value).unwrap());
-    input["version"] = json!(15);
     let original = from(&input).unwrap();
-    for show in [true, false] {
-        input["parts"]["R1"]["showName"] = json!(show);
-        let error = from(&input).unwrap_err();
-        assert_eq!(error.target_id.as_deref(), Some("version"));
-        assert!(
-            error
-                .message
-                .contains("showName requires circuit version 16")
-        );
-    }
-    input["version"] = json!(16);
     input["parts"]["R1"]["showName"] = json!(true);
     assert_eq!(from(&input).unwrap(), original);
     input["parts"]["R1"]["showName"] = Value::Null;
@@ -370,6 +358,16 @@ fn rejects_pfc_and_structural_errors_without_silent_data_loss() {
     assert!(error.message.contains("unsupported circuit version: 1"));
 
     let rc = std::str::from_utf8(RC).unwrap();
+    for version in [0, 12, 13, 14, 15, 17] {
+        let bytes = rc.replacen(r#""version": 16"#, &format!(r#""version": {version}"#), 1);
+        let error = Document::from_bytes(bytes.as_bytes()).unwrap_err();
+        assert_eq!(error.code, "invalidCircuit");
+        assert_eq!(error.target_id.as_deref(), Some("version"));
+        assert_eq!(
+            error.message,
+            format!("unsupported circuit version: {version}")
+        );
+    }
     for (old, new, id, reason) in [
         (r#""dc""#, r#""sink""#, Some("V1"), "unsupported part type"),
         (
@@ -1772,29 +1770,29 @@ fn transfer_function_arrays_edit_save_and_reopen() {
 }
 
 #[test]
-fn sine_phase_defaults_survive_legacy_file_upgrade_and_edit() {
+fn sine_phase_defaults_survive_save_and_edit() {
     let folder = SaveTestDirectory::new("sine-phase");
     let path = folder.0.join("sine.litzsim");
     fs::write(
         &path,
         br#"{
-        "version":13, "layout":{"V":{"x":0,"y":0}},
+        "version":16, "layout":{"V":{"x":0,"y":0}},
         "simulation":{"timeStep_s":0.001,"stopTime_s":0.01},
         "parts":{"V":{"type":"sine","parameters":{"amplitude_V":100,"frequency_Hz":50}}},
         "nets":{}
     }"#,
     )
     .unwrap();
-    let legacy = open(&path).unwrap();
+    let original = open(&path).unwrap();
     assert_eq!(
-        legacy.document.0.parts["V"].parameters["phase_deg"],
+        original.document.0.parts["V"].parameters["phase_deg"],
         json!(0.0)
     );
     save(
         &path,
-        &legacy.document,
+        &original.document,
         SaveMode::Replace {
-            expected_disk_revision: &legacy.disk_revision,
+            expected_disk_revision: &original.disk_revision,
         },
     )
     .unwrap();
@@ -1806,8 +1804,8 @@ fn sine_phase_defaults_survive_legacy_file_upgrade_and_edit() {
             .is_none()
     );
     let reopened = open(&path).unwrap();
-    assert_eq!(reopened.document, legacy.document);
-    assert_eq!(reopened.revision, legacy.revision);
+    assert_eq!(reopened.document, original.document);
+    assert_eq!(reopened.revision, original.revision);
     let set = |value| {
         serde_json::from_value::<Operation>(
             json!({"op":"setParameter", "id":"V", "key":"phase_deg", "value":value}),
@@ -1841,19 +1839,18 @@ fn sine_phase_defaults_survive_legacy_file_upgrade_and_edit() {
 fn sine_theta_output_edits_keep_wiring_until_disconnected_and_round_trip() {
     let folder = SaveTestDirectory::new("sine-theta");
     let path = folder.0.join("three-phase-dq.litzsim");
-    let mut original: Value = serde_json::from_slice(include_bytes!(
-        "../../../../examples/three-phase-dq.litzsim"
-    ))
+    fs::write(
+        &path,
+        include_bytes!("../../../../examples/three-phase-dq.litzsim"),
+    )
     .unwrap();
-    original["version"] = json!(14);
-    fs::write(&path, serde_json::to_vec(&original).unwrap()).unwrap();
-    let legacy = open(&path).unwrap();
+    let original = open(&path).unwrap();
     assert_eq!(
-        legacy.document.0.parts["Va"].parameters["thetaOutput"],
+        original.document.0.parts["Va"].parameters["thetaOutput"],
         "off"
     );
     assert!(
-        !crate::layout::layout(&legacy.document)
+        !crate::layout::layout(&original.document)
             .unwrap()
             .pins
             .contains_key("Va.theta")
@@ -1863,9 +1860,9 @@ fn sine_theta_output_edits_keep_wiring_until_disconnected_and_round_trip() {
         key: "thetaOutput".into(),
         value: json!(value),
     };
-    let upgrade = apply(
-        &legacy.document,
-        &legacy.revision,
+    let enabled = apply(
+        &original.document,
+        &original.revision,
         &[
             mode("zeroToTwoPi"),
             Operation::Disconnect {
@@ -1878,30 +1875,30 @@ fn sine_theta_output_edits_keep_wiring_until_disconnected_and_round_trip() {
         ],
     )
     .unwrap();
-    let connect = crate::layout::layout(&upgrade.document).unwrap();
+    let connect = crate::layout::layout(&enabled.document).unwrap();
     assert_eq!(connect.pins["Va.theta"].signal_direction, Some("output"));
     assert_eq!(connect.pins["Va.theta"].at, [32, 12 * 32]);
     let error = apply(
-        &upgrade.document,
-        &upgrade.document.revision(),
+        &enabled.document,
+        &enabled.document.revision(),
         &[mode("off")],
     )
     .unwrap_err();
     assert!(error.message.contains("Disconnect Va.theta"));
     let signed = apply(
-        &upgrade.document,
-        &upgrade.document.revision(),
+        &enabled.document,
+        &enabled.document.revision(),
         &[mode("minusPiToPi")],
     )
     .unwrap()
     .document;
-    assert_eq!(signed.0.nets, upgrade.document.0.nets);
-    assert_eq!(signed.0.bends, upgrade.document.0.bends);
+    assert_eq!(signed.0.nets, enabled.document.0.nets);
+    assert_eq!(signed.0.bends, enabled.document.0.bends);
     save(
         &path,
         &signed,
         SaveMode::Replace {
-            expected_disk_revision: &legacy.disk_revision,
+            expected_disk_revision: &original.disk_revision,
         },
     )
     .unwrap();

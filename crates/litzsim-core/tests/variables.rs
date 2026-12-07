@@ -1,4 +1,4 @@
-use litzsim_core::circuit::{self, Document, Error, SaveMode};
+use litzsim_core::circuit::{self, Document, Error};
 use serde_json::{Value, json};
 
 const RC: &[u8] = include_bytes!("../../../examples/rc.litzsim");
@@ -16,64 +16,6 @@ fn rejection(value: &Value, reason: &str, path: &str) -> Error {
     assert_eq!(error.reason, Some(reason), "{error:?}");
     assert_eq!(error.path.as_deref(), Some(path), "{error:?}");
     error
-}
-
-#[test]
-fn migrates_v13_only_on_save_and_rejects_mixed_versions() {
-    let mut source: Value = serde_json::from_slice(RC).unwrap();
-    source["version"] = json!(13);
-    let original = serde_json::to_vec_pretty(&source).unwrap();
-    let folder = std::env::temp_dir().join(format!("litzsim-v14-test-{}", std::process::id()));
-    std::fs::create_dir(&folder).unwrap();
-    struct Cleanup(std::path::PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let folder = Cleanup(folder);
-    let path = folder.0.join("rc.litzsim");
-    std::fs::write(&path, &original).unwrap();
-    let before = circuit::open(&path).unwrap();
-    assert_eq!(std::fs::read(&path).unwrap(), original);
-    circuit::save(
-        &path,
-        &before.document,
-        SaveMode::Replace {
-            expected_disk_revision: &before.disk_revision,
-        },
-    )
-    .unwrap();
-    let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert_eq!(saved["version"], 16);
-    assert!(saved.get("variables").is_none());
-    assert_eq!(circuit::open(&path).unwrap().document, before.document);
-
-    for extra in [json!({}), json!({"gain": "2"}), Value::Null] {
-        let mut mixed = source.clone();
-        mixed["variables"] = extra;
-        assert!(read(&mixed).is_err());
-    }
-    let mut mixed = source.clone();
-    mixed["parts"]["R1"]["parameters"]["resistance_ohm"] = json!("1k");
-    assert!(read(&mixed).is_err());
-    for parameters in [
-        json!({"numerator": ["1"], "denominator": [1, 1000]}),
-        json!({"expression": "1/(s+1k)"}),
-    ] {
-        let mut mixed = source.clone();
-        mixed["parts"]["TF"] = json!({"type": "transferFunction", "parameters": parameters});
-        assert!(read(&mixed).is_err());
-    }
-    for unsupported in [0, 1, 12, 17] {
-        source["version"] = json!(unsupported);
-        assert!(
-            read(&source)
-                .unwrap_err()
-                .message
-                .contains("unsupported circuit version")
-        );
-    }
 }
 
 #[test]
@@ -199,7 +141,7 @@ fn diagnoses_expression_failures_at_source_paths() {
         source["parts"]["R"] = json!({"type":"resistor", "parameters":{"resistance_ohm":value}});
         rejection(&source, "domain", "/parts/R/parameters/resistance_ohm");
     }
-    let duplicate = r#"{"version":14,"variables":{"z":1,"z":2},"parts":{},"nets":{},"layout":{},"simulation":{"timeStep_s":1,"stopTime_s":1}}"#;
+    let duplicate = r#"{"version":16,"variables":{"z":1,"z":2},"parts":{},"nets":{},"layout":{},"simulation":{"timeStep_s":1,"stopTime_s":1}}"#;
     assert!(
         Document::from_bytes(duplicate.as_bytes())
             .unwrap_err()
