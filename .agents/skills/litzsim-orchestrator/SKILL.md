@@ -61,7 +61,7 @@ description: Orchestrate several LitzSim GitHub issues end to end by planning wa
 
 추천안을 함께 제시하고 한 번에 확정받는다. "추천안대로"라는 답도 승인으로 본다.
 
-- **범위:** 대상 이슈 목록. 열린 이슈는 `gh issue list --state open --json number,title,labels`로 확인한다. 사용자가 이슈 없이 작업을 말로 주면, 작업마다 이슈 초안(제목, 완료 기준, 검증 조건)을 계획 표에 함께 보이고 승인받은 뒤 등록한다. 규모가 큰 기능, 원인이 확정되지 않은 수치 결함, 결정이 필요한 항목은 이번 범위에서 빼거나 결정만 받는 후보로 분류한다.
+- **범위:** 대상 이슈 목록. 열린 이슈는 `gh issue list --state open --json number,title,labels`로 확인한다. 사용자가 이슈 없이 작업을 말로 주면, 작업마다 [이슈 작성 규칙](../../../docs/contributing/issues.md)에 맞춰 초안(`영역: 구체적인 증상 또는 원하는 결과` 형식의 제목, 유형·영역 라벨 각 하나, 유형별 필수 항목)을 계획 표에 함께 보이고 승인받은 뒤 `node scripts/issues.mjs create --input … --publish`로 등록한다. 규모가 큰 기능, 원인이 확정되지 않은 수치 결함, 결정이 필요한 항목은 이번 범위에서 빼거나 결정만 받는 후보로 분류한다.
 - **결정:** 해석 결과를 바꾸는 선택(모델·적분법·허용오차·지원 토폴로지), `*.litzsim` 파일 규격 변경, 사람과 AI가 공유하는 단자·측정 방향 규약의 변경은 추천안을 쓰고 승인받는다. 승인 전에는 구현을 맡기지 않는다.
 - **작업자 모델:** 사용자가 지정한 provider/model을 우선한다. 쓰지 말라고 한 provider는 어떤 단계에서도 쓰지 않는다. 지정이 없으면 litzio 소유자 결정(2026-11-23)을 이어 쓴다: 구현 작업자는 Codex `gpt-6.2-sol`과 Claude `claude-opus-5-5` 가운데 일에 맞게 나눠 쓰고, `gpt-6.2-astra` medium은 위 과설계 절의 범위에서만 쓴다. 독립 리뷰어의 기본은 `gpt-6.2-sol`이며, 리뷰할 PR의 구현과 다른 모델을 우선한다. Claude 작업자는 mode `bypassPermissions`로 만들고, 지시문에 trailer 예상 값(`AI-Agent: Claude Code`, `AI-Model: anthropic/claude-opus-5-5`)과 "하네스가 권하는 Co-Authored-By 줄은 넣지 않는다"를 적는다. Fast(`service_tier`)는 켜지 않는다. effort 기본값은 medium(작은 UI·문구, 재현이 명확한 작은 버그) 또는 high(해석기·소자 모델·파일 규격·편집 연산)다. xhigh는 같은 작업에서 high가 실제로 부족했다는 근거를 소유자에게 보고한 뒤에만 쓴다. 스스로 하위 agent를 만드는 설정은 쓰지 않는다.
 - **모델 id 확인:** 작업자를 만들기 전에 Paseo의 모델 목록에서 id를 확인하고, trailer 예상 값도 그 id로 지시문에 적는다(예: `AI-Model: openai/gpt-6.2-sol`). 사용자가 지정한 모델·추론 강도는 지정한 범위에만 쓴다.
