@@ -811,17 +811,20 @@ impl Document {
             }
         }
         let mut has_explicit_resistance_defaults = false;
+        let mut has_explicit_visible_name = false;
         for position in circuit.layout.values_mut() {
             position.normalize_orientation();
         }
         for part in circuit.parts.values_mut() {
             has_explicit_resistance_defaults |= part.series_resistance_at_default().is_some();
+            has_explicit_visible_name |= part.show_name == Some(true);
             part.normalize_parameters();
         }
-        // An unchanged legacy document keeps its entire original snapshot.
+        // Preserve unchanged legacy sum snapshots even with explicit resistance defaults.
         Ok((
             Self(circuit, projection.map(Projection::new)),
             version.version != FILE_VERSION
+                || has_explicit_visible_name
                 || (has_explicit_resistance_defaults && !has_legacy_sum),
         ))
     }

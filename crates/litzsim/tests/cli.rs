@@ -673,6 +673,68 @@ fn replacing_unedited_examples_preserves_raw_bytes() {
 }
 
 #[test]
+fn same_path_cli_saves_omit_explicit_show_name_default() {
+    let folder = TestDirectory::new("show-name-default");
+    let mut explicit: Value =
+        serde_json::from_slice(include_bytes!("../../../examples/rc.litzsim")).unwrap();
+    explicit["parts"]["R1"]["showName"] = json!(true);
+    let source = serde_json::to_vec(&explicit).unwrap();
+    let apply_file = "apply.litzsim";
+    let serve_path = folder.0.join("serve.litzsim");
+    std::fs::write(folder.0.join(apply_file), &source).unwrap();
+    std::fs::write(&serve_path, &source).unwrap();
+    std::fs::write(
+        folder.0.join("ops.json"),
+        r#"[{"op":"setShowName","id":"R1","show":true}]"#,
+    )
+    .unwrap();
+    let inspected = folder.run(&["inspect", apply_file, "--json"], true);
+    let revision = inspected["revision"].as_str().unwrap();
+    folder.run(
+        &[
+            "apply", apply_file, "--expect", revision, "--ops", "ops.json",
+        ],
+        true,
+    );
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_litzsim"))
+        .arg("serve")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut request = |request: Value| -> Value {
+        writeln!(input, "{request}").unwrap();
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        let response: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(response["ok"], true, "{response}");
+        response
+    };
+    let opened = request(json!({"op": "inspect", "file": serve_path}));
+    request(json!({
+        "op": "save", "file": serve_path, "document": opened["document"],
+        "expectedDiskRevision": opened["diskRevision"],
+    }));
+    drop(input);
+    assert!(child.wait().unwrap().success());
+
+    let contains_show_name = |path| {
+        let saved: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        saved["parts"]["R1"].get("showName").is_some()
+    };
+    assert_eq!(
+        [
+            ("apply", contains_show_name(folder.0.join(apply_file))),
+            ("serve save", contains_show_name(serve_path)),
+        ],
+        [("apply", false), ("serve save", false)]
+    );
+}
+
+#[test]
 fn timed_switch_edit_saves_and_undo_restores_the_original_circuit() {
     use std::fs;
 
