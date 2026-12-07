@@ -29,6 +29,7 @@ const ACTIVE = ["running", "stopping"];
 const BY_KEY = Object.fromEntries(Object.values(PARTS).map(part => [part.key, part]));
 
 const border = "var(--border-width) solid var(--id-color-border)";
+const floatingRight = "calc(var(--space-3) + var(--litzsim-scrollbar-width, 0px))";
 const styles = {
   body: { display: "flex", flexDirection: "column", flex: 1, minHeight: 0, gap: "var(--space-2)" },
   // Beside the waveform screen the editor can be narrower than its panels: the drawing keeps
@@ -47,7 +48,7 @@ const styles = {
   libraryHead: { display: "flex", alignItems: "center", gap: "var(--space-1)" },
   panelHead: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "var(--space-2)", minWidth: 0 },
   iconButton: { width: "var(--size-control-compact)", height: "var(--size-control-compact)", flex: "none", display: "grid", placeItems: "center", padding: 0, border: "none", borderRadius: "var(--id-radius-sm)", background: "transparent", color: "var(--id-color-text-muted)", cursor: "pointer" },
-  reveal: { position: "absolute", top: "var(--space-3)", right: "var(--space-3)", zIndex: 2, display: "flex", alignItems: "center", gap: "var(--space-1)", height: "var(--size-control)", padding: "0 var(--space-2)", border, borderRadius: "var(--id-radius-md)", background: "var(--id-color-surface)", boxShadow: "var(--shadow-overlay)", color: "var(--id-color-text)", font: "inherit", fontSize: "var(--font-size-sm)", cursor: "pointer" },
+  reveal: { position: "absolute", top: "var(--space-3)", right: floatingRight, zIndex: 2, display: "flex", alignItems: "center", gap: "var(--space-1)", height: "var(--size-control)", padding: "0 var(--space-2)", border, borderRadius: "var(--id-radius-md)", background: "var(--id-color-surface)", boxShadow: "var(--shadow-overlay)", color: "var(--id-color-text)", font: "inherit", fontSize: "var(--font-size-sm)", cursor: "pointer" },
   libraryGrid: { display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "var(--space-1)" },
   libraryTile: { cursor: "grab", touchAction: "none" },
   railButton: { width: "var(--size-control)", height: "var(--size-control)", display: "grid", placeItems: "center", border: "none", borderRadius: "var(--id-radius-sm)", background: "transparent", color: "var(--id-color-text-muted)", cursor: "pointer" },
@@ -60,7 +61,7 @@ const styles = {
     gap: "var(--space-2)", padding: "var(--space-2)", overflow: "auto", border,
     borderRadius: "var(--id-radius-md)", background: "var(--id-color-surface)", boxShadow: "var(--shadow-overlay)",
   },
-  zoom: { position: "absolute", right: "var(--space-3)", bottom: "var(--space-3)", display: "flex", alignItems: "center", gap: "var(--space-1)", padding: "var(--space-1)", border, borderRadius: "var(--id-radius-md)", background: "var(--id-color-surface)", boxShadow: "var(--shadow-overlay)", fontSize: "var(--font-size-sm)", zIndex: 2 },
+  zoom: { position: "absolute", right: floatingRight, bottom: "calc(var(--space-3) + var(--litzsim-scrollbar-height, 0px))", display: "flex", alignItems: "center", gap: "var(--space-1)", padding: "var(--space-1)", border, borderRadius: "var(--id-radius-md)", background: "var(--id-color-surface)", boxShadow: "var(--shadow-overlay)", fontSize: "var(--font-size-sm)", zIndex: 2 },
   zoomValue: { minWidth: "3.5em", textAlign: "center", fontVariantNumeric: "tabular-nums", color: "var(--id-color-text-muted)" },
 };
 
@@ -487,6 +488,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const fitPending = useRef(false);
   const pan = useRef(null);
   const space = useRef(false);
+  const stageRef = useRef(null);
   const scrollRef = useRef(null);
   const queue = useRef(Promise.resolve());
   const waiting = useRef(0);
@@ -624,9 +626,17 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   useEffect(() => {
     const pane = scrollRef.current;
-    if (!pane) return undefined;
-    const observer = new ResizeObserver(() => setCanvasSize([pane.clientWidth, pane.clientHeight]));
+    const stage = stageRef.current;
+    if (!pane || !stage) return undefined;
+    const observer = new ResizeObserver(() => {
+      const { clientWidth, clientHeight, offsetWidth, offsetHeight } = pane;
+      stage.style.setProperty("--litzsim-scrollbar-width", `${offsetWidth - clientWidth}px`);
+      stage.style.setProperty("--litzsim-scrollbar-height", `${offsetHeight - clientHeight}px`);
+      setCanvasSize([clientWidth, clientHeight]);
+    });
     observer.observe(pane);
+    // The stage can resize by the scrollbar thickness while the pane's content box stays the same.
+    observer.observe(stage);
     // Wheel zoom must cancel scrolling, which a passive React wheel handler cannot do.
     const onWheel = event => {
       event.preventDefault();
@@ -1762,7 +1772,7 @@ export function Editor({ ui, adapter, fileOpen }) {
             {categories.map(group => renderLibraryGroup(group))}
             {!categories.length && <span style={{ fontSize: "var(--font-size-sm)", color: "var(--id-color-text-muted)" }}>맞는 부품이 없습니다.</span>}
           </aside>}
-          <div style={styles.stage}>
+          <div ref={stageRef} style={styles.stage}>
           <ui.ContextMenu actions={menu} trigger={
             <div ref={scrollRef} tabIndex={0} role="application" aria-label="회로도 편집 영역"
               style={{ ...styles.canvas, cursor: panning ? "grab" : undefined }}
