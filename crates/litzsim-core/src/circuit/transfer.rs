@@ -42,10 +42,13 @@ impl TransferFunction {
                 .map(|value| stored_numbers(id, key, value))
                 .transpose()
         };
-        let required =
-            |key: &str| array(key)?.ok_or_else(|| domain(key, format!("missing parameter: {key}")));
-        let numerator = required("numerator")?;
-        let denominator = required("denominator")?;
+        let required = |key: &str, other: &str| {
+            array(key)?.ok_or_else(|| {
+                domain(key, format!("missing parameter: {key}")).related_parameter(id, other)
+            })
+        };
+        let numerator = required("numerator", "denominator")?;
+        let denominator = required("denominator", "numerator")?;
         let Some(order) = denominator.len().checked_sub(1).filter(|&order| order > 0) else {
             return Err(domain(
                 "denominator",
@@ -65,7 +68,8 @@ impl TransferFunction {
             return Err(domain(
                 "denominator",
                 "denominator leading coefficient must be nonzero".into(),
-            ));
+            )
+            .related_path(format!("{}/0", parameter_path(id, "denominator"))));
         }
         if numerator.is_empty() {
             return Err(domain(
@@ -80,7 +84,8 @@ impl TransferFunction {
                     "numerator order {} exceeds denominator order {order}",
                     numerator.len() - 1
                 ),
-            ));
+            )
+            .related_parameter(id, "denominator"));
         }
         // Coefficients of s⁰ … sⁿ divided by the leading denominator coefficient.
         let ascending = |coefficients: &[f64], power: usize| {
@@ -100,11 +105,20 @@ impl TransferFunction {
             .chain([&d])
             .all(|value| value.is_finite())
         {
-            return Err(Error::invalid(
+            let mut error = Error::invalid(
                 id,
                 "coefficients overflow when divided by the leading denominator coefficient",
             )
-            .at("nonFinite", parameter_path(id, "denominator")));
+            .at("nonFinite", parameter_path(id, "denominator"));
+            for (key, len) in [
+                ("numerator", numerator.len()),
+                ("denominator", denominator.len()),
+            ] {
+                for index in 0..len {
+                    error = error.related_path(format!("{}/{index}", parameter_path(id, key)));
+                }
+            }
+            return Err(error);
         }
         let initial_state = match array(INITIAL_STATE)? {
             None => vec![0.0; order],
@@ -115,7 +129,7 @@ impl TransferFunction {
                     format!(
                         "initialState must have {order} values for denominator order {order}, or be omitted"
                     ),
-                ));
+                ).related_parameter(id, "denominator"));
             }
         };
         Ok(Self {

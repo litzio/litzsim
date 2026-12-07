@@ -1,10 +1,25 @@
 use super::expression::{self, Expression, Problem};
-use super::{Circuit, Error, TRANSFER_FUNCTION_KIND, TransferFunction, part_definition};
+use super::{
+    Circuit, Document, Error, Part, TRANSFER_FUNCTION_KIND, TransferFunction, part_definition,
+};
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
-const EXPRESSION: &str = "expression";
-const COEFFICIENT_KEYS: [&str; 2] = ["numerator", "denominator"];
+pub(super) const EXPRESSION: &str = "expression";
+pub(super) const COEFFICIENT_KEYS: [&str; 2] = ["numerator", "denominator"];
+
+/// Keep numeric sources stable through a JavaScript JSON round trip.
+pub(super) fn normalize_variable_source(value: &mut Value) {
+    if let Some(number) = value.as_f64() {
+        const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+        *value = if number.fract() == 0.0 && number.abs() <= MAX_SAFE_INTEGER {
+            (number as i64).into()
+        } else {
+            number.into()
+        };
+    }
+}
 
 pub(super) fn parameter_path(id: &str, key: &str) -> String {
     format!(
@@ -18,11 +33,12 @@ fn pointer_token(token: &str) -> String {
     token.replace('~', "~0").replace('/', "~1")
 }
 
+pub(super) fn variable_path(name: &str) -> String {
+    format!("/variables/{}", pointer_token(name))
+}
+
 fn variable_error(name: &str, problem: Problem) -> Error {
-    Error::new("invalidCircuit", problem.message).at(
-        problem.reason,
-        format!("/variables/{}", pointer_token(name)),
-    )
+    Error::new("invalidCircuit", problem.message).at(problem.reason, variable_path(name))
 }
 
 fn parameter_error(id: &str, path: String, problem: Problem) -> Error {
@@ -161,7 +177,51 @@ impl Circuit {
             .any(|part| has_formulas(&part.kind, &part.parameters))
     }
 
-    pub(super) fn resolve(&self) -> Result<Option<Self>, Error> {
+    /// Routing reads scalar captions from the current draft. Incomplete
+    /// formulas keep their last accepted values until the batch is validated.
+    pub(super) fn routing_values<'a>(
+        &'a self,
+        previous: Option<&'a VariableValues>,
+    ) -> BTreeMap<&'a str, f64> {
+        variable_values(&self.variables).unwrap_or_else(|_| {
+            previous
+                .into_iter()
+                .flatten()
+                .map(|(name, &value)| (name.as_str(), value))
+                .collect()
+        })
+    }
+
+    pub(super) fn resolve_routing_part(
+        part: &mut Part,
+        previous: Option<&Part>,
+        values: &BTreeMap<&str, f64>,
+    ) {
+        let definition = part_definition(&part.kind).expect("known part");
+        if part.kind == TRANSFER_FUNCTION_KIND {
+            // Transfer coefficients have no effect on symbol geometry.
+            part.parameters = definition
+                .arrays
+                .iter()
+                .filter(|(_, values)| !values.is_empty())
+                .map(|&(key, values)| (key.to_owned(), json!(values)))
+                .collect();
+        } else {
+            for &(key, default) in definition.defaults {
+                if let Some(value @ Value::String(_)) = part.parameters.get_mut(key) {
+                    let resolved = evaluate(value, values).unwrap_or_else(|_| {
+                        previous
+                            .and_then(|part| part.parameters.get(key))
+                            .and_then(Value::as_f64)
+                            .unwrap_or(default)
+                    });
+                    *value = resolved.into();
+                }
+            }
+        }
+    }
+
+    pub(super) fn resolve(&self) -> Result<Option<(Self, VariableValues)>, Error> {
         if self.variables.is_empty() && !self.contains_formulas() {
             return Ok(None);
         }
@@ -183,25 +243,18 @@ impl Circuit {
                 }
             }
         }
-        Ok(Some(numeric))
+        Ok(Some((
+            numeric,
+            values
+                .into_iter()
+                .map(|(name, value)| (name.to_owned(), value))
+                .collect(),
+        )))
     }
 }
 
 fn evaluate(value: &Value, values: &BTreeMap<&str, f64>) -> Result<f64, Problem> {
     Scalar::read(value)?.evaluate(values)
-}
-
-pub(super) fn validate_transfer(
-    id: &str,
-    parameters: &BTreeMap<String, Value>,
-    variables: &BTreeMap<String, Value>,
-) -> Result<TransferFunction, Error> {
-    if !has_formulas(TRANSFER_FUNCTION_KIND, parameters) {
-        return TransferFunction::read(id, parameters);
-    }
-    let mut numeric = parameters.clone();
-    resolve_transfer(id, &mut numeric, &variable_values(variables)?)?;
-    TransferFunction::read(id, &numeric)
 }
 
 fn resolve_transfer(
@@ -228,11 +281,20 @@ fn resolve_transfer(
         parameters.insert("numerator".into(), json!(numerator));
         parameters.insert("denominator".into(), json!(denominator));
         TransferFunction::read(id, parameters).map_err(|mut error| {
-            if COEFFICIENT_KEYS
-                .iter()
-                .any(|key| error.path.as_deref() == Some(&parameter_path(id, key)))
-            {
-                error.path = Some(path);
+            for key in COEFFICIENT_KEYS {
+                let coefficient_path = parameter_path(id, key);
+                if error.path.as_ref() == Some(&coefficient_path) {
+                    error.path = Some(path.clone());
+                }
+                for related in &mut error.related_paths {
+                    if *related == coefficient_path
+                        || related
+                            .strip_prefix(&coefficient_path)
+                            .is_some_and(|suffix| suffix.starts_with('/'))
+                    {
+                        related.clone_from(&path);
+                    }
+                }
             }
             error
         })?;
@@ -240,7 +302,7 @@ fn resolve_transfer(
         for key in COEFFICIENT_KEYS {
             if let Some(items) = parameters.get_mut(key).and_then(Value::as_array_mut) {
                 for (index, value) in items.iter_mut().enumerate() {
-                    if value.is_string() {
+                    if !value.is_number() {
                         *value = evaluate(value, values)
                             .map_err(|problem| {
                                 let path = format!("{}/{index}", parameter_path(id, key));
@@ -253,4 +315,196 @@ fn resolve_transfer(
         }
     }
     Ok(())
+}
+
+pub(super) type VariableValues = BTreeMap<String, f64>;
+
+/// Direct expression dependencies, keyed by the pointer to the source expression.
+#[derive(Default)]
+pub(super) struct References(BTreeMap<String, BTreeSet<String>>);
+
+impl References {
+    fn insert(&mut self, path: String, source: &Value, allow_s: bool) {
+        if let Some(text) = source.as_str()
+            && let Ok(expression) = Expression::parse(text, allow_s)
+        {
+            let names: BTreeSet<_> = expression.names().map(str::to_owned).collect();
+            if !names.is_empty() {
+                self.0.insert(path, names);
+            }
+        }
+    }
+
+    pub fn uses<'a>(&'a self, name: &str) -> impl Iterator<Item = &'a str> {
+        self.0
+            .iter()
+            .filter_map(move |(path, names)| names.contains(name).then_some(path.as_str()))
+    }
+
+    pub fn part_depends_on(&self, id: &str, changed: &[String]) -> bool {
+        if changed.is_empty() {
+            return false;
+        }
+        let prefix = format!("/parts/{}/parameters/", pointer_token(id));
+        let paths = self
+            .0
+            .range(prefix.clone()..)
+            .take_while(|(path, _)| path.starts_with(&prefix))
+            .map(|(path, _)| path.clone());
+        let names = self.dependencies(paths);
+        changed.iter().any(|name| names.contains(name))
+    }
+
+    /// Follow the definitions needed to evaluate any of the source paths.
+    pub fn dependencies(&self, paths: impl IntoIterator<Item = String>) -> BTreeSet<String> {
+        let mut pending: Vec<_> = paths.into_iter().collect();
+        let mut names = BTreeSet::new();
+        while let Some(path) = pending.pop() {
+            if let Some(direct) = self.0.get(&path) {
+                for name in direct {
+                    if names.insert(name.clone()) {
+                        pending.push(variable_path(name));
+                    }
+                }
+            }
+        }
+        names
+    }
+}
+
+impl Circuit {
+    pub(super) fn references(&self) -> References {
+        let mut references = References::default();
+        for (name, value) in &self.variables {
+            references.insert(variable_path(name), value, false);
+        }
+        for (id, part) in &self.parts {
+            if part.kind == TRANSFER_FUNCTION_KIND {
+                if let Some(expression) = part.parameters.get(EXPRESSION) {
+                    references.insert(parameter_path(id, EXPRESSION), expression, true);
+                }
+                for key in COEFFICIENT_KEYS {
+                    if let Some(items) = part.parameters.get(key).and_then(Value::as_array) {
+                        for (index, value) in items.iter().enumerate() {
+                            references.insert(
+                                format!("{}/{index}", parameter_path(id, key)),
+                                value,
+                                false,
+                            );
+                        }
+                    }
+                }
+            } else if let Some(definition) = part_definition(&part.kind) {
+                for &(key, _) in definition.defaults {
+                    if let Some(value) = part.parameters.get(key) {
+                        references.insert(parameter_path(id, key), value, false);
+                    }
+                }
+            }
+        }
+        references
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EvaluatedParameters<'a> {
+    pub variables: BTreeMap<&'a str, Variable<'a>>,
+    pub resolved_parameters: BTreeMap<&'a str, BTreeMap<&'a str, &'a Value>>,
+    pub transfer_functions: BTreeMap<&'a str, TransferDisplay<'a>>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Variable<'a> {
+    pub source: &'a Value,
+    pub value: f64,
+    pub uses: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TransferDisplay<'a> {
+    pub source: BTreeMap<&'static str, &'a Value>,
+    pub syntax: BTreeMap<&'static str, Value>,
+    pub numerator: &'a Value,
+    pub denominator: &'a Value,
+}
+
+impl Document {
+    pub fn evaluated_parameters(&self) -> EvaluatedParameters<'_> {
+        let references = self.0.references();
+        let variables = self
+            .1
+            .as_ref()
+            .into_iter()
+            .flat_map(|projection| &projection.variables)
+            .map(|(name, &value)| {
+                (
+                    name.as_str(),
+                    Variable {
+                        source: &self.0.variables[name],
+                        value,
+                        uses: references.uses(name).map(str::to_owned).collect(),
+                    },
+                )
+            })
+            .collect();
+
+        let mut resolved_parameters = BTreeMap::new();
+        let mut transfer_functions = BTreeMap::new();
+        for (id, part) in &self.numeric().0.parts {
+            let numbers = part
+                .parameters
+                .iter()
+                .filter(|(_, value)| {
+                    value.is_number()
+                        || value
+                            .as_array()
+                            .is_some_and(|items| items.iter().all(Value::is_number))
+                })
+                .map(|(key, value)| (key.as_str(), value))
+                .collect::<BTreeMap<_, _>>();
+            resolved_parameters.insert(id.as_str(), numbers);
+
+            if part.kind == TRANSFER_FUNCTION_KIND {
+                let original = &self.0.parts[id].parameters;
+                let source: BTreeMap<_, _> = [EXPRESSION, "numerator", "denominator"]
+                    .into_iter()
+                    .filter_map(|key| original.get(key).map(|raw| (key, raw)))
+                    .collect();
+                let syntax = source
+                    .iter()
+                    .map(|(&key, value)| {
+                        let nodes = |value: &Value| {
+                            if let Some(text) = value.as_str() {
+                                Expression::parse(text, key == EXPRESSION)
+                                    .expect("validated expression")
+                                    .display_nodes()
+                            } else {
+                                json!([{"kind": "number", "literal": value.to_string()}])
+                            }
+                        };
+                        let syntax = value.as_array().map_or_else(
+                            || nodes(value),
+                            |items| Value::Array(items.iter().map(nodes).collect()),
+                        );
+                        (key, syntax)
+                    })
+                    .collect();
+                transfer_functions.insert(
+                    id.as_str(),
+                    TransferDisplay {
+                        source,
+                        syntax,
+                        numerator: &part.parameters["numerator"],
+                        denominator: &part.parameters["denominator"],
+                    },
+                );
+            }
+        }
+        EvaluatedParameters {
+            variables,
+            resolved_parameters,
+            transfer_functions,
+        }
+    }
 }

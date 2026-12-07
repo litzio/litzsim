@@ -99,10 +99,13 @@ $edited = & $cli apply buck.litzsim --expect $before.revision --ops ops.json | C
 & $cli layout buck.litzsim --json
 ```
 
-- `inspect`는 회로 문서, 정규화한 문서의 `revision`, 읽은 파일 바이트의 `diskRevision`, 단자별 네트와 격자 좌표, 계기 기준 방향을 반환합니다. 미접속 단자는 `missingPins`에서 확인할 수 있습니다.
-- `apply`와 `undo`는 문서와 receipt를 반환하고 파일을 교체합니다. receipt는 작업 전후 revision, 생성·수정·삭제된 소자 ID, 변경된 네트별 전후 단자 목록, 이 작업으로 두 단자가 새로 같은 해석 노드가 된 전압원(직류·사인 전압원, PWM) ID 목록 `shortedSources`, 이름을 바꾼 소자의 `{이전 ID: 새 ID}` 객체 `renamed`를 담습니다. 이름을 바꾼 소자는 생성·삭제 목록에 넣지 않습니다. `undo` receipt의 `renamed`는 비어 있으며 되돌린 이름은 생성·삭제로 나타납니다. 실패하면 JSON 오류와 0이 아닌 종료 코드를 반환합니다. 배치 연산 오류에는 1부터 시작하는 연산 번호와 대상 ID가 들어갑니다.
+- `inspect`는 회로 문서, 정규화한 문서의 `revision`, 읽은 파일 바이트의 `diskRevision`, 단자별 네트와 격자 좌표, 계기 기준 방향을 반환합니다. 미접속 단자는 `missingPins`에서 확인할 수 있습니다. 같은 숫자 변수의 표기(`1000`, `1000.0`)는 문서 revision에 같은 값으로 반영됩니다.
+- `inspect`와 `layout`은 같은 `revision`에서 `variables`(변수별 원본 `source`, SI 계산값 `value`, 정렬된 직접 사용처 `uses`), `resolvedParameters`(소자 ID별 숫자 및 숫자 배열), `transferFunctions`(전달함수 원본·표시용 구문·계산된 분자와 분모)를 반환합니다. 사용처는 JSON Pointer입니다. 전달함수의 `syntax`는 원본 수식당 노드 배열 한 개를 반환합니다. 계수 입력에서는 계수마다 노드 배열을 하나씩 반환합니다. 마지막 노드가 식의 루트이고 `left`, `right`, `operand`는 앞 노드의 0부터 시작하는 인덱스입니다. 노드 종류(`kind`)는 `number`(`literal`), `name`(`name`), `pi`, `s`, `sqrt`, `negate`, `binary`(`operator`)입니다.
+- `apply`에서 `{"op":"setVariable","name":"f_c","value":"2k"}`로 변수 정의를 생성·교체하고 `{"op":"removeVariable","name":"f_c"}`로 삭제합니다. 숫자 파라미터는 `setParameter`에 JSON number 또는 수식 문자열로 전달합니다. 이름을 바꿀 때 새 이름 정의, 참조 교체, 기존 이름 삭제를 한 배치에 넣습니다. 배치가 끝나도 사용처가 남으면 `inUse`와 `uses`를 반환합니다. Receipt의 `changedVariables`는 추가·변경·삭제된 변수명이고, `affectedParts`에는 계산 파라미터가 바뀌거나 바뀐 변수를 직접 또는 간접 참조하는 기존 소자 ID가 들어갑니다.
+- `litzsim preview FILE --expect REV --ops OPS.json`은 `setVariable`과 `setParameter` 초안을 검사합니다. 성공 응답의 `revision`은 입력 회로를 가리키고, 변수·파라미터·전달함수 투영은 후보에서 계산합니다. 파일에 쓰지는 않습니다. 수식 오류는 `reason`, `path`와 순환 참조의 `chain`을 반환합니다.
+- `apply`, `undo`, `redo`는 문서와 receipt를 반환하고 파일을 교체합니다. receipt는 작업 전후 revision, 생성·수정·삭제된 소자 ID, 변경된 네트별 전후 단자 목록, 이 작업으로 두 단자가 새로 같은 해석 노드가 된 전압원(직류·사인 전압원, PWM) ID 목록 `shortedSources`, 이름을 바꾼 소자의 `{이전 ID: 새 ID}` 객체 `renamed`를 담습니다. 이름을 바꾼 소자는 생성·삭제 목록에 넣지 않습니다. `undo`와 `redo` receipt의 `renamed`는 비어 있으며 복원한 이름은 생성·삭제로 나타납니다. 실패하면 JSON 오류와 0이 아닌 종료 코드를 반환합니다. 배치 연산 오류에는 1부터 시작하는 연산 번호와 대상 ID가 들어갑니다.
   한 배치에서 소자를 삭제한 뒤 다른 소자가 그 ID를 사용해도, 처음 소자의 ID는 `deleted`에 기록됩니다.
-- `undo`는 현재 문서와 스냅샷의 revision을 각각 receipt의 `afterRevision`, `beforeRevision`과 대조합니다. 스냅샷이 다르면 `previousMismatch`를 반환합니다.
+- `undo`는 현재 문서와 스냅샷의 revision을 각각 receipt의 `afterRevision`, `beforeRevision`과 대조합니다. 스냅샷이 다르면 `previousMismatch`를 반환합니다. `litzsim redo FILE --expect BEFORE --after AFTER --next SNAPSHOT`은 현재 문서와 편집 후 스냅샷을 역방향으로 대조합니다. 편집 후 스냅샷이 다르면 `nextMismatch`를 반환합니다.
 - `layout`은 같은 문서 revision의 기호·단자·직각 배선·접속점·교차 점프·라벨과 겹침 진단을 반환합니다. 배선 기하는 네트의 단자 배열 순서와 무관하며, 라벨은 소유 기호 주변에 배치합니다. 좌표와 라벨 치수는 [회로도 기하 규약](docs/layout.md)을 따릅니다.
 
 | `ops.json`의 `op` | 필드 |
@@ -112,7 +115,9 @@ $edited = & $cli apply buck.litzsim --expect $before.revision --ops ops.json | C
 | `paste` | `fragment`에 아래 조각 JSON 객체, 선택 `grid: [x,y]`. `grid`는 복사한 소자 중심 중 최소 x·y를 옮길 위치입니다. 생략하면 모든 소자를 오른쪽과 아래로 두 격자씩 옮깁니다. 겹침은 `move`와 같이 도면 진단에 나타납니다. |
 | `rotate` | `id`. 현재 자세에서 시계 방향으로 90° 회전합니다. |
 | `mirror` | `id`, `axis`(`horizontal`은 좌우, `vertical`은 상하). 회로도 축을 기준으로 반전합니다. |
-| `setParameter` | `id`, `key`(예: `resistance_ohm`), `value`(합산의 `inputs`·`iconShape`와 라벨의 `text`는 문자열, 숫자 파라미터는 숫자 또는 수식, 전달함수의 `numerator`·`denominator`는 숫자·수식 배열 또는 공백·쉼표로 구분한 숫자 문자열, `initialState`는 숫자 배열 또는 공백·쉼표로 구분한 숫자 문자열). 전달함수의 분모 차수를 바꾸면 길이가 맞지 않는 `initialState`를 같은 연산에서 지우고 `receipt.notices`에 소자 ID, 연산 번호, 문구를 담습니다. |
+| `setParameter` | `id`, `key`(예: `resistance_ohm`), `value`(합산의 `inputs`·`iconShape`와 라벨의 `text`는 문자열, 숫자 파라미터는 숫자 또는 수식, 전달함수의 `expression`은 s 수식, `numerator`·`denominator`는 숫자·수식 배열 또는 공백·쉼표로 구분한 숫자 문자열, `initialState`는 숫자 배열 또는 공백·쉼표로 구분한 숫자 문자열). [전달함수](#전달함수)에서 모드 전환과 초기 상태 규칙을 설명합니다. |
+| `setVariable` | `name`, `value`(숫자 또는 수식 문자열) |
+| `removeVariable` | `name`. 배치 끝에 직접 사용처가 남으면 거부합니다. |
 | `setRecording` | `id`, `quantity`(`voltage`, `current`, `output` 중 하나), `enabled`(`true` 또는 `false`). 지원 여부는 `layout`의 소자별 `recordable` 배열에 표시됩니다. |
 | `connect` | `a`, `b`(`Q1.g`처럼 소자 ID와 단자명) |
 | `disconnect` | `pin` |
@@ -149,7 +154,7 @@ RC·RLC·벅 예제는 [examples](examples/)에 있습니다. [노드 전압계 
 
 Windows에서 저장 경로 해석이나 교체가 접근 거부 또는 공유 위반으로 막히면 각 단계에서 최대 250 ms의 누적 대기 동안 다시 시도합니다. 교체 시도마다 디스크 revision을 확인합니다. 다른 저장이 파일을 바꿨다면 현재 revision을 담은 `diskRevisionConflict`로 중단하며, 공유 경합이 계속되면 실패한 단계와 경로를 담은 `ioError`를 반환합니다.
 
-`litzsim serve`는 요청 한 줄마다 JSON 한 줄을 반환합니다. `ping`은 버전을, `new`는 빈 v14 문서와 revision을 반환합니다. 성공한 `apply`와 `undo` 응답에는 `document`, `receipt`, 같은 revision의 `layout`이 함께 들어갑니다. 실패 응답의 `error` 객체에는 `code`와 `message`가 들어갑니다. 편집과 파일 요청의 필드는 다음과 같습니다.
+`litzsim serve`는 요청 한 줄마다 JSON 한 줄을 반환합니다. `ping`은 버전을, `new`는 빈 v14 문서와 revision을 반환합니다. 성공한 `apply`, `undo`, `redo` 응답에는 `document`, `receipt`, 같은 revision의 `layout`이 함께 들어갑니다. 실패 응답의 `error` 객체에는 `code`와 `message`가 들어갑니다. 편집과 파일 요청의 필드는 다음과 같습니다.
 
 | `op` | 필드 |
 | --- | --- |
@@ -159,6 +164,8 @@ Windows에서 저장 경로 해석이나 교체가 접근 거부 또는 공유 �
 | `paste` | `document`, `expectedRevision`, 조각 문자열 `text`, 선택 `grid`. 배치의 `paste`와 같은 연산을 적용해 `document`, `receipt`, `layout`을 반환합니다. |
 | `apply` | `document`, `expectedRevision`, `ops` |
 | `undo` | `document`, `expectedAfter`, `expectedBefore`, `previous`(편집 전 문서) |
+| `redo` | `document`, `expectedBefore`, `expectedAfter`, `next`(편집 후 문서) |
+| `preview` | `file` 또는 `document`, `expectedRevision`, `ops`(`setVariable`과 `setParameter` 초안) |
 | `save` | `file`, `document`, 기존 파일의 `expectedDiskRevision`. revision을 생략하면 신규 저장을 요청합니다. |
 
 ### 회로 조각
@@ -381,6 +388,8 @@ v14 파일의 선택 필드 `variables`에 숫자와 수식 문자열을 정의�
 #### 전달함수
 
 `transferFunction`의 `numerator`와 `denominator`는 s의 내림차순 계수 배열입니다(예: `s/(s²+ω²)`는 `[1, 0]`과 `[1, 0, ω²]`). 분모는 1–3차(계수 2–4개)이고 최고차항은 0이 아니어야 하며, 분자 차수는 분모 차수 이하입니다. 분자와 분모의 차수가 같으면 입력이 출력에 바로 전달됩니다. 상수 이득은 `gain`을 쓰고, 4차 이상은 여러 블록을 직렬로 잇습니다. 포화가 필요하면 출력 뒤에 `limiter`를 둡니다. 새 블록은 `numerator: [1]`, `denominator: [1e-4, 1]`(시정수 100 µs의 1차 지연)으로 시작합니다.
+
+`setParameter`에서 `expression`을 설정하면 기존 계수 배열을 제거합니다. 수식 모드에서 `numerator` 또는 `denominator`를 설정하면 `expression`을 제거하고 배치 끝에 두 배열을 검사합니다. 계수 배열의 원소에는 스칼라 수식도 쓸 수 있습니다. 명시적 분모 편집으로 기존 `initialState`의 길이가 맞지 않으면 제거하고 receipt에 notice를 반환합니다. 배치에 명시적으로 넣은 초기 상태의 길이가 최종 차수와 다르거나 변수 편집 때문에 길이가 맞지 않게 되면 배치를 거부합니다.
 
 선택 파라미터 `initialState`는 분모 차수와 같은 길이의 배열이며 생략하면 0입니다. 코어는 분모를 최고차항으로 나눈 `H(s) = d + (cₙ₋₁sⁿ⁻¹ + … + c₀)/(sⁿ + aₙ₋₁sⁿ⁻¹ + … + a₀)`를 가제어 정준형 `x₁' = x₂, …, xₙ' = u − Σaᵢxᵢ₊₁`, `y = Σcᵢxᵢ₊₁ + d·u`로 실현하고, `initialState`는 이 `x₁…xₙ`입니다. 예를 들어 `ki/s`의 초기 상태 `[I₀/ki]`는 `pi`의 `initialIntegral = I₀`와 같습니다.
 
