@@ -344,7 +344,6 @@ test("library search retries Korean keyboard input and unfinished syllables afte
     ["pi", ["pi"]],
     ["pwm", ["pwm", "dutyPwm", "digitalPwm", "carrier", "comparator", "not"]],
     ["센서", ["voltageSensor", "currentSensor"]],
-    ["tptj", ["voltageSensor", "currentSensor"]],
     ["tpstj", ["voltageSensor", "currentSensor"]],
     ["센ㅅ", ["voltageSensor", "currentSensor"]],
     ["좌표 변환", ["abcToAlphaBeta", "alphaBetaToAbc", "alphaBetaToDq", "dqToAlphaBeta"]],

@@ -133,9 +133,7 @@ export function libraryCategories({ controlKinds, powerSwitchKinds }, query = ""
   if (direct.length) return direct;
 
   if (/^[A-Za-z ]+$/.test(trimmed)) {
-    // Accept the requested sensor spelling with the final ㄴ omitted, too.
-    const keys = trimmed === "tptj" ? "tpstj" : trimmed;
-    const jamo = keys.replace(/[A-Za-z]/g, key =>
+    const jamo = trimmed.replace(/[A-Za-z]/g, key =>
       SHIFT_JAMO[key] ?? QWERTY_JAMO[key.toLowerCase().charCodeAt(0) - 97]);
     return filter(text => hangulJamo(text).includes(jamo));
   }
