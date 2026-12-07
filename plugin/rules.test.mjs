@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { openCircuits, startRequest } from "./host.mjs";
 import {
   TRACE_COLORS, addPlotSignal, applyToAll, autoRange, axisUnits, defaultRun, formatValue, keepSignals, keepView, niceStep, panRange, readTimeAxis, ticks, toggleSignalAxis,
-  plotRanges, resetPlotRanges, showsTimeAxis, tickLabels, timeAxisProblem, zoomAxis, zoomRange,
+  plotRanges, plotSignalLabel, renamePlotSignal, resetPlotRanges, searchPlotChannels, showsTimeAxis, tickLabels, timeAxisProblem, zoomAxis, zoomRange,
 } from "./plot.js";
 import { CATEGORIES, CHOICES, DUTY_UPDATE_LABELS, PARAMETERS, PARTS, RECORDING_LABELS, ROTATE_SHORTCUT, libraryCategories, partLabel, shortcutOf } from "./parts.js";
 import {
@@ -1326,6 +1326,31 @@ test("the time axis takes typed times with property-panel prefixes and refuses a
   assert.match(timeAxisProblem(readTimeAxis({ from: 0, to: "2m", step: null }, full).problems), /^끝: 실행 구간 0 s – 1 ms/);
 });
 
+test("signal search matches names and units and excludes only channels on this graph (#371)", () => {
+  const channels = [{ name: "VOUT", unit: "V" }, { name: "I_IN", unit: "mA" }, { name: "VREF", unit: "V" }];
+  const signals = [renamePlotSignal(addPlotSignal([], "VOUT", "V")[0], "Output")];
+  assert.deepEqual(searchPlotChannels(channels, signals, " vRe "), [channels[2]]);
+  assert.deepEqual(searchPlotChannels(channels, signals, "MA"), [channels[1]]);
+  assert.deepEqual(searchPlotChannels(channels, signals, " "), channels.slice(1));
+  assert.deepEqual(searchPlotChannels(channels, signals, "output"), []);
+  assert.deepEqual(searchPlotChannels(channels, [], "out"), [channels[0]]);
+});
+
+test("signal aliases belong to each graph and survive session restore and a new run (#370)", async () => {
+  const original = addPlotSignal([], "VC_V", "V")[0];
+  const first = renamePlotSignal(original, "  출력 전압  ");
+  const second = renamePlotSignal(toggleSignalAxis(original), "커패시터");
+  const storage = memoryStorage();
+  await waveViewSession(storage).save({ graphs: [{ signals: [first] }, { signals: [second] }] });
+  const restored = await waveViewSession(storage).restore();
+  const kept = keepSignals(restored.graphs, [{ name: "VC_V", unit: "V" }]);
+  assert.deepEqual(kept.map(graph => graph.signals[0]), [first, second]);
+  assert.deepEqual(kept.map(graph => plotSignalLabel(graph.signals[0])), ["출력 전압", "커패시터"]);
+  assert.deepEqual(renamePlotSignal(first, "  "), original);
+  assert.deepEqual(renamePlotSignal(first, "VC_V"), original);
+  assert.deepEqual(waveViewSettings({ graphs: [{ signals: [{ ...original, label: 123 }] }] }).graphs[0].signals, [original]);
+});
+
 test("a new run keeps graphs, settings and the zoomed time range; only signals it did not record leave", () => {
   const settings = { major: true, minor: true, left: { auto: false, min: 3.5, max: 5.5, step: 0.5 }, right: { auto: true, min: null, max: null, step: null } };
   const graphs = [
@@ -2004,6 +2029,45 @@ test("screens: remount only applies the newest result before looking up channels
     { lookedUp: ["b"], signals: ["VC_V"] });
 });
 
+test("screens: same-millisecond circuit publications follow successful storage order (#356)", async t => {
+  t.mock.method(Date, "now", () => 100);
+  const open = screenChannels();
+  const storage = memoryStorage();
+  // Independent circuit screens have distinct storage adapters.
+  const a = resultPublisher({ storage: { ...storage }, channel: open() });
+  const b = resultPublisher({ storage: { ...storage }, channel: open() });
+  const accepted = [];
+  const shown = resultSession(storage, pointer => accepted.push(pointer.runId));
+  open().subscribe(message => shown.receive(readSignal(message)));
+  await shown.restore(0);
+
+  const late = resultSession({ get: async () => delayedRead });
+  let finishRead;
+  const delayedRead = new Promise(resolve => { finishRead = resolve; });
+  open().subscribe(message => late.receive(readSignal(message)));
+  const restoring = late.restore(0);
+  const done = runId => ({ runId, state: "completed" });
+  assert.equal(await a.report("z-a/A.litzsim", done("a")), true);
+  const stale = storage.kept.get(RESULT_KEY);
+  assert.equal(await b.report("a-b/B.litzsim", done("b")), true);
+  await restoring;
+  finishRead(stale);
+  await new Promise(resolve => setImmediate(resolve));
+  a.replay();
+  b.replay();
+  const reopened = resultSession(storage);
+  open().subscribe(message => reopened.receive(readSignal(message)));
+  const mounting = reopened.restore(0);
+  b.replay();
+  a.replay();
+  const saved = storage.kept.get(RESULT_KEY);
+  assert.equal(saved.at, stale.at);
+  assert.deepEqual(await mounting, saved);
+  assert.deepEqual([shown.result, late.result], [saved, saved]);
+  assert.deepEqual(accepted, ["a", "b"]);
+  assert.equal(reopened.opens, 1);
+});
+
 test("screens: the stored pointer wins an equal timestamp and older live notifications cannot roll it back", async () => {
   const a = { file: "C:/work/z.litzsim", runId: "a", at: 10 };
   const b = { file: "C:/work/a.litzsim", runId: "b", at: 10 };
@@ -2065,7 +2129,7 @@ test("screens: runs of two circuits in different folders are both delivered when
   assert.equal(await report(buck, done), true);
   const delivered = heard.filter(signal => signal.type === "result");
   assert.deepEqual(delivered.map(({ at, ...signal }) => signal), [
-    { type: "result", file: rc, runId: done.runId }, { type: "result", file: buck, runId: done.runId },
+    { type: "result", file: rc, runId: done.runId, stored: true }, { type: "result", file: buck, runId: done.runId, stored: true },
   ]);
   // Each publication is later than the one before it, also within one millisecond.
   assert.ok(delivered[0].at > 0 && delivered[1].at > delivered[0].at);
