@@ -1775,13 +1775,13 @@ fn integrator_and_pi_update_at_each_tick_and_saturate_without_winding_up() {
         "parts": {
             "S": {"type": "step", "parameters": {"before": 2, "after": -1, "stepTime_s": 0.75, "sampleClock": fixed(4.0,0.0)}},
             "R": {"type": "step", "parameters": {"before": 0, "after": 2, "stepTime_s": 1.5, "sampleClock": fixed(4.0,0.0)}},
-            "E": {"type": "sum", "parameters": {"sign1": 1, "sign2": 1}},
+            "E": {"type": "sum", "parameters": {"inputs": "|++", "iconShape": "round"}},
             "I": {"type": "integrator", "parameters": {"initialValue": 0.25, "min": -0.25, "max": 1}, "record": {"output": true}},
             "PI": {"type": "pi", "parameters": {"kp": 0.25, "ki": 1, "initialIntegral": 0.25, "min": -0.5, "max": 1}, "record": {"output": true}},
             "GP": {"type": "gain", "parameters": {"gain": 0.17}},
             "GI": {"type": "gain", "parameters": {"gain": 0.3}},
             "II": {"type": "integrator", "parameters": {"initialValue": 0.125, "min": -1, "max": 1}},
-            "SUM": {"type": "sum", "parameters": {"sign1": 1, "sign2": 1}, "record": {"output": true}},
+            "SUM": {"type": "sum", "parameters": {"inputs": "|++", "iconShape": "round"}, "record": {"output": true}},
             "UNCLAMPED": {"type": "pi", "parameters": {"kp": 0.17, "ki": 0.3, "initialIntegral": 0.125, "min": -1, "max": 1}, "record": {"output": true}},
             "NEG": {"type": "constant", "parameters": {"value": -1}},
             "UNWIND": {"type": "pi", "parameters": {"kp": 0, "ki": 1, "initialIntegral": 2, "min": 0, "max": 1, "sampleClock": fixed(4.0,0.0)}, "record": {"output": true}}
@@ -1888,7 +1888,8 @@ fn coincident_carrier_uses_pi_output_from_left_limit_gate_measurement() {
     }));
     value["simulation"] = json!({"timeStep_s": 3e-7, "stopTime_s": 210e-6});
     value["parts"]["REF"] = json!({"type": "constant", "parameters": {"value": 1}});
-    value["parts"]["ERROR"] = json!({"type": "sum", "parameters": {"sign1": 1, "sign2": -1}});
+    value["parts"]["ERROR"] =
+        json!({"type": "sum", "parameters": {"inputs": "|+-", "iconShape": "round"}});
     value["nets"]["reference"] = json!(["REF.out", "ERROR.in1"]);
     value["parts"]["SAMPLE"] = json!({"type": "sampler", "parameters": {"soc": {"mode": "fixed", "frequency_Hz": 10000, "phase": 0}}, "record": {"output": true}});
     value["nets"]["gate"]
@@ -1929,15 +1930,17 @@ fn coincident_carrier_uses_pi_output_from_left_limit_gate_measurement() {
 
 #[test]
 fn duty_pwm_holds_until_carrier_start_and_clamps_without_extra_gate_edges() {
-    let mut value =
-        buck_with_duty_input(json!({"type": "sum", "parameters": {"sign1": 1, "sign2": 1}}));
+    let mut value = buck_with_duty_input(
+        json!({"type": "sum", "parameters": {"inputs": "|++", "iconShape": "round"}}),
+    );
     value["simulation"] = json!({
         "timeStep_s": 3e-6, "stopTime_s": 470e-6
     });
     value["parts"]["A"] = json!({"type": "step", "parameters": {"before": 0.25, "after": 1.5, "stepTime_s": 70e-6, "sampleClock": fixed(1.0/70e-6,0.0)}});
     value["parts"]["B"] = json!({"type": "step", "parameters": {"before": 0, "after": -2, "stepTime_s": 210e-6, "sampleClock": fixed(1.0/70e-6,0.0)}});
     value["parts"]["C"] = json!({"type": "step", "parameters": {"before": 0, "after": 1, "stepTime_s": 350e-6, "sampleClock": fixed(1.0/70e-6,0.0)}});
-    value["parts"]["OFFSET"] = json!({"type": "sum", "parameters": {"sign1": 1, "sign2": 1}});
+    value["parts"]["OFFSET"] =
+        json!({"type": "sum", "parameters": {"inputs": "|++", "iconShape": "round"}});
     value["nets"]["a"] = json!(["A.out", "COMMAND.in1"]);
     value["nets"]["b"] = json!(["B.out", "OFFSET.in1"]);
     value["nets"]["c"] = json!(["C.out", "OFFSET.in2"]);
