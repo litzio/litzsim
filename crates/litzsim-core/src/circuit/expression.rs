@@ -1,4 +1,5 @@
 use super::transfer::MAX_ORDER;
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ops::Range;
 
@@ -49,7 +50,8 @@ fn identifier_byte(byte: u8) -> bool {
 pub(super) const RESERVED: [&str; 3] = ["pi", "sqrt", "s"];
 
 enum Node<'a> {
-    Number(f64),
+    Number(f64, &'a str),
+    Pi,
     Name(&'a str),
     S,
     Sqrt(usize),
@@ -80,6 +82,26 @@ impl<'a> Expression<'a> {
             Node::Name(name) => Some(*name),
             _ => None,
         })
+    }
+
+    /// Flat syntax for display. Child indices point to earlier nodes, with the root last.
+    pub fn display_nodes(&self) -> Value {
+        Value::Array(
+            self.0
+                .iter()
+                .map(|node| match *node {
+                    Node::Number(_, literal) => json!({"kind": "number", "literal": literal}),
+                    Node::Pi => json!({"kind": "pi"}),
+                    Node::Name(name) => json!({"kind": "name", "name": name}),
+                    Node::S => json!({"kind": "s"}),
+                    Node::Sqrt(operand) => json!({"kind": "sqrt", "operand": operand}),
+                    Node::Negate(operand) => json!({"kind": "negate", "operand": operand}),
+                    Node::Binary(op, left, right) => json!({
+                        "kind": "binary", "operator": char::from(op), "left": left, "right": right,
+                    }),
+                })
+                .collect(),
+        )
     }
 
     pub fn scalar(&self, values: &BTreeMap<&str, f64>) -> Result<f64, Problem> {
@@ -124,7 +146,8 @@ impl<'a> Expression<'a> {
         let mut terms: Vec<Polynomial> = Vec::with_capacity(count);
         for node in &self.0[..count] {
             let term = match *node {
-                Node::Number(number) => Polynomial::constant(finite(number)?),
+                Node::Number(number, _) => Polynomial::constant(finite(number)?),
+                Node::Pi => Polynomial::constant(std::f64::consts::PI),
                 Node::Name(name) => {
                     Polynomial::constant(*values.get(name).ok_or_else(|| Problem {
                         reason: "undefined",
@@ -194,14 +217,15 @@ impl<'a> Parser<'a> {
                 }
             }
             Some(b'0'..=b'9' | b'.') => {
+                let start = self.position;
                 let number = self.number()?;
-                self.push(Node::Number(number))
+                self.push(Node::Number(number, &self.text[start..self.position]))
             }
             Some(b'a'..=b'z' | b'A'..=b'Z' | b'_') => {
                 let start = self.position;
                 self.take_while(identifier_byte);
                 let node = match &self.text[start..self.position] {
-                    "pi" => Node::Number(std::f64::consts::PI),
+                    "pi" => Node::Pi,
                     "s" if self.allow_s => Node::S,
                     "s" => return Err(self.syntax("s is only allowed in a transfer expression")),
                     "sqrt" if self.peek() == Some(b'(') => Node::Sqrt(self.group(depth)?),

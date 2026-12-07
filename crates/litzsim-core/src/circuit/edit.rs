@@ -1,3 +1,4 @@
+use super::variables::{COEFFICIENT_KEYS, EXPRESSION, References, parameter_path, variable_path};
 use super::{
     Circuit, Document, Error, IntegrationMethod, Mirror, Part, Placement, RecordQuantity, Sum,
     TRANSFER_FUNCTION_KIND, choice_parameter, numeric_parameter, part_definition, sum, transfer,
@@ -35,15 +36,26 @@ pub enum Operation {
         id: String,
         /// Parameter key from inspect's document.parts entry.
         key: String,
-        /// Numeric value in the parameter's units, or the documented structured value.
+        /// A number or expression in numeric slots, or the documented structured value.
         /// Use soc on sampler with fixed, pwm, onCenter, offCenter or pwmSoc.
         /// Use sampleClock on pi, integrator, step or ramp with fixed or pwm, or null to clear.
         /// Use sampleClock pwmIsr only on pi. pwmSoc and pwmIsr refer to a digitalPwm.
         /// digitalPwm socEvent is "zero" or "prd"; shadowLoad is "zero", "prd" or "both".
-        /// transferFunction numerator, denominator and initialState take an array of
-        /// numbers in descending powers of s, or the same numbers as text separated by
-        /// spaces or commas. Null or blank text clears initialState to zero.
+        /// transferFunction expression takes a ratio in s and replaces the coefficient arrays.
+        /// numerator and denominator take numbers or scalar expressions in descending
+        /// powers of s and together replace expression. Numeric lists also accept text
+        /// separated by spaces or commas. initialState takes numbers only, or null to clear.
         value: Value,
+    },
+    /// Create or replace a variable with a number or expression.
+    SetVariable {
+        name: String,
+        #[schemars(schema_with = "variable_value_schema")]
+        value: Value,
+    },
+    /// Delete a variable with no references in the final batch.
+    RemoveVariable {
+        name: String,
     },
     SetRecording {
         id: String,
@@ -179,10 +191,19 @@ pub enum MirrorAxis {
     Vertical,
 }
 
+fn variable_value_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({ "type": ["number", "string"] })
+}
+
 /// The UTF-8 JSON array accepted by both file and in-memory batch editing.
 pub fn operation_schema() -> Value {
     let mut schema = schemars::schema_for!(Vec<Operation>).to_value();
     schema["examples"] = serde_json::json!([
+        [
+            {"op":"setVariable", "name":"f_c", "value":"2k"},
+            {"op":"setParameter", "id":"TF1", "key":"expression", "value":"f_c/(s+f_c)"},
+        ],
+        [{"op":"removeVariable", "name":"unused"}],
         [Operation::SetParameter {
             id: "C1".into(),
             key: "capacitance_F".into(),
@@ -289,6 +310,10 @@ pub struct Receipt {
     pub created: Vec<String>,
     pub modified: Vec<String>,
     pub deleted: Vec<String>,
+    /// Names of variables added, replaced or removed.
+    pub changed_variables: Vec<String>,
+    /// Surviving parts with changed evaluated parameters or references to changed variables.
+    pub affected_parts: Vec<String>,
     pub nets: BTreeMap<String, NetChange>,
     /// Surviving parts with a new ID, as old ID → new ID.
     pub renamed: BTreeMap<String, String>,
@@ -328,7 +353,7 @@ pub fn apply(
         .keys()
         .map(|id| (id.as_str(), id.as_str()))
         .collect();
-    let mut notices = Vec::new();
+    let mut edits = EditPaths::default();
     let mut remaining = ops.iter().enumerate().peekable();
     while let Some((index, op)) = remaining.next() {
         let result = match op {
@@ -337,9 +362,8 @@ pub fn apply(
                 let cuts = std::iter::once((index, op)).chain(std::iter::from_fn(|| {
                     remaining.next_if(|(_, op)| matches!(op, Operation::RemoveBranch { .. }))
                 }));
-                next.refresh_projection()
-                    .map_err(|error| operation_failed(error, index))?;
-                remove_branches(&mut next, cuts)?;
+                let routing = routing_view(&next, document, &origins);
+                remove_branches(&mut next.0, &routing, cuts)?;
                 continue;
             }
             Operation::InsertInBranch {
@@ -347,38 +371,51 @@ pub fn apply(
                 terminals,
                 from,
                 to,
-            } => next
-                .refresh_projection()
-                .and_then(|()| insert_in_branch(&mut next, kind, terminals, *from, *to)),
+            } => {
+                let routing = routing_view(&next, document, &origins);
+                insert_in_branch(&mut next.0, &routing, kind, terminals, *from, *to)
+            }
+            Operation::Paste { fragment, grid } => next.0.paste(fragment, *grid).map(|ids| {
+                edits.pasted.extend(ids.into_iter().map(|id| (id, index)));
+            }),
             Operation::Rename { id, new_id } => next.0.rename(id, new_id).map(|()| {
                 if let Some(origin) = origins.remove(id.as_str()) {
                     origins.insert(new_id, origin);
                 }
+                if let Some(index) = edits.pasted.remove(id) {
+                    edits.pasted.insert(new_id.clone(), index);
+                }
+                if let Some(parameters) = edits.parts.remove(id) {
+                    edits.parts.insert(new_id.clone(), parameters);
+                }
             }),
-            Operation::Delete { id } => next.0.apply(op).map(|_| {
+            Operation::Delete { id } => next.0.apply(op).map(|()| {
                 origins.remove(id.as_str());
+                edits.parts.remove(id);
+                edits.pasted.remove(id);
             }),
-            _ => next.0.apply(op).map(|notice| {
-                notices.extend(notice.map(|(target_id, message)| Notice {
-                    target_id,
-                    operation: index + 1,
-                    message,
-                }));
+            Operation::SetParameter { id, key, .. } => next.0.apply(op).map(|()| {
+                edits
+                    .parts
+                    .entry(id.clone())
+                    .or_default()
+                    .insert(key.clone(), index);
             }),
+            Operation::SetVariable { name, .. } | Operation::RemoveVariable { name } => {
+                next.0.apply(op).map(|()| {
+                    edits.variables.insert(name.clone(), index);
+                })
+            }
+            _ => next.0.apply(op),
         };
         result.map_err(|error| operation_failed(error, index))?;
     }
+    let references = next.0.references();
+    edits.check_removals(&next.0, &references)?;
+    let notices = edits.clear_obsolete_initial_states(&mut next.0);
     next.refresh_projection()
         .and_then(|()| next.numeric().0.validate())
-        .map_err(|error| {
-            let operation = ops.iter().rposition(|op| {
-                matches!(op, Operation::SetParameter { id, .. } if Some(id) == error.target_id.as_ref())
-            });
-            match operation {
-                Some(index) => operation_failed(error, index),
-                None => error,
-            }
-        })?;
+        .map_err(|error| edits.attribute(error, &references))?;
     let mut receipt = receipt(document, &next, before, &origins);
     receipt.notices = notices;
     Ok(EditResult {
@@ -393,26 +430,192 @@ fn operation_failed(mut error: Error, index: usize) -> Error {
     error
 }
 
+#[derive(Default)]
+struct EditPaths {
+    parts: BTreeMap<String, BTreeMap<String, usize>>,
+    variables: BTreeMap<String, usize>,
+    pasted: BTreeMap<String, usize>,
+}
+
+impl EditPaths {
+    fn attribute(&self, error: Error, references: &References) -> Error {
+        let mut paths: Vec<_> = error
+            .path
+            .iter()
+            .chain(&error.related_paths)
+            .cloned()
+            .collect();
+        paths.extend(error.uses.iter().cloned());
+        let dependencies = if error.reason == Some("inUse") {
+            // Other operands in the remaining expressions cannot cause the deletion conflict.
+            BTreeSet::new()
+        } else {
+            references.dependencies(paths.iter().cloned())
+        };
+        let variable_edits = self.variables.iter().filter_map(|(name, &index)| {
+            (dependencies.contains(name) || paths.contains(&variable_path(name))).then_some(index)
+        });
+        let parameter_edits = self
+            .parts
+            .iter()
+            .flat_map(|(id, parameters)| {
+                parameters.iter().map(move |(key, &index)| (id, key, index))
+            })
+            .filter_map(|(id, key, index)| {
+                let path = parameter_path(id, key);
+                let matches = if paths.is_empty() {
+                    Some(id) == error.target_id.as_ref()
+                } else {
+                    paths.iter().any(|source| {
+                        source == &path
+                            || source
+                                .strip_prefix(&path)
+                                .is_some_and(|suffix| suffix.starts_with('/'))
+                    })
+                };
+                matches.then_some(index)
+            });
+        let pasted = error
+            .target_id
+            .as_ref()
+            .and_then(|id| self.pasted.get(id))
+            .copied();
+        match variable_edits.chain(parameter_edits).chain(pasted).max() {
+            Some(index) => operation_failed(error, index),
+            None => error,
+        }
+    }
+
+    fn check_removals(&self, circuit: &Circuit, references: &References) -> Result<(), Error> {
+        for name in self
+            .variables
+            .keys()
+            .filter(|name| !circuit.variables.contains_key(*name))
+        {
+            let uses: Vec<_> = references.uses(name).map(str::to_owned).collect();
+            if !uses.is_empty() {
+                let mut error = Error::invalid(name, format!("Variable {name} is still in use"))
+                    .at("inUse", variable_path(name));
+                error.uses = uses;
+                return Err(self.attribute(error, references));
+            }
+        }
+        Ok(())
+    }
+
+    fn clear_obsolete_initial_states(&self, circuit: &mut Circuit) -> Vec<Notice> {
+        let mut notices = Vec::new();
+        for (id, edits) in &self.parts {
+            let Some(&index) = edits.get("denominator") else {
+                continue;
+            };
+            let part = circuit.parts.get_mut(id).expect("edited part");
+            // An explicit state belongs to the final denominator regardless of edit order.
+            if part.kind != TRANSFER_FUNCTION_KIND || edits.contains_key(transfer::INITIAL_STATE) {
+                continue;
+            }
+            let parameters = &mut part.parameters;
+            let Some(order) = parameters
+                .get("denominator")
+                .and_then(Value::as_array)
+                .and_then(|array| array.len().checked_sub(1))
+            else {
+                continue;
+            };
+            let Some(length) = parameters
+                .get(transfer::INITIAL_STATE)
+                .and_then(Value::as_array)
+                .map(Vec::len)
+            else {
+                continue;
+            };
+            if length != order {
+                parameters.remove(transfer::INITIAL_STATE);
+                notices.push(Notice {
+                    target_id: id.clone(),
+                    operation: index + 1,
+                    message: format!("initialState cleared: it had {length} values and the denominator now has order {order}"),
+                });
+            }
+        }
+        notices.sort_by_key(|notice| notice.operation);
+        notices
+    }
+}
+
+/// Evaluate a draft using the same atomic batch contract as a committed edit.
+pub fn preview(
+    document: &Document,
+    expected_revision: &str,
+    ops: &[Operation],
+) -> Result<Document, Error> {
+    if let Some(index) = ops.iter().position(|op| {
+        !matches!(
+            op,
+            Operation::SetVariable { .. } | Operation::SetParameter { .. }
+        )
+    }) {
+        return Err(operation_failed(
+            Error::new(
+                "invalidCircuit",
+                "Preview accepts setVariable and setParameter",
+            ),
+            index,
+        ));
+    }
+    Ok(apply(document, expected_revision, ops)?.document)
+}
+
 pub fn undo(
     current: &Document,
     expected_after: &str,
     expected_before: &str,
     previous: &Document,
 ) -> Result<EditResult, Error> {
-    let before = check_revision(current, expected_after)?;
-    let previous_revision = previous.revision();
-    if previous_revision != expected_before {
-        let mut error = Error::conflict(
-            "previousMismatch",
-            Some(expected_before),
-            Some(&previous_revision),
-        );
-        error.target_id = Some("previous".into());
-        error.message = "Previous snapshot does not match the receipt's before revision".into();
+    restore(
+        current,
+        expected_after,
+        expected_before,
+        previous,
+        "previous",
+    )
+}
+
+pub fn redo(
+    current: &Document,
+    expected_before: &str,
+    expected_after: &str,
+    next: &Document,
+) -> Result<EditResult, Error> {
+    restore(current, expected_before, expected_after, next, "next")
+}
+
+fn restore(
+    current: &Document,
+    expected_current: &str,
+    expected_snapshot: &str,
+    snapshot: &Document,
+    target: &str,
+) -> Result<EditResult, Error> {
+    let before = check_revision(current, expected_current)?;
+    let actual = snapshot.revision();
+    if actual != expected_snapshot {
+        let code = if target == "previous" {
+            "previousMismatch"
+        } else {
+            "nextMismatch"
+        };
+        let mut error = Error::conflict(code, Some(expected_snapshot), Some(&actual));
+        error.target_id = Some(target.into());
+        error.message = if target == "previous" {
+            "Previous snapshot does not match the receipt's before revision".into()
+        } else {
+            "Next snapshot does not match the receipt's after revision".into()
+        };
         return Err(error);
     }
-    // Undo compares snapshots, matching parts by ID.
-    let origins = previous
+    // Snapshot restoration matches surviving parts by ID.
+    let origins = snapshot
         .0
         .parts
         .keys()
@@ -420,8 +623,8 @@ pub fn undo(
         .map(|id| (id.as_str(), id.as_str()))
         .collect();
     Ok(EditResult {
-        document: previous.clone(),
-        receipt: receipt(current, previous, before, &origins),
+        document: snapshot.clone(),
+        receipt: receipt(current, snapshot, before, &origins),
     })
 }
 
@@ -438,8 +641,7 @@ fn check_revision(document: &Document, expected: &str) -> Result<String, Error> 
 }
 
 impl Circuit {
-    /// Returns a notice for a parameter that the operation also changed.
-    fn apply(&mut self, op: &Operation) -> Result<Option<(String, String)>, Error> {
+    fn apply(&mut self, op: &Operation) -> Result<(), Error> {
         match op {
             Operation::Add { kind, grid } => {
                 let definition = part_definition(kind)
@@ -515,7 +717,6 @@ impl Circuit {
                     },
                 );
             }
-            Operation::Paste { fragment, grid } => self.paste(fragment, *grid)?,
             Operation::Move { id, grid: [x, y] } => {
                 self.require_part(id)?;
                 let position = self.layout.entry(id.clone()).or_default();
@@ -561,13 +762,12 @@ impl Circuit {
                     }
                     self.validate_part_clock(id, &revised)?;
                     self.parts.insert(id.clone(), revised);
-                    return Ok(None);
+                    return Ok(());
                 }
                 if part.kind == TRANSFER_FUNCTION_KIND {
-                    let (revised, notice) =
-                        transfer_parameter(id, part, key, value, &self.variables)?;
+                    let revised = transfer_parameter(id, part, key, value)?;
                     self.parts.insert(id.clone(), revised);
-                    return Ok(notice.map(|message| (id.clone(), message)));
+                    return Ok(());
                 }
                 if !part.parameters.contains_key(key) {
                     return Err(Error::invalid(id, format!("unknown parameter: {key}")));
@@ -634,6 +834,15 @@ impl Circuit {
                     .insert(key.clone(), value);
                 if is_label {
                     self.connections().validate(self)?;
+                }
+            }
+            Operation::SetVariable { name, value } => {
+                self.variables.insert(name.clone(), value.clone());
+            }
+            Operation::RemoveVariable { name } => {
+                if self.variables.remove(name).is_none() {
+                    return Err(Error::invalid(name, "Unknown variable")
+                        .at("undefined", variable_path(name)));
                 }
             }
             Operation::SetRecording {
@@ -708,16 +917,17 @@ impl Circuit {
                 self.parts.remove(id);
                 self.layout.remove(id);
             }
-            Operation::RemoveBranch { .. }
+            Operation::Paste { .. }
+            | Operation::RemoveBranch { .. }
             | Operation::InsertInBranch { .. }
             | Operation::Rename { .. } => {
                 unreachable!("applied by `apply`")
             }
         }
-        Ok(None)
+        Ok(())
     }
 
-    fn paste(&mut self, fragment: &Fragment, grid: Option<[i32; 2]>) -> Result<(), Error> {
+    fn paste(&mut self, fragment: &Fragment, grid: Option<[i32; 2]>) -> Result<Vec<String>, Error> {
         if fragment.version != Fragment::VERSION {
             return Err(Error::invalid(
                 "fragment",
@@ -793,7 +1003,7 @@ impl Circuit {
             self.nets.insert(net_id, pins);
         }
         // Check the complete topology, including connections through existing labels.
-        self.resolve()?.as_ref().unwrap_or(self).validate()?;
+        self.validate_batch_state(true)?;
         for id in ids.values() {
             self.layout
                 .get_mut(id)
@@ -804,7 +1014,7 @@ impl Circuit {
                 .expect("pasted part")
                 .normalize_parameters();
         }
-        Ok(())
+        Ok(ids.into_values().collect())
     }
 
     fn rename(&mut self, id: &str, new_id: &str) -> Result<(), Error> {
@@ -931,20 +1141,20 @@ impl Circuit {
     }
 }
 
-/// Set one number array of a transfer function. A denominator of another
-/// order clears an initial state of the old length in the same operation.
-fn transfer_parameter(
-    id: &str,
-    part: &Part,
-    key: &str,
-    value: &Value,
-    variables: &BTreeMap<String, Value>,
-) -> Result<(Part, Option<String>), Error> {
+/// Store the requested source and switch modes; the completed batch validates the pair.
+fn transfer_parameter(id: &str, part: &Part, key: &str, value: &Value) -> Result<Part, Error> {
+    let mut revised = part.clone();
+    if key == EXPRESSION {
+        for key in COEFFICIENT_KEYS {
+            revised.parameters.remove(key);
+        }
+        revised.parameters.insert(key.into(), value.clone());
+        return Ok(revised);
+    }
     let definition = part_definition(&part.kind).expect("validated part");
     let Some(&(_, default)) = definition.arrays.iter().find(|(name, _)| *name == key) else {
         return Err(Error::invalid(id, format!("unknown parameter: {key}")));
     };
-    let mut revised = part.clone();
     let edited = if key != transfer::INITIAL_STATE
         && value
             .as_array()
@@ -952,38 +1162,44 @@ fn transfer_parameter(
     {
         Some(value.clone())
     } else {
-        transfer::edited_numbers(id, key, value)?
+        transfer::edited_numbers(id, key, value)
+            .map_err(|error| error.at("domain", parameter_path(id, key)))?
     };
     match edited {
         Some(numbers) => revised.parameters.insert(key.into(), numbers),
         None if default.is_empty() => revised.parameters.remove(key),
         None => {
-            return Err(Error::invalid(
-                id,
-                format!("{key} must have at least one coefficient"),
-            ));
+            return Err(
+                Error::invalid(id, format!("{key} must have at least one coefficient"))
+                    .at("domain", parameter_path(id, key)),
+            );
         }
     };
-    let mut notice = None;
-    if key == "denominator"
-        && let Some(order) = revised.parameters[key]
-            .as_array()
-            .and_then(|d| d.len().checked_sub(1))
-        && let Some(state) = revised.parameters.get(transfer::INITIAL_STATE)
-        && state.as_array().is_some_and(|state| state.len() != order)
-    {
-        let length = state.as_array().map_or(0, Vec::len);
-        revised.parameters.remove(transfer::INITIAL_STATE);
-        notice = Some(format!(
-            "initialState cleared: it had {length} values and the denominator now has order {order}"
-        ));
+    if COEFFICIENT_KEYS.contains(&key) {
+        revised.parameters.remove(EXPRESSION);
     }
-    super::variables::validate_transfer(id, &revised.parameters, variables)?;
-    Ok((revised, notice))
+    revised.normalize_parameters();
+    Ok(revised)
+}
+
+fn routing_view(draft: &Document, original: &Document, origins: &BTreeMap<&str, &str>) -> Document {
+    let mut circuit = draft.0.clone();
+    let values = draft
+        .0
+        .routing_values(original.1.as_ref().map(|projection| &projection.variables));
+    for (id, part) in &mut circuit.parts {
+        let previous = origins
+            .get(id.as_str())
+            .map(|old| &original.numeric().0.parts[*old]);
+        Circuit::resolve_routing_part(part, previous, &values);
+    }
+    circuit.variables.clear();
+    Document(circuit, None)
 }
 
 fn remove_branches<'a>(
-    document: &mut Document,
+    circuit: &mut Circuit,
+    routing: &Document,
     cuts: impl Iterator<Item = (usize, &'a Operation)>,
 ) -> Result<(), Error> {
     let mut partitions = BTreeMap::new();
@@ -996,11 +1212,11 @@ fn remove_branches<'a>(
         else {
             unreachable!("only wire cuts are grouped");
         };
-        let (net, far) = crate::layout::branch_cut(document, terminals, *from, *to)
+        let (net, far) = crate::layout::branch_cut(routing, terminals, *from, *to)
             .map_err(|error| operation_failed(error, index))?;
         let groups = partitions
             .entry(net.clone())
-            .or_insert_with(|| vec![document.0.nets[&net].clone()]);
+            .or_insert_with(|| vec![circuit.nets[&net].clone()]);
         // Each cut divides any group that still has terminals on both sides.
         // Keep the original ID with the first group and preserve file order.
         let mut splits = Vec::new();
@@ -1017,7 +1233,7 @@ fn remove_branches<'a>(
         }
         groups.extend(splits);
     }
-    let nets = &mut document.0.nets;
+    let nets = &mut circuit.nets;
     let mut disconnected = Vec::new();
     for (net, groups) in partitions {
         let mut groups = groups.into_iter();
@@ -1038,7 +1254,8 @@ fn remove_branches<'a>(
 }
 
 fn insert_in_branch(
-    document: &mut Document,
+    circuit: &mut Circuit,
+    routing: &Document,
     kind: &str,
     terminals: &[String; 2],
     from: [i64; 2],
@@ -1058,8 +1275,8 @@ fn insert_in_branch(
         _ => return Err(Error::invalid(kind, "expected a two-terminal part")),
     };
     let first_terminal = &terminals[0];
-    let kind_at_terminal = document.0.require_pin(first_terminal)?;
-    let connections = document.0.connections();
+    let kind_at_terminal = circuit.require_pin(first_terminal)?;
+    let connections = circuit.connections();
     if kind_at_terminal.is_signal()
         || connections
             .net_of(first_terminal)
@@ -1070,7 +1287,7 @@ fn insert_in_branch(
             "expected an electrical branch",
         ));
     }
-    let (net, far) = crate::layout::branch_cut(document, terminals, from, to)?;
+    let (net, far) = crate::layout::branch_cut(routing, terminals, from, to)?;
     // Center the part on the segment and turn its first pin toward `from`.
     let pitch = crate::layout::GRID_PITCH;
     let center = |axis: usize| {
@@ -1097,14 +1314,13 @@ fn insert_in_branch(
     if matches!(kind, "ammeter" | "currentSensor")
         && length <= (3 * pitch) as u64
         && let Some(neighbor) =
-            crate::layout::series_part_overlap(document, kind, placement, [from, to])
+            crate::layout::series_part_overlap(routing, kind, placement, [from, to])
     {
         return Err(Error::invalid(
             neighbor,
             format!("{kind} would overlap {neighbor} on this short segment"),
         ));
     }
-    let circuit = &mut document.0;
     let id = next_id(definition.id_prefix, &circuit.parts);
     circuit.layout.insert(id.clone(), placement);
     circuit.parts.insert(
@@ -1152,6 +1368,17 @@ fn receipt(
         created: Vec::new(),
         modified: Vec::new(),
         deleted: Vec::new(),
+        changed_variables: before
+            .0
+            .variables
+            .keys()
+            .chain(after.0.variables.keys())
+            .filter(|name| before.0.variables.get(*name) != after.0.variables.get(*name))
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect(),
+        affected_parts: Vec::new(),
         nets: BTreeMap::new(),
         renamed: origins
             .iter()
@@ -1178,6 +1405,14 @@ fn receipt(
                 receipt.modified.push(id.clone())
             }
             Some(_) => {}
+        }
+    }
+    let references = after.0.references();
+    for (&id, &old) in origins {
+        let changed_parameters =
+            before.numeric().0.parts[old].parameters != after.numeric().0.parts[id].parameters;
+        if changed_parameters || references.part_depends_on(id, &receipt.changed_variables) {
+            receipt.affected_parts.push(id.to_owned());
         }
     }
     let survivors: BTreeSet<&str> = origins.values().copied().collect();
