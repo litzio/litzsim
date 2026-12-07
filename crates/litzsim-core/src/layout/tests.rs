@@ -352,13 +352,23 @@ fn every_library_symbol_keeps_the_design_rules() {
         assert!(result.issues.is_empty(), "{kind}: {:?}", result.issues);
         // The body stays inside the 3 x 3 grid cells around its center.
         let Rect { min, max } = symbol.bounds;
+        let park = matches!(kind, "alphaBetaToDq" | "dqToAlphaBeta");
+        let bottom = if park {
+            assert_eq!(max[1], 2 * GRID_PITCH, "{kind}: theta lead extent");
+            let Stroke::Polyline { points } = &symbol.strokes[0] else {
+                panic!("{kind}: expected rectangular body");
+            };
+            i64::from(points.iter().map(|point| point[1]).max().unwrap())
+        } else {
+            max[1]
+        };
         assert!(
-            min[0] >= -48 && min[1] >= -48 && max[0] <= 48 && max[1] <= 48,
+            min[0] >= -48 && min[1] >= -48 && max[0] <= 48 && bottom <= 48,
             "{kind}: {:?}",
             symbol.bounds
         );
         let pins: Vec<_> = result.pins.values().collect();
-        for pin in &pins {
+        for (id, pin) in &result.pins {
             let [x, y] = pin.at;
             // Terminals are grid points one pitch from the center, on the symbol's edge.
             assert!(
@@ -366,7 +376,11 @@ fn every_library_symbol_keeps_the_design_rules() {
                 "{kind}: {:?}",
                 pin.at
             );
-            assert!(x.abs().max(y.abs()) == GRID_PITCH, "{kind}: {:?}", pin.at);
+            if park && id.ends_with(".theta") {
+                assert_eq!(pin.at, [0, 2 * GRID_PITCH], "{kind}: theta");
+            } else {
+                assert_eq!(x.abs().max(y.abs()), GRID_PITCH, "{kind}: {:?}", pin.at);
+            }
             assert!(
                 x == min[0] || x == max[0] || y == min[1] || y == max[1],
                 "{kind}"
@@ -441,7 +455,7 @@ fn transform_leads_and_labels_follow_all_orientations() {
             &[
                 ("alpha", [-1, -1], "α"),
                 ("beta", [-1, 1], "β"),
-                ("theta", [-1, 0], "θ"),
+                ("theta", [0, 2], "θ"),
                 ("d", [1, -1], "d"),
                 ("q", [1, 1], "q"),
             ][..],
@@ -452,7 +466,7 @@ fn transform_leads_and_labels_follow_all_orientations() {
             &[
                 ("d", [-1, -1], "d"),
                 ("q", [-1, 1], "q"),
-                ("theta", [-1, 0], "θ"),
+                ("theta", [0, 2], "θ"),
                 ("alpha", [1, -1], "α"),
                 ("beta", [1, 1], "β"),
             ][..],
@@ -807,11 +821,37 @@ fn examples_are_connected_clear_and_deterministic() {
         include_bytes!("../../../../examples/digital-pwm-buck.litzsim"),
         include_bytes!("../../../../examples/trig-control.litzsim"),
         include_bytes!("../../../../examples/clarke-park.litzsim"),
+        include_bytes!("../../../../examples/three-phase-dq.litzsim"),
     ] {
         let document = Document::from_bytes(bytes).unwrap();
         let result = layout(&document);
         assert!(result.issues.is_empty(), "{:?}", result.issues);
         check_geometry(&document, &result);
+        for net in ["alpha", "beta", "alpha_restored", "beta_restored"] {
+            if let Some(pins) = document.layout_nets().get(net) {
+                let [from, to] = [result.pins[&pins[0]].at, result.pins[&pins[1]].at];
+                assert_eq!(from[1], to[1], "{net}: terminals must share a row");
+                let mut wires = result.segments.iter().filter(|wire| wire.net_id == net);
+                let wire = wires.next().unwrap();
+                assert_eq!(Rect::between(wire.from, wire.to), Rect::between(from, to));
+                assert!(wires.next().is_none(), "{net}: expected a single wire");
+            }
+        }
+        for terminal in ["PARK.theta", "IPARK.theta"] {
+            if let Some(pin) = result.pins.get(terminal) {
+                let [x, y] = pin.at;
+                assert!(
+                    result.segments.iter().any(|wire| {
+                        wire.net_id == "theta"
+                            && [wire.from, wire.to].contains(&pin.at)
+                            && wire.from[0] == x
+                            && wire.to[0] == x
+                            && wire.from[1].max(wire.to[1]) > y
+                    }),
+                    "{terminal}: expected a wire extending down from the lead"
+                );
+            }
+        }
         assert_eq!(
             serde_json::to_vec(&result).unwrap(),
             serde_json::to_vec(&layout(&document)).unwrap()
