@@ -58,12 +58,18 @@ fn package_plugin() -> Result<(), Box<dyn Error>> {
     let output = target.join("plugin/litzsim");
     let bin = output.join("bin");
     fs::create_dir_all(&bin)?;
+    fs::create_dir_all(output.join("vendor/katex"))?;
     for file in [
         "host.mjs",
         "screen.jsx",
         "editor.jsx",
         "part-tile.jsx",
         "source-preview.jsx",
+        "transfer-function-panel.jsx",
+        "transfer-function.js",
+        "vendor/katex/katex.min.cjs",
+        "vendor/katex/katex.css",
+        "vendor/katex/LICENSE",
         "schematic.jsx",
         "rules.js",
         "parts.js",
