@@ -442,6 +442,24 @@ pub(super) fn ink_bounds(
 }
 
 fn value_text(part: &LayoutPart<'_>) -> Option<String> {
+    if part.kind == "constant" {
+        let value = part.parameters["value"].as_f64().expect("validated value");
+        return Some(if value == 0.0 {
+            "0".into()
+        } else if (0.001..10000.0).contains(&value.abs()) {
+            format!("{value:.3}")
+                .trim_end_matches('0')
+                .trim_end_matches('.')
+                .to_owned()
+        } else {
+            let scientific = format!("{value:.3e}");
+            let (mantissa, exponent) = scientific.split_once('e').expect("scientific notation");
+            format!(
+                "{}e{exponent}",
+                mantissa.trim_end_matches('0').trim_end_matches('.')
+            )
+        });
+    }
     if part.kind == TRANSFORMER_KIND {
         let ratio = part.parameters[TURNS_RATIO]
             .as_f64()

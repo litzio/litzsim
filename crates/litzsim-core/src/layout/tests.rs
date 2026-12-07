@@ -1468,3 +1468,36 @@ fn insert_in_branch_rejects_an_ammeter_that_would_overlap_a_symbol() {
     assert_eq!(error.code, "operationFailed");
     assert!(error.message.contains("ammeter would overlap"));
 }
+
+#[test]
+fn constant_value_labels_format_dimensionless_values() {
+    let mut fixture: Value = serde_json::from_slice(include_bytes!(
+        "../../../../examples/control-signals.litzsim"
+    ))
+    .unwrap();
+    fixture["variables"] = json!({"command": 5});
+    for (value, expected) in [
+        (json!(0.0), "0"),
+        (json!(-0.0), "0"),
+        (json!(1.0), "1"),
+        (json!(-2.5), "-2.5"),
+        (json!(0.005), "0.005"),
+        (json!(-0.001), "-0.001"),
+        (json!(1200.0), "1200"),
+        (json!(0.0005), "5e-4"),
+        (json!(-0.000125), "-1.25e-4"),
+        (json!(10000.0), "1e4"),
+        (json!(-12000.0), "-1.2e4"),
+        (json!("command / 2"), "2.5"),
+    ] {
+        fixture["parts"]["CONST1"]["parameters"]["value"] = value.clone();
+        let doc = document(&fixture);
+        let drawing = layout(&doc);
+        let label = drawing
+            .labels
+            .iter()
+            .find(|label| label.part_id == "CONST1" && matches!(label.kind, LabelKind::Value))
+            .expect("constant block has a value label");
+        assert_eq!(label.text, expected, "value {value}");
+    }
+}
