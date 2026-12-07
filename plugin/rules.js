@@ -7,6 +7,32 @@ export const GRID = 32;
 export const SUGGEST_DISTANCE = 1.5 * GRID;
 export const EMPTY_SELECTION = { parts: [], wires: [] };
 
+export const RECORDING_VIEW_SHORTCUT = "Ctrl+;";
+export const RECORDING_QUANTITIES = {
+  voltage: { label: "전압", tag: "V" },
+  current: { label: "전류", tag: "I" },
+  output: { label: "출력", tag: "OUT" },
+};
+const METERS = new Set(["ammeter", "voltmeter", "voltageProbe"]);
+
+export function recordedParts({ document, layout }) {
+  const configurable = [];
+  const meters = [];
+  for (const { id, type, recordable = [] } of layout.symbols) {
+    if (METERS.has(type)) {
+      meters.push({ id, type, tag: "계측" });
+      continue;
+    }
+    const record = document.parts[id].record;
+    const quantities = Object.keys(RECORDING_QUANTITIES)
+      .filter(quantity => recordable.includes(quantity) && record?.[quantity] === true);
+    if (quantities.length) {
+      configurable.push({ id, quantities, tag: quantities.map(quantity => RECORDING_QUANTITIES[quantity].tag).join("·") });
+    }
+  }
+  return { configurable, meters };
+}
+
 export function ownsEditingKeys(target) {
   return target.isContentEditable || Boolean(target.closest?.("input, textarea, select, [role='menu']"));
 }
