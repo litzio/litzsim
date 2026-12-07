@@ -127,19 +127,20 @@ description: Orchestrate several LitzSim GitHub issues end to end by planning wa
 
 ## 6. 병합
 
-CI가 없으므로 병합 결과의 검증은 오케스트레이터가 한다. 순서는 **검증 → 확인 → 병합**이고, 병합은 한 번에 하나씩 한다.
+CI가 없으므로 오케스트레이터가 **사전 확인 → 전체 검증 → 병합** 순으로 한 PR씩 처리한다.
 
 ```bash
-node <skill>/scripts/pr-verify.mjs --pr <N>          # 현재 origin/main + PR head를 임시 worktree에서 빌드·전체 시험
-node <skill>/scripts/pr-gate.mjs --pr <N>            # 병합 조건만 확인
+node <skill>/scripts/pr-gate.mjs --pr <N>            # 사전 확인
+node <skill>/scripts/pr-verify.mjs --pr <N>          # 전체 빌드·시험
 node <skill>/scripts/pr-gate.mjs --pr <N> --merge --note-file <note.md> --ai-agent "<도구>" --ai-model "<provider>/<model>"
 ```
 
-- `pr-verify`는 몇 분 걸릴 수 있으므로 완료 알림이 오는 백그라운드 실행으로 돌린다(그런 기능이 없는 하네스에서는 그 PR의 작업자에게 실행과 결과 보고를 맡긴다). 성공하면 마지막 줄에 `로컬 검증: head <sha> on main <sha> — …` 한 줄을 출력한다. 이 줄을 기록 파일에 그대로 옮긴다. 임시 worktree는 끝나면 스스로 지운다.
+- 약 7분 걸리는 `pr-verify`에 앞서 `pr-gate`로 열린 main 대상 PR인지 확인하고 충돌·Draft·미해결 스레드·커밋 trailer 등을 점검해 불필요한 재빌드를 막는다.
+- `pr-verify`는 임시 worktree에서 현재 `origin/main`과 PR head를 합친 결과를 검증한다. `Cargo.toml`이 있으면 cargo Release 빌드와 전체 시험을 마친 뒤 `plugin/*.test.mjs`가 있으면 실행한다. 성공 시 마지막 `로컬 검증:` 줄을 기록 파일에 그대로 옮긴다.
+- Paseo에서는 해당 PR 작업자의 컨텍스트 사용량이 절반 미만이면 [병합 검증 대행](references/worker-prompt.md#후속-지시-예)을 `notifyOnFinish: true`로 우선 맡긴다. 별도 Paseo 터미널이나 대기 타이머는 터미널이 남거나 완료 알림이 막힐 수 있어 사용하지 않는다. 직접 실행할 때는 완료까지 확인한다.
 - 기록 파일의 첫 줄은 `독립 리뷰: APPROVE <head>` 또는 `독립 리뷰: 생략 — <5절 기준에 비춘 사유>`다. 다음 줄에 `작업자: <모델> <추론 강도> / 리뷰어: <모델> <추론 강도 또는 없음>`, 이어서 `로컬 검증:` 줄, 오케스트레이터가 확인한 것을 쓴다.
-- `pr-gate`는 저장소, 열린 PR, base `main`, Draft 여부, 충돌, PR head와 원격 브랜치 일치, 미해결 review thread 0, 범위 안 모든 커밋의 `AI-Agent`·`AI-Model` trailer, 기록 파일의 리뷰 판정 줄, 그리고 **기록의 `로컬 검증` 줄이 지금의 PR head와 지금의 `origin/main`을 가리키는지**를 확인한다. 하나라도 실패하면 병합하지 않는다. 나중에 GitHub 검사가 생기면 실패·대기 중인 검사도 막는다.
-- `--merge`는 기록을 PR 댓글로 남기고 `gh pr merge --merge --match-head-commit <head>`로 병합한다. merge 커밋 본문에는 PR 제목과 오케스트레이터의 `AI-Agent`·`AI-Model` trailer를 넣는다(AGENTS.md). 병합 뒤 `state: MERGED`를 확인해 출력한다.
-- **한 PR이 병합되면 `main`이 움직였으므로 다른 모든 PR의 `로컬 검증` 줄은 무효가 된다.** 다음 PR은 `pr-verify`부터 다시 한다. 충돌이 나면 원래 작업자에게 `origin/main` merge와 충돌 해결을 맡기며, 앞서 병합된 PR이 무엇을 바꿨는지 함께 알려 준다. 충돌이 없는데 병합 결과의 시험만 실패하면, 이 PR의 문제인지 앞서 병합된 PR과의 상호작용인지 가르고 원래 작업자에게 판정·수정을 맡긴다.
+- `--merge`는 사전 조건과 리뷰 판정, 현재 PR head와 `origin/main`의 검증 기록을 확인한 뒤 기록을 PR 댓글로 남기고 head를 고정해 병합한다. merge 커밋에는 PR 제목과 오케스트레이터의 `AI-Agent`·`AI-Model` trailer를 넣으며, 병합 뒤 `state: MERGED`를 확인한다.
+- **`main`이 움직이면 기존 `로컬 검증` 기록은 무효다.** 다음 PR은 사전 확인부터 시작한다. 충돌이나 병합 결과의 시험 실패는 앞서 병합된 PR의 변경과 함께 원래 작업자에게 전달해 해결 또는 원인 판정·수정을 맡긴다.
 - 승인 뒤 head가 바뀐 경우: 위험 PR에서 제품 코드나 테스트 단언이 바뀌었으면 새 APPROVE를 받는다. 충돌 해결, 문서만의 변경은 리뷰어를 다시 부르지 않고 `git show --remerge-diff <merge>`와 추가 diff를 직접 확인한다. 어느 쪽이든 `pr-verify`는 다시 한다.
 - 원격 브랜치는 `gh pr view <N> --json state`가 `MERGED`인 것을 확인한 뒤에만 지운다. 병합과 삭제를 `;`로 잇지 않는다.
 

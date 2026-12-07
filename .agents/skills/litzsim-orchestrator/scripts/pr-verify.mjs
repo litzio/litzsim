@@ -2,13 +2,13 @@
 // Build and test what main would become if a LitzSim PR were merged now.
 // Creates a temporary detached worktree at the PR head, merges the current origin/main into it
 // without committing, builds and runs every test, then removes the worktree. A tree with Cargo.toml uses
-// cargo (Release build, whole workspace); one with CMakeLists.txt uses CMake/CTest; a docs-only tree records
+// cargo (Release build, whole workspace) and any plugin tests; one with CMakeLists.txt uses CMake/CTest; a docs-only tree records
 // that there was nothing to build. On success the last line is the record that pr-gate.mjs requires:
 //   로컬 검증: head <sha> on main <sha> — cargo Release 빌드, 시험 n/n 통과 (…)
 // Usage: node pr-verify.mjs --pr <N> [--keep]
 // For CMake trees the toolchain bin (default C:\msys64\ucrt64\bin when it exists) can be set with LITZSIM_TOOLCHAIN_BIN.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -31,6 +31,16 @@ export function cargoSummary(output) {
   const passed = results.reduce((sum, match) => sum + Number(match[1]), 0);
   const failed = results.reduce((sum, match) => sum + Number(match[2]), 0);
   return { passed, total: passed + failed };
+}
+
+export function nodeTestSummary(output) {
+  const count = name => Number(output.match(new RegExp(`^# ${name} (\\d+)$`, 'm'))?.[1]);
+  const total = count('tests');
+  const passed = count('pass');
+  if (total > 0 && passed === total && count('fail') === 0 && count('cancelled') === 0 && count('skipped') === 0) {
+    return { passed, total };
+  }
+  return null;
 }
 
 function step(label, command, args, options) {
@@ -96,7 +106,26 @@ async function main() {
         console.error(test.output.split('\n').slice(-30).join('\n'));
         throw new Error('cargo test summary missing, no tests ran, or not all tests passed');
       }
-      console.log(`${prefix} cargo Release 빌드, 시험 ${summary.passed}/${summary.total} 통과 (빌드 ${(compile.seconds / 60).toFixed(1)}분, 시험 ${test.seconds.toFixed(1)} s${merged})`);
+      const pluginDir = path.join(dir, 'plugin');
+      let pluginCount = '';
+      let pluginTime = '';
+      if (statSync(pluginDir, { throwIfNoEntry: false })?.isDirectory()) {
+        const files = readdirSync(pluginDir, { withFileTypes: true })
+          .filter(entry => entry.isFile() && entry.name.endsWith('.test.mjs'))
+          .map(entry => path.join('plugin', entry.name))
+          .sort();
+        if (files.length) {
+          const plugin = step('plugin tests', process.execPath, ['--test', '--test-reporter=tap', ...files], { cwd: dir });
+          const result = nodeTestSummary(plugin.output);
+          if (!result) {
+            console.error(plugin.output.split('\n').slice(-30).join('\n'));
+            throw new Error('Node test summary missing, no tests ran, or not all tests passed');
+          }
+          pluginCount = `, 플러그인 시험 ${result.passed}/${result.total} 통과`;
+          pluginTime = `, 플러그인 ${plugin.seconds.toFixed(1)} s`;
+        }
+      }
+      console.log(`${prefix} cargo Release 빌드, 시험 ${summary.passed}/${summary.total} 통과${pluginCount} (빌드 ${(compile.seconds / 60).toFixed(1)}분, 시험 ${test.seconds.toFixed(1)} s${pluginTime}${merged})`);
     } else if (existsSync(path.join(dir, 'CMakeLists.txt'))) {
       const configure = step('configure', 'cmake', ['-S', dir, '-B', build, '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release'], { env });
       const compile = step('build', 'cmake', ['--build', build], { env });

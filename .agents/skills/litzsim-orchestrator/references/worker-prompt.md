@@ -50,6 +50,6 @@ LitzSim 저장소 worktree(현재 디렉터리, 브랜치 <branch>, main 기준)
 
 - **main 반영:** "PR #<M>(<무엇을 바꿨는지>)이 main에 병합됐다. origin/main을 merge해 양쪽 의도를 보존하며 충돌을 해결하라. merge 커밋 trailer를 확인하고, 영향을 받은 표적 시험을 실행한 뒤 push하라. 새 head와 결과를 보고하라. PR 병합은 오케스트레이터가 맡는다."
 - **병합 검증 실패:** "오케스트레이터가 origin/main <sha>와 PR head <sha>를 합친 결과에서 `<시험 이름>`이 `<오류>`로 실패했다. origin/main을 merge해 같은 결과를 재현하고, 이 PR의 문제인지 앞서 병합된 PR <#M>과의 상호작용인지 판정한 뒤 고쳐라. (공통 규칙의 판정 기준을 적용) push 후 원인, 수정, 새 head를 보고하라."
-- **병합 검증 대행(완료 알림이 오는 백그라운드 실행이 없는 하네스):** "`node .agents/skills/litzsim-orchestrator/scripts/pr-verify.mjs --pr <N>`을 실행하고 마지막 `로컬 검증:` 줄 또는 실패한 단계와 오류를 그대로 보고하라. 수정은 하지 않는다."
+- **병합 검증 대행:** "Windows PowerShell에서는 `$env:RUSTUP_TOOLCHAIN = "stable-x86_64-pc-windows-gnu"`를 설정하라. `node .agents/skills/litzsim-orchestrator/scripts/pr-verify.mjs --pr <N>`을 실행하고 마지막 `로컬 검증:` 줄 또는 실패한 단계와 오류를 그대로 보고하라. 검증과 결과 보고만 맡는다."
 - **리뷰 중 대기:** "같은 worktree에서 독립 리뷰어가 별도 빌드 출력으로 검토한다. 리뷰가 끝날 때까지 수정·push하지 마라."
 - **재개:** "모델 오류로 턴이 중단됐다. `git status`, `git log --oneline -3`, 열린 PR을 확인한 뒤 처음 지시대로 이어서 진행하라. 끝낸 단계는 반복하지 마라."

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as gate from './pr-gate.mjs';
-import { cargoSummary, ctestSummary } from './pr-verify.mjs';
+import { cargoSummary, ctestSummary, nodeTestSummary } from './pr-verify.mjs';
 
 const head = 'a'.repeat(40);
 const main = 'b'.repeat(40);
@@ -29,6 +29,11 @@ test('reads only a fully passing local verification line', () => {
   const cargo = `로컬 검증: head ${head} on main ${main} — cargo Release 빌드, 시험 42/42 통과 (빌드 1.0분, 시험 3.0 s)`;
   assert.deepEqual(gate.verificationRecord(cargo), { head, main });
   assert.equal(gate.verificationRecord(cargo.replace('42/42', '41/42')), null);
+  const plugin = cargo.replace('42/42 통과', '42/42 통과, 플러그인 시험 2/2 통과');
+  assert.deepEqual(gate.verificationRecord(plugin), { head, main });
+  assert.equal(gate.verificationRecord(plugin.replace('시험 2/2', '시험 1/2')), null);
+  assert.equal(gate.verificationRecord(plugin.replace('시험 2/2', '시험 0/0')), null);
+  assert.equal(gate.verificationRecord(plugin.replace('42/42', '41/42')), null);
   assert.deepEqual(gate.verificationRecord(`로컬 검증: head ${head} on main ${main} — 빌드 대상 없음 (Cargo.toml·CMakeLists.txt 없음)`), { head, main });
 });
 
@@ -43,6 +48,17 @@ test('sums every cargo test result line', () => {
   assert.deepEqual(cargoSummary(output), { passed: 5, total: 5 });
   assert.deepEqual(cargoSummary('test result: FAILED. 4 passed; 1 failed; 0 ignored'), { passed: 4, total: 5 });
   assert.equal(cargoSummary('Compiling litzsim'), null);
+});
+
+test('requires a complete, nonempty and fully passing Node TAP summary', () => {
+  const output = 'TAP version 13\r\n1..2\r\n# tests 2\r\n# pass 2\r\n# fail 0\r\n# cancelled 0\r\n# skipped 0\r\n';
+  assert.deepEqual(nodeTestSummary(output), { passed: 2, total: 2 });
+  assert.equal(nodeTestSummary(output.replace('# pass 2', '# pass 1')), null);
+  assert.equal(nodeTestSummary(output.replaceAll(' 2\r\n', ' 0\r\n')), null);
+  assert.equal(nodeTestSummary(output.replace('# skipped 0\r\n', '')), null);
+  for (const count of ['fail', 'cancelled', 'skipped']) {
+    assert.equal(nodeTestSummary(output.replace(`# ${count} 0`, `# ${count} 1`)), null);
+  }
 });
 
 test('parses the CTest summary', () => {
