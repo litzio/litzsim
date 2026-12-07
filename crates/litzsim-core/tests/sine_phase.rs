@@ -52,6 +52,176 @@ fn source(frequency: f64, phase: f64) -> Value {
 }
 
 #[test]
+fn sine_theta_output_wraps_and_drives_park_over_three_cycles() {
+    let mut input: Value =
+        serde_json::from_str(include_str!("../../../examples/three-phase-dq.litzsim")).unwrap();
+    input["parts"].as_object_mut().unwrap().remove("THETA");
+    input["layout"].as_object_mut().unwrap().remove("THETA");
+    input["nets"]["theta"][0] = json!("Va.theta");
+    input["parts"]["Va"]["record"]["output"] = json!(true);
+    // A binary-exact grid includes the half and full periods exactly.
+    input["simulation"]["timeStep_s"] = json!(1.0 / 1024.0);
+    input["simulation"]["stopTime_s"] = json!(3.0 / 8.0);
+    let mut max_theta_error: f64 = 0.0;
+    let mut max_dq_error: f64 = 0.0;
+    for method in METHODS {
+        for (mode, signed) in [("zeroToTwoPi", false), ("minusPiToPi", true)] {
+            input["parts"]["Va"]["parameters"]["thetaOutput"] = json!(mode);
+            for phase in [0.0, 90.0, -90.0] {
+                for (id, offset) in [("Va", 0.0), ("Vb", -120.0), ("Vc", 120.0)] {
+                    let params = &mut input["parts"][id]["parameters"];
+                    params["frequency_Hz"] = json!(8.0);
+                    params["phase_deg"] = json!(phase + offset);
+                }
+                let (numeric, _) = run(&input, method);
+                let mut formulas = input.clone();
+                formulas["variables"] = json!({"f": 4.0, "angle": phase});
+                formulas["parts"]["Va"]["parameters"]["frequency_Hz"] = json!("2*f");
+                formulas["parts"]["Va"]["parameters"]["phase_deg"] = json!("angle");
+                let (wave, _) = run(&formulas, method);
+                let theta = column(&wave, "Va_theta");
+                let d = column(&wave, "PARK_d");
+                let q = column(&wave, "PARK_q");
+                assert_eq!(wave.channels()[theta].unit, "rad");
+                assert_eq!(wave.rows().count(), numeric.rows().count());
+                for (row, numeric_row) in wave.rows().zip(numeric.rows()) {
+                    assert_eq!(row, numeric_row);
+                    assert_eq!((1024.0 * row[0]).fract(), 0.0);
+                    // Both the grid and these phase offsets are exact fractions of a turn.
+                    let turns = 8.0 * row[0] + phase / 360.0;
+                    let wrapped = turns.rem_euclid(1.0);
+                    let expected = TAU
+                        * if signed && wrapped >= 0.5 {
+                            wrapped - 1.0
+                        } else {
+                            wrapped
+                        };
+                    let range = if signed { -PI..PI } else { 0.0..TAU };
+                    assert!(range.contains(&row[theta]));
+                    close(row[theta], expected, 1e-12);
+                    close(row[d], 100.0, 1e-12);
+                    close(row[q], 0.0, 1e-12);
+                    max_theta_error = max_theta_error.max((row[theta] - expected).abs());
+                    max_dq_error = max_dq_error.max((row[d] - 100.0).abs()).max(row[q].abs());
+                    if phase == 0.0 {
+                        if row[0] == 0.0 || row[0] == 1.0 / 8.0 {
+                            assert_eq!(row[theta], 0.0);
+                        } else if row[0] == 1.0 / 16.0 {
+                            assert_eq!(row[theta], if signed { -PI } else { PI });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("maximum absolute errors: theta={max_theta_error:e} rad, dq={max_dq_error:e} V");
+}
+
+#[test]
+fn sine_theta_wrap_preserves_narrow_buck_pulses() {
+    for method in METHODS {
+        for (mode, phase, threshold) in [
+            ("zeroToTwoPi", -5.4, 0.02 * TAU),
+            ("minusPiToPi", 174.6, -PI + 0.02 * TAU),
+        ] {
+            let expected = [
+                (0.15e-6, 1.0),
+                (0.35e-6, 0.0),
+                (10.15e-6, 1.0),
+                (10.35e-6, 0.0),
+            ];
+            let final_currents = [0.5e-6, 0.05e-6].map(|step| {
+                let input = theta_buck(mode, 100_000.0, phase, threshold, step);
+                let (wave, _) = run(&input, method);
+                let gate = column(&wave, "CMP1_out");
+                let edges: Vec<_> = wave
+                    .rows()
+                    .zip(wave.rows().skip(1))
+                    .filter_map(|(left, right)| {
+                        (left[gate] != right[gate]).then_some((right[0], right[gate]))
+                    })
+                    .collect();
+                assert_eq!(
+                    edges.len(),
+                    expected.len(),
+                    "{method} {mode} at {step}: {edges:?}"
+                );
+                for ((time, level), (expected_time, expected_level)) in
+                    edges.into_iter().zip(expected)
+                {
+                    close(time, expected_time, 1e-12);
+                    assert_eq!(level, expected_level);
+                }
+                wave.rows().last().unwrap()[column(&wave, "L1_A")]
+            });
+            // The time integrators need not produce identical currents at different steps.
+            close(final_currents[0], final_currents[1], 2e-3);
+        }
+    }
+}
+
+#[test]
+fn stationary_sine_theta_preserves_equivalent_phase_and_gate() {
+    for method in METHODS {
+        for (mode, half_turn) in [("zeroToTwoPi", PI), ("minusPiToPi", -PI)] {
+            for (phases, theta) in [
+                ([0.0, 3240.0, -360.0], 0.0),
+                ([180.0, -180.0, 3420.0], half_turn),
+            ] {
+                let input = theta_buck(mode, 0.0, phases[0], PI, 0.5e-6);
+                let (reference, _) = run(&input, method);
+                let angle = column(&reference, "CAR1_theta");
+                let gate = column(&reference, "CMP1_out");
+                assert!(
+                    reference
+                        .rows()
+                        .all(|row| row[angle] == theta && row[gate] == f64::from(theta < PI))
+                );
+                for phase in phases {
+                    let mut input = theta_buck(mode, 0.0, phase, PI, 0.5e-6);
+                    let (numeric, _) = run(&input, method);
+                    input["variables"] = json!({"angle": phase / 2.0});
+                    input["parts"]["CAR1"]["parameters"]["phase_deg"] = json!("angle * 2");
+                    let (formula, _) = run(&input, method);
+                    // Compare every row, including recorded theta, gate and inductor current.
+                    assert!(
+                        numeric.rows().eq(reference.rows()),
+                        "{method} {mode} numeric phase {phase}"
+                    );
+                    assert!(
+                        formula.rows().eq(reference.rows()),
+                        "{method} {mode} formula phase {phase}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn theta_buck(mode: &str, frequency: f64, phase: f64, threshold: f64, step: f64) -> Value {
+    let mut input: Value = serde_json::from_str(include_str!(
+        "../../../examples/buck-analog-open-loop.litzsim"
+    ))
+    .unwrap();
+    input["simulation"]["timeStep_s"] = json!(step);
+    input["simulation"]["stopTime_s"] = json!(20e-6);
+    input["parts"]["CAR1"] = json!({
+        "type": "sine",
+        "parameters": {"amplitude_V": 1, "frequency_Hz": frequency, "phase_deg": phase, "thetaOutput": mode},
+        "record": {"output": true}
+    });
+    input["parts"]["Rtheta"] = json!({"type": "resistor", "parameters": {"resistance_ohm": 10}});
+    input["parts"]["CMD"]["parameters"]["value"] = json!(threshold);
+    input["nets"]["carrier"][0] = json!("CAR1.theta");
+    input["nets"]["thetaLoad"] = json!(["CAR1.p", "Rtheta.p"]);
+    input["nets"]["ground"]
+        .as_array_mut()
+        .unwrap()
+        .extend([json!("CAR1.n"), json!("Rtheta.n")]);
+    input
+}
+
+#[test]
 fn balanced_three_phase_voltage_current_and_energy() {
     let example: Value =
         serde_json::from_str(include_str!("../../../examples/three-phase-dq.litzsim")).unwrap();
@@ -154,7 +324,7 @@ fn source_phase_initial_conditions_preview_and_round_trip() {
         input["version"] = json!(13);
         let legacy = document(&input);
         let stored: Value = serde_json::from_slice(&legacy.to_bytes()).unwrap();
-        assert_eq!(stored["version"], 14);
+        assert_eq!(stored["version"], 15);
         assert!(
             stored["parts"]["V"]["parameters"]
                 .get("phase_deg")

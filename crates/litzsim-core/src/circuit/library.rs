@@ -78,11 +78,17 @@ impl PartDefinition {
     }
 
     pub(crate) fn is_control(self) -> bool {
-        self.pin_kinds.contains(&PinKind::SignalOutput)
+        !self.voltage_source && self.pin_kinds.contains(&PinKind::SignalOutput)
     }
 
-    pub(crate) fn recordable(self) -> &'static [RecordQuantity] {
-        if self.is_control() {
+    pub(crate) fn recordable(self, theta: bool) -> &'static [RecordQuantity] {
+        if theta {
+            &[
+                RecordQuantity::Voltage,
+                RecordQuantity::Current,
+                RecordQuantity::Output,
+            ]
+        } else if self.is_control() {
             &[RecordQuantity::Output]
         } else if self.recording_pins.is_some() {
             &[RecordQuantity::Voltage, RecordQuantity::Current]
@@ -118,7 +124,7 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
             &[("voltage_V", 5.0), ("internalResistance_ohm", 0.0)],
         ),
         "sine" => (
-            &["p", "n"],
+            &["p", "n", "theta"],
             &[
                 ("amplitude_V", 1.0),
                 ("frequency_Hz", 50.0),
@@ -238,7 +244,7 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
         "resistor" | "inductor" | "ammeter" => &[[-1, 0], [1, 0]],
         "variableResistor" => &[[-1, 0], [1, 0], [0, -1]],
         "diode" => &[[0, 1], [0, -1]],
-        "voltageSensor" => &[[0, -1], [0, 1], [1, 0]],
+        "sine" | "voltageSensor" => &[[0, -1], [0, 1], [1, 0]],
         "currentSensor" => &[[-1, 0], [1, 0], [0, -1]],
         "constant" | "step" | "ramp" => &[[1, 0]],
         "sum" => &[[1, 0]],
@@ -325,6 +331,8 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
             &[("zeroSequence", &["off", "on"])]
         } else if PARK_KINDS.contains(&kind) {
             &[("alignment", &["cos", "sin"])]
+        } else if kind == "sine" {
+            &[("thetaOutput", &["off", "zeroToTwoPi", "minusPiToPi"])]
         } else {
             &[]
         },
@@ -340,7 +348,7 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
         pin_kinds: match kind {
             "voltageProbe" => &[PinKind::VoltageProbe],
             "label" => &[PinKind::NetLabel],
-            "voltageSensor" | "currentSensor" => &[Electrical, Electrical, SignalOutput],
+            "sine" | "voltageSensor" | "currentSensor" => &[Electrical, Electrical, SignalOutput],
             "constant" | "step" | "ramp" => &[SignalOutput],
             "sum" => &[SignalOutput],
             "abcToAlphaBeta" | "alphaBetaToAbc" => &[

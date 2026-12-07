@@ -67,8 +67,9 @@ fn choice_parameter<'a>(
     }
 }
 
-const FILE_VERSION: i32 = 14;
-const PREVIOUS_FILE_VERSION: i32 = 13;
+const FILE_VERSION: i32 = 15;
+const FORMULA_FILE_VERSION: i32 = 14;
+const NUMERIC_FILE_VERSION: i32 = 13;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -227,7 +228,10 @@ pub(crate) struct Part {
 impl Part {
     fn normalize_parameters(&mut self) {
         let definition = part_definition(&self.kind).expect("validated part");
-        if CLARKE_KINDS.contains(&self.kind.as_str()) || PARK_KINDS.contains(&self.kind.as_str()) {
+        if self.kind == "sine"
+            || CLARKE_KINDS.contains(&self.kind.as_str())
+            || PARK_KINDS.contains(&self.kind.as_str())
+        {
             for &(key, allowed) in definition.choices {
                 self.parameters
                     .entry(key.into())
@@ -296,6 +300,13 @@ pub(crate) fn zero_pin_enabled(parameters: &BTreeMap<String, serde_json::Value>)
         == Some("on")
 }
 
+pub(crate) fn theta_output_enabled(parameters: &BTreeMap<String, Value>) -> bool {
+    matches!(
+        parameters.get("thetaOutput").and_then(Value::as_str),
+        Some("zeroToTwoPi" | "minusPiToPi")
+    )
+}
+
 impl Part {
     pub(crate) fn sum(&self) -> Option<Sum> {
         (self.kind == "sum").then(|| Sum::read("sum", &self.parameters).expect("validated sum"))
@@ -326,6 +337,9 @@ impl Part {
             .iter()
             .zip(definition.pin_offsets)
             .filter(|&(&pin, _)| pin != "zero" || zero_pin_enabled(&self.parameters))
+            .filter(|&(&pin, _)| {
+                self.kind != "sine" || pin != "theta" || theta_output_enabled(&self.parameters)
+            })
             .map(|(&pin, &offset)| (pin.into(), offset, definition.pin_kind(pin)))
             .collect()
     }
@@ -716,7 +730,10 @@ impl Document {
         }
         let version: FileVersion = serde_json::from_slice(bytes)
             .map_err(|error| Error::new("invalidCircuit", error.to_string()))?;
-        if !matches!(version.version, FILE_VERSION | PREVIOUS_FILE_VERSION) {
+        if !matches!(
+            version.version,
+            FILE_VERSION | FORMULA_FILE_VERSION | NUMERIC_FILE_VERSION
+        ) {
             return Err(Error::invalid(
                 "version",
                 format!("unsupported circuit version: {}", version.version),
@@ -724,12 +741,23 @@ impl Document {
         }
         let mut circuit: Circuit = serde_json::from_slice(bytes)
             .map_err(|error| Error::new("invalidCircuit", error.to_string()))?;
-        if version.version == PREVIOUS_FILE_VERSION
+        if version.version == NUMERIC_FILE_VERSION
             && (version.variables.is_some() || circuit.contains_formulas())
         {
             return Err(Error::invalid(
                 "version",
                 "Variables and formulas require circuit version 14",
+            ));
+        }
+        if version.version < FILE_VERSION
+            && circuit
+                .parts
+                .values()
+                .any(|part| part.parameters.contains_key("thetaOutput"))
+        {
+            return Err(Error::invalid(
+                "version",
+                "thetaOutput requires circuit version 15",
             ));
         }
         circuit.version = FILE_VERSION;
@@ -793,8 +821,13 @@ impl Document {
             if let Some(key) = part.series_resistance_at_default() {
                 part.parameters.remove(key);
             }
-            if part.kind == "sine" && part.parameters["phase_deg"].as_f64() == Some(0.0) {
-                part.parameters.remove("phase_deg");
+            if part.kind == "sine" {
+                if part.parameters["phase_deg"].as_f64() == Some(0.0) {
+                    part.parameters.remove("phase_deg");
+                }
+                if part.parameters["thetaOutput"].as_str() == Some("off") {
+                    part.parameters.remove("thetaOutput");
+                }
             }
         }
         let mut bytes = serde_json::to_vec_pretty(&stored).expect("serializable circuit");
@@ -817,7 +850,9 @@ impl Document {
     pub(crate) fn control_parts(&self) -> impl Iterator<Item = (&str, &Part)> {
         self.0.parts.iter().filter_map(|(id, part)| {
             let definition = part_definition(&part.kind).expect("validated part");
-            definition.is_control().then_some((id.as_str(), part))
+            (definition.is_control()
+                || part.kind == "sine" && theta_output_enabled(&part.parameters))
+            .then_some((id.as_str(), part))
         })
     }
 
@@ -919,7 +954,10 @@ impl Circuit {
             ]
             .into_iter()
             .any(|quantity| {
-                part.record.enabled(quantity) && !definition.recordable().contains(&quantity)
+                part.record.enabled(quantity)
+                    && !definition
+                        .recordable(theta_output_enabled(&part.parameters))
+                        .contains(&quantity)
             }) {
                 return Err(Error::invalid(
                     id,
@@ -971,7 +1009,7 @@ impl Circuit {
             let optional = definition.series_resistance().map(|(key, _)| key);
             for key in definition.defaults.iter().map(|(key, _)| key).chain(
                 definition.choices.iter().filter_map(|(key, _)| {
-                    (!matches!(*key, "zeroSequence" | "alignment")).then_some(key)
+                    (!matches!(*key, "zeroSequence" | "alignment" | "thetaOutput")).then_some(key)
                 }),
             ) {
                 if Some(*key) != optional

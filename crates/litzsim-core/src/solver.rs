@@ -1485,7 +1485,11 @@ fn push_row(
     let signals = probes
         .iter()
         .map(|&(index, quantity)| devices[index].signal(quantity, x))
-        .chain(control.into_iter().flat_map(Control::recorded_values));
+        .chain(
+            control
+                .into_iter()
+                .flat_map(|control| control.recorded_values(time)),
+        );
     if signals.clone().any(|value| !value.is_finite()) {
         return Err(Error::new("simulationFailed", "Non-finite waveform value"));
     }

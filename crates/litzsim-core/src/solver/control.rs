@@ -8,6 +8,7 @@ use crate::circuit::{
 use crate::waves::Channel;
 use serde::Serialize;
 use std::collections::{BTreeMap, VecDeque};
+use std::f64::consts::{PI, TAU};
 
 #[derive(Clone, Copy)]
 pub(super) enum TransformOutput {
@@ -100,6 +101,12 @@ pub(super) enum Equation {
         slope: f64,
         final_value: f64,
     },
+    SineTheta {
+        frequency: f64,
+        // Cycles relative to the reset of the selected output range.
+        phase: f64,
+        signed: bool,
+    },
     Sum(Vec<f64>),
     Multiply,
     Sin,
@@ -157,6 +164,22 @@ impl Equation {
     pub(super) fn from_part(id: &str, part: &Part) -> Result<Self, Error> {
         let param = |key: &str| part.parameters[key].as_f64().expect("validated parameter");
         Ok(match part.kind.as_str() {
+            "sine" => {
+                let signed = part.parameters["thetaOutput"].as_str() == Some("minusPiToPi");
+                let degrees = param("phase_deg") % 360.0;
+                let phase = if signed {
+                    degrees - 180.0_f64.copysign(degrees)
+                } else if degrees.abs() > 180.0 {
+                    degrees - 360.0_f64.copysign(degrees)
+                } else {
+                    degrees
+                };
+                Self::SineTheta {
+                    frequency: param("frequency_Hz"),
+                    phase: phase / 360.0,
+                    signed,
+                }
+            }
             "voltageSensor" => Self::Sensor(RecordQuantity::Voltage, param("gain")),
             "currentSensor" => Self::Sensor(RecordQuantity::Current, param("gain")),
             "constant" => Self::Constant(param("value")),
@@ -277,6 +300,23 @@ impl Equation {
             } => {
                 ((time - start).max(0.0) * slope).clamp(final_value.min(0.0), final_value.max(0.0))
             }
+            Self::SineTheta {
+                frequency,
+                phase,
+                signed,
+            } => {
+                let (lower, upper) = theta_bounds(signed);
+                if cycle_resets_at(time, frequency, phase) {
+                    return lower;
+                }
+                let value = lower + TAU * (time * frequency + phase).rem_euclid(1.0);
+                if value == upper {
+                    // A tiny negative remainder can round up to the excluded bound.
+                    upper.next_down()
+                } else {
+                    value
+                }
+            }
             Self::Carrier {
                 sawtooth,
                 frequency,
@@ -308,12 +348,22 @@ impl Equation {
         let pending = |at| at > time && !same_clock_time(at, time);
         match *self {
             Self::Carrier {
-                sawtooth,
-                frequency,
-                phase,
-                ..
-            } => {
-                let scale = if sawtooth { 1.0 } else { 2.0 };
+                frequency, phase, ..
+            }
+            | Self::SineTheta {
+                frequency, phase, ..
+            } if frequency > 0.0 => {
+                let scale = if matches!(
+                    *self,
+                    Self::Carrier {
+                        sawtooth: false,
+                        ..
+                    }
+                ) {
+                    2.0
+                } else {
+                    1.0
+                };
                 let index = ((time * frequency + phase) * scale).floor() + 1.0;
                 let at = |index| (index / scale - phase) / frequency;
                 let next = at(index);
@@ -332,20 +382,36 @@ impl Equation {
         }
     }
 
-    fn saw_resets_at(&self, time: f64) -> bool {
-        matches!(*self, Self::Carrier { sawtooth: true, frequency, phase, .. }
-            if same_clock_time(time, ((time * frequency + phase).round() - phase) / frequency))
-    }
-
     fn left_value(&self, time: f64) -> f64 {
         match *self {
             Self::Carrier {
-                amplitude, offset, ..
-            } if self.saw_resets_at(time) => offset + amplitude * 0.5,
+                sawtooth: true,
+                frequency,
+                amplitude,
+                offset,
+                phase,
+            } if cycle_resets_at(time, frequency, phase) => offset + amplitude * 0.5,
+            Self::SineTheta {
+                frequency,
+                phase,
+                signed,
+            } if cycle_resets_at(time, frequency, phase) => theta_bounds(signed).1,
             Self::Step { at, before, .. } if same_clock_time(at, time) => before,
             _ => self.source_value(time),
         }
     }
+}
+
+fn cycle_resets_at(time: f64, frequency: f64, phase: f64) -> bool {
+    frequency > 0.0
+        && same_clock_time(
+            time,
+            ((time * frequency + phase).round() - phase) / frequency,
+        )
+}
+
+fn theta_bounds(signed: bool) -> (f64, f64) {
+    if signed { (-PI, PI) } else { (0.0, TAU) }
 }
 
 /// The controllable canonical realization of a transfer function, advanced
@@ -721,6 +787,8 @@ impl<'a> Control<'a> {
                     extra_outputs.insert(format!("{id}.{name}"), parts.len() + extras.len());
                     extras.push((owner, name));
                 }
+            } else if kind == "sine" {
+                primary_pins[owner] = "theta";
             } else if CLARKE_KINDS.contains(&kind) || PARK_KINDS.contains(&kind) {
                 let definition = part_definition(kind).expect("transform definition");
                 let mut pins = definition.pins.iter().copied().filter(|&pin| {
@@ -862,7 +930,9 @@ impl<'a> Control<'a> {
                 });
             }
             let name = primary_pins[owner];
-            let equation = if !matches!(name, "out" | "shadow") {
+            let equation = if CLARKE_KINDS.contains(&part.kind.as_str())
+                || PARK_KINDS.contains(&part.kind.as_str())
+            {
                 Equation::Transform(TransformOutput::new(part, name))
             } else {
                 let mut equation = Equation::from_part(id, part)?;
@@ -1088,6 +1158,9 @@ impl<'a> Control<'a> {
                     search_sources.push(index);
                 }
                 Equation::Step { .. } | Equation::Ramp { .. } => search_sources.push(index),
+                Equation::SineTheta { frequency, .. } if frequency > 0.0 => {
+                    search_sources.push(index);
+                }
                 Equation::Sensor(..)
                 | Equation::Integrator { .. }
                 | Equation::Pi { .. }
@@ -1164,7 +1237,12 @@ impl<'a> Control<'a> {
         let late_affected = vec![false; blocks.len()];
         let active = blocks
             .iter()
-            .any(|block| !matches!(block.equation, Equation::Pwm));
+            .enumerate()
+            .any(|(index, block)| match block.equation {
+                Equation::Pwm => false,
+                Equation::SineTheta { .. } => drives_power[index],
+                _ => true,
+            });
         Ok(Some(Self {
             blocks,
             order,
@@ -1682,6 +1760,7 @@ impl<'a> Control<'a> {
                 Equation::Constant(_)
                 | Equation::Step { .. }
                 | Equation::Ramp { .. }
+                | Equation::SineTheta { .. }
                 | Equation::Carrier { .. } => {
                     if evaluation == Evaluation::Trial {
                         block.equation.left_value(eval_time)
@@ -1761,7 +1840,11 @@ impl<'a> Control<'a> {
                     format!("Non-finite control output at {time} s"),
                 ));
             }
-            if value != self.values[index] && (include_unrecorded_changes || block.observed) {
+            // Sine phase is written at the row timestamp even on held-output rows.
+            if value != self.values[index]
+                && (include_unrecorded_changes || block.observed)
+                && !matches!(block.equation, Equation::SineTheta { .. })
+            {
                 changed = true;
             }
             self.values[index] = value;
@@ -1939,7 +2022,10 @@ impl<'a> Control<'a> {
             .chain(self.probes.iter().map(|&(id, driver)| (id.into(), driver)))
             .map(|(name, index)| Channel {
                 name,
-                unit: if matches!(self.blocks[index].equation, Equation::Atan2) {
+                unit: if matches!(
+                    self.blocks[index].equation,
+                    Equation::Atan2 | Equation::SineTheta { .. }
+                ) {
                     "rad"
                 } else {
                     RecordQuantity::Output.unit()
@@ -1948,12 +2034,16 @@ impl<'a> Control<'a> {
             })
     }
 
-    pub(super) fn recorded_values(&self) -> impl Iterator<Item = f64> + Clone + '_ {
+    pub(super) fn recorded_values(&self, time: f64) -> impl Iterator<Item = f64> + Clone + '_ {
         self.recorded
             .iter()
             .copied()
             .chain(self.probes.iter().map(|&(_, driver)| driver))
-            .map(|index| self.values[index])
+            .map(move |index| match &self.blocks[index].equation {
+                // Both sides of an electrical event carry the phase at this timestamp.
+                equation @ Equation::SineTheta { .. } => equation.source_value(time),
+                _ => self.values[index],
+            })
     }
 }
 

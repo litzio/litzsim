@@ -869,9 +869,9 @@ fn example_saves_and_reopens_identically() {
     let reopened = Document::from_bytes(&saved).unwrap();
     assert_eq!(reopened, document);
     assert_eq!(reopened.to_bytes(), saved);
-    let text = std::str::from_utf8(&saved).unwrap();
-    let older = text.replacen("\"version\": 14", "\"version\": 11", 1);
-    let error = Document::from_bytes(older.as_bytes()).unwrap_err();
+    let mut older: Value = serde_json::from_slice(&saved).unwrap();
+    older["version"] = json!(11);
+    let error = Document::from_bytes(&serde_json::to_vec(&older).unwrap()).unwrap_err();
     assert_eq!(error.target_id.as_deref(), Some("version"));
     assert!(error.message.contains("unsupported circuit version: 11"));
 }

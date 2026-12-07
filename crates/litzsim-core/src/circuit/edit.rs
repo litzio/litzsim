@@ -817,8 +817,15 @@ impl Circuit {
                     self.validate_part_clock(id, &revised)?;
                     value.clone()
                 } else if choice_parameter(id, &part.kind, key, value)?.is_some() {
-                    if key == "zeroSequence" && value.as_str() == Some("off") {
-                        let pin = format!("{id}.zero");
+                    let optional_pin = match key.as_str() {
+                        "zeroSequence" => Some("zero"),
+                        "thetaOutput" => Some("theta"),
+                        _ => None,
+                    };
+                    if let Some(name) = optional_pin
+                        && value.as_str() == Some("off")
+                    {
+                        let pin = format!("{id}.{name}");
                         if self.net_of(&pin).is_some() {
                             return Err(Error::invalid(
                                 id,
@@ -839,11 +846,11 @@ impl Circuit {
                 } else {
                     numeric_parameter(id, key, value)?.into()
                 };
-                self.parts
-                    .get_mut(id)
-                    .unwrap()
-                    .parameters
-                    .insert(key.clone(), value);
+                let part = self.parts.get_mut(id).unwrap();
+                if key == "thetaOutput" && value.as_str() == Some("off") {
+                    part.record.output = false;
+                }
+                part.parameters.insert(key.clone(), value);
                 if is_label {
                     self.connections().validate(self)?;
                 }
@@ -866,7 +873,10 @@ impl Circuit {
             } => {
                 let part = self.require_part(id)?;
                 let definition = part_definition(&part.kind).expect("validated part");
-                if !definition.recordable().contains(quantity) {
+                if !definition
+                    .recordable(super::theta_output_enabled(&part.parameters))
+                    .contains(quantity)
+                {
                     return Err(Error::invalid(
                         id,
                         "part does not support waveform recording",
