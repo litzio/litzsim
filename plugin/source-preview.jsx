@@ -5,6 +5,30 @@ const muted = "var(--id-color-text-muted)";
 const labelStyle = { margin: 0, color: muted, fontSize: "var(--font-size-xs)" };
 const eventLabels = { step: "계단 지정", rampEnd: "램프 끝", switch: "스위치 전환" };
 
+export function useEditPreview(context, operations) {
+  const { adapter, document, revision } = context ?? {};
+  const serialized = operations?.length ? JSON.stringify(operations) : null;
+  const request = React.useMemo(() => {
+    if (!adapter || !serialized) return null;
+    return { document, expectedRevision: revision, ops: JSON.parse(serialized) };
+  }, [adapter, document, revision, serialized]);
+  const [result, setResult] = React.useState(null);
+  React.useLayoutEffect(() => {
+    if (!request) return;
+    let active = true;
+    const timer = setTimeout(async () => {
+      try {
+        const response = await adapter.call("preview", request);
+        if (active && response.revision === request.expectedRevision) setResult({ request, response });
+      } catch (error) {
+        if (active) setResult({ request, error });
+      }
+    }, 150);
+    return () => { active = false; clearTimeout(timer); };
+  }, [adapter, request]);
+  return request && (result?.request === request ? result : { pending: true });
+}
+
 export function SourcePreview({ adapter, request }) {
   const [result, setResult] = React.useState(null);
   React.useEffect(() => {
