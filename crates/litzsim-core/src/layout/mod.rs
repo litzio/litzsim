@@ -92,6 +92,8 @@ pub struct Symbol<'a> {
     pub strokes: Vec<Stroke>,
     pub recordable: &'static [RecordQuantity],
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub always_recorded: Option<RecordQuantity>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub duty_update_timing: Option<&'static str>,
     /// Text parameters and their allowed values, the default first.
     #[serde(skip_serializing_if = "<[_]>::is_empty")]

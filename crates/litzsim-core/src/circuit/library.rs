@@ -81,6 +81,17 @@ impl PartDefinition {
         !self.voltage_source && self.pin_kinds.contains(&PinKind::SignalOutput)
     }
 
+    pub(crate) fn always_recorded(self) -> Option<RecordQuantity> {
+        if self.is_control() {
+            return None;
+        }
+        match self.measurement?.quantity {
+            "voltage" => Some(RecordQuantity::Voltage),
+            "current" => Some(RecordQuantity::Current),
+            _ => None,
+        }
+    }
+
     pub(crate) fn recordable(self, theta: bool) -> &'static [RecordQuantity] {
         if theta {
             &[

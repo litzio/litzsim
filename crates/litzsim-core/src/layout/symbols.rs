@@ -852,6 +852,7 @@ pub(super) fn geometry<'a>(
         bounds,
         strokes,
         recordable: definition.recordable(theta),
+        always_recorded: definition.always_recorded(),
         duty_update_timing: definition.duty_update_timing,
         choices: definition.choices,
         arrays: definition.arrays.iter().map(|&(key, _)| key).collect(),
