@@ -1425,7 +1425,7 @@ test("screens: of two circuits the last finished run is shown, and a waveform sc
   const pending = slow.restore();
   slow.receive(readSignal({ type: "result", file: "C:\\work\\buck.litzsim", runId: "20261207-101530" }));
   reply({ file: "C:\\work\\pfc.litzsim", runId: "20261207-101502" });
-  assert.equal(await pending, null);
+  assert.equal((await pending).runId, "20261207-101530");
   assert.equal(slow.result.runId, "20261207-101530");
 
   // Storage that fails, is missing or holds something else leaves an empty screen, never a broken one.
@@ -1551,6 +1551,7 @@ test("screens: a result signalled late leaves the state of another run in place"
   assert.equal(progressAfterResult(running, { type: "result", file: "c:" + String.fromCharCode(92) + "WORK" + String.fromCharCode(92) + "rc.litzsim", runId: b.runId }), null);
   assert.equal(progressAfterResult(running, { type: "result", ...b, file: "C:/other/rc.litzsim" }), running);
   assert.equal(progressAfterResult(failed, { type: "result", waveFile: "C:/work/out.litzwave" }), null);
+  assert.equal(progressAfterResult(failed, { type: "result", waveFile: "C:/work/out.litzwave", replay: true }), failed);
   assert.equal(progressAfterResult(null, { type: "result", ...a }), null);
   assert.equal(progressAfterResult(failed, { type: "other" }), failed);
 });
@@ -1577,8 +1578,9 @@ test("screens: a waveform screen that mounts while the storage does not answer g
   const moved = resultSession(storage);
   const screen = open();
   screen.subscribe(message => moved.receive(readSignal(message)));
+  const mounted = moved.restore(20);
   postSignal(screen, HELLO_SIGNAL);
-  await moved.restore(20);
+  await mounted;
   assert.ok(sameResult(moved.result, newest), JSON.stringify(moved.result));
   assert.equal(moved.opens, 1);
   // The screen that was open all along heard the answer too and has nothing to read again.
@@ -1606,8 +1608,9 @@ test("screens: of a circuit screen's answer and the stored result a mounting wav
     const screen = open();
     const heard = [];
     screen.subscribe(message => { heard.push(message); session.receive(readSignal(message)); });
+    const pending = session.restore(wait);
     postSignal(screen, HELLO_SIGNAL);
-    const restored = await session.restore(wait);
+    const restored = await pending;
     return { session, heard, restored };
   };
   const answering = (publisher, channel) => channel.subscribe(message => { if (readSignal(message)?.type === "hello") publisher.replay(); });
@@ -1636,7 +1639,7 @@ test("screens: of a circuit screen's answer and the stored result a mounting wav
   assert.equal(both.heard.length, 1);
   assert.equal(both.heard[0].replay, true);
   assert.equal(both.session.result.runId, "20261207-100200");
-  assert.equal(both.session.opens, 2);
+  assert.equal(both.session.opens, 1);
 
   // The storage answers first with an older result: it is not shown before the circuit screen's answer.
 
@@ -1645,7 +1648,7 @@ test("screens: of a circuit screen's answer and the stored result a mounting wav
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(slowAnswer.result, null);
   slowAnswer.receive(readSignal({ type: "result", replay: true, file: "C:/work/a/rc.litzsim", runId: "20261207-100100", at: 9 }));
-  assert.equal(await pending, null);
+  assert.equal((await pending).runId, "20261207-100100");
   assert.equal(slowAnswer.result.runId, "20261207-100100");
   assert.equal(slowAnswer.opens, 1);
   // A late answer that is older than what the screen shows, or the same, changes nothing; a result stored without a time is the oldest.
@@ -1655,6 +1658,76 @@ test("screens: of a circuit screen's answer and the stored result a mounting wav
   assert.deepEqual(resultPointer({ file: "f", runId: "r", at: "soon" }), { file: "f", runId: "r" });
   assert.deepEqual(readSignal({ type: "result", waveFile: "w", at: 3, replay: "yes" }), { type: "result", waveFile: "w", at: 3 });
 
+});
+
+test("screens: remount only applies the newest result before looking up channels and saving the view", async () => {
+  const a = { file: "C:/work/a.litzsim", runId: "a", at: 10 };
+  const b = { file: "C:/work/b.litzsim", runId: "b", at: 11 };
+  const channels = { a: [{ name: "VOLD_V", unit: "V" }], b: [{ name: "VC_V", unit: "V" }] };
+  let graphs = [{ id: 1, signals: addPlotSignal([], "VC_V", "V"), settings: {} }];
+  const lookedUp = [];
+  const saved = memoryStorage();
+  const view = waveViewSession(saved);
+  await view.restore();
+  let answer;
+  const session = resultSession({ get: () => new Promise(resolve => { answer = resolve; }) });
+  const apply = async result => {
+    if (!result) return;
+    lookedUp.push(result.runId);
+    graphs = keepSignals(graphs, channels[result.runId]);
+    await view.save({ graphs });
+  };
+
+  const mounted = session.restore();
+  await apply(session.receive({ type: "result", ...a, replay: true }));
+  answer(b);
+  await apply(await mounted);
+  assert.deepEqual({ lookedUp, signals: saved.kept.get(WAVE_VIEW_KEY).graphs[0].signals.map(signal => signal.name) },
+    { lookedUp: ["b"], signals: ["VC_V"] });
+});
+
+test("screens: the stored pointer wins an equal timestamp and older live notifications cannot roll it back", async () => {
+  const a = { file: "C:/work/z.litzsim", runId: "a", at: 10 };
+  const b = { file: "C:/work/a.litzsim", runId: "b", at: 10 };
+  const session = resultSession({ get: async () => b });
+  const mounted = session.restore(20);
+  session.receive({ type: "result", ...a, replay: true });
+  session.receive({ type: "result", ...b, replay: true });
+  await mounted;
+  const selected = session.result;
+  const reads = session.opens;
+  const older = session.receive({ type: "result", ...a, at: 9 });
+  const tied = session.receive({ type: "result", ...a });
+  const repeated = session.receive({ type: "result", ...b });
+  assert.deepEqual({ selected, older, tied, repeated, result: session.result, reads: session.opens },
+    { selected: b, older: null, tied: null, repeated: null, result: b, reads: 1 });
+  assert.equal(reads, 1);
+});
+
+test("screens: a mount finishes without storage and a greater late pointer is applied once", async () => {
+  const a = { waveFile: "C:/work/old.litzwave", at: 10 };
+  const b = { file: "C:/work/b.litzsim", runId: "b", at: 11 };
+  const failed = { ...b, runId: "failed", state: "failed" };
+  let progress = failed;
+  let reply;
+  const accepted = [];
+  const session = resultSession({ get: () => new Promise(resolve => { reply = resolve; }) }, (pointer, opens, opened) => {
+    accepted.push({ pointer, opens });
+    progress = progressAfterResult(progress, pointer, opened);
+  });
+  const mounted = session.restore(20);
+  assert.equal(session.receive({ type: "result", ...a, replay: true }), null);
+  assert.deepEqual(await mounted, a);
+  assert.equal(progress, failed);
+  reply(b);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(accepted, [{ pointer: a, opens: 1 }, { pointer: b, opens: 2 }]);
+  assert.equal(progress, failed);
+  const opened = { ...a, at: b.at };
+  assert.deepEqual(session.receive({ type: "result", ...opened }), opened);
+  assert.equal(progress, null);
+  assert.equal(session.receive({ type: "result", ...opened, replay: true }), null);
+  assert.equal(session.opens, 3);
 });
 
 test("screens: runs of two circuits in different folders are both delivered when their run IDs are equal", async () => {

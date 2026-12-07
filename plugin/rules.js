@@ -591,59 +591,73 @@ export function resultPublisher(adapter, wait = PUBLISH_WAIT_MS) {
 /** How long a mounting waveform screen lets the circuit screens answer before it shows the stored result. */
 export const REPLAY_WAIT_MS = 200;
 
+function compareResultKeys(a, b) {
+  return a[0] - b[0] || a[1] - b[1] || (a[2] > b[2]) - (a[2] < b[2]);
+}
+
 /**
- * The result one waveform screen shows. A screen that mounts (first opened, moved to
- * another window, reloaded) missed the signals before it, so it asks the circuit screens
- * (`HELLO_SIGNAL`) and reads the last result from the storage. The circuit screens
- * answer from memory, which is right also when the storage lags or stopped answering;
- * the storage serves when no circuit screen that published is open. Of an answer and
- * the stored result the one published later is shown, and the stored one waits
- * `REPLAY_WAIT_MS` for answers so that an older result is not shown first. A result
- * signalled as new meanwhile is the newest, so a storage reply after it is dropped. A
- * storage that fails or holds something else leaves the screen empty, never broken.
+ * Start restore before sending hello. The initial window collects signals and the
+ * stored pointer, then shows only the greatest candidate. A late storage reply goes
+ * through the same comparison as a late signal. The timer also ends the window if
+ * storage never answers.
  *
- * `opens` counts the results taken. Every one is read anew, also when it names what the
- * screen already shows: a waveform file opened again may have been replaced.
+ * Publication time sorts first. At the same time a live file open expresses user
+ * intent, and the saved pointer breaks ties between circuit results. With neither,
+ * the pointer's identity orders equal-time results independently of delivery order.
  */
-export function resultSession(storage) {
-  let result = null;
-  let signalled = false;
-  let answered = false;
+export function resultSession(storage, onAccepted) {
+  let shown = null;
+  let initial = null;
   let opens = 0;
+  let legacyOrder = 0;
+
+  function accept(candidate) {
+    if (!candidate || (shown && compareResultKeys(candidate.key, shown.key) <= 0)) return null;
+    const { pointer, opened } = candidate;
+    const repeated = pointer.at !== undefined && pointer.at === shown?.pointer.at && sameResult(pointer, shown.pointer);
+    shown = candidate;
+    if (repeated) return null;
+    opens += 1;
+    onAccepted?.(pointer, opens, opened);
+    return pointer;
+  }
+
+  function offer(value, source) {
+    const pointer = resultPointer(value);
+    if (!pointer) return null;
+    const live = source === "live";
+    const opened = live && pointer.waveFile !== undefined;
+    // Unstamped live messages predate publication clocks and keep their arrival
+    // order among unstamped results, including repeated opens of the same file.
+    const priority = live && pointer.at === undefined ? 3 + ++legacyOrder : opened ? 3 : source === "storage" ? 2 : 1;
+    const identity = JSON.stringify(pointer.waveFile !== undefined ? [pointer.waveFile] : [fileKey(pointer.file), pointer.runId]);
+    const candidate = { key: [publishedAt(pointer), priority, identity], pointer, opened };
+    if (!initial) return accept(candidate);
+    if (!initial.best || compareResultKeys(candidate.key, initial.best.key) > 0) initial.best = candidate;
+    return null;
+  }
+
+  async function readStored() {
+    try {
+      return await storage.get(RESULT_KEY);
+    } catch {
+      return null;
+    }
+  }
+
   return {
-    get result() { return result; },
+    get result() { return shown?.pointer ?? null; },
     get opens() { return opens; },
-    /** A result signal from a circuit screen; null when it tells this screen nothing new. */
     receive(signal) {
-      const next = resultPointer(signal);
-      if (!next) return null;
-      if (signal.replay === true) {
-        // An answer to a screen that just mounted. Screens that have this result or a later one keep theirs.
-        answered = true;
-        if (result && publishedAt(next) <= publishedAt(result)) return null;
-      } else {
-        signalled = true;
-        // The publication this screen already took from an answer is not read a second time.
-        if (next.at !== undefined && next.at === result?.at && sameResult(next, result)) return null;
-      }
-      result = next;
-      opens += 1;
-      return result;
+      return offer(signal, signal?.replay === true ? "replay" : "live");
     },
     async restore(wait = REPLAY_WAIT_MS) {
-      const answers = new Promise(resolve => { setTimeout(resolve, wait); });
-      let stored = null;
-      try {
-        stored = resultPointer(await storage.get(RESULT_KEY));
-      } catch {
-        return null;
-      }
-      if (!stored) return null;
-      if (!signalled && !answered) await answers;
-      if (signalled || (result && publishedAt(stored) <= publishedAt(result))) return null;
-      result = stored;
-      opens += 1;
-      return result;
+      const window = { best: null };
+      initial = window;
+      void readStored().then(stored => offer(stored, "storage"));
+      await new Promise(resolve => setTimeout(resolve, wait));
+      initial = null;
+      return accept(window.best);
     },
   };
 }
@@ -666,10 +680,10 @@ export function fileOpenRequest(fileOpen, handled) {
  * result of another run does not: it may be signalled late, after a newer run of the
  * circuit screen already started or failed.
  */
-export function progressAfterResult(progress, signal) {
+export function progressAfterResult(progress, signal, opened = signal?.replay !== true) {
   const result = resultPointer(signal);
   if (!progress || !result) return progress;
-  return result.waveFile === undefined && !sameResult(result, progress) ? progress : null;
+  return (result.waveFile !== undefined ? opened : sameResult(result, progress)) ? null : progress;
 }
 
 /** A run that last reported `running` this long ago lost its circuit screen; stop showing progress. */

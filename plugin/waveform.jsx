@@ -370,7 +370,7 @@ function TimeAxis({ ui, live, full, step, onApply, onAuto }) {
 }
 
 function WaveformWindow({ ui, adapter }) {
-  const { useState, useRef, useEffect, useLayoutEffect } = React;
+  const { useState, useRef, useMemo, useEffect, useLayoutEffect } = React;
   // The result to show (a run of a circuit file, or a waveform file) and whether the
   // storage has answered; what the circuit screens last said about their circuits and runs.
   const [result, setResult] = useState(null);
@@ -384,7 +384,7 @@ function WaveformWindow({ ui, adapter }) {
   // The run list as read for `loaded.source`; it stays shown while a newer result loads.
   const [loaded, setLoaded] = useState(null);
   const [runId, setRunId] = useState(null);
-  const [graphs, setGraphs] = useState([]);
+  const [selectedGraphs, setGraphs] = useState([]);
   const [cursorsOn, setCursorsOn] = useState(false);
   const [readout, setReadout] = useState(null);
   const [editing, setEditing] = useState(null);
@@ -398,8 +398,6 @@ function WaveformWindow({ ui, adapter }) {
   const canvasRefs = useRef(new Map());
   const detach = useRef(new Map());
   const nextId = useRef(1);
-  const session = useRef(null);
-  session.current ??= resultSession(adapter.storage);
   const viewState = useRef(null);
   viewState.current ??= waveViewSession(adapter.storage);
   // Live drawing state, read by native input handlers between React renders.
@@ -414,10 +412,12 @@ function WaveformWindow({ ui, adapter }) {
   const file = source?.file;
   const run = runs?.find(item => item.runId === runId) ?? null;
   const runKey = runKeyOf(source, run?.runId, loaded?.load);
+  // Filter for drawing only. Saved selections come back when a run has those channels again.
+  const graphs = useMemo(() => run ? keepSignals(selectedGraphs, run.channels) : selectedGraphs, [selectedGraphs, run]);
   // What `wave`, `measure`, `pin` and `delete` are asked about: the waveform file or the run of the circuit file.
   const target = run?.waveFile ? { waveFile: run.waveFile } : { file, runId: run?.runId };
   const appliedStep = integrationStepText(run?.integrationStep);
-  Object.assign(live, { runs, run, runKey, target, source, graphs, cursorsOn, timeStep });
+  Object.assign(live, { runs, run, runKey, target, source, graphs, selectedGraphs, cursorsOn, timeStep });
   const channelKey = shownChannels(graphs, run?.channels).join("\n");
   const circuitRevision = file ? revisions[fileKey(file)] ?? null : null;
 
@@ -437,33 +437,31 @@ function WaveformWindow({ ui, adapter }) {
   // replay, so the window also asks the circuit screens to repeat their state.
   useEffect(() => {
     let open = true;
+    const session = resultSession(adapter.storage, (pointer, count, opened) => {
+      if (!open) return;
+      setResult(pointer);
+      setOpens(count);
+      setProgress(current => progressAfterResult(current, pointer, opened));
+    });
     function onSignal(message) {
       const signal = readSignal(message);
       if (!open || !signal) return;
       if (signal.type === "result") {
-        // An answer to another screen's question, or to ours with nothing newer, changes nothing here.
-        const taken = session.current.receive(signal);
-        setRestored(true);
-        if (!taken) return;
-        setResult(taken);
-        setOpens(session.current.opens);
-        setProgress(current => progressAfterResult(current, signal));
+        session.receive(signal);
       } else if (signal.type === "circuit") {
         setRevisions(known => ({ ...known, [fileKey(signal.file)]: signal.revision }));
       } else if (signal.type === "progress") {
         setProgress({ ...signal, at: Date.now() });
       }
     }
+    const restored = session.restore();
     let unsubscribe;
     try {
       unsubscribe = adapter.channel?.subscribe?.(onSignal);
     } catch { /* without the channel the window still shows the stored result */ }
     postSignal(adapter.channel, HELLO_SIGNAL);
-    session.current.restore().then(stored => {
-      if (!open) return;
-      if (stored) setResult(stored);
-      setOpens(session.current.opens);
-      setRestored(true);
+    restored.then(() => {
+      if (open) setRestored(true);
     });
     return () => {
       open = false;
@@ -483,7 +481,7 @@ function WaveformWindow({ ui, adapter }) {
       }
       nextId.current = stored.graphs.length + 1;
       const kept = stored.graphs.map((graph, index) => ({ id: index + 1, ...graph }));
-      setGraphs(live.run ? keepSignals(kept, live.run.channels) : kept);
+      setGraphs(kept);
       setTimeStep(stored.timeStep);
       if (stored.view) {
         if (live.run) live.view = keepView(stored.view, stored.full, live.full);
@@ -513,7 +511,7 @@ function WaveformWindow({ ui, adapter }) {
   function writeView() {
     live.saveTimer = null;
     viewState.current.save({
-      graphs: live.graphs.map(({ signals, settings }) => ({ signals, settings })),
+      graphs: live.selectedGraphs.map(({ signals, settings }) => ({ signals, settings })),
       view: live.view, full: live.full, timeStep: live.timeStep, cursorsOn: live.cursorsOn, cursor: live.cursor,
     });
   }
@@ -533,7 +531,7 @@ function WaveformWindow({ ui, adapter }) {
     // The first render has nothing of the user's to save.
     if (viewSaved.current) saveView();
     viewSaved.current = true;
-  }, [graphs, timeStep, cursorsOn]);
+  }, [selectedGraphs, timeStep, cursorsOn]);
 
   // A progress report that stops coming (its circuit screen closed) expires.
   useEffect(() => {
@@ -822,8 +820,7 @@ function WaveformWindow({ ui, adapter }) {
     return canvasRefs.current.get(graphId);
   }
 
-  // Another run replaces only the data: graphs, settings, the time range and cursors stay
-  // where the run still has rows, and signals it did not record leave their graphs.
+  // Keep the time range and cursors where the new run still has rows.
   useLayoutEffect(() => {
     live.extremes.clear();
     live.autoRanges = new WeakMap();
@@ -835,7 +832,6 @@ function WaveformWindow({ ui, adapter }) {
     live.cursor = live.cursor.map(t => Math.min(Math.max(t, live.full[0]), live.full[1]));
     live.exact = null;
     live.seq += 1;
-    setGraphs(list => keepSignals(list, run.channels));
     setReadout(null);
   }, [runKey]);
 
