@@ -20,7 +20,7 @@ import {
   sumParameterOps, undoRenamed, wireStyle,
   DEFAULT_VIEW, PANEL_SHORTCUTS, VIEW_KEY, libraryGroups, panelShortcut, toggleAllGroups, toggleGroup, viewSession, viewSettings, viewStore,
   FILE_ACTIONS, HELLO_SIGNAL, PROGRESS_EXPIRES_MS, RESULT_KEY, WAVEFORM_SCREEN, WAVE_VIEW_KEY, circuitSignal, coreCall, fileName, fileOpenRequest,
-  postSignal, publishResult, readSignal, resultPointer, resultSession, resultStatus, runReporter, runSignal, sameFile, sameResult, waveViewSession, waveViewSettings,
+  postSignal, progressAfterResult, publishResult, readSignal, resultPointer, resultSession, resultStatus, runReporter, runSignal, sameFile, sameResult, waveViewSession, waveViewSettings,
 } from "./rules.js";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -1495,6 +1495,64 @@ test("screens: a waveform screen that mounts while the result is still being sto
   waits[1]();
   await Promise.all(both);
   assert.deepEqual(order, ["set 20261207-101500", "post 20261207-101500", "set 20261207-101502", "post 20261207-101502"]);
+});
+
+test("screens: a result whose storage write arrives late does not replace the newer result", async () => {
+  const open = screenChannels();
+  const [a, b] = [{ file: "C:/work/rc.litzsim", runId: "20261207-101500" }, { file: "C:/work/rc.litzsim", runId: "20261207-101502" }];
+  // The Host storage applies writes in the order they arrive; the first one is held on its way there.
+  const kept = new Map();
+  const arrivals = [];
+  let release;
+  const storage = {
+    get: async key => kept.get(key),
+    async set(key, value) {
+      if (!release) await new Promise(resolve => { release = resolve; });
+      arrivals.push(value.runId);
+      kept.set(key, structuredClone(value));
+    },
+  };
+  const circuit = { storage, channel: open() };
+  const shown = resultSession(storage);
+  const heard = [];
+  open().subscribe(message => { heard.push(message.runId); shown.receive(readSignal(message)); });
+
+  // Both results reach the open screen after the wait, in the order they were published,
+  // while the first write is still on its way.
+  const publications = [publishResult(circuit, a, 20), publishResult(circuit, b, 20)];
+  assert.deepEqual(await Promise.all(publications), [false, false]);
+  assert.deepEqual(heard, [a.runId, b.runId]);
+  assert.deepEqual(shown.result, b);
+  // The newer write has not overtaken the held one.
+  assert.deepEqual(arrivals, []);
+  release();
+  while (arrivals.length < 2) await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(arrivals, [a.runId, b.runId]);
+  // Moved to another window after the late write arrived: the screen restores the newer result.
+  const moved = resultSession(storage);
+  assert.deepEqual(await moved.restore(), b);
+
+  // A third result published after all that is stored and signalled as usual.
+  const c = { ...b, runId: "20261207-101504" };
+  assert.equal(await publishResult(circuit, c, 20), true);
+  assert.deepEqual(kept.get(RESULT_KEY), c);
+  assert.deepEqual(shown.result, c);
+});
+
+test("screens: a result signalled late leaves the state of another run in place", () => {
+  const [a, b] = [{ file: "C:/work/rc.litzsim", runId: "20261207-101500" }, { file: "C:/work/rc.litzsim", runId: "20261207-101502" }];
+  const failed = { type: "progress", ...b, state: "failed", progress: null, at: 1000 };
+  // Run B failed while the result of run A was still being stored: A is shown, B stays marked as failed.
+  assert.equal(progressAfterResult(failed, { type: "result", ...a }), failed);
+  assert.equal(resultStatus({ run: null, circuitRevision: null, progress: progressAfterResult(failed, a), now: 9000 })[0].label, "실행 실패 · 이전 결과 표시");
+  // The run's own result ends its progress; so does a waveform file the user opened.
+  const running = { type: "progress", ...b, state: "running", progress: 0.9, at: 1000 };
+  assert.equal(progressAfterResult(running, { type: "result", ...b }), null);
+  assert.equal(progressAfterResult(running, { type: "result", file: "c:" + String.fromCharCode(92) + "WORK" + String.fromCharCode(92) + "rc.litzsim", runId: b.runId }), null);
+  assert.equal(progressAfterResult(running, { type: "result", ...b, file: "C:/other/rc.litzsim" }), running);
+  assert.equal(progressAfterResult(failed, { type: "result", waveFile: "C:/work/out.litzwave" }), null);
+  assert.equal(progressAfterResult(null, { type: "result", ...a }), null);
+  assert.equal(progressAfterResult(failed, { type: "other" }), failed);
 });
 
 test("screens: runs of two circuits in different folders are both delivered when their run IDs are equal", async () => {

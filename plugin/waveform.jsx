@@ -5,7 +5,7 @@ import {
   plotRanges, readTimeAxis, resetPlotRanges, tickLabels, ticks, timeAxisProblem, toggleSignalAxis, zoomAxis, zoomRange,
 } from "./plot.js";
 import {
-  HELLO_SIGNAL, PROGRESS_EXPIRES_MS, errorNotice, failureText, fileKey, fileName, integrationStepText, postSignal, readSignal,
+  HELLO_SIGNAL, PROGRESS_EXPIRES_MS, errorNotice, failureText, fileKey, fileName, integrationStepText, postSignal, progressAfterResult, readSignal,
   resultSession, resultStatus, waveViewSession,
 } from "./rules.js";
 
@@ -444,7 +444,7 @@ function WaveformWindow({ ui, adapter }) {
         setResult(session.current.receive(signal));
         setOpens(session.current.opens);
         setRestored(true);
-        setProgress(null);
+        setProgress(current => progressAfterResult(current, signal));
       } else if (signal.type === "circuit") {
         setRevisions(known => ({ ...known, [fileKey(signal.file)]: signal.revision }));
       } else if (signal.type === "progress") {

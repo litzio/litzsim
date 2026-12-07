@@ -511,36 +511,40 @@ export function postSignal(channel, signal) {
 /** How long a result waits for the storage to answer before the open screens are signalled anyway. */
 export const PUBLISH_WAIT_MS = 5000;
 
-// The publication in progress for each storage; the next one starts after it.
+// The last publication for each storage: its write and its signal. The next one follows both.
 const publishing = new WeakMap();
+const IDLE = { written: Promise.resolve(), signalled: Promise.resolve() };
 
 /**
  * The circuit screen's side of a result: remember it for waveform screens that open
  * later (the channel does not replay), then signal the ones that are open now. The
  * signal waits for the storage write to end: a waveform screen that mounts in between
  * hears no earlier signal and would read the result before this one, so it must still
- * be subscribed when this one is signalled. Results are written and signalled in the
- * order they were published. A storage that fails, or does not answer in
- * `PUBLISH_WAIT_MS`, does not stop the signal, and a failed channel does not stop the
- * write. Resolves to whether the result was stored.
+ * be subscribed when this one is signalled.
+ *
+ * Results are written and signalled in the order they were published. A write starts
+ * only when the one before it has ended, however long that takes: the Host applies
+ * writes as they arrive, so a newer write sent past a slow one would be replaced by it.
+ * Only the signal stops waiting after `PUBLISH_WAIT_MS` (counted from the publication),
+ * so a storage that fails or does not answer keeps no open screen from the result, and
+ * a failed channel does not stop the write. Resolves, once signalled, to whether the
+ * result was stored by then.
  */
 export function publishResult({ storage, channel }, pointer, wait = PUBLISH_WAIT_MS) {
   const result = resultPointer(pointer);
   if (!result) return Promise.resolve(false);
   const queue = storage !== null && typeof storage === "object" ? storage : null;
-  const earlier = (queue && publishing.get(queue)) || Promise.resolve();
-  const published = earlier.then(() => {
-    let timer;
-    const stored = Promise.resolve().then(() => storage.set(RESULT_KEY, result)).then(() => true, () => false);
-    const late = new Promise(resolve => { timer = setTimeout(resolve, wait, false); });
-    return Promise.race([stored, late]).then(done => {
-      clearTimeout(timer);
-      postSignal(channel, { type: "result", ...result });
-      return done;
-    });
+  const earlier = (queue && publishing.get(queue)) || IDLE;
+  const written = earlier.written.then(() => storage.set(RESULT_KEY, result)).then(() => true, () => false);
+  let timer;
+  const late = new Promise(resolve => { timer = setTimeout(resolve, wait, false); });
+  const signalled = earlier.signalled.then(() => Promise.race([written, late])).then(stored => {
+    clearTimeout(timer);
+    postSignal(channel, { type: "result", ...result });
+    return stored;
   });
-  if (queue) publishing.set(queue, published);
-  return published;
+  if (queue) publishing.set(queue, { written, signalled });
+  return signalled;
 }
 
 /**
@@ -610,6 +614,18 @@ export function fileOpenRequest(fileOpen, handled) {
   if (fileOpen.actionId === FILE_ACTIONS.circuit) return { kind: "circuit", path: fileOpen.path };
   if (fileOpen.actionId === FILE_ACTIONS.waveform) return { kind: "waveform", path: fileOpen.path };
   return null;
+}
+
+/**
+ * The run state a waveform screen keeps when a result is signalled. The result of the
+ * reported run ends its progress, and so does a waveform file the user opened. The
+ * result of another run does not: it may be signalled late, after a newer run of the
+ * circuit screen already started or failed.
+ */
+export function progressAfterResult(progress, signal) {
+  const result = resultPointer(signal);
+  if (!progress || !result) return progress;
+  return result.waveFile === undefined && !sameResult(result, progress) ? progress : null;
 }
 
 /** A run that last reported `running` this long ago lost its circuit screen; stop showing progress. */
