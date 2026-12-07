@@ -788,7 +788,8 @@ pub(super) fn geometry<'a>(
             | TRANSFORMER_KIND
     ) || (measurement.is_none() && CONTROL_SYMBOLS.contains(&kind)))
         ^ (placement.rotation.unwrap_or_default() % 180 != 0);
-    let width = 10 * id.len() as i64 + 4;
+    let id_text = if kind == "ground" { "GND" } else { id };
+    let width = 10 * id_text.len() as i64 + 4;
     let value = value_text(&part);
     let (id_pos, value_pos) = if kind == "nmos" {
         let [x, y] = placement.orient([1, 0]);
@@ -817,7 +818,7 @@ pub(super) fn geometry<'a>(
         )
     };
     if kind != "label" {
-        labels.push(caption(id, LabelKind::Id, id.into(), None, id_pos));
+        labels.push(caption(id, LabelKind::Id, id_text.into(), None, id_pos));
     }
     if let Some(value) = value {
         labels.push(caption(id, LabelKind::Value, value, None, value_pos));

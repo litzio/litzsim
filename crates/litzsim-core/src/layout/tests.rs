@@ -1137,6 +1137,29 @@ fn coincident_terminal_with_an_unmet_bend_does_not_create_a_cycle() {
 }
 
 #[test]
+fn ground_id_labels_share_text_and_width_without_losing_part_identity() {
+    let mut fixture = json!(Document::new());
+    for (id, x, rotation) in [("G", 0, 0), ("GND2", 5, 90), ("ReferenceGround", 10, 180)] {
+        fixture["parts"][id] = json!({"type":"ground","parameters":{}});
+        fixture["layout"][id] = json!({"x":x,"y":0,"rotation":rotation});
+    }
+    let doc = document(&fixture);
+    let result = layout(&doc);
+    for id in ["G", "GND2", "ReferenceGround"] {
+        let label = result
+            .labels
+            .iter()
+            .find(|label| label.id == format!("{id}:id"))
+            .unwrap();
+        assert_eq!(label.part_id, id);
+        assert!(matches!(label.kind, LabelKind::Id));
+        assert_eq!(label.text, "GND");
+        assert_eq!(label.bounds.max[0] - label.bounds.min[0], 34);
+        assert_eq!(result.pins[&format!("{id}.ref")].part_id, id);
+    }
+}
+
+#[test]
 fn reports_label_overlap_when_all_nearby_positions_are_occupied() {
     let mut fixture = json!(Document::new());
     for index in 0..10 {

@@ -577,7 +577,9 @@ function Properties({ ui, sheet, selectedId, busy, selectPart, jumpToPart, edit,
         <span style={{ fontSize: "var(--font-size-sm)", color: labelCount === 1 ? "var(--id-color-warning)" : undefined }}>
           같은 라벨: {labelCount}개
         </span>
-      </> : <NameField ui={ui} id={selectedId} disabled={busy} onRename={rename} />}
+      </> : part.type === "ground" ? (
+        <span>기준 접지 (0 V · 모든 접지 기호는 같은 기준 노드로 연결됩니다)</span>
+      ) : <NameField ui={ui} id={selectedId} disabled={busy} onRename={rename} />}
     </div>
     {part.type !== "label" && parameters.length + arrays.length > 0 && <div style={styles.group}>
       <h4 style={{ margin: 0 }}>값</h4>
@@ -1929,7 +1931,8 @@ export function Editor({ ui, adapter, fileOpen }) {
   const quickWidth = Math.min(256, canvasSize[0]);
   const quickHeight = Math.min(240, canvasSize[1]);
 
-  const selectionName = selection?.type === "label" ? `${selection.parameters.text} 라벨` : selectedId;
+  const selectionName = selection?.type === "label" ? `${selection.parameters.text} 라벨`
+    : selection?.type === "ground" ? "GND" : selectedId;
   const hint = marquee ? `영역 선택 · 소자 ${selected.parts.length} · 도선 ${selected.wires.length}`
     : suggestion && !preview ? `연결 추천: ${suggestion.a} ↔ ${suggestion.b} · Enter 연결 · Esc 취소`
     : preview ? (suggestion ? `놓으면 ${suggestion.a} ↔ ${suggestion.b} 연결을 추천합니다` : "놓을 위치로 끌어 옮기세요")
