@@ -868,8 +868,7 @@ test("a wire released on an existing wire joins that wire's net with the core co
   assert.ok(check.junctions.every(([x, y]) => x !== target.at[0] || y !== target.at[1]));
 
   // Pulled out of a wire: the `ground` wire grabbed at (300,97) starts at its grid point (288,96).
-  const index = joined.layout.segments.findIndex(segment => segment.netId === "ground" && segment.from[0] === 256 && segment.to[0] === 384);
-  const branch = wireSource(joined.layout, { segment: index }, [300, 97]);
+  const branch = wireSource(joined.layout, {}, [300, 97]);
   assert.deepEqual([branch.at, branch.netId, branch.terminal], [[288, 96], "ground", "V1.n"]);
   const end = wireTarget(joined.layout, [326, 186], branch);
   assert.equal(end.pin, "R2.n");
@@ -905,7 +904,7 @@ test("a wire end snaps to the nearest terminal within half a grid, ahead of the 
   assert.equal(wireTarget(sheet.layout, [160, 40], input).pin, "R1.n");
 });
 
-test("at a crossing a wire end joins the wire drawn there, and a spot drawn by two nets joins neither", async () => {
+async function crossingSheet() {
   // The core crossing fixture (layout/tests.rs): horizontal net `a` hops over vertical net `b` at (0,0).
   const opened = await call("inspect", { document: {
     version: 10,
@@ -917,7 +916,11 @@ test("at a crossing a wire end joins the wire drawn there, and a spot drawn by t
     layout: { left: { x: -4, y: 1 }, right: { x: 4, y: 1 }, top: { x: 0, y: -4 }, bottom: { x: 0, y: 4 } },
     simulation: { timeStep_s: 0.001, stopTime_s: 1 },
   } });
-  const sheet = await apply(opened, [{ op: "add", type: "resistor", grid: [5, 5] }]);
+  return apply(opened, [{ op: "add", type: "resistor", grid: [5, 5] }]);
+}
+
+test("at a crossing a wire end joins the wire drawn there, and a spot drawn by two nets joins neither", async () => {
+  const sheet = await crossingSheet();
   const [jump] = sheet.layout.jumps;
   assert.deepEqual([jump.at, jump.horizontalNetId, jump.verticalNetId, jump.radius], [[0, 0], "a", "b", 8]);
   // The horizontal wire is drawn as runs and a half circle over the crossing, and nothing under it.
@@ -947,6 +950,45 @@ test("at a crossing a wire end joins the wire drawn there, and a spot drawn by t
   const joined = await apply(sheet, [connectOp(source, target)]);
   assert.deepEqual(check.wires, joined.layout.segments.filter(wire => wire.netId === "a").map(wire => wirePath(wire, joined.layout.jumps)));
   assert.ok(check.wires.some(path => path.includes("A8 8 0 0 1 8 0")));
+});
+
+test("a drag starts from the drawn net at a crossing and refuses a shared start", async () => {
+  const sheet = await crossingSheet();
+  // The vertical wire's SVG selection stroke covers all three points and is drawn last.
+  const segment = sheet.layout.segments.findIndex(wire => wire.netId === "b");
+  const hit = { segment };
+  const pin = sheet.layout.pins["R1.p"].at;
+  const observed = [];
+  const expected = [];
+  for (const zoom of [0.25, 1, 2, 4]) {
+    for (const [at, net] of [[[Math.sqrt(28), -6], "a"], [[0, 0], "b"]]) {
+      const source = wireSource(sheet.layout, hit, at, zoom);
+      const target = wireTarget(sheet.layout, pin, source, zoom);
+      const joined = await apply(sheet, [connectOp(source, target)]);
+      observed.push({ zoom, at, source: source.netId, joined: joined.layout.pins["R1.p"].netId });
+      expected.push({ zoom, at, source: net, joined: net });
+    }
+    const at = [0, -8];
+    const shared = wireSource(sheet.layout, hit, at, zoom);
+    observed.push({ zoom, at, ambiguous: shared.ambiguous, nets: shared.nets, terminal: shared.terminal });
+    expected.push({ zoom, at, ambiguous: true, nets: ["a", "b"], terminal: undefined });
+  }
+  assert.deepEqual(observed, expected);
+});
+
+test("crossing ambiguity spans one screen pixel at every zoom", async () => {
+  const { layout } = await crossingSheet();
+  const source = wireSource(layout, { pin: "R1.p" });
+  const outcomes = [0.25, 1, 2, 4].map(zoom => {
+    // Points on the arc 0.8 and 1.2 screen pixels from the vertical wire.
+    const result = pixels => {
+      const x = pixels / zoom;
+      const end = wireTarget(layout, [x, -Math.sqrt(64 - x * x)], source, zoom);
+      return end.ambiguous ? end.nets : end.netId;
+    };
+    return { zoom, inside: result(0.8), outside: result(1.2) };
+  });
+  assert.deepEqual(outcomes, [0.25, 1, 2, 4].map(zoom => ({ zoom, inside: ["a", "b"], outside: "a" })));
 });
 
 test("a refused connection is shown with the core's reason before release and refused again on release", async () => {

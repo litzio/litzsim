@@ -1201,7 +1201,8 @@ export function Editor({ ui, adapter }) {
     setHoverSegment(index);
     // A click selects the wire; dragging past a few pixels pulls a new wire out of its net.
     const at = event.button === 0 && !additive(event) && sceneFromClient(event.clientX, event.clientY);
-    if (at) beginWire(wireSource(sheet.layout, { segment: index }, at), event);
+    const source = at && wireSource(sheet.layout, {}, at, zoom);
+    if (source) beginWire(source, event);
   }
 
   function onBackgroundDown(event) {
@@ -1239,6 +1240,11 @@ export function Editor({ ui, adapter }) {
     if (active) {
       if (active.mode === "press") {
         if (Math.hypot(event.clientX - active.client[0], event.clientY - active.client[1]) < 4) return;
+        if (active.source.ambiguous) {
+          clearWire();
+          setError(`${active.source.nets.join(", ")} 배선이 같은 자리에 있어 시작 배선을 정할 수 없습니다. 한 배선 위에서 끄세요.`);
+          return;
+        }
         active.mode = "drag";
         // The pressed wire was selected by the press; pulling a branch out of it is not a selection.
         if (active.source.segment !== undefined) setSelected(EMPTY_SELECTION);

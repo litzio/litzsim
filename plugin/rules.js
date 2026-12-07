@@ -185,13 +185,12 @@ function nearestOnWire(segment, jumps, at) {
 }
 
 /** Where a wire starts when it is pulled out of an existing wire at `at`. */
-export function wireSource(layout, { pin, segment }, at) {
+export function wireSource(layout, { pin }, at, zoom = 1) {
   if (pin !== undefined) {
     const { netId, at: point } = layout.pins[pin];
     return { pin, terminal: pin, netId, at: point };
   }
-  const wire = layout.segments[segment];
-  return { segment, terminal: wire.terminals[0], netId: wire.netId, at: nearestOnWire(wire, layout.jumps, at).point };
+  return drawnWireAt(layout, at, zoom);
 }
 
 /**
@@ -203,7 +202,6 @@ export function wireSource(layout, { pin, segment }, at) {
  * of its `terminals`; both belong to its net.
  */
 export function wireTarget(layout, at, source, zoom = 1) {
-  const reach = Math.max(WIRE_HIT, WIRE_HIT_PX / zoom);
   const ownNet = netId => source.netId !== null && netId === source.netId;
   let best = null;
   for (const [id, pin] of Object.entries(layout.pins)) {
@@ -214,6 +212,12 @@ export function wireTarget(layout, at, source, zoom = 1) {
     }
   }
   if (best) return best;
+  const wire = drawnWireAt(layout, at, zoom);
+  return wire && !wire.ambiguous && ownNet(wire.netId) ? null : wire;
+}
+
+function drawnWireAt(layout, at, zoom) {
+  const reach = Math.max(WIRE_HIT, WIRE_HIT_PX / zoom);
   const near = new Map();
   layout.segments.forEach((wire, segment) => {
     const { distance, point } = nearestOnWire(wire, layout.jumps, at);
@@ -224,11 +228,11 @@ export function wireTarget(layout, at, source, zoom = 1) {
   });
   const [first, second] = [...near.values()].sort((a, b) => a.distance - b.distance);
   if (!first) return null;
-  if (second && second.distance - first.distance <= Math.max(1, 1 / zoom)) {
+  if (second && second.distance - first.distance <= 1 / zoom) {
     const nets = [first.netId, second.netId].sort();
     return { key: `ambiguous ${nets}`, ambiguous: true, nets, at: [at[0], at[1]] };
   }
-  return ownNet(first.netId) ? null : first;
+  return first;
 }
 
 /** The one edit a finished wire sends; the source net keeps its name, as with two clicked terminals. */
