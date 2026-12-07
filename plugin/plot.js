@@ -98,9 +98,41 @@ export function resetPlotRanges(cache, graphs, graphId) {
   }
 }
 
+function nextTraceColor(used, index) {
+  return TRACE_COLORS.find(color => !used.has(color)) ?? TRACE_COLORS[index % TRACE_COLORS.length];
+}
+
+/** Restore old signal entries in graph order, reserving every saved palette color first. */
+export function restoreTraceColors(signals) {
+  const used = new Set(signals.map(signal => signal.color));
+  return signals.map((signal, index) => {
+    if (TRACE_COLORS.includes(signal.color)) return signal;
+    const color = nextTraceColor(used, index);
+    used.add(color);
+    return { ...signal, color };
+  });
+}
+
 export function addPlotSignal(signals, name, unit) {
   if (signals.some(signal => signal.name === name)) return signals;
-  return [...signals, { name, unit, axis: "left" }];
+  const color = nextTraceColor(new Set(signals.map(signal => signal.color)), signals.length);
+  return [...signals, { name, unit, axis: "left", color }];
+}
+
+export const plotSignalLabel = signal => signal.label ?? signal.name;
+
+export function renamePlotSignal(signal, value) {
+  const label = typeof value === "string" ? value.trim() : "";
+  const { label: previous, ...original } = signal;
+  if (!label || label === signal.name) return previous === undefined ? signal : original;
+  return label === previous ? signal : { ...original, label };
+}
+
+export function searchPlotChannels(channels, signals, query) {
+  const added = new Set(signals.map(signal => signal.name));
+  const term = query.trim().toLowerCase();
+  return channels.filter(({ name, unit }) => !added.has(name)
+    && (name.toLowerCase().includes(term) || unit?.toLowerCase().includes(term)));
 }
 
 export function toggleSignalAxis(signal) {
@@ -108,7 +140,11 @@ export function toggleSignalAxis(signal) {
 }
 
 export function axisUnits(signals) {
-  return [...new Set(signals.map(signal => signal.unit))].join(", ");
+  return [...new Set(signals.map(signal => signal.unit).filter(unit => unit && unit !== "1"))].join(", ");
+}
+
+export function showsTimeAxis(index, graphCount, showEachTimeAxis) {
+  return showEachTimeAxis || index === graphCount - 1;
 }
 
 /** The preferred run if it completed, otherwise the newest completed run. */

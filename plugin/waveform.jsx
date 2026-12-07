@@ -1,8 +1,9 @@
 import React from "react";
 import { formatSI, parseSI } from "./parts.js";
 import {
-  TRACE_COLORS, addPlotSignal, applyToAll, axisUnits, defaultRun, formatValue, keepSignals, keepView, niceStep, panRange,
-  plotRanges, readTimeAxis, resetPlotRanges, tickLabels, ticks, timeAxisProblem, toggleSignalAxis, zoomAxis, zoomRange,
+  addPlotSignal, applyToAll, axisUnits, defaultRun, formatValue, keepSignals, keepView, niceStep, panRange,
+  plotRanges, plotSignalLabel, readTimeAxis, renamePlotSignal, resetPlotRanges, searchPlotChannels,
+  showsTimeAxis, tickLabels, ticks, timeAxisProblem, toggleSignalAxis, zoomAxis, zoomRange,
 } from "./plot.js";
 import {
   HELLO_SIGNAL, PROGRESS_EXPIRES_MS, errorNotice, failureText, fileKey, fileName, integrationStepText, postSignal, progressAfterResult, readSignal,
@@ -69,14 +70,116 @@ const READOUT = [["signal", "신호"], ["a", "A 값"], ["b", "B 값"], ["delta",
   ["rms", "A–B RMS"], ["minimum", "A–B 최소"], ["maximum", "A–B 최대"]];
 const shownChannels = (graphs, channels) => [...new Set(graphs.flatMap(graph => graph.signals.map(signal => signal.name)))]
   .filter(name => channels?.some(channel => channel.name === name));
-const colorOf = (run, name) => TRACE_COLORS[Math.max(0, run?.channels.findIndex(channel => channel.name === name) ?? 0) % TRACE_COLORS.length];
 const runKeyOf = (source, runId, load) => (source && runId ? `${JSON.stringify(source)}\n${runId}\n${load}` : null);
 const runTime = run => new Date(run.startedAt).toLocaleString("ko-KR", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+
+const signalInput = { boxSizing: "border-box", width: "100%", font: "inherit", color: "inherit",
+  background: "var(--id-color-surface)", border, borderRadius: "var(--id-radius-sm)", padding: "var(--space-1)" };
+
+function SignalName({ ui, signal, onRename }) {
+  const [draft, setDraft] = React.useState(null);
+  const button = React.useRef(null);
+  const returnFocus = React.useRef(false);
+  const label = plotSignalLabel(signal);
+  React.useLayoutEffect(() => {
+    if (draft === null && returnFocus.current) {
+      returnFocus.current = false;
+      button.current?.querySelector("button")?.focus();
+    }
+  }, [draft]);
+  return draft === null
+    ? <span ref={button}><ui.Button size="sm" variant="ghost" title={signal.name} aria-label={`${label} 표시 이름 편집`}
+      onClick={() => setDraft(label)}>{label}</ui.Button></span>
+    : <input autoFocus aria-label={`${signal.name} 표시 이름`} style={{ ...signalInput, width: "12rem" }}
+      value={draft} placeholder={signal.name} onFocus={event => event.currentTarget.select()}
+      onChange={event => setDraft(event.target.value)} onBlur={() => setDraft(null)}
+      onKeyDown={event => {
+        if (event.nativeEvent.isComposing || !["Enter", "Escape"].includes(event.key)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.key === "Enter") onRename(draft);
+        returnFocus.current = true;
+        setDraft(null);
+      }} />;
+}
+
+function SignalPicker({ ui, index, channels, signals, onAdd }) {
+  const id = React.useId();
+  const panel = React.useRef(null);
+  const input = React.useRef(null);
+  const trigger = React.useRef(null);
+  const [query, setQuery] = React.useState("");
+  const [expanded, setExpanded] = React.useState(false);
+  const available = searchPlotChannels(channels, signals, "");
+  const matches = searchPlotChannels(available, [], query);
+  if (!available.length) return null;
+
+  function close() {
+    panel.current.hidePopover();
+    trigger.current.focus();
+  }
+
+  function choose(channel) {
+    close();
+    onAdd(channel.name);
+  }
+
+  return <>
+    <ui.Button size="sm" aria-label={`그래프 ${index + 1}에 신호 추가`} aria-expanded={expanded}
+      aria-controls={id} onClick={event => {
+        const popup = panel.current;
+        trigger.current = event.currentTarget;
+        if (popup.matches(":popover-open")) { close(); return; }
+        setQuery("");
+        const anchor = trigger.current.getBoundingClientRect();
+        popup.style.maxHeight = "";
+        popup.showPopover({ source: trigger.current });
+        const below = window.innerHeight - anchor.bottom;
+        const above = anchor.top;
+        const dropDown = below >= popup.offsetHeight || below >= above;
+        popup.style.left = `${Math.max(0, Math.min(anchor.left, window.innerWidth - popup.offsetWidth))}px`;
+        popup.style.top = dropDown ? `${anchor.bottom}px` : "auto";
+        popup.style.bottom = dropDown ? "auto" : `${window.innerHeight - anchor.top}px`;
+        popup.style.maxHeight = `${Math.max(0, dropDown ? below : above)}px`;
+        input.current.focus();
+      }}>신호 추가</ui.Button>
+    <div ref={panel} id={id} popover="auto" role="group" aria-label="신호 추가"
+      onToggle={event => {
+        const show = event.currentTarget.matches(":popover-open");
+        setExpanded(show);
+        if (!show) setQuery("");
+      }}
+      onKeyDown={event => {
+        if (event.nativeEvent.isComposing || event.key !== "Escape") return;
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+      }}
+      style={{ position: "fixed", inset: "auto", margin: 0, boxSizing: "border-box", overflow: "auto", width: "min(18rem, 100vw)",
+        padding: "var(--space-2)", color: "var(--id-color-text)", background: "var(--id-color-surface)",
+        border, borderRadius: "var(--id-radius-md)", boxShadow: "var(--shadow-overlay)" }}>
+      <input ref={input} type="search" aria-label="신호 검색" placeholder="이름 또는 단위 검색" style={signalInput} value={query}
+        onChange={event => setQuery(event.target.value)} onKeyDown={event => {
+          if (!event.nativeEvent.isComposing && event.key === "Enter" && matches.length) {
+            event.preventDefault();
+            choose(matches[0]);
+          }
+        }} />
+      <div style={{ overflowY: "auto", maxHeight: "min(12rem, 30vh)", display: "grid", marginTop: "var(--space-1)" }}>
+        {matches.map(channel => <ui.Button key={channel.name} size="sm" variant="ghost" onClick={() => choose(channel)}>
+          {channel.name} ({channel.unit})
+        </ui.Button>)}
+        {!matches.length && <p role="status" style={styles.note}>검색 결과가 없습니다.</p>}
+      </div>
+    </div>
+  </>;
+}
 
 /** The plot rectangle inside a canvas, in CSS pixels. Hit tests and drawing share it. */
 function plotBox(canvas) {
   const [w, h] = [canvas.clientWidth, canvas.clientHeight];
-  return { w, h, x0: MARGIN.left, x1: Math.max(MARGIN.left + 1, w - MARGIN.right), y0: MARGIN.top, y1: Math.max(MARGIN.top + 1, h - MARGIN.bottom) };
+  const bottom = canvas.hasAttribute("data-time-axis") ? MARGIN.bottom : 8;
+  return { w, h, x0: MARGIN.left, x1: Math.max(MARGIN.left + 1, w - MARGIN.right), y0: MARGIN.top, y1: Math.max(MARGIN.top + 1, h - bottom) };
 }
 
 const xOf = (box, [from, to], t) => box.x0 + ((t - from) / (to - from)) * (box.x1 - box.x0);
@@ -157,7 +260,7 @@ function drawGraph(canvas, graph, live) {
     const series = data(signal.name);
     if (!series?.points.length || !ranges[signal.axis]) continue;
     const y = yOf(ranges[signal.axis]);
-    ctx.strokeStyle = colorOf(live.run, signal.name);
+    ctx.strokeStyle = signal.color;
     ctx.beginPath();
     series.points.forEach((point, index) => {
       const x = xOf(box, view, point.t_s);
@@ -174,11 +277,12 @@ function drawGraph(canvas, graph, live) {
   ctx.fillStyle = colors.muted;
   ctx.textAlign = "center";
   ctx.textBaseline = "top";
-  tickLabels(time.values, time.step, "s").forEach((label, index) => ctx.fillText(label, xOf(box, view, time.values[index]), y1 + 4));
+  if (canvas.hasAttribute("data-time-axis")) {
+    tickLabels(time.values, time.step, "s").forEach((label, index) => ctx.fillText(label, xOf(box, view, time.values[index]), y1 + 4));
+  }
   for (const axis of AXES) {
     if (!ranges[axis]) continue;
     const signals = graph.signals.filter(signal => signal.axis === axis);
-    ctx.fillStyle = signals.length === 1 ? colorOf(live.run, signals[0].name) : colors.muted;
     ctx.textAlign = axis === "left" ? "right" : "left";
     const x = axis === "left" ? x0 - 6 : x1 + 6;
     ctx.textBaseline = "middle";
@@ -186,7 +290,8 @@ function drawGraph(canvas, graph, live) {
     const y = yOf(ranges[axis]);
     tickLabels(marks.values, marks.step).forEach((label, index) => ctx.fillText(label, x, y(marks.values[index])));
     ctx.textBaseline = "top";
-    ctx.fillText(axisUnits(signals), x, 2);
+    const units = axisUnits(signals);
+    if (units) ctx.fillText(units, x, 2);
   }
   if (!graph.signals.length) {
     ctx.fillStyle = colors.muted;
@@ -282,12 +387,12 @@ function AxisSettings({ ui, index, graph, ranges, onApply, onApplyAll, onClose }
       </span>
       {AXES.map(axis => <React.Fragment key={axis}>
         <h4 style={styles.formHeading}>
-          {`${AXIS_NAME[axis]} 축 · ${signals(axis).map(signal => signal.name).join(", ") || "신호 없음"}`}</h4>
+          {`${AXIS_NAME[axis]} 축 · ${signals(axis).map(plotSignalLabel).join(", ") || "신호 없음"}`}</h4>
         {signals(axis).length > 0 && <>
           <span style={styles.formLabel}>신호 이동</span>
-          <span style={styles.tools}>{signals(axis).map(signal => <ui.Button key={signal.name} size="sm" variant="ghost"
+          <span style={styles.tools}>{signals(axis).map(signal => <ui.Button key={signal.name} size="sm" variant="ghost" title={signal.name}
             onClick={() => move(signal.name)}>
-            {`${signal.name} ${AXIS_NAME[toggleSignalAxis(signal).axis]} 축으로 옮기기`}
+            {`${plotSignalLabel(signal)} ${AXIS_NAME[toggleSignalAxis(signal).axis]} 축으로 옮기기`}
           </ui.Button>)}</span>
         </>}
         <span style={styles.formLabel}>범위</span>
@@ -389,6 +494,7 @@ function WaveformWindow({ ui, adapter }) {
   const [readout, setReadout] = useState(null);
   const [editing, setEditing] = useState(null);
   const [timeStep, setTimeStep] = useState(null);
+  const [showEachTimeAxis, setShowEachTimeAxis] = useState(false);
   // One error card in the window notification center; a different failure replaces it.
   const [error, setErrorNotice] = useState(null);
   const errorSeq = useRef(0);
@@ -417,7 +523,7 @@ function WaveformWindow({ ui, adapter }) {
   // What `wave`, `measure`, `pin` and `delete` are asked about: the waveform file or the run of the circuit file.
   const target = run?.waveFile ? { waveFile: run.waveFile } : { file, runId: run?.runId };
   const appliedStep = integrationStepText(run?.integrationStep);
-  Object.assign(live, { runs, run, runKey, target, source, graphs, selectedGraphs, cursorsOn, timeStep });
+  Object.assign(live, { runs, run, runKey, target, source, graphs, selectedGraphs, cursorsOn, timeStep, showEachTimeAxis });
   const channelKey = shownChannels(graphs, run?.channels).join("\n");
   const circuitRevision = file ? revisions[fileKey(file)] ?? null : null;
 
@@ -483,6 +589,7 @@ function WaveformWindow({ ui, adapter }) {
       const kept = stored.graphs.map((graph, index) => ({ id: index + 1, ...graph }));
       setGraphs(kept);
       setTimeStep(stored.timeStep);
+      setShowEachTimeAxis(stored.showEachTimeAxis);
       if (stored.view) {
         if (live.run) live.view = keepView(stored.view, stored.full, live.full);
         else [live.view, live.full] = [[...stored.view], [...stored.full]];
@@ -512,7 +619,8 @@ function WaveformWindow({ ui, adapter }) {
     live.saveTimer = null;
     viewState.current.save({
       graphs: live.selectedGraphs.map(({ signals, settings }) => ({ signals, settings })),
-      view: live.view, full: live.full, timeStep: live.timeStep, cursorsOn: live.cursorsOn, cursor: live.cursor,
+      view: live.view, full: live.full, timeStep: live.timeStep, showEachTimeAxis: live.showEachTimeAxis,
+      cursorsOn: live.cursorsOn, cursor: live.cursor,
     });
   }
 
@@ -531,7 +639,7 @@ function WaveformWindow({ ui, adapter }) {
     // The first render has nothing of the user's to save.
     if (viewSaved.current) saveView();
     viewSaved.current = true;
-  }, [selectedGraphs, timeStep, cursorsOn]);
+  }, [selectedGraphs, timeStep, showEachTimeAxis, cursorsOn]);
 
   // A progress report that stops coming (its circuit screen closed) expires.
   useEffect(() => {
@@ -955,8 +1063,12 @@ function WaveformWindow({ ui, adapter }) {
   // The core sends A as `from`, B as `to` and their differences; the screen only formats them.
   const readoutRows = readout?.channels.map(series => {
     const value = number => formatValue(number, series.unit);
+    const traces = graphs.flatMap(graph => graph.signals.filter(signal => signal.name === series.name));
     return {
-      signal: series.name, a: value(series.from.value), b: value(series.to.value), delta: value(series.delta),
+      signal: series.name,
+      label: [...new Set(traces.map(plotSignalLabel))].join(" / ") || series.name,
+      colors: new Set(traces.map(signal => signal.color)),
+      a: value(series.from.value), b: value(series.to.value), delta: value(series.delta),
       average: value(series.average), rms: value(series.rms), minimum: value(series.minimum), maximum: value(series.maximum),
     };
   }) ?? [];
@@ -997,6 +1109,7 @@ function WaveformWindow({ ui, adapter }) {
         <ui.Button variant="destructive" title="이 실행의 폴더를 지웁니다." onClick={deleteRun}>삭제</ui.Button>
       </>}
       <span style={{ flex: 1 }} />
+      <ui.Button aria-pressed={showEachTimeAxis} onClick={() => setShowEachTimeAxis(shown => !shown)}>각 그래프에 X축 표시</ui.Button>
       <ui.Button aria-pressed={cursorsOn} onClick={toggleCursors}>{cursorsOn ? "커서 끄기" : "커서"}</ui.Button>
       <ui.Button onClick={() => fullView(performance.now())}>전체 보기</ui.Button>
       <ui.Button disabled title="수식으로 새 신호를 만드는 기능은 후속 단계에서 제공합니다.">수식 신호</ui.Button>
@@ -1006,34 +1119,34 @@ function WaveformWindow({ ui, adapter }) {
     <div ref={areaRef} style={styles.graphs}>
       {!graphs.length && <ui.EmptyState title="그래프를 추가하세요"
         description="[그래프 추가]로 빈 그래프를 만들고 볼 신호를 고릅니다. 새 신호는 왼쪽 축에 놓이며 [축·격자]에서 오른쪽 축으로 옮길 수 있습니다." />}
-      {graphs.map((graph, index) => {
-        const available = run.channels.filter(channel => !graph.signals.some(signal => signal.name === channel.name))
-          .map(channel => ({ value: channel.name, label: `${channel.name} (${channel.unit})` }));
-        return <div key={graph.id} style={styles.graph} data-graph={index + 1}>
+      {graphs.map((graph, index) => (
+        <div key={graph.id} style={styles.graph} data-graph={index + 1}>
           <div style={styles.head}>
             <h3 style={styles.title}>{`그래프 ${index + 1}`}</h3>
             {graph.signals.map(signal => <span key={signal.name} style={styles.chip} data-signal={signal.name}>
-              <span aria-hidden="true" style={{ ...styles.swatch, background: colorOf(run, signal.name) }} />
-              <span>{signal.name}</span>
+              <span aria-hidden="true" style={{ ...styles.swatch, background: signal.color }} />
+              <SignalName key={runKey} ui={ui} signal={signal}
+                onRename={value => changeSignal(graph.id, signal.name, item => [renamePlotSignal(item, value)])} />
               <ui.Button size="sm" variant="ghost" title={`${AXIS_NAME[signal.axis === "left" ? "right" : "left"]} 축으로 옮기기`}
-                aria-label={`${signal.name} ${AXIS_NAME[signal.axis === "left" ? "right" : "left"]} 축으로 옮기기`}
+                aria-label={`${plotSignalLabel(signal)} ${AXIS_NAME[signal.axis === "left" ? "right" : "left"]} 축으로 옮기기`}
                 onClick={() => changeSignal(graph.id, signal.name, item => [toggleSignalAxis(item)])}>
                 {signal.axis === "left" ? "좌" : "우"}</ui.Button>
-              <ui.Button size="sm" variant="ghost" aria-label={`${signal.name} 빼기`} title="이 그래프에서 빼기"
+              <ui.Button size="sm" variant="ghost" aria-label={`${plotSignalLabel(signal)} 빼기`} title="이 그래프에서 빼기"
                 onClick={() => changeSignal(graph.id, signal.name, () => [])}>×</ui.Button>
             </span>)}
-            {available.length > 0 && <ui.Select label={`그래프 ${index + 1}에 신호 추가`} hideLabel placeholder="신호 추가" value=""
-              options={available} onValueChange={name => addSignal(graph.id, name)} />}
+            <SignalPicker key={runKey} ui={ui} index={index} channels={run.channels} signals={graph.signals}
+              onAdd={name => addSignal(graph.id, name)} />
             <span style={{ flex: 1 }} />
             <ui.Button size="sm" variant="ghost" onClick={() => setEditing(graph.id)}>축·격자</ui.Button>
             <ui.Button size="sm" variant="ghost" aria-label={`그래프 ${index + 1} 삭제`} onClick={() => removeGraph(graph.id)}>삭제</ui.Button>
           </div>
           <div style={styles.plot}>
             <canvas ref={canvasRef(graph.id)} style={styles.canvas} tabIndex={0}
-              aria-label={`그래프 ${index + 1}: ${graph.signals.map(signal => signal.name).join(", ") || "신호 없음"}`} />
+              data-time-axis={showsTimeAxis(index, graphs.length, showEachTimeAxis) ? "" : undefined}
+              aria-label={`그래프 ${index + 1}: ${graph.signals.map(plotSignalLabel).join(", ") || "신호 없음"}`} />
           </div>
-        </div>;
-      })}
+        </div>
+      ))}
     </div>
     {cursorsOn && <div style={styles.readout} aria-live="polite">
       <div style={styles.facts}>
@@ -1049,8 +1162,9 @@ function WaveformWindow({ ui, adapter }) {
           <thead><tr>{READOUT.map(([key, label]) => <th key={key} scope="col" style={key === "signal" ? styles.th : styles.thNumber}>{label}</th>)}</tr></thead>
           <tbody>{readoutRows.map(row => <tr key={row.signal}>
             {READOUT.map(([key]) => (key === "signal"
-              ? <th key={key} scope="row" style={styles.th}><span style={styles.inline}>
-                <span aria-hidden="true" style={{ ...styles.swatch, background: colorOf(run, row.signal) }} />{row.signal}</span></th>
+              ? <th key={key} scope="row" style={styles.th} title={row.signal}><span style={styles.inline}>
+                {[...row.colors].map(color => <span key={color} aria-hidden="true" style={{ ...styles.swatch, background: color }} />)}
+                {row.label}</span></th>
               : <td key={key} style={styles.td}>{row[key]}</td>))}
           </tr>)}</tbody>
         </table>
