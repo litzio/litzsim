@@ -60,104 +60,94 @@ export function coefficientSlots(values) {
   return COEFFICIENT_POWERS.map(power => values.at(-1 - power)?.toString() ?? "");
 }
 
-export function slotCoefficients(rows) {
-  const read = key => rows[key].map(text => text.trim() ? parseSI(text) : 0);
-  return coefficients(read("numerator"), read("denominator"));
+export function slotCoefficients(rows, source = {}) {
+  const [numerator, denominator] = COEFFICIENT_KEYS.map(key => withoutLeadingZeros(rows[key].map((text, index) => {
+    if (!text.trim()) return 0;
+    if (source[key]?.at(-1 - COEFFICIENT_POWERS[index]) === text) return text;
+    const value = parseSI(text);
+    return Number.isFinite(value) ? value : text;
+  })));
+  if ([...numerator, ...denominator].some(value => typeof value === "string")) return { numerator, denominator };
+  return coefficients(numerator, denominator);
 }
 
-const PRECEDENCE = { "+": 1, "-": 1, "*": 2, "/": 2, "^": 4 };
-const TOKEN = /\s*(?:(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?|pi|s|[()+*/^-])/y;
-const syntax = () => Error("사칙연산과 괄호를 사용해 (분자) / (분모) 형태로 입력하세요.");
+// The core supplies postorder nodes. Only these node types and tokens can emit TeX.
+const BINARY = {
+  "+": [1, " + "], "-": [1, " - "], "*": [2, "\\cdot "], "/": [2], "^": [4],
+};
 
-function expressionTree(input) {
-  const text = input.trim();
-  if (text.length > 512) throw Error("s-수식은 512자 이내로 입력하세요.");
-  let position = 0;
-  let token;
-  function advance() {
-    if (position === text.length) { token = null; return; }
-    TOKEN.lastIndex = position;
-    const match = TOKEN.exec(text);
-    if (!match) throw syntax();
-    position = TOKEN.lastIndex;
-    token = match[0].trim();
-  }
-  function read(minimum) {
-    const first = token;
-    advance();
-    let left;
-    if (first === "(") {
-      left = read(1);
-      if (token !== ")") throw syntax();
-      advance();
-    } else if (first === "+" || first === "-") {
-      left = { operator: first, right: read(3) };
-    } else if (first === "s" || first === "pi" || /^\.?\d/.test(first ?? "")) {
-      left = { value: first };
-    } else {
-      throw syntax();
+function syntaxLatex(nodes) {
+  const terms = [];
+  const wrap = (term, minimum) => term.precedence < minimum ? "\\left(" + term.tex + "\\right)" : term.tex;
+  for (const node of nodes) {
+    const child = index => {
+      const term = Number.isInteger(index) && terms[index];
+      if (!term) throw Error("Invalid transfer display child");
+      return term;
+    };
+    let precedence = 5;
+    let tex;
+    switch (node.kind) {
+      case "number": {
+        const number = /^([+-]?(?:\d+\.?\d*|\.\d+))(?:[eE]([+-]?\d+))?([pnumkMG]?)$/.exec(node.literal);
+        if (!number) throw Error("Invalid transfer display number");
+        const [, mantissa, exponent, suffix] = number;
+        if (mantissa.startsWith("-")) precedence = 3;
+        else if (exponent || suffix) precedence = 2;
+        tex = mantissa + (exponent ? "\\times 10^{" + exponent + "}" : "")
+          + (suffix ? "\\mathrm{" + suffix + "}" : "");
+        break;
+      }
+      case "name":
+        if (typeof node.name !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(node.name)) {
+          throw Error("Invalid transfer display name");
+        }
+        tex = "\\mathrm{" + node.name.replaceAll("_", "\\_") + "}";
+        break;
+      case "pi": tex = "\\pi"; break;
+      case "s": tex = "s"; break;
+      case "sqrt": tex = "\\sqrt{" + child(node.operand).tex + "}"; break;
+      case "negate":
+        precedence = 3;
+        tex = "-" + wrap(child(node.operand), 4);
+        break;
+      case "binary": {
+        if (!Object.hasOwn(BINARY, node.operator)) throw Error("Invalid transfer display operator");
+        const [strength, separator] = BINARY[node.operator];
+        const left = child(node.left);
+        const right = child(node.right);
+        precedence = strength;
+        if (node.operator === "/") {
+          tex = "\\frac{" + left.tex + "}{" + right.tex + "}";
+          precedence = 5;
+        } else if (node.operator === "^") {
+          tex = wrap(left, 5) + "^{" + right.tex + "}";
+        } else {
+          tex = wrap(left, strength) + separator + wrap(right, strength + 1);
+        }
+        break;
+      }
+      default: throw Error("Invalid transfer display node");
     }
-    while (PRECEDENCE[token] >= minimum) {
-      const operator = token;
-      const precedence = PRECEDENCE[operator];
-      advance();
-      left = { operator, left, right: read(operator === "^" ? precedence : precedence + 1) };
-    }
-    return left;
+    terms.push({ tex, precedence });
   }
-  advance();
-  const result = read(1);
-  if (token !== null) throw syntax();
-  return result;
+  if (!terms.length) throw Error("Empty transfer display");
+  return terms.at(-1);
 }
 
-// Polynomial arithmetic uses ascending powers here, then reverses each row for the core.
-function polynomial({ value, operator, left, right }) {
-  if (value === "s") return [0, 1];
-  if (value !== undefined) {
-    const number = value === "pi" ? Math.PI : Number(value);
-    if (!Number.isFinite(number)) throw Error("계수는 유한한 숫자여야 합니다.");
-    return [number];
-  }
-  const b = polynomial(right);
-  const a = left ? polynomial(left) : [0];
-  let result;
-  if (operator === "+" || operator === "-") {
-    result = Array.from({ length: Math.max(a.length, b.length) }, (_, i) =>
-      (a[i] ?? 0) + (operator === "+" ? 1 : -1) * (b[i] ?? 0));
-  } else if (operator === "*") {
-    result = multiply(a, b);
-  } else if (operator === "/") {
-    if (b.length !== 1 || b[0] === 0) throw Error("다항식 내부 나눗셈의 제수는 0이 아닌 상수여야 합니다.");
-    result = a.map(value => value / b[0]);
-  } else if (a.length === 1 && b.length === 1) {
-    result = [a[0] ** b[0]];
-  } else {
-    const power = b[0];
-    if (b.length !== 1 || !Number.isInteger(power) || power < 0) {
-      throw Error("s가 포함된 거듭제곱의 지수는 0 이상의 정수여야 합니다.");
-    }
-    if (power * (a.length - 1) > 3) throw Error("최고 차수는 3차입니다.");
-    result = [1];
-    for (let i = 0; i < power; i++) result = multiply(result, a);
-  }
-  if (!result.every(Number.isFinite)) throw Error("계수는 유한한 숫자여야 합니다.");
-  while (result.length > 1 && result.at(-1) === 0) result.pop();
-  return result;
-}
-
-function multiply(a, b) {
-  const length = a.length + b.length - 1;
-  if (length > 4) throw Error("최고 차수는 3차입니다.");
-  const result = Array(length).fill(0);
-  a.forEach((x, i) => b.forEach((y, j) => { result[i + j] += x * y; }));
-  return result;
-}
-
-export function expressionCoefficients(text) {
-  const { operator, left, right } = expressionTree(text);
-  if (operator !== "/") throw syntax();
-  return coefficients(polynomial(left).reverse(), polynomial(right).reverse());
+export function symbolicTransferLatex({ source, syntax }) {
+  if (syntax.expression) return "H(s) = " + syntaxLatex(syntax.expression).tex;
+  const row = key => syntax[key].flatMap((nodes, index) => {
+    const value = source[key][index];
+    if (value === 0) return [];
+    const power = syntax[key].length - index - 1;
+    const { tex, precedence } = syntaxLatex(nodes);
+    if (!power) return [tex];
+    const coefficient = value === 1 ? "" : value === -1 ? "-" : typeof value === "string" && precedence < 4
+      ? "\\left(" + tex + "\\right)" : tex;
+    return [coefficient + "s" + (power > 1 ? "^{" + power + "}" : "")];
+  }).join(" + ").replaceAll(" + -", " - ") || "0";
+  return "H(s) = \\frac{" + row("numerator") + "}{" + row("denominator") + "}";
 }
 
 function polynomialLatex(row) {
@@ -179,23 +169,8 @@ export function transferLatex({ numerator, denominator }) {
   return `H(s) = \\frac{${polynomialLatex(numerator)}}{${polynomialLatex(denominator)}}`;
 }
 
-function canSet(n, d) {
-  if (n.length > d.length) return false;
-  const lead = d[0];
-  const direct = n.length === d.length ? n[0] / lead : 0;
-  // Each individual edit must be representable before the next one runs.
-  return Number.isFinite(direct) && d.slice(1).every((value, index) => {
-    const a = value / lead;
-    const b = (n[index + 1 - (d.length - n.length)] ?? 0) / lead;
-    return Number.isFinite(a) && Number.isFinite(b - direct * a);
-  });
-}
-
 export function transferParameterOps(id, current, next) {
-  const set = (key, value = next[key]) => ({ op: "setParameter", id, key, value });
-  const changed = COEFFICIENT_KEYS.filter(key => JSON.stringify(current[key]) !== JSON.stringify(next[key]));
-  if (changed.length < 2 || canSet(next.numerator, current.denominator)) return changed.map(key => set(key));
-  if (canSet(current.numerator, next.denominator)) return [set("denominator"), set("numerator")];
-  // A zero numerator bridges two individually valid but incompatible intermediate pairs.
-  return [set("numerator", [0]), set("denominator"), set("numerator")];
+  const keys = Object.hasOwn(next, "expression") ? ["expression"] : COEFFICIENT_KEYS;
+  return keys.filter(key => JSON.stringify(current[key]) !== JSON.stringify(next[key]))
+    .map(key => ({ op: "setParameter", id, key, value: next[key] }));
 }

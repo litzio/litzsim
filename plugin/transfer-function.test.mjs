@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import katex from "./vendor/katex/katex.min.cjs";
 import {
-  coefficientSlots, expressionCoefficients, presetCoefficients, slotCoefficients, transferLatex, transferParameterOps,
+  coefficientSlots, presetCoefficients, slotCoefficients, symbolicTransferLatex, transferLatex, transferParameterOps,
 } from "./transfer-function.js";
 
 const evaluate = (row, s) => row.reduce((value, coefficient) => value * s + coefficient, 0);
@@ -48,28 +48,28 @@ test("four fraction slots preserve powers, SI prefixes and stored precision", ()
   assert.deepEqual(slotCoefficients({
     numerator: ["", "", "", ""], denominator: ["", "", "1", ""],
   }), { numerator: [0], denominator: [1, 0] });
-  assert.throws(() => slotCoefficients({ numerator: ["4k"], denominator: ["", "oops", "1"] }), /유한/);
+  assert.deepEqual(slotCoefficients({ numerator: ["", "", "", "100u"], denominator: ["", "", "1", "w_c"] },
+    { numerator: ["100u"] }), { numerator: ["100u"], denominator: [1, "w_c"] });
 });
 
-test("s-expressions handle scientific notation, pi, parentheses, precedence and expansion", () => {
-  assert.deepEqual(expressionCoefficients("(1 + 1e-3*s) / (1e-6*s^2 + 1e-3*s + 1)"), {
-    numerator: [1e-3, 1], denominator: [1e-6, 1e-3, 1],
+test("symbolic LaTeX renders escaped names and groups composite powers without evaluating the AST", () => {
+  const name = { kind: "name", name: "w_c" };
+  const number = literal => ({ kind: "number", literal });
+  const binary = (operator, left, right) => ({ kind: "binary", operator, left, right });
+  const syntax = { expression: [number("1e-3"), number("2"), binary("^", 0, 1),
+    { kind: "s" }, name, binary("+", 3, 4), binary("/", 2, 5)] };
+  const expression = symbolicTransferLatex({ syntax });
+  assert.match(expression, /\\left\(1\\times 10\^\{-3\}\\right\)\^\{2\}/);
+  assert.match(expression, /\\mathrm\{w\\_c\}/);
+  assert.match(katex.renderToString(expression), /<mfrac>/);
+  const coefficients = symbolicTransferLatex({
+    source: { numerator: ["w_c"], denominator: [1, "100u"] },
+    syntax: { numerator: [[name]], denominator: [[number("1")], [number("100u")]] },
   });
-  assert.deepEqual(expressionCoefficients(" 10 / (1 + s/(2*pi*1000)) "), {
-    numerator: [10], denominator: [1 / (2 * Math.PI * 1000), 1],
-  });
-  assert.deepEqual(expressionCoefficients("((-s^2 + (-s)^2 + 2^3 / 4) / ((s+1)^2*(s-1)))"), {
-    numerator: [2], denominator: [1, 1, -1, -1],
-  });
-  assert.deepEqual(expressionCoefficients("(1e+3 / 2^(-1)) / s"), { numerator: [2000], denominator: [1, 0] });
-});
-
-test("s-expressions reject invalid denominators, improper fractions and unsupported syntax", () => {
-  for (const [input, message] of [
-    ["1/(s-s)", /분모는 0/], ["1/2", /1차 이상/], ["1/(s^4+1)", /3차/], ["1/(s^3*s)", /3차/],
-    ["s^3/(s+1)", /분자 차수/], ["s/s^(-1)", /정수/], ["(s/(s+1))/(s+2)", /상수/],
-    ["1/(s/0)", /상수/], ["1/(s/1e999+1)", /유한/], ["alert(1)/s", /분자/], ["1/s junk", /분자/],
-  ]) assert.throws(() => expressionCoefficients(input), message, input);
+  assert.match(katex.renderToString(coefficients), /<mfrac>/);
+  assert.match(coefficients, /100\\mathrm\{u\}/);
+  assert.throws(() => symbolicTransferLatex({ syntax: { expression: [{ ...name, name: "x}\\href" }] } }), /name/);
+  assert.throws(() => symbolicTransferLatex({ syntax: { expression: [{ kind: "raw" }] } }), /node/);
 });
 
 test("LaTeX omits zeros, preserves signs and scientific notation, and renders with KaTeX", () => {
@@ -85,20 +85,13 @@ test("LaTeX omits zeros, preserves signs and scientific notation, and renders wi
   assert.doesNotMatch(html, /katex-error/);
 });
 
-test("batch orders setParameter for increasing and decreasing degree and skips unchanged values", () => {
-  const low = { numerator: [1], denominator: [1, 1] };
-  const high = { numerator: [2, 0, 3], denominator: [1, 1, 1] };
+test("transfer edits send only the changed originals and switch modes atomically", () => {
+  const arrays = { numerator: ["w_c"], denominator: [1, "w_c"] };
+  const expression = { expression: "w_c/(s+w_c)" };
   const set = (key, value) => ({ op: "setParameter", id: "TF1", key, value });
-  assert.deepEqual(transferParameterOps("TF1", low, high), [
-    set("denominator", high.denominator), set("numerator", high.numerator),
+  assert.deepEqual(transferParameterOps("TF1", arrays, expression), [set("expression", expression.expression)]);
+  assert.deepEqual(transferParameterOps("TF1", expression, arrays), [
+    set("numerator", arrays.numerator), set("denominator", arrays.denominator),
   ]);
-  assert.deepEqual(transferParameterOps("TF1", high, low), [
-    set("numerator", low.numerator), set("denominator", low.denominator),
-  ]);
-  assert.deepEqual(transferParameterOps("TF1", low, low), []);
-  const tinyLead = { numerator: [1e100, 0], denominator: [1e-200, 1e-200] };
-  const widerNumerator = { numerator: [1e250], denominator: [1, 1e250] };
-  assert.deepEqual(transferParameterOps("TF1", tinyLead, widerNumerator), [
-    set("numerator", [0]), set("denominator", widerNumerator.denominator), set("numerator", widerNumerator.numerator),
-  ]);
+  assert.deepEqual(transferParameterOps("TF1", arrays, arrays), []);
 });

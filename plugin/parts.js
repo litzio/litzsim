@@ -249,6 +249,17 @@ export function parseSI(text) {
   return match ? Number(match[1]) * SCALE[match[2]] : NaN;
 }
 
+/** Keep formulas verbatim. Legacy SI spellings with a space or µ still accept numeric input. */
+export function scalarInput(text) {
+  const trimmed = text.trim();
+  if (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(trimmed)
+      || /µ|\d\s+[GMkmunp]$/.test(trimmed)) {
+    const value = parseSI(text);
+    if (Number.isFinite(value)) return value;
+  }
+  return text;
+}
+
 export function shortcutOf(event) {
   if (event.ctrlKey || event.metaKey || event.altKey || event.key.length !== 1) return "";
   return (event.shiftKey ? "Shift+" : "") + event.key.toUpperCase();

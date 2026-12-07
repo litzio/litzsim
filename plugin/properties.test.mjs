@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { PARAMETERS, orderedParameters, sinePeakFromInput, sineRmsFromPeak } from "./parts.js";
+import { PARAMETERS, orderedParameters, scalarInput, sinePeakFromInput, sineRmsFromPeak } from "./parts.js";
+
+test("scalar input preserves source formulas and keeps plain numbers numeric", () => {
+  for (const [text, value] of [[" 1e-6 ", 1e-6], ["+12", 12], ["0", 0], ["2.2 µ", 2.2e-6]]) {
+    assert.equal(scalarInput(text), value);
+  }
+  for (const text of ["f_sw", "2*pi*f_c", "100u", "  f_c  ", "1e999"]) assert.equal(scalarInput(text), text);
+});
 
 test("sine Peak and RMS convert in both directions at floating-point precision", () => {
   const close = (actual, expected) => {

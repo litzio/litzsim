@@ -3,8 +3,10 @@ import katex from "./vendor/katex/katex.min.cjs";
 import katexCss from "./vendor/katex/katex.css";
 import {
   COEFFICIENT_KEYS, COEFFICIENT_POWERS, PRESETS, coefficientSlots,
-  expressionCoefficients, presetCoefficients, slotCoefficients, transferLatex,
+  presetCoefficients, slotCoefficients, symbolicTransferLatex, transferLatex, transferParameterOps,
 } from "./transfer-function.js";
+import { arrayText, expressionProblem } from "./rules.js";
+import { useEditPreview } from "./source-preview.jsx";
 
 const stack = { display: "grid", gap: "var(--space-2)", minWidth: 0 };
 const muted = { fontSize: "var(--font-size-xs)", color: "var(--id-color-text-muted)" };
@@ -16,8 +18,7 @@ const modes = [
   { value: "arrays", label: "계수 배열" },
 ];
 
-function Formula({ ui, parameters, preview }) {
-  const latex = transferLatex(parameters);
+function Formula({ ui, latex, label }) {
   const html = React.useMemo(() => katex.renderToString(latex, { displayMode: true }), [latex]);
   const area = React.useRef(null);
   const equation = React.useRef(null);
@@ -44,15 +45,13 @@ function Formula({ ui, parameters, preview }) {
     }
   }
   return <>
-    {/* The screen runs from an ESM blob. The CSS bundles its WOFF2 URLs as data. */}
-    <style>{katexCss}</style>
+    <span style={muted}>{label}</span>
     <div ref={area} data-transfer-formula="" style={{ textAlign: "center", overflow: "hidden", minWidth: 0 }}>
       <div ref={equation} style={{ display: "inline-block", width: "max-content" }}
         dangerouslySetInnerHTML={{ __html: html }} />
     </div>
     <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "var(--space-2)" }}>
-      <ui.Button type="button" size="sm" onClick={copyLatex}>LaTeX 복사</ui.Button>
-      {preview && <span style={muted}>입력 미리보기</span>}
+      <ui.Button type="button" size="sm" aria-label={`${label} LaTeX 복사`} onClick={copyLatex}>LaTeX 복사</ui.Button>
       {copy && <span role="status" style={muted}>{copy}</span>}
     </div>
     {copy.startsWith("복사하지") && <input aria-label="LaTeX" readOnly value={latex}
@@ -80,64 +79,90 @@ function CoefficientRows({ ui, rows, disabled, onChange }) {
   });
 }
 
-export function TransferFunctionPanel({ ui, parameters, disabled, commit, arrayFields }) {
-  const [mode, setMode] = React.useState("coefficients");
+const arrayInput = text => {
+  if (!text.trimStart().startsWith("[")) return text;
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw Error("계수 목록을 JSON 배열로 입력하세요.");
+  }
+};
+
+export function TransferFunctionPanel({ ui, id, parameters, display, context, disabled, commit }) {
+  const hasExpression = typeof parameters.expression === "string";
+  const [mode, setMode] = React.useState(hasExpression ? "expression" : "coefficients");
   const [draft, setDraft] = React.useState(null);
   const [preset, setPreset] = React.useState("lpf1");
+  const [presetDraft, setPresetDraft] = React.useState(null);
   const [notice, setNotice] = React.useState("");
   const [problem, setProblem] = React.useState("");
   const pending = React.useRef(false);
-  const version = JSON.stringify(COEFFICIENT_KEYS.map(key => parameters[key]));
-  const values = draft?.version === version ? draft.values : null;
-  const rows = (mode === "coefficients" && values) || Object.fromEntries(
-    COEFFICIENT_KEYS.map(key => [key, coefficientSlots(parameters[key])]));
-  const presetValues = (mode === "preset" && values) || {
+  const version = JSON.stringify(display.source);
+  React.useLayoutEffect(() => {
+    setDraft(null);
+    setProblem("");
+    // Follow source mode changes made by Undo/Redo without changing array input preferences.
+    setMode(current => hasExpression ? "expression" : current === "expression" ? "coefficients" : current);
+  }, [version]);
+
+  const rows = mode === "coefficients" && draft || Object.fromEntries(COEFFICIENT_KEYS.map(key =>
+    [key, coefficientSlots(parameters[key] ?? display[key])]));
+  const presetValues = presetDraft ?? {
     fields: PRESETS[preset].fields.map(([, value]) => value), typeII: false,
   };
-  const expression = (mode === "expression" && values) || "";
+  const expression = (mode === "expression" ? draft : null) ?? parameters.expression ?? "";
+  const arrays = mode === "arrays" && draft || Object.fromEntries(COEFFICIENT_KEYS.map(key => {
+    const values = parameters[key] ?? display[key];
+    return [key, values.some(value => typeof value === "string") ? JSON.stringify(values) : arrayText(values)];
+  }));
   function update(values) {
-    setDraft({ version, values });
+    setDraft(values);
     setProblem("");
-  }
-  let preview = null;
-  let draftProblem = "";
-  try {
-    if (mode === "coefficients" && values) preview = slotCoefficients(rows);
-    if (mode === "preset") preview = presetCoefficients(preset, presetValues.fields, presetValues.typeII);
-    if (mode === "expression" && expression.trim()) preview = expressionCoefficients(expression);
-  } catch (error) {
-    draftProblem = error.message;
+    setNotice("");
   }
 
-  const previewVersion = preview && JSON.stringify(COEFFICIENT_KEYS.map(key => preview[key]));
+  let ops = null;
+  let inputProblem = "";
+  try {
+    let next;
+    if (mode === "coefficients" && draft) next = slotCoefficients(rows, parameters);
+    if (mode === "preset") next = presetCoefficients(preset, presetValues.fields, presetValues.typeII);
+    if (mode === "expression" && draft !== null) next = { expression };
+    if (mode === "arrays" && draft) next = Object.fromEntries(COEFFICIENT_KEYS.map(key => [key, arrayInput(arrays[key])]));
+    if (next) ops = transferParameterOps(id, parameters, next);
+  } catch (error) {
+    inputProblem = error.message;
+  }
+  const preview = useEditPreview(context, ops);
+  const candidate = preview?.response?.transferFunctions[id];
+  const shown = candidate ?? display;
+  const error = problem || inputProblem || (preview?.error && expressionProblem(preview.error));
+
   async function apply(event) {
     event.preventDefault();
-    if (disabled || pending.current) return;
-    setNotice("");
-    if (!preview) {
-      setProblem(draftProblem || "적용할 s-수식을 입력하세요.");
-      return;
-    }
+    if (disabled || pending.current || !ops?.length) return;
     pending.current = true;
+    setNotice("");
     try {
-      const result = await commit(preview);
-      setProblem(result?.problem ?? "");
-      setNotice(result?.notices.join(" ") ?? "");
-      if (result && !result.problem) {
-        setDraft(mode === "preset" ? { version: previewVersion, values: presetValues } : null);
-      }
+      const result = await commit(ops);
+      setProblem(result?.problem ? expressionProblem(result.problem) : "");
+      setNotice(result?.notices?.join(" ") ?? "");
     } finally {
       pending.current = false;
     }
   }
+
   return <section aria-label="전달함수 설정" style={stack}>
-    <Formula ui={ui} parameters={preview ?? parameters} preview={preview && version !== previewVersion} />
+    {/* The screen runs from an ESM blob. The CSS bundles its WOFF2 URLs as data. */}
+    <style>{katexCss}</style>
+    {candidate && <span role="status" style={muted}>입력 미리보기</span>}
+    <Formula ui={ui} latex={symbolicTransferLatex(shown)} label="원본 기호식" />
+    <Formula ui={ui} latex={transferLatex(shown)} label="평가된 숫자식" />
     <ui.Select label="입력 방식" value={mode} disabled={disabled} options={modes} onValueChange={next => {
       setMode(next);
-      setDraft(null);
-      setProblem("");
+      update(null);
     }} />
-    {mode === "arrays" ? arrayFields : <form style={stack} onSubmit={apply}>
+    <form style={stack} onSubmit={apply}>
       {mode === "coefficients" && <>
         <CoefficientRows ui={ui} rows={rows} disabled={disabled} onChange={(key, power, value) =>
           update({ ...rows, [key]: rows[key].map((text, index) => COEFFICIENT_POWERS[index] === power ? value : text) })} />
@@ -146,30 +171,41 @@ export function TransferFunctionPanel({ ui, parameters, disabled, commit, arrayF
       {mode === "preset" && <>
         <ui.Select label="프리셋" value={preset} disabled={disabled}
           options={Object.entries(PRESETS).map(([value, { label }]) => ({ value, label }))}
-          onValueChange={next => { setPreset(next); setDraft(null); setProblem(""); }} />
+          onValueChange={next => { setPreset(next); setPresetDraft(null); update(null); }} />
         <div style={{ ...stack, gridTemplateColumns: "repeat(2, minmax(0, 1fr))" }}>
           {PRESETS[preset].fields.map(([label], index) => <label key={label} style={stack}>
             <span style={muted}>{label}</span>
             <ui.Input value={presetValues.fields[index]} disabled={disabled}
               style={{ width: "100%", minWidth: 0 }}
-              onChange={event => update({ ...presetValues, fields: presetValues.fields.map((text, i) => i === index ? event.target.value : text) })} />
+              onChange={event => {
+                setPresetDraft({ ...presetValues, fields: presetValues.fields.map((text, i) => i === index ? event.target.value : text) });
+                update(null);
+              }} />
           </label>)}
         </div>
         {preset === "leadLag" && <label style={muted}>
           <input type="checkbox" checked={presetValues.typeII} disabled={disabled}
-            onChange={event => update({ ...presetValues, typeII: event.target.checked })} /> 원점 극 추가 (Type II)
+            onChange={event => { setPresetDraft({ ...presetValues, typeII: event.target.checked }); update(null); }} /> 원점 극 추가 (Type II)
         </label>}
       </>}
       {mode === "expression" && <label style={stack}>
         <span style={muted}>s-수식 (곱셈은 *)</span>
-        <ui.Input value={expression} disabled={disabled} maxLength={512}
-          placeholder="10 / (1 + s/(2*pi*1000))" onChange={event => update(event.target.value)} />
+        <ui.Input value={expression} disabled={disabled} aria-invalid={!!error}
+          data-circuit-draft={draft !== null || undefined}
+          placeholder="w_c/(s+w_c)" onChange={event => update(event.target.value)} />
       </label>}
-      <div><ui.Button type="submit" size="sm" disabled={disabled || (mode === "coefficients" && !values)}>
-        전달함수 적용
-      </ui.Button></div>
-    </form>}
-    {problem && <span role="alert" style={danger}>{problem}</span>}
+      {mode === "arrays" && <>
+        {COEFFICIENT_KEYS.map((key, index) => <label key={key} style={stack}>
+          <span style={muted}>{index === 0 ? "분자 계수" : "분모 계수"}</span>
+          <ui.Input value={arrays[key]} disabled={disabled} aria-invalid={!!error} data-parameter={key}
+            data-circuit-draft={draft !== null || undefined}
+            onChange={event => update({ ...arrays, [key]: event.target.value })} />
+        </label>)}
+        <span style={muted}>숫자는 공백이나 쉼표로 구분하세요. 수식이 있으면 [1, "w_c"]처럼 입력하세요.</span>
+      </>}
+      <div><ui.Button type="submit" size="sm" disabled={disabled || !ops?.length}>전달함수 적용</ui.Button></div>
+    </form>
+    {error && <span role="alert" style={danger}>{error}</span>}
     {notice && <span role="status" style={muted}>{notice}</span>}
   </section>;
 }
