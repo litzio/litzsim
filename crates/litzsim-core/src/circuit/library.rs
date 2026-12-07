@@ -106,6 +106,9 @@ pub(crate) const DIGITAL_PWM_KIND: &str = "digitalPwm";
 pub(crate) const TRANSFER_FUNCTION_KIND: &str = "transferFunction";
 pub(crate) const NOT_KIND: &str = "not";
 
+pub(crate) const CLARKE_KINDS: [&str; 2] = ["abcToAlphaBeta", "alphaBetaToAbc"];
+pub(crate) const PARK_KINDS: [&str; 2] = ["alphaBetaToDq", "dqToAlphaBeta"];
+
 pub fn part_definition(kind: &str) -> Option<PartDefinition> {
     use PinKind::{Electrical, SignalInput, SignalOutput};
 
@@ -185,6 +188,10 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
         "multiply" => (&["a", "b", "out"], &[]),
         "atan2" => (&["y", "x", "out"], &[]),
         "sum" => (&["out"], &[]),
+        "abcToAlphaBeta" => (&["a", "b", "c", "alpha", "beta", "zero"], &[]),
+        "alphaBetaToAbc" => (&["alpha", "beta", "zero", "a", "b", "c"], &[]),
+        "alphaBetaToDq" => (&["alpha", "beta", "theta", "d", "q"], &[]),
+        "dqToAlphaBeta" => (&["d", "q", "theta", "alpha", "beta"], &[]),
         "sampler" => (&["in", "out"], &[]),
         "gain" => (&["in", "out"], &[("gain", 1.0)]),
         "limiter" => (&["in", "out"], &[("min", 0.0), ("max", 1.0)]),
@@ -234,6 +241,9 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
         "currentSensor" => &[[-1, 0], [1, 0], [0, -1]],
         "constant" | "step" | "ramp" => &[[1, 0]],
         "sum" => &[[1, 0]],
+        "abcToAlphaBeta" => &[[-1, -1], [-1, 0], [-1, 1], [1, -1], [1, 1], [1, 0]],
+        "alphaBetaToAbc" => &[[-1, -1], [-1, 1], [-1, 0], [1, -1], [1, 0], [1, 1]],
+        "alphaBetaToDq" | "dqToAlphaBeta" => &[[-1, -1], [-1, 1], [-1, 0], [1, -1], [1, 1]],
         "sampler"
         | "gain"
         | "limiter"
@@ -274,6 +284,10 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
         "step" => "STEP",
         "ramp" => "RAMP",
         "sum" => "SUM",
+        "abcToAlphaBeta" => "ABC2AB",
+        "alphaBetaToAbc" => "AB2ABC",
+        "alphaBetaToDq" => "AB2DQ",
+        "dqToAlphaBeta" => "DQ2AB",
         "sampler" => "ZOH",
         "multiply" => "MUL",
         "sin" => "SIN",
@@ -306,6 +320,10 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
                 ("socEvent", &["zero", "prd"]),
                 ("shadowLoad", &["zero", "prd", "both"]),
             ]
+        } else if CLARKE_KINDS.contains(&kind) {
+            &[("zeroSequence", &["off", "on"])]
+        } else if PARK_KINDS.contains(&kind) {
+            &[("alignment", &["cos", "sin"])]
         } else {
             &[]
         },
@@ -324,6 +342,21 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
             "voltageSensor" | "currentSensor" => &[Electrical, Electrical, SignalOutput],
             "constant" | "step" | "ramp" => &[SignalOutput],
             "sum" => &[SignalOutput],
+            "abcToAlphaBeta" | "alphaBetaToAbc" => &[
+                SignalInput,
+                SignalInput,
+                SignalInput,
+                SignalOutput,
+                SignalOutput,
+                SignalOutput,
+            ],
+            "alphaBetaToDq" | "dqToAlphaBeta" => &[
+                SignalInput,
+                SignalInput,
+                SignalInput,
+                SignalOutput,
+                SignalOutput,
+            ],
             "sampler"
             | "gain"
             | "limiter"

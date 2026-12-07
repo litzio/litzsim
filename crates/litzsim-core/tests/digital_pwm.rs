@@ -67,7 +67,7 @@ impl Timer {
 /// reaches the duty through a SOC sampler of the same PWM.
 fn leg(timer: Timer, command: Value, step: f64, stop: f64) -> Value {
     json!({
-        "version": 11,
+        "version": 12,
         "simulation": {"timeStep_s": step, "stopTime_s": stop},
         "layout": {},
         "parts": {
@@ -870,10 +870,10 @@ fn example_saves_and_reopens_identically() {
     assert_eq!(reopened, document);
     assert_eq!(reopened.to_bytes(), saved);
     let text = std::str::from_utf8(&saved).unwrap();
-    let older = text.replacen("\"version\": 11", "\"version\": 10", 1);
+    let older = text.replacen("\"version\": 12", "\"version\": 11", 1);
     let error = Document::from_bytes(older.as_bytes()).unwrap_err();
     assert_eq!(error.target_id.as_deref(), Some("version"));
-    assert!(error.message.contains("unsupported circuit version: 10"));
+    assert!(error.message.contains("unsupported circuit version: 11"));
 }
 
 // An ISR one ulp before the next SOC cannot be ordered before that SOC, so
@@ -1223,4 +1223,42 @@ fn turn_on_within_an_ulp_of_zero_follows_the_schedule() {
         let expected = hand_edges(timer, &active_duties(timer, |_| duty, halves), stop);
         assert_edges(&observed_edges(&wave, stop), &expected);
     }
+}
+
+#[test]
+fn isr_reads_secondary_park_output_from_its_soc_sample() {
+    let timer = Timer::new(DYADIC_F);
+    let period = 1.0 / timer.frequency;
+    let mut value = leg(
+        timer,
+        step_command(period / 2.0, 0.25, 0.75),
+        period / 8.0,
+        2.0 * period,
+    );
+    value["parts"]["ZERO"] = constant(0.0);
+    value["parts"]["IPARK"] = json!({
+        "type": "dqToAlphaBeta", "parameters": {"alignment": "cos"}, "record": {"output": true}
+    });
+    value["nets"]["duty"] = json!(["IPARK.beta", "DPWM1.duty"]);
+    value["nets"]["q"] = json!(["ZOH.out", "IPARK.q"]);
+    value["nets"]["zero"] = json!(["ZERO.out", "IPARK.d", "IPARK.theta"]);
+    let wave = run(&value);
+    let active = column(&wave, "DPWM1_duty");
+    let beta = column(&wave, "IPARK_beta");
+    for (time, expected) in [(0.0, 0.25), (period, 0.75)] {
+        let row = wave.rows().filter(|row| row[0] == time).last().unwrap();
+        assert_eq!(row[active], expected, "at {time}");
+        assert_eq!(row[beta], expected, "at {time}");
+    }
+
+    // Even through a secondary output, a raw continuous command is not an ISR input.
+    value["nets"]["command"] = json!(["CMD.out", "ZOH.in", "IPARK.q"]);
+    value["nets"].as_object_mut().unwrap().remove("q");
+    let error = simulate(&document(&value), || false)
+        .err()
+        .expect("invalid ISR path");
+    assert!(
+        error.to_string().contains("DPWM1.duty reads CMD"),
+        "{error}"
+    );
 }

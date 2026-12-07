@@ -405,22 +405,27 @@ pub(crate) fn series_part_overlap<'a>(
     placement: crate::circuit::Placement,
     endpoints: [Point; 2],
 ) -> Option<&'a str> {
-    let inserted: Vec<_> = symbols::ink_bounds(kind, placement, None, None).collect();
+    let inserted: Vec<_> = symbols::ink_bounds(kind, placement, None, None, false).collect();
     document
         .layout_parts()
         .find(|part| {
             let label_text = (part.kind == "label")
                 .then(|| part.parameters["text"].as_str().expect("validated label"));
-            symbols::ink_bounds(part.kind, part.placement, part.sum.as_ref(), label_text).any(
-                |neighbor| {
-                    inserted.iter().any(|&stroke| {
-                        // A lead may meet its neighbor at the end of the cut.
-                        stroke.intersection(neighbor).is_some_and(|contact| {
-                            contact.min != contact.max || !endpoints.contains(&contact.min)
-                        })
-                    })
-                },
+            symbols::ink_bounds(
+                part.kind,
+                part.placement,
+                part.sum.as_ref(),
+                label_text,
+                crate::circuit::zero_pin_enabled(part.parameters),
             )
+            .any(|neighbor| {
+                inserted.iter().any(|&stroke| {
+                    // A lead may meet its neighbor at the end of the cut.
+                    stroke.intersection(neighbor).is_some_and(|contact| {
+                        contact.min != contact.max || !endpoints.contains(&contact.min)
+                    })
+                })
+            })
         })
         .map(|part| part.id)
 }

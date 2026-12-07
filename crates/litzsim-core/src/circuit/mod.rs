@@ -18,6 +18,7 @@ pub use file::REPLACE_RETRY_DELAYS;
 pub(crate) use file::StagedFile;
 pub use file::{Opened, SaveMode, open, open_if_changed, save, save_snapshot};
 pub(crate) use library::PinKind;
+pub(crate) use library::{CLARKE_KINDS, PARK_KINDS};
 pub use library::{Measurement, PartDefinition, RecordQuantity, part_definition};
 pub(crate) use sum::Sum;
 pub(crate) use transfer::{MAX_ORDER as MAX_TRANSFER_ORDER, TransferFunction};
@@ -70,7 +71,7 @@ fn choice_parameter<'a>(
     }
 }
 
-const FILE_VERSION: i32 = 11;
+const FILE_VERSION: i32 = 12;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -173,9 +174,15 @@ pub(crate) struct Part {
 
 impl Part {
     fn normalize_parameters(&mut self) {
-        if let Some((key, default)) = part_definition(&self.kind)
-            .expect("validated part")
-            .series_resistance()
+        let definition = part_definition(&self.kind).expect("validated part");
+        if CLARKE_KINDS.contains(&self.kind.as_str()) || PARK_KINDS.contains(&self.kind.as_str()) {
+            for &(key, allowed) in definition.choices {
+                self.parameters
+                    .entry(key.into())
+                    .or_insert_with(|| allowed[0].into());
+            }
+        }
+        if let Some((key, default)) = definition.series_resistance()
             && !self.parameters.contains_key(key)
         {
             self.parameters.insert(key.into(), default.into());
@@ -225,6 +232,13 @@ impl Record {
     }
 }
 
+pub(crate) fn zero_pin_enabled(parameters: &BTreeMap<String, serde_json::Value>) -> bool {
+    parameters
+        .get("zeroSequence")
+        .and_then(serde_json::Value::as_str)
+        == Some("on")
+}
+
 impl Part {
     pub(crate) fn sum(&self) -> Option<Sum> {
         (self.kind == "sum").then(|| Sum::read("sum", &self.parameters).expect("validated sum"))
@@ -254,6 +268,7 @@ impl Part {
             .pins
             .iter()
             .zip(definition.pin_offsets)
+            .filter(|&(&pin, _)| pin != "zero" || zero_pin_enabled(&self.parameters))
             .map(|(&pin, &offset)| (pin.into(), offset, definition.pin_kind(pin)))
             .collect()
     }
@@ -837,12 +852,11 @@ impl Circuit {
                 numeric_parameter(id, &part.kind, key, value)?;
             }
             let optional = definition.series_resistance().map(|(key, _)| key);
-            for key in definition
-                .defaults
-                .iter()
-                .map(|(key, _)| key)
-                .chain(definition.choices.iter().map(|(key, _)| key))
-            {
+            for key in definition.defaults.iter().map(|(key, _)| key).chain(
+                definition.choices.iter().filter_map(|(key, _)| {
+                    (!matches!(*key, "zeroSequence" | "alignment")).then_some(key)
+                }),
+            ) {
                 if Some(*key) != optional && !part.parameters.contains_key(*key) {
                     return Err(Error::invalid(id, format!("missing parameter: {key}")));
                 }
@@ -958,7 +972,7 @@ impl Circuit {
         if let Some((id, pin)) = terminal.split_once('.')
             && let Some(part) = self.parts.get(id)
         {
-            if part.kind == "sum" {
+            if part.kind == "sum" || pin == "zero" {
                 if let Some((_, _, kind)) = part.pins().into_iter().find(|(name, _, _)| name == pin)
                 {
                     return Ok(kind);

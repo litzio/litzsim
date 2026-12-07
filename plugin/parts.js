@@ -47,6 +47,10 @@ const CONTROL_LABELS = {
   sin: "사인 (sin)",
   cos: "코사인 (cos)",
   atan2: "아크탄젠트 (atan2)",
+  abcToAlphaBeta: "클라크 변환 (abc → αβ)",
+  alphaBetaToAbc: "역 클라크 변환 (αβ → abc)",
+  alphaBetaToDq: "파크 변환 (αβ → dq)",
+  dqToAlphaBeta: "역 파크 변환 (dq → αβ)",
   sum: "합산",
   gain: "이득",
   sampler: "샘플러",
@@ -116,6 +120,8 @@ export const PARAMETERS = {
 
 /** Names for the text parameters whose allowed values the core lists in a symbol's `choices`. */
 export const CHOICES = {
+  zeroSequence: ["영상분 단자", { off: "숨김", on: "표시" }],
+  alignment: ["축 정렬", { cos: "θ = 0에서 a축 = d축", sin: "θ = 0에서 a축 = q축" }],
   socEvent: ["SOC 시점", { zero: "카운터 0 (ZERO)", prd: "카운터 정점 (PRD)" }],
   shadowLoad: ["섀도 로드 시점", { zero: "카운터 0 (ZERO)", prd: "카운터 정점 (PRD)", both: "ZERO와 PRD" }],
 };

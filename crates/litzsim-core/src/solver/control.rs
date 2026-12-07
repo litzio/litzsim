@@ -1,12 +1,90 @@
 use super::digital_pwm;
 use super::same_clock_time;
 use crate::circuit::{
-    Connections, DIGITAL_PWM_KIND, Document, Error, MAX_TRANSFER_ORDER, NOT_KIND, Part, PinKind,
-    RecordQuantity, SampleTiming, TRANSFER_FUNCTION_KIND, TransferFunction,
+    CLARKE_KINDS, Connections, DIGITAL_PWM_KIND, Document, Error, MAX_TRANSFER_ORDER, NOT_KIND,
+    PARK_KINDS, Part, PinKind, RecordQuantity, SampleTiming, TRANSFER_FUNCTION_KIND,
+    TransferFunction, part_definition, zero_pin_enabled,
 };
 use crate::waves::Channel;
 use serde::Serialize;
 use std::collections::{BTreeMap, VecDeque};
+
+#[derive(Clone, Copy)]
+pub(super) enum TransformOutput {
+    ClarkeAlpha,
+    ClarkeBeta,
+    ClarkeZero,
+    PhaseA,
+    PhaseB,
+    PhaseC,
+    ParkD { sin_aligned: bool },
+    ParkQ { sin_aligned: bool },
+    InverseParkAlpha { sin_aligned: bool },
+    InverseParkBeta { sin_aligned: bool },
+}
+
+impl TransformOutput {
+    fn new(part: &Part, pin: &str) -> Self {
+        let sin_aligned = part
+            .parameters
+            .get("alignment")
+            .and_then(serde_json::Value::as_str)
+            == Some("sin");
+        match (part.kind.as_str(), pin) {
+            ("abcToAlphaBeta", "alpha") => Self::ClarkeAlpha,
+            ("abcToAlphaBeta", "beta") => Self::ClarkeBeta,
+            ("abcToAlphaBeta", "zero") => Self::ClarkeZero,
+            ("alphaBetaToAbc", "a") => Self::PhaseA,
+            ("alphaBetaToAbc", "b") => Self::PhaseB,
+            ("alphaBetaToAbc", "c") => Self::PhaseC,
+            ("alphaBetaToDq", "d") => Self::ParkD { sin_aligned },
+            ("alphaBetaToDq", "q") => Self::ParkQ { sin_aligned },
+            ("dqToAlphaBeta", "alpha") => Self::InverseParkAlpha { sin_aligned },
+            ("dqToAlphaBeta", "beta") => Self::InverseParkBeta { sin_aligned },
+            _ => unreachable!("transform output pin"),
+        }
+    }
+
+    fn nonlinear(self) -> bool {
+        matches!(
+            self,
+            Self::ParkD { .. }
+                | Self::ParkQ { .. }
+                | Self::InverseParkAlpha { .. }
+                | Self::InverseParkBeta { .. }
+        )
+    }
+
+    fn value(self, input: impl Fn(usize) -> f64, input_count: usize) -> f64 {
+        let root3 = 3.0_f64.sqrt();
+        let zero = || if input_count == 3 { input(2) } else { 0.0 };
+        match self {
+            Self::ClarkeAlpha => (2.0 / 3.0) * (input(0) - 0.5 * input(1) - 0.5 * input(2)),
+            Self::ClarkeBeta => (input(1) - input(2)) / root3,
+            Self::ClarkeZero => (input(0) + input(1) + input(2)) / 3.0,
+            Self::PhaseA => input(0) + zero(),
+            Self::PhaseB => -0.5 * input(0) + (root3 / 2.0) * input(1) + zero(),
+            Self::PhaseC => -0.5 * input(0) - (root3 / 2.0) * input(1) + zero(),
+            // Each output is a normal graph node, including in trial and ISR evaluations.
+            output => {
+                let (sin, cos) = input(2).sin_cos();
+                let (x, y) = (input(0), input(1));
+                match output {
+                    Self::ParkD { sin_aligned: false } | Self::ParkQ { sin_aligned: true } => {
+                        x * cos + y * sin
+                    }
+                    Self::ParkQ { sin_aligned: false } => -x * sin + y * cos,
+                    Self::ParkD { sin_aligned: true } => x * sin - y * cos,
+                    Self::InverseParkBeta { sin_aligned: true } => -x * cos + y * sin,
+                    Self::InverseParkAlpha { sin_aligned: false } => x * cos - y * sin,
+                    Self::InverseParkBeta { sin_aligned: false }
+                    | Self::InverseParkAlpha { sin_aligned: true } => x * sin + y * cos,
+                    _ => unreachable!("Park output"),
+                }
+            }
+        }
+    }
+}
 
 #[derive(Clone)]
 pub(super) enum Equation {
@@ -27,6 +105,7 @@ pub(super) enum Equation {
     Sin,
     Cos,
     Atan2,
+    Transform(TransformOutput),
     Gain(f64),
     Limiter {
         min: f64,
@@ -635,21 +714,41 @@ impl<'a> Control<'a> {
             .enumerate()
             .map(|(index, &(id, _))| (id, index))
             .collect();
-        // Digital PWM outputs follow all part blocks, in part order.
+        // The first transform output occupies the part's slot. Further
+        // outputs and the PWM's solver-owned channels follow the part slots.
+        let mut primary_pins = vec!["out"; parts.len()];
         let mut extra_outputs = BTreeMap::new();
         let mut extras = Vec::new();
-        for &(id, part) in &parts {
-            if part.kind == DIGITAL_PWM_KIND {
+        for (owner, &(id, part)) in parts.iter().enumerate() {
+            let kind = part.kind.as_str();
+            if kind == DIGITAL_PWM_KIND {
+                primary_pins[owner] = "shadow";
                 for name in digital_pwm::OUTPUTS {
                     extra_outputs.insert(format!("{id}.{name}"), parts.len() + extras.len());
-                    extras.push((id, name, part.record.output));
+                    extras.push((owner, name));
+                }
+            } else if CLARKE_KINDS.contains(&kind) || PARK_KINDS.contains(&kind) {
+                let definition = part_definition(kind).expect("transform definition");
+                let mut pins = definition.pins.iter().copied().filter(|&pin| {
+                    definition.pin_kind(pin) == PinKind::SignalOutput
+                        && (pin != "zero" || zero_pin_enabled(&part.parameters))
+                });
+                primary_pins[owner] = pins.next().expect("transform output");
+                for name in pins {
+                    extra_outputs.insert(format!("{id}.{name}"), parts.len() + extras.len());
+                    extras.push((owner, name));
                 }
             }
         }
         let drivers = signal_drivers(document, connections, &indices, &extra_outputs)?;
-        let extra_name = |driver: usize| {
-            let (id, name, _) = extras[driver - parts.len()];
-            format!("{id}.{name}")
+        let extra = |slot: usize| slot.checked_sub(parts.len()).map(|i| extras[i]);
+        let is_digital_output =
+            |slot| extra(slot).is_some_and(|(owner, _)| parts[owner].1.kind == DIGITAL_PWM_KIND);
+        let output_name = |slot| {
+            extra(slot).map_or_else(
+                || (parts[slot].0, primary_pins[slot]),
+                |(owner, pin)| (parts[owner].0, pin),
+            )
         };
         let mut gates = BTreeMap::new();
         let mut gate_inverters = Vec::new();
@@ -671,8 +770,9 @@ impl<'a> Control<'a> {
         for (id, part) in &circuit.parts {
             if part.kind == "variableResistor" {
                 let driver = signal_input(id, "r", "a signal output")?;
-                if driver >= parts.len() {
-                    return Err(gate_consumer_error(id, "r", &extra_name(driver)));
+                if is_digital_output(driver) {
+                    let (source, pin) = output_name(driver);
+                    return Err(gate_consumer_error(id, "r", &format!("{source}.{pin}")));
                 }
                 resistance_inputs.insert(id.as_str(), driver);
                 resistance_consumers.entry(driver).or_insert(id.as_str());
@@ -696,8 +796,8 @@ impl<'a> Control<'a> {
                 inverters.push(driver);
                 driver = signal_input(parts[driver].0, "in", "a signal output")?;
             }
-            let source = if driver >= parts.len() {
-                let (pwm, name, _) = extras[driver - parts.len()];
+            let source = if is_digital_output(driver) {
+                let (pwm, name) = output_name(driver);
                 if !matches!(name, "gateA" | "gateB") {
                     unreachable!("only digital PWM gates are signal outputs");
                 }
@@ -706,8 +806,8 @@ impl<'a> Control<'a> {
                     b: name == "gateB",
                 }
             } else {
-                let (source_id, source) = parts[driver];
-                match source.kind.as_str() {
+                let (source_id, pin) = output_name(driver);
+                match parts[indices[source_id]].1.kind.as_str() {
                     "pwm" | "dutyPwm" => GateSource::Pwm(source_id),
                     "comparator" => GateSource::Comparator { output: driver },
                     _ => {
@@ -715,7 +815,7 @@ impl<'a> Control<'a> {
                             return Err(Error::invalid(
                                 id,
                                 format!(
-                                    "{terminal} requires a PWM or comparator output, got {source_id}.out"
+                                    "{terminal} requires a PWM or comparator output, got {source_id}.{pin}"
                                 ),
                             ));
                         };
@@ -723,7 +823,7 @@ impl<'a> Control<'a> {
                         return Err(Error::invalid(
                             not,
                             format!(
-                                "{not} drives {terminal} but inverts {source_id}.out: a NOT driving \
+                                "{not} drives {terminal} but inverts {source_id}.{pin}: a NOT driving \
                                  a gate requires a PWM, comparator or digital PWM gate output"
                             ),
                         ));
@@ -740,7 +840,7 @@ impl<'a> Control<'a> {
         let mut blocks = Vec::new();
         let mut samplers = Vec::new();
         let mut recorded = Vec::new();
-        for &(id, part) in &parts {
+        for (owner, &(id, part)) in parts.iter().enumerate() {
             let mut inputs = Vec::new();
             for (pin, _, _) in part
                 .pins()
@@ -748,8 +848,9 @@ impl<'a> Control<'a> {
                 .filter(|(_, _, kind)| *kind == PinKind::SignalInput)
             {
                 let driver = signal_input(id, &pin, "a signal output")?;
-                if driver >= parts.len() && part.kind != NOT_KIND {
-                    return Err(gate_consumer_error(id, &pin, &extra_name(driver)));
+                if is_digital_output(driver) && part.kind != NOT_KIND {
+                    let (source, output) = output_name(driver);
+                    return Err(gate_consumer_error(id, &pin, &format!("{source}.{output}")));
                 }
                 inputs.push(driver);
             }
@@ -766,16 +867,15 @@ impl<'a> Control<'a> {
                     boundary_input: None,
                 });
             }
-            let mut equation = Equation::from_part(id, part)?;
-            let name = if let Equation::DigitalPwm { outputs, .. } = &mut equation {
-                *outputs = parts.len()
-                    + extras
-                        .iter()
-                        .position(|&(pwm, _, _)| pwm == id)
-                        .expect("digital PWM outputs");
-                "shadow"
+            let name = primary_pins[owner];
+            let equation = if !matches!(name, "out" | "shadow") {
+                Equation::Transform(TransformOutput::new(part, name))
             } else {
-                "out"
+                let mut equation = Equation::from_part(id, part)?;
+                if let Equation::DigitalPwm { outputs, .. } = &mut equation {
+                    *outputs = extra_outputs[&format!("{id}.{}", digital_pwm::OUTPUTS[0])];
+                }
+                equation
             };
             blocks.push(Block {
                 id,
@@ -787,29 +887,39 @@ impl<'a> Control<'a> {
                 observed: part.record.output,
             });
         }
-        for &(id, name, observed) in &extras {
-            if observed {
+        for &(owner, name) in &extras {
+            let (id, part) = parts[owner];
+            if part.record.output {
                 recorded.push(blocks.len());
             }
+            let (equation, inputs) = if part.kind == DIGITAL_PWM_KIND {
+                (Equation::DigitalOutput, Vec::new())
+            } else {
+                (
+                    Equation::Transform(TransformOutput::new(part, name)),
+                    blocks[owner].inputs.clone(),
+                )
+            };
             blocks.push(Block {
                 id,
                 name,
-                equation: Equation::DigitalOutput,
-                inputs: Vec::new(),
+                equation,
+                inputs,
                 deferred: false,
                 clock: None,
-                observed,
+                observed: part.record.output,
             });
         }
+        let owner_of = |index| extra(index).map_or(index, |(owner, _)| owner);
         let graph: Vec<_> = blocks
             .iter()
-            .zip(&parts)
-            .map(|(block, &(_, part))| {
+            .enumerate()
+            .map(|(index, block)| {
                 // Digital PWM outputs are set by the solver, not evaluated.
-                let inputs = if block.inputs.iter().any(|&driver| driver >= parts.len()) {
+                let inputs = if block.inputs.iter().copied().any(is_digital_output) {
                     &[]
                 } else {
-                    immediate_inputs(part, &block.inputs)
+                    immediate_inputs(parts[owner_of(index)].1, &block.inputs)
                 };
                 (block.id, inputs)
             })
@@ -820,15 +930,14 @@ impl<'a> Control<'a> {
         for &index in &order {
             let driver = blocks[index].inputs.first().copied();
             if matches!(blocks[index].equation, Equation::Not { .. })
-                && driver.is_some_and(|d| d >= parts.len() || digital_nots.contains(&d))
+                && driver.is_some_and(|d| is_digital_output(d) || digital_nots.contains(&d))
             {
                 blocks[index].equation = Equation::Not { digital: true };
                 digital_nots.push(index);
             }
         }
-        let digital_source = |driver: usize| {
-            (driver < parts.len() && digital_nots.contains(&driver)).then(|| parts[driver].0)
-        };
+        let digital_source =
+            |driver: usize| digital_nots.contains(&driver).then(|| blocks[driver].id);
         for (block, &(id, part)) in blocks.iter().zip(&parts) {
             if matches!(block.equation, Equation::Not { .. }) {
                 continue;
@@ -848,10 +957,13 @@ impl<'a> Control<'a> {
                 return Err(digital_not_consumer_error(id, "r", source));
             }
         }
-        let mut timings: Vec<Vec<SampleTiming>> = vec![Vec::new(); parts.len()];
+        let mut timings: Vec<Vec<SampleTiming>> = vec![Vec::new(); blocks.len()];
         for &index in &order {
             let block = &blocks[index];
-            let part = parts[index].1;
+            if matches!(block.equation, Equation::DigitalOutput) {
+                continue;
+            }
+            let part = parts[owner_of(index)].1;
             let timing = resolve_timing(index, block.id, part, &block.inputs, &mut timings)?;
             let deferred = matches!(block.equation, Equation::Sensor(..) | Equation::Sampler)
                 || block.inputs.iter().any(|&driver| blocks[driver].deferred);
@@ -861,7 +973,7 @@ impl<'a> Control<'a> {
                 }
             }
             if part.kind == DIGITAL_PWM_KIND {
-                check_isr_inputs(&blocks, &parts, index)?;
+                check_isr_inputs(&blocks, &parts, &indices, index)?;
                 blocks[index].clock = Some(LocalClock::new(
                     document,
                     &SampleTiming::PwmIsr {
@@ -991,6 +1103,7 @@ impl<'a> Control<'a> {
                 | Equation::Cos
                 | Equation::Atan2
                 | Equation::Limiter { .. } => nonlinear_blocks[index] = true,
+                Equation::Transform(output) => nonlinear_blocks[index] = output.nonlinear(),
                 _ => {}
             }
         }
@@ -1466,6 +1579,7 @@ impl<'a> Control<'a> {
                     | Equation::Sin
                     | Equation::Cos
                     | Equation::Atan2
+                    | Equation::Transform(_)
                     | Equation::Sum(_)
                     | Equation::Gain(_)
                     | Equation::Limiter { .. }
@@ -1595,6 +1709,7 @@ impl<'a> Control<'a> {
                 Equation::Sin => input(0).sin(),
                 Equation::Cos => input(0).cos(),
                 Equation::Atan2 => input(0).atan2(input(1)),
+                Equation::Transform(output) => output.value(input, block.inputs.len()),
                 Equation::Gain(gain) => *gain * input(0),
                 Equation::Limiter { min, max } => input(0).clamp(*min, *max),
                 Equation::Integrator { state, min, max } => {
@@ -1898,6 +2013,7 @@ fn gate_consumer_error(id: &str, pin: &str, source: &str) -> Error {
 fn check_isr_inputs(
     blocks: &[Block<'_>],
     parts: &[(&str, &Part)],
+    indices: &BTreeMap<&str, usize>,
     pwm: usize,
 ) -> Result<(), Error> {
     let id = blocks[pwm].id;
@@ -1907,7 +2023,8 @@ fn check_isr_inputs(
         if std::mem::replace(&mut seen[index], true) {
             continue;
         }
-        let (source, part) = parts[index];
+        let source = blocks[index].id;
+        let part = parts[indices[source]].1;
         let own = match part.sample_timing(source)? {
             Some(SampleTiming::PwmSoc { pwm }) => {
                 pwm == id && matches!(blocks[index].equation, Equation::Sampler)
@@ -1928,6 +2045,7 @@ fn check_isr_inputs(
             | Equation::Sin
             | Equation::Cos
             | Equation::Atan2
+            | Equation::Transform(_)
             | Equation::Not { .. } => true,
             _ => {
                 return Err(Error::invalid(

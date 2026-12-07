@@ -581,7 +581,9 @@ test("the control library, recording and wire styles follow the core layout", as
   assert.deepEqual(control.parts.map(part => [part.type, part.key]), [
     ["pwm", "P"], ["dutyPwm", undefined], ["digitalPwm", undefined], ["voltageSensor", undefined], ["currentSensor", undefined],
     ["constant", undefined], ["step", undefined], ["ramp", undefined], ["sum", undefined], ["multiply", undefined],
-    ["sin", undefined], ["cos", undefined], ["atan2", undefined], ["gain", undefined],
+    ["sin", undefined], ["cos", undefined], ["atan2", undefined],
+    ["abcToAlphaBeta", undefined], ["alphaBetaToAbc", undefined],
+    ["alphaBetaToDq", undefined], ["dqToAlphaBeta", undefined], ["gain", undefined],
     ["sampler", undefined], ["limiter", undefined], ["integrator", undefined], ["pi", undefined], ["transferFunction", undefined], ["carrier", undefined],
     ["comparator", undefined], ["not", undefined],
   ]);
@@ -660,11 +662,46 @@ test("new control and switch types use the same display names in the library and
   const entries = libraryCategories(layout).flatMap(group => group.parts);
   for (const [type, label] of [
     ["sin", "사인 (sin)"], ["cos", "코사인 (cos)"], ["atan2", "아크탄젠트 (atan2)"],
+    ["abcToAlphaBeta", "클라크 변환 (abc → αβ)"], ["alphaBetaToAbc", "역 클라크 변환 (αβ → abc)"],
+    ["alphaBetaToDq", "파크 변환 (αβ → dq)"], ["dqToAlphaBeta", "역 파크 변환 (dq → αβ)"],
     ["multiply", "곱셈"], ["integrator", "적분기"], ["pi", "PI 제어기"], ["transferFunction", "전달함수"], ["dutyPwm", "듀티 입력 PWM"], ["carrier", "캐리어"], ["comparator", "비교기"], ["not", "NOT 게이트"], ["timedSwitch", "시간 스위치"], ["variableResistor", "가변저항"],
   ]) {
     assert.equal(entries.find(part => part.type === type)?.label, label);
     assert.equal(partLabel(type), label);
   }
+});
+
+test("coordinate transform choices and optional terminals follow the core layout", async () => {
+  const initial = await apply(await rc(), [
+    { op: "add", type: "abcToAlphaBeta", grid: [20, 0] },
+    { op: "add", type: "alphaBetaToAbc", grid: [26, 0] },
+    { op: "add", type: "alphaBetaToDq", grid: [20, 6] },
+    { op: "add", type: "dqToAlphaBeta", grid: [26, 6] },
+  ]);
+  const choices = (sheet, id, parameter) => Object.fromEntries(
+    sheet.layout.symbols.find(symbol => symbol.id === id).choices)[parameter];
+  for (const [ids, parameter] of [
+    [["ABC2AB1", "AB2ABC1"], "zeroSequence"],
+    [["AB2DQ1", "DQ2AB1"], "alignment"],
+  ]) {
+    for (const id of ids) {
+      const [label, options] = CHOICES[parameter];
+      assert.ok(label);
+      assert.deepEqual(choices(initial, id, parameter), Object.keys(options));
+      assert.equal(initial.document.parts[id].parameters[parameter], Object.keys(options)[0]);
+    }
+  }
+  assert.equal(initial.layout.pins["ABC2AB1.zero"], undefined);
+  assert.equal(initial.layout.pins["AB2ABC1.zero"], undefined);
+  const enabled = await apply(initial, [
+    { op: "setParameter", id: "ABC2AB1", key: "zeroSequence", value: "on" },
+    { op: "setParameter", id: "AB2ABC1", key: "zeroSequence", value: "on" },
+    { op: "connect", a: "ABC2AB1.zero", b: "AB2ABC1.zero" },
+  ]);
+  assert.equal(enabled.layout.pins["ABC2AB1.zero"].signalDirection, "output");
+  assert.equal(enabled.layout.pins["AB2ABC1.zero"].signalDirection, "input");
+  assert.ok(enabled.layout.segments.some(segment => segment.terminals.includes("ABC2AB1.zero")));
+  assert.deepEqual(enabled.layout.issues, []);
 });
 
 test("a NOT of a continuous signal on a gate fails the run with the core diagnostic", async () => {
@@ -927,7 +964,7 @@ test("a wire end snaps to the nearest terminal within half a grid, ahead of the 
 async function crossingSheet() {
   // The core crossing fixture (layout/tests.rs): horizontal net `a` hops over vertical net `b` at (0,0).
   const opened = await call("inspect", { document: {
-    version: 11,
+    version: 12,
     parts: {
       left: { type: "ground", parameters: {} }, right: { type: "ground", parameters: {} },
       top: { type: "dc", parameters: { voltage_V: 5 } }, bottom: { type: "dc", parameters: { voltage_V: 5 } },

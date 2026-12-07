@@ -19,7 +19,7 @@ ROOT = fixtures.ROOT
 sys.path.insert(0, str(ROOT / "docs/reviews/plecs"))
 METHODS = ("backwardEuler", "trapezoidal")
 REPRESENTATIVE = ("capbridge", "pi", "pfc", "sync")
-CONTROL_ONLY = {"ex-control-signals", "ex-control-signals-labels"}
+CONTROL_ONLY = {"ex-clarke-park", "ex-control-signals", "ex-control-signals-labels"}
 ETA_LIMIT = 1e-12
 TRACE_ENV = "LITZSIM_COMPARE_TRACE"
 

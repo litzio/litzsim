@@ -22,6 +22,9 @@ const COMMANDS: &[(&str, &str, &str)] = &[
         "Apply a UTF-8 JSON batch to a saved circuit. Get REV from inspect.\nUse litzsim apply --schema for the batch schema and examples.\nUse setParameter with soc on sampler or with sampleClock on pi, integrator, step or ramp.
 Set transferFunction numerator, denominator and initialState to number arrays in descending powers of s.
 Add sin or cos with a radian input in and output out. Add atan2 with inputs y, x and output out in radians [-pi, pi].
+Circuit files use version 12. Add abcToAlphaBeta or alphaBetaToAbc for amplitude-invariant Clarke transforms. Set zeroSequence to on to expose zero (default off).
+Add alphaBetaToDq or dqToAlphaBeta with theta in radians. Set alignment to cos for a=d at theta=0 (default) or sin for a=q at theta=0.
+Enable output recording to record each transform terminal as <id>_<pin>.
 A not output drives an nmos g only when its input is a pwm, dutyPwm, comparator or digitalPwm gate output, or such a not.",
     ),
     (
