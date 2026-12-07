@@ -1,4 +1,5 @@
 import { formatSI } from "./parts.js";
+import { restoreTraceColors } from "./plot.js";
 
 // Editor decisions that do not draw anything, kept free of React so `node --test plugin`
 // can check them against real core output.
@@ -931,10 +932,11 @@ export function waveViewSettings(stored) {
         return true;
       }).slice(0, MAX_SIGNALS).map(signal => ({
         name: signal.name, unit: typeof signal.unit === "string" ? signal.unit : "", axis: signal.axis === "right" ? "right" : "left",
+        color: signal.color,
       }));
       const settings = graph.settings && typeof graph.settings === "object" ? graph.settings : {};
       return {
-        signals,
+        signals: restoreTraceColors(signals),
         settings: { major: settings.major !== false, minor: settings.minor === true, left: waveAxis(settings.left), right: waveAxis(settings.right) },
       };
     });
@@ -946,6 +948,7 @@ export function waveViewSettings(stored) {
     view: view && full ? view : null,
     full: view && full ? full : null,
     timeStep: value.timeStep > 0 && Number.isFinite(value.timeStep) ? value.timeStep : null,
+    showEachTimeAxis: value.showEachTimeAxis === true,
     cursorsOn: value.cursorsOn === true && cursor !== null,
     cursor,
   };

@@ -9,8 +9,8 @@ import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { openCircuits, startRequest } from "./host.mjs";
 import {
-  addPlotSignal, applyToAll, autoRange, axisUnits, defaultRun, formatValue, keepSignals, keepView, niceStep, panRange, readTimeAxis, ticks, toggleSignalAxis,
-  plotRanges, resetPlotRanges, tickLabels, timeAxisProblem, zoomAxis, zoomRange,
+  TRACE_COLORS, addPlotSignal, applyToAll, autoRange, axisUnits, defaultRun, formatValue, keepSignals, keepView, niceStep, panRange, readTimeAxis, ticks, toggleSignalAxis,
+  plotRanges, resetPlotRanges, showsTimeAxis, tickLabels, timeAxisProblem, zoomAxis, zoomRange,
 } from "./plot.js";
 import { CATEGORIES, CHOICES, DUTY_UPDATE_LABELS, PARAMETERS, PARTS, RECORDING_LABELS, ROTATE_SHORTCUT, libraryCategories, partLabel, shortcutOf } from "./parts.js";
 import {
@@ -1243,7 +1243,8 @@ test("mixed units default left and manual moves preserve the selected axis", () 
   const reference = addPlotSignal([], "I_REF_out", "1");
   const signals = addPlotSignal(reference, "L1_A", "A");
   assert.deepEqual(signals.map(signal => signal.axis), ["left", "left"]);
-  assert.equal(axisUnits(signals), "1, A");
+  assert.equal(axisUnits(reference), "");
+  assert.equal(axisUnits([...signals, { unit: "" }, { unit: "rad" }]), "A, rad");
 
   const moved = [signals[0], toggleSignalAxis(signals[1])];
   assert.deepEqual(moved.map(signal => signal.axis), ["left", "right"]);
@@ -1251,6 +1252,27 @@ test("mixed units default left and manual moves preserve the selected axis", () 
   assert.equal(addPlotSignal(moved, "L1_A", "A"), moved);
   const added = addPlotSignal(moved, "VM1_V", "V");
   assert.deepEqual(added.map(signal => signal.axis), ["left", "right", "left"]);
+});
+
+test("trace colors stay assigned as signals are added, removed and reordered by a new run", () => {
+  const signals = TRACE_COLORS.reduce((placed, _, index) => addPlotSignal(placed, `signal ${index}`, "V"), []);
+  assert.deepEqual(signals.map(signal => signal.color), TRACE_COLORS);
+  const overflow = addPlotSignal(signals, "overflow", "V");
+  assert.deepEqual(overflow.slice(0, signals.length), signals);
+  assert.equal(overflow.at(-1).color, TRACE_COLORS[0]);
+
+  const remaining = signals.slice(1);
+  const replaced = addPlotSignal(remaining, "new signal", "A");
+  assert.deepEqual(replaced.slice(0, remaining.length), remaining);
+  assert.equal(replaced.at(-1).color, signals[0].color);
+  const [newRun] = keepSignals([{ signals: replaced }], [...remaining].reverse());
+  assert.deepEqual(newRun.signals, remaining);
+});
+
+test("a shared time axis is shown on the last graph, including a single graph", () => {
+  assert.equal(showsTimeAxis(0, 1, false), true);
+  assert.deepEqual([0, 1, 2].map(index => showsTimeAxis(index, 3, false)), [false, false, true]);
+  assert.deepEqual([0, 1, 2].map(index => showsTimeAxis(index, 3, true)), [true, true, true]);
 });
 
 test("applying settings to all graphs copies grids and automatic choices, and typed ranges only to the same signals", () => {
@@ -2195,26 +2217,27 @@ test("a waveform file is read by the same core view and measurement as the run i
 
 test("the waveform view is remembered across mounts, sanitized, and a late reply does not rearrange a window in use", async () => {
   const axis = { auto: true, min: null, max: null, step: null };
-  const empty = { graphs: [], view: null, full: null, timeStep: null, cursorsOn: false, cursor: null };
+  const empty = { graphs: [], view: null, full: null, timeStep: null, showEachTimeAxis: false, cursorsOn: false, cursor: null };
   assert.deepEqual(waveViewSettings(undefined), empty);
   assert.deepEqual(waveViewSettings("broken"), empty);
-  assert.deepEqual(waveViewSettings({ graphs: "x", view: [1, 0], full: [0, 1], timeStep: -1, cursorsOn: true }), empty);
+  assert.deepEqual(waveViewSettings({ graphs: "x", view: [1, 0], full: [0, 1], timeStep: -1, showEachTimeAxis: "true", cursorsOn: true }), empty);
   const stored = waveViewSettings({
     graphs: [
       { id: 9, signals: [{ name: "VC_V", unit: "V", axis: "right", color: "red" }, { name: "VC_V" }, { name: 3 }, null],
         settings: { major: false, minor: true, left: { auto: false, min: 0, max: 5, step: 1 }, right: { auto: false, min: 5, max: 5 } } },
       null,
-      { signals: [{ name: "L1_A", unit: "A" }] },
+      { signals: [{ name: "L1_A", unit: "A" }, { name: "VREF", unit: "V", color: TRACE_COLORS[0] }] },
     ],
-    view: [0.001, 0.002], full: [0, 0.01], timeStep: 0.0005, cursorsOn: true, cursor: [0.0012, 0.0018],
+    view: [0.001, 0.002], full: [0, 0.01], timeStep: 0.0005, showEachTimeAxis: true, cursorsOn: true, cursor: [0.0012, 0.0018],
   });
   assert.deepEqual(stored, {
     graphs: [
-      { signals: [{ name: "VC_V", unit: "V", axis: "right" }],
+      { signals: [{ name: "VC_V", unit: "V", axis: "right", color: TRACE_COLORS[0] }],
         settings: { major: false, minor: true, left: { auto: false, min: 0, max: 5, step: 1 }, right: axis } },
-      { signals: [{ name: "L1_A", unit: "A", axis: "left" }], settings: { major: true, minor: false, left: axis, right: axis } },
+      { signals: [{ name: "L1_A", unit: "A", axis: "left", color: TRACE_COLORS[1] },
+        { name: "VREF", unit: "V", axis: "left", color: TRACE_COLORS[0] }], settings: { major: true, minor: false, left: axis, right: axis } },
     ],
-    view: [0.001, 0.002], full: [0, 0.01], timeStep: 0.0005, cursorsOn: true, cursor: [0.0012, 0.0018],
+    view: [0.001, 0.002], full: [0, 0.01], timeStep: 0.0005, showEachTimeAxis: true, cursorsOn: true, cursor: [0.0012, 0.0018],
   });
   assert.equal(waveViewSettings({ graphs: Array.from({ length: 40 }, () => ({})) }).graphs.length, 16);
 
