@@ -1737,7 +1737,7 @@ fn examples_accept_only_localized_or_sign_checked_endpoints() {
         }
         ran += 1;
     }
-    assert_eq!(ran, 24);
+    assert_eq!(ran, 25);
     assert!(bundled.is_empty(), "missing catalog files: {bundled:?}");
 }
 
