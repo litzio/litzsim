@@ -780,9 +780,19 @@ test("properties request a preview for the selected source using the current doc
   const after = await call("sourcePreview", sourcePreviewRequest(changed.document, "RAMP1"));
   assert.notDeepEqual(before.points, after.points);
   assert.deepEqual(after.events, [{ kind: "rampEnd", time: 0.5 }]);
-  const invalid = await apply(changed, [{ op: "setParameter", id: "RAMP1", key: "slope_per_s", value: -8 }]);
-  const rejected = await send("sourcePreview", sourcePreviewRequest(invalid.document, "RAMP1"));
-  assert.equal(rejected.error.message, "Ramp slope must point toward finalValue");
+  const invalidEdit = await send("apply", {
+    document: changed.document,
+    expectedRevision: changed.revision,
+    ops: [{ op: "setParameter", id: "RAMP1", key: "slope_per_s", value: -8 }],
+  });
+  assert.equal(invalidEdit.ok, false);
+  assert.equal(invalidEdit.error.message, "Ramp slope must point toward finalValue");
+
+  const invalidDocument = structuredClone(changed.document);
+  invalidDocument.parts.RAMP1.parameters.slope_per_s = -8;
+  const invalidPreview = await send("sourcePreview", sourcePreviewRequest(invalidDocument, "RAMP1"));
+  assert.equal(invalidPreview.ok, false);
+  assert.equal(invalidPreview.error.message, "Ramp slope must point toward finalValue");
 });
 
 test("a new circuit with only a changed simulation setting is unsaved", async () => {

@@ -207,8 +207,10 @@ fn run(path: &Path, out: &Path, audit_enabled: bool) -> Result<Value, Value> {
     let opened = circuit::open(path).map_err(core_error)?;
     let start_cycles = litzsim_core::solver::thread_cycles();
     let (wave, warnings, integration_step, audit) =
-        litzsim_core::solver::simulate_with_audit(&opened.document, audit_enabled, |_| false)
-            .map_err(core_error)?;
+        litzsim_core::solver::simulate_with_audit(opened.document.numeric(), audit_enabled, |_| {
+            false
+        })
+        .map_err(core_error)?;
     let solver_thread_cycles =
         start_cycles.and_then(|start| litzsim_core::solver::thread_cycles()?.checked_sub(start));
     waves::write(out, &wave)
@@ -459,7 +461,7 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
                 }
             };
             let preview = litzsim_core::solver::source_preview(
-                &document,
+                document.numeric(),
                 required(request.part_id, "partId")?,
             )
             .map_err(core_error)?;

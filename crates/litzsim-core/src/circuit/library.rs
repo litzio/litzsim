@@ -377,3 +377,123 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
         },
     })
 }
+
+/// Check local constraints on the numeric slots before inspecting connectivity
+/// or building solver equations. Optional ESR values use the library defaults.
+pub(super) fn validate_numeric_domains(id: &str, part: &super::Part) -> Result<(), super::Error> {
+    let number = |key: &str| part.parameters[key].as_f64().expect("validated parameter");
+    let domain = |key: &str, message: String| super::Error::parameter_domain(id, key, message);
+    let definition = part_definition(&part.kind).expect("validated part");
+    if let Some((key, _)) = definition.series_resistance()
+        && part
+            .parameters
+            .get(key)
+            .and_then(serde_json::Value::as_f64)
+            .is_some_and(|value| value < 0.0)
+    {
+        return Err(domain(key, format!("{key} must be nonnegative")));
+    }
+    let positive = match part.kind.as_str() {
+        "resistor" => Some("resistance_ohm"),
+        "capacitor" => Some("capacitance_F"),
+        "inductor" => Some("inductance_H"),
+        TRANSFORMER_KIND => Some(TURNS_RATIO),
+        "pwm" | "dutyPwm" => Some("frequency_Hz"),
+        _ => None,
+    };
+    if let Some(key) = positive
+        && number(key) <= 0.0
+    {
+        return Err(domain(key, format!("{key} must be positive")));
+    }
+    let nonnegative = match part.kind.as_str() {
+        "timedSwitch" => Some("switchTime_s"),
+        "step" => Some("stepTime_s"),
+        "ramp" => Some("startTime_s"),
+        _ => None,
+    };
+    if let Some(key) = nonnegative
+        && number(key) < 0.0
+    {
+        return Err(domain(key, format!("{key} must be nonnegative")));
+    }
+    let violation = match part.kind.as_str() {
+        "timedSwitch" if !matches!(number("initiallyClosed"), 0.0 | 1.0) => {
+            Some(("initiallyClosed", "initiallyClosed must be 0 or 1".into()))
+        }
+        "pwm" if !(0.0 < number("duty") && number("duty") < 1.0) => {
+            Some(("duty", "PWM duty must be in (0, 1)".into()))
+        }
+        "ramp"
+            if number("finalValue") != 0.0
+                && (number("slope_per_s") == 0.0
+                    || number("slope_per_s").signum() != number("finalValue").signum()) =>
+        {
+            Some((
+                "slope_per_s",
+                "Ramp slope must point toward finalValue".into(),
+            ))
+        }
+        "limiter" | "integrator" | "pi" if number("min") > number("max") => {
+            let name = match part.kind.as_str() {
+                "limiter" => "Limiter",
+                "integrator" => "Integrator",
+                _ => "PI",
+            };
+            Some(("min", format!("{name} min must not exceed max")))
+        }
+        "carrier" if !matches!(number("waveform"), 0.0 | 1.0) => Some((
+            "waveform",
+            "waveform must be 0 (triangle) or 1 (rising sawtooth)".into(),
+        )),
+        "carrier" => ["frequency_Hz", "amplitude_pp", "phase"]
+            .into_iter()
+            .find(|key| match *key {
+                "phase" => !(0.0..1.0).contains(&number(key)),
+                _ => number(key) <= 0.0,
+            })
+            .map(|key| {
+                (
+                    key,
+                    "Carrier requires positive frequency_Hz and amplitude_pp, and phase in [0, 1)"
+                        .into(),
+                )
+            }),
+        DIGITAL_PWM_KIND => {
+            let frequency = number("frequency_Hz");
+            let period = 1.0 / frequency;
+            if frequency <= 0.0 || !period.is_finite() {
+                Some((
+                    "frequency_Hz",
+                    "PWM frequency must have a positive, finite period".into(),
+                ))
+            } else if !(0.0..period).contains(&number("isrDelay_s")) {
+                Some((
+                    "isrDelay_s",
+                    format!(
+                        "isrDelay_s must be in [0, {period} s), got {} s",
+                        number("isrDelay_s")
+                    ),
+                ))
+            } else if !(0.0..period / 2.0).contains(&number("deadTime_s")) {
+                Some((
+                    "deadTime_s",
+                    format!(
+                        "deadTime_s must be in [0, {} s), got {} s",
+                        period / 2.0,
+                        number("deadTime_s")
+                    ),
+                ))
+            } else if !(0.0..=1.0).contains(&number("initialDuty")) {
+                Some(("initialDuty", "initialDuty must be in [0, 1]".into()))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    match violation {
+        Some((key, message)) => Err(domain(key, message)),
+        None => Ok(()),
+    }
+}

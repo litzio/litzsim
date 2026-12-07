@@ -121,6 +121,7 @@ impl IntegrationStep {
 }
 
 pub fn integration_step(document: &Document) -> Result<IntegrationStep, Error> {
+    let document = document.numeric();
     let connections = document.circuit().connections();
     let probes = signal_probes(document, &connections);
     let control = Control::compile(document, &connections, &probes)?;
@@ -132,6 +133,7 @@ pub fn integration_step(document: &Document) -> Result<IntegrationStep, Error> {
 
 /// Inspect simple voltage-source charging paths before a background run.
 pub fn warnings(document: &Document) -> Vec<Warning> {
+    let document = document.numeric();
     let connections = document.circuit().connections();
     let probes = signal_probes(document, &connections);
     let assembled = Control::compile(document, &connections, &probes).and_then(|control| {
@@ -187,7 +189,7 @@ pub fn simulate_with_audit(
     should_stop: impl FnMut(f64) -> bool,
 ) -> Result<(Waveform, Vec<Warning>, IntegrationStep, Option<Audit>), Error> {
     simulate_kernel(
-        document,
+        document.numeric(),
         document.circuit().simulation.integration_method,
         audit_enabled,
         should_stop,
@@ -207,7 +209,7 @@ pub fn simulate_for_method(
     audit_enabled: bool,
     should_stop: impl FnMut(f64) -> bool,
 ) -> Result<(Waveform, Vec<Warning>, IntegrationStep, Option<Audit>), Error> {
-    simulate_kernel(document, method, audit_enabled, should_stop)
+    simulate_kernel(document.numeric(), method, audit_enabled, should_stop)
 }
 
 fn simulate_kernel(
@@ -1833,6 +1835,7 @@ fn signal_probes<'a>(
 
 /// Reject ground-referenced probes before a background run is admitted.
 pub fn validate_probe_reference(document: &Document) -> Result<(), Error> {
+    let document = document.numeric();
     check_probe_reference(
         document,
         &signal_probes(document, &document.circuit().connections()),

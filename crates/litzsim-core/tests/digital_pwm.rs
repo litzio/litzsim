@@ -67,7 +67,7 @@ impl Timer {
 /// reaches the duty through a SOC sampler of the same PWM.
 fn leg(timer: Timer, command: Value, step: f64, stop: f64) -> Value {
     json!({
-        "version": 13,
+        "version": 14,
         "simulation": {"timeStep_s": step, "stopTime_s": stop},
         "layout": {},
         "parts": {
@@ -585,8 +585,8 @@ fn diagnostics_name_the_part_and_rule() {
     for (value, target, message) in [
         (
             parameter("frequency_Hz", json!(0)),
-            "ZOH",
-            "DPWM1 must have a positive, finite PWM frequency",
+            "DPWM1",
+            "must have a positive, finite PWM frequency",
         ),
         (
             parameter("isrDelay_s", json!(T)),
@@ -870,7 +870,7 @@ fn example_saves_and_reopens_identically() {
     assert_eq!(reopened, document);
     assert_eq!(reopened.to_bytes(), saved);
     let text = std::str::from_utf8(&saved).unwrap();
-    let older = text.replacen("\"version\": 13", "\"version\": 11", 1);
+    let older = text.replacen("\"version\": 14", "\"version\": 11", 1);
     let error = Document::from_bytes(older.as_bytes()).unwrap_err();
     assert_eq!(error.target_id.as_deref(), Some("version"));
     assert!(error.message.contains("unsupported circuit version: 11"));

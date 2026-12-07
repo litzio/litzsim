@@ -1,7 +1,6 @@
 use super::{
     Circuit, Document, Error, IntegrationMethod, Mirror, Part, Placement, RecordQuantity, Sum,
-    TRANSFER_FUNCTION_KIND, TransferFunction, choice_parameter, numeric_parameter, part_definition,
-    sum, transfer,
+    TRANSFER_FUNCTION_KIND, choice_parameter, numeric_parameter, part_definition, sum, transfer,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -338,6 +337,8 @@ pub fn apply(
                 let cuts = std::iter::once((index, op)).chain(std::iter::from_fn(|| {
                     remaining.next_if(|(_, op)| matches!(op, Operation::RemoveBranch { .. }))
                 }));
+                next.refresh_projection()
+                    .map_err(|error| operation_failed(error, index))?;
                 remove_branches(&mut next, cuts)?;
                 continue;
             }
@@ -346,7 +347,9 @@ pub fn apply(
                 terminals,
                 from,
                 to,
-            } => insert_in_branch(&mut next, kind, terminals, *from, *to),
+            } => next
+                .refresh_projection()
+                .and_then(|()| insert_in_branch(&mut next, kind, terminals, *from, *to)),
             Operation::Rename { id, new_id } => next.0.rename(id, new_id).map(|()| {
                 if let Some(origin) = origins.remove(id.as_str()) {
                     origins.insert(new_id, origin);
@@ -365,6 +368,17 @@ pub fn apply(
         };
         result.map_err(|error| operation_failed(error, index))?;
     }
+    next.refresh_projection()
+        .and_then(|()| next.numeric().0.validate())
+        .map_err(|error| {
+            let operation = ops.iter().rposition(|op| {
+                matches!(op, Operation::SetParameter { id, .. } if Some(id) == error.target_id.as_ref())
+            });
+            match operation {
+                Some(index) => operation_failed(error, index),
+                None => error,
+            }
+        })?;
     let mut receipt = receipt(document, &next, before, &origins);
     receipt.notices = notices;
     Ok(EditResult {
@@ -550,7 +564,8 @@ impl Circuit {
                     return Ok(None);
                 }
                 if part.kind == TRANSFER_FUNCTION_KIND {
-                    let (revised, notice) = transfer_parameter(id, part, key, value)?;
+                    let (revised, notice) =
+                        transfer_parameter(id, part, key, value, &self.variables)?;
                     self.parts.insert(id.clone(), revised);
                     return Ok(notice.map(|message| (id.clone(), message)));
                 }
@@ -603,8 +618,14 @@ impl Circuit {
                         }
                     }
                     value.clone()
+                } else if value.is_string()
+                    && part_definition(&part.kind).is_some_and(|definition| {
+                        definition.defaults.iter().any(|(name, _)| name == key)
+                    })
+                {
+                    value.clone()
                 } else {
-                    numeric_parameter(id, &part.kind, key, value)?.into()
+                    numeric_parameter(id, key, value)?.into()
                 };
                 self.parts
                     .get_mut(id)
@@ -772,7 +793,7 @@ impl Circuit {
             self.nets.insert(net_id, pins);
         }
         // Check the complete topology, including connections through existing labels.
-        self.validate()?;
+        self.resolve()?.as_ref().unwrap_or(self).validate()?;
         for id in ids.values() {
             self.layout
                 .get_mut(id)
@@ -917,13 +938,23 @@ fn transfer_parameter(
     part: &Part,
     key: &str,
     value: &Value,
+    variables: &BTreeMap<String, Value>,
 ) -> Result<(Part, Option<String>), Error> {
     let definition = part_definition(&part.kind).expect("validated part");
     let Some(&(_, default)) = definition.arrays.iter().find(|(name, _)| *name == key) else {
         return Err(Error::invalid(id, format!("unknown parameter: {key}")));
     };
     let mut revised = part.clone();
-    match transfer::edited_numbers(id, key, value)? {
+    let edited = if key != transfer::INITIAL_STATE
+        && value
+            .as_array()
+            .is_some_and(|items| items.iter().any(Value::is_string))
+    {
+        Some(value.clone())
+    } else {
+        transfer::edited_numbers(id, key, value)?
+    };
+    match edited {
         Some(numbers) => revised.parameters.insert(key.into(), numbers),
         None if default.is_empty() => revised.parameters.remove(key),
         None => {
@@ -947,7 +978,7 @@ fn transfer_parameter(
             "initialState cleared: it had {length} values and the denominator now has order {order}"
         ));
     }
-    TransferFunction::read(id, &revised.parameters)?;
+    super::variables::validate_transfer(id, &revised.parameters, variables)?;
     Ok((revised, notice))
 }
 

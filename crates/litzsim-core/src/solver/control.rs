@@ -178,12 +178,6 @@ impl Equation {
                 if start < 0.0 {
                     return Err(Error::invalid(id, "startTime_s must be nonnegative"));
                 }
-                if final_value != 0.0 && (slope == 0.0 || slope.signum() != final_value.signum()) {
-                    return Err(Error::invalid(
-                        id,
-                        "Ramp slope must point toward finalValue",
-                    ));
-                }
                 Self::Ramp {
                     start,
                     slope,

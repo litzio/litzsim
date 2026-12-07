@@ -1,11 +1,13 @@
 mod connections;
 mod edit;
+mod expression;
 mod file;
 mod library;
 mod sum;
 #[cfg(test)]
 mod tests;
 mod transfer;
+mod variables;
 
 pub(crate) use connections::Connections;
 pub use connections::LabelWarning;
@@ -28,26 +30,19 @@ use serde::de::{Error as _, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::fmt;
 use std::{borrow::Cow, collections::BTreeMap};
+use std::{fmt, sync::Arc};
 
 pub(crate) use library::{
     DIGITAL_PWM_KIND, NOT_KIND, TRANSFER_FUNCTION_KIND, TRANSFORMER_KIND, TRANSFORMER_PINS,
     TURNS_RATIO,
 };
 
-fn numeric_parameter(id: &str, kind: &str, key: &str, value: &Value) -> Result<f64, Error> {
-    let number = value
-        .as_f64()
-        .filter(|n| n.is_finite())
-        .ok_or_else(|| Error::invalid(id, format!("invalid value for parameter: {key}")))?;
-    if kind == TRANSFORMER_KIND && key == TURNS_RATIO && number <= 0.0 {
-        return Err(Error::invalid(
-            id,
-            "Ideal transformer turnsRatio must be positive",
-        ));
-    }
-    Ok(number)
+fn numeric_parameter(id: &str, key: &str, value: &Value) -> Result<f64, Error> {
+    value.as_f64().filter(|n| n.is_finite()).ok_or_else(|| {
+        Error::invalid(id, format!("invalid value for parameter: {key}"))
+            .at("syntax", variables::parameter_path(id, key))
+    })
 }
 
 /// A text parameter from the part's allowed values. None if `key` is not one.
@@ -71,8 +66,8 @@ fn choice_parameter<'a>(
     }
 }
 
-const FILE_VERSION: i32 = 13;
-const PREVIOUS_FILE_VERSION: i32 = 12;
+const FILE_VERSION: i32 = 14;
+const PREVIOUS_FILE_VERSION: i32 = 13;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -90,6 +85,12 @@ pub struct Error {
     pub expected: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub actual: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chain: Option<Vec<String>>,
 }
 
 impl Error {
@@ -102,7 +103,20 @@ impl Error {
             operation: None,
             expected: None,
             actual: None,
+            reason: None,
+            path: None,
+            chain: None,
         }
+    }
+
+    pub(crate) fn parameter_domain(target: &str, key: &str, message: impl Into<String>) -> Self {
+        Self::invalid(target, message).at("domain", variables::parameter_path(target, key))
+    }
+
+    fn at(mut self, reason: &'static str, path: String) -> Self {
+        self.reason = Some(reason);
+        self.path = Some(path);
+        self
     }
 
     pub(crate) fn with_hint(mut self, hint: &'static str) -> Self {
@@ -140,13 +154,19 @@ impl std::error::Error for Error {}
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(transparent)]
-pub struct Document(Circuit);
+pub struct Document(Circuit, #[serde(skip)] Option<Arc<Document>>);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Circuit {
     #[serde(deserialize_with = "integer")]
     version: i32,
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "unique_map"
+    )]
+    variables: BTreeMap<String, Value>,
     #[serde(deserialize_with = "unique_map")]
     pub(crate) parts: BTreeMap<String, Part>,
     #[serde(deserialize_with = "unique_map")]
@@ -612,7 +632,7 @@ pub(crate) struct LayoutPart<'a> {
 
 impl Document {
     pub(crate) fn layout_parts(&self) -> impl Iterator<Item = LayoutPart<'_>> {
-        self.0.parts.iter().map(|(id, part)| LayoutPart {
+        self.numeric().0.parts.iter().map(|(id, part)| LayoutPart {
             id,
             kind: &part.kind,
             parameters: &part.parameters,
@@ -631,20 +651,24 @@ impl Document {
     }
 
     pub fn new() -> Self {
-        Self(Circuit {
-            version: FILE_VERSION,
-            parts: BTreeMap::new(),
-            nets: BTreeMap::new(),
-            layout: BTreeMap::new(),
-            bends: None,
-            simulation: Simulation {
-                time_step_s: 1e-6,
-                stop_time_s: 0.001,
-                output_step_s: None,
-                integration_method: IntegrationMethod::default(),
-                model: None,
+        Self(
+            Circuit {
+                version: FILE_VERSION,
+                variables: BTreeMap::new(),
+                parts: BTreeMap::new(),
+                nets: BTreeMap::new(),
+                layout: BTreeMap::new(),
+                bends: None,
+                simulation: Simulation {
+                    time_step_s: 1e-6,
+                    stop_time_s: 0.001,
+                    output_step_s: None,
+                    integration_method: IntegrationMethod::default(),
+                    model: None,
+                },
             },
-        })
+            None,
+        )
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
@@ -655,6 +679,7 @@ impl Document {
         #[derive(Deserialize)]
         struct FileVersion {
             version: i32,
+            variables: Option<serde::de::IgnoredAny>,
         }
         let version: FileVersion = serde_json::from_slice(bytes)
             .map_err(|error| Error::new("invalidCircuit", error.to_string()))?;
@@ -666,6 +691,14 @@ impl Document {
         }
         let mut circuit: Circuit = serde_json::from_slice(bytes)
             .map_err(|error| Error::new("invalidCircuit", error.to_string()))?;
+        if version.version == PREVIOUS_FILE_VERSION
+            && (version.variables.is_some() || circuit.contains_formulas())
+        {
+            return Err(Error::invalid(
+                "version",
+                "Variables and formulas require circuit version 14",
+            ));
+        }
         circuit.version = FILE_VERSION;
         let mut has_legacy_sum = false;
         for (id, part) in &mut circuit.parts {
@@ -673,7 +706,17 @@ impl Document {
                 has_legacy_sum |= Sum::migrate_legacy(id, &mut part.parameters)?;
             }
         }
-        circuit.validate()?;
+        // Validate types before normalizing defaults or coercing any numbers.
+        let mut projection = circuit.resolve()?;
+        projection.as_ref().unwrap_or(&circuit).validate()?;
+        if let Some(numeric) = &mut projection {
+            for position in numeric.layout.values_mut() {
+                position.normalize_orientation();
+            }
+            for part in numeric.parts.values_mut() {
+                part.normalize_parameters();
+            }
+        }
         let mut has_explicit_resistance_defaults = false;
         for position in circuit.layout.values_mut() {
             position.normalize_orientation();
@@ -684,10 +727,27 @@ impl Document {
         }
         // An unchanged legacy document keeps its entire original snapshot.
         Ok((
-            Self(circuit),
+            Self(
+                circuit,
+                projection.map(|numeric| Arc::new(Self(numeric, None))),
+            ),
             version.version != FILE_VERSION
                 || (has_explicit_resistance_defaults && !has_legacy_sum),
         ))
+    }
+
+    /// The validated numeric circuit used during simulation. Numeric source
+    /// documents can be passed through directly.
+    pub fn numeric(&self) -> &Self {
+        self.1.as_deref().unwrap_or(self)
+    }
+
+    fn refresh_projection(&mut self) -> Result<(), Error> {
+        self.1 = self
+            .0
+            .resolve()?
+            .map(|numeric| Arc::new(Self(numeric, None)));
+        Ok(())
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
@@ -860,7 +920,7 @@ impl Circuit {
                 if !definition.defaults.iter().any(|(name, _)| name == key) {
                     return Err(Error::invalid(id, format!("unknown parameter: {key}")));
                 }
-                numeric_parameter(id, &part.kind, key, value)?;
+                numeric_parameter(id, key, value)?;
             }
             let optional = definition.series_resistance().map(|(key, _)| key);
             for key in definition.defaults.iter().map(|(key, _)| key).chain(
@@ -875,6 +935,9 @@ impl Circuit {
                     return Err(Error::invalid(id, format!("missing parameter: {key}")));
                 }
             }
+        }
+        for (id, part) in &self.parts {
+            library::validate_numeric_domains(id, part)?;
         }
         let mut connected = std::collections::BTreeSet::new();
         for (id, pins) in &self.nets {
@@ -962,16 +1025,19 @@ impl Circuit {
                     },
                 )
             })?;
-        let frequency = part
-            .parameters
-            .get("frequency_Hz")
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0);
+        let frequency = part.parameters.get("frequency_Hz");
+        // Editing can reference an unresolved PWM. Final validation checks its
+        // frequency on the numeric projection of the whole circuit.
+        if frequency.is_some_and(Value::is_string) {
+            return Ok(());
+        }
+        let frequency = frequency.and_then(Value::as_f64).unwrap_or(0.0);
         if frequency <= 0.0 || !(1.0 / frequency).is_finite() || 1.0 / frequency == 0.0 {
             return Err(Error::invalid(
-                target,
+                pwm,
                 format!("{pwm} must have a positive, finite PWM frequency and period"),
-            ));
+            )
+            .at("domain", variables::parameter_path(pwm, "frequency_Hz")));
         }
         Ok(())
     }

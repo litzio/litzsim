@@ -255,7 +255,7 @@ struct Obstacle<'a> {
 pub fn layout(document: &Document) -> Result<Layout<'_>, Error> {
     let mut connections = document.circuit().connections();
     let signal_nets = connections.signal_nets().collect();
-    let inherited_clocks = inherited_clocks(document, &connections).unwrap_or_default();
+    let inherited_clocks = inherited_clocks(document.numeric(), &connections).unwrap_or_default();
     let label_counts = std::mem::take(&mut connections.label_counts);
     let inspection = document.inspect_with_connections(connections);
     let (control_kinds, power_switch_kinds) = symbols::library_kinds();
@@ -282,7 +282,7 @@ pub fn layout(document: &Document) -> Result<Layout<'_>, Error> {
         let id = part.id;
         let connected = |pin: &str| inspection.pin_nets[&format!("{id}.{pin}")].is_some();
         let (mut symbol, labels) = symbols::geometry(part, measurement, connected);
-        symbol.clock = document.circuit().clock_choices(id);
+        symbol.clock = document.numeric().circuit().clock_choices(id);
         for (pin, _, kind) in document.circuit().parts[symbol.id].pins() {
             let id = format!("{}.{pin}", symbol.id);
             let at = scene(inspection.pin_positions[&id]);
