@@ -228,6 +228,28 @@ pub fn operation_schema() -> Value {
                 value: serde_json::json!([1, 0, 98696.044]),
             },
         ],
+        [
+            Operation::Add {
+                kind: "sin".into(),
+                grid: Some([3, 3]),
+            },
+            Operation::Add {
+                kind: "cos".into(),
+                grid: Some([3, 7]),
+            },
+            Operation::Add {
+                kind: "atan2".into(),
+                grid: Some([8, 5]),
+            },
+            Operation::Connect {
+                a: "SIN1.out".into(),
+                b: "ATAN21.y".into(),
+            },
+            Operation::Connect {
+                a: "COS1.out".into(),
+                b: "ATAN21.x".into(),
+            },
+        ],
         // Drive the low-side switch with the inverted high-side PWM.
         [
             Operation::Add {

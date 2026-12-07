@@ -70,7 +70,7 @@ fn choice_parameter<'a>(
     }
 }
 
-const FILE_VERSION: i32 = 10;
+const FILE_VERSION: i32 = 11;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]

@@ -183,6 +183,7 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
             ],
         ),
         "multiply" => (&["a", "b", "out"], &[]),
+        "atan2" => (&["y", "x", "out"], &[]),
         "sum" => (&["out"], &[]),
         "sampler" => (&["in", "out"], &[]),
         "gain" => (&["in", "out"], &[("gain", 1.0)]),
@@ -202,7 +203,7 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
             ],
         ),
         TRANSFER_FUNCTION_KIND => (&["in", "out"], &[]),
-        NOT_KIND => (&["in", "out"], &[]),
+        NOT_KIND | "sin" | "cos" => (&["in", "out"], &[]),
         _ => return None,
     };
     let measurement = match kind {
@@ -239,12 +240,14 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
         | "integrator"
         | "pi"
         | TRANSFER_FUNCTION_KIND
-        | NOT_KIND => &[[-1, 0], [1, 0]],
+        | NOT_KIND
+        | "sin"
+        | "cos" => &[[-1, 0], [1, 0]],
         "pwm" => &[[1, 0]],
         "dutyPwm" => &[[1, 0], [-1, 0]],
         DIGITAL_PWM_KIND => &[[-1, 0], [1, -1], [1, 1]],
         "carrier" => &[[1, 0]],
-        "comparator" | "multiply" => &[[-1, -1], [-1, 1], [1, 0]],
+        "comparator" | "multiply" | "atan2" => &[[-1, -1], [-1, 1], [1, 0]],
         _ => &[[0, -1], [0, 1]],
     };
     let id_prefix = match kind {
@@ -273,6 +276,9 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
         "sum" => "SUM",
         "sampler" => "ZOH",
         "multiply" => "MUL",
+        "sin" => "SIN",
+        "cos" => "COS",
+        "atan2" => "ATAN2",
         "gain" => "GAIN",
         "limiter" => "LIM",
         "integrator" => "INT",
@@ -324,11 +330,13 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
             | "integrator"
             | "pi"
             | TRANSFER_FUNCTION_KIND
-            | NOT_KIND => &[SignalInput, SignalOutput],
+            | NOT_KIND
+            | "sin"
+            | "cos" => &[SignalInput, SignalOutput],
             "pwm" | "carrier" => &[SignalOutput],
             "dutyPwm" => &[SignalOutput, SignalInput],
             DIGITAL_PWM_KIND => &[SignalInput, SignalOutput, SignalOutput],
-            "comparator" | "multiply" => &[SignalInput, SignalInput, SignalOutput],
+            "comparator" | "multiply" | "atan2" => &[SignalInput, SignalInput, SignalOutput],
             "nmos" => &[Electrical, SignalInput, Electrical],
             "variableResistor" => &[Electrical, Electrical, SignalInput],
             _ => &[],

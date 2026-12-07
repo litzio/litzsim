@@ -24,6 +24,9 @@ pub(super) enum Equation {
     },
     Sum(Vec<f64>),
     Multiply,
+    Sin,
+    Cos,
+    Atan2,
     Gain(f64),
     Limiter {
         min: f64,
@@ -110,6 +113,9 @@ impl Equation {
             }
             "sum" => Self::Sum(part.sum().expect("validated sum").signs().collect()),
             "multiply" => Self::Multiply,
+            "sin" => Self::Sin,
+            "cos" => Self::Cos,
+            "atan2" => Self::Atan2,
             "gain" => Self::Gain(param("gain")),
             "limiter" | "integrator" | "pi" => {
                 let (min, max) = (param("min"), param("max"));
@@ -981,6 +987,9 @@ impl<'a> Control<'a> {
                 | Equation::Pi { .. }
                 | Equation::TransferFunction(_)
                 | Equation::Multiply
+                | Equation::Sin
+                | Equation::Cos
+                | Equation::Atan2
                 | Equation::Limiter { .. } => nonlinear_blocks[index] = true,
                 _ => {}
             }
@@ -1454,6 +1463,9 @@ impl<'a> Control<'a> {
             let passthrough = matches!(
                 block.equation,
                 Equation::Multiply
+                    | Equation::Sin
+                    | Equation::Cos
+                    | Equation::Atan2
                     | Equation::Sum(_)
                     | Equation::Gain(_)
                     | Equation::Limiter { .. }
@@ -1580,6 +1592,9 @@ impl<'a> Control<'a> {
                     terms.fold(first, |total, term| total + term)
                 }
                 Equation::Multiply => input(0) * input(1),
+                Equation::Sin => input(0).sin(),
+                Equation::Cos => input(0).cos(),
+                Equation::Atan2 => input(0).atan2(input(1)),
                 Equation::Gain(gain) => *gain * input(0),
                 Equation::Limiter { min, max } => input(0).clamp(*min, *max),
                 Equation::Integrator { state, min, max } => {
@@ -1808,11 +1823,19 @@ impl<'a> Control<'a> {
     pub(super) fn channels(&self) -> impl Iterator<Item = Channel> + '_ {
         self.recorded
             .iter()
-            .map(|&index| format!("{}_{}", self.blocks[index].id, self.blocks[index].name))
-            .chain(self.probes.iter().map(|&(id, _)| id.into()))
-            .map(|name| Channel {
+            .map(|&index| {
+                let block = &self.blocks[index];
+                (format!("{}_{}", block.id, block.name), index)
+            })
+            .chain(self.probes.iter().map(|&(id, driver)| (id.into(), driver)))
+            .map(|(name, index)| Channel {
                 name,
-                unit: RecordQuantity::Output.unit().into(),
+                unit: if matches!(self.blocks[index].equation, Equation::Atan2) {
+                    "rad"
+                } else {
+                    RecordQuantity::Output.unit()
+                }
+                .into(),
             })
     }
 
@@ -1902,6 +1925,9 @@ fn check_isr_inputs(
             | Equation::Gain(_)
             | Equation::Limiter { .. }
             | Equation::Multiply
+            | Equation::Sin
+            | Equation::Cos
+            | Equation::Atan2
             | Equation::Not { .. } => true,
             _ => {
                 return Err(Error::invalid(

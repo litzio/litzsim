@@ -128,7 +128,7 @@ fn transformer_tap_cli_reports_non_unique_circulation() {
     let folder = TestDirectory::new("transformer-tap");
     let file = "tap.litzsim";
     let mut circuit = json!({
-        "version": 10,
+        "version": 11,
         "parts": {
             "A_drive": {"type":"dc","parameters":{"voltage_V":1,"internalResistance_ohm":1}},
             "P_drive": {"type":"dc","parameters":{"voltage_V":-2,"internalResistance_ohm":1}},
@@ -175,6 +175,11 @@ fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
             &["apply", "--help"],
             "Usage: litzsim apply ",
             "apply --schema",
+        ),
+        (
+            &["apply", "--help"],
+            "Usage: litzsim apply ",
+            "Add sin or cos with a radian input in and output out. Add atan2 with inputs y, x and output out in radians [-pi, pi].",
         ),
         (&["status", "--help"], "Usage: litzsim status ", "completed"),
         (&["run", "--help"], "Usage: litzsim run ", "waveFile"),
@@ -312,6 +317,44 @@ fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
     let pin_nets = &inspected["pinNets"];
     assert_eq!(pin_nets["NOT1.in"], pin_nets["Q1.g"]);
     assert_eq!(pin_nets["NOT1.out"], pin_nets["Q2.g"]);
+
+    let example = schema["examples"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|batch| batch[0]["op"] == "add" && batch[0]["type"] == "sin")
+        .unwrap();
+    let file = "trig.litzsim";
+    std::fs::write(
+        folder.0.join(file),
+        litzsim_core::circuit::Document::new().to_bytes(),
+    )
+    .unwrap();
+    std::fs::write(folder.0.join("ops.json"), example.to_string()).unwrap();
+    let before = folder.run(&["inspect", file, "--json"], true);
+    let applied = folder.run(
+        &[
+            "apply",
+            file,
+            "--expect",
+            before["revision"].as_str().unwrap(),
+            "--ops",
+            "ops.json",
+        ],
+        true,
+    );
+    let reopened = folder.run(&["inspect", file, "--json"], true);
+    assert_eq!(reopened["revision"], applied["receipt"]["afterRevision"]);
+    assert_eq!(reopened["document"]["version"], 11);
+    for (id, kind) in [("SIN1", "sin"), ("COS1", "cos"), ("ATAN21", "atan2")] {
+        assert_eq!(reopened["document"]["parts"][id]["type"], kind);
+        assert_eq!(reopened["document"]["parts"][id]["parameters"], json!({}));
+    }
+    let nets = &reopened["pinNets"];
+    assert!(nets["SIN1.out"].is_string() && nets["COS1.out"].is_string());
+    assert_eq!(nets["SIN1.out"], nets["ATAN21.y"]);
+    assert_eq!(nets["COS1.out"], nets["ATAN21.x"]);
+    assert_ne!(nets["ATAN21.y"], nets["ATAN21.x"]);
 }
 
 #[test]
@@ -1128,7 +1171,7 @@ fn file_commands_round_trip_and_reject_failed_batches() {
     assert_eq!(stored["revision"], after);
     assert_eq!(stored["diskRevision"], edited["diskRevision"]);
     assert_eq!(stored["document"]["layout"]["Q1"]["mirror"], "horizontal");
-    assert_eq!(stored["document"]["version"], 10);
+    assert_eq!(stored["document"]["version"], 11);
     assert_eq!(
         stored["document"]["simulation"]["integrationMethod"],
         "backwardEuler"
