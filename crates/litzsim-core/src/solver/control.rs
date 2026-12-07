@@ -102,7 +102,8 @@ pub(super) enum Equation {
         final_value: f64,
     },
     SineTheta {
-        angular_frequency: f64,
+        frequency: f64,
+        // Cycles relative to the reset of the selected output range.
         phase: f64,
         signed: bool,
     },
@@ -163,11 +164,22 @@ impl Equation {
     pub(super) fn from_part(id: &str, part: &Part) -> Result<Self, Error> {
         let param = |key: &str| part.parameters[key].as_f64().expect("validated parameter");
         Ok(match part.kind.as_str() {
-            "sine" => Self::SineTheta {
-                angular_frequency: TAU * param("frequency_Hz"),
-                phase: param("phase_deg") * PI / 180.0,
-                signed: part.parameters["thetaOutput"].as_str() == Some("minusPiToPi"),
-            },
+            "sine" => {
+                let signed = part.parameters["thetaOutput"].as_str() == Some("minusPiToPi");
+                let degrees = param("phase_deg") % 360.0;
+                let phase = if signed {
+                    degrees - 180.0_f64.copysign(degrees)
+                } else if degrees.abs() > 180.0 {
+                    degrees - 360.0_f64.copysign(degrees)
+                } else {
+                    degrees
+                };
+                Self::SineTheta {
+                    frequency: param("frequency_Hz"),
+                    phase: phase / 360.0,
+                    signed,
+                }
+            }
             "voltageSensor" => Self::Sensor(RecordQuantity::Voltage, param("gain")),
             "currentSensor" => Self::Sensor(RecordQuantity::Current, param("gain")),
             "constant" => Self::Constant(param("value")),
@@ -289,18 +301,20 @@ impl Equation {
                 ((time - start).max(0.0) * slope).clamp(final_value.min(0.0), final_value.max(0.0))
             }
             Self::SineTheta {
-                angular_frequency,
+                frequency,
                 phase,
                 signed,
             } => {
-                let wrapped = (angular_frequency * time + phase).rem_euclid(TAU);
-                if signed && wrapped >= PI {
-                    wrapped - TAU
-                } else if wrapped == TAU {
-                    // A tiny negative remainder can round up during rem_euclid.
-                    TAU.next_down()
+                let (lower, upper) = theta_bounds(signed);
+                if cycle_resets_at(time, frequency, phase) {
+                    return lower;
+                }
+                let value = lower + TAU * (time * frequency + phase).rem_euclid(1.0);
+                if value == upper {
+                    // A tiny negative remainder can round up to the excluded bound.
+                    upper.next_down()
                 } else {
-                    wrapped
+                    value
                 }
             }
             Self::Carrier {
@@ -334,12 +348,22 @@ impl Equation {
         let pending = |at| at > time && !same_clock_time(at, time);
         match *self {
             Self::Carrier {
-                sawtooth,
-                frequency,
-                phase,
-                ..
-            } => {
-                let scale = if sawtooth { 1.0 } else { 2.0 };
+                frequency, phase, ..
+            }
+            | Self::SineTheta {
+                frequency, phase, ..
+            } if frequency > 0.0 => {
+                let scale = if matches!(
+                    *self,
+                    Self::Carrier {
+                        sawtooth: false,
+                        ..
+                    }
+                ) {
+                    2.0
+                } else {
+                    1.0
+                };
                 let index = ((time * frequency + phase) * scale).floor() + 1.0;
                 let at = |index| (index / scale - phase) / frequency;
                 let next = at(index);
@@ -358,20 +382,36 @@ impl Equation {
         }
     }
 
-    fn saw_resets_at(&self, time: f64) -> bool {
-        matches!(*self, Self::Carrier { sawtooth: true, frequency, phase, .. }
-            if same_clock_time(time, ((time * frequency + phase).round() - phase) / frequency))
-    }
-
     fn left_value(&self, time: f64) -> f64 {
         match *self {
             Self::Carrier {
-                amplitude, offset, ..
-            } if self.saw_resets_at(time) => offset + amplitude * 0.5,
+                sawtooth: true,
+                frequency,
+                amplitude,
+                offset,
+                phase,
+            } if cycle_resets_at(time, frequency, phase) => offset + amplitude * 0.5,
+            Self::SineTheta {
+                frequency,
+                phase,
+                signed,
+            } if cycle_resets_at(time, frequency, phase) => theta_bounds(signed).1,
             Self::Step { at, before, .. } if same_clock_time(at, time) => before,
             _ => self.source_value(time),
         }
     }
+}
+
+fn cycle_resets_at(time: f64, frequency: f64, phase: f64) -> bool {
+    frequency > 0.0
+        && same_clock_time(
+            time,
+            ((time * frequency + phase).round() - phase) / frequency,
+        )
+}
+
+fn theta_bounds(signed: bool) -> (f64, f64) {
+    if signed { (-PI, PI) } else { (0.0, TAU) }
 }
 
 /// The controllable canonical realization of a transfer function, advanced
@@ -1118,6 +1158,9 @@ impl<'a> Control<'a> {
                     search_sources.push(index);
                 }
                 Equation::Step { .. } | Equation::Ramp { .. } => search_sources.push(index),
+                Equation::SineTheta { frequency, .. } if frequency > 0.0 => {
+                    search_sources.push(index);
+                }
                 Equation::Sensor(..)
                 | Equation::Integrator { .. }
                 | Equation::Pi { .. }

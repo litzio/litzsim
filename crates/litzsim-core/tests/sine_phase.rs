@@ -86,12 +86,16 @@ fn sine_theta_output_wraps_and_drives_park_over_three_cycles() {
                 assert_eq!(wave.rows().count(), numeric.rows().count());
                 for (row, numeric_row) in wave.rows().zip(numeric.rows()) {
                     assert_eq!(row, numeric_row);
-                    let wrapped = (TAU * 8.0 * row[0] + phase * PI / 180.0).rem_euclid(TAU);
-                    let expected = if signed && wrapped >= PI {
-                        wrapped - TAU
-                    } else {
-                        wrapped
-                    };
+                    assert_eq!((1024.0 * row[0]).fract(), 0.0);
+                    // Both the grid and these phase offsets are exact fractions of a turn.
+                    let turns = 8.0 * row[0] + phase / 360.0;
+                    let wrapped = turns.rem_euclid(1.0);
+                    let expected = TAU
+                        * if signed && wrapped >= 0.5 {
+                            wrapped - 1.0
+                        } else {
+                            wrapped
+                        };
                     let range = if signed { -PI..PI } else { 0.0..TAU };
                     assert!(range.contains(&row[theta]));
                     close(row[theta], expected, 1e-12);
@@ -111,6 +115,110 @@ fn sine_theta_output_wraps_and_drives_park_over_three_cycles() {
         }
     }
     eprintln!("maximum absolute errors: theta={max_theta_error:e} rad, dq={max_dq_error:e} V");
+}
+
+#[test]
+fn sine_theta_wrap_preserves_narrow_buck_pulses() {
+    for method in METHODS {
+        for (mode, phase, threshold) in [
+            ("zeroToTwoPi", -5.4, 0.02 * TAU),
+            ("minusPiToPi", 174.6, -PI + 0.02 * TAU),
+        ] {
+            let expected = [
+                (0.15e-6, 1.0),
+                (0.35e-6, 0.0),
+                (10.15e-6, 1.0),
+                (10.35e-6, 0.0),
+            ];
+            let final_currents = [0.5e-6, 0.05e-6].map(|step| {
+                let input = theta_buck(mode, 100_000.0, phase, threshold, step);
+                let (wave, _) = run(&input, method);
+                let gate = column(&wave, "CMP1_out");
+                let edges: Vec<_> = wave
+                    .rows()
+                    .zip(wave.rows().skip(1))
+                    .filter_map(|(left, right)| {
+                        (left[gate] != right[gate]).then_some((right[0], right[gate]))
+                    })
+                    .collect();
+                assert_eq!(
+                    edges.len(),
+                    expected.len(),
+                    "{method} {mode} at {step}: {edges:?}"
+                );
+                for ((time, level), (expected_time, expected_level)) in
+                    edges.into_iter().zip(expected)
+                {
+                    close(time, expected_time, 1e-12);
+                    assert_eq!(level, expected_level);
+                }
+                wave.rows().last().unwrap()[column(&wave, "L1_A")]
+            });
+            // The time integrators need not produce identical currents at different steps.
+            close(final_currents[0], final_currents[1], 2e-3);
+        }
+    }
+}
+
+#[test]
+fn stationary_sine_theta_preserves_equivalent_phase_and_gate() {
+    for method in METHODS {
+        for (mode, half_turn) in [("zeroToTwoPi", PI), ("minusPiToPi", -PI)] {
+            for (phases, theta) in [
+                ([0.0, 3240.0, -360.0], 0.0),
+                ([180.0, -180.0, 3420.0], half_turn),
+            ] {
+                let input = theta_buck(mode, 0.0, phases[0], PI, 0.5e-6);
+                let (reference, _) = run(&input, method);
+                let angle = column(&reference, "CAR1_theta");
+                let gate = column(&reference, "CMP1_out");
+                assert!(
+                    reference
+                        .rows()
+                        .all(|row| row[angle] == theta && row[gate] == f64::from(theta < PI))
+                );
+                for phase in phases {
+                    let mut input = theta_buck(mode, 0.0, phase, PI, 0.5e-6);
+                    let (numeric, _) = run(&input, method);
+                    input["variables"] = json!({"angle": phase / 2.0});
+                    input["parts"]["CAR1"]["parameters"]["phase_deg"] = json!("angle * 2");
+                    let (formula, _) = run(&input, method);
+                    // Compare every row, including recorded theta, gate and inductor current.
+                    assert!(
+                        numeric.rows().eq(reference.rows()),
+                        "{method} {mode} numeric phase {phase}"
+                    );
+                    assert!(
+                        formula.rows().eq(reference.rows()),
+                        "{method} {mode} formula phase {phase}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn theta_buck(mode: &str, frequency: f64, phase: f64, threshold: f64, step: f64) -> Value {
+    let mut input: Value = serde_json::from_str(include_str!(
+        "../../../examples/buck-analog-open-loop.litzsim"
+    ))
+    .unwrap();
+    input["simulation"]["timeStep_s"] = json!(step);
+    input["simulation"]["stopTime_s"] = json!(20e-6);
+    input["parts"]["CAR1"] = json!({
+        "type": "sine",
+        "parameters": {"amplitude_V": 1, "frequency_Hz": frequency, "phase_deg": phase, "thetaOutput": mode},
+        "record": {"output": true}
+    });
+    input["parts"]["Rtheta"] = json!({"type": "resistor", "parameters": {"resistance_ohm": 10}});
+    input["parts"]["CMD"]["parameters"]["value"] = json!(threshold);
+    input["nets"]["carrier"][0] = json!("CAR1.theta");
+    input["nets"]["thetaLoad"] = json!(["CAR1.p", "Rtheta.p"]);
+    input["nets"]["ground"]
+        .as_array_mut()
+        .unwrap()
+        .extend([json!("CAR1.n"), json!("Rtheta.n")]);
+    input
 }
 
 #[test]
