@@ -1,3 +1,4 @@
+//! Child of solver::commutation. Localizes trapezoidal commutation roots.
 //! A frozen mode has a rational response to DC and to each source excitation
 //! as a function of interval length. After multiplying each inductive row by h, every storage row is
 //! affine. Cramer's rule bounds each polynomial degree by the storage count.

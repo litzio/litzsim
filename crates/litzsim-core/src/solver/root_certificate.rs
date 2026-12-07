@@ -1,3 +1,4 @@
+//! Child of solver::commutation::trapezoidal_root. Certifies transverse exits.
 //! Interval certificate for one transverse exit of a fixed trapezoidal mode.
 use super::multitone::{DrivenInterval, sin_range};
 use super::*;

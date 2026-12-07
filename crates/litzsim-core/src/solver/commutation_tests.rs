@@ -1,3 +1,5 @@
+//! Test child of solver::commutation. Checks switching events and restarts.
+
 use super::super::{Control, Document, assemble, signal_probes};
 use super::*;
 use serde_json::{Value, json};

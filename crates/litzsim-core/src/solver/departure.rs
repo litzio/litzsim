@@ -1,3 +1,4 @@
+//! Child of solver::commutation. Computes fixed-mode departure coefficients.
 //! Taylor coefficients of a frozen discrete solution at positive zero.
 //! Each storage row is affine in h after scaling inductive rows by h.
 //! The determinant and the source-response numerators therefore have degree
