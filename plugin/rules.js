@@ -323,19 +323,19 @@ export function viewSettings(stored) {
  * call never throws: `load` answers null (keep the defaults) and `save` answers false.
  * Saves run in order so the last change is the one that stays.
  */
-export function viewStore(storage) {
+export function viewStore(storage, key = VIEW_KEY, settings = viewSettings) {
   let tail = Promise.resolve();
   return {
     async load() {
       try {
-        const stored = await storage.get(VIEW_KEY);
-        return stored === undefined || stored === null ? null : viewSettings(stored);
+        const stored = await storage.get(key);
+        return stored === undefined || stored === null ? null : settings(stored);
       } catch {
         return null;
       }
     },
     save(view) {
-      tail = tail.then(() => storage.set(VIEW_KEY, viewSettings(view))).then(() => true, () => false);
+      tail = tail.then(() => storage.set(key, settings(view))).then(() => true, () => false);
       return tail;
     },
   };
@@ -401,4 +401,378 @@ export function panelShortcut(event) {
   if (event.key === "[") return "library";
   if (event.key === "]") return "properties";
   return null;
+}
+
+// The circuit and the waveforms are separate Litzio screens (SDK 0.34.0 `screens`), so
+// they can sit side by side or in different windows. The screens share no memory: the
+// circuit screen stores a pointer to the last result in the plugin storage and signals
+// it over the screen `channel`; the waveform screen reads the data from the core.
+export const WAVEFORM_SCREEN = "waveform";
+export const RESULT_KEY = "lastResult";
+/** File action IDs of the manifest. Litzio hands both to the circuit screen (`main`). */
+export const FILE_ACTIONS = { circuit: "open-circuit", waveform: "open-waveform" };
+
+const text = value => typeof value === "string" && value.length > 0;
+
+/** A core operation through the plugin invoke channel; a refusal is thrown with the core's code and hint. */
+export function coreCall(invoke) {
+  return async function call(operation, input = {}) {
+    const response = await invoke(operation, input);
+    if (response?.ok !== true) {
+      const error = new Error(response?.error?.message ?? "LitzSim core did not complete the request.");
+      error.code = response?.error?.code;
+      error.targetId = response?.error?.targetId;
+      error.hint = response?.error?.hint;
+      throw error;
+    }
+    return response;
+  };
+}
+
+export function fileName(file) {
+  return file.split(/[\\/]/).at(-1);
+}
+
+/** One key for the spellings of a file on this PC: slashes and letter case do not tell Windows paths apart. */
+export function fileKey(file) {
+  return file.replaceAll("\\", "/").toLowerCase();
+}
+
+export function sameFile(a, b) {
+  return text(a) && text(b) && fileKey(a) === fileKey(b);
+}
+
+/**
+ * What a result signal or the stored last result points at: a run of a circuit file
+ * (`file`, `runId`) or a waveform file (`waveFile`). Null for anything else. `at` is
+ * when a circuit screen published it (ms); of two results the later one is the newer.
+ */
+export function resultPointer(value) {
+  if (!value || typeof value !== "object") return null;
+  const at = Number.isFinite(value.at) && value.at > 0 ? { at: value.at } : {};
+  if (text(value.waveFile)) return { waveFile: value.waveFile, ...at };
+  return text(value.file) && text(value.runId) ? { file: value.file, runId: value.runId, ...at } : null;
+}
+
+const publishedAt = result => result?.at ?? 0;
+
+/** Whether two results point at the same run or waveform file, whenever they were published. */
+export function sameResult(a, b) {
+  return Boolean(a && b) && (a.waveFile !== undefined ? a.waveFile === b.waveFile
+    : b.waveFile === undefined && a.runId === b.runId && sameFile(a.file, b.file));
+}
+
+/** The circuit screen's signal for a polled run, or null when there is nothing to say. */
+export function runSignal(file, run) {
+  if (!text(file) || !text(run?.runId)) return null;
+  if (run.state === "completed") return { type: "result", file, runId: run.runId };
+  const timed = Number.isFinite(run.simulatedTime) && run.stopTime > 0;
+  return {
+    type: "progress", file, runId: run.runId, state: run.state,
+    progress: timed ? Math.min(1, Math.max(0, run.simulatedTime / run.stopTime)) : null,
+  };
+}
+
+/** The working revision of the circuit a screen edits; the waveform screen marks older results with it. */
+export function circuitSignal(file, revision) {
+  return text(file) && text(revision) ? { type: "circuit", file, revision } : null;
+}
+
+/**
+ * A waveform screen that just opened asks the circuit screens to repeat their state:
+ * the circuit's revision, an active run, and the result each published last (a result
+ * signal marked `replay`).
+ */
+export const HELLO_SIGNAL = Object.freeze({ type: "hello" });
+
+const RUN_STATES = ["running", "stopping", "completed", "canceled", "failed"];
+
+/** A channel message as one of the signals above, or null: other screens' messages are data, not trusted. */
+export function readSignal(message) {
+  if (!message || typeof message !== "object") return null;
+  switch (message.type) {
+    case "hello": return HELLO_SIGNAL;
+    case "result": {
+      const result = resultPointer(message);
+      return result && { type: "result", ...result, ...(message.replay === true ? { replay: true } : {}) };
+    }
+    case "circuit": return circuitSignal(message.file, message.revision);
+    case "progress": {
+      if (!text(message.file) || !text(message.runId) || !RUN_STATES.includes(message.state)) return null;
+      const progress = Number.isFinite(message.progress) ? Math.min(1, Math.max(0, message.progress)) : null;
+      return { type: "progress", file: message.file, runId: message.runId, state: message.state, progress };
+    }
+    default: return null;
+  }
+}
+
+/** Posts a signal to the other screens. A Host without the channel or a refused message never throws. */
+export function postSignal(channel, signal) {
+  try {
+    if (!signal || typeof channel?.post !== "function") return false;
+    channel.post(signal);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** How long a result waits for the storage to answer before the open screens are signalled anyway. */
+export const PUBLISH_WAIT_MS = 5000;
+
+// The last publication for each storage: its write and its signal. The next one follows both.
+const publishing = new WeakMap();
+const IDLE = { written: Promise.resolve(), signalled: Promise.resolve() };
+
+/**
+ * The circuit screen's side of a result: remember it for waveform screens that open
+ * later (the channel does not replay), then signal the ones that are open now. The
+ * signal waits for the storage write to end: a waveform screen that mounts in between
+ * hears no earlier signal and would read the result before this one, so it must still
+ * be subscribed when this one is signalled.
+ *
+ * Results are written and signalled in the order they were published. A write starts
+ * only when the one before it has ended, however long that takes: the Host applies
+ * writes as they arrive, so a newer write sent past a slow one would be replaced by it.
+ * Only the signal stops waiting after `PUBLISH_WAIT_MS` (counted from the publication),
+ * so a storage that fails or does not answer keeps no open screen from the result, and
+ * a failed channel does not stop the write. Resolves, once signalled, to whether the
+ * result was stored by then.
+ */
+export function publishResult({ storage, channel }, pointer, wait = PUBLISH_WAIT_MS) {
+  const result = resultPointer(pointer);
+  if (!result) return Promise.resolve(false);
+  const queue = storage !== null && typeof storage === "object" ? storage : null;
+  const earlier = (queue && publishing.get(queue)) || IDLE;
+  const written = earlier.written.then(() => storage.set(RESULT_KEY, result)).then(() => true, () => false);
+  let timer;
+  const late = new Promise(resolve => { timer = setTimeout(resolve, wait, false); });
+  const signalled = earlier.signalled.then(() => Promise.race([written, late])).then(stored => {
+    clearTimeout(timer);
+    postSignal(channel, { type: "result", ...result });
+    return stored;
+  });
+  if (queue) publishing.set(queue, { written, signalled });
+  return signalled;
+}
+
+/**
+ * What one circuit screen tells the waveform screens about results. It keeps the result
+ * it published last in memory, because the channel replays nothing and the storage may
+ * lag behind or not answer: a waveform screen that mounts asks, and `replay` answers.
+ */
+export function resultPublisher(adapter, wait = PUBLISH_WAIT_MS) {
+  let reported = null;
+  let last = null;
+  function publish(pointer) {
+    const result = resultPointer(pointer);
+    if (!result) return Promise.resolve(false);
+    last = { ...result, at: Math.max(Date.now(), publishedAt(last) + 1) };
+    return publishResult(adapter, last, wait);
+  }
+  return {
+    /** A result to show now: a completed run, or a waveform file the user opened. */
+    publish,
+    /** A polled state of the run: every state goes to the open screens, a completed run is published once. */
+    report(file, run) {
+      const signal = runSignal(file, run);
+      if (!signal) return Promise.resolve(false);
+      if (signal.type !== "result") return Promise.resolve(postSignal(adapter.channel, signal));
+      // A run ID is unique only in its circuit's folder, so the circuit file is part of what was published.
+      if (sameResult(reported, signal)) return Promise.resolve(false);
+      reported = resultPointer(signal);
+      return publish(signal);
+    },
+    /** The answer to a waveform screen that just mounted. */
+    replay: () => postSignal(adapter.channel, last && { type: "result", ...last, replay: true }),
+  };
+}
+
+/** How long a mounting waveform screen lets the circuit screens answer before it shows the stored result. */
+export const REPLAY_WAIT_MS = 200;
+
+function compareResultKeys(a, b) {
+  return a[0] - b[0] || a[1] - b[1] || (a[2] > b[2]) - (a[2] < b[2]);
+}
+
+/**
+ * Start restore before sending hello. The initial window collects signals and the
+ * stored pointer, then shows only the greatest candidate. A late storage reply goes
+ * through the same comparison as a late signal. The timer also ends the window if
+ * storage never answers.
+ *
+ * Publication time sorts first. At the same time a live file open expresses user
+ * intent, and the saved pointer breaks ties between circuit results. With neither,
+ * the pointer's identity orders equal-time results independently of delivery order.
+ */
+export function resultSession(storage, onAccepted) {
+  let shown = null;
+  let initial = null;
+  let opens = 0;
+  let legacyOrder = 0;
+
+  function accept(candidate) {
+    if (!candidate || (shown && compareResultKeys(candidate.key, shown.key) <= 0)) return null;
+    const { pointer, opened } = candidate;
+    const repeated = pointer.at !== undefined && pointer.at === shown?.pointer.at && sameResult(pointer, shown.pointer);
+    shown = candidate;
+    if (repeated) return null;
+    opens += 1;
+    onAccepted?.(pointer, opens, opened);
+    return pointer;
+  }
+
+  function offer(value, source) {
+    const pointer = resultPointer(value);
+    if (!pointer) return null;
+    const live = source === "live";
+    const opened = live && pointer.waveFile !== undefined;
+    // Unstamped live messages predate publication clocks and keep their arrival
+    // order among unstamped results, including repeated opens of the same file.
+    const priority = live && pointer.at === undefined ? 3 + ++legacyOrder : opened ? 3 : source === "storage" ? 2 : 1;
+    const identity = JSON.stringify(pointer.waveFile !== undefined ? [pointer.waveFile] : [fileKey(pointer.file), pointer.runId]);
+    const candidate = { key: [publishedAt(pointer), priority, identity], pointer, opened };
+    if (!initial) return accept(candidate);
+    if (!initial.best || compareResultKeys(candidate.key, initial.best.key) > 0) initial.best = candidate;
+    return null;
+  }
+
+  async function readStored() {
+    try {
+      return await storage.get(RESULT_KEY);
+    } catch {
+      return null;
+    }
+  }
+
+  return {
+    get result() { return shown?.pointer ?? null; },
+    get opens() { return opens; },
+    receive(signal) {
+      return offer(signal, signal?.replay === true ? "replay" : "live");
+    },
+    async restore(wait = REPLAY_WAIT_MS) {
+      const window = { best: null };
+      initial = window;
+      void readStored().then(stored => offer(stored, "storage"));
+      await new Promise(resolve => setTimeout(resolve, wait));
+      initial = null;
+      return accept(window.best);
+    },
+  };
+}
+
+/**
+ * What a `fileOpen` prop asks of the circuit screen, once per `request`: open the
+ * circuit, or show the waveform file on the waveform screen. Litzio repeats the same
+ * `request` only when it remounts the screen, which starts with nothing handled.
+ */
+export function fileOpenRequest(fileOpen, handled) {
+  if (!fileOpen || !Number.isFinite(fileOpen.request) || fileOpen.request === handled || !text(fileOpen.path)) return null;
+  if (fileOpen.actionId === FILE_ACTIONS.circuit) return { kind: "circuit", path: fileOpen.path };
+  if (fileOpen.actionId === FILE_ACTIONS.waveform) return { kind: "waveform", path: fileOpen.path };
+  return null;
+}
+
+/**
+ * The run state a waveform screen keeps when a result is signalled. The result of the
+ * reported run ends its progress, and so does a waveform file the user opened. The
+ * result of another run does not: it may be signalled late, after a newer run of the
+ * circuit screen already started or failed.
+ */
+export function progressAfterResult(progress, signal, opened = signal?.replay !== true) {
+  const result = resultPointer(signal);
+  if (!progress || !result) return progress;
+  return (result.waveFile !== undefined ? opened : sameResult(result, progress)) ? null : progress;
+}
+
+/** A run that last reported `running` this long ago lost its circuit screen; stop showing progress. */
+export const PROGRESS_EXPIRES_MS = 3000;
+
+/**
+ * The waveform header's run state: progress of an active run, a failure, and whether
+ * the shown result is older than the circuit as it is now (`circuitRevision` is the
+ * working revision of the result's circuit, or null when nobody knows it).
+ */
+export function resultStatus({ run, circuitRevision, progress, now }) {
+  const status = [];
+  const active = progress && ["running", "stopping"].includes(progress.state) && now - progress.at < PROGRESS_EXPIRES_MS;
+  if (active) {
+    status.push({ tone: "progress", label: progress.state === "stopping" ? "중지하는 중"
+      : progress.progress === null ? "실행 중" : `실행 중 ${Math.round(progress.progress * 100)}%` });
+  } else if (progress?.state === "failed") status.push({ tone: "error", label: "실행 실패 · 이전 결과 표시" });
+  if (run && text(run.revision) && text(circuitRevision) && run.revision !== circuitRevision) {
+    status.push({ tone: "warning", label: "이전 결과 · 회로가 바뀜" });
+  }
+  return status;
+}
+
+// Graphs, their signals and axes, the time range and the cursors of the waveform screen
+// are screen state. They are remembered in the plugin storage because Litzio mounts the
+// screen anew when it moves to another window, and a waveform window is set up once.
+export const WAVE_VIEW_KEY = "waveformView";
+const MAX_GRAPHS = 16;
+const MAX_SIGNALS = 32;
+
+const numberOrNull = value => (Number.isFinite(value) ? value : null);
+const range = value => (Array.isArray(value) && value.length === 2 && value.every(Number.isFinite) && value[0] < value[1]
+  ? [value[0], value[1]] : null);
+
+function waveAxis(stored) {
+  const value = stored && typeof stored === "object" ? stored : {};
+  const [min, max] = [numberOrNull(value.min), numberOrNull(value.max)];
+  const manual = value.auto === false && min !== null && max !== null && min < max;
+  return { auto: !manual, min: manual ? min : null, max: manual ? max : null, step: value.step > 0 && Number.isFinite(value.step) ? value.step : null };
+}
+
+/** A stored waveform view with every missing or malformed part dropped or replaced by its default. */
+export function waveViewSettings(stored) {
+  const value = stored && typeof stored === "object" && !Array.isArray(stored) ? stored : {};
+  const graphs = (Array.isArray(value.graphs) ? value.graphs : []).filter(graph => graph && typeof graph === "object")
+    .slice(0, MAX_GRAPHS).map(graph => {
+      const names = new Set();
+      const signals = (Array.isArray(graph.signals) ? graph.signals : []).filter(signal => {
+        if (!signal || !text(signal.name) || names.has(signal.name)) return false;
+        names.add(signal.name);
+        return true;
+      }).slice(0, MAX_SIGNALS).map(signal => ({
+        name: signal.name, unit: typeof signal.unit === "string" ? signal.unit : "", axis: signal.axis === "right" ? "right" : "left",
+      }));
+      const settings = graph.settings && typeof graph.settings === "object" ? graph.settings : {};
+      return {
+        signals,
+        settings: { major: settings.major !== false, minor: settings.minor === true, left: waveAxis(settings.left), right: waveAxis(settings.right) },
+      };
+    });
+  const [view, full, cursor] = [range(value.view), range(value.full), Array.isArray(value.cursor) && value.cursor.length === 2
+    && value.cursor.every(Number.isFinite) ? [...value.cursor] : null];
+  return {
+    graphs,
+    // The time range is kept together with the whole range it was chosen in (see `keepView`).
+    view: view && full ? view : null,
+    full: view && full ? full : null,
+    timeStep: value.timeStep > 0 && Number.isFinite(value.timeStep) ? value.timeStep : null,
+    cursorsOn: value.cursorsOn === true && cursor !== null,
+    cursor,
+  };
+}
+
+/**
+ * The remembered view of one waveform screen, with the editor's rule for late replies:
+ * `restore` answers null once the user touched the screen or a change was saved.
+ */
+export function waveViewSession(storage) {
+  const store = viewStore(storage, WAVE_VIEW_KEY, waveViewSettings);
+  let touched = false;
+  return {
+    touch() { touched = true; },
+    async restore() {
+      const stored = await store.load();
+      return stored && !touched ? stored : null;
+    },
+    save(view) {
+      touched = true;
+      return store.save(view);
+    },
+  };
 }

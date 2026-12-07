@@ -68,6 +68,7 @@ fn package_plugin() -> Result<(), Box<dyn Error>> {
         "rules.js",
         "parts.js",
         "waveform.jsx",
+        "waveform-screen.jsx",
         "plot.js",
     ] {
         fs::copy(source.join(file), output.join(file))?;

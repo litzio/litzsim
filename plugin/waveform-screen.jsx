@@ -1,0 +1,20 @@
+import { coreCall } from "./rules.js";
+import { Waveform } from "./waveform.jsx";
+
+// The waveform screen (`waveform`). Like the circuit screen's adapter, this is the only
+// layer of it that touches Litzio: the plugin invoke channel, confirmation, the plugin
+// storage (last result, remembered graphs), the channel from the circuit screen and
+// the way back to it.
+export default function WaveformScreen({ React, ui, invoke, storage, confirm, openScreen, channel }) {
+  const adapter = React.useMemo(() => ({
+    call: coreCall(invoke),
+    confirm,
+    storage,
+    channel,
+    /** Resolves false when this Litzio cannot open the circuit screen. */
+    async openCircuit() {
+      return typeof openScreen === "function" && openScreen("main");
+    },
+  }), [invoke, confirm, storage, channel, openScreen]);
+  return <Waveform ui={ui} adapter={adapter} />;
+}

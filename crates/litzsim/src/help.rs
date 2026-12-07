@@ -65,8 +65,8 @@ A not output drives an nmos g only when its input is a pwm, dutyPwm, comparator 
     ),
     (
         "wave",
-        "RUN_DIR --channel NAME [--channel NAME ...] --from SECONDS --to SECONDS --pixels WIDTH",
-        "Read a waveform view from a completed background run.",
+        "WAVE_FILE|RUN_DIR --channel NAME [--channel NAME ...] --from SECONDS --to SECONDS --pixels WIDTH",
+        "Read a waveform view from the waveform file from run or a completed background run directory.",
     ),
     (
         "measure",

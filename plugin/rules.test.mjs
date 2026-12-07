@@ -19,6 +19,8 @@ import {
   renameProblem, renamedIds, runBlockReason, samplingPositions, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice,
   sumParameterOps, undoRenamed, wireStyle,
   DEFAULT_VIEW, PANEL_SHORTCUTS, VIEW_KEY, libraryGroups, panelShortcut, toggleAllGroups, toggleGroup, viewSession, viewSettings, viewStore,
+  FILE_ACTIONS, HELLO_SIGNAL, PROGRESS_EXPIRES_MS, RESULT_KEY, WAVEFORM_SCREEN, WAVE_VIEW_KEY, circuitSignal, coreCall, fileName, fileOpenRequest,
+  postSignal, progressAfterResult, publishResult, readSignal, resultPointer, resultSession, resultPublisher, resultStatus, runSignal, sameFile, sameResult, waveViewSession, waveViewSettings,
 } from "./rules.js";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -1289,4 +1291,660 @@ test("a storage reply that arrives after the user started working does not rearr
   assert.equal(await dropped, null);
   assert.equal(changed.view.libraryOpen, false);
   assert.equal(changed.view.propertiesOpen, true);
+});
+
+// The Litzio screen channel as its contract describes it: a message reaches the other
+// subscribed screens only, and a screen that subscribes later gets nothing of the past.
+function screenChannels() {
+  const screens = new Set();
+  return function open() {
+    const handlers = new Set();
+    const screen = {
+      post(message) {
+        const json = JSON.stringify(message);
+        if (Buffer.byteLength(json) > 4096) throw Object.assign(new Error("too large"), { code: "screen_channel_limit" });
+        for (const other of screens) if (other !== handlers) for (const handler of other) handler(JSON.parse(json));
+      },
+      subscribe(handler) {
+        handlers.add(handler);
+        return () => handlers.delete(handler);
+      },
+    };
+    screens.add(handlers);
+    return screen;
+  };
+}
+
+function memoryStorage() {
+  const kept = new Map();
+  return { kept, get: async key => kept.get(key), set: async (key, value) => { kept.set(key, structuredClone(value)); } };
+}
+
+async function finished(file, runId) {
+  let status;
+  do {
+    status = await call("status", startRequest({ file, runId }));
+    if (["running", "stopping"].includes(status.state)) await new Promise(resolve => setTimeout(resolve, 50));
+  } while (["running", "stopping"].includes(status.state));
+  return status;
+}
+
+test("screens: a finished run reaches the open waveform screen and a later run replaces it; an edited circuit marks the result old", async () => {
+  const folder = mkdtempSync(path.join(tmpdir(), "litzsim-screens-"));
+  try {
+    const file = path.join(folder, "rc.litzsim");
+    copyFileSync(`${root}examples/rc.litzsim`, file);
+    const opened = await call("inspect", { file });
+    const open = screenChannels();
+    const storage = memoryStorage();
+    const circuit = { storage, channel: open() };
+    // The waveform screen is open beside the circuit (or in another window) before the run.
+    const waveform = { session: resultSession(storage), channel: open(), revisions: new Map(), progress: [] };
+    waveform.channel.subscribe(message => {
+      const signal = readSignal(message);
+      if (signal?.type === "result") waveform.session.receive(signal);
+      if (signal?.type === "circuit") waveform.revisions.set(signal.file, signal.revision);
+      if (signal?.type === "progress") waveform.progress.push(signal);
+    });
+    assert.equal(await waveform.session.restore(), null, "nothing ran yet");
+    postSignal(circuit.channel, circuitSignal(file, opened.revision));
+
+    const first = await call("start", { file, document: opened.document, expectedRevision: opened.revision });
+    // `start` answers before the first progress report.
+    assert.deepEqual(runSignal(file, first), { type: "progress", file, runId: first.runId, state: "running", progress: null });
+    postSignal(circuit.channel, runSignal(file, first));
+    assert.deepEqual(waveform.progress, [{ type: "progress", file, runId: first.runId, state: "running", progress: null }]);
+    assert.equal(waveform.session.result, null, "a running run is not a result");
+    const done = await finished(file, first.runId);
+    assert.equal(done.state, "completed");
+    assert.deepEqual(runSignal(file, done), { type: "result", file, runId: first.runId });
+    assert.equal(await publishResult(circuit, runSignal(file, done)), true);
+    assert.deepEqual(waveform.session.result, { file, runId: first.runId });
+    assert.deepEqual(storage.kept.get(RESULT_KEY), { file, runId: first.runId });
+
+    // The waveform screen reads the signalled run from the core and shows it.
+    let { runs } = await call("runs", { file: waveform.session.result.file });
+    let shown = runs.find(run => run.runId === defaultRun(runs, waveform.session.result.runId));
+    assert.equal(shown.runId, first.runId);
+    assert.deepEqual(resultStatus({ run: shown, circuitRevision: waveform.revisions.get(file), progress: null, now: 0 }), []);
+    const graphs = [{ id: 1, signals: addPlotSignal([], shown.channels[0].name, shown.channels[0].unit), settings: {} }];
+
+    // Editing the circuit after the run: the screen's working revision no longer matches the result.
+    const edited = await apply(opened, [{ op: "setSimulation", key: "stopTime_s", value: opened.document.simulation.stopTime_s / 2 }]);
+    postSignal(circuit.channel, circuitSignal(file, edited.revision));
+    assert.deepEqual(resultStatus({ run: shown, circuitRevision: waveform.revisions.get(file), progress: null, now: 0 }),
+      [{ tone: "warning", label: "이전 결과 · 회로가 바뀜" }]);
+
+    // Running the edited circuit replaces the result; the graph keeps its signal and the mark goes away.
+    const second = await call("start", { file, document: edited.document, expectedRevision: edited.revision });
+    assert.deepEqual(resultStatus({
+      run: shown, circuitRevision: edited.revision, now: 1000,
+      progress: { ...runSignal(file, { ...second, simulatedTime: 0.25, stopTime: 1 }), at: 900 },
+    }).map(item => item.label), ["실행 중 25%", "이전 결과 · 회로가 바뀜"]);
+    await publishResult(circuit, runSignal(file, await finished(file, second.runId)));
+    assert.deepEqual(waveform.session.result, { file, runId: second.runId });
+    ({ runs } = await call("runs", { file }));
+    const previous = shown;
+    shown = runs.find(run => run.runId === defaultRun(runs, waveform.session.result.runId));
+    assert.equal(shown.runId, second.runId);
+    assert.equal(shown.revision, edited.revision);
+    assert.equal(keepSignals(graphs, shown.channels)[0], graphs[0], "same signal names stay on their graphs");
+    assert.deepEqual(keepView([0, previous.timeRange[1] / 4], previous.timeRange, shown.timeRange), [0, previous.timeRange[1] / 4]);
+    assert.deepEqual(resultStatus({ run: shown, circuitRevision: waveform.revisions.get(file), progress: null, now: 0 }), []);
+    // The older run can still be picked from the history and is marked as older than the circuit.
+    assert.equal(resultStatus({ run: previous, circuitRevision: edited.revision, progress: null, now: 0 })[0].tone, "warning");
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test("screens: of two circuits the last finished run is shown, and a waveform screen opened afterwards reads it from storage", async () => {
+  const open = screenChannels();
+  const storage = memoryStorage();
+  const [a, b] = [{ storage, channel: open() }, { storage, channel: open() }];
+  const early = resultSession(storage);
+  open().subscribe(message => early.receive(readSignal(message)));
+  await publishResult(a, { file: "C:\\work\\buck.litzsim", runId: "20261207-101500" });
+  await publishResult(b, { file: "C:\\work\\pfc.litzsim", runId: "20261207-101502" });
+  assert.deepEqual(early.result, { file: "C:\\work\\pfc.litzsim", runId: "20261207-101502" });
+  assert.equal(fileName(early.result.file), "pfc.litzsim");
+
+  // Opened after both runs (or moved to another window, which mounts it anew): the channel
+  // replays nothing, so the screen reads the last result itself.
+  const late = resultSession(storage);
+  const heard = [];
+  open().subscribe(message => heard.push(message));
+  assert.deepEqual(heard, []);
+  assert.equal(late.result, null);
+  assert.deepEqual(await late.restore(), early.result);
+  assert.deepEqual(late.result, early.result);
+
+  // A run that finishes while the storage read is pending is newer than the reply.
+  let reply;
+  const slow = resultSession({ get: () => new Promise(resolve => { reply = resolve; }) });
+  const pending = slow.restore();
+  slow.receive(readSignal({ type: "result", file: "C:\\work\\buck.litzsim", runId: "20261207-101530" }));
+  reply({ file: "C:\\work\\pfc.litzsim", runId: "20261207-101502" });
+  assert.equal((await pending).runId, "20261207-101530");
+  assert.equal(slow.result.runId, "20261207-101530");
+
+  // Storage that fails, is missing or holds something else leaves an empty screen, never a broken one.
+  for (const broken of [undefined, { get: async () => { throw new Error("offline"); } }, { get: async () => "old" },
+    { get: async () => ({ file: 7, runId: "x" }) }, { get: async () => null }]) {
+    const session = resultSession(broken);
+    assert.equal(await session.restore(), null);
+    assert.equal(session.result, null);
+  }
+  // Neither side of publishing stops the other: the signal goes out without storage, the result is stored without a channel.
+  const pointer = { file: "C:\\work\\buck.litzsim", runId: "20261207-101600" };
+  const listener = resultSession(undefined);
+  const lone = open();
+  open().subscribe(message => listener.receive(readSignal(message)));
+  assert.equal(await publishResult({ storage: { set: async () => { throw new Error("full"); } }, channel: lone }, pointer), false);
+  assert.deepEqual(listener.result, pointer);
+  const kept = memoryStorage();
+  assert.equal(await publishResult({ storage: kept, channel: { post() { throw new Error("closed"); } } }, pointer), true);
+  assert.equal(await publishResult({ storage: kept, channel: undefined }, { ...pointer, runId: "20261207-101601" }), true);
+  assert.equal(kept.kept.get(RESULT_KEY).runId, "20261207-101601");
+  assert.equal(await publishResult({ storage: kept, channel: lone }, { runId: "no file" }), false);
+});
+
+test("screens: a waveform screen that mounts while the result is still being stored ends on the new result", async () => {
+  const open = screenChannels();
+  const storage = memoryStorage();
+  const [a, b] = [{ file: "C:\\work\\rc.litzsim", runId: "20261207-101500" }, { file: "C:\\work\\rc.litzsim", runId: "20261207-101502" }];
+  const circuit = { storage, channel: open() };
+  await publishResult(circuit, a);
+
+  // The Host answers the storage write late. Meanwhile the open waveform screen is moved to
+  // another window: its subscription ends and a new one starts, which reads the storage.
+  let finish;
+  const held = { get: storage.get, set: async (key, value) => { await new Promise(resolve => { finish = resolve; }); return storage.set(key, value); } };
+  const first = resultSession(held);
+  const close = open().subscribe(message => first.receive(readSignal(message)));
+  const publishing = publishResult({ storage: held, channel: circuit.channel }, b);
+  await new Promise(resolve => setImmediate(resolve));
+  close();
+  const moved = resultSession(held);
+  open().subscribe(message => moved.receive(readSignal(message)));
+  assert.deepEqual(await moved.restore(), a);
+  finish();
+  assert.equal(await publishing, true);
+  assert.deepEqual(moved.result, b);
+  assert.deepEqual(storage.kept.get(RESULT_KEY), b);
+
+  // A storage that never answers does not keep the open screens waiting for ever.
+  const patient = resultSession(undefined);
+  const stop = open().subscribe(message => patient.receive(readSignal(message)));
+  assert.equal(await publishResult({ storage: { set: () => new Promise(() => {}) }, channel: circuit.channel }, a, 20), false);
+  assert.deepEqual(patient.result, a);
+  stop();
+
+  // Results published one after another are stored and signalled in that order, however long each write takes.
+  const order = [];
+  const waits = [];
+  const uneven = { set: (key, value) => new Promise(resolve => { waits.push(() => { order.push(`set ${value.runId}`); resolve(); }); }) };
+  const heard = open();
+  heard.subscribe(message => order.push(`post ${message.runId}`));
+  const both = [publishResult({ storage: uneven, channel: circuit.channel }, a), publishResult({ storage: uneven, channel: circuit.channel }, b)];
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(waits.length, 1);
+  waits[0]();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(waits.length, 2);
+  waits[1]();
+  await Promise.all(both);
+  assert.deepEqual(order, ["set 20261207-101500", "post 20261207-101500", "set 20261207-101502", "post 20261207-101502"]);
+});
+
+test("screens: a result whose storage write arrives late does not replace the newer result", async () => {
+  const open = screenChannels();
+  const [a, b] = [{ file: "C:/work/rc.litzsim", runId: "20261207-101500" }, { file: "C:/work/rc.litzsim", runId: "20261207-101502" }];
+  // The Host storage applies writes in the order they arrive; the first one is held on its way there.
+  const kept = new Map();
+  const arrivals = [];
+  let release;
+  const storage = {
+    get: async key => kept.get(key),
+    async set(key, value) {
+      if (!release) await new Promise(resolve => { release = resolve; });
+      arrivals.push(value.runId);
+      kept.set(key, structuredClone(value));
+    },
+  };
+  const circuit = { storage, channel: open() };
+  const shown = resultSession(storage);
+  const heard = [];
+  open().subscribe(message => { heard.push(message.runId); shown.receive(readSignal(message)); });
+
+  // Both results reach the open screen after the wait, in the order they were published,
+  // while the first write is still on its way.
+  const publications = [publishResult(circuit, a, 20), publishResult(circuit, b, 20)];
+  assert.deepEqual(await Promise.all(publications), [false, false]);
+  assert.deepEqual(heard, [a.runId, b.runId]);
+  assert.deepEqual(shown.result, b);
+  // The newer write has not overtaken the held one.
+  assert.deepEqual(arrivals, []);
+  release();
+  while (arrivals.length < 2) await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(arrivals, [a.runId, b.runId]);
+  // Moved to another window after the late write arrived: the screen restores the newer result.
+  const moved = resultSession(storage);
+  assert.deepEqual(await moved.restore(), b);
+
+  // A third result published after all that is stored and signalled as usual.
+  const c = { ...b, runId: "20261207-101504" };
+  assert.equal(await publishResult(circuit, c, 20), true);
+  assert.deepEqual(kept.get(RESULT_KEY), c);
+  assert.deepEqual(shown.result, c);
+});
+
+test("screens: a result signalled late leaves the state of another run in place", () => {
+  const [a, b] = [{ file: "C:/work/rc.litzsim", runId: "20261207-101500" }, { file: "C:/work/rc.litzsim", runId: "20261207-101502" }];
+  const failed = { type: "progress", ...b, state: "failed", progress: null, at: 1000 };
+  // Run B failed while the result of run A was still being stored: A is shown, B stays marked as failed.
+  assert.equal(progressAfterResult(failed, { type: "result", ...a }), failed);
+  assert.equal(resultStatus({ run: null, circuitRevision: null, progress: progressAfterResult(failed, a), now: 9000 })[0].label, "실행 실패 · 이전 결과 표시");
+  // The run's own result ends its progress; so does a waveform file the user opened.
+  const running = { type: "progress", ...b, state: "running", progress: 0.9, at: 1000 };
+  assert.equal(progressAfterResult(running, { type: "result", ...b }), null);
+  assert.equal(progressAfterResult(running, { type: "result", file: "c:" + String.fromCharCode(92) + "WORK" + String.fromCharCode(92) + "rc.litzsim", runId: b.runId }), null);
+  assert.equal(progressAfterResult(running, { type: "result", ...b, file: "C:/other/rc.litzsim" }), running);
+  assert.equal(progressAfterResult(failed, { type: "result", waveFile: "C:/work/out.litzwave" }), null);
+  assert.equal(progressAfterResult(failed, { type: "result", waveFile: "C:/work/out.litzwave", replay: true }), failed);
+  assert.equal(progressAfterResult(null, { type: "result", ...a }), null);
+  assert.equal(progressAfterResult(failed, { type: "other" }), failed);
+});
+
+test("screens: a waveform screen that mounts while the storage does not answer gets the newest result from the circuit screen", async () => {
+  const open = screenChannels();
+  const file = "C:/work/rc.litzsim";
+  const stale = { file, runId: "20261207-090000" };
+  const kept = new Map([[RESULT_KEY, stale]]);
+  // From here on the Host answers no write; reads still work and return what was stored before.
+  const storage = { get: async key => kept.get(key), set: () => new Promise(() => {}) };
+  const circuit = { storage, channel: open() };
+  const results = resultPublisher(circuit, 20);
+  circuit.channel.subscribe(message => { if (readSignal(message)?.type === "hello") results.replay(); });
+  const shown = resultSession(storage);
+  open().subscribe(message => shown.receive(readSignal(message)));
+  const done = runId => ({ runId, state: "completed" });
+  for (const runId of ["20261207-090100", "20261207-090200", "20261207-090300"]) assert.equal(await results.report(file, done(runId)), false);
+  const newest = { file, runId: "20261207-090300" };
+  assert.ok(sameResult(shown.result, newest));
+  assert.deepEqual(kept.get(RESULT_KEY), stale);
+
+  // Moved to another window: the screen mounts anew, asks the circuit screens and reads the storage.
+  const moved = resultSession(storage);
+  const screen = open();
+  screen.subscribe(message => moved.receive(readSignal(message)));
+  const mounted = moved.restore(20);
+  postSignal(screen, HELLO_SIGNAL);
+  await mounted;
+  assert.ok(sameResult(moved.result, newest), JSON.stringify(moved.result));
+  assert.equal(moved.opens, 1);
+  // The screen that was open all along heard the answer too and has nothing to read again.
+  assert.equal(shown.opens, 3);
+
+  // The answer may come before the publication's own signal (it still waits for the storage): that is one result, read once.
+  const early = resultSession(storage);
+  const early2 = open();
+  early2.subscribe(message => early.receive(readSignal(message)));
+  const publishing = results.publish({ waveFile: "C:/work/out.litzwave" });
+  postSignal(early2, HELLO_SIGNAL);
+  assert.equal(early.result.waveFile, "C:/work/out.litzwave");
+  await publishing;
+  assert.equal(early.opens, 1);
+  // The same file opened again is a later publication and is read again.
+  await results.publish({ waveFile: "C:/work/out.litzwave" });
+  assert.equal(early.opens, 2);
+});
+
+test("screens: of a circuit screen's answer and the stored result a mounting waveform screen shows the later one", async () => {
+  const open = screenChannels();
+  const storage = memoryStorage();
+  const mount = async (wait = 20) => {
+    const session = resultSession(storage);
+    const screen = open();
+    const heard = [];
+    screen.subscribe(message => { heard.push(message); session.receive(readSignal(message)); });
+    const pending = session.restore(wait);
+    postSignal(screen, HELLO_SIGNAL);
+    const restored = await pending;
+    return { session, heard, restored };
+  };
+  const answering = (publisher, channel) => channel.subscribe(message => { if (readSignal(message)?.type === "hello") publisher.replay(); });
+
+  // No circuit screen is open: the stored result is shown after the short wait for answers.
+  const first = resultPublisher({ storage, channel: open() });
+  await first.publish({ file: "C:/work/a/rc.litzsim", runId: "20261207-100000" });
+  const alone = await mount();
+  assert.equal(alone.restored.runId, "20261207-100000");
+  assert.deepEqual(alone.heard, []);
+
+  // An open circuit screen that published nothing has no answer; nor does one without a channel break.
+  const silent = open();
+  answering(resultPublisher({ storage, channel: silent }), silent);
+  assert.equal(resultPublisher({ storage, channel: undefined }).replay(), false);
+  assert.equal((await mount()).session.result.runId, "20261207-100000");
+
+  // A circuit screen that published earlier answers, but another screen, closed since, stored a later result.
+  const olderChannel = open();
+  const older = resultPublisher({ storage, channel: olderChannel });
+  answering(older, olderChannel);
+  await older.publish({ file: "C:/work/a/rc.litzsim", runId: "20261207-100100" });
+  await new Promise(resolve => setTimeout(resolve, 2));
+  await resultPublisher({ storage, channel: open() }).publish({ file: "C:/work/b/buck.litzsim", runId: "20261207-100200" });
+  const both = await mount();
+  assert.equal(both.heard.length, 1);
+  assert.equal(both.heard[0].replay, true);
+  assert.equal(both.session.result.runId, "20261207-100200");
+  assert.equal(both.session.opens, 1);
+
+  // The storage answers first with an older result: it is not shown before the circuit screen's answer.
+
+  const slowAnswer = resultSession({ get: () => Promise.resolve({ file: "C:/work/a/rc.litzsim", runId: "20261207-090000", at: 5 }) });
+  const pending = slowAnswer.restore(40);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(slowAnswer.result, null);
+  slowAnswer.receive(readSignal({ type: "result", replay: true, file: "C:/work/a/rc.litzsim", runId: "20261207-100100", at: 9 }));
+  assert.equal((await pending).runId, "20261207-100100");
+  assert.equal(slowAnswer.result.runId, "20261207-100100");
+  assert.equal(slowAnswer.opens, 1);
+  // A late answer that is older than what the screen shows, or the same, changes nothing; a result stored without a time is the oldest.
+  assert.equal(slowAnswer.receive(readSignal({ type: "result", replay: true, file: "C:/work/a/rc.litzsim", runId: "20261207-090000", at: 5 })), null);
+  assert.equal(slowAnswer.receive(readSignal({ type: "result", replay: true, file: "C:/work/a/rc.litzsim", runId: "20261207-100100", at: 9 })), null);
+  assert.equal(slowAnswer.opens, 1);
+  assert.deepEqual(resultPointer({ file: "f", runId: "r", at: "soon" }), { file: "f", runId: "r" });
+  assert.deepEqual(readSignal({ type: "result", waveFile: "w", at: 3, replay: "yes" }), { type: "result", waveFile: "w", at: 3 });
+
+});
+
+test("screens: remount only applies the newest result before looking up channels and saving the view", async () => {
+  const a = { file: "C:/work/a.litzsim", runId: "a", at: 10 };
+  const b = { file: "C:/work/b.litzsim", runId: "b", at: 11 };
+  const channels = { a: [{ name: "VOLD_V", unit: "V" }], b: [{ name: "VC_V", unit: "V" }] };
+  let graphs = [{ id: 1, signals: addPlotSignal([], "VC_V", "V"), settings: {} }];
+  const lookedUp = [];
+  const saved = memoryStorage();
+  const view = waveViewSession(saved);
+  await view.restore();
+  let answer;
+  const session = resultSession({ get: () => new Promise(resolve => { answer = resolve; }) });
+  const apply = async result => {
+    if (!result) return;
+    lookedUp.push(result.runId);
+    graphs = keepSignals(graphs, channels[result.runId]);
+    await view.save({ graphs });
+  };
+
+  const mounted = session.restore();
+  await apply(session.receive({ type: "result", ...a, replay: true }));
+  answer(b);
+  await apply(await mounted);
+  assert.deepEqual({ lookedUp, signals: saved.kept.get(WAVE_VIEW_KEY).graphs[0].signals.map(signal => signal.name) },
+    { lookedUp: ["b"], signals: ["VC_V"] });
+});
+
+test("screens: the stored pointer wins an equal timestamp and older live notifications cannot roll it back", async () => {
+  const a = { file: "C:/work/z.litzsim", runId: "a", at: 10 };
+  const b = { file: "C:/work/a.litzsim", runId: "b", at: 10 };
+  const session = resultSession({ get: async () => b });
+  const mounted = session.restore(20);
+  session.receive({ type: "result", ...a, replay: true });
+  session.receive({ type: "result", ...b, replay: true });
+  await mounted;
+  const selected = session.result;
+  const reads = session.opens;
+  const older = session.receive({ type: "result", ...a, at: 9 });
+  const tied = session.receive({ type: "result", ...a });
+  const repeated = session.receive({ type: "result", ...b });
+  assert.deepEqual({ selected, older, tied, repeated, result: session.result, reads: session.opens },
+    { selected: b, older: null, tied: null, repeated: null, result: b, reads: 1 });
+  assert.equal(reads, 1);
+});
+
+test("screens: a mount finishes without storage and a greater late pointer is applied once", async () => {
+  const a = { waveFile: "C:/work/old.litzwave", at: 10 };
+  const b = { file: "C:/work/b.litzsim", runId: "b", at: 11 };
+  const failed = { ...b, runId: "failed", state: "failed" };
+  let progress = failed;
+  let reply;
+  const accepted = [];
+  const session = resultSession({ get: () => new Promise(resolve => { reply = resolve; }) }, (pointer, opens, opened) => {
+    accepted.push({ pointer, opens });
+    progress = progressAfterResult(progress, pointer, opened);
+  });
+  const mounted = session.restore(20);
+  assert.equal(session.receive({ type: "result", ...a, replay: true }), null);
+  assert.deepEqual(await mounted, a);
+  assert.equal(progress, failed);
+  reply(b);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(accepted, [{ pointer: a, opens: 1 }, { pointer: b, opens: 2 }]);
+  assert.equal(progress, failed);
+  const opened = { ...a, at: b.at };
+  assert.deepEqual(session.receive({ type: "result", ...opened }), opened);
+  assert.equal(progress, null);
+  assert.equal(session.receive({ type: "result", ...opened, replay: true }), null);
+  assert.equal(session.opens, 3);
+});
+
+test("screens: runs of two circuits in different folders are both delivered when their run IDs are equal", async () => {
+  const open = screenChannels();
+  const storage = memoryStorage();
+  const circuit = { storage, channel: open() };
+  const heard = [];
+  open().subscribe(message => heard.push(readSignal(message)));
+  const { report } = resultPublisher(circuit);
+  // Run IDs are the admission second, unique only inside one circuit folder.
+  const done = { runId: "20261207-091232", state: "completed" };
+  const [rc, buck] = ["C:\\work\\a\\rc.litzsim", "C:\\work\\b\\buck.litzsim"];
+  assert.equal(await report(rc, { ...done, state: "running", simulatedTime: 1, stopTime: 2 }), true);
+  assert.equal(await report(rc, done), true);
+  // The same completed state polled or rendered again is not published twice.
+  assert.equal(await report(rc, { ...done }), false);
+  assert.equal(await report(buck, done), true);
+  const delivered = heard.filter(signal => signal.type === "result");
+  assert.deepEqual(delivered.map(({ at, ...signal }) => signal), [
+    { type: "result", file: rc, runId: done.runId }, { type: "result", file: buck, runId: done.runId },
+  ]);
+  // Each publication is later than the one before it, also within one millisecond.
+  assert.ok(delivered[0].at > 0 && delivered[1].at > delivered[0].at);
+  assert.deepEqual(storage.kept.get(RESULT_KEY), { file: buck, runId: done.runId, at: delivered[1].at });
+  assert.equal(await report(buck, done), false);
+  assert.equal(await report(null, done), false);
+});
+
+test("screens: opening the same waveform file again is a new lookup", async () => {
+  const open = screenChannels();
+  const storage = memoryStorage();
+  const circuit = { storage, channel: open() };
+  const session = resultSession(storage);
+  open().subscribe(message => session.receive(readSignal(message)));
+  assert.equal(session.opens, 0);
+  await publishResult(circuit, { waveFile: "C:\\work\\out.litzwave" });
+  assert.equal(session.opens, 1);
+  // The file may have been replaced since: the screen reads it again, not its earlier answer.
+  await publishResult(circuit, { waveFile: "C:\\work\\out.litzwave" });
+  assert.equal(session.opens, 2);
+  assert.deepEqual(session.result, { waveFile: "C:\\work\\out.litzwave" });
+  const late = resultSession(storage);
+  await late.restore();
+  assert.equal(late.opens, 1);
+  assert.equal(late.receive({ type: "other" }), null);
+  assert.equal(late.opens, 1);
+});
+
+test("screens: signals are checked before use and a progress report expires", () => {
+  assert.equal(readSignal(null), null);
+  assert.equal(readSignal("result"), null);
+  assert.equal(readSignal({ type: "result", file: "", runId: "r" }), null);
+  assert.equal(readSignal({ type: "progress", file: "f", runId: "r", state: "paused" }), null);
+  assert.equal(readSignal({ type: "circuit", file: "f" }), null);
+  assert.equal(readSignal({ type: "other" }), null);
+  assert.deepEqual(readSignal({ type: "hello", extra: 1 }), HELLO_SIGNAL);
+  assert.deepEqual(readSignal({ type: "result", waveFile: "C:\\out\\a.litzwave", runId: "ignored" }), { type: "result", waveFile: "C:\\out\\a.litzwave" });
+  assert.deepEqual(readSignal({ type: "progress", file: "f", runId: "r", state: "running", progress: 7, more: true }),
+    { type: "progress", file: "f", runId: "r", state: "running", progress: 1 });
+  assert.equal(runSignal(null, { runId: "r", state: "completed" }), null);
+  assert.equal(runSignal("f", null), null);
+  assert.equal(circuitSignal("f", undefined), null);
+  assert.equal(postSignal(undefined, HELLO_SIGNAL), false);
+  assert.equal(postSignal({ post() {} }, null), false);
+  // Every signal fits the channel's 4 KiB limit with a long Windows path.
+  const long = `C:\\${"folder\\".repeat(36)}circuit.litzsim`;
+  for (const signal of [runSignal(long, { runId: "20261207-101500-12", state: "running", simulatedTime: 1, stopTime: 3 }),
+    runSignal(long, { runId: "20261207-101500-12", state: "completed" }), circuitSignal(long, "f".repeat(64))]) {
+    assert.ok(Buffer.byteLength(JSON.stringify(signal)) < 1024);
+  }
+
+  assert.equal(sameResult({ file: "C:\\a\\B.litzsim", runId: "1" }, { file: "c:/a/b.litzsim", runId: "1" }), true);
+  assert.equal(sameResult({ file: "C:\\a\\B.litzsim", runId: "1" }, { file: "c:/a/b.litzsim", runId: "2" }), false);
+  assert.equal(sameResult({ waveFile: "a" }, { file: "a", runId: "1" }), false);
+  assert.equal(resultPointer({ waveFile: "" }), null);
+
+  const running = { type: "progress", file: "f", runId: "r", state: "running", progress: 0.5, at: 1000 };
+  assert.deepEqual(resultStatus({ run: null, circuitRevision: null, progress: running, now: 1200 }), [{ tone: "progress", label: "실행 중 50%" }]);
+  // The circuit screen closed mid-run: no more reports, so the header stops claiming progress.
+  assert.deepEqual(resultStatus({ run: null, circuitRevision: null, progress: running, now: 1000 + PROGRESS_EXPIRES_MS }), []);
+  assert.deepEqual(resultStatus({ run: null, circuitRevision: null, progress: { ...running, state: "stopping" }, now: 1200 }), [{ tone: "progress", label: "중지하는 중" }]);
+  assert.equal(resultStatus({ run: null, circuitRevision: null, progress: { ...running, state: "failed" }, now: 9e9 })[0].tone, "error");
+  assert.deepEqual(resultStatus({ run: null, circuitRevision: null, progress: { ...running, state: "canceled" }, now: 1200 }), []);
+  // Without a known circuit revision (a waveform file, an unreadable circuit) nothing is called old.
+  assert.deepEqual(resultStatus({ run: { revision: "a" }, circuitRevision: null, progress: null, now: 0 }), []);
+  assert.deepEqual(resultStatus({ run: { runId: "file" }, circuitRevision: "b", progress: null, now: 0 }), []);
+});
+
+test("file association: the manifest hands both file types to the circuit screen, which opens a circuit once or relays a waveform file", async () => {
+  const manifest = JSON.parse(readFileSync(`${root}plugin/litzio-plugin.json`, "utf8"));
+  assert.match(manifest.description, /SDK 0\.34\.0 이상/);
+  assert.deepEqual(manifest.screens.map(screen => screen.id), [WAVEFORM_SCREEN]);
+  // Every screen entry and what it imports is packaged.
+  const packaged = readFileSync(`${root}xtask/src/main.rs`, "utf8");
+  for (const entry of [manifest.screen, ...manifest.screens.map(screen => screen.entry)]) {
+    assert.ok(existsSync(`${root}plugin/${entry}`), entry);
+    const pending = [entry];
+    for (const source of pending) {
+      assert.ok(packaged.includes(`"${source}"`), `cargo xtask plugin copies ${source}`);
+      for (const [, imported] of readFileSync(`${root}plugin/${source}`, "utf8").matchAll(/from "\.\/([^"]+)"/g)) {
+        if (!pending.includes(imported)) pending.push(imported);
+      }
+    }
+  }
+  assert.deepEqual(manifest.fileActions.map(({ id, extensions, openByDefault, screenId }) => [id, extensions, openByDefault, screenId]), [
+    [FILE_ACTIONS.circuit, [".litzsim"], true, undefined],
+    [FILE_ACTIONS.waveform, [".litzwave"], true, undefined],
+  ]);
+
+  const circuit = { request: 3, actionId: FILE_ACTIONS.circuit, path: "C:\\work\\buck.litzsim" };
+  assert.deepEqual(fileOpenRequest(circuit, null), { kind: "circuit", path: circuit.path });
+  // A re-render with the same prop does nothing; choosing the same file again is a new request.
+  assert.equal(fileOpenRequest(circuit, 3), null);
+  assert.deepEqual(fileOpenRequest({ ...circuit, request: 4 }, 3), { kind: "circuit", path: circuit.path });
+  assert.deepEqual(fileOpenRequest({ request: 5, actionId: FILE_ACTIONS.waveform, path: "C:\\work\\out.litzwave" }, 4),
+    { kind: "waveform", path: "C:\\work\\out.litzwave" });
+  assert.equal(fileOpenRequest(undefined, null), null);
+  assert.equal(fileOpenRequest({ request: 6, actionId: "other", path: "C:\\work\\a.txt" }, null), null);
+  assert.equal(fileOpenRequest({ request: 6, actionId: FILE_ACTIONS.circuit }, null), null);
+  // The circuit already open keeps its working copy: Litzio and the picker may spell its path differently.
+  assert.equal(sameFile("C:\\Work\\Buck.litzsim", "c:/work/buck.litzsim"), true);
+  assert.equal(sameFile("C:\\work\\buck.litzsim", "C:\\work\\buck2.litzsim"), false);
+  assert.equal(sameFile(null, "C:\\work\\buck.litzsim"), false);
+
+  // A waveform file opened from the explorer is the stored last result and the signal, like a finished run.
+  const open = screenChannels();
+  const storage = memoryStorage();
+  const shown = resultSession(storage);
+  open().subscribe(message => shown.receive(readSignal(message)));
+  await publishResult({ storage, channel: open() }, { waveFile: "C:\\work\\out.litzwave" });
+  assert.deepEqual(shown.result, { waveFile: "C:\\work\\out.litzwave" });
+  assert.deepEqual(await resultSession(storage).restore(), { waveFile: "C:\\work\\out.litzwave" });
+
+  const call = coreCall(async () => ({ ok: false, error: { code: "ioError", message: "missing", hint: "check" } }));
+  await assert.rejects(call("waveInfo", {}), failure => failure.code === "ioError" && failure.message === "missing" && failure.hint === "check");
+});
+
+test("a waveform file is read by the same core view and measurement as the run it came from", async () => {
+  const folder = mkdtempSync(path.join(tmpdir(), "litzsim-wavefile-"));
+  try {
+    const file = path.join(folder, "rc.litzsim");
+    copyFileSync(`${root}examples/rc.litzsim`, file);
+    const opened = await call("inspect", { file });
+    const started = await call("start", { file, document: opened.document, expectedRevision: opened.revision });
+    assert.equal((await finished(file, started.runId)).state, "completed");
+    const [run] = (await call("runs", { file })).runs;
+    const waveFile = path.join(folder, "copy of result.litzwave");
+    copyFileSync(path.join(folder, "runs", run.runId, "result.litzwave"), waveFile);
+
+    const info = await call("waveInfo", { waveFile });
+    assert.deepEqual([info.rows, info.timeRange, info.channels], [run.rows, run.timeRange, run.channels]);
+    const channels = run.channels.map(channel => channel.name);
+    const view = { channels, from_s: run.timeRange[0], to_s: run.timeRange[1] };
+    // The Host passes a waveform-file request unchanged and names the folder for a run request.
+    assert.deepEqual(startRequest({ waveFile, ...view }), { waveFile, ...view });
+    assert.deepEqual(await call("wave", startRequest({ waveFile, ...view, pixels: 300 })),
+      await call("wave", startRequest({ file, runId: run.runId, ...view, pixels: 300 })));
+    assert.deepEqual(await call("measure", startRequest({ waveFile, ...view })),
+      await call("measure", startRequest({ file, runId: run.runId, ...view })));
+
+    assert.equal((await send("waveInfo", { waveFile: path.join(folder, "missing.litzwave") })).error.code, "ioError");
+    assert.equal((await send("wave", { waveFile: path.join(folder, "missing.litzwave"), ...view, pixels: 10 })).error.code, "ioError");
+    assert.equal((await send("wave", { waveFile, runId: run.runId, ...view, pixels: 10 })).error.code, "invalidRequest");
+    assert.equal((await send("waveInfo", { waveFile: file })).ok, false, "a circuit file is not a waveform");
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test("the waveform view is remembered across mounts, sanitized, and a late reply does not rearrange a window in use", async () => {
+  const axis = { auto: true, min: null, max: null, step: null };
+  const empty = { graphs: [], view: null, full: null, timeStep: null, cursorsOn: false, cursor: null };
+  assert.deepEqual(waveViewSettings(undefined), empty);
+  assert.deepEqual(waveViewSettings("broken"), empty);
+  assert.deepEqual(waveViewSettings({ graphs: "x", view: [1, 0], full: [0, 1], timeStep: -1, cursorsOn: true }), empty);
+  const stored = waveViewSettings({
+    graphs: [
+      { id: 9, signals: [{ name: "VC_V", unit: "V", axis: "right", color: "red" }, { name: "VC_V" }, { name: 3 }, null],
+        settings: { major: false, minor: true, left: { auto: false, min: 0, max: 5, step: 1 }, right: { auto: false, min: 5, max: 5 } } },
+      null,
+      { signals: [{ name: "L1_A", unit: "A" }] },
+    ],
+    view: [0.001, 0.002], full: [0, 0.01], timeStep: 0.0005, cursorsOn: true, cursor: [0.0012, 0.0018],
+  });
+  assert.deepEqual(stored, {
+    graphs: [
+      { signals: [{ name: "VC_V", unit: "V", axis: "right" }],
+        settings: { major: false, minor: true, left: { auto: false, min: 0, max: 5, step: 1 }, right: axis } },
+      { signals: [{ name: "L1_A", unit: "A", axis: "left" }], settings: { major: true, minor: false, left: axis, right: axis } },
+    ],
+    view: [0.001, 0.002], full: [0, 0.01], timeStep: 0.0005, cursorsOn: true, cursor: [0.0012, 0.0018],
+  });
+  assert.equal(waveViewSettings({ graphs: Array.from({ length: 40 }, () => ({})) }).graphs.length, 16);
+
+  // Moved to another window: the new mount gets the graphs and the zoomed range back.
+  const storage = memoryStorage();
+  const first = waveViewSession(storage);
+  assert.equal(await first.restore(), null);
+  assert.equal(await first.save(stored), true);
+  assert.deepEqual([...storage.kept.keys()], [WAVE_VIEW_KEY]);
+  const moved = waveViewSession(storage);
+  const again = await moved.restore();
+  assert.deepEqual(again, stored);
+  // The remembered range follows the rule of a new run: kept where the result has rows.
+  assert.deepEqual(keepView(again.view, again.full, [0, 0.0015]), [0.001, 0.0015]);
+  assert.deepEqual(keepSignals(again.graphs, [{ name: "L1_A" }]).map(graph => graph.signals.length), [0, 1]);
+
+  // The user already added a graph while the storage was slow: the reply is dropped and not overwritten by defaults.
+  let reply;
+  const writes = [];
+  const session = waveViewSession({ get: () => new Promise(resolve => { reply = resolve; }), set: async (key, value) => { writes.push(value); } });
+  const late = session.restore();
+  session.touch();
+  reply(stored);
+  assert.equal(await late, null);
+  assert.deepEqual(writes, []);
+  const failing = waveViewSession({ get: async () => { throw new Error("offline"); }, set: async () => { throw new Error("offline"); } });
+  assert.equal(await failing.restore(), null);
+  assert.equal(await failing.save(stored), false);
 });
