@@ -119,6 +119,22 @@ export function addPlotSignal(signals, name, unit) {
   return [...signals, { name, unit, axis: "left", color }];
 }
 
+export const plotSignalLabel = signal => signal.label ?? signal.name;
+
+export function renamePlotSignal(signal, value) {
+  const label = typeof value === "string" ? value.trim() : "";
+  const { label: previous, ...original } = signal;
+  if (!label || label === signal.name) return previous === undefined ? signal : original;
+  return label === previous ? signal : { ...original, label };
+}
+
+export function searchPlotChannels(channels, signals, query) {
+  const added = new Set(signals.map(signal => signal.name));
+  const term = query.trim().toLowerCase();
+  return channels.filter(({ name, unit }) => !added.has(name)
+    && (name.toLowerCase().includes(term) || unit?.toLowerCase().includes(term)));
+}
+
 export function toggleSignalAxis(signal) {
   return { ...signal, axis: signal.axis === "left" ? "right" : "left" };
 }

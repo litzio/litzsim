@@ -1,5 +1,5 @@
 import { formatSI } from "./parts.js";
-import { restoreTraceColors } from "./plot.js";
+import { renamePlotSignal, restoreTraceColors } from "./plot.js";
 
 // Editor decisions that do not draw anything, kept free of React so `node --test plugin`
 // can check them against real core output.
@@ -689,7 +689,8 @@ export function readSignal(message) {
     case "hello": return HELLO_SIGNAL;
     case "result": {
       const result = resultPointer(message);
-      return result && { type: "result", ...result, ...(message.replay === true ? { replay: true } : {}) };
+      return result && { type: "result", ...result,
+        ...(message.replay === true ? { replay: true } : message.stored === true ? { stored: true } : {}) };
     }
     case "circuit": return circuitSignal(message.file, message.revision);
     case "progress": {
@@ -744,7 +745,8 @@ export function publishResult({ storage, channel }, pointer, wait = PUBLISH_WAIT
   const late = new Promise(resolve => { timer = setTimeout(resolve, wait, false); });
   const signalled = earlier.signalled.then(() => Promise.race([written, late])).then(stored => {
     clearTimeout(timer);
-    postSignal(channel, { type: "result", ...result });
+    postSignal(channel, { type: "result", ...result,
+      ...(stored && result.at !== undefined && result.file ? { stored: true } : {}) });
     return stored;
   });
   if (queue) publishing.set(queue, { written, signalled });
@@ -787,7 +789,7 @@ export function resultPublisher(adapter, wait = PUBLISH_WAIT_MS) {
 export const REPLAY_WAIT_MS = 200;
 
 function compareResultKeys(a, b) {
-  return a[0] - b[0] || a[1] - b[1] || (a[2] > b[2]) - (a[2] < b[2]);
+  return a[0] - b[0] || a[1] - b[1] || a[2] - b[2] || (a[3] > b[3]) - (a[3] < b[3]);
 }
 
 /**
@@ -797,14 +799,16 @@ function compareResultKeys(a, b) {
  * storage never answers.
  *
  * Publication time sorts first. At the same time a live file open expresses user
- * intent, and the saved pointer breaks ties between circuit results. With neither,
- * the pointer's identity orders equal-time results independently of delivery order.
+ * intent. For circuit results, successful live saves follow their notification order
+ * and supersede the initial storage snapshot. The saved pointer still beats replays
+ * and unconfirmed notifications, which use identity to break ties.
  */
 export function resultSession(storage, onAccepted) {
   let shown = null;
   let initial = null;
   let opens = 0;
   let legacyOrder = 0;
+  let savedOrder = 0;
 
   function accept(candidate) {
     if (!candidate || (shown && compareResultKeys(candidate.key, shown.key) <= 0)) return null;
@@ -824,9 +828,10 @@ export function resultSession(storage, onAccepted) {
     const opened = live && pointer.waveFile !== undefined;
     // Unstamped live messages predate publication clocks and keep their arrival
     // order among unstamped results, including repeated opens of the same file.
-    const priority = live && pointer.at === undefined ? 3 + ++legacyOrder : opened ? 3 : source === "storage" ? 2 : 1;
+    const saved = live && pointer.at !== undefined && pointer.file && value.stored === true;
+    const priority = live && pointer.at === undefined ? 3 + ++legacyOrder : opened ? 3 : saved || source === "storage" ? 2 : 1;
     const identity = JSON.stringify(pointer.waveFile !== undefined ? [pointer.waveFile] : [fileKey(pointer.file), pointer.runId]);
-    const candidate = { key: [publishedAt(pointer), priority, identity], pointer, opened };
+    const candidate = { key: [publishedAt(pointer), priority, saved ? ++savedOrder : 0, identity], pointer, opened };
     if (!initial) return accept(candidate);
     if (!initial.best || compareResultKeys(candidate.key, initial.best.key) > 0) initial.best = candidate;
     return null;
@@ -930,10 +935,10 @@ export function waveViewSettings(stored) {
         if (!signal || !text(signal.name) || names.has(signal.name)) return false;
         names.add(signal.name);
         return true;
-      }).slice(0, MAX_SIGNALS).map(signal => ({
+      }).slice(0, MAX_SIGNALS).map(signal => renamePlotSignal({
         name: signal.name, unit: typeof signal.unit === "string" ? signal.unit : "", axis: signal.axis === "right" ? "right" : "left",
         color: signal.color,
-      }));
+      }, signal.label));
       const settings = graph.settings && typeof graph.settings === "object" ? graph.settings : {};
       return {
         signals: restoreTraceColors(signals),
