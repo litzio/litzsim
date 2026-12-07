@@ -2550,3 +2550,21 @@ fn variable_run_snapshot_reproduces_numeric_waveform_after_source_changes() {
         .count();
     assert_eq!(run_count, 1);
 }
+
+#[test]
+fn rejects_invalid_ramp_formula_before_creating_a_run() {
+    let folder = TestDirectory::new("invalid-ramp-formula");
+    let mut circuit: Value =
+        serde_json::from_slice(include_bytes!("../../../examples/control-signals.litzsim"))
+            .unwrap();
+    circuit["parts"]["RAMP1"]["parameters"]["slope_per_s"] = json!("-1");
+    std::fs::write(folder.0.join("ramp.litzsim"), circuit.to_string()).unwrap();
+
+    let rejected = folder.run(&["start", "ramp.litzsim", "--no-audit"], false);
+    assert_eq!(rejected["error"]["reason"], "domain");
+    assert_eq!(
+        rejected["error"]["path"],
+        "/parts/RAMP1/parameters/slope_per_s"
+    );
+    assert!(!folder.0.join("runs").exists());
+}

@@ -307,3 +307,24 @@ fn resolves_source_preview_and_pwm_clock_settings_through_core_entry_points() {
             })
     );
 }
+
+#[test]
+fn rename_then_remove_branch_uses_the_current_formula_circuit_layout() {
+    let mut source: Value = serde_json::from_slice(RC).unwrap();
+    source["parts"]["R1"]["parameters"]["resistance_ohm"] = json!("1k");
+    let document = read(&source).unwrap();
+    let operations: Vec<circuit::Operation> = serde_json::from_value(json!([
+        {"op":"rename","id":"VC","newId":"VMOUT"},
+        {"op":"removeBranch","terminals":["V1.p","R1.p"],"from":[0,32],"to":[96,32]}
+    ]))
+    .unwrap();
+
+    let edited = circuit::apply(&document, &document.revision(), &operations).unwrap();
+    let inspected = edited.document.inspect();
+    assert!(!inspected.pin_nets.contains_key("VC.p"));
+    assert_eq!(inspected.pin_nets["VMOUT.p"], Some("output"));
+    assert_eq!(inspected.pin_nets["V1.p"], None);
+    assert_eq!(inspected.pin_nets["R1.p"], None);
+    let saved: Value = serde_json::from_slice(&edited.document.to_bytes()).unwrap();
+    assert_eq!(saved["parts"]["R1"]["parameters"]["resistance_ohm"], "1k");
+}

@@ -1140,25 +1140,16 @@ fn rejects_invalid_source_parameters_before_preview_and_simulation() {
 }
 
 #[test]
-fn source_preview_returns_the_same_parameter_errors_as_simulation() {
+fn rejects_numeric_and_formula_ramp_direction_during_document_validation() {
     let mut circuit: Value = serde_json::from_str(CONTROL).unwrap();
     for input in [json!(-1.0), json!("-1")] {
         circuit["parts"]["RAMP1"]["parameters"]["slope_per_s"] = input;
-        let doc = document(&circuit);
-        let simulation = simulate(&doc, || false).unwrap_err();
-        let preview = source_preview(&doc, "RAMP1").unwrap_err();
+        let rejected = Document::from_bytes(&serde_json::to_vec(&circuit).unwrap()).unwrap_err();
+        assert_eq!(rejected.message, "Ramp slope must point toward finalValue");
+        assert_eq!(rejected.reason, Some("domain"));
         assert_eq!(
-            simulation.message,
-            "Ramp slope must point toward finalValue"
-        );
-        assert_eq!(simulation.reason, Some("domain"));
-        assert_eq!(
-            simulation.path.as_deref(),
+            rejected.path.as_deref(),
             Some("/parts/RAMP1/parameters/slope_per_s")
-        );
-        assert_eq!(
-            serde_json::to_value(preview).unwrap(),
-            serde_json::to_value(simulation).unwrap()
         );
     }
 }

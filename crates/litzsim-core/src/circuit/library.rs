@@ -424,6 +424,16 @@ pub(super) fn validate_numeric_domains(id: &str, part: &super::Part) -> Result<(
         "pwm" if !(0.0 < number("duty") && number("duty") < 1.0) => {
             Some(("duty", "PWM duty must be in (0, 1)".into()))
         }
+        "ramp"
+            if number("finalValue") != 0.0
+                && (number("slope_per_s") == 0.0
+                    || number("slope_per_s").signum() != number("finalValue").signum()) =>
+        {
+            Some((
+                "slope_per_s",
+                "Ramp slope must point toward finalValue".into(),
+            ))
+        }
         "limiter" | "integrator" | "pi" if number("min") > number("max") => {
             let name = match part.kind.as_str() {
                 "limiter" => "Limiter",

@@ -743,9 +743,10 @@ impl Document {
     }
 
     fn refresh_projection(&mut self) -> Result<(), Error> {
-        let projection = self.0.resolve()?;
-        projection.as_ref().unwrap_or(&self.0).validate()?;
-        self.1 = projection.map(|numeric| Arc::new(Self(numeric, None)));
+        self.1 = self
+            .0
+            .resolve()?
+            .map(|numeric| Arc::new(Self(numeric, None)));
         Ok(())
     }
 

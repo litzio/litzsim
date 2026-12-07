@@ -337,6 +337,8 @@ pub fn apply(
                 let cuts = std::iter::once((index, op)).chain(std::iter::from_fn(|| {
                     remaining.next_if(|(_, op)| matches!(op, Operation::RemoveBranch { .. }))
                 }));
+                next.refresh_projection()
+                    .map_err(|error| operation_failed(error, index))?;
                 remove_branches(&mut next, cuts)?;
                 continue;
             }
@@ -345,7 +347,9 @@ pub fn apply(
                 terminals,
                 from,
                 to,
-            } => insert_in_branch(&mut next, kind, terminals, *from, *to),
+            } => next
+                .refresh_projection()
+                .and_then(|()| insert_in_branch(&mut next, kind, terminals, *from, *to)),
             Operation::Rename { id, new_id } => next.0.rename(id, new_id).map(|()| {
                 if let Some(origin) = origins.remove(id.as_str()) {
                     origins.insert(new_id, origin);
@@ -364,15 +368,17 @@ pub fn apply(
         };
         result.map_err(|error| operation_failed(error, index))?;
     }
-    next.refresh_projection().map_err(|error| {
-        let operation = ops.iter().rposition(|op| {
-            matches!(op, Operation::SetParameter { id, .. } if Some(id) == error.target_id.as_ref())
-        });
-        match operation {
-            Some(index) => operation_failed(error, index),
-            None => error,
-        }
-    })?;
+    next.refresh_projection()
+        .and_then(|()| next.numeric().0.validate())
+        .map_err(|error| {
+            let operation = ops.iter().rposition(|op| {
+                matches!(op, Operation::SetParameter { id, .. } if Some(id) == error.target_id.as_ref())
+            });
+            match operation {
+                Some(index) => operation_failed(error, index),
+                None => error,
+            }
+        })?;
     let mut receipt = receipt(document, &next, before, &origins);
     receipt.notices = notices;
     Ok(EditResult {
