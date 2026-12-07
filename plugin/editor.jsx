@@ -55,6 +55,13 @@ const styles = {
   field: { display: "flex", flexDirection: "column", gap: "var(--space-1)", fontSize: "var(--font-size-sm)" },
   fact: { display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "var(--space-2)", fontSize: "var(--font-size-sm)" },
   hint: { position: "absolute", zIndex: 1 },
+  inlineLabel: {
+    position: "absolute", zIndex: 2, display: "grid", gap: "var(--space-1)",
+    padding: "var(--space-1)", border, borderRadius: "var(--id-radius-sm)",
+    background: "var(--id-color-surface)", boxShadow: "var(--shadow-overlay)",
+    color: "var(--id-color-danger)", fontSize: "var(--font-size-xs)", overflowWrap: "anywhere",
+  },
+  inlineLabelInput: { width: "100%", minWidth: 0, color: "var(--id-color-text)", font: "inherit", fontSize: "var(--font-size-sm)" },
   stage: { position: "relative", flex: 1, minWidth: "var(--layout-sidebar-width)", display: "flex" },
   quickInsert: {
     position: "absolute", zIndex: 3, boxSizing: "border-box", display: "flex", flexDirection: "column",
@@ -178,6 +185,62 @@ function NameField({ ui, id, disabled, onRename, labelText }) {
       }} />
     {problem && <span role="alert" style={{ color: "var(--id-color-danger)", fontSize: "var(--font-size-xs)" }}>{problem}</span>}
   </label>;
+}
+
+function InlineLabel({ value, position, rename, close }) {
+  const input = React.useRef(null);
+  const submitting = React.useRef(false);
+  const [draft, setDraft] = React.useState(value);
+  const [problem, setProblem] = React.useState(null);
+  const [pending, setPending] = React.useState(false);
+  const problemId = React.useId();
+
+  React.useLayoutEffect(() => {
+    input.current.focus({ preventScroll: true });
+    input.current.select();
+  }, []);
+
+  async function submit() {
+    if (submitting.current) return;
+    submitting.current = true;
+    if (draft === value) {
+      close();
+      return;
+    }
+    setPending(true);
+    const reason = await rename(draft);
+    if (!input.current) return;
+    if (reason === null) close();
+    else {
+      submitting.current = false;
+      setPending(false);
+      setProblem(reason ?? "라벨 이름을 변경하지 못했습니다.");
+      input.current.focus({ preventScroll: true });
+    }
+  }
+
+  return <div style={{ ...styles.inlineLabel, ...position }}>
+    <input ref={input} aria-label="네트 라벨 이름" aria-invalid={Boolean(problem)}
+      aria-describedby={problem ? problemId : undefined} data-circuit-draft=""
+      value={draft} readOnly={pending} autoComplete="off" spellCheck={false}
+      style={styles.inlineLabelInput}
+      onChange={event => { setDraft(event.target.value); setProblem(null); }}
+      onBlur={() => { if (!problem) submit(); }}
+      onKeyUp={event => event.stopPropagation()}
+      onKeyDown={event => {
+        event.stopPropagation();
+        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+        if (event.key !== "Enter" && event.key !== "Escape") return;
+        event.preventDefault();
+        if (submitting.current) return;
+        if (event.key === "Enter") submit();
+        else {
+          submitting.current = true;
+          close();
+        }
+      }} />
+    {problem && <span id={problemId} role="alert">{problem}</span>}
+  </div>;
 }
 
 const SIMULATION = [
@@ -466,6 +529,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const [previews, setPreviews] = useState({});
   const [query, setQuery] = useState("");
   const [quickInsert, setQuickInsert] = useState(null);
+  const [inlineLabelId, setInlineLabelId] = useState(null);
   const retryCreation = useRef(null);
   const [run, setRun] = useState(null);
   const latestRun = useRef(null);
@@ -596,6 +660,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     setSuggestion(null);
     setHoverSegment(null);
     setQuickInsert(null);
+    setInlineLabelId(null);
     fitPending.current = true;
     // A finished run belongs to the previous circuit; an active one stays stoppable.
     setRun(current => (current && ACTIVE.includes(current.state) ? current : null));
@@ -943,6 +1008,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     setSuggestion(null);
     setHoverSegment(null);
     setQuickInsert(null);
+    setInlineLabelId(null);
     return true;
   }
 
@@ -1464,10 +1530,12 @@ export function Editor({ ui, adapter, fileOpen }) {
       pressed.first = pressed.down;
     }
     if (event.detail !== 2) return;
-    // Double-clicking a part asks for its properties: show the panel if it is hidden.
     if (pressed.down && pressed.down === pressed.first) {
+      const id = pressed.down;
       pressed.first = null;
-      if (!viewState.current.view.propertiesOpen) updatePanels(() => ({ propertiesOpen: true }));
+      if (sheet.document.parts[id]?.type === "label") {
+        if (!waiting.current) setInlineLabelId(id);
+      } else if (!viewState.current.view.propertiesOpen) updatePanels(() => ({ propertiesOpen: true }));
       return;
     }
     const eligible = firstBackgroundClick.current && backgroundClick.current;
@@ -1479,6 +1547,11 @@ export function Editor({ ui, adapter, fileOpen }) {
     setQuickInsert({
       grid: gridOf(scene), x: event.clientX - box.left, y: event.clientY - box.top, query: "", index: 0,
     });
+  }
+
+  function closeInlineLabel() {
+    setInlineLabelId(null);
+    scrollRef.current?.focus({ preventScroll: true });
   }
 
   function closeQuickInsert() {
@@ -1645,6 +1718,18 @@ export function Editor({ ui, adapter, fileOpen }) {
   const view = sheetView(sheet.layout, canvasSize.map(value => value / zoom));
   geometry.current = { view, zoom };
   const scaled = value => value * zoom;
+  const labelBounds = inlineLabelId && sheet.layout.labels.find(label => label.partId === inlineLabelId)?.bounds;
+  const inlineLabelPosition = labelBounds && (() => {
+    const pane = scrollRef.current;
+    const width = Math.min(192, pane.clientWidth);
+    const x = scaled((labelBounds.min[0] + labelBounds.max[0]) / 2 - view.x);
+    const y = scaled((labelBounds.min[1] + labelBounds.max[1]) / 2 - view.y);
+    return {
+      width, boxSizing: "border-box",
+      left: Math.max(pane.scrollLeft, Math.min(x - width / 2, pane.scrollLeft + pane.clientWidth - width)),
+      top: Math.max(pane.scrollTop, Math.min(y - 16, pane.scrollTop + pane.clientHeight - 64)),
+    };
+  })();
   const count = code => sheet.layout.issues.filter(issue => issue.code === code).length;
   const issues = [count("overlap") && `겹침 ${count("overlap")}`, count("routeFailed") && `배선 실패 ${count("routeFailed")}`]
     .filter(Boolean).join(" · ");
@@ -1780,6 +1865,9 @@ export function Editor({ ui, adapter, fileOpen }) {
                   onBackgroundDown={onBackgroundDown} onPointerStart={onPointerStart}
                   onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerCancel}
                   onClick={onSchematicClick} />
+                {inlineLabelPosition && <InlineLabel key={inlineLabelId}
+                  value={sheet.document.parts[inlineLabelId].parameters.text} position={inlineLabelPosition}
+                  rename={value => editLabelText(inlineLabelId, value)} close={closeInlineLabel} />}
                 {suggestion && !preview && <div style={{ ...styles.hint, left: scaled(suggestion.to[0] - view.x) + 12, top: scaled(suggestion.to[1] - view.y) + 12 }}>
                   <ui.Button size="sm" disabled={busy} onClick={() => acceptSuggestion()}>{`${suggestion.a} ↔ ${suggestion.b} 연결 (Enter)`}</ui.Button>
                 </div>}
