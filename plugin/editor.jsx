@@ -8,7 +8,7 @@ import { PartTile } from "./part-tile.jsx";
 import {
   DEFAULT_VIEW, EMPTY_SELECTION, PANEL_SHORTCUTS, arrayText, circuitSignal, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming, deleteSelection, diskChange, editorNotices, errorNotice,
   failureText, fileName, fileOpenRequest, inheritedClockText, initialClock, integrationStepText, isDiskDirty, libraryGroups, nearestPair, ownsEditingKeys,
-  panelShortcut, pasteClipboard, postSignal, publishResult, readSignal, renameOps, renameProblem, renamedIds, runBlockReason, runReporter, runSignal, sameFile, samplingPositions, selectInBox, selectedSegmentIndex,
+  panelShortcut, pasteClipboard, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runSignal, sameFile, samplingPositions, selectInBox, selectedSegmentIndex,
   selectionBox, sourcePreviewRequest, startNotice, sumParameterOps, toggleAllGroups, toggleGroup, undoRenamed, viewSession,
 } from "./rules.js";
 import { SourcePreview } from "./source-preview.jsx";
@@ -17,7 +17,7 @@ import { SourcePreview } from "./source-preview.jsx";
 // folded library groups, the hidden panels and the undo snapshots it hands back to the core. Every
 // circuit change is one core `apply`; every drawing is the core `layout`.
 // Waveforms are a separate Litzio screen: this one tells it which run finished and
-// which revision the circuit has now (see `publishResult` and the signals in rules.js).
+// which revision the circuit has now (see `resultPublisher` and the signals in rules.js).
 const GRID = 32;
 const POLL_MS = 250;
 const DISK_POLL_MS = 2000;
@@ -474,8 +474,8 @@ export function Editor({ ui, adapter, fileOpen }) {
   // The circuit file of the run being polled (the editor can show another circuit by
   // then), the run already published as a result and the `fileOpen` request already handled.
   const runFile = useRef(null);
-  const reportRun = useRef(null);
-  reportRun.current ??= runReporter(adapter);
+  const results = useRef(null);
+  results.current ??= resultPublisher(adapter);
   const handledOpen = useRef(null);
 
   // The remembered view arrives once and only rearranges a screen the user has not started
@@ -1028,7 +1028,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   // Every polled state of the run goes to the waveform screen; a completed run is also
   // remembered once as the last result for a waveform screen opened later.
   useEffect(() => {
-    reportRun.current(runFile.current, run);
+    results.current.report(runFile.current, run);
   }, [run]);
 
   // The waveform screen marks a result as older than the circuit by the working revision.
@@ -1048,6 +1048,7 @@ export function Editor({ ui, adapter, fileOpen }) {
         postSignal(adapter.channel, circuitSignal(openFile, current?.revision));
         const active = runSignal(runFile.current, latestRun.current);
         if (active?.type === "progress") postSignal(adapter.channel, active);
+        results.current.replay();
       });
     } catch {
       return undefined;
@@ -1063,7 +1064,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     if (!request) return;
     handledOpen.current = fileOpen.request;
     if (request.kind === "waveform") {
-      publishResult(adapter, { waveFile: request.path });
+      results.current.publish({ waveFile: request.path });
       showWaveform();
       return;
     }

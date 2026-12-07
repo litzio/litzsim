@@ -441,9 +441,12 @@ function WaveformWindow({ ui, adapter }) {
       const signal = readSignal(message);
       if (!open || !signal) return;
       if (signal.type === "result") {
-        setResult(session.current.receive(signal));
-        setOpens(session.current.opens);
+        // An answer to another screen's question, or to ours with nothing newer, changes nothing here.
+        const taken = session.current.receive(signal);
         setRestored(true);
+        if (!taken) return;
+        setResult(taken);
+        setOpens(session.current.opens);
         setProgress(current => progressAfterResult(current, signal));
       } else if (signal.type === "circuit") {
         setRevisions(known => ({ ...known, [fileKey(signal.file)]: signal.revision }));

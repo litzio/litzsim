@@ -20,7 +20,7 @@ import {
   sumParameterOps, undoRenamed, wireStyle,
   DEFAULT_VIEW, PANEL_SHORTCUTS, VIEW_KEY, libraryGroups, panelShortcut, toggleAllGroups, toggleGroup, viewSession, viewSettings, viewStore,
   FILE_ACTIONS, HELLO_SIGNAL, PROGRESS_EXPIRES_MS, RESULT_KEY, WAVEFORM_SCREEN, WAVE_VIEW_KEY, circuitSignal, coreCall, fileName, fileOpenRequest,
-  postSignal, progressAfterResult, publishResult, readSignal, resultPointer, resultSession, resultStatus, runReporter, runSignal, sameFile, sameResult, waveViewSession, waveViewSettings,
+  postSignal, progressAfterResult, publishResult, readSignal, resultPointer, resultSession, resultPublisher, resultStatus, runSignal, sameFile, sameResult, waveViewSession, waveViewSettings,
 } from "./rules.js";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -1555,13 +1555,115 @@ test("screens: a result signalled late leaves the state of another run in place"
   assert.equal(progressAfterResult(failed, { type: "other" }), failed);
 });
 
+test("screens: a waveform screen that mounts while the storage does not answer gets the newest result from the circuit screen", async () => {
+  const open = screenChannels();
+  const file = "C:/work/rc.litzsim";
+  const stale = { file, runId: "20261207-090000" };
+  const kept = new Map([[RESULT_KEY, stale]]);
+  // From here on the Host answers no write; reads still work and return what was stored before.
+  const storage = { get: async key => kept.get(key), set: () => new Promise(() => {}) };
+  const circuit = { storage, channel: open() };
+  const results = resultPublisher(circuit, 20);
+  circuit.channel.subscribe(message => { if (readSignal(message)?.type === "hello") results.replay(); });
+  const shown = resultSession(storage);
+  open().subscribe(message => shown.receive(readSignal(message)));
+  const done = runId => ({ runId, state: "completed" });
+  for (const runId of ["20261207-090100", "20261207-090200", "20261207-090300"]) assert.equal(await results.report(file, done(runId)), false);
+  const newest = { file, runId: "20261207-090300" };
+  assert.ok(sameResult(shown.result, newest));
+  assert.deepEqual(kept.get(RESULT_KEY), stale);
+
+  // Moved to another window: the screen mounts anew, asks the circuit screens and reads the storage.
+  const moved = resultSession(storage);
+  const screen = open();
+  screen.subscribe(message => moved.receive(readSignal(message)));
+  postSignal(screen, HELLO_SIGNAL);
+  await moved.restore(20);
+  assert.ok(sameResult(moved.result, newest), JSON.stringify(moved.result));
+  assert.equal(moved.opens, 1);
+  // The screen that was open all along heard the answer too and has nothing to read again.
+  assert.equal(shown.opens, 3);
+
+  // The answer may come before the publication's own signal (it still waits for the storage): that is one result, read once.
+  const early = resultSession(storage);
+  const early2 = open();
+  early2.subscribe(message => early.receive(readSignal(message)));
+  const publishing = results.publish({ waveFile: "C:/work/out.litzwave" });
+  postSignal(early2, HELLO_SIGNAL);
+  assert.equal(early.result.waveFile, "C:/work/out.litzwave");
+  await publishing;
+  assert.equal(early.opens, 1);
+  // The same file opened again is a later publication and is read again.
+  await results.publish({ waveFile: "C:/work/out.litzwave" });
+  assert.equal(early.opens, 2);
+});
+
+test("screens: of a circuit screen's answer and the stored result a mounting waveform screen shows the later one", async () => {
+  const open = screenChannels();
+  const storage = memoryStorage();
+  const mount = async (wait = 20) => {
+    const session = resultSession(storage);
+    const screen = open();
+    const heard = [];
+    screen.subscribe(message => { heard.push(message); session.receive(readSignal(message)); });
+    postSignal(screen, HELLO_SIGNAL);
+    const restored = await session.restore(wait);
+    return { session, heard, restored };
+  };
+  const answering = (publisher, channel) => channel.subscribe(message => { if (readSignal(message)?.type === "hello") publisher.replay(); });
+
+  // No circuit screen is open: the stored result is shown after the short wait for answers.
+  const first = resultPublisher({ storage, channel: open() });
+  await first.publish({ file: "C:/work/a/rc.litzsim", runId: "20261207-100000" });
+  const alone = await mount();
+  assert.equal(alone.restored.runId, "20261207-100000");
+  assert.deepEqual(alone.heard, []);
+
+  // An open circuit screen that published nothing has no answer; nor does one without a channel break.
+  const silent = open();
+  answering(resultPublisher({ storage, channel: silent }), silent);
+  assert.equal(resultPublisher({ storage, channel: undefined }).replay(), false);
+  assert.equal((await mount()).session.result.runId, "20261207-100000");
+
+  // A circuit screen that published earlier answers, but another screen, closed since, stored a later result.
+  const olderChannel = open();
+  const older = resultPublisher({ storage, channel: olderChannel });
+  answering(older, olderChannel);
+  await older.publish({ file: "C:/work/a/rc.litzsim", runId: "20261207-100100" });
+  await new Promise(resolve => setTimeout(resolve, 2));
+  await resultPublisher({ storage, channel: open() }).publish({ file: "C:/work/b/buck.litzsim", runId: "20261207-100200" });
+  const both = await mount();
+  assert.equal(both.heard.length, 1);
+  assert.equal(both.heard[0].replay, true);
+  assert.equal(both.session.result.runId, "20261207-100200");
+  assert.equal(both.session.opens, 2);
+
+  // The storage answers first with an older result: it is not shown before the circuit screen's answer.
+
+  const slowAnswer = resultSession({ get: () => Promise.resolve({ file: "C:/work/a/rc.litzsim", runId: "20261207-090000", at: 5 }) });
+  const pending = slowAnswer.restore(40);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(slowAnswer.result, null);
+  slowAnswer.receive(readSignal({ type: "result", replay: true, file: "C:/work/a/rc.litzsim", runId: "20261207-100100", at: 9 }));
+  assert.equal(await pending, null);
+  assert.equal(slowAnswer.result.runId, "20261207-100100");
+  assert.equal(slowAnswer.opens, 1);
+  // A late answer that is older than what the screen shows, or the same, changes nothing; a result stored without a time is the oldest.
+  assert.equal(slowAnswer.receive(readSignal({ type: "result", replay: true, file: "C:/work/a/rc.litzsim", runId: "20261207-090000", at: 5 })), null);
+  assert.equal(slowAnswer.receive(readSignal({ type: "result", replay: true, file: "C:/work/a/rc.litzsim", runId: "20261207-100100", at: 9 })), null);
+  assert.equal(slowAnswer.opens, 1);
+  assert.deepEqual(resultPointer({ file: "f", runId: "r", at: "soon" }), { file: "f", runId: "r" });
+  assert.deepEqual(readSignal({ type: "result", waveFile: "w", at: 3, replay: "yes" }), { type: "result", waveFile: "w", at: 3 });
+
+});
+
 test("screens: runs of two circuits in different folders are both delivered when their run IDs are equal", async () => {
   const open = screenChannels();
   const storage = memoryStorage();
   const circuit = { storage, channel: open() };
   const heard = [];
   open().subscribe(message => heard.push(readSignal(message)));
-  const report = runReporter(circuit);
+  const { report } = resultPublisher(circuit);
   // Run IDs are the admission second, unique only inside one circuit folder.
   const done = { runId: "20261207-091232", state: "completed" };
   const [rc, buck] = ["C:\\work\\a\\rc.litzsim", "C:\\work\\b\\buck.litzsim"];
@@ -1570,10 +1672,13 @@ test("screens: runs of two circuits in different folders are both delivered when
   // The same completed state polled or rendered again is not published twice.
   assert.equal(await report(rc, { ...done }), false);
   assert.equal(await report(buck, done), true);
-  assert.deepEqual(heard.filter(signal => signal.type === "result"), [
+  const delivered = heard.filter(signal => signal.type === "result");
+  assert.deepEqual(delivered.map(({ at, ...signal }) => signal), [
     { type: "result", file: rc, runId: done.runId }, { type: "result", file: buck, runId: done.runId },
   ]);
-  assert.deepEqual(storage.kept.get(RESULT_KEY), { file: buck, runId: done.runId });
+  // Each publication is later than the one before it, also within one millisecond.
+  assert.ok(delivered[0].at > 0 && delivered[1].at > delivered[0].at);
+  assert.deepEqual(storage.kept.get(RESULT_KEY), { file: buck, runId: done.runId, at: delivered[1].at });
   assert.equal(await report(buck, done), false);
   assert.equal(await report(null, done), false);
 });

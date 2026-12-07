@@ -444,14 +444,19 @@ export function sameFile(a, b) {
 
 /**
  * What a result signal or the stored last result points at: a run of a circuit file
- * (`file`, `runId`) or a waveform file (`waveFile`). Null for anything else.
+ * (`file`, `runId`) or a waveform file (`waveFile`). Null for anything else. `at` is
+ * when a circuit screen published it (ms); of two results the later one is the newer.
  */
 export function resultPointer(value) {
   if (!value || typeof value !== "object") return null;
-  if (text(value.waveFile)) return { waveFile: value.waveFile };
-  return text(value.file) && text(value.runId) ? { file: value.file, runId: value.runId } : null;
+  const at = Number.isFinite(value.at) && value.at > 0 ? { at: value.at } : {};
+  if (text(value.waveFile)) return { waveFile: value.waveFile, ...at };
+  return text(value.file) && text(value.runId) ? { file: value.file, runId: value.runId, ...at } : null;
 }
 
+const publishedAt = result => result?.at ?? 0;
+
+/** Whether two results point at the same run or waveform file, whenever they were published. */
 export function sameResult(a, b) {
   return Boolean(a && b) && (a.waveFile !== undefined ? a.waveFile === b.waveFile
     : b.waveFile === undefined && a.runId === b.runId && sameFile(a.file, b.file));
@@ -473,7 +478,11 @@ export function circuitSignal(file, revision) {
   return text(file) && text(revision) ? { type: "circuit", file, revision } : null;
 }
 
-/** A waveform screen that just opened asks the circuit screens to repeat their state. */
+/**
+ * A waveform screen that just opened asks the circuit screens to repeat their state:
+ * the circuit's revision, an active run, and the result each published last (a result
+ * signal marked `replay`).
+ */
 export const HELLO_SIGNAL = Object.freeze({ type: "hello" });
 
 const RUN_STATES = ["running", "stopping", "completed", "canceled", "failed"];
@@ -485,7 +494,7 @@ export function readSignal(message) {
     case "hello": return HELLO_SIGNAL;
     case "result": {
       const result = resultPointer(message);
-      return result && { type: "result", ...result };
+      return result && { type: "result", ...result, ...(message.replay === true ? { replay: true } : {}) };
     }
     case "circuit": return circuitSignal(message.file, message.revision);
     case "progress": {
@@ -548,27 +557,50 @@ export function publishResult({ storage, channel }, pointer, wait = PUBLISH_WAIT
 }
 
 /**
- * The circuit screen's reports of the run it polls: every state goes to the open
- * waveform screens, and a completed run is published once as the last result.
+ * What one circuit screen tells the waveform screens about results. It keeps the result
+ * it published last in memory, because the channel replays nothing and the storage may
+ * lag behind or not answer: a waveform screen that mounts asks, and `replay` answers.
  */
-export function runReporter(adapter) {
-  let published = null;
-  return function report(file, run) {
-    const signal = runSignal(file, run);
-    if (!signal) return Promise.resolve(false);
-    if (signal.type !== "result") return Promise.resolve(postSignal(adapter.channel, signal));
-    // A run ID is unique only in its circuit's folder, so the circuit file is part of what was published.
-    if (sameResult(published, signal)) return Promise.resolve(false);
-    published = resultPointer(signal);
-    return publishResult(adapter, signal);
+export function resultPublisher(adapter, wait = PUBLISH_WAIT_MS) {
+  let reported = null;
+  let last = null;
+  function publish(pointer) {
+    const result = resultPointer(pointer);
+    if (!result) return Promise.resolve(false);
+    last = { ...result, at: Math.max(Date.now(), publishedAt(last) + 1) };
+    return publishResult(adapter, last, wait);
+  }
+  return {
+    /** A result to show now: a completed run, or a waveform file the user opened. */
+    publish,
+    /** A polled state of the run: every state goes to the open screens, a completed run is published once. */
+    report(file, run) {
+      const signal = runSignal(file, run);
+      if (!signal) return Promise.resolve(false);
+      if (signal.type !== "result") return Promise.resolve(postSignal(adapter.channel, signal));
+      // A run ID is unique only in its circuit's folder, so the circuit file is part of what was published.
+      if (sameResult(reported, signal)) return Promise.resolve(false);
+      reported = resultPointer(signal);
+      return publish(signal);
+    },
+    /** The answer to a waveform screen that just mounted. */
+    replay: () => postSignal(adapter.channel, last && { type: "result", ...last, replay: true }),
   };
 }
 
+/** How long a mounting waveform screen lets the circuit screens answer before it shows the stored result. */
+export const REPLAY_WAIT_MS = 200;
+
 /**
  * The result one waveform screen shows. A screen that mounts (first opened, moved to
- * another window, reloaded) reads the last result from the storage; a result signalled
- * meanwhile is newer, so a storage reply that arrives after it is dropped. A storage
- * that fails or holds something else leaves the screen empty, never broken.
+ * another window, reloaded) missed the signals before it, so it asks the circuit screens
+ * (`HELLO_SIGNAL`) and reads the last result from the storage. The circuit screens
+ * answer from memory, which is right also when the storage lags or stopped answering;
+ * the storage serves when no circuit screen that published is open. Of an answer and
+ * the stored result the one published later is shown, and the stored one waits
+ * `REPLAY_WAIT_MS` for answers so that an older result is not shown first. A result
+ * signalled as new meanwhile is the newest, so a storage reply after it is dropped. A
+ * storage that fails or holds something else leaves the screen empty, never broken.
  *
  * `opens` counts the results taken. Every one is read anew, also when it names what the
  * screen already shows: a waveform file opened again may have been replaced.
@@ -576,27 +608,39 @@ export function runReporter(adapter) {
 export function resultSession(storage) {
   let result = null;
   let signalled = false;
+  let answered = false;
   let opens = 0;
   return {
     get result() { return result; },
     get opens() { return opens; },
-    /** A result signal from the circuit screen. */
+    /** A result signal from a circuit screen; null when it tells this screen nothing new. */
     receive(signal) {
       const next = resultPointer(signal);
       if (!next) return null;
-      signalled = true;
+      if (signal.replay === true) {
+        // An answer to a screen that just mounted. Screens that have this result or a later one keep theirs.
+        answered = true;
+        if (result && publishedAt(next) <= publishedAt(result)) return null;
+      } else {
+        signalled = true;
+        // The publication this screen already took from an answer is not read a second time.
+        if (next.at !== undefined && next.at === result?.at && sameResult(next, result)) return null;
+      }
       result = next;
       opens += 1;
       return result;
     },
-    async restore() {
+    async restore(wait = REPLAY_WAIT_MS) {
+      const answers = new Promise(resolve => { setTimeout(resolve, wait); });
       let stored = null;
       try {
         stored = resultPointer(await storage.get(RESULT_KEY));
       } catch {
         return null;
       }
-      if (!stored || signalled) return null;
+      if (!stored) return null;
+      if (!signalled && !answered) await answers;
+      if (signalled || (result && publishedAt(stored) <= publishedAt(result))) return null;
       result = stored;
       opens += 1;
       return result;
