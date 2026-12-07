@@ -45,7 +45,7 @@ fn migrates_v13_only_on_save_and_rejects_mixed_versions() {
     )
     .unwrap();
     let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert_eq!(saved["version"], 15);
+    assert_eq!(saved["version"], 16);
     assert!(saved.get("variables").is_none());
     assert_eq!(circuit::open(&path).unwrap().document, before.document);
 
@@ -65,7 +65,7 @@ fn migrates_v13_only_on_save_and_rejects_mixed_versions() {
         mixed["parts"]["TF"] = json!({"type": "transferFunction", "parameters": parameters});
         assert!(read(&mixed).is_err());
     }
-    for unsupported in [0, 1, 12, 16] {
+    for unsupported in [0, 1, 12, 17] {
         source["version"] = json!(unsupported);
         assert!(
             read(&source)

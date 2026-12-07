@@ -832,7 +832,7 @@ pub(super) fn geometry<'a>(
             [bounds.max[0] + 5 + value_width / 2, center[1] + 12],
         )
     };
-    if kind != "label" {
+    if kind != "label" && part.show_name {
         labels.push(caption(id, LabelKind::Id, id_text.into(), None, id_pos));
     }
     if let Some(value) = value {

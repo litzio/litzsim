@@ -67,7 +67,8 @@ fn choice_parameter<'a>(
     }
 }
 
-const FILE_VERSION: i32 = 15;
+const FILE_VERSION: i32 = 16;
+const THETA_FILE_VERSION: i32 = 15;
 const FORMULA_FILE_VERSION: i32 = 14;
 const NUMERIC_FILE_VERSION: i32 = 13;
 
@@ -223,10 +224,25 @@ pub(crate) struct Part {
     pub(crate) parameters: BTreeMap<String, Value>,
     #[serde(default, skip_serializing_if = "Record::is_off")]
     pub(crate) record: Record,
+    #[serde(
+        rename = "showName",
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "name_is_visible"
+    )]
+    #[schemars(with = "bool")]
+    pub(crate) show_name: Option<bool>,
+}
+
+fn name_is_visible(show_name: &Option<bool>) -> bool {
+    *show_name != Some(false)
 }
 
 impl Part {
     fn normalize_parameters(&mut self) {
+        if name_is_visible(&self.show_name) {
+            self.show_name = None;
+        }
         let definition = part_definition(&self.kind).expect("validated part");
         if self.kind == "sine"
             || CLARKE_KINDS.contains(&self.kind.as_str())
@@ -675,6 +691,7 @@ pub(crate) struct LayoutPart<'a> {
     pub parameters: &'a BTreeMap<String, Value>,
     pub placement: Placement,
     pub sum: Option<Sum>,
+    pub show_name: bool,
 }
 
 impl Document {
@@ -685,6 +702,7 @@ impl Document {
             parameters: &part.parameters,
             placement: self.0.layout.get(id).copied().unwrap_or_default(),
             sum: part.sum(),
+            show_name: name_is_visible(&part.show_name),
         })
     }
 
@@ -732,7 +750,7 @@ impl Document {
             .map_err(|error| Error::new("invalidCircuit", error.to_string()))?;
         if !matches!(
             version.version,
-            FILE_VERSION | FORMULA_FILE_VERSION | NUMERIC_FILE_VERSION
+            FILE_VERSION | THETA_FILE_VERSION | FORMULA_FILE_VERSION | NUMERIC_FILE_VERSION
         ) {
             return Err(Error::invalid(
                 "version",
@@ -749,7 +767,7 @@ impl Document {
                 "Variables and formulas require circuit version 14",
             ));
         }
-        if version.version < FILE_VERSION
+        if version.version < THETA_FILE_VERSION
             && circuit
                 .parts
                 .values()
@@ -758,6 +776,14 @@ impl Document {
             return Err(Error::invalid(
                 "version",
                 "thetaOutput requires circuit version 15",
+            ));
+        }
+        if version.version < FILE_VERSION
+            && circuit.parts.values().any(|part| part.show_name.is_some())
+        {
+            return Err(Error::invalid(
+                "version",
+                "showName requires circuit version 16",
             ));
         }
         circuit.version = FILE_VERSION;
@@ -785,17 +811,20 @@ impl Document {
             }
         }
         let mut has_explicit_resistance_defaults = false;
+        let mut has_explicit_visible_name = false;
         for position in circuit.layout.values_mut() {
             position.normalize_orientation();
         }
         for part in circuit.parts.values_mut() {
             has_explicit_resistance_defaults |= part.series_resistance_at_default().is_some();
+            has_explicit_visible_name |= part.show_name == Some(true);
             part.normalize_parameters();
         }
-        // An unchanged legacy document keeps its entire original snapshot.
+        // Preserve unchanged legacy sum snapshots even with explicit resistance defaults.
         Ok((
             Self(circuit, projection.map(Projection::new)),
             version.version != FILE_VERSION
+                || has_explicit_visible_name
                 || (has_explicit_resistance_defaults && !has_legacy_sum),
         ))
     }
@@ -985,6 +1014,9 @@ impl Circuit {
                 continue;
             }
             if part.kind == "label" {
+                if part.show_name.is_some() {
+                    return Err(Error::invalid(id, "Network labels do not support showName"));
+                }
                 if part.parameters.len() != 1 {
                     return Err(Error::invalid(id, "Label requires a single text parameter"));
                 }

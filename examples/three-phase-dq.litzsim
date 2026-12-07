@@ -1,5 +1,5 @@
 {
-  "version": 15,
+  "version": 16,
   "simulation": {"timeStep_s": 2e-05, "stopTime_s": 0.02},
   "parts": {
     "G": {"type": "ground", "parameters": {}},

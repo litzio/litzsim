@@ -8,6 +8,7 @@ export const SUGGEST_DISTANCE = 1.5 * GRID;
 export const EMPTY_SELECTION = { parts: [], wires: [] };
 
 export const RECORDING_VIEW_SHORTCUT = "Ctrl+;";
+export const NAME_VIEW_SHORTCUT = "Ctrl+Shift+;";
 export const RECORDING_QUANTITIES = {
   voltage: { label: "전압", tag: "V" },
   current: { label: "전류", tag: "I" },

@@ -62,6 +62,11 @@ pub enum Operation {
         quantity: RecordQuantity,
         enabled: bool,
     },
+    /// Show or hide a block's ID caption. Network labels keep their text.
+    SetShowName {
+        id: String,
+        show: bool,
+    },
     /// Change a simulation setting.
     SetSimulation {
         /// timeStep_s, stopTime_s, outputStep_s or integrationMethod.
@@ -726,6 +731,7 @@ impl Circuit {
                         kind: kind.clone(),
                         parameters,
                         record: Default::default(),
+                        show_name: None,
                     },
                 );
             }
@@ -884,6 +890,13 @@ impl Circuit {
                 }
                 let record = &mut self.parts.get_mut(id).unwrap().record;
                 record.set(*quantity, *enabled);
+            }
+            Operation::SetShowName { id, show } => {
+                let part = self.require_part(id)?;
+                if part.kind == "label" {
+                    return Err(Error::invalid(id, "Network labels do not support showName"));
+                }
+                self.parts.get_mut(id).unwrap().show_name = (!show).then_some(false);
             }
             Operation::SetSimulation { key, value } => {
                 let simulation = &mut self.simulation;
@@ -1352,6 +1365,7 @@ fn insert_in_branch(
         Part {
             kind: kind.into(),
             record: Default::default(),
+            show_name: None,
             parameters: definition
                 .defaults
                 .iter()
