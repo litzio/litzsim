@@ -4,7 +4,7 @@ import { parseSI } from "./parts.js";
 
 /**
  * Trace colors tell signals apart in light and dark themes. Litzio tokens name roles, not
- * series, so these are the documented token exception (README, "화면에서 파형 보기").
+ * series, so these are the documented token exception (docs/guide/waveform.md, "화면에서 파형 보기").
  */
 export const TRACE_COLORS = ["#2f6fdb", "#d4512b", "#1f8f4e", "#8b4fd6", "#c08410", "#12909e", "#c63d86", "#647488"];
 

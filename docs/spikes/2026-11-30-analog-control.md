@@ -31,12 +31,12 @@
 
 | 동작 | 코드 근거 |
 | --- | --- |
-| 태스크 생략은 `timeStep_s`, 위상 0의 고정 태스크다. `TickClock`은 틱 번호에서 시각을 계산한다. PI·적분기는 실제 전력단 적분 스텝 길이와 별도로 태스크 주기를 쓴다. | [control.rs:138–198](../../crates/litzsim-core/src/solver/control.rs#L138-L198), [control.rs:525–595](../../crates/litzsim-core/src/solver/control.rs#L525-L595), [README:212–224](../../README.md#L212-L224) |
+| 태스크 생략은 `timeStep_s`, 위상 0의 고정 태스크다. `TickClock`은 틱 번호에서 시각을 계산한다. PI·적분기는 실제 전력단 적분 스텝 길이와 별도로 태스크 주기를 쓴다. | [control.rs:138–198](../../crates/litzsim-core/src/solver/control.rs#L138-L198), [control.rs:525–595](../../crates/litzsim-core/src/solver/control.rs#L525-L595), [README:212–224](https://github.com/litzio/litzsim/blob/7236d41ed93b6752514519d528433e27f362035b/README.md#L212-L224) |
 | 신호 입력의 구동 출력을 찾고 센서가 샘플러로 가는지 검사한다. 블록은 의존 순서대로 평가되고, 제어 그래프의 순환은 진단된다. | [control.rs:297–373](../../crates/litzsim-core/src/solver/control.rs#L297-L373), [control.rs:632–671](../../crates/litzsim-core/src/solver/control.rs#L632-L671) |
-| `dutyPwm.duty`는 신호 입력, `out`·`ref`는 전기 단자다. 기존 NMOS의 `d/g/s`는 전기 단자이며, 해석기는 `pwm` 또는 `dutyPwm`의 전기 단자 쌍을 `g/s`와 대조해 구동기를 찾는다. | [library.rs:128–140](../../crates/litzsim-core/src/circuit/library.rs#L128-L140), [library.rs:246–256](../../crates/litzsim-core/src/circuit/library.rs#L246-L256), [solver.rs:579–584](../../crates/litzsim-core/src/solver.rs#L579-L584), [solver.rs:757–769](../../crates/litzsim-core/src/solver.rs#L757-L769), [README:189–206](../../README.md#L189-L206) |
-| 각 구간의 기존 스위치 상태로 전기 해를 풀고, 경계의 왼쪽 극한을 SOC와 태스크에 쓴다. `dutyPwm`은 주기 시작에 듀티를 잡고 해당 주기의 에지를 정한다. | [solver.rs:167–171](../../crates/litzsim-core/src/solver.rs#L167-L171), [solver.rs:210–252](../../crates/litzsim-core/src/solver.rs#L210-L252), [solver.rs:462–535](../../crates/litzsim-core/src/solver.rs#L462-L535), [README:246](../../README.md#L246) |
-| 다음 적분 경계는 해석 격자, PWM 에지, 시간 스위치, 제어 이벤트 및 종료 시각을 고려한다. 스위칭 시에는 저장 격자 밖에서도 상태를 고정해 오른쪽 극한을 풀고 전기 제약을 진단한다. | [solver.rs:257–345](../../crates/litzsim-core/src/solver.rs#L257-L345), [README:158](../../README.md#L158) |
-| 초기 해에서는 전기 측정이 불필요한 듀티를 먼저 적용한다. 나머지는 초기 전기 해를 읽고 필요하면 같은 초기조건에서 다시 푼다. | [solver.rs:143–197](../../crates/litzsim-core/src/solver.rs#L143-L197), [README:246–248](../../README.md#L246-L248) |
+| `dutyPwm.duty`는 신호 입력, `out`·`ref`는 전기 단자다. 기존 NMOS의 `d/g/s`는 전기 단자이며, 해석기는 `pwm` 또는 `dutyPwm`의 전기 단자 쌍을 `g/s`와 대조해 구동기를 찾는다. | [library.rs:128–140](../../crates/litzsim-core/src/circuit/library.rs#L128-L140), [library.rs:246–256](../../crates/litzsim-core/src/circuit/library.rs#L246-L256), [solver.rs:579–584](../../crates/litzsim-core/src/solver.rs#L579-L584), [solver.rs:757–769](../../crates/litzsim-core/src/solver.rs#L757-L769), [README:189–206](https://github.com/litzio/litzsim/blob/7236d41ed93b6752514519d528433e27f362035b/README.md#L189-L206) |
+| 각 구간의 기존 스위치 상태로 전기 해를 풀고, 경계의 왼쪽 극한을 SOC와 태스크에 쓴다. `dutyPwm`은 주기 시작에 듀티를 잡고 해당 주기의 에지를 정한다. | [solver.rs:167–171](../../crates/litzsim-core/src/solver.rs#L167-L171), [solver.rs:210–252](../../crates/litzsim-core/src/solver.rs#L210-L252), [solver.rs:462–535](../../crates/litzsim-core/src/solver.rs#L462-L535), [README:246](https://github.com/litzio/litzsim/blob/7236d41ed93b6752514519d528433e27f362035b/README.md#L246) |
+| 다음 적분 경계는 해석 격자, PWM 에지, 시간 스위치, 제어 이벤트 및 종료 시각을 고려한다. 스위칭 시에는 저장 격자 밖에서도 상태를 고정해 오른쪽 극한을 풀고 전기 제약을 진단한다. | [solver.rs:257–345](../../crates/litzsim-core/src/solver.rs#L257-L345), [README:158](https://github.com/litzio/litzsim/blob/7236d41ed93b6752514519d528433e27f362035b/README.md#L158) |
+| 초기 해에서는 전기 측정이 불필요한 듀티를 먼저 적용한다. 나머지는 초기 전기 해를 읽고 필요하면 같은 초기조건에서 다시 푼다. | [solver.rs:143–197](../../crates/litzsim-core/src/solver.rs#L143-L197), [README:246–248](https://github.com/litzio/litzsim/blob/7236d41ed93b6752514519d528433e27f362035b/README.md#L246-L248) |
 
 ## 1. 최소 블록
 
@@ -119,7 +119,7 @@ Powersim PSIM v9.0 Release 3 설명서는 센서·제어·스위치 컨트롤러
 | 센서 직결 | 모든 제어 경로에서 센서를 제어기에 바로 연결할 수 있다. 기본은 각 제어 평가 경계, 명시 태스크가 있으면 해당 태스크 시각의 전기 해 왼쪽 극한을 읽는다. 시각 0은 §3의 초기 해를 쓴다. 별도 SOC가 필요할 때만 샘플러를 두며, 센서 직결을 거부하던 진단은 제거한다. 이 결정으로 2026-11-28의 샘플러 필수 규칙을 바꾼다. |
 | 저장 규격 | `version: 4`만 읽고 저장한다. 캐리어·비교기를 추가하고 NMOS와 두 PWM의 단자 및 파라미터를 §1과 같이 정의한다. 저장소 예제와 카탈로그를 v4 기준으로 다시 쓰고 README 규격과 저장→재열기 시험을 함께 갱신한다. |
 
-현재 파일 검증은 버전 3을 요구한다. [circuit/mod.rs:555–560](../../crates/litzsim-core/src/circuit/mod.rs#L555-L560), [README:108](../../README.md#L108)
+현재 파일 검증은 버전 3을 요구한다. [circuit/mod.rs:555–560](../../crates/litzsim-core/src/circuit/mod.rs#L555-L560), [README:108](https://github.com/litzio/litzsim/blob/7236d41ed93b6752514519d528433e27f362035b/README.md#L108)
 
 ## 5. 코어와 화면의 경계
 
@@ -153,12 +153,12 @@ Powersim PSIM v9.0 Release 3 설명서는 센서·제어·스위치 컨트롤러
 
 회귀 비교는 채널 인덱스 대신 이름·단위·측정 의미로 대응표를 만든다. 기존 게이트 전압 채널은 해당 구동 블록의 0/1 신호 채널에 대응시키고, 에지 시각과 게이트 명령을 검사한다.
 그 외 대응 채널은 누락 없이 비교한다. 행 수와 행 시각의 `f64::to_bits()`는 반드시 일치해야 한다. 같은 시각의 두 행은 왼쪽끼리와 오른쪽끼리 대응시켜 채널 값의 `f64::to_bits()`를 비교한다.
-값이 비트 단위로 다르면 게이트 전압원 노드 제거에 따른 방정식 소거 순서 변화만이 차이의 원인임을 구현 PR에 비교 근거와 함께 제시한다. 이 경우에도 각 전기·제어 출력 채널에서 `max(abs(v4 − main)) / max(abs(main)) ≤ 1e-12`여야 한다. 두 최댓값은 대응된 전체 행에서 구한다. main 채널의 최대 절댓값이 0이면 차이도 0이어야 한다. 허용치는 README의 소자 이름 변경 시 반올림 차이 기준과 같은 값이며, 구현 결과를 보기 전에 고정한다. [README:26](../../README.md#L26)
+값이 비트 단위로 다르면 게이트 전압원 노드 제거에 따른 방정식 소거 순서 변화만이 차이의 원인임을 구현 PR에 비교 근거와 함께 제시한다. 이 경우에도 각 전기·제어 출력 채널에서 `max(abs(v4 − main)) / max(abs(main)) ≤ 1e-12`여야 한다. 두 최댓값은 대응된 전체 행에서 구한다. main 채널의 최대 절댓값이 0이면 차이도 0이어야 한다. 허용치는 README의 소자 이름 변경 시 반올림 차이 기준과 같은 값이며, 구현 결과를 보기 전에 고정한다. [README:26](https://github.com/litzio/litzsim/blob/7236d41ed93b6752514519d528433e27f362035b/README.md#L26)
 
 수치 시험은 `outputStep_s`를 생략하고 모든 해석 경계를 기록한다. 파형의 주기 평균은 에지의 좌우 값을 보존해 양의 길이 구간만 적분한다. 듀티는 비교기의 1 유지 시간을 합산한다.
 각 주기는 반개구간 `[k·Tsw, (k+1)·Tsw)`이며 주기 시작의 전환은 그 주기에 귀속한다. 첫 행의 게이트가 1이면 시각 0을 첫 펄스 시작으로 한 번 센다.
 종료 시각 `stopTime_s`의 전환은 에지 계수에서 제외한다. 새 비교기 구동 경로는 종료 시각을 전환에 맞춘 별도 시험에서 오른쪽 해 진단이 한 번 이루어지고, 유효한 전환이 왼쪽·오른쪽 행 한 쌍으로 기록되는지 확인한다.
-고정 `pwm`과 `dutyPwm` 구동의 종료점 기록은 현재 규칙을 따른다. 제어 블록이 없는 회로의 종료점에 고정 듀티 PWM 에지만 있으면 오른쪽 해를 진단하고 왼쪽 행 하나를 기록한다. `dutyPwm` 구동에서는 종료점의 게이트 또는 제어 출력이 바뀔 때 기존처럼 두 행을 기록한다. [README:158](../../README.md#L158), [README:254](../../README.md#L254), [solver.rs:257–273, 308–341](../../crates/litzsim-core/src/solver.rs#L257-L341)
+고정 `pwm`과 `dutyPwm` 구동의 종료점 기록은 현재 규칙을 따른다. 제어 블록이 없는 회로의 종료점에 고정 듀티 PWM 에지만 있으면 오른쪽 해를 진단하고 왼쪽 행 하나를 기록한다. `dutyPwm` 구동에서는 종료점의 게이트 또는 제어 출력이 바뀔 때 기존처럼 두 행을 기록한다. [README:158](https://github.com/litzio/litzsim/blob/7236d41ed93b6752514519d528433e27f362035b/README.md#L158), [README:254](https://github.com/litzio/litzsim/blob/7236d41ed93b6752514519d528433e27f362035b/README.md#L254), [solver.rs:257–273, 308–341](../../crates/litzsim-core/src/solver.rs#L257-L341)
 성능을 비교할 경우 같은 전력단·지령·초기조건·기록 채널과 간격으로 Rust Release CLI를 사용하고, CPU·실제 스텝 수·기록 행 수와 파일 쓰기 포함 경과 시간을 기록한다. [네이티브 엔진과 성능](2026-11-25-native-engine.md#cpu와-gpu를-비교할-실험), [Rust 재구축](../rebuild.md#새-구현이-다시-통과할-기준)
 
 ## 7. 구현 순서와 범위

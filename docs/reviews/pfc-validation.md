@@ -1,6 +1,6 @@
 # Windows MVP 검증 기록
 
-C++17 UCRT64 GCC 15.2, Qt 6.10.1, CMake Ninja Release. 로컬 실행은 README의 CTest 명령을 사용한다. GPU 가속과 CI는 사용하지 않았다.
+C++17 UCRT64 GCC 15.2, Qt 6.10.1, CMake Ninja Release. 로컬 실행은 [README의 CTest 명령](https://github.com/litzio/litzsim/blob/archive/qt-cpp-mvp-2026-11-26/README.md)을 사용한다. GPU 가속과 CI는 사용하지 않았다.
 
 | 시험 | 조건 | 관측값 |
 | --- | --- | --- |
