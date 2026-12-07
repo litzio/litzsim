@@ -29,7 +29,7 @@ fn archived_examples_keep_their_data_and_have_canonical_bytes() {
         assert_eq!(saved, reopened.to_bytes());
         let version_one = std::str::from_utf8(&saved)
             .unwrap()
-            .replacen(r#""version": 14"#, r#""version": 1"#, 1)
+            .replacen(r#""version": 15"#, r#""version": 1"#, 1)
             .replace(",\n    \"integrationMethod\": \"trapezoidal\"", "");
         if !before_mirror.is_empty() {
             assert_eq!(revision(version_one.as_bytes()), before_mirror);
@@ -1664,7 +1664,7 @@ fn transfer_function_arrays_edit_save_and_reopen() {
     assert_eq!(reopened.document, document);
     assert_eq!(reopened.document.to_bytes(), document.to_bytes());
     let stored: Value = serde_json::from_slice(&document.to_bytes()).unwrap();
-    assert_eq!(stored["version"], 14);
+    assert_eq!(stored["version"], 15);
     assert_eq!(
         stored["parts"]["TF1"]["parameters"]["denominator"],
         json!([1.0, 0.0, 98696.044])
@@ -1724,7 +1724,7 @@ fn sine_phase_defaults_survive_legacy_file_upgrade_and_edit() {
     )
     .unwrap();
     let stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(stored["version"], 14);
+    assert_eq!(stored["version"], 15);
     assert!(
         stored["parts"]["V"]["parameters"]
             .get("phase_deg")
@@ -1760,4 +1760,116 @@ fn sine_phase_defaults_survive_legacy_file_upgrade_and_edit() {
     assert_eq!(error.operation, Some(1));
     assert_eq!(error.reason, Some("syntax"));
     assert_eq!(error.path.as_deref(), Some("/parts/V/parameters/phase_deg"));
+}
+
+#[test]
+fn sine_theta_output_edits_keep_wiring_until_disconnected_and_round_trip() {
+    let folder = SaveTestDirectory::new("sine-theta");
+    let path = folder.0.join("three-phase-dq.litzsim");
+    let mut original: Value = serde_json::from_slice(include_bytes!(
+        "../../../../examples/three-phase-dq.litzsim"
+    ))
+    .unwrap();
+    original["version"] = json!(14);
+    fs::write(&path, serde_json::to_vec(&original).unwrap()).unwrap();
+    let legacy = open(&path).unwrap();
+    assert_eq!(
+        legacy.document.0.parts["Va"].parameters["thetaOutput"],
+        "off"
+    );
+    assert!(
+        !crate::layout::layout(&legacy.document)
+            .unwrap()
+            .pins
+            .contains_key("Va.theta")
+    );
+    let mode = |value| Operation::SetParameter {
+        id: "Va".into(),
+        key: "thetaOutput".into(),
+        value: json!(value),
+    };
+    let upgrade = apply(
+        &legacy.document,
+        &legacy.revision,
+        &[
+            mode("zeroToTwoPi"),
+            Operation::Disconnect {
+                pin: "THETA.out".into(),
+            },
+            Operation::Connect {
+                a: "Va.theta".into(),
+                b: "PARK.theta".into(),
+            },
+        ],
+    )
+    .unwrap();
+    let connect = crate::layout::layout(&upgrade.document).unwrap();
+    assert_eq!(connect.pins["Va.theta"].signal_direction, Some("output"));
+    assert_eq!(connect.pins["Va.theta"].at, [32, 12 * 32]);
+    let error = apply(
+        &upgrade.document,
+        &upgrade.document.revision(),
+        &[mode("off")],
+    )
+    .unwrap_err();
+    assert!(error.message.contains("Disconnect Va.theta"));
+    let signed = apply(
+        &upgrade.document,
+        &upgrade.document.revision(),
+        &[mode("minusPiToPi")],
+    )
+    .unwrap()
+    .document;
+    assert_eq!(signed.0.nets, upgrade.document.0.nets);
+    assert_eq!(signed.0.bends, upgrade.document.0.bends);
+    save(
+        &path,
+        &signed,
+        SaveMode::Replace {
+            expected_disk_revision: &legacy.disk_revision,
+        },
+    )
+    .unwrap();
+    let stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(stored["version"], 15);
+    assert_eq!(
+        stored["parts"]["Va"]["parameters"]["thetaOutput"],
+        "minusPiToPi"
+    );
+    let reopened = open(&path).unwrap();
+    assert_eq!(reopened.document, signed);
+    let hidden = apply(
+        &reopened.document,
+        &reopened.revision,
+        &[
+            Operation::Disconnect {
+                pin: "Va.theta".into(),
+            },
+            mode("off"),
+        ],
+    )
+    .unwrap()
+    .document;
+    save(
+        &path,
+        &hidden,
+        SaveMode::Replace {
+            expected_disk_revision: &reopened.disk_revision,
+        },
+    )
+    .unwrap();
+    let stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert!(
+        stored["parts"]["Va"]["parameters"]
+            .get("thetaOutput")
+            .is_none()
+    );
+    let reopened = open(&path).unwrap();
+    assert_eq!(reopened.document, hidden);
+    assert!(
+        !crate::layout::layout(&reopened.document)
+            .unwrap()
+            .pins
+            .contains_key("Va.theta")
+    );
 }

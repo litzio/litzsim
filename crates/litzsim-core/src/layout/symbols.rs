@@ -4,7 +4,8 @@ use super::{
 };
 use crate::circuit::{
     DIGITAL_PWM_KIND, LayoutPart, Measurement, Mirror, NOT_KIND, PinKind, Placement, Sum,
-    TRANSFER_FUNCTION_KIND, TRANSFORMER_KIND, TURNS_RATIO, part_definition, zero_pin_enabled,
+    TRANSFER_FUNCTION_KIND, TRANSFORMER_KIND, TURNS_RATIO, part_definition, theta_output_enabled,
+    zero_pin_enabled,
 };
 use std::collections::BTreeMap;
 
@@ -600,6 +601,7 @@ pub(super) fn geometry<'a>(
         definition.pin_offsets[index].map(|n| n * GRID_PITCH as i32)
     };
     let zero = zero_pin_enabled(part.parameters);
+    let theta = theta_output_enabled(part.parameters);
     let mut labels = Vec::new();
     let (mut strokes, output_tips) = if kind == "label" {
         let text = part.parameters["text"].as_str().expect("validated label");
@@ -617,12 +619,25 @@ pub(super) fn geometry<'a>(
             .iter()
             .zip(definition.pin_offsets)
             .filter(|&(&pin, _)| {
-                definition.pin_kind(pin) == PinKind::SignalOutput && (pin != "zero" || zero)
+                definition.pin_kind(pin) == PinKind::SignalOutput
+                    && (pin != "zero" || zero)
+                    && (pin != "theta" || theta)
             })
             .map(|(&pin, &offset)| (pin, output_tip(offset)))
             .collect();
         (strokes(kind, zero), output_tips)
     };
+    if theta {
+        let [x, y] = offset("theta");
+        strokes.push(line(&[[20, 0], [x, y]]));
+        labels.push(caption(
+            id,
+            LabelKind::Terminal,
+            "θ".into(),
+            Some("theta"),
+            at([x, y - 14]),
+        ));
+    }
     if kind == "carrier" {
         strokes.push(if part.parameters["waveform"].as_f64() == Some(1.0) {
             line(&[[-14, 7], [0, -7], [0, 7], [14, -7], [14, 7]])
@@ -835,7 +850,7 @@ pub(super) fn geometry<'a>(
         },
         bounds,
         strokes,
-        recordable: definition.recordable(),
+        recordable: definition.recordable(theta),
         duty_update_timing: definition.duty_update_timing,
         choices: definition.choices,
         arrays: definition.arrays.iter().map(|&(key, _)| key).collect(),

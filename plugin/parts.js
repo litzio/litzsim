@@ -188,7 +188,7 @@ export const PARAMETERS = {
 };
 
 const PARAMETER_ORDER = {
-  sine: ["amplitude_V", "frequency_Hz", "phase_deg", "internalResistance_ohm"],
+  sine: ["amplitude_V", "frequency_Hz", "phase_deg", "internalResistance_ohm", "thetaOutput"],
   dc: ["voltage_V", "internalResistance_ohm"],
   capacitor: ["capacitance_F", "initialVoltage_V", "esr_ohm"],
   inductor: ["inductance_H", "initialCurrent_A"],
@@ -228,6 +228,7 @@ export function sinePeakFromInput(value, rms = false) {
 /** Names for the text parameters whose allowed values the core lists in a symbol's `choices`. */
 export const CHOICES = {
   zeroSequence: ["영상분 단자", { off: "숨김", on: "표시" }],
+  thetaOutput: ["위상각 출력", { off: "숨김", zeroToTwoPi: "0 ~ 2π rad", minusPiToPi: "−π ~ π rad" }],
   alignment: ["축 정렬", { cos: "θ = 0에서 a축 = d축", sin: "θ = 0에서 a축 = q축" }],
   socEvent: ["SOC 시점", { zero: "카운터 0 (ZERO)", prd: "카운터 정점 (PRD)" }],
   shadowLoad: ["섀도 로드 시점", { zero: "카운터 0 (ZERO)", prd: "카운터 정점 (PRD)", both: "ZERO와 PRD" }],
