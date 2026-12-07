@@ -439,6 +439,18 @@ struct EditPaths {
 
 impl EditPaths {
     fn attribute(&self, error: Error, references: &References) -> Error {
+        if error.reason == Some("cycle") {
+            let operation = error
+                .chain
+                .iter()
+                .flatten()
+                .filter_map(|name| self.variables.get(name).copied())
+                .max();
+            return match operation {
+                Some(index) => operation_failed(error, index),
+                None => error,
+            };
+        }
         let mut paths: Vec<_> = error
             .path
             .iter()
@@ -837,7 +849,9 @@ impl Circuit {
                 }
             }
             Operation::SetVariable { name, value } => {
-                self.variables.insert(name.clone(), value.clone());
+                let mut source = value.clone();
+                super::variables::normalize_variable_source(&mut source);
+                self.variables.insert(name.clone(), source);
             }
             Operation::RemoveVariable { name } => {
                 if self.variables.remove(name).is_none() {

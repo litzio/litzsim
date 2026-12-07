@@ -739,7 +739,10 @@ impl Document {
                 has_legacy_sum |= Sum::migrate_legacy(id, &mut part.parameters)?;
             }
         }
-        // Validate types before normalizing defaults or coercing any numbers.
+        for source in circuit.variables.values_mut() {
+            variables::normalize_variable_source(source);
+        }
+        // Validate the resulting types before normalizing part defaults.
         let mut projection = circuit.resolve()?;
         projection
             .as_ref()

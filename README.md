@@ -99,7 +99,7 @@ $edited = & $cli apply buck.litzsim --expect $before.revision --ops ops.json | C
 & $cli layout buck.litzsim --json
 ```
 
-- `inspect`는 회로 문서, 정규화한 문서의 `revision`, 읽은 파일 바이트의 `diskRevision`, 단자별 네트와 격자 좌표, 계기 기준 방향을 반환합니다. 미접속 단자는 `missingPins`에서 확인할 수 있습니다.
+- `inspect`는 회로 문서, 정규화한 문서의 `revision`, 읽은 파일 바이트의 `diskRevision`, 단자별 네트와 격자 좌표, 계기 기준 방향을 반환합니다. 미접속 단자는 `missingPins`에서 확인할 수 있습니다. 같은 숫자 변수의 표기(`1000`, `1000.0`)는 문서 revision에 같은 값으로 반영됩니다.
 - `inspect`와 `layout`은 같은 `revision`에서 `variables`(변수별 원본 `source`, SI 계산값 `value`, 정렬된 직접 사용처 `uses`), `resolvedParameters`(소자 ID별 숫자 및 숫자 배열), `transferFunctions`(전달함수 원본·표시용 구문·계산된 분자와 분모)를 반환합니다. 사용처는 JSON Pointer입니다. 전달함수의 `syntax`는 원본 수식당 노드 배열 한 개를 반환합니다. 계수 입력에서는 계수마다 노드 배열을 하나씩 반환합니다. 마지막 노드가 식의 루트이고 `left`, `right`, `operand`는 앞 노드의 0부터 시작하는 인덱스입니다. 노드 종류(`kind`)는 `number`(`literal`), `name`(`name`), `pi`, `s`, `sqrt`, `negate`, `binary`(`operator`)입니다.
 - `apply`에서 `{"op":"setVariable","name":"f_c","value":"2k"}`로 변수 정의를 생성·교체하고 `{"op":"removeVariable","name":"f_c"}`로 삭제합니다. 숫자 파라미터는 `setParameter`에 JSON number 또는 수식 문자열로 전달합니다. 이름을 바꿀 때 새 이름 정의, 참조 교체, 기존 이름 삭제를 한 배치에 넣습니다. 배치가 끝나도 사용처가 남으면 `inUse`와 `uses`를 반환합니다. Receipt의 `changedVariables`는 추가·변경·삭제된 변수명이고, `affectedParts`에는 계산 파라미터가 바뀌거나 바뀐 변수를 직접 또는 간접 참조하는 기존 소자 ID가 들어갑니다.
 - `litzsim preview FILE --expect REV --ops OPS.json`은 `setVariable`과 `setParameter` 초안을 검사합니다. 성공 응답의 `revision`은 입력 회로를 가리키고, 변수·파라미터·전달함수 투영은 후보에서 계산합니다. 파일에 쓰지는 않습니다. 수식 오류는 `reason`, `path`와 순환 참조의 `chain`을 반환합니다.

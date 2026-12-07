@@ -9,6 +9,18 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) const EXPRESSION: &str = "expression";
 pub(super) const COEFFICIENT_KEYS: [&str; 2] = ["numerator", "denominator"];
 
+/// Keep numeric sources stable through a JavaScript JSON round trip.
+pub(super) fn normalize_variable_source(value: &mut Value) {
+    if let Some(number) = value.as_f64() {
+        const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+        *value = if number.fract() == 0.0 && number.abs() <= MAX_SAFE_INTEGER {
+            (number as i64).into()
+        } else {
+            number.into()
+        };
+    }
+}
+
 pub(super) fn parameter_path(id: &str, key: &str) -> String {
     format!(
         "/parts/{}/parameters/{}",

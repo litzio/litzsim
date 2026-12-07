@@ -2812,9 +2812,18 @@ fn serve_previews_candidate_and_redoes_post_edit_snapshot() {
 
     let mut source: Value =
         serde_json::from_slice(include_bytes!("../../../examples/rc.litzsim")).unwrap();
-    source["variables"] = json!({"f_c":"1k"});
-    let before = request(json!({"op":"inspect","document":source}), true);
-    let ops = json!([{"op":"setParameter", "id":"R1", "key":"resistance_ohm", "value":"2*f_c"}]);
+    source["variables"] = json!({"gain":1000.0, "unused":" 1k "});
+    source["parts"]["R1"]["parameters"]["resistance_ohm"] = json!("gain");
+    let folder = TestDirectory::new("numeric-variable-round-trip");
+    let path = folder.0.join("source.litzsim");
+    let original = source.to_string();
+    assert!(original.contains(r#""gain":1000.0"#));
+    std::fs::write(&path, &original).unwrap();
+    let before = request(json!({"op":"inspect","file":path}), true);
+    // JSON.stringify emits integral numbers without the fractional part.
+    let mut source = before["document"].clone();
+    source["variables"]["gain"] = json!(1000);
+    let ops = json!([{"op":"setVariable", "name":"gain", "value":2000.0}]);
     let preview = request(
         json!({
             "op":"preview", "document":source, "expectedRevision":before["revision"], "ops":ops
@@ -2822,6 +2831,10 @@ fn serve_previews_candidate_and_redoes_post_edit_snapshot() {
         true,
     );
     assert_eq!(preview["revision"], before["revision"]);
+    let round_tripped = request(json!({"op":"inspect","document":source}), true);
+    assert_eq!(round_tripped["revision"], before["revision"]);
+    assert_eq!(round_tripped["variables"]["unused"]["source"], " 1k ");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
     assert_eq!(
         preview["resolvedParameters"]["R1"]["resistance_ohm"],
         2000.0
@@ -2846,9 +2859,11 @@ fn serve_previews_candidate_and_redoes_post_edit_snapshot() {
         true,
     );
     let after_rev = &after["receipt"]["afterRevision"];
+    let mut edited = after["document"].clone();
+    edited["variables"]["gain"] = json!(2000);
     let undone = request(
         json!({
-            "op":"undo", "document":after["document"], "expectedAfter":after_rev,
+            "op":"undo", "document":edited, "expectedAfter":after_rev,
             "expectedBefore":before["revision"], "previous":source
         }),
         true,
@@ -2856,7 +2871,7 @@ fn serve_previews_candidate_and_redoes_post_edit_snapshot() {
     assert_eq!(undone["document"], before["document"]);
     let mut redo = json!({
         "op":"redo", "document":undone["document"], "expectedAfter":after_rev,
-        "expectedBefore":before["revision"], "next":after["document"]
+        "expectedBefore":before["revision"], "next":edited
     });
     let redone = request(redo.clone(), true);
     assert_eq!(redone["document"], after["document"]);
@@ -2870,6 +2885,7 @@ fn serve_previews_candidate_and_redoes_post_edit_snapshot() {
         false,
     );
     assert_eq!(stale["error"]["code"], "revisionConflict");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
     drop(input);
     assert!(child.wait().unwrap().success());
 }

@@ -542,3 +542,20 @@ fn branch_cut_uses_existing_geometry_while_transfer_mode_is_incomplete() {
     );
     assert!(edited.receipt.nets.contains_key("input"));
 }
+
+#[test]
+fn cycle_attributes_only_edits_to_variables_on_the_closed_chain() {
+    let mut source: Value = serde_json::from_slice(RC).unwrap();
+    source["variables"] = json!({"a":1, "b":"a+c", "c":1});
+    source["parts"]["R1"]["parameters"]["resistance_ohm"] = json!("b");
+    let document = read(&source).unwrap();
+    let ops = serde_json::from_value::<Vec<circuit::Operation>>(json!([
+        {"op":"setVariable", "name":"a", "value":"b"},
+        {"op":"setVariable", "name":"c", "value":2}
+    ]))
+    .unwrap();
+    let error = circuit::apply(&document, &document.revision(), &ops).unwrap_err();
+    assert_eq!(error.reason, Some("cycle"));
+    assert_eq!(error.chain.as_deref().unwrap(), ["a", "b", "a"]);
+    assert_eq!(error.operation, Some(1));
+}
