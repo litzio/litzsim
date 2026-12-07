@@ -519,9 +519,8 @@ fn net_label_tag<'a>(
     let height = (label.bounds.max[1] - label.bounds.min[1]) as i32;
     let margin = 4;
     let half = height / 2 + margin;
-    let pin = GRID_PITCH as i32;
-    // Bias the body up from the terminal so there is room below the tag.
-    let row = pin - 6;
+    // The terminal sits mid-way along the flat end, so the tag is symmetric about its wire.
+    let row = GRID_PITCH as i32;
     let text_end = margin + width;
     let shoulder = text_end + margin;
     let outline = line(&[

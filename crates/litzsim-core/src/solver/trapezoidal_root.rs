@@ -804,11 +804,15 @@ fn recover_event(
         dc: model.rows.iter().map(f).collect(),
         gain: model.sine.iter().map(f).collect(),
     };
+    let groups = crate::solver::rectifiers::groups(ds);
     let mut margins: Vec<_> = ds
         .iter()
         .enumerate()
         .filter(|(_, d)| switch_sign(d).is_some())
-        .map(|(j, d)| (j, form(&|r| margin(d, r))))
+        .map(|(j, _)| {
+            let row = crate::solver::rectifiers::exit_row(ds, &groups, j, n);
+            (j, form(&|r| crate::solver::right_limit::dot(&row, r)))
+        })
         .collect();
     let cuts = crate::solver::tie_cut::positive_step_cuts(ds, |i| {
         margins

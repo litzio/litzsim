@@ -34,7 +34,8 @@ CASES = {
     # Sawtooth resets and a constant command.
     "sawtooth-constant": (1, {"type": "constant", "parameters": {"value": 0.3}}),
     "triangle-ramp": (0, ramp(0.2, 0.8)),
-    # Stops at a low duty in both variants (insufficientPrecision on D1, Q1).
+    # A low duty with a negative output: the inductor current rises through
+    # zero with the low side on (#352).
     "triangle-ramp-low": (0, ramp(0.1, 0.9)),
     # The command follows the sawtooth over the first period, a sustained tie.
     "sawtooth-tie": (1, {"type": "ramp", "parameters": {
