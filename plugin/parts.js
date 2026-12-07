@@ -18,7 +18,7 @@ export const CATEGORIES = [
     ],
   },
   {
-    id: "switches", label: "반도체", parts: [
+    id: "switches", label: "반도체·스위치", parts: [
       { type: "diode", label: "다이오드", key: "D" },
       { type: "nmos", label: "N채널 MOSFET", key: "M" },
     ],
@@ -66,6 +66,26 @@ const CONTROL_LABELS = {
   timedSwitch: "시간 스위치",
 };
 
+const CONTROL_SUBGROUPS = [
+  { id: "control:sensors", label: "센서", kinds: ["voltageSensor", "currentSensor"] },
+  { id: "control:references", label: "지령·신호원", kinds: ["constant", "step", "ramp"] },
+  { id: "control:math", label: "연산", kinds: ["sum", "gain", "multiply", "sin", "cos", "atan2"] },
+  { id: "control:transforms", label: "좌표 변환", kinds: ["abcToAlphaBeta", "alphaBetaToAbc", "alphaBetaToDq", "dqToAlphaBeta"] },
+  { id: "control:controllers", label: "제어기·블록", kinds: ["pi", "integrator", "transferFunction", "limiter", "sampler"] },
+  { id: "control:modulation", label: "PWM·변조·논리", kinds: ["pwm", "dutyPwm", "digitalPwm", "carrier", "comparator", "not"] },
+];
+
+function controlSubgroups(parts) {
+  const remaining = new Map(parts.map(part => [part.type, part]));
+  const subgroups = CONTROL_SUBGROUPS.map(({ id, label, kinds }) => {
+    const entries = kinds.map(type => remaining.get(type)).filter(Boolean);
+    for (const type of kinds) remaining.delete(type);
+    return { id, label, parts: entries };
+  });
+  subgroups.push({ id: "control:other", label: "기타", parts: [...remaining.values()] });
+  return subgroups.filter(group => group.parts.length);
+}
+
 export function partLabel(type) {
   return PARTS[type]?.label ?? (Object.hasOwn(CONTROL_LABELS, type) ? CONTROL_LABELS[type] : type);
 }
@@ -92,15 +112,23 @@ export function libraryCategories({ controlKinds, powerSwitchKinds }, query = ""
   const coreKinds = { control: controlKinds, switches: powerSwitchKinds };
   const trimmed = query.trim();
   const search = trimmed.toLowerCase();
-  const categories = CATEGORIES.map(group => ({
-    ...group,
-    parts: [...group.parts, ...(coreKinds[group.id] ?? []).map(type => ({ type, label: partLabel(type) }))],
-  }));
-  const filter = matches => categories.map(group => ({
-    ...group,
-    parts: group.parts.filter(part => [part.label, part.type, part.key ?? "", group.label]
-      .some(text => matches(text.toLowerCase()))),
-  })).filter(group => group.parts.length);
+  const categories = CATEGORIES.map(group => {
+    const parts = [...group.parts, ...(coreKinds[group.id] ?? []).map(type => ({ type, label: partLabel(type) }))];
+    return group.id === "control" ? { ...group, parts, subgroups: controlSubgroups(parts) } : { ...group, parts };
+  });
+  const filter = matches => categories.map(group => {
+    const subgroupLabels = new Map(group.subgroups?.flatMap(subgroup =>
+      subgroup.parts.map(part => [part, subgroup.label])));
+    const parts = group.parts.filter(part => [
+      part.label, part.type, part.key ?? "", group.label, subgroupLabels.get(part) ?? "",
+    ].some(text => matches(text.toLowerCase())));
+    if (!group.subgroups) return { ...group, parts };
+    const matching = new Set(parts);
+    const subgroups = group.subgroups.map(subgroup => ({
+      ...subgroup, parts: subgroup.parts.filter(part => matching.has(part)),
+    })).filter(subgroup => subgroup.parts.length);
+    return { ...group, parts, subgroups };
+  }).filter(group => group.parts.length);
   const direct = filter(text => text.includes(search));
   if (direct.length) return direct;
 
