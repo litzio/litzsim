@@ -4,7 +4,7 @@ use super::{
 };
 use crate::circuit::{
     DIGITAL_PWM_KIND, LayoutPart, Measurement, Mirror, NOT_KIND, PinKind, Placement, Sum,
-    TRANSFER_FUNCTION_KIND, TRANSFORMER_KIND, TURNS_RATIO, part_definition,
+    TRANSFER_FUNCTION_KIND, TRANSFORMER_KIND, TURNS_RATIO, part_definition, zero_pin_enabled,
 };
 use std::collections::BTreeMap;
 
@@ -41,6 +41,10 @@ const CONTROL_SYMBOLS: &[&str] = &[
     "sin",
     "cos",
     "atan2",
+    "abcToAlphaBeta",
+    "alphaBetaToAbc",
+    "alphaBetaToDq",
+    "dqToAlphaBeta",
     "gain",
     "sampler",
     "limiter",
@@ -69,7 +73,7 @@ pub(super) fn library_kinds() -> (Vec<&'static str>, Vec<&'static str>) {
         })
 }
 
-fn control_block(kind: &str) -> Vec<Stroke> {
+fn control_block(kind: &str, zero: bool) -> Vec<Stroke> {
     let definition = part_definition(kind).expect("validated control block");
     let height = definition
         .pin_offsets
@@ -87,7 +91,12 @@ fn control_block(kind: &str) -> Vec<Stroke> {
         [-half_width, height],
         [-half_width, -height],
     ])];
-    body.extend(definition.pin_offsets.iter().map(|&[x, y]| {
+    let leads = definition
+        .pins
+        .iter()
+        .zip(definition.pin_offsets)
+        .filter(|&(&pin, _)| pin != "zero" || zero);
+    body.extend(leads.map(|(_, &[x, y])| {
         let tip = [x * GRID_PITCH as i32, y * GRID_PITCH as i32];
         let edge = if x == 0 {
             [0, y.signum() * height]
@@ -236,7 +245,7 @@ fn transformer_strokes() -> Vec<Stroke> {
     strokes
 }
 
-fn strokes(kind: &str) -> Vec<Stroke> {
+fn strokes(kind: &str, zero: bool) -> Vec<Stroke> {
     match kind {
         "comparator" => vec![
             line(&[[-19, -44], [22, 0], [-19, 44], [-19, -44]]),
@@ -260,7 +269,7 @@ fn strokes(kind: &str) -> Vec<Stroke> {
             [32, 0],
         ])],
         "variableResistor" => {
-            let mut body = strokes("resistor");
+            let mut body = strokes("resistor", false);
             body.push(line(&[[0, -32], [0, -20], [-14, -20], [12, 12]]));
             body.push(line(&[[3, 8], [12, 12], [10, 2]]));
             body
@@ -329,11 +338,11 @@ fn strokes(kind: &str) -> Vec<Stroke> {
             } else {
                 ("ammeter", [[0, -20], [0, -32]])
             };
-            let mut body = strokes(meter);
+            let mut body = strokes(meter, false);
             body.push(line(&lead));
             body
         }
-        _ if CONTROL_SYMBOLS.contains(&kind) => control_block(kind),
+        _ if CONTROL_SYMBOLS.contains(&kind) => control_block(kind, zero),
         "ammeter" => vec![
             Stroke::Circle {
                 center: [0, 0],
@@ -418,12 +427,13 @@ pub(super) fn ink_bounds(
     placement: Placement,
     sum: Option<&Sum>,
     label_text: Option<&str>,
+    zero: bool,
 ) -> impl Iterator<Item = Rect> {
     let center = scene([placement.x.into(), placement.y.into()]);
     let strokes = if let Some(text) = label_text {
         vec![net_label_tag("", text, placement, center).0]
     } else {
-        sum.map_or_else(|| strokes(kind), sum_strokes)
+        sum.map_or_else(|| strokes(kind, zero), sum_strokes)
     };
     strokes
         .into_iter()
@@ -571,6 +581,7 @@ pub(super) fn geometry<'a>(
             .expect("defined terminal");
         definition.pin_offsets[index].map(|n| n * GRID_PITCH as i32)
     };
+    let zero = zero_pin_enabled(part.parameters);
     let mut labels = Vec::new();
     let (mut strokes, output_tips) = if kind == "label" {
         let text = part.parameters["text"].as_str().expect("validated label");
@@ -587,10 +598,12 @@ pub(super) fn geometry<'a>(
             .pins
             .iter()
             .zip(definition.pin_offsets)
-            .filter(|&(&pin, _)| definition.pin_kind(pin) == PinKind::SignalOutput)
+            .filter(|&(&pin, _)| {
+                definition.pin_kind(pin) == PinKind::SignalOutput && (pin != "zero" || zero)
+            })
             .map(|(&pin, &offset)| (pin, output_tip(offset)))
             .collect();
-        (strokes(kind), output_tips)
+        (strokes(kind, zero), output_tips)
     };
     if kind == "carrier" {
         strokes.push(if part.parameters["waveform"].as_f64() == Some(1.0) {
@@ -671,6 +684,28 @@ pub(super) fn geometry<'a>(
             ));
         }
     }
+    if matches!(
+        kind,
+        "abcToAlphaBeta" | "alphaBetaToAbc" | "alphaBetaToDq" | "dqToAlphaBeta"
+    ) {
+        for &pin in definition.pins.iter().filter(|&&pin| pin != "zero" || zero) {
+            let [x, y] = offset(pin);
+            let mark = match pin {
+                "alpha" => "α",
+                "beta" => "β",
+                "theta" => "θ",
+                "zero" => "0",
+                _ => pin,
+            };
+            labels.push(caption(
+                id,
+                LabelKind::Terminal,
+                mark.into(),
+                Some(pin),
+                at([x.signum() * 44, y + if y < 0 { -13 } else { 13 }]),
+            ));
+        }
+    }
     let mut current_arrow = None;
     let mark = match kind {
         "pi" => Some("PI"),
@@ -679,6 +714,9 @@ pub(super) fn geometry<'a>(
         "sin" => Some("sin"),
         "cos" => Some("cos"),
         "atan2" => Some("atan2"),
+        "abcToAlphaBeta" | "dqToAlphaBeta" => Some("→αβ"),
+        "alphaBetaToAbc" => Some("→abc"),
+        "alphaBetaToDq" => Some("→dq"),
         _ => None,
     };
     let mut meter_mark = mark.map(|text| MeterMark { at: center, text });

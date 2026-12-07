@@ -1,5 +1,5 @@
 {
-  "version": 11,
+  "version": 12,
   "layout": {},
   "bends": {},
   "simulation": {"timeStep_s": 1e-9, "stopTime_s": 2e-9},

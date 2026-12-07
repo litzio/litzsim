@@ -1,5 +1,5 @@
 {
-  "version": 11,
+  "version": 12,
   "simulation": {"timeStep_s": 0.01, "stopTime_s": 1},
   "parts": {
     "RAMP1": {"type": "ramp", "parameters": {"startTime_s": 0, "slope_per_s": 6.283185307179586, "finalValue": 6.283185307179586}, "record": {"output": true}},

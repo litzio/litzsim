@@ -1,0 +1,37 @@
+{
+  "version": 12,
+  "simulation": {"timeStep_s": 0.01, "stopTime_s": 1},
+  "parts": {
+    "A": {"type": "constant", "parameters": {"value": 3}},
+    "B": {"type": "constant", "parameters": {"value": 1}},
+    "C": {"type": "constant", "parameters": {"value": -1}},
+    "THETA": {"type": "ramp", "parameters": {"startTime_s": 0, "slope_per_s": 6.283185307179586, "finalValue": 6.283185307179586}},
+    "CLARKE": {"type": "abcToAlphaBeta", "parameters": {"zeroSequence": "on"}, "record": {"output": true}},
+    "PARK": {"type": "alphaBetaToDq", "parameters": {"alignment": "cos"}, "record": {"output": true}},
+    "IPARK": {"type": "dqToAlphaBeta", "parameters": {"alignment": "cos"}, "record": {"output": true}},
+    "ICLARKE": {"type": "alphaBetaToAbc", "parameters": {"zeroSequence": "on"}, "record": {"output": true}}
+  },
+  "nets": {
+    "a": ["A.out", "CLARKE.a"],
+    "b": ["B.out", "CLARKE.b"],
+    "c": ["C.out", "CLARKE.c"],
+    "alpha": ["CLARKE.alpha", "PARK.alpha"],
+    "beta": ["CLARKE.beta", "PARK.beta"],
+    "zero": ["CLARKE.zero", "ICLARKE.zero"],
+    "d": ["PARK.d", "IPARK.d"],
+    "q": ["PARK.q", "IPARK.q"],
+    "theta": ["THETA.out", "PARK.theta", "IPARK.theta"],
+    "alpha_restored": ["IPARK.alpha", "ICLARKE.alpha"],
+    "beta_restored": ["IPARK.beta", "ICLARKE.beta"]
+  },
+  "layout": {
+    "A": {"x": 0, "y": 0},
+    "B": {"x": 0, "y": 3},
+    "C": {"x": 0, "y": 6},
+    "THETA": {"x": 8, "y": 8},
+    "CLARKE": {"x": 6, "y": 3},
+    "PARK": {"x": 13, "y": 3},
+    "IPARK": {"x": 20, "y": 3},
+    "ICLARKE": {"x": 27, "y": 3}
+  }
+}

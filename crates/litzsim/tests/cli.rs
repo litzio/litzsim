@@ -128,7 +128,7 @@ fn transformer_tap_cli_reports_non_unique_circulation() {
     let folder = TestDirectory::new("transformer-tap");
     let file = "tap.litzsim";
     let mut circuit = json!({
-        "version": 11,
+        "version": 12,
         "parts": {
             "A_drive": {"type":"dc","parameters":{"voltage_V":1,"internalResistance_ohm":1}},
             "P_drive": {"type":"dc","parameters":{"voltage_V":-2,"internalResistance_ohm":1}},
@@ -180,6 +180,16 @@ fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
             &["apply", "--help"],
             "Usage: litzsim apply ",
             "Add sin or cos with a radian input in and output out. Add atan2 with inputs y, x and output out in radians [-pi, pi].",
+        ),
+        (
+            &["apply", "--help"],
+            "Usage: litzsim apply ",
+            "Circuit files use version 12. Add abcToAlphaBeta",
+        ),
+        (
+            &["apply", "--help"],
+            "Usage: litzsim apply ",
+            "Add alphaBetaToDq or dqToAlphaBeta with theta in radians",
         ),
         (&["status", "--help"], "Usage: litzsim status ", "completed"),
         (&["run", "--help"], "Usage: litzsim run ", "waveFile"),
@@ -345,7 +355,7 @@ fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
     );
     let reopened = folder.run(&["inspect", file, "--json"], true);
     assert_eq!(reopened["revision"], applied["receipt"]["afterRevision"]);
-    assert_eq!(reopened["document"]["version"], 11);
+    assert_eq!(reopened["document"]["version"], 12);
     for (id, kind) in [("SIN1", "sin"), ("COS1", "cos"), ("ATAN21", "atan2")] {
         assert_eq!(reopened["document"]["parts"][id]["type"], kind);
         assert_eq!(reopened["document"]["parts"][id]["parameters"], json!({}));
@@ -355,6 +365,84 @@ fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
     assert_eq!(nets["SIN1.out"], nets["ATAN21.y"]);
     assert_eq!(nets["COS1.out"], nets["ATAN21.x"]);
     assert_ne!(nets["ATAN21.y"], nets["ATAN21.x"]);
+}
+
+#[test]
+fn clarke_park_applies_saves_and_reopens_with_dynamic_zero_pins() {
+    let folder = TestDirectory::new("clarke-park");
+    let file = "transform.litzsim";
+    std::fs::write(
+        folder.0.join(file),
+        litzsim_core::circuit::Document::new().to_bytes(),
+    )
+    .unwrap();
+    let initial = folder.run(&["inspect", file, "--json"], true);
+    let apply_ops = |revision: &Value, ops: Value, ok| {
+        std::fs::write(folder.0.join("ops.json"), ops.to_string()).unwrap();
+        folder.run(
+            &[
+                "apply",
+                file,
+                "--expect",
+                revision.as_str().unwrap(),
+                "--ops",
+                "ops.json",
+            ],
+            ok,
+        )
+    };
+    let first = apply_ops(
+        &initial["revision"],
+        json!([
+            {"op":"add","type":"abcToAlphaBeta","grid":[0,0]},
+            {"op":"add","type":"alphaBetaToAbc","grid":[6,0]},
+            {"op":"add","type":"alphaBetaToDq","grid":[0,6]},
+            {"op":"add","type":"dqToAlphaBeta","grid":[6,6]},
+            {"op":"setParameter","id":"ABC2AB1","key":"zeroSequence","value":"on"},
+            {"op":"setParameter","id":"AB2ABC1","key":"zeroSequence","value":"on"},
+            {"op":"setParameter","id":"AB2DQ1","key":"alignment","value":"sin"},
+            {"op":"connect","a":"ABC2AB1.zero","b":"AB2ABC1.zero"}
+        ]),
+        true,
+    );
+    let reopened = folder.run(&["inspect", file, "--json"], true);
+    assert_eq!(reopened["revision"], first["receipt"]["afterRevision"]);
+    assert_eq!(reopened["document"]["version"], 12);
+    assert_eq!(
+        reopened["document"]["parts"]["AB2DQ1"]["parameters"]["alignment"],
+        "sin"
+    );
+    assert_eq!(
+        reopened["document"]["parts"]["DQ2AB1"]["parameters"]["alignment"],
+        "cos"
+    );
+    assert!(reopened["pinNets"]["ABC2AB1.zero"].is_string());
+    assert_eq!(
+        reopened["pinNets"]["ABC2AB1.zero"],
+        reopened["pinNets"]["AB2ABC1.zero"]
+    );
+    let disable = json!({"op":"setParameter","id":"ABC2AB1","key":"zeroSequence","value":"off"});
+    let rejected = apply_ops(&reopened["revision"], json!([disable]), false);
+    assert!(
+        rejected["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Disconnect ABC2AB1.zero")
+    );
+    let last = apply_ops(
+        &reopened["revision"],
+        json!([
+            {"op":"disconnect", "pin":"ABC2AB1.zero"},
+            {"op":"disconnect", "pin":"AB2ABC1.zero"},
+            disable,
+            {"op":"setParameter","id":"AB2ABC1","key":"zeroSequence","value":"off"}
+        ]),
+        true,
+    );
+    let reopened = folder.run(&["inspect", file, "--json"], true);
+    assert_eq!(reopened["revision"], last["receipt"]["afterRevision"]);
+    assert!(reopened["pinPositions"].get("ABC2AB1.zero").is_none());
+    assert!(reopened["pinPositions"].get("AB2ABC1.zero").is_none());
 }
 
 #[test]
@@ -1171,7 +1259,7 @@ fn file_commands_round_trip_and_reject_failed_batches() {
     assert_eq!(stored["revision"], after);
     assert_eq!(stored["diskRevision"], edited["diskRevision"]);
     assert_eq!(stored["document"]["layout"]["Q1"]["mirror"], "horizontal");
-    assert_eq!(stored["document"]["version"], 11);
+    assert_eq!(stored["document"]["version"], 12);
     assert_eq!(
         stored["document"]["simulation"]["integrationMethod"],
         "backwardEuler"

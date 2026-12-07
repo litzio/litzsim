@@ -590,6 +590,18 @@ impl Circuit {
                     self.validate_part_clock(id, &revised)?;
                     value.clone()
                 } else if choice_parameter(id, &part.kind, key, value)?.is_some() {
+                    if key == "zeroSequence" && value.as_str() == Some("off") {
+                        let pin = format!("{id}.zero");
+                        if self.net_of(&pin).is_some() {
+                            return Err(Error::invalid(
+                                id,
+                                format!("Disconnect {pin} before removing this terminal"),
+                            ));
+                        }
+                        if let Some(bends) = &mut self.bends {
+                            bends.remove(&pin);
+                        }
+                    }
                     value.clone()
                 } else {
                     numeric_parameter(id, &part.kind, key, value)?.into()

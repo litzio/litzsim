@@ -1,5 +1,5 @@
 {
-  "version": 11,
+  "version": 12,
   "parts": {
     "AM1": {"type": "ammeter", "parameters": {}},
     "GND": {"type": "ground", "parameters": {}},
