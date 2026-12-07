@@ -117,8 +117,8 @@ fn save_bytes(
     if let Some(existing) = existing {
         if existing == bytes
             || (preserve_equivalent
-                && Document::read(&existing).is_ok_and(|(current, has_explicit_defaults)| {
-                    !has_explicit_defaults && current.to_bytes() == bytes
+                && Document::read(&existing).is_ok_and(|(current, needs_canonical_save)| {
+                    !needs_canonical_save && current.to_bytes() == bytes
                 }))
         {
             return Ok(revision(&existing));

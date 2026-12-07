@@ -71,7 +71,8 @@ fn choice_parameter<'a>(
     }
 }
 
-const FILE_VERSION: i32 = 12;
+const FILE_VERSION: i32 = 13;
+const PREVIOUS_FILE_VERSION: i32 = 12;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -186,6 +187,11 @@ impl Part {
             && !self.parameters.contains_key(key)
         {
             self.parameters.insert(key.into(), default.into());
+        }
+        if self.kind == "sine" {
+            self.parameters
+                .entry("phase_deg".into())
+                .or_insert(0.0.into());
         }
         let numbers = self.parameters.values_mut().flat_map(|value| match value {
             Value::Array(items) => items.iter_mut().collect(),
@@ -652,7 +658,7 @@ impl Document {
         }
         let version: FileVersion = serde_json::from_slice(bytes)
             .map_err(|error| Error::new("invalidCircuit", error.to_string()))?;
-        if version.version != FILE_VERSION {
+        if !matches!(version.version, FILE_VERSION | PREVIOUS_FILE_VERSION) {
             return Err(Error::invalid(
                 "version",
                 format!("unsupported circuit version: {}", version.version),
@@ -660,6 +666,7 @@ impl Document {
         }
         let mut circuit: Circuit = serde_json::from_slice(bytes)
             .map_err(|error| Error::new("invalidCircuit", error.to_string()))?;
+        circuit.version = FILE_VERSION;
         let mut has_legacy_sum = false;
         for (id, part) in &mut circuit.parts {
             if part.kind == "sum" {
@@ -678,7 +685,8 @@ impl Document {
         // An unchanged legacy document keeps its entire original snapshot.
         Ok((
             Self(circuit),
-            has_explicit_resistance_defaults && !has_legacy_sum,
+            version.version != FILE_VERSION
+                || (has_explicit_resistance_defaults && !has_legacy_sum),
         ))
     }
 
@@ -689,6 +697,9 @@ impl Document {
         for part in stored.parts.values_mut() {
             if let Some(key) = part.series_resistance_at_default() {
                 part.parameters.remove(key);
+            }
+            if part.kind == "sine" && part.parameters["phase_deg"].as_f64() == Some(0.0) {
+                part.parameters.remove("phase_deg");
             }
         }
         let mut bytes = serde_json::to_vec_pretty(&stored).expect("serializable circuit");
@@ -857,7 +868,10 @@ impl Circuit {
                     (!matches!(*key, "zeroSequence" | "alignment")).then_some(key)
                 }),
             ) {
-                if Some(*key) != optional && !part.parameters.contains_key(*key) {
+                if Some(*key) != optional
+                    && *key != "phase_deg"
+                    && !part.parameters.contains_key(*key)
+                {
                     return Err(Error::invalid(id, format!("missing parameter: {key}")));
                 }
             }

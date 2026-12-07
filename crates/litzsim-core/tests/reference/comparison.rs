@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 pub(super) fn circuit(case: Case, h: f64) -> Value {
     let p = case.point();
     let part = |kind: &str, parameters: Value| json!({"type":kind,"parameters":parameters});
-    let mut d = json!({"version":12,"layout":{},"parts":{},"nets":{},
+    let mut d = json!({"version":13,"layout":{},"parts":{},"nets":{},
         "simulation":{"timeStep_s":h,"stopTime_s":p.period*p.cycles as f64}});
     let parts = &mut d["parts"];
     parts["G"] = part("ground", json!({}));

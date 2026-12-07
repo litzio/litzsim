@@ -1,7 +1,7 @@
 //! Fixed linear constitutive laws. Each emitted branch owns its oriented port
 //! and, for storage, the variable whose derivative is driven by the conjugate
 //! port quantity. Both matrix backends evaluate the original binary64 inputs.
-use super::{Device, Kind, Node, Sample, System, sine_voltage};
+use super::{Device, Kind, Node, Sample, System, sine_pair, sine_voltage};
 use num_rational::BigRational as Q;
 use num_traits::{One, Zero};
 use std::ops::{Add, Div, Mul, Neg};
@@ -144,7 +144,7 @@ enum Law {
     Short,
     Open,
     Dc(f64),
-    Sine { amplitude: f64, frequency: f64 },
+    Sine(f64, f64, f64),
     Storage(Storage),
 }
 
@@ -281,7 +281,7 @@ impl Device<'_> {
                 Relation::Branch(b) => match b.law {
                     Law::Open => Impedance::Open,
                     Law::Storage(s) => s.companion(sample).impedance(b.series),
-                    Law::Dc(_) | Law::Sine { .. } if b.series > 0.0 => Impedance::Positive,
+                    Law::Dc(_) | Law::Sine(..) if b.series > 0.0 => Impedance::Positive,
                     _ => Impedance::Ideal,
                 },
             }
@@ -306,10 +306,7 @@ impl Device<'_> {
             Kind::Voltmeter => return,
             Kind::Resistance { ohms, .. } => return emit(Relation::Conductance(port, ohms)),
             Kind::Dc(v) => Law::Dc(v),
-            Kind::Sine(amplitude, frequency) => Law::Sine {
-                amplitude,
-                frequency,
-            },
+            Kind::Sine(a, f, b) => Law::Sine(a, f, b),
             Kind::Storage(storage) => Law::Storage(storage),
             Kind::Diode | Kind::Nmos(_) | Kind::TimedSwitch(_) if self.is_open_switch() => {
                 Law::Open
@@ -528,18 +525,12 @@ impl Branch {
                     Variable::Voltage => terms.push((k, Some(self.index), gain)),
                 }
             }
-            Law::Sine {
-                amplitude,
-                frequency,
-            } => {
+            Law::Sine(a, frequency, b) => {
                 let (value, quadrature) = if let Some((e, d)) = event {
                     e.source(d).expect("event contains each sine source")
                 } else {
-                    let phase = std::f64::consts::TAU * time * frequency;
-                    (
-                        Q::raw(sine_voltage(amplitude, frequency, time)),
-                        Q::raw(amplitude * phase.cos()),
-                    )
+                    let (v, c) = sine_pair(a, frequency, b, time);
+                    (Q::raw(v), Q::raw(c))
                 };
                 initial.extend([value, quadrature]);
                 let omega = Q::raw(std::f64::consts::TAU * frequency);
@@ -557,16 +548,13 @@ impl Branch {
             Law::Open => (false, raw(1.0), raw(0.0)),
             Law::Short => (true, raw(0.0), raw(0.0)),
             Law::Dc(v) => (true, -raw(self.series), raw(v)),
-            Law::Sine {
-                amplitude,
-                frequency,
-            } => (
+            Law::Sine(a, frequency, b) => (
                 true,
                 -raw(self.series),
                 if state_supplies_rhs {
                     raw(0.0)
                 } else {
-                    raw(sine_voltage(amplitude, frequency, sample.time))
+                    raw(sine_voltage(a, frequency, b, sample.time))
                 },
             ),
             Law::Storage(storage) => storage

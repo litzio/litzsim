@@ -264,6 +264,23 @@ pub(in crate::solver) fn phase(a: f64, f: f64, t: f64) -> (Bound, Bound) {
     (include(sine, sample), include(cosine, quadrature))
 }
 
+fn source_phase(a: f64, f: f64, b: f64, time: f64) -> (Bound, Bound) {
+    if b == 0. {
+        return phase(a, f, time);
+    }
+    let (s, c) = phase(1., f, time);
+    let (a, b) = (Bound::raw(a), Bound::raw(b));
+    (a * s + b * c, a * c + -(b * s))
+}
+
+fn source_radius(a: f64, b: f64) -> Bound {
+    if b == 0. {
+        Bound::raw(a.abs())
+    } else {
+        Bound::raw(a.abs()) + Bound::raw(b.abs())
+    }
+}
+
 impl Matrix for Equations {
     type Value = Bound;
     fn add(&mut self, i: Node, j: Node, v: Bound) {
@@ -296,9 +313,9 @@ pub(in crate::solver) fn solve(
             );
         }
         if reduction.is_some()
-            && let super::super::Kind::Sine(a, f) = d.kind
+            && let super::super::Kind::Sine(a, f, b) = d.kind
         {
-            matrix.rhs(d.branch(), phase(a, f, sample.time).0);
+            matrix.rhs(d.branch(), source_phase(a, f, b, sample.time).0);
         }
     }
     if let Some(plan) = reduction {
@@ -306,8 +323,8 @@ pub(in crate::solver) fn solve(
             ds,
             &mut matrix.0,
             |i| match ds[i].kind {
-                super::super::Kind::Sine(a, f) => {
-                    Bound::raw(std::f64::consts::TAU * f) * phase(a, f, sample.time).1
+                super::super::Kind::Sine(a, f, b) => {
+                    Bound::raw(std::f64::consts::TAU * f) * source_phase(a, f, b, sample.time).1
                 }
                 _ => Bound::raw(0.),
             },
@@ -611,7 +628,7 @@ fn assemble_sweep(
         }
     };
     let swept_phase = |d: &Device| -> Option<(Bound, Bound)> {
-        let super::super::Kind::Sine(a, f) = d.kind else {
+        let super::super::Kind::Sine(a, f, b) = d.kind else {
             return None;
         };
         let (s, c, radius, direction) = match origin {
@@ -622,8 +639,8 @@ fn assemble_sweep(
                 (s, c, radius, 1.)
             }
             None => {
-                let (s, c) = phase(a, f, sample.time);
-                (s, c, raw(a.abs()), -1.)
+                let (s, c) = source_phase(a, f, b, sample.time);
+                (s, c, source_radius(a, b), -1.)
             }
         };
         // From an event propagate the common quadratures forward. On a
@@ -679,7 +696,7 @@ fn assemble_sweep(
             ds,
             &mut matrix.0,
             |i| match ds[i].kind {
-                super::super::Kind::Sine(_, f) => {
+                super::super::Kind::Sine(_, f, _) => {
                     raw(std::f64::consts::TAU * f) * swept_phase(&ds[i]).unwrap().1
                 }
                 _ => raw(0.),

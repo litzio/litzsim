@@ -122,6 +122,7 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
             &[
                 ("amplitude_V", 1.0),
                 ("frequency_Hz", 50.0),
+                ("phase_deg", 0.0),
                 ("internalResistance_ohm", 0.0),
             ],
         ),

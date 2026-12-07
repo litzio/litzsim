@@ -2,7 +2,7 @@
 use super::constitutive::Scalar;
 use super::cutsets::bounds::{Bound, solve_enclosed};
 use super::right_limit::instant::{TrialForm, TrialTransfer};
-use super::{Device, Kind, Sample, sine_voltage};
+use super::{Device, Kind, Sample, sine_pair};
 use nalgebra::{DMatrix, linalg::Schur};
 use std::collections::{BTreeMap, VecDeque};
 
@@ -83,7 +83,7 @@ struct Mode {
     transfer: TrialTransfer,
     storage: Vec<StorageCoordinate>,
     dynamic: Vec<usize>,
-    sources: Vec<(usize, f64, f64)>,
+    sources: Vec<(usize, f64, f64, f64)>,
     q: DMatrix<f64>,
     t: DMatrix<f64>,
     coordinates: Vec<f64>,
@@ -104,10 +104,9 @@ impl Mode {
     fn build(devices: &[Device], size: usize, building: impl FnOnce()) -> Option<Self> {
         // The exact transfer constructs angular-frequency coefficients, even
         // though a preview only needs the supplied source values.
-        if devices
-            .iter()
-            .any(|d| matches!(d.kind, Kind::Sine(_, f) if !(std::f64::consts::TAU * f).is_finite()))
-        {
+        if devices.iter().any(
+            |d| matches!(d.kind, Kind::Sine(_, f, _) if !(std::f64::consts::TAU * f).is_finite()),
+        ) {
             return None;
         }
         let transfer = TrialTransfer::build(devices, size)?;
@@ -122,8 +121,8 @@ impl Mode {
                     forcing: Vec::new(),
                 });
                 width += 1;
-            } else if let Kind::Sine(amplitude, frequency) = d.kind {
-                sources.push((width, amplitude, frequency));
+            } else if let Kind::Sine(a, f, b) = d.kind {
+                sources.push((width, a, f, b));
                 width += 2;
             }
         }
@@ -187,10 +186,10 @@ impl Mode {
             .is_some_and(|s| devices[s.device].storage().unwrap().slope.is_some());
         let h = if trap { 0.5 * sample.h } else { sample.h };
         self.coordinates[0] = 1.;
-        for &(j, amplitude, frequency) in &self.sources {
-            self.coordinates[j] = sine_voltage(amplitude, frequency, sample.time);
-            self.coordinates[j + 1] =
-                amplitude * (std::f64::consts::TAU * sample.time * frequency).cos();
+        for &(j, a, f, b) in &self.sources {
+            let (v, c) = sine_pair(a, f, b, sample.time);
+            self.coordinates[j] = v;
+            self.coordinates[j + 1] = c;
         }
         for s in &self.storage {
             let initial = devices[s.device].storage().unwrap();

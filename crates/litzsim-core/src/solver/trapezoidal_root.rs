@@ -706,12 +706,10 @@ struct Isolated {
     phase_controls: Vec<Vec<(f64, Q, Q)>>,
 }
 
-fn frequencies(ds: &[Device]) -> Vec<f64> {
+pub(super) fn frequencies(ds: &[Device]) -> Vec<f64> {
     let mut frequencies = Vec::new();
     for d in ds {
-        if let Kind::Sine(a, f) = d.kind
-            && a != 0.
-            && f != 0.
+        if let Kind::Sine(_, f, _) = d.kind
             && !frequencies.contains(&f)
         {
             frequencies.push(f);
@@ -730,7 +728,8 @@ fn event(
     cache: &mut PencilCache,
 ) -> Option<Isolated> {
     let frequencies = frequencies(ds);
-    if frequencies.len() > 1
+    if super::phased(ds)
+        || frequencies.len() > 1
         || (!frequencies.is_empty() && crate::solver::dependent::Reduction::sine_loop(ds, n))
     {
         return multitone::event(ds, n, start, end, origin, work, frequencies);
@@ -781,12 +780,12 @@ fn recover_event(
         let mut anchor = None;
         if rank > 0 {
             for d in ds {
-                if let Kind::Sine(a, w) = d.kind
+                if let Kind::Sine(a, w, _) = d.kind
                     && a != 0.
                     && w == f
                 {
                     let pair = (
-                        q(super::super::sine_voltage(a, f, start)) / q(a),
+                        q(super::super::sine_voltage(a, f, 0., start)) / q(a),
                         q(a * (TAU * start * f).cos()) / q(a),
                     );
                     if anchor.as_ref().is_some_and(|previous| previous != &pair) {
@@ -1483,8 +1482,8 @@ fn certify_restart(
         if let Some((f, sine, _)) = &mut vertex.phase {
             let source = ds
                 .iter()
-                .find(|d| matches!(d.kind, Kind::Sine(a,w) if a!=0. && w==*f))?;
-            let Kind::Sine(amplitude, _) = source.kind else {
+                .find(|d| matches!(d.kind, Kind::Sine(a, w, _) if a!=0. && w==*f))?;
+            let Kind::Sine(amplitude, _, _) = source.kind else {
                 unreachable!()
             };
             *sine = (voltage(source, &vertex.left)

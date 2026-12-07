@@ -1,0 +1,46 @@
+{
+  "version": 13,
+  "simulation": {"timeStep_s": 2e-05, "stopTime_s": 0.02},
+  "parts": {
+    "G": {"type": "ground", "parameters": {}},
+    "Va": {"type": "sine", "parameters": {"amplitude_V": 100, "frequency_Hz": 50}, "record": {"voltage": true, "current": true}},
+    "Ra": {"type": "resistor", "parameters": {"resistance_ohm": 10}, "record": {"current": true}},
+    "Ua": {"type": "voltageSensor", "parameters": {"gain": 1}},
+    "Vb": {"type": "sine", "parameters": {"amplitude_V": 100, "frequency_Hz": 50, "phase_deg": -120}, "record": {"voltage": true, "current": true}},
+    "Rb": {"type": "resistor", "parameters": {"resistance_ohm": 10}, "record": {"current": true}},
+    "Ub": {"type": "voltageSensor", "parameters": {"gain": 1}},
+    "Vc": {"type": "sine", "parameters": {"amplitude_V": 100, "frequency_Hz": 50, "phase_deg": 120}, "record": {"voltage": true, "current": true}},
+    "Rc": {"type": "resistor", "parameters": {"resistance_ohm": 10}, "record": {"current": true}},
+    "Uc": {"type": "voltageSensor", "parameters": {"gain": 1}},
+    "CLARKE": {"type": "abcToAlphaBeta", "parameters": {"zeroSequence": "off"}},
+    "PARK": {"type": "alphaBetaToDq", "parameters": {"alignment": "sin"}, "record": {"output": true}},
+    "THETA": {"type": "ramp", "parameters": {"startTime_s": 0, "slope_per_s": 314.1592653589793, "finalValue": 6.283185307179586}}
+  },
+  "nets": {
+    "neutral": ["G.ref", "Va.n", "Ra.n", "Ua.n", "Vb.n", "Rb.n", "Ub.n", "Vc.n", "Rc.n", "Uc.n"],
+    "phase_a": ["Va.p", "Ra.p", "Ua.p"],
+    "a": ["Ua.out", "CLARKE.a"],
+    "phase_b": ["Vb.p", "Rb.p", "Ub.p"],
+    "b": ["Ub.out", "CLARKE.b"],
+    "phase_c": ["Vc.p", "Rc.p", "Uc.p"],
+    "c": ["Uc.out", "CLARKE.c"],
+    "alpha": ["CLARKE.alpha", "PARK.alpha"],
+    "beta": ["CLARKE.beta", "PARK.beta"],
+    "theta": ["THETA.out", "PARK.theta"]
+  },
+  "layout": {
+    "G": {"x": 0, "y": 24},
+    "Va": {"x": 0, "y": 12},
+    "Ra": {"x": 6, "y": 12},
+    "Ua": {"x": 11, "y": 12},
+    "Vb": {"x": 16, "y": 12},
+    "Rb": {"x": 22, "y": 12},
+    "Ub": {"x": 27, "y": 12},
+    "Vc": {"x": 32, "y": 12},
+    "Rc": {"x": 38, "y": 12},
+    "Uc": {"x": 43, "y": 12},
+    "CLARKE": {"x": 48, "y": 12},
+    "PARK": {"x": 58, "y": 12},
+    "THETA": {"x": 48, "y": 20}
+  }
+}
