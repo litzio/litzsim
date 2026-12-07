@@ -1,0 +1,543 @@
+Plecs {
+  Name "litzsim_352_low_duty_sync_buck"
+  Version "5.0"
+  CircuitModel "ContStateSpace"
+  StartTime "0"
+  TimeSpan "2e-4"
+  Solver "auto"
+  MaxStep "1e-3"
+  InitStep "-1"
+  FixedStep "1e-3"
+  Refine "1"
+  TurnOnThreshold "0"
+  ZCStepSize "1e-9"
+  RelTol "1e-3"
+  AbsTol "-1"
+  InitialState "1"
+  Terminal {
+    Type Output
+    Index "1"
+  }
+  Terminal {
+    Type Output
+    Index "2"
+  }
+  Terminal {
+    Type Output
+    Index "3"
+  }
+  Terminal {
+    Type Output
+    Index "4"
+  }
+  Schematic {
+    Component {
+      Type DCVoltageSource
+      Name "V1"
+      Show on
+      Position [40, 140]
+      Direction down
+      Flipped on
+      LabelPosition south
+      Parameter {
+        Variable "V"
+        Value "48"
+        Show off
+      }
+    }
+    Component {
+      Type MosfetWithDiode
+      Name "Q1"
+      Show on
+      Position [195, 80]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Ron"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "s_init"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "thermal"
+        Value ""
+        Show off
+      }
+      Parameter {
+        Variable "Rth"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "T_init"
+        Value "0"
+        Show off
+      }
+    }
+    Component {
+      Type MosfetWithDiode
+      Name "Q2"
+      Show on
+      Position [195, 160]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Ron"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "s_init"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "thermal"
+        Value ""
+        Show off
+      }
+      Parameter {
+        Variable "Rth"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "T_init"
+        Value "0"
+        Show off
+      }
+    }
+    Component {
+      Type Diode
+      Name "D1"
+      Show on
+      Position [150, 160]
+      Direction up
+      Flipped on
+      LabelPosition south
+      Parameter {
+        Variable "Vf"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "Ron"
+        Value "0"
+        Show off
+      }
+    }
+    Component {
+      Type Inductor
+      Name "L1"
+      Show on
+      Position [260, 120]
+      Direction left
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "L"
+        Value "1.4985507246376809e-05"
+        Show off
+      }
+      Parameter {
+        Variable "i_init"
+        Value "0"
+        Show off
+      }
+    }
+    Component {
+      Type Ammeter
+      Name "Am1"
+      Show on
+      Position [320, 120]
+      Direction left
+      Flipped on
+      LabelPosition south
+    }
+    Component {
+      Type Capacitor
+      Name "C1"
+      Show on
+      Position [350, 160]
+      Direction down
+      Flipped on
+      LabelPosition south
+      Parameter {
+        Variable "C"
+        Value "1e-05"
+        Show off
+      }
+      Parameter {
+        Variable "v_init"
+        Value "22"
+        Show off
+      }
+    }
+    Component {
+      Type Resistor
+      Name "R1"
+      Show on
+      Position [440, 160]
+      Direction down
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "R"
+        Value "120"
+        Show off
+      }
+    }
+    Component {
+      Type Voltmeter
+      Name "VC"
+      Show on
+      Position [500, 160]
+      Direction down
+      Flipped on
+      LabelPosition south
+    }
+    Component {
+      Type Ground
+      Name "G"
+      Show on
+      Position [195, 260]
+      Direction up
+      Flipped off
+      LabelPosition south
+    }
+    Component {
+      Type CScript
+      Name "GATES"
+      Show on
+      Position [300, 320]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "NumInputs"
+        Value "1"
+        Show off
+      }
+      Parameter {
+        Variable "NumOutputs"
+        Value "2"
+        Show off
+      }
+      Parameter {
+        Variable "NumContStates"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "NumDiscStates"
+        Value "1"
+        Show off
+      }
+      Parameter {
+        Variable "NumZCSignals"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "DirectFeedthrough"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "Ts"
+        Value "[0, -1; -2, 0]"
+        Show off
+      }
+      Parameter {
+        Variable "Parameters"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "LangStandard"
+        Value "2"
+        Show off
+      }
+      Parameter {
+        Variable "GnuExtensions"
+        Value "2"
+        Show off
+      }
+      Parameter {
+        Variable "RuntimeCheck"
+        Value "2"
+        Show off
+      }
+      Parameter {
+        Variable "Declarations"
+        Value "#include <math.h>\n/* Gate schedule of the LitzSim comparison (#352): high side on while\n   0.1 + A t exceeds a 0-1 triangle carrier of period T that starts at its\n   valley; the low side is its complement. Event 2k is the crossing on the\n   rising carrier half (high side off), event 2k+1 the crossing on the\n   falling half (high side on). */\n#define T 1e-5\n#define A (0.8 / 2e-4)\nstatic double event_time(double j)\n{\n  double k = floor(j / 2.0);\n  if (j - 2.0 * k == 0.0) return (0.1 + 2.0 * k) / (2.0 / T - A);\n  return (1.9 + 2.0 * k) / (2.0 / T + A);\n}\nstatic int at_time(double event, double t)\n{\n  return fabs(event - t) <= 1e-15 + 1e-12 * fabs(t);\n}\n"
+        Show off
+      }
+      Parameter {
+        Variable "StartFcn"
+        Value "DiscState(0) = 0.0;"
+        Show off
+      }
+      Parameter {
+        Variable "OutputFcn"
+        Value "double j = DiscState(0);\nif (at_time(event_time(j), CurrentTime)) j += 1.0;\nOutputSignal(0, 0) = fmod(j, 2.0) == 0.0 ? 1.0 : 0.0;\nOutputSignal(0, 1) = 1.0 - OutputSignal(0, 0);\nNextSampleHit = event_time(j);"
+        Show off
+      }
+      Parameter {
+        Variable "UpdateFcn"
+        Value "if (at_time(event_time(DiscState(0)), CurrentTime)) DiscState(0) += 1.0;"
+        Show off
+      }
+      Parameter {
+        Variable "DerivativeFcn"
+        Value ""
+        Show off
+      }
+      Parameter {
+        Variable "TerminateFcn"
+        Value ""
+        Show off
+      }
+      Parameter {
+        Variable "StoreCustomStateFcn"
+        Value ""
+        Show off
+      }
+      Parameter {
+        Variable "RestoreCustomStateFcn"
+        Value ""
+        Show off
+      }
+    }
+    Component {
+      Type Constant
+      Name "Zero"
+      Show on
+      Position [220, 320]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Value"
+        Value "0"
+        Show off
+      }
+      Parameter {
+        Variable "DataType"
+        Value "10"
+        Show off
+      }
+    }
+    Component {
+      Type SignalDemux
+      Name "Demux"
+      Show on
+      Position [380, 320]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Width"
+        Value "2"
+        Show off
+      }
+    }
+    Component {
+      Type Output
+      Name "v_out"
+      Show on
+      Position [640, 40]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Index"
+        Value "1"
+        Show off
+      }
+    }
+    Component {
+      Type Output
+      Name "i_l"
+      Show on
+      Position [640, 80]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Index"
+        Value "2"
+        Show off
+      }
+    }
+    Component {
+      Type Output
+      Name "gate_h"
+      Show on
+      Position [640, 120]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Index"
+        Value "3"
+        Show off
+      }
+    }
+    Component {
+      Type Output
+      Name "gate_l"
+      Show on
+      Position [640, 160]
+      Direction right
+      Flipped off
+      LabelPosition south
+      Parameter {
+        Variable "Index"
+        Value "4"
+        Show off
+      }
+    }
+    Connection {
+      Type Wire
+      SrcComponent "V1"
+      SrcTerminal 1
+      Branch {
+        DstComponent "Q1"
+        DstTerminal 1
+      }
+    }
+    Connection {
+      Type Wire
+      SrcComponent "Q1"
+      SrcTerminal 2
+      Branch {
+        DstComponent "Q2"
+        DstTerminal 1
+      }
+      Branch {
+        DstComponent "D1"
+        DstTerminal 2
+      }
+      Branch {
+        DstComponent "L1"
+        DstTerminal 1
+      }
+    }
+    Connection {
+      Type Wire
+      SrcComponent "L1"
+      SrcTerminal 2
+      Branch {
+        DstComponent "Am1"
+        DstTerminal 1
+      }
+    }
+    Connection {
+      Type Wire
+      SrcComponent "Am1"
+      SrcTerminal 2
+      Branch {
+        DstComponent "C1"
+        DstTerminal 1
+      }
+      Branch {
+        DstComponent "R1"
+        DstTerminal 1
+      }
+      Branch {
+        DstComponent "VC"
+        DstTerminal 1
+      }
+    }
+    Connection {
+      Type Wire
+      SrcComponent "G"
+      SrcTerminal 1
+      Branch {
+        DstComponent "V1"
+        DstTerminal 2
+      }
+      Branch {
+        DstComponent "Q2"
+        DstTerminal 2
+      }
+      Branch {
+        DstComponent "D1"
+        DstTerminal 1
+      }
+      Branch {
+        DstComponent "C1"
+        DstTerminal 2
+      }
+      Branch {
+        DstComponent "R1"
+        DstTerminal 2
+      }
+      Branch {
+        DstComponent "VC"
+        DstTerminal 2
+      }
+    }
+    Connection {
+      Type Signal
+      SrcComponent "Zero"
+      SrcTerminal 1
+      DstComponent "GATES"
+      DstTerminal 1
+    }
+    Connection {
+      Type Signal
+      SrcComponent "GATES"
+      SrcTerminal 2
+      DstComponent "Demux"
+      DstTerminal 1
+    }
+    Connection {
+      Type Signal
+      SrcComponent "Demux"
+      SrcTerminal 2
+      Branch {
+        DstComponent "Q1"
+        DstTerminal 3
+      }
+      Branch {
+        DstComponent "gate_h"
+        DstTerminal 1
+      }
+    }
+    Connection {
+      Type Signal
+      SrcComponent "Demux"
+      SrcTerminal 3
+      Branch {
+        DstComponent "Q2"
+        DstTerminal 3
+      }
+      Branch {
+        DstComponent "gate_l"
+        DstTerminal 1
+      }
+    }
+    Connection {
+      Type Signal
+      SrcComponent "VC"
+      SrcTerminal 3
+      DstComponent "v_out"
+      DstTerminal 1
+    }
+    Connection {
+      Type Signal
+      SrcComponent "Am1"
+      SrcTerminal 3
+      DstComponent "i_l"
+      DstTerminal 1
+    }
+  }
+}
