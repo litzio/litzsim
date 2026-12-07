@@ -10,7 +10,7 @@ C++·Qt로 만든 1차 MVP를 보관하고 Rust로 처음부터 다시 쌓는다
 - `spike/24-web-waveform`, `spike/25-litzio-plugin` — 웹 파형 표시와 Litzio 플러그인 시제품.
 - 이슈·PR #1–#29의 논의와 검토 기록은 GitHub에 남아 있다.
 
-`docs/mvp.md`, `docs/reviews/`, `docs/spikes/`의 날짜 붙은 문서는 그때의 C++·Qt 구현을 기준으로 쓴 기록이다. 코드 링크는 보관 태그를 가리킨다.
+[1차 MVP 계획](mvp.md), [Qt 화면 비교](reviews/desktop-shell.md), [MVP 검증 기록](reviews/pfc-validation.md)과 당시 구현을 다룬 탐색 문서는 C++·Qt 1차 MVP 시기의 기록이다. 이 자료에서 참조하는 C++·Qt 소스는 위 브랜치와 태그에서 확인할 수 있다.
 
 ## 새 구현이 다시 통과할 기준
 
