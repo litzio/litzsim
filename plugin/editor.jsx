@@ -29,6 +29,7 @@ const ACTIVE = ["running", "stopping"];
 const BY_KEY = Object.fromEntries(Object.values(PARTS).map(part => [part.key, part]));
 
 const border = "var(--border-width) solid var(--id-color-border)";
+const floatingRight = "calc(var(--space-3) + var(--litzsim-scrollbar-width, 0px))";
 const styles = {
   body: { display: "flex", flexDirection: "column", flex: 1, minHeight: 0, gap: "var(--space-2)" },
   // Beside the waveform screen the editor can be narrower than its panels: the drawing keeps
@@ -47,7 +48,7 @@ const styles = {
   libraryHead: { display: "flex", alignItems: "center", gap: "var(--space-1)" },
   panelHead: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "var(--space-2)", minWidth: 0 },
   iconButton: { width: "var(--size-control-compact)", height: "var(--size-control-compact)", flex: "none", display: "grid", placeItems: "center", padding: 0, border: "none", borderRadius: "var(--id-radius-sm)", background: "transparent", color: "var(--id-color-text-muted)", cursor: "pointer" },
-  reveal: { position: "absolute", top: "var(--space-3)", right: "var(--space-3)", zIndex: 2, display: "flex", alignItems: "center", gap: "var(--space-1)", height: "var(--size-control)", padding: "0 var(--space-2)", border, borderRadius: "var(--id-radius-md)", background: "var(--id-color-surface)", boxShadow: "var(--shadow-overlay)", color: "var(--id-color-text)", font: "inherit", fontSize: "var(--font-size-sm)", cursor: "pointer" },
+  reveal: { position: "absolute", top: "var(--space-3)", right: floatingRight, zIndex: 2, display: "flex", alignItems: "center", gap: "var(--space-1)", height: "var(--size-control)", padding: "0 var(--space-2)", border, borderRadius: "var(--id-radius-md)", background: "var(--id-color-surface)", boxShadow: "var(--shadow-overlay)", color: "var(--id-color-text)", font: "inherit", fontSize: "var(--font-size-sm)", cursor: "pointer" },
   libraryGrid: { display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "var(--space-1)" },
   libraryTile: { cursor: "grab", touchAction: "none" },
   railButton: { width: "var(--size-control)", height: "var(--size-control)", display: "grid", placeItems: "center", border: "none", borderRadius: "var(--id-radius-sm)", background: "transparent", color: "var(--id-color-text-muted)", cursor: "pointer" },
@@ -60,7 +61,7 @@ const styles = {
     gap: "var(--space-2)", padding: "var(--space-2)", overflow: "auto", border,
     borderRadius: "var(--id-radius-md)", background: "var(--id-color-surface)", boxShadow: "var(--shadow-overlay)",
   },
-  zoom: { position: "absolute", right: "var(--space-3)", bottom: "var(--space-3)", display: "flex", alignItems: "center", gap: "var(--space-1)", padding: "var(--space-1)", border, borderRadius: "var(--id-radius-md)", background: "var(--id-color-surface)", boxShadow: "var(--shadow-overlay)", fontSize: "var(--font-size-sm)", zIndex: 2 },
+  zoom: { position: "absolute", right: floatingRight, bottom: "calc(var(--space-3) + var(--litzsim-scrollbar-height, 0px))", display: "flex", alignItems: "center", gap: "var(--space-1)", padding: "var(--space-1)", border, borderRadius: "var(--id-radius-md)", background: "var(--id-color-surface)", boxShadow: "var(--shadow-overlay)", fontSize: "var(--font-size-sm)", zIndex: 2 },
   zoomValue: { minWidth: "3.5em", textAlign: "center", fontVariantNumeric: "tabular-nums", color: "var(--id-color-text-muted)" },
 };
 
@@ -487,6 +488,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const fitPending = useRef(false);
   const pan = useRef(null);
   const space = useRef(false);
+  const stageRef = useRef(null);
   const scrollRef = useRef(null);
   const queue = useRef(Promise.resolve());
   const waiting = useRef(0);
@@ -624,9 +626,17 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   useEffect(() => {
     const pane = scrollRef.current;
-    if (!pane) return undefined;
-    const observer = new ResizeObserver(() => setCanvasSize([pane.clientWidth, pane.clientHeight]));
+    const stage = stageRef.current;
+    if (!pane || !stage) return undefined;
+    const observer = new ResizeObserver(() => {
+      const { clientWidth, clientHeight, offsetWidth, offsetHeight } = pane;
+      stage.style.setProperty("--litzsim-scrollbar-width", `${offsetWidth - clientWidth}px`);
+      stage.style.setProperty("--litzsim-scrollbar-height", `${offsetHeight - clientHeight}px`);
+      setCanvasSize([clientWidth, clientHeight]);
+    });
     observer.observe(pane);
+    // The stage can resize by the scrollbar thickness while the pane's content box stays the same.
+    observer.observe(stage);
     // Wheel zoom must cancel scrolling, which a passive React wheel handler cannot do.
     const onWheel = event => {
       event.preventDefault();
@@ -1655,8 +1665,34 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   const categories = libraryGroups(libraryCategories(sheet.layout, query), collapsedGroups, query);
   const searching = Boolean(query.trim());
-  const allFolded = categories.every(group => !group.open);
+  const allFolded = categories.every(group => !group.open && (group.subgroups ?? []).every(subgroup => !subgroup.open));
   const foldAllLabel = allFolded ? "모두 펼치기" : "모두 접기";
+  function renderLibraryGroup(group, nested = false) {
+    const Heading = nested ? "h5" : "h4";
+    return <div key={group.id} ref={nested ? undefined : node => { groups.current[group.id] = node; }}
+      style={styles.group} data-library-group={group.id}>
+      <Heading style={{ ...styles.groupTitle, marginInlineStart: nested ? "var(--space-2)" : 0 }}>
+        <button type="button" style={{ ...styles.groupToggle, cursor: searching ? "default" : "pointer" }}
+          aria-expanded={group.open} aria-controls={`litzsim-library-${group.id}`} aria-disabled={searching || undefined}
+          title={searching ? undefined : group.open ? `${group.label} 접기` : `${group.label} 펼치기`}
+          onClick={() => {
+            if (!searching) updatePanels(view => ({ collapsedGroups: toggleGroup(view.collapsedGroups, group.id) }));
+          }}>
+          <Icon name={group.open ? "unfolded" : "folded"} size={14} />
+          <span>{group.label}</span>
+          <span style={styles.groupCount} aria-label={`부품 ${group.parts.length}개`}>{group.parts.length}</span>
+        </button>
+      </Heading>
+      {group.open && <div id={`litzsim-library-${group.id}`} style={group.subgroups ? undefined : styles.libraryGrid}>
+        {group.subgroups ? group.subgroups.map(subgroup => renderLibraryGroup(subgroup, true)) : group.parts.map(part => <PartTile key={part.type} part={part}
+          preview={previews[part.type]} style={styles.libraryTile} data-library={part.type}
+          title={`${part.label} — 누르면 빈 자리에, 끌면 놓은 자리에 배치`}
+          onPointerDown={event => onLibraryDown(part.type, event)} onPointerMove={onLibraryMove} onPointerUp={onLibraryUp}
+          onClick={event => { if (event.detail === 0) place(part.type, freeSpot(sheet.layout, visibleCenter())); }} />)}
+      </div>}
+    </div>;
+  }
+
   const libraryLabel = `부품 라이브러리 ${libraryOpen ? "접기" : "펼치기"} (${PANEL_SHORTCUTS.library})`;
   const revealLabel = `속성 패널 표시 (${PANEL_SHORTCUTS.properties})`;
   const quickParts = quickInsert ? libraryCategories(sheet.layout, quickInsert.query).flatMap(group => group.parts) : [];
@@ -1733,29 +1769,10 @@ export function Editor({ ui, adapter, fileOpen }) {
                 <Icon name={allFolded ? "unfoldAll" : "foldAll"} size={16} />
               </button>
             </div>
-            {categories.map(group => <div key={group.id} ref={node => { groups.current[group.id] = node; }} style={styles.group}
-              data-library-group={group.id}>
-              <h4 style={styles.groupTitle}>
-                <button type="button" style={{ ...styles.groupToggle, cursor: searching ? "default" : "pointer" }}
-                  aria-expanded={group.open} aria-controls={`litzsim-library-${group.id}`} aria-disabled={searching || undefined}
-                  title={searching ? undefined : group.open ? `${group.label} 접기` : `${group.label} 펼치기`}
-                  onClick={() => {
-                    if (!searching) updatePanels(view => ({ collapsedGroups: toggleGroup(view.collapsedGroups, group.id) }));
-                  }}>
-                  <Icon name={group.open ? "unfolded" : "folded"} size={14} />
-                  <span>{group.label}</span>
-                  <span style={styles.groupCount} aria-label={`부품 ${group.parts.length}개`}>{group.parts.length}</span>
-                </button>
-              </h4>
-              {group.open && <div id={`litzsim-library-${group.id}`} style={styles.libraryGrid}>{group.parts.map(part => <PartTile key={part.type} part={part}
-                preview={previews[part.type]} style={styles.libraryTile} data-library={part.type}
-                title={`${part.label} — 누르면 빈 자리에, 끌면 놓은 자리에 배치`}
-                onPointerDown={event => onLibraryDown(part.type, event)} onPointerMove={onLibraryMove} onPointerUp={onLibraryUp}
-                onClick={event => { if (event.detail === 0) place(part.type, freeSpot(sheet.layout, visibleCenter())); }} />)}</div>}
-            </div>)}
+            {categories.map(group => renderLibraryGroup(group))}
             {!categories.length && <span style={{ fontSize: "var(--font-size-sm)", color: "var(--id-color-text-muted)" }}>맞는 부품이 없습니다.</span>}
           </aside>}
-          <div style={styles.stage}>
+          <div ref={stageRef} style={styles.stage}>
           <ui.ContextMenu actions={menu} trigger={
             <div ref={scrollRef} tabIndex={0} role="application" aria-label="회로도 편집 영역"
               style={{ ...styles.canvas, cursor: panning ? "grab" : undefined }}

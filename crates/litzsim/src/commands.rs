@@ -96,39 +96,50 @@ pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
             .map_err(core_error)?;
             (result, disk_revision)
         }
+        [cmd, file, expect, revision, option, input]
+            if cmd == "preview" && expect == "--expect" && option == "--ops" =>
+        {
+            let ops = parse_ops(&read_input(input)?)?;
+            let opened = circuit::open(Path::new(file)).map_err(core_error)?;
+            return preview_reply(&opened.document, text_arg(revision)?, &ops);
+        }
         [
             cmd,
             file,
             expect,
-            after,
-            before_flag,
-            before,
-            previous_flag,
-            input,
-        ]
-        | [
-            cmd,
-            file,
-            expect,
-            after,
-            previous_flag,
-            input,
-            before_flag,
-            before,
-        ] if cmd == "undo"
-            && expect == "--expect"
-            && before_flag == "--before"
-            && previous_flag == "--previous" =>
-        {
+            current,
+            first_flag,
+            first,
+            second_flag,
+            second,
+        ] if expect == "--expect" && (cmd == "undo" || cmd == "redo") => {
+            let (revision_flag, snapshot_flag) = if cmd == "undo" {
+                ("--before", "--previous")
+            } else {
+                ("--after", "--next")
+            };
+            let (snapshot_revision, input) =
+                if first_flag == revision_flag && second_flag == snapshot_flag {
+                    (first, second)
+                } else if first_flag == snapshot_flag && second_flag == revision_flag {
+                    (second, first)
+                } else {
+                    return Err(usage());
+                };
             let path = Path::new(file);
             let bytes = read_input(input)?;
-            let previous = Document::from_bytes(&bytes).map_err(core_error)?;
+            let snapshot = Document::from_bytes(&bytes).map_err(core_error)?;
             let opened = circuit::open(path).map_err(core_error)?;
-            let result = circuit::undo(
+            let restore = if cmd == "undo" {
+                circuit::undo
+            } else {
+                circuit::redo
+            };
+            let result = restore(
                 &opened.document,
-                text_arg(after)?,
-                text_arg(before)?,
-                &previous,
+                text_arg(current)?,
+                text_arg(snapshot_revision)?,
+                &snapshot,
             )
             .map_err(core_error)?;
             let disk_revision =
@@ -263,6 +274,7 @@ struct Request<'a> {
     expected_after: Option<&'a str>,
     expected_before: Option<&'a str>,
     previous: Option<&'a RawValue>,
+    next: Option<&'a RawValue>,
     expected_disk_revision: Option<&'a str>,
     directory: Option<PathBuf>,
     run_id: Option<&'a str>,
@@ -400,15 +412,31 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
             let ops = parse_ops(required(request.ops, "ops")?.get().as_bytes())?;
             apply_reply(&document, expected, &ops)
         }
-        "undo" => {
+        "preview" => {
+            let source = match (request.file, request.document) {
+                (Some(file), None) => circuit::open(&file).map_err(core_error)?.document,
+                (None, Some(raw)) => document(raw)?,
+                _ => return Err(request_error("preview requires either file or document")),
+            };
+            let expected = required(request.expected_revision, "expectedRevision")?;
+            let ops = parse_ops(required(request.ops, "ops")?.get().as_bytes())?;
+            preview_reply(&source, expected, &ops)
+        }
+        "undo" | "redo" => {
             let current = document(required(request.document, "document")?)?;
             let after = required(request.expected_after, "expectedAfter")?;
             let before = required(request.expected_before, "expectedBefore")?;
-            let previous = document(required(request.previous, "previous")?)?;
-            let undone = circuit::undo(&current, after, before, &previous).map_err(core_error)?;
-            let layout = litzsim_core::layout::layout(&undone.document).map_err(core_error)?;
+            let restored = if request.op == "undo" {
+                let previous = document(required(request.previous, "previous")?)?;
+                circuit::undo(&current, after, before, &previous)
+            } else {
+                let next = document(required(request.next, "next")?)?;
+                circuit::redo(&current, before, after, &next)
+            }
+            .map_err(core_error)?;
+            let layout = litzsim_core::layout::layout(&restored.document).map_err(core_error)?;
             Ok(
-                json!({ "ok": true, "document": undone.document, "receipt": undone.receipt, "layout": layout }),
+                json!({ "ok": true, "document": restored.document, "receipt": restored.receipt, "layout": layout }),
             )
         }
         "layout" => match (request.file, request.document) {
@@ -503,6 +531,13 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
         }
         _ => Err(json!({ "code": "unknownOperation", "message": "Unknown operation" })),
     }
+}
+
+fn preview_reply(document: &Document, expected: &str, ops: &[Operation]) -> Result<Value, Value> {
+    let candidate = circuit::preview(document, expected, ops).map_err(core_error)?;
+    let mut response = success(candidate.evaluated_parameters());
+    response["revision"] = expected.into();
+    Ok(response)
 }
 
 fn apply_reply(document: &Document, expected: &str, ops: &[Operation]) -> Result<Value, Value> {

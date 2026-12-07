@@ -342,7 +342,11 @@ test("library search retries Korean keyboard input and unfinished syllables afte
     ["spxm fkqpf", ["label"]],
     ["sin", ["sine", "sin"]],
     ["pi", ["pi"]],
-    ["pwm", ["pwm", "dutyPwm", "digitalPwm"]],
+    ["pwm", ["pwm", "dutyPwm", "digitalPwm", "carrier", "comparator", "not"]],
+    ["센서", ["voltageSensor", "currentSensor"]],
+    ["tpstj", ["voltageSensor", "currentSensor"]],
+    ["센ㅅ", ["voltageSensor", "currentSensor"]],
+    ["좌표 변환", ["abcToAlphaBeta", "alphaBetaToAbc", "alphaBetaToDq", "dqToAlphaBeta"]],
     ["dc", ["dc"]],
     ["mosfet", ["nmos"]],
   ]) {
@@ -619,8 +623,9 @@ test("the control library, recording and wire styles follow the core layout", as
   ]);
   assert.equal(partLabel("digitalPwm"), "디지털 PWM");
   assert.ok(categories.find(group => group.id === "switches").parts.some(part => part.type === "timedSwitch"));
-  const future = libraryCategories({ controlKinds: ["futureBlock"] }).find(group => group.id === "control").parts.at(-1);
-  assert.deepEqual(future, { type: "futureBlock", label: "futureBlock" });
+  const future = libraryCategories({ controlKinds: ["futureBlock"] }, "기타").find(group => group.id === "control");
+  assert.deepEqual(future.parts, [{ type: "futureBlock", label: "futureBlock" }]);
+  assert.deepEqual(future.subgroups.map(group => [group.label, group.parts]), [["기타", future.parts]]);
   const buck = await call("inspect", { file: `${root}examples/buck-voltage-loop.litzsim` });
   const { layout: loop } = await apply(buck, [{ op: "add", type: "pwm", grid: [0, 15] }]);
   assert.equal(DUTY_UPDATE_LABELS[loop.symbols.find(symbol => symbol.id === "PWM").dutyUpdateTiming], "주기 시작");
@@ -1550,27 +1555,45 @@ test("library groups fold one by one, a search opens every match, and folding ne
   const layout = await call("layout", { document: (await rc()).document });
   const all = libraryCategories(layout);
   const types = groups => groups.flatMap(group => group.parts.map(part => part.type));
+  const control = groups => groups.find(group => group.id === "control");
+  assert.deepEqual(all.map(group => [group.id, group.parts.length]), [
+    ["sources", 3], ["passive", 5], ["switches", 3], ["control", 26], ["connections", 1], ["meters", 3],
+  ]);
+  assert.deepEqual(control(all).subgroups.map(group => [group.label, types([group])]), [
+    ["센서", ["voltageSensor", "currentSensor"]],
+    ["지령·신호원", ["constant", "step", "ramp"]],
+    ["연산", ["sum", "gain", "multiply", "sin", "cos", "atan2"]],
+    ["좌표 변환", ["abcToAlphaBeta", "alphaBetaToAbc", "alphaBetaToDq", "dqToAlphaBeta"]],
+    ["제어기·블록", ["pi", "integrator", "transferFunction", "limiter", "sampler"]],
+    ["PWM·변조·논리", ["pwm", "dutyPwm", "digitalPwm", "carrier", "comparator", "not"]],
+  ]);
 
   let collapsed = toggleGroup([], "control");
   collapsed = toggleGroup(collapsed, "meters");
+  const controllerId = control(all).subgroups[4].id;
+  collapsed = viewSettings({ collapsedGroups: toggleGroup(collapsed, controllerId) }).collapsedGroups;
   const folded = libraryGroups(all, collapsed);
   assert.deepEqual(folded.filter(group => !group.open).map(group => group.id), ["control", "meters"]);
   // Folding is a flag on the core's list: the groups, their order and their parts stay the same.
-  assert.deepEqual(folded.map(({ open, ...group }) => group), all);
+  assert.deepEqual(types(folded), types(all));
+  assert.deepEqual(control(folded).subgroups.filter(group => !group.open).map(group => group.id), [controllerId]);
   assert.ok(types(folded).includes("pi") && layout.controlKinds.includes("pi"));
 
   // A search shows its matches even inside folded groups and does not change the folding.
   const found = libraryGroups(libraryCategories(layout, "PI"), collapsed, "PI");
   assert.ok(found.every(group => group.open));
   assert.ok(types(found).includes("pi"));
-  assert.deepEqual(collapsed, ["control", "meters"]);
+  assert.deepEqual(control(found).subgroups.map(group => [group.id, group.open, types([group])]),
+    [[controllerId, true, ["pi"]]]);
+  assert.deepEqual(collapsed, ["control", "meters", controllerId]);
   assert.equal(libraryGroups(all, collapsed, "   ").find(group => group.id === "control").open, false);
 
-  assert.deepEqual(toggleGroup(collapsed, "control"), ["meters"]);
+  assert.deepEqual(toggleGroup(collapsed, "control"), ["meters", controllerId]);
   // One button: fold everything while any group is open, then unfold everything.
   const everything = toggleAllGroups(all, collapsed);
-  assert.deepEqual(everything, all.map(group => group.id));
+  assert.equal(everything.length, 12);
   assert.ok(libraryGroups(all, everything).every(group => !group.open));
+  assert.ok(control(libraryGroups(all, everything)).subgroups.every(group => !group.open));
   assert.deepEqual(toggleAllGroups(all, everything), []);
   // A stored ID of a group that no longer exists folds nothing.
   assert.ok(libraryGroups(all, ["removedGroup"]).every(group => group.open));
