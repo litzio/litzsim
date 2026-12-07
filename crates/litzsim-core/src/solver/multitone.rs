@@ -715,9 +715,23 @@ impl Trial {
             && self.keeps_between(form, &middle, end, depth - 1, strict)
     }
 
+    fn descending_contact(&self, form: &Form, end: &Q) -> bool {
+        self.sign(form, end).is_some_and(|sign| sign.is_eq())
+            && self
+                .rate(form, end, end, &self.box_at(end, end, 96), false)
+                .1
+                .is_negative()
+    }
+
     // Find the first cell containing a transverse exit, with every
     // earlier cell admissible under the same partial-step equations.
-    fn first_exit_cell(&self, forms: &[Form], end: &Q, work: &mut Work) -> Option<Option<Bounds>> {
+    fn first_exit_cell(
+        &self,
+        forms: &[Form],
+        end: &Q,
+        include_terminal_contact: bool,
+        work: &mut Work,
+    ) -> Option<Option<Bounds>> {
         let mut pending = vec![(Q::zero(), end.clone(), 0)];
         while let Some((lo, hi, depth)) = pending.pop() {
             let domain = self.box_at(&lo, &hi, 96);
@@ -735,6 +749,14 @@ impl Trial {
             if ordered {
                 if exit {
                     return Some(Some((lo, hi)));
+                }
+                // The closed prefix is admissible, but a descending equality
+                // at the terminal clock needs a new mode at its right limit.
+                if include_terminal_contact
+                    && &hi == end
+                    && forms.iter().any(|m| self.descending_contact(m, end))
+                {
+                    return Some(Some((hi.clone(), hi)));
                 }
                 continue;
             }
@@ -1485,7 +1507,7 @@ pub(in crate::solver) fn certify_driven_interval(
         let exit = if negative {
             None
         } else {
-            trial.first_exit_cell(&forms, &h, w)
+            trial.first_exit_cell(&forms, &h, phased(ds), w)
         };
         if exit == Some(None) {
             return Some(DrivenInterval::Clear);
@@ -1569,13 +1591,17 @@ pub(super) fn event(
         .collect();
     let cell = if phased(ds) {
         let forms: Vec<_> = margins.iter().map(|(_, m)| m.clone()).collect();
-        Some(trial.first_exit_cell(&forms, &end, work)??)
+        Some(trial.first_exit_cell(&forms, &end, true, work)??)
     } else {
         None
     };
     for (i, m) in margins {
         if let Some((left, right)) = &cell {
-            if trial.sign(&m, right)?.is_lt() {
+            if left == right {
+                if trial.descending_contact(&m, right) {
+                    exits.push((right.clone(), i, m));
+                }
+            } else if trial.sign(&m, right)?.is_lt() {
                 let (mut lo, mut hi) = (left.clone(), right.clone());
                 for _ in 0..16 {
                     let h = (&lo + &hi) / q(2.);
@@ -1643,7 +1669,9 @@ pub(super) fn event(
     let width = &end * q(1e-8);
     let a = (&estimate - &width).max(l.clone());
     let b = (&estimate + &width).min(r.clone());
-    if let Some(h) = trial.quadrature_root(&m, &estimate, &end) {
+    if l < r
+        && let Some(h) = trial.quadrature_root(&m, &estimate, &end)
+    {
         l = h.clone();
         r = h;
     } else if trial.sign(&m, &a)?.is_gt() && !trial.sign(&m, &b)?.is_gt() {

@@ -229,12 +229,18 @@ fn source_phase_initial_conditions_preview_and_round_trip() {
     }
 }
 
-fn two_sources(other_frequency: f64, other_phase: f64, step: f64, stop: f64) -> Value {
+fn two_sources(
+    frequency: f64,
+    other_frequency: f64,
+    other_phase: f64,
+    step: f64,
+    stop: f64,
+) -> Value {
     json!({
         "version":13,"layout":{},
         "simulation":{"timeStep_s":step,"stopTime_s":stop},
         "parts":{
-            "V":source(50.,90.), "U":source(other_frequency,other_phase),
+            "V":source(frequency,90.), "U":source(other_frequency,other_phase),
             "D":{"type":"diode","parameters":{},"record":{"current":true,"voltage":true}},
             "R":{"type":"resistor","parameters":{"resistance_ohm":10}},
             "G":{"type":"ground","parameters":{}}
@@ -255,7 +261,7 @@ fn phase_driven_diode_localizes_hidden_and_harmonic_exits() {
                 vec![PI / 6., PI / 2., 5. * PI / 6., 3. * PI / 2.],
             ),
         ] {
-            let input = two_sources(frequency, phase, stop, stop);
+            let input = two_sources(50., frequency, phase, stop, stop);
             let (wave, audit) = run(&input, method);
             assert_eq!(audit.commutation.natural_events as usize, expected.len());
             assert_eq!(audit.commutation.changed_branches as usize, expected.len());
@@ -280,6 +286,53 @@ fn phase_driven_diode_localizes_hidden_and_harmonic_exits() {
     }
 }
 
+fn check_grid_aligned_exit(method: &str, steps_per_period: u32) {
+    let frequency = 64.;
+    let period = 1. / frequency;
+    let crossing = period / 4.;
+    let input = two_sources(
+        frequency,
+        frequency,
+        -90.,
+        period / f64::from(steps_per_period),
+        period / 2.,
+    );
+    let (wave, audit) = run(&input, method);
+    assert_eq!(audit.commutation.natural_events, 1);
+    assert_eq!(audit.commutation.changed_branches, 1);
+    assert_eq!(audit.commutation.internal_splits, 0);
+    assert_eq!(audit.commutation.grid_changes, 0);
+    let current = column(&wave, "D_A");
+    assert!(wave.rows().any(|row| row[0] == crossing));
+    for row in wave.rows() {
+        if row[0] < crossing {
+            close(row[current], 20. * (TAU * frequency * row[0]).cos(), 1e-10);
+        } else {
+            assert_eq!(row[current], 0., "{method} at {} s", row[0]);
+        }
+    }
+}
+
+#[test]
+fn grid_aligned_exit_backward_euler_fine() {
+    check_grid_aligned_exit("backwardEuler", 1024);
+}
+
+#[test]
+fn grid_aligned_exit_trapezoidal_fine() {
+    check_grid_aligned_exit("trapezoidal", 1024);
+}
+
+#[test]
+fn grid_aligned_exit_backward_euler_coarse() {
+    check_grid_aligned_exit("backwardEuler", 32);
+}
+
+#[test]
+fn grid_aligned_exit_trapezoidal_coarse() {
+    check_grid_aligned_exit("trapezoidal", 32);
+}
+
 #[test]
 fn phase_driven_rl_extinction_matches_discrete_rows_and_continuous_current() {
     let voltage = |t: f64| 100. * (OMEGA * t).cos();
@@ -297,7 +350,7 @@ fn phase_driven_rl_extinction_matches_discrete_rows_and_continuous_current() {
     for method in METHODS {
         let mut errors = Vec::new();
         for step in [20e-6, 10e-6] {
-            let mut input = two_sources(50., 0., step, 0.024);
+            let mut input = two_sources(50., 50., 0., step, 0.024);
             input["parts"].as_object_mut().unwrap().remove("U");
             input["parts"]["L"] = json!({"type":"inductor","parameters":{
                 "inductance_H":inductance,"initialCurrent_A":0},"record":{"current":true}});
