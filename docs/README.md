@@ -73,7 +73,7 @@ C++·Qt 1차 MVP 계획, Qt 화면 비교, MVP 검증 기록과 당시 구현을
 - 파일 내용 읽기는 [`Document::read`](../crates/litzsim-core/src/circuit/mod.rs)에서 처리한다.
 - 회로 편집 연산의 종류는 [`Operation`](../crates/litzsim-core/src/circuit/edit.rs)에 정의한다.
 - CLI 명령과 상주 요청은 [`file_command`와 `serve_request`](../crates/litzsim/src/commands.rs)에서 받는다.
-- 해석기 실행과 기기 조립은 [`simulate`와 `assemble`](../crates/litzsim-core/src/solver.rs)에서 시작한다.
+- 해석기는 [`simulate`](../crates/litzsim-core/src/solver.rs)에서 실행하고, 기기는 [`assemble`](../crates/litzsim-core/src/solver/assemble.rs)에서 조립한다.
 - 회로도 기호의 획과 배치 좌표는 [`strokes`와 `geometry`](../crates/litzsim-core/src/layout/symbols.rs)에서 계산한다.
 - 플러그인 화면은 [`Screen`](../plugin/screen.jsx)에서 시작한다.
 - 회로 편집 화면은 [`Editor`](../plugin/editor.jsx)에서 구성한다.

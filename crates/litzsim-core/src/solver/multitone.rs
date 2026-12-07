@@ -1,3 +1,4 @@
+//! Child of solver::commutation::trapezoidal_root. Builds multitone root pencils.
 //! A common elapsed-time pencil with one sine and cosine column per frequency.
 //! At a simple exit eliminate one excitation with the event equality. The
 //! remaining excitation box and the Bernstein controls in elapsed time enclose
