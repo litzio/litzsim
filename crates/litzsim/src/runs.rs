@@ -335,7 +335,8 @@ fn admit(
             "expected": expected_revision, "actual": revision,
         }));
     }
-    solver::validate_probe_reference(document).map_err(|err| json!(err))?;
+    let numeric = document.numeric();
+    solver::validate_probe_reference(numeric).map_err(|err| json!(err))?;
     let (directory, circuit) = circuit_file(file)?;
     let root = directory.join("runs");
     if root.to_str().is_none() {
@@ -363,8 +364,8 @@ fn admit(
         simulated_time: 0.0,
         stop_time: document.stop_time_s(),
         solver_pid: None,
-        warnings: solver::warnings(document),
-        integration_step: solver::integration_step(document).ok(),
+        warnings: solver::warnings(numeric),
+        integration_step: solver::integration_step(numeric).ok(),
         audit: None,
         audit_status: (!audit_enabled).then_some(AuditStatus::Skipped),
         solver_thread_cycles: None,
@@ -951,7 +952,7 @@ fn solve_staged(path: &Path, audit_enabled: bool) -> Result<(), Value> {
     let mut next_progress = next_poll + Duration::from_millis(100);
     let mut progress_error = None;
     let start_cycles = solver::thread_cycles();
-    let result = solver::simulate_with_audit(&opened.document, audit_enabled, |time| {
+    let result = solver::simulate_with_audit(opened.document.numeric(), audit_enabled, |time| {
         if owner_closed.load(Ordering::Acquire) {
             return true;
         }

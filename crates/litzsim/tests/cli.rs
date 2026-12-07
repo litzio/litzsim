@@ -128,7 +128,7 @@ fn transformer_tap_cli_reports_non_unique_circulation() {
     let folder = TestDirectory::new("transformer-tap");
     let file = "tap.litzsim";
     let mut circuit = json!({
-        "version": 13,
+        "version": 14,
         "parts": {
             "A_drive": {"type":"dc","parameters":{"voltage_V":1,"internalResistance_ohm":1}},
             "P_drive": {"type":"dc","parameters":{"voltage_V":-2,"internalResistance_ohm":1}},
@@ -184,7 +184,7 @@ fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
         (
             &["apply", "--help"],
             "Usage: litzsim apply ",
-            "Circuit files use version 13 and can open version 12",
+            "Circuit files use version 14 and can open version 13",
         ),
         (
             &["apply", "--help"],
@@ -355,7 +355,7 @@ fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
     );
     let reopened = folder.run(&["inspect", file, "--json"], true);
     assert_eq!(reopened["revision"], applied["receipt"]["afterRevision"]);
-    assert_eq!(reopened["document"]["version"], 13);
+    assert_eq!(reopened["document"]["version"], 14);
     for (id, kind) in [("SIN1", "sin"), ("COS1", "cos"), ("ATAN21", "atan2")] {
         assert_eq!(reopened["document"]["parts"][id]["type"], kind);
         assert_eq!(reopened["document"]["parts"][id]["parameters"], json!({}));
@@ -407,7 +407,7 @@ fn clarke_park_applies_saves_and_reopens_with_dynamic_zero_pins() {
     );
     let reopened = folder.run(&["inspect", file, "--json"], true);
     assert_eq!(reopened["revision"], first["receipt"]["afterRevision"]);
-    assert_eq!(reopened["document"]["version"], 13);
+    assert_eq!(reopened["document"]["version"], 14);
     assert_eq!(
         reopened["document"]["parts"]["AB2DQ1"]["parameters"]["alignment"],
         "sin"
@@ -1259,7 +1259,7 @@ fn file_commands_round_trip_and_reject_failed_batches() {
     assert_eq!(stored["revision"], after);
     assert_eq!(stored["diskRevision"], edited["diskRevision"]);
     assert_eq!(stored["document"]["layout"]["Q1"]["mirror"], "horizontal");
-    assert_eq!(stored["document"]["version"], 13);
+    assert_eq!(stored["document"]["version"], 14);
     assert_eq!(
         stored["document"]["simulation"]["integrationMethod"],
         "backwardEuler"
@@ -2468,4 +2468,85 @@ fn admission_keeps_the_ten_newest_unpinned_runs_of_each_circuit() {
         .collect();
     assert_eq!(left.len(), 11, "{left:?}");
     assert!(left.iter().all(|name| is_run_name(name)), "{left:?}");
+}
+
+#[test]
+fn variable_run_snapshot_reproduces_numeric_waveform_after_source_changes() {
+    use std::fs;
+    let folder = TestDirectory::new("variables-snapshot");
+    let mut numeric: Value =
+        serde_json::from_slice(include_bytes!("../../../examples/rc.litzsim")).unwrap();
+    numeric["parts"]["C1"]["parameters"]["initialVoltage_V"] = json!(0.125);
+    numeric["parts"]["REF"] = json!({"type":"constant","parameters":{"value":2}});
+    numeric["parts"]["TF"] = json!({
+        "type":"transferFunction", "record":{"output":true},
+        "parameters":{"numerator":[2000],"denominator":[1,1000],"initialState":[0.25]}
+    });
+    numeric["parts"]["PROBE"] = json!({"type":"voltageProbe","parameters":{}});
+    numeric["nets"]["reference"] = json!(["REF.out", "TF.in"]);
+    numeric["nets"]["signal"] = json!(["TF.out", "PROBE.p"]);
+    let mut source = numeric.clone();
+    source["variables"] = json!({"f_c":"1k", "twice":"2*f_c", "esr":"1u"});
+    source["parts"]["R1"]["parameters"]["resistance_ohm"] = json!("f_c");
+    source["parts"]["C1"]["parameters"]["esr_ohm"] = json!("esr");
+    source["parts"]["TF"]["parameters"] =
+        json!({"expression":"twice/(s+f_c)","initialState":[0.25]});
+    let file = "formulas.litzsim";
+    let path = folder.0.join(file);
+    fs::write(folder.0.join("numeric.litzsim"), numeric.to_string()).unwrap();
+    fs::write(&path, source.to_string()).unwrap();
+
+    let fixed = folder.run(
+        &["run", "numeric.litzsim", "numeric.litzwave", "--no-audit"],
+        true,
+    );
+    let formula = folder.run(&["run", file, "formula.litzwave", "--no-audit"], true);
+    let rows = fs::read(folder.0.join("numeric.litzwave")).unwrap();
+    assert_eq!(fs::read(folder.0.join("formula.litzwave")).unwrap(), rows);
+    assert_eq!(fixed["integrationStep"], formula["integrationStep"]);
+    assert_eq!(fixed["warnings"], formula["warnings"]);
+
+    let inspected = folder.run(&["inspect", file, "--json"], true);
+    let layout = folder.run(&["layout", file, "--json"], true);
+    assert_eq!(layout["revision"], inspected["revision"]);
+    let started = folder.run(&["start", file, "--no-audit"], true);
+    let run = started["runDirectory"].as_str().unwrap();
+    let status = terminal(&folder, run, "completed");
+    assert_eq!(status["revision"], inspected["revision"]);
+    let run_path = PathBuf::from(run);
+    assert_eq!(fs::read(run_path.join("result.litzwave")).unwrap(), rows);
+    let snapshot = run_path.join("circuit.litzsim");
+    let stored: Value = serde_json::from_slice(&fs::read(&snapshot).unwrap()).unwrap();
+    assert_eq!(stored["variables"], source["variables"]);
+    assert_eq!(
+        stored["parts"]["TF"]["parameters"],
+        source["parts"]["TF"]["parameters"]
+    );
+    assert_eq!(stored["parts"]["C1"]["parameters"]["esr_ohm"], "esr");
+
+    source["variables"]["f_c"] = json!("2k");
+    fs::write(&path, source.to_string()).unwrap();
+    folder.run(&["run", file, "updated.litzwave", "--no-audit"], true);
+    assert_ne!(fs::read(folder.0.join("updated.litzwave")).unwrap(), rows);
+    folder.run(
+        &[
+            "run",
+            snapshot.to_str().unwrap(),
+            "replay.litzwave",
+            "--no-audit",
+        ],
+        true,
+    );
+    assert_eq!(fs::read(folder.0.join("replay.litzwave")).unwrap(), rows);
+
+    source["variables"]["f_c"] = json!("1/0");
+    fs::write(&path, source.to_string()).unwrap();
+    let rejected = folder.run(&["start", file, "--no-audit"], false);
+    assert_eq!(rejected["error"]["path"], "/variables/f_c");
+    assert_eq!(rejected["error"]["reason"], "nonFinite");
+    let run_count = fs::read_dir(run_path.parent().unwrap())
+        .unwrap()
+        .filter(|entry| entry.as_ref().unwrap().file_type().unwrap().is_dir())
+        .count();
+    assert_eq!(run_count, 1);
 }

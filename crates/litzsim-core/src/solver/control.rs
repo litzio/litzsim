@@ -179,8 +179,10 @@ impl Equation {
                     return Err(Error::invalid(id, "startTime_s must be nonnegative"));
                 }
                 if final_value != 0.0 && (slope == 0.0 || slope.signum() != final_value.signum()) {
-                    return Err(Error::invalid(
+                    // The editor can preview this relationship after editing either slot.
+                    return Err(Error::parameter_domain(
                         id,
+                        "slope_per_s",
                         "Ramp slope must point toward finalValue",
                     ));
                 }

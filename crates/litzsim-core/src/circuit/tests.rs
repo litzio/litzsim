@@ -29,7 +29,7 @@ fn archived_examples_keep_their_data_and_have_canonical_bytes() {
         assert_eq!(saved, reopened.to_bytes());
         let version_one = std::str::from_utf8(&saved)
             .unwrap()
-            .replacen(r#""version": 13"#, r#""version": 1"#, 1)
+            .replacen(r#""version": 14"#, r#""version": 1"#, 1)
             .replace(",\n    \"integrationMethod\": \"trapezoidal\"", "");
         if !before_mirror.is_empty() {
             assert_eq!(revision(version_one.as_bytes()), before_mirror);
@@ -109,7 +109,7 @@ fn transformer_document_requires_positive_ratio_and_fixed_pins() {
     .unwrap();
     let read = |document: &Value| Document::from_bytes(&serde_json::to_vec(document).unwrap());
 
-    for invalid in [json!(0), json!(-1), json!("1"), Value::Null] {
+    for invalid in [json!(0), json!(-1), json!("-1"), Value::Null] {
         document["parts"]["T1"]["parameters"]["turnsRatio"] = invalid;
         let error = read(&document).unwrap_err();
         assert_eq!(error.target_id.as_deref(), Some("T1"));
@@ -1664,7 +1664,7 @@ fn transfer_function_arrays_edit_save_and_reopen() {
     assert_eq!(reopened.document, document);
     assert_eq!(reopened.document.to_bytes(), document.to_bytes());
     let stored: Value = serde_json::from_slice(&document.to_bytes()).unwrap();
-    assert_eq!(stored["version"], 13);
+    assert_eq!(stored["version"], 14);
     assert_eq!(
         stored["parts"]["TF1"]["parameters"]["denominator"],
         json!([1.0, 0.0, 98696.044])
@@ -1677,7 +1677,7 @@ fn transfer_function_arrays_edit_save_and_reopen() {
     // The file is checked by the same rules.
     for (key, value) in [
         ("initialState", json!([0.5])),
-        ("numerator", json!([1, "2"])),
+        ("numerator", json!([1, "2pi"])),
         ("denominator", json!(1)),
     ] {
         let mut file = stored.clone();
@@ -1703,7 +1703,7 @@ fn sine_phase_defaults_survive_legacy_file_upgrade_and_edit() {
     fs::write(
         &path,
         br#"{
-        "version":12, "layout":{"V":{"x":0,"y":0}},
+        "version":13, "layout":{"V":{"x":0,"y":0}},
         "simulation":{"timeStep_s":0.001,"stopTime_s":0.01},
         "parts":{"V":{"type":"sine","parameters":{"amplitude_V":100,"frequency_Hz":50}}},
         "nets":{}
@@ -1724,7 +1724,7 @@ fn sine_phase_defaults_survive_legacy_file_upgrade_and_edit() {
     )
     .unwrap();
     let stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(stored["version"], 13);
+    assert_eq!(stored["version"], 14);
     assert!(
         stored["parts"]["V"]["parameters"]
             .get("phase_deg")
@@ -1756,6 +1756,8 @@ fn sine_phase_defaults_survive_legacy_file_upgrade_and_edit() {
         reopened.document.0.parts["V"].parameters["phase_deg"],
         json!(-120.0)
     );
-    let error = apply(&reopened.document, &reopened.revision, &[set(json!("90"))]).unwrap_err();
-    assert!(error.message.contains("phase_deg"));
+    let error = apply(&reopened.document, &reopened.revision, &[set(json!("2pi"))]).unwrap_err();
+    assert_eq!(error.operation, Some(1));
+    assert_eq!(error.reason, Some("syntax"));
+    assert_eq!(error.path.as_deref(), Some("/parts/V/parameters/phase_deg"));
 }

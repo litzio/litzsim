@@ -25,6 +25,7 @@ pub struct PreviewEvent {
 /// Evaluate a source on its own, so it can be previewed while wiring the circuit.
 /// Points give the programmed source voltage, control output or switch state.
 pub fn source_preview(document: &Document, id: &str) -> Result<SourcePreview, Error> {
+    let document = document.numeric();
     let part = document
         .circuit()
         .parts

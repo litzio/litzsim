@@ -1,3 +1,4 @@
+use super::variables::parameter_path;
 use super::{Error, TRANSFER_FUNCTION_KIND, part_definition};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -25,12 +26,15 @@ impl TransferFunction {
     /// Validate a part's `numerator`, `denominator` and optional
     /// `initialState`, each stored as an array of finite numbers.
     pub(crate) fn read(id: &str, parameters: &BTreeMap<String, Value>) -> Result<Self, Error> {
+        let domain = |key: &str, message: String| {
+            Error::invalid(id, message).at("domain", parameter_path(id, key))
+        };
         let definition = part_definition(TRANSFER_FUNCTION_KIND).expect("defined part");
         if let Some(key) = parameters
             .keys()
             .find(|key| !definition.arrays.iter().any(|(name, _)| name == key))
         {
-            return Err(Error::invalid(id, format!("unknown parameter: {key}")));
+            return Err(domain(key, format!("unknown parameter: {key}")));
         }
         let array = |key: &str| {
             parameters
@@ -38,20 +42,19 @@ impl TransferFunction {
                 .map(|value| stored_numbers(id, key, value))
                 .transpose()
         };
-        let required = |key: &str| {
-            array(key)?.ok_or_else(|| Error::invalid(id, format!("missing parameter: {key}")))
-        };
+        let required =
+            |key: &str| array(key)?.ok_or_else(|| domain(key, format!("missing parameter: {key}")));
         let numerator = required("numerator")?;
         let denominator = required("denominator")?;
         let Some(order) = denominator.len().checked_sub(1).filter(|&order| order > 0) else {
-            return Err(Error::invalid(
-                id,
-                "denominator must have order 1 to 3 (2 to 4 coefficients); use a gain for a constant",
+            return Err(domain(
+                "denominator",
+                "denominator must have order 1 to 3 (2 to 4 coefficients); use a gain for a constant".into(),
             ));
         };
         if order > MAX_ORDER {
-            return Err(Error::invalid(
-                id,
+            return Err(domain(
+                "denominator",
                 format!(
                     "denominator order {order} exceeds 3; connect transfer functions in series"
                 ),
@@ -59,20 +62,20 @@ impl TransferFunction {
         }
         let lead = denominator[0];
         if lead == 0.0 {
-            return Err(Error::invalid(
-                id,
-                "denominator leading coefficient must be nonzero",
+            return Err(domain(
+                "denominator",
+                "denominator leading coefficient must be nonzero".into(),
             ));
         }
         if numerator.is_empty() {
-            return Err(Error::invalid(
-                id,
-                "numerator must have at least one coefficient",
+            return Err(domain(
+                "numerator",
+                "numerator must have at least one coefficient".into(),
             ));
         }
         if numerator.len() > denominator.len() {
-            return Err(Error::invalid(
-                id,
+            return Err(domain(
+                "numerator",
                 format!(
                     "numerator order {} exceeds denominator order {order}",
                     numerator.len() - 1
@@ -100,14 +103,15 @@ impl TransferFunction {
             return Err(Error::invalid(
                 id,
                 "coefficients overflow when divided by the leading denominator coefficient",
-            ));
+            )
+            .at("nonFinite", parameter_path(id, "denominator")));
         }
         let initial_state = match array(INITIAL_STATE)? {
             None => vec![0.0; order],
             Some(state) if state.len() == order => state,
             Some(_) => {
-                return Err(Error::invalid(
-                    id,
+                return Err(domain(
+                    INITIAL_STATE,
                     format!(
                         "initialState must have {order} values for denominator order {order}, or be omitted"
                     ),
@@ -136,7 +140,10 @@ fn stored_numbers(id: &str, key: &str, value: &Value) -> Result<Vec<f64>, Error>
                 .map(|item| item.as_f64().filter(|number| number.is_finite()))
                 .collect::<Option<Vec<_>>>()
         })
-        .ok_or_else(|| Error::invalid(id, format!("{key} must be an array of finite numbers")))
+        .ok_or_else(|| {
+            Error::invalid(id, format!("{key} must be an array of finite numbers"))
+                .at("domain", parameter_path(id, key))
+        })
 }
 
 /// An edited number array: a JSON array, or text with the numbers separated
