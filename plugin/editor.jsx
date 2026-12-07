@@ -1189,20 +1189,24 @@ export function Editor({ ui, adapter }) {
     svgRef.current.setPointerCapture(event.pointerId);
   }
 
-  function onSegmentDown(index, event) {
+  function onSegmentDown(event) {
     if (space.current || (event.button !== 0 && event.button !== 2)) return;
     event.stopPropagation();
     scrollRef.current.focus({ preventScroll: true });
-    const wire = sheet.layout.segments[index];
-    if (additive(event)) setSelected(current => ({ ...current, wires: toggle(current.wires, wire) }));
-    else setSelected({ ...EMPTY_SELECTION, wires: [wire] });
+    const at = sceneFromClient(event.clientX, event.clientY);
+    const source = at && wireSource(sheet.layout, {}, at, zoom);
+    const wire = sheet.layout.segments[source?.segment];
+    const add = additive(event);
+    if (add) {
+      if (wire) setSelected(current => ({ ...current, wires: toggle(current.wires, wire) }));
+    } else {
+      setSelected(wire ? { ...EMPTY_SELECTION, wires: [wire] } : EMPTY_SELECTION);
+    }
     clearWire();
     setSuggestion(null);
-    setHoverSegment(index);
+    setHoverSegment(source?.segment ?? null);
     // A click selects the wire; dragging past a few pixels pulls a new wire out of its net.
-    const at = event.button === 0 && !additive(event) && sceneFromClient(event.clientX, event.clientY);
-    const source = at && wireSource(sheet.layout, {}, at, zoom);
-    if (source) beginWire(source, event);
+    if (source && event.button === 0 && !add) beginWire(source, event);
   }
 
   function onBackgroundDown(event) {
@@ -1242,6 +1246,7 @@ export function Editor({ ui, adapter }) {
         if (Math.hypot(event.clientX - active.client[0], event.clientY - active.client[1]) < 4) return;
         if (active.source.ambiguous) {
           clearWire();
+          setSelected(EMPTY_SELECTION);
           setError(`${active.source.nets.join(", ")} 배선이 같은 자리에 있어 시작 배선을 정할 수 없습니다. 한 배선 위에서 끄세요.`);
           return;
         }

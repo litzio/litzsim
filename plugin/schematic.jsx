@@ -180,7 +180,7 @@ export function Schematic({
       {layout.segments.map((segment, index) => <path key={index} data-segment={index} data-terminals={segment.terminals.join(" ")} data-net={segment.netId}
         data-selected={selectedWires.has(segment) || undefined} d={wirePath(segment, layout.jumps)}
         pointerEvents="stroke" style={{ cursor: "pointer" }} onPointerEnter={() => onSegmentEnter(index)}
-        onPointerDown={event => onSegmentDown(index, event)} />)}
+        onPointerDown={onSegmentDown} />)}
     </g>
     <g fill="transparent">
       {layout.symbols.map(symbol => <rect key={symbol.id} data-part={symbol.id} data-selected={selectedIds.includes(symbol.id) || undefined}

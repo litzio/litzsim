@@ -991,6 +991,29 @@ test("crossing ambiguity spans one screen pixel at every zoom", async () => {
   assert.deepEqual(outcomes, [0.25, 1, 2, 4].map(zoom => ({ zoom, inside: ["a", "b"], outside: "a" })));
 });
 
+// The editor uses the same hit for selecting a wire and pulling a branch out of it.
+function crossingSelection(layout, at) {
+  const source = wireSource(layout, {}, at, 2);
+  const wire = layout.segments[source?.segment];
+  return { parts: [], wires: wire ? [wire] : [] };
+}
+
+test("Delete after clicking the crossing hop cuts only the visible horizontal wire", async () => {
+  const sheet = await crossingSheet();
+  const selected = crossingSelection(sheet.layout, [Math.sqrt(28), -6]);
+  const next = await apply(sheet, deleteSelection(selected));
+  assert.deepEqual(next.document.nets, { b: ["top.n", "bottom.p"] });
+});
+
+test("a drag refused at the top of the crossing hop leaves no wire to delete", async () => {
+  const sheet = await crossingSheet();
+  const at = [0, -8];
+  assert.equal(wireSource(sheet.layout, {}, at, 2).ambiguous, true);
+  const selected = crossingSelection(sheet.layout, at);
+  assert.deepEqual(selected, { parts: [], wires: [] });
+  assert.deepEqual(deleteSelection(selected), []);
+});
+
 test("a refused connection is shown with the core's reason before release and refused again on release", async () => {
   const opened = await call("inspect", { file: `${root}examples/control-signals.litzsim` });
   // R1 at [14,4] has electrical terminals R1.p (416,128) and R1.n (480,128).
