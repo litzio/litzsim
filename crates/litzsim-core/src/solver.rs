@@ -1990,9 +1990,10 @@ fn assemble<'a>(
         };
         let branch = (!matches!(kind, Kind::Resistance { .. } | Kind::Voltmeter))
             .then(|| take_index(&mut size));
+        let always_recorded = definition.always_recorded();
         let record = Record {
-            voltage: part.record.voltage || (!is_control && matches!(kind, Kind::Voltmeter)),
-            current: part.record.current || (!is_control && matches!(kind, Kind::Ammeter)),
+            voltage: part.record.voltage || always_recorded == Some(RecordQuantity::Voltage),
+            current: part.record.current || always_recorded == Some(RecordQuantity::Current),
             ..Default::default()
         };
         devices.push(Device {

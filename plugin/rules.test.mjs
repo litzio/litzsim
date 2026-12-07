@@ -618,6 +618,13 @@ test("recording visibility follows enabled quantities and keeps always-recorded 
   ]);
   assert.deepEqual(new Set(meters.map(item => item.type)), new Set(["ammeter", "voltmeter", "voltageProbe"]));
   assert.ok(meters.every(({ id, tag }) => tag === "계측" && !sheet.document.parts[id].record));
+  assert.deepEqual(sheet.layout.symbols.filter(symbol => symbol.alwaysRecorded)
+    .map(({ id, alwaysRecorded }) => [id, alwaysRecorded]), [
+    ["AM1", "current"], ["VC", "voltage"], ["VM1", "voltage"], ["VP1", "voltage"],
+  ]);
+  const ammeter = sheet.layout.symbols.find(symbol => symbol.id === "AM1");
+  const layout = { symbols: [{ ...ammeter, alwaysRecorded: undefined }] };
+  assert.deepEqual(recordedParts({ document: sheet.document, layout }).meters, []);
   const disabled = await apply(sheet, [
     { op: "setRecording", id: "R1", quantity: "voltage", enabled: false },
     { op: "setRecording", id: "CONST1", quantity: "output", enabled: false },
