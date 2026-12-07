@@ -572,7 +572,10 @@ export function viewSession(storage) {
  */
 export function libraryGroups(categories, collapsedGroups, query = "") {
   const searching = Boolean(query.trim());
-  return categories.map(group => ({ ...group, open: searching || !collapsedGroups.includes(group.id) }));
+  const show = group => ({ ...group, open: searching || !collapsedGroups.includes(group.id) });
+  return categories.map(group => group.subgroups
+    ? { ...show(group), subgroups: group.subgroups.map(show) }
+    : show(group));
 }
 
 export function toggleGroup(collapsedGroups, id) {
@@ -581,7 +584,7 @@ export function toggleGroup(collapsedGroups, id) {
 
 /** Fold every group while any is open; unfold all once every group is folded. */
 export function toggleAllGroups(categories, collapsedGroups) {
-  const ids = categories.map(group => group.id);
+  const ids = categories.flatMap(group => [group.id, ...(group.subgroups ?? []).map(subgroup => subgroup.id)]);
   return ids.every(id => collapsedGroups.includes(id)) ? [] : ids;
 }
 
