@@ -17,7 +17,7 @@ import {
   arrayText, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming, deleteSelection, diskChange, editorNotices, errorNotice, failureText,
   inheritedClockText, initialClock, integrationStepText, isDirty, isDiskDirty, nearestPair, pasteClipboard, renameOps,
   renameProblem, renamedIds, runBlockReason, samplingPositions, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice,
-  sumParameterOps, undoRenamed, wireStyle,
+  sumParameterOps, undoRenamed, wireStyle, SNAP_DISTANCE, ambiguousText, checkConnection, connectOp, wireHint, wirePath, wireSelectionAt, wireShape, wireSource, wireTarget,
   DEFAULT_VIEW, PANEL_SHORTCUTS, VIEW_KEY, libraryGroups, panelShortcut, toggleAllGroups, toggleGroup, viewSession, viewSettings, viewStore,
   FILE_ACTIONS, HELLO_SIGNAL, PROGRESS_EXPIRES_MS, RESULT_KEY, WAVEFORM_SCREEN, WAVE_VIEW_KEY, circuitSignal, coreCall, fileName, fileOpenRequest,
   postSignal, progressAfterResult, publishResult, readSignal, resultPointer, resultSession, resultPublisher, resultStatus, runSignal, sameFile, sameResult, waveViewSession, waveViewSettings,
@@ -834,6 +834,247 @@ test("the core reports a shorted voltage source before the screen keeps the conn
   assert.deepEqual((await connect("V1.p", "V1.n")).receipt.shortedSources, ["V1"]);
   assert.deepEqual((await connect("R1.p", "C1.p")).receipt.shortedSources, []);
   assert.deepEqual((await connect("C1.n", "GND.ref")).receipt.shortedSources, []);
+});
+
+/** The editor's pre-release question: the shown document and one op, never kept. */
+const probe = sheet => async ops => {
+  const response = await send("apply", { document: sheet.document, expectedRevision: sheet.revision, ops });
+  if (!response.ok) throw response.error;
+  return response;
+};
+
+test("a wire released on an existing wire joins that wire's net with the core connect", async () => {
+  // R2 at [9,6] has free terminals R2.p (256,192) and R2.n (320,192).
+  const sheet = await apply(await rc(), [{ op: "add", type: "resistor", grid: [9, 6] }]);
+  const source = wireSource(sheet.layout, { pin: "R2.p" });
+  // Mid-wire of `output` (R1.n (160,32) → C1.p (256,32)), 3 units off its centerline and far from both terminals.
+  const target = wireTarget(sheet.layout, [205, 35], source);
+  const wire = sheet.layout.segments[target.segment];
+  assert.equal(target.pin, undefined);
+  assert.deepEqual([wire.netId, wire.from, wire.to], ["output", [160, 32], [256, 32]]);
+  assert.deepEqual(target.at, [192, 32]);
+  const op = connectOp(source, target);
+  assert.deepEqual(op, { op: "connect", a: "R2.p", b: wire.terminals[0] });
+  const check = await checkConnection(probe(sheet), op);
+  assert.deepEqual([check.ok, check.shortedSources], [true, []]);
+  assert.equal(wireHint({ source, target, mode: "drag" }, check), "놓으면 R2.p ↔ output 배선 연결");
+  const joined = await apply(sheet, [op]);
+  assert.equal(joined.layout.pins["R2.p"].netId, "output");
+  assert.deepEqual(joined.document.nets.output.toSorted(), ["C1.p", "R1.n", "R2.p", "VC.p"]);
+  // The core routes the new branch and draws its junction on the joined net, and the pre-release
+  // band shows exactly that drawing, though the branch point is not where the wire was released.
+  assert.ok(joined.layout.segments.some(segment => segment.netId === "output" && segment.terminals.includes("R2.p")));
+  assert.deepEqual(check.wires, joined.layout.segments.filter(wire => wire.netId === "output").map(wire => wirePath(wire, joined.layout.jumps)));
+  assert.deepEqual(check.junctions, joined.layout.junctions.filter(junction => junction.netId === "output").map(junction => junction.at));
+  assert.ok(check.junctions.length > 0);
+  assert.ok(check.junctions.every(([x, y]) => x !== target.at[0] || y !== target.at[1]));
+
+  // Pulled out of a wire: the `ground` wire grabbed at (300,97) starts at its grid point (288,96).
+  const branch = wireSource(joined.layout, {}, [300, 97]);
+  assert.deepEqual([branch.at, branch.netId, branch.terminal], [[288, 96], "ground", "V1.n"]);
+  const end = wireTarget(joined.layout, [326, 186], branch);
+  assert.equal(end.pin, "R2.n");
+  const grounded = await apply(joined, [connectOp(branch, end)]);
+  assert.equal(grounded.layout.pins["R2.n"].netId, "ground");
+});
+
+test("a wire end snaps to the nearest terminal within half a grid, ahead of the wire under it", async () => {
+  const sheet = await apply(await rc(), [{ op: "add", type: "resistor", grid: [9, 6] }]);
+  const free = wireSource(sheet.layout, { pin: "R2.p" });
+  const aim = at => wireTarget(sheet.layout, at, free);
+  assert.equal(SNAP_DISTANCE, 16);
+  // R1.p sits at (96,32): 14.1 units away snaps, 17 units away does not.
+  assert.equal(aim([106, 42]).pin, "R1.p");
+  assert.equal(aim([108, 44]), null);
+  // Between R1.p (96,32) and R1.n (160,32) the closer terminal wins; the midpoint is out of reach of both.
+  assert.equal(aim([110, 32]).pin, "R1.p");
+  assert.equal(aim([146, 32]).pin, "R1.n");
+  assert.equal(aim([128, 32]), null);
+  // On the `input` wire next to R1.p, the terminal is preferred over the wire.
+  assert.equal(aim([86, 32]).pin, "R1.p");
+  assert.equal(aim([48, 32]).netId, "input");
+  assert.equal(aim([48, 32]).pin, undefined);
+  // 10 units off the wire is out of reach at 100%, but within 5 screen pixels at 40%.
+  assert.equal(aim([48, 42]), null);
+  assert.equal(wireTarget(sheet.layout, [48, 42], free, 0.4).netId, "input");
+  assert.equal(wireTarget(sheet.layout, [48, 46], free, 0.4), null);
+  // A wire end ignores its own terminal and its own net: joining them changes nothing.
+  assert.equal(aim([256, 192]), null);
+  const input = wireSource(sheet.layout, { pin: "V1.p" });
+  assert.equal(wireTarget(sheet.layout, [96, 32], input), null);
+  assert.equal(wireTarget(sheet.layout, [48, 32], input), null);
+  assert.equal(wireTarget(sheet.layout, [160, 40], input).pin, "R1.n");
+});
+
+async function crossingSheet() {
+  // The core crossing fixture (layout/tests.rs): horizontal net `a` hops over vertical net `b` at (0,0).
+  const opened = await call("inspect", { document: {
+    version: 10,
+    parts: {
+      left: { type: "ground", parameters: {} }, right: { type: "ground", parameters: {} },
+      top: { type: "dc", parameters: { voltage_V: 5 } }, bottom: { type: "dc", parameters: { voltage_V: 5 } },
+    },
+    nets: { a: ["left.ref", "right.ref"], b: ["top.n", "bottom.p"] },
+    layout: { left: { x: -4, y: 1 }, right: { x: 4, y: 1 }, top: { x: 0, y: -4 }, bottom: { x: 0, y: 4 } },
+    simulation: { timeStep_s: 0.001, stopTime_s: 1 },
+  } });
+  return apply(opened, [{ op: "add", type: "resistor", grid: [5, 5] }]);
+}
+
+test("at a crossing a wire end joins the wire drawn there, and a spot drawn by two nets joins neither", async () => {
+  const sheet = await crossingSheet();
+  const [jump] = sheet.layout.jumps;
+  assert.deepEqual([jump.at, jump.horizontalNetId, jump.verticalNetId, jump.radius], [[0, 0], "a", "b", 8]);
+  // The horizontal wire is drawn as runs and a half circle over the crossing, and nothing under it.
+  const horizontal = sheet.layout.segments.find(wire => wire.netId === "a" && wire.from[1] === 0 && wire.to[1] === 0
+    && Math.min(wire.from[0], wire.to[0]) < 0 && Math.max(wire.from[0], wire.to[0]) > 0);
+  assert.deepEqual(wireShape(horizontal, sheet.layout.jumps).filter(piece => piece.arc), [{ arc: { center: [0, 0], radius: 8 } }]);
+  assert.match(wirePath(horizontal, sheet.layout.jumps), /L-8 0A8 8 0 0 1 8 0L/);
+  const source = wireSource(sheet.layout, { pin: "R1.p" });
+  const joins = async (at, zoom) => {
+    const target = wireTarget(sheet.layout, at, source, zoom);
+    const joined = await apply(sheet, [connectOp(source, target)]);
+    return Object.entries(joined.document.nets).find(([, pins]) => pins.includes("R1.p"))[0];
+  };
+  for (const zoom of [0.25, 1, 2, 4]) {
+    // The crossing point shows the vertical `b`; the hidden part of `a` under its hop is not there.
+    assert.equal(await joins([0, 0], zoom), "b", `crossing at ${zoom}`);
+    // The right slope of the hop shows `a`, though `b` runs 5.3 units away.
+    assert.equal(await joins([Math.sqrt(28), -6], zoom), "a", `hop slope at ${zoom}`);
+  }
+  // The top of the hop is drawn by both nets: refused before release, with no edit to send.
+  const shared = wireTarget(sheet.layout, [0, -8], source);
+  assert.deepEqual([shared.ambiguous, shared.nets], [true, ["a", "b"]]);
+  assert.equal(wireHint({ source, target: shared, mode: "drag" }, null), `연결할 수 없음 · ${ambiguousText(shared)}`);
+  // The pre-release band of the joined net keeps its hop, as the core draws it.
+  const target = wireTarget(sheet.layout, [Math.sqrt(28), -6], source);
+  const check = await checkConnection(probe(sheet), connectOp(source, target));
+  const joined = await apply(sheet, [connectOp(source, target)]);
+  assert.deepEqual(check.wires, joined.layout.segments.filter(wire => wire.netId === "a").map(wire => wirePath(wire, joined.layout.jumps)));
+  assert.ok(check.wires.some(path => path.includes("A8 8 0 0 1 8 0")));
+});
+
+test("a drag starts from the drawn net at a crossing and refuses a shared start", async () => {
+  const sheet = await crossingSheet();
+  // The vertical wire's SVG selection stroke covers all three points and is drawn last.
+  const segment = sheet.layout.segments.findIndex(wire => wire.netId === "b");
+  const hit = { segment };
+  const pin = sheet.layout.pins["R1.p"].at;
+  const observed = [];
+  const expected = [];
+  for (const zoom of [0.25, 1, 2, 4]) {
+    for (const [at, net] of [[[Math.sqrt(28), -6], "a"], [[0, 0], "b"]]) {
+      const source = wireSource(sheet.layout, hit, at, zoom);
+      const target = wireTarget(sheet.layout, pin, source, zoom);
+      const joined = await apply(sheet, [connectOp(source, target)]);
+      observed.push({ zoom, at, source: source.netId, joined: joined.layout.pins["R1.p"].netId });
+      expected.push({ zoom, at, source: net, joined: net });
+    }
+    const at = [0, -8];
+    const shared = wireSource(sheet.layout, hit, at, zoom);
+    observed.push({ zoom, at, ambiguous: shared.ambiguous, nets: shared.nets, terminal: shared.terminal });
+    expected.push({ zoom, at, ambiguous: true, nets: ["a", "b"], terminal: undefined });
+  }
+  assert.deepEqual(observed, expected);
+});
+
+test("crossing ambiguity spans one screen pixel at every zoom", async () => {
+  const { layout } = await crossingSheet();
+  const source = wireSource(layout, { pin: "R1.p" });
+  const outcomes = [0.25, 1, 2, 4].map(zoom => {
+    // Points on the arc 0.8 and 1.2 screen pixels from the vertical wire.
+    const result = pixels => {
+      const x = pixels / zoom;
+      const end = wireTarget(layout, [x, -Math.sqrt(64 - x * x)], source, zoom);
+      return end.ambiguous ? end.nets : end.netId;
+    };
+    return { zoom, inside: result(0.8), outside: result(1.2) };
+  });
+  assert.deepEqual(outcomes, [0.25, 1, 2, 4].map(zoom => ({ zoom, inside: ["a", "b"], outside: "a" })));
+});
+
+test("Delete after clicking the crossing hop cuts only the visible horizontal wire", async () => {
+  const sheet = await crossingSheet();
+  const { wire } = wireSelectionAt(sheet.layout, [Math.sqrt(28), -6], 2);
+  const next = await apply(sheet, deleteSelection({ parts: [], wires: [wire] }));
+  assert.deepEqual(next.document.nets, { b: ["top.n", "bottom.p"] });
+});
+
+test("a drag refused at the top of the crossing hop leaves no wire to delete", async () => {
+  const sheet = await crossingSheet();
+  const { source, wire } = wireSelectionAt(sheet.layout, [0, -8], 2);
+  assert.equal(source.ambiguous, true);
+  assert.equal(wire, undefined);
+});
+
+test("a T-junction tie refuses branch selection but still connects its net", async () => {
+  const sheet = await apply(await rc(), [{ op: "add", type: "resistor", grid: [9, 6] }]);
+  const at = [128, 96];
+  const { source, wire } = wireSelectionAt(sheet.layout, at, 2);
+  assert.equal(wire, undefined);
+  assert.equal(source.netId, "ground");
+  for (const [x, from, to] of [[124, [0, 96], at], [132, at, [256, 96]]]) {
+    const { wire: branch } = wireSelectionAt(sheet.layout, [x, 96], 2);
+    assert.deepEqual([branch.from, branch.to], [from, to]);
+  }
+  const pin = wireSource(sheet.layout, { pin: "R2.p" });
+  const target = wireTarget(sheet.layout, at, pin, 2);
+  assert.equal(target.netId, "ground");
+  for (const op of [connectOp(source, pin), connectOp(pin, target)]) {
+    const joined = await apply(sheet, [op]);
+    assert.equal(joined.layout.pins["R2.p"].netId, "ground");
+  }
+});
+
+test("a marquee at a crossing deletes only branches whose drawn shapes touch it", async () => {
+  const sheet = await crossingSheet();
+  const cases = [
+    [[7, 8], [-2, -1], ["b"], ["a"]],
+    [[7, 8], [2, -1], [], ["a", "b"]],
+    [[6, -5.5], [5, -6.5], ["a"], ["b"]],
+    [[4, -3], [3, -4], [], ["a", "b"]],
+  ];
+  const observed = [];
+  for (const [start, end] of cases) {
+    const selected = selectInBox(sheet.layout, selectionBox(start, end));
+    const ops = deleteSelection(selected);
+    const next = ops.length ? await apply(sheet, ops) : sheet;
+    observed.push([selected.wires.map(wire => wire.netId), Object.keys(next.document.nets).sort()]);
+  }
+  assert.deepEqual(observed, cases.map(([, , selected, remaining]) => [selected, remaining]));
+});
+
+test("a refused connection is shown with the core's reason before release and refused again on release", async () => {
+  const opened = await call("inspect", { file: `${root}examples/control-signals.litzsim` });
+  // R1 at [14,4] has electrical terminals R1.p (416,128) and R1.n (480,128).
+  const sheet = await apply(opened, [{ op: "add", type: "resistor", grid: [14, 4] }]);
+  const source = wireSource(sheet.layout, { pin: "R1.p" });
+  // The `difference2` signal wire runs from SUM2.out (352,64) to GAIN1.in (448,64).
+  const target = wireTarget(sheet.layout, [400, 66], source);
+  assert.deepEqual([target.netId, target.terminal], ["difference2", "SUM2.out"]);
+  const op = connectOp(source, target);
+  const check = await checkConnection(probe(sheet), op);
+  assert.equal(check.ok, false);
+  assert.match(check.message, /Cannot connect signal and electrical terminals/);
+  assert.equal(wireHint({ source, target, mode: "drag" }, check), `연결할 수 없음 · ${check.message}`);
+  // Releasing sends the same edit; the core refuses it with the same diagnostic and the sheet is kept.
+  const released = await send("apply", { document: sheet.document, expectedRevision: sheet.revision, ops: [op] });
+  assert.equal(released.ok, false);
+  assert.equal(failureText(released.error), check.message);
+
+  // A signal output onto another driven signal wire: the core's other rule, read the same way.
+  const constant = wireSource(sheet.layout, { pin: "CONST1.out" });
+  const driven = wireTarget(sheet.layout, [400, 64], constant);
+  const twoOutputs = await checkConnection(probe(sheet), connectOp(constant, driven));
+  assert.match(twoOutputs.message, /Signal net has multiple outputs/);
+
+  // An accepted connection that shorts a voltage source says so before release.
+  const circuit = await apply(await rc(), []);
+  const positive = wireSource(circuit.layout, { pin: "V1.p" });
+  const ground = wireTarget(circuit.layout, [192, 97], positive);
+  const shorted = await checkConnection(probe(circuit), connectOp(positive, ground));
+  assert.deepEqual([shorted.ok, shorted.shortedSources], [true, ["V1"]]);
+  assert.equal(wireHint({ source: positive, target: ground, mode: "click" }, shorted), "누르면 V1.p ↔ ground 배선 연결 · V1 단락 확인");
 });
 
 test("the name field sends one rename, follows the new ID and shows why the core refused a name", async () => {

@@ -78,13 +78,27 @@ export function selectionBox(start, end) {
   };
 }
 
-/** Select symbols and orthogonal wire centerlines that touch the marquee. */
+/** Select symbols and drawn wire centerlines that touch the marquee. */
 export function selectInBox(layout, box) {
   const touches = bounds => box.min.every((min, axis) => min <= bounds.max[axis] && bounds.min[axis] <= box.max[axis]);
   return {
     parts: layout.symbols.filter(symbol => touches(symbol.bounds)).map(symbol => symbol.id),
-    wires: layout.segments.filter(wire => touches(selectionBox(wire.from, wire.to))),
+    wires: layout.segments.filter(wire => wireShape(wire, layout.jumps).some(({ line, arc }) =>
+      line ? touches(selectionBox(...line)) : arcTouchesBox(arc, box))),
   };
+}
+
+function arcTouchesBox({ center: [x, y], radius }, { min, max }) {
+  // Clip the box to the upper half-plane. It touches the arc if the circle's radius
+  // lies between the minimum and maximum distances from the center to the clipped box.
+  if (min[1] > y) return false;
+  const top = min[1] - y;
+  const bottom = Math.min(max[1] - y, 0);
+  const left = min[0] - x;
+  const right = max[0] - x;
+  const nearest = Math.hypot(clamp(0, left, right), bottom);
+  const farthest = Math.hypot(Math.max(Math.abs(left), Math.abs(right)), top);
+  return nearest <= radius && radius <= farthest;
 }
 
 export function deleteSelection({ parts, wires }) {
@@ -112,6 +126,186 @@ export function nearestPair(layout, partId, [dx, dy] = [0, 0]) {
     }
   }
   return best;
+}
+
+// Drawing a wire (docs/design-rules.md, 배선 그리기). The screen only finds what is under
+// the pointer; the core's `connect` decides whether and how the two nets join.
+export const SNAP_DISTANCE = GRID / 2;
+/** Half the width of the transparent wire hit stroke in schematic.jsx. */
+export const WIRE_HIT = 6;
+/** A wire stays reachable when zoomed out: never less than this many screen pixels. */
+export const WIRE_HIT_PX = 5;
+
+/**
+ * The pieces a wire is drawn with (schematic.jsx draws exactly these): straight runs, and on a
+ * horizontal wire an upper half circle over each crossing the core reported as its jump. Under a
+ * jump nothing of this wire is drawn, so nothing there can be picked as this wire.
+ */
+export function wireShape(segment, jumps) {
+  const [[x1, y1], [x2, y2]] = [segment.from, segment.to];
+  if (y1 !== y2) return [{ line: [segment.from, segment.to] }];
+  const [low, high] = [Math.min(x1, x2), Math.max(x1, x2)];
+  const hops = jumps.filter(({ at: [x, y], horizontalNetId }) => horizontalNetId === segment.netId && y === y1 && x > low && x < high)
+    .sort((a, b) => a.at[0] - b.at[0]);
+  const pieces = [];
+  let x = low;
+  for (const { at: [center], radius } of hops) {
+    pieces.push({ line: [[x, y1], [center - radius, y1]] }, { arc: { center: [center, y1], radius } });
+    x = center + radius;
+  }
+  pieces.push({ line: [[x, y1], [high, y1]] });
+  return pieces;
+}
+
+/** SVG path data of `wireShape`. */
+export function wirePath(segment, jumps) {
+  const pieces = wireShape(segment, jumps);
+  let path = `M${pieces[0].line[0][0]} ${pieces[0].line[0][1]}`;
+  for (const { line, arc } of pieces) {
+    if (line) path += `L${line[1][0]} ${line[1][1]}`;
+    else path += `A${arc.radius} ${arc.radius} 0 0 1 ${arc.center[0] + arc.radius} ${arc.center[1]}`;
+  }
+  return path;
+}
+
+const clamp = (value, a, b) => Math.min(Math.max(a, b), Math.max(Math.min(a, b), value));
+
+/**
+ * The drawn point of a wire nearest to `at` and its distance. On a straight run the point is the
+ * nearest grid point of that run, for showing where the wire is grabbed or joined.
+ */
+function nearestOnWire(segment, jumps, at) {
+  let best = null;
+  for (const { line, arc } of wireShape(segment, jumps)) {
+    let closest;
+    let point;
+    if (line) {
+      const [from, to] = line;
+      closest = [0, 1].map(axis => clamp(at[axis], from[axis], to[axis]));
+      point = [0, 1].map(axis => clamp(Math.round(at[axis] / GRID) * GRID, from[axis], to[axis]));
+    } else {
+      const { center: [cx, cy], radius } = arc;
+      const length = Math.hypot(at[0] - cx, at[1] - cy);
+      // Below the center line the nearest point of the upper half circle is one of its ends.
+      closest = at[1] <= cy && length > 0
+        ? [cx + (at[0] - cx) * radius / length, cy + (at[1] - cy) * radius / length]
+        : [at[0] < cx ? cx - radius : cx + radius, cy];
+      point = closest;
+    }
+    const distance = Math.hypot(at[0] - closest[0], at[1] - closest[1]);
+    if (!best || distance < best.distance) best = { distance, point };
+  }
+  return best;
+}
+
+/** Where a wire starts when it is pulled out of an existing wire at `at`. */
+export function wireSource(layout, { pin }, at, zoom = 1) {
+  if (pin !== undefined) {
+    const { netId, at: point } = layout.pins[pin];
+    return { pin, terminal: pin, netId, at: point };
+  }
+  return drawnWireAt(layout, at, zoom);
+}
+
+/** Resolve a press or hover to a branch for selection, and to a net for drawing. */
+export function wireSelectionAt(layout, at, zoom = 1) {
+  const source = drawnWireAt(layout, at, zoom);
+  const wire = source?.branchTie ? undefined : layout.segments[source?.segment];
+  return { wire, source };
+}
+
+/**
+ * What a wire from `source` would join if released at `at`: the closest terminal within half a
+ * grid, else the drawn wire nearest to the pointer within reach (`zoom` is screen pixels per scene
+ * unit). Terminals of the source's own net are skipped, and pointing at the source's own wire joins
+ * nothing, since joining them changes nothing. Where wires of two nets are drawn equally near
+ * (within a screen pixel), the place is `ambiguous` and nothing is joined. A wire target names one
+ * of its `terminals`; both belong to its net.
+ */
+export function wireTarget(layout, at, source, zoom = 1) {
+  const ownNet = netId => source.netId !== null && netId === source.netId;
+  let best = null;
+  for (const [id, pin] of Object.entries(layout.pins)) {
+    if (id === source.pin || ownNet(pin.netId)) continue;
+    const distance = Math.hypot(at[0] - pin.at[0], at[1] - pin.at[1]);
+    if (distance <= SNAP_DISTANCE && (!best || distance < best.distance || (distance === best.distance && id < best.pin))) {
+      best = { key: `pin ${id}`, pin: id, terminal: id, netId: pin.netId, at: pin.at, distance };
+    }
+  }
+  if (best) return best;
+  const wire = drawnWireAt(layout, at, zoom);
+  return wire && !wire.ambiguous && ownNet(wire.netId) ? null : wire;
+}
+
+function drawnWireAt(layout, at, zoom) {
+  const reach = Math.max(WIRE_HIT, WIRE_HIT_PX / zoom);
+  const tie = 1 / zoom;
+  const near = new Map();
+  layout.segments.forEach((wire, segment) => {
+    const { distance, point } = nearestOnWire(wire, layout.jumps, at);
+    if (distance > reach) return;
+    const known = near.get(wire.netId);
+    if (!known || distance < known.distance) {
+      near.set(wire.netId, {
+        key: `wire ${segment}`, segment, terminal: wire.terminals[0], netId: wire.netId, at: point, distance,
+        branchTie: known !== undefined && known.distance - distance <= tie,
+      });
+    } else if (distance - known.distance <= tie) {
+      known.branchTie = true;
+    }
+  });
+  const [first, second] = [...near.values()].sort((a, b) => a.distance - b.distance);
+  if (!first) return null;
+  if (second && second.distance - first.distance <= tie) {
+    const nets = [first.netId, second.netId].sort();
+    return { key: `ambiguous ${nets}`, ambiguous: true, nets, at: [at[0], at[1]] };
+  }
+  return first;
+}
+
+/** The one edit a finished wire sends; the source net keeps its name, as with two clicked terminals. */
+export function connectOp(source, target) {
+  return { op: "connect", a: source.terminal, b: target.terminal };
+}
+
+/**
+ * Ask the core about a connection before the wire is released. `apply` sends the ops against
+ * the shown document and throws the core failure; its result is never kept except for showing
+ * how the core would draw the joined net (`wires` as path data, `junctions`): its branch point can
+ * differ from where the wire is released.
+ */
+export async function checkConnection(apply, op) {
+  try {
+    const { receipt, layout } = await apply([op]);
+    const net = layout.pins[op.a].netId;
+    return {
+      ok: true,
+      shortedSources: receipt.shortedSources,
+      wires: layout.segments.filter(wire => wire.netId === net).map(wire => wirePath(wire, layout.jumps)),
+      junctions: layout.junctions.filter(junction => junction.netId === net).map(junction => junction.at),
+    };
+  } catch (failure) {
+    return { ok: false, message: failureText(failure) };
+  }
+}
+
+const wireEndName = end => end.pin ?? `${end.netId} 배선`;
+
+/** Why a wire is not joined where two nets' wires are drawn on the same spot. */
+export function ambiguousText({ nets }) {
+  return `${nets.join(", ")} 배선이 같은 자리에 있어 이을 배선을 정할 수 없습니다. 한 배선 위에 놓으세요.`;
+}
+
+/** Status-bar text while a wire is drawn; `check` is the core's answer for the current target. */
+export function wireHint({ source, target, mode }, check) {
+  const from = wireEndName(source);
+  if (!target) return `${from}에서 이을 단자나 배선을 ${mode === "click" ? "누르세요" : "향해 끌어 놓으세요"} · Esc 취소`;
+  if (target.ambiguous) return `연결할 수 없음 · ${ambiguousText(target)}`;
+  const pair = `${from} ↔ ${wireEndName(target)}`;
+  if (!check) return `${pair} · 연결 확인 중`;
+  if (!check.ok) return `연결할 수 없음 · ${check.message}`;
+  const shorted = check.shortedSources.length ? ` · ${check.shortedSources.join(", ")} 단락 확인` : "";
+  return `${mode === "click" ? "누르면" : "놓으면"} ${pair} 연결${shorted}`;
 }
 
 /** The core request for a typed part name; none when it names the part as it is. The core checks the name. */

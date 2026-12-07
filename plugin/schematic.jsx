@@ -1,5 +1,6 @@
 import React from "react";
-import { SIGNAL_INK, wireStyle } from "./rules.js";
+// Wires are drawn with `wirePath`, the same pieces the editor picks a wire end from.
+import { SIGNAL_INK, wirePath, wireStyle } from "./rules.js";
 
 // Publication decision: white paper and black electrical ink in every theme.
 // These two values are the documented exception to Litzio color tokens.
@@ -56,21 +57,6 @@ function Symbol({ symbol, tagInk }) {
   </g>;
 }
 
-/** Horizontal wires hop over the crossings the core reported as jumps. */
-function wirePath(segment, jumps) {
-  const [[x1, y1], [x2, y2]] = [segment.from, segment.to];
-  if (y1 !== y2) return `M${x1} ${y1}L${x2} ${y2}`;
-  const [low, high] = [Math.min(x1, x2), Math.max(x1, x2)];
-  let path = `M${low} ${y1}`;
-  for (const jump of jumps) {
-    const [x, y] = jump.at;
-    if (jump.horizontalNetId === segment.netId && y === y1 && x > low && x < high) {
-      path += `L${x - jump.radius} ${y}A${jump.radius} ${jump.radius} 0 0 1 ${x + jump.radius} ${y}`;
-    }
-  }
-  return `${path}L${high} ${y1}`;
-}
-
 function Label({ label, tagInk }) {
   const { min, max } = label.bounds;
   const { fontSize, bold, padding } = label.metrics;
@@ -117,8 +103,8 @@ const boxProps = ({ min, max }, pad = 0) => ({
 });
 
 export function Schematic({
-  layout, view, zoom, svgRef, selectedIds, pendingPin, hoverSegment, selectedWires, showGrid, marquee, preview, ghost, suggestion,
-  onSymbolDown, onPinDown, onSegmentEnter, onSegmentDown, onBackgroundDown, onPointerMove, onPointerUp, onPointerCancel,
+  layout, view, zoom, svgRef, selectedIds, pendingPin, hoverSegment, selectedWires, showGrid, marquee, preview, ghost, suggestion, wiring, verdict, joined,
+  onSymbolDown, onPinDown, onSegmentDown, onBackgroundDown, onPointerMove, onPointerUp, onPointerCancel,
   onPointerStart, onClick,
 }) {
   const labels = React.useRef(null);
@@ -135,8 +121,15 @@ export function Schematic({
   const tagInk = new Map(layout.symbols.filter(symbol => symbol.type === "label").map(({ id }) => [
     id, unpairedLabels.has(id) ? WARNING : layout.pins[`${id}.p`].signalDirection ? SIGNAL_INK : INK,
   ]));
-  const sorted = [...layout.jumps].sort((a, b) => a.at[0] - b.at[0]);
   const hovered = layout.segments[hoverSegment];
+  // A wire being drawn shows the net it would join; the core's verdict colors it before release.
+  // Once the core accepts, the band shows the joined net as the core will draw it, branch points included.
+  // Where two nets' wires share the spot, both are marked and nothing is joined.
+  const aimed = wiring?.target;
+  const aimInk = verdict === "refused" || aimed?.ambiguous ? WARNING : ACCENT;
+  const aimedNets = aimed?.ambiguous ? aimed.nets : aimed && aimed.netId !== null ? [aimed.netId] : [];
+  const aimedWires = joined ? joined.wires
+    : layout.segments.filter(segment => aimedNets.includes(segment.netId)).map(segment => wirePath(segment, layout.jumps));
   return <svg ref={svgRef} role="group" aria-label="회로도" data-revision={layout.revision}
     viewBox={`${view.x} ${view.y} ${view.width} ${view.height}`} width={view.width * zoom} height={view.height * zoom}
     style={{ display: "block", background: PAPER, touchAction: "none", userSelect: "none" }}
@@ -150,16 +143,18 @@ export function Schematic({
     <rect {...boxProps({ min: [view.x, view.y], max: [view.x + view.width, view.y + view.height] })}
       fill={showGrid ? "url(#litzsim-grid)" : PAPER} data-background="" />
 
-    {hovered && !selectedWires.has(hovered) && <path d={wirePath(hovered, sorted)}
+    {hovered && !selectedWires.has(hovered) && <path d={wirePath(hovered, layout.jumps)}
       stroke={ACCENT} strokeWidth={8} strokeOpacity={0.35} fill="none" strokeLinecap="round" pointerEvents="none" />}
-    {[...selectedWires].map((segment, index) => <path key={index} d={wirePath(segment, sorted)}
+    {[...selectedWires].map((segment, index) => <path key={index} d={wirePath(segment, layout.jumps)}
       stroke={ACCENT} strokeWidth={8} strokeOpacity={0.9} fill="none" strokeLinecap="round" pointerEvents="none" />)}
     {layout.symbols.filter(symbol => selectedIds.includes(symbol.id)).map(symbol =>
       <rect key={symbol.id} {...boxProps(symbol.bounds, 6)} fill="var(--id-color-surface-selected)" fillOpacity={0.5}
         stroke={ACCENT} strokeWidth={1.5} strokeDasharray="4 3" pointerEvents="none" />)}
+    {aimedWires.map((d, index) => <path key={index} d={d} data-aimed={joined ? "joined" : "current"}
+      stroke={aimInk} strokeWidth={8} strokeOpacity={0.45} fill="none" strokeLinecap="round" pointerEvents="none" />)}
 
     <g stroke={INK} strokeWidth={LINE} strokeLinecap="square" strokeLinejoin="miter" fill="none" pointerEvents="none">
-      {layout.segments.map((segment, index) => <path key={index} d={wirePath(segment, sorted)}
+      {layout.segments.map((segment, index) => <path key={index} d={wirePath(segment, layout.jumps)}
         {...wireStyle(layout.signalNets, segment.netId)} />)}
       {layout.symbols.map(symbol => <Symbol key={symbol.id} symbol={symbol} tagInk={tagInk.get(symbol.id)} />)}
     </g>
@@ -183,9 +178,9 @@ export function Schematic({
     {/* Hit targets, drawn transparent above the ink. */}
     <g fill="none" stroke="transparent" strokeWidth={12}>
       {layout.segments.map((segment, index) => <path key={index} data-segment={index} data-terminals={segment.terminals.join(" ")} data-net={segment.netId}
-        data-selected={selectedWires.has(segment) || undefined} d={wirePath(segment, sorted)}
-        pointerEvents="stroke" style={{ cursor: "pointer" }} onPointerEnter={() => onSegmentEnter(index)}
-        onPointerDown={event => onSegmentDown(index, event)} />)}
+        data-selected={selectedWires.has(segment) || undefined} d={wirePath(segment, layout.jumps)}
+        pointerEvents="stroke" style={{ cursor: "pointer" }}
+        onPointerDown={onSegmentDown} />)}
     </g>
     <g fill="transparent">
       {layout.symbols.map(symbol => <rect key={symbol.id} data-part={symbol.id} data-selected={selectedIds.includes(symbol.id) || undefined}
@@ -223,6 +218,13 @@ export function Schematic({
         strokeWidth={2} strokeDasharray="5 4" />
       <circle cx={suggestion.from[0]} cy={suggestion.from[1]} r={7} strokeWidth={2} />
       <circle cx={suggestion.to[0]} cy={suggestion.to[1]} r={7} strokeWidth={2} />
+    </g>}
+    {wiring && <g pointerEvents="none" stroke={aimInk} fill="none" strokeWidth={2} data-wiring={aimed?.ambiguous ? "ambiguous" : verdict ?? (aimed ? "checking" : "free")}>
+      <line x1={wiring.source.at[0]} y1={wiring.source.at[1]} x2={wiring.end[0]} y2={wiring.end[1]} strokeDasharray="5 4" />
+      <circle cx={wiring.source.at[0]} cy={wiring.source.at[1]} r={4} fill={ACCENT} stroke="none" />
+      {aimed && <circle cx={aimed.at[0]} cy={aimed.at[1]} r={9} fill={aimInk} fillOpacity={0.2} />}
+      {joined?.junctions.map(([x, y], index) => <circle key={index} cx={x} cy={y} r={5} fill={ACCENT} stroke="none" data-joined-junction="" />)}
+      {(verdict === "refused" || aimed?.ambiguous) && <path d={`M${aimed.at[0] - 5} ${aimed.at[1] - 5}l10 10m0 -10l-10 10`} />}
     </g>}
     {marquee && <rect {...boxProps(marquee)} data-marquee="" fill={ACCENT} fillOpacity={0.08}
       stroke={ACCENT} strokeWidth={1.5} strokeDasharray="4 3" pointerEvents="none" />}

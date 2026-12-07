@@ -6,10 +6,10 @@ import {
 import { Schematic, sheetView, contentBounds } from "./schematic.jsx";
 import { PartTile } from "./part-tile.jsx";
 import {
-  DEFAULT_VIEW, EMPTY_SELECTION, PANEL_SHORTCUTS, arrayText, circuitSignal, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming, deleteSelection, diskChange, editorNotices, errorNotice,
+  DEFAULT_VIEW, EMPTY_SELECTION, PANEL_SHORTCUTS, ambiguousText, arrayText, checkConnection, circuitSignal, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming, connectOp, deleteSelection, diskChange, editorNotices, errorNotice,
   failureText, fileName, fileOpenRequest, inheritedClockText, initialClock, integrationStepText, isDiskDirty, libraryGroups, nearestPair, ownsEditingKeys,
   panelShortcut, pasteClipboard, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runSignal, sameFile, samplingPositions, selectInBox, selectedSegmentIndex,
-  selectionBox, sourcePreviewRequest, startNotice, sumParameterOps, toggleAllGroups, toggleGroup, undoRenamed, viewSession,
+  selectionBox, sourcePreviewRequest, startNotice, sumParameterOps, toggleAllGroups, toggleGroup, undoRenamed, viewSession, wireHint, wireSelectionAt, wireSource, wireTarget,
 } from "./rules.js";
 import { SourcePreview } from "./source-preview.jsx";
 
@@ -86,6 +86,7 @@ const gridOf = ([x, y]) => [Math.round(x / GRID), Math.round(y / GRID)];
 const sheetOf = response => ({ document: response.document, revision: response.layout.revision, layout: response.layout });
 const additive = event => event.button === 0 && (event.shiftKey || event.ctrlKey);
 const toggle = (items, item) => items.includes(item) ? items.filter(value => value !== item) : [...items, item];
+const branchTieNotice = "도선 가지를 구분할 수 없습니다. 선택할 가지에서 조금 옆을 누르세요.";
 
 function intersects(a, b) {
   return a.min[0] < b.max[0] && b.min[0] < a.max[0] && a.min[1] < b.max[1] && b.min[1] < a.max[1];
@@ -416,7 +417,9 @@ export function Editor({ ui, adapter, fileOpen }) {
   const selectedId = selectedCount === 1 ? selected.parts[0] : undefined;
   const [marquee, setMarquee] = useState(null);
   const [showGrid, setShowGrid] = useState(true);
-  const [pendingPin, setPendingPin] = useState(null);
+  // A wire being drawn: `drawing` holds the pointer state, `wiring` what the drawing shows.
+  const [wiring, setWiring] = useState(null);
+  const [wireCheck, setWireCheck] = useState(null);
   const [hoverSegment, setHoverSegment] = useState(null);
   const [preview, setPreview] = useState(null);
   const [ghost, setGhost] = useState(null);
@@ -462,6 +465,8 @@ export function Editor({ ui, adapter, fileOpen }) {
   const lastActiveAt = useRef(0);
   const [diskProblem, setDiskProblem] = useState("");
   const drag = useRef(null);
+  const drawing = useRef(null);
+  const wireChecks = useRef(new Map());
   const area = useRef(null);
   const backgroundClick = useRef(false);
   const firstBackgroundClick = useRef(false);
@@ -552,7 +557,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     updateStorage({ file: nextFile, disk: nextDisk, pendingDisk: null });
     setDiskProblem("");
     setSelected(EMPTY_SELECTION);
-    setPendingPin(null);
+    clearWire();
     setSuggestion(null);
     setHoverSegment(null);
     setQuickInsert(null);
@@ -711,7 +716,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     setHoverSegment(null);
     if (kind === "paste") {
       setSelected({ ...EMPTY_SELECTION, parts: response.receipt.created });
-      setPendingPin(null);
+      clearWire();
       setSuggestion(null);
     } else {
       keepSelection(next, response.receipt.created[0], response.receipt.renamed);
@@ -780,7 +785,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       const next = sheetOf(response);
       commit(next, undoable.slice(0, -1));
       setSuggestion(null);
-      setPendingPin(null);
+      clearWire();
       setHoverSegment(null);
       keepSelection(next, undefined, undoRenamed(last.receipt));
     });
@@ -876,13 +881,13 @@ export function Editor({ ui, adapter, fileOpen }) {
     }
     const drawn = opened.revision === current.revision ? current.layout
       : await adapter.call("layout", { document: opened.document });
-    if (background && (waiting.current || drag.current || area.current || libraryDrag.current
+    if (background && (waiting.current || drag.current || area.current || libraryDrag.current || drawing.current?.mode === "drag"
         || screenRoot.current?.querySelector("[data-circuit-draft]:focus"))) return false;
     const next = { document: opened.document, revision: opened.revision, layout: drawn };
     commit(next, []);
     updateStorage({ file, disk: nextDisk, pendingDisk: null });
     keepSelection(next);
-    setPendingPin(null);
+    clearWire();
     setSuggestion(null);
     setHoverSegment(null);
     setQuickInsert(null);
@@ -1025,6 +1030,28 @@ export function Editor({ ui, adapter, fileOpen }) {
     return () => { live = false; clearInterval(timer); };
   }, [run?.runId, running]);
 
+  // Before a wire is released, ask the core whether its connection would be accepted.
+  // The answer is shown and thrown away; releasing sends the same edit as an ordinary one.
+  const aimed = wiring?.target && !wiring.target.ambiguous && sheet ? connectOp(wiring.source, wiring.target) : null;
+  const aimedKey = aimed && `${sheet.revision} ${aimed.a} ${aimed.b}`;
+  useEffect(() => {
+    if (!aimedKey) return undefined;
+    const known = wireChecks.current.get(aimedKey);
+    if (known) {
+      setWireCheck({ key: aimedKey, ...known });
+      return undefined;
+    }
+    let live = true;
+    const { document, revision } = sheet;
+    checkConnection(ops => adapter.call("apply", { document, expectedRevision: revision, ops }), aimed).then(result => {
+      if (wireChecks.current.size > 64) wireChecks.current.clear();
+      wireChecks.current.set(aimedKey, result);
+      if (live) setWireCheck({ key: aimedKey, ...result });
+    });
+    return () => { live = false; };
+  }, [aimedKey]);
+  const aimedCheck = aimedKey && wireCheck?.key === aimedKey ? wireCheck : null;
+
   // Every polled state of the run goes to the waveform screen; a completed run is also
   // remembered once as the last result for a waveform screen opened later.
   useEffect(() => {
@@ -1127,17 +1154,75 @@ export function Editor({ ui, adapter, fileOpen }) {
     if (next) setSuggestion(nearestPair(next.layout, partId));
   }
 
+  // A wire starts at a terminal or is pulled out of a wire. Dragging ends it where the button
+  // is released; a click on a terminal leaves it waiting for the next click (docs/design-rules.md).
+  function showWire() {
+    const active = drawing.current;
+    setWiring(active && active.mode !== "press" ? { source: active.source, end: active.end, target: active.target, mode: active.mode } : null);
+  }
+
+  function clearWire() {
+    const active = drawing.current;
+    drawing.current = null;
+    if (active?.pointerId !== undefined && svgRef.current?.hasPointerCapture(active.pointerId)) {
+      svgRef.current.releasePointerCapture(active.pointerId);
+    }
+    setWiring(null);
+  }
+
+  function beginWire(source, event) {
+    drawing.current = { source, mode: "press", client: [event.clientX, event.clientY], end: source.at, target: null, pointerId: event.pointerId };
+    svgRef.current.setPointerCapture(event.pointerId);
+    setSuggestion(null);
+    if (source.pin !== undefined) setWiring({ source, end: source.at, target: null, mode: "press" });
+  }
+
+  /** Follow the pointer: snap to the terminal or wire it would join, else to the grid. */
+  function aimWire(at) {
+    const active = drawing.current;
+    const target = wireTarget(sheet.layout, at, active.source, zoom);
+    const end = target?.at ?? [Math.round(at[0] / GRID) * GRID, Math.round(at[1] / GRID) * GRID];
+    if ((target?.key ?? null) === (active.target?.key ?? null) && end[0] === active.end[0] && end[1] === active.end[1]) return;
+    Object.assign(active, { target, end });
+    showWire();
+  }
+
+  function finishWire(target, started) {
+    const { source } = drawing.current;
+    clearWire();
+    if (!target || (source.pin !== undefined && !sheet.layout.pins[source.pin])) return;
+    if (target.ambiguous) {
+      setError(ambiguousText(target));
+      return;
+    }
+    const { a, b } = connectOp(source, target);
+    connect(a, b, started);
+  }
+
+  /** While a clicked terminal waits, the next press anywhere ends the wire at what it lands on. */
+  function onPointerStart(event) {
+    backgroundClick.current = false;
+    symbolClick.current.down = null;
+    const active = drawing.current;
+    if (active?.mode !== "click" || event.button !== 0 || space.current) return;
+    const at = sceneFromClient(event.clientX, event.clientY);
+    const target = at && wireTarget(sheet.layout, at, active.source, zoom);
+    if (target) {
+      event.stopPropagation();
+      finishWire(target, performance.now());
+      return;
+    }
+    // A second click on the waiting terminal cancels it; elsewhere the press does what it always did.
+    if (event.target.dataset?.pin === active.source.pin) event.stopPropagation();
+    clearWire();
+  }
+
   function onPinDown(id, event) {
     if (space.current || event.button !== 0) return;
     event.stopPropagation();
-    const started = performance.now();
-    setSuggestion(null);
-    if (pendingPin && pendingPin !== id) {
-      setPendingPin(null);
-      connect(pendingPin, id, started);
-    } else {
-      setPendingPin(pendingPin === id ? null : id);
-    }
+    scrollRef.current.focus({ preventScroll: true });
+    setHoverSegment(null);
+    beginWire(wireSource(sheet.layout, { pin: id }), event);
   }
 
   function onSymbolDown(id, event) {
@@ -1145,7 +1230,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     event.stopPropagation();
     scrollRef.current.focus({ preventScroll: true });
     if (event.button === 0) symbolClick.current.down = id;
-    setPendingPin(null);
+    clearWire();
     setSuggestion(null);
     setHoverSegment(null);
     if (additive(event)) {
@@ -1162,16 +1247,24 @@ export function Editor({ ui, adapter, fileOpen }) {
     svgRef.current.setPointerCapture(event.pointerId);
   }
 
-  function onSegmentDown(index, event) {
+  function onSegmentDown(event) {
     if (space.current || (event.button !== 0 && event.button !== 2)) return;
     event.stopPropagation();
     scrollRef.current.focus({ preventScroll: true });
-    const wire = sheet.layout.segments[index];
-    if (additive(event)) setSelected(current => ({ ...current, wires: toggle(current.wires, wire) }));
-    else setSelected({ ...EMPTY_SELECTION, wires: [wire] });
-    setPendingPin(null);
+    const at = sceneFromClient(event.clientX, event.clientY);
+    const { source, wire } = at ? wireSelectionAt(sheet.layout, at, zoom) : {};
+    const add = additive(event);
+    if (add) {
+      if (wire) setSelected(current => ({ ...current, wires: toggle(current.wires, wire) }));
+    } else {
+      setSelected(wire ? { ...EMPTY_SELECTION, wires: [wire] } : EMPTY_SELECTION);
+    }
+    clearWire();
     setSuggestion(null);
-    setHoverSegment(index);
+    setHoverSegment(wire ? source.segment : null);
+    // A click selects the wire; dragging past a few pixels pulls a new wire out of its net.
+    if (source && event.button === 0 && !add) beginWire(source, event);
+    else if (source?.branchTie) setError(branchTieNotice);
   }
 
   function onBackgroundDown(event) {
@@ -1184,7 +1277,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     }
     if (event.button !== 0 && event.button !== 2) return;
     setSelected(EMPTY_SELECTION);
-    setPendingPin(null);
+    clearWire();
     setSuggestion(null);
     setHoverSegment(null);
     if (event.button === 0) {
@@ -1205,6 +1298,24 @@ export function Editor({ ui, adapter, fileOpen }) {
     }
     const at = sceneFromClient(event.clientX, event.clientY);
     pointer.current = at;
+    const active = drawing.current;
+    if (active) {
+      if (active.mode === "press") {
+        if (Math.hypot(event.clientX - active.client[0], event.clientY - active.client[1]) < 4) return;
+        if (active.source.ambiguous) {
+          clearWire();
+          setSelected(EMPTY_SELECTION);
+          setError(`${active.source.nets.join(", ")} 배선이 같은 자리에 있어 시작 배선을 정할 수 없습니다. 한 배선 위에서 끄세요.`);
+          return;
+        }
+        active.mode = "drag";
+        // The pressed wire was selected by the press; pulling a branch out of it is not a selection.
+        if (active.source.segment !== undefined) setSelected(EMPTY_SELECTION);
+        setHoverSegment(null);
+      }
+      if (at) aimWire(at);
+      return;
+    }
     if (area.current) {
       if (!at || (!area.current.box && Math.hypot(at[0] - area.current.start[0], at[1] - area.current.start[1]) < 4)) return;
       const box = selectionBox(area.current.start, at);
@@ -1213,16 +1324,20 @@ export function Editor({ ui, adapter, fileOpen }) {
       setSelected(selectInBox(sheet.layout, box));
       return;
     }
-    if (event.target.dataset?.segment === undefined && !drag.current) setHoverSegment(null);
-    const active = drag.current;
-    if (!active || !at) return;
-    const [dx, dy] = [0, 1].map(axis => Math.round((at[axis] - active.start[axis]) / GRID) * GRID);
-    if (!active.moved && Math.hypot(at[0] - active.start[0], at[1] - active.start[1]) < 4) return;
-    active.moved = true;
-    if (dx === active.dx && dy === active.dy && preview) return;
-    Object.assign(active, { dx, dy });
-    setPreview({ ids: active.ids, dx, dy });
-    if (active.ids.length === 1) setSuggestion(nearestPair(sheet.layout, active.id, [dx, dy]));
+    const dragged = drag.current;
+    if (!dragged) {
+      const hit = at && event.target.dataset?.segment !== undefined && wireSelectionAt(sheet.layout, at, zoom);
+      setHoverSegment(hit?.wire ? hit.source.segment : null);
+      return;
+    }
+    if (!at) return;
+    const [dx, dy] = [0, 1].map(axis => Math.round((at[axis] - dragged.start[axis]) / GRID) * GRID);
+    if (!dragged.moved && Math.hypot(at[0] - dragged.start[0], at[1] - dragged.start[1]) < 4) return;
+    dragged.moved = true;
+    if (dx === dragged.dx && dy === dragged.dy && preview) return;
+    Object.assign(dragged, { dx, dy });
+    setPreview({ ids: dragged.ids, dx, dy });
+    if (dragged.ids.length === 1) setSuggestion(nearestPair(sheet.layout, dragged.id, [dx, dy]));
   }
 
   async function onPointerUp(event) {
@@ -1240,6 +1355,22 @@ export function Editor({ ui, adapter, fileOpen }) {
       area.current = null;
       setMarquee(null);
       if (svgRef.current.hasPointerCapture(event.pointerId)) svgRef.current.releasePointerCapture(event.pointerId);
+      return;
+    }
+    const drawn = drawing.current;
+    if (drawn && drawn.mode !== "click") {
+      if (svgRef.current.hasPointerCapture(event.pointerId)) svgRef.current.releasePointerCapture(event.pointerId);
+      if (drawn.mode === "drag") {
+        const at = sceneFromClient(event.clientX, event.clientY);
+        finishWire(at && wireTarget(sheet.layout, at, drawn.source, zoom), performance.now());
+      } else if (drawn.source.pin !== undefined) {
+        // A terminal clicked without dragging waits for the terminal or wire clicked next.
+        drawn.mode = "click";
+        showWire();
+      } else {
+        clearWire();
+        if (drawn.source.branchTie) setError(branchTieNotice);
+      }
       return;
     }
     const active = drag.current;
@@ -1267,6 +1398,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     pan.current = null;
     area.current = null;
     drag.current = null;
+    if (drawing.current?.mode !== "click") clearWire();
     setMarquee(null);
     setPreview(null);
     setSuggestion(null);
@@ -1414,7 +1546,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     else if (!modifier && event.key === "-") zoomCenter(1 / ZOOM.step);
     else if (event.key === "Escape") {
       onPointerCancel();
-      setPendingPin(null);
+      clearWire();
       setHoverSegment(null);
       setSelected(EMPTY_SELECTION);
     } else if (event.key === "Enter" && suggestion) acceptSuggestion();
@@ -1493,7 +1625,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const hint = marquee ? `영역 선택 · 소자 ${selected.parts.length} · 도선 ${selected.wires.length}`
     : suggestion && !preview ? `연결 추천: ${suggestion.a} ↔ ${suggestion.b} · Enter 연결 · Esc 취소`
     : preview ? (suggestion ? `놓으면 ${suggestion.a} ↔ ${suggestion.b} 연결을 추천합니다` : "놓을 위치로 끌어 옮기세요")
-      : pendingPin ? `${pendingPin}에서 연결할 단자를 누르세요 · Esc 취소`
+      : wiring && wiring.mode !== "press" ? wireHint(wiring, aimedCheck)
         : wire ? `도선 선택 · ${wire.terminals.join(" – ")} · Delete / Backspace / 우클릭으로 삭제`
           : selectedCount > 1 ? `소자 ${selected.parts.length} · 도선 ${selected.wires.length} 선택 · Delete 삭제 · Esc 해제`
             : selection ? `${selectionName} 선택 · ${ROTATE_SHORTCUT} 회전 · F 좌우 반전 · Shift+F 상하 반전 · Delete 삭제 · 끌어서 이동`
@@ -1587,14 +1719,13 @@ export function Editor({ ui, adapter, fileOpen }) {
               style={{ ...styles.canvas, cursor: panning ? "grab" : undefined }}
               onPointerLeave={() => { pointer.current = null; setHoverSegment(null); }}>
               <div style={{ position: "relative", width: scaled(view.width), height: scaled(view.height) }}>
-                <Schematic layout={sheet.layout} view={view} zoom={zoom} svgRef={svgRef} selectedIds={selected.parts} pendingPin={pendingPin}
+                <Schematic layout={sheet.layout} view={view} zoom={zoom} svgRef={svgRef} selectedIds={selected.parts} pendingPin={wiring?.source.pin}
                   hoverSegment={hoverSegment} selectedWires={selectedWires} showGrid={showGrid} marquee={marquee}
                   preview={preview} ghost={ghost} suggestion={suggestion}
+                  wiring={wiring?.mode === "press" ? null : wiring} verdict={aimedCheck && (aimedCheck.ok ? "ok" : "refused")} joined={aimedCheck?.ok ? aimedCheck : null}
                   onSegmentDown={onSegmentDown}
-                  onSymbolDown={onSymbolDown} onPinDown={onPinDown} onSegmentEnter={index => {
-                    if (!drag.current && !area.current && !pan.current) setHoverSegment(index);
-                  }}
-                  onBackgroundDown={onBackgroundDown} onPointerStart={() => { backgroundClick.current = false; symbolClick.current.down = null; }}
+                  onSymbolDown={onSymbolDown} onPinDown={onPinDown}
+                  onBackgroundDown={onBackgroundDown} onPointerStart={onPointerStart}
                   onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerCancel}
                   onClick={onSchematicClick} />
                 {suggestion && !preview && <div style={{ ...styles.hint, left: scaled(suggestion.to[0] - view.x) + 12, top: scaled(suggestion.to[1] - view.y) + 12 }}>
