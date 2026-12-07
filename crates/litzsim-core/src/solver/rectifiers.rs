@@ -183,6 +183,57 @@ pub(super) fn groups(devices: &[Device<'_>]) -> Vec<Group> {
         .collect()
 }
 
+/// The exit functional of rectifier `device` in a fixed mode: its oriented
+/// current while it conducts, otherwise its reverse voltage.
+///
+/// A driven short in the same group holds a blocking member at zero voltage.
+/// Its label then follows the group current as `restore` assigns it, and the
+/// member enters where that current turns forward through it. Its margin is
+/// the group current against its forward direction.
+pub(super) fn exit_row(
+    devices: &[Device<'_>],
+    groups: &[Group],
+    device: usize,
+    width: usize,
+) -> super::right_limit::Row {
+    use num_rational::BigRational as Q;
+    use num_traits::{One, Zero};
+    let d = &devices[device];
+    let sign = if super::switch_sign(d) == Some(-1.0) {
+        -Q::one()
+    } else {
+        Q::one()
+    };
+    let mut row = vec![Q::zero(); width];
+    let shorted = (!d.conducting)
+        .then(|| {
+            groups
+                .iter()
+                .find(|g| g.contains(device) && g.0.iter().any(|path| devices[path.device].driven))
+        })
+        .flatten();
+    if let Some(group) = shorted {
+        let member = group.0.iter().find(|path| path.device == device).unwrap();
+        for path in &group.0 {
+            row[devices[path.device].branch()] = if member.direction == path.direction {
+                -&sign
+            } else {
+                sign.clone()
+            };
+        }
+    } else if d.conducting {
+        row[d.branch()] = sign;
+    } else {
+        if let Some(p) = d.p {
+            row[p] -= &sign;
+        }
+        if let Some(n) = d.n {
+            row[n] += &sign;
+        }
+    }
+    row
+}
+
 pub(super) fn reduce<'a>(devices: &[Device<'a>], groups: &[Group]) -> Vec<Device<'a>> {
     let mut reduced = devices.to_vec();
     for group in groups {

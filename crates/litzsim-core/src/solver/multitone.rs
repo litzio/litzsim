@@ -471,11 +471,20 @@ impl Pencil {
     }
 
     fn margins(&self, ds: &[Device]) -> Option<(Vec<(usize, Form)>, Vec<tie_cut::Cut>)> {
+        let groups = crate::solver::rectifiers::groups(ds);
         let mut forms: Vec<_> = ds
             .iter()
             .enumerate()
             .filter(|(_, d)| switch_sign(d).is_some())
-            .map(|(i, d)| (i, self.form(|r| margin(d, r))))
+            .map(|(i, _)| {
+                (
+                    i,
+                    self.form(|r| {
+                        let row = crate::solver::rectifiers::exit_row(ds, &groups, i, r.len());
+                        crate::solver::right_limit::dot(&row, r)
+                    }),
+                )
+            })
             .collect();
         let cuts = tie_cut::positive_step_cuts(ds, |i| {
             forms

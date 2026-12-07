@@ -6,8 +6,9 @@ use crate::solver::{
     constitutive::Scalar,
     cutsets::{Cuts, bounds::Bound},
     dependent::Reduction,
+    rectifiers,
     reflected_coordinates::Coordinates,
-    tie_cut,
+    right_limit, tie_cut,
 };
 use std::collections::VecDeque;
 
@@ -788,22 +789,6 @@ fn bind(coefficients: &[Vec<Bound>], inputs: &[Bound]) -> MarginForm {
     MarginForm(form)
 }
 
-fn exit_row(d: &Device, width: usize) -> Row {
-    let mut row = vec![Q::zero(); width];
-    if d.conducting {
-        row[d.branch()] = q(switch_sign(d).unwrap());
-    } else {
-        let sign = q(switch_sign(d).unwrap());
-        if let Some(p) = d.p {
-            row[p] -= &sign;
-        }
-        if let Some(n) = d.n {
-            row[n] += &sign;
-        }
-    }
-    row
-}
-
 impl Plan {
     fn origin_inputs(&self, ds: &[Device], root: &Root) -> Option<Row> {
         let mut inputs: Row = self
@@ -894,6 +879,7 @@ impl Plan {
             .map(|&f| phase_rows(ds, n, &reduction, differentiated, f))
             .collect();
         let mut det = vec![Q::zero(); count];
+        let groups = rectifiers::groups(ds);
         // Include every conducting cut for the interval check. Keeping cuts
         // even when a blocking inequality forbids translation is conservative.
         let cuts = if coordinates.is_some() {
@@ -901,7 +887,10 @@ impl Plan {
         } else {
             tie_cut::positive_step_cuts(ds, |i| ds[i].conducting)?
         };
-        let mut exits_rows: Vec<_> = exits.iter().map(|&i| exit_row(&ds[i], n)).collect();
+        let mut exits_rows: Vec<_> = exits
+            .iter()
+            .map(|&i| rectifiers::exit_row(ds, &groups, i, n))
+            .collect();
         for cut in &cuts {
             let mut row = vec![Q::zero(); n];
             cut.stamp_gradient(&mut row);
@@ -1142,6 +1131,9 @@ impl Plan {
         work: &mut Work,
     ) -> Option<(Row, Vec<(f64, Q, Q)>)> {
         let exit = transfer.exit;
+        let groups = rectifiers::groups(ds);
+        let margin =
+            |i: usize, x: &Row| right_limit::dot(&rectifiers::exit_row(ds, &groups, i, x.len()), x);
         let mut original = rows(ds, n, sample);
         for d in ds.iter().filter(|d| matches!(d.kind, Kind::Sine(..))) {
             original[d.branch()][n] = Q::zero();
@@ -1176,7 +1168,7 @@ impl Plan {
                 .max_by(|a, b| a.1.total_cmp(&b.1))?
                 .0;
             let mut matrix = original.clone();
-            matrix[row] = exit_row(&ds[exit], n + 1);
+            matrix[row] = rectifiers::exit_row(ds, &groups, exit, n + 1);
             work.exact_solves += 1;
             solve_unique(matrix)?
         } else {
@@ -1211,7 +1203,7 @@ impl Plan {
                 row.push(self.phase_rhs[pivot / 2][i][pivot % 2].clone());
                 row.push(rhs);
             }
-            matrix.push(exit_row(&ds[exit], n + 2));
+            matrix.push(rectifiers::exit_row(ds, &groups, exit, n + 2));
             work.exact_solves += 1;
             let mut left = solve_unique(matrix)?;
             let mut coordinates = coordinates;
@@ -1243,13 +1235,13 @@ impl Plan {
         };
         let values: Vec<_> = left.iter().map(float).collect();
         if !values.iter().all(|v| v.is_finite())
-            || !margin(&ds[exit], &left).is_zero()
+            || !margin(exit, &left).is_zero()
             || self
                 .cuts
                 .iter()
                 .any(|(cut, _)| cut.gradient(|i| &left[i]).is_negative())
             || self.margins.iter().any(|m| {
-                let g = margin(&ds[m.exit], &left);
+                let g = margin(m.exit, &left);
                 if m.zero || m.surface == transfer.surface {
                     !g.is_zero()
                 } else {
