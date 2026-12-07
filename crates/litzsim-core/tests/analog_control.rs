@@ -212,7 +212,7 @@ fn carrier_phase_polarity_and_comparator_ties_follow_the_formula() {
             (false, 0.0),
         ] {
             let mut value = json!({
-                "version": 14, "simulation": {"timeStep_s": 0.25, "stopTime_s": 1.0},
+                "version": 16, "simulation": {"timeStep_s": 0.25, "stopTime_s": 1.0},
                 "parts": {
                     "CAR": carrier(waveform, 1.0, phase),
                     "CMP": {"type": "comparator", "parameters": {}, "record": {"output": true}},
@@ -710,7 +710,7 @@ fn coincident_comparators_propagate_once_and_soc_reads_the_left_value() {
 #[test]
 fn recorded_only_comparator_splits_steps_at_narrow_pulse_edges() {
     let value = json!({
-        "version":14, "simulation":{"timeStep_s":2.5e-6,"stopTime_s":9e-6},"layout":{},
+        "version":16, "simulation":{"timeStep_s":2.5e-6,"stopTime_s":9e-6},"layout":{},
         "parts":{
             "CAR":carrier(0,100000.0,0.0),
             "CMD":{"type":"constant","parameters":{"value":0.99}},
@@ -1363,7 +1363,7 @@ fn observation_soc_preserves_sampled_ramp_and_step_integral_bits() {
         let threshold = if sample { 0.25 } else { 0.75 };
         let zoh = |phase| json!({"type":"sampler","parameters":{"soc":{"mode":"fixed","frequency_Hz":100000,"phase":phase}},"record":{"output":true}});
         let mut v = json!({
-            "version":14,"simulation":{"timeStep_s":1e-5,"stopTime_s":if sample {15e-6} else {11e-6}},"layout":{},
+            "version":16,"simulation":{"timeStep_s":1e-5,"stopTime_s":if sample {15e-6} else {11e-6}},"layout":{},
             "parts":{"V":{"type":"dc","parameters":{"voltage_V":12}},"G":{"type":"ground","parameters":{}},
             "Q":{"type":"nmos","parameters":{}},"R":{"type":"resistor","parameters":{"resistance_ohm":2.5}},
             "VM":{"type":"voltmeter","parameters":{}},"C":{"type":"comparator","parameters":{},"record":{"output":true}},
@@ -1953,7 +1953,7 @@ fn feedback_and_timed_switch_change_together_using_one_left_limit() {
     let edge = 15e-6_f64;
     let step = 10e-6;
     let mut value = json!({
-        "version": 14,
+        "version": 16,
         "simulation": {"timeStep_s": step, "stopTime_s": 30e-6},
         "layout": {},
         "parts": {
@@ -2151,7 +2151,7 @@ fn product_crosses_comparator_threshold_twice_inside_one_step() {
         simulate_for_method,
     };
     let circuit = document(&json!({
-        "version":14, "simulation":{"timeStep_s":10e-6,"stopTime_s":60e-6}, "layout":{},
+        "version":16, "simulation":{"timeStep_s":10e-6,"stopTime_s":60e-6}, "layout":{},
         "parts":{
             "X":{"type":"ramp","parameters":{"startTime_s":0,"slope_per_s":20000,"finalValue":1}},
             "One":{"type":"constant","parameters":{"value":1}},

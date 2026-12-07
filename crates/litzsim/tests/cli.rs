@@ -128,7 +128,7 @@ fn transformer_tap_cli_reports_non_unique_circulation() {
     let folder = TestDirectory::new("transformer-tap");
     let file = "tap.litzsim";
     let mut circuit = json!({
-        "version": 14,
+        "version": 16,
         "parts": {
             "A_drive": {"type":"dc","parameters":{"voltage_V":1,"internalResistance_ohm":1}},
             "P_drive": {"type":"dc","parameters":{"voltage_V":-2,"internalResistance_ohm":1}},
@@ -184,7 +184,7 @@ fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
         (
             &["apply", "--help"],
             "Usage: litzsim apply ",
-            "Circuit files use version 16 and can open versions 13, 14 and 15",
+            "Circuit files must use version 16",
         ),
         (
             &["apply", "--help"],
@@ -789,34 +789,31 @@ fn timed_switch_edit_saves_and_undo_restores_the_original_circuit() {
 }
 
 #[test]
-fn legacy_sum_save_and_port_edits_preserve_the_expected_bytes() {
+fn sum_port_edits_save_and_restore_current_format() {
     use std::fs;
 
     let folder = TestDirectory::new("sum");
     let file = "circuit.litzsim";
     let path = folder.0.join(file);
     let current = include_str!("../../../examples/control-signals.litzsim");
-    let legacy = current.replace(
+    let old_parameters = current.replace(
         r#""inputs": "|+-", "iconShape": "round""#,
         r#""sign1": 1, "sign2": -1"#,
     );
-    assert_ne!(legacy, current);
-    fs::write(&path, &legacy).unwrap();
-    fs::write(folder.0.join("before.litzsim"), &legacy).unwrap();
-    fs::write(folder.0.join("current.litzsim"), current).unwrap();
+    assert_ne!(old_parameters, current);
+    fs::write(&path, old_parameters).unwrap();
+    let rejected = folder.run(&["inspect", file, "--json"], false);
+    assert_eq!(rejected["error"]["code"], "invalidCircuit");
+    assert_eq!(rejected["error"]["targetId"], "SUM1");
+
+    fs::write(&path, current).unwrap();
+    fs::write(folder.0.join("before.litzsim"), current).unwrap();
     let opened = folder.run(&["inspect", file, "--json"], true);
     let revision = opened["revision"].as_str().unwrap();
     assert_eq!(
         opened["document"]["parts"]["SUM1"]["parameters"],
         json!({"inputs": "|+-", "iconShape": "round"})
     );
-    folder.run(&["run", file, "legacy.litzwave"], true);
-    folder.run(&["run", "current.litzsim", "current.litzwave"], true);
-    assert_eq!(
-        fs::read(folder.0.join("legacy.litzwave")).unwrap(),
-        fs::read(folder.0.join("current.litzwave")).unwrap()
-    );
-
     let apply = |expected: &str, ops: Value, ok: bool| {
         fs::write(folder.0.join("ops.json"), ops.to_string()).unwrap();
         folder.run(
@@ -826,7 +823,7 @@ fn legacy_sum_save_and_port_edits_preserve_the_expected_bytes() {
     };
     let noop = apply(revision, json!([]), true);
     assert_eq!(noop["diskRevision"], opened["diskRevision"]);
-    assert_eq!(fs::read(&path).unwrap(), legacy.as_bytes());
+    assert_eq!(fs::read(&path).unwrap(), current.as_bytes());
 
     let edited = apply(
         revision,
@@ -842,10 +839,9 @@ fn legacy_sum_save_and_port_edits_preserve_the_expected_bytes() {
     let reopened = folder.run(&["inspect", file, "--json"], true);
     assert_eq!(reopened["document"], edited["document"]);
     assert_eq!(reopened["revision"], edited_revision);
-    assert!(
-        edited_bytes
-            .windows(b"\"inputs\"".len())
-            .any(|word| word == b"\"inputs\"")
+    assert_eq!(
+        reopened["document"]["parts"]["SUM1"]["parameters"],
+        json!({"inputs": "|+--", "iconShape": "round"})
     );
 
     let shrink = json!({"op": "setParameter", "id": "SUM1", "key": "inputs", "value": "|+-"});
@@ -903,7 +899,7 @@ fn legacy_sum_save_and_port_edits_preserve_the_expected_bytes() {
         ],
         true,
     );
-    assert_eq!(fs::read(&path).unwrap(), legacy.as_bytes());
+    assert_eq!(fs::read(&path).unwrap(), current.as_bytes());
 }
 
 #[test]

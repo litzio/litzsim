@@ -47,7 +47,7 @@ fn transfer(numerator: &[f64], denominator: &[f64]) -> Value {
 /// A step from 0 to 1 at t = 0 into `function`, without electrical parts.
 fn step_response(function: Value, step: f64, stop: f64) -> Value {
     json!({
-        "version": 14, "layout": {},
+        "version": 16, "layout": {},
         "simulation": {"timeStep_s": step, "stopTime_s": stop},
         "parts": {
             "U": {"type": "step", "parameters": {"stepTime_s": 0, "before": 0, "after": 1}},
@@ -113,7 +113,7 @@ fn resonant_controller_grows_linearly_at_resonance() {
     let omega = TAU * 50.0;
     // A sensor reads sin ωt across a resistor at the left of each step.
     let value = json!({
-        "version": 14, "layout": {},
+        "version": 16, "layout": {},
         "simulation": {"timeStep_s": 1e-6, "stopTime_s": 0.2},
         "parts": {
             "V1": {"type": "sine", "parameters": {"amplitude_V": 1, "frequency_Hz": 50, "internalResistance_ohm": 0}},
@@ -242,7 +242,7 @@ fn initial_state_holds_and_matches_pi() {
     // initialIntegral I₀ for 1000 steps of a constant error.
     let integral = 0.4;
     let mut value = json!({
-        "version": 14, "layout": {},
+        "version": 16, "layout": {},
         "simulation": {"timeStep_s": 1e-6, "stopTime_s": 1e-3},
         "parts": {
             "E": {"type": "constant", "parameters": {"value": 0.7}},
@@ -270,7 +270,7 @@ fn initial_state_holds_and_matches_pi() {
 fn clocks_stop_at_the_transfer_function() {
     // ZOH (10 kHz) → TF → PI: the PI does not inherit the sampler's clock.
     let value = json!({
-        "version": 14, "layout": {},
+        "version": 16, "layout": {},
         "simulation": {"timeStep_s": 1e-6, "stopTime_s": 300e-6},
         "parts": {
             "U": {"type": "constant", "parameters": {"value": 1}},
