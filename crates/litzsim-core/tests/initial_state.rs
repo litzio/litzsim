@@ -418,7 +418,7 @@ fn feedback_start_and_continuity() {
 #[test]
 fn diode_bounded_voltmeter_uses_the_nearest_feasible_potential() {
     for (low, high, expected) in [(1.0, 5.0, 1.0), (-5.0, -1.0, -1.0), (-1.0, 5.0, 0.0)] {
-        let value = json!({"version":10,"layout":{},"simulation":{"timeStep_s":1e-7,"stopTime_s":2e-7},
+        let value = json!({"version":11,"layout":{},"simulation":{"timeStep_s":1e-7,"stopTime_s":2e-7},
             "parts":{"G":{"type":"ground","parameters":{}},"LOW":{"type":"dc","parameters":{"voltage_V":low}},
                 "HIGH":{"type":"dc","parameters":{"voltage_V":high}},
                 "DA":{"type":"diode","parameters":{}},"DB":{"type":"diode","parameters":{}},
@@ -437,7 +437,7 @@ fn diode_bounded_voltmeter_uses_the_nearest_feasible_potential() {
 }
 #[test]
 fn initial_sine_source_sets_the_current_of_an_aligned_capacitor() {
-    let input = json!({"version":10,"simulation":{"timeStep_s":1e-6,"stopTime_s":3e-6},"layout":{},
+    let input = json!({"version":11,"simulation":{"timeStep_s":1e-6,"stopTime_s":3e-6},"layout":{},
         "parts":{"G":{"type":"ground","parameters":{}},
         "V":{"type":"sine","parameters":{"frequency_Hz":60,"amplitude_V":100}},
         "C":{"type":"capacitor","parameters":{"initialVoltage_V":0,"capacitance_F":1e-6,"esr_ohm":0},"record":{"current":true}}},
@@ -459,7 +459,7 @@ fn initial_sine_source_sets_the_current_of_an_aligned_capacitor() {
 fn bidirectional_parallel_groups_keep_voltage_and_direction_at_edges() {
     for anti_parallel in [false, true] {
         for supply in [-1.0_f64, 0.0, 1.0] {
-            let mut input = json!({"version":10,"simulation":{"timeStep_s":1e-7,"stopTime_s":1e-5},"layout":{},
+            let mut input = json!({"version":11,"simulation":{"timeStep_s":1e-7,"stopTime_s":1e-5},"layout":{},
             "parts":{"G":{"type":"ground","parameters":{}},
             "V":{"type":"dc","parameters":{"voltage_V":supply}},
             "R":{"type":"resistor","parameters":{"resistance_ohm":1}},
@@ -557,7 +557,7 @@ fn bridge_stop_and_recording_stride_preserve_the_electrical_solution() {
 #[test]
 fn review_sensor_ground_is_a_voltage_reference_on_either_net() {
     for ground in ["b", "mid"] {
-        let mut input = json!({"version":10,"simulation":{"timeStep_s":1e-7,"stopTime_s":1e-6},"layout":{},
+        let mut input = json!({"version":11,"simulation":{"timeStep_s":1e-7,"stopTime_s":1e-6},"layout":{},
             "parts":{"G":{"type":"ground","parameters":{}},"V":{"type":"dc","parameters":{"voltage_V":1}},
                 "R":{"type":"resistor","parameters":{"resistance_ohm":1}},
                 "D1":{"type":"diode","parameters":{},"record":{"current":true}},
@@ -654,7 +654,7 @@ fn signed_source_loop_preserves_capacitor_voltage_across_pwm_edges() {
 
 #[test]
 fn new_voltage_constraint_rejects_a_real_charge_mismatch_at_the_edge() {
-    let d = json!({"version":10,"layout":{},"simulation":{"integrationMethod":"backwardEuler","timeStep_s":1e-7,"stopTime_s":1e-6},
+    let d = json!({"version":11,"layout":{},"simulation":{"integrationMethod":"backwardEuler","timeStep_s":1e-7,"stopTime_s":1e-6},
         "parts":{"G":{"type":"ground","parameters":{}},
           "C":{"type":"capacitor","parameters":{"capacitance_F":1e-4,"initialVoltage_V":1e-18,"esr_ohm":0}},
           "SW":{"type":"timedSwitch","parameters":{"initiallyClosed":0,"switchTime_s":1e-6}}},
@@ -678,7 +678,7 @@ fn voltage_tie_survives_switching_and_an_unloaded_hold() {
     for a in [1e-18, 0.2, 0.25] {
         for series in [true, false] {
             for reconnect in [250e-6, 350e-6] {
-                let mut d = json!({"version":10,"layout":{},"simulation":{"integrationMethod":"backwardEuler","timeStep_s":1e-7,"stopTime_s":500e-6},
+                let mut d = json!({"version":11,"layout":{},"simulation":{"integrationMethod":"backwardEuler","timeStep_s":1e-7,"stopTime_s":500e-6},
                     "parts":{"G":{"type":"ground","parameters":{}},
                       "V":{"type":"dc","parameters":{"voltage_V":1}},
                       "A":{"type":"sine","parameters":{"frequency_Hz":1000,"amplitude_V":a}},
@@ -735,7 +735,7 @@ fn relative_voltage_tie_includes_its_boundary_and_commits_one_voltage() {
     for source in [1e12, -1e12] {
         for difference in [1.0, 1.25] {
             let stored = source - difference * f64::signum(source);
-            let d = json!({"version":10,"layout":{},"simulation":{"integrationMethod":"backwardEuler","timeStep_s":1e-7,"stopTime_s":1e-6},
+            let d = json!({"version":11,"layout":{},"simulation":{"integrationMethod":"backwardEuler","timeStep_s":1e-7,"stopTime_s":1e-6},
                 "parts":{"G":{"type":"ground","parameters":{}},
                     "V":{"type":"dc","parameters":{"voltage_V":source}},
                     "C":{"type":"capacitor","parameters":{"capacitance_F":1e-4,"initialVoltage_V":stored,"esr_ohm":0},"record":{"voltage":true,"current":true}}},
@@ -781,7 +781,7 @@ fn voltage_groups_are_invariant_under_all_capacitor_id_permutations() {
             for sign in [1.0, -1.0] {
                 let mut representative = None;
                 for names in CAPACITOR_IDS {
-                    let mut d = json!({"version":10,"layout":{},"simulation":{"integrationMethod":"backwardEuler","timeStep_s":1e-7,"stopTime_s":1e-6},
+                    let mut d = json!({"version":11,"layout":{},"simulation":{"integrationMethod":"backwardEuler","timeStep_s":1e-7,"stopTime_s":1e-6},
                         "parts":{"G":{"type":"ground","parameters":{}}},"nets":{"g":["G.ref"]}});
                     let voltages = if triangle {
                         [400.0, 1.0, 401.0 + offset]
@@ -892,7 +892,7 @@ fn voltage_groups_are_invariant_under_all_capacitor_id_permutations() {
 #[test]
 fn voltage_conflict_reports_the_conducting_diode_path() {
     for (offset, parallel) in [(2e-10, false), (6e-10, false), (6e-10, true)] {
-        let mut d = json!({"version":10,"layout":{},"simulation":{"integrationMethod":"backwardEuler","timeStep_s":1e-7,"stopTime_s":1e-6},
+        let mut d = json!({"version":11,"layout":{},"simulation":{"integrationMethod":"backwardEuler","timeStep_s":1e-7,"stopTime_s":1e-6},
             "parts":{"G":{"type":"ground","parameters":{}},"V":{"type":"dc","parameters":{"voltage_V":400}},
             "D":{"type":"diode","parameters":{}},"R":{"type":"resistor","parameters":{"resistance_ohm":400}},
             "C":{"type":"capacitor","parameters":{"capacitance_F":1e-4,"esr_ohm":0,"initialVoltage_V":400.0-offset}}},
@@ -954,7 +954,7 @@ fn canonical_parallel_voltage_survives_a_renamed_net_and_the_next_switch() {
                     } else {
                         ("p", "n", 1.0)
                     };
-                    let mut d = json!({"version":10,"layout":{},"parts":{"G":{"type":"ground","parameters":{}},"V":{"type":"dc","parameters":{"voltage_V":sign}},
+                    let mut d = json!({"version":11,"layout":{},"parts":{"G":{"type":"ground","parameters":{}},"V":{"type":"dc","parameters":{"voltage_V":sign}},
                       "S":{"type":"timedSwitch","parameters":{"initiallyClosed":0,"switchTime_s":5e-7}}},
                       "nets":{"g":["G.ref","V.n"],"u":[format!("{a}.p"),format!("{b}.{bp}"),"S.p"],"x":[format!("{c}.p"),"S.n"]}});
                     d["nets"][common] = json!([
@@ -1011,7 +1011,7 @@ fn canonical_parallel_voltage_survives_a_renamed_net_and_the_next_switch() {
 
 // Two 400 V buses share only the reference for their capacitor pairs.
 fn return_wiring(kind: &str, returns: &[&[&str]], spread: f64) -> Value {
-    let mut d = json!({"version":10,"layout":{},"simulation":{"integrationMethod":"backwardEuler","timeStep_s":1e-7,"stopTime_s":1e-6},
+    let mut d = json!({"version":11,"layout":{},"simulation":{"integrationMethod":"backwardEuler","timeStep_s":1e-7,"stopTime_s":1e-6},
         "parts":{"G":{"type":"ground","parameters":{}}},"nets":{"g":["G.ref"],"h1":["A.p","B.p"],"h2":["C.p","D.p"]}});
     for (id, v) in [
         ("A", 400.0),

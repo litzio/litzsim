@@ -347,12 +347,28 @@ test("every searchable library tile uses the same geometry as placing that part"
   assert.deepEqual(matches("듀티 입력"), ["dutyPwm"]);
   assert.deepEqual(matches("캐리어"), ["carrier"]);
   assert.deepEqual(matches("comparator"), ["comparator"]);
+  assert.deepEqual(matches("아크탄젠트"), ["atan2"]);
   assert.deepEqual(matches("가변저항"), ["variableResistor"]);
   assert.deepEqual(matches("이상 변압기"), ["idealTransformer"]);
   const transformer = previews.idealTransformer;
   assert.deepEqual(transformer.labels.map(label => label.text), ["p1", "n1", "p2", "n2"]);
   assert.deepEqual(transformer.symbol.strokes.filter(stroke => stroke.kind === "circle" && stroke.filled)
     .map(stroke => stroke.center), [[-22, -23], [22, -23]]);
+  for (const [type, id, inputs] of [
+    ["sin", "SIN1", [["in", [-32, 0]]]],
+    ["cos", "COS1", [["in", [-32, 0]]]],
+    ["atan2", "ATAN21", [["y", [-32, -32]], ["x", [-32, 32]]]],
+  ]) {
+    const { layout: placed } = await apply(blank, [{ op: "add", type, grid: [0, 0] }]);
+    assert.equal(previews[type].symbol.meterMark.text, type);
+    assert.deepEqual(placed.issues, []);
+    for (const [pin, position] of [...inputs, ["out", [32, 0]]]) {
+      const terminal = placed.pins[`${id}.${pin}`];
+      assert.deepEqual(terminal.at, position);
+      assert.equal(terminal.signalDirection, pin === "out" ? "output" : "input");
+    }
+  }
+  assert.deepEqual(previews.atan2.labels.map(label => label.text), ["y", "x"]);
   const variable = await apply(blank, [{ op: "add", type: "variableResistor", grid: [0, 0] }]);
   assert.deepEqual(variable.document.parts.VR1.parameters, {});
   assert.equal(variable.layout.pins["VR1.r"].signalDirection, "input");
@@ -564,7 +580,8 @@ test("the control library, recording and wire styles follow the core layout", as
   assert.equal(control.label, "제어");
   assert.deepEqual(control.parts.map(part => [part.type, part.key]), [
     ["pwm", "P"], ["dutyPwm", undefined], ["digitalPwm", undefined], ["voltageSensor", undefined], ["currentSensor", undefined],
-    ["constant", undefined], ["step", undefined], ["ramp", undefined], ["sum", undefined], ["multiply", undefined], ["gain", undefined],
+    ["constant", undefined], ["step", undefined], ["ramp", undefined], ["sum", undefined], ["multiply", undefined],
+    ["sin", undefined], ["cos", undefined], ["atan2", undefined], ["gain", undefined],
     ["sampler", undefined], ["limiter", undefined], ["integrator", undefined], ["pi", undefined], ["transferFunction", undefined], ["carrier", undefined],
     ["comparator", undefined], ["not", undefined],
   ]);
@@ -642,6 +659,7 @@ test("new control and switch types use the same display names in the library and
   const { layout } = await apply(await rc(), []);
   const entries = libraryCategories(layout).flatMap(group => group.parts);
   for (const [type, label] of [
+    ["sin", "사인 (sin)"], ["cos", "코사인 (cos)"], ["atan2", "아크탄젠트 (atan2)"],
     ["multiply", "곱셈"], ["integrator", "적분기"], ["pi", "PI 제어기"], ["transferFunction", "전달함수"], ["dutyPwm", "듀티 입력 PWM"], ["carrier", "캐리어"], ["comparator", "비교기"], ["not", "NOT 게이트"], ["timedSwitch", "시간 스위치"], ["variableResistor", "가변저항"],
   ]) {
     assert.equal(entries.find(part => part.type === type)?.label, label);
@@ -909,7 +927,7 @@ test("a wire end snaps to the nearest terminal within half a grid, ahead of the 
 async function crossingSheet() {
   // The core crossing fixture (layout/tests.rs): horizontal net `a` hops over vertical net `b` at (0,0).
   const opened = await call("inspect", { document: {
-    version: 10,
+    version: 11,
     parts: {
       left: { type: "ground", parameters: {} }, right: { type: "ground", parameters: {} },
       top: { type: "dc", parameters: { voltage_V: 5 } }, bottom: { type: "dc", parameters: { voltage_V: 5 } },

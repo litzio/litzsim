@@ -38,6 +38,9 @@ const CONTROL_SYMBOLS: &[&str] = &[
     "ramp",
     "sum",
     "multiply",
+    "sin",
+    "cos",
+    "atan2",
     "gain",
     "sampler",
     "limiter",
@@ -76,19 +79,20 @@ fn control_block(kind: &str) -> Vec<Stroke> {
         .max()
         .unwrap_or_default()
         .max(16);
+    let half_width = if kind == "atan2" { 24 } else { 20 };
     let mut body = vec![line(&[
-        [-20, -height],
-        [20, -height],
-        [20, height],
-        [-20, height],
-        [-20, -height],
+        [-half_width, -height],
+        [half_width, -height],
+        [half_width, height],
+        [-half_width, height],
+        [-half_width, -height],
     ])];
     body.extend(definition.pin_offsets.iter().map(|&[x, y]| {
         let tip = [x * GRID_PITCH as i32, y * GRID_PITCH as i32];
         let edge = if x == 0 {
             [0, y.signum() * height]
         } else {
-            [x.signum() * 20, tip[1]]
+            [x.signum() * half_width, tip[1]]
         };
         line(&[edge, tip])
     }));
@@ -656,22 +660,28 @@ pub(super) fn geometry<'a>(
             ));
         }
     }
+    if kind == "atan2" {
+        for (pin, y) in [("y", -45), ("x", 45)] {
+            labels.push(caption(
+                id,
+                LabelKind::Terminal,
+                pin.into(),
+                Some(pin),
+                at([-32, y]),
+            ));
+        }
+    }
     let mut current_arrow = None;
-    let mut meter_mark = match kind {
-        "pi" => Some(MeterMark {
-            at: center,
-            text: "PI",
-        }),
-        "integrator" => Some(MeterMark {
-            at: center,
-            text: "∫",
-        }),
-        TRANSFER_FUNCTION_KIND => Some(MeterMark {
-            at: center,
-            text: "TF",
-        }),
+    let mark = match kind {
+        "pi" => Some("PI"),
+        "integrator" => Some("∫"),
+        TRANSFER_FUNCTION_KIND => Some("TF"),
+        "sin" => Some("sin"),
+        "cos" => Some("cos"),
+        "atan2" => Some("atan2"),
         _ => None,
     };
+    let mut meter_mark = mark.map(|text| MeterMark { at: center, text });
     if let Some(measurement) = measurement {
         if measurement.quantity == "current" {
             let from = offset(measurement.from_pin);

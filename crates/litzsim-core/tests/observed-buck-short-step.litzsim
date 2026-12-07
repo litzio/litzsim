@@ -1,5 +1,5 @@
 {
-  "version": 10,
+  "version": 11,
   "parts": {
     "C1": {
       "type": "capacitor",

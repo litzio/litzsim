@@ -67,7 +67,7 @@ impl Timer {
 /// reaches the duty through a SOC sampler of the same PWM.
 fn leg(timer: Timer, command: Value, step: f64, stop: f64) -> Value {
     json!({
-        "version": 10,
+        "version": 11,
         "simulation": {"timeStep_s": step, "stopTime_s": stop},
         "layout": {},
         "parts": {
@@ -804,6 +804,64 @@ fn edits_add_set_rename_copy_and_delete_keep_pwm_references() {
 }
 
 #[test]
+fn isr_pi_drives_duty_through_all_three_trig_blocks() {
+    let timer = Timer {
+        delay: T / 8.0,
+        load: "prd",
+        initial: 0.25,
+        ..Timer::new(F)
+    };
+    let mut circuit = leg(timer, constant(1.0), T / 10.0, T);
+    circuit["parts"]["PI"] = json!({
+        "type": "pi",
+        "parameters": {"kp": 1, "ki": 0, "initialIntegral": 0, "min": 0, "max": 1,
+                       "sampleClock": {"mode": "pwmIsr", "pwm": "DPWM1"}}
+    });
+    circuit["parts"]["X"] = constant(1.0);
+    for (id, kind) in [("ANGLE", "atan2"), ("COS", "cos"), ("SIN", "sin")] {
+        circuit["parts"][id] = json!({"type": kind, "parameters": {}, "record": {"output": true}});
+    }
+    for (net, pins) in [
+        ("sample", ["ZOH.out", "PI.in"]),
+        ("y", ["PI.out", "ANGLE.y"]),
+        ("x", ["X.out", "ANGLE.x"]),
+        ("angle", ["ANGLE.out", "COS.in"]),
+        ("cosine", ["COS.out", "SIN.in"]),
+        ("duty", ["SIN.out", "DPWM1.duty"]),
+    ] {
+        circuit["nets"][net] = json!(pins);
+    }
+    let wave = run(&circuit);
+    let [angle, cos, sin, shadow, duty, isr] = [
+        "ANGLE_out",
+        "COS_out",
+        "SIN_out",
+        "DPWM1_shadow",
+        "DPWM1_duty",
+        "DPWM1_isrTick",
+    ]
+    .map(|name| column(&wave, name));
+    // SOC captures 1. The same ISR computes atan2(1,1) = pi/4,
+    // cos(pi/4) = 1/sqrt(2), and sin(1/sqrt(2)) before PRD loads duty.
+    let expected = std::f64::consts::FRAC_1_SQRT_2.sin();
+    let first = wave
+        .rows()
+        .find(|row| (row[shadow] - expected).abs() <= 1e-14)
+        .unwrap();
+    assert!((first[0] - timer.delay).abs() <= EDGE_LIMIT);
+    assert_eq!(first[isr], 0.0);
+    assert_eq!(first[duty], timer.initial);
+    assert!((first[angle] - std::f64::consts::FRAC_PI_4).abs() <= 1e-14);
+    assert!((first[cos] - std::f64::consts::FRAC_1_SQRT_2).abs() <= 1e-14);
+    assert!((first[sin] - expected).abs() <= 1e-14);
+    let loaded = wave
+        .rows()
+        .find(|row| (row[duty] - expected).abs() <= 1e-14)
+        .unwrap();
+    assert!((loaded[0] - T / 2.0).abs() <= EDGE_LIMIT);
+}
+
+#[test]
 fn example_saves_and_reopens_identically() {
     let bytes = include_bytes!("../../../examples/digital-pwm-buck.litzsim");
     let document = Document::from_bytes(bytes).unwrap();
@@ -812,10 +870,10 @@ fn example_saves_and_reopens_identically() {
     assert_eq!(reopened, document);
     assert_eq!(reopened.to_bytes(), saved);
     let text = std::str::from_utf8(&saved).unwrap();
-    let older = text.replacen("\"version\": 10", "\"version\": 9", 1);
+    let older = text.replacen("\"version\": 11", "\"version\": 10", 1);
     let error = Document::from_bytes(older.as_bytes()).unwrap_err();
     assert_eq!(error.target_id.as_deref(), Some("version"));
-    assert!(error.message.contains("unsupported circuit version: 9"));
+    assert!(error.message.contains("unsupported circuit version: 10"));
 }
 
 // An ISR one ulp before the next SOC cannot be ordered before that SOC, so

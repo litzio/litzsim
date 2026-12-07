@@ -1,0 +1,21 @@
+{
+  "version": 11,
+  "simulation": {"timeStep_s": 0.01, "stopTime_s": 1},
+  "parts": {
+    "RAMP1": {"type": "ramp", "parameters": {"startTime_s": 0, "slope_per_s": 6.283185307179586, "finalValue": 6.283185307179586}, "record": {"output": true}},
+    "SIN1": {"type": "sin", "parameters": {}, "record": {"output": true}},
+    "COS1": {"type": "cos", "parameters": {}, "record": {"output": true}},
+    "ATAN21": {"type": "atan2", "parameters": {}, "record": {"output": true}}
+  },
+  "nets": {
+    "angle": ["RAMP1.out", "SIN1.in", "COS1.in"],
+    "y": ["SIN1.out", "ATAN21.y"],
+    "x": ["COS1.out", "ATAN21.x"]
+  },
+  "layout": {
+    "RAMP1": {"x": 0, "y": 2},
+    "SIN1": {"x": 5, "y": 0},
+    "COS1": {"x": 5, "y": 4},
+    "ATAN21": {"x": 10, "y": 2}
+  }
+}
