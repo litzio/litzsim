@@ -145,7 +145,7 @@ export function symbolicTransferLatex({ source, syntax }) {
     if (!power) return [tex];
     const coefficient = value === 1 ? "" : value === -1 ? "-" : typeof value === "string" && precedence < 4
       ? "\\left(" + tex + "\\right)" : tex;
-    return [coefficient + "s" + (power > 1 ? "^{" + power + "}" : "")];
+    return [`${coefficient} s${power > 1 ? "^{" + power + "}" : ""}`];
   }).join(" + ").replaceAll(" + -", " - ") || "0";
   return "H(s) = \\frac{" + row("numerator") + "}{" + row("denominator") + "}";
 }

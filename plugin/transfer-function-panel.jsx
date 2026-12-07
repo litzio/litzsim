@@ -59,7 +59,7 @@ function Formula({ ui, latex, label }) {
   </>;
 }
 
-function CoefficientRows({ ui, rows, disabled, onChange }) {
+function CoefficientRows({ ui, rows, disabled, draftActive, onChange }) {
   return COEFFICIENT_KEYS.map((key, row) => {
     const label = row === 0 ? "분자" : "분모";
     return <div key={key} role="group" aria-label={label} style={{
@@ -71,6 +71,7 @@ function CoefficientRows({ ui, rows, disabled, onChange }) {
         {["s³", "s²", "s", "상수"].map((power, column) => <label key={power} style={{ ...stack, textAlign: "center" }}>
           <span style={muted}>{power}</span>
           <ui.Input aria-label={`${label} ${power}`} value={rows[key][column]} title={rows[key][column]}
+            data-circuit-draft={draftActive || undefined}
             disabled={disabled} placeholder="0" style={{ width: "100%", minWidth: 0, paddingInline: "var(--space-1)" }}
             onChange={event => onChange(key, COEFFICIENT_POWERS[column], event.target.value)} />
         </label>)}
@@ -164,7 +165,7 @@ export function TransferFunctionPanel({ ui, id, parameters, display, context, di
     }} />
     <form style={stack} onSubmit={apply}>
       {mode === "coefficients" && <>
-        <CoefficientRows ui={ui} rows={rows} disabled={disabled} onChange={(key, power, value) =>
+        <CoefficientRows ui={ui} rows={rows} disabled={disabled} draftActive={draft !== null} onChange={(key, power, value) =>
           update({ ...rows, [key]: rows[key].map((text, index) => COEFFICIENT_POWERS[index] === power ? value : text) })} />
         <span style={muted}>빈 칸은 0으로 처리합니다. 10k, 100u처럼 입력할 수 있습니다.</span>
       </>}
@@ -176,6 +177,7 @@ export function TransferFunctionPanel({ ui, id, parameters, display, context, di
           {PRESETS[preset].fields.map(([label], index) => <label key={label} style={stack}>
             <span style={muted}>{label}</span>
             <ui.Input value={presetValues.fields[index]} disabled={disabled}
+              data-circuit-draft={presetDraft !== null || undefined}
               style={{ width: "100%", minWidth: 0 }}
               onChange={event => {
                 setPresetDraft({ ...presetValues, fields: presetValues.fields.map((text, i) => i === index ? event.target.value : text) });
@@ -185,6 +187,7 @@ export function TransferFunctionPanel({ ui, id, parameters, display, context, di
         </div>
         {preset === "leadLag" && <label style={muted}>
           <input type="checkbox" checked={presetValues.typeII} disabled={disabled}
+            data-circuit-draft={presetDraft !== null || undefined}
             onChange={event => { setPresetDraft({ ...presetValues, typeII: event.target.checked }); update(null); }} /> 원점 극 추가 (Type II)
         </label>}
       </>}

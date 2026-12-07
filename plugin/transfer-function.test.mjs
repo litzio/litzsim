@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import katex from "./vendor/katex/katex.min.cjs";
 import {
@@ -70,6 +71,25 @@ test("symbolic LaTeX renders escaped names and groups composite powers without e
   assert.match(coefficients, /100\\mathrm\{u\}/);
   assert.throws(() => symbolicTransferLatex({ syntax: { expression: [{ ...name, name: "x}\\href" }] } }), /name/);
   assert.throws(() => symbolicTransferLatex({ syntax: { expression: [{ kind: "raw" }] } }), /node/);
+});
+
+test("KaTeX renders pi coefficients immediately before s and its powers", () => {
+  const one = [{ kind: "number", literal: "1" }];
+  for (const power of [1, 2]) {
+    const zeros = Array(power - 1).fill(0);
+    const latex = symbolicTransferLatex({
+      source: { numerator: [1], denominator: ["pi", ...zeros, 1] },
+      syntax: { numerator: [one], denominator: [[{ kind: "pi" }], ...zeros.map(() => [{ kind: "number", literal: "0" }]), one] },
+    });
+    assert.match(katex.renderToString(latex), /<mfrac>/);
+  }
+});
+
+test("every editable transfer input marks drafts for the disk refresh guard", () => {
+  const panel = readFileSync(new URL("./transfer-function-panel.jsx", import.meta.url), "utf8");
+  for (const [input] of panel.matchAll(/<(?:ui\.Input|input)\b[\s\S]*?\/>/g)) {
+    if (!input.includes("readOnly")) assert.match(input, /data-circuit-draft=\{[^}]+\}/, input);
+  }
 });
 
 test("LaTeX omits zeros, preserves signs and scientific notation, and renders with KaTeX", () => {
