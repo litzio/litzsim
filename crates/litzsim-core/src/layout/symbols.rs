@@ -3,7 +3,7 @@ use super::{
     Rect, Stroke, Symbol, Target, add, lead_direction, scene,
 };
 use crate::circuit::{
-    DIGITAL_PWM_KIND, LayoutPart, Measurement, Mirror, PinKind, Placement, Sum,
+    DIGITAL_PWM_KIND, LayoutPart, Measurement, Mirror, NOT_KIND, PinKind, Placement, Sum,
     TRANSFER_FUNCTION_KIND, TRANSFORMER_KIND, TURNS_RATIO, part_definition,
 };
 use std::collections::BTreeMap;
@@ -46,6 +46,7 @@ const CONTROL_SYMBOLS: &[&str] = &[
     TRANSFER_FUNCTION_KIND,
     "carrier",
     "comparator",
+    NOT_KIND,
 ];
 
 pub(super) fn library_kinds() -> (Vec<&'static str>, Vec<&'static str>) {
@@ -130,6 +131,15 @@ fn control_block(kind: &str) -> Vec<Stroke> {
             line(&[[6, -9], [-6, 0], [6, 9]]),
         ]),
         "limiter" => body.push(line(&[[-12, 7], [-6, 7], [6, -7], [12, -7]])),
+        // A logic buffer with the inversion bubble at its output.
+        NOT_KIND => body.extend([
+            line(&[[-11, -9], [4, 0], [-11, 9], [-11, -9]]),
+            Stroke::Circle {
+                center: [8, 0],
+                radius: 4,
+                filled: false,
+            },
+        ]),
         _ => {}
     }
     body
@@ -509,9 +519,8 @@ fn net_label_tag<'a>(
     let height = (label.bounds.max[1] - label.bounds.min[1]) as i32;
     let margin = 4;
     let half = height / 2 + margin;
-    let pin = GRID_PITCH as i32;
-    // Bias the body up from the terminal so there is room below the tag.
-    let row = pin - 6;
+    // The terminal sits mid-way along the flat end, so the tag is symmetric about its wire.
+    let row = GRID_PITCH as i32;
     let text_end = margin + width;
     let shoulder = text_end + margin;
     let outline = line(&[

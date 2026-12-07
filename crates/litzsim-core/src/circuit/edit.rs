@@ -228,6 +228,22 @@ pub fn operation_schema() -> Value {
                 value: serde_json::json!([1, 0, 98696.044]),
             },
         ],
+        // Drive the low-side switch with the inverted high-side PWM.
+        [
+            Operation::Add {
+                kind: "not".into(),
+                grid: Some([13, 15]),
+            },
+            Operation::Disconnect { pin: "Q2.g".into() },
+            Operation::Connect {
+                a: "PWM.out".into(),
+                b: "NOT1.in".into(),
+            },
+            Operation::Connect {
+                a: "NOT1.out".into(),
+                b: "Q2.g".into(),
+            },
+        ],
         [Operation::InsertInBranch {
             kind: "ammeter".into(),
             terminals: ["V1.p".into(), "R1.p".into()],
