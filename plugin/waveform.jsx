@@ -1,8 +1,8 @@
 import React from "react";
 import { formatSI, parseSI } from "./parts.js";
 import {
-  TRACE_COLORS, addPlotSignal, applyToAll, axisUnits, defaultRun, formatValue, keepSignals, keepView, niceStep, panRange,
-  plotRanges, readTimeAxis, resetPlotRanges, tickLabels, ticks, timeAxisProblem, toggleSignalAxis, zoomAxis, zoomRange,
+  addPlotSignal, applyToAll, axisUnits, defaultRun, formatValue, keepSignals, keepView, niceStep, panRange,
+  plotRanges, readTimeAxis, resetPlotRanges, showsTimeAxis, tickLabels, ticks, timeAxisProblem, toggleSignalAxis, zoomAxis, zoomRange,
 } from "./plot.js";
 import {
   HELLO_SIGNAL, PROGRESS_EXPIRES_MS, errorNotice, failureText, fileKey, fileName, integrationStepText, postSignal, progressAfterResult, readSignal,
@@ -69,14 +69,14 @@ const READOUT = [["signal", "신호"], ["a", "A 값"], ["b", "B 값"], ["delta",
   ["rms", "A–B RMS"], ["minimum", "A–B 최소"], ["maximum", "A–B 최대"]];
 const shownChannels = (graphs, channels) => [...new Set(graphs.flatMap(graph => graph.signals.map(signal => signal.name)))]
   .filter(name => channels?.some(channel => channel.name === name));
-const colorOf = (run, name) => TRACE_COLORS[Math.max(0, run?.channels.findIndex(channel => channel.name === name) ?? 0) % TRACE_COLORS.length];
 const runKeyOf = (source, runId, load) => (source && runId ? `${JSON.stringify(source)}\n${runId}\n${load}` : null);
 const runTime = run => new Date(run.startedAt).toLocaleString("ko-KR", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
 /** The plot rectangle inside a canvas, in CSS pixels. Hit tests and drawing share it. */
 function plotBox(canvas) {
   const [w, h] = [canvas.clientWidth, canvas.clientHeight];
-  return { w, h, x0: MARGIN.left, x1: Math.max(MARGIN.left + 1, w - MARGIN.right), y0: MARGIN.top, y1: Math.max(MARGIN.top + 1, h - MARGIN.bottom) };
+  const bottom = canvas.hasAttribute("data-time-axis") ? MARGIN.bottom : 8;
+  return { w, h, x0: MARGIN.left, x1: Math.max(MARGIN.left + 1, w - MARGIN.right), y0: MARGIN.top, y1: Math.max(MARGIN.top + 1, h - bottom) };
 }
 
 const xOf = (box, [from, to], t) => box.x0 + ((t - from) / (to - from)) * (box.x1 - box.x0);
@@ -157,7 +157,7 @@ function drawGraph(canvas, graph, live) {
     const series = data(signal.name);
     if (!series?.points.length || !ranges[signal.axis]) continue;
     const y = yOf(ranges[signal.axis]);
-    ctx.strokeStyle = colorOf(live.run, signal.name);
+    ctx.strokeStyle = signal.color;
     ctx.beginPath();
     series.points.forEach((point, index) => {
       const x = xOf(box, view, point.t_s);
@@ -174,11 +174,12 @@ function drawGraph(canvas, graph, live) {
   ctx.fillStyle = colors.muted;
   ctx.textAlign = "center";
   ctx.textBaseline = "top";
-  tickLabels(time.values, time.step, "s").forEach((label, index) => ctx.fillText(label, xOf(box, view, time.values[index]), y1 + 4));
+  if (canvas.hasAttribute("data-time-axis")) {
+    tickLabels(time.values, time.step, "s").forEach((label, index) => ctx.fillText(label, xOf(box, view, time.values[index]), y1 + 4));
+  }
   for (const axis of AXES) {
     if (!ranges[axis]) continue;
     const signals = graph.signals.filter(signal => signal.axis === axis);
-    ctx.fillStyle = signals.length === 1 ? colorOf(live.run, signals[0].name) : colors.muted;
     ctx.textAlign = axis === "left" ? "right" : "left";
     const x = axis === "left" ? x0 - 6 : x1 + 6;
     ctx.textBaseline = "middle";
@@ -186,7 +187,8 @@ function drawGraph(canvas, graph, live) {
     const y = yOf(ranges[axis]);
     tickLabels(marks.values, marks.step).forEach((label, index) => ctx.fillText(label, x, y(marks.values[index])));
     ctx.textBaseline = "top";
-    ctx.fillText(axisUnits(signals), x, 2);
+    const units = axisUnits(signals);
+    if (units) ctx.fillText(units, x, 2);
   }
   if (!graph.signals.length) {
     ctx.fillStyle = colors.muted;
@@ -389,6 +391,7 @@ function WaveformWindow({ ui, adapter }) {
   const [readout, setReadout] = useState(null);
   const [editing, setEditing] = useState(null);
   const [timeStep, setTimeStep] = useState(null);
+  const [showEachTimeAxis, setShowEachTimeAxis] = useState(false);
   // One error card in the window notification center; a different failure replaces it.
   const [error, setErrorNotice] = useState(null);
   const errorSeq = useRef(0);
@@ -417,7 +420,7 @@ function WaveformWindow({ ui, adapter }) {
   // What `wave`, `measure`, `pin` and `delete` are asked about: the waveform file or the run of the circuit file.
   const target = run?.waveFile ? { waveFile: run.waveFile } : { file, runId: run?.runId };
   const appliedStep = integrationStepText(run?.integrationStep);
-  Object.assign(live, { runs, run, runKey, target, source, graphs, selectedGraphs, cursorsOn, timeStep });
+  Object.assign(live, { runs, run, runKey, target, source, graphs, selectedGraphs, cursorsOn, timeStep, showEachTimeAxis });
   const channelKey = shownChannels(graphs, run?.channels).join("\n");
   const circuitRevision = file ? revisions[fileKey(file)] ?? null : null;
 
@@ -483,6 +486,7 @@ function WaveformWindow({ ui, adapter }) {
       const kept = stored.graphs.map((graph, index) => ({ id: index + 1, ...graph }));
       setGraphs(kept);
       setTimeStep(stored.timeStep);
+      setShowEachTimeAxis(stored.showEachTimeAxis);
       if (stored.view) {
         if (live.run) live.view = keepView(stored.view, stored.full, live.full);
         else [live.view, live.full] = [[...stored.view], [...stored.full]];
@@ -512,7 +516,8 @@ function WaveformWindow({ ui, adapter }) {
     live.saveTimer = null;
     viewState.current.save({
       graphs: live.selectedGraphs.map(({ signals, settings }) => ({ signals, settings })),
-      view: live.view, full: live.full, timeStep: live.timeStep, cursorsOn: live.cursorsOn, cursor: live.cursor,
+      view: live.view, full: live.full, timeStep: live.timeStep, showEachTimeAxis: live.showEachTimeAxis,
+      cursorsOn: live.cursorsOn, cursor: live.cursor,
     });
   }
 
@@ -531,7 +536,7 @@ function WaveformWindow({ ui, adapter }) {
     // The first render has nothing of the user's to save.
     if (viewSaved.current) saveView();
     viewSaved.current = true;
-  }, [selectedGraphs, timeStep, cursorsOn]);
+  }, [selectedGraphs, timeStep, showEachTimeAxis, cursorsOn]);
 
   // A progress report that stops coming (its circuit screen closed) expires.
   useEffect(() => {
@@ -956,7 +961,9 @@ function WaveformWindow({ ui, adapter }) {
   const readoutRows = readout?.channels.map(series => {
     const value = number => formatValue(number, series.unit);
     return {
-      signal: series.name, a: value(series.from.value), b: value(series.to.value), delta: value(series.delta),
+      signal: series.name,
+      colors: new Set(graphs.flatMap(graph => graph.signals.filter(signal => signal.name === series.name).map(signal => signal.color))),
+      a: value(series.from.value), b: value(series.to.value), delta: value(series.delta),
       average: value(series.average), rms: value(series.rms), minimum: value(series.minimum), maximum: value(series.maximum),
     };
   }) ?? [];
@@ -997,6 +1004,7 @@ function WaveformWindow({ ui, adapter }) {
         <ui.Button variant="destructive" title="이 실행의 폴더를 지웁니다." onClick={deleteRun}>삭제</ui.Button>
       </>}
       <span style={{ flex: 1 }} />
+      <ui.Button aria-pressed={showEachTimeAxis} onClick={() => setShowEachTimeAxis(shown => !shown)}>각 그래프에 X축 표시</ui.Button>
       <ui.Button aria-pressed={cursorsOn} onClick={toggleCursors}>{cursorsOn ? "커서 끄기" : "커서"}</ui.Button>
       <ui.Button onClick={() => fullView(performance.now())}>전체 보기</ui.Button>
       <ui.Button disabled title="수식으로 새 신호를 만드는 기능은 후속 단계에서 제공합니다.">수식 신호</ui.Button>
@@ -1013,7 +1021,7 @@ function WaveformWindow({ ui, adapter }) {
           <div style={styles.head}>
             <h3 style={styles.title}>{`그래프 ${index + 1}`}</h3>
             {graph.signals.map(signal => <span key={signal.name} style={styles.chip} data-signal={signal.name}>
-              <span aria-hidden="true" style={{ ...styles.swatch, background: colorOf(run, signal.name) }} />
+              <span aria-hidden="true" style={{ ...styles.swatch, background: signal.color }} />
               <span>{signal.name}</span>
               <ui.Button size="sm" variant="ghost" title={`${AXIS_NAME[signal.axis === "left" ? "right" : "left"]} 축으로 옮기기`}
                 aria-label={`${signal.name} ${AXIS_NAME[signal.axis === "left" ? "right" : "left"]} 축으로 옮기기`}
@@ -1030,6 +1038,7 @@ function WaveformWindow({ ui, adapter }) {
           </div>
           <div style={styles.plot}>
             <canvas ref={canvasRef(graph.id)} style={styles.canvas} tabIndex={0}
+              data-time-axis={showsTimeAxis(index, graphs.length, showEachTimeAxis) ? "" : undefined}
               aria-label={`그래프 ${index + 1}: ${graph.signals.map(signal => signal.name).join(", ") || "신호 없음"}`} />
           </div>
         </div>;
@@ -1050,7 +1059,8 @@ function WaveformWindow({ ui, adapter }) {
           <tbody>{readoutRows.map(row => <tr key={row.signal}>
             {READOUT.map(([key]) => (key === "signal"
               ? <th key={key} scope="row" style={styles.th}><span style={styles.inline}>
-                <span aria-hidden="true" style={{ ...styles.swatch, background: colorOf(run, row.signal) }} />{row.signal}</span></th>
+                {[...row.colors].map(color => <span key={color} aria-hidden="true" style={{ ...styles.swatch, background: color }} />)}
+                {row.signal}</span></th>
               : <td key={key} style={styles.td}>{row[key]}</td>))}
           </tr>)}</tbody>
         </table>
