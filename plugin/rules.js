@@ -78,13 +78,27 @@ export function selectionBox(start, end) {
   };
 }
 
-/** Select symbols and orthogonal wire centerlines that touch the marquee. */
+/** Select symbols and drawn wire centerlines that touch the marquee. */
 export function selectInBox(layout, box) {
   const touches = bounds => box.min.every((min, axis) => min <= bounds.max[axis] && bounds.min[axis] <= box.max[axis]);
   return {
     parts: layout.symbols.filter(symbol => touches(symbol.bounds)).map(symbol => symbol.id),
-    wires: layout.segments.filter(wire => touches(selectionBox(wire.from, wire.to))),
+    wires: layout.segments.filter(wire => wireShape(wire, layout.jumps).some(({ line, arc }) =>
+      line ? touches(selectionBox(...line)) : arcTouchesBox(arc, box))),
   };
+}
+
+function arcTouchesBox({ center: [x, y], radius }, { min, max }) {
+  // Clip the box to the upper half-plane. It touches the arc if the circle's radius
+  // lies between the minimum and maximum distances from the center to the clipped box.
+  if (min[1] > y) return false;
+  const top = min[1] - y;
+  const bottom = Math.min(max[1] - y, 0);
+  const left = min[0] - x;
+  const right = max[0] - x;
+  const nearest = Math.hypot(clamp(0, left, right), bottom);
+  const farthest = Math.hypot(Math.max(Math.abs(left), Math.abs(right)), top);
+  return nearest <= radius && radius <= farthest;
 }
 
 export function deleteSelection({ parts, wires }) {
@@ -193,6 +207,13 @@ export function wireSource(layout, { pin }, at, zoom = 1) {
   return drawnWireAt(layout, at, zoom);
 }
 
+/** Resolve a press or hover to a branch for selection, and to a net for drawing. */
+export function wireSelectionAt(layout, at, zoom = 1) {
+  const source = drawnWireAt(layout, at, zoom);
+  const wire = source?.branchTie ? undefined : layout.segments[source?.segment];
+  return { wire, source };
+}
+
 /**
  * What a wire from `source` would join if released at `at`: the closest terminal within half a
  * grid, else the drawn wire nearest to the pointer within reach (`zoom` is screen pixels per scene
@@ -218,17 +239,24 @@ export function wireTarget(layout, at, source, zoom = 1) {
 
 function drawnWireAt(layout, at, zoom) {
   const reach = Math.max(WIRE_HIT, WIRE_HIT_PX / zoom);
+  const tie = 1 / zoom;
   const near = new Map();
   layout.segments.forEach((wire, segment) => {
     const { distance, point } = nearestOnWire(wire, layout.jumps, at);
+    if (distance > reach) return;
     const known = near.get(wire.netId);
-    if (distance <= reach && (!known || distance < known.distance)) {
-      near.set(wire.netId, { key: `wire ${segment}`, segment, terminal: wire.terminals[0], netId: wire.netId, at: point, distance });
+    if (!known || distance < known.distance) {
+      near.set(wire.netId, {
+        key: `wire ${segment}`, segment, terminal: wire.terminals[0], netId: wire.netId, at: point, distance,
+        branchTie: known !== undefined && known.distance - distance <= tie,
+      });
+    } else if (distance - known.distance <= tie) {
+      known.branchTie = true;
     }
   });
   const [first, second] = [...near.values()].sort((a, b) => a.distance - b.distance);
   if (!first) return null;
-  if (second && second.distance - first.distance <= 1 / zoom) {
+  if (second && second.distance - first.distance <= tie) {
     const nets = [first.netId, second.netId].sort();
     return { key: `ambiguous ${nets}`, ambiguous: true, nets, at: [at[0], at[1]] };
   }

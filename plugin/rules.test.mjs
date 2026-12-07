@@ -17,7 +17,7 @@ import {
   arrayText, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming, deleteSelection, diskChange, editorNotices, errorNotice, failureText,
   inheritedClockText, initialClock, integrationStepText, isDirty, isDiskDirty, nearestPair, pasteClipboard, renameOps,
   renameProblem, renamedIds, runBlockReason, samplingPositions, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice,
-  sumParameterOps, undoRenamed, wireStyle, SNAP_DISTANCE, ambiguousText, checkConnection, connectOp, wireHint, wirePath, wireShape, wireSource, wireTarget,
+  sumParameterOps, undoRenamed, wireStyle, SNAP_DISTANCE, ambiguousText, checkConnection, connectOp, wireHint, wirePath, wireSelectionAt, wireShape, wireSource, wireTarget,
   DEFAULT_VIEW, PANEL_SHORTCUTS, VIEW_KEY, libraryGroups, panelShortcut, toggleAllGroups, toggleGroup, viewSession, viewSettings, viewStore,
 } from "./rules.js";
 
@@ -991,27 +991,55 @@ test("crossing ambiguity spans one screen pixel at every zoom", async () => {
   assert.deepEqual(outcomes, [0.25, 1, 2, 4].map(zoom => ({ zoom, inside: ["a", "b"], outside: "a" })));
 });
 
-// The editor uses the same hit for selecting a wire and pulling a branch out of it.
-function crossingSelection(layout, at) {
-  const source = wireSource(layout, {}, at, 2);
-  const wire = layout.segments[source?.segment];
-  return { parts: [], wires: wire ? [wire] : [] };
-}
-
 test("Delete after clicking the crossing hop cuts only the visible horizontal wire", async () => {
   const sheet = await crossingSheet();
-  const selected = crossingSelection(sheet.layout, [Math.sqrt(28), -6]);
-  const next = await apply(sheet, deleteSelection(selected));
+  const { wire } = wireSelectionAt(sheet.layout, [Math.sqrt(28), -6], 2);
+  const next = await apply(sheet, deleteSelection({ parts: [], wires: [wire] }));
   assert.deepEqual(next.document.nets, { b: ["top.n", "bottom.p"] });
 });
 
 test("a drag refused at the top of the crossing hop leaves no wire to delete", async () => {
   const sheet = await crossingSheet();
-  const at = [0, -8];
-  assert.equal(wireSource(sheet.layout, {}, at, 2).ambiguous, true);
-  const selected = crossingSelection(sheet.layout, at);
-  assert.deepEqual(selected, { parts: [], wires: [] });
-  assert.deepEqual(deleteSelection(selected), []);
+  const { source, wire } = wireSelectionAt(sheet.layout, [0, -8], 2);
+  assert.equal(source.ambiguous, true);
+  assert.equal(wire, undefined);
+});
+
+test("a T-junction tie refuses branch selection but still connects its net", async () => {
+  const sheet = await apply(await rc(), [{ op: "add", type: "resistor", grid: [9, 6] }]);
+  const at = [128, 96];
+  const { source, wire } = wireSelectionAt(sheet.layout, at, 2);
+  assert.equal(wire, undefined);
+  assert.equal(source.netId, "ground");
+  for (const [x, from, to] of [[124, [0, 96], at], [132, at, [256, 96]]]) {
+    const { wire: branch } = wireSelectionAt(sheet.layout, [x, 96], 2);
+    assert.deepEqual([branch.from, branch.to], [from, to]);
+  }
+  const pin = wireSource(sheet.layout, { pin: "R2.p" });
+  const target = wireTarget(sheet.layout, at, pin, 2);
+  assert.equal(target.netId, "ground");
+  for (const op of [connectOp(source, pin), connectOp(pin, target)]) {
+    const joined = await apply(sheet, [op]);
+    assert.equal(joined.layout.pins["R2.p"].netId, "ground");
+  }
+});
+
+test("a marquee at a crossing deletes only branches whose drawn shapes touch it", async () => {
+  const sheet = await crossingSheet();
+  const cases = [
+    [[7, 8], [-2, -1], ["b"], ["a"]],
+    [[7, 8], [2, -1], [], ["a", "b"]],
+    [[6, -5.5], [5, -6.5], ["a"], ["b"]],
+    [[4, -3], [3, -4], [], ["a", "b"]],
+  ];
+  const observed = [];
+  for (const [start, end] of cases) {
+    const selected = selectInBox(sheet.layout, selectionBox(start, end));
+    const ops = deleteSelection(selected);
+    const next = ops.length ? await apply(sheet, ops) : sheet;
+    observed.push([selected.wires.map(wire => wire.netId), Object.keys(next.document.nets).sort()]);
+  }
+  assert.deepEqual(observed, cases.map(([, , selected, remaining]) => [selected, remaining]));
 });
 
 test("a refused connection is shown with the core's reason before release and refused again on release", async () => {

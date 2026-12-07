@@ -104,7 +104,7 @@ const boxProps = ({ min, max }, pad = 0) => ({
 
 export function Schematic({
   layout, view, zoom, svgRef, selectedIds, pendingPin, hoverSegment, selectedWires, showGrid, marquee, preview, ghost, suggestion, wiring, verdict, joined,
-  onSymbolDown, onPinDown, onSegmentEnter, onSegmentDown, onBackgroundDown, onPointerMove, onPointerUp, onPointerCancel,
+  onSymbolDown, onPinDown, onSegmentDown, onBackgroundDown, onPointerMove, onPointerUp, onPointerCancel,
   onPointerStart, onClick,
 }) {
   const labels = React.useRef(null);
@@ -179,7 +179,7 @@ export function Schematic({
     <g fill="none" stroke="transparent" strokeWidth={12}>
       {layout.segments.map((segment, index) => <path key={index} data-segment={index} data-terminals={segment.terminals.join(" ")} data-net={segment.netId}
         data-selected={selectedWires.has(segment) || undefined} d={wirePath(segment, layout.jumps)}
-        pointerEvents="stroke" style={{ cursor: "pointer" }} onPointerEnter={() => onSegmentEnter(index)}
+        pointerEvents="stroke" style={{ cursor: "pointer" }}
         onPointerDown={onSegmentDown} />)}
     </g>
     <g fill="transparent">

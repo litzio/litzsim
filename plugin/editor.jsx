@@ -9,7 +9,7 @@ import {
   DEFAULT_VIEW, EMPTY_SELECTION, PANEL_SHORTCUTS, arrayText, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming, deleteSelection, diskChange, editorNotices, errorNotice,
   ambiguousText, checkConnection, connectOp, failureText, inheritedClockText, initialClock, integrationStepText, isDiskDirty, libraryGroups, nearestPair, ownsEditingKeys,
   panelShortcut, pasteClipboard, renameOps, renameProblem, renamedIds, runBlockReason, samplingPositions, selectInBox, selectedSegmentIndex,
-  selectionBox, sourcePreviewRequest, startNotice, sumParameterOps, toggleAllGroups, toggleGroup, undoRenamed, viewSession, wireHint, wireSource, wireTarget,
+  selectionBox, sourcePreviewRequest, startNotice, sumParameterOps, toggleAllGroups, toggleGroup, undoRenamed, viewSession, wireHint, wireSelectionAt, wireSource, wireTarget,
 } from "./rules.js";
 import { SourcePreview } from "./source-preview.jsx";
 import { Waveform } from "./waveform.jsx";
@@ -92,6 +92,7 @@ const gridOf = ([x, y]) => [Math.round(x / GRID), Math.round(y / GRID)];
 const sheetOf = response => ({ document: response.document, revision: response.layout.revision, layout: response.layout });
 const additive = event => event.button === 0 && (event.shiftKey || event.ctrlKey);
 const toggle = (items, item) => items.includes(item) ? items.filter(value => value !== item) : [...items, item];
+const branchTieNotice = "도선 가지를 구분할 수 없습니다. 선택할 가지에서 조금 옆을 누르세요.";
 
 function intersects(a, b) {
   return a.min[0] < b.max[0] && b.min[0] < a.max[0] && a.min[1] < b.max[1] && b.min[1] < a.max[1];
@@ -1194,8 +1195,7 @@ export function Editor({ ui, adapter }) {
     event.stopPropagation();
     scrollRef.current.focus({ preventScroll: true });
     const at = sceneFromClient(event.clientX, event.clientY);
-    const source = at && wireSource(sheet.layout, {}, at, zoom);
-    const wire = sheet.layout.segments[source?.segment];
+    const { source, wire } = at ? wireSelectionAt(sheet.layout, at, zoom) : {};
     const add = additive(event);
     if (add) {
       if (wire) setSelected(current => ({ ...current, wires: toggle(current.wires, wire) }));
@@ -1204,9 +1204,10 @@ export function Editor({ ui, adapter }) {
     }
     clearWire();
     setSuggestion(null);
-    setHoverSegment(source?.segment ?? null);
+    setHoverSegment(wire ? source.segment : null);
     // A click selects the wire; dragging past a few pixels pulls a new wire out of its net.
     if (source && event.button === 0 && !add) beginWire(source, event);
+    else if (source?.branchTie) setError(branchTieNotice);
   }
 
   function onBackgroundDown(event) {
@@ -1266,9 +1267,13 @@ export function Editor({ ui, adapter }) {
       setSelected(selectInBox(sheet.layout, box));
       return;
     }
-    if (event.target.dataset?.segment === undefined && !drag.current) setHoverSegment(null);
     const dragged = drag.current;
-    if (!dragged || !at) return;
+    if (!dragged) {
+      const hit = at && event.target.dataset?.segment !== undefined && wireSelectionAt(sheet.layout, at, zoom);
+      setHoverSegment(hit?.wire ? hit.source.segment : null);
+      return;
+    }
+    if (!at) return;
     const [dx, dy] = [0, 1].map(axis => Math.round((at[axis] - dragged.start[axis]) / GRID) * GRID);
     if (!dragged.moved && Math.hypot(at[0] - dragged.start[0], at[1] - dragged.start[1]) < 4) return;
     dragged.moved = true;
@@ -1307,6 +1312,7 @@ export function Editor({ ui, adapter }) {
         showWire();
       } else {
         clearWire();
+        if (drawn.source.branchTie) setError(branchTieNotice);
       }
       return;
     }
@@ -1681,9 +1687,7 @@ export function Editor({ ui, adapter }) {
                   preview={preview} ghost={ghost} suggestion={suggestion}
                   wiring={wiring?.mode === "press" ? null : wiring} verdict={aimedCheck && (aimedCheck.ok ? "ok" : "refused")} joined={aimedCheck?.ok ? aimedCheck : null}
                   onSegmentDown={onSegmentDown}
-                  onSymbolDown={onSymbolDown} onPinDown={onPinDown} onSegmentEnter={index => {
-                    if (!drag.current && !area.current && !pan.current && !drawing.current) setHoverSegment(index);
-                  }}
+                  onSymbolDown={onSymbolDown} onPinDown={onPinDown}
                   onBackgroundDown={onBackgroundDown} onPointerStart={onPointerStart}
                   onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerCancel}
                   onClick={onSchematicClick} />
