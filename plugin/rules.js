@@ -114,6 +114,100 @@ export function nearestPair(layout, partId, [dx, dy] = [0, 0]) {
   return best;
 }
 
+// Drawing a wire (docs/design-rules.md, 배선 그리기). The screen only finds what is under
+// the pointer; the core's `connect` decides whether and how the two nets join.
+export const SNAP_DISTANCE = GRID / 2;
+/** Half the width of the transparent wire hit stroke in schematic.jsx. */
+export const WIRE_HIT = 6;
+/** A wire stays reachable when zoomed out: never less than this many screen pixels. */
+export const WIRE_HIT_PX = 5;
+
+const clampTo = ({ from, to }, axis, value) =>
+  Math.min(Math.max(from[axis], to[axis]), Math.max(Math.min(from[axis], to[axis]), value));
+
+/** The grid point of an orthogonal wire nearest to `at`, for showing where the wire was grabbed. */
+function pointOnWire(wire, at) {
+  return [0, 1].map(axis => clampTo(wire, axis, Math.round(at[axis] / GRID) * GRID));
+}
+
+/** Where a wire starts when it is pulled out of an existing wire at `at`. */
+export function wireSource(layout, { pin, segment }, at) {
+  if (pin !== undefined) {
+    const { netId, at: point } = layout.pins[pin];
+    return { pin, terminal: pin, netId, at: point };
+  }
+  const wire = layout.segments[segment];
+  return { segment, terminal: wire.terminals[0], netId: wire.netId, at: pointOnWire(wire, at) };
+}
+
+/**
+ * What a wire from `source` would join if released at `at`: the closest terminal within half
+ * a grid, else the wire under the pointer (`zoom` is screen pixels per scene unit). Terminals of the
+ * source's own net are skipped, since joining them changes nothing. A wire target names one of its
+ * `terminals`; both belong to its net.
+ */
+export function wireTarget(layout, at, source, zoom = 1) {
+  const reach = Math.max(WIRE_HIT, WIRE_HIT_PX / zoom);
+  const ownNet = netId => source.netId !== null && netId === source.netId;
+  let best = null;
+  for (const [id, pin] of Object.entries(layout.pins)) {
+    if (id === source.pin || ownNet(pin.netId)) continue;
+    const distance = Math.hypot(at[0] - pin.at[0], at[1] - pin.at[1]);
+    if (distance <= SNAP_DISTANCE && (!best || distance < best.distance || (distance === best.distance && id < best.pin))) {
+      best = { pin: id, terminal: id, netId: pin.netId, at: pin.at, distance };
+    }
+  }
+  if (best) return best;
+  layout.segments.forEach((wire, segment) => {
+    if (ownNet(wire.netId)) return;
+    const closest = [0, 1].map(axis => clampTo(wire, axis, at[axis]));
+    const distance = Math.hypot(at[0] - closest[0], at[1] - closest[1]);
+    if (distance <= reach && (!best || distance < best.distance)) {
+      best = { segment, terminal: wire.terminals[0], netId: wire.netId, at: pointOnWire(wire, at), distance };
+    }
+  });
+  return best;
+}
+
+/** The one edit a finished wire sends; the source net keeps its name, as with two clicked terminals. */
+export function connectOp(source, target) {
+  return { op: "connect", a: source.terminal, b: target.terminal };
+}
+
+/**
+ * Ask the core about a connection before the wire is released. `apply` sends the ops against
+ * the shown document and throws the core failure; its result is never kept except for showing
+ * how the core would draw the joined net (`wires`, `junctions`): its branch point can differ from
+ * where the wire is released.
+ */
+export async function checkConnection(apply, op) {
+  try {
+    const { receipt, layout } = await apply([op]);
+    const net = layout.pins[op.a].netId;
+    return {
+      ok: true,
+      shortedSources: receipt.shortedSources,
+      wires: layout.segments.filter(wire => wire.netId === net).map(({ from, to }) => ({ from, to })),
+      junctions: layout.junctions.filter(junction => junction.netId === net).map(junction => junction.at),
+    };
+  } catch (failure) {
+    return { ok: false, message: failureText(failure) };
+  }
+}
+
+const wireEndName = end => end.pin ?? `${end.netId} 배선`;
+
+/** Status-bar text while a wire is drawn; `check` is the core's answer for the current target. */
+export function wireHint({ source, target, mode }, check) {
+  const from = wireEndName(source);
+  if (!target) return `${from}에서 이을 단자나 배선을 ${mode === "click" ? "누르세요" : "향해 끌어 놓으세요"} · Esc 취소`;
+  const pair = `${from} ↔ ${wireEndName(target)}`;
+  if (!check) return `${pair} · 연결 확인 중`;
+  if (!check.ok) return `연결할 수 없음 · ${check.message}`;
+  const shorted = check.shortedSources.length ? ` · ${check.shortedSources.join(", ")} 단락 확인` : "";
+  return `${mode === "click" ? "누르면" : "놓으면"} ${pair} 연결${shorted}`;
+}
+
 /** The core request for a typed part name; none when it names the part as it is. The core checks the name. */
 export function renameOps(id, text) {
   const newId = text.trim();

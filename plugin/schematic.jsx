@@ -117,7 +117,7 @@ const boxProps = ({ min, max }, pad = 0) => ({
 });
 
 export function Schematic({
-  layout, view, zoom, svgRef, selectedIds, pendingPin, hoverSegment, selectedWires, showGrid, marquee, preview, ghost, suggestion,
+  layout, view, zoom, svgRef, selectedIds, pendingPin, hoverSegment, selectedWires, showGrid, marquee, preview, ghost, suggestion, wiring, verdict, joined,
   onSymbolDown, onPinDown, onSegmentEnter, onSegmentDown, onBackgroundDown, onPointerMove, onPointerUp, onPointerCancel,
   onPointerStart, onClick,
 }) {
@@ -137,6 +137,12 @@ export function Schematic({
   ]));
   const sorted = [...layout.jumps].sort((a, b) => a.at[0] - b.at[0]);
   const hovered = layout.segments[hoverSegment];
+  // A wire being drawn shows the net it would join; the core's verdict colors it before release.
+  // Once the core accepts, the band shows the joined net as the core will draw it, branch points included.
+  const aimed = wiring?.target;
+  const aimInk = verdict === "refused" ? WARNING : ACCENT;
+  const aimedWires = joined ? joined.wires.map(({ from, to }) => `M${from[0]} ${from[1]}L${to[0]} ${to[1]}`)
+    : aimed && aimed.netId !== null ? layout.segments.filter(segment => segment.netId === aimed.netId).map(segment => wirePath(segment, sorted)) : [];
   return <svg ref={svgRef} role="group" aria-label="회로도" data-revision={layout.revision}
     viewBox={`${view.x} ${view.y} ${view.width} ${view.height}`} width={view.width * zoom} height={view.height * zoom}
     style={{ display: "block", background: PAPER, touchAction: "none", userSelect: "none" }}
@@ -157,6 +163,8 @@ export function Schematic({
     {layout.symbols.filter(symbol => selectedIds.includes(symbol.id)).map(symbol =>
       <rect key={symbol.id} {...boxProps(symbol.bounds, 6)} fill="var(--id-color-surface-selected)" fillOpacity={0.5}
         stroke={ACCENT} strokeWidth={1.5} strokeDasharray="4 3" pointerEvents="none" />)}
+    {aimedWires.map((d, index) => <path key={index} d={d} data-aimed={joined ? "joined" : "current"}
+      stroke={aimInk} strokeWidth={8} strokeOpacity={0.45} fill="none" strokeLinecap="round" pointerEvents="none" />)}
 
     <g stroke={INK} strokeWidth={LINE} strokeLinecap="square" strokeLinejoin="miter" fill="none" pointerEvents="none">
       {layout.segments.map((segment, index) => <path key={index} d={wirePath(segment, sorted)}
@@ -223,6 +231,13 @@ export function Schematic({
         strokeWidth={2} strokeDasharray="5 4" />
       <circle cx={suggestion.from[0]} cy={suggestion.from[1]} r={7} strokeWidth={2} />
       <circle cx={suggestion.to[0]} cy={suggestion.to[1]} r={7} strokeWidth={2} />
+    </g>}
+    {wiring && <g pointerEvents="none" stroke={aimInk} fill="none" strokeWidth={2} data-wiring={verdict ?? (aimed ? "checking" : "free")}>
+      <line x1={wiring.source.at[0]} y1={wiring.source.at[1]} x2={wiring.end[0]} y2={wiring.end[1]} strokeDasharray="5 4" />
+      <circle cx={wiring.source.at[0]} cy={wiring.source.at[1]} r={4} fill={ACCENT} stroke="none" />
+      {aimed && <circle cx={aimed.at[0]} cy={aimed.at[1]} r={9} fill={aimInk} fillOpacity={0.2} />}
+      {joined?.junctions.map(([x, y], index) => <circle key={index} cx={x} cy={y} r={5} fill={ACCENT} stroke="none" data-joined-junction="" />)}
+      {verdict === "refused" && <path d={`M${aimed.at[0] - 5} ${aimed.at[1] - 5}l10 10m0 -10l-10 10`} />}
     </g>}
     {marquee && <rect {...boxProps(marquee)} data-marquee="" fill={ACCENT} fillOpacity={0.08}
       stroke={ACCENT} strokeWidth={1.5} strokeDasharray="4 3" pointerEvents="none" />}

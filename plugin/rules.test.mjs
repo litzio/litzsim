@@ -17,7 +17,7 @@ import {
   arrayText, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming, deleteSelection, diskChange, editorNotices, errorNotice, failureText,
   inheritedClockText, initialClock, integrationStepText, isDirty, isDiskDirty, nearestPair, pasteClipboard, renameOps,
   renameProblem, renamedIds, runBlockReason, samplingPositions, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice,
-  sumParameterOps, undoRenamed, wireStyle,
+  sumParameterOps, undoRenamed, wireStyle, SNAP_DISTANCE, checkConnection, connectOp, wireHint, wireSource, wireTarget,
   DEFAULT_VIEW, PANEL_SHORTCUTS, VIEW_KEY, libraryGroups, panelShortcut, toggleAllGroups, toggleGroup, viewSession, viewSettings, viewStore,
 } from "./rules.js";
 
@@ -804,6 +804,110 @@ test("the core reports a shorted voltage source before the screen keeps the conn
   assert.deepEqual((await connect("V1.p", "V1.n")).receipt.shortedSources, ["V1"]);
   assert.deepEqual((await connect("R1.p", "C1.p")).receipt.shortedSources, []);
   assert.deepEqual((await connect("C1.n", "GND.ref")).receipt.shortedSources, []);
+});
+
+/** The editor's pre-release question: the shown document and one op, never kept. */
+const probe = sheet => async ops => {
+  const response = await send("apply", { document: sheet.document, expectedRevision: sheet.revision, ops });
+  if (!response.ok) throw response.error;
+  return response;
+};
+
+test("a wire released on an existing wire joins that wire's net with the core connect", async () => {
+  // R2 at [9,6] has free terminals R2.p (256,192) and R2.n (320,192).
+  const sheet = await apply(await rc(), [{ op: "add", type: "resistor", grid: [9, 6] }]);
+  const source = wireSource(sheet.layout, { pin: "R2.p" });
+  // Mid-wire of `output` (R1.n (160,32) → C1.p (256,32)), 3 units off its centerline and far from both terminals.
+  const target = wireTarget(sheet.layout, [205, 35], source);
+  const wire = sheet.layout.segments[target.segment];
+  assert.equal(target.pin, undefined);
+  assert.deepEqual([wire.netId, wire.from, wire.to], ["output", [160, 32], [256, 32]]);
+  assert.deepEqual(target.at, [192, 32]);
+  const op = connectOp(source, target);
+  assert.deepEqual(op, { op: "connect", a: "R2.p", b: wire.terminals[0] });
+  const check = await checkConnection(probe(sheet), op);
+  assert.deepEqual([check.ok, check.shortedSources], [true, []]);
+  assert.equal(wireHint({ source, target, mode: "drag" }, check), "놓으면 R2.p ↔ output 배선 연결");
+  const joined = await apply(sheet, [op]);
+  assert.equal(joined.layout.pins["R2.p"].netId, "output");
+  assert.deepEqual(joined.document.nets.output.toSorted(), ["C1.p", "R1.n", "R2.p", "VC.p"]);
+  // The core routes the new branch and draws its junction on the joined net, and the pre-release
+  // band shows exactly that drawing, though the branch point is not where the wire was released.
+  assert.ok(joined.layout.segments.some(segment => segment.netId === "output" && segment.terminals.includes("R2.p")));
+  assert.deepEqual(check.wires, joined.layout.segments.filter(wire => wire.netId === "output").map(({ from, to }) => ({ from, to })));
+  assert.deepEqual(check.junctions, joined.layout.junctions.filter(junction => junction.netId === "output").map(junction => junction.at));
+  assert.ok(check.junctions.length > 0);
+  assert.ok(check.junctions.every(([x, y]) => x !== target.at[0] || y !== target.at[1]));
+
+  // Pulled out of a wire: the `ground` wire grabbed at (300,97) starts at its grid point (288,96).
+  const index = joined.layout.segments.findIndex(segment => segment.netId === "ground" && segment.from[0] === 256 && segment.to[0] === 384);
+  const branch = wireSource(joined.layout, { segment: index }, [300, 97]);
+  assert.deepEqual([branch.at, branch.netId, branch.terminal], [[288, 96], "ground", "V1.n"]);
+  const end = wireTarget(joined.layout, [326, 186], branch);
+  assert.equal(end.pin, "R2.n");
+  const grounded = await apply(joined, [connectOp(branch, end)]);
+  assert.equal(grounded.layout.pins["R2.n"].netId, "ground");
+});
+
+test("a wire end snaps to the nearest terminal within half a grid, ahead of the wire under it", async () => {
+  const sheet = await apply(await rc(), [{ op: "add", type: "resistor", grid: [9, 6] }]);
+  const free = wireSource(sheet.layout, { pin: "R2.p" });
+  const aim = at => wireTarget(sheet.layout, at, free);
+  assert.equal(SNAP_DISTANCE, 16);
+  // R1.p sits at (96,32): 14.1 units away snaps, 17 units away does not.
+  assert.equal(aim([106, 42]).pin, "R1.p");
+  assert.equal(aim([108, 44]), null);
+  // Between R1.p (96,32) and R1.n (160,32) the closer terminal wins; the midpoint is out of reach of both.
+  assert.equal(aim([110, 32]).pin, "R1.p");
+  assert.equal(aim([146, 32]).pin, "R1.n");
+  assert.equal(aim([128, 32]), null);
+  // On the `input` wire next to R1.p, the terminal is preferred over the wire.
+  assert.equal(aim([86, 32]).pin, "R1.p");
+  assert.equal(aim([48, 32]).netId, "input");
+  assert.equal(aim([48, 32]).pin, undefined);
+  // 10 units off the wire is out of reach at 100%, but within 5 screen pixels at 40%.
+  assert.equal(aim([48, 42]), null);
+  assert.equal(wireTarget(sheet.layout, [48, 42], free, 0.4).netId, "input");
+  assert.equal(wireTarget(sheet.layout, [48, 46], free, 0.4), null);
+  // A wire end ignores its own terminal and its own net: joining them changes nothing.
+  assert.equal(aim([256, 192]), null);
+  const input = wireSource(sheet.layout, { pin: "V1.p" });
+  assert.equal(wireTarget(sheet.layout, [96, 32], input), null);
+  assert.equal(wireTarget(sheet.layout, [48, 32], input), null);
+  assert.equal(wireTarget(sheet.layout, [160, 40], input).pin, "R1.n");
+});
+
+test("a refused connection is shown with the core's reason before release and refused again on release", async () => {
+  const opened = await call("inspect", { file: `${root}examples/control-signals.litzsim` });
+  // R1 at [14,4] has electrical terminals R1.p (416,128) and R1.n (480,128).
+  const sheet = await apply(opened, [{ op: "add", type: "resistor", grid: [14, 4] }]);
+  const source = wireSource(sheet.layout, { pin: "R1.p" });
+  // The `difference2` signal wire runs from SUM2.out (352,64) to GAIN1.in (448,64).
+  const target = wireTarget(sheet.layout, [400, 66], source);
+  assert.deepEqual([target.netId, target.terminal], ["difference2", "SUM2.out"]);
+  const op = connectOp(source, target);
+  const check = await checkConnection(probe(sheet), op);
+  assert.equal(check.ok, false);
+  assert.match(check.message, /Cannot connect signal and electrical terminals/);
+  assert.equal(wireHint({ source, target, mode: "drag" }, check), `연결할 수 없음 · ${check.message}`);
+  // Releasing sends the same edit; the core refuses it with the same diagnostic and the sheet is kept.
+  const released = await send("apply", { document: sheet.document, expectedRevision: sheet.revision, ops: [op] });
+  assert.equal(released.ok, false);
+  assert.equal(failureText(released.error), check.message);
+
+  // A signal output onto another driven signal wire: the core's other rule, read the same way.
+  const constant = wireSource(sheet.layout, { pin: "CONST1.out" });
+  const driven = wireTarget(sheet.layout, [400, 64], constant);
+  const twoOutputs = await checkConnection(probe(sheet), connectOp(constant, driven));
+  assert.match(twoOutputs.message, /Signal net has multiple outputs/);
+
+  // An accepted connection that shorts a voltage source says so before release.
+  const circuit = await apply(await rc(), []);
+  const positive = wireSource(circuit.layout, { pin: "V1.p" });
+  const ground = wireTarget(circuit.layout, [192, 97], positive);
+  const shorted = await checkConnection(probe(circuit), connectOp(positive, ground));
+  assert.deepEqual([shorted.ok, shorted.shortedSources], [true, ["V1"]]);
+  assert.equal(wireHint({ source: positive, target: ground, mode: "click" }, shorted), "누르면 V1.p ↔ ground 배선 연결 · V1 단락 확인");
 });
 
 test("the name field sends one rename, follows the new ID and shows why the core refused a name", async () => {
