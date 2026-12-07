@@ -1,5 +1,17 @@
 # LitzSim 문서
 
+## 사용 안내
+
+- [화면에서 회로 편집하기](guide/editor.md)
+- [화면에서 파형 보기](guide/waveform.md)
+- [CLI로 회로 편집·해석하기](guide/cli.md)
+- [제어 신호와 제어 블록](guide/control.md)
+- [디지털 PWM](guide/digital-pwm.md)
+- [백그라운드 실행과 파형 조회](guide/runs.md)
+- [LitzSim 파일 형식](guide/file-format.md)
+
+## 설계와 검증
+
 | 문서 | 성격 | 여기서 답하는 질문 |
 | --- | --- | --- |
 | [이슈 작성 규칙](contributing/issues.md) | 기여 절차 | 이슈를 어떤 정보로 등록하고 검사하는가? |
