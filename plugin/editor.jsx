@@ -12,6 +12,8 @@ import {
   selectionBox, sourcePreviewRequest, startNotice, sumParameterOps, toggleAllGroups, toggleGroup, undoRenamed, viewSession, wireHint, wireSelectionAt, wireSource, wireTarget,
 } from "./rules.js";
 import { SourcePreview } from "./source-preview.jsx";
+import { TransferFunctionPanel } from "./transfer-function-panel.jsx";
+import { COEFFICIENT_KEYS, transferParameterOps } from "./transfer-function.js";
 
 // The editor owns only screen state: selection, drag previews, hover, the
 // folded library groups, the hidden panels and the undo snapshots it hands back to the core. Every
@@ -276,7 +278,7 @@ function ArrayField({ ui, id, name, value, disabled, commit }) {
   </label>;
 }
 
-function Properties({ ui, sheet, selectedId, busy, selectPart, edit, rename, editLabelText, editSumParameter, editArrayParameter, adapter, onHide }) {
+function Properties({ ui, sheet, selectedId, busy, selectPart, edit, rename, editLabelText, editSumParameter, editArrayParameter, editTransferFunction, adapter, onHide }) {
   const hideLabel = `속성 패널 숨기기 (${PANEL_SHORTCUTS.properties})`;
   const head = title => <div style={styles.panelHead}>
     <h3 style={{ margin: 0, minWidth: 0, overflowWrap: "anywhere" }}>{title}</h3>
@@ -338,10 +340,15 @@ function Properties({ ui, sheet, selectedId, busy, selectPart, edit, rename, edi
   const labelCount = sheet.layout.labelCounts?.[selectedId];
   const clock = clockProperty(part, symbol, sheet.layout.inheritedClocks?.[selectedId]);
   const arrays = symbol?.arrays ?? [];
+  const transfer = part.type === "transferFunction";
+  const arrayField = name => <ArrayField key={`${selectedId}:${name}`} ui={ui} id={selectedId} name={name}
+    value={part.parameters[name]} disabled={busy} commit={editArrayParameter} />;
   const parameters = Object.entries(part.parameters).filter(([name]) => name !== clock?.key && !arrays.includes(name));
   const choices = Object.fromEntries(symbol?.choices ?? []);
   return <>
     {head(partLabel(part.type))}
+    {transfer && <TransferFunctionPanel key={selectedId} ui={ui} parameters={part.parameters} disabled={busy}
+      commit={next => editTransferFunction(selectedId, next)} arrayFields={COEFFICIENT_KEYS.map(arrayField)} />}
     <div style={styles.group}>
       {part.type === "label" ? <>
         <NameField key={selectedId} ui={ui} id={selectedId} labelText={part.parameters.text}
@@ -353,8 +360,7 @@ function Properties({ ui, sheet, selectedId, busy, selectPart, edit, rename, edi
     </div>
     {part.type !== "label" && parameters.length + arrays.length > 0 && <div style={styles.group}>
       <h4 style={{ margin: 0 }}>값</h4>
-      {arrays.map(name => <ArrayField key={`${selectedId}:${name}`} ui={ui} id={selectedId} name={name}
-        value={part.parameters[name]} disabled={busy} commit={editArrayParameter} />)}
+      {arrays.filter(name => !transfer || !COEFFICIENT_KEYS.includes(name)).map(arrayField)}
       {part.type === "sum" ? <SumProperties key={selectedId} ui={ui} id={selectedId}
         parameters={part.parameters} disabled={busy} commit={editSumParameter} />
         : parameters.map(([name, value]) => name === "waveform" && part.type === "carrier"
@@ -750,10 +756,19 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   function editArrayParameter(id, key, text) {
+    return editArrays(() => [{ op: "setParameter", id, key, value: text }]);
+  }
+
+  function editTransferFunction(id, next) {
+    return editArrays(() => transferParameterOps(id, latest.current.sheet.document.parts[id].parameters, next));
+  }
+
+  function editArrays(operations) {
     return perform(async () => {
       try {
-        const next = await applyNow([{ op: "setParameter", id, key, value: text }]);
-        return { problem: null, notices: next.notices.map(notice => notice.message) };
+        const ops = operations();
+        const next = ops.length ? await applyNow(ops) : null;
+        return { problem: null, notices: next?.notices.map(notice => notice.message) ?? [] };
       } catch (failure) {
         return { problem: failure.message, notices: [] };
       }
@@ -1766,7 +1781,7 @@ export function Editor({ ui, adapter, fileOpen }) {
             <Properties ui={ui} sheet={sheet} selectedId={selectedId} busy={busy} edit={edit} rename={rename}
               onHide={() => togglePanel("properties")}
               selectPart={id => setSelected({ ...EMPTY_SELECTION, parts: [id] })}
-              editSumParameter={editSumParameter} editArrayParameter={editArrayParameter}
+              editSumParameter={editSumParameter} editArrayParameter={editArrayParameter} editTransferFunction={editTransferFunction}
               editLabelText={editLabelText} adapter={adapter} />
           </aside>}
         </div>
