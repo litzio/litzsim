@@ -6,17 +6,18 @@ import {
 import { Schematic, sheetView, contentBounds } from "./schematic.jsx";
 import { PartTile } from "./part-tile.jsx";
 import {
-  DEFAULT_VIEW, EMPTY_SELECTION, PANEL_SHORTCUTS, arrayText, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming, deleteSelection, diskChange, editorNotices, errorNotice,
-  ambiguousText, checkConnection, connectOp, failureText, inheritedClockText, initialClock, integrationStepText, isDiskDirty, libraryGroups, nearestPair, ownsEditingKeys,
-  panelShortcut, pasteClipboard, renameOps, renameProblem, renamedIds, runBlockReason, samplingPositions, selectInBox, selectedSegmentIndex,
+  DEFAULT_VIEW, EMPTY_SELECTION, PANEL_SHORTCUTS, ambiguousText, arrayText, checkConnection, circuitSignal, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming, connectOp, deleteSelection, diskChange, editorNotices, errorNotice,
+  failureText, fileName, fileOpenRequest, inheritedClockText, initialClock, integrationStepText, isDiskDirty, libraryGroups, nearestPair, ownsEditingKeys,
+  panelShortcut, pasteClipboard, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runSignal, sameFile, samplingPositions, selectInBox, selectedSegmentIndex,
   selectionBox, sourcePreviewRequest, startNotice, sumParameterOps, toggleAllGroups, toggleGroup, undoRenamed, viewSession, wireHint, wireSelectionAt, wireSource, wireTarget,
 } from "./rules.js";
 import { SourcePreview } from "./source-preview.jsx";
-import { Waveform } from "./waveform.jsx";
 
 // The editor owns only screen state: selection, drag previews, hover, the
 // folded library groups, the hidden panels and the undo snapshots it hands back to the core. Every
 // circuit change is one core `apply`; every drawing is the core `layout`.
+// Waveforms are a separate Litzio screen: this one tells it which run finished and
+// which revision the circuit has now (see `resultPublisher` and the signals in rules.js).
 const GRID = 32;
 const POLL_MS = 250;
 const DISK_POLL_MS = 2000;
@@ -24,20 +25,13 @@ const OPEN_HEARTBEAT_MS = 10_000;
 const ZOOM = { min: 0.25, max: 4, fitMax: 1.25, step: 1.25, margin: 48 };
 const ACTIVE = ["running", "stopping"];
 const BY_KEY = Object.fromEntries(Object.values(PARTS).map(part => [part.key, part]));
-const TABS = [["circuit", "회로"], ["wave", "파형"]];
 
 const border = "var(--border-width) solid var(--id-color-border)";
 const styles = {
   body: { display: "flex", flexDirection: "column", flex: 1, minHeight: 0, gap: "var(--space-2)" },
-  // Litzio offers plugins one screen, so the circuit and waveform tabs live inside it.
-  // Both stay mounted in one grid cell; the hidden one keeps its layout and scroll.
-  tabs: { display: "flex", flex: "none", height: "calc(var(--layout-document-tab-height) + var(--border-width))", borderBottom: border },
-  tab: { display: "flex", alignItems: "center", padding: "0 var(--space-3)", border: "none", background: "transparent", color: "var(--id-color-text-muted)", font: "inherit", fontSize: "var(--font-size-sm)", fontWeight: "var(--font-weight-medium)", cursor: "pointer" },
-  tabSelected: { color: "var(--id-color-text)", fontWeight: "var(--font-weight-semibold)", boxShadow: "inset 0 calc(-1 * var(--size-current-marker)) var(--id-color-interaction)" },
-  stack: { flex: 1, minHeight: 0, display: "grid", gridTemplate: "minmax(0, 1fr) / minmax(0, 1fr)" },
-  pane: { gridArea: "1 / 1", minWidth: 0 },
-  hidden: { visibility: "hidden" },
-  frame: { display: "flex", flex: 1, minHeight: 0, border, borderRadius: "var(--id-radius-md)", overflow: "hidden", background: "var(--id-color-surface)" },
+  // Beside the waveform screen the editor can be narrower than its panels: the drawing keeps
+  // a usable width and the frame scrolls sideways instead of squeezing it to nothing.
+  frame: { display: "flex", flex: 1, minHeight: 0, border, borderRadius: "var(--id-radius-md)", overflowX: "auto", overflowY: "hidden", background: "var(--id-color-surface)" },
   rail: { width: "var(--layout-activity-bar-width-icons)", flex: "none", display: "flex", flexDirection: "column", alignItems: "center", gap: "var(--space-1)", padding: "var(--space-2) 0", borderRight: border, background: "var(--id-color-surface-subtle)" },
   library: { width: "var(--layout-sidebar-width-narrow)", flex: "none", overflow: "auto", borderRight: border, padding: "var(--space-3)", display: "flex", flexDirection: "column", gap: "var(--space-2)" },
   canvas: { flex: 1, minWidth: 0, overflow: "auto", background: "var(--id-color-canvas)", outline: "none" },
@@ -58,7 +52,7 @@ const styles = {
   field: { display: "flex", flexDirection: "column", gap: "var(--space-1)", fontSize: "var(--font-size-sm)" },
   fact: { display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "var(--space-2)", fontSize: "var(--font-size-sm)" },
   hint: { position: "absolute", zIndex: 1 },
-  stage: { position: "relative", flex: 1, minWidth: 0, display: "flex" },
+  stage: { position: "relative", flex: 1, minWidth: "var(--layout-sidebar-width)", display: "flex" },
   quickInsert: {
     position: "absolute", zIndex: 3, boxSizing: "border-box", display: "flex", flexDirection: "column",
     gap: "var(--space-2)", padding: "var(--space-2)", overflow: "auto", border,
@@ -410,7 +404,7 @@ function Properties({ ui, sheet, selectedId, busy, selectPart, edit, rename, edi
   </>;
 }
 
-export function Editor({ ui, adapter }) {
+export function Editor({ ui, adapter, fileOpen }) {
   const { useState, useRef, useEffect, useLayoutEffect } = React;
   const [sheet, setSheet] = useState(null);
   // The disk baseline advances when the screen adopts or the user acknowledges a version.
@@ -440,6 +434,8 @@ export function Editor({ ui, adapter }) {
   const [quickInsert, setQuickInsert] = useState(null);
   const retryCreation = useRef(null);
   const [run, setRun] = useState(null);
+  const latestRun = useRef(null);
+  latestRun.current = run;
   // The last refused edit, stop or status failure, and the shown run's start warning:
   // cards of the window notification center (see `editorNotices`).
   const [error, setErrorNotice] = useState(null);
@@ -451,9 +447,6 @@ export function Editor({ ui, adapter }) {
   const [canvasSize, setCanvasSize] = useState([0, 0]);
   const [, setAnchorTick] = useState(0);
   const [panning, setPanning] = useState(false);
-  // Tabs only switch what is shown: the circuit, its undo history and the waveform
-  // window's graphs, axes and cursors all stay as they were.
-  const [tab, setTab] = useState("circuit");
   const svgRef = useRef(null);
   const anchor = useRef(null);
   const geometry = useRef(null);
@@ -483,6 +476,12 @@ export function Editor({ ui, adapter }) {
   const frame = useRef(null);
   const groups = useRef({});
   const symbolClick = useRef({ down: null, first: null });
+  // The circuit file of the run being polled (the editor can show another circuit by
+  // then), the run already published as a result and the `fileOpen` request already handled.
+  const runFile = useRef(null);
+  const results = useRef(null);
+  results.current ??= resultPublisher(adapter);
+  const handledOpen = useRef(null);
 
   // The remembered view arrives once and only rearranges a screen the user has not started
   // working in (see `viewSession`). Storage failures leave the defaults.
@@ -998,6 +997,7 @@ export function Editor({ ui, adapter }) {
       if (!(await refreshDisk())) return;
       const { sheet: current, storage: { file } } = latest.current;
       const started = await adapter.call("start", { file, document: current.document, expectedRevision: current.revision });
+      runFile.current = file;
       setStart(startNotice(started.runId, current.layout.labelWarnings));
       setRun(started);
     });
@@ -1051,6 +1051,63 @@ export function Editor({ ui, adapter }) {
     return () => { live = false; };
   }, [aimedKey]);
   const aimedCheck = aimedKey && wireCheck?.key === aimedKey ? wireCheck : null;
+
+  // Every polled state of the run goes to the waveform screen; a completed run is also
+  // remembered once as the last result for a waveform screen opened later.
+  useEffect(() => {
+    results.current.report(runFile.current, run);
+  }, [run]);
+
+  // The waveform screen marks a result as older than the circuit by the working revision.
+  const revision = sheet?.revision;
+  useEffect(() => {
+    postSignal(adapter.channel, circuitSignal(file, revision));
+  }, [file, revision]);
+
+  // A waveform screen that opens later asks for the state it missed.
+  useEffect(() => {
+    if (typeof adapter.channel?.subscribe !== "function") return undefined;
+    let unsubscribe;
+    try {
+      unsubscribe = adapter.channel.subscribe(message => {
+        if (readSignal(message)?.type !== "hello") return;
+        const { sheet: current, storage: { file: openFile } } = latest.current;
+        postSignal(adapter.channel, circuitSignal(openFile, current?.revision));
+        const active = runSignal(runFile.current, latestRun.current);
+        if (active?.type === "progress") postSignal(adapter.channel, active);
+        results.current.replay();
+      });
+    } catch {
+      return undefined;
+    }
+    return () => { try { unsubscribe?.(); } catch { /* the Host already dropped the subscription */ } };
+  }, [adapter]);
+
+  // A file chosen in Litzio (explorer double-click or its file action menu). A circuit
+  // that is already open keeps its working copy; a waveform file goes to the waveform screen.
+  const openRequest = fileOpen?.request;
+  useEffect(() => {
+    const request = fileOpenRequest(fileOpen, handledOpen.current);
+    if (!request) return;
+    handledOpen.current = fileOpen.request;
+    if (request.kind === "waveform") {
+      results.current.publish({ waveFile: request.path });
+      showWaveform();
+      return;
+    }
+    perform(async () => {
+      if (sameFile(latest.current.storage.file, request.path)) return;
+      if (!(await discardChanges("다른 회로를 열까요?"))) return;
+      await showCircuit(request.path, await adapter.call("inspect", { file: request.path }));
+    });
+  }, [openRequest]);
+
+  /** Show the waveform screen beside this one; if it is already open, Litzio activates it where it is. */
+  function showWaveform() {
+    Promise.resolve().then(() => adapter.openScreen()).then(opened => {
+      if (opened === false) setError("파형 화면을 열 수 없습니다. Litzio가 SDK 0.34.0 이상을 포함하는지 확인하세요.");
+    }, failure => setError(failureText(failure)));
+  }
 
   function sceneFromClient(x, y) {
     const svg = svgRef.current;
@@ -1543,7 +1600,6 @@ export function Editor({ ui, adapter }) {
   const wire = selectedCount === 1 ? selected.wires[0] : undefined;
   const selectedWires = new Set(selected.wires);
   const runReason = runBlockReason({ running, hasParts });
-  const fileName = file.split(/[\\/]/).at(-1);
   // `start` answers before the first progress report; times arrive with `status`.
   const timed = Boolean(run && Number.isFinite(run.simulatedTime) && run.stopTime > 0);
   const progress = timed ? Math.min(1, run.simulatedTime / run.stopTime) : 0;
@@ -1575,14 +1631,6 @@ export function Editor({ ui, adapter }) {
             : selection ? `${selectionName} 선택 · ${ROTATE_SHORTCUT} 회전 · F 좌우 반전 · Shift+F 상하 반전 · Delete 삭제 · 끌어서 이동`
               : "빈 곳 끌기 영역 선택 · 가운데 버튼 또는 Space+끌기 이동 · R 저항 · Ctrl+' 격자 보기 · Ctrl+Z 되돌리기";
 
-  function onTabKey(event) {
-    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-    event.preventDefault();
-    const next = tab === "circuit" ? "wave" : "circuit";
-    setTab(next);
-    document.getElementById(`litzsim-tab-${next}`)?.focus();
-  }
-
   const menu = [
     { id: "rotate", label: `회전 (${ROTATE_SHORTCUT})`, icon: null, visible: Boolean(selection), disabled: busy, run: () => edit([{ op: "rotate", id: selectedId }]) },
     { id: "mirror-h", label: "좌우 반전 (F)", icon: null, visible: Boolean(selection), disabled: busy, run: () => edit([{ op: "mirror", id: selectedId, axis: "horizontal" }]) },
@@ -1593,9 +1641,9 @@ export function Editor({ ui, adapter }) {
 
   const markActivity = () => reportActivity.current?.();
   return <ui.ScreenLayout fillHeight
-    details={`${fileName}${dirty ? " · 저장하지 않은 변경" : ""}`}
+    details={`${fileName(file)}${dirty ? " · 저장하지 않은 변경" : ""}`}
     status={runStatus}
-    actions={tab === "circuit" && <div onFocus={markActivity} onPointerDown={markActivity} onKeyDown={markActivity}
+    actions={<div onFocus={markActivity} onPointerDown={markActivity} onKeyDown={markActivity}
       style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "var(--space-3)", minWidth: 0 }}>
       {circuitActions}
       <ui.Button disabled={busy || Boolean(pendingDisk)} onClick={save}>저장</ui.Button>
@@ -1603,6 +1651,8 @@ export function Editor({ ui, adapter }) {
       <ui.Button variant="default" disabled={busy || Boolean(pendingDisk) || Boolean(runReason)} title={runReason?.detail}
         aria-describedby={runReason ? "litzsim-run-reason" : undefined} onClick={startRun}>실행</ui.Button>
       <ui.Button disabled={!running || run.state === "stopping"} onClick={stopRun}>중지</ui.Button>
+      <ui.Button title="파형 화면을 옆에 엽니다. 실행이 끝나면 그 화면이 새 결과로 바뀝니다. 탭 메뉴에서 새 창으로 옮길 수 있습니다."
+        data-open-waveform="" onClick={showWaveform}>파형</ui.Button>
     </div>}>
     <ui.Notifications items={editorNotices(error, run, start)} />
     {diskProblem && <ui.Notice tone="error">{diskProblem}</ui.Notice>}
@@ -1618,20 +1668,7 @@ export function Editor({ ui, adapter }) {
         })}>내 변경 유지</ui.Button>
       </div>
     </ui.Notice>}
-    <div role="tablist" aria-label="LitzSim 보기" style={styles.tabs} onFocus={markActivity} onPointerDown={markActivity}
-      onKeyDown={event => { markActivity(); onTabKey(event); }}>
-      {TABS.map(([id, text]) => {
-        const selected = tab === id;
-        return <button key={id} id={`litzsim-tab-${id}`} type="button" role="tab" aria-selected={selected}
-          aria-controls={`litzsim-panel-${id}`} tabIndex={selected ? 0 : -1}
-          title={id === "wave" ? "이 회로 폴더의 완료된 실행 파형을 봅니다." : undefined}
-          style={{ ...styles.tab, ...(selected ? styles.tabSelected : null) }}
-          onClick={() => setTab(id)}>{text}</button>;
-      })}
-    </div>
-    <div ref={screenRoot} style={styles.stack}>
-      <section id="litzsim-panel-circuit" role="tabpanel" aria-label="LitzSim 회로 편집기"
-        style={{ ...styles.body, ...styles.pane, ...(tab === "circuit" ? null : styles.hidden) }}
+    <section ref={screenRoot} aria-label="LitzSim 회로 편집기" style={styles.body}
         onKeyDown={onKeyDown} onKeyUp={onKeyUp} onPaste={onPaste}>
         <div style={styles.frame}>
           <nav aria-label="부품 분류" style={styles.rail}>
@@ -1696,7 +1733,7 @@ export function Editor({ ui, adapter }) {
                 </div>}
               </div>
             </div>} />
-            {tab === "circuit" && quickInsert && <div role="dialog" aria-label="빠른 소자 삽입" style={{
+            {quickInsert && <div role="dialog" aria-label="빠른 소자 삽입" style={{
               ...styles.quickInsert, width: quickWidth, maxHeight: quickHeight,
               left: Math.max(0, Math.min(quickInsert.x, canvasSize[0] - quickWidth)),
               top: Math.max(0, Math.min(quickInsert.y, canvasSize[1] - quickHeight)),
@@ -1743,12 +1780,6 @@ export function Editor({ ui, adapter }) {
             {runReason && <span id="litzsim-run-reason" style={{ overflowWrap: "anywhere" }}>{runReason.detail}</span>}
           </span>
         </footer>
-      </section>
-      <div id="litzsim-panel-wave" role="tabpanel" aria-labelledby="litzsim-tab-wave"
-        style={{ ...styles.pane, display: "flex", flexDirection: "column", ...(tab === "wave" ? null : styles.hidden) }}>
-        <Waveform ui={ui} adapter={adapter} file={file} revision={sheet.revision}
-          completedRun={run?.state === "completed" ? run.runId : null} active={tab === "wave"} />
-      </div>
-    </div>
+    </section>
   </ui.ScreenLayout>;
 }

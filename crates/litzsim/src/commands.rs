@@ -264,6 +264,7 @@ struct Request<'a> {
     expected_disk_revision: Option<&'a str>,
     directory: Option<PathBuf>,
     run_id: Option<&'a str>,
+    wave_file: Option<PathBuf>,
     audit: Option<bool>,
     channels: Option<Vec<String>>,
     #[serde(rename = "from_s")]
@@ -312,12 +313,21 @@ pub fn serve_request<'a>(runs: &'a mut Runs, line: &str) -> Reply<'a> {
     Reply::Json(response.unwrap_or_else(|error| json!({ "ok": false, "error": error })))
 }
 
+/// `waveFile` names a waveform file; otherwise `runId` names a completed run.
+fn wave_source(runs: &Runs, request: &Request<'_>) -> Result<PathBuf, Value> {
+    match (&request.wave_file, request.run_id) {
+        (Some(_), Some(_)) => Err(request_error("Give either waveFile or runId")),
+        (Some(file), None) if file.is_file() => Ok(file.clone()),
+        (Some(_), None) => Err(runs::io_error("Waveform file not found")),
+        (None, id) => runs.directory(required(id, "runId")?, request.directory.as_deref()),
+    }
+}
+
 fn wave_view<'a>(
     runs: &'a mut Runs,
     request: Request<'_>,
 ) -> Result<litzsim_core::waves::View<'a>, Value> {
-    let id = required(request.run_id, "runId")?;
-    let path = runs.directory(id, request.directory.as_deref())?;
+    let path = wave_source(runs, &request)?;
     runs.wave(
         path,
         &required(request.channels, "channels")?,
@@ -331,8 +341,7 @@ fn measure_view<'a>(
     runs: &'a mut Runs,
     request: Request<'_>,
 ) -> Result<litzsim_core::waves::Measurement<'a>, Value> {
-    let id = required(request.run_id, "runId")?;
-    let path = runs.directory(id, request.directory.as_deref())?;
+    let path = wave_source(runs, &request)?;
     runs.measure(
         path,
         &required(request.channels, "channels")?,
@@ -479,6 +488,7 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
             (None, Some(directory)) => runs::list(&directory, None),
             _ => Err(request_error("runs requires either file or directory")),
         },
+        "waveInfo" => runs::wave_info(&required(request.wave_file, "waveFile")?),
         "status" | "stop" | "pin" | "unpin" | "delete" => {
             let id = required(request.run_id, "runId")?;
             let path = runs.directory(id, request.directory.as_deref())?;
