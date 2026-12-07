@@ -8,7 +8,7 @@
 
 Windows 11 Pro(빌드 26200), MSYS2 UCRT64 Release, Qt 6.10.1 Widgets `offscreen`, 1600×900 논리 픽셀, DPR 1, 96 DPI, 기본 밝은 색상과 Pretendard Variable을 사용했다. 세 화면 모두 탐색기를 펼치고 해당 예제 탭만 연 상태다. 소자와 네트의 선택을 비운 상태에서 Qt 위젯을 원본 크기로 캡처했다.
 
-재현은 README의 Release 빌드를 사용한다. [기존 PFC 캡처 방식](https://github.com/litzio/litzsim/blob/archive/qt-cpp-mvp-2026-11-26/tests/pfc-studio.cpp#L16-L37)과 같이 `litzstudio`에 링크한 임시 실행 파일에서 예제별로 `Studio(examplesDir)` → `open(path)` → `resize(1600, 900)` → `show()` → `QApplication::processEvents()`를 호출했다. `scene()->itemsBoundingRect()`에 사방 50 씬 단위 여백을 두고 `fitInView(..., Qt::KeepAspectRatio)`와 `centerOn(bounds.center())`를 적용한 뒤 이벤트를 처리하고 `studio.grab().save(...)`로 저장했다. 실행 환경은 `QT_QPA_PLATFORM=offscreen`, `QT_SCALE_FACTOR=1`, `QT_FONT_DPI=96`이다. 전체 맞춤 배율은 RC 2.311×, 벅 1.376×, PFC 0.877×다.
+재현은 [README의 Release 빌드](https://github.com/litzio/litzsim/blob/archive/qt-cpp-mvp-2026-11-26/README.md)를 사용한다. [기존 PFC 캡처 방식](https://github.com/litzio/litzsim/blob/archive/qt-cpp-mvp-2026-11-26/tests/pfc-studio.cpp#L16-L37)과 같이 `litzstudio`에 링크한 임시 실행 파일에서 예제별로 `Studio(examplesDir)` → `open(path)` → `resize(1600, 900)` → `show()` → `QApplication::processEvents()`를 호출했다. `scene()->itemsBoundingRect()`에 사방 50 씬 단위 여백을 두고 `fitInView(..., Qt::KeepAspectRatio)`와 `centerOn(bounds.center())`를 적용한 뒤 이벤트를 처리하고 `studio.grab().save(...)`로 저장했다. 실행 환경은 `QT_QPA_PLATFORM=offscreen`, `QT_SCALE_FACTOR=1`, `QT_FONT_DPI=96`이다. 전체 맞춤 배율은 RC 2.311×, 벅 1.376×, PFC 0.877×다.
 
 ### RC
 

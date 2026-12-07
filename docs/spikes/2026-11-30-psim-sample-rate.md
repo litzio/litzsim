@@ -24,7 +24,7 @@ PSIM v9.0 가이드의 고정 ZOH는 시각 0에 동기하며, v12에는 주기 
 
 | main `c7f977f`의 동작 | 근거 |
 | --- | --- |
-| [#131](https://github.com/litzio/litzsim/issues/131)의 기본값은 해석 격자의 고정 태스크다. 비교기 구동 회로는 별도 경로에서 매 수락 스텝을 쓴다. 고정 태스크 시각은 `(n+phase)·T`, PWM 동기는 `(n+position)/f`다. | [control.rs:199–260](../../crates/litzsim-core/src/solver/control.rs#L199-L260), [README:230–242](../../README.md#L230-L242) |
+| [#131](https://github.com/litzio/litzsim/issues/131)의 기본값은 해석 격자의 고정 태스크다. 비교기 구동 회로는 별도 경로에서 매 수락 스텝을 쓴다. 고정 태스크 시각은 `(n+phase)·T`, PWM 동기는 `(n+position)/f`다. | [control.rs:199–260](../../crates/litzsim-core/src/solver/control.rs#L199-L260), [README:230–242](https://github.com/litzio/litzsim/blob/f255a2f3afe234a640fc2db9d435f552bc62a17a/README.md#L230-L242) |
 | 샘플러의 `task` 위치는 태스크 주기 기준이고 태스크의 계산 위상과 독립이다. 켜짐·꺼짐 중앙 SOC는 참조 PWM의 그 주기 듀티로 정한다. 센서는 왼쪽 해, 그 외 신호는 경계 전 유지값을 잡는다. | [control.rs:262–314](../../crates/litzsim-core/src/solver/control.rs#L262-L314), [control.rs:621–701](../../crates/litzsim-core/src/solver/control.rs#L621-L701) |
 | PI·적분기는 태스크 경로에서 첫 계산부터 태스크 주기, 비교기 경로에서 실제 스텝 길이와 시각 0의 0을 쓴다. 연산은 신호 의존 순서를 따른다. | [control.rs:705–755](../../crates/litzsim-core/src/solver/control.rs#L705-L755), [control.rs:781–819](../../crates/litzsim-core/src/solver/control.rs#L781-L819), [control.rs:865–910](../../crates/litzsim-core/src/solver/control.rs#L865-L910) |
 | `dutyPwm`의 출력은 신호선으로 NMOS 게이트에 연결된다. 주기 시작에 계산된 최신 듀티를 적용하며, 그 결과 같은 시각으로 정해진 SOC는 래치 뒤에 잡는다. | [library.rs:259–271](../../crates/litzsim-core/src/circuit/library.rs#L259-L271), [solver.rs:240–287](../../crates/litzsim-core/src/solver.rs#L240-L287), [solver.rs:589–642](../../crates/litzsim-core/src/solver.rs#L589-L642) |
