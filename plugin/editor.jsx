@@ -1,7 +1,7 @@
 import React from "react";
 import {
   CATEGORIES, CHOICES, DUTY_UPDATE_LABELS, PARTS, PARAMETERS, RECORDING_LABELS, ROTATE_SHORTCUT,
-  formatSI, libraryCategories, parseSI, partLabel, shortcutOf,
+  formatSI, libraryCategories, orderedParameters, parseSI, partLabel, shortcutOf, sinePeakFromInput, sineRmsFromPeak,
 } from "./parts.js";
 import { Schematic, sheetView, contentBounds } from "./schematic.jsx";
 import { PartTile } from "./part-tile.jsx";
@@ -110,17 +110,30 @@ function freeSpot(layout, near) {
   return near;
 }
 
-function NumberField({ ui, owner, name, text, unit, value, placeholder, disabled, onCommit, format = formatSI }) {
+function NumberField({ ui, owner, name, text, unit, value, placeholder, disabled, onCommit, format = formatSI,
+  toParameter = Number, invalidMessage = "숫자 또는 4.7k, 10u 같은 값을 입력하세요." }) {
   const shown = value === undefined ? "" : format(value);
   const [draft, setDraft] = React.useState(shown);
   const [invalid, setInvalid] = React.useState(false);
+  const sending = React.useRef(false);
   React.useEffect(() => { setDraft(shown); setInvalid(false); }, [owner, value]);
-  function commit() {
+  async function commit() {
+    if (disabled || sending.current) return;
     if (draft === shown) return setInvalid(false);
     const next = parseSI(draft);
-    if (!Number.isFinite(next)) return setInvalid(true);
+    const parameter = toParameter(next);
+    if (!Number.isFinite(parameter)) return setInvalid(true);
     setInvalid(false);
-    if (next !== value) onCommit(name, next);
+    if (next === value) {
+      setDraft(shown);
+      return;
+    }
+    sending.current = true;
+    try {
+      await onCommit(name, parameter);
+    } finally {
+      sending.current = false;
+    }
   }
   return <label style={styles.field}>
     <span>{text}{unit && ` (${unit})`}</span>
@@ -129,10 +142,10 @@ function NumberField({ ui, owner, name, text, unit, value, placeholder, disabled
       placeholder={placeholder} onChange={event => setDraft(event.target.value)} onBlur={commit}
       onKeyDown={event => {
         if (event.key === "Enter") { event.preventDefault(); commit(); }
-        if (event.key === "Escape") setDraft(shown);
+        if (event.key === "Escape") { setDraft(shown); setInvalid(false); }
       }} />
     {invalid && <span style={{ color: "var(--id-color-danger)", fontSize: "var(--font-size-xs)" }}>
-      숫자 또는 4.7k, 10u 같은 값을 입력하세요.</span>}
+      {invalidMessage}</span>}
   </label>;
 }
 
@@ -343,8 +356,17 @@ function Properties({ ui, sheet, selectedId, busy, selectPart, edit, rename, edi
   const transfer = part.type === "transferFunction";
   const arrayField = name => <ArrayField key={`${selectedId}:${name}`} ui={ui} id={selectedId} name={name}
     value={part.parameters[name]} disabled={busy} commit={editArrayParameter} />;
-  const parameters = Object.entries(part.parameters).filter(([name]) => name !== clock?.key && !arrays.includes(name));
+  const parameters = orderedParameters(part.type, part.parameters)
+    .filter(([name]) => name !== clock?.key && !arrays.includes(name));
   const choices = Object.fromEntries(symbol?.choices ?? []);
+  const setParameter = (key, value) => edit([{ op: "setParameter", id: selectedId, key, value }]);
+  const sineAmplitudeField = (isRms, peak) => <NumberField ui={ui} owner={selectedId}
+    name={isRms ? "amplitude_RMS" : "amplitude_V"}
+    text={isRms ? "실효값 (RMS)" : PARAMETERS.amplitude_V[0]} unit="V"
+    value={isRms ? sineRmsFromPeak(peak) : peak} disabled={busy}
+    toParameter={value => sinePeakFromInput(value, isRms)}
+    invalidMessage="0 이상의 유한한 전압을 입력하세요."
+    onCommit={(_, next) => next === peak ? undefined : setParameter("amplitude_V", next)} />;
   return <>
     {head(partLabel(part.type))}
     {transfer && <TransferFunctionPanel key={selectedId} ui={ui} parameters={part.parameters} disabled={busy}
@@ -363,8 +385,13 @@ function Properties({ ui, sheet, selectedId, busy, selectPart, edit, rename, edi
       {arrays.filter(name => !transfer || !COEFFICIENT_KEYS.includes(name)).map(arrayField)}
       {part.type === "sum" ? <SumProperties key={selectedId} ui={ui} id={selectedId}
         parameters={part.parameters} disabled={busy} commit={editSumParameter} />
-        : parameters.map(([name, value]) => name === "waveform" && part.type === "carrier"
-          ? <ui.Select key={name} label="파형" value={String(value)} disabled={busy}
+        : parameters.map(([name, value]) => part.type === "sine" && name === "amplitude_V"
+          ? <React.Fragment key={name}>
+            {sineAmplitudeField(false, value)}
+            {sineAmplitudeField(true, value)}
+          </React.Fragment>
+          : name === "waveform" && part.type === "carrier"
+          ? <ui.Select key={name} label={PARAMETERS.waveform[0]} value={String(value)} disabled={busy}
             options={[{ value: "0", label: "삼각파" }, { value: "1", label: "상승 톱니파" }]}
             onValueChange={next => edit([{ op: "setParameter", id: selectedId, key: name, value: Number(next) }])} />
           : choices[name] ? <ui.Select key={name} label={CHOICES[name]?.[0] ?? name} value={value} disabled={busy}
@@ -374,7 +401,7 @@ function Properties({ ui, sheet, selectedId, busy, selectPart, edit, rename, edi
             }} />
           : <NumberField key={name} ui={ui} owner={selectedId}
         name={name} text={(PARAMETERS[name] ?? [name])[0]} unit={(PARAMETERS[name] ?? [name, ""])[1]} value={value}
-        disabled={busy} onCommit={(key, next) => edit([{ op: "setParameter", id: selectedId, key, value: next }])} />)}
+        disabled={busy} onCommit={setParameter} />)}
     </div>}
     {clock && <div style={styles.group}>
       <ClockProperties key={selectedId} ui={ui} property={clock} id={selectedId}

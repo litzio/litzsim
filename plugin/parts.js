@@ -91,11 +91,14 @@ export const PARAMETERS = {
   initialCurrent_A: ["초기 전류", "A"],
   capacitance_F: ["커패시턴스", "F"],
   initialVoltage_V: ["초기 전압", "V"],
+  esr_ohm: ["ESR", "Ω"],
   voltage_V: ["전압", "V"],
-  amplitude_V: ["진폭", "V"],
+  internalResistance_ohm: ["내부 저항", "Ω"],
+  amplitude_V: ["진폭 (Peak)", "V"],
   frequency_Hz: ["주파수", "Hz"],
   phase_deg: ["초기 위상", "°"],
   duty: ["듀티비", ""],
+  waveform: ["파형", ""],
   amplitude_pp: ["피크 간 진폭", ""],
   offset: ["중심 오프셋", ""],
   phase: ["위상 (주기)", ""],
@@ -109,6 +112,10 @@ export const PARAMETERS = {
   finalValue: ["최종값", ""],
   min: ["하한", ""],
   max: ["상한", ""],
+  initialValue: ["초기값", ""],
+  initialIntegral: ["초기 적분값", ""],
+  kp: ["비례 이득 (Kp)", ""],
+  ki: ["적분 이득 (Ki)", ""],
   initiallyClosed: ["초기 닫힘 (0/1)", ""],
   switchTime_s: ["스위치 전환 시각", "s"],
   isrDelay_s: ["ISR 지연", "s"],
@@ -118,6 +125,44 @@ export const PARAMETERS = {
   denominator: ["분모 계수 (s 내림차순)", ""],
   initialState: ["초기 상태 (비우면 0)", ""],
 };
+
+const PARAMETER_ORDER = {
+  sine: ["amplitude_V", "frequency_Hz", "phase_deg", "internalResistance_ohm"],
+  dc: ["voltage_V", "internalResistance_ohm"],
+  capacitor: ["capacitance_F", "initialVoltage_V", "esr_ohm"],
+  inductor: ["inductance_H", "initialCurrent_A"],
+  step: ["before", "after", "stepTime_s"],
+  ramp: ["startTime_s", "slope_per_s", "finalValue"],
+  pwm: ["frequency_Hz", "duty"],
+  digitalPwm: ["frequency_Hz", "initialDuty", "socEvent", "isrDelay_s", "shadowLoad", "deadTime_s"],
+  carrier: ["waveform", "frequency_Hz", "amplitude_pp", "offset", "phase"],
+  pi: ["kp", "ki", "min", "max", "initialIntegral"],
+  limiter: ["min", "max"],
+  integrator: ["initialValue", "min", "max"],
+  timedSwitch: ["initiallyClosed", "switchTime_s"],
+  transferFunction: ["numerator", "denominator", "initialState"],
+};
+
+export function orderedParameters(type, parameters) {
+  const entries = new Map(Object.entries(parameters));
+  const order = Object.hasOwn(PARAMETER_ORDER, type) ? PARAMETER_ORDER[type] : [];
+  const ordered = [];
+  for (const key of order) {
+    if (!entries.has(key)) continue;
+    ordered.push([key, entries.get(key)]);
+    entries.delete(key);
+  }
+  return [...ordered, ...entries];
+}
+
+export function sineRmsFromPeak(peak) {
+  return peak / Math.SQRT2;
+}
+
+export function sinePeakFromInput(value, rms = false) {
+  const peak = rms ? value * Math.SQRT2 : value;
+  return value >= 0 && Number.isFinite(peak) ? peak : undefined;
+}
 
 /** Names for the text parameters whose allowed values the core lists in a symbol's `choices`. */
 export const CHOICES = {
