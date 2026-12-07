@@ -2568,3 +2568,324 @@ fn rejects_invalid_ramp_formula_before_creating_a_run() {
     );
     assert!(!folder.0.join("runs").exists());
 }
+
+#[test]
+fn variable_batches_preview_and_restore_through_file_commands() {
+    use std::fs;
+    let folder = TestDirectory::new("variable-batch");
+    let file = "source.litzsim";
+    let path = folder.0.join(file);
+    let mut source: Value =
+        serde_json::from_slice(include_bytes!("../../../examples/rc.litzsim")).unwrap();
+    source["variables"] = json!({"f_c":"1k", "twice":"f_c+f_c"});
+    source["parts"]["R1"]["parameters"]["resistance_ohm"] = json!("f_c");
+    source["parts"]["TF"] = json!({
+        "type":"transferFunction",
+        "parameters":{"expression":"twice/(s+f_c)", "initialState":[0.25]}
+    });
+    let original = serde_json::to_vec_pretty(&source).unwrap();
+    fs::write(&path, &original).unwrap();
+    fs::write(folder.0.join("previous.litzsim"), &original).unwrap();
+    let inspect = || folder.run(&["inspect", file, "--json"], true);
+    let before = inspect();
+    let before_rev = before["revision"].as_str().unwrap();
+    let assert_unchanged = || {
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert_eq!(inspect(), before);
+    };
+    let run_batch = |command: &str, ops: Value, ok: bool| {
+        fs::write(folder.0.join("ops.json"), ops.to_string()).unwrap();
+        folder.run(
+            &[command, file, "--expect", before_rev, "--ops", "ops.json"],
+            ok,
+        )
+    };
+
+    let schema = folder.run(&["apply", "--schema"], true)["schema"].to_string();
+    assert!(schema.contains("setVariable") && schema.contains("removeVariable"));
+    let drawing = folder.run(&["layout", file, "--json"], true);
+    for key in [
+        "revision",
+        "variables",
+        "resolvedParameters",
+        "transferFunctions",
+    ] {
+        assert_eq!(drawing[key], before[key], "{key}");
+    }
+    assert_eq!(
+        before["variables"]["f_c"],
+        json!({
+            "source":"1k", "value":1000.0,
+            "uses":["/parts/R1/parameters/resistance_ohm","/parts/TF/parameters/expression","/variables/twice"]
+        })
+    );
+    assert_eq!(
+        before["variables"]["twice"]["uses"],
+        json!(["/parts/TF/parameters/expression"])
+    );
+    assert_eq!(
+        before["resolvedParameters"]["TF"]["numerator"],
+        json!([2000.0])
+    );
+    assert_eq!(
+        before["transferFunctions"]["TF"]["source"]["expression"],
+        "twice/(s+f_c)"
+    );
+    assert_eq!(
+        before["transferFunctions"]["TF"]["syntax"]["expression"][1]["kind"],
+        "s"
+    );
+
+    let preview = run_batch(
+        "preview",
+        json!([
+            {"op":"setVariable", "name":"f_c", "value":"2k"},
+            {"op":"setParameter", "id":"TF", "key":"expression", "value":"2*twice/(s+f_c)"}
+        ]),
+        true,
+    );
+    assert_eq!(preview["revision"], before["revision"]);
+    assert_eq!(preview["variables"]["twice"]["value"], 4000.0);
+    assert_eq!(
+        preview["resolvedParameters"]["R1"]["resistance_ohm"],
+        2000.0
+    );
+    assert_eq!(
+        preview["transferFunctions"]["TF"]["numerator"],
+        json!([8000.0])
+    );
+    assert_eq!(
+        preview["transferFunctions"]["TF"]["denominator"],
+        json!([1.0, 2000.0])
+    );
+    assert_unchanged();
+    let cycle = run_batch(
+        "preview",
+        json!([
+            {"op":"setVariable", "name":"f_c", "value":"twice"}
+        ]),
+        false,
+    );
+    assert_eq!(cycle["error"]["reason"], "cycle");
+    assert_eq!(cycle["error"]["path"], "/variables/twice");
+    assert_eq!(cycle["error"]["chain"], json!(["f_c", "twice", "f_c"]));
+    assert_unchanged();
+
+    let in_use = run_batch(
+        "apply",
+        json!([
+            {"op":"removeVariable", "name":"f_c"}
+        ]),
+        false,
+    );
+    assert_eq!(in_use["error"]["operation"], 1);
+    assert_eq!(in_use["error"]["reason"], "inUse");
+    assert_eq!(in_use["error"]["uses"], before["variables"]["f_c"]["uses"]);
+    assert_unchanged();
+    let wrong_value = run_batch(
+        "apply",
+        json!([
+            {"op":"setParameter", "id":"C1", "key":"capacitance_F", "value":"-1u"},
+            {"op":"setParameter", "id":"C1", "key":"initialVoltage_V", "value":2}
+        ]),
+        false,
+    );
+    assert_eq!(wrong_value["error"]["operation"], 1);
+    assert_unchanged();
+
+    let edited = run_batch(
+        "apply",
+        json!([
+            {"op":"removeVariable", "name":"f_c"},
+            {"op":"setParameter", "id":"TF", "key":"denominator", "value":[1,"corner"]},
+            {"op":"setVariable", "name":"corner", "value":"2k"},
+            {"op":"setVariable", "name":"twice", "value":"2*corner"},
+            {"op":"setParameter", "id":"R1", "key":"resistance_ohm", "value":"corner"},
+            {"op":"setParameter", "id":"TF", "key":"numerator", "value":["twice"]}
+        ]),
+        true,
+    );
+    let after = inspect();
+    let after_rev = after["revision"].as_str().unwrap();
+    assert_eq!(edited["receipt"]["afterRevision"], after_rev);
+    assert_eq!(
+        edited["receipt"]["changedVariables"],
+        json!(["corner", "f_c", "twice"])
+    );
+    assert_eq!(edited["receipt"]["affectedParts"], json!(["R1", "TF"]));
+    assert_eq!(
+        after["variables"]["corner"]["uses"],
+        json!([
+            "/parts/R1/parameters/resistance_ohm",
+            "/parts/TF/parameters/denominator/1",
+            "/variables/twice"
+        ])
+    );
+    assert_eq!(
+        after["transferFunctions"]["TF"]["numerator"],
+        json!([4000.0])
+    );
+    assert_eq!(
+        after["transferFunctions"]["TF"]["source"]["numerator"],
+        json!(["twice"])
+    );
+    assert_eq!(
+        after["transferFunctions"]["TF"]["syntax"]["numerator"][0][0]["name"],
+        "twice"
+    );
+    assert_eq!(
+        after["transferFunctions"]["TF"]["syntax"]["denominator"][1][0]["name"],
+        "corner"
+    );
+    let saved = fs::read(&path).unwrap();
+    fs::write(folder.0.join("next.litzsim"), &saved).unwrap();
+    let redo = [
+        "redo",
+        file,
+        "--expect",
+        before_rev,
+        "--after",
+        after_rev,
+        "--next",
+        "next.litzsim",
+    ];
+    assert_eq!(
+        folder.run(&redo, false)["error"]["code"],
+        "revisionConflict"
+    );
+    assert_eq!(fs::read(&path).unwrap(), saved);
+
+    // A failed edit after a successful one leaves its snapshot usable for undo.
+    fs::write(
+        folder.0.join("ops.json"),
+        r#"[{"op":"removeVariable","name":"corner"}]"#,
+    )
+    .unwrap();
+    let failed = folder.run(
+        &["apply", file, "--expect", after_rev, "--ops", "ops.json"],
+        false,
+    );
+    assert_eq!(failed["error"]["reason"], "inUse");
+    assert_eq!(fs::read(&path).unwrap(), saved);
+    let undo = [
+        "undo",
+        file,
+        "--expect",
+        after_rev,
+        "--before",
+        before_rev,
+        "--previous",
+        "previous.litzsim",
+    ];
+    let undone = folder.run(&undo, true);
+    assert_eq!(undone["receipt"]["afterRevision"], before_rev);
+    assert_unchanged();
+    assert_eq!(
+        folder.run(&undo, false)["error"]["code"],
+        "revisionConflict"
+    );
+    assert_unchanged();
+    let redone = folder.run(&redo, true);
+    assert_eq!(redone["receipt"]["afterRevision"], after_rev);
+    assert_eq!(inspect(), after);
+    assert_eq!(fs::read(&path).unwrap(), saved);
+}
+
+#[test]
+fn serve_previews_candidate_and_redoes_post_edit_snapshot() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_litzsim"))
+        .arg("serve")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut request = |request: Value, ok: bool| -> Value {
+        writeln!(input, "{request}").unwrap();
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        let response: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(response["ok"], ok, "{request}: {response}");
+        response
+    };
+
+    let mut source: Value =
+        serde_json::from_slice(include_bytes!("../../../examples/rc.litzsim")).unwrap();
+    source["variables"] = json!({"gain":1000.0, "unused":" 1k "});
+    source["parts"]["R1"]["parameters"]["resistance_ohm"] = json!("gain");
+    let folder = TestDirectory::new("numeric-variable-round-trip");
+    let path = folder.0.join("source.litzsim");
+    let original = source.to_string();
+    assert!(original.contains(r#""gain":1000.0"#));
+    std::fs::write(&path, &original).unwrap();
+    let before = request(json!({"op":"inspect","file":path}), true);
+    // JSON.stringify emits integral numbers without the fractional part.
+    let mut source = before["document"].clone();
+    source["variables"]["gain"] = json!(1000);
+    let ops = json!([{"op":"setVariable", "name":"gain", "value":2000.0}]);
+    let preview = request(
+        json!({
+            "op":"preview", "document":source, "expectedRevision":before["revision"], "ops":ops
+        }),
+        true,
+    );
+    assert_eq!(preview["revision"], before["revision"]);
+    let round_tripped = request(json!({"op":"inspect","document":source}), true);
+    assert_eq!(round_tripped["revision"], before["revision"]);
+    assert_eq!(round_tripped["variables"]["unused"]["source"], " 1k ");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+    assert_eq!(
+        preview["resolvedParameters"]["R1"]["resistance_ohm"],
+        2000.0
+    );
+    let invalid = request(
+        json!({
+            "op":"preview", "document":source, "expectedRevision":before["revision"],
+            "ops":[{"op":"setParameter", "id":"R1", "key":"resistance_ohm", "value":"missing"}]
+        }),
+        false,
+    );
+    assert_eq!(invalid["error"]["reason"], "undefined");
+    assert_eq!(
+        invalid["error"]["path"],
+        "/parts/R1/parameters/resistance_ohm"
+    );
+
+    let after = request(
+        json!({
+            "op":"apply", "document":source, "expectedRevision":before["revision"], "ops":ops
+        }),
+        true,
+    );
+    let after_rev = &after["receipt"]["afterRevision"];
+    let mut edited = after["document"].clone();
+    edited["variables"]["gain"] = json!(2000);
+    let undone = request(
+        json!({
+            "op":"undo", "document":edited, "expectedAfter":after_rev,
+            "expectedBefore":before["revision"], "previous":source
+        }),
+        true,
+    );
+    assert_eq!(undone["document"], before["document"]);
+    let mut redo = json!({
+        "op":"redo", "document":undone["document"], "expectedAfter":after_rev,
+        "expectedBefore":before["revision"], "next":edited
+    });
+    let redone = request(redo.clone(), true);
+    assert_eq!(redone["document"], after["document"]);
+    assert_eq!(redone["layout"], after["layout"]);
+    redo["next"] = before["document"].clone();
+    assert_eq!(request(redo, false)["error"]["code"], "nextMismatch");
+    let stale = request(
+        json!({
+            "op":"preview", "document":after["document"], "expectedRevision":before["revision"], "ops":ops
+        }),
+        false,
+    );
+    assert_eq!(stale["error"]["code"], "revisionConflict");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+    drop(input);
+    assert!(child.wait().unwrap().success());
+}

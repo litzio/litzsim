@@ -328,3 +328,234 @@ fn rename_then_remove_branch_uses_the_current_formula_circuit_layout() {
     let saved: Value = serde_json::from_slice(&edited.document.to_bytes()).unwrap();
     assert_eq!(saved["parts"]["R1"]["parameters"]["resistance_ohm"], "1k");
 }
+
+#[test]
+fn batch_attributes_a_parameter_failure_to_its_own_edit() {
+    let document = Document::from_bytes(RC).unwrap();
+    let ops = serde_json::from_value::<Vec<circuit::Operation>>(json!([
+        {"op":"setParameter", "id":"C1", "key":"capacitance_F", "value":"-1u"},
+        {"op":"setParameter", "id":"C1", "key":"initialVoltage_V", "value":2}
+    ]))
+    .unwrap();
+    let error = circuit::apply(&document, &document.revision(), &ops).unwrap_err();
+    assert_eq!(
+        error.path.as_deref(),
+        Some("/parts/C1/parameters/capacitance_F")
+    );
+    assert_eq!(error.operation, Some(1));
+}
+
+#[test]
+fn batch_validates_variable_drafts_and_attributes_indirect_failures() {
+    let document = Document::from_bytes(RC).unwrap();
+    let apply = |document: &Document, ops: Value| {
+        let ops = serde_json::from_value::<Vec<circuit::Operation>>(ops).unwrap();
+        circuit::apply(document, &document.revision(), &ops)
+    };
+    let edited = apply(
+        &document,
+        json!([
+            {"op":"setVariable", "name":"cap", "value":"base + base/2"},
+            {"op":"setParameter", "id":"C1", "key":"capacitance_F", "value":"cap"},
+            {"op":"setVariable", "name":"base", "value":"unit"},
+            {"op":"setVariable", "name":"unit", "value":"2u"}
+        ]),
+    )
+    .unwrap()
+    .document;
+    assert_eq!(json!(edited.inspect())["variables"]["cap"]["value"], 3e-6);
+    assert_eq!(
+        json!(edited.inspect())["variables"]["base"]["uses"],
+        json!(["/variables/cap"])
+    );
+
+    let error = apply(
+        &edited,
+        json!([
+            {"op":"setVariable", "name":"unit", "value":"-2u"},
+            {"op":"setParameter", "id":"C1", "key":"initialVoltage_V", "value":2}
+        ]),
+    )
+    .unwrap_err();
+    assert_eq!(error.operation, Some(1));
+    assert_eq!(
+        error.path.as_deref(),
+        Some("/parts/C1/parameters/capacitance_F")
+    );
+    assert_eq!(error.reason, Some("domain"));
+
+    let changed = apply(
+        &edited,
+        json!([
+            {"op":"setVariable", "name":"unit", "value":"0.002m"}
+        ]),
+    )
+    .unwrap();
+    assert_ne!(
+        changed.receipt.after_revision,
+        changed.receipt.before_revision
+    );
+    assert_eq!(changed.receipt.changed_variables, ["unit"]);
+    assert_eq!(changed.receipt.affected_parts, ["C1"]);
+    assert!(changed.receipt.modified.is_empty());
+
+    for (draft, reason) in [
+        ("10kHz", "syntax"),
+        ("missing", "undefined"),
+        ("1/0", "nonFinite"),
+        ("cap", "cycle"),
+    ] {
+        let error = apply(
+            &edited,
+            json!([{"op":"setVariable", "name":"unit", "value":draft}]),
+        )
+        .unwrap_err();
+        assert_eq!(error.reason, Some(reason), "{error:?}");
+        assert_eq!(error.operation, Some(1));
+        if reason == "cycle" {
+            assert_eq!(error.chain.unwrap(), ["base", "unit", "cap", "base"]);
+        }
+    }
+    let error = apply(
+        &document,
+        json!([
+            {"op":"setParameter", "id":"R1", "key":"resistance_ohm", "value":"-1k"}
+        ]),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.path.as_deref(),
+        Some("/parts/R1/parameters/resistance_ohm")
+    );
+    assert_eq!(error.reason, Some("domain"));
+}
+
+#[test]
+fn transfer_edits_validate_the_complete_mode_and_keep_initial_state_diagnostics() {
+    let mut source = blank();
+    source["variables"] = json!({"order":1,"lead":1,"offset":"2k"});
+    source["parts"]["TF"] = json!({
+        "type":"transferFunction",
+        "parameters":{"expression":"1/(s^order+offset)", "initialState":[0.25]}
+    });
+    let document = read(&source).unwrap();
+    let apply = |document: &Document, ops: Value| {
+        let ops = serde_json::from_value::<Vec<circuit::Operation>>(ops).unwrap();
+        circuit::apply(document, &document.revision(), &ops)
+    };
+    let numerator =
+        json!({"op":"setParameter", "id":"TF", "key":"numerator", "value":["offset",1,1]});
+    let denominator =
+        json!({"op":"setParameter", "id":"TF", "key":"denominator", "value":["lead", 1, "offset"]});
+    for (operations, missing) in [
+        (json!([numerator]), "denominator"),
+        (json!([denominator]), "numerator"),
+    ] {
+        let incomplete = apply(&document, operations).unwrap_err();
+        assert_eq!(incomplete.operation, Some(1));
+        assert_eq!(
+            incomplete.path.unwrap(),
+            format!("/parts/TF/parameters/{missing}")
+        );
+    }
+
+    for (operations, index) in [
+        (json!([numerator, denominator]), 2),
+        (json!([denominator, numerator]), 1),
+    ] {
+        let edited = apply(&document, operations).unwrap();
+        assert_eq!(edited.receipt.notices[0].operation, index);
+        assert_eq!(
+            json!(edited.document.inspect())["resolvedParameters"]["TF"],
+            json!({"numerator":[2000.0,1.0,1.0],"denominator":[1.0,1.0,2000.0]})
+        );
+        let error = apply(
+            &edited.document,
+            json!([
+                {"op":"setVariable", "name":"lead", "value":0},
+                {"op":"setVariable", "name":"offset", "value":"3k"}
+            ]),
+        )
+        .unwrap_err();
+        assert_eq!(error.operation, Some(1));
+        assert_eq!(
+            error.path.as_deref(),
+            Some("/parts/TF/parameters/denominator")
+        );
+
+        let expression = apply(&edited.document, json!([
+            {"op":"setParameter", "id":"TF", "key":"expression", "value":"(2*offset)/(s+offset)"}
+        ])).unwrap().document;
+        assert_eq!(
+            json!(expression)["parts"]["TF"]["parameters"],
+            json!({"expression":"(2*offset)/(s+offset)"})
+        );
+    }
+
+    let explicit_state = json!({"op":"setParameter","id":"TF","key":"initialState","value":[1,2]});
+    let with_state = apply(&document, json!([explicit_state, numerator, denominator])).unwrap();
+    assert!(with_state.receipt.notices.is_empty());
+    assert_eq!(
+        json!(with_state.document.inspect())["resolvedParameters"]["TF"]["initialState"],
+        json!([1.0, 2.0])
+    );
+
+    let error = apply(
+        &document,
+        json!([
+            {"op":"setVariable", "name":"order", "value":2}
+        ]),
+    )
+    .unwrap_err();
+    assert_eq!(error.reason, Some("domain"));
+    assert_eq!(
+        error.path.as_deref(),
+        Some("/parts/TF/parameters/initialState")
+    );
+    assert_eq!(error.operation, Some(1));
+    assert_eq!(document, read(&source).unwrap());
+}
+
+#[test]
+fn branch_cut_uses_existing_geometry_while_transfer_mode_is_incomplete() {
+    let mut source: Value = serde_json::from_slice(RC).unwrap();
+    source["parts"]["TF"] =
+        json!({"type":"transferFunction","parameters":{"expression":"1/(s+1)"}});
+    source["layout"]["TF"] = json!({"x":50,"y":50});
+    let document = read(&source).unwrap();
+    let drawing = litzsim_core::layout::layout(&document).unwrap();
+    let segment = drawing
+        .segments
+        .iter()
+        .find(|segment| segment.net_id == "input")
+        .unwrap();
+    let ops = serde_json::from_value::<Vec<circuit::Operation>>(json!([
+        {"op":"setParameter", "id":"TF", "key":"numerator", "value":[2]},
+        {"op":"removeBranch", "terminals":segment.terminals, "from":segment.from, "to":segment.to},
+        {"op":"setParameter", "id":"TF", "key":"denominator", "value":[1, 2]}
+    ]))
+    .unwrap();
+    let edited = circuit::apply(&document, &document.revision(), &ops).unwrap();
+    assert_eq!(
+        json!(edited.document.inspect())["resolvedParameters"]["TF"]["numerator"],
+        json!([2.0])
+    );
+    assert!(edited.receipt.nets.contains_key("input"));
+}
+
+#[test]
+fn cycle_attributes_only_edits_to_variables_on_the_closed_chain() {
+    let mut source: Value = serde_json::from_slice(RC).unwrap();
+    source["variables"] = json!({"a":1, "b":"a+c", "c":1});
+    source["parts"]["R1"]["parameters"]["resistance_ohm"] = json!("b");
+    let document = read(&source).unwrap();
+    let ops = serde_json::from_value::<Vec<circuit::Operation>>(json!([
+        {"op":"setVariable", "name":"a", "value":"b"},
+        {"op":"setVariable", "name":"c", "value":2}
+    ]))
+    .unwrap();
+    let error = circuit::apply(&document, &document.revision(), &ops).unwrap_err();
+    assert_eq!(error.reason, Some("cycle"));
+    assert_eq!(error.chain.as_deref().unwrap(), ["a", "b", "a"]);
+    assert_eq!(error.operation, Some(1));
+}

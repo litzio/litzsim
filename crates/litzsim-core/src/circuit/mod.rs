@@ -13,7 +13,7 @@ pub(crate) use connections::Connections;
 pub use connections::LabelWarning;
 pub use edit::{
     EditResult, Fragment, MirrorAxis, NetChange, Notice, Operation, Receipt, apply, copy,
-    operation_schema, undo,
+    operation_schema, preview, redo, undo,
 };
 #[cfg(windows)]
 pub use file::REPLACE_RETRY_DELAYS;
@@ -24,6 +24,7 @@ pub(crate) use library::{CLARKE_KINDS, PARK_KINDS};
 pub use library::{Measurement, PartDefinition, RecordQuantity, part_definition};
 pub(crate) use sum::Sum;
 pub(crate) use transfer::{MAX_ORDER as MAX_TRANSFER_ORDER, TransferFunction};
+pub use variables::{EvaluatedParameters, TransferDisplay, Variable};
 
 use schemars::JsonSchema;
 use serde::de::{Error as _, MapAccess, Visitor};
@@ -91,6 +92,10 @@ pub struct Error {
     pub path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chain: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub uses: Vec<String>,
+    #[serde(skip)]
+    related_paths: Vec<String>,
 }
 
 impl Error {
@@ -106,6 +111,8 @@ impl Error {
             reason: None,
             path: None,
             chain: None,
+            uses: Vec::new(),
+            related_paths: Vec::new(),
         }
     }
 
@@ -116,6 +123,15 @@ impl Error {
     fn at(mut self, reason: &'static str, path: String) -> Self {
         self.reason = Some(reason);
         self.path = Some(path);
+        self
+    }
+
+    fn related_parameter(self, id: &str, key: &str) -> Self {
+        self.related_path(variables::parameter_path(id, key))
+    }
+
+    fn related_path(mut self, path: String) -> Self {
+        self.related_paths.push(path);
         self
     }
 
@@ -154,7 +170,22 @@ impl std::error::Error for Error {}
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(transparent)]
-pub struct Document(Circuit, #[serde(skip)] Option<Arc<Document>>);
+pub struct Document(Circuit, #[serde(skip)] Option<Arc<Projection>>);
+
+#[derive(Debug, PartialEq)]
+struct Projection {
+    numeric: Document,
+    variables: variables::VariableValues,
+}
+
+impl Projection {
+    fn new((numeric, variables): (Circuit, variables::VariableValues)) -> Arc<Self> {
+        Arc::new(Self {
+            numeric: Document(numeric, None),
+            variables,
+        })
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -614,6 +645,8 @@ fn validate_position(id: &str, position: f64) -> Result<(), Error> {
 pub struct Inspection<'a> {
     pub document: &'a Document,
     pub revision: String,
+    #[serde(flatten)]
+    pub evaluated: EvaluatedParameters<'a>,
     pub pin_nets: BTreeMap<String, Option<&'a str>>,
     pub pin_positions: BTreeMap<String, [i64; 2]>,
     pub measurements: BTreeMap<&'a str, Measurement>,
@@ -706,10 +739,16 @@ impl Document {
                 has_legacy_sum |= Sum::migrate_legacy(id, &mut part.parameters)?;
             }
         }
-        // Validate types before normalizing defaults or coercing any numbers.
+        for source in circuit.variables.values_mut() {
+            variables::normalize_variable_source(source);
+        }
+        // Validate the resulting types before normalizing part defaults.
         let mut projection = circuit.resolve()?;
-        projection.as_ref().unwrap_or(&circuit).validate()?;
-        if let Some(numeric) = &mut projection {
+        projection
+            .as_ref()
+            .map_or(&circuit, |(numeric, _)| numeric)
+            .validate()?;
+        if let Some((numeric, _)) = &mut projection {
             for position in numeric.layout.values_mut() {
                 position.normalize_orientation();
             }
@@ -727,10 +766,7 @@ impl Document {
         }
         // An unchanged legacy document keeps its entire original snapshot.
         Ok((
-            Self(
-                circuit,
-                projection.map(|numeric| Arc::new(Self(numeric, None))),
-            ),
+            Self(circuit, projection.map(Projection::new)),
             version.version != FILE_VERSION
                 || (has_explicit_resistance_defaults && !has_legacy_sum),
         ))
@@ -739,14 +775,13 @@ impl Document {
     /// The validated numeric circuit used during simulation. Numeric source
     /// documents can be passed through directly.
     pub fn numeric(&self) -> &Self {
-        self.1.as_deref().unwrap_or(self)
+        self.1
+            .as_ref()
+            .map_or(self, |projection| &projection.numeric)
     }
 
     fn refresh_projection(&mut self) -> Result<(), Error> {
-        self.1 = self
-            .0
-            .resolve()?
-            .map(|numeric| Arc::new(Self(numeric, None)));
+        self.1 = self.0.resolve()?.map(Projection::new);
         Ok(())
     }
 
@@ -824,6 +859,7 @@ impl Document {
         Inspection {
             document: self,
             revision: self.revision(),
+            evaluated: self.evaluated_parameters(),
             pin_nets,
             pin_positions,
             measurements,
@@ -856,6 +892,12 @@ impl Circuit {
     }
 
     fn validate(&self) -> Result<(), Error> {
+        self.validate_batch_state(false)
+    }
+
+    /// Paste needs valid parts and wiring for later operations in the batch.
+    /// Formula, transfer mode and numeric domain checks run on the final batch.
+    fn validate_batch_state(&self, pending_expressions: bool) -> Result<(), Error> {
         if self.version != FILE_VERSION {
             return Err(Error::invalid(
                 "version",
@@ -899,7 +941,9 @@ impl Circuit {
                 continue;
             }
             if part.kind == TRANSFER_FUNCTION_KIND {
-                TransferFunction::read(id, &part.parameters)?;
+                if !pending_expressions {
+                    TransferFunction::read(id, &part.parameters)?;
+                }
                 continue;
             }
             if part.kind == "label" {
@@ -920,7 +964,9 @@ impl Circuit {
                 if !definition.defaults.iter().any(|(name, _)| name == key) {
                     return Err(Error::invalid(id, format!("unknown parameter: {key}")));
                 }
-                numeric_parameter(id, key, value)?;
+                if !(pending_expressions && value.is_string()) {
+                    numeric_parameter(id, key, value)?;
+                }
             }
             let optional = definition.series_resistance().map(|(key, _)| key);
             for key in definition.defaults.iter().map(|(key, _)| key).chain(
@@ -936,8 +982,10 @@ impl Circuit {
                 }
             }
         }
-        for (id, part) in &self.parts {
-            library::validate_numeric_domains(id, part)?;
+        if !pending_expressions {
+            for (id, part) in &self.parts {
+                library::validate_numeric_domains(id, part)?;
+            }
         }
         let mut connected = std::collections::BTreeSet::new();
         for (id, pins) in &self.nets {

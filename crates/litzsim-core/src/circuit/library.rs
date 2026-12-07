@@ -493,7 +493,17 @@ pub(super) fn validate_numeric_domains(id: &str, part: &super::Part) -> Result<(
         _ => None,
     };
     match violation {
-        Some((key, message)) => Err(domain(key, message)),
+        Some((key, message)) => {
+            let error = domain(key, message);
+            Err(match (part.kind.as_str(), key) {
+                ("ramp", "slope_per_s") => error.related_parameter(id, "finalValue"),
+                ("limiter" | "integrator" | "pi", "min") => error.related_parameter(id, "max"),
+                (DIGITAL_PWM_KIND, "isrDelay_s" | "deadTime_s") => {
+                    error.related_parameter(id, "frequency_Hz")
+                }
+                _ => error,
+            })
+        }
         None => Ok(()),
     }
 }

@@ -9,7 +9,7 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     (
         "inspect",
         "FILE --json",
-        "Read a circuit's document, revision, pins and measurement directions.",
+        "Read a circuit's document, revision, pins, variables with direct uses, resolved parameters and transfer function displays.",
     ),
     (
         "layout",
@@ -20,7 +20,8 @@ const COMMANDS: &[(&str, &str, &str)] = &[
         "apply",
         "FILE --expect REV --ops OPS.json",
         "Apply a UTF-8 JSON batch to a saved circuit. Get REV from inspect.\nUse litzsim apply --schema for the batch schema and examples.\nUse setParameter with soc on sampler or with sampleClock on pi, integrator, step or ramp.
-Set transferFunction numerator, denominator and initialState to number arrays in descending powers of s.
+Use setVariable and removeVariable for circuit variables. Numeric slots accept numbers or expressions.
+Set transferFunction expression to a ratio in s, or set numerator and denominator together to coefficient arrays in descending powers of s. initialState takes numbers only.
 Add sin or cos with a radian input in and output out. Add atan2 with inputs y, x and output out in radians [-pi, pi].
 Circuit files use version 14 and can open version 13. Sine voltage sources accept phase_deg in degrees (default 0); positive phase advances the waveform. Add abcToAlphaBeta or alphaBetaToAbc for amplitude-invariant Clarke transforms. Set zeroSequence to on to expose zero (default off).
 Add alphaBetaToDq or dqToAlphaBeta with theta in radians. Set alignment to cos for a=d at theta=0 (default) or sin for a=q at theta=0.
@@ -31,6 +32,16 @@ A not output drives an nmos g only when its input is a pwm, dutyPwm, comparator 
         "undo",
         "FILE --expect AFTER --before BEFORE --previous SNAPSHOT",
         "Restore the pre-edit snapshot using the receipt's afterRevision and beforeRevision.",
+    ),
+    (
+        "redo",
+        "FILE --expect BEFORE --after AFTER --next SNAPSHOT",
+        "Restore the post-edit snapshot using the receipt's beforeRevision and afterRevision.",
+    ),
+    (
+        "preview",
+        "FILE --expect REV --ops OPS.json",
+        "Evaluate draft setVariable or setParameter operations without writing the circuit. Returns the input revision and the candidate's variables, resolved parameters and transfer functions.",
     ),
     (
         "run",

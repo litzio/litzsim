@@ -1750,8 +1750,34 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   const categories = libraryGroups(libraryCategories(sheet.layout, query), collapsedGroups, query);
   const searching = Boolean(query.trim());
-  const allFolded = categories.every(group => !group.open);
+  const allFolded = categories.every(group => !group.open && (group.subgroups ?? []).every(subgroup => !subgroup.open));
   const foldAllLabel = allFolded ? "모두 펼치기" : "모두 접기";
+  function renderLibraryGroup(group, nested = false) {
+    const Heading = nested ? "h5" : "h4";
+    return <div key={group.id} ref={nested ? undefined : node => { groups.current[group.id] = node; }}
+      style={styles.group} data-library-group={group.id}>
+      <Heading style={{ ...styles.groupTitle, marginInlineStart: nested ? "var(--space-2)" : 0 }}>
+        <button type="button" style={{ ...styles.groupToggle, cursor: searching ? "default" : "pointer" }}
+          aria-expanded={group.open} aria-controls={`litzsim-library-${group.id}`} aria-disabled={searching || undefined}
+          title={searching ? undefined : group.open ? `${group.label} 접기` : `${group.label} 펼치기`}
+          onClick={() => {
+            if (!searching) updatePanels(view => ({ collapsedGroups: toggleGroup(view.collapsedGroups, group.id) }));
+          }}>
+          <Icon name={group.open ? "unfolded" : "folded"} size={14} />
+          <span>{group.label}</span>
+          <span style={styles.groupCount} aria-label={`부품 ${group.parts.length}개`}>{group.parts.length}</span>
+        </button>
+      </Heading>
+      {group.open && <div id={`litzsim-library-${group.id}`} style={group.subgroups ? undefined : styles.libraryGrid}>
+        {group.subgroups ? group.subgroups.map(subgroup => renderLibraryGroup(subgroup, true)) : group.parts.map(part => <PartTile key={part.type} part={part}
+          preview={previews[part.type]} style={styles.libraryTile} data-library={part.type}
+          title={`${part.label} — 누르면 빈 자리에, 끌면 놓은 자리에 배치`}
+          onPointerDown={event => onLibraryDown(part.type, event)} onPointerMove={onLibraryMove} onPointerUp={onLibraryUp}
+          onClick={event => { if (event.detail === 0) place(part.type, freeSpot(sheet.layout, visibleCenter())); }} />)}
+      </div>}
+    </div>;
+  }
+
   const libraryLabel = `부품 라이브러리 ${libraryOpen ? "접기" : "펼치기"} (${PANEL_SHORTCUTS.library})`;
   const revealLabel = `속성 패널 표시 (${PANEL_SHORTCUTS.properties})`;
   const quickParts = quickInsert ? libraryCategories(sheet.layout, quickInsert.query).flatMap(group => group.parts) : [];
@@ -1828,26 +1854,7 @@ export function Editor({ ui, adapter, fileOpen }) {
                 <Icon name={allFolded ? "unfoldAll" : "foldAll"} size={16} />
               </button>
             </div>
-            {categories.map(group => <div key={group.id} ref={node => { groups.current[group.id] = node; }} style={styles.group}
-              data-library-group={group.id}>
-              <h4 style={styles.groupTitle}>
-                <button type="button" style={{ ...styles.groupToggle, cursor: searching ? "default" : "pointer" }}
-                  aria-expanded={group.open} aria-controls={`litzsim-library-${group.id}`} aria-disabled={searching || undefined}
-                  title={searching ? undefined : group.open ? `${group.label} 접기` : `${group.label} 펼치기`}
-                  onClick={() => {
-                    if (!searching) updatePanels(view => ({ collapsedGroups: toggleGroup(view.collapsedGroups, group.id) }));
-                  }}>
-                  <Icon name={group.open ? "unfolded" : "folded"} size={14} />
-                  <span>{group.label}</span>
-                  <span style={styles.groupCount} aria-label={`부품 ${group.parts.length}개`}>{group.parts.length}</span>
-                </button>
-              </h4>
-              {group.open && <div id={`litzsim-library-${group.id}`} style={styles.libraryGrid}>{group.parts.map(part => <PartTile key={part.type} part={part}
-                preview={previews[part.type]} style={styles.libraryTile} data-library={part.type}
-                title={`${part.label} — 누르면 빈 자리에, 끌면 놓은 자리에 배치`}
-                onPointerDown={event => onLibraryDown(part.type, event)} onPointerMove={onLibraryMove} onPointerUp={onLibraryUp}
-                onClick={event => { if (event.detail === 0) place(part.type, freeSpot(sheet.layout, visibleCenter())); }} />)}</div>}
-            </div>)}
+            {categories.map(group => renderLibraryGroup(group))}
             {!categories.length && <span style={{ fontSize: "var(--font-size-sm)", color: "var(--id-color-text-muted)" }}>맞는 부품이 없습니다.</span>}
           </aside>}
           <div ref={stageRef} style={styles.stage}>
