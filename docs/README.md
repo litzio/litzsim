@@ -65,4 +65,16 @@
 | [전력단 모델과 검증 기준](spikes/2026-11-25-converter-models.md) | 선행 실험 · 재현 기준 | PFC·CLLLC에서 무엇을 보존하고 어떤 파형을 비교하는가? |
 | [네이티브 엔진과 성능](spikes/2026-11-25-native-engine.md) | 기술 후보 · 벤치마크 제안 | C++·Rust·GPU 중 어느 선택을 어떤 시험으로 판단하는가? |
 
-날짜가 붙은 탐색 문서와 '보관' 문서는 C++·Qt 1차 MVP 시기의 가정과 근거를 보존하며, 코드 링크는 보관 태그 `archive/qt-cpp-mvp-2026-11-26`을 가리킨다. 구현을 시작할 때 채택한 설계와 재현한 결과를 별도로 기록한다.
+C++·Qt 1차 MVP 계획, Qt 화면 비교, MVP 검증 기록과 당시 구현을 다룬 탐색 문서는 그 시기의 가정과 근거를 보존한다. 당시 소스의 보관 위치는 [Rust 재구축의 보관 위치](rebuild.md#보관-위치)에 있다. 디지털 PWM, CLLC, 공개 기준(release-criterion) 문서는 Rust 구현의 검증 기록이다.
+
+## 현재 코드 진입점
+
+- 회로 파일 열기와 저장은 [`circuit::open`과 `circuit::save`](../crates/litzsim-core/src/circuit/file.rs)에서 시작한다.
+- 파일 내용 읽기는 [`Document::read`](../crates/litzsim-core/src/circuit/mod.rs)에서 처리한다.
+- 회로 편집 연산의 종류는 [`Operation`](../crates/litzsim-core/src/circuit/edit.rs)에 정의한다.
+- CLI 명령과 상주 요청은 [`file_command`와 `serve_request`](../crates/litzsim/src/commands.rs)에서 받는다.
+- 해석기 실행과 기기 조립은 [`simulate`와 `assemble`](../crates/litzsim-core/src/solver.rs)에서 시작한다.
+- 회로도 기호의 획과 배치 좌표는 [`strokes`와 `geometry`](../crates/litzsim-core/src/layout/symbols.rs)에서 계산한다.
+- 플러그인 화면은 [`Screen`](../plugin/screen.jsx)에서 시작한다.
+- 회로 편집 화면은 [`Editor`](../plugin/editor.jsx)에서 구성한다.
+- 플러그인 묶음은 [`package_plugin`](../xtask/src/main.rs)에서 만든다.

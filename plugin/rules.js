@@ -14,13 +14,12 @@ export const RECORDING_QUANTITIES = {
   current: { label: "전류", tag: "I" },
   output: { label: "출력", tag: "OUT" },
 };
-const METERS = new Set(["ammeter", "voltmeter", "voltageProbe"]);
 
 export function recordedParts({ document, layout }) {
   const configurable = [];
   const meters = [];
-  for (const { id, type, recordable = [] } of layout.symbols) {
-    if (METERS.has(type)) {
+  for (const { id, type, recordable = [], alwaysRecorded } of layout.symbols) {
+    if (alwaysRecorded) {
       meters.push({ id, type, tag: "계측" });
       continue;
     }
