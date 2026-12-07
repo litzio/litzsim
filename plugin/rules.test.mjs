@@ -17,7 +17,7 @@ import {
   arrayText, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming, deleteSelection, diskChange, editorNotices, errorNotice, failureText,
   inheritedClockText, initialClock, integrationStepText, isDirty, isDiskDirty, nearestPair, pasteClipboard, renameOps,
   renameProblem, renamedIds, runBlockReason, samplingPositions, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice,
-  sumParameterOps, undoRenamed, wireStyle, SNAP_DISTANCE, checkConnection, connectOp, wireHint, wireSource, wireTarget,
+  sumParameterOps, undoRenamed, wireStyle, SNAP_DISTANCE, ambiguousText, checkConnection, connectOp, wireHint, wirePath, wireShape, wireSource, wireTarget,
   DEFAULT_VIEW, PANEL_SHORTCUTS, VIEW_KEY, libraryGroups, panelShortcut, toggleAllGroups, toggleGroup, viewSession, viewSettings, viewStore,
 } from "./rules.js";
 
@@ -862,7 +862,7 @@ test("a wire released on an existing wire joins that wire's net with the core co
   // The core routes the new branch and draws its junction on the joined net, and the pre-release
   // band shows exactly that drawing, though the branch point is not where the wire was released.
   assert.ok(joined.layout.segments.some(segment => segment.netId === "output" && segment.terminals.includes("R2.p")));
-  assert.deepEqual(check.wires, joined.layout.segments.filter(wire => wire.netId === "output").map(({ from, to }) => ({ from, to })));
+  assert.deepEqual(check.wires, joined.layout.segments.filter(wire => wire.netId === "output").map(wire => wirePath(wire, joined.layout.jumps)));
   assert.deepEqual(check.junctions, joined.layout.junctions.filter(junction => junction.netId === "output").map(junction => junction.at));
   assert.ok(check.junctions.length > 0);
   assert.ok(check.junctions.every(([x, y]) => x !== target.at[0] || y !== target.at[1]));
@@ -903,6 +903,50 @@ test("a wire end snaps to the nearest terminal within half a grid, ahead of the 
   assert.equal(wireTarget(sheet.layout, [96, 32], input), null);
   assert.equal(wireTarget(sheet.layout, [48, 32], input), null);
   assert.equal(wireTarget(sheet.layout, [160, 40], input).pin, "R1.n");
+});
+
+test("at a crossing a wire end joins the wire drawn there, and a spot drawn by two nets joins neither", async () => {
+  // The core crossing fixture (layout/tests.rs): horizontal net `a` hops over vertical net `b` at (0,0).
+  const opened = await call("inspect", { document: {
+    version: 10,
+    parts: {
+      left: { type: "ground", parameters: {} }, right: { type: "ground", parameters: {} },
+      top: { type: "dc", parameters: { voltage_V: 5 } }, bottom: { type: "dc", parameters: { voltage_V: 5 } },
+    },
+    nets: { a: ["left.ref", "right.ref"], b: ["top.n", "bottom.p"] },
+    layout: { left: { x: -4, y: 1 }, right: { x: 4, y: 1 }, top: { x: 0, y: -4 }, bottom: { x: 0, y: 4 } },
+    simulation: { timeStep_s: 0.001, stopTime_s: 1 },
+  } });
+  const sheet = await apply(opened, [{ op: "add", type: "resistor", grid: [5, 5] }]);
+  const [jump] = sheet.layout.jumps;
+  assert.deepEqual([jump.at, jump.horizontalNetId, jump.verticalNetId, jump.radius], [[0, 0], "a", "b", 8]);
+  // The horizontal wire is drawn as runs and a half circle over the crossing, and nothing under it.
+  const horizontal = sheet.layout.segments.find(wire => wire.netId === "a" && wire.from[1] === 0 && wire.to[1] === 0
+    && Math.min(wire.from[0], wire.to[0]) < 0 && Math.max(wire.from[0], wire.to[0]) > 0);
+  assert.deepEqual(wireShape(horizontal, sheet.layout.jumps).filter(piece => piece.arc), [{ arc: { center: [0, 0], radius: 8 } }]);
+  assert.match(wirePath(horizontal, sheet.layout.jumps), /L-8 0A8 8 0 0 1 8 0L/);
+  const source = wireSource(sheet.layout, { pin: "R1.p" });
+  const joins = async (at, zoom) => {
+    const target = wireTarget(sheet.layout, at, source, zoom);
+    const joined = await apply(sheet, [connectOp(source, target)]);
+    return Object.entries(joined.document.nets).find(([, pins]) => pins.includes("R1.p"))[0];
+  };
+  for (const zoom of [0.25, 1, 2, 4]) {
+    // The crossing point shows the vertical `b`; the hidden part of `a` under its hop is not there.
+    assert.equal(await joins([0, 0], zoom), "b", `crossing at ${zoom}`);
+    // The right slope of the hop shows `a`, though `b` runs 5.3 units away.
+    assert.equal(await joins([Math.sqrt(28), -6], zoom), "a", `hop slope at ${zoom}`);
+  }
+  // The top of the hop is drawn by both nets: refused before release, with no edit to send.
+  const shared = wireTarget(sheet.layout, [0, -8], source);
+  assert.deepEqual([shared.ambiguous, shared.nets], [true, ["a", "b"]]);
+  assert.equal(wireHint({ source, target: shared, mode: "drag" }, null), `연결할 수 없음 · ${ambiguousText(shared)}`);
+  // The pre-release band of the joined net keeps its hop, as the core draws it.
+  const target = wireTarget(sheet.layout, [Math.sqrt(28), -6], source);
+  const check = await checkConnection(probe(sheet), connectOp(source, target));
+  const joined = await apply(sheet, [connectOp(source, target)]);
+  assert.deepEqual(check.wires, joined.layout.segments.filter(wire => wire.netId === "a").map(wire => wirePath(wire, joined.layout.jumps)));
+  assert.ok(check.wires.some(path => path.includes("A8 8 0 0 1 8 0")));
 });
 
 test("a refused connection is shown with the core's reason before release and refused again on release", async () => {

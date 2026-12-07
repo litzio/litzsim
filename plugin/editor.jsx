@@ -7,7 +7,7 @@ import { Schematic, sheetView, contentBounds } from "./schematic.jsx";
 import { PartTile } from "./part-tile.jsx";
 import {
   DEFAULT_VIEW, EMPTY_SELECTION, PANEL_SHORTCUTS, arrayText, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming, deleteSelection, diskChange, editorNotices, errorNotice,
-  checkConnection, connectOp, failureText, inheritedClockText, initialClock, integrationStepText, isDiskDirty, libraryGroups, nearestPair, ownsEditingKeys,
+  ambiguousText, checkConnection, connectOp, failureText, inheritedClockText, initialClock, integrationStepText, isDiskDirty, libraryGroups, nearestPair, ownsEditingKeys,
   panelShortcut, pasteClipboard, renameOps, renameProblem, renamedIds, runBlockReason, samplingPositions, selectInBox, selectedSegmentIndex,
   selectionBox, sourcePreviewRequest, startNotice, sumParameterOps, toggleAllGroups, toggleGroup, undoRenamed, viewSession, wireHint, wireSource, wireTarget,
 } from "./rules.js";
@@ -1031,7 +1031,7 @@ export function Editor({ ui, adapter }) {
 
   // Before a wire is released, ask the core whether its connection would be accepted.
   // The answer is shown and thrown away; releasing sends the same edit as an ordinary one.
-  const aimed = wiring?.target && sheet ? connectOp(wiring.source, wiring.target) : null;
+  const aimed = wiring?.target && !wiring.target.ambiguous && sheet ? connectOp(wiring.source, wiring.target) : null;
   const aimedKey = aimed && `${sheet.revision} ${aimed.a} ${aimed.b}`;
   useEffect(() => {
     if (!aimedKey) return undefined;
@@ -1124,8 +1124,7 @@ export function Editor({ ui, adapter }) {
     const active = drawing.current;
     const target = wireTarget(sheet.layout, at, active.source, zoom);
     const end = target?.at ?? [Math.round(at[0] / GRID) * GRID, Math.round(at[1] / GRID) * GRID];
-    const same = (a, b) => a?.terminal === b?.terminal && a?.segment === b?.segment;
-    if (same(target, active.target) && end[0] === active.end[0] && end[1] === active.end[1]) return;
+    if ((target?.key ?? null) === (active.target?.key ?? null) && end[0] === active.end[0] && end[1] === active.end[1]) return;
     Object.assign(active, { target, end });
     showWire();
   }
@@ -1134,6 +1133,10 @@ export function Editor({ ui, adapter }) {
     const { source } = drawing.current;
     clearWire();
     if (!target || (source.pin !== undefined && !sheet.layout.pins[source.pin])) return;
+    if (target.ambiguous) {
+      setError(ambiguousText(target));
+      return;
+    }
     const { a, b } = connectOp(source, target);
     connect(a, b, started);
   }
