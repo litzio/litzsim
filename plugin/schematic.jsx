@@ -102,8 +102,20 @@ const boxProps = ({ min, max }, pad = 0) => ({
   x: min[0] - pad, y: min[1] - pad, width: max[0] - min[0] + 2 * pad, height: max[1] - min[1] + 2 * pad,
 });
 
+function RecordingBadge({ symbol, tag }) {
+  const width = tag.length === 1 ? 16 : 30;
+  const x = symbol.bounds.max[0] + 4;
+  const y = symbol.bounds.min[1];
+  return <g data-recording-badge={symbol.id} pointerEvents="none" aria-hidden="true">
+    <rect x={x} y={y} width={width} height={15} rx={4} fill={PAPER} stroke={ACCENT} />
+    <text x={x + width / 2} y={y + 7.5} fontSize={10} fontWeight={700} textAnchor="middle"
+      dominantBaseline="central" fill={INK} style={SANS}>{tag}</text>
+  </g>;
+}
+
 export function Schematic({
   layout, view, zoom, svgRef, selectedIds, pendingPin, hoverSegment, selectedWires, showGrid, marquee, preview, ghost, suggestion, wiring, verdict, joined,
+  recordings, recordingHover, showRecording,
   onSymbolDown, onPinDown, onSegmentDown, onBackgroundDown, onPointerMove, onPointerUp, onPointerCancel,
   onPointerStart, onClick,
 }) {
@@ -130,6 +142,17 @@ export function Schematic({
   const aimedNets = aimed?.ambiguous ? aimed.nets : aimed && aimed.netId !== null ? [aimed.netId] : [];
   const aimedWires = joined ? joined.wires
     : layout.segments.filter(segment => aimedNets.includes(segment.netId)).map(segment => wirePath(segment, layout.jumps));
+  const recordingMarks = new Map();
+  if (recordingHover || showRecording) {
+    for (const { id, tag } of recordings.configurable) {
+      const highlighted = recordingHover === true || recordingHover === id;
+      if (highlighted || showRecording) recordingMarks.set(id, { tag, highlighted });
+    }
+    for (const { id, tag } of recordings.meters) {
+      if (recordingHover === true || recordingHover === id) recordingMarks.set(id, { tag, highlighted: true });
+    }
+  }
+  const marked = recordingMarks.size ? layout.symbols.filter(symbol => recordingMarks.has(symbol.id)) : [];
   return <svg ref={svgRef} role="group" aria-label="회로도" data-revision={layout.revision}
     viewBox={`${view.x} ${view.y} ${view.width} ${view.height}`} width={view.width * zoom} height={view.height * zoom}
     style={{ display: "block", background: PAPER, touchAction: "none", userSelect: "none" }}
@@ -153,6 +176,9 @@ export function Schematic({
     {aimedWires.map((d, index) => <path key={index} d={d} data-aimed={joined ? "joined" : "current"}
       stroke={aimInk} strokeWidth={8} strokeOpacity={0.45} fill="none" strokeLinecap="round" pointerEvents="none" />)}
 
+    {marked.filter(symbol => recordingMarks.get(symbol.id).highlighted).map(symbol =>
+      <rect key={symbol.id} data-recording-highlight={symbol.id} {...boxProps(symbol.bounds, 5)}
+        rx={6} fill={ACCENT} fillOpacity={0.12} stroke={ACCENT} strokeOpacity={0.5} pointerEvents="none" />)}
     <g stroke={INK} strokeWidth={LINE} strokeLinecap="square" strokeLinejoin="miter" fill="none" pointerEvents="none">
       {layout.segments.map((segment, index) => <path key={index} d={wirePath(segment, layout.jumps)}
         {...wireStyle(layout.signalNets, segment.netId)} />)}
@@ -175,6 +201,7 @@ export function Schematic({
       </rect>)}
     </g>
 
+    {marked.map(symbol => <RecordingBadge key={symbol.id} symbol={symbol} tag={recordingMarks.get(symbol.id).tag} />)}
     {/* Hit targets, drawn transparent above the ink. */}
     <g fill="none" stroke="transparent" strokeWidth={12}>
       {layout.segments.map((segment, index) => <path key={index} data-segment={index} data-terminals={segment.terminals.join(" ")} data-net={segment.netId}

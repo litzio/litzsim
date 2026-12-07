@@ -16,7 +16,7 @@ import { CATEGORIES, CHOICES, DUTY_UPDATE_LABELS, PARAMETERS, PARTS, RECORDING_L
 import {
   arrayText, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming, deleteSelection, diskChange, editorNotices, errorNotice, failureText,
   inheritedClockText, initialClock, integrationStepText, isDirty, isDiskDirty, nearestPair, pasteClipboard, renameOps,
-  renameProblem, renamedIds, runBlockReason, samplingPositions, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice,
+  recordedParts, renameProblem, renamedIds, runBlockReason, samplingPositions, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice,
   sumParameterOps, undoRenamed, wireStyle, SNAP_DISTANCE, ambiguousText, checkConnection, connectOp, wireHint, wirePath, wireSelectionAt, wireShape, wireSource, wireTarget,
   DEFAULT_VIEW, PANEL_SHORTCUTS, VIEW_KEY, libraryGroups, panelShortcut, toggleAllGroups, toggleGroup, viewSession, viewSettings, viewStore,
   FILE_ACTIONS, HELLO_SIGNAL, PROGRESS_EXPIRES_MS, RESULT_KEY, WAVEFORM_SCREEN, WAVE_VIEW_KEY, circuitSignal, coreCall, fileName, fileOpenRequest,
@@ -599,6 +599,30 @@ test("the editor can connect a node voltage probe to a signal net through the co
   });
   assert.equal(refused.ok, false);
   assert.equal(refused.error.message, "expected an electrical branch");
+});
+
+test("recording visibility follows enabled quantities and keeps always-recorded meters separate", async () => {
+  const sheet = await apply(await rc(), [
+    { op: "add", type: "ammeter", grid: [0, 10] },
+    { op: "add", type: "voltmeter", grid: [3, 10] },
+    { op: "add", type: "voltageProbe", grid: [6, 10] },
+    { op: "add", type: "constant", grid: [9, 10] },
+    { op: "setRecording", id: "R1", quantity: "voltage", enabled: true },
+    { op: "setRecording", id: "R1", quantity: "current", enabled: true },
+    { op: "setRecording", id: "CONST1", quantity: "output", enabled: true },
+  ]);
+  const { configurable, meters } = recordedParts(sheet);
+  assert.deepEqual(configurable, [
+    { id: "CONST1", quantities: ["output"], tag: "OUT" },
+    { id: "R1", quantities: ["voltage", "current"], tag: "V·I" },
+  ]);
+  assert.deepEqual(new Set(meters.map(item => item.type)), new Set(["ammeter", "voltmeter", "voltageProbe"]));
+  assert.ok(meters.every(({ id, tag }) => tag === "계측" && !sheet.document.parts[id].record));
+  const disabled = await apply(sheet, [
+    { op: "setRecording", id: "R1", quantity: "voltage", enabled: false },
+    { op: "setRecording", id: "CONST1", quantity: "output", enabled: false },
+  ]);
+  assert.deepEqual(recordedParts(disabled), { configurable: [{ id: "R1", quantities: ["current"], tag: "I" }], meters });
 });
 
 test("the control library, recording and wire styles follow the core layout", async () => {

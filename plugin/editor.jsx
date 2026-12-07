@@ -7,6 +7,7 @@ import { Schematic, sheetView, contentBounds } from "./schematic.jsx";
 import { PartTile } from "./part-tile.jsx";
 import {
   DEFAULT_VIEW, EMPTY_SELECTION, PANEL_SHORTCUTS, ambiguousText, arrayText, checkConnection, circuitSignal, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming, connectOp, deleteSelection, diskChange, editorNotices, errorNotice,
+  RECORDING_QUANTITIES, RECORDING_VIEW_SHORTCUT, recordedParts,
   expressionProblem, failureText, fileName, fileOpenRequest, inheritedClockText, initialClock, integrationStepText, isDiskDirty, libraryGroups, nearestPair, ownsEditingKeys,
   panelShortcut, pasteClipboard, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runSignal, sameFile, samplingPositions, selectInBox, selectedSegmentIndex,
   selectionBox, sourcePreviewRequest, startNotice, sumParameterOps, toggleAllGroups, toggleGroup, undoRenamed, viewSession, wireHint, wireSelectionAt, wireSource, wireTarget,
@@ -433,7 +434,43 @@ function VariableForm({ ui, context, busy, variable, name, variables, commit, se
   </form>;
 }
 
-function Properties({ ui, sheet, selectedId, busy, selectPart, jumpToPart, edit, rename, editLabelText, editSumParameter, editArrayParameter, editDraft, adapter, onHide }) {
+function RecordedSignals({ ui, recordings, busy, jumpToPart, stopRecording, setHover }) {
+  React.useLayoutEffect(() => () => setHover(null), [setHover]);
+  const { configurable, meters } = recordings;
+  const onHover = id => ({
+    onMouseEnter: () => setHover(id),
+    onMouseLeave: () => setHover(null),
+  });
+  const listStyle = { ...styles.group, margin: 0, padding: 0, listStyle: "none" };
+  return <section aria-label="기록 중인 신호" style={styles.group}>
+    <h4 style={{ margin: 0 }} {...onHover(true)}>기록 중인 신호</h4>
+    {configurable.length > 0 && <ul aria-label="소자 기록" style={listStyle}>
+      {configurable.map(({ id, quantities }) => <li key={id} style={styles.fact} {...onHover(id)}>
+        <ui.Button size="sm" variant="ghost" style={{ alignSelf: "start", maxWidth: "100%", overflowWrap: "anywhere", whiteSpace: "normal" }}
+          onClick={() => jumpToPart(id, { focusCanvas: true })}>{id} · {quantities.map(quantity => RECORDING_QUANTITIES[quantity].label).join("·")}</ui.Button>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: "var(--space-1)" }}>
+          {quantities.map(quantity => <ui.Button key={quantity} size="sm" variant="ghost" disabled={busy}
+            aria-label={`${id} ${RECORDING_LABELS[quantity]} 해제`}
+            onClick={() => stopRecording(id, quantity)}>{RECORDING_QUANTITIES[quantity].label} 해제</ui.Button>)}
+        </div>
+      </li>)}
+    </ul>}
+    {meters.length > 0 && <>
+      <div style={{ ...styles.groupTitle, color: "var(--id-color-text-muted)" }}>항상 기록되는 계측기</div>
+      <ul aria-label="항상 기록되는 계측기" style={listStyle}>
+        {meters.map(({ id, type }) => <li key={id} {...onHover(id)}>
+          <ui.Button size="sm" variant="ghost" style={{ maxWidth: "100%", overflowWrap: "anywhere", whiteSpace: "normal" }}
+            onClick={() => jumpToPart(id, { focusCanvas: true })}>{id} · {partLabel(type)}</ui.Button>
+        </li>)}
+      </ul>
+    </>}
+    {!configurable.length && !meters.length && <span style={{ fontSize: "var(--font-size-sm)", color: "var(--id-color-text-muted)" }}>
+      기록 중인 신호가 없습니다.
+    </span>}
+  </section>;
+}
+
+function Properties({ ui, sheet, selectedId, busy, selectPart, jumpToPart, edit, rename, editLabelText, editSumParameter, editArrayParameter, editDraft, adapter, onHide, recordingProps }) {
   const [tab, setTab] = React.useState("properties");
   const context = { adapter, document: sheet.document, revision: sheet.revision };
   const variables = sheet.layout.variables;
@@ -469,6 +506,7 @@ function Properties({ ui, sheet, selectedId, busy, selectPart, jumpToPart, edit,
         <div style={styles.fact}><span>소자</span><span>{Object.keys(sheet.document.parts).length}</span></div>
         <div style={styles.fact}><span>네트</span><span>{Object.keys(sheet.document.nets).length}</span></div>
       </div>
+      <RecordedSignals ui={ui} busy={busy} jumpToPart={jumpToPart} {...recordingProps} />
       <div style={styles.group}>
         <h4 style={{ margin: 0 }}>해석 설정</h4>
         {SIMULATION.map(([name, text, unit, placeholder]) => <NumberField key={name} ui={ui} owner="simulation"
@@ -599,7 +637,7 @@ function Properties({ ui, sheet, selectedId, busy, selectPart, jumpToPart, edit,
 }
 
 export function Editor({ ui, adapter, fileOpen }) {
-  const { useState, useRef, useEffect, useLayoutEffect } = React;
+  const { useState, useRef, useEffect, useLayoutEffect, useMemo } = React;
   const [sheet, setSheet] = useState(null);
   // The disk baseline advances when the screen adopts or the user acknowledges a version.
   const [storage, setStorage] = useState({ file: null, disk: null, pendingDisk: null });
@@ -612,6 +650,9 @@ export function Editor({ ui, adapter, fileOpen }) {
   const selectedId = selectedCount === 1 ? selected.parts[0] : undefined;
   const [marquee, setMarquee] = useState(null);
   const [showGrid, setShowGrid] = useState(true);
+  const [showRecording, setShowRecording] = useState(false);
+  const [recordingHover, setRecordingHover] = useState(null);
+  const recordings = useMemo(() => sheet && recordedParts(sheet), [sheet]);
   // A wire being drawn: `drawing` holds the pointer state, `wiring` what the drawing shows.
   const [wiring, setWiring] = useState(null);
   const [wireCheck, setWireCheck] = useState(null);
@@ -1767,6 +1808,9 @@ export function Editor({ ui, adapter, fileOpen }) {
     else if (modifier && !event.altKey && !event.shiftKey && key === "y") restoreEdit("redo");
     else if (modifier && key === "s") save();
     else if (event.ctrlKey && !event.shiftKey && !event.altKey && key === "'") setShowGrid(show => !show);
+    else if (event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey && key === ";") {
+      if (!event.repeat) setShowRecording(show => !show);
+    }
     else if (event.key === "Home" || (modifier && key === "0")) fitAll();
     else if (!modifier && (event.key === "+" || event.key === "=")) zoomCenter(ZOOM.step);
     else if (!modifier && event.key === "-") zoomCenter(1 / ZOOM.step);
@@ -1901,6 +1945,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     { id: "mirror-v", label: "상하 반전 (Shift+F)", icon: null, visible: Boolean(selection), disabled: busy, run: () => edit([{ op: "mirror", id: selectedId, axis: "vertical" }]) },
     { id: "delete", label: wire ? "도선 삭제" : "삭제 (Delete)", icon: null, danger: true, visible: selectedCount > 0, disabled: busy, run: () => edit(deleteSelection(selected)) },
     { id: "grid", label: "격자 보기 (Ctrl+')", icon: <span aria-label={showGrid ? "켜짐" : "꺼짐"}>{showGrid ? "✓" : "□"}</span>, visible: !selectedCount, run: () => setShowGrid(show => !show) },
+    { id: "recording", label: `기록 표시 (${RECORDING_VIEW_SHORTCUT})`, icon: <span aria-label={showRecording ? "켜짐" : "꺼짐"}>{showRecording ? "✓" : "□"}</span>, visible: !selectedCount, run: () => setShowRecording(show => !show) },
   ];
 
   const markActivity = () => reportActivity.current?.();
@@ -1967,6 +2012,7 @@ export function Editor({ ui, adapter, fileOpen }) {
               <div style={{ position: "relative", width: scaled(view.width), height: scaled(view.height) }}>
                 <Schematic layout={sheet.layout} view={view} zoom={zoom} svgRef={svgRef} selectedIds={selected.parts} pendingPin={wiring?.source.pin}
                   hoverSegment={hoverSegment} selectedWires={selectedWires} showGrid={showGrid} marquee={marquee}
+                  recordings={recordings} recordingHover={recordingHover} showRecording={showRecording}
                   preview={preview} ghost={ghost} suggestion={suggestion}
                   wiring={wiring?.mode === "press" ? null : wiring} verdict={aimedCheck && (aimedCheck.ok ? "ok" : "refused")} joined={aimedCheck?.ok ? aimedCheck : null}
                   onSegmentDown={onSegmentDown}
@@ -2013,13 +2059,22 @@ export function Editor({ ui, adapter, fileOpen }) {
           </div>
           {propertiesOpen && <aside aria-label="속성" data-panel="properties" style={styles.panel}>
             <Properties key={file} ui={ui} sheet={sheet} selectedId={selectedId} busy={busy} edit={edit} rename={rename}
+              recordingProps={{
+                recordings, setHover: setRecordingHover,
+                stopRecording: (id, quantity) => {
+                  setRecordingHover(null);
+                  scrollRef.current.focus({ preventScroll: true });
+                  edit([{ op: "setRecording", id, quantity, enabled: false }]);
+                },
+              }}
               onHide={() => togglePanel("properties")}
               selectPart={id => setSelected({ ...EMPTY_SELECTION, parts: [id] })}
-              jumpToPart={id => {
+              jumpToPart={(id, { focusCanvas = false } = {}) => {
                 const symbol = sheet.layout.symbols.find(item => item.id === id);
                 if (!symbol) return;
                 const pane = scrollRef.current;
                 setSelected({ ...EMPTY_SELECTION, parts: [id] });
+                if (focusCanvas) pane.focus({ preventScroll: true });
                 zoomTo(zoom, symbol.center, [pane.clientWidth / 2, pane.clientHeight / 2]);
               }}
               editSumParameter={editSumParameter} editArrayParameter={editArrayParameter} editDraft={editDraft}
