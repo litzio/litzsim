@@ -41,8 +41,8 @@ export function verificationRecord(note) {
   if (!line) return null;
   // A docs-only tree records that nothing was built; otherwise every test must have passed.
   if (!/^빌드 대상 없음/.test(line[3])) {
-    const count = line[3].match(/(?:CTest|시험) (\d+)\/(\d+) 통과/);
-    if (!count || count[1] !== count[2] || count[1] === '0') return null;
+    const counts = [...line[3].matchAll(/(?:CTest|시험) (\d+)\/(\d+) 통과/g)];
+    if (!counts.length || counts.some(([, passed, total]) => passed !== total || passed === '0')) return null;
   }
   return { head: line[1], main: line[2] };
 }
