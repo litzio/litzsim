@@ -306,7 +306,7 @@ fn candidate(
     }
     for device in devices {
         match device.kind {
-            Kind::Sine(_, f)
+            Kind::Sine(_, f, _)
                 if !(std::f64::consts::TAU * f).is_finite()
                     || !(std::f64::consts::TAU * sample.time * f).is_finite() =>
             {
@@ -645,7 +645,7 @@ mod tests {
     fn zero_crossing_bridge_requires_second_order_forward_current() {
         // Nodes: AC+, AC-, rectified input, boost switch, output.
         let definitions = [
-            ("V", Kind::Sine(100.0, 60.0), Some(0), Some(1)),
+            ("V", Kind::Sine(100.0, 60.0, 0.0), Some(0), Some(1)),
             ("DA", Kind::Diode, Some(0), Some(2)),
             ("DB", Kind::Diode, Some(1), Some(2)),
             ("DC", Kind::Diode, None, Some(0)),

@@ -131,20 +131,24 @@ impl Root {
         !self.tones.is_empty()
     }
     pub(super) fn advanced_source(&self, d: &Device<'_>, h: f64) -> Option<(Q, Q)> {
-        let Kind::Sine(_, frequency) = d.kind else {
+        let Kind::Sine(_, frequency, _) = d.kind else {
             return None;
         };
         let (v, c) = self.source(d)?;
-        let angle = q(TAU * frequency) * q(h);
-        let x = float(&angle);
-        let sine = &angle * sinc(x);
-        let half = &angle * q(0.5) * sinc(0.5 * x);
-        let cosine_delta = -q(2.0) * &half * half;
-        Some((
-            &v + &v * &cosine_delta + &c * &sine,
-            &c + &c * cosine_delta - &v * sine,
-        ))
+        Some(advance_pair(v, c, frequency, h))
     }
+}
+
+fn advance_pair(v: Q, c: Q, frequency: f64, h: f64) -> (Q, Q) {
+    let angle = q(TAU * frequency) * q(h);
+    let x = float(&angle);
+    let sine = &angle * sinc(x);
+    let half = &angle * q(0.5) * sinc(0.5 * x);
+    let cosine_delta = -q(2.0) * &half * half;
+    (
+        &v + &v * &cosine_delta + &c * &sine,
+        &c + &c * cosine_delta - &v * sine,
+    )
 }
 
 // Coefficients, histories and the sum of the anchored source and its
@@ -174,9 +178,12 @@ struct Expansion {
 // is linear in h. An affine solution is certified by substitution: its
 // quadratic coefficient must vanish in every storage row.
 fn expand_from(devices: &[Device<'_>], n: usize, previous: Option<&Root>) -> Option<Expansion> {
+    if phased(devices) {
+        return None;
+    }
     let mut frequency = None;
     for d in devices {
-        if let Kind::Sine(a, f) = d.kind
+        if let Kind::Sine(a, f, _) = d.kind
             && a != 0.0
             && f != 0.0
         {
@@ -210,7 +217,7 @@ fn expand_from(devices: &[Device<'_>], n: usize, previous: Option<&Root>) -> Opt
                 Variable::Current => voltage(d, &base),
                 Variable::Voltage => -&base[d.branch()] / q(s.scale),
             };
-        } else if let Kind::Sine(a, f) = d.kind
+        } else if let Kind::Sine(a, f, _) = d.kind
             && f != 0.0
         {
             matrix[d.branch()][n] = -q(a);
@@ -296,10 +303,18 @@ impl SinePrefix {
     }
 }
 
+pub(super) fn phased(ds: &[Device<'_>]) -> bool {
+    ds.iter()
+        .any(|d| matches!(d.kind, Kind::Sine(_, _, b) if b != 0.))
+}
+
 pub(super) fn single_frequency(ds: &[Device<'_>]) -> Option<f64> {
+    if phased(ds) {
+        return None;
+    }
     let mut freq = None;
     for d in ds {
-        if let Kind::Sine(a, f) = d.kind
+        if let Kind::Sine(a, f, _) = d.kind
             && a != 0.0
             && f != 0.0
             && freq.replace(f).is_some_and(|v| v != f)
@@ -354,18 +369,33 @@ impl<'a> CommandHistory<'a> {
                 .devices
                 .iter()
                 .filter_map(|d| {
-                    let Kind::Sine(a, f) = d.kind else {
+                    let Kind::Sine(a, f, b) = d.kind else {
                         return None;
                     };
                     let (v, c) = origin
                         .and_then(|r| r.advanced_source(d, self.sample.h))
                         .unwrap_or_else(|| {
-                            let phase = TAU * time * f;
-                            (q(a * phase.sin()), q(a * phase.cos()))
+                            let (v, c) = super::sine_pair(a, f, b, time);
+                            (q(v), q(c))
                         });
                     Some((d.branch(), v, c))
                 })
                 .collect();
+            let mut tones = Vec::new();
+            if phased(&self.devices) {
+                for f in trapezoidal_root::frequencies(&self.devices) {
+                    let pair = if let Some(root) = origin {
+                        root.clock(f, &self.devices, true)
+                            .map(|(s, c)| advance_pair(s, c, f, self.sample.h))
+                    } else {
+                        let angle = TAU * time * f;
+                        Some((q(angle.sin()), q(angle.cos())))
+                    };
+                    if let Some((s, c)) = pair {
+                        tones.push((f, s, c));
+                    }
+                }
+            }
             Ok(Some(Root {
                 lo: time,
                 hi: time,
@@ -374,7 +404,7 @@ impl<'a> CommandHistory<'a> {
                 relative_start: None,
                 left,
                 sources,
-                tones: vec![],
+                tones,
                 phase: None,
                 position: None,
                 branches: vec![],
@@ -457,7 +487,7 @@ impl Root {
                 devices,
                 &mut matrix,
                 |i| match devices[i].kind {
-                    Kind::Sine(_, f) => self
+                    Kind::Sine(_, f, _) => self
                         .source(&devices[i])
                         .map_or_else(Q::zero, |(_, c)| q(TAU * f) * c),
                     _ => Q::zero(),
@@ -518,18 +548,68 @@ impl Root {
             }
         })
     }
+    // Command anchors keep accepted branch values. A fast certificate may
+    // use a shared clock only when it reproduces every such anchor exactly.
+    pub(super) fn clock(&self, f: f64, ds: &[Device], check_all: bool) -> Option<(Q, Q)> {
+        if !phased(ds) {
+            let mut reference = None;
+            for d in ds {
+                if let Kind::Sine(a, w, _) = d.kind
+                    && w == f
+                    && a != 0.
+                {
+                    let (v, c) = self.source(d)?;
+                    let candidate = (v / q(a), c / q(a));
+                    if !check_all {
+                        return Some(candidate);
+                    }
+                    if reference.as_ref().is_some_and(|p| p != &candidate) {
+                        return None;
+                    }
+                    reference = Some(candidate);
+                }
+            }
+            return reference;
+        }
+        let pair = self
+            .tones
+            .iter()
+            .find(|(w, _, _)| *w == f)
+            .map(|(_, s, c)| (s.clone(), c.clone()))
+            .or_else(|| {
+                self.phase
+                    .as_ref()
+                    .filter(|(w, _, _)| *w == f)
+                    .map(|(_, s, c)| (s.clone(), q(*c)))
+            });
+        let (s, c) = pair?;
+        ds.iter()
+            .all(|d| {
+                if let Kind::Sine(a, w, b) = d.kind
+                    && w == f
+                    && let Some((_, v, quadrature)) =
+                        self.sources.iter().find(|(j, _, _)| *j == d.branch())
+                {
+                    project_sine(a, b, &s, &c) == (v.clone(), quadrature.clone())
+                } else {
+                    true
+                }
+            })
+            .then_some((s, c))
+    }
+
     pub(super) fn source(&self, d: &Device<'_>) -> Option<(Q, Q)> {
-        let Kind::Sine(a, f) = d.kind else {
+        let Kind::Sine(a, f, b) = d.kind else {
             return None;
         };
         if let Some((_, v, c)) = self.sources.iter().find(|(j, _, _)| *j == d.branch()) {
             return Some((v.clone(), c.clone()));
         }
         if let Some((_, sine, cosine)) = self.tones.iter().find(|(w, _, _)| *w == f) {
-            return Some((q(a) * sine, q(a) * cosine));
+            return Some(project_sine(a, b, sine, cosine));
         }
         match &self.phase {
-            Some((freq, s, c)) if *freq == f => Some((q(a) * s, q(a) * q(*c))),
+            Some((freq, s, c)) if *freq == f => Some(project_sine(a, b, s, &q(*c))),
             _ => {
                 // Only a constant source reaches an event without a phase.
                 let value =
@@ -537,6 +617,16 @@ impl Root {
                 Some((value, q(a)))
             }
         }
+    }
+}
+
+fn project_sine(a: f64, b: f64, s: &Q, c: &Q) -> (Q, Q) {
+    let a = q(a);
+    if b == 0. {
+        (&a * s, &a * c)
+    } else {
+        let b = q(b);
+        (&a * s + &b * c, &a * c - &b * s)
     }
 }
 
@@ -1016,7 +1106,7 @@ fn resolve_mode(
         let key = key
             .filter(|_| {
                 mode.iter().all(|d| match d.kind {
-                    Kind::Sine(_, f) => (TAU * at * f).is_finite(),
+                    Kind::Sine(_, f, _) => (TAU * at * f).is_finite(),
                     _ => true,
                 })
             })

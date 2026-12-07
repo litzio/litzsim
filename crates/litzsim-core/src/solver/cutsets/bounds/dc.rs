@@ -236,7 +236,7 @@ impl Margins {
             .zip(&self.sources)
         {
             let d = &ds[i];
-            let super::super::super::Kind::Sine(a, f) = d.kind else {
+            let super::super::super::Kind::Sine(a, f, b) = d.kind else {
                 unreachable!();
             };
             let (center, radius) = if let Some(root) = origin {
@@ -251,7 +251,10 @@ impl Margins {
                     Bound::enclosing(v.abs()) + Bound::enclosing(c.abs()),
                 )
             } else {
-                (phase(a, f, sample.time).0, Bound::raw(a.abs()))
+                (
+                    super::source_phase(a, f, b, sample.time).0,
+                    super::source_radius(a, b),
+                )
             };
             let spread = (Bound::raw(std::f64::consts::TAU.next_up())
                 * Bound::raw(f.abs())

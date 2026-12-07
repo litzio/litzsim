@@ -40,7 +40,7 @@ impl Input {
         match self {
             Self::Source(i) => match devices[i].kind {
                 Kind::Dc(v) => v,
-                Kind::Sine(a, f) => sine_voltage(a, f, sample.time),
+                Kind::Sine(a, f, b) => sine_voltage(a, f, b, sample.time),
                 _ => unreachable!(),
             },
             Self::State(i) => devices[i].storage().unwrap().state,
@@ -81,7 +81,7 @@ impl Cache {
         if sample.h <= 0. || !(1..=16).contains(&size) || devices.iter().any(|d| {
             d.winding_history.is_some()
                 || d.transformer().is_some()
-                || matches!(d.kind, Kind::Sine(_, f) if !(std::f64::consts::TAU * f).is_finite())
+                || matches!(d.kind, Kind::Sine(_, f, _) if !(std::f64::consts::TAU * f).is_finite())
         }) {
             return Err(TieCut::Unsupported);
         }

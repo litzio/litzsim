@@ -133,7 +133,7 @@ fn balanced_cosines_produce_dc_in_both_alignments_and_round_trip_without_zero() 
 #[test]
 fn comparator_finds_two_crossings_on_the_secondary_park_output() {
     let waveform = run(&json!({
-        "version": 12, "layout": {},
+        "version": 13, "layout": {},
         "simulation": {"timeStep_s": 1, "stopTime_s": 1},
         "parts": {
             "A": constant(-1.0), "B": constant(0.0), "REF": constant(0.5),
@@ -169,7 +169,7 @@ fn comparator_finds_two_crossings_on_the_secondary_park_output() {
 #[test]
 fn sensor_deferred_secondary_output_drives_resistance_and_probe() {
     let waveform = run(&json!({
-        "version": 12, "layout": {},
+        "version": 13, "layout": {},
         "simulation": {"timeStep_s": 1e-4, "stopTime_s": 1e-3},
         "parts": {
             "V": {"type": "dc", "parameters": {"voltage_V": 4}},
@@ -197,7 +197,7 @@ fn sensor_deferred_secondary_output_drives_resistance_and_probe() {
 #[test]
 fn secondary_output_updates_at_a_zero_duty_late_sample() {
     let waveform = run(&json!({
-        "version": 12, "layout": {},
+        "version": 13, "layout": {},
         "simulation": {"timeStep_s": 0.125, "stopTime_s": 1.0},
         "parts": {
             "ZERO": constant(0.0), "Q": constant(2.0),
