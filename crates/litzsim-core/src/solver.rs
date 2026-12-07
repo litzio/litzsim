@@ -1716,7 +1716,8 @@ enum Kind {
     Resistance { ohms: f64, input: Option<usize> },
     Storage(Storage),
     Dc(f64),
-    Sine(f64, f64),
+    // Binary64 coefficients A and B on a common sine/cosine clock.
+    Sine(f64, f64, f64),
     Diode,
     Nmos(Drive),
     TimedSwitch(TimedSwitch),
@@ -1782,9 +1783,7 @@ impl Device<'_> {
         match self.kind {
             Kind::Ammeter => true,
             Kind::Diode | Kind::Nmos(_) | Kind::TimedSwitch(_) => !self.is_open_switch(),
-            Kind::Dc(0.0) | Kind::Sine(0.0, _) | Kind::Sine(_, 0.0) => {
-                self.series_resistance == 0.0
-            }
+            Kind::Dc(0.0) => self.series_resistance == 0.0,
             _ => false,
         }
     }
@@ -1793,8 +1792,8 @@ impl Device<'_> {
         match self.kind {
             _ if self.is_ideal_short() => Some(0.0),
             Kind::Dc(v) if self.series_resistance == 0.0 => Some(v),
-            Kind::Sine(a, f) if self.series_resistance == 0.0 => {
-                Some(sine_voltage(a, f, sample.time))
+            Kind::Sine(a, f, b) if self.series_resistance == 0.0 => {
+                Some(sine_voltage(a, f, b, sample.time))
             }
             _ => self.held_voltage(sample),
         }
@@ -2133,8 +2132,56 @@ fn checked_series_resistance(id: &str, part: &Part) -> Result<f64, Error> {
     Ok(value)
 }
 
-fn sine_voltage(amplitude: f64, frequency: f64, time: f64) -> f64 {
-    amplitude * (std::f64::consts::TAU * time * frequency).sin()
+fn sine_voltage(a: f64, frequency: f64, b: f64, time: f64) -> f64 {
+    let phase = std::f64::consts::TAU * time * frequency;
+    let sine = a * phase.sin();
+    if b == 0.0 {
+        sine
+    } else {
+        sine + b * phase.cos()
+    }
+}
+
+fn sine_pair(a: f64, frequency: f64, b: f64, time: f64) -> (f64, f64) {
+    let phase = std::f64::consts::TAU * time * frequency;
+    if b == 0.0 {
+        (a * phase.sin(), a * phase.cos())
+    } else {
+        let (s, c) = (phase.sin(), phase.cos());
+        (a * s + b * c, a * c - b * s)
+    }
+}
+
+fn sine_coefficients(amplitude: f64, degrees: f64) -> (f64, f64) {
+    let signed = degrees % 360.0;
+    if signed == 0.0 {
+        return (amplitude, 0.0);
+    }
+    let angle = signed.abs();
+    let (angle, sine_sign) = if angle > 180.0 {
+        (360.0 - angle, -1.0)
+    } else {
+        (angle, 1.0)
+    };
+    let (angle, cosine_sign) = if angle > 90.0 {
+        (180.0 - angle, -1.0)
+    } else {
+        (angle, 1.0)
+    };
+    let (sine, cosine) = if angle == 0.0 {
+        (0.0, 1.0)
+    } else if angle == 90.0 {
+        (1.0, 0.0)
+    } else if angle > 45.0 {
+        let (s, c) = (90.0 - angle).to_radians().sin_cos();
+        (c, s)
+    } else {
+        angle.to_radians().sin_cos()
+    };
+    (
+        amplitude * (cosine_sign * cosine),
+        amplitude * (signed.signum() * sine_sign * sine),
+    )
 }
 
 fn device_kind(id: &str, part: &Part) -> Result<Kind, Error> {
@@ -2163,7 +2210,16 @@ fn device_kind(id: &str, part: &Part) -> Result<Kind, Error> {
             param("initialCurrent_A"),
         )),
         "dc" => Kind::Dc(param("voltage_V")),
-        "sine" => Kind::Sine(param("amplitude_V"), param("frequency_Hz")),
+        "sine" => {
+            let amplitude = param("amplitude_V");
+            let frequency = param("frequency_Hz");
+            let (a, b) = sine_coefficients(amplitude, param("phase_deg"));
+            if (a == 0.0 && b == 0.0) || frequency == 0.0 {
+                Kind::Dc(if b == 0.0 { 0.0 } else { b })
+            } else {
+                Kind::Sine(a, frequency, b)
+            }
+        }
         "diode" => Kind::Diode,
         "timedSwitch" => {
             let closed = param("initiallyClosed");

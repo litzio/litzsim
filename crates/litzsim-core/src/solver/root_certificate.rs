@@ -813,14 +813,8 @@ impl Plan {
             })
             .collect::<Option<_>>()?;
         for &frequency in &self.frequencies {
-            let d = ds
-                .iter()
-                .find(|d| matches!(d.kind, Kind::Sine(a,f) if a!=0. && f==frequency))?;
-            let Kind::Sine(a, _) = d.kind else {
-                unreachable!()
-            };
-            let (v, c) = root.source(d)?;
-            inputs.extend([v / q(a), c / q(a)]);
+            let (s, c) = root.clock(frequency, ds, false)?;
+            inputs.extend([s, c]);
         }
         Some(inputs)
     }
@@ -1303,25 +1297,29 @@ fn phase_rows(
 ) -> Vec<[Q; 2]> {
     let mut rhs = vec![[Q::zero(), Q::zero()]; n];
     for d in ds {
-        if let Kind::Sine(a, f) = d.kind
+        if let Kind::Sine(a, f, b) = d.kind
             && f == frequency
         {
-            rhs[d.branch()][0] = -q(a);
+            rhs[d.branch()] = [-q(a), -q(b)];
         }
     }
     if differentiated && reduction.rank() != 0 {
-        let mut matrix = vec![vec![Q::zero(); n + 1]; n];
-        reduction.forcing(
-            ds,
-            &mut matrix,
-            |i| match ds[i].kind {
-                Kind::Sine(a, f) if f == frequency => q(a) * q(TAU * f),
-                _ => Q::zero(),
-            },
-            -1.,
-        );
-        for (out, mut row) in rhs.iter_mut().zip(matrix) {
-            out[1] = row.pop().unwrap();
+        for column in usize::from(!super::phased(ds))..2 {
+            let mut matrix = vec![vec![Q::zero(); n + 1]; n];
+            reduction.forcing(
+                ds,
+                &mut matrix,
+                |i| match ds[i].kind {
+                    Kind::Sine(a, f, b) if f == frequency => {
+                        q(if column == 0 { -b } else { a }) * q(TAU * f)
+                    }
+                    _ => Q::zero(),
+                },
+                -1.,
+            );
+            for (out, mut row) in rhs.iter_mut().zip(matrix) {
+                out[column] += row.pop().unwrap();
+            }
         }
     }
     rhs
@@ -1371,21 +1369,7 @@ impl Phases {
                     return None;
                 }
                 let (s, c) = if let Some(root) = origin {
-                    let mut pair = None;
-                    for d in ds {
-                        if let Kind::Sine(a, frequency) = d.kind
-                            && a != 0.
-                            && frequency == f
-                        {
-                            let (v, c) = root.source(d)?;
-                            let candidate = (v / q(a), c / q(a));
-                            if pair.as_ref().is_some_and(|p| *p != candidate) {
-                                return None;
-                            }
-                            pair = Some(candidate);
-                        }
-                    }
-                    let (s, c) = pair?;
+                    let (s, c) = root.clock(f, ds, true)?;
                     (enclosing(&s), enclosing(&c))
                 } else {
                     crate::solver::cutsets::bounds::phase(1., f, time)

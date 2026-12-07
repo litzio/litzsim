@@ -401,20 +401,22 @@ impl Pencil {
                         r[n] = Q::zero();
                     }
                     let f = tones[(j - 1) / 2].f;
-                    if j % 2 == 1 {
-                        for d in ds {
-                            if let Kind::Sine(a, w) = d.kind
-                                && w == f
-                            {
-                                matrix[d.branch()][n] = -q(a);
-                            }
+                    let sine = j % 2 == 1;
+                    for d in ds {
+                        if let Kind::Sine(a, w, b) = d.kind
+                            && w == f
+                        {
+                            matrix[d.branch()][n] = -q(if sine { a } else { b });
                         }
-                    } else if differentiated {
+                    }
+                    if differentiated && (!sine || phased(ds)) {
                         reduction.forcing(
                             ds,
                             &mut matrix,
                             |i| match ds[i].kind {
-                                Kind::Sine(a, w) if w == f => q(a) * q(TAU * f),
+                                Kind::Sine(a, w, b) if w == f => {
+                                    q(if sine { -b } else { a }) * q(TAU * f)
+                                }
                                 _ => Q::zero(),
                             },
                             -1.,
@@ -516,6 +518,35 @@ impl Pencil {
     }
 }
 
+// A singular zero-length pencil must reproduce the accepted source
+// stamp exactly. Each branch must agree with the shared reference.
+fn stamped_clock(ds: &[Device], f: f64, time: f64) -> Option<(Q, Q)> {
+    let angle = TAU * time * f;
+    let rotated = phased(ds);
+    let mut pair = rotated.then(|| (q(angle.sin()), q(angle.cos())));
+    for d in ds {
+        if let Kind::Sine(a, w, b) = d.kind
+            && w == f
+        {
+            let (v, c) = crate::solver::sine_pair(a, f, b, time);
+            let stamp = (q(v), q(c));
+            if rotated {
+                let (s, c) = pair.as_ref()?;
+                if stamp != project_sine(a, b, s, c) {
+                    return None;
+                }
+            } else if a != 0. {
+                let candidate = (stamp.0 / q(a), stamp.1 / q(a));
+                if pair.as_ref().is_some_and(|p| *p != candidate) {
+                    return None;
+                }
+                pair = Some(candidate);
+            }
+        }
+    }
+    pair
+}
+
 struct Trial {
     start: Q,
     tones: Vec<Tone>,
@@ -532,15 +563,10 @@ impl Trial {
         let tones = frequencies
             .into_iter()
             .map(|f| {
-                let d = ds
-                    .iter()
-                    .find(|d| matches!(d.kind, Kind::Sine(a,w) if w==f && a!=0.))?;
-                let Kind::Sine(a, _) = d.kind else {
-                    unreachable!()
+                let origin = match origin {
+                    Some(root) => Some(root.clock(f, ds, false)?),
+                    None => None,
                 };
-                let origin = origin
-                    .and_then(|r| r.source(d))
-                    .map(|(s, c)| (s / q(a), c / q(a)));
                 Some(Tone { f, origin })
             })
             .collect::<Option<Vec<_>>>()?;
@@ -689,9 +715,23 @@ impl Trial {
             && self.keeps_between(form, &middle, end, depth - 1, strict)
     }
 
+    fn descending_contact(&self, form: &Form, end: &Q) -> bool {
+        self.sign(form, end).is_some_and(|sign| sign.is_eq())
+            && self
+                .rate(form, end, end, &self.box_at(end, end, 96), false)
+                .1
+                .is_negative()
+    }
+
     // Find the first cell containing a transverse exit, with every
     // earlier cell admissible under the same partial-step equations.
-    fn first_exit_cell(&self, forms: &[Form], end: &Q, work: &mut Work) -> Option<Option<Bounds>> {
+    fn first_exit_cell(
+        &self,
+        forms: &[Form],
+        end: &Q,
+        include_terminal_contact: bool,
+        work: &mut Work,
+    ) -> Option<Option<Bounds>> {
         let mut pending = vec![(Q::zero(), end.clone(), 0)];
         while let Some((lo, hi, depth)) = pending.pop() {
             let domain = self.box_at(&lo, &hi, 96);
@@ -709,6 +749,14 @@ impl Trial {
             if ordered {
                 if exit {
                     return Some(Some((lo, hi)));
+                }
+                // The closed prefix is admissible, but a descending equality
+                // at the terminal clock needs a new mode at its right limit.
+                if include_terminal_contact
+                    && &hi == end
+                    && forms.iter().any(|m| self.descending_contact(m, end))
+                {
+                    return Some(Some((hi.clone(), hi)));
                 }
                 continue;
             }
@@ -899,12 +947,13 @@ impl Trial {
             let (sine, _) = sin_range(&turns, 96);
             let (cosine, _) = sin_range(&(turns + q(0.25)), 96);
             for d in ds {
-                if let Kind::Sine(a, f) = d.kind
+                if let Kind::Sine(a, f, b) = d.kind
                     && f == tone.f
-                    && (q(crate::solver::sine_voltage(a, f, time)) != q(a) * &sine
-                        || q(a * (TAU * time * f).cos()) != q(a) * &cosine)
                 {
-                    return None;
+                    let (v, c) = crate::solver::sine_pair(a, f, b, time);
+                    if (q(v), q(c)) != project_sine(a, b, &sine, &cosine) {
+                        return None;
+                    }
                 }
             }
             tones.push(Tone {
@@ -1234,26 +1283,12 @@ fn clears_rounded_grid(
     }
     let mut tones = Vec::new();
     for tone in &trial.tones {
-        let mut pair = None;
-        for d in ds {
-            if let Kind::Sine(a, f) = d.kind
-                && a != 0.
-                && f == tone.f
-            {
-                let phase = TAU * start * f;
-                let value = (
-                    q(crate::solver::sine_voltage(a, f, start)) / q(a),
-                    q(a * phase.cos()) / q(a),
-                );
-                if pair.as_ref().is_some_and(|previous| *previous != value) {
-                    return Some(false);
-                }
-                pair = Some(value);
-            }
-        }
+        let Some(pair) = stamped_clock(ds, tone.f, start) else {
+            return Some(false);
+        };
         tones.push(Tone {
             f: tone.f,
-            origin: Some(pair?),
+            origin: Some(pair),
         });
     }
     let reference = Trial {
@@ -1362,25 +1397,7 @@ pub(in crate::solver) fn certify_driven_interval(
         {
             // Match the single-frequency exact pencil's accepted binary64
             // source in a singular zero-width companion model.
-            for d in ds {
-                if let Kind::Sine(a, f) = d.kind
-                    && a != 0.
-                    && f == tone.f
-                {
-                    let pair = (
-                        q(crate::solver::sine_voltage(a, f, start)) / q(a),
-                        q(a * (TAU * start * f).cos()) / q(a),
-                    );
-                    if tone
-                        .origin
-                        .as_ref()
-                        .is_some_and(|previous| *previous != pair)
-                    {
-                        return None;
-                    }
-                    tone.origin = Some(pair);
-                }
-            }
+            tone.origin = Some(stamped_clock(ds, tone.f, start)?);
         }
         let (margins, cuts) = model.margins(ds)?;
         let physical = margins.len() - cuts.len();
@@ -1490,7 +1507,7 @@ pub(in crate::solver) fn certify_driven_interval(
         let exit = if negative {
             None
         } else {
-            trial.first_exit_cell(&forms, &h, w)
+            trial.first_exit_cell(&forms, &h, phased(ds), w)
         };
         if exit == Some(None) {
             return Some(DrivenInterval::Clear);
@@ -1568,9 +1585,35 @@ pub(super) fn event(
     let domain = trial.box_at(&zero, &end, 96);
     let mut exits = Vec::new();
     let (margins, cuts) = model.margins(ds)?;
+    let margins: Vec<_> = margins
+        .into_iter()
+        .map(|(i, m)| (i, model.shape(&m).unwrap_or(m)))
+        .collect();
+    let cell = if phased(ds) {
+        let forms: Vec<_> = margins.iter().map(|(_, m)| m.clone()).collect();
+        Some(trial.first_exit_cell(&forms, &end, true, work)??)
+    } else {
+        None
+    };
     for (i, m) in margins {
-        let m = model.shape(&m).unwrap_or(m);
-        if trial.exit(&m, &end, &domain)? {
+        if let Some((left, right)) = &cell {
+            if left == right {
+                if trial.descending_contact(&m, right) {
+                    exits.push((right.clone(), i, m));
+                }
+            } else if trial.sign(&m, right)?.is_lt() {
+                let (mut lo, mut hi) = (left.clone(), right.clone());
+                for _ in 0..16 {
+                    let h = (&lo + &hi) / q(2.);
+                    if trial.sign(&m, &h)?.is_gt() {
+                        lo = h
+                    } else {
+                        hi = h
+                    }
+                }
+                exits.push((hi, i, m));
+            }
+        } else if trial.exit(&m, &end, &domain)? {
             let (mut lo, mut hi) = (0., float(&end));
             for _ in 0..55 {
                 let h = (lo + hi) / 2.;
@@ -1622,11 +1665,13 @@ pub(super) fn event(
     }
     // Enclose the elapsed time and every independent phase on that same
     // bracket. Physical zeros implied by the exit are polynomial zeros.
-    let (mut l, mut r) = (zero, end.clone());
+    let (mut l, mut r) = cell.unwrap_or((zero, end.clone()));
     let width = &end * q(1e-8);
     let a = (&estimate - &width).max(l.clone());
     let b = (&estimate + &width).min(r.clone());
-    if let Some(h) = trial.quadrature_root(&m, &estimate, &end) {
+    if l < r
+        && let Some(h) = trial.quadrature_root(&m, &estimate, &end)
+    {
         l = h.clone();
         r = h;
     } else if trial.sign(&m, &a)?.is_gt() && !trial.sign(&m, &b)?.is_gt() {

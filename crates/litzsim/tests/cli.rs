@@ -128,7 +128,7 @@ fn transformer_tap_cli_reports_non_unique_circulation() {
     let folder = TestDirectory::new("transformer-tap");
     let file = "tap.litzsim";
     let mut circuit = json!({
-        "version": 12,
+        "version": 13,
         "parts": {
             "A_drive": {"type":"dc","parameters":{"voltage_V":1,"internalResistance_ohm":1}},
             "P_drive": {"type":"dc","parameters":{"voltage_V":-2,"internalResistance_ohm":1}},
@@ -184,7 +184,7 @@ fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
         (
             &["apply", "--help"],
             "Usage: litzsim apply ",
-            "Circuit files use version 12. Add abcToAlphaBeta",
+            "Circuit files use version 13 and can open version 12",
         ),
         (
             &["apply", "--help"],
@@ -355,7 +355,7 @@ fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
     );
     let reopened = folder.run(&["inspect", file, "--json"], true);
     assert_eq!(reopened["revision"], applied["receipt"]["afterRevision"]);
-    assert_eq!(reopened["document"]["version"], 12);
+    assert_eq!(reopened["document"]["version"], 13);
     for (id, kind) in [("SIN1", "sin"), ("COS1", "cos"), ("ATAN21", "atan2")] {
         assert_eq!(reopened["document"]["parts"][id]["type"], kind);
         assert_eq!(reopened["document"]["parts"][id]["parameters"], json!({}));
@@ -407,7 +407,7 @@ fn clarke_park_applies_saves_and_reopens_with_dynamic_zero_pins() {
     );
     let reopened = folder.run(&["inspect", file, "--json"], true);
     assert_eq!(reopened["revision"], first["receipt"]["afterRevision"]);
-    assert_eq!(reopened["document"]["version"], 12);
+    assert_eq!(reopened["document"]["version"], 13);
     assert_eq!(
         reopened["document"]["parts"]["AB2DQ1"]["parameters"]["alignment"],
         "sin"
@@ -1259,7 +1259,7 @@ fn file_commands_round_trip_and_reject_failed_batches() {
     assert_eq!(stored["revision"], after);
     assert_eq!(stored["diskRevision"], edited["diskRevision"]);
     assert_eq!(stored["document"]["layout"]["Q1"]["mirror"], "horizontal");
-    assert_eq!(stored["document"]["version"], 12);
+    assert_eq!(stored["document"]["version"], 13);
     assert_eq!(
         stored["document"]["simulation"]["integrationMethod"],
         "backwardEuler"

@@ -66,13 +66,13 @@ fn regular_series(
     let sources: Vec<_> = ds
         .iter()
         .filter_map(|d| {
-            let Kind::Sine(a, f) = d.kind else {
+            let Kind::Sine(a, f, b) = d.kind else {
                 return None;
             };
-            let phase = TAU * at * f;
-            let coords = origin
-                .and_then(|r| r.source(d))
-                .unwrap_or_else(|| (q(a * phase.sin()), q(a * phase.cos())));
+            let coords = origin.and_then(|r| r.source(d)).unwrap_or_else(|| {
+                let (v, c) = crate::solver::sine_pair(a, f, b, at);
+                (q(v), q(c))
+            });
             Some((d.branch(), q(TAU * f), coords))
         })
         .collect();

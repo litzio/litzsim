@@ -29,7 +29,7 @@ fn archived_examples_keep_their_data_and_have_canonical_bytes() {
         assert_eq!(saved, reopened.to_bytes());
         let version_one = std::str::from_utf8(&saved)
             .unwrap()
-            .replacen(r#""version": 12"#, r#""version": 1"#, 1)
+            .replacen(r#""version": 13"#, r#""version": 1"#, 1)
             .replace(",\n    \"integrationMethod\": \"trapezoidal\"", "");
         if !before_mirror.is_empty() {
             assert_eq!(revision(version_one.as_bytes()), before_mirror);
@@ -1664,7 +1664,7 @@ fn transfer_function_arrays_edit_save_and_reopen() {
     assert_eq!(reopened.document, document);
     assert_eq!(reopened.document.to_bytes(), document.to_bytes());
     let stored: Value = serde_json::from_slice(&document.to_bytes()).unwrap();
-    assert_eq!(stored["version"], 12);
+    assert_eq!(stored["version"], 13);
     assert_eq!(
         stored["parts"]["TF1"]["parameters"]["denominator"],
         json!([1.0, 0.0, 98696.044])
@@ -1694,4 +1694,68 @@ fn transfer_function_arrays_edit_save_and_reopen() {
             .flat_map(|batch| batch.as_array().unwrap())
             .any(|op| op["key"] == "denominator" && op["value"].is_array())
     );
+}
+
+#[test]
+fn sine_phase_defaults_survive_legacy_file_upgrade_and_edit() {
+    let folder = SaveTestDirectory::new("sine-phase");
+    let path = folder.0.join("sine.litzsim");
+    fs::write(
+        &path,
+        br#"{
+        "version":12, "layout":{"V":{"x":0,"y":0}},
+        "simulation":{"timeStep_s":0.001,"stopTime_s":0.01},
+        "parts":{"V":{"type":"sine","parameters":{"amplitude_V":100,"frequency_Hz":50}}},
+        "nets":{}
+    }"#,
+    )
+    .unwrap();
+    let legacy = open(&path).unwrap();
+    assert_eq!(
+        legacy.document.0.parts["V"].parameters["phase_deg"],
+        json!(0.0)
+    );
+    save(
+        &path,
+        &legacy.document,
+        SaveMode::Replace {
+            expected_disk_revision: &legacy.disk_revision,
+        },
+    )
+    .unwrap();
+    let stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(stored["version"], 13);
+    assert!(
+        stored["parts"]["V"]["parameters"]
+            .get("phase_deg")
+            .is_none()
+    );
+    let reopened = open(&path).unwrap();
+    assert_eq!(reopened.document, legacy.document);
+    assert_eq!(reopened.revision, legacy.revision);
+    let set = |value| {
+        serde_json::from_value::<Operation>(
+            json!({"op":"setParameter", "id":"V", "key":"phase_deg", "value":value}),
+        )
+        .unwrap()
+    };
+    let edited = apply(&reopened.document, &reopened.revision, &[set(json!(-120.))])
+        .unwrap()
+        .document;
+    save(
+        &path,
+        &edited,
+        SaveMode::Replace {
+            expected_disk_revision: &reopened.disk_revision,
+        },
+    )
+    .unwrap();
+    let reopened = open(&path).unwrap();
+    assert_eq!(reopened.document, edited);
+    assert_eq!(
+        reopened.document.0.parts["V"].parameters["phase_deg"],
+        json!(-120.0)
+    );
+    let error = apply(&reopened.document, &reopened.revision, &[set(json!("90"))]).unwrap_err();
+    assert!(error.message.contains("phase_deg"));
 }

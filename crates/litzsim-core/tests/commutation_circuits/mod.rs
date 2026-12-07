@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 
 pub fn diode_bridge() -> Value {
     json!({
-        "version":12, "layout":{}, "simulation":{"timeStep_s":7e-6,"stopTime_s":2e-3},
+        "version":13, "layout":{}, "simulation":{"timeStep_s":7e-6,"stopTime_s":2e-3},
         "parts":{
             "G":{"type":"ground","parameters":{}},
             "V":{"type":"sine","parameters":{"amplitude_V":1,"frequency_Hz":1000,"internalResistance_ohm":0}},
@@ -24,7 +24,7 @@ pub fn diode_bridge() -> Value {
 
 pub fn offset_rectifier(offset: f64) -> Value {
     json!({
-        "version":12, "layout":{}, "simulation":{"timeStep_s":BRIDGE_PERIOD,"stopTime_s":BRIDGE_PERIOD},
+        "version":13, "layout":{}, "simulation":{"timeStep_s":BRIDGE_PERIOD,"stopTime_s":BRIDGE_PERIOD},
         "parts":{
             "G":{"type":"ground","parameters":{}},
             "S":{"type":"sine","parameters":{"amplitude_V":1,"frequency_Hz":1000}},
@@ -51,7 +51,7 @@ pub fn clamp_buck(initial: f64) -> Value {
 
 #[allow(dead_code)]
 pub fn interleaved_buck(phases: u32, stop: f64) -> Value {
-    let mut input = json!({"version":12,"layout":{},"simulation":{"timeStep_s":1e-8,"stopTime_s":stop},
+    let mut input = json!({"version":13,"layout":{},"simulation":{"timeStep_s":1e-8,"stopTime_s":stop},
         "parts":{"G":{"type":"ground","parameters":{}},
         "V":{"type":"dc","parameters":{"voltage_V":12}},
         "C":{"type":"capacitor","parameters":{"capacitance_F":1e-4,"initialVoltage_V":0,"esr_ohm":0}},

@@ -7,7 +7,7 @@ use super::{
 };
 use crate::solver::cutsets::bounds::Bound;
 use crate::solver::{Device, Kind, audit, switch_sign};
-use crate::solver::{SWITCH_EPSILON, Variable, sine_voltage};
+use crate::solver::{SWITCH_EPSILON, Variable, sine_pair};
 use num_traits::{One, ToPrimitive, Zero};
 use std::collections::BTreeMap;
 
@@ -491,7 +491,7 @@ impl TrapezoidalInstant {
                         Interval::point(s.state)
                     });
                 }
-                Kind::Sine(a, f) => {
+                Kind::Sine(a, f, b) => {
                     let phase = std::f64::consts::TAU * time * f;
                     if !phase.is_finite() || !(std::f64::consts::TAU * f).is_finite() {
                         return Err(Delegate::Precision);
@@ -500,10 +500,8 @@ impl TrapezoidalInstant {
                         let (s, c) = root.source(d).unwrap();
                         z.extend([Interval::rational(&s)?, Interval::rational(&c)?]);
                     } else {
-                        z.extend([
-                            Interval::point(sine_voltage(a, f, time)),
-                            Interval::point(a * phase.cos()),
-                        ]);
+                        let (v, c) = sine_pair(a, f, b, time);
+                        z.extend([Interval::point(v), Interval::point(c)]);
                     }
                 }
                 _ => {}

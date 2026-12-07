@@ -230,7 +230,7 @@ impl Reduction {
         self.rows.iter().any(|r| {
             r.sources
                 .iter()
-                .any(|&(i, _)| matches!(ds[i].kind, Kind::Sine(a,f) if a!=0. && f!=0.))
+                .any(|&(i, _)| matches!(ds[i].kind, Kind::Sine(..)))
         })
     }
 
@@ -272,7 +272,7 @@ impl Reduction {
         .any(|group| {
             group
                 .iter()
-                .any(|&i| matches!(ports[i].kind,Kind::Sine(a,f) if a!=0. && f!=0.))
+                .any(|&i| matches!(ports[i].kind, Kind::Sine(..)))
                 && group.iter().any(|&i| ports[i].held_voltage(at).is_some())
         })
     }
@@ -343,8 +343,8 @@ fn capacitance_ratio<S: Scalar>(ds: &[Device], a: usize, b: usize) -> S {
 
 pub(super) fn derivative<S: Scalar>(d: &Device, time: f64) -> S {
     match d.kind {
-        Kind::Sine(a, f) => {
-            S::raw(std::f64::consts::TAU * f) * S::raw(a * (std::f64::consts::TAU * time * f).cos())
+        Kind::Sine(a, f, b) => {
+            S::raw(std::f64::consts::TAU * f) * S::raw(super::sine_pair(a, f, b, time).1)
         }
         _ => S::raw(0.),
     }
@@ -361,7 +361,7 @@ pub(super) fn exact(
             ds,
             rows,
             |i| {
-                if let Kind::Sine(_, f) = ds[i].kind
+                if let Kind::Sine(_, f, _) = ds[i].kind
                     && let Some((_, quadrature)) =
                         root.and_then(|e| e.advanced_source(&ds[i], sample.h))
                 {

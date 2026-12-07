@@ -94,6 +94,7 @@ export const PARAMETERS = {
   voltage_V: ["전압", "V"],
   amplitude_V: ["진폭", "V"],
   frequency_Hz: ["주파수", "Hz"],
+  phase_deg: ["초기 위상", "°"],
   duty: ["듀티비", ""],
   amplitude_pp: ["피크 간 진폭", ""],
   offset: ["중심 오프셋", ""],

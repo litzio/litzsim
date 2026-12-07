@@ -103,12 +103,12 @@ pub fn source_preview(document: &Document, id: &str) -> Result<SourcePreview, Er
             checked_series_resistance(id, part)?;
             preview.points = match device_kind(id, part)? {
                 Kind::Dc(voltage) => vec![[0.0, voltage], [stop, voltage]],
-                Kind::Sine(amplitude, frequency) => {
+                Kind::Sine(a, frequency, b) => {
                     let end = stop.min(3.0 / frequency.abs());
                     (0..MAX_POINTS)
                         .map(|i| {
                             let time = end * (i as f64 / (MAX_POINTS - 1) as f64);
-                            [time, sine_voltage(amplitude, frequency, time)]
+                            [time, sine_voltage(a, frequency, b, time)]
                         })
                         .collect()
                 }

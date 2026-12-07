@@ -98,6 +98,7 @@ pub(super) struct Natural<'a> {
     rectifying: bool,
     /// A sine source makes every exact solve depend on its time.
     forced: bool,
+    phased: bool,
     /// Inputs of the last confirmed tie, and the same inputs being tested.
     touched: Vec<u64>,
     key: Vec<u64>,
@@ -143,16 +144,13 @@ impl<'a> Natural<'a> {
         audit_enabled: bool,
     ) -> Self {
         let dynamic = devices.iter().any(|d| d.storage().is_some());
-        let forced = devices
-            .iter()
-            .any(|d| matches!(d.kind, Kind::Sine(a, f) if a != 0. && f != 0.));
+        let forced = devices.iter().any(|d| matches!(d.kind, Kind::Sine(..)));
+        let phased = commutation::phased(devices);
         let frequency = commutation::single_frequency(devices);
         let multi_source_loop = trapezoidal
             && dynamic
             && frequency.is_none()
-            && devices
-                .iter()
-                .any(|d| matches!(d.kind, Kind::Sine(a,f) if a!=0. && f!=0.))
+            && forced
             && super::dependent::Cache::default().possible(devices, size, Sample::step(1., 0.));
         Self {
             trapezoidal,
@@ -181,11 +179,11 @@ impl<'a> Natural<'a> {
                 .filter(|_| !dynamic)
                 .map(|f| (f, SinePrefix::default())),
             grid_zero_frequency: frequency.filter(|_| trapezoidal && dynamic),
-            grid_zero_tones: if trapezoidal && dynamic && forced && frequency.is_none() {
+            grid_zero_tones: if !phased && trapezoidal && dynamic && forced && frequency.is_none() {
                 devices
                     .iter()
                     .filter_map(|d| match d.kind {
-                        Kind::Sine(a, f) if a != 0. && f != 0. => Some(f),
+                        Kind::Sine(a, f, _) if a != 0. && f != 0. => Some(f),
                         _ => None,
                     })
                     .collect()
@@ -201,6 +199,7 @@ impl<'a> Natural<'a> {
                 .iter()
                 .any(|d| matches!(d.kind, Kind::Diode | Kind::Nmos(_))),
             forced,
+            phased,
             touched: Vec::new(),
             key: Vec::new(),
             confirmed: false,
@@ -1493,6 +1492,24 @@ impl<'a> Natural<'a> {
         let size = system.rhs.len();
         let sample = Sample::step(end, time);
         let sample = origin.map_or(sample, |root| root.relative_remainder(sample));
+        if self.phased {
+            match self.driven_interval(devices, system, time, end, origin, Some(next)) {
+                Some(commutation::DrivenInterval::Clear | commutation::DrivenInterval::AtClock) => {
+                    *certified = true;
+                    return Ok(false);
+                }
+                verdict => {
+                    let upper = match verdict {
+                        Some(commutation::DrivenInterval::ExitBefore { upper, .. }) => upper,
+                        _ => end,
+                    };
+                    if self.isolate(devices, size, time, next, upper, origin, plan) {
+                        return Ok(true);
+                    }
+                    return Err(interval_error(devices, time, next));
+                }
+            }
+        }
         if self.grid_zero_frequency.is_none() && !self.multi_source_loop {
             return Ok(false);
         }
