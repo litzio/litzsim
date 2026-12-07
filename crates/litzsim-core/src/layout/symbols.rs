@@ -715,12 +715,18 @@ pub(super) fn geometry<'a>(
                 "zero" => "0",
                 _ => pin,
             };
+            // Keep the upright label clear of the lead axis in every orientation.
+            let anchor = if x == 0 {
+                [14, y + 12]
+            } else {
+                [x.signum() * 44, y + if y < 0 { -13 } else { 13 }]
+            };
             labels.push(caption(
                 id,
                 LabelKind::Terminal,
                 mark.into(),
                 Some(pin),
-                at([x.signum() * 44, y + if y < 0 { -13 } else { 13 }]),
+                at(anchor),
             ));
         }
     }

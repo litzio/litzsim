@@ -244,7 +244,7 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
         "sum" => &[[1, 0]],
         "abcToAlphaBeta" => &[[-1, -1], [-1, 0], [-1, 1], [1, -1], [1, 1], [1, 0]],
         "alphaBetaToAbc" => &[[-1, -1], [-1, 1], [-1, 0], [1, -1], [1, 0], [1, 1]],
-        "alphaBetaToDq" | "dqToAlphaBeta" => &[[-1, -1], [-1, 1], [-1, 0], [1, -1], [1, 1]],
+        "alphaBetaToDq" | "dqToAlphaBeta" => &[[-1, -1], [-1, 1], [0, 2], [1, -1], [1, 1]],
         "sampler"
         | "gain"
         | "limiter"
