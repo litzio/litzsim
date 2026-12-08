@@ -9,7 +9,7 @@ import {
   HELLO_SIGNAL, PROGRESS_EXPIRES_MS, errorNotice, failureText, fileKey, fileName, integrationStepText, postSignal, progressAfterResult, readSignal,
   resultSession, resultStatus, waveViewSession,
 } from "./rules.js";
-import { RUN_POLL_MS, RunProgress, RunState, RunTime, observeRun, runIsActive } from "./run-progress.jsx";
+import { RUN_POLL_MS, RunState, RunTime, observeRun, runIsActive, useRunMeter } from "./run-progress.jsx";
 
 // PSIM-style waveform window, a Litzio screen of its own beside the circuit screen or
 // in another window. It shows the last result: the circuit screen signals a completed
@@ -475,7 +475,7 @@ function TimeAxis({ ui, live, full, step, onApply, onAuto }) {
   </div>;
 }
 
-function WaveformWindow({ ui, adapter }) {
+function WaveformWindow({ ui, adapter, progressPresentation = "capsule" }) {
   const { useState, useRef, useMemo, useEffect, useLayoutEffect } = React;
   // The result to show (a run of a circuit file, or a waveform file) and whether the
   // storage has answered; what the circuit screens last said about their circuits and runs.
@@ -483,6 +483,7 @@ function WaveformWindow({ ui, adapter }) {
   const [restored, setRestored] = useState(false);
   const [revisions, setRevisions] = useState({});
   const [progress, setProgress] = useState(null);
+  const meter = useRunMeter(progress);
   const receiveResult = useRef(null);
   const [reload, setReload] = useState(0);
   // Results taken so far: one opened again is read again (see `resultSession`).
@@ -1101,14 +1102,13 @@ function WaveformWindow({ ui, adapter }) {
   const status = resultStatus({ run, circuitRevision, progress: null, now: Date.now() });
   const frame = content => <ui.ScreenLayout fillHeight details={shownName} actions={circuitButton}
     status={<span style={styles.tools} data-result-status="">
-      <RunState ui={ui} run={progress} showActive />
+      <RunState ui={ui} run={progress} presentation={progressPresentation} meter={meter} showActive />
       {status.map(item => <ui.Status key={item.label} tone={item.tone} label={item.label} />)}</span>}>
-    <RunProgress ui={ui} run={progress} />
     <ui.Notifications items={error ? [error] : []} />
     <section ref={rootRef} aria-label="LitzSim 파형 창" style={styles.body} data-result={resultKey ?? undefined}>
       {content}
       {(!runs || !run) && runIsActive(progress) && <footer style={{ ...styles.status, marginTop: "auto" }}>
-        <RunTime run={progress} />
+        <RunTime run={progress} showRemaining={progressPresentation === "button"} />
       </footer>}
     </section>
   </ui.ScreenLayout>;
@@ -1202,7 +1202,7 @@ function WaveformWindow({ ui, adapter }) {
       {appliedStep && <span style={{ flexBasis: "100%", overflowWrap: "anywhere" }}>{appliedStep}</span>}
       <span>휠 시간축 확대·축소(모든 그래프) · Shift+휠 그 그래프 세로축 · 끌기 이동 · 더블클릭 전체 보기 · 커서 선은 끌어서 옮김</span>
       <span>{`${run.channels.length}개 신호 · 원본 ${run.rows.toLocaleString("ko-KR")}행`}</span>
-      <RunTime run={progress} />
+      <RunTime run={progress} showRemaining={progressPresentation === "button"} />
     </footer>
   </>);
 }

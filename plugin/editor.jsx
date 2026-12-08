@@ -12,7 +12,7 @@ import {
 import { Icon, Properties, propertyStyles } from "./properties.jsx";
 import { MeasurementView } from "./measurement-view.jsx";
 import { VariableTable } from "./variable-table.jsx";
-import { RUN_POLL_MS, RunProgress, RunState, RunTime, observeRun, runIsActive, runPercent } from "./run-progress.jsx";
+import { RUN_POLL_MS, RunFillLabel, RunState, RunTime, observeRun, runFillStyle, runIsActive, runPercent, useRunMeter } from "./run-progress.jsx";
 
 // The editor owns only screen state: selection, drag previews, hover, the
 // folded library groups, the hidden panels and the undo snapshots it hands back to the core. Every
@@ -145,7 +145,7 @@ function InlineLabel({ value, position, rename, close }) {
   </div>;
 }
 
-export function Editor({ ui, adapter, fileOpen }) {
+export function Editor({ ui, adapter, fileOpen, progressPresentation = "capsule" }) {
   const { useState, useRef, useEffect, useLayoutEffect, useMemo } = React;
   const [sheet, setSheet] = useState(null);
   // The disk baseline advances when the screen adopts or the user acknowledges a version.
@@ -591,6 +591,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const hasParts = Boolean(sheet && Object.keys(sheet.document.parts).length);
   const dirty = Boolean(sheet && isDiskDirty(sheet.revision, storage));
   const running = runIsActive(run);
+  const meter = useRunMeter(run);
 
   useEffect(() => {
     if (!ready) return undefined;
@@ -1517,14 +1518,16 @@ export function Editor({ ui, adapter, fileOpen }) {
       <ui.Button disabled={busy || !redoHistory.length} title="Ctrl+Y / Ctrl+Shift+Z" onClick={() => restoreEdit("redo")}>다시 실행</ui.Button>
       <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "var(--space-2)" }}>
         <ui.Button variant="default" disabled={running ? stopping : busy || Boolean(pendingDisk) || Boolean(runReason)}
+          style={progressPresentation === "button" ? runFillStyle(meter) : undefined}
           title={runReason?.detail} aria-describedby={runReason ? "litzsim-run-reason" : undefined}
-          onClick={running ? stopRun : startRun}>{runLabel}</ui.Button>
-        <RunState ui={ui} run={shownRun} />
+          onClick={running ? stopRun : startRun}>
+          {progressPresentation === "button" ? <RunFillLabel meter={meter}>{runLabel}</RunFillLabel> : runLabel}
+        </ui.Button>
+        <RunState ui={ui} run={shownRun} presentation={progressPresentation} meter={meter} />
         <ui.Button title="파형 화면을 옆에 엽니다. 실행이 끝나면 그 화면이 새 결과로 바뀝니다. 탭 메뉴에서 새 창으로 옮길 수 있습니다."
           data-open-waveform="" onClick={showWaveform}>{run?.state === "completed" ? "파형 보기" : "파형"}</ui.Button>
       </div>
     </div>}>
-    <RunProgress ui={ui} run={shownRun} />
     <ui.Notifications items={editorNotices(error, run, start)} />
     {diskProblem && <ui.Notice tone="error">{diskProblem}</ui.Notice>}
     {pendingDisk && <ui.Notice>
@@ -1661,7 +1664,7 @@ export function Editor({ ui, adapter, fileOpen }) {
             {issues && <span style={{ color: "var(--id-color-warning)" }}>{issues}</span>}
             {runReason && <span id="litzsim-run-reason" style={{ overflowWrap: "anywhere" }}>{runReason.detail}</span>}
           </span>
-          <RunTime run={shownRun} />
+          <RunTime run={shownRun} showRemaining={progressPresentation === "button"} />
         </footer>
     </section>
   </ui.ScreenLayout>;
