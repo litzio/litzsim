@@ -82,7 +82,7 @@ fn variable_values(source: &BTreeMap<String, Value>) -> Result<BTreeMap<&str, f6
     let definitions = source
         .iter()
         .map(|(name, value)| {
-            if !expression::identifier(name) || expression::RESERVED.contains(&name.as_str()) {
+            if !expression::identifier(name) || expression::reserved(name) {
                 return Err(variable_error(
                     name,
                     Problem::syntax("Invalid or reserved variable name"),
@@ -92,6 +92,15 @@ fn variable_values(source: &BTreeMap<String, Value>) -> Result<BTreeMap<&str, f6
             Ok((name.as_str(), source))
         })
         .collect::<Result<BTreeMap<_, _>, Error>>()?;
+
+    // Unit conflicts depend on all definitions, including those the DFS has not evaluated yet.
+    for (&name, scalar) in &definitions {
+        if let Scalar::Expression(expression) = scalar {
+            expression
+                .validate_units(|unit| definitions.contains_key(unit))
+                .map_err(|problem| variable_error(name, problem))?;
+        }
+    }
 
     let mut values = BTreeMap::new();
     let mut visiting = BTreeSet::new();

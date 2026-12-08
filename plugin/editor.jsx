@@ -1,5 +1,5 @@
 import React from "react";
-import { CATEGORIES, PARTS, ROTATE_SHORTCUT, formatSI, libraryCategories, partLabel, shortcutOf } from "./parts.js";
+import { CATEGORIES, PARTS, ROTATE_SHORTCUT, libraryCategories, partLabel, shortcutOf } from "./parts.js";
 import { Schematic, sheetView, contentBounds } from "./schematic.jsx";
 import { PartTile } from "./part-tile.jsx";
 import {
@@ -9,9 +9,13 @@ import {
   panelShortcut, pasteClipboard, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runSignal, sameFile, selectInBox, selectedSegmentIndex,
   pruneVariableDrafts, revealAxis, sameVariableValue, selectionBox, startNotice, sumParameterOps, toggleAllGroups, toggleGroup, toggleLeftView, undoRenamed, updateVariableDraft, viewSession, wireHint, wireSelectionAt, wireSource, wireTarget,
 } from "./rules.js";
+import { pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
 import { Icon, Properties, propertyStyles } from "./properties.jsx";
+import { TransferFunctionDialog } from "./transfer-function-panel.jsx";
 import { MeasurementView } from "./measurement-view.jsx";
 import { VariableTable } from "./variable-table.jsx";
+import { activeRun, observeRun, runAction, RUN_POLL_MS, RUN_REVEAL_MS } from "./run-progress.js";
+import { RunButton, RunStatus, RunTime, useRunDisplay } from "./run-progress.jsx";
 import { FieldCommits } from "./field-commit.jsx";
 
 // The editor owns only screen state: selection, drag previews, hover, the
@@ -20,11 +24,9 @@ import { FieldCommits } from "./field-commit.jsx";
 // Waveforms are a separate Litzio screen: this one tells it which run finished and
 // which revision the circuit has now (see `resultPublisher` and the signals in rules.js).
 const GRID = 32;
-const POLL_MS = 250;
 const DISK_POLL_MS = 2000;
 const OPEN_HEARTBEAT_MS = 10_000;
 const ZOOM = { min: 0.25, max: 4, fitMax: 1.25, step: 1.25, margin: 48 };
-const ACTIVE = ["running", "stopping"];
 const BY_KEY = Object.fromEntries(Object.values(PARTS).map(part => [part.key, part]));
 
 const border = "var(--border-width) solid var(--id-color-border)";
@@ -48,13 +50,6 @@ const styles = {
   libraryGrid: { display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "var(--space-1)" },
   libraryTile: { cursor: "grab", touchAction: "none" },
   hint: { position: "absolute", zIndex: 1 },
-  inlineLabel: {
-    position: "absolute", zIndex: 2, display: "grid", gap: "var(--space-1)",
-    padding: "var(--space-1)", border, borderRadius: "var(--id-radius-sm)",
-    background: "var(--id-color-surface)", boxShadow: "var(--shadow-overlay)",
-    color: "var(--id-color-danger)", fontSize: "var(--font-size-xs)", overflowWrap: "anywhere",
-  },
-  inlineLabelInput: { width: "100%", minWidth: 0, color: "var(--id-color-text)", font: "inherit", fontSize: "var(--font-size-sm)" },
   stage: { position: "relative", flex: 1, minWidth: "var(--layout-sidebar-width)", display: "flex" },
   quickInsert: {
     position: "absolute", zIndex: 3, boxSizing: "border-box", display: "flex", flexDirection: "column",
@@ -65,7 +60,6 @@ const styles = {
   zoomValue: { minWidth: "3.5em", textAlign: "center", fontVariantNumeric: "tabular-nums", color: "var(--id-color-text-muted)" },
 };
 
-const formatTime = seconds => `${formatSI(seconds)} s`;
 const gridOf = ([x, y]) => [Math.round(x / GRID), Math.round(y / GRID)];
 const sheetOf = response => ({ document: response.document, revision: response.layout.revision, layout: response.layout });
 const additive = event => event.button === 0 && (event.shiftKey || event.ctrlKey);
@@ -92,31 +86,47 @@ function freeSpot(layout, near) {
   return near;
 }
 
-function InlineLabel({ value, position, rename, close }) {
-  const input = React.useRef(null);
-  const submitting = React.useRef(false);
-  const [draft, setDraft] = React.useState(value);
-  const [problem, setProblem] = React.useState(null);
-  const [pending, setPending] = React.useState(false);
+function LabelPopover({ ui, anchor, value, rename, close }) {
+  const { useRef, useState } = React;
+  const input = useRef(null);
+  const submitting = useRef(false);
+  const [draft, setDraft] = useState(value);
+  const [problem, setProblem] = useState(null);
+  const [pending, setPending] = useState(false);
   const problemId = React.useId();
 
-  React.useLayoutEffect(() => {
-    input.current.focus({ preventScroll: true });
-    input.current.select();
-  }, []);
+  function dismiss(restoreFocus = false) {
+    close();
+    requestAnimationFrame(() => {
+      if (anchor.isConnected && (restoreFocus || document.activeElement === document.body)) {
+        anchor.focus({ preventScroll: true });
+      }
+    });
+  }
 
-  async function submit() {
+  function closeOnFocusExit(event) {
+    const form = event.currentTarget;
+    if (form.contains(event.relatedTarget)) return;
+    // The SDK can move Tab focus through a guard without sending onOpenChange.
+    // Wait for the destination and keep drafts when the Host hides the screen.
+    queueMicrotask(() => {
+      if (!submitting.current && form.getClientRects().length && anchor.getClientRects().length
+          && !form.contains(form.ownerDocument.activeElement)) close();
+    });
+  }
+
+  async function submit(event) {
+    event.preventDefault();
     if (submitting.current) return;
-    submitting.current = true;
     if (draft === value) {
-      close();
+      dismiss(true);
       return;
     }
+    submitting.current = true;
     setPending(true);
     const reason = await rename(draft);
-    if (!input.current) return;
-    if (reason === null) close();
-    else {
+    if (reason === null) dismiss(true);
+    else if (input.current) {
       submitting.current = false;
       setPending(false);
       setProblem(reason ?? "라벨 이름을 변경하지 못했습니다.");
@@ -124,28 +134,24 @@ function InlineLabel({ value, position, rename, close }) {
     }
   }
 
-  return <div style={{ ...styles.inlineLabel, ...position }}>
-    <input ref={input} aria-label="네트 라벨 이름" aria-invalid={Boolean(problem)}
-      aria-describedby={problem ? problemId : undefined} data-circuit-draft=""
-      value={draft} readOnly={pending} autoComplete="off" spellCheck={false}
-      style={styles.inlineLabelInput}
-      onChange={event => { setDraft(event.target.value); setProblem(null); }}
-      onBlur={() => { if (!problem) submit(); }}
-      onKeyUp={event => event.stopPropagation()}
-      onKeyDown={event => {
-        event.stopPropagation();
-        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-        if (event.key !== "Enter" && event.key !== "Escape") return;
-        event.preventDefault();
-        if (submitting.current) return;
-        if (event.key === "Enter") submit();
-        else {
-          submitting.current = true;
-          close();
-        }
-      }} />
-    {problem && <span id={problemId} role="alert">{problem}</span>}
-  </div>;
+  return <ui.Popover anchor={anchor} open label="네트 라벨 이름 변경"
+    onOpenChange={open => { if (!open && !submitting.current) dismiss(); }}>
+    <form onSubmit={submit} onBlur={closeOnFocusExit} style={{ display: "grid", gap: "var(--space-2)" }}>
+      <label style={{ display: "grid", gap: "var(--space-1)" }}>
+        <span className="type-item-name">네트 라벨 이름</span>
+        <ui.Input ref={input} onFocus={event => event.target.select()}
+          value={draft} readOnly={pending} aria-invalid={!!problem}
+          aria-describedby={problem ? problemId : undefined} data-circuit-draft=""
+          autoComplete="off" spellCheck={false}
+          onChange={event => { setDraft(event.target.value); setProblem(null); }} />
+      </label>
+      <ui.FieldError id={problemId}>{problem}</ui.FieldError>
+      <div style={{ display: "flex", justifyContent: "end", gap: "var(--space-2)" }}>
+        <ui.Button type="button" size="sm" disabled={pending} onClick={() => dismiss(true)}>취소</ui.Button>
+        <ui.Button type="submit" size="sm" variant="default" disabled={pending}>적용</ui.Button>
+      </div>
+    </form>
+  </ui.Popover>;
 }
 
 export function Editor({ ui, adapter, fileOpen }) {
@@ -157,6 +163,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const [examples, setExamples] = useState([]);
   const [history, setHistory] = useState([]);
   const [redoHistory, setRedoHistory] = useState([]);
+  const [restoreVersion, setRestoreVersion] = useState(0);
   const [selected, setSelected] = useState(EMPTY_SELECTION);
   const selectedCount = selected.parts.length + selected.wires.length;
   const selectedId = selectedCount === 1 ? selected.parts[0] : undefined;
@@ -178,9 +185,11 @@ export function Editor({ ui, adapter, fileOpen }) {
   const { leftView, propertiesOpen, collapsedGroups } = panels;
   const [variablesWide, setVariablesWide] = useState(true);
   const [variableDrafts, setVariableDrafts] = useState(() => new Map());
-  const changeVariableDraft = React.useCallback((name, base, update) => {
-    if (name !== undefined && !sameVariableValue(base, latest.current.sheet?.layout.variables[name])) return;
-    setVariableDrafts(drafts => updateVariableDraft(drafts, name, base, update));
+  const changeVariableDraft = React.useCallback((name, base, update, allowRecalculation = false) => {
+    const current = latest.current.sheet?.layout.variables[name];
+    if (name !== undefined && !sameVariableValue(base, current)
+      && !(allowRecalculation && current && Object.is(base.source, current.source))) return;
+    setVariableDrafts(drafts => updateVariableDraft(drafts, name, current, update));
   }, []);
   const variablesCoverCanvas = leftView === "variables" && variablesWide;
   const viewState = useRef(null);
@@ -188,11 +197,17 @@ export function Editor({ ui, adapter, fileOpen }) {
   const [previews, setPreviews] = useState({});
   const [query, setQuery] = useState("");
   const [quickInsert, setQuickInsert] = useState(null);
-  const [inlineLabelId, setInlineLabelId] = useState(null);
+  const [labelEdit, setLabelEdit] = useState(null);
+  const [transferEditId, setTransferEditId] = useState(null);
+  const [transferNotice, setTransferNotice] = useState(null);
+  const floatingEdit = useRef(false);
+  floatingEdit.current = Boolean(labelEdit || transferEditId);
   const retryCreation = useRef(null);
   const [run, setRun] = useState(null);
   const latestRun = useRef(null);
-  latestRun.current = run;
+  const lockedUntil = useRef(0);
+  const stopRequest = useRef(null);
+  const [stoppingRun, setStoppingRun] = useState(null);
   // The last refused edit, stop or status failure, and the shown run's start warning:
   // cards of the window notification center (see `editorNotices`).
   const [error, setErrorNotice] = useState(null);
@@ -343,8 +358,12 @@ export function Editor({ ui, adapter, fileOpen }) {
     return result;
   }
 
-  function commit(next, history, redoHistory = []) {
-    setVariableDrafts(drafts => pruneVariableDrafts(drafts, next.layout.variables));
+  function commit(next, history, redoHistory = [], edit) {
+    if (!edit) setRestoreVersion(version => version + 1);
+    setVariableDrafts(drafts => edit ? pruneVariableDraftsAfterEdit(drafts, next.layout.variables, edit.activeName)
+      : pruneVariableDrafts(drafts, next.layout.variables));
+    setLabelEdit(current => current?.revision === next.revision
+      && next.document.parts[current.id]?.parameters.text === current.value ? current : null);
     Object.assign(latest.current, { sheet: next, history, redoHistory });
     setSheet(next);
     setHistory(history);
@@ -368,10 +387,12 @@ export function Editor({ ui, adapter, fileOpen }) {
     setSuggestion(null);
     setHoverSegment(null);
     setQuickInsert(null);
-    setInlineLabelId(null);
+    setLabelEdit(null);
+    setTransferEditId(null);
+    setTransferNotice(null);
     fitPending.current = true;
     // A finished run belongs to the previous circuit; an active one stays stoppable.
-    setRun(current => (current && ACTIVE.includes(current.state) ? current : null));
+    if (!activeRun(latestRun.current)) updateRun(null);
   }
 
   async function showCircuit(path, opened) {
@@ -522,13 +543,27 @@ export function Editor({ ui, adapter, fileOpen }) {
     return applyEdit("apply", { ops }, { kind, ...options });
   }
 
+  function applyField(ops, options) {
+    const current = latest.current;
+    const resolved = queuedFieldOps(ops, sheet.document, history, current);
+    if (!resolved) {
+      throw Object.assign(new Error("회로가 바뀌었습니다. 초안을 확인하고 다시 적용하세요."), { reason: "revisionConflict" });
+    }
+    return applyNow(resolved, options);
+  }
+
+  function editProperty(ops) {
+    return perform(() => applyField(ops));
+  }
+
   async function applyEdit(operation, input, { kind, started = performance.now(), review }) {
     const { sheet: before, history: undoable } = latest.current;
     const response = await adapter.call(operation, { document: before.document, expectedRevision: before.revision, ...input });
     if (review && !(await review(response))) return undefined;
     const next = sheetOf(response);
     frame.current = { kind, started, received: performance.now(), revision: next.revision };
-    commit(next, [...undoable, { previous: before.document, next: next.document, receipt: response.receipt }]);
+    const activeName = screenRoot.current?.querySelector("[data-variable-name]:focus")?.dataset.variableName;
+    commit(next, [...undoable, { previous: before.document, next: next.document, receipt: response.receipt }], [], { activeName });
     if (!Object.keys(before.document.parts).length && Object.keys(next.document.parts).length) fitPending.current = true;
     setHoverSegment(null);
     if (kind === "paste") {
@@ -547,7 +582,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     if (!ops.length) return Promise.resolve(null);
     return perform(async () => {
       try {
-        await applyNow(ops);
+        await applyField(ops);
         return null;
       } catch (failure) {
         return renameProblem(failure);
@@ -558,7 +593,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   function editSumParameter(id, key, value) {
     return perform(async () => {
       try {
-        await applyNow(sumParameterOps(id, key, value));
+        await applyField(sumParameterOps(id, key, value));
         return null;
       } catch (failure) {
         return failure.message;
@@ -573,10 +608,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   function editDraft(ops) {
     return perform(async () => {
       try {
-        if (latest.current.sheet !== sheet) {
-          return { problem: { reason: "revisionConflict", message: "회로가 바뀌었습니다. 초안을 확인하고 다시 적용하세요." } };
-        }
-        const next = await applyNow(ops);
+        const next = await applyField(ops);
         return { notices: next.notices.map(notice => notice.message) };
       } catch (problem) {
         return { problem };
@@ -584,10 +616,25 @@ export function Editor({ ui, adapter, fileOpen }) {
     });
   }
 
-  function editLabelText(id, value) {
+  async function editTransferDraft(ops) {
+    const result = await editDraft(ops);
+    if (result?.notices?.length) {
+      setTransferNotice({
+        id: `transfer-${latest.current.sheet.revision}`,
+        severity: "info",
+        message: result.notices.join(" "),
+      });
+    }
+    return result;
+  }
+
+  function editLabelText(id, value, expectedRevision) {
     return perform(async () => {
+      if (expectedRevision && latest.current.sheet.revision !== expectedRevision) {
+        return "회로가 바뀌었습니다. 라벨 이름을 다시 확인하세요.";
+      }
       try {
-        const next = await applyNow([{ op: "setParameter", id, key: "text", value }], {
+        const next = await applyField([{ op: "setParameter", id, key: "text", value }], {
           review: confirmShortedSources,
         });
         return next ? null : "라벨 변경을 취소했습니다.";
@@ -620,7 +667,8 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   const hasParts = Boolean(sheet && Object.keys(sheet.document.parts).length);
   const dirty = Boolean(sheet && isDiskDirty(sheet.revision, storage));
-  const running = Boolean(run && ACTIVE.includes(run.state));
+  const running = activeRun(run);
+  const display = useRunDisplay(run, running && stoppingRun === run.timing.revealAt);
 
   useEffect(() => {
     if (!ready) return undefined;
@@ -709,7 +757,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     const drawn = opened.revision === current.revision ? current.layout
       : await adapter.call("layout", { document: opened.document });
     if (background && (waiting.current || drag.current || area.current || libraryDrag.current || drawing.current?.mode === "drag"
-        || screenRoot.current?.querySelector("[data-circuit-draft]:focus"))) return false;
+        || floatingEdit.current || screenRoot.current?.querySelector("[data-circuit-draft]:focus"))) return false;
     const next = { document: opened.document, revision: opened.revision, layout: drawn };
     commit(next, []);
     updateStorage({ file, disk: nextDisk, pendingDisk: null });
@@ -718,7 +766,9 @@ export function Editor({ ui, adapter, fileOpen }) {
     setSuggestion(null);
     setHoverSegment(null);
     setQuickInsert(null);
-    setInlineLabelId(null);
+    setLabelEdit(null);
+    setTransferEditId(null);
+    setTransferNotice(null);
     return true;
   }
 
@@ -841,43 +891,97 @@ export function Editor({ ui, adapter, fileOpen }) {
     });
   }
 
+  function updateRun(next, file = runFile.current) {
+    runFile.current = file;
+    latestRun.current = next;
+    setRun(next);
+  }
+
   function startRun() {
     withCommittedInputs(async () => {
       if (!(await refreshDisk())) return;
       const { sheet: current, storage: { file } } = latest.current;
-      const started = await adapter.call("start", { file, document: current.document, expectedRevision: current.revision });
-      runFile.current = file;
-      setStart(startNotice(started.runId, current.layout.labelWarnings));
-      setRun(started);
+      const requestedAt = Date.now();
+      const attempt = { id: Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-"), at: requestedAt };
+      try {
+        const started = await adapter.call("start", { file, document: current.document, expectedRevision: current.revision });
+        const at = Date.now();
+        lockedUntil.current = at + RUN_REVEAL_MS;
+        setStart(startNotice(started.runId, current.layout.labelWarnings));
+        updateRun(observeRun(null, { ...started, attempt }, at, requestedAt), file);
+      } catch (error) {
+        lockedUntil.current = Date.now() + RUN_REVEAL_MS;
+        setStart(null);
+        updateRun(observeRun(null, { state: "failed", error, attempt }, Date.now(), requestedAt), file);
+      }
     });
   }
 
-  async function stopRun() {
+  function acceptRunStatus(status, revealAt) {
+    const current = latestRun.current;
+    if (!current || current.runId !== status.runId || current.timing.revealAt !== revealAt) return;
+    updateRun(observeRun(current, status, Date.now()));
+  }
+
+  async function stopRun({ runId, timing: { revealAt } }) {
+    stopRequest.current = revealAt;
+    setStoppingRun(revealAt);
     try {
-      setRun(await adapter.call("stop", { runId: run.runId }));
+      acceptRunStatus(await adapter.call("stop", { file: runFile.current, runId }), revealAt);
     } catch (failure) {
-      setError(failureText(failure));
+      if (latestRun.current?.timing.revealAt === revealAt && activeRun(latestRun.current)) setError(failureText(failure));
+    } finally {
+      if (stopRequest.current === revealAt) {
+        stopRequest.current = null;
+        setStoppingRun(null);
+      }
     }
+  }
+
+  function activateRun(event) {
+    const current = latestRun.current;
+    const action = runAction({
+      run: current, now: Date.now(), lockedUntil: lockedUntil.current,
+      pending: command.current || stopRequest.current === current?.timing.revealAt,
+      switching: circuitSwitches.current > 0, repeat: event.detail > 1,
+    });
+    if (action === "stop") stopRun(current);
+    if (action === "start") startRun();
   }
 
   useEffect(() => {
     if (!running) return undefined;
     let live = true;
-    let waiting = false;
-    const timer = setInterval(async () => {
-      if (waiting) return;
-      waiting = true;
+    let inFlight = false;
+    let timer;
+    const request = { file: runFile.current, runId: run.runId };
+    const earlyDelays = [50, 40, 40, 70];
+    async function poll() {
+      if (!live || inFlight || !activeRun(latestRun.current)) return;
+      inFlight = true;
       try {
-        const status = await adapter.call("status", { runId: run.runId });
-        if (live) setRun(status);
+        const status = await adapter.call("status", request);
+        if (live) acceptRunStatus(status, run.timing.revealAt);
       } catch (failure) {
-        if (live) setError(failureText(failure));
+        if (live && latestRun.current?.timing.revealAt === run.timing.revealAt && activeRun(latestRun.current)) setError(failureText(failure));
       } finally {
-        waiting = false;
+        inFlight = false;
+        if (live) timer = setTimeout(poll, earlyDelays.shift() ?? RUN_POLL_MS);
       }
-    }, POLL_MS);
-    return () => { live = false; clearInterval(timer); };
-  }, [run?.runId, running]);
+    }
+    function onVisible() {
+      if (document.hidden) return;
+      clearTimeout(timer);
+      void poll();
+    }
+    timer = setTimeout(poll, earlyDelays.shift());
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [run?.timing.revealAt, running]);
 
   // Before a wire is released, ask the core whether its connection would be accepted.
   // The answer is shown and thrown away; releasing sends the same edit as an ordinary one.
@@ -922,9 +1026,7 @@ export function Editor({ ui, adapter, fileOpen }) {
         if (readSignal(message)?.type !== "hello") return;
         const { sheet: current, storage: { file: openFile } } = latest.current;
         postSignal(adapter.channel, circuitSignal(openFile, current?.revision));
-        const active = runSignal(runFile.current, latestRun.current);
-        if (active?.type === "progress") postSignal(adapter.channel, active);
-        results.current.replay();
+        results.current.replay(runSignal(runFile.current, latestRun.current));
       });
     } catch {
       return undefined;
@@ -954,7 +1056,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   /** Show the waveform screen beside this one; if it is already open, Litzio activates it where it is. */
   function showWaveform() {
     Promise.resolve().then(() => adapter.openScreen()).then(opened => {
-      if (opened === false) setError("파형 화면을 열 수 없습니다. Litzio가 SDK 0.34.0 이상을 포함하는지 확인하세요.");
+      if (opened === false) setError("파형 화면을 열 수 없습니다. Litzio가 SDK 0.37.0 이상을 포함하는지 확인하세요.");
     }, failure => setError(failureText(failure)));
   }
 
@@ -1265,7 +1367,10 @@ export function Editor({ ui, adapter, fileOpen }) {
       const id = pressed.down;
       pressed.first = null;
       if (sheet.document.parts[id]?.type === "label") {
-        if (!waiting.current) setInlineLabelId(id);
+        const anchor = svgRef.current?.querySelector(`[data-part="${CSS.escape(id)}"]`);
+        if (anchor) openLabelEdit(id, anchor);
+      } else if (sheet.document.parts[id]?.type === "transferFunction") {
+        openTransferEdit(id);
       } else if (!viewState.current.view.propertiesOpen) updatePanels(() => ({ propertiesOpen: true }));
       return;
     }
@@ -1280,9 +1385,25 @@ export function Editor({ ui, adapter, fileOpen }) {
     });
   }
 
-  function closeInlineLabel() {
-    setInlineLabelId(null);
-    scrollRef.current?.focus({ preventScroll: true });
+  function openLabelEdit(id, anchor) {
+    if (waiting.current) return;
+    anchor.focus({ preventScroll: true });
+    clearWire();
+    setSuggestion(null);
+    setSelected({ ...EMPTY_SELECTION, parts: [id] });
+    setLabelEdit({ id, anchor, revision: sheet.revision, value: sheet.document.parts[id].parameters.text });
+  }
+
+  function openTransferEdit(id) {
+    if (circuitSwitches.current) return;
+    // Moving focus to Edit can queue a name change before the click arrives.
+    perform(() => {
+      const current = latest.current;
+      const [target] = queuedFieldOps([{ id }], sheet.document, history, current) ?? [];
+      if (circuitSwitches.current || !target || current.sheet.document.parts[target.id]?.type !== "transferFunction") return;
+      setTransferNotice(null);
+      setTransferEditId(target.id);
+    }, { clearError: false });
   }
 
   function closeQuickInsert() {
@@ -1459,35 +1580,15 @@ export function Editor({ ui, adapter, fileOpen }) {
   const view = sheetView(sheet.layout, canvasSize.map(value => value / zoom));
   geometry.current = { view, zoom };
   const scaled = value => value * zoom;
-  const labelBounds = inlineLabelId && sheet.layout.labels.find(label => label.partId === inlineLabelId)?.bounds;
-  const inlineLabelPosition = labelBounds && (() => {
-    const pane = scrollRef.current;
-    const width = Math.min(192, pane.clientWidth);
-    const x = scaled((labelBounds.min[0] + labelBounds.max[0]) / 2 - view.x);
-    const y = scaled((labelBounds.min[1] + labelBounds.max[1]) / 2 - view.y);
-    return {
-      width, boxSizing: "border-box",
-      left: Math.max(pane.scrollLeft, Math.min(x - width / 2, pane.scrollLeft + pane.clientWidth - width)),
-      top: Math.max(pane.scrollTop, Math.min(y - 16, pane.scrollTop + pane.clientHeight - 64)),
-    };
-  })();
+  const transferPart = transferEditId && sheet.document.parts[transferEditId];
   const count = code => sheet.layout.issues.filter(issue => issue.code === code).length;
   const issues = [count("overlap") && `겹침 ${count("overlap")}`, count("routeFailed") && `배선 실패 ${count("routeFailed")}`]
     .filter(Boolean).join(" · ");
   const selection = selectedId && sheet.document.parts[selectedId];
   const wire = selectedCount === 1 ? selected.wires[0] : undefined;
   const selectedWires = new Set(selected.wires);
-  const runReason = runBlockReason({ running, hasParts });
-  // `start` answers before the first progress report; times arrive with `status`.
-  const timed = Boolean(run && Number.isFinite(run.simulatedTime) && run.stopTime > 0);
-  const progress = timed ? Math.min(1, run.simulatedTime / run.stopTime) : 0;
+  const runReason = running ? null : runBlockReason({ running, hasParts });
   const appliedStep = integrationStepText(run?.integrationStep);
-  const runStatus = runReason?.label ? <ui.Status tone="warning" label={runReason.label} /> : !run ? null
-    : run.state === "running" ? <ui.Status tone="progress" label={`실행 중 ${Math.round(progress * 100)}%`} />
-      : run.state === "stopping" ? <ui.Status tone="progress" label="중지하는 중" />
-        : run.state === "completed" ? <ui.Status tone="ok" label="실행 완료" />
-          : run.state === "canceled" ? <ui.Status tone="neutral" label="중지됨" />
-            : <ui.Status tone="error" label="실행 실패" />;
 
   const categories = libraryGroups(libraryCategories(sheet.layout, query), collapsedGroups, query);
   const searching = Boolean(query.trim());
@@ -1548,20 +1649,21 @@ export function Editor({ ui, adapter, fileOpen }) {
   const markActivity = () => reportActivity.current?.();
   return <FieldCommits.Provider value={inputCommits}><ui.ScreenLayout fillHeight
     details={`${fileName(file)}${dirty ? " · 저장하지 않은 변경" : ""}`}
-    status={runStatus}
+    status={runReason?.label ? <ui.Status tone="warning" label={runReason.label} /> : undefined}
     actions={<div onFocus={markActivity} onPointerDown={markActivity} onKeyDown={markActivity}
       style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "var(--space-3)", minWidth: 0 }}>
       {circuitActions}
       <ui.Button disabled={commandPending || switchingCircuit || Boolean(pendingDisk)} onClick={save}>저장</ui.Button>
       <ui.Button disabled={busy || !history.length} title="Ctrl+Z" onClick={() => restoreEdit("undo")}>되돌리기</ui.Button>
       <ui.Button disabled={busy || !redoHistory.length} title="Ctrl+Y / Ctrl+Shift+Z" onClick={() => restoreEdit("redo")}>다시 실행</ui.Button>
-      <ui.Button variant="default" disabled={commandPending || switchingCircuit || Boolean(pendingDisk) || Boolean(runReason)} title={runReason?.detail}
-        aria-describedby={runReason ? "litzsim-run-reason" : undefined} onClick={startRun}>실행</ui.Button>
-      <ui.Button disabled={!running || run.state === "stopping"} onClick={stopRun}>중지</ui.Button>
+      <RunButton ui={ui} display={display}
+        disabled={commandPending || switchingCircuit || (running ? !display.visible || display.stopping : Boolean(pendingDisk || runReason))}
+        title={runReason?.detail} aria-describedby={runReason ? "litzsim-run-reason" : undefined} onClick={activateRun} />
+      <RunStatus ui={ui} run={run} display={display} />
       <ui.Button title="파형 화면을 옆에 엽니다. 실행이 끝나면 그 화면이 새 결과로 바뀝니다. 탭 메뉴에서 새 창으로 옮길 수 있습니다."
-        data-open-waveform="" onClick={showWaveform}>파형</ui.Button>
+        data-open-waveform="" onClick={showWaveform}>{run?.state === "completed" ? "파형 보기" : "파형"}</ui.Button>
     </div>}>
-    <ui.Notifications items={editorNotices(error, run, start)} />
+    <ui.Notifications items={[...editorNotices(error, run, start), ...(transferNotice ? [transferNotice] : [])]} />
     {diskProblem && <ui.Notice tone="error">{diskProblem}</ui.Notice>}
     {pendingDisk && <ui.Notice>
       <div role="status">디스크의 회로가 바뀌었습니다. 어느 버전을 사용할까요?</div>
@@ -1623,7 +1725,7 @@ export function Editor({ ui, adapter, fileOpen }) {
             flex: variablesWide ? 1 : "none", borderRight: variablesWide ? "none" : styles.library.borderRight }}>
             <VariableTable key={file} ui={ui} sheet={sheet} adapter={adapter} wide={variablesWide}
               drafts={variableDrafts} changeDraft={changeVariableDraft}
-              togglePlacement={() => setVariablesWide(wide => !wide)} busy={busy} commit={editDraft} jumpToPart={jumpToPart} />
+              togglePlacement={() => setVariablesWide(wide => !wide)} disabled={switchingCircuit} commit={editDraft} jumpToPart={jumpToPart} />
           </section>}
           <div ref={stageRef} style={variablesCoverCanvas ? { display: "none" } : styles.stage}>
           <ui.ContextMenu actions={menu} trigger={
@@ -1640,10 +1742,7 @@ export function Editor({ ui, adapter, fileOpen }) {
                   onSymbolDown={onSymbolDown} onPinDown={onPinDown}
                   onBackgroundDown={onBackgroundDown} onPointerStart={onPointerStart}
                   onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerCancel}
-                  onClick={onSchematicClick} />
-                {inlineLabelPosition && <InlineLabel key={inlineLabelId}
-                  value={sheet.document.parts[inlineLabelId].parameters.text} position={inlineLabelPosition}
-                  rename={value => editLabelText(inlineLabelId, value)} close={closeInlineLabel} />}
+                  onClick={onSchematicClick} onEditLabel={openLabelEdit} />
                 {suggestion && !preview && <div style={{ ...styles.hint, left: scaled(suggestion.to[0] - view.x) + 12, top: scaled(suggestion.to[1] - view.y) + 12 }}>
                   <ui.Button size="sm" disabled={busy} onClick={() => acceptSuggestion()}>{`${suggestion.a} ↔ ${suggestion.b} 연결 (Enter)`}</ui.Button>
                 </div>}
@@ -1679,7 +1778,8 @@ export function Editor({ ui, adapter, fileOpen }) {
             </div>
           </div>
           {propertiesOpen && <aside aria-label="속성" data-panel="properties" style={styles.panel}>
-            <Properties key={file} ui={ui} sheet={sheet} selectedId={selectedId} busy={busy} edit={edit} rename={rename}
+            <Properties key={file} ui={ui} sheet={sheet} selectedId={selectedId} history={history}
+              restoreVersion={restoreVersion} busy={switchingCircuit} edit={editProperty} rename={rename}
               selectionSummary={selectedCount && !selectedId ? {
                 title: wire ? "도선" : "여러 항목 선택",
                 detail: wire ? wire.terminals.join(" – ")
@@ -1688,7 +1788,7 @@ export function Editor({ ui, adapter, fileOpen }) {
               onHide={() => togglePanel("properties")}
               selectPart={id => setSelected({ ...EMPTY_SELECTION, parts: [id] })}
               editSumParameter={editSumParameter} editArrayParameter={editArrayParameter} editDraft={editDraft}
-              editLabelText={editLabelText} adapter={adapter} />
+              editLabelText={editLabelText} openTransferEdit={openTransferEdit} adapter={adapter} />
           </aside>}
         </div>
         <footer style={styles.status} aria-live="polite">
@@ -1696,11 +1796,17 @@ export function Editor({ ui, adapter, fileOpen }) {
           {appliedStep && <span style={{ overflowWrap: "anywhere" }}>{appliedStep}</span>}
           <span style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
             {issues && <span style={{ color: "var(--id-color-warning)" }}>{issues}</span>}
-            {running && <span style={{ width: "8rem" }}><ui.Progress value={timed ? progress : undefined} label="해석 진행" /></span>}
-            {running && timed && <span>{`${formatTime(run.simulatedTime)} / ${formatTime(run.stopTime)}`}</span>}
             {runReason && <span id="litzsim-run-reason" style={{ overflowWrap: "anywhere" }}>{runReason.detail}</span>}
           </span>
+          <RunTime run={run} display={display} />
         </footer>
     </section>
+    {labelEdit && <LabelPopover key={labelEdit.id} ui={ui} anchor={labelEdit.anchor} value={labelEdit.value}
+      rename={value => editLabelText(labelEdit.id, value, labelEdit.revision)}
+      close={() => setLabelEdit(current => current === labelEdit ? null : current)} />}
+    {transferPart && <TransferFunctionDialog key={transferEditId} ui={ui} id={transferEditId}
+      parameters={transferPart.parameters} display={sheet.layout.transferFunctions[transferEditId]}
+      context={{ adapter, document: sheet.document, revision: sheet.revision }} disabled={busy}
+      commit={editTransferDraft} onClose={() => setTransferEditId(null)} />}
   </ui.ScreenLayout></FieldCommits.Provider>;
 }

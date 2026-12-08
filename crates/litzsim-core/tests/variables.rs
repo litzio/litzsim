@@ -89,7 +89,13 @@ fn parses_scalar_precedence_si_boundaries_and_reverse_dependencies() {
         ("-2^2", -4.0),
         ("2^-2", 0.25),
         ("2^3^2", 512.0),
+        ("-2**3^2", -512.0),
+        ("2**-2*4", 1.0),
         ("sqrt(.25)+1.", 1.5),
+        ("12.5kOhm + 12.5Kohm", 25_000.0),
+        ("1u*100uH", 1e-10),
+        ("2F + 3V + 4A + 5Hz + 6W", 20.0),
+        ("2e-1KHz", 200.0),
     ];
     let mut source = blank();
     source["variables"] =
@@ -109,7 +115,10 @@ fn parses_scalar_precedence_si_boundaries_and_reverse_dependencies() {
 fn diagnoses_expression_failures_at_source_paths() {
     let mut source = blank();
     for (formula, reason) in [
-        ("10kHz", "syntax"),
+        ("10kOhms", "syntax"),
+        ("10us", "syntax"),
+        ("10KHz2", "syntax"),
+        ("2** *3", "syntax"),
         ("2pi", "syntax"),
         ("2 f_c", "syntax"),
         ("1e+", "syntax"),
@@ -117,6 +126,19 @@ fn diagnoses_expression_failures_at_source_paths() {
         ("f_c", "undefined"),
         ("1/0", "nonFinite"),
         ("sqrt(-1)", "nonFinite"),
+        ("log(-1)", "nonFinite"),
+        ("ln(0)", "nonFinite"),
+        ("asin(2)", "nonFinite"),
+        ("exp(1000)", "nonFinite"),
+        ("max(3, 1/0)", "nonFinite"),
+        ("sin", "syntax"),
+        ("SIN()", "syntax"),
+        ("sin(1, 2)", "syntax"),
+        ("atan2(1)", "syntax"),
+        ("pow(1, 2, 3)", "syntax"),
+        ("max()", "syntax"),
+        ("min(1,)", "syntax"),
+        ("hypot(1 2)", "syntax"),
         ("1e308*10", "nonFinite"),
         ("(-2)^.5", "nonFinite"),
     ] {
@@ -128,6 +150,9 @@ fn diagnoses_expression_failures_at_source_paths() {
         ("a/b~c", "a~1b~0c"),
         ("pi", "pi"),
         ("sqrt", "sqrt"),
+        ("SIN", "SIN"),
+        ("ArCcoS", "ArCcoS"),
+        ("Log", "Log"),
         ("s", "s"),
     ] {
         source["variables"] = json!({(name):1});
@@ -148,6 +173,212 @@ fn diagnoses_expression_failures_at_source_paths() {
             .message
             .contains("duplicate key: z")
     );
+}
+
+#[test]
+fn units_conflict_only_with_exact_variable_names() {
+    let mut source = blank();
+    for unit in ["Ohm", "ohm", "H", "F", "V", "A", "Hz", "W"] {
+        let literal = format!("2{unit}");
+        source["parts"]["G"] = json!({"type":"gain", "parameters":{"gain":literal}});
+        source["variables"] = json!({});
+        assert_eq!(
+            read(&source)
+                .unwrap()
+                .evaluated_parameters()
+                .resolved_parameters["G"]["gain"],
+            2.0
+        );
+        source["variables"] = json!({(unit):123});
+        let error = rejection(&source, "syntax", "/parts/G/parameters/gain");
+        assert!(error.message.contains(&format!("'{literal}'")), "{error:?}");
+        assert!(error.message.contains(&format!("'2*{unit}'")), "{error:?}");
+        source["parts"]["G"]["parameters"]["gain"] = json!(format!("2*{unit}"));
+        assert_eq!(
+            read(&source)
+                .unwrap()
+                .evaluated_parameters()
+                .resolved_parameters["G"]["gain"],
+            246.0
+        );
+    }
+    source["parts"]["G"]["parameters"]["gain"] = json!("2F");
+    source["variables"] = json!({"f":123});
+    assert_eq!(
+        read(&source)
+            .unwrap()
+            .evaluated_parameters()
+            .resolved_parameters["G"]["gain"],
+        2.0
+    );
+}
+
+#[test]
+fn prefixed_units_conflict_with_the_full_suffix_or_unit_name() {
+    let mut source: Value =
+        serde_json::from_slice(include_bytes!("../../../examples/buck.litzsim")).unwrap();
+    let resolved = |source: &Value| {
+        read(source)
+            .unwrap()
+            .evaluated_parameters()
+            .resolved_parameters["V1"]["voltage_V"]
+            .as_f64()
+            .unwrap()
+    };
+    let path = "/parts/V1/parameters/voltage_V";
+    for (prefix, unit, expected) in [("m", "H", 0.002), ("k", "Hz", 2000.0), ("u", "F", 2e-6)] {
+        let suffix = format!("{prefix}{unit}");
+        let literal = format!("2{suffix}");
+        source["parts"]["V1"]["parameters"]["voltage_V"] = json!(literal);
+        source["variables"] = json!({(prefix): 123});
+        assert_eq!(resolved(&source), expected);
+
+        source["variables"] = json!({(unit): 123});
+        let error = rejection(&source, "syntax", path);
+        assert!(
+            error.message.contains(&format!("'2{prefix}*{unit}'")),
+            "{error:?}"
+        );
+
+        source["variables"] = json!({(&suffix): 123});
+        let error = rejection(&source, "syntax", path);
+        assert!(
+            error.message.contains(&format!("'2*{suffix}'")),
+            "{error:?}"
+        );
+        source["variables"][unit] = json!(10);
+        let error = rejection(&source, "syntax", path);
+        assert!(
+            error.message.contains(&format!("'2*{suffix}'")),
+            "{error:?}"
+        );
+        source["parts"]["V1"]["parameters"]["voltage_V"] = json!(format!("2*{suffix}"));
+        assert_eq!(resolved(&source), 246.0);
+    }
+
+    source["variables"] = json!({"m": 123, "k": 123});
+    for (literal, expected) in [("2m", 0.002), ("4.7k", 4700.0)] {
+        source["parts"]["V1"]["parameters"]["voltage_V"] = json!(literal);
+        assert_eq!(resolved(&source), expected);
+    }
+}
+
+#[test]
+fn checks_unit_collisions_before_resolving_variables_and_in_transfer_expressions() {
+    let mut source = blank();
+    source["variables"] = json!({"AF":"max(1, 2F)", "F":"AF"});
+    rejection(&source, "syntax", "/variables/AF");
+    source["variables"] = json!({"F":"2F"});
+    rejection(&source, "syntax", "/variables/F");
+
+    source["variables"] = json!({"Ohm":3});
+    source["parts"]["TF"] = json!({"type":"transferFunction","parameters":{
+        "numerator":["max(1, 2kOhm)"], "denominator":[1,1]
+    }});
+    let error = rejection(&source, "syntax", "/parts/TF/parameters/numerator/0");
+    assert!(error.message.contains("'2k*Ohm'"), "{error:?}");
+    source["parts"]["TF"]["parameters"] = json!({"expression":"1/(s+2kOhm)"});
+    rejection(&source, "syntax", "/parts/TF/parameters/expression");
+    source["parts"]["TF"]["parameters"] = json!({"expression":"1/(s+2k*Ohm)"});
+    let inspected = json!(read(&source).unwrap().inspect());
+    assert_eq!(
+        inspected["transferFunctions"]["TF"]["denominator"],
+        json!([1.0, 6000.0])
+    );
+}
+
+#[test]
+fn evaluates_math_functions_with_case_sensitive_variables() {
+    use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+    let mut source = blank();
+    for (formula, expected) in [
+        ("SIN(pi/2)", 1.0),
+        ("cos(pi)", -1.0),
+        ("tan(pi/4)", 1.0),
+        ("asin(1)", FRAC_PI_2),
+        ("ArcSin(-1)", -FRAC_PI_2),
+        ("acos(0)", FRAC_PI_2),
+        ("arccos(-1)", PI),
+        ("atan(1)", FRAC_PI_4),
+        ("arctan(-1)", -FRAC_PI_4),
+        ("atan2(1,-1)", 3.0 * FRAC_PI_4),
+        ("sinh(log(2))", 0.75),
+        ("cosh(ln(2))", 1.25),
+        ("tanh(ln(2))", 0.6),
+        ("pow(-2,3)", -8.0),
+        ("pwr(-4,.5)", 2.0),
+        ("sqr(-3)", 9.0),
+        ("sqrt(25)", 5.0),
+        ("hypot(-2,3,6)", 7.0),
+        ("hypot(-3)", 3.0),
+        ("hypot(3e200,4e200)", 5e200),
+        ("exp(1)", std::f64::consts::E),
+        ("ln(exp(2))", 2.0),
+        ("log(exp(3))", 3.0),
+        ("log10(1000)", 3.0),
+        ("abs(-2)", 2.0),
+        ("sign(2)*100+sign(-2)*10+sign(-0)", 90.0),
+        ("ceil(-1.3)+ceil(2)*10", 19.0),
+        ("floor(-1.3)+floor(2)*10", 18.0),
+        ("min(X,x,7,3)+max(X,x,2,3)", 8.0),
+        ("max(min(X),hypot(x,3))", 5.0),
+    ] {
+        source["variables"] = json!({"X":5, "x":4, "result":formula});
+        let document = read(&source).unwrap();
+        let variables = document.evaluated_parameters().variables;
+        let actual = variables["result"].value;
+        assert!(
+            (actual - expected).abs() <= expected.abs() * 1e-14,
+            "{formula}: {actual}"
+        );
+    }
+    source["variables"]["result"] = json!(format!("max({}, X)", vec!["x"; 300].join(",")));
+    let document = read(&source).unwrap();
+    let variables = document.evaluated_parameters().variables;
+    assert_eq!(variables["result"].value, 5.0);
+    assert_eq!(variables["X"].uses, ["/variables/result"]);
+    assert_eq!(variables["x"].uses, ["/variables/result"]);
+}
+
+#[test]
+fn exposes_constant_math_in_both_transfer_forms() {
+    let mut source = blank();
+    source["variables"] = json!({"w_c":"2KHz"});
+    source["parts"]["TF"] = json!({
+        "type":"transferFunction", "parameters":{"expression":"SIN(pi/2)*s/(s+w_c)"}
+    });
+    let document = read(&source).unwrap();
+    let inspect = json!(document.inspect());
+    let transfer = &inspect["transferFunctions"]["TF"];
+    assert_eq!(transfer["numerator"], json!([1.0, 0.0]));
+    assert_eq!(transfer["denominator"], json!([1.0, 2000.0]));
+    assert_eq!(
+        transfer["syntax"]["expression"][3],
+        json!({"kind":"call", "name":"SIN", "arguments":[2]})
+    );
+
+    source["parts"]["TF"]["parameters"] = json!({
+        "numerator":["pwr(-3, 2)**2"], "denominator":[1,"max(w_c, sqrt(4)*10Hz)"]
+    });
+    let document = read(&source).unwrap();
+    let inspect = json!(document.inspect());
+    let transfer = &inspect["transferFunctions"]["TF"];
+    assert_eq!(transfer["numerator"], json!([81.0]));
+    assert_eq!(transfer["denominator"], json!([1.0, 2000.0]));
+    source["parts"]["TF"]["parameters"]["numerator"][0] = json!("asin(2)");
+    rejection(&source, "nonFinite", "/parts/TF/parameters/numerator/0");
+    for formula in [
+        "sin(s)/(s+1)",
+        "min(1, s**0)/(s+1)",
+        "max(1, cos(0), s)/(s+1)",
+    ] {
+        source["parts"]["TF"]["parameters"] = json!({"expression":formula});
+        let error = rejection(&source, "domain", "/parts/TF/parameters/expression");
+        assert!(
+            error.message.contains("arguments cannot contain s"),
+            "{error:?}"
+        );
+    }
 }
 
 #[test]
@@ -342,7 +573,7 @@ fn batch_validates_variable_drafts_and_attributes_indirect_failures() {
     assert!(changed.receipt.modified.is_empty());
 
     for (draft, reason) in [
-        ("10kHz", "syntax"),
+        ("10kUnknown", "syntax"),
         ("missing", "undefined"),
         ("1/0", "nonFinite"),
         ("cap", "cycle"),

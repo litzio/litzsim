@@ -51,6 +51,23 @@ test("four fraction slots preserve powers, SI prefixes and stored precision", ()
   }), { numerator: [0], denominator: [1, 0] });
   assert.deepEqual(slotCoefficients({ numerator: ["", "", "", "100u"], denominator: ["", "", "1", "w_c"] },
     { numerator: ["100u"] }), { numerator: ["100u"], denominator: [1, "w_c"] });
+  assert.deepEqual(slotCoefficients({ numerator: ["", "", "", "MAX(1KHz, 2**3)"],
+    denominator: ["", "", "1", "12.5kOhm"] }),
+  { numerator: ["MAX(1KHz, 2**3)"], denominator: [1, "12.5kOhm"] });
+});
+
+test("legacy SI numbers keep their numeric values and leading 0k leaves the denominator order unchanged", () => {
+  const { parts } = JSON.parse(readFileSync(new URL("../examples/buck-transfer-function.litzsim", import.meta.url)));
+  const source = parts.TF1.parameters;
+  const denominator = coefficientSlots(source.denominator);
+  assert.equal(denominator[0], "");
+  denominator[0] = "0k";
+  const numerator = coefficientSlots(source.numerator);
+  assert.deepEqual(slotCoefficients({ numerator, denominator }, source).denominator, source.denominator);
+  numerator[3] = "4.7k";
+  assert.equal(slotCoefficients({ numerator, denominator }, source).numerator.at(-1), 4700);
+  denominator[0] = "0*w_c";
+  assert.equal(slotCoefficients({ numerator, denominator }, source).denominator[0], "0*w_c");
 });
 
 test("symbolic LaTeX renders escaped names and groups composite powers without evaluating the AST", () => {
@@ -85,6 +102,21 @@ test("KaTeX renders pi coefficients immediately before s and its powers", () => 
   }
 });
 
+test("KaTeX renders nested function calls and unit suffixes supplied by the core", () => {
+  const syntax = { expression: [
+    { kind: "number", literal: "1e-2KHz" },
+    { kind: "number", literal: "4V" },
+    { kind: "call", name: "sqrt", arguments: [1] },
+    { kind: "call", name: "MAX", arguments: [0, 2] },
+  ] };
+  const latex = symbolicTransferLatex({ syntax });
+  assert.match(latex, /\\operatorname\{MAX\}\\left\(1\\times 10\^\{-2\}\\mathrm\{KHz\}, \\sqrt\{4\\mathrm\{V\}\}\\right\)/);
+  assert.doesNotMatch(katex.renderToString(latex), /katex-error/);
+  assert.throws(() => symbolicTransferLatex({ syntax: {
+    expression: [{ kind: "call", name: "sin", arguments: [1] }],
+  } }), /child/);
+});
+
 test("every editable transfer input marks drafts for the disk refresh guard", () => {
   const panel = readFileSync(new URL("./transfer-function-panel.jsx", import.meta.url), "utf8");
   for (const [input] of panel.matchAll(/<(?:ui\.Input|input)\b[\s\S]*?\/>/g)) {
@@ -103,6 +135,19 @@ test("LaTeX omits zeros, preserves signs and scientific notation, and renders wi
   assert.match(html, /<mfrac>/);
   assert.match(html, /<msup>/);
   assert.doesNotMatch(html, /katex-error/);
+});
+
+test("compact transfer formulas separate SI prefixes from s powers", () => {
+  const source = { numerator: [93.62055e-6, 0.002, 1], denominator: [2e3, 2, 1, 0.005] };
+  const syntax = Object.fromEntries(Object.entries(source).map(([key, values]) =>
+    [key, values.map(value => [{ kind: "number", literal: String(value) }])]));
+  const options = { compact: true };
+  for (const latex of [transferLatex(source, options), symbolicTransferLatex({ source, syntax }, options)]) {
+    assert.match(latex, /93\.6206\\,\{\\mu\}\\cdot +s\^\{2\}/);
+    assert.match(latex, /2\\,\\mathrm\{m\}\\cdot +s/);
+    assert.match(latex, /2\\,\\mathrm\{k\}\\cdot +s\^\{3\} \+ 2 *s\^\{2\} \+ +s \+ 5\\,\\mathrm\{m\}/);
+    assert.match(katex.renderToString(latex), /<mfrac>/);
+  }
 });
 
 test("transfer edits send only the changed originals and switch modes atomically", () => {

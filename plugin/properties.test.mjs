@@ -7,7 +7,8 @@ test("scalar input preserves source formulas and keeps plain numbers numeric", (
   for (const [text, value] of [[" 1e-6 ", 1e-6], ["+12", 12], ["0", 0], ["2.2 µ", 2.2e-6]]) {
     assert.equal(scalarInput(text), value);
   }
-  for (const text of ["f_sw", "2*pi*f_c", "100u", "  f_c  ", "1e999"]) assert.equal(scalarInput(text), text);
+  for (const text of ["f_sw", "2*pi*f_c", "100u", "  f_c  ", "1e999", "1K", "12.5kOhm",
+    "1u*100uH", "sqrt(2)*220V", "MAX(1u, 2u)*50", "2**3", "1ms"]) assert.equal(scalarInput(text), text);
 });
 
 test("sine Peak and RMS convert in both directions at floating-point precision", () => {

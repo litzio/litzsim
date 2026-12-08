@@ -1,4 +1,4 @@
-import { parseSI } from "./parts.js";
+import { formatSI, parseSI } from "./parts.js";
 
 export const COEFFICIENT_POWERS = [3, 2, 1, 0];
 export const COEFFICIENT_KEYS = ["numerator", "denominator"];
@@ -76,7 +76,16 @@ const BINARY = {
   "+": [1, " + "], "-": [1, " - "], "*": [2, "\\cdot "], "/": [2], "^": [4],
 };
 
-function syntaxLatex(nodes) {
+function numericLatex(value, followedByPower = false) {
+  const [mantissa, exponent] = String(value).split("e");
+  if (exponent !== undefined) return mantissa + "\\times 10^{" + Number(exponent) + "}";
+  const prefix = mantissa.match(/[TGMkµmnpf]$/)?.[0];
+  if (!prefix) return mantissa;
+  const suffix = prefix === "µ" ? "\\,{\\mu}" : "\\,\\mathrm{" + prefix + "}";
+  return mantissa.slice(0, -1) + suffix + (followedByPower ? "\\cdot " : "");
+}
+
+function syntaxLatex(nodes, compact) {
   const terms = [];
   const wrap = (term, minimum) => term.precedence < minimum ? "\\left(" + term.tex + "\\right)" : term.tex;
   for (const node of nodes) {
@@ -89,13 +98,17 @@ function syntaxLatex(nodes) {
     let tex;
     switch (node.kind) {
       case "number": {
-        const number = /^([+-]?(?:\d+\.?\d*|\.\d+))(?:[eE]([+-]?\d+))?([pnumkMG]?)$/.exec(node.literal);
+        const number = /^([+-]?(?:\d+\.?\d*|\.\d+))(?:[eE]([+-]?\d+))?([A-Za-z]*)$/.exec(node.literal);
         if (!number) throw Error("Invalid transfer display number");
         const [, mantissa, exponent, suffix] = number;
+        const value = parseSI(node.literal);
+        const formatted = compact && mantissa.length > 8 && Number.isFinite(value) ? formatSI(value) : null;
         if (mantissa.startsWith("-")) precedence = 3;
-        else if (exponent || suffix) precedence = 2;
-        tex = mantissa + (exponent ? "\\times 10^{" + exponent + "}" : "")
-          + (suffix ? "\\mathrm{" + suffix + "}" : "");
+        else if (exponent || suffix || /[a-zµ]/i.test(formatted ?? "")) precedence = 2;
+        tex = formatted === null
+          ? mantissa + (exponent ? "\\times 10^{" + exponent + "}" : "")
+            + (suffix ? "\\mathrm{" + suffix + "}" : "")
+          : numericLatex(formatted);
         break;
       }
       case "name":
@@ -106,7 +119,17 @@ function syntaxLatex(nodes) {
         break;
       case "pi": tex = "\\pi"; break;
       case "s": tex = "s"; break;
-      case "sqrt": tex = "\\sqrt{" + child(node.operand).tex + "}"; break;
+      case "call": {
+        if (typeof node.name !== "string" || !/^[A-Za-z][A-Za-z0-9]*$/.test(node.name)
+            || !Array.isArray(node.arguments) || !node.arguments.length) {
+          throw Error("Invalid transfer display call");
+        }
+        const args = node.arguments.map(index => child(index).tex);
+        tex = node.name.toLowerCase() === "sqrt" && args.length === 1
+          ? "\\sqrt{" + args[0] + "}"
+          : "\\operatorname{" + node.name + "}\\left(" + args.join(", ") + "\\right)";
+        break;
+      }
       case "negate":
         precedence = 3;
         tex = "-" + wrap(child(node.operand), 4);
@@ -135,13 +158,14 @@ function syntaxLatex(nodes) {
   return terms.at(-1);
 }
 
-export function symbolicTransferLatex({ source, syntax }) {
-  if (syntax.expression) return "H(s) = " + syntaxLatex(syntax.expression).tex;
+export function symbolicTransferLatex({ source, syntax }, { compact = false } = {}) {
+  if (syntax.expression) return "H(s) = " + syntaxLatex(syntax.expression, compact).tex;
   const row = key => syntax[key].flatMap((nodes, index) => {
     const value = source[key][index];
     if (value === 0) return [];
     const power = syntax[key].length - index - 1;
-    const { tex, precedence } = syntaxLatex(nodes);
+    const { tex, precedence } = compact && typeof value === "number"
+      ? { tex: numericLatex(formatSI(value), power > 0) } : syntaxLatex(nodes, compact);
     if (!power) return [tex];
     const coefficient = value === 1 ? "" : value === -1 ? "-" : typeof value === "string" && precedence < 4
       ? "\\left(" + tex + "\\right)" : tex;
@@ -150,14 +174,13 @@ export function symbolicTransferLatex({ source, syntax }) {
   return "H(s) = \\frac{" + row("numerator") + "}{" + row("denominator") + "}";
 }
 
-function polynomialLatex(row) {
+function polynomialLatex(row, compact) {
   const terms = [];
   row.forEach((value, index) => {
     if (value === 0) return;
     const power = row.length - index - 1;
     const magnitude = Math.abs(value);
-    const [mantissa, exponent] = String(magnitude).split("e");
-    const number = exponent === undefined ? mantissa : `${mantissa}\\times 10^{${Number(exponent)}}`;
+    const number = numericLatex(compact ? formatSI(magnitude) : magnitude, power > 0);
     const sign = value < 0 ? (terms.length ? " - " : "-") : (terms.length ? " + " : "");
     terms.push(sign + (magnitude === 1 && power ? "" : number)
       + (power ? "s" : "") + (power > 1 ? `^{${power}}` : ""));
@@ -165,8 +188,8 @@ function polynomialLatex(row) {
   return terms.join("") || "0";
 }
 
-export function transferLatex({ numerator, denominator }) {
-  return `H(s) = \\frac{${polynomialLatex(numerator)}}{${polynomialLatex(denominator)}}`;
+export function transferLatex({ numerator, denominator }, { compact = false } = {}) {
+  return `H(s) = \\frac{${polynomialLatex(numerator, compact)}}{${polynomialLatex(denominator, compact)}}`;
 }
 
 export function transferParameterOps(id, current, next) {

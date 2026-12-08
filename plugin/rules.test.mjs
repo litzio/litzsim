@@ -800,8 +800,8 @@ test("transfer function coefficients are typed as text and checked only by the c
   assert.equal(symbol.meterMark.text, "TF");
   assert.deepEqual(symbol.arrays.map(name => PARAMETERS[name][0]),
     ["분자 계수 (s 내림차순)", "분모 계수 (s 내림차순)", "초기 상태 (비우면 0)"]);
-  assert.deepEqual(symbol.arrays.map(name => arrayText(sheet.document.parts.TF1.parameters[name])),
-    ["1", "0.0001, 1", ""]);
+  assert.deepEqual(sheet.document.parts.TF1.parameters, { expression: "1/(100u*s+1)" });
+  assert.deepEqual(sheet.layout.resolvedParameters.TF1, { numerator: [1], denominator: [1e-4, 1] });
   // The field sends the typed text unchanged; the core returns the arrays.
   const typed = await apply(sheet, [
     { op: "setParameter", id: "TF1", key: "numerator", value: "1 0" },

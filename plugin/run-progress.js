@@ -1,0 +1,68 @@
+export const RUN_POLL_MS = 250;
+export const RUN_REVEAL_MS = 300;
+export const RUN_COMPLETE_MS = 500;
+const ESTIMATE_MS = 1000;
+
+export const activeRun = run => run?.state === "running" || run?.state === "stopping";
+
+// The action is decided at activation time, including before React paints the next state.
+export function runAction({ run, now, lockedUntil, pending, switching, repeat }) {
+  if (pending || switching || repeat || now < lockedUntil || run?.state === "stopping") return null;
+  return activeRun(run) ? "stop" : "start";
+}
+
+export function observeRun(previous, status, at, requestedAt = at) {
+  if (previous && (previous.runId !== status.runId || !activeRun(previous)
+    || (previous.state === "stopping" && status.state === "running"))) return previous;
+  const startedAt = status.startedAt ?? previous?.timing.startedAt ?? requestedAt;
+  const revealAt = previous?.timing.revealAt ?? at + RUN_REVEAL_MS;
+  const timed = Number.isFinite(status.simulatedTime) && status.stopTime > 0;
+  const elapsedMs = Math.max(0, at - startedAt);
+  let samples = previous?.samples ?? [];
+  let remaining = previous?.timing.remaining ?? null;
+  let estimatedAt = previous?.estimatedAt ?? at;
+  if (status.state === "running" && timed && status.simulatedTime > 0) {
+    samples = [...samples.filter(sample => at - sample.at < 2 * ESTIMATE_MS),
+      { at, time: status.simulatedTime }];
+    const first = samples[0];
+    if (at - first.at >= ESTIMATE_MS && at - estimatedAt >= ESTIMATE_MS) {
+      estimatedAt = at;
+      const middle = samples[Math.floor(samples.length / 2)];
+      const early = (middle.time - first.time) / (middle.at - first.at);
+      const recent = (status.simulatedTime - middle.time) / (at - middle.at);
+      const slow = Math.min(early, recent);
+      const rate = (status.simulatedTime - first.time) / (at - first.at);
+      remaining = slow > 0 && Math.max(early, recent) <= 1.5 * slow && rate > 0
+        ? Math.max(1, Math.round((status.stopTime - status.simulatedTime) / rate / 1000)) : null;
+    }
+  }
+  if (status.state !== "running" || at - estimatedAt >= 2 * ESTIMATE_MS) remaining = null;
+  const attempt = previous?.attempt ?? status.attempt;
+  return { ...status, ...(attempt ? { attempt } : {}), samples, estimatedAt, timing: {
+    at, startedAt, revealAt, elapsedMs, remaining,
+    simulatedTime: timed ? status.simulatedTime : null, stopTime: timed ? status.stopTime : null,
+  } };
+}
+
+export function runDisplay(run, now, stopPending = false) {
+  const active = activeRun(run);
+  const timing = run?.timing;
+  const progress = timing?.stopTime > 0 ? Math.min(1, Math.max(0, timing.simulatedTime / timing.stopTime))
+    : run?.progress ?? undefined;
+  const visible = active && now >= (timing?.revealAt ?? 0);
+  const stopping = active && (stopPending || run.state === "stopping");
+  const percent = progress === undefined ? "" : ` ${Math.round(progress * 100)}%`;
+  const terminal = { completed: "완료", failed: "실행 실패", canceled: "중지됨" }[run?.state];
+  const duration = timing?.elapsedMs;
+  const finish = terminal && Number.isFinite(duration)
+    ? `${terminal} · ${duration < 100 ? `${Math.max(1, Math.round(duration))} ms` : `${(duration / 1000).toFixed(1)}초`}`
+    : terminal;
+  return {
+    active, visible, stopping, finish,
+    fill: visible ? progress : undefined,
+    button: !visible ? "실행" : stopping ? "중지하는 중" : `■ 중지${percent}`,
+    wave: stopping ? "중지하는 중" : `실행 중${percent}`,
+    announcement: finish ?? (visible ? stopping ? "중지하는 중" : "실행 중" : ""),
+    remaining: !stopping && active ? timing?.remaining ?? null : null,
+  };
+}
