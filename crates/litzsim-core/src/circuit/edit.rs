@@ -696,6 +696,8 @@ impl Circuit {
                         })
                         .expect("available label name");
                     BTreeMap::from([("text".into(), text.into())])
+                } else if kind == TRANSFER_FUNCTION_KIND {
+                    BTreeMap::from([(EXPRESSION.into(), "1/(100u*s+1)".into())])
                 } else {
                     definition
                         .defaults

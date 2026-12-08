@@ -93,6 +93,7 @@ fn package_plugin() -> Result<(), Box<dyn Error>> {
     fs::copy(executable, bin.join("litzsim.exe"))?;
     copy_examples(&root.join("examples"), &output.join("examples"))?;
     fs::write(output.join(manifest), serde_json::to_vec_pretty(&config)?)?;
+    eprintln!("When publishing this folder with litzio plugins publish, use --min-sdk 0.37.0.");
     println!("{}", output.display());
     Ok(())
 }

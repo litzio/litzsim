@@ -11,6 +11,7 @@ import {
 } from "./rules.js";
 import { pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
 import { Icon, Properties, propertyStyles } from "./properties.jsx";
+import { TransferFunctionDialog } from "./transfer-function-panel.jsx";
 import { MeasurementView } from "./measurement-view.jsx";
 import { VariableTable } from "./variable-table.jsx";
 import { activeRun, observeRun, runAction, RUN_POLL_MS, RUN_REVEAL_MS } from "./run-progress.js";
@@ -49,13 +50,6 @@ const styles = {
   libraryGrid: { display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "var(--space-1)" },
   libraryTile: { cursor: "grab", touchAction: "none" },
   hint: { position: "absolute", zIndex: 1 },
-  inlineLabel: {
-    position: "absolute", zIndex: 2, display: "grid", gap: "var(--space-1)",
-    padding: "var(--space-1)", border, borderRadius: "var(--id-radius-sm)",
-    background: "var(--id-color-surface)", boxShadow: "var(--shadow-overlay)",
-    color: "var(--id-color-danger)", fontSize: "var(--font-size-xs)", overflowWrap: "anywhere",
-  },
-  inlineLabelInput: { width: "100%", minWidth: 0, color: "var(--id-color-text)", font: "inherit", fontSize: "var(--font-size-sm)" },
   stage: { position: "relative", flex: 1, minWidth: "var(--layout-sidebar-width)", display: "flex" },
   quickInsert: {
     position: "absolute", zIndex: 3, boxSizing: "border-box", display: "flex", flexDirection: "column",
@@ -92,31 +86,47 @@ function freeSpot(layout, near) {
   return near;
 }
 
-function InlineLabel({ value, position, rename, close }) {
-  const input = React.useRef(null);
-  const submitting = React.useRef(false);
-  const [draft, setDraft] = React.useState(value);
-  const [problem, setProblem] = React.useState(null);
-  const [pending, setPending] = React.useState(false);
+function LabelPopover({ ui, anchor, value, rename, close }) {
+  const { useRef, useState } = React;
+  const input = useRef(null);
+  const submitting = useRef(false);
+  const [draft, setDraft] = useState(value);
+  const [problem, setProblem] = useState(null);
+  const [pending, setPending] = useState(false);
   const problemId = React.useId();
 
-  React.useLayoutEffect(() => {
-    input.current.focus({ preventScroll: true });
-    input.current.select();
-  }, []);
+  function dismiss(restoreFocus = false) {
+    close();
+    requestAnimationFrame(() => {
+      if (anchor.isConnected && (restoreFocus || document.activeElement === document.body)) {
+        anchor.focus({ preventScroll: true });
+      }
+    });
+  }
 
-  async function submit() {
+  function closeOnFocusExit(event) {
+    const form = event.currentTarget;
+    if (form.contains(event.relatedTarget)) return;
+    // The SDK can move Tab focus through a guard without sending onOpenChange.
+    // Wait for the destination and keep drafts when the Host hides the screen.
+    queueMicrotask(() => {
+      if (!submitting.current && form.getClientRects().length && anchor.getClientRects().length
+          && !form.contains(form.ownerDocument.activeElement)) close();
+    });
+  }
+
+  async function submit(event) {
+    event.preventDefault();
     if (submitting.current) return;
-    submitting.current = true;
     if (draft === value) {
-      close();
+      dismiss(true);
       return;
     }
+    submitting.current = true;
     setPending(true);
     const reason = await rename(draft);
-    if (!input.current) return;
-    if (reason === null) close();
-    else {
+    if (reason === null) dismiss(true);
+    else if (input.current) {
       submitting.current = false;
       setPending(false);
       setProblem(reason ?? "라벨 이름을 변경하지 못했습니다.");
@@ -124,28 +134,24 @@ function InlineLabel({ value, position, rename, close }) {
     }
   }
 
-  return <div style={{ ...styles.inlineLabel, ...position }}>
-    <input ref={input} aria-label="네트 라벨 이름" aria-invalid={Boolean(problem)}
-      aria-describedby={problem ? problemId : undefined} data-circuit-draft=""
-      value={draft} readOnly={pending} autoComplete="off" spellCheck={false}
-      style={styles.inlineLabelInput}
-      onChange={event => { setDraft(event.target.value); setProblem(null); }}
-      onBlur={() => { if (!problem) submit(); }}
-      onKeyUp={event => event.stopPropagation()}
-      onKeyDown={event => {
-        event.stopPropagation();
-        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-        if (event.key !== "Enter" && event.key !== "Escape") return;
-        event.preventDefault();
-        if (submitting.current) return;
-        if (event.key === "Enter") submit();
-        else {
-          submitting.current = true;
-          close();
-        }
-      }} />
-    {problem && <span id={problemId} role="alert">{problem}</span>}
-  </div>;
+  return <ui.Popover anchor={anchor} open label="네트 라벨 이름 변경"
+    onOpenChange={open => { if (!open && !submitting.current) dismiss(); }}>
+    <form onSubmit={submit} onBlur={closeOnFocusExit} style={{ display: "grid", gap: "var(--space-2)" }}>
+      <label style={{ display: "grid", gap: "var(--space-1)" }}>
+        <span className="type-item-name">네트 라벨 이름</span>
+        <ui.Input ref={input} onFocus={event => event.target.select()}
+          value={draft} readOnly={pending} aria-invalid={!!problem}
+          aria-describedby={problem ? problemId : undefined} data-circuit-draft=""
+          autoComplete="off" spellCheck={false}
+          onChange={event => { setDraft(event.target.value); setProblem(null); }} />
+      </label>
+      <ui.FieldError id={problemId}>{problem}</ui.FieldError>
+      <div style={{ display: "flex", justifyContent: "end", gap: "var(--space-2)" }}>
+        <ui.Button type="button" size="sm" disabled={pending} onClick={() => dismiss(true)}>취소</ui.Button>
+        <ui.Button type="submit" size="sm" variant="default" disabled={pending}>적용</ui.Button>
+      </div>
+    </form>
+  </ui.Popover>;
 }
 
 export function Editor({ ui, adapter, fileOpen }) {
@@ -191,7 +197,11 @@ export function Editor({ ui, adapter, fileOpen }) {
   const [previews, setPreviews] = useState({});
   const [query, setQuery] = useState("");
   const [quickInsert, setQuickInsert] = useState(null);
-  const [inlineLabelId, setInlineLabelId] = useState(null);
+  const [labelEdit, setLabelEdit] = useState(null);
+  const [transferEditId, setTransferEditId] = useState(null);
+  const [transferNotice, setTransferNotice] = useState(null);
+  const floatingEdit = useRef(false);
+  floatingEdit.current = Boolean(labelEdit || transferEditId);
   const retryCreation = useRef(null);
   const [run, setRun] = useState(null);
   const latestRun = useRef(null);
@@ -352,6 +362,8 @@ export function Editor({ ui, adapter, fileOpen }) {
     if (!edit) setRestoreVersion(version => version + 1);
     setVariableDrafts(drafts => edit ? pruneVariableDraftsAfterEdit(drafts, next.layout.variables, edit.activeName)
       : pruneVariableDrafts(drafts, next.layout.variables));
+    setLabelEdit(current => current?.revision === next.revision
+      && next.document.parts[current.id]?.parameters.text === current.value ? current : null);
     Object.assign(latest.current, { sheet: next, history, redoHistory });
     setSheet(next);
     setHistory(history);
@@ -375,7 +387,9 @@ export function Editor({ ui, adapter, fileOpen }) {
     setSuggestion(null);
     setHoverSegment(null);
     setQuickInsert(null);
-    setInlineLabelId(null);
+    setLabelEdit(null);
+    setTransferEditId(null);
+    setTransferNotice(null);
     fitPending.current = true;
     // A finished run belongs to the previous circuit; an active one stays stoppable.
     if (!activeRun(latestRun.current)) updateRun(null);
@@ -602,8 +616,23 @@ export function Editor({ ui, adapter, fileOpen }) {
     });
   }
 
-  function editLabelText(id, value) {
+  async function editTransferDraft(ops) {
+    const result = await editDraft(ops);
+    if (result?.notices?.length) {
+      setTransferNotice({
+        id: `transfer-${latest.current.sheet.revision}`,
+        severity: "info",
+        message: result.notices.join(" "),
+      });
+    }
+    return result;
+  }
+
+  function editLabelText(id, value, expectedRevision) {
     return perform(async () => {
+      if (expectedRevision && latest.current.sheet.revision !== expectedRevision) {
+        return "회로가 바뀌었습니다. 라벨 이름을 다시 확인하세요.";
+      }
       try {
         const next = await applyField([{ op: "setParameter", id, key: "text", value }], {
           review: confirmShortedSources,
@@ -728,7 +757,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     const drawn = opened.revision === current.revision ? current.layout
       : await adapter.call("layout", { document: opened.document });
     if (background && (waiting.current || drag.current || area.current || libraryDrag.current || drawing.current?.mode === "drag"
-        || screenRoot.current?.querySelector("[data-circuit-draft]:focus"))) return false;
+        || floatingEdit.current || screenRoot.current?.querySelector("[data-circuit-draft]:focus"))) return false;
     const next = { document: opened.document, revision: opened.revision, layout: drawn };
     commit(next, []);
     updateStorage({ file, disk: nextDisk, pendingDisk: null });
@@ -737,7 +766,9 @@ export function Editor({ ui, adapter, fileOpen }) {
     setSuggestion(null);
     setHoverSegment(null);
     setQuickInsert(null);
-    setInlineLabelId(null);
+    setLabelEdit(null);
+    setTransferEditId(null);
+    setTransferNotice(null);
     return true;
   }
 
@@ -1025,7 +1056,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   /** Show the waveform screen beside this one; if it is already open, Litzio activates it where it is. */
   function showWaveform() {
     Promise.resolve().then(() => adapter.openScreen()).then(opened => {
-      if (opened === false) setError("파형 화면을 열 수 없습니다. Litzio가 SDK 0.34.0 이상을 포함하는지 확인하세요.");
+      if (opened === false) setError("파형 화면을 열 수 없습니다. Litzio가 SDK 0.37.0 이상을 포함하는지 확인하세요.");
     }, failure => setError(failureText(failure)));
   }
 
@@ -1336,7 +1367,10 @@ export function Editor({ ui, adapter, fileOpen }) {
       const id = pressed.down;
       pressed.first = null;
       if (sheet.document.parts[id]?.type === "label") {
-        if (!waiting.current) setInlineLabelId(id);
+        const anchor = svgRef.current?.querySelector(`[data-part="${CSS.escape(id)}"]`);
+        if (anchor) openLabelEdit(id, anchor);
+      } else if (sheet.document.parts[id]?.type === "transferFunction") {
+        openTransferEdit(id);
       } else if (!viewState.current.view.propertiesOpen) updatePanels(() => ({ propertiesOpen: true }));
       return;
     }
@@ -1351,9 +1385,25 @@ export function Editor({ ui, adapter, fileOpen }) {
     });
   }
 
-  function closeInlineLabel() {
-    setInlineLabelId(null);
-    scrollRef.current?.focus({ preventScroll: true });
+  function openLabelEdit(id, anchor) {
+    if (waiting.current) return;
+    anchor.focus({ preventScroll: true });
+    clearWire();
+    setSuggestion(null);
+    setSelected({ ...EMPTY_SELECTION, parts: [id] });
+    setLabelEdit({ id, anchor, revision: sheet.revision, value: sheet.document.parts[id].parameters.text });
+  }
+
+  function openTransferEdit(id) {
+    if (circuitSwitches.current) return;
+    // Moving focus to Edit can queue a name change before the click arrives.
+    perform(() => {
+      const current = latest.current;
+      const [target] = queuedFieldOps([{ id }], sheet.document, history, current) ?? [];
+      if (circuitSwitches.current || !target || current.sheet.document.parts[target.id]?.type !== "transferFunction") return;
+      setTransferNotice(null);
+      setTransferEditId(target.id);
+    }, { clearError: false });
   }
 
   function closeQuickInsert() {
@@ -1530,18 +1580,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const view = sheetView(sheet.layout, canvasSize.map(value => value / zoom));
   geometry.current = { view, zoom };
   const scaled = value => value * zoom;
-  const labelBounds = inlineLabelId && sheet.layout.labels.find(label => label.partId === inlineLabelId)?.bounds;
-  const inlineLabelPosition = labelBounds && (() => {
-    const pane = scrollRef.current;
-    const width = Math.min(192, pane.clientWidth);
-    const x = scaled((labelBounds.min[0] + labelBounds.max[0]) / 2 - view.x);
-    const y = scaled((labelBounds.min[1] + labelBounds.max[1]) / 2 - view.y);
-    return {
-      width, boxSizing: "border-box",
-      left: Math.max(pane.scrollLeft, Math.min(x - width / 2, pane.scrollLeft + pane.clientWidth - width)),
-      top: Math.max(pane.scrollTop, Math.min(y - 16, pane.scrollTop + pane.clientHeight - 64)),
-    };
-  })();
+  const transferPart = transferEditId && sheet.document.parts[transferEditId];
   const count = code => sheet.layout.issues.filter(issue => issue.code === code).length;
   const issues = [count("overlap") && `겹침 ${count("overlap")}`, count("routeFailed") && `배선 실패 ${count("routeFailed")}`]
     .filter(Boolean).join(" · ");
@@ -1624,7 +1663,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       <ui.Button title="파형 화면을 옆에 엽니다. 실행이 끝나면 그 화면이 새 결과로 바뀝니다. 탭 메뉴에서 새 창으로 옮길 수 있습니다."
         data-open-waveform="" onClick={showWaveform}>{run?.state === "completed" ? "파형 보기" : "파형"}</ui.Button>
     </div>}>
-    <ui.Notifications items={editorNotices(error, run, start)} />
+    <ui.Notifications items={[...editorNotices(error, run, start), ...(transferNotice ? [transferNotice] : [])]} />
     {diskProblem && <ui.Notice tone="error">{diskProblem}</ui.Notice>}
     {pendingDisk && <ui.Notice>
       <div role="status">디스크의 회로가 바뀌었습니다. 어느 버전을 사용할까요?</div>
@@ -1703,10 +1742,7 @@ export function Editor({ ui, adapter, fileOpen }) {
                   onSymbolDown={onSymbolDown} onPinDown={onPinDown}
                   onBackgroundDown={onBackgroundDown} onPointerStart={onPointerStart}
                   onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerCancel}
-                  onClick={onSchematicClick} />
-                {inlineLabelPosition && <InlineLabel key={inlineLabelId}
-                  value={sheet.document.parts[inlineLabelId].parameters.text} position={inlineLabelPosition}
-                  rename={value => editLabelText(inlineLabelId, value)} close={closeInlineLabel} />}
+                  onClick={onSchematicClick} onEditLabel={openLabelEdit} />
                 {suggestion && !preview && <div style={{ ...styles.hint, left: scaled(suggestion.to[0] - view.x) + 12, top: scaled(suggestion.to[1] - view.y) + 12 }}>
                   <ui.Button size="sm" disabled={busy} onClick={() => acceptSuggestion()}>{`${suggestion.a} ↔ ${suggestion.b} 연결 (Enter)`}</ui.Button>
                 </div>}
@@ -1752,7 +1788,7 @@ export function Editor({ ui, adapter, fileOpen }) {
               onHide={() => togglePanel("properties")}
               selectPart={id => setSelected({ ...EMPTY_SELECTION, parts: [id] })}
               editSumParameter={editSumParameter} editArrayParameter={editArrayParameter} editDraft={editDraft}
-              editLabelText={editLabelText} adapter={adapter} />
+              editLabelText={editLabelText} openTransferEdit={openTransferEdit} adapter={adapter} />
           </aside>}
         </div>
         <footer style={styles.status} aria-live="polite">
@@ -1765,5 +1801,12 @@ export function Editor({ ui, adapter, fileOpen }) {
           <RunTime run={run} display={display} />
         </footer>
     </section>
+    {labelEdit && <LabelPopover key={labelEdit.id} ui={ui} anchor={labelEdit.anchor} value={labelEdit.value}
+      rename={value => editLabelText(labelEdit.id, value, labelEdit.revision)}
+      close={() => setLabelEdit(current => current === labelEdit ? null : current)} />}
+    {transferPart && <TransferFunctionDialog key={transferEditId} ui={ui} id={transferEditId}
+      parameters={transferPart.parameters} display={sheet.layout.transferFunctions[transferEditId]}
+      context={{ adapter, document: sheet.document, revision: sheet.revision }} disabled={busy}
+      commit={editTransferDraft} onClose={() => setTransferEditId(null)} />}
   </ui.ScreenLayout></FieldCommits.Provider>;
 }

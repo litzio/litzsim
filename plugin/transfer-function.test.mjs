@@ -105,6 +105,19 @@ test("LaTeX omits zeros, preserves signs and scientific notation, and renders wi
   assert.doesNotMatch(html, /katex-error/);
 });
 
+test("compact transfer formulas separate SI prefixes from s powers", () => {
+  const source = { numerator: [93.62055e-6, 0.002, 1], denominator: [2e3, 2, 1, 0.005] };
+  const syntax = Object.fromEntries(Object.entries(source).map(([key, values]) =>
+    [key, values.map(value => [{ kind: "number", literal: String(value) }])]));
+  const options = { compact: true };
+  for (const latex of [transferLatex(source, options), symbolicTransferLatex({ source, syntax }, options)]) {
+    assert.match(latex, /93\.6206\\,\{\\mu\}\\cdot +s\^\{2\}/);
+    assert.match(latex, /2\\,\\mathrm\{m\}\\cdot +s/);
+    assert.match(latex, /2\\,\\mathrm\{k\}\\cdot +s\^\{3\} \+ 2 *s\^\{2\} \+ +s \+ 5\\,\\mathrm\{m\}/);
+    assert.match(katex.renderToString(latex), /<mfrac>/);
+  }
+});
+
 test("transfer edits send only the changed originals and switch modes atomically", () => {
   const arrays = { numerator: ["w_c"], denominator: [1, "w_c"] };
   const expression = { expression: "w_c/(s+w_c)" };

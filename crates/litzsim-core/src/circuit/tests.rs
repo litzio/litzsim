@@ -1643,7 +1643,7 @@ fn transfer_function_arrays_edit_save_and_reopen() {
     .document;
     assert_eq!(
         json!(added.0.parts["TF1"].parameters),
-        json!({"numerator": [1.0], "denominator": [1e-4, 1.0]})
+        json!({"expression": "1/(100u*s+1)"})
     );
     let drawing = json!(crate::layout::layout(&added).unwrap());
     assert_eq!(

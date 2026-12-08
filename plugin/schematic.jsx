@@ -116,7 +116,7 @@ function RecordingBadge({ symbol, tag }) {
 export function Schematic({
   layout, view, zoom, svgRef, selectedIds, pendingPin, hoverSegment, selectedWires, showGrid, marquee, preview, ghost, suggestion, wiring, verdict, joined,
   recordings, recordingHover, showRecording, showNames,
-  onSymbolDown, onPinDown, onSegmentDown, onBackgroundDown, onPointerMove, onPointerUp, onPointerCancel,
+  onSymbolDown, onPinDown, onSegmentDown, onEditLabel, onBackgroundDown, onPointerMove, onPointerUp, onPointerCancel,
   onPointerStart, onClick,
 }) {
   const labels = React.useRef(null);
@@ -213,7 +213,17 @@ export function Schematic({
     <g fill="transparent">
       {layout.symbols.map(symbol => <rect key={symbol.id} data-part={symbol.id} data-selected={selectedIds.includes(symbol.id) || undefined}
         data-center={symbol.center.join(" ")} {...boxProps(symbol.bounds)}
-        style={{ cursor: "move" }} onPointerDown={event => onSymbolDown(symbol.id, event)}>
+        style={{ cursor: "move" }} onPointerDown={event => onSymbolDown(symbol.id, event)}
+        tabIndex={onEditLabel && tagInk.has(symbol.id) ? 0 : undefined}
+        role={onEditLabel && tagInk.has(symbol.id) ? "button" : undefined}
+        aria-label={onEditLabel && tagInk.has(symbol.id)
+          ? `네트 라벨 이름 변경: ${layout.labels.find(label => label.partId === symbol.id)?.text}` : undefined}
+        onKeyDown={onEditLabel && tagInk.has(symbol.id) ? event => {
+          if (event.key !== "Enter" && event.key !== " ") return;
+          event.preventDefault();
+          event.stopPropagation();
+          if (!event.repeat) onEditLabel(symbol.id, event.currentTarget);
+        } : undefined}>
         {unpairedLabels.has(symbol.id) && <title>같은 이름의 라벨 없음</title>}
       </rect>)}
     </g>
