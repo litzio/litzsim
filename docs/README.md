@@ -72,6 +72,7 @@
 | [유한 저항 f64 예제 전체와 PSIM ESR CLLC](spikes/2026-12-08-rsm-f64-examples.md) | 스파이크 · 실측 | 전체 예제의 완주·파형·속도와 PSIM 기준 ESR CLLC의 관측량은 어떤가? |
 | [500 kHz 벅의 스텝과 PSIM 대조](spikes/2026-12-08-buck25-psim-step.md) | #429 재검토 · 실측 | 200 ns와 100 ns에서 같은 스텝의 PSIM 결과에 얼마나 가까우며 BE 외삽이 판정을 바꾸는가? |
 | [소유자 PSIM CLLC 회로 대조](spikes/2026-12-08-psim-cllc-reference.md) | 실측 · 구성 조사 | 11 kW 개루프와 배터리 전류 폐루프의 파형·시간은 PSIM과 얼마나 가까우며 나머지 도면에 필요한 블록은 무엇인가? |
+| [소유자 PSIM CLLC EDF 주파수 스텝 대조](spikes/2026-12-08-psim-cllc-edf.md) | 실측 · 구성 조사 | +100 Hz에서 충전 전류와 8차 EDF 출력은 얼마나 가까우며 비선형 EDF의 적분기 피드백을 실행할 수 있는가? |
 | [사다리꼴 구간 이력과 순간 해](spikes/2026-12-02-trapezoidal-restart.md) | 4단계 구현 계약 | 전환 직후의 미분을 어떻게 구하고 어떤 이력으로 양의 구간을 수락하는가? |
 | [이상 전압 루프의 종속 저장 좌표](spikes/2026-12-03-trapezoidal-dependent-storage.md) | 구현·검증 | 반파 소호, 직렬·병렬 C의 전하와 클램프 전류를 어떻게 복원했는가? |
 | [유도성 부하 브리지의 전류 분담](spikes/2026-12-02-inductive-bridge-sharing.md) | 설계 결정 · 실측 | 영교차 중첩에서 어떤 파형이 유일하고 다이오드 센서에는 무엇을 표시할까? |

@@ -1,0 +1,376 @@
+{
+  "version": 16,
+  "parts": {
+    "BaseHz": {
+      "type": "constant",
+      "parameters": {
+        "value": 98000.0
+      }
+    },
+    "BatteryCurrent": {
+      "type": "mathFunction",
+      "parameters": {
+        "expression": "2/pi*x1",
+        "inputCount": 1.0
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "DeltaHz": {
+      "type": "step",
+      "parameters": {
+        "after": 100.0,
+        "before": 0.0,
+        "stepTime_s": 0.012
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "Frequency": {
+      "type": "sum",
+      "parameters": {
+        "iconShape": "rectangular",
+        "inputs": "++"
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "I1Imag": {
+      "type": "integrator",
+      "parameters": {
+        "initialValue": -0.09215604439319755,
+        "max": 1000000000.0,
+        "min": -1000000000.0
+      }
+    },
+    "I1Real": {
+      "type": "integrator",
+      "parameters": {
+        "initialValue": 117.39586961629531,
+        "max": 1000000000.0,
+        "min": -1000000000.0
+      }
+    },
+    "I2Imag": {
+      "type": "integrator",
+      "parameters": {
+        "initialValue": 13.693036803186454,
+        "max": 1000000000.0,
+        "min": -1000000000.0
+      }
+    },
+    "I2Magnitude": {
+      "type": "mathFunction",
+      "parameters": {
+        "expression": "sqrt(x1*x1+x2*x2)",
+        "inputCount": 2.0
+      }
+    },
+    "I2Real": {
+      "type": "integrator",
+      "parameters": {
+        "initialValue": 116.58910866399158,
+        "max": 1000000000.0,
+        "min": -1000000000.0
+      }
+    },
+    "RateI1Imag": {
+      "type": "mathFunction",
+      "parameters": {
+        "expression": "53846.153846153815*(0 - 0.0002*x1 - x2) + 46153.84615384613*(-509.29581789406507*x3/x5 - x4) - 2*pi*x6*x7",
+        "inputCount": 7.0
+      }
+    },
+    "RateI1Real": {
+      "type": "mathFunction",
+      "parameters": {
+        "expression": "53846.153846153815*(509.29581789406507 - 0.0002*x1 - x2) + 46153.84615384613*(-509.29581789406507*x3/x5 - x4) + 2*pi*x6*x7",
+        "inputCount": 7.0
+      }
+    },
+    "RateI2Imag": {
+      "type": "mathFunction",
+      "parameters": {
+        "expression": "46153.84615384613*(0 - 0.0002*x1 - x2) + 53846.153846153815*(-509.29581789406507*x3/x5 - x4) - 2*pi*x6*x7",
+        "inputCount": 7.0
+      }
+    },
+    "RateI2Real": {
+      "type": "mathFunction",
+      "parameters": {
+        "expression": "46153.84615384613*(509.29581789406507 - 0.0002*x1 - x2) + 53846.153846153815*(-509.29581789406507*x3/x5 - x4) + 2*pi*x6*x7",
+        "inputCount": 7.0
+      }
+    },
+    "RateV1Imag": {
+      "type": "mathFunction",
+      "parameters": {
+        "expression": "x1/2.5330295910584445e-07 - 2*pi*x2*x3",
+        "inputCount": 3.0
+      }
+    },
+    "RateV1Real": {
+      "type": "mathFunction",
+      "parameters": {
+        "expression": "x1/2.5330295910584445e-07 + 2*pi*x2*x3",
+        "inputCount": 3.0
+      }
+    },
+    "RateV2Imag": {
+      "type": "mathFunction",
+      "parameters": {
+        "expression": "x1/2.5330295910584445e-07 - 2*pi*x2*x3",
+        "inputCount": 3.0
+      }
+    },
+    "RateV2Real": {
+      "type": "mathFunction",
+      "parameters": {
+        "expression": "x1/2.5330295910584445e-07 + 2*pi*x2*x3",
+        "inputCount": 3.0
+      }
+    },
+    "V1Imag": {
+      "type": "integrator",
+      "parameters": {
+        "initialValue": -752.6734725476298,
+        "max": 1000000000.0,
+        "min": -1000000000.0
+      }
+    },
+    "V1Real": {
+      "type": "integrator",
+      "parameters": {
+        "initialValue": -0.5908505143868659,
+        "max": 1000000000.0,
+        "min": -1000000000.0
+      }
+    },
+    "V2Imag": {
+      "type": "integrator",
+      "parameters": {
+        "initialValue": -747.5009944232206,
+        "max": 1000000000.0,
+        "min": -1000000000.0
+      }
+    },
+    "V2Real": {
+      "type": "integrator",
+      "parameters": {
+        "initialValue": 87.7917220943372,
+        "max": 1000000000.0,
+        "min": -1000000000.0
+      }
+    }
+  },
+  "nets": {
+    "net1": [
+      "DeltaHz.out",
+      "Frequency.in2"
+    ],
+    "net10": [
+      "RateI1Real.in7",
+      "RateI1Imag.in1",
+      "I1Imag.out",
+      "RateI2Imag.in1",
+      "RateV1Imag.in1"
+    ],
+    "net11": [
+      "RateI1Real.out",
+      "I1Real.in"
+    ],
+    "net12": [
+      "RateI2Real.out",
+      "I2Real.in"
+    ],
+    "net13": [
+      "RateV1Real.in3",
+      "RateI1Imag.in2",
+      "RateI2Imag.in2",
+      "V1Imag.out"
+    ],
+    "net14": [
+      "RateV1Real.out",
+      "V1Real.in"
+    ],
+    "net15": [
+      "RateV2Real.in3",
+      "RateI1Imag.in4",
+      "RateI2Imag.in4",
+      "V2Imag.out"
+    ],
+    "net16": [
+      "RateV2Real.out",
+      "V2Real.in"
+    ],
+    "net17": [
+      "RateI1Imag.out",
+      "I1Imag.in"
+    ],
+    "net18": [
+      "RateI2Imag.out",
+      "I2Imag.in"
+    ],
+    "net19": [
+      "RateV1Imag.out",
+      "V1Imag.in"
+    ],
+    "net2": [
+      "BaseHz.out",
+      "Frequency.in1"
+    ],
+    "net20": [
+      "RateV2Imag.out",
+      "V2Imag.in"
+    ],
+    "net3": [
+      "Frequency.out",
+      "RateI1Real.in6",
+      "RateI2Real.in6",
+      "RateV1Real.in2",
+      "RateV2Real.in2",
+      "RateI1Imag.in6",
+      "RateI2Imag.in6",
+      "RateV1Imag.in2",
+      "RateV2Imag.in2"
+    ],
+    "net4": [
+      "I2Magnitude.in1",
+      "RateI1Real.in3",
+      "RateI2Real.in3",
+      "I2Real.out",
+      "RateV2Real.in1",
+      "RateI2Imag.in7"
+    ],
+    "net5": [
+      "I2Magnitude.in2",
+      "RateI2Real.in7",
+      "RateI1Imag.in3",
+      "RateI2Imag.in3",
+      "I2Imag.out",
+      "RateV2Imag.in1"
+    ],
+    "net6": [
+      "I2Magnitude.out",
+      "BatteryCurrent.in1",
+      "RateI1Real.in5",
+      "RateI2Real.in5",
+      "RateI1Imag.in5",
+      "RateI2Imag.in5"
+    ],
+    "net7": [
+      "RateI1Real.in1",
+      "I1Real.out",
+      "RateI2Real.in1",
+      "RateV1Real.in1",
+      "RateI1Imag.in7"
+    ],
+    "net8": [
+      "RateI1Real.in2",
+      "RateI2Real.in2",
+      "V1Real.out",
+      "RateV1Imag.in3"
+    ],
+    "net9": [
+      "RateI1Real.in4",
+      "RateI2Real.in4",
+      "V2Real.out",
+      "RateV2Imag.in3"
+    ]
+  },
+  "layout": {
+    "BaseHz": {
+      "x": 4,
+      "y": 38
+    },
+    "BatteryCurrent": {
+      "x": 61,
+      "y": 32
+    },
+    "DeltaHz": {
+      "x": 4,
+      "y": 33
+    },
+    "Frequency": {
+      "x": 13,
+      "y": 33
+    },
+    "I1Imag": {
+      "x": 58,
+      "y": 5
+    },
+    "I1Real": {
+      "x": 21,
+      "y": 5
+    },
+    "I2Imag": {
+      "x": 58,
+      "y": 11
+    },
+    "I2Magnitude": {
+      "x": 48,
+      "y": 32
+    },
+    "I2Real": {
+      "x": 21,
+      "y": 11
+    },
+    "RateI1Imag": {
+      "x": 46,
+      "y": 5
+    },
+    "RateI1Real": {
+      "x": 9,
+      "y": 5
+    },
+    "RateI2Imag": {
+      "x": 46,
+      "y": 11
+    },
+    "RateI2Real": {
+      "x": 9,
+      "y": 11
+    },
+    "RateV1Imag": {
+      "x": 46,
+      "y": 17
+    },
+    "RateV1Real": {
+      "x": 9,
+      "y": 17
+    },
+    "RateV2Imag": {
+      "x": 46,
+      "y": 23
+    },
+    "RateV2Real": {
+      "x": 9,
+      "y": 23
+    },
+    "V1Imag": {
+      "x": 58,
+      "y": 17
+    },
+    "V1Real": {
+      "x": 21,
+      "y": 17
+    },
+    "V2Imag": {
+      "x": 58,
+      "y": 23
+    },
+    "V2Real": {
+      "x": 21,
+      "y": 23
+    }
+  },
+  "simulation": {
+    "timeStep_s": 1e-8,
+    "stopTime_s": 0.018,
+    "outputStep_s": 1e-8,
+    "integrationMethod": "trapezoidal"
+  }
+}
