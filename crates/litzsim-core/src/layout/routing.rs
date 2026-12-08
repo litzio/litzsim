@@ -373,7 +373,7 @@ pub(super) fn route<'a>(
     document: &'a Document,
     obstacles: &[Obstacle<'a>],
     layout: &mut Layout<'a>,
-) {
+) -> usize {
     let Layout {
         pins,
         symbols,
@@ -436,6 +436,7 @@ pub(super) fn route<'a>(
         expanded: Cell::new(0),
     };
 
+    let mut bend_count = 0;
     for (net, ids) in document.layout_nets() {
         if ids.len() < 2 {
             continue;
@@ -499,6 +500,9 @@ pub(super) fn route<'a>(
                 });
             }
             let straight = straight_axis(point, neighbors);
+            if neighbors.len() == 2 && straight.is_none() {
+                bend_count += 1;
+            }
             if let Some(other) = board.wires.get(&point) {
                 if let (Some(axis), Some(other_axis)) = (straight, other.crossable) {
                     debug_assert_ne!(axis, other_axis);
@@ -533,6 +537,7 @@ pub(super) fn route<'a>(
         }
         collect_segments(&tree, &attached, &waypoints, root, root_id, net, segments);
     }
+    bend_count
 }
 
 fn straight_axis(point: Point, neighbors: &[Point]) -> Option<Axis> {

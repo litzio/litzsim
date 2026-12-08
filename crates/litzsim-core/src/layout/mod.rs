@@ -1,8 +1,10 @@
+mod quality;
 mod routing;
 mod symbols;
 
 use crate::circuit::{ClockChoices, Document, Error, LabelWarning, RecordQuantity};
 use crate::solver::{InheritedClock, inherited_clocks};
+pub use quality::{LabelCandidate, LayoutQuality};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -71,6 +73,7 @@ pub struct Layout<'a> {
     pub jumps: Vec<Jump<'a>>,
     pub labels: Vec<Label<'a>>,
     pub issues: Vec<Issue>,
+    pub quality: LayoutQuality<'a>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) inherited_clocks: BTreeMap<&'a str, InheritedClock>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -276,6 +279,7 @@ pub fn layout(document: &Document) -> Result<Layout<'_>, Error> {
         junctions: Vec::new(),
         jumps: Vec::new(),
         issues: Vec::new(),
+        quality: LayoutQuality::default(),
         inherited_clocks,
         label_counts,
         label_warnings: inspection.label_warnings,
@@ -346,7 +350,8 @@ pub fn layout(document: &Document) -> Result<Layout<'_>, Error> {
             }
         }
     }
-    routing::route(document, &obstacles, &mut result);
+    let bend_count = routing::route(document, &obstacles, &mut result);
+    result.quality = LayoutQuality::summarize(&result, bend_count);
     Ok(result)
 }
 
