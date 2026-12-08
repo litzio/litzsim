@@ -734,6 +734,98 @@ fn label_text_changes_connections_while_part_rename_preserves_them() {
 }
 
 #[test]
+fn renames_a_normalized_label_group_in_one_undoable_edit() {
+    let original = Document::from_bytes(RC).unwrap();
+    let ops = serde_json::from_value::<Vec<Operation>>(json!([
+        {"op":"add","type":"label","grid":[2,-1]},
+        {"op":"add","type":"label","grid":[5,7]},
+        {"op":"add","type":"label","grid":[8,7]},
+        {"op":"add","type":"label","grid":[8,10]},
+        {"op":"setParameter","id":"LABEL1","key":"text","value":" Üst "},
+        {"op":"setParameter","id":"LABEL2","key":"text","value":"üst"},
+        {"op":"setParameter","id":"LABEL3","key":"text","value":"ÜST"},
+        {"op":"setParameter","id":"LABEL4","key":"text","value":"Return"},
+        {"op":"connect","a":"LABEL1.p","b":"V1.p"},
+        {"op":"connect","a":"LABEL4.p","b":"V1.n"}
+    ]))
+    .unwrap();
+    let before = apply(&original, &original.revision(), &ops)
+        .unwrap()
+        .document;
+    assert!(!before.label_rename_merges("LABEL1", "üst").unwrap());
+    assert!(!before.label_rename_merges("LABEL1", "New").unwrap());
+    assert!(before.label_rename_merges("LABEL1", " rETURN ").unwrap());
+
+    let rename = |text: &str| Operation::RenameLabelGroup {
+        id: "LABEL1".into(),
+        text: text.into(),
+    };
+    let restyled = apply(&before, &before.revision(), &[rename(" Üst ")]).unwrap();
+    assert_eq!(restyled.receipt.modified, ["LABEL2", "LABEL3"]);
+    let merged = apply(&before, &before.revision(), &[rename(" rETURN ")]).unwrap();
+    assert_eq!(merged.receipt.modified, ["LABEL1", "LABEL2", "LABEL3"]);
+    assert_eq!(merged.receipt.shorted_sources, ["V1"]);
+    assert_eq!(
+        merged.document.0.parts["LABEL4"].parameters["text"],
+        "Return"
+    );
+    let layout = crate::layout::layout(&merged.document).unwrap();
+    assert_eq!(
+        layout.label_counts,
+        BTreeMap::from([("LABEL1", 4), ("LABEL2", 4), ("LABEL3", 4), ("LABEL4", 4),])
+    );
+    let restored = undo(
+        &merged.document,
+        &merged.receipt.after_revision,
+        &merged.receipt.before_revision,
+        &before,
+    )
+    .unwrap();
+    assert_eq!(restored.document.to_bytes(), before.to_bytes());
+    let error = apply(&before, &before.revision(), &[rename(" ")]).unwrap_err();
+    assert!(error.message.contains("nonempty single line"));
+}
+
+#[test]
+fn refuses_label_group_merges_that_violate_connection_rules() {
+    let original = Document::from_bytes(RC).unwrap();
+    let ops = serde_json::from_value::<Vec<Operation>>(json!([
+        {"op":"add","type":"step","grid":[0,0]},
+        {"op":"add","type":"step","grid":[0,3]},
+        {"op":"add","type":"label","grid":[3,0]},
+        {"op":"add","type":"label","grid":[3,3]},
+        {"op":"add","type":"label","grid":[3,6]},
+        {"op":"add","type":"label","grid":[3,9]},
+        {"op":"setParameter","id":"LABEL4","key":"text","value":"label1"},
+        {"op":"connect","a":"LABEL1.p","b":"STEP1.out"},
+        {"op":"connect","a":"LABEL2.p","b":"STEP2.out"},
+        {"op":"connect","a":"LABEL3.p","b":"V1.p"}
+    ]))
+    .unwrap();
+    let before = apply(&original, &original.revision(), &ops)
+        .unwrap()
+        .document;
+    for (text, diagnostic) in [
+        ("LABEL2", "multiple outputs"),
+        ("LABEL3", "signal and electrical terminals"),
+    ] {
+        assert!(before.label_rename_merges("LABEL1", text).unwrap());
+        let error = apply(
+            &before,
+            &before.revision(),
+            &[Operation::RenameLabelGroup {
+                id: "LABEL1".into(),
+                text: text.into(),
+            }],
+        )
+        .unwrap_err();
+        assert_eq!(error.operation, Some(1));
+        assert!(error.message.contains(diagnostic), "{}", error.message);
+        assert!(error.message.contains("net labels"));
+    }
+}
+
+#[test]
 fn copies_one_part_with_its_pose_parameters_and_recording() {
     let rc = Document::from_bytes(RC).unwrap();
     let ops = serde_json::from_value::<Vec<Operation>>(json!([

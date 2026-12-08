@@ -28,6 +28,7 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
 | `mirror` | `id`, `axis`(`horizontal`은 좌우, `vertical`은 상하). 회로도 축을 기준으로 반전합니다. |
 | `setParameter` | `id`, `key`(예: `resistance_ohm`), `value`(합산의 `inputs`·`iconShape`와 라벨의 `text`는 문자열, 숫자 파라미터는 숫자 또는 수식, 전달함수의 `expression`은 s 수식, `numerator`·`denominator`는 숫자·수식 배열 또는 공백·쉼표로 구분한 숫자 문자열, `initialState`는 숫자 배열 또는 공백·쉼표로 구분한 숫자 문자열). [전달함수](control.md#전달함수)에서 모드 전환과 초기 상태 규칙을 설명합니다. |
 | `setVariable` | `name`, `value`(숫자 또는 수식 문자열) |
+| `renameLabelGroup` | 기준 라벨 `id`, 새 이름 `text`. 기준 라벨과 이름이 같은 라벨을 모두 바꿉니다. 이름 비교 시 양끝 공백을 제거하고 유니코드 소문자로 변환합니다. |
 | `removeVariable` | `name`. 배치 끝에 직접 사용처가 남으면 거부합니다. |
 | `setRecording` | `id`, `quantity`(`voltage`, `current`, `output` 중 하나), `enabled`(`true` 또는 `false`). 지원 여부는 `layout`의 소자별 `recordable` 배열에 표시됩니다. |
 | `setShowName` | `id`, `show`(`true` 또는 `false`). 접지를 포함한 소자의 도면 이름을 변경합니다. 네트 라벨은 이 연산을 지원하지 않습니다. |
@@ -55,6 +56,7 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
 | `undo` | `document`, `expectedAfter`, `expectedBefore`, `previous`(편집 전 문서) |
 | `redo` | `document`, `expectedBefore`, `expectedAfter`, `next`(편집 후 문서) |
 | `preview` | `file` 또는 `document`, `expectedRevision`, `ops`(`setVariable`과 `setParameter` 초안) |
+| `labelRenameMerges` | `document`, 기준 라벨 `partId`, 새 이름 `text`. 새 이름으로 다른 라벨 그룹에 합류하는지 `merges`로 반환합니다. |
 | `save` | `file`, `document`, 기존 파일의 `expectedDiskRevision`. revision을 생략하면 신규 저장을 요청합니다. |
 
 ### 회로 조각

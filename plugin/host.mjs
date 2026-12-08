@@ -146,6 +146,7 @@ export async function activate() {
       paste: payload => invoke("paste", payload),
       sourcePreview: payload => invoke("sourcePreview", payload),
       preview: payload => invoke("preview", payload),
+      labelRenameMerges: payload => invoke("labelRenameMerges", payload),
       apply: payload => invoke("apply", payload),
       undo: payload => invoke("undo", payload),
       redo: payload => invoke("redo", payload),

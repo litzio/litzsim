@@ -1,4 +1,4 @@
-use super::{Circuit, Error, PinKind};
+use super::{Circuit, Document, Error, PinKind};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -78,6 +78,10 @@ pub(super) fn read_text<'a>(id: &str, value: Option<&'a Value>) -> Result<&'a st
         .ok_or_else(|| Error::invalid(id, "Label text must be a nonempty single line"))
 }
 
+pub(super) fn label_name(text: &str) -> String {
+    text.trim().to_lowercase()
+}
+
 fn root(parents: &mut [usize], mut index: usize) -> usize {
     while parents[index] != index {
         parents[index] = parents[parents[index]];
@@ -87,6 +91,14 @@ fn root(parents: &mut [usize], mut index: usize) -> usize {
 }
 
 impl Circuit {
+    pub(super) fn label_text(&self, id: &str) -> Result<&str, Error> {
+        let part = self.require_part(id)?;
+        if part.kind != "label" {
+            return Err(Error::invalid(id, "Expected a network label"));
+        }
+        read_text(id, part.parameters.get("text"))
+    }
+
     /// Resolve the graph once for validation, drawing metadata and simulation.
     /// Representatives use the first file net ID to preserve solver ordering
     /// for circuits without labels.
@@ -101,7 +113,7 @@ impl Circuit {
         let mut labels: BTreeMap<String, Vec<_>> = BTreeMap::new();
         for (id, part) in self.parts.iter().filter(|(_, part)| part.kind == "label") {
             let text = part.parameters["text"].as_str().expect("validated label");
-            labels.entry(text.trim().to_lowercase()).or_default().push((
+            labels.entry(label_name(text)).or_default().push((
                 id.as_str(),
                 text,
                 by_pin.get(format!("{id}.p").as_str()).copied(),
@@ -162,5 +174,17 @@ impl Circuit {
             warnings,
             label_counts,
         }
+    }
+}
+
+impl Document {
+    /// Whether the new text already names a different label group.
+    pub fn label_rename_merges(&self, id: &str, text: &str) -> Result<bool, Error> {
+        let new = label_name(text);
+        Ok(label_name(self.0.label_text(id)?) != new
+            && self.0.parts.values().any(|part| {
+                part.kind == "label"
+                    && label_name(part.parameters["text"].as_str().expect("validated label")) == new
+            }))
     }
 }

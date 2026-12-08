@@ -437,6 +437,15 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
             let ops = parse_ops(required(request.ops, "ops")?.get().as_bytes())?;
             apply_reply(&document, expected, &ops)
         }
+        "labelRenameMerges" => {
+            let document = document(required(request.document, "document")?)?;
+            let id = required(request.part_id, "partId")?;
+            let text = required(request.text, "text")?;
+            let merges = document
+                .label_rename_merges(id, &text)
+                .map_err(core_error)?;
+            Ok(json!({ "ok": true, "merges": merges }))
+        }
         "preview" => {
             let source = match (request.file, request.document) {
                 (Some(file), None) => circuit::open(&file).map_err(core_error)?.document,

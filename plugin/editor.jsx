@@ -86,14 +86,18 @@ function freeSpot(layout, near) {
   return near;
 }
 
-function LabelPopover({ ui, anchor, value, rename, close }) {
+function LabelPopover({ ui, anchor, value, count, checkMerge, rename, close }) {
   const { useRef, useState } = React;
   const input = useRef(null);
   const submitting = useRef(false);
+  const mergeCheck = useRef(null);
   const [draft, setDraft] = useState(value);
+  const [all, setAll] = useState(false);
+  const [mergeWarning, setMergeWarning] = useState(false);
   const [problem, setProblem] = useState(null);
   const [pending, setPending] = useState(false);
   const problemId = React.useId();
+  const mergeId = React.useId();
 
   function dismiss(restoreFocus = false) {
     close();
@@ -118,13 +122,25 @@ function LabelPopover({ ui, anchor, value, rename, close }) {
   async function submit(event) {
     event.preventDefault();
     if (submitting.current) return;
-    if (draft === value) {
+    if (draft === value && !all) {
       dismiss(true);
       return;
     }
+    const form = event.currentTarget;
+    const check = mergeCheck.current;
+    if (check) {
+      const { merges, error } = await check;
+      if (submitting.current || !form.isConnected || mergeCheck.current !== check) return;
+      if (error) {
+        setProblem(error.message);
+        return;
+      }
+      // Leave the popover open if Enter arrived before the merge warning was visible.
+      if (merges && !mergeWarning) return;
+    }
     submitting.current = true;
     setPending(true);
-    const reason = await rename(draft);
+    const reason = await rename(draft, all);
     if (reason === null) dismiss(true);
     else if (input.current) {
       submitting.current = false;
@@ -134,6 +150,17 @@ function LabelPopover({ ui, anchor, value, rename, close }) {
     }
   }
 
+  function changeDraft(text) {
+    setDraft(text);
+    setProblem(null);
+    setMergeWarning(false);
+    const check = text === value ? null : checkMerge(text).catch(error => ({ error }));
+    mergeCheck.current = check;
+    check?.then(({ merges }) => {
+      if (mergeCheck.current === check) setMergeWarning(Boolean(merges));
+    });
+  }
+
   return <ui.Popover anchor={anchor} open label="네트 라벨 이름 변경"
     onOpenChange={open => { if (!open && !submitting.current) dismiss(); }}>
     <form onSubmit={submit} onBlur={closeOnFocusExit} style={{ display: "grid", gap: "var(--space-2)" }}>
@@ -141,10 +168,24 @@ function LabelPopover({ ui, anchor, value, rename, close }) {
         <span className="type-item-name">네트 라벨 이름</span>
         <ui.Input ref={input} onFocus={event => event.target.select()}
           value={draft} readOnly={pending} aria-invalid={!!problem}
-          aria-describedby={problem ? problemId : undefined} data-circuit-draft=""
+          aria-describedby={[problem && problemId, mergeWarning && mergeId].filter(Boolean).join(" ") || undefined}
+          data-circuit-draft=""
           autoComplete="off" spellCheck={false}
-          onChange={event => { setDraft(event.target.value); setProblem(null); }} />
+          onChange={event => changeDraft(event.target.value)} />
       </label>
+      {count > 1 && <label style={{ display: "flex", alignItems: "center", gap: "var(--space-1)" }}>
+        <input type="checkbox" checked={all} disabled={pending}
+          onChange={event => { setAll(event.target.checked); setProblem(null); }}
+          onKeyDown={event => {
+            if (event.key !== "Enter") return;
+            event.preventDefault();
+            event.currentTarget.form.requestSubmit();
+          }} />
+        같은 이름 {count}개 모두 바꾸기
+      </label>}
+      {mergeWarning && <div id={mergeId} role="status" className="type-helper">
+        같은 이름이 이미 있어 두 연결이 합쳐집니다.
+      </div>}
       <ui.FieldError id={problemId}>{problem}</ui.FieldError>
       <div style={{ display: "flex", justifyContent: "end", gap: "var(--space-2)" }}>
         <ui.Button type="button" size="sm" disabled={pending} onClick={() => dismiss(true)}>취소</ui.Button>
@@ -628,13 +669,15 @@ export function Editor({ ui, adapter, fileOpen }) {
     return result;
   }
 
-  function editLabelText(id, value, expectedRevision) {
+  function editLabelText(id, value, expectedRevision, all = false) {
     return perform(async () => {
       if (expectedRevision && latest.current.sheet.revision !== expectedRevision) {
         return "회로가 바뀌었습니다. 라벨 이름을 다시 확인하세요.";
       }
       try {
-        const next = await applyField([{ op: "setParameter", id, key: "text", value }], {
+        const op = all ? { op: "renameLabelGroup", id, text: value }
+          : { op: "setParameter", id, key: "text", value };
+        const next = await applyField([op], {
           review: confirmShortedSources,
         });
         return next ? null : "라벨 변경을 취소했습니다.";
@@ -1802,7 +1845,9 @@ export function Editor({ ui, adapter, fileOpen }) {
         </footer>
     </section>
     {labelEdit && <LabelPopover key={labelEdit.id} ui={ui} anchor={labelEdit.anchor} value={labelEdit.value}
-      rename={value => editLabelText(labelEdit.id, value, labelEdit.revision)}
+      count={sheet.layout.labelCounts?.[labelEdit.id]}
+      checkMerge={text => adapter.call("labelRenameMerges", { document: sheet.document, partId: labelEdit.id, text })}
+      rename={(value, all) => editLabelText(labelEdit.id, value, labelEdit.revision, all)}
       close={() => setLabelEdit(current => current === labelEdit ? null : current)} />}
     {transferPart && <TransferFunctionDialog key={transferEditId} ui={ui} id={transferEditId}
       parameters={transferPart.parameters} display={sheet.layout.transferFunctions[transferEditId]}
