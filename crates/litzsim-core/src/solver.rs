@@ -35,7 +35,7 @@ pub use preview::{SourcePreview, source_preview};
 
 use crate::circuit::{
     Connections, DIGITAL_PWM_KIND, Document, Error, PHASE_SHIFT_PWM_KIND, Part, Record,
-    RecordQuantity, part_definition,
+    RecordQuantity, SIGNAL_CURRENT_KIND, SIGNAL_VOLTAGE_KIND, part_definition,
 };
 use crate::waves::{Channel, Waveform};
 use assemble::assemble;
@@ -225,7 +225,10 @@ fn simulate_kernel(
     if let Some((id, part)) = document.circuit().parts.iter().find(|(_, part)| {
         matches!(
             part.kind.as_str(),
-            PHASE_SHIFT_PWM_KIND | crate::circuit::math_block::KIND
+            PHASE_SHIFT_PWM_KIND
+                | SIGNAL_VOLTAGE_KIND
+                | SIGNAL_CURRENT_KIND
+                | crate::circuit::math_block::KIND
         )
     }) {
         return Err(Error::invalid(
@@ -1724,9 +1727,17 @@ impl SampledDuty {
 
 #[derive(Clone)]
 enum Kind {
-    Resistance { ohms: f64, input: Option<usize> },
+    Resistance {
+        ohms: f64,
+        input: Option<usize>,
+    },
     Storage(Storage),
     Dc(f64),
+    SignalSource {
+        input: usize,
+        gain: f64,
+        voltage: bool,
+    },
     // Binary64 coefficients A and B on a common sine/cosine clock.
     Sine(f64, f64, f64),
     Diode,
@@ -1734,7 +1745,11 @@ enum Kind {
     TimedSwitch(TimedSwitch),
     Voltmeter,
     Ammeter,
-    IdealTransformer { p2: Node, n2: Node, ratio: f64 },
+    IdealTransformer {
+        p2: Node,
+        n2: Node,
+        ratio: f64,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -1902,7 +1917,10 @@ fn source_paths(devices: &[Device<'_>], step: f64) -> Vec<Warning> {
             attached.entry(p).or_default().push(index);
             attached.entry(n).or_default().push(index);
         }
-        if matches!(device.kind, Kind::Dc(_) | Kind::Sine(..)) {
+        if matches!(
+            device.kind,
+            Kind::Dc(_) | Kind::Sine(..) | Kind::SignalSource { voltage: true, .. }
+        ) {
             let pair = (device.p.min(device.n), device.p.max(device.n));
             sources.entry(pair).or_default().push(index);
         }

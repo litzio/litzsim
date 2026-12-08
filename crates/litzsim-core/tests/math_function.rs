@@ -36,6 +36,56 @@ fn column(wave: &Waveform, name: &str) -> usize {
 }
 
 #[test]
+fn math_driven_voltage_matches_the_sine_source_at_rc_endpoints() {
+    let mut source: Value =
+        serde_json::from_str(include_str!("../../../examples/math-function.litzsim")).unwrap();
+    let driven = run(&source);
+    assert_eq!(driven.rows().last().unwrap()[0], 0.024);
+
+    source["parts"]["MATH1"]["parameters"]["expression"] = json!("1/(t-0.00001)");
+    let error = solver::simulate(&document(&source), || false).unwrap_err();
+    assert_eq!(error.target_id.as_deref(), Some("MATH1"));
+    assert!(
+        error.message.contains("0.00001 s") && error.message.contains("Division by zero"),
+        "{error:?}"
+    );
+
+    source["parts"]["V1"] = json!({
+        "type":"sine","parameters":{"amplitude_V":2,"frequency_Hz":60,"internalResistance_ohm":0},
+        "record":{"voltage":true}
+    });
+    for id in ["BIAS", "MATH1"] {
+        source["parts"].as_object_mut().unwrap().remove(id);
+        source["layout"].as_object_mut().unwrap().remove(id);
+    }
+    for net in ["bias", "command"] {
+        source["nets"].as_object_mut().unwrap().remove(net);
+    }
+    let reference = run(&source);
+    let channels = ["V1_V", "C1_V"];
+    let actual = channels.map(|name| column(&driven, name));
+    let expected = channels.map(|name| column(&reference, name));
+    let mut rows = driven.rows().peekable();
+    for reference in reference.rows() {
+        let mut sample = rows.next().unwrap();
+        assert_eq!(sample[0], reference[0]);
+        while rows.peek().is_some_and(|next| next[0] == sample[0]) {
+            sample = rows.next().unwrap();
+        }
+        for (a, b) in actual.into_iter().zip(expected) {
+            assert!(
+                (sample[a] - reference[b]).abs() <= 1e-10,
+                "at {} s: {} vs {}",
+                sample[0],
+                sample[a],
+                reference[b]
+            );
+        }
+    }
+    assert!(rows.next().is_none());
+}
+
+#[test]
 fn math_matches_the_existing_signal_blocks_and_uses_time_and_variables() {
     let mut source = fixture();
     source["variables"] = json!({"frequency":"60Hz", "amplitude":2});

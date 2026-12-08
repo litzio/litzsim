@@ -1,5 +1,10 @@
 [
   {
+    "file": "square-wave-rc.litzsim",
+    "title": "신호 입력 전압원으로 구동하는 RC",
+    "description": "PWM에 이득과 오프셋을 더해 2/12 V로 RC를 구동하고 입력 에지와 충·방전을 관찰합니다."
+  },
+  {
     "file": "buck.litzsim",
     "title": "개루프 벅 컨버터",
     "description": "고정 듀티 PWM 게이트 신호와 출력 전압을 관찰합니다."
@@ -86,8 +91,8 @@
   },
   {
     "file": "math-function.litzsim",
-    "title": "수식으로 만든 60 Hz 신호",
-    "description": "시뮬레이션 시각 t로 사인파를 만들고 수식 블록의 출력을 관찰합니다."
+    "title": "수식으로 RC 회로 구동",
+    "description": "시뮬레이션 시각 t로 만든 60 Hz 사인파를 신호 입력 전압원에 연결하고 RC 응답을 관찰합니다."
   },
   {
     "file": "clarke-park.litzsim",

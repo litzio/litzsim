@@ -3,8 +3,8 @@ use super::same_clock_time;
 use crate::circuit::{
     CLARKE_KINDS, Connections, DIGITAL_PWM_KIND, Document, Error, MAX_TRANSFER_ORDER, NOT_KIND,
     PARK_KINDS, PHASE_SHIFT_GATES, PHASE_SHIFT_PWM_KIND, Part, PinKind, RecordQuantity,
-    SampleTiming, ScalarEvaluator, TRANSFER_FUNCTION_KIND, TransferFunction, math_block,
-    part_definition, zero_pin_enabled,
+    SIGNAL_CURRENT_KIND, SIGNAL_VOLTAGE_KIND, SampleTiming, ScalarEvaluator,
+    TRANSFER_FUNCTION_KIND, TransferFunction, math_block, part_definition, zero_pin_enabled,
 };
 use crate::waves::Channel;
 use serde::Serialize;
@@ -286,6 +286,64 @@ impl Equation {
                 &TransferFunction::read(id, &part.parameters)?,
             ))),
             _ => unreachable!("control library and equations use the same block types"),
+        })
+    }
+
+    fn is_time_source(&self) -> bool {
+        matches!(
+            self,
+            Self::Constant(_)
+                | Self::Step { .. }
+                | Self::Ramp { .. }
+                | Self::SineTheta { .. }
+                | Self::Carrier { .. }
+        )
+    }
+
+    fn is_combinational(&self) -> bool {
+        matches!(
+            self,
+            Self::Multiply
+                | Self::MathFunction(_)
+                | Self::Sin
+                | Self::Cos
+                | Self::Atan2
+                | Self::Transform(_)
+                | Self::Sum(_)
+                | Self::Gain(_)
+                | Self::Limiter { .. }
+                | Self::Not { digital: false }
+        )
+    }
+
+    fn combinational_value(
+        &self,
+        id: &str,
+        time: f64,
+        input: impl Fn(usize) -> f64,
+        input_count: usize,
+    ) -> Result<f64, Error> {
+        Ok(match self {
+            Self::Sum(signs) => {
+                let mut terms = signs
+                    .iter()
+                    .enumerate()
+                    .map(|(index, sign)| sign * input(index));
+                let first = terms.next().expect("sum has at least one input");
+                terms.fold(first, |total, term| total + term)
+            }
+            Self::Multiply => input(0) * input(1),
+            Self::MathFunction(expression) => expression
+                .evaluate(time, input)
+                .map_err(|problem| math_block::runtime_error(id, time, problem))?,
+            Self::Sin => input(0).sin(),
+            Self::Cos => input(0).cos(),
+            Self::Atan2 => input(0).atan2(input(1)),
+            Self::Transform(output) => output.value(input, input_count),
+            Self::Gain(gain) => *gain * input(0),
+            Self::Limiter { min, max } => input(0).clamp(*min, *max),
+            Self::Not { .. } => not(input(0)),
+            _ => unreachable!("expected a combinational control block"),
         })
     }
 
@@ -744,7 +802,8 @@ pub(super) struct Control<'a> {
     outputs: BTreeMap<&'a str, usize>,
     /// Each switch's gate source and whether a NOT chain inverts it.
     gates: BTreeMap<&'a str, (GateSource<'a>, bool)>,
-    resistance_inputs: BTreeMap<&'a str, usize>,
+    power_inputs: BTreeMap<&'a str, (&'static str, usize)>,
+    source_path: Vec<usize>,
     resistance_consumers: BTreeMap<usize, &'a str>,
     active: bool,
     comparators: Vec<usize>,
@@ -831,7 +890,7 @@ impl<'a> Control<'a> {
         };
         let mut gates = BTreeMap::new();
         let mut gate_inverters = Vec::new();
-        let mut resistance_inputs = BTreeMap::new();
+        let mut power_inputs = BTreeMap::new();
         let mut resistance_consumers = BTreeMap::new();
         let signal_input = |id: &str, pin: &str, expected: &str| {
             let terminal = format!("{id}.{pin}");
@@ -847,19 +906,26 @@ impl<'a> Control<'a> {
             })
         };
         for (id, part) in &circuit.parts {
-            if part.kind == "variableResistor" {
-                let driver = signal_input(id, "r", "a signal output")?;
+            let power_pin = match part.kind.as_str() {
+                "variableResistor" => Some("r"),
+                SIGNAL_VOLTAGE_KIND | SIGNAL_CURRENT_KIND => Some("in"),
+                _ => None,
+            };
+            if let Some(input) = power_pin {
+                let driver = signal_input(id, input, "a signal output")?;
                 if let Some(kind) = scheduled_kind(driver) {
                     let (source, pin) = output_name(driver);
                     return Err(gate_consumer_error(
                         id,
-                        "r",
+                        input,
                         &format!("{source}.{pin}"),
                         kind,
                     ));
                 }
-                resistance_inputs.insert(id.as_str(), driver);
-                resistance_consumers.entry(driver).or_insert(id.as_str());
+                power_inputs.insert(id.as_str(), (input, driver));
+                if input == "r" {
+                    resistance_consumers.entry(driver).or_insert(id.as_str());
+                }
                 continue;
             }
             if part.kind != "nmos" {
@@ -1069,9 +1135,9 @@ impl<'a> Control<'a> {
                 }
             }
         }
-        for (&id, &driver) in &resistance_inputs {
+        for (&id, &(input, driver)) in &power_inputs {
             if let Some((source, kind)) = digital_source(driver) {
-                return Err(digital_not_consumer_error(id, "r", source, kind));
+                return Err(digital_not_consumer_error(id, input, source, kind));
             }
         }
         let mut timings: Vec<Vec<SampleTiming>> = vec![Vec::new(); blocks.len()];
@@ -1160,10 +1226,30 @@ impl<'a> Control<'a> {
                 drives_power[index] = true;
             }
         }
-        for &driver in resistance_inputs.values() {
+        for &(_, driver) in power_inputs.values() {
             drives_power[driver] = true;
         }
         include_inputs(&mut drives_power, true);
+
+        // At a trial endpoint, evaluate time sources and stateless operators.
+        // Sensors, clocks, comparators and controller states keep their last
+        // accepted values until the next control boundary.
+        let mut source_path = vec![false; blocks.len()];
+        for &(_, driver) in power_inputs.values().filter(|(pin, _)| *pin == "in") {
+            source_path[driver] = true;
+        }
+        for &index in order.iter().rev() {
+            if source_path[index] {
+                let block = &blocks[index];
+                source_path[index] = block.clock.is_none()
+                    && (block.equation.is_time_source() || block.equation.is_combinational());
+                if source_path[index] {
+                    for &driver in &block.inputs {
+                        source_path[driver] = true;
+                    }
+                }
+            }
+        }
         let mut gate_inputs = vec![false; blocks.len()];
         for (driver, _) in gates.values() {
             if let GateSource::Comparator { output } = *driver {
@@ -1232,15 +1318,20 @@ impl<'a> Control<'a> {
                 _ => {}
             }
         }
-        let physical_sources: Vec<_> = search_sources
+        let physical_sources: Vec<_> = blocks
             .iter()
-            .copied()
-            .filter(|i| {
-                comparators.iter().any(|output| {
-                    drives_power[*output] && comparator_paths[output].binary_search(i).is_ok()
-                })
+            .enumerate()
+            .filter_map(|(i, block)| {
+                (source_path[i] && block.equation.is_time_source()
+                    || search_sources.binary_search(&i).is_ok()
+                        && comparators.iter().any(|output| {
+                            drives_power[*output]
+                                && comparator_paths[output].binary_search(&i).is_ok()
+                        }))
+                .then_some(i)
             })
             .collect();
+        let source_path = order.iter().copied().filter(|&i| source_path[i]).collect();
         let observation_sources = blocks
             .iter()
             .enumerate()
@@ -1309,7 +1400,8 @@ impl<'a> Control<'a> {
             probes,
             outputs: indices,
             gates,
-            resistance_inputs,
+            power_inputs,
+            source_path,
             resistance_consumers,
             active,
             observer_comparators: comparators.iter().any(|&i| !drives_power[i]),
@@ -1391,8 +1483,30 @@ impl<'a> Control<'a> {
         self.gates[id]
     }
 
-    pub(super) fn resistance_input(&self, id: &str) -> usize {
-        self.resistance_inputs[id]
+    pub(super) fn power_input(&self, id: &str) -> usize {
+        self.power_inputs[id].1
+    }
+
+    pub(super) fn signal_value(&self, index: usize) -> f64 {
+        self.values[index]
+    }
+
+    pub(super) fn source_endpoint(&self, time: f64, values: &mut Vec<f64>) -> Result<(), Error> {
+        values.clone_from(&self.values);
+        for &i in &self.source_path {
+            let block = &self.blocks[i];
+            values[i] = if block.equation.is_time_source() {
+                block.equation.left_value(time)
+            } else {
+                block.equation.combinational_value(
+                    block.id,
+                    time,
+                    |pin| values[block.inputs[pin]],
+                    block.inputs.len(),
+                )?
+            };
+        }
+        Ok(())
     }
 
     pub(super) fn resistance(&self, id: &str, index: usize, time: f64) -> Result<f64, Error> {
@@ -1729,18 +1843,7 @@ impl<'a> Control<'a> {
                 break;
             }
             let block = &self.blocks[index];
-            let passthrough = matches!(
-                block.equation,
-                Equation::Multiply
-                    | Equation::Sin
-                    | Equation::Cos
-                    | Equation::Atan2
-                    | Equation::Transform(_)
-                    | Equation::Sum(_)
-                    | Equation::Gain(_)
-                    | Equation::Limiter { .. }
-                    | Equation::Not { digital: false }
-            );
+            let passthrough = block.equation.is_combinational();
             if matches!(
                 block.equation,
                 Equation::Sampler | Equation::ScheduledOutput | Equation::PhaseShiftPwm { .. } | Equation::Not { digital: true }
@@ -1852,26 +1955,6 @@ impl<'a> Control<'a> {
                         block.equation.source_value(eval_time)
                     }
                 }
-                Equation::Sum(signs) => {
-                    let mut terms = signs
-                        .iter()
-                        .enumerate()
-                        .map(|(index, sign)| sign * input(index));
-                    // Starting with the first signed term preserves the old sum's
-                    // arithmetic, including a possible negative zero.
-                    let first = terms.next().expect("sum has at least one input");
-                    terms.fold(first, |total, term| total + term)
-                }
-                Equation::Multiply => input(0) * input(1),
-                Equation::MathFunction(expression) => expression
-                    .evaluate(eval_time, input)
-                    .map_err(|problem| math_block::runtime_error(block.id, eval_time, problem))?,
-                Equation::Sin => input(0).sin(),
-                Equation::Cos => input(0).cos(),
-                Equation::Atan2 => input(0).atan2(input(1)),
-                Equation::Transform(output) => output.value(input, block.inputs.len()),
-                Equation::Gain(gain) => *gain * input(0),
-                Equation::Limiter { min, max } => input(0).clamp(*min, *max),
                 Equation::Integrator { state, min, max } => {
                     if interval > 0.0 {
                         *state = (*state + input(0) * interval).clamp(*min, *max);
@@ -1900,7 +1983,6 @@ impl<'a> Control<'a> {
                 }
                 Equation::TransferFunction(space) => space.advance(input(0), interval),
                 Equation::Comparator => u8::from(comparator_high) as f64,
-                Equation::Not { .. } => not(input(0)),
                 Equation::Pwm => pwm_level(None),
                 Equation::DutyPwm { duty } => {
                     *duty = input(0).clamp(0.0, 1.0);
@@ -1916,6 +1998,9 @@ impl<'a> Control<'a> {
                 }
                 Equation::Sampler | Equation::ScheduledOutput | Equation::PhaseShiftPwm { .. } => {
                     unreachable!("output captured or set before evaluation")
+                }
+                equation => {
+                    equation.combinational_value(block.id, eval_time, input, block.inputs.len())?
                 }
             };
             if !value.is_finite() {
@@ -2223,6 +2308,7 @@ fn check_isr_inputs(
             | Equation::Gain(_)
             | Equation::Limiter { .. }
             | Equation::Multiply
+            | Equation::MathFunction(_)
             | Equation::Sin
             | Equation::Cos
             | Equation::Atan2

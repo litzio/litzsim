@@ -343,6 +343,11 @@ pub(crate) struct ScalarProgram(Vec<Instruction>);
 #[derive(Clone)]
 pub(crate) struct ScalarEvaluator {
     program: std::sync::Arc<ScalarProgram>,
+    scratch: std::cell::RefCell<ScalarScratch>,
+}
+
+#[derive(Clone)]
+struct ScalarScratch {
     terms: Vec<f64>,
     arguments: Vec<f64>,
 }
@@ -363,17 +368,13 @@ impl ScalarEvaluator {
         );
         Self {
             program,
-            terms,
-            arguments,
+            scratch: std::cell::RefCell::new(ScalarScratch { terms, arguments }),
         }
     }
 
-    pub(crate) fn evaluate(
-        &mut self,
-        time: f64,
-        input: impl Fn(usize) -> f64,
-    ) -> Result<f64, Problem> {
-        self.terms.clear();
+    pub(crate) fn evaluate(&self, time: f64, input: impl Fn(usize) -> f64) -> Result<f64, Problem> {
+        let ScalarScratch { terms, arguments } = &mut *self.scratch.borrow_mut();
+        terms.clear();
         for instruction in &self.program.0 {
             let value = match *instruction {
                 Instruction::Read(slot) => finite(match slot {
@@ -381,21 +382,20 @@ impl ScalarEvaluator {
                     ScalarSlot::Input(index) => input(index),
                     ScalarSlot::Time => time,
                 })?,
-                Instruction::Negate(index) => -self.terms[index],
+                Instruction::Negate(index) => -terms[index],
                 Instruction::Binary(op, left, right) => {
-                    scalar_binary(op, self.terms[left], self.terms[right])?
+                    scalar_binary(op, terms[left], terms[right])?
                 }
                 Instruction::Call(function, ref indices) => {
-                    self.arguments.clear();
-                    self.arguments
-                        .extend(indices.iter().map(|&index| self.terms[index]));
+                    arguments.clear();
+                    arguments.extend(indices.iter().map(|&index| terms[index]));
                     let (names, math) = &FUNCTIONS[function];
-                    math.evaluate(names[0], &self.arguments)?
+                    math.evaluate(names[0], arguments)?
                 }
             };
-            self.terms.push(value);
+            terms.push(value);
         }
-        Ok(*self.terms.last().expect("compiled expression"))
+        Ok(*terms.last().expect("compiled expression"))
     }
 }
 

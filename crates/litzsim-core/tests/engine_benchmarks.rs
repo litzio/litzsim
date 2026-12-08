@@ -1725,8 +1725,11 @@ fn examples_accept_only_localized_or_sign_checked_endpoints() {
             let issues = litzsim_core::layout::layout(&doc).unwrap().issues;
             assert!(issues.is_empty(), "{label}: {issues:?}");
         }
-        // This example's phaseShiftPwm is exercised by the finite-switch tests.
-        if label == "clllc-current-loop.litzsim" {
+        // These examples use finite-only devices and run in the finite-switch tests.
+        if matches!(
+            label,
+            "clllc-current-loop.litzsim" | "square-wave-rc.litzsim" | "math-function.litzsim"
+        ) {
             continue;
         }
         for method in [BackwardEuler, Trapezoidal] {

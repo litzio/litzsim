@@ -1609,7 +1609,7 @@ test("library groups fold one by one, a search opens every match, and folding ne
   const types = groups => groups.flatMap(group => group.parts.map(part => part.type));
   const control = groups => groups.find(group => group.id === "control");
   assert.deepEqual(all.map(group => [group.id, group.parts.length]), [
-    ["sources", 3], ["passive", 5], ["switches", 3], ["control", 28], ["connections", 1], ["meters", 3],
+    ["sources", 5], ["passive", 5], ["switches", 3], ["control", 28], ["connections", 1], ["meters", 3],
   ]);
   assert.deepEqual(control(all).subgroups.map(group => [group.label, types([group])]), [
     ["센서", ["voltageSensor", "currentSensor"]],

@@ -306,6 +306,9 @@ impl Device<'_> {
             Kind::Voltmeter => return,
             Kind::Resistance { ohms, .. } => return emit(Relation::Conductance(port, ohms)),
             Kind::Dc(v) => Law::Dc(v),
+            Kind::SignalSource { .. } => {
+                unreachable!("signal source is stamped by the finite kernel")
+            }
             Kind::Sine(a, f, b) => Law::Sine(a, f, b),
             Kind::Storage(storage) => Law::Storage(storage),
             Kind::Diode | Kind::Nmos(_) | Kind::TimedSwitch(_) if self.is_open_switch() => {
