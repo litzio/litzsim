@@ -83,12 +83,29 @@ export function fieldCommits() {
   };
 }
 
-export function updateVariableDraft(drafts, name, update) {
+export function sameVariableValue(previous, current) {
+  return Boolean(previous && current && Object.is(previous.source, current.source) && Object.is(previous.value, current.value));
+}
+
+/** Reconcile every accepted sheet, including a variable's removal while its table is closed. */
+export function pruneVariableDrafts(drafts, variables) {
+  let retained = drafts;
+  for (const [name, { base }] of drafts) {
+    if (name !== undefined && !sameVariableValue(base, variables[name])) {
+      if (retained === drafts) retained = new Map(drafts);
+      retained.delete(name);
+    }
+  }
+  return retained;
+}
+
+export function updateVariableDraft(drafts, name, base, update) {
   const previous = drafts.get(name);
-  const next = update(previous ?? {});
-  if (previous === next) return drafts;
+  const current = previous ?? {};
+  const next = update(current);
+  if (current === next || (!previous && !next)) return drafts;
   const changed = new Map(drafts);
-  if (next) changed.set(name, next);
+  if (next) changed.set(name, name === undefined ? next : { ...next, base });
   else changed.delete(name);
   return changed;
 }

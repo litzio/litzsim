@@ -7,7 +7,7 @@ import {
   NAME_VIEW_SHORTCUT, RECORDING_VIEW_SHORTCUT, recordedParts,
   failureText, fileName, fileOpenRequest, integrationStepText, isDiskDirty, libraryGroups, nearestPair, ownsEditingKeys,
   panelShortcut, pasteClipboard, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runSignal, sameFile, selectInBox, selectedSegmentIndex,
-  revealAxis, selectionBox, startNotice, sumParameterOps, toggleAllGroups, toggleGroup, toggleLeftView, undoRenamed, updateVariableDraft, viewSession, wireHint, wireSelectionAt, wireSource, wireTarget,
+  pruneVariableDrafts, revealAxis, sameVariableValue, selectionBox, startNotice, sumParameterOps, toggleAllGroups, toggleGroup, toggleLeftView, undoRenamed, updateVariableDraft, viewSession, wireHint, wireSelectionAt, wireSource, wireTarget,
 } from "./rules.js";
 import { Icon, Properties, propertyStyles } from "./properties.jsx";
 import { MeasurementView } from "./measurement-view.jsx";
@@ -178,8 +178,9 @@ export function Editor({ ui, adapter, fileOpen }) {
   const { leftView, propertiesOpen, collapsedGroups } = panels;
   const [variablesWide, setVariablesWide] = useState(true);
   const [variableDrafts, setVariableDrafts] = useState(() => new Map());
-  const changeVariableDraft = React.useCallback((name, update) => {
-    setVariableDrafts(drafts => updateVariableDraft(drafts, name, update));
+  const changeVariableDraft = React.useCallback((name, base, update) => {
+    if (name !== undefined && !sameVariableValue(base, latest.current.sheet?.layout.variables[name])) return;
+    setVariableDrafts(drafts => updateVariableDraft(drafts, name, base, update));
   }, []);
   const variablesCoverCanvas = leftView === "variables" && variablesWide;
   const viewState = useRef(null);
@@ -201,6 +202,9 @@ export function Editor({ ui, adapter, fileOpen }) {
   const [inputCommits] = useState(fieldCommits);
   const command = useRef(false);
   const [commandPending, setCommandPending] = useState(false);
+  const circuitSwitches = useRef(0);
+  const circuitSession = useRef(0);
+  const [switchingCircuit, setSwitchingCircuit] = useState(false);
   // View controls are screen state only.
   const [zoom, setZoom] = useState(1);
   const [canvasSize, setCanvasSize] = useState([0, 0]);
@@ -312,9 +316,13 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   // Inputs run one at a time in arrival order; none is dropped while another waits.
   // The next input clears the previous error card; a new failure replaces it.
-  function perform(task, { clearError = true } = {}) {
+  function perform(task, { clearError = true, switchCircuit = false } = {}) {
     waiting.current += 1;
     setBusy(true);
+    if (switchCircuit) {
+      circuitSwitches.current += 1;
+      setSwitchingCircuit(true);
+    }
     const result = queue.current.then(async () => {
       if (clearError) setError("");
       try {
@@ -323,6 +331,7 @@ export function Editor({ ui, adapter, fileOpen }) {
         setError(failureText(failure));
         return undefined;
       } finally {
+        if (switchCircuit && --circuitSwitches.current === 0) setSwitchingCircuit(false);
         if (--waiting.current === 0) setBusy(false);
         // Buttons disabled while busy drop focus; keep shortcuts on the drawing.
         requestAnimationFrame(() => {
@@ -335,6 +344,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   function commit(next, history, redoHistory = []) {
+    setVariableDrafts(drafts => pruneVariableDrafts(drafts, next.layout.variables));
     Object.assign(latest.current, { sheet: next, history, redoHistory });
     setSheet(next);
     setHistory(history);
@@ -347,6 +357,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   function reset(next, nextFile, nextDisk) {
+    circuitSession.current += 1;
     lastActiveAt.current = Date.now();
     if (!sameFile(nextFile, latest.current.storage.file)) setVariableDrafts(new Map());
     commit(next, []);
@@ -776,7 +787,7 @@ export function Editor({ ui, adapter, fileOpen }) {
         throw failure;
       }
       await showCircuit(path, opened);
-    });
+    }, { switchCircuit: true });
   }
 
   function openCircuit() {
@@ -784,17 +795,22 @@ export function Editor({ ui, adapter, fileOpen }) {
       if (!(await discardChanges("다른 회로를 열까요?"))) return;
       const path = await adapter.pickCircuit();
       if (path) await showCircuit(path, await adapter.call("inspect", { file: path }));
-    });
+    }, { switchCircuit: true });
   }
 
   // A field blur can queue an edit before the click. Keep the command clickable
   // during that edit, then wait for its outcome before adding the command to the queue.
   async function withCommittedInputs(task) {
-    if (command.current) return;
+    if (command.current || circuitSwitches.current) return;
+    const session = circuitSession.current;
     command.current = true;
     setCommandPending(true);
     try {
-      if (await inputCommits.accepted()) await perform(task);
+      if (await inputCommits.accepted()) {
+        await perform(() => {
+          if (session === circuitSession.current && !circuitSwitches.current) return task();
+        });
+      }
     } catch (failure) {
       setError(failureText(failure));
     } finally {
@@ -932,7 +948,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       if (sameFile(latest.current.storage.file, request.path)) return;
       if (!(await discardChanges("다른 회로를 열까요?"))) return;
       await showCircuit(request.path, await adapter.call("inspect", { file: request.path }));
-    });
+    }, { switchCircuit: true });
   }, [openRequest]);
 
   /** Show the waveform screen beside this one; if it is already open, Litzio activates it where it is. */
@@ -1536,10 +1552,10 @@ export function Editor({ ui, adapter, fileOpen }) {
     actions={<div onFocus={markActivity} onPointerDown={markActivity} onKeyDown={markActivity}
       style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "var(--space-3)", minWidth: 0 }}>
       {circuitActions}
-      <ui.Button disabled={commandPending || Boolean(pendingDisk)} onClick={save}>저장</ui.Button>
+      <ui.Button disabled={commandPending || switchingCircuit || Boolean(pendingDisk)} onClick={save}>저장</ui.Button>
       <ui.Button disabled={busy || !history.length} title="Ctrl+Z" onClick={() => restoreEdit("undo")}>되돌리기</ui.Button>
       <ui.Button disabled={busy || !redoHistory.length} title="Ctrl+Y / Ctrl+Shift+Z" onClick={() => restoreEdit("redo")}>다시 실행</ui.Button>
-      <ui.Button variant="default" disabled={commandPending || Boolean(pendingDisk) || Boolean(runReason)} title={runReason?.detail}
+      <ui.Button variant="default" disabled={commandPending || switchingCircuit || Boolean(pendingDisk) || Boolean(runReason)} title={runReason?.detail}
         aria-describedby={runReason ? "litzsim-run-reason" : undefined} onClick={startRun}>실행</ui.Button>
       <ui.Button disabled={!running || run.state === "stopping"} onClick={stopRun}>중지</ui.Button>
       <ui.Button title="파형 화면을 옆에 엽니다. 실행이 끝나면 그 화면이 새 결과로 바뀝니다. 탭 메뉴에서 새 창으로 옮길 수 있습니다."

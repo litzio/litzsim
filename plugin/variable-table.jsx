@@ -34,19 +34,28 @@ function VariableRow({ ui, context, variables, name, busy, commit, jumpToPart, a
   const { newName = "", draft = source, attempted = false, failure, previewFailure } = drafts.get(name) ?? {};
   const { run: commitField, clear: clearCommit } = useFieldCommit();
   const valueInput = React.useRef(null);
+  const editedSinceFocus = React.useRef(false);
   const pending = React.useRef(false);
   const nameErrorId = React.useId();
   const valueErrorId = React.useId();
   const deleteErrorId = React.useId();
   const changed = draft !== source;
+  const baseSource = variable?.source;
+  const baseValue = variable?.value;
+  React.useLayoutEffect(() => {
+    editedSinceFocus.current = false;
+    clearCommit();
+  }, [baseSource, baseValue, clearCommit]);
   const intent = variableEdit(variables, name, newName, draft);
   const preview = useEditPreview(context, intent.op ? [intent.op] : null);
   const previewError = preview?.error;
   React.useEffect(() => {
-    if (previewError) changeDraft(name, previous => ({
-      ...previous, previewFailure: { revision: context.revision, problem: previewError },
-    }));
-  }, [changeDraft, name, previewError, context.revision]);
+    if (previewError) changeDraft(name, variable, previous => (
+      previous.draft === draft && (previous.newName ?? "") === newName
+        ? { ...previous, previewFailure: { revision: context.revision, problem: previewError } }
+        : previous
+    ));
+  }, [changeDraft, name, variable, draft, newName, previewError, context.revision]);
   const problem = failure?.action === "edit" ? failure.problem
     : previewError ?? (previewFailure?.revision === context.revision ? previewFailure.problem : null);
   const nameRefused = adding && problem?.message === "Invalid or reserved variable name";
@@ -57,14 +66,15 @@ function VariableRow({ ui, context, variables, name, busy, commit, jumpToPart, a
 
   function updateInput(field, value) {
     clearCommit();
-    changeDraft(name, previous => ({
+    changeDraft(name, variable, previous => ({
       ...previous, [field]: value, failure: null, previewFailure: null, attempted: false,
     }));
   }
 
   function cancel() {
+    editedSinceFocus.current = false;
     clearCommit();
-    changeDraft(name, () => undefined);
+    changeDraft(name, variable, () => undefined);
   }
 
   async function apply(op, action) {
@@ -73,11 +83,11 @@ function VariableRow({ ui, context, variables, name, busy, commit, jumpToPart, a
     try {
       const result = await commit([op]);
       if (result?.problem) {
-        changeDraft(name, previous => ({ ...previous, failure: { problem: result.problem, action } }));
+        changeDraft(name, variable, previous => ({ ...previous, failure: { problem: result.problem, action } }));
         return false;
       }
       if (!result) return false;
-      changeDraft(name, () => undefined);
+      changeDraft(name, variable, () => undefined);
       if (adding) addNameInput.current?.focus();
       return true;
     } finally {
@@ -87,7 +97,7 @@ function VariableRow({ ui, context, variables, name, busy, commit, jumpToPart, a
 
   function commitValue() {
     if (!changed && !adding) return;
-    changeDraft(name, previous => ({ ...previous, attempted: true }));
+    changeDraft(name, variable, previous => ({ ...previous, attempted: true }));
     if (!adding) return commitField(() => intent.op ? apply(intent.op, "edit") : false);
     if (intent.op) apply(intent.op, "edit");
     else if (intent.nameError) addNameInput.current?.focus();
@@ -115,9 +125,13 @@ function VariableRow({ ui, context, variables, name, busy, commit, jumpToPart, a
           placeholder={adding ? "수식/값" : undefined} title="Enter로 적용, Esc로 취소" aria-invalid={!!valueError}
           aria-describedby={valueError ? valueErrorId : undefined} value={draft}
           readOnly={busy} spellCheck={false} autoComplete="off" data-circuit-draft={changed || undefined}
-          onChange={event => updateInput("draft", event.target.value)}
+          onFocus={() => { editedSinceFocus.current = false; }}
+          onChange={event => {
+            editedSinceFocus.current = true;
+            updateInput("draft", event.target.value);
+          }}
           onBlur={adding ? undefined : event => {
-            if (!event.relatedTarget?.closest?.("[data-editor-rail], [data-variable-placement]")) commitValue();
+            if (editedSinceFocus.current && !event.relatedTarget?.closest?.("[data-editor-rail], [data-variable-placement]")) commitValue();
           }}
           onKeyDown={event => {
             if (event.nativeEvent.isComposing) return;

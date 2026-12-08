@@ -15,7 +15,7 @@ import {
   inheritedClockText, initialClock, integrationStepText, isDirty, isDiskDirty, nearestPair, pasteClipboard, renameOps,
   recordedParts, renameProblem, renamedIds, runBlockReason, samplingPositions, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice,
   sumParameterOps, undoRenamed, wireStyle, SNAP_DISTANCE, ambiguousText, checkConnection, connectOp, wireHint, wirePath, wireSelectionAt, wireShape, wireSource, wireTarget,
-  DEFAULT_VIEW, PANEL_SHORTCUTS, VIEW_KEY, fieldCommits, libraryGroups, measurementRows, panelShortcut, revealAxis, toggleAllGroups, toggleGroup, toggleLeftView, updateVariableDraft, variableEdit, viewSession, viewSettings, viewStore,
+  DEFAULT_VIEW, PANEL_SHORTCUTS, VIEW_KEY, fieldCommits, libraryGroups, measurementRows, panelShortcut, pruneVariableDrafts, revealAxis, toggleAllGroups, toggleGroup, toggleLeftView, updateVariableDraft, variableEdit, viewSession, viewSettings, viewStore,
   coreCall, waveViewSession, waveViewSettings,
 } from "./rules.js";
 import { apply, call, memoryStorage, root, send } from "./fixtures.mjs";
@@ -1723,8 +1723,8 @@ test("selecting another editor view replaces the previous one, and selecting it 
 test("variable drafts and refused edits belong to the circuit's editor across view changes", () => {
   const session = viewSession(memoryStorage());
   const select = view => session.change(current => ({ leftView: toggleLeftView(current.leftView, view) }));
-  const added = updateVariableDraft(new Map(), undefined, () => ({ newName: "C_NEW", draft: "220u" }));
-  const failed = updateVariableDraft(added, "V_REF", () => ({
+  const added = updateVariableDraft(new Map(), undefined, undefined, () => ({ newName: "C_NEW", draft: "220u" }));
+  const failed = updateVariableDraft(added, "V_REF", { source: 5, value: 5 }, () => ({
     draft: "missing", failure: { action: "edit", problem: { reason: "undefined" } },
   }));
   select("variables");
@@ -1733,9 +1733,37 @@ test("variable drafts and refused edits belong to the circuit's editor across vi
   select("variables");
   assert.deepEqual(failed.get(undefined), { newName: "C_NEW", draft: "220u" });
   assert.equal(failed.get("V_REF").failure.problem.reason, "undefined");
-  const cancelled = updateVariableDraft(failed, "V_REF", () => undefined);
+  const cancelled = updateVariableDraft(failed, "V_REF", { source: 5, value: 5 }, () => undefined);
   assert.equal(cancelled.has("V_REF"), false);
   assert.equal(cancelled.get(undefined), added.get(undefined));
+});
+
+test("a variable draft discarded by undo stays gone after redo brings back the same value", async () => {
+  const original = await apply(await rc(), []);
+  const added = await apply(original, [variableEdit(original.layout.variables, undefined, "X", "10").op]);
+  const variables = added.layout.variables;
+  const session = viewSession(memoryStorage());
+  const select = view => session.change(current => ({ leftView: toggleLeftView(current.leftView, view) }));
+  select("variables");
+  const draft = updateVariableDraft(new Map(), "X", variables.X, () => ({ draft: "20" }));
+  select("library");
+  const unrelated = await apply(added, [{ op: "setVariable", name: "OTHER", value: 123 }]);
+  assert.equal(pruneVariableDrafts(draft, unrelated.layout.variables), draft);
+  const edited = await apply(added, [{ op: "setVariable", name: "X", value: "5*2" }]);
+  assert.equal(pruneVariableDrafts(draft, edited.layout.variables).has("X"), false);
+
+  const undone = await call("undo", {
+    document: added.document, expectedBefore: original.revision, expectedAfter: added.revision, previous: original.document,
+  });
+  const discarded = pruneVariableDrafts(draft, undone.layout.variables);
+  const redone = await call("redo", {
+    document: undone.document, expectedBefore: original.revision, expectedAfter: added.revision, next: added.document,
+  });
+  select("variables");
+  const reopened = pruneVariableDrafts(discarded, redone.layout.variables);
+  const shown = reopened.get("X")?.draft ?? String(redone.layout.variables.X.source);
+  assert.equal(shown, "10");
+  assert.equal(variableEdit(redone.layout.variables, "X", "", shown).op, undefined);
 });
 
 test("the toolbar waits for the blur edit and only proceeds after acceptance", async () => {
