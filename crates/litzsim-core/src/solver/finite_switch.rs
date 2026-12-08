@@ -7,6 +7,8 @@ const SWITCH_OFF_OHMS: f64 = 10e6;
 const MARGIN_FLOOR: f64 = -1e-10;
 const ROOT_STEP_FRACTION: f64 = 1e-3;
 const FACTOR_CACHE_SIZE: usize = 32;
+const INSTANT_PROBE_FRACTION: f64 = 1e-4;
+const STORAGE_PROBE_RATIO: f64 = 1. / 16.;
 
 fn normalized_sample(mut sample: Sample, step: f64) -> Sample {
     let width = if sample.h <= step * 0.75 {
@@ -288,7 +290,7 @@ fn instant(
             rows.solve(
                 devices,
                 Sample {
-                    h: step * 1e-4,
+                    h: step * INSTANT_PROBE_FRACTION,
                     ..Sample::step(at, at)
                 },
                 be,
@@ -298,87 +300,54 @@ fn instant(
         })
 }
 
-// Recognize direct connections with an imposed storage state. A current
-// source and inductor must share a node with only those two conducting ports.
-fn source_storage_pairs(devices: &[Device], sources: &[usize]) -> Vec<(usize, usize)> {
-    let mut pairs = Vec::new();
-    for &source in sources {
-        let s = &devices[source];
-        let Kind::SignalSource { voltage, .. } = s.kind else {
-            unreachable!()
-        };
-        for (index, d) in devices.iter().enumerate() {
-            let Some(storage) = d.storage() else { continue };
-            let constrained = match storage.variable {
-                Variable::Voltage if voltage && d.series_resistance == 0. => {
-                    (s.p, s.n) == (d.p, d.n) || (s.n, s.p) == (d.p, d.n)
-                }
-                Variable::Current if !voltage => [s.p, s.n].into_iter().flatten().any(|node| {
-                    let node = Some(node);
-                    (d.p == node || d.n == node)
-                        && devices.iter().enumerate().all(|(other, branch)| {
-                            other == source
-                                || other == index
-                                || matches!(branch.kind, Kind::Voltmeter)
-                                || (branch.p != node
-                                    && branch.n != node
-                                    && branch
-                                        .transformer()
-                                        .is_none_or(|(p, n, _)| p != node && n != node))
-                        })
-                }),
-                _ => false,
-            };
-            if constrained {
-                pairs.push((source, index));
-            }
-        }
-    }
-    pairs
-}
-
 fn accept_source_conflicts(
     devices: &mut [Device],
-    pairs: &[(usize, usize)],
-    solution: &[f64],
+    solutions: [&[f64]; 2],
     at: f64,
     step: f64,
     warning: &mut Option<Warning>,
 ) -> bool {
-    let mut conflict = false;
-    for &(source, index) in pairs {
-        let source_id = devices[source].id;
-        let d = &mut devices[index];
-        let mut storage = d.storage().expect("paired storage");
-        let now = match storage.variable {
-            Variable::Current => solution[d.branch()],
-            Variable::Voltage => d.voltage(solution),
+    let width = step * INSTANT_PROBE_FRACTION;
+    let widths = [width, width * STORAGE_PROBE_RATIO];
+    let mut changed = Vec::new();
+    for d in devices {
+        let Some(mut storage) = d.storage() else {
+            continue;
         };
-        let tolerance = 64. * f64::EPSILON * now.abs().max(storage.state.abs()).max(1.);
-        if (now - storage.state).abs() <= tolerance {
+        let branch = d.branch();
+        // The BE companion gives the change in stored voltage, including
+        // when series resistance makes the terminal voltage different.
+        let [change, short_change] = std::array::from_fn(|i| match storage.variable {
+            Variable::Current => solutions[i][branch] - storage.state,
+            Variable::Voltage => widths[i] * (solutions[i][branch] / storage.scale),
+        });
+        let tolerance = 64. * f64::EPSILON * storage.state.abs().max(1.);
+        // Regular motion shrinks with the probe width. Treat a change as a
+        // jump only when it persists at the shorter width with similar size.
+        if short_change.abs() <= tolerance
+            || (change - short_change).abs() > short_change.abs() / 4.
+        {
             continue;
         }
-        conflict = true;
-        let (source_kind, quantity, part_kind, peak) = match storage.variable {
-            Variable::Current => {
-                // The ideal series source fixes the right-limit current.
-                // Accept it at the impulse so the outgoing BE interval does
-                // not integrate the same current jump a second time.
-                storage.state = now;
-                d.kind = Kind::Storage(storage);
-                ("Current", "current", "inductor", "voltage")
-            }
-            Variable::Voltage => ("Voltage", "voltage", "capacitor", "current"),
-        };
-        warning.get_or_insert_with(|| Warning {
-            code: "sourceStorageConflict".into(),
-            message: format!("{source_kind} source {source_id} forces a discontinuous {quantity} in {part_kind} {} at {at} s. The {part_kind} {peak} peak depends on the time step.", d.id),
-            part_ids: vec![source_id.into(), d.id.into()],
-            time_constant_s: 0.,
-            time_step_s: step,
-        });
+        changed.push(d.id.to_owned());
+        if storage.variable == Variable::Current {
+            // Use the accepted right-limit current as history so the first
+            // outgoing BE interval does not integrate the jump a second time.
+            storage.state = solutions[0][branch];
+            d.kind = Kind::Storage(storage);
+        }
     }
-    conflict
+    if changed.is_empty() {
+        return false;
+    }
+    warning.get_or_insert_with(|| Warning {
+        code: "sourceStorageConflict".into(),
+        message: format!("Storage state changed discontinuously at {at} s. The voltage or current peak depends on the time step."),
+        part_ids: changed,
+        time_constant_s: 0.,
+        time_step_s: step,
+    });
+    true
 }
 
 fn resolve_modes(
@@ -729,7 +698,6 @@ pub(super) fn simulate(
     check_channel_names(&wave, !signal_probes.is_empty())?;
     let mut rows = Rows::new(size, step, &devices);
     rows.gauges = floating_references(&devices, size);
-    let storage_pairs = source_storage_pairs(&devices, &rows.sources);
     let mut source_warning = None;
     let mut probe_rows = Rows::new(size, step, &devices);
     probe_rows.gauges.clone_from(&rows.gauges);
@@ -893,10 +861,21 @@ pub(super) fn simulate(
         if switching || natural.is_some() || time == 0. {
             let fallback = resolve_modes(&mut rows, &mut devices, time, step, control.as_ref())?;
             let source_conflict = fallback
+                && !rows.sources.is_empty()
+                && probe_rows
+                    .solve(
+                        &devices,
+                        Sample {
+                            h: step * INSTANT_PROBE_FRACTION * STORAGE_PROBE_RATIO,
+                            ..Sample::step(time, time)
+                        },
+                        IntegrationMethod::BackwardEuler,
+                        control.as_ref(),
+                    )
+                    .is_ok()
                 && accept_source_conflicts(
                     &mut devices,
-                    &storage_pairs,
-                    &rows.x,
+                    [&rows.x, &probe_rows.x],
                     time,
                     step,
                     &mut source_warning,
@@ -1131,20 +1110,22 @@ mod tests {
     }
 
     #[test]
-    fn ideal_current_source_has_one_inductor_impulse_per_discontinuity() {
+    fn ideal_current_source_has_one_inductor_impulse_with_a_series_ammeter() {
         let circuit = Document::from_bytes(br#"{
             "version": 16,
             "simulation": {"timeStep_s": 0.0001, "stopTime_s": 0.001},
             "parts": {
                 "PWM1": {"type": "pwm", "parameters": {"frequency_Hz": 2000, "duty": 0.7}},
                 "I1": {"type": "signalCurrent", "parameters": {"gain": 0.4}},
+                "A1": {"type": "ammeter", "parameters": {}},
                 "L1": {"type": "inductor", "parameters": {"inductance_H": 0.001, "initialCurrent_A": 0},
                     "record": {"voltage": true, "current": true}},
                 "GND": {"type": "ground", "parameters": {}}
             },
             "nets": {
                 "command": ["PWM1.out", "I1.in"],
-                "output": ["I1.n", "L1.p"],
+                "output": ["I1.n", "A1.p"],
+                "meter": ["A1.n", "L1.p"],
                 "ref": ["I1.p", "L1.n", "GND.ref"]
             },
             "layout": {}
@@ -1152,7 +1133,7 @@ mod tests {
         let (wave, warnings, _) = simulate(&circuit, |_| false).unwrap();
         let pulses = wave
             .rows()
-            .filter(|row| row[1].abs() > 1e-10)
+            .filter(|row| row[2].abs() > 1e-10)
             .collect::<Vec<_>>();
         assert_eq!(pulses.len(), 5);
         for (row, (time, sign)) in pulses.iter().zip([
@@ -1163,12 +1144,12 @@ mod tests {
             (0.001, 1.),
         ]) {
             assert!(same_clock_time(row[0], time));
-            assert!((row[1] - sign * 40_000.).abs() < 1e-8);
-            assert_eq!(row[2], if sign > 0. { 0.4 } else { 0. });
+            assert!((row[2] - sign * 40_000.).abs() < 1e-8);
+            assert_eq!(row[3], if sign > 0. { 0.4 } else { 0. });
         }
         assert_eq!(warnings.len(), 1);
         assert_eq!(warnings[0].code, "sourceStorageConflict");
-        assert_eq!(warnings[0].part_ids, ["I1", "L1"]);
+        assert_eq!(warnings[0].part_ids, ["L1"]);
         assert!(warnings[0].message.contains("at 0 s"));
     }
 
