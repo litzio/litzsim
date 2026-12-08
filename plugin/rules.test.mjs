@@ -15,7 +15,7 @@ import {
   inheritedClockText, initialClock, integrationStepText, isDirty, isDiskDirty, nearestPair, pasteClipboard, renameOps,
   recordedParts, renameProblem, renamedIds, runBlockReason, samplingPositions, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice,
   sumParameterOps, undoRenamed, wireStyle, SNAP_DISTANCE, ambiguousText, checkConnection, connectOp, wireHint, wirePath, wireSelectionAt, wireShape, wireSource, wireTarget,
-  DEFAULT_VIEW, PANEL_SHORTCUTS, VIEW_KEY, fieldCommits, libraryGroups, measurementRows, panelShortcut, pruneVariableDrafts, revealAxis, toggleAllGroups, toggleGroup, toggleLeftView, updateVariableDraft, variableEdit, viewSession, viewSettings, viewStore,
+  DEFAULT_VIEW, PANEL_SHORTCUTS, VIEW_KEY, clampPanelWidth, fieldCommits, libraryGroups, measurementRows, panelShortcut, pruneVariableDrafts, revealAxis, toggleAllGroups, toggleGroup, toggleLeftView, updateVariableDraft, variableEdit, viewSession, viewSettings, viewStore,
   coreCall, waveViewSession, waveViewSettings,
 } from "./rules.js";
 import { apply, call, memoryStorage, root, send } from "./fixtures.mjs";
@@ -1701,7 +1701,7 @@ test("the remembered view falls back field by field, and a storage failure leave
   assert.deepEqual(viewSettings(undefined), DEFAULT_VIEW);
   assert.deepEqual(viewSettings("broken"), DEFAULT_VIEW);
   assert.deepEqual(viewSettings({ libraryOpen: "no", propertiesOpen: false, collapsedGroups: ["control", 7, "control", null] }),
-    { leftView: "library", propertiesOpen: false, collapsedGroups: ["control"] });
+    { ...DEFAULT_VIEW, propertiesOpen: false, collapsedGroups: ["control"] });
   assert.equal(viewSettings({ libraryOpen: false }).leftView, null);
   assert.equal(viewSettings({ leftView: "unknown" }).leftView, "library");
   assert.equal(viewSettings({ leftView: ["library"] }).leftView, "library");
@@ -1710,12 +1710,14 @@ test("the remembered view falls back field by field, and a storage failure leave
   const kept = new Map();
   const store = viewStore({ get: async key => kept.get(key), set: async (key, value) => { kept.set(key, value); } });
   assert.equal(await store.load(), null);
-  const view = { leftView: "variables", propertiesOpen: false, collapsedGroups: ["meters"] };
+  const view = { leftView: "variables", propertiesOpen: false, collapsedGroups: ["meters"], leftWidth: 280, variablesWidth: 510 };
   assert.equal(await store.save(view), true);
   assert.deepEqual([...kept.keys()], [VIEW_KEY]);
   assert.deepEqual(await store.load(), view);
-  // The view holds only panel and folding flags: nothing of the circuit reaches storage.
-  assert.deepEqual(Object.keys(kept.get(VIEW_KEY)).sort(), ["collapsedGroups", "leftView", "propertiesOpen"]);
+  assert.deepEqual(Object.keys(kept.get(VIEW_KEY)).sort(), Object.keys(DEFAULT_VIEW).sort());
+  assert.deepEqual(viewSettings({ ...view, leftWidth: "280" }), { ...view, leftWidth: null });
+  assert.deepEqual(viewSettings({ ...view, variablesWidth: -1 }), { ...view, variablesWidth: null });
+  assert.deepEqual(viewSettings({ ...view, leftWidth: Infinity }), { ...view, leftWidth: null });
 
   // Saves are applied in the order they were made, even when an earlier write is slower.
   const writes = [];
@@ -1734,6 +1736,13 @@ test("the remembered view falls back field by field, and a storage failure leave
   const missing = viewStore(undefined);
   assert.equal(await missing.load(), null);
   assert.equal(await missing.save(view), false);
+});
+
+test("panel width respects both the content minimum and the space left by the drawing", () => {
+  assert.equal(clampPanelWidth(219.6, 200, 650), 220);
+  assert.equal(clampPanelWidth(20, 200, 650), 200);
+  assert.equal(clampPanelWidth(720, 440, 650), 650);
+  assert.equal(clampPanelWidth(480, 440, 320), 440);
 });
 
 test("Ctrl+[ and Ctrl+] toggle the panels and are not part or clipboard shortcuts", () => {
@@ -1900,7 +1909,7 @@ test("variable table edits preserve the source, preview SI values, and surface c
 });
 
 test("a storage reply that arrives after the user started working does not rearrange the editor", async () => {
-  const remembered = { leftView: "measurements", propertiesOpen: false, collapsedGroups: ["meters"] };
+  const remembered = { ...DEFAULT_VIEW, leftView: "measurements", propertiesOpen: false, collapsedGroups: ["meters"], leftWidth: 320 };
   /** Storage whose read stays pending until `reply()`, like a slow Host. */
   function slowStorage() {
     let reply;
@@ -1932,7 +1941,7 @@ test("a storage reply that arrives after the user started working does not rearr
   assert.deepEqual(session.change(view => ({ collapsedGroups: toggleGroup(view.collapsedGroups, "control") })),
     { ...DEFAULT_VIEW, collapsedGroups: ["control"] });
   await new Promise(resolve => setTimeout(resolve, 5));
-  assert.deepEqual(typing.writes, [{ leftView: "library", propertiesOpen: true, collapsedGroups: ["control"] }]);
+  assert.deepEqual(typing.writes, [{ ...DEFAULT_VIEW, collapsedGroups: ["control"] }]);
 
   // A panel change made before the reply wins over it as well.
   const toggling = slowStorage();

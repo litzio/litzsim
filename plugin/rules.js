@@ -611,8 +611,15 @@ export function editorNotices(error, run, start) {
 // Host storage (the `storage` prop of a Litzio screen), never in the circuit file.
 export const VIEW_KEY = "editorView";
 export const LEFT_VIEWS = { library: "부품", measurements: "측정 신호", variables: "변수" };
-export const DEFAULT_VIEW = Object.freeze({ leftView: "library", propertiesOpen: true, collapsedGroups: Object.freeze([]) });
+export const DEFAULT_VIEW = Object.freeze({
+  leftView: "library", propertiesOpen: true, collapsedGroups: Object.freeze([]),
+  leftWidth: null, variablesWidth: null,
+});
 const MAX_COLLAPSED = 64;
+
+export function clampPanelWidth(width, minimum, available) {
+  return Math.max(minimum, Math.min(available, Math.round(width)));
+}
 
 export function toggleLeftView(current, requested) {
   return current === requested ? null : requested;
@@ -624,10 +631,13 @@ export function viewSettings(stored) {
   const collapsed = Array.isArray(value.collapsedGroups) ? value.collapsedGroups.filter(id => typeof id === "string") : [];
   const leftView = value.leftView === null || typeof value.leftView === "string" && Object.hasOwn(LEFT_VIEWS, value.leftView) ? value.leftView
     : value.libraryOpen === false ? null : DEFAULT_VIEW.leftView;
+  const width = value => Number.isSafeInteger(value) && value > 0 ? value : null;
   return {
     leftView,
     propertiesOpen: typeof value.propertiesOpen === "boolean" ? value.propertiesOpen : DEFAULT_VIEW.propertiesOpen,
     collapsedGroups: [...new Set(collapsed)].slice(0, MAX_COLLAPSED),
+    leftWidth: width(value.leftWidth),
+    variablesWidth: width(value.variablesWidth),
   };
 }
 
