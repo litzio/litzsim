@@ -98,7 +98,7 @@ function syntaxLatex(nodes, compact) {
     let tex;
     switch (node.kind) {
       case "number": {
-        const number = /^([+-]?(?:\d+\.?\d*|\.\d+))(?:[eE]([+-]?\d+))?([pnumkMG]?)$/.exec(node.literal);
+        const number = /^([+-]?(?:\d+\.?\d*|\.\d+))(?:[eE]([+-]?\d+))?([A-Za-z]*)$/.exec(node.literal);
         if (!number) throw Error("Invalid transfer display number");
         const [, mantissa, exponent, suffix] = number;
         const value = parseSI(node.literal);
@@ -119,7 +119,17 @@ function syntaxLatex(nodes, compact) {
         break;
       case "pi": tex = "\\pi"; break;
       case "s": tex = "s"; break;
-      case "sqrt": tex = "\\sqrt{" + child(node.operand).tex + "}"; break;
+      case "call": {
+        if (typeof node.name !== "string" || !/^[A-Za-z][A-Za-z0-9]*$/.test(node.name)
+            || !Array.isArray(node.arguments) || !node.arguments.length) {
+          throw Error("Invalid transfer display call");
+        }
+        const args = node.arguments.map(index => child(index).tex);
+        tex = node.name.toLowerCase() === "sqrt" && args.length === 1
+          ? "\\sqrt{" + args[0] + "}"
+          : "\\operatorname{" + node.name + "}\\left(" + args.join(", ") + "\\right)";
+        break;
+      }
       case "negate":
         precedence = 3;
         tex = "-" + wrap(child(node.operand), 4);

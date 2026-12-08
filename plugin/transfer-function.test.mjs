@@ -51,6 +51,23 @@ test("four fraction slots preserve powers, SI prefixes and stored precision", ()
   }), { numerator: [0], denominator: [1, 0] });
   assert.deepEqual(slotCoefficients({ numerator: ["", "", "", "100u"], denominator: ["", "", "1", "w_c"] },
     { numerator: ["100u"] }), { numerator: ["100u"], denominator: [1, "w_c"] });
+  assert.deepEqual(slotCoefficients({ numerator: ["", "", "", "MAX(1KHz, 2**3)"],
+    denominator: ["", "", "1", "12.5kOhm"] }),
+  { numerator: ["MAX(1KHz, 2**3)"], denominator: [1, "12.5kOhm"] });
+});
+
+test("legacy SI numbers keep their numeric values and leading 0k leaves the denominator order unchanged", () => {
+  const { parts } = JSON.parse(readFileSync(new URL("../examples/buck-transfer-function.litzsim", import.meta.url)));
+  const source = parts.TF1.parameters;
+  const denominator = coefficientSlots(source.denominator);
+  assert.equal(denominator[0], "");
+  denominator[0] = "0k";
+  const numerator = coefficientSlots(source.numerator);
+  assert.deepEqual(slotCoefficients({ numerator, denominator }, source).denominator, source.denominator);
+  numerator[3] = "4.7k";
+  assert.equal(slotCoefficients({ numerator, denominator }, source).numerator.at(-1), 4700);
+  denominator[0] = "0*w_c";
+  assert.equal(slotCoefficients({ numerator, denominator }, source).denominator[0], "0*w_c");
 });
 
 test("symbolic LaTeX renders escaped names and groups composite powers without evaluating the AST", () => {
@@ -83,6 +100,21 @@ test("KaTeX renders pi coefficients immediately before s and its powers", () => 
     });
     assert.match(katex.renderToString(latex), /<mfrac>/);
   }
+});
+
+test("KaTeX renders nested function calls and unit suffixes supplied by the core", () => {
+  const syntax = { expression: [
+    { kind: "number", literal: "1e-2KHz" },
+    { kind: "number", literal: "4V" },
+    { kind: "call", name: "sqrt", arguments: [1] },
+    { kind: "call", name: "MAX", arguments: [0, 2] },
+  ] };
+  const latex = symbolicTransferLatex({ syntax });
+  assert.match(latex, /\\operatorname\{MAX\}\\left\(1\\times 10\^\{-2\}\\mathrm\{KHz\}, \\sqrt\{4\\mathrm\{V\}\}\\right\)/);
+  assert.doesNotMatch(katex.renderToString(latex), /katex-error/);
+  assert.throws(() => symbolicTransferLatex({ syntax: {
+    expression: [{ kind: "call", name: "sin", arguments: [1] }],
+  } }), /child/);
 });
 
 test("every editable transfer input marks drafts for the disk refresh guard", () => {
