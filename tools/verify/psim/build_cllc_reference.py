@@ -29,11 +29,11 @@ class Circuit:
         self.add(kind, prefix, name, at, {"in": source, "out": target},
                  parameters=parameters, record=record)
 
-    def save(self, cli, path, *, stop, output):
+    def save(self, cli, path, *, stop, output, step=10e-9):
         for pins in self.nets.values():
             for pin in pins[1:]:
                 self.ops.append(dict(op="connect", a=pins[0], b=pin))
-        for key, value in dict(timeStep_s=10e-9, stopTime_s=stop, outputStep_s=output).items():
+        for key, value in dict(timeStep_s=step, stopTime_s=stop, outputStep_s=output).items():
             self.ops.append(dict(op="setSimulation", key=key, value=value))
         with subprocess.Popen([cli, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               text=True, encoding="utf-8") as server:

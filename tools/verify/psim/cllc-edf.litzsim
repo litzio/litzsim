@@ -1,0 +1,647 @@
+{
+  "version": 16,
+  "parts": {
+    "Angle": {
+      "type": "integrator",
+      "parameters": {
+        "initialValue": 0.0,
+        "max": 1000000000.0,
+        "min": 0.0
+      }
+    },
+    "Angular": {
+      "type": "gain",
+      "parameters": {
+        "gain": "2*pi"
+      }
+    },
+    "BaseHz": {
+      "type": "constant",
+      "parameters": {
+        "value": 98000.0
+      }
+    },
+    "Bat": {
+      "type": "dc",
+      "parameters": {
+        "voltage_V": 400.0
+      },
+      "record": {
+        "current": true
+      }
+    },
+    "Bus": {
+      "type": "dc",
+      "parameters": {
+        "voltage_V": 400.0
+      }
+    },
+    "Charge": {
+      "type": "currentSensor",
+      "parameters": {
+        "gain": 1.0
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "Co": {
+      "type": "capacitor",
+      "parameters": {
+        "capacitance_F": 0.000022,
+        "esr_ohm": 0.0,
+        "initialVoltage_V": 400.0
+      }
+    },
+    "Complement": {
+      "type": "not",
+      "parameters": {},
+      "record": {
+        "output": true
+      }
+    },
+    "Cr1": {
+      "type": "capacitor",
+      "parameters": {
+        "capacitance_F": "1/(4*pi*pi*100k*100k*10u)",
+        "esr_ohm": 0.0,
+        "initialVoltage_V": 0.0
+      },
+      "record": {
+        "voltage": true,
+        "current": true
+      }
+    },
+    "Cr2": {
+      "type": "capacitor",
+      "parameters": {
+        "capacitance_F": "1/(4*pi*pi*100k*100k*10u)",
+        "esr_ohm": 0.0,
+        "initialVoltage_V": 0.0
+      },
+      "record": {
+        "voltage": true,
+        "current": true
+      }
+    },
+    "DAn": {
+      "type": "diode",
+      "parameters": {}
+    },
+    "DAp": {
+      "type": "diode",
+      "parameters": {}
+    },
+    "DBn": {
+      "type": "diode",
+      "parameters": {}
+    },
+    "DBp": {
+      "type": "diode",
+      "parameters": {}
+    },
+    "DeltaHz": {
+      "type": "step",
+      "parameters": {
+        "after": 100.0,
+        "before": 0.0,
+        "stepTime_s": 0.012
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "EDF1": {
+      "type": "transferFunction",
+      "parameters": {
+        "denominator": [
+          1.0,
+          107323.18738877948,
+          1533406695273.1428
+        ],
+        "numerator": [
+          0.0,
+          0.0,
+          1533406695273.1428
+        ]
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "EDF2": {
+      "type": "transferFunction",
+      "parameters": {
+        "denominator": [
+          1.0,
+          8328.140480944363,
+          623730002403.3026
+        ],
+        "numerator": [
+          1.0744628708322976,
+          12879.007442708138,
+          623730002403.3026
+        ]
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "EDF3": {
+      "type": "transferFunction",
+      "parameters": {
+        "denominator": [
+          1.0,
+          8021.404257926741,
+          194192701504.15942
+        ],
+        "numerator": [
+          1.301945288787078,
+          46659.12502058296,
+          194192701504.15942
+        ]
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "EDF4": {
+      "type": "transferFunction",
+      "parameters": {
+        "denominator": [
+          1.0,
+          109959.11458618341,
+          160620882.97794276
+        ],
+        "numerator": [
+          0.0002803668598531165,
+          1522.0014871996177,
+          160620882.97794276
+        ]
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "EDFDeltaA": {
+      "type": "gain",
+      "parameters": {
+        "gain": 0.01823630310769453
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "Frequency": {
+      "type": "sum",
+      "parameters": {
+        "iconShape": "rectangular",
+        "inputs": "++"
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "Gate": {
+      "type": "comparator",
+      "parameters": {},
+      "record": {
+        "output": true
+      }
+    },
+    "HighA": {
+      "type": "nmos",
+      "parameters": {}
+    },
+    "HighB": {
+      "type": "nmos",
+      "parameters": {}
+    },
+    "Inv": {
+      "type": "voltmeter",
+      "parameters": {}
+    },
+    "Lm": {
+      "type": "inductor",
+      "parameters": {
+        "inductance_H": 0.00006,
+        "initialCurrent_A": 0.0
+      },
+      "record": {
+        "voltage": true,
+        "current": true
+      }
+    },
+    "LowA": {
+      "type": "nmos",
+      "parameters": {}
+    },
+    "LowB": {
+      "type": "nmos",
+      "parameters": {}
+    },
+    "Ls1": {
+      "type": "inductor",
+      "parameters": {
+        "inductance_H": 0.00001,
+        "initialCurrent_A": 0.0
+      },
+      "record": {
+        "current": true
+      }
+    },
+    "Ls2": {
+      "type": "inductor",
+      "parameters": {
+        "inductance_H": 0.00001,
+        "initialCurrent_A": 0.0
+      },
+      "record": {
+        "current": true
+      }
+    },
+    "Pri": {
+      "type": "ammeter",
+      "parameters": {}
+    },
+    "PrimaryRef": {
+      "type": "ground",
+      "parameters": {}
+    },
+    "SecondaryRef": {
+      "type": "ground",
+      "parameters": {}
+    },
+    "SeriesHighA": {
+      "type": "resistor",
+      "parameters": {
+        "resistance_ohm": 0.00009
+      }
+    },
+    "SeriesHighB": {
+      "type": "resistor",
+      "parameters": {
+        "resistance_ohm": 0.00009
+      }
+    },
+    "SeriesLowA": {
+      "type": "resistor",
+      "parameters": {
+        "resistance_ohm": 0.00009
+      }
+    },
+    "SeriesLowB": {
+      "type": "resistor",
+      "parameters": {
+        "resistance_ohm": 0.00009
+      }
+    },
+    "Sine": {
+      "type": "sin",
+      "parameters": {}
+    },
+    "Transformer": {
+      "type": "idealTransformer",
+      "parameters": {
+        "turnsRatio": 1.0
+      }
+    },
+    "Vo": {
+      "type": "voltmeter",
+      "parameters": {}
+    },
+    "Zero": {
+      "type": "constant",
+      "parameters": {
+        "value": 0.0
+      }
+    }
+  },
+  "nets": {
+    "net1": [
+      "Bus.p",
+      "SeriesHighA.p",
+      "SeriesHighB.p"
+    ],
+    "net10": [
+      "HighB.s",
+      "SeriesLowB.p",
+      "Inv.n",
+      "Lm.n",
+      "Transformer.n1"
+    ],
+    "net11": [
+      "SeriesLowB.n",
+      "LowB.d"
+    ],
+    "net12": [
+      "Cr1.n",
+      "Ls1.p"
+    ],
+    "net13": [
+      "Cr2.p",
+      "Ls2.n"
+    ],
+    "net14": [
+      "Cr2.n",
+      "DAp.a",
+      "DAn.k"
+    ],
+    "net15": [
+      "Co.p",
+      "Vo.p",
+      "Charge.n",
+      "Bat.p"
+    ],
+    "net16": [
+      "Ls1.n",
+      "Lm.p",
+      "Pri.p"
+    ],
+    "net17": [
+      "Ls2.p",
+      "Transformer.p2"
+    ],
+    "net18": [
+      "Pri.n",
+      "Transformer.p1"
+    ],
+    "net19": [
+      "Transformer.n2",
+      "DBp.a",
+      "DBn.k"
+    ],
+    "net2": [
+      "Bus.n",
+      "PrimaryRef.ref",
+      "LowA.s",
+      "LowB.s"
+    ],
+    "net20": [
+      "DAp.k",
+      "DBp.k",
+      "Charge.p"
+    ],
+    "net21": [
+      "Angular.in",
+      "Frequency.out"
+    ],
+    "net22": [
+      "Angular.out",
+      "Angle.in"
+    ],
+    "net23": [
+      "Angle.out",
+      "Sine.in"
+    ],
+    "net24": [
+      "Sine.out",
+      "Gate.plus"
+    ],
+    "net25": [
+      "Zero.out",
+      "Gate.minus"
+    ],
+    "net26": [
+      "DeltaHz.out",
+      "Frequency.in2",
+      "EDF1.in"
+    ],
+    "net27": [
+      "BaseHz.out",
+      "Frequency.in1"
+    ],
+    "net28": [
+      "EDF1.out",
+      "EDF2.in"
+    ],
+    "net29": [
+      "EDF2.out",
+      "EDF3.in"
+    ],
+    "net3": [
+      "SecondaryRef.ref",
+      "Co.n",
+      "DAn.a",
+      "DBn.a",
+      "Vo.n",
+      "Bat.n"
+    ],
+    "net30": [
+      "EDF3.out",
+      "EDF4.in"
+    ],
+    "net31": [
+      "EDF4.out",
+      "EDFDeltaA.in"
+    ],
+    "net4": [
+      "SeriesHighA.n",
+      "HighA.d"
+    ],
+    "net5": [
+      "HighA.s",
+      "SeriesLowA.p",
+      "Inv.p",
+      "Cr1.p"
+    ],
+    "net6": [
+      "HighA.g",
+      "LowB.g",
+      "Gate.out",
+      "Complement.in"
+    ],
+    "net7": [
+      "SeriesLowA.n",
+      "LowA.d"
+    ],
+    "net8": [
+      "LowA.g",
+      "HighB.g",
+      "Complement.out"
+    ],
+    "net9": [
+      "SeriesHighB.n",
+      "HighB.d"
+    ]
+  },
+  "layout": {
+    "Angle": {
+      "x": 33,
+      "y": 33
+    },
+    "Angular": {
+      "x": 23,
+      "y": 33
+    },
+    "BaseHz": {
+      "x": 4,
+      "y": 38
+    },
+    "Bat": {
+      "x": 84,
+      "y": 14
+    },
+    "Bus": {
+      "x": 2,
+      "y": 12
+    },
+    "Charge": {
+      "x": 75,
+      "y": 6
+    },
+    "Co": {
+      "x": 79,
+      "y": 14
+    },
+    "Complement": {
+      "x": 63,
+      "y": 33
+    },
+    "Cr1": {
+      "x": 29,
+      "y": 8,
+      "rotation": 270
+    },
+    "Cr2": {
+      "x": 60,
+      "y": 8,
+      "rotation": 270
+    },
+    "DAn": {
+      "x": 66,
+      "y": 17
+    },
+    "DAp": {
+      "x": 66,
+      "y": 9
+    },
+    "DBn": {
+      "x": 71,
+      "y": 17
+    },
+    "DBp": {
+      "x": 71,
+      "y": 9
+    },
+    "DeltaHz": {
+      "x": 4,
+      "y": 33
+    },
+    "EDF1": {
+      "x": 13,
+      "y": 47
+    },
+    "EDF2": {
+      "x": 23,
+      "y": 47
+    },
+    "EDF3": {
+      "x": 33,
+      "y": 47
+    },
+    "EDF4": {
+      "x": 43,
+      "y": 47
+    },
+    "EDFDeltaA": {
+      "x": 53,
+      "y": 47
+    },
+    "Frequency": {
+      "x": 13,
+      "y": 33
+    },
+    "Gate": {
+      "x": 53,
+      "y": 33
+    },
+    "HighA": {
+      "x": 9,
+      "y": 7
+    },
+    "HighB": {
+      "x": 19,
+      "y": 7
+    },
+    "Inv": {
+      "x": 24,
+      "y": 12
+    },
+    "Lm": {
+      "x": 39,
+      "y": 14,
+      "rotation": 90
+    },
+    "LowA": {
+      "x": 9,
+      "y": 17
+    },
+    "LowB": {
+      "x": 19,
+      "y": 17
+    },
+    "Ls1": {
+      "x": 35,
+      "y": 8
+    },
+    "Ls2": {
+      "x": 54,
+      "y": 8
+    },
+    "Pri": {
+      "x": 43,
+      "y": 8
+    },
+    "PrimaryRef": {
+      "x": 2,
+      "y": 23
+    },
+    "SecondaryRef": {
+      "x": 79,
+      "y": 23
+    },
+    "SeriesHighA": {
+      "x": 9,
+      "y": 3,
+      "rotation": 90
+    },
+    "SeriesHighB": {
+      "x": 19,
+      "y": 3,
+      "rotation": 90
+    },
+    "SeriesLowA": {
+      "x": 9,
+      "y": 13,
+      "rotation": 90
+    },
+    "SeriesLowB": {
+      "x": 19,
+      "y": 13,
+      "rotation": 90
+    },
+    "Sine": {
+      "x": 43,
+      "y": 33
+    },
+    "Transformer": {
+      "x": 48,
+      "y": 10
+    },
+    "Vo": {
+      "x": 89,
+      "y": 14
+    },
+    "Zero": {
+      "x": 43,
+      "y": 38
+    }
+  },
+  "simulation": {
+    "timeStep_s": 1e-8,
+    "stopTime_s": 0.018,
+    "outputStep_s": 1e-8,
+    "integrationMethod": "trapezoidal"
+  }
+}
