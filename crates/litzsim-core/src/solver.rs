@@ -11,6 +11,7 @@ mod cutsets;
 mod dependent;
 mod digital_pwm;
 mod factor;
+mod finite_switch;
 mod mode_search;
 mod natural;
 mod potential;
@@ -180,11 +181,11 @@ pub fn simulate_with_details(
     document: &Document,
     should_stop: impl FnMut(f64) -> bool,
 ) -> Result<(Waveform, Vec<Warning>, IntegrationStep), Error> {
-    simulate_with_audit(document, false, should_stop)
-        .map(|(wave, warnings, step, _)| (wave, warnings, step))
+    finite_switch::simulate(document.numeric(), should_stop)
 }
 
-pub fn simulate_with_audit(
+/// Run the ideal-switch kernel for comparison, with its optional audit.
+pub fn simulate_exact(
     document: &Document,
     audit_enabled: bool,
     should_stop: impl FnMut(f64) -> bool,
@@ -202,7 +203,7 @@ use crate::circuit::IntegrationMethod;
 #[cfg(feature = "kernel-comparison")]
 pub use crate::circuit::IntegrationMethod;
 
-/// Internal comparison harness. The CLI and document loader use simulate_with_audit.
+/// Run the exact kernel with a method override for comparison harnesses.
 #[cfg(feature = "kernel-comparison")]
 pub fn simulate_for_method(
     document: &Document,
@@ -310,20 +311,7 @@ fn simulate_kernel(
     });
     let mut wave =
         Waveform::new(electrical_channels.chain(control.iter().flat_map(Control::channels)));
-    if !signal_probes.is_empty() {
-        let mut names = BTreeSet::new();
-        for channel in wave.channels() {
-            if !names.insert(&channel.name) {
-                return Err(Error::invalid(
-                    &channel.name,
-                    format!(
-                        "Signal probe {} conflicts with an existing waveform channel",
-                        channel.name
-                    ),
-                ));
-            }
-        }
-    }
+    check_channel_names(&wave, !signal_probes.is_empty())?;
 
     // At zero, commands independent of electrical measurements and samplers
     // can set their gates before the initial electrical solve.
@@ -1836,6 +1824,24 @@ fn signal_probes<'a>(
             })
         })
         .collect()
+}
+
+fn check_channel_names(wave: &Waveform, has_signal_probes: bool) -> Result<(), Error> {
+    if has_signal_probes {
+        let mut names = BTreeSet::new();
+        for channel in wave.channels() {
+            if !names.insert(&channel.name) {
+                return Err(Error::invalid(
+                    &channel.name,
+                    format!(
+                        "Signal probe {} conflicts with an existing waveform channel",
+                        channel.name
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Reject ground-referenced probes before a background run is admitted.

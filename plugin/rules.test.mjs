@@ -1455,7 +1455,9 @@ test("the waveform window opens the newest completed run of the circuit folder a
     const disabled = await apply(sheet, [{ ...recording, enabled: false }]);
     assert.equal(disabled.document.parts.L1.record, undefined);
     assert.equal(disabled.revision, opened.revision);
-    const started = await call("start", { file, document: sheet.document, expectedRevision: sheet.revision });
+    const started = await call("start", {
+      file, document: sheet.document, expectedRevision: sheet.revision, kernel: "exact",
+    });
     let status = started;
     while (["running", "stopping"].includes(status.state)) {
       await new Promise(resolve => setTimeout(resolve, 50));

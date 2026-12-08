@@ -65,6 +65,9 @@
 | [CLLC 정확 인증 비용 하한 · 분석 A](spikes/2026-12-07-cllc-cost-floor-a.md) | #316 진단 · 실측 | 정확 산술, 구간 검증과 모드별 비용으로 110 ms의 도달 가능성을 어떻게 판정하는가? |
 | [CLLC 속도 하한 진단 B](spikes/2026-12-07-cllc-cost-floor-b.md) | #316 진단 · 외부 비교 · 그림자 재생 | DOPRI와 일의 양·단위 비용은 어떻게 다르며, 110 ms에 어떤 구조가 필요한가? |
 | [독립 f64 사다리꼴 스파이크](spikes/2026-12-06-f64-kernel-result.md) | 실측 · 계약 판정 | 현재 정확 main과 비교해 L1·L3·비용·완주 기준을 충족하는가? |
+| [유한 저항 f64 사다리꼴 DCM 부스트](spikes/2026-12-08-rsm-f64-dcm-boost.md) | 스파이크 · 실측 | 유한 저항으로 완주하면서 독립 기준해의 소호·재도통과 관측량을 보존하는가? |
+| [유한 저항 f64 예제 전체와 PSIM ESR CLLC](spikes/2026-12-08-rsm-f64-examples.md) | 스파이크 · 실측 | 전체 예제의 완주·파형·속도와 PSIM 기준 ESR CLLC의 관측량은 어떤가? |
+| [500 kHz 벅의 스텝과 PSIM 대조](spikes/2026-12-08-buck25-psim-step.md) | #429 재검토 · 실측 | 200 ns와 100 ns에서 같은 스텝의 PSIM 결과에 얼마나 가까우며 BE 외삽이 판정을 바꾸는가? |
 | [사다리꼴 구간 이력과 순간 해](spikes/2026-12-02-trapezoidal-restart.md) | 4단계 구현 계약 | 전환 직후의 미분을 어떻게 구하고 어떤 이력으로 양의 구간을 수락하는가? |
 | [이상 전압 루프의 종속 저장 좌표](spikes/2026-12-03-trapezoidal-dependent-storage.md) | 구현·검증 | 반파 소호, 직렬·병렬 C의 전하와 클램프 전류를 어떻게 복원했는가? |
 | [유도성 부하 브리지의 전류 분담](spikes/2026-12-02-inductive-bridge-sharing.md) | 설계 결정 · 실측 | 영교차 중첩에서 어떤 파형이 유일하고 다이오드 센서에는 무엇을 표시할까? |
@@ -86,7 +89,7 @@ C++·Qt 1차 MVP 계획, Qt 화면 비교, MVP 검증 기록과 당시 구현을
 - 파일 내용 읽기는 [`Document::read`](../crates/litzsim-core/src/circuit/mod.rs)에서 처리한다.
 - 회로 편집 연산의 종류는 [`Operation`](../crates/litzsim-core/src/circuit/edit.rs)에 정의한다.
 - CLI 명령과 상주 요청은 [`file_command`와 `serve_request`](../crates/litzsim/src/commands.rs)에서 받는다.
-- 해석기는 [`simulate`](../crates/litzsim-core/src/solver.rs)에서 실행하고, 기기는 [`assemble`](../crates/litzsim-core/src/solver/assemble.rs)에서 조립한다.
+- 기본 해석은 [`simulate`](../crates/litzsim-core/src/solver.rs)에서 [유한 저항 f64 커널](../crates/litzsim-core/src/solver/finite_switch.rs)로 들어간다. 비교용 정확 커널은 [`simulate_exact`](../crates/litzsim-core/src/solver.rs)로 실행한다. 기기는 [`assemble`](../crates/litzsim-core/src/solver/assemble.rs)에서 조립한다.
 - 회로도 기호의 획과 배치 좌표는 [`strokes`와 `geometry`](../crates/litzsim-core/src/layout/symbols.rs)에서 계산한다.
 - 플러그인 화면은 [`Screen`](../plugin/screen.jsx)에서 시작한다.
 - 회로 편집 화면은 [`Editor`](../plugin/editor.jsx)에서 구성한다.

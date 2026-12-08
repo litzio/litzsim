@@ -1,6 +1,9 @@
+mod common;
+
+use common::exact_wave;
 use litzsim_core::{
     circuit::Document,
-    solver::{simulate, simulate_with_audit, simulate_with_warnings, source_preview},
+    solver::{simulate, simulate_exact, simulate_with_warnings, source_preview},
 };
 use serde_json::{Value, json};
 use std::time::Instant;
@@ -43,7 +46,7 @@ fn transformer_keeps_two_component_history_without_a_winding_cut() {
     input["simulation"] = json!({
         "integrationMethod": "trapezoidal", "timeStep_s": h, "stopTime_s": 5.0 * h
     });
-    let (wave, _, _, _) = simulate_with_audit(&document(&input), true, |_| false).unwrap();
+    let (wave, _, _, _) = simulate_exact(&document(&input), true, |_| false).unwrap();
     let row = wave.rows().find(|row| row[0] == 4.0 * h).unwrap();
 
     // The secondary is 8 V in series with 2/9 ohm. With h == L,
@@ -74,8 +77,7 @@ fn audit_commits_only_the_selected_initial_load_solution() {
             "cmd": ["VR.r", "S.out"]
         }
     });
-    let (measured, _, _, audit) =
-        simulate_with_audit(&document(&circuit), true, |_| false).unwrap();
+    let (measured, _, _, audit) = simulate_exact(&document(&circuit), true, |_| false).unwrap();
     let audit = audit.unwrap();
 
     circuit["parts"]["S"] = json!({"type": "constant", "parameters": {"value": 2}});
@@ -87,8 +89,7 @@ fn audit_commits_only_the_selected_initial_load_solution() {
         .as_array_mut()
         .unwrap()
         .retain(|pin| pin != "S.p");
-    let (fixed, _, _, fixed_audit) =
-        simulate_with_audit(&document(&circuit), true, |_| false).unwrap();
+    let (fixed, _, _, fixed_audit) = simulate_exact(&document(&circuit), true, |_| false).unwrap();
     let fixed_audit = fixed_audit.unwrap();
     assert_eq!(measured.channels(), fixed.channels());
     assert_eq!(
@@ -124,7 +125,7 @@ fn audit_integrates_physical_power_on_each_side_of_a_switch_edge() {
     for part in ["V1", "C1", "R1", "R2"] {
         circuit["parts"][part]["record"] = json!({"current": true});
     }
-    let (wave, _, _, audit) = simulate_with_audit(&document(&circuit), true, |_| false).unwrap();
+    let (wave, _, _, audit) = simulate_exact(&document(&circuit), true, |_| false).unwrap();
     let audit = audit.unwrap();
     assert_eq!(audit.mode_search.boundary.solves, 1);
     assert_eq!(audit.mode_search.trial.solves, 1);
@@ -548,7 +549,7 @@ fn direct_voltage_sensor_reads_the_left_limit_on_and_off_grid() {
     for explicit in [false, true] {
         let step = edge / if explicit { 3.5 } else { 4.0 };
         value["simulation"] = json!({"timeStep_s": step, "stopTime_s": edge * 1.5});
-        let wave = simulate(&document(&value), || false).unwrap();
+        let wave = exact_wave(&document(&value), || false).unwrap();
         let [measured, control] = ["VM_V", "CTRL_out"].map(|name| channel(&wave, name));
         let pair: Vec<_> = wave.rows().filter(|row| row[0] == edge).collect();
         assert_eq!(pair.len(), 2);
@@ -623,7 +624,7 @@ fn buck_soc_matches_the_analytic_ccm_valley_mean_and_peak() {
         ),
     ] {
         value["parts"]["ZOH"]["parameters"]["soc"] = soc;
-        let wave = simulate(&document(&value), || false).unwrap();
+        let wave = exact_wave(&document(&value), || false).unwrap();
         let col = channel(&wave, "ZOH_out");
         let at = PERIOD * (1.0 + position);
         let row = wave
@@ -641,7 +642,7 @@ fn buck_soc_matches_the_analytic_ccm_valley_mean_and_peak() {
     value["parts"]["DIRECT"] =
         json!({"type": "gain", "parameters": {"gain": 1}, "record": {"output": true}});
     value["nets"]["sense"] = json!(["CS.out", "ZOH.in", "DIRECT.in"]);
-    let wave = simulate(&document(&value), || false).unwrap();
+    let wave = exact_wave(&document(&value), || false).unwrap();
     let direct = channel(&wave, "DIRECT_out");
     // The SOC remains at the off midpoint, independent of the direct input.
     let first_tick = wave.rows().rfind(|row| row[0] == PERIOD).unwrap();
@@ -683,8 +684,8 @@ fn pwm_midpoint_uses_latched_duty_through_zero_and_full_intervals() {
                         .remove("outputStep_s");
                 }
                 value["parts"]["STEP"]["record"]["output"] = json!(!sparse);
-                let (wave, warnings) =
-                    simulate_with_warnings(&document(&value), |_| false).unwrap();
+                let (wave, warnings, _, _) =
+                    simulate_exact(&document(&value), false, |_| false).unwrap();
                 assert!(warnings.is_empty());
                 let col = channel(&wave, "ZOH_out");
                 let row = wave.rows().last().unwrap();
@@ -719,7 +720,7 @@ fn pwm_midpoint_uses_latched_duty_through_zero_and_full_intervals() {
         for record in [true, false] {
             value["parts"]["ZOH"]["record"]["output"] = json!(record);
             value["simulation"]["outputStep_s"] = json!(if record { 5e-6 } else { 15e-6 });
-            let error = simulate(&document(&value), || false).unwrap_err();
+            let error = exact_wave(&document(&value), || false).unwrap_err();
             assert_eq!(error.target_id.as_deref(), Some("CS"));
             assert!(error.message.starts_with("Non-finite control output"));
             assert_eq!(
@@ -1251,7 +1252,7 @@ fn sampled_sensors_match_meters_and_use_the_left_limit_at_pwm_edges() {
     value["nets"]["meter"] = json!(["AM1.n", "CS1.n"]);
     value["nets"]["coil"] = json!(["CS1.p", "L1.p"]);
 
-    let wave = simulate(&document(&value), || false).unwrap();
+    let wave = exact_wave(&document(&value), || false).unwrap();
     let [vg, am, vs, cs] = ["VG_V", "AM1_A", "VS1_out", "CS1_out"].map(|name| channel(&wave, name));
     let mut rows = wave.rows().peekable();
     let mut updates = 0;
@@ -1327,7 +1328,7 @@ fn final_control_change_at_pwm_edge_matches_the_rows_of_a_longer_run() {
 
     let at_edge = |value: &mut Value, short| {
         value["simulation"]["stopTime_s"] = json!(if short { edge } else { 51e-6 });
-        let wave = simulate(&document(value), || false).unwrap();
+        let wave = exact_wave(&document(value), || false).unwrap();
         wave.rows()
             .filter(|row| row[0] == edge)
             .map(<[f64]>::to_vec)
@@ -1422,7 +1423,7 @@ fn check_pwm_control_stop(frequency: f64, step: f64, edge: f64, sample: f64, sto
     );
     let simulate_until = |stop, value: &mut Value| {
         value["simulation"]["stopTime_s"] = json!(stop);
-        simulate(&document(value), || false).unwrap_or_else(|error| panic!("{context}: {error}"))
+        exact_wave(&document(value), || false).unwrap_or_else(|error| panic!("{context}: {error}"))
     };
     let short = simulate_until(stop, &mut value);
     let long = simulate_until(edge + 1e-6, &mut value);
@@ -1511,7 +1512,7 @@ fn timed_switch_closes_a_parallel_rc_load_off_grid() {
     let edge = 755e-6;
     let before = |time: f64| 5.0 * (1.0 - (-time / 1e-3).exp());
     let after = |time: f64| 2.5 + (before(edge) - 2.5) * (-(time - edge) / 5e-4).exp();
-    let wave = simulate(&document(&circuit), || false).unwrap();
+    let wave = exact_wave(&document(&circuit), || false).unwrap();
     let (v, sw_v, sw_i) = (
         channel(&wave, "C1_V"),
         channel(&wave, "SW1_V"),
@@ -1553,11 +1554,11 @@ fn timed_switch_closes_a_parallel_rc_load_off_grid() {
         closed |= row[0] == edge;
     }
     circuit["simulation"]["outputStep_s"] = json!(20e-6);
-    let sparse = simulate(&document(&circuit), || false).unwrap();
+    let sparse = exact_wave(&document(&circuit), || false).unwrap();
     let full_grid = wave.rows().filter(|row| row[0] != edge).step_by(10);
     assert!(sparse.rows().eq(full_grid));
     circuit["simulation"]["stopTime_s"] = json!(edge);
-    let short = simulate(&document(&circuit), || false).unwrap();
+    let short = exact_wave(&document(&circuit), || false).unwrap();
     assert_eq!(
         short
             .rows()
@@ -1584,7 +1585,7 @@ fn timed_switch_capacitor_short_is_diagnosed_off_the_recording_grid() {
         if let Some(stride) = stride {
             circuit["simulation"]["outputStep_s"] = json!(stride);
         }
-        let error = simulate(&document(&circuit), || false).unwrap_err();
+        let error = exact_wave(&document(&circuit), || false).unwrap_err();
         assert_eq!(error.code, "singularCircuit");
         assert_eq!(error.target_id.as_deref(), Some("SW1"));
         assert_eq!(
@@ -1615,14 +1616,14 @@ fn pwm_capacitor_short_is_diagnosed_off_the_recording_grid() {
     circuit["nets"]["branch"] = json!(["Q1.s", "R2.p", "SW1.p"]);
     circuit["nets"]["gate"] = json!(["PWM.out", "Q1.g"]);
 
-    let full = simulate(&document(&circuit), || false).unwrap_err();
+    let full = exact_wave(&document(&circuit), || false).unwrap_err();
     assert_eq!(full.code, "singularCircuit");
     for part in ["Q1", "C1", "SW1"] {
         assert!(full.message.contains(part), "{full:?}");
     }
     assert!(full.message.contains("at 0.000755 s"), "{full:?}");
     circuit["simulation"]["outputStep_s"] = json!(20e-6);
-    let sparse = simulate(&document(&circuit), || false).unwrap_err();
+    let sparse = exact_wave(&document(&circuit), || false).unwrap_err();
     assert_eq!(sparse.code, full.code);
     assert_eq!(sparse.target_id, full.target_id);
     assert_eq!(sparse.message, full.message);
@@ -1633,7 +1634,7 @@ fn pwm_capacitor_short_is_diagnosed_off_the_recording_grid() {
     });
     for record in [true, false] {
         circuit["parts"]["STEP"]["record"] = json!({"output": record});
-        let Err(error) = simulate(&document(&circuit), || false) else {
+        let Err(error) = exact_wave(&document(&circuit), || false) else {
             panic!("expected the same short at the final PWM edge with record.output={record}");
         };
         assert_eq!(error.code, full.code);
@@ -1655,7 +1656,7 @@ fn timed_switch_opens_a_parallel_rl_load_off_grid() {
     let edge = 755e-6;
     let before = |time: f64| 10.0 + (0.5 - 10.0) * (-time / 2e-3).exp();
     let after = |time: f64| 5.0 + (before(edge) - 5.0) * (-(time - edge) / 1e-3).exp();
-    let wave = simulate(&document(&circuit), || false).unwrap();
+    let wave = exact_wave(&document(&circuit), || false).unwrap();
     let (i, sw_v, sw_i) = (
         channel(&wave, "R1_A"),
         channel(&wave, "SW1_V"),
@@ -1698,7 +1699,7 @@ fn timed_switch_and_control_share_final_rows_with_one_ulp_clock_offsets() {
             for sample in adjacent(edge) {
                 circuit["parts"]["S"]["parameters"]["sampleClock"] = fixed(1.0 / sample, 0.0);
                 circuit["simulation"]["stopTime_s"] = json!(0.001);
-                let long = simulate(&document(&circuit), || false).unwrap();
+                let long = exact_wave(&document(&circuit), || false).unwrap();
                 let continued: Vec<_> = long
                     .rows()
                     .filter(|row| (row[0] - edge).abs() <= 8.0 * f64::EPSILON * edge)
@@ -1707,7 +1708,7 @@ fn timed_switch_and_control_share_final_rows_with_one_ulp_clock_offsets() {
                 for stop in adjacent(edge) {
                     circuit["simulation"]["stopTime_s"] = json!(stop);
                     let short_doc = document(&circuit);
-                    let short = simulate(&short_doc, || false).unwrap();
+                    let short = exact_wave(&short_doc, || false).unwrap();
                     let final_rows: Vec<_> = short.rows().filter(|row| row[0] == stop).collect();
                     assert_eq!(final_rows.len(), 2);
                     assert_eq!(short.rows().last().unwrap()[0], stop);
@@ -1756,7 +1757,7 @@ fn timed_switch_opening_reports_the_floating_node_at_the_edge() {
         .push(json!("VM.n"));
     circuit["parts"]["SW1"]["parameters"]["initiallyClosed"] = json!(1);
     circuit["simulation"]["stopTime_s"] = json!(755e-6);
-    let error = simulate(&document(&circuit), || false).unwrap_err();
+    let error = exact_wave(&document(&circuit), || false).unwrap_err();
     assert_eq!(error.code, "singularCircuit");
     assert_eq!(error.target_id.as_deref(), Some("SW1"));
     assert!(
@@ -1914,12 +1915,12 @@ fn coincident_carrier_uses_pi_output_from_left_limit_gate_measurement() {
     // Stop after the first positive step to compare the two committed
     // samples with an independently driven, already-high gate.
     value["simulation"]["stopTime_s"] = json!(3e-7);
-    let (_, _, _, latched) = simulate_with_audit(&document(&value), true, |_| false).unwrap();
+    let (_, _, _, latched) = simulate_exact(&document(&value), true, |_| false).unwrap();
     let latched = latched.unwrap();
     value["parts"]["PWM"]["type"] = json!("pwm");
     value["parts"]["PWM"]["parameters"]["duty"] = json!(0.5);
     value["nets"].as_object_mut().unwrap().remove("duty");
-    let (_, _, _, fixed) = simulate_with_audit(&document(&value), true, |_| false).unwrap();
+    let (_, _, _, fixed) = simulate_exact(&document(&value), true, |_| false).unwrap();
     let fixed = fixed.unwrap();
     assert_eq!(latched.mode_search.startup.solves, 2);
     assert_eq!(fixed.mode_search.startup.solves, 1);
@@ -2056,7 +2057,7 @@ fn switching_node_feedback_starts_identically_after_diode_rename() {
         .unwrap()
         .document;
     let observed = |doc| {
-        let wave = simulate(doc, || false).unwrap();
+        let wave = exact_wave(doc, || false).unwrap();
         let first = wave.rows().next().unwrap();
         let at_first_carrier = wave
             .rows()
@@ -2132,7 +2133,7 @@ fn boost_startup_matches_the_first_five_cycle_averages() {
         let value = boost_startup(first_cycle_off);
         let doc = document(&value);
         let start = Instant::now();
-        let wave = simulate(&doc, || false).unwrap();
+        let wave = exact_wave(&doc, || false).unwrap();
         let elapsed = start.elapsed();
         let first = wave.rows().next().unwrap();
         for name in ["IL_A", "D1_A", "C1_V"] {
@@ -2175,7 +2176,7 @@ fn boost_startup_matches_the_first_five_cycle_averages() {
             for initial in [1e-3, 0.25e-3] {
                 let mut perturbed = value.clone();
                 perturbed["parts"]["L1"]["parameters"]["initialCurrent_A"] = json!(initial);
-                let other = simulate(&document(&perturbed), || false).unwrap();
+                let other = exact_wave(&document(&perturbed), || false).unwrap();
                 assert_eq!(wave.rows().count(), other.rows().count());
                 let columns = channels.each_ref().map(|name| channel(&wave, name));
                 let mut delta = [0.0_f64; 2];
@@ -2289,7 +2290,7 @@ fn boost_startup_shares_parallel_return_current() {
         .as_array_mut()
         .unwrap()
         .push(json!("D2.k"));
-    let wave = simulate(&document(&value), || false).unwrap();
+    let wave = exact_wave(&document(&value), || false).unwrap();
     for row in wave.rows() {
         let [first, second, inductor, gate] =
             ["D1_A", "D2_A", "IL_A", "PWM_out"].map(|id| row[channel(&wave, id)]);
@@ -2325,7 +2326,7 @@ fn series_current_sensors_preserve_parallel_diode_sharing() {
                 json!(format!("{id}.p"));
             circuit["nets"][format!("x{count}")] = json!([format!("{id}.n"), pin]);
         }
-        let wave = simulate(&document(&circuit), || false).unwrap();
+        let wave = exact_wave(&document(&circuit), || false).unwrap();
         for row in wave.rows() {
             assert_eq!(row[channel(&wave, "V_A")], -1.0);
             for id in ["D1_A", "D2_A"] {
@@ -2381,7 +2382,7 @@ fn feedback_buck_load_step_shares_the_carrier_sample_and_diagnostics() {
             "type": "timedSwitch", "parameters": {"initiallyClosed": 0, "switchTime_s": at},
             "record": {"voltage": true, "current": true}
         });
-        let full = simulate(&document(&circuit), || false).unwrap();
+        let full = exact_wave(&document(&circuit), || false).unwrap();
         let pair: Vec<_> = full.rows().filter(|row| at_edge(row)).collect();
         assert_eq!(pair.len(), 2, "switch time {at:?}");
         assert_eq!(pair[0][0], pair[1][0]);
@@ -2417,7 +2418,7 @@ fn feedback_buck_load_step_shares_the_carrier_sample_and_diagnostics() {
                     value["simulation"]["outputStep_s"] = json!(stride);
                 }
             }
-            let sparse = simulate(&document(&configured), || false).unwrap();
+            let sparse = exact_wave(&document(&configured), || false).unwrap();
             let saved: Vec<_> = sparse.rows().filter(|row| at_edge(row)).collect();
             if records_edge {
                 assert_eq!(saved, pair);
@@ -2431,7 +2432,7 @@ fn feedback_buck_load_step_shares_the_carrier_sample_and_diagnostics() {
                     "saved row differs: {row:?}"
                 );
             }
-            let error = simulate(&document(&short), || false).unwrap_err();
+            let error = exact_wave(&document(&short), || false).unwrap_err();
             assert_eq!(error.code, "singularCircuit");
             assert_eq!(error.target_id.as_deref(), Some("SW1"));
             assert_eq!(
@@ -2573,7 +2574,7 @@ fn constraint_error(parts: Value, nets: Value, code: &str, reason: &str, ids: &[
         "nets": nets
     });
     value["parts"]["G"] = json!({"type": "ground", "parameters": {}});
-    let error = simulate(&document(&value), || false).unwrap_err();
+    let error = exact_wave(&document(&value), || false).unwrap_err();
     assert_eq!(error.code, code, "{error:?}");
     if code == "nonUniqueCircuit" {
         assert!(error.message.contains("either"));
@@ -2839,7 +2840,7 @@ fn buck_load_step_and_pwm_falling_edge_share_one_pair_of_rows() {
         .unwrap()
         .push(json!("SW1.n"));
     circuit["simulation"]["stopTime_s"] = json!(edge);
-    let wave = simulate(&document(&circuit), || false).unwrap();
+    let wave = exact_wave(&document(&circuit), || false).unwrap();
     let at_edge: Vec<_> = wave.rows().filter(|row| row[0] == edge).collect();
     assert_eq!(at_edge.len(), 2);
     let (il, diode, sw_v, sw_i) = (
@@ -2872,7 +2873,7 @@ fn buck_matches_ccm_and_dcm_through_two_pwm_periods() {
             value["simulation"]["stopTime_s"] = json!(cycles as f64 * PERIOD);
             let circuit = document(&value);
             let start = Instant::now();
-            let wave = simulate(&circuit, || false).unwrap();
+            let wave = exact_wave(&circuit, || false).unwrap();
             let elapsed = start.elapsed();
             let il = channel(&wave, "L1_A");
             let diode = channel(&wave, "D1_A");
@@ -2951,10 +2952,10 @@ fn output_stride_preserves_grid_samples_and_the_off_grid_stop() {
     let mut value = stiff_buck(0.2);
     let step = 0.37e-6;
     let end = 100e-6;
-    let all = simulate(&document(&value), || false).unwrap();
+    let all = exact_wave(&document(&value), || false).unwrap();
     for every in [1, 10] {
         value["simulation"]["outputStep_s"] = json!(step * every as f64);
-        let sparse = simulate(&document(&value), || false).unwrap();
+        let sparse = exact_wave(&document(&value), || false).unwrap();
         let mut original = all.rows();
         for (index, row) in sparse.rows().enumerate() {
             let expected = f64::min(step * (index * every) as f64, end);
@@ -2993,7 +2994,7 @@ fn nmos_body_diode_conducts_source_to_drain_while_gate_is_low() {
             "minus": ["ZERO.out", "CMP1.minus"]
         }
     });
-    let wave = simulate(&document(&value), || false).unwrap();
+    let wave = exact_wave(&document(&value), || false).unwrap();
     let current = channel(&wave, "Q1_A");
     let gate = channel(&wave, "CMP1_out");
     assert_eq!(wave.rows().next().unwrap()[gate], 1.0);
@@ -3029,7 +3030,7 @@ fn switching_edges_are_recorded_on_both_sides_and_measured_as_discontinuities() 
     let mut value: Value = serde_json::from_str(BUCK).unwrap();
     record_buck_currents(&mut value);
     value["parts"]["PWM"]["record"] = json!({"output": true});
-    let wave = simulate(&document(&value), || false).unwrap();
+    let wave = exact_wave(&document(&value), || false).unwrap();
     let rows: Vec<_> = wave.rows().collect();
     let [vg, vc, il, diode] = ["PWM_out", "VC_V", "L1_A", "D1_A"].map(|name| channel(&wave, name));
     let channels: Vec<String> = ["PWM_out", "VC_V", "L1_A"].map(String::from).to_vec();

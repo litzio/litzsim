@@ -1,5 +1,7 @@
 use litzsim_core::circuit::Document;
-use litzsim_core::solver::simulate;
+mod common;
+
+use common::exact_wave;
 use litzsim_core::waves::Waveform;
 use serde_json::{Value, json};
 use std::f64::consts::{PI, TAU};
@@ -8,7 +10,7 @@ const TOLERANCE: f64 = 1e-13;
 
 fn run(value: &Value) -> Waveform {
     let doc = Document::from_bytes(&serde_json::to_vec(value).unwrap()).unwrap();
-    simulate(&doc, || false).unwrap()
+    exact_wave(&doc, || false).unwrap()
 }
 
 fn column(wave: &Waveform, name: &str) -> usize {

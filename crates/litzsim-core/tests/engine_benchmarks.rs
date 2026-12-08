@@ -7,7 +7,7 @@ mod commutation_circuits;
 use commutation_circuits::{clamp_buck, diode_bridge, interleaved_buck, offset_rectifier};
 use litzsim_core::{
     circuit::Document,
-    solver::{Audit, LinearStatus, simulate_with_audit},
+    solver::{Audit, LinearStatus, simulate_exact},
     waves::Waveform,
 };
 use serde_json::{Value, json};
@@ -32,7 +32,7 @@ fn audit_work_counters_for_three_fixed_steps() {
         "nets":{"gnd":["G.ref","V.n","R.n"],"supply":["V.p","R.p"]}
     });
     let document = Document::from_bytes(&serde_json::to_vec(&circuit).unwrap()).unwrap();
-    let (_, _, _, audit) = simulate_with_audit(&document, true, |_| false).unwrap();
+    let (_, _, _, audit) = simulate_exact(&document, true, |_| false).unwrap();
     // Startup builds an h=0 factor and delegates certification to the exact
     // mode search. The first positive step builds the fixed-h factor, and
     // the remaining two steps reuse it.
@@ -110,7 +110,7 @@ fn audit_counts_exact_certification_of_a_tied_positive_step() {
     }"#,
     )
     .unwrap();
-    let (_, _, _, audit) = simulate_with_audit(&document, true, |_| false).unwrap();
+    let (_, _, _, audit) = simulate_exact(&document, true, |_| false).unwrap();
     let audit = audit.unwrap();
     assert_eq!(
         audit
@@ -149,7 +149,7 @@ fn trapezoidal_startup_certifies_the_instant_current() {
 #[test]
 fn short_observation_step_keeps_the_source_voltage() {
     let document = Document::from_bytes(OBSERVED_BUCK.as_bytes()).unwrap();
-    let (wave, _, _, audit) = simulate_with_audit(&document, true, |_| false).unwrap();
+    let (wave, _, _, audit) = simulate_exact(&document, true, |_| false).unwrap();
     let voltage = channel(&wave, "V1_V");
     let observation = wave
         .rows()
@@ -167,8 +167,8 @@ fn linear_audit_includes_only_recorded_observation_solves() {
     let full = Document::from_bytes(OBSERVED_BUCK.as_bytes()).unwrap();
     fixture["simulation"]["outputStep_s"] = fixture["simulation"]["timeStep_s"].clone();
     let grid = Document::from_bytes(&serde_json::to_vec(&fixture).unwrap()).unwrap();
-    let (_, _, _, full) = simulate_with_audit(&full, true, |_| false).unwrap();
-    let (_, _, _, grid) = simulate_with_audit(&grid, true, |_| false).unwrap();
+    let (_, _, _, full) = simulate_exact(&full, true, |_| false).unwrap();
+    let (_, _, _, grid) = simulate_exact(&grid, true, |_| false).unwrap();
     let full = full.unwrap().linear_residual;
     let grid = grid.unwrap().linear_residual;
     assert_eq!(full.unmeasured_rows, 0);
@@ -282,10 +282,8 @@ fn inductive_bridge_reports_the_same_minimum_current_in_sensors_and_waves() {
 
 #[test]
 fn trapezoidal_restart_audits_inductive_bridge_sharing_at_startup() {
-    let mut input: Value = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/bridge-rl.litzsim"
-    ))
-    .unwrap();
+    let mut input: Value =
+        serde_json::from_str(include_str!("../../../tests/fixtures/bridge-rl.litzsim")).unwrap();
     input["simulation"]["stopTime_s"] = json!(1e-5);
     input["parts"]["L"]["parameters"]["initialCurrent_A"] = json!(1.0);
     let document = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
@@ -457,8 +455,7 @@ fn be_audit_matches_the_independent_series_lc_and_rlc_energy() {
             &circuit,
         );
         let doc = Document::from_bytes(&serde_json::to_vec(&circuit).unwrap()).unwrap();
-        let (unmeasured, warnings, _, audit_off) =
-            simulate_with_audit(&doc, false, |_| false).unwrap();
+        let (unmeasured, warnings, _, audit_off) = simulate_exact(&doc, false, |_| false).unwrap();
         assert!(warnings.is_empty() && audit_off.is_none());
         assert_same_samples(&wave, &unmeasured);
         assert_eq!(wave.rows().len(), (4 * n + 1) as usize);

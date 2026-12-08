@@ -1,7 +1,10 @@
 //! NOT gates: complementary switch drive from one command and 0/1 signal
 //! inversion. The criteria are fixed in issue #344 before the results.
+mod common;
+
+use common::exact_wave;
 use litzsim_core::circuit::Document;
-use litzsim_core::solver::{simulate, simulate_with_audit};
+use litzsim_core::solver::simulate_exact;
 use litzsim_core::waves::Waveform;
 use serde_json::{Value, json};
 
@@ -156,7 +159,7 @@ fn counts(value: impl serde::Serialize) -> Value {
 fn assert_stride_invariant(value: &Value) {
     let mut coarse = value.clone();
     coarse["simulation"]["outputStep_s"] = json!(PERIOD / 10.0);
-    let run = |value: &Value| simulate_with_audit(&document(value), true, |_| false).unwrap();
+    let run = |value: &Value| simulate_exact(&document(value), true, |_| false).unwrap();
     let (fine_wave, fine_warnings, fine_step, fine_audit) = run(value);
     let (coarse_wave, coarse_warnings, coarse_step, coarse_audit) = run(&coarse);
     assert_eq!(json(&fine_warnings), json(&coarse_warnings));
@@ -179,7 +182,7 @@ fn assert_stride_invariant(value: &Value) {
 #[test]
 fn one_comparator_and_a_not_switch_both_bridge_gates_together() {
     let value = comparator_bridge(constant(0.3), carrier(false));
-    let wave = simulate(&document(&value), || false).unwrap();
+    let wave = exact_wave(&document(&value), || false).unwrap();
     let edges = assert_complementary(&wave, "CMP_out", "NOT1_out");
     // Turn-off at 0.15 T and turn-on at 0.85 T of each triangle period.
     assert_eq!(edges.len(), 10);
@@ -210,7 +213,7 @@ fn comparator_ties_and_continuous_crossings_switch_both_gates_together() {
         (ramp, true),
     ] {
         let value = comparator_bridge(command.clone(), carrier(sawtooth));
-        let wave = simulate(&document(&value), || false).unwrap();
+        let wave = exact_wave(&document(&value), || false).unwrap();
         let edges = assert_complementary(&wave, "CMP_out", "NOT1_out");
         let constant_level = command["parameters"]["value"].as_f64();
         if !matches!(constant_level, Some(0.0 | 1.0)) {
@@ -226,7 +229,7 @@ fn command_step_at_a_sawtooth_reset_switches_both_gates_together() {
         "stepTime_s": 2.0 * PERIOD, "before": 0.25, "after": 0.75
     }});
     let value = comparator_bridge(step, carrier(true));
-    let wave = simulate(&document(&value), || false).unwrap();
+    let wave = exact_wave(&document(&value), || false).unwrap();
     let edges = assert_complementary(&wave, "CMP_out", "NOT1_out");
     assert!(
         edges
@@ -273,7 +276,7 @@ fn pwm_digital_pwm_and_not_chains_switch_both_gates_together() {
         (&digital, "DPWM_gateA", "NOT1_out", 10),
         (&chain, "NOT1_out", "NOT2_out", 10),
     ] {
-        let wave = simulate(&document(value), || false).unwrap();
+        let wave = exact_wave(&document(value), || false).unwrap();
         let edges = assert_complementary(&wave, high, low);
         assert_eq!(edges.len(), count, "{high}: {edges:?}");
         assert_stride_invariant(value);
@@ -318,7 +321,7 @@ fn sensor_dependent_inverted_gates_stay_open_for_the_initial_read() {
     duty["nets"]["sense"] = json!(["VS.out", "PWM.duty"]);
     duty["nets"]["high"] = json!(["PWM.out", "Q1.g", "NOT1.in"]);
     for (value, high) in [(&comparator, "CMP_out"), (&duty, "PWM_out")] {
-        let wave = simulate(&document(value), || false).unwrap();
+        let wave = exact_wave(&document(value), || false).unwrap();
         let first = wave.rows().next().unwrap();
         assert_eq!(first[0], 0.0);
         assert_eq!(first[column(&wave, high)], 1.0, "{high}");
@@ -364,7 +367,7 @@ fn digital_pwm_inverted_gate_stays_open_for_the_first_soc() {
         direct["parts"].as_object_mut().unwrap().remove("NOT1");
         direct["nets"]["high"] = json!(["DPWM.gateA", "Q1.g"]);
         let [inverted_wave, direct_wave] =
-            [&inverted, &direct].map(|value| simulate(&document(value), || false).unwrap());
+            [&inverted, &direct].map(|value| exact_wave(&document(value), || false).unwrap());
         let channels = ["ZOH_out", "DPWM_duty", "DPWM_gateA", "Q1_V", "Q2_V"];
         let first_after_zero = |wave: &Waveform| {
             let row = wave.rows().find(|row| row[0] > 0.0).unwrap().to_vec();
@@ -390,7 +393,7 @@ fn digital_pwm_inverted_gate_stays_open_for_the_first_soc() {
 
 #[test]
 fn not_of_a_continuous_signal_cannot_drive_a_gate() {
-    let error = |value: &Value| simulate(&document(value), || false).unwrap_err();
+    let error = |value: &Value| exact_wave(&document(value), || false).unwrap_err();
     let mut direct = comparator_bridge(constant(0.3), carrier(false));
     direct["nets"]["high"] = json!(["CMP.out", "Q1.g"]);
     direct["nets"]["command"] = json!(["CMD.out", "CMP.plus", "NOT1.in"]);
@@ -446,7 +449,7 @@ fn not_of_a_continuous_signal_cannot_drive_a_gate() {
     );
     digital["parts"].as_object_mut().unwrap().remove("G");
     digital["nets"]["low"] = json!(["NOT1.out", "Q2.g"]);
-    simulate(&document(&digital), || false).unwrap();
+    exact_wave(&document(&digital), || false).unwrap();
 }
 
 #[test]
@@ -475,7 +478,7 @@ fn not_outputs_feed_samplers_and_operations_at_their_source_events() {
             json!({"type": "not", "parameters": {}, "record": {"output": true}});
         value["nets"][format!("level{k}")] = json!([format!("C{k}.out"), format!("N{k}.in")]);
     }
-    let wave = simulate(&document(&value), || false).unwrap();
+    let wave = exact_wave(&document(&value), || false).unwrap();
     let edges = assert_complementary(&wave, "CMP_out", "NOT1_out");
     assert_eq!(edges.len(), 10);
     let [zoh_cmp, zoh_not, not, mul] =
@@ -586,13 +589,13 @@ fn low_duty_synchronous_buck_enters_the_low_side_diode_at_the_current_reversal()
     for not in [true, false] {
         let value = low_duty_synchronous_buck(not);
         let (wave, warnings, _, audit) =
-            simulate_with_audit(&document(&value), true, |_| false).unwrap();
+            simulate_exact(&document(&value), true, |_| false).unwrap();
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(wave.rows().last().unwrap()[0], 2e-4);
         assert_l1(&json(audit.unwrap()));
         assert_eq!(
             wave.rows().collect::<Vec<_>>(),
-            simulate(&document(&value), || false)
+            exact_wave(&document(&value), || false)
                 .unwrap()
                 .rows()
                 .collect::<Vec<_>>()

@@ -1057,7 +1057,7 @@ pub(in crate::solver) mod comparison {
         let doc =
             crate::circuit::Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
         ACTIVE.set(Some(Comparison::default()));
-        crate::solver::simulate_with_audit(&doc, false, |_| false).unwrap();
+        crate::solver::simulate_exact(&doc, false, |_| false).unwrap();
         let c = ACTIVE.take().unwrap();
         assert!(!c.counts.is_empty());
         assert_eq!(c.counts.contains_key(&None), expect_strict, "{label}");

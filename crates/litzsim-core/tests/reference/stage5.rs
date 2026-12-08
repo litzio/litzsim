@@ -3,7 +3,7 @@
 use crate::acceptance::assert_window;
 use litzsim_core::{
     circuit::{Document, Error},
-    solver::{IntegrationMethod, simulate_for_method, simulate_with_audit},
+    solver::{IntegrationMethod, simulate_exact, simulate_for_method},
     waves::Waveform,
 };
 use serde_json::{Value, json};
@@ -319,7 +319,7 @@ pub fn run(fixture: Fixture, h: f64, stop: f64) -> Result<Waveform, Error> {
     let doc = Document::from_bytes(&serde_json::to_vec(&c.doc).unwrap()).unwrap();
     let audit = matches!(fixture, Fixture::Cllc(_));
     let mut progress = 0.;
-    let (wave, warnings, _, report) = simulate_with_audit(&doc, audit, |at| {
+    let (wave, warnings, _, report) = simulate_exact(&doc, audit, |at| {
         if audit && at >= progress {
             eprintln!("{fixture:?} h={h}: reached {at} s");
             progress += 1e-6;
