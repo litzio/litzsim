@@ -11,6 +11,8 @@ export function queuedFieldOps(ops, document, history, current) {
   for (const op of ops) {
     let { id } = op;
     if (id === undefined) {
+      if ((op.op === "setVariable" || op.op === "removeVariable") && Object.hasOwn(document.variables ?? {}, op.name)
+        && intervening.some(({ next }) => !Object.hasOwn(next.variables ?? {}, op.name))) return null;
       resolved.push(op);
       continue;
     }
@@ -23,6 +25,12 @@ export function queuedFieldOps(ops, document, history, current) {
     } else resolved.push(id === op.id ? op : { ...op, id });
   }
   return resolved;
+}
+
+/** A forward edit can change the confirmed value while this field has an edit in progress. */
+export function keepNumberDraft(previous, current, editing) {
+  return previous.owner === current.owner && (Object.is(previous.value, current.value)
+    || (editing && previous.restoreVersion === current.restoreVersion));
 }
 
 /** Keep a selected part's field instances through a rename. */

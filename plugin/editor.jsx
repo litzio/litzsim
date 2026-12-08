@@ -158,6 +158,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const [examples, setExamples] = useState([]);
   const [history, setHistory] = useState([]);
   const [redoHistory, setRedoHistory] = useState([]);
+  const [restoreVersion, setRestoreVersion] = useState(0);
   const [selected, setSelected] = useState(EMPTY_SELECTION);
   const selectedCount = selected.parts.length + selected.wires.length;
   const selectedId = selectedCount === 1 ? selected.parts[0] : undefined;
@@ -347,6 +348,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   function commit(next, history, redoHistory = [], edit) {
+    if (!edit) setRestoreVersion(version => version + 1);
     setVariableDrafts(drafts => edit ? pruneVariableDraftsAfterEdit(drafts, next.layout.variables, edit.activeName)
       : pruneVariableDrafts(drafts, next.layout.variables));
     Object.assign(latest.current, { sheet: next, history, redoHistory });
@@ -1695,7 +1697,7 @@ export function Editor({ ui, adapter, fileOpen }) {
           </div>
           {propertiesOpen && <aside aria-label="속성" data-panel="properties" style={styles.panel}>
             <Properties key={file} ui={ui} sheet={sheet} selectedId={selectedId} history={history}
-              busy={switchingCircuit} edit={editProperty} rename={rename}
+              restoreVersion={restoreVersion} busy={switchingCircuit} edit={editProperty} rename={rename}
               selectionSummary={selectedCount && !selectedId ? {
                 title: wire ? "도선" : "여러 항목 선택",
                 detail: wire ? wire.terminals.join(" – ")

@@ -7,7 +7,7 @@ import {
   PANEL_SHORTCUTS, arrayText, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming,
   expressionProblem, inheritedClockText, initialClock, samplingPositions, sourcePreviewRequest,
 } from "./rules.js";
-import { partFieldOwner } from "./field-edits.js";
+import { keepNumberDraft, partFieldOwner } from "./field-edits.js";
 import { SourcePreview, useEditPreview } from "./source-preview.jsx";
 import { TransferFunctionPanel } from "./transfer-function-panel.jsx";
 import { COEFFICIENT_KEYS } from "./transfer-function.js";
@@ -47,14 +47,27 @@ const ICONS = {
 export const Icon = ({ name, size = 18 }) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
   strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={ICONS[name]} /></svg>;
 
-function NumberField({ ui, owner, fieldOwner = owner, name, text, unit, value, placeholder, disabled, onCommit, format = formatSI,
+function NumberField({ ui, owner, fieldOwner = owner, restoreVersion, name, text, unit, value, placeholder, disabled, onCommit, format = formatSI,
   toParameter = Number, context, resolved, formulaRms = false,
   invalidMessage = "숫자 또는 4.7k, 10u 같은 값을 입력하세요." }) {
   const shown = typeof value === "string" ? value : value === undefined ? "" : format(value);
-  const [draft, setDraft] = React.useState(shown);
+  const [inputDraft, setDraft] = React.useState(null);
+  const draft = inputDraft?.text ?? shown;
   const [problem, setProblem] = React.useState(null);
+  const input = React.useRef(null);
+  const applying = React.useRef(null);
   const fieldCommit = useFieldCommit();
-  React.useLayoutEffect(() => { setDraft(shown); setProblem(null); fieldCommit.clear(); }, [fieldOwner, value]);
+  const basis = { owner: fieldOwner, value, restoreVersion };
+  const confirmed = React.useRef(basis);
+  React.useLayoutEffect(() => {
+    const previous = confirmed.current;
+    confirmed.current = basis;
+    const editing = inputDraft && (input.current === document.activeElement || applying.current === inputDraft);
+    if (keepNumberDraft(previous, basis, editing)) return;
+    setDraft(null);
+    setProblem(null);
+    fieldCommit.clear();
+  }, [fieldOwner, value, restoreVersion]);
   const next = context ? scalarInput(draft) : parseSI(draft);
   const parameter = typeof next === "string" ? next : toParameter(next);
   const ops = [{ op: "setParameter", id: owner, key: name, value: parameter }];
@@ -63,30 +76,36 @@ function NumberField({ ui, owner, fieldOwner = owner, name, text, unit, value, p
   const evaluated = preview?.response?.resolvedParameters[owner]?.[name]
     ?? (draft === shown ? resolved : undefined);
   function commit() {
-    if (draft === shown) return;
+    if (!inputDraft) return;
+    if (draft === shown) {
+      setDraft(null);
+      return;
+    }
     return fieldCommit.run(async () => {
       if (!draft.trim() || (typeof parameter !== "string" && !Number.isFinite(parameter))) {
         setProblem(invalidMessage);
         return false;
       }
       setProblem(null);
-      if (next === value) {
-        setDraft(shown);
-        return true;
+      applying.current = inputDraft;
+      try {
+        const result = next === value ? undefined : await onCommit(name, parameter);
+        if (result?.problem) setProblem(expressionProblem(result.problem));
+        else setDraft(current => current === inputDraft ? null : current);
+        return !result?.problem;
+      } finally {
+        if (applying.current === inputDraft) applying.current = null;
       }
-      const result = await onCommit(name, parameter);
-      if (result?.problem) setProblem(expressionProblem(result.problem));
-      return !result?.problem;
     });
   }
   return <label style={styles.field}>
     <span>{text}{unit && ` (${unit})`}</span>
-    <ui.Input value={draft} disabled={disabled} aria-invalid={!!error} data-parameter={name}
+    <ui.Input ref={input} value={draft} disabled={disabled} aria-invalid={!!error} data-parameter={name}
       data-circuit-draft={draft !== shown || undefined}
-      placeholder={placeholder} onChange={event => { setDraft(event.target.value); setProblem(null); fieldCommit.clear(); }} onBlur={commit}
+      placeholder={placeholder} onChange={event => { setDraft({ text: event.target.value }); setProblem(null); fieldCommit.clear(); }} onBlur={commit}
       onKeyDown={event => {
         if (event.key === "Enter") { event.preventDefault(); commit(); }
-        if (event.key === "Escape") { setDraft(shown); setProblem(null); fieldCommit.clear(); }
+        if (event.key === "Escape") { setDraft(null); setProblem(null); fieldCommit.clear(); }
       }} />
     {typeof next === "string" && Number.isFinite(evaluated) && <span style={formulaMuted}>
       계산 결과 {formatSI(evaluated)}{unit && ` ${unit}`}
@@ -139,13 +158,14 @@ const SIMULATION = [
   ["outputStep_s", "저장 간격", "s", "모든 스텝"],
 ];
 
-function ClockProperties({ ui, property, id, fieldOwner, disabled, edit, editDraft }) {
+function ClockProperties({ ui, property, id, fieldOwner, restoreVersion, disabled, edit, editDraft }) {
   const { key, clock, inherited } = property;
   const mode = clock?.mode ?? "default";
   const timing = clockTiming(mode);
   const positions = samplingPositions(property);
   const commit = value => edit(clockParameterOps(id, key, value));
-  const clockField = (name, text, unit) => <NumberField key={name} ui={ui} owner={id} fieldOwner={fieldOwner} name={name}
+  const clockField = (name, text, unit) => <NumberField key={name} ui={ui} owner={id} fieldOwner={fieldOwner}
+    restoreVersion={restoreVersion} name={name}
     text={text} unit={unit} value={clock[name]} disabled={disabled} format={unit ? formatSI : String}
     onCommit={(_, value) => editDraft(clockParameterOps(id, key, current => {
       if (current?.mode !== mode) throw Error("시계 설정이 바뀌었습니다. 값을 확인하고 다시 적용하세요.");
@@ -245,7 +265,7 @@ function ArrayField({ ui, id, name, value, disabled, commit }) {
   </label>;
 }
 
-export function Properties({ ui, sheet, selectedId, history, selectionSummary, busy, selectPart, edit, rename, editLabelText, editSumParameter, editArrayParameter, editDraft, adapter, onHide }) {
+export function Properties({ ui, sheet, selectedId, history, restoreVersion, selectionSummary, busy, selectPart, edit, rename, editLabelText, editSumParameter, editArrayParameter, editDraft, adapter, onHide }) {
   const context = { adapter, document: sheet.document, revision: sheet.revision };
   const hideLabel = `속성 패널 숨기기 (${PANEL_SHORTCUTS.properties})`;
   const head = title => <div style={styles.panelHead}>
@@ -269,7 +289,7 @@ export function Properties({ ui, sheet, selectedId, history, selectionSummary, b
       <div style={styles.group}>
         <h4 style={{ margin: 0 }}>해석 설정</h4>
         {SIMULATION.map(([name, text, unit, placeholder]) => <NumberField key={name} ui={ui} owner="simulation"
-          name={name} text={text} unit={unit} placeholder={placeholder} value={simulation[name]} disabled={busy}
+          restoreVersion={restoreVersion} name={name} text={text} unit={unit} placeholder={placeholder} value={simulation[name]} disabled={busy}
           onCommit={(key, value) => editDraft([{ op: "setSimulation", key, value }])} />)}
         <ui.Select label="적분법" value={simulation.integrationMethod} disabled={busy}
           options={[
@@ -317,7 +337,7 @@ export function Properties({ ui, sheet, selectedId, history, selectionSummary, b
   const setParameter = (key, value) => editDraft([{ op: "setParameter", id: selectedId, key, value }]);
   const resolved = sheet.layout.resolvedParameters[selectedId];
   const sineAmplitudeField = (isRms, peak) => <NumberField ui={ui} owner={selectedId} fieldOwner={fieldOwner}
-    name={isRms ? "amplitude_RMS" : "amplitude_V"}
+    restoreVersion={restoreVersion} name={isRms ? "amplitude_RMS" : "amplitude_V"}
     text={isRms ? "실효값 (RMS)" : PARAMETERS.amplitude_V[0]} unit="V"
     value={isRms ? sineRmsFromPeak(peak) : peak} disabled={busy}
     context={isRms ? undefined : context} resolved={resolved.amplitude_V} formulaRms={!isRms}
@@ -364,12 +384,12 @@ export function Properties({ ui, sheet, selectedId, history, selectionSummary, b
               if (next !== value) edit([{ op: "setParameter", id: selectedId, key: name, value: next }]);
             }} />
           : <NumberField key={name} ui={ui} owner={selectedId} fieldOwner={fieldOwner}
-        name={name} text={(PARAMETERS[name] ?? [name])[0]} unit={(PARAMETERS[name] ?? [name, ""])[1]} value={value}
+        restoreVersion={restoreVersion} name={name} text={(PARAMETERS[name] ?? [name])[0]} unit={(PARAMETERS[name] ?? [name, ""])[1]} value={value}
         disabled={busy} context={context} resolved={resolved[name]} onCommit={setParameter} />)}
     </div>}
     {clock && <div style={styles.group}>
       <ClockProperties key={fieldOwner} ui={ui} property={clock} id={selectedId} fieldOwner={fieldOwner}
-        disabled={busy} edit={edit} editDraft={editDraft} />
+        restoreVersion={restoreVersion} disabled={busy} edit={edit} editDraft={editDraft} />
     </div>}
     {preview && <SourcePreview key={JSON.stringify([sheet.revision, selectedId])} adapter={adapter} request={preview} />}
     {dutyUpdate && <div style={styles.fact}><span>듀티 갱신 시점</span><span>{dutyUpdate}</span></div>}
