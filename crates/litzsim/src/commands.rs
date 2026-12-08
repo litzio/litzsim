@@ -99,6 +99,7 @@ pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
             let opened = circuit::open(path).map_err(core_error)?;
             let result =
                 circuit::apply(&opened.document, text_arg(revision)?, &ops).map_err(core_error)?;
+            let layout = litzsim_core::layout::layout(&result.document).map_err(core_error)?;
             let disk_revision = circuit::save(
                 path,
                 &result.document,
@@ -107,7 +108,10 @@ pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
                 },
             )
             .map_err(core_error)?;
-            (result, disk_revision)
+            return Ok(json!({
+                "ok": true, "document": result.document, "receipt": result.receipt,
+                "diskRevision": disk_revision, "layout": layout,
+            }));
         }
         [cmd, file, expect, revision, option, input]
             if cmd == "preview" && expect == "--expect" && option == "--ops" =>

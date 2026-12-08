@@ -4,7 +4,9 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     (
         "serve",
         "",
-        "Read newline-delimited JSON requests from stdin and reply on stdout.",
+        r#"Read newline-delimited JSON requests from stdin and reply on stdout.
+Send {"op":"create","file":"circuit.litzsim"} on one line to create a blank circuit file.
+The response includes its revision for apply. The destination must be a new file."#,
     ),
     (
         "parts",
@@ -19,7 +21,11 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     (
         "layout",
         "FILE --json",
-        "Read circuit geometry, including segments with terminals, from and to.",
+        "Read circuit geometry, including segments with terminals, from and to.
+After creating or editing a circuit, read quality for crossingCount, bendCount, wireLengthGrid,
+netLabelCount, overlapCount and wireThroughSymbolCount. Inspect issues for individual diagnostics.
+Review labelCandidates for net IDs ranked by crossings, then grid length. In circuits with
+multiple power stages or control loops, use this list to find long signals between blocks.",
     ),
     (
         "apply",
@@ -33,7 +39,8 @@ Circuit files must use version 16. Use setShowName with id and show to change a 
 Add alphaBetaToDq or dqToAlphaBeta with theta in radians. Set alignment to cos for a=d at theta=0 (default) or sin for a=q at theta=0.
 Enable output recording to record each transform terminal as <id>_<pin>.
 Add phaseShiftPwm with frequency in Hz and phase in degrees [-180, 180]. Connect gateA through gateD to nmos gates. This block requires the default finite kernel.
-A not output drives an nmos g only when its input is a pwm, dutyPwm, comparator, digitalPwm or phaseShiftPwm gate output, or such a not.",
+A not output drives an nmos g only when its input is a pwm, dutyPwm, comparator, digitalPwm or phaseShiftPwm gate output, or such a not.
+The response includes layout.quality for the edited circuit. See litzsim layout --help for placement rules.",
     ),
     (
         "undo",
@@ -109,11 +116,20 @@ pub fn print(command: Option<&OsStr>) -> bool {
             return false;
         };
         println!("Usage: litzsim {}\n\n{description}", syntax(name, args));
+        if *name == "layout" {
+            let rules = include_str!("../../../docs/design-rules.md")
+                .split_once("## 배치 규칙")
+                .and_then(|(_, rest)| rest.split_once("<!-- placement-rules:end -->"))
+                .expect("design-rules.md has a placement rules section")
+                .0;
+            println!("\n배치 규칙\n\n{}", rules.trim());
+        }
     } else {
         println!("Usage: litzsim [--help | --version | COMMAND]\n\nCommands:");
         for (name, args, _) in COMMANDS {
             println!("  {}", syntax(name, args));
         }
+        println!("\nCreate a blank circuit file with the create request in litzsim serve --help.");
         println!("\nUse litzsim COMMAND --help for command details.");
     }
     true

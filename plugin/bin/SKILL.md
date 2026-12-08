@@ -11,6 +11,12 @@ description: "저장된 .litzsim 회로를 편집하고 시뮬레이션을 실�
 
 명령 목록은 동봉 CLI의 `--help`에서, 입력 형식과 예제는 각 명령의 `--help`에서 안내하는 방법으로 확인한다.
 
+빈 회로 파일은 `litzsim serve`의 표준 입력에 `{"op":"create","file":"circuit.litzsim"}`을 한 줄로 보내 만든다. 응답의 `revision`을 `apply`에 쓴다.
+
+회로를 만들거나 크게 고치기 전에 동봉 CLI의 `layout --help`에서 배치 규칙 8개를 읽는다. 전력이 여러 단을 지나면 입력부터 부하까지 왼쪽에서 오른쪽으로, 제어는 전력단 아래에 루프별로 왼쪽에서 오른쪽 한 줄로 배치한다. 전력부와 제어부 사이를 길게 가로지르는 게이트 신호와 센서 출력은 같은 이름의 네트 라벨 두 개로 잇는다.
+
+편집 뒤 `layout FILE --json`의 `quality` 또는 `apply`의 `layout.quality`를 읽는다. `issues`의 겹침 대상을 찾아 배치를 고치고, `labelCandidates`에서 교차가 많거나 긴 신호 배선을 찾아 라벨로 이을지 검토한 뒤 다시 계산해 확인한다.
+
 `parts`에서 전체 소자 종류를 찾고 `parts TYPE`에서 단자, 새 소자의 파라미터, 단위, 기록과 부호 규약을 확인한다. `inspect FILE --json`의 `pinNets`는 저장 네트이고 `resolvedPinNets`는 라벨을 합쳐 해석에 쓰는 네트다. 이상 변압기의 권선비와 점 단자는 `transformerConventions`에서 확인한다. 실패하면 `error`의 단자·소자 종류·파형 채널 후보 또는 `recordable`과 `alwaysRecorded`를 확인한다.
 
 노드 전압계의 연결별 기록은 `parts voltageProbe`의 `recordingCases`에서, 연결이 확인된 기록 오류의 채널 이름과 단위는 `alwaysRecordedChannel`에서 확인한다. 실제 실행의 채널 이름과 단위는 `run`의 `channels`를 읽는다. 전달함수는 `defaultParameters`의 수식으로 시작하거나, `parameters`의 `usedWhen`에 따라 분자와 분모 계수 쌍을 사용한다.

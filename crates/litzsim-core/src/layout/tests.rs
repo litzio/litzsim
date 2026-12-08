@@ -1011,6 +1011,17 @@ fn crossing_has_one_horizontal_jump_and_continuous_vertical_run_in_both_net_orde
         assert!(result.issues.is_empty(), "{:?}", result.issues);
         check_geometry(&document, &result);
         assert_eq!(result.jumps.len(), 1);
+        assert_eq!(result.quality.crossing_count, result.jumps.len());
+        assert_eq!(result.quality.bend_count, 0);
+        assert_eq!(result.quality.wire_length_grid, 14);
+        assert_eq!(result.quality.net_label_count, 0);
+        assert_eq!(result.quality.overlap_count, 0);
+        assert_eq!(result.quality.wire_through_symbol_count, 0);
+        let first = &result.quality.label_candidates[0];
+        assert_eq!(
+            (first.net_id, first.crossing_count, first.wire_length_grid),
+            (horizontal, 1, 8)
+        );
         let jump = &result.jumps[0];
         assert_eq!(jump.at, [0, 0]);
         assert_eq!(jump.horizontal_net_id, horizontal);
@@ -1019,6 +1030,25 @@ fn crossing_has_one_horizontal_jump_and_continuous_vertical_run_in_both_net_orde
             wire.net_id == vertical && wire.from == [0, -96] && wire.to == [0, 96]
         }));
         assert!(result.junctions.is_empty());
+
+        let mut labeled_fixture = fixture.clone();
+        for (id, y) in [("labelTop", -3), ("labelBottom", 1)] {
+            labeled_fixture["parts"][id] = json!({"type":"label","parameters":{"text":"Link"}});
+            labeled_fixture["layout"][id] = json!({"x":0,"y":y});
+        }
+        labeled_fixture["nets"][vertical] = json!(["top.n", "labelTop.p"]);
+        labeled_fixture["nets"]["labeledBottom"] = json!(["labelBottom.p", "bottom.p"]);
+        let doc = self::document(&labeled_fixture);
+        let labeled = layout(&doc);
+        check_geometry(&doc, &labeled);
+        assert!(labeled.issues.is_empty(), "{:?}", labeled.issues);
+        assert_eq!(labeled.quality.crossing_count, labeled.jumps.len());
+        assert_eq!(labeled.quality.crossing_count, 0);
+        assert_eq!(labeled.quality.net_label_count, 2);
+        // Both one-row connections detour one column to reach the flat
+        // face of the tag, giving two three-grid paths with two bends each.
+        assert_eq!(labeled.quality.wire_length_grid, 8 + 2 * 3);
+        assert_eq!(labeled.quality.bend_count, 4);
 
         fixture["nets"] = json!({"tree": ["left.ref", "right.ref", "top.n"]});
         let doc = self::document(&fixture);

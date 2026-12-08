@@ -334,6 +334,16 @@ fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
         (&["--help"][..], "Usage: litzsim [", "COMMAND --help"),
         (&["--help"], "Usage: litzsim [", "parts [TYPE]"),
         (
+            &["--help"],
+            "Usage: litzsim [",
+            "create request in litzsim serve --help",
+        ),
+        (
+            &["serve", "--help"],
+            "Usage: litzsim serve",
+            r#"{"op":"create","file":"circuit.litzsim"}"#,
+        ),
+        (
             &["parts", "--help"],
             "Usage: litzsim parts [TYPE]",
             "litzsim parts sine",
@@ -357,6 +367,11 @@ fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
             &["apply", "--help"],
             "Usage: litzsim apply ",
             "Add alphaBetaToDq or dqToAlphaBeta with theta in radians",
+        ),
+        (
+            &["layout", "--help"],
+            "Usage: litzsim layout FILE --json",
+            "게이트 신호와 센서 출력",
         ),
         (&["status", "--help"], "Usage: litzsim status ", "completed"),
         (&["run", "--help"], "Usage: litzsim run ", "waveFile"),
@@ -423,6 +438,13 @@ fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
         assert_ne!(
             applied["receipt"]["beforeRevision"],
             applied["receipt"]["afterRevision"]
+        );
+        let mut drawing = folder.run(&["layout", file, "--json"], true);
+        drawing.as_object_mut().unwrap().remove("ok");
+        assert_eq!(drawing, applied["layout"]);
+        assert_eq!(
+            drawing["quality"]["crossingCount"],
+            json!(drawing["jumps"].as_array().unwrap().len())
         );
     }
     // Transfer function coefficients are number arrays in the schema
