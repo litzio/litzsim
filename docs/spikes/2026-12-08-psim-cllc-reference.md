@@ -78,7 +78,7 @@
 | `Battery/CLLC_Battery` | 가능. 400 V 이상 직류원과 초깃값 400 V인 Co를 병렬로 두고 개루프 게이트를 사용한다. |
 | `Battery/PowerLoop` | 가능. 전류 지령 `P_TARGET/VBAT_DC`는 회로 변수로 계산한다. 센서·저역통과·PI 뒤의 위상 지연을 두 번째 레그의 각도에서 빼고 별도 사인·비교기·NOT을 연결한다. |
 | `Battery/PFM` | 가능. 1:1.35 변압기, 권수비에 따른 2차 탱크, 두 포화 램프와 전류 PI로 구성한다. `P_TARGET/VBAT_DC`는 고정 파라미터 식이다. |
-| `Battery/PFM-1to1` | **PR #463 병합 뒤 가능.** 활성 `Taper`에서 `fSpan/CurveDen(t)`을 계산하는 신호 나눗셈이 필요하다. 현재 도면의 고정 400 V에서는 분자가 0이라 이 경로만 상수 0으로 접을 수 있다. 전압 설정에 따라 바뀌는 원래 구조는 수식 블록이 필요하다. [PR #463](https://github.com/litzio/litzsim/pull/463) |
+| `Battery/PFM-1to1` | **수식 블록으로 가능.** main `f306cee`의 `mathFunction`에 `fSpan`과 `CurveDen(t)` 신호를 연결해 활성 `Taper`의 나눗셈을 표현한다. 현재 도면의 고정 400 V에서는 분자가 0이라 이 경로를 상수 0으로 접을 수 있다. 표의 이 회로는 구성만 검토했다. [PR #463](https://github.com/litzio/litzsim/pull/463) |
 | `Battery/EDF` | 구성 가능. `EDF_Gif`는 8차 단일 블록이므로 각 블록이 3차까지인 리츠심에서는 그대로 배치할 수 없다. 내보낸 계수에서 분모는 세 켤레근 쌍과 실근 둘, 분자는 두 켤레근 쌍과 실근 둘이다. 네 개의 실수 2차 분모 구간과 각 구간의 2차 이하 분자, 별도 이득으로 직렬 구성할 수 있다. |
 
 ## 재현과 범위
