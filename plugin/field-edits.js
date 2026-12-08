@@ -55,3 +55,23 @@ export function pruneVariableDraftsAfterEdit(drafts, variables, activeName) {
   }
   return pruneVariableDrafts(rebased, variables);
 }
+// Edits made during a merge lookup invalidate the submitted label draft.
+export function labelDraftSubmission() {
+  let version = 0;
+  return {
+    invalidate() { version += 1; },
+    async check(preview, warningVisible) {
+      const submitted = version;
+      const result = (await preview) ?? {};
+      if (version !== submitted || (result.merges && !warningVisible)) return null;
+      return result;
+    },
+  };
+}
+
+export function labelSubmitKey(event) {
+  if (event.key !== "Enter") return;
+  if (!event.repeat && event.target.type !== "checkbox") return;
+  event.preventDefault();
+  if (!event.repeat) event.currentTarget.requestSubmit();
+}

@@ -1,3 +1,4 @@
+use super::connections::{label_name, read_text};
 use super::variables::{COEFFICIENT_KEYS, EXPRESSION, References, parameter_path, variable_path};
 use super::{
     Circuit, Document, Error, IntegrationMethod, Mirror, Part, Placement, RecordQuantity, Sum,
@@ -46,6 +47,11 @@ pub enum Operation {
         /// powers of s and together replace expression. Numeric lists also accept text
         /// separated by spaces or commas. initialState takes numbers only, or null to clear.
         value: Value,
+    },
+    /// Change the text of all network labels with the same name as id.
+    RenameLabelGroup {
+        id: String,
+        text: String,
     },
     /// Create or replace a variable with a number or expression.
     SetVariable {
@@ -209,6 +215,7 @@ pub fn operation_schema() -> Value {
             {"op":"setParameter", "id":"TF1", "key":"expression", "value":"f_c/(s+f_c)"},
         ],
         [{"op":"removeVariable", "name":"unused"}],
+        [{"op":"renameLabelGroup", "id":"LABEL1", "text":"Gate"}],
         [Operation::SetParameter {
             id: "C1".into(),
             key: "capacitance_F".into(),
@@ -794,6 +801,18 @@ impl Circuit {
                     };
                 position.normalize_orientation();
             }
+            Operation::RenameLabelGroup { id, text } => {
+                let source = label_name(self.label_text(id)?);
+                let value = Value::from(text.as_str());
+                read_text(id, Some(&value))?;
+                for part in self.parts.values_mut().filter(|part| part.kind == "label") {
+                    let label = part.parameters.get_mut("text").expect("validated label");
+                    if label_name(label.as_str().expect("validated label")) == source {
+                        *label = value.clone();
+                    }
+                }
+                self.connections().validate(self)?;
+            }
             Operation::SetParameter { id, key, value } => {
                 let part = self.require_part(id)?;
                 if key == "sampleClock" && part.supports_sample_clock() {
@@ -817,7 +836,7 @@ impl Circuit {
                 }
                 let is_label = part.kind == "label";
                 let value = if is_label {
-                    super::connections::read_text(id, Some(value))?;
+                    read_text(id, Some(value))?;
                     value.clone()
                 } else if part.kind == "sum" {
                     let mut parameters = part.parameters.clone();

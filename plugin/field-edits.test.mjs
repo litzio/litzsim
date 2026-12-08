@@ -1,8 +1,43 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { keepNumberDraft, partFieldOwner, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
+import { keepNumberDraft, labelDraftSubmission, labelSubmitKey, partFieldOwner, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
 import { clockParameterOps, pruneVariableDrafts, renameOps, updateVariableDraft } from "./rules.js";
 import { apply, call, root } from "./fixtures.mjs";
+
+test("editing a label draft abandons the submission waiting for its merge lookup", async () => {
+  const draft = labelDraftSubmission();
+  const lookup = Promise.withResolvers();
+  const oldSubmission = draft.check(lookup.promise, false);
+  draft.invalidate();
+  const newSubmission = draft.check(lookup.promise, false);
+  lookup.resolve({ merges: false });
+  assert.equal(await oldSubmission, null);
+  assert.deepEqual(await newSubmission, { merges: false });
+});
+
+test("label merge requires a visible warning and repeated Enter never submits", async () => {
+  const draft = labelDraftSubmission();
+  const lookup = Promise.resolve({ merges: true });
+  assert.equal(await draft.check(lookup, false), null);
+  assert.deepEqual(await draft.check(lookup, true), { merges: true });
+
+  for (const type of ["text", "checkbox", "submit"]) {
+    let prevented = false;
+    let submitted = false;
+    const event = {
+      key: "Enter", repeat: true, target: { type },
+      preventDefault: () => { prevented = true; },
+      currentTarget: { requestSubmit: () => { submitted = true; } },
+    };
+    labelSubmitKey(event);
+    assert.equal(prevented, true, type);
+    assert.equal(submitted, false, type);
+    prevented = false;
+    labelSubmitKey({ ...event, repeat: false });
+    assert.equal(prevented, type === "checkbox", type);
+    assert.equal(submitted, type === "checkbox", type);
+  }
+});
 
 test("number drafts follow a forward edit while typing and expire when undo changes the confirmed value", () => {
   const before = { owner: "S", value: 229.81, restoreVersion: 0 };

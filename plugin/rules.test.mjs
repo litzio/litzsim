@@ -278,6 +278,52 @@ test("paste waits for an in-progress copy before using older system text", async
   assert.deepEqual(edits, [resistor]);
 });
 
+test("label rename checks the destination and can apply a whole name group in one undo", async () => {
+  const opened = await call("inspect", { file: `${root}examples/control-signals-labels.litzsim` });
+  const setText = (id, value) => ({ op: "setParameter", id, key: "text", value });
+  const sheet = await apply(opened, [
+    { op: "add", type: "label", grid: [12, -3] },
+    { op: "add", type: "label", grid: [18, -3] },
+    setText("LABEL1", " sTEp "), setText("LABEL2", "Return"),
+  ]);
+  assert.equal(sheet.layout.labelCounts.STEP_FROM, 3);
+  const merges = async text => (await call("labelRenameMerges", {
+    document: sheet.document, partId: "STEP_FROM", text,
+  })).merges;
+  assert.equal(await merges(" stEP "), false);
+  assert.equal(await merges(" RETurN "), true);
+  assert.equal(await merges("Other"), false);
+
+  const single = await apply(sheet, [setText("STEP_FROM", "Other")]);
+  assert.equal(single.document.parts.STEP_TO.parameters.text, "STEP");
+  assert.equal(single.layout.labelCounts.STEP_FROM, 1);
+  const changed = await call("apply", {
+    document: sheet.document, expectedRevision: sheet.revision,
+    ops: [{ op: "renameLabelGroup", id: "STEP_FROM", text: "Other" }],
+  });
+  assert.deepEqual(changed.receipt.modified, ["LABEL1", "STEP_FROM", "STEP_TO"]);
+  assert.equal(changed.layout.labelCounts.STEP_FROM, 3);
+  const restored = await call("undo", {
+    document: changed.document, expectedAfter: changed.receipt.afterRevision,
+    expectedBefore: sheet.revision, previous: sheet.document,
+  });
+  assert.deepEqual(restored.document, sheet.document);
+});
+
+test("reapplying an identical label group name keeps the core revision and receipt empty", async () => {
+  const opened = await call("inspect", { file: `${root}examples/control-signals-labels.litzsim` });
+  const rename = { op: "renameLabelGroup", id: "STEP_FROM", text: "Step" };
+  const changed = await apply(opened, [rename]);
+  assert.notEqual(changed.revision, opened.revision);
+  const same = await call("apply", {
+    document: changed.document, expectedRevision: changed.revision, ops: [rename],
+  });
+  assert.equal(same.receipt.beforeRevision, changed.revision);
+  assert.equal(same.receipt.afterRevision, changed.revision);
+  assert.deepEqual(same.receipt.modified, []);
+  assert.deepEqual(same.document, changed.document);
+});
+
 test("library labels retain separate drawn segments and classify a remote probe as signal", async () => {
   const opened = await call("inspect", { file: `${root}examples/control-signals-labels.litzsim` });
   const sheet = await apply(opened, []);
