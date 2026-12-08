@@ -5,7 +5,6 @@ import { activeRun, RUN_COMPLETE_MS, runDisplay } from "./run-progress.js";
 const size = "calc(4 * var(--size-control))";
 const accent = "var(--id-color-accent)";
 const textColor = "var(--id-color-text)";
-const percentage = value => `${100 * value}%`;
 
 export function useRunDisplay(run, stopPending) {
   const [, tick] = React.useState(0);
@@ -27,35 +26,36 @@ export function useRunDisplay(run, stopPending) {
 }
 
 function surface(display) {
-  const fill = display.fill;
   return {
     position: "relative", overflow: "hidden", inlineSize: size, flex: "none",
     fontVariantNumeric: "tabular-nums", opacity: 1,
     ...(display.visible && {
       color: textColor, borderColor: accent, backgroundColor: "var(--id-color-surface)",
-      backgroundImage: fill === undefined ? "none"
-        : `linear-gradient(to right, var(--id-color-surface-selected) ${percentage(fill)}, transparent 0)`,
     }),
   };
 }
 
-function Fill({ display }) {
-  if (!display.visible) return null;
-  return <span aria-hidden="true" style={{
-    position: "absolute", inset: "auto 0 0",
-    blockSize: "var(--space-1)", overflow: "hidden", background: "var(--id-color-surface-muted)",
-  }}>
-    <span className={display.fill === undefined ? "litzsim-run-waiting" : undefined} style={{
-      display: "block", blockSize: "100%", background: accent,
-      transform: display.fill === undefined ? undefined : `scaleX(${display.fill})`,
-      transformOrigin: "left", transition: "transform var(--duration-normal) var(--ease-motion)",
-    }} />
-  </span>;
+function RunLabel({ display, label }) {
+  const waiting = display.fill === undefined;
+  // Clip the face and its copy of the label together without moving the text.
+  return <>
+    <span>{label}</span>
+    {display.visible && <span aria-hidden="true" data-run-fill=""
+      className={waiting ? "litzsim-run-waiting" : undefined}
+      style={{
+        position: "absolute", inset: 0, display: "grid", placeItems: "center",
+        pointerEvents: "none", whiteSpace: "nowrap", backgroundColor: accent,
+        color: "var(--id-color-text-on-accent)",
+        clipPath: `inset(0 ${waiting ? 75 : 100 * (1 - display.fill)}% 0 0)`,
+      }}>
+      <span>{label}</span>
+    </span>}
+  </>;
 }
 
 export function RunButton({ ui, display, ...props }) {
   return <ui.Button variant="default" {...props} style={surface(display)}>
-    {display.button}<Fill display={display} />
+    <RunLabel display={display} label={display.button} />
   </ui.Button>;
 }
 
@@ -68,15 +68,14 @@ export function RunStatus({ ui, run, display, waveform = false }) {
       ? <span aria-hidden="true" style={{ ...surface(display), display: "inline-grid", placeItems: "center",
         minHeight: "var(--size-control)", fontSize: "var(--font-size-sm)",
         border: "var(--border-width) solid var(--id-color-accent)", borderRadius: "var(--id-radius-md)" }}>
-        {display.finish ?? display.wave}<Fill display={display} />
+        <RunLabel display={display} label={display.finish ?? display.wave} />
       </span>
       : display.finish && <span aria-hidden="true"><ui.Status tone={tone} label={display.finish} /></span>}
     <style>{`
       .litzsim-run-waiting {
-        width: 25%;
         animation: litzsim-run-sweep calc(4 * var(--duration-normal)) var(--ease-motion) infinite alternate;
       }
-      @keyframes litzsim-run-sweep { to { transform: translateX(300%); } }
+      @keyframes litzsim-run-sweep { to { clip-path: inset(0 0 0 75%); } }
       @media (prefers-reduced-motion: reduce) { .litzsim-run-waiting { animation: none; } }
     `}</style>
   </>;
