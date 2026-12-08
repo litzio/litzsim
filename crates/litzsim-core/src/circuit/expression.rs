@@ -138,7 +138,8 @@ enum Node<'a> {
     Number {
         value: f64,
         literal: &'a str,
-        unit: &'a str,
+        suffix_start: usize,
+        unit_start: usize,
     },
     Pi,
     Name(&'a str),
@@ -176,13 +177,20 @@ impl<'a> Expression<'a> {
 
     pub fn validate_units(&self, is_defined: impl Fn(&str) -> bool) -> Result<(), Problem> {
         for node in &self.0 {
-            if let Node::Number { literal, unit, .. } = *node
-                && !unit.is_empty()
-                && is_defined(unit)
+            if let Node::Number {
+                literal,
+                suffix_start,
+                unit_start,
+                ..
+            } = *node
+                && unit_start < literal.len()
+                && let Some(start) = [suffix_start, unit_start]
+                    .into_iter()
+                    .find(|&start| is_defined(&literal[start..]))
             {
-                let number = &literal[..literal.len() - unit.len()];
+                let (number, name) = literal.split_at(start);
                 return Err(Problem::syntax(format!(
-                    "Ambiguous unit in '{literal}': '{unit}' is a defined variable. Write '{number}*{unit}' for multiplication."
+                    "Ambiguous unit in '{literal}': '{name}' is a defined variable. Write '{number}*{name}' for multiplication."
                 )));
             }
         }
@@ -494,7 +502,8 @@ impl<'a> Parser<'a> {
         Ok(Node::Number {
             value,
             literal: &self.text[start..self.position],
-            unit,
+            suffix_start: end - start,
+            unit_start: unit_start - start,
         })
     }
 }
