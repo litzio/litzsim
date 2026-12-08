@@ -67,6 +67,8 @@ def run_cli(command, work, log):
         try:
             status = child.wait(timeout=30)
         except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
             raise RuntimeError(f"PID {child.pid} did not exit in 30 s. See {log}.") from None
         seconds = perf_counter() - start
     if status:
