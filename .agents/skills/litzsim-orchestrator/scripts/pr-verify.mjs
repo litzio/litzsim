@@ -43,7 +43,20 @@ export function nodeTestSummary(output) {
   return null;
 }
 
-function step(label, command, args, options) {
+export function nodeTestFailures(output) {
+  const failures = output.matchAll(/^([ \t]*)not ok \d+ - (.+)\r?\n\1  ---\r?\n([\s\S]*?)^\1  \.\.\.$/gm);
+  return Array.from(failures, ([, indent, name, diagnostic]) => {
+    const lines = diagnostic.split(/\r?\n/);
+    const field = `${indent}  error: `;
+    const error = lines.findIndex(line => line.startsWith(field));
+    if (error === -1) return name;
+    const value = lines[error].slice(field.length);
+    const firstLine = value === '|-' || value === '|' ? lines[error + 1]?.trim() : value;
+    return firstLine ? `${name}: ${firstLine}` : name;
+  });
+}
+
+function step(label, command, args, options, failureDetails) {
   const started = Date.now();
   console.error(`== ${label}`);
   const result = spawnSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...options });
@@ -51,6 +64,9 @@ function step(label, command, args, options) {
   const output = `${result.stdout ?? ''}${result.stderr ?? ''}`;
   if (result.error || result.status !== 0) {
     console.error(output.split('\n').slice(-60).join('\n'));
+    for (const detail of failureDetails?.(result.stdout ?? '') ?? []) {
+      console.log(`FAIL ${detail}`);
+    }
     throw new Error(`${label} failed${result.error ? `: ${result.error.message}` : ` (exit ${result.status})`}`);
   }
   console.error(`   ${seconds.toFixed(1)} s`);
@@ -115,7 +131,8 @@ async function main() {
           .map(entry => path.join('plugin', entry.name))
           .sort();
         if (files.length) {
-          const plugin = step('plugin tests', process.execPath, ['--test', '--test-reporter=tap', ...files], { cwd: dir });
+          const plugin = step('plugin tests', process.execPath, ['--test', '--test-reporter=tap', ...files],
+            { cwd: dir }, nodeTestFailures);
           const result = nodeTestSummary(plugin.output);
           if (!result) {
             console.error(plugin.output.split('\n').slice(-30).join('\n'));
@@ -150,5 +167,5 @@ async function main() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  try { await main(); } catch (error) { console.error(`FAILED: ${error.message}`); process.exit(1); }
+  try { await main(); } catch (error) { console.error(`FAILED: ${error.message}`); process.exitCode = 1; }
 }

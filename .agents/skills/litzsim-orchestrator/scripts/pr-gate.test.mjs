@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as gate from './pr-gate.mjs';
-import { cargoSummary, ctestSummary, nodeTestSummary } from './pr-verify.mjs';
+import { cargoSummary, ctestSummary, nodeTestFailures, nodeTestSummary } from './pr-verify.mjs';
 
 const head = 'a'.repeat(40);
 const main = 'b'.repeat(40);
@@ -59,6 +59,31 @@ test('requires a complete, nonempty and fully passing Node TAP summary', () => {
   for (const count of ['fail', 'cancelled', 'skipped']) {
     assert.equal(nodeTestSummary(output.replace(`# ${count} 0`, `# ${count} 1`)), null);
   }
+});
+
+test('extracts Node TAP failure names and first error lines before the output tail', () => {
+  const output = [
+    'TAP version 13',
+    'not ok 1 - circuit validation',
+    '  ---',
+    "  error: 'unexpected circuit version'",
+    '  stack: |-',
+    '    TestContext.<anonymous>',
+    '  ...',
+    '    not ok 1 - layout response',
+    '      ---',
+    '      error: |-',
+    '        invalid layout',
+    '        missing terminal',
+    '      ...',
+    ...Array.from({ length: 65 }, (_, i) => `ok ${i + 2} - passing test`),
+    '# fail 2',
+  ].join('\r\n');
+  assert.deepEqual(nodeTestFailures(output), [
+    "circuit validation: 'unexpected circuit version'",
+    'layout response: invalid layout',
+  ]);
+  assert.deepEqual(nodeTestFailures(output.split('\r\n').slice(-60).join('\r\n')), []);
 });
 
 test('parses the CTest summary', () => {
