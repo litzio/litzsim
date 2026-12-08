@@ -97,23 +97,81 @@ function NumberField({ ui, owner, fieldOwner = owner, restoreVersion, name, text
       }
     });
   }
-  return <label style={styles.field}>
-    <span>{text}{unit && ` (${unit})`}</span>
-    <ui.Input ref={input} value={draft} disabled={disabled} aria-invalid={!!error} data-parameter={name}
-      data-circuit-draft={draft !== shown || undefined}
-      placeholder={placeholder} onChange={event => { setDraft({ text: event.target.value }); setProblem(null); fieldCommit.clear(); }} onBlur={commit}
-      onKeyDown={event => {
-        if (event.key === "Enter") { event.preventDefault(); commit(); }
-        if (event.key === "Escape") { setDraft(null); setProblem(null); fieldCommit.clear(); }
-      }} />
-    {typeof next === "string" && Number.isFinite(evaluated) && <span style={formulaMuted}>
-      계산 결과 {formatSI(evaluated)}{unit && ` ${unit}`}
-      {formulaRms && ` · RMS ${formatSI(sineRmsFromPeak(evaluated))} V`}</span>}
-    {error && <FormulaProblem message={error} />}
-  </label>;
+  const { layout, fill } = React.useContext(ValueLayout);
+  const fieldStyle = useFieldStyle();
+  const hint = React.useRef(null);
+  const [hintWidth, setHintWidth] = React.useState(0);
+  const result = typeof next === "string" && Number.isFinite(evaluated) ? formatSI(evaluated) : null;
+  const resultText = result && `계산 결과 ${result}${unit ? ` ${unit}` : ""}${formulaRms ? ` · RMS ${formatSI(sineRmsFromPeak(evaluated))} V` : ""}`;
+  // In a row the result shows only when it differs from what was typed, inside the field's right end.
+  const inlineResult = layout !== "stack" && result && result !== draft.trim().replace(/\s+/g, "")
+    ? `= ${result}${formulaRms ? ` · RMS ${formatSI(sineRmsFromPeak(evaluated))}` : ""}` : null;
+  React.useLayoutEffect(() => setHintWidth(hint.current?.offsetWidth ?? 0), [inlineResult]);
+  const field = <ui.Input ref={input} value={draft} disabled={disabled} aria-invalid={!!error} data-parameter={name}
+    data-circuit-draft={draft !== shown || undefined} title={layout !== "stack" && resultText || undefined}
+    size={layout === "stack" ? undefined : 1}
+    style={layout === "stack" ? undefined : { ...fieldStyle, width: "100%", minWidth: fill ? 0 : "8rem",
+      paddingInlineEnd: inlineResult ? `calc(${hintWidth}px + var(--space-3))` : undefined }}
+    placeholder={placeholder} onChange={event => { setDraft({ text: event.target.value }); setProblem(null); fieldCommit.clear(); }} onBlur={commit}
+    onKeyDown={event => {
+      if (event.key === "Enter") { event.preventDefault(); commit(); }
+      if (event.key === "Escape") { setDraft(null); setProblem(null); fieldCommit.clear(); }
+    }} />;
+  return <FieldFrame text={<>{text}{unit && ` (${unit})`}</>} below={[
+    layout === "stack" && resultText && <span key="result" style={formulaMuted}>{resultText}</span>,
+    error && <FormulaProblem key="error" message={error} />,
+  ]}>
+    {field}
+    {inlineResult && <span ref={hint} style={rowStyles.hint} aria-hidden="true">{inlineResult}</span>}
+  </FieldFrame>;
 }
 
 const formulaMuted = { color: "var(--id-color-text-muted)", fontSize: "var(--font-size-xs)", overflowWrap: "anywhere" };
+
+// Mockup only (#477, second round): "stack" puts each name above its field (the panel today).
+// "row" puts the name left and the field right on one line; "row-compact" also lowers the controls.
+const ValueLayout = React.createContext({ layout: "stack", fill: false });
+
+const rowStyles = {
+  // fill: the panel stretches the field column; otherwise both columns fit their content.
+  grid: fill => ({ display: "grid", gridTemplateColumns: fill ? "minmax(0, auto) minmax(7rem, 1fr)" : "max-content minmax(8rem, max-content)",
+    columnGap: "var(--space-2)", rowGap: "var(--space-1)", alignItems: "center", fontSize: "var(--font-size-sm)" }),
+  row: { display: "grid", gridColumn: "1 / -1", gridTemplateColumns: "subgrid", alignItems: "center", rowGap: "var(--space-1)" },
+  name: fill => fill ? { minWidth: 0, overflowWrap: "anywhere" } : { whiteSpace: "nowrap" },
+  control: { position: "relative", display: "block", minWidth: 0 },
+  // Contributes no width, so a long message wraps inside the field column instead of widening it.
+  below: { gridColumn: 2, width: 0, minWidth: "100%" },
+  hint: { position: "absolute", insetInlineEnd: "var(--space-2)", top: "50%", transform: "translateY(-50%)", pointerEvents: "none",
+    color: "var(--id-color-text-muted)", fontSize: "var(--font-size-xs)", whiteSpace: "nowrap" },
+};
+
+/** One value: name above the field (stack) or name left and field right (row). */
+function FieldFrame({ text, children, below }) {
+  const { layout, fill } = React.useContext(ValueLayout);
+  if (layout === "stack") return <label style={styles.field}><span>{text}</span>{children}{below}</label>;
+  const notes = React.Children.toArray(below);
+  return <label style={rowStyles.row}>
+    <span style={rowStyles.name(fill)}>{text}</span>
+    <span style={rowStyles.control}>{children}</span>
+    {notes.length > 0 && <span style={rowStyles.below}>{notes}</span>}
+  </label>;
+}
+
+/** ui.Select keeps its label above the control; in a row the name moves to the left column. */
+function ValueSelect({ ui, label, ...props }) {
+  const { layout, fill } = React.useContext(ValueLayout);
+  if (layout === "stack") return <ui.Select label={label} {...props} />;
+  return <div style={rowStyles.row}>
+    <span style={rowStyles.name(fill)} aria-hidden="true">{label}</span>
+    <ui.Select label={label} hideLabel {...props} />
+  </div>;
+}
+
+/** ui.Input has only one height. The lower mockup passes the compact control token through style. */
+function useFieldStyle() {
+  const { layout } = React.useContext(ValueLayout);
+  return layout === "row-compact" ? { height: "var(--size-control-compact)" } : undefined;
+}
 
 function FormulaProblem({ message }) {
   return <span role="alert" style={{ ...formulaMuted, color: "var(--id-color-danger)" }}>{message}</span>;
@@ -163,6 +221,7 @@ function ClockProperties({ ui, property, id, fieldOwner, restoreVersion, disable
   const timing = clockTiming(mode);
   const positions = samplingPositions(property);
   const commit = value => edit(clockParameterOps(id, key, value));
+  const { layout } = React.useContext(ValueLayout);
   const clockField = (name, text, unit) => <NumberField key={name} ui={ui} owner={id} fieldOwner={fieldOwner}
     restoreVersion={restoreVersion} name={name}
     text={text} unit={unit} value={clock[name]} disabled={disabled} format={unit ? formatSI : String}
@@ -171,11 +230,11 @@ function ClockProperties({ ui, property, id, fieldOwner, restoreVersion, disable
       return { ...current, [name]: value };
     }))} />;
   return <>
-    <ui.Select label={key === "soc" ? "샘플링 시점" : "갱신 시점"} value={timing} options={clockOptions(property)}
+    <ValueSelect ui={ui} label={key === "soc" ? "샘플링 시점" : "갱신 시점"} value={timing} options={clockOptions(property)}
       disabled={disabled} onValueChange={next => {
         if (next !== timing) commit(current => initialClock(next, current, clockReferences(property, next)));
       }} />
-    {!clock && inherited && <span style={{ ...styles.field, color: inherited.state === "conflict"
+    {!clock && inherited && <span style={{ ...styles.field, ...(layout === "stack" ? null : rowStyles.below), color: inherited.state === "conflict"
       ? "var(--id-color-warning)" : "var(--id-color-text-muted)" }}>
       {inheritedClockText(inherited)}
     </span>}
@@ -183,10 +242,10 @@ function ClockProperties({ ui, property, id, fieldOwner, restoreVersion, disable
       {clockField("frequency_Hz", "주파수", "Hz")}
       {clockField("phase_deg", "위상 (°)")}
     </>}
-    {clock?.pwm && <ui.Select label={clockReferenceLabel(mode)} value={clock.pwm} disabled={disabled}
+    {clock?.pwm && <ValueSelect ui={ui} label={clockReferenceLabel(mode)} value={clock.pwm} disabled={disabled}
       options={clockReferences(property, mode).map(id => ({ value: id, label: id }))}
       onValueChange={pwm => commit(current => ({ ...current, pwm }))} />}
-    {timing === "pwm" && positions.length > 1 && <ui.Select label="샘플링 위치" value={mode} options={positions}
+    {timing === "pwm" && positions.length > 1 && <ValueSelect ui={ui} label="샘플링 위치" value={mode} options={positions}
       disabled={disabled} onValueChange={next => {
         if (next !== mode) commit(current => initialClock(next, current, clockReferences(property, next)));
       }} />}
@@ -211,19 +270,18 @@ function SumProperties({ ui, id, parameters, disabled, commit }) {
     });
   }
   const errorStyle = { color: "var(--id-color-danger)", fontSize: "var(--font-size-xs)" };
+  const fieldStyle = useFieldStyle();
   return <>
-    <label style={styles.field}>
-      <span>입력 부호</span>
-      <ui.Input data-parameter="inputs" value={draft} disabled={disabled} aria-invalid={!!inputError}
+    <FieldFrame text="입력 부호" below={inputError && <span role="alert" style={errorStyle}>{inputError}</span>}>
+      <ui.Input data-parameter="inputs" value={draft} disabled={disabled} aria-invalid={!!inputError} style={fieldStyle}
         data-circuit-draft={draft !== inputs || undefined}
         onChange={event => { setDraft(event.target.value); setInputError(null); fieldCommit.clear(); }}
         onBlur={commitInputs} onKeyDown={event => {
           if (event.key === "Enter") { event.preventDefault(); commitInputs(); }
           if (event.key === "Escape") { setDraft(inputs); setInputError(null); fieldCommit.clear(); }
         }} />
-      {inputError && <span role="alert" style={errorStyle}>{inputError}</span>}
-    </label>
-    <ui.Select label="모양" value={iconShape} disabled={disabled} options={[
+    </FieldFrame>
+    <ValueSelect ui={ui} label="모양" value={iconShape} disabled={disabled} options={[
       { value: "round", label: "원형" },
       { value: "rectangular", label: "사각형" },
     ]} onValueChange={async value => setShapeError(await commit(id, "iconShape", value))} />
@@ -250,21 +308,22 @@ function ArrayField({ ui, id, name, value, disabled, commit }) {
     });
   }
   const [text] = PARAMETERS[name] ?? [name];
-  return <label style={styles.field}>
-    <span>{text}</span>
-    <ui.Input data-parameter={name} value={draft} disabled={disabled} aria-invalid={!!problem}
+  const fieldStyle = useFieldStyle();
+  return <FieldFrame text={text} below={[
+    problem && <span key="problem" role="alert" style={{ color: "var(--id-color-danger)", fontSize: "var(--font-size-xs)" }}>{problem}</span>,
+    notice && <span key="notice" role="status" style={{ color: "var(--id-color-text-muted)", fontSize: "var(--font-size-xs)" }}>{notice}</span>,
+  ]}>
+    <ui.Input data-parameter={name} value={draft} disabled={disabled} aria-invalid={!!problem} style={fieldStyle}
       data-circuit-draft={draft !== shown || undefined}
       onChange={event => { setDraft(event.target.value); setProblem(null); fieldCommit.clear(); }}
       onBlur={commitDraft} onKeyDown={event => {
         if (event.key === "Enter") { event.preventDefault(); commitDraft(); }
         if (event.key === "Escape") { setDraft(shown); setProblem(null); fieldCommit.clear(); }
       }} />
-    {problem && <span role="alert" style={{ color: "var(--id-color-danger)", fontSize: "var(--font-size-xs)" }}>{problem}</span>}
-    {notice && <span role="status" style={{ color: "var(--id-color-text-muted)", fontSize: "var(--font-size-xs)" }}>{notice}</span>}
-  </label>;
+  </FieldFrame>;
 }
 
-export function Properties({ ui, sheet, selectedId, history, restoreVersion, selectionSummary, busy, selectPart, edit, rename, editLabelText, editSumParameter, editArrayParameter, editDraft, openTransferEdit, adapter, onHide, valuesFirst = false, inDialog = false }) {
+export function Properties({ ui, sheet, selectedId, history, restoreVersion, selectionSummary, busy, selectPart, edit, rename, editLabelText, editSumParameter, editArrayParameter, editDraft, openTransferEdit, adapter, onHide, valuesFirst = false, inDialog = false, valueLayout = "stack" }) {
   const context = { adapter, document: sheet.document, revision: sheet.revision };
   const hideLabel = `속성 패널 숨기기 (${PANEL_SHORTCUTS.properties})`;
   const head = title => inDialog ? null : <div style={styles.panelHead}>
@@ -343,7 +402,7 @@ export function Properties({ ui, sheet, selectedId, history, restoreVersion, sel
     </div>;
   const values = <PartValueFields ui={ui} sheet={sheet} id={selectedId} history={history} restoreVersion={restoreVersion}
     busy={busy} edit={edit} editDraft={editDraft} editSumParameter={editSumParameter} editArrayParameter={editArrayParameter}
-    adapter={adapter} />;
+    adapter={adapter} layout={valueLayout} fill />;
   return <>
     {head(partLabel(part.type))}
     {transfer && <TransferFunctionSummary ui={ui} display={sheet.layout.transferFunctions[selectedId]} disabled={busy}
@@ -382,7 +441,8 @@ export function Properties({ ui, sheet, selectedId, history, restoreVersion, sel
 
 /** The value fields of one part: the panel, the popover mockup and the dialog mockup share them.
  * Each field applies through the same core edit as the panel. */
-export function PartValueFields({ ui, sheet, id: selectedId, history, restoreVersion, busy, edit, editDraft, editSumParameter, editArrayParameter, adapter }) {
+export function PartValueFields({ ui, sheet, id: selectedId, history, restoreVersion, busy, edit, editDraft, editSumParameter, editArrayParameter, adapter,
+  layout = "stack", fill = false, heading = true }) {
   const part = sheet.document.parts[selectedId];
   const context = { adapter, document: sheet.document, revision: sheet.revision };
   const symbol = sheet.layout.symbols.find(symbol => symbol.id === selectedId);
@@ -405,9 +465,10 @@ export function PartValueFields({ ui, sheet, id: selectedId, history, restoreVer
     toParameter={value => sinePeakFromInput(value, isRms)}
     invalidMessage="0 이상의 유한한 전압을 입력하세요."
     onCommit={(_, next) => next === peak ? undefined : setParameter("amplitude_V", next)} />;
-  return <>
-    {part.type !== "label" && !transfer && parameters.length + arrays.length > 0 && <div style={styles.group} data-value-fields="">
-      <h4 style={{ margin: 0 }}>값</h4>
+  const valued = part.type !== "label" && !transfer && parameters.length + arrays.length > 0;
+  const clockFields = clock && <ClockProperties key={fieldOwner} ui={ui} property={clock} id={selectedId} fieldOwner={fieldOwner}
+    restoreVersion={restoreVersion} disabled={busy} edit={edit} editDraft={editDraft} />;
+  const valueFields = valued && <>
       {arrays.map(arrayField)}
       {part.type === "sum" ? <SumProperties key={fieldOwner} ui={ui} id={selectedId}
         parameters={part.parameters} disabled={busy} commit={editSumParameter} />
@@ -417,10 +478,10 @@ export function PartValueFields({ ui, sheet, id: selectedId, history, restoreVer
             {typeof value === "number" && sineAmplitudeField(true, value)}
           </React.Fragment>
           : name === "waveform" && part.type === "carrier"
-          ? <ui.Select key={name} label={PARAMETERS.waveform[0]} value={String(value)} disabled={busy}
+          ? <ValueSelect ui={ui} key={name} label={PARAMETERS.waveform[0]} value={String(value)} disabled={busy}
             options={[{ value: "0", label: "삼각파" }, { value: "1", label: "상승 톱니파" }]}
             onValueChange={next => edit([{ op: "setParameter", id: selectedId, key: name, value: Number(next) }])} />
-          : choices[name] ? <ui.Select key={name} label={CHOICES[name]?.[0] ?? name} value={value} disabled={busy}
+          : choices[name] ? <ValueSelect ui={ui} key={name} label={CHOICES[name]?.[0] ?? name} value={value} disabled={busy}
             options={choices[name].map(option => ({ value: option, label: CHOICES[name]?.[1][option] ?? option }))}
             onValueChange={next => {
               if (next !== value) edit([{ op: "setParameter", id: selectedId, key: name, value: next }]);
@@ -430,10 +491,25 @@ export function PartValueFields({ ui, sheet, id: selectedId, history, restoreVer
         disabled={busy} context={context} resolved={resolved[name]} onCommit={setParameter}
         textExpression={part.type === "mathFunction" && name === "expression"}
         invalidMessage={name === "expression" ? "수식을 입력하세요." : undefined} />)}
+    </>;
+  if (layout !== "stack") return (valued || clock) && <ValueLayout.Provider value={{ layout, fill }}>
+    <div style={styles.group}>
+      {heading && <h4 style={{ margin: 0 }}>값</h4>}
+      {/* Mockup only: ui.Select has no compact size, so the lower mockup lowers the native select here. */}
+      {layout === "row-compact" && <style>{"[data-value-layout='row-compact'] select { height: var(--size-control-compact); }"}</style>}
+      <div style={rowStyles.grid(fill)} data-value-fields="" data-value-layout={layout}>
+        {valueFields}
+        {clockFields}
+      </div>
+    </div>
+  </ValueLayout.Provider>;
+  return <>
+    {valued && <div style={styles.group} data-value-fields="">
+      <h4 style={{ margin: 0 }}>값</h4>
+      {valueFields}
     </div>}
     {clock && <div style={styles.group} data-value-fields="">
-      <ClockProperties key={fieldOwner} ui={ui} property={clock} id={selectedId} fieldOwner={fieldOwner}
-        restoreVersion={restoreVersion} disabled={busy} edit={edit} editDraft={editDraft} />
+      {clockFields}
     </div>}
   </>;
 }

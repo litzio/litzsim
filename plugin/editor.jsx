@@ -199,7 +199,13 @@ const MOCKUPS = [
   { value: "a", label: "가 · 초점 이동" },
   { value: "b", label: "나 · 소자 옆 팝오버" },
   { value: "c", label: "다 · 대화상자" },
+  { value: "b2", label: "나-2 · 줄 배치" },
+  { value: "b2-nohead", label: "나-2 · 머리 없음" },
+  { value: "b3", label: "나-3 · 낮은 칸" },
+  { value: "panel-dense", label: "패널 · 줄 배치" },
 ];
+/** Mockups whose drawing behaves as today; they only change the panel. */
+const panelMockup = mockup => mockup.startsWith("current") || mockup === "panel-dense";
 
 /** Focuses the first value control under `root` with its text selected. */
 function focusFirstValue(root) {
@@ -243,6 +249,52 @@ function PartValuePopover({ ui, anchor, sheet, id, inputCommits, fieldProps, onA
         <ui.Button type="button" size="sm" onClick={() => onCancel("button")}>취소</ui.Button>
         <ui.Button type="button" size="sm" variant="default" onClick={apply}>적용</ui.Button>
       </div>
+    </form>
+  </ui.Popover>;
+}
+
+/** Mockup 나-2/나-3 (#477, second round): one row per value, no buttons. Enter applies and closes,
+ * Esc undoes and closes, and a click outside applies what is typed and closes unless a field refuses it. */
+function DensePartPopover({ ui, anchor, sheet, id, inputCommits, fieldProps, compact, head, onApply, onCancel }) {
+  const form = React.useRef(null);
+  const escaping = React.useRef(false);
+  const closing = React.useRef(false);
+  const part = sheet.document.parts[id];
+  React.useEffect(() => {
+    const frame = requestAnimationFrame(() => focusFirstValue(form.current));
+    const escape = event => { if (event.key === "Escape") escaping.current = true; };
+    window.addEventListener("keydown", escape, true);
+    return () => { cancelAnimationFrame(frame); window.removeEventListener("keydown", escape, true); };
+  }, []);
+  // Mockup only: ui.Popover fixes a 20rem width and 1rem padding with no prop to change them.
+  // The popup mounts after this component, so the form's ref callback adjusts it.
+  const attach = React.useCallback(element => {
+    form.current = element;
+    const popup = element?.closest("[data-slot='popover-content']");
+    if (popup) Object.assign(popup.style, { width: "max-content", padding: "var(--space-1)", gap: "var(--space-1)" });
+  }, []);
+  const applyKey = useApplyAndClose(inputCommits, onApply);
+  // The SDK reports Esc, an outside click and focus leaving alike as onOpenChange(false).
+  async function requestClose() {
+    if (escaping.current) {
+      onCancel("escape");
+      return;
+    }
+    if (closing.current) return;
+    closing.current = true;
+    if (form.current?.contains(document.activeElement)) document.activeElement.blur();
+    const accepted = await inputCommits.accepted();
+    closing.current = false;
+    if (accepted) onApply();
+    else requestAnimationFrame(() => form.current?.querySelector("[aria-invalid='true']")?.focus());
+  }
+  return <ui.Popover anchor={anchor} open side="right" label={`${id} 값 편집`}
+    onOpenChange={open => { if (!open) requestClose(); }}>
+    <form ref={attach} onSubmit={event => event.preventDefault()} onKeyDown={applyKey}
+      style={{ display: "grid", gap: "var(--space-1)" }}>
+      {head && <span className="type-item-name" style={{ fontSize: "var(--font-size-sm)", paddingInline: "var(--space-1)" }}>
+        {id} · {partLabel(part.type)}</span>}
+      <PartValueFields {...fieldProps} id={id} layout={compact ? "row-compact" : "row"} heading={false} />
     </form>
   </ui.Popover>;
 }
@@ -1499,7 +1551,7 @@ export function Editor({ ui, adapter, fileOpen }) {
         if (anchor) openLabelEdit(id, anchor);
       } else if (sheet.document.parts[id]?.type === "transferFunction") {
         openTransferEdit(id);
-      } else if (mockup.startsWith("current")) {
+      } else if (panelMockup(mockup)) {
         if (!viewState.current.view.propertiesOpen) updatePanels(() => ({ propertiesOpen: true }));
       } else openPartEdit(id);
       return;
@@ -1544,8 +1596,8 @@ export function Editor({ ui, adapter, fileOpen }) {
       if (!viewState.current.view.propertiesOpen) updatePanels(() => ({ propertiesOpen: true }));
       valueFocus.current = true;
       setValueFocusTick(tick => tick + 1);
-    } else if (mockup === "b" && anchor) {
-      setPartEdit({ id, kind: "popover", anchor, opened: latest.current.history.length });
+    } else if (mockup.startsWith("b") && anchor) {
+      setPartEdit({ id, kind: mockup === "b" ? "popover" : "dense", anchor, opened: latest.current.history.length });
     } else if (mockup === "c") {
       setPartEdit({ id, kind: "dialog", opened: latest.current.history.length });
     }
@@ -1711,7 +1763,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       setHoverSegment(null);
       setSelected(EMPTY_SELECTION);
     } else if (event.key === "Enter" && suggestion) acceptSuggestion();
-    else if (event.key === "Enter" && selectedId && !mockup.startsWith("current")) {
+    else if (event.key === "Enter" && selectedId && !panelMockup(mockup)) {
       if (!event.repeat) openPartEdit(selectedId);
     }
     else if ((event.key === "Delete" || event.key === "Backspace") && selectedCount) {
@@ -1858,7 +1910,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       <RunStatus ui={ui} run={run} display={display} />
       <ui.Button title="파형 화면을 옆에 엽니다. 실행이 끝나면 그 화면이 새 결과로 바뀝니다. 탭 메뉴에서 새 창으로 옮길 수 있습니다."
         data-open-waveform="" onClick={showWaveform}>{run?.state === "completed" ? "파형 보기" : "파형"}</ui.Button>
-      <div style={{ width: "11rem", minWidth: 0 }} data-mockup-switch="">
+      <div style={{ width: "12rem", minWidth: 0 }} data-mockup-switch="">
         <ui.Select label="시안" hideLabel value={mockup} options={MOCKUPS} onValueChange={next => {
           setPartEdit(null);
           setMockup(next);
@@ -1991,7 +2043,7 @@ export function Editor({ ui, adapter, fileOpen }) {
               selectPart={id => setSelected({ ...EMPTY_SELECTION, parts: [id] })}
               editSumParameter={editSumParameter} editArrayParameter={editArrayParameter} editDraft={editDraft}
               editLabelText={editLabelText} openTransferEdit={openTransferEdit} adapter={adapter}
-              valuesFirst={mockup === "current-values-first"} />
+              valuesFirst={mockup === "current-values-first"} valueLayout={mockup === "panel-dense" ? "row" : "stack"} />
           </aside>}
         </div>
         <footer style={styles.status} aria-live="polite">
@@ -2013,7 +2065,13 @@ export function Editor({ ui, adapter, fileOpen }) {
       parameters={transferPart.parameters} display={sheet.layout.transferFunctions[transferEditId]}
       context={{ adapter, document: sheet.document, revision: sheet.revision }} disabled={busy}
       commit={editTransferDraft} onClose={() => setTransferEditId(null)} />}
-    {partEdit && sheet.document.parts[partEdit.id] && (partEdit.kind === "popover"
+    {partEdit && sheet.document.parts[partEdit.id] && (partEdit.kind === "dense"
+      ? <DensePartPopover key={partEdit.id} ui={ui} anchor={partEdit.anchor} sheet={sheet} id={partEdit.id}
+        inputCommits={inputCommits} onApply={closePartEdit} onCancel={cancelPartEdit}
+        compact={mockup === "b3"} head={mockup !== "b2-nohead"}
+        fieldProps={{ ui, sheet, history, restoreVersion, busy: switchingCircuit, edit: editProperty, editDraft,
+          editSumParameter, editArrayParameter, adapter }} />
+      : partEdit.kind === "popover"
       ? <PartValuePopover key={partEdit.id} ui={ui} anchor={partEdit.anchor} sheet={sheet} id={partEdit.id}
         inputCommits={inputCommits} onApply={closePartEdit} onCancel={cancelPartEdit}
         fieldProps={{ ui, sheet, history, restoreVersion, busy: switchingCircuit, edit: editProperty, editDraft,
