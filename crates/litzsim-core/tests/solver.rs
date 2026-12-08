@@ -684,8 +684,8 @@ fn pwm_midpoint_uses_latched_duty_through_zero_and_full_intervals() {
                         .remove("outputStep_s");
                 }
                 value["parts"]["STEP"]["record"]["output"] = json!(!sparse);
-                let (wave, warnings) =
-                    simulate_with_warnings(&document(&value), |_| false).unwrap();
+                let (wave, warnings, _, _) =
+                    simulate_exact(&document(&value), false, |_| false).unwrap();
                 assert!(warnings.is_empty());
                 let col = channel(&wave, "ZOH_out");
                 let row = wave.rows().last().unwrap();
