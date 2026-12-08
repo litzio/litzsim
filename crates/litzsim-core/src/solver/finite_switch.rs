@@ -1,22 +1,43 @@
 //! Finite-resistance transient switching with binary64 MNA.
 use super::*;
+use std::collections::{BTreeMap, BTreeSet};
 
 const SWITCH_ON_OHMS: f64 = 10e-6;
 const SWITCH_OFF_OHMS: f64 = 10e6;
 const MARGIN_FLOOR: f64 = -1e-10;
+const ROOT_STEP_FRACTION: f64 = 1e-3;
+const FACTOR_CACHE_SIZE: usize = 32;
+
+fn normalized_sample(mut sample: Sample, step: f64) -> Sample {
+    let width = if sample.h <= step * 0.75 {
+        step * 0.5
+    } else {
+        step
+    };
+    if sample.is_fixed_h(width) {
+        sample.h = width;
+    }
+    sample
+}
 
 struct Rows {
     a: Vec<Vec<f64>>,
     b: Vec<f64>,
     x: Vec<f64>,
     gauges: Vec<usize>,
+    step: f64,
+    key: Vec<u64>,
+    factors: BTreeMap<Vec<u64>, factor::Factors>,
+    stamp_matrix: bool,
 }
 
 impl constitutive::Matrix for Rows {
     type Value = f64;
 
     fn add(&mut self, row: Node, col: Node, value: f64) {
-        if let (Some(i), Some(j)) = (row, col) {
+        if self.stamp_matrix
+            && let (Some(i), Some(j)) = (row, col)
+        {
             self.a[i][j] += value;
         }
     }
@@ -27,12 +48,16 @@ impl constitutive::Matrix for Rows {
 }
 
 impl Rows {
-    fn new(size: usize) -> Self {
+    fn new(size: usize, step: f64) -> Self {
         Self {
             a: vec![vec![0.; size]; size],
             b: vec![0.; size],
             x: vec![0.; size],
             gauges: Vec::new(),
+            step,
+            key: Vec::new(),
+            factors: BTreeMap::new(),
+            stamp_matrix: true,
         }
     }
 
@@ -43,12 +68,38 @@ impl Rows {
         method: IntegrationMethod,
     ) -> Result<(), Error> {
         use constitutive::Matrix;
+        let sample = normalized_sample(sample, self.step);
+        let cacheable = sample.h == 0. || sample.h == self.step || sample.h == self.step * 0.5;
+        if cacheable {
+            self.key.clear();
+            let trap = method == IntegrationMethod::Trapezoidal;
+            // The key tracks each storage row's effective width. TR at h
+            // and BE at h/2 share A, but still stamp their own history RHS.
+            for d in devices {
+                if let Some(storage) = d.storage() {
+                    let width = if trap && storage.slope.is_some() {
+                        sample.h * 0.5
+                    } else {
+                        sample.h
+                    };
+                    self.key.push(width.to_bits());
+                } else if let Some(bits) = d.mode_coefficient() {
+                    self.key.push(bits);
+                }
+            }
+        }
+        self.stamp_matrix = !cacheable || !self.factors.contains_key(&self.key);
         self.b.fill(0.);
-        for row in &mut self.a {
-            row.fill(0.);
+        if self.stamp_matrix {
+            for row in &mut self.a {
+                row.fill(0.);
+            }
         }
         for d in devices {
             if matches!(d.kind, Kind::Nmos(_) | Kind::Diode | Kind::TimedSwitch(_)) {
+                if !self.stamp_matrix {
+                    continue;
+                }
                 let k = Some(d.branch());
                 self.add(d.p, k, 1.);
                 self.add(d.n, k, -1.);
@@ -71,14 +122,24 @@ impl Rows {
                 constitutive::assemble(self, d, sample);
             }
         }
-        for &i in &self.gauges {
-            self.a[i].fill(0.);
-            self.a[i][i] = 1.;
-        }
         self.x.copy_from_slice(&self.b);
-        let factors = factor::Factors::build(&mut self.a)
-            .map_err(|column| diagnose_constraint(devices, column, sample))?;
-        factors.apply(&mut self.x);
+        if self.stamp_matrix {
+            for &i in &self.gauges {
+                self.a[i].fill(0.);
+                self.a[i][i] = 1.;
+            }
+            let factors = factor::Factors::build(&mut self.a)
+                .map_err(|column| diagnose_constraint(devices, column, sample))?;
+            factors.apply(&mut self.x);
+            if cacheable {
+                if self.factors.len() == FACTOR_CACHE_SIZE {
+                    self.factors.clear();
+                }
+                self.factors.insert(self.key.clone(), factors);
+            }
+        } else {
+            self.factors[&self.key].apply(&mut self.x);
+        }
         if self.x.iter().any(|x| !x.is_finite()) {
             return Err(Error::new(
                 "simulationFailed",
@@ -182,24 +243,48 @@ fn resolve_modes(rows: &mut Rows, devices: &mut [Device], at: f64, step: f64) ->
         .enumerate()
         .filter_map(|(i, d)| switch_sign(d).map(|_| i))
         .collect();
-    let seed: Vec<_> = passive.iter().map(|&i| devices[i].conducting).collect();
-    // Update the violated junctions together first (e.g. opposite bridge
-    // arms). If that cycles, try the nearby modes in the small bridge set.
-    for _ in 0..4 {
-        for &i in &passive {
-            devices[i].conducting ^= invalid_margin(&devices[i], &rows.x);
+    let mut seen = BTreeSet::new();
+    let mut single = false;
+    // Update bridge arms together until a mode repeats. Then release or
+    // close one junction at a time, comparing violations in amperes.
+    for _ in 0..4 * passive.len() {
+        let mode: Vec<_> = passive.iter().map(|&i| devices[i].conducting).collect();
+        if !seen.insert(mode.clone()) && !single {
+            single = true;
+            seen.clear();
+            seen.insert(mode.clone());
         }
-        instant(rows, devices, at, step)?;
-        if passive
-            .iter()
-            .all(|&i| !invalid_margin(&devices[i], &rows.x))
-        {
-            return Ok(());
-        }
-    }
-    for mask in 1..1 << passive.len().min(12) {
-        for (bit, (&i, &on)) in passive.iter().zip(&seed).enumerate() {
-            devices[i].conducting = on ^ (mask & (1 << bit.min(12)) != 0);
+        if single {
+            let pivot = passive
+                .iter()
+                .enumerate()
+                .filter_map(|(bit, &i)| {
+                    let device = &devices[i];
+                    let violation = margin(device, &rows.x)?;
+                    if violation >= MARGIN_FLOOR {
+                        return None;
+                    }
+                    let mut next = mode.clone();
+                    next[bit] ^= true;
+                    if seen.contains(&next) {
+                        return None;
+                    }
+                    let current = if device.conducting {
+                        violation
+                    } else {
+                        violation / SWITCH_OFF_OHMS
+                    };
+                    Some((i, current))
+                })
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            let Some((i, _)) = pivot else {
+                break;
+            };
+            devices[i].conducting ^= true;
+        } else {
+            for &i in &passive {
+                devices[i].conducting ^= invalid_margin(&devices[i], &rows.x);
+            }
         }
         instant(rows, devices, at, step)?;
         if passive
@@ -221,11 +306,59 @@ fn resolve_modes(rows: &mut Rows, devices: &mut [Device], at: f64, step: f64) ->
     Err(error)
 }
 
+// Keep opposite signs around the crossing. A secant probe near one
+// endpoint steps far enough to close the bracket if the estimate is good.
+fn bracket_root(
+    mut lo: f64,
+    mut hi: f64,
+    mut before: f64,
+    mut after: f64,
+    width: f64,
+    mut evaluate: impl FnMut(f64) -> Result<f64, Error>,
+) -> Result<(f64, f64), Error> {
+    let mut iteration = 0;
+    while hi - lo > width && !same_clock_time(lo, hi) {
+        iteration += 1;
+        let fraction = before / (before - after);
+        let offset = width * 0.25;
+        let mid = if iteration % 3 != 0 && before >= 0. && fraction.is_finite() {
+            (lo + (hi - lo) * fraction).clamp(lo + offset, hi - offset)
+        } else {
+            lo.midpoint(hi)
+        };
+        if mid <= lo || mid >= hi {
+            break;
+        }
+        let value = evaluate(mid)?;
+        if value >= 0. {
+            lo = mid;
+            before = value;
+        } else {
+            hi = mid;
+            after = value;
+        }
+    }
+    // Refine the switched side with one checked interpolation. This also
+    // limits the current spike from a voltage overshoot at a clamp.
+    let fraction = before / (before - after);
+    if before >= 0. && fraction.is_finite() {
+        let at = lo + (hi - lo) * (fraction + 0.01 * (1. - fraction));
+        if at > lo && at < hi {
+            let value = evaluate(at)?;
+            if value < 0. {
+                return Ok((at, value));
+            }
+        }
+    }
+    Ok((hi, after))
+}
+
 /// Localize each bracketed loss of a mode and take the earliest crossing.
 /// Trial solves keep the original left storage and its slopes.
 fn crossing(
     rows: &mut Rows,
     devices: &[Device],
+    left: &[f64],
     start: f64,
     end: f64,
     method: IntegrationMethod,
@@ -240,37 +373,21 @@ fn crossing(
         })
         .collect::<Vec<_>>();
     let mut first = None;
-    for (i, mut after) in candidates {
-        let mut before = None;
-        let (mut lo, mut hi) = (start, end);
-        let width = ROOT_TIME_TOLERANCE.min((end - start) / 16.);
-        while hi - lo > width && !same_clock_time(lo, hi) {
-            let mid = lo.midpoint(hi);
-            if mid <= lo || mid >= hi {
-                break;
-            }
-            rows.solve(devices, Sample::step(mid, start), method)?;
-            let value = margin(&devices[i], &rows.x).expect("passive junction");
-            if value >= MARGIN_FLOOR {
-                lo = mid;
-                before = Some(value);
-            } else {
-                hi = mid;
-                after = value;
-            }
-        }
-        // Interpolate inside the final bracket to avoid turning a small
-        // voltage overshoot into a large Ron current at capacitor clamping.
-        if let Some(before) = before {
-            let fraction = (before - MARGIN_FLOOR) / (before - after);
-            let at = lo + (hi - lo) * (fraction + 0.01 * (1. - fraction));
-            if at > lo && at < hi {
+    for (i, after) in candidates {
+        let device = &devices[i];
+        let before = margin(device, left).expect("passive junction");
+        let width = (rows.step * ROOT_STEP_FRACTION).min((end - start) / 16.);
+        let (hi, _) = bracket_root(
+            start,
+            end,
+            before - MARGIN_FLOOR,
+            after - MARGIN_FLOOR,
+            width,
+            |at| {
                 rows.solve(devices, Sample::step(at, start), method)?;
-                if invalid_margin(&devices[i], &rows.x) {
-                    hi = at;
-                }
-            }
-        }
+                Ok(margin(device, &rows.x).expect("passive junction") - MARGIN_FLOOR)
+            },
+        )?;
         if first.is_none_or(|(at, _)| hi < at) {
             first = Some((hi, i));
         }
@@ -286,29 +403,27 @@ fn comparator_edges<'a>(
     start_control: f64,
     devices: &[Device<'a>],
     rows: &mut Rows,
+    left: &[f64],
     start: f64,
     end: f64,
     method: IntegrationMethod,
     crossings: &mut Vec<ComparatorEdge>,
     differences: &mut [f64],
 ) -> Result<f64, Error> {
-    let mut evaluate = |at, solve, differences: &mut [f64]| {
-        if solve && control.has_electrical_sensors() {
-            rows.solve(devices, Sample::step(at, start), method)?;
-        }
+    let mut differences_at = |at, x: &[f64], differences: &mut [f64]| {
         trial.reset_trial(control);
         trial.trial_differences(
             at,
             at - start_control,
-            read_for_devices(devices, &rows.x),
+            read_for_devices(devices, x),
             differences,
         )
     };
-    evaluate(end, false, differences)?;
+    differences_at(end, &rows.x, differences)?;
     let mut first = end;
     // Root probes write scratch differences. Read the candidate set from
     // the common endpoint before starting any root probe.
-    let candidates = control
+    let mut candidates = control
         .comparator_outputs()
         .iter()
         .zip(differences.iter().copied())
@@ -317,24 +432,35 @@ fn comparator_edges<'a>(
             let high = control.gate_high("comparator", output, start);
             match high {
                 Ok(high) if difference == 0. || (difference > 0.) == high => None,
-                Ok(high) => Some(Ok((index, output, high, difference))),
+                Ok(high) => Some(Ok((index, output, high, difference, 0.))),
                 Err(e) => Some(Err(e)),
             }
         })
         .collect::<Result<Vec<_>, _>>()?;
-    for (index, output, high, mut after) in candidates {
-        let (mut lo, mut hi) = (start, end);
-        while hi - lo > ROOT_TIME_TOLERANCE && !same_clock_time(lo, hi) {
-            let mid = lo.midpoint(hi);
-            evaluate(mid, true, differences)?;
-            let value = differences[index];
-            if (value > 0.) == high || value == 0. {
-                lo = mid;
-            } else {
-                hi = mid;
-                after = value;
-            }
+    if !candidates.is_empty() {
+        differences_at(start, left, differences)?;
+        for (index, _, _, _, before) in &mut candidates {
+            *before = differences[*index];
         }
+    }
+    let electrical = control.has_electrical_sensors();
+    // A signal-only probe needs no MNA solve. Keep its narrow pulse and
+    // sampler ordering resolution.
+    let width = if electrical {
+        rows.step * ROOT_STEP_FRACTION
+    } else {
+        ROOT_TIME_TOLERANCE
+    }
+    .min((end - start) / 16.);
+    for (index, output, high, after, before) in candidates {
+        let sign = if high { 1. } else { -1. };
+        let (hi, after) = bracket_root(start, end, sign * before, sign * after, width, |at| {
+            if electrical {
+                rows.solve(devices, Sample::step(at, start), method)?;
+            }
+            differences_at(at, &rows.x, differences)?;
+            Ok(sign * differences[index])
+        })?;
         save_comparator_edge(
             &mut first,
             crossings,
@@ -342,7 +468,7 @@ fn comparator_edges<'a>(
             ComparatorEdge {
                 output,
                 high: !high,
-                difference: after,
+                difference: sign * after,
             },
         );
     }
@@ -435,9 +561,9 @@ pub(super) fn simulate(
     });
     let mut wave = Waveform::new(channels.chain(control.iter().flat_map(Control::channels)));
     check_channel_names(&wave, !signal_probes.is_empty())?;
-    let mut rows = Rows::new(size);
+    let mut rows = Rows::new(size, step);
     rows.gauges = floating_references(&devices, size);
-    let mut probe_rows = Rows::new(size);
+    let mut probe_rows = Rows::new(size, step);
     probe_rows.gauges.clone_from(&rows.gauges);
     let mut pending = Vec::new();
     if let Some(c) = &mut control {
@@ -472,6 +598,7 @@ pub(super) fn simulate(
         .cloned();
     let mut differences = vec![0.; trial.as_ref().map_or(0, |c| c.comparator_outputs().len())];
     let mut boundary = true;
+    let mut left = vec![0.; size];
     let mut natural: Option<usize> = None;
     let mut damping_until = 0.;
     let mut merge_grid = false;
@@ -656,8 +783,9 @@ pub(super) fn simulate(
                 format!("Non-advancing grid or control clock at {time} s"),
             ));
         }
+        left.copy_from_slice(&rows.x);
         rows.solve(&devices, Sample::step(target, time), method)?;
-        let crossing = crossing(&mut rows, &devices, time, target, method)?;
+        let crossing = crossing(&mut rows, &devices, &left, time, target, method)?;
         let mut at = crossing.map_or(target, |(at, _)| at);
         if crossing.is_some() {
             rows.solve(&devices, Sample::step(at, time), method)?;
@@ -671,6 +799,7 @@ pub(super) fn simulate(
                 control_time,
                 &devices,
                 &mut rows,
+                &left,
                 time,
                 at,
                 method,
@@ -687,7 +816,8 @@ pub(super) fn simulate(
         {
             rows.solve(&devices, Sample::step(at, time), method)?;
         }
-        update_history(&mut devices, &rows.x, at - time, method);
+        let accepted = normalized_sample(Sample::step(at, time), step);
+        update_history(&mut devices, &rows.x, accepted.h, method);
         if merge_grid
             && (at == end
                 || same_clock_time(at, damping_until)
@@ -751,7 +881,7 @@ mod tests {
         ];
         for damp in [false, true] {
             let mut devices = initial.clone();
-            let mut rows = Rows::new(2);
+            let mut rows = Rows::new(2, 0.25);
             let tr = IntegrationMethod::Trapezoidal;
             let be = IntegrationMethod::BackwardEuler;
             let mut time = 0.;
@@ -774,6 +904,8 @@ mod tests {
                 update_history(&mut devices, &rows.x, sample.h, method);
                 time = target;
             }
+            // Held capacitor plus one positive-width factor for both methods.
+            assert_eq!(rows.factors.len(), 2);
         }
     }
 }
