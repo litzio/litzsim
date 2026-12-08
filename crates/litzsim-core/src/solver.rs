@@ -19,6 +19,8 @@ mod rectifiers;
 mod reduced;
 mod reflected_coordinates;
 mod right_limit;
+#[cfg(feature = "rsm-spike")]
+pub mod rsm;
 mod storage_pencil;
 mod tie_cut;
 mod transformer;

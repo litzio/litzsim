@@ -54,6 +54,19 @@ pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
         [cmd, file, out, options @ ..] if cmd == "run" => {
             return run(Path::new(file), Path::new(out), audit_option(options)?);
         }
+        #[cfg(feature = "rsm-spike")]
+        [cmd, file, out, off, options @ ..] if cmd == "run-rsm" => {
+            let off = off
+                .to_str()
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(|| request_error("Expected Roff in ohms"))?;
+            return run_with(
+                Path::new(file),
+                Path::new(out),
+                audit_option(options)?,
+                |doc, audit| litzsim_core::solver::rsm::simulate(doc, off, audit),
+            );
+        }
         [cmd, file, options @ ..] if cmd == "start" => {
             return runs::start_file(file, audit_option(options)?);
         }
@@ -215,13 +228,32 @@ fn audit_option(options: &[OsString]) -> Result<bool, Value> {
 }
 
 fn run(path: &Path, out: &Path, audit_enabled: bool) -> Result<Value, Value> {
+    run_with(path, out, audit_enabled, |document, enabled| {
+        litzsim_core::solver::simulate_with_audit(document, enabled, |_| false)
+    })
+}
+
+fn run_with<A: serde::Serialize>(
+    path: &Path,
+    out: &Path,
+    audit_enabled: bool,
+    simulate: impl FnOnce(
+        &circuit::Document,
+        bool,
+    ) -> Result<
+        (
+            waves::Waveform,
+            Vec<litzsim_core::solver::Warning>,
+            litzsim_core::solver::IntegrationStep,
+            Option<A>,
+        ),
+        circuit::Error,
+    >,
+) -> Result<Value, Value> {
     let opened = circuit::open(path).map_err(core_error)?;
     let start_cycles = litzsim_core::solver::thread_cycles();
     let (wave, warnings, integration_step, audit) =
-        litzsim_core::solver::simulate_with_audit(opened.document.numeric(), audit_enabled, |_| {
-            false
-        })
-        .map_err(core_error)?;
+        simulate(opened.document.numeric(), audit_enabled).map_err(core_error)?;
     let solver_thread_cycles =
         start_cycles.and_then(|start| litzsim_core::solver::thread_cycles()?.checked_sub(start));
     waves::write(out, &wave)
