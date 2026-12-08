@@ -269,8 +269,12 @@ fn update_history(devices: &mut [Device], x: &[f64], h: f64, method: Integration
     }
 }
 
+fn margin_residual(d: &Device, x: &[f64]) -> Option<f64> {
+    margin(d, x).map(|m| m - MARGIN_FLOOR)
+}
+
 fn invalid_margin(d: &Device, x: &[f64]) -> bool {
-    margin(d, x).is_some_and(|m| m < MARGIN_FLOOR)
+    margin_residual(d, x).is_some_and(|m| m < 0.)
 }
 
 fn instant(
@@ -476,8 +480,9 @@ fn bracket_root(
     Ok((hi, after))
 }
 
-/// Localize each bracketed loss of a mode and take the earliest crossing.
-/// Trial solves keep the original left storage and its slopes.
+/// Find the earliest loss of a mode that also fails the right-limit test.
+/// Each junction gets one advancing bracket and at most one right-limit
+/// bracket from the same accepted history, without accepting a rejected step.
 fn crossing(
     rows: &mut Rows,
     devices: &[Device],
@@ -486,35 +491,57 @@ fn crossing(
     end: f64,
     method: IntegrationMethod,
     control: Option<&Control>,
+    mut right_margin: impl FnMut(&mut Rows, f64, usize) -> Result<f64, Error>,
 ) -> Result<Option<(f64, usize)>, Error> {
     let candidates = devices
         .iter()
         .enumerate()
         .filter_map(|(i, d)| {
-            margin(d, &rows.x)
-                .filter(|&m| m < MARGIN_FLOOR)
+            margin_residual(d, &rows.x)
+                .filter(|&m| m < 0.)
                 .map(|m| (i, m))
         })
         .collect::<Vec<_>>();
+    if candidates.is_empty() {
+        return Ok(None);
+    }
     let mut first = None;
     for (i, after) in candidates {
         let device = &devices[i];
-        let before = margin(device, left).expect("passive junction");
         let width = (rows.step * ROOT_STEP_FRACTION).min((end - start) / 16.);
-        let (hi, _) = bracket_root(
+        let (mut at, _) = bracket_root(
             start,
             end,
-            before - MARGIN_FLOOR,
-            after - MARGIN_FLOOR,
+            margin_residual(device, left).expect("passive junction"),
+            after,
             width,
             |at| {
                 rows.solve(devices, Sample::step(at, start), method, control)?;
-                Ok(margin(device, &rows.x).expect("passive junction") - MARGIN_FLOOR)
+                Ok(margin_residual(device, &rows.x).expect("passive junction"))
             },
         )?;
-        if first.is_none_or(|(at, _)| hi < at) {
-            first = Some((hi, i));
+        // The advancing solve proposes a root. The instantaneous solve must
+        // also reject the old mode at the storage reached by that root.
+        let before = right_margin(rows, at, i)?;
+        if before >= 0. {
+            if at == end {
+                continue;
+            }
+            let after = right_margin(rows, end, i)?;
+            if after >= 0. {
+                continue;
+            }
+            (at, _) = bracket_root(at, end, before, after, width, |trial| {
+                right_margin(rows, trial, i)
+            })?;
         }
+        if first.is_none_or(|(earlier, _)| at < earlier) {
+            first = Some((at, i));
+        }
+    }
+    if first.is_none() {
+        // The caller still needs the original advancing endpoint.
+        rows.solve(devices, Sample::step(end, start), method, control)?;
     }
     Ok(first)
 }
@@ -701,6 +728,7 @@ pub(super) fn simulate(
     let mut source_warning = None;
     let mut probe_rows = Rows::new(size, step, &devices);
     probe_rows.gauges.clone_from(&rows.gauges);
+    let mut probe_devices = devices.clone();
     let mut pending = Vec::new();
     if let Some(c) = &mut control {
         for clock in clocks.iter().filter(|c| c.digital.is_none()) {
@@ -964,6 +992,22 @@ pub(super) fn simulate(
             method,
             control.as_ref(),
         )?;
+        let right_margin = |rows: &mut Rows, at, i: usize| {
+            let sample = normalized_sample(Sample::step(at, time), step);
+            rows.solve(&devices, sample, method, control.as_ref())?;
+            probe_devices.clone_from_slice(&devices);
+            update_history(&mut probe_devices, &rows.x, sample.h, method);
+            // An unsolvable old mode cannot veto a transition. The
+            // resolver still checks the proposed mode after the edge.
+            Ok(
+                instant(&mut probe_rows, &probe_devices, at, step, control.as_ref()).map_or(
+                    f64::NEG_INFINITY,
+                    |_| {
+                        margin_residual(&probe_devices[i], &probe_rows.x).expect("passive junction")
+                    },
+                ),
+            )
+        };
         let crossing = crossing(
             &mut rows,
             &devices,
@@ -972,6 +1016,7 @@ pub(super) fn simulate(
             target,
             method,
             control.as_ref(),
+            right_margin,
         )?;
         let mut at = crossing.map_or(target, |(at, _)| at);
         if crossing.is_some() {
@@ -1038,6 +1083,23 @@ pub(super) fn simulate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejected_cllc_crossings_do_not_fragment_the_grid() {
+        let circuit = Document::from_bytes(include_bytes!(
+            "../../../../tools/verify/psim/cllc-reference-open.litzsim"
+        ))
+        .unwrap();
+        // The circuit has 300,000 grid steps. Allow extra intervals for
+        // switching and damping without allowing repeated rejected roots.
+        let mut intervals = 0;
+        let (wave, _, _) = simulate_with_details(&circuit, |_| {
+            intervals += 1;
+            intervals > 310_000
+        })
+        .expect("CLLC must finish within the grid and switching interval budget");
+        assert_eq!(wave.rows().last().unwrap()[0], 0.003);
+    }
 
     #[test]
     fn signal_current_splits_an_off_grid_step_and_keeps_branch_direction() {
