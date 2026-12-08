@@ -223,9 +223,9 @@ impl Runs {
         to: f64,
         pixels: u32,
     ) -> Result<waves::View<'_>, Value> {
-        self.waveform(path)?
-            .view(channels, from, to, pixels)
-            .map_err(|err| error("invalidWaveRequest", err.to_string()))
+        let wave = self.waveform(path)?;
+        wave.view(channels, from, to, pixels)
+            .map_err(|err| wave_request_error(wave, err))
     }
 
     pub fn measure(
@@ -286,7 +286,24 @@ pub fn measure_waveform<'a>(
     to: f64,
 ) -> Result<waves::Measurement<'a>, Value> {
     wave.measure(channels, from, to)
-        .map_err(|err| error("invalidWaveRequest", err.to_string()))
+        .map_err(|err| wave_request_error(wave, err))
+}
+
+fn wave_request_error(wave: &waves::Waveform, err: io::Error) -> Value {
+    let mut response = error("invalidWaveRequest", err.to_string());
+    if let Some(channel) = err
+        .get_ref()
+        .and_then(|cause| cause.downcast_ref::<waves::UnknownChannel>())
+    {
+        response["channel"] = json!(channel.0);
+        response["availableChannels"] = json!(
+            wave.channels()
+                .iter()
+                .map(|channel| &channel.name)
+                .collect::<Vec<_>>()
+        );
+    }
+    response
 }
 
 impl Drop for Runs {

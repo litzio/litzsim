@@ -42,6 +42,19 @@ fn create_circuit(file: &Path, document: Document) -> Result<Value, Value> {
 
 pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
     let (result, disk_revision) = match args {
+        [cmd] if cmd == "parts" => {
+            let parts: Vec<_> = circuit::PART_KINDS
+                .iter()
+                .map(|kind| circuit::part_info(kind).expect("registered part"))
+                .collect();
+            return Ok(json!({ "ok": true, "parts": parts }));
+        }
+        [cmd, kind] if cmd == "parts" => {
+            let kind = text_arg(kind)?;
+            let part = circuit::part_info(kind)
+                .ok_or_else(|| core_error(circuit::Error::unknown_part_type(kind)))?;
+            return Ok(json!({ "ok": true, "part": part }));
+        }
         [cmd, file, flag] if cmd == "inspect" && flag == "--json" => {
             return inspect_file(Path::new(file), None);
         }

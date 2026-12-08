@@ -1,4 +1,6 @@
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -53,7 +55,8 @@ pub struct PartDefinition {
     pin_kinds: &'static [PinKind],
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) enum PinKind {
     Electrical,
     SignalInput,
@@ -69,6 +72,43 @@ impl PinKind {
 }
 
 impl PartDefinition {
+    pub(super) fn new_parameters(self, kind: &str, id: &str) -> BTreeMap<String, Value> {
+        match kind {
+            "sum" => BTreeMap::from([
+                ("inputs".into(), super::sum::DEFAULT_INPUTS.into()),
+                ("iconShape".into(), super::sum::DEFAULT_SHAPE.into()),
+            ]),
+            MATH_FUNCTION => BTreeMap::from([
+                (super::math_block::INPUT_COUNT.into(), 1.0.into()),
+                (super::math_block::EXPRESSION.into(), "x1".into()),
+            ]),
+            "sampler" => BTreeMap::from([(
+                "soc".into(),
+                json!({"mode": "fixed", "frequency_Hz": 100000, "phase_deg": 0}),
+            )]),
+            "label" => BTreeMap::from([("text".into(), id.into())]),
+            TRANSFER_FUNCTION_KIND => {
+                BTreeMap::from([(super::variables::EXPRESSION.into(), "1/(100u*s+1)".into())])
+            }
+            _ => self
+                .defaults
+                .iter()
+                .map(|&(key, value)| (key.to_owned(), value.into()))
+                .chain(
+                    self.choices
+                        .iter()
+                        .map(|&(key, allowed)| (key.to_owned(), allowed[0].into())),
+                )
+                .chain(
+                    self.arrays
+                        .iter()
+                        .filter(|(_, default)| !default.is_empty())
+                        .map(|&(key, default)| (key.to_owned(), default.to_vec().into())),
+                )
+                .collect(),
+        }
+    }
+
     pub(crate) fn pin_kind(self, pin: &str) -> PinKind {
         self.pins
             .iter()
@@ -130,11 +170,25 @@ pub(crate) const NOT_KIND: &str = "not";
 pub(crate) const CLARKE_KINDS: [&str; 2] = ["abcToAlphaBeta", "alphaBetaToAbc"];
 pub(crate) const PARK_KINDS: [&str; 2] = ["alphaBetaToDq", "dqToAlphaBeta"];
 
-pub fn part_definition(kind: &str) -> Option<PartDefinition> {
-    use super::math_block::KIND as MATH_FUNCTION;
-    use PinKind::{Electrical, SignalInput, SignalOutput};
+use super::math_block::KIND as MATH_FUNCTION;
 
-    let (pins, defaults): (&[_], &[_]) = match kind {
+// The match and the catalogue share the same keys, including grouped definitions.
+macro_rules! define_part_terminals {
+    ($($($kind:tt)|+ => $definition:expr),+ $(,)?) => {
+        pub const PART_KINDS: &[&str] = &[$($($kind),+),+];
+
+        fn part_terminals(kind: &str) -> Option<PartTerminals> {
+            Some(match kind {
+                $($($kind)|+ => $definition,)+
+                _ => return None,
+            })
+        }
+    };
+}
+
+type PartTerminals = (&'static [&'static str], &'static [(&'static str, f64)]);
+
+define_part_terminals! {
         "dc" => (
             &["p", "n"],
             &[("voltage_V", 5.0), ("internalResistance_ohm", 0.0)],
@@ -251,8 +305,12 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
         MATH_FUNCTION => (&["in1", "out"], &[]),
         TRANSFER_FUNCTION_KIND => (&["in", "out"], &[]),
         NOT_KIND | "sin" | "cos" => (&["in", "out"], &[]),
-        _ => return None,
-    };
+}
+
+pub fn part_definition(kind: &str) -> Option<PartDefinition> {
+    use PinKind::{Electrical, SignalInput, SignalOutput};
+
+    let (pins, defaults) = part_terminals(kind)?;
     let measurement = match kind {
         "voltmeter" | "voltageProbe" | "voltageSensor" => Some(Measurement {
             quantity: "voltage",

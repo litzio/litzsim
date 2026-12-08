@@ -55,6 +55,14 @@ fn transformer_file_runs_measures_and_round_trips_through_save() {
     for pin in ["T1.p1", "T1.n1", "T1.p2", "T1.n2"] {
         assert_eq!(layout["pins"][pin]["netId"], inspected["pinNets"][pin]);
     }
+    assert_eq!(
+        inspected["transformerConventions"]["T1"]["voltageRelation"],
+        "v1 = n * v2"
+    );
+    assert_eq!(
+        inspected["transformerConventions"]["T1"]["dotPins"],
+        json!(["p1", "p2"])
+    );
     assert_eq!(std::fs::read(&path).unwrap(), source);
 
     let wave = "transformer.litzwave";
@@ -76,6 +84,64 @@ fn transformer_file_runs_measures_and_round_trips_through_save() {
     );
     assert!((stats["channels"][0]["average"].as_f64().unwrap() - 8.0).abs() < 1e-12);
     assert!((stats["channels"][1]["average"].as_f64().unwrap() - 4.0).abs() < 1e-12);
+    let unknown_channel = folder.run(
+        &[
+            "measure",
+            wave,
+            "--channel",
+            "VM1",
+            "--from",
+            "0",
+            "--to",
+            "4e-6",
+        ],
+        false,
+    );
+    assert_eq!(unknown_channel["error"]["code"], "invalidWaveRequest");
+    assert_eq!(
+        unknown_channel["error"]["message"],
+        "Unknown waveform channel"
+    );
+    assert_eq!(
+        unknown_channel["error"]["availableChannels"],
+        json!(["time", "AM1_A", "VM1_V"])
+    );
+
+    for (before, after, target, message, field, expected) in [
+        (
+            "T1.p1",
+            "T1.bad",
+            "T1.bad",
+            "unknown terminal",
+            "validTerminals",
+            json!(["p1", "n1", "p2", "n2"]),
+        ),
+        (
+            r#""voltmeter""#,
+            r#""voltageMeter""#,
+            "VM1",
+            "unsupported part type: voltageMeter",
+            "validPartTypes",
+            json!(litzsim_core::circuit::PART_KINDS),
+        ),
+        (
+            r#""type": "voltmeter", "parameters": {}"#,
+            r#""type": "voltmeter", "parameters": {}, "record": {"voltage":true}"#,
+            "VM1",
+            "part does not support waveform recording",
+            "alwaysRecorded",
+            json!("voltage"),
+        ),
+    ] {
+        let invalid = std::str::from_utf8(source).unwrap().replace(before, after);
+        std::fs::write(folder.0.join("invalid.litzsim"), invalid).unwrap();
+        let response = folder.run(&["inspect", "invalid.litzsim", "--json"], false);
+        let error = &response["error"];
+        assert_eq!(error["code"], "invalidCircuit");
+        assert_eq!(error["targetId"], target);
+        assert_eq!(error["message"], message);
+        assert_eq!(error[field], expected);
+    }
 
     let ops = folder.0.join("ops.json");
     let apply = || {
@@ -121,6 +187,72 @@ fn transformer_file_runs_measures_and_round_trips_through_save() {
             .contains("p1/n1: ideal voltage source V1 is directly in parallel")
     );
     assert!(!folder.0.join("unsupported.litzwave").exists());
+}
+
+#[test]
+fn parts_catalog_authors_a_sine_transformer_circuit() {
+    let folder = TestDirectory::new("discovery");
+    let listing = folder.run(&["parts"], true);
+    let parts = listing["parts"].as_array().unwrap();
+    let kinds: std::collections::BTreeSet<_> = parts
+        .iter()
+        .map(|part| part["type"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds.len(), parts.len());
+    assert_eq!(
+        kinds,
+        litzsim_core::circuit::PART_KINDS.iter().copied().collect()
+    );
+
+    let sine = folder.run(&["parts", "sine"], true)["part"].clone();
+    let transformer = folder.run(&["parts", "idealTransformer"], true)["part"].clone();
+    assert_eq!(sine["parameters"]["amplitude_V"]["unit"], "V");
+    assert_eq!(
+        sine["recordableWithTheta"],
+        json!(["voltage", "current", "output"])
+    );
+    assert_eq!(
+        transformer["transformerConvention"]["dotPins"],
+        json!(["p1", "p2"])
+    );
+
+    let from_catalog =
+        |part: &Value| json!({"type": part["type"], "parameters": part["defaultParameters"]});
+    let mut source = from_catalog(&sine);
+    source["parameters"]["internalResistance_ohm"] = json!(1);
+    let mut ratio = from_catalog(&transformer);
+    ratio["parameters"]["turnsRatio"] = json!(0.9);
+    let find = |kind: &str| parts.iter().find(|part| part["type"] == kind).unwrap();
+    let circuit = json!({
+        "version": 16,
+        "parts": {
+            "V1": source,
+            "T1": ratio,
+            "R1": from_catalog(find("resistor")),
+            "GND1": from_catalog(find("ground")),
+            "VM1": from_catalog(find("voltmeter")),
+        },
+        "nets": {
+            "primary": ["V1.p", "T1.p1"],
+            "secondary": ["T1.p2", "R1.p", "VM1.p"],
+            "return": ["V1.n", "T1.n1", "T1.n2", "R1.n", "GND1.ref", "VM1.n"]
+        },
+        "layout": {},
+        "simulation": {"timeStep_s": 1e-4, "stopTime_s": 0.02}
+    });
+    std::fs::write(folder.0.join("sine.litzsim"), circuit.to_string()).unwrap();
+    let inspected = folder.run(&["inspect", "sine.litzsim", "--json"], true);
+    assert_eq!(inspected["missingPins"], json!([]));
+    let run = folder.run(&["run", "sine.litzsim", "sine.litzwave"], true);
+    assert_eq!(run["channels"][1], json!({"name": "VM1_V", "unit": "V"}));
+
+    let example = include_bytes!("../../../examples/clllc-current-loop.litzsim");
+    std::fs::write(folder.0.join("clllc.litzsim"), example).unwrap();
+    let inspected = folder.run(&["inspect", "clllc.litzsim", "--json"], true);
+    assert_eq!(inspected["pinNets"]["PWM.gateB"], "B");
+    assert_eq!(inspected["pinNets"]["QAh.g"], "B_switch");
+    assert_eq!(inspected["resolvedPinNets"]["PWM.gateB"], "B");
+    assert_eq!(inspected["resolvedPinNets"]["QAh.g"], "B");
 }
 
 #[test]
@@ -171,6 +303,12 @@ fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
     let folder = TestDirectory::new("edit-help");
     for (args, usage, detail) in [
         (&["--help"][..], "Usage: litzsim [", "COMMAND --help"),
+        (&["--help"], "Usage: litzsim [", "parts [TYPE]"),
+        (
+            &["parts", "--help"],
+            "Usage: litzsim parts [TYPE]",
+            "litzsim parts sine",
+        ),
         (
             &["apply", "--help"],
             "Usage: litzsim apply ",

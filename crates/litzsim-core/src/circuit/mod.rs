@@ -4,6 +4,7 @@ mod expression;
 mod file;
 mod library;
 pub(crate) mod math_block;
+mod part_catalog;
 mod sum;
 #[cfg(test)]
 mod tests;
@@ -23,7 +24,8 @@ pub(crate) use file::StagedFile;
 pub use file::{Opened, SaveMode, open, open_if_changed, save, save_snapshot};
 pub(crate) use library::PinKind;
 pub(crate) use library::{CLARKE_KINDS, PARK_KINDS};
-pub use library::{Measurement, PartDefinition, RecordQuantity, part_definition};
+pub use library::{Measurement, PART_KINDS, PartDefinition, RecordQuantity, part_definition};
+pub use part_catalog::{PartInfo, TransformerConvention, part_info};
 pub(crate) use sum::Sum;
 pub(crate) use transfer::{MAX_ORDER as MAX_TRANSFER_ORDER, TransferFunction};
 pub use variables::{EvaluatedParameters, TransferDisplay, Variable};
@@ -95,8 +97,28 @@ pub struct Error {
     pub chain: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub uses: Vec<String>,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    candidates: Option<Box<Candidates>>,
     #[serde(skip)]
     related_paths: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged, rename_all_fields = "camelCase")]
+enum Candidates {
+    Terminals {
+        valid_terminals: Vec<Cow<'static, str>>,
+    },
+    PartTypes {
+        valid_part_types: &'static [&'static str],
+    },
+    TerminalParts {
+        valid_part_ids: Vec<String>,
+    },
+    Recording {
+        recordable: &'static [RecordQuantity],
+        always_recorded: Option<RecordQuantity>,
+    },
 }
 
 impl Error {
@@ -113,6 +135,7 @@ impl Error {
             path: None,
             chain: None,
             uses: Vec::new(),
+            candidates: None,
             related_paths: Vec::new(),
         }
     }
@@ -145,6 +168,21 @@ impl Error {
         let mut error = Self::new("invalidCircuit", message);
         error.target_id = Some(target.into());
         error
+    }
+
+    fn with_candidates(mut self, candidates: Candidates) -> Self {
+        self.candidates = Some(Box::new(candidates));
+        self
+    }
+
+    pub fn unknown_part_type(kind: &str) -> Self {
+        Self::invalid(kind, "unknown part type").with_part_types()
+    }
+
+    fn with_part_types(self) -> Self {
+        self.with_candidates(Candidates::PartTypes {
+            valid_part_types: PART_KINDS,
+        })
     }
 
     fn conflict(code: &'static str, expected: Option<&str>, actual: Option<&str>) -> Self {
@@ -240,6 +278,15 @@ fn name_is_visible(show_name: &Option<bool>) -> bool {
 }
 
 impl Part {
+    fn recording_error(&self, id: &str, definition: PartDefinition) -> Error {
+        Error::invalid(id, "part does not support waveform recording").with_candidates(
+            Candidates::Recording {
+                recordable: definition.recordable(theta_output_enabled(&self.parameters)),
+                always_recorded: definition.always_recorded(),
+            },
+        )
+    }
+
     fn normalize_parameters(&mut self) {
         if name_is_visible(&self.show_name) {
             self.show_name = None;
@@ -710,8 +757,10 @@ pub struct Inspection<'a> {
     #[serde(flatten)]
     pub evaluated: EvaluatedParameters<'a>,
     pub pin_nets: BTreeMap<String, Option<&'a str>>,
+    pub resolved_pin_nets: BTreeMap<String, Option<&'a str>>,
     pub pin_positions: BTreeMap<String, [i64; 2]>,
     pub measurements: BTreeMap<&'a str, Measurement>,
+    pub transformer_conventions: BTreeMap<&'a str, TransformerConvention>,
     pub missing_pins: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub label_warnings: Vec<LabelWarning<'a>>,
@@ -888,10 +937,18 @@ impl Document {
         connections: Connections<'a>,
     ) -> Inspection<'a> {
         let pin_nets = self.0.pin_nets();
+        let resolved_pin_nets = pin_nets
+            .keys()
+            .map(|pin| (pin.clone(), connections.net_of(pin)))
+            .collect();
         let mut pin_positions = BTreeMap::new();
         let mut measurements = BTreeMap::new();
+        let mut transformer_conventions = BTreeMap::new();
         for (id, part) in &self.0.parts {
             let definition = part_definition(&part.kind).expect("validated part");
+            if part.kind == TRANSFORMER_KIND {
+                transformer_conventions.insert(id.as_str(), part_catalog::TRANSFORMER_CONVENTION);
+            }
             let position = self.0.layout.get(id).copied().unwrap_or_default();
             for (pin, offset, _) in part.pins() {
                 let terminal = format!("{id}.{pin}");
@@ -918,8 +975,10 @@ impl Document {
             revision: self.revision(),
             evaluated: self.evaluated_parameters(),
             pin_nets,
+            resolved_pin_nets,
             pin_positions,
             measurements,
+            transformer_conventions,
             missing_pins,
             label_warnings: connections.warnings,
         }
@@ -968,6 +1027,7 @@ impl Circuit {
             }
             let definition = part_definition(&part.kind).ok_or_else(|| {
                 Error::invalid(id, format!("unsupported part type: {}", part.kind))
+                    .with_part_types()
             })?;
             if [
                 RecordQuantity::Voltage,
@@ -981,10 +1041,7 @@ impl Circuit {
                         .recordable(theta_output_enabled(&part.parameters))
                         .contains(&quantity)
             }) {
-                return Err(Error::invalid(
-                    id,
-                    "part does not support waveform recording",
-                ));
+                return Err(part.recording_error(id, definition));
             }
             if part.kind == "sampler" {
                 if part.parameters.len() != 1 || !part.parameters.contains_key("soc") {
@@ -1183,8 +1240,21 @@ impl Circuit {
                     return Ok(definition.pin_kind(pin));
                 }
             }
+            return Err(
+                Error::invalid(terminal, "unknown terminal").with_candidates(
+                    Candidates::Terminals {
+                        valid_terminals: part.pins().into_iter().map(|(pin, _, _)| pin).collect(),
+                    },
+                ),
+            );
         }
-        Err(Error::invalid(terminal, "unknown terminal"))
+        Err(
+            Error::invalid(terminal, "unknown terminal").with_candidates(
+                Candidates::TerminalParts {
+                    valid_part_ids: self.parts.keys().cloned().collect(),
+                },
+            ),
+        )
     }
 
     fn validate_net<'a>(&self, terminals: impl Iterator<Item = &'a str>) -> Result<(), Error> {
