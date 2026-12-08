@@ -496,8 +496,8 @@
   },
   "simulation": {
     "stopTime_s": 0.003,
-    "timeStep_s": 2e-08,
-    "outputStep_s": 2e-08
+    "timeStep_s": 4e-08,
+    "outputStep_s": 4e-08
   },
   "version": 16
 }
