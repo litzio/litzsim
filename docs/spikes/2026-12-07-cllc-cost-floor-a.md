@@ -11,7 +11,7 @@
 
 ## 기준과 배타 비용
 
-[ESR 회로](../reviews/plecs/cllc-esr.litzsim)의 회로·지령·저장 초기값을 유지하고 사다리꼴 20 ns, 20 µs, 감사 끈 CLI를 사용했다. Windows GNU Release Rust 1.100.0에서 해석 스레드를 고정했다. 프로세스 CPU는 사용자+커널로 파형 파일 쓰기와 종료까지 포함한다. 각 실험은 **Global\LitzSim.Bench4pt**, 절전 방지, 예열, 교대 순서, 유효 3쌍 중앙값을 사용했다. 각 측의 CPU가 0.5 s 이상이 되도록 묶었고 시스템 5 CPU 상당 또는 고정 CPU 0.20을 넘긴 쌍은 제외했다. 프로파일러 스레드는 별도 논리 CPU를 사용했다. [공용 벤치마크 절차](../reviews/release-criterion/README.md)
+[ESR 회로](../../tests/fixtures/cllc-esr.litzsim)의 회로·지령·저장 초기값을 유지하고 사다리꼴 20 ns, 20 µs, 감사 끈 CLI를 사용했다. Windows GNU Release Rust 1.100.0에서 해석 스레드를 고정했다. 프로세스 CPU는 사용자+커널로 파형 파일 쓰기와 종료까지 포함한다. 각 실험은 **Global\LitzSim.Bench4pt**, 절전 방지, 예열, 교대 순서, 유효 3쌍 중앙값을 사용했다. 각 측의 CPU가 0.5 s 이상이 되도록 묶었고 시스템 5 CPU 상당 또는 고정 CPU 0.20을 넘긴 쌍은 제외했다. 프로파일러 스레드는 별도 논리 CPU를 사용했다. [공용 벤치마크 절차](../reviews/release-criterion/README.md)
 
 | 실험 | 기준 CPU 표본 (s) | 대조 CPU 표본 (s) | 단위 |
 | --- | --- | --- | --- |

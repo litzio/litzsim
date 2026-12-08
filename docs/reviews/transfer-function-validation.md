@@ -3,8 +3,8 @@
 이 문서는 [#341](https://github.com/litzio/litzsim/issues/341)의 연속 `transferFunction` 검증 기록이다. 판정선은 [설계 문서](../spikes/2026-12-06-transfer-function.md#사전-고정-검증)에서 결과를 보기 전에 고정했다.
 
 - 예제: [`buck-transfer-function.litzsim`](../../examples/buck-transfer-function.litzsim)
-- PLECS 참조 모델: [`litzsim_341_buck_transfer_function.plecs`](plecs/litzsim_341_buck_transfer_function.plecs)
-- 대조 스크립트: [`run_transfer_function.py`](plecs/run_transfer_function.py)
+- PLECS 참조 모델: [`litzsim_341_buck_transfer_function.plecs`](../../tools/verify/plecs/litzsim_341_buck_transfer_function.plecs)
+- 대조 스크립트: [`run_transfer_function.py`](../../tools/verify/plecs/run_transfer_function.py)
 - 측정일: 2026-12-06
 
 ## 해석해 시험

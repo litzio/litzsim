@@ -3,12 +3,12 @@
 저장소 루트에서 Python 3.12 이상, NumPy와 Rust Release 도구 체인으로 실행한다. 비용 측정은 단일 프로세서 그룹의 Windows에서 실행한다. 같은 도구 체인으로 기준과 변경본을 빌드하고, 공유 PC에서는 다른 빌드와 CPU 측정이 끝난 뒤 비용 측정을 시작한다.
 
 ```powershell
-$scripts = 'docs/reviews/release-criterion'
+$scripts = 'tools/verify/release-criterion'
 $traceMain = python "$scripts/main_baseline.py" --main origin/main --trace
 New-Item -ItemType Directory -Path target/trace-head
 git archive --format=tar --output=target/trace-head.tar HEAD
 tar -xf target/trace-head.tar -C target/trace-head
-python docs/reviews/plecs/prepare_cli.py target/trace-head
+python tools/verify/plecs/prepare_cli.py target/trace-head
 cargo build --release --locked -p litzsim --manifest-path target/trace-head/Cargo.toml --target-dir target/trace-build
 python "$scripts/byte_diff.py" --trace --baseline "$traceMain" --head target/trace-build/release/litzsim.exe --report target/trace-diff.json
 
@@ -34,7 +34,7 @@ GNU 도구 체인을 쓰는 PC에서는 NumPy가 설치된 Python을 먼저 확�
 
 구간 인증에 실패한 변경본은 관련 소자 ID와 시각을 담은 `insufficientPrecision`으로 실행을 중단한다. 등록 비교에서는 이 진단도 완주 실패로 본다.
 
-해석기 PR의 필수 합격 근거에는 위처럼 양쪽 [계측 빌드](../plecs/prepare_cli.py)의 전환·게이트 추적을 포함하고, JSON의 `traceEnabled: true`를 확인한다. `byte_diff`는 기본으로 추적을 요구한다. `--wave-only`는 `--cases`로 고른 입력의 파형·감사 진단에 사용한다. 기본 전체 대조는 main의 입력 목록을 별도로 읽어 누락이나 변경을 확인한다. 완주 여부는 파형 파일 마지막 행의 시각과 요청 종료 시각을 대조해 판정한다.
+해석기 PR의 필수 합격 근거에는 위처럼 양쪽 [계측 빌드](../../../tools/verify/plecs/prepare_cli.py)의 전환·게이트 추적을 포함하고, JSON의 `traceEnabled: true`를 확인한다. `byte_diff`는 기본으로 추적을 요구한다. `--wave-only`는 `--cases`로 고른 입력의 파형·감사 진단에 사용한다. 기본 전체 대조는 main의 입력 목록을 별도로 읽어 누락이나 변경을 확인한다. 완주 여부는 파형 파일 마지막 행의 시각과 요청 종료 시각을 대조해 판정한다.
 
 ## 비용 측정
 
@@ -49,5 +49,5 @@ GNU 도구 체인을 쓰는 PC에서는 NumPy가 설치된 Python을 먼저 확�
 ## 스크립트 시험
 
 ```powershell
-python -B -m unittest discover -s docs/reviews/release-criterion -p 'test_verification.py'
+python -B -m unittest discover -s tools/verify/release-criterion -p 'test_verification.py'
 ```

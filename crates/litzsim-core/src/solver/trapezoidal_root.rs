@@ -1641,7 +1641,7 @@ mod shadow {
     #[test]
     fn esr_first_brackets_and_right_modes_match_exact_shadow() {
         let mut input: serde_json::Value = serde_json::from_slice(include_bytes!(
-            "../../../../docs/reviews/plecs/cllc-esr.litzsim"
+            "../../../../tests/fixtures/cllc-esr.litzsim"
         ))
         .unwrap();
         input["simulation"]["timeStep_s"] = serde_json::json!(20e-9);

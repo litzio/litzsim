@@ -77,7 +77,8 @@ Litzio Codex 비서에서 **LitzSim · 회로 편집·해석** 스킬을 선택�
 | [xtask](xtask/) | 플러그인 빌드와 패키징 명령 |
 | [examples](examples/) | 예제 회로와 예제 카탈로그 |
 | [tests](tests/) | 검증에 쓰는 회로 픽스처 |
-| [docs](docs/) | 사용 안내, 제품·설계 문서, 검증 기록 |
+| [tools](tools/) | 회귀 검증과 PLECS 대조 도구·모델 |
+| [docs](docs/) | 사용 안내, 제품·설계 문서, 검증 기록과 이미지 |
 | [third-party](third-party/) | 작업 공간에서 패치 의존성으로 쓰는 num-bigint 소스 |
 | [.agents/skills](.agents/skills/) | LitzSim 오케스트레이터 스킬과 검증 스크립트 |
 

@@ -73,7 +73,7 @@ ESR의 분모 부호 검사는 실제 DC 계획까지 도달한 1,000건 모두 
 
 ### 재현 범위
 
-임시 소스는 `git archive df4a363`에서 시작해 위 두 그림자 호출을 독립 캐시로 추가한 뒤 `cargo +stable-x86_64-pc-windows-gnu build --release --locked -p litzsim`으로 빌드했다. 회로는 [ESR 입력](../reviews/plecs/cllc-esr.litzsim)과 [등록 입력](../../examples/reference/cllc.litzsim)의 `integrationMethod`, `timeStep_s`, `stopTime_s`만 위와 같이 지정해 `litzsim run INPUT WAVE --no-audit`로 실행했다. B의 로그 키는 경계 유형·시각·진입/정확 라벨·인증 결과·라벨 불일치·사이클, F는 모드 크기·구축/평가 결과·기존 판정·사이클이다. 임시 Rust·실행기·원 로그는 커밋 범위 밖이다. A의 폭 개선량, B의 미분 차수 동치, C의 종속 저장 축약, D의 근 폭·동시성, E의 전 제어점 동치는 후속 반증 대상으로 남았다. 외부 해석기를 실행하지 않았고 새 L3·운전점·스텝 크기·다른 CPU에서의 성능은 미검증이다.
+임시 소스는 `git archive df4a363`에서 시작해 위 두 그림자 호출을 독립 캐시로 추가한 뒤 `cargo +stable-x86_64-pc-windows-gnu build --release --locked -p litzsim`으로 빌드했다. 회로는 [ESR 입력](../../tests/fixtures/cllc-esr.litzsim)과 [등록 입력](../../examples/reference/cllc.litzsim)의 `integrationMethod`, `timeStep_s`, `stopTime_s`만 위와 같이 지정해 `litzsim run INPUT WAVE --no-audit`로 실행했다. B의 로그 키는 경계 유형·시각·진입/정확 라벨·인증 결과·라벨 불일치·사이클, F는 모드 크기·구축/평가 결과·기존 판정·사이클이다. 임시 Rust·실행기·원 로그는 커밋 범위 밖이다. A의 폭 개선량, B의 미분 차수 동치, C의 종속 저장 축약, D의 근 폭·동시성, E의 전 제어점 동치는 후속 반증 대상으로 남았다. 외부 해석기를 실행하지 않았고 새 L3·운전점·스텝 크기·다른 CPU에서의 성능은 미검증이다.
 
 ## PR 순서와 중단선
 

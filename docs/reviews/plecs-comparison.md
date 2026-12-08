@@ -234,31 +234,31 @@ $env:RUSTUP_TOOLCHAIN = "stable-x86_64-pc-windows-gnu"
 cargo build --release -p litzsim
 $plecsPid = Get-NetTCPConnection -LocalPort 1080 -State Listen |
     Select-Object -ExpandProperty OwningProcess -Unique
-python -B docs/reviews/plecs/run_light_pi.py --plecs-pid $plecsPid `
+python -B tools/verify/plecs/run_light_pi.py --plecs-pid $plecsPid `
     --cli target/release/litzsim.exe --pi-without-zc --work target/plecs-251-reference
 ```
 
-[실행·집계 스크립트](plecs/run_light_pi.py)는 각각의 임시 회로 사본에 `simulation.integrationMethod`를 지정하고, PLECS 모델을 고유한 이름으로 열고 닫는다. `--pi-without-zc`는 먼저 정격 부하에서 채택 모델을 확인한다. 이 옵션을 빼고 새 폴더에서 실행하면 기존 PI 모델의 중단을 재현한다. 실행별 파형과 `summary.json`은 새 `--work` 폴더에 둔다.
+[실행·집계 스크립트](../../tools/verify/plecs/run_light_pi.py)는 각각의 임시 회로 사본에 `simulation.integrationMethod`를 지정하고, PLECS 모델을 고유한 이름으로 열고 닫는다. `--pi-without-zc`는 먼저 정격 부하에서 채택 모델을 확인한다. 이 옵션을 빼고 새 폴더에서 실행하면 기존 PI 모델의 중단을 재현한다. 실행별 파형과 `summary.json`은 새 `--work` 폴더에 둔다.
 
 ## 재현
 
-저장소 루트에서 Python 3와 NumPy 2.x로 [RPC·CLI 실행 스크립트](plecs/run_comparison.py)와 [집계 스크립트](plecs/summarize.py)를 실행한다. RPC 스크립트는 각 모델을 고유한 이름의 임시 사본으로 열고 그 사본을 닫는다. `CASE`에는 `bridge_rl`, `buck`, `buck_analog_pi`, `pfc`를 넣는다.
+저장소 루트에서 Python 3와 NumPy 2.x로 [RPC·CLI 실행 스크립트](../../tools/verify/plecs/run_comparison.py)와 [집계 스크립트](../../tools/verify/plecs/summarize.py)를 실행한다. RPC 스크립트는 각 모델을 고유한 이름의 임시 사본으로 열고 그 사본을 닫는다. `CASE`에는 `bridge_rl`, `buck`, `buck_analog_pi`, `pfc`를 넣는다.
 
 ```powershell
 $env:RUSTUP_TOOLCHAIN = "stable-x86_64-pc-windows-gnu"
 cargo build --release -p litzsim --target-dir target
-python docs/reviews/plecs/run_comparison.py CASE --work target/plecs-results --cli target/release/litzsim.exe
+python tools/verify/plecs/run_comparison.py CASE --work target/plecs-results --cli target/release/litzsim.exe
 
 New-Item -ItemType Directory target/plecs-source
 git archive --format=tar -o target/plecs-source.tar HEAD
 tar -xf target/plecs-source.tar -C target/plecs-source
-python docs/reviews/plecs/prepare_cli.py target/plecs-source
+python tools/verify/plecs/prepare_cli.py target/plecs-source
 cargo build --release -p litzsim --manifest-path target/plecs-source/Cargo.toml --target-dir target/plecs-build
 $cli = "target/plecs-build/release/litzsim.exe"
-python docs/reviews/plecs/run_comparison.py CASE --work target/plecs-results --skip-plecs --cli $cli --label be_solve --trace
+python tools/verify/plecs/run_comparison.py CASE --work target/plecs-results --skip-plecs --cli $cli --label be_solve --trace
 Copy-Item target/plecs-results/CASE-be_solve.trace target/plecs-results/CASE-be.trace
-python docs/reviews/plecs/run_comparison.py CASE --work target/plecs-results --skip-plecs --cli $cli --label trap --method trap --trace
-python docs/reviews/plecs/summarize.py target/plecs-results CASE
+python tools/verify/plecs/run_comparison.py CASE --work target/plecs-results --skip-plecs --cli $cli --label trap --method trap --trace
+python tools/verify/plecs/summarize.py target/plecs-results CASE
 ```
 
 현재 비교 스크립트는 임시 v7 회로의 `simulation.integrationMethod`로 적분법을 선택한다. 소스 사본 패치는 모드 추적과 해석 시간만 계측한다.
