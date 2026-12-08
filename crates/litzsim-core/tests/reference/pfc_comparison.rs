@@ -6,7 +6,7 @@ use super::{
         pfc::{LABELS, periodic_reference, quality, signed_line},
     },
 };
-use litzsim_core::{circuit::Document, solver::simulate_with_audit};
+use litzsim_core::{circuit::Document, solver::simulate_exact};
 use serde_json::json;
 
 // Fixed time resolution of the measurement, independent of the integration step.
@@ -22,7 +22,7 @@ fn compare_line(case: Case, prepare_record: impl Fn(&mut Trace)) {
         let mut file = circuit(case, p.step / divisor);
         file["parts"]["V"]["record"] = json!({"current":true});
         let doc = Document::from_bytes(&serde_json::to_vec(&file).unwrap()).unwrap();
-        let (wave, warnings, _, _) = simulate_with_audit(&doc, false, |_| false).unwrap();
+        let (wave, warnings, _, _) = simulate_exact(&doc, false, |_| false).unwrap();
         assert!(warnings.is_empty(), "{warnings:?}");
         let [line, link, inductor] = ["V_A", "C_V", "L_A"]
             .map(|name| wave.channels().iter().position(|c| c.name == name).unwrap());

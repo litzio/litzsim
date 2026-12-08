@@ -1,6 +1,7 @@
 """Shared inputs, CLI invocation and result summaries for solver verification."""
 import argparse
 from copy import deepcopy
+from functools import cache
 import hashlib
 import json
 import math
@@ -133,8 +134,17 @@ def cli_path(text):
     return path
 
 
+@cache
+def exact_kernel_options(cli):
+    # Historical comparison binaries predate kernel selection and already run
+    # the exact kernel by default.
+    help_text = execute([str(cli), "run", "--help"])
+    return ("--kernel", "exact") if "--kernel" in help_text else ()
+
+
 def cli_command(cli, source, wave, audit):
-    return [str(cli), "run", str(source), str(wave), "--audit" if audit else "--no-audit"]
+    return [str(cli), "run", str(source), str(wave), *exact_kernel_options(cli),
+            "--audit" if audit else "--no-audit"]
 
 
 def cli_env(trace=None):

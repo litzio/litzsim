@@ -223,7 +223,8 @@ class BenchmarkTests(unittest.TestCase):
                 self.assertFalse(wave.exists())
                 raise RuntimeError("stop before launching CLI")
 
-            with patch("bench_4pt.subprocess.Popen", side_effect=check_then_stop) as start:
+            with (patch("verification.exact_kernel_options", return_value=("--kernel", "exact")),
+                  patch("bench_4pt.subprocess.Popen", side_effect=check_then_stop) as start):
                 with self.assertRaisesRegex(RuntimeError, "stop before launching CLI"):
                     time_cli(SimpleNamespace(job=True), "cli", source, wave)
                 start.assert_called_once()
@@ -239,7 +240,8 @@ class BenchmarkTests(unittest.TestCase):
             wave = work / "pfc.wave"
             header = b'[{"name":"VC_V"},{"name":"time"}]'
             prefix = struct.pack("<8sQI", b"LITZWV02", 2, len(header)) + header
-            with patch("bench_4pt.subprocess.Popen") as popen:
+            with (patch("verification.exact_kernel_options", return_value=("--kernel", "exact")),
+                  patch("bench_4pt.subprocess.Popen") as popen):
                 process = popen.return_value.__enter__.return_value
                 process.returncode = 0
                 process.communicate.return_value = (

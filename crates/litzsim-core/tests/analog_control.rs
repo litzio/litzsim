@@ -1,8 +1,8 @@
+mod common;
+
+use common::exact_wave;
 use litzsim_core::circuit::Document;
-use litzsim_core::solver::{
-    ROOT_TIME_TOLERANCE, simulate, simulate_with_audit, simulate_with_details,
-    simulate_with_warnings,
-};
+use litzsim_core::solver::{ROOT_TIME_TOLERANCE, simulate, simulate_exact, simulate_with_details};
 use litzsim_core::waves::Waveform;
 use serde_json::{Value, json};
 
@@ -181,7 +181,7 @@ fn comparator_root_stops_within_the_event_time_and_trial_budgets() {
     ))
     .unwrap();
     value["simulation"] = json!({"timeStep_s": 1e-6, "stopTime_s": 5e-6});
-    let (wave, _, _, audit) = simulate_with_audit(&document(&value), true, |_| false).unwrap();
+    let (wave, _, _, audit) = simulate_exact(&document(&value), true, |_| false).unwrap();
     let edges = gate_edges(&wave, "CMP1_out");
     let &[(0.0, 1.0), (fall, 0.0)] = edges.as_slice() else {
         panic!("expected one pulse: {edges:?}");
@@ -1384,13 +1384,13 @@ fn observation_soc_preserves_sampled_ramp_and_step_integral_bits() {
         for id in ["SRC", "OUT"] {
             v["parts"][id]["record"] = json!({"output":true});
         }
-        let base = simulate(&document(&v), || false).unwrap();
+        let base = exact_wave(&document(&v), || false).unwrap();
         v["parts"]["OBS"] = zoh(0.5);
         v["nets"]["reference"]
             .as_array_mut()
             .unwrap()
             .push(json!("OBS.in"));
-        let watch = simulate(&document(&v), || false).unwrap();
+        let watch = exact_wave(&document(&v), || false).unwrap();
         assert_common_trace_bits(&base, &watch);
         let obs = column(&watch, "OBS_out");
         assert_eq!(
@@ -1405,7 +1405,7 @@ fn observation_soc_preserves_sampled_ramp_and_step_integral_bits() {
             // SRC drives the loop through a held input. Adding a comparator
             // directly to SRC must not promote its off-grid corner to a loop tick.
             v["parts"]["SRC"]["parameters"]["startTime_s"] = json!(2e-6);
-            let base = simulate(&document(&v), || false).unwrap();
+            let base = exact_wave(&document(&v), || false).unwrap();
             v["parts"]["WATCH"] = v["parts"]["C"].clone();
             v["nets"]["src"]
                 .as_array_mut()
@@ -1415,7 +1415,7 @@ fn observation_soc_preserves_sampled_ramp_and_step_integral_bits() {
                 .as_array_mut()
                 .unwrap()
                 .push(json!("WATCH.minus"));
-            let watch = simulate(&document(&v), || false).unwrap();
+            let watch = exact_wave(&document(&v), || false).unwrap();
             assert_common_trace_bits(&base, &watch);
             let edges = gate_edges(&watch, "WATCH_out");
             assert_eq!(edges.len(), 1);
@@ -1509,7 +1509,7 @@ fn observation_sources_update_downstream_before_the_next_soc() {
                     .unwrap()
                     .push(json!("EXTRA.in"));
             }
-            let wave = simulate(&document(&v), || false).unwrap();
+            let wave = exact_wave(&document(&v), || false).unwrap();
             let right_at = |at: f64| wave.rows().rfind(|r| (r[0] - at).abs() < 1e-18).unwrap();
             let samples = ["DIRECT_out", "SCALED_out", "ADDED_out", "LIMITED_out"]
                 .map(|name| right_at(phase / 100000.0)[column(&wave, name)]);
@@ -1583,7 +1583,7 @@ fn rc_observation_reads_the_trial_voltage_without_committing_the_half_step() {
     ] {
         v["nets"][net] = json!(pins);
     }
-    let (base, _, _, base_audit) = simulate_with_audit(&document(&v), true, |_| false).unwrap();
+    let (base, _, _, base_audit) = simulate_exact(&document(&v), true, |_| false).unwrap();
     let base_audit = base_audit.unwrap();
     v["parts"]["OBS"] = v["parts"]["H"].clone();
     v["parts"]["OBS"]["parameters"]["soc"]["phase"] = json!(0.5);
@@ -1591,7 +1591,7 @@ fn rc_observation_reads_the_trial_voltage_without_committing_the_half_step() {
         .as_array_mut()
         .unwrap()
         .push(json!("OBS.in"));
-    let (watch, _, _, watch_audit) = simulate_with_audit(&document(&v), true, |_| false).unwrap();
+    let (watch, _, _, watch_audit) = simulate_exact(&document(&v), true, |_| false).unwrap();
     let watch_audit = watch_audit.unwrap();
     assert_common_trace_bits(&base, &watch);
     assert!(watch_audit.mode_search.trial.solves > base_audit.mode_search.trial.solves);
@@ -1635,7 +1635,7 @@ fn monitor_corner_does_not_delay_the_gate_or_change_its_sample() {
                 .unwrap()
                 .push(json!("OBS.minus"));
         }
-        let wave = simulate(&document(&v), || false).unwrap();
+        let wave = exact_wave(&document(&v), || false).unwrap();
         let edges = gate_edges(&wave, "CMP1_out");
         assert_eq!(edges.len(), 2);
         assert_eq!([edges[0].1, edges[1].1], [1.0, 0.0]);
@@ -1813,7 +1813,7 @@ fn comparator_gate_integrates_only_elapsed_intervals() {
             json!({"type": kind, "parameters": parameters, "record": {"output": true}});
         value["nets"]["command"] = json!(["CMD.out", format!("{id}.in")]);
         value["nets"]["integrated"] = json!([format!("{id}.out"), "CMP.plus"]);
-        let wave = simulate(&document(&value), || false).unwrap();
+        let wave = exact_wave(&document(&value), || false).unwrap();
         let integrated = column(&wave, &format!("{id}_out"));
         let gate = column(&wave, "CMP_out");
         for (time, expected, high) in [(0.0, 0.0, 0.0), (10e-6, 0.1, 1.0), (25e-6, 0.25, 1.0)] {
@@ -1832,7 +1832,7 @@ fn comparator_gate_integrates_only_elapsed_intervals() {
         let frequency = 1.0 / 12e-6;
         value["parts"]["PWM2"] =
             json!({"type": "pwm", "parameters": {"frequency_Hz": frequency, "duty": 0.5}});
-        let wave = simulate(&document(&value), || false).unwrap();
+        let wave = exact_wave(&document(&value), || false).unwrap();
         let integrated = column(&wave, &format!("{id}_out"));
         let gate = column(&wave, "CMP_out");
         let edge = wave.rows().rfind(|row| row[0] == 0.5 / frequency).unwrap();
@@ -1885,7 +1885,7 @@ fn initial_comparator_feedback_is_read_before_switching_and_only_once() {
     value["simulation"]["stopTime_s"] = value["simulation"]["timeStep_s"].clone();
     value["parts"]["CMD"]["parameters"]["value"] = json!(1);
     let (independent, _, _, independent_audit) =
-        simulate_with_audit(&document(&value), true, |_| false).unwrap();
+        simulate_exact(&document(&value), true, |_| false).unwrap();
     let independent_audit = independent_audit.unwrap();
     assert_eq!(
         independent.rows().next().unwrap()[column(&independent, "CMP1_out")],
@@ -1905,7 +1905,7 @@ fn initial_comparator_feedback_is_read_before_switching_and_only_once() {
         .unwrap()
         .extend([json!("VS.n"), json!("VSW.n")]);
     value["nets"]["carrier"] = json!(["VS.out", "CMP1.minus"]);
-    let (wave, _, _, audit) = simulate_with_audit(&document(&value), true, |_| false).unwrap();
+    let (wave, _, _, audit) = simulate_exact(&document(&value), true, |_| false).unwrap();
     let audit = audit.unwrap();
     assert_eq!(independent_audit.mode_search.startup.solves, 1);
     assert_eq!(audit.mode_search.startup.solves, 2);
@@ -1933,7 +1933,7 @@ fn initial_comparator_feedback_is_read_before_switching_and_only_once() {
     value["layout"].as_object_mut().unwrap().remove("D1");
     value["nets"]["sw"] = json!(["Q1.s", "L1.p", "VS.p", "VSW.p"]);
     value["nets"]["ground"] = json!(["GND.ref", "V1.n", "C1.n", "R1.n", "VC.n", "VS.n", "VSW.n"]);
-    let error = simulate(&document(&value), || false).unwrap_err();
+    let error = exact_wave(&document(&value), || false).unwrap_err();
     assert_eq!(error.code, "singularCircuit");
     assert!(
         error.message.contains("L1") && error.message.contains("at 0 s"),
@@ -1941,7 +1941,7 @@ fn initial_comparator_feedback_is_read_before_switching_and_only_once() {
     );
     value["nets"]["carrier"] = json!(["ZERO.out", "CMP1.minus"]);
     value["parts"]["ZERO"] = json!({"type": "constant", "parameters": {"value": 0}});
-    let independent = simulate(&document(&value), || false).unwrap();
+    let independent = exact_wave(&document(&value), || false).unwrap();
     assert_eq!(
         independent.rows().next().unwrap()[column(&independent, "VSW_V")],
         12.0
@@ -1979,7 +1979,7 @@ fn feedback_and_timed_switch_change_together_using_one_left_limit() {
         }
     });
     let run = |value: &Value| {
-        let (wave, warnings) = simulate_with_warnings(&document(value), |_| false).unwrap();
+        let (wave, warnings, _, _) = simulate_exact(&document(value), false, |_| false).unwrap();
         assert!(warnings.is_empty());
         wave
     };
@@ -2040,7 +2040,7 @@ fn comparator_final_switch_rows_match_continuation_and_recording_stride() {
     let longer = edge + PERIOD / 64.0;
     let until = |value: &mut Value, stop| {
         value["simulation"]["stopTime_s"] = json!(stop);
-        let (wave, warnings) = simulate_with_warnings(&document(value), |_| false).unwrap();
+        let (wave, warnings, _, _) = simulate_exact(&document(value), false, |_| false).unwrap();
         assert!(warnings.is_empty());
         wave
     };
@@ -2127,7 +2127,7 @@ fn comparator_right_limit_diagnoses_final_and_unrecorded_shorts() {
                     .unwrap()
                     .remove("outputStep_s");
             }
-            let error = simulate(&document(&value), || false).unwrap_err();
+            let error = exact_wave(&document(&value), || false).unwrap_err();
             assert_eq!(error.code, "singularCircuit");
             assert!(error.message.contains("Ideal voltage constraint loop"));
             assert!(error.message.contains("SW1") && error.message.contains("C1"));

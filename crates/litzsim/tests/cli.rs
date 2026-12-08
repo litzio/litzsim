@@ -155,7 +155,7 @@ fn transformer_tap_cli_reports_non_unique_circulation() {
     for method in ["backwardEuler", "trapezoidal"] {
         circuit["simulation"]["integrationMethod"] = method.into();
         std::fs::write(folder.0.join(file), circuit.to_string()).unwrap();
-        let rejected = folder.run(&["run", file, "tap.litzwave"], false);
+        let rejected = folder.run(&["run", file, "tap.litzwave", "--kernel", "exact"], false);
         assert_eq!(rejected["error"]["code"], "nonUniqueCircuit");
         assert_eq!(rejected["error"]["targetId"], "T1");
         let message = rejected["error"]["message"].as_str().unwrap();
@@ -1445,7 +1445,16 @@ fn renaming_a_buck_capacitor_preserves_output_voltage_within_relative_tolerance(
         serde_json::to_vec(&input).unwrap(),
     )
     .unwrap();
-    let first = folder.run(&["run", "buck.litzsim", "before.litzwave"], true);
+    let first = folder.run(
+        &[
+            "run",
+            "buck.litzsim",
+            "before.litzwave",
+            "--kernel",
+            "exact",
+        ],
+        true,
+    );
     let inspect = folder.run(&["inspect", "buck.litzsim", "--json"], true);
     std::fs::write(
         folder.0.join("ops.json"),
@@ -1464,7 +1473,10 @@ fn renaming_a_buck_capacitor_preserves_output_voltage_within_relative_tolerance(
         true,
     );
     assert_eq!(edited["receipt"]["renamed"], json!({"C1": "Zlast"}));
-    let second = folder.run(&["run", "buck.litzsim", "after.litzwave"], true);
+    let second = folder.run(
+        &["run", "buck.litzsim", "after.litzwave", "--kernel", "exact"],
+        true,
+    );
 
     let before = waves::read(&folder.0.join("before.litzwave")).unwrap();
     let after = waves::read(&folder.0.join("after.litzwave")).unwrap();
@@ -1707,12 +1719,22 @@ fn optional_audit_is_published_with_the_completed_waveform() {
         include_bytes!("../../../examples/rc-load-step.litzsim"),
     )
     .unwrap();
-    let mut off = folder.run(&["run", file, "off.litzwave", "--no-audit"], true);
+    let mut off = folder.run(
+        &[
+            "run",
+            file,
+            "off.litzwave",
+            "--kernel",
+            "exact",
+            "--no-audit",
+        ],
+        true,
+    );
     assert_eq!(
         off.as_object_mut().unwrap().remove("auditStatus").unwrap(),
         "skipped"
     );
-    let mut on = folder.run(&["run", file, "on.litzwave"], true);
+    let mut on = folder.run(&["run", file, "on.litzwave", "--kernel", "exact"], true);
     let mut foreground = on.as_object_mut().unwrap().remove("audit").unwrap();
     on["waveFile"] = off["waveFile"].clone();
     for response in [&mut on, &mut off] {
@@ -1734,7 +1756,10 @@ fn optional_audit_is_published_with_the_completed_waveform() {
     let bytes = fs::read(folder.0.join("off.litzwave")).unwrap();
     assert_eq!(fs::read(folder.0.join("on.litzwave")).unwrap(), bytes);
 
-    for args in [vec!["start", file, "--no-audit"], vec!["start", file]] {
+    for args in [
+        vec!["start", file, "--kernel", "exact", "--no-audit"],
+        vec!["start", file, "--kernel", "exact"],
+    ] {
         let started = folder.run(&args, true);
         assert!(started.get("audit").is_none());
         let run = started["runDirectory"].as_str().unwrap();
@@ -1747,7 +1772,7 @@ fn optional_audit_is_published_with_the_completed_waveform() {
         let path = PathBuf::from(run);
         assert_eq!(fs::read(path.join("result.litzwave")).unwrap(), bytes);
         assert!(!path.join("audit.pending").exists());
-        if args.len() == 3 {
+        if args.contains(&"--no-audit") {
             assert_eq!(status["auditStatus"], "skipped");
             assert!(status.get("audit").is_none());
             continue;

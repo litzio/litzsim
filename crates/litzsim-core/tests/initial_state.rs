@@ -1,8 +1,7 @@
-use litzsim_core::{
-    circuit::Document,
-    solver::{simulate, simulate_with_audit},
-    waves::Waveform,
-};
+mod common;
+
+use common::exact_wave;
+use litzsim_core::{circuit::Document, solver::simulate_exact, waves::Waveform};
 use serde_json::{Value, json};
 
 const L: f64 = 250e-6;
@@ -239,7 +238,7 @@ fn converter_initial_conditions_and_first_five_periods() {
             for h in [100e-9, 50e-9] {
                 let input = fixture(case, nonzero, h);
                 let doc = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
-                let w = simulate(&doc, || false)
+                let w = exact_wave(&doc, || false)
                     .unwrap_or_else(|e| panic!("{case:?} nonzero={nonzero}: {e:?}"));
                 let row = w.rows().next().unwrap();
                 let first: Vec<_> = row.iter().map(|v| v.to_bits()).collect();
@@ -316,7 +315,7 @@ fn feedback_start_and_continuity() {
             let run = |offset: f64| {
                 let mut input = fixture(case, nonzero, h);
                 input["parts"]["L1"]["parameters"]["initialCurrent_A"] = json!(offset);
-                simulate(
+                exact_wave(
                     &Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap(),
                     || false,
                 )
@@ -425,7 +424,7 @@ fn diode_bounded_voltmeter_uses_the_nearest_feasible_potential() {
                 "VM":{"type":"voltmeter","parameters":{}}},
             "nets":{"ground":["G.ref","LOW.n","HIGH.n","VM.n"],"low":["LOW.p","DA.a"],
                 "meter":["DA.k","DB.a","VM.p"],"high":["DB.k","HIGH.p"]}});
-        let w = simulate(
+        let w = exact_wave(
             &Document::from_bytes(&serde_json::to_vec(&value).unwrap()).unwrap(),
             || false,
         )
@@ -442,7 +441,7 @@ fn initial_sine_source_sets_the_current_of_an_aligned_capacitor() {
         "V":{"type":"sine","parameters":{"frequency_Hz":60,"amplitude_V":100}},
         "C":{"type":"capacitor","parameters":{"initialVoltage_V":0,"capacitance_F":1e-6,"esr_ohm":0},"record":{"current":true}}},
         "nets":{"bus":["V.p","C.p"],"ground":["G.ref","V.n","C.n"]}});
-    let w = simulate(
+    let w = exact_wave(
         &Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap(),
         || false,
     )
@@ -484,7 +483,7 @@ fn bidirectional_parallel_groups_keep_voltage_and_direction_at_edges() {
                 .as_array_mut()
                 .unwrap()
                 .push(json!(lower));
-            let w = simulate(
+            let w = exact_wave(
                 &Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap(),
                 || false,
             )
@@ -523,7 +522,7 @@ fn bridge_stop_and_recording_stride_preserve_the_electrical_solution() {
         if sparse {
             input["simulation"]["outputStep_s"] = json!(1e-6);
         }
-        simulate(
+        exact_wave(
             &Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap(),
             || false,
         )
@@ -568,7 +567,7 @@ fn review_sensor_ground_is_a_voltage_reference_on_either_net() {
             .as_array_mut()
             .unwrap()
             .push(json!("G.ref"));
-        let w = simulate(
+        let w = exact_wave(
             &Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap(),
             || false,
         )
@@ -598,7 +597,7 @@ fn review_sine_capacitor_history_is_independent_of_buck_edges() {
             .unwrap()
             .extend([json!("VX.n"), json!("CX.n")]);
         let run = |input: &Value| {
-            simulate(
+            exact_wave(
                 &Document::from_bytes(&serde_json::to_vec(input).unwrap()).unwrap(),
                 || false,
             )
@@ -637,7 +636,7 @@ fn signed_source_loop_preserves_capacitor_voltage_across_pwm_edges() {
         .as_array_mut()
         .unwrap()
         .extend([json!("VX.n"), json!("CX.n")]);
-    let w = simulate(
+    let w = exact_wave(
         &Document::from_bytes(&serde_json::to_vec(&d).unwrap()).unwrap(),
         || false,
     )
@@ -659,7 +658,7 @@ fn new_voltage_constraint_rejects_a_real_charge_mismatch_at_the_edge() {
           "C":{"type":"capacitor","parameters":{"capacitance_F":1e-4,"initialVoltage_V":1e-18,"esr_ohm":0}},
           "SW":{"type":"timedSwitch","parameters":{"initiallyClosed":0,"switchTime_s":1e-6}}},
         "nets":{"v":["C.p","SW.p"],"g":["G.ref","C.n","SW.n"]}});
-    let error = simulate(
+    let error = exact_wave(
         &Document::from_bytes(&serde_json::to_vec(&d).unwrap()).unwrap(),
         || false,
     )
@@ -694,7 +693,7 @@ fn voltage_tie_survives_switching_and_an_unloaded_hold() {
                 let doc = Document::from_bytes(&serde_json::to_vec(&d).unwrap()).unwrap();
                 let expected_voltage = 1.0 + if series { a } else { 0.0 };
                 let case = format!("amplitude={a}, series={series}, reconnect={reconnect}");
-                match simulate(&doc, || false) {
+                match exact_wave(&doc, || false) {
                     Ok(w) if series || a == 1e-18 => {
                         let last = w.rows().last().unwrap();
                         assert_eq!(last[0], 500e-6);
@@ -741,7 +740,7 @@ fn relative_voltage_tie_includes_its_boundary_and_commits_one_voltage() {
                     "C":{"type":"capacitor","parameters":{"capacitance_F":1e-4,"initialVoltage_V":stored,"esr_ohm":0},"record":{"voltage":true,"current":true}}},
                 "nets":{"v":["V.p","C.p"],"g":["G.ref","V.n","C.n"]}});
             let doc = Document::from_bytes(&serde_json::to_vec(&d).unwrap()).unwrap();
-            let result = simulate(&doc, || false);
+            let result = exact_wave(&doc, || false);
             if difference > 1.0 {
                 assert_eq!(result.unwrap_err().code, "singularCircuit");
             } else {
@@ -834,7 +833,7 @@ fn voltage_groups_are_invariant_under_all_capacitor_id_permutations() {
                         d["parts"][id] = json!({"type":"capacitor","parameters":{"capacitance_F":1e-4,"esr_ohm":0,"initialVoltage_V":sign*v},"record":{"voltage":true}});
                     }
                     let doc = Document::from_bytes(&serde_json::to_vec(&d).unwrap()).unwrap();
-                    let result = simulate(&doc, || false);
+                    let result = exact_wave(&doc, || false);
                     let passed = match &result {
                         Ok(w) => {
                             let event = if switched { 5e-7 } else { 0.0 };
@@ -915,10 +914,10 @@ fn voltage_conflict_reports_the_conducting_diode_path() {
             .unwrap()
             .extend([json!("Vaux.n"), json!("Caux.n")]);
         let doc = Document::from_bytes(&serde_json::to_vec(&d).unwrap()).unwrap();
-        let result = simulate(&doc, || false);
+        let result = exact_wave(&doc, || false);
         if offset < 4e-10 {
             result.unwrap();
-            let (_, _, _, audit) = simulate_with_audit(&doc, true, |_| false).unwrap();
+            let (_, _, _, audit) = simulate_exact(&doc, true, |_| false).unwrap();
             let audit = audit.unwrap();
             assert!(audit.mode_search.startup.exact_certifications > 0);
             // The unreconciled capacitor RHS differs by 2e-10 V.
@@ -978,7 +977,7 @@ fn canonical_parallel_voltage_survives_a_renamed_net_and_the_next_switch() {
                         } else {
                             (pair + third) * 0.5
                         };
-                        let result = simulate(&doc, || false);
+                        let result = exact_wave(&doc, || false);
                         let actual = result.map(|w| {
                             let row = w.rows().last().unwrap();
                             assert_eq!(row[0], stop);
@@ -1126,7 +1125,7 @@ fn ideal_shorts_preserve_the_direct_return_voltage_groups() {
             for spread in [3e-10, 6e-10] {
                 let d = return_wiring(kind, returns, spread);
                 let doc = Document::from_bytes(&serde_json::to_vec(&d).unwrap()).unwrap();
-                let result = simulate(&doc, || false);
+                let result = exact_wave(&doc, || false);
                 let passed = match &result {
                     Ok(w) if spread < 4e-10 => {
                         let expected = [

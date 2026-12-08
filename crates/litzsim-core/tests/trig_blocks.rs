@@ -1,5 +1,7 @@
 use litzsim_core::circuit::Document;
-use litzsim_core::solver::simulate;
+mod common;
+
+use common::exact_wave;
 use litzsim_core::waves::Waveform;
 use serde_json::{Value, json};
 use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_4, PI, TAU};
@@ -9,7 +11,7 @@ const EDGE_TOLERANCE_S: f64 = 1e-12;
 
 fn run(value: Value) -> Waveform {
     let document = Document::from_bytes(&serde_json::to_vec(&value).unwrap()).unwrap();
-    simulate(&document, || false).unwrap()
+    exact_wave(&document, || false).unwrap()
 }
 
 fn constant(value: f64) -> Value {

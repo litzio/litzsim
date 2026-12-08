@@ -1,6 +1,6 @@
 use litzsim_core::{
     circuit::Document,
-    solver::{Audit, LinearStatus, simulate_with_audit, source_preview},
+    solver::{Audit, LinearStatus, simulate_exact, source_preview},
     waves::Waveform,
 };
 use serde_json::{Value, json};
@@ -18,7 +18,7 @@ fn run(input: &Value, method: &str) -> (Waveform, Audit) {
     input["simulation"]["integrationMethod"] = json!(method);
     let doc = document(&input);
     let (wave, _, _, audit) =
-        simulate_with_audit(&doc, true, |_| false).unwrap_or_else(|e| panic!("{method}: {e:?}"));
+        simulate_exact(&doc, true, |_| false).unwrap_or_else(|e| panic!("{method}: {e:?}"));
     assert_eq!(wave.rows().last().unwrap()[0], doc.stop_time_s());
     let audit = audit.unwrap();
     assert!(matches!(
@@ -387,7 +387,7 @@ fn source_phase_initial_conditions_preview_and_round_trip() {
             }
             input["parts"]["X"]["parameters"]["initialVoltage_V"] = json!(voltage + 1.);
             input["simulation"]["integrationMethod"] = json!(method);
-            let error = simulate_with_audit(&document(&input), true, |_| false).unwrap_err();
+            let error = simulate_exact(&document(&input), true, |_| false).unwrap_err();
             assert_eq!(error.code, "singularCircuit");
             assert!(
                 error.message.contains("Ideal voltage constraint loop"),

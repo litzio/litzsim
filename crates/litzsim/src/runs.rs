@@ -119,17 +119,59 @@ impl Stamp {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum Kernel {
+    Finite,
+    Exact { audit: bool },
+}
+
+impl Kernel {
+    fn audit_enabled(self) -> bool {
+        matches!(self, Self::Exact { audit: true })
+    }
+
+    fn append_to(self, command: &mut Command) {
+        if let Self::Exact { audit } = self {
+            command.args([
+                "--kernel",
+                "exact",
+                if audit { "--audit" } else { "--no-audit" },
+            ]);
+        }
+    }
+
+    pub fn simulate(
+        self,
+        document: &Document,
+        should_stop: impl FnMut(f64) -> bool,
+    ) -> Result<
+        (
+            waves::Waveform,
+            Vec<solver::Warning>,
+            solver::IntegrationStep,
+            Option<solver::Audit>,
+        ),
+        circuit::Error,
+    > {
+        match self {
+            Self::Finite => solver::simulate_with_details(document, should_stop)
+                .map(|(wave, warnings, step)| (wave, warnings, step, None)),
+            Self::Exact { audit } => solver::simulate_exact(document, audit, should_stop),
+        }
+    }
+}
+
 impl Runs {
     pub fn start(
         &mut self,
         file: PathBuf,
         document: Document,
         expected_revision: &str,
-        audit_enabled: bool,
+        kernel: Kernel,
     ) -> Response {
         self.supervisors
             .retain_mut(|child| !matches!(child.try_wait(), Ok(Some(_))));
-        let (response, child) = admit(&file, &document, expected_revision, true, audit_enabled)?;
+        let (response, child) = admit(&file, &document, expected_revision, true, kernel)?;
         self.directories.insert(
             response["runId"].as_str().expect("run ID").into(),
             response["runDirectory"]
@@ -258,16 +300,10 @@ impl Drop for Runs {
     }
 }
 
-pub fn start_file(path: &OsStr, audit_enabled: bool) -> Response {
+pub fn start_file(path: &OsStr, kernel: Kernel) -> Response {
     let path = Path::new(path).canonicalize().map_err(io_error)?;
     let opened = circuit::open(&path).map_err(|err| json!(err))?;
-    let (response, _) = admit(
-        &path,
-        &opened.document,
-        &opened.revision,
-        false,
-        audit_enabled,
-    )?;
+    let (response, _) = admit(&path, &opened.document, &opened.revision, false, kernel)?;
     Ok(response)
 }
 
@@ -326,7 +362,7 @@ fn admit(
     document: &Document,
     expected_revision: &str,
     owned: bool,
-    audit_enabled: bool,
+    kernel: Kernel,
 ) -> Result<(Value, Child), Value> {
     let revision = document.revision();
     if revision != expected_revision {
@@ -367,7 +403,7 @@ fn admit(
         warnings: solver::warnings(numeric),
         integration_step: solver::integration_step(numeric).ok(),
         audit: None,
-        audit_status: (!audit_enabled).then_some(AuditStatus::Skipped),
+        audit_status: (!kernel.audit_enabled()).then_some(AuditStatus::Skipped),
         solver_thread_cycles: None,
         error: None,
     };
@@ -376,9 +412,7 @@ fn admit(
     if owned {
         command.arg("--owned").stdin(Stdio::piped());
     }
-    if audit_enabled {
-        command.arg("--audit");
-    }
+    kernel.append_to(&mut command);
     let launch = (|| {
         let child = command.spawn().map_err(io_error)?;
         let reservation = Reservation {
@@ -659,7 +693,7 @@ fn run_in_progress() -> Value {
     error("runInProgress", "A run is already active in this directory")
 }
 
-pub fn supervise(path: &Path, owned: bool, audit_enabled: bool) -> Result<(), Value> {
+pub fn supervise(path: &Path, owned: bool, kernel: Kernel) -> Result<(), Value> {
     let root = path
         .parent()
         .ok_or_else(|| error("invalidRequest", "Expected a run directory"))?;
@@ -684,10 +718,10 @@ pub fn supervise(path: &Path, owned: bool, audit_enabled: bool) -> Result<(), Va
     } else {
         Arc::default()
     };
-    let exit = supervise_solver(path, &owner_closed, audit_enabled);
+    let exit = supervise_solver(path, &owner_closed, kernel);
     let _control = control(path)?;
     let mut status = read_json(&path.join(STATUS)).map_err(io_error)?;
-    finish(path, &mut status, exit, audit_enabled);
+    finish(path, &mut status, exit, kernel.audit_enabled());
     let published = write_status(path, &status).map_err(io_error);
     if published.is_err() && status.state == State::Completed {
         let _ = fs::remove_file(path.join(RESULT));
@@ -699,7 +733,7 @@ pub fn supervise(path: &Path, owned: bool, audit_enabled: bool) -> Result<(), Va
 fn supervise_solver(
     path: &Path,
     owner_closed: &AtomicBool,
-    audit_enabled: bool,
+    kernel: Kernel,
 ) -> Result<Option<ExitStatus>, Value> {
     if owner_closed.load(Ordering::Acquire) {
         stop_request(path)?;
@@ -710,9 +744,7 @@ fn supervise_solver(
     }
     let mut command = child_command("_solve")?;
     command.arg(path).stdin(Stdio::piped());
-    if audit_enabled {
-        command.arg("--audit");
-    }
+    kernel.append_to(&mut command);
     let mut worker = Worker(command.spawn().map_err(io_error)?);
     {
         let _control = control(path)?;
@@ -936,8 +968,8 @@ fn finish(
     }
 }
 
-pub fn solve(path: &Path, audit_enabled: bool) -> bool {
-    let result = solve_staged(path, audit_enabled);
+pub fn solve(path: &Path, kernel: Kernel) -> bool {
+    let result = solve_staged(path, kernel);
     if let Err(error) = result {
         let _ = fs::write(path.join(WORKER_ERROR), error.to_string());
         return false;
@@ -945,14 +977,14 @@ pub fn solve(path: &Path, audit_enabled: bool) -> bool {
     true
 }
 
-fn solve_staged(path: &Path, audit_enabled: bool) -> Result<(), Value> {
+fn solve_staged(path: &Path, kernel: Kernel) -> Result<(), Value> {
     let owner_closed = watch_eof(io::stdin());
     let opened = circuit::open(&path.join(SNAPSHOT)).map_err(|err| json!(err))?;
     let mut next_poll = Instant::now();
     let mut next_progress = next_poll + Duration::from_millis(100);
     let mut progress_error = None;
     let start_cycles = solver::thread_cycles();
-    let result = solver::simulate_with_audit(opened.document.numeric(), audit_enabled, |time| {
+    let result = kernel.simulate(&opened.document, |time| {
         if owner_closed.load(Ordering::Acquire) {
             return true;
         }
@@ -1281,7 +1313,7 @@ mod tests {
 
         // In a unit test current_exe is the test runner. The private supervisor
         // arguments make it exit without initializing a solver or replying.
-        let (first, mut child) = admit(&file, &document, &revision, false, false).unwrap();
+        let (first, mut child) = admit(&file, &document, &revision, false, Kernel::Finite).unwrap();
         let path = Path::new(first["runDirectory"].as_str().unwrap());
         assert_eq!(first["state"], "running");
         assert_eq!(
@@ -1294,7 +1326,7 @@ mod tests {
         let failed = status(path).unwrap();
         assert_eq!(failed["state"], "failed");
         assert_eq!(failed["error"]["code"], "supervisorExited");
-        let (next, mut child) = admit(&file, &document, &revision, false, false).unwrap();
+        let (next, mut child) = admit(&file, &document, &revision, false, Kernel::Finite).unwrap();
         assert_ne!(first["runId"], next["runId"]);
         child.wait().unwrap();
         fs::remove_dir_all(directory).unwrap();

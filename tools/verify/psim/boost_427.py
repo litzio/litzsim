@@ -129,6 +129,10 @@ def compare(args):
                 "damped": [str(args.head), "run-rsm", str(source), str(damped), "1e7", "--damp", "--no-audit"],
                 "main": [str(args.main), "run", str(source), str(main), "--no-audit"],
             }
+            if args.product:
+                commands["damped"] = [str(args.head), "run", str(source), str(damped)]
+                commands["main"] = [str(args.main), "run", str(source), str(main),
+                                    "--kernel", "exact", "--no-audit"]
             outputs = {"PSIM": graph, "damped": damped, "main": main}
             seconds = {side: [] for side in commands}
             print(f"{label}: PSIM / damped / main warm-up and five timed runs", flush=True)
@@ -182,6 +186,7 @@ if __name__ == "__main__":
     parser.add_argument("--install", type=lambda value: Path(value).resolve(), default=INSTALL)
     parser.add_argument("--head", type=lambda value: Path(value).resolve())
     parser.add_argument("--main", type=lambda value: Path(value).resolve())
+    parser.add_argument("--product", action="store_true", help="use #428 run and --kernel exact")
     parser.add_argument("--cpu", type=int, default=9)
     args = parser.parse_args()
     if args.create:

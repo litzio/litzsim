@@ -1,13 +1,13 @@
-//! #427 finite-resistance switching experiment. All trial and accepted rows use binary64.
+//! Finite-resistance transient switching with binary64 MNA.
 use super::*;
 
-const RON: f64 = 1e-5;
+const SWITCH_ON_OHMS: f64 = 10e-6;
+const SWITCH_OFF_OHMS: f64 = 10e6;
 const MARGIN_FLOOR: f64 = -1e-10;
 
 struct Rows {
     a: Vec<Vec<f64>>,
     b: Vec<f64>,
-    lu: Vec<Vec<f64>>,
     x: Vec<f64>,
     gauges: Vec<usize>,
 }
@@ -31,7 +31,6 @@ impl Rows {
         Self {
             a: vec![vec![0.; size]; size],
             b: vec![0.; size],
-            lu: vec![vec![0.; size]; size],
             x: vec![0.; size],
             gauges: Vec::new(),
         }
@@ -41,7 +40,6 @@ impl Rows {
         &mut self,
         devices: &[Device],
         sample: Sample,
-        roff: f64,
         method: IntegrationMethod,
     ) -> Result<(), Error> {
         use constitutive::Matrix;
@@ -55,9 +53,9 @@ impl Rows {
                 self.add(d.p, k, 1.);
                 self.add(d.n, k, -1.);
                 let (voltage, current) = if d.driven || d.conducting {
-                    (1., -RON)
+                    (1., -SWITCH_ON_OHMS)
                 } else {
-                    (-roff.recip(), 1.)
+                    (-SWITCH_OFF_OHMS.recip(), 1.)
                 };
                 self.add(k, d.p, voltage);
                 self.add(k, d.n, -voltage);
@@ -73,50 +71,21 @@ impl Rows {
                 constitutive::assemble(self, d, sample);
             }
         }
-        self.lu.clone_from(&self.a);
         for &i in &self.gauges {
-            self.lu[i].fill(0.);
-            self.lu[i][i] = 1.;
+            self.a[i].fill(0.);
+            self.a[i][i] = 1.;
         }
         self.x.copy_from_slice(&self.b);
-        let factors = factor::Factors::build(&mut self.lu).map_err(|column| {
-            failure(
-                sample.time,
-                devices,
-                format!("Singular pivot column {column}"),
-            )
-        })?;
+        let factors = factor::Factors::build(&mut self.a)
+            .map_err(|column| diagnose_constraint(devices, column, sample))?;
         factors.apply(&mut self.x);
         if self.x.iter().any(|x| !x.is_finite()) {
-            return Err(failure(sample.time, devices, "Non-finite solve"));
+            return Err(Error::new(
+                "simulationFailed",
+                format!("Non-finite solve at {} s", sample.time),
+            ));
         }
         Ok(())
-    }
-
-    fn audit(&self, audit: &mut Option<RsmAudit>, devices: &[Device], time: f64) {
-        let Some(audit) = audit else { return };
-        for (index, (row, &b)) in self.a.iter().zip(&self.b).enumerate() {
-            let (ax, scale) =
-                row.iter()
-                    .zip(&self.x)
-                    .fold((0., b.abs()), |(sum, scale), (a, x)| {
-                        let term = a * x;
-                        (sum + term, scale + term.abs())
-                    });
-            let eta = (ax - b).abs() / scale.max(1.);
-            audit.evaluated_rows += 1;
-            if eta >= audit.maximum.eta {
-                audit.maximum = RowMaximum {
-                    eta,
-                    time_s: time,
-                    index,
-                    rhs: b,
-                    coefficients: row.clone(),
-                    solution: self.x.clone(),
-                    mode: mode(devices),
-                };
-            }
-        }
     }
 }
 
@@ -149,50 +118,6 @@ fn floating_references(devices: &[Device], size: usize) -> Vec<usize> {
         .collect()
 }
 
-#[derive(Default, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RsmAudit {
-    evaluated_rows: usize,
-    maximum: RowMaximum,
-    forced_modes: usize,
-    storage_overwrites: usize,
-    events: Vec<Event>,
-    damping: DampingAudit,
-}
-
-#[derive(Default, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct RowMaximum {
-    eta: f64,
-    time_s: f64,
-    index: usize,
-    rhs: f64,
-    coefficients: Vec<f64>,
-    solution: Vec<f64>,
-    mode: String,
-}
-
-#[derive(Default, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct DampingAudit {
-    pwm_starts: usize,
-    natural_starts: usize,
-    interrupted: usize,
-    half_steps: usize,
-    full_width_planned: usize,
-    short_width_planned: usize,
-    matches_full_tr_coefficients: usize,
-    midpoints: Vec<DampingMidpoint>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct DampingMidpoint {
-    time_s: f64,
-    switch_voltage_v: f64,
-    both_off: bool,
-}
-
 /// Two BE stages after an accepted switch transition.
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum Damping {
@@ -200,43 +125,6 @@ enum Damping {
     Inactive,
     Start,
     Finish,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Event {
-    time_s: f64,
-    part: String,
-    on: bool,
-    pwm: bool,
-    row: usize,
-    left_voltage_v: Option<f64>,
-    left_current_a: Option<f64>,
-    right_voltage_v: f64,
-    right_current_a: f64,
-}
-
-fn mode(devices: &[Device]) -> String {
-    devices
-        .iter()
-        .filter_map(|d| {
-            let state = match d.kind {
-                Kind::Nmos(_) if d.driven => "gate",
-                Kind::Nmos(_) | Kind::Diode if d.conducting => "diode",
-                Kind::Nmos(_) | Kind::Diode => "off",
-                _ => return None,
-            };
-            Some(format!("{}={state}", d.id))
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-fn failure(time: f64, devices: &[Device], reason: impl std::fmt::Display) -> Error {
-    Error::new(
-        "rsmUnresolved",
-        format!("{reason} at {time:.17e} s ({})", mode(devices)),
-    )
 }
 
 fn margin(d: &Device, x: &[f64]) -> Option<f64> {
@@ -276,39 +164,25 @@ fn invalid_margin(d: &Device, x: &[f64]) -> bool {
     margin(d, x).is_some_and(|m| m < MARGIN_FLOOR)
 }
 
-fn instant(
-    rows: &mut Rows,
-    devices: &[Device],
-    at: f64,
-    roff: f64,
-    step: f64,
-) -> Result<(), Error> {
+fn instant(rows: &mut Rows, devices: &[Device], at: f64, step: f64) -> Result<(), Error> {
     let be = IntegrationMethod::BackwardEuler;
-    rows.solve(devices, Sample::step(at, at), roff, be)
-        .or_else(|_| {
-            // A held-current cutset or a redundant held-voltage loop can leave
-            // the instantaneous matrix singular. Read the limit with a positive
-            // companion width, without committing any storage increment.
-            rows.solve(
-                devices,
-                Sample {
-                    h: step * 1e-4,
-                    ..Sample::step(at, at)
-                },
-                roff,
-                be,
-            )
-        })
+    rows.solve(devices, Sample::step(at, at), be).or_else(|_| {
+        // A held-current cutset or a redundant held-voltage loop can leave
+        // the instantaneous matrix singular. Read the limit with a positive
+        // companion width, without committing any storage increment.
+        rows.solve(
+            devices,
+            Sample {
+                h: step * 1e-4,
+                ..Sample::step(at, at)
+            },
+            be,
+        )
+    })
 }
 
-fn resolve_modes(
-    rows: &mut Rows,
-    devices: &mut [Device],
-    at: f64,
-    roff: f64,
-    step: f64,
-) -> Result<(), Error> {
-    instant(rows, devices, at, roff, step)?;
+fn resolve_modes(rows: &mut Rows, devices: &mut [Device], at: f64, step: f64) -> Result<(), Error> {
+    instant(rows, devices, at, step)?;
     if !devices.iter().any(|d| invalid_margin(d, &rows.x)) {
         return Ok(());
     }
@@ -324,7 +198,7 @@ fn resolve_modes(
         for &i in &passive {
             devices[i].conducting ^= invalid_margin(&devices[i], &rows.x);
         }
-        instant(rows, devices, at, roff, step)?;
+        instant(rows, devices, at, step)?;
         if passive
             .iter()
             .all(|&i| !invalid_margin(&devices[i], &rows.x))
@@ -336,7 +210,7 @@ fn resolve_modes(
         for (bit, (&i, &on)) in passive.iter().zip(&seed).enumerate() {
             devices[i].conducting = on ^ (mask & (1 << bit.min(12)) != 0);
         }
-        instant(rows, devices, at, roff, step)?;
+        instant(rows, devices, at, step)?;
         if passive
             .iter()
             .all(|&i| !invalid_margin(&devices[i], &rows.x))
@@ -344,7 +218,16 @@ fn resolve_modes(
             return Ok(());
         }
     }
-    Err(failure(at, devices, "No finite-resistance switch mode"))
+    let mut error = Error::new(
+        "simulationFailed",
+        format!("Switch mode iteration limit at {at} s"),
+    );
+    error.target_id = passive
+        .iter()
+        .map(|&i| &devices[i])
+        .find(|device| invalid_margin(device, &rows.x))
+        .map(|device| device.id.into());
+    Err(error)
 }
 
 /// Localize each bracketed loss of a mode and take the earliest crossing.
@@ -354,7 +237,6 @@ fn crossing(
     devices: &[Device],
     start: f64,
     end: f64,
-    roff: f64,
     method: IntegrationMethod,
 ) -> Result<Option<(f64, usize)>, Error> {
     let candidates = devices
@@ -376,7 +258,7 @@ fn crossing(
             if mid <= lo || mid >= hi {
                 break;
             }
-            rows.solve(devices, Sample::step(mid, start), roff, method)?;
+            rows.solve(devices, Sample::step(mid, start), method)?;
             let value = margin(&devices[i], &rows.x).expect("passive junction");
             if value >= MARGIN_FLOOR {
                 lo = mid;
@@ -392,7 +274,7 @@ fn crossing(
             let fraction = (before - MARGIN_FLOOR) / (before - after);
             let at = lo + (hi - lo) * (fraction + 0.01 * (1. - fraction));
             if at > lo && at < hi {
-                rows.solve(devices, Sample::step(at, start), roff, method)?;
+                rows.solve(devices, Sample::step(at, start), method)?;
                 if invalid_margin(&devices[i], &rows.x) {
                     hi = at;
                 }
@@ -415,14 +297,13 @@ fn comparator_edges<'a>(
     rows: &mut Rows,
     start: f64,
     end: f64,
-    roff: f64,
     method: IntegrationMethod,
     crossings: &mut Vec<ComparatorEdge>,
     differences: &mut [f64],
 ) -> Result<f64, Error> {
     let mut evaluate = |at, solve, differences: &mut [f64]| {
         if solve && control.has_electrical_sensors() {
-            rows.solve(devices, Sample::step(at, start), roff, method)?;
+            rows.solve(devices, Sample::step(at, start), method)?;
         }
         trial.reset_trial(control);
         trial.trial_differences(
@@ -477,18 +358,13 @@ fn comparator_edges<'a>(
     Ok(first)
 }
 
-pub fn simulate(
+pub(super) fn simulate(
     document: &Document,
-    roff: f64,
-    damp: bool,
-    audit_enabled: bool,
-) -> Result<(Waveform, Vec<Warning>, IntegrationStep, Option<RsmAudit>), Error> {
-    if !matches!(roff, 1e6 | 1e7 | 1e8) {
-        return Err(Error::invalid("Roff", "Expected 1, 10 or 100 MΩ"));
-    }
+    mut should_stop: impl FnMut(f64) -> bool,
+) -> Result<(Waveform, Vec<Warning>, IntegrationStep), Error> {
     let settings = &document.circuit().simulation;
     let base_method = settings.integration_method;
-    let damp = damp && base_method == IntegrationMethod::Trapezoidal;
+    let damp = base_method == IntegrationMethod::Trapezoidal;
     let connections = document.circuit().connections();
     let signal_probes = signal_probes(document, &connections);
     let mut control = Control::compile(document, &connections, &signal_probes)?;
@@ -567,13 +443,11 @@ pub fn simulate(
         }
     });
     let mut wave = Waveform::new(channels.chain(control.iter().flat_map(Control::channels)));
+    check_channel_names(&wave, !signal_probes.is_empty())?;
     let mut rows = Rows::new(size);
     rows.gauges = floating_references(&devices, size);
     let mut probe_rows = Rows::new(size);
     probe_rows.gauges.clone_from(&rows.gauges);
-    let mut audit = audit_enabled.then(RsmAudit::default);
-    let mut previous_modes = Vec::new();
-    let mut previous_electrical = Vec::new();
     let mut pending = Vec::new();
     if let Some(c) = &mut control {
         for clock in clocks.iter().filter(|c| c.digital.is_none()) {
@@ -595,7 +469,7 @@ pub fn simulate(
         hold_unknown_inverted_gates(&mut devices, c, &pending);
     }
     update_drives(&mut devices, &clocks, Sample::step(0., 0.));
-    resolve_modes(&mut rows, &mut devices, 0., roff, step)?;
+    resolve_modes(&mut rows, &mut devices, 0., step)?;
     update_history(&mut devices, &rows.x, 0., base_method);
     let mut time = 0.;
     let mut control_time = 0.;
@@ -611,6 +485,9 @@ pub fn simulate(
     let mut damping = Damping::Inactive;
     let mut damping_end = 0.;
     loop {
+        if should_stop(time) {
+            return Err(Error::new("simulationCanceled", "Simulation canceled"));
+        }
         let grid = grid_time(tick);
         let on_grid = same_clock_time(grid, time);
         let left_recorded = time != 0. && (boundary || natural.is_some()) && record(tick, time);
@@ -624,11 +501,6 @@ pub fn simulate(
                 &rows.x,
             )?;
         }
-        if audit.is_some() {
-            previous_modes.clear();
-            previous_modes.extend(devices.iter().map(|d| d.conducting));
-            previous_electrical.clone_from(&rows.x);
-        }
         let mut switching = false;
         let mut control_changed = false;
         if boundary && let Some(c) = &mut control {
@@ -636,7 +508,7 @@ pub fn simulate(
             let probe_end = grid_time(tick + u64::from(on_grid));
             let mut probe = |c: &Control<'_>, output, start| {
                 c.right_comparator_level(output, start, probe_end, &clocks, |at| {
-                    probe_rows.solve(&devices, Sample::step(at, start), roff, base_method)?;
+                    probe_rows.solve(&devices, Sample::step(at, start), base_method)?;
                     c.probe_comparator(
                         output,
                         start,
@@ -717,42 +589,14 @@ pub fn simulate(
             switching |= devices.iter().zip(drives).any(|(d, was)| d.driven != was);
         }
         if switching || natural.is_some() || time == 0. {
-            resolve_modes(&mut rows, &mut devices, time, roff, step)?;
-            rows.audit(&mut audit, &devices, time);
+            resolve_modes(&mut rows, &mut devices, time, step)?;
             update_history(&mut devices, &rows.x, 0., base_method);
-            if let Some(audit) = &mut audit
-                && time > 0.
-            {
-                for (d, &was) in devices.iter().zip(&previous_modes) {
-                    if d.conducting != was {
-                        audit.events.push(Event {
-                            time_s: time,
-                            part: d.id.into(),
-                            on: d.conducting,
-                            pwm: switching,
-                            row: d.branch(),
-                            left_voltage_v: (!switching).then(|| d.voltage(&previous_electrical)),
-                            left_current_a: (!switching).then(|| previous_electrical[d.branch()]),
-                            right_voltage_v: d.voltage(&rows.x),
-                            right_current_a: rows.x[d.branch()],
-                        });
-                    }
-                }
-            }
             if damp
                 && (time > 0.
                     || devices
                         .iter()
                         .any(|d| matches!(d.kind, Kind::Nmos(_)) && d.driven))
             {
-                if let Some(a) = &mut audit {
-                    a.damping.interrupted += usize::from(damping != Damping::Inactive);
-                    if switching || time == 0. {
-                        a.damping.pwm_starts += 1;
-                    } else {
-                        a.damping.natural_starts += 1;
-                    }
-                }
                 damping = Damping::Start;
             }
         }
@@ -803,13 +647,6 @@ pub fn simulate(
                 end = following;
             }
             damping_end = end;
-            if let Some(a) = &mut audit {
-                if end - time >= step * 0.5 {
-                    a.damping.full_width_planned += 1;
-                } else {
-                    a.damping.short_width_planned += 1;
-                }
-            }
         } else if damping == Damping::Finish {
             end = damping_end;
         }
@@ -819,17 +656,16 @@ pub fn simulate(
             Damping::Inactive => (end, base_method),
         };
         if target <= time {
-            return Err(failure(
-                time,
-                &devices,
-                "Non-advancing grid or control clock",
+            return Err(Error::new(
+                "simulationFailed",
+                format!("Non-advancing grid or control clock at {time} s"),
             ));
         }
-        rows.solve(&devices, Sample::step(target, time), roff, method)?;
-        let crossing = crossing(&mut rows, &devices, time, target, roff, method)?;
+        rows.solve(&devices, Sample::step(target, time), method)?;
+        let crossing = crossing(&mut rows, &devices, time, target, method)?;
         let mut at = crossing.map_or(target, |(at, _)| at);
         if crossing.is_some() {
-            rows.solve(&devices, Sample::step(at, time), roff, method)?;
+            rows.solve(&devices, Sample::step(at, time), method)?;
         }
         let prior_endpoint = at;
         crossings.clear();
@@ -842,7 +678,6 @@ pub fn simulate(
                 &mut rows,
                 time,
                 at,
-                roff,
                 method,
                 &mut crossings,
                 &mut differences,
@@ -857,28 +692,8 @@ pub fn simulate(
                     .as_ref()
                     .is_some_and(Control::has_electrical_sensors)
         {
-            rows.solve(&devices, Sample::step(at, time), roff, method)?;
+            rows.solve(&devices, Sample::step(at, time), method)?;
         }
-        if let Some(a) = &mut audit
-            && damping != Damping::Inactive
-        {
-            a.damping.half_steps += 1;
-            a.damping.interrupted += usize::from(natural.is_some() || !crossings.is_empty());
-            if same_clock_time(at - time, step * 0.5) {
-                a.damping.matches_full_tr_coefficients += 1;
-            }
-            if midpoint && let Some(d) = devices.iter().find(|d| matches!(d.kind, Kind::Nmos(_))) {
-                a.damping.midpoints.push(DampingMidpoint {
-                    time_s: at,
-                    switch_voltage_v: d.voltage(&rows.x),
-                    both_off: devices
-                        .iter()
-                        .filter(|d| matches!(d.kind, Kind::Nmos(_) | Kind::Diode))
-                        .all(|d| !d.driven && !d.conducting),
-                });
-            }
-        }
-        rows.audit(&mut audit, &devices, at);
         update_history(&mut devices, &rows.x, at - time, method);
         if !midpoint && at > grid && !same_clock_time(at, grid) {
             // Use the damped endpoint as the output value on the one crossed
@@ -903,7 +718,7 @@ pub fn simulate(
             Damping::Inactive
         };
     }
-    Ok((wave, source_paths(&devices, step), integration, audit))
+    Ok((wave, source_paths(&devices, step), integration))
 }
 
 #[cfg(test)]
@@ -955,7 +770,7 @@ mod tests {
             steps.extend([(0.5, tr), (0.75, tr)]);
             for (target, method) in steps {
                 let sample = Sample::step(target, time);
-                rows.solve(&devices, sample, 1e7, method).unwrap();
+                rows.solve(&devices, sample, method).unwrap();
                 expected *= match method {
                     IntegrationMethod::BackwardEuler => 1. / (1. + sample.h),
                     IntegrationMethod::Trapezoidal => (1. - sample.h / 2.) / (1. + sample.h / 2.),

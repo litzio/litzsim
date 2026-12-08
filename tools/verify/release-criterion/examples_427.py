@@ -22,9 +22,12 @@ from spike_427 import delta, metrics
 from summarize import read_wave, read_wave_stop, right_grid
 
 
-def execute(cli, side, source, wave, roff="1e7"):
+def execute(cli, side, source, wave, roff="1e7", product=False):
     subcommand = "run" if side == "main" else "run-rsm"
     options = [] if side == "main" else [roff, "--damp"]
+    if product:
+        subcommand = "run"
+        options = ["--kernel", "exact"] if side == "main" else []
     wave.unlink(missing_ok=True)
     start = perf_counter()
     result = subprocess.run([str(cli), subcommand, str(source), str(wave),
@@ -74,7 +77,7 @@ def comparison(rsm, main, doc):
     }
 
 
-def paired(work, source, cli, sides, repeats):
+def paired(work, source, cli, sides, repeats, product):
     doc = read_document(source)
     stem = source.stem
     wave = {s: work / f"{stem}-{s}.wave" for s in sides}
@@ -85,7 +88,7 @@ def paired(work, source, cli, sides, repeats):
             if side in errors:
                 continue
             try:
-                output[side].append(execute(cli[side], side, source, wave[side]))
+                output[side].append(execute(cli[side], side, source, wave[side], product=product))
             except (ValueError, OSError, subprocess.TimeoutExpired) as error:
                 errors[side] = str(error)
     report = {"settings": doc["simulation"], "sides": {}}
@@ -99,7 +102,7 @@ def paired(work, source, cli, sides, repeats):
     return report
 
 
-def boost(work, cli, graphs, report):
+def boost(work, cli, graphs, report, product):
     doc, step, _ = cases()["boost"]
     doc["parts"]["PWM"]["record"]["output"] = False
     windows = [("full", 0., STOP), ("lastPeriod", STOP - 1e-5, STOP)]
@@ -111,9 +114,9 @@ def boost(work, cli, graphs, report):
         doc["simulation"].update(timeStep_s=width, stopTime_s=STOP, integrationMethod="trapezoidal")
         source = work / f"boost-{label}.litzsim"
         source.write_bytes(json_bytes(doc))
-        for off in ("1e6", "1e7", "1e8"):
+        for off in (("1e7",) if product else ("1e6", "1e7", "1e8")):
             wave = work / f"boost-{label}-{off}.wave"
-            seconds = execute(cli, "rsm", source, wave, off)
+            seconds = execute(cli, "rsm", source, wave, off, product)
             actual = read_wave(wave)
             right_grid(actual, width * np.arange(round(STOP / width) + 1))
             report[wave.stem] = {
@@ -142,6 +145,8 @@ def cllc_observations(wave, psim):
         pair = ("Ah", "Bl") if half % 2 else ("Al", "Bh")
         gates.append([float(wave[f"V(Q{k})" if psim else f"Vds{k}_V"][row]) for k in pair])
     return {
+        "primaryMean_A": float(current[0][0]), "secondaryMean_A": float(current[1][0]),
+        "primaryRipple_A": float(current[0][3]), "secondaryRipple_A": float(current[1][3]),
         "primaryRms_A": float(current[0][1]), "primaryPeak_A": float(current[0][2]),
         "secondaryRms_A": float(current[1][1]), "secondaryPeak_A": float(current[1][2]),
         "chargePower_W": 400 * float(current[2][0]), "gateBeforeVds_V": gates,
@@ -176,6 +181,7 @@ def main():
     parser.add_argument("work", type=Path)
     parser.add_argument("--rsm", required=True, type=cli_path)
     parser.add_argument("--main", required=True, type=cli_path)
+    parser.add_argument("--product", action="store_true", help="use #428 run and --kernel exact")
     parser.add_argument("--cpu", type=int, default=9)
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument("--match", default="")
@@ -200,11 +206,11 @@ def main():
             if args.match in str(source.relative_to(ROOT) if source.is_relative_to(ROOT) else source):
                 sides = ("rsm",) if source.stem == "cllc-esr-1ms" else ("rsm", "main")
                 key = source.relative_to(ROOT / "examples").as_posix() if source.is_relative_to(ROOT / "examples") else source.name
-                report[key] = paired(args.work, source, cli, sides, args.repeat)
+                report[key] = paired(args.work, source, cli, sides, args.repeat, args.product)
                 print(key, report[key]["sides"], flush=True)
                 write_report(output, report)
         if args.boost_psim:
-            boost(args.work, args.rsm, args.boost_psim, report.setdefault("boostAgainstPsim", {}))
+            boost(args.work, args.rsm, args.boost_psim, report.setdefault("boostAgainstPsim", {}), args.product)
             write_report(output, report)
         if args.cllc_psim:
             cllc(args.work, args.cllc_psim, report)

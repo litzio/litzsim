@@ -3,6 +3,9 @@
 //! completion, shadow load, gate request and turn-on dead time.
 
 use litzsim_core::circuit::{Document, Fragment, Operation, apply, copy};
+mod common;
+
+use common::exact_wave;
 use litzsim_core::solver::simulate;
 use litzsim_core::waves::Waveform;
 use serde_json::{Value, json};
@@ -458,7 +461,11 @@ fn dead_time_conducts_through_the_body_diode_in_the_current_direction() {
         initial: 0.5,
         ..Timer::new(F)
     };
-    let wave = run(&leg(timer, constant(0.5), 5e-8, 10.0 * T));
+    let wave = exact_wave(
+        &document(&leg(timer, constant(0.5), 5e-8, 10.0 * T)),
+        || false,
+    )
+    .unwrap();
     let [a, b, q1, q2, il] =
         ["DPWM1_gateA", "DPWM1_gateB", "Q1_A", "Q2_A", "L1_A"].map(|name| column(&wave, name));
     let (mut positive, mut negative) = (0, 0);

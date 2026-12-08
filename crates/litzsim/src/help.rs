@@ -45,13 +45,13 @@ A not output drives an nmos g only when its input is a pwm, dutyPwm, comparator 
     ),
     (
         "run",
-        "FILE OUT [--no-audit]",
-        "Simulate synchronously and write the waveform to a new OUT file.\nThe JSON response includes channels, waveFile (OUT), and integrationStep. Pass waveFile to measure.\nThe JSON includes linear residual, energy balance, mode search and natural commutation metrics by default. Use --no-audit to report auditStatus as skipped.",
+        "FILE OUT [--kernel finite|exact] [--audit|--no-audit]",
+        "Simulate synchronously and write the waveform to a new OUT file.\nThe JSON response includes channels, waveFile (OUT), and integrationStep. Pass waveFile to measure.\nThe default finite kernel reports auditStatus as skipped. Use --kernel exact for the ideal-switch comparison and its audit.",
     ),
     (
         "start",
-        "FILE [--no-audit]",
-        "Start a background simulation. Pass the returned runDirectory to status.\nThe completed status includes audit metrics by default. Use --no-audit to skip collection.",
+        "FILE [--kernel finite|exact] [--audit|--no-audit]",
+        "Start a background simulation. Pass the returned runDirectory to status.\nThe default finite kernel reports auditStatus as skipped. Use --kernel exact for the ideal-switch comparison and its audit.",
     ),
     (
         "status",
