@@ -12,7 +12,7 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
 - `inspect`와 `layout`은 같은 `revision`에서 `variables`(변수별 원본 `source`, SI 계산값 `value`, 정렬된 직접 사용처 `uses`), `resolvedParameters`(소자 ID별 숫자 및 숫자 배열), `transferFunctions`(전달함수 원본·표시용 구문·계산된 분자와 분모)를 반환합니다. 사용처는 JSON Pointer입니다. 전달함수의 `syntax`는 원본 수식당 노드 배열 한 개를 반환합니다. 계수 입력에서는 계수마다 노드 배열을 하나씩 반환합니다. 마지막 노드가 식의 루트이고 `left`, `right`, `operand`는 앞 노드의 0부터 시작하는 인덱스입니다. 노드 종류(`kind`)는 `number`(`literal`), `name`(`name`), `pi`, `s`, `sqrt`, `negate`, `binary`(`operator`)입니다.
 - `apply`에서 `{"op":"setVariable","name":"f_c","value":"2k"}`로 변수 정의를 생성·교체하고 `{"op":"removeVariable","name":"f_c"}`로 삭제합니다. 숫자 파라미터는 `setParameter`에 JSON number 또는 수식 문자열로 전달합니다. 이름을 바꿀 때 새 이름 정의, 참조 교체, 기존 이름 삭제를 한 배치에 넣습니다. 배치가 끝나도 사용처가 남으면 `inUse`와 `uses`를 반환합니다. Receipt의 `changedVariables`는 추가·변경·삭제된 변수명이고, `affectedParts`에는 계산 파라미터가 바뀌거나 바뀐 변수를 직접 또는 간접 참조하는 기존 소자 ID가 들어갑니다.
 - `litzsim preview FILE --expect REV --ops OPS.json`은 `setVariable`과 `setParameter` 초안을 검사합니다. 성공 응답의 `revision`은 입력 회로를 가리키고, 변수·파라미터·전달함수 투영은 후보에서 계산합니다. 파일에 쓰지는 않습니다. 수식 오류는 `reason`, `path`와 순환 참조의 `chain`을 반환합니다.
-- `apply`, `undo`, `redo`는 문서와 receipt를 반환하고 파일을 교체합니다. receipt는 작업 전후 revision, 생성·수정·삭제된 소자 ID, 변경된 네트별 전후 단자 목록, 이 작업으로 두 단자가 새로 같은 해석 노드가 된 전압원(직류·사인 전압원, PWM) ID 목록 `shortedSources`, 이름을 바꾼 소자의 `{이전 ID: 새 ID}` 객체 `renamed`를 담습니다. 이름을 바꾼 소자는 생성·삭제 목록에 넣지 않습니다. `undo`와 `redo` receipt의 `renamed`는 비어 있으며 복원한 이름은 생성·삭제로 나타납니다. 실패하면 JSON 오류와 0이 아닌 종료 코드를 반환합니다. 배치 연산 오류에는 1부터 시작하는 연산 번호와 대상 ID가 들어갑니다.
+- `apply`, `undo`, `redo`는 문서와 receipt를 반환하고 파일을 교체합니다. receipt는 작업 전후 revision, 생성·수정·삭제된 소자 ID, 변경된 네트별 전후 단자 목록, 이 작업으로 두 단자가 새로 같은 해석 노드가 된 전압원(직류·사인·신호 입력 전압원) ID 목록 `shortedSources`, 이름을 바꾼 소자의 `{이전 ID: 새 ID}` 객체 `renamed`를 담습니다. 이름을 바꾼 소자는 생성·삭제 목록에 넣지 않습니다. `undo`와 `redo` receipt의 `renamed`는 비어 있으며 복원한 이름은 생성·삭제로 나타납니다. 실패하면 JSON 오류와 0이 아닌 종료 코드를 반환합니다. 배치 연산 오류에는 1부터 시작하는 연산 번호와 대상 ID가 들어갑니다.
   한 배치에서 소자를 삭제한 뒤 다른 소자가 그 ID를 사용해도, 처음 소자의 ID는 `deleted`에 기록됩니다.
 - `undo`는 현재 문서와 스냅샷의 revision을 각각 receipt의 `afterRevision`, `beforeRevision`과 대조합니다. 스냅샷이 다르면 `previousMismatch`를 반환합니다. `litzsim redo FILE --expect BEFORE --after AFTER --next SNAPSHOT`은 현재 문서와 편집 후 스냅샷을 역방향으로 대조합니다. 편집 후 스냅샷이 다르면 `nextMismatch`를 반환합니다.
 - `layout`은 같은 문서 revision의 기호·단자·직각 배선·접속점·교차 점프·라벨과 겹침 진단을 반환합니다. 배선 기하는 네트의 단자 배열 순서와 무관하며, 라벨은 소유 기호 주변에 배치합니다. 좌표와 라벨 치수는 [회로도 기하 규약](../layout.md)을 따릅니다.
@@ -21,7 +21,7 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
 
 | `ops.json`의 `op` | 필드 |
 | --- | --- |
-| `add` | `type`, 선택 `grid: [x,y]`(기본 `[0,0]`). 새 ID는 종류별 접두어에 쓰이지 않은 가장 작은 번호를 붙이며, 대소문자만 다른 ID도 쓰인 번호로 봅니다. 직류·사인 전압원 `V`, 저항 `R`, 인덕터 `L`, 커패시터 `C`, 다이오드 `D`, N채널 MOSFET `Q`, 시간 제어 스위치 `SW`, PWM `PWM`, 전압계 `VM`, 전류계 `AM`, 접지 `GND`입니다(예: `R1`, `GND1`). 기존 파일의 ID는 바꾸지 않습니다. |
+| `add` | `type`, 선택 `grid: [x,y]`(기본 `[0,0]`). 새 ID는 종류별 접두어에 쓰이지 않은 가장 작은 번호를 붙이며, 대소문자만 다른 ID도 쓰인 번호로 봅니다. 직류·사인·신호 입력 전압원 `V`, 신호 입력 전류원 `I`, 저항 `R`, 인덕터 `L`, 커패시터 `C`, 다이오드 `D`, N채널 MOSFET `Q`, 시간 제어 스위치 `SW`, PWM `PWM`, 전압계 `VM`, 전류계 `AM`, 접지 `GND`입니다(예: `R1`, `GND1`). 기존 파일의 ID는 바꾸지 않습니다. |
 | `move` | `id`, `grid: [x,y]` |
 | `paste` | `fragment`에 아래 [조각 JSON 객체](#회로-조각), 선택 `grid: [x,y]`. `grid`는 복사한 소자 중심 중 최소 x·y를 옮길 위치입니다. 생략하면 모든 소자를 오른쪽과 아래로 두 격자씩 옮깁니다. 겹침은 `move`와 같이 도면 진단에 나타납니다. |
 | `rotate` | `id`. 현재 자세에서 시계 방향으로 90° 회전합니다. |

@@ -277,9 +277,10 @@ fn instant(
     at: f64,
     step: f64,
     control: Option<&Control>,
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     let be = IntegrationMethod::BackwardEuler;
     rows.solve(devices, Sample::step(at, at), be, control)
+        .map(|_| false)
         .or_else(|_| {
             // A held-current cutset or a redundant held-voltage loop can leave
             // the instantaneous matrix singular. Read the limit with a positive
@@ -293,7 +294,91 @@ fn instant(
                 be,
                 control,
             )
+            .map(|_| true)
         })
+}
+
+// Recognize direct connections with an imposed storage state. A current
+// source and inductor must share a node with only those two conducting ports.
+fn source_storage_pairs(devices: &[Device], sources: &[usize]) -> Vec<(usize, usize)> {
+    let mut pairs = Vec::new();
+    for &source in sources {
+        let s = &devices[source];
+        let Kind::SignalSource { voltage, .. } = s.kind else {
+            unreachable!()
+        };
+        for (index, d) in devices.iter().enumerate() {
+            let Some(storage) = d.storage() else { continue };
+            let constrained = match storage.variable {
+                Variable::Voltage if voltage && d.series_resistance == 0. => {
+                    (s.p, s.n) == (d.p, d.n) || (s.n, s.p) == (d.p, d.n)
+                }
+                Variable::Current if !voltage => [s.p, s.n].into_iter().flatten().any(|node| {
+                    let node = Some(node);
+                    (d.p == node || d.n == node)
+                        && devices.iter().enumerate().all(|(other, branch)| {
+                            other == source
+                                || other == index
+                                || matches!(branch.kind, Kind::Voltmeter)
+                                || (branch.p != node
+                                    && branch.n != node
+                                    && branch
+                                        .transformer()
+                                        .is_none_or(|(p, n, _)| p != node && n != node))
+                        })
+                }),
+                _ => false,
+            };
+            if constrained {
+                pairs.push((source, index));
+            }
+        }
+    }
+    pairs
+}
+
+fn accept_source_conflicts(
+    devices: &mut [Device],
+    pairs: &[(usize, usize)],
+    solution: &[f64],
+    at: f64,
+    step: f64,
+    warning: &mut Option<Warning>,
+) -> bool {
+    let mut conflict = false;
+    for &(source, index) in pairs {
+        let source_id = devices[source].id;
+        let d = &mut devices[index];
+        let mut storage = d.storage().expect("paired storage");
+        let now = match storage.variable {
+            Variable::Current => solution[d.branch()],
+            Variable::Voltage => d.voltage(solution),
+        };
+        let tolerance = 64. * f64::EPSILON * now.abs().max(storage.state.abs()).max(1.);
+        if (now - storage.state).abs() <= tolerance {
+            continue;
+        }
+        conflict = true;
+        let (source_kind, quantity, part_kind, peak) = match storage.variable {
+            Variable::Current => {
+                // The ideal series source fixes the right-limit current.
+                // Accept it at the impulse so the outgoing BE interval does
+                // not integrate the same current jump a second time.
+                storage.state = now;
+                d.kind = Kind::Storage(storage);
+                ("Current", "current", "inductor", "voltage")
+            }
+            Variable::Voltage => ("Voltage", "voltage", "capacitor", "current"),
+        };
+        warning.get_or_insert_with(|| Warning {
+            code: "sourceStorageConflict".into(),
+            message: format!("{source_kind} source {source_id} forces a discontinuous {quantity} in {part_kind} {} at {at} s. The {part_kind} {peak} peak depends on the time step.", d.id),
+            part_ids: vec![source_id.into(), d.id.into()],
+            time_constant_s: 0.,
+            time_step_s: step,
+        });
+    }
+    conflict
 }
 
 fn resolve_modes(
@@ -302,10 +387,10 @@ fn resolve_modes(
     at: f64,
     step: f64,
     control: Option<&Control>,
-) -> Result<(), Error> {
-    instant(rows, devices, at, step, control)?;
+) -> Result<bool, Error> {
+    let fallback = instant(rows, devices, at, step, control)?;
     if !devices.iter().any(|d| invalid_margin(d, &rows.x)) {
-        return Ok(());
+        return Ok(fallback);
     }
     let passive: Vec<_> = devices
         .iter()
@@ -355,12 +440,12 @@ fn resolve_modes(
                 devices[i].conducting ^= invalid_margin(&devices[i], &rows.x);
             }
         }
-        instant(rows, devices, at, step, control)?;
+        let fallback = instant(rows, devices, at, step, control)?;
         if passive
             .iter()
             .all(|&i| !invalid_margin(&devices[i], &rows.x))
         {
-            return Ok(());
+            return Ok(fallback);
         }
     }
     let mut error = Error::new(
@@ -644,6 +729,8 @@ pub(super) fn simulate(
     check_channel_names(&wave, !signal_probes.is_empty())?;
     let mut rows = Rows::new(size, step, &devices);
     rows.gauges = floating_references(&devices, size);
+    let storage_pairs = source_storage_pairs(&devices, &rows.sources);
+    let mut source_warning = None;
     let mut probe_rows = Rows::new(size, step, &devices);
     probe_rows.gauges.clone_from(&rows.gauges);
     let mut pending = Vec::new();
@@ -804,10 +891,20 @@ pub(super) fn simulate(
             switching |= devices.iter().zip(drives).any(|(d, was)| d.driven != was);
         }
         if switching || natural.is_some() || time == 0. {
-            resolve_modes(&mut rows, &mut devices, time, step, control.as_ref())?;
+            let fallback = resolve_modes(&mut rows, &mut devices, time, step, control.as_ref())?;
+            let source_conflict = fallback
+                && accept_source_conflicts(
+                    &mut devices,
+                    &storage_pairs,
+                    &rows.x,
+                    time,
+                    step,
+                    &mut source_warning,
+                );
             update_history(&mut devices, &rows.x, 0., base_method);
             if damp
                 && (time > 0.
+                    || source_conflict
                     || devices
                         .iter()
                         .any(|d| matches!(d.kind, Kind::Nmos(_)) && d.driven))
@@ -954,7 +1051,9 @@ pub(super) fn simulate(
         time = at;
         boundary = !crossings.is_empty() || at == end || same_clock_time(at, grid);
     }
-    Ok((wave, source_paths(&devices, step), integration))
+    let mut warnings = source_paths(&devices, step);
+    warnings.extend(source_warning);
+    Ok((wave, warnings, integration))
 }
 
 #[cfg(test)]
@@ -1029,6 +1128,48 @@ mod tests {
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[1][2], 1.);
         assert!((rows[1][1] - 1. / 3.).abs() < 1e-14);
+    }
+
+    #[test]
+    fn ideal_current_source_has_one_inductor_impulse_per_discontinuity() {
+        let circuit = Document::from_bytes(br#"{
+            "version": 16,
+            "simulation": {"timeStep_s": 0.0001, "stopTime_s": 0.001},
+            "parts": {
+                "PWM1": {"type": "pwm", "parameters": {"frequency_Hz": 2000, "duty": 0.7}},
+                "I1": {"type": "signalCurrent", "parameters": {"gain": 0.4}},
+                "L1": {"type": "inductor", "parameters": {"inductance_H": 0.001, "initialCurrent_A": 0},
+                    "record": {"voltage": true, "current": true}},
+                "GND": {"type": "ground", "parameters": {}}
+            },
+            "nets": {
+                "command": ["PWM1.out", "I1.in"],
+                "output": ["I1.n", "L1.p"],
+                "ref": ["I1.p", "L1.n", "GND.ref"]
+            },
+            "layout": {}
+        }"#).unwrap();
+        let (wave, warnings, _) = simulate(&circuit, |_| false).unwrap();
+        let pulses = wave
+            .rows()
+            .filter(|row| row[1].abs() > 1e-10)
+            .collect::<Vec<_>>();
+        assert_eq!(pulses.len(), 5);
+        for (row, (time, sign)) in pulses.iter().zip([
+            (0., 1.),
+            (0.00035, -1.),
+            (0.0005, 1.),
+            (0.00085, -1.),
+            (0.001, 1.),
+        ]) {
+            assert!(same_clock_time(row[0], time));
+            assert!((row[1] - sign * 40_000.).abs() < 1e-8);
+            assert_eq!(row[2], if sign > 0. { 0.4 } else { 0. });
+        }
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].code, "sourceStorageConflict");
+        assert_eq!(warnings[0].part_ids, ["I1", "L1"]);
+        assert!(warnings[0].message.contains("at 0 s"));
     }
 
     #[test]
