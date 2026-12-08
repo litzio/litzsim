@@ -353,6 +353,9 @@ fn every_library_symbol_keeps_the_design_rules() {
         // The body stays inside the 3 x 3 grid cells around its center.
         let Rect { min, max } = symbol.bounds;
         let park = matches!(kind, "alphaBetaToDq" | "dqToAlphaBeta");
+        let phase_pwm = kind == "phaseShiftPwm";
+        // Four separate gate rows on the right need two more grid positions.
+        let vertical_limit = if phase_pwm { 2 * GRID_PITCH + 10 } else { 48 };
         let bottom = if park {
             assert_eq!(max[1], 2 * GRID_PITCH, "{kind}: theta lead extent");
             let Stroke::Polyline { points } = &symbol.strokes[0] else {
@@ -363,7 +366,7 @@ fn every_library_symbol_keeps_the_design_rules() {
             max[1]
         };
         assert!(
-            min[0] >= -48 && min[1] >= -48 && max[0] <= 48 && bottom <= 48,
+            min[0] >= -48 && min[1] >= -vertical_limit && max[0] <= 48 && bottom <= vertical_limit,
             "{kind}: {:?}",
             symbol.bounds
         );
@@ -378,6 +381,9 @@ fn every_library_symbol_keeps_the_design_rules() {
             );
             if park && id.ends_with(".theta") {
                 assert_eq!(pin.at, [0, 2 * GRID_PITCH], "{kind}: theta");
+            } else if phase_pwm {
+                assert_eq!(x.abs(), GRID_PITCH, "{kind}: {:?}", pin.at);
+                assert!((GRID_PITCH..=2 * GRID_PITCH).contains(&y.abs()));
             } else {
                 assert_eq!(x.abs().max(y.abs()), GRID_PITCH, "{kind}: {:?}", pin.at);
             }
@@ -819,6 +825,7 @@ fn examples_are_connected_clear_and_deterministic() {
         include_bytes!("../../../../examples/buck-analog-pi.litzsim"),
         include_bytes!("../../../../examples/pfc.litzsim"),
         include_bytes!("../../../../examples/digital-pwm-buck.litzsim"),
+        include_bytes!("../../../../examples/clllc-current-loop.litzsim"),
         include_bytes!("../../../../examples/trig-control.litzsim"),
         include_bytes!("../../../../examples/clarke-park.litzsim"),
         include_bytes!("../../../../examples/three-phase-dq.litzsim"),

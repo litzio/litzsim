@@ -119,6 +119,8 @@ impl PartDefinition {
 pub(crate) const TRANSFORMER_KIND: &str = "idealTransformer";
 pub(crate) const TRANSFORMER_PINS: [&str; 4] = ["p1", "n1", "p2", "n2"];
 pub(crate) const TURNS_RATIO: &str = "turnsRatio";
+pub(crate) const PHASE_SHIFT_PWM_KIND: &str = "phaseShiftPwm";
+pub(crate) const PHASE_SHIFT_GATES: [&str; 4] = ["gateA", "gateB", "gateC", "gateD"];
 pub(crate) const DIGITAL_PWM_KIND: &str = "digitalPwm";
 pub(crate) const TRANSFER_FUNCTION_KIND: &str = "transferFunction";
 pub(crate) const NOT_KIND: &str = "not";
@@ -167,6 +169,21 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
         ),
         "pwm" => (&["out"], &[("frequency_Hz", 10000.0), ("duty", 0.5)]),
         "dutyPwm" => (&["out", "duty"], &[("frequency_Hz", 10000.0)]),
+        PHASE_SHIFT_PWM_KIND => (
+            &[
+                "frequency",
+                "phase",
+                PHASE_SHIFT_GATES[0],
+                PHASE_SHIFT_GATES[1],
+                PHASE_SHIFT_GATES[2],
+                PHASE_SHIFT_GATES[3],
+            ],
+            &[
+                ("minFrequency_Hz", 50_000.0),
+                ("maxFrequency_Hz", 200_000.0),
+                ("deadTime_s", 0.0),
+            ],
+        ),
         DIGITAL_PWM_KIND => (
             &["duty", "gateA", "gateB"],
             &[
@@ -273,6 +290,7 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
         | "cos" => &[[-1, 0], [1, 0]],
         "pwm" => &[[1, 0]],
         "dutyPwm" => &[[1, 0], [-1, 0]],
+        PHASE_SHIFT_PWM_KIND => &[[-1, -1], [-1, 1], [1, -2], [1, -1], [1, 1], [1, 2]],
         DIGITAL_PWM_KIND => &[[-1, 0], [1, -1], [1, 1]],
         "carrier" => &[[1, 0]],
         "comparator" | "multiply" | "atan2" => &[[-1, -1], [-1, 1], [1, 0]],
@@ -291,6 +309,7 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
         "timedSwitch" => "SW",
         "pwm" | "dutyPwm" => "PWM",
         DIGITAL_PWM_KIND => "DPWM",
+        PHASE_SHIFT_PWM_KIND => "PSPWM",
         "carrier" => "CAR",
         "comparator" => "CMP",
         "voltmeter" => "VM",
@@ -388,6 +407,14 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
             | "cos" => &[SignalInput, SignalOutput],
             "pwm" | "carrier" => &[SignalOutput],
             "dutyPwm" => &[SignalOutput, SignalInput],
+            PHASE_SHIFT_PWM_KIND => &[
+                SignalInput,
+                SignalInput,
+                SignalOutput,
+                SignalOutput,
+                SignalOutput,
+                SignalOutput,
+            ],
             DIGITAL_PWM_KIND => &[SignalInput, SignalOutput, SignalOutput],
             "comparator" | "multiply" | "atan2" => &[SignalInput, SignalInput, SignalOutput],
             "nmos" => &[Electrical, SignalInput, Electrical],
@@ -478,6 +505,29 @@ pub(super) fn validate_numeric_domains(id: &str, part: &super::Part) -> Result<(
                         .into(),
                 )
             }),
+        PHASE_SHIFT_PWM_KIND => {
+            let min = number("minFrequency_Hz");
+            let max = number("maxFrequency_Hz");
+            if min <= 0.0 || !min.recip().is_finite() {
+                Some((
+                    "minFrequency_Hz",
+                    "Minimum frequency must have a positive, finite period".into(),
+                ))
+            } else if max < min {
+                Some((
+                    "maxFrequency_Hz",
+                    "Maximum frequency must be at least the minimum frequency".into(),
+                ))
+            } else if !(0.0..0.5 / max).contains(&number("deadTime_s")) {
+                Some((
+                    "deadTime_s",
+                    "Dead time must be nonnegative and shorter than half the shortest period"
+                        .into(),
+                ))
+            } else {
+                None
+            }
+        }
         DIGITAL_PWM_KIND => {
             let frequency = number("frequency_Hz");
             let period = 1.0 / frequency;

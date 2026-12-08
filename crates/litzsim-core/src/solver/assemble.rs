@@ -102,10 +102,12 @@ pub(super) fn assemble<'a>(
                     clock: clock_indices[pwm],
                     b,
                 },
-                GateSource::Comparator { output, .. } => Gate::Comparator {
-                    output,
-                    high: false,
-                },
+                GateSource::Comparator { output } | GateSource::PhaseShift { output, .. } => {
+                    Gate::Comparator {
+                        output,
+                        high: false,
+                    }
+                }
             };
             Kind::Nmos(Drive {
                 gate,

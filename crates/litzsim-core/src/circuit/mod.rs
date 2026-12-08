@@ -35,8 +35,8 @@ use std::{borrow::Cow, collections::BTreeMap};
 use std::{fmt, sync::Arc};
 
 pub(crate) use library::{
-    DIGITAL_PWM_KIND, NOT_KIND, TRANSFER_FUNCTION_KIND, TRANSFORMER_KIND, TRANSFORMER_PINS,
-    TURNS_RATIO,
+    DIGITAL_PWM_KIND, NOT_KIND, PHASE_SHIFT_GATES, PHASE_SHIFT_PWM_KIND, TRANSFER_FUNCTION_KIND,
+    TRANSFORMER_KIND, TRANSFORMER_PINS, TURNS_RATIO,
 };
 
 fn numeric_parameter(id: &str, key: &str, value: &Value) -> Result<f64, Error> {

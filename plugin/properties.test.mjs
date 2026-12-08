@@ -40,6 +40,7 @@ test("parameters follow engineering order and preserve additional fields", () =>
     ramp: "startTime_s slope_per_s finalValue",
     pwm: "frequency_Hz duty",
     digitalPwm: "frequency_Hz initialDuty socEvent isrDelay_s shadowLoad deadTime_s",
+    phaseShiftPwm: "minFrequency_Hz maxFrequency_Hz deadTime_s",
     carrier: "waveform frequency_Hz amplitude_pp offset phase",
     pi: "kp ki min max initialIntegral",
     limiter: "min max",

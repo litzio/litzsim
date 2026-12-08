@@ -3,9 +3,9 @@ use super::{
     Rect, Stroke, Symbol, Target, add, lead_direction, scene,
 };
 use crate::circuit::{
-    DIGITAL_PWM_KIND, LayoutPart, Measurement, Mirror, NOT_KIND, PinKind, Placement, Sum,
-    TRANSFER_FUNCTION_KIND, TRANSFORMER_KIND, TURNS_RATIO, part_definition, theta_output_enabled,
-    zero_pin_enabled,
+    DIGITAL_PWM_KIND, LayoutPart, Measurement, Mirror, NOT_KIND, PHASE_SHIFT_PWM_KIND, PinKind,
+    Placement, Sum, TRANSFER_FUNCTION_KIND, TRANSFORMER_KIND, TURNS_RATIO, part_definition,
+    theta_output_enabled, zero_pin_enabled,
 };
 use std::collections::BTreeMap;
 
@@ -32,6 +32,7 @@ const CONTROL_SYMBOLS: &[&str] = &[
     "pwm",
     "dutyPwm",
     DIGITAL_PWM_KIND,
+    PHASE_SHIFT_PWM_KIND,
     "voltageSensor",
     "currentSensor",
     "constant",
@@ -130,6 +131,10 @@ fn control_block(kind: &str, zero: bool) -> Vec<Stroke> {
                 [12, -26],
             ]),
             line(&[[-12, 26], [-8, 26], [-8, 38], [6, 38], [6, 26], [12, 26]]),
+        ]),
+        PHASE_SHIFT_PWM_KIND => body.extend([
+            line(&[[-13, -6], [-8, -6], [-8, -16], [4, -16], [4, -6], [13, -6]]),
+            line(&[[-13, 16], [-4, 16], [-4, 6], [8, 6], [8, 16], [13, 16]]),
         ]),
         "sampler" => body.push(line(&[
             [-12, 8],
@@ -703,6 +708,18 @@ pub(super) fn geometry<'a>(
                 pin.into(),
                 Some(pin),
                 at(anchor),
+            ));
+        }
+    }
+    if kind == PHASE_SHIFT_PWM_KIND {
+        for (&pin, mark) in definition.pins.iter().zip(["f", "φ", "A", "B", "C", "D"]) {
+            let [x, y] = offset(pin);
+            labels.push(caption(
+                id,
+                LabelKind::Terminal,
+                mark.into(),
+                Some(pin),
+                at([x.signum() * 44, y + y.signum() * 13]),
             ));
         }
     }

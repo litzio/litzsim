@@ -1725,6 +1725,10 @@ fn examples_accept_only_localized_or_sign_checked_endpoints() {
             let issues = litzsim_core::layout::layout(&doc).unwrap().issues;
             assert!(issues.is_empty(), "{label}: {issues:?}");
         }
+        // This example's phaseShiftPwm is exercised by the finite-switch tests.
+        if label == "clllc-current-loop.litzsim" {
+            continue;
+        }
         for method in [BackwardEuler, Trapezoidal] {
             let (wave, _, _, audit) = simulate_for_method(&doc, method, true, |_| false).unwrap();
             let audit = audit.unwrap();

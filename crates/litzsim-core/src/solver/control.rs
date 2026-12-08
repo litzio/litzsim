@@ -2,8 +2,8 @@ use super::digital_pwm;
 use super::same_clock_time;
 use crate::circuit::{
     CLARKE_KINDS, Connections, DIGITAL_PWM_KIND, Document, Error, MAX_TRANSFER_ORDER, NOT_KIND,
-    PARK_KINDS, Part, PinKind, RecordQuantity, SampleTiming, TRANSFER_FUNCTION_KIND,
-    TransferFunction, part_definition, zero_pin_enabled,
+    PARK_KINDS, PHASE_SHIFT_GATES, PHASE_SHIFT_PWM_KIND, Part, PinKind, RecordQuantity,
+    SampleTiming, TRANSFER_FUNCTION_KIND, TransferFunction, part_definition, zero_pin_enabled,
 };
 use crate::waves::Channel;
 use serde::Serialize;
@@ -142,8 +142,11 @@ pub(super) enum Equation {
         shadow: f64,
         outputs: usize,
     },
-    /// A digital PWM output set by the solver after its boundary events.
-    DigitalOutput,
+    PhaseShiftPwm {
+        outputs: usize,
+    },
+    /// A PWM output set by the solver after its boundary events.
+    ScheduledOutput,
     Carrier {
         sawtooth: bool,
         frequency: f64,
@@ -244,6 +247,7 @@ impl Equation {
             }
             "pwm" => Self::Pwm,
             "dutyPwm" => Self::DutyPwm { duty: 0.0 },
+            PHASE_SHIFT_PWM_KIND => Self::PhaseShiftPwm { outputs: 0 },
             DIGITAL_PWM_KIND => Self::DigitalPwm {
                 shadow: digital_pwm::Settings::read(id, part)?.initial_duty,
                 outputs: usize::MAX,
@@ -724,6 +728,7 @@ struct Block<'a> {
 pub(super) enum GateSource<'a> {
     Pwm(&'a str),
     Comparator { output: usize },
+    PhaseShift { pwm: &'a str, output: usize },
     Digital { pwm: &'a str, b: bool },
 }
 
@@ -781,9 +786,14 @@ impl<'a> Control<'a> {
         let mut extras = Vec::new();
         for (owner, &(id, part)) in parts.iter().enumerate() {
             let kind = part.kind.as_str();
-            if kind == DIGITAL_PWM_KIND {
+            if matches!(kind, DIGITAL_PWM_KIND | PHASE_SHIFT_PWM_KIND) {
                 primary_pins[owner] = "shadow";
-                for name in digital_pwm::OUTPUTS {
+                let outputs: &[_] = if kind == DIGITAL_PWM_KIND {
+                    &digital_pwm::OUTPUTS
+                } else {
+                    &PHASE_SHIFT_GATES
+                };
+                for &name in outputs {
                     extra_outputs.insert(format!("{id}.{name}"), parts.len() + extras.len());
                     extras.push((owner, name));
                 }
@@ -804,8 +814,13 @@ impl<'a> Control<'a> {
         }
         let drivers = signal_drivers(document, connections, &indices, &extra_outputs)?;
         let extra = |slot: usize| slot.checked_sub(parts.len()).map(|i| extras[i]);
-        let is_digital_output =
-            |slot| extra(slot).is_some_and(|(owner, _)| parts[owner].1.kind == DIGITAL_PWM_KIND);
+        let scheduled_kind = |slot| {
+            extra(slot).and_then(|(owner, _)| {
+                let kind = parts[owner].1.kind.as_str();
+                matches!(kind, DIGITAL_PWM_KIND | PHASE_SHIFT_PWM_KIND).then_some(kind)
+            })
+        };
+        let is_scheduled_output = |slot| scheduled_kind(slot).is_some();
         let output_name = |slot| {
             extra(slot).map_or_else(
                 || (parts[slot].0, primary_pins[slot]),
@@ -832,9 +847,14 @@ impl<'a> Control<'a> {
         for (id, part) in &circuit.parts {
             if part.kind == "variableResistor" {
                 let driver = signal_input(id, "r", "a signal output")?;
-                if is_digital_output(driver) {
+                if let Some(kind) = scheduled_kind(driver) {
                     let (source, pin) = output_name(driver);
-                    return Err(gate_consumer_error(id, "r", &format!("{source}.{pin}")));
+                    return Err(gate_consumer_error(
+                        id,
+                        "r",
+                        &format!("{source}.{pin}"),
+                        kind,
+                    ));
                 }
                 resistance_inputs.insert(id.as_str(), driver);
                 resistance_consumers.entry(driver).or_insert(id.as_str());
@@ -858,7 +878,12 @@ impl<'a> Control<'a> {
                 inverters.push(driver);
                 driver = signal_input(parts[driver].0, "in", "a signal output")?;
             }
-            let source = if is_digital_output(driver) {
+            let source = if scheduled_kind(driver) == Some(PHASE_SHIFT_PWM_KIND) {
+                GateSource::PhaseShift {
+                    pwm: output_name(driver).0,
+                    output: driver,
+                }
+            } else if is_scheduled_output(driver) {
                 let (pwm, name) = output_name(driver);
                 if !matches!(name, "gateA" | "gateB") {
                     unreachable!("only digital PWM gates are signal outputs");
@@ -910,13 +935,20 @@ impl<'a> Control<'a> {
                 .filter(|(_, _, kind)| *kind == PinKind::SignalInput)
             {
                 let driver = signal_input(id, &pin, "a signal output")?;
-                if is_digital_output(driver) && part.kind != NOT_KIND {
+                if let Some(kind) = scheduled_kind(driver)
+                    && part.kind != NOT_KIND
+                {
                     let (source, output) = output_name(driver);
-                    return Err(gate_consumer_error(id, &pin, &format!("{source}.{output}")));
+                    return Err(gate_consumer_error(
+                        id,
+                        &pin,
+                        &format!("{source}.{output}"),
+                        kind,
+                    ));
                 }
                 inputs.push(driver);
             }
-            if part.record.output {
+            if part.record.output && part.kind != PHASE_SHIFT_PWM_KIND {
                 recorded.push(blocks.len());
             }
             if part.kind == "sampler" {
@@ -938,6 +970,8 @@ impl<'a> Control<'a> {
                 let mut equation = Equation::from_part(id, part)?;
                 if let Equation::DigitalPwm { outputs, .. } = &mut equation {
                     *outputs = extra_outputs[&format!("{id}.{}", digital_pwm::OUTPUTS[0])];
+                } else if let Equation::PhaseShiftPwm { outputs } = &mut equation {
+                    *outputs = extra_outputs[&format!("{id}.{}", PHASE_SHIFT_GATES[0])];
                 }
                 equation
             };
@@ -956,20 +990,21 @@ impl<'a> Control<'a> {
             if part.record.output {
                 recorded.push(blocks.len());
             }
-            let (equation, inputs) = if part.kind == DIGITAL_PWM_KIND {
-                (Equation::DigitalOutput, Vec::new())
-            } else {
-                (
-                    Equation::Transform(TransformOutput::new(part, name)),
-                    blocks[owner].inputs.clone(),
-                )
-            };
+            let (equation, inputs) =
+                if matches!(part.kind.as_str(), DIGITAL_PWM_KIND | PHASE_SHIFT_PWM_KIND) {
+                    (Equation::ScheduledOutput, Vec::new())
+                } else {
+                    (
+                        Equation::Transform(TransformOutput::new(part, name)),
+                        blocks[owner].inputs.clone(),
+                    )
+                };
             blocks.push(Block {
                 id,
                 name,
                 equation,
                 inputs,
-                deferred: false,
+                deferred: part.kind == PHASE_SHIFT_PWM_KIND,
                 clock: None,
                 observed: part.record.output,
             });
@@ -979,8 +1014,8 @@ impl<'a> Control<'a> {
             .iter()
             .enumerate()
             .map(|(index, block)| {
-                // Digital PWM outputs are set by the solver, not evaluated.
-                let inputs = if block.inputs.iter().copied().any(is_digital_output) {
+                // Scheduled gate outputs are set by the solver.
+                let inputs = if block.inputs.iter().copied().any(is_scheduled_output) {
                     &[]
                 } else {
                     immediate_inputs(parts[owner_of(index)].1, &block.inputs)
@@ -994,14 +1029,25 @@ impl<'a> Control<'a> {
         for &index in &order {
             let driver = blocks[index].inputs.first().copied();
             if matches!(blocks[index].equation, Equation::Not { .. })
-                && driver.is_some_and(|d| is_digital_output(d) || digital_nots.contains(&d))
+                && driver.is_some_and(|d| is_scheduled_output(d) || digital_nots.contains(&d))
             {
                 blocks[index].equation = Equation::Not { digital: true };
                 digital_nots.push(index);
             }
         }
-        let digital_source =
-            |driver: usize| digital_nots.contains(&driver).then(|| blocks[driver].id);
+        let digital_source = |driver: usize| {
+            if !digital_nots.contains(&driver) {
+                return None;
+            }
+            let mut source = driver;
+            while digital_nots.contains(&source) {
+                source = blocks[source].inputs[0];
+            }
+            Some((
+                blocks[driver].id,
+                scheduled_kind(source).expect("scheduled NOT source"),
+            ))
+        };
         for (block, &(id, part)) in blocks.iter().zip(&parts) {
             if matches!(block.equation, Equation::Not { .. }) {
                 continue;
@@ -1011,20 +1057,20 @@ impl<'a> Control<'a> {
                 .into_iter()
                 .filter(|(_, _, kind)| *kind == PinKind::SignalInput);
             for ((pin, _, _), &driver) in pins.zip(&block.inputs) {
-                if let Some(source) = digital_source(driver) {
-                    return Err(digital_not_consumer_error(id, &pin, source));
+                if let Some((source, kind)) = digital_source(driver) {
+                    return Err(digital_not_consumer_error(id, &pin, source, kind));
                 }
             }
         }
         for (&id, &driver) in &resistance_inputs {
-            if let Some(source) = digital_source(driver) {
-                return Err(digital_not_consumer_error(id, "r", source));
+            if let Some((source, kind)) = digital_source(driver) {
+                return Err(digital_not_consumer_error(id, "r", source, kind));
             }
         }
         let mut timings: Vec<Vec<SampleTiming>> = vec![Vec::new(); blocks.len()];
         for &index in &order {
             let block = &blocks[index];
-            if matches!(block.equation, Equation::DigitalOutput) {
+            if matches!(block.equation, Equation::ScheduledOutput) {
                 continue;
             }
             let part = parts[owner_of(index)].1;
@@ -1090,7 +1136,9 @@ impl<'a> Control<'a> {
         for (source, _) in gates.values() {
             drives_power[match *source {
                 GateSource::Comparator { output } => output,
-                GateSource::Pwm(id) | GateSource::Digital { pwm: id, .. } => indices[id],
+                GateSource::Pwm(id)
+                | GateSource::Digital { pwm: id, .. }
+                | GateSource::PhaseShift { pwm: id, .. } => indices[id],
             }] = true;
         }
         // Digital PWM events are always accepted boundaries, even when no
@@ -1098,7 +1146,9 @@ impl<'a> Control<'a> {
         for (index, block) in blocks.iter().enumerate() {
             if matches!(
                 block.equation,
-                Equation::DigitalPwm { .. } | Equation::DigitalOutput
+                Equation::DigitalPwm { .. }
+                    | Equation::PhaseShiftPwm { .. }
+                    | Equation::ScheduledOutput
             ) {
                 drives_power[index] = true;
             }
@@ -1382,6 +1432,23 @@ impl<'a> Control<'a> {
         shadow
     }
 
+    pub(super) fn phase_shift_inputs(&self, index: usize) -> [f64; 2] {
+        let inputs = &self.blocks[index].inputs;
+        [self.values[inputs[0]], self.values[inputs[1]]]
+    }
+
+    pub(super) fn set_phase_shift_outputs(
+        &mut self,
+        index: usize,
+        gates: [bool; PHASE_SHIFT_GATES.len()],
+        include_unrecorded_changes: bool,
+    ) -> bool {
+        let Equation::PhaseShiftPwm { outputs } = self.blocks[index].equation else {
+            unreachable!("phase-shift PWM")
+        };
+        self.set_scheduled_outputs(outputs, gates.map(f64::from), include_unrecorded_changes)
+    }
+
     /// Publish a digital PWM's outputs after its boundary events.
     pub(super) fn set_digital_outputs(
         &mut self,
@@ -1392,6 +1459,15 @@ impl<'a> Control<'a> {
         let Equation::DigitalPwm { outputs, .. } = self.blocks[index].equation else {
             unreachable!("digital PWM")
         };
+        self.set_scheduled_outputs(outputs, values, include_unrecorded_changes)
+    }
+
+    fn set_scheduled_outputs(
+        &mut self,
+        outputs: usize,
+        values: impl IntoIterator<Item = f64>,
+        include_unrecorded_changes: bool,
+    ) -> bool {
         let mut changed = false;
         for (offset, value) in values.into_iter().enumerate() {
             let slot = outputs + offset;
@@ -1659,7 +1735,7 @@ impl<'a> Control<'a> {
             );
             if matches!(
                 block.equation,
-                Equation::Sampler | Equation::DigitalOutput | Equation::Not { digital: true }
+                Equation::Sampler | Equation::ScheduledOutput | Equation::PhaseShiftPwm { .. } | Equation::Not { digital: true }
             )
                 || clocks.is_empty() && matches!(block.equation, Equation::Pwm)
                 || evaluation == Evaluation::Observe && self.drives_power[index] && matches!(block.equation, Equation::Comparator)
@@ -1827,7 +1903,7 @@ impl<'a> Control<'a> {
                     *shadow = input(0).clamp(0.0, 1.0);
                     *shadow
                 }
-                Equation::Sampler | Equation::DigitalOutput => {
+                Equation::Sampler | Equation::ScheduledOutput | Equation::PhaseShiftPwm { .. } => {
                     unreachable!("output captured or set before evaluation")
                 }
             };
@@ -2075,20 +2151,30 @@ fn not(input: f64) -> f64 {
     f64::from(input == 0.0)
 }
 
-fn digital_not_consumer_error(id: &str, pin: &str, source: &str) -> Error {
+fn scheduled_pwm_name(kind: &str) -> &str {
+    if kind == DIGITAL_PWM_KIND {
+        "digital PWM"
+    } else {
+        "phase-shift PWM"
+    }
+}
+
+fn digital_not_consumer_error(id: &str, pin: &str, source: &str, kind: &str) -> Error {
+    let name = scheduled_pwm_name(kind);
     Error::invalid(
         id,
         format!(
-            "{id}.{pin} cannot use {source}.out: a NOT of a digital PWM gate drives NMOS gates \
+            "{id}.{pin} cannot use {source}.out: a NOT of a {name} gate drives NMOS gates \
              and NOT inputs only"
         ),
     )
 }
 
-fn gate_consumer_error(id: &str, pin: &str, source: &str) -> Error {
+fn gate_consumer_error(id: &str, pin: &str, source: &str, kind: &str) -> Error {
+    let name = scheduled_pwm_name(kind);
     Error::invalid(
         id,
-        format!("{id}.{pin} cannot use {source}: digital PWM gates drive NMOS gates only"),
+        format!("{id}.{pin} cannot use {source}: {name} gates drive NMOS gates only"),
     )
 }
 
@@ -2181,7 +2267,12 @@ fn resolve_timing(
     }
     if matches!(
         part.kind.as_str(),
-        "pwm" | "dutyPwm" | "comparator" | DIGITAL_PWM_KIND | TRANSFER_FUNCTION_KIND
+        "pwm"
+            | "dutyPwm"
+            | "comparator"
+            | DIGITAL_PWM_KIND
+            | PHASE_SHIFT_PWM_KIND
+            | TRANSFER_FUNCTION_KIND
     ) {
         return Ok(None);
     }

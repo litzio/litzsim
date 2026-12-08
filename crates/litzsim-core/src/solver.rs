@@ -14,6 +14,7 @@ mod factor;
 mod finite_switch;
 mod mode_search;
 mod natural;
+mod phase_shift_pwm;
 mod potential;
 mod preview;
 mod rectifiers;
@@ -33,7 +34,8 @@ pub(crate) use control::{InheritedClock, inherited_clocks};
 pub use preview::{SourcePreview, source_preview};
 
 use crate::circuit::{
-    Connections, DIGITAL_PWM_KIND, Document, Error, Part, Record, RecordQuantity, part_definition,
+    Connections, DIGITAL_PWM_KIND, Document, Error, PHASE_SHIFT_PWM_KIND, Part, Record,
+    RecordQuantity, part_definition,
 };
 use crate::waves::{Channel, Waveform};
 use assemble::assemble;
@@ -220,6 +222,17 @@ fn simulate_kernel(
     audit_enabled: bool,
     mut should_stop: impl FnMut(f64) -> bool,
 ) -> Result<(Waveform, Vec<Warning>, IntegrationStep, Option<Audit>), Error> {
+    if let Some((id, _)) = document
+        .circuit()
+        .parts
+        .iter()
+        .find(|(_, part)| part.kind == PHASE_SHIFT_PWM_KIND)
+    {
+        return Err(Error::invalid(
+            id,
+            "phaseShiftPwm is supported only by the default (finite) kernel",
+        ));
+    }
     let connections = document.circuit().connections();
     let signal_probes = signal_probes(document, &connections);
     let mut control = Control::compile(document, &connections, &signal_probes)?;
