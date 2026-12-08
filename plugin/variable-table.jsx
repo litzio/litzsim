@@ -134,7 +134,7 @@ function VariableRow({ ui, context, variables, name, disabled, commit, jumpToPar
             updateInput("draft", event.target.value);
           }}
           onBlur={adding ? undefined : event => {
-            if (editedSinceFocus.current && !event.relatedTarget?.closest?.("[data-editor-rail], [data-variable-placement]")) commitValue();
+            if (editedSinceFocus.current && !event.relatedTarget?.closest?.("[data-editor-rail], [data-variable-placement], [data-left-panel-resize]")) commitValue();
           }}
           onKeyDown={event => {
             if (event.nativeEvent.isComposing) return;
@@ -160,7 +160,7 @@ export function VariableTable({ ui, sheet, adapter, wide, togglePlacement, disab
   const context = { adapter, document: sheet.document, revision: sheet.revision };
   const rowProps = { ui, context, variables, disabled, commit, jumpToPart, drafts, changeDraft };
   const addNameInput = React.useRef(null);
-  React.useLayoutEffect(() => { addNameInput.current?.focus(); }, []);
+  React.useLayoutEffect(() => { addNameInput.current?.focus({ preventScroll: true }); }, []);
   const nameWidth = "calc(var(--layout-document-settings-label-width-narrow) - var(--space-4))";
   return <>
     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "var(--space-2)" }}>

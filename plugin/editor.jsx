@@ -3,7 +3,7 @@ import { CATEGORIES, PARTS, ROTATE_SHORTCUT, libraryCategories, partLabel, short
 import { Schematic, sheetView, contentBounds } from "./schematic.jsx";
 import { PartTile } from "./part-tile.jsx";
 import {
-  DEFAULT_VIEW, EMPTY_SELECTION, LEFT_VIEWS, PANEL_SHORTCUTS, ambiguousText, checkConnection, circuitSignal, clipboardShortcut, connectOp, deleteSelection, diskChange, editorNotices, errorNotice, fieldCommits,
+  DEFAULT_VIEW, EMPTY_SELECTION, LEFT_VIEWS, PANEL_SHORTCUTS, ambiguousText, checkConnection, circuitSignal, clampPanelWidth, clipboardShortcut, connectOp, deleteSelection, diskChange, editorNotices, errorNotice, fieldCommits,
   NAME_VIEW_SHORTCUT, RECORDING_VIEW_SHORTCUT, recordedParts,
   failureText, fileName, fileOpenRequest, integrationStepText, isDiskDirty, libraryGroups, nearestPair, ownsEditingKeys,
   panelShortcut, pasteClipboard, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runSignal, sameFile, selectInBox, selectedSegmentIndex,
@@ -31,6 +31,8 @@ const BY_KEY = Object.fromEntries(Object.values(PARTS).map(part => [part.key, pa
 
 const border = "var(--border-width) solid var(--id-color-border)";
 const floatingRight = "calc(var(--space-3) + var(--litzsim-scrollbar-width, 0px))";
+const sidebarWidth = "var(--layout-sidebar-width)";
+const variableWidth = "calc(2 * var(--layout-sidebar-width))";
 const styles = {
   ...propertyStyles,
   body: { display: "flex", flexDirection: "column", flex: 1, minHeight: 0, gap: "var(--space-2)" },
@@ -38,7 +40,7 @@ const styles = {
   // a usable width and the frame scrolls sideways instead of squeezing it to nothing.
   frame: { display: "flex", flex: 1, minHeight: 0, border, borderRadius: "var(--id-radius-md)", overflowX: "auto", overflowY: "hidden", background: "var(--id-color-surface)" },
   rail: { width: "var(--layout-activity-bar-width)", flex: "none", display: "flex", flexDirection: "column", alignItems: "center", gap: "var(--space-1)", padding: "var(--space-2) var(--space-1)", borderRight: border, background: "var(--id-color-surface-subtle)" },
-  library: { width: "var(--layout-sidebar-width-narrow)", flex: "none", overflow: "auto", borderRight: border, padding: "var(--space-3)", display: "flex", flexDirection: "column", gap: "var(--space-2)" },
+  library: { flex: "0 1 auto", overflow: "auto", borderRight: border, padding: "var(--space-3)", display: "flex", flexDirection: "column", gap: "var(--space-2)" },
   canvas: { flex: 1, minWidth: 0, overflow: "auto", background: "var(--id-color-canvas)", outline: "none" },
   panel: { width: "var(--layout-sidebar-width)", flex: "none", overflow: "auto", borderLeft: border, padding: "var(--space-3)", display: "flex", flexDirection: "column", gap: "var(--space-4)" },
   status: { display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "var(--space-1) var(--space-4)", padding: "var(--space-1) var(--space-3)", border, borderRadius: "var(--id-radius-md)", fontSize: "var(--font-size-sm)", color: "var(--id-color-text-muted)", minHeight: "var(--size-control)" },
@@ -50,7 +52,7 @@ const styles = {
   libraryGrid: { display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "var(--space-1)" },
   libraryTile: { cursor: "grab", touchAction: "none" },
   hint: { position: "absolute", zIndex: 1 },
-  stage: { position: "relative", flex: 1, minWidth: "var(--layout-sidebar-width)", display: "flex" },
+  stage: { position: "relative", flex: 1, minWidth: sidebarWidth, display: "flex" },
   quickInsert: {
     position: "absolute", zIndex: 3, boxSizing: "border-box", display: "flex", flexDirection: "column",
     gap: "var(--space-2)", padding: "var(--space-2)", overflow: "auto", border,
@@ -192,6 +194,80 @@ function LabelPopover({ ui, anchor, value, count, checkMerge, rename, close }) {
   </ui.Popover>;
 }
 
+function LeftPanelResize({ label, panelId, panelRef, frameRef, stageRef, previewWidth, saveWidth }) {
+  const drag = React.useRef(null);
+  const [range, setRange] = React.useState(null);
+
+  function measure() {
+    const panel = panelRef.current;
+    const frame = frameRef.current;
+    const stage = stageRef.current;
+    const min = parseFloat(getComputedStyle(panel).minWidth);
+    const railWidth = frame.firstElementChild.offsetWidth;
+    const propertiesWidth = frame.querySelector("[data-panel='properties']")?.offsetWidth ?? 0;
+    const max = Math.max(min, frame.clientWidth - railWidth - propertiesWidth - parseFloat(getComputedStyle(stage).minWidth));
+    return { min, max, now: Math.round(panel.getBoundingClientRect().width) };
+  }
+
+  React.useEffect(() => {
+    const observer = new ResizeObserver(() => setRange(measure()));
+    observer.observe(panelRef.current);
+    observer.observe(frameRef.current);
+    observer.observe(stageRef.current);
+    return () => observer.disconnect();
+  }, [label]);
+
+  function pointerWidth(event) {
+    const { min, max } = measure();
+    return clampPanelWidth(drag.current.width + event.clientX - drag.current.x, min, max);
+  }
+
+  return <div style={{ flex: "none", position: "relative" }}>
+    <style>{`
+      [data-left-panel-resize] {
+        position: absolute; inset: 0 auto 0 calc(-1 * var(--space-1));
+        width: var(--space-2); z-index: 2; cursor: ew-resize; touch-action: none;
+      }
+      [data-left-panel-resize]:hover, [data-left-panel-resize][data-dragging] {
+        background: linear-gradient(var(--id-color-accent), var(--id-color-accent)) center / var(--border-width) 100% no-repeat;
+      }
+      [data-left-panel-resize]:focus-visible { outline: none; box-shadow: var(--focus-ring-inset); }
+    `}</style>
+    <div data-left-panel-resize="" role="separator" aria-orientation="vertical" aria-label={label + " 패널 폭"} tabIndex={0}
+      aria-controls={panelId} aria-valuemin={range?.min} aria-valuemax={range?.max} aria-valuenow={range?.now}
+      onDoubleClick={() => saveWidth(null)}
+      onKeyDown={event => {
+        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+        event.preventDefault();
+        event.stopPropagation();
+        const { min, max, now } = measure();
+        const width = clampPanelWidth(now + (event.key === "ArrowRight" ? 20 : -20), min, max);
+        if (width !== now) saveWidth(width);
+      }}
+      onPointerDown={event => {
+        if (event.button !== 0 || !event.isPrimary) return;
+        event.preventDefault();
+        drag.current = { x: event.clientX, width: measure().now };
+        event.currentTarget.focus({ preventScroll: true });
+        event.currentTarget.setPointerCapture(event.pointerId);
+        event.currentTarget.dataset.dragging = "";
+      }}
+      onPointerMove={event => {
+        if (event.currentTarget.hasPointerCapture(event.pointerId)) previewWidth(pointerWidth(event));
+      }}
+      onPointerUp={event => {
+        if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+        const width = pointerWidth(event);
+        if (width !== drag.current.width) saveWidth(width);
+      }}
+      onLostPointerCapture={event => {
+        drag.current = null;
+        delete event.currentTarget.dataset.dragging;
+        previewWidth(null);
+      }} />
+  </div>;
+}
+
 export function Editor({ ui, adapter, fileOpen }) {
   const { useState, useRef, useEffect, useLayoutEffect, useMemo } = React;
   const [sheet, setSheet] = useState(null);
@@ -221,7 +297,9 @@ export function Editor({ ui, adapter, fileOpen }) {
   // Folded groups and hidden panels: screen state remembered in the Host's plugin storage.
   const [panels, setPanels] = useState(DEFAULT_VIEW);
   const { leftView, propertiesOpen, collapsedGroups } = panels;
-  const [variablesWide, setVariablesWide] = useState(true);
+  const leftPanelId = React.useId();
+  const [variablesWide, setVariablesWide] = useState(false);
+  const [widthPreview, setWidthPreview] = useState(null);
   const [variableDrafts, setVariableDrafts] = useState(() => new Map());
   const changeVariableDraft = React.useCallback((name, base, update, allowRecalculation = false) => {
     const current = latest.current.sheet?.layout.variables[name];
@@ -230,6 +308,14 @@ export function Editor({ ui, adapter, fileOpen }) {
     setVariableDrafts(drafts => updateVariableDraft(drafts, name, current, update));
   }, []);
   const variablesCoverCanvas = leftView === "variables" && variablesWide;
+  const variablePanel = leftView === "variables";
+  const widthKey = variablePanel ? "variablesWidth" : "leftWidth";
+  const preferredWidth = widthPreview ?? panels[widthKey];
+  const leftPanelStyle = {
+    ...styles.library,
+    width: preferredWidth === null ? (variablePanel ? variableWidth : sidebarWidth) : preferredWidth,
+    minWidth: variablePanel ? "calc(var(--layout-sidebar-width) + var(--layout-sidebar-width-narrow))" : "var(--layout-sidebar-width-narrow)",
+  };
   const viewState = useRef(null);
   viewState.current ??= viewSession(adapter.storage);
   const [previews, setPreviews] = useState({});
@@ -273,6 +359,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const stageRef = useRef(null);
   const scrollRef = useRef(null);
   const frameRef = useRef(null);
+  const leftPanelRef = useRef(null);
   const queue = useRef(Promise.resolve());
   const waiting = useRef(0);
   // Queued work reads the newest document and undo snapshots, not a render's copy.
@@ -331,6 +418,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     const focused = document.activeElement;
     if (focused?.closest("[data-left-view]:not([data-left-view='variables'])")) focused.blur();
     updatePanels(view => ({ leftView: toggleLeftView(view.leftView, id) }));
+    setWidthPreview(null);
     setQuickInsert(null);
     clearWire();
   }
@@ -479,11 +567,16 @@ export function Editor({ ui, adapter, fileOpen }) {
     return () => { observer.disconnect(); pane.removeEventListener("wheel", onWheel); };
   }, [ready]);
 
-  // After a zoom change keep the anchored scene point under the same pane pixel.
+  // Keep the drawing in place across zoom, panel changes, and changes to the padded sheet.
   useLayoutEffect(() => {
     const pane = scrollRef.current;
     const current = geometry.current;
     if (!pane?.clientWidth || !current || !canvasSize[0]) return;
+    // Update the sheet padding before adjusting scroll, which would otherwise clamp to the old sheet.
+    if (pane.clientWidth !== canvasSize[0] || pane.clientHeight !== canvasSize[1]) {
+      setCanvasSize([pane.clientWidth, pane.clientHeight]);
+      return;
+    }
     if (fitPending.current) {
       fitPending.current = false;
       fitAll();
@@ -492,18 +585,27 @@ export function Editor({ ui, adapter, fileOpen }) {
     const target = anchor.current;
     const last = shown.current;
     const left = pane.getBoundingClientRect().left;
-    shown.current = { x: current.view.x, y: current.view.y, zoom: current.zoom, left };
-    // The library opened or closed: the pane's left edge moved, the drawing stays on screen.
-    if (last?.left !== undefined) pane.scrollLeft += left - last.left;
+    // A layout change can clamp the DOM scroll position before this effect runs.
+    // Keep the last displayed scroll position, including subpixel compensation.
+    const moved = last && (last.left !== left || last.x !== current.view.x);
+    let scrollLeft = moved || last?.scrollLeft === pane.scrollLeft ? last.scrollLeft + last.fraction : pane.scrollLeft;
     if (target) {
       anchor.current = null;
-      pane.scrollLeft = (target.scene[0] - current.view.x) * current.zoom - target.at[0];
+      scrollLeft = (target.scene[0] - current.view.x) * current.zoom - target.at[0];
       pane.scrollTop = (target.scene[1] - current.view.y) * current.zoom - target.at[1];
-    } else if (last && last.zoom === current.zoom) {
-      // The padded sheet grew or the pane resized: keep the drawing where it was.
-      pane.scrollLeft += (last.x - current.view.x) * current.zoom;
-      pane.scrollTop += (last.y - current.view.y) * current.zoom;
+    } else if (last) {
+      scrollLeft += left - last.left;
+      if (last.zoom === current.zoom) {
+        scrollLeft += (last.x - current.view.x) * current.zoom;
+        pane.scrollTop += (last.y - current.view.y) * current.zoom;
+      }
     }
+    pane.scrollLeft = scrollLeft;
+    const remainder = scrollLeft - pane.scrollLeft;
+    shown.current = {
+      x: current.view.x, y: current.view.y, zoom: current.zoom, left,
+      scrollLeft: pane.scrollLeft, fraction: Math.abs(remainder) <= 0.5 ? remainder : 0,
+    };
   });
 
   function zoomTo(next, scene, at) {
@@ -1547,7 +1649,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     }
     if (!sheet || ownsEditingKeys(event.target)) return;
     if (event.key === " " && event.target.closest("button")) return;
-    if ((variablesCoverCanvas || event.target.closest("[data-editor-rail], [data-left-view='variables'], [data-left-view='measurements']"))
+    if ((variablesCoverCanvas || event.target.closest("[data-editor-rail], [data-left-panel-resize], [data-left-view='variables'], [data-left-view='measurements']"))
       && (!(event.ctrlKey || event.metaKey) || !["s", "z", "y"].includes(event.key.toLowerCase()))) return;
     const clipboard = clipboardShortcut(event);
     if (clipboard === "copy" && selected.parts.length) {
@@ -1722,7 +1824,9 @@ export function Editor({ ui, adapter, fileOpen }) {
     </ui.Notice>}
     <section ref={screenRoot} aria-label="LitzSim 회로 편집기" style={styles.body}
         onKeyDown={onKeyDown} onKeyUp={onKeyUp} onPaste={onPaste}>
-        <div ref={frameRef} style={styles.frame}>
+        <div ref={frameRef} style={styles.frame} onScroll={() => {
+          if (shown.current && scrollRef.current?.clientWidth) shown.current.left = scrollRef.current.getBoundingClientRect().left;
+        }}>
           <nav aria-label="편집기 보기" style={styles.rail} data-editor-rail="">
             {Object.entries(LEFT_VIEWS).map(([id, label]) => <ui.Button key={id} type="button" variant="ghost"
               className="activity-bar-item" aria-label={label} aria-pressed={leftView === id}
@@ -1733,8 +1837,8 @@ export function Editor({ ui, adapter, fileOpen }) {
               <span className="activity-bar-label">{label}</span>
             </ui.Button>)}
           </nav>
-          {leftView === "library" && <aside aria-label="부품 라이브러리" data-left-view="library" data-panel="library"
-            style={{ ...styles.library, overflow: "hidden" }}>
+          {leftView === "library" && <aside ref={leftPanelRef} id={leftPanelId} aria-label="부품 라이브러리" data-left-view="library" data-panel="library"
+            style={{ ...leftPanelStyle, overflow: "hidden" }}>
             <h3 style={{ margin: 0 }}>부품</h3>
             <div style={styles.libraryHead}>
               <div style={{ flex: 1, minWidth: 0 }}>
@@ -1757,23 +1861,32 @@ export function Editor({ ui, adapter, fileOpen }) {
               {!categories.length && <span style={{ fontSize: "var(--font-size-sm)", color: "var(--id-color-text-muted)" }}>맞는 부품이 없습니다.</span>}
             </div>
           </aside>}
-          {leftView === "measurements" && <aside aria-label="측정 신호" data-left-view="measurements"
-            style={{ ...styles.library, width: "var(--layout-sidebar-width)" }}>
+          {leftView === "measurements" && <aside ref={leftPanelRef} id={leftPanelId} aria-label="측정 신호" data-left-view="measurements"
+            style={leftPanelStyle}>
             <MeasurementView key={file} ui={ui} sheet={sheet} recordings={recordings} busy={busy}
               jumpToPart={jumpToPart} edit={edit} setHover={setRecordingHover} />
           </aside>}
-          {leftView === "variables" && <section aria-label="변수" data-left-view="variables" style={{ ...styles.library,
-            width: variablesWide ? undefined : "calc(2 * var(--layout-sidebar-width))",
-            minWidth: variablesWide ? "calc(2 * var(--layout-sidebar-width))" : undefined,
-            flex: variablesWide ? 1 : "none", borderRight: variablesWide ? "none" : styles.library.borderRight }}>
+          {leftView === "variables" && <section ref={leftPanelRef} id={leftPanelId} aria-label="변수" data-left-view="variables"
+            style={variablesWide ? { ...styles.library, minWidth: variableWidth, flex: 1, borderRight: "none" } : leftPanelStyle}>
             <VariableTable key={file} ui={ui} sheet={sheet} adapter={adapter} wide={variablesWide}
               drafts={variableDrafts} changeDraft={changeVariableDraft}
-              togglePlacement={() => setVariablesWide(wide => !wide)} disabled={switchingCircuit} commit={editDraft} jumpToPart={jumpToPart} />
+              togglePlacement={() => { setWidthPreview(null); setVariablesWide(wide => !wide); }}
+              disabled={switchingCircuit} commit={editDraft} jumpToPart={jumpToPart} />
           </section>}
+          {leftView && !variablesCoverCanvas && <LeftPanelResize key={leftView} label={LEFT_VIEWS[leftView]} panelId={leftPanelId}
+            panelRef={leftPanelRef} frameRef={frameRef} stageRef={stageRef} previewWidth={setWidthPreview}
+            saveWidth={width => updatePanels(() => ({ [widthKey]: width }))} />}
           <div ref={stageRef} style={variablesCoverCanvas ? { display: "none" } : styles.stage}>
           <ui.ContextMenu actions={menu} trigger={
             <div ref={scrollRef} tabIndex={0} role="application" aria-label="회로도 편집 영역"
               style={{ ...styles.canvas, cursor: panning ? "grab" : undefined }}
+              onScroll={event => {
+                const last = shown.current;
+                if (last && last.scrollLeft !== event.currentTarget.scrollLeft) {
+                  last.scrollLeft = event.currentTarget.scrollLeft;
+                  last.fraction = 0;
+                }
+              }}
               onPointerLeave={() => { pointer.current = null; setHoverSegment(null); }}>
               <div style={{ position: "relative", width: scaled(view.width), height: scaled(view.height) }}>
                 <Schematic layout={sheet.layout} view={view} zoom={zoom} svgRef={svgRef} selectedIds={selected.parts} pendingPin={wiring?.source.pin}
