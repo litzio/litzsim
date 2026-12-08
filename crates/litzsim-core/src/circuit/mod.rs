@@ -118,6 +118,8 @@ enum Candidates {
     Recording {
         recordable: &'static [RecordQuantity],
         always_recorded: Option<RecordQuantity>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        always_recorded_channel: Option<crate::waves::Channel>,
     },
 }
 
@@ -278,15 +280,6 @@ fn name_is_visible(show_name: &Option<bool>) -> bool {
 }
 
 impl Part {
-    fn recording_error(&self, id: &str, definition: PartDefinition) -> Error {
-        Error::invalid(id, "part does not support waveform recording").with_candidates(
-            Candidates::Recording {
-                recordable: definition.recordable(theta_output_enabled(&self.parameters)),
-                always_recorded: definition.always_recorded(),
-            },
-        )
-    }
-
     fn normalize_parameters(&mut self) {
         if name_is_visible(&self.show_name) {
             self.show_name = None;
@@ -992,6 +985,23 @@ impl Default for Document {
 }
 
 impl Circuit {
+    fn recording_error(&self, id: &str, part: &Part, definition: PartDefinition) -> Error {
+        let (always_recorded, always_recorded_channel) = if part.kind == "voltageProbe" {
+            part_catalog::probe_recording(self, id).map_or((None, None), |(quantity, channel)| {
+                (Some(quantity), Some(channel))
+            })
+        } else {
+            (definition.always_recorded(), None)
+        };
+        Error::invalid(id, "part does not support waveform recording").with_candidates(
+            Candidates::Recording {
+                recordable: definition.recordable(theta_output_enabled(&part.parameters)),
+                always_recorded,
+                always_recorded_channel,
+            },
+        )
+    }
+
     pub(crate) fn pin_nets(&self) -> BTreeMap<String, Option<&str>> {
         let mut pin_nets = BTreeMap::new();
         for (id, part) in &self.parts {
@@ -1041,7 +1051,7 @@ impl Circuit {
                         .recordable(theta_output_enabled(&part.parameters))
                         .contains(&quantity)
             }) {
-                return Err(part.recording_error(id, definition));
+                return Err(self.recording_error(id, part, definition));
             }
             if part.kind == "sampler" {
                 if part.parameters.len() != 1 || !part.parameters.contains_key("soc") {

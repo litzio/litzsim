@@ -887,7 +887,7 @@ impl Circuit {
                     .recordable(super::theta_output_enabled(&part.parameters))
                     .contains(quantity)
                 {
-                    return Err(part.recording_error(id, definition));
+                    return Err(self.recording_error(id, part, definition));
                 }
                 let record = &mut self.parts.get_mut(id).unwrap().record;
                 record.set(*quantity, *enabled);

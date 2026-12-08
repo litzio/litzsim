@@ -203,6 +203,25 @@ fn parts_catalog_authors_a_sine_transformer_circuit() {
         kinds,
         litzsim_core::circuit::PART_KINDS.iter().copied().collect()
     );
+    for part in parts {
+        for (name, metadata) in part["parameters"].as_object().unwrap() {
+            assert_eq!(
+                metadata["default"], part["defaultParameters"][name],
+                "{}.{name}",
+                part["type"]
+            );
+        }
+    }
+    let transfer = folder.run(&["parts", "transferFunction"], true)["part"].clone();
+    for key in ["numerator", "denominator"] {
+        assert!(transfer["parameters"][key]["default"].is_null());
+        assert!(
+            transfer["parameters"][key]["usedWhen"]
+                .as_str()
+                .unwrap()
+                .contains("instead of expression")
+        );
+    }
 
     let sine = folder.run(&["parts", "sine"], true)["part"].clone();
     let transformer = folder.run(&["parts", "idealTransformer"], true)["part"].clone();
@@ -210,6 +229,16 @@ fn parts_catalog_authors_a_sine_transformer_circuit() {
     assert_eq!(
         sine["recordableWithTheta"],
         json!(["voltage", "current", "output"])
+    );
+    assert_eq!(sine["outputRecording"][0]["channel"], "<ID>_theta");
+    assert_eq!(sine["outputRecording"][0]["unit"], "rad");
+    let clarke = parts
+        .iter()
+        .find(|part| part["type"] == "abcToAlphaBeta")
+        .unwrap();
+    assert_eq!(
+        clarke["outputRecording"][2]["enabledWhen"],
+        "zeroSequence is on"
     );
     assert_eq!(
         transformer["transformerConvention"]["dotPins"],
@@ -623,6 +652,108 @@ fn probe_requires_ground_before_run_admission_and_reports_an_unconnected_pin() {
     );
     assert!(!directory.0.join("probe.litzwave").exists());
     assert!(!directory.0.join("runs").exists());
+
+    let definition = directory.run(&["parts", "voltageProbe"], true);
+    let part = &definition["part"];
+    assert!(part["alwaysRecorded"].is_null());
+    assert!(part["measurement"].is_null());
+    let cases = &part["recordingCases"];
+    assert_eq!(
+        cases["electrical"],
+        json!({"quantity":"voltage","channel":"<ID>_V","unit":"V"})
+    );
+    let mut circuit = json!({
+        "version": 16,
+        "parts": {
+            "K": {"type":"constant","parameters":{"value":3}},
+            "L1": {"type":"label","parameters":{"text":"signal"}},
+            "L2": {"type":"label","parameters":{"text":"signal"}},
+            "P": {"type":"voltageProbe","parameters":{}}
+        },
+        "nets": {"source":["K.out","L1.p"],"destination":["L2.p","P.p"]},
+        "layout": {},
+        "simulation": {"timeStep_s":1e-6,"stopTime_s":4e-6}
+    });
+    let save =
+        |circuit: &Value| std::fs::write(&file, serde_json::to_vec(circuit).unwrap()).unwrap();
+    save(&circuit);
+    let inspected = directory.run(&["inspect", "probe.litzsim", "--json"], true);
+    assert_eq!(inspected["measurements"]["P"]["quantity"], "output");
+    let run = directory.run(&["run", "probe.litzsim", "signal.litzwave"], true);
+    let signal_channel = json!({
+        "name": cases["signal"]["channel"].as_str().unwrap().replace("<ID>", "P"),
+        "unit": cases["signal"]["defaultUnit"]
+    });
+    assert_eq!(signal_channel, json!({"name":"P","unit":"1"}));
+    assert_eq!(run["channels"][1], signal_channel);
+    let measured = directory.run(
+        &[
+            "measure",
+            "signal.litzwave",
+            "--channel",
+            "P",
+            "--from",
+            "0",
+            "--to",
+            "4e-6",
+        ],
+        true,
+    );
+    assert_eq!(measured["channels"][0]["average"], 3.0);
+    std::fs::write(
+        directory.0.join("probe-ops.json"),
+        br#"[{"op":"setRecording","id":"P","quantity":"output","enabled":true}]"#,
+    )
+    .unwrap();
+    let rejected = directory.run(
+        &[
+            "apply",
+            "probe.litzsim",
+            "--expect",
+            inspected["revision"].as_str().unwrap(),
+            "--ops",
+            "probe-ops.json",
+        ],
+        false,
+    );
+    assert_eq!(rejected["error"]["alwaysRecorded"], "output");
+    assert_eq!(rejected["error"]["alwaysRecordedChannel"], signal_channel);
+
+    circuit["parts"]["P"]["record"] = json!({"output":true});
+    save(&circuit);
+    let invalid = directory.run(&["inspect", "probe.litzsim", "--json"], false);
+    assert_eq!(invalid["error"]["alwaysRecorded"], "output");
+    assert_eq!(invalid["error"]["alwaysRecordedChannel"], signal_channel);
+    circuit["nets"]["source"][0] = json!("K.invalid");
+    save(&circuit);
+    let invalid = directory.run(&["inspect", "probe.litzsim", "--json"], false);
+    assert_eq!(
+        invalid["error"]["message"],
+        "part does not support waveform recording"
+    );
+    assert!(invalid["error"]["alwaysRecorded"].is_null());
+
+    circuit["parts"]["P"]
+        .as_object_mut()
+        .unwrap()
+        .remove("record");
+    circuit["parts"]["A"] = json!({"type":"atan2","parameters":{}});
+    circuit["nets"]["source"][0] = json!("A.out");
+    circuit["nets"]["inputs"] = json!(["K.out", "A.x", "A.y"]);
+    save(&circuit);
+    let run = directory.run(&["run", "probe.litzsim", "angle.litzwave"], true);
+    assert_eq!(run["channels"][1], json!({"name":"P","unit":"rad"}));
+    assert_eq!(
+        run["channels"][1]["unit"],
+        cases["signal"]["unitsByDriver"]["atan2.out"]
+    );
+    circuit["parts"]["P"]["record"] = json!({"output":true});
+    save(&circuit);
+    let invalid = directory.run(&["inspect", "probe.litzsim", "--json"], false);
+    assert_eq!(
+        invalid["error"]["alwaysRecordedChannel"],
+        run["channels"][1]
+    );
 }
 
 #[test]

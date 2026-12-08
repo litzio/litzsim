@@ -1,10 +1,12 @@
 //! Read-only authoring metadata for the core circuit library.
 
+use super::variables::COEFFICIENT_KEYS;
 use super::{
-    Measurement, Part, PinKind, RecordQuantity, SIGNAL_CURRENT_KIND, SIGNAL_VOLTAGE_KIND,
-    TRANSFER_FUNCTION_KIND, TRANSFORMER_KIND, TRANSFORMER_PINS, TURNS_RATIO, math_block,
-    part_definition,
+    CLARKE_KINDS, Circuit, Measurement, Part, PinKind, RecordQuantity, SIGNAL_CURRENT_KIND,
+    SIGNAL_VOLTAGE_KIND, TRANSFER_FUNCTION_KIND, TRANSFORMER_KIND, TRANSFORMER_PINS, TURNS_RATIO,
+    math_block, part_definition,
 };
+use crate::waves::Channel;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{borrow::Cow, collections::BTreeMap};
@@ -43,6 +45,10 @@ pub struct PartInfo<'a> {
     recordable: &'static [RecordQuantity],
     #[serde(skip_serializing_if = "Option::is_none")]
     recordable_with_theta: Option<&'static [RecordQuantity]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output_recording: Option<Vec<Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recording_cases: Option<Value>,
     always_recorded: Option<RecordQuantity>,
     measurement: Option<Measurement>,
     recording_polarity: Option<[&'static str; 2]>,
@@ -64,17 +70,84 @@ struct PinInfo {
 }
 
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct ParameterInfo {
     unit: Option<&'static str>,
     default: Value,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     choices: &'static [&'static str],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    used_when: Option<&'static str>,
 }
 
 #[derive(Debug, Serialize)]
 struct KernelModels {
     finite: &'static str,
     exact: &'static str,
+}
+
+const RADIAN_OUTPUTS: [(&str, &str); 2] = [("sine", "theta"), ("atan2", "out")];
+
+fn output_unit(kind: &str, pin: &str) -> &'static str {
+    if RADIAN_OUTPUTS.contains(&(kind, pin)) {
+        "rad"
+    } else {
+        RecordQuantity::Output.unit()
+    }
+}
+
+fn probe_recording_cases() -> Value {
+    let units: BTreeMap<_, _> = RADIAN_OUTPUTS
+        .into_iter()
+        .map(|(kind, pin)| (format!("{kind}.{pin}"), output_unit(kind, pin)))
+        .collect();
+    json!({
+        "electrical": {
+            "quantity": RecordQuantity::Voltage, "channel": "<ID>_V", "unit": RecordQuantity::Voltage.unit()
+        },
+        "signal": {
+            "quantity": RecordQuantity::Output, "channel": "<ID>",
+            "defaultUnit": RecordQuantity::Output.unit(), "unitsByDriver": units
+        }
+    })
+}
+
+pub(super) fn probe_recording(circuit: &Circuit, id: &str) -> Option<(RecordQuantity, Channel)> {
+    // Recovery can run before the original graph has been validated. Check a
+    // draft with recording flags removed, preserving the first error on failure.
+    let mut draft = circuit.clone();
+    for part in draft.parts.values_mut() {
+        part.record = Default::default();
+    }
+    draft.validate_batch_state(true).ok()?;
+    let connections = draft.connections();
+    let net = &connections.nets[connections.net_of(&format!("{id}.p"))?];
+    if net.signal {
+        let (kind, pin) = net.terminals.iter().find_map(|terminal| {
+            let (driver, pin) = terminal.split_once('.')?;
+            let part = &draft.parts[driver];
+            part.pins()
+                .iter()
+                .any(|(name, _, kind)| name == pin && *kind == PinKind::SignalOutput)
+                .then_some((part.kind.as_str(), pin))
+        })?;
+        Some((
+            RecordQuantity::Output,
+            Channel {
+                name: id.into(),
+                unit: output_unit(kind, pin).into(),
+            },
+        ))
+    } else {
+        let quantity = RecordQuantity::Voltage;
+        Some((
+            quantity,
+            Channel {
+                name: format!("{id}_{}", quantity.unit()),
+                unit: quantity.unit().into(),
+            },
+        ))
+    }
 }
 
 pub fn part_info(kind: &str) -> Option<PartInfo<'_>> {
@@ -121,21 +194,21 @@ pub fn part_info(kind: &str) -> Option<PartInfo<'_>> {
                     unit: parameter_unit(kind, name),
                     default: value.clone(),
                     choices,
+                    used_when: None,
                 },
             )
         })
         .collect();
-    for &(key, default) in definition.arrays {
+    for &(key, _) in definition.arrays {
         parameters.insert(
             key.into(),
             ParameterInfo {
                 unit: None,
-                default: if default.is_empty() {
-                    Value::Null
-                } else {
-                    json!(default)
-                },
+                default: part.parameters.get(key).cloned().unwrap_or_default(),
                 choices: &[],
+                used_when: COEFFICIENT_KEYS
+                    .contains(&key)
+                    .then_some("Provide numerator and denominator together instead of expression"),
             },
         );
     }
@@ -146,6 +219,7 @@ pub fn part_info(kind: &str) -> Option<PartInfo<'_>> {
                 unit: None,
                 default: Value::Null,
                 choices: &[],
+                used_when: None,
             },
         );
     }
@@ -194,6 +268,23 @@ pub fn part_info(kind: &str) -> Option<PartInfo<'_>> {
         ),
         _ => None,
     };
+    let output_recording =
+        (CLARKE_KINDS.contains(&kind) || matches!(kind, "sine" | "atan2")).then(|| {
+            pins.iter()
+                .filter(|pin| pin.kind == PinKind::SignalOutput)
+                .map(|pin| {
+                    let mut channel = json!({
+                        "pin": pin.name, "channel": format!("<ID>_{}", pin.name),
+                        "unit": output_unit(kind, &pin.name)
+                    });
+                    if let Some(condition) = pin.enabled_when {
+                        channel["enabledWhen"] = condition.into();
+                    }
+                    channel
+                })
+                .collect()
+        });
+    let is_probe = kind == "voltageProbe";
     Some(PartInfo {
         kind,
         id_prefix: definition.id_prefix,
@@ -202,8 +293,18 @@ pub fn part_info(kind: &str) -> Option<PartInfo<'_>> {
         parameters,
         recordable: definition.recordable(false),
         recordable_with_theta: (kind == "sine").then(|| definition.recordable(true)),
-        always_recorded: definition.always_recorded(),
-        measurement: definition.measurement,
+        output_recording,
+        recording_cases: is_probe.then(probe_recording_cases),
+        always_recorded: if is_probe {
+            None
+        } else {
+            definition.always_recorded()
+        },
+        measurement: if is_probe {
+            None
+        } else {
+            definition.measurement
+        },
         recording_polarity: definition.recording_pins,
         transformer_convention: (kind == TRANSFORMER_KIND).then_some(TRANSFORMER_CONVENTION),
         kernel_models,
