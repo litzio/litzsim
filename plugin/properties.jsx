@@ -8,8 +8,7 @@ import {
   expressionProblem, inheritedClockText, initialClock, samplingPositions, sourcePreviewRequest,
 } from "./rules.js";
 import { SourcePreview, useEditPreview } from "./source-preview.jsx";
-import { TransferFunctionPanel } from "./transfer-function-panel.jsx";
-import { COEFFICIENT_KEYS } from "./transfer-function.js";
+import { TransferFunctionSummary } from "./transfer-function-panel.jsx";
 import { useFieldCommit } from "./field-commit.jsx";
 
 export const propertyStyles = {
@@ -241,7 +240,7 @@ function ArrayField({ ui, id, name, value, disabled, commit }) {
   </label>;
 }
 
-export function Properties({ ui, sheet, selectedId, selectionSummary, busy, selectPart, edit, rename, editLabelText, editSumParameter, editArrayParameter, editDraft, adapter, onHide }) {
+export function Properties({ ui, sheet, selectedId, selectionSummary, busy, selectPart, edit, rename, editLabelText, editSumParameter, editArrayParameter, editDraft, openTransferEdit, adapter, onHide }) {
   const context = { adapter, document: sheet.document, revision: sheet.revision };
   const hideLabel = `속성 패널 숨기기 (${PANEL_SHORTCUTS.properties})`;
   const head = title => <div style={styles.panelHead}>
@@ -307,7 +306,7 @@ export function Properties({ ui, sheet, selectedId, selectionSummary, busy, sele
   const arrayField = name => <ArrayField key={`${selectedId}:${name}`} ui={ui} id={selectedId} name={name}
     value={part.parameters[name]} disabled={busy} commit={editArrayParameter} />;
   const parameters = orderedParameters(part.type, part.parameters)
-    .filter(([name]) => name !== clock?.key && !arrays.includes(name) && !(transfer && name === "expression"));
+    .filter(([name]) => name !== clock?.key && !arrays.includes(name));
   const choices = Object.fromEntries(symbol?.choices ?? []);
   const setParameter = (key, value) => editDraft([{ op: "setParameter", id: selectedId, key, value }]);
   const resolved = sheet.layout.resolvedParameters[selectedId];
@@ -321,8 +320,8 @@ export function Properties({ ui, sheet, selectedId, selectionSummary, busy, sele
     onCommit={(_, next) => next === peak ? undefined : setParameter("amplitude_V", next)} />;
   return <>
     {head(partLabel(part.type))}
-    {transfer && <TransferFunctionPanel key={selectedId} ui={ui} parameters={part.parameters} disabled={busy}
-      id={selectedId} display={sheet.layout.transferFunctions[selectedId]} context={context} commit={editDraft} />}
+    {transfer && <TransferFunctionSummary ui={ui} display={sheet.layout.transferFunctions[selectedId]} disabled={busy}
+      onEdit={() => openTransferEdit(selectedId)} />}
     <div style={styles.group}>
       {part.type === "label" ? <>
         <NameField key={selectedId} ui={ui} id={selectedId} labelText={part.parameters.text}
@@ -339,9 +338,9 @@ export function Properties({ ui, sheet, selectedId, selectionSummary, busy, sele
           onChange={event => edit([{ op: "setShowName", id: selectedId, show: event.target.checked }])} />
       </label>}
     </div>
-    {part.type !== "label" && parameters.length + arrays.length > 0 && <div style={styles.group}>
+    {part.type !== "label" && !transfer && parameters.length + arrays.length > 0 && <div style={styles.group}>
       <h4 style={{ margin: 0 }}>값</h4>
-      {arrays.filter(name => !transfer || !COEFFICIENT_KEYS.includes(name)).map(arrayField)}
+      {arrays.map(arrayField)}
       {part.type === "sum" ? <SumProperties key={selectedId} ui={ui} id={selectedId}
         parameters={part.parameters} disabled={busy} commit={editSumParameter} />
         : parameters.map(([name, value]) => part.type === "sine" && name === "amplitude_V"

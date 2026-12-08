@@ -97,6 +97,9 @@ test("LaTeX omits zeros, preserves signs and scientific notation, and renders wi
   assert.equal(latex, String.raw`H(s) = \frac{-s^{3} + 2\times 10^{-9}s - 5}{s^{3}}`);
   assert.equal(transferLatex({ numerator: [0, 0], denominator: [1, 2] }), String.raw`H(s) = \frac{0}{s + 2}`);
   assert.equal(transferLatex({ numerator: [1e21], denominator: [-2, 0] }), String.raw`H(s) = \frac{1\times 10^{21}}{-2s}`);
+  const compact = transferLatex({ numerator: [2.123456789e-6, 1], denominator: [1, 2] }, { compact: true });
+  assert.match(compact, /2\.12346\\,\{\\mu\}s/);
+  assert.match(katex.renderToString(compact), /<mfrac>/);
   const html = katex.renderToString(latex, { displayMode: true });
   assert.match(html, /class="katex-display"/);
   assert.match(html, /class="frac-line"/);
