@@ -89,6 +89,44 @@ impl Rows {
         method: IntegrationMethod,
         control: Option<&Control>,
     ) -> Result<(), Error> {
+        self.solve_with_source_side(
+            devices,
+            sample,
+            method,
+            control,
+            sample.time > sample.interval_start,
+        )
+    }
+
+    fn solve_instant(
+        &mut self,
+        devices: &[Device],
+        source_sample: Sample,
+        width: f64,
+        control: Option<&Control>,
+    ) -> Result<(), Error> {
+        // The companion width is independent of the source side. Preserve
+        // the advancing endpoint inputs when testing a trial in an interval.
+        self.solve_with_source_side(
+            devices,
+            Sample {
+                h: width,
+                ..Sample::step(source_sample.time, source_sample.time)
+            },
+            IntegrationMethod::BackwardEuler,
+            control,
+            source_sample.time > source_sample.interval_start,
+        )
+    }
+
+    fn solve_with_source_side(
+        &mut self,
+        devices: &[Device],
+        sample: Sample,
+        method: IntegrationMethod,
+        control: Option<&Control>,
+        left_endpoint: bool,
+    ) -> Result<(), Error> {
         use constitutive::Matrix;
         let sample = normalized_sample(sample, self.step);
         let cacheable = sample.h == 0. || sample.h == self.step || sample.h == self.step * 0.5;
@@ -117,7 +155,6 @@ impl Rows {
                 row.fill(0.);
             }
         }
-        let left_endpoint = sample.time > sample.interval_start;
         if left_endpoint && !self.sources.is_empty() {
             control
                 .expect("compiled source inputs")
@@ -280,27 +317,18 @@ fn invalid_margin(d: &Device, x: &[f64]) -> bool {
 fn instant(
     rows: &mut Rows,
     devices: &[Device],
-    at: f64,
+    sample: Sample,
     step: f64,
     control: Option<&Control>,
 ) -> Result<bool, Error> {
-    let be = IntegrationMethod::BackwardEuler;
-    rows.solve(devices, Sample::step(at, at), be, control)
+    rows.solve_instant(devices, sample, 0., control)
         .map(|_| false)
         .or_else(|_| {
             // A held-current cutset or a redundant held-voltage loop can leave
             // the instantaneous matrix singular. Read the limit with a positive
             // companion width, without committing any storage increment.
-            rows.solve(
-                devices,
-                Sample {
-                    h: step * INSTANT_PROBE_FRACTION,
-                    ..Sample::step(at, at)
-                },
-                be,
-                control,
-            )
-            .map(|_| true)
+            rows.solve_instant(devices, sample, step * INSTANT_PROBE_FRACTION, control)
+                .map(|_| true)
         })
 }
 
@@ -357,11 +385,11 @@ fn accept_source_conflicts(
 fn resolve_modes(
     rows: &mut Rows,
     devices: &mut [Device],
-    at: f64,
+    sample: Sample,
     step: f64,
     control: Option<&Control>,
 ) -> Result<bool, Error> {
-    let fallback = instant(rows, devices, at, step, control)?;
+    let fallback = instant(rows, devices, sample, step, control)?;
     if !devices.iter().any(|d| invalid_margin(d, &rows.x)) {
         return Ok(fallback);
     }
@@ -413,7 +441,7 @@ fn resolve_modes(
                 devices[i].conducting ^= invalid_margin(&devices[i], &rows.x);
             }
         }
-        let fallback = instant(rows, devices, at, step, control)?;
+        let fallback = instant(rows, devices, sample, step, control)?;
         if passive
             .iter()
             .all(|&i| !invalid_margin(&devices[i], &rows.x))
@@ -423,7 +451,7 @@ fn resolve_modes(
     }
     let mut error = Error::new(
         "simulationFailed",
-        format!("Switch mode iteration limit at {at} s"),
+        format!("Switch mode iteration limit at {} s", sample.time),
     );
     error.target_id = passive
         .iter()
@@ -750,7 +778,13 @@ pub(super) fn simulate(
         hold_unknown_inverted_gates(&mut devices, c, &pending);
     }
     update_drives(&mut devices, &clocks, Sample::step(0., 0.));
-    resolve_modes(&mut rows, &mut devices, 0., step, control.as_ref())?;
+    resolve_modes(
+        &mut rows,
+        &mut devices,
+        Sample::step(0., 0.),
+        step,
+        control.as_ref(),
+    )?;
     update_history(&mut devices, &rows.x, 0., base_method);
     let mut time = 0.;
     let mut control_time = 0.;
@@ -887,17 +921,21 @@ pub(super) fn simulate(
             switching |= devices.iter().zip(drives).any(|(d, was)| d.driven != was);
         }
         if switching || natural.is_some() || time == 0. {
-            let fallback = resolve_modes(&mut rows, &mut devices, time, step, control.as_ref())?;
+            // A control boundary has committed its right-side values. A
+            // natural edge inside that interval still uses the endpoint
+            // inputs from the advancing solve.
+            let sample = Sample {
+                interval_start: if boundary { time } else { control_time },
+                ..Sample::step(time, time)
+            };
+            let fallback = resolve_modes(&mut rows, &mut devices, sample, step, control.as_ref())?;
             let source_conflict = fallback
                 && !rows.sources.is_empty()
                 && probe_rows
-                    .solve(
+                    .solve_instant(
                         &devices,
-                        Sample {
-                            h: step * INSTANT_PROBE_FRACTION * STORAGE_PROBE_RATIO,
-                            ..Sample::step(time, time)
-                        },
-                        IntegrationMethod::BackwardEuler,
+                        sample,
+                        step * INSTANT_PROBE_FRACTION * STORAGE_PROBE_RATIO,
                         control.as_ref(),
                     )
                     .is_ok()
@@ -999,14 +1037,16 @@ pub(super) fn simulate(
             update_history(&mut probe_devices, &rows.x, sample.h, method);
             // An unsolvable old mode cannot veto a transition. The
             // resolver still checks the proposed mode after the edge.
-            Ok(
-                instant(&mut probe_rows, &probe_devices, at, step, control.as_ref()).map_or(
-                    f64::NEG_INFINITY,
-                    |_| {
-                        margin_residual(&probe_devices[i], &probe_rows.x).expect("passive junction")
-                    },
-                ),
+            Ok(instant(
+                &mut probe_rows,
+                &probe_devices,
+                sample,
+                step,
+                control.as_ref(),
             )
+            .map_or(f64::NEG_INFINITY, |_| {
+                margin_residual(&probe_devices[i], &probe_rows.x).expect("passive junction")
+            }))
         };
         let crossing = crossing(
             &mut rows,
@@ -1099,6 +1139,56 @@ mod tests {
         })
         .expect("CLLC must finish within the grid and switching interval budget");
         assert_eq!(wave.rows().last().unwrap()[0], 0.003);
+    }
+
+    #[test]
+    fn ramp_driven_diode_conducts_in_the_first_step() {
+        let mut input: serde_json::Value = serde_json::from_str(r#"{
+            "version": 16,
+            "layout": {},
+            "simulation": {"timeStep_s": 5e-6, "stopTime_s": 0.0003},
+            "parts": {
+                "G": {"type": "ground", "parameters": {}},
+                "Ramp": {"type": "ramp", "parameters": {"startTime_s": 0, "slope_per_s": 100000, "finalValue": 50}},
+                "S": {"type": "signalVoltage", "parameters": {}, "record": {"voltage": true}},
+                "Rs": {"type": "resistor", "parameters": {"resistance_ohm": 1}},
+                "D": {"type": "diode", "parameters": {}, "record": {"current": true}},
+                "C": {"type": "capacitor", "parameters": {"capacitance_F": 2.2e-6, "esr_ohm": 0.05, "initialVoltage_V": 0}, "record": {"voltage": true}},
+                "R": {"type": "resistor", "parameters": {"resistance_ohm": 400}}
+            },
+            "nets": {
+                "cmd": ["Ramp.out", "S.in"],
+                "in": ["S.p", "Rs.p"],
+                "diodeIn": ["Rs.n", "D.a"],
+                "load": ["D.k", "C.p", "R.p"],
+                "gnd": ["G.ref", "S.n", "C.n", "R.n"]
+            }
+        }"#).unwrap();
+        let run = |input: &serde_json::Value| {
+            let circuit = Document::from_bytes(input.to_string().as_bytes()).unwrap();
+            super::super::simulate(&circuit, || false).unwrap()
+        };
+        let coarse = run(&input);
+        let first_grid = coarse
+            .rows()
+            .rfind(|row| same_clock_time(row[0], 5e-6))
+            .unwrap();
+        assert!((first_grid[1] - 0.33021).abs() < 1e-4);
+        assert!(
+            first_grid[2] > 0.16,
+            "first-grid diode current {first_grid:?}"
+        );
+
+        input["simulation"]["timeStep_s"] = serde_json::json!(5e-8);
+        let fine = run(&input);
+        let peak = |wave: &Waveform| wave.rows().map(|row| row[2]).fold(0., f64::max);
+        let coarse_peak = peak(&coarse);
+        let fine_peak = peak(&fine);
+        assert!((coarse_peak - 0.29372).abs() < 5e-5, "peak {coarse_peak}");
+        assert!(
+            (coarse_peak - fine_peak).abs() < 5e-5,
+            "coarse {coarse_peak}, fine {fine_peak}"
+        );
     }
 
     #[test]
