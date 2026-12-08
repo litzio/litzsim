@@ -5,7 +5,7 @@ by a comparator. Variant `not` drives the low side with NOT of the high-side
 comparator; variant `swapped` gives the low side its own comparator with plus
 and minus exchanged. The comparison is a record, not an acceptance limit.
 
-    python docs/reviews/not-gate/compare_inverted.py --cli target/release/litzsim.exe
+    python tools/verify/not-gate/compare_inverted.py --cli target/release/litzsim.exe
 """
 import argparse
 import json
@@ -17,7 +17,7 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
-sys.path.insert(0, str(REPO / "docs/reviews/plecs"))
+sys.path.insert(0, str(REPO / "tools/verify/plecs"))
 from summarize import read_wave  # noqa: E402
 
 PERIOD = 1e-5

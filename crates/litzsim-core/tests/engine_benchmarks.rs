@@ -213,7 +213,7 @@ fn linear_audit_includes_only_recorded_observation_solves() {
 
 #[test]
 fn inductive_bridge_reports_the_same_minimum_current_in_sensors_and_waves() {
-    let source = include_str!("../../../docs/reviews/plecs/bridge-rl.litzsim");
+    let source = include_str!("../../../tests/fixtures/bridge-rl.litzsim");
     let mut probed: Value = serde_json::from_str(source).unwrap();
     probed["parts"]["Probe"] = json!({
         "type": "currentSensor", "parameters": {"gain": 1}, "record": {"output": true}
@@ -283,7 +283,7 @@ fn inductive_bridge_reports_the_same_minimum_current_in_sensors_and_waves() {
 #[test]
 fn trapezoidal_restart_audits_inductive_bridge_sharing_at_startup() {
     let mut input: Value = serde_json::from_str(include_str!(
-        "../../../docs/reviews/plecs/bridge-rl.litzsim"
+        "../../../tests/fixtures/bridge-rl.litzsim"
     ))
     .unwrap();
     input["simulation"]["stopTime_s"] = json!(1e-5);

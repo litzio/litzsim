@@ -3,8 +3,8 @@
 이 문서는 [#344](https://github.com/litzio/litzsim/issues/344)의 `not` 블록 검증 기록이다. 검증 조건과 수치 기준은 이슈에서 결과를 보기 전에 고정했다.
 
 - 시험: [`tests/not_gate.rs`](../../crates/litzsim-core/tests/not_gate.rs)
-- PLECS 진리값 확인: [`not-gate/plecs_not.py`](not-gate/plecs_not.py)
-- 두 비교기 대조: [`not-gate/compare_inverted.py`](not-gate/compare_inverted.py)
+- PLECS 진리값 확인: [`tools/verify/not-gate/plecs_not.py`](../../tools/verify/not-gate/plecs_not.py)
+- 두 비교기 대조: [`tools/verify/not-gate/compare_inverted.py`](../../tools/verify/not-gate/compare_inverted.py)
 - 측정일: 2026-12-07
 
 ## PLECS 진리값

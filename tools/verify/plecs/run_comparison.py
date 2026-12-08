@@ -17,7 +17,7 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 CASES = {
-    "bridge_rl": HERE / "bridge-rl.litzsim",
+    "bridge_rl": REPO / "tests/fixtures/bridge-rl.litzsim",
     "buck": REPO / "examples/buck.litzsim",
     "buck_analog_pi": REPO / "examples/buck-analog-pi.litzsim",
     "pfc": REPO / "examples/pfc.litzsim",

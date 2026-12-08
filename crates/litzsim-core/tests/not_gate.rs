@@ -497,7 +497,7 @@ fn not_outputs_feed_samplers_and_operations_at_their_source_events() {
 
 /// The registered synchronous buck driven by one comparator: triangle
 /// carrier, 0.1 -> 0.9 ramp command, the conditions of
-/// docs/reviews/not-gate/compare_inverted.py `triangle-ramp-low` (#352).
+/// tools/verify/not-gate/compare_inverted.py `triangle-ramp-low` (#352).
 /// The low side is the NOT of the high-side comparator or a comparator on
 /// swapped inputs.
 fn low_duty_synchronous_buck(not: bool) -> Value {
@@ -538,7 +538,7 @@ fn low_duty_synchronous_buck(not: bool) -> Value {
     value
 }
 
-/// The L1 audit of docs/reviews/release-criterion/verification.py: measured
+/// The L1 audit of tools/verify/release-criterion/verification.py: measured
 /// rows within eta 1e-12, no unverified or unresolved interval, no negative
 /// rectifier margin and no storage jump.
 fn assert_l1(audit: &Value) {

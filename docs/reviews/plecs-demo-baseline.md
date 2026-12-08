@@ -21,19 +21,19 @@
 | PLECS Discrete | 14.172332 | 1.202345 | −1.0×10⁻¹² / −1.8×10⁻¹⁰ | 0.172 (0.172, 0.281, 0.156) | 통과 |
 | LitzSim 사다리꼴 | 14.172351 | 1.202344 | +0.00013482 / −0.00005257 | 0.703 (0.703, 1.031, 0.672) | 통과 |
 
-이 조건의 BE는 DOPRI CPU 중앙값의 23%, 사다리꼴은 173%였다. BE와 사다리꼴은 [비교 실행기](plecs/demo_runner.rs)에서 같은 공통 코어의 적분법만 선택했다. 일반 Release CLI의 BE 파형 파일도 비교 실행기의 BE와 SHA-256이 일치했다. PLECS의 CPU 값은 시뮬레이션과 출력 직렬화·서버 작업을 포함한다. LitzSim은 회로 열기, 해석, 파형 파일 쓰기를 포함한다. 공유 PC에서 Windows CPU 표본은 15.625 ms 단위였고 PLECS 서버의 다른 작업량은 별도로 분리하지 않았다.
+이 조건의 BE는 DOPRI CPU 중앙값의 23%, 사다리꼴은 173%였다. BE와 사다리꼴은 [비교 실행기](../../tools/verify/plecs/demo_runner.rs)에서 같은 공통 코어의 적분법만 선택했다. 일반 Release CLI의 BE 파형 파일도 비교 실행기의 BE와 SHA-256이 일치했다. PLECS의 CPU 값은 시뮬레이션과 출력 직렬화·서버 작업을 포함한다. LitzSim은 회로 열기, 해석, 파형 파일 쓰기를 포함한다. 공유 PC에서 Windows CPU 표본은 15.625 ms 단위였고 PLECS 서버의 다른 작업량은 별도로 분리하지 않았다.
 
 시범 결과의 판정 범위는 부스트 한 운전점의 출력 평균·표본 리플이다. 스텝 수렴, 과도구간 파형 오차, 전환 시각, 원본 예제와 이상화본 사이의 차이, PFC 입력 전류 RMSE·역률, 다른 후보의 완주 여부는 측정하지 않았다.
 
 ### 재현
 
-저장소 루트에서 Python 3와 NumPy 2.x를 사용한다. `PLECS_DEMOS`에 설치본의 `demos` 폴더를 지정하고 PLECS Standalone의 RPC 포트 1080을 활성화한다. GNU 링커가 PATH에 있어야 한다. 스크립트는 예제를 찾아 임시 폴더에 사본을 만들고, 데모 서명을 제거한 뒤 고유한 이름으로 로드한다. PLECS 모델을 닫은 뒤 임시 폴더를 지운다. 비교 실행기와 출력 파형·요약은 `--work` 아래에 둔다. [PLECS RPC 및 해석 설정](https://docs.plexim.com/plecs/5.0/scripting/) · [시범 스크립트](plecs/run_demo_baseline.py) · [시범 회로](plecs/demo-boost.litzsim)
+저장소 루트에서 Python 3와 NumPy 2.x를 사용한다. `PLECS_DEMOS`에 설치본의 `demos` 폴더를 지정하고 PLECS Standalone의 RPC 포트 1080을 활성화한다. GNU 링커가 PATH에 있어야 한다. 스크립트는 예제를 찾아 임시 폴더에 사본을 만들고, 데모 서명을 제거한 뒤 고유한 이름으로 로드한다. PLECS 모델을 닫은 뒤 임시 폴더를 지운다. 비교 실행기와 출력 파형·요약은 `--work` 아래에 둔다. [PLECS RPC 및 해석 설정](https://docs.plexim.com/plecs/5.0/scripting/) · [시범 스크립트](../../tools/verify/plecs/run_demo_baseline.py) · [시범 회로](../../tests/fixtures/demo-boost.litzsim)
 
 ```powershell
 $env:RUSTUP_TOOLCHAIN = "stable-x86_64-pc-windows-gnu"
 $plecsPid = Get-NetTCPConnection -LocalPort 1080 -State Listen |
     Select-Object -ExpandProperty OwningProcess -Unique
-python -B docs/reviews/plecs/run_demo_baseline.py --demos $env:PLECS_DEMOS `
+python -B tools/verify/plecs/run_demo_baseline.py --demos $env:PLECS_DEMOS `
     --plecs-pid $plecsPid --work target/plecs-demo-run
 ```
 

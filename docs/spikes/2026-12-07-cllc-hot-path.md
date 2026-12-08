@@ -4,7 +4,7 @@
 
 ## 기준선 재측정
 
-#324가 원행 계수와 정확 이력 RHS를 재사용한 뒤의 main을 측정했다. [ESR 입력](../reviews/plecs/cllc-esr.litzsim)은 20 ns, [등록 입력](../../examples/reference/cllc.litzsim)은 10 ns로 사다리꼴 20 µs를 실행했다. 같은 입력의 회로·지령·초기조건을 유지했다. Windows GNU Release Rust 1.100.0, Ryzen 5 5600X 논리 CPU 9에서 `WindowsBench`의 전역 잠금·절전 방지·CPU 고정과 `bench_4pt`와 같은 부하 게이트를 적용했다. 감사 끈 CLI를 예열하고 교대 순서의 유효 3쌍을 쟀다. CPU는 프로세스 사용자+커널 시간으로 실행 시작, 입력, 해석, 파형 쓰기와 종료를 포함한다. 표본당 0.5 CPU 초 이상이었다. [이전 배타 계측](https://github.com/litzio/litzsim/issues/316#issuecomment-7444811793) · [#324 최종 검증](https://github.com/litzio/litzsim/pull/324)
+#324가 원행 계수와 정확 이력 RHS를 재사용한 뒤의 main을 측정했다. [ESR 입력](../../tests/fixtures/cllc-esr.litzsim)은 20 ns, [등록 입력](../../examples/reference/cllc.litzsim)은 10 ns로 사다리꼴 20 µs를 실행했다. 같은 입력의 회로·지령·초기조건을 유지했다. Windows GNU Release Rust 1.100.0, Ryzen 5 5600X 논리 CPU 9에서 `WindowsBench`의 전역 잠금·절전 방지·CPU 고정과 `bench_4pt`와 같은 부하 게이트를 적용했다. 감사 끈 CLI를 예열하고 교대 순서의 유효 3쌍을 쟀다. CPU는 프로세스 사용자+커널 시간으로 실행 시작, 입력, 해석, 파형 쓰기와 종료를 포함한다. 표본당 0.5 CPU 초 이상이었다. [이전 배타 계측](https://github.com/litzio/litzsim/issues/316#issuecomment-7444811793) · [#324 최종 검증](https://github.com/litzio/litzsim/pull/324)
 
 | 입력 | 순정 CPU 초 3회 | 계측 CLI의 짝 CPU 초 3회 | 순정 중앙값 |
 | --- | --- | --- | ---: |

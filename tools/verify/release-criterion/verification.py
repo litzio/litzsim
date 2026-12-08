@@ -16,7 +16,7 @@ import fixtures
 
 
 ROOT = fixtures.ROOT
-sys.path.insert(0, str(ROOT / "docs/reviews/plecs"))
+sys.path.insert(0, str(ROOT / "tools/verify/plecs"))
 METHODS = ("backwardEuler", "trapezoidal")
 REPRESENTATIVE = ("capbridge", "pi", "pfc", "sync")
 CONTROL_ONLY = {"ex-clarke-park", "ex-control-signals", "ex-control-signals-labels"}
@@ -50,7 +50,14 @@ def inputs(suite, root=ROOT, registered=None):
 def main_inputs(revision, suite):
     sha = execute(["git", "rev-parse", "--verify", "--end-of-options", revision + "^{commit}"],
                   cwd=ROOT).strip()
-    definitions = "docs/reviews/release-criterion/fixtures.py"
+    definitions = "tools/verify/release-criterion/fixtures.py"
+    legacy_definitions = "docs/reviews/release-criterion/fixtures.py"
+    archived_paths = execute(
+        ["git", "ls-tree", "-r", "--name-only", sha, "--", definitions, legacy_definitions],
+        cwd=ROOT,
+    ).splitlines()
+    if legacy_definitions in archived_paths and definitions not in archived_paths:
+        definitions = legacy_definitions
     with TemporaryDirectory(prefix="litzsim-inputs-") as directory:
         root = Path(directory)
         archive = root / "inputs.tar"
