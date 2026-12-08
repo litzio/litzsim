@@ -231,6 +231,10 @@ def command(cli, subcommand, source, wave, audit, extra=()):
             "--audit" if audit else "--no-audit"]
 
 
+def rsm_options(roff, damp):
+    return (roff, "--damp") if damp else (roff,)
+
+
 def run(cli, subcommand, source, wave, extra=()):
     wave.unlink(missing_ok=True)
     result = subprocess.run(command(cli, subcommand, source, wave, True, extra),
@@ -249,7 +253,8 @@ def accuracy(args):
     historical_version = historical["version"]
     windows = [("full", 0., stop), ("lastPeriod", stop - 1e-5, stop)]
     ideal = metrics(switched("boost", stop, h / 20, 1e-12), windows)
-    report = {"metricOrder": ["VC_mean_V", "L1_rms_A", "L1_peak_A", "VC_pp_V", "L1_pp_A"],
+    report = {"damped": args.damp,
+              "metricOrder": ["VC_mean_V", "L1_rms_A", "L1_peak_A", "VC_pp_V", "L1_pp_A"],
               "idealContinuous": {k: v.tolist() for k, v in ideal.items()}, "grids": {}}
     references = {}
     for off in (1e6, 1e7, 1e8):
@@ -284,7 +289,7 @@ def accuracy(args):
             current["334Metrics"] = {k: v.tolist() for k, v in metrics(read_wave(old_wave), windows).items()}
         for off, (values, events, leakage, refinement) in references.items():
             wave = args.work / f"rsm-{off:g}-{grid}.wave"
-            reply = run(args.head, "run-rsm", source, wave, (off,))
+            reply = run(args.head, "run-rsm", source, wave, rsm_options(off, args.damp))
             data = {"reply": reply, "referenceMetrics": {k: v.tolist() for k, v in values.items()},
                     "referenceRefinementPercent": refinement, "referenceDcm": leakage,
                     "finiteReferenceVsMainPercent": delta(values, baseline),
@@ -308,15 +313,17 @@ def accuracy(args):
 
 
 def cost(args):
+    off = 1e7
+
     def timed_command(cli, source, wave, audit):
         if cli == args.head:
-            return command(cli, "run-rsm", source, wave, audit, (1e7,))
+            return command(cli, "run-rsm", source, wave, audit, rsm_options(off, args.damp))
         return command(cli, "run", source, wave, audit)
 
     bench_4pt.cli_command = timed_command
     platform = WindowsBench()
     clis = {"baseline": args.baseline, "head": args.head}
-    report = {"processor": bench_4pt.processor_name(),
+    report = {"damped": args.damp, "processor": bench_4pt.processor_name(),
               "cliSha256": {side: file_digest(path) for side, path in clis.items()}, "grids": {}}
     with platform.lock(120), platform.keep_awake():
         platform.protect_children()
@@ -324,17 +331,20 @@ def cost(args):
             report["logicalCpu"] = cpu
             for grid in ("h", "half"):
                 doc = json.loads((args.work / f"input-{grid}.litzsim").read_bytes())
-                result = bench_4pt.bench_case(platform, cpu, clis, grid, doc, args.work)
-                result["inputSha256"] = digest(doc)
-                accepted = [a for a in result["attempts"] if not a["rejected"]]
-                if len(accepted) == bench_4pt.PAIRS:
-                    result["wallMedian_s"] = {side: statistics.median(a["wall_s"][side] for a in accepted)
-                                              for side in clis}
-                    spread = result["cpu_s"]
-                    result["cpuRatio"] = spread["head"]["median"] / spread["baseline"]["median"]
-                    result["passes427"] = result["cpuRatio"] <= 1.5
-                report["grids"][grid] = result
-                write_report(args.work / "cost.json", report)
+                report["grids"][grid] = {}
+                for off in ((1e6, 1e7, 1e8) if args.damp else (1e7,)):
+                    result = bench_4pt.bench_case(platform, cpu, clis, f"{grid}/{off:g}", doc, args.work)
+                    result["inputSha256"] = digest(doc)
+                    accepted = [a for a in result["attempts"] if not a["rejected"]]
+                    if len(accepted) == bench_4pt.PAIRS:
+                        result["wallMedian_s"] = {
+                            side: statistics.median(a["wall_s"][side] for a in accepted) for side in clis
+                        }
+                        spread = result["cpu_s"]
+                        result["cpuRatio"] = spread["head"]["median"] / spread["baseline"]["median"]
+                        result["passes427"] = result["cpuRatio"] <= 1.5
+                    report["grids"][grid][f"{off:g}"] = result
+                    write_report(args.work / "cost.json", report)
 
 
 def main():
@@ -344,6 +354,7 @@ def main():
     parser.add_argument("--head", type=cli_path, required=True)
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--cost", action="store_true")
+    parser.add_argument("--damp", action="store_true", help="use two BE half steps after each transition")
     parser.add_argument("--cpu", type=int)
     args = parser.parse_args()
     args.work.mkdir(parents=True, exist_ok=True)

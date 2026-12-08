@@ -60,11 +60,15 @@ pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
                 .to_str()
                 .and_then(|s| s.parse().ok())
                 .ok_or_else(|| request_error("Expected Roff in ohms"))?;
+            let (damp, options) = match options.split_first() {
+                Some((flag, rest)) if flag == "--damp" => (true, rest),
+                _ => (false, options),
+            };
             return run_with(
                 Path::new(file),
                 Path::new(out),
                 audit_option(options)?,
-                |doc, audit| litzsim_core::solver::rsm::simulate(doc, off, audit),
+                |doc, audit| litzsim_core::solver::rsm::simulate(doc, off, damp, audit),
             );
         }
         [cmd, file, options @ ..] if cmd == "start" => {

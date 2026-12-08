@@ -34,7 +34,13 @@ impl Rows {
         }
     }
 
-    fn solve(&mut self, devices: &[Device], sample: Sample, roff: f64) -> Result<(), Error> {
+    fn solve(
+        &mut self,
+        devices: &[Device],
+        sample: Sample,
+        roff: f64,
+        method: IntegrationMethod,
+    ) -> Result<(), Error> {
         use constitutive::Matrix;
         self.b.fill(0.);
         for row in &mut self.a {
@@ -53,6 +59,13 @@ impl Rows {
                 self.add(k, d.p, voltage);
                 self.add(k, d.n, -voltage);
                 self.add(k, k, current);
+            } else if method == IntegrationMethod::BackwardEuler
+                && let Some(mut storage) = d.storage()
+            {
+                storage.slope = None;
+                let mut branch = d.clone();
+                branch.kind = Kind::Storage(storage);
+                constitutive::assemble(self, &branch, sample);
             } else {
                 constitutive::assemble(self, d, sample);
             }
@@ -108,6 +121,7 @@ pub struct RsmAudit {
     forced_modes: usize,
     storage_overwrites: usize,
     events: Vec<Event>,
+    damping: DampingAudit,
 }
 
 #[derive(Default, Serialize)]
@@ -120,6 +134,47 @@ struct RowMaximum {
     coefficients: Vec<f64>,
     solution: Vec<f64>,
     mode: String,
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DampingAudit {
+    pwm_starts: usize,
+    natural_starts: usize,
+    interrupted: usize,
+    half_steps: usize,
+    full_width_planned: usize,
+    short_width_planned: usize,
+    matches_full_tr_coefficients: usize,
+    midpoints: Vec<DampingMidpoint>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DampingMidpoint {
+    time_s: f64,
+    switch_voltage_v: f64,
+    both_off: bool,
+}
+
+/// Two BE stages ending at the next grid point or reserved edge.
+/// A new mode transition replaces any outstanding pair.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Damping {
+    #[default]
+    Inactive,
+    Start,
+    Finish,
+}
+
+impl Damping {
+    fn stage(&self, from: f64, until: f64) -> (f64, IntegrationMethod) {
+        match self {
+            Self::Start => (from.midpoint(until), IntegrationMethod::BackwardEuler),
+            Self::Finish => (until, IntegrationMethod::BackwardEuler),
+            Self::Inactive => (until, IntegrationMethod::Trapezoidal),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -168,7 +223,7 @@ fn margin(d: &Device, x: &[f64]) -> Option<f64> {
     })
 }
 
-fn update_history(devices: &mut [Device], x: &[f64], h: f64) {
+fn update_history(devices: &mut [Device], x: &[f64], h: f64, method: IntegrationMethod) {
     for d in devices {
         let Some(mut storage) = d.storage() else {
             continue;
@@ -181,6 +236,9 @@ fn update_history(devices: &mut [Device], x: &[f64], h: f64) {
         if h > 0. {
             storage.state = match storage.variable {
                 Variable::Current => current,
+                Variable::Voltage if method == IntegrationMethod::BackwardEuler => {
+                    storage.state + h * slope
+                }
                 Variable::Voltage => storage.state + (h * 0.5) * (storage.slope.unwrap() + slope),
             };
         }
@@ -203,7 +261,12 @@ fn resolve_pwm(rows: &mut Rows, devices: &mut [Device], at: f64, roff: f64) -> R
         for (bit, &i) in passive.iter().enumerate() {
             devices[i].conducting = seed[bit] ^ (mask & (1 << bit) != 0);
         }
-        rows.solve(devices, Sample::step(at, at), roff)?;
+        rows.solve(
+            devices,
+            Sample::step(at, at),
+            roff,
+            IntegrationMethod::Trapezoidal,
+        )?;
         if passive
             .iter()
             .all(|&i| margin(&devices[i], &rows.x).unwrap() >= 0.)
@@ -239,6 +302,7 @@ fn crossing(
     start: f64,
     end: f64,
     roff: f64,
+    method: IntegrationMethod,
 ) -> Result<Option<(f64, usize)>, Error> {
     let candidates = devices
         .iter()
@@ -250,7 +314,7 @@ fn crossing(
         let (mut lo, mut hi) = (start, end);
         while hi - lo > ROOT_TIME_TOLERANCE {
             let mid = lo.midpoint(hi);
-            rows.solve(devices, Sample::step(mid, start), roff)?;
+            rows.solve(devices, Sample::step(mid, start), roff, method)?;
             if margin(&devices[i], &rows.x).unwrap() >= 0. {
                 lo = mid;
             } else {
@@ -267,6 +331,7 @@ fn crossing(
 pub fn simulate(
     document: &Document,
     roff: f64,
+    damp: bool,
     audit_enabled: bool,
 ) -> Result<(Waveform, Vec<Warning>, IntegrationStep, Option<RsmAudit>), Error> {
     let circuit = document.circuit();
@@ -329,6 +394,10 @@ pub fn simulate(
     let mut audit = audit_enabled.then(RsmAudit::default);
     let mut time = 0.;
     let mut tick = 1;
+    let driven = devices
+        .iter()
+        .position(|d| matches!(d.kind, Kind::Nmos(_)))
+        .unwrap();
     loop {
         let edge = clock.next_edge(time);
         let interior = time.midpoint(edge);
@@ -365,8 +434,15 @@ pub fn simulate(
             }
         }
         rows.audit(&mut audit, &devices, time);
-        update_history(&mut devices, &rows.x, 0.);
+        update_history(&mut devices, &rows.x, 0., IntegrationMethod::Trapezoidal);
         push_row(&mut wave, &devices, &probes, Some(control), time, &rows.x)?;
+        let mut damping = Damping::Inactive;
+        if damp {
+            damping = Damping::Start;
+            if let Some(audit) = &mut audit {
+                audit.damping.pwm_starts += 1;
+            }
+        }
         while time < edge && time < settings.stop_time_s {
             let grid = tick as f64 * integration.applied_s;
             let end = if same_clock_time(grid, edge) {
@@ -378,20 +454,69 @@ pub fn simulate(
             if end <= time {
                 return Err(failure(time, &devices, "Non-advancing grid"));
             }
-            let sample = Sample::step(end, time);
-            rows.solve(&devices, sample, roff)?;
-            let natural = crossing(&mut rows, &devices, time, end, roff)?;
+            let (target, method) = damping.stage(time, end);
+            if target <= time || (damping == Damping::Start && target >= end) {
+                return Err(failure(
+                    time,
+                    &devices,
+                    "Damping midpoint below clock resolution",
+                ));
+            }
+            let sample = Sample::step(target, time);
+            rows.solve(&devices, sample, roff, method)?;
+            let natural = crossing(&mut rows, &devices, time, target, roff, method)?;
             let at = if let Some((at, _)) = natural {
-                rows.solve(&devices, Sample::step(at, time), roff)?;
+                rows.solve(&devices, Sample::step(at, time), roff, method)?;
                 at
             } else {
-                end
+                target
             };
+            let midpoint = damping == Damping::Start && natural.is_none();
+            if let Some(audit) = &mut audit
+                && damping != Damping::Inactive
+            {
+                let stats = &mut audit.damping;
+                if damping == Damping::Start {
+                    if same_clock_time(end, time + integration.applied_s) {
+                        stats.full_width_planned += 1;
+                    } else {
+                        stats.short_width_planned += 1;
+                    }
+                }
+                stats.half_steps += 1;
+                if devices
+                    .iter()
+                    .filter_map(|d| d.storage().map(|s| (d, s)))
+                    .all(|(d, s)| {
+                        let full_tr = match s.variable {
+                            Variable::Current => -(2. * s.scale / integration.applied_s),
+                            Variable::Voltage => {
+                                -(d.series_resistance + (integration.applied_s / 2.) / s.scale)
+                            }
+                        };
+                        rows.a[d.branch()][d.branch()] == full_tr
+                    })
+                {
+                    stats.matches_full_tr_coefficients += 1;
+                }
+                if midpoint {
+                    stats.midpoints.push(DampingMidpoint {
+                        time_s: at,
+                        switch_voltage_v: devices[driven].voltage(&rows.x),
+                        both_off: devices
+                            .iter()
+                            .filter(|d| matches!(d.kind, Kind::Nmos(_) | Kind::Diode))
+                            .all(|d| !d.driven && !d.conducting),
+                    });
+                }
+            }
             rows.audit(&mut audit, &devices, at);
-            update_history(&mut devices, &rows.x, at - time);
-            push_row(&mut wave, &devices, &probes, Some(control), at, &rows.x)?;
+            update_history(&mut devices, &rows.x, at - time, method);
+            if !midpoint {
+                push_row(&mut wave, &devices, &probes, Some(control), at, &rows.x)?;
+            }
             time = at;
-            if same_clock_time(time, grid) {
+            if !midpoint && same_clock_time(time, grid) {
                 tick += 1;
             }
             if let Some((_, i)) = natural {
@@ -400,7 +525,12 @@ pub fn simulate(
                     .as_ref()
                     .map(|_| (d.voltage(&rows.x), rows.x[d.branch()]));
                 devices[i].conducting ^= true;
-                rows.solve(&devices, Sample::step(at, at), roff)?;
+                rows.solve(
+                    &devices,
+                    Sample::step(at, at),
+                    roff,
+                    IntegrationMethod::Trapezoidal,
+                )?;
                 if let Some(d) = devices
                     .iter()
                     .find(|d| margin(d, &rows.x).is_some_and(|m| m < 0.))
@@ -417,9 +547,15 @@ pub fn simulate(
                     ));
                 }
                 rows.audit(&mut audit, &devices, at);
-                update_history(&mut devices, &rows.x, 0.);
+                update_history(&mut devices, &rows.x, 0., IntegrationMethod::Trapezoidal);
                 push_row(&mut wave, &devices, &probes, Some(control), at, &rows.x)?;
                 if let Some(audit) = &mut audit {
+                    if damp {
+                        audit.damping.natural_starts += 1;
+                        audit.damping.interrupted += usize::from(
+                            damping == Damping::Start || damping == Damping::Finish && at < target,
+                        );
+                    }
                     let d = &devices[i];
                     audit.events.push(Event {
                         time_s: at,
@@ -433,6 +569,15 @@ pub fn simulate(
                         right_current_a: rows.x[d.branch()],
                     });
                 }
+                if damp {
+                    damping = Damping::Start;
+                }
+            } else {
+                damping = if midpoint {
+                    Damping::Finish
+                } else {
+                    Damping::Inactive
+                };
             }
         }
         if time == settings.stop_time_s {
@@ -447,7 +592,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rc_matches_trapezoidal_closed_form() {
+    fn rc_matches_trapezoidal_and_damped_closed_forms() {
         let device = |id, kind, branch| Device {
             id,
             kind,
@@ -460,7 +605,7 @@ mod tests {
             conducting: false,
             winding_history: None,
         };
-        let mut devices = [
+        let initial = [
             device(
                 "R",
                 Kind::Resistance {
@@ -475,13 +620,31 @@ mod tests {
                 Some(1),
             ),
         ];
-        let mut rows = Rows::new(2);
-        for tick in 0..=3 {
-            let time = f64::from(tick) * 0.25;
-            let sample = Sample::step(time, (time - 0.25).max(0.));
-            rows.solve(&devices, sample, 1e7).unwrap();
-            assert!((rows.x[0] - 3. * (7_f64 / 9.).powi(tick)).abs() < 1e-14);
-            update_history(&mut devices, &rows.x, sample.h);
+        for damp in [false, true] {
+            let mut devices = initial.clone();
+            let mut rows = Rows::new(2);
+            let tr = IntegrationMethod::Trapezoidal;
+            let be = IntegrationMethod::BackwardEuler;
+            let mut time = 0.;
+            let mut expected = 3.;
+            let mut steps = vec![(0., tr)];
+            if damp {
+                steps.extend([(0.125, be), (0.25, be)]);
+            } else {
+                steps.push((0.25, tr));
+            }
+            steps.extend([(0.5, tr), (0.75, tr)]);
+            for (target, method) in steps {
+                let sample = Sample::step(target, time);
+                rows.solve(&devices, sample, 1e7, method).unwrap();
+                expected *= match method {
+                    IntegrationMethod::BackwardEuler => 1. / (1. + sample.h),
+                    IntegrationMethod::Trapezoidal => (1. - sample.h / 2.) / (1. + sample.h / 2.),
+                };
+                assert!((rows.x[0] - expected).abs() < 1e-14);
+                update_history(&mut devices, &rows.x, sample.h, method);
+                time = target;
+            }
         }
     }
 }
