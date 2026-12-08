@@ -63,6 +63,7 @@ fn package_plugin() -> Result<(), Box<dyn Error>> {
         "host.mjs",
         "screen.jsx",
         "editor.jsx",
+        "run-progress.jsx",
         "properties.jsx",
         "measurement-view.jsx",
         "variable-table.jsx",

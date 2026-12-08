@@ -1,5 +1,5 @@
 import React from "react";
-import { CATEGORIES, PARTS, ROTATE_SHORTCUT, formatSI, libraryCategories, partLabel, shortcutOf } from "./parts.js";
+import { CATEGORIES, PARTS, ROTATE_SHORTCUT, libraryCategories, partLabel, shortcutOf } from "./parts.js";
 import { Schematic, sheetView, contentBounds } from "./schematic.jsx";
 import { PartTile } from "./part-tile.jsx";
 import {
@@ -12,6 +12,7 @@ import {
 import { Icon, Properties, propertyStyles } from "./properties.jsx";
 import { MeasurementView } from "./measurement-view.jsx";
 import { VariableTable } from "./variable-table.jsx";
+import { RUN_POLL_MS, RunProgress, RunState, RunTime, observeRun, runIsActive, runPercent } from "./run-progress.jsx";
 
 // The editor owns only screen state: selection, drag previews, hover, the
 // folded library groups, the hidden panels and the undo snapshots it hands back to the core. Every
@@ -19,11 +20,9 @@ import { VariableTable } from "./variable-table.jsx";
 // Waveforms are a separate Litzio screen: this one tells it which run finished and
 // which revision the circuit has now (see `resultPublisher` and the signals in rules.js).
 const GRID = 32;
-const POLL_MS = 250;
 const DISK_POLL_MS = 2000;
 const OPEN_HEARTBEAT_MS = 10_000;
 const ZOOM = { min: 0.25, max: 4, fitMax: 1.25, step: 1.25, margin: 48 };
-const ACTIVE = ["running", "stopping"];
 const BY_KEY = Object.fromEntries(Object.values(PARTS).map(part => [part.key, part]));
 
 const border = "var(--border-width) solid var(--id-color-border)";
@@ -64,7 +63,6 @@ const styles = {
   zoomValue: { minWidth: "3.5em", textAlign: "center", fontVariantNumeric: "tabular-nums", color: "var(--id-color-text-muted)" },
 };
 
-const formatTime = seconds => `${formatSI(seconds)} s`;
 const gridOf = ([x, y]) => [Math.round(x / GRID), Math.round(y / GRID)];
 const sheetOf = response => ({ document: response.document, revision: response.layout.revision, layout: response.layout });
 const additive = event => event.button === 0 && (event.shiftKey || event.ctrlKey);
@@ -185,6 +183,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const [inlineLabelId, setInlineLabelId] = useState(null);
   const retryCreation = useRef(null);
   const [run, setRun] = useState(null);
+  const [stopPending, setStopPending] = useState(null);
   const latestRun = useRef(null);
   latestRun.current = run;
   // The last refused edit, stop or status failure, and the shown run's start warning:
@@ -342,7 +341,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     setInlineLabelId(null);
     fitPending.current = true;
     // A finished run belongs to the previous circuit; an active one stays stoppable.
-    setRun(current => (current && ACTIVE.includes(current.state) ? current : null));
+    setRun(current => (runIsActive(current) ? current : null));
   }
 
   async function showCircuit(path, opened) {
@@ -591,7 +590,7 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   const hasParts = Boolean(sheet && Object.keys(sheet.document.parts).length);
   const dirty = Boolean(sheet && isDiskDirty(sheet.revision, storage));
-  const running = Boolean(run && ACTIVE.includes(run.state));
+  const running = runIsActive(run);
 
   useEffect(() => {
     if (!ready) return undefined;
@@ -795,38 +794,51 @@ export function Editor({ ui, adapter, fileOpen }) {
     perform(async () => {
       if (!(await refreshDisk())) return;
       const { sheet: current, storage: { file } } = latest.current;
-      const started = await adapter.call("start", { file, document: current.document, expectedRevision: current.revision });
-      runFile.current = file;
-      setStart(startNotice(started.runId, current.layout.labelWarnings));
-      setRun(started);
+      const requestedAt = Date.now();
+      try {
+        const started = await adapter.call("start", { file, document: current.document, expectedRevision: current.revision });
+        runFile.current = file;
+        setStart(startNotice(started.runId, current.layout.labelWarnings));
+        setRun(observeRun(null, started, Date.now(), requestedAt));
+      } catch (error) {
+        setStart(null);
+        setRun(observeRun(null, { state: "failed", error }, Date.now(), requestedAt));
+      }
     });
   }
 
   async function stopRun() {
+    setStopPending(run.runId);
     try {
-      setRun(await adapter.call("stop", { runId: run.runId }));
+      const stopped = await adapter.call("stop", { runId: run.runId });
+      const at = Date.now();
+      setRun(current => current?.runId === stopped.runId ? observeRun(current, stopped, at) : current);
     } catch (failure) {
       setError(failureText(failure));
+    } finally {
+      setStopPending(null);
     }
   }
 
   useEffect(() => {
     if (!running) return undefined;
     let live = true;
-    let waiting = false;
-    const timer = setInterval(async () => {
-      if (waiting) return;
-      waiting = true;
+    let timer;
+    const earlyDelays = [50, 40, 40, 70];
+    async function poll() {
       try {
         const status = await adapter.call("status", { runId: run.runId });
-        if (live) setRun(status);
+        const at = Date.now();
+        if (live) setRun(current => current?.runId === status.runId ? observeRun(current, status, at) : current);
       } catch (failure) {
         if (live) setError(failureText(failure));
       } finally {
-        waiting = false;
+        if (live) timer = setTimeout(poll, earlyDelays.shift() ?? RUN_POLL_MS);
       }
-    }, POLL_MS);
-    return () => { live = false; clearInterval(timer); };
+    }
+    // Sample promptly during startup to distinguish fast completion from a long run.
+    timer = setTimeout(poll, earlyDelays.shift());
+    return () => { live = false; clearTimeout(timer); };
   }, [run?.runId, running]);
 
   // Before a wire is released, ask the core whether its connection would be accepted.
@@ -873,7 +885,9 @@ export function Editor({ ui, adapter, fileOpen }) {
         const { sheet: current, storage: { file: openFile } } = latest.current;
         postSignal(adapter.channel, circuitSignal(openFile, current?.revision));
         const active = runSignal(runFile.current, latestRun.current);
-        if (active?.type === "progress") postSignal(adapter.channel, active);
+        if (active?.type === "progress" || active?.timing) {
+          postSignal(adapter.channel, { ...active, type: "progress", state: latestRun.current.state });
+        }
         results.current.replay();
       });
     } catch {
@@ -1427,17 +1441,13 @@ export function Editor({ ui, adapter, fileOpen }) {
   const selection = selectedId && sheet.document.parts[selectedId];
   const wire = selectedCount === 1 ? selected.wires[0] : undefined;
   const selectedWires = new Set(selected.wires);
-  const runReason = runBlockReason({ running, hasParts });
-  // `start` answers before the first progress report; times arrive with `status`.
-  const timed = Boolean(run && Number.isFinite(run.simulatedTime) && run.stopTime > 0);
-  const progress = timed ? Math.min(1, run.simulatedTime / run.stopTime) : 0;
+  const runReason = running ? null : runBlockReason({ running, hasParts });
+  const stopping = running && (stopPending === run.runId || run.state === "stopping");
+  const shownRun = stopping ? { ...run, state: "stopping" } : run;
+  const progress = runPercent(run);
+  const runLabel = stopping ? "중지하는 중" : !running ? "실행"
+    : progress === undefined ? "■ 중지" : `■ 중지 ${Math.round(progress * 100)}%`;
   const appliedStep = integrationStepText(run?.integrationStep);
-  const runStatus = runReason?.label ? <ui.Status tone="warning" label={runReason.label} /> : !run ? null
-    : run.state === "running" ? <ui.Status tone="progress" label={`실행 중 ${Math.round(progress * 100)}%`} />
-      : run.state === "stopping" ? <ui.Status tone="progress" label="중지하는 중" />
-        : run.state === "completed" ? <ui.Status tone="ok" label="실행 완료" />
-          : run.state === "canceled" ? <ui.Status tone="neutral" label="중지됨" />
-            : <ui.Status tone="error" label="실행 실패" />;
 
   const categories = libraryGroups(libraryCategories(sheet.layout, query), collapsedGroups, query);
   const searching = Boolean(query.trim());
@@ -1498,19 +1508,23 @@ export function Editor({ ui, adapter, fileOpen }) {
   const markActivity = () => reportActivity.current?.();
   return <ui.ScreenLayout fillHeight
     details={`${fileName(file)}${dirty ? " · 저장하지 않은 변경" : ""}`}
-    status={runStatus}
+    status={runReason?.label ? <ui.Status tone="warning" label={runReason.label} /> : undefined}
     actions={<div onFocus={markActivity} onPointerDown={markActivity} onKeyDown={markActivity}
       style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "var(--space-3)", minWidth: 0 }}>
       {circuitActions}
       <ui.Button disabled={busy || Boolean(pendingDisk)} onClick={save}>저장</ui.Button>
       <ui.Button disabled={busy || !history.length} title="Ctrl+Z" onClick={() => restoreEdit("undo")}>되돌리기</ui.Button>
       <ui.Button disabled={busy || !redoHistory.length} title="Ctrl+Y / Ctrl+Shift+Z" onClick={() => restoreEdit("redo")}>다시 실행</ui.Button>
-      <ui.Button variant="default" disabled={busy || Boolean(pendingDisk) || Boolean(runReason)} title={runReason?.detail}
-        aria-describedby={runReason ? "litzsim-run-reason" : undefined} onClick={startRun}>실행</ui.Button>
-      <ui.Button disabled={!running || run.state === "stopping"} onClick={stopRun}>중지</ui.Button>
-      <ui.Button title="파형 화면을 옆에 엽니다. 실행이 끝나면 그 화면이 새 결과로 바뀝니다. 탭 메뉴에서 새 창으로 옮길 수 있습니다."
-        data-open-waveform="" onClick={showWaveform}>파형</ui.Button>
+      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "var(--space-2)" }}>
+        <ui.Button variant="default" disabled={running ? stopping : busy || Boolean(pendingDisk) || Boolean(runReason)}
+          title={runReason?.detail} aria-describedby={runReason ? "litzsim-run-reason" : undefined}
+          onClick={running ? stopRun : startRun}>{runLabel}</ui.Button>
+        <RunState ui={ui} run={shownRun} />
+        <ui.Button title="파형 화면을 옆에 엽니다. 실행이 끝나면 그 화면이 새 결과로 바뀝니다. 탭 메뉴에서 새 창으로 옮길 수 있습니다."
+          data-open-waveform="" onClick={showWaveform}>{run?.state === "completed" ? "파형 보기" : "파형"}</ui.Button>
+      </div>
     </div>}>
+    <RunProgress ui={ui} run={shownRun} />
     <ui.Notifications items={editorNotices(error, run, start)} />
     {diskProblem && <ui.Notice tone="error">{diskProblem}</ui.Notice>}
     {pendingDisk && <ui.Notice>
@@ -1643,12 +1657,11 @@ export function Editor({ ui, adapter, fileOpen }) {
         <footer style={styles.status} aria-live="polite">
           <span data-hint="">{variablesCoverCanvas ? "변수 표 · Enter 적용 · Esc 취소" : hint}</span>
           {appliedStep && <span style={{ overflowWrap: "anywhere" }}>{appliedStep}</span>}
-          <span style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
+          <span style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "var(--space-2)" }}>
             {issues && <span style={{ color: "var(--id-color-warning)" }}>{issues}</span>}
-            {running && <span style={{ width: "8rem" }}><ui.Progress value={timed ? progress : undefined} label="해석 진행" /></span>}
-            {running && timed && <span>{`${formatTime(run.simulatedTime)} / ${formatTime(run.stopTime)}`}</span>}
             {runReason && <span id="litzsim-run-reason" style={{ overflowWrap: "anywhere" }}>{runReason.detail}</span>}
           </span>
+          <RunTime run={shownRun} />
         </footer>
     </section>
   </ui.ScreenLayout>;

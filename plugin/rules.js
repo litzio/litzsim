@@ -727,11 +727,12 @@ export function sameResult(a, b) {
 /** The circuit screen's signal for a polled run, or null when there is nothing to say. */
 export function runSignal(file, run) {
   if (!text(file) || !text(run?.runId)) return null;
-  if (run.state === "completed") return { type: "result", file, runId: run.runId };
+  const timing = run.timing ? { timing: run.timing } : {};
+  if (run.state === "completed") return { type: "result", file, runId: run.runId, ...timing };
   const timed = Number.isFinite(run.simulatedTime) && run.stopTime > 0;
   return {
     type: "progress", file, runId: run.runId, state: run.state,
-    progress: timed ? Math.min(1, Math.max(0, run.simulatedTime / run.stopTime)) : null,
+    progress: timed ? Math.min(1, Math.max(0, run.simulatedTime / run.stopTime)) : null, ...timing,
   };
 }
 
@@ -763,7 +764,17 @@ export function readSignal(message) {
     case "progress": {
       if (!text(message.file) || !text(message.runId) || !RUN_STATES.includes(message.state)) return null;
       const progress = Number.isFinite(message.progress) ? Math.min(1, Math.max(0, message.progress)) : null;
-      return { type: "progress", file: message.file, runId: message.runId, state: message.state, progress };
+      const timing = message.timing;
+      const times = Number.isFinite(timing?.simulatedTime) && timing.simulatedTime > 0
+        && Number.isFinite(timing.stopTime) && timing.stopTime > 0;
+      const clock = Number.isFinite(timing?.at) && Number.isFinite(timing.elapsedMs) && timing.elapsedMs >= 0;
+      return { type: "progress", file: message.file, runId: message.runId, state: message.state, progress,
+        ...(clock ? { timing: {
+          at: timing.at, elapsedMs: timing.elapsedMs,
+          simulatedTime: times ? timing.simulatedTime : null, stopTime: times ? timing.stopTime : null,
+          remaining: Number.isFinite(timing.remaining) && timing.remaining > 0 ? timing.remaining : null,
+        } } : {}),
+      };
     }
     default: return null;
   }
@@ -845,6 +856,7 @@ export function resultPublisher(adapter, wait = PUBLISH_WAIT_MS) {
       // A run ID is unique only in its circuit's folder, so the circuit file is part of what was published.
       if (sameResult(reported, signal)) return Promise.resolve(false);
       reported = resultPointer(signal);
+      if (signal.timing) postSignal(adapter.channel, { ...signal, type: "progress", state: run.state });
       return publish(signal);
     },
     /** The answer to a waveform screen that just mounted. */
@@ -942,15 +954,14 @@ export function fileOpenRequest(fileOpen, handled) {
 }
 
 /**
- * The run state a waveform screen keeps when a result is signalled. The result of the
- * reported run ends its progress, and so does a waveform file the user opened. The
- * result of another run does not: it may be signalled late, after a newer run of the
- * circuit screen already started or failed.
+ * The waveform screen keeps a timed completion when its result arrives. Other
+ * results clear only the matching run's progress, or clear it on an explicit
+ * waveform file open.
  */
 export function progressAfterResult(progress, signal, opened = signal?.replay !== true) {
   const result = resultPointer(signal);
   if (!progress || !result) return progress;
-  return (result.waveFile !== undefined ? opened : sameResult(result, progress)) ? null : progress;
+  return (result.waveFile !== undefined ? opened : progress.state !== "completed" && sameResult(result, progress)) ? null : progress;
 }
 
 /** A run that last reported `running` this long ago lost its circuit screen; stop showing progress. */
