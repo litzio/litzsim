@@ -762,6 +762,18 @@ fn renames_a_normalized_label_group_in_one_undoable_edit() {
     };
     let restyled = apply(&before, &before.revision(), &[rename(" Üst ")]).unwrap();
     assert_eq!(restyled.receipt.modified, ["LABEL2", "LABEL3"]);
+    let unchanged = apply(
+        &restyled.document,
+        &restyled.receipt.after_revision,
+        &[rename(" Üst ")],
+    )
+    .unwrap();
+    assert_eq!(
+        unchanged.receipt.before_revision,
+        unchanged.receipt.after_revision
+    );
+    assert!(unchanged.receipt.modified.is_empty());
+    assert_eq!(unchanged.document.to_bytes(), restyled.document.to_bytes());
     let merged = apply(&before, &before.revision(), &[rename(" rETURN ")]).unwrap();
     assert_eq!(merged.receipt.modified, ["LABEL1", "LABEL2", "LABEL3"]);
     assert_eq!(merged.receipt.shorted_sources, ["V1"]);

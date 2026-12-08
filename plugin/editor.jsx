@@ -9,7 +9,7 @@ import {
   panelShortcut, pasteClipboard, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runSignal, sameFile, selectInBox, selectedSegmentIndex,
   pruneVariableDrafts, revealAxis, sameVariableValue, selectionBox, startNotice, sumParameterOps, toggleAllGroups, toggleGroup, toggleLeftView, undoRenamed, updateVariableDraft, viewSession, wireHint, wireSelectionAt, wireSource, wireTarget,
 } from "./rules.js";
-import { pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
+import { labelDraftSubmission, labelSubmitKey, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
 import { Icon, Properties, propertyStyles } from "./properties.jsx";
 import { TransferFunctionDialog } from "./transfer-function-panel.jsx";
 import { MeasurementView } from "./measurement-view.jsx";
@@ -91,6 +91,7 @@ function LabelPopover({ ui, anchor, value, count, checkMerge, rename, close }) {
   const input = useRef(null);
   const submitting = useRef(false);
   const mergeCheck = useRef(null);
+  const [submission] = useState(labelDraftSubmission);
   const [draft, setDraft] = useState(value);
   const [all, setAll] = useState(false);
   const [mergeWarning, setMergeWarning] = useState(false);
@@ -127,20 +128,16 @@ function LabelPopover({ ui, anchor, value, count, checkMerge, rename, close }) {
       return;
     }
     const form = event.currentTarget;
-    const check = mergeCheck.current;
-    if (check) {
-      const { merges, error } = await check;
-      if (submitting.current || !form.isConnected || mergeCheck.current !== check) return;
-      if (error) {
-        setProblem(error.message);
-        return;
-      }
-      // Leave the popover open if Enter arrived before the merge warning was visible.
-      if (merges && !mergeWarning) return;
+    const submitted = { text: draft, all };
+    const checked = await submission.check(mergeCheck.current, mergeWarning);
+    if (!checked || submitting.current || !form.isConnected) return;
+    if (checked.error) {
+      setProblem(checked.error.message);
+      return;
     }
     submitting.current = true;
     setPending(true);
-    const reason = await rename(draft, all);
+    const reason = await rename(submitted.text, submitted.all);
     if (reason === null) dismiss(true);
     else if (input.current) {
       submitting.current = false;
@@ -151,6 +148,7 @@ function LabelPopover({ ui, anchor, value, count, checkMerge, rename, close }) {
   }
 
   function changeDraft(text) {
+    submission.invalidate();
     setDraft(text);
     setProblem(null);
     setMergeWarning(false);
@@ -163,7 +161,7 @@ function LabelPopover({ ui, anchor, value, count, checkMerge, rename, close }) {
 
   return <ui.Popover anchor={anchor} open label="네트 라벨 이름 변경"
     onOpenChange={open => { if (!open && !submitting.current) dismiss(); }}>
-    <form onSubmit={submit} onBlur={closeOnFocusExit} style={{ display: "grid", gap: "var(--space-2)" }}>
+    <form onSubmit={submit} onKeyDown={labelSubmitKey} onBlur={closeOnFocusExit} style={{ display: "grid", gap: "var(--space-2)" }}>
       <label style={{ display: "grid", gap: "var(--space-1)" }}>
         <span className="type-item-name">네트 라벨 이름</span>
         <ui.Input ref={input} onFocus={event => event.target.select()}
@@ -173,13 +171,12 @@ function LabelPopover({ ui, anchor, value, count, checkMerge, rename, close }) {
           autoComplete="off" spellCheck={false}
           onChange={event => changeDraft(event.target.value)} />
       </label>
-      {count > 1 && <label style={{ display: "flex", alignItems: "center", gap: "var(--space-1)" }}>
+      {count > 1 && <label style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
         <input type="checkbox" checked={all} disabled={pending}
-          onChange={event => { setAll(event.target.checked); setProblem(null); }}
-          onKeyDown={event => {
-            if (event.key !== "Enter") return;
-            event.preventDefault();
-            event.currentTarget.form.requestSubmit();
+          onChange={event => {
+            submission.invalidate();
+            setAll(event.target.checked);
+            setProblem(null);
           }} />
         같은 이름 {count}개 모두 바꾸기
       </label>}
@@ -602,19 +599,22 @@ export function Editor({ ui, adapter, fileOpen }) {
     const response = await adapter.call(operation, { document: before.document, expectedRevision: before.revision, ...input });
     if (review && !(await review(response))) return undefined;
     const next = sheetOf(response);
+    const { receipt } = response;
+    const result = { ...next, created: receipt.created, notices: receipt.notices ?? [] };
+    if (receipt.beforeRevision === receipt.afterRevision) return result;
     frame.current = { kind, started, received: performance.now(), revision: next.revision };
     const activeName = screenRoot.current?.querySelector("[data-variable-name]:focus")?.dataset.variableName;
-    commit(next, [...undoable, { previous: before.document, next: next.document, receipt: response.receipt }], [], { activeName });
+    commit(next, [...undoable, { previous: before.document, next: next.document, receipt }], [], { activeName });
     if (!Object.keys(before.document.parts).length && Object.keys(next.document.parts).length) fitPending.current = true;
     setHoverSegment(null);
     if (kind === "paste") {
-      setSelected({ ...EMPTY_SELECTION, parts: response.receipt.created });
+      setSelected({ ...EMPTY_SELECTION, parts: receipt.created });
       clearWire();
       setSuggestion(null);
     } else {
-      keepSelection(next, response.receipt.created[0], response.receipt.renamed);
+      keepSelection(next, receipt.created[0], receipt.renamed);
     }
-    return { ...next, created: response.receipt.created, notices: response.receipt.notices ?? [] };
+    return result;
   }
 
   /** Resolves to the name field's reason when the core refuses the name, else null. */

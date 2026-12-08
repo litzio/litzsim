@@ -310,6 +310,20 @@ test("label rename checks the destination and can apply a whole name group in on
   assert.deepEqual(restored.document, sheet.document);
 });
 
+test("reapplying an identical label group name keeps the core revision and receipt empty", async () => {
+  const opened = await call("inspect", { file: `${root}examples/control-signals-labels.litzsim` });
+  const rename = { op: "renameLabelGroup", id: "STEP_FROM", text: "Step" };
+  const changed = await apply(opened, [rename]);
+  assert.notEqual(changed.revision, opened.revision);
+  const same = await call("apply", {
+    document: changed.document, expectedRevision: changed.revision, ops: [rename],
+  });
+  assert.equal(same.receipt.beforeRevision, changed.revision);
+  assert.equal(same.receipt.afterRevision, changed.revision);
+  assert.deepEqual(same.receipt.modified, []);
+  assert.deepEqual(same.document, changed.document);
+});
+
 test("library labels retain separate drawn segments and classify a remote probe as signal", async () => {
   const opened = await call("inspect", { file: `${root}examples/control-signals-labels.litzsim` });
   const sheet = await apply(opened, []);
