@@ -97,15 +97,25 @@ test("LaTeX omits zeros, preserves signs and scientific notation, and renders wi
   assert.equal(latex, String.raw`H(s) = \frac{-s^{3} + 2\times 10^{-9}s - 5}{s^{3}}`);
   assert.equal(transferLatex({ numerator: [0, 0], denominator: [1, 2] }), String.raw`H(s) = \frac{0}{s + 2}`);
   assert.equal(transferLatex({ numerator: [1e21], denominator: [-2, 0] }), String.raw`H(s) = \frac{1\times 10^{21}}{-2s}`);
-  const compact = transferLatex({ numerator: [2.123456789e-6, 1], denominator: [1, 2] }, { compact: true });
-  assert.match(compact, /2\.12346\\,\{\\mu\}s/);
-  assert.match(katex.renderToString(compact), /<mfrac>/);
   const html = katex.renderToString(latex, { displayMode: true });
   assert.match(html, /class="katex-display"/);
   assert.match(html, /class="frac-line"/);
   assert.match(html, /<mfrac>/);
   assert.match(html, /<msup>/);
   assert.doesNotMatch(html, /katex-error/);
+});
+
+test("compact transfer formulas separate SI prefixes from s powers", () => {
+  const source = { numerator: [93.62055e-6, 0.002, 1], denominator: [2e3, 2, 1, 0.005] };
+  const syntax = Object.fromEntries(Object.entries(source).map(([key, values]) =>
+    [key, values.map(value => [{ kind: "number", literal: String(value) }])]));
+  const options = { compact: true };
+  for (const latex of [transferLatex(source, options), symbolicTransferLatex({ source, syntax }, options)]) {
+    assert.match(latex, /93\.6206\\,\{\\mu\}\\cdot +s\^\{2\}/);
+    assert.match(latex, /2\\,\\mathrm\{m\}\\cdot +s/);
+    assert.match(latex, /2\\,\\mathrm\{k\}\\cdot +s\^\{3\} \+ 2 *s\^\{2\} \+ +s \+ 5\\,\\mathrm\{m\}/);
+    assert.match(katex.renderToString(latex), /<mfrac>/);
+  }
 });
 
 test("transfer edits send only the changed originals and switch modes atomically", () => {
