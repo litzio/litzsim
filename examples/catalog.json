@@ -90,6 +90,11 @@
     "description": "0에서 2π까지 증가하는 각도의 사인과 코사인, atan2로 복원한 −π~π 각도를 관찰합니다."
   },
   {
+    "file": "math-function.litzsim",
+    "title": "수식으로 RC 회로 구동",
+    "description": "시뮬레이션 시각 t로 만든 60 Hz 사인파를 신호 입력 전압원에 연결하고 RC 응답을 관찰합니다."
+  },
+  {
     "file": "clarke-park.litzsim",
     "title": "클라크·파크 좌표 변환",
     "description": "불평형 abc 입력을 dq로 변환하고 영상분을 전달해 원래 abc 입력을 복원합니다."

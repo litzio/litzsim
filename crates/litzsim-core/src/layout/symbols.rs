@@ -4,8 +4,8 @@ use super::{
 };
 use crate::circuit::{
     DIGITAL_PWM_KIND, LayoutPart, Measurement, Mirror, NOT_KIND, PHASE_SHIFT_PWM_KIND, PinKind,
-    Placement, Sum, TRANSFER_FUNCTION_KIND, TRANSFORMER_KIND, TURNS_RATIO, part_definition,
-    theta_output_enabled, zero_pin_enabled,
+    Placement, Sum, TRANSFER_FUNCTION_KIND, TRANSFORMER_KIND, TURNS_RATIO, math_block,
+    part_definition, theta_output_enabled, zero_pin_enabled,
 };
 use std::collections::BTreeMap;
 
@@ -40,6 +40,7 @@ const CONTROL_SYMBOLS: &[&str] = &[
     "ramp",
     "sum",
     "multiply",
+    math_block::KIND,
     "sin",
     "cos",
     "atan2",
@@ -75,17 +76,17 @@ pub(super) fn library_kinds() -> (Vec<&'static str>, Vec<&'static str>) {
         })
 }
 
-fn control_block(kind: &str, zero: bool) -> Vec<Stroke> {
-    let definition = part_definition(kind).expect("validated control block");
-    let height = definition
-        .pin_offsets
-        .iter()
+fn control_outline(
+    leads: impl Iterator<Item = LocalPoint>,
+    offsets: impl Iterator<Item = LocalPoint>,
+    half_width: i32,
+) -> Vec<Stroke> {
+    let height = offsets
         .filter(|[x, _]| *x != 0)
         .map(|[_, y]| y.abs() * GRID_PITCH as i32 + 10)
         .max()
         .unwrap_or_default()
         .max(16);
-    let half_width = if kind == "atan2" { 24 } else { 20 };
     let mut body = vec![line(&[
         [-half_width, -height],
         [half_width, -height],
@@ -93,12 +94,7 @@ fn control_block(kind: &str, zero: bool) -> Vec<Stroke> {
         [-half_width, height],
         [-half_width, -height],
     ])];
-    let leads = definition
-        .pins
-        .iter()
-        .zip(definition.pin_offsets)
-        .filter(|&(&pin, _)| pin != "zero" || zero);
-    body.extend(leads.map(|(_, &[x, y])| {
+    body.extend(leads.map(|[x, y]| {
         let tip = [x * GRID_PITCH as i32, y * GRID_PITCH as i32];
         let edge = if x == 0 {
             [0, y.signum() * height]
@@ -107,6 +103,24 @@ fn control_block(kind: &str, zero: bool) -> Vec<Stroke> {
         };
         line(&[edge, tip])
     }));
+    body
+}
+
+fn math_strokes(count: usize) -> Vec<Stroke> {
+    let leads = math_block::input_offsets(count).chain([[1, 0]]);
+    control_outline(leads.clone(), leads, 20)
+}
+
+fn control_block(kind: &str, zero: bool) -> Vec<Stroke> {
+    let definition = part_definition(kind).expect("validated control block");
+    let leads = definition
+        .pins
+        .iter()
+        .zip(definition.pin_offsets)
+        .filter(|&(&pin, _)| pin != "zero" || zero)
+        .map(|(_, &offset)| offset);
+    let half_width = if kind == "atan2" { 24 } else { 20 };
+    let mut body = control_outline(leads, definition.pin_offsets.iter().copied(), half_width);
     match kind {
         "constant" => body.push(line(&[[-12, 0], [12, 0]])),
         "step" => body.push(line(&[[-12, 6], [0, 6], [0, -6], [12, -6]])),
@@ -455,22 +469,30 @@ pub(super) fn ink_bounds(
     kind: &str,
     placement: Placement,
     sum: Option<&Sum>,
+    math_input_count: Option<usize>,
     label_text: Option<&str>,
     zero: bool,
 ) -> impl Iterator<Item = Rect> {
     let center = scene([placement.x.into(), placement.y.into()]);
     let strokes = if let Some(text) = label_text {
         vec![net_label_tag("", text, placement, center).0]
+    } else if let Some(count) = math_input_count {
+        math_strokes(count)
     } else {
         sum.map_or_else(|| strokes(kind, zero), sum_strokes)
     };
     strokes
         .into_iter()
         .chain(sum.map(|sum| output_tip([sum.output_column(), 0])))
+        .chain(math_input_count.map(|_| output_tip([1, 0])))
         .map(move |stroke| transform_bounds(local_bounds(&stroke), placement, center))
 }
 
 fn value_text(part: &LayoutPart<'_>) -> Option<String> {
+    if part.kind == math_block::KIND {
+        let source = part.parameters["expression"].as_str()?.trim();
+        return (source.len() <= 24).then(|| source.to_owned());
+    }
     if part.kind == "constant" {
         let value = part.parameters["value"].as_f64().expect("validated value");
         return Some(if value == 0.0 {
@@ -641,6 +663,8 @@ pub(super) fn geometry<'a>(
             sum_strokes(sum),
             vec![("out", output_tip([sum.output_column(), 0]))],
         )
+    } else if let Some(count) = part.math_input_count {
+        (math_strokes(count), vec![("out", output_tip([1, 0]))])
     } else {
         let output_tips = definition
             .pins
@@ -790,6 +814,7 @@ pub(super) fn geometry<'a>(
         "pi" => Some("PI"),
         "integrator" => Some("∫"),
         TRANSFER_FUNCTION_KIND => Some("TF"),
+        math_block::KIND => Some("f(x)"),
         "sin" => Some("sin"),
         "cos" => Some("cos"),
         "atan2" => Some("atan2"),

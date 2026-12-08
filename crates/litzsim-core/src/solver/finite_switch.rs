@@ -121,7 +121,7 @@ impl Rows {
         if left_endpoint && !self.sources.is_empty() {
             control
                 .expect("compiled source inputs")
-                .source_endpoint(sample.time, &mut self.source_values);
+                .source_endpoint(sample.time, &mut self.source_values)?;
         }
         for d in devices {
             if let Kind::SignalSource {

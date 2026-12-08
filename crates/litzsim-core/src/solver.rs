@@ -225,7 +225,10 @@ fn simulate_kernel(
     if let Some((id, part)) = document.circuit().parts.iter().find(|(_, part)| {
         matches!(
             part.kind.as_str(),
-            PHASE_SHIFT_PWM_KIND | SIGNAL_VOLTAGE_KIND | SIGNAL_CURRENT_KIND
+            PHASE_SHIFT_PWM_KIND
+                | SIGNAL_VOLTAGE_KIND
+                | SIGNAL_CURRENT_KIND
+                | crate::circuit::math_block::KIND
         )
     }) {
         return Err(Error::invalid(

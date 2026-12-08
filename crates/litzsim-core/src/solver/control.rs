@@ -3,8 +3,8 @@ use super::same_clock_time;
 use crate::circuit::{
     CLARKE_KINDS, Connections, DIGITAL_PWM_KIND, Document, Error, MAX_TRANSFER_ORDER, NOT_KIND,
     PARK_KINDS, PHASE_SHIFT_GATES, PHASE_SHIFT_PWM_KIND, Part, PinKind, RecordQuantity,
-    SIGNAL_CURRENT_KIND, SIGNAL_VOLTAGE_KIND, SampleTiming, TRANSFER_FUNCTION_KIND,
-    TransferFunction, part_definition, zero_pin_enabled,
+    SIGNAL_CURRENT_KIND, SIGNAL_VOLTAGE_KIND, SampleTiming, ScalarEvaluator,
+    TRANSFER_FUNCTION_KIND, TransferFunction, math_block, part_definition, zero_pin_enabled,
 };
 use crate::waves::Channel;
 use serde::Serialize;
@@ -110,6 +110,7 @@ pub(super) enum Equation {
     },
     Sum(Vec<f64>),
     Multiply,
+    MathFunction(Box<ScalarEvaluator>),
     Sin,
     Cos,
     Atan2,
@@ -303,6 +304,7 @@ impl Equation {
         matches!(
             self,
             Self::Multiply
+                | Self::MathFunction(_)
                 | Self::Sin
                 | Self::Cos
                 | Self::Atan2
@@ -314,8 +316,14 @@ impl Equation {
         )
     }
 
-    fn combinational_value(&self, input: impl Fn(usize) -> f64, input_count: usize) -> f64 {
-        match self {
+    fn combinational_value(
+        &self,
+        id: &str,
+        time: f64,
+        input: impl Fn(usize) -> f64,
+        input_count: usize,
+    ) -> Result<f64, Error> {
+        Ok(match self {
             Self::Sum(signs) => {
                 let mut terms = signs
                     .iter()
@@ -325,6 +333,9 @@ impl Equation {
                 terms.fold(first, |total, term| total + term)
             }
             Self::Multiply => input(0) * input(1),
+            Self::MathFunction(expression) => expression
+                .evaluate(time, input)
+                .map_err(|problem| math_block::runtime_error(id, time, problem))?,
             Self::Sin => input(0).sin(),
             Self::Cos => input(0).cos(),
             Self::Atan2 => input(0).atan2(input(1)),
@@ -333,7 +344,7 @@ impl Equation {
             Self::Limiter { min, max } => input(0).clamp(*min, *max),
             Self::Not { .. } => not(input(0)),
             _ => unreachable!("expected a combinational control block"),
-        }
+        })
     }
 
     pub(super) fn source_value(&self, time: f64) -> f64 {
@@ -1019,7 +1030,12 @@ impl<'a> Control<'a> {
                 });
             }
             let name = primary_pins[owner];
-            let equation = if CLARKE_KINDS.contains(&part.kind.as_str())
+            let equation = if part.kind == math_block::KIND {
+                let program = circuit.math_programs.get(id).ok_or_else(|| {
+                    Error::invalid(id, "Math function requires a compiled expression")
+                })?;
+                Equation::MathFunction(Box::new(ScalarEvaluator::new(program.clone())))
+            } else if CLARKE_KINDS.contains(&part.kind.as_str())
                 || PARK_KINDS.contains(&part.kind.as_str())
             {
                 Equation::Transform(TransformOutput::new(part, name))
@@ -1293,6 +1309,7 @@ impl<'a> Control<'a> {
                 | Equation::Pi { .. }
                 | Equation::TransferFunction(_)
                 | Equation::Multiply
+                | Equation::MathFunction(_)
                 | Equation::Sin
                 | Equation::Cos
                 | Equation::Atan2
@@ -1474,18 +1491,22 @@ impl<'a> Control<'a> {
         self.values[index]
     }
 
-    pub(super) fn source_endpoint(&self, time: f64, values: &mut Vec<f64>) {
+    pub(super) fn source_endpoint(&self, time: f64, values: &mut Vec<f64>) -> Result<(), Error> {
         values.clone_from(&self.values);
         for &i in &self.source_path {
             let block = &self.blocks[i];
             values[i] = if block.equation.is_time_source() {
                 block.equation.left_value(time)
             } else {
-                block
-                    .equation
-                    .combinational_value(|pin| values[block.inputs[pin]], block.inputs.len())
+                block.equation.combinational_value(
+                    block.id,
+                    time,
+                    |pin| values[block.inputs[pin]],
+                    block.inputs.len(),
+                )?
             };
         }
+        Ok(())
     }
 
     pub(super) fn resistance(&self, id: &str, index: usize, time: f64) -> Result<f64, Error> {
@@ -1978,7 +1999,9 @@ impl<'a> Control<'a> {
                 Equation::Sampler | Equation::ScheduledOutput | Equation::PhaseShiftPwm { .. } => {
                     unreachable!("output captured or set before evaluation")
                 }
-                equation => equation.combinational_value(input, block.inputs.len()),
+                equation => {
+                    equation.combinational_value(block.id, eval_time, input, block.inputs.len())?
+                }
             };
             if !value.is_finite() {
                 if let Some(id) = self.resistance_consumers.get(&index) {
@@ -2285,6 +2308,7 @@ fn check_isr_inputs(
             | Equation::Gain(_)
             | Equation::Limiter { .. }
             | Equation::Multiply
+            | Equation::MathFunction(_)
             | Equation::Sin
             | Equation::Cos
             | Equation::Atan2

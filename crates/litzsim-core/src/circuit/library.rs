@@ -131,6 +131,7 @@ pub(crate) const CLARKE_KINDS: [&str; 2] = ["abcToAlphaBeta", "alphaBetaToAbc"];
 pub(crate) const PARK_KINDS: [&str; 2] = ["alphaBetaToDq", "dqToAlphaBeta"];
 
 pub fn part_definition(kind: &str) -> Option<PartDefinition> {
+    use super::math_block::KIND as MATH_FUNCTION;
     use PinKind::{Electrical, SignalInput, SignalOutput};
 
     let (pins, defaults): (&[_], &[_]) = match kind {
@@ -247,6 +248,7 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
                 ("max", 1.0),
             ],
         ),
+        MATH_FUNCTION => (&["in1", "out"], &[]),
         TRANSFER_FUNCTION_KIND => (&["in", "out"], &[]),
         NOT_KIND | "sin" | "cos" => (&["in", "out"], &[]),
         _ => return None,
@@ -288,6 +290,7 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
         | "limiter"
         | "integrator"
         | "pi"
+        | MATH_FUNCTION
         | TRANSFER_FUNCTION_KIND
         | NOT_KIND
         | "sin"
@@ -332,6 +335,7 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
         "dqToAlphaBeta" => "DQ2AB",
         "sampler" => "ZOH",
         "multiply" => "MUL",
+        MATH_FUNCTION => "MATH",
         "sin" => "SIN",
         "cos" => "COS",
         "atan2" => "ATAN2",
@@ -408,6 +412,7 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
             | "limiter"
             | "integrator"
             | "pi"
+            | MATH_FUNCTION
             | TRANSFER_FUNCTION_KIND
             | NOT_KIND
             | "sin"

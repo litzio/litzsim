@@ -46,6 +46,7 @@ const CONTROL_LABELS = {
   step: "계단 지령",
   ramp: "램프 지령",
   multiply: "곱셈",
+  mathFunction: "수식",
   sin: "사인 (sin)",
   cos: "코사인 (cos)",
   atan2: "아크탄젠트 (atan2)",
@@ -72,7 +73,7 @@ const CONTROL_LABELS = {
 const CONTROL_SUBGROUPS = [
   { id: "control:sensors", label: "센서", kinds: ["voltageSensor", "currentSensor"] },
   { id: "control:references", label: "지령·신호원", kinds: ["constant", "step", "ramp"] },
-  { id: "control:math", label: "연산", kinds: ["sum", "gain", "multiply", "sin", "cos", "atan2"] },
+  { id: "control:math", label: "연산", kinds: ["sum", "gain", "multiply", "mathFunction", "sin", "cos", "atan2"] },
   { id: "control:transforms", label: "좌표 변환", kinds: ["abcToAlphaBeta", "alphaBetaToAbc", "alphaBetaToDq", "dqToAlphaBeta"] },
   { id: "control:controllers", label: "제어기·블록", kinds: ["pi", "integrator", "transferFunction", "limiter", "sampler"] },
   { id: "control:modulation", label: "PWM·변조·논리", kinds: ["pwm", "dutyPwm", "digitalPwm", "phaseShiftPwm", "carrier", "comparator", "not"] },
@@ -149,6 +150,8 @@ export const RECORDING_LABELS = { voltage: "전압 기록", current: "전류 기
 export const DUTY_UPDATE_LABELS = { cycleStart: "주기 시작" };
 
 export const PARAMETERS = {
+  inputCount: ["입력 개수", ""],
+  expression: ["수식", ""],
   resistance_ohm: ["저항", "Ω"],
   inductance_H: ["인덕턴스", "H"],
   turnsRatio: ["권수비 (1차 ÷ 2차)", ""],
@@ -200,6 +203,7 @@ const PARAMETER_ORDER = {
   ramp: ["startTime_s", "slope_per_s", "finalValue"],
   pwm: ["frequency_Hz", "duty"],
   digitalPwm: ["frequency_Hz", "initialDuty", "socEvent", "isrDelay_s", "shadowLoad", "deadTime_s"],
+  mathFunction: ["inputCount", "expression"],
   phaseShiftPwm: ["minFrequency_Hz", "maxFrequency_Hz", "deadTime_s"],
   carrier: ["waveform", "frequency_Hz", "amplitude_pp", "offset", "phase_deg"],
   pi: ["kp", "ki", "min", "max", "initialIntegral"],

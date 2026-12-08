@@ -47,7 +47,7 @@ export const Icon = ({ name, size = 18 }) => <svg width={size} height={size} vie
   strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={ICONS[name]} /></svg>;
 
 function NumberField({ ui, owner, fieldOwner = owner, restoreVersion, name, text, unit, value, placeholder, disabled, onCommit, format = formatSI,
-  toParameter = Number, context, resolved, formulaRms = false,
+  toParameter = Number, context, resolved, formulaRms = false, textExpression = false,
   invalidMessage = "숫자 또는 4.7k, 10u 같은 값을 입력하세요." }) {
   const shown = typeof value === "string" ? value : value === undefined ? "" : format(value);
   const [inputDraft, setDraft] = React.useState(null);
@@ -67,7 +67,7 @@ function NumberField({ ui, owner, fieldOwner = owner, restoreVersion, name, text
     setProblem(null);
     fieldCommit.clear();
   }, [fieldOwner, value, restoreVersion]);
-  const next = context ? scalarInput(draft) : parseSI(draft);
+  const next = textExpression ? draft : context ? scalarInput(draft) : parseSI(draft);
   const parameter = typeof next === "string" ? next : toParameter(next);
   const ops = [{ op: "setParameter", id: owner, key: name, value: parameter }];
   const preview = useEditPreview(context, draft !== shown && draft.trim() && parameter !== undefined ? ops : null);
@@ -384,7 +384,9 @@ export function Properties({ ui, sheet, selectedId, history, restoreVersion, sel
             }} />
           : <NumberField key={name} ui={ui} owner={selectedId} fieldOwner={fieldOwner}
         restoreVersion={restoreVersion} name={name} text={(PARAMETERS[name] ?? [name])[0]} unit={(PARAMETERS[name] ?? [name, ""])[1]} value={value}
-        disabled={busy} context={context} resolved={resolved[name]} onCommit={setParameter} />)}
+        disabled={busy} context={context} resolved={resolved[name]} onCommit={setParameter}
+        textExpression={part.type === "mathFunction" && name === "expression"}
+        invalidMessage={name === "expression" ? "수식을 입력하세요." : undefined} />)}
     </div>}
     {clock && <div style={styles.group}>
       <ClockProperties key={fieldOwner} ui={ui} property={clock} id={selectedId} fieldOwner={fieldOwner}

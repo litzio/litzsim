@@ -1,0 +1,27 @@
+{
+  "version": 16,
+  "simulation": {"timeStep_s": 0.00001, "stopTime_s": 0.024},
+  "parts": {
+    "BIAS": {"type": "constant", "parameters": {"value": 0}},
+    "MATH1": {"type": "mathFunction", "parameters": {"inputCount": 1, "expression": "2*sin(2*pi*60*t)"}, "record": {"output": true}},
+    "V1": {"type": "signalVoltage", "parameters": {}, "record": {"voltage": true}},
+    "R1": {"type": "resistor", "parameters": {"resistance_ohm": 1000}},
+    "C1": {"type": "capacitor", "parameters": {"capacitance_F": 0.000001, "initialVoltage_V": 0, "esr_ohm": 0}, "record": {"voltage": true}},
+    "GND": {"type": "ground", "parameters": {}}
+  },
+  "nets": {
+    "bias": ["BIAS.out", "MATH1.in1"],
+    "command": ["MATH1.out", "V1.in"],
+    "drive": ["V1.p", "R1.p"],
+    "load": ["R1.n", "C1.p"],
+    "return": ["V1.n", "C1.n", "GND.ref"]
+  },
+  "layout": {
+    "BIAS": {"x": 0, "y": 2},
+    "MATH1": {"x": 4, "y": 2},
+    "V1": {"x": 9, "y": 2},
+    "R1": {"x": 13, "y": 0},
+    "C1": {"x": 17, "y": 2},
+    "GND": {"x": 17, "y": 5}
+  }
+}

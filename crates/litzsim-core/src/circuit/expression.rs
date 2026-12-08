@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 #[derive(Debug)]
-pub(super) struct Problem {
+pub(crate) struct Problem {
     pub reason: &'static str,
     pub message: String,
 }
@@ -226,6 +226,36 @@ impl<'a> Expression<'a> {
             .scalar("Expression")
     }
 
+    pub(super) fn bind(
+        &self,
+        mut name: impl FnMut(&str) -> Result<ScalarSlot, Problem>,
+    ) -> Result<ScalarProgram, Problem> {
+        let instructions = self
+            .0
+            .iter()
+            .map(|node| {
+                Ok(match *node {
+                    Node::Number { value, .. } => Instruction::Read(ScalarSlot::Constant(value)),
+                    Node::Pi => Instruction::Read(ScalarSlot::Constant(std::f64::consts::PI)),
+                    Node::Name(variable) => Instruction::Read(name(variable)?),
+                    Node::S => return Err(Problem::syntax("Expected a scalar expression")),
+                    Node::Negate(index) => Instruction::Negate(index),
+                    Node::Binary(op, left, right) => Instruction::Binary(op, left, right),
+                    Node::Call(name, _, ref arguments) => {
+                        let function = FUNCTIONS
+                            .iter()
+                            .position(|(names, _)| {
+                                names.iter().any(|alias| alias.eq_ignore_ascii_case(name))
+                            })
+                            .expect("parsed function");
+                        Instruction::Call(function, arguments.clone())
+                    }
+                })
+            })
+            .collect::<Result<_, Problem>>()?;
+        Ok(ScalarProgram(instructions))
+    }
+
     pub fn transfer(&self, values: &BTreeMap<&str, f64>) -> Result<(Vec<f64>, Vec<f64>), Problem> {
         let Some(&Node::Binary(b'/', numerator, denominator)) = self.0.last() else {
             return Err(Problem::syntax(
@@ -289,6 +319,103 @@ impl<'a> Expression<'a> {
         }
         Ok(terms)
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum ScalarSlot {
+    Constant(f64),
+    Input(usize),
+    Time,
+}
+
+#[derive(Debug, PartialEq)]
+enum Instruction {
+    Read(ScalarSlot),
+    Negate(usize),
+    Binary(u8, usize, usize),
+    Call(usize, Box<[usize]>),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct ScalarProgram(Vec<Instruction>);
+
+/// Trial and accepted evaluations share the immutable program and own their scratch space.
+#[derive(Clone)]
+pub(crate) struct ScalarEvaluator {
+    program: std::sync::Arc<ScalarProgram>,
+    scratch: std::cell::RefCell<ScalarScratch>,
+}
+
+#[derive(Clone)]
+struct ScalarScratch {
+    terms: Vec<f64>,
+    arguments: Vec<f64>,
+}
+
+impl ScalarEvaluator {
+    pub(crate) fn new(program: std::sync::Arc<ScalarProgram>) -> Self {
+        let terms = Vec::with_capacity(program.0.len());
+        let arguments = Vec::with_capacity(
+            program
+                .0
+                .iter()
+                .filter_map(|instruction| match instruction {
+                    Instruction::Call(_, arguments) => Some(arguments.len()),
+                    _ => None,
+                })
+                .max()
+                .unwrap_or(0),
+        );
+        Self {
+            program,
+            scratch: std::cell::RefCell::new(ScalarScratch { terms, arguments }),
+        }
+    }
+
+    pub(crate) fn evaluate(&self, time: f64, input: impl Fn(usize) -> f64) -> Result<f64, Problem> {
+        let ScalarScratch { terms, arguments } = &mut *self.scratch.borrow_mut();
+        terms.clear();
+        for instruction in &self.program.0 {
+            let value = match *instruction {
+                Instruction::Read(slot) => finite(match slot {
+                    ScalarSlot::Constant(value) => value,
+                    ScalarSlot::Input(index) => input(index),
+                    ScalarSlot::Time => time,
+                })?,
+                Instruction::Negate(index) => -terms[index],
+                Instruction::Binary(op, left, right) => {
+                    scalar_binary(op, terms[left], terms[right])?
+                }
+                Instruction::Call(function, ref indices) => {
+                    arguments.clear();
+                    arguments.extend(indices.iter().map(|&index| terms[index]));
+                    let (names, math) = &FUNCTIONS[function];
+                    math.evaluate(names[0], arguments)?
+                }
+            };
+            terms.push(value);
+        }
+        Ok(*terms.last().expect("compiled expression"))
+    }
+}
+
+fn division_by_zero() -> Problem {
+    Problem {
+        reason: "nonFinite",
+        message: "Division by zero".into(),
+    }
+}
+
+fn scalar_binary(op: u8, left: f64, right: f64) -> Result<f64, Problem> {
+    finite(match op {
+        b'+' => left + right,
+        b'-' => left - right,
+        b'*' => left * right,
+        b'/' if right == 0.0 => return Err(division_by_zero()),
+        b'/' => left / right,
+        b'^' => left.powf(right),
+        _ => unreachable!("parsed operator"),
+    })
 }
 
 struct Parser<'a> {
@@ -549,23 +676,14 @@ impl Polynomial {
 
     fn binary(self, op: u8, rhs: Self) -> Result<Self, Problem> {
         if op == b'/' && rhs.degree == 0 && rhs.coefficients[0] == 0.0 {
-            return Err(Problem {
-                reason: "nonFinite",
-                message: "Division by zero".into(),
-            });
+            return Err(division_by_zero());
         }
         if self.degree == 0 && rhs.degree == 0 {
-            let left = self.coefficients[0];
-            let right = rhs.coefficients[0];
-            let value = match op {
-                b'+' => left + right,
-                b'-' => left - right,
-                b'*' => left * right,
-                b'/' => left / right,
-                b'^' => left.powf(right),
-                _ => unreachable!("parsed operator"),
-            };
-            return Ok(Self::constant(finite(value)?));
+            return Ok(Self::constant(scalar_binary(
+                op,
+                self.coefficients[0],
+                rhs.coefficients[0],
+            )?));
         }
         match op {
             b'+' | b'-' => {

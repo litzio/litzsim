@@ -1728,7 +1728,7 @@ fn examples_accept_only_localized_or_sign_checked_endpoints() {
         // These examples use finite-only devices and run in the finite-switch tests.
         if matches!(
             label,
-            "clllc-current-loop.litzsim" | "square-wave-rc.litzsim"
+            "clllc-current-loop.litzsim" | "square-wave-rc.litzsim" | "math-function.litzsim"
         ) {
             continue;
         }
