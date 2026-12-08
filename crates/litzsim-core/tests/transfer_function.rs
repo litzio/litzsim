@@ -297,7 +297,7 @@ fn clocks_stop_at_the_transfer_function() {
         .collect();
     assert!(values.windows(2).all(|pair| pair[1] > pair[0]));
 
-    // The block counts as an immediate input for algebraic loops.
+    // The continuous feedback component cannot take a clocked input.
     let mut looped = value.clone();
     looped["parts"]["SUM"] =
         json!({"type": "sum", "parameters": {"inputs": "++", "iconShape": "round"}});
@@ -306,7 +306,9 @@ fn clocks_stop_at_the_transfer_function() {
     looped["nets"]["y"] = json!(["TF.out", "PI.in", "SUM.in2"]);
     let error = simulate(&document(&looped), || false).unwrap_err();
     assert!(
-        error.message.starts_with("Algebraic loop"),
+        error
+            .message
+            .contains("requires unclocked inputs and blocks"),
         "{}",
         error.message
     );
