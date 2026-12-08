@@ -1,10 +1,12 @@
 mod quality;
 mod routing;
 mod symbols;
+mod tidy;
 
 use crate::circuit::{ClockChoices, Document, Error, LabelWarning, RecordQuantity};
 use crate::solver::{InheritedClock, inherited_clocks};
 pub use quality::{LabelCandidate, LayoutQuality};
+pub use tidy::tidy_straighten;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 

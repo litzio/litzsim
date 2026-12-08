@@ -64,6 +64,11 @@ pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
                 litzsim_core::layout::layout(&opened.document).map_err(core_error)?,
             ));
         }
+        [cmd, file] if cmd == "_tidy-straighten" => {
+            return Ok(success(
+                litzsim_core::layout::tidy_straighten(&read_input(file)?).map_err(core_error)?,
+            ));
+        }
         [cmd, file, out, options @ ..] if cmd == "run" => {
             return run(Path::new(file), Path::new(out), run_options(options)?);
         }
