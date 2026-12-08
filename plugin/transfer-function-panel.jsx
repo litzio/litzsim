@@ -11,6 +11,13 @@ import { useEditPreview } from "./source-preview.jsx";
 const stack = { display: "grid", gap: "var(--space-2)", minWidth: 0 };
 const muted = { fontSize: "var(--font-size-xs)", color: "var(--id-color-text-muted)" };
 const danger = { ...muted, color: "var(--id-color-danger)", overflowWrap: "anywhere" };
+const dialogStyle = {
+  position: "fixed", inset: 0, margin: "auto",
+  width: "min(var(--layout-settings-content-width), calc(100vw - 2 * var(--space-4)))",
+  maxHeight: "calc(100dvh - 2 * var(--space-4))", overflow: "auto", padding: "var(--space-4)",
+  border: "var(--border-width) solid var(--id-color-border)", borderRadius: "var(--id-radius-md)",
+  boxShadow: "var(--shadow-overlay)", background: "var(--id-color-surface)", color: "var(--id-color-text)",
+};
 const modes = [
   { value: "coefficients", label: "차수별 계수" },
   { value: "preset", label: "전력전자 프리셋" },
@@ -18,7 +25,7 @@ const modes = [
   { value: "arrays", label: "계수 배열" },
 ];
 
-function Formula({ ui, latex, label }) {
+function Formula({ ui, latex, label, copyable = true }) {
   const html = React.useMemo(() => katex.renderToString(latex, { displayMode: true }), [latex]);
   const area = React.useRef(null);
   const equation = React.useRef(null);
@@ -45,15 +52,15 @@ function Formula({ ui, latex, label }) {
     }
   }
   return <>
-    <span style={muted}>{label}</span>
+    {label && <span style={muted}>{label}</span>}
     <div ref={area} data-transfer-formula="" style={{ textAlign: "center", overflow: "hidden", minWidth: 0 }}>
       <div ref={equation} style={{ display: "inline-block", width: "max-content" }}
         dangerouslySetInnerHTML={{ __html: html }} />
     </div>
-    <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "var(--space-2)" }}>
+    {copyable && <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "var(--space-2)" }}>
       <ui.Button type="button" size="sm" aria-label={`${label} LaTeX 복사`} onClick={copyLatex}>LaTeX 복사</ui.Button>
       {copy && <span role="status" style={muted}>{copy}</span>}
-    </div>
+    </div>}
     {copy.startsWith("복사하지") && <input aria-label="LaTeX" readOnly value={latex}
       onFocus={event => event.target.select()} style={{ width: "100%", minWidth: 0 }} />}
   </>;
@@ -89,22 +96,34 @@ const arrayInput = text => {
   }
 };
 
-export function TransferFunctionPanel({ ui, id, parameters, display, context, disabled, commit }) {
+export function TransferFunctionPanel({ ui, id, parameters, display, context, disabled, commit, editing, onEdit, onClose }) {
+  const [notice, setNotice] = React.useState("");
+  return <section aria-label="전달함수" style={stack}>
+    {/* The screen runs from an ESM blob. The CSS bundles its WOFF2 URLs as data. */}
+    <style>{katexCss}</style>
+    <Formula ui={ui} latex={symbolicTransferLatex(display)} copyable={false} />
+    <div><ui.Button size="sm" onClick={onEdit} disabled={disabled}>편집…</ui.Button></div>
+    {notice && <span role="status" style={muted}>{notice}</span>}
+    {editing && <TransferFunctionDialog ui={ui} id={id} parameters={parameters} display={display}
+      context={context} disabled={disabled} commit={commit} onClose={onClose}
+      onApplied={notices => setNotice(notices?.join(" ") ?? "")} />}
+  </section>;
+}
+
+function TransferFunctionDialog({ ui, id, parameters, display, context, disabled, commit, onClose, onApplied }) {
   const hasExpression = typeof parameters.expression === "string";
   const [mode, setMode] = React.useState(hasExpression ? "expression" : "coefficients");
   const [draft, setDraft] = React.useState(null);
   const [preset, setPreset] = React.useState("lpf1");
   const [presetDraft, setPresetDraft] = React.useState(null);
-  const [notice, setNotice] = React.useState("");
   const [problem, setProblem] = React.useState("");
+  const savedState = arrayText(parameters.initialState ?? []);
+  const [initialState, setInitialState] = React.useState(savedState);
+  const dialog = React.useRef(null);
+  const heading = React.useId();
+  const errorId = React.useId();
   const pending = React.useRef(false);
-  const version = JSON.stringify(display.source);
-  React.useLayoutEffect(() => {
-    setDraft(null);
-    setProblem("");
-    // Follow source mode changes made by Undo/Redo without changing array input preferences.
-    setMode(current => hasExpression ? "expression" : current === "expression" ? "coefficients" : current);
-  }, [version]);
+  React.useLayoutEffect(() => { dialog.current.showModal(); }, []);
 
   const rows = mode === "coefficients" && draft || Object.fromEntries(COEFFICIENT_KEYS.map(key =>
     [key, coefficientSlots(parameters[key] ?? display[key])]));
@@ -119,7 +138,6 @@ export function TransferFunctionPanel({ ui, id, parameters, display, context, di
   function update(values) {
     setDraft(values);
     setProblem("");
-    setNotice("");
   }
 
   let ops = null;
@@ -130,7 +148,10 @@ export function TransferFunctionPanel({ ui, id, parameters, display, context, di
     if (mode === "preset") next = presetCoefficients(preset, presetValues.fields, presetValues.typeII);
     if (mode === "expression" && draft !== null) next = { expression };
     if (mode === "arrays" && draft) next = Object.fromEntries(COEFFICIENT_KEYS.map(key => [key, arrayInput(arrays[key])]));
-    if (next) ops = transferParameterOps(id, parameters, next);
+    ops = next ? transferParameterOps(id, parameters, next) : [];
+    if (initialState !== savedState) {
+      ops.push({ op: "setParameter", id, key: "initialState", value: initialState.trim() || null });
+    }
   } catch (error) {
     inputProblem = error.message;
   }
@@ -139,31 +160,40 @@ export function TransferFunctionPanel({ ui, id, parameters, display, context, di
   const shown = candidate ?? display;
   const error = problem || inputProblem || (preview?.error && expressionProblem(preview.error));
 
+  function close() {
+    dialog.current?.close();
+    onClose();
+  }
+
   async function apply(event) {
     event.preventDefault();
-    if (disabled || pending.current || !ops?.length) return;
+    if (disabled || pending.current || !ops?.length || error || preview?.pending) return;
     pending.current = true;
-    setNotice("");
     try {
       const result = await commit(ops);
-      setProblem(result?.problem ? expressionProblem(result.problem) : "");
-      setNotice(result?.notices?.join(" ") ?? "");
+      if (result?.problem) setProblem(expressionProblem(result.problem));
+      else if (result) {
+        onApplied(result.notices);
+        close();
+      }
     } finally {
       pending.current = false;
     }
   }
 
-  return <section aria-label="전달함수 설정" style={stack}>
-    {/* The screen runs from an ESM blob. The CSS bundles its WOFF2 URLs as data. */}
-    <style>{katexCss}</style>
-    {candidate && <span role="status" style={muted}>입력 미리보기</span>}
-    <Formula ui={ui} latex={symbolicTransferLatex(shown)} label="원본 기호식" />
-    <Formula ui={ui} latex={transferLatex(shown)} label="평가된 숫자식" />
-    <ui.Select label="입력 방식" value={mode} disabled={disabled} options={modes} onValueChange={next => {
-      setMode(next);
-      update(null);
-    }} />
-    <form style={stack} onSubmit={apply}>
+  return <dialog ref={dialog} className="litzsim-transfer-dialog" aria-labelledby={heading} style={dialogStyle}
+    onKeyDown={event => event.stopPropagation()} onKeyUp={event => event.stopPropagation()}
+    onCancel={event => { event.preventDefault(); if (!pending.current) close(); }}>
+    <style>{".litzsim-transfer-dialog::backdrop { background: var(--id-color-backdrop); }"}</style>
+    <form style={{ ...stack, gap: "var(--space-3)" }} onSubmit={apply}>
+      <header>
+        <h2 id={heading} style={{ margin: 0 }}>전달함수 편집</h2>
+        <span style={muted}>{id} · 연속 전달함수</span>
+      </header>
+      <ui.Select label="입력 방식" value={mode} disabled={disabled} options={modes} onValueChange={next => {
+        setMode(next);
+        update(null);
+      }} />
       {mode === "coefficients" && <>
         <CoefficientRows ui={ui} rows={rows} disabled={disabled} draftActive={draft !== null} onChange={(key, power, value) =>
           update({ ...rows, [key]: rows[key].map((text, index) => COEFFICIENT_POWERS[index] === power ? value : text) })} />
@@ -193,7 +223,7 @@ export function TransferFunctionPanel({ ui, id, parameters, display, context, di
       </>}
       {mode === "expression" && <label style={stack}>
         <span style={muted}>s-수식 (곱셈은 *)</span>
-        <ui.Input value={expression} disabled={disabled} aria-invalid={!!error}
+        <ui.Input value={expression} disabled={disabled} aria-invalid={!!error} aria-describedby={error ? errorId : undefined}
           data-circuit-draft={draft !== null || undefined}
           placeholder="w_c/(s+w_c)" onChange={event => update(event.target.value)} />
       </label>}
@@ -206,9 +236,31 @@ export function TransferFunctionPanel({ ui, id, parameters, display, context, di
         </label>)}
         <span style={muted}>숫자는 공백이나 쉼표로 구분하세요. 수식이 있으면 [1, "w_c"]처럼 입력하세요.</span>
       </>}
-      <div><ui.Button type="submit" size="sm" disabled={disabled || !ops?.length}>전달함수 적용</ui.Button></div>
+      <details>
+        <summary>초기 상태</summary>
+        <label style={stack}>
+          <span style={muted}>초기 상태 벡터 (공백 또는 쉼표로 구분)</span>
+          <ui.Input value={initialState} disabled={disabled} data-circuit-draft={initialState !== savedState || undefined}
+            onChange={event => { setInitialState(event.target.value); setProblem(""); }} />
+        </label>
+      </details>
+      {error && (mode === "expression" && ui.FieldError
+        ? <ui.FieldError id={errorId} portalContainer={dialog.current}>{error}</ui.FieldError>
+        : <span role="alert" id={errorId} style={danger}>{error}</span>)}
+      <section aria-label="수식 미리보기" style={{ ...stack, background: "var(--id-color-surface-subtle)", padding: "var(--space-3)" }}>
+        <strong>{candidate ? "수식 미리보기" : "현재 수식"}</strong>
+        <Formula ui={ui} latex={symbolicTransferLatex(shown)} copyable={false} />
+        <details>
+          <summary>평가된 숫자식과 LaTeX</summary>
+          <Formula ui={ui} latex={transferLatex(shown)} label="평가된 숫자식" />
+          <Formula ui={ui} latex={symbolicTransferLatex(shown)} label="원본 기호식" />
+        </details>
+      </section>
+      <footer style={{ display: "flex", justifyContent: "end", gap: "var(--space-2)" }}>
+        <ui.Button type="button" size="sm" disabled={disabled} onClick={close}>취소</ui.Button>
+        <ui.Button type="submit" size="sm" variant="default"
+          disabled={disabled || !ops?.length || !!error || !!preview?.pending}>적용</ui.Button>
+      </footer>
     </form>
-    {error && <span role="alert" style={danger}>{error}</span>}
-    {notice && <span role="status" style={muted}>{notice}</span>}
-  </section>;
+  </dialog>;
 }

@@ -1,5 +1,5 @@
 import React from "react";
-import { CATEGORIES, PARTS, ROTATE_SHORTCUT, formatSI, libraryCategories, partLabel, shortcutOf } from "./parts.js";
+import { PARTS, ROTATE_SHORTCUT, formatSI, libraryCategories, partLabel, shortcutOf } from "./parts.js";
 import { Schematic, sheetView, contentBounds } from "./schematic.jsx";
 import { PartTile } from "./part-tile.jsx";
 import {
@@ -10,6 +10,7 @@ import {
   selectionBox, startNotice, sumParameterOps, toggleAllGroups, toggleGroup, undoRenamed, viewSession, wireHint, wireSelectionAt, wireSource, wireTarget,
 } from "./rules.js";
 import { Icon, Properties, propertyStyles } from "./properties.jsx";
+import { MeasurementView, VariableView } from "./editor-views.jsx";
 
 // The editor owns only screen state: selection, drag previews, hover, the
 // folded library groups, the hidden panels and the undo snapshots it hands back to the core. Every
@@ -23,6 +24,11 @@ const OPEN_HEARTBEAT_MS = 10_000;
 const ZOOM = { min: 0.25, max: 4, fitMax: 1.25, step: 1.25, margin: 48 };
 const ACTIVE = ["running", "stopping"];
 const BY_KEY = Object.fromEntries(Object.values(PARTS).map(part => [part.key, part]));
+const VIEWS = [
+  { id: "library", label: "부품" },
+  { id: "measurements", label: "측정 신호" },
+  { id: "variables", label: "변수" },
+];
 
 const border = "var(--border-width) solid var(--id-color-border)";
 const floatingRight = "calc(var(--space-3) + var(--litzsim-scrollbar-width, 0px))";
@@ -32,7 +38,7 @@ const styles = {
   // Beside the waveform screen the editor can be narrower than its panels: the drawing keeps
   // a usable width and the frame scrolls sideways instead of squeezing it to nothing.
   frame: { display: "flex", flex: 1, minHeight: 0, border, borderRadius: "var(--id-radius-md)", overflowX: "auto", overflowY: "hidden", background: "var(--id-color-surface)" },
-  rail: { width: "var(--layout-activity-bar-width-icons)", flex: "none", display: "flex", flexDirection: "column", alignItems: "center", gap: "var(--space-1)", padding: "var(--space-2) 0", borderRight: border, background: "var(--id-color-surface-subtle)" },
+  rail: { width: "var(--layout-activity-bar-width)", flex: "none", display: "flex", flexDirection: "column", alignItems: "center", gap: "var(--space-1)", padding: "var(--space-2) var(--space-1)", borderRight: border, background: "var(--id-color-surface-subtle)" },
   library: { width: "var(--layout-sidebar-width-narrow)", flex: "none", overflow: "auto", borderRight: border, padding: "var(--space-3)", display: "flex", flexDirection: "column", gap: "var(--space-2)" },
   canvas: { flex: 1, minWidth: 0, overflow: "auto", background: "var(--id-color-canvas)", outline: "none" },
   panel: { width: "var(--layout-sidebar-width)", flex: "none", overflow: "auto", borderLeft: border, padding: "var(--space-3)", display: "flex", flexDirection: "column", gap: "var(--space-4)" },
@@ -44,15 +50,13 @@ const styles = {
   reveal: { position: "absolute", top: "var(--space-3)", right: floatingRight, zIndex: 2, display: "flex", alignItems: "center", gap: "var(--space-1)", height: "var(--size-control)", padding: "0 var(--space-2)", border, borderRadius: "var(--id-radius-md)", background: "var(--id-color-surface)", boxShadow: "var(--shadow-overlay)", color: "var(--id-color-text)", font: "inherit", fontSize: "var(--font-size-sm)", cursor: "pointer" },
   libraryGrid: { display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "var(--space-1)" },
   libraryTile: { cursor: "grab", touchAction: "none" },
-  railButton: { width: "var(--size-control)", height: "var(--size-control)", display: "grid", placeItems: "center", border: "none", borderRadius: "var(--id-radius-sm)", background: "transparent", color: "var(--id-color-text-muted)", cursor: "pointer" },
   hint: { position: "absolute", zIndex: 1 },
-  inlineLabel: {
-    position: "absolute", zIndex: 2, display: "grid", gap: "var(--space-1)",
-    padding: "var(--space-1)", border, borderRadius: "var(--id-radius-sm)",
-    background: "var(--id-color-surface)", boxShadow: "var(--shadow-overlay)",
-    color: "var(--id-color-danger)", fontSize: "var(--font-size-xs)", overflowWrap: "anywhere",
+  labelPopover: {
+    position: "fixed", inset: "auto", margin: 0, width: "var(--layout-sidebar-width)",
+    maxWidth: "calc(100vw - 2 * var(--space-2))", padding: "var(--space-3)", border,
+    borderRadius: "var(--id-radius-md)", boxShadow: "var(--shadow-overlay)",
+    background: "var(--id-color-surface)", color: "var(--id-color-text)",
   },
-  inlineLabelInput: { width: "100%", minWidth: 0, color: "var(--id-color-text)", font: "inherit", fontSize: "var(--font-size-sm)" },
   stage: { position: "relative", flex: 1, minWidth: "var(--layout-sidebar-width)", display: "flex" },
   quickInsert: {
     position: "absolute", zIndex: 3, boxSizing: "border-box", display: "flex", flexDirection: "column",
@@ -90,7 +94,8 @@ function freeSpot(layout, near) {
   return near;
 }
 
-function InlineLabel({ value, position, rename, close }) {
+function LabelPopover({ ui, value, pane, x, top, bottom, rename, close }) {
+  const popover = React.useRef(null);
   const input = React.useRef(null);
   const submitting = React.useRef(false);
   const [draft, setDraft] = React.useState(value);
@@ -99,17 +104,43 @@ function InlineLabel({ value, position, rename, close }) {
   const problemId = React.useId();
 
   React.useLayoutEffect(() => {
+    popover.current.showPopover();
     input.current.focus({ preventScroll: true });
     input.current.select();
   }, []);
 
-  async function submit() {
+  React.useLayoutEffect(() => {
+    const box = popover.current;
+    const place = () => {
+      const canvas = pane.getBoundingClientRect();
+      const gap = parseFloat(getComputedStyle(box).paddingTop);
+      const below = canvas.top + bottom - pane.scrollTop + gap;
+      const above = canvas.top + top - pane.scrollTop - gap - box.offsetHeight;
+      const left = canvas.left + x - pane.scrollLeft - box.offsetWidth / 2;
+      box.style.left = Math.max(gap, Math.min(left, window.innerWidth - box.offsetWidth - gap)) + "px";
+      box.style.top = Math.max(gap, below + box.offsetHeight <= window.innerHeight - gap ? below : above) + "px";
+    };
+    const observer = new ResizeObserver(place);
+    observer.observe(box);
+    observer.observe(pane);
+    pane.addEventListener("scroll", place);
+    window.addEventListener("resize", place);
+    place();
+    return () => {
+      observer.disconnect();
+      pane.removeEventListener("scroll", place);
+      window.removeEventListener("resize", place);
+    };
+  }, [pane, x, top, bottom]);
+
+  async function submit(event) {
+    event.preventDefault();
     if (submitting.current) return;
-    submitting.current = true;
     if (draft === value) {
       close();
       return;
     }
+    submitting.current = true;
     setPending(true);
     const reason = await rename(draft);
     if (!input.current) return;
@@ -122,27 +153,32 @@ function InlineLabel({ value, position, rename, close }) {
     }
   }
 
-  return <div style={{ ...styles.inlineLabel, ...position }}>
-    <input ref={input} aria-label="네트 라벨 이름" aria-invalid={Boolean(problem)}
-      aria-describedby={problem ? problemId : undefined} data-circuit-draft=""
-      value={draft} readOnly={pending} autoComplete="off" spellCheck={false}
-      style={styles.inlineLabelInput}
-      onChange={event => { setDraft(event.target.value); setProblem(null); }}
-      onBlur={() => { if (!problem) submit(); }}
-      onKeyUp={event => event.stopPropagation()}
-      onKeyDown={event => {
-        event.stopPropagation();
-        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-        if (event.key !== "Enter" && event.key !== "Escape") return;
+  return <div ref={popover} popover="auto" role="dialog" aria-label="네트 라벨 이름 변경" style={styles.labelPopover}
+    onToggle={event => { if (event.newState === "closed") close(false); }}
+    onKeyUp={event => event.stopPropagation()}
+    onKeyDown={event => {
+      event.stopPropagation();
+      if (event.key === "Escape" && !event.nativeEvent.isComposing) {
         event.preventDefault();
-        if (submitting.current) return;
-        if (event.key === "Enter") submit();
-        else {
-          submitting.current = true;
-          close();
-        }
-      }} />
-    {problem && <span id={problemId} role="alert">{problem}</span>}
+        if (!submitting.current) close();
+      }
+    }}>
+    <form onSubmit={submit} style={{ display: "grid", gap: "var(--space-2)" }}>
+      <label style={{ display: "grid", gap: "var(--space-1)" }}>
+        <span className="type-item-name">네트 라벨 이름</span>
+        <ui.Input ref={input} value={draft} readOnly={pending} aria-invalid={!!problem}
+          aria-describedby={problem ? problemId : undefined} data-circuit-draft=""
+          autoComplete="off" spellCheck={false}
+          onChange={event => { setDraft(event.target.value); setProblem(null); }} />
+      </label>
+      {problem && (ui.FieldError
+        ? <ui.FieldError id={problemId} portalContainer={popover.current}>{problem}</ui.FieldError>
+        : <span id={problemId} role="alert" style={{ color: "var(--id-color-danger)" }}>{problem}</span>)}
+      <div style={{ display: "flex", justifyContent: "end", gap: "var(--space-2)" }}>
+        <ui.Button type="button" size="sm" disabled={pending} onClick={() => close()}>취소</ui.Button>
+        <ui.Button type="submit" size="sm" variant="default" disabled={pending}>적용</ui.Button>
+      </div>
+    </form>
   </div>;
 }
 
@@ -174,12 +210,17 @@ export function Editor({ ui, adapter, fileOpen }) {
   // Folded groups and hidden panels: screen state remembered in the Host's plugin storage.
   const [panels, setPanels] = useState(DEFAULT_VIEW);
   const { libraryOpen, propertiesOpen, collapsedGroups } = panels;
+  const [auxView, setAuxView] = useState(null);
+  const [wideVariables, setWideVariables] = useState(false);
+  const activeView = auxView ?? (libraryOpen ? "library" : null);
+  const variablesCoverCanvas = activeView === "variables" && wideVariables;
   const viewState = useRef(null);
   viewState.current ??= viewSession(adapter.storage);
   const [previews, setPreviews] = useState({});
   const [query, setQuery] = useState("");
   const [quickInsert, setQuickInsert] = useState(null);
   const [inlineLabelId, setInlineLabelId] = useState(null);
+  const [transferEditing, setTransferEditing] = useState(null);
   const retryCreation = useRef(null);
   const [run, setRun] = useState(null);
   const latestRun = useRef(null);
@@ -223,7 +264,6 @@ export function Editor({ ui, adapter, fileOpen }) {
   const pointer = useRef(null);
   const circuitClipboard = useRef({ pending: null, local: null });
   const frame = useRef(null);
-  const groups = useRef({});
   const symbolClick = useRef({ down: null, first: null });
   // The circuit file of the run being polled (the editor can show another circuit by
   // then), the run already published as a result and the `fileOpen` request already handled.
@@ -245,7 +285,11 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   function togglePanel(name) {
-    const panel = screenRoot.current?.querySelector(name === "library" ? "[data-panel='library']" : "[data-panel='properties']");
+    if (name === "library") {
+      toggleView("library");
+      return;
+    }
+    const panel = screenRoot.current?.querySelector("[data-panel='properties']");
     // A field of the panel being hidden applies its draft (blur) before it goes away.
     if (panel?.contains(document.activeElement)) {
       document.activeElement.blur();
@@ -254,10 +298,29 @@ export function Editor({ ui, adapter, fileOpen }) {
     updatePanels(view => ({ [`${name}Open`]: !view[`${name}Open`] }));
   }
 
-  function showGroup(id) {
-    setQuery("");
-    updatePanels(view => ({ libraryOpen: true, collapsedGroups: view.collapsedGroups.filter(other => other !== id) }));
-    requestAnimationFrame(() => groups.current[id]?.scrollIntoView({ block: "start" }));
+  function toggleView(id) {
+    if (id === "library") {
+      setAuxView(null);
+      updatePanels(() => ({ libraryOpen: activeView !== "library" }));
+    } else {
+      setAuxView(activeView === id ? null : id);
+      updatePanels(() => ({ libraryOpen: false }));
+    }
+    setQuickInsert(null);
+    clearWire();
+  }
+
+  function jumpToPart(id) {
+    const symbol = sheet.layout.symbols.find(item => item.id === id);
+    if (!symbol) return;
+    setSelected({ ...EMPTY_SELECTION, parts: [id] });
+    if (variablesCoverCanvas) setAuxView(null);
+    requestAnimationFrame(() => {
+      const pane = scrollRef.current;
+      if (!pane?.clientWidth) return;
+      pane.focus({ preventScroll: true });
+      zoomTo(zoom, symbol.center, [pane.clientWidth / 2, pane.clientHeight / 2]);
+    });
   }
 
   function setError(message) {
@@ -345,6 +408,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     const stage = stageRef.current;
     if (!pane || !stage) return undefined;
     const observer = new ResizeObserver(() => {
+      if (!pane.clientWidth) return;
       const { clientWidth, clientHeight, offsetWidth, offsetHeight } = pane;
       stage.style.setProperty("--litzsim-scrollbar-width", `${offsetWidth - clientWidth}px`);
       stage.style.setProperty("--litzsim-scrollbar-height", `${offsetHeight - clientHeight}px`);
@@ -366,7 +430,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   useLayoutEffect(() => {
     const pane = scrollRef.current;
     const current = geometry.current;
-    if (!pane || !current || !canvasSize[0]) return;
+    if (!pane?.clientWidth || !current || !canvasSize[0]) return;
     if (fitPending.current) {
       fitPending.current = false;
       fitAll();
@@ -1185,9 +1249,13 @@ export function Editor({ ui, adapter, fileOpen }) {
     if (pressed.down && pressed.down === pressed.first) {
       const id = pressed.down;
       pressed.first = null;
-      if (sheet.document.parts[id]?.type === "label") {
+      const type = sheet.document.parts[id]?.type;
+      if (type === "label") {
         if (!waiting.current) setInlineLabelId(id);
-      } else if (!viewState.current.view.propertiesOpen) updatePanels(() => ({ propertiesOpen: true }));
+      } else {
+        if (!viewState.current.view.propertiesOpen) updatePanels(() => ({ propertiesOpen: true }));
+        if (type === "transferFunction" && !waiting.current) setTransferEditing(id);
+      }
       return;
     }
     const eligible = firstBackgroundClick.current && backgroundClick.current;
@@ -1201,9 +1269,9 @@ export function Editor({ ui, adapter, fileOpen }) {
     });
   }
 
-  function closeInlineLabel() {
+  function closeInlineLabel(focusCanvas = true) {
     setInlineLabelId(null);
-    scrollRef.current?.focus({ preventScroll: true });
+    if (focusCanvas) scrollRef.current?.focus({ preventScroll: true });
   }
 
   function closeQuickInsert() {
@@ -1280,7 +1348,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   function onPaste(event) {
-    if (!sheet || ownsEditingKeys(event.target)) return;
+    if (!sheet || variablesCoverCanvas || ownsEditingKeys(event.target)) return;
     const systemText = event.clipboardData?.getData("text/plain");
     const { pending, local } = circuitClipboard.current;
     if (!systemText && !pending && !local) return;
@@ -1303,6 +1371,8 @@ export function Editor({ ui, adapter, fileOpen }) {
       return;
     }
     if (!sheet || ownsEditingKeys(event.target)) return;
+    if (event.key === " " && event.target.closest("button")) return;
+    if (variablesCoverCanvas && (!(event.ctrlKey || event.metaKey) || !["s", "z", "y"].includes(event.key.toLowerCase()))) return;
     const clipboard = clipboardShortcut(event);
     if (clipboard === "copy" && selected.parts.length) {
       event.preventDefault();
@@ -1378,17 +1448,11 @@ export function Editor({ ui, adapter, fileOpen }) {
   geometry.current = { view, zoom };
   const scaled = value => value * zoom;
   const labelBounds = inlineLabelId && sheet.layout.labels.find(label => label.partId === inlineLabelId)?.bounds;
-  const inlineLabelPosition = labelBounds && (() => {
-    const pane = scrollRef.current;
-    const width = Math.min(192, pane.clientWidth);
-    const x = scaled((labelBounds.min[0] + labelBounds.max[0]) / 2 - view.x);
-    const y = scaled((labelBounds.min[1] + labelBounds.max[1]) / 2 - view.y);
-    return {
-      width, boxSizing: "border-box",
-      left: Math.max(pane.scrollLeft, Math.min(x - width / 2, pane.scrollLeft + pane.clientWidth - width)),
-      top: Math.max(pane.scrollTop, Math.min(y - 16, pane.scrollTop + pane.clientHeight - 64)),
-    };
-  })();
+  const labelAnchor = labelBounds && {
+    x: scaled((labelBounds.min[0] + labelBounds.max[0]) / 2 - view.x),
+    top: scaled(labelBounds.min[1] - view.y),
+    bottom: scaled(labelBounds.max[1] - view.y),
+  };
   const count = code => sheet.layout.issues.filter(issue => issue.code === code).length;
   const issues = [count("overlap") && `겹침 ${count("overlap")}`, count("routeFailed") && `배선 실패 ${count("routeFailed")}`]
     .filter(Boolean).join(" · ");
@@ -1413,7 +1477,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const foldAllLabel = allFolded ? "모두 펼치기" : "모두 접기";
   function renderLibraryGroup(group, nested = false) {
     const Heading = nested ? "h5" : "h4";
-    return <div key={group.id} ref={nested ? undefined : node => { groups.current[group.id] = node; }}
+    return <div key={group.id}
       style={styles.group} data-library-group={group.id}>
       <Heading style={{ ...styles.groupTitle, marginInlineStart: nested ? "var(--space-2)" : 0 }}>
         <button type="button" style={{ ...styles.groupToggle, cursor: searching ? "default" : "pointer" }}
@@ -1437,7 +1501,6 @@ export function Editor({ ui, adapter, fileOpen }) {
     </div>;
   }
 
-  const libraryLabel = `부품 라이브러리 ${libraryOpen ? "접기" : "펼치기"} (${PANEL_SHORTCUTS.library})`;
   const revealLabel = `속성 패널 표시 (${PANEL_SHORTCUTS.properties})`;
   const quickParts = quickInsert ? libraryCategories(sheet.layout, quickInsert.query).flatMap(group => group.parts) : [];
   const quickWidth = Math.min(256, canvasSize[0]);
@@ -1497,15 +1560,18 @@ export function Editor({ ui, adapter, fileOpen }) {
     <section ref={screenRoot} aria-label="LitzSim 회로 편집기" style={styles.body}
         onKeyDown={onKeyDown} onKeyUp={onKeyUp} onPaste={onPaste}>
         <div style={styles.frame}>
-          <nav aria-label="부품 분류" style={styles.rail}>
-            <button type="button" style={styles.railButton} aria-pressed={libraryOpen} aria-label={libraryLabel}
-              title={libraryLabel} onClick={() => togglePanel("library")}>
-              <Icon name="library" />
-            </button>
-            {CATEGORIES.map(group => <button key={group.id} type="button" style={styles.railButton} aria-label={group.label} title={group.label}
-              onClick={() => showGroup(group.id)}><Icon name={group.id} /></button>)}
+          <nav aria-label="편집기 보기" style={styles.rail}>
+            {VIEWS.map(({ id, label }) => <ui.Button key={id} type="button" variant="ghost"
+              className="activity-bar-item" aria-label={label} aria-pressed={activeView === id}
+              data-selected={activeView === id || undefined} title={label}
+              style={activeView === id ? { background: "var(--id-color-surface-selected)", color: "var(--id-color-text-selected)" } : undefined}
+              onClick={() => toggleView(id)}>
+              <span className="activity-bar-icon"><Icon name={id} /></span>
+              <span className="activity-bar-label">{label}</span>
+            </ui.Button>)}
           </nav>
-          {libraryOpen && <aside aria-label="부품 라이브러리" data-panel="library" style={styles.library}>
+          {activeView === "library" && <aside aria-label="부품 라이브러리" data-panel="library" style={styles.library}>
+            <h3 style={{ margin: 0 }}>부품</h3>
             <div style={styles.libraryHead}>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <ui.Input value={query} placeholder="부품 검색" aria-label="부품 검색" onChange={event => setQuery(event.target.value)} />
@@ -1520,7 +1586,19 @@ export function Editor({ ui, adapter, fileOpen }) {
             {categories.map(group => renderLibraryGroup(group))}
             {!categories.length && <span style={{ fontSize: "var(--font-size-sm)", color: "var(--id-color-text-muted)" }}>맞는 부품이 없습니다.</span>}
           </aside>}
-          <div ref={stageRef} style={styles.stage}>
+          {activeView === "measurements" && <aside aria-label="측정 신호" style={{ ...styles.library, width: "var(--layout-sidebar-width)" }}>
+            <MeasurementView key={file} ui={ui} sheet={sheet} recordings={recordings} busy={busy}
+              jumpToPart={jumpToPart} edit={edit} setHover={setRecordingHover} />
+          </aside>}
+          {activeView === "variables" && <section aria-label="변수" style={{ ...styles.library,
+            width: variablesCoverCanvas ? undefined : "calc(2 * var(--layout-sidebar-width))",
+            minWidth: variablesCoverCanvas ? "var(--layout-sidebar-width)" : undefined,
+            flex: variablesCoverCanvas ? 1 : "none",
+            borderRight: variablesCoverCanvas ? "none" : styles.library.borderRight }}>
+            <VariableView key={file} ui={ui} sheet={sheet} adapter={adapter} wide={wideVariables} setWide={setWideVariables}
+              busy={busy} commit={editDraft} jumpToPart={jumpToPart} />
+          </section>}
+          <div ref={stageRef} style={variablesCoverCanvas ? { display: "none" } : styles.stage}>
           <ui.ContextMenu actions={menu} trigger={
             <div ref={scrollRef} tabIndex={0} role="application" aria-label="회로도 편집 영역"
               style={{ ...styles.canvas, cursor: panning ? "grab" : undefined }}
@@ -1536,8 +1614,8 @@ export function Editor({ ui, adapter, fileOpen }) {
                   onBackgroundDown={onBackgroundDown} onPointerStart={onPointerStart}
                   onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerCancel}
                   onClick={onSchematicClick} />
-                {inlineLabelPosition && <InlineLabel key={inlineLabelId}
-                  value={sheet.document.parts[inlineLabelId].parameters.text} position={inlineLabelPosition}
+                {labelAnchor && <LabelPopover key={inlineLabelId} ui={ui} pane={scrollRef.current} {...labelAnchor}
+                  value={sheet.document.parts[inlineLabelId].parameters.text}
                   rename={value => editLabelText(inlineLabelId, value)} close={closeInlineLabel} />}
                 {suggestion && !preview && <div style={{ ...styles.hint, left: scaled(suggestion.to[0] - view.x) + 12, top: scaled(suggestion.to[1] - view.y) + 12 }}>
                   <ui.Button size="sm" disabled={busy} onClick={() => acceptSuggestion()}>{`${suggestion.a} ↔ ${suggestion.b} 연결 (Enter)`}</ui.Button>
@@ -1575,30 +1653,20 @@ export function Editor({ ui, adapter, fileOpen }) {
           </div>
           {propertiesOpen && <aside aria-label="속성" data-panel="properties" style={styles.panel}>
             <Properties key={file} ui={ui} sheet={sheet} selectedId={selectedId} busy={busy} edit={edit} rename={rename}
-              recordingProps={{
-                recordings, setHover: setRecordingHover,
-                stopRecording: (id, quantity) => {
-                  setRecordingHover(null);
-                  scrollRef.current.focus({ preventScroll: true });
-                  edit([{ op: "setRecording", id, quantity, enabled: false }]);
-                },
-              }}
+              selectionSummary={selectedCount && !selectedId ? {
+                title: wire ? "도선" : "여러 항목 선택",
+                detail: wire ? wire.terminals.join(" – ")
+                  : ["소자 " + selected.parts.length, "도선 " + selected.wires.length].join(" · "),
+              } : null}
               onHide={() => togglePanel("properties")}
-              selectPart={id => setSelected({ ...EMPTY_SELECTION, parts: [id] })}
-              jumpToPart={(id, { focusCanvas = false } = {}) => {
-                const symbol = sheet.layout.symbols.find(item => item.id === id);
-                if (!symbol) return;
-                const pane = scrollRef.current;
-                setSelected({ ...EMPTY_SELECTION, parts: [id] });
-                if (focusCanvas) pane.focus({ preventScroll: true });
-                zoomTo(zoom, symbol.center, [pane.clientWidth / 2, pane.clientHeight / 2]);
-              }}
+              selectPart={jumpToPart}
+              transferEditing={transferEditing} setTransferEditing={setTransferEditing}
               editSumParameter={editSumParameter} editArrayParameter={editArrayParameter} editDraft={editDraft}
               editLabelText={editLabelText} adapter={adapter} />
           </aside>}
         </div>
         <footer style={styles.status} aria-live="polite">
-          <span data-hint="">{hint}</span>
+          <span data-hint="">{variablesCoverCanvas ? "변수 표 · Enter 적용 · Esc 취소" : hint}</span>
           {appliedStep && <span style={{ overflowWrap: "anywhere" }}>{appliedStep}</span>}
           <span style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
             {issues && <span style={{ color: "var(--id-color-warning)" }}>{issues}</span>}
