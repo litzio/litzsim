@@ -7,6 +7,7 @@ import {
   PANEL_SHORTCUTS, arrayText, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming,
   expressionProblem, inheritedClockText, initialClock, samplingPositions, sourcePreviewRequest,
 } from "./rules.js";
+import { partFieldOwner } from "./field-edits.js";
 import { SourcePreview, useEditPreview } from "./source-preview.jsx";
 import { TransferFunctionPanel } from "./transfer-function-panel.jsx";
 import { COEFFICIENT_KEYS } from "./transfer-function.js";
@@ -46,14 +47,14 @@ const ICONS = {
 export const Icon = ({ name, size = 18 }) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
   strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={ICONS[name]} /></svg>;
 
-function NumberField({ ui, owner, name, text, unit, value, placeholder, disabled, onCommit, format = formatSI,
+function NumberField({ ui, owner, fieldOwner = owner, name, text, unit, value, placeholder, disabled, onCommit, format = formatSI,
   toParameter = Number, context, resolved, formulaRms = false,
   invalidMessage = "숫자 또는 4.7k, 10u 같은 값을 입력하세요." }) {
   const shown = typeof value === "string" ? value : value === undefined ? "" : format(value);
   const [draft, setDraft] = React.useState(shown);
   const [problem, setProblem] = React.useState(null);
   const fieldCommit = useFieldCommit();
-  React.useLayoutEffect(() => { setDraft(shown); setProblem(null); fieldCommit.clear(); }, [owner, value]);
+  React.useLayoutEffect(() => { setDraft(shown); setProblem(null); fieldCommit.clear(); }, [fieldOwner, value]);
   const next = context ? scalarInput(draft) : parseSI(draft);
   const parameter = typeof next === "string" ? next : toParameter(next);
   const ops = [{ op: "setParameter", id: owner, key: name, value: parameter }];
@@ -138,19 +139,22 @@ const SIMULATION = [
   ["outputStep_s", "저장 간격", "s", "모든 스텝"],
 ];
 
-function ClockProperties({ ui, property, id, disabled, edit, editDraft }) {
+function ClockProperties({ ui, property, id, fieldOwner, disabled, edit, editDraft }) {
   const { key, clock, inherited } = property;
   const mode = clock?.mode ?? "default";
   const timing = clockTiming(mode);
   const positions = samplingPositions(property);
   const commit = value => edit(clockParameterOps(id, key, value));
-  const clockField = (name, text, unit) => <NumberField key={name} ui={ui} owner={id} name={name}
+  const clockField = (name, text, unit) => <NumberField key={name} ui={ui} owner={id} fieldOwner={fieldOwner} name={name}
     text={text} unit={unit} value={clock[name]} disabled={disabled} format={unit ? formatSI : String}
-    onCommit={(_, value) => editDraft(clockParameterOps(id, key, { ...clock, [name]: value }))} />;
+    onCommit={(_, value) => editDraft(clockParameterOps(id, key, current => {
+      if (current?.mode !== mode) throw Error("시계 설정이 바뀌었습니다. 값을 확인하고 다시 적용하세요.");
+      return { ...current, [name]: value };
+    }))} />;
   return <>
     <ui.Select label={key === "soc" ? "샘플링 시점" : "갱신 시점"} value={timing} options={clockOptions(property)}
       disabled={disabled} onValueChange={next => {
-        if (next !== timing) commit(initialClock(next, clock, clockReferences(property, next)));
+        if (next !== timing) commit(current => initialClock(next, current, clockReferences(property, next)));
       }} />
     {!clock && inherited && <span style={{ ...styles.field, color: inherited.state === "conflict"
       ? "var(--id-color-warning)" : "var(--id-color-text-muted)" }}>
@@ -162,10 +166,10 @@ function ClockProperties({ ui, property, id, disabled, edit, editDraft }) {
     </>}
     {clock?.pwm && <ui.Select label={clockReferenceLabel(mode)} value={clock.pwm} disabled={disabled}
       options={clockReferences(property, mode).map(id => ({ value: id, label: id }))}
-      onValueChange={pwm => commit({ ...clock, pwm })} />}
+      onValueChange={pwm => commit(current => ({ ...current, pwm }))} />}
     {timing === "pwm" && positions.length > 1 && <ui.Select label="샘플링 위치" value={mode} options={positions}
       disabled={disabled} onValueChange={next => {
-        if (next !== mode) commit(initialClock(next, clock, clockReferences(property, next)));
+        if (next !== mode) commit(current => initialClock(next, current, clockReferences(property, next)));
       }} />}
     {mode === "pwm" && clockField("position", "주기 내 위치 (0–1)")}
   </>;
@@ -241,7 +245,7 @@ function ArrayField({ ui, id, name, value, disabled, commit }) {
   </label>;
 }
 
-export function Properties({ ui, sheet, selectedId, selectionSummary, busy, selectPart, edit, rename, editLabelText, editSumParameter, editArrayParameter, editDraft, adapter, onHide }) {
+export function Properties({ ui, sheet, selectedId, history, selectionSummary, busy, selectPart, edit, rename, editLabelText, editSumParameter, editArrayParameter, editDraft, adapter, onHide }) {
   const context = { adapter, document: sheet.document, revision: sheet.revision };
   const hideLabel = `속성 패널 숨기기 (${PANEL_SHORTCUTS.properties})`;
   const head = title => <div style={styles.panelHead}>
@@ -304,14 +308,15 @@ export function Properties({ ui, sheet, selectedId, selectionSummary, busy, sele
   const clock = clockProperty(part, symbol, sheet.layout.inheritedClocks?.[selectedId]);
   const arrays = symbol?.arrays ?? [];
   const transfer = part.type === "transferFunction";
-  const arrayField = name => <ArrayField key={`${selectedId}:${name}`} ui={ui} id={selectedId} name={name}
+  const fieldOwner = partFieldOwner(selectedId, history);
+  const arrayField = name => <ArrayField key={`${fieldOwner}:${name}`} ui={ui} id={selectedId} name={name}
     value={part.parameters[name]} disabled={busy} commit={editArrayParameter} />;
   const parameters = orderedParameters(part.type, part.parameters)
     .filter(([name]) => name !== clock?.key && !arrays.includes(name) && !(transfer && name === "expression"));
   const choices = Object.fromEntries(symbol?.choices ?? []);
   const setParameter = (key, value) => editDraft([{ op: "setParameter", id: selectedId, key, value }]);
   const resolved = sheet.layout.resolvedParameters[selectedId];
-  const sineAmplitudeField = (isRms, peak) => <NumberField ui={ui} owner={selectedId}
+  const sineAmplitudeField = (isRms, peak) => <NumberField ui={ui} owner={selectedId} fieldOwner={fieldOwner}
     name={isRms ? "amplitude_RMS" : "amplitude_V"}
     text={isRms ? "실효값 (RMS)" : PARAMETERS.amplitude_V[0]} unit="V"
     value={isRms ? sineRmsFromPeak(peak) : peak} disabled={busy}
@@ -342,7 +347,7 @@ export function Properties({ ui, sheet, selectedId, selectionSummary, busy, sele
     {part.type !== "label" && parameters.length + arrays.length > 0 && <div style={styles.group}>
       <h4 style={{ margin: 0 }}>값</h4>
       {arrays.filter(name => !transfer || !COEFFICIENT_KEYS.includes(name)).map(arrayField)}
-      {part.type === "sum" ? <SumProperties key={selectedId} ui={ui} id={selectedId}
+      {part.type === "sum" ? <SumProperties key={fieldOwner} ui={ui} id={selectedId}
         parameters={part.parameters} disabled={busy} commit={editSumParameter} />
         : parameters.map(([name, value]) => part.type === "sine" && name === "amplitude_V"
           ? <React.Fragment key={name}>
@@ -358,12 +363,12 @@ export function Properties({ ui, sheet, selectedId, selectionSummary, busy, sele
             onValueChange={next => {
               if (next !== value) edit([{ op: "setParameter", id: selectedId, key: name, value: next }]);
             }} />
-          : <NumberField key={name} ui={ui} owner={selectedId}
+          : <NumberField key={name} ui={ui} owner={selectedId} fieldOwner={fieldOwner}
         name={name} text={(PARAMETERS[name] ?? [name])[0]} unit={(PARAMETERS[name] ?? [name, ""])[1]} value={value}
         disabled={busy} context={context} resolved={resolved[name]} onCommit={setParameter} />)}
     </div>}
     {clock && <div style={styles.group}>
-      <ClockProperties key={selectedId} ui={ui} property={clock} id={selectedId}
+      <ClockProperties key={fieldOwner} ui={ui} property={clock} id={selectedId} fieldOwner={fieldOwner}
         disabled={busy} edit={edit} editDraft={editDraft} />
     </div>}
     {preview && <SourcePreview key={JSON.stringify([sheet.revision, selectedId])} adapter={adapter} request={preview} />}

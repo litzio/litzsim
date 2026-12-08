@@ -1,0 +1,49 @@
+import { pruneVariableDrafts, renamedIds, sameVariableValue, updateVariableDraft } from "./rules.js";
+
+/** Resolve queued field edits through accepted edits to the same working copy. */
+export function queuedFieldOps(ops, document, history, current) {
+  const before = history.at(-1) ?? document;
+  const base = history.length ? current.history[history.length - 1]
+    : current.history[0]?.previous ?? current.sheet.document;
+  if (before !== base) return null;
+  const intervening = current.history.slice(history.length);
+  const resolved = [];
+  for (const op of ops) {
+    let { id } = op;
+    if (id === undefined) {
+      resolved.push(op);
+      continue;
+    }
+    for (const { receipt } of intervening) {
+      if (receipt.deleted.includes(id)) return null;
+      [id] = renamedIds([id], receipt.renamed);
+    }
+    if (typeof op.value === "function") {
+      resolved.push({ ...op, id, value: op.value(current.sheet.document.parts[id]?.parameters[op.key]) });
+    } else resolved.push(id === op.id ? op : { ...op, id });
+  }
+  return resolved;
+}
+
+/** Keep a selected part's field instances through a rename. */
+export function partFieldOwner(id, history) {
+  for (let index = history.length - 1; index >= 0; index -= 1) {
+    const { receipt } = history[index];
+    if (receipt.created.includes(id)) return JSON.stringify([index, id]);
+    id = Object.entries(receipt.renamed).find(([, to]) => to === id)?.[0] ?? id;
+  }
+  return id;
+}
+
+/** Recalculation can happen while the user types or the row's edit waits in the queue. */
+export function pruneVariableDraftsAfterEdit(drafts, variables, activeName) {
+  let rebased = drafts;
+  for (const [name, draft] of drafts) {
+    if (name === undefined || (name !== activeName && !draft.pending)) continue;
+    const current = variables[name];
+    if (current && Object.is(draft.base.source, current.source) && !sameVariableValue(draft.base, current)) {
+      rebased = updateVariableDraft(rebased, name, current, previous => ({ ...previous }));
+    }
+  }
+  return pruneVariableDrafts(rebased, variables);
+}

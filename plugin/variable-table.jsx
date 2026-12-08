@@ -27,7 +27,7 @@ function VariableUses({ ui, paths, jumpToPart }) {
   </ul>;
 }
 
-function VariableRow({ ui, context, variables, name, busy, commit, jumpToPart, addNameInput, drafts, changeDraft }) {
+function VariableRow({ ui, context, variables, name, disabled, commit, jumpToPart, addNameInput, drafts, changeDraft }) {
   const adding = name === undefined;
   const variable = adding ? undefined : variables[name];
   const source = adding ? "" : String(variable.source);
@@ -43,6 +43,7 @@ function VariableRow({ ui, context, variables, name, busy, commit, jumpToPart, a
   const baseSource = variable?.source;
   const baseValue = variable?.value;
   React.useLayoutEffect(() => {
+    if (drafts.has(name)) return;
     editedSinceFocus.current = false;
     clearCommit();
   }, [baseSource, baseValue, clearCommit]);
@@ -67,7 +68,7 @@ function VariableRow({ ui, context, variables, name, busy, commit, jumpToPart, a
   function updateInput(field, value) {
     clearCommit();
     changeDraft(name, variable, previous => ({
-      ...previous, [field]: value, failure: null, previewFailure: null, attempted: false,
+      ...previous, [field]: value, failure: null, previewFailure: null, attempted: false, pending: false,
     }));
   }
 
@@ -78,16 +79,17 @@ function VariableRow({ ui, context, variables, name, busy, commit, jumpToPart, a
   }
 
   async function apply(op, action) {
-    if (pending.current) return false;
-    pending.current = true;
+    if (adding && pending.current) return false;
+    if (adding) pending.current = true;
     try {
       const result = await commit([op]);
       if (result?.problem) {
-        changeDraft(name, variable, previous => ({ ...previous, failure: { problem: result.problem, action } }));
+        changeDraft(name, variable, previous => action === "edit" && !adding && previous.draft !== draft
+          ? previous : { ...previous, pending: false, failure: { problem: result.problem, action } }, true);
         return false;
       }
       if (!result) return false;
-      changeDraft(name, variable, () => undefined);
+      changeDraft(name, variable, previous => action === "edit" && previous.draft !== draft ? previous : undefined);
       if (adding) addNameInput.current?.focus();
       return true;
     } finally {
@@ -97,7 +99,7 @@ function VariableRow({ ui, context, variables, name, busy, commit, jumpToPart, a
 
   function commitValue() {
     if (!changed && !adding) return;
-    changeDraft(name, variable, previous => ({ ...previous, attempted: true }));
+    changeDraft(name, variable, previous => ({ ...previous, attempted: true, pending: !adding && !!intent.op }));
     if (!adding) return commitField(() => intent.op ? apply(intent.op, "edit") : false);
     if (intent.op) apply(intent.op, "edit");
     else if (intent.nameError) addNameInput.current?.focus();
@@ -108,7 +110,7 @@ function VariableRow({ ui, context, variables, name, busy, commit, jumpToPart, a
       <div style={field}>
         {adding ? <ui.Input ref={addNameInput} aria-label="새 변수 이름" placeholder="새 변수 이름"
           aria-invalid={!!nameError} aria-describedby={nameError ? nameErrorId : undefined}
-          value={newName} readOnly={busy} spellCheck={false} autoComplete="off"
+          value={newName} readOnly={disabled} spellCheck={false} autoComplete="off"
           data-circuit-draft={!!newName || undefined}
           onChange={event => updateInput("newName", event.target.value)}
           onKeyDown={event => {
@@ -122,9 +124,10 @@ function VariableRow({ ui, context, variables, name, busy, commit, jumpToPart, a
     <td style={cell}>
       <div style={field}>
         <ui.Input ref={valueInput} aria-label={adding ? "새 변수 수식 또는 값" : name + " 수식 또는 값"}
+          data-variable-name={name}
           placeholder={adding ? "수식/값" : undefined} title="Enter로 적용, Esc로 취소" aria-invalid={!!valueError}
           aria-describedby={valueError ? valueErrorId : undefined} value={draft}
-          readOnly={busy} spellCheck={false} autoComplete="off" data-circuit-draft={changed || undefined}
+          readOnly={disabled} spellCheck={false} autoComplete="off" data-circuit-draft={changed || undefined}
           onFocus={() => { editedSinceFocus.current = false; }}
           onChange={event => {
             editedSinceFocus.current = true;
@@ -147,15 +150,15 @@ function VariableRow({ ui, context, variables, name, busy, commit, jumpToPart, a
       {deleteError && <span role="alert" id={deleteErrorId} style={errorStyle}>{deleteError}</span>}
     </>}</td>
     <td style={actionCell}>{!adding && <ui.Button type="button" size="icon" variant="ghost"
-      title="변수 삭제" aria-label={name + " 삭제"} aria-describedby={deleteError ? deleteErrorId : undefined} disabled={busy}
+      title="변수 삭제" aria-label={name + " 삭제"} aria-describedby={deleteError ? deleteErrorId : undefined} disabled={disabled}
       onClick={() => apply({ op: "removeVariable", name }, "delete")}>×</ui.Button>}</td>
   </tr>;
 }
 
-export function VariableTable({ ui, sheet, adapter, wide, togglePlacement, busy, commit, jumpToPart, drafts, changeDraft }) {
+export function VariableTable({ ui, sheet, adapter, wide, togglePlacement, disabled, commit, jumpToPart, drafts, changeDraft }) {
   const variables = sheet.layout.variables;
   const context = { adapter, document: sheet.document, revision: sheet.revision };
-  const rowProps = { ui, context, variables, busy, commit, jumpToPart, drafts, changeDraft };
+  const rowProps = { ui, context, variables, disabled, commit, jumpToPart, drafts, changeDraft };
   const addNameInput = React.useRef(null);
   React.useLayoutEffect(() => { addNameInput.current?.focus(); }, []);
   const nameWidth = "calc(var(--layout-document-settings-label-width-narrow) - var(--space-4))";
