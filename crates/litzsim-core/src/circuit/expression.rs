@@ -135,7 +135,11 @@ impl Math {
 }
 
 enum Node<'a> {
-    Number(f64, &'a str),
+    Number {
+        value: f64,
+        literal: &'a str,
+        unit: &'a str,
+    },
     Pi,
     Name(&'a str),
     S,
@@ -170,13 +174,28 @@ impl<'a> Expression<'a> {
         })
     }
 
+    pub fn validate_units(&self, is_defined: impl Fn(&str) -> bool) -> Result<(), Problem> {
+        for node in &self.0 {
+            if let Node::Number { literal, unit, .. } = *node
+                && !unit.is_empty()
+                && is_defined(unit)
+            {
+                let number = &literal[..literal.len() - unit.len()];
+                return Err(Problem::syntax(format!(
+                    "Ambiguous unit in '{literal}': '{unit}' is a defined variable. Write '{number}*{unit}' for multiplication."
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// Flat syntax for display. Child indices point to earlier nodes, with the root last.
     pub fn display_nodes(&self) -> Value {
         Value::Array(
             self.0
                 .iter()
                 .map(|node| match *node {
-                    Node::Number(_, literal) => json!({"kind": "number", "literal": literal}),
+                    Node::Number { literal, .. } => json!({"kind": "number", "literal": literal}),
                     Node::Pi => json!({"kind": "pi"}),
                     Node::Name(name) => json!({"kind": "name", "name": name}),
                     Node::S => json!({"kind": "s"}),
@@ -230,11 +249,12 @@ impl<'a> Expression<'a> {
         count: usize,
         values: &BTreeMap<&str, f64>,
     ) -> Result<Vec<Polynomial>, Problem> {
+        self.validate_units(|unit| values.contains_key(unit))?;
         let mut terms: Vec<Polynomial> = Vec::with_capacity(count);
         let mut arguments = Vec::new();
         for node in &self.0[..count] {
             let term = match *node {
-                Node::Number(number, _) => Polynomial::constant(finite(number)?),
+                Node::Number { value, .. } => Polynomial::constant(finite(value)?),
                 Node::Pi => Polynomial::constant(std::f64::consts::PI),
                 Node::Name(name) => {
                     let value = *values.get(name).ok_or_else(|| Problem {
@@ -311,9 +331,8 @@ impl<'a> Parser<'a> {
                 }
             }
             Some(b'0'..=b'9' | b'.') => {
-                let start = self.position;
                 let number = self.number()?;
-                self.push(Node::Number(number, &self.text[start..self.position]))
+                self.push(number)
             }
             Some(b'a'..=b'z' | b'A'..=b'Z' | b'_') => {
                 let start = self.position;
@@ -410,7 +429,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn number(&mut self) -> Result<f64, Problem> {
+    fn number(&mut self) -> Result<Node<'a>, Problem> {
         let bytes = self.text.as_bytes();
         let start = self.position;
         self.take_while(|byte| byte.is_ascii_digit());
@@ -452,8 +471,9 @@ impl<'a> Parser<'a> {
         }
         let unit_start = self.position;
         self.take_while(identifier_byte);
+        let unit = &self.text[unit_start..self.position];
         if !matches!(
-            &self.text[unit_start..self.position],
+            unit,
             "" | "Ohm" | "ohm" | "H" | "F" | "V" | "A" | "Hz" | "W"
         ) {
             return Err(self.syntax("Invalid numeric suffix"));
@@ -470,7 +490,12 @@ impl<'a> Parser<'a> {
             );
             &scaled
         };
-        literal.parse().map_err(|_| self.syntax("Invalid number"))
+        let value = literal.parse().map_err(|_| self.syntax("Invalid number"))?;
+        Ok(Node::Number {
+            value,
+            literal: &self.text[start..self.position],
+            unit,
+        })
     }
 }
 

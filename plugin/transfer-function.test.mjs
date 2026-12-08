@@ -45,7 +45,7 @@ test("four fraction slots preserve powers, SI prefixes and stored precision", ()
   assert.deepEqual(slotCoefficients({
     numerator: ["", "0", "10k", "-100u"],
     denominator: ["1", "", "1e-3", "0"],
-  }), { numerator: ["10k", "-100u"], denominator: [1, 0, 0.001, 0] });
+  }), { numerator: [10_000, -100 * 1e-6], denominator: [1, 0, 0.001, 0] });
   assert.deepEqual(slotCoefficients({
     numerator: ["", "", "", ""], denominator: ["", "", "1", ""],
   }), { numerator: [0], denominator: [1, 0] });
@@ -54,6 +54,20 @@ test("four fraction slots preserve powers, SI prefixes and stored precision", ()
   assert.deepEqual(slotCoefficients({ numerator: ["", "", "", "MAX(1KHz, 2**3)"],
     denominator: ["", "", "1", "12.5kOhm"] }),
   { numerator: ["MAX(1KHz, 2**3)"], denominator: [1, "12.5kOhm"] });
+});
+
+test("legacy SI numbers keep their numeric values and leading 0k leaves the denominator order unchanged", () => {
+  const { parts } = JSON.parse(readFileSync(new URL("../examples/buck-transfer-function.litzsim", import.meta.url)));
+  const source = parts.TF1.parameters;
+  const denominator = coefficientSlots(source.denominator);
+  assert.equal(denominator[0], "");
+  denominator[0] = "0k";
+  const numerator = coefficientSlots(source.numerator);
+  assert.deepEqual(slotCoefficients({ numerator, denominator }, source).denominator, source.denominator);
+  numerator[3] = "4.7k";
+  assert.equal(slotCoefficients({ numerator, denominator }, source).numerator.at(-1), 4700);
+  denominator[0] = "0*w_c";
+  assert.equal(slotCoefficients({ numerator, denominator }, source).denominator[0], "0*w_c");
 });
 
 test("symbolic LaTeX renders escaped names and groups composite powers without evaluating the AST", () => {

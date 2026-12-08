@@ -176,6 +176,68 @@ fn diagnoses_expression_failures_at_source_paths() {
 }
 
 #[test]
+fn units_conflict_only_with_exact_variable_names() {
+    let mut source = blank();
+    for unit in ["Ohm", "ohm", "H", "F", "V", "A", "Hz", "W"] {
+        let literal = format!("2{unit}");
+        source["parts"]["G"] = json!({"type":"gain", "parameters":{"gain":literal}});
+        source["variables"] = json!({});
+        assert_eq!(
+            read(&source)
+                .unwrap()
+                .evaluated_parameters()
+                .resolved_parameters["G"]["gain"],
+            2.0
+        );
+        source["variables"] = json!({(unit):123});
+        let error = rejection(&source, "syntax", "/parts/G/parameters/gain");
+        assert!(error.message.contains(&format!("'{literal}'")), "{error:?}");
+        assert!(error.message.contains(&format!("'2*{unit}'")), "{error:?}");
+        source["parts"]["G"]["parameters"]["gain"] = json!(format!("2*{unit}"));
+        assert_eq!(
+            read(&source)
+                .unwrap()
+                .evaluated_parameters()
+                .resolved_parameters["G"]["gain"],
+            246.0
+        );
+    }
+    source["parts"]["G"]["parameters"]["gain"] = json!("2F");
+    source["variables"] = json!({"f":123});
+    assert_eq!(
+        read(&source)
+            .unwrap()
+            .evaluated_parameters()
+            .resolved_parameters["G"]["gain"],
+        2.0
+    );
+}
+
+#[test]
+fn checks_unit_collisions_before_resolving_variables_and_in_transfer_expressions() {
+    let mut source = blank();
+    source["variables"] = json!({"AF":"max(1, 2F)", "F":"AF"});
+    rejection(&source, "syntax", "/variables/AF");
+    source["variables"] = json!({"F":"2F"});
+    rejection(&source, "syntax", "/variables/F");
+
+    source["variables"] = json!({"Ohm":3});
+    source["parts"]["TF"] = json!({"type":"transferFunction","parameters":{
+        "numerator":["max(1, 2kOhm)"], "denominator":[1,1]
+    }});
+    let error = rejection(&source, "syntax", "/parts/TF/parameters/numerator/0");
+    assert!(error.message.contains("'2k*Ohm'"), "{error:?}");
+    source["parts"]["TF"]["parameters"] = json!({"expression":"1/(s+2kOhm)"});
+    rejection(&source, "syntax", "/parts/TF/parameters/expression");
+    source["parts"]["TF"]["parameters"] = json!({"expression":"1/(s+2k*Ohm)"});
+    let inspected = json!(read(&source).unwrap().inspect());
+    assert_eq!(
+        inspected["transferFunctions"]["TF"]["denominator"],
+        json!([1.0, 6000.0])
+    );
+}
+
+#[test]
 fn evaluates_math_functions_with_case_sensitive_variables() {
     use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
     let mut source = blank();

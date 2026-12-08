@@ -1,4 +1,4 @@
-import { parseSI, scalarInput } from "./parts.js";
+import { parseSI } from "./parts.js";
 
 export const COEFFICIENT_POWERS = [3, 2, 1, 0];
 export const COEFFICIENT_KEYS = ["numerator", "denominator"];
@@ -64,7 +64,8 @@ export function slotCoefficients(rows, source = {}) {
   const [numerator, denominator] = COEFFICIENT_KEYS.map(key => withoutLeadingZeros(rows[key].map((text, index) => {
     if (!text.trim()) return 0;
     if (source[key]?.at(-1 - COEFFICIENT_POWERS[index]) === text) return text;
-    return scalarInput(text);
+    const value = parseSI(text);
+    return Number.isFinite(value) ? value : text;
   })));
   if ([...numerator, ...denominator].some(value => typeof value === "string")) return { numerator, denominator };
   return coefficients(numerator, denominator);

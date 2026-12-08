@@ -93,6 +93,15 @@ fn variable_values(source: &BTreeMap<String, Value>) -> Result<BTreeMap<&str, f6
         })
         .collect::<Result<BTreeMap<_, _>, Error>>()?;
 
+    // Unit conflicts depend on all definitions, including those the DFS has not evaluated yet.
+    for (&name, scalar) in &definitions {
+        if let Scalar::Expression(expression) = scalar {
+            expression
+                .validate_units(|unit| definitions.contains_key(unit))
+                .map_err(|problem| variable_error(name, problem))?;
+        }
+    }
+
     let mut values = BTreeMap::new();
     let mut visiting = BTreeSet::new();
     // An explicit DFS stack keeps long dependency chains off the call stack.
