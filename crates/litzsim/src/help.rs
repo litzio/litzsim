@@ -7,9 +7,14 @@ const COMMANDS: &[(&str, &str, &str)] = &[
         "Read newline-delimited JSON requests from stdin and reply on stdout.",
     ),
     (
+        "parts",
+        "[TYPE]",
+        "List all supported part types in the JSON parts array, or get one entry in part by exact type (example: litzsim parts sine).\nUse type and defaultParameters for a new part's type and parameters in a circuit file, and pins for net terminals. Use type with apply add. See parameters for units and defaults, and recordable and alwaysRecorded for waveform quantities.",
+    ),
+    (
         "inspect",
         "FILE --json",
-        "Read a circuit's document, revision, pins, variables with direct uses, resolved parameters and transfer function displays.",
+        "Read a circuit's document, revision, pins, variables with direct uses, resolved parameters and transfer function displays.\nCompare pinNets (file net IDs) and resolvedPinNets (net IDs after merging labels). See transformerConventions for winding polarity.",
     ),
     (
         "layout",

@@ -14,6 +14,18 @@ pub struct Channel {
     pub unit: String,
 }
 
+/// The requested name did not occur in the waveform's channel header.
+#[derive(Debug)]
+pub struct UnknownChannel(pub String);
+
+impl std::fmt::Display for UnknownChannel {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Unknown waveform channel")
+    }
+}
+
+impl std::error::Error for UnknownChannel {}
+
 #[derive(Debug)]
 pub struct Waveform {
     channels: Vec<Channel>,
@@ -609,7 +621,9 @@ impl Waveform {
                 .channels
                 .iter()
                 .position(|ch| &ch.name == name)
-                .ok_or_else(|| invalid("Unknown waveform channel"))?;
+                .ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidData, UnknownChannel(name.clone()))
+                })?;
             if columns.contains(&column) {
                 return Err(invalid("Duplicate waveform channel"));
             }

@@ -2,7 +2,7 @@ use super::connections::{label_name, read_text};
 use super::variables::{COEFFICIENT_KEYS, EXPRESSION, References, parameter_path, variable_path};
 use super::{
     Circuit, Document, Error, IntegrationMethod, Mirror, Part, Placement, RecordQuantity, Sum,
-    TRANSFER_FUNCTION_KIND, choice_parameter, numeric_parameter, part_definition, sum, transfer,
+    TRANSFER_FUNCTION_KIND, choice_parameter, numeric_parameter, part_definition, transfer,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -686,25 +686,11 @@ impl Circuit {
     fn apply(&mut self, op: &Operation) -> Result<(), Error> {
         match op {
             Operation::Add { kind, grid } => {
-                let definition = part_definition(kind)
-                    .ok_or_else(|| Error::invalid(kind, "unknown part type"))?;
+                let definition =
+                    part_definition(kind).ok_or_else(|| Error::unknown_part_type(kind))?;
                 let id = next_id(definition.id_prefix, &self.parts);
-                let parameters = if kind == "sum" {
-                    BTreeMap::from([
-                        ("inputs".into(), sum::DEFAULT_INPUTS.into()),
-                        ("iconShape".into(), sum::DEFAULT_SHAPE.into()),
-                    ])
-                } else if kind == super::math_block::KIND {
-                    BTreeMap::from([
-                        (super::math_block::INPUT_COUNT.into(), 1.0.into()),
-                        (EXPRESSION.into(), "x1".into()),
-                    ])
-                } else if kind == "sampler" {
-                    BTreeMap::from([(
-                        "soc".into(),
-                        serde_json::json!({"mode": "fixed", "frequency_Hz": 100000, "phase_deg": 0}),
-                    )])
-                } else if kind == "label" {
+                let mut parameters = definition.new_parameters(kind, &id);
+                if kind == "label" {
                     let text = (0..)
                         .map(|suffix| {
                             if suffix == 0 {
@@ -725,29 +711,8 @@ impl Circuit {
                             })
                         })
                         .expect("available label name");
-                    BTreeMap::from([("text".into(), text.into())])
-                } else if kind == TRANSFER_FUNCTION_KIND {
-                    BTreeMap::from([(EXPRESSION.into(), "1/(100u*s+1)".into())])
-                } else {
-                    definition
-                        .defaults
-                        .iter()
-                        .map(|&(key, value)| (key.to_owned(), value.into()))
-                        .chain(
-                            definition
-                                .choices
-                                .iter()
-                                .map(|&(key, allowed)| (key.to_owned(), allowed[0].into())),
-                        )
-                        .chain(
-                            definition
-                                .arrays
-                                .iter()
-                                .filter(|(_, default)| !default.is_empty())
-                                .map(|&(key, default)| (key.to_owned(), default.to_vec().into())),
-                        )
-                        .collect()
-                };
+                    parameters.insert("text".into(), text.into());
+                }
                 let [x, y] = grid.unwrap_or_default();
                 self.layout.insert(
                     id.clone(),
@@ -922,10 +887,7 @@ impl Circuit {
                     .recordable(super::theta_output_enabled(&part.parameters))
                     .contains(quantity)
                 {
-                    return Err(Error::invalid(
-                        id,
-                        "part does not support waveform recording",
-                    ));
+                    return Err(self.recording_error(id, part, definition));
                 }
                 let record = &mut self.parts.get_mut(id).unwrap().record;
                 record.set(*quantity, *enabled);
@@ -1032,8 +994,8 @@ impl Circuit {
         }
         let mut ids = BTreeMap::new();
         for (old, entry) in &fragment.parts {
-            let definition = part_definition(&entry.part.kind)
-                .ok_or_else(|| Error::invalid(old, "unknown part type"))?;
+            let definition =
+                part_definition(&entry.part.kind).ok_or_else(|| Error::unknown_part_type(old))?;
             let id = next_id(definition.id_prefix, &self.parts);
             let mut placement = entry.placement;
             let overflow = || Error::invalid(old, "paste position is outside the grid range");
@@ -1337,8 +1299,7 @@ fn insert_in_branch(
     from: [i64; 2],
     to: [i64; 2],
 ) -> Result<(), Error> {
-    let definition =
-        part_definition(kind).ok_or_else(|| Error::invalid(kind, "unknown part type"))?;
+    let definition = part_definition(kind).ok_or_else(|| Error::unknown_part_type(kind))?;
     if definition.is_control() && kind != "currentSensor" {
         return Err(Error::invalid(
             kind,
