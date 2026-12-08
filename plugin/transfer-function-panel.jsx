@@ -109,7 +109,7 @@ export function TransferFunctionSummary({ ui, display, disabled, onEdit }) {
 export function TransferFunctionDialog({ ui, id, parameters, display, context, disabled, commit, onClose }) {
   const hasExpression = typeof parameters.expression === "string";
   const [mode, setMode] = React.useState(hasExpression ? "expression" : "coefficients");
-  const [draft, setDraft] = React.useState(null);
+  const [drafts, setDrafts] = React.useState({});
   const [preset, setPreset] = React.useState("lpf1");
   const [presetDraft, setPresetDraft] = React.useState(null);
   const [problem, setProblem] = React.useState("");
@@ -119,18 +119,19 @@ export function TransferFunctionDialog({ ui, id, parameters, display, context, d
   const errorId = React.useId();
   const pending = React.useRef(false);
 
-  const rows = mode === "coefficients" && draft || Object.fromEntries(COEFFICIENT_KEYS.map(key =>
+  const draft = drafts[mode];
+  const rows = drafts.coefficients ?? Object.fromEntries(COEFFICIENT_KEYS.map(key =>
     [key, coefficientSlots(parameters[key] ?? display[key])]));
   const presetValues = presetDraft ?? {
     fields: PRESETS[preset].fields.map(([, value]) => value), typeII: false,
   };
-  const expression = (mode === "expression" ? draft : null) ?? parameters.expression ?? "";
-  const arrays = mode === "arrays" && draft || Object.fromEntries(COEFFICIENT_KEYS.map(key => {
+  const expression = drafts.expression ?? parameters.expression ?? "";
+  const arrays = drafts.arrays ?? Object.fromEntries(COEFFICIENT_KEYS.map(key => {
     const values = parameters[key] ?? display[key];
     return [key, values.some(value => typeof value === "string") ? JSON.stringify(values) : arrayText(values)];
   }));
   function update(values) {
-    setDraft(values);
+    setDrafts(current => ({ ...current, [mode]: values }));
     setProblem("");
   }
 
@@ -140,7 +141,7 @@ export function TransferFunctionDialog({ ui, id, parameters, display, context, d
     let next;
     if (mode === "coefficients" && draft) next = slotCoefficients(rows, parameters);
     if (mode === "preset") next = presetCoefficients(preset, presetValues.fields, presetValues.typeII);
-    if (mode === "expression" && draft !== null) next = { expression };
+    if (mode === "expression" && draft !== undefined) next = { expression };
     if (mode === "arrays" && draft) next = Object.fromEntries(COEFFICIENT_KEYS.map(key => [key, arrayInput(arrays[key])]));
     ops = next ? transferParameterOps(id, parameters, next) : [];
     if (initialState !== savedState) {
@@ -181,17 +182,17 @@ export function TransferFunctionDialog({ ui, id, parameters, display, context, d
     <form id={formId} style={{ ...stack, gap: "var(--space-3)" }} onSubmit={apply}>
       <ui.Select label="입력 방식" value={mode} disabled={disabled} options={modes} onValueChange={next => {
         setMode(next);
-        update(null);
+        setProblem("");
       }} />
       {mode === "coefficients" && <>
-        <CoefficientRows ui={ui} rows={rows} disabled={disabled} draftActive={draft !== null} onChange={(key, power, value) =>
+        <CoefficientRows ui={ui} rows={rows} disabled={disabled} draftActive={draft !== undefined} onChange={(key, power, value) =>
           update({ ...rows, [key]: rows[key].map((text, index) => COEFFICIENT_POWERS[index] === power ? value : text) })} />
         <span style={muted}>빈 칸은 0으로 처리합니다. 10k, 100u처럼 입력할 수 있습니다.</span>
       </>}
       {mode === "preset" && <>
         <ui.Select label="프리셋" value={preset} disabled={disabled}
           options={Object.entries(PRESETS).map(([value, { label }]) => ({ value, label }))}
-          onValueChange={next => { setPreset(next); setPresetDraft(null); update(null); }} />
+          onValueChange={next => { setPreset(next); setPresetDraft(null); setProblem(""); }} />
         <div style={{ ...stack, gridTemplateColumns: "repeat(2, minmax(0, 1fr))" }}>
           {PRESETS[preset].fields.map(([label], index) => <label key={label} style={stack}>
             <span style={muted}>{label}</span>
@@ -200,27 +201,27 @@ export function TransferFunctionDialog({ ui, id, parameters, display, context, d
               style={{ width: "100%", minWidth: 0 }}
               onChange={event => {
                 setPresetDraft({ ...presetValues, fields: presetValues.fields.map((text, i) => i === index ? event.target.value : text) });
-                update(null);
+                setProblem("");
               }} />
           </label>)}
         </div>
         {preset === "leadLag" && <label style={muted}>
           <input type="checkbox" checked={presetValues.typeII} disabled={disabled}
             data-circuit-draft={presetDraft !== null || undefined}
-            onChange={event => { setPresetDraft({ ...presetValues, typeII: event.target.checked }); update(null); }} /> 원점 극 추가 (Type II)
+            onChange={event => { setPresetDraft({ ...presetValues, typeII: event.target.checked }); setProblem(""); }} /> 원점 극 추가 (Type II)
         </label>}
       </>}
       {mode === "expression" && <label style={stack}>
         <span style={muted}>s-수식 (곱셈은 *)</span>
         <ui.Input value={expression} disabled={disabled} aria-invalid={!!error} aria-describedby={error ? errorId : undefined}
-          data-circuit-draft={draft !== null || undefined}
+          data-circuit-draft={draft !== undefined || undefined}
           placeholder="w_c/(s+w_c)" onChange={event => update(event.target.value)} />
       </label>}
       {mode === "arrays" && <>
         {COEFFICIENT_KEYS.map((key, index) => <label key={key} style={stack}>
           <span style={muted}>{index === 0 ? "분자 계수" : "분모 계수"}</span>
           <ui.Input value={arrays[key]} disabled={disabled} aria-invalid={!!error} data-parameter={key}
-            data-circuit-draft={draft !== null || undefined}
+            data-circuit-draft={draft !== undefined || undefined}
             onChange={event => update({ ...arrays, [key]: event.target.value })} />
         </label>)}
         <span style={muted}>숫자는 공백이나 쉼표로 구분하세요. 수식이 있으면 [1, "w_c"]처럼 입력하세요.</span>

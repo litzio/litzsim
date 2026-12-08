@@ -104,6 +104,17 @@ function LabelPopover({ ui, anchor, value, rename, close }) {
     });
   }
 
+  function closeOnFocusExit(event) {
+    const form = event.currentTarget;
+    if (form.contains(event.relatedTarget)) return;
+    // The SDK can move Tab focus through a guard without sending onOpenChange.
+    // Wait for the destination and keep drafts when the Host hides the screen.
+    queueMicrotask(() => {
+      if (!submitting.current && form.getClientRects().length && anchor.getClientRects().length
+          && !form.contains(form.ownerDocument.activeElement)) close();
+    });
+  }
+
   async function submit(event) {
     event.preventDefault();
     if (submitting.current) return;
@@ -114,9 +125,8 @@ function LabelPopover({ ui, anchor, value, rename, close }) {
     submitting.current = true;
     setPending(true);
     const reason = await rename(draft);
-    if (!input.current) return;
     if (reason === null) dismiss(true);
-    else {
+    else if (input.current) {
       submitting.current = false;
       setPending(false);
       setProblem(reason ?? "라벨 이름을 변경하지 못했습니다.");
@@ -126,7 +136,7 @@ function LabelPopover({ ui, anchor, value, rename, close }) {
 
   return <ui.Popover anchor={anchor} open label="네트 라벨 이름 변경"
     onOpenChange={open => { if (!open && !submitting.current) dismiss(); }}>
-    <form onSubmit={submit} style={{ display: "grid", gap: "var(--space-2)" }}>
+    <form onSubmit={submit} onBlur={closeOnFocusExit} style={{ display: "grid", gap: "var(--space-2)" }}>
       <label style={{ display: "grid", gap: "var(--space-1)" }}>
         <span className="type-item-name">네트 라벨 이름</span>
         <ui.Input ref={input} onFocus={event => event.target.select()}
@@ -345,6 +355,8 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   function commit(next, history, redoHistory = []) {
     setVariableDrafts(drafts => pruneVariableDrafts(drafts, next.layout.variables));
+    setLabelEdit(current => current?.revision === next.revision
+      && next.document.parts[current.id]?.parameters.text === current.value ? current : null);
     Object.assign(latest.current, { sheet: next, history, redoHistory });
     setSheet(next);
     setHistory(history);
@@ -598,8 +610,11 @@ export function Editor({ ui, adapter, fileOpen }) {
     return result;
   }
 
-  function editLabelText(id, value) {
+  function editLabelText(id, value, expectedRevision) {
     return perform(async () => {
+      if (expectedRevision && latest.current.sheet.revision !== expectedRevision) {
+        return "회로가 바뀌었습니다. 라벨 이름을 다시 확인하세요.";
+      }
       try {
         const next = await applyNow([{ op: "setParameter", id, key: "text", value }], {
           review: confirmShortedSources,
@@ -1305,7 +1320,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     clearWire();
     setSuggestion(null);
     setSelected({ ...EMPTY_SELECTION, parts: [id] });
-    setLabelEdit({ id, anchor });
+    setLabelEdit({ id, anchor, revision: sheet.revision, value: sheet.document.parts[id].parameters.text });
   }
 
   function openTransferEdit(id) {
@@ -1488,7 +1503,6 @@ export function Editor({ ui, adapter, fileOpen }) {
   const view = sheetView(sheet.layout, canvasSize.map(value => value / zoom));
   geometry.current = { view, zoom };
   const scaled = value => value * zoom;
-  const labelPart = labelEdit && sheet.document.parts[labelEdit.id];
   const transferPart = transferEditId && sheet.document.parts[transferEditId];
   const count = code => sheet.layout.issues.filter(issue => issue.code === code).length;
   const issues = [count("overlap") && `겹침 ${count("overlap")}`, count("routeFailed") && `배선 실패 ${count("routeFailed")}`]
@@ -1718,8 +1732,9 @@ export function Editor({ ui, adapter, fileOpen }) {
           </span>
         </footer>
     </section>
-    {labelPart && <LabelPopover key={labelEdit.id} ui={ui} anchor={labelEdit.anchor} value={labelPart.parameters.text}
-      rename={value => editLabelText(labelEdit.id, value)} close={() => setLabelEdit(null)} />}
+    {labelEdit && <LabelPopover key={labelEdit.id} ui={ui} anchor={labelEdit.anchor} value={labelEdit.value}
+      rename={value => editLabelText(labelEdit.id, value, labelEdit.revision)}
+      close={() => setLabelEdit(current => current === labelEdit ? null : current)} />}
     {transferPart && <TransferFunctionDialog key={transferEditId} ui={ui} id={transferEditId}
       parameters={transferPart.parameters} display={sheet.layout.transferFunctions[transferEditId]}
       context={{ adapter, document: sheet.document, revision: sheet.revision }} disabled={busy}
