@@ -1,6 +1,6 @@
 # 디지털 PWM 1단계 검증
 
-[#337](https://github.com/litzio/litzsim/issues/337)의 `digitalPwm`을 [설계 문서](../spikes/2026-12-06-digital-pwm.md)의 사전 고정 합격선으로 확인한다. 예제는 [`digital-pwm-buck.litzsim`](../../examples/digital-pwm-buck.litzsim), PLECS 참조는 [`litzsim_337_digital_pwm_buck.plecs`](plecs/litzsim_337_digital_pwm_buck.plecs), 대조 스크립트는 [`run_digital_pwm.py`](plecs/run_digital_pwm.py)다. 측정일은 2026-12-06이다.
+[#337](https://github.com/litzio/litzsim/issues/337)의 `digitalPwm`을 [설계 문서](../spikes/2026-12-06-digital-pwm.md)의 사전 고정 합격선으로 확인한다. 예제는 [`digital-pwm-buck.litzsim`](../../examples/digital-pwm-buck.litzsim), PLECS 참조는 [`litzsim_337_digital_pwm_buck.plecs`](../../tools/verify/plecs/litzsim_337_digital_pwm_buck.plecs), 대조 스크립트는 [`run_digital_pwm.py`](../../tools/verify/plecs/run_digital_pwm.py)다. 측정일은 2026-12-06이다.
 
 ## 사건 시험
 
@@ -95,5 +95,5 @@ PLECS는 사건의 왼쪽 행을 명목 시각보다 최대 약 0.3 fs 앞에, �
 $env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-gnu'
 cargo test --release -p litzsim-core --test digital_pwm
 cargo build --release --locked -p litzsim
-python -B docs/reviews/plecs/run_digital_pwm.py --cli target/release/litzsim.exe --work <빈 폴더> --report <보고서.json>
+python -B tools/verify/plecs/run_digital_pwm.py --cli target/release/litzsim.exe --work <빈 폴더> --report <보고서.json>
 ```

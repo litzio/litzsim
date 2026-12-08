@@ -36,7 +36,7 @@
 
 ### Coss 1 Ω ESR 변형의 외부 L3 사전 등록
 
-[#296의 ESR 비교 결정](https://github.com/litzio/litzsim/issues/296)에 따라 #312가 병합된 main `09e67d7`에서 [LitzSim ESR 입력](plecs/cllc-esr.litzsim)과 [PLECS ESR 입력](plecs/litzsim_296_cllc_esr.plecs)을 대조한다. 두 입력은 등록 회로의 네 1 nF Coss에 각각 직렬 1 Ω을 두고 회로의 나머지 요소·제어·초기조건을 유지한다.
+[#296의 ESR 비교 결정](https://github.com/litzio/litzsim/issues/296)에 따라 #312가 병합된 main `09e67d7`에서 [LitzSim ESR 입력](../../tests/fixtures/cllc-esr.litzsim)과 [PLECS ESR 입력](../../tools/verify/plecs/litzsim_296_cllc_esr.plecs)을 대조한다. 두 입력은 등록 회로의 네 1 nF Coss에 각각 직렬 1 Ω을 두고 회로의 나머지 요소·제어·초기조건을 유지한다.
 
 정착에는 Coss 소자의 저장 전압을 쓴다. LitzSim 단자값에서 같은 극성의 `1 Ω × iCoss`를 빼고, PLECS에서는 저항 안쪽의 Coss 전압을 읽는다. ZVS에는 ESR을 포함한 외부 D–S 단자 전압을 쓴다. 그 단자는 0 V·0 Ω 이상 몸체 다이오드와 병렬이므로 다이오드가 도통할 때 0 V로 구속된다. PLECS에서는 `vCoss + 1 Ω × iCoss`로 복원한다. 따라서 기존 ZVS 전압과 도통 조건을 그대로 적용할 수 있다.
 
@@ -46,7 +46,7 @@
 
 ## PLECS 회로와 실행 결과
 
-[`litzsim_296_cllc.plecs`](plecs/litzsim_296_cllc.plecs)를 PLECS Standalone의 localhost:1080에서 `plecs.load`로 열고 정밀·추가 정밀·제품 DOPRI를 `plecs.simulate`로 각각 실행했다. 모델 로드는 성공했고 세 실행은 모두 `State/source dependence in components`와 `State/source-dependence during switching`으로 중단됐다. 반환 파형이 없어 기준 수렴과 외부 L3를 판정할 수 없다.
+[`litzsim_296_cllc.plecs`](../../tools/verify/plecs/litzsim_296_cllc.plecs)를 PLECS Standalone의 localhost:1080에서 `plecs.load`로 열고 정밀·추가 정밀·제품 DOPRI를 `plecs.simulate`로 각각 실행했다. 모델 로드는 성공했고 세 실행은 모두 `State/source dependence in components`와 `State/source-dependence during switching`으로 중단됐다. 반환 파형이 없어 기준 수렴과 외부 L3를 판정할 수 없다.
 
 | 항목 | LitzSim | PLECS |
 | --- | --- | --- |
@@ -75,7 +75,7 @@
 | 400 V로 충전한 2 mF 링크 | 기존 정밀 RelTol·AbsTol, MaxStep 0.125 / 0.0625 ns | 두 실행 모두 상태 불연속으로 중단됐다. 0.125 ns에서 `CAh`·`CBl`이 약 −1.166 nV → 0 V, 0.0625 ns에서 `CAl`·`CBh`가 약 −10.81 pV → 0 V였다. |
 | Coss마다 1 Ω ESR, 400 V 링크 유지 | DOPRI 정밀·추가 정밀·제품 및 제품 고유 시각 | 모두 20 µs 완주. 두 정밀 실행은 정착과 기준 수렴을, 제품 DOPRI는 같은 L3를 충족했다. |
 
-ESR 비교 파일은 [`cllc-esr.litzsim`](plecs/cllc-esr.litzsim)과 [`litzsim_296_cllc_esr.plecs`](plecs/litzsim_296_cllc_esr.plecs)다. LitzSim은 각 Coss의 ESR 필드를 사용하고, PLECS는 동일 1 Ω 저항을 각 Coss와 직렬로 연결한다. PLECS에서 ZVS 단자 전압은 `vCoss + 1 Ω × iCoss`로, LitzSim에서 정착용 저장 전압은 `vDS − 1 Ω × iCoss`로 계산했다. 다른 조건은 위 원본 비교 표와 같다.
+ESR 비교 파일은 [`cllc-esr.litzsim`](../../tests/fixtures/cllc-esr.litzsim)과 [`litzsim_296_cllc_esr.plecs`](../../tools/verify/plecs/litzsim_296_cllc_esr.plecs)다. LitzSim은 각 Coss의 ESR 필드를 사용하고, PLECS는 동일 1 Ω 저항을 각 Coss와 직렬로 연결한다. PLECS에서 ZVS 단자 전압은 `vCoss + 1 Ω × iCoss`로, LitzSim에서 정착용 저장 전압은 `vDS − 1 Ω × iCoss`로 계산했다. 다른 조건은 위 원본 비교 표와 같다.
 
 | ESR 비교 지표 | PLECS 정밀 | PLECS 추가 정밀 | PLECS 제품 |
 | --- | ---: | ---: | ---: |
@@ -198,7 +198,7 @@ cargo test --release -p litzsim-core --features reference-comparison --test refe
 
 ## Coss 1 Ω ESR 변형의 외부 L3 결과
 
-비교에는 두 400 V 이상 전원과 기존 게이트·소자 초기값을 사용했다. 네 1 nF Coss의 직렬 저항만 각각 1 Ω으로 바꾼 [LitzSim 회로](plecs/cllc-esr.litzsim)와 [PLECS 회로](plecs/litzsim_296_cllc_esr.plecs)다. 사전 등록 커밋은 `c54c3f6`이다. 사다리와 시간 측정에는 #311이 병합된 main `f7f9823`의 CLI를 사용했다.
+비교에는 두 400 V 이상 전원과 기존 게이트·소자 초기값을 사용했다. 네 1 nF Coss의 직렬 저항만 각각 1 Ω으로 바꾼 [LitzSim 회로](../../tests/fixtures/cllc-esr.litzsim)와 [PLECS 회로](../../tools/verify/plecs/litzsim_296_cllc_esr.plecs)다. 사전 등록 커밋은 `c54c3f6`이다. 사다리와 시간 측정에는 #311이 병합된 main `f7f9823`의 CLI를 사용했다.
 
 ### PLECS 기준해
 
@@ -300,13 +300,13 @@ L3 판정 범위는 400 V 이상 링크·배터리, 100 kHz, 데드타임 200 ns
 $env:RUSTUP_TOOLCHAIN = "stable-x86_64-pc-windows-gnu"
 cargo build --release --locked -p litzsim
 target/release/litzsim.exe run examples/reference/cllc.litzsim target/cllc-original.wave --audit
-python -B docs/reviews/plecs/run_cllc.py --work target/cllc-validation/plecs
-python -B docs/reviews/plecs/run_cllc.py --work target/cllc-validation/ladder --cli target/release/litzsim.exe
-python -B docs/reviews/plecs/diagnose_cllc.py exact --work target/cllc-validation/exact-diagnostics
-python -B docs/reviews/plecs/diagnose_cllc.py rbus --work target/cllc-validation/rbus-diagnostics
-python -B docs/reviews/plecs/diagnose_cllc.py clink --work target/cllc-validation/clink-diagnostics
-python -B docs/reviews/plecs/run_cllc.py --esr --work target/cllc-validation/esr-reference
-python -B docs/reviews/plecs/run_cllc.py --esr --work target/cllc-validation/esr-ladder --cli target/release/litzsim.exe
-python -B docs/reviews/plecs/compare_cllc.py target/cllc-validation/esr-reference target/cllc-validation/esr-ladder target/cllc-validation/esr-score.json
+python -B tools/verify/plecs/run_cllc.py --work target/cllc-validation/plecs
+python -B tools/verify/plecs/run_cllc.py --work target/cllc-validation/ladder --cli target/release/litzsim.exe
+python -B tools/verify/plecs/diagnose_cllc.py exact --work target/cllc-validation/exact-diagnostics
+python -B tools/verify/plecs/diagnose_cllc.py rbus --work target/cllc-validation/rbus-diagnostics
+python -B tools/verify/plecs/diagnose_cllc.py clink --work target/cllc-validation/clink-diagnostics
+python -B tools/verify/plecs/run_cllc.py --esr --work target/cllc-validation/esr-reference
+python -B tools/verify/plecs/run_cllc.py --esr --work target/cllc-validation/esr-ladder --cli target/release/litzsim.exe
+python -B tools/verify/plecs/compare_cllc.py target/cllc-validation/esr-reference target/cllc-validation/esr-ladder target/cllc-validation/esr-score.json
 python -B -m unittest discover -s docs/reviews/plecs -p 'test_compare_cllc.py'
 ```

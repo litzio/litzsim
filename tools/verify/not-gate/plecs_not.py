@@ -3,7 +3,7 @@
 A constant vector feeds a NOT (Operator 6, one input) whose output goes to
 output port 1. PLECS must already be running with its RPC server on port 1080.
 
-    python docs/reviews/not-gate/plecs_not.py
+    python tools/verify/not-gate/plecs_not.py
 """
 import json
 from pathlib import Path

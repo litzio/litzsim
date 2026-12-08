@@ -129,9 +129,9 @@ def cache_identity(args, sha, hashes, root, source):
         "schema": CACHE_SCHEMA, "mainSha": sha, "rustc": rustc, "cargo": cargo, "target": target,
         "cargoLockSha256": file_digest(source / "Cargo.lock"),
         "inputsSha256": digest(hashes),
-        "summaryCodeSha256": file_digest(ROOT / "docs/reviews/release-criterion/verification.py"),
-        "waveReaderSha256": file_digest(ROOT / "docs/reviews/plecs/summarize.py"),
-        "tracePatchSha256": file_digest(ROOT / "docs/reviews/plecs/prepare_cli.py") if args.trace else None,
+        "summaryCodeSha256": file_digest(ROOT / "tools/verify/release-criterion/verification.py"),
+        "waveReaderSha256": file_digest(ROOT / "tools/verify/plecs/summarize.py"),
+        "tracePatchSha256": file_digest(ROOT / "tools/verify/plecs/prepare_cli.py") if args.trace else None,
         "buildOptions": build_settings(root),
     }
 

@@ -25,7 +25,7 @@ STATES = ("L1_A", "L2_A", "Lm_A", "Cr1_V", "Cr2_V", "CAh_V", "CAl_V", "CBh_V", "
 MODEL = HERE / "litzsim_296_cllc.plecs"
 SOURCE = REPO / "examples/reference/cllc.litzsim"
 ESR_MODEL = HERE / "litzsim_296_cllc_esr.plecs"
-ESR_SOURCE = HERE / "cllc-esr.litzsim"
+ESR_SOURCE = REPO / "tests/fixtures/cllc-esr.litzsim"
 COSS = STATES[5:]
 
 

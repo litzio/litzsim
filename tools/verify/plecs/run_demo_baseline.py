@@ -16,7 +16,7 @@ from run_comparison import HERE, REPO, method_input, rpc, save_plecs_data
 from summarize import read_wave, right_grid
 
 MODEL = "boost_converter"
-CIRCUIT = HERE / "demo-boost.litzsim"
+CIRCUIT = REPO / "tests/fixtures/demo-boost.litzsim"
 METHODS = ("dopri", "be", "discrete", "trap")
 WINDOW_START = 0.098
 ERROR_LIMITS_PERCENT = np.array([1.0, 5.0])

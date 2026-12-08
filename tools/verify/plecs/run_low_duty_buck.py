@@ -1,6 +1,6 @@
 """Compare the #352 low-duty synchronous buck with PLECS 5.0 over localhost RPC.
 
-The circuit is `triangle-ramp-low` of docs/reviews/not-gate/compare_inverted.py:
+The circuit is `triangle-ramp-low` of tools/verify/not-gate/compare_inverted.py:
 the registered synchronous buck, a 0-1 triangle carrier and a 0.1 -> 0.9 ramp
 command, 0.1 us trapezoidal steps to 200 us. Both low-side drives (NOT and a
 comparator on swapped inputs) run with the audit. PLECS receives the same gate
@@ -8,7 +8,7 @@ waveform from the analytic crossing schedule in
 litzsim_352_low_duty_sync_buck.plecs. The acceptance limits are fixed in
 docs/reviews/low-duty-sync-buck.md before this comparison.
 
-    python docs/reviews/plecs/run_low_duty_buck.py --cli target/release/litzsim.exe --work target/low-duty --report target/low-duty.json
+    python tools/verify/plecs/run_low_duty_buck.py --cli target/release/litzsim.exe --work target/low-duty --report target/low-duty.json
 """
 import argparse
 import importlib.util
@@ -23,12 +23,12 @@ import numpy as np
 
 from run_comparison import HERE, REPO, rpc
 
-sys.path.insert(0, str(REPO / "docs/reviews/release-criterion"))
+sys.path.insert(0, str(REPO / "tools/verify/release-criterion"))
 import verification  # noqa: E402
 from summarize import read_wave  # noqa: E402
 
 spec = importlib.util.spec_from_file_location(
-    "compare_inverted", REPO / "docs/reviews/not-gate/compare_inverted.py")
+    "compare_inverted", REPO / "tools/verify/not-gate/compare_inverted.py")
 compare_inverted = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(compare_inverted)
 
