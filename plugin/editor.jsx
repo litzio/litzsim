@@ -9,6 +9,7 @@ import {
   panelShortcut, pasteClipboard, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runSignal, sameFile, selectInBox, selectedSegmentIndex,
   pruneVariableDrafts, revealAxis, sameVariableValue, selectionBox, startNotice, sumParameterOps, toggleAllGroups, toggleGroup, toggleLeftView, undoRenamed, updateVariableDraft, viewSession, wireHint, wireSelectionAt, wireSource, wireTarget,
 } from "./rules.js";
+import { pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
 import { Icon, Properties, propertyStyles } from "./properties.jsx";
 import { MeasurementView } from "./measurement-view.jsx";
 import { VariableTable } from "./variable-table.jsx";
@@ -157,6 +158,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const [examples, setExamples] = useState([]);
   const [history, setHistory] = useState([]);
   const [redoHistory, setRedoHistory] = useState([]);
+  const [restoreVersion, setRestoreVersion] = useState(0);
   const [selected, setSelected] = useState(EMPTY_SELECTION);
   const selectedCount = selected.parts.length + selected.wires.length;
   const selectedId = selectedCount === 1 ? selected.parts[0] : undefined;
@@ -178,9 +180,11 @@ export function Editor({ ui, adapter, fileOpen }) {
   const { leftView, propertiesOpen, collapsedGroups } = panels;
   const [variablesWide, setVariablesWide] = useState(true);
   const [variableDrafts, setVariableDrafts] = useState(() => new Map());
-  const changeVariableDraft = React.useCallback((name, base, update) => {
-    if (name !== undefined && !sameVariableValue(base, latest.current.sheet?.layout.variables[name])) return;
-    setVariableDrafts(drafts => updateVariableDraft(drafts, name, base, update));
+  const changeVariableDraft = React.useCallback((name, base, update, allowRecalculation = false) => {
+    const current = latest.current.sheet?.layout.variables[name];
+    if (name !== undefined && !sameVariableValue(base, current)
+      && !(allowRecalculation && current && Object.is(base.source, current.source))) return;
+    setVariableDrafts(drafts => updateVariableDraft(drafts, name, current, update));
   }, []);
   const variablesCoverCanvas = leftView === "variables" && variablesWide;
   const viewState = useRef(null);
@@ -343,8 +347,10 @@ export function Editor({ ui, adapter, fileOpen }) {
     return result;
   }
 
-  function commit(next, history, redoHistory = []) {
-    setVariableDrafts(drafts => pruneVariableDrafts(drafts, next.layout.variables));
+  function commit(next, history, redoHistory = [], edit) {
+    if (!edit) setRestoreVersion(version => version + 1);
+    setVariableDrafts(drafts => edit ? pruneVariableDraftsAfterEdit(drafts, next.layout.variables, edit.activeName)
+      : pruneVariableDrafts(drafts, next.layout.variables));
     Object.assign(latest.current, { sheet: next, history, redoHistory });
     setSheet(next);
     setHistory(history);
@@ -522,13 +528,27 @@ export function Editor({ ui, adapter, fileOpen }) {
     return applyEdit("apply", { ops }, { kind, ...options });
   }
 
+  function applyField(ops, options) {
+    const current = latest.current;
+    const resolved = queuedFieldOps(ops, sheet.document, history, current);
+    if (!resolved) {
+      throw Object.assign(new Error("회로가 바뀌었습니다. 초안을 확인하고 다시 적용하세요."), { reason: "revisionConflict" });
+    }
+    return applyNow(resolved, options);
+  }
+
+  function editProperty(ops) {
+    return perform(() => applyField(ops));
+  }
+
   async function applyEdit(operation, input, { kind, started = performance.now(), review }) {
     const { sheet: before, history: undoable } = latest.current;
     const response = await adapter.call(operation, { document: before.document, expectedRevision: before.revision, ...input });
     if (review && !(await review(response))) return undefined;
     const next = sheetOf(response);
     frame.current = { kind, started, received: performance.now(), revision: next.revision };
-    commit(next, [...undoable, { previous: before.document, next: next.document, receipt: response.receipt }]);
+    const activeName = screenRoot.current?.querySelector("[data-variable-name]:focus")?.dataset.variableName;
+    commit(next, [...undoable, { previous: before.document, next: next.document, receipt: response.receipt }], [], { activeName });
     if (!Object.keys(before.document.parts).length && Object.keys(next.document.parts).length) fitPending.current = true;
     setHoverSegment(null);
     if (kind === "paste") {
@@ -547,7 +567,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     if (!ops.length) return Promise.resolve(null);
     return perform(async () => {
       try {
-        await applyNow(ops);
+        await applyField(ops);
         return null;
       } catch (failure) {
         return renameProblem(failure);
@@ -558,7 +578,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   function editSumParameter(id, key, value) {
     return perform(async () => {
       try {
-        await applyNow(sumParameterOps(id, key, value));
+        await applyField(sumParameterOps(id, key, value));
         return null;
       } catch (failure) {
         return failure.message;
@@ -573,10 +593,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   function editDraft(ops) {
     return perform(async () => {
       try {
-        if (latest.current.sheet !== sheet) {
-          return { problem: { reason: "revisionConflict", message: "회로가 바뀌었습니다. 초안을 확인하고 다시 적용하세요." } };
-        }
-        const next = await applyNow(ops);
+        const next = await applyField(ops);
         return { notices: next.notices.map(notice => notice.message) };
       } catch (problem) {
         return { problem };
@@ -587,7 +604,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   function editLabelText(id, value) {
     return perform(async () => {
       try {
-        const next = await applyNow([{ op: "setParameter", id, key: "text", value }], {
+        const next = await applyField([{ op: "setParameter", id, key: "text", value }], {
           review: confirmShortedSources,
         });
         return next ? null : "라벨 변경을 취소했습니다.";
@@ -1623,7 +1640,7 @@ export function Editor({ ui, adapter, fileOpen }) {
             flex: variablesWide ? 1 : "none", borderRight: variablesWide ? "none" : styles.library.borderRight }}>
             <VariableTable key={file} ui={ui} sheet={sheet} adapter={adapter} wide={variablesWide}
               drafts={variableDrafts} changeDraft={changeVariableDraft}
-              togglePlacement={() => setVariablesWide(wide => !wide)} busy={busy} commit={editDraft} jumpToPart={jumpToPart} />
+              togglePlacement={() => setVariablesWide(wide => !wide)} disabled={switchingCircuit} commit={editDraft} jumpToPart={jumpToPart} />
           </section>}
           <div ref={stageRef} style={variablesCoverCanvas ? { display: "none" } : styles.stage}>
           <ui.ContextMenu actions={menu} trigger={
@@ -1679,7 +1696,8 @@ export function Editor({ ui, adapter, fileOpen }) {
             </div>
           </div>
           {propertiesOpen && <aside aria-label="속성" data-panel="properties" style={styles.panel}>
-            <Properties key={file} ui={ui} sheet={sheet} selectedId={selectedId} busy={busy} edit={edit} rename={rename}
+            <Properties key={file} ui={ui} sheet={sheet} selectedId={selectedId} history={history}
+              restoreVersion={restoreVersion} busy={switchingCircuit} edit={editProperty} rename={rename}
               selectionSummary={selectedCount && !selectedId ? {
                 title: wire ? "도선" : "여러 항목 선택",
                 detail: wire ? wire.terminals.join(" – ")
