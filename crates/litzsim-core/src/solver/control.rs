@@ -3,7 +3,8 @@ use super::same_clock_time;
 use crate::circuit::{
     CLARKE_KINDS, Connections, DIGITAL_PWM_KIND, Document, Error, MAX_TRANSFER_ORDER, NOT_KIND,
     PARK_KINDS, PHASE_SHIFT_GATES, PHASE_SHIFT_PWM_KIND, Part, PinKind, RecordQuantity,
-    SampleTiming, TRANSFER_FUNCTION_KIND, TransferFunction, part_definition, zero_pin_enabled,
+    SampleTiming, ScalarEvaluator, TRANSFER_FUNCTION_KIND, TransferFunction, math_block,
+    part_definition, zero_pin_enabled,
 };
 use crate::waves::Channel;
 use serde::Serialize;
@@ -109,6 +110,7 @@ pub(super) enum Equation {
     },
     Sum(Vec<f64>),
     Multiply,
+    MathFunction(Box<ScalarEvaluator>),
     Sin,
     Cos,
     Atan2,
@@ -962,7 +964,12 @@ impl<'a> Control<'a> {
                 });
             }
             let name = primary_pins[owner];
-            let equation = if CLARKE_KINDS.contains(&part.kind.as_str())
+            let equation = if part.kind == math_block::KIND {
+                let program = circuit.math_programs.get(id).ok_or_else(|| {
+                    Error::invalid(id, "Math function requires a compiled expression")
+                })?;
+                Equation::MathFunction(Box::new(ScalarEvaluator::new(program.clone())))
+            } else if CLARKE_KINDS.contains(&part.kind.as_str())
                 || PARK_KINDS.contains(&part.kind.as_str())
             {
                 Equation::Transform(TransformOutput::new(part, name))
@@ -1216,6 +1223,7 @@ impl<'a> Control<'a> {
                 | Equation::Pi { .. }
                 | Equation::TransferFunction(_)
                 | Equation::Multiply
+                | Equation::MathFunction(_)
                 | Equation::Sin
                 | Equation::Cos
                 | Equation::Atan2
@@ -1855,6 +1863,9 @@ impl<'a> Control<'a> {
                     terms.fold(first, |total, term| total + term)
                 }
                 Equation::Multiply => input(0) * input(1),
+                Equation::MathFunction(expression) => expression
+                    .evaluate(eval_time, input)
+                    .map_err(|problem| math_block::runtime_error(block.id, eval_time, problem))?,
                 Equation::Sin => input(0).sin(),
                 Equation::Cos => input(0).cos(),
                 Equation::Atan2 => input(0).atan2(input(1)),

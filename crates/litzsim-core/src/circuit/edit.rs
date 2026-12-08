@@ -658,6 +658,24 @@ fn check_revision(document: &Document, expected: &str) -> Result<String, Error> 
 }
 
 impl Circuit {
+    fn shrink_inputs(&mut self, id: &str, before: usize, after: usize) -> Result<(), Error> {
+        let removed: Vec<_> = (after + 1..=before)
+            .map(|index| format!("{id}.in{index}"))
+            .collect();
+        if let Some(pin) = removed.iter().find(|pin| self.net_of(pin).is_some()) {
+            return Err(Error::invalid(
+                id,
+                format!("Disconnect {pin} before removing this input"),
+            ));
+        }
+        if let Some(bends) = &mut self.bends {
+            for pin in removed {
+                bends.remove(&pin);
+            }
+        }
+        Ok(())
+    }
+
     fn apply(&mut self, op: &Operation) -> Result<(), Error> {
         match op {
             Operation::Add { kind, grid } => {
@@ -668,6 +686,11 @@ impl Circuit {
                     BTreeMap::from([
                         ("inputs".into(), sum::DEFAULT_INPUTS.into()),
                         ("iconShape".into(), sum::DEFAULT_SHAPE.into()),
+                    ])
+                } else if kind == super::math_block::KIND {
+                    BTreeMap::from([
+                        (super::math_block::INPUT_COUNT.into(), 1.0.into()),
+                        (EXPRESSION.into(), "x1".into()),
                     ])
                 } else if kind == "sampler" {
                     BTreeMap::from([(
@@ -803,22 +826,17 @@ impl Circuit {
                     if key == "inputs" {
                         let before = part.sum().expect("validated sum").signs().count();
                         let after = revised.signs().count();
-                        let removed: Vec<_> = (after + 1..=before)
-                            .map(|index| format!("{id}.in{index}"))
-                            .collect();
-                        if let Some(pin) = removed.iter().find(|pin| self.net_of(pin).is_some()) {
-                            return Err(Error::invalid(
-                                id,
-                                format!("Disconnect {pin} before removing this input"),
-                            ));
-                        }
-                        if let Some(bends) = &mut self.bends {
-                            for pin in removed {
-                                bends.remove(&pin);
-                            }
-                        }
+                        self.shrink_inputs(id, before, after)?;
                     }
                     value.clone()
+                } else if let Some(before) = part.math_input_count() {
+                    if key == super::math_block::INPUT_COUNT {
+                        let after = super::math_block::input_count(id, Some(value))?;
+                        self.shrink_inputs(id, before, after)?;
+                        Value::from(after as f64)
+                    } else {
+                        value.clone()
+                    }
                 } else if part.kind == "sampler" {
                     let mut revised = part.clone();
                     revised.parameters.insert(key.clone(), value.clone());

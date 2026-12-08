@@ -1,0 +1,19 @@
+{
+  "version": 16,
+  "simulation": {"timeStep_s": 0.00001, "stopTime_s": 0.024},
+  "parts": {
+    "BIAS": {"type": "constant", "parameters": {"value": 0}},
+    "MATH1": {
+      "type": "mathFunction",
+      "parameters": {"inputCount": 1, "expression": "2*sin(2*pi*60*t)"},
+      "record": {"output": true}
+    }
+  },
+  "nets": {
+    "bias": ["BIAS.out", "MATH1.in1"]
+  },
+  "layout": {
+    "BIAS": {"x": 0, "y": 0},
+    "MATH1": {"x": 4, "y": 0}
+  }
+}

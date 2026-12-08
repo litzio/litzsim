@@ -222,15 +222,18 @@ fn simulate_kernel(
     audit_enabled: bool,
     mut should_stop: impl FnMut(f64) -> bool,
 ) -> Result<(Waveform, Vec<Warning>, IntegrationStep, Option<Audit>), Error> {
-    if let Some((id, _)) = document
-        .circuit()
-        .parts
-        .iter()
-        .find(|(_, part)| part.kind == PHASE_SHIFT_PWM_KIND)
-    {
+    if let Some((id, part)) = document.circuit().parts.iter().find(|(_, part)| {
+        matches!(
+            part.kind.as_str(),
+            PHASE_SHIFT_PWM_KIND | crate::circuit::math_block::KIND
+        )
+    }) {
         return Err(Error::invalid(
             id,
-            "phaseShiftPwm is supported only by the default (finite) kernel",
+            format!(
+                "{} is supported only by the default (finite) kernel",
+                part.kind
+            ),
         ));
     }
     let connections = document.circuit().connections();

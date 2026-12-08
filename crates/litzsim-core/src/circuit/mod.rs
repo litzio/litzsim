@@ -3,6 +3,7 @@ mod edit;
 mod expression;
 mod file;
 mod library;
+pub(crate) mod math_block;
 mod sum;
 #[cfg(test)]
 mod tests;
@@ -15,6 +16,7 @@ pub use edit::{
     EditResult, Fragment, MirrorAxis, NetChange, Notice, Operation, Receipt, apply, copy,
     operation_schema, preview, redo, undo,
 };
+pub(crate) use expression::ScalarEvaluator;
 #[cfg(windows)]
 pub use file::REPLACE_RETRY_DELAYS;
 pub(crate) use file::StagedFile;
@@ -197,6 +199,8 @@ pub(crate) struct Circuit {
         deserialize_with = "unique_map"
     )]
     variables: BTreeMap<String, Value>,
+    #[serde(skip)]
+    pub(crate) math_programs: BTreeMap<String, Arc<expression::ScalarProgram>>,
     #[serde(deserialize_with = "unique_map")]
     pub(crate) parts: BTreeMap<String, Part>,
     #[serde(deserialize_with = "unique_map")]
@@ -326,6 +330,19 @@ impl Part {
     }
 
     pub(crate) fn pins(&self) -> Vec<(Cow<'static, str>, [i32; 2], PinKind)> {
+        if let Some(count) = self.math_input_count() {
+            return math_block::input_offsets(count)
+                .enumerate()
+                .map(|(index, offset)| {
+                    (
+                        format!("in{}", index + 1).into(),
+                        offset,
+                        PinKind::SignalInput,
+                    )
+                })
+                .chain([("out".into(), [1, 0], PinKind::SignalOutput)])
+                .collect();
+        }
         if let Some(sum) = self.sum() {
             return sum
                 .ports()
@@ -355,6 +372,16 @@ impl Part {
             })
             .map(|(&pin, &offset)| (pin.into(), offset, definition.pin_kind(pin)))
             .collect()
+    }
+
+    pub(crate) fn math_input_count(&self) -> Option<usize> {
+        (self.kind == math_block::KIND).then(|| {
+            math_block::input_count(
+                math_block::KIND,
+                self.parameters.get(math_block::INPUT_COUNT),
+            )
+            .expect("validated input count")
+        })
     }
 
     fn series_resistance_at_default(&self) -> Option<&'static str> {
@@ -690,6 +717,7 @@ pub(crate) struct LayoutPart<'a> {
     pub parameters: &'a BTreeMap<String, Value>,
     pub placement: Placement,
     pub sum: Option<Sum>,
+    pub math_input_count: Option<usize>,
     pub show_name: bool,
 }
 
@@ -701,6 +729,7 @@ impl Document {
             parameters: &part.parameters,
             placement: self.0.layout.get(id).copied().unwrap_or_default(),
             sum: part.sum(),
+            math_input_count: part.math_input_count(),
             show_name: name_is_visible(&part.show_name),
         })
     }
@@ -719,6 +748,7 @@ impl Document {
             Circuit {
                 version: FILE_VERSION,
                 variables: BTreeMap::new(),
+                math_programs: BTreeMap::new(),
                 parts: BTreeMap::new(),
                 nets: BTreeMap::new(),
                 layout: BTreeMap::new(),
@@ -964,6 +994,10 @@ impl Circuit {
                 Sum::read(id, &part.parameters)?;
                 continue;
             }
+            if part.kind == math_block::KIND {
+                math_block::validate_parameters(id, &part.parameters)?;
+                continue;
+            }
             if part.kind == TRANSFER_FUNCTION_KIND {
                 if !pending_expressions {
                     TransferFunction::read(id, &part.parameters)?;
@@ -1127,7 +1161,7 @@ impl Circuit {
         if let Some((id, pin)) = terminal.split_once('.')
             && let Some(part) = self.parts.get(id)
         {
-            if part.kind == "sum" || pin == "zero" {
+            if matches!(part.kind.as_str(), "sum" | math_block::KIND) || pin == "zero" {
                 if let Some((_, _, kind)) = part.pins().into_iter().find(|(name, _, _)| name == pin)
                 {
                     return Ok(kind);

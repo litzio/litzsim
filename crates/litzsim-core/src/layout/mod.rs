@@ -410,7 +410,7 @@ pub(crate) fn series_part_overlap<'a>(
     placement: crate::circuit::Placement,
     endpoints: [Point; 2],
 ) -> Option<&'a str> {
-    let inserted: Vec<_> = symbols::ink_bounds(kind, placement, None, None, false).collect();
+    let inserted: Vec<_> = symbols::ink_bounds(kind, placement, None, None, None, false).collect();
     document
         .layout_parts()
         .find(|part| {
@@ -420,6 +420,7 @@ pub(crate) fn series_part_overlap<'a>(
                 part.kind,
                 part.placement,
                 part.sum.as_ref(),
+                part.math_input_count,
                 label_text,
                 crate::circuit::zero_pin_enabled(part.parameters),
             )

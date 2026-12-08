@@ -1,4 +1,5 @@
 use super::expression::{self, Expression, Problem};
+use super::math_block;
 use super::{
     Circuit, Document, Error, Part, TRANSFER_FUNCTION_KIND, TransferFunction, part_definition,
 };
@@ -161,7 +162,9 @@ fn variable_values(source: &BTreeMap<String, Value>) -> Result<BTreeMap<&str, f6
 
 /// True only for fields that can carry an expression.
 fn has_formulas(kind: &str, parameters: &BTreeMap<String, Value>) -> bool {
-    if kind == TRANSFER_FUNCTION_KIND {
+    if kind == math_block::KIND {
+        true
+    } else if kind == TRANSFER_FUNCTION_KIND {
         parameters.contains_key(EXPRESSION)
             || COEFFICIENT_KEYS.iter().any(|key| {
                 parameters
@@ -238,7 +241,12 @@ impl Circuit {
         let mut numeric = self.clone();
         numeric.variables.clear();
         for (id, part) in &mut numeric.parts {
-            if part.kind == TRANSFER_FUNCTION_KIND {
+            if part.kind == math_block::KIND {
+                let program = math_block::compile(id, &part.parameters, &values)?;
+                numeric
+                    .math_programs
+                    .insert(id.clone(), std::sync::Arc::new(program));
+            } else if part.kind == TRANSFER_FUNCTION_KIND {
                 resolve_transfer(id, &mut part.parameters, &values)?;
             } else if let Some(definition) = part_definition(&part.kind) {
                 for &(key, _) in definition.defaults {
@@ -337,10 +345,14 @@ impl References {
         if let Some(text) = source.as_str()
             && let Ok(expression) = Expression::parse(text, allow_s)
         {
-            let names: BTreeSet<_> = expression.names().map(str::to_owned).collect();
-            if !names.is_empty() {
-                self.0.insert(path, names);
-            }
+            self.insert_names(path, expression.names());
+        }
+    }
+
+    fn insert_names<'a>(&mut self, path: String, names: impl Iterator<Item = &'a str>) {
+        let names: BTreeSet<_> = names.map(str::to_owned).collect();
+        if !names.is_empty() {
+            self.0.insert(path, names);
         }
     }
 
@@ -388,7 +400,18 @@ impl Circuit {
             references.insert(variable_path(name), value, false);
         }
         for (id, part) in &self.parts {
-            if part.kind == TRANSFER_FUNCTION_KIND {
+            if part.kind == math_block::KIND {
+                if let Some(text) = part.parameters.get(EXPRESSION).and_then(Value::as_str)
+                    && let Ok(expression) = Expression::parse(text, false)
+                {
+                    references.insert_names(
+                        parameter_path(id, EXPRESSION),
+                        expression
+                            .names()
+                            .filter(|name| !math_block::local_name(name)),
+                    );
+                }
+            } else if part.kind == TRANSFER_FUNCTION_KIND {
                 if let Some(expression) = part.parameters.get(EXPRESSION) {
                     references.insert(parameter_path(id, EXPRESSION), expression, true);
                 }

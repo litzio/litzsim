@@ -1,0 +1,224 @@
+use litzsim_core::circuit::{Document, Operation, apply, preview};
+use litzsim_core::{solver, waves::Waveform};
+use serde_json::{Value, json};
+use std::f64::consts::TAU;
+
+fn document(source: &Value) -> Document {
+    Document::from_bytes(&serde_json::to_vec(source).unwrap()).unwrap()
+}
+
+fn run(source: &Value) -> Waveform {
+    solver::simulate(&document(source), || false).unwrap()
+}
+
+fn block(count: usize, expression: &str) -> Value {
+    json!({"type":"mathFunction","parameters":{"inputCount":count,"expression":expression},
+        "record":{"output":true}})
+}
+
+fn fixture() -> Value {
+    json!({
+        "version":16, "simulation":{"timeStep_s":0.001,"stopTime_s":0.010},
+        "parts":{
+            "One":{"type":"constant","parameters":{"value":1}},
+            "MATH1":block(1, "x1")
+        },
+        "nets":{"one":["One.out","MATH1.in1"]},
+        "layout":{"One":{"x":0,"y":0},"MATH1":{"x":4,"y":0}}
+    })
+}
+
+fn column(wave: &Waveform, name: &str) -> usize {
+    wave.channels()
+        .iter()
+        .position(|channel| channel.name == name)
+        .unwrap()
+}
+
+#[test]
+fn math_matches_the_existing_signal_blocks_and_uses_time_and_variables() {
+    let mut source = fixture();
+    source["variables"] = json!({"frequency":"60Hz", "amplitude":2});
+    source["parts"]["MATH1"] = block(1, "sin(2*pi*frequency*t)*amplitude");
+    source["parts"]["MATH2"] = block(1, "sin(x)");
+    source["parts"]["MATH3"] = block(2, "x1*x2");
+    source["parts"]["Time"] =
+        json!({"type":"ramp","parameters":{"startTime_s":0,"slope_per_s":1,"finalValue":1}});
+    source["parts"]["Angle"] = json!({"type":"gain","parameters":{"gain":TAU*60.0}});
+    source["parts"]["Sin"] = json!({"type":"sin","parameters":{},"record":{"output":true}});
+    source["parts"]["Two"] = json!({"type":"constant","parameters":{"value":2}});
+    source["parts"]["Product"] =
+        json!({"type":"multiply","parameters":{},"record":{"output":true}});
+    source["parts"]["Amplitude"] =
+        json!({"type":"gain","parameters":{"gain":2},"record":{"output":true}});
+    source["nets"]["time"] = json!(["Time.out", "Angle.in"]);
+    source["nets"]["angle"] = json!(["Angle.out", "Sin.in", "MATH2.in1"]);
+    source["nets"]["sin"] = json!(["Sin.out", "Product.a", "MATH3.in1", "Amplitude.in"]);
+    source["nets"]["two"] = json!(["Two.out", "Product.b", "MATH3.in2"]);
+    let waveform = run(&source);
+    for (formula, reference) in [
+        ("MATH1_out", "Amplitude_out"),
+        ("MATH2_out", "Sin_out"),
+        ("MATH3_out", "Product_out"),
+    ] {
+        let actual = column(&waveform, formula);
+        let expected = column(&waveform, reference);
+        for row in waveform.rows() {
+            assert_eq!(row[actual], row[expected], "{formula} at {}", row[0]);
+        }
+    }
+}
+
+#[test]
+fn math_preserves_comparator_switching_and_reports_algebraic_loops() {
+    let mut source: Value = serde_json::from_str(include_str!(
+        "../../../examples/buck-analog-open-loop.litzsim"
+    ))
+    .unwrap();
+    let reference = run(&source);
+    source["parts"]["REF"] = std::mem::take(&mut source["parts"]["CMD"]);
+    source["parts"]["REF"]["record"] = json!({});
+    source["parts"]["CMD"] = block(1, "x1*1");
+    source["nets"]["formula_input"] = json!(["REF.out", "CMD.in1"]);
+    let changed = run(&source);
+    assert_eq!(changed.channels(), reference.channels());
+    assert!(changed.rows().eq(reference.rows()));
+
+    source["nets"]
+        .as_object_mut()
+        .unwrap()
+        .remove("formula_input");
+    let pins = source["nets"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+        .filter_map(Value::as_array_mut)
+        .find(|pins| pins.contains(&json!("CMD.out")))
+        .unwrap();
+    pins.push(json!("CMD.in1"));
+    let error = solver::simulate(&document(&source), || false).unwrap_err();
+    assert!(error.message.contains("Algebraic loop"), "{error:?}");
+}
+
+#[test]
+fn changing_the_input_count_preserves_connected_pins() {
+    let blank = Document::new();
+    let placed = apply(
+        &blank,
+        &blank.revision(),
+        &[Operation::Add {
+            kind: "mathFunction".into(),
+            grid: None,
+        }],
+    )
+    .unwrap()
+    .document;
+    let reloaded = Document::from_bytes(&placed.to_bytes()).unwrap();
+    assert_eq!(placed.revision(), reloaded.revision());
+
+    let doc = document(&fixture());
+    let count = |value| Operation::SetParameter {
+        id: "MATH1".into(),
+        key: "inputCount".into(),
+        value: json!(value),
+    };
+    let grown = apply(&doc, &doc.revision(), &[count(2)]).unwrap().document;
+    let layout = serde_json::to_value(litzsim_core::layout::layout(&grown).unwrap()).unwrap();
+    assert!(layout["pins"]["MATH1.in2"].is_object());
+    let mut source: Value = serde_json::from_slice(&grown.to_bytes()).unwrap();
+    source["nets"]["one"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("MATH1.in2"));
+    let connected = document(&source);
+    let error = apply(&connected, &connected.revision(), &[count(1)]).unwrap_err();
+    assert!(error.message.contains("Disconnect MATH1.in2"), "{error:?}");
+    let error = preview(&doc, &doc.revision(), &[count(11)]).unwrap_err();
+    assert_eq!(
+        error.path.as_deref(),
+        Some("/parts/MATH1/parameters/inputCount")
+    );
+}
+
+#[test]
+fn edits_validate_names_and_arity_without_running_the_formula() {
+    let mut source = fixture();
+    source["variables"] = json!({"gain": 2});
+    let doc = document(&source);
+    for (expression, reason, message) in [
+        ("sin(", "syntax", "Expected"),
+        ("hypot()", "syntax", "argument"),
+        ("T+1", "undefined", "lowercase t"),
+        ("x2", "undefined", "x2"),
+        ("missing", "undefined", "missing"),
+        ("x1\nx1", "syntax", "single-line"),
+    ] {
+        let op = Operation::SetParameter {
+            id: "MATH1".into(),
+            key: "expression".into(),
+            value: json!(expression),
+        };
+        let error = preview(&doc, &doc.revision(), &[op]).unwrap_err();
+        assert_eq!(error.reason, Some(reason), "{error:?}");
+        assert_eq!(
+            error.path.as_deref(),
+            Some("/parts/MATH1/parameters/expression")
+        );
+        assert!(error.message.contains(message), "{error:?}");
+    }
+    for name in ["x", "x1", "t"] {
+        let ops = [
+            Operation::SetVariable {
+                name: name.into(),
+                value: json!(2),
+            },
+            Operation::SetParameter {
+                id: "MATH1".into(),
+                key: "expression".into(),
+                value: json!(name),
+            },
+        ];
+        let error = preview(&doc, &doc.revision(), &ops).unwrap_err();
+        assert_eq!(error.reason, Some("syntax"));
+        assert!(error.message.contains("Ambiguous"), "{error:?}");
+    }
+    let updated = apply(
+        &doc,
+        &doc.revision(),
+        &[Operation::SetParameter {
+            id: "MATH1".into(),
+            key: "expression".into(),
+            value: json!("gain/(t-0.002)"),
+        }],
+    )
+    .unwrap()
+    .document;
+    assert_eq!(
+        updated.evaluated_parameters().variables["gain"].uses,
+        ["/parts/MATH1/parameters/expression"]
+    );
+    let error = solver::simulate(&updated, || false).unwrap_err();
+    assert_eq!(error.target_id.as_deref(), Some("MATH1"));
+    assert_eq!(error.reason, Some("nonFinite"));
+    assert!(
+        error.message.contains("0.002 s") && error.message.contains("Division by zero"),
+        "{error:?}"
+    );
+    let error = solver::simulate_exact(&updated, false, |_| false).unwrap_err();
+    assert_eq!(error.target_id.as_deref(), Some("MATH1"));
+    assert!(
+        error.message.contains("default (finite) kernel"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_discontinuous_formula_changes_at_the_grid_without_its_own_event() {
+    let mut source = fixture();
+    source["parts"]["MATH1"] = block(1, "sign(t-0.0015)");
+    let waveform = run(&source);
+    let output = column(&waveform, "MATH1_out");
+    assert!(waveform.rows().all(|row| row[0] != 0.0015));
+    let first_high = waveform.rows().find(|row| row[output] > 0.0).unwrap();
+    assert_eq!(first_high[0], 0.002);
+}
