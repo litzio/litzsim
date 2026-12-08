@@ -1,9 +1,11 @@
+mod arrange;
 mod quality;
 mod routing;
 mod symbols;
 
 use crate::circuit::{ClockChoices, Document, Error, LabelWarning, RecordQuantity};
 use crate::solver::{InheritedClock, inherited_clocks};
+pub use arrange::arrange_controls;
 pub use quality::{LabelCandidate, LayoutQuality};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
