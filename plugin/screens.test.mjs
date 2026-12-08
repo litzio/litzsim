@@ -9,9 +9,10 @@ import { TRACE_COLORS, addPlotSignal, defaultRun, keepSignals, keepView } from "
 import {
   FILE_ACTIONS, HELLO_SIGNAL, PROGRESS_EXPIRES_MS, RESULT_KEY, WAVEFORM_SCREEN, WAVE_VIEW_KEY, circuitSignal, coreCall, fileName,
   fileOpenRequest, postSignal, progressAfterResult, publishResult, readSignal, resultPointer, resultSession, resultPublisher, resultStatus,
-  runSignal, sameFile, sameResult, waveViewSession, waveViewSettings,
+  receiveRunProgress, runSignal, sameFile, sameResult, waveViewSession, waveViewSettings,
 } from "./rules.js";
 import { apply, call, memoryStorage, root, send } from "./fixtures.mjs";
+import { observeRun, runDisplay } from "./run-progress.js";
 
 function screenChannels() {
   const screens = new Set();
@@ -106,6 +107,62 @@ test("screens: a finished run reaches the open waveform screen and a later run r
     assert.deepEqual(resultStatus({ run: shown, circuitRevision: waveform.revisions.get(file), progress: null, now: 0 }), []);
     // The older run can still be picked from the history and is marked as older than the circuit.
     assert.equal(resultStatus({ run: previous, circuitRevision: edited.revision, progress: null, now: 0 })[0].tone, "warning");
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test("screens: a rejected start replaces the completion announcement and keeps the previous waveform", async () => {
+  const folder = mkdtempSync(path.join(tmpdir(), "litzsim-rejected-start-"));
+  try {
+    const file = path.join(folder, "rc.litzsim");
+    copyFileSync(`${root}examples/rc.litzsim`, file);
+    const opened = await call("inspect", { file });
+    const grounded = await apply(opened, [
+      { op: "add", type: "voltageProbe", grid: [8, 5] },
+      { op: "connect", a: "VP1.p", b: "R1.n" },
+    ]);
+    const open = screenChannels();
+    const storage = memoryStorage();
+    const publisher = resultPublisher({ storage, channel: open() });
+    let progress = null;
+    let completionSignal;
+    const waveform = resultSession(storage, pointer => { progress = progressAfterResult(progress, pointer); });
+    open().subscribe(message => {
+      const signal = readSignal(message);
+      if (signal.type === "result") waveform.receive(signal);
+      if (signal.type === "progress") {
+        progress = receiveRunProgress(progress, signal, Date.now());
+        if (signal.state === "completed") completionSignal = signal;
+      }
+    });
+
+    const requestedAt = Date.now();
+    const attempt = { id: "first", at: requestedAt };
+    const start = { file, document: grounded.document, expectedRevision: grounded.revision };
+    const receipt = await call("start", start);
+    const accepted = observeRun(null, { ...receipt, attempt }, Date.now(), requestedAt);
+    await publisher.report(file, accepted);
+    const completed = observeRun(accepted, await finished(file, receipt.runId), Date.now());
+    await publisher.report(file, completed);
+    assert.equal(progress.state, "completed");
+    assert.deepEqual(progress.attempt, attempt);
+    const previousResult = waveform.result;
+    assert.equal(previousResult.runId, receipt.runId);
+
+    const floating = await apply(grounded, [{ op: "delete", id: "GND" }]);
+    const refusal = await send("start", { ...start, document: floating.document, expectedRevision: floating.revision });
+    assert.equal(refusal.ok, false);
+    assert.equal(refusal.error.code, "invalidCircuit");
+    assert.equal(refusal.runId, undefined);
+    const nextAt = Date.now();
+    const rejected = observeRun(null, { state: "failed", attempt: { id: "second", at: nextAt } }, nextAt + 3, nextAt);
+    await publisher.report(file, rejected);
+    assert.equal(progress.runId, undefined);
+    assert.equal(runDisplay(progress, nextAt + 3).finish, "실행 실패 · 3 ms");
+    assert.deepEqual(waveform.result, previousResult);
+    assert.deepEqual(storage.kept.get(RESULT_KEY), previousResult);
+    assert.equal(receiveRunProgress(progress, completionSignal, nextAt + 4), progress, "late completion must not replace the failed attempt");
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }

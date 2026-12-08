@@ -7,8 +7,10 @@ import {
 } from "./plot.js";
 import {
   HELLO_SIGNAL, PROGRESS_EXPIRES_MS, errorNotice, failureText, fileKey, fileName, integrationStepText, postSignal, progressAfterResult, readSignal,
-  resultSession, resultStatus, waveViewSession,
+  receiveRunProgress, resultSession, resultStatus, waveViewSession,
 } from "./rules.js";
+import { activeRun, observeRun, RUN_POLL_MS } from "./run-progress.js";
+import { RunStatus, RunTime, useRunDisplay } from "./run-progress.jsx";
 
 // PSIM-style waveform window, a Litzio screen of its own beside the circuit screen or
 // in another window. It shows the last result: the circuit screen signals a completed
@@ -482,7 +484,8 @@ function WaveformWindow({ ui, adapter }) {
   const [restored, setRestored] = useState(false);
   const [revisions, setRevisions] = useState({});
   const [progress, setProgress] = useState(null);
-  const [, setClock] = useState(0);
+  const display = useRunDisplay(progress);
+  const receiveResult = useRef(null);
   const [reload, setReload] = useState(0);
   // Results taken so far: one opened again is read again (see `resultSession`).
   const [opens, setOpens] = useState(0);
@@ -549,6 +552,7 @@ function WaveformWindow({ ui, adapter }) {
       setOpens(count);
       setProgress(current => progressAfterResult(current, pointer, opened));
     });
+    receiveResult.current = session.receive;
     function onSignal(message) {
       const signal = readSignal(message);
       if (!open || !signal) return;
@@ -557,7 +561,8 @@ function WaveformWindow({ ui, adapter }) {
       } else if (signal.type === "circuit") {
         setRevisions(known => ({ ...known, [fileKey(signal.file)]: signal.revision }));
       } else if (signal.type === "progress") {
-        setProgress({ ...signal, at: Date.now() });
+        const at = Date.now();
+        setProgress(current => receiveRunProgress(current, signal, at));
       }
     }
     const restored = session.restore();
@@ -571,6 +576,7 @@ function WaveformWindow({ ui, adapter }) {
     });
     return () => {
       open = false;
+      receiveResult.current = null;
       try { unsubscribe?.(); } catch { /* the Host already dropped the subscription */ }
     };
   }, []);
@@ -641,11 +647,23 @@ function WaveformWindow({ ui, adapter }) {
     viewSaved.current = true;
   }, [selectedGraphs, timeStep, showEachTimeAxis, cursorsOn]);
 
-  // A progress report that stops coming (its circuit screen closed) expires.
+  // When its circuit tab stops relaying, a known run can still be read from the core.
   useEffect(() => {
-    if (!progress) return undefined;
-    const timer = setTimeout(() => setClock(tick => tick + 1), PROGRESS_EXPIRES_MS + 50);
-    return () => clearTimeout(timer);
+    if (!activeRun(progress) || !progress.runId) return undefined;
+    let current = true;
+    const timer = setTimeout(async () => {
+      try {
+        const status = await adapter.call("status", { file: progress.file, runId: progress.runId });
+        if (!current) return;
+        const at = Date.now();
+        const observed = observeRun(progress.timing ? progress : null, status, at);
+        setProgress(latest => latest === progress ? { ...observed, file: progress.file, at, polled: true } : latest);
+        if (status.state === "completed") receiveResult.current?.({ type: "result", file: progress.file, runId: progress.runId, at });
+      } catch {
+        if (current) setProgress(latest => latest === progress ? null : latest);
+      }
+    }, progress.polled ? RUN_POLL_MS : PROGRESS_EXPIRES_MS);
+    return () => { current = false; clearTimeout(timer); };
   }, [progress]);
 
   // The saved circuit's revision until a circuit screen tells its working revision.
@@ -1081,12 +1099,18 @@ function WaveformWindow({ ui, adapter }) {
 
   const circuitButton = <ui.Button title="LitzSim 회로 화면을 엽니다." data-open-circuit="" onClick={openCircuit}>회로</ui.Button>;
   const shownName = source ? fileName(source.waveFile ?? source.file) : result ? fileName(result.waveFile ?? result.file) : undefined;
-  const status = resultStatus({ run, circuitRevision, progress, now: Date.now() });
+  const status = resultStatus({ run, circuitRevision, progress: null, now: Date.now() });
   const frame = content => <ui.ScreenLayout fillHeight details={shownName} actions={circuitButton}
-    status={status.length > 0 && <span style={styles.tools} data-result-status="">
+    status={<span style={styles.tools} data-result-status="">
+      <RunStatus ui={ui} run={progress} display={display} waveform />
       {status.map(item => <ui.Status key={item.label} tone={item.tone} label={item.label} />)}</span>}>
     <ui.Notifications items={error ? [error] : []} />
-    <section ref={rootRef} aria-label="LitzSim 파형 창" style={styles.body} data-result={resultKey ?? undefined}>{content}</section>
+    <section ref={rootRef} aria-label="LitzSim 파형 창" style={styles.body} data-result={resultKey ?? undefined}>
+      {content}
+      {(!runs || !run) && display.active && display.visible && <footer style={{ ...styles.status, marginTop: "auto" }}>
+        <RunTime run={progress} display={display} />
+      </footer>}
+    </section>
   </ui.ScreenLayout>;
 
   if (!runs || !run) {
@@ -1178,6 +1202,7 @@ function WaveformWindow({ ui, adapter }) {
       {appliedStep && <span style={{ flexBasis: "100%", overflowWrap: "anywhere" }}>{appliedStep}</span>}
       <span>휠 시간축 확대·축소(모든 그래프) · Shift+휠 그 그래프 세로축 · 끌기 이동 · 더블클릭 전체 보기 · 커서 선은 끌어서 옮김</span>
       <span>{`${run.channels.length}개 신호 · 원본 ${run.rows.toLocaleString("ko-KR")}행`}</span>
+      <RunTime run={progress} display={display} />
     </footer>
   </>);
 }

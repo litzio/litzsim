@@ -63,6 +63,8 @@ fn package_plugin() -> Result<(), Box<dyn Error>> {
         "host.mjs",
         "screen.jsx",
         "editor.jsx",
+        "run-progress.js",
+        "run-progress.jsx",
         "properties.jsx",
         "field-commit.jsx",
         "field-edits.js",
