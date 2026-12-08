@@ -107,3 +107,75 @@ fn default_kernel_uses_backward_euler_for_every_rc_step() {
         assert!((row[1] - voltage).abs() < 1e-11);
     }
 }
+
+#[test]
+fn boost_dcm_damps_across_observation_samples() {
+    use serde_json::{Value, json};
+
+    let mut input: Value =
+        serde_json::from_str(include_str!("../../../examples/boost-dcm.litzsim")).unwrap();
+    input["simulation"] = json!({"timeStep_s": 90. * 1e-9, "stopTime_s": 0.002});
+    input["parts"]["VSW"] = json!({"type": "voltmeter", "parameters": {}});
+    input["nets"]["sw"]
+        .as_array_mut()
+        .unwrap()
+        .push("VSW.p".into());
+    input["nets"]["ground"]
+        .as_array_mut()
+        .unwrap()
+        .push("VSW.n".into());
+
+    let blocked_ripple = |input: &Value| -> f64 {
+        let document = Document::from_bytes(&serde_json::to_vec(input).unwrap()).unwrap();
+        let wave = simulate(&document, || false).unwrap();
+        let column = wave
+            .channels()
+            .iter()
+            .position(|c| c.name == "VSW_V")
+            .unwrap();
+        let output = wave
+            .channels()
+            .iter()
+            .position(|c| c.name == "VC_V")
+            .unwrap();
+        let gate = wave
+            .channels()
+            .iter()
+            .position(|c| c.name == "PWM_out")
+            .unwrap();
+        // The new step history can shift the turn-off into this window.
+        // Compare the blocking tail, where the diode is reverse biased.
+        let blocked = wave.rows().filter(|row| {
+            (685e-6..690e-6).contains(&row[0])
+                && row[gate] == 0.
+                && (0. ..row[output] - 1.).contains(&row[column])
+        });
+        let (min, max, count) = blocked.fold(
+            (f64::INFINITY, f64::NEG_INFINITY, 0),
+            |(min, max, count), row| (min.min(row[column]), max.max(row[column]), count + 1),
+        );
+        assert!(count >= 50);
+        max - min
+    };
+    let without = blocked_ripple(&input);
+    input["parts"]["VS_RO"] = json!({"type": "voltageSensor", "parameters": {"gain": 1}});
+    input["parts"]["S_RO"] = json!({
+        "type": "sampler",
+        "parameters": {"soc": {"mode": "fixed", "frequency_Hz": 1e6, "phase": 0}},
+        "record": {"output": true},
+    });
+    input["nets"]["output"]
+        .as_array_mut()
+        .unwrap()
+        .push("VS_RO.p".into());
+    input["nets"]["ground"]
+        .as_array_mut()
+        .unwrap()
+        .push("VS_RO.n".into());
+    input["nets"]["ro"] = json!(["VS_RO.out", "S_RO.in"]);
+    let with = blocked_ripple(&input);
+    assert!(
+        with.max(without) < 1e-3 && (with - without).abs() < 1e-4,
+        "blocked ripple with sampler: {with} Vpp, without: {without} Vpp",
+    );
+}

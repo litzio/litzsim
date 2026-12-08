@@ -118,15 +118,6 @@ fn floating_references(devices: &[Device], size: usize) -> Vec<usize> {
         .collect()
 }
 
-/// Two BE stages after an accepted switch transition.
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
-enum Damping {
-    #[default]
-    Inactive,
-    Start,
-    Finish,
-}
-
 fn margin(d: &Device, x: &[f64]) -> Option<f64> {
     let sign = switch_sign(d)?;
     Some(if d.conducting {
@@ -482,8 +473,8 @@ pub(super) fn simulate(
     let mut differences = vec![0.; trial.as_ref().map_or(0, |c| c.comparator_outputs().len())];
     let mut boundary = true;
     let mut natural: Option<usize> = None;
-    let mut damping = Damping::Inactive;
-    let mut damping_end = 0.;
+    let mut damping_until = 0.;
+    let mut merge_grid = false;
     loop {
         if should_stop(time) {
             return Err(Error::new("simulationCanceled", "Simulation canceled"));
@@ -597,7 +588,7 @@ pub(super) fn simulate(
                         .iter()
                         .any(|d| matches!(d.kind, Kind::Nmos(_)) && d.driven))
             {
-                damping = Damping::Start;
+                damping_until = time + step;
             }
         }
         if time == 0. || left_recorded && (switching || natural.is_some() || control_changed) {
@@ -623,7 +614,8 @@ pub(super) fn simulate(
                     .as_ref()
                     .map_or(f64::INFINITY, |c| c.next_event(time, false)),
             );
-        let boundary_end = grid.min(stop);
+        let following = grid_time(tick + 1);
+        let boundary_end = if merge_grid { following } else { grid }.min(stop);
         let mut end = if same_clock_time(boundary_end, reserved) {
             boundary_end
         } else {
@@ -632,28 +624,31 @@ pub(super) fn simulate(
         if same_clock_time(end, stop) {
             end = stop;
         }
-        if damping == Damping::Start {
-            // The tiny remainder before a grid tick cannot damp the stiff
-            // blocking mode. Take two ordinary BE half steps across that
-            // tick when it has no scheduled command or control evaluation.
-            let following = grid_time(tick + 1);
-            if can_merge
-                && natural.is_some()
-                && end == grid
-                && grid - time < step * 0.5
-                && following <= reserved
-                && following <= stop
-            {
-                end = following;
-            }
-            damping_end = end;
-        } else if damping == Damping::Finish {
-            end = damping_end;
+        // Preserve the display sample policy for a grid tick immediately
+        // after a natural edge when nothing needs to evaluate at that tick.
+        if can_merge
+            && damp
+            && natural.is_some()
+            && end == grid
+            && grid - time < step * 0.5
+            && following <= reserved
+            && following <= stop
+        {
+            merge_grid = true;
+            end = following;
         }
-        let (target, method) = match damping {
-            Damping::Start => (time.midpoint(end), IntegrationMethod::BackwardEuler),
-            Damping::Finish => (end, IntegrationMethod::BackwardEuler),
-            Damping::Inactive => (end, base_method),
+        let (target, method) = if time < damping_until && !same_clock_time(time, damping_until) {
+            // Keep damping for one integration step of elapsed time, even if
+            // grid or control boundaries split it into smaller intervals.
+            let limit = damping_until.min(time + step * 0.5);
+            let target = if same_clock_time(limit, end) {
+                end
+            } else {
+                end.min(limit)
+            };
+            (target, IntegrationMethod::BackwardEuler)
+        } else {
+            (end, base_method)
         };
         if target <= time {
             return Err(Error::new(
@@ -684,8 +679,6 @@ pub(super) fn simulate(
             )?;
         }
         natural = crossing.filter(|(root, _)| *root == at).map(|(_, i)| i);
-        let midpoint =
-            damping == Damping::Start && natural.is_none() && crossings.is_empty() && at == target;
         if at != prior_endpoint
             || !crossings.is_empty()
                 && control
@@ -695,28 +688,30 @@ pub(super) fn simulate(
             rows.solve(&devices, Sample::step(at, time), method)?;
         }
         update_history(&mut devices, &rows.x, at - time, method);
-        if !midpoint && at > grid && !same_clock_time(at, grid) {
-            // Use the damped endpoint as the output value on the one crossed
-            // grid tick. It is a scope sample only, never control/storage input.
-            if record(tick, grid) {
-                push_row(
-                    &mut wave,
-                    &devices,
-                    &probes,
-                    control.as_ref(),
-                    grid,
-                    &rows.x,
-                )?;
+        if merge_grid
+            && (at == end
+                || same_clock_time(at, damping_until)
+                || natural.is_some()
+                || !crossings.is_empty())
+        {
+            merge_grid = false;
+            if at > grid && !same_clock_time(at, grid) {
+                // This display-only value never feeds the control or history.
+                if record(tick, grid) {
+                    push_row(
+                        &mut wave,
+                        &devices,
+                        &probes,
+                        control.as_ref(),
+                        grid,
+                        &rows.x,
+                    )?;
+                }
+                tick += 1;
             }
-            tick += 1;
         }
         time = at;
-        boundary = !crossings.is_empty() || !midpoint && (at == end || same_clock_time(at, grid));
-        damping = if midpoint {
-            Damping::Finish
-        } else {
-            Damping::Inactive
-        };
+        boundary = !crossings.is_empty() || at == end || same_clock_time(at, grid);
     }
     Ok((wave, source_paths(&devices, step), integration))
 }
