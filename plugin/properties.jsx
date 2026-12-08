@@ -5,11 +5,13 @@ import {
 } from "./parts.js";
 import {
   PANEL_SHORTCUTS, arrayText, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming,
-  RECORDING_QUANTITIES, expressionProblem, inheritedClockText, initialClock, samplingPositions, sourcePreviewRequest,
+  expressionProblem, inheritedClockText, initialClock, samplingPositions, sourcePreviewRequest,
 } from "./rules.js";
 import { SourcePreview, useEditPreview } from "./source-preview.jsx";
 import { TransferFunctionPanel } from "./transfer-function-panel.jsx";
 import { COEFFICIENT_KEYS } from "./transfer-function.js";
+import { VariableForm } from "./variable-table.jsx";
+import { RecordedSignals } from "./measurement-view.jsx";
 
 export const propertyStyles = {
   group: { display: "flex", flexDirection: "column", gap: "var(--space-1)" },
@@ -237,105 +239,6 @@ function ArrayField({ ui, id, name, value, disabled, commit }) {
     {problem && <span role="alert" style={{ color: "var(--id-color-danger)", fontSize: "var(--font-size-xs)" }}>{problem}</span>}
     {notice && <span role="status" style={{ color: "var(--id-color-text-muted)", fontSize: "var(--font-size-xs)" }}>{notice}</span>}
   </label>;
-}
-
-function VariableUses({ ui, paths, selectPart }) {
-  if (!paths.length) return <span style={formulaMuted}>사용처 없음</span>;
-  return <ul aria-label="직접 사용처" style={{ ...formulaMuted, margin: 0, paddingInlineStart: "1.25em" }}>
-    {paths.map(path => {
-      const [, section, target] = path.split("/");
-      const id = target?.replaceAll("~1", "/").replaceAll("~0", "~");
-      return <li key={path}>{section === "parts" ? <ui.Button type="button" size="sm" variant="ghost"
-        style={{ maxWidth: "100%", whiteSpace: "normal", textAlign: "start", overflowWrap: "anywhere", height: "auto" }}
-        onClick={() => selectPart(id)}>{path}</ui.Button> : path}</li>;
-    })}
-  </ul>;
-}
-
-function VariableForm({ ui, context, busy, variable, name, variables, commit, selectPart }) {
-  const adding = !variable;
-  const source = adding ? "" : String(variable.source);
-  const [newName, setNewName] = React.useState("");
-  const [draft, setDraft] = React.useState(source);
-  const [failure, setFailure] = React.useState(null);
-  React.useLayoutEffect(() => { setDraft(source); setFailure(null); }, [source, variable?.source]);
-  const target = name ?? newName.trim();
-  const duplicate = adding && Object.hasOwn(variables, target);
-  const changed = adding || draft !== source;
-  const ops = changed && target && draft.trim() && !duplicate
-    ? [{ op: "setVariable", name: target, value: scalarInput(draft) }] : null;
-  const preview = useEditPreview(context, ops);
-  const problem = failure ?? preview?.error;
-  const value = preview?.response?.variables[target]?.value ?? variable?.value;
-  async function apply(operations) {
-    const result = await commit(operations);
-    setFailure(result?.problem ?? null);
-    if (result && !result.problem && adding) {
-      setNewName("");
-      setDraft("");
-    }
-  }
-  return <form style={styles.group} aria-label={name ?? "변수 추가"} onSubmit={event => {
-    event.preventDefault();
-    if (!busy && ops) apply(ops);
-  }}>
-    {adding ? <label style={styles.field}>
-      <span>변수 이름</span>
-      <ui.Input value={newName} disabled={busy} data-circuit-draft={!!newName || undefined}
-        onChange={event => { setNewName(event.target.value); setFailure(null); }} />
-    </label> : <strong style={{ overflowWrap: "anywhere" }}>{name}</strong>}
-    <label style={styles.field}>
-      <span>수식 또는 값</span>
-      <ui.Input value={draft} disabled={busy} data-circuit-draft={draft !== source || undefined} aria-invalid={!!problem}
-        onChange={event => { setDraft(event.target.value); setFailure(null); }} />
-    </label>
-    {Number.isFinite(value) && <span style={formulaMuted}>
-      {preview?.response || !changed ? "계산 결과" : "현재 계산 결과"} {formatSI(value)}</span>}
-    {duplicate && <FormulaProblem message="이미 정의된 변수 이름입니다." />}
-    {problem && <FormulaProblem message={expressionProblem(problem)} />}
-    {!adding && <VariableUses ui={ui} paths={problem?.uses ?? variable.uses} selectPart={selectPart} />}
-    <div style={styles.fact}>
-      <ui.Button type="submit" size="sm" disabled={busy || !ops}>{adding ? "변수 추가" : "변경 적용"}</ui.Button>
-      {!adding && <ui.Button type="button" size="sm" variant="ghost" disabled={busy}
-        onClick={() => apply([{ op: "removeVariable", name }])}>삭제</ui.Button>}
-    </div>
-  </form>;
-}
-
-function RecordedSignals({ ui, recordings, busy, jumpToPart, stopRecording, setHover }) {
-  React.useLayoutEffect(() => () => setHover(null), [setHover]);
-  const { configurable, meters } = recordings;
-  const onHover = id => ({
-    onMouseEnter: () => setHover(id),
-    onMouseLeave: () => setHover(null),
-  });
-  const listStyle = { ...styles.group, margin: 0, padding: 0, listStyle: "none" };
-  return <section aria-label="기록 중인 신호" style={styles.group}>
-    <h4 style={{ margin: 0 }} {...onHover(true)}>기록 중인 신호</h4>
-    {configurable.length > 0 && <ul aria-label="소자 기록" style={listStyle}>
-      {configurable.map(({ id, quantities }) => <li key={id} style={styles.fact} {...onHover(id)}>
-        <ui.Button size="sm" variant="ghost" style={{ alignSelf: "start", maxWidth: "100%", overflowWrap: "anywhere", whiteSpace: "normal" }}
-          onClick={() => jumpToPart(id, { focusCanvas: true })}>{id} · {quantities.map(quantity => RECORDING_QUANTITIES[quantity].label).join("·")}</ui.Button>
-        <div style={{ display: "flex", flexWrap: "wrap", gap: "var(--space-1)" }}>
-          {quantities.map(quantity => <ui.Button key={quantity} size="sm" variant="ghost" disabled={busy}
-            aria-label={`${id} ${RECORDING_LABELS[quantity]} 해제`}
-            onClick={() => stopRecording(id, quantity)}>{RECORDING_QUANTITIES[quantity].label} 해제</ui.Button>)}
-        </div>
-      </li>)}
-    </ul>}
-    {meters.length > 0 && <>
-      <div style={{ ...styles.groupTitle, color: "var(--id-color-text-muted)" }}>항상 기록되는 계측기</div>
-      <ul aria-label="항상 기록되는 계측기" style={listStyle}>
-        {meters.map(({ id, type }) => <li key={id} {...onHover(id)}>
-          <ui.Button size="sm" variant="ghost" style={{ maxWidth: "100%", overflowWrap: "anywhere", whiteSpace: "normal" }}
-            onClick={() => jumpToPart(id, { focusCanvas: true })}>{id} · {partLabel(type)}</ui.Button>
-        </li>)}
-      </ul>
-    </>}
-    {!configurable.length && !meters.length && <span style={{ fontSize: "var(--font-size-sm)", color: "var(--id-color-text-muted)" }}>
-      기록 중인 신호가 없습니다.
-    </span>}
-  </section>;
 }
 
 export function Properties({ ui, sheet, selectedId, busy, selectPart, jumpToPart, edit, rename, editLabelText, editSumParameter, editArrayParameter, editDraft, adapter, onHide, recordingProps }) {
