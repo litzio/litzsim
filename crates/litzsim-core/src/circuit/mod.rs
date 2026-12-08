@@ -35,8 +35,8 @@ use std::{borrow::Cow, collections::BTreeMap};
 use std::{fmt, sync::Arc};
 
 pub(crate) use library::{
-    DIGITAL_PWM_KIND, NOT_KIND, PHASE_SHIFT_GATES, PHASE_SHIFT_PWM_KIND, TRANSFER_FUNCTION_KIND,
-    TRANSFORMER_KIND, TRANSFORMER_PINS, TURNS_RATIO,
+    DIGITAL_PWM_KIND, NOT_KIND, PHASE_SHIFT_GATES, PHASE_SHIFT_PWM_KIND, SIGNAL_CURRENT_KIND,
+    SIGNAL_VOLTAGE_KIND, TRANSFER_FUNCTION_KIND, TRANSFORMER_KIND, TRANSFORMER_PINS, TURNS_RATIO,
 };
 
 fn numeric_parameter(id: &str, key: &str, value: &Value) -> Result<f64, Error> {
@@ -260,6 +260,12 @@ impl Part {
             self.parameters
                 .entry("phase_deg".into())
                 .or_insert(0.0.into());
+        }
+        if matches!(
+            self.kind.as_str(),
+            SIGNAL_VOLTAGE_KIND | SIGNAL_CURRENT_KIND
+        ) {
+            self.parameters.entry("gain".into()).or_insert(1.0.into());
         }
         let numbers = self.parameters.values_mut().flat_map(|value| match value {
             Value::Array(items) => items.iter_mut().collect(),
@@ -1003,6 +1009,11 @@ impl Circuit {
             ) {
                 if Some(*key) != optional
                     && *key != "phase_deg"
+                    && !(*key == "gain"
+                        && matches!(
+                            part.kind.as_str(),
+                            SIGNAL_VOLTAGE_KIND | SIGNAL_CURRENT_KIND
+                        ))
                     && !part.parameters.contains_key(*key)
                 {
                     return Err(Error::invalid(id, format!("missing parameter: {key}")));

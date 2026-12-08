@@ -5,6 +5,8 @@ export const CATEGORIES = [
     id: "sources", label: "전원", parts: [
       { type: "dc", label: "직류 전압원", key: "V" },
       { type: "sine", label: "사인 전압원", key: "S" },
+      { type: "signalVoltage", label: "신호 입력 전압원" },
+      { type: "signalCurrent", label: "신호 입력 전류원" },
       { type: "ground", label: "접지", key: "G" },
     ],
   },

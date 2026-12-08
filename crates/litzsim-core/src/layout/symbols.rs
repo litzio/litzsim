@@ -367,6 +367,29 @@ fn strokes(kind: &str, zero: bool) -> Vec<Stroke> {
             line(&[[0, 12], [0, 32]]),
             line(&[[-4, 24], [0, 30], [4, 24]]),
         ],
+        "signalVoltage" | "signalCurrent" => {
+            let mut strokes = vec![
+                line(&[[0, -20], [20, 0], [0, 20], [-20, 0], [0, -20]]),
+                line(&[[0, -32], [0, -20]]),
+                line(&[[0, 20], [0, 32]]),
+                line(&[[-32, 0], [-20, 0]]),
+            ];
+            if kind == "signalVoltage" {
+                strokes.extend([
+                    line(&[[-4, -7], [4, -7]]),
+                    line(&[[0, -11], [0, -3]]),
+                    line(&[[-4, 7], [4, 7]]),
+                ]);
+            } else {
+                strokes.extend([
+                    line(&[[0, -10], [0, 10]]),
+                    Stroke::FilledTriangle {
+                        points: [[-5, 3], [5, 3], [0, 11]],
+                    },
+                ]);
+            }
+            strokes
+        }
         "voltmeter" | "sine" => {
             let mut strokes = vec![
                 Stroke::Circle {
