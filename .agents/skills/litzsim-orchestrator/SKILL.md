@@ -127,16 +127,17 @@ description: Orchestrate several LitzSim GitHub issues end to end by planning wa
 
 ## 6. 병합
 
-CI가 없으므로 오케스트레이터가 **사전 확인 → 전체 검증 → 병합** 순으로 한 PR씩 처리한다.
+CI가 없으므로 오케스트레이터가 **사전 확인 → 검증 → 병합** 순으로 한 PR씩 처리한다.
 
 ```bash
 node <skill>/scripts/pr-gate.mjs --pr <N>            # 사전 확인
-node <skill>/scripts/pr-verify.mjs --pr <N>          # 전체 빌드·시험
+node <skill>/scripts/pr-verify.mjs --pr <N>          # 병합 결과 검증
 node <skill>/scripts/pr-gate.mjs --pr <N> --merge --note-file <note.md> --ai-agent "<도구>" --ai-model "<provider>/<model>"
 ```
 
-- 약 7분 걸리는 `pr-verify`에 앞서 `pr-gate`로 열린 main 대상 PR인지 확인하고 충돌·Draft·미해결 스레드·커밋 trailer 등을 점검해 불필요한 재빌드를 막는다.
+- `pr-verify`에 앞서 `pr-gate`로 열린 main 대상 PR인지 확인하고 충돌·Draft·미해결 스레드·커밋 trailer 등을 점검한다.
 - `pr-verify`는 임시 worktree에서 현재 `origin/main`과 PR head를 합친 결과를 검증한다. `Cargo.toml`이 있으면 cargo Release 빌드와 전체 시험을 마친 뒤 `plugin/*.test.mjs`가 있으면 실행한다. 성공 시 마지막 `로컬 검증:` 줄을 기록 파일에 그대로 옮긴다.
+- 현재 `origin/main`과 병합 결과 사이에서 바뀐 경로가 모두 `docs/` 안이거나 `.md`로 끝나면(삭제 경로와 이름 변경 전후 경로 포함) `pr-verify`는 빌드·시험을 생략하고 `문서만 변경(N개), 빌드·시험 생략`을 기록한다.
 - Paseo에서는 해당 PR 작업자의 컨텍스트 사용량이 절반 미만이면 [병합 검증 대행](references/worker-prompt.md#후속-지시-예)을 `notifyOnFinish: true`로 우선 맡긴다. 별도 Paseo 터미널이나 대기 타이머는 터미널이 남거나 완료 알림이 막힐 수 있어 사용하지 않는다. 직접 실행할 때는 완료까지 확인한다.
 - 기록 파일의 첫 줄은 `독립 리뷰: APPROVE <head>` 또는 `독립 리뷰: 생략 — <5절 기준에 비춘 사유>`다. 다음 줄에 `작업자: <모델> <추론 강도> / 리뷰어: <모델> <추론 강도 또는 없음>`, 이어서 `로컬 검증:` 줄, 오케스트레이터가 확인한 것을 쓴다.
 - `--merge`는 사전 조건과 리뷰 판정, 현재 PR head와 `origin/main`의 검증 기록을 확인한 뒤 기록을 PR 댓글로 남기고 head를 고정해 병합한다. merge 커밋에는 PR 제목과 오케스트레이터의 `AI-Agent`·`AI-Model` trailer를 넣으며, 병합 뒤 `state: MERGED`를 확인한다.

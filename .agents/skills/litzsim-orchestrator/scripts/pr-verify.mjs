@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // Build and test what main would become if a LitzSim PR were merged now.
 // Creates a temporary detached worktree at the PR head, merges the current origin/main into it
-// without committing, builds and runs every test, then removes the worktree. A tree with Cargo.toml uses
-// cargo (Release build, whole workspace) and any plugin tests; one with CMakeLists.txt uses CMake/CTest; a docs-only tree records
-// that there was nothing to build. On success the last line is the record that pr-gate.mjs requires:
+// without committing, verifies the result, then removes the worktree. A docs-only diff skips builds
+// and tests. Other changes use cargo and any plugin tests, CMake/CTest, or record no build target.
+// On success the last line is the record that pr-gate.mjs requires:
 //   로컬 검증: head <sha> on main <sha> — cargo Release 빌드, 시험 n/n 통과 (…)
 // Usage: node pr-verify.mjs --pr <N> [--keep]
 // For CMake trees the toolchain bin (default C:\msys64\ucrt64\bin when it exists) can be set with LITZSIM_TOOLCHAIN_BIN.
@@ -16,6 +16,10 @@ import { pathToFileURL } from 'node:url';
 const REPO = 'litzio/litzsim';
 const BASE = 'main';
 const run = (command, args, options = {}) => execFileSync(command, args, { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], ...options }).trim();
+
+export function isDocsOnly(paths) {
+  return paths.every(file => file.startsWith('docs/') || file.endsWith('.md'));
+}
 
 export function ctestSummary(output) {
   const match = output.match(/(\d+)% tests passed, (\d+) tests? failed out of (\d+)/);
@@ -113,6 +117,15 @@ async function main() {
     }
     const merged = ancestor ? '' : ', main 병합 결과';
     const prefix = `로컬 검증: head ${head} on main ${main} —`;
+    const mergedTree = ancestor ? head : run('git', ['write-tree'], { cwd: dir });
+    // Disable rename detection so both the deleted and added paths are checked.
+    const changedPaths = execFileSync('git', ['diff', '--name-only', '-z', '--no-renames',
+      '--ignore-submodules=none', main, mergedTree, '--'], { cwd: dir, encoding: 'utf8' })
+      .split('\0').filter(Boolean);
+    if (isDocsOnly(changedPaths)) {
+      console.log(`${prefix} 문서만 변경(${changedPaths.length}개), 빌드·시험 생략`);
+      return;
+    }
     if (existsSync(path.join(dir, 'Cargo.toml'))) {
       const cargoEnv = { ...process.env, CARGO_TARGET_DIR: path.join(dir, 'target') };
       const compile = step('cargo build', 'cargo', ['build', '--release', '--workspace', '--all-targets'], { cwd: dir, env: cargoEnv });
