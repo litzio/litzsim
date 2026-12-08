@@ -5,6 +5,10 @@ const ESTIMATE_MS = 1000;
 
 export const activeRun = run => run?.state === "running" || run?.state === "stopping";
 
+export function elapsedLabel(duration) {
+  return duration < 100 ? `${Math.max(1, Math.round(duration))} ms` : `${(duration / 1000).toFixed(1)}초`;
+}
+
 // The action is decided at activation time, including before React paints the next state.
 export function runAction({ run, now, lockedUntil, pending, switching, repeat }) {
   if (pending || switching || repeat || now < lockedUntil || run?.state === "stopping") return null;
@@ -55,7 +59,7 @@ export function runDisplay(run, now, stopPending = false) {
   const terminal = { completed: "완료", failed: "실행 실패", canceled: "중지됨" }[run?.state];
   const duration = timing?.elapsedMs;
   const finish = terminal && Number.isFinite(duration)
-    ? `${terminal} · ${duration < 100 ? `${Math.max(1, Math.round(duration))} ms` : `${(duration / 1000).toFixed(1)}초`}`
+    ? `${terminal} · ${elapsedLabel(duration)}`
     : terminal;
   return {
     active, visible, stopping, finish,

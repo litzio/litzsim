@@ -7,9 +7,9 @@ import {
 } from "./plot.js";
 import {
   HELLO_SIGNAL, PROGRESS_EXPIRES_MS, errorNotice, failureText, fileKey, fileName, integrationStepText, postSignal, progressAfterResult, readSignal,
-  receiveRunProgress, resultSession, resultStatus, waveViewSession,
+  receiveRunProgress, resultSession, resultStatus, sameResult, waveViewSession,
 } from "./rules.js";
-import { activeRun, observeRun, RUN_POLL_MS } from "./run-progress.js";
+import { activeRun, elapsedLabel, observeRun, RUN_POLL_MS } from "./run-progress.js";
 import { RunStatus, RunTime, useRunDisplay } from "./run-progress.jsx";
 
 // PSIM-style waveform window, a Litzio screen of its own beside the circuit screen or
@@ -23,10 +23,10 @@ import { RunStatus, RunTime, useRunDisplay } from "./run-progress.jsx";
 // input handlers and core replies, not through React renders, and a reply for an older
 // view is dropped. A window without width (a hidden tab) does not ask for traces and
 // catches up when it is shown again.
-const MARGIN = { left: 64, right: 64, noRightAxis: 8, top: 16, bottom: 20, noTimeAxis: 2 };
+const MARGIN = { edge: 2, label: 6, top: 7, cursorTop: 16, bottom: 20, noTimeAxis: 7 };
 const WIDE_HEADER = 900;
 // Leave room for the Host title when the toolbar fits beside it.
-const HEADER_TITLE_ROOM = 104;
+const HEADER_TITLE_ROOM = 98;
 const WHEEL = 0.0015;
 // Grid lines are about this many CSS pixels apart when their step is automatic.
 const TIME_SPACING = 110;
@@ -41,12 +41,18 @@ const SAVE_VIEW_MS = 300;
 
 const border = "var(--border-width) solid var(--id-color-border)";
 const subtle = "var(--border-width) solid var(--id-color-border-subtle)";
+const overlay = "color-mix(in srgb, var(--id-color-surface) 94%, transparent)";
 const styles = {
   body: { position: "relative", display: "flex", flexDirection: "column", flex: 1, minHeight: 0, gap: "var(--space-1)" },
   graphs: { flex: 1, minHeight: 0, overflow: "auto", display: "flex", flexDirection: "column", gap: "var(--space-1)" },
   graph: { flex: "1 1 0", minHeight: "calc(var(--layout-screen-fill-min-height) * 0.55)", position: "relative", background: "var(--id-color-surface)" },
-  legend: { position: "absolute", left: MARGIN.left + 6, top: MARGIN.top + 3, display: "flex", gap: "var(--space-3)",
+  legend: { position: "absolute", left: "calc(var(--plot-left) + 4px)", top: "calc(var(--plot-top) + 2px)",
+    right: "calc(var(--plot-right) + var(--size-control) + var(--space-1))", display: "flex", gap: "var(--space-1)",
     overflow: "hidden", pointerEvents: "none", fontSize: "var(--font-size-sm)", fontWeight: "var(--font-weight-semibold)" },
+  legendLabel: { display: "inline-flex", gap: "var(--space-1)", minWidth: 0,
+    background: overlay, borderRadius: "var(--id-radius-sm)", paddingInline: "var(--space-1)" },
+  plotTools: { position: "absolute", top: "calc(var(--plot-top) + 2px)", right: "calc(var(--plot-right) + 2px)" },
+  plotIcon: { background: overlay, borderRadius: "var(--id-radius-sm)", boxShadow: `0 0 0 2px ${overlay}` },
   ellipsis: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 },
   menuRow: { display: "grid", gridTemplateColumns: "minmax(0, 1fr) auto auto", alignItems: "center", gap: "var(--space-1)" },
   menu: { display: "grid", gap: "var(--space-1)", minWidth: 0 },
@@ -120,24 +126,34 @@ const ICON_PATHS = {
   add: "M12 5v14 M5 12h14",
   help: "M12 21a9 9 0 1 1 0-18 9 9 0 0 1 0 18 M9 9a3 3 0 1 1 4 3c-1 .4-1 1-1 2 M12 17h.01",
   pin: "M14 3l7 7-4 1-2 5-7-7 5-2 1-4 M11.5 12.5 4 20",
-  pinned: "M14 3l7 7-4 1-2 5-7-7 5-2 1-4 M11.5 12.5 4 20 M3 3l18 18",
+  check: "M4 12l5 5L20 6",
+  unchecked: "M5 5h14v14H5z",
+  grid: "M4 4h16v16H4z M4 12h16 M12 4v16",
+  formula: "M18 4H6l7 8-7 8h12",
   delete: "M4 6h16 M9 6V3h6v3 M6 6l1 15h10l1-15 M10 10v7 M14 10v7",
 };
 
-function WaveIcon({ name }) {
+function WaveIcon({ name, style }) {
   return <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor"
-    strokeWidth={name === "more" ? 3 : 1.75} strokeLinecap="round" strokeLinejoin="round">
+    strokeWidth={name === "more" ? 3 : 1.75} strokeLinecap="round" strokeLinejoin="round" style={style}>
     <path d={ICON_PATHS[name]} />
   </svg>;
 }
 
-function IconButton({ ui, icon, label, hint = label, variant = "ghost", ...props }) {
+function IconButton({ ui, icon, iconStyle, label, hint = label, variant = "ghost", ...props }) {
   return <ui.Button size="icon" variant={variant} title={hint} aria-label={label} {...props}>
-    <WaveIcon name={icon} />
+    <WaveIcon name={icon} style={iconStyle} />
   </ui.Button>;
 }
 
-function WavePopover({ ui, icon, label, side, children }) {
+function MenuButton({ ui, icon, danger, style, children, ...props }) {
+  return <ui.Button size="sm" variant="ghost" {...props}
+    style={{ justifyContent: "flex-start", ...(danger && { color: "var(--id-color-danger)" }), ...style }}>
+    {icon && <WaveIcon name={icon} />}{children}
+  </ui.Button>;
+}
+
+function WavePopover({ ui, icon, iconStyle, label, side, children }) {
   const [anchor, setAnchor] = React.useState(null);
   const [open, setOpen] = React.useState(false);
   const close = () => {
@@ -145,7 +161,7 @@ function WavePopover({ ui, icon, label, side, children }) {
     setOpen(false);
   };
   return <>
-    <IconButton ui={ui} icon={icon} label={label} aria-expanded={open} aria-haspopup="dialog"
+    <IconButton ui={ui} icon={icon} iconStyle={iconStyle} label={label} aria-expanded={open} aria-haspopup="dialog"
       onClick={event => { setAnchor(event.currentTarget); setOpen(shown => !shown); }} />
     <ui.Popover anchor={anchor} open={open} onOpenChange={setOpen} side={side} label={label}>
       {open && <div style={styles.menu} onKeyDown={event => {
@@ -159,7 +175,7 @@ function WavePopover({ ui, icon, label, side, children }) {
 }
 
 function GraphTools({ ui, index, channels, graph, onAdd, onSignal, onSettings, onRemove }) {
-  return <WavePopover ui={ui} icon="more" label={`그래프 ${index + 1} 도구`}>{close => <>
+  return <WavePopover ui={ui} icon="more" iconStyle={styles.plotIcon} label={`그래프 ${index + 1} 도구`}>{close => <>
     <SignalPicker ui={ui} index={index} channels={channels} signals={graph.signals}
       onAdd={name => { close(); onAdd(name); }} />
     {graph.signals.map(signal => <div key={signal.name} style={styles.menuRow} data-signal={signal.name}>
@@ -169,18 +185,18 @@ function GraphTools({ ui, index, channels, graph, onAdd, onSignal, onSettings, o
         onClick={() => onSignal(signal.name, item => [toggleSignalAxis(item)])}>
         {signal.axis === "left" ? "좌" : "우"}</ui.Button>
       <ui.Button size="sm" variant="ghost" aria-label={`${plotSignalLabel(signal)} 빼기`} title="이 그래프에서 빼기"
-        onClick={() => onSignal(signal.name, () => [])}>×</ui.Button>
+        style={{ color: "var(--id-color-danger)" }} onClick={() => onSignal(signal.name, () => [])}>×</ui.Button>
     </div>)}
-    <ui.Button size="sm" variant="ghost" onClick={() => { close(); onSettings(); }}>축·격자</ui.Button>
-    <ui.Button size="sm" variant="ghost" onClick={() => { close(); onRemove(); }}>그래프 삭제</ui.Button>
+    <MenuButton ui={ui} icon="grid" onClick={() => { close(); onSettings(); }}>축·격자</MenuButton>
+    <MenuButton ui={ui} icon="delete" danger onClick={() => { close(); onRemove(); }}>그래프 삭제</MenuButton>
   </>}</WavePopover>;
 }
 
 function SignalPicker({ ui, index, channels, signals, onAdd }) {
   const [query, setQuery] = React.useState(null);
   const matches = searchPlotChannels(channels, signals, query ?? "");
-  if (query === null) return <ui.Button size="sm" variant="ghost"
-    disabled={!matches.length} aria-label={`그래프 ${index + 1}에 신호 추가`} onClick={() => setQuery("")}>신호 추가</ui.Button>;
+  if (query === null) return <MenuButton ui={ui} icon="add"
+    disabled={!matches.length} aria-label={`그래프 ${index + 1}에 신호 추가`} onClick={() => setQuery("")}>신호 추가</MenuButton>;
 
   return <>
     <input autoFocus type="search" aria-label="신호 검색" placeholder="이름 또는 단위 검색" style={signalInput}
@@ -191,18 +207,18 @@ function SignalPicker({ ui, index, channels, signals, onAdd }) {
         }
       }} />
     <div style={{ ...styles.menu, overflowY: "auto", maxHeight: "min(12rem, 30vh)" }}>
-      {matches.map(channel => <ui.Button key={channel.name} size="sm" variant="ghost"
+      {matches.map(channel => <MenuButton ui={ui} key={channel.name}
         title={channel.name} onClick={() => onAdd(channel.name)}>
         <span style={styles.ellipsis}>{channel.name} ({channel.unit})</span>
-      </ui.Button>)}
+      </MenuButton>)}
       {!matches.length && <p role="status" style={styles.note}>검색 결과가 없습니다.</p>}
     </div>
   </>;
 }
 
-function HeaderDetail({ text, children }) {
+function HeaderDetail({ text, style, children }) {
   const id = React.useId();
-  return <span className="litzsim-wave-detail">
+  return <span className="litzsim-wave-detail" style={style}>
     {children(id)}
     <span id={id} className="litzsim-wave-hint" role="tooltip">{text}</span>
   </span>;
@@ -212,8 +228,10 @@ function HeaderDetail({ text, children }) {
 function plotBox(canvas) {
   const [w, h] = [canvas.clientWidth, canvas.clientHeight];
   const bottom = canvas.hasAttribute("data-time-axis") ? MARGIN.bottom : MARGIN.noTimeAxis;
-  const right = canvas.hasAttribute("data-right-axis") ? MARGIN.right : MARGIN.noRightAxis;
-  return { w, h, x0: MARGIN.left, x1: Math.max(MARGIN.left + 1, w - right), y0: MARGIN.top, y1: Math.max(MARGIN.top + 1, h - bottom) };
+  const left = Number(canvas.dataset.plotLeft ?? MARGIN.edge);
+  const right = Number(canvas.dataset.plotRight ?? MARGIN.edge);
+  const top = canvas.hasAttribute("data-cursors") ? MARGIN.cursorTop : MARGIN.top;
+  return { w, h, x0: left, x1: Math.max(left + 1, w - right), y0: top, y1: Math.max(top + 1, h - bottom) };
 }
 
 const xOf = (box, [from, to], t) => box.x0 + ((t - from) / (to - from)) * (box.x1 - box.x0);
@@ -239,6 +257,15 @@ function tickValues(low, high, step, pixels, spacing) {
   return { step: chosen, values: ticks(low, high, chosen) ?? [] };
 }
 
+/** Measure the same strings that will be drawn, with the actual canvas font. */
+function measureAxis(ctx, range, step, height) {
+  if (!range) return { margin: MARGIN.edge, values: [], labels: [] };
+  const ticks = tickValues(...range, step, height, LEVEL_SPACING);
+  const labels = tickLabels(ticks.values, ticks.step);
+  const width = labels.reduce((maximum, label) => Math.max(maximum, ctx.measureText(label).width), 0);
+  return { ...ticks, labels, margin: Math.ceil(width) + MARGIN.label + MARGIN.edge };
+}
+
 /** One graph: grids, traces of the newest exact reply (projected while a new one is pending), axes and cursors. */
 function drawGraph(canvas, graph, live) {
   const dpr = window.devicePixelRatio || 1;
@@ -254,15 +281,15 @@ function drawGraph(canvas, graph, live) {
   const { settings } = graph;
   const data = name => live.exact?.series.get(name);
 
-  const ranges = plotRanges(live.autoRanges, graph, live.extremes);
-  live.ranges.set(graph.id, ranges);
+  const ranges = live.ranges.get(graph.id) ?? {};
+  const axes = live.axisLayout.get(graph.id);
   const yOf = ([low, high]) => value => y1 - ((value - low) / (high - low)) * (y1 - y0);
   const gridAxis = ranges.left ? "left" : ranges.right ? "right" : null;
 
   ctx.fillStyle = colors.plot;
   ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
   const time = tickValues(view[0], view[1], live.timeStep, x1 - x0, TIME_SPACING);
-  const level = gridAxis ? tickValues(...ranges[gridAxis], settings[gridAxis].step, y1 - y0, LEVEL_SPACING) : null;
+  const level = gridAxis ? axes[gridAxis] : null;
   const vertical = values => values.forEach(t => { const x = Math.round(xOf(box, view, t)) + 0.5; ctx.moveTo(x, y0); ctx.lineTo(x, y1); });
   const horizontal = values => values.forEach(v => { const y = Math.round(yOf(ranges[gridAxis])(v)) + 0.5; ctx.moveTo(x0, y); ctx.lineTo(x1, y); });
   ctx.lineWidth = 1;
@@ -320,16 +347,12 @@ function drawGraph(canvas, graph, live) {
   }
   for (const axis of AXES) {
     if (!ranges[axis]) continue;
-    const signals = graph.signals.filter(signal => signal.axis === axis);
     ctx.textAlign = axis === "left" ? "right" : "left";
-    const x = axis === "left" ? x0 - 6 : x1 + 6;
+    const x = axis === "left" ? x0 - MARGIN.label : x1 + MARGIN.label;
     ctx.textBaseline = "middle";
-    const marks = tickValues(...ranges[axis], settings[axis].step, y1 - y0, LEVEL_SPACING);
+    const marks = axes[axis];
     const y = yOf(ranges[axis]);
-    tickLabels(marks.values, marks.step).forEach((label, index) => ctx.fillText(label, x, y(marks.values[index])));
-    ctx.textBaseline = "top";
-    const units = axisUnits(signals);
-    if (units) ctx.fillText(units, x, 2);
+    marks.labels.forEach((label, index) => ctx.fillText(label, x, y(marks.values[index])));
   }
   if (!graph.signals.length) {
     ctx.fillStyle = colors.muted;
@@ -538,9 +561,7 @@ function WaveformWindow({ ui, adapter }) {
   const [editing, setEditing] = useState(null);
   const [timeStep, setTimeStep] = useState(null);
   const [showEachTimeAxis, setShowEachTimeAxis] = useState(false);
-  const [wideHeader, setWideHeader] = useState(false);
-  const [compactHeader, setCompactHeader] = useState(false);
-  const [toolbarNode, setToolbarNode] = useState(null);
+  const [headerWidth, setHeaderWidth] = useState(0);
   // One error card in the window notification center; a different failure replaces it.
   const [error, setErrorNotice] = useState(null);
   const errorSeq = useRef(0);
@@ -557,7 +578,7 @@ function WaveformWindow({ ui, adapter }) {
     view: [0, 1], full: [0, 1], exact: null, ranges: new Map(), cursor: [0, 0], seq: 0, frames: 0,
     waiting: false, measuring: false, measureAgain: false, measureSeq: 0, input: null, drag: null, width: 0, closed: false,
     stale: false, request: 0, onView: null, viewReady: false, viewDirty: false, saveTimer: null,
-    extremes: new Map(), autoRanges: new WeakMap(),
+    extremes: new Map(), autoRanges: new WeakMap(), axisLayout: new Map(),
   }).current;
   const runs = loaded?.runs ?? null;
   const source = loaded?.source ?? null;
@@ -704,7 +725,9 @@ function WaveformWindow({ ui, adapter }) {
         const at = Date.now();
         const observed = observeRun(progress.timing ? progress : null, status, at);
         setProgress(latest => latest === progress ? { ...observed, file: progress.file, at, polled: true } : latest);
-        if (status.state === "completed") receiveResult.current?.({ type: "result", file: progress.file, runId: progress.runId, at });
+        if (status.state === "completed") {
+          receiveResult.current?.({ type: "result", file: progress.file, runId: progress.runId, at, timing: observed.timing });
+        }
       } catch {
         if (current) setProgress(latest => latest === progress ? null : latest);
       }
@@ -1032,7 +1055,7 @@ function WaveformWindow({ ui, adapter }) {
       for (const graph of live.graphs) {
         if (graph.signals.some(signal => channels.includes(signal.name))) live.autoRanges.delete(graph.signals);
       }
-      drawAll();
+      redrawForSize();
     }).catch(failure => { if (!canceled) fail(failure); });
     return () => { canceled = true; };
   }, [runKey, channelKey]);
@@ -1042,8 +1065,40 @@ function WaveformWindow({ ui, adapter }) {
     fetchExact();
   }, [runKey, channelKey]);
 
+  // All plots share the widest left scale. The right scale is specific to each graph.
+  function measurePlotAxes() {
+    let left = MARGIN.edge;
+    for (const graph of live.graphs) {
+      const canvas = canvases.current.get(graph.id);
+      if (!canvas?.clientWidth) continue;
+      const box = plotBox(canvas);
+      const ctx = canvas.getContext("2d");
+      ctx.font = palette(canvas).font;
+      const ranges = plotRanges(live.autoRanges, graph, live.extremes);
+      const axes = {
+        left: measureAxis(ctx, ranges.left, graph.settings.left.step, box.y1 - box.y0),
+        right: measureAxis(ctx, ranges.right, graph.settings.right.step, box.y1 - box.y0),
+      };
+      live.ranges.set(graph.id, ranges);
+      live.axisLayout.set(graph.id, axes);
+      left = Math.max(left, axes.left.margin);
+    }
+    for (const [id, canvas] of canvases.current) {
+      if (!canvas.clientWidth) continue;
+      const right = live.axisLayout.get(id).right.margin;
+      const top = plotBox(canvas).y0;
+      if (Number(canvas.dataset.plotLeft) !== left) canvas.dataset.plotLeft = left;
+      if (Number(canvas.dataset.plotRight) !== right) canvas.dataset.plotRight = right;
+      const style = canvas.parentElement.style;
+      style.setProperty("--plot-left", `${left}px`);
+      style.setProperty("--plot-right", `${right}px`);
+      style.setProperty("--plot-top", `${top}px`);
+    }
+  }
+
   // Settings, cursors and graph changes redraw from the live state after each render.
   function redrawForSize() {
+    measurePlotAxes();
     const width = plotWidth();
     drawAll();
     if (width && (width !== live.width || live.stale)) {
@@ -1068,24 +1123,24 @@ function WaveformWindow({ ui, adapter }) {
       redrawForSize();
     });
     observer.observe(area);
-    return () => observer.disconnect();
+    document.fonts?.addEventListener("loadingdone", redrawForSize);
+    return () => {
+      observer.disconnect();
+      document.fonts?.removeEventListener("loadingdone", redrawForSize);
+    };
   }, [Boolean(run)]);
 
   useEffect(() => {
     const root = rootRef.current;
-    if (!root || !toolbarNode) return undefined;
+    if (!root) return undefined;
     const resizeHeader = () => {
-      if (!root.clientWidth) return;
-      const wide = root.clientWidth >= WIDE_HEADER;
-      setWideHeader(wide);
-      setCompactHeader(!wide && root.clientWidth >= toolbarNode.offsetWidth + HEADER_TITLE_ROOM);
+      if (root.clientWidth) setHeaderWidth(root.clientWidth);
     };
     const observer = new ResizeObserver(resizeHeader);
     observer.observe(root);
-    observer.observe(toolbarNode);
     resizeHeader();
     return () => observer.disconnect();
-  }, [toolbarNode]);
+  }, []);
 
   // Verification hook: the exact reply the canvases draw, for comparison with original rows.
   useEffect(() => {
@@ -1100,6 +1155,8 @@ function WaveformWindow({ ui, adapter }) {
   function removeGraph(graphId) {
     setGraphs(list => list.filter(graph => graph.id !== graphId));
     canvasRefs.current.delete(graphId);
+    live.ranges.delete(graphId);
+    live.axisLayout.delete(graphId);
     if (editing === graphId) setEditing(null);
   }
 
@@ -1181,27 +1238,41 @@ function WaveformWindow({ ui, adapter }) {
 
   const shownName = source ? fileName(source.waveFile ?? source.file) : result ? fileName(result.waveFile ?? result.file) : undefined;
   const status = resultStatus({ run, circuitRevision, progress: null, now: Date.now() });
+  const wideHeader = headerWidth >= WIDE_HEADER;
+  const compactHeader = !wideHeader && headerWidth >= (display.active && status.length ? 533 : 500);
   const selectedRunLabel = runOptions.find(option => option.value === runId)?.label;
   const runDetail = [shownName, selectedRunLabel].filter(Boolean).join(" · ");
-  const runWidth = wideHeader ? "15rem" : display.finish && status.length ? "6rem" : "7rem";
+  const completion = run && !run.waveFile && (!display.finish && !display.active
+    || progress?.state === "completed" && !display.visible && sameResult(progress, { file, runId }));
+  const storedDuration = runId === source?.runId ? source?.elapsedMs : undefined;
+  const duration = sameResult(progress, { file, runId }) ? progress.timing?.elapsedMs ?? storedDuration : storedDuration;
+  const completeLabel = Number.isFinite(duration) ? `완료 · ${elapsedLabel(duration)}` : "완료";
+  const compactCompletion = completeLabel !== "완료" && !wideHeader && status.length && headerWidth < 580;
   const toggleTimeAxes = () => setShowEachTimeAxis(shown => !shown);
-  const timeAxes = <ui.Button size="sm" aria-pressed={showEachTimeAxis} onClick={toggleTimeAxes}>각 그래프에 X축 표시</ui.Button>;
+  const timeAxisIcon = showEachTimeAxis ? "check" : "unchecked";
+  const timeAxisToggle = { "aria-pressed": showEachTimeAxis, onClick: toggleTimeAxes };
   // End-align the controls into the clear space after the title. The Host reserves
   // a tab's worth of space for the heading even when the actual title is shorter.
   const toolbar = <div onPointerDownCapture={touchView} onKeyDownCapture={touchView} onChangeCapture={touchView}
     style={run && compactHeader ? { width: 0, display: "flex", justifyContent: "flex-end" } : undefined}>
-    <div ref={setToolbarNode} style={{ ...styles.toolbar, flex: "none", gap: wideHeader ? "var(--space-2)" : "calc(var(--space-1) / 2)" }} data-wave-toolbar="">
+    <div style={{ ...styles.toolbar, flex: "none", width: run && compactHeader ? headerWidth - HEADER_TITLE_ROOM : undefined,
+      gap: wideHeader ? "var(--space-2)" : "var(--space-1)" }} data-wave-toolbar="">
       {run && (run.waveFile
         ? <HeaderDetail text={shownName}>{hintId =>
           <span style={styles.formLabel} tabIndex={0} aria-describedby={hintId}>파형 파일</span>
         }</HeaderDetail>
-        : <HeaderDetail text={runDetail}>{hintId =>
+        : <HeaderDetail text={runDetail} style={compactHeader ? { flex: "1 1 0", minWidth: "6.75rem" } : undefined}>{hintId =>
           <ui.Select label="실행 기록" hideLabel value={runId} options={runOptions} onValueChange={setRunId}
-            aria-describedby={hintId} style={{ width: runWidth, minWidth: 0, textOverflow: "ellipsis" }} />
+            aria-describedby={hintId} style={{
+              width: wideHeader ? "15rem" : compactHeader ? "100%" : "8rem", minWidth: 0,
+              textOverflow: "ellipsis", paddingInlineStart: "var(--space-2)", paddingInlineEnd: "var(--space-6)",
+            }} />
         }</HeaderDetail>)}
-      <div style={styles.toolbar} data-result-status="">
-        <RunStatus ui={ui} run={progress} display={display} waveform />
-        {run && !run.waveFile && !display.finish && !display.active && <ui.Status tone="ok" variant="plain" label="완료" />}
+      <div style={{ ...styles.toolbar, flex: "none" }} data-result-status="">
+        <RunStatus ui={ui} run={progress} display={completion ? { ...display, finish: null } : display} waveform />
+        {completion && (compactCompletion ? <HeaderDetail text={completeLabel}>{hintId =>
+          <span tabIndex={0} aria-describedby={hintId}><ui.Status tone="ok" variant="plain" label="완료" /></span>
+        }</HeaderDetail> : <ui.Status tone="ok" variant="plain" label={completeLabel} />)}
         {status.map(item => <HeaderDetail key={item.label} text={item.label}>{hintId =>
           <span tabIndex={0} aria-describedby={hintId}><ui.Status tone={item.tone} variant="plain" label={wideHeader ? item.label : "이전 결과"} /></span>
         }</HeaderDetail>)}
@@ -1209,21 +1280,21 @@ function WaveformWindow({ ui, adapter }) {
       <ui.Button size="sm" style={{ paddingInline: "var(--space-1)" }}
         title="LitzSim 회로 화면을 엽니다." data-open-circuit="" onClick={openCircuit}>회로</ui.Button>
       {run && <>
-        {wideHeader && timeAxes}
+        {wideHeader && <ui.Button size="sm" {...timeAxisToggle}><WaveIcon name={timeAxisIcon} />각 그래프에 X축 표시</ui.Button>}
         <IconButton ui={ui} icon={cursorsOn ? "cursorOn" : "cursor"} label="커서" aria-pressed={cursorsOn}
           hint={cursorsOn ? "커서 끄기" : "커서 켜기"} variant={cursorsOn ? "outline" : "ghost"} onClick={toggleCursors} />
         <IconButton ui={ui} icon="fit" label="전체 보기" hint="전체 보기 (그래프에서 Home)" onClick={() => fullView(performance.now())} />
         <IconButton ui={ui} icon="add" label="그래프 추가" variant="default" onClick={addGraph} />
         <WavePopover key={runKey} ui={ui} icon="more" label="파형 도구">{close => <>
           {!run.waveFile && <>
-            <ui.Button size="sm" variant="ghost" aria-pressed={run.pinned}
+            <MenuButton ui={ui} icon={run.pinned ? "check" : "pin"} aria-pressed={run.pinned}
               title="고정한 실행은 자동 정리에서 빠집니다. 고정하지 않은 실행은 회로마다 최근 10개만 남습니다."
-              onClick={togglePin}><WaveIcon name={run.pinned ? "pinned" : "pin"} />{run.pinned ? "고정 해제" : "고정"}</ui.Button>
-            <ui.Button size="sm" variant="destructive" title="이 실행의 폴더를 지웁니다."
-              onClick={() => { close(); deleteRun(); }}><WaveIcon name="delete" />실행 삭제</ui.Button>
+              onClick={togglePin}>{run.pinned ? "고정 해제" : "고정"}</MenuButton>
+            <MenuButton ui={ui} icon="delete" danger title="이 실행의 폴더를 지웁니다."
+              onClick={() => { close(); deleteRun(); }}>실행 삭제</MenuButton>
           </>}
-          {!wideHeader && timeAxes}
-          <ui.Button size="sm" disabled title="수식으로 새 신호를 만드는 기능은 후속 단계에서 제공합니다.">수식 신호</ui.Button>
+          {!wideHeader && <MenuButton ui={ui} icon={timeAxisIcon} {...timeAxisToggle}>각 그래프에 X축 표시</MenuButton>}
+          <MenuButton ui={ui} icon="formula" disabled title="수식으로 새 신호를 만드는 기능은 후속 단계에서 제공합니다.">수식 신호</MenuButton>
           <TimeAxis ui={ui} live={live} full={run.timeRange} step={timeStep} onApply={applyTimeAxis} onAuto={autoTimeAxis} />
         </>}</WavePopover>
       </>}
@@ -1232,6 +1303,7 @@ function WaveformWindow({ ui, adapter }) {
   const frame = content => <ui.ScreenLayout fillHeight details={wideHeader || !run ? shownName : undefined} actions={toolbar}>
     <style>{`
       .litzsim-wave-detail { position: relative; display: inline-flex; min-width: 0; }
+      .litzsim-wave-detail:has(select) > label { width: 100%; }
       .litzsim-wave-hint { visibility: hidden; position: absolute; z-index: 3; inset-block-start: 100%; inset-inline-start: 0;
         width: max-content; max-width: min(22rem, 55vw); white-space: normal; overflow-wrap: anywhere;
         padding: var(--space-2); color: var(--id-color-text); background: var(--id-color-surface);
@@ -1263,28 +1335,30 @@ function WaveformWindow({ ui, adapter }) {
     <div ref={areaRef} style={styles.graphs}>
       {!graphs.length && <ui.EmptyState title="그래프를 추가하세요"
         description="[그래프 추가]로 빈 그래프를 만들고 그래프의 [⋯]에서 볼 신호를 고릅니다." />}
-      {graphs.map((graph, index) => {
-        const rightAxis = graph.signals.some(signal => signal.axis === "right");
-        const right = rightAxis ? MARGIN.right : MARGIN.noRightAxis;
-        return <div key={graph.id} style={styles.graph} data-graph={index + 1}>
+      {graphs.map((graph, index) => (
+        <div key={graph.id} style={styles.graph} data-graph={index + 1}>
           <canvas ref={canvasRef(graph.id)} style={styles.canvas} tabIndex={0}
             data-time-axis={showsTimeAxis(index, graphs.length, showEachTimeAxis) ? "" : undefined}
-            data-right-axis={rightAxis ? "" : undefined}
+            data-right-axis={graph.signals.some(signal => signal.axis === "right") ? "" : undefined}
+            data-cursors={cursorsOn ? "" : undefined}
             aria-label={`그래프 ${index + 1}: ${graph.signals.map(plotSignalLabel).join(", ") || "신호 없음"}`} />
-          <div aria-hidden="true" style={{ ...styles.legend, right: `calc(${right}px + var(--size-control) + var(--space-1))` }}>
-            {graph.signals.map(signal => <span key={signal.name} style={{
-              ...styles.ellipsis, color: signal.color, paintOrder: "stroke fill",
-              WebkitTextStroke: "2px var(--id-color-surface)",
-            }}>{plotSignalLabel(signal)}</span>)}
+          <div aria-hidden="true" style={styles.legend}>
+            {graph.signals.map(signal => {
+              const unit = axisUnits([signal]);
+              return <span key={signal.name} style={{ ...styles.legendLabel, color: signal.color }}>
+                <span style={styles.ellipsis}>{plotSignalLabel(signal)}</span>
+                {unit && <span style={{ flexShrink: 0 }}>({unit})</span>}
+              </span>;
+            })}
           </div>
-          <div style={{ position: "absolute", top: MARGIN.top + 2, right: right + 2 }}>
+          <div style={styles.plotTools}>
             <GraphTools key={runKey} ui={ui} index={index} channels={run.channels} graph={graph}
               onAdd={name => addSignal(graph.id, name)}
               onSignal={(name, change) => changeSignal(graph.id, name, change)}
               onSettings={() => setEditing(graph.id)} onRemove={() => removeGraph(graph.id)} />
           </div>
-        </div>;
-      })}
+        </div>
+      ))}
     </div>
 
     {cursorsOn && <div style={styles.readout} aria-live="polite">
