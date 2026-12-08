@@ -262,7 +262,12 @@ function DensePartPopover({ ui, anchor, sheet, id, inputCommits, fieldProps, com
   const part = sheet.document.parts[id];
   React.useEffect(() => {
     const frame = requestAnimationFrame(() => focusFirstValue(form.current));
-    const escape = event => { if (event.key === "Escape") escaping.current = true; };
+    // Base UI closes on Esc within the same keydown, so the mark lasts only for this event.
+    const escape = event => {
+      if (event.key !== "Escape") return;
+      escaping.current = true;
+      setTimeout(() => { escaping.current = false; });
+    };
     window.addEventListener("keydown", escape, true);
     return () => { cancelAnimationFrame(frame); window.removeEventListener("keydown", escape, true); };
   }, []);
