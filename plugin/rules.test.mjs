@@ -483,7 +483,7 @@ test("sampler SOC and local clock edits use core PWM references", async () => {
   assert.equal(partLabel("sampler"), "샘플러");
   assert.equal(sheet.layout.pins["ZOH1.in"].signalDirection, "input");
   assert.equal(sheet.layout.pins["ZOH1.out"].signalDirection, "output");
-  assert.deepEqual(sheet.document.parts.ZOH1.parameters.soc, { mode: "fixed", frequency_Hz: 100000, phase: 0 });
+  assert.deepEqual(sheet.document.parts.ZOH1.parameters.soc, { mode: "fixed", frequency_Hz: 100000, phase_deg: 0 });
   const timed = await apply(sheet, [
     ...clockParameterOps("PI1", "sampleClock", { ...initialClock("pwm", null, ["PWM2"]), position: 0.75 }),
     ...clockParameterOps("ZOH1", "soc", initialClock("onCenter", null, ["PWM2"])),
@@ -534,7 +534,7 @@ test("clock properties show core inheritance and conflicts, and an override repl
   assert.equal(restored.revision, dual.revision);
 
   const single = await open("buck-voltage-loop");
-  assert.equal(inheritedClockText(property(single, "PI").inherited), "현재: 고정 10 kHz · 위상 0");
+  assert.equal(inheritedClockText(property(single, "PI").inherited), "현재: 고정 10 kHz · 위상 0°");
 });
 
 test("integration step text uses the run receipt and only shows a reduction", () => {

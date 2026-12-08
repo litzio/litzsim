@@ -571,7 +571,7 @@ fn symbols_list_the_clock_modes_and_references_validation_accepts() {
         for mode in ["fixed", "pwm", "onCenter", "offCenter", "pwmSoc", "pwmIsr"] {
             for reference in ["LOAD", "DPWM1"] {
                 let value = match mode {
-                    "fixed" => json!({"mode": mode, "frequency_Hz": 1000.0, "phase": 0.0}),
+                    "fixed" => json!({"mode": mode, "frequency_Hz": 1000.0, "phase_deg": 0.0}),
                     "pwm" => json!({"mode": mode, "pwm": reference, "position": 0.0}),
                     _ => json!({"mode": mode, "pwm": reference}),
                 };

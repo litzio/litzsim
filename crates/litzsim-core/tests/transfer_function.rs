@@ -277,7 +277,7 @@ fn clocks_stop_at_the_transfer_function() {
         "simulation": {"timeStep_s": 1e-6, "stopTime_s": 300e-6},
         "parts": {
             "U": {"type": "constant", "parameters": {"value": 1}},
-            "ZOH": {"type": "sampler", "parameters": {"soc": {"mode": "fixed", "frequency_Hz": 10000, "phase": 0}}},
+            "ZOH": {"type": "sampler", "parameters": {"soc": {"mode": "fixed", "frequency_Hz": 10000, "phase_deg": 0}}},
             "TF": transfer(&[1.0], &[1e-4, 1.0]),
             "PI": {"type": "pi", "record": {"output": true}, "parameters": {
                 "kp": 0, "ki": 1000, "initialIntegral": 0, "min": -10, "max": 10
@@ -320,7 +320,7 @@ fn observation_events_do_not_advance_the_state() {
     let mut observed = base.clone();
     observed["parts"]["ZOH"] = json!({
         "type": "sampler", "record": {"output": true},
-        "parameters": {"soc": {"mode": "fixed", "frequency_Hz": 333333, "phase": 0.37}}
+        "parameters": {"soc": {"mode": "fixed", "frequency_Hz": 333333, "phase_deg": 133.2}}
     });
     observed["nets"]["y"] = json!(["TF.out", "ZOH.in"]);
     let alone = output(&exact_wave(&document(&base), || false).unwrap());

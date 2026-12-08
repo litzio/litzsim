@@ -200,7 +200,7 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
                 ("frequency_Hz", 100000.0),
                 ("amplitude_pp", 1.0),
                 ("offset", 0.5),
-                ("phase", 0.0),
+                ("phase_deg", 0.0),
             ],
         ),
         "comparator" => (&["plus", "minus", "out"], &[]),
@@ -492,16 +492,16 @@ pub(super) fn validate_numeric_domains(id: &str, part: &super::Part) -> Result<(
             "waveform",
             "waveform must be 0 (triangle) or 1 (rising sawtooth)".into(),
         )),
-        "carrier" => ["frequency_Hz", "amplitude_pp", "phase"]
+        "carrier" => ["frequency_Hz", "amplitude_pp", "phase_deg"]
             .into_iter()
             .find(|key| match *key {
-                "phase" => !(0.0..1.0).contains(&number(key)),
+                "phase_deg" => !(0.0..360.0).contains(&number(key)),
                 _ => number(key) <= 0.0,
             })
             .map(|key| {
                 (
                     key,
-                    "Carrier requires positive frequency_Hz and amplitude_pp, and phase in [0, 1)"
+                    "Carrier requires positive frequency_Hz and amplitude_pp, and phase_deg in [0, 360)"
                         .into(),
                 )
             }),

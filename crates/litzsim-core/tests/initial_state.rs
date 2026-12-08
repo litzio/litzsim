@@ -27,7 +27,7 @@ fn drive(d: &mut Value, id: &str, gate: &str, phase: f64, inverse: bool, delayed
     let car = format!("CAR{id}");
     let cmd = format!("CMD{id}");
     let cmp = format!("CMP{id}");
-    d["parts"][&car] = json!({"type":"carrier","parameters":{"frequency_Hz":10000,"waveform":1,"amplitude_pp":1,"offset":0.5,"phase":phase}});
+    d["parts"][&car] = json!({"type":"carrier","parameters":{"frequency_Hz":10000,"waveform":1,"amplitude_pp":1,"offset":0.5,"phase_deg":phase * 360.0}});
     d["parts"][&cmd] = if delayed {
         json!({"type":"step","parameters":{"stepTime_s":1e-5,"before":2,"after":0.4}})
     } else {

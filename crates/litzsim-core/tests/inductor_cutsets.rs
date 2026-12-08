@@ -277,7 +277,7 @@ fn synchronous_buck_delegates_only_tied_command_edges() {
     d["simulation"]["stopTime_s"] = json!(500e-6);
     d["parts"]["L1"]["parameters"]["inductance_H"] = json!(1. / (1. / 22e-6 + 1. / 47e-6));
     d["parts"]["Q2"] = d["parts"]["Q1"].clone();
-    d["parts"]["CAR1"] = json!({"type":"carrier","parameters":{"waveform":1,"frequency_Hz":100000,"amplitude_pp":1,"offset":0.5,"phase":0}});
+    d["parts"]["CAR1"] = json!({"type":"carrier","parameters":{"waveform":1,"frequency_Hz":100000,"amplitude_pp":1,"offset":0.5,"phase_deg":0}});
     d["parts"]["CMD"] = json!({"type":"constant","parameters":{"value":0.30}});
     d["parts"]["CMP1"] = json!({"type":"comparator","parameters":{},"record":{"output":true}});
     d["nets"]["sw"].as_array_mut().unwrap().push(json!("Q2.d"));

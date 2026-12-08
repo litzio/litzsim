@@ -67,7 +67,7 @@ Windows에서 저장 경로 해석이나 교체가 접근 거부 또는 공유 �
 | `pwm` | `PWM` | — | — | `out` | 양의 `frequency_Hz`, 0보다 크고 1보다 작은 `duty`로 0/1을 출력합니다. |
 | `dutyPwm` | `PWM` | — | `duty` | `out` | 양의 `frequency_Hz`를 지정합니다. 주기 시작에 듀티를 반영하며 0/1을 출력합니다. |
 | `digitalPwm` | `DPWM` | — | `duty` | `gateA`, `gateB` | 대칭 PWM 한 레그입니다. `frequency_Hz`(기본 100 kHz), `socEvent`(`zero`/`prd`), `isrDelay_s`(0 이상 주기 미만), `shadowLoad`(`zero`/`prd`/`both`), `deadTime_s`(0 이상 반주기 미만), `initialDuty`(0–1)를 지정합니다. [디지털 PWM](digital-pwm.md#디지털-pwm)을 참고합니다. |
-| `carrier` | `CAR` | — | — | `out` | `waveform`은 삼각파 0 또는 상승 톱니파 1입니다. `frequency_Hz`와 피크 간 진폭 `amplitude_pp`는 양수이고 `offset`은 파형의 중심입니다. `phase`는 [0, 1) 주기 단위이며 양수이면 파형이 앞당겨집니다. 기본값은 삼각파, 100 kHz, 진폭 1, 중심 0.5, 위상 0입니다. 플러그인 속성에서 파형을 선택하고 나머지 값을 편집하면 도면 기호에도 선택한 파형이 표시됩니다. |
+| `carrier` | `CAR` | — | — | `out` | `waveform`은 삼각파 0 또는 상승 톱니파 1입니다. `frequency_Hz`와 피크 간 진폭 `amplitude_pp`는 양수이고 `offset`은 파형의 중심입니다. `phase_deg`는 [0°, 360°) 범위의 도 단위이며 양수이면 파형이 앞당겨집니다. 기본값은 삼각파, 100 kHz, 진폭 1, 중심 0.5, 위상 0입니다. 플러그인 속성에서 파형을 선택하고 나머지 값을 편집하면 도면 기호에도 선택한 파형이 표시됩니다. |
 | `comparator` | `CMP` | — | `plus`, `minus` | `out` | 일반 비교에서 `plus > minus`이면 1을 출력합니다. 사건 경계의 출력은 오른쪽 구간에서 정합니다. 도면에서 두 입력을 +와 −로 표시합니다. |
 | `not` | `NOT` | — | `in` | `out` | 입력이 정확히 0(−0 포함)이면 1, 그 밖의 값이면 0을 출력합니다. 파라미터는 비어 있습니다. [NOT 게이트](control.md#not-게이트)를 참고합니다. |
 
@@ -88,14 +88,14 @@ v16 파일의 선택 필드 `variables`에 숫자와 수식 문자열을 정의�
 회로 속성에서 해석 간격, 종료 시각, 선택 저장 간격을 지정합니다. 시계가 없는 제어 블록은 시각 0과 각 수락 스텝에서 계산합니다. 샘플러의 `parameters.soc`는 다음 중 하나입니다.
 
 ```json
-{"mode":"fixed","frequency_Hz":100000,"phase":0}
+{"mode":"fixed","frequency_Hz":100000,"phase_deg":0}
 {"mode":"pwm","pwm":"PWM1","position":0.5}
 {"mode":"onCenter","pwm":"PWM1"}
 {"mode":"offCenter","pwm":"PWM1"}
 {"mode":"pwmSoc","pwm":"DPWM1"}
 ```
 
-새 샘플러는 고정 100 kHz, 위상 0입니다. 고정 모드는 `(n+phase)×(1/frequency_Hz)`, PWM 동기는 `(n+position)/frequency_Hz`에 표본을 잡습니다. 둘 다 위상 또는 위치 0–1을 허용하며 값 1은 첫 틱을 한 주기 늦춥니다. 두 중앙 모드는 해당 주기에 적용된 듀티 D를 사용해 켜짐 중앙 D/2와 꺼짐 중앙 (1+D)/2에서 표본을 잡습니다. `pwmSoc`은 `digitalPwm`의 SOC에서 표본을 잡습니다. 첫 SOC 전 출력은 0입니다.
+새 샘플러는 고정 100 kHz, 위상 0입니다. 고정 모드는 `(n+phase_deg/360)/frequency_Hz`에 표본을 잡고 위상은 [0°, 360°)입니다. PWM 동기는 `(n+position)/frequency_Hz`에 표본을 잡으며 위치 범위는 [0, 1]입니다. 위치 1이면 첫 틱이 한 주기 뒤에 발생합니다. 두 중앙 모드는 해당 주기에 적용된 듀티 D를 사용해 켜짐 중앙 D/2와 꺼짐 중앙 (1+D)/2에서 표본을 잡습니다. `pwmSoc`은 `digitalPwm`의 SOC에서 표본을 잡습니다. 첫 SOC 전 출력은 0입니다.
 
 PI·적분기는 샘플러나 시계가 있는 블록의 출력 시계를 상속합니다. 합산·곱셈·이득·리미터의 경로까지 추적하며, 동일한 시계는 한 번만 셉니다. 서로 다른 시계가 만나면 해당 PI·적분기의 `parameters.sampleClock`을 고정 또는 PWM 동기로 설정합니다. PI는 `{"mode":"pwmIsr","pwm":"DPWM1"}`로 디지털 PWM의 ISR에서만 계산할 수 있습니다. 계단과 램프도 같은 속성으로 로컬 틱에서만 갱신되게 할 수 있습니다. `setParameter`에서 `sampleClock`을 `null`로 설정하면 상속 또는 매 스텝 기본값으로 돌아갑니다. 지령 미리보기는 명목 틱을 사용하고 첫 틱 전에는 0을 표시합니다. 매 스텝 지령의 미리보기는 요청 해석 격자를 사용합니다.
 

@@ -487,7 +487,7 @@ pub(crate) enum SampleTiming {
     Fixed {
         #[serde(rename = "frequency_Hz")]
         frequency_hz: f64,
-        phase: f64,
+        phase_deg: f64,
     },
     Pwm {
         pwm: String,
@@ -514,7 +514,7 @@ impl fmt::Display for SampleTiming {
         match self {
             Self::Fixed {
                 frequency_hz,
-                phase,
+                phase_deg,
             } => {
                 let hz = *frequency_hz;
                 let (scale, unit) = match hz {
@@ -522,9 +522,9 @@ impl fmt::Display for SampleTiming {
                     1e6..1e9 => (1e6, "MHz"),
                     1e3..1e6 => (1e3, "kHz"),
                     1.0..1e3 => (1.0, "Hz"),
-                    _ => return write!(f, "fixed {hz:e} Hz phase {phase}"),
+                    _ => return write!(f, "fixed {hz:e} Hz phase {phase_deg}°"),
                 };
-                write!(f, "fixed {} {unit} phase {phase}", hz / scale)
+                write!(f, "fixed {} {unit} phase {phase_deg}°", hz / scale)
             }
             Self::Pwm { pwm, position } => write!(f, "{pwm} position {position}"),
             Self::OnCenter { pwm } => write!(f, "{pwm} on-center"),
@@ -542,7 +542,7 @@ impl SampleTiming {
         match &timing {
             Self::Fixed {
                 frequency_hz,
-                phase,
+                phase_deg,
             } => {
                 if !frequency_hz.is_finite()
                     || *frequency_hz <= 0.0
@@ -554,7 +554,9 @@ impl SampleTiming {
                         "Clock frequency and period must be positive and finite",
                     ));
                 }
-                validate_position(id, *phase)?;
+                if !(0.0..360.0).contains(phase_deg) {
+                    return Err(Error::invalid(id, "Clock phase_deg must be in [0, 360)"));
+                }
             }
             Self::Pwm { position, .. } => validate_position(id, *position)?,
             _ => {}

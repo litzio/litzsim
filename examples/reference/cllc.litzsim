@@ -178,7 +178,7 @@
         "amplitude_pp": 1.0,
         "frequency_Hz": 100000.0,
         "offset": 0.0,
-        "phase": 0.24,
+        "phase_deg": 86.4,
         "waveform": 0
       },
       "type": "carrier"
@@ -188,7 +188,7 @@
         "amplitude_pp": 1.0,
         "frequency_Hz": 100000.0,
         "offset": 0.0,
-        "phase": 0.74,
+        "phase_deg": 266.4,
         "waveform": 0
       },
       "type": "carrier"

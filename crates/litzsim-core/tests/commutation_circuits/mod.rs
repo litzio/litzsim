@@ -66,7 +66,7 @@ pub fn interleaved_buck(phases: u32, stop: f64) -> Value {
         input["parts"][id("L")] = json!({"type":"inductor",
             "parameters":{"inductance_H":1e-5,"initialCurrent_A":0},"record":{"current":true}});
         input["parts"][id("CAR")] = json!({"type":"carrier","parameters":{"waveform":1,
-            "frequency_Hz":100000,"amplitude_pp":1,"offset":0.5,"phase":f64::from(k) / f64::from(phases)}});
+            "frequency_Hz":100000,"amplitude_pp":1,"offset":0.5,"phase_deg":360.0 * f64::from(k) / f64::from(phases)}});
         input["parts"][id("K")] = json!({"type":"comparator","parameters":{}});
         for (net, part, terminal) in [
             ("in", "Q", "d"),

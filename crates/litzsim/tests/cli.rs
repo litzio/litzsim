@@ -919,7 +919,7 @@ fn control_connections_are_checked_on_load_and_edit_and_undo_restores_bytes() {
         json!([
             {"op": "add", "type": "gain", "grid": [21, 5]},
             {"op": "connect", "a": "GAIN1.out", "b": "GAIN2.in"},
-            {"op": "setParameter", "id": "RAMP1", "key": "sampleClock", "value": {"mode": "fixed", "frequency_Hz": 8, "phase": 0}},
+            {"op": "setParameter", "id": "RAMP1", "key": "sampleClock", "value": {"mode": "fixed", "frequency_Hz": 8, "phase_deg": 0}},
             {"op": "setRecording", "id": "GAIN2", "quantity": "output", "enabled": true}
         ])
         .to_string(),

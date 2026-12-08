@@ -78,7 +78,7 @@ fn comparator_bridge(command: Value, carrier: Value) -> Value {
 fn carrier(sawtooth: bool) -> Value {
     json!({"type": "carrier", "parameters": {
         "waveform": u8::from(sawtooth), "frequency_Hz": 1.0 / PERIOD,
-        "amplitude_pp": 1, "offset": 0.5, "phase": 0
+        "amplitude_pp": 1, "offset": 0.5, "phase_deg": 0
     }})
 }
 
@@ -463,7 +463,7 @@ fn not_outputs_feed_samplers_and_operations_at_their_source_events() {
         value["parts"][id] = json!({"type": part, "parameters": {}, "record": {"output": true}});
     }
     // Samples at the comparator edges and between them.
-    let soc = json!({"mode": "fixed", "frequency_Hz": 20.0 / PERIOD, "phase": 0});
+    let soc = json!({"mode": "fixed", "frequency_Hz": 20.0 / PERIOD, "phase_deg": 0});
     value["parts"]["ZOH_CMP"]["parameters"]["soc"] = soc.clone();
     value["parts"]["ZOH_NOT"]["parameters"]["soc"] = soc;
     value["parts"]["THREE"] = constant(3.0);

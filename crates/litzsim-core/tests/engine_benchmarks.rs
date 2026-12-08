@@ -970,7 +970,7 @@ fn coincident_natural_and_command_edges_capture_the_electrical_left_limit() {
             }
             "control" => {
                 input["parts"]["VR"] = json!({"type":"variableResistor","parameters":{}});
-                input["parts"]["CMD"] = json!({"type":"step","parameters":{"before":10,"after":5,"stepTime_s":0.5,"sampleClock":{"mode":"fixed","frequency_Hz":2,"phase":0}}});
+                input["parts"]["CMD"] = json!({"type":"step","parameters":{"before":10,"after":5,"stepTime_s":0.5,"sampleClock":{"mode":"fixed","frequency_Hz":2,"phase_deg":0}}});
                 input["nets"]["cmd"] = json!(["CMD.out", "VR.r"]);
                 ("VR.p", "VR.n")
             }
@@ -982,7 +982,7 @@ fn coincident_natural_and_command_edges_capture_the_electrical_left_limit() {
                     input["nets"]["gate"] = json!(["P.out", "Q.g"]);
                 } else {
                     input["parts"]["C"] = json!({"type":"comparator","parameters":{}});
-                    input["parts"]["CAR"] = json!({"type":"carrier","parameters":{"waveform":1,"frequency_Hz":1,"amplitude_pp":1,"offset":0.5,"phase":0}});
+                    input["parts"]["CAR"] = json!({"type":"carrier","parameters":{"waveform":1,"frequency_Hz":1,"amplitude_pp":1,"offset":0.5,"phase_deg":0}});
                     input["parts"]["CMD"] = json!({"type":"constant","parameters":{"value":0.5}});
                     input["nets"]["gate"] = json!(["C.out", "Q.g"]);
                     input["nets"]["car"] = json!(["CAR.out", "C.minus"]);
@@ -1001,7 +1001,7 @@ fn coincident_natural_and_command_edges_capture_the_electrical_left_limit() {
             .push(json!(gnd));
         let (plain, _) = measure(BackwardEuler, command, &input);
         input["parts"]["VS"] = json!({"type":"voltageSensor","parameters":{"gain":1}});
-        input["parts"]["Z"] = json!({"type":"sampler","parameters":{"soc":{"mode":"fixed","frequency_Hz":4,"phase":0}},"record":{"output":true}});
+        input["parts"]["Z"] = json!({"type":"sampler","parameters":{"soc":{"mode":"fixed","frequency_Hz":4,"phase_deg":0}},"record":{"output":true}});
         input["nets"]["free"]
             .as_array_mut()
             .unwrap()
@@ -3160,7 +3160,7 @@ fn a_strict_variable_load_uses_no_exact_root_solves() {
     let mut d = half_wave(0.);
     d["simulation"]["stopTime_s"] = json!(0.001);
     d["parts"]["R"] = json!({"type":"variableResistor","parameters":{}});
-    d["parts"]["carrier"] = json!({"type":"carrier","parameters":{"waveform":1,"frequency_Hz":50,"amplitude_pp":20,"offset":100,"phase":0}});
+    d["parts"]["carrier"] = json!({"type":"carrier","parameters":{"waveform":1,"frequency_Hz":50,"amplitude_pp":20,"offset":100,"phase_deg":0}});
     d["nets"]["command"] = json!(["carrier.out", "R.r"]);
     d["parts"]["C"]["record"] = json!({"voltage":true,"current":true});
     let (w, a) = measure(Trapezoidal, "variable-load conducting half-wave", &d);

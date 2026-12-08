@@ -62,7 +62,7 @@
         "frequency_Hz": 62500,
         "amplitude_pp": 1,
         "offset": 0.5,
-        "phase": 0.0,
+        "phase_deg": 0,
         "waveform": 1
       }
     },
@@ -110,7 +110,7 @@
         "frequency_Hz": 62500,
         "amplitude_pp": 1,
         "offset": 0.5,
-        "phase": 0.5,
+        "phase_deg": 180,
         "waveform": 1
       }
     },

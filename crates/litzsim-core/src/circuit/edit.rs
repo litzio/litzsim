@@ -217,7 +217,7 @@ pub fn operation_schema() -> Value {
         [Operation::SetParameter {
             id: "ZOH_V".into(),
             key: "soc".into(),
-            value: serde_json::json!({"mode": "fixed", "frequency_Hz": 10_000, "phase": 0}),
+            value: serde_json::json!({"mode": "fixed", "frequency_Hz": 10_000, "phase_deg": 0}),
         }],
         [Operation::SetParameter {
             id: "PI_I".into(),
@@ -672,7 +672,7 @@ impl Circuit {
                 } else if kind == "sampler" {
                     BTreeMap::from([(
                         "soc".into(),
-                        serde_json::json!({"mode": "fixed", "frequency_Hz": 100000, "phase": 0}),
+                        serde_json::json!({"mode": "fixed", "frequency_Hz": 100000, "phase_deg": 0}),
                     )])
                 } else if kind == "label" {
                     let text = (0..)

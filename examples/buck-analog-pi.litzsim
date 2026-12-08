@@ -67,7 +67,7 @@
         "frequency_Hz": 100000,
         "amplitude_pp": 1,
         "offset": 0.5,
-        "phase": 0
+        "phase_deg": 0
       },
       "record": {
         "output": true

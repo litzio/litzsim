@@ -1013,7 +1013,7 @@ fn feedback_parts_round_trip_through_save_layout_and_undo() {
         {"op": "setParameter", "id": "INT1", "key": "initialValue", "value": 0.25},
         {"op": "setParameter", "id": "PI1", "key": "ki", "value": 125},
         {"op": "setRecording", "id": "PI1", "quantity": "output", "enabled": true},
-        {"op": "setParameter", "id": "INT1", "key": "sampleClock", "value": {"mode": "fixed", "frequency_Hz": 10000, "phase": 0}}
+        {"op": "setParameter", "id": "INT1", "key": "sampleClock", "value": {"mode": "fixed", "frequency_Hz": 10000, "phase_deg": 0}}
     ]))
     .unwrap();
     let edited = apply(&original, &revision, &ops).unwrap();
@@ -1066,6 +1066,38 @@ fn comparator_gate_round_trips_as_v5_through_edit_save_and_reopen() {
     let reopened_wave = crate::solver::simulate(&reopened, || false).unwrap();
     assert_eq!(reopened_wave.channels(), edited_wave.channels());
     assert!(reopened_wave.rows().eq(edited_wave.rows()));
+}
+
+#[test]
+fn carrier_and_fixed_clock_use_degrees() {
+    let mut file: Value = serde_json::from_slice(RC).unwrap();
+    for (kind, key, value, valid) in [
+        ("carrier", "phase_deg", 359.0, true),
+        ("carrier", "phase_deg", 360.0, false),
+        ("carrier", "phase_deg", -1.0, false),
+        ("carrier", "phase", 0.5, false),
+        ("sampler", "phase_deg", 359.0, true),
+        ("sampler", "phase_deg", 360.0, false),
+        ("sampler", "phase_deg", -1.0, false),
+        ("sampler", "phase", 0.5, false),
+    ] {
+        let mut phase = json!({});
+        phase[key] = json!(value);
+        let parameters = if kind == "carrier" {
+            phase["waveform"] = json!(0);
+            phase["frequency_Hz"] = json!(100_000);
+            phase["amplitude_pp"] = json!(1.0);
+            phase["offset"] = json!(0.5);
+            phase
+        } else {
+            phase["mode"] = json!("fixed");
+            phase["frequency_Hz"] = json!(100_000);
+            json!({"soc": phase})
+        };
+        file["parts"]["TEST"] = json!({"type": kind, "parameters": parameters});
+        let result = Document::from_bytes(&serde_json::to_vec(&file).unwrap());
+        assert_eq!(result.is_ok(), valid, "{kind} {key}={value}");
+    }
 }
 
 #[test]

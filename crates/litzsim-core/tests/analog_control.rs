@@ -58,7 +58,7 @@ fn buck(intervals: u32, comparator: bool, waveform: u32) -> Value {
 fn carrier(waveform: u32, frequency: f64, phase: f64) -> Value {
     json!({
         "type": "carrier",
-        "parameters": {"waveform": waveform, "frequency_Hz": frequency, "amplitude_pp": 1, "offset": 0.5, "phase": phase}
+        "parameters": {"waveform": waveform, "frequency_Hz": frequency, "amplitude_pp": 1, "offset": 0.5, "phase_deg": phase * 360.0}
     })
 }
 
@@ -296,7 +296,7 @@ fn sampler_and_gate_observe_the_correct_sides_of_close_comparator_edges() {
             value["simulation"]["stopTime_s"] = json!(9e-6);
             value["parts"]["CMD"]["parameters"]["value"] = json!(command);
             value["parts"]["ZOH"] = json!({
-                "type":"sampler", "parameters":{"soc":{"mode":"fixed","phase":1,"frequency_Hz":1.0/(crossing+delay)}},
+                "type":"sampler", "parameters":{"soc":{"mode":"fixed","phase_deg":180,"frequency_Hz":0.5/(crossing+delay)}},
                 "record":{"output":true}
             });
             value["parts"]["GAIN"] =
@@ -375,7 +375,7 @@ fn mixed_gates_keep_independent_edge_times_and_output_grid() {
             value["nets"][format!("dig_{name}")] = json!(mapped);
         }
     }
-    value["parts"]["ZOH"] = json!({"type":"sampler","parameters":{"soc":{"mode":"fixed","frequency_Hz":1.0/4.5e-6,"phase":1}}});
+    value["parts"]["ZOH"] = json!({"type":"sampler","parameters":{"soc":{"mode":"fixed","frequency_Hz":0.5/4.5e-6,"phase_deg":180}}});
     value["nets"]["gate"]
         .as_array_mut()
         .unwrap()
@@ -599,7 +599,7 @@ fn resolved_roots_near_interval_start_remain_separate() {
                         timing_resolution += (offset + reference).abs() * 1e-12 / 1000.0;
                     }
                     let soc = start + 0.15e-12;
-                    value["parts"]["Z"] = json!({"type":"sampler","parameters":{"soc":{"mode":"fixed","frequency_Hz":1.0/PERIOD,"phase":0.15e-12/PERIOD}},"record":{"output":true}});
+                    value["parts"]["Z"] = json!({"type":"sampler","parameters":{"soc":{"mode":"fixed","frequency_Hz":1.0/PERIOD,"phase_deg":360.0 * 0.15e-12/PERIOD}},"record":{"output":true}});
                     value["nets"]["gate"]
                         .as_array_mut()
                         .unwrap()
@@ -678,7 +678,7 @@ fn coincident_comparators_propagate_once_and_soc_reads_the_left_value() {
     for id in ["LOW", "HIGH"] {
         value["parts"][id]["record"]["output"] = json!(true);
     }
-    value["parts"]["ZOH"] = json!({"type":"sampler","parameters":{"soc":{"mode":"fixed","frequency_Hz":1.0/4.25e-6,"phase":1}},"record":{"output":true}});
+    value["parts"]["ZOH"] = json!({"type":"sampler","parameters":{"soc":{"mode":"fixed","frequency_Hz":0.5/4.25e-6,"phase_deg":180}},"record":{"output":true}});
     value["nets"]["lower"]
         .as_array_mut()
         .unwrap()
@@ -1069,7 +1069,7 @@ fn check_boundary(
         }
     }
     if observe {
-        value["parts"]["Z"] = json!({"type":"sampler","parameters":{"soc":{"mode":"fixed","frequency_Hz":1.0/4.35e-6,"phase":1}},"record":{"output":true}});
+        value["parts"]["Z"] = json!({"type":"sampler","parameters":{"soc":{"mode":"fixed","frequency_Hz":1.0/4.35e-6,"phase_deg":0}},"record":{"output":true}});
         value["nets"]["gate"]
             .as_array_mut()
             .unwrap()
@@ -1172,7 +1172,7 @@ fn triangle_peak_samples_are_invariant_to_carrier_offset() {
                 value["parts"]["CAR1"]["parameters"]["offset"] = json!(offset);
                 value["parts"]["CMD"]["parameters"]["value"] = json!(offset + 0.0625);
                 if observe {
-                    value["parts"]["Z"] = json!({"type":"sampler","parameters":{"soc":{"mode":"fixed","frequency_Hz":100000,"phase":0.5}},"record":{"output":true}});
+                    value["parts"]["Z"] = json!({"type":"sampler","parameters":{"soc":{"mode":"fixed","frequency_Hz":100000,"phase_deg":180}},"record":{"output":true}});
                     value["nets"]["gate"]
                         .as_array_mut()
                         .unwrap()
@@ -1235,7 +1235,7 @@ fn ramp_with_equivalent_bias_paths_turns_off_at_its_target() {
                 v["nets"][name] = json!(pins);
             }
             if let Some(time) = soc {
-                v["parts"]["Z"] = json!({"type":"sampler","parameters":{"soc":{"mode":"fixed","frequency_Hz":1.0/time,"phase":1}},"record":{"output":true}});
+                v["parts"]["Z"] = json!({"type":"sampler","parameters":{"soc":{"mode":"fixed","frequency_Hz":0.5/time,"phase_deg":180}},"record":{"output":true}});
                 v["nets"]["gate"]
                     .as_array_mut()
                     .unwrap()
@@ -1307,7 +1307,7 @@ fn slow_peak_contact_keeps_the_pwm_latch_on() {
         for step in [100e-6, 50e-6] {
             let mut v = buck(10, true, 0);
             v["simulation"] = json!({"timeStep_s":step,"stopTime_s":0.03});
-            v["parts"]["CAR1"]["parameters"] = json!({"frequency_Hz":100,"waveform":0,"amplitude_pp":0.015625,"offset":bias,"phase":0.5});
+            v["parts"]["CAR1"]["parameters"] = json!({"frequency_Hz":100,"waveform":0,"amplitude_pp":0.015625,"offset":bias,"phase_deg":180});
             v["parts"]["CMD"]["parameters"]["value"] = json!(bias + 0.0078125);
             v["parts"]["PWM"] = json!({"type":"dutyPwm","parameters":{"frequency_Hz":100},"record":{"output":true}});
             v["nets"]["gate"] = json!(["PWM.out", "Q1.g"]);
@@ -1361,7 +1361,7 @@ fn assert_common_trace_bits(base: &Waveform, observed: &Waveform) {
 fn observation_soc_preserves_sampled_ramp_and_step_integral_bits() {
     for sample in [true, false] {
         let threshold = if sample { 0.25 } else { 0.75 };
-        let zoh = |phase| json!({"type":"sampler","parameters":{"soc":{"mode":"fixed","frequency_Hz":100000,"phase":phase}},"record":{"output":true}});
+        let zoh = |phase| json!({"type":"sampler","parameters":{"soc":{"mode":"fixed","frequency_Hz":100000,"phase_deg":phase * 360.0}},"record":{"output":true}});
         let mut v = json!({
             "version":16,"simulation":{"timeStep_s":1e-5,"stopTime_s":if sample {15e-6} else {11e-6}},"layout":{},
             "parts":{"V":{"type":"dc","parameters":{"voltage_V":12}},"G":{"type":"ground","parameters":{}},
@@ -1431,7 +1431,7 @@ fn observation_sources_update_downstream_before_the_next_soc() {
     let sampler = |phase| {
         block(
             "sampler",
-            json!({"soc":{"mode":"fixed","frequency_Hz":100000,"phase":phase}}),
+            json!({"soc":{"mode":"fixed","frequency_Hz":100000,"phase_deg":phase * 360.0}}),
         )
     };
     for (kind, expected) in [
@@ -1546,7 +1546,7 @@ fn rc_observation_reads_the_trial_voltage_without_committing_the_half_step() {
         ),
         (
             "H",
-            json!({"type":"sampler","parameters":{"soc":{"mode":"fixed","frequency_Hz":100000,"phase":1}},"record":{"output":true}}),
+            json!({"type":"sampler","parameters":{"soc":{"mode":"fixed","frequency_Hz":50000,"phase_deg":180}},"record":{"output":true}}),
         ),
         (
             "REF",
@@ -1586,7 +1586,8 @@ fn rc_observation_reads_the_trial_voltage_without_committing_the_half_step() {
     let (base, _, _, base_audit) = simulate_exact(&document(&v), true, |_| false).unwrap();
     let base_audit = base_audit.unwrap();
     v["parts"]["OBS"] = v["parts"]["H"].clone();
-    v["parts"]["OBS"]["parameters"]["soc"]["phase"] = json!(0.5);
+    v["parts"]["OBS"]["parameters"]["soc"] =
+        json!({"mode": "fixed", "frequency_Hz": 100000, "phase_deg": 180});
     v["nets"]["sense"]
         .as_array_mut()
         .unwrap()
@@ -1619,7 +1620,7 @@ fn monitor_corner_does_not_delay_the_gate_or_change_its_sample() {
         v["simulation"]["stopTime_s"] = json!(PERIOD);
         v["parts"]["CMD"]["parameters"]["value"] = json!(0.425);
         v["parts"]["CAR1"] = json!({"type":"ramp","parameters":{"startTime_s":0,"slope_per_s":100000,"finalValue":0.425}});
-        v["parts"]["Z"] = json!({"type":"sampler","parameters":{"soc":{"mode":"fixed","frequency_Hz":1.0/(end+0.01e-12),"phase":1}},"record":{"output":true}});
+        v["parts"]["Z"] = json!({"type":"sampler","parameters":{"soc":{"mode":"fixed","frequency_Hz":0.5/(end+0.01e-12),"phase_deg":180}},"record":{"output":true}});
         v["nets"]["gate"]
             .as_array_mut()
             .unwrap()

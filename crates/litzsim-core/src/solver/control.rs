@@ -256,17 +256,17 @@ impl Equation {
                 let waveform = param("waveform");
                 let frequency = param("frequency_Hz");
                 let amplitude = param("amplitude_pp");
-                let phase = param("phase");
+                let phase_deg = param("phase_deg");
                 if waveform != 0.0 && waveform != 1.0 {
                     return Err(Error::invalid(
                         id,
                         "waveform must be 0 (triangle) or 1 (rising sawtooth)",
                     ));
                 }
-                if frequency <= 0.0 || amplitude <= 0.0 || !(0.0..1.0).contains(&phase) {
+                if frequency <= 0.0 || amplitude <= 0.0 || !(0.0..360.0).contains(&phase_deg) {
                     return Err(Error::invalid(
                         id,
-                        "Carrier requires positive frequency_Hz and amplitude_pp, and phase in [0, 1)",
+                        "Carrier requires positive frequency_Hz and amplitude_pp, and phase_deg in [0, 360)",
                     ));
                 }
                 Self::Carrier {
@@ -274,7 +274,7 @@ impl Equation {
                     frequency,
                     amplitude,
                     offset: param("offset"),
-                    phase,
+                    phase: phase_deg / 360.0,
                 }
             }
             "comparator" => Self::Comparator,
@@ -584,8 +584,8 @@ pub(super) fn periodic_clock(
     Ok(match timing {
         SampleTiming::Fixed {
             frequency_hz,
-            phase,
-        } => TickClock::fixed(1.0 / frequency_hz, *phase),
+            phase_deg,
+        } => TickClock::fixed(1.0 / frequency_hz, phase_deg / 360.0),
         SampleTiming::Pwm { pwm, position } => {
             TickClock::pwm(pwm_frequency(document, pwm)?, *position)
         }
