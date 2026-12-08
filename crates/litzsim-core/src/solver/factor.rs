@@ -116,7 +116,7 @@ impl Cache {
     }
 }
 
-struct Factors {
+pub(super) struct Factors {
     row_scales: Vec<f64>,
     pivots: Vec<usize>,
     lower_columns: Vec<f64>,
@@ -124,7 +124,7 @@ struct Factors {
 }
 
 impl Factors {
-    fn build(matrix: &mut [Vec<f64>]) -> Result<Self, usize> {
+    pub(super) fn build(matrix: &mut [Vec<f64>]) -> Result<Self, usize> {
         let row_scales = matrix
             .iter_mut()
             .map(|row| {
@@ -170,7 +170,7 @@ impl Factors {
         })
     }
 
-    fn apply(&self, rhs: &mut [f64]) {
+    pub(super) fn apply(&self, rhs: &mut [f64]) {
         for (value, scale) in rhs.iter_mut().zip(&self.row_scales) {
             *value /= scale;
         }

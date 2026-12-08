@@ -16,6 +16,7 @@ serde_json.workspace = true
 sha2.workspace = true
 
 [features]
+rsm-spike = []
 kernel-comparison = []
 reference-comparison = ["kernel-comparison"]
 
