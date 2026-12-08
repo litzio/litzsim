@@ -1,5 +1,10 @@
 [
   {
+    "file": "square-wave-rc.litzsim",
+    "title": "신호 입력 전압원으로 구동하는 RC",
+    "description": "PWM에 이득과 오프셋을 더해 2/12 V로 RC를 구동하고 입력 에지와 충·방전을 관찰합니다."
+  },
+  {
     "file": "buck.litzsim",
     "title": "개루프 벅 컨버터",
     "description": "고정 듀티 PWM 게이트 신호와 출력 전압을 관찰합니다."

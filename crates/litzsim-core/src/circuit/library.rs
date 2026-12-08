@@ -123,6 +123,8 @@ pub(crate) const PHASE_SHIFT_PWM_KIND: &str = "phaseShiftPwm";
 pub(crate) const PHASE_SHIFT_GATES: [&str; 4] = ["gateA", "gateB", "gateC", "gateD"];
 pub(crate) const DIGITAL_PWM_KIND: &str = "digitalPwm";
 pub(crate) const TRANSFER_FUNCTION_KIND: &str = "transferFunction";
+pub(crate) const SIGNAL_VOLTAGE_KIND: &str = "signalVoltage";
+pub(crate) const SIGNAL_CURRENT_KIND: &str = "signalCurrent";
 pub(crate) const NOT_KIND: &str = "not";
 
 pub(crate) const CLARKE_KINDS: [&str; 2] = ["abcToAlphaBeta", "alphaBetaToAbc"];
@@ -145,6 +147,7 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
                 ("internalResistance_ohm", 0.0),
             ],
         ),
+        SIGNAL_VOLTAGE_KIND | SIGNAL_CURRENT_KIND => (&["p", "n", "in"], &[("gain", 1.0)]),
         "resistor" => (&["p", "n"], &[("resistance_ohm", 1000.0)]),
         "variableResistor" => (&["p", "n", "r"], &[]),
         "inductor" => (
@@ -273,6 +276,7 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
         "variableResistor" => &[[-1, 0], [1, 0], [0, -1]],
         "diode" => &[[0, 1], [0, -1]],
         "sine" | "voltageSensor" => &[[0, -1], [0, 1], [1, 0]],
+        SIGNAL_VOLTAGE_KIND | SIGNAL_CURRENT_KIND => &[[0, -1], [0, 1], [-1, 0]],
         "currentSensor" => &[[-1, 0], [1, 0], [0, -1]],
         "constant" | "step" | "ramp" => &[[1, 0]],
         "sum" => &[[1, 0]],
@@ -297,7 +301,8 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
         _ => &[[0, -1], [0, 1]],
     };
     let id_prefix = match kind {
-        "dc" | "sine" => "V",
+        "dc" | "sine" | SIGNAL_VOLTAGE_KIND => "V",
+        SIGNAL_CURRENT_KIND => "I",
         "resistor" => "R",
         "variableResistor" => "VR",
         "inductor" => "L",
@@ -346,11 +351,13 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
         recording_pins: match kind {
             "nmos" => Some(["d", "s"]),
             "dc" | "sine" | "resistor" | "variableResistor" | "inductor" | "capacitor"
-            | "diode" | "timedSwitch" => Some([pins[0], pins[1]]),
+            | "diode" | "timedSwitch" | SIGNAL_VOLTAGE_KIND | SIGNAL_CURRENT_KIND => {
+                Some([pins[0], pins[1]])
+            }
             _ => None,
         },
         id_prefix,
-        voltage_source: matches!(kind, "dc" | "sine"),
+        voltage_source: matches!(kind, "dc" | "sine" | SIGNAL_VOLTAGE_KIND),
         duty_update_timing: (kind == "dutyPwm").then_some("cycleStart"),
         choices: if kind == DIGITAL_PWM_KIND {
             &[
@@ -418,7 +425,9 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
             DIGITAL_PWM_KIND => &[SignalInput, SignalOutput, SignalOutput],
             "comparator" | "multiply" | "atan2" => &[SignalInput, SignalInput, SignalOutput],
             "nmos" => &[Electrical, SignalInput, Electrical],
-            "variableResistor" => &[Electrical, Electrical, SignalInput],
+            "variableResistor" | SIGNAL_VOLTAGE_KIND | SIGNAL_CURRENT_KIND => {
+                &[Electrical, Electrical, SignalInput]
+            }
             _ => &[],
         },
     })

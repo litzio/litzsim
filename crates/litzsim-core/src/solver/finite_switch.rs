@@ -29,6 +29,8 @@ struct Rows {
     key: Vec<u64>,
     factors: BTreeMap<Vec<u64>, factor::Factors>,
     stamp_matrix: bool,
+    source_values: Vec<f64>,
+    sources: Vec<usize>,
 }
 
 impl constitutive::Matrix for Rows {
@@ -48,7 +50,12 @@ impl constitutive::Matrix for Rows {
 }
 
 impl Rows {
-    fn new(size: usize, step: f64) -> Self {
+    fn new(size: usize, step: f64, devices: &[Device]) -> Self {
+        let sources = devices
+            .iter()
+            .enumerate()
+            .filter_map(|(i, d)| matches!(d.kind, Kind::SignalSource { .. }).then_some(i))
+            .collect();
         Self {
             a: vec![vec![0.; size]; size],
             b: vec![0.; size],
@@ -58,7 +65,19 @@ impl Rows {
             key: Vec::new(),
             factors: BTreeMap::new(),
             stamp_matrix: true,
+            source_values: Vec::new(),
+            sources,
         }
+    }
+
+    fn source_changed(&self, devices: &[Device], control: &Control) -> bool {
+        self.sources.iter().any(|&i| {
+            let d = &devices[i];
+            let Kind::SignalSource { input, gain, .. } = d.kind else {
+                unreachable!()
+            };
+            self.b[d.branch()] != gain * control.signal_value(input)
+        })
     }
 
     fn solve(
@@ -66,6 +85,7 @@ impl Rows {
         devices: &[Device],
         sample: Sample,
         method: IntegrationMethod,
+        control: Option<&Control>,
     ) -> Result<(), Error> {
         use constitutive::Matrix;
         let sample = normalized_sample(sample, self.step);
@@ -95,8 +115,43 @@ impl Rows {
                 row.fill(0.);
             }
         }
+        let left_endpoint = sample.time > sample.interval_start;
+        if left_endpoint && !self.sources.is_empty() {
+            control
+                .expect("compiled source inputs")
+                .source_endpoint(sample.time, &mut self.source_values);
+        }
         for d in devices {
-            if matches!(d.kind, Kind::Nmos(_) | Kind::Diode | Kind::TimedSwitch(_)) {
+            if let Kind::SignalSource {
+                input,
+                gain,
+                voltage,
+            } = d.kind
+            {
+                let signal = if left_endpoint {
+                    self.source_values[input]
+                } else {
+                    control.expect("compiled source inputs").signal_value(input)
+                };
+                let command = gain * signal;
+                if !command.is_finite() {
+                    return Err(Error::invalid(
+                        d.id,
+                        format!("{}: non-finite source command at {} s", d.id, sample.time),
+                    ));
+                }
+                let branch = d.branch();
+                let k = Some(branch);
+                self.add(d.p, k, 1.);
+                self.add(d.n, k, -1.);
+                if voltage {
+                    self.add(k, d.p, 1.);
+                    self.add(k, d.n, -1.);
+                } else {
+                    self.add(k, k, 1.);
+                }
+                self.rhs(branch, command);
+            } else if matches!(d.kind, Kind::Nmos(_) | Kind::Diode | Kind::TimedSwitch(_)) {
                 if !self.stamp_matrix {
                     continue;
                 }
@@ -216,25 +271,39 @@ fn invalid_margin(d: &Device, x: &[f64]) -> bool {
     margin(d, x).is_some_and(|m| m < MARGIN_FLOOR)
 }
 
-fn instant(rows: &mut Rows, devices: &[Device], at: f64, step: f64) -> Result<(), Error> {
+fn instant(
+    rows: &mut Rows,
+    devices: &[Device],
+    at: f64,
+    step: f64,
+    control: Option<&Control>,
+) -> Result<(), Error> {
     let be = IntegrationMethod::BackwardEuler;
-    rows.solve(devices, Sample::step(at, at), be).or_else(|_| {
-        // A held-current cutset or a redundant held-voltage loop can leave
-        // the instantaneous matrix singular. Read the limit with a positive
-        // companion width, without committing any storage increment.
-        rows.solve(
-            devices,
-            Sample {
-                h: step * 1e-4,
-                ..Sample::step(at, at)
-            },
-            be,
-        )
-    })
+    rows.solve(devices, Sample::step(at, at), be, control)
+        .or_else(|_| {
+            // A held-current cutset or a redundant held-voltage loop can leave
+            // the instantaneous matrix singular. Read the limit with a positive
+            // companion width, without committing any storage increment.
+            rows.solve(
+                devices,
+                Sample {
+                    h: step * 1e-4,
+                    ..Sample::step(at, at)
+                },
+                be,
+                control,
+            )
+        })
 }
 
-fn resolve_modes(rows: &mut Rows, devices: &mut [Device], at: f64, step: f64) -> Result<(), Error> {
-    instant(rows, devices, at, step)?;
+fn resolve_modes(
+    rows: &mut Rows,
+    devices: &mut [Device],
+    at: f64,
+    step: f64,
+    control: Option<&Control>,
+) -> Result<(), Error> {
+    instant(rows, devices, at, step, control)?;
     if !devices.iter().any(|d| invalid_margin(d, &rows.x)) {
         return Ok(());
     }
@@ -286,7 +355,7 @@ fn resolve_modes(rows: &mut Rows, devices: &mut [Device], at: f64, step: f64) ->
                 devices[i].conducting ^= invalid_margin(&devices[i], &rows.x);
             }
         }
-        instant(rows, devices, at, step)?;
+        instant(rows, devices, at, step, control)?;
         if passive
             .iter()
             .all(|&i| !invalid_margin(&devices[i], &rows.x))
@@ -362,6 +431,7 @@ fn crossing(
     start: f64,
     end: f64,
     method: IntegrationMethod,
+    control: Option<&Control>,
 ) -> Result<Option<(f64, usize)>, Error> {
     let candidates = devices
         .iter()
@@ -384,7 +454,7 @@ fn crossing(
             after - MARGIN_FLOOR,
             width,
             |at| {
-                rows.solve(devices, Sample::step(at, start), method)?;
+                rows.solve(devices, Sample::step(at, start), method, control)?;
                 Ok(margin(device, &rows.x).expect("passive junction") - MARGIN_FLOOR)
             },
         )?;
@@ -456,7 +526,7 @@ fn comparator_edges<'a>(
         let sign = if high { 1. } else { -1. };
         let (hi, after) = bracket_root(start, end, sign * before, sign * after, width, |at| {
             if electrical {
-                rows.solve(devices, Sample::step(at, start), method)?;
+                rows.solve(devices, Sample::step(at, start), method, Some(control))?;
             }
             differences_at(at, &rows.x, differences)?;
             Ok(sign * differences[index])
@@ -572,9 +642,9 @@ pub(super) fn simulate(
     });
     let mut wave = Waveform::new(channels.chain(control.iter().flat_map(Control::channels)));
     check_channel_names(&wave, !signal_probes.is_empty())?;
-    let mut rows = Rows::new(size, step);
+    let mut rows = Rows::new(size, step, &devices);
     rows.gauges = floating_references(&devices, size);
-    let mut probe_rows = Rows::new(size, step);
+    let mut probe_rows = Rows::new(size, step, &devices);
     probe_rows.gauges.clone_from(&rows.gauges);
     let mut pending = Vec::new();
     if let Some(c) = &mut control {
@@ -597,7 +667,7 @@ pub(super) fn simulate(
         hold_unknown_inverted_gates(&mut devices, c, &pending);
     }
     update_drives(&mut devices, &clocks, Sample::step(0., 0.));
-    resolve_modes(&mut rows, &mut devices, 0., step)?;
+    resolve_modes(&mut rows, &mut devices, 0., step, control.as_ref())?;
     update_history(&mut devices, &rows.x, 0., base_method);
     let mut time = 0.;
     let mut control_time = 0.;
@@ -643,7 +713,7 @@ pub(super) fn simulate(
             let probe_end = grid_time(tick + u64::from(on_grid));
             let mut probe = |c: &Control<'_>, output, start| {
                 c.right_comparator_level(output, start, probe_end, &clocks, |at| {
-                    probe_rows.solve(&devices, Sample::step(at, start), base_method)?;
+                    probe_rows.solve(&devices, Sample::step(at, start), base_method, Some(c))?;
                     c.probe_comparator(
                         output,
                         start,
@@ -711,6 +781,7 @@ pub(super) fn simulate(
             }
             update_comparator_gates(&mut devices, c, time)?;
             switching |= update_resistances(&mut devices, &resistors, c, time, false)?;
+            switching |= rows.source_changed(&devices, c);
             control_time = time;
         }
         if let Some(i) = natural {
@@ -733,7 +804,7 @@ pub(super) fn simulate(
             switching |= devices.iter().zip(drives).any(|(d, was)| d.driven != was);
         }
         if switching || natural.is_some() || time == 0. {
-            resolve_modes(&mut rows, &mut devices, time, step)?;
+            resolve_modes(&mut rows, &mut devices, time, step, control.as_ref())?;
             update_history(&mut devices, &rows.x, 0., base_method);
             if damp
                 && (time > 0.
@@ -811,11 +882,24 @@ pub(super) fn simulate(
             ));
         }
         left.copy_from_slice(&rows.x);
-        rows.solve(&devices, Sample::step(target, time), method)?;
-        let crossing = crossing(&mut rows, &devices, &left, time, target, method)?;
+        rows.solve(
+            &devices,
+            Sample::step(target, time),
+            method,
+            control.as_ref(),
+        )?;
+        let crossing = crossing(
+            &mut rows,
+            &devices,
+            &left,
+            time,
+            target,
+            method,
+            control.as_ref(),
+        )?;
         let mut at = crossing.map_or(target, |(at, _)| at);
         if crossing.is_some() {
-            rows.solve(&devices, Sample::step(at, time), method)?;
+            rows.solve(&devices, Sample::step(at, time), method, control.as_ref())?;
         }
         let prior_endpoint = at;
         crossings.clear();
@@ -841,7 +925,7 @@ pub(super) fn simulate(
                     .as_ref()
                     .is_some_and(Control::has_electrical_sensors)
         {
-            rows.solve(&devices, Sample::step(at, time), method)?;
+            rows.solve(&devices, Sample::step(at, time), method, control.as_ref())?;
         }
         let accepted = normalized_sample(Sample::step(at, time), step);
         update_history(&mut devices, &rows.x, accepted.h, method);
@@ -878,6 +962,76 @@ mod tests {
     use super::*;
 
     #[test]
+    fn signal_current_splits_an_off_grid_step_and_keeps_branch_direction() {
+        let circuit = Document::from_bytes(br#"{
+            "version": 16,
+            "simulation": {"timeStep_s": 0.001, "stopTime_s": 0.003},
+            "layout": {},
+            "parts": {
+                "S": {"type": "step", "parameters": {"stepTime_s": 0.00125, "before": 0.5, "after": -1}},
+                "G1": {"type": "gain", "parameters": {"gain": 2}},
+                "I1": {"type": "signalCurrent", "parameters": {}, "record": {"voltage": true, "current": true}},
+                "R1": {"type": "resistor", "parameters": {"resistance_ohm": 10}, "record": {"voltage": true}},
+                "GND": {"type": "ground", "parameters": {}}
+            },
+            "nets": {
+                "step": ["S.out", "G1.in"],
+                "command": ["G1.out", "I1.in"],
+                "output": ["I1.n", "R1.p"],
+                "ground": ["I1.p", "R1.n", "GND.ref"]
+            }
+        }"#).unwrap();
+        let wave = super::super::simulate(&circuit, || false).unwrap();
+        let columns = wave
+            .channels()
+            .iter()
+            .map(|channel| channel.name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(columns, ["time", "I1_V", "I1_A", "R1_V"]);
+        let edge: Vec<_> = wave.rows().filter(|row| row[0] == 0.00125).collect();
+        assert_eq!(
+            edge,
+            [&[0.00125, -10., 1., 10.], &[0.00125, 20., -2., -20.]]
+        );
+        let error = super::super::simulate_exact(&circuit, false, |_| false).unwrap_err();
+        assert!(
+            error
+                .message
+                .contains("signalCurrent is supported only by the default")
+        );
+    }
+
+    #[test]
+    fn signal_voltage_evaluates_a_ramp_at_the_integration_endpoint() {
+        let circuit = Document::from_bytes(br#"{
+            "version": 16,
+            "simulation": {"timeStep_s": 0.001, "stopTime_s": 0.003},
+            "layout": {},
+            "parts": {
+                "RAMP": {"type": "ramp", "parameters": {"startTime_s": 0, "slope_per_s": 500, "finalValue": 2}},
+                "V1": {"type": "signalVoltage", "parameters": {"gain": 2}, "record": {"voltage": true}},
+                "R1": {"type": "resistor", "parameters": {"resistance_ohm": 10}},
+                "C1": {"type": "capacitor", "parameters": {"capacitance_F": 0.0001, "initialVoltage_V": 0, "esr_ohm": 0}, "record": {"voltage": true}},
+                "GND": {"type": "ground", "parameters": {}}
+            },
+            "nets": {
+                "command": ["RAMP.out", "V1.in"],
+                "drive": ["V1.p", "R1.p"],
+                "output": ["R1.n", "C1.p"],
+                "ground": ["V1.n", "C1.n", "GND.ref"]
+            }
+        }"#).unwrap();
+        let wave = super::super::simulate(&circuit, || false).unwrap();
+        let rows = wave
+            .rows()
+            .filter(|row| row[0] <= 0.002)
+            .collect::<Vec<_>>();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[1][2], 1.);
+        assert!((rows[1][1] - 1. / 3.).abs() < 1e-14);
+    }
+
+    #[test]
     fn rc_matches_trapezoidal_and_damped_closed_forms() {
         let device = |id, kind, branch| Device {
             id,
@@ -908,7 +1062,7 @@ mod tests {
         ];
         for damp in [false, true] {
             let mut devices = initial.clone();
-            let mut rows = Rows::new(2, 0.25);
+            let mut rows = Rows::new(2, 0.25, &devices);
             let tr = IntegrationMethod::Trapezoidal;
             let be = IntegrationMethod::BackwardEuler;
             let mut time = 0.;
@@ -922,7 +1076,7 @@ mod tests {
             steps.extend([(0.5, tr), (0.75, tr)]);
             for (target, method) in steps {
                 let sample = Sample::step(target, time);
-                rows.solve(&devices, sample, method).unwrap();
+                rows.solve(&devices, sample, method, None).unwrap();
                 expected *= match method {
                     IntegrationMethod::BackwardEuler => 1. / (1. + sample.h),
                     IntegrationMethod::Trapezoidal => (1. - sample.h / 2.) / (1. + sample.h / 2.),

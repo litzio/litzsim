@@ -1489,7 +1489,7 @@ fn receipt(
         .filter(|(id, part)| {
             let definition = part_definition(&part.kind).unwrap();
             let shorted = |connections: &super::Connections<'_>, id: &str| {
-                let [first, second] = definition.pins else {
+                let Some([first, second]) = definition.recording_pins else {
                     return false;
                 };
                 let net = |pin| connections.net_of(&format!("{id}.{pin}"));

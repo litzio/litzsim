@@ -1,0 +1,128 @@
+{
+  "version": 16,
+  "simulation": {
+    "timeStep_s": 1e-06,
+    "stopTime_s": 0.005
+  },
+  "parts": {
+    "PWM1": {
+      "type": "pwm",
+      "parameters": {
+        "frequency_Hz": 1000,
+        "duty": 0.4
+      }
+    },
+    "GAIN1": {
+      "type": "gain",
+      "parameters": {
+        "gain": 10
+      }
+    },
+    "K1": {
+      "type": "constant",
+      "parameters": {
+        "value": 2
+      }
+    },
+    "SUM1": {
+      "type": "sum",
+      "parameters": {
+        "inputs": "|++",
+        "iconShape": "round"
+      }
+    },
+    "V1": {
+      "type": "signalVoltage",
+      "parameters": {},
+      "record": {
+        "voltage": true
+      }
+    },
+    "R1": {
+      "type": "resistor",
+      "parameters": {
+        "resistance_ohm": 10
+      }
+    },
+    "C1": {
+      "type": "capacitor",
+      "parameters": {
+        "capacitance_F": 1e-05,
+        "esr_ohm": 0,
+        "initialVoltage_V": 0
+      },
+      "record": {
+        "voltage": true
+      }
+    },
+    "GND": {
+      "type": "ground",
+      "parameters": {}
+    }
+  },
+  "nets": {
+    "pwm": [
+      "PWM1.out",
+      "GAIN1.in"
+    ],
+    "scaled": [
+      "GAIN1.out",
+      "SUM1.in1"
+    ],
+    "offset": [
+      "K1.out",
+      "SUM1.in2"
+    ],
+    "command": [
+      "SUM1.out",
+      "V1.in"
+    ],
+    "input": [
+      "V1.p",
+      "R1.p"
+    ],
+    "output": [
+      "R1.n",
+      "C1.p"
+    ],
+    "ground": [
+      "GND.ref",
+      "V1.n",
+      "C1.n"
+    ]
+  },
+  "layout": {
+    "PWM1": {
+      "x": 0,
+      "y": 3
+    },
+    "GAIN1": {
+      "x": 4,
+      "y": 3
+    },
+    "K1": {
+      "x": 4,
+      "y": 6
+    },
+    "SUM1": {
+      "x": 8,
+      "y": 3
+    },
+    "V1": {
+      "x": 12,
+      "y": 3
+    },
+    "R1": {
+      "x": 15,
+      "y": 1
+    },
+    "C1": {
+      "x": 18,
+      "y": 3
+    },
+    "GND": {
+      "x": 15,
+      "y": 7
+    }
+  }
+}

@@ -6,7 +6,8 @@ use super::{
 };
 use crate::circuit::{
     Connections, DIGITAL_PWM_KIND, Document, Error, PinKind, Record, RecordQuantity,
-    TRANSFORMER_KIND, TRANSFORMER_PINS, TURNS_RATIO, part_definition,
+    SIGNAL_CURRENT_KIND, SIGNAL_VOLTAGE_KIND, TRANSFORMER_KIND, TRANSFORMER_PINS, TURNS_RATIO,
+    part_definition,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -121,8 +122,19 @@ pub(super) fn assemble<'a>(
                 input: Some(
                     control
                         .expect("resistor has a control output")
-                        .resistance_input(id),
+                        .power_input(id),
                 ),
+            }
+        } else if matches!(
+            part.kind.as_str(),
+            SIGNAL_VOLTAGE_KIND | SIGNAL_CURRENT_KIND
+        ) {
+            Kind::SignalSource {
+                input: control
+                    .expect("source has a control output")
+                    .power_input(id),
+                gain: part.parameters["gain"].as_f64().expect("validated gain"),
+                voltage: part.kind == SIGNAL_VOLTAGE_KIND,
             }
         } else {
             device_kind(id, part)?
@@ -168,8 +180,10 @@ pub(super) fn assemble<'a>(
             .expect("validated ratio");
         for (pin, a, b) in [("p1/n1", p, n), ("p2/n2", p2, n2)] {
             if let Some(source) = devices.iter().find(|d| {
-                matches!(d.kind, Kind::Dc(_) | Kind::Sine(..))
-                    && d.series_resistance == 0.0
+                matches!(
+                    d.kind,
+                    Kind::Dc(_) | Kind::Sine(..) | Kind::SignalSource { voltage: true, .. }
+                ) && d.series_resistance == 0.0
                     && ((d.p, d.n) == (a, b) || (d.p, d.n) == (b, a))
             }) {
                 return Err(Error::invalid(
