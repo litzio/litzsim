@@ -1,5 +1,6 @@
 import { formatSI, scalarInput } from "./parts.js";
 import { renamePlotSignal, restoreTraceColors } from "./plot.js";
+import { activeRun } from "./run-progress.js";
 
 // Editor decisions that do not draw anything, kept free of React so `node --test plugin`
 // can check them against real core output.
@@ -781,14 +782,16 @@ export function sameResult(a, b) {
     : b.waveFile === undefined && a.runId === b.runId && sameFile(a.file, b.file));
 }
 
-/** The circuit screen's signal for a polled run, or null when there is nothing to say. */
+/** Report the attempt even before the core assigns it a run ID. */
 export function runSignal(file, run) {
-  if (!text(file) || !text(run?.runId)) return null;
+  if (!text(file) || (!run?.attempt && !text(run?.runId))) return null;
+  const attempt = run.attempt ? { attempt: run.attempt } : {};
   const timing = run.timing ? { timing: run.timing } : {};
-  if (run.state === "completed") return { type: "result", file, runId: run.runId, ...timing };
+  const receipt = text(run.runId) ? { runId: run.runId } : {};
+  if (run.state === "completed" && receipt.runId) return { type: "result", file, ...receipt, ...attempt, ...timing };
   const timed = Number.isFinite(run.simulatedTime) && run.stopTime > 0;
   return {
-    type: "progress", file, runId: run.runId, state: run.state,
+    type: "progress", file, ...receipt, ...attempt, state: run.state,
     progress: timed ? Math.min(1, Math.max(0, run.simulatedTime / run.stopTime)) : null, ...timing,
   };
 }
@@ -819,12 +822,16 @@ export function readSignal(message) {
     }
     case "circuit": return circuitSignal(message.file, message.revision);
     case "progress": {
-      if (!text(message.file) || !text(message.runId) || !RUN_STATES.includes(message.state)) return null;
+      const runId = text(message.runId) ? message.runId : null;
+      const attempt = text(message.attempt?.id) && Number.isFinite(message.attempt.at)
+        ? { id: message.attempt.id, at: message.attempt.at } : null;
+      if (!text(message.file) || (!runId && !attempt) || !RUN_STATES.includes(message.state)) return null;
       const progress = Number.isFinite(message.progress) ? Math.min(1, Math.max(0, message.progress)) : null;
       const timing = message.timing;
       const clock = timing && [timing.at, timing.startedAt, timing.revealAt, timing.elapsedMs].every(Number.isFinite);
       const times = timing?.stopTime > 0 && Number.isFinite(timing.stopTime) && Number.isFinite(timing.simulatedTime);
-      return { type: "progress", file: message.file, runId: message.runId, state: message.state, progress,
+      return { type: "progress", file: message.file, ...(runId ? { runId } : {}), ...(attempt ? { attempt } : {}),
+        state: message.state, progress,
         ...(clock ? { timing: {
           at: timing.at, startedAt: timing.startedAt, revealAt: timing.revealAt, elapsedMs: Math.max(0, timing.elapsedMs),
           simulatedTime: times ? timing.simulatedTime : null, stopTime: times ? timing.stopTime : null,
@@ -1024,6 +1031,19 @@ export function progressAfterResult(progress, signal, opened = signal?.replay !=
   const result = resultPointer(signal);
   if (!progress || !result) return progress;
   return (result.waveFile !== undefined ? opened : progress.state !== "completed" && sameResult(result, progress)) ? null : progress;
+}
+
+/** Keep the newest attempt's status independent of the waveform result being shown. */
+export function receiveRunProgress(current, signal, at) {
+  const sameAttempt = current?.attempt && signal.attempt
+    ? current.attempt.id === signal.attempt.id && sameFile(current.file, signal.file)
+    : text(current?.runId) && text(signal.runId) && sameResult(current, signal);
+  if (sameAttempt && ((!activeRun(current) && activeRun(signal))
+    || (current.timing?.at ?? 0) > (signal.timing?.at ?? 0))) return current;
+  const previous = current?.attempt?.at ?? current?.timing?.startedAt;
+  const incoming = signal.attempt?.at ?? signal.timing?.startedAt;
+  if (!sameAttempt && previous > incoming) return current;
+  return { ...signal, at };
 }
 
 /** A run that last reported `running` this long ago lost its circuit screen; stop showing progress. */

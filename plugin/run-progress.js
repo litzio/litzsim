@@ -37,7 +37,8 @@ export function observeRun(previous, status, at, requestedAt = at) {
     }
   }
   if (status.state !== "running" || at - estimatedAt >= 2 * ESTIMATE_MS) remaining = null;
-  return { ...status, samples, estimatedAt, timing: {
+  const attempt = previous?.attempt ?? status.attempt;
+  return { ...status, ...(attempt ? { attempt } : {}), samples, estimatedAt, timing: {
     at, startedAt, revealAt, elapsedMs, remaining,
     simulatedTime: timed ? status.simulatedTime : null, stopTime: timed ? status.stopTime : null,
   } };

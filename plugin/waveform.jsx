@@ -7,7 +7,7 @@ import {
 } from "./plot.js";
 import {
   HELLO_SIGNAL, PROGRESS_EXPIRES_MS, errorNotice, failureText, fileKey, fileName, integrationStepText, postSignal, progressAfterResult, readSignal,
-  resultSession, resultStatus, sameResult, waveViewSession,
+  receiveRunProgress, resultSession, resultStatus, waveViewSession,
 } from "./rules.js";
 import { activeRun, observeRun, RUN_POLL_MS } from "./run-progress.js";
 import { RunStatus, RunTime, useRunDisplay } from "./run-progress.jsx";
@@ -562,13 +562,7 @@ function WaveformWindow({ ui, adapter }) {
         setRevisions(known => ({ ...known, [fileKey(signal.file)]: signal.revision }));
       } else if (signal.type === "progress") {
         const at = Date.now();
-        setProgress(current => {
-          if (sameResult(current, signal) && (!activeRun(current) && activeRun(signal)
-            || (current.timing?.at ?? 0) > (signal.timing?.at ?? 0))) return current;
-          if (current?.timing && signal.timing && !sameResult(current, signal)
-            && current.timing.startedAt > signal.timing.startedAt) return current;
-          return { ...signal, at };
-        });
+        setProgress(current => receiveRunProgress(current, signal, at));
       }
     }
     const restored = session.restore();
@@ -655,7 +649,7 @@ function WaveformWindow({ ui, adapter }) {
 
   // When its circuit tab stops relaying, a known run can still be read from the core.
   useEffect(() => {
-    if (!activeRun(progress)) return undefined;
+    if (!activeRun(progress) || !progress.runId) return undefined;
     let current = true;
     const timer = setTimeout(async () => {
       try {

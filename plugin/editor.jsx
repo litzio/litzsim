@@ -843,7 +843,8 @@ export function Editor({ ui, adapter, fileOpen }) {
     });
   }
 
-  function updateRun(next) {
+  function updateRun(next, file = runFile.current) {
+    runFile.current = file;
     latestRun.current = next;
     setRun(next);
   }
@@ -853,17 +854,17 @@ export function Editor({ ui, adapter, fileOpen }) {
       if (!(await refreshDisk())) return;
       const { sheet: current, storage: { file } } = latest.current;
       const requestedAt = Date.now();
+      const attempt = { id: Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-"), at: requestedAt };
       try {
         const started = await adapter.call("start", { file, document: current.document, expectedRevision: current.revision });
         const at = Date.now();
         lockedUntil.current = at + RUN_REVEAL_MS;
-        runFile.current = file;
         setStart(startNotice(started.runId, current.layout.labelWarnings));
-        updateRun(observeRun(null, started, at, requestedAt));
+        updateRun(observeRun(null, { ...started, attempt }, at, requestedAt), file);
       } catch (error) {
         lockedUntil.current = Date.now() + RUN_REVEAL_MS;
         setStart(null);
-        updateRun(observeRun(null, { state: "failed", error }, Date.now(), requestedAt));
+        updateRun(observeRun(null, { state: "failed", error, attempt }, Date.now(), requestedAt), file);
       }
     });
   }
