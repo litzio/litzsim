@@ -23,7 +23,7 @@ LitzSim 저장소 worktree(현재 디렉터리, 브랜치 <branch>, main 기준)
 - AGENTS.md, docs/purpose.md, docs/README.md에서 연결된 관련 문서를 먼저 읽는다.
 - 가장 작은 변경으로 해결한다. 무관한 리팩터링과 문서 수정은 하지 않는다. 현재 동작을 바꾸면 관련 사용 안내(`docs/guide/`)·README 등 관련 문서를 같은 PR에서 갱신한다. README와 `docs/guide/`에는 실제로 실행하고 확인한 기능만 쓴다.
 - 회로의 단자·연결·측정 방향과 편집 연산은 공통 코어(화면에 의존하지 않는 Rust 코드)에 둔다. GUI(`studio`·`schematic`)와 CLI는 같은 연산을 호출한다. 한쪽에만 의미를 구현하지 않는다.
-- `*.litzsim` 규격을 바꾸면 `version`, `examples/`, [파일 형식](../../../../docs/guide/file-format.md)의 규격 설명, 저장→재열기 시험을 함께 고친다. 승인된 결정 없이 규격을 바꾸지 않는다.
+- `*.litzsim` 규격을 바꾸면 `version`, `examples/`, [파일 형식](../../../../docs/guide/file-format.md)의 규격 설명, 저장→재열기 시험을 함께 고치고, 규격이나 코어가 내보내는 JSON(예: layout, CLI 응답)을 바꾸면 `node --test "plugin/*.test.mjs"`도 실행한다. 승인된 결정 없이 규격을 바꾸지 않는다.
 - 문서의 서술이 기존 코드와 다르면, 이번 작업이 바꾸기로 한 것이 아닌 기존 코드를 문서에 맞춰 고쳐 쓰지 않는다. 판정할 수 없으면 기존 코드의 관례를 따르고, 발견한 불일치는 최종 보고에 적는다.
 - 기능·파일·식별자를 삭제하거나 이름을 바꾸는 PR은 지운 이름으로 `git grep`한 결과(0건 또는 남긴 곳과 이유)를 PR 본문에 적는다.
 - 이 worktree의 빌드 출력으로 수정 전 재현과 표적 인수 시험을 실행한다. 화면 변경이면 해당 패키지의 빌드·시험을 실행한다. 전체 Release 빌드·시험은 오케스트레이터의 `pr-verify`가 맡는다. <실행할 표적 시험과 비교 명령>
@@ -50,6 +50,6 @@ LitzSim 저장소 worktree(현재 디렉터리, 브랜치 <branch>, main 기준)
 
 - **main 반영:** "PR #<M>(<무엇을 바꿨는지>)이 main에 병합됐다. origin/main을 merge해 양쪽 의도를 보존하며 충돌을 해결하라. merge 커밋 trailer를 확인하고, 영향을 받은 표적 시험을 실행한 뒤 push하라. 새 head와 결과를 보고하라. PR 병합은 오케스트레이터가 맡는다."
 - **병합 검증 실패:** "오케스트레이터가 origin/main <sha>와 PR head <sha>를 합친 결과에서 `<시험 이름>`이 `<오류>`로 실패했다. origin/main을 merge해 같은 결과를 재현하고, 이 PR의 문제인지 앞서 병합된 PR <#M>과의 상호작용인지 판정한 뒤 고쳐라. (공통 규칙의 판정 기준을 적용) push 후 원인, 수정, 새 head를 보고하라."
-- **병합 검증 대행:** "Windows PowerShell에서는 `$env:RUSTUP_TOOLCHAIN = "stable-x86_64-pc-windows-gnu"`를 설정하라. `node .agents/skills/litzsim-orchestrator/scripts/pr-verify.mjs --pr <N>`을 실행하고 마지막 `로컬 검증:` 줄 또는 실패한 단계와 오류를 그대로 보고하라. 검증과 결과 보고만 맡는다."
+- **병합 검증 대행:** "Windows PowerShell에서는 `$env:RUSTUP_TOOLCHAIN = "stable-x86_64-pc-windows-gnu"`를 설정하라. `node .agents/skills/litzsim-orchestrator/scripts/pr-verify.mjs --pr <N>`을 실행하고 마지막 `로컬 검증:` 줄 또는 실패한 단계와 오류(플러그인 시험의 `FAIL` 줄 포함)를 기록하고 그대로 보고하라. 검증과 결과 보고만 맡는다."
 - **리뷰 중 대기:** "같은 worktree에서 독립 리뷰어가 별도 빌드 출력으로 검토한다. 리뷰가 끝날 때까지 수정·push하지 마라."
 - **재개:** "모델 오류로 턴이 중단됐다. `git status`, `git log --oneline -3`, 열린 PR을 확인한 뒤 처음 지시대로 이어서 진행하라. 끝낸 단계는 반복하지 마라."
