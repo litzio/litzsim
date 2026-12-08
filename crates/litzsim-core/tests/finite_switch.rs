@@ -33,6 +33,67 @@ fn default_kernel_finishes_every_example() {
     assert!(check_examples(&examples) >= 28);
 }
 
+#[test]
+fn default_kernel_switches_all_sixteen_bridge_junctions() {
+    use serde_json::{Value, json};
+
+    let bridge: Value =
+        serde_json::from_str(include_str!("../../../examples/diode-bridge.litzsim")).unwrap();
+    let mut input = json!({
+        "version": bridge["version"],
+        "simulation": bridge["simulation"],
+        "layout": {},
+        "parts": {"G": bridge["parts"]["G"]},
+        "nets": {},
+    });
+    // Four rectifier bridges share the AC return. Alternate the source
+    // polarity so both conducting diagonals are exercised across the set.
+    let mut ground = vec![json!("G.ref")];
+    for leg in 0..4 {
+        let part_id = |id: &str| format!("B{leg}_{id}");
+        for (id, part) in bridge["parts"].as_object().unwrap() {
+            if id != "G" {
+                input["parts"][part_id(id)] = part.clone();
+            }
+        }
+        for id in ["D1", "D2", "D3", "D4"] {
+            input["parts"][part_id(id)]["record"] = json!({"current": true});
+        }
+        for (net, endpoints) in bridge["nets"].as_object().unwrap() {
+            let endpoints = endpoints.as_array().unwrap().iter().filter_map(|endpoint| {
+                let (id, pin) = endpoint.as_str().unwrap().split_once('.').unwrap();
+                if id == "G" {
+                    return None;
+                }
+                let pin = match (leg % 2, id, pin) {
+                    (1, "V", "p") => "n",
+                    (1, "V", "n") => "p",
+                    _ => pin,
+                };
+                Some(json!(format!("{}.{pin}", part_id(id))))
+            });
+            if net == "acMinus" {
+                ground.extend(endpoints);
+            } else {
+                input["nets"][part_id(net)] = Value::Array(endpoints.collect());
+            }
+        }
+    }
+    input["nets"]["ground"] = Value::Array(ground);
+    let document = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
+    let wave = simulate(&document, || false).unwrap();
+    assert_eq!(wave.rows().next_back().unwrap()[0], document.stop_time_s());
+    assert!(wave.rows().flatten().all(|value| value.is_finite()));
+    for leg in 0..4 {
+        let peak = measures(&wave, &format!("B{leg}_R_V"))[2];
+        assert!((0.99..=1.).contains(&peak), "bridge {leg}: {peak} V");
+        for diode in 1..=4 {
+            let peak = measures(&wave, &format!("B{leg}_D{diode}_A"))[2];
+            assert!((0.099..=0.1).contains(&peak), "bridge {leg}: {peak} A");
+        }
+    }
+}
+
 fn measures(wave: &Waveform, name: &str) -> [f64; 4] {
     let column = wave.channels().iter().position(|c| c.name == name).unwrap();
     let mut rows = wave.rows();
