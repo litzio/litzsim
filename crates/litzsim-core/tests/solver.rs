@@ -14,8 +14,8 @@ const BUCK: &str = include_str!("../../../examples/buck.litzsim");
 const CONTROL: &str = include_str!("../../../examples/control-signals.litzsim");
 const VOLTAGE_LOOP: &str = include_str!("../../../examples/buck-voltage-loop.litzsim");
 
-fn fixed(frequency: f64, phase: f64) -> Value {
-    json!({"mode": "fixed", "frequency_Hz": frequency, "phase": phase})
+fn fixed(frequency: f64, phase_deg: f64) -> Value {
+    json!({"mode": "fixed", "frequency_Hz": frequency, "phase_deg": phase_deg})
 }
 
 fn document(value: &Value) -> Document {
@@ -303,7 +303,7 @@ fn local_integrators_use_nominal_intervals_and_dependency_order() {
             value["parts"][id] = json!({
                 "type": "integrator", "record": {"output": true},
                 "parameters": {"initialValue": 0, "min": -10, "max": 10,
-                    "sampleClock": {"mode":"fixed", "frequency_Hz": frequency, "phase":0}}
+                    "sampleClock": {"mode":"fixed", "frequency_Hz": frequency, "phase_deg":0}}
             });
         }
         let wave = simulate(&document(&value), || false).unwrap();
@@ -366,9 +366,9 @@ fn simultaneous_zohs_capture_previous_values_and_inherited_clocks_conflict() {
         assert_eq!(error.target_id.as_deref(), Some("INT"));
         assert_eq!(
             error.message,
-            "Conflicting input clocks: fixed 100 kHz phase 0 / fixed 10 kHz phase 0; set sampleClock on this block"
+            "Conflicting input clocks: fixed 100 kHz phase 0° / fixed 10 kHz phase 0°; set sampleClock on this block"
         );
-        value["parts"]["INT"]["parameters"]["sampleClock"] = fixed(100000.0, 1.0);
+        value["parts"]["INT"]["parameters"]["sampleClock"] = fixed(50000.0, 180.0);
         let stop = 1.0 / 100000.0_f64;
         for end in [stop.next_down(), stop, stop.next_up()] {
             value["simulation"]["stopTime_s"] = json!(end);
@@ -385,7 +385,8 @@ fn simultaneous_zohs_capture_previous_values_and_inherited_clocks_conflict() {
                     .filter(|row| row[0] == end)
                     .map(|row| row[col])
                     .collect::<Vec<_>>(),
-                [0.0, 2.00001]
+                // The first tick integrates over the nominal 50 kHz period.
+                [0.0, 2.0 + 1.0 / 50000.0]
             );
         }
     }
@@ -589,7 +590,7 @@ fn clamped_buck() -> Value {
     value["nets"]["ground"] = json!(["GND.ref", "V1.n", "D1.a", "LOAD.n"]);
     value["nets"]["sense"] = json!(["CS.out", "ZOH.in"]);
     value["parts"]["ZOH"] = json!({
-        "type": "sampler", "parameters": {"soc": {"mode": "fixed", "frequency_Hz": 10000, "phase": 0}},
+        "type": "sampler", "parameters": {"soc": {"mode": "fixed", "frequency_Hz": 10000, "phase_deg": 0}},
         "record": {"output": true}
     });
     value
@@ -603,7 +604,7 @@ fn buck_soc_matches_the_analytic_ccm_valley_mean_and_peak() {
     const SLOPE: f64 = 2.5 / 0.001;
     for (soc, position, expected) in [
         (
-            json!({"mode": "fixed", "frequency_Hz": 10000, "phase": 0}),
+            json!({"mode": "fixed", "frequency_Hz": 10000, "phase_deg": 0}),
             0.0,
             1.0,
         ),
@@ -613,7 +614,7 @@ fn buck_soc_matches_the_analytic_ccm_valley_mean_and_peak() {
             1.0 + SLOPE * PERIOD * DUTY / 2.0,
         ),
         (
-            json!({"mode": "fixed", "frequency_Hz": 10000, "phase": 0.499}),
+            json!({"mode": "fixed", "frequency_Hz": 10000, "phase_deg": 179.64}),
             0.499,
             1.0 + SLOPE * PERIOD * 0.499,
         ),
@@ -804,7 +805,7 @@ fn source_preview_holds_zero_until_the_phased_clock() {
     });
     value["nets"]["command"] = json!(["REF.out", "PWM.duty"]);
     for task in [
-        fixed(10000.0, 0.5),
+        fixed(10000.0, 180.0),
         json!({"mode": "pwm", "pwm": "PWM", "position": 0.5}),
     ] {
         value["parts"]["REF"]["parameters"]["sampleClock"] = task;
@@ -1291,7 +1292,7 @@ fn off_grid_soc_distinguishes_direct_sensor_and_held_gain() {
     value["parts"]["GAIN"] =
         json!({"type":"gain","parameters":{"gain":2},"record":{"output":true}});
     for id in ["DIRECT", "HELD"] {
-        value["parts"][id] = json!({"type":"sampler","parameters":{"soc":fixed(1.0/sample,1.0)},"record":{"output":true}});
+        value["parts"][id] = json!({"type":"sampler","parameters":{"soc":fixed(0.5/sample,180.0)},"record":{"output":true}});
     }
     value["nets"]["output"]
         .as_array_mut()
@@ -1404,7 +1405,7 @@ fn check_pwm_control_stop(frequency: f64, step: f64, edge: f64, sample: f64, sto
     value["simulation"]["timeStep_s"] = json!(step);
     value["parts"]["PWM"]["parameters"]["frequency_Hz"] = json!(frequency);
     value["parts"]["ZOH"] = json!({
-        "type": "sampler", "parameters": {"soc": fixed(1.0/sample, 1.0)},
+        "type": "sampler", "parameters": {"soc": fixed(0.5/sample, 180.0)},
         "record": {"output": true}
     });
 
@@ -1892,7 +1893,7 @@ fn coincident_carrier_uses_pi_output_from_left_limit_gate_measurement() {
     value["parts"]["ERROR"] =
         json!({"type": "sum", "parameters": {"inputs": "|+-", "iconShape": "round"}});
     value["nets"]["reference"] = json!(["REF.out", "ERROR.in1"]);
-    value["parts"]["SAMPLE"] = json!({"type": "sampler", "parameters": {"soc": {"mode": "fixed", "frequency_Hz": 10000, "phase": 0}}, "record": {"output": true}});
+    value["parts"]["SAMPLE"] = json!({"type": "sampler", "parameters": {"soc": {"mode": "fixed", "frequency_Hz": 10000, "phase_deg": 0}}, "record": {"output": true}});
     value["nets"]["gate"]
         .as_array_mut()
         .unwrap()

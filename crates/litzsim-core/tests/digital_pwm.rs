@@ -662,7 +662,7 @@ fn diagnostics_name_the_part_and_rule() {
         (
             with(
                 &["parts", "ZOH", "parameters", "soc"],
-                json!({"mode": "fixed", "frequency_Hz": F, "phase": 0}),
+                json!({"mode": "fixed", "frequency_Hz": F, "phase_deg": 0}),
             ),
             "DPWM1",
             "DPWM1.duty reads ZOH: an ISR input must be a DPWM1 SOC sampler (soc pwmSoc), a constant",

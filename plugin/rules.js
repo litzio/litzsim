@@ -436,7 +436,7 @@ export function clockParameterOps(id, key, value) {
 
 export function initialClock(mode, current, references = []) {
   if (mode === "default") return null;
-  if (mode === "fixed") return { mode, frequency_Hz: 100000, phase: 0 };
+  if (mode === "fixed") return { mode, frequency_Hz: 100000, phase_deg: 0 };
   // Keep the current reference when the new mode also allows it.
   const reference = references.includes(current?.pwm) ? current.pwm : references[0];
   return mode === "pwm" ? { mode, pwm: reference, position: current?.position ?? 0 }
@@ -452,7 +452,7 @@ function unitValue(value, unit) {
 
 function clockDescription(clock) {
   switch (clock.mode) {
-    case "fixed": return `고정 ${unitValue(clock.frequency_Hz, "Hz")} · 위상 ${clock.phase}`;
+    case "fixed": return `고정 ${unitValue(clock.frequency_Hz, "Hz")} · 위상 ${clock.phase_deg}°`;
     case "pwm": return `${clock.pwm} 위치 ${clock.position}`;
     case "onCenter": return `${clock.pwm} 켜짐 구간 중앙`;
     case "offCenter": return `${clock.pwm} 꺼짐 구간 중앙`;

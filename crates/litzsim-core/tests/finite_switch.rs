@@ -222,7 +222,7 @@ fn boost_dcm_damps_across_observation_samples() {
     input["parts"]["VS_RO"] = json!({"type": "voltageSensor", "parameters": {"gain": 1}});
     input["parts"]["S_RO"] = json!({
         "type": "sampler",
-        "parameters": {"soc": {"mode": "fixed", "frequency_Hz": 1e6, "phase": 0}},
+        "parameters": {"soc": {"mode": "fixed", "frequency_Hz": 1e6, "phase_deg": 0}},
         "record": {"output": true},
     });
     input["nets"]["output"]

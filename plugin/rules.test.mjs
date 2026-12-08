@@ -311,7 +311,7 @@ test("library search retries Korean keyboard input and unfinished syllables afte
     ["spxm fkqpf", ["label"]],
     ["sin", ["sine", "sin"]],
     ["pi", ["pi"]],
-    ["pwm", ["pwm", "dutyPwm", "digitalPwm", "carrier", "comparator", "not"]],
+    ["pwm", ["pwm", "dutyPwm", "digitalPwm", "phaseShiftPwm", "carrier", "comparator", "not"]],
     ["센서", ["voltageSensor", "currentSensor"]],
     ["tpstj", ["voltageSensor", "currentSensor"]],
     ["센ㅅ", ["voltageSensor", "currentSensor"]],
@@ -415,6 +415,31 @@ test("every searchable library tile uses the same geometry as placing that part"
   assert.deepEqual(undone.document, blank.document);
 });
 
+test("phase-shift PWM can be placed, wired and edited through the core", async () => {
+  const sheet = await apply(await rc(), [
+    { op: "add", type: "phaseShiftPwm", grid: [0, 12] },
+    { op: "add", type: "constant", grid: [-5, 11] },
+    { op: "add", type: "constant", grid: [-5, 13] },
+    { op: "add", type: "nmos", grid: [5, 10] },
+    { op: "connect", a: "CONST1.out", b: "PSPWM1.frequency" },
+    { op: "connect", a: "CONST2.out", b: "PSPWM1.phase" },
+    { op: "connect", a: "PSPWM1.gateA", b: "Q1.g" },
+    { op: "setParameter", id: "PSPWM1", key: "deadTime_s", value: 2e-7 },
+  ]);
+  assert.deepEqual(sheet.document.parts.PSPWM1.parameters, {
+    deadTime_s: 2e-7, minFrequency_Hz: 50000, maxFrequency_Hz: 200000,
+  });
+  const { pins } = sheet.layout;
+  for (const pin of ["frequency", "phase"]) {
+    assert.equal(pins[`PSPWM1.${pin}`].signalDirection, "input");
+    assert.ok(pins[`PSPWM1.${pin}`].netId);
+  }
+  for (const pin of ["gateA", "gateB", "gateC", "gateD"]) {
+    assert.equal(pins[`PSPWM1.${pin}`].signalDirection, "output");
+  }
+  assert.equal(pins["PSPWM1.gateA"].netId, pins["Q1.g"].netId);
+});
+
 test("selecting one wire sends the core terminals and endpoints, even if segment indices change", async () => {
   const sheet = await apply(await rc(), []);
   const index = sheet.layout.segments.findIndex(wire => wire.netId === "input");
@@ -458,7 +483,7 @@ test("sampler SOC and local clock edits use core PWM references", async () => {
   assert.equal(partLabel("sampler"), "샘플러");
   assert.equal(sheet.layout.pins["ZOH1.in"].signalDirection, "input");
   assert.equal(sheet.layout.pins["ZOH1.out"].signalDirection, "output");
-  assert.deepEqual(sheet.document.parts.ZOH1.parameters.soc, { mode: "fixed", frequency_Hz: 100000, phase: 0 });
+  assert.deepEqual(sheet.document.parts.ZOH1.parameters.soc, { mode: "fixed", frequency_Hz: 100000, phase_deg: 0 });
   const timed = await apply(sheet, [
     ...clockParameterOps("PI1", "sampleClock", { ...initialClock("pwm", null, ["PWM2"]), position: 0.75 }),
     ...clockParameterOps("ZOH1", "soc", initialClock("onCenter", null, ["PWM2"])),
@@ -509,7 +534,7 @@ test("clock properties show core inheritance and conflicts, and an override repl
   assert.equal(restored.revision, dual.revision);
 
   const single = await open("buck-voltage-loop");
-  assert.equal(inheritedClockText(property(single, "PI").inherited), "현재: 고정 10 kHz · 위상 0");
+  assert.equal(inheritedClockText(property(single, "PI").inherited), "현재: 고정 10 kHz · 위상 0°");
 });
 
 test("integration step text uses the run receipt and only shows a reduction", () => {
@@ -613,7 +638,7 @@ test("the control library, recording and wire styles follow the core layout", as
   const control = categories.find(group => group.id === "control");
   assert.equal(control.label, "제어");
   assert.deepEqual(control.parts.map(part => [part.type, part.key]), [
-    ["pwm", "P"], ["dutyPwm", undefined], ["digitalPwm", undefined], ["voltageSensor", undefined], ["currentSensor", undefined],
+    ["pwm", "P"], ["dutyPwm", undefined], ["digitalPwm", undefined], ["phaseShiftPwm", undefined], ["voltageSensor", undefined], ["currentSensor", undefined],
     ["constant", undefined], ["step", undefined], ["ramp", undefined], ["sum", undefined], ["multiply", undefined],
     ["sin", undefined], ["cos", undefined], ["atan2", undefined],
     ["abcToAlphaBeta", undefined], ["alphaBetaToAbc", undefined],
@@ -1584,7 +1609,7 @@ test("library groups fold one by one, a search opens every match, and folding ne
   const types = groups => groups.flatMap(group => group.parts.map(part => part.type));
   const control = groups => groups.find(group => group.id === "control");
   assert.deepEqual(all.map(group => [group.id, group.parts.length]), [
-    ["sources", 3], ["passive", 5], ["switches", 3], ["control", 26], ["connections", 1], ["meters", 3],
+    ["sources", 3], ["passive", 5], ["switches", 3], ["control", 27], ["connections", 1], ["meters", 3],
   ]);
   assert.deepEqual(control(all).subgroups.map(group => [group.label, types([group])]), [
     ["센서", ["voltageSensor", "currentSensor"]],
@@ -1592,7 +1617,7 @@ test("library groups fold one by one, a search opens every match, and folding ne
     ["연산", ["sum", "gain", "multiply", "sin", "cos", "atan2"]],
     ["좌표 변환", ["abcToAlphaBeta", "alphaBetaToAbc", "alphaBetaToDq", "dqToAlphaBeta"]],
     ["제어기·블록", ["pi", "integrator", "transferFunction", "limiter", "sampler"]],
-    ["PWM·변조·논리", ["pwm", "dutyPwm", "digitalPwm", "carrier", "comparator", "not"]],
+    ["PWM·변조·논리", ["pwm", "dutyPwm", "digitalPwm", "phaseShiftPwm", "carrier", "comparator", "not"]],
   ]);
 
   let collapsed = toggleGroup([], "control");

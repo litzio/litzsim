@@ -20,13 +20,15 @@ const COMMANDS: &[(&str, &str, &str)] = &[
         "apply",
         "FILE --expect REV --ops OPS.json",
         "Apply a UTF-8 JSON batch to a saved circuit. Get REV from inspect.\nUse litzsim apply --schema for the batch schema and examples.\nUse setParameter with soc on sampler or with sampleClock on pi, integrator, step or ramp.
+Carrier parameters and fixed clocks use phase_deg in [0, 360). PWM-synchronized clocks use position in [0, 1].
 Use setVariable and removeVariable for circuit variables. Numeric slots accept numbers or expressions.
 Set transferFunction expression to a ratio in s, or set numerator and denominator together to coefficient arrays in descending powers of s. initialState takes numbers only.
 Add sin or cos with a radian input in and output out. Add atan2 with inputs y, x and output out in radians [-pi, pi].
 Circuit files must use version 16. Use setShowName with id and show to change a block name caption; network labels keep their text. Sine voltage sources accept phase_deg in degrees (default 0); positive phase advances the waveform. Set thetaOutput to zeroToTwoPi or minusPiToPi to expose theta in radians (default off). Add abcToAlphaBeta or alphaBetaToAbc for amplitude-invariant Clarke transforms. Set zeroSequence to on to expose zero (default off).
 Add alphaBetaToDq or dqToAlphaBeta with theta in radians. Set alignment to cos for a=d at theta=0 (default) or sin for a=q at theta=0.
 Enable output recording to record each transform terminal as <id>_<pin>.
-A not output drives an nmos g only when its input is a pwm, dutyPwm, comparator or digitalPwm gate output, or such a not.",
+Add phaseShiftPwm with frequency in Hz and phase in degrees [-180, 180]. Connect gateA through gateD to nmos gates. This block requires the default finite kernel.
+A not output drives an nmos g only when its input is a pwm, dutyPwm, comparator, digitalPwm or phaseShiftPwm gate output, or such a not.",
     ),
     (
         "undo",

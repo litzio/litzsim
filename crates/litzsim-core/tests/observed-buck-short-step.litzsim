@@ -77,7 +77,7 @@
         "soc": {
           "frequency_Hz": 99999.99999999999,
           "mode": "fixed",
-          "phase": 1.5e-8
+          "phase_deg": 0.0000054
         }
       },
       "record": {

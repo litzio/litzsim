@@ -539,6 +539,17 @@ pub(super) fn simulate(
         .filter(|(_, c)| c.sampled.is_some())
         .map(|(i, c)| (c.id, i, c.output))
         .collect::<Vec<_>>();
+    let mut phase_shift = document
+        .control_parts()
+        .filter(|(_, part)| part.kind == PHASE_SHIFT_PWM_KIND)
+        .map(|(id, part)| {
+            let output = control
+                .as_ref()
+                .expect("PWM is a control block")
+                .output_index(id);
+            (id, output, phase_shift_pwm::PhaseShiftPwm::new(part))
+        })
+        .collect::<Vec<_>>();
     let digital = clocks
         .iter()
         .enumerate()
@@ -602,6 +613,12 @@ pub(super) fn simulate(
     let mut natural: Option<usize> = None;
     let mut damping_until = 0.;
     let mut merge_grid = false;
+    let next_pwm_edge = |timers: &[(_, _, phase_shift_pwm::PhaseShiftPwm)]| {
+        timers
+            .iter()
+            .map(|(_, _, timer)| timer.next_edge())
+            .fold(f64::INFINITY, f64::min)
+    };
     loop {
         if should_stop(time) {
             return Err(Error::new("simulationCanceled", "Simulation canceled"));
@@ -680,6 +697,14 @@ pub(super) fn simulate(
             for &index in &digital {
                 control_changed |= advance_digital(&mut clocks[index], c, time, time == stop)?.1;
             }
+            for (id, output, timer) in &mut phase_shift {
+                let at = timer.next_edge();
+                if at <= time || same_clock_time(at, time) {
+                    let command = timer.cycle_due(time).then(|| c.phase_shift_inputs(*output));
+                    let gates = timer.advance(id, time, command)?;
+                    control_changed |= c.set_phase_shift_outputs(*output, gates, time == stop);
+                }
+            }
             if latched {
                 control_changed |=
                     c.capture_after_latch(time, time == stop, read_for_devices(&devices, &rows.x))?;
@@ -694,7 +719,8 @@ pub(super) fn simulate(
         if boundary || natural.is_some() {
             let drives = devices.iter().map(|d| d.driven).collect::<Vec<_>>();
             let reserved =
-                next_discontinuity(time, &clocks, &use_clock, &switches, control.as_ref());
+                next_discontinuity(time, &clocks, &use_clock, &switches, control.as_ref())
+                    .min(next_pwm_edge(&phase_shift));
             let right = time.midpoint(reserved.min(grid_time(tick + u64::from(on_grid))));
             update_drives(
                 &mut devices,
@@ -736,6 +762,7 @@ pub(super) fn simulate(
         }
         let grid = grid_time(tick);
         let reserved = next_discontinuity(time, &clocks, &use_clock, &switches, control.as_ref())
+            .min(next_pwm_edge(&phase_shift))
             .min(
                 control
                     .as_ref()

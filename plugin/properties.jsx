@@ -153,7 +153,7 @@ function ClockProperties({ ui, property, id, disabled, edit }) {
     </span>}
     {mode === "fixed" && <>
       {clockField("frequency_Hz", "주파수", "Hz")}
-      {clockField("phase", "위상 (0–1)")}
+      {clockField("phase_deg", "위상 (°)")}
     </>}
     {clock?.pwm && <ui.Select label={clockReferenceLabel(mode)} value={clock.pwm} disabled={disabled}
       options={clockReferences(property, mode).map(id => ({ value: id, label: id }))}

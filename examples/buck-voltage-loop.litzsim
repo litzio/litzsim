@@ -68,7 +68,7 @@
         "gain": 1
       }
     },
-    "ZOH_V": {"type": "sampler", "parameters": {"soc": {"mode": "fixed", "frequency_Hz": 10000, "phase": 0}}},
+    "ZOH_V": {"type": "sampler", "parameters": {"soc": {"mode": "fixed", "frequency_Hz": 10000, "phase_deg": 0}}},
     "ERR": {
       "type": "sum",
       "parameters": {
