@@ -64,6 +64,7 @@ fn package_plugin() -> Result<(), Box<dyn Error>> {
         "screen.jsx",
         "editor.jsx",
         "properties.jsx",
+        "field-commit.jsx",
         "measurement-view.jsx",
         "variable-table.jsx",
         "part-tile.jsx",

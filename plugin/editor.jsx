@@ -3,15 +3,16 @@ import { CATEGORIES, PARTS, ROTATE_SHORTCUT, formatSI, libraryCategories, partLa
 import { Schematic, sheetView, contentBounds } from "./schematic.jsx";
 import { PartTile } from "./part-tile.jsx";
 import {
-  DEFAULT_VIEW, EMPTY_SELECTION, LEFT_VIEWS, PANEL_SHORTCUTS, ambiguousText, checkConnection, circuitSignal, clipboardShortcut, connectOp, deleteSelection, diskChange, editorNotices, errorNotice,
+  DEFAULT_VIEW, EMPTY_SELECTION, LEFT_VIEWS, PANEL_SHORTCUTS, ambiguousText, checkConnection, circuitSignal, clipboardShortcut, connectOp, deleteSelection, diskChange, editorNotices, errorNotice, fieldCommits,
   NAME_VIEW_SHORTCUT, RECORDING_VIEW_SHORTCUT, recordedParts,
   failureText, fileName, fileOpenRequest, integrationStepText, isDiskDirty, libraryGroups, nearestPair, ownsEditingKeys,
   panelShortcut, pasteClipboard, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runSignal, sameFile, selectInBox, selectedSegmentIndex,
-  selectionBox, startNotice, sumParameterOps, toggleAllGroups, toggleGroup, toggleLeftView, undoRenamed, viewSession, wireHint, wireSelectionAt, wireSource, wireTarget,
+  revealAxis, selectionBox, startNotice, sumParameterOps, toggleAllGroups, toggleGroup, toggleLeftView, undoRenamed, updateVariableDraft, viewSession, wireHint, wireSelectionAt, wireSource, wireTarget,
 } from "./rules.js";
 import { Icon, Properties, propertyStyles } from "./properties.jsx";
 import { MeasurementView } from "./measurement-view.jsx";
 import { VariableTable } from "./variable-table.jsx";
+import { FieldCommits } from "./field-commit.jsx";
 
 // The editor owns only screen state: selection, drag previews, hover, the
 // folded library groups, the hidden panels and the undo snapshots it hands back to the core. Every
@@ -176,6 +177,10 @@ export function Editor({ ui, adapter, fileOpen }) {
   const [panels, setPanels] = useState(DEFAULT_VIEW);
   const { leftView, propertiesOpen, collapsedGroups } = panels;
   const [variablesWide, setVariablesWide] = useState(true);
+  const [variableDrafts, setVariableDrafts] = useState(() => new Map());
+  const changeVariableDraft = React.useCallback((name, update) => {
+    setVariableDrafts(drafts => updateVariableDraft(drafts, name, update));
+  }, []);
   const variablesCoverCanvas = leftView === "variables" && variablesWide;
   const viewState = useRef(null);
   viewState.current ??= viewSession(adapter.storage);
@@ -193,6 +198,9 @@ export function Editor({ ui, adapter, fileOpen }) {
   const [start, setStart] = useState(null);
   const errorSeq = useRef(0);
   const [busy, setBusy] = useState(false);
+  const [inputCommits] = useState(fieldCommits);
+  const command = useRef(false);
+  const [commandPending, setCommandPending] = useState(false);
   // View controls are screen state only.
   const [zoom, setZoom] = useState(1);
   const [canvasSize, setCanvasSize] = useState([0, 0]);
@@ -207,6 +215,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const space = useRef(false);
   const stageRef = useRef(null);
   const scrollRef = useRef(null);
+  const frameRef = useRef(null);
   const queue = useRef(Promise.resolve());
   const waiting = useRef(0);
   // Queued work reads the newest document and undo snapshots, not a render's copy.
@@ -263,7 +272,7 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   function toggleView(id) {
     const focused = document.activeElement;
-    if (focused?.closest("[data-left-view]")) focused.blur();
+    if (focused?.closest("[data-left-view]:not([data-left-view='variables'])")) focused.blur();
     updatePanels(view => ({ leftView: toggleLeftView(view.leftView, id) }));
     setQuickInsert(null);
     clearWire();
@@ -282,9 +291,17 @@ export function Editor({ ui, adapter, fileOpen }) {
     if (variablesCoverCanvas) updatePanels(() => ({ leftView: null }));
     requestAnimationFrame(() => {
       const pane = scrollRef.current;
-      if (!pane?.clientWidth) return;
+      const frame = frameRef.current;
+      if (!pane?.clientWidth || !frame) return;
+      const viewport = frame.getBoundingClientRect();
+      const start = viewport.left + frame.clientLeft;
+      const end = start + frame.clientWidth;
+      const before = pane.getBoundingClientRect();
+      frame.scrollLeft += revealAxis(start, end, before.left, before.left + pane.clientWidth);
+      const { left } = pane.getBoundingClientRect();
+      const visibleCenter = (Math.max(start, left) + Math.min(end, left + pane.clientWidth)) / 2;
       pane.focus({ preventScroll: true });
-      zoomTo(zoom, symbol.center, [pane.clientWidth / 2, pane.clientHeight / 2]);
+      zoomTo(zoom, symbol.center, [visibleCenter - left, pane.clientHeight / 2]);
     });
   }
 
@@ -331,6 +348,7 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   function reset(next, nextFile, nextDisk) {
     lastActiveAt.current = Date.now();
+    if (!sameFile(nextFile, latest.current.storage.file)) setVariableDrafts(new Map());
     commit(next, []);
     updateStorage({ file: nextFile, disk: nextDisk, pendingDisk: null });
     setDiskProblem("");
@@ -769,8 +787,24 @@ export function Editor({ ui, adapter, fileOpen }) {
     });
   }
 
+  // A field blur can queue an edit before the click. Keep the command clickable
+  // during that edit, then wait for its outcome before adding the command to the queue.
+  async function withCommittedInputs(task) {
+    if (command.current) return;
+    command.current = true;
+    setCommandPending(true);
+    try {
+      if (await inputCommits.accepted()) await perform(task);
+    } catch (failure) {
+      setError(failureText(failure));
+    } finally {
+      command.current = false;
+      setCommandPending(false);
+    }
+  }
+
   function save() {
-    perform(async () => {
+    withCommittedInputs(async () => {
       if (!(await refreshDisk())) return;
       const { sheet: current, storage } = latest.current;
       const { file, disk } = storage;
@@ -792,7 +826,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   function startRun() {
-    perform(async () => {
+    withCommittedInputs(async () => {
       if (!(await refreshDisk())) return;
       const { sheet: current, storage: { file } } = latest.current;
       const started = await adapter.call("start", { file, document: current.document, expectedRevision: current.revision });
@@ -1496,16 +1530,16 @@ export function Editor({ ui, adapter, fileOpen }) {
   ];
 
   const markActivity = () => reportActivity.current?.();
-  return <ui.ScreenLayout fillHeight
+  return <FieldCommits.Provider value={inputCommits}><ui.ScreenLayout fillHeight
     details={`${fileName(file)}${dirty ? " · 저장하지 않은 변경" : ""}`}
     status={runStatus}
     actions={<div onFocus={markActivity} onPointerDown={markActivity} onKeyDown={markActivity}
       style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "var(--space-3)", minWidth: 0 }}>
       {circuitActions}
-      <ui.Button disabled={busy || Boolean(pendingDisk)} onClick={save}>저장</ui.Button>
+      <ui.Button disabled={commandPending || Boolean(pendingDisk)} onClick={save}>저장</ui.Button>
       <ui.Button disabled={busy || !history.length} title="Ctrl+Z" onClick={() => restoreEdit("undo")}>되돌리기</ui.Button>
       <ui.Button disabled={busy || !redoHistory.length} title="Ctrl+Y / Ctrl+Shift+Z" onClick={() => restoreEdit("redo")}>다시 실행</ui.Button>
-      <ui.Button variant="default" disabled={busy || Boolean(pendingDisk) || Boolean(runReason)} title={runReason?.detail}
+      <ui.Button variant="default" disabled={commandPending || Boolean(pendingDisk) || Boolean(runReason)} title={runReason?.detail}
         aria-describedby={runReason ? "litzsim-run-reason" : undefined} onClick={startRun}>실행</ui.Button>
       <ui.Button disabled={!running || run.state === "stopping"} onClick={stopRun}>중지</ui.Button>
       <ui.Button title="파형 화면을 옆에 엽니다. 실행이 끝나면 그 화면이 새 결과로 바뀝니다. 탭 메뉴에서 새 창으로 옮길 수 있습니다."
@@ -1527,7 +1561,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     </ui.Notice>}
     <section ref={screenRoot} aria-label="LitzSim 회로 편집기" style={styles.body}
         onKeyDown={onKeyDown} onKeyUp={onKeyUp} onPaste={onPaste}>
-        <div style={styles.frame}>
+        <div ref={frameRef} style={styles.frame}>
           <nav aria-label="편집기 보기" style={styles.rail} data-editor-rail="">
             {Object.entries(LEFT_VIEWS).map(([id, label]) => <ui.Button key={id} type="button" variant="ghost"
               className="activity-bar-item" aria-label={label} aria-pressed={leftView === id}
@@ -1572,6 +1606,7 @@ export function Editor({ ui, adapter, fileOpen }) {
             minWidth: variablesWide ? "calc(2 * var(--layout-sidebar-width))" : undefined,
             flex: variablesWide ? 1 : "none", borderRight: variablesWide ? "none" : styles.library.borderRight }}>
             <VariableTable key={file} ui={ui} sheet={sheet} adapter={adapter} wide={variablesWide}
+              drafts={variableDrafts} changeDraft={changeVariableDraft}
               togglePlacement={() => setVariablesWide(wide => !wide)} busy={busy} commit={editDraft} jumpToPart={jumpToPart} />
           </section>}
           <div ref={stageRef} style={variablesCoverCanvas ? { display: "none" } : styles.stage}>
@@ -1651,5 +1686,5 @@ export function Editor({ ui, adapter, fileOpen }) {
           </span>
         </footer>
     </section>
-  </ui.ScreenLayout>;
+  </ui.ScreenLayout></FieldCommits.Provider>;
 }

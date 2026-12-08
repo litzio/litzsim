@@ -237,22 +237,34 @@ export const CHOICES = {
   shadowLoad: ["섀도 로드 시점", { zero: "카운터 0 (ZERO)", prd: "카운터 정점 (PRD)", both: "ZERO와 PRD" }],
 };
 
-const PREFIXES = [[1e9, "G"], [1e6, "M"], [1e3, "k"], [1, ""], [1e-3, "m"], [1e-6, "µ"], [1e-9, "n"], [1e-12, "p"]];
-const SCALE = { G: 1e9, M: 1e6, k: 1e3, "": 1, m: 1e-3, u: 1e-6, "µ": 1e-6, n: 1e-9, p: 1e-12 };
+const PREFIXES = [[1e12, "T"], [1e9, "G"], [1e6, "M"], [1e3, "k"], [1, ""],
+  [1e-3, "m"], [1e-6, "µ"], [1e-9, "n"], [1e-12, "p"], [1e-15, "f"]];
+const SCALE = Object.fromEntries(PREFIXES.map(([scale, prefix]) => [prefix, scale]));
+SCALE.u = SCALE.µ;
 
 export function formatSI(value, { digits = 6, unit = "", space = false } = {}) {
   if (!Number.isFinite(value)) return String(value);
+  if (value === 0) return unit ? `0 ${unit}` : "0";
   const magnitude = Math.abs(value);
-  const [scale, prefix] = magnitude === 0 ? [1, ""]
-    : PREFIXES.find(([scale]) => magnitude >= scale * (1 - 1e-9)) ?? PREFIXES.at(-1);
+  let index = PREFIXES.findIndex(([scale]) => magnitude >= scale * (1 - 1e-9));
+  let number = index < 0 ? NaN : Number((value / PREFIXES[index][0]).toPrecision(digits));
+  if (Math.abs(number) >= 1000 && index > 0) {
+    index -= 1;
+    number = Number((value / PREFIXES[index][0]).toPrecision(digits));
+  }
+  if (index < 0 || Math.abs(number) >= 1000) {
+    const [mantissa, exponent] = value.toExponential(digits - 1).split("e");
+    const scientific = `${Number(mantissa)}e${exponent}`;
+    return unit ? `${scientific} ${unit}` : scientific;
+  }
+  const [, prefix] = PREFIXES[index];
   const suffix = prefix + unit;
-  const number = Number((value / scale).toPrecision(digits));
   return suffix && (space || unit) ? `${number} ${suffix}` : `${number}${suffix}`;
 }
 
 /** Plain numbers or an SI prefix such as 4.7k, 10u or 2.2µ. */
 export function parseSI(text) {
-  const match = /^\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)\s*([GMkmuµnp]?)\s*$/.exec(text);
+  const match = /^\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)\s*([TGMkmuµnpf]?)\s*$/.exec(text);
   return match ? Number(match[1]) * SCALE[match[2]] : NaN;
 }
 
@@ -260,7 +272,7 @@ export function parseSI(text) {
 export function scalarInput(text) {
   const trimmed = text.trim();
   if (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(trimmed)
-      || /µ|\d\s+[GMkmunp]$/.test(trimmed)) {
+      || /µ|\d[Tf]$|\d\s+[GMkmunp]$/.test(trimmed)) {
     const value = parseSI(text);
     if (Number.isFinite(value)) return value;
   }

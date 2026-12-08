@@ -59,6 +59,46 @@ export function ownsEditingKeys(target) {
   return target.isContentEditable || Boolean(target.closest?.("input, textarea, select, [role='menu']"));
 }
 
+/** A blur can start an edit before the toolbar receives the click. Keep its outcome
+ * until the toolbar has seen it or the user replaces or leaves the draft. */
+export function fieldCommits() {
+  const edits = new Map();
+  return {
+    run(field, commit) {
+      const previous = edits.get(field);
+      if (previous?.pending) return previous.result;
+      const entry = { pending: true };
+      edits.set(field, entry);
+      entry.result = Promise.resolve().then(commit).then(accepted => {
+        if (accepted && edits.get(field) === entry) edits.delete(field);
+        return accepted;
+      }).finally(() => { entry.pending = false; });
+      return entry.result;
+    },
+    clear(field) { edits.delete(field); },
+    async accepted() {
+      const results = await Promise.all([...edits.values()].map(entry => entry.result));
+      return results.every(Boolean);
+    },
+  };
+}
+
+export function updateVariableDraft(drafts, name, update) {
+  const previous = drafts.get(name);
+  const next = update(previous ?? {});
+  if (previous === next) return drafts;
+  const changed = new Map(drafts);
+  if (next) changed.set(name, next);
+  else changed.delete(name);
+  return changed;
+}
+
+/** The smallest scroll that exposes the pane, or its start if it cannot fit. */
+export function revealAxis(from, to, start, end) {
+  if (end - start > to - from || start < from) return start - from;
+  return Math.max(0, end - to);
+}
+
 export function clipboardShortcut(event) {
   if (ownsEditingKeys(event.target) || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return null;
   const key = event.key.toLowerCase();

@@ -2,6 +2,7 @@ import React from "react";
 import { PARAMETERS, formatSI } from "./parts.js";
 import { expressionProblem, variableEdit } from "./rules.js";
 import { useEditPreview } from "./source-preview.jsx";
+import { useFieldCommit } from "./field-commit.jsx";
 
 const muted = { fontSize: "var(--font-size-xs)", color: "var(--id-color-text-muted)" };
 const errorStyle = { ...muted, color: "var(--id-color-danger)" };
@@ -18,60 +19,67 @@ function VariableUses({ ui, paths, jumpToPart }) {
     {paths.map(path => {
       const [, section, target, , key] = path.split("/").map(decode);
       const label = key ? [target, PARAMETERS[key]?.[0] ?? key].join(" · ") : target;
-      return <li key={path} title={path}>{section === "parts" ? <ui.Button type="button" size="sm" variant="ghost"
-        style={{ paddingInline: 0, maxWidth: "100%", whiteSpace: "normal", textAlign: "start", height: "auto",
-          minHeight: "var(--size-control-compact)", wordBreak: "keep-all", overflowWrap: "anywhere" }}
-        onClick={() => jumpToPart(target)}>{label}</ui.Button>
+      return <li key={path} title={section === "parts" ? undefined : path}>{section === "parts" ? <ui.Button type="button" size="sm" variant="ghost"
+        title={label} style={{ paddingInline: 0, maxWidth: "100%" }}
+        onClick={() => jumpToPart(target)}><span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{label}</span></ui.Button>
         : <span style={muted}>{section === "variables" ? target : path}</span>}</li>;
     })}
   </ul>;
 }
 
-function VariableRow({ ui, context, variables, name, busy, commit, jumpToPart, addNameInput }) {
+function VariableRow({ ui, context, variables, name, busy, commit, jumpToPart, addNameInput, drafts, changeDraft }) {
   const adding = name === undefined;
   const variable = adding ? undefined : variables[name];
   const source = adding ? "" : String(variable.source);
-  const [newName, setNewName] = React.useState("");
-  const [draft, setDraft] = React.useState(source);
-  const [attempted, setAttempted] = React.useState(false);
-  const [failure, setFailure] = React.useState(null);
+  const { newName = "", draft = source, attempted = false, failure, previewFailure } = drafts.get(name) ?? {};
+  const { run: commitField, clear: clearCommit } = useFieldCommit();
   const valueInput = React.useRef(null);
   const pending = React.useRef(false);
   const nameErrorId = React.useId();
   const valueErrorId = React.useId();
   const deleteErrorId = React.useId();
-  React.useLayoutEffect(() => { setDraft(source); setFailure(null); setAttempted(false); }, [source]);
-
   const changed = draft !== source;
   const intent = variableEdit(variables, name, newName, draft);
   const preview = useEditPreview(context, intent.op ? [intent.op] : null);
-  const problem = failure?.action === "edit" ? failure.problem : preview?.error;
+  const previewError = preview?.error;
+  React.useEffect(() => {
+    if (previewError) changeDraft(name, previous => ({
+      ...previous, previewFailure: { revision: context.revision, problem: previewError },
+    }));
+  }, [changeDraft, name, previewError, context.revision]);
+  const problem = failure?.action === "edit" ? failure.problem
+    : previewError ?? (previewFailure?.revision === context.revision ? previewFailure.problem : null);
   const nameRefused = adding && problem?.message === "Invalid or reserved variable name";
   const nameError = nameRefused ? expressionProblem(problem) : (newName.trim() || attempted) && intent.nameError;
   const valueError = problem && !nameRefused ? expressionProblem(problem) : attempted && intent.valueError;
   const deleteError = failure?.action === "delete" ? expressionProblem(failure.problem) : "";
   const evaluated = preview?.response?.variables[intent.op?.name]?.value ?? (!changed ? variable?.value : undefined);
 
-  function resetError() {
-    setFailure(null);
-    setAttempted(false);
+  function updateInput(field, value) {
+    clearCommit();
+    changeDraft(name, previous => ({
+      ...previous, [field]: value, failure: null, previewFailure: null, attempted: false,
+    }));
+  }
+
+  function cancel() {
+    clearCommit();
+    changeDraft(name, () => undefined);
   }
 
   async function apply(op, action) {
-    if (busy || pending.current) return;
+    if (pending.current) return false;
     pending.current = true;
     try {
       const result = await commit([op]);
       if (result?.problem) {
-        setFailure({ problem: result.problem, action });
-      } else if (result && action === "edit") {
-        setDraft(adding ? "" : String(op.value));
-        resetError();
-        if (adding) {
-          setNewName("");
-          addNameInput.current?.focus();
-        }
+        changeDraft(name, previous => ({ ...previous, failure: { problem: result.problem, action } }));
+        return false;
       }
+      if (!result) return false;
+      changeDraft(name, () => undefined);
+      if (adding) addNameInput.current?.focus();
+      return true;
     } finally {
       pending.current = false;
     }
@@ -79,9 +87,10 @@ function VariableRow({ ui, context, variables, name, busy, commit, jumpToPart, a
 
   function commitValue() {
     if (!changed && !adding) return;
-    setAttempted(true);
+    changeDraft(name, previous => ({ ...previous, attempted: true }));
+    if (!adding) return commitField(() => intent.op ? apply(intent.op, "edit") : false);
     if (intent.op) apply(intent.op, "edit");
-    else if (adding && intent.nameError) addNameInput.current?.focus();
+    else if (intent.nameError) addNameInput.current?.focus();
   }
 
   return <tr>
@@ -91,11 +100,11 @@ function VariableRow({ ui, context, variables, name, busy, commit, jumpToPart, a
           aria-invalid={!!nameError} aria-describedby={nameError ? nameErrorId : undefined}
           value={newName} readOnly={busy} spellCheck={false} autoComplete="off"
           data-circuit-draft={!!newName || undefined}
-          onChange={event => { setNewName(event.target.value); resetError(); }}
+          onChange={event => updateInput("newName", event.target.value)}
           onKeyDown={event => {
             if (event.nativeEvent.isComposing) return;
             if (event.key === "Enter") { event.preventDefault(); valueInput.current?.focus(); }
-            if (event.key === "Escape") { setNewName(""); setDraft(""); resetError(); }
+            if (event.key === "Escape") cancel();
           }} /> : <code>{name}</code>}
         {nameError && <span role="alert" id={nameErrorId} style={errorStyle}>{nameError}</span>}
       </div>
@@ -106,12 +115,14 @@ function VariableRow({ ui, context, variables, name, busy, commit, jumpToPart, a
           placeholder={adding ? "수식/값" : undefined} title="Enter로 적용, Esc로 취소" aria-invalid={!!valueError}
           aria-describedby={valueError ? valueErrorId : undefined} value={draft}
           readOnly={busy} spellCheck={false} autoComplete="off" data-circuit-draft={changed || undefined}
-          onChange={event => { setDraft(event.target.value); resetError(); }}
-          onBlur={adding ? undefined : commitValue}
+          onChange={event => updateInput("draft", event.target.value)}
+          onBlur={adding ? undefined : event => {
+            if (!event.relatedTarget?.closest?.("[data-editor-rail], [data-variable-placement]")) commitValue();
+          }}
           onKeyDown={event => {
             if (event.nativeEvent.isComposing) return;
             if (event.key === "Enter") { event.preventDefault(); commitValue(); }
-            if (event.key === "Escape") { setDraft(source); resetError(); }
+            if (event.key === "Escape") cancel();
           }} />
         {valueError && <span role="alert" id={valueErrorId} style={errorStyle}>{valueError}</span>}
       </div>
@@ -127,17 +138,18 @@ function VariableRow({ ui, context, variables, name, busy, commit, jumpToPart, a
   </tr>;
 }
 
-export function VariableTable({ ui, sheet, adapter, wide, togglePlacement, busy, commit, jumpToPart }) {
+export function VariableTable({ ui, sheet, adapter, wide, togglePlacement, busy, commit, jumpToPart, drafts, changeDraft }) {
   const variables = sheet.layout.variables;
   const context = { adapter, document: sheet.document, revision: sheet.revision };
-  const rowProps = { ui, context, variables, busy, commit, jumpToPart };
+  const rowProps = { ui, context, variables, busy, commit, jumpToPart, drafts, changeDraft };
   const addNameInput = React.useRef(null);
   React.useLayoutEffect(() => { addNameInput.current?.focus(); }, []);
   const nameWidth = "calc(var(--layout-document-settings-label-width-narrow) - var(--space-4))";
   return <>
     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "var(--space-2)" }}>
       <h3 style={{ margin: 0 }}>변수</h3>
-      <ui.Button type="button" size="sm" variant="ghost" onClick={togglePlacement}>{wide ? "왼쪽에 보기" : "넓게 보기"}</ui.Button>
+      <ui.Button type="button" size="sm" variant="ghost" data-variable-placement=""
+        onClick={togglePlacement}>{wide ? "왼쪽에 보기" : "넓게 보기"}</ui.Button>
     </div>
     <table aria-label="회로 변수" style={{ width: "100%", borderCollapse: "collapse", tableLayout: "fixed" }}>
       <colgroup>

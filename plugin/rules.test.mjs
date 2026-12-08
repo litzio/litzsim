@@ -15,7 +15,7 @@ import {
   inheritedClockText, initialClock, integrationStepText, isDirty, isDiskDirty, nearestPair, pasteClipboard, renameOps,
   recordedParts, renameProblem, renamedIds, runBlockReason, samplingPositions, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice,
   sumParameterOps, undoRenamed, wireStyle, SNAP_DISTANCE, ambiguousText, checkConnection, connectOp, wireHint, wirePath, wireSelectionAt, wireShape, wireSource, wireTarget,
-  DEFAULT_VIEW, PANEL_SHORTCUTS, VIEW_KEY, libraryGroups, measurementRows, panelShortcut, toggleAllGroups, toggleGroup, toggleLeftView, variableEdit, viewSession, viewSettings, viewStore,
+  DEFAULT_VIEW, PANEL_SHORTCUTS, VIEW_KEY, fieldCommits, libraryGroups, measurementRows, panelShortcut, revealAxis, toggleAllGroups, toggleGroup, toggleLeftView, updateVariableDraft, variableEdit, viewSession, viewSettings, viewStore,
   coreCall, waveViewSession, waveViewSettings,
 } from "./rules.js";
 import { apply, call, memoryStorage, root, send } from "./fixtures.mjs";
@@ -1718,6 +1718,62 @@ test("selecting another editor view replaces the previous one, and selecting it 
   assert.equal(select("measurements").leftView, "measurements");
   assert.equal(select("variables").leftView, "variables");
   assert.equal(session.view.propertiesOpen, true);
+});
+
+test("variable drafts and refused edits belong to the circuit's editor across view changes", () => {
+  const session = viewSession(memoryStorage());
+  const select = view => session.change(current => ({ leftView: toggleLeftView(current.leftView, view) }));
+  const added = updateVariableDraft(new Map(), undefined, () => ({ newName: "C_NEW", draft: "220u" }));
+  const failed = updateVariableDraft(added, "V_REF", () => ({
+    draft: "missing", failure: { action: "edit", problem: { reason: "undefined" } },
+  }));
+  select("variables");
+  select("library");
+  select("measurements");
+  select("variables");
+  assert.deepEqual(failed.get(undefined), { newName: "C_NEW", draft: "220u" });
+  assert.equal(failed.get("V_REF").failure.problem.reason, "undefined");
+  const cancelled = updateVariableDraft(failed, "V_REF", () => undefined);
+  assert.equal(cancelled.has("V_REF"), false);
+  assert.equal(cancelled.get(undefined), added.get(undefined));
+});
+
+test("the toolbar waits for the blur edit and only proceeds after acceptance", async () => {
+  const commits = fieldCommits();
+  const actions = [];
+  let reply;
+  const value = new Promise(resolve => { reply = resolve; });
+  const editing = commits.run("field", async () => {
+    const accepted = await value;
+    actions.push("edited");
+    return accepted;
+  });
+  assert.equal(commits.run("field", () => assert.fail("duplicate edit")), editing);
+  const saving = commits.accepted().then(accepted => { if (accepted) actions.push("saved"); });
+  assert.deepEqual(actions, []);
+  reply(true);
+  await saving;
+  assert.deepEqual(actions, ["edited", "saved"]);
+
+  commits.run("field", async () => false);
+  assert.equal(await commits.accepted(), false);
+  commits.clear("field");
+  assert.equal(await commits.accepted(), true);
+});
+
+test("a narrow frame reveals the drawing from either side and leaves an already visible pane in place", () => {
+  assert.equal(revealAxis(0, 640, 552, 792), 152);
+  assert.equal(revealAxis(0, 640, 312, 552), 0);
+  assert.equal(revealAxis(0, 640, -60, 180), -60);
+  assert.equal(revealAxis(0, 200, 312, 552), 312);
+});
+
+test("engineering notation normalizes at rounding and prefix boundaries", () => {
+  for (const [value, expected] of [[1e-15, "1 f"], [1e12, "1 T"], [999.9999, "1 k"],
+    [-0.9999999, "-1"], [0.999, "999 m"], [1e-18, "1e-18"], [1e15, "1e+15"]]) {
+    assert.equal(formatSI(value, { space: true }), expected);
+  }
+  assert.equal(formatValue(999.9999, "V"), "1 kV");
 });
 
 test("a measurement row lists every supported quantity and stays available to re-enable the last one", async () => {
