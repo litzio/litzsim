@@ -264,10 +264,10 @@ function ArrayField({ ui, id, name, value, disabled, commit }) {
   </label>;
 }
 
-export function Properties({ ui, sheet, selectedId, history, restoreVersion, selectionSummary, busy, selectPart, edit, rename, editLabelText, editSumParameter, editArrayParameter, editDraft, openTransferEdit, adapter, onHide }) {
+export function Properties({ ui, sheet, selectedId, history, restoreVersion, selectionSummary, busy, selectPart, edit, rename, editLabelText, editSumParameter, editArrayParameter, editDraft, openTransferEdit, adapter, onHide, valuesFirst = false, inDialog = false }) {
   const context = { adapter, document: sheet.document, revision: sheet.revision };
   const hideLabel = `속성 패널 숨기기 (${PANEL_SHORTCUTS.properties})`;
-  const head = title => <div style={styles.panelHead}>
+  const head = title => inDialog ? null : <div style={styles.panelHead}>
     <h3 style={{ margin: 0, minWidth: 0, overflowWrap: "anywhere" }}>{title}</h3>
     <button type="button" style={styles.iconButton} aria-label={hideLabel} title={hideLabel} data-properties-hide=""
       onClick={onHide}><Icon name="hide" size={16} /></button>
@@ -324,30 +324,8 @@ export function Properties({ ui, sheet, selectedId, history, restoreVersion, sel
   const dutyUpdate = DUTY_UPDATE_LABELS[symbol?.dutyUpdateTiming];
   const preview = sourcePreviewRequest(sheet.document, selectedId);
   const labelCount = sheet.layout.labelCounts?.[selectedId];
-  const clock = clockProperty(part, symbol, sheet.layout.inheritedClocks?.[selectedId]);
-  const arrays = symbol?.arrays ?? [];
   const transfer = part.type === "transferFunction";
-  const fieldOwner = partFieldOwner(selectedId, history);
-  const arrayField = name => <ArrayField key={`${fieldOwner}:${name}`} ui={ui} id={selectedId} name={name}
-    value={part.parameters[name]} disabled={busy} commit={editArrayParameter} />;
-  const parameters = orderedParameters(part.type, part.parameters)
-    .filter(([name]) => name !== clock?.key && !arrays.includes(name));
-  const choices = Object.fromEntries(symbol?.choices ?? []);
-  const setParameter = (key, value) => editDraft([{ op: "setParameter", id: selectedId, key, value }]);
-  const resolved = sheet.layout.resolvedParameters[selectedId];
-  const sineAmplitudeField = (isRms, peak) => <NumberField ui={ui} owner={selectedId} fieldOwner={fieldOwner}
-    restoreVersion={restoreVersion} name={isRms ? "amplitude_RMS" : "amplitude_V"}
-    text={isRms ? "실효값 (RMS)" : PARAMETERS.amplitude_V[0]} unit="V"
-    value={isRms ? sineRmsFromPeak(peak) : peak} disabled={busy}
-    context={isRms ? undefined : context} resolved={resolved.amplitude_V} formulaRms={!isRms}
-    toParameter={value => sinePeakFromInput(value, isRms)}
-    invalidMessage="0 이상의 유한한 전압을 입력하세요."
-    onCommit={(_, next) => next === peak ? undefined : setParameter("amplitude_V", next)} />;
-  return <>
-    {head(partLabel(part.type))}
-    {transfer && <TransferFunctionSummary ui={ui} display={sheet.layout.transferFunctions[selectedId]} disabled={busy}
-      onEdit={() => openTransferEdit(selectedId)} />}
-    <div style={styles.group}>
+  const identity = <div style={styles.group}>
       {part.type === "label" ? <>
         <NameField key={selectedId} ui={ui} id={selectedId} labelText={part.parameters.text}
           disabled={busy} onRename={editLabelText} />
@@ -362,36 +340,16 @@ export function Properties({ ui, sheet, selectedId, history, restoreVersion, sel
         <input type="checkbox" checked={part.showName !== false} disabled={busy}
           onChange={event => edit([{ op: "setShowName", id: selectedId, show: event.target.checked }])} />
       </label>}
-    </div>
-    {part.type !== "label" && !transfer && parameters.length + arrays.length > 0 && <div style={styles.group}>
-      <h4 style={{ margin: 0 }}>값</h4>
-      {arrays.map(arrayField)}
-      {part.type === "sum" ? <SumProperties key={fieldOwner} ui={ui} id={selectedId}
-        parameters={part.parameters} disabled={busy} commit={editSumParameter} />
-        : parameters.map(([name, value]) => part.type === "sine" && name === "amplitude_V"
-          ? <React.Fragment key={name}>
-            {sineAmplitudeField(false, value)}
-            {typeof value === "number" && sineAmplitudeField(true, value)}
-          </React.Fragment>
-          : name === "waveform" && part.type === "carrier"
-          ? <ui.Select key={name} label={PARAMETERS.waveform[0]} value={String(value)} disabled={busy}
-            options={[{ value: "0", label: "삼각파" }, { value: "1", label: "상승 톱니파" }]}
-            onValueChange={next => edit([{ op: "setParameter", id: selectedId, key: name, value: Number(next) }])} />
-          : choices[name] ? <ui.Select key={name} label={CHOICES[name]?.[0] ?? name} value={value} disabled={busy}
-            options={choices[name].map(option => ({ value: option, label: CHOICES[name]?.[1][option] ?? option }))}
-            onValueChange={next => {
-              if (next !== value) edit([{ op: "setParameter", id: selectedId, key: name, value: next }]);
-            }} />
-          : <NumberField key={name} ui={ui} owner={selectedId} fieldOwner={fieldOwner}
-        restoreVersion={restoreVersion} name={name} text={(PARAMETERS[name] ?? [name])[0]} unit={(PARAMETERS[name] ?? [name, ""])[1]} value={value}
-        disabled={busy} context={context} resolved={resolved[name]} onCommit={setParameter}
-        textExpression={part.type === "mathFunction" && name === "expression"}
-        invalidMessage={name === "expression" ? "수식을 입력하세요." : undefined} />)}
-    </div>}
-    {clock && <div style={styles.group}>
-      <ClockProperties key={fieldOwner} ui={ui} property={clock} id={selectedId} fieldOwner={fieldOwner}
-        restoreVersion={restoreVersion} disabled={busy} edit={edit} editDraft={editDraft} />
-    </div>}
+    </div>;
+  const values = <PartValueFields ui={ui} sheet={sheet} id={selectedId} history={history} restoreVersion={restoreVersion}
+    busy={busy} edit={edit} editDraft={editDraft} editSumParameter={editSumParameter} editArrayParameter={editArrayParameter}
+    adapter={adapter} />;
+  return <>
+    {head(partLabel(part.type))}
+    {transfer && <TransferFunctionSummary ui={ui} display={sheet.layout.transferFunctions[selectedId]} disabled={busy}
+      onEdit={() => openTransferEdit(selectedId)} />}
+    {valuesFirst ? values : identity}
+    {valuesFirst ? identity : values}
     {preview && <SourcePreview key={JSON.stringify([sheet.revision, selectedId])} adapter={adapter} request={preview} />}
     {dutyUpdate && <div style={styles.fact}><span>듀티 갱신 시점</span><span>{dutyUpdate}</span></div>}
     {recordable.length > 0 && <div style={styles.group}>
@@ -419,5 +377,63 @@ export function Properties({ ui, sheet, selectedId, history, restoreVersion, sel
           onClick={() => edit([{ op: "disconnect", pin: id }])}>연결 끊기</ui.Button>
       </div>)}
     </div>
+  </>;
+}
+
+/** The value fields of one part: the panel, the popover mockup and the dialog mockup share them.
+ * Each field applies through the same core edit as the panel. */
+export function PartValueFields({ ui, sheet, id: selectedId, history, restoreVersion, busy, edit, editDraft, editSumParameter, editArrayParameter, adapter }) {
+  const part = sheet.document.parts[selectedId];
+  const context = { adapter, document: sheet.document, revision: sheet.revision };
+  const symbol = sheet.layout.symbols.find(symbol => symbol.id === selectedId);
+  const clock = clockProperty(part, symbol, sheet.layout.inheritedClocks?.[selectedId]);
+  const arrays = symbol?.arrays ?? [];
+  const transfer = part.type === "transferFunction";
+  const fieldOwner = partFieldOwner(selectedId, history);
+  const arrayField = name => <ArrayField key={`${fieldOwner}:${name}`} ui={ui} id={selectedId} name={name}
+    value={part.parameters[name]} disabled={busy} commit={editArrayParameter} />;
+  const parameters = orderedParameters(part.type, part.parameters)
+    .filter(([name]) => name !== clock?.key && !arrays.includes(name));
+  const choices = Object.fromEntries(symbol?.choices ?? []);
+  const setParameter = (key, value) => editDraft([{ op: "setParameter", id: selectedId, key, value }]);
+  const resolved = sheet.layout.resolvedParameters[selectedId];
+  const sineAmplitudeField = (isRms, peak) => <NumberField ui={ui} owner={selectedId} fieldOwner={fieldOwner}
+    restoreVersion={restoreVersion} name={isRms ? "amplitude_RMS" : "amplitude_V"}
+    text={isRms ? "실효값 (RMS)" : PARAMETERS.amplitude_V[0]} unit="V"
+    value={isRms ? sineRmsFromPeak(peak) : peak} disabled={busy}
+    context={isRms ? undefined : context} resolved={resolved.amplitude_V} formulaRms={!isRms}
+    toParameter={value => sinePeakFromInput(value, isRms)}
+    invalidMessage="0 이상의 유한한 전압을 입력하세요."
+    onCommit={(_, next) => next === peak ? undefined : setParameter("amplitude_V", next)} />;
+  return <>
+    {part.type !== "label" && !transfer && parameters.length + arrays.length > 0 && <div style={styles.group} data-value-fields="">
+      <h4 style={{ margin: 0 }}>값</h4>
+      {arrays.map(arrayField)}
+      {part.type === "sum" ? <SumProperties key={fieldOwner} ui={ui} id={selectedId}
+        parameters={part.parameters} disabled={busy} commit={editSumParameter} />
+        : parameters.map(([name, value]) => part.type === "sine" && name === "amplitude_V"
+          ? <React.Fragment key={name}>
+            {sineAmplitudeField(false, value)}
+            {typeof value === "number" && sineAmplitudeField(true, value)}
+          </React.Fragment>
+          : name === "waveform" && part.type === "carrier"
+          ? <ui.Select key={name} label={PARAMETERS.waveform[0]} value={String(value)} disabled={busy}
+            options={[{ value: "0", label: "삼각파" }, { value: "1", label: "상승 톱니파" }]}
+            onValueChange={next => edit([{ op: "setParameter", id: selectedId, key: name, value: Number(next) }])} />
+          : choices[name] ? <ui.Select key={name} label={CHOICES[name]?.[0] ?? name} value={value} disabled={busy}
+            options={choices[name].map(option => ({ value: option, label: CHOICES[name]?.[1][option] ?? option }))}
+            onValueChange={next => {
+              if (next !== value) edit([{ op: "setParameter", id: selectedId, key: name, value: next }]);
+            }} />
+          : <NumberField key={name} ui={ui} owner={selectedId} fieldOwner={fieldOwner}
+        restoreVersion={restoreVersion} name={name} text={(PARAMETERS[name] ?? [name])[0]} unit={(PARAMETERS[name] ?? [name, ""])[1]} value={value}
+        disabled={busy} context={context} resolved={resolved[name]} onCommit={setParameter}
+        textExpression={part.type === "mathFunction" && name === "expression"}
+        invalidMessage={name === "expression" ? "수식을 입력하세요." : undefined} />)}
+    </div>}
+    {clock && <div style={styles.group} data-value-fields="">
+      <ClockProperties key={fieldOwner} ui={ui} property={clock} id={selectedId} fieldOwner={fieldOwner}
+        restoreVersion={restoreVersion} disabled={busy} edit={edit} editDraft={editDraft} />
+    </div>}
   </>;
 }

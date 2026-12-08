@@ -10,7 +10,7 @@ import {
   pruneVariableDrafts, revealAxis, sameVariableValue, selectionBox, startNotice, sumParameterOps, toggleAllGroups, toggleGroup, toggleLeftView, undoRenamed, updateVariableDraft, viewSession, wireHint, wireSelectionAt, wireSource, wireTarget,
 } from "./rules.js";
 import { labelDraftSubmission, labelSubmitKey, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
-import { Icon, Properties, propertyStyles } from "./properties.jsx";
+import { Icon, PartValueFields, Properties, propertyStyles } from "./properties.jsx";
 import { TransferFunctionDialog } from "./transfer-function-panel.jsx";
 import { MeasurementView } from "./measurement-view.jsx";
 import { VariableTable } from "./variable-table.jsx";
@@ -192,6 +192,85 @@ function LabelPopover({ ui, anchor, value, count, checkMerge, rename, close }) {
   </ui.Popover>;
 }
 
+// Mockup only (#477): how editing a part's values starts from the drawing. Not for merging.
+const MOCKUPS = [
+  { value: "current", label: "현재" },
+  { value: "current-values-first", label: "현재 · 값 칸 위로" },
+  { value: "a", label: "가 · 초점 이동" },
+  { value: "b", label: "나 · 소자 옆 팝오버" },
+  { value: "c", label: "다 · 대화상자" },
+];
+
+/** Focuses the first value control under `root` with its text selected. */
+function focusFirstValue(root) {
+  const field = root?.querySelector("[data-value-fields] :is(input, select, button)");
+  if (!field) return false;
+  field.focus({ preventScroll: false });
+  if (field.select) field.select();
+  return true;
+}
+
+/** Enter in a text field applies it (the field's own handler) and then closes once every
+ * pending field edit is accepted. Esc and outside clicks cancel through `onCancel`. */
+function useApplyAndClose(inputCommits, onApplied) {
+  return event => {
+    if (event.key !== "Enter" || event.target.tagName !== "INPUT" || event.nativeEvent.isComposing) return;
+    queueMicrotask(async () => {
+      if (await inputCommits.accepted()) onApplied();
+    });
+  };
+}
+
+function PartValuePopover({ ui, anchor, sheet, id, inputCommits, fieldProps, onApply, onCancel }) {
+  const form = React.useRef(null);
+  const part = sheet.document.parts[id];
+  React.useEffect(() => {
+    const frame = requestAnimationFrame(() => focusFirstValue(form.current));
+    return () => cancelAnimationFrame(frame);
+  }, []);
+  const applyKey = useApplyAndClose(inputCommits, onApply);
+  async function apply() {
+    document.activeElement?.blur?.();
+    if (await inputCommits.accepted()) onApply();
+  }
+  return <ui.Popover anchor={anchor} open side="right" label={`${id} 값 편집`}
+    onOpenChange={open => { if (!open) onCancel("popover"); }}>
+    <form ref={form} onSubmit={event => event.preventDefault()} onKeyDown={applyKey}
+      style={{ display: "grid", gap: "var(--space-2)", width: "15rem" }}>
+      <span className="type-item-name">{id} · {partLabel(part.type)}</span>
+      <PartValueFields {...fieldProps} id={id} />
+      <div style={{ display: "flex", justifyContent: "end", gap: "var(--space-2)" }}>
+        <ui.Button type="button" size="sm" onClick={() => onCancel("button")}>취소</ui.Button>
+        <ui.Button type="button" size="sm" variant="default" onClick={apply}>적용</ui.Button>
+      </div>
+    </form>
+  </ui.Popover>;
+}
+
+function PartDialog({ ui, sheet, id, inputCommits, propertyProps, onApply, onCancel }) {
+  const body = React.useRef(null);
+  const part = sheet.document.parts[id];
+  React.useEffect(() => {
+    const frame = requestAnimationFrame(() => focusFirstValue(body.current));
+    return () => cancelAnimationFrame(frame);
+  }, []);
+  const applyKey = useApplyAndClose(inputCommits, onApply);
+  async function apply() {
+    document.activeElement?.blur?.();
+    if (await inputCommits.accepted()) onApply();
+  }
+  return <ui.Dialog open onOpenChange={open => { if (!open) onCancel("dialog"); }} title={`${partLabel(part.type)} 속성`}
+    description={id} actions={<>
+      <ui.Button type="button" size="sm" onClick={() => onCancel("button")}>취소</ui.Button>
+      <ui.Button type="button" size="sm" variant="default" onClick={apply}>적용</ui.Button>
+    </>}>
+    <div ref={body} onKeyDown={applyKey} style={{ display: "flex", flexDirection: "column", gap: "var(--space-3)",
+      maxHeight: "60vh", overflowY: "auto", paddingInline: "var(--space-1)" }}>
+      <Properties {...propertyProps} selectedId={id} inDialog />
+    </div>
+  </ui.Dialog>;
+}
+
 export function Editor({ ui, adapter, fileOpen }) {
   const { useState, useRef, useEffect, useLayoutEffect, useMemo } = React;
   const [sheet, setSheet] = useState(null);
@@ -238,8 +317,12 @@ export function Editor({ ui, adapter, fileOpen }) {
   const [labelEdit, setLabelEdit] = useState(null);
   const [transferEditId, setTransferEditId] = useState(null);
   const [transferNotice, setTransferNotice] = useState(null);
+  const [mockup, setMockup] = useState("current");
+  const [partEdit, setPartEdit] = useState(null);
+  const valueFocus = useRef(false);
+  const [valueFocusTick, setValueFocusTick] = useState(0);
   const floatingEdit = useRef(false);
-  floatingEdit.current = Boolean(labelEdit || transferEditId);
+  floatingEdit.current = Boolean(labelEdit || transferEditId || partEdit);
   const retryCreation = useRef(null);
   const [run, setRun] = useState(null);
   const latestRun = useRef(null);
@@ -427,6 +510,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     setQuickInsert(null);
     setLabelEdit(null);
     setTransferEditId(null);
+    setPartEdit(null);
     setTransferNotice(null);
     fitPending.current = true;
     // A finished run belongs to the previous circuit; an active one stays stoppable.
@@ -811,6 +895,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     setQuickInsert(null);
     setLabelEdit(null);
     setTransferEditId(null);
+    setPartEdit(null);
     setTransferNotice(null);
     return true;
   }
@@ -1414,7 +1499,9 @@ export function Editor({ ui, adapter, fileOpen }) {
         if (anchor) openLabelEdit(id, anchor);
       } else if (sheet.document.parts[id]?.type === "transferFunction") {
         openTransferEdit(id);
-      } else if (!viewState.current.view.propertiesOpen) updatePanels(() => ({ propertiesOpen: true }));
+      } else if (mockup.startsWith("current")) {
+        if (!viewState.current.view.propertiesOpen) updatePanels(() => ({ propertiesOpen: true }));
+      } else openPartEdit(id);
       return;
     }
     const eligible = firstBackgroundClick.current && backgroundClick.current;
@@ -1435,6 +1522,50 @@ export function Editor({ ui, adapter, fileOpen }) {
     setSuggestion(null);
     setSelected({ ...EMPTY_SELECTION, parts: [id] });
     setLabelEdit({ id, anchor, revision: sheet.revision, value: sheet.document.parts[id].parameters.text });
+  }
+
+  /** Mockup (#477): start editing the values of one part from the drawing. */
+  function openPartEdit(id) {
+    const part = sheet.document.parts[id];
+    if (!part || waiting.current) return;
+    const anchor = svgRef.current?.querySelector(`[data-part="${CSS.escape(id)}"]`);
+    if (part.type === "label") {
+      if (anchor) openLabelEdit(id, anchor);
+      return;
+    }
+    if (part.type === "transferFunction") {
+      openTransferEdit(id);
+      return;
+    }
+    clearWire();
+    setSuggestion(null);
+    setSelected({ ...EMPTY_SELECTION, parts: [id] });
+    if (mockup === "a") {
+      if (!viewState.current.view.propertiesOpen) updatePanels(() => ({ propertiesOpen: true }));
+      valueFocus.current = true;
+      setValueFocusTick(tick => tick + 1);
+    } else if (mockup === "b" && anchor) {
+      setPartEdit({ id, kind: "popover", anchor, opened: latest.current.history.length });
+    } else if (mockup === "c") {
+      setPartEdit({ id, kind: "dialog", opened: latest.current.history.length });
+    }
+  }
+
+  function closePartEdit() {
+    setPartEdit(null);
+    requestAnimationFrame(() => scrollRef.current?.focus({ preventScroll: true }));
+  }
+
+  /** Cancel undoes the field edits applied (by Tab or blur) since the surface opened. */
+  function cancelPartEdit() {
+    const opened = partEdit?.opened ?? latest.current.history.length;
+    setPartEdit(null);
+    requestAnimationFrame(() => {
+      scrollRef.current?.focus({ preventScroll: true });
+      perform(async () => {}).then(() => {
+        for (let count = latest.current.history.length - opened; count > 0; count--) restoreEdit("undo");
+      });
+    });
   }
 
   function openTransferEdit(id) {
@@ -1580,6 +1711,9 @@ export function Editor({ ui, adapter, fileOpen }) {
       setHoverSegment(null);
       setSelected(EMPTY_SELECTION);
     } else if (event.key === "Enter" && suggestion) acceptSuggestion();
+    else if (event.key === "Enter" && selectedId && !mockup.startsWith("current")) {
+      if (!event.repeat) openPartEdit(selectedId);
+    }
     else if ((event.key === "Delete" || event.key === "Backspace") && selectedCount) {
       if (!busy && !marquee) edit(deleteSelection(selected));
     } else {
@@ -1597,6 +1731,25 @@ export function Editor({ ui, adapter, fileOpen }) {
     if (event.key !== " ") return;
     space.current = false;
     if (!pan.current) setPanning(false);
+  }
+
+  // Mockup 가: once the panel shows the chosen part, its first value field takes focus.
+  useEffect(() => {
+    if (!valueFocus.current) return;
+    const frame = requestAnimationFrame(() => {
+      const panel = screenRoot.current?.querySelector("[data-panel='properties']");
+      if (focusFirstValue(panel)) valueFocus.current = false;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [valueFocusTick, propertiesOpen, selectedId]);
+
+  /** Mockup 가: Enter in a value field applies it, then the drawing takes focus again. */
+  function onPanelKeyDown(event) {
+    if (mockup !== "a" || event.key !== "Enter" || event.target.tagName !== "INPUT"
+      || !event.target.closest("[data-value-fields]")) return;
+    queueMicrotask(async () => {
+      if (await inputCommits.accepted()) scrollRef.current?.focus({ preventScroll: true });
+    });
   }
 
   const circuitActions = <>
@@ -1705,6 +1858,12 @@ export function Editor({ ui, adapter, fileOpen }) {
       <RunStatus ui={ui} run={run} display={display} />
       <ui.Button title="파형 화면을 옆에 엽니다. 실행이 끝나면 그 화면이 새 결과로 바뀝니다. 탭 메뉴에서 새 창으로 옮길 수 있습니다."
         data-open-waveform="" onClick={showWaveform}>{run?.state === "completed" ? "파형 보기" : "파형"}</ui.Button>
+      <div style={{ width: "11rem", minWidth: 0 }} data-mockup-switch="">
+        <ui.Select label="시안" hideLabel value={mockup} options={MOCKUPS} onValueChange={next => {
+          setPartEdit(null);
+          setMockup(next);
+        }} />
+      </div>
     </div>}>
     <ui.Notifications items={[...editorNotices(error, run, start), ...(transferNotice ? [transferNotice] : [])]} />
     {diskProblem && <ui.Notice tone="error">{diskProblem}</ui.Notice>}
@@ -1820,7 +1979,7 @@ export function Editor({ ui, adapter, fileOpen }) {
               <ui.Button size="sm" variant="ghost" title="전체 보기 (Home, Ctrl+0)" onClick={fitAll}>전체 보기</ui.Button>
             </div>
           </div>
-          {propertiesOpen && <aside aria-label="속성" data-panel="properties" style={styles.panel}>
+          {propertiesOpen && <aside aria-label="속성" data-panel="properties" style={styles.panel} onKeyDown={onPanelKeyDown}>
             <Properties key={file} ui={ui} sheet={sheet} selectedId={selectedId} history={history}
               restoreVersion={restoreVersion} busy={switchingCircuit} edit={editProperty} rename={rename}
               selectionSummary={selectedCount && !selectedId ? {
@@ -1831,7 +1990,8 @@ export function Editor({ ui, adapter, fileOpen }) {
               onHide={() => togglePanel("properties")}
               selectPart={id => setSelected({ ...EMPTY_SELECTION, parts: [id] })}
               editSumParameter={editSumParameter} editArrayParameter={editArrayParameter} editDraft={editDraft}
-              editLabelText={editLabelText} openTransferEdit={openTransferEdit} adapter={adapter} />
+              editLabelText={editLabelText} openTransferEdit={openTransferEdit} adapter={adapter}
+              valuesFirst={mockup === "current-values-first"} />
           </aside>}
         </div>
         <footer style={styles.status} aria-live="polite">
@@ -1853,5 +2013,14 @@ export function Editor({ ui, adapter, fileOpen }) {
       parameters={transferPart.parameters} display={sheet.layout.transferFunctions[transferEditId]}
       context={{ adapter, document: sheet.document, revision: sheet.revision }} disabled={busy}
       commit={editTransferDraft} onClose={() => setTransferEditId(null)} />}
+    {partEdit && sheet.document.parts[partEdit.id] && (partEdit.kind === "popover"
+      ? <PartValuePopover key={partEdit.id} ui={ui} anchor={partEdit.anchor} sheet={sheet} id={partEdit.id}
+        inputCommits={inputCommits} onApply={closePartEdit} onCancel={cancelPartEdit}
+        fieldProps={{ ui, sheet, history, restoreVersion, busy: switchingCircuit, edit: editProperty, editDraft,
+          editSumParameter, editArrayParameter, adapter }} />
+      : <PartDialog key={partEdit.id} ui={ui} sheet={sheet} id={partEdit.id} inputCommits={inputCommits}
+        onApply={closePartEdit} onCancel={cancelPartEdit}
+        propertyProps={{ ui, sheet, history, restoreVersion, busy: switchingCircuit, edit: editProperty, rename, editDraft,
+          editSumParameter, editArrayParameter, editLabelText, openTransferEdit, adapter }} />)}
   </ui.ScreenLayout></FieldCommits.Provider>;
 }
