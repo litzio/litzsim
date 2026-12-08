@@ -39,12 +39,20 @@ export const reviewDecision = note => /^독립 리뷰: (APPROVE [0-9a-f]{7,64}|�
 export function verificationRecord(note) {
   const line = note.match(/^로컬 검증: head ([0-9a-f]{40}) on main ([0-9a-f]{40}) — (.*)$/m);
   if (!line) return null;
-  // A docs-only tree records that nothing was built; otherwise every test must have passed.
-  if (!/^빌드 대상 없음/.test(line[3])) {
+  if (!/^빌드 대상 없음/.test(line[3]) && !/^문서만 변경\(\d+개\), 빌드·시험 생략$/.test(line[3])) {
     const counts = [...line[3].matchAll(/(?:CTest|시험) (\d+)\/(\d+) 통과/g)];
     if (!counts.length || counts.some(([, passed, total]) => passed !== total || passed === '0')) return null;
   }
   return { head: line[1], main: line[2] };
+}
+
+export function verificationProblems(note, head, main) {
+  const record = verificationRecord(note);
+  if (!record) return ['note has no passing "로컬 검증:" line (run pr-verify.mjs)'];
+  const problems = [];
+  if (record.head !== head) problems.push(`local verification is for head ${record.head.slice(0, 10)}, PR head is ${head.slice(0, 10)} (run pr-verify.mjs again)`);
+  if (record.main !== main) problems.push(`local verification is on main ${record.main.slice(0, 10)}, origin/main is ${main.slice(0, 10)} (run pr-verify.mjs again)`);
+  return problems;
 }
 
 export function checkProblems(checks) {
@@ -110,12 +118,7 @@ async function main() {
   if (noteFile) {
     const note = readFileSync(noteFile, 'utf8');
     if (!reviewDecision(note)) problems.push('note must start with "독립 리뷰: APPROVE <head>" or "독립 리뷰: 생략 — <사유>"');
-    const record = verificationRecord(note);
-    if (!record) problems.push('note has no passing "로컬 검증: head <sha> on main <sha> — … 시험 n/n 통과" (or "빌드 대상 없음") line (run pr-verify.mjs)');
-    else {
-      if (record.head !== view.headRefOid) problems.push(`local verification is for head ${record.head.slice(0, 10)}, PR head is ${view.headRefOid.slice(0, 10)} (run pr-verify.mjs again)`);
-      if (record.main !== main) problems.push(`local verification is on main ${record.main.slice(0, 10)}, origin/main is ${main.slice(0, 10)} (run pr-verify.mjs again)`);
-    }
+    problems.push(...verificationProblems(note, view.headRefOid, main));
   } else if (merge) problems.push('missing note file');
 
   console.log(JSON.stringify({ pr, head: view.headRefOid, main, unresolved, problems }, null, 2));

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as gate from './pr-gate.mjs';
-import { cargoSummary, ctestSummary, nodeTestFailures, nodeTestSummary } from './pr-verify.mjs';
+import { cargoSummary, ctestSummary, isDocsOnly, nodeTestFailures, nodeTestSummary } from './pr-verify.mjs';
 
 const head = 'a'.repeat(40);
 const main = 'b'.repeat(40);
@@ -41,6 +41,29 @@ test('blocks pending or failing GitHub checks but allows none', () => {
   assert.deepEqual(gate.checkProblems([]), []);
   assert.equal(gate.checkProblems([{ name: 'build', conclusion: 'FAILURE' }]).length, 1);
   assert.equal(gate.checkProblems([{ name: 'build', status: 'IN_PROGRESS' }]).length, 1);
+});
+
+test('skips full verification for docs paths and Markdown anywhere', () => {
+  assert.ok(isDocsOnly(['docs/images/waveform.png', 'docs/guide/editor.md']));
+  assert.ok(isDocsOnly(['README.md', '.agents/skills/litzsim-orchestrator/SKILL.md']));
+  assert.ok(isDocsOnly(['docs/images/waveform.png', 'README.md']));
+  assert.ok(isDocsOnly([]));
+});
+
+test('requires full verification for mixed code and moves across the docs boundary', () => {
+  for (const extension of ['rs', 'js', 'mjs', 'py', 'litzsim', 'yml']) {
+    assert.equal(isDocsOnly(['docs/README.md', `changed.${extension}`]), false, extension);
+  }
+  assert.equal(isDocsOnly(['docs/images/waveform.png', 'assets/waveform.png']), false);
+});
+
+test('accepts a docs-only record only for the current head and main', () => {
+  const line = `로컬 검증: head ${head} on main ${main} — 문서만 변경(2개), 빌드·시험 생략`;
+  assert.deepEqual(gate.verificationRecord(line), { head, main });
+  assert.equal(gate.verificationRecord(line.replace('2개', '개')), null);
+  assert.deepEqual(gate.verificationProblems(line, head, main), []);
+  assert.match(gate.verificationProblems(line, 'c'.repeat(40), main)[0], /PR head is c{10}/);
+  assert.match(gate.verificationProblems(line, head, 'd'.repeat(40))[0], /origin\/main is d{10}/);
 });
 
 test('sums every cargo test result line', () => {
