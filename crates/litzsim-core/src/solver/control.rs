@@ -166,6 +166,11 @@ pub(super) enum Equation {
 }
 
 impl Equation {
+    fn breaks_feedback(&self) -> bool {
+        matches!(self, Self::Integrator { .. })
+            || matches!(self, Self::TransferFunction(space) if space.d == 0.0)
+    }
+
     pub(super) fn from_part(id: &str, part: &Part) -> Result<Self, Error> {
         let param = |key: &str| part.parameters[key].as_f64().expect("validated parameter");
         Ok(match part.kind.as_str() {
@@ -481,7 +486,7 @@ fn theta_bounds(signed: bool) -> (f64, f64) {
 /// The controllable canonical realization of a transfer function, advanced
 /// with the trapezoidal rule
 /// `(I − hA/2)xₖ = (I + hA/2)xₖ₋₁ + (h/2)B(uₖ₋₁ + uₖ)`.
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub(super) struct StateSpace {
     order: usize,
     a: [f64; MAX_TRANSFER_ORDER],
@@ -784,6 +789,25 @@ struct Block<'a> {
     observed: bool,
 }
 
+#[derive(Clone)]
+struct FeedbackBlock {
+    index: usize,
+    previous_input: f64,
+    old_value: f64,
+    corrected: f64,
+}
+
+impl FeedbackBlock {
+    fn new(index: usize) -> Self {
+        Self {
+            index,
+            previous_input: 0.0,
+            old_value: 0.0,
+            corrected: 0.0,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum GateSource<'a> {
     Pwm(&'a str),
@@ -796,6 +820,7 @@ pub(super) enum GateSource<'a> {
 pub(super) struct Control<'a> {
     blocks: Vec<Block<'a>>,
     order: Vec<usize>,
+    feedback: Vec<Vec<FeedbackBlock>>,
     values: Vec<f64>,
     recorded: Vec<usize>,
     probes: Vec<(&'a str, usize)>,
@@ -1096,7 +1121,11 @@ impl<'a> Control<'a> {
                 (block.id, inputs)
             })
             .collect();
-        let order = evaluation_order(&graph, true)?;
+        let FeedbackOrder {
+            blocks: order,
+            components: feedback_components,
+            component_of: feedback_of,
+        } = feedback_order(&graph, &blocks)?;
         // Digital PWM gates and NOTs of them drive switch gates and further NOTs only.
         let mut digital_nots = Vec::new();
         for &index in &order {
@@ -1142,6 +1171,36 @@ impl<'a> Control<'a> {
         }
         let mut timings: Vec<Vec<SampleTiming>> = vec![Vec::new(); blocks.len()];
         for &index in &order {
+            if let Some(component) = feedback_of[index] {
+                let members = &feedback_components[component];
+                if index == members[0] {
+                    let mut deferred = false;
+                    for &member in members {
+                        let block = &blocks[member];
+                        let part = parts[owner_of(member)].1;
+                        let external = block
+                            .inputs
+                            .iter()
+                            .filter(|&&driver| feedback_of[driver] != Some(component));
+                        if part.sample_timing(block.id)?.is_some()
+                            || external.clone().any(|&driver| !timings[driver].is_empty())
+                        {
+                            return Err(Error::invalid(
+                                block.id,
+                                format!(
+                                    "Continuous feedback loop at {} requires unclocked inputs and blocks",
+                                    block.id
+                                ),
+                            ));
+                        }
+                        deferred |= external.into_iter().any(|&driver| blocks[driver].deferred);
+                    }
+                    for &member in members {
+                        blocks[member].deferred = deferred;
+                    }
+                }
+                continue;
+            }
             let block = &blocks[index];
             if matches!(block.equation, Equation::ScheduledOutput) {
                 continue;
@@ -1241,7 +1300,8 @@ impl<'a> Control<'a> {
         for &index in order.iter().rev() {
             if source_path[index] {
                 let block = &blocks[index];
-                source_path[index] = block.clock.is_none()
+                source_path[index] = feedback_of[index].is_none()
+                    && block.clock.is_none()
                     && (block.equation.is_time_source() || block.equation.is_combinational());
                 if source_path[index] {
                     for &driver in &block.inputs {
@@ -1392,9 +1452,23 @@ impl<'a> Control<'a> {
                 Equation::SineTheta { .. } => drives_power[index],
                 _ => true,
             });
+        let order = order
+            .into_iter()
+            .filter_map(|index| match feedback_of[index] {
+                Some(component) => {
+                    (index == feedback_components[component][0]).then_some(blocks.len() + component)
+                }
+                None => Some(index),
+            })
+            .collect();
+        let feedback = feedback_components
+            .into_iter()
+            .map(|members| members.into_iter().map(FeedbackBlock::new).collect())
+            .collect();
         Ok(Some(Self {
             blocks,
             order,
+            feedback,
             values,
             recorded,
             probes,
@@ -1839,6 +1913,34 @@ impl<'a> Control<'a> {
         // very clock instant even when its inputs are distinguishable here.
         let mut changed = false;
         for &index in &self.order {
+            if index >= self.blocks.len() {
+                let component = &mut self.feedback[index - self.blocks.len()];
+                let first = component[0].index;
+                let deferred = self.blocks[first].deferred;
+                if evaluation == Evaluation::Late
+                    || evaluation == Evaluation::Prepare && deferred
+                    || evaluation == Evaluation::Finish && !deferred
+                    || trial && !self.trial_inputs[first]
+                    || matches!(
+                        evaluation,
+                        Evaluation::RightProbe {
+                            preparing: true,
+                            ..
+                        }
+                    ) && deferred
+                {
+                    continue;
+                }
+                changed |= evaluate_feedback(
+                    component,
+                    &mut self.blocks,
+                    &mut self.values,
+                    time,
+                    interval,
+                    include_unrecorded_changes,
+                )?;
+                continue;
+            }
             if matches!(evaluation, Evaluation::RightProbe { output, .. } if index == output) {
                 break;
             }
@@ -1974,12 +2076,7 @@ impl<'a> Control<'a> {
                     } else {
                         (*ki * error) * interval
                     };
-                    let integral = *state + increment;
-                    let output = *kp * error + integral;
-                    if !((output > *max && increment > 0.0) || (output < *min && increment < 0.0)) {
-                        *state = integral;
-                    }
-                    output.clamp(*min, *max)
+                    pi_output(state, *kp * error, increment, *min, *max)
                 }
                 Equation::TransferFunction(space) => space.advance(input(0), interval),
                 Equation::Comparator => u8::from(comparator_high) as f64,
@@ -2116,6 +2213,7 @@ impl<'a> Control<'a> {
 
     pub(super) fn reset_trial(&mut self, accepted: &Self) {
         self.values.copy_from_slice(&accepted.values);
+        self.feedback.clone_from(&accepted.feedback);
         for (trial, block) in self.blocks.iter_mut().zip(&accepted.blocks) {
             match (&mut trial.equation, &block.equation) {
                 (
@@ -2131,7 +2229,7 @@ impl<'a> Control<'a> {
                     },
                 ) => *state = *accepted,
                 (Equation::TransferFunction(space), Equation::TransferFunction(accepted)) => {
-                    space.clone_from(accepted);
+                    **space = **accepted;
                 }
                 _ => {}
             }
@@ -2217,6 +2315,136 @@ impl<'a> Control<'a> {
                 _ => self.values[index],
             })
     }
+}
+
+fn pi_output(state: &mut f64, proportional: f64, increment: f64, min: f64, max: f64) -> f64 {
+    let integral = *state + increment;
+    let output = proportional + integral;
+    if !((output > max && increment > 0.0) || (output < min && increment < 0.0)) {
+        *state = integral;
+    }
+    output.clamp(min, max)
+}
+
+fn feedback_value(
+    block: &mut Block<'_>,
+    values: &[f64],
+    previous: f64,
+    time: f64,
+    interval: f64,
+    predict: bool,
+) -> Result<f64, Error> {
+    let input = |pin: usize| values[block.inputs[pin]];
+    let u = input(0);
+    let value = match &mut block.equation {
+        Equation::Integrator { state, min, max } => {
+            let mut next = *state;
+            if interval > 0.0 {
+                let increment = if predict {
+                    interval * previous
+                } else {
+                    (interval / 2.0) * (previous + u)
+                };
+                next = (next + increment).clamp(*min, *max);
+            }
+            if !predict {
+                *state = next;
+            }
+            next
+        }
+        Equation::TransferFunction(space) => {
+            let mut next = **space;
+            next.input = Some(previous);
+            let value = next.advance(
+                if predict && next.d == 0.0 {
+                    previous
+                } else {
+                    u
+                },
+                interval,
+            );
+            if !predict {
+                **space = next;
+            }
+            value
+        }
+        Equation::Pi {
+            state,
+            kp,
+            ki,
+            min,
+            max,
+        } => {
+            let mut next = *state;
+            let increment = if interval > 0.0 {
+                (interval / 2.0) * (*ki * previous + *ki * u)
+            } else {
+                0.0
+            };
+            let value = pi_output(&mut next, *kp * u, increment, *min, *max);
+            if !predict {
+                *state = next;
+            }
+            value
+        }
+        equation => equation.combinational_value(block.id, time, input, block.inputs.len())?,
+    };
+    if !value.is_finite() {
+        return Err(Error::invalid(
+            block.id,
+            format!("Non-finite control output at {time} s"),
+        ));
+    }
+    Ok(value)
+}
+
+fn evaluate_feedback(
+    members: &mut [FeedbackBlock],
+    blocks: &mut [Block<'_>],
+    values: &mut [f64],
+    time: f64,
+    interval: f64,
+    include_unrecorded_changes: bool,
+) -> Result<bool, Error> {
+    // No state or input history changes during this provisional sweep.
+    for member in &mut *members {
+        let index = member.index;
+        member.old_value = values[index];
+        values[index] = feedback_value(
+            &mut blocks[index],
+            values,
+            member.previous_input,
+            time,
+            interval,
+            true,
+        )?;
+    }
+    // All cut states read the same provisional endpoint, even when one
+    // state connects straight to another. Publish only after all correct.
+    for member in &mut *members {
+        let block = &mut blocks[member.index];
+        if block.equation.breaks_feedback() {
+            member.corrected =
+                feedback_value(block, values, member.previous_input, time, interval, false)?;
+        }
+    }
+    let mut changed = false;
+    for member in &*members {
+        let index = member.index;
+        let block = &mut blocks[index];
+        values[index] = if block.equation.breaks_feedback() {
+            member.corrected
+        } else {
+            feedback_value(block, values, member.previous_input, time, interval, false)?
+        };
+        changed |=
+            values[index] != member.old_value && (include_unrecorded_changes || block.observed);
+    }
+    // Start the next step from inputs evaluated at the corrected state.
+    for member in members {
+        member.previous_input = values[blocks[member.index].inputs[0]];
+    }
+    Ok(changed)
 }
 
 /// `extra_outputs` gives the blocks of outputs other than a part's first block.
@@ -2485,6 +2713,155 @@ pub(crate) fn inherited_clocks<'a>(
 
 fn immediate_inputs<'a>(part: &Part, inputs: &'a [usize]) -> &'a [usize] {
     if part.kind == "sampler" { &[] } else { inputs }
+}
+
+struct FeedbackOrder {
+    blocks: Vec<usize>,
+    components: Vec<Vec<usize>>,
+    component_of: Vec<Option<usize>>,
+}
+
+fn feedback_order(
+    graph: &[(&str, &[usize])],
+    blocks: &[Block<'_>],
+) -> Result<FeedbackOrder, Error> {
+    let mut component_of = vec![None; graph.len()];
+    // Preserve the original order for circuits without control-graph cycles.
+    if let Ok(order) = evaluation_order(graph, true) {
+        return Ok(FeedbackOrder {
+            blocks: order,
+            components: Vec::new(),
+            component_of,
+        });
+    }
+
+    let components = strongly_connected_components(graph);
+    for (component, members) in components.iter().enumerate() {
+        if members.len() > 1 || graph[members[0]].1.contains(&members[0]) {
+            for &member in members {
+                component_of[member] = Some(component);
+            }
+        }
+    }
+    // Cut only incoming edges within a component at a non-feedthrough state.
+    // Running the same cycle check again keeps the diagnostic for every
+    // remaining algebraic cycle, even inside a larger component with state.
+    let cut_inputs: Vec<Vec<_>> = graph
+        .iter()
+        .enumerate()
+        .map(|(i, &(_, inputs))| {
+            inputs
+                .iter()
+                .copied()
+                .filter(|&driver| {
+                    !blocks[i].equation.breaks_feedback()
+                        || component_of[i].is_none()
+                        || component_of[driver] != component_of[i]
+                })
+                .collect()
+        })
+        .collect();
+    let cut_graph: Vec<_> = graph
+        .iter()
+        .zip(&cut_inputs)
+        .map(|(&(id, _), inputs)| (id, inputs.as_slice()))
+        .collect();
+    let cut_order = evaluation_order(&cut_graph, true)?;
+    let mut ordered = vec![Vec::new(); components.len()];
+    let mut groups = Vec::new();
+    for (component, members) in components.iter().enumerate() {
+        for &index in members {
+            if component_of[index].is_none() {
+                ordered[component].push(index);
+            }
+        }
+    }
+    for index in cut_order {
+        if let Some(component) = component_of[index] {
+            let block = &blocks[index];
+            if !block.equation.breaks_feedback()
+                && !block.equation.is_combinational()
+                && !matches!(
+                    block.equation,
+                    Equation::Pi { .. } | Equation::TransferFunction(_)
+                )
+            {
+                return Err(Error::invalid(
+                    block.id,
+                    format!(
+                        "Continuous feedback loop at {} does not support switching or scheduled blocks",
+                        block.id
+                    ),
+                ));
+            }
+            ordered[component].push(index);
+        }
+    }
+    let mut order = Vec::with_capacity(graph.len());
+    for members in ordered {
+        order.extend(&members);
+        if component_of[members[0]].is_some() {
+            for &member in &members {
+                component_of[member] = Some(groups.len());
+            }
+            groups.push(members);
+        }
+    }
+    Ok(FeedbackOrder {
+        blocks: order,
+        components: groups,
+        component_of,
+    })
+}
+
+/// Iterative Kosaraju traversal, with drivers' components before consumers.
+fn strongly_connected_components(graph: &[(&str, &[usize])]) -> Vec<Vec<usize>> {
+    let mut consumers = vec![Vec::new(); graph.len()];
+    let mut visited = vec![false; graph.len()];
+    let mut finish = Vec::with_capacity(graph.len());
+    for (index, &(_, inputs)) in graph.iter().enumerate() {
+        for &driver in inputs {
+            consumers[driver].push(index);
+        }
+        if visited[index] {
+            continue;
+        }
+        visited[index] = true;
+        let mut stack = vec![(index, inputs.iter())];
+        while let Some((node, inputs)) = stack.last_mut() {
+            if let Some(&driver) = inputs.next() {
+                if !visited[driver] {
+                    visited[driver] = true;
+                    stack.push((driver, graph[driver].1.iter()));
+                }
+            } else {
+                finish.push(*node);
+                stack.pop();
+            }
+        }
+    }
+    visited.fill(false);
+    let mut components = Vec::new();
+    for index in finish.into_iter().rev() {
+        if visited[index] {
+            continue;
+        }
+        let mut members = Vec::new();
+        let mut pending = vec![index];
+        visited[index] = true;
+        while let Some(node) = pending.pop() {
+            members.push(node);
+            for &consumer in &consumers[node] {
+                if !visited[consumer] {
+                    visited[consumer] = true;
+                    pending.push(consumer);
+                }
+            }
+        }
+        components.push(members);
+    }
+    components.reverse();
+    components
 }
 
 fn evaluation_order(
