@@ -176,7 +176,7 @@ export function Schematic({
     {aimedWires.map((d, index) => <path key={index} d={d} data-aimed={joined ? "joined" : "current"}
       stroke={aimInk} strokeWidth={8} strokeOpacity={0.45} fill="none" strokeLinecap="round" pointerEvents="none" />)}
 
-    {marked.filter(symbol => recordingMarks.get(symbol.id).highlighted).map(symbol =>
+    {layout.symbols.filter(symbol => recordingHover === symbol.id || recordingMarks.get(symbol.id)?.highlighted).map(symbol =>
       <rect key={symbol.id} data-recording-highlight={symbol.id} {...boxProps(symbol.bounds, 5)}
         rx={6} fill={ACCENT} fillOpacity={0.12} stroke={ACCENT} strokeOpacity={0.5} pointerEvents="none" />)}
     <g stroke={INK} strokeWidth={LINE} strokeLinecap="square" strokeLinejoin="miter" fill="none" pointerEvents="none">

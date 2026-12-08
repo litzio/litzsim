@@ -10,8 +10,6 @@ import {
 import { SourcePreview, useEditPreview } from "./source-preview.jsx";
 import { TransferFunctionPanel } from "./transfer-function-panel.jsx";
 import { COEFFICIENT_KEYS } from "./transfer-function.js";
-import { VariableForm } from "./variable-table.jsx";
-import { RecordedSignals } from "./measurement-view.jsx";
 
 export const propertyStyles = {
   group: { display: "flex", flexDirection: "column", gap: "var(--space-1)" },
@@ -28,6 +26,8 @@ const styles = {
 
 const ICONS = {
   library: "M4 5h16v14H4zM9 5v14",
+  measurements: "M3 12h4l3-7 4 14 3-7h4",
+  variables: "M3 5h18v14H3zM3 10h18M3 15h18M10 5v14",
   sources: "M12 5a7 7 0 1 0 0 14a7 7 0 1 0 0-14M12 8v4M10 10h4M10 15h4",
   passive: "M2 12h4l2-4 3 8 3-8 3 8 2-4h3",
   switches: "M3 12h6M15 12h6M9 7v10l6-5zM15 7v10",
@@ -241,30 +241,15 @@ function ArrayField({ ui, id, name, value, disabled, commit }) {
   </label>;
 }
 
-export function Properties({ ui, sheet, selectedId, busy, selectPart, jumpToPart, edit, rename, editLabelText, editSumParameter, editArrayParameter, editDraft, adapter, onHide, recordingProps }) {
-  const [tab, setTab] = React.useState("properties");
+export function Properties({ ui, sheet, selectedId, selectionSummary, busy, selectPart, edit, rename, editLabelText, editSumParameter, editArrayParameter, editDraft, adapter, onHide }) {
   const context = { adapter, document: sheet.document, revision: sheet.revision };
-  const variables = sheet.layout.variables;
   const hideLabel = `속성 패널 숨기기 (${PANEL_SHORTCUTS.properties})`;
-  const head = title => <><div style={styles.panelHead}>
+  const head = title => <div style={styles.panelHead}>
     <h3 style={{ margin: 0, minWidth: 0, overflowWrap: "anywhere" }}>{title}</h3>
     <button type="button" style={styles.iconButton} aria-label={hideLabel} title={hideLabel} data-properties-hide=""
       onClick={onHide}><Icon name="hide" size={16} /></button>
-  </div>
-    <div role="group" aria-label="속성 보기" style={styles.fact}>
-      <ui.Button size="sm" aria-pressed={tab === "properties"} onClick={() => setTab("properties")}>속성</ui.Button>
-      <ui.Button size="sm" aria-pressed={tab === "variables"} onClick={() => setTab("variables")}>변수 관리</ui.Button>
-    </div>
-  </>;
-  if (tab === "variables") {
-    const goToUse = id => { jumpToPart(id); setTab("properties"); };
-    const props = { ui, context, busy, variables, commit: editDraft, selectPart: goToUse };
-    return <>
-      {head("회로 변수")}
-      {Object.entries(variables).map(([name, variable]) => <VariableForm key={name} {...props} name={name} variable={variable} />)}
-      <VariableForm key="new-variable" {...props} />
-    </>;
-  }
+  </div>;
+  if (selectionSummary) return <>{head(selectionSummary.title)}<span>{selectionSummary.detail}</span></>;
   const part = selectedId && sheet.document.parts[selectedId];
   const pins = Object.entries(sheet.layout.pins);
   if (!part) {
@@ -272,12 +257,11 @@ export function Properties({ ui, sheet, selectedId, busy, selectPart, jumpToPart
     const unpairedLabels = sheet.layout.labelWarnings ?? [];
     const { simulation } = sheet.document;
     return <>
-      {head("회로")}
+      {head("회로 설정")}
       <div style={styles.group}>
         <div style={styles.fact}><span>소자</span><span>{Object.keys(sheet.document.parts).length}</span></div>
         <div style={styles.fact}><span>네트</span><span>{Object.keys(sheet.document.nets).length}</span></div>
       </div>
-      <RecordedSignals ui={ui} busy={busy} jumpToPart={jumpToPart} {...recordingProps} />
       <div style={styles.group}>
         <h4 style={{ margin: 0 }}>해석 설정</h4>
         {SIMULATION.map(([name, text, unit, placeholder]) => <NumberField key={name} ui={ui} owner="simulation"
@@ -309,8 +293,6 @@ export function Properties({ ui, sheet, selectedId, busy, selectPart, jumpToPart
           </li>)}
         </ul>
       </div>}
-      <p style={{ margin: 0, fontSize: "var(--font-size-sm)", color: "var(--id-color-text-muted)" }}>
-        소자를 누르면 이름·값·단자 연결을 볼 수 있습니다.</p>
     </>;
   }
   const own = pins.filter(([, pin]) => pin.partId === selectedId);

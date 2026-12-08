@@ -3,13 +3,15 @@ import { CATEGORIES, PARTS, ROTATE_SHORTCUT, formatSI, libraryCategories, partLa
 import { Schematic, sheetView, contentBounds } from "./schematic.jsx";
 import { PartTile } from "./part-tile.jsx";
 import {
-  DEFAULT_VIEW, EMPTY_SELECTION, PANEL_SHORTCUTS, ambiguousText, checkConnection, circuitSignal, clipboardShortcut, connectOp, deleteSelection, diskChange, editorNotices, errorNotice,
+  DEFAULT_VIEW, EMPTY_SELECTION, LEFT_VIEWS, PANEL_SHORTCUTS, ambiguousText, checkConnection, circuitSignal, clipboardShortcut, connectOp, deleteSelection, diskChange, editorNotices, errorNotice,
   NAME_VIEW_SHORTCUT, RECORDING_VIEW_SHORTCUT, recordedParts,
   failureText, fileName, fileOpenRequest, integrationStepText, isDiskDirty, libraryGroups, nearestPair, ownsEditingKeys,
   panelShortcut, pasteClipboard, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runSignal, sameFile, selectInBox, selectedSegmentIndex,
-  selectionBox, startNotice, sumParameterOps, toggleAllGroups, toggleGroup, undoRenamed, viewSession, wireHint, wireSelectionAt, wireSource, wireTarget,
+  selectionBox, startNotice, sumParameterOps, toggleAllGroups, toggleGroup, toggleLeftView, undoRenamed, viewSession, wireHint, wireSelectionAt, wireSource, wireTarget,
 } from "./rules.js";
 import { Icon, Properties, propertyStyles } from "./properties.jsx";
+import { MeasurementView } from "./measurement-view.jsx";
+import { VariableTable } from "./variable-table.jsx";
 
 // The editor owns only screen state: selection, drag previews, hover, the
 // folded library groups, the hidden panels and the undo snapshots it hands back to the core. Every
@@ -32,7 +34,7 @@ const styles = {
   // Beside the waveform screen the editor can be narrower than its panels: the drawing keeps
   // a usable width and the frame scrolls sideways instead of squeezing it to nothing.
   frame: { display: "flex", flex: 1, minHeight: 0, border, borderRadius: "var(--id-radius-md)", overflowX: "auto", overflowY: "hidden", background: "var(--id-color-surface)" },
-  rail: { width: "var(--layout-activity-bar-width-icons)", flex: "none", display: "flex", flexDirection: "column", alignItems: "center", gap: "var(--space-1)", padding: "var(--space-2) 0", borderRight: border, background: "var(--id-color-surface-subtle)" },
+  rail: { width: "var(--layout-activity-bar-width)", flex: "none", display: "flex", flexDirection: "column", alignItems: "center", gap: "var(--space-1)", padding: "var(--space-2) var(--space-1)", borderRight: border, background: "var(--id-color-surface-subtle)" },
   library: { width: "var(--layout-sidebar-width-narrow)", flex: "none", overflow: "auto", borderRight: border, padding: "var(--space-3)", display: "flex", flexDirection: "column", gap: "var(--space-2)" },
   canvas: { flex: 1, minWidth: 0, overflow: "auto", background: "var(--id-color-canvas)", outline: "none" },
   panel: { width: "var(--layout-sidebar-width)", flex: "none", overflow: "auto", borderLeft: border, padding: "var(--space-3)", display: "flex", flexDirection: "column", gap: "var(--space-4)" },
@@ -44,7 +46,6 @@ const styles = {
   reveal: { position: "absolute", top: "var(--space-3)", right: floatingRight, zIndex: 2, display: "flex", alignItems: "center", gap: "var(--space-1)", height: "var(--size-control)", padding: "0 var(--space-2)", border, borderRadius: "var(--id-radius-md)", background: "var(--id-color-surface)", boxShadow: "var(--shadow-overlay)", color: "var(--id-color-text)", font: "inherit", fontSize: "var(--font-size-sm)", cursor: "pointer" },
   libraryGrid: { display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "var(--space-1)" },
   libraryTile: { cursor: "grab", touchAction: "none" },
-  railButton: { width: "var(--size-control)", height: "var(--size-control)", display: "grid", placeItems: "center", border: "none", borderRadius: "var(--id-radius-sm)", background: "transparent", color: "var(--id-color-text-muted)", cursor: "pointer" },
   hint: { position: "absolute", zIndex: 1 },
   inlineLabel: {
     position: "absolute", zIndex: 2, display: "grid", gap: "var(--space-1)",
@@ -173,7 +174,9 @@ export function Editor({ ui, adapter, fileOpen }) {
   const [suggestion, setSuggestion] = useState(null);
   // Folded groups and hidden panels: screen state remembered in the Host's plugin storage.
   const [panels, setPanels] = useState(DEFAULT_VIEW);
-  const { libraryOpen, propertiesOpen, collapsedGroups } = panels;
+  const { leftView, propertiesOpen, collapsedGroups } = panels;
+  const [variablesWide, setVariablesWide] = useState(true);
+  const variablesCoverCanvas = leftView === "variables" && variablesWide;
   const viewState = useRef(null);
   viewState.current ??= viewSession(adapter.storage);
   const [previews, setPreviews] = useState({});
@@ -245,7 +248,11 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   function togglePanel(name) {
-    const panel = screenRoot.current?.querySelector(name === "library" ? "[data-panel='library']" : "[data-panel='properties']");
+    if (name === "library") {
+      toggleView("library");
+      return;
+    }
+    const panel = screenRoot.current?.querySelector("[data-panel='properties']");
     // A field of the panel being hidden applies its draft (blur) before it goes away.
     if (panel?.contains(document.activeElement)) {
       document.activeElement.blur();
@@ -254,10 +261,31 @@ export function Editor({ ui, adapter, fileOpen }) {
     updatePanels(view => ({ [`${name}Open`]: !view[`${name}Open`] }));
   }
 
+  function toggleView(id) {
+    const focused = document.activeElement;
+    if (focused?.closest("[data-left-view]")) focused.blur();
+    updatePanels(view => ({ leftView: toggleLeftView(view.leftView, id) }));
+    setQuickInsert(null);
+    clearWire();
+  }
+
   function showGroup(id) {
     setQuery("");
-    updatePanels(view => ({ libraryOpen: true, collapsedGroups: view.collapsedGroups.filter(other => other !== id) }));
-    requestAnimationFrame(() => groups.current[id]?.scrollIntoView({ block: "start" }));
+    updatePanels(view => ({ collapsedGroups: view.collapsedGroups.filter(other => other !== id) }));
+    requestAnimationFrame(() => groups.current[id]?.scrollIntoView({ block: "start", inline: "nearest" }));
+  }
+
+  function jumpToPart(id) {
+    const symbol = sheet.layout.symbols.find(item => item.id === id);
+    if (!symbol) return;
+    setSelected({ ...EMPTY_SELECTION, parts: [id] });
+    if (variablesCoverCanvas) updatePanels(() => ({ leftView: null }));
+    requestAnimationFrame(() => {
+      const pane = scrollRef.current;
+      if (!pane?.clientWidth) return;
+      pane.focus({ preventScroll: true });
+      zoomTo(zoom, symbol.center, [pane.clientWidth / 2, pane.clientHeight / 2]);
+    });
   }
 
   function setError(message) {
@@ -345,6 +373,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     const stage = stageRef.current;
     if (!pane || !stage) return undefined;
     const observer = new ResizeObserver(() => {
+      if (!pane.clientWidth) return;
       const { clientWidth, clientHeight, offsetWidth, offsetHeight } = pane;
       stage.style.setProperty("--litzsim-scrollbar-width", `${offsetWidth - clientWidth}px`);
       stage.style.setProperty("--litzsim-scrollbar-height", `${offsetHeight - clientHeight}px`);
@@ -366,7 +395,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   useLayoutEffect(() => {
     const pane = scrollRef.current;
     const current = geometry.current;
-    if (!pane || !current || !canvasSize[0]) return;
+    if (!pane?.clientWidth || !current || !canvasSize[0]) return;
     if (fitPending.current) {
       fitPending.current = false;
       fitAll();
@@ -1280,7 +1309,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   function onPaste(event) {
-    if (!sheet || ownsEditingKeys(event.target)) return;
+    if (!sheet || variablesCoverCanvas || ownsEditingKeys(event.target)) return;
     const systemText = event.clipboardData?.getData("text/plain");
     const { pending, local } = circuitClipboard.current;
     if (!systemText && !pending && !local) return;
@@ -1303,6 +1332,9 @@ export function Editor({ ui, adapter, fileOpen }) {
       return;
     }
     if (!sheet || ownsEditingKeys(event.target)) return;
+    if (event.key === " " && event.target.closest("button")) return;
+    if ((variablesCoverCanvas || event.target.closest("[data-editor-rail], [data-left-view='variables'], [data-left-view='measurements']"))
+      && (!(event.ctrlKey || event.metaKey) || !["s", "z", "y"].includes(event.key.toLowerCase()))) return;
     const clipboard = clipboardShortcut(event);
     if (clipboard === "copy" && selected.parts.length) {
       event.preventDefault();
@@ -1437,7 +1469,6 @@ export function Editor({ ui, adapter, fileOpen }) {
     </div>;
   }
 
-  const libraryLabel = `부품 라이브러리 ${libraryOpen ? "접기" : "펼치기"} (${PANEL_SHORTCUTS.library})`;
   const revealLabel = `속성 패널 표시 (${PANEL_SHORTCUTS.properties})`;
   const quickParts = quickInsert ? libraryCategories(sheet.layout, quickInsert.query).flatMap(group => group.parts) : [];
   const quickWidth = Math.min(256, canvasSize[0]);
@@ -1497,15 +1528,19 @@ export function Editor({ ui, adapter, fileOpen }) {
     <section ref={screenRoot} aria-label="LitzSim 회로 편집기" style={styles.body}
         onKeyDown={onKeyDown} onKeyUp={onKeyUp} onPaste={onPaste}>
         <div style={styles.frame}>
-          <nav aria-label="부품 분류" style={styles.rail}>
-            <button type="button" style={styles.railButton} aria-pressed={libraryOpen} aria-label={libraryLabel}
-              title={libraryLabel} onClick={() => togglePanel("library")}>
-              <Icon name="library" />
-            </button>
-            {CATEGORIES.map(group => <button key={group.id} type="button" style={styles.railButton} aria-label={group.label} title={group.label}
-              onClick={() => showGroup(group.id)}><Icon name={group.id} /></button>)}
+          <nav aria-label="편집기 보기" style={styles.rail} data-editor-rail="">
+            {Object.entries(LEFT_VIEWS).map(([id, label]) => <ui.Button key={id} type="button" variant="ghost"
+              className="activity-bar-item" aria-label={label} aria-pressed={leftView === id}
+              data-selected={leftView === id || undefined} title={id === "library" ? label + " (" + PANEL_SHORTCUTS.library + ")" : label}
+              style={leftView === id ? { background: "var(--id-color-surface-selected)", color: "var(--id-color-text-selected)" } : undefined}
+              onClick={() => toggleView(id)}>
+              <span className="activity-bar-icon"><Icon name={id} /></span>
+              <span className="activity-bar-label">{label}</span>
+            </ui.Button>)}
           </nav>
-          {libraryOpen && <aside aria-label="부품 라이브러리" data-panel="library" style={styles.library}>
+          {leftView === "library" && <aside aria-label="부품 라이브러리" data-left-view="library" data-panel="library"
+            style={{ ...styles.library, overflow: "hidden" }}>
+            <h3 style={{ margin: 0 }}>부품</h3>
             <div style={styles.libraryHead}>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <ui.Input value={query} placeholder="부품 검색" aria-label="부품 검색" onChange={event => setQuery(event.target.value)} />
@@ -1517,10 +1552,29 @@ export function Editor({ ui, adapter, fileOpen }) {
                 <Icon name={allFolded ? "unfoldAll" : "foldAll"} size={16} />
               </button>
             </div>
-            {categories.map(group => renderLibraryGroup(group))}
-            {!categories.length && <span style={{ fontSize: "var(--font-size-sm)", color: "var(--id-color-text-muted)" }}>맞는 부품이 없습니다.</span>}
+            <nav aria-label="부품 분류 바로가기" style={{ display: "flex", flexWrap: "wrap", gap: "var(--space-1)" }}>
+              {CATEGORIES.map(group => <ui.Button key={group.id} type="button" size="sm" variant="ghost"
+                style={{ paddingInline: "var(--space-1)" }} aria-label={group.label + " 분류로 이동"} title={group.label}
+                onClick={() => showGroup(group.id)}><Icon name={group.id} /></ui.Button>)}
+            </nav>
+            <div style={{ ...styles.group, overflow: "auto", minHeight: 0 }}>
+              {categories.map(group => renderLibraryGroup(group))}
+              {!categories.length && <span style={{ fontSize: "var(--font-size-sm)", color: "var(--id-color-text-muted)" }}>맞는 부품이 없습니다.</span>}
+            </div>
           </aside>}
-          <div ref={stageRef} style={styles.stage}>
+          {leftView === "measurements" && <aside aria-label="측정 신호" data-left-view="measurements"
+            style={{ ...styles.library, width: "var(--layout-sidebar-width)" }}>
+            <MeasurementView key={file} ui={ui} sheet={sheet} recordings={recordings} busy={busy}
+              jumpToPart={jumpToPart} edit={edit} setHover={setRecordingHover} />
+          </aside>}
+          {leftView === "variables" && <section aria-label="변수" data-left-view="variables" style={{ ...styles.library,
+            width: variablesWide ? undefined : "calc(2 * var(--layout-sidebar-width))",
+            minWidth: variablesWide ? "calc(2 * var(--layout-sidebar-width))" : undefined,
+            flex: variablesWide ? 1 : "none", borderRight: variablesWide ? "none" : styles.library.borderRight }}>
+            <VariableTable key={file} ui={ui} sheet={sheet} adapter={adapter} wide={variablesWide}
+              togglePlacement={() => setVariablesWide(wide => !wide)} busy={busy} commit={editDraft} jumpToPart={jumpToPart} />
+          </section>}
+          <div ref={stageRef} style={variablesCoverCanvas ? { display: "none" } : styles.stage}>
           <ui.ContextMenu actions={menu} trigger={
             <div ref={scrollRef} tabIndex={0} role="application" aria-label="회로도 편집 영역"
               style={{ ...styles.canvas, cursor: panning ? "grab" : undefined }}
@@ -1575,30 +1629,19 @@ export function Editor({ ui, adapter, fileOpen }) {
           </div>
           {propertiesOpen && <aside aria-label="속성" data-panel="properties" style={styles.panel}>
             <Properties key={file} ui={ui} sheet={sheet} selectedId={selectedId} busy={busy} edit={edit} rename={rename}
-              recordingProps={{
-                recordings, setHover: setRecordingHover,
-                stopRecording: (id, quantity) => {
-                  setRecordingHover(null);
-                  scrollRef.current.focus({ preventScroll: true });
-                  edit([{ op: "setRecording", id, quantity, enabled: false }]);
-                },
-              }}
+              selectionSummary={selectedCount && !selectedId ? {
+                title: wire ? "도선" : "여러 항목 선택",
+                detail: wire ? wire.terminals.join(" – ")
+                  : ["소자 " + selected.parts.length, "도선 " + selected.wires.length].join(" · "),
+              } : null}
               onHide={() => togglePanel("properties")}
               selectPart={id => setSelected({ ...EMPTY_SELECTION, parts: [id] })}
-              jumpToPart={(id, { focusCanvas = false } = {}) => {
-                const symbol = sheet.layout.symbols.find(item => item.id === id);
-                if (!symbol) return;
-                const pane = scrollRef.current;
-                setSelected({ ...EMPTY_SELECTION, parts: [id] });
-                if (focusCanvas) pane.focus({ preventScroll: true });
-                zoomTo(zoom, symbol.center, [pane.clientWidth / 2, pane.clientHeight / 2]);
-              }}
               editSumParameter={editSumParameter} editArrayParameter={editArrayParameter} editDraft={editDraft}
               editLabelText={editLabelText} adapter={adapter} />
           </aside>}
         </div>
         <footer style={styles.status} aria-live="polite">
-          <span data-hint="">{hint}</span>
+          <span data-hint="">{variablesCoverCanvas ? "변수 표 · Enter 적용 · Esc 취소" : hint}</span>
           {appliedStep && <span style={{ overflowWrap: "anywhere" }}>{appliedStep}</span>}
           <span style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
             {issues && <span style={{ color: "var(--id-color-warning)" }}>{issues}</span>}

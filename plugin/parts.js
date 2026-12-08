@@ -240,11 +240,14 @@ export const CHOICES = {
 const PREFIXES = [[1e9, "G"], [1e6, "M"], [1e3, "k"], [1, ""], [1e-3, "m"], [1e-6, "µ"], [1e-9, "n"], [1e-12, "p"]];
 const SCALE = { G: 1e9, M: 1e6, k: 1e3, "": 1, m: 1e-3, u: 1e-6, "µ": 1e-6, n: 1e-9, p: 1e-12 };
 
-export function formatSI(value) {
-  if (!Number.isFinite(value) || value === 0) return String(value);
+export function formatSI(value, { digits = 6, unit = "", space = false } = {}) {
+  if (!Number.isFinite(value)) return String(value);
   const magnitude = Math.abs(value);
-  const [scale, prefix] = PREFIXES.find(([scale]) => magnitude >= scale * (1 - 1e-9)) ?? PREFIXES.at(-1);
-  return `${Number((value / scale).toPrecision(6))}${prefix}`;
+  const [scale, prefix] = magnitude === 0 ? [1, ""]
+    : PREFIXES.find(([scale]) => magnitude >= scale * (1 - 1e-9)) ?? PREFIXES.at(-1);
+  const suffix = prefix + unit;
+  const number = Number((value / scale).toPrecision(digits));
+  return suffix && (space || unit) ? `${number} ${suffix}` : `${number}${suffix}`;
 }
 
 /** Plain numbers or an SI prefix such as 4.7k, 10u or 2.2µ. */

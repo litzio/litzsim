@@ -1,79 +1,165 @@
 import React from "react";
-import { formatSI, scalarInput } from "./parts.js";
-import { expressionProblem } from "./rules.js";
+import { PARAMETERS, formatSI } from "./parts.js";
+import { expressionProblem, variableEdit } from "./rules.js";
 import { useEditPreview } from "./source-preview.jsx";
 
-const styles = {
-  group: { display: "flex", flexDirection: "column", gap: "var(--space-1)" },
-  field: { display: "flex", flexDirection: "column", gap: "var(--space-1)", fontSize: "var(--font-size-sm)" },
-  fact: { display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "var(--space-2)", fontSize: "var(--font-size-sm)" },
-};
+const muted = { fontSize: "var(--font-size-xs)", color: "var(--id-color-text-muted)" };
+const errorStyle = { ...muted, color: "var(--id-color-danger)" };
+const border = "var(--border-width) solid var(--id-color-border)";
+const field = { display: "grid", gap: "var(--space-1)", minWidth: 0 };
+const cell = { padding: "var(--space-2)", borderBottom: border, verticalAlign: "top", overflowWrap: "anywhere" };
+const numberCell = { ...cell, textAlign: "end", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" };
+const actionCell = { ...cell, textAlign: "end", paddingInline: "var(--space-1)" };
 
-const formulaMuted = { color: "var(--id-color-text-muted)", fontSize: "var(--font-size-xs)", overflowWrap: "anywhere" };
-
-function FormulaProblem({ message }) {
-  return <span role="alert" style={{ ...formulaMuted, color: "var(--id-color-danger)" }}>{message}</span>;
-}
-
-function VariableUses({ ui, paths, selectPart }) {
-  if (!paths.length) return <span style={formulaMuted}>사용처 없음</span>;
-  return <ul aria-label="직접 사용처" style={{ ...formulaMuted, margin: 0, paddingInlineStart: "1.25em" }}>
+function VariableUses({ ui, paths, jumpToPart }) {
+  if (!paths.length) return <span style={muted}>—</span>;
+  const decode = text => text.replaceAll("~1", "/").replaceAll("~0", "~");
+  return <ul aria-label="직접 사용처" style={{ margin: 0, padding: 0, listStyle: "none" }}>
     {paths.map(path => {
-      const [, section, target] = path.split("/");
-      const id = target?.replaceAll("~1", "/").replaceAll("~0", "~");
-      return <li key={path}>{section === "parts" ? <ui.Button type="button" size="sm" variant="ghost"
-        style={{ maxWidth: "100%", whiteSpace: "normal", textAlign: "start", overflowWrap: "anywhere", height: "auto" }}
-        onClick={() => selectPart(id)}>{path}</ui.Button> : path}</li>;
+      const [, section, target, , key] = path.split("/").map(decode);
+      const label = key ? [target, PARAMETERS[key]?.[0] ?? key].join(" · ") : target;
+      return <li key={path} title={path}>{section === "parts" ? <ui.Button type="button" size="sm" variant="ghost"
+        style={{ paddingInline: 0, maxWidth: "100%", whiteSpace: "normal", textAlign: "start", height: "auto",
+          minHeight: "var(--size-control-compact)", wordBreak: "keep-all", overflowWrap: "anywhere" }}
+        onClick={() => jumpToPart(target)}>{label}</ui.Button>
+        : <span style={muted}>{section === "variables" ? target : path}</span>}</li>;
     })}
   </ul>;
 }
 
-export function VariableForm({ ui, context, busy, variable, name, variables, commit, selectPart }) {
-  const adding = !variable;
+function VariableRow({ ui, context, variables, name, busy, commit, jumpToPart, addNameInput }) {
+  const adding = name === undefined;
+  const variable = adding ? undefined : variables[name];
   const source = adding ? "" : String(variable.source);
   const [newName, setNewName] = React.useState("");
   const [draft, setDraft] = React.useState(source);
+  const [attempted, setAttempted] = React.useState(false);
   const [failure, setFailure] = React.useState(null);
-  React.useLayoutEffect(() => { setDraft(source); setFailure(null); }, [source, variable?.source]);
-  const target = name ?? newName.trim();
-  const duplicate = adding && Object.hasOwn(variables, target);
-  const changed = adding || draft !== source;
-  const ops = changed && target && draft.trim() && !duplicate
-    ? [{ op: "setVariable", name: target, value: scalarInput(draft) }] : null;
-  const preview = useEditPreview(context, ops);
-  const problem = failure ?? preview?.error;
-  const value = preview?.response?.variables[target]?.value ?? variable?.value;
-  async function apply(operations) {
-    const result = await commit(operations);
-    setFailure(result?.problem ?? null);
-    if (result && !result.problem && adding) {
-      setNewName("");
-      setDraft("");
+  const valueInput = React.useRef(null);
+  const pending = React.useRef(false);
+  const nameErrorId = React.useId();
+  const valueErrorId = React.useId();
+  const deleteErrorId = React.useId();
+  React.useLayoutEffect(() => { setDraft(source); setFailure(null); setAttempted(false); }, [source]);
+
+  const changed = draft !== source;
+  const intent = variableEdit(variables, name, newName, draft);
+  const preview = useEditPreview(context, intent.op ? [intent.op] : null);
+  const problem = failure?.action === "edit" ? failure.problem : preview?.error;
+  const nameRefused = adding && problem?.message === "Invalid or reserved variable name";
+  const nameError = nameRefused ? expressionProblem(problem) : (newName.trim() || attempted) && intent.nameError;
+  const valueError = problem && !nameRefused ? expressionProblem(problem) : attempted && intent.valueError;
+  const deleteError = failure?.action === "delete" ? expressionProblem(failure.problem) : "";
+  const evaluated = preview?.response?.variables[intent.op?.name]?.value ?? (!changed ? variable?.value : undefined);
+
+  function resetError() {
+    setFailure(null);
+    setAttempted(false);
+  }
+
+  async function apply(op, action) {
+    if (busy || pending.current) return;
+    pending.current = true;
+    try {
+      const result = await commit([op]);
+      if (result?.problem) {
+        setFailure({ problem: result.problem, action });
+      } else if (result && action === "edit") {
+        setDraft(adding ? "" : String(op.value));
+        resetError();
+        if (adding) {
+          setNewName("");
+          addNameInput.current?.focus();
+        }
+      }
+    } finally {
+      pending.current = false;
     }
   }
-  return <form style={styles.group} aria-label={name ?? "변수 추가"} onSubmit={event => {
-    event.preventDefault();
-    if (!busy && ops) apply(ops);
-  }}>
-    {adding ? <label style={styles.field}>
-      <span>변수 이름</span>
-      <ui.Input value={newName} disabled={busy} data-circuit-draft={!!newName || undefined}
-        onChange={event => { setNewName(event.target.value); setFailure(null); }} />
-    </label> : <strong style={{ overflowWrap: "anywhere" }}>{name}</strong>}
-    <label style={styles.field}>
-      <span>수식 또는 값</span>
-      <ui.Input value={draft} disabled={busy} data-circuit-draft={draft !== source || undefined} aria-invalid={!!problem}
-        onChange={event => { setDraft(event.target.value); setFailure(null); }} />
-    </label>
-    {Number.isFinite(value) && <span style={formulaMuted}>
-      {preview?.response || !changed ? "계산 결과" : "현재 계산 결과"} {formatSI(value)}</span>}
-    {duplicate && <FormulaProblem message="이미 정의된 변수 이름입니다." />}
-    {problem && <FormulaProblem message={expressionProblem(problem)} />}
-    {!adding && <VariableUses ui={ui} paths={problem?.uses ?? variable.uses} selectPart={selectPart} />}
-    <div style={styles.fact}>
-      <ui.Button type="submit" size="sm" disabled={busy || !ops}>{adding ? "변수 추가" : "변경 적용"}</ui.Button>
-      {!adding && <ui.Button type="button" size="sm" variant="ghost" disabled={busy}
-        onClick={() => apply([{ op: "removeVariable", name }])}>삭제</ui.Button>}
+
+  function commitValue() {
+    if (!changed && !adding) return;
+    setAttempted(true);
+    if (intent.op) apply(intent.op, "edit");
+    else if (adding && intent.nameError) addNameInput.current?.focus();
+  }
+
+  return <tr>
+    <td style={cell}>
+      <div style={field}>
+        {adding ? <ui.Input ref={addNameInput} aria-label="새 변수 이름" placeholder="새 변수 이름"
+          aria-invalid={!!nameError} aria-describedby={nameError ? nameErrorId : undefined}
+          value={newName} readOnly={busy} spellCheck={false} autoComplete="off"
+          data-circuit-draft={!!newName || undefined}
+          onChange={event => { setNewName(event.target.value); resetError(); }}
+          onKeyDown={event => {
+            if (event.nativeEvent.isComposing) return;
+            if (event.key === "Enter") { event.preventDefault(); valueInput.current?.focus(); }
+            if (event.key === "Escape") { setNewName(""); setDraft(""); resetError(); }
+          }} /> : <code>{name}</code>}
+        {nameError && <span role="alert" id={nameErrorId} style={errorStyle}>{nameError}</span>}
+      </div>
+    </td>
+    <td style={cell}>
+      <div style={field}>
+        <ui.Input ref={valueInput} aria-label={adding ? "새 변수 수식 또는 값" : name + " 수식 또는 값"}
+          placeholder={adding ? "수식/값" : undefined} title="Enter로 적용, Esc로 취소" aria-invalid={!!valueError}
+          aria-describedby={valueError ? valueErrorId : undefined} value={draft}
+          readOnly={busy} spellCheck={false} autoComplete="off" data-circuit-draft={changed || undefined}
+          onChange={event => { setDraft(event.target.value); resetError(); }}
+          onBlur={adding ? undefined : commitValue}
+          onKeyDown={event => {
+            if (event.nativeEvent.isComposing) return;
+            if (event.key === "Enter") { event.preventDefault(); commitValue(); }
+            if (event.key === "Escape") { setDraft(source); resetError(); }
+          }} />
+        {valueError && <span role="alert" id={valueErrorId} style={errorStyle}>{valueError}</span>}
+      </div>
+    </td>
+    <td style={numberCell}>{Number.isFinite(evaluated) ? formatSI(evaluated, { space: true }) : "—"}</td>
+    <td style={cell}>{!adding && <>
+      <VariableUses ui={ui} paths={failure?.problem?.uses ?? variable.uses} jumpToPart={jumpToPart} />
+      {deleteError && <span role="alert" id={deleteErrorId} style={errorStyle}>{deleteError}</span>}
+    </>}</td>
+    <td style={actionCell}>{!adding && <ui.Button type="button" size="icon" variant="ghost"
+      title="변수 삭제" aria-label={name + " 삭제"} aria-describedby={deleteError ? deleteErrorId : undefined} disabled={busy}
+      onClick={() => apply({ op: "removeVariable", name }, "delete")}>×</ui.Button>}</td>
+  </tr>;
+}
+
+export function VariableTable({ ui, sheet, adapter, wide, togglePlacement, busy, commit, jumpToPart }) {
+  const variables = sheet.layout.variables;
+  const context = { adapter, document: sheet.document, revision: sheet.revision };
+  const rowProps = { ui, context, variables, busy, commit, jumpToPart };
+  const addNameInput = React.useRef(null);
+  React.useLayoutEffect(() => { addNameInput.current?.focus(); }, []);
+  const nameWidth = "calc(var(--layout-document-settings-label-width-narrow) - var(--space-4))";
+  return <>
+    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "var(--space-2)" }}>
+      <h3 style={{ margin: 0 }}>변수</h3>
+      <ui.Button type="button" size="sm" variant="ghost" onClick={togglePlacement}>{wide ? "왼쪽에 보기" : "넓게 보기"}</ui.Button>
     </div>
-  </form>;
+    <table aria-label="회로 변수" style={{ width: "100%", borderCollapse: "collapse", tableLayout: "fixed" }}>
+      <colgroup>
+        <col style={{ width: nameWidth }} />
+        <col />
+        <col style={{ width: "var(--layout-document-settings-label-width-narrow)" }} />
+        <col />
+        <col style={{ width: "calc(var(--size-control) + 2 * var(--space-1))" }} />
+      </colgroup>
+      <thead style={{ background: "var(--id-color-surface-subtle)" }}>
+        <tr>
+          <th scope="col" style={{ ...cell, textAlign: "start" }}>이름</th>
+          <th scope="col" style={{ ...cell, textAlign: "start" }}>수식/값</th>
+          <th scope="col" style={numberCell}>계산 결과 (SI)</th>
+          <th scope="col" style={{ ...cell, textAlign: "start" }}>사용처</th>
+          <th scope="col" aria-label="행 작업" style={actionCell} />
+        </tr>
+      </thead>
+      <tbody>
+        {Object.keys(variables).map(name => <VariableRow key={name} name={name} {...rowProps} />)}
+        <VariableRow key="add-variable" {...rowProps} addNameInput={addNameInput} />
+      </tbody>
+    </table>
+  </>;
 }

@@ -9,13 +9,13 @@ import {
   TRACE_COLORS, addPlotSignal, applyToAll, autoRange, axisUnits, defaultRun, formatValue, keepSignals, keepView, niceStep, panRange, readTimeAxis, ticks, toggleSignalAxis,
   plotRanges, plotSignalLabel, renamePlotSignal, resetPlotRanges, searchPlotChannels, showsTimeAxis, tickLabels, timeAxisProblem, zoomAxis, zoomRange,
 } from "./plot.js";
-import { CATEGORIES, CHOICES, DUTY_UPDATE_LABELS, PARAMETERS, PARTS, RECORDING_LABELS, ROTATE_SHORTCUT, libraryCategories, partLabel, shortcutOf } from "./parts.js";
+import { CATEGORIES, CHOICES, DUTY_UPDATE_LABELS, PARAMETERS, PARTS, RECORDING_LABELS, ROTATE_SHORTCUT, formatSI, libraryCategories, partLabel, shortcutOf } from "./parts.js";
 import {
   arrayText, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming, deleteSelection, diskChange, editorNotices, errorNotice, failureText,
   inheritedClockText, initialClock, integrationStepText, isDirty, isDiskDirty, nearestPair, pasteClipboard, renameOps,
   recordedParts, renameProblem, renamedIds, runBlockReason, samplingPositions, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice,
   sumParameterOps, undoRenamed, wireStyle, SNAP_DISTANCE, ambiguousText, checkConnection, connectOp, wireHint, wirePath, wireSelectionAt, wireShape, wireSource, wireTarget,
-  DEFAULT_VIEW, PANEL_SHORTCUTS, VIEW_KEY, libraryGroups, panelShortcut, toggleAllGroups, toggleGroup, viewSession, viewSettings, viewStore,
+  DEFAULT_VIEW, PANEL_SHORTCUTS, VIEW_KEY, libraryGroups, measurementRows, panelShortcut, toggleAllGroups, toggleGroup, toggleLeftView, variableEdit, viewSession, viewSettings, viewStore,
   coreCall, waveViewSession, waveViewSettings,
 } from "./rules.js";
 import { apply, call, memoryStorage, root, send } from "./fixtures.mjs";
@@ -1655,18 +1655,21 @@ test("the remembered view falls back field by field, and a storage failure leave
   assert.deepEqual(viewSettings(undefined), DEFAULT_VIEW);
   assert.deepEqual(viewSettings("broken"), DEFAULT_VIEW);
   assert.deepEqual(viewSettings({ libraryOpen: "no", propertiesOpen: false, collapsedGroups: ["control", 7, "control", null] }),
-    { libraryOpen: true, propertiesOpen: false, collapsedGroups: ["control"] });
+    { leftView: "library", propertiesOpen: false, collapsedGroups: ["control"] });
+  assert.equal(viewSettings({ libraryOpen: false }).leftView, null);
+  assert.equal(viewSettings({ leftView: "unknown" }).leftView, "library");
+  assert.equal(viewSettings({ leftView: ["library"] }).leftView, "library");
   assert.deepEqual(viewSettings({ collapsedGroups: "control" }).collapsedGroups, []);
 
   const kept = new Map();
   const store = viewStore({ get: async key => kept.get(key), set: async (key, value) => { kept.set(key, value); } });
   assert.equal(await store.load(), null);
-  const view = { libraryOpen: false, propertiesOpen: false, collapsedGroups: ["meters"] };
+  const view = { leftView: "variables", propertiesOpen: false, collapsedGroups: ["meters"] };
   assert.equal(await store.save(view), true);
   assert.deepEqual([...kept.keys()], [VIEW_KEY]);
   assert.deepEqual(await store.load(), view);
   // The view holds only panel and folding flags: nothing of the circuit reaches storage.
-  assert.deepEqual(Object.keys(kept.get(VIEW_KEY)).sort(), ["collapsedGroups", "libraryOpen", "propertiesOpen"]);
+  assert.deepEqual(Object.keys(kept.get(VIEW_KEY)).sort(), ["collapsedGroups", "leftView", "propertiesOpen"]);
 
   // Saves are applied in the order they were made, even when an earlier write is slower.
   const writes = [];
@@ -1705,8 +1708,69 @@ test("Ctrl+[ and Ctrl+] toggle the panels and are not part or clipboard shortcut
   }
 });
 
+test("selecting another editor view replaces the previous one, and selecting it again closes it", () => {
+  const session = viewSession(memoryStorage());
+  const select = view => session.change(current => ({ leftView: toggleLeftView(current.leftView, view) }));
+  for (const view of ["measurements", "variables", "library"]) {
+    assert.equal(select(view).leftView, view);
+    assert.equal(select(view).leftView, null);
+  }
+  assert.equal(select("measurements").leftView, "measurements");
+  assert.equal(select("variables").leftView, "variables");
+  assert.equal(session.view.propertiesOpen, true);
+});
+
+test("a measurement row lists every supported quantity and stays available to re-enable the last one", async () => {
+  const baseline = await apply(await rc(), []);
+  const on = await apply(baseline, [{ op: "setRecording", id: "R1", quantity: "current", enabled: true }]);
+  const controls = (sheet, changed = []) => measurementRows(sheet, recordedParts(sheet), changed).find(row => row.id === "R1");
+  assert.deepEqual(controls(on).quantities, [
+    { key: "voltage", label: "전압", enabled: false },
+    { key: "current", label: "전류", enabled: true },
+  ]);
+  const off = await apply(on, [{ op: "setRecording", id: "R1", quantity: "current", enabled: false }]);
+  assert.equal(controls(off), undefined);
+  assert.ok(controls(off, ["R1"]).quantities.every(control => !control.enabled));
+  const undo = await call("undo", {
+    document: off.document, expectedAfter: off.revision, expectedBefore: on.revision, previous: on.document,
+  });
+  assert.deepEqual(controls(undo), controls(on));
+  const redo = await call("redo", {
+    document: undo.document, expectedBefore: on.revision, expectedAfter: off.revision, next: off.document,
+  });
+  assert.equal(controls(redo), undefined);
+});
+
+test("variable table edits preserve the source, preview SI values, and surface core refusals", async () => {
+  const original = await apply(await rc(), []);
+  const add = variableEdit(original.layout.variables, undefined, "  filter_cap  ", "220u").op;
+  const first = await apply(original, [add]);
+  assert.equal(first.layout.variables.filter_cap.source, "220u");
+  assert.equal(formatSI(first.layout.variables.filter_cap.value, { space: true }), "220 µ");
+  assert.equal(formatSI(100_000, { space: true }), "100 k");
+  assert.equal(formatSI(0, { space: true }), "0");
+  assert.equal(formatSI(-1e-9, { space: true }), "-1 n");
+  assert.equal(formatValue(2e-4, "s"), "200 µs");
+  assert.match(variableEdit(first.layout.variables, undefined, "filter_cap", "12").nameError, /이미 정의/);
+
+  const invalid = variableEdit(first.layout.variables, "filter_cap", "", "missing_cap").op;
+  const preview = await send("preview", { document: first.document, expectedRevision: first.revision, ops: [invalid] });
+  assert.equal(preview.ok, false);
+  assert.equal(preview.error.reason, "undefined");
+  const update = variableEdit(first.layout.variables, "filter_cap", "", "100u/2").op;
+  const second = await apply(first, [update]);
+  assert.equal(second.layout.variables.filter_cap.source, "100u/2");
+  assert.equal(formatSI(second.layout.variables.filter_cap.value, { space: true }), "50 µ");
+  const removed = await apply(second, [{ op: "removeVariable", name: "filter_cap" }]);
+  assert.equal(Object.hasOwn(removed.layout.variables, "filter_cap"), false);
+  const undo = await call("undo", {
+    document: removed.document, expectedAfter: removed.revision, expectedBefore: second.revision, previous: second.document,
+  });
+  assert.equal(undo.layout.variables.filter_cap.source, "100u/2");
+});
+
 test("a storage reply that arrives after the user started working does not rearrange the editor", async () => {
-  const remembered = { libraryOpen: true, propertiesOpen: false, collapsedGroups: ["meters"] };
+  const remembered = { leftView: "measurements", propertiesOpen: false, collapsedGroups: ["meters"] };
   /** Storage whose read stays pending until `reply()`, like a slow Host. */
   function slowStorage() {
     let reply;
@@ -1738,16 +1802,16 @@ test("a storage reply that arrives after the user started working does not rearr
   assert.deepEqual(session.change(view => ({ collapsedGroups: toggleGroup(view.collapsedGroups, "control") })),
     { ...DEFAULT_VIEW, collapsedGroups: ["control"] });
   await new Promise(resolve => setTimeout(resolve, 5));
-  assert.deepEqual(typing.writes, [{ libraryOpen: true, propertiesOpen: true, collapsedGroups: ["control"] }]);
+  assert.deepEqual(typing.writes, [{ leftView: "library", propertiesOpen: true, collapsedGroups: ["control"] }]);
 
   // A panel change made before the reply wins over it as well.
   const toggling = slowStorage();
   const changed = viewSession(toggling.storage);
   const dropped = changed.restore();
-  changed.change(() => ({ libraryOpen: false }));
+  changed.change(view => ({ leftView: toggleLeftView(view.leftView, "library") }));
   toggling.reply();
   assert.equal(await dropped, null);
-  assert.equal(changed.view.libraryOpen, false);
+  assert.equal(changed.view.leftView, null);
   assert.equal(changed.view.propertiesOpen, true);
 });
 

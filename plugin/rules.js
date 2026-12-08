@@ -1,4 +1,4 @@
-import { formatSI } from "./parts.js";
+import { formatSI, scalarInput } from "./parts.js";
 import { renamePlotSignal, restoreTraceColors } from "./plot.js";
 
 // Editor decisions that do not draw anything, kept free of React so `node --test plugin`
@@ -31,6 +31,28 @@ export function recordedParts({ document, layout }) {
     }
   }
   return { configurable, meters };
+}
+
+/** Include changed rows until this view closes so the last quantity can be turned back on. */
+export function measurementRows(sheet, recordings, changedIds) {
+  const visible = new Set([...recordings.configurable.map(({ id }) => id), ...changedIds]);
+  return sheet.layout.symbols.filter(({ id, recordable, alwaysRecorded }) =>
+    visible.has(id) && recordable?.length && !alwaysRecorded).map(({ id, type, recordable }) => ({
+    id, type,
+    quantities: Object.entries(RECORDING_QUANTITIES)
+      .filter(([key]) => recordable.includes(key))
+      .map(([key, { label }]) => ({ key, label, enabled: sheet.document.parts[id].record?.[key] === true })),
+  }));
+}
+
+export function variableEdit(variables, name, newName, draft) {
+  const adding = name === undefined;
+  const target = name ?? newName.trim();
+  if (adding && Object.hasOwn(variables, target)) return { nameError: "이미 정의된 변수 이름입니다." };
+  if (!target) return { nameError: draft.trim() ? "변수 이름을 입력하세요." : "" };
+  if (!adding && draft === String(variables[name].source)) return {};
+  if (!draft.trim()) return { valueError: adding && !newName ? "" : "수식 또는 값을 입력하세요." };
+  return { op: { op: "setVariable", name: target, value: scalarInput(draft) } };
 }
 
 export function ownsEditingKeys(target) {
@@ -530,17 +552,23 @@ export function editorNotices(error, run, start) {
 // Folded library groups and hidden panels are screen state. They live in the plugin's
 // Host storage (the `storage` prop of a Litzio screen), never in the circuit file.
 export const VIEW_KEY = "editorView";
-export const DEFAULT_VIEW = Object.freeze({ libraryOpen: true, propertiesOpen: true, collapsedGroups: Object.freeze([]) });
+export const LEFT_VIEWS = { library: "부품", measurements: "측정 신호", variables: "변수" };
+export const DEFAULT_VIEW = Object.freeze({ leftView: "library", propertiesOpen: true, collapsedGroups: Object.freeze([]) });
 const MAX_COLLAPSED = 64;
+
+export function toggleLeftView(current, requested) {
+  return current === requested ? null : requested;
+}
 
 /** A stored view with every missing or malformed field replaced by its default. */
 export function viewSettings(stored) {
   const value = stored && typeof stored === "object" && !Array.isArray(stored) ? stored : {};
-  const flag = name => typeof value[name] === "boolean" ? value[name] : DEFAULT_VIEW[name];
   const collapsed = Array.isArray(value.collapsedGroups) ? value.collapsedGroups.filter(id => typeof id === "string") : [];
+  const leftView = value.leftView === null || typeof value.leftView === "string" && Object.hasOwn(LEFT_VIEWS, value.leftView) ? value.leftView
+    : value.libraryOpen === false ? null : DEFAULT_VIEW.leftView;
   return {
-    libraryOpen: flag("libraryOpen"),
-    propertiesOpen: flag("propertiesOpen"),
+    leftView,
+    propertiesOpen: typeof value.propertiesOpen === "boolean" ? value.propertiesOpen : DEFAULT_VIEW.propertiesOpen,
     collapsedGroups: [...new Set(collapsed)].slice(0, MAX_COLLAPSED),
   };
 }

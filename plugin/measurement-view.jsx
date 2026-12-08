@@ -1,45 +1,44 @@
 import React from "react";
-import { RECORDING_LABELS, partLabel } from "./parts.js";
-import { RECORDING_QUANTITIES } from "./rules.js";
+import { partLabel } from "./parts.js";
+import { measurementRows } from "./rules.js";
 
-const styles = {
-  group: { display: "flex", flexDirection: "column", gap: "var(--space-1)" },
-  groupTitle: { margin: 0, fontSize: "var(--font-size-xs)", fontWeight: "var(--font-weight-semibold)" },
-  fact: { display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "var(--space-2)", fontSize: "var(--font-size-sm)" },
-};
+const border = "var(--border-width) solid var(--id-color-border)";
+const list = { display: "grid", gap: "var(--space-1)", margin: 0, padding: 0, listStyle: "none" };
+const row = { padding: "var(--space-2) 0", borderBottom: border };
+const muted = { color: "var(--id-color-text-muted)", fontSize: "var(--font-size-xs)" };
 
-export function RecordedSignals({ ui, recordings, busy, jumpToPart, stopRecording, setHover }) {
+export function MeasurementView({ ui, sheet, recordings, busy, jumpToPart, edit, setHover }) {
+  const [changedIds, setChangedIds] = React.useState([]);
   React.useLayoutEffect(() => () => setHover(null), [setHover]);
-  const { configurable, meters } = recordings;
-  const onHover = id => ({
-    onMouseEnter: () => setHover(id),
-    onMouseLeave: () => setHover(null),
-  });
-  const listStyle = { ...styles.group, margin: 0, padding: 0, listStyle: "none" };
-  return <section aria-label="기록 중인 신호" style={styles.group}>
-    <h4 style={{ margin: 0 }} {...onHover(true)}>기록 중인 신호</h4>
-    {configurable.length > 0 && <ul aria-label="소자 기록" style={listStyle}>
-      {configurable.map(({ id, quantities }) => <li key={id} style={styles.fact} {...onHover(id)}>
-        <ui.Button size="sm" variant="ghost" style={{ alignSelf: "start", maxWidth: "100%", overflowWrap: "anywhere", whiteSpace: "normal" }}
-          onClick={() => jumpToPart(id, { focusCanvas: true })}>{id} · {quantities.map(quantity => RECORDING_QUANTITIES[quantity].label).join("·")}</ui.Button>
-        <div style={{ display: "flex", flexWrap: "wrap", gap: "var(--space-1)" }}>
-          {quantities.map(quantity => <ui.Button key={quantity} size="sm" variant="ghost" disabled={busy}
-            aria-label={`${id} ${RECORDING_LABELS[quantity]} 해제`}
-            onClick={() => stopRecording(id, quantity)}>{RECORDING_QUANTITIES[quantity].label} 해제</ui.Button>)}
+  const parts = measurementRows(sheet, recordings, changedIds);
+  const hover = id => ({ onMouseEnter: () => setHover(id), onMouseLeave: () => setHover(null) });
+  const partLink = (id, type) => <ui.Button type="button" size="sm" variant="ghost"
+    style={{ justifyContent: "start", paddingInline: 0, maxWidth: "100%", height: "auto",
+      minHeight: "var(--size-control-compact)", whiteSpace: "normal", overflowWrap: "anywhere" }}
+    onClick={() => { setHover(null); jumpToPart(id); }}>
+    <span>{id} <span style={muted}>· {partLabel(type)}</span></span>
+  </ui.Button>;
+  return <>
+    <h3 style={{ margin: 0 }} {...hover(true)}>측정 신호</h3>
+    <h4 style={{ margin: 0 }}>소자 기록</h4>
+    {parts.length ? <ul aria-label="소자 기록" style={list}>
+      {parts.map(({ id, type, quantities }) => <li key={id} style={row} {...hover(id)}>
+        {partLink(id, type)}
+        <div role="group" aria-label={id + " 기록"} style={{ display: "flex", flexWrap: "wrap", gap: "var(--space-3)" }}>
+          {quantities.map(({ key, label, enabled }) => <label key={key}
+            style={{ display: "inline-flex", alignItems: "center", gap: "var(--space-1)" }}>
+            <input type="checkbox" checked={enabled} disabled={busy} onChange={event => {
+              setChangedIds(previous => previous.includes(id) ? previous : [...previous, id]);
+              edit([{ op: "setRecording", id, quantity: key, enabled: event.target.checked }]);
+            }} />
+            {label}
+          </label>)}
         </div>
       </li>)}
-    </ul>}
-    {meters.length > 0 && <>
-      <div style={{ ...styles.groupTitle, color: "var(--id-color-text-muted)" }}>항상 기록되는 계측기</div>
-      <ul aria-label="항상 기록되는 계측기" style={listStyle}>
-        {meters.map(({ id, type }) => <li key={id} {...onHover(id)}>
-          <ui.Button size="sm" variant="ghost" style={{ maxWidth: "100%", overflowWrap: "anywhere", whiteSpace: "normal" }}
-            onClick={() => jumpToPart(id, { focusCanvas: true })}>{id} · {partLabel(type)}</ui.Button>
-        </li>)}
-      </ul>
-    </>}
-    {!configurable.length && !meters.length && <span style={{ fontSize: "var(--font-size-sm)", color: "var(--id-color-text-muted)" }}>
-      기록 중인 신호가 없습니다.
-    </span>}
-  </section>;
+    </ul> : <span style={muted}>소자 속성에서 기록할 양을 켤 수 있습니다.</span>}
+    <h4 style={{ margin: "var(--space-3) 0 0" }}>항상 기록되는 계측기</h4>
+    {recordings.meters.length ? <ul aria-label="항상 기록되는 계측기" style={list}>
+      {recordings.meters.map(({ id, type }) => <li key={id} style={row} {...hover(id)}>{partLink(id, type)}</li>)}
+    </ul> : <span style={muted}>놓인 계측기가 없습니다.</span>}
+  </>;
 }
