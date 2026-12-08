@@ -1,6 +1,6 @@
 // Waveform screen decisions that do not draw: axis ticks, ranges, signal placement
 // and the default run. Kept free of React so `node --test plugin` can check them.
-import { parseSI } from "./parts.js";
+import { formatSI, parseSI } from "./parts.js";
 
 /**
  * Trace colors tell signals apart in light and dark themes. Litzio tokens name roles, not
@@ -8,16 +8,9 @@ import { parseSI } from "./parts.js";
  */
 export const TRACE_COLORS = ["#2f6fdb", "#d4512b", "#1f8f4e", "#8b4fd6", "#c08410", "#12909e", "#c63d86", "#647488"];
 
-const PREFIXES = [[1e9, "G"], [1e6, "M"], [1e3, "k"], [1, ""], [1e-3, "m"], [1e-6, "µ"], [1e-9, "n"], [1e-12, "p"]];
-
 /** A value with an SI prefix: `formatValue(2e-4, "s")` is "200 µs"; without a unit, "200µ". */
 export function formatValue(value, unit = "", digits = 6) {
-  if (!Number.isFinite(value)) return "—";
-  const magnitude = Math.abs(value);
-  const [scale, prefix] = magnitude === 0 ? [1, ""]
-    : PREFIXES.find(([scale]) => magnitude >= scale * (1 - 1e-9)) ?? PREFIXES.at(-1);
-  const number = String(Number((value / scale).toPrecision(digits)));
-  return unit ? `${number} ${prefix}${unit}` : `${number}${prefix}`;
+  return Number.isFinite(value) ? formatSI(value, { unit, digits }) : "—";
 }
 
 /** Keep nearby tick labels distinct while retaining the usual SI prefixes. */
