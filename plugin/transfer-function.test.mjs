@@ -45,12 +45,15 @@ test("four fraction slots preserve powers, SI prefixes and stored precision", ()
   assert.deepEqual(slotCoefficients({
     numerator: ["", "0", "10k", "-100u"],
     denominator: ["1", "", "1e-3", "0"],
-  }), { numerator: [10_000, -100 * 1e-6], denominator: [1, 0, 0.001, 0] });
+  }), { numerator: ["10k", "-100u"], denominator: [1, 0, 0.001, 0] });
   assert.deepEqual(slotCoefficients({
     numerator: ["", "", "", ""], denominator: ["", "", "1", ""],
   }), { numerator: [0], denominator: [1, 0] });
   assert.deepEqual(slotCoefficients({ numerator: ["", "", "", "100u"], denominator: ["", "", "1", "w_c"] },
     { numerator: ["100u"] }), { numerator: ["100u"], denominator: [1, "w_c"] });
+  assert.deepEqual(slotCoefficients({ numerator: ["", "", "", "MAX(1KHz, 2**3)"],
+    denominator: ["", "", "1", "12.5kOhm"] }),
+  { numerator: ["MAX(1KHz, 2**3)"], denominator: [1, "12.5kOhm"] });
 });
 
 test("symbolic LaTeX renders escaped names and groups composite powers without evaluating the AST", () => {
@@ -83,6 +86,21 @@ test("KaTeX renders pi coefficients immediately before s and its powers", () => 
     });
     assert.match(katex.renderToString(latex), /<mfrac>/);
   }
+});
+
+test("KaTeX renders nested function calls and unit suffixes supplied by the core", () => {
+  const syntax = { expression: [
+    { kind: "number", literal: "1e-2KHz" },
+    { kind: "number", literal: "4V" },
+    { kind: "call", name: "sqrt", arguments: [1] },
+    { kind: "call", name: "MAX", arguments: [0, 2] },
+  ] };
+  const latex = symbolicTransferLatex({ syntax });
+  assert.match(latex, /\\operatorname\{MAX\}\\left\(1\\times 10\^\{-2\}\\mathrm\{KHz\}, \\sqrt\{4\\mathrm\{V\}\}\\right\)/);
+  assert.doesNotMatch(katex.renderToString(latex), /katex-error/);
+  assert.throws(() => symbolicTransferLatex({ syntax: {
+    expression: [{ kind: "call", name: "sin", arguments: [1] }],
+  } }), /child/);
 });
 
 test("every editable transfer input marks drafts for the disk refresh guard", () => {

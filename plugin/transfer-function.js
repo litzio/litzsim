@@ -1,4 +1,4 @@
-import { parseSI } from "./parts.js";
+import { parseSI, scalarInput } from "./parts.js";
 
 export const COEFFICIENT_POWERS = [3, 2, 1, 0];
 export const COEFFICIENT_KEYS = ["numerator", "denominator"];
@@ -64,8 +64,7 @@ export function slotCoefficients(rows, source = {}) {
   const [numerator, denominator] = COEFFICIENT_KEYS.map(key => withoutLeadingZeros(rows[key].map((text, index) => {
     if (!text.trim()) return 0;
     if (source[key]?.at(-1 - COEFFICIENT_POWERS[index]) === text) return text;
-    const value = parseSI(text);
-    return Number.isFinite(value) ? value : text;
+    return scalarInput(text);
   })));
   if ([...numerator, ...denominator].some(value => typeof value === "string")) return { numerator, denominator };
   return coefficients(numerator, denominator);
@@ -89,7 +88,7 @@ function syntaxLatex(nodes) {
     let tex;
     switch (node.kind) {
       case "number": {
-        const number = /^([+-]?(?:\d+\.?\d*|\.\d+))(?:[eE]([+-]?\d+))?([pnumkMG]?)$/.exec(node.literal);
+        const number = /^([+-]?(?:\d+\.?\d*|\.\d+))(?:[eE]([+-]?\d+))?([A-Za-z]*)$/.exec(node.literal);
         if (!number) throw Error("Invalid transfer display number");
         const [, mantissa, exponent, suffix] = number;
         if (mantissa.startsWith("-")) precedence = 3;
@@ -106,7 +105,17 @@ function syntaxLatex(nodes) {
         break;
       case "pi": tex = "\\pi"; break;
       case "s": tex = "s"; break;
-      case "sqrt": tex = "\\sqrt{" + child(node.operand).tex + "}"; break;
+      case "call": {
+        if (typeof node.name !== "string" || !/^[A-Za-z][A-Za-z0-9]*$/.test(node.name)
+            || !Array.isArray(node.arguments) || !node.arguments.length) {
+          throw Error("Invalid transfer display call");
+        }
+        const args = node.arguments.map(index => child(index).tex);
+        tex = node.name.toLowerCase() === "sqrt" && args.length === 1
+          ? "\\sqrt{" + args[0] + "}"
+          : "\\operatorname{" + node.name + "}\\left(" + args.join(", ") + "\\right)";
+        break;
+      }
       case "negate":
         precedence = 3;
         tex = "-" + wrap(child(node.operand), 4);

@@ -47,14 +47,99 @@ fn identifier_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
 }
 
-pub(super) const RESERVED: [&str; 3] = ["pi", "sqrt", "s"];
+pub(super) fn reserved(name: &str) -> bool {
+    matches!(name, "pi" | "s") || function(name).is_some()
+}
+
+enum Math {
+    Unary(fn(f64) -> f64),
+    Binary(fn(f64, f64) -> f64),
+    Variadic(fn(&[f64]) -> f64),
+}
+
+use Math::{Binary, Unary, Variadic};
+
+const FUNCTIONS: &[(&[&str], Math)] = &[
+    (&["sin"], Unary(f64::sin)),
+    (&["cos"], Unary(f64::cos)),
+    (&["tan"], Unary(f64::tan)),
+    (&["asin", "arcsin"], Unary(f64::asin)),
+    (&["acos", "arccos"], Unary(f64::acos)),
+    (&["atan", "arctan"], Unary(f64::atan)),
+    (&["atan2"], Binary(f64::atan2)),
+    (&["sinh"], Unary(f64::sinh)),
+    (&["cosh"], Unary(f64::cosh)),
+    (&["tanh"], Unary(f64::tanh)),
+    (&["pow"], Binary(f64::powf)),
+    (&["pwr"], Binary(|x, y| x.abs().powf(y))),
+    (&["sqr"], Unary(|x| x * x)),
+    (&["sqrt"], Unary(f64::sqrt)),
+    (
+        &["hypot"],
+        Variadic(|args| args.iter().copied().fold(0.0, f64::hypot)),
+    ),
+    (&["exp"], Unary(f64::exp)),
+    (&["ln", "log"], Unary(f64::ln)),
+    (&["log10"], Unary(f64::log10)),
+    (&["abs"], Unary(f64::abs)),
+    (
+        &["sign"],
+        Unary(|x| if x == 0.0 { 0.0 } else { x.signum() }),
+    ),
+    (&["ceil"], Unary(f64::ceil)),
+    (&["floor"], Unary(f64::floor)),
+    (
+        &["min"],
+        Variadic(|args| args.iter().copied().fold(f64::INFINITY, f64::min)),
+    ),
+    (
+        &["max"],
+        Variadic(|args| args.iter().copied().fold(f64::NEG_INFINITY, f64::max)),
+    ),
+];
+
+fn function(name: &str) -> Option<&'static Math> {
+    FUNCTIONS.iter().find_map(|(names, math)| {
+        names
+            .iter()
+            .any(|alias| alias.eq_ignore_ascii_case(name))
+            .then_some(math)
+    })
+}
+
+impl Math {
+    fn arity_error(&self, count: usize) -> Option<&'static str> {
+        match self {
+            Unary(_) if count != 1 => Some("expects one argument"),
+            Binary(_) if count != 2 => Some("expects two arguments"),
+            Variadic(_) if count == 0 => Some("expects at least one argument"),
+            _ => None,
+        }
+    }
+
+    fn evaluate(&self, name: &str, args: &[f64]) -> Result<f64, Problem> {
+        let value = match self {
+            Unary(evaluate) => evaluate(args[0]),
+            Binary(evaluate) => evaluate(args[0], args[1]),
+            Variadic(evaluate) => evaluate(args),
+        };
+        finite(value).map_err(|mut problem| {
+            problem.message = if value.is_nan() {
+                format!("{name} is undefined for these arguments")
+            } else {
+                format!("{name} produced a non-finite value")
+            };
+            problem
+        })
+    }
+}
 
 enum Node<'a> {
     Number(f64, &'a str),
     Pi,
     Name(&'a str),
     S,
-    Sqrt(usize),
+    Call(&'a str, &'static Math, Box<[usize]>),
     Negate(usize),
     Binary(u8, usize, usize),
 }
@@ -68,6 +153,7 @@ impl<'a> Expression<'a> {
             text,
             position: 0,
             allow_s,
+            in_function: None,
             nodes: Vec::new(),
         };
         parser.expression(0, 0)?;
@@ -94,7 +180,9 @@ impl<'a> Expression<'a> {
                     Node::Pi => json!({"kind": "pi"}),
                     Node::Name(name) => json!({"kind": "name", "name": name}),
                     Node::S => json!({"kind": "s"}),
-                    Node::Sqrt(operand) => json!({"kind": "sqrt", "operand": operand}),
+                    Node::Call(name, _, ref arguments) => {
+                        json!({"kind": "call", "name": name, "arguments": arguments})
+                    }
                     Node::Negate(operand) => json!({"kind": "negate", "operand": operand}),
                     Node::Binary(op, left, right) => json!({
                         "kind": "binary", "operator": char::from(op), "left": left, "right": right,
@@ -105,11 +193,10 @@ impl<'a> Expression<'a> {
     }
 
     pub fn scalar(&self, values: &BTreeMap<&str, f64>) -> Result<f64, Problem> {
-        Ok(self
-            .evaluate(self.0.len(), values)?
+        self.evaluate(self.0.len(), values)?
             .last()
             .expect("parsed expression")
-            .coefficients[0])
+            .scalar("Expression")
     }
 
     pub fn transfer(&self, values: &BTreeMap<&str, f64>) -> Result<(Vec<f64>, Vec<f64>), Problem> {
@@ -144,22 +231,28 @@ impl<'a> Expression<'a> {
         values: &BTreeMap<&str, f64>,
     ) -> Result<Vec<Polynomial>, Problem> {
         let mut terms: Vec<Polynomial> = Vec::with_capacity(count);
+        let mut arguments = Vec::new();
         for node in &self.0[..count] {
             let term = match *node {
                 Node::Number(number, _) => Polynomial::constant(finite(number)?),
                 Node::Pi => Polynomial::constant(std::f64::consts::PI),
                 Node::Name(name) => {
-                    Polynomial::constant(*values.get(name).ok_or_else(|| Problem {
+                    let value = *values.get(name).ok_or_else(|| Problem {
                         reason: "undefined",
                         message: format!("Undefined variable: {name}"),
-                    })?)
+                    })?;
+                    Polynomial::constant(finite(value)?)
                 }
                 Node::S => Polynomial {
                     coefficients: [0.0, 1.0, 0.0, 0.0],
                     degree: 1,
                 },
-                Node::Sqrt(index) => {
-                    Polynomial::constant(finite(terms[index].scalar("sqrt argument")?.sqrt())?)
+                Node::Call(name, math, ref indices) => {
+                    arguments.clear();
+                    for &index in indices {
+                        arguments.push(terms[index].scalar("Function argument")?);
+                    }
+                    Polynomial::constant(math.evaluate(name, &arguments)?)
                 }
                 Node::Negate(index) => terms[index].scale(-1.0)?,
                 Node::Binary(op, lhs, rhs) => terms[lhs].binary(op, terms[rhs])?,
@@ -174,6 +267,7 @@ struct Parser<'a> {
     text: &'a str,
     position: usize,
     allow_s: bool,
+    in_function: Option<&'a str>,
     nodes: Vec<Node<'a>>,
 }
 
@@ -201,7 +295,7 @@ impl<'a> Parser<'a> {
     }
 
     fn expression(&mut self, minimum: u8, depth: usize) -> Result<usize, Problem> {
-        // Only nested parentheses, prefixes and right-associative operators grow the stack.
+        // Nesting grows the stack, but adjacent arguments and left-associative operators do not.
         if depth >= 128 {
             return Err(self.syntax("Expression nesting is too deep"));
         }
@@ -226,27 +320,38 @@ impl<'a> Parser<'a> {
                 self.take_while(identifier_byte);
                 let node = match &self.text[start..self.position] {
                     "pi" => Node::Pi,
-                    "s" if self.allow_s => Node::S,
+                    "s" if self.allow_s => {
+                        if let Some(name) = self.in_function {
+                            return Err(Problem::domain(format!(
+                                "{name} arguments cannot contain s"
+                            )));
+                        }
+                        Node::S
+                    }
                     "s" => return Err(self.syntax("s is only allowed in a transfer expression")),
-                    "sqrt" if self.peek() == Some(b'(') => Node::Sqrt(self.group(depth)?),
-                    "sqrt" => return Err(self.syntax("Expected '(' after sqrt")),
-                    name => Node::Name(name),
+                    name => match function(name) {
+                        Some(math) => self.call(name, math, depth)?,
+                        None => Node::Name(name),
+                    },
                 };
                 self.push(node)
             }
             _ => return Err(self.syntax("Expected a number, name or parenthesis")),
         };
         loop {
-            let (op, left, right) = match self.peek() {
-                Some(op @ (b'+' | b'-')) => (op, 1, 2),
-                Some(op @ (b'*' | b'/')) => (op, 3, 4),
-                Some(op @ b'^') => (op, 7, 7),
+            let (op, left, right, width) = match self.peek() {
+                Some(b'*') if self.text.as_bytes().get(self.position + 1) == Some(&b'*') => {
+                    (b'^', 7, 7, 2)
+                }
+                Some(op @ (b'+' | b'-')) => (op, 1, 2, 1),
+                Some(op @ (b'*' | b'/')) => (op, 3, 4, 1),
+                Some(op @ b'^') => (op, 7, 7, 1),
                 _ => break,
             };
             if left < minimum {
                 break;
             }
-            self.position += 1;
+            self.position += width;
             let rhs = self.expression(right, depth + 1)?;
             lhs = self.push(Node::Binary(op, lhs, rhs));
         }
@@ -261,6 +366,36 @@ impl<'a> Parser<'a> {
         }
         self.position += 1;
         Ok(term)
+    }
+
+    fn call(
+        &mut self,
+        name: &'a str,
+        math: &'static Math,
+        depth: usize,
+    ) -> Result<Node<'a>, Problem> {
+        if self.peek() != Some(b'(') {
+            return Err(self.syntax(&format!("Expected '(' after {name}")));
+        }
+        self.position += 1;
+        let previous = self.in_function.replace(name);
+        let mut arguments = Vec::new();
+        if self.peek() != Some(b')') {
+            loop {
+                arguments.push(self.expression(0, depth + 1)?);
+                match self.peek() {
+                    Some(b',') => self.position += 1,
+                    Some(b')') => break,
+                    _ => return Err(self.syntax("Expected ',' or ')'")),
+                }
+            }
+        }
+        self.in_function = previous;
+        if let Some(error) = math.arity_error(arguments.len()) {
+            return Err(self.syntax(&format!("{name} {error}")));
+        }
+        self.position += 1;
+        Ok(Node::Call(name, math, arguments.into_boxed_slice()))
     }
 
     fn take_while(&mut self, predicate: impl Fn(u8) -> bool) {
@@ -307,7 +442,7 @@ impl<'a> Parser<'a> {
             Some(b'n') => -9,
             Some(b'u') => -6,
             Some(b'm') => -3,
-            Some(b'k') => 3,
+            Some(b'k' | b'K') => 3,
             Some(b'M') => 6,
             Some(b'G') => 9,
             _ => 0,
@@ -315,11 +450,12 @@ impl<'a> Parser<'a> {
         if scale != 0 {
             self.position += 1;
         }
-        if bytes
-            .get(self.position)
-            .copied()
-            .is_some_and(identifier_byte)
-        {
+        let unit_start = self.position;
+        self.take_while(identifier_byte);
+        if !matches!(
+            &self.text[unit_start..self.position],
+            "" | "Ohm" | "ohm" | "H" | "F" | "V" | "A" | "Hz" | "W"
+        ) {
             return Err(self.syntax("Invalid numeric suffix"));
         }
         // Combining decimal exponents before conversion rounds once, just like JSON literals.
@@ -378,6 +514,12 @@ impl Polynomial {
     }
 
     fn binary(self, op: u8, rhs: Self) -> Result<Self, Problem> {
+        if op == b'/' && rhs.degree == 0 && rhs.coefficients[0] == 0.0 {
+            return Err(Problem {
+                reason: "nonFinite",
+                message: "Division by zero".into(),
+            });
+        }
         if self.degree == 0 && rhs.degree == 0 {
             let left = self.coefficients[0];
             let right = rhs.coefficients[0];

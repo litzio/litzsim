@@ -82,7 +82,7 @@ fn variable_values(source: &BTreeMap<String, Value>) -> Result<BTreeMap<&str, f6
     let definitions = source
         .iter()
         .map(|(name, value)| {
-            if !expression::identifier(name) || expression::RESERVED.contains(&name.as_str()) {
+            if !expression::identifier(name) || expression::reserved(name) {
                 return Err(variable_error(
                     name,
                     Problem::syntax("Invalid or reserved variable name"),
