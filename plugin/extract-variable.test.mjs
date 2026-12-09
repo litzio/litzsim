@@ -92,3 +92,21 @@ test("the core rejects a reserved name, a unit conflict and a batch with a bad t
   await assert.rejects(applyVariableExtraction(before, before, ["L1", "missing"], field, "L_ph", submit),
     { message: "unknown part", targetId: "missing" });
 });
+
+test("negative zero shares a value row and can reuse a positive zero variable", async () => {
+  const sheet = await apply(await fixture(), [
+    { op: "setParameter", id: "L1", key: "initialCurrent_A", value: "-0" },
+    { op: "setParameter", id: "L2", key: "initialCurrent_A", value: 0 },
+    { op: "setVariable", name: "I_zero", value: 0 },
+  ]);
+  const ids = ["L1", "L2"];
+  const field = targets(sheet, ids).values.find(value => value.name === "initialCurrent_A");
+  assert.equal(field.value, -0);
+  assert.equal(sheet.layout.resolvedParameters.L2.initialCurrent_A, 0);
+  assert.equal(field.problem, "");
+  await applyVariableExtraction(sheet, sheet, ids, field, "I_zero", async ops => {
+    assert.deepEqual(ops.map(op => op.op), ["setParameter", "setParameter"]);
+    const next = await apply(sheet, ops);
+    assert.deepEqual(next.document.variables, sheet.document.variables);
+  });
+});

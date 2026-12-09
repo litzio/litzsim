@@ -873,10 +873,10 @@ export function Editor({ ui, adapter, fileOpen }) {
     });
   }
 
-  function closeExtraction(session, restoreFocus) {
+  function closeExtraction(session, restoreFocus = () => document.activeElement === document.body) {
     setExtractEdit(current => current === session ? null : current);
     requestAnimationFrame(() => {
-      if (restoreFocus || document.activeElement === document.body) scrollRef.current?.focus({ preventScroll: true });
+      if (restoreFocus()) scrollRef.current?.focus({ preventScroll: true });
     });
   }
 
@@ -1990,6 +1990,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   ];
 
   const markActivity = () => reportActivity.current?.();
+  const clearExtractionNotice = () => { if (extractNotice) setExtractNotice(null); };
   return <FieldCommits.Provider value={inputCommits}><ui.ScreenLayout fillHeight
     details={`${fileName(file)}${dirty ? " · 저장하지 않은 변경" : ""}`}
     status={runReason?.label ? <ui.Status tone="warning" label={runReason.label} /> : undefined}
@@ -2022,6 +2023,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       </div>
     </ui.InPlaceStatus>}
     <section ref={screenRoot} aria-label="LitzSim 회로 편집기" style={styles.body}
+        onPointerDownCapture={clearExtractionNotice} onKeyDownCapture={clearExtractionNotice}
         onKeyDown={onKeyDown} onKeyUp={onKeyUp} onPaste={onPaste}>
         <div ref={frameRef} style={styles.frame} onScroll={() => {
           if (shown.current && scrollRef.current?.clientWidth) shown.current.left = scrollRef.current.getBoundingClientRect().left;
@@ -2167,7 +2169,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       parameters={transferPart.parameters} display={sheet.layout.transferFunctions[transferEditId]}
       context={{ adapter, document: sheet.document, revision: sheet.revision }} disabled={busy}
       commit={editTransferDraft} onClose={() => setTransferEditId(null)} />}
-    {extractEdit && <ExtractVariablePopover ui={ui} session={extractEdit}
+    {extractEdit && <ExtractVariablePopover ui={ui} session={extractEdit} canvas={scrollRef.current}
       anchor={sheet.document.parts[extractEdit.anchorId] ? extractEdit.anchor : scrollRef.current}
       stale={extractEdit.sheet !== sheet} apply={(field, name) => editExtraction(extractEdit, field, name)}
       close={restoreFocus => closeExtraction(extractEdit, restoreFocus)} />}

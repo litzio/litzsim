@@ -6,6 +6,11 @@ const literal = /^\s*[+-]?\s*(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?[pnumkKMG]?(?:O
 
 export const extractionChanged = "회로가 바뀌었습니다. 값을 확인하고 다시 값을 변수로 만들기를 여세요.";
 
+export function canRestoreExtractionFocus(form, canvas) {
+  const { activeElement, body } = form.ownerDocument;
+  return activeElement === body || activeElement === canvas || form.contains(activeElement);
+}
+
 export function extractionTargets(sheet, selected, common) {
   const ids = selected.filter(id => sheet.document.parts[id]?.type !== "label");
   const part = ids.length === 1 && sheet.document.parts[ids[0]];
@@ -19,7 +24,7 @@ export function extractionTargets(sheet, selected, common) {
       const numbers = ids.map(id => sheet.layout.resolvedParameters[id]?.[name]);
       const expressions = [...new Set(sources.filter(source => typeof source === "string" && !literal.test(source)))];
       const [value] = numbers;
-      const different = numbers.some(number => !Object.is(number, value));
+      const different = numbers.some(number => number !== value);
       const problem = [different && "값이 서로 다름", expressions.length && expressions.join(", ")].filter(Boolean).join(" · ")
         || (!Number.isFinite(value) ? "숫자 값을 확인할 수 없음" : "");
       return { name, label, unit, value, source: sources[0], problem };
@@ -32,7 +37,7 @@ export async function applyVariableExtraction(openedSheet, currentSheet, ids, fi
   if (field.problem) throw Error(field.problem);
   const variables = openedSheet.layout.variables;
   const existing = Object.hasOwn(variables, name) ? variables[name] : undefined;
-  if (existing && !Object.is(existing.value, field.value)) {
+  if (existing && existing.value !== field.value) {
     const value = formatSI(existing.value, { unit: field.unit, space: true });
     throw Error(`${name}의 현재 값은 ${value}입니다. 다른 이름을 입력하세요.`);
   }

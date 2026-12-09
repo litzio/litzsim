@@ -1,5 +1,5 @@
 import React from "react";
-import { extractionChanged } from "./extract-variable.js";
+import { canRestoreExtractionFocus, extractionChanged } from "./extract-variable.js";
 import { isComposing } from "./field-edits.js";
 import { formatSI } from "./parts.js";
 import { expressionProblem } from "./rules.js";
@@ -7,7 +7,7 @@ import { expressionProblem } from "./rules.js";
 export const extractLabel = "값을 변수로 만들기…";
 const stack = { display: "grid", gap: "var(--space-1)", minWidth: 0 };
 
-export function ExtractVariablePopover({ ui, session, anchor, stale, apply, close }) {
+export function ExtractVariablePopover({ ui, session, anchor, canvas, stale, apply, close }) {
   const { ids, values, anchorId } = session;
   const available = values.filter(value => !value.problem);
   const [field, setField] = React.useState(available[0]);
@@ -30,6 +30,11 @@ export function ExtractVariablePopover({ ui, session, anchor, stale, apply, clos
     input.current?.focus({ preventScroll: true });
   }
 
+  function closeWithFocus(form) {
+    const restore = canRestoreExtractionFocus(form, canvas);
+    close(() => restore && canRestoreExtractionFocus(form, canvas));
+  }
+
   async function submit(event) {
     event.preventDefault();
     if (submitting.current || stale) return;
@@ -42,18 +47,23 @@ export function ExtractVariablePopover({ ui, session, anchor, stale, apply, clos
     setPending(true);
     const failure = await apply(field, target);
     if (!input.current) return;
+    const form = input.current.form;
     if (!failure) {
-      close(true);
+      closeWithFocus(form);
       return;
     }
     submitting.current = false;
     setPending(false);
     setProblem(expressionProblem(failure));
-    input.current.focus({ preventScroll: true });
+    if (canRestoreExtractionFocus(form, canvas)) input.current.focus({ preventScroll: true });
   }
 
   return <ui.Popover anchor={anchor} open side="right" align="start" compact label={extractLabel}
-    onOpenChange={(open, reason) => { if (!open && !submitting.current) close(reason === "escape"); }}>
+    onOpenChange={(open, reason) => {
+      if (open || submitting.current) return;
+      if (reason === "escape" && input.current?.form) closeWithFocus(input.current.form);
+      else close();
+    }}>
     <form style={stack} onSubmit={submit} onKeyDown={event => {
       if (isComposing(event)) return;
       if (event.key === "Enter" && event.repeat) event.preventDefault();
@@ -67,7 +77,7 @@ export function ExtractVariablePopover({ ui, session, anchor, stale, apply, clos
       const form = event.currentTarget;
       if (form.contains(event.relatedTarget)) return;
       queueMicrotask(() => {
-        if (!submitting.current && form.getClientRects().length && !form.contains(form.ownerDocument.activeElement)) close(false);
+        if (!submitting.current && form.getClientRects().length && !form.contains(form.ownerDocument.activeElement)) close();
       });
     }}>
       <span className="type-item-name">{ids.length === 1 ? anchorId : `${anchorId} 외 ${ids.length - 1}개`}</span>

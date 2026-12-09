@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { applyVariableExtraction, canRestoreExtractionFocus, extractionTargets } from "./extract-variable.js";
 import { canEditPartValues, dismissPartValues, isComposing, keepValueDraft, labelDraftSubmission, labelSubmitKey, partFieldOwner, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
 import { arrayText, clockParameterOps, clockProperty, expressionProblem, failureText, fieldCommits, pruneVariableDrafts, renameOps, undoRenamed, updateVariableDraft } from "./rules.js";
 import { formatSI, parseSI, scalarInput } from "./parts.js";
@@ -116,14 +117,15 @@ function partEditHarness(callCore, initial = 1100, otherPart, panel) {
   const popover = editor.slice(editor.indexOf("function PartValuePopover"));
   const functions = [
     sourceFunction(editor, "perform"), sourceFunction(editor, "applyEdit"),
-    sourceFunction(editor, "applyNow"), sourceFunction(editor, "editValue"),
+    sourceFunction(editor, "applyNow"), sourceFunction(editor, "editValue"), sourceFunction(editor, "editExtraction"),
     sourceFunction(editor, "restorePartEdit"), sourceFunction(editor, "restoreEdit"), sourceFunction(popover, "dismiss"),
   ].join("\n");
-  return new Function("fieldCommits", "dismissPartValues", "failureText", "queuedFieldOps", "undoRenamed", "callCore", "initial", "otherPart", "panel", `
+  return new Function("fieldCommits", "dismissPartValues", "failureText", "queuedFieldOps", "undoRenamed",
+    "applyVariableExtraction", "callCore", "initial", "otherPart", "panel", `
     const ref = current => ({ current });
     const noop = () => {};
     const sheetOf = response => response.sheet;
-    const setError = noop, setBusy = noop, setSwitchingCircuit = noop;
+    const setError = noop, setBusy = noop, setSwitchingCircuit = noop, setExtractNotice = noop;
     const setHoverSegment = noop, keepSelection = noop, requestAnimationFrame = noop, clearWire = noop, setSuggestion = noop;
     const adapter = { call: callCore };
     const queue = ref(Promise.resolve()), waiting = ref(0);
@@ -163,6 +165,7 @@ function partEditHarness(callCore, initial = 1100, otherPart, panel) {
       setExternalSheet(sheet) { latest.current.sheet = sheet; },
       enqueue: task => perform(task),
       editValue: (operations, onApplied, id = "R1") => editValue(id, operations, onApplied, panel ? undefined : session),
+      extract: (session, field, name) => editExtraction(session, field, name),
       undo: () => restoreEdit("undo"),
       commits,
       escape: () => dismiss("escape"),
@@ -171,7 +174,8 @@ function partEditHarness(callCore, initial = 1100, otherPart, panel) {
       current: () => latest.current,
       original: { history, redoHistory },
     };
-  `)(fieldCommits, dismissPartValues, failureText, queuedFieldOps, undoRenamed, callCore, initial, otherPart, panel);
+  `)(fieldCommits, dismissPartValues, failureText, queuedFieldOps, undoRenamed,
+    applyVariableExtraction, callCore, initial, otherPart, panel);
 }
 
 function editResponse(current, value) {
@@ -311,6 +315,74 @@ function renderValueField(name, ui, props) {
     effects.forEach(effect => effect());
     return field;
   };
+}
+
+for (const [name, accepted] of [["L_ph", true], ["pi", false]]) {
+  test(`a delayed ${accepted ? "accepted" : "rejected"} extraction leaves another value draft unsubmitted`, async () => {
+    const start = await call("inspect", { file: `${root}examples/buck-dual-loop.litzsim` });
+    const sheet = await apply(start, [{ op: "add", type: "resistor", grid: [-9, 3] }]);
+    const session = { ...extractionTargets(sheet, ["L1"]), sheet };
+    const release = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    const requests = [];
+    const ui = partEditHarness(async (operation, request) => {
+      requests.push(request.ops);
+      const result = await send(operation, request);
+      if (requests.length === 1) {
+        started.resolve();
+        await release.promise;
+      }
+      if (!result.ok) throw Error(result.error.message);
+      return { ...result, sheet: { ...result, revision: result.layout.revision } };
+    }, undefined, undefined, { sheet, history: [] });
+    const render = renderValueField("NumberField", ui);
+    const resistor = render();
+    const document = { body: {} };
+    const panelInput = {};
+    const frames = [];
+    const focus = target => {
+      if (document.activeElement === panelInput && target !== panelInput) void resistor.submit();
+      document.activeElement = target;
+    };
+    const canvas = { focus: () => focus(canvas) };
+    const form = { ownerDocument: document, contains: node => node === input };
+    const input = { form, focus: () => focus(input) };
+    focus(input);
+    const editor = readFileSync(new URL("./editor.jsx", import.meta.url), "utf8");
+    const popup = readFileSync(new URL("./extract-variable.jsx", import.meta.url), "utf8");
+    let opened = session;
+    const close = new Function("setExtractEdit", "requestAnimationFrame", "document", "scrollRef", `
+      ${sourceFunction(editor, "closeExtraction")}
+      return closeExtraction;
+    `)(update => { opened = update(opened); }, callback => frames.push(callback), document, { current: canvas });
+    let problem;
+    const submit = new Function("stale", "name", "submitting", "setPending", "field", "apply", "input", "close",
+      "setProblem", "expressionProblem", "canRestoreExtractionFocus", "canvas", `
+      ${sourceFunction(popup, "closeWithFocus")}
+      ${sourceFunction(popup, "submit")}
+      return submit;
+    `)(false, name, { current: false }, () => {}, session.values[0], (field, name) => ui.extract(session, field, name),
+      { current: input }, restore => close(session, restore), value => { problem = value; }, expressionProblem,
+      canRestoreExtractionFocus, canvas);
+
+    const pending = submit({ preventDefault() {} });
+    await started.promise;
+    focus(panelInput);
+    resistor.change("12k");
+    release.resolve();
+    await pending;
+    frames.forEach(callback => callback());
+    await ui.settled();
+
+    assert.equal(document.activeElement, panelInput);
+    assert.equal(opened, accepted ? null : session);
+    assert.equal(problem, accepted ? undefined : "Invalid or reserved variable name");
+    assert.equal(requests.length, 1);
+    assert.equal(ui.current().sheet.document.parts.L1.parameters.inductance_H,
+      accepted ? name : sheet.document.parts.L1.parameters.inductance_H);
+    assert.equal(ui.current().sheet.document.parts.R1.parameters.resistance_ohm, sheet.document.parts.R1.parameters.resistance_ohm);
+    assert.equal(render().draft, "12k");
+  });
 }
 
 test("a single sampler applies a queued PWM reference after the sampling position changes", async () => {
