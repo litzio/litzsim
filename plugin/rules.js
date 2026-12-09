@@ -1,5 +1,5 @@
 import { formatSI, scalarInput } from "./parts.js";
-import { renamePlotSignal, restoreTraceColors } from "./plot.js";
+import { keepView, renamePlotSignal, restoreTraceColors } from "./plot.js";
 import { activeRun } from "./run-progress.js";
 
 // Editor decisions that do not draw anything, kept free of React so `node --test plugin`
@@ -801,6 +801,12 @@ export function sameResult(a, b) {
     : b.waveFile === undefined && a.runId === b.runId && sameFile(a.file, b.file));
 }
 
+/** Runs of a circuit share its time view; an opened waveform file has its own identity. */
+export function waveViewSourceKey(source) {
+  if (text(source?.waveFile)) return `wave:${source.waveFile}`;
+  return text(source?.file) ? `circuit:${fileKey(source.file)}` : null;
+}
+
 /** Report the attempt even before the core assigns it a run ID. */
 export function runSignal(file, run) {
   if (!text(file) || (!run?.attempt && !text(run?.runId))) return null;
@@ -1128,6 +1134,7 @@ export function waveViewSettings(stored) {
     && value.cursor.every(Number.isFinite) ? [...value.cursor] : null];
   return {
     graphs,
+    sourceKey: text(value.sourceKey) ? value.sourceKey : null,
     // The time range is kept together with the whole range it was chosen in (see `keepView`).
     view: view && full ? view : null,
     full: view && full ? full : null,
@@ -1135,6 +1142,18 @@ export function waveViewSettings(stored) {
     showEachTimeAxis: value.showEachTimeAxis === true,
     cursorsOn: value.cursorsOn === true && cursor !== null,
     cursor,
+  };
+}
+
+export function defaultWaveCursors([from, to]) {
+  return [from + (to - from) / 3, from + (2 * (to - from)) / 3];
+}
+
+export function waveTimeView(previous, full, sourceKey) {
+  const sameSource = sourceKey !== null && sourceKey === previous.sourceKey;
+  return {
+    view: sameSource && previous.view ? keepView(previous.view, previous.full, full) : [...full],
+    cursor: sameSource && previous.cursor ? previous.cursor.map(t => clamp(t, ...full)) : defaultWaveCursors(full),
   };
 }
 
