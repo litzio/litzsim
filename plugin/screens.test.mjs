@@ -9,7 +9,7 @@ import { TRACE_COLORS, addPlotSignal, defaultRun, keepSignals, keepView } from "
 import {
   FILE_ACTIONS, HELLO_SIGNAL, PROGRESS_EXPIRES_MS, RESULT_KEY, WAVEFORM_SCREEN, WAVE_VIEW_KEY, circuitSignal, coreCall, fileName,
   fileOpenRequest, postSignal, progressAfterResult, publishResult, readSignal, resultPointer, resultSession, resultPublisher, resultStatus,
-  receiveRunProgress, runSignal, sameFile, sameResult, waveViewSession, waveViewSettings,
+  receiveRunProgress, runSignal, sameFile, sameResult, waveTimeView, waveViewSession, waveViewSettings, waveViewSourceKey,
 } from "./rules.js";
 import { apply, call, memoryStorage, root, send } from "./fixtures.mjs";
 import { observeRun, runDisplay } from "./run-progress.js";
@@ -732,7 +732,7 @@ test("a waveform file is read by the same core view and measurement as the run i
 
 test("the waveform view is remembered across mounts, sanitized, and a late reply does not rearrange a window in use", async () => {
   const axis = { auto: true, min: null, max: null, step: null };
-  const empty = { graphs: [], view: null, full: null, timeStep: null, showEachTimeAxis: false, cursorsOn: false, cursor: null };
+  const empty = { graphs: [], sourceKey: null, view: null, full: null, timeStep: null, showEachTimeAxis: false, cursorsOn: false, cursor: null };
   assert.deepEqual(waveViewSettings(undefined), empty);
   assert.deepEqual(waveViewSettings("broken"), empty);
   assert.deepEqual(waveViewSettings({ graphs: "x", view: [1, 0], full: [0, 1], timeStep: -1, showEachTimeAxis: "true", cursorsOn: true }), empty);
@@ -743,7 +743,7 @@ test("the waveform view is remembered across mounts, sanitized, and a late reply
       null,
       { signals: [{ name: "L1_A", unit: "A" }, { name: "VREF", unit: "V", color: TRACE_COLORS[0] }] },
     ],
-    view: [0.001, 0.002], full: [0, 0.01], timeStep: 0.0005, showEachTimeAxis: true, cursorsOn: true, cursor: [0.0012, 0.0018],
+    sourceKey: "circuit:c:/circuits/a.litzsim", view: [0.001, 0.002], full: [0, 0.01], timeStep: 0.0005, showEachTimeAxis: true, cursorsOn: true, cursor: [0.0012, 0.0018],
   });
   assert.deepEqual(stored, {
     graphs: [
@@ -752,7 +752,7 @@ test("the waveform view is remembered across mounts, sanitized, and a late reply
       { signals: [{ name: "L1_A", unit: "A", axis: "left", color: TRACE_COLORS[1] },
         { name: "VREF", unit: "V", axis: "left", color: TRACE_COLORS[0] }], settings: { major: true, minor: false, left: axis, right: axis } },
     ],
-    view: [0.001, 0.002], full: [0, 0.01], timeStep: 0.0005, showEachTimeAxis: true, cursorsOn: true, cursor: [0.0012, 0.0018],
+    sourceKey: "circuit:c:/circuits/a.litzsim", view: [0.001, 0.002], full: [0, 0.01], timeStep: 0.0005, showEachTimeAxis: true, cursorsOn: true, cursor: [0.0012, 0.0018],
   });
   assert.equal(waveViewSettings({ graphs: Array.from({ length: 40 }, () => ({})) }).graphs.length, 16);
 
@@ -781,4 +781,23 @@ test("the waveform view is remembered across mounts, sanitized, and a late reply
   const failing = waveViewSession({ get: async () => { throw new Error("offline"); }, set: async () => { throw new Error("offline"); } });
   assert.equal(await failing.restore(), null);
   assert.equal(await failing.save(stored), false);
+});
+
+test("a remembered X range and cursor follow the circuit, across runs and screen mounts", async () => {
+  const storage = memoryStorage();
+  const short = [0, 0.001];
+  const long = [0, 0.01];
+  const view = [0.0008, 0.001];
+  const cursor = [0.00085, 0.00095];
+  const sourceKey = waveViewSourceKey({ file: "C:\\circuits\\A.litzsim", runId: "first" });
+  await waveViewSession(storage).save({ sourceKey, full: short, view, cursor, cursorsOn: true });
+  const remembered = await waveViewSession(storage).restore();
+  assert.deepEqual(waveTimeView(remembered, long, waveViewSourceKey({ file: "c:/circuits/a.litzsim", runId: "second" })), { view, cursor });
+  const reset = { view: long, cursor: [long[1] / 3, (2 * long[1]) / 3] };
+  assert.deepEqual(waveTimeView(remembered, long, waveViewSourceKey({ file: "c:/circuits/b.litzsim" })), reset);
+  assert.deepEqual(waveTimeView(remembered, long, waveViewSourceKey({ waveFile: "c:/circuits/a.litzsim" })), reset);
+  assert.deepEqual(waveTimeView(waveViewSettings({ full: short, view, cursor }), long, sourceKey), reset);
+  assert.deepEqual(waveTimeView(remembered, [0, 0.0005], sourceKey), {
+    view: [0, 0.0005], cursor: [0.0005, 0.0005],
+  });
 });
