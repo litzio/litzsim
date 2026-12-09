@@ -905,6 +905,7 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   const hasParts = Boolean(sheet && Object.keys(sheet.document.parts).length);
   const dirty = Boolean(sheet && isDiskDirty(sheet.revision, storage));
+  useLayoutEffect(() => { adapter.setUnsaved?.(dirty); }, [adapter.setUnsaved, dirty]);
   const running = activeRun(run);
   const display = useRunDisplay(run, running && stoppingRun === run.timing.revealAt);
 
