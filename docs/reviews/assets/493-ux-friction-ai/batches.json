@@ -1,0 +1,139 @@
+{
+  "A-00.ops.json": [
+    {"op": "add", "type": "dc", "grid": [0, 6]},
+    {"op": "add", "type": "nmos", "grid": [5, 1]},
+    {"op": "add", "type": "diode", "grid": [9, 6]},
+    {"op": "add", "type": "inductor", "grid": [12, 1]},
+    {"op": "add", "type": "capacitor", "grid": [16, 6]},
+    {"op": "add", "type": "resistor", "grid": [22, 6]},
+    {"op": "add", "type": "ground", "grid": [9, 12]},
+    {"op": "add", "type": "pwm", "grid": [3, -4]},
+    {"op": "setParameter", "id": "V1", "key": "voltage_V", "value": 12},
+    {"op": "setParameter", "id": "PWM1", "key": "frequency_Hz", "value": 100000.0},
+    {"op": "setParameter", "id": "PWM1", "key": "duty", "value": 0.4166666666666667},
+    {"op": "setParameter", "id": "L1", "key": "inductance_H", "value": 0.0001},
+    {"op": "setParameter", "id": "C1", "key": "capacitance_F", "value": 0.0001},
+    {"op": "setParameter", "id": "R1", "key": "resistance_ohm", "value": 5},
+    {"op": "setRecording", "id": "C1", "quantity": "voltage", "enabled": true},
+    {"op": "setSimulation", "key": "stopTime_s", "value": 0.012},
+    {"op": "setSimulation", "key": "timeStep_s", "value": 2.5e-07},
+    {"op": "connect", "a": "V1.p", "b": "Q1.d"},
+    {"op": "connect", "a": "Q1.s", "b": "D1.k"},
+    {"op": "connect", "a": "Q1.s", "b": "L1.p"},
+    {"op": "connect", "a": "L1.n", "b": "C1.p"},
+    {"op": "connect", "a": "L1.n", "b": "R1.p"},
+    {"op": "connect", "a": "V1.n", "b": "D1.a"},
+    {"op": "connect", "a": "V1.n", "b": "GND1.ref"},
+    {"op": "connect", "a": "V1.n", "b": "C1.n"},
+    {"op": "connect", "a": "V1.n", "b": "R1.n"},
+    {"op": "connect", "a": "PWM1.out", "b": "Q1.g"}
+  ],
+  "B-01.ops.json": [
+    {"op": "delete", "id": "PWM1"},
+    {"op": "add", "type": "voltageSensor", "grid": [24, 4]},
+    {"op": "add", "type": "constant", "grid": [0, -12]},
+    {"op": "add", "type": "sum", "grid": [6, -10]},
+    {"op": "add", "type": "pi", "grid": [12, -10]},
+    {"op": "add", "type": "dutyPwm", "grid": [16, -6]},
+    {"op": "add", "type": "resistor", "grid": [29, 5]},
+    {"op": "add", "type": "timedSwitch", "grid": [29, 10]},
+    {"op": "setParameter", "id": "CONST1", "key": "value", "value": 5},
+    {"op": "setParameter", "id": "SUM1", "key": "inputs", "value": "+-"},
+    {"op": "setParameter", "id": "PI1", "key": "kp", "value": 0.025},
+    {"op": "setParameter", "id": "PI1", "key": "ki", "value": 65},
+    {"op": "setParameter", "id": "PI1", "key": "initialIntegral", "value": 0.4166666666666667},
+    {"op": "setParameter", "id": "PI1", "key": "min", "value": 0.03},
+    {"op": "setParameter", "id": "PI1", "key": "max", "value": 0.95},
+    {"op": "setParameter", "id": "PWM1", "key": "frequency_Hz", "value": 100000.0},
+    {"op": "setParameter", "id": "R2", "key": "resistance_ohm", "value": 5},
+    {"op": "setParameter", "id": "SW1", "key": "switchTime_s", "value": 0.006},
+    {"op": "setParameter", "id": "SW1", "key": "initiallyClosed", "value": 0},
+    {"op": "connect", "a": "C1.p", "b": "VS1.p"},
+    {"op": "connect", "a": "C1.p", "b": "R2.p"},
+    {"op": "connect", "a": "C1.n", "b": "VS1.n"},
+    {"op": "connect", "a": "C1.n", "b": "SW1.n"},
+    {"op": "connect", "a": "R2.n", "b": "SW1.p"},
+    {"op": "connect", "a": "VS1.out", "b": "SUM1.in2"},
+    {"op": "connect", "a": "CONST1.out", "b": "SUM1.in1"},
+    {"op": "connect", "a": "SUM1.out", "b": "PI1.in"},
+    {"op": "connect", "a": "PI1.out", "b": "PWM1.duty"},
+    {"op": "connect", "a": "PWM1.out", "b": "Q1.g"}
+  ],
+  "C-02.ops.json": [
+    {"op": "setParameter", "id": "R1", "key": "resistance_ohm", "value": 2000}
+  ],
+  "E-03.ops.json": [
+    {"op": "setParameter", "id": "R1", "key": "resistance_ohm", "value": 500}
+  ],
+  "E-04.ops.json": [
+    {"op": "setParameter", "id": "R1", "key": "resistance_ohm", "value": 750}
+  ],
+  "E-05.ops.json": [
+    {"op": "setParameter", "id": "R1", "key": "resistance_ohm", "value": 1000}
+  ],
+  "E-06.ops.json": [
+    {"op": "setParameter", "id": "R1", "key": "resistance_ohm", "value": 1500}
+  ],
+  "E-07.ops.json": [
+    {"op": "setParameter", "id": "R1", "key": "resistance_ohm", "value": 2000}
+  ],
+  "D-08.ops.json": [
+    {"op": "delete", "id": "GND1"}
+  ],
+  "D-09.ops.json": [
+    {"op": "disconnect", "pin": "R1.p"}
+  ],
+  "D-10.ops.json": [
+    {"op": "disconnect", "pin": "D1.a"},
+    {"op": "disconnect", "pin": "D1.k"},
+    {"op": "connect", "a": "C1.n", "b": "D1.k"},
+    {"op": "connect", "a": "L1.p", "b": "D1.a"}
+  ],
+  "D-11.ops.json": [
+    {"op": "setParameter", "id": "R1", "key": "foo", "value": 5}
+  ],
+  "D-12.ops.json": [
+    {"op": "setParameter", "id": "R1", "key": "resistance_ohm", "value": "5V"}
+  ],
+  "D-13.ops.json": [
+    {"op": "add", "type": "gain", "grid": [30, 1]},
+    {"op": "add", "type": "gain", "grid": [36, 1]},
+    {"op": "connect", "a": "GAIN1.in", "b": "GAIN2.out"},
+    {"op": "connect", "a": "GAIN2.in", "b": "GAIN1.out"}
+  ],
+  "F-14.ops.json": [
+    {"op": "rotate", "id": "Q1"},
+    {"op": "mirror", "id": "Q1", "axis": "horizontal"},
+    {"op": "rotate", "id": "R1"},
+    {"op": "move", "id": "GND1", "grid": [9, 9]},
+    {"op": "setShowName", "id": "GND1", "show": false},
+    {"op": "move", "id": "PWM1", "grid": [2, -3]}
+  ],
+  "F-15.ops.json": [
+    {"op": "rotate", "id": "Q1"},
+    {"op": "mirror", "id": "Q1", "axis": "horizontal"},
+    {"op": "rotate", "id": "R1"},
+    {"op": "move", "id": "GND1", "grid": [9, 9]},
+    {"op": "setShowName", "id": "GND1", "show": false},
+    {"op": "rotate", "id": "R2"},
+    {"op": "move", "id": "VS1", "grid": [24, 6]}
+  ],
+  "F-16.ops.json": [
+    {"op": "move", "id": "VS1", "grid": [25, 6]},
+    {"op": "move", "id": "R2", "grid": [32, 4]},
+    {"op": "move", "id": "SW1", "grid": [32, 10]},
+    {"op": "disconnect", "pin": "SUM1.in2"},
+    {"op": "add", "type": "label", "grid": [29, 1]},
+    {"op": "setParameter", "id": "LABEL1", "key": "text", "value": "Vfb"},
+    {"op": "connect", "a": "LABEL1.p", "b": "VS1.out"},
+    {"op": "add", "type": "label", "grid": [2, -7]},
+    {"op": "setParameter", "id": "LABEL2", "key": "text", "value": "Vfb"},
+    {"op": "connect", "a": "LABEL2.p", "b": "SUM1.in2"}
+  ],
+  "H-17.ops.json": [
+    {"op": "rename", "id": "C1", "newId": "Cout"}
+  ],
+  "G2-18.ops.json": [
+    {"op": "setSimulation", "key": "stopTime_s", "value": 0.36}
+  ]
+}
