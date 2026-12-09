@@ -212,10 +212,11 @@ function PartValuePopover({ session, fields, close, restore }) {
   }, []);
 
   function dismiss(reason) {
-    if (request.current && (request.current.reason === "escape" || reason !== "escape")) return request.current.result;
-    const closing = { reason };
-    request.current = closing;
     const submitted = version.current;
+    const pending = request.current;
+    if (pending && (pending.reason === "escape" || (reason !== "escape" && pending.version === submitted))) return pending.result;
+    const closing = { reason, version: submitted };
+    request.current = closing;
     closing.result = Promise.resolve().then(async () => {
       const accepted = await dismissPartValues(reason, () => {
         drafts.get(lastField.current)?.();
@@ -1652,8 +1653,9 @@ export function Editor({ ui, adapter, fileOpen }) {
     // Blur and selects enqueue through the field registry's microtask.
     await Promise.resolve();
     session.restoring = true;
+    let restored = false;
     try {
-      return await perform(async () => {
+      restored = await perform(async () => {
         if (activePartEdit.current !== session) return false;
         const current = latest.current.sheet;
         if (current !== session.before) {
@@ -1665,8 +1667,10 @@ export function Editor({ ui, adapter, fileOpen }) {
         }
         return true;
       });
+      return restored;
     } finally {
-      session.restoring = false;
+      // A queued field edit can run before the dismiss caller closes the restored session.
+      if (!restored) session.restoring = false;
     }
   }
 

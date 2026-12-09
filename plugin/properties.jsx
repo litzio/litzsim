@@ -273,19 +273,38 @@ function ClockProperties({ ui, property, id, fieldOwner, restoreVersion, disable
   </>;
 }
 
-function SumProperties({ ui, id, parameters, disabled, commit }) {
+function useTextValueDraft(value, restoreVersion, resetFeedback) {
+  const [draft, setDraft] = React.useState(null);
+  const latest = React.useRef(null);
+  function change(text) {
+    latest.current = text === null ? null : { text };
+    setDraft(latest.current);
+  }
+  React.useLayoutEffect(() => {
+    change(null);
+    resetFeedback();
+  }, [restoreVersion]);
+  return { draft: draft?.text ?? value, submitted: draft, change, isCurrent: submitted => latest.current === submitted };
+}
+
+function SumProperties({ ui, id, parameters, restoreVersion, disabled, commit }) {
   const { inputs, iconShape } = parameters;
-  const [draft, setDraft] = React.useState(inputs);
   const [inputError, setInputError] = React.useState(null);
   const input = React.useRef(null);
   const compact = React.useContext(CompactValues);
   const fieldCommit = useFieldCommit();
-  React.useEffect(() => { setDraft(inputs); setInputError(null); fieldCommit.clear(); }, [inputs]);
+  const { draft, submitted, change, isCurrent } = useTextValueDraft(inputs, restoreVersion, () => {
+    setInputError(null);
+    fieldCommit.clear();
+  });
   function commitInputs() {
     if (draft === inputs) return;
     return fieldCommit.run(async () => {
       const reason = await commit(id, "inputs", draft);
-      setInputError(reason);
+      if (isCurrent(submitted)) {
+        setInputError(reason);
+        if (!reason) change(null);
+      }
       return !reason;
     });
   }
@@ -295,10 +314,10 @@ function SumProperties({ ui, id, parameters, disabled, commit }) {
     <ValueField text="입력 부호" below={inputError && <span role="alert" style={errorStyle}>{inputError}</span>}>
       <ui.Input ref={input} compact={compact || undefined} size={compact ? 1 : undefined} data-parameter="inputs" value={draft} disabled={disabled} aria-invalid={!!inputError}
         data-circuit-draft={draft !== inputs || undefined}
-        onChange={event => { setDraft(event.target.value); setInputError(null); fieldCommit.clear(); }}
+        onChange={event => { change(event.target.value); setInputError(null); fieldCommit.clear(); }}
         onBlur={commitInputs} onKeyDown={event => {
           if (event.key === "Enter" && !isComposing(event)) { event.preventDefault(); commitInputs(); }
-          if (event.key === "Escape" && !compact) { setDraft(inputs); setInputError(null); fieldCommit.clear(); }
+          if (event.key === "Escape" && !compact) { change(null); setInputError(null); fieldCommit.clear(); }
         }} />
     </ValueField>
     <ValueSelect ui={ui} label="모양" value={iconShape} disabled={disabled} options={[
@@ -310,20 +329,25 @@ function SumProperties({ ui, id, parameters, disabled, commit }) {
 
 /** Coefficients are typed as text separated by spaces or commas. The core parses
  * them; a refusal or a change to another parameter is shown under the field. */
-function ArrayField({ ui, id, name, value, disabled, commit }) {
+function ArrayField({ ui, id, name, value, restoreVersion, disabled, commit }) {
   const shown = arrayText(value);
-  const [draft, setDraft] = React.useState(shown);
   const [problem, setProblem] = React.useState(null);
   const [notice, setNotice] = React.useState(null);
   const input = React.useRef(null);
   const fieldCommit = useFieldCommit();
-  React.useEffect(() => { setDraft(shown); setProblem(null); fieldCommit.clear(); }, [shown]);
+  const { draft, submitted, change, isCurrent } = useTextValueDraft(shown, restoreVersion, () => {
+    setProblem(null);
+    fieldCommit.clear();
+  });
   function commitDraft() {
     if (draft === shown) return;
     return fieldCommit.run(async () => {
       const result = await commit(id, name, draft);
-      setProblem(result?.problem ? expressionProblem(result.problem) : null);
-      setNotice(result?.notices?.join(" ") || null);
+      if (isCurrent(submitted)) {
+        setProblem(result?.problem ? expressionProblem(result.problem) : null);
+        setNotice(result?.notices?.join(" ") || null);
+        if (!result?.problem) change(null);
+      }
       return !result?.problem;
     });
   }
@@ -336,10 +360,10 @@ function ArrayField({ ui, id, name, value, disabled, commit }) {
   </>}>
     <ui.Input ref={input} compact={compact || undefined} size={compact ? 1 : undefined} data-parameter={name} value={draft} disabled={disabled} aria-invalid={!!problem}
       data-circuit-draft={draft !== shown || undefined}
-      onChange={event => { setDraft(event.target.value); setProblem(null); fieldCommit.clear(); }}
+      onChange={event => { change(event.target.value); setProblem(null); fieldCommit.clear(); }}
       onBlur={commitDraft} onKeyDown={event => {
         if (event.key === "Enter" && !isComposing(event)) { event.preventDefault(); commitDraft(); }
-        if (event.key === "Escape" && !compact) { setDraft(shown); setProblem(null); fieldCommit.clear(); }
+        if (event.key === "Escape" && !compact) { change(null); setProblem(null); fieldCommit.clear(); }
       }} />
   </ValueField>;
 }
@@ -359,7 +383,7 @@ export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion
   const arrays = symbol?.arrays ?? [];
   const fieldOwner = partFieldOwner(selectedId, history);
   const arrayField = name => <ArrayField key={`${fieldOwner}:${name}`} ui={ui} id={selectedId} name={name}
-    value={part.parameters[name]} disabled={busy} commit={editArrayParameter} />;
+    value={part.parameters[name]} restoreVersion={restoreVersion} disabled={busy} commit={editArrayParameter} />;
   const parameters = orderedParameters(part.type, part.parameters)
     .filter(([name]) => name !== clock?.key && !arrays.includes(name));
   const choices = Object.fromEntries(symbol?.choices ?? []);
@@ -378,7 +402,7 @@ export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion
       {!compact && <h4 style={{ margin: 0 }}>값</h4>}
       {arrays.map(arrayField)}
       {part.type === "sum" ? <SumProperties key={fieldOwner} ui={ui} id={selectedId}
-        parameters={part.parameters} disabled={busy} commit={editSumParameter} />
+        parameters={part.parameters} restoreVersion={restoreVersion} disabled={busy} commit={editSumParameter} />
         : parameters.map(([name, value]) => part.type === "sine" && name === "amplitude_V"
           ? <React.Fragment key={name}>
             {sineAmplitudeField(false, value)}

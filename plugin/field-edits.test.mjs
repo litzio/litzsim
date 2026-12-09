@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { canEditPartValues, dismissPartValues, isComposing, keepNumberDraft, labelDraftSubmission, labelSubmitKey, partFieldOwner, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
-import { clockParameterOps, pruneVariableDrafts, renameOps, updateVariableDraft } from "./rules.js";
+import { arrayText, clockParameterOps, failureText, fieldCommits, pruneVariableDrafts, renameOps, updateVariableDraft } from "./rules.js";
 import { apply, call, root } from "./fixtures.mjs";
 
 test("part values open for one selected part with fields when there is no connection suggestion", () => {
@@ -41,6 +42,221 @@ test("Esc skips the draft and the core restores the snapshot before multiple par
     return true;
   }), true);
 });
+
+// Run the screen's JSX-free functions with a controlled core response and the real field registry.
+function sourceFunction(source, name) {
+  const head = new RegExp(`^ *(?:async )?function ${name}\\(`, "m").exec(source);
+  assert.ok(head, name);
+  const body = source.slice(head.index);
+  const indent = /^ */.exec(body)[0];
+  const end = new RegExp(`^${indent}}$`, "m").exec(body);
+  assert.ok(end, name);
+  return body.slice(0, end.index + end[0].length);
+}
+
+function partEditHarness(callCore) {
+  const editor = readFileSync(new URL("./editor.jsx", import.meta.url), "utf8");
+  const popover = editor.slice(editor.indexOf("function PartValuePopover"));
+  const functions = [
+    sourceFunction(editor, "perform"), sourceFunction(editor, "applyEdit"),
+    sourceFunction(editor, "restorePartEdit"), sourceFunction(popover, "dismiss"),
+  ].join("\n");
+  return new Function("fieldCommits", "dismissPartValues", "failureText", "callCore", `
+    const ref = current => ({ current });
+    const noop = () => {};
+    const sheetOf = response => response.sheet;
+    const setError = noop, setBusy = noop, setSwitchingCircuit = noop;
+    const setHoverSegment = noop, keepSelection = noop, requestAnimationFrame = noop;
+    const adapter = { call: callCore };
+    const queue = ref(Promise.resolve()), waiting = ref(0);
+    const frame = ref(null), screenRoot = ref(null), fitPending = ref(false);
+    const request = ref(null), version = ref(0), form = ref(null);
+    const drafts = new Map(), lastField = ref("value");
+    const commits = fieldCommits();
+    const sheet = { document: { parts: { R1: 1100 } }, revision: "1100" };
+    const history = [{ previous: { parts: { R1: 1000 } }, next: sheet.document }];
+    const redoHistory = [{ previous: sheet.document, next: { parts: { R1: 1300 } } }];
+    const session = { before: sheet, history, redoHistory };
+    const activePartEdit = ref(session);
+    const latest = ref({ sheet, history, redoHistory });
+    const commit = (sheet, history, redoHistory) => Object.assign(latest.current, { sheet, history, redoHistory });
+    const restore = () => restorePartEdit(session);
+    const close = () => { activePartEdit.current = null; };
+    ${functions}
+    return {
+      type(value) {
+        version.current++;
+        commits.clear("value");
+        drafts.set("value", () => commits.run("value", () => perform(async () => {
+          try {
+            await applyEdit("apply", { value }, { kind: "setParameter", partSession: session });
+            return true;
+          } catch {
+            return false;
+          }
+        })));
+      },
+      enter() { drafts.get("value")(); return dismiss("enter"); },
+      escape: () => dismiss("escape"),
+      settled: () => queue.current,
+      isOpen: () => Boolean(activePartEdit.current),
+      current: () => latest.current,
+      original: { history, redoHistory },
+    };
+  `)(fieldCommits, dismissPartValues, failureText, callCore);
+}
+
+function editResponse(current, value) {
+  return {
+    sheet: { document: { parts: { R1: value } }, revision: String(value) },
+    receipt: { beforeRevision: current, afterRevision: String(value), created: [], renamed: {} },
+  };
+}
+
+test("Esc keeps pre-popover undo and redo history when a field edit queues during snapshot restoration", async () => {
+  const applying = Promise.withResolvers();
+  const restoreStarted = Promise.withResolvers();
+  const restoring = Promise.withResolvers();
+  const operations = [];
+  const ui = partEditHarness(async (operation, input) => {
+    operations.push([operation, input.value ?? input.previous.parts.R1]);
+    if (input.value === 2200) await applying.promise;
+    if (operation === "undo") {
+      restoreStarted.resolve();
+      await restoring.promise;
+      return editResponse(input.expectedAfter, input.previous.parts.R1);
+    }
+    return editResponse(input.expectedRevision, input.value);
+  });
+
+  ui.type(2200);
+  const first = ui.enter();
+  const escaped = ui.escape();
+  applying.resolve();
+  await restoreStarted.promise;
+
+  ui.type(3300);
+  const afterEscape = ui.enter();
+  restoring.resolve();
+
+  assert.equal(await first, false);
+  assert.equal(await escaped, true);
+  await afterEscape;
+  await ui.settled();
+  assert.deepEqual(operations, [["apply", 2200], ["undo", 1100]]);
+  assert.equal(ui.current().sheet.revision, "1100");
+  assert.equal(ui.current().history, ui.original.history);
+  assert.equal(ui.current().redoHistory, ui.original.redoHistory);
+  assert.equal(ui.isOpen(), false);
+});
+
+test("a second Enter closes when the latest field edit is accepted", async () => {
+  const started = Promise.withResolvers();
+  const applying = Promise.withResolvers();
+  const calls = [];
+  const ui = partEditHarness(async (_, input) => {
+    calls.push(input.value);
+    if (input.value === 2200) {
+      started.resolve();
+      await applying.promise;
+    }
+    return editResponse(input.expectedRevision, input.value);
+  });
+
+  ui.type(2200);
+  const first = ui.enter();
+  await started.promise;
+  ui.type(3300);
+  const second = ui.enter();
+  applying.resolve();
+
+  await first;
+  assert.equal(await second, true);
+  await ui.settled();
+  assert.deepEqual(calls, [2200, 3300]);
+  assert.equal(ui.current().sheet.revision, "3300");
+  assert.equal(ui.isOpen(), false);
+});
+
+test("a failed Escape restoration leaves the popover editable", async () => {
+  const applying = Promise.withResolvers();
+  const ui = partEditHarness(async (operation, input) => {
+    if (operation === "undo") throw Error("snapshot rejected");
+    if (input.value === 2200) await applying.promise;
+    return editResponse(input.expectedRevision, input.value);
+  });
+
+  ui.type(2200);
+  const first = ui.enter();
+  ui.type(3300);
+  applying.resolve();
+  assert.equal(await first, false);
+
+  assert.equal(await ui.escape(), false);
+  assert.equal(ui.isOpen(), true);
+  assert.equal(await ui.enter(), true);
+  assert.equal(ui.current().sheet.revision, "3300");
+});
+
+function renderTextField(name, submit, commit) {
+  const properties = readFileSync(new URL("./properties.jsx", import.meta.url), "utf8");
+  const component = sourceFunction(properties, name);
+  const change = /onChange=\{event => \{ (.*) \}\}/.exec(component)[1];
+  const prefix = component.slice(0, component.indexOf(name === "SumProperties" ? "  return <>" : "  return <ValueField"));
+  const states = [];
+  let cursor = 0;
+  let effects;
+  const useState = initial => {
+    const slot = cursor++;
+    if (!(slot in states)) states[slot] = typeof initial === "function" ? initial() : initial;
+    return [states[slot], next => { states[slot] = typeof next === "function" ? next(states[slot]) : next; }];
+  };
+  const useEffect = (effect, deps) => {
+    const [previous, record] = useState(null);
+    if (previous?.every((value, i) => Object.is(value, deps[i]))) return;
+    record(deps);
+    effects.push(effect);
+  };
+  const React = { useState, useRef: current => useState(() => ({ current }))[0], useContext: () => true,
+    useEffect, useLayoutEffect: useEffect };
+  const commits = fieldCommits();
+  const render = new Function("React", "arrayText", "useFieldCommit", "usePartValueDraft", "CompactValues", "PARAMETERS",
+    `${sourceFunction(properties, "useTextValueDraft")}\n${prefix}
+    return { draft, type: event => { ${change} }, submit: ${submit} };\n}\nreturn ${name};`)(
+    React, arrayText, () => ({ run: handler => commits.run("field", handler), clear: () => commits.clear("field") }), () => {}, null, {},
+  );
+  return value => {
+    cursor = 0;
+    effects = [];
+    const field = render({ ui: {}, id: "P1", name: "coefficients", value, parameters: { inputs: value },
+      restoreVersion: 0, commit });
+    effects.forEach(effect => effect());
+    return { ...field, type: value => field.type({ target: { value } }) };
+  };
+}
+
+for (const [name, submit, initial, submitted, accepted, newer] of [
+  ["SumProperties", "commitInputs", "|+-", "|++", "|++", "|--"],
+  ["ArrayField", "commitDraft", [1, 2], "3, 4", [3, 4], "5, 6"],
+]) {
+  test(`${name} keeps text typed while an earlier draft was being applied`, async () => {
+    const started = Promise.withResolvers();
+    const response = Promise.withResolvers();
+    const field = renderTextField(name, submit, () => {
+      started.resolve();
+      return response.promise;
+    });
+    field(initial).type(submitted);
+    const active = field(initial);
+    const pending = active.submit();
+    await started.promise;
+    active.type(newer);
+    response.resolve();
+    assert.equal(await pending, true);
+    field(accepted);
+    assert.equal(field(accepted).draft, newer);
+  });
+}
 
 test("editing a label draft abandons the submission waiting for its merge lookup", async () => {
   const draft = labelDraftSubmission();
