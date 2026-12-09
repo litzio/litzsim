@@ -1,5 +1,6 @@
 use super::expression::{self, Expression, Problem};
 use super::math_block;
+use super::part_catalog::parameter_unit;
 use super::{
     Circuit, Document, Error, Part, TRANSFER_FUNCTION_KIND, TransferFunction, part_definition,
 };
@@ -250,12 +251,24 @@ impl Circuit {
                 resolve_transfer(id, &mut part.parameters, &values)?;
             } else if let Some(definition) = part_definition(&part.kind) {
                 for &(key, _) in definition.defaults {
-                    if let Some(value @ Value::String(_)) = part.parameters.get_mut(key) {
-                        *value = evaluate(value, &values)
-                            .map_err(|problem| {
-                                parameter_error(id, parameter_path(id, key), problem)
-                            })?
-                            .into();
+                    if let Some(parameter @ Value::String(_)) = part.parameters.get_mut(key) {
+                        let source = parameter.as_str().expect("string parameter");
+                        let failure =
+                            |problem| parameter_error(id, parameter_path(id, key), problem);
+                        let expression = Expression::parse(source, false).map_err(failure)?;
+                        let value = expression.scalar(&values).map_err(failure)?;
+                        if let Some(expected) = parameter_unit(&part.kind, key).filter(|unit| {
+                            expression::is_literal_unit(unit) || matches!(*unit, "s" | "deg")
+                        }) && let Some(unit) = expression.literal_unit(source)
+                            && !unit.eq_ignore_ascii_case(expected)
+                        {
+                            return Err(Error::parameter_domain(
+                                id,
+                                key,
+                                format!("{key} expects {expected}, but '{source}' uses {unit}"),
+                            ));
+                        }
+                        *parameter = value.into();
                     }
                 }
             }

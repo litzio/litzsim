@@ -312,7 +312,7 @@ pub fn part_info(kind: &str) -> Option<PartInfo<'_>> {
     })
 }
 
-fn parameter_unit(kind: &str, key: &str) -> Option<&'static str> {
+pub(super) fn parameter_unit(kind: &str, key: &str) -> Option<&'static str> {
     match key.rsplit_once('_').map(|(_, suffix)| suffix) {
         Some("V") => return Some("V"),
         Some("A") => return Some("A"),
