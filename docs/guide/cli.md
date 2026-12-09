@@ -27,7 +27,7 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
 
 회로를 만들거나 크게 고칠 때는 `litzsim layout --help`의 배치 규칙을 따릅니다. 편집 뒤 `litzsim layout FILE --json`의 `quality` 또는 파일 편집이나 상주 모드 `apply` 응답의 `layout.quality`에서 교차·꺾임·배선 길이와 라벨 수를 확인합니다. `issues`에서 겹침과 배선 실패 위치를 찾고, `labelCandidates`의 네트 ID를 `inspect`의 `pinNets`와 대조해 라벨로 이을 신호를 찾습니다. 배치를 고친 뒤 `layout`을 다시 실행해 전후 수치를 비교합니다. [품질 항목의 계산 기준](../layout.md#도면-품질-요약)
 
-`inspect`, `layout`, `apply` 끝에 `--only`와 쉼표로 구분한 최상위 필드 이름을 넘길 수 있습니다. 예를 들어 `litzsim layout FILE --json --only quality,issues`는 배치 진단을, `litzsim apply FILE --expect REV --ops ops.json --only receipt`는 편집 영수증을 가져옵니다. 선택 응답에는 `ok`, 문서의 `revision`(편집했다면 편집 후 값), 파일 읽기·저장 응답에 있는 `diskRevision`이 함께 나옵니다. 알 수 없는 필드 이름은 가능한 이름을 담은 오류와 함께 거절하며, 이 경우 `apply`는 파일을 쓰지 않습니다.
+`inspect`, `layout`, `apply` 끝에 `--only`와 쉼표로 구분한 최상위 필드 이름을 넘길 수 있습니다. 예를 들어 `litzsim layout FILE --json --only quality,issues`는 배치 진단을, `litzsim apply FILE --expect REV --ops ops.json --only receipt`는 편집 영수증을 가져옵니다. 선택 응답에는 `ok`, 문서의 `revision`(편집했다면 편집 후 값), 파일 읽기·저장 응답에 있는 `diskRevision`이 함께 나옵니다. `labelWarnings`처럼 조건부 필드도 선택할 수 있으며, 반환할 값이 없는 필드는 응답에서 생략됩니다. 알 수 없는 필드 이름은 가능한 이름을 담은 오류와 함께 거절하며, 이 경우 `apply`는 파일을 쓰지 않습니다.
 
 ### 편집 연산
 

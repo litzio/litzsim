@@ -293,6 +293,69 @@ fn parts_catalog_authors_a_sine_transformer_circuit() {
 }
 
 #[test]
+fn bundled_query_responses_match_their_selectable_fields() {
+    let folder = TestDirectory::new("query-fields");
+    let examples = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let catalog: Vec<Value> =
+        serde_json::from_str(include_str!("../../../examples/catalog.json")).unwrap();
+    let mut paths: Vec<_> = catalog
+        .iter()
+        .map(|entry| examples.join(entry["file"].as_str().unwrap()))
+        .collect();
+    let mut warned: Value =
+        serde_json::from_str(include_str!("../../../examples/buck.litzsim")).unwrap();
+    warned["parts"]["QueryLabel"] = json!({"type":"label","parameters":{"text":"Unpaired"}});
+    let warned_path = folder.0.join("warning.litzsim");
+    std::fs::write(&warned_path, warned.to_string()).unwrap();
+    paths.push(warned_path);
+
+    for command in ["inspect", "layout"] {
+        let mut observed = std::collections::BTreeSet::new();
+        for path in &paths {
+            let args = [command, path.to_str().unwrap(), "--json"];
+            let full = folder.run(&args, true);
+            let fields: Vec<_> = full
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect();
+            observed.extend(fields.iter().map(|name| (*name).to_owned()));
+            // Two disjoint projections exercise every default field and drop unselected fields.
+            let (first, second) = fields.split_at(fields.len() / 2);
+            for selected in [first, second] {
+                let mut expected = full.clone();
+                expected.as_object_mut().unwrap().retain(|field, _| {
+                    matches!(field.as_str(), "ok" | "revision" | "diskRevision")
+                        || selected.contains(&field.as_str())
+                });
+                let projected = folder.run(
+                    &[args[0], args[1], args[2], "--only", &selected.join(",")],
+                    true,
+                );
+                assert_eq!(projected, expected, "{command} {path:?} {selected:?}");
+            }
+        }
+        let sample = examples.join("buck.litzsim");
+        let file = sample.to_str().unwrap();
+        let without_warning =
+            folder.run(&[command, file, "--json", "--only", "labelWarnings"], true);
+        assert!(without_warning.get("labelWarnings").is_none());
+        if command == "inspect" {
+            let opt_in = folder.run(&[command, file, "--json", "--only", "signalFlow"], true);
+            assert!(opt_in["signalFlow"].is_array());
+            observed.insert("signalFlow".into());
+        }
+        let error = folder.run(&[command, file, "--json", "--only", "__unknown__"], false);
+        assert_eq!(
+            error["error"]["validFields"],
+            json!(observed),
+            "{command} validFields must match the response fields"
+        );
+    }
+}
+
+#[test]
 fn selecting_fields_preserves_edit_revisions_and_rejects_typos_before_writing() {
     let folder = TestDirectory::new("only");
     let file = "partial.litzsim";
@@ -348,13 +411,11 @@ fn selecting_fields_preserves_edit_revisions_and_rejects_typos_before_writing() 
         r#"[{"op":"setParameter","id":"REF","key":"value","value":2}]"#,
     )
     .unwrap();
+    let apply_args = ["apply", file, "--expect", revision, "--ops", "ops.json"];
     let apply = |field, ok| {
-        folder.run(
-            &[
-                "apply", file, "--expect", revision, "--ops", "ops.json", "--only", field,
-            ],
-            ok,
-        )
+        let mut args = apply_args.to_vec();
+        args.extend(["--only", field]);
+        folder.run(&args, ok)
     };
     let rejected = apply("receipt,typo", false);
     assert!(
@@ -371,6 +432,27 @@ fn selecting_fields_preserves_edit_revisions_and_rejects_typos_before_writing() 
     let reopened = folder.run(&["inspect", file, "--json"], true);
     assert_eq!(edited["diskRevision"], reopened["diskRevision"]);
     assert_eq!(edited["revision"], reopened["revision"]);
+
+    std::fs::write(&path, &before).unwrap();
+    let full = folder.run(&apply_args, true);
+    let fields = full.as_object().unwrap();
+    let mut valid: Vec<_> = fields
+        .keys()
+        .map(String::as_str)
+        .chain(["revision"])
+        .collect();
+    valid.sort_unstable();
+    assert_eq!(rejected["error"]["validFields"], json!(valid));
+    for field in fields.keys() {
+        std::fs::write(&path, &before).unwrap();
+        let mut expected = full.clone();
+        expected
+            .as_object_mut()
+            .unwrap()
+            .retain(|name, _| matches!(name.as_str(), "ok" | "diskRevision") || name == field);
+        expected["revision"] = full["receipt"]["afterRevision"].clone();
+        assert_eq!(apply(field, true), expected, "apply --only {field}");
+    }
 }
 
 #[test]

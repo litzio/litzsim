@@ -31,6 +31,7 @@ impl<'a> Selection<'a> {
         let Some(fields) = fields else {
             return Ok(Self(Vec::new()));
         };
+        // CLI contract tests compare these names with the responses, including optional fields.
         let valid = match command {
             "inspect" => &[
                 "diskRevision",
@@ -46,6 +47,7 @@ impl<'a> Selection<'a> {
                 "revision",
                 "signalFlow",
                 "transferFunctions",
+                "transformerConventions",
                 "variables",
             ][..],
             "layout" => &[
