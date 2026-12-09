@@ -19,6 +19,8 @@ description: "저장된 .litzsim 회로를 편집하고 시뮬레이션을 실�
 
 `parts`에서 전체 소자 종류를 찾고 `parts TYPE`에서 단자, 새 소자의 파라미터, 단위, 기록과 부호 규약을 확인한다. `inspect FILE --json`의 `pinNets`는 저장 네트이고 `resolvedPinNets`는 라벨을 합쳐 해석에 쓰는 네트다. 이상 변압기의 권선비와 점 단자는 `transformerConventions`에서 확인한다. 실패하면 `error`의 단자·소자 종류·파형 채널 후보 또는 `recordable`과 `alwaysRecorded`를 확인한다.
 
+제어 배선은 `inspect FILE --json --only signalFlow`로 출력 단자에서 입력 단자들까지 따라간다. `inspect`, `layout`, `apply`의 `--only`에는 `quality,issues`처럼 최상위 필드 이름을 쉼표로 구분해 넘긴다. 편집 뒤 영수증과 새 문서 revision만 필요하면 `apply`에 `--only receipt`를 붙인다.
+
 노드 전압계의 연결별 기록은 `parts voltageProbe`의 `recordingCases`에서, 연결이 확인된 기록 오류의 채널 이름과 단위는 `alwaysRecordedChannel`에서 확인한다. 실제 실행의 채널 이름과 단위는 `run`의 `channels`를 읽는다. 전달함수는 `defaultParameters`의 수식으로 시작하거나, `parameters`의 `usedWhen`에 따라 분자와 분모 계수 쌍을 사용한다.
 
 해석 감사가 필요하면 `run FILE OUT --kernel exact`의 JSON 응답 또는 `start FILE --kernel exact`로 시작한 `status RUN_DIR`의 완료 응답에서 `audit`를 읽는다. 값과 단위, 최대값의 시각과 관련 소자를 함께 전달한다. `auditStatus`가 `skipped`이거나 `linearResidual.status`가 `unmeasured`이면 해당 감사가 계측되지 않았다고 설명한다. `commutation.unresolvedIntervals`가 비어 있지 않거나 `commutation.gridChanges`가 0이 아니면 다이오드 전환이 스텝에 좌우된 구간이 있다고 알리고, `timeStep_s`를 절반으로 줄인 실행과 대조하도록 안내한다.

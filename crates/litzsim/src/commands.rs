@@ -16,6 +16,110 @@ struct Example {
     description: String,
 }
 
+struct Selection<'a>(Vec<&'a str>);
+
+impl<'a> Selection<'a> {
+    fn from_args(command: &str, args: &'a [OsString]) -> Result<Self, Value> {
+        match args {
+            [] => Self::new(command, None),
+            [flag, fields] if flag == "--only" => Self::new(command, Some(text_arg(fields)?)),
+            _ => Err(usage()),
+        }
+    }
+
+    fn new(command: &str, fields: Option<&'a str>) -> Result<Self, Value> {
+        let Some(fields) = fields else {
+            return Ok(Self(Vec::new()));
+        };
+        // CLI contract tests compare these names with the responses, including optional fields.
+        let valid = match command {
+            "inspect" => &[
+                "diskRevision",
+                "document",
+                "labelWarnings",
+                "measurements",
+                "missingPins",
+                "ok",
+                "pinNets",
+                "pinPositions",
+                "resolvedParameters",
+                "resolvedPinNets",
+                "revision",
+                "signalFlow",
+                "transferFunctions",
+                "transformerConventions",
+                "variables",
+            ][..],
+            "layout" => &[
+                "controlKinds",
+                "inheritedClocks",
+                "issues",
+                "jumps",
+                "junctions",
+                "labelCounts",
+                "labelWarnings",
+                "labels",
+                "ok",
+                "pins",
+                "powerSwitchKinds",
+                "quality",
+                "resolvedParameters",
+                "revision",
+                "segments",
+                "signalNets",
+                "symbols",
+                "transferFunctions",
+                "variables",
+            ],
+            "apply" => &[
+                "diskRevision",
+                "document",
+                "layout",
+                "ok",
+                "receipt",
+                "revision",
+            ],
+            _ => {
+                return Err(request_error(
+                    "only is supported for inspect, layout and apply",
+                ));
+            }
+        };
+        let fields: Vec<_> = fields.split(',').map(str::trim).collect();
+        if let Some(field) = fields.iter().find(|field| !valid.contains(field)) {
+            return Err(json!({
+                "code": "invalidRequest",
+                "message": format!("Unknown {command} field {field:?}. Valid fields: {}", valid.join(", ")),
+                "validFields": valid,
+            }));
+        }
+        Ok(Self(fields))
+    }
+
+    fn includes(&self, field: &str) -> bool {
+        self.0.contains(&field)
+    }
+
+    fn project(&self, mut response: Value) -> Value {
+        if !self.0.is_empty() {
+            // Unfiltered apply already carries this revision in the receipt.
+            if let Some(revision) = response.pointer("/receipt/afterRevision").cloned() {
+                response["revision"] = revision;
+            }
+            response
+                .as_object_mut()
+                .expect("command response")
+                .retain(|field, _| {
+                    matches!(
+                        field.as_str(),
+                        "ok" | "revision" | "diskRevision" | "unchanged"
+                    ) || self.includes(field)
+                });
+        }
+        response
+    }
+}
+
 fn examples(directory: &Path) -> Result<Vec<Example>, Value> {
     let bytes = std::fs::read(directory.join("catalog.json"))
         .map_err(|error| request_error(format!("Could not read the example catalog: {error}")))?;
@@ -55,14 +159,17 @@ pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
                 .ok_or_else(|| core_error(circuit::Error::unknown_part_type(kind)))?;
             return Ok(json!({ "ok": true, "part": part }));
         }
-        [cmd, file, flag] if cmd == "inspect" && flag == "--json" => {
-            return inspect_file(Path::new(file), None);
+        [cmd, file, flag, options @ ..] if cmd == "inspect" && flag == "--json" => {
+            let selection = Selection::from_args("inspect", options)?;
+            let response = inspect_file(Path::new(file), None, &selection)?;
+            return Ok(selection.project(response));
         }
-        [cmd, file, flag] if cmd == "layout" && flag == "--json" => {
+        [cmd, file, flag, options @ ..] if cmd == "layout" && flag == "--json" => {
+            let selection = Selection::from_args("layout", options)?;
             let opened = circuit::open(Path::new(file)).map_err(core_error)?;
-            return Ok(success(
+            return Ok(selection.project(success(
                 litzsim_core::layout::layout(&opened.document).map_err(core_error)?,
-            ));
+            )));
         }
         [cmd, file, out, options @ ..] if cmd == "run" => {
             return run(Path::new(file), Path::new(out), run_options(options)?);
@@ -90,9 +197,10 @@ pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
         [cmd, flag] if cmd == "apply" && flag == "--schema" => {
             return Ok(json!({ "ok": true, "schema": circuit::operation_schema() }));
         }
-        [cmd, file, expect, revision, option, input]
+        [cmd, file, expect, revision, option, input, options @ ..]
             if cmd == "apply" && expect == "--expect" && option == "--ops" =>
         {
+            let selection = Selection::from_args("apply", options)?;
             let path = Path::new(file);
             let bytes = read_input(input)?;
             let ops = parse_ops(&bytes)?;
@@ -108,10 +216,10 @@ pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
                 },
             )
             .map_err(core_error)?;
-            return Ok(json!({
+            return Ok(selection.project(json!({
                 "ok": true, "document": result.document, "receipt": result.receipt,
                 "diskRevision": disk_revision, "layout": layout,
-            }));
+            })));
         }
         [cmd, file, expect, revision, option, input]
             if cmd == "preview" && expect == "--expect" && option == "--ops" =>
@@ -287,21 +395,34 @@ fn run(path: &Path, out: &Path, kernel: Kernel) -> Result<Value, Value> {
     Ok(response)
 }
 
-fn inspect_file(path: &Path, known_disk_revision: Option<&str>) -> Result<Value, Value> {
+fn inspect_file(
+    path: &Path,
+    known_disk_revision: Option<&str>,
+    selection: &Selection<'_>,
+) -> Result<Value, Value> {
     let Some(opened) = circuit::open_if_changed(path, known_disk_revision).map_err(core_error)?
     else {
         return Ok(json!({ "ok": true, "unchanged": true }));
     };
-    let inspection = opened.document.inspect();
-    let mut response = success(inspection);
+    let mut response = inspect_reply(&opened.document, selection);
     response["diskRevision"] = opened.disk_revision.into();
     Ok(response)
+}
+
+fn inspect_reply(document: &Document, selection: &Selection<'_>) -> Value {
+    let inspection = document.inspect();
+    let mut response = success(&inspection);
+    if selection.includes("signalFlow") {
+        response["signalFlow"] = json!(inspection.signal_flow());
+    }
+    response
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Request<'a> {
     op: &'a str,
+    only: Option<String>,
     part_id: Option<&'a str>,
     part_ids: Option<Vec<String>>,
     types: Option<Vec<String>>,
@@ -348,6 +469,9 @@ pub enum Reply<'a> {
 
 pub fn serve_request<'a>(runs: &'a mut Runs, line: &str) -> Reply<'a> {
     let response = match serde_json::from_str::<Request<'_>>(line) {
+        Ok(request) if request.only.is_some() && matches!(request.op, "wave" | "measure") => Err(
+            request_error("only is supported for inspect, layout and apply"),
+        ),
         Ok(request) if request.op == "wave" => {
             return match wave_view(runs, request) {
                 Ok(view) => Reply::Wave { ok: true, view },
@@ -407,7 +531,8 @@ fn measure_view<'a>(
 }
 
 fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
-    match request.op {
+    let selection = Selection::new(request.op, request.only.as_deref())?;
+    let response = match request.op {
         "ping" => Ok(litzsim_core::ping()),
         "new" => Ok(success(Document::new().inspect())),
         "listExamples" => Ok(json!({
@@ -424,8 +549,8 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
             create_circuit(&file, document)
         }
         "inspect" => match (request.file, request.document) {
-            (Some(file), None) => inspect_file(&file, request.expected_disk_revision),
-            (None, Some(raw)) => Ok(success(document(raw)?.inspect())),
+            (Some(file), None) => inspect_file(&file, request.expected_disk_revision, &selection),
+            (None, Some(raw)) => Ok(inspect_reply(&document(raw)?, &selection)),
             _ => Err(request_error("inspect requires either file or document")),
         },
         "copy" => {
@@ -581,7 +706,8 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
             }
         }
         _ => Err(json!({ "code": "unknownOperation", "message": "Unknown operation" })),
-    }
+    }?;
+    Ok(selection.project(response))
 }
 
 fn preview_reply(document: &Document, expected: &str, ops: &[Operation]) -> Result<Value, Value> {
