@@ -684,6 +684,62 @@ fn builds_archived_buck_topology_using_only_apply() {
 }
 
 #[test]
+fn checks_units_on_single_parameter_literals_in_edits_and_file_reads() {
+    let document = Document::from_bytes(RC).unwrap();
+    let revision = document.revision();
+    for (id, key, input, unit, expected) in [
+        ("R1", "resistance_ohm", "5V", "V", "ohm"),
+        ("C1", "capacitance_F", " + 47kHz ", "Hz", "F"),
+        ("C1", "initialVoltage_V", "-47uF", "F", "V"),
+    ] {
+        let ops = [Operation::SetParameter {
+            id: id.into(),
+            key: key.into(),
+            value: json!(input),
+        }];
+        let rejected = apply(&document, &revision, &ops).unwrap_err();
+        assert_eq!(rejected.reason, Some("domain"));
+        assert_eq!(rejected.target_id.as_deref(), Some(id));
+        assert_eq!(rejected.operation, Some(1));
+        assert_eq!(
+            rejected.message,
+            format!("{key} expects {expected}, but '{input}' uses {unit}")
+        );
+        assert_eq!(document.revision(), revision);
+
+        let mut file: Value = serde_json::from_slice(RC).unwrap();
+        file["parts"][id]["parameters"][key] = json!(input);
+        let read = Document::from_bytes(&serde_json::to_vec(&file).unwrap()).unwrap_err();
+        assert_eq!(read.message, rejected.message);
+        assert_eq!(read.path, rejected.path);
+    }
+
+    let mut file: Value = serde_json::from_slice(RC).unwrap();
+    file["variables"] = json!({"C_out": "47kHz"});
+    for (input, expected) in [
+        ("47uF", 47e-6),
+        ("47u", 47e-6),
+        ("0.047mF", 47e-6),
+        ("2*47kHz", 94e3),
+        ("(47kHz)", 47e3),
+        ("C_out", 47e3),
+    ] {
+        file["parts"]["C1"]["parameters"]["capacitance_F"] = json!(input);
+        let read = Document::from_bytes(&serde_json::to_vec(&file).unwrap()).unwrap();
+        assert_eq!(
+            read.numeric().0.parts["C1"].parameters["capacitance_F"],
+            expected
+        );
+    }
+
+    file["variables"]["Hz"] = json!(1);
+    file["parts"]["C1"]["parameters"]["capacitance_F"] = json!("47kHz");
+    let ambiguous = Document::from_bytes(&serde_json::to_vec(&file).unwrap()).unwrap_err();
+    assert_eq!(ambiguous.reason, Some("syntax"));
+    assert!(ambiguous.message.contains("Ambiguous unit"));
+}
+
+#[test]
 fn batch_is_atomic_and_receipt_tracks_net_merges_deletes_and_undo() {
     let document = Document::from_bytes(BUCK).unwrap();
     let revision = document.revision();

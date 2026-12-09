@@ -34,6 +34,7 @@ multiple power stages or control loops, use this list to find long signals betwe
 Use rotateGroup with ids for a clockwise quarter turn. Use mirrorGroup with ids and axis (horizontal or vertical) to reflect the same selection.
 Carrier parameters and fixed clocks use phase_deg in [0, 360). PWM-synchronized clocks use position in [0, 1].
 Use setVariable and removeVariable for circuit variables. Numeric slots accept numbers or expressions.
+For part parameters with a single physical unit (see litzsim parts), a single signed or unsigned literal with a unit must match that unit. For example, capacitance_F accepts 47uF and rejects 47kHz. The check also runs when opening a circuit.
 Set transferFunction expression to a ratio in s, or set numerator and denominator together to coefficient arrays in descending powers of s. initialState takes numbers only.
 Add sin or cos with a radian input in and output out. Add atan2 with inputs y, x and output out in radians [-pi, pi].
 Circuit files must use version 16. Use setShowName with id and show to change a block name caption; network labels keep their text. Sine voltage sources accept phase_deg in degrees (default 0); positive phase advances the waveform. Set thetaOutput to zeroToTwoPi or minusPiToPi to expose theta in radians (default off). Add abcToAlphaBeta or alphaBetaToAbc for amplitude-invariant Clarke transforms. Set zeroSequence to on to expose zero (default off).

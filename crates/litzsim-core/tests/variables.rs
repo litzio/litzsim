@@ -215,21 +215,21 @@ fn units_conflict_only_with_exact_variable_names() {
 
 #[test]
 fn prefixed_units_conflict_with_the_full_suffix_or_unit_name() {
-    let mut source: Value =
-        serde_json::from_slice(include_bytes!("../../../examples/buck.litzsim")).unwrap();
+    let mut source = blank();
+    source["parts"]["G"] = json!({"type":"gain", "parameters":{}});
     let resolved = |source: &Value| {
         read(source)
             .unwrap()
             .evaluated_parameters()
-            .resolved_parameters["V1"]["voltage_V"]
+            .resolved_parameters["G"]["gain"]
             .as_f64()
             .unwrap()
     };
-    let path = "/parts/V1/parameters/voltage_V";
+    let path = "/parts/G/parameters/gain";
     for (prefix, unit, expected) in [("m", "H", 0.002), ("k", "Hz", 2000.0), ("u", "F", 2e-6)] {
         let suffix = format!("{prefix}{unit}");
         let literal = format!("2{suffix}");
-        source["parts"]["V1"]["parameters"]["voltage_V"] = json!(literal);
+        source["parts"]["G"]["parameters"]["gain"] = json!(literal);
         source["variables"] = json!({(prefix): 123});
         assert_eq!(resolved(&source), expected);
 
@@ -252,13 +252,13 @@ fn prefixed_units_conflict_with_the_full_suffix_or_unit_name() {
             error.message.contains(&format!("'2*{suffix}'")),
             "{error:?}"
         );
-        source["parts"]["V1"]["parameters"]["voltage_V"] = json!(format!("2*{suffix}"));
+        source["parts"]["G"]["parameters"]["gain"] = json!(format!("2*{suffix}"));
         assert_eq!(resolved(&source), 246.0);
     }
 
     source["variables"] = json!({"m": 123, "k": 123});
     for (literal, expected) in [("2m", 0.002), ("4.7k", 4700.0)] {
-        source["parts"]["V1"]["parameters"]["voltage_V"] = json!(literal);
+        source["parts"]["G"]["parameters"]["gain"] = json!(literal);
         assert_eq!(resolved(&source), expected);
     }
 }

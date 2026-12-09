@@ -3,6 +3,10 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ops::Range;
 
+pub(super) fn is_literal_unit(unit: &str) -> bool {
+    matches!(unit, "Ohm" | "ohm" | "H" | "F" | "V" | "A" | "Hz" | "W")
+}
+
 #[derive(Debug)]
 pub(crate) struct Problem {
     pub reason: &'static str,
@@ -195,6 +199,22 @@ impl<'a> Expression<'a> {
             }
         }
         Ok(())
+    }
+
+    pub fn literal_unit(&self, source: &str) -> Option<&'a str> {
+        let source = source.trim_ascii();
+        let source = source
+            .strip_prefix(['+', '-'])
+            .unwrap_or(source)
+            .trim_ascii_start();
+        match self.0.first()? {
+            Node::Number {
+                literal,
+                unit_start,
+                ..
+            } if *literal == source && *unit_start < literal.len() => Some(&literal[*unit_start..]),
+            _ => None,
+        }
     }
 
     /// Flat syntax for display. Child indices point to earlier nodes, with the root last.
@@ -607,10 +627,7 @@ impl<'a> Parser<'a> {
         let unit_start = self.position;
         self.take_while(identifier_byte);
         let unit = &self.text[unit_start..self.position];
-        if !matches!(
-            unit,
-            "" | "Ohm" | "ohm" | "H" | "F" | "V" | "A" | "Hz" | "W"
-        ) {
+        if !unit.is_empty() && !is_literal_unit(unit) {
             return Err(self.syntax("Invalid numeric suffix"));
         }
         // Combining decimal exponents before conversion rounds once, just like JSON literals.
