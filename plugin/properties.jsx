@@ -11,6 +11,7 @@ import { isComposing, keepValueDraft, partFieldOwner } from "./field-edits.js";
 import { SourcePreview, useEditPreview } from "./source-preview.jsx";
 import { TransferFunctionSummary } from "./transfer-function-panel.jsx";
 import { useFieldCommit, usePartValueDraft } from "./field-commit.jsx";
+import { ExtractForm, ExtractVariable, extractLabel, extractionField, useExtractionSuggestion } from "./extract-variable.jsx";
 
 export const propertyStyles = {
   group: { display: "flex", flexDirection: "column", gap: "var(--space-1)" },
@@ -100,7 +101,7 @@ function useValueDraft({ shown, document, owner, restoreVersion, editValue, oper
 
 function NumberField({ ui, owner, fieldOwner = owner, restoreVersion, name, text, unit, value, placeholder, disabled,
   editValue, document, read = values => values[name], operations, format = formatSI, toParameter = Number,
-  context, resolved, formulaRms = false, textExpression = false, scalar = Boolean(context), confirmedValue, batch,
+  context, resolved, extraction, formulaRms = false, textExpression = false, scalar = Boolean(context), confirmedValue, batch,
   invalidMessage = "숫자 또는 4.7k, 10u 같은 값을 입력하세요." }) {
   const display = value => typeof value === "string" ? value : value === undefined ? "" : format(value);
   const shown = display(value);
@@ -113,9 +114,8 @@ function NumberField({ ui, owner, fieldOwner = owner, restoreVersion, name, text
       if (!text.trim() || (typeof parameter !== "string" && !Number.isFinite(parameter))) throw Error(invalidMessage);
       return operations(parameter, values, id);
     } });
-  const { draft, problem, change, submit } = submission;
+  const { draft, problem } = submission;
   const input = React.useRef(null);
-  usePartValueDraft(input, submission);
   const next = parse(draft);
   const parameter = convert(next);
   const ops = [{ op: "setParameter", id: owner, key: name, value: parameter }];
@@ -129,16 +129,50 @@ function NumberField({ ui, owner, fieldOwner = owner, restoreVersion, name, text
   const resultText = result && `계산 결과 ${result}${unit ? ` ${unit}` : ""}${rms ? ` · RMS ${rms} V` : ""}`;
   const suffix = compact && result && result !== draft.trim().replace(/\s+/g, "")
     ? `= ${result}${rms ? ` · RMS ${rms}` : ""}` : null;
-  return <ValueField text={<>{text}{unit && ` (${unit})`}</>} suffix={suffix} below={(error || (!compact && resultText)) && <>
+  const label = `${text}${unit ? ` (${unit})` : ""}`;
+  return <ValueFieldNumber key={fieldOwner} {...{ ui, name, label, shown, compact, suffix, resultText,
+    error, input, extraction, submission, disabled, placeholder }} />;
+}
+
+function ValueFieldNumber({ ui, name, label, shown, compact, suffix, resultText,
+  error: valueError, input, extraction, submission, disabled, placeholder }) {
+  const { draft, change, submit } = submission;
+  const extract = React.useContext(ExtractVariable);
+  const [open, setOpen] = React.useState(false);
+  const [armed, setArmed] = React.useState(false);
+  const suggestion = useExtractionSuggestion(extract, extraction, draft, shown);
+  const button = extraction && ["a", "a-hover", "a-suggest"].includes(extract?.mode);
+  React.useEffect(() => { setOpen(false); setArmed(false); }, [extract?.mode, shown]);
+  const normalSubmit = () => suggestion.pauseBlur ? undefined : submit();
+  usePartValueDraft(input, { ...submission, submit: normalSubmit, hasDraft: () => !suggestion.pauseBlur && submission.hasDraft() });
+  const error = suggestion.offer || suggestion.checking ? null : valueError;
+  const close = () => { setOpen(false); input.current?.focus({ preventScroll: true }); };
+  const action = button && <ui.Button type="button" variant="ghost" size="sm" data-extract-button=""
+    aria-label={extractLabel} title={extractLabel} aria-expanded={open} disabled={disabled}
+    onClick={() => open ? close() : setOpen(true)}>ƒx</ui.Button>;
+  return <ValueField text={label} suffix={suffix} action={action} number hover={extract?.mode === "a-hover"}
+    below={(error || (!compact && resultText) || open || suggestion.offer) && <>
     {!compact && resultText && <span style={formulaMuted}>{resultText}</span>}
     {error && <FormulaProblem message={error} />}
+    {button && open && <ExtractForm ui={ui} fields={[extraction]} extraction={extract} close={close} />}
+    {suggestion.offer && (suggestion.message ? <FormulaProblem message={suggestion.message} />
+      : <ui.Button type="button" variant="ghost" size="sm" data-extract-offer="" disabled={suggestion.pending}
+          style={{ whiteSpace: "normal", justifyContent: "start", textAlign: "start", height: "auto", paddingInline: "var(--space-1)" }}
+          onClick={() => suggestion.submit(() => change(null))}>{suggestion.text}</ui.Button>)}
   </>}>
-    <ui.Input ref={input} value={draft} disabled={disabled} aria-invalid={!!error} data-parameter={name}
+    <ui.Input ref={input} value={draft} disabled={disabled} aria-label={label} aria-invalid={!!error} data-parameter={name}
       compact={compact || undefined} size={compact ? 1 : undefined} title={compact && resultText || undefined}
       data-circuit-draft={draft !== shown || undefined}
-      placeholder={placeholder} onChange={event => change(event.target.value)} onBlur={submit}
+      placeholder={placeholder} onChange={event => { change(event.target.value); setArmed(false); suggestion.reset(); }} onBlur={normalSubmit}
       onKeyDown={event => {
-        if (event.key === "Enter" && !isComposing(event)) { event.preventDefault(); submit(); }
+        if (event.key === "Enter" && !isComposing(event)) {
+          event.preventDefault();
+          if (suggestion.offer || suggestion.checking) {
+            event.stopPropagation();
+            if (armed && suggestion.offer && !suggestion.message) void suggestion.submit(() => change(null));
+            else setArmed(true);
+          } else submit();
+        }
         if (event.key === "Escape" && !compact) change(null);
       }} />
   </ValueField>;
@@ -180,8 +214,17 @@ function CompactValueGrid({ children }) {
     ? rowStyles.grid.gridTemplateColumns : `${labelWidth}px minmax(8rem, max-content)` }}>{children}</div>;
 }
 
-function ValueField({ text, children, suffix, below }) {
+function ValueField({ text, children, suffix, below, action, hover, number }) {
   const compact = React.useContext(CompactValues);
+  if (number) return <div style={compact ? rowStyles.row : styles.field} data-extract-hover={hover || undefined}>
+    <span style={compact ? rowStyles.name : undefined}>{text}</span>
+    {compact || action ? <div style={rowStyles.control}>
+      {children}
+      {suffix && <span style={{ ...formulaMuted, flex: "none", whiteSpace: "nowrap" }} aria-hidden="true">{suffix}</span>}
+      {action}
+    </div> : children}
+    {below && <div style={compact ? rowStyles.below : undefined}>{below}</div>}
+  </div>;
   if (!compact) return <label style={styles.field}><span>{text}</span>{children}{below}</label>;
   return <label style={rowStyles.row}>
     <span style={rowStyles.name}>{text}</span>
@@ -253,7 +296,7 @@ const SIMULATION = [
   ["outputStep_s", "저장 간격", "s", "모든 스텝"],
 ];
 
-function ParameterField({ ui, field, scope, disabled, context, resolved }) {
+function ParameterField({ ui, field, scope, disabled, context, resolved, extraction }) {
   const { name, label, unit, value, read, operations, options, scalar, textExpression, mixed, confirmedValue,
     toParameter, invalidMessage = name === "expression" ? "수식을 입력하세요." : undefined } = field;
   const placeholder = mixed ? "여러 값" : undefined;
@@ -261,7 +304,7 @@ function ParameterField({ ui, field, scope, disabled, context, resolved }) {
     value={mixed ? "" : value} options={options} placeholder={placeholder} disabled={disabled} read={read} operations={operations} />;
   return <NumberField {...scope} ui={ui} name={name} text={label} unit={unit} value={value}
     confirmedValue={confirmedValue} placeholder={placeholder} disabled={disabled} read={read} operations={operations}
-    scalar={scalar} textExpression={textExpression} context={context} resolved={resolved}
+    scalar={scalar} textExpression={textExpression} context={context} resolved={resolved} extraction={extraction}
     format={field.match && !unit ? String : formatSI}
     toParameter={toParameter} invalidMessage={invalidMessage} />;
 }
@@ -333,6 +376,7 @@ export function hasPartValues(sheet, id) {
 }
 
 export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion, busy, editValue, adapter, compact }) {
+  const extraction = React.useContext(ExtractVariable);
   const part = sheet.document.parts[selectedId];
   const symbol = sheet.layout.symbols.find(symbol => symbol.id === selectedId);
   const context = { adapter, document: sheet.document, revision: sheet.revision };
@@ -365,7 +409,8 @@ export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion
             {typeof field.value === "number" && sineAmplitudeField(true, field)}
           </React.Fragment>
           : <ParameterField key={field.name} ui={ui} field={field} scope={{ ...scope, owner: selectedId, fieldOwner }}
-            disabled={busy} context={context} resolved={resolved[field.name]} />)}
+            disabled={busy} context={context} resolved={resolved[field.name]}
+            extraction={extraction && extractionField(sheet, [selectedId], field)} />)}
     </FieldGroup>}
     {clock && <FieldGroup>
       <ClockProperties key={fieldOwner} ui={ui} property={clock} scope={scope} disabled={busy} />
@@ -377,6 +422,7 @@ export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion
 }
 
 function CommonValueFields({ ui, sheet, common, history, restoreVersion, busy, editValue }) {
+  const extraction = React.useContext(ExtractVariable);
   const { ids, fields } = common;
   const owner = JSON.stringify(ids.map(id => partFieldOwner(id, history)));
   const scope = {
@@ -385,7 +431,8 @@ function CommonValueFields({ ui, sheet, common, history, restoreVersion, busy, e
   };
   return <FieldGroup>
     <h4 style={{ margin: 0 }}>값</h4>
-    {fields.map(field => <ParameterField key={field.key} ui={ui} field={field} scope={scope} disabled={busy} />)}
+    {fields.map(field => <ParameterField key={field.key} ui={ui} field={field} scope={scope} disabled={busy}
+      extraction={extraction && extractionField(sheet, ids, field)} />)}
   </FieldGroup>;
 }
 
