@@ -16,7 +16,7 @@ import { MeasurementView } from "./measurement-view.jsx";
 import { VariableTable } from "./variable-table.jsx";
 import { activeRun, observeRun, runAction, RUN_POLL_MS, RUN_REVEAL_MS } from "./run-progress.js";
 import { RunButton, RunStatus, RunTime, useRunDisplay } from "./run-progress.jsx";
-import { FieldCommits } from "./field-commit.jsx";
+import { FieldCommits, PartValueDrafts } from "./field-commit.jsx";
 
 // The editor owns only screen state: selection, drag previews, hover, the
 // folded library groups, the hidden panels and the undo snapshots it hands back to the core. Every
@@ -194,11 +194,13 @@ function LabelPopover({ ui, anchor, value, count, checkMerge, rename, close }) {
   </ui.Popover>;
 }
 
-function PartValuePopover({ anchor, id, fields, commits, close, restore }) {
+function PartValuePopover({ session, fields, close, restore }) {
+  const { anchor, id, commits } = session;
   const { ui, sheet } = fields;
   const form = React.useRef(null);
   const lastField = React.useRef(null);
   const request = React.useRef(null);
+  const [drafts] = React.useState(() => new Map());
   const version = React.useRef(0);
   React.useEffect(() => {
     const frame = requestAnimationFrame(() => {
@@ -209,31 +211,39 @@ function PartValuePopover({ anchor, id, fields, commits, close, restore }) {
     return () => cancelAnimationFrame(frame);
   }, []);
 
-  async function dismiss(reason) {
-    if (request.current?.reason === "escape" || (request.current && reason !== "escape")) return;
+  function dismiss(reason) {
+    if (request.current && (request.current.reason === "escape" || reason !== "escape")) return request.current.result;
     const closing = { reason };
     request.current = closing;
     const submitted = version.current;
-    let accepted;
-    try {
-      accepted = await dismissPartValues(reason, () => {
-        const root = form.current;
-        const focused = root?.ownerDocument.activeElement;
-        if (root?.contains(focused)) focused.blur();
+    closing.result = Promise.resolve().then(async () => {
+      const accepted = await dismissPartValues(reason, () => {
+        drafts.get(lastField.current)?.();
         return commits.accepted();
       }, restore);
-    } finally {
+      if (request.current !== closing) return false;
+      if (accepted && (reason === "escape" || submitted === version.current)) {
+        const outsideField = reason !== "enter" && reason !== "escape"
+          ? form.current?.ownerDocument.activeElement : null;
+        close(outsideField);
+        return true;
+      }
+      requestAnimationFrame(() => {
+        const root = form.current;
+        const invalid = root?.querySelector('input[aria-invalid="true"], [data-value-invalid] select');
+        const field = invalid ?? (root?.contains(lastField.current) ? lastField.current : null);
+        field?.focus({ preventScroll: true });
+      });
+      return false;
+    }).finally(() => {
       if (request.current === closing) request.current = null;
-      else accepted = false;
-    }
-    if (accepted && (reason === "escape" || submitted === version.current)) close();
-    else if (!request.current) requestAnimationFrame(() => {
-      const root = form.current;
-      const invalid = root?.querySelector('input[aria-invalid="true"], [data-value-invalid] select');
-      const field = invalid ?? (root?.contains(lastField.current) ? lastField.current : null);
-      field?.focus({ preventScroll: true });
     });
+    return closing.result;
   }
+  React.useLayoutEffect(() => {
+    session.dismiss = dismiss;
+    return () => { session.dismiss = null; };
+  });
 
   return <ui.Popover anchor={anchor} open side="right" align="start" compact label={`${id} 값 편집`}
     onOpenChange={(open, reason) => { if (!open) void dismiss(reason); }}>
@@ -250,7 +260,9 @@ function PartValuePopover({ anchor, id, fields, commits, close, restore }) {
       }}>
       <span className="type-item-name">{id} · {partLabel(sheet.document.parts[id].type)}</span>
       <FieldCommits.Provider value={commits}>
-        <PartValueFields {...fields} selectedId={id} compact />
+        <PartValueDrafts.Provider value={drafts}>
+          <PartValueFields {...fields} selectedId={id} compact />
+        </PartValueDrafts.Provider>
       </FieldCommits.Provider>
     </form>
   </ui.Popover>;
@@ -521,8 +533,14 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   // Inputs run one at a time in arrival order; none is dropped while another waits.
   // The next input clears the previous error card; a new failure replaces it.
+  function afterPartValues(task) {
+    const session = activePartEdit.current;
+    if (!session) return task();
+    return session.dismiss?.("other").then(accepted => accepted ? task() : undefined);
+  }
+
   function perform(task, { clearError = true, switchCircuit = false } = {}) {
-    if (switchCircuit && activePartEdit.current) return Promise.resolve();
+    if (switchCircuit && activePartEdit.current) return afterPartValues(() => perform(task, { clearError, switchCircuit }));
     waiting.current += 1;
     setBusy(true);
     if (switchCircuit) {
@@ -743,7 +761,7 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   // `review` sees the core result before it replaces the working sheet; false discards it.
   function edit(ops, options) {
-    return perform(() => applyNow(ops, options));
+    return afterPartValues(() => perform(() => applyNow(ops, options)));
   }
 
   function applyNow(ops, { kind = ops[0].op, ...options } = {}) {
@@ -760,7 +778,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   function editProperty(ops) {
-    return perform(() => applyField(ops));
+    return afterPartValues(() => perform(() => applyField(ops)));
   }
 
   async function applyEdit(operation, input, { kind, started = performance.now(), review, partSession }) {
@@ -957,7 +975,6 @@ export function Editor({ ui, adapter, fileOpen }) {
   useEffect(() => { reportCircuit.current?.(); }, [file, dirty, adapter]);
 
   async function refreshDisk({ reload = false, background = false } = {}) {
-    if (reload && activePartEdit.current) return false;
     const { sheet: current, storage } = latest.current;
     const { file, disk, pendingDisk } = storage;
     const opened = await adapter.call("inspect", reload ? { file } : { file, expectedDiskRevision: disk.diskRevision });
@@ -1076,10 +1093,10 @@ export function Editor({ ui, adapter, fileOpen }) {
     command.current = true;
     setCommandPending(true);
     try {
-      if (await inputCommits.accepted() && (!activePartEdit.current || await activePartEdit.current.commits.accepted())) {
-        await perform(() => {
+      if (await inputCommits.accepted()) {
+        await afterPartValues(() => perform(() => {
           if (session === circuitSession.current && !circuitSwitches.current) return task();
-        });
+        }));
       }
     } catch (failure) {
       setError(failureText(failure));
@@ -1619,11 +1636,16 @@ export function Editor({ ui, adapter, fileOpen }) {
     setPartEdit(session);
   }
 
-  function closePartEdit(session) {
+  function closePartEdit(session, outsideField) {
     if (activePartEdit.current !== session) return;
     activePartEdit.current = null;
     setPartEdit(null);
-    requestAnimationFrame(() => scrollRef.current?.focus({ preventScroll: true }));
+    requestAnimationFrame(() => {
+      const next = outsideField?.isConnected && ownsEditingKeys(outsideField)
+        && outsideField.closest("[data-panel='properties'], [data-left-view='variables']")
+        ? outsideField : scrollRef.current;
+      next?.focus({ preventScroll: true });
+    });
   }
 
   async function restorePartEdit(session) {
@@ -1823,12 +1845,13 @@ export function Editor({ ui, adapter, fileOpen }) {
     if (!pan.current) setPanning(false);
   }
 
+  const circuitActionPending = switchingCircuit || (busy && !partEdit);
   const circuitActions = <>
-    <ui.Button variant={sheet ? "ghost" : "default"} disabled={busy} onClick={() => createCircuit()}>새 회로…</ui.Button>
-    <ui.Button disabled={busy} onClick={openCircuit}>열기…</ui.Button>
+    <ui.Button variant={sheet ? "ghost" : "default"} disabled={circuitActionPending} onClick={() => createCircuit()}>새 회로…</ui.Button>
+    <ui.Button disabled={circuitActionPending} onClick={openCircuit}>열기…</ui.Button>
     <div style={{ width: "8rem", minWidth: 0 }}>
       <ui.Select label="예제…" hideLabel placeholder="예제…" value=""
-        disabled={busy || !examples.length} onValueChange={createCircuit}
+        disabled={circuitActionPending || !examples.length} onValueChange={createCircuit}
         options={examples.map(({ file, title, description }) => ({
           value: file, label: `${title} · ${description}`,
         }))} />
@@ -1931,11 +1954,12 @@ export function Editor({ ui, adapter, fileOpen }) {
         data-open-waveform="" onClick={showWaveform}>{run?.state === "completed" ? "파형 보기" : "파형"}</ui.Button>
     </div>}>
     <ui.Notifications items={[...editorNotices(error, run, start), ...(transferNotice ? [transferNotice] : [])]} />
-    {diskProblem && <ui.Notice tone="error">{diskProblem}</ui.Notice>}
-    {pendingDisk && <ui.Notice>
-      <div role="status">디스크의 회로가 바뀌었습니다. 어느 버전을 사용할까요?</div>
+    {diskProblem && <ui.InPlaceStatus tone="error">{diskProblem}</ui.InPlaceStatus>}
+    {pendingDisk && <ui.InPlaceStatus>
+      <div>디스크의 회로가 바뀌었습니다. 어느 버전을 사용할까요?</div>
       <div style={{ display: "flex", flexWrap: "wrap", gap: "var(--space-2)" }}>
-        <ui.Button disabled={busy} onClick={() => perform(() => refreshDisk({ reload: true }))}>다시 불러오기</ui.Button>
+        <ui.Button disabled={circuitActionPending}
+          onClick={() => afterPartValues(() => perform(() => refreshDisk({ reload: true })))}>다시 불러오기</ui.Button>
         <ui.Button disabled={busy} onClick={() => perform(() => {
           const current = latest.current.storage;
           if (current.pendingDisk === pendingDisk) {
@@ -1943,7 +1967,7 @@ export function Editor({ ui, adapter, fileOpen }) {
           }
         })}>내 변경 유지</ui.Button>
       </div>
-    </ui.Notice>}
+    </ui.InPlaceStatus>}
     <section ref={screenRoot} aria-label="LitzSim 회로 편집기" style={styles.body}
         onKeyDown={onKeyDown} onKeyUp={onKeyUp} onPaste={onPaste}>
         <div ref={frameRef} style={styles.frame} onScroll={() => {
@@ -2088,8 +2112,8 @@ export function Editor({ ui, adapter, fileOpen }) {
       parameters={transferPart.parameters} display={sheet.layout.transferFunctions[transferEditId]}
       context={{ adapter, document: sheet.document, revision: sheet.revision }} disabled={busy}
       commit={editTransferDraft} onClose={() => setTransferEditId(null)} />}
-    {partEdit && <PartValuePopover id={partEdit.id} anchor={partEdit.anchor} commits={partEdit.commits}
-      close={() => closePartEdit(partEdit)} restore={() => restorePartEdit(partEdit)}
+    {partEdit && <PartValuePopover session={partEdit}
+      close={outsideField => closePartEdit(partEdit, outsideField)} restore={() => restorePartEdit(partEdit)}
       fields={{ ui, sheet, history, restoreVersion, busy: switchingCircuit, adapter,
         editDraft: ops => editDraft(ops, partEdit),
         editArrayParameter: (id, key, text) => editArrayParameter(id, key, text, partEdit),

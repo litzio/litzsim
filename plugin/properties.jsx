@@ -10,7 +10,7 @@ import {
 import { isComposing, keepNumberDraft, partFieldOwner } from "./field-edits.js";
 import { SourcePreview, useEditPreview } from "./source-preview.jsx";
 import { TransferFunctionSummary } from "./transfer-function-panel.jsx";
-import { useFieldCommit } from "./field-commit.jsx";
+import { useFieldCommit, usePartValueDraft } from "./field-commit.jsx";
 
 export const propertyStyles = {
   group: { display: "flex", flexDirection: "column", gap: "var(--space-1)" },
@@ -97,6 +97,7 @@ function NumberField({ ui, owner, fieldOwner = owner, restoreVersion, name, text
       }
     });
   }
+  usePartValueDraft(input, commit);
   const compact = React.useContext(CompactValues);
   const result = typeof next === "string" && Number.isFinite(evaluated) ? formatSI(evaluated) : null;
   const rms = formulaRms && result ? formatSI(sineRmsFromPeak(evaluated)) : null;
@@ -125,6 +126,7 @@ const rowStyles = {
   grid: { display: "grid", gridTemplateColumns: "max-content minmax(8rem, max-content)",
     columnGap: "var(--space-2)", rowGap: "var(--space-1)", alignItems: "center", fontSize: "var(--font-size-sm)" },
   row: { display: "grid", gridColumn: "1 / -1", gridTemplateColumns: "subgrid", alignItems: "center", rowGap: "var(--space-1)" },
+  name: { overflowWrap: "anywhere" },
   control: { display: "flex", alignItems: "center", gap: "var(--space-1)", minWidth: 0 },
   below: { gridColumn: 2, display: "grid", width: 0, minWidth: "100%", overflowWrap: "anywhere" },
 };
@@ -133,11 +135,31 @@ function FieldGroup({ children }) {
   return React.useContext(CompactValues) ? children : <div style={styles.group}>{children}</div>;
 }
 
+function CompactValueGrid({ children }) {
+  const grid = React.useRef(null);
+  const [labelWidth, setLabelWidth] = React.useState(null);
+  React.useLayoutEffect(() => {
+    const element = grid.current;
+    // Keep the input column aligned when a clock mode adds or removes label rows.
+    const observer = new ResizeObserver(() => {
+      if (!element.getBoundingClientRect().width) return;
+      const firstTrack = Number.parseFloat(getComputedStyle(element).gridTemplateColumns);
+      if (!Number.isFinite(firstTrack) || firstTrack <= 0) return;
+      setLabelWidth(firstTrack);
+      observer.disconnect();
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  return <div ref={grid} style={{ ...rowStyles.grid, gridTemplateColumns: labelWidth === null
+    ? rowStyles.grid.gridTemplateColumns : `${labelWidth}px minmax(8rem, max-content)` }}>{children}</div>;
+}
+
 function ValueField({ text, children, suffix, below }) {
   const compact = React.useContext(CompactValues);
   if (!compact) return <label style={styles.field}><span>{text}</span>{children}{below}</label>;
   return <label style={rowStyles.row}>
-    <span>{text}</span>
+    <span style={rowStyles.name}>{text}</span>
     <span style={rowStyles.control}>
       {children}
       {suffix && <span style={{ ...formulaMuted, flex: "none", whiteSpace: "nowrap" }} aria-hidden="true">{suffix}</span>}
@@ -169,7 +191,7 @@ function ValueSelect({ ui, label, value, edit, editDraft, operations, commit, ..
   const error = problem && <FormulaProblem message={problem} />;
   if (!compact) return <>{control}{error}</>;
   return <div style={rowStyles.row}>
-    <span aria-hidden="true">{label}</span>
+    <span style={rowStyles.name} aria-hidden="true">{label}</span>
     <span data-value-invalid={problem ? "" : undefined}>{control}</span>
     {error && <span style={rowStyles.below}>{error}</span>}
   </div>;
@@ -255,6 +277,7 @@ function SumProperties({ ui, id, parameters, disabled, commit }) {
   const { inputs, iconShape } = parameters;
   const [draft, setDraft] = React.useState(inputs);
   const [inputError, setInputError] = React.useState(null);
+  const input = React.useRef(null);
   const compact = React.useContext(CompactValues);
   const fieldCommit = useFieldCommit();
   React.useEffect(() => { setDraft(inputs); setInputError(null); fieldCommit.clear(); }, [inputs]);
@@ -266,10 +289,11 @@ function SumProperties({ ui, id, parameters, disabled, commit }) {
       return !reason;
     });
   }
+  usePartValueDraft(input, commitInputs);
   const errorStyle = { color: "var(--id-color-danger)", fontSize: "var(--font-size-xs)" };
   return <>
     <ValueField text="입력 부호" below={inputError && <span role="alert" style={errorStyle}>{inputError}</span>}>
-      <ui.Input compact={compact || undefined} size={compact ? 1 : undefined} data-parameter="inputs" value={draft} disabled={disabled} aria-invalid={!!inputError}
+      <ui.Input ref={input} compact={compact || undefined} size={compact ? 1 : undefined} data-parameter="inputs" value={draft} disabled={disabled} aria-invalid={!!inputError}
         data-circuit-draft={draft !== inputs || undefined}
         onChange={event => { setDraft(event.target.value); setInputError(null); fieldCommit.clear(); }}
         onBlur={commitInputs} onKeyDown={event => {
@@ -291,6 +315,7 @@ function ArrayField({ ui, id, name, value, disabled, commit }) {
   const [draft, setDraft] = React.useState(shown);
   const [problem, setProblem] = React.useState(null);
   const [notice, setNotice] = React.useState(null);
+  const input = React.useRef(null);
   const fieldCommit = useFieldCommit();
   React.useEffect(() => { setDraft(shown); setProblem(null); fieldCommit.clear(); }, [shown]);
   function commitDraft() {
@@ -302,13 +327,14 @@ function ArrayField({ ui, id, name, value, disabled, commit }) {
       return !result?.problem;
     });
   }
+  usePartValueDraft(input, commitDraft);
   const [text] = PARAMETERS[name] ?? [name];
   const compact = React.useContext(CompactValues);
   return <ValueField text={text} below={(problem || notice) && <>
     {problem && <FormulaProblem message={problem} />}
     {notice && <span role="status" style={{ color: "var(--id-color-text-muted)", fontSize: "var(--font-size-xs)" }}>{notice}</span>}
   </>}>
-    <ui.Input compact={compact || undefined} size={compact ? 1 : undefined} data-parameter={name} value={draft} disabled={disabled} aria-invalid={!!problem}
+    <ui.Input ref={input} compact={compact || undefined} size={compact ? 1 : undefined} data-parameter={name} value={draft} disabled={disabled} aria-invalid={!!problem}
       data-circuit-draft={draft !== shown || undefined}
       onChange={event => { setDraft(event.target.value); setProblem(null); fieldCommit.clear(); }}
       onBlur={commitDraft} onKeyDown={event => {
@@ -377,7 +403,7 @@ export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion
     </FieldGroup>}
   </>;
   return <CompactValues.Provider value={Boolean(compact)}>
-    {compact ? <div style={rowStyles.grid}>{values}</div> : values}
+    {compact ? <CompactValueGrid>{values}</CompactValueGrid> : values}
   </CompactValues.Provider>;
 }
 
