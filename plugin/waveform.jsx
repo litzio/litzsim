@@ -1,4 +1,5 @@
 import React from "react";
+import { Check, CircleHelp, Ellipsis, Grid2X2, Maximize, Pin, PinOff, Plus, Ruler, Sigma, Square, Trash2 } from "lucide-react";
 import { formatSI, parseSI } from "./parts.js";
 import {
   addPlotSignal, applyToAll, axisUnits, defaultRun, formatValue, keepSignals, keepView, niceStep, panRange,
@@ -117,38 +118,16 @@ function SignalName({ ui, signal, onRename }) {
 }
 
 
-const ICON_PATHS = {
-  more: "M4 12h.01 M12 12h.01 M20 12h.01",
-  cursor: "M6 4v16 M18 4v16 M10 12h4",
-  cursorOn: "M6 4v16 M18 4v16 M9 12l2 2 4-4",
-  fit: "M9 4H4v5 M15 4h5v5 M20 15v5h-5 M4 15v5h5 M8 12h8",
-  add: "M12 5v14 M5 12h14",
-  help: "M12 21a9 9 0 1 1 0-18 9 9 0 0 1 0 18 M9 9a3 3 0 1 1 4 3c-1 .4-1 1-1 2 M12 17h.01",
-  pin: "M14 3l7 7-4 1-2 5-7-7 5-2 1-4 M11.5 12.5 4 20",
-  check: "M4 12l5 5L20 6",
-  unchecked: "M5 5h14v14H5z",
-  grid: "M4 4h16v16H4z M4 12h16 M12 4v16",
-  formula: "M18 4H6l7 8-7 8h12",
-  delete: "M4 6h16 M9 6V3h6v3 M6 6l1 15h10l1-15 M10 10v7 M14 10v7",
-};
-
-function WaveIcon({ name }) {
-  return <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor"
-    strokeWidth={name === "more" ? 3 : 1.75} strokeLinecap="round" strokeLinejoin="round">
-    <path d={ICON_PATHS[name]} />
-  </svg>;
-}
-
-function IconButton({ ui, icon, label, hint = label, variant = "ghost", ...props }) {
+function IconButton({ ui, icon: Icon, label, hint = label, variant = "ghost", ...props }) {
   return <ui.Button size="icon" variant={variant} title={hint} aria-label={label} {...props}>
-    <WaveIcon name={icon} />
+    <Icon aria-hidden="true" />
   </ui.Button>;
 }
 
-function MenuButton({ ui, icon, danger, style, children, ...props }) {
+function MenuButton({ ui, icon: Icon, danger, style, children, ...props }) {
   return <ui.Button size="sm" variant="ghost" {...props}
     style={{ justifyContent: "flex-start", ...(danger && { color: "var(--id-color-danger)" }), ...style }}>
-    {icon && <WaveIcon name={icon} />}{children}
+    {Icon && <Icon aria-hidden="true" />}{children}
   </ui.Button>;
 }
 
@@ -174,7 +153,7 @@ function WavePopover({ ui, icon, triggerStyle, label, side, children }) {
 }
 
 function GraphTools({ ui, index, channels, graph, onAdd, onSignal, onSettings, onRemove }) {
-  return <WavePopover ui={ui} icon="more" triggerStyle={styles.graphTool} label={`그래프 ${index + 1} 도구`}>{close => <>
+  return <WavePopover ui={ui} icon={Ellipsis} triggerStyle={styles.graphTool} label={`그래프 ${index + 1} 도구`}>{close => <>
     <SignalPicker ui={ui} index={index} channels={channels} signals={graph.signals}
       onAdd={name => { close(); onAdd(name); }} />
     {graph.signals.map(signal => <div key={signal.name} style={styles.menuRow} data-signal={signal.name}>
@@ -186,15 +165,15 @@ function GraphTools({ ui, index, channels, graph, onAdd, onSignal, onSettings, o
       <ui.Button size="sm" variant="ghost" aria-label={`${plotSignalLabel(signal)} 빼기`} title="이 그래프에서 빼기"
         style={{ color: "var(--id-color-danger)" }} onClick={() => onSignal(signal.name, () => [])}>×</ui.Button>
     </div>)}
-    <MenuButton ui={ui} icon="grid" onClick={() => { close(); onSettings(); }}>축·격자</MenuButton>
-    <MenuButton ui={ui} icon="delete" danger onClick={() => { close(); onRemove(); }}>그래프 삭제</MenuButton>
+    <MenuButton ui={ui} icon={Grid2X2} onClick={() => { close(); onSettings(); }}>축·격자</MenuButton>
+    <MenuButton ui={ui} icon={Trash2} danger onClick={() => { close(); onRemove(); }}>그래프 삭제</MenuButton>
   </>}</WavePopover>;
 }
 
 function SignalPicker({ ui, index, channels, signals, onAdd }) {
   const [query, setQuery] = React.useState(null);
   const matches = searchPlotChannels(channels, signals, query ?? "");
-  if (query === null) return <MenuButton ui={ui} icon="add"
+  if (query === null) return <MenuButton ui={ui} icon={Plus}
     disabled={!matches.length} aria-label={`그래프 ${index + 1}에 신호 추가`} onClick={() => setQuery("")}>신호 추가</MenuButton>;
 
   return <>
@@ -1260,7 +1239,7 @@ function WaveformWindow({ ui, adapter }) {
   const completeLabel = Number.isFinite(duration) ? `완료 · ${elapsedLabel(duration)}` : "완료";
   const compactCompletion = completeLabel !== "완료" && !wideHeader && status.length && headerWidth < 580;
   const toggleTimeAxes = () => setShowEachTimeAxis(shown => !shown);
-  const timeAxisIcon = showEachTimeAxis ? "check" : "unchecked";
+  const TimeAxisIcon = showEachTimeAxis ? Check : Square;
   const timeAxisToggle = { "aria-pressed": showEachTimeAxis, onClick: toggleTimeAxes };
   // End-align the controls into the clear space after the title. The Host reserves
   // a tab's worth of space for the heading even when the actual title is shorter.
@@ -1291,21 +1270,21 @@ function WaveformWindow({ ui, adapter }) {
       <ui.Button size="sm" style={{ paddingInline: "var(--space-1)" }}
         title="LitzSim 회로 화면을 엽니다." data-open-circuit="" onClick={openCircuit}>회로</ui.Button>
       {run && <>
-        {wideHeader && <ui.Button size="sm" {...timeAxisToggle}><WaveIcon name={timeAxisIcon} />각 그래프에 X축 표시</ui.Button>}
-        <IconButton ui={ui} icon={cursorsOn ? "cursorOn" : "cursor"} label="커서" aria-pressed={cursorsOn}
+        {wideHeader && <ui.Button size="sm" {...timeAxisToggle}><TimeAxisIcon aria-hidden="true" />각 그래프에 X축 표시</ui.Button>}
+        <IconButton ui={ui} icon={Ruler} label="커서" aria-pressed={cursorsOn}
           hint={cursorsOn ? "커서 끄기" : "커서 켜기"} variant={cursorsOn ? "outline" : "ghost"} onClick={toggleCursors} />
-        <IconButton ui={ui} icon="fit" label="전체 보기" hint="전체 보기 (그래프에서 Home)" onClick={() => fullView(performance.now())} />
-        <IconButton ui={ui} icon="add" label="그래프 추가" variant="default" onClick={addGraph} />
-        <WavePopover key={runKey} ui={ui} icon="more" label="파형 도구">{close => <>
+        <IconButton ui={ui} icon={Maximize} label="전체 보기" hint="전체 보기 (그래프에서 Home)" onClick={() => fullView(performance.now())} />
+        <IconButton ui={ui} icon={Plus} label="그래프 추가" variant="default" onClick={addGraph} />
+        <WavePopover key={runKey} ui={ui} icon={Ellipsis} label="파형 도구">{close => <>
           {!run.waveFile && <>
-            <MenuButton ui={ui} icon={run.pinned ? "check" : "pin"} aria-pressed={run.pinned}
+            <MenuButton ui={ui} icon={run.pinned ? PinOff : Pin} aria-pressed={run.pinned}
               title="고정한 실행은 자동 정리에서 빠집니다. 고정하지 않은 실행은 회로마다 최근 10개만 남습니다."
               onClick={togglePin}>{run.pinned ? "고정 해제" : "고정"}</MenuButton>
-            <MenuButton ui={ui} icon="delete" danger title="이 실행의 폴더를 지웁니다."
+            <MenuButton ui={ui} icon={Trash2} danger title="이 실행의 폴더를 지웁니다."
               onClick={() => { close(); deleteRun(); }}>실행 삭제</MenuButton>
           </>}
-          {!wideHeader && <MenuButton ui={ui} icon={timeAxisIcon} {...timeAxisToggle}>각 그래프에 X축 표시</MenuButton>}
-          <MenuButton ui={ui} icon="formula" disabled title="수식으로 새 신호를 만드는 기능은 후속 단계에서 제공합니다.">수식 신호</MenuButton>
+          {!wideHeader && <MenuButton ui={ui} icon={TimeAxisIcon} {...timeAxisToggle}>각 그래프에 X축 표시</MenuButton>}
+          <MenuButton ui={ui} icon={Sigma} disabled title="수식으로 새 신호를 만드는 기능은 후속 단계에서 제공합니다.">수식 신호</MenuButton>
           <TimeAxis ui={ui} live={live} full={run.timeRange} step={timeStep} onApply={applyTimeAxis} onAuto={autoTimeAxis} />
         </>}</WavePopover>
       </>}
@@ -1403,7 +1382,7 @@ function WaveformWindow({ ui, adapter }) {
       onApplyAll={(settings, moved) => applySettings(editing, settings, moved, true)} />}
     <footer style={styles.status}>
       {appliedStep && <span style={{ flexBasis: "100%", overflowWrap: "anywhere" }}>{appliedStep}</span>}
-      <span><WavePopover ui={ui} icon="help" label="조작 안내" side="top">{() =>
+      <span><WavePopover ui={ui} icon={CircleHelp} label="조작 안내" side="top">{() =>
         <ul style={{ margin: 0, paddingInlineStart: "var(--space-4)" }}>
           <li>휠로 모든 그래프의 시간축 확대·축소</li>
           <li>Shift+휠로 해당 그래프의 세로축 확대·축소</li>

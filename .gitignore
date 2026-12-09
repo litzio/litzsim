@@ -1,3 +1,5 @@
 build/
 target/
 aqtinstall.log
+/plugin/node_modules/
+/plugin/*.bundle.js

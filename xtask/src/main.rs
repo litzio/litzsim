@@ -60,6 +60,9 @@ fn package_plugin() -> Result<(), Box<dyn Error>> {
     fs::create_dir_all(&bin)?;
     fs::create_dir_all(output.join("vendor/katex"))?;
     for file in [
+        ".npmrc",
+        "package.json",
+        "package-lock.json",
         "host.mjs",
         "screen.jsx",
         "editor.jsx",
