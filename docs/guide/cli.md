@@ -14,6 +14,7 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
 - `parts transferFunction`의 새 소자는 `defaultParameters.expression`으로 시작합니다. `numerator`와 `denominator`의 조회 기본값은 `null`이며 `usedWhen`에 계수 쌍이 수식의 대체 입력임을 표시합니다.
 - `inspect`는 회로 문서, 정규화한 문서의 `revision`, 읽은 파일 바이트의 `diskRevision`, 단자별 네트와 격자 좌표, 계기 기준 방향을 반환합니다. 미접속 단자는 `missingPins`에서 확인할 수 있습니다. 같은 숫자 변수의 표기(`1000`, `1000.0`)는 문서 revision에 같은 값으로 반영됩니다.
 - `pinNets`는 저장된 네트 ID를, `resolvedPinNets`는 라벨 병합을 적용한 대표 네트 ID를 단자별로 반환합니다. 양쪽 모두 미접속 단자는 `null`입니다. `examples/clllc-current-loop.litzsim`에서 `PWM.gateB`와 `QAh.g`의 저장 ID는 각각 `B`, `B_switch`이고, 두 단자의 대표 ID는 모두 `B`입니다. `transformerConventions`는 이상 변압기 ID별로 `parts idealTransformer`와 같은 권선 규약을 반환합니다. `turnsRatio`가 0.9이면 v₁ = 0.9·v₂이고 점 단자는 `p1`, `p2`입니다.
+- `litzsim inspect examples/clllc-current-loop.litzsim --json --only signalFlow`는 신호 출력 `from`, 그 출력을 받는 입력 배열 `to`, 라벨 병합 후 대표 넷 `net`을 반환합니다. 센서 출력, 스위치 게이트 입력과 신호 넷의 노드 전압계도 추적할 수 있습니다. 받는 입력이 없는 출력은 `to: []`, 미접속 출력의 `net`은 `null`입니다. 구동원이 없는 입력으로 들어오는 연결 항목은 없습니다. 블록의 종류는 `document.parts`에서 확인하고, `litzsim parts TYPE`의 단자와 파라미터 및 [제어 블록 설명](control.md)으로 블록의 동작을 확인합니다.
 - 오류의 `validTerminals`는 대상 소자에서 현재 쓸 수 있는 단자명입니다. 대상 소자를 찾지 못하면 `validPartIds`를, 알 수 없는 종류에는 `validPartTypes`를 반환합니다. 기록 설정이 허용되지 않는 경우 `recordable`과 `alwaysRecorded`를 확인합니다. 전압계의 경우 각각 빈 배열과 `"voltage"`입니다. 노드 전압계는 연결에서 확인한 기록 채널의 이름과 단위를 `alwaysRecordedChannel`에 반환합니다. `measure`에서 채널을 찾지 못하면 `channel`과 `availableChannels`를 반환합니다.
 - `inspect`와 `layout`은 같은 `revision`에서 `variables`(변수별 원본 `source`, SI 계산값 `value`, 정렬된 직접 사용처 `uses`), `resolvedParameters`(소자 ID별 숫자 및 숫자 배열), `transferFunctions`(전달함수 원본·표시용 구문·계산된 분자와 분모)를 반환합니다. 사용처는 JSON Pointer입니다. 전달함수의 `syntax`는 원본 수식당 노드 배열 한 개를 반환합니다. 계수 입력에서는 계수마다 노드 배열을 하나씩 반환합니다. 마지막 노드가 식의 루트이고 `left`, `right`, `operand`와 `arguments` 배열의 원소는 앞 노드의 0부터 시작하는 인덱스입니다. 노드 종류(`kind`)는 `number`(`literal`, 접미사와 단위 포함), `name`(`name`), `pi`, `s`, `negate`, `binary`(`operator`, `**`는 `^`로 표시), `call`(원본 함수명 `name`과 순서대로 나열한 `arguments`)입니다. `sqrt`도 `call`로 반환합니다.
 - `apply`에서 `{"op":"setVariable","name":"f_c","value":"2k"}`로 변수 정의를 생성·교체하고 `{"op":"removeVariable","name":"f_c"}`로 삭제합니다. 숫자 파라미터는 `setParameter`에 JSON number 또는 수식 문자열로 전달합니다. 이름을 바꿀 때 새 이름 정의, 참조 교체, 기존 이름 삭제를 한 배치에 넣습니다. 배치가 끝나도 사용처가 남으면 `inUse`와 `uses`를 반환합니다. Receipt의 `changedVariables`는 추가·변경·삭제된 변수명이고, `affectedParts`에는 계산 파라미터가 바뀌거나 바뀐 변수를 직접 또는 간접 참조하는 기존 소자 ID가 들어갑니다.
@@ -25,6 +26,8 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
 - `layout`은 같은 문서 revision의 기호·단자·직각 배선·접속점·교차 점프·라벨과 겹침 진단을 반환합니다. 배선 기하는 네트의 단자 배열 순서와 무관하며, 라벨은 소유 기호 주변에 배치합니다. 좌표와 라벨 치수는 [회로도 기하 규약](../layout.md)을 따릅니다.
 
 회로를 만들거나 크게 고칠 때는 `litzsim layout --help`의 배치 규칙을 따릅니다. 편집 뒤 `litzsim layout FILE --json`의 `quality` 또는 파일 편집이나 상주 모드 `apply` 응답의 `layout.quality`에서 교차·꺾임·배선 길이와 라벨 수를 확인합니다. `issues`에서 겹침과 배선 실패 위치를 찾고, `labelCandidates`의 네트 ID를 `inspect`의 `pinNets`와 대조해 라벨로 이을 신호를 찾습니다. 배치를 고친 뒤 `layout`을 다시 실행해 전후 수치를 비교합니다. [품질 항목의 계산 기준](../layout.md#도면-품질-요약)
+
+`inspect`, `layout`, `apply` 끝에 `--only`와 쉼표로 구분한 최상위 필드 이름을 넘길 수 있습니다. 예를 들어 `litzsim layout FILE --json --only quality,issues`는 배치 진단을, `litzsim apply FILE --expect REV --ops ops.json --only receipt`는 편집 영수증을 가져옵니다. 선택 응답에는 `ok`, 문서의 `revision`(편집했다면 편집 후 값), 파일 읽기·저장 응답에 있는 `diskRevision`이 함께 나옵니다. 알 수 없는 필드 이름은 가능한 이름을 담은 오류와 함께 거절하며, 이 경우 `apply`는 파일을 쓰지 않습니다.
 
 ### 편집 연산
 
@@ -58,6 +61,8 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
 [회로 파일 규격과 저장 동작](file-format.md#회로-파일)을 참고합니다.
 
 `litzsim serve`는 요청 한 줄마다 JSON 한 줄을 반환합니다. `ping`은 버전을, `new`는 빈 v16 문서와 revision을 반환합니다. 빈 회로를 파일로 만들려면 `{"op":"create","file":"circuit.litzsim"}`을 표준 입력에 한 줄로 보냅니다. 응답의 `revision`으로 편집을 시작합니다. 성공한 `apply`, `undo`, `redo` 응답에는 `document`, `receipt`, 같은 revision의 `layout`이 함께 들어갑니다. 실패 응답의 `error` 객체에는 `code`와 `message`가 들어갑니다. 편집과 파일 요청의 필드는 다음과 같습니다.
+
+상주의 `inspect`, `layout`, `apply`에는 같은 필드 목록을 선택 문자열 `only`로 보낼 수 있습니다. 예를 들어 `{"op":"inspect","file":"circuit.litzsim","only":"signalFlow"}`로 신호 흐름을 조회합니다. `expectedDiskRevision`이 맞아 다시 읽을 필요가 없는 경우에는 `{"ok":true,"unchanged":true}`가 돌아옵니다.
 
 | `op` | 필드 |
 | --- | --- |

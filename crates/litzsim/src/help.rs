@@ -6,7 +6,11 @@ const COMMANDS: &[(&str, &str, &str)] = &[
         "",
         r#"Read newline-delimited JSON requests from stdin and reply on stdout.
 Send {"op":"create","file":"circuit.litzsim"} on one line to create a blank circuit file.
-The response includes its revision for apply. The destination must be a new file."#,
+The response includes its revision for apply. The destination must be a new file.
+For inspect, layout and apply requests, "only" accepts the same comma-separated
+field list as --only (example: {"op":"inspect","file":"circuit.litzsim","only":"signalFlow"}).
+Projected replies keep ok, revision and diskRevision when available. An unchanged
+file still returns {"ok":true,"unchanged":true}."#,
     ),
     (
         "parts",
@@ -15,13 +19,21 @@ The response includes its revision for apply. The destination must be a new file
     ),
     (
         "inspect",
-        "FILE --json",
-        "Read a circuit's document, revision, pins, variables with direct uses, resolved parameters and transfer function displays.\nCompare pinNets (file net IDs) and resolvedPinNets (net IDs after merging labels). See transformerConventions for winding polarity.",
+        "FILE --json [--only FIELD[,FIELD...]]",
+        "Read a circuit's document, revision, pins, variables with direct uses, resolved parameters and transfer function displays.
+Compare pinNets (file net IDs) and resolvedPinNets (net IDs after merging labels). See transformerConventions for winding polarity.
+Use --only to select top-level fields. ok, revision and diskRevision are always included.
+Example: litzsim inspect circuit.litzsim --json --only signalFlow,resolvedParameters
+signalFlow lists each output (from), its input terminals (to) and its resolved net.
+Unused outputs have an empty to list; an unconnected output has net null.
+Inputs without a driver have no incoming edge. Use document.parts for each block's
+type, then litzsim parts TYPE for its pins and parameter conventions.",
     ),
     (
         "layout",
-        "FILE --json",
+        "FILE --json [--only FIELD[,FIELD...]]",
         "Read circuit geometry, including segments with terminals, from and to.
+Use --only to select top-level fields (example: --only quality,issues). ok and revision are always included.
 After creating or editing a circuit, read quality for crossingCount, bendCount, wireLengthGrid,
 netLabelCount, overlapCount and wireThroughSymbolCount. Inspect issues for individual diagnostics.
 Review labelCandidates for net IDs ranked by crossings, then grid length. In circuits with
@@ -29,7 +41,7 @@ multiple power stages or control loops, use this list to find long signals betwe
     ),
     (
         "apply",
-        "FILE --expect REV --ops OPS.json",
+        "FILE --expect REV --ops OPS.json [--only FIELD[,FIELD...]]",
         "Apply a UTF-8 JSON batch to a saved circuit. Get REV from inspect.\nUse litzsim apply --schema for the batch schema and examples.\nUse setParameter with soc on sampler or with sampleClock on pi, integrator, step or ramp.
 Use rotateGroup with ids for a clockwise quarter turn. Use mirrorGroup with ids and axis (horizontal or vertical) to reflect the same selection.
 Carrier parameters and fixed clocks use phase_deg in [0, 360). PWM-synchronized clocks use position in [0, 1].
@@ -42,7 +54,10 @@ Add alphaBetaToDq or dqToAlphaBeta with theta in radians. Set alignment to cos f
 Enable output recording to record each transform terminal as <id>_<pin>.
 Add phaseShiftPwm with frequency in Hz and phase in degrees [-180, 180]. Connect gateA through gateD to nmos gates. This block requires the default finite kernel.
 A not output drives an nmos g only when its input is a pwm, dutyPwm, comparator, digitalPwm or phaseShiftPwm gate output, or such a not.
-The response includes layout.quality for the edited circuit. See litzsim layout --help for placement rules.",
+The response includes layout.quality for the edited circuit. See litzsim layout --help for placement rules.
+Use --only to select top-level fields. A selected response always includes ok, revision
+(the new document revision) and diskRevision. Unknown fields are rejected before the file is written.
+Example: litzsim apply circuit.litzsim --expect REV --ops ops.json --only receipt",
     ),
     (
         "undo",

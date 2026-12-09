@@ -282,6 +282,95 @@ fn parts_catalog_authors_a_sine_transformer_circuit() {
     assert_eq!(inspected["pinNets"]["QAh.g"], "B_switch");
     assert_eq!(inspected["resolvedPinNets"]["PWM.gateB"], "B");
     assert_eq!(inspected["resolvedPinNets"]["QAh.g"], "B");
+    let selected = folder.run(
+        &["inspect", "clllc.litzsim", "--json", "--only", "signalFlow"],
+        true,
+    );
+    let flow = selected["signalFlow"].as_array().unwrap();
+    assert!(flow.contains(&json!({"from":"PWM.gateB","to":["QAh.g"],"net":"B"})));
+    assert!(flow.contains(&json!({"from":"CS.out","to":["AVG.in"],"net":"current"})));
+    assert!(inspected.get("signalFlow").is_none());
+}
+
+#[test]
+fn selecting_fields_preserves_edit_revisions_and_rejects_typos_before_writing() {
+    let folder = TestDirectory::new("only");
+    let file = "partial.litzsim";
+    let path = folder.0.join(file);
+    let partial = json!({
+        "version": 16,
+        "parts": {
+            "REF": {"type":"constant","parameters":{"value":1}},
+            "A": {"type":"gain","parameters":{"gain":1}},
+            "B": {"type":"gain","parameters":{"gain":1}},
+            "Undriven": {"type":"gain","parameters":{"gain":1}}
+        },
+        "nets": {"ref":["REF.out","B.in","A.in"]},
+        "layout": {},
+        "simulation": {"timeStep_s":1e-6,"stopTime_s":4e-6}
+    });
+    let before = partial.to_string();
+    std::fs::write(&path, &before).unwrap();
+    let selected = folder.run(
+        &[
+            "inspect",
+            file,
+            "--json",
+            "--only",
+            "signalFlow,missingPins",
+        ],
+        true,
+    );
+    assert_eq!(
+        selected["signalFlow"],
+        json!([
+            {"from":"A.out","to":[],"net":null},
+            {"from":"B.out","to":[],"net":null},
+            {"from":"REF.out","to":["A.in","B.in"],"net":"ref"},
+            {"from":"Undriven.out","to":[],"net":null}
+        ])
+    );
+    assert!(
+        selected["missingPins"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("Undriven.in"))
+    );
+    assert_eq!(selected.as_object().unwrap().len(), 5);
+    let revision = selected["revision"].as_str().unwrap();
+    let geometry = folder.run(&["layout", file, "--json", "--only", "quality"], true);
+    assert_eq!(geometry["revision"], revision);
+    assert!(geometry["quality"].is_object());
+    assert_eq!(geometry.as_object().unwrap().len(), 3);
+
+    std::fs::write(
+        folder.0.join("ops.json"),
+        r#"[{"op":"setParameter","id":"REF","key":"value","value":2}]"#,
+    )
+    .unwrap();
+    let apply = |field, ok| {
+        folder.run(
+            &[
+                "apply", file, "--expect", revision, "--ops", "ops.json", "--only", field,
+            ],
+            ok,
+        )
+    };
+    let rejected = apply("receipt,typo", false);
+    assert!(
+        rejected["error"]["validFields"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("receipt"))
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    let edited = apply("receipt", true);
+    assert_eq!(edited.as_object().unwrap().len(), 4);
+    assert_ne!(edited["revision"], revision);
+    assert_eq!(edited["revision"], edited["receipt"]["afterRevision"]);
+    let reopened = folder.run(&["inspect", file, "--json"], true);
+    assert_eq!(edited["diskRevision"], reopened["diskRevision"]);
+    assert_eq!(edited["revision"], reopened["revision"]);
 }
 
 #[test]
@@ -1389,6 +1478,17 @@ fn serves_json_lines_until_stdin_closes() {
         })
     );
     assert_eq!(inspection["missingPins"], json!(["AM1.n", "AM1.p"]));
+    let compact = request(
+        json!({
+            "op": "apply", "document": blank["document"], "expectedRevision": blank["revision"],
+            "ops": [{"op": "add", "type": "ammeter", "grid": [8, 4]}], "only": "receipt"
+        }),
+        true,
+    );
+    assert_eq!(
+        compact,
+        json!({"ok":true,"receipt":edited["receipt"],"revision":inspection["revision"]})
+    );
     let mut undo = json!({
         "op": "undo", "document": edited["document"], "expectedAfter": inspection["revision"],
         "expectedBefore": edited["receipt"]["beforeRevision"],
