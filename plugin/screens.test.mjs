@@ -629,6 +629,26 @@ test("screens: signals are checked before use and a progress report expires", ()
   assert.deepEqual(resultStatus({ run: { runId: "file" }, circuitRevision: "b", progress: null, now: 0 }), []);
 });
 
+test("waveform icons use the panel's button sizing and define every referenced shape", () => {
+  const source = readFileSync(`${root}plugin/waveform.jsx`, "utf8");
+  const geometry = /const WAVE_ICONS = \{([\s\S]+?)\n\};/.exec(source)?.[1];
+  assert.ok(geometry);
+  const defined = new Set(Array.from(geometry.matchAll(/^  (\w+): \[/gm), ([, name]) => name));
+  const used = new Set(Array.from(source.matchAll(/\bWAVE_ICONS\.(\w+)/g), ([, name]) => name));
+  assert.ok(used.size > 0);
+  assert.deepEqual(used, defined);
+
+  const svg = /function WaveIcon\(\{ icon \}\) \{\s*return (<svg\b[^>]+>)/.exec(source)?.[1];
+  assert.ok(svg);
+  for (const attribute of [
+    'viewBox="0 0 24 24"', 'fill="none"', 'stroke="currentColor"', 'strokeWidth={2}',
+    'strokeLinecap="round"', 'strokeLinejoin="round"', 'aria-hidden="true"',
+  ]) {
+    assert.ok(svg.includes(attribute), attribute);
+  }
+  assert.doesNotMatch(svg, /\b(?:width|height|className)=/);
+});
+
 test("file association: the manifest hands both file types to the circuit screen, which opens a circuit once or relays a waveform file", async () => {
   const manifest = JSON.parse(readFileSync(`${root}plugin/litzio-plugin.json`, "utf8"));
   assert.match(manifest.description, /SDK 0\.37\.0 이상/);
