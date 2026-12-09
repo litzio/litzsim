@@ -1447,7 +1447,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     const add = additive(event);
     if (add) {
       if (wire) setSelected(current => ({ ...current, wires: toggle(current.wires, wire) }));
-    } else if (event.button !== 2 || !selected.wires.includes(wire)) {
+    } else {
       setSelected(wire ? { ...EMPTY_SELECTION, wires: [wire] } : EMPTY_SELECTION);
     }
     clearWire();
@@ -1836,9 +1836,10 @@ export function Editor({ ui, adapter, fileOpen }) {
       if (!busy && !marquee) edit(deleteSelection(selected));
     } else {
       const shortcut = shortcutOf(event);
-      if (shortcut === ROTATE_SHORTCUT && selected.parts.length) rotateSelection();
-      else if (shortcut === "F" && selected.parts.length) mirrorSelection("horizontal");
-      else if (shortcut === "Shift+F" && selected.parts.length) mirrorSelection("vertical");
+      const transformSelection = canTransform && !marquee;
+      if (shortcut === ROTATE_SHORTCUT && transformSelection) rotateSelection();
+      else if (shortcut === "F" && transformSelection) mirrorSelection("horizontal");
+      else if (shortcut === "Shift+F" && transformSelection) mirrorSelection("vertical");
       else if (BY_KEY[shortcut]) place(BY_KEY[shortcut].type);
       else handled = false;
     }
