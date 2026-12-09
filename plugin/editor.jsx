@@ -1428,7 +1428,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       setSelected(current => ({ ...current, parts: toggle(current.parts, id) }));
       return;
     }
-    const keep = event.button === 0 && selected.parts.includes(id);
+    const keep = selected.parts.includes(id);
     const ids = keep ? selected.parts : [id];
     if (!keep) setSelected({ ...EMPTY_SELECTION, parts: ids });
     if (event.button !== 0 || busy || activePartEdit.current) return;
@@ -1447,7 +1447,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     const add = additive(event);
     if (add) {
       if (wire) setSelected(current => ({ ...current, wires: toggle(current.wires, wire) }));
-    } else {
+    } else if (event.button !== 2 || !selected.wires.includes(wire)) {
       setSelected(wire ? { ...EMPTY_SELECTION, wires: [wire] } : EMPTY_SELECTION);
     }
     clearWire();
@@ -1836,9 +1836,9 @@ export function Editor({ ui, adapter, fileOpen }) {
       if (!busy && !marquee) edit(deleteSelection(selected));
     } else {
       const shortcut = shortcutOf(event);
-      if (shortcut === ROTATE_SHORTCUT && selectedId) edit([{ op: "rotate", id: selectedId }]);
-      else if (shortcut === "F" && selectedId) edit([{ op: "mirror", id: selectedId, axis: "horizontal" }]);
-      else if (shortcut === "Shift+F" && selectedId) edit([{ op: "mirror", id: selectedId, axis: "vertical" }]);
+      if (shortcut === ROTATE_SHORTCUT && selected.parts.length) rotateSelection();
+      else if (shortcut === "F" && selected.parts.length) mirrorSelection("horizontal");
+      else if (shortcut === "Shift+F" && selected.parts.length) mirrorSelection("vertical");
       else if (BY_KEY[shortcut]) place(BY_KEY[shortcut].type);
       else handled = false;
     }
@@ -1849,6 +1849,14 @@ export function Editor({ ui, adapter, fileOpen }) {
     if (event.key !== " ") return;
     space.current = false;
     if (!pan.current) setPanning(false);
+  }
+
+  function rotateSelection() {
+    return edit([{ op: "rotateGroup", ids: selected.parts }]);
+  }
+
+  function mirrorSelection(axis) {
+    return edit([{ op: "mirrorGroup", ids: selected.parts, axis }]);
   }
 
   const circuitActionPending = switchingCircuit || (busy && !partEdit);
@@ -1923,19 +1931,21 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   const selectionName = selection?.type === "label" ? `${selection.parameters.text} 라벨`
     : selection?.type === "ground" ? "GND" : selectedId;
+  const canTransform = selected.parts.length > 0;
+  const transformHint = `${ROTATE_SHORTCUT} 회전 · F 좌우 반전 · Shift+F 상하 반전`;
   const hint = marquee ? `영역 선택 · 소자 ${selected.parts.length} · 도선 ${selected.wires.length}`
     : suggestion && !preview ? `연결 추천: ${suggestion.a} ↔ ${suggestion.b} · Enter 연결 · Esc 취소`
     : preview ? (suggestion ? `놓으면 ${suggestion.a} ↔ ${suggestion.b} 연결을 추천합니다` : "놓을 위치로 끌어 옮기세요")
       : wiring && wiring.mode !== "press" ? wireHint(wiring, aimedCheck)
         : wire ? `도선 선택 · ${wire.terminals.join(" – ")} · Delete / Backspace / 우클릭으로 삭제`
-          : selectedCount > 1 ? `소자 ${selected.parts.length} · 도선 ${selected.wires.length} 선택 · Delete 삭제 · Esc 해제`
-            : selection ? `${selectionName} 선택 · ${ROTATE_SHORTCUT} 회전 · F 좌우 반전 · Shift+F 상하 반전 · Delete 삭제 · 끌어서 이동`
+          : selectedCount > 1 ? `소자 ${selected.parts.length} · 도선 ${selected.wires.length} 선택${canTransform ? ` · ${transformHint}` : ""} · Delete 삭제 · Esc 해제`
+            : selection ? `${selectionName} 선택 · ${transformHint} · Delete 삭제 · 끌어서 이동`
               : "빈 곳 끌기 영역 선택 · 가운데 버튼 또는 Space+끌기 이동 · R 저항 · Ctrl+' 격자 보기 · Ctrl+Z 되돌리기";
 
   const menu = [
-    { id: "rotate", label: `회전 (${ROTATE_SHORTCUT})`, icon: null, visible: Boolean(selection), disabled: busy, run: () => edit([{ op: "rotate", id: selectedId }]) },
-    { id: "mirror-h", label: "좌우 반전 (F)", icon: null, visible: Boolean(selection), disabled: busy, run: () => edit([{ op: "mirror", id: selectedId, axis: "horizontal" }]) },
-    { id: "mirror-v", label: "상하 반전 (Shift+F)", icon: null, visible: Boolean(selection), disabled: busy, run: () => edit([{ op: "mirror", id: selectedId, axis: "vertical" }]) },
+    { id: "rotate", label: `회전 (${ROTATE_SHORTCUT})`, icon: null, visible: canTransform, disabled: busy, run: rotateSelection },
+    { id: "mirror-h", label: "좌우 반전 (F)", icon: null, visible: canTransform, disabled: busy, run: () => mirrorSelection("horizontal") },
+    { id: "mirror-v", label: "상하 반전 (Shift+F)", icon: null, visible: canTransform, disabled: busy, run: () => mirrorSelection("vertical") },
     { id: "delete", label: wire ? "도선 삭제" : "삭제 (Delete)", icon: null, danger: true, visible: selectedCount > 0, disabled: busy, run: () => edit(deleteSelection(selected)) },
     { id: "grid", label: "격자 보기 (Ctrl+')", icon: <span aria-label={showGrid ? "켜짐" : "꺼짐"}>{showGrid ? "✓" : "□"}</span>, visible: !selectedCount, run: () => setShowGrid(show => !show) },
     { id: "names", label: `이름 표시 (${NAME_VIEW_SHORTCUT})`, icon: <span aria-label={showNames ? "켜짐" : "꺼짐"}>{showNames ? "✓" : "□"}</span>, visible: !selectedCount, run: () => setShowNames(show => !show) },

@@ -29,8 +29,19 @@ pub enum Operation {
     Rotate {
         id: String,
     },
+    /// Rotate the selected parts 90° clockwise about their shared grid center.
+    RotateGroup {
+        #[schemars(length(min = 1))]
+        ids: Vec<String>,
+    },
     Mirror {
         id: String,
+        axis: MirrorAxis,
+    },
+    /// Reflect the selected parts about a shared sheet axis.
+    MirrorGroup {
+        #[schemars(length(min = 1))]
+        ids: Vec<String>,
         axis: MirrorAxis,
     },
     SetParameter {
@@ -202,6 +213,47 @@ pub enum MirrorAxis {
     Vertical,
 }
 
+#[derive(Clone, Copy)]
+enum LayoutTransform {
+    Rotate,
+    Mirror(MirrorAxis),
+}
+
+impl LayoutTransform {
+    fn offset(self, [x, y]: [i64; 2]) -> [i64; 2] {
+        match self {
+            Self::Rotate => [-y, x],
+            Self::Mirror(MirrorAxis::Horizontal) => [-x, y],
+            Self::Mirror(MirrorAxis::Vertical) => [x, -y],
+        }
+    }
+
+    fn orient(self, position: &mut Placement) {
+        use MirrorAxis::{Horizontal, Vertical};
+        position.mirror = match self {
+            Self::Rotate => {
+                position.rotation = Some((position.rotation.unwrap_or_default() + 90) % 360);
+                // The reflection is expressed in sheet axes, so rotate its axis too.
+                match position.mirror {
+                    Some(Mirror::Horizontal) => Some(Mirror::Vertical),
+                    Some(Mirror::Vertical) => Some(Mirror::Horizontal),
+                    other => other,
+                }
+            }
+            Self::Mirror(axis) => match (position.mirror, axis) {
+                (None, Horizontal) => Some(Mirror::Horizontal),
+                (None, Vertical) => Some(Mirror::Vertical),
+                (Some(Mirror::Horizontal), Vertical) | (Some(Mirror::Vertical), Horizontal) => {
+                    Some(Mirror::Both)
+                }
+                (Some(Mirror::Horizontal), Horizontal) | (Some(Mirror::Vertical), Vertical) => None,
+                (Some(Mirror::Both), _) => unreachable!("normalized mirror"),
+            },
+        };
+        position.normalize_orientation();
+    }
+}
+
 fn variable_value_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
     schemars::json_schema!({ "type": ["number", "string"] })
 }
@@ -216,6 +268,8 @@ pub fn operation_schema() -> Value {
         ],
         [{"op":"removeVariable", "name":"unused"}],
         [{"op":"renameLabelGroup", "id":"LABEL1", "text":"Gate"}],
+        [{"op":"rotateGroup", "ids":["PI_I", "PI_V"]}],
+        [{"op":"mirrorGroup", "ids":["PI_I", "PI_V"], "axis":"horizontal"}],
         [Operation::SetParameter {
             id: "C1".into(),
             key: "capacitance_F".into(),
@@ -740,31 +794,17 @@ impl Circuit {
             }
             Operation::Rotate { id } => {
                 self.require_part(id)?;
-                let position = self.layout.entry(id.clone()).or_default();
-                position.rotation = Some((position.rotation.unwrap_or_default() + 90) % 360);
-                // Rotate the current pose, including any previous reflection.
-                position.mirror = match position.mirror {
-                    Some(Mirror::Horizontal) => Some(Mirror::Vertical),
-                    Some(Mirror::Vertical) => Some(Mirror::Horizontal),
-                    other => other,
-                };
-                position.normalize_orientation();
+                LayoutTransform::Rotate.orient(self.layout.entry(id.clone()).or_default());
+            }
+            Operation::RotateGroup { ids } => {
+                self.transform_group(ids, LayoutTransform::Rotate)?;
             }
             Operation::Mirror { id, axis } => {
                 self.require_part(id)?;
-                let position = self.layout.entry(id.clone()).or_default();
-                use MirrorAxis::{Horizontal, Vertical};
-                position.mirror =
-                    match (position.mirror, axis) {
-                        (None, Horizontal) => Some(Mirror::Horizontal),
-                        (None, Vertical) => Some(Mirror::Vertical),
-                        (Some(Mirror::Horizontal), Vertical)
-                        | (Some(Mirror::Vertical), Horizontal) => Some(Mirror::Both),
-                        (Some(Mirror::Horizontal), Horizontal)
-                        | (Some(Mirror::Vertical), Vertical) => None,
-                        (Some(Mirror::Both), _) => unreachable!("normalized mirror"),
-                    };
-                position.normalize_orientation();
+                LayoutTransform::Mirror(*axis).orient(self.layout.entry(id.clone()).or_default());
+            }
+            Operation::MirrorGroup { ids, axis } => {
+                self.transform_group(ids, LayoutTransform::Mirror(*axis))?;
             }
             Operation::RenameLabelGroup { id, text } => {
                 let source = label_name(self.label_text(id)?);
@@ -961,6 +1001,41 @@ impl Circuit {
             | Operation::Rename { .. } => {
                 unreachable!("applied by `apply`")
             }
+        }
+        Ok(())
+    }
+
+    fn transform_group(&mut self, ids: &[String], transform: LayoutTransform) -> Result<(), Error> {
+        let mut placements = BTreeMap::new();
+        for id in ids {
+            self.require_part(id)?;
+            placements.insert(id, self.layout.get(id).copied().unwrap_or_default());
+        }
+        let Some((_, anchor)) = placements.first_key_value() else {
+            return Err(Error::invalid("ids", "Select at least one part"));
+        };
+        // Round each bounding-box midpoint toward the same part. This tie-break
+        // follows the group when an axis is flipped or swapped, so the center
+        // stays fixed even when the extents have different parity.
+        let midpoint = |coordinate: fn(&Placement) -> i32| {
+            let anchor = i64::from(coordinate(anchor));
+            let (min, max) = placements
+                .values()
+                .fold((anchor, anchor), |(min, max), part| {
+                    let value = i64::from(coordinate(part));
+                    (min.min(value), max.max(value))
+                });
+            let sum = min + max;
+            sum.div_euclid(2) + i64::from(sum.rem_euclid(2) != 0 && 2 * anchor > sum)
+        };
+        let [cx, cy] = [midpoint(|p| p.x), midpoint(|p| p.y)];
+        for (id, mut position) in placements {
+            let [x, y] = transform.offset([i64::from(position.x) - cx, i64::from(position.y) - cy]);
+            let overflow = || Error::invalid(id, "transformed position is outside the grid range");
+            position.x = i32::try_from(cx + x).map_err(|_| overflow())?;
+            position.y = i32::try_from(cy + y).map_err(|_| overflow())?;
+            transform.orient(&mut position);
+            self.layout.insert(id.clone(), position);
         }
         Ok(())
     }

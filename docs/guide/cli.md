@@ -33,7 +33,9 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
 | `move` | `id`, `grid: [x,y]` |
 | `paste` | `fragment`에 아래 [조각 JSON 객체](#회로-조각), 선택 `grid: [x,y]`. `grid`는 복사한 소자 중심 중 최소 x·y를 옮길 위치입니다. 생략하면 모든 소자를 오른쪽과 아래로 두 격자씩 옮깁니다. 겹침은 `move`와 같이 도면 진단에 나타납니다. |
 | `rotate` | `id`. 현재 자세에서 시계 방향으로 90° 회전합니다. |
+| `rotateGroup` | `ids` (소자 ID 배열, 하나 이상). 소자의 위치와 자세를 묶음 중심에서 시계 방향으로 90° 돌립니다. |
 | `mirror` | `id`, `axis`(`horizontal`은 좌우, `vertical`은 상하). 회로도 축을 기준으로 반전합니다. |
+| `mirrorGroup` | `ids` (소자 ID 배열, 하나 이상), `axis` (`horizontal` 좌우, `vertical` 상하). 소자의 위치와 자세를 묶음 중심을 지나는 축을 기준으로 뒤집습니다. |
 | `setParameter` | `id`, `key`(예: `resistance_ohm`), `value`(합산의 `inputs`·`iconShape`와 라벨의 `text`는 문자열, 숫자 파라미터는 숫자 또는 수식, 전달함수의 `expression`은 s 수식, `numerator`·`denominator`는 숫자·수식 배열 또는 공백·쉼표로 구분한 숫자 문자열, `initialState`는 숫자 배열 또는 공백·쉼표로 구분한 숫자 문자열). [전달함수](control.md#전달함수)에서 모드 전환과 초기 상태 규칙을 설명합니다. |
 | `setVariable` | `name`, `value`(숫자 또는 수식 문자열) |
 | `renameLabelGroup` | 기준 라벨 `id`, 새 이름 `text`. 기준 라벨과 이름이 같은 라벨을 모두 바꿉니다. 이름 비교 시 양끝 공백을 제거하고 유니코드 소문자로 변환합니다. |
@@ -47,6 +49,8 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
 | `setSimulation` | `key`가 `timeStep_s`, `stopTime_s`, `outputStep_s`이면 `value`는 초 단위 숫자, `integrationMethod`이면 `"trapezoidal"` 또는 `"backwardEuler"` |
 | `insertInBranch` | `type`(예: `ammeter`, `currentSensor`), `layout` 전기 선분의 `terminals`, `from`, `to`. 선분을 끊고 소자를 직렬로 넣습니다. 첫 전기 단자(전류계와 전류 센서의 `p`)는 `terminals[0]` 쪽에 연결하므로 `terminals[0]`에서 `terminals[1]` 쪽으로 흐르는 전류가 양수입니다. 3격자 이하에서 전류계나 전류 센서가 이웃 기호와 겹치면 연산을 거절합니다. [가지에 끼우기](../layout.md#가지에-끼우기) |
 | `removeBranch` | `layout` 선분의 `terminals`, `from`, `to`. 선택한 선분에서 네트를 나누고, 단자가 하나만 남은 쪽은 미접속으로 만듭니다. [가지 끊기](../layout.md#가지-끊기) |
+
+묶음 중심은 선택한 소자 중심 좌표의 최소·최대 사이 중점입니다. 중점이 격자 사이에 있으면 좌표축마다 ID 정렬상 첫 소자 쪽 격자를 사용합니다. 연결은 유지하며, 겹침은 이동과 같이 도면 진단에 표시합니다.
 
 ### 회로 파일과 상주 모드
 
