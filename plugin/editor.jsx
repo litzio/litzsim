@@ -13,6 +13,7 @@ import { canEditPartValues, dismissPartValues, isComposing, labelDraftSubmission
 import { hasPartValues, Icon, PartValueFields, Properties, propertyStyles } from "./properties.jsx";
 import { TransferFunctionDialog } from "./transfer-function-panel.jsx";
 import { MeasurementView } from "./measurement-view.jsx";
+import { MeasurementPlacement, SavedMeasurements, useMeasurementPlacement, useMeasurementRun } from "./saved-measurements.jsx";
 import { VariableTable } from "./variable-table.jsx";
 import { activeRun, observeRun, runAction, RUN_POLL_MS, RUN_REVEAL_MS } from "./run-progress.js";
 import { RunButton, RunStatus, RunTime, useRunDisplay } from "./run-progress.jsx";
@@ -347,6 +348,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   // The disk baseline advances when the screen adopts or the user acknowledges a version.
   const [storage, setStorage] = useState({ file: null, disk: null, pendingDisk: null });
   const { file, pendingDisk } = storage;
+  const [measurementPlacement, setMeasurementPlacement] = useMeasurementPlacement(adapter);
   const [examples, setExamples] = useState([]);
   const [history, setHistory] = useState([]);
   const [redoHistory, setRedoHistory] = useState([]);
@@ -1251,6 +1253,9 @@ export function Editor({ ui, adapter, fileOpen }) {
   useEffect(() => {
     results.current.report(runFile.current, run);
   }, [run]);
+  const measurementRun = useMeasurementRun(adapter, file, run?.state === "completed" ? run.runId : null);
+  const savedMeasurements = placement => <SavedMeasurements key={file} ui={ui} adapter={adapter}
+    file={file} run={measurementRun} placement={placement} revision={sheet?.revision} />;
 
   // The waveform screen marks a result as older than the circuit by the working revision.
   const revision = sheet?.revision;
@@ -1970,6 +1975,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       <RunStatus ui={ui} run={run} display={display} />
       <ui.Button title="파형 화면을 옆에 엽니다. 실행이 끝나면 그 화면이 새 결과로 바뀝니다. 탭 메뉴에서 새 창으로 옮길 수 있습니다."
         data-open-waveform="" onClick={showWaveform}>{run?.state === "completed" ? "파형 보기" : "파형"}</ui.Button>
+      <MeasurementPlacement ui={ui} value={measurementPlacement} onChange={setMeasurementPlacement} />
     </div>}>
     <ui.Notifications items={[...editorNotices(error, run, start), ...(transferNotice ? [transferNotice] : [])]} />
     {diskProblem && <ui.InPlaceStatus tone="error">{diskProblem}</ui.InPlaceStatus>}
@@ -2028,7 +2034,8 @@ export function Editor({ ui, adapter, fileOpen }) {
           {leftView === "measurements" && <aside ref={leftPanelRef} id={leftPanelId} aria-label="측정 신호" data-left-view="measurements"
             style={leftPanelStyle}>
             <MeasurementView key={file} ui={ui} sheet={sheet} recordings={recordings} busy={busy}
-              jumpToPart={jumpToPart} edit={edit} setHover={setRecordingHover} />
+              jumpToPart={jumpToPart} edit={edit} setHover={setRecordingHover}
+              saved={measurementPlacement === "signals" ? savedMeasurements("signals") : null} />
           </aside>}
           {leftView === "variables" && <section ref={leftPanelRef} id={leftPanelId} aria-label="변수" data-left-view="variables"
             style={variablesWide ? { ...styles.library, minWidth: variableWidth, flex: 1, borderRight: "none" } : leftPanelStyle}>
@@ -2111,6 +2118,7 @@ export function Editor({ ui, adapter, fileOpen }) {
               editLabelText={editLabelText} openTransferEdit={openTransferEdit} adapter={adapter} />
           </aside>}
         </div>
+        {measurementPlacement === "results" && savedMeasurements("results")}
         <footer style={styles.status} aria-live="polite">
           <span data-hint="">{variablesCoverCanvas ? "변수 표 · Enter 적용 · Esc 취소" : hint}</span>
           {appliedStep && <span style={{ overflowWrap: "anywhere" }}>{appliedStep}</span>}

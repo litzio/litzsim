@@ -11,6 +11,7 @@ import {
 } from "./rules.js";
 import { activeRun, elapsedLabel, observeRun, RUN_POLL_MS } from "./run-progress.js";
 import { RunStatus, RunTime, useRunDisplay } from "./run-progress.jsx";
+import { MeasurementPlacement, SavedMeasurements, useMeasurementPlacement } from "./saved-measurements.jsx";
 
 // PSIM-style waveform window, a Litzio screen of its own beside the circuit screen or
 // in another window. It shows the last result: the circuit screen signals a completed
@@ -646,6 +647,7 @@ function TimeAxis({ ui, live, full, step, onApply, onAuto }) {
 }
 
 function WaveformWindow({ ui, adapter }) {
+  const [measurementPlacement, setMeasurementPlacement] = useMeasurementPlacement(adapter);
   const { useState, useRef, useMemo, useEffect, useLayoutEffect } = React;
   // The result to show (a run of a circuit file, or a waveform file) and whether the
   // storage has answered; what the circuit screens last said about their circuits and runs.
@@ -1448,6 +1450,9 @@ function WaveformWindow({ ui, adapter }) {
   }
 
   return frame(<>
+    <div style={{ display: "flex", justifyContent: "flex-end" }}>
+      <MeasurementPlacement ui={ui} value={measurementPlacement} onChange={setMeasurementPlacement} />
+    </div>
 
     <div ref={areaRef} style={styles.graphs}>
       {!graphs.length && <ui.EmptyState title="그래프를 추가하세요"
@@ -1471,6 +1476,10 @@ function WaveformWindow({ ui, adapter }) {
         </div>
       ))}
     </div>
+
+    {file && !run.waveFile && measurementPlacement === "wave" &&
+      <SavedMeasurements key={file} ui={ui} adapter={adapter} file={file} run={run}
+        placement="wave" revision={circuitRevision} />}
 
     {cursorsOn && <div style={styles.readout} aria-live="polite">
       <div style={styles.facts}>

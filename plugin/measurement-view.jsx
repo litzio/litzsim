@@ -7,7 +7,7 @@ const list = { display: "grid", gap: "var(--space-1)", margin: 0, padding: 0, li
 const row = { padding: "var(--space-2) 0", borderBottom: border };
 const muted = { color: "var(--id-color-text-muted)", fontSize: "var(--font-size-xs)" };
 
-export function MeasurementView({ ui, sheet, recordings, busy, jumpToPart, edit, setHover }) {
+export function MeasurementView({ ui, sheet, recordings, busy, jumpToPart, edit, setHover, saved }) {
   const [changedIds, setChangedIds] = React.useState([]);
   React.useLayoutEffect(() => () => setHover(null), [setHover]);
   const parts = measurementRows(sheet, recordings, changedIds);
@@ -40,5 +40,6 @@ export function MeasurementView({ ui, sheet, recordings, busy, jumpToPart, edit,
     {recordings.meters.length ? <ul aria-label="항상 기록되는 계측기" style={list}>
       {recordings.meters.map(({ id, type }) => <li key={id} style={row} {...hover(id)}>{partLink(id, type)}</li>)}
     </ul> : <span style={muted}>놓인 계측기가 없습니다.</span>}
+    {saved}
   </>;
 }
