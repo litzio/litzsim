@@ -11,6 +11,7 @@ import {
 } from "./rules.js";
 import { canEditPartValues, dismissPartValues, isComposing, labelDraftSubmission, labelSubmitKey, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
 import { hasPartValues, Icon, PartValueFields, Properties, propertyStyles } from "./properties.jsx";
+import { commonValueFields } from "./value-fields.js";
 import { TransferFunctionDialog } from "./transfer-function-panel.jsx";
 import { MeasurementView } from "./measurement-view.jsx";
 import { VariableTable } from "./variable-table.jsx";
@@ -354,6 +355,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const [selected, setSelected] = useState(EMPTY_SELECTION);
   const selectedCount = selected.parts.length + selected.wires.length;
   const selectedId = selectedCount === 1 ? selected.parts[0] : undefined;
+  const common = useMemo(() => commonValueFields(sheet, selected.parts), [sheet, selected.parts]);
   const [marquee, setMarquee] = useState(null);
   const [showGrid, setShowGrid] = useState(true);
   const [showNames, setShowNames] = useState(true);
@@ -826,11 +828,13 @@ export function Editor({ ui, adapter, fileOpen }) {
     return perform(async () => {
       try {
         const current = latest.current;
-        const [target] = queuedFieldOps([{ id }], sheet.document, history, current) ?? [];
-        if (!target) throw Error("회로가 바뀌었습니다. 초안을 확인하고 다시 적용하세요.");
+        const batch = Array.isArray(id);
+        const targets = queuedFieldOps((batch ? id : [id]).map(id => ({ id })), sheet.document, history, current);
+        if (!targets) throw Error("회로가 바뀌었습니다. 초안을 확인하고 다시 적용하세요.");
         const { document } = current.sheet;
-        const values = id === undefined ? document.simulation : document.parts[target.id].parameters;
-        const ops = operations(values, target.id);
+        const values = target => target.id === undefined ? document.simulation : document.parts[target.id].parameters;
+        const ops = batch ? operations(targets.map(values), targets.map(target => target.id))
+          : operations(values(targets[0]), targets[0].id);
         if (!ops.length) return {};
         const next = await applyNow(ops, { partSession, onApplied });
         return { notices: next.notices.map(notice => notice.message) };
@@ -2098,7 +2102,7 @@ export function Editor({ ui, adapter, fileOpen }) {
             </div>
           </div>
           {propertiesOpen && <aside aria-label="속성" data-panel="properties" style={styles.panel}>
-            <Properties key={file} ui={ui} sheet={sheet} selectedId={selectedId} history={history}
+            <Properties key={file} ui={ui} sheet={sheet} selectedId={selectedId} history={history} common={common}
               restoreVersion={restoreVersion} busy={switchingCircuit} edit={editProperty} rename={rename}
               selectionSummary={selectedCount && !selectedId ? {
                 title: wire ? "도선" : "여러 항목 선택",

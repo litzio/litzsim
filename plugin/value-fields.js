@@ -1,0 +1,106 @@
+import { CHOICES, PARAMETERS, orderedParameters } from "./parts.js";
+import {
+  clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming,
+  initialClock, samplingPositions, sumParameterOps,
+} from "./rules.js";
+
+export function setParameter(id, key, value, current) {
+  return Object.is(current[key], value) ? [] : [{ op: "setParameter", id, key, value }];
+}
+
+export function parameterFields(part, symbol) {
+  const choices = Object.fromEntries(symbol?.choices ?? []);
+  return orderedParameters(part.type, part.parameters)
+    .filter(([name]) => name !== symbol?.clock?.key && !symbol?.arrays?.includes(name))
+    .map(([name, value]) => {
+      const [label, unit = ""] = PARAMETERS[name] ?? [name];
+      const field = {
+        name, label, unit, value, read: values => values[name],
+        operations: (next, values, id) => setParameter(id, name, next, values),
+      };
+      if (part.type === "sum") {
+        field.operations = (next, values, id) => next === values[name] ? [] : sumParameterOps(id, name, next);
+        if (name === "inputs") return { ...field, label: "입력 부호", textExpression: true };
+        if (name === "iconShape") return { ...field, label: "모양", options: [
+          { value: "round", label: "원형" }, { value: "rectangular", label: "사각형" },
+        ] };
+      }
+      if (part.type === "carrier" && name === "waveform") return {
+        ...field, value: String(value), read: values => String(values[name]),
+        operations: (next, values, id) => setParameter(id, name, Number(next), values),
+        options: [{ value: "0", label: "삼각파" }, { value: "1", label: "상승 톱니파" }],
+      };
+      if (choices[name]) return {
+        ...field, label: CHOICES[name]?.[0] ?? name,
+        options: choices[name].map(option => ({ value: option, label: CHOICES[name]?.[1][option] ?? option })),
+      };
+      return { ...field, scalar: true, textExpression: part.type === "mathFunction" && name === "expression" };
+    });
+}
+
+export function clockFields(property) {
+  const { key, clock } = property;
+  const mode = clock?.mode ?? "default";
+  const timing = clockTiming(mode);
+  const positions = samplingPositions(property);
+  const switchMode = (next, values, id) =>
+    clockParameterOps(id, key, initialClock(next, values[key], clockReferences(property, next)));
+  const item = (name, label, value, read, operations, extra) => ({
+    name, label, value, read, operations, ...extra, match: JSON.stringify([key, name]),
+  });
+  const number = (name, label, unit) => item(name, label, clock[name], values => values[key]?.[name],
+    (value, values, id) => {
+      const current = values[key];
+      if (current?.mode !== mode) throw Error("시계 설정이 바뀌었습니다. 값을 확인하고 다시 적용하세요.");
+      return clockParameterOps(id, key, { ...current, [name]: value });
+    }, { unit });
+  const fields = [item(key, key === "soc" ? "샘플링 시점" : "갱신 시점", timing,
+    values => clockTiming(values[key]?.mode ?? "default"), switchMode, { options: clockOptions(property) })];
+  if (mode === "fixed") fields.push(number("frequency_Hz", "주파수", "Hz"), number("phase_deg", "위상 (°)"));
+  if (clock?.pwm) fields.push(item("pwm", clockReferenceLabel(mode), clock.pwm, values => values[key]?.pwm,
+    (pwm, values, id) => {
+      if (values[key]?.mode !== mode) throw Error("시계 설정이 바뀌었습니다. 값을 확인하고 다시 적용하세요.");
+      return clockParameterOps(id, key, { ...values[key], pwm });
+    }, { options: clockReferences(property, mode).map(id => ({ value: id, label: id })) }));
+  if (timing === "pwm" && positions.length > 1) fields.push(item("mode", "샘플링 위치", mode,
+    values => values[key]?.mode, switchMode, { options: positions }));
+  if (mode === "pwm") fields.push(number("position", "주기 내 위치 (0–1)"));
+  return fields;
+}
+
+export function commonValueFields(sheet, selectedIds) {
+  if (!sheet) return null;
+  const ids = selectedIds.filter(id => sheet.document.parts[id]?.type !== "label");
+  if (ids.length < 2) return null;
+  const symbols = new Map(sheet.layout.symbols.map(symbol => [symbol.id, symbol]));
+  const fieldsByPart = ids.map(id => {
+    const part = sheet.document.parts[id];
+    if (!part || part.type === "transferFunction") return [];
+    const symbol = symbols.get(id);
+    const clock = clockProperty(part, symbol);
+    return [...parameterFields(part, symbol), ...(clock ? clockFields(clock) : [])];
+  });
+  const signature = field => JSON.stringify([
+    field.match ?? field.name, field.unit ?? "", field.options ?? null, !!field.textExpression,
+  ]);
+  const [first, ...rest] = fieldsByPart.map(fields => new Map(fields.map(field => [signature(field), field])));
+  const fields = [];
+  for (const [key, field] of first) {
+    const matching = [field, ...rest.map(fields => fields.get(key))];
+    if (matching.includes(undefined)) continue;
+    const mixed = matching.some(other => !Object.is(other.value, field.value));
+    fields.push({
+      ...field, key, mixed, value: mixed ? undefined : field.value,
+      confirmedValue: JSON.stringify(matching.map(field => field.value)),
+      read: values => {
+        const firstValue = field.read(values[0]);
+        return matching.every((item, index) => Object.is(item.read(values[index]), firstValue)) ? firstValue : undefined;
+      },
+      operations: (next, values, targets) => matching.flatMap((item, index) =>
+        Object.is(next, item.read(values[index])) ? [] : item.operations(next, values[index], targets[index])),
+    });
+  }
+  if (!fields.length) return null;
+  const type = sheet.document.parts[ids[0]].type;
+  return { ids, fields, type: ids.every(id => sheet.document.parts[id].type === type) ? type : undefined };
+}

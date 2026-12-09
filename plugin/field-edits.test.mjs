@@ -2,9 +2,65 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { canEditPartValues, dismissPartValues, isComposing, keepValueDraft, labelDraftSubmission, labelSubmitKey, partFieldOwner, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
-import { arrayText, clockParameterOps, expressionProblem, failureText, fieldCommits, pruneVariableDrafts, renameOps, sumParameterOps, updateVariableDraft } from "./rules.js";
+import { arrayText, clockParameterOps, expressionProblem, failureText, fieldCommits, pruneVariableDrafts, renameOps, updateVariableDraft } from "./rules.js";
 import { formatSI, parseSI } from "./parts.js";
-import { apply, call, root } from "./fixtures.mjs";
+import { commonValueFields, parameterFields, setParameter } from "./value-fields.js";
+import { apply, call, root, send } from "./fixtures.mjs";
+
+test("batch fields intersect the single-part fields, comparing original values and choice lists", () => {
+  const sheet = {
+    document: { parts: {
+      L1: { type: "inductor", parameters: { inductance_H: 0.0001, initialCurrent_A: 0 } },
+      L2: { type: "inductor", parameters: { inductance_H: "100u", initialCurrent_A: 0 } },
+      L3: { type: "inductor", parameters: { inductance_H: "100u", initialCurrent_A: 2 } },
+      G: { type: "ground", parameters: {} },
+      LABEL: { type: "label", parameters: { text: "A" } },
+      S1: { type: "sampler", parameters: { soc: { mode: "fixed", frequency_Hz: 100, phase_deg: 0 } } },
+      S2: { type: "sampler", parameters: { soc: { mode: "fixed", frequency_Hz: 200, phase_deg: 0 } } },
+    } },
+    layout: { symbols: [
+      { id: "S1", clock: { key: "soc", required: true, modes: [{ mode: "fixed" }] } },
+      { id: "S2", clock: { key: "soc", required: true, modes: [{ mode: "fixed" }, { mode: "pwm" }] } },
+    ] },
+  };
+  const { fields, ids } = commonValueFields(sheet, ["L1", "LABEL", "L2", "L3"]);
+  assert.deepEqual(ids, ["L1", "L2", "L3"]);
+  assert.deepEqual(fields.map(({ name, value, mixed }) => [name, value, mixed]),
+    [["inductance_H", undefined, true], ["initialCurrent_A", undefined, true]]);
+  assert.equal(commonValueFields(sheet, ["L1", "G"]), null);
+  assert.deepEqual(commonValueFields(sheet, ["S1", "S2"]).fields.map(field => field.name), ["frequency_Hz", "phase_deg"]);
+  sheet.layout.symbols[1].clock = sheet.layout.symbols[0].clock;
+  assert.equal(commonValueFields(sheet, ["S1", "S2"]).fields[0].options[0].value, "fixed");
+});
+
+test("a common field sends one atomic apply, leaves other values alone and undoes once", async () => {
+  const start = await call("inspect", { file: `${root}examples/buck-dual-loop.litzsim` });
+  const prepared = await apply(start, [{ op: "add", type: "sum", grid: [-9, 3] }]);
+  const common = commonValueFields(prepared, ["SUM1", "ERR_I"]);
+  const field = common.fields.find(field => field.name === "inputs");
+  const current = common.ids.map(id => prepared.document.parts[id].parameters);
+  const ops = field.operations("|+", current, common.ids);
+  assert.deepEqual(ops, common.ids.map(id => ({ op: "setParameter", id, key: "inputs", value: "|+" })));
+  const acceptedAlone = await apply(prepared, [ops[0]]);
+  assert.equal(acceptedAlone.document.parts.SUM1.parameters.inputs, "|+");
+  const refused = await send("apply", {
+    document: prepared.document, expectedRevision: prepared.revision,
+    ops,
+  });
+  assert.equal(refused.ok, false);
+  assert.equal(refused.error.targetId, "ERR_I");
+  assert.equal(refused.document, undefined);
+  const next = await apply(prepared, field.operations("|++", current, common.ids));
+  for (const id of common.ids) assert.deepEqual(next.document.parts[id].parameters, {
+    ...prepared.document.parts[id].parameters, inputs: "|++",
+  });
+  assert.deepEqual(next.document.nets, prepared.document.nets);
+  const restored = await call("undo", {
+    document: next.document, previous: prepared.document,
+    expectedAfter: next.revision, expectedBefore: prepared.revision,
+  });
+  assert.deepEqual(restored.document, prepared.document);
+});
 
 test("part values open for one selected part with fields when there is no connection suggestion", () => {
   assert.equal(canEditPartValues("resistor", 1, null, true), true);
@@ -232,11 +288,11 @@ function renderTextField(name, ui) {
     },
   };
   const render = new Function("React", "arrayText", "useFieldCommit", "usePartValueDraft", "CompactValues",
-    "PARAMETERS", "sumParameterOps", "keepValueDraft", "expressionProblem", "formatSI", "parseSI", "useEditPreview",
-    `${sourceFunction(properties, "setParameter")}\n${sourceFunction(properties, "useValueDraft")}\n${prefix}
+    "PARAMETERS", "setParameter", "keepValueDraft", "expressionProblem", "formatSI", "parseSI", "useEditPreview",
+    `${sourceFunction(properties, "useValueDraft")}\n${prefix}
     return submission;\n}\nreturn ${name};`)(
     React, arrayText, () => ({ run: handler => ui.commits.run("field", handler), clear: () => ui.commits.clear("field") }),
-    (_, submission) => ui.registerDraft(submission), null, {}, sumParameterOps, keepValueDraft, expressionProblem,
+    (_, submission) => ui.registerDraft(submission), null, {}, setParameter, keepValueDraft, expressionProblem,
     formatSI, parseSI, () => null,
   );
   return (id = "R1") => {
@@ -249,7 +305,7 @@ function renderTextField(name, ui) {
     const field = render(name === "NumberField"
       ? { ...scope, name: "resistance_ohm", value: parameters.resistance_ohm,
         operations: (value, _, id) => [{ op: "setParameter", id, key: "resistance_ohm", value }] }
-      : { ui: {}, parameters, name: "coefficients", value: parameters.coefficients, scope });
+      : { ui: {}, fields: parameterFields({ type: "sum", parameters }), name: "coefficients", value: parameters.coefficients, scope });
     effects.forEach(effect => effect());
     return field;
   };
