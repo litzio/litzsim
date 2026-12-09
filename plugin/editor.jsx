@@ -11,6 +11,8 @@ import {
 } from "./rules.js";
 import { canEditPartValues, dismissPartValues, isComposing, labelDraftSubmission, labelSubmitKey, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
 import { hasPartValues, Icon, PartValueFields, Properties, propertyStyles } from "./properties.jsx";
+import { applyVariableExtraction, extractionTargets } from "./extract-variable.js";
+import { ExtractVariablePopover, extractLabel } from "./extract-variable.jsx";
 import { commonValueFields } from "./value-fields.js";
 import { TransferFunctionDialog } from "./transfer-function-panel.jsx";
 import { MeasurementView } from "./measurement-view.jsx";
@@ -356,6 +358,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const selectedCount = selected.parts.length + selected.wires.length;
   const selectedId = selectedCount === 1 ? selected.parts[0] : undefined;
   const common = useMemo(() => commonValueFields(sheet, selected.parts), [sheet, selected.parts]);
+  const extraction = useMemo(() => sheet && extractionTargets(sheet, selected.parts, common), [sheet, selected.parts, common]);
   const [marquee, setMarquee] = useState(null);
   const [showGrid, setShowGrid] = useState(true);
   const [showNames, setShowNames] = useState(true);
@@ -400,6 +403,9 @@ export function Editor({ ui, adapter, fileOpen }) {
   const [transferEditId, setTransferEditId] = useState(null);
   const [transferNotice, setTransferNotice] = useState(null);
   const [partEdit, setPartEdit] = useState(null);
+  const [extractEdit, setExtractEdit] = useState(null);
+  const [extractNotice, setExtractNotice] = useState(null);
+  const extractAnchor = useRef(null);
   const activePartEdit = useRef(null);
   const floatingEdit = useRef(false);
   floatingEdit.current = Boolean(labelEdit || transferEditId || partEdit);
@@ -852,6 +858,25 @@ export function Editor({ ui, adapter, fileOpen }) {
       } catch (problem) {
         return { problem };
       }
+    });
+  }
+
+  function editExtraction(session, field, name) {
+    return perform(async () => {
+      try {
+        const message = await applyVariableExtraction(session.sheet, latest.current.sheet, session.ids, field, name, applyNow);
+        setExtractNotice({ sheet: latest.current.sheet, message });
+        return null;
+      } catch (problem) {
+        return problem;
+      }
+    });
+  }
+
+  function closeExtraction(session, restoreFocus = () => document.activeElement === document.body) {
+    setExtractEdit(current => current === session ? null : current);
+    requestAnimationFrame(() => {
+      if (restoreFocus()) scrollRef.current?.focus({ preventScroll: true });
     });
   }
 
@@ -1952,6 +1977,12 @@ export function Editor({ ui, adapter, fileOpen }) {
     { id: "rotate", label: `회전 (${ROTATE_SHORTCUT})`, icon: null, visible: canTransform, disabled: busy, run: rotateSelection },
     { id: "mirror-h", label: "좌우 반전 (F)", icon: null, visible: canTransform, disabled: busy, run: () => mirrorSelection("horizontal") },
     { id: "mirror-v", label: "상하 반전 (Shift+F)", icon: null, visible: canTransform, disabled: busy, run: () => mirrorSelection("vertical") },
+    { id: "extract-variable", label: extractLabel, icon: null, visible: extraction.ids.length > 0,
+      disabled: busy || !extraction.values.some(value => !value.problem), run: () => {
+        const anchorId = extraction.ids.includes(extractAnchor.current) ? extractAnchor.current : extraction.ids[0];
+        const anchor = svgRef.current?.querySelector(`[data-part="${CSS.escape(anchorId)}"]`);
+        if (anchor) setExtractEdit({ ...extraction, anchor, anchorId, sheet });
+      } },
     { id: "delete", label: wire ? "도선 삭제" : "삭제 (Delete)", icon: null, danger: true, visible: selectedCount > 0, disabled: busy, run: () => edit(deleteSelection(selected)) },
     { id: "grid", label: "격자 보기 (Ctrl+')", icon: <span aria-label={showGrid ? "켜짐" : "꺼짐"}>{showGrid ? "✓" : "□"}</span>, visible: !selectedCount, run: () => setShowGrid(show => !show) },
     { id: "names", label: `이름 표시 (${NAME_VIEW_SHORTCUT})`, icon: <span aria-label={showNames ? "켜짐" : "꺼짐"}>{showNames ? "✓" : "□"}</span>, visible: !selectedCount, run: () => setShowNames(show => !show) },
@@ -1959,6 +1990,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   ];
 
   const markActivity = () => reportActivity.current?.();
+  const clearExtractionNotice = () => { if (extractNotice) setExtractNotice(null); };
   return <FieldCommits.Provider value={inputCommits}><ui.ScreenLayout fillHeight
     details={`${fileName(file)}${dirty ? " · 저장하지 않은 변경" : ""}`}
     status={runReason?.label ? <ui.Status tone="warning" label={runReason.label} /> : undefined}
@@ -1991,6 +2023,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       </div>
     </ui.InPlaceStatus>}
     <section ref={screenRoot} aria-label="LitzSim 회로 편집기" style={styles.body}
+        onPointerDownCapture={clearExtractionNotice} onKeyDownCapture={clearExtractionNotice}
         onKeyDown={onKeyDown} onKeyUp={onKeyUp} onPaste={onPaste}>
         <div ref={frameRef} style={styles.frame} onScroll={() => {
           if (shown.current && scrollRef.current?.clientWidth) shown.current.left = scrollRef.current.getBoundingClientRect().left;
@@ -2048,6 +2081,7 @@ export function Editor({ ui, adapter, fileOpen }) {
           <ui.ContextMenu actions={menu} trigger={
             <div ref={scrollRef} tabIndex={0} role="application" aria-label="회로도 편집 영역"
               style={{ ...styles.canvas, cursor: panning ? "grab" : undefined }}
+              onContextMenuCapture={event => { extractAnchor.current = event.target.closest("[data-part]")?.dataset.part; }}
               onScroll={event => {
                 const last = shown.current;
                 if (last && last.scrollLeft !== event.currentTarget.scrollLeft) {
@@ -2116,7 +2150,8 @@ export function Editor({ ui, adapter, fileOpen }) {
           </aside>}
         </div>
         <footer style={styles.status} aria-live="polite">
-          <span data-hint="">{variablesCoverCanvas ? "변수 표 · Enter 적용 · Esc 취소" : hint}</span>
+          <span data-hint="">{extractNotice?.sheet === sheet ? extractNotice.message
+            : variablesCoverCanvas ? "변수 표 · Enter 적용 · Esc 취소" : hint}</span>
           {appliedStep && <span style={{ overflowWrap: "anywhere" }}>{appliedStep}</span>}
           <span style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
             {issues && <span style={{ color: "var(--id-color-warning)" }}>{issues}</span>}
@@ -2134,6 +2169,10 @@ export function Editor({ ui, adapter, fileOpen }) {
       parameters={transferPart.parameters} display={sheet.layout.transferFunctions[transferEditId]}
       context={{ adapter, document: sheet.document, revision: sheet.revision }} disabled={busy}
       commit={editTransferDraft} onClose={() => setTransferEditId(null)} />}
+    {extractEdit && <ExtractVariablePopover ui={ui} session={extractEdit} canvas={scrollRef.current}
+      anchor={sheet.document.parts[extractEdit.anchorId] ? extractEdit.anchor : scrollRef.current}
+      stale={extractEdit.sheet !== sheet} apply={(field, name) => editExtraction(extractEdit, field, name)}
+      close={restoreFocus => closeExtraction(extractEdit, restoreFocus)} />}
     {partEdit && <PartValuePopover session={partEdit}
       close={outsideField => closePartEdit(partEdit, outsideField)} restore={() => restorePartEdit(partEdit)}
       fields={{ ui, sheet, history, restoreVersion, busy: switchingCircuit, adapter,
