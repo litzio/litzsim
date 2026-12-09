@@ -1,13 +1,13 @@
 import React from "react";
 import { formatSI, parseSI } from "./parts.js";
 import {
-  addPlotSignal, applyToAll, axisUnits, defaultRun, formatValue, keepSignals, keepView, niceStep, panRange,
+  addPlotSignal, applyToAll, axisUnits, defaultRun, formatValue, keepSignals, niceStep, panRange,
   plotRanges, plotSignalLabel, readTimeAxis, renamePlotSignal, resetPlotRanges, searchPlotChannels,
   showsTimeAxis, tickLabels, ticks, timeAxisProblem, toggleSignalAxis, zoomAxis, zoomRange,
 } from "./plot.js";
 import {
-  HELLO_SIGNAL, PROGRESS_EXPIRES_MS, errorNotice, failureText, fileKey, fileName, integrationStepText, postSignal, progressAfterResult, readSignal,
-  receiveRunProgress, resultSession, resultStatus, sameResult, waveViewSession,
+  HELLO_SIGNAL, PROGRESS_EXPIRES_MS, defaultWaveCursors, errorNotice, failureText, fileKey, fileName, integrationStepText, postSignal,
+  progressAfterResult, readSignal, receiveRunProgress, resultSession, resultStatus, sameResult, waveTimeView, waveViewSession, waveViewSourceKey,
 } from "./rules.js";
 import { activeRun, elapsedLabel, observeRun, RUN_POLL_MS } from "./run-progress.js";
 import { RunStatus, RunTime, useRunDisplay } from "./run-progress.jsx";
@@ -681,7 +681,7 @@ function WaveformWindow({ ui, adapter }) {
   viewState.current ??= waveViewSession(adapter.storage);
   // Live drawing state, read by native input handlers between React renders.
   const live = useRef({
-    view: [0, 1], full: [0, 1], exact: null, ranges: new Map(), cursor: [0, 0], seq: 0, frames: 0,
+    sourceKey: null, view: [0, 1], full: [0, 1], exact: null, ranges: new Map(), cursor: [0, 0], seq: 0, frames: 0,
     waiting: false, measuring: false, measureAgain: false, measureSeq: 0, input: null, drag: null, width: 0, closed: false,
     stale: false, request: 0, onView: null, viewReady: false, viewDirty: false, saveTimer: null,
     extremes: new Map(), autoRanges: new WeakMap(), axisLayout: new Map(),
@@ -766,14 +766,14 @@ function WaveformWindow({ ui, adapter }) {
       setGraphs(kept);
       setTimeStep(stored.timeStep);
       setShowEachTimeAxis(stored.showEachTimeAxis);
-      if (stored.view) {
-        if (live.run) live.view = keepView(stored.view, stored.full, live.full);
-        else [live.view, live.full] = [[...stored.view], [...stored.full]];
-        live.onView?.(live.view);
-        live.seq += 1;
+      if (live.run) {
+        fitTimeView(stored, live.full, live.sourceKey);
         fetchExact();
+      } else {
+        live.sourceKey = stored.sourceKey;
+        if (stored.view) [live.view, live.full] = [stored.view, stored.full];
+        if (stored.cursor) live.cursor = stored.cursor;
       }
-      if (stored.cursor) live.cursor = stored.cursor.map(t => (live.run ? Math.min(Math.max(t, live.full[0]), live.full[1]) : t));
       setCursorsOn(stored.cursorsOn);
     });
     const root = rootRef.current;
@@ -798,7 +798,7 @@ function WaveformWindow({ ui, adapter }) {
     live.saveTimer = null;
     viewState.current.save({
       graphs: live.selectedGraphs.map(({ signals, settings }) => ({ signals, settings })),
-      view: live.view, full: live.full, timeStep: live.timeStep, showEachTimeAxis: live.showEachTimeAxis,
+      sourceKey: live.sourceKey, view: live.view, full: live.full, timeStep: live.timeStep, showEachTimeAxis: live.showEachTimeAxis,
       cursorsOn: live.cursorsOn, cursor: live.cursor,
     });
   }
@@ -1131,18 +1131,25 @@ function WaveformWindow({ ui, adapter }) {
     return canvasRefs.current.get(graphId);
   }
 
-  // Keep the time range and cursors where the new run still has rows.
+  function fitTimeView(previous, full, sourceKey) {
+    Object.assign(live, waveTimeView(previous, full, sourceKey), { full: [...full], sourceKey });
+    live.onView?.(live.view);
+    live.seq += 1;
+  }
+
+  // The range and cursor positions follow runs of the same circuit.
   useLayoutEffect(() => {
     live.extremes.clear();
     live.autoRanges = new WeakMap();
     if (!run) return;
-    const previous = live.full;
-    live.full = [...run.timeRange];
-    live.view = keepView(live.view, previous, live.full);
-    live.onView?.(live.view);
-    live.cursor = live.cursor.map(t => Math.min(Math.max(t, live.full[0]), live.full[1]));
+    const sourceKey = waveViewSourceKey(source);
+    const changedSource = live.sourceKey !== sourceKey;
+    fitTimeView(live, run.timeRange, sourceKey);
+    if (changedSource) {
+      live.drag = null;
+      saveView();
+    }
     live.exact = null;
-    live.seq += 1;
     setReadout(null);
   }, [runKey]);
 
@@ -1279,10 +1286,7 @@ function WaveformWindow({ ui, adapter }) {
   }
 
   function toggleCursors() {
-    if (!cursorsOn) {
-      const [from, to] = live.view;
-      live.cursor = [from + (to - from) / 3, from + (2 * (to - from)) / 3];
-    }
+    if (!cursorsOn) live.cursor = defaultWaveCursors(live.view);
     setCursorsOn(on => !on);
   }
 
