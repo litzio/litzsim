@@ -1,6 +1,6 @@
 # 값을 변수로 만들기 진입 시안
 
-2026-12-10 · [이슈 #511](https://github.com/litzio/litzsim/issues/511) · 화면 시안 · 소유자 결정 대기.
+2026-12-10 · [이슈 #511](https://github.com/litzio/litzsim/issues/511) · 화면 시안 · 소유자 결정: 다.
 
 ## 문제
 
