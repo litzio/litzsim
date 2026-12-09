@@ -5,6 +5,8 @@ use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::path::Path;
 
+pub mod measurements;
+
 const MAGIC: &[u8; 8] = b"LITZWV02";
 const HEADER_SIZE: u64 = 20;
 
@@ -156,6 +158,39 @@ mod tests {
         assert!(close(stats.average.unwrap(), 5.0));
         assert!(close(stats.rms.unwrap(), (406.25_f64 / 15.0).sqrt()));
         assert_eq!((stats.minimum, stats.maximum), (Some(2.5), Some(7.5)));
+        let definitions = [
+            measurements::Metric::Average,
+            measurements::Metric::Rms,
+            measurements::Metric::Minimum,
+            measurements::Metric::Maximum,
+            measurements::Metric::Ripple,
+        ]
+        .map(|metric| measurements::Definition {
+            id: None,
+            name: None,
+            channel: channels[0].clone(),
+            metric,
+            window: measurements::Window::Time {
+                from_s: 2.5,
+                to_s: 7.5,
+            },
+            limit: None,
+        });
+        let values: Vec<_> = ramp
+            .evaluate_measurements(&definitions, None)
+            .iter()
+            .map(|row| row.value)
+            .collect();
+        assert_eq!(
+            values,
+            [
+                stats.average,
+                stats.rms,
+                stats.minimum,
+                stats.maximum,
+                Some(5.0)
+            ]
+        );
         // Cursors report the nearest original rows, the earlier one on a tie.
         assert_eq!((stats.from.row, stats.from.value), (2, 2.0));
         assert_eq!((stats.to.row, stats.to.value), (7, 7.0));

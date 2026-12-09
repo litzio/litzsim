@@ -1,6 +1,7 @@
 use litzsim_core::{
     circuit::{self, Document, SaveMode},
-    solver, waves,
+    solver,
+    waves::{self, measurements},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -223,7 +224,7 @@ impl Runs {
         to: f64,
         pixels: u32,
     ) -> Result<waves::View<'_>, Value> {
-        let wave = self.waveform(path)?;
+        let (wave, _) = self.waveform(path)?;
         wave.view(channels, from, to, pixels)
             .map_err(|err| wave_request_error(wave, err))
     }
@@ -235,24 +236,52 @@ impl Runs {
         from: f64,
         to: f64,
     ) -> Result<waves::Measurement<'_>, Value> {
-        measure_waveform(self.waveform(path)?, channels, from, to)
+        let (wave, _) = self.waveform(path)?;
+        measure_waveform(wave, channels, from, to)
+    }
+
+    pub fn measure_definitions(
+        &mut self,
+        path: PathBuf,
+        definitions: &[measurements::Definition],
+    ) -> Response {
+        let snapshot_path = path.join(SNAPSHOT);
+        let (wave, status) = self.waveform(path)?;
+        // Only use a snapshot matching the completed run. Time-based rows
+        // still work if the snapshot was removed or edited.
+        let snapshot = status
+            .filter(|_| {
+                definitions.iter().any(|definition| {
+                    matches!(definition.window, measurements::Window::LastCycles { .. })
+                })
+            })
+            .and_then(|status| {
+                circuit::open(&snapshot_path)
+                    .ok()
+                    .filter(|opened| opened.revision == status.revision)
+            });
+        let rows = wave.evaluate_measurements(
+            definitions,
+            snapshot.as_ref().map(|opened| &opened.document),
+        );
+        Ok(json!({ "ok": true, "measurements": rows }))
     }
 
     /// The waveform of a completed run folder, or of a waveform file given directly.
     /// The rows stay in memory while the file they were read from is still the one at
     /// that path; a file replaced since is read again.
-    fn waveform(&mut self, path: PathBuf) -> Result<&waves::Waveform, Value> {
-        let file = path.is_file();
-        if !file && read_status(&path)?.state != State::Completed {
-            return Err(error(
-                "runNotCompleted",
-                "Waveforms are available only for completed runs",
-            ));
-        }
-        let result = if file {
-            path.clone()
+    fn waveform(&mut self, path: PathBuf) -> Result<(&waves::Waveform, Option<Status>), Value> {
+        let (result, status) = if path.is_file() {
+            (path.clone(), None)
         } else {
-            path.join(RESULT)
+            let status = read_status(&path)?;
+            if status.state != State::Completed {
+                return Err(error(
+                    "runNotCompleted",
+                    "Waveforms are available only for completed runs",
+                ));
+            }
+            (path.join(RESULT), Some(status))
         };
         let stamp = Stamp::of(&result).map_err(io_error)?;
         if self
@@ -265,7 +294,7 @@ impl Runs {
             let waveform = waves::read(&result).map_err(io_error)?;
             self.wave = Some((path, stamp, waveform));
         }
-        Ok(&self.wave.as_ref().expect("waveform loaded").2)
+        Ok((&self.wave.as_ref().expect("waveform loaded").2, status))
     }
 }
 

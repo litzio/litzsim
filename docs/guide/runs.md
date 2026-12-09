@@ -44,6 +44,30 @@ $run = & $cli start buck-probe.litzsim | ConvertFrom-Json
 
 첫 조회는 결과 파일 전체를 메모리에 읽으므로 시간과 메모리가 파일 크기에 비례합니다. 상주 모드는 읽은 결과를 다음 조회에 다시 쓰되, 조회마다 결과 파일의 크기와 수정 시각을 확인해 같은 경로의 파일이 바뀌었으면 새로 읽습니다. Windows 상주 모드에서 160 MB 벅 결과의 첫 조회는 228 ms였습니다.
 
+## 측정 정의 일괄 평가
+
+`measure RUN_DIR --definitions DEFINITIONS.json`은 완료된 실행에 UTF-8 JSON 배열을 적용합니다. 예를 들어 `examples/pfc.litzsim`을 `start`로 실행하고 `status`가 `completed`가 되면 다음 내용을 `pfc-measurements.json`으로 저장해 평가합니다.
+
+```json
+[
+  {"id":"dc-grid","channel":"Cdc_V","metric":"ripple","window":{"kind":"lastCycles","referencePart":"Vac","count":1}},
+  {"id":"dc-switching","channel":"Cdc_V","metric":"ripple","window":{"kind":"lastCycles","referencePart":"Car1","count":20},"limit":{"op":"lte","value":5}}
+]
+```
+
+```powershell
+& $cli measure $run.runDirectory --definitions pfc-measurements.json
+```
+
+응답의 `measurements`는 요청 순서대로 한 행씩 반환합니다. 위 예제에서 `Vac` 50 Hz 기준은 약 120–140 ms에서 43.775 Vpp, `Car1` 62.5 kHz 기준은 약 139.68–140 ms에서 4.43201 Vpp이며 5 Vpp 이하를 통과합니다.
+
+- `metric`은 `average`, `rms`, `minimum`, `maximum`, `ripple`(최대−최소)입니다. 같은 원본 파형 구간 통계를 쓰며 전압 리플 단위는 `Vpp`입니다.
+- `window.kind`가 `time`이면 `from_s`, `to_s`(초, 순서 무관)를 주고, `full`이면 기록 전체를 씁니다. `lastCycles`의 `referencePart`는 소자 ID, `count`는 양의 정수입니다. 마지막 기록 시각에서 `count / frequency_Hz`초 전부터 계산합니다. 주기 기준은 `pwm`, `dutyPwm`, `digitalPwm`, `carrier`, `sine`입니다. 수식은 완료 실행과 revision이 같은 회로 스냅샷에서 숫자로 평가합니다.
+- 선택 필드 `id`, `name`은 결과 행에 돌아옵니다. `limit`을 줄 때는 `op`에 `lte`(이하) 또는 `gte`(이상)를, `value`에 행의 SI 단위로 한계값을 줍니다. 계산값이 있으면 `value`, `unit`, 실제 `from_s`와 `to_s`를 받습니다. 주기 기준을 찾은 행은 `reference`에 `part`, `kind`, `frequency_Hz`를 받습니다.
+- `status`는 `measured`(한계 없음), `passed`, `failed` 또는 값이 비는 이유를 담습니다. 구간이 기록 밖에 걸치면 `windowOutsideRecording`을 반환합니다. 그 외에 `missingChannel`, `missingReference`, `unsupportedReference`(가변 주파수 등), `missingReferenceData`(사용할 수 있는 스냅샷 없음), `invalidWindow`, `nonFiniteValue`가 있습니다. 값이 없으면 판정도 보류합니다. 정상상태는 판정하지 않습니다.
+
+단독 `run`의 파형 파일도 `RUN_DIR` 자리에 넘길 수 있습니다. 이때 `time`과 `full`을 평가하고, `lastCycles` 행은 `missingReferenceData`를 반환합니다. 당시의 기준 주파수가 필요하면 스냅샷이 포함된 완료 실행 폴더를 지정합니다.
+
 ## 실행 보관과 정리
 
 고정하지 않은 실행은 회로 파일마다 최근 10개만 남깁니다. 새 실행을 접수할 때 같은 회로 파일 이름(`circuit`)의 고정하지 않은 실행을 `startedAt` 최근 순으로 세어 10개를 넘는 오래된 실행부터 지웁니다. 새 실행도 10개에 포함됩니다. 진행 중(`running`, `stopping`)인 실행은 세기는 하지만 지우지 않습니다. 고정한 실행, 다른 회로 파일의 실행, `circuit`이 없는 이전 형식 실행(`나노초-pid-순번` 형식 폴더, 예: `1764300000000000000-12345-0`)은 자동으로 지우지 않습니다. 보관 개수 10은 고정값입니다. 회로 파일 이름을 바꾸면 이전 이름의 실행은 정리 대상에서 빠집니다.
@@ -73,8 +97,9 @@ $run = & $cli start buck-probe.litzsim | ConvertFrom-Json
 | `runs` | 회로 폴더 `directory`(모든 실행) 또는 회로 파일 `file`(그 파일의 실행과 이전 형식 실행) |
 | `wave` | `runId`, 이름 배열 `channels`, `from_s`, `to_s`, `pixels`. 다른 세션에서 시작했다면 `directory`도 전달합니다. `runId` 대신 파형 파일 경로 `waveFile`을 주면 그 파일을 읽습니다. |
 | `measure` | `runId`, 이름 배열 `channels`, 커서 시각 `from_s`(A), `to_s`(B). 다른 세션에서 시작했다면 `directory`도 전달합니다. `runId` 대신 `waveFile`을 줄 수 있습니다. |
+| `measureDefinitions` | `runId`, 측정 정의 배열 `definitions`. 다른 세션에서 시작했다면 `directory`도 전달합니다. `runId` 대신 `waveFile`을 줄 수 있습니다. 응답은 `measure --definitions`와 같습니다. |
 | `waveInfo` | 파형 파일 경로 `waveFile`. 행 수 `rows`, 시간 범위 `timeRange`, 시간을 뺀 신호 `channels`(`name`, `unit`)를 반환합니다. |
 
-`wave`와 `measure`에 `waveFile`과 `runId`를 함께 주면 `invalidRequest`, `waveFile`이 없는 파일이면 `ioError`를 반환합니다. 명령행 `litzsim wave`도 `measure`처럼 실행 폴더 대신 파형 파일을 받습니다.
+`wave`, `measure`, `measureDefinitions`에 `waveFile`과 `runId`를 함께 주면 `invalidRequest`, `waveFile`이 없는 파일이면 `ioError`를 반환합니다. 명령행 `litzsim wave`도 `measure`처럼 실행 폴더 대신 파형 파일을 받습니다.
 
 플러그인 Host는 `status`, `stop`, `pin`, `unpin`, `delete`, `wave`, `measure`에서 `directory` 대신 회로 `file`을 받으면 그 부모 폴더(드라이브 루트 포함)를 씁니다. `start`와 `runs`에는 회로 `file`을 그대로 넘깁니다.

@@ -549,7 +549,7 @@ fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
         (
             &["measure", "--help"],
             "Usage: litzsim measure ",
-            "WAVE_FILE|RUN_DIR",
+            "--definitions DEFINITIONS.json",
         ),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_litzsim"))
@@ -2180,6 +2180,231 @@ fn terminal(directory: &TestDirectory, run: &str, state: &str) -> Value {
         );
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
+}
+
+fn measurement_batch(folder: &TestDirectory, source: &str, definitions: &Value) -> Value {
+    std::fs::write(folder.0.join("definitions.json"), definitions.to_string()).unwrap();
+    folder.run(
+        &["measure", source, "--definitions", "definitions.json"],
+        true,
+    )
+}
+
+#[test]
+fn buck_measurements_use_the_snapshot_and_preserve_independent_rows() {
+    let folder = TestDirectory::new("measure-buck");
+    let mut buck: Value =
+        serde_json::from_str(include_str!("../../../examples/buck.litzsim")).unwrap();
+    buck["simulation"] = json!({"stopTime_s": 0.012, "timeStep_s": 250e-9});
+    buck["variables"] = json!({"switching": "100kHz"});
+    buck["parts"]["PWM"]["parameters"] = json!({"duty": 5.0/12.0, "frequency_Hz": "switching"});
+    buck["parts"]["V1"]["parameters"]["voltage_V"] = json!(12);
+    buck["parts"]["L1"]["parameters"]["inductance_H"] = json!(100e-6);
+    buck["parts"]["L1"]["record"] = json!({"current":true});
+    buck["parts"]["C1"]["parameters"]["capacitance_F"] = json!(100e-6);
+    let mut definitions = json!([
+        {"id":"ripple","name":"Output ripple","channel":"VC_V","metric":"ripple",
+            "window":{"kind":"lastCycles","referencePart":"PWM","count":20},
+            "limit":{"op":"lte","value":0.05}},
+        {"channel":"missing","metric":"rms","window":{"kind":"full"}},
+        {"channel":"VC_V","metric":"ripple","window":{"kind":"lastCycles","referencePart":"PWM","count":2000},
+            "limit":{"op":"gte","value":1}},
+        {"channel":"VC_V","metric":"average","window":{"kind":"lastCycles","referencePart":"missing","count":1}},
+        {"channel":"VC_V","metric":"ripple","window":{"kind":"time","from_s":0.012,"to_s":0.0118},
+            "limit":{"op":"gte","value":0.05}},
+        {"channel":"VC_V","metric":"minimum","window":{"kind":"lastCycles","referencePart":"PWM","count":0}},
+        {"channel":"VC_V","metric":"average","window":{"kind":"time","from_s":-0.001,"to_s":0.009}},
+        {"channel":"VC_V","metric":"average","window":{"kind":"full"}}
+    ]);
+    let path = folder.0.join("buck.litzsim");
+    for (load, expected, rounding) in [(5, 0.00364562, 5e-9), (6, 0.0036629, 5e-8)] {
+        buck["parts"]["R1"]["parameters"]["resistance_ohm"] = json!(load);
+        std::fs::write(&path, buck.to_string()).unwrap();
+        let started = folder.run(&["start", "buck.litzsim"], true);
+        let run = started["runDirectory"].as_str().unwrap();
+        terminal(&folder, run, "completed");
+        let mut edited = buck.clone();
+        edited["variables"]["switching"] = json!("50kHz");
+        std::fs::write(&path, edited.to_string()).unwrap();
+
+        let legacy = folder.run(
+            &[
+                "measure",
+                run,
+                "--channel",
+                "VC_V",
+                "--from",
+                "0.0118",
+                "--to",
+                "0.012",
+            ],
+            true,
+        );
+        let channel = &legacy["channels"][0];
+        let ripple = channel["maximum"].as_f64().unwrap() - channel["minimum"].as_f64().unwrap();
+        assert!((ripple - expected).abs() <= rounding, "{ripple}");
+        let response = measurement_batch(&folder, run, &definitions);
+        let rows = response["measurements"].as_array().unwrap();
+        assert!((rows[0]["value"].as_f64().unwrap() - ripple).abs() <= 1e-12);
+        assert_eq!(
+            rows[0],
+            json!({
+                "id":"ripple","name":"Output ripple","channel":"VC_V","metric":"ripple",
+                "value":rows[0]["value"],"unit":"Vpp","from_s":0.0118,"to_s":0.012,
+                "reference":{"part":"PWM","kind":"pwm","frequency_Hz":100000.0},"status":"passed"
+            })
+        );
+        for (index, status) in [
+            (1, "missingChannel"),
+            (2, "windowOutsideRecording"),
+            (3, "missingReference"),
+            (5, "invalidWindow"),
+            (6, "windowOutsideRecording"),
+        ] {
+            assert_eq!(rows[index]["status"], status);
+            assert!(rows[index]["value"].is_null());
+            assert!(rows[index]["from_s"].is_null());
+            assert!(rows[index]["to_s"].is_null());
+        }
+        assert_eq!(rows[2]["reference"], rows[0]["reference"]);
+        assert_eq!(rows[4]["status"], "failed");
+        assert_eq!(rows[4]["value"], rows[0]["value"]);
+        assert_eq!(rows[7]["status"], "measured");
+        assert_eq!(rows[7]["from_s"], 0.0);
+        assert_eq!(rows[7]["to_s"], 0.012);
+
+        if load == 5 {
+            let mut serve = Command::new(env!("CARGO_BIN_EXE_litzsim"))
+                .arg("serve")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let wave = PathBuf::from(run).join("result.litzwave");
+            {
+                let mut input = serve.stdin.take().unwrap();
+                for request in [
+                    json!({"op":"measureDefinitions","directory":folder.0,"runId":started["runId"],
+                        "definitions":definitions}),
+                    json!({"op":"measureDefinitions","waveFile":wave,"definitions":definitions}),
+                ] {
+                    writeln!(input, "{request}").unwrap();
+                }
+            }
+            let output = serve.wait_with_output().unwrap();
+            assert!(output.status.success());
+            let mut replies = output
+                .stdout
+                .as_slice()
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(&line.unwrap()).unwrap());
+            assert_eq!(replies.next().unwrap(), response);
+            let loose = replies.next().unwrap();
+            assert_eq!(
+                loose,
+                measurement_batch(&folder, wave.to_str().unwrap(), &definitions)
+            );
+            assert_eq!(loose["measurements"][0]["status"], "missingReferenceData");
+            assert!(loose["measurements"][0]["value"].is_null());
+            assert_eq!(loose["measurements"][4], rows[4]);
+            assert_eq!(loose["measurements"][7], rows[7]);
+            assert!(replies.next().is_none());
+
+            std::fs::write(
+                PathBuf::from(run).join("circuit.litzsim"),
+                edited.to_string(),
+            )
+            .unwrap();
+            let changed = measurement_batch(&folder, run, &definitions);
+            assert_eq!(changed["measurements"][0]["status"], "missingReferenceData");
+            assert_eq!(changed["measurements"][7], rows[7]);
+        }
+        definitions[0]["limit"] = json!({"op":"gte","value":0.0});
+    }
+}
+
+#[test]
+fn pfc_measurements_resolve_grid_and_switching_windows() {
+    let folder = TestDirectory::new("measure-pfc");
+    std::fs::write(
+        folder.0.join("pfc.litzsim"),
+        include_bytes!("../../../examples/pfc.litzsim"),
+    )
+    .unwrap();
+    let started = folder.run(&["start", "pfc.litzsim"], true);
+    let run = started["runDirectory"].as_str().unwrap();
+    terminal(&folder, run, "completed");
+    let response = measurement_batch(
+        &folder,
+        run,
+        &json!([
+            {"channel":"Cdc_V","metric":"ripple","window":{"kind":"lastCycles","referencePart":"Vac","count":1}},
+            {"channel":"Cdc_V","metric":"ripple","window":{"kind":"lastCycles","referencePart":"Car1","count":20}}
+        ]),
+    );
+    for (index, part, kind, frequency, from) in [
+        (0, "Vac", "sine", 50.0, 0.12_f64),
+        (1, "Car1", "carrier", 62500.0, 0.13968),
+    ] {
+        let row = &response["measurements"][index];
+        assert_eq!(row["status"], "measured");
+        assert_eq!(row["unit"], "Vpp");
+        assert_eq!(
+            row["reference"],
+            json!({"part":part,"kind":kind,"frequency_Hz":frequency})
+        );
+        assert!((row["from_s"].as_f64().unwrap() - from).abs() <= 1e-15);
+        assert_eq!(row["to_s"], 0.14);
+        let legacy = folder.run(
+            &[
+                "measure",
+                run,
+                "--channel",
+                "Cdc_V",
+                "--from",
+                &from.to_string(),
+                "--to",
+                "0.14",
+            ],
+            true,
+        );
+        let channel = &legacy["channels"][0];
+        let ripple = channel["maximum"].as_f64().unwrap() - channel["minimum"].as_f64().unwrap();
+        assert!((row["value"].as_f64().unwrap() - ripple).abs() <= 1e-12);
+    }
+}
+
+#[test]
+fn a_variable_frequency_pwm_has_no_fixed_measurement_window() {
+    let folder = TestDirectory::new("measure-clllc");
+    let file = "clllc-current-loop.litzsim";
+    std::fs::write(
+        folder.0.join(file),
+        include_bytes!("../../../examples/clllc-current-loop.litzsim"),
+    )
+    .unwrap();
+    let started = folder.run(&["start", file], true);
+    let run = started["runDirectory"].as_str().unwrap();
+    terminal(&folder, run, "completed");
+    let response = measurement_batch(
+        &folder,
+        run,
+        &json!([
+            {"channel":"Vab_V","metric":"rms","window":{"kind":"lastCycles","referencePart":"PWM","count":20}},
+            {"channel":"Vab_V","metric":"rms","window":{"kind":"full"}}
+        ]),
+    );
+    let row = &response["measurements"][0];
+    assert_eq!(row["status"], "unsupportedReference");
+    assert_eq!(
+        row["reference"],
+        json!({"part":"PWM","kind":"phaseShiftPwm","frequency_Hz":null})
+    );
+    assert!(row["value"].is_null());
+    assert!(row["from_s"].is_null());
+    assert!(row["to_s"].is_null());
+    assert_eq!(response["measurements"][1]["status"], "measured");
+    assert!(response["measurements"][1]["value"].as_f64().unwrap() > 0.0);
 }
 
 #[test]

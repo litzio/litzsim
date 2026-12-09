@@ -10,7 +10,9 @@ The response includes its revision for apply. The destination must be a new file
 For inspect, layout and apply requests, "only" accepts the same comma-separated
 field list as --only (example: {"op":"inspect","file":"circuit.litzsim","only":"signalFlow"}).
 Projected replies keep ok, revision and diskRevision when available. An unchanged
-file still returns {"ok":true,"unchanged":true}."#,
+file still returns {"ok":true,"unchanged":true}.
+For measureDefinitions, send definitions as an array and either runId (with
+directory for a run from another session) or waveFile. See litzsim measure --help."#,
     ),
     (
         "parts",
@@ -117,7 +119,19 @@ Example: litzsim apply circuit.litzsim --expect REV --ops ops.json --only receip
     (
         "measure",
         "WAVE_FILE|RUN_DIR --channel NAME [--channel NAME ...] --from SECONDS --to SECONDS",
-        "Measure the waveform file from run or a completed background run directory.\nRead channel names from run or runs. Interval statistics are average, rms,\nminimum and maximum in the channel's unit. Peak-to-peak is maximum minus minimum.",
+        r#"Measure the waveform file from run or a completed background run directory.
+Read channel names from run or runs. Interval statistics are average, rms,
+minimum and maximum in the channel's unit. Peak-to-peak is maximum minus minimum.
+
+Batch usage: litzsim measure WAVE_FILE|RUN_DIR --definitions DEFINITIONS.json
+For a completed run of examples/pfc.litzsim, save this UTF-8 JSON array:
+[{"channel":"Cdc_V","metric":"ripple","window":{"kind":"lastCycles","referencePart":"Car1","count":20}}]
+Pass the completed runDirectory and the JSON file to measure --definitions.
+Metrics are average, rms, minimum, maximum and ripple. Windows are lastCycles,
+full or time (with from_s and to_s). Optional fields are id, name and
+limit (op lte or gte, value in SI units). The reply has a measurements array.
+Last-cycle windows use the run's circuit snapshot. A standalone waveform
+reports missingReferenceData for those rows. Each row has its own status."#,
     ),
     (
         "runs",
@@ -145,6 +159,9 @@ pub fn print(command: Option<&OsStr>) -> bool {
         println!("Usage: litzsim [--help | --version | COMMAND]\n\nCommands:");
         for (name, args, _) in COMMANDS {
             println!("  {}", syntax(name, args));
+            if *name == "measure" {
+                println!("  measure WAVE_FILE|RUN_DIR --definitions DEFINITIONS.json");
+            }
         }
         println!("\nCreate a blank circuit file with the create request in litzsim serve --help.");
         println!("\nUse litzsim COMMAND --help for command details.");
