@@ -7,7 +7,7 @@ import {
   NAME_VIEW_SHORTCUT, RECORDING_VIEW_SHORTCUT, recordedParts,
   failureText, fileName, fileOpenRequest, integrationStepText, isDiskDirty, libraryGroups, nearestPair, ownsEditingKeys,
   panelShortcut, pasteClipboard, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runSignal, sameFile, selectInBox, selectedSegmentIndex,
-  pruneVariableDrafts, revealAxis, sameVariableValue, selectionBox, startNotice, sumParameterOps, toggleAllGroups, toggleGroup, toggleLeftView, undoRenamed, updateVariableDraft, viewSession, wireHint, wireSelectionAt, wireSource, wireTarget,
+  pruneVariableDrafts, revealAxis, sameVariableValue, selectionBox, startNotice, toggleAllGroups, toggleGroup, toggleLeftView, undoRenamed, updateVariableDraft, viewSession, wireHint, wireSelectionAt, wireSource, wireTarget,
 } from "./rules.js";
 import { canEditPartValues, dismissPartValues, isComposing, labelDraftSubmission, labelSubmitKey, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
 import { hasPartValues, Icon, PartValueFields, Properties, propertyStyles } from "./properties.jsx";
@@ -201,7 +201,6 @@ function PartValuePopover({ session, fields, close, restore }) {
   const lastField = React.useRef(null);
   const request = React.useRef(null);
   const [drafts] = React.useState(() => new Map());
-  const version = React.useRef(0);
   React.useEffect(() => {
     const frame = requestAnimationFrame(() => {
       const first = form.current?.querySelector("input:enabled, select:enabled");
@@ -212,18 +211,18 @@ function PartValuePopover({ session, fields, close, restore }) {
   }, []);
 
   function dismiss(reason) {
-    const submitted = version.current;
     const pending = request.current;
-    if (pending && (pending.reason === "escape" || (reason !== "escape" && pending.version === submitted))) return pending.result;
-    const closing = { reason, version: submitted };
+    if (pending?.reason === "escape") return pending.result;
+    if (reason !== "escape") {
+      drafts.get(lastField.current)?.submit();
+      if (pending) return pending.result;
+    }
+    const closing = { reason };
     request.current = closing;
     closing.result = Promise.resolve().then(async () => {
-      const accepted = await dismissPartValues(reason, () => {
-        drafts.get(lastField.current)?.();
-        return commits.accepted();
-      }, restore);
+      const accepted = await dismissPartValues(reason, () => commits.accepted(), restore);
       if (request.current !== closing) return false;
-      if (accepted && (reason === "escape" || submitted === version.current)) {
+      if (accepted && (reason === "escape" || ![...drafts.values()].some(({ hasDraft }) => hasDraft()))) {
         const outsideField = reason !== "enter" && reason !== "escape"
           ? form.current?.ownerDocument.activeElement : null;
         close(outsideField);
@@ -252,7 +251,6 @@ function PartValuePopover({ session, fields, close, restore }) {
       onFocusCapture={event => {
         if (event.target.matches("input, select")) lastField.current = event.target;
       }}
-      onChangeCapture={() => { version.current += 1; }}
       onSubmit={event => event.preventDefault()}
       onKeyDown={event => {
         if (event.key !== "Enter" || isComposing(event)) return;
@@ -782,7 +780,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     return afterPartValues(() => perform(() => applyField(ops)));
   }
 
-  async function applyEdit(operation, input, { kind, started = performance.now(), review, partSession }) {
+  async function applyEdit(operation, input, { kind, started = performance.now(), review, partSession, onApplied }) {
     // Esc restores the opening snapshot. Keep other edits out until the popover closes.
     if (activePartEdit.current !== (partSession ?? null) || partSession?.restoring) {
       throw Error("소자 값 편집을 먼저 마치세요.");
@@ -796,6 +794,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     if (receipt.beforeRevision === receipt.afterRevision) return result;
     frame.current = { kind, started, received: performance.now(), revision: next.revision };
     const activeName = screenRoot.current?.querySelector("[data-variable-name]:focus")?.dataset.variableName;
+    onApplied?.(next.document);
     commit(next, [...undoable, { previous: before.document, next: next.document, receipt }], [], { activeName });
     if (!Object.keys(before.document.parts).length && Object.keys(next.document.parts).length) fitPending.current = true;
     setHoverSegment(null);
@@ -823,25 +822,28 @@ export function Editor({ ui, adapter, fileOpen }) {
     });
   }
 
-  function editSumParameter(id, key, value, partSession) {
+  function editValue(id, operations, onApplied, partSession) {
     return perform(async () => {
       try {
-        await applyField(sumParameterOps(id, key, value), { partSession });
-        return null;
-      } catch (failure) {
-        return failure.message;
+        const current = latest.current;
+        const [target] = queuedFieldOps([{ id }], sheet.document, history, current) ?? [];
+        if (!target) throw Error("회로가 바뀌었습니다. 초안을 확인하고 다시 적용하세요.");
+        const { document } = current.sheet;
+        const values = id === undefined ? document.simulation : document.parts[target.id].parameters;
+        const ops = operations(values, target.id);
+        if (!ops.length) return {};
+        const next = await applyNow(ops, { partSession, onApplied });
+        return { notices: next.notices.map(notice => notice.message) };
+      } catch (problem) {
+        return { problem };
       }
     });
   }
 
-  function editArrayParameter(id, key, text, partSession) {
-    return editDraft([{ op: "setParameter", id, key, value: text }], partSession);
-  }
-
-  function editDraft(ops, partSession) {
+  function editDraft(ops) {
     return perform(async () => {
       try {
-        const next = await applyField(ops, { partSession });
+        const next = await applyField(ops);
         return { notices: next.notices.map(notice => notice.message) };
       } catch (problem) {
         return { problem };
@@ -2093,7 +2095,7 @@ export function Editor({ ui, adapter, fileOpen }) {
               } : null}
               onHide={() => togglePanel("properties")}
               selectPart={id => setSelected({ ...EMPTY_SELECTION, parts: [id] })}
-              editSumParameter={editSumParameter} editArrayParameter={editArrayParameter} editDraft={editDraft}
+              editValue={editValue}
               editLabelText={editLabelText} openTransferEdit={openTransferEdit} adapter={adapter} />
           </aside>}
         </div>
@@ -2119,9 +2121,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     {partEdit && <PartValuePopover session={partEdit}
       close={outsideField => closePartEdit(partEdit, outsideField)} restore={() => restorePartEdit(partEdit)}
       fields={{ ui, sheet, history, restoreVersion, busy: switchingCircuit, adapter,
-        editDraft: ops => editDraft(ops, partEdit),
-        editArrayParameter: (id, key, text) => editArrayParameter(id, key, text, partEdit),
-        editSumParameter: (id, key, value) => editSumParameter(id, key, value, partEdit),
+        editValue: (id, operations, onApplied) => editValue(id, operations, onApplied, partEdit),
       }} />}
   </ui.ScreenLayout></FieldCommits.Provider>;
 }

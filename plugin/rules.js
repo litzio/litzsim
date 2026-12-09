@@ -64,6 +64,7 @@ export function ownsEditingKeys(target) {
  * until the toolbar has seen it or the user replaces or leaves the draft. */
 export function fieldCommits() {
   const edits = new Map();
+  const pending = new Set();
   return {
     run(field, commit) {
       const previous = edits.get(field);
@@ -73,13 +74,18 @@ export function fieldCommits() {
       entry.result = Promise.resolve().then(commit).then(accepted => {
         if (accepted && edits.get(field) === entry) edits.delete(field);
         return accepted;
-      }).finally(() => { entry.pending = false; });
+      }).finally(() => {
+        entry.pending = false;
+        pending.delete(entry.result);
+      });
+      pending.add(entry.result);
       return entry.result;
     },
     clear(field) { edits.delete(field); },
     async accepted() {
-      const results = await Promise.all([...edits.values()].map(entry => entry.result));
-      return results.every(Boolean);
+      // Replacing a draft clears its outcome, but its in-flight edit still has to settle.
+      while (pending.size) await Promise.all(pending);
+      return edits.size === 0;
     },
   };
 }

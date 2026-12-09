@@ -5,9 +5,9 @@ import {
 } from "./parts.js";
 import {
   PANEL_SHORTCUTS, arrayText, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming,
-  expressionProblem, inheritedClockText, initialClock, samplingPositions, sourcePreviewRequest,
+  expressionProblem, inheritedClockText, initialClock, samplingPositions, sourcePreviewRequest, sumParameterOps,
 } from "./rules.js";
-import { isComposing, keepNumberDraft, partFieldOwner } from "./field-edits.js";
+import { isComposing, keepValueDraft, partFieldOwner } from "./field-edits.js";
 import { SourcePreview, useEditPreview } from "./source-preview.jsx";
 import { TransferFunctionSummary } from "./transfer-function-panel.jsx";
 import { useFieldCommit, usePartValueDraft } from "./field-commit.jsx";
@@ -46,58 +46,81 @@ const ICONS = {
 export const Icon = ({ name, size = 18 }) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
   strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={ICONS[name]} /></svg>;
 
-function NumberField({ ui, owner, fieldOwner = owner, restoreVersion, name, text, unit, value, placeholder, disabled, onCommit, format = formatSI,
-  toParameter = Number, context, resolved, formulaRms = false, textExpression = false,
-  invalidMessage = "숫자 또는 4.7k, 10u 같은 값을 입력하세요." }) {
-  const shown = typeof value === "string" ? value : value === undefined ? "" : format(value);
-  const [inputDraft, setDraft] = React.useState(null);
-  const draft = inputDraft?.text ?? shown;
-  const [problem, setProblem] = React.useState(null);
-  const input = React.useRef(null);
-  const applying = React.useRef(null);
+function setParameter(id, key, value, current) {
+  return Object.is(current[key], value) ? [] : [{ op: "setParameter", id, key, value }];
+}
+
+function useValueDraft({ shown, document, owner, restoreVersion, editValue, operations }) {
+  const [draft, setDraft] = React.useState(null);
+  const [feedback, setFeedback] = React.useState(null);
+  const latest = React.useRef(null);
+  const applied = React.useRef(null);
   const fieldCommit = useFieldCommit();
-  const basis = { owner: fieldOwner, value, restoreVersion };
-  const confirmed = React.useRef(basis);
+  const confirmed = React.useRef({ owner, value: shown, restoreVersion });
+  function change(text) {
+    latest.current = text === null ? null : { text };
+    setDraft(latest.current);
+    setFeedback(null);
+    fieldCommit.clear();
+  }
   React.useLayoutEffect(() => {
     const previous = confirmed.current;
-    confirmed.current = basis;
-    const editing = inputDraft && (input.current === document.activeElement || applying.current === inputDraft);
-    if (keepNumberDraft(previous, basis, editing)) return;
-    setDraft(null);
-    setProblem(null);
-    fieldCommit.clear();
-  }, [fieldOwner, value, restoreVersion]);
-  const next = textExpression ? draft : context ? scalarInput(draft) : parseSI(draft);
-  const parameter = typeof next === "string" ? next : toParameter(next);
+    const current = { owner, value: shown, restoreVersion };
+    confirmed.current = current;
+    if (!keepValueDraft(previous, current, applied.current === document)) change(null);
+  }, [shown, owner, restoreVersion, document]);
+
+  function submit() {
+    if (!latest.current) return;
+    return fieldCommit.run(async () => {
+      let submitted;
+      const result = await editValue((values, id) => {
+        submitted = latest.current;
+        return submitted ? operations(submitted.text, values, id) : [];
+      }, document => { applied.current = document; });
+      if (submitted && latest.current === submitted) {
+        if (result?.problem) setFeedback(result);
+        else {
+          latest.current = null;
+          setDraft(null);
+          setFeedback(result);
+        }
+      }
+      return !result?.problem;
+    });
+  }
+  return {
+    draft: draft?.text ?? shown, change, submit, hasDraft: () => latest.current !== null,
+    problem: feedback?.problem ? expressionProblem(feedback.problem) : null,
+    notice: feedback?.notices?.join(" "),
+  };
+}
+
+function NumberField({ ui, owner, fieldOwner = owner, restoreVersion, name, text, unit, value, placeholder, disabled,
+  editValue, document, read = values => values[name], operations, format = formatSI, toParameter = Number,
+  context, resolved, formulaRms = false, textExpression = false,
+  invalidMessage = "숫자 또는 4.7k, 10u 같은 값을 입력하세요." }) {
+  const display = value => typeof value === "string" ? value : value === undefined ? "" : format(value);
+  const shown = display(value);
+  const parse = text => textExpression ? text : context ? scalarInput(text) : parseSI(text);
+  const convert = value => typeof value === "string" ? value : toParameter(value);
+  const submission = useValueDraft({ shown, document, owner: fieldOwner, restoreVersion, editValue,
+    operations: (text, values, id) => {
+      if (text === display(read(values))) return [];
+      const parameter = convert(parse(text));
+      if (!text.trim() || (typeof parameter !== "string" && !Number.isFinite(parameter))) throw Error(invalidMessage);
+      return operations(parameter, values, id);
+    } });
+  const { draft, problem, change, submit } = submission;
+  const input = React.useRef(null);
+  usePartValueDraft(input, submission);
+  const next = parse(draft);
+  const parameter = convert(next);
   const ops = [{ op: "setParameter", id: owner, key: name, value: parameter }];
   const preview = useEditPreview(context, draft !== shown && draft.trim() && parameter !== undefined ? ops : null);
   const error = problem ?? (preview?.error && expressionProblem(preview.error));
   const evaluated = preview?.response?.resolvedParameters[owner]?.[name]
     ?? (draft === shown ? resolved : undefined);
-  function commit() {
-    if (!inputDraft) return;
-    if (draft === shown) {
-      setDraft(null);
-      return;
-    }
-    return fieldCommit.run(async () => {
-      if (!draft.trim() || (typeof parameter !== "string" && !Number.isFinite(parameter))) {
-        setProblem(invalidMessage);
-        return false;
-      }
-      setProblem(null);
-      applying.current = inputDraft;
-      try {
-        const result = next === value ? undefined : await onCommit(name, parameter);
-        if (result?.problem) setProblem(expressionProblem(result.problem));
-        else setDraft(current => current === inputDraft ? null : current);
-        return !result?.problem;
-      } finally {
-        if (applying.current === inputDraft) applying.current = null;
-      }
-    });
-  }
-  usePartValueDraft(input, commit);
   const compact = React.useContext(CompactValues);
   const result = typeof next === "string" && Number.isFinite(evaluated) ? formatSI(evaluated) : null;
   const rms = formulaRms && result ? formatSI(sineRmsFromPeak(evaluated)) : null;
@@ -111,10 +134,10 @@ function NumberField({ ui, owner, fieldOwner = owner, restoreVersion, name, text
     <ui.Input ref={input} value={draft} disabled={disabled} aria-invalid={!!error} data-parameter={name}
       compact={compact || undefined} size={compact ? 1 : undefined} title={compact && resultText || undefined}
       data-circuit-draft={draft !== shown || undefined}
-      placeholder={placeholder} onChange={event => { setDraft({ text: event.target.value }); setProblem(null); fieldCommit.clear(); }} onBlur={commit}
+      placeholder={placeholder} onChange={event => change(event.target.value)} onBlur={submit}
       onKeyDown={event => {
-        if (event.key === "Enter" && !isComposing(event)) { event.preventDefault(); commit(); }
-        if (event.key === "Escape" && !compact) { setDraft(null); setProblem(null); fieldCommit.clear(); }
+        if (event.key === "Enter" && !isComposing(event)) { event.preventDefault(); submit(); }
+        if (event.key === "Escape" && !compact) change(null);
       }} />
   </ValueField>;
 }
@@ -168,31 +191,20 @@ function ValueField({ text, children, suffix, below }) {
   </label>;
 }
 
-function ValueSelect({ ui, label, value, edit, editDraft, operations, commit, ...props }) {
+function ValueSelect({ ui, label, value, scope, read, operations, ...props }) {
   const compact = React.useContext(CompactValues);
-  const fieldCommit = useFieldCommit();
-  const [problem, setProblem] = React.useState(null);
-  React.useEffect(() => { setProblem(null); fieldCommit.clear(); }, [value]);
-  function change(next) {
-    if (next === value) return;
-    if (!compact) {
-      if (!commit) return edit(operations(next));
-      return commit(next).then(setProblem);
-    }
-    fieldCommit.clear();
-    return fieldCommit.run(async () => {
-      const error = commit ? await commit(next) : (await editDraft(operations(next)))?.problem;
-      setProblem(error ? (commit ? error : expressionProblem(error)) : null);
-      return !error;
-    });
-  }
-  const control = <ui.Select label={label} value={value} {...props} compact={compact || undefined}
-    hideLabel={compact || undefined} onValueChange={change} />;
+  const input = React.useRef(null);
+  const submission = useValueDraft({ ...scope, shown: value,
+    operations: (next, current, id) => next === read(current) ? [] : operations(next, current, id) });
+  usePartValueDraft(input, submission);
+  const { draft, problem, change, submit } = submission;
+  const control = <ui.Select label={label} value={problem ? value : draft} {...props} compact={compact || undefined}
+    hideLabel={compact || undefined} onValueChange={next => { change(next); submit(); }} />;
   const error = problem && <FormulaProblem message={problem} />;
   if (!compact) return <>{control}{error}</>;
   return <div style={rowStyles.row}>
     <span style={rowStyles.name} aria-hidden="true">{label}</span>
-    <span data-value-invalid={problem ? "" : undefined}>{control}</span>
+    <span ref={input} data-value-invalid={problem ? "" : undefined}>{control}</span>
     {error && <span style={rowStyles.below}>{error}</span>}
   </div>;
 }
@@ -239,23 +251,23 @@ const SIMULATION = [
   ["outputStep_s", "저장 간격", "s", "모든 스텝"],
 ];
 
-function ClockProperties({ ui, property, id, fieldOwner, restoreVersion, disabled, edit, editDraft }) {
+function ClockProperties({ ui, property, id, scope, disabled }) {
   const { key, clock, inherited } = property;
   const mode = clock?.mode ?? "default";
   const timing = clockTiming(mode);
   const positions = samplingPositions(property);
   const compact = React.useContext(CompactValues);
-  const operations = value => clockParameterOps(id, key, value);
-  const clockField = (name, text, unit) => <NumberField key={name} ui={ui} owner={id} fieldOwner={fieldOwner}
-    restoreVersion={restoreVersion} name={name}
-    text={text} unit={unit} value={clock[name]} disabled={disabled} format={unit ? formatSI : String}
-    onCommit={(_, value) => editDraft(clockParameterOps(id, key, current => {
+  const switchMode = (next, values, id) => clockParameterOps(id, key, initialClock(next, values[key], clockReferences(property, next)));
+  const clockField = (name, text, unit) => <NumberField key={name} {...scope} ui={ui} owner={id}
+    name={name} text={text} unit={unit} value={clock[name]} disabled={disabled} format={unit ? formatSI : String}
+    read={values => values[key]?.[name]} operations={(value, values, id) => {
+      const current = values[key];
       if (current?.mode !== mode) throw Error("시계 설정이 바뀌었습니다. 값을 확인하고 다시 적용하세요.");
-      return { ...current, [name]: value };
-    }))} />;
+      return clockParameterOps(id, key, { ...current, [name]: value });
+    }} />;
   return <>
-    <ValueSelect ui={ui} edit={edit} editDraft={editDraft} label={key === "soc" ? "샘플링 시점" : "갱신 시점"} value={timing} options={clockOptions(property)}
-      disabled={disabled} operations={next => operations(current => initialClock(next, current, clockReferences(property, next)))} />
+    <ValueSelect ui={ui} scope={scope} label={key === "soc" ? "샘플링 시점" : "갱신 시점"} value={timing} options={clockOptions(property)}
+      disabled={disabled} read={values => clockTiming(values[key]?.mode ?? "default")} operations={switchMode} />
     {!clock && inherited && <span style={{ ...styles.field, ...(compact && rowStyles.below), color: inherited.state === "conflict"
       ? "var(--id-color-warning)" : "var(--id-color-text-muted)" }}>
       {inheritedClockText(inherited)}
@@ -264,94 +276,47 @@ function ClockProperties({ ui, property, id, fieldOwner, restoreVersion, disable
       {clockField("frequency_Hz", "주파수", "Hz")}
       {clockField("phase_deg", "위상 (°)")}
     </>}
-    {clock?.pwm && <ValueSelect ui={ui} edit={edit} editDraft={editDraft} label={clockReferenceLabel(mode)} value={clock.pwm} disabled={disabled}
-      options={clockReferences(property, mode).map(id => ({ value: id, label: id }))}
-      operations={pwm => operations(current => ({ ...current, pwm }))} />}
-    {timing === "pwm" && positions.length > 1 && <ValueSelect ui={ui} edit={edit} editDraft={editDraft} label="샘플링 위치" value={mode} options={positions}
-      disabled={disabled} operations={next => operations(current => initialClock(next, current, clockReferences(property, next)))} />}
+    {clock?.pwm && <ValueSelect ui={ui} scope={scope} label={clockReferenceLabel(mode)} value={clock.pwm} disabled={disabled}
+      options={clockReferences(property, mode).map(id => ({ value: id, label: id }))} read={values => values[key]?.pwm}
+      operations={(pwm, values, id) => clockParameterOps(id, key, { ...values[key], pwm })} />}
+    {timing === "pwm" && positions.length > 1 && <ValueSelect ui={ui} scope={scope} label="샘플링 위치" value={mode} options={positions}
+      disabled={disabled} read={values => values[key]?.mode} operations={switchMode} />}
     {mode === "pwm" && clockField("position", "주기 내 위치 (0–1)")}
   </>;
 }
 
-function useTextValueDraft(value, restoreVersion, resetFeedback) {
-  const [draft, setDraft] = React.useState(null);
-  const latest = React.useRef(null);
-  function change(text) {
-    latest.current = text === null ? null : { text };
-    setDraft(latest.current);
-  }
-  React.useLayoutEffect(() => {
-    change(null);
-    resetFeedback();
-  }, [restoreVersion]);
-  return { draft: draft?.text ?? value, submitted: draft, change, isCurrent: submitted => latest.current === submitted };
-}
-
-function SumProperties({ ui, id, parameters, restoreVersion, disabled, commit }) {
+function SumProperties({ ui, parameters, scope, disabled }) {
   const { inputs, iconShape } = parameters;
-  const [inputError, setInputError] = React.useState(null);
   const input = React.useRef(null);
   const compact = React.useContext(CompactValues);
-  const fieldCommit = useFieldCommit();
-  const { draft, submitted, change, isCurrent } = useTextValueDraft(inputs, restoreVersion, () => {
-    setInputError(null);
-    fieldCommit.clear();
-  });
-  function commitInputs() {
-    if (draft === inputs) return;
-    return fieldCommit.run(async () => {
-      const reason = await commit(id, "inputs", draft);
-      if (isCurrent(submitted)) {
-        setInputError(reason);
-        if (!reason) change(null);
-      }
-      return !reason;
-    });
-  }
-  usePartValueDraft(input, commitInputs);
-  const errorStyle = { color: "var(--id-color-danger)", fontSize: "var(--font-size-xs)" };
+  const submission = useValueDraft({ ...scope, shown: inputs, operations: (text, values, id) =>
+    text === values.inputs ? [] : sumParameterOps(id, "inputs", text) });
+  const { draft, change, submit, problem } = submission;
+  usePartValueDraft(input, submission);
   return <>
-    <ValueField text="입력 부호" below={inputError && <span role="alert" style={errorStyle}>{inputError}</span>}>
-      <ui.Input ref={input} compact={compact || undefined} size={compact ? 1 : undefined} data-parameter="inputs" value={draft} disabled={disabled} aria-invalid={!!inputError}
+    <ValueField text="입력 부호" below={problem && <FormulaProblem message={problem} />}>
+      <ui.Input ref={input} compact={compact || undefined} size={compact ? 1 : undefined} data-parameter="inputs" value={draft} disabled={disabled} aria-invalid={!!problem}
         data-circuit-draft={draft !== inputs || undefined}
-        onChange={event => { change(event.target.value); setInputError(null); fieldCommit.clear(); }}
-        onBlur={commitInputs} onKeyDown={event => {
-          if (event.key === "Enter" && !isComposing(event)) { event.preventDefault(); commitInputs(); }
-          if (event.key === "Escape" && !compact) { change(null); setInputError(null); fieldCommit.clear(); }
+        onChange={event => change(event.target.value)} onBlur={submit} onKeyDown={event => {
+          if (event.key === "Enter" && !isComposing(event)) { event.preventDefault(); submit(); }
+          if (event.key === "Escape" && !compact) change(null);
         }} />
     </ValueField>
-    <ValueSelect ui={ui} label="모양" value={iconShape} disabled={disabled} options={[
+    <ValueSelect ui={ui} scope={scope} label="모양" value={iconShape} disabled={disabled} options={[
       { value: "round", label: "원형" },
       { value: "rectangular", label: "사각형" },
-    ]} commit={value => commit(id, "iconShape", value)} />
+    ]} read={values => values.iconShape} operations={(value, _, id) => sumParameterOps(id, "iconShape", value)} />
   </>;
 }
 
-/** Coefficients are typed as text separated by spaces or commas. The core parses
- * them; a refusal or a change to another parameter is shown under the field. */
-function ArrayField({ ui, id, name, value, restoreVersion, disabled, commit }) {
+/** The core parses coefficient text and reports any accompanying changes. */
+function ArrayField({ ui, name, value, scope, disabled }) {
   const shown = arrayText(value);
-  const [problem, setProblem] = React.useState(null);
-  const [notice, setNotice] = React.useState(null);
   const input = React.useRef(null);
-  const fieldCommit = useFieldCommit();
-  const { draft, submitted, change, isCurrent } = useTextValueDraft(shown, restoreVersion, () => {
-    setProblem(null);
-    fieldCommit.clear();
-  });
-  function commitDraft() {
-    if (draft === shown) return;
-    return fieldCommit.run(async () => {
-      const result = await commit(id, name, draft);
-      if (isCurrent(submitted)) {
-        setProblem(result?.problem ? expressionProblem(result.problem) : null);
-        setNotice(result?.notices?.join(" ") || null);
-        if (!result?.problem) change(null);
-      }
-      return !result?.problem;
-    });
-  }
-  usePartValueDraft(input, commitDraft);
+  const submission = useValueDraft({ ...scope, shown, operations: (text, values, id) =>
+    text === arrayText(values[name]) ? [] : setParameter(id, name, text, values) });
+  const { draft, change, submit, problem, notice } = submission;
+  usePartValueDraft(input, submission);
   const [text] = PARAMETERS[name] ?? [name];
   const compact = React.useContext(CompactValues);
   return <ValueField text={text} below={(problem || notice) && <>
@@ -360,10 +325,9 @@ function ArrayField({ ui, id, name, value, restoreVersion, disabled, commit }) {
   </>}>
     <ui.Input ref={input} compact={compact || undefined} size={compact ? 1 : undefined} data-parameter={name} value={draft} disabled={disabled} aria-invalid={!!problem}
       data-circuit-draft={draft !== shown || undefined}
-      onChange={event => { change(event.target.value); setProblem(null); fieldCommit.clear(); }}
-      onBlur={commitDraft} onKeyDown={event => {
-        if (event.key === "Enter" && !isComposing(event)) { event.preventDefault(); commitDraft(); }
-        if (event.key === "Escape" && !compact) { change(null); setProblem(null); fieldCommit.clear(); }
+      onChange={event => change(event.target.value)} onBlur={submit} onKeyDown={event => {
+        if (event.key === "Enter" && !isComposing(event)) { event.preventDefault(); submit(); }
+        if (event.key === "Escape" && !compact) change(null);
       }} />
   </ValueField>;
 }
@@ -375,55 +339,56 @@ export function hasPartValues(sheet, id) {
   return Object.keys(part.parameters).length > 0 || Boolean(symbol?.arrays?.length || clockProperty(part, symbol));
 }
 
-export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion, busy, edit, editDraft, editSumParameter, editArrayParameter, adapter, compact }) {
+export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion, busy, editValue, adapter, compact }) {
   const part = sheet.document.parts[selectedId];
   const symbol = sheet.layout.symbols.find(symbol => symbol.id === selectedId);
   const context = { adapter, document: sheet.document, revision: sheet.revision };
   const clock = clockProperty(part, symbol, sheet.layout.inheritedClocks?.[selectedId]);
   const arrays = symbol?.arrays ?? [];
   const fieldOwner = partFieldOwner(selectedId, history);
-  const arrayField = name => <ArrayField key={`${fieldOwner}:${name}`} ui={ui} id={selectedId} name={name}
-    value={part.parameters[name]} restoreVersion={restoreVersion} disabled={busy} commit={editArrayParameter} />;
+  const scope = { document: sheet.document, owner: fieldOwner, restoreVersion,
+    editValue: (operations, onApplied) => editValue(selectedId, operations, onApplied) };
+  const arrayField = name => <ArrayField key={`${fieldOwner}:${name}`} ui={ui} name={name}
+    value={part.parameters[name]} scope={scope} disabled={busy} />;
   const parameters = orderedParameters(part.type, part.parameters)
     .filter(([name]) => name !== clock?.key && !arrays.includes(name));
   const choices = Object.fromEntries(symbol?.choices ?? []);
-  const setParameter = (key, value) => editDraft([{ op: "setParameter", id: selectedId, key, value }]);
   const resolved = sheet.layout.resolvedParameters[selectedId] ?? {};
-  const sineAmplitudeField = (isRms, peak) => <NumberField ui={ui} owner={selectedId} fieldOwner={fieldOwner}
+  const sineAmplitudeField = (isRms, peak) => <NumberField {...scope} ui={ui} owner={selectedId} fieldOwner={fieldOwner}
     restoreVersion={restoreVersion} name={isRms ? "amplitude_RMS" : "amplitude_V"}
     text={isRms ? "실효값 (RMS)" : PARAMETERS.amplitude_V[0]} unit="V"
     value={isRms ? sineRmsFromPeak(peak) : peak} disabled={busy}
     context={isRms ? undefined : context} resolved={resolved.amplitude_V} formulaRms={!isRms}
     toParameter={value => sinePeakFromInput(value, isRms)}
     invalidMessage="0 이상의 유한한 전압을 입력하세요."
-    onCommit={(_, next) => next === peak ? undefined : setParameter("amplitude_V", next)} />;
+    read={values => isRms ? sineRmsFromPeak(values.amplitude_V) : values.amplitude_V}
+    operations={(next, values, id) => setParameter(id, "amplitude_V", next, values)} />;
   const values = <>
     {parameters.length + arrays.length > 0 && <FieldGroup>
       {!compact && <h4 style={{ margin: 0 }}>값</h4>}
       {arrays.map(arrayField)}
-      {part.type === "sum" ? <SumProperties key={fieldOwner} ui={ui} id={selectedId}
-        parameters={part.parameters} restoreVersion={restoreVersion} disabled={busy} commit={editSumParameter} />
+      {part.type === "sum" ? <SumProperties key={fieldOwner} ui={ui} parameters={part.parameters} scope={scope} disabled={busy} />
         : parameters.map(([name, value]) => part.type === "sine" && name === "amplitude_V"
           ? <React.Fragment key={name}>
             {sineAmplitudeField(false, value)}
             {typeof value === "number" && sineAmplitudeField(true, value)}
           </React.Fragment>
           : name === "waveform" && part.type === "carrier"
-          ? <ValueSelect ui={ui} key={name} editDraft={editDraft} label={PARAMETERS.waveform[0]} value={String(value)} disabled={busy}
+          ? <ValueSelect ui={ui} key={name} scope={scope} label={PARAMETERS.waveform[0]} value={String(value)} disabled={busy}
             options={[{ value: "0", label: "삼각파" }, { value: "1", label: "상승 톱니파" }]}
-            operations={next => [{ op: "setParameter", id: selectedId, key: name, value: Number(next) }]} edit={edit} />
-          : choices[name] ? <ValueSelect ui={ui} key={name} editDraft={editDraft} label={CHOICES[name]?.[0] ?? name} value={value} disabled={busy}
+            read={values => String(values[name])} operations={(next, values, id) => setParameter(id, name, Number(next), values)} />
+          : choices[name] ? <ValueSelect ui={ui} key={name} scope={scope} label={CHOICES[name]?.[0] ?? name} value={value} disabled={busy}
             options={choices[name].map(option => ({ value: option, label: CHOICES[name]?.[1][option] ?? option }))}
-            operations={next => [{ op: "setParameter", id: selectedId, key: name, value: next }]} edit={edit} />
-          : <NumberField key={name} ui={ui} owner={selectedId} fieldOwner={fieldOwner}
+            read={values => values[name]} operations={(next, values, id) => setParameter(id, name, next, values)} />
+          : <NumberField key={name} {...scope} ui={ui} owner={selectedId} fieldOwner={fieldOwner}
             restoreVersion={restoreVersion} name={name} text={(PARAMETERS[name] ?? [name])[0]} unit={(PARAMETERS[name] ?? [name, ""])[1]} value={value}
-            disabled={busy} context={context} resolved={resolved[name]} onCommit={setParameter}
+            disabled={busy} context={context} resolved={resolved[name]}
+            operations={(next, values, id) => setParameter(id, name, next, values)}
             textExpression={part.type === "mathFunction" && name === "expression"}
             invalidMessage={name === "expression" ? "수식을 입력하세요." : undefined} />)}
     </FieldGroup>}
     {clock && <FieldGroup>
-      <ClockProperties key={fieldOwner} ui={ui} property={clock} id={selectedId} fieldOwner={fieldOwner}
-        restoreVersion={restoreVersion} disabled={busy} edit={edit} editDraft={editDraft} />
+      <ClockProperties key={fieldOwner} ui={ui} property={clock} id={selectedId} scope={{ ...scope, fieldOwner }} disabled={busy} />
     </FieldGroup>}
   </>;
   return <CompactValues.Provider value={Boolean(compact)}>
@@ -431,7 +396,7 @@ export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion
   </CompactValues.Provider>;
 }
 
-export function Properties({ ui, sheet, selectedId, history, restoreVersion, selectionSummary, busy, selectPart, edit, rename, editLabelText, editSumParameter, editArrayParameter, editDraft, openTransferEdit, adapter, onHide }) {
+export function Properties({ ui, sheet, selectedId, history, restoreVersion, selectionSummary, busy, selectPart, edit, rename, editLabelText, editValue, openTransferEdit, adapter, onHide }) {
   const hideLabel = `속성 패널 숨기기 (${PANEL_SHORTCUTS.properties})`;
   const head = title => <div style={styles.panelHead}>
     <h3 style={{ margin: 0, minWidth: 0, overflowWrap: "anywhere" }}>{title}</h3>
@@ -455,7 +420,8 @@ export function Properties({ ui, sheet, selectedId, history, restoreVersion, sel
         <h4 style={{ margin: 0 }}>해석 설정</h4>
         {SIMULATION.map(([name, text, unit, placeholder]) => <NumberField key={name} ui={ui} owner="simulation"
           restoreVersion={restoreVersion} name={name} text={text} unit={unit} placeholder={placeholder} value={simulation[name]} disabled={busy}
-          onCommit={(key, value) => editDraft([{ op: "setSimulation", key, value }])} />)}
+          document={sheet.document} editValue={(operations, onApplied) => editValue(undefined, operations, onApplied)}
+          operations={(value, current) => Object.is(current[name], value) ? [] : [{ op: "setSimulation", key: name, value }]} />)}
         <ui.Select label="적분법" value={simulation.integrationMethod} disabled={busy}
           options={[
             { value: "trapezoidal", label: "사다리꼴" },
@@ -512,8 +478,7 @@ export function Properties({ ui, sheet, selectedId, history, restoreVersion, sel
       </label>}
     </div>
     {part.type !== "label" && !transfer && <PartValueFields ui={ui} sheet={sheet} selectedId={selectedId}
-      history={history} restoreVersion={restoreVersion} busy={busy} edit={edit}
-      editDraft={editDraft} editSumParameter={editSumParameter} editArrayParameter={editArrayParameter} adapter={adapter} />}
+      history={history} restoreVersion={restoreVersion} busy={busy} editValue={editValue} adapter={adapter} />}
     {preview && <SourcePreview key={JSON.stringify([sheet.revision, selectedId])} adapter={adapter} request={preview} />}
     {dutyUpdate && <div style={styles.fact}><span>듀티 갱신 시점</span><span>{dutyUpdate}</span></div>}
     {recordable.length > 0 && <div style={styles.group}>

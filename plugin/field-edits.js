@@ -27,10 +27,10 @@ export function queuedFieldOps(ops, document, history, current) {
   return resolved;
 }
 
-/** A forward edit can change the confirmed value while this field has an edit in progress. */
-export function keepNumberDraft(previous, current, editing) {
+/** A confirmation from this field can arrive after the user has typed another draft. */
+export function keepValueDraft(previous, current, ownEdit) {
   return previous.owner === current.owner && (Object.is(previous.value, current.value)
-    || (editing && previous.restoreVersion === current.restoreVersion));
+    || (ownEdit && previous.restoreVersion === current.restoreVersion));
 }
 
 /** Keep a selected part's field instances through a rename. */
