@@ -1,0 +1,536 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LitzSim — 사람과 AI가 같은 회로를 다루는 전력전자 시뮬레이터</title>
+  <meta name="description" content="LitzSim(리츠심)은 전력변환 회로를 쉽게 구성하고 빠르게 해석하는 오픈소스 전력전자 시뮬레이터입니다. Litzio 플러그인으로 회로를 그리고 실행하고 파형을 보며, 같은 편집·해석 연산을 CLI로 부릅니다.">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#08090c" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f5f3ee" media="(prefers-color-scheme: light)">
+  <link rel="canonical" href="https://litzio.github.io/litzsim/">
+  <link rel="alternate" hreflang="ko" href="https://litzio.github.io/litzsim/">
+  <link rel="alternate" hreflang="en" href="https://litzio.github.io/litzsim/en/">
+  <meta property="og:type" content="website">
+  <meta property="og:locale" content="ko_KR">
+  <meta property="og:locale:alternate" content="en_US">
+  <meta property="og:site_name" content="LitzSim">
+  <meta property="og:title" content="LitzSim — 사람과 AI가 같은 회로를 다루는 전력전자 시뮬레이터">
+  <meta property="og:description" content="전력변환 회로를 쉽게 구성하고 빠르게 해석하는 오픈소스 시뮬레이터. Litzio 플러그인, Rust 코어, CLI.">
+  <meta property="og:url" content="https://litzio.github.io/litzsim/">
+  <meta property="og:image" content="https://litzio.github.io/litzsim/assets/og.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Litzio 안에서 실행 중인 LitzSim 회로 편집 화면과 파형 화면">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="assets/favicon-48.png" sizes="48x48" type="image/png">
+  <link rel="apple-touch-icon" href="assets/icon-180.png">
+  <link rel="preload" href="fonts/litzsim-site-sans-page.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="fonts/fonts.css">
+  <link rel="stylesheet" href="css/site.css">
+  <script>
+    // Apply a saved theme before first paint. Nothing leaves the browser.
+    try { var t = localStorage.getItem("litzsim-theme"); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; } catch (e) {}
+    document.documentElement.classList.add("js");
+  </script>
+  <script type="module" src="js/main.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">본문으로 건너뛰기</a>
+
+  <header class="top" data-top>
+    <div class="top-in">
+      <a class="brand" href="#top" aria-label="LitzSim 처음으로">
+        <img src="assets/favicon.svg" alt="" width="26" height="26">
+        <span>LitzSim</span>
+      </a>
+      <nav class="nav" aria-label="구간">
+        <a href="#scope">파형</a>
+        <a href="#screens">화면</a>
+        <a href="#same">같은 연산</a>
+        <a href="#verify">검증</a>
+        <a href="#examples">예제</a>
+        <a href="#install">설치</a>
+      </nav>
+      <div class="top-tools">
+        <a class="lang" href="en/" lang="en" hreflang="en" aria-label="Switch to English">EN</a>
+        <button class="theme" type="button" data-theme-toggle hidden aria-label="밝은 테마와 어두운 테마 전환">
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.4M12 19.1v2.4M2.5 12h2.4M19.1 12h2.4M5.3 5.3l1.7 1.7M17 17l1.7 1.7M18.7 5.3 17 7M7 17l-1.7 1.7"/></svg>
+        </button>
+        <a class="gh" href="https://github.com/litzio/litzsim">GitHub<span aria-hidden="true"> ↗</span></a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- ─────────── 처음 ─────────── -->
+    <section class="hero" id="top" aria-labelledby="hero-title">
+      <div class="hero-grid" aria-hidden="true"></div>
+      <div class="wrap">
+        <ul class="chips" aria-label="한눈에">
+          <li>오픈소스 · MIT</li>
+          <li>Litzio 플러그인</li>
+          <li>Rust 코어 + CLI</li>
+          <li class="chip-now">초기 개발 단계</li>
+        </ul>
+        <h1 id="hero-title"><span class="line">사람과 AI가</span> <span class="line"><em>같은 회로</em>를 다룹니다.</span></h1>
+        <div class="hero-foot">
+          <p class="lede">LitzSim(리츠심)은 전력변환 회로를 쉽게 구성하고 빠르게 해석하는 전력전자 시뮬레이터입니다. Litzio 안에서 회로를 그리고, 실행하고, 파형을 봅니다. 화면이 부르는 편집·해석 연산은 CLI에도 그대로 있어서 AI도 같은 소자와 단자, 같은 전류 방향을 가리킵니다.</p>
+          <p class="cta">
+            <a class="btn btn-main" href="#install">설치하기</a>
+            <a class="btn" href="https://github.com/litzio/litzsim">GitHub 저장소<span aria-hidden="true"> ↗</span></a>
+          </p>
+        </div>
+
+        <figure class="bench" data-bench>
+          <div class="bench-bar">
+            <span class="bench-file"><i aria-hidden="true"></i>examples/buck-dual-loop.litzsim</span>
+            <span class="bench-step"><b>litzsim layout</b> 코어가 배치한 회로도</span>
+            <span class="bench-step"><b>litzsim run</b> 12 ms · 124,770행</span>
+            <output class="bench-read" data-hero-read aria-live="off"></output>
+          </div>
+          <div class="bench-body">
+            <div class="bench-schematic" data-schematic="assets/schematic-buck-dual-loop.svg">
+              <img src="assets/schematic-buck-dual-loop.svg" width="1211" height="491" alt="폐루프(이중루프) 벅 컨버터 회로도. 12 V 전원, MOSFET Q1, 다이오드 D1, 인덕터 L1 100 µH, 커패시터 C1 220 µF, 가변저항 부하와 전압·전류 두 PI 제어 루프가 PWM으로 이어진다.">
+            </div>
+            <div class="bench-wave">
+              <canvas data-hero-wave aria-label="이중루프 벅의 출력 전압 C1_V와 인덕터 전류 L1_A, 전류 지령 I_REF_out. 0 V에서 소프트스타트로 5 V까지 오르고 6 ms의 부하 계단에서 전류가 지령을 따라 오른다." role="img"></canvas>
+              <img class="nojs" src="assets/wave-hero.svg" width="900" height="360" loading="lazy" alt="이중루프 벅의 출력 전압과 인덕터 전류 파형">
+              <div class="bench-legend" data-hero-legend>
+                <span style="--c: var(--trace-1)" data-part="C1"><i></i>C1_V <small>출력 전압</small></span>
+                <span style="--c: var(--trace-2)" data-part="L1"><i></i>L1_A <small>인덕터 전류</small></span>
+                <span style="--c: var(--trace-3)" data-part="I_REF"><i></i>I_REF_out <small>전류 지령</small></span>
+              </div>
+            </div>
+          </div>
+          <figcaption>꾸민 그림이 아닙니다. 동봉 예제 <a href="https://github.com/litzio/litzsim/blob/main/examples/buck-dual-loop.litzsim">폐루프(이중루프) 벅 컨버터</a>를 코어가 배치한 회로도와, 같은 파일을 실행해 얻은 파형입니다. 6 ms에 부하가 바뀝니다. <a href="https://github.com/litzio/litzsim/blob/main/site/README.md#그림과-데이터를-다시-만들기">다시 만드는 방법</a></figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <!-- ─────────── 파형: 확대 ─────────── -->
+    <section class="scope" id="scope" aria-labelledby="scope-title">
+      <div class="scope-track" data-scope>
+        <div class="scope-stage">
+          <div class="scope-head wrap">
+            <p class="eyebrow">해석 결과</p>
+            <h2 id="scope-title">140 ms에서 스위칭 한 주기까지,<br>결과는 하나입니다.</h2>
+            <p class="scope-lede">2상 인터리브드 토템폴 PFC 예제의 두 인덕터 전류와 링크 전압입니다. 1 µs 간격으로 기록한 280,001행을 화면 폭에 맞춰 구간별 최소·최대로 줄여 그립니다. 제품의 파형 화면이 쓰는 <code>wave</code> 조회와 같습니다.</p>
+          </div>
+          <div class="scope-screen">
+            <canvas data-scope-canvas role="img" aria-label="PFC 예제의 인덕터 전류 L1_A, L2_A와 링크 전압 Cdc_V. 전체 140 ms에서 스위칭 주기까지 확대할 수 있다."></canvas>
+            <img class="nojs" src="assets/wave-scope.svg" width="1200" height="520" loading="lazy" alt="PFC 예제의 140 ms 전체 파형. 40 ms의 부하 계단 뒤 인덕터 전류가 커지고 링크 전압이 내려갔다 회복한다.">
+            <div class="scope-hud" aria-hidden="true">
+              <span class="hud-file">examples/pfc.litzsim</span>
+              <span class="hud-span">구간 <b data-scope-span>140 ms</b></span>
+              <span class="hud-div">눈금 <b data-scope-div>20 ms</b></span>
+            </div>
+          </div>
+          <div class="scope-foot wrap">
+            <ol class="scope-steps" data-scope-steps>
+              <li class="on"><b>140 ms 전체</b><span>40 ms에 부하를 50%에서 100%로 올립니다. 링크 전압이 내려갔다 회복합니다.</span></li>
+              <li><b>계통 한 주기</b><span>50 Hz 계통 전압을 따라 두 상의 전류가 사인파를 그립니다.</span></li>
+              <li><b>리플의 띠</b><span>굵어 보이던 선은 62.5 kHz 스위칭 리플입니다.</span></li>
+              <li><b>스위칭 주기</b><span>캐리어가 180° 어긋난 두 상의 리플이 엇갈립니다.</span></li>
+            </ol>
+            <label class="scope-zoom">
+              <span>확대</span>
+              <input type="range" min="0" max="1000" value="0" step="1" data-scope-range aria-label="시간축 확대" disabled>
+            </label>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ─────────── 화면 ─────────── -->
+    <section class="screens" id="screens" aria-labelledby="screens-title">
+      <div class="wrap">
+        <p class="eyebrow">제품 화면</p>
+        <h2 id="screens-title">Litzio 안에서 그리고,<br>돌리고, 봅니다.</h2>
+        <p class="section-lede">아래는 실제 Litzio에서 찍은 화면입니다. LitzSim은 <a href="https://github.com/litzio/litzio">Litzio</a>의 플러그인으로 열리며, 회로 화면과 파형 화면이 각각 탭이 됩니다.</p>
+
+        <article class="shot" data-reveal>
+          <div class="shot-text">
+            <span class="shot-no">01</span>
+            <h3>회로 편집</h3>
+            <p>왼쪽에서 부품을 찾아 놓고, 단자를 끌어 잇습니다. 자주 쓰는 소자는 단축키 한 글자입니다. 놓기 전에 코어가 그 연결을 미리 확인해, 될 연결과 안 될 연결을 보여 줍니다.</p>
+            <ul class="ticks">
+              <li>전원·수동 소자·스위치·제어 블록·측정 라이브러리와 검색</li>
+              <li>영역 선택, 회전·반전, 복사·붙여넣기, 되돌리기</li>
+              <li>네트 라벨로 먼 배선을 이름으로 잇기</li>
+            </ul>
+            <a class="more" href="https://github.com/litzio/litzsim/blob/main/docs/guide/editor.md">화면에서 회로 편집하기<span aria-hidden="true"> →</span></a>
+          </div>
+          <figure class="frame">
+            <picture class="only-dark">
+              <source type="image/avif" srcset="assets/shot-editor-dark-1440.avif 1440w, assets/shot-editor-dark-2880.avif 2880w" sizes="(min-width: 1100px) 760px, 92vw">
+              <img src="assets/shot-editor-dark-1440.webp" srcset="assets/shot-editor-dark-1440.webp 1440w, assets/shot-editor-dark-2880.webp 2880w" sizes="(min-width: 1100px) 760px, 92vw" width="1440" height="900" loading="lazy" decoding="async" alt="LitzSim 회로 편집 화면(어두운 테마). 왼쪽 부품 라이브러리, 가운데 이중루프 벅 컨버터 회로도, 오른쪽 회로 설정.">
+            </picture>
+            <picture class="only-light">
+              <source type="image/avif" srcset="assets/shot-editor-light-1440.avif 1440w, assets/shot-editor-light-2880.avif 2880w" sizes="(min-width: 1100px) 760px, 92vw">
+              <img src="assets/shot-editor-light-1440.webp" srcset="assets/shot-editor-light-1440.webp 1440w, assets/shot-editor-light-2880.webp 2880w" sizes="(min-width: 1100px) 760px, 92vw" width="1440" height="900" loading="lazy" decoding="async" alt="LitzSim 회로 편집 화면(밝은 테마). 왼쪽 부품 라이브러리, 가운데 이중루프 벅 컨버터 회로도, 오른쪽 회로 설정.">
+            </picture>
+            <figcaption><span class="real">실제 화면</span>Litzio(SDK 0.39.0) · 예제 ‘폐루프(이중루프) 벅 컨버터’</figcaption>
+          </figure>
+        </article>
+
+        <article class="shot shot-flip" data-reveal>
+          <div class="shot-text">
+            <span class="shot-no">02</span>
+            <h3>소자 옆에서 값 고치기</h3>
+            <p>소자를 더블클릭하면 바로 옆에 값 칸이 열립니다. <code>4.7k</code>, <code>10u</code> 같은 접두어와 <code>2*pi*f_c</code> 같은 수식을 받습니다. 틀린 값은 그 칸에서 이유를 알려 줍니다.</p>
+            <ul class="ticks">
+              <li>회로 변수와 수식, 계산 결과 함께 표시</li>
+              <li><kbd>Tab</kbd>으로 다음 값, <kbd>Esc</kbd>로 연 뒤 바꾼 값 되돌리기</li>
+              <li>PI·샘플러의 갱신 시점을 PWM 주기에 맞추기</li>
+            </ul>
+            <a class="more" href="https://github.com/litzio/litzsim/blob/main/docs/guide/control.md">제어 신호와 제어 블록<span aria-hidden="true"> →</span></a>
+          </div>
+          <figure class="frame">
+            <picture class="only-dark">
+              <source type="image/avif" srcset="assets/shot-popover-dark-1440.avif 1440w, assets/shot-popover-dark-2880.avif 2880w" sizes="(min-width: 1100px) 760px, 92vw">
+              <img src="assets/shot-popover-dark-1440.webp" srcset="assets/shot-popover-dark-1440.webp 1440w, assets/shot-popover-dark-2880.webp 2880w" sizes="(min-width: 1100px) 760px, 92vw" width="1440" height="900" loading="lazy" decoding="async" alt="전류 루프 PI 제어기 옆에 열린 값 팝오버(어두운 테마). 비례 이득, 적분 이득, 상·하한, 갱신 시점을 고친다.">
+            </picture>
+            <picture class="only-light">
+              <source type="image/avif" srcset="assets/shot-popover-light-1440.avif 1440w, assets/shot-popover-light-2880.avif 2880w" sizes="(min-width: 1100px) 760px, 92vw">
+              <img src="assets/shot-popover-light-1440.webp" srcset="assets/shot-popover-light-1440.webp 1440w, assets/shot-popover-light-2880.webp 2880w" sizes="(min-width: 1100px) 760px, 92vw" width="1440" height="900" loading="lazy" decoding="async" alt="전류 루프 PI 제어기 옆에 열린 값 팝오버(밝은 테마). 비례 이득, 적분 이득, 상·하한, 갱신 시점을 고친다.">
+            </picture>
+            <figcaption><span class="real">실제 화면</span>PI 제어기 <code>PI_I</code>의 값 팝오버</figcaption>
+          </figure>
+        </article>
+
+        <article class="shot" data-reveal>
+          <div class="shot-text">
+            <span class="shot-no">03</span>
+            <h3>파형과 측정</h3>
+            <p>실행이 끝나면 파형 화면이 그 결과로 바뀝니다. 그래프를 나누고, 휠로 시간축을 함께 확대하고, 커서 두 개로 구간의 평균·RMS·최소·최대를 잽니다. 측정값은 화면이 아니라 코어가 계산합니다.</p>
+            <ul class="ticks">
+              <li>실행 기록에서 이전 실행 고르기, 고정과 삭제</li>
+              <li>왼쪽·오른쪽 축, 격자와 범위 직접 지정</li>
+              <li><code>.litzwave</code> 파일을 탐색기에서 바로 열기</li>
+            </ul>
+            <a class="more" href="https://github.com/litzio/litzsim/blob/main/docs/guide/waveform.md">화면에서 파형 보기<span aria-hidden="true"> →</span></a>
+          </div>
+          <figure class="frame">
+            <picture class="only-dark">
+              <source type="image/avif" srcset="assets/shot-wave-dark-1440.avif 1440w, assets/shot-wave-dark-2880.avif 2880w" sizes="(min-width: 1100px) 760px, 92vw">
+              <img src="assets/shot-wave-dark-1440.webp" srcset="assets/shot-wave-dark-1440.webp 1440w, assets/shot-wave-dark-2880.webp 2880w" sizes="(min-width: 1100px) 760px, 92vw" width="1440" height="900" loading="lazy" decoding="async" alt="LitzSim 파형 화면(어두운 테마). PFC 예제의 인덕터 전류 L1_A·L2_A, 링크 전압 Cdc_V, 듀티 Duty1_out 그래프와 커서 A·B 구간 측정 표.">
+            </picture>
+            <picture class="only-light">
+              <source type="image/avif" srcset="assets/shot-wave-light-1440.avif 1440w, assets/shot-wave-light-2880.avif 2880w" sizes="(min-width: 1100px) 760px, 92vw">
+              <img src="assets/shot-wave-light-1440.webp" srcset="assets/shot-wave-light-1440.webp 1440w, assets/shot-wave-light-2880.webp 2880w" sizes="(min-width: 1100px) 760px, 92vw" width="1440" height="900" loading="lazy" decoding="async" alt="LitzSim 파형 화면(밝은 테마). PFC 예제의 인덕터 전류 L1_A·L2_A, 링크 전압 Cdc_V, 듀티 Duty1_out 그래프와 커서 A·B 구간 측정 표.">
+            </picture>
+            <figcaption><span class="real">실제 화면</span>예제 ‘2상 인터리브드 토템폴 PFC’의 실행 결과</figcaption>
+          </figure>
+        </article>
+      </div>
+    </section>
+
+    <!-- ─────────── 같은 연산 ─────────── -->
+    <section class="same" id="same" aria-labelledby="same-title">
+      <div class="wrap">
+        <p class="eyebrow">공통 코어</p>
+        <h2 id="same-title">화면도 AI도<br>같은 연산을 부릅니다.</h2>
+        <p class="section-lede">회로의 단자·연결·측정 방향과 편집 연산은 Rust 코어가 가집니다. 화면은 선택과 확대 같은 화면 상태만 갖고, 회로를 바꿀 때는 코어의 편집 연산을 부릅니다. CLI도 그 연산을 그대로 내놓습니다.</p>
+
+        <div class="same-grid">
+          <div class="flow" aria-label="화면과 CLI가 같은 코어를 부르는 구조">
+            <div class="flow-node flow-a">
+              <b>화면</b>
+              <span>Litzio 플러그인의 회로·파형 화면</span>
+            </div>
+            <div class="flow-node flow-b">
+              <b>CLI · 비서</b>
+              <span><code>litzsim</code> 명령과 Litzio 비서 스킬</span>
+            </div>
+            <svg class="flow-lines" viewBox="0 0 400 120" preserveAspectRatio="none" aria-hidden="true">
+              <path d="M100 0 C100 60 200 60 200 120"/>
+              <path d="M300 0 C300 60 200 60 200 120"/>
+            </svg>
+            <div class="flow-core">
+              <b>공통 코어 <small>Rust</small></b>
+              <ul>
+                <li>회로 문서</li>
+                <li>편집 연산</li>
+                <li>해석</li>
+                <li>도면 배치</li>
+                <li>파형 조회·측정</li>
+              </ul>
+            </div>
+            <div class="flow-files">
+              <span><code>.litzsim</code> 회로</span>
+              <span><code>runs/</code> 실행 결과</span>
+              <small>사용자 폴더의 파일로 남습니다</small>
+            </div>
+          </div>
+
+          <div class="term" data-term>
+            <div class="term-bar"><span>가지에 전류계 끼우고, 돌리고, 재기</span><small>실제 실행 기록</small></div>
+            <pre class="term-body" tabindex="0"><code><span class="t-c"># 인덕터와 부하 사이 가지에 전류계를 끼웁니다</span>
+<span class="t-p">$</span> litzsim apply buck.litzsim --expect 41c6ffa8… --ops ops.json
+<span class="t-in">[{"op":"insertInBranch","type":"ammeter",
+  "terminals":["L1.n","R1.p"],"from":[512,128],"to":[640,128]}]</span>
+<span class="t-out">{"receipt":{"created":["AM1"],
+  "nets":{"output":{"before":["L1.n","C1.p","R1.p","VC.p"],
+                    "after": ["L1.n","C1.p","AM1.p"]},
+          "net1":  {"before":null,"after":["AM1.n","R1.p","VC.p"]}},
+  "beforeRevision":"41c6ffa8…","afterRevision":"3e282693…"}}</span>
+
+<span class="t-p">$</span> litzsim run buck.litzsim buck.litzwave
+<span class="t-out">{"ok":true,"rows":10045,"stopTime_s":0.001,"warnings":[],
+ "channels":["time","AM1_A","VC_V","PWM_out"]}</span>
+
+<span class="t-p">$</span> litzsim measure buck.litzwave --channel AM1_A --from 0.0008 --to 0.001
+<span class="t-out">{"name":"AM1_A","unit":"A","average":0.0047204,"rms":0.0047211,
+ "minimum":0.0046142,"maximum":0.0048675}</span></code></pre>
+            <p class="term-note">동봉 예제 <code>buck.litzsim</code>의 사본에 실행한 출력입니다. 읽기 쉽게 줄을 나누고 일부 항목과 긴 해시, 소수 자릿수를 줄였습니다. 전류계는 <code>terminals[0]</code>에서 <code>terminals[1]</code> 쪽으로 흐르는 전류가 양수입니다.</p>
+          </div>
+        </div>
+
+        <ul class="pillars">
+          <li><b>코어는 혼자 섭니다</b><span>회로 문서·편집·해석·배치·파형 조회는 Litzio에 의존하지 않고 CLI만으로 동작합니다.</span></li>
+          <li><b>편집은 되돌릴 수 있습니다</b><span>편집마다 전후 revision과 바뀐 네트를 담은 receipt가 나옵니다. <code>undo</code>·<code>redo</code>가 그 revision을 대조합니다.</span></li>
+          <li><b>데이터는 내 파일입니다</b><span>회로는 <code>.litzsim</code>, 실행 결과는 회로 옆 <code>runs/</code>에 남습니다. CLI로 고친 파일은 열려 있는 화면에 반영됩니다.</span></li>
+          <li><b>AI 없이도 다 됩니다</b><span>핵심 기능은 비서에 의존하지 않습니다. 비서는 스킬과 함께 설치된 CLI로 회로를 읽고 편집·해석·측정합니다.</span></li>
+        </ul>
+        <p class="refs"><a href="https://github.com/litzio/litzsim/blob/main/docs/guide/cli.md">CLI로 회로 편집·해석하기</a> · <a href="https://github.com/litzio/litzsim/blob/main/docs/purpose.md#litzio-플러그인-우선">네 가지 경계</a> · <a href="https://github.com/litzio/litzsim/blob/main/docs/spikes/2026-11-30-assistant-cli-trial.md">비서 CLI 시험 기록</a></p>
+      </div>
+    </section>
+
+    <!-- ─────────── 검증 ─────────── -->
+    <section class="verify" id="verify" aria-labelledby="verify-title">
+      <div class="wrap">
+        <p class="eyebrow">정확도</p>
+        <h2 id="verify-title">같은 조건의 기준 결과와<br>나란히 놓고 잽니다.</h2>
+        <p class="section-lede">기준은 상용 전력전자 시뮬레이터(아래에서 ‘기준 도구’)로 같은 회로·제어·초기조건을 해석한 결과입니다. 받아들일 선은 평균·RMS·피크 차이 1% 이내, 리플 차이 5% 이내입니다. 아래는 지금까지 기록한 대조이고, 측정한 회로와 구간에서만 성립합니다.</p>
+
+        <div class="verify-grid">
+          <figure class="dots">
+            <div class="dots-plot" aria-hidden="true">
+              <div class="dots-axis">
+                <span style="--x: 0%">0.0001%</span><span style="--x: 20%">0.001%</span><span style="--x: 40%">0.01%</span><span style="--x: 60%">0.1%</span><span style="--x: 80%">1%</span><span style="--x: 100%">10%</span>
+              </div>
+              <div class="dots-row"><b>평균</b><div class="dots-track" style="--limit: 80%"><i class="d1" style="--x: 10.9%"></i><i class="d2" style="--x: 49.4%"></i><i class="d3" style="--x: 58.9%"></i></div></div>
+              <div class="dots-row"><b>RMS</b><div class="dots-track" style="--limit: 80%"><i class="d1" style="--x: 7.6%"></i><i class="d2" style="--x: 44.3%"></i><i class="d3" style="--x: 59%"></i></div></div>
+              <div class="dots-row"><b>피크</b><div class="dots-track" style="--limit: 80%"><i class="d1" style="--x: 34.3%"></i><i class="d2" style="--x: 60.3%"></i><i class="d3" style="--x: 59.5%"></i></div></div>
+              <div class="dots-row"><b>리플</b><div class="dots-track" style="--limit: 94%"><i class="d1" style="--x: 64%"></i><i class="d2" style="--x: 61.1%"></i><i class="d3" style="--x: 59.6%"></i></div></div>
+              <p class="dots-key"><span class="k1">11 kW 개루프</span><span class="k2">배터리 전류 폐루프</span><span class="k3">주파수 스텝</span><span class="kl">받아들일 선</span></p>
+            </div>
+            <figcaption>기준 도구 대비 차이의 최댓값(로그 눈금). 선의 왼쪽이 기준 안입니다.</figcaption>
+          </figure>
+
+          <div class="verify-table">
+            <table>
+              <caption>CLLC 공진 컨버터 세 가지 대조 · 해석 간격은 LitzSim 10 ns, 기준 도구 고정 10 ns 또는 가변 10/2.5 ns</caption>
+              <thead>
+                <tr><th scope="col">회로와 구간</th><th scope="col">평균</th><th scope="col">RMS</th><th scope="col">피크</th><th scope="col">리플</th></tr>
+              </thead>
+              <tbody>
+                <tr><th scope="row"><i class="d1" aria-hidden="true"></i>11 kW 저항 부하 개루프<small>100 kHz 고정 · 정상 구간 2.8–3.0 ms</small></th><td>0.00035%</td><td>0.00024%</td><td>0.0052%</td><td>0.159%</td></tr>
+                <tr><th scope="row"><i class="d2" aria-hidden="true"></i>400 V 배터리 전류 폐루프<small>27.5 A 지령 · 정상 구간 38–40 ms</small></th><td>0.0296%</td><td>0.0164%</td><td>0.103%</td><td>0.113%</td></tr>
+                <tr><th scope="row"><i class="d3" aria-hidden="true"></i>98.0 → 98.1 kHz 주파수 스텝<small>충전 전류 · 스텝 전후 각 33주기</small></th><td>0.088%</td><td>0.089%</td><td>0.094%</td><td>0.095%</td></tr>
+              </tbody>
+            </table>
+            <p class="refs"><a href="https://github.com/litzio/litzsim/blob/main/docs/spikes/2026-12-08-psim-cllc-reference.md">개루프·전류 폐루프 대조 기록</a> · <a href="https://github.com/litzio/litzsim/blob/main/docs/spikes/2026-12-08-psim-cllc-edf.md">주파수 스텝 대조 기록</a> · <a href="https://github.com/litzio/litzsim/blob/main/docs/purpose.md#정확도와-속도">정확도와 속도 기준</a></p>
+          </div>
+        </div>
+
+        <div class="caveats">
+          <h3>맞지 않았거나 아직 모르는 것</h3>
+          <ul>
+            <li><b>스텝 응답의 증가량</b>주파수 스텝 뒤 평균 충전 전류의 증가량은 기준 도구 2.0565 A, LitzSim 2.0844 A로 1.36% 달랐습니다. 원인은 나누어 확인하지 못했습니다.</li>
+            <li><b>전환 순간의 전압</b>같은 대조에서 기준 도구의 인버터 전압은 게이트 전환 행에 401 V를 넘는 표본이 있었고 LitzSim에는 없었습니다. 충전 전류 지표는 기준 안이었지만 이 에지 값은 맞지 않았습니다.</li>
+            <li><b>해석 간격</b>500 kHz 벅은 200 ns(주기의 1/10)에서 인덕터 RMS·피크가 기준을 넘었고, 100 ns(1/20)에서 기준 안에 들었습니다. 스위칭 파형은 주기의 1/20 이하에서 시작하길 권합니다.</li>
+            <li><b>실행시간</b>기록한 회로에서 기준 도구보다 빠르기도 느리기도 했습니다. 전류 폐루프 40 ms는 기준 도구 25.90초, LitzSim 22.60초였고, 주파수 스텝 18 ms는 기준 도구 7.61초, LitzSim 10.00초였습니다(같은 PC, 3회 중앙값). 개루프 3 ms는 첫 기록에서 기준 도구 1.90초, LitzSim 27.73초였고, 다이오드 전환 탐색을 고친 뒤 LitzSim이 1.17초가 됐습니다(기준 도구는 다시 재지 않음). 속도 합격선은 아직 정하지 않았습니다.</li>
+            <li><b>범위</b>위 수치는 이상 소자·데드타임 0·한 동작점의 결과입니다. 다른 전압·부하, 비이상 소자, Litzio 화면에서의 실행은 이 대조의 검증 범위 밖입니다.</li>
+          </ul>
+          <p class="refs"><a href="https://github.com/litzio/litzsim/blob/main/docs/spikes/2026-12-08-buck25-psim-step.md">500 kHz 벅의 해석 간격 기록</a> · <a href="https://github.com/litzio/litzsim/pull/466">개루프 실행시간을 고친 기록</a> · <a href="https://github.com/litzio/litzsim/blob/main/docs/guide/cli.md#cli로-회로-해석하기">기본 해석 경로 설명</a></p>
+        </div>
+
+        <dl class="solver">
+          <div><dt>스위치 모델</dt><dd>온 10 µΩ · 오프 10 MΩ의 유한 저항 스위치, 배정밀도</dd></div>
+          <div><dt>적분법</dt><dd>사다리꼴. 전환 뒤 한 간격은 후진 오일러로 수치 진동을 감쇠</dd></div>
+          <div><dt>전환 시각</dt><dd>스텝 안에서 보간과 이분으로 좁혀 찾음</dd></div>
+          <div><dt>비교용 커널</dt><dd>이상 스위치와 정확 인증을 쓰는 <code>--kernel exact</code></dd></div>
+        </dl>
+      </div>
+    </section>
+
+    <!-- ─────────── 지금 되는 것 ─────────── -->
+    <section class="feat" id="features" aria-labelledby="feat-title">
+      <div class="wrap">
+        <p class="eyebrow">지금 되는 것</p>
+        <h2 id="feat-title">전력단부터 디지털 제어까지,<br>한 도면에.</h2>
+        <div class="feat-grid">
+          <article data-reveal>
+            <h3>전력단</h3>
+            <p>직류·사인 전압원, 신호로 구동하는 전압·전류원, 저항·가변저항·인덕터·커패시터, 이상 변압기, 다이오드, N채널 MOSFET, 시간 스위치.</p>
+          </article>
+          <article data-reveal>
+            <h3>제어 블록</h3>
+            <p>센서와 샘플러, 상수·계단·램프 지령, 합산·이득·곱셈·수식, 사인·코사인·atan2, 클라크·파크 변환, PI·적분기·리미터, 전달함수.</p>
+          </article>
+          <article data-reveal>
+            <h3>PWM과 디지털 제어</h3>
+            <p>캐리어와 비교기, 듀티 입력 PWM, SOC·ISR·섀도 로드·데드타임을 가진 디지털 PWM, 가변 주파수·위상천이 PWM, NOT 게이트.</p>
+          </article>
+          <article data-reveal>
+            <h3>변수와 수식</h3>
+            <p>회로 변수를 표로 관리하고 소자 값에 <code>sqrt(2)*220V</code> 같은 수식을 씁니다. 전달함수는 s 수식이나 계수로 넣습니다.</p>
+          </article>
+          <article data-reveal>
+            <h3>측정과 기록</h3>
+            <p>전압계·전류계·노드 전압계는 항상 기록하고, 소자와 제어 블록은 전압·전류·출력 기록을 골라 켭니다. 측정 방향은 코어가 정합니다.</p>
+          </article>
+          <article data-reveal>
+            <h3>실행 관리</h3>
+            <p>백그라운드 실행과 중지, 진행률과 남은 시간. 실행은 회로 파일마다 최근 10개를 남기고, 고정한 실행은 지우지 않습니다.</p>
+          </article>
+        </div>
+        <p class="refs"><a href="https://github.com/litzio/litzsim/blob/main/docs/guide/control.md">제어 신호와 제어 블록</a> · <a href="https://github.com/litzio/litzsim/blob/main/docs/guide/digital-pwm.md">디지털 PWM</a> · <a href="https://github.com/litzio/litzsim/blob/main/docs/guide/runs.md">백그라운드 실행과 파형 조회</a> · <a href="https://github.com/litzio/litzsim/blob/main/docs/guide/file-format.md">LitzSim 파일 형식</a></p>
+      </div>
+    </section>
+
+    <!-- ─────────── 예제 ─────────── -->
+    <section class="ex" id="examples" aria-labelledby="ex-title">
+      <div class="wrap">
+        <p class="eyebrow">동봉 예제</p>
+        <h2 id="ex-title">예제 24개,<br>전부 돌려서 그렸습니다.</h2>
+        <p class="section-lede">플러그인의 <b>예제…</b> 메뉴에 들어 있는 회로들입니다. 카드의 파형은 이 페이지를 만들면서 각 예제를 <code>litzsim run</code>으로 실행한 결과입니다. 24개 모두 경고 없이 끝났습니다.</p>
+        <ul class="ex-grid" data-examples>
+          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/pfc.litzsim" data-example="pfc"><b>2상 인터리브드 토템폴 PFC</b><span>부하 50% → 100%에서 링크 전압 조정과 두 상의 전류 추종</span></a></li>
+          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/clllc-current-loop.litzsim" data-example="clllc-current-loop"><b>CLLLC 배터리 충전 전류 제어</b><span>PI가 스위칭 주파수를 바꿔 400 V 배터리의 충전 전류를 6 A로 조절</span></a></li>
+          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/buck-dual-loop.litzsim" data-example="buck-dual-loop"><b>폐루프(이중루프) 벅 컨버터</b><span>전압·전류 루프의 소프트스타트와 6 ms 부하 계단</span></a></li>
+          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/digital-pwm-buck.litzsim" data-example="digital-pwm-buck"><b>디지털 PWM 동기 벅 컨버터</b><span>SOC 표본, ISR, 섀도 로드와 데드타임으로 구동한 부하 응답</span></a></li>
+          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/buck-transfer-function.litzsim" data-example="buck-transfer-function"><b>전달함수 보상기 벅 컨버터</b><span>리드 전달함수와 적분기로 28 V에서 15 V를 만드는 기동</span></a></li>
+          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/buck-analog-pi.litzsim" data-example="buck-analog-pi"><b>아날로그 PI 폐루프 벅 컨버터</b><span>센서를 PI 경로에 직결하고 10 ms 부하 계단을 관찰</span></a></li>
+          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/buck-analog-open-loop.litzsim" data-example="buck-analog-open-loop"><b>아날로그 개루프 벅 컨버터</b><span>상수 지령과 캐리어를 비교해 NMOS를 구동</span></a></li>
+          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/buck.litzsim" data-example="buck"><b>개루프 벅 컨버터</b><span>고정 듀티 PWM 게이트 신호와 출력 전압</span></a></li>
+          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/synchronous-buck.litzsim" data-example="synchronous-buck"><b>동기 벅 컨버터</b><span>상·하측 게이트 신호와 인덕터 전류</span></a></li>
+          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/interleaved-buck.litzsim" data-example="interleaved-buck"><b>2상 인터리브 벅 컨버터</b><span>반 주기 어긋난 두 상의 인덕터 전류</span></a></li>
+          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/boost-dcm.litzsim" data-example="boost-dcm"><b>불연속 전도 부스트 컨버터</b><span>주기마다 인덕터 전류가 0 A에 머무는 구간</span></a></li>
+          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/bridge-boost.litzsim" data-example="bridge-boost"><b>브리지 정류기와 부스트 컨버터</b><span>정류기 뒤 인덕터 전류와 부스트 다이오드 전류</span></a></li>
+          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/diode-bridge.litzsim" data-example="diode-bridge"><b>다이오드 브리지 정류기</b><span>두 반주기에서 도통하는 다이오드와 전파 정류 전압</span></a></li>
+          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/half-wave.litzsim" data-example="half-wave"><b>커패시터 입력 반파 정류기</b><span>양의 반주기마다 흐르는 충전 전류와 전압 리플</span></a></li>
+          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/clamp-buck.litzsim" data-example="clamp-buck"><b>출력 전압 클램프 벅 컨버터</b><span>출력을 3 V로 고정했을 때 환류 다이오드 전류가 끊기는 시점</span></a></li>
+          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/buck-series-inductors.litzsim" data-example="buck-series-inductors"><b>직렬 인덕터 벅 컨버터</b><span>직렬인 두 인덕터의 공통 전류와 권선 전압</span></a></li>
+          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/boost-parallel-inductors.litzsim" data-example="boost-parallel-inductors"><b>병렬 인덕터 부스트 컨버터</b><span>병렬인 두 인덕터의 전류 분담</span></a></li>
+          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/ideal-transformer.litzsim" data-example="ideal-transformer"><b>이상 변압기</b><span>2:1 이상 변압기의 2차 전압과 부하 전류</span></a></li>
+          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/three-phase-dq.litzsim" data-example="three-phase-dq"><b>3상 평형 계통과 DQ 변환</b><span>50 Hz 3상 전압을 계측해 d축과 q축을 확인</span></a></li>
+          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/clarke-park.litzsim" data-example="clarke-park"><b>클라크·파크 좌표 변환</b><span>불평형 abc 입력을 dq로 바꾸고 다시 복원</span></a></li>
+          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/trig-control.litzsim" data-example="trig-control"><b>삼각함수와 각도 복원</b><span>램프 각도의 사인·코사인과 atan2로 복원한 각도</span></a></li>
+          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/integrator-oscillator.litzsim" data-example="integrator-oscillator"><b>두 적분기로 만든 조화 진동자</b><span>위치를 가속도로 되먹인 두 적분기의 위치와 속도</span></a></li>
+          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/math-function.litzsim" data-example="math-function"><b>수식으로 RC 회로 구동</b><span>시각 t로 만든 60 Hz 사인파로 신호 입력 전압원을 구동</span></a></li>
+          <li><a href="https://github.com/litzio/litzsim/blob/main/examples/square-wave-rc.litzsim" data-example="square-wave-rc"><b>신호 입력 전압원으로 구동하는 RC</b><span>PWM에 이득과 오프셋을 더한 2/12 V 구형파와 충·방전</span></a></li>
+        </ul>
+        <p class="refs"><a href="https://github.com/litzio/litzsim/tree/main/examples">예제 폴더</a> · <a href="https://github.com/litzio/litzsim/blob/main/examples/catalog.json">예제 카탈로그</a></p>
+      </div>
+    </section>
+
+    <!-- ─────────── 설치 ─────────── -->
+    <section class="install" id="install" aria-labelledby="install-title">
+      <div class="wrap">
+        <p class="eyebrow">설치</p>
+        <h2 id="install-title">소스에서 빌드해<br>Litzio에 등록합니다.</h2>
+        <p class="section-lede">아직 배포 꾸러미가 없습니다. Windows x64에서 저장소를 복제해 플러그인을 빌드하고, 그 폴더를 Litzio에 추가합니다. LitzSim 화면에는 <b>SDK 0.39.0 이상을 포함한 Litzio</b>가 필요합니다.</p>
+
+        <div class="install-grid">
+          <ol class="steps">
+            <li>
+              <b>플러그인 빌드</b>
+              <p>Rust가 없다면 <a href="https://rustup.rs/">rustup</a>을 설치하고 PowerShell에서 실행합니다.</p>
+              <div class="code" data-copy>
+                <pre><code>git clone https://github.com/litzio/litzsim.git
+cd litzsim
+cargo xtask plugin</code></pre>
+              </div>
+            </li>
+            <li>
+              <b>Litzio에 추가</b>
+              <p><b>설정 → 플러그인 → 플러그인 추가…</b>에서 명령이 출력한 <code>target/plugin/litzsim/</code> 폴더를 고릅니다.</p>
+            </li>
+            <li>
+              <b>켜기</b>
+              <p>목록에서 <b>LitzSim</b>을 켜고 <b>신뢰하고 켜기</b>를 고릅니다.</p>
+            </li>
+            <li>
+              <b>회로 시작하기</b>
+              <p>작업 막대에서 <b>LitzSim</b>을 열고 <b>새 회로…</b>로 파일을 만들거나 <b>예제…</b>로 동봉 회로의 사본을 만듭니다.</p>
+            </li>
+          </ol>
+
+          <div class="install-side">
+            <div class="card">
+              <h3>CLI만 쓰기</h3>
+              <p>Rust 1.89 이상에서 빌드합니다. 회로 편집·실행·측정을 명령으로 합니다.</p>
+              <div class="code" data-copy>
+                <pre><code>cargo build --release
+.\target\release\litzsim.exe run examples/rc.litzsim rc.litzwave</code></pre>
+              </div>
+            </div>
+            <div class="card">
+              <h3><code>link.exe</code>를 찾을 수 없을 때</h3>
+              <p>Windows GNU 툴체인을 설치하고 현재 PowerShell 세션에서만 고릅니다.</p>
+              <div class="code" data-copy>
+                <pre><code>rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
+$env:RUSTUP_TOOLCHAIN = "stable-x86_64-pc-windows-gnu"
+cargo xtask plugin</code></pre>
+              </div>
+            </div>
+            <p class="refs"><a href="https://github.com/litzio/litzsim#외부-pc에서-설치하기">README의 설치 안내</a> · <a href="https://github.com/litzio/litzsim#사용-안내">사용 안내</a></p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ─────────── 지금과 지향 ─────────── -->
+    <section class="status" id="status" aria-labelledby="status-title">
+      <div class="wrap">
+        <p class="eyebrow">지금과 지향</p>
+        <h2 id="status-title">아직 초기입니다.<br>그래서 있는 그대로 적습니다.</h2>
+        <div class="status-grid">
+          <div>
+            <h3>지금</h3>
+            <ul class="ticks">
+              <li>Rust로 다시 만드는 중입니다. Litzio 플러그인 화면에서 회로를 만들거나 열어 편집하고, 실행·중지하고, 완료된 실행의 파형을 봅니다.</li>
+              <li>배포 꾸러미와 릴리스가 아직 없어 소스에서 빌드합니다. Windows x64에서 확인했습니다.</li>
+              <li>정확도는 위에 적은 회로와 구간에서 기준 도구와 대조했습니다. 속도 합격선은 정하지 않았습니다.</li>
+            </ul>
+          </div>
+          <div>
+            <h3>지향</h3>
+            <p>목표는 익숙한 상용 도구처럼 쓰되 <q>쉽고, 가볍게</q> 쓸 수 있는 것입니다. 첫 시스템은 양방향 온보드 충전기입니다.</p>
+            <p class="chain" aria-label="목표로 삼는 첫 시스템"><span>계통</span><i aria-hidden="true">↔</i><span>인터리브드 토템폴 PFC</span><i aria-hidden="true">↔</i><span>DC-Link</span><i aria-hidden="true">↔</i><span>CLLLC</span><i aria-hidden="true">↔</i><span>배터리</span></p>
+            <p>입력 필터를 더하거나 전류 제어기를 바꿀 때 주변 회로를 다시 쓰지 않아도 되는 조합성을 목표로 합니다.</p>
+            <a class="more" href="https://github.com/litzio/litzsim/blob/main/docs/purpose.md">리츠심의 목적<span aria-hidden="true"> →</span></a>
+          </div>
+        </div>
+        <figure class="status-art" data-schematic="assets/schematic-clllc-current-loop.svg" data-reveal>
+          <img src="assets/schematic-clllc-current-loop.svg" width="2239" height="951" loading="lazy" decoding="async" alt="CLLLC 배터리 충전 전류 제어 예제의 회로도. 풀브리지, 공진 탱크와 변압기, 다이오드 정류기, 400 V 배터리와 주파수 제어 루프.">
+          <figcaption>동봉 예제 ‘CLLLC 배터리 충전 전류 제어’. 코어가 배치한 회로도입니다.</figcaption>
+        </figure>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <div class="wrap foot-in">
+      <div class="foot-brand">
+        <a class="brand" href="#top"><img src="assets/favicon.svg" alt="" width="26" height="26"><span>LitzSim</span></a>
+        <p>전력변환 회로를 쉽게 구성하고 빠르게 해석하는 오픈소스 시뮬레이터.</p>
+      </div>
+      <nav class="foot-links" aria-label="링크">
+        <a href="https://github.com/litzio/litzsim">GitHub 저장소</a>
+        <a href="https://github.com/litzio/litzsim#외부-pc에서-설치하기">설치 안내</a>
+        <a href="https://github.com/litzio/litzsim#사용-안내">사용 안내</a>
+        <a href="https://github.com/litzio/litzsim/tree/main/examples">예제</a>
+        <a href="https://github.com/litzio/litzsim/blob/main/docs/README.md">문서 색인</a>
+        <a href="https://github.com/litzio/litzio">Litzio</a>
+        <a href="https://github.com/litzio/litzsim/blob/main/LICENSE">MIT 라이선스</a>
+      </nav>
+      <p class="foot-note">이 페이지는 방문자를 추적하지 않고, 쿠키를 쓰지 않으며, 다른 서버에서 아무것도 불러오지 않습니다. 화면은 실제 캡처, 파형과 회로도는 동봉 예제의 실제 출력입니다. 글꼴 고지는 <a href="fonts/NOTICE.txt">fonts/NOTICE.txt</a>에 있습니다.</p>
+    </div>
+  </footer>
+</body>
+</html>
