@@ -1,4 +1,4 @@
-import { CHOICES, PARAMETERS, orderedParameters } from "./parts.js";
+import { CHOICES, PARAMETERS, orderedParameters, sinePeakFromInput } from "./parts.js";
 import {
   clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming,
   initialClock, samplingPositions, sumParameterOps,
@@ -34,6 +34,9 @@ export function parameterFields(part, symbol) {
         ...field, label: CHOICES[name]?.[0] ?? name,
         options: choices[name].map(option => ({ value: option, label: CHOICES[name]?.[1][option] ?? option })),
       };
+      if (part.type === "sine" && name === "amplitude_V") return {
+        ...field, scalar: true, toParameter: sinePeakFromInput, invalidMessage: "0 이상의 유한한 전압을 입력하세요.",
+      };
       return { ...field, scalar: true, textExpression: part.type === "mathFunction" && name === "expression" };
     });
 }
@@ -58,10 +61,8 @@ export function clockFields(property) {
     values => clockTiming(values[key]?.mode ?? "default"), switchMode, { options: clockOptions(property) })];
   if (mode === "fixed") fields.push(number("frequency_Hz", "주파수", "Hz"), number("phase_deg", "위상 (°)"));
   if (clock?.pwm) fields.push(item("pwm", clockReferenceLabel(mode), clock.pwm, values => values[key]?.pwm,
-    (pwm, values, id) => {
-      if (values[key]?.mode !== mode) throw Error("시계 설정이 바뀌었습니다. 값을 확인하고 다시 적용하세요.");
-      return clockParameterOps(id, key, { ...values[key], pwm });
-    }, { options: clockReferences(property, mode).map(id => ({ value: id, label: id })) }));
+    (pwm, values, id) => clockParameterOps(id, key, { ...values[key], pwm }),
+    { options: clockReferences(property, mode).map(id => ({ value: id, label: id })) }));
   if (timing === "pwm" && positions.length > 1) fields.push(item("mode", "샘플링 위치", mode,
     values => values[key]?.mode, switchMode, { options: positions }));
   if (mode === "pwm") fields.push(number("position", "주기 내 위치 (0–1)"));

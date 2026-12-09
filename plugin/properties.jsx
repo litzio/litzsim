@@ -69,9 +69,11 @@ function useValueDraft({ shown, document, owner, restoreVersion, editValue, oper
 
   function submit() {
     const source = field.current;
-    if (!source.draft) return;
+    const requested = source.draft;
+    if (!requested) return;
     return fieldCommit.run(async () => {
-      let submitted;
+      // Target validation can fail before the edit reads the draft.
+      let submitted = requested;
       const result = await editValue((values, id) => {
         submitted = source.draft;
         return submitted ? operations(submitted.text, values, id) : [];
@@ -252,15 +254,16 @@ const SIMULATION = [
 ];
 
 function ParameterField({ ui, field, scope, disabled, context, resolved }) {
-  const { name, label, unit, value, read, operations, options, scalar, textExpression, mixed, confirmedValue } = field;
+  const { name, label, unit, value, read, operations, options, scalar, textExpression, mixed, confirmedValue,
+    toParameter, invalidMessage = name === "expression" ? "수식을 입력하세요." : undefined } = field;
   const placeholder = mixed ? "여러 값" : undefined;
   if (options) return <ValueSelect ui={ui} scope={{ ...scope, confirmedValue }} label={label}
-    value={value ?? ""} options={options} placeholder={placeholder} disabled={disabled} read={read} operations={operations} />;
+    value={mixed ? "" : value} options={options} placeholder={placeholder} disabled={disabled} read={read} operations={operations} />;
   return <NumberField {...scope} ui={ui} name={name} text={label} unit={unit} value={value}
     confirmedValue={confirmedValue} placeholder={placeholder} disabled={disabled} read={read} operations={operations}
     scalar={scalar} textExpression={textExpression} context={context} resolved={resolved}
     format={field.match && !unit ? String : formatSI}
-    invalidMessage={name === "expression" ? "수식을 입력하세요." : undefined} />;
+    toParameter={toParameter} invalidMessage={invalidMessage} />;
 }
 
 function ClockProperties({ ui, property, scope, disabled }) {
@@ -342,13 +345,13 @@ export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion
     value={part.parameters[name]} scope={scope} disabled={busy} />;
   const parameters = parameterFields(part, symbol);
   const resolved = sheet.layout.resolvedParameters[selectedId] ?? {};
-  const sineAmplitudeField = (isRms, peak) => <NumberField {...scope} ui={ui} owner={selectedId} fieldOwner={fieldOwner}
+  const sineAmplitudeField = (isRms, { value: peak, toParameter, invalidMessage }) => <NumberField {...scope} ui={ui} owner={selectedId} fieldOwner={fieldOwner}
     restoreVersion={restoreVersion} name={isRms ? "amplitude_RMS" : "amplitude_V"}
     text={isRms ? "실효값 (RMS)" : PARAMETERS.amplitude_V[0]} unit="V"
     value={isRms ? sineRmsFromPeak(peak) : peak} disabled={busy}
     context={isRms ? undefined : context} resolved={resolved.amplitude_V} formulaRms={!isRms}
-    toParameter={value => sinePeakFromInput(value, isRms)}
-    invalidMessage="0 이상의 유한한 전압을 입력하세요."
+    toParameter={isRms ? value => sinePeakFromInput(value, true) : toParameter}
+    invalidMessage={invalidMessage}
     read={values => isRms ? sineRmsFromPeak(values.amplitude_V) : values.amplitude_V}
     operations={(next, values, id) => setParameter(id, "amplitude_V", next, values)} />;
   const values = <>
@@ -358,8 +361,8 @@ export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion
       {part.type === "sum" ? <SumProperties key={fieldOwner} ui={ui} fields={parameters} scope={scope} disabled={busy} />
         : parameters.map(field => part.type === "sine" && field.name === "amplitude_V"
           ? <React.Fragment key={field.name}>
-            {sineAmplitudeField(false, field.value)}
-            {typeof field.value === "number" && sineAmplitudeField(true, field.value)}
+            {sineAmplitudeField(false, field)}
+            {typeof field.value === "number" && sineAmplitudeField(true, field)}
           </React.Fragment>
           : <ParameterField key={field.name} ui={ui} field={field} scope={{ ...scope, owner: selectedId, fieldOwner }}
             disabled={busy} context={context} resolved={resolved[field.name]} />)}
