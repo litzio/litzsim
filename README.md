@@ -16,6 +16,8 @@ C++·Qt로 만든 1차 MVP(회로 편집기, 해석 엔진, 파형 창, 논문�
 
 LitzSim 화면에는 SDK 0.39.0 이상을 포함한 Litzio가 필요합니다. Windows x64에 Rust가 없다면 [rustup](https://rustup.rs/)을 설치합니다. PowerShell에서 저장소를 복제하고 기본 Rust 툴체인으로 플러그인을 빌드합니다.
 
+저장하지 않은 변경이 있는 탭을 닫을 때의 확인은 SDK 0.40.0 이상을 포함한 Litzio에서 동작합니다.
+
 ```powershell
 git clone https://github.com/litzio/litzsim.git
 cd litzsim

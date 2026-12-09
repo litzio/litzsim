@@ -8,7 +8,7 @@ import { startRequest } from "./host.mjs";
 import { TRACE_COLORS, addPlotSignal, defaultRun, keepSignals, keepView } from "./plot.js";
 import {
   FILE_ACTIONS, HELLO_SIGNAL, PROGRESS_EXPIRES_MS, RESULT_KEY, WAVEFORM_SCREEN, WAVE_VIEW_KEY, circuitSignal, coreCall, fileName,
-  fileOpenRequest, postSignal, progressAfterResult, publishResult, readSignal, resultPointer, resultSession, resultPublisher, resultStatus,
+  fileOpenRequest, isDiskDirty, postSignal, progressAfterResult, publishResult, readSignal, resultPointer, resultSession, resultPublisher, resultStatus,
   receiveRunProgress, runSignal, sameFile, sameResult, waveTimeView, waveViewSession, waveViewSettings, waveViewSourceKey,
 } from "./rules.js";
 import { apply, call, memoryStorage, root, send } from "./fixtures.mjs";
@@ -647,6 +647,31 @@ test("waveform icons use the panel's button sizing and define every referenced s
     assert.ok(svg.includes(attribute), attribute);
   }
   assert.doesNotMatch(svg, /\b(?:width|height|className)=/);
+});
+
+test("the circuit screen reports its existing dirty state to the Host and clears it on save", () => {
+  const screen = readFileSync(new URL("./screen.jsx", import.meta.url), "utf8");
+  assert.match(screen, /function Screen\(\{[^}]*\bsetUnsaved\b[^}]*\}\)/);
+  assert.match(screen, /\bsetUnsaved,\s*\/\*\*[^]*?\}\), \[[^\]]*\bsetUnsaved\b\]/);
+
+  const editor = readFileSync(new URL("./editor.jsx", import.meta.url), "utf8");
+  const stateAndEffect = /  const dirty = [^\n]+;\r?\n  useLayoutEffect\([^\n]+;/.exec(editor)?.[0];
+  assert.ok(stateAndEffect, "the dirty state must be reported by the editor");
+  const render = new Function("sheet", "storage", "adapter", "isDiskDirty", "useLayoutEffect", stateAndEffect);
+  const reported = [];
+  const adapter = { setUnsaved: value => reported.push(value) };
+  let previous;
+  const effect = (publish, dependencies) => {
+    if (!previous || dependencies.some((value, index) => value !== previous[index])) publish();
+    previous = dependencies;
+  };
+  const saved = { disk: { revision: "saved" } };
+  const edited = { revision: "edited" };
+  render(null, saved, adapter, isDiskDirty, effect);
+  render(edited, saved, adapter, isDiskDirty, effect);
+  render(edited, { disk: { revision: edited.revision } }, adapter, isDiskDirty, effect);
+  assert.deepEqual(reported, [false, true, false]);
+  assert.doesNotThrow(() => render(edited, saved, {}, isDiskDirty, effect));
 });
 
 test("file association: the manifest hands both file types to the circuit screen, which opens a circuit once or relays a waveform file", async () => {
