@@ -1,8 +1,46 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { keepNumberDraft, labelDraftSubmission, labelSubmitKey, partFieldOwner, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
+import { canEditPartValues, dismissPartValues, isComposing, keepNumberDraft, labelDraftSubmission, labelSubmitKey, partFieldOwner, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
 import { clockParameterOps, pruneVariableDrafts, renameOps, updateVariableDraft } from "./rules.js";
 import { apply, call, root } from "./fixtures.mjs";
+
+test("part values open for one selected part with fields when there is no connection suggestion", () => {
+  assert.equal(canEditPartValues("resistor", 1, null, true), true);
+  assert.equal(canEditPartValues("label", 1, null, true), false);
+  assert.equal(canEditPartValues("transferFunction", 1, null, true), false);
+  assert.equal(canEditPartValues("resistor", 2, null, true), false);
+  assert.equal(canEditPartValues("resistor", 1, {}, true), false);
+  assert.equal(canEditPartValues("ground", 1, null, false), false);
+  assert.equal(isComposing({ nativeEvent: { isComposing: true } }), true);
+  assert.equal(isComposing({ nativeEvent: {}, keyCode: 229 }), true);
+  assert.equal(isComposing({ nativeEvent: {}, keyCode: 13 }), false);
+});
+
+test("part value dismissal awaits acceptance and a refused draft keeps the popover open", async () => {
+  for (const reason of ["enter", "outside", "focus", "other"]) {
+    for (const accepted of [true, false]) {
+      const edit = Promise.withResolvers();
+      const outcome = dismissPartValues(reason, () => edit.promise, assert.fail);
+      edit.resolve(accepted);
+      assert.equal(await outcome, accepted, reason);
+    }
+  }
+});
+
+test("Esc skips the draft and the core restores the snapshot before multiple part value edits", async () => {
+  const start = await call("inspect", { file: `${root}examples/rc.litzsim` });
+  const first = await apply(start, [{ op: "setParameter", id: "R1", key: "resistance_ohm", value: 2200 }]);
+  const second = await apply(first, [{ op: "setParameter", id: "R1", key: "resistance_ohm", value: 3300 }]);
+  assert.notEqual(second.revision, start.revision);
+  assert.equal(await dismissPartValues("escape", assert.fail, async () => {
+    const restored = await call("undo", {
+      document: second.document, previous: start.document,
+      expectedAfter: second.revision, expectedBefore: start.revision,
+    });
+    assert.deepEqual(restored.document, start.document);
+    return true;
+  }), true);
+});
 
 test("editing a label draft abandons the submission waiting for its merge lookup", async () => {
   const draft = labelDraftSubmission();

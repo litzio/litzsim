@@ -75,3 +75,16 @@ export function labelSubmitKey(event) {
   event.preventDefault();
   if (!event.repeat) event.currentTarget.requestSubmit();
 }
+
+export function canEditPartValues(type, selectionCount, suggestion, hasValues) {
+  return selectionCount === 1 && !suggestion && hasValues && type !== "label" && type !== "transferFunction";
+}
+
+export async function dismissPartValues(reason, apply, restore) {
+  // A close with no specific reason still needs to preserve the user's draft.
+  return reason === "escape" ? restore() : apply();
+}
+
+export function isComposing(event) {
+  return event.nativeEvent.isComposing || event.keyCode === 229;
+}

@@ -7,7 +7,7 @@ import {
   PANEL_SHORTCUTS, arrayText, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming,
   expressionProblem, inheritedClockText, initialClock, samplingPositions, sourcePreviewRequest,
 } from "./rules.js";
-import { keepNumberDraft, partFieldOwner } from "./field-edits.js";
+import { isComposing, keepNumberDraft, partFieldOwner } from "./field-edits.js";
 import { SourcePreview, useEditPreview } from "./source-preview.jsx";
 import { TransferFunctionSummary } from "./transfer-function-panel.jsx";
 import { useFieldCommit } from "./field-commit.jsx";
@@ -97,23 +97,83 @@ function NumberField({ ui, owner, fieldOwner = owner, restoreVersion, name, text
       }
     });
   }
-  return <label style={styles.field}>
-    <span>{text}{unit && ` (${unit})`}</span>
+  const compact = React.useContext(CompactValues);
+  const result = typeof next === "string" && Number.isFinite(evaluated) ? formatSI(evaluated) : null;
+  const rms = formulaRms && result ? formatSI(sineRmsFromPeak(evaluated)) : null;
+  const resultText = result && `계산 결과 ${result}${unit ? ` ${unit}` : ""}${rms ? ` · RMS ${rms} V` : ""}`;
+  const suffix = compact && result && result !== draft.trim().replace(/\s+/g, "")
+    ? `= ${result}${rms ? ` · RMS ${rms}` : ""}` : null;
+  return <ValueField text={<>{text}{unit && ` (${unit})`}</>} suffix={suffix} below={(error || (!compact && resultText)) && <>
+    {!compact && resultText && <span style={formulaMuted}>{resultText}</span>}
+    {error && <FormulaProblem message={error} />}
+  </>}>
     <ui.Input ref={input} value={draft} disabled={disabled} aria-invalid={!!error} data-parameter={name}
+      compact={compact || undefined} size={compact ? 1 : undefined} title={compact && resultText || undefined}
       data-circuit-draft={draft !== shown || undefined}
       placeholder={placeholder} onChange={event => { setDraft({ text: event.target.value }); setProblem(null); fieldCommit.clear(); }} onBlur={commit}
       onKeyDown={event => {
-        if (event.key === "Enter") { event.preventDefault(); commit(); }
-        if (event.key === "Escape") { setDraft(null); setProblem(null); fieldCommit.clear(); }
+        if (event.key === "Enter" && !isComposing(event)) { event.preventDefault(); commit(); }
+        if (event.key === "Escape" && !compact) { setDraft(null); setProblem(null); fieldCommit.clear(); }
       }} />
-    {typeof next === "string" && Number.isFinite(evaluated) && <span style={formulaMuted}>
-      계산 결과 {formatSI(evaluated)}{unit && ` ${unit}`}
-      {formulaRms && ` · RMS ${formatSI(sineRmsFromPeak(evaluated))} V`}</span>}
-    {error && <FormulaProblem message={error} />}
-  </label>;
+  </ValueField>;
 }
 
 const formulaMuted = { color: "var(--id-color-text-muted)", fontSize: "var(--font-size-xs)", overflowWrap: "anywhere" };
+
+const CompactValues = React.createContext(false);
+const rowStyles = {
+  grid: { display: "grid", gridTemplateColumns: "max-content minmax(8rem, max-content)",
+    columnGap: "var(--space-2)", rowGap: "var(--space-1)", alignItems: "center", fontSize: "var(--font-size-sm)" },
+  row: { display: "grid", gridColumn: "1 / -1", gridTemplateColumns: "subgrid", alignItems: "center", rowGap: "var(--space-1)" },
+  control: { display: "flex", alignItems: "center", gap: "var(--space-1)", minWidth: 0 },
+  below: { gridColumn: 2, display: "grid", width: 0, minWidth: "100%", overflowWrap: "anywhere" },
+};
+
+function FieldGroup({ children }) {
+  return React.useContext(CompactValues) ? children : <div style={styles.group}>{children}</div>;
+}
+
+function ValueField({ text, children, suffix, below }) {
+  const compact = React.useContext(CompactValues);
+  if (!compact) return <label style={styles.field}><span>{text}</span>{children}{below}</label>;
+  return <label style={rowStyles.row}>
+    <span>{text}</span>
+    <span style={rowStyles.control}>
+      {children}
+      {suffix && <span style={{ ...formulaMuted, flex: "none", whiteSpace: "nowrap" }} aria-hidden="true">{suffix}</span>}
+    </span>
+    {below && <span style={rowStyles.below}>{below}</span>}
+  </label>;
+}
+
+function ValueSelect({ ui, label, value, edit, editDraft, operations, commit, ...props }) {
+  const compact = React.useContext(CompactValues);
+  const fieldCommit = useFieldCommit();
+  const [problem, setProblem] = React.useState(null);
+  React.useEffect(() => { setProblem(null); fieldCommit.clear(); }, [value]);
+  function change(next) {
+    if (next === value) return;
+    if (!compact) {
+      if (!commit) return edit(operations(next));
+      return commit(next).then(setProblem);
+    }
+    fieldCommit.clear();
+    return fieldCommit.run(async () => {
+      const error = commit ? await commit(next) : (await editDraft(operations(next)))?.problem;
+      setProblem(error ? (commit ? error : expressionProblem(error)) : null);
+      return !error;
+    });
+  }
+  const control = <ui.Select label={label} value={value} {...props} compact={compact || undefined}
+    hideLabel={compact || undefined} onValueChange={change} />;
+  const error = problem && <FormulaProblem message={problem} />;
+  if (!compact) return <>{control}{error}</>;
+  return <div style={rowStyles.row}>
+    <span aria-hidden="true">{label}</span>
+    <span data-value-invalid={problem ? "" : undefined}>{control}</span>
+    {error && <span style={rowStyles.below}>{error}</span>}
+  </div>;
+}
 
 function FormulaProblem({ message }) {
   return <span role="alert" style={{ ...formulaMuted, color: "var(--id-color-danger)" }}>{message}</span>;
@@ -162,7 +222,8 @@ function ClockProperties({ ui, property, id, fieldOwner, restoreVersion, disable
   const mode = clock?.mode ?? "default";
   const timing = clockTiming(mode);
   const positions = samplingPositions(property);
-  const commit = value => edit(clockParameterOps(id, key, value));
+  const compact = React.useContext(CompactValues);
+  const operations = value => clockParameterOps(id, key, value);
   const clockField = (name, text, unit) => <NumberField key={name} ui={ui} owner={id} fieldOwner={fieldOwner}
     restoreVersion={restoreVersion} name={name}
     text={text} unit={unit} value={clock[name]} disabled={disabled} format={unit ? formatSI : String}
@@ -171,11 +232,9 @@ function ClockProperties({ ui, property, id, fieldOwner, restoreVersion, disable
       return { ...current, [name]: value };
     }))} />;
   return <>
-    <ui.Select label={key === "soc" ? "샘플링 시점" : "갱신 시점"} value={timing} options={clockOptions(property)}
-      disabled={disabled} onValueChange={next => {
-        if (next !== timing) commit(current => initialClock(next, current, clockReferences(property, next)));
-      }} />
-    {!clock && inherited && <span style={{ ...styles.field, color: inherited.state === "conflict"
+    <ValueSelect ui={ui} edit={edit} editDraft={editDraft} label={key === "soc" ? "샘플링 시점" : "갱신 시점"} value={timing} options={clockOptions(property)}
+      disabled={disabled} operations={next => operations(current => initialClock(next, current, clockReferences(property, next)))} />
+    {!clock && inherited && <span style={{ ...styles.field, ...(compact && rowStyles.below), color: inherited.state === "conflict"
       ? "var(--id-color-warning)" : "var(--id-color-text-muted)" }}>
       {inheritedClockText(inherited)}
     </span>}
@@ -183,13 +242,11 @@ function ClockProperties({ ui, property, id, fieldOwner, restoreVersion, disable
       {clockField("frequency_Hz", "주파수", "Hz")}
       {clockField("phase_deg", "위상 (°)")}
     </>}
-    {clock?.pwm && <ui.Select label={clockReferenceLabel(mode)} value={clock.pwm} disabled={disabled}
+    {clock?.pwm && <ValueSelect ui={ui} edit={edit} editDraft={editDraft} label={clockReferenceLabel(mode)} value={clock.pwm} disabled={disabled}
       options={clockReferences(property, mode).map(id => ({ value: id, label: id }))}
-      onValueChange={pwm => commit(current => ({ ...current, pwm }))} />}
-    {timing === "pwm" && positions.length > 1 && <ui.Select label="샘플링 위치" value={mode} options={positions}
-      disabled={disabled} onValueChange={next => {
-        if (next !== mode) commit(current => initialClock(next, current, clockReferences(property, next)));
-      }} />}
+      operations={pwm => operations(current => ({ ...current, pwm }))} />}
+    {timing === "pwm" && positions.length > 1 && <ValueSelect ui={ui} edit={edit} editDraft={editDraft} label="샘플링 위치" value={mode} options={positions}
+      disabled={disabled} operations={next => operations(current => initialClock(next, current, clockReferences(property, next)))} />}
     {mode === "pwm" && clockField("position", "주기 내 위치 (0–1)")}
   </>;
 }
@@ -198,10 +255,9 @@ function SumProperties({ ui, id, parameters, disabled, commit }) {
   const { inputs, iconShape } = parameters;
   const [draft, setDraft] = React.useState(inputs);
   const [inputError, setInputError] = React.useState(null);
-  const [shapeError, setShapeError] = React.useState(null);
+  const compact = React.useContext(CompactValues);
   const fieldCommit = useFieldCommit();
   React.useEffect(() => { setDraft(inputs); setInputError(null); fieldCommit.clear(); }, [inputs]);
-  React.useEffect(() => { setShapeError(null); }, [iconShape]);
   function commitInputs() {
     if (draft === inputs) return;
     return fieldCommit.run(async () => {
@@ -212,22 +268,19 @@ function SumProperties({ ui, id, parameters, disabled, commit }) {
   }
   const errorStyle = { color: "var(--id-color-danger)", fontSize: "var(--font-size-xs)" };
   return <>
-    <label style={styles.field}>
-      <span>입력 부호</span>
-      <ui.Input data-parameter="inputs" value={draft} disabled={disabled} aria-invalid={!!inputError}
+    <ValueField text="입력 부호" below={inputError && <span role="alert" style={errorStyle}>{inputError}</span>}>
+      <ui.Input compact={compact || undefined} size={compact ? 1 : undefined} data-parameter="inputs" value={draft} disabled={disabled} aria-invalid={!!inputError}
         data-circuit-draft={draft !== inputs || undefined}
         onChange={event => { setDraft(event.target.value); setInputError(null); fieldCommit.clear(); }}
         onBlur={commitInputs} onKeyDown={event => {
-          if (event.key === "Enter") { event.preventDefault(); commitInputs(); }
-          if (event.key === "Escape") { setDraft(inputs); setInputError(null); fieldCommit.clear(); }
+          if (event.key === "Enter" && !isComposing(event)) { event.preventDefault(); commitInputs(); }
+          if (event.key === "Escape" && !compact) { setDraft(inputs); setInputError(null); fieldCommit.clear(); }
         }} />
-      {inputError && <span role="alert" style={errorStyle}>{inputError}</span>}
-    </label>
-    <ui.Select label="모양" value={iconShape} disabled={disabled} options={[
+    </ValueField>
+    <ValueSelect ui={ui} label="모양" value={iconShape} disabled={disabled} options={[
       { value: "round", label: "원형" },
       { value: "rectangular", label: "사각형" },
-    ]} onValueChange={async value => setShapeError(await commit(id, "iconShape", value))} />
-    {shapeError && <span role="alert" style={errorStyle}>{shapeError}</span>}
+    ]} commit={value => commit(id, "iconShape", value)} />
   </>;
 }
 
@@ -250,22 +303,85 @@ function ArrayField({ ui, id, name, value, disabled, commit }) {
     });
   }
   const [text] = PARAMETERS[name] ?? [name];
-  return <label style={styles.field}>
-    <span>{text}</span>
-    <ui.Input data-parameter={name} value={draft} disabled={disabled} aria-invalid={!!problem}
+  const compact = React.useContext(CompactValues);
+  return <ValueField text={text} below={(problem || notice) && <>
+    {problem && <FormulaProblem message={problem} />}
+    {notice && <span role="status" style={{ color: "var(--id-color-text-muted)", fontSize: "var(--font-size-xs)" }}>{notice}</span>}
+  </>}>
+    <ui.Input compact={compact || undefined} size={compact ? 1 : undefined} data-parameter={name} value={draft} disabled={disabled} aria-invalid={!!problem}
       data-circuit-draft={draft !== shown || undefined}
       onChange={event => { setDraft(event.target.value); setProblem(null); fieldCommit.clear(); }}
       onBlur={commitDraft} onKeyDown={event => {
-        if (event.key === "Enter") { event.preventDefault(); commitDraft(); }
-        if (event.key === "Escape") { setDraft(shown); setProblem(null); fieldCommit.clear(); }
+        if (event.key === "Enter" && !isComposing(event)) { event.preventDefault(); commitDraft(); }
+        if (event.key === "Escape" && !compact) { setDraft(shown); setProblem(null); fieldCommit.clear(); }
       }} />
-    {problem && <span role="alert" style={{ color: "var(--id-color-danger)", fontSize: "var(--font-size-xs)" }}>{problem}</span>}
-    {notice && <span role="status" style={{ color: "var(--id-color-text-muted)", fontSize: "var(--font-size-xs)" }}>{notice}</span>}
-  </label>;
+  </ValueField>;
+}
+
+export function hasPartValues(sheet, id) {
+  const part = sheet?.document.parts[id];
+  if (!part) return false;
+  const symbol = sheet.layout.symbols.find(symbol => symbol.id === id);
+  return Object.keys(part.parameters).length > 0 || Boolean(symbol?.arrays?.length || clockProperty(part, symbol));
+}
+
+export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion, busy, edit, editDraft, editSumParameter, editArrayParameter, adapter, compact }) {
+  const part = sheet.document.parts[selectedId];
+  const symbol = sheet.layout.symbols.find(symbol => symbol.id === selectedId);
+  const context = { adapter, document: sheet.document, revision: sheet.revision };
+  const clock = clockProperty(part, symbol, sheet.layout.inheritedClocks?.[selectedId]);
+  const arrays = symbol?.arrays ?? [];
+  const fieldOwner = partFieldOwner(selectedId, history);
+  const arrayField = name => <ArrayField key={`${fieldOwner}:${name}`} ui={ui} id={selectedId} name={name}
+    value={part.parameters[name]} disabled={busy} commit={editArrayParameter} />;
+  const parameters = orderedParameters(part.type, part.parameters)
+    .filter(([name]) => name !== clock?.key && !arrays.includes(name));
+  const choices = Object.fromEntries(symbol?.choices ?? []);
+  const setParameter = (key, value) => editDraft([{ op: "setParameter", id: selectedId, key, value }]);
+  const resolved = sheet.layout.resolvedParameters[selectedId] ?? {};
+  const sineAmplitudeField = (isRms, peak) => <NumberField ui={ui} owner={selectedId} fieldOwner={fieldOwner}
+    restoreVersion={restoreVersion} name={isRms ? "amplitude_RMS" : "amplitude_V"}
+    text={isRms ? "실효값 (RMS)" : PARAMETERS.amplitude_V[0]} unit="V"
+    value={isRms ? sineRmsFromPeak(peak) : peak} disabled={busy}
+    context={isRms ? undefined : context} resolved={resolved.amplitude_V} formulaRms={!isRms}
+    toParameter={value => sinePeakFromInput(value, isRms)}
+    invalidMessage="0 이상의 유한한 전압을 입력하세요."
+    onCommit={(_, next) => next === peak ? undefined : setParameter("amplitude_V", next)} />;
+  const values = <>
+    {parameters.length + arrays.length > 0 && <FieldGroup>
+      {!compact && <h4 style={{ margin: 0 }}>값</h4>}
+      {arrays.map(arrayField)}
+      {part.type === "sum" ? <SumProperties key={fieldOwner} ui={ui} id={selectedId}
+        parameters={part.parameters} disabled={busy} commit={editSumParameter} />
+        : parameters.map(([name, value]) => part.type === "sine" && name === "amplitude_V"
+          ? <React.Fragment key={name}>
+            {sineAmplitudeField(false, value)}
+            {typeof value === "number" && sineAmplitudeField(true, value)}
+          </React.Fragment>
+          : name === "waveform" && part.type === "carrier"
+          ? <ValueSelect ui={ui} key={name} editDraft={editDraft} label={PARAMETERS.waveform[0]} value={String(value)} disabled={busy}
+            options={[{ value: "0", label: "삼각파" }, { value: "1", label: "상승 톱니파" }]}
+            operations={next => [{ op: "setParameter", id: selectedId, key: name, value: Number(next) }]} edit={edit} />
+          : choices[name] ? <ValueSelect ui={ui} key={name} editDraft={editDraft} label={CHOICES[name]?.[0] ?? name} value={value} disabled={busy}
+            options={choices[name].map(option => ({ value: option, label: CHOICES[name]?.[1][option] ?? option }))}
+            operations={next => [{ op: "setParameter", id: selectedId, key: name, value: next }]} edit={edit} />
+          : <NumberField key={name} ui={ui} owner={selectedId} fieldOwner={fieldOwner}
+            restoreVersion={restoreVersion} name={name} text={(PARAMETERS[name] ?? [name])[0]} unit={(PARAMETERS[name] ?? [name, ""])[1]} value={value}
+            disabled={busy} context={context} resolved={resolved[name]} onCommit={setParameter}
+            textExpression={part.type === "mathFunction" && name === "expression"}
+            invalidMessage={name === "expression" ? "수식을 입력하세요." : undefined} />)}
+    </FieldGroup>}
+    {clock && <FieldGroup>
+      <ClockProperties key={fieldOwner} ui={ui} property={clock} id={selectedId} fieldOwner={fieldOwner}
+        restoreVersion={restoreVersion} disabled={busy} edit={edit} editDraft={editDraft} />
+    </FieldGroup>}
+  </>;
+  return <CompactValues.Provider value={Boolean(compact)}>
+    {compact ? <div style={rowStyles.grid}>{values}</div> : values}
+  </CompactValues.Provider>;
 }
 
 export function Properties({ ui, sheet, selectedId, history, restoreVersion, selectionSummary, busy, selectPart, edit, rename, editLabelText, editSumParameter, editArrayParameter, editDraft, openTransferEdit, adapter, onHide }) {
-  const context = { adapter, document: sheet.document, revision: sheet.revision };
   const hideLabel = `속성 패널 숨기기 (${PANEL_SHORTCUTS.properties})`;
   const head = title => <div style={styles.panelHead}>
     <h3 style={{ margin: 0, minWidth: 0, overflowWrap: "anywhere" }}>{title}</h3>
@@ -324,25 +440,7 @@ export function Properties({ ui, sheet, selectedId, history, restoreVersion, sel
   const dutyUpdate = DUTY_UPDATE_LABELS[symbol?.dutyUpdateTiming];
   const preview = sourcePreviewRequest(sheet.document, selectedId);
   const labelCount = sheet.layout.labelCounts?.[selectedId];
-  const clock = clockProperty(part, symbol, sheet.layout.inheritedClocks?.[selectedId]);
-  const arrays = symbol?.arrays ?? [];
   const transfer = part.type === "transferFunction";
-  const fieldOwner = partFieldOwner(selectedId, history);
-  const arrayField = name => <ArrayField key={`${fieldOwner}:${name}`} ui={ui} id={selectedId} name={name}
-    value={part.parameters[name]} disabled={busy} commit={editArrayParameter} />;
-  const parameters = orderedParameters(part.type, part.parameters)
-    .filter(([name]) => name !== clock?.key && !arrays.includes(name));
-  const choices = Object.fromEntries(symbol?.choices ?? []);
-  const setParameter = (key, value) => editDraft([{ op: "setParameter", id: selectedId, key, value }]);
-  const resolved = sheet.layout.resolvedParameters[selectedId];
-  const sineAmplitudeField = (isRms, peak) => <NumberField ui={ui} owner={selectedId} fieldOwner={fieldOwner}
-    restoreVersion={restoreVersion} name={isRms ? "amplitude_RMS" : "amplitude_V"}
-    text={isRms ? "실효값 (RMS)" : PARAMETERS.amplitude_V[0]} unit="V"
-    value={isRms ? sineRmsFromPeak(peak) : peak} disabled={busy}
-    context={isRms ? undefined : context} resolved={resolved.amplitude_V} formulaRms={!isRms}
-    toParameter={value => sinePeakFromInput(value, isRms)}
-    invalidMessage="0 이상의 유한한 전압을 입력하세요."
-    onCommit={(_, next) => next === peak ? undefined : setParameter("amplitude_V", next)} />;
   return <>
     {head(partLabel(part.type))}
     {transfer && <TransferFunctionSummary ui={ui} display={sheet.layout.transferFunctions[selectedId]} disabled={busy}
@@ -363,35 +461,9 @@ export function Properties({ ui, sheet, selectedId, history, restoreVersion, sel
           onChange={event => edit([{ op: "setShowName", id: selectedId, show: event.target.checked }])} />
       </label>}
     </div>
-    {part.type !== "label" && !transfer && parameters.length + arrays.length > 0 && <div style={styles.group}>
-      <h4 style={{ margin: 0 }}>값</h4>
-      {arrays.map(arrayField)}
-      {part.type === "sum" ? <SumProperties key={fieldOwner} ui={ui} id={selectedId}
-        parameters={part.parameters} disabled={busy} commit={editSumParameter} />
-        : parameters.map(([name, value]) => part.type === "sine" && name === "amplitude_V"
-          ? <React.Fragment key={name}>
-            {sineAmplitudeField(false, value)}
-            {typeof value === "number" && sineAmplitudeField(true, value)}
-          </React.Fragment>
-          : name === "waveform" && part.type === "carrier"
-          ? <ui.Select key={name} label={PARAMETERS.waveform[0]} value={String(value)} disabled={busy}
-            options={[{ value: "0", label: "삼각파" }, { value: "1", label: "상승 톱니파" }]}
-            onValueChange={next => edit([{ op: "setParameter", id: selectedId, key: name, value: Number(next) }])} />
-          : choices[name] ? <ui.Select key={name} label={CHOICES[name]?.[0] ?? name} value={value} disabled={busy}
-            options={choices[name].map(option => ({ value: option, label: CHOICES[name]?.[1][option] ?? option }))}
-            onValueChange={next => {
-              if (next !== value) edit([{ op: "setParameter", id: selectedId, key: name, value: next }]);
-            }} />
-          : <NumberField key={name} ui={ui} owner={selectedId} fieldOwner={fieldOwner}
-        restoreVersion={restoreVersion} name={name} text={(PARAMETERS[name] ?? [name])[0]} unit={(PARAMETERS[name] ?? [name, ""])[1]} value={value}
-        disabled={busy} context={context} resolved={resolved[name]} onCommit={setParameter}
-        textExpression={part.type === "mathFunction" && name === "expression"}
-        invalidMessage={name === "expression" ? "수식을 입력하세요." : undefined} />)}
-    </div>}
-    {clock && <div style={styles.group}>
-      <ClockProperties key={fieldOwner} ui={ui} property={clock} id={selectedId} fieldOwner={fieldOwner}
-        restoreVersion={restoreVersion} disabled={busy} edit={edit} editDraft={editDraft} />
-    </div>}
+    {part.type !== "label" && !transfer && <PartValueFields ui={ui} sheet={sheet} selectedId={selectedId}
+      history={history} restoreVersion={restoreVersion} busy={busy} edit={edit}
+      editDraft={editDraft} editSumParameter={editSumParameter} editArrayParameter={editArrayParameter} adapter={adapter} />}
     {preview && <SourcePreview key={JSON.stringify([sheet.revision, selectedId])} adapter={adapter} request={preview} />}
     {dutyUpdate && <div style={styles.fact}><span>듀티 갱신 시점</span><span>{dutyUpdate}</span></div>}
     {recordable.length > 0 && <div style={styles.group}>
