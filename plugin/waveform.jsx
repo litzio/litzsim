@@ -23,7 +23,8 @@ import { RunStatus, RunTime, useRunDisplay } from "./run-progress.jsx";
 // input handlers and core replies, not through React renders, and a reply for an older
 // view is dropped. A window without width (a hidden tab) does not ask for traces and
 // catches up when it is shown again.
-const MARGIN = { edge: 2, label: 6, top: 7, cursorTop: 16, bottom: 20, noTimeAxis: 7 };
+const LEGEND_HEIGHT = 22;
+const MARGIN = { edge: 2, label: 6, cursor: 16, bottom: 20, noTimeAxis: 7 };
 const WIDE_HEADER = 900;
 // Leave room for the Host title when the toolbar fits beside it.
 const HEADER_TITLE_ROOM = 98;
@@ -41,18 +42,16 @@ const SAVE_VIEW_MS = 300;
 
 const border = "var(--border-width) solid var(--id-color-border)";
 const subtle = "var(--border-width) solid var(--id-color-border-subtle)";
-const overlay = "color-mix(in srgb, var(--id-color-surface) 94%, transparent)";
 const styles = {
   body: { position: "relative", display: "flex", flexDirection: "column", flex: 1, minHeight: 0, gap: "var(--space-1)" },
   graphs: { flex: 1, minHeight: 0, overflow: "auto", display: "flex", flexDirection: "column", gap: "var(--space-1)" },
   graph: { flex: "1 1 0", minHeight: "calc(var(--layout-screen-fill-min-height) * 0.55)", position: "relative", background: "var(--id-color-surface)" },
-  legend: { position: "absolute", left: "calc(var(--plot-left) + 4px)", top: "calc(var(--plot-top) + 2px)",
-    right: "calc(var(--plot-right) + var(--size-control) + var(--space-1))", display: "flex", gap: "var(--space-1)",
-    overflow: "hidden", pointerEvents: "none", fontSize: "var(--font-size-sm)", fontWeight: "var(--font-weight-semibold)" },
-  legendLabel: { display: "inline-flex", gap: "var(--space-1)", minWidth: 0,
-    background: overlay, borderRadius: "var(--id-radius-sm)", paddingInline: "var(--space-1)" },
-  plotTools: { position: "absolute", top: "calc(var(--plot-top) + 2px)", right: "calc(var(--plot-right) + 2px)" },
-  plotIcon: { background: overlay, borderRadius: "var(--id-radius-sm)", boxShadow: `0 0 0 2px ${overlay}` },
+  legend: { position: "absolute", left: "var(--plot-left)", right: "var(--plot-right)", top: 0,
+    height: LEGEND_HEIGHT, display: "flex", alignItems: "center", gap: "var(--space-1)",
+    fontSize: "var(--font-size-sm)", fontWeight: "var(--font-weight-semibold)" },
+  legendEntries: { display: "flex", flex: 1, minWidth: 0, gap: "var(--space-3)" },
+  legendLabel: { display: "inline-flex", gap: "var(--space-1)", minWidth: 0, overflow: "hidden", whiteSpace: "nowrap" },
+  graphTool: { width: LEGEND_HEIGHT + 2, height: LEGEND_HEIGHT },
   ellipsis: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 },
   menuRow: { display: "grid", gridTemplateColumns: "minmax(0, 1fr) auto auto", alignItems: "center", gap: "var(--space-1)" },
   menu: { display: "grid", gap: "var(--space-1)", minWidth: 0 },
@@ -133,16 +132,16 @@ const ICON_PATHS = {
   delete: "M4 6h16 M9 6V3h6v3 M6 6l1 15h10l1-15 M10 10v7 M14 10v7",
 };
 
-function WaveIcon({ name, style }) {
+function WaveIcon({ name }) {
   return <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor"
-    strokeWidth={name === "more" ? 3 : 1.75} strokeLinecap="round" strokeLinejoin="round" style={style}>
+    strokeWidth={name === "more" ? 3 : 1.75} strokeLinecap="round" strokeLinejoin="round">
     <path d={ICON_PATHS[name]} />
   </svg>;
 }
 
-function IconButton({ ui, icon, iconStyle, label, hint = label, variant = "ghost", ...props }) {
+function IconButton({ ui, icon, label, hint = label, variant = "ghost", ...props }) {
   return <ui.Button size="icon" variant={variant} title={hint} aria-label={label} {...props}>
-    <WaveIcon name={icon} style={iconStyle} />
+    <WaveIcon name={icon} />
   </ui.Button>;
 }
 
@@ -153,7 +152,7 @@ function MenuButton({ ui, icon, danger, style, children, ...props }) {
   </ui.Button>;
 }
 
-function WavePopover({ ui, icon, iconStyle, label, side, children }) {
+function WavePopover({ ui, icon, triggerStyle, label, side, children }) {
   const [anchor, setAnchor] = React.useState(null);
   const [open, setOpen] = React.useState(false);
   const close = () => {
@@ -161,7 +160,7 @@ function WavePopover({ ui, icon, iconStyle, label, side, children }) {
     setOpen(false);
   };
   return <>
-    <IconButton ui={ui} icon={icon} iconStyle={iconStyle} label={label} aria-expanded={open} aria-haspopup="dialog"
+    <IconButton ui={ui} icon={icon} style={triggerStyle} label={label} aria-expanded={open} aria-haspopup="dialog"
       onClick={event => { setAnchor(event.currentTarget); setOpen(shown => !shown); }} />
     <ui.Popover anchor={anchor} open={open} onOpenChange={setOpen} side={side} label={label}>
       {open && <div style={styles.menu} onKeyDown={event => {
@@ -175,7 +174,7 @@ function WavePopover({ ui, icon, iconStyle, label, side, children }) {
 }
 
 function GraphTools({ ui, index, channels, graph, onAdd, onSignal, onSettings, onRemove }) {
-  return <WavePopover ui={ui} icon="more" iconStyle={styles.plotIcon} label={`그래프 ${index + 1} 도구`}>{close => <>
+  return <WavePopover ui={ui} icon="more" triggerStyle={styles.graphTool} label={`그래프 ${index + 1} 도구`}>{close => <>
     <SignalPicker ui={ui} index={index} channels={channels} signals={graph.signals}
       onAdd={name => { close(); onAdd(name); }} />
     {graph.signals.map(signal => <div key={signal.name} style={styles.menuRow} data-signal={signal.name}>
@@ -224,13 +223,27 @@ function HeaderDetail({ text, style, children }) {
   </span>;
 }
 
+function LegendLabel({ signal }) {
+  const name = plotSignalLabel(signal);
+  const unit = axisUnits([signal]);
+  const text = unit ? `${name} (${unit})` : name;
+  return <span className="litzsim-wave-legend-label" role="group" tabIndex={0}
+    aria-label={text} style={{ display: "inline-flex", minWidth: 0 }}>
+    <span style={{ ...styles.legendLabel, color: signal.color }} aria-hidden="true">
+      <span style={styles.ellipsis}>{name}</span>
+      {unit && <span>({unit})</span>}
+    </span>
+    <span className="litzsim-wave-hint" aria-hidden="true">{text}</span>
+  </span>;
+}
+
 /** The plot rectangle inside a canvas, in CSS pixels. Hit tests and drawing share it. */
 function plotBox(canvas) {
   const [w, h] = [canvas.clientWidth, canvas.clientHeight];
   const bottom = canvas.hasAttribute("data-time-axis") ? MARGIN.bottom : MARGIN.noTimeAxis;
   const left = Number(canvas.dataset.plotLeft ?? MARGIN.edge);
   const right = Number(canvas.dataset.plotRight ?? MARGIN.edge);
-  const top = canvas.hasAttribute("data-cursors") ? MARGIN.cursorTop : MARGIN.top;
+  const top = LEGEND_HEIGHT + (canvas.hasAttribute("data-cursors") ? MARGIN.cursor : 0);
   return { w, h, x0: left, x1: Math.max(left + 1, w - right), y0: top, y1: Math.max(top + 1, h - bottom) };
 }
 
@@ -1086,13 +1099,11 @@ function WaveformWindow({ ui, adapter }) {
     for (const [id, canvas] of canvases.current) {
       if (!canvas.clientWidth) continue;
       const right = live.axisLayout.get(id).right.margin;
-      const top = plotBox(canvas).y0;
       if (Number(canvas.dataset.plotLeft) !== left) canvas.dataset.plotLeft = left;
       if (Number(canvas.dataset.plotRight) !== right) canvas.dataset.plotRight = right;
       const style = canvas.parentElement.style;
       style.setProperty("--plot-left", `${left}px`);
       style.setProperty("--plot-right", `${right}px`);
-      style.setProperty("--plot-top", `${top}px`);
     }
   }
 
@@ -1309,6 +1320,15 @@ function WaveformWindow({ ui, adapter }) {
         padding: var(--space-2); color: var(--id-color-text); background: var(--id-color-surface);
         border: var(--border-width) solid var(--id-color-border); border-radius: var(--id-radius-sm); box-shadow: var(--shadow-overlay); }
       .litzsim-wave-detail:hover .litzsim-wave-hint, .litzsim-wave-detail:focus-within .litzsim-wave-hint { visibility: visible; }
+      .litzsim-wave-legend-label .litzsim-wave-hint {
+        max-width: 100%; box-sizing: border-box; font-weight: normal; pointer-events: none;
+      }
+      .litzsim-wave-legend-label:hover .litzsim-wave-hint,
+      .litzsim-wave-legend-label:focus .litzsim-wave-hint { visibility: visible; }
+      .litzsim-wave-legend:has(.litzsim-wave-legend-label:focus-visible) .litzsim-wave-legend-label:not(:focus-visible) .litzsim-wave-hint {
+        visibility: hidden;
+      }
+      .litzsim-wave-legend-label:focus-visible { outline: 2px solid var(--id-color-border-focus); outline-offset: -2px; }
       [data-graph] canvas:focus-visible { outline: 2px solid var(--id-color-border-focus); outline-offset: -2px; }
     `}</style>
     <ui.Notifications items={error ? [error] : []} />
@@ -1342,16 +1362,10 @@ function WaveformWindow({ ui, adapter }) {
             data-right-axis={graph.signals.some(signal => signal.axis === "right") ? "" : undefined}
             data-cursors={cursorsOn ? "" : undefined}
             aria-label={`그래프 ${index + 1}: ${graph.signals.map(plotSignalLabel).join(", ") || "신호 없음"}`} />
-          <div aria-hidden="true" style={styles.legend}>
-            {graph.signals.map(signal => {
-              const unit = axisUnits([signal]);
-              return <span key={signal.name} style={{ ...styles.legendLabel, color: signal.color }}>
-                <span style={styles.ellipsis}>{plotSignalLabel(signal)}</span>
-                {unit && <span style={{ flexShrink: 0 }}>({unit})</span>}
-              </span>;
-            })}
-          </div>
-          <div style={styles.plotTools}>
+          <div className="litzsim-wave-legend" style={styles.legend}>
+            <div style={styles.legendEntries}>
+              {graph.signals.map(signal => <LegendLabel key={signal.name} signal={signal} />)}
+            </div>
             <GraphTools key={runKey} ui={ui} index={index} channels={run.channels} graph={graph}
               onAdd={name => addSignal(graph.id, name)}
               onSignal={(name, change) => changeSignal(graph.id, name, change)}
