@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { canEditPartValues, dismissPartValues, isComposing, keepValueDraft, labelDraftSubmission, labelSubmitKey, partFieldOwner, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
 import { arrayText, clockParameterOps, expressionProblem, failureText, fieldCommits, pruneVariableDrafts, renameOps, sumParameterOps, updateVariableDraft } from "./rules.js";
+import { formatSI, parseSI } from "./parts.js";
 import { apply, call, root } from "./fixtures.mjs";
 
 test("part values open for one selected part with fields when there is no connection suggestion", () => {
@@ -54,7 +55,7 @@ function sourceFunction(source, name) {
   return body.slice(0, end.index + end[0].length);
 }
 
-function partEditHarness(callCore, initial = 1100) {
+function partEditHarness(callCore, initial = 1100, otherPart) {
   const editor = readFileSync(new URL("./editor.jsx", import.meta.url), "utf8");
   const popover = editor.slice(editor.indexOf("function PartValuePopover"));
   const functions = [
@@ -62,7 +63,7 @@ function partEditHarness(callCore, initial = 1100) {
     sourceFunction(editor, "applyNow"), sourceFunction(editor, "editValue"),
     sourceFunction(editor, "restorePartEdit"), sourceFunction(popover, "dismiss"),
   ].join("\n");
-  return new Function("fieldCommits", "dismissPartValues", "failureText", "queuedFieldOps", "callCore", "initial", `
+  return new Function("fieldCommits", "dismissPartValues", "failureText", "queuedFieldOps", "callCore", "initial", "otherPart", `
     const ref = current => ({ current });
     const noop = () => {};
     const sheetOf = response => response.sheet;
@@ -74,7 +75,7 @@ function partEditHarness(callCore, initial = 1100) {
     const request = ref(null), form = ref(null);
     const drafts = new Map(), lastField = ref("value");
     const commits = fieldCommits();
-    const sheet = { document: { parts: { R1: initial } }, revision: String(initial) };
+    const sheet = { document: { parts: { R1: initial, ...(otherPart && { R2: otherPart }) } }, revision: String(initial) };
     const history = [{ previous: { parts: { R1: 1000 } }, next: sheet.document }];
     const redoHistory = [{ previous: sheet.document, next: { parts: { R1: 1300 } } }];
     const session = { before: sheet, history, redoHistory };
@@ -104,7 +105,8 @@ function partEditHarness(callCore, initial = 1100) {
       enter: () => dismiss("enter"),
       registerDraft(submission) { drafts.set("value", submission); },
       setExternalSheet(sheet) { latest.current.sheet = sheet; },
-      editValue: (operations, onApplied) => editValue("R1", operations, onApplied, session),
+      enqueue: task => perform(task),
+      editValue: (operations, onApplied, id = "R1") => editValue(id, operations, onApplied, session),
       commits,
       escape: () => dismiss("escape"),
       settled: () => queue.current,
@@ -112,7 +114,7 @@ function partEditHarness(callCore, initial = 1100) {
       current: () => latest.current,
       original: { history, redoHistory },
     };
-  `)(fieldCommits, dismissPartValues, failureText, queuedFieldOps, callCore, initial);
+  `)(fieldCommits, dismissPartValues, failureText, queuedFieldOps, callCore, initial, otherPart);
 }
 
 function editResponse(current, value) {
@@ -230,23 +232,51 @@ function renderTextField(name, ui) {
     },
   };
   const render = new Function("React", "arrayText", "useFieldCommit", "usePartValueDraft", "CompactValues",
-    "PARAMETERS", "sumParameterOps", "keepValueDraft", "expressionProblem",
+    "PARAMETERS", "sumParameterOps", "keepValueDraft", "expressionProblem", "formatSI", "parseSI", "useEditPreview",
     `${sourceFunction(properties, "setParameter")}\n${sourceFunction(properties, "useValueDraft")}\n${prefix}
     return submission;\n}\nreturn ${name};`)(
     React, arrayText, () => ({ run: handler => ui.commits.run("field", handler), clear: () => ui.commits.clear("field") }),
     (_, submission) => ui.registerDraft(submission), null, {}, sumParameterOps, keepValueDraft, expressionProblem,
+    formatSI, parseSI, () => null,
   );
-  return () => {
+  return (id = "R1") => {
     cursor = 0;
     effects = [];
     const { document } = ui.current().sheet;
-    const { parameters } = document.parts.R1;
-    const field = render({ ui: {}, parameters, name: "coefficients", value: parameters.coefficients,
-      scope: { document, owner: "R1", restoreVersion: 0, editValue: ui.editValue } });
+    const { parameters } = document.parts[id];
+    const editValue = (operations, onApplied) => ui.editValue(operations, onApplied, id);
+    const scope = { document, owner: id, restoreVersion: 0, editValue };
+    const field = render(name === "NumberField"
+      ? { ...scope, name: "resistance_ohm", value: parameters.resistance_ohm,
+        operations: (value, _, id) => [{ op: "setParameter", id, key: "resistance_ohm", value }] }
+      : { ui: {}, parameters, name: "coefficients", value: parameters.coefficients, scope });
     effects.forEach(effect => effect());
     return field;
   };
 }
+
+test("a numeric blur queued before selection changes still applies to the original part", async () => {
+  const diskCheck = Promise.withResolvers();
+  const otherPart = { parameters: { resistance_ohm: 4700 } };
+  const requests = [];
+  const ui = partEditHarness(async (_, input) => {
+    requests.push(...input.ops);
+    const response = editResponse(input.expectedRevision, { parameters: { resistance_ohm: 2200 } });
+    response.sheet.document.parts.R2 = otherPart;
+    return response;
+  }, { parameters: { resistance_ohm: 1000 } }, otherPart);
+  const field = renderTextField("NumberField", ui);
+  ui.enqueue(() => diskCheck.promise);
+  field().change("2200");
+  const submitted = field().submit();
+  field("R2");
+  assert.equal(field("R2").draft, "4.7k");
+  diskCheck.resolve();
+
+  assert.equal(await submitted, true);
+  assert.deepEqual(requests, [{ op: "setParameter", id: "R1", key: "resistance_ohm", value: 2200 }]);
+  assert.equal(field("R2").draft, "4.7k");
+});
 
 for (const [name, key, initial, submitted, accepted, newer] of [
   ["SumProperties", "inputs", "|+-", "|++", "|++", "|--"],

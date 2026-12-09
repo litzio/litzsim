@@ -53,13 +53,12 @@ function setParameter(id, key, value, current) {
 function useValueDraft({ shown, document, owner, restoreVersion, editValue, operations }) {
   const [draft, setDraft] = React.useState(null);
   const [feedback, setFeedback] = React.useState(null);
-  const latest = React.useRef(null);
-  const applied = React.useRef(null);
+  const field = React.useRef({ draft: null, applied: null });
   const fieldCommit = useFieldCommit();
   const confirmed = React.useRef({ owner, value: shown, restoreVersion });
   function change(text) {
-    latest.current = text === null ? null : { text };
-    setDraft(latest.current);
+    field.current.draft = text === null ? null : { text };
+    setDraft(field.current.draft);
     setFeedback(null);
     fieldCommit.clear();
   }
@@ -67,22 +66,24 @@ function useValueDraft({ shown, document, owner, restoreVersion, editValue, oper
     const previous = confirmed.current;
     const current = { owner, value: shown, restoreVersion };
     confirmed.current = current;
-    if (!keepValueDraft(previous, current, applied.current === document)) change(null);
+    // A reused panel field gets a new owner. Work already queued retains its original draft record.
+    if (previous.owner !== owner) field.current = { draft: null, applied: null };
+    if (!keepValueDraft(previous, current, field.current.applied === document)) change(null);
   }, [shown, owner, restoreVersion, document]);
 
   function submit() {
-    if (!latest.current) return;
+    const source = field.current;
+    if (!source.draft) return;
     return fieldCommit.run(async () => {
       let submitted;
       const result = await editValue((values, id) => {
-        submitted = latest.current;
+        submitted = source.draft;
         return submitted ? operations(submitted.text, values, id) : [];
-      }, document => { applied.current = document; });
-      if (submitted && latest.current === submitted) {
-        if (result?.problem) setFeedback(result);
-        else {
-          latest.current = null;
-          setDraft(null);
+      }, document => { source.applied = document; });
+      if (submitted && source.draft === submitted) {
+        if (!result?.problem) source.draft = null;
+        if (field.current === source) {
+          setDraft(source.draft);
           setFeedback(result);
         }
       }
@@ -90,7 +91,7 @@ function useValueDraft({ shown, document, owner, restoreVersion, editValue, oper
     });
   }
   return {
-    draft: draft?.text ?? shown, change, submit, hasDraft: () => latest.current !== null,
+    draft: draft?.text ?? shown, change, submit, hasDraft: () => field.current.draft !== null,
     problem: feedback?.problem ? expressionProblem(feedback.problem) : null,
     notice: feedback?.notices?.join(" "),
   };
