@@ -317,6 +317,164 @@ fn mirrors_across_sheet_axes_at_every_rotation_and_restores_on_undo() {
 }
 
 #[test]
+fn group_transforms_move_centers_and_pins_together_without_changing_nets() {
+    let mut input: Value = serde_json::from_slice(include_bytes!(
+        "../../../../examples/buck-dual-loop.litzsim"
+    ))
+    .unwrap();
+    input["parts"]["NET"] = json!({"type": "label", "parameters": {"text": "SENSE"}});
+    // NET and unselected REF use the implicit origin.
+    input["layout"].as_object_mut().unwrap().remove("REF");
+    input["layout"]["CS"]["x"] = json!(-5);
+    input["layout"]["CS"]["y"] = json!(-1);
+    input["layout"]["GND"] = json!({"x": 4, "y": 5});
+    input["layout"]["VR1"]["x"] = json!(1);
+    input["layout"]["VR1"]["y"] = json!(0);
+    let sensed = input["nets"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+        .find(|net| net.as_array().unwrap().contains(&json!("CS.p")))
+        .unwrap();
+    sensed.as_array_mut().unwrap().push(json!("NET.p"));
+    let original = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
+    let original_layout = crate::layout::layout(&original).unwrap();
+    let ids = ["VR1", "NET", "GND", "CS"];
+    let selected = || ids.map(String::from).to_vec();
+    let rotate = || Operation::RotateGroup { ids: selected() };
+    let mirror = |axis| Operation::MirrorGroup {
+        ids: selected(),
+        axis,
+    };
+    let step = |document: &Document, op| {
+        let rev = document.revision();
+        let result = apply(document, &rev, &[op]).unwrap();
+        assert_eq!(result.receipt.modified, ["CS", "GND", "NET", "VR1"]);
+        assert!(result.receipt.nets.is_empty());
+        assert!(!result.document.0.layout.contains_key("REF"));
+        assert_eq!(
+            result.document.inspect().pin_nets,
+            original.inspect().pin_nets
+        );
+        assert_eq!(
+            result.document.inspect().resolved_pin_nets,
+            original.inspect().resolved_pin_nets
+        );
+        let reopened = Document::from_bytes(&result.document.to_bytes()).unwrap();
+        assert_eq!(reopened, result.document);
+        let undone = undo(&reopened, &result.receipt.after_revision, &rev, document).unwrap();
+        assert_eq!(undone.document.to_bytes(), document.to_bytes());
+        reopened
+    };
+    use MirrorAxis::{Horizontal, Vertical};
+    let rotated = step(&original, rotate());
+    let flipped_h = step(&original, mirror(Horizontal));
+    let flipped_v = step(&original, mirror(Vertical));
+    type GridTransform = fn([i64; 2]) -> [i64; 2];
+    // Bounds [-5, -1] through [4, 5] give a center of [-1, 2].
+    let transforms: [(&Document, GridTransform); 3] = [
+        (&rotated, |[x, y]| [1 - y, x + 3]),
+        (&flipped_h, |[x, y]| [-2 - x, y]),
+        (&flipped_v, |[x, y]| [x, 4 - y]),
+    ];
+    for (document, transform) in transforms {
+        let layout = crate::layout::layout(document).unwrap();
+        let pitch = crate::layout::GRID_PITCH;
+        for (before, after) in original_layout.symbols.iter().zip(&layout.symbols) {
+            let expected = if ids.contains(&before.id) {
+                transform(before.center.map(|c| c / pitch)).map(|c| c * pitch)
+            } else {
+                before.center
+            };
+            assert_eq!(after.center, expected, "{}", before.id);
+        }
+        let pins = document.inspect().pin_positions;
+        for (pin, before) in original.inspect().pin_positions {
+            let expected = if ids.contains(&pin.split_once('.').unwrap().0) {
+                transform(before)
+            } else {
+                before
+            };
+            assert_eq!(pins[&pin], expected, "{pin}");
+        }
+    }
+    let half_turn = step(&rotated, rotate());
+    let full_turn = step(&step(&half_turn, rotate()), rotate());
+    let mixed = step(
+        &step(
+            &step(&step(&original, rotate()), mirror(Horizontal)),
+            rotate(),
+        ),
+        mirror(Horizontal),
+    );
+    for (actual, expected) in [
+        (step(&flipped_h, mirror(Vertical)), &half_turn),
+        (step(&flipped_h, mirror(Horizontal)), &original),
+        (step(&flipped_v, mirror(Vertical)), &original),
+        (full_turn, &original),
+        (mixed, &original),
+    ] {
+        let actual_layout = crate::layout::layout(&actual).unwrap();
+        let expected_layout = crate::layout::layout(expected).unwrap();
+        for (before, after) in expected_layout.symbols.iter().zip(&actual_layout.symbols) {
+            assert_eq!(before.id, after.id);
+            assert_eq!(before.center, after.center, "{}", before.id);
+            let pose = |document: &Document| {
+                let position = document
+                    .0
+                    .layout
+                    .get(before.id)
+                    .copied()
+                    .unwrap_or_default();
+                [[1, 0], [0, 1]].map(|axis| position.orient(axis))
+            };
+            assert_eq!(pose(expected), pose(&actual), "{}", before.id);
+        }
+        assert_eq!(
+            expected.inspect().pin_positions,
+            actual.inspect().pin_positions
+        );
+    }
+}
+
+#[test]
+fn group_transforms_match_single_part_edits_and_reject_unknown_parts_atomically() {
+    let original = Document::from_bytes(BUCK).unwrap();
+    let rev = original.revision();
+    let id = || "Q1".to_owned();
+    let rotate = |ids| Operation::RotateGroup { ids };
+    let mirror = |ids, axis| Operation::MirrorGroup { ids, axis };
+    for (single, group) in [
+        (Operation::Rotate { id: id() }, rotate(vec![id(), id()])),
+        (
+            Operation::Mirror {
+                id: id(),
+                axis: MirrorAxis::Horizontal,
+            },
+            mirror(vec![id()], MirrorAxis::Horizontal),
+        ),
+        (
+            Operation::Mirror {
+                id: id(),
+                axis: MirrorAxis::Vertical,
+            },
+            mirror(vec![id()], MirrorAxis::Vertical),
+        ),
+    ] {
+        let edit = |op| apply(&original, &rev, &[op]).unwrap().document.to_bytes();
+        assert_eq!(edit(group), edit(single));
+    }
+    let unknown = || vec![id(), "MISSING".to_owned()];
+    for op in [rotate(unknown()), mirror(unknown(), MirrorAxis::Horizontal)] {
+        let error = apply(&original, &rev, &[op]).unwrap_err();
+        assert_eq!(error.code, "operationFailed");
+        assert_eq!(error.operation, Some(1));
+        assert_eq!(error.target_id.as_deref(), Some("MISSING"));
+        assert_eq!(original.revision(), rev);
+    }
+}
+
+#[test]
 fn canonical_orientation_elides_zero_and_folds_double_reflection() {
     let original = Document::from_bytes(BUCK).unwrap();
     let revision = original.revision();
