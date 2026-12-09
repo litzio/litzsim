@@ -553,14 +553,18 @@ test("screens: runs of two circuits in different folders are both delivered when
   assert.equal(await report(rc, done), true);
   // The same completed state polled or rendered again is not published twice.
   assert.equal(await report(rc, { ...done }), false);
-  assert.equal(await report(buck, done), true);
+  const timing = { startedAt: 1_000, at: 2_250, elapsedMs: 1_250, revealAt: 1_300, remaining: null };
+  assert.equal(await report(buck, { ...done, timing }), true);
   const delivered = heard.filter(signal => signal.type === "result");
   assert.deepEqual(delivered.map(({ at, ...signal }) => signal), [
-    { type: "result", file: rc, runId: done.runId, stored: true }, { type: "result", file: buck, runId: done.runId, stored: true },
+    { type: "result", file: rc, runId: done.runId, stored: true },
+    { type: "result", file: buck, runId: done.runId, stored: true, elapsedMs: 1_250 },
   ]);
   // Each publication is later than the one before it, also within one millisecond.
   assert.ok(delivered[0].at > 0 && delivered[1].at > delivered[0].at);
-  assert.deepEqual(storage.kept.get(RESULT_KEY), { file: buck, runId: done.runId, at: delivered[1].at });
+  const latest = { file: buck, runId: done.runId, at: delivered[1].at, elapsedMs: 1_250 };
+  assert.deepEqual(storage.kept.get(RESULT_KEY), latest);
+  assert.deepEqual(await resultSession(storage).restore(0), latest);
   assert.equal(await report(buck, done), false);
   assert.equal(await report(null, done), false);
 });

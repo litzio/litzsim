@@ -66,11 +66,12 @@ export function RunStatus({ ui, run, display, waveform = false }) {
     {display.visible && <progress className="sr-only" aria-label="해석 진행" max={1} value={display.fill} />}
     {waveform && display.visible
       ? <span aria-hidden="true" style={{ ...surface(display), display: "inline-grid", placeItems: "center",
+        inlineSize: "auto", paddingInline: "var(--space-2)", whiteSpace: "nowrap",
         minHeight: "var(--size-control)", fontSize: "var(--font-size-sm)",
         border: "var(--border-width) solid var(--id-color-accent)", borderRadius: "var(--id-radius-md)" }}>
         <RunLabel display={display} label={display.finish ?? display.wave} />
       </span>
-      : display.finish && <span aria-hidden="true"><ui.Status tone={tone} label={display.finish} /></span>}
+      : display.finish && <span aria-hidden="true"><ui.Status tone={tone} variant={waveform ? "plain" : undefined} label={display.finish} /></span>}
     <style>{`
       .litzsim-run-waiting {
         animation: litzsim-run-sweep calc(4 * var(--duration-normal)) var(--ease-motion) infinite alternate;

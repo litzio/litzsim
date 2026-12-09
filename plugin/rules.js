@@ -776,12 +776,15 @@ export function sameFile(a, b) {
  * What a result signal or the stored last result points at: a run of a circuit file
  * (`file`, `runId`) or a waveform file (`waveFile`). Null for anything else. `at` is
  * when a circuit screen published it (ms); of two results the later one is the newer.
+ * A run may also carry the elapsed time observed when it finished.
  */
 export function resultPointer(value) {
   if (!value || typeof value !== "object") return null;
   const at = Number.isFinite(value.at) && value.at > 0 ? { at: value.at } : {};
   if (text(value.waveFile)) return { waveFile: value.waveFile, ...at };
-  return text(value.file) && text(value.runId) ? { file: value.file, runId: value.runId, ...at } : null;
+  const elapsedMs = value.elapsedMs ?? value.timing?.elapsedMs;
+  const duration = Number.isFinite(elapsedMs) && elapsedMs >= 0 ? { elapsedMs } : {};
+  return text(value.file) && text(value.runId) ? { file: value.file, runId: value.runId, ...at, ...duration } : null;
 }
 
 const publishedAt = result => result?.at ?? 0;

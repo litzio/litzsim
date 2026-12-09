@@ -1,6 +1,6 @@
 # 파형 화면 밀도 시안
 
-2026-12-09 · [이슈 #480](https://github.com/litzio/litzsim/issues/480) · 화면 시안 · 소유자 결정 대기.
+[이슈 #480](https://github.com/litzio/litzsim/issues/480) · 3안 채택(2026-12-09), 구현 PR · 신호 이름은 소유자 결정으로 플롯 위 한 줄에 둔다.
 
 ## 문제
 
