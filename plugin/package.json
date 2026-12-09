@@ -1,8 +1,0 @@
-{
-  "name": "litzsim",
-  "private": true,
-  "type": "module",
-  "dependencies": {
-    "lucide-react": "1.47.0"
-  }
-}

@@ -1,5 +1,4 @@
 import React from "react";
-import { Check, CircleHelp, Ellipsis, Grid2X2, Maximize, Pin, PinOff, Plus, Ruler, Sigma, Square, Trash2 } from "lucide-react";
 import { formatSI, parseSI } from "./parts.js";
 import {
   addPlotSignal, applyToAll, axisUnits, defaultRun, formatValue, keepSignals, keepView, niceStep, panRange,
@@ -118,16 +117,131 @@ function SignalName({ ui, signal, onRename }) {
 }
 
 
-function IconButton({ ui, icon: Icon, label, hint = label, variant = "ghost", ...props }) {
+/*! @license lucide-react 1.47.0 icon geometry
+ * When Litzio Host updates Lucide, copy the geometry from the same version.
+ *
+ * ISC License
+ *
+ * Copyright (c) 2026 Lucide Icons and Contributors
+ *
+ * Permission to use, copy, modify, and/or distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ *
+ * ---
+ *
+ * The following Lucide icons are derived from the Feather project:
+ *
+ * airplay, alert-circle, alert-octagon, alert-triangle, aperture, arrow-down-circle, arrow-down-left, arrow-down-right, arrow-down, arrow-left-circle, arrow-left, arrow-right-circle, arrow-right, arrow-up-circle, arrow-up-left, arrow-up-right, arrow-up, at-sign, calendar, cast, check, chevron-down, chevron-left, chevron-right, chevron-up, chevrons-down, chevrons-left, chevrons-right, chevrons-up, circle, clipboard, clock, code, columns, command, compass, corner-down-left, corner-down-right, corner-left-down, corner-left-up, corner-right-down, corner-right-up, corner-up-left, corner-up-right, crosshair, database, divide-circle, divide-square, dollar-sign, download, external-link, feather, frown, hash, headphones, help-circle, info, italic, key, layout, life-buoy, link-2, link, loader, lock, log-in, log-out, maximize, meh, minimize, minimize-2, minus-circle, minus-square, minus, monitor, moon, more-horizontal, more-vertical, move, music, navigation-2, navigation, octagon, pause-circle, percent, plus-circle, plus-square, plus, power, radio, rss, search, server, share, shopping-bag, sidebar, smartphone, smile, square, table-2, tablet, target, terminal, trash-2, trash, triangle, tv, type, upload, x-circle, x-octagon, x-square, x, zoom-in, zoom-out
+ *
+ * The MIT License (MIT) (for the icons listed above)
+ *
+ * Copyright (c) 2013-present Cole Bemis
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+const WAVE_ICONS = {
+  Check: [
+    ["path", { d: "M20 6 9 17l-5-5", key: "1gmf2c" }],
+  ],
+  CircleHelp: [
+    ["circle", { cx: "12", cy: "12", r: "10", key: "1mglay" }],
+    ["path", { d: "M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3", key: "1u773s" }],
+    ["path", { d: "M12 17h.01", key: "p32p05" }],
+  ],
+  Ellipsis: [
+    ["circle", { cx: "12", cy: "12", r: "1", key: "41hilf" }],
+    ["circle", { cx: "19", cy: "12", r: "1", key: "1wjl8i" }],
+    ["circle", { cx: "5", cy: "12", r: "1", key: "1pcz8c" }],
+  ],
+  Grid2X2: [
+    ["path", { d: "M12 3v18", key: "108xh3" }],
+    ["path", { d: "M3 12h18", key: "1i2n21" }],
+    ["rect", { x: "3", y: "3", width: "18", height: "18", rx: "2", key: "h1oib" }],
+  ],
+  Maximize: [
+    ["path", { d: "M8 3H5a2 2 0 0 0-2 2v3", key: "1dcmit" }],
+    ["path", { d: "M21 8V5a2 2 0 0 0-2-2h-3", key: "1e4gt3" }],
+    ["path", { d: "M3 16v3a2 2 0 0 0 2 2h3", key: "wsl5sc" }],
+    ["path", { d: "M16 21h3a2 2 0 0 0 2-2v-3", key: "18trek" }],
+  ],
+  Pin: [
+    ["path", { d: "M12 17v5", key: "bb1du9" }],
+    ["path", { d: "M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z", key: "1nkz8b" }],
+  ],
+  PinOff: [
+    ["path", { d: "M12 17v5", key: "bb1du9" }],
+    ["path", { d: "M15 9.34V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H7.89", key: "znwnzq" }],
+    ["path", { d: "m2 2 20 20", key: "1ooewy" }],
+    ["path", { d: "M9 9v1.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h11", key: "c9qhm2" }],
+  ],
+  Plus: [
+    ["path", { d: "M5 12h14", key: "1ays0h" }],
+    ["path", { d: "M12 5v14", key: "s699le" }],
+  ],
+  Ruler: [
+    ["path", { d: "M21.3 15.3a2.4 2.4 0 0 1 0 3.4l-2.6 2.6a2.4 2.4 0 0 1-3.4 0L2.7 8.7a2.41 2.41 0 0 1 0-3.4l2.6-2.6a2.41 2.41 0 0 1 3.4 0Z", key: "icamh8" }],
+    ["path", { d: "m14.5 12.5 2-2", key: "inckbg" }],
+    ["path", { d: "m11.5 9.5 2-2", key: "fmmyf7" }],
+    ["path", { d: "m8.5 6.5 2-2", key: "vc6u1g" }],
+    ["path", { d: "m17.5 15.5 2-2", key: "wo5hmg" }],
+  ],
+  Sigma: [
+    ["path", { d: "M18 7V5a1 1 0 0 0-1-1H6.5a.5.5 0 0 0-.4.8l4.5 6a2 2 0 0 1 0 2.4l-4.5 6a.5.5 0 0 0 .4.8H17a1 1 0 0 0 1-1v-2", key: "wuwx1p" }],
+  ],
+  Square: [
+    ["rect", { width: "18", height: "18", x: "3", y: "3", rx: "2", key: "afitv7" }],
+  ],
+  Trash2: [
+    ["path", { d: "M10 11v6", key: "nco0om" }],
+    ["path", { d: "M14 11v6", key: "outv1u" }],
+    ["path", { d: "M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6", key: "miytrc" }],
+    ["path", { d: "M3 6h18", key: "d0wm0j" }],
+    ["path", { d: "M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2", key: "e791ji" }],
+  ],
+};
+
+function WaveIcon({ icon }) {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}
+    strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    {icon.map(([tag, props]) => React.createElement(tag, props))}
+  </svg>;
+}
+
+function IconButton({ ui, icon, label, hint = label, variant = "ghost", ...props }) {
   return <ui.Button size="icon" variant={variant} title={hint} aria-label={label} {...props}>
-    <Icon aria-hidden="true" />
+    <WaveIcon icon={icon} />
   </ui.Button>;
 }
 
-function MenuButton({ ui, icon: Icon, danger, style, children, ...props }) {
+function MenuButton({ ui, icon, danger, style, children, ...props }) {
   return <ui.Button size="sm" variant="ghost" {...props}
     style={{ justifyContent: "flex-start", ...(danger && { color: "var(--id-color-danger)" }), ...style }}>
-    {Icon && <Icon aria-hidden="true" />}{children}
+    {icon && <WaveIcon icon={icon} />}{children}
   </ui.Button>;
 }
 
@@ -153,7 +267,7 @@ function WavePopover({ ui, icon, triggerStyle, label, side, children }) {
 }
 
 function GraphTools({ ui, index, channels, graph, onAdd, onSignal, onSettings, onRemove }) {
-  return <WavePopover ui={ui} icon={Ellipsis} triggerStyle={styles.graphTool} label={`그래프 ${index + 1} 도구`}>{close => <>
+  return <WavePopover ui={ui} icon={WAVE_ICONS.Ellipsis} triggerStyle={styles.graphTool} label={`그래프 ${index + 1} 도구`}>{close => <>
     <SignalPicker ui={ui} index={index} channels={channels} signals={graph.signals}
       onAdd={name => { close(); onAdd(name); }} />
     {graph.signals.map(signal => <div key={signal.name} style={styles.menuRow} data-signal={signal.name}>
@@ -165,15 +279,15 @@ function GraphTools({ ui, index, channels, graph, onAdd, onSignal, onSettings, o
       <ui.Button size="sm" variant="ghost" aria-label={`${plotSignalLabel(signal)} 빼기`} title="이 그래프에서 빼기"
         style={{ color: "var(--id-color-danger)" }} onClick={() => onSignal(signal.name, () => [])}>×</ui.Button>
     </div>)}
-    <MenuButton ui={ui} icon={Grid2X2} onClick={() => { close(); onSettings(); }}>축·격자</MenuButton>
-    <MenuButton ui={ui} icon={Trash2} danger onClick={() => { close(); onRemove(); }}>그래프 삭제</MenuButton>
+    <MenuButton ui={ui} icon={WAVE_ICONS.Grid2X2} onClick={() => { close(); onSettings(); }}>축·격자</MenuButton>
+    <MenuButton ui={ui} icon={WAVE_ICONS.Trash2} danger onClick={() => { close(); onRemove(); }}>그래프 삭제</MenuButton>
   </>}</WavePopover>;
 }
 
 function SignalPicker({ ui, index, channels, signals, onAdd }) {
   const [query, setQuery] = React.useState(null);
   const matches = searchPlotChannels(channels, signals, query ?? "");
-  if (query === null) return <MenuButton ui={ui} icon={Plus}
+  if (query === null) return <MenuButton ui={ui} icon={WAVE_ICONS.Plus}
     disabled={!matches.length} aria-label={`그래프 ${index + 1}에 신호 추가`} onClick={() => setQuery("")}>신호 추가</MenuButton>;
 
   return <>
@@ -1239,7 +1353,7 @@ function WaveformWindow({ ui, adapter }) {
   const completeLabel = Number.isFinite(duration) ? `완료 · ${elapsedLabel(duration)}` : "완료";
   const compactCompletion = completeLabel !== "완료" && !wideHeader && status.length && headerWidth < 580;
   const toggleTimeAxes = () => setShowEachTimeAxis(shown => !shown);
-  const TimeAxisIcon = showEachTimeAxis ? Check : Square;
+  const timeAxisIcon = showEachTimeAxis ? WAVE_ICONS.Check : WAVE_ICONS.Square;
   const timeAxisToggle = { "aria-pressed": showEachTimeAxis, onClick: toggleTimeAxes };
   // End-align the controls into the clear space after the title. The Host reserves
   // a tab's worth of space for the heading even when the actual title is shorter.
@@ -1270,21 +1384,21 @@ function WaveformWindow({ ui, adapter }) {
       <ui.Button size="sm" style={{ paddingInline: "var(--space-1)" }}
         title="LitzSim 회로 화면을 엽니다." data-open-circuit="" onClick={openCircuit}>회로</ui.Button>
       {run && <>
-        {wideHeader && <ui.Button size="sm" {...timeAxisToggle}><TimeAxisIcon aria-hidden="true" />각 그래프에 X축 표시</ui.Button>}
-        <IconButton ui={ui} icon={Ruler} label="커서" aria-pressed={cursorsOn}
+        {wideHeader && <ui.Button size="sm" {...timeAxisToggle}><WaveIcon icon={timeAxisIcon} />각 그래프에 X축 표시</ui.Button>}
+        <IconButton ui={ui} icon={WAVE_ICONS.Ruler} label="커서" aria-pressed={cursorsOn}
           hint={cursorsOn ? "커서 끄기" : "커서 켜기"} variant={cursorsOn ? "outline" : "ghost"} onClick={toggleCursors} />
-        <IconButton ui={ui} icon={Maximize} label="전체 보기" hint="전체 보기 (그래프에서 Home)" onClick={() => fullView(performance.now())} />
-        <IconButton ui={ui} icon={Plus} label="그래프 추가" variant="default" onClick={addGraph} />
-        <WavePopover key={runKey} ui={ui} icon={Ellipsis} label="파형 도구">{close => <>
+        <IconButton ui={ui} icon={WAVE_ICONS.Maximize} label="전체 보기" hint="전체 보기 (그래프에서 Home)" onClick={() => fullView(performance.now())} />
+        <IconButton ui={ui} icon={WAVE_ICONS.Plus} label="그래프 추가" variant="default" onClick={addGraph} />
+        <WavePopover key={runKey} ui={ui} icon={WAVE_ICONS.Ellipsis} label="파형 도구">{close => <>
           {!run.waveFile && <>
-            <MenuButton ui={ui} icon={run.pinned ? PinOff : Pin} aria-pressed={run.pinned}
+            <MenuButton ui={ui} icon={run.pinned ? WAVE_ICONS.PinOff : WAVE_ICONS.Pin} aria-pressed={run.pinned}
               title="고정한 실행은 자동 정리에서 빠집니다. 고정하지 않은 실행은 회로마다 최근 10개만 남습니다."
               onClick={togglePin}>{run.pinned ? "고정 해제" : "고정"}</MenuButton>
-            <MenuButton ui={ui} icon={Trash2} danger title="이 실행의 폴더를 지웁니다."
+            <MenuButton ui={ui} icon={WAVE_ICONS.Trash2} danger title="이 실행의 폴더를 지웁니다."
               onClick={() => { close(); deleteRun(); }}>실행 삭제</MenuButton>
           </>}
-          {!wideHeader && <MenuButton ui={ui} icon={TimeAxisIcon} {...timeAxisToggle}>각 그래프에 X축 표시</MenuButton>}
-          <MenuButton ui={ui} icon={Sigma} disabled title="수식으로 새 신호를 만드는 기능은 후속 단계에서 제공합니다.">수식 신호</MenuButton>
+          {!wideHeader && <MenuButton ui={ui} icon={timeAxisIcon} {...timeAxisToggle}>각 그래프에 X축 표시</MenuButton>}
+          <MenuButton ui={ui} icon={WAVE_ICONS.Sigma} disabled title="수식으로 새 신호를 만드는 기능은 후속 단계에서 제공합니다.">수식 신호</MenuButton>
           <TimeAxis ui={ui} live={live} full={run.timeRange} step={timeStep} onApply={applyTimeAxis} onAuto={autoTimeAxis} />
         </>}</WavePopover>
       </>}
@@ -1382,7 +1496,7 @@ function WaveformWindow({ ui, adapter }) {
       onApplyAll={(settings, moved) => applySettings(editing, settings, moved, true)} />}
     <footer style={styles.status}>
       {appliedStep && <span style={{ flexBasis: "100%", overflowWrap: "anywhere" }}>{appliedStep}</span>}
-      <span><WavePopover ui={ui} icon={CircleHelp} label="조작 안내" side="top">{() =>
+      <span><WavePopover ui={ui} icon={WAVE_ICONS.CircleHelp} label="조작 안내" side="top">{() =>
         <ul style={{ margin: 0, paddingInlineStart: "var(--space-4)" }}>
           <li>휠로 모든 그래프의 시간축 확대·축소</li>
           <li>Shift+휠로 해당 그래프의 세로축 확대·축소</li>

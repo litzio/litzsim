@@ -20,16 +20,11 @@ cd litzsim
 cargo xtask plugin
 ```
 
-1. `litzio plugins dependencies target/plugin/litzsim --host <실행 중인 Host URL> --json`으로 파형 아이콘 의존성을 다운로드합니다. Host는 npm 레지스트리에 연결할 수 있어야 합니다.
-2. Litzio에서 **설정 → 플러그인 → 플러그인 추가…**를 열고, 빌드 명령이 출력한 `target/plugin/litzsim/` 폴더를 선택합니다.
-3. 목록에서 **LitzSim**을 켜고 **신뢰하고 켜기**를 선택합니다.
-4. 작업 막대에서 **LitzSim**을 열고 **회로 시작하기**가 표시되는지 확인합니다. **새 회로…**로 파일을 만들거나 **예제…**로 동봉 회로의 사본을 만듭니다. 기존 파일을 **열기…**로 열려면 Litzio에서 해당 폴더를 먼저 엽니다.
+1. Litzio에서 **설정 → 플러그인 → 플러그인 추가…**를 열고, 명령이 출력한 `target/plugin/litzsim/` 폴더를 선택합니다.
+2. 목록에서 **LitzSim**을 켜고 **신뢰하고 켜기**를 선택합니다.
+3. 작업 막대에서 **LitzSim**을 열고 **회로 시작하기**가 표시되는지 확인합니다. **새 회로…**로 파일을 만들거나 **예제…**로 동봉 회로의 사본을 만듭니다. 기존 파일을 **열기…**로 열려면 Litzio에서 해당 폴더를 먼저 엽니다.
 
-CLI로 등록하고 켤 때는 의존성을 받은 뒤 `litzio plugins install target/plugin/litzsim --host <실행 중인 Host URL> --json`을 실행합니다.
-
-`cargo xtask plugin`은 CLI와 화면 소스, 의존성 선언·잠금 파일을 로컬 설치 폴더에 모읍니다. 개발 중 `plugin/`에 동봉 CLI와 예제를 준비해 설치할 때도 먼저 `litzio plugins dependencies plugin --host <실행 중인 Host URL> --json`을 실행합니다. 로컬 설치 시 Host가 화면을 번들링합니다.
-
-배포처에 게시할 때는 `litzio plugins publish target/plugin/litzsim --to <배포처> --min-sdk 0.37.0`을 실행합니다. 게시를 처리하는 Host가 의존성을 준비하고 화면 번들과 최소 SDK를 꾸러미에 넣습니다.
+`cargo xtask plugin`은 로컬 설치 폴더를 만듭니다. 배포처에 게시할 때는 `litzio plugins publish target/plugin/litzsim --to <배포처> --min-sdk 0.37.0`으로 꾸러미와 목록에 최소 SDK를 기록합니다.
 
 ### `link.exe`를 찾을 수 없을 때
 
@@ -43,7 +38,7 @@ cargo xtask plugin
 
 ### 업데이트하기
 
-1. 등록할 때 사용한 저장소 폴더에서 `git pull`과 `cargo xtask plugin`을 실행합니다. 설치 때와 같이 `litzio plugins dependencies target/plugin/litzsim --host <실행 중인 Host URL> --json`을 실행합니다.
+1. 등록할 때 사용한 저장소 폴더에서 `git pull`과 `cargo xtask plugin`을 실행합니다.
 2. Litzio Desktop의 **설정 → 플러그인**에서 **LitzSim 설정**을 열고 **업데이트 확인**을 누릅니다.
 3. 새 내용이 감지되면 **업데이트**를 누릅니다. 작업 막대에서 **LitzSim**을 열어 화면이 표시되는지 확인합니다.
 
