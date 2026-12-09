@@ -651,7 +651,7 @@ test("waveform icons use the panel's button sizing and define every referenced s
 
 test("file association: the manifest hands both file types to the circuit screen, which opens a circuit once or relays a waveform file", async () => {
   const manifest = JSON.parse(readFileSync(`${root}plugin/litzio-plugin.json`, "utf8"));
-  assert.match(manifest.description, /SDK 0\.37\.0 이상/);
+  assert.match(manifest.description, /SDK 0\.39\.0 이상/);
   assert.deepEqual(manifest.screens.map(screen => screen.id), [WAVEFORM_SCREEN]);
   // Every screen entry and what it imports is packaged.
   const packaged = readFileSync(`${root}xtask/src/main.rs`, "utf8");

@@ -7,16 +7,16 @@ import {
   NAME_VIEW_SHORTCUT, RECORDING_VIEW_SHORTCUT, recordedParts,
   failureText, fileName, fileOpenRequest, integrationStepText, isDiskDirty, libraryGroups, nearestPair, ownsEditingKeys,
   panelShortcut, pasteClipboard, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runSignal, sameFile, selectInBox, selectedSegmentIndex,
-  pruneVariableDrafts, revealAxis, sameVariableValue, selectionBox, startNotice, sumParameterOps, toggleAllGroups, toggleGroup, toggleLeftView, undoRenamed, updateVariableDraft, viewSession, wireHint, wireSelectionAt, wireSource, wireTarget,
+  pruneVariableDrafts, revealAxis, sameVariableValue, selectionBox, startNotice, toggleAllGroups, toggleGroup, toggleLeftView, undoRenamed, updateVariableDraft, viewSession, wireHint, wireSelectionAt, wireSource, wireTarget,
 } from "./rules.js";
-import { labelDraftSubmission, labelSubmitKey, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
-import { Icon, Properties, propertyStyles } from "./properties.jsx";
+import { canEditPartValues, dismissPartValues, isComposing, labelDraftSubmission, labelSubmitKey, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
+import { hasPartValues, Icon, PartValueFields, Properties, propertyStyles } from "./properties.jsx";
 import { TransferFunctionDialog } from "./transfer-function-panel.jsx";
 import { MeasurementView } from "./measurement-view.jsx";
 import { VariableTable } from "./variable-table.jsx";
 import { activeRun, observeRun, runAction, RUN_POLL_MS, RUN_REVEAL_MS } from "./run-progress.js";
 import { RunButton, RunStatus, RunTime, useRunDisplay } from "./run-progress.jsx";
-import { FieldCommits } from "./field-commit.jsx";
+import { FieldCommits, PartValueDrafts } from "./field-commit.jsx";
 
 // The editor owns only screen state: selection, drag previews, hover, the
 // folded library groups, the hidden panels and the undo snapshots it hands back to the core. Every
@@ -194,6 +194,79 @@ function LabelPopover({ ui, anchor, value, count, checkMerge, rename, close }) {
   </ui.Popover>;
 }
 
+function PartValuePopover({ session, fields, close, restore }) {
+  const { anchor, id, commits } = session;
+  const { ui, sheet } = fields;
+  const form = React.useRef(null);
+  const lastField = React.useRef(null);
+  const request = React.useRef(null);
+  const [drafts] = React.useState(() => new Map());
+  React.useEffect(() => {
+    const frame = requestAnimationFrame(() => {
+      const first = form.current?.querySelector("input:enabled, select:enabled");
+      first?.focus({ preventScroll: true });
+      first?.select?.();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, []);
+
+  function dismiss(reason) {
+    const pending = request.current;
+    if (pending?.reason === "escape") return pending.result;
+    if (reason !== "escape") {
+      drafts.get(lastField.current)?.submit();
+      if (pending) return pending.result;
+    }
+    const closing = { reason };
+    request.current = closing;
+    closing.result = Promise.resolve().then(async () => {
+      const accepted = await dismissPartValues(reason, () => commits.accepted(), restore);
+      if (request.current !== closing) return false;
+      if (accepted && (reason === "escape" || ![...drafts.values()].some(({ hasDraft }) => hasDraft()))) {
+        const outsideField = reason !== "enter" && reason !== "escape"
+          ? form.current?.ownerDocument.activeElement : null;
+        close(outsideField);
+        return true;
+      }
+      requestAnimationFrame(() => {
+        const root = form.current;
+        const invalid = root?.querySelector('input[aria-invalid="true"], [data-value-invalid] select');
+        const field = invalid ?? (root?.contains(lastField.current) ? lastField.current : null);
+        field?.focus({ preventScroll: true });
+      });
+      return false;
+    }).finally(() => {
+      if (request.current === closing) request.current = null;
+    });
+    return closing.result;
+  }
+  React.useLayoutEffect(() => {
+    session.dismiss = dismiss;
+    return () => { session.dismiss = null; };
+  });
+
+  return <ui.Popover anchor={anchor} open side="right" align="start" compact label={`${id} 값 편집`}
+    onOpenChange={(open, reason) => { if (!open) void dismiss(reason); }}>
+    <form ref={form} style={{ display: "grid", gap: "var(--space-1)" }}
+      onFocusCapture={event => {
+        if (event.target.matches("input, select")) lastField.current = event.target;
+      }}
+      onSubmit={event => event.preventDefault()}
+      onKeyDown={event => {
+        if (event.key !== "Enter" || isComposing(event)) return;
+        event.preventDefault();
+        if (!event.repeat) void dismiss("enter");
+      }}>
+      <span className="type-item-name">{id} · {partLabel(sheet.document.parts[id].type)}</span>
+      <FieldCommits.Provider value={commits}>
+        <PartValueDrafts.Provider value={drafts}>
+          <PartValueFields {...fields} selectedId={id} compact />
+        </PartValueDrafts.Provider>
+      </FieldCommits.Provider>
+    </form>
+  </ui.Popover>;
+}
+
 function LeftPanelResize({ label, panelId, panelRef, frameRef, stageRef, previewWidth, saveWidth }) {
   const drag = React.useRef(null);
   const [range, setRange] = React.useState(null);
@@ -324,8 +397,10 @@ export function Editor({ ui, adapter, fileOpen }) {
   const [labelEdit, setLabelEdit] = useState(null);
   const [transferEditId, setTransferEditId] = useState(null);
   const [transferNotice, setTransferNotice] = useState(null);
+  const [partEdit, setPartEdit] = useState(null);
+  const activePartEdit = useRef(null);
   const floatingEdit = useRef(false);
-  floatingEdit.current = Boolean(labelEdit || transferEditId);
+  floatingEdit.current = Boolean(labelEdit || transferEditId || partEdit);
   const retryCreation = useRef(null);
   const [run, setRun] = useState(null);
   const latestRun = useRef(null);
@@ -457,7 +532,14 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   // Inputs run one at a time in arrival order; none is dropped while another waits.
   // The next input clears the previous error card; a new failure replaces it.
+  function afterPartValues(task) {
+    const session = activePartEdit.current;
+    if (!session) return task();
+    return session.dismiss?.("other").then(accepted => accepted ? task() : undefined);
+  }
+
   function perform(task, { clearError = true, switchCircuit = false } = {}) {
+    if (switchCircuit && activePartEdit.current) return afterPartValues(() => perform(task, { clearError, switchCircuit }));
     waiting.current += 1;
     setBusy(true);
     if (switchCircuit) {
@@ -515,6 +597,8 @@ export function Editor({ ui, adapter, fileOpen }) {
     setQuickInsert(null);
     setLabelEdit(null);
     setTransferEditId(null);
+    activePartEdit.current = null;
+    setPartEdit(null);
     setTransferNotice(null);
     fitPending.current = true;
     // A finished run belongs to the previous circuit; an active one stays stoppable.
@@ -676,7 +760,7 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   // `review` sees the core result before it replaces the working sheet; false discards it.
   function edit(ops, options) {
-    return perform(() => applyNow(ops, options));
+    return afterPartValues(() => perform(() => applyNow(ops, options)));
   }
 
   function applyNow(ops, { kind = ops[0].op, ...options } = {}) {
@@ -693,10 +777,14 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   function editProperty(ops) {
-    return perform(() => applyField(ops));
+    return afterPartValues(() => perform(() => applyField(ops)));
   }
 
-  async function applyEdit(operation, input, { kind, started = performance.now(), review }) {
+  async function applyEdit(operation, input, { kind, started = performance.now(), review, partSession, onApplied }) {
+    // Esc restores the opening snapshot. Keep other edits out until the popover closes.
+    if (activePartEdit.current !== (partSession ?? null) || partSession?.restoring) {
+      throw Error("소자 값 편집을 먼저 마치세요.");
+    }
     const { sheet: before, history: undoable } = latest.current;
     const response = await adapter.call(operation, { document: before.document, expectedRevision: before.revision, ...input });
     if (review && !(await review(response))) return undefined;
@@ -706,6 +794,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     if (receipt.beforeRevision === receipt.afterRevision) return result;
     frame.current = { kind, started, received: performance.now(), revision: next.revision };
     const activeName = screenRoot.current?.querySelector("[data-variable-name]:focus")?.dataset.variableName;
+    onApplied?.(next.document);
     commit(next, [...undoable, { previous: before.document, next: next.document, receipt }], [], { activeName });
     if (!Object.keys(before.document.parts).length && Object.keys(next.document.parts).length) fitPending.current = true;
     setHoverSegment(null);
@@ -733,19 +822,22 @@ export function Editor({ ui, adapter, fileOpen }) {
     });
   }
 
-  function editSumParameter(id, key, value) {
+  function editValue(id, operations, onApplied, partSession) {
     return perform(async () => {
       try {
-        await applyField(sumParameterOps(id, key, value));
-        return null;
-      } catch (failure) {
-        return failure.message;
+        const current = latest.current;
+        const [target] = queuedFieldOps([{ id }], sheet.document, history, current) ?? [];
+        if (!target) throw Error("회로가 바뀌었습니다. 초안을 확인하고 다시 적용하세요.");
+        const { document } = current.sheet;
+        const values = id === undefined ? document.simulation : document.parts[target.id].parameters;
+        const ops = operations(values, target.id);
+        if (!ops.length) return {};
+        const next = await applyNow(ops, { partSession, onApplied });
+        return { notices: next.notices.map(notice => notice.message) };
+      } catch (problem) {
+        return { problem };
       }
     });
-  }
-
-  function editArrayParameter(id, key, text) {
-    return editDraft([{ op: "setParameter", id, key, value: text }]);
   }
 
   function editDraft(ops) {
@@ -791,6 +883,7 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   function restoreEdit(operation) {
     perform(async () => {
+      if (activePartEdit.current) return;
       const { sheet: current, history: undoable, redoHistory: redoable } = latest.current;
       const undoing = operation === "undo";
       const last = (undoing ? undoable : redoable).at(-1);
@@ -913,6 +1006,8 @@ export function Editor({ ui, adapter, fileOpen }) {
     setQuickInsert(null);
     setLabelEdit(null);
     setTransferEditId(null);
+    activePartEdit.current = null;
+    setPartEdit(null);
     setTransferNotice(null);
     return true;
   }
@@ -1002,9 +1097,9 @@ export function Editor({ ui, adapter, fileOpen }) {
     setCommandPending(true);
     try {
       if (await inputCommits.accepted()) {
-        await perform(() => {
+        await afterPartValues(() => perform(() => {
           if (session === circuitSession.current && !circuitSwitches.current) return task();
-        });
+        }));
       }
     } catch (failure) {
       setError(failureText(failure));
@@ -1201,7 +1296,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   /** Show the waveform screen beside this one; if it is already open, Litzio activates it where it is. */
   function showWaveform() {
     Promise.resolve().then(() => adapter.openScreen()).then(opened => {
-      if (opened === false) setError("파형 화면을 열 수 없습니다. Litzio가 SDK 0.37.0 이상을 포함하는지 확인하세요.");
+      if (opened === false) setError("파형 화면을 열 수 없습니다. Litzio가 SDK 0.39.0 이상을 포함하는지 확인하세요.");
     }, failure => setError(failureText(failure)));
   }
 
@@ -1336,7 +1431,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     const keep = event.button === 0 && selected.parts.includes(id);
     const ids = keep ? selected.parts : [id];
     if (!keep) setSelected({ ...EMPTY_SELECTION, parts: ids });
-    if (event.button !== 0 || busy) return;
+    if (event.button !== 0 || busy || activePartEdit.current) return;
     const start = sceneFromClient(event.clientX, event.clientY);
     if (!start) return;
     drag.current = { id, ids, start, revision: sheet.revision, moved: false, dx: 0, dy: 0 };
@@ -1508,6 +1603,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       pressed.first = pressed.down;
     }
     if (event.detail !== 2) return;
+    if (activePartEdit.current) return;
     if (pressed.down && pressed.down === pressed.first) {
       const id = pressed.down;
       pressed.first = null;
@@ -1516,7 +1612,7 @@ export function Editor({ ui, adapter, fileOpen }) {
         if (anchor) openLabelEdit(id, anchor);
       } else if (sheet.document.parts[id]?.type === "transferFunction") {
         openTransferEdit(id);
-      } else if (!viewState.current.view.propertiesOpen) updatePanels(() => ({ propertiesOpen: true }));
+      } else openPartEdit(id);
       return;
     }
     const eligible = firstBackgroundClick.current && backgroundClick.current;
@@ -1530,8 +1626,58 @@ export function Editor({ ui, adapter, fileOpen }) {
     });
   }
 
+  function openPartEdit(id) {
+    if (waiting.current || activePartEdit.current || labelEdit || transferEditId || selectedId !== id
+      || !canEditPartValues(sheet.document.parts[id]?.type, selectedCount, suggestion, hasPartValues(sheet, id))) return;
+    const anchor = svgRef.current?.querySelector(`[data-part="${CSS.escape(id)}"]`);
+    if (!anchor) return;
+    const { sheet: before, history, redoHistory } = latest.current;
+    const session = { id, anchor, before, history, redoHistory, commits: fieldCommits() };
+    activePartEdit.current = session;
+    clearWire();
+    setQuickInsert(null);
+    setPartEdit(session);
+  }
+
+  function closePartEdit(session, outsideField) {
+    if (activePartEdit.current !== session) return;
+    activePartEdit.current = null;
+    setPartEdit(null);
+    requestAnimationFrame(() => {
+      const next = outsideField?.isConnected && ownsEditingKeys(outsideField)
+        && outsideField.closest("[data-panel='properties'], [data-left-view='variables']")
+        ? outsideField : scrollRef.current;
+      next?.focus({ preventScroll: true });
+    });
+  }
+
+  async function restorePartEdit(session) {
+    // Blur and selects enqueue through the field registry's microtask.
+    await Promise.resolve();
+    session.restoring = true;
+    let restored = false;
+    try {
+      restored = await perform(async () => {
+        if (activePartEdit.current !== session) return false;
+        const current = latest.current.sheet;
+        if (current !== session.before) {
+          const response = await adapter.call("undo", {
+            document: current.document, previous: session.before.document,
+            expectedAfter: current.revision, expectedBefore: session.before.revision,
+          });
+          commit(sheetOf(response), session.history, session.redoHistory);
+        }
+        return true;
+      });
+      return restored;
+    } finally {
+      // A queued field edit can run before the dismiss caller closes the restored session.
+      if (!restored) session.restoring = false;
+    }
+  }
+
   function openLabelEdit(id, anchor) {
-    if (waiting.current) return;
+    if (waiting.current || activePartEdit.current) return;
     anchor.focus({ preventScroll: true });
     clearWire();
     setSuggestion(null);
@@ -1540,7 +1686,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   function openTransferEdit(id) {
-    if (circuitSwitches.current) return;
+    if (circuitSwitches.current || activePartEdit.current) return;
     // Moving focus to Edit can queue a name change before the click arrives.
     perform(() => {
       const current = latest.current;
@@ -1647,7 +1793,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       togglePanel(panel);
       return;
     }
-    if (!sheet || ownsEditingKeys(event.target)) return;
+    if (!sheet || activePartEdit.current || ownsEditingKeys(event.target)) return;
     if (event.key === " " && event.target.closest("button")) return;
     if ((variablesCoverCanvas || event.target.closest("[data-editor-rail], [data-left-panel-resize], [data-left-view='variables'], [data-left-view='measurements']"))
       && (!(event.ctrlKey || event.metaKey) || !["s", "z", "y"].includes(event.key.toLowerCase()))) return;
@@ -1682,6 +1828,10 @@ export function Editor({ ui, adapter, fileOpen }) {
       setHoverSegment(null);
       setSelected(EMPTY_SELECTION);
     } else if (event.key === "Enter" && suggestion) acceptSuggestion();
+    else if (event.key === "Enter" && event.target === scrollRef.current && selectedId
+      && !modifier && !event.altKey && !event.shiftKey && !isComposing(event)) {
+      if (!event.repeat) openPartEdit(selectedId);
+    }
     else if ((event.key === "Delete" || event.key === "Backspace") && selectedCount) {
       if (!busy && !marquee) edit(deleteSelection(selected));
     } else {
@@ -1701,12 +1851,13 @@ export function Editor({ ui, adapter, fileOpen }) {
     if (!pan.current) setPanning(false);
   }
 
+  const circuitActionPending = switchingCircuit || (busy && !partEdit);
   const circuitActions = <>
-    <ui.Button variant={sheet ? "ghost" : "default"} disabled={busy} onClick={() => createCircuit()}>새 회로…</ui.Button>
-    <ui.Button disabled={busy} onClick={openCircuit}>열기…</ui.Button>
+    <ui.Button variant={sheet ? "ghost" : "default"} disabled={circuitActionPending} onClick={() => createCircuit()}>새 회로…</ui.Button>
+    <ui.Button disabled={circuitActionPending} onClick={openCircuit}>열기…</ui.Button>
     <div style={{ width: "8rem", minWidth: 0 }}>
       <ui.Select label="예제…" hideLabel placeholder="예제…" value=""
-        disabled={busy || !examples.length} onValueChange={createCircuit}
+        disabled={circuitActionPending || !examples.length} onValueChange={createCircuit}
         options={examples.map(({ file, title, description }) => ({
           value: file, label: `${title} · ${description}`,
         }))} />
@@ -1809,11 +1960,12 @@ export function Editor({ ui, adapter, fileOpen }) {
         data-open-waveform="" onClick={showWaveform}>{run?.state === "completed" ? "파형 보기" : "파형"}</ui.Button>
     </div>}>
     <ui.Notifications items={[...editorNotices(error, run, start), ...(transferNotice ? [transferNotice] : [])]} />
-    {diskProblem && <ui.Notice tone="error">{diskProblem}</ui.Notice>}
-    {pendingDisk && <ui.Notice>
-      <div role="status">디스크의 회로가 바뀌었습니다. 어느 버전을 사용할까요?</div>
+    {diskProblem && <ui.InPlaceStatus tone="error">{diskProblem}</ui.InPlaceStatus>}
+    {pendingDisk && <ui.InPlaceStatus>
+      <div>디스크의 회로가 바뀌었습니다. 어느 버전을 사용할까요?</div>
       <div style={{ display: "flex", flexWrap: "wrap", gap: "var(--space-2)" }}>
-        <ui.Button disabled={busy} onClick={() => perform(() => refreshDisk({ reload: true }))}>다시 불러오기</ui.Button>
+        <ui.Button disabled={circuitActionPending}
+          onClick={() => afterPartValues(() => perform(() => refreshDisk({ reload: true })))}>다시 불러오기</ui.Button>
         <ui.Button disabled={busy} onClick={() => perform(() => {
           const current = latest.current.storage;
           if (current.pendingDisk === pendingDisk) {
@@ -1821,7 +1973,7 @@ export function Editor({ ui, adapter, fileOpen }) {
           }
         })}>내 변경 유지</ui.Button>
       </div>
-    </ui.Notice>}
+    </ui.InPlaceStatus>}
     <section ref={screenRoot} aria-label="LitzSim 회로 편집기" style={styles.body}
         onKeyDown={onKeyDown} onKeyUp={onKeyUp} onPaste={onPaste}>
         <div ref={frameRef} style={styles.frame} onScroll={() => {
@@ -1943,7 +2095,7 @@ export function Editor({ ui, adapter, fileOpen }) {
               } : null}
               onHide={() => togglePanel("properties")}
               selectPart={id => setSelected({ ...EMPTY_SELECTION, parts: [id] })}
-              editSumParameter={editSumParameter} editArrayParameter={editArrayParameter} editDraft={editDraft}
+              editValue={editValue}
               editLabelText={editLabelText} openTransferEdit={openTransferEdit} adapter={adapter} />
           </aside>}
         </div>
@@ -1966,5 +2118,10 @@ export function Editor({ ui, adapter, fileOpen }) {
       parameters={transferPart.parameters} display={sheet.layout.transferFunctions[transferEditId]}
       context={{ adapter, document: sheet.document, revision: sheet.revision }} disabled={busy}
       commit={editTransferDraft} onClose={() => setTransferEditId(null)} />}
+    {partEdit && <PartValuePopover session={partEdit}
+      close={outsideField => closePartEdit(partEdit, outsideField)} restore={() => restorePartEdit(partEdit)}
+      fields={{ ui, sheet, history, restoreVersion, busy: switchingCircuit, adapter,
+        editValue: (id, operations, onApplied) => editValue(id, operations, onApplied, partEdit),
+      }} />}
   </ui.ScreenLayout></FieldCommits.Provider>;
 }

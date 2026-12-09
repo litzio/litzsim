@@ -27,10 +27,10 @@ export function queuedFieldOps(ops, document, history, current) {
   return resolved;
 }
 
-/** A forward edit can change the confirmed value while this field has an edit in progress. */
-export function keepNumberDraft(previous, current, editing) {
+/** A confirmation from this field can arrive after the user has typed another draft. */
+export function keepValueDraft(previous, current, ownEdit) {
   return previous.owner === current.owner && (Object.is(previous.value, current.value)
-    || (editing && previous.restoreVersion === current.restoreVersion));
+    || (ownEdit && previous.restoreVersion === current.restoreVersion));
 }
 
 /** Keep a selected part's field instances through a rename. */
@@ -74,4 +74,17 @@ export function labelSubmitKey(event) {
   if (!event.repeat && event.target.type !== "checkbox") return;
   event.preventDefault();
   if (!event.repeat) event.currentTarget.requestSubmit();
+}
+
+export function canEditPartValues(type, selectionCount, suggestion, hasValues) {
+  return selectionCount === 1 && !suggestion && hasValues && type !== "label" && type !== "transferFunction";
+}
+
+export async function dismissPartValues(reason, apply, restore) {
+  // A close with no specific reason still needs to preserve the user's draft.
+  return reason === "escape" ? restore() : apply();
+}
+
+export function isComposing(event) {
+  return event.nativeEvent.isComposing || event.keyCode === 229;
 }
