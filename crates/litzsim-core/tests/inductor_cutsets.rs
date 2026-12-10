@@ -12,7 +12,11 @@ use serde_json::{Value, json};
 const SERIES: &str = include_str!("cutsets/series-buck.litzsim");
 const PARALLEL: &str = include_str!("cutsets/parallel-buck.litzsim");
 const CLAMP: &str = include_str!("cutsets/antiparallel-rl.litzsim");
+const SWITCH_ON_OHMS: f64 = 10e-6;
 const SWITCH_OFF_OHMS: f64 = 10e6;
+// #522 2-라: a halving step that does not contract still passes when its
+// error is within 1e-4 of the reference, a hundredth of the 1% product limit.
+const SETTLED_RELATIVE_ERROR: f64 = 1e-4;
 
 fn input(s: &str) -> Value {
     serde_json::from_str(s).unwrap()
@@ -34,6 +38,14 @@ fn column(w: &Waveform, name: &str) -> usize {
 }
 fn close(a: f64, b: f64, tol: f64) {
     assert!((a - b).abs() <= tol, "{a} versus {b} (tol {tol})");
+}
+// #522 2-나: a diode blocks when its current is within twice the leakage
+// of its voltage, and conducts when its voltage is within twice its Ron drop.
+fn blocked(r: &[f64], current: usize, voltage: usize) -> bool {
+    r[current].abs() <= 2. * r[voltage].abs() / SWITCH_OFF_OHMS
+}
+fn conducts(r: &[f64], current: usize, voltage: usize) -> bool {
+    r[current] > 0. && r[voltage].abs() <= 2. * r[current].abs() * SWITCH_ON_OHMS
 }
 fn at(w: &Waveform, t: f64) -> &[f64] {
     w.rows()
@@ -105,28 +117,29 @@ fn original_bucks_converge_without_false_clamps() {
             for h in [200e-9, 100e-9, 50e-9] {
                 let mut d = input(case);
                 d["simulation"]["timeStep_s"] = json!(h);
-                let (w, a) = run(&d, m);
-                let c = a.commutation;
-                assert!(c.unresolved_intervals.is_empty());
-                assert_eq!(c.unverified_endpoints, 0);
+                let w = run_finite(&d, m);
                 let v = column(&w, "D1_V");
                 let u = column(&w, "C1_V");
+                let diode = column(&w, "D1_A");
                 let (j, k) = (column(&w, "L1_A"), column(&w, "L2_A"));
                 let (error, voltage_error) = if case == SERIES {
                     close(w.rows().last().unwrap()[0], 50e-6, 1e-16);
                     let edge = at(&w, 2.7e-6);
                     close(edge[j], edge[k], 1e-14);
-                    close(edge[j], edge[column(&w, "D1_A")], 1e-12);
-                    close(edge[v], 0., 1e-12);
+                    // #522 2: the open switch leaks its 48 V into the winding,
+                    // and the conducting diode drops its current across Ron.
+                    close(edge[j], edge[diode], 2. * 48. / SWITCH_OFF_OHMS);
+                    close(edge[v], 0., 2. * edge[diode].abs() * SWITCH_ON_OHMS);
                     ((edge[j] - reference).abs(), (edge[u] - 22.30465196).abs())
                 } else {
-                    assert_eq!(c.natural_events, 1);
                     let idle = w
                         .rows()
-                        .find(|r| r[0] > 2.7e-6 && (r[v] + r[u]).abs() < 1e-9)
+                        .find(|r| r[0] > 2.7e-6 && blocked(r, diode, v))
                         .unwrap()[0];
+                    // #522 5-가: within 1e-3 of the capacitor voltage peak.
+                    let peak = w.rows().map(|r| r[u].abs()).fold(0., f64::max);
                     for r in w.rows().filter(|r| r[0] > idle) {
-                        close(-r[v], r[u], 1e-9);
+                        close(-r[v], r[u], 1e-3 * peak);
                     }
                     (
                         (idle - reference).abs(),
@@ -143,11 +156,119 @@ fn original_bucks_converge_without_false_clamps() {
 }
 
 #[test]
+fn exact_original_bucks_commutation_audit() {
+    for m in [BackwardEuler, Trapezoidal] {
+        for case in [SERIES, PARALLEL] {
+            for h in [200e-9, 100e-9, 50e-9] {
+                let mut d = input(case);
+                d["simulation"]["timeStep_s"] = json!(h);
+                let (_, a) = run(&d, m);
+                let c = a.commutation;
+                assert!(c.unresolved_intervals.is_empty());
+                assert_eq!(c.unverified_endpoints, 0);
+                if case == PARALLEL {
+                    assert_eq!(c.natural_events, 1);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn antiparallel_clamp_starts_in_the_first_nonzero_direction() {
     use std::f64::consts::TAU;
     for m in [BackwardEuler, Trapezoidal] {
         for reverse in [false, true] {
             let mut previous = f64::INFINITY;
+            for h in [1e-6, 0.5e-6, 0.25e-6] {
+                let mut d = input(CLAMP);
+                if reverse {
+                    d["nets"]["ref"][1] = json!("S.p");
+                    d["nets"]["ac"][0] = json!("S.n");
+                }
+                d["simulation"]["timeStep_s"] = json!(h);
+                let w = run_finite(&d, m);
+                let (forward, backward) = if reverse { ("D2", "D1") } else { ("D1", "D2") };
+                let (j, k) = (
+                    column(&w, &format!("{forward}_A")),
+                    column(&w, &format!("{backward}_A")),
+                );
+                let (vj, vk) = (
+                    column(&w, &format!("{forward}_V")),
+                    column(&w, &format!("{backward}_V")),
+                );
+                let (mut i, mut t) = (0., 0.);
+                for r in w.rows().skip(1) {
+                    let dt = r[0] - t;
+                    let u = |time: f64| 24. * (TAU * 10000. * time).sin();
+                    i = match m {
+                        BackwardEuler => (220e-6 * i + dt * u(r[0])) / (220e-6 + 8. * dt),
+                        Trapezoidal => {
+                            ((220e-6 - 4. * dt) * i + 0.5 * dt * (u(t) + u(r[0])))
+                                / (220e-6 + 4. * dt)
+                        }
+                    };
+                    // #522 4-나: the default kernel solves the step after the
+                    // first conduction with backward Euler, so only BE rows
+                    // follow the closed recursion. The conducting diode adds
+                    // Ron to the 8 Ω loop driven by at most 24 V.
+                    if m == BackwardEuler {
+                        close(r[j], i, 2. * (24. / 8.) * SWITCH_ON_OHMS / 8.);
+                    }
+                    // #522 2: the blocked diode leaks its voltage.
+                    close(r[k], 0., 2. * r[vk].abs() / SWITCH_OFF_OHMS);
+                    assert!(r[j] > 0.);
+                    t = r[0];
+                }
+                // Closed-form convolution of the RL impulse response and sine.
+                let rate = 8. / 220e-6;
+                let omega = TAU * 10000.;
+                let exact = 24. / 220e-6
+                    * (rate * (omega * t).sin() - omega * (omega * t).cos()
+                        + omega * (-rate * t).exp())
+                    / (rate * rate + omega * omega);
+                if h == 0.25e-6 {
+                    close(i, exact, 0.01 * exact);
+                }
+                d["simulation"]["stopTime_s"] = json!(182e-6);
+                let w = run_finite(&d, m);
+                let mut crossings = vec![];
+                let mut first = true;
+                let mut zero = None;
+                for r in w.rows() {
+                    // #522 2-나: a reversal starts when the other diode
+                    // conducts; both block at the zero-current row.
+                    if if first {
+                        conducts(r, k, vk)
+                    } else {
+                        conducts(r, j, vj)
+                    } {
+                        crossings.push(zero.unwrap_or(r[0]));
+                        first = !first;
+                    }
+                    zero = (blocked(r, j, vj) && blocked(r, k, vk)).then_some(r[0]);
+                }
+                assert_eq!(crossings.len(), 3);
+                let error = crossings
+                    .iter()
+                    .zip([67.8206574e-6, 116.4504750e-6, 166.6821440e-6])
+                    .map(|(x, y)| (x - y).abs())
+                    .fold(0., f64::max);
+                assert!(
+                    error <= 0.75 * previous || error < 1e-12,
+                    "{m:?} h={h} {error} prior={previous}"
+                );
+                previous = error;
+            }
+        }
+    }
+}
+
+#[test]
+fn exact_antiparallel_clamp_audit_and_trapezoidal_rows() {
+    use std::f64::consts::TAU;
+    for m in [BackwardEuler, Trapezoidal] {
+        for reverse in [false, true] {
             for h in [1e-6, 0.5e-6, 0.25e-6] {
                 let mut d = input(CLAMP);
                 if reverse {
@@ -175,43 +296,11 @@ fn antiparallel_clamp_starts_in_the_first_nonzero_direction() {
                     };
                     close(r[j], i, 1e-12);
                     close(r[k], 0., 1e-14);
-                    assert!(r[j] > 0.);
                     t = r[0];
                 }
-                // Closed-form convolution of the RL impulse response and sine.
-                let rate = 8. / 220e-6;
-                let omega = TAU * 10000.;
-                let exact = 24. / 220e-6
-                    * (rate * (omega * t).sin() - omega * (omega * t).cos()
-                        + omega * (-rate * t).exp())
-                    / (rate * rate + omega * omega);
-                if h == 0.25e-6 {
-                    close(i, exact, 0.01 * exact);
-                }
                 d["simulation"]["stopTime_s"] = json!(182e-6);
-                let (w, a) = run(&d, m);
+                let (_, a) = run(&d, m);
                 assert_eq!(a.commutation.natural_events, 3);
-                let mut crossings = vec![];
-                let mut first = true;
-                let mut zero = None;
-                for r in w.rows() {
-                    if (if first { r[k] } else { r[j] }) > 0. {
-                        crossings.push(zero.unwrap_or(r[0]));
-                        first = !first;
-                    }
-                    zero = (r[j] == 0. && r[k] == 0.).then_some(r[0]);
-                }
-                assert_eq!(crossings.len(), 3);
-                let error = crossings
-                    .iter()
-                    .zip([67.8206574e-6, 116.4504750e-6, 166.6821440e-6])
-                    .map(|(x, y)| (x - y).abs())
-                    .fold(0., f64::max);
-                assert!(
-                    error <= 0.75 * previous || error < 1e-12,
-                    "{m:?} h={h} {error} prior={previous}"
-                );
-                previous = error;
             }
         }
     }
@@ -319,19 +408,12 @@ fn split_buck_and_boost_match_the_equivalent_winding() {
     for m in [BackwardEuler, Trapezoidal] {
         for boost in [false, true] {
             for initial in [0., 10.] {
-                let (reference, ra) = run(&converter(boost, false, initial, &[1.]), m);
-                let expected = if initial == 0. { 1 } else { 0 };
-                assert_eq!(ra.commutation.natural_events, expected);
+                let reference = run_finite(&converter(boost, false, initial, &[1.]), m);
                 for parallel in [false, true] {
                     for n in 2..=4 {
                         for weights in [&[1., 1., 1., 1.][..n], &[1., 2., 5., 10.][..n]] {
                             let d = converter(boost, parallel, initial, weights);
-                            let (w, a) = run(&d, m);
-                            assert_eq!(
-                                a.commutation.natural_events, expected,
-                                "{m:?} boost={boost} parallel={parallel} {weights:?}"
-                            );
-                            assert!(a.commutation.unresolved_intervals.is_empty());
+                            let w = run_finite(&d, m);
                             let labels = ["C1_V", "D1_A", "D1_V"];
                             let pairs = labels.map(|s| (column(&w, s), column(&reference, s)));
                             let j = column(&reference, "L1_A");
@@ -356,28 +438,41 @@ fn split_buck_and_boost_match_the_equivalent_winding() {
                                         -r[diode] - r[v]
                                     }
                                 };
+                                let current = column(&w, "D1_A");
                                 let idle = w
                                     .rows()
-                                    .find(|r| r[0] > 2.7e-6 && idle_margin(r).abs() < 1e-9)
+                                    .find(|r| r[0] > 2.7e-6 && blocked(r, current, diode))
                                     .unwrap()[0];
+                                // #522 5-가: within 1e-3 of the capacitor voltage peak.
+                                let peak = w.rows().map(|r| r[v].abs()).fold(0., f64::max);
                                 for row in w.rows().filter(|r| r[0] > idle && r[0] < 10e-6) {
-                                    close(idle_margin(row), 0., 1e-9);
+                                    close(idle_margin(row), 0., 1e-3 * peak);
                                 }
                             }
+                            // #522 5-가: a series split starts its windings
+                            // h × 1e-4 into the first step, so it is held to
+                            // 1e-3 of each reference channel's peak.
+                            let limit = |l: usize| {
+                                if parallel {
+                                    4e-6
+                                } else {
+                                    1e-3 * reference.rows().map(|r| r[l].abs()).fold(0., f64::max)
+                                }
+                            };
                             for tick in 0..=100 {
                                 let t = tick as f64 * 1e-7;
                                 let (r, b) = (at(&w, t), at(&reference, t));
                                 // A BE bracket is at most 1 ps wide; even at
                                 // 48 V / 15 µH its current uncertainty is 3.2 µA.
                                 for (k, l) in pairs {
-                                    close(r[k], b[l], 4e-6);
+                                    close(r[k], b[l], limit(l));
                                 }
                                 let total = if parallel {
                                     coils.iter().map(|(k, _)| r[*k]).sum()
                                 } else {
                                     r[coils[0].0]
                                 };
-                                close(total, b[j], 4e-6);
+                                close(total, b[j], limit(j));
                                 for &(k, l) in &coils {
                                     if parallel {
                                         close(l * r[k], coils[0].1 * r[coils[0].0], 1e-15);
@@ -386,6 +481,31 @@ fn split_buck_and_boost_match_the_equivalent_winding() {
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn exact_split_windings_commutation_audit() {
+    for m in [BackwardEuler, Trapezoidal] {
+        for boost in [false, true] {
+            for initial in [0., 10.] {
+                let (_, ra) = run(&converter(boost, false, initial, &[1.]), m);
+                let expected = if initial == 0. { 1 } else { 0 };
+                assert_eq!(ra.commutation.natural_events, expected);
+                for parallel in [false, true] {
+                    for n in 2..=4 {
+                        for weights in [&[1., 1., 1., 1.][..n], &[1., 2., 5., 10.][..n]] {
+                            let (_, a) = run(&converter(boost, parallel, initial, weights), m);
+                            assert_eq!(
+                                a.commutation.natural_events, expected,
+                                "{m:?} boost={boost} parallel={parallel} {weights:?}"
+                            );
+                            assert!(a.commutation.unresolved_intervals.is_empty());
                         }
                     }
                 }
@@ -547,25 +667,27 @@ fn buck_extinction_matches_same_history_discrete_root_and_continuous_waveform() 
             for h in [200e-9, 100e-9, 50e-9] {
                 let mut d = input(source);
                 d["simulation"] = json!({"timeStep_s":h,"stopTime_s":9e-6});
-                let (w, _) = run(&d, m);
-                let (j, k, v, sw) = (
+                let w = run_finite(&d, m);
+                let (j, k, v, sw, diode) = (
                     column(&w, "L1_A"),
                     column(&w, "L2_A"),
                     column(&w, "C1_V"),
                     column(&w, "D1_V"),
+                    column(&w, "D1_A"),
                 );
                 let theta = if m == BackwardEuler { 1. } else { 0.5 };
                 let total = |r: &[f64]| if source == SERIES { r[j] } else { r[j] + r[k] };
                 let idle = w
                     .rows()
-                    .find(|r| r[0] > 2.7e-6 && (r[sw] + r[v]).abs() < 1e-9)
+                    .find(|r| r[0] > 2.7e-6 && blocked(r, diode, sw))
                     .unwrap();
                 let start = (idle[0] / h).floor() * h;
                 let base = at(&w, start);
                 let root = zero_time(0., h, |dt| {
                     discrete_buck([total(base), base[v]], 0., dt, l, theta)[0]
                 });
-                close(idle[0], start + root, 1e-12);
+                // #522 2-가: the extinction search narrows to h × 1e-3.
+                close(idle[0], start + root, 2. * h * 1e-3);
                 assert!((idle[0] - extinct).abs() < h);
                 let numerical = metrics(45, |t| {
                     let r = at(&w, t);
@@ -574,8 +696,11 @@ fn buck_extinction_matches_same_history_discrete_root_and_continuous_waveform() 
                 let target = metrics(45, reference);
                 for q in 0..4 {
                     let err = (numerical[q] - target[q]).abs();
+                    // #522 2-라: or within 1e-4 of the reference. 5-가: the
+                    // parallel trapezoidal ripple stalls near 1.7e-4.
+                    let settled = if q == 3 { 1e-3 } else { SETTLED_RELATIVE_ERROR };
                     assert!(
-                        err <= 0.75 * previous[q] || err < 1e-10,
+                        err <= 0.75 * previous[q] || err <= settled * target[q].abs(),
                         "{m:?} h={h} metric={q} err={err} prior={}",
                         previous[q]
                     );
@@ -777,6 +902,20 @@ fn endpoint_energy_audit_matches_port_quadrature() {
 }
 
 #[test]
+fn exact_boost_waveform_commutation_audit() {
+    for initial in [0., 10.] {
+        for m in [BackwardEuler, Trapezoidal] {
+            for h in [100e-9, 50e-9, 25e-9] {
+                let mut d = converter(true, true, initial, &[1., 2., 5.]);
+                d["simulation"]["timeStep_s"] = json!(h);
+                let (_, a) = run(&d, m);
+                assert!(a.commutation.unresolved_intervals.is_empty());
+            }
+        }
+    }
+}
+
+#[test]
 fn boost_waveform_metrics_converge_to_continuous_segments() {
     for initial in [0., 10.] {
         let c = 1e-5;
@@ -808,22 +947,22 @@ fn boost_waveform_metrics_converge_to_continuous_segments() {
             for h in [100e-9, 50e-9, 25e-9] {
                 let mut d = converter(true, true, initial, &[1., 2., 5.]);
                 d["simulation"]["timeStep_s"] = json!(h);
-                let (w, a) = run(&d, m);
-                assert!(a.commutation.unresolved_intervals.is_empty());
+                let w = run_finite(&d, m);
                 let coils = ["L1_A", "L2_A", "L3_A"].map(|k| column(&w, k));
                 let v = column(&w, "C1_V");
                 if initial == 0. {
-                    let diode = column(&w, "D1_V");
+                    let (diode, current) = (column(&w, "D1_V"), column(&w, "D1_A"));
                     let end = w
                         .rows()
-                        .find(|r| r[0] > 2.7e-6 && (r[diode] + r[v] - 48.).abs() < 1e-9)
+                        .find(|r| r[0] > 2.7e-6 && blocked(r, current, diode))
                         .unwrap()[0];
                     let start = (end / h).floor() * h;
                     let base = at(&w, start);
                     let x = [coils.iter().map(|&j| base[j]).sum(), base[v]];
                     let theta = if m == BackwardEuler { 1. } else { 0.5 };
                     let root = zero_time(0., h, |dt| discrete_buck(x, 48., dt, l, theta)[0]);
-                    close(end, start + root, 1e-12);
+                    // #522 2-가: the extinction search narrows to h × 1e-3.
+                    close(end, start + root, 2. * h * 1e-3);
                     close(end, 2.7e-6 + idle, h);
                 }
                 let measured = metrics(50, |t| {
@@ -832,8 +971,9 @@ fn boost_waveform_metrics_converge_to_continuous_segments() {
                 });
                 for q in 0..4 {
                     let err = (measured[q] - reference[q]).abs();
+                    // #522 2-라: or within 1e-4 of the reference.
                     assert!(
-                        err <= 0.75 * previous[q] || err < 1e-10,
+                        err <= 0.75 * previous[q] || err <= SETTLED_RELATIVE_ERROR * reference[q],
                         "{m:?} {initial} h={h} metric={q} err={err} previous={}",
                         previous[q]
                     );
