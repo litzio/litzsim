@@ -4,8 +4,9 @@ use litzsim_core::{
     solver::{
         IntegrationMethod,
         IntegrationMethod::{BackwardEuler, Trapezoidal},
-        simulate_for_method,
+        simulate_for_method, simulate_with_warnings,
     },
+    waves::Waveform,
 };
 use serde_json::{Value, json};
 pub(super) fn circuit(case: Case, h: f64) -> Value {
@@ -112,11 +113,14 @@ fn engine(method: IntegrationMethod, case: Case, h: f64) -> Trace {
     let doc = Document::from_bytes(&bytes).unwrap();
     let (wave, warnings, _, _) = simulate_for_method(&doc, method, false, |_| false).unwrap();
     assert!(warnings.is_empty(), "{case:?} {warnings:?}");
+    trace(&wave)
+}
+
+fn trace(wave: &Waveform) -> Trace {
     let [i, v] =
         ["L_A", "C_V"].map(|name| wave.channels().iter().position(|c| c.name == name).unwrap());
     let samples: Vec<_> = wave.rows().map(|r| [r[0], r[i], r[v]]).collect();
-    // A blocked interval has zero inductor current. Use the first
-    // nonpositive sample that follows positive conduction.
+    // Use the first nonpositive sample that follows positive conduction.
     let events = samples
         .windows(2)
         .filter(|w| w[0][1] > 0. && w[1][1] <= 0.)
@@ -134,7 +138,12 @@ fn assert_observation_window(run: &Trace, stop: f64) {
 fn truncated_half_wave_fails_even_after_extinction() {
     let case = Case::Half;
     let p = case.point();
-    let mut run = engine(BackwardEuler, case, p.step);
+    let mut input = circuit(case, p.step);
+    input["simulation"]["integrationMethod"] = json!(BackwardEuler);
+    let doc = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
+    let (wave, warnings) = simulate_with_warnings(&doc, |_| false).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let mut run = trace(&wave);
     run.samples.retain(|row| row[0] <= 0.010);
     assert_eq!(run.samples.last().unwrap()[0], 0.010);
     assert_eq!(run.events.len(), 1);
