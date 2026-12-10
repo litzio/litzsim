@@ -1,0 +1,28 @@
+{
+  "version": 16,
+  "layout": {},
+  "simulation": {"stopTime_s": 0.0001, "timeStep_s": 1e-06},
+  "parts": {
+    "C1": {"parameters": {"capacitance_F": 0.001, "esr_ohm": 0.0, "initialVoltage_V": 1.0}, "type": "capacitor"},
+    "C2": {"parameters": {"capacitance_F": 0.001, "esr_ohm": 0.0, "initialVoltage_V": 0.0}, "type": "capacitor"},
+    "G": {"parameters": {}, "type": "ground"},
+    "I1": {"parameters": {}, "type": "ammeter"},
+    "I2": {"parameters": {}, "type": "ammeter"},
+    "L1": {"parameters": {"inductance_H": 0.0005, "initialCurrent_A": 0.0}, "type": "inductor"},
+    "L2": {"parameters": {"inductance_H": 0.0005, "initialCurrent_A": 0.0}, "type": "inductor"},
+    "Lm": {"parameters": {"inductance_H": 0.0005, "initialCurrent_A": 0.0}, "type": "inductor"},
+    "T1": {"parameters": {"turnsRatio": 1.0}, "type": "idealTransformer"},
+    "V1": {"parameters": {}, "type": "voltmeter"},
+    "V2": {"parameters": {}, "type": "voltmeter"}
+  },
+  "nets": {
+    "N1": ["V1.n", "Lm.n", "T1.n1", "C1.n", "G.ref"],
+    "N2": ["V2.n", "T1.n2", "C2.n"],
+    "P1": ["I1.p", "V1.p", "C1.p"],
+    "P2": ["I2.p", "V2.p", "C2.p"],
+    "T1P": ["L1.n", "Lm.p", "T1.p1"],
+    "T2P": ["L2.n", "T1.p2"],
+    "X1": ["I1.n", "L1.p"],
+    "X2": ["I2.n", "L2.p"]
+  }
+}
