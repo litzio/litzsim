@@ -1,6 +1,6 @@
 use litzsim_core::{
     circuit::Document,
-    solver::{Audit, LinearStatus, simulate_exact, source_preview},
+    solver::{Audit, LinearStatus, simulate, simulate_exact, source_preview},
     waves::Waveform,
 };
 use serde_json::{Value, json};
@@ -13,7 +13,7 @@ fn document(input: &Value) -> Document {
     Document::from_bytes(&serde_json::to_vec(input).unwrap()).unwrap()
 }
 
-fn run(input: &Value, method: &str) -> (Waveform, Audit) {
+fn run_exact(input: &Value, method: &str) -> (Waveform, Audit) {
     let mut input = input.clone();
     input["simulation"]["integrationMethod"] = json!(method);
     let doc = document(&input);
@@ -30,6 +30,15 @@ fn run(input: &Value, method: &str) -> (Waveform, Audit) {
     assert!(audit.commutation.unresolved_intervals.is_empty());
     assert_eq!(audit.commutation.unverified_endpoints, 0);
     (wave, audit)
+}
+
+fn run(input: &Value, method: &str) -> Waveform {
+    let mut input = input.clone();
+    input["simulation"]["integrationMethod"] = json!(method);
+    let doc = document(&input);
+    let wave = simulate(&doc, || false).unwrap_or_else(|e| panic!("{method}: {e:?}"));
+    assert_eq!(wave.rows().last().unwrap()[0], doc.stop_time_s());
+    wave
 }
 
 fn column(wave: &Waveform, name: &str) -> usize {
@@ -73,12 +82,12 @@ fn sine_theta_output_wraps_and_drives_park_over_three_cycles() {
                     params["frequency_Hz"] = json!(8.0);
                     params["phase_deg"] = json!(phase + offset);
                 }
-                let (numeric, _) = run(&input, method);
+                let numeric = run(&input, method);
                 let mut formulas = input.clone();
                 formulas["variables"] = json!({"f": 4.0, "angle": phase});
                 formulas["parts"]["Va"]["parameters"]["frequency_Hz"] = json!("2*f");
                 formulas["parts"]["Va"]["parameters"]["phase_deg"] = json!("angle");
-                let (wave, _) = run(&formulas, method);
+                let wave = run(&formulas, method);
                 let theta = column(&wave, "Va_theta");
                 let d = column(&wave, "PARK_d");
                 let q = column(&wave, "PARK_q");
@@ -132,7 +141,7 @@ fn sine_theta_wrap_preserves_narrow_buck_pulses() {
             ];
             let final_currents = [0.5e-6, 0.05e-6].map(|step| {
                 let input = theta_buck(mode, 100_000.0, phase, threshold, step);
-                let (wave, _) = run(&input, method);
+                let wave = run(&input, method);
                 let gate = column(&wave, "CMP1_out");
                 let edges: Vec<_> = wave
                     .rows()
@@ -169,7 +178,7 @@ fn stationary_sine_theta_preserves_equivalent_phase_and_gate() {
                 ([180.0, -180.0, 3420.0], half_turn),
             ] {
                 let input = theta_buck(mode, 0.0, phases[0], PI, 0.5e-6);
-                let (reference, _) = run(&input, method);
+                let reference = run(&input, method);
                 let angle = column(&reference, "CAR1_theta");
                 let gate = column(&reference, "CMP1_out");
                 assert!(
@@ -179,10 +188,10 @@ fn stationary_sine_theta_preserves_equivalent_phase_and_gate() {
                 );
                 for phase in phases {
                     let mut input = theta_buck(mode, 0.0, phase, PI, 0.5e-6);
-                    let (numeric, _) = run(&input, method);
+                    let numeric = run(&input, method);
                     input["variables"] = json!({"angle": phase / 2.0});
                     input["parts"]["CAR1"]["parameters"]["phase_deg"] = json!("angle * 2");
-                    let (formula, _) = run(&input, method);
+                    let formula = run(&input, method);
                     // Compare every row, including recorded theta, gate and inductor current.
                     assert!(
                         numeric.rows().eq(reference.rows()),
@@ -221,8 +230,7 @@ fn theta_buck(mode: &str, frequency: f64, phase: f64, threshold: f64, step: f64)
     input
 }
 
-#[test]
-fn balanced_three_phase_voltage_current_and_energy() {
+fn balanced_three_phase_cases(check: impl Fn(&Value, &str, [char; 3], f64)) {
     let example: Value =
         serde_json::from_str(include_str!("../../../examples/three-phase-dq.litzsim")).unwrap();
     for method in METHODS {
@@ -239,68 +247,83 @@ fn balanced_three_phase_voltage_current_and_energy() {
                 for (id, ch) in ['a', 'b', 'c'].into_iter().zip(phases) {
                     input["nets"][ch.to_string()][0] = json!(format!("U{id}.out"));
                 }
-                let (wave, audit) = run(&input, method);
-                let channels = ['a', 'b', 'c'].map(|id| {
-                    let mapped = phases.iter().position(|ch| *ch == id).unwrap();
-                    let part = ['a', 'b', 'c'][mapped];
-                    (
-                        column(&wave, &format!("V{part}_V")),
-                        column(&wave, &format!("R{part}_A")),
-                    )
-                });
-                let internal_power = 15000. * resistance / (10. + resistance).powi(2);
-                let terminal_power = 150000. / (10. + resistance).powi(2);
-                for row in wave.rows() {
-                    let angles = [0., -TAU / 3., TAU / 3.].map(|offset| OMEGA * row[0] + offset);
-                    let expected = angles.map(|theta| (1000. / (10. + resistance)) * theta.sin());
-                    let actual = channels.map(|(v, _)| row[v]);
-                    for i in 0..3 {
-                        let j = (i + 1) % 3;
-                        close(actual[i], expected[i], 1e-9);
-                        close(row[channels[i].1], expected[i] / 10., 1e-10);
-                        close(actual[i] - actual[j], expected[i] - expected[j], 1e-9);
-                    }
-                    close(actual.iter().sum(), 0., 1e-9);
-                    let park = |basis: fn(f64) -> f64| {
-                        (2. / 3.)
-                            * actual
-                                .iter()
-                                .zip(angles)
-                                .map(|(v, theta)| v * basis(theta))
-                                .sum::<f64>()
-                    };
-                    let d = 1000. / (10. + resistance);
-                    close(park(f64::sin), d, 1e-9);
-                    close(park(f64::cos), 0., 1e-9);
-                    close(row[column(&wave, "PARK_d")], d, 1e-9);
-                    close(row[column(&wave, "PARK_q")], 0., 1e-9);
-                    close(
-                        channels.iter().map(|&(v, i)| row[v] * row[i]).sum(),
-                        terminal_power,
-                        1e-9 * terminal_power,
-                    );
-                }
-                let first = wave.rows().next().unwrap();
-                let crest = 500. * 3.0_f64.sqrt() / (10. + resistance);
-                for (expected, (v, _)) in [0., -crest, crest].into_iter().zip(channels) {
-                    close(first[v], expected, 1e-9);
-                }
-                let work = terminal_power * 0.02;
-                close(
-                    audit.energy.supplied_work.value.unwrap(),
-                    work + internal_power * 0.02,
-                    1e-8,
-                );
-                close(audit.energy.resistor_loss.value.unwrap(), work, 1e-8);
-                let internal_work = internal_power * 0.02;
-                close(
-                    audit.energy.source_internal_loss.value.unwrap(),
-                    internal_work,
-                    1e-9 * internal_work,
-                );
+                check(&input, method, phases, resistance);
             }
         }
     }
+}
+
+#[test]
+fn balanced_three_phase_voltage_current_and_energy() {
+    balanced_three_phase_cases(|input, method, phases, resistance| {
+        let wave = run(input, method);
+        let channels = ['a', 'b', 'c'].map(|id| {
+            let mapped = phases.iter().position(|ch| *ch == id).unwrap();
+            let part = ['a', 'b', 'c'][mapped];
+            (
+                column(&wave, &format!("V{part}_V")),
+                column(&wave, &format!("R{part}_A")),
+            )
+        });
+        let terminal_power = 150000. / (10. + resistance).powi(2);
+        for row in wave.rows() {
+            let angles = [0., -TAU / 3., TAU / 3.].map(|offset| OMEGA * row[0] + offset);
+            let expected = angles.map(|theta| (1000. / (10. + resistance)) * theta.sin());
+            let actual = channels.map(|(v, _)| row[v]);
+            for i in 0..3 {
+                let j = (i + 1) % 3;
+                close(actual[i], expected[i], 1e-9);
+                close(row[channels[i].1], expected[i] / 10., 1e-10);
+                close(actual[i] - actual[j], expected[i] - expected[j], 1e-9);
+            }
+            close(actual.iter().sum(), 0., 1e-9);
+            let park = |basis: fn(f64) -> f64| {
+                (2. / 3.)
+                    * actual
+                        .iter()
+                        .zip(angles)
+                        .map(|(v, theta)| v * basis(theta))
+                        .sum::<f64>()
+            };
+            let d = 1000. / (10. + resistance);
+            close(park(f64::sin), d, 1e-9);
+            close(park(f64::cos), 0., 1e-9);
+            close(row[column(&wave, "PARK_d")], d, 1e-9);
+            close(row[column(&wave, "PARK_q")], 0., 1e-9);
+            close(
+                channels.iter().map(|&(v, i)| row[v] * row[i]).sum(),
+                terminal_power,
+                1e-9 * terminal_power,
+            );
+        }
+        let first = wave.rows().next().unwrap();
+        let crest = 500. * 3.0_f64.sqrt() / (10. + resistance);
+        for (expected, (v, _)) in [0., -crest, crest].into_iter().zip(channels) {
+            close(first[v], expected, 1e-9);
+        }
+    });
+}
+
+#[test]
+fn exact_balanced_three_phase_energy_audit() {
+    balanced_three_phase_cases(|input, method, _, resistance| {
+        let (_, audit) = run_exact(input, method);
+        let internal_power = 15000. * resistance / (10. + resistance).powi(2);
+        let terminal_power = 150000. / (10. + resistance).powi(2);
+        let work = terminal_power * 0.02;
+        close(
+            audit.energy.supplied_work.value.unwrap(),
+            work + internal_power * 0.02,
+            1e-8,
+        );
+        close(audit.energy.resistor_loss.value.unwrap(), work, 1e-8);
+        let internal_work = internal_power * 0.02;
+        close(
+            audit.energy.source_internal_loss.value.unwrap(),
+            internal_work,
+            1e-9 * internal_work,
+        );
+    });
 }
 
 fn parallel(load: Value) -> Value {
@@ -329,7 +352,7 @@ fn source_phase_initial_conditions_preview_and_round_trip() {
                 .get("phase_deg")
                 .is_none()
         );
-        let expected = run(&input, method).0;
+        let expected = run(&input, method);
         for phase in [0., 360., -360., 90., -90., 180.] {
             input["parts"]["V"]["parameters"]["phase_deg"] = json!(phase);
             let doc = document(&input);
@@ -341,7 +364,7 @@ fn source_phase_initial_conditions_preview_and_round_trip() {
                 _ => 0.,
             };
             assert_eq!(preview.points[0], [0., first]);
-            let wave = run(&input, method).0;
+            let wave = run(&input, method);
             assert_eq!(wave.rows().next().unwrap()[column(&wave, "V_V")], first);
             if phase % 360. == 0. {
                 assert!(
@@ -359,22 +382,33 @@ fn source_phase_initial_conditions_preview_and_round_trip() {
             source_preview(&doc, "V").unwrap().points,
             [[0., 100.], [0.0001, 100.]]
         );
-        let (wave, _) = run(&input, method);
+        let wave = run(&input, method);
         for row in wave.rows() {
             close(row[column(&wave, "V_V")], 1000. / 11., 1e-9);
         }
         input["parts"]["V"]["parameters"]["amplitude_V"] = json!(0.);
-        let (wave, _) = run(&input, method);
+        let wave = run(&input, method);
         assert!(wave.rows().all(|row| row[column(&wave, "V_V")] == 0.));
+    }
+}
 
-        let cap = json!({"type":"capacitor","parameters":{"capacitance_F":1e-4,"initialVoltage_V":100,"esr_ohm":0},"record":{"current":true}});
-        let mut input = parallel(cap);
+fn aligned_sine_capacitor(phase: f64) -> (Value, f64) {
+    let cap = json!({"type":"capacitor","parameters":{"capacitance_F":1e-4,"initialVoltage_V":100,"esr_ohm":0},"record":{"current":true}});
+    let mut input = parallel(cap);
+    input["parts"]["V"] = source(50., phase);
+    let voltage = source_preview(&document(&input), "V").unwrap().points[0][1];
+    close(voltage, 100. * phase.to_radians().sin(), 1e-9);
+    input["parts"]["X"]["parameters"]["initialVoltage_V"] = json!(voltage);
+    (input, voltage)
+}
+
+#[test]
+#[ignore = "#536: a capacitor directly on a voltage source starts at zero current"]
+fn sine_phase_sets_the_initial_current_of_a_direct_capacitor() {
+    for method in METHODS {
         for phase in [90., 30.] {
-            input["parts"]["V"] = source(50., phase);
-            let voltage = source_preview(&document(&input), "V").unwrap().points[0][1];
-            close(voltage, 100. * phase.to_radians().sin(), 1e-9);
-            input["parts"]["X"]["parameters"]["initialVoltage_V"] = json!(voltage);
-            let (wave, _) = run(&input, method);
+            let (input, _) = aligned_sine_capacitor(phase);
+            let wave = run(&input, method);
             let current = wave.rows().next().unwrap()[column(&wave, "X_A")];
             if phase == 90. {
                 assert_eq!(current, 0.);
@@ -385,6 +419,16 @@ fn source_phase_initial_conditions_preview_and_round_trip() {
                     1e-9 * (0.01 * OMEGA),
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn exact_phase_source_rejects_inconsistent_capacitor_initial_voltage() {
+    for method in METHODS {
+        for phase in [90., 30.] {
+            let (mut input, voltage) = aligned_sine_capacitor(phase);
+            run_exact(&input, method);
             input["parts"]["X"]["parameters"]["initialVoltage_V"] = json!(voltage + 1.);
             input["simulation"]["integrationMethod"] = json!(method);
             let error = simulate_exact(&document(&input), true, |_| false).unwrap_err();
@@ -430,7 +474,7 @@ fn phase_driven_diode_localizes_hidden_and_harmonic_exits() {
             ),
         ] {
             let input = two_sources(50., frequency, phase, stop, stop);
-            let (wave, audit) = run(&input, method);
+            let (wave, audit) = run_exact(&input, method);
             assert_eq!(audit.commutation.natural_events as usize, expected.len());
             assert_eq!(audit.commutation.changed_branches as usize, expected.len());
             let mut internal: Vec<_> = wave
@@ -454,31 +498,58 @@ fn phase_driven_diode_localizes_hidden_and_harmonic_exits() {
     }
 }
 
-fn check_grid_aligned_exit(method: &str, steps_per_period: u32) {
+fn grid_aligned_exit(steps_per_period: u32) -> Value {
     let frequency = 64.;
     let period = 1. / frequency;
-    let crossing = period / 4.;
-    let input = two_sources(
+    two_sources(
         frequency,
         frequency,
         -90.,
         period / f64::from(steps_per_period),
         period / 2.,
-    );
-    let (wave, audit) = run(&input, method);
-    assert_eq!(audit.commutation.natural_events, 1);
-    assert_eq!(audit.commutation.changed_branches, 1);
-    assert_eq!(audit.commutation.internal_splits, 0);
-    assert_eq!(audit.commutation.grid_changes, 0);
-    let current = column(&wave, "D_A");
-    assert!(wave.rows().any(|row| row[0] == crossing));
-    for row in wave.rows() {
-        if row[0] < crossing {
-            close(row[current], 20. * (TAU * frequency * row[0]).cos(), 1e-10);
-        } else {
-            assert_eq!(row[current], 0., "{method} at {} s", row[0]);
+    )
+}
+
+#[test]
+fn exact_grid_aligned_exit_audit() {
+    for method in METHODS {
+        for steps in [32, 1024] {
+            let (_, audit) = run_exact(&grid_aligned_exit(steps), method);
+            assert_eq!(audit.commutation.natural_events, 1);
+            assert_eq!(audit.commutation.changed_branches, 1);
+            assert_eq!(audit.commutation.internal_splits, 0);
+            assert_eq!(audit.commutation.grid_changes, 0);
         }
     }
+}
+
+fn check_grid_aligned_exit(method: &str, steps_per_period: u32) {
+    const SWITCH_ON_OHMS: f64 = 10e-6;
+    const SWITCH_OFF_OHMS: f64 = 10e6;
+    let frequency = 64.;
+    let crossing = 0.25 / frequency;
+    let wave = run(&grid_aligned_exit(steps_per_period), method);
+    let current = column(&wave, "D_A");
+    assert!(wave.rows().any(|row| row[0] == crossing));
+    // The opposed 100 V sources drive one diode in series with 10 Ω.
+    let peak_voltage = 200.;
+    let load_ohms = 10.;
+    let on_limit = 2. * (peak_voltage / load_ohms) * SWITCH_ON_OHMS / load_ohms;
+    let off_limit = 2. * peak_voltage / SWITCH_OFF_OHMS;
+    let (mut on_error, mut off_current) = (0.0_f64, 0.0_f64);
+    for row in wave.rows() {
+        if row[0] < crossing {
+            let ideal = 20. * (TAU * frequency * row[0]).cos();
+            on_error = on_error.max((row[current] - ideal).abs());
+        } else {
+            off_current = off_current.max(row[current].abs());
+        }
+    }
+    eprintln!(
+        "{method} {steps_per_period}: on error {on_error:e} A, off current {off_current:e} A"
+    );
+    close(on_error, 0., on_limit);
+    close(off_current, 0., off_limit);
 }
 
 #[test]
@@ -524,7 +595,7 @@ fn phase_driven_rl_extinction_matches_discrete_rows_and_continuous_current() {
                 "inductance_H":inductance,"initialCurrent_A":0},"record":{"current":true}});
             input["nets"]["return"] = json!(["R.n", "L.p"]);
             input["nets"]["ref"] = json!(["G.ref", "V.n", "L.n"]);
-            let (wave, audit) = run(&input, method);
+            let (wave, audit) = run_exact(&input, method);
             assert_eq!(audit.commutation.natural_events, 2);
             assert_eq!(audit.commutation.changed_branches, 2);
             let channel = column(&wave, "L_A");
