@@ -78,6 +78,15 @@ fn pfc_control_in_one_definition_runs_like_the_flat_circuit() {
 }
 
 #[test]
+fn clocked_control_in_one_definition_runs_like_the_flat_circuit() {
+    // The sampler's SOC and the PI's ISR follow the digital PWM inside the block.
+    assert_same_run(
+        "digital-pwm-regulator.litzsim",
+        "digital-pwm-regulator-flat.litzsim",
+    );
+}
+
+#[test]
 fn nested_definitions_with_different_gains_run_like_the_flat_circuit() {
     assert_same_run("nested.litzsim", "nested-flat.litzsim");
     let nested = document(&fixture("nested.litzsim"));
@@ -85,6 +94,16 @@ fn nested_definitions_with_different_gains_run_like_the_flat_circuit() {
     assert_eq!(instances["X1"]["variables"]["kb"], json!(4.0));
     assert_eq!(instances["X1/S1"]["variables"]["k"], json!(2.0));
     assert_eq!(instances["X1/S2"]["variables"]["k"], json!(4.0));
+    // The editor hints a block's untouched variables with their evaluated defaults.
+    let resolved = serde_json::to_value(nested.evaluated_parameters()).unwrap();
+    assert_eq!(
+        resolved["resolvedParameters"]["X1"],
+        json!({"ka": 2.0, "kb": 4.0})
+    );
+    // A definition body flattens its own blocks with the file's definitions.
+    let drive = nested.scoped("Drive").unwrap().flat_json().unwrap();
+    assert_eq!(drive["parts"]["S2/G1"]["parameters"]["gain"], json!(3.0));
+    assert_eq!(drive["nets"]["m"], json!(["S1/G1.out", "S2/G1.in"]));
 }
 
 #[test]
@@ -204,6 +223,7 @@ fn cyclic_definitions_are_rejected() {
         )
         .unwrap_err();
         assert_eq!(error.reason, Some("cycle"), "{scope} {definition}");
+        assert_eq!(error.path.as_deref(), Some("/subcircuits/Stage"));
     }
 }
 

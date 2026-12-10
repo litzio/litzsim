@@ -502,6 +502,16 @@ fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
             "create request in litzsim serve --help",
         ),
         (
+            &["--help"],
+            "Usage: litzsim [",
+            "take --in NAME to work inside definition NAME",
+        ),
+        (
+            &["apply", "--help"],
+            "Usage: litzsim apply",
+            "no operation creates a definition yet",
+        ),
+        (
             &["serve", "--help"],
             "Usage: litzsim serve",
             r#"{"op":"create","file":"circuit.litzsim"}"#,
@@ -1123,6 +1133,51 @@ fn completed_run_reports_solver_warning_and_step() {
     for field in ["warnings", "integrationStep"] {
         assert_eq!(entry[field], status[field], "{field}");
     }
+}
+
+#[test]
+fn a_definition_with_blocks_flattens_inside_its_scope() {
+    let folder = TestDirectory::new("subcircuit-flat");
+    let nested = include_str!("../../litzsim-core/tests/subcircuits/nested.litzsim");
+    std::fs::write(folder.0.join("nested.litzsim"), nested).unwrap();
+    let args = [
+        "inspect",
+        "nested.litzsim",
+        "--json",
+        "--in",
+        "Drive",
+        "--only",
+        "flat",
+    ];
+    let flat = folder.run(&args, true);
+    assert_eq!(flat["flat"]["parts"]["S2/G1"]["parameters"]["gain"], 3.0);
+    // The resident process answers the same query and keeps serving.
+    let mut child = folder
+        .command()
+        .arg("serve")
+        .current_dir(&folder.0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    for request in [
+        json!({"op": "ping"}),
+        json!({"op": "inspect", "file": "nested.litzsim", "in": "Drive", "only": "flat"}),
+        json!({"op": "ping"}),
+    ] {
+        writeln!(input, "{request}").unwrap();
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        let response: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(response["ok"], true, "{request}: {response}");
+        if request["op"] == "inspect" {
+            assert_eq!(response["flat"], flat["flat"]);
+        }
+    }
+    drop(input);
+    assert!(child.wait().unwrap().success());
 }
 
 #[test]

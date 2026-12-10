@@ -75,19 +75,26 @@ test("all core library numeric parameters have Korean UI labels or the ESR acron
   }
 });
 
-test("a subcircuit block lists every definition variable with its own value or the default", async () => {
-  const { parameterFields, valueParameters } = await import("./value-fields.js");
+test("a subcircuit block lists every definition variable and leaves defaults out of its values", async () => {
+  const { definitionDefaults, parameterFields, valueParameters } = await import("./value-fields.js");
   const { partLabel } = await import("./parts.js");
-  const document = { subcircuits: { Loop: { variables: { Kp: 0.1, Ki: "Kp*10" } } } };
-  const part = { type: "subcircuit", definition: "Loop", parameters: { Ki: 5 } };
+  const document = { subcircuits: { Loop: { variables: { Kp: 0.1, Ki: "Kp*10", Kd: 2 } } } };
+  const part = { type: "subcircuit", definition: "Loop", parameters: { Kd: 3 } };
   const shown = valueParameters(document, part);
-  assert.deepEqual(shown, { Kp: 0.1, Ki: 5 });
+  assert.deepEqual(shown, { Kp: undefined, Ki: undefined, Kd: 3 });
   const fields = parameterFields({ ...part, parameters: shown });
-  assert.deepEqual(fields.map(field => [field.name, field.value]), [["Kp", 0.1], ["Ki", 5]]);
+  assert.deepEqual(fields.map(field => [field.name, field.value]), [["Kp", undefined], ["Ki", undefined], ["Kd", 3]]);
+  // The default is evaluated inside the definition, so it is only a hint.
+  assert.deepEqual(definitionDefaults(document, part, { Kp: 0.1, Ki: 1, Kd: 3 }),
+    { Kp: "기본값 100m", Ki: "기본값 1 (Kp*10)" });
+  assert.deepEqual(definitionDefaults(document, part), { Kp: "기본값 100m", Ki: "기본값 Kp*10" });
+  // An untouched empty field reads back the same nothing and writes nothing.
+  assert.equal(fields[1].read(part.parameters), undefined);
   // Editing writes only the block's own value; the definition keeps its default.
   assert.deepEqual(fields[0].operations(0.2, part.parameters, "X1"),
     [{ op: "setParameter", id: "X1", key: "Kp", value: 0.2 }]);
   const resistor = { type: "resistor", parameters: { resistance_ohm: 1 } };
   assert.equal(valueParameters(document, resistor), resistor.parameters);
+  assert.deepEqual(definitionDefaults(document, resistor), {});
   assert.equal(partLabel("subcircuit"), "서브회로");
 });

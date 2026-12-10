@@ -68,7 +68,9 @@ Add alphaBetaToDq or dqToAlphaBeta with theta in radians. Set alignment to cos f
 Enable output recording to record each transform terminal as <id>_<pin>.
 Add phaseShiftPwm with frequency in Hz and phase in degrees [-180, 180]. Connect gateA through gateD to nmos gates.
 A not output drives an nmos g only when its input is a pwm, dutyPwm, comparator, digitalPwm or phaseShiftPwm gate output, or such a not.
-Subcircuits: add a block with {\"op\":\"add\",\"type\":\"subcircuit\",\"definition\":\"NAME\",\"grid\":[x,y]}.
+Subcircuits: no operation creates a definition yet. Write it under the file's subcircuits
+(see the circuit file format), then edit it with --in NAME.
+Add a block with {\"op\":\"add\",\"type\":\"subcircuit\",\"definition\":\"NAME\",\"grid\":[x,y]}.
 setParameter on a block takes a definition variable as key and a number or expression in the
 variables where the block is placed; null restores the definition's value.
 --in NAME applies the batch to definition NAME: its parts, nets and layout, and with setVariable
@@ -168,6 +170,10 @@ pub fn print(command: Option<&OsStr>) -> bool {
             println!("  {}", syntax(name, args));
         }
         println!("\nCreate a blank circuit file with the create request in litzsim serve --help.");
+        println!(
+            "\nSubcircuits: a file's subcircuits hold definitions, and a subcircuit part is a block of one.\n\
+             inspect, layout and apply take --in NAME to work inside definition NAME."
+        );
         println!("\nUse litzsim COMMAND --help for command details.");
     }
     true

@@ -146,12 +146,18 @@ fn definition_path(name: &str) -> String {
 /// Locate an error found inside a definition body in the file.
 pub(super) fn in_definition(mut error: Error, name: &str) -> Error {
     let prefix = definition_path(name);
+    // A body has no definitions of its own, so a path under `/subcircuits`
+    // already names a place in the file (such as a cycle's definition).
+    let relative = |path: &str| !path.starts_with("/subcircuits/");
     error.path = Some(match error.path.take() {
-        Some(path) => format!("{prefix}{path}"),
+        Some(path) if relative(&path) => format!("{prefix}{path}"),
+        Some(path) => path,
         None => prefix.clone(),
     });
     for path in error.related_paths.iter_mut().chain(error.uses.iter_mut()) {
-        path.insert_str(0, &prefix);
+        if relative(path) {
+            path.insert_str(0, &prefix);
+        }
     }
     error
 }
@@ -487,7 +493,7 @@ fn cycle_error(chain: Vec<String>) -> Error {
 
 /// The values of a definition's variables for one block: the block's
 /// parameters replace the defaults, and the definition's formulas use them.
-fn instance_variables(
+pub(super) fn instance_variables(
     definition: &Subcircuit,
     overrides: &BTreeMap<String, Value>,
 ) -> BTreeMap<String, Value> {
@@ -522,7 +528,11 @@ impl Document {
             return Ok(Cow::Borrowed(self));
         }
         let mut circuit = numeric.0.clone();
-        let definitions = Arc::new(std::mem::take(&mut circuit.subcircuits));
+        // A definition body (`--in`) reads the file's definitions from its scope.
+        let definitions = match circuit.scope.take() {
+            Some(scope) => scope.definitions.clone(),
+            None => Arc::new(std::mem::take(&mut circuit.subcircuits)),
+        };
         expand(&mut circuit, &definitions, "")?;
         circuit.layout.clear();
         circuit.bends = None;

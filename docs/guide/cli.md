@@ -61,7 +61,7 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
 
 [서브회로 파일 규격](file-format.md#서브회로)을 참고합니다. `inspect`의 `subcircuits`는 정의마다 단자(`ports`: 이름, 종류, 변), 변수(원본과 기본값), 그 정의를 쓰는 블록의 경로 ID(`usedBy`), 출처를 반환합니다. `instances`는 블록마다 경로 ID(`X1`, `X1/S1`), 정의 이름, 계산한 변수 값을 반환합니다. 해석기가 실행하는 펼친 회로는 `--only flat`으로만 받으며 `parts`와 `nets`를 담습니다.
 
-`inspect`, `layout`, `apply`에 `--in NAME`을 붙이면 정의 `NAME` 안을 하나의 회로처럼 다룹니다. 예를 들어 `litzsim inspect system.litzsim --json --in Stage --only signalFlow`는 정의 안의 신호 흐름을, `litzsim apply system.litzsim --expect REV --ops ops.json --in Stage`는 정의 안의 소자·배선·변수에 기존 연산을 적용합니다. `revision`과 `--expect`는 파일 전체의 값을 씁니다. `setSimulation`은 정의 안에서 거절합니다. 단자 소자의 이름을 바꾸면 그 정의를 쓰는 모든 블록의 단자 연결이 함께 바뀝니다. 블록에 연결된 단자를 지우면 `reason: "inUse"`와 그 블록 위치(`uses`)를 담은 오류로 거절합니다.
+`inspect`, `layout`, `apply`에 `--in NAME`을 붙이면 정의 `NAME` 안을 하나의 회로처럼 다룹니다. 예를 들어 `litzsim inspect system.litzsim --json --in Stage --only signalFlow`는 정의 안의 신호 흐름을, `litzsim apply system.litzsim --expect REV --ops ops.json --in Stage`는 정의 안의 소자·배선·변수에 기존 연산을 적용합니다. `revision`과 `--expect`는 파일 전체의 값을 씁니다. `setSimulation`은 정의 안에서 거절합니다. 정의를 만드는 연산은 아직 없으므로 파일의 `subcircuits`에 정의를 직접 써서 만든 뒤 `--in`으로 편집합니다. 블록의 `resolvedParameters`에는 블록이 덮어쓴 값과 정의 기본값을 합친 모든 정의 변수의 계산값이 들어갑니다. 단자 소자의 이름을 바꾸면 그 정의를 쓰는 모든 블록의 단자 연결이 함께 바뀝니다. 블록에 연결된 단자를 지우면 `reason: "inUse"`와 그 블록 위치(`uses`)를 담은 오류로 거절합니다.
 
 블록은 `{"op":"add","type":"subcircuit","definition":"Stage","grid":[x,y]}`로 추가하며 ID 접두어는 `X`입니다. 블록 값은 `setParameter`의 `key`에 정의 변수 이름을 넣어 바꾸고, `value: null`이면 정의 기본값으로 돌아갑니다. 정의에 없는 변수 이름은 거절합니다.
 

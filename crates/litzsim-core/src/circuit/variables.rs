@@ -1,6 +1,7 @@
 use super::expression::{self, Expression, Problem};
 use super::math_block;
 use super::part_catalog::parameter_unit;
+use super::subcircuit::{in_definition, instance_variables};
 use super::{
     Circuit, Document, Error, Part, SUBCIRCUIT_KIND, TRANSFER_FUNCTION_KIND, TransferFunction,
     part_definition,
@@ -169,7 +170,8 @@ fn has_formulas(kind: &str, parameters: &BTreeMap<String, Value>) -> bool {
     if kind == math_block::KIND {
         true
     } else if kind == SUBCIRCUIT_KIND {
-        parameters.values().any(Value::is_string)
+        // The numeric block lists every definition variable's value.
+        true
     } else if kind == TRANSFER_FUNCTION_KIND {
         parameters.contains_key(EXPRESSION)
             || COEFFICIENT_KEYS.iter().any(|key| {
@@ -264,6 +266,25 @@ impl Circuit {
                             })?
                             .into();
                     }
+                }
+                // Like the defaults of other parts, the numeric block holds
+                // every definition variable, computed with the block's values.
+                // An unknown definition is reported by validation.
+                if let Some((name, definition)) = part
+                    .definition
+                    .as_deref()
+                    .and_then(|name| Some((name, self.definitions().get(name)?)))
+                {
+                    let sources = instance_variables(definition, &part.parameters);
+                    let filled = variable_values(&sources).map_err(|error| {
+                        let mut error = in_definition(error, name);
+                        error.target_id = Some(id.clone());
+                        error
+                    })?;
+                    part.parameters = filled
+                        .into_iter()
+                        .map(|(key, value)| (key.to_owned(), value.into()))
+                        .collect();
                 }
             } else if let Some(definition) = part_definition(&part.kind) {
                 for &(key, _) in definition.defaults {
