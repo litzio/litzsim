@@ -450,14 +450,54 @@ fn ports_are_the_block_terminals() {
 
 #[test]
 fn pass_through_reports_the_open_block_input() {
-    let mut source = labelled();
-    let amp = &mut source["subcircuits"]["Amp"];
-    amp["parts"].as_object_mut().unwrap().remove("G");
-    amp["layout"].as_object_mut().unwrap().remove("G");
-    amp["nets"] = json!({"pass":["in.p","out.p"]});
-    source["nets"]["one"] = json!(["One.out"]);
-    let error = document(&source).flatten().unwrap_err();
+    let mut source = json!({
+        "version":17,
+        "subcircuits":{"Pass":{
+            "parts":{
+                "in":{"type":"inputPort","parameters":{"side":"left"}},
+                "out":{"type":"outputPort","parameters":{"side":"right"}}
+            },
+            "nets":{"pass":["in.p","out.p"]},"layout":{}
+        }},
+        "parts":{
+            "X1":{"type":"subcircuit","definition":"Pass","parameters":{}},
+            "Tag":{"type":"label","parameters":{"text":"outer"}},
+            "S":{"type":"constant","parameters":{"value":2},"record":{"output":true}}
+        },
+        "nets":{"wire":["X1.out","Tag.p"]},"layout":{},
+        "simulation":{"timeStep_s":0.001,"stopTime_s":0.002}
+    });
+    let wave = run(&document(&source));
+    assert_eq!(wave.channels()[1].name, "S_out");
+    assert_eq!(wave.rows().last().unwrap(), [0.002, 2.0]);
+
+    source["parts"]["G"] = json!({"type":"gain","parameters":{"gain":1}});
+    source["nets"]["wire"] = json!(["X1.out", "G.in"]);
+    let error = solver::simulate(&document(&source), || false).unwrap_err();
     assert_eq!(error.target_id.as_deref(), Some("X1.in"));
+
+    // The input and the consumer are on separate drawn nets on both sheets.
+    let pass = &mut source["subcircuits"]["Pass"];
+    pass["parts"]["A"] = json!({"type":"label","parameters":{"text":"inner"}});
+    pass["parts"]["B"] = pass["parts"]["A"].clone();
+    pass["nets"] = json!({"left":["in.p","A.p"],"right":["B.p","out.p"]});
+    source["parts"]["Twin"] = source["parts"]["Tag"].clone();
+    source["nets"] = json!({"wire":["X1.out","Tag.p"],"consumer":["Twin.p","G.in"]});
+    let error = solver::simulate(&document(&source), || false).unwrap_err();
+    assert_eq!(error.target_id.as_deref(), Some("X1.in"));
+
+    // Keep the originating port when the floating signal crosses another
+    // definition's output before reaching the paired labels.
+    source["subcircuits"]["Relay"] = json!({
+        "parts":{
+            "Inner":{"type":"subcircuit","definition":"Pass","parameters":{}},
+            "out":{"type":"outputPort","parameters":{"side":"right"}}
+        },
+        "nets":{"relay":["Inner.out","out.p"]},"layout":{}
+    });
+    source["parts"]["X1"]["definition"] = json!("Relay");
+    let error = solver::simulate(&document(&source), || false).unwrap_err();
+    assert_eq!(error.target_id.as_deref(), Some("X1/Inner.in"));
 }
 
 #[test]

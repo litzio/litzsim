@@ -1153,6 +1153,74 @@ fn completed_run_reports_solver_warning_and_step() {
 }
 
 #[test]
+fn folding_a_signal_driver_saves_and_reports_inherited_clocks() {
+    let folder = TestDirectory::new("fold-clock-driver");
+    let fold = |file: &str, source: &Value, name: &str, ids: &[&str]| {
+        std::fs::write(folder.0.join(file), source.to_string()).unwrap();
+        let inspected = folder.run(&["inspect", file, "--json", "--only", "revision"], true);
+        let ops = json!([{"op":"createSubcircuit","ids":ids,"name":name}]);
+        std::fs::write(folder.0.join("ops.json"), ops.to_string()).unwrap();
+        let edited = folder.run(
+            &[
+                "apply",
+                file,
+                "--expect",
+                inspected["revision"].as_str().unwrap(),
+                "--ops",
+                "ops.json",
+                "--only",
+                "receipt,layout",
+            ],
+            true,
+        );
+        assert_eq!(edited["receipt"]["created"], json!(["X1"]));
+        let drawing = folder.run(&["layout", file, "--json"], true);
+        assert_eq!(
+            edited["layout"]["inheritedClocks"],
+            drawing["inheritedClocks"]
+        );
+        drawing
+    };
+
+    let minimal = json!({
+        "version":17,
+        "parts":{
+            "Ref":{"type":"constant","parameters":{"value":2}},
+            "PI":{"type":"pi","parameters":{"kp":1,"ki":1,"min":-10,"max":10,"initialIntegral":0}}
+        },
+        "nets":{"ref":["Ref.out","PI.in"]},
+        "layout":{},
+        "simulation":{"timeStep_s":0.001,"stopTime_s":0.002}
+    });
+    let drawing = fold("minimal.litzsim", &minimal, "Source", &["Ref"]);
+    assert_eq!(drawing["inheritedClocks"]["PI"]["state"], "continuous");
+    folder.run(&["run", "minimal.litzsim", "minimal.litzwave"], true);
+
+    let mut buck: Value =
+        serde_json::from_str(include_str!("../../../examples/buck-dual-loop.litzsim")).unwrap();
+    let gates = buck["nets"]
+        .as_object_mut()
+        .unwrap()
+        .remove("gate")
+        .unwrap();
+    buck["nets"]["PWM"] = gates;
+    let drawing = fold(
+        "buck.litzsim",
+        &buck,
+        "Pwm",
+        &["PWM", "ZOH_V", "ZOH_I", "REF", "PI_I", "LOAD"],
+    );
+    assert_eq!(
+        drawing["inheritedClocks"]["PI_V"]["clock"],
+        json!({
+            "mode":"pwm", "pwm":"X1/PWM_inner", "position":0.0
+        })
+    );
+    assert_eq!(drawing["inheritedClocks"].as_object().unwrap().len(), 1);
+    folder.run(&["run", "buck.litzsim", "buck.litzwave"], true);
+}
+
+#[test]
 fn a_definition_with_blocks_flattens_inside_its_scope() {
     let folder = TestDirectory::new("subcircuit-flat");
     let nested = include_str!("../../litzsim-core/tests/subcircuits/nested.litzsim");

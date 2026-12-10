@@ -549,6 +549,15 @@ impl Document {
     /// joined through a port keeps the outer net ID. A circuit without blocks
     /// is its numeric circuit unchanged.
     pub fn flatten(&self) -> Result<Cow<'_, Self>, Error> {
+        self.flatten_with_open_ports(false)
+    }
+
+    /// Clock hints use the same graph as simulation, even while wiring is incomplete.
+    pub(crate) fn flatten_for_layout(&self) -> Result<Cow<'_, Self>, Error> {
+        self.flatten_with_open_ports(true)
+    }
+
+    fn flatten_with_open_ports(&self, allow_open_ports: bool) -> Result<Cow<'_, Self>, Error> {
         let numeric = self.numeric();
         if !numeric
             .0
@@ -564,7 +573,10 @@ impl Document {
             Some(scope) => scope.definitions.clone(),
             None => Arc::new(std::mem::take(&mut circuit.subcircuits)),
         };
-        expand(&mut circuit, &definitions, "")?;
+        let open_inputs = expand(&mut circuit, &definitions, "", allow_open_ports)?;
+        if !open_inputs.is_empty() {
+            check_open_signal_inputs(&circuit, open_inputs)?;
+        }
         circuit.layout.clear();
         circuit.bends = None;
         Ok(Cow::Owned(Self(circuit, None)))
@@ -749,13 +761,18 @@ pub struct InstanceInfo<'a> {
     pub error: Option<Error>,
 }
 
+/// A drawn net and the full path of one open signal port it includes.
+type OpenSignalInputs = BTreeMap<String, String>;
+
 /// Replace every block of `circuit` by its definition's body. `outer` is the
 /// path of the circuit's own block, empty at the top level.
 fn expand(
     circuit: &mut Circuit,
     definitions: &Arc<BTreeMap<String, Subcircuit>>,
     outer: &str,
-) -> Result<(), Error> {
+    allow_open_ports: bool,
+) -> Result<OpenSignalInputs, Error> {
+    let mut open_inputs = BTreeMap::new();
     let instances: Vec<_> = circuit
         .parts
         .iter()
@@ -789,15 +806,64 @@ fn expand(
             Ok(numeric)
         })();
         let mut body = resolved.map_err(|error| in_instance(in_definition(error, name), &path))?;
-        expand(&mut body, definitions, &format!("{path}/"))?;
-        inline(circuit, &id, &path, body)?;
+        let body_inputs = expand(
+            &mut body,
+            definitions,
+            &format!("{path}/"),
+            allow_open_ports,
+        )?;
+        inline(
+            circuit,
+            &id,
+            &path,
+            body,
+            &mut open_inputs,
+            body_inputs,
+            allow_open_ports,
+        )?;
+    }
+    Ok(open_inputs)
+}
+
+/// A floating port matters only if the final net feeds a consumer. Resolve
+/// labels after every block has been inlined, when no proxy port can be
+/// mistaken for a consumer or an alternate driver.
+fn check_open_signal_inputs(circuit: &Circuit, open_inputs: OpenSignalInputs) -> Result<(), Error> {
+    let connections = circuit.connections();
+    for (net, port) in open_inputs {
+        let Some(net) = connections.resolved_net(&net) else {
+            continue;
+        };
+        let mut consumer = false;
+        let mut driver = false;
+        for terminal in &net.terminals {
+            match circuit.require_pin(terminal)? {
+                PinKind::SignalInput | PinKind::VoltageProbe => consumer = true,
+                PinKind::SignalOutput => driver = true,
+                _ => {}
+            }
+        }
+        if consumer && !driver {
+            return Err(Error::invalid(
+                &port,
+                format!("Unconnected signal input {port}: expected a signal output"),
+            ));
+        }
     }
     Ok(())
 }
 
 /// Put an expanded body in place of block `id`, joining its port nets to the
 /// block's nets.
-fn inline(circuit: &mut Circuit, id: &str, path: &str, body: Circuit) -> Result<(), Error> {
+fn inline(
+    circuit: &mut Circuit,
+    id: &str,
+    path: &str,
+    body: Circuit,
+    open_inputs: &mut OpenSignalInputs,
+    mut body_inputs: OpenSignalInputs,
+    allow_open_ports: bool,
+) -> Result<(), Error> {
     let prefix = format!("{id}/");
     let block = format!("{id}.");
     let mut outer = BTreeMap::new();
@@ -810,54 +876,20 @@ fn inline(circuit: &mut Circuit, id: &str, path: &str, body: Circuit) -> Result<
             None => true,
         });
     }
-    let ports: BTreeSet<String> = body
+    let ports: BTreeMap<_, _> = body
         .parts
         .iter()
         .filter(|(_, part)| is_port(&part.kind))
-        .map(|(id, _)| id.clone())
+        .map(|(id, part)| (id.clone(), part.kind == "inputPort"))
         .collect();
-    let port_of = |terminal: &str| {
-        terminal
-            .split_once('.')
-            .map(|(part, _)| part.to_owned())
-            .filter(|part| ports.contains(part))
-    };
-    let mut unconnected = Vec::new();
-    for (port, part) in body.parts.iter().filter(|(_, part)| is_port(&part.kind)) {
-        if outer.contains_key(port.as_str()) {
-            continue;
-        }
-        match part.kind.as_str() {
-            "port" => unconnected.push(format!("{path}.{port}")),
-            "inputPort" => {
-                let terminal = format!("{port}.p");
-                let driven = body.nets.values().find(|pins| pins.contains(&terminal));
-                let feeds_part = driven.is_some_and(|pins| {
-                    pins.iter().any(|pin| {
-                        matches!(body.require_pin(pin), Ok(PinKind::SignalInput))
-                            && port_of(pin).is_none()
-                    })
-                });
-                // A pass-through can feed a consumer even when its body has
-                // no signal input part. Diagnose the missing input of the block.
-                let feeds_outer = driven.is_some_and(|pins| {
-                    pins.iter().filter_map(|pin| port_of(pin)).any(|port| {
-                        body.parts[&port].kind == "outputPort"
-                            && outer
-                                .get(&port)
-                                .is_some_and(|net| !circuit.nets[net].is_empty())
-                    })
-                });
-                if feeds_part || feeds_outer {
-                    return Err(Error::invalid(
-                        &format!("{path}.{port}"),
-                        format!("Unconnected signal input {path}.{port}: expected a signal output"),
-                    ));
-                }
-            }
-            _ => {}
-        }
-    }
+    let unconnected: Vec<_> = body
+        .parts
+        .iter()
+        .filter(|(port, part)| {
+            !allow_open_ports && part.kind == "port" && !outer.contains_key(*port)
+        })
+        .map(|(port, _)| format!("{path}.{port}"))
+        .collect();
     if let Some(first) = unconnected.first() {
         return Err(Error::invalid(
             first,
@@ -894,24 +926,31 @@ fn inline(circuit: &mut Circuit, id: &str, path: &str, body: Circuit) -> Result<
         net
     };
     for (net, pins) in body.nets {
+        let mut open = body_inputs.remove(&net);
         let mut targets = BTreeSet::new();
         let mut terminals = Vec::new();
         for pin in &pins {
-            match port_of(pin) {
-                Some(port) => {
-                    if let Some(outer_net) = outer.get(&port) {
+            let (part, _) = pin.split_once('.').expect("validated terminal");
+            match ports.get(part) {
+                Some(&input) => {
+                    if let Some(outer_net) = outer.get(part) {
                         targets.insert(resolve(&merged, outer_net.clone()));
+                    } else if !allow_open_ports && input {
+                        open.get_or_insert_with(|| format!("{path}.{part}"));
                     }
                 }
                 None => terminals.push(format!("{prefix}{pin}")),
             }
         }
-        let Some(target) = targets.pop_first() else {
-            if !terminals.is_empty() {
-                circuit.nets.insert(format!("{prefix}{net}"), terminals);
-            }
+        if targets.is_empty() && terminals.is_empty() {
             continue;
-        };
+        }
+        let target = targets
+            .pop_first()
+            .unwrap_or_else(|| format!("{prefix}{net}"));
+        if let Some(port) = open {
+            open_inputs.entry(target.clone()).or_insert(port);
+        }
         for other in targets {
             let moved = circuit.nets.remove(&other).unwrap_or_default();
             circuit
@@ -919,6 +958,9 @@ fn inline(circuit: &mut Circuit, id: &str, path: &str, body: Circuit) -> Result<
                 .entry(target.clone())
                 .or_default()
                 .extend(moved);
+            if let Some(port) = open_inputs.remove(&other) {
+                open_inputs.entry(target.clone()).or_insert(port);
+            }
             merged.insert(other, target.clone());
         }
         circuit.nets.entry(target).or_default().extend(terminals);

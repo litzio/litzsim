@@ -50,6 +50,10 @@ impl<'a> Connections<'a> {
         self.pin_nets.get(terminal).copied()
     }
 
+    pub(super) fn resolved_net(&self, drawn: &str) -> Option<&Net<'a>> {
+        Some(&self.nets[self.drawn_to_resolved.get(drawn)?])
+    }
+
     pub(crate) fn signal_nets(&self) -> impl Iterator<Item = &'a str> + '_ {
         self.drawn_to_resolved
             .iter()
