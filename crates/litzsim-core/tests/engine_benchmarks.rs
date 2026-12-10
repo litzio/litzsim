@@ -1199,6 +1199,12 @@ fn trapezoidal_rc_restarts_without_an_edge_oscillation() {
             row[v] - (1.0 - current),
             row[i] - current
         );
+        // The backward Euler restart decays within the window: by the
+        // tenth sample the step response holds the original 1 mV, 1 mA.
+        if index == 9 {
+            close(row[v], 1.0 - current, 0.001);
+            close(row[i], current, 0.001);
+        }
         reverse_v = reverse_v.max(previous_v - row[v]);
         reverse_i = reverse_i.max(row[i] - previous_i);
         (previous_v, previous_i) = (row[v], row[i]);
@@ -2232,6 +2238,8 @@ fn series_diodes_share_one_localized_extinction() {
         let opening = found[0].min(finite_diode_extinctions(&wave, &id("E"))[0]);
         // The added junction's finite resistance moves the extinction of
         // the series path, together with the discretization: one step.
+        // Different circuits shift each transition differently, so their
+        // times agree within one step h, not the 2 h 1e-3 root bracket.
         println!(
             "{names:?}: series opening shift={:e}s",
             opening - expected[0]
@@ -2494,6 +2502,58 @@ fn assert_trapezoidal_voltage_observables(mut input: Value, voltage: &str) {
 // diagonal pair turns off together. Every extinction is localized.
 #[test]
 fn capacitor_input_bridge_localizes_each_diagonal_extinction() {
+    let bridge = capacitor_bridge();
+    let step = bridge["simulation"]["timeStep_s"].as_f64().unwrap();
+    let mut reference: Option<Vec<f64>> = None;
+    for names in [
+        &[][..],
+        &[("D1", "Zd1"), ("D4", "A4")],
+        &[("CB", "Zc"), ("D2", "Aa2")],
+    ] {
+        let wave = default_wave(BackwardEuler, &renamed(&bridge, names));
+        let id = |old: &str| {
+            names
+                .iter()
+                .find(|(from, _)| *from == old)
+                .map_or(old.to_owned(), |(_, new)| (*new).to_owned())
+        };
+        // D1 and D4 carry the positive half cycles, D2 (and D3) the negative.
+        let first = finite_diode_extinctions(&wave, &id("D1"));
+        let second = finite_diode_extinctions(&wave, &id("D4"));
+        let negative = finite_diode_extinctions(&wave, &id("D2"));
+        assert_eq!(
+            (first.len(), second.len(), negative.len()),
+            (2, 2, 2),
+            "{names:?}"
+        );
+        // Each junction's finite resistance moves its own extinction, so
+        // the two diodes of a diagonal turn off within one step h.
+        for (a, b) in first.iter().zip(&second) {
+            println!("{names:?}: diagonal spread={:e}s", (a - b).abs());
+            close(*a, *b, step);
+        }
+        // Which diode of a diagonal blocks first follows the unknown order,
+        // so the renamed runs compare each diagonal's earlier and later
+        // extinction within the 2 h 1e-3 root bracket.
+        let times: Vec<_> = first
+            .iter()
+            .zip(&second)
+            .flat_map(|(a, b)| [a.min(*b), a.max(*b)])
+            .chain(negative)
+            .collect();
+        if let Some(expected) = &reference {
+            for (a, b) in times.iter().zip(expected) {
+                println!("{names:?}: rename shift={:e}s", a - b);
+                close(*a, *b, 2.0 * step * 1e-3);
+            }
+        } else {
+            reference = Some(times);
+        }
+    }
+}
+
+#[test]
+fn capacitor_input_bridge_diagonal_extinction_audit() {
     let bridge = capacitor_bridge();
     let mut reference = None;
     for names in [
@@ -4028,6 +4088,7 @@ fn voltage_clamp_keeps_rail_charge_and_releases_into_the_rc_load() {
         }
     }
     println!("clamp onsets={onsets}, clamped limit={clamped_limit:e} A");
+    assert_eq!(onsets, 10);
     for sides in rows.windows(2).filter(|s| s[0][0] == s[1][0]) {
         close(sides[0][u], sides[1][u], 1e-14);
     }
