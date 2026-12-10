@@ -1095,6 +1095,51 @@ fn inrush_warning_is_shared_by_run_and_status() {
 }
 
 #[test]
+fn completed_run_reports_solver_warning_and_step() {
+    let folder = TestDirectory::new("solver-warning");
+    let file = "current-source.litzsim";
+    let circuit = json!({
+        "version": 16,
+        "simulation": {"timeStep_s": 0.0001, "stopTime_s": 0.001},
+        "parts": {
+            "PWM1": {"type": "pwm", "parameters": {"frequency_Hz": 2000, "duty": 0.7}},
+            "I1": {"type": "signalCurrent", "parameters": {"gain": 0.4}},
+            "A1": {"type": "ammeter", "parameters": {}},
+            "L1": {"type": "inductor", "parameters": {"inductance_H": 0.001, "initialCurrent_A": 0},
+                "record": {"voltage": true, "current": true}},
+            "GND": {"type": "ground", "parameters": {}}
+        },
+        "nets": {
+            "command": ["PWM1.out", "I1.in"],
+            "output": ["I1.n", "A1.p"],
+            "meter": ["A1.n", "L1.p"],
+            "ref": ["I1.p", "L1.n", "GND.ref"]
+        },
+        "layout": {}
+    });
+    std::fs::write(folder.0.join(file), circuit.to_string()).unwrap();
+
+    let foreground = folder.run(&["run", file, "current-source.litzwave"], true);
+    let started = folder.run(&["start", file], true);
+    let status = terminal(
+        &folder,
+        started["runDirectory"].as_str().unwrap(),
+        "completed",
+    );
+    assert_eq!(foreground["warnings"].as_array().unwrap().len(), 1);
+    assert_eq!(foreground["warnings"][0]["code"], "sourceStorageConflict");
+    assert_eq!(status["warnings"], foreground["warnings"]);
+    assert_eq!(foreground["integrationStep"]["applied_s"], 0.0001);
+    assert_eq!(status["integrationStep"], foreground["integrationStep"]);
+    let listed = folder.run(&["runs", file], true);
+    let entry = &listed["runs"][0];
+    assert_eq!(entry["runId"], status["runId"]);
+    for field in ["warnings", "integrationStep"] {
+        assert_eq!(entry[field], status[field], "{field}");
+    }
+}
+
+#[test]
 fn replacing_unedited_examples_preserves_raw_bytes() {
     use litzsim_core::circuit::{SaveMode, open, save};
     use std::fs;
@@ -2244,6 +2289,9 @@ fn optional_audit_is_published_with_the_completed_waveform() {
         assert!(started.get("audit").is_none());
         let run = started["runDirectory"].as_str().unwrap();
         let status = terminal(&folder, run, "completed");
+        for field in ["warnings", "integrationStep"] {
+            assert_eq!(status[field], off[field], "{field}");
+        }
         if cfg!(windows) {
             assert!(status["solverThreadCycles"].as_u64().is_some_and(|n| n > 0));
         } else {
