@@ -167,7 +167,7 @@ def summarize(psim, work, name):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("work", type=Path, help="temporary folder printed by cllc_reference.py")
+    parser.add_argument("work", type=Path, help="directory kept by cllc_reference.py --work-dir")
     parser.add_argument("--install", type=Path, default=INSTALL)
     args = parser.parse_args()
     psim = load_api(args.install)

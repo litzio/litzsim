@@ -85,7 +85,8 @@ PSIM `EDF_Gif`는 주파수 증분(Hz)에서 전류 증분(A)으로 가는 8차 
 $env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-gnu'
 cargo build --release -p litzsim
 $cli = 'target/release/litzsim.exe'
-python -B tools/verify/psim/cllc_edf.py $psimReference $cli --fixtures tools/verify/psim
+$comparisonWork = Join-Path $env:TEMP 'cllc-edf-results'
+python -B tools/verify/psim/cllc_edf.py $psimReference $cli --fixtures tools/verify/psim --work-dir $comparisonWork
 python -B tools/verify/psim/cllc_edf.py $psimReference $cli --fine-step $comparisonWork
 python -B tools/verify/psim/plot_cllc_edf.py $comparisonWork
 python -B tools/verify/psim/build_cllc_edf_nonlinear.py $psimReference $cli $comparisonWork --delta 100
@@ -94,6 +95,6 @@ python -B tools/verify/psim/build_cllc_edf_nonlinear.py $psimReference $cli $com
 & $cli run (Join-Path $comparisonWork 'cllc-edf-nonlinear-large.litzsim') (Join-Path $comparisonWork 'nonlinear-large.litzwave')
 ```
 
-`$psimReference`는 소유자 PSIM 참조 폴더다. `$comparisonWork`는 첫 Python 실행이 출력한 임시 폴더다. PSIM 설치 위치는 `--install`로 지정할 수 있다. 분석에는 NumPy·SciPy·Matplotlib이 필요하다. 마지막 두 명령은 위의 대수 루프 오류를 재현한다. [실행·회로 재작성 스크립트](../../tools/verify/psim/cllc_edf.py) · [파형 분석](../../tools/verify/psim/plot_cllc_edf.py) · [비선형 회로 생성기](../../tools/verify/psim/build_cllc_edf_nonlinear.py) · [스위칭·선형 EDF 회로](../../tools/verify/psim/cllc-edf.litzsim) · [비선형 EDF 회로](../../tools/verify/psim/cllc-edf-nonlinear-small.litzsim)
+`$psimReference`는 소유자 PSIM 참조 폴더다. `--work-dir`에 참조 폴더와 저장소 밖의 새 경로를 지정하면 후속 분석용 파일이 남는다. 기본 실행의 작업 폴더는 정상·예외 종료 시 자동으로 지운다. PSIM 설치 위치는 `--install`로 지정할 수 있다. 분석에는 NumPy·SciPy·Matplotlib이 필요하다. 마지막 두 명령은 위의 대수 루프 오류를 재현한다. [실행·회로 재작성 스크립트](../../tools/verify/psim/cllc_edf.py) · [파형 분석](../../tools/verify/psim/plot_cllc_edf.py) · [비선형 회로 생성기](../../tools/verify/psim/build_cllc_edf_nonlinear.py) · [스위칭·선형 EDF 회로](../../tools/verify/psim/cllc-edf.litzsim) · [비선형 EDF 회로](../../tools/verify/psim/cllc-edf-nonlinear-small.litzsim)
 
 400 V 한 동작점과 +100 Hz에서 대조했다. 큰 스텝의 대신호 정확도, 다른 전압·부하·데드타임, 전환 순간 전압의 물리적 타당성, 실제 Litzio 화면에서의 조작은 미검증 범위다.

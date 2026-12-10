@@ -9,7 +9,7 @@ import tempfile
 
 from boost_427 import INSTALL, load_api
 from build_cllc_reference import Circuit, plant
-from cllc_reference import HERE, WindowsBench, inspect_reference, run_psim, timed
+from cllc_reference import HERE, WindowsBench, comparison_work, inspect_reference, run_psim, timed
 
 
 SCHEMATIC = Path("Battery/EDF/CLLC_EDF.psimsch")
@@ -121,8 +121,11 @@ def main():
     parser.add_argument("--install", type=Path, default=INSTALL)
     parser.add_argument("--cpu", type=int, default=9)
     parser.add_argument("--fixtures", type=Path, help="copy regenerated fixture to this directory")
-    parser.add_argument("--fine-step", type=Path, metavar="WORK",
-                        help="run only the 2.5 ns LitzSim diagnostic using a completed run directory")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--work-dir", type=Path,
+                      help="keep results in a new directory outside both inputs")
+    mode.add_argument("--fine-step", type=Path, metavar="WORK",
+                      help="run only the 2.5 ns LitzSim diagnostic using a completed run directory")
     args = parser.parse_args()
     reference, cli = args.reference.resolve(strict=True), args.cli.resolve(strict=True)
     install = args.install.resolve(strict=True)
@@ -138,40 +141,40 @@ def main():
         timings = json.loads((work / "timings.json").read_text(encoding="utf-8"))
         fine_step(cli, work, np.array(timings["sections"]), timings["dcGain"])
         return
-    work = external_work(reference)
-    psim = load_api(install)
-    inventory = inspect_reference(psim, reference, SCHEMATIC, work)
-    if any(inventory["inputSha256"].get(name) != value for name, value in HASHES.items()):
-        raise ValueError("EDF schematic or parameters differ from the fixture source")
-    sos, gain, error = sections(inventory)
-    c = Circuit()
-    switching(c)
-    command(c, DELTA_HZ)
-    linear(c, sos, gain)
-    fixture = work / FIXTURE
-    c.save(cli, fixture, stop=STOP, output=10e-9)
-    if fixture_dir:
-        shutil.copyfile(fixture, fixture_dir / FIXTURE)
+    with comparison_work(reference, "litzsim-cllc-edf-", args.work_dir) as work:
+        psim = load_api(install)
+        inventory = inspect_reference(psim, reference, SCHEMATIC, work)
+        if any(inventory["inputSha256"].get(name) != value for name, value in HASHES.items()):
+            raise ValueError("EDF schematic or parameters differ from the fixture source")
+        sos, gain, error = sections(inventory)
+        c = Circuit()
+        switching(c)
+        command(c, DELTA_HZ)
+        linear(c, sos, gain)
+        fixture = work / FIXTURE
+        c.save(cli, fixture, stop=STOP, output=10e-9)
+        if fixture_dir:
+            shutil.copyfile(fixture, fixture_dir / FIXTURE)
 
-    report = dict(psimVersion=psim.get_psim_version_name(), logicalCpu=args.cpu,
-                  coefficientError=error, sections=sos.tolist(), dcGain=gain,
-                  psim=[], litzsim=[])
-    bench = WindowsBench()
-    with bench.lock(120), bench.keep_awake(), bench.pinned(args.cpu):
-        for index in range(1, 4):
-            p = f"psim-{index}"
-            elapsed, messages, killed = run_psim(
-                install / "PsimCmd.exe", work / SCHEMATIC.name, work / f"{p}.smv",
-                work / f"{p}-messages.txt", work, work / f"{p}.log")
-            report["psim"].append(dict(seconds=elapsed, didNotExit=killed,
-                                       warnings=messages.lower().count("warning")))
-            print(f"PSIM {index}: {elapsed:.3f} s", flush=True)
-            elapsed, warnings = litzsim_run(cli, fixture, work, f"litzsim-{index}")
-            report["litzsim"].append(dict(seconds=elapsed, warnings=warnings))
-            print(f"LitzSim {index}: {elapsed:.3f} s", flush=True)
-            (work / "timings.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
-    for engine in ("psim", "litzsim"):
-        print(f"{engine} median: {median(run['seconds'] for run in report[engine]):.3f} s")
+        report = dict(psimVersion=psim.get_psim_version_name(), logicalCpu=args.cpu,
+                      coefficientError=error, sections=sos.tolist(), dcGain=gain,
+                      psim=[], litzsim=[])
+        bench = WindowsBench()
+        with bench.lock(120), bench.keep_awake(), bench.pinned(args.cpu):
+            for index in range(1, 4):
+                p = f"psim-{index}"
+                elapsed, messages, killed = run_psim(
+                    install / "PsimCmd.exe", work / SCHEMATIC.name, work / f"{p}.smv",
+                    work / f"{p}-messages.txt", work, work / f"{p}.log")
+                report["psim"].append(dict(seconds=elapsed, didNotExit=killed,
+                                           warnings=messages.lower().count("warning")))
+                print(f"PSIM {index}: {elapsed:.3f} s", flush=True)
+                elapsed, warnings = litzsim_run(cli, fixture, work, f"litzsim-{index}")
+                report["litzsim"].append(dict(seconds=elapsed, warnings=warnings))
+                print(f"LitzSim {index}: {elapsed:.3f} s", flush=True)
+                (work / "timings.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+        for engine in ("psim", "litzsim"):
+            print(f"{engine} median: {median(run['seconds'] for run in report[engine]):.3f} s")
 
 
 if __name__ == "__main__":
