@@ -920,6 +920,13 @@ pub(super) fn geometry<'a>(
         always_recorded: definition.always_recorded(),
         duty_update_timing: definition.duty_update_timing,
         choices: definition.choices,
+        parameter_units: part
+            .parameters
+            .keys()
+            .filter_map(|key| {
+                crate::circuit::parameter_unit(kind, key).map(|unit| (key.as_str(), unit))
+            })
+            .collect(),
         arrays: definition.arrays.iter().map(|&(key, _)| key).collect(),
         clock: None,
         current_arrow,

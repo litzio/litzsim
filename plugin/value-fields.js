@@ -1,8 +1,11 @@
-import { CHOICES, PARAMETERS, orderedParameters, sinePeakFromInput } from "./parts.js";
+import { CHOICES, PARAMETER_LABELS, orderedParameters, sinePeakFromInput } from "./parts.js";
 import {
   clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming,
   initialClock, samplingPositions, sumParameterOps,
 } from "./rules.js";
+
+// Keep the editor's existing notation, including its omitted control units.
+const UNIT_LABELS = { ohm: "Ω", deg: "°", "1": "", signal: "", "1/s": "", "signal/s": "1/s" };
 
 export function setParameter(id, key, value, current) {
   return Object.is(current[key], value) ? [] : [{ op: "setParameter", id, key, value }];
@@ -13,9 +16,11 @@ export function parameterFields(part, symbol) {
   return orderedParameters(part.type, part.parameters)
     .filter(([name]) => name !== symbol?.clock?.key && !symbol?.arrays?.includes(name))
     .map(([name, value]) => {
-      const [label, unit = ""] = PARAMETERS[name] ?? [name];
+      const label = PARAMETER_LABELS[name] ?? name;
+      const coreUnit = symbol?.parameterUnits?.[name];
+      const unit = UNIT_LABELS[coreUnit] ?? coreUnit ?? "";
       const field = {
-        name, label, unit, value, read: values => values[name],
+        name, label, unit, coreUnit, value, read: values => values[name],
         operations: (next, values, id) => setParameter(id, name, next, values),
       };
       if (part.type === "sum") {
@@ -82,7 +87,7 @@ export function commonValueFields(sheet, selectedIds) {
     return [...parameterFields(part, symbol), ...(clock ? clockFields(clock) : [])];
   });
   const signature = field => JSON.stringify([
-    field.match ?? field.name, field.unit ?? "", field.options ?? null, !!field.textExpression,
+    field.match ?? field.name, field.coreUnit ?? field.unit ?? "", field.options ?? null, !!field.textExpression,
   ]);
   const [first, ...rest] = fieldsByPart.map(fields => new Map(fields.map(field => [signature(field), field])));
   const fields = [];

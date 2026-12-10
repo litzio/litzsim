@@ -1,6 +1,6 @@
 import React from "react";
 import {
-  DUTY_UPDATE_LABELS, PARAMETERS, RECORDING_LABELS, ROTATE_SHORTCUT, formatSI, parseSI, partLabel, scalarInput,
+  DUTY_UPDATE_LABELS, PARAMETER_LABELS, RECORDING_LABELS, ROTATE_SHORTCUT, formatSI, parseSI, partLabel, scalarInput,
   sinePeakFromInput, sineRmsFromPeak,
 } from "./parts.js";
 import {
@@ -126,7 +126,8 @@ function NumberField({ ui, owner, fieldOwner = owner, restoreVersion, name, text
   const compact = React.useContext(CompactValues);
   const result = typeof next === "string" && Number.isFinite(evaluated) ? formatSI(evaluated) : null;
   const rms = formulaRms && result ? formatSI(sineRmsFromPeak(evaluated)) : null;
-  const resultText = result && `계산 결과 ${result}${unit ? ` ${unit}` : ""}${rms ? ` · RMS ${rms} V` : ""}`;
+  const unitSuffix = unit ? ` ${unit}` : "";
+  const resultText = result && `계산 결과 ${result}${unitSuffix}${rms ? ` · RMS ${rms}${unitSuffix}` : ""}`;
   const suffix = compact && result && result !== draft.trim().replace(/\s+/g, "")
     ? `= ${result}${rms ? ` · RMS ${rms}` : ""}` : null;
   return <ValueField text={<>{text}{unit && ` (${unit})`}</>} suffix={suffix} below={(error || (!compact && resultText)) && <>
@@ -310,7 +311,7 @@ function ArrayField({ ui, name, value, scope, disabled }) {
     text === arrayText(values[name]) ? [] : setParameter(id, name, text, values) });
   const { draft, change, submit, problem, notice } = submission;
   usePartValueDraft(input, submission);
-  const [text] = PARAMETERS[name] ?? [name];
+  const text = PARAMETER_LABELS[name] ?? name;
   const compact = React.useContext(CompactValues);
   return <ValueField text={text} below={(problem || notice) && <>
     {problem && <FormulaProblem message={problem} />}
@@ -345,9 +346,9 @@ export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion
     value={part.parameters[name]} scope={scope} disabled={busy} />;
   const parameters = parameterFields(part, symbol);
   const resolved = sheet.layout.resolvedParameters[selectedId] ?? {};
-  const sineAmplitudeField = (isRms, { value: peak, toParameter, invalidMessage }) => <NumberField {...scope} ui={ui} owner={selectedId} fieldOwner={fieldOwner}
+  const sineAmplitudeField = (isRms, { value: peak, label, unit, toParameter, invalidMessage }) => <NumberField {...scope} ui={ui} owner={selectedId} fieldOwner={fieldOwner}
     restoreVersion={restoreVersion} name={isRms ? "amplitude_RMS" : "amplitude_V"}
-    text={isRms ? "실효값 (RMS)" : PARAMETERS.amplitude_V[0]} unit="V"
+    text={isRms ? "실효값 (RMS)" : label} unit={unit}
     value={isRms ? sineRmsFromPeak(peak) : peak} disabled={busy}
     context={isRms ? undefined : context} resolved={resolved.amplitude_V} formulaRms={!isRms}
     toParameter={isRms ? value => sinePeakFromInput(value, true) : toParameter}

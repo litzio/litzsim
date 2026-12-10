@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { applyVariableExtraction, canRestoreExtractionFocus, extractionTargets } from "./extract-variable.js";
 import { canEditPartValues, dismissPartValues, isComposing, keepValueDraft, labelDraftSubmission, labelSubmitKey, partFieldOwner, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
 import { arrayText, clockParameterOps, clockProperty, expressionProblem, failureText, fieldCommits, pruneVariableDrafts, renameOps, undoRenamed, updateVariableDraft } from "./rules.js";
-import { formatSI, parseSI, scalarInput } from "./parts.js";
+import { PARAMETER_LABELS, formatSI, parseSI, scalarInput } from "./parts.js";
 import { clockFields, commonValueFields, parameterFields, setParameter } from "./value-fields.js";
 import { apply, call, root, send } from "./fixtures.mjs";
 
@@ -32,6 +32,19 @@ test("batch fields intersect the single-part fields, comparing original values a
   assert.deepEqual(commonValueFields(sheet, ["S1", "S2"]).fields.map(field => field.name), ["frequency_Hz", "phase_deg"]);
   sheet.layout.symbols[1].clock = sheet.layout.symbols[0].clock;
   assert.equal(commonValueFields(sheet, ["S1", "S2"]).fields[0].options[0].value, "fixed");
+});
+
+test("source gains use their core units for display and common field matching", async () => {
+  const sheet = await apply(await call("new"), [
+    { op: "add", type: "signalVoltage", grid: [0, 0] },
+    { op: "add", type: "signalCurrent", grid: [5, 0] },
+    { op: "add", type: "signalVoltage", grid: [10, 0] },
+  ]);
+  assert.equal(commonValueFields(sheet, ["V1", "I1"]), null);
+  const gain = id => parameterFields(sheet.document.parts[id], sheet.layout.symbols.find(symbol => symbol.id === id))[0];
+  assert.equal(gain("V1").unit, "V/signal");
+  assert.equal(gain("I1").unit, "A/signal");
+  assert.equal(commonValueFields(sheet, ["V1", "V2"]).fields[0].unit, "V/signal");
 });
 
 test("a common field sends one atomic apply, leaves other values alone and undoes once", async () => {
@@ -294,11 +307,11 @@ function renderValueField(name, ui, props) {
     },
   };
   const render = new Function("React", "arrayText", "useFieldCommit", "usePartValueDraft", "CompactValues",
-    "PARAMETERS", "setParameter", "keepValueDraft", "expressionProblem", "formatSI", "parseSI", "scalarInput", "useEditPreview",
+    "PARAMETER_LABELS", "setParameter", "keepValueDraft", "expressionProblem", "formatSI", "parseSI", "scalarInput", "useEditPreview",
     `${sourceFunction(properties, "useValueDraft")}\n${prefix}
     return submission;\n}\nreturn ${name};`)(
     React, arrayText, () => ({ run: handler => ui.commits.run("field", handler), clear: () => ui.commits.clear("field") }),
-    (_, submission) => ui.registerDraft(submission), null, {}, setParameter, keepValueDraft, expressionProblem,
+    (_, submission) => ui.registerDraft(submission), null, PARAMETER_LABELS, setParameter, keepValueDraft, expressionProblem,
     formatSI, parseSI, scalarInput, () => null,
   );
   return (id = "R1") => {

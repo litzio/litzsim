@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { PARAMETERS, orderedParameters, scalarInput, sinePeakFromInput, sineRmsFromPeak } from "./parts.js";
+import { PARAMETER_LABELS, orderedParameters, scalarInput, sinePeakFromInput, sineRmsFromPeak } from "./parts.js";
 
 test("scalar input preserves source formulas and keeps plain numbers numeric", () => {
   for (const [text, value] of [[" 1e-6 ", 1e-6], ["+12", 12], ["0", 0], ["2.2 µ", 2.2e-6]]) {
@@ -70,7 +70,7 @@ test("all core library numeric parameters have Korean UI labels or the ESR acron
   ));
   for (const [, literal, constant] of (definitions + arrays).matchAll(/\(\s*(?:"([^"]+)"|(\w+)),\s*(?:-?\d|\&\[)/g)) {
     const key = literal ?? constants[constant];
-    assert.ok(Object.hasOwn(PARAMETERS, key), `Missing label for ${key ?? constant}`);
-    assert.match(PARAMETERS[key][0], key === "esr_ohm" ? /^ESR$/ : /[가-힣]/, key);
+    assert.ok(Object.hasOwn(PARAMETER_LABELS, key), `Missing label for ${key ?? constant}`);
+    assert.match(PARAMETER_LABELS[key], key === "esr_ohm" ? /^ESR$/ : /[가-힣]/, key);
   }
 });
