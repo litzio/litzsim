@@ -82,6 +82,12 @@ pub(super) fn label_name(text: &str) -> String {
     text.trim().to_lowercase()
 }
 
+/// Labels join only within one subcircuit block. Expanded IDs carry the
+/// block's path before the last `/`; other IDs are at the top level.
+fn label_scope(id: &str) -> &str {
+    id.rsplit_once('/').map_or("", |(scope, _)| scope)
+}
+
 fn root(parents: &mut [usize], mut index: usize) -> usize {
     while parents[index] != index {
         parents[index] = parents[parents[index]];
@@ -110,10 +116,11 @@ impl Circuit {
             .enumerate()
             .flat_map(|(i, &net)| self.nets[net].iter().map(move |pin| (pin.as_str(), i)))
             .collect();
-        let mut labels: BTreeMap<String, Vec<_>> = BTreeMap::new();
+        let mut labels: BTreeMap<(&str, String), Vec<_>> = BTreeMap::new();
         for (id, part) in self.parts.iter().filter(|(_, part)| part.kind == "label") {
             let text = part.parameters["text"].as_str().expect("validated label");
-            labels.entry(label_name(text)).or_default().push((
+            let key = (label_scope(id), label_name(text));
+            labels.entry(key).or_default().push((
                 id.as_str(),
                 text,
                 by_pin.get(format!("{id}.p").as_str()).copied(),

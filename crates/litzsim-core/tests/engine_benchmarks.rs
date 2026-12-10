@@ -400,7 +400,7 @@ fn rectifier_contact_and_zero_preserve_endpoint_values() {
 
 fn double_bridge() -> Value {
     let mut circuit = json!({
-        "version":16, "layout":{}, "simulation":{"timeStep_s":1e-6,"stopTime_s":5e-6},
+        "version":17, "layout":{}, "simulation":{"timeStep_s":1e-6,"stopTime_s":5e-6},
         "parts":{
             "G":{"type":"ground","parameters":{}},
             "V":{"type":"dc","parameters":{"voltage_V":5,"internalResistance_ohm":0}},
@@ -608,7 +608,7 @@ fn clamped_buck_preserves_dcm_event_at_stop_and_with_sparse_recording() {
 
 fn rc_step() -> Value {
     json!({
-        "version":16, "layout":{}, "simulation":{"timeStep_s":0.1e-6,"stopTime_s":15e-6},
+        "version":17, "layout":{}, "simulation":{"timeStep_s":0.1e-6,"stopTime_s":15e-6},
         "parts":{
             "G":{"type":"ground","parameters":{}},
             "V":{"type":"dc","parameters":{"voltage_V":1,"internalResistance_ohm":0}},
@@ -733,7 +733,7 @@ fn resting_inductor_survives_an_independent_load_edge() {
 }
 
 fn ordinary_grid_rectifier() -> Value {
-    json!({"version":16,"layout":{},"simulation":{"timeStep_s":1e-6,"stopTime_s":2e-6},
+    json!({"version":17,"layout":{},"simulation":{"timeStep_s":1e-6,"stopTime_s":2e-6},
         "parts":{"G":{"type":"ground","parameters":{}},
         "S":{"type":"sine","parameters":{"frequency_Hz":50,"amplitude_V":325}},
         "D":{"type":"diode","parameters":{},"record":{"current":true,"voltage":true}},
@@ -781,7 +781,7 @@ fn ordinary_grid_keeps_the_conducting_rectifier_endpoint() {
 }
 
 fn half_wave(esr: f64) -> Value {
-    json!({"version":16,"layout":{},"simulation":{"timeStep_s":1e-6,"stopTime_s":10e-3},
+    json!({"version":17,"layout":{},"simulation":{"timeStep_s":1e-6,"stopTime_s":10e-3},
         "parts":{"G":{"type":"ground","parameters":{}},
         "S":{"type":"sine","parameters":{"frequency_Hz":50,"amplitude_V":325}},
         "D":{"type":"diode","parameters":{},"record":{"current":true,"voltage":true}},
@@ -863,7 +863,7 @@ fn half_wave_extinction_is_localized_once_without_reconduction() {
 }
 
 fn parallel_lc(step: f64) -> Value {
-    json!({"version":16,"layout":{},"simulation":{"timeStep_s":step,"stopTime_s":3.0*step},
+    json!({"version":17,"layout":{},"simulation":{"timeStep_s":step,"stopTime_s":3.0*step},
         "parts":{"G":{"type":"ground","parameters":{}},
         "S":{"type":"sine","parameters":{"amplitude_V":0.5,"frequency_Hz":2.0/TAU}},
         "D":{"type":"diode","parameters":{},"record":{"current":true,"voltage":true}},
@@ -1071,7 +1071,7 @@ fn series_diodes_share_one_localized_extinction() {
 }
 
 fn capacitor_bridge() -> Value {
-    json!({"version":16,"layout":{},"simulation":{"timeStep_s":1e-5,"stopTime_s":0.04},
+    json!({"version":17,"layout":{},"simulation":{"timeStep_s":1e-5,"stopTime_s":0.04},
         "parts":{"GND":{"type":"ground","parameters":{}},
         "VAC":{"type":"sine","parameters":{"amplitude_V":325.0,"frequency_Hz":50}},
         "RL":{"type":"resistor","parameters":{"resistance_ohm":0.5}},
@@ -1240,7 +1240,7 @@ fn capacitor_input_bridge_localizes_each_diagonal_extinction() {
 }
 
 fn bridge_boost() -> Value {
-    json!({"version":16,"layout":{},"simulation":{"timeStep_s":1e-6,"stopTime_s":1e-3},
+    json!({"version":17,"layout":{},"simulation":{"timeStep_s":1e-6,"stopTime_s":1e-3},
         "parts":{"GND":{"type":"ground","parameters":{}},
         "VAC":{"type":"sine","parameters":{"amplitude_V":100,"frequency_Hz":50}},
         "D1":{"type":"diode","parameters":{}},"D2":{"type":"diode","parameters":{}},

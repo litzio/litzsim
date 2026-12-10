@@ -235,7 +235,7 @@ fn connected_signal_outputs_hide_only_the_tip() {
 #[test]
 fn sum_slots_place_inputs_in_order_on_the_grid() {
     let mut circuit = json!({
-        "version": 16, "simulation": {"timeStep_s": 1, "stopTime_s": 1},
+        "version": 17, "simulation": {"timeStep_s": 1, "stopTime_s": 1},
         "parts": {"SUM": {"type": "sum", "parameters": {"inputs": "|++", "iconShape": "round"}}},
         "nets": {}, "layout": {"SUM": {"x": 0, "y": 0}}
     });
@@ -321,7 +321,7 @@ fn buck_probe_routes_its_only_terminal_without_overlapping_labels() {
 #[test]
 fn every_library_symbol_keeps_the_design_rules() {
     let blank = document(&json!({
-        "version": 16, "parts": {}, "nets": {}, "layout": {},
+        "version": 17, "parts": {}, "nets": {}, "layout": {},
         "simulation": {"timeStep_s": 0.001, "stopTime_s": 1}
     }));
     let (control, switches) = symbols::library_kinds();
@@ -343,6 +343,7 @@ fn every_library_symbol_keeps_the_design_rules() {
     ];
     for kind in electrical.into_iter().chain(control).chain(switches) {
         let add = Operation::Add {
+            definition: None,
             kind: kind.into(),
             grid: Some([0, 0]),
         };
@@ -490,7 +491,7 @@ fn transform_leads_and_labels_follow_all_orientations() {
                     position["mirror"] = json!(mirror);
                 }
                 let placed = document(&json!({
-                    "version": 16, "simulation": {"timeStep_s": 1, "stopTime_s": 1},
+                    "version": 17, "simulation": {"timeStep_s": 1, "stopTime_s": 1},
                     "parts": {id: {"type":kind, "parameters":parameters}}, "nets": {},
                     "layout": {id: position}
                 }));
@@ -594,6 +595,7 @@ fn symbols_list_the_clock_modes_and_references_validation_accepts() {
 
     // Without a PWM on the sheet no mode that needs one is offered.
     let add = Operation::Add {
+        definition: None,
         kind: "sampler".into(),
         grid: Some([0, 0]),
     };
@@ -612,7 +614,7 @@ fn a_wire_leaves_and_meets_terminals_along_their_leads() {
     // A shunt capacitor one row below a series resistor: both corners cost one
     // turn and the same length, but only one continues the capacitor's lead.
     let fixture = json!({
-        "version": 16,
+        "version": 17,
         "parts": {
             "R1": {"type":"resistor","parameters":{"resistance_ohm":1}},
             "C1": {"type":"capacitor","parameters":{"capacitance_F":1e-6,"initialVoltage_V":0}},
@@ -992,7 +994,7 @@ fn example_voltmeters_take_manhattan_paths_to_their_rails() {
 fn crossing_has_one_horizontal_jump_and_continuous_vertical_run_in_both_net_orders() {
     for (horizontal, vertical) in [("a", "b"), ("b", "a")] {
         let mut fixture = json!({
-            "version": 16,
+            "version": 17,
             "parts": {
                 "left": {"type":"ground","parameters":{}},
                 "right": {"type":"ground","parameters":{}},
@@ -1540,7 +1542,7 @@ fn insert_in_branch_leaves_unrouted_terminals_on_the_original_net() {
 #[test]
 fn insert_in_branch_rejects_an_ammeter_that_would_overlap_a_symbol() {
     let doc = document(&json!({
-        "version": 16,
+        "version": 17,
         "simulation": { "timeStep_s": 1e-6, "stopTime_s": 0.001 },
         "parts": {
             "R1": {"type":"resistor","parameters":{"resistance_ohm":1}},

@@ -29,7 +29,7 @@ fn column(wave: &Waveform, channel: &str) -> usize {
 /// VDC / 2, so either error shows in the recorded switch voltages.
 fn bridge(control: Value, nets: Value) -> Value {
     let mut value = json!({
-        "version": 16,
+        "version": 17,
         "simulation": {"timeStep_s": PERIOD / 10.0, "stopTime_s": 5.0 * PERIOD},
         "parts": {
             "V1": {"type": "dc", "parameters": {"voltage_V": VDC}},

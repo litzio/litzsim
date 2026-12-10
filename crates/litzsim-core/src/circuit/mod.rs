@@ -5,6 +5,7 @@ mod file;
 mod library;
 pub(crate) mod math_block;
 mod part_catalog;
+mod subcircuit;
 mod sum;
 #[cfg(test)]
 mod tests;
@@ -14,7 +15,7 @@ mod variables;
 pub(crate) use connections::Connections;
 pub use connections::LabelWarning;
 pub use edit::{
-    EditResult, Fragment, MirrorAxis, NetChange, Notice, Operation, Receipt, apply, copy,
+    EditResult, Fragment, MirrorAxis, NetChange, Notice, Operation, Receipt, apply, apply_in, copy,
     operation_schema, preview, redo, undo,
 };
 pub(crate) use expression::ScalarEvaluator;
@@ -27,6 +28,8 @@ pub(crate) use library::{CLARKE_KINDS, PARK_KINDS};
 pub use library::{Measurement, PART_KINDS, PartDefinition, RecordQuantity, part_definition};
 pub(crate) use part_catalog::parameter_unit;
 pub use part_catalog::{PartInfo, TransformerConvention, part_info};
+pub(crate) use subcircuit::Block;
+pub use subcircuit::{InstanceInfo, PortInfo, SubcircuitInfo, VariableInfo};
 pub(crate) use sum::Sum;
 pub(crate) use transfer::{MAX_ORDER as MAX_TRANSFER_ORDER, TransferFunction};
 pub use variables::{EvaluatedParameters, TransferDisplay, Variable};
@@ -41,8 +44,10 @@ use std::{fmt, sync::Arc};
 
 pub(crate) use library::{
     DIGITAL_PWM_KIND, NOT_KIND, PHASE_SHIFT_GATES, PHASE_SHIFT_PWM_KIND, SIGNAL_CURRENT_KIND,
-    SIGNAL_VOLTAGE_KIND, TRANSFER_FUNCTION_KIND, TRANSFORMER_KIND, TRANSFORMER_PINS, TURNS_RATIO,
+    SIGNAL_VOLTAGE_KIND, SUBCIRCUIT_KIND, TRANSFER_FUNCTION_KIND, TRANSFORMER_KIND,
+    TRANSFORMER_PINS, TURNS_RATIO,
 };
+use library::{PORT_KINDS, PORT_SIDES};
 
 fn numeric_parameter(id: &str, key: &str, value: &Value) -> Result<f64, Error> {
     value.as_f64().filter(|n| n.is_finite()).ok_or_else(|| {
@@ -72,7 +77,7 @@ fn choice_parameter<'a>(
     }
 }
 
-const FILE_VERSION: i32 = 16;
+const FILE_VERSION: i32 = 17;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -240,6 +245,12 @@ pub(crate) struct Circuit {
         deserialize_with = "unique_map"
     )]
     variables: BTreeMap<String, Value>,
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "unique_map"
+    )]
+    pub(crate) subcircuits: BTreeMap<String, subcircuit::Subcircuit>,
     #[serde(skip)]
     pub(crate) math_programs: BTreeMap<String, Arc<expression::ScalarProgram>>,
     #[serde(deserialize_with = "unique_map")]
@@ -255,6 +266,9 @@ pub(crate) struct Circuit {
     )]
     bends: Option<BTreeMap<String, Point>>,
     pub(crate) simulation: Simulation,
+    /// Set when this circuit is the body of a subcircuit definition.
+    #[serde(skip)]
+    pub(crate) scope: Option<Arc<subcircuit::Scope>>,
 }
 
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
@@ -262,6 +276,14 @@ pub(crate) struct Circuit {
 pub(crate) struct Part {
     #[serde(rename = "type")]
     pub(crate) kind: String,
+    /// The definition a `subcircuit` block uses.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    pub(crate) definition: Option<String>,
+    /// Numbers or expressions. A block's keys are its definition's variables.
     #[serde(deserialize_with = "unique_map")]
     pub(crate) parameters: BTreeMap<String, Value>,
     #[serde(default, skip_serializing_if = "Record::is_off")]
@@ -274,6 +296,10 @@ pub(crate) struct Part {
     )]
     #[schemars(with = "bool")]
     pub(crate) show_name: Option<bool>,
+    /// A block's terminals, from its definition.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub(crate) block: Option<Arc<Block>>,
 }
 
 fn name_is_visible(show_name: &Option<bool>) -> bool {
@@ -377,6 +403,14 @@ impl Part {
     }
 
     pub(crate) fn pins(&self) -> Vec<(Cow<'static, str>, [i32; 2], PinKind)> {
+        if self.kind == SUBCIRCUIT_KIND {
+            return self
+                .block
+                .iter()
+                .flat_map(|block| &block.pins)
+                .map(|pin| (pin.name.clone().into(), pin.offset, pin.kind))
+                .collect();
+        }
         if let Some(count) = self.math_input_count() {
             return math_block::input_offsets(count)
                 .enumerate()
@@ -506,7 +540,7 @@ impl Placement {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Point {
+pub(crate) struct Point {
     #[serde(deserialize_with = "integer")]
     x: i32,
     #[serde(deserialize_with = "integer")]
@@ -758,6 +792,12 @@ pub struct Inspection<'a> {
     pub missing_pins: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub label_warnings: Vec<LabelWarning<'a>>,
+    /// Each subcircuit definition's ports, variables, uses and source.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub subcircuits: BTreeMap<&'a str, SubcircuitInfo<'a>>,
+    /// Each block by path ID with its definition and variable values.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub instances: BTreeMap<String, InstanceInfo<'a>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -808,6 +848,8 @@ pub(crate) struct LayoutPart<'a> {
     pub sum: Option<Sum>,
     pub math_input_count: Option<usize>,
     pub show_name: bool,
+    pub definition: Option<&'a str>,
+    pub block: Option<&'a Block>,
 }
 
 impl Document {
@@ -820,6 +862,8 @@ impl Document {
             sum: part.sum(),
             math_input_count: part.math_input_count(),
             show_name: name_is_visible(&part.show_name),
+            definition: part.definition.as_deref(),
+            block: part.block.as_deref(),
         })
     }
 
@@ -837,6 +881,7 @@ impl Document {
             Circuit {
                 version: FILE_VERSION,
                 variables: BTreeMap::new(),
+                subcircuits: BTreeMap::new(),
                 math_programs: BTreeMap::new(),
                 parts: BTreeMap::new(),
                 nets: BTreeMap::new(),
@@ -849,6 +894,7 @@ impl Document {
                     integration_method: IntegrationMethod::default(),
                     model: None,
                 },
+                scope: None,
             },
             None,
         )
@@ -873,9 +919,15 @@ impl Document {
         }
         let mut circuit: Circuit = serde_json::from_slice(bytes)
             .map_err(|error| Error::new("invalidCircuit", error.to_string()))?;
-        for source in circuit.variables.values_mut() {
+        for source in circuit.variables.values_mut().chain(
+            circuit
+                .subcircuits
+                .values_mut()
+                .flat_map(|definition| definition.variables.values_mut()),
+        ) {
             variables::normalize_variable_source(source);
         }
+        circuit.refresh_blocks();
         // Validate the resulting types before normalizing part defaults.
         let mut projection = circuit.resolve()?;
         projection
@@ -883,22 +935,19 @@ impl Document {
             .map_or(&circuit, |(numeric, _)| numeric)
             .validate()?;
         if let Some((numeric, _)) = &mut projection {
-            for position in numeric.layout.values_mut() {
-                position.normalize_orientation();
-            }
-            for part in numeric.parts.values_mut() {
-                part.normalize_parameters();
-            }
+            numeric.normalize();
         }
         let mut needs_canonical_save = false;
-        for position in circuit.layout.values_mut() {
-            position.normalize_orientation();
-        }
-        for part in circuit.parts.values_mut() {
+        for part in circuit.parts.values().chain(
+            circuit
+                .subcircuits
+                .values()
+                .flat_map(|definition| definition.parts.values()),
+        ) {
             needs_canonical_save |=
                 part.series_resistance_at_default().is_some() || part.show_name == Some(true);
-            part.normalize_parameters();
         }
+        circuit.normalize();
         Ok((
             Self(circuit, projection.map(Projection::new)),
             needs_canonical_save,
@@ -914,6 +963,7 @@ impl Document {
     }
 
     fn refresh_projection(&mut self) -> Result<(), Error> {
+        self.0.refresh_blocks();
         self.1 = self.0.resolve()?.map(Projection::new);
         Ok(())
     }
@@ -922,7 +972,12 @@ impl Document {
         // Inspection and edit responses expose the effective parameters.
         // Files and their canonical revisions omit the new optional defaults.
         let mut stored = self.0.clone();
-        for part in stored.parts.values_mut() {
+        for part in stored.parts.values_mut().chain(
+            stored
+                .subcircuits
+                .values_mut()
+                .flat_map(|definition| definition.parts.values_mut()),
+        ) {
             if let Some(key) = part.series_resistance_at_default() {
                 part.parameters.remove(key);
             }
@@ -1015,6 +1070,8 @@ impl Document {
             transformer_conventions,
             missing_pins,
             label_warnings: connections.warnings,
+            subcircuits: self.subcircuit_info(),
+            instances: self.instance_info(),
         }
     }
 }
@@ -1026,6 +1083,26 @@ impl Default for Document {
 }
 
 impl Circuit {
+    /// Canonical orientation and parameter defaults, in definitions too.
+    fn normalize(&mut self) {
+        let layouts = std::iter::once(&mut self.layout).chain(
+            self.subcircuits
+                .values_mut()
+                .map(|definition| &mut definition.layout),
+        );
+        for position in layouts.flat_map(|layout| layout.values_mut()) {
+            position.normalize_orientation();
+        }
+        for part in self.parts.values_mut() {
+            part.normalize_parameters();
+        }
+        for definition in self.subcircuits.values_mut() {
+            for part in definition.parts.values_mut() {
+                part.normalize_parameters();
+            }
+        }
+    }
+
     fn recording_error(&self, id: &str, part: &Part, definition: PartDefinition) -> Error {
         let (always_recorded, always_recorded_channel) = if part.kind == "voltageProbe" {
             part_catalog::probe_recording(self, id).map_or((None, None), |(quantity, channel)| {
@@ -1059,7 +1136,8 @@ impl Circuit {
     }
 
     fn validate(&self) -> Result<(), Error> {
-        self.validate_batch_state(false)
+        self.validate_batch_state(false)?;
+        self.validate_definitions()
     }
 
     /// Paste needs valid parts and wiring for later operations in the batch.
@@ -1080,6 +1158,28 @@ impl Circuit {
                 Error::invalid(id, format!("unsupported part type: {}", part.kind))
                     .with_part_types()
             })?;
+            if part.kind == SUBCIRCUIT_KIND {
+                if part.record != Record::default() {
+                    return Err(self.recording_error(id, part, definition));
+                }
+                self.validate_instance(id, part, pending_expressions)?;
+                continue;
+            }
+            if part.definition.is_some() {
+                return Err(Error::invalid(
+                    id,
+                    "definition is only for subcircuit parts",
+                ));
+            }
+            if PORT_KINDS.contains(&part.kind.as_str()) && self.scope.is_none() {
+                return Err(Error::invalid(
+                    id,
+                    format!(
+                        "{} belongs inside a subcircuit definition (subcircuits.NAME.parts)",
+                        part.kind
+                    ),
+                ));
+            }
             if [
                 RecordQuantity::Voltage,
                 RecordQuantity::Current,
@@ -1280,7 +1380,11 @@ impl Circuit {
         if let Some((id, pin)) = terminal.split_once('.')
             && let Some(part) = self.parts.get(id)
         {
-            if matches!(part.kind.as_str(), "sum" | math_block::KIND) || pin == "zero" {
+            if matches!(
+                part.kind.as_str(),
+                "sum" | math_block::KIND | SUBCIRCUIT_KIND
+            ) || pin == "zero"
+            {
                 if let Some((_, _, kind)) = part.pins().into_iter().find(|(name, _, _)| name == pin)
                 {
                     return Ok(kind);

@@ -68,7 +68,7 @@ impl Timer {
 /// reaches the duty through a SOC sampler of the same PWM.
 fn leg(timer: Timer, command: Value, step: f64, stop: f64) -> Value {
     json!({
-        "version": 16,
+        "version": 17,
         "simulation": {"timeStep_s": step, "stopTime_s": stop},
         "layout": {},
         "parts": {

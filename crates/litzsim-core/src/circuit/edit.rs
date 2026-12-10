@@ -1,8 +1,10 @@
 use super::connections::{label_name, read_text};
+use super::subcircuit::{in_definition, is_port};
 use super::variables::{COEFFICIENT_KEYS, EXPRESSION, References, parameter_path, variable_path};
 use super::{
-    Circuit, Document, Error, IntegrationMethod, Mirror, Part, Placement, RecordQuantity, Sum,
-    TRANSFER_FUNCTION_KIND, choice_parameter, numeric_parameter, part_definition, transfer,
+    Circuit, Document, Error, IntegrationMethod, Mirror, Part, Placement, RecordQuantity,
+    SUBCIRCUIT_KIND, Sum, TRANSFER_FUNCTION_KIND, choice_parameter, numeric_parameter,
+    part_definition, transfer,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -15,6 +17,9 @@ pub enum Operation {
     Add {
         #[serde(rename = "type")]
         kind: String,
+        /// The definition of a `subcircuit` block, from `subcircuits`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        definition: Option<String>,
         #[serde(default)]
         grid: Option<[i32; 2]>,
     },
@@ -57,6 +62,9 @@ pub enum Operation {
         /// numerator and denominator take numbers or scalar expressions in descending
         /// powers of s and together replace expression. Numeric lists also accept text
         /// separated by spaces or commas. initialState takes numbers only, or null to clear.
+        /// On a subcircuit block, key is a variable of its definition; the number or
+        /// expression uses the variables where the block is placed, and null restores
+        /// the definition's default.
         value: Value,
     },
     /// Change the text of all network labels with the same name as id.
@@ -317,14 +325,17 @@ pub fn operation_schema() -> Value {
         [
             Operation::Add {
                 kind: "sin".into(),
+                definition: None,
                 grid: Some([3, 3]),
             },
             Operation::Add {
                 kind: "cos".into(),
+                definition: None,
                 grid: Some([3, 7]),
             },
             Operation::Add {
                 kind: "atan2".into(),
+                definition: None,
                 grid: Some([8, 5]),
             },
             Operation::Connect {
@@ -340,6 +351,7 @@ pub fn operation_schema() -> Value {
         [
             Operation::Add {
                 kind: "not".into(),
+                definition: None,
                 grid: Some([13, 15]),
             },
             Operation::Disconnect { pin: "Q2.g".into() },
@@ -358,6 +370,12 @@ pub fn operation_schema() -> Value {
             from: [0, 32],
             to: [96, 32],
         }],
+        // A block of definition CurrentLoop, then its parameter Kp back to the default.
+        [
+            {"op":"add", "type":"subcircuit", "definition":"CurrentLoop", "grid":[20, 24]},
+            {"op":"setParameter", "id":"X1", "key":"Kp", "value":"Kp_i"},
+        ],
+        [{"op":"setParameter", "id":"X1", "key":"Kp", "value":null}],
     ]);
     schema
 }
@@ -487,6 +505,72 @@ pub fn apply(
     Ok(EditResult {
         receipt,
         document: next,
+    })
+}
+
+/// Apply a batch to the body and variables of definition `scope`, or to the
+/// top level without one. Renaming a port renames the terminal of every block
+/// that uses the definition; deleting a port that a block connects is rejected.
+pub fn apply_in(
+    document: &Document,
+    expected_revision: &str,
+    ops: &[Operation],
+    scope: Option<&str>,
+) -> Result<EditResult, Error> {
+    let Some(name) = scope else {
+        return apply(document, expected_revision, ops);
+    };
+    let before = check_revision(document, expected_revision)?;
+    if let Some(index) = ops
+        .iter()
+        .position(|op| matches!(op, Operation::SetSimulation { .. }))
+    {
+        return Err(operation_failed(
+            Error::invalid(
+                "simulation",
+                "Simulation settings belong to the top level; apply setSimulation without a scope",
+            ),
+            index,
+        ));
+    }
+    let body = document.scoped(name)?;
+    let edited = apply(&body, &body.revision(), ops).map_err(|error| in_definition(error, name))?;
+    let port = |id: &String| body.0.parts.get(id).is_some_and(|part| is_port(&part.kind));
+    let renamed: BTreeMap<_, _> = edited
+        .receipt
+        .renamed
+        .iter()
+        .filter(|(old, _)| port(old))
+        .map(|(old, new)| (old.clone(), new.clone()))
+        .collect();
+    let deleted: Vec<_> = edited
+        .receipt
+        .deleted
+        .iter()
+        .filter(|id| port(id))
+        .cloned()
+        .collect();
+    let mut next = document.clone();
+    next.0.store_body(name, edited.document.0);
+    next.0
+        .update_ports(name, &deleted, &renamed)
+        .map_err(|error| {
+            let deletion = ops.iter().rposition(
+                |op| matches!(op, Operation::Delete { id } if error.target_id.as_ref() == Some(id)),
+            );
+            match deletion {
+                Some(index) => operation_failed(error, index),
+                None => error,
+            }
+        })?;
+    next.refresh_projection()
+        .and_then(|()| next.numeric().0.validate())?;
+    let mut receipt = edited.receipt;
+    receipt.before_revision = before;
+    receipt.after_revision = next.revision();
+    Ok(EditResult {
+        document: next,
+        receipt,
     })
 }
 
@@ -739,9 +823,32 @@ impl Circuit {
 
     fn apply(&mut self, op: &Operation) -> Result<(), Error> {
         match op {
-            Operation::Add { kind, grid } => {
+            Operation::Add {
+                kind,
+                definition: block_definition,
+                grid,
+            } => {
                 let definition =
                     part_definition(kind).ok_or_else(|| Error::unknown_part_type(kind))?;
+                let block = match (kind == SUBCIRCUIT_KIND, block_definition) {
+                    (true, Some(name)) => {
+                        self.check_nesting(name)?;
+                        Some(self.block(name)?)
+                    }
+                    (true, None) => {
+                        return Err(Error::invalid(
+                            kind,
+                            "add subcircuit requires definition, the name of a subcircuits entry",
+                        ));
+                    }
+                    (false, Some(_)) => {
+                        return Err(Error::invalid(
+                            kind,
+                            "definition is only for subcircuit parts",
+                        ));
+                    }
+                    (false, None) => None,
+                };
                 let id = next_id(definition.id_prefix, &self.parts);
                 let mut parameters = definition.new_parameters(kind, &id);
                 if kind == "label" {
@@ -780,9 +887,11 @@ impl Circuit {
                     id,
                     Part {
                         kind: kind.clone(),
+                        definition: block_definition.clone(),
                         parameters,
                         record: Default::default(),
                         show_name: None,
+                        block,
                     },
                 );
             }
@@ -820,6 +929,25 @@ impl Circuit {
             }
             Operation::SetParameter { id, key, value } => {
                 let part = self.require_part(id)?;
+                if part.kind == SUBCIRCUIT_KIND {
+                    let name = part.definition.clone().expect("validated block");
+                    let definition = self.require_definition(&name)?;
+                    if !definition.variables.contains_key(key) {
+                        return Err(super::subcircuit::unknown_parameter(
+                            id, &name, definition, key,
+                        ));
+                    }
+                    let part = self.parts.get_mut(id).unwrap();
+                    if value.is_null() {
+                        part.parameters.remove(key);
+                    } else if value.is_string() {
+                        part.parameters.insert(key.clone(), value.clone());
+                    } else {
+                        part.parameters
+                            .insert(key.clone(), numeric_parameter(id, key, value)?.into());
+                    }
+                    return Ok(());
+                }
                 if key == "sampleClock" && part.supports_sample_clock() {
                     let mut revised = part.clone();
                     if value.is_null() {
@@ -1067,6 +1195,21 @@ impl Circuit {
                 self.validate_pwm(id, pwm, timing.digital())?;
             }
         }
+        for (old, entry) in &fragment.parts {
+            if entry.part.kind == SUBCIRCUIT_KIND {
+                let name =
+                    entry.part.definition.as_deref().ok_or_else(|| {
+                        Error::invalid(old, "subcircuit part requires a definition")
+                    })?;
+                self.require_definition(name).map_err(|mut error| {
+                    error
+                        .message
+                        .push_str("; add the definition to this file before pasting");
+                    error
+                })?;
+                self.check_nesting(name)?;
+            }
+        }
         let mut ids = BTreeMap::new();
         for (old, entry) in &fragment.parts {
             let definition =
@@ -1115,6 +1258,7 @@ impl Circuit {
             let net_id = next_id("net", &self.nets);
             self.nets.insert(net_id, pins);
         }
+        self.refresh_blocks();
         // Check the complete topology, including connections through existing labels.
         self.validate_batch_state(true)?;
         for id in ids.values() {
@@ -1439,8 +1583,10 @@ fn insert_in_branch(
         id.clone(),
         Part {
             kind: kind.into(),
+            definition: None,
             record: Default::default(),
             show_name: None,
+            block: None,
             parameters: definition
                 .defaults
                 .iter()

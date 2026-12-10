@@ -281,7 +281,7 @@ fn parts_catalog_authors_a_sine_transformer_circuit() {
     ratio["parameters"]["turnsRatio"] = json!(0.9);
     let find = |kind: &str| parts.iter().find(|part| part["type"] == kind).unwrap();
     let circuit = json!({
-        "version": 16,
+        "version": 17,
         "parts": {
             "V1": source,
             "T1": ratio,
@@ -336,6 +336,9 @@ fn bundled_query_responses_match_their_selectable_fields() {
     let warned_path = folder.0.join("warning.litzsim");
     std::fs::write(&warned_path, warned.to_string()).unwrap();
     paths.push(warned_path);
+    let nested = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../litzsim-core/tests/subcircuits/nested.litzsim");
+    paths.push(nested.clone());
 
     for command in ["inspect", "layout"] {
         let mut observed = std::collections::BTreeSet::new();
@@ -373,6 +376,10 @@ fn bundled_query_responses_match_their_selectable_fields() {
             let opt_in = folder.run(&[command, file, "--json", "--only", "signalFlow"], true);
             assert!(opt_in["signalFlow"].is_array());
             observed.insert("signalFlow".into());
+            let nested = nested.to_str().unwrap();
+            let opt_in = folder.run(&[command, nested, "--json", "--only", "flat"], true);
+            assert!(opt_in["flat"]["parts"].is_object());
+            observed.insert("flat".into());
         }
         let error = folder.run(&[command, file, "--json", "--only", "__unknown__"], false);
         assert_eq!(
@@ -389,7 +396,7 @@ fn selecting_fields_preserves_edit_revisions_and_rejects_typos_before_writing() 
     let file = "partial.litzsim";
     let path = folder.0.join(file);
     let partial = json!({
-        "version": 16,
+        "version": 17,
         "parts": {
             "REF": {"type":"constant","parameters":{"value":1}},
             "A": {"type":"gain","parameters":{"gain":1}},
@@ -495,6 +502,16 @@ fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
             "create request in litzsim serve --help",
         ),
         (
+            &["--help"],
+            "Usage: litzsim [",
+            "take --in NAME to work inside definition NAME",
+        ),
+        (
+            &["apply", "--help"],
+            "Usage: litzsim apply",
+            "no operation creates a definition yet",
+        ),
+        (
             &["serve", "--help"],
             "Usage: litzsim serve",
             r#"{"op":"create","file":"circuit.litzsim"}"#,
@@ -517,7 +534,7 @@ fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
         (
             &["apply", "--help"],
             "Usage: litzsim apply ",
-            "Circuit files must use version 16",
+            "Circuit files must use version 17",
         ),
         (
             &["apply", "--help"],
@@ -701,7 +718,7 @@ fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
     );
     let reopened = folder.run(&["inspect", file, "--json"], true);
     assert_eq!(reopened["revision"], applied["receipt"]["afterRevision"]);
-    assert_eq!(reopened["document"]["version"], 16);
+    assert_eq!(reopened["document"]["version"], 17);
     for (id, kind) in [("SIN1", "sin"), ("COS1", "cos"), ("ATAN21", "atan2")] {
         assert_eq!(reopened["document"]["parts"][id]["type"], kind);
         assert_eq!(reopened["document"]["parts"][id]["parameters"], json!({}));
@@ -753,7 +770,7 @@ fn clarke_park_applies_saves_and_reopens_with_dynamic_zero_pins() {
     );
     let reopened = folder.run(&["inspect", file, "--json"], true);
     assert_eq!(reopened["revision"], first["receipt"]["afterRevision"]);
-    assert_eq!(reopened["document"]["version"], 16);
+    assert_eq!(reopened["document"]["version"], 17);
     assert_eq!(
         reopened["document"]["parts"]["AB2DQ1"]["parameters"]["alignment"],
         "sin"
@@ -842,7 +859,7 @@ fn probe_requires_ground_before_run_admission_and_reports_an_unconnected_pin() {
         json!({"quantity":"voltage","channel":"<ID>_V","unit":"V"})
     );
     let mut circuit = json!({
-        "version": 16,
+        "version": 17,
         "parts": {
             "K": {"type":"constant","parameters":{"value":3}},
             "L1": {"type":"label","parameters":{"text":"signal"}},
@@ -1078,7 +1095,7 @@ fn completed_run_reports_solver_warning_and_step() {
     let folder = TestDirectory::new("solver-warning");
     let file = "current-source.litzsim";
     let circuit = json!({
-        "version": 16,
+        "version": 17,
         "simulation": {"timeStep_s": 0.0001, "stopTime_s": 0.001},
         "parts": {
             "PWM1": {"type": "pwm", "parameters": {"frequency_Hz": 2000, "duty": 0.7}},
@@ -1116,6 +1133,74 @@ fn completed_run_reports_solver_warning_and_step() {
     for field in ["warnings", "integrationStep"] {
         assert_eq!(entry[field], status[field], "{field}");
     }
+}
+
+#[test]
+fn a_definition_with_blocks_flattens_inside_its_scope() {
+    let folder = TestDirectory::new("subcircuit-flat");
+    let nested = include_str!("../../litzsim-core/tests/subcircuits/nested.litzsim");
+    std::fs::write(folder.0.join("nested.litzsim"), nested).unwrap();
+    let args = [
+        "inspect",
+        "nested.litzsim",
+        "--json",
+        "--in",
+        "Drive",
+        "--only",
+        "flat",
+    ];
+    let flat = folder.run(&args, true);
+    assert_eq!(flat["flat"]["parts"]["S2/G1"]["parameters"]["gain"], 3.0);
+    // The resident process answers the same query and keeps serving.
+    let mut child = folder
+        .command()
+        .arg("serve")
+        .current_dir(&folder.0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    for request in [
+        json!({"op": "ping"}),
+        json!({"op": "inspect", "file": "nested.litzsim", "in": "Drive", "only": "flat"}),
+        json!({"op": "ping"}),
+    ] {
+        writeln!(input, "{request}").unwrap();
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        let response: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(response["ok"], true, "{request}: {response}");
+        if request["op"] == "inspect" {
+            assert_eq!(response["flat"], flat["flat"]);
+        }
+    }
+    drop(input);
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn a_subcircuit_run_snapshot_alone_reproduces_the_waveform() {
+    let folder = TestDirectory::new("subcircuit-run");
+    let nested = include_str!("../../litzsim-core/tests/subcircuits/nested.litzsim");
+    std::fs::write(folder.0.join("nested.litzsim"), nested).unwrap();
+    let started = folder.run(&["start", "nested.litzsim"], true);
+    let run = PathBuf::from(started["runDirectory"].as_str().unwrap());
+    terminal(&folder, run.to_str().unwrap(), "completed");
+    // The snapshot keeps the definitions; it runs without the source file.
+    std::fs::remove_file(folder.0.join("nested.litzsim")).unwrap();
+    let snapshot = run.join("circuit.litzsim");
+    folder.run(&["run", snapshot.to_str().unwrap(), "again.litzwave"], true);
+    let staged = litzsim_core::waves::read(&run.join("result.litzwave")).unwrap();
+    let again = litzsim_core::waves::read(&folder.0.join("again.litzwave")).unwrap();
+    let names = |wave: &litzsim_core::waves::Waveform| -> Vec<String> {
+        wave.channels().iter().map(|c| c.name.clone()).collect()
+    };
+    assert_eq!(names(&staged), names(&again));
+    assert!(names(&staged).contains(&"X1/S2/G1_out".to_owned()));
+    assert!(staged.rows().len() > 1);
+    assert!(staged.rows().eq(again.rows()));
 }
 
 #[test]
@@ -1830,7 +1915,7 @@ fn file_commands_round_trip_and_reject_failed_batches() {
     assert_eq!(stored["revision"], after);
     assert_eq!(stored["diskRevision"], edited["diskRevision"]);
     assert_eq!(stored["document"]["layout"]["Q1"]["mirror"], "horizontal");
-    assert_eq!(stored["document"]["version"], 16);
+    assert_eq!(stored["document"]["version"], 17);
     assert_eq!(stored["document"]["parts"]["R1"]["showName"], false);
     assert_eq!(
         stored["document"]["simulation"]["integrationMethod"],

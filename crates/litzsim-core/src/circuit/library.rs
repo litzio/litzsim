@@ -53,6 +53,8 @@ pub struct PartDefinition {
     pub arrays: &'static [(&'static str, &'static [f64])],
     /// Terminal roles in pin order. An empty slice means all are electrical.
     pin_kinds: &'static [PinKind],
+    /// A subcircuit port: the terminal of the block that uses the definition.
+    port: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -90,6 +92,8 @@ impl PartDefinition {
             TRANSFER_FUNCTION_KIND => {
                 BTreeMap::from([(super::variables::EXPRESSION.into(), "1/(100u*s+1)".into())])
             }
+            // Signal flows left to right, so an output port starts on the right side.
+            "outputPort" => BTreeMap::from([("side".into(), "right".into())]),
             _ => self
                 .defaults
                 .iter()
@@ -118,7 +122,7 @@ impl PartDefinition {
     }
 
     pub(crate) fn is_control(self) -> bool {
-        !self.voltage_source && self.pin_kinds.contains(&PinKind::SignalOutput)
+        !self.voltage_source && !self.port && self.pin_kinds.contains(&PinKind::SignalOutput)
     }
 
     pub(crate) fn always_recorded(self) -> Option<RecordQuantity> {
@@ -166,6 +170,9 @@ pub(crate) const TRANSFER_FUNCTION_KIND: &str = "transferFunction";
 pub(crate) const SIGNAL_VOLTAGE_KIND: &str = "signalVoltage";
 pub(crate) const SIGNAL_CURRENT_KIND: &str = "signalCurrent";
 pub(crate) const NOT_KIND: &str = "not";
+pub(crate) const SUBCIRCUIT_KIND: &str = "subcircuit";
+pub(crate) const PORT_KINDS: [&str; 3] = ["port", "inputPort", "outputPort"];
+pub(crate) const PORT_SIDES: [&str; 4] = ["left", "right", "top", "bottom"];
 
 pub(crate) const CLARKE_KINDS: [&str; 2] = ["abcToAlphaBeta", "alphaBetaToAbc"];
 pub(crate) const PARK_KINDS: [&str; 2] = ["alphaBetaToDq", "dqToAlphaBeta"];
@@ -305,6 +312,9 @@ define_part_terminals! {
         MATH_FUNCTION => (&["in1", "out"], &[]),
         TRANSFER_FUNCTION_KIND => (&["in", "out"], &[]),
         NOT_KIND | "sin" | "cos" => (&["in", "out"], &[]),
+        "port" | "inputPort" | "outputPort" => (&["p"], &[]),
+        // The block's terminals are the port parts of its definition.
+        SUBCIRCUIT_KIND => (&[], &[]),
 }
 
 pub fn part_definition(kind: &str) -> Option<PartDefinition> {
@@ -359,6 +369,10 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
         DIGITAL_PWM_KIND => &[[-1, 0], [1, -1], [1, 1]],
         "carrier" => &[[1, 0]],
         "comparator" | "multiply" | "atan2" => &[[-1, -1], [-1, 1], [1, 0]],
+        // The inside of the definition lies on the terminal side.
+        "port" | "inputPort" => &[[1, 0]],
+        "outputPort" => &[[-1, 0]],
+        SUBCIRCUIT_KIND => &[],
         _ => &[[0, -1], [0, 1]],
     };
     let id_prefix = match kind {
@@ -403,6 +417,10 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
         "pi" => "PI",
         TRANSFER_FUNCTION_KIND => "TF",
         NOT_KIND => "NOT",
+        "port" => "P",
+        "inputPort" => "IN",
+        "outputPort" => "OUT",
+        SUBCIRCUIT_KIND => "X",
         _ => "AM",
     };
     Some(PartDefinition {
@@ -432,6 +450,8 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
             &[("alignment", &["cos", "sin"])]
         } else if kind == "sine" {
             &[("thetaOutput", &["off", "zeroToTwoPi", "minusPiToPi"])]
+        } else if PORT_KINDS.contains(&kind) {
+            &[("side", &PORT_SIDES)]
         } else {
             &[]
         },
@@ -491,8 +511,12 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
             "variableResistor" | SIGNAL_VOLTAGE_KIND | SIGNAL_CURRENT_KIND => {
                 &[Electrical, Electrical, SignalInput]
             }
+            // Inside the definition an input port drives its net.
+            "inputPort" => &[SignalOutput],
+            "outputPort" => &[SignalInput],
             _ => &[],
         },
+        port: PORT_KINDS.contains(&kind),
     })
 }
 

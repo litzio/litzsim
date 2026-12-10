@@ -1,0 +1,254 @@
+{
+  "version": 17,
+  "variables": {
+    "k_total": 2
+  },
+  "subcircuits": {
+    "Drive": {
+      "variables": {
+        "ka": 2,
+        "kb": 3
+      },
+      "parts": {
+        "in": {
+          "type": "inputPort",
+          "parameters": {
+            "side": "left"
+          }
+        },
+        "S1": {
+          "type": "subcircuit",
+          "definition": "Stage",
+          "parameters": {
+            "k": "ka"
+          }
+        },
+        "S2": {
+          "type": "subcircuit",
+          "definition": "Stage",
+          "parameters": {
+            "k": "kb"
+          }
+        },
+        "V1": {
+          "type": "signalVoltage",
+          "parameters": {
+            "gain": 1
+          }
+        },
+        "Rs": {
+          "type": "resistor",
+          "parameters": {
+            "resistance_ohm": 1
+          },
+          "record": {
+            "current": true
+          }
+        },
+        "p": {
+          "type": "port",
+          "parameters": {
+            "side": "right"
+          }
+        },
+        "n": {
+          "type": "port",
+          "parameters": {
+            "side": "right"
+          }
+        }
+      },
+      "nets": {
+        "a": [
+          "in.p",
+          "S1.in"
+        ],
+        "m": [
+          "S1.out",
+          "S2.in"
+        ],
+        "cmd": [
+          "S2.out",
+          "V1.in"
+        ],
+        "top": [
+          "V1.p",
+          "Rs.p"
+        ],
+        "out": [
+          "Rs.n",
+          "p.p"
+        ],
+        "ret": [
+          "V1.n",
+          "n.p"
+        ]
+      },
+      "layout": {
+        "in": {
+          "x": 0,
+          "y": 0
+        },
+        "S1": {
+          "x": 5,
+          "y": 0
+        },
+        "S2": {
+          "x": 12,
+          "y": 0
+        },
+        "V1": {
+          "x": 18,
+          "y": 4
+        },
+        "Rs": {
+          "x": 22,
+          "y": 0
+        },
+        "p": {
+          "x": 28,
+          "y": 0
+        },
+        "n": {
+          "x": 28,
+          "y": 8
+        }
+      }
+    },
+    "Stage": {
+      "variables": {
+        "k": 2
+      },
+      "parts": {
+        "in": {
+          "type": "inputPort",
+          "parameters": {
+            "side": "left"
+          }
+        },
+        "G1": {
+          "type": "gain",
+          "parameters": {
+            "gain": "k"
+          },
+          "record": {
+            "output": true
+          }
+        },
+        "out": {
+          "type": "outputPort",
+          "parameters": {
+            "side": "right"
+          }
+        }
+      },
+      "nets": {
+        "a": [
+          "in.p",
+          "G1.in"
+        ],
+        "b": [
+          "G1.out",
+          "out.p"
+        ]
+      },
+      "layout": {
+        "in": {
+          "x": 0,
+          "y": 0
+        },
+        "G1": {
+          "x": 4,
+          "y": 0
+        },
+        "out": {
+          "x": 8,
+          "y": 0
+        }
+      }
+    }
+  },
+  "parts": {
+    "STEP1": {
+      "type": "step",
+      "parameters": {
+        "stepTime_s": 0.0001,
+        "before": 0,
+        "after": 1
+      }
+    },
+    "X1": {
+      "type": "subcircuit",
+      "definition": "Drive",
+      "parameters": {
+        "kb": "k_total*2"
+      }
+    },
+    "R1": {
+      "type": "resistor",
+      "parameters": {
+        "resistance_ohm": 10
+      },
+      "record": {
+        "current": true
+      }
+    },
+    "C1": {
+      "type": "capacitor",
+      "parameters": {
+        "capacitance_F": 1e-05,
+        "initialVoltage_V": 0
+      },
+      "record": {
+        "voltage": true
+      }
+    },
+    "GND1": {
+      "type": "ground",
+      "parameters": {}
+    }
+  },
+  "nets": {
+    "ref": [
+      "STEP1.out",
+      "X1.in"
+    ],
+    "load": [
+      "X1.p",
+      "R1.p",
+      "C1.p"
+    ],
+    "gnd": [
+      "X1.n",
+      "R1.n",
+      "C1.n",
+      "GND1.ref"
+    ]
+  },
+  "layout": {
+    "STEP1": {
+      "x": 0,
+      "y": 0
+    },
+    "X1": {
+      "x": 8,
+      "y": 0
+    },
+    "R1": {
+      "x": 16,
+      "y": 0
+    },
+    "C1": {
+      "x": 20,
+      "y": 0
+    },
+    "GND1": {
+      "x": 16,
+      "y": 8
+    }
+  },
+  "simulation": {
+    "timeStep_s": 1e-05,
+    "stopTime_s": 0.001
+  }
+}

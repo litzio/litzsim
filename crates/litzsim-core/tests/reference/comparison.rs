@@ -15,7 +15,7 @@ const SETTLED_RELATIVE_ERROR: f64 = 1e-4;
 pub(super) fn circuit(case: Case, h: f64) -> Value {
     let p = case.point();
     let part = |kind: &str, parameters: Value| json!({"type":kind,"parameters":parameters});
-    let mut d = json!({"version":16,"layout":{},"parts":{},"nets":{},
+    let mut d = json!({"version":17,"layout":{},"parts":{},"nets":{},
         "simulation":{"timeStep_s":h,"stopTime_s":p.period*p.cycles as f64}});
     let parts = &mut d["parts"];
     parts["G"] = part("ground", json!({}));

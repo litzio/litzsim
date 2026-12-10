@@ -1,4 +1,4 @@
-import { CHOICES, PARAMETER_LABELS, orderedParameters, sinePeakFromInput } from "./parts.js";
+import { CHOICES, PARAMETER_LABELS, formatSI, orderedParameters, sinePeakFromInput } from "./parts.js";
 import {
   clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming,
   initialClock, samplingPositions, sumParameterOps,
@@ -9,6 +9,31 @@ const UNIT_LABELS = { ohm: "Ω", deg: "°", "1": "", signal: "", "1/s": "", "sig
 
 export function setParameter(id, key, value, current) {
   return Object.is(current[key], value) ? [] : [{ op: "setParameter", id, key, value }];
+}
+
+// A subcircuit block shows every variable of its definition. A variable the
+// block does not set has no value of its own: its default is evaluated inside
+// the definition, so showing the default as the value would let an untouched
+// commit write it back in the block's (outer) scope.
+export function valueParameters(document, part) {
+  if (part.type !== "subcircuit") return part.parameters;
+  const variables = document.subcircuits?.[part.definition]?.variables ?? {};
+  return { ...Object.fromEntries(Object.keys(variables).map(name => [name, undefined])), ...part.parameters };
+}
+
+// Hint text for the variables a block leaves at the definition default: the
+// evaluated number, followed by the definition's own formula when it has one.
+export function definitionDefaults(document, part, resolved = {}) {
+  if (part.type !== "subcircuit") return {};
+  const variables = document.subcircuits?.[part.definition]?.variables ?? {};
+  return Object.fromEntries(Object.entries(variables)
+    .filter(([name]) => part.parameters[name] === undefined)
+    .map(([name, source]) => {
+      const value = resolved[name] ?? source;
+      const number = typeof value === "number" ? formatSI(value) : null;
+      const formula = typeof source === "string" ? source : null;
+      return [name, `기본값 ${[number, formula && (number ? `(${formula})` : formula)].filter(Boolean).join(" ")}`];
+    }));
 }
 
 export function parameterFields(part, symbol) {

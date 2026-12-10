@@ -479,7 +479,8 @@ fn admit(
             "expected": expected_revision, "actual": revision,
         }));
     }
-    let numeric = document.numeric();
+    let flat = document.flatten().map_err(|err| json!(err))?;
+    let numeric = flat.numeric();
     solver::validate_probe_reference(numeric).map_err(|err| json!(err))?;
     let (directory, circuit) = circuit_file(file)?;
     let root = directory.join("runs");
@@ -1133,6 +1134,7 @@ pub fn solve(path: &Path) -> bool {
 fn solve_staged(path: &Path) -> Result<(), Value> {
     let owner_closed = watch_eof(io::stdin());
     let opened = circuit::open(&path.join(SNAPSHOT)).map_err(|err| json!(err))?;
+    let flat = opened.document.flatten().map_err(|err| json!(err))?;
     let started = Instant::now();
     let mut next_poll = started;
     let mut next_flush = started + FIRST_FLUSH;
@@ -1141,7 +1143,7 @@ fn solve_staged(path: &Path) -> Result<(), Value> {
     let staged = path.join(STAGED);
     let start_cycles = solver::thread_cycles();
     let (result, stream_error) = waves::stream_staged(&staged, |stream| {
-        solver::simulate_with_details(&opened.document, |time| {
+        solver::simulate_with_details(&flat, |time| {
             if owner_closed.load(Ordering::Acquire) {
                 return true;
             }

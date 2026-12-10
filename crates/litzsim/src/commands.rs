@@ -36,6 +36,8 @@ impl<'a> Selection<'a> {
             "inspect" => &[
                 "diskRevision",
                 "document",
+                "flat",
+                "instances",
                 "labelWarnings",
                 "measurements",
                 "missingPins",
@@ -46,6 +48,7 @@ impl<'a> Selection<'a> {
                 "resolvedPinNets",
                 "revision",
                 "signalFlow",
+                "subcircuits",
                 "transferFunctions",
                 "transformerConventions",
                 "variables",
@@ -120,6 +123,34 @@ impl<'a> Selection<'a> {
     }
 }
 
+/// Take `--in NAME` out of the remaining command options.
+fn scope_option(options: &[OsString]) -> Result<(Option<&str>, Vec<OsString>), Value> {
+    let mut scope = None;
+    let mut rest = Vec::new();
+    let mut options = options.iter();
+    while let Some(option) = options.next() {
+        if option == "--in" && scope.is_none() {
+            scope = Some(text_arg(options.next().ok_or_else(usage)?)?);
+        } else {
+            rest.push(option.clone());
+        }
+    }
+    Ok((scope, rest))
+}
+
+/// The layout of the top level, or of definition `scope` with the file revision.
+fn layout_reply(document: &Document, scope: Option<&str>) -> Result<Value, Value> {
+    let Some(name) = scope else {
+        return Ok(json!(
+            litzsim_core::layout::layout(document).map_err(core_error)?
+        ));
+    };
+    let body = document.scoped(name).map_err(core_error)?;
+    let mut layout = litzsim_core::layout::layout(&body).map_err(core_error)?;
+    layout.revision = document.revision();
+    Ok(json!(layout))
+}
+
 fn examples(directory: &Path) -> Result<Vec<Example>, Value> {
     let bytes = std::fs::read(directory.join("catalog.json"))
         .map_err(|error| request_error(format!("Could not read the example catalog: {error}")))?;
@@ -160,16 +191,16 @@ pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
             return Ok(json!({ "ok": true, "part": part }));
         }
         [cmd, file, flag, options @ ..] if cmd == "inspect" && flag == "--json" => {
-            let selection = Selection::from_args("inspect", options)?;
-            let response = inspect_file(Path::new(file), None, &selection)?;
+            let (scope, options) = scope_option(options)?;
+            let selection = Selection::from_args("inspect", &options)?;
+            let response = inspect_file(Path::new(file), None, &selection, scope)?;
             return Ok(selection.project(response));
         }
         [cmd, file, flag, options @ ..] if cmd == "layout" && flag == "--json" => {
-            let selection = Selection::from_args("layout", options)?;
+            let (scope, options) = scope_option(options)?;
+            let selection = Selection::from_args("layout", &options)?;
             let opened = circuit::open(Path::new(file)).map_err(core_error)?;
-            return Ok(selection.project(success(
-                litzsim_core::layout::layout(&opened.document).map_err(core_error)?,
-            )));
+            return Ok(selection.project(success(layout_reply(&opened.document, scope)?)));
         }
         [cmd, file, out] if cmd == "run" => {
             return run(Path::new(file), Path::new(out));
@@ -200,14 +231,15 @@ pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
         [cmd, file, expect, revision, option, input, options @ ..]
             if cmd == "apply" && expect == "--expect" && option == "--ops" =>
         {
-            let selection = Selection::from_args("apply", options)?;
+            let (scope, options) = scope_option(options)?;
+            let selection = Selection::from_args("apply", &options)?;
             let path = Path::new(file);
             let bytes = read_input(input)?;
             let ops = parse_ops(&bytes)?;
             let opened = circuit::open(path).map_err(core_error)?;
-            let result =
-                circuit::apply(&opened.document, text_arg(revision)?, &ops).map_err(core_error)?;
-            let layout = litzsim_core::layout::layout(&result.document).map_err(core_error)?;
+            let result = circuit::apply_in(&opened.document, text_arg(revision)?, &ops, scope)
+                .map_err(core_error)?;
+            let layout = layout_reply(&result.document, scope)?;
             let disk_revision = circuit::save(
                 path,
                 &result.document,
@@ -326,10 +358,10 @@ fn wave_file(path: PathBuf, options: &[OsString]) -> Result<Value, Value> {
 
 fn run(path: &Path, out: &Path) -> Result<Value, Value> {
     let opened = circuit::open(path).map_err(core_error)?;
+    let flat = opened.document.flatten().map_err(core_error)?;
     let start_cycles = litzsim_core::solver::thread_cycles();
     let (wave, warnings, integration_step) =
-        litzsim_core::solver::simulate_with_details(&opened.document, |_| false)
-            .map_err(core_error)?;
+        litzsim_core::solver::simulate_with_details(&flat, |_| false).map_err(core_error)?;
     let solver_thread_cycles =
         start_cycles.and_then(|start| litzsim_core::solver::thread_cycles()?.checked_sub(start));
     waves::write(out, &wave)
@@ -353,23 +385,42 @@ fn inspect_file(
     path: &Path,
     known_disk_revision: Option<&str>,
     selection: &Selection<'_>,
+    scope: Option<&str>,
 ) -> Result<Value, Value> {
     let Some(opened) = circuit::open_if_changed(path, known_disk_revision).map_err(core_error)?
     else {
         return Ok(json!({ "ok": true, "unchanged": true }));
     };
-    let mut response = inspect_reply(&opened.document, selection);
+    let mut response = inspect_reply(&opened.document, selection, scope)?;
     response["diskRevision"] = opened.disk_revision.into();
     Ok(response)
 }
 
-fn inspect_reply(document: &Document, selection: &Selection<'_>) -> Value {
-    let inspection = document.inspect();
+/// Inspect the top level, or definition `scope` as a circuit of its own.
+fn inspect_reply(
+    document: &Document,
+    selection: &Selection<'_>,
+    scope: Option<&str>,
+) -> Result<Value, Value> {
+    let body = scope
+        .map(|name| document.scoped(name))
+        .transpose()
+        .map_err(core_error)?;
+    let target = body.as_ref().unwrap_or(document);
+    let inspection = target.inspect();
     let mut response = success(&inspection);
+    if scope.is_some() {
+        response["revision"] = document.revision().into();
+    }
     if selection.includes("signalFlow") {
         response["signalFlow"] = json!(inspection.signal_flow());
     }
-    response
+    if selection.includes("flat") {
+        response["flat"] = target
+            .flat_json()
+            .unwrap_or_else(|error| json!({ "error": error }));
+    }
+    Ok(response)
 }
 
 #[derive(Deserialize)]
@@ -401,6 +452,9 @@ struct Request<'a> {
     #[serde(rename = "to_s")]
     to_s: Option<f64>,
     pixels: Option<u32>,
+    /// A subcircuit definition for inspect, layout and apply.
+    #[serde(rename = "in")]
+    scope: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -481,6 +535,12 @@ fn measure_view<'a>(
 
 fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
     let selection = Selection::new(request.op, request.only.as_deref())?;
+    if request.scope.is_some() && !matches!(request.op, "inspect" | "layout" | "apply") {
+        return Err(request_error(
+            "in is supported for inspect, layout and apply",
+        ));
+    }
+    let scope = request.scope.as_deref();
     let response = match request.op {
         "ping" => Ok(litzsim_core::ping()),
         "new" => Ok(success(Document::new().inspect())),
@@ -498,8 +558,10 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
             create_circuit(&file, document)
         }
         "inspect" => match (request.file, request.document) {
-            (Some(file), None) => inspect_file(&file, request.expected_disk_revision, &selection),
-            (None, Some(raw)) => Ok(inspect_reply(&document(raw)?, &selection)),
+            (Some(file), None) => {
+                inspect_file(&file, request.expected_disk_revision, &selection, scope)
+            }
+            (None, Some(raw)) => inspect_reply(&document(raw)?, &selection, scope),
             _ => Err(request_error("inspect requires either file or document")),
         },
         "copy" => {
@@ -520,13 +582,14 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
                     fragment,
                     grid: request.grid,
                 }],
+                None,
             )
         }
         "apply" => {
             let document = document(required(request.document, "document")?)?;
             let expected = required(request.expected_revision, "expectedRevision")?;
             let ops = parse_ops(required(request.ops, "ops")?.get().as_bytes())?;
-            apply_reply(&document, expected, &ops)
+            apply_reply(&document, expected, &ops, scope)
         }
         "labelRenameMerges" => {
             let document = document(required(request.document, "document")?)?;
@@ -567,13 +630,9 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
         "layout" => match (request.file, request.document) {
             (Some(file), None) => {
                 let opened = circuit::open(&file).map_err(core_error)?;
-                Ok(success(
-                    litzsim_core::layout::layout(&opened.document).map_err(core_error)?,
-                ))
+                Ok(success(layout_reply(&opened.document, scope)?))
             }
-            (None, Some(raw)) => Ok(success(
-                litzsim_core::layout::layout(&document(raw)?).map_err(core_error)?,
-            )),
+            (None, Some(raw)) => Ok(success(layout_reply(&document(raw)?, scope)?)),
             _ => Err(request_error("layout requires either file or document")),
         },
         "librarySymbols" => {
@@ -586,6 +645,7 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
                     &revision,
                     &[Operation::Add {
                         kind: kind.clone(),
+                        definition: None,
                         grid: Some([0, 0]),
                     }],
                 )
@@ -665,9 +725,14 @@ fn preview_reply(document: &Document, expected: &str, ops: &[Operation]) -> Resu
     Ok(response)
 }
 
-fn apply_reply(document: &Document, expected: &str, ops: &[Operation]) -> Result<Value, Value> {
-    let edited = circuit::apply(document, expected, ops).map_err(core_error)?;
-    let layout = litzsim_core::layout::layout(&edited.document).map_err(core_error)?;
+fn apply_reply(
+    document: &Document,
+    expected: &str,
+    ops: &[Operation],
+    scope: Option<&str>,
+) -> Result<Value, Value> {
+    let edited = circuit::apply_in(document, expected, ops, scope).map_err(core_error)?;
+    let layout = layout_reply(&edited.document, scope)?;
     Ok(
         json!({ "ok": true, "document": edited.document, "receipt": edited.receipt, "layout": layout }),
     )

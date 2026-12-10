@@ -153,8 +153,10 @@ pub fn part_info(kind: &str) -> Option<PartInfo<'_>> {
     let definition = part_definition(kind)?;
     let part = Part {
         kind: kind.into(),
+        definition: None,
         record: Default::default(),
         show_name: None,
+        block: None,
         parameters: definition.new_parameters(kind, &format!("{}1", definition.id_prefix)),
     };
     let mut pins: Vec<_> = part
@@ -262,6 +264,18 @@ pub fn part_info(kind: &str) -> Option<PartInfo<'_>> {
         }
         "phaseShiftPwm" => Some(
             "The frequency input is in Hz and phase is in degrees. Positive phase delays gateC and gateD relative to gateA and gateB.",
+        ),
+        "port" => Some(
+            "Only inside a subcircuit definition. Its ID names an electrical terminal of the block. side (left, right, top or bottom) places the terminal on the block; on a side, terminals follow the ports' places in the definition (top to bottom, or left to right).",
+        ),
+        "inputPort" => Some(
+            "Only inside a subcircuit definition. Its ID names a signal input of the block; inside, p drives the definition's net. side places the terminal on the block.",
+        ),
+        "outputPort" => Some(
+            "Only inside a subcircuit definition. Its ID names a signal output of the block; inside, p reads the definition's net. side places the terminal on the block. An unconnected output is allowed.",
+        ),
+        "subcircuit" => Some(
+            "A block that uses definition, an entry of the circuit's subcircuits: {\"type\":\"subcircuit\",\"definition\":\"CurrentLoop\",\"parameters\":{\"Kp\":\"Kp_i\"}}. Its terminals are the definition's port IDs (X1.ref). parameters may set any of the definition's variables to a number or an expression in the variables where the block is placed; others use the definition's values. Expressions inside a definition use only its own variables. Before simulating, X1's parts become X1/L1 and their channels X1/L1_A; labels join only within the same block. Add with {\"op\":\"add\",\"type\":\"subcircuit\",\"definition\":\"CurrentLoop\"}. Edit a definition with apply --in NAME.",
         ),
         _ => None,
     };
