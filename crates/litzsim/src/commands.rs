@@ -1,7 +1,7 @@
 use crate::runs::{self, Kernel, Runs};
 use litzsim_core::{
     circuit::{self, Document, Fragment, Operation, SaveMode},
-    waves,
+    waves::{self, measurements::Definition},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -279,6 +279,13 @@ pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
 }
 
 fn measure_file(path: &Path, options: &[OsString]) -> Result<Value, Value> {
+    if let [flag, file] = options
+        && flag == "--definitions"
+    {
+        let definitions = serde_json::from_slice::<Vec<Definition>>(&read_input(file)?)
+            .map_err(|error| request_error(format!("Invalid measurement definitions: {error}")))?;
+        return Runs::default().measure_definitions(path.into(), &definitions);
+    }
     let (channels, from, to, pixels) = wave_options(options)?;
     if pixels.is_some() {
         return Err(usage());
@@ -444,6 +451,7 @@ struct Request<'a> {
     kernel: Option<&'a str>,
     audit: Option<bool>,
     channels: Option<Vec<String>>,
+    definitions: Option<Vec<Definition>>,
     #[serde(rename = "from_s")]
     from_s: Option<f64>,
     #[serde(rename = "to_s")]
@@ -534,6 +542,10 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
     let selection = Selection::new(request.op, request.only.as_deref())?;
     let response = match request.op {
         "ping" => Ok(litzsim_core::ping()),
+        "measureDefinitions" => {
+            let path = wave_source(runs, &request)?;
+            runs.measure_definitions(path, &required(request.definitions, "definitions")?)
+        }
         "new" => Ok(success(Document::new().inspect())),
         "listExamples" => Ok(json!({
             "ok": true,
