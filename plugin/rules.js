@@ -1036,15 +1036,41 @@ export function resultSession(storage, onAccepted) {
 }
 
 /**
- * What a `fileOpen` prop asks of the circuit screen, once per `request`: open the
- * circuit, or show the waveform file on the waveform screen. Litzio repeats the same
- * `request` only when it remounts the screen, which starts with nothing handled.
+ * What a `fileOpen` prop asks of the circuit screen, given the `fileOpen` it last acted
+ * on (`handled`). A new `request` opens the circuit, or shows the waveform file on the
+ * waveform screen. Litzio repeats a `request` when it remounts the screen, which starts
+ * with nothing handled, and when the explorer renames or moves the circuit the tab
+ * opened: the same `request` then brings the new `path` (`moved`, from the old one).
  */
 export function fileOpenRequest(fileOpen, handled) {
-  if (!fileOpen || !Number.isFinite(fileOpen.request) || fileOpen.request === handled || !text(fileOpen.path)) return null;
-  if (fileOpen.actionId === FILE_ACTIONS.circuit) return { kind: "circuit", path: fileOpen.path };
-  if (fileOpen.actionId === FILE_ACTIONS.waveform) return { kind: "waveform", path: fileOpen.path };
-  return null;
+  if (!fileOpen || !Number.isFinite(fileOpen.request) || !text(fileOpen.path)) return null;
+  const kind = fileOpen.actionId === FILE_ACTIONS.circuit ? "circuit"
+    : fileOpen.actionId === FILE_ACTIONS.waveform ? "waveform" : null;
+  if (!kind) return null;
+  if (fileOpen.request !== handled?.request) return { kind, path: fileOpen.path };
+  return kind === "circuit" && fileOpen.path !== handled.path ? { kind: "moved", from: handled.path, path: fileOpen.path } : null;
+}
+
+/** The folder of a circuit file with its trailing separator, for a request about all runs in it. */
+export function circuitFolder(file) {
+  return file.slice(0, file.length - fileName(file).length);
+}
+
+/**
+ * The run list of a circuit holds the runs of its file name in its folder, so after a
+ * rename or move the runs of the old name drop out of it. Given the old folder's runs,
+ * one notice says how many; none when there are none.
+ */
+export function movedRunsNotice(from, to, runs) {
+  const name = fileName(from);
+  const left = (runs ?? []).filter(run => text(run?.circuit) && fileKey(run.circuit) === fileKey(name));
+  if (!left.length) return null;
+  const pinned = left.filter(run => run.pinned).length;
+  const moved = fileKey(circuitFolder(from)) !== fileKey(circuitFolder(to));
+  return {
+    id: `moved:${fileKey(to)}`, severity: "warning",
+    message: `${moved ? "옮기기 전 폴더" : "이전 이름"}의 ${name} 실행 ${left.length}개${pinned ? `(고정 ${pinned}개 포함)` : ""}는 실행 선택에 나오지 않습니다. ${moved ? "그 폴더" : "회로 폴더"}의 runs에 남아 있습니다.`,
+  };
 }
 
 /**
