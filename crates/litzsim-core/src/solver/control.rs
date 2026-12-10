@@ -1894,6 +1894,65 @@ impl<'a> Control<'a> {
         }
     }
 
+    /// Keep only what an observation event at `time` changed: observer blocks
+    /// with their own event there and the observer blocks that read them.
+    /// Other held values and all controller states stay at the accepted
+    /// boundary, so the event cannot change what another block samples.
+    pub(super) fn retain_observation_event(&mut self, trial: &Self, previous: f64, time: f64) {
+        let mut affected: Vec<_> = self
+            .blocks
+            .iter()
+            .zip(&trial.blocks)
+            .enumerate()
+            .map(|(i, (block, updated))| {
+                !self.drives_power[i]
+                    && match block.equation {
+                        Equation::Comparator | Equation::Pwm | Equation::DutyPwm { .. } => {
+                            trial.values[i] != self.values[i]
+                        }
+                        _ if block.clock.is_some() => {
+                            block.clock.as_ref().map(LocalClock::next)
+                                != updated.clock.as_ref().map(LocalClock::next)
+                        }
+                        ref source if source.is_time_source() => {
+                            same_clock_time(source.next_corner(previous), time)
+                        }
+                        _ => false,
+                    }
+            })
+            .collect();
+        for (sampler, updated) in self.samplers.iter().zip(&trial.samplers) {
+            if !self.drives_power[sampler.index] && sampler.clock.next() != updated.clock.next() {
+                affected[sampler.index] = true;
+            }
+        }
+        // Power blocks never read observer blocks, so the closure stays
+        // inside the observer graph.
+        let mut grown = true;
+        while grown {
+            grown = false;
+            for (i, block) in self.blocks.iter().enumerate() {
+                if !affected[i] && block.inputs.iter().any(|&driver| affected[driver]) {
+                    affected[i] = true;
+                    grown = true;
+                }
+            }
+        }
+        for (i, block) in self.blocks.iter_mut().enumerate() {
+            if affected[i] {
+                self.values[i] = trial.values[i];
+                if block.clock.is_some() || matches!(block.equation, Equation::DutyPwm { .. }) {
+                    block.clone_from(&trial.blocks[i]);
+                }
+            }
+        }
+        for (sampler, updated) in self.samplers.iter_mut().zip(&trial.samplers) {
+            if affected[sampler.index] {
+                sampler.clone_from(updated);
+            }
+        }
+    }
+
     fn evaluate(
         &mut self,
         time: f64,
