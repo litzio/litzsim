@@ -74,3 +74,20 @@ test("all core library numeric parameters have Korean UI labels or the ESR acron
     assert.match(PARAMETER_LABELS[key], key === "esr_ohm" ? /^ESR$/ : /[가-힣]/, key);
   }
 });
+
+test("a subcircuit block lists every definition variable with its own value or the default", async () => {
+  const { parameterFields, valueParameters } = await import("./value-fields.js");
+  const { partLabel } = await import("./parts.js");
+  const document = { subcircuits: { Loop: { variables: { Kp: 0.1, Ki: "Kp*10" } } } };
+  const part = { type: "subcircuit", definition: "Loop", parameters: { Ki: 5 } };
+  const shown = valueParameters(document, part);
+  assert.deepEqual(shown, { Kp: 0.1, Ki: 5 });
+  const fields = parameterFields({ ...part, parameters: shown });
+  assert.deepEqual(fields.map(field => [field.name, field.value]), [["Kp", 0.1], ["Ki", 5]]);
+  // Editing writes only the block's own value; the definition keeps its default.
+  assert.deepEqual(fields[0].operations(0.2, part.parameters, "X1"),
+    [{ op: "setParameter", id: "X1", key: "Kp", value: 0.2 }]);
+  const resistor = { type: "resistor", parameters: { resistance_ohm: 1 } };
+  assert.equal(valueParameters(document, resistor), resistor.parameters);
+  assert.equal(partLabel("subcircuit"), "서브회로");
+});

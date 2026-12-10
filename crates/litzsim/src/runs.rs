@@ -335,7 +335,8 @@ fn admit(
             "expected": expected_revision, "actual": revision,
         }));
     }
-    let numeric = document.numeric();
+    let flat = document.flatten().map_err(|err| json!(err))?;
+    let numeric = flat.numeric();
     solver::validate_probe_reference(numeric).map_err(|err| json!(err))?;
     let (directory, circuit) = circuit_file(file)?;
     let root = directory.join("runs");
@@ -924,11 +925,12 @@ pub fn solve(path: &Path) -> bool {
 fn solve_staged(path: &Path) -> Result<(), Value> {
     let owner_closed = watch_eof(io::stdin());
     let opened = circuit::open(&path.join(SNAPSHOT)).map_err(|err| json!(err))?;
+    let flat = opened.document.flatten().map_err(|err| json!(err))?;
     let mut next_poll = Instant::now();
     let mut next_progress = next_poll + Duration::from_millis(100);
     let mut progress_error = None;
     let start_cycles = solver::thread_cycles();
-    let result = solver::simulate_with_details(&opened.document, |time| {
+    let result = solver::simulate_with_details(&flat, |time| {
         if owner_closed.load(Ordering::Acquire) {
             return true;
         }

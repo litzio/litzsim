@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 fn timer(phase_deg: f64) -> Document {
     let circuit = json!({
-        "version": 16,
+        "version": 17,
         "layout": {},
         "simulation": {"timeStep_s": 1e-6, "stopTime_s": 16e-6},
         "parts": {

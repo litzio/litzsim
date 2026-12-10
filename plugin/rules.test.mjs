@@ -1105,7 +1105,7 @@ test("a wire end snaps to the nearest terminal within half a grid, ahead of the 
 async function crossingSheet() {
   // The core crossing fixture (layout/tests.rs): horizontal net `a` hops over vertical net `b` at (0,0).
   const opened = await call("inspect", { document: {
-    version: 16,
+    version: 17,
     parts: {
       left: { type: "ground", parameters: {} }, right: { type: "ground", parameters: {} },
       top: { type: "dc", parameters: { voltage_V: 5 } }, bottom: { type: "dc", parameters: { voltage_V: 5 } },

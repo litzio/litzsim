@@ -55,7 +55,7 @@ fn oscillator_converges_at_second_order() {
 
 fn first_order(state: Value) -> Value {
     json!({
-        "version": 16, "layout": {},
+        "version": 17, "layout": {},
         "simulation": {"timeStep_s": 0.01, "stopTime_s": 4.0},
         "parts": {
             "Reference": {"type": "constant", "parameters": {"value": 1}},
@@ -140,7 +140,7 @@ fn clocked_and_switching_blocks_in_a_continuous_component_are_rejected() {
 #[test]
 fn formula_failure_in_the_prediction_reports_the_block_and_time() {
     let value = json!({
-        "version": 16, "layout": {},
+        "version": 17, "layout": {},
         "simulation": {"timeStep_s": 1, "stopTime_s": 2},
         "parts": {
             "Rate": {"type": "mathFunction", "parameters": {"inputCount": 1, "expression": "1/x-2"}},
@@ -190,7 +190,7 @@ fn pwm_edge_splits_the_continuous_state_step() {
 #[test]
 fn signal_voltage_and_sensor_use_the_left_electrical_solution() {
     let value = json!({
-        "version": 16, "layout": {},
+        "version": 17, "layout": {},
         "simulation": {"timeStep_s": 0.1, "stopTime_s": 0.2},
         "parts": {
             "State": {"type": "integrator", "parameters": {"initialValue": 1, "min": -10, "max": 10}, "record": {"output": true}},

@@ -1,0 +1,876 @@
+//! Subcircuit definitions stored in the circuit file, their blocks, and the
+//! flat circuit the solver runs.
+
+use super::variables::{parameter_path, variable_values};
+use super::{
+    Circuit, Document, Error, FILE_VERSION, PORT_KINDS, PORT_SIDES, Part, PinKind, Placement,
+    Point, SUBCIRCUIT_KIND,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+pub(crate) fn is_port(kind: &str) -> bool {
+    PORT_KINDS.contains(&kind)
+}
+
+/// A definition's body has the same fields and rules as the top-level circuit.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Subcircuit {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::present"
+    )]
+    pub(crate) source: Option<Source>,
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "super::unique_map"
+    )]
+    pub(crate) variables: BTreeMap<String, Value>,
+    #[serde(deserialize_with = "super::unique_map")]
+    pub(crate) parts: BTreeMap<String, Part>,
+    #[serde(deserialize_with = "super::unique_map")]
+    pub(crate) nets: BTreeMap<String, Vec<String>>,
+    #[serde(deserialize_with = "super::unique_map")]
+    pub(crate) layout: BTreeMap<String, Placement>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::optional_map"
+    )]
+    pub(crate) bends: Option<BTreeMap<String, Point>>,
+}
+
+/// Where an imported definition came from. Not used to simulate.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Source {
+    /// Relative to the folder of this circuit file.
+    pub(crate) file: String,
+    /// The definition's name in that file.
+    pub(crate) definition: String,
+}
+
+/// The definition whose body a circuit holds, and the file's definition table.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Scope {
+    pub(crate) name: String,
+    pub(crate) definitions: Arc<BTreeMap<String, Subcircuit>>,
+}
+
+/// A subcircuit block: a rectangle with the definition's ports on its sides.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Block {
+    pub(crate) pins: Vec<BlockPin>,
+    /// Half width and half height of the rectangle in grid units.
+    pub(crate) half: [i32; 2],
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct BlockPin {
+    pub(crate) name: String,
+    pub(crate) offset: [i32; 2],
+    pub(crate) kind: PinKind,
+}
+
+/// The block terminal kind of a port part, seen from outside the block.
+pub(crate) fn block_pin_kind(port_kind: &str) -> PinKind {
+    match port_kind {
+        "inputPort" => PinKind::SignalInput,
+        "outputPort" => PinKind::SignalOutput,
+        _ => PinKind::Electrical,
+    }
+}
+
+impl Block {
+    /// Ports go on their `side`. On the left and right sides they run top to
+    /// bottom and on the top and bottom sides left to right, by their place
+    /// in the definition. Terminals are two grid units apart.
+    fn new(name: &str, definition: &Subcircuit) -> Self {
+        let mut sides: [Vec<((i32, i32), &str, PinKind)>; 4] = Default::default();
+        for (id, part) in &definition.parts {
+            if !is_port(&part.kind) {
+                continue;
+            }
+            let side = part
+                .parameters
+                .get("side")
+                .and_then(Value::as_str)
+                .and_then(|side| PORT_SIDES.iter().position(|name| *name == side))
+                .unwrap_or(0);
+            let at = definition.layout.get(id).copied().unwrap_or_default();
+            let key = if side < 2 { (at.y, at.x) } else { (at.x, at.y) };
+            sides[side].push((key, id, block_pin_kind(&part.kind)));
+        }
+        for side in &mut sides {
+            side.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+        }
+        let count = |side: usize| sides[side].len() as i32;
+        // Leave room for the definition name, drawn about 8 px per character.
+        let name_width = (4 * name.chars().count() as i32 - 4 + 31) / 32;
+        let half = [
+            count(2).max(count(3)).max(name_width).max(1),
+            count(0).max(count(1)).max(1),
+        ];
+        let mut pins = Vec::new();
+        for (side, ports) in sides.iter().enumerate() {
+            let n = ports.len() as i32;
+            for (index, &(_, name, kind)) in ports.iter().enumerate() {
+                let along = 2 * index as i32 - (n - 1);
+                let offset = match side {
+                    0 => [-(half[0] + 1), along],
+                    1 => [half[0] + 1, along],
+                    2 => [along, -(half[1] + 1)],
+                    _ => [along, half[1] + 1],
+                };
+                pins.push(BlockPin {
+                    name: name.to_owned(),
+                    offset,
+                    kind,
+                });
+            }
+        }
+        Self { pins, half }
+    }
+}
+
+fn definition_path(name: &str) -> String {
+    format!("/subcircuits/{}", super::variables::pointer_token(name))
+}
+
+/// Locate an error found inside a definition body in the file.
+pub(super) fn in_definition(mut error: Error, name: &str) -> Error {
+    let prefix = definition_path(name);
+    error.path = Some(match error.path.take() {
+        Some(path) => format!("{prefix}{path}"),
+        None => prefix.clone(),
+    });
+    for path in error.related_paths.iter_mut().chain(error.uses.iter_mut()) {
+        path.insert_str(0, &prefix);
+    }
+    error
+}
+
+/// Name an error found while expanding a block by the expanded path ID.
+fn in_instance(mut error: Error, path: &str) -> Error {
+    match &mut error.target_id {
+        Some(target) if !target.starts_with(&format!("{path}/")) => {
+            *target = format!("{path}/{target}");
+        }
+        Some(_) => {}
+        target @ None => *target = Some(path.to_owned()),
+    }
+    error
+}
+
+impl Circuit {
+    /// The file's definitions, also when this circuit is a definition body.
+    pub(crate) fn definitions(&self) -> &BTreeMap<String, Subcircuit> {
+        self.scope
+            .as_ref()
+            .map_or(&self.subcircuits, |scope| &scope.definitions)
+    }
+
+    pub(crate) fn require_definition(&self, name: &str) -> Result<&Subcircuit, Error> {
+        self.definitions().get(name).ok_or_else(|| {
+            let known: Vec<_> = self.definitions().keys().map(String::as_str).collect();
+            Error::invalid(
+                name,
+                format!(
+                    "unknown subcircuit definition: {name} (defined: {})",
+                    if known.is_empty() {
+                        "none".into()
+                    } else {
+                        known.join(", ")
+                    }
+                ),
+            )
+        })
+    }
+
+    /// A definition's body as a circuit of its own, with its own variables.
+    pub(crate) fn body(&self, name: &str) -> Result<Self, Error> {
+        let definition = self.require_definition(name)?;
+        let definitions = match &self.scope {
+            Some(scope) => scope.definitions.clone(),
+            None => Arc::new(self.subcircuits.clone()),
+        };
+        Ok(Self {
+            version: FILE_VERSION,
+            variables: definition.variables.clone(),
+            subcircuits: BTreeMap::new(),
+            math_programs: BTreeMap::new(),
+            parts: definition.parts.clone(),
+            nets: definition.nets.clone(),
+            layout: definition.layout.clone(),
+            bends: definition.bends.clone(),
+            simulation: self.simulation.clone(),
+            scope: Some(Arc::new(Scope {
+                name: name.into(),
+                definitions,
+            })),
+        })
+    }
+
+    /// Store an edited body back in its definition.
+    pub(crate) fn store_body(&mut self, name: &str, body: Self) {
+        let definition = self.subcircuits.get_mut(name).expect("edited definition");
+        definition.variables = body.variables;
+        definition.parts = body.parts;
+        definition.nets = body.nets;
+        definition.layout = body.layout;
+        definition.bends = body.bends;
+    }
+
+    /// Attach each block's terminals from its definition. Parts of an unknown
+    /// definition keep no terminals, and validation reports the definition.
+    pub(crate) fn refresh_blocks(&mut self) {
+        let blocks: BTreeMap<String, Arc<Block>> = self
+            .definitions()
+            .iter()
+            .map(|(name, definition)| (name.clone(), Arc::new(Block::new(name, definition))))
+            .collect();
+        let attach = |parts: &mut BTreeMap<String, Part>| {
+            for part in parts.values_mut() {
+                if part.kind == SUBCIRCUIT_KIND {
+                    part.block = part
+                        .definition
+                        .as_ref()
+                        .and_then(|name| blocks.get(name))
+                        .cloned();
+                }
+            }
+        };
+        attach(&mut self.parts);
+        for definition in self.subcircuits.values_mut() {
+            attach(&mut definition.parts);
+        }
+    }
+
+    /// The block of definition `name`, for a new block part.
+    pub(crate) fn block(&self, name: &str) -> Result<Arc<Block>, Error> {
+        Ok(Arc::new(Block::new(name, self.require_definition(name)?)))
+    }
+
+    /// The chain of definitions `[from, ..., to]` when `from` uses `to`
+    /// directly or through other definitions.
+    pub(crate) fn definition_chain(&self, from: &str, to: &str) -> Option<Vec<String>> {
+        let definitions = self.definitions();
+        let mut stack = vec![vec![from.to_owned()]];
+        let mut seen = BTreeSet::new();
+        while let Some(chain) = stack.pop() {
+            let Some(definition) = definitions.get(chain.last().expect("nonempty chain")) else {
+                continue;
+            };
+            for used in uses(definition) {
+                let mut next = chain.clone();
+                next.push(used.to_owned());
+                if used == to {
+                    return Some(next);
+                }
+                if seen.insert(used) {
+                    stack.push(next);
+                }
+            }
+        }
+        None
+    }
+
+    /// Reject a block of `name` inside the definition this circuit holds when
+    /// that definition would contain itself.
+    pub(crate) fn check_nesting(&self, name: &str) -> Result<(), Error> {
+        let Some(scope) = &self.scope else {
+            return Ok(());
+        };
+        let chain = if name == scope.name {
+            Some(vec![scope.name.clone(), name.to_owned()])
+        } else {
+            self.definition_chain(name, &scope.name).map(|chain| {
+                std::iter::once(scope.name.clone())
+                    .chain(chain)
+                    .collect::<Vec<_>>()
+            })
+        };
+        match chain {
+            Some(chain) => Err(cycle_error(chain)),
+            None => Ok(()),
+        }
+    }
+
+    /// Check every definition body and the definitions' nesting.
+    pub(super) fn validate_definitions(&self) -> Result<(), Error> {
+        if self.scope.is_some() {
+            return Ok(());
+        }
+        for name in self.subcircuits.keys() {
+            if !super::identifier(name) {
+                return Err(Error::invalid(name, "invalid subcircuit name")
+                    .at("syntax", definition_path(name)));
+            }
+            if let Some(chain) = self.definition_chain(name, name) {
+                return Err(cycle_error(chain));
+            }
+        }
+        for name in self.subcircuits.keys() {
+            let body = self.body(name)?;
+            let numeric = body
+                .resolve()
+                .map_err(|error| in_definition(error, name))?
+                .map_or(body, |(numeric, _)| numeric);
+            numeric
+                .validate()
+                .map_err(|error| in_definition(error, name))?;
+        }
+        Ok(())
+    }
+
+    /// Validate a block's definition and parameter names. Values are numbers
+    /// after resolution; while a batch is pending they may still be formulas.
+    pub(super) fn validate_instance(
+        &self,
+        id: &str,
+        part: &Part,
+        pending: bool,
+    ) -> Result<(), Error> {
+        let name = part.definition.as_deref().ok_or_else(|| {
+            Error::invalid(id, "subcircuit part requires a definition").at(
+                "undefined",
+                format!("/parts/{}/definition", super::variables::pointer_token(id)),
+            )
+        })?;
+        let definition = self.require_definition(name).map_err(|mut error| {
+            error.target_id = Some(id.into());
+            error.at(
+                "undefined",
+                format!("/parts/{}/definition", super::variables::pointer_token(id)),
+            )
+        })?;
+        for (key, value) in &part.parameters {
+            if !definition.variables.contains_key(key) {
+                return Err(unknown_parameter(id, name, definition, key));
+            }
+            if !(value.is_string() && pending) {
+                super::numeric_parameter(id, key, value)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Apply a port deletion or rename in definition `name` to the blocks that
+    /// use it, everywhere in the file.
+    pub(crate) fn update_ports(
+        &mut self,
+        name: &str,
+        deleted: &[String],
+        renamed: &BTreeMap<String, String>,
+    ) -> Result<(), Error> {
+        for port in deleted {
+            let mut uses = Vec::new();
+            for id in connected_blocks(&self.parts, &self.nets, name, port) {
+                uses.push(format!("/parts/{}", super::variables::pointer_token(id)));
+            }
+            for (owner, definition) in &self.subcircuits {
+                for id in connected_blocks(&definition.parts, &definition.nets, name, port) {
+                    uses.push(format!(
+                        "{}/parts/{}",
+                        definition_path(owner),
+                        super::variables::pointer_token(id)
+                    ));
+                }
+            }
+            if !uses.is_empty() {
+                let mut error = Error::invalid(
+                    port,
+                    format!("Port {port} of {name} is connected where the subcircuit is used"),
+                )
+                .at("inUse", format!("{}/parts/{port}", definition_path(name)));
+                error.uses = uses;
+                return Err(error);
+            }
+        }
+        let rename_terminals =
+            |parts: &BTreeMap<String, Part>,
+             nets: &mut BTreeMap<String, Vec<String>>,
+             bends: &mut Option<BTreeMap<String, Point>>| {
+                for (id, part) in parts {
+                    if part.definition.as_deref() != Some(name) {
+                        continue;
+                    }
+                    for port in deleted {
+                        if let Some(bends) = bends {
+                            bends.remove(&format!("{id}.{port}"));
+                        }
+                    }
+                    for (old, new) in renamed {
+                        let (old, new) = (format!("{id}.{old}"), format!("{id}.{new}"));
+                        for terminal in nets.values_mut().flatten() {
+                            if *terminal == old {
+                                terminal.clone_from(&new);
+                            }
+                        }
+                        if let Some(bends) = bends
+                            && let Some(bend) = bends.remove(&old)
+                        {
+                            bends.insert(new, bend);
+                        }
+                    }
+                }
+            };
+        rename_terminals(&self.parts, &mut self.nets, &mut self.bends);
+        for definition in self.subcircuits.values_mut() {
+            rename_terminals(
+                &definition.parts,
+                &mut definition.nets,
+                &mut definition.bends,
+            );
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn unknown_parameter(id: &str, name: &str, definition: &Subcircuit, key: &str) -> Error {
+    let known: Vec<_> = definition.variables.keys().map(String::as_str).collect();
+    Error::invalid(
+        id,
+        format!(
+            "unknown parameter: {key} ({name} variables: {})",
+            if known.is_empty() {
+                "none".into()
+            } else {
+                known.join(", ")
+            }
+        ),
+    )
+    .at("undefined", parameter_path(id, key))
+}
+
+/// The blocks of `definition` whose terminal `port` is on a net.
+fn connected_blocks<'a>(
+    parts: &'a BTreeMap<String, Part>,
+    nets: &BTreeMap<String, Vec<String>>,
+    definition: &str,
+    port: &str,
+) -> Vec<&'a str> {
+    parts
+        .iter()
+        .filter(|(_, part)| part.definition.as_deref() == Some(definition))
+        .filter(|(id, _)| {
+            let terminal = format!("{id}.{port}");
+            nets.values().flatten().any(|pin| *pin == terminal)
+        })
+        .map(|(id, _)| id.as_str())
+        .collect()
+}
+
+fn uses(definition: &Subcircuit) -> impl Iterator<Item = &str> {
+    definition
+        .parts
+        .values()
+        .filter_map(|part| part.definition.as_deref())
+}
+
+fn cycle_error(chain: Vec<String>) -> Error {
+    let first = chain[0].clone();
+    let mut error = Error::invalid(
+        &first,
+        format!("Subcircuit definition uses itself: {}", chain.join(" -> ")),
+    )
+    .at("cycle", definition_path(&first));
+    error.chain = Some(chain);
+    error
+}
+
+/// The values of a definition's variables for one block: the block's
+/// parameters replace the defaults, and the definition's formulas use them.
+fn instance_variables(
+    definition: &Subcircuit,
+    overrides: &BTreeMap<String, Value>,
+) -> BTreeMap<String, Value> {
+    let mut variables = definition.variables.clone();
+    for (key, value) in overrides {
+        variables.insert(key.clone(), value.clone());
+    }
+    variables
+}
+
+impl Document {
+    /// The body of definition `name` as a document of its own. Its revision is
+    /// not the file revision.
+    pub fn scoped(&self, name: &str) -> Result<Self, Error> {
+        let mut document = Self(self.0.body(name)?, None);
+        document.refresh_projection()?;
+        Ok(document)
+    }
+
+    /// The circuit the solver runs. Each block is replaced by its definition's
+    /// parts with path IDs such as `X1/L1`; inner nets are `X1/net`, and a net
+    /// joined through a port keeps the outer net ID. A circuit without blocks
+    /// is its numeric circuit unchanged.
+    pub fn flatten(&self) -> Result<Cow<'_, Self>, Error> {
+        let numeric = self.numeric();
+        if !numeric
+            .0
+            .parts
+            .values()
+            .any(|part| part.kind == SUBCIRCUIT_KIND)
+        {
+            return Ok(Cow::Borrowed(self));
+        }
+        let mut circuit = numeric.0.clone();
+        let definitions = Arc::new(std::mem::take(&mut circuit.subcircuits));
+        expand(&mut circuit, &definitions, "")?;
+        circuit.layout.clear();
+        circuit.bends = None;
+        Ok(Cow::Owned(Self(circuit, None)))
+    }
+
+    /// The parts and nets of the flattened circuit, as the solver receives them.
+    pub fn flat_json(&self) -> Result<Value, Error> {
+        let flat = self.flatten()?;
+        let circuit = &flat.numeric().0;
+        Ok(serde_json::json!({ "parts": circuit.parts, "nets": circuit.nets }))
+    }
+
+    /// Ports, variables, uses and source of each definition.
+    pub fn subcircuit_info(&self) -> BTreeMap<&str, SubcircuitInfo<'_>> {
+        let instances = self.instance_info();
+        self.0
+            .subcircuits
+            .iter()
+            .map(|(name, definition)| {
+                let defaults = variable_values(&definition.variables);
+                let ports = definition
+                    .parts
+                    .iter()
+                    .filter(|(_, part)| is_port(&part.kind))
+                    .map(|(id, part)| PortInfo {
+                        name: id,
+                        kind: &part.kind,
+                        side: part.parameters.get("side").and_then(Value::as_str),
+                    })
+                    .collect();
+                let variables = definition
+                    .variables
+                    .iter()
+                    .map(|(key, source)| {
+                        let value = defaults
+                            .as_ref()
+                            .ok()
+                            .and_then(|values| values.get(key.as_str()).copied());
+                        (key.as_str(), VariableInfo { source, value })
+                    })
+                    .collect();
+                let info = SubcircuitInfo {
+                    ports,
+                    variables,
+                    used_by: instances
+                        .iter()
+                        .filter(|(_, instance)| instance.definition == name)
+                        .map(|(path, _)| path.clone())
+                        .collect(),
+                    source: definition.source.as_ref(),
+                    error: defaults.err().map(|error| in_definition(error, name)),
+                };
+                (name.as_str(), info)
+            })
+            .collect()
+    }
+
+    /// Every block by path ID, with its definition and variable values.
+    pub fn instance_info(&self) -> BTreeMap<String, InstanceInfo<'_>> {
+        let mut instances = BTreeMap::new();
+        let values = self
+            .1
+            .as_ref()
+            .map(|projection| {
+                projection
+                    .variables
+                    .iter()
+                    .map(|(name, value)| (name.as_str(), *value))
+                    .collect()
+            })
+            .unwrap_or_default();
+        collect_instances(
+            &self.0.parts,
+            self.0.definitions(),
+            &values,
+            "",
+            &mut instances,
+        );
+        instances
+    }
+}
+
+fn collect_instances<'a>(
+    parts: &'a BTreeMap<String, Part>,
+    definitions: &'a BTreeMap<String, Subcircuit>,
+    scope: &BTreeMap<&str, f64>,
+    prefix: &str,
+    instances: &mut BTreeMap<String, InstanceInfo<'a>>,
+) {
+    for (id, part) in parts {
+        let (Some(name), true) = (part.definition.as_deref(), part.kind == SUBCIRCUIT_KIND) else {
+            continue;
+        };
+        let path = format!("{prefix}{id}");
+        let Some(definition) = definitions.get(name) else {
+            continue;
+        };
+        let evaluated = part
+            .parameters
+            .iter()
+            .map(|(key, value)| {
+                super::variables::evaluate(value, scope)
+                    .map(|number| (key.clone(), Value::from(number)))
+                    .map_err(|problem| {
+                        Error::invalid(&path, problem.message)
+                            .at(problem.reason, parameter_path(id, key))
+                    })
+            })
+            .collect::<Result<BTreeMap<_, _>, Error>>()
+            .and_then(|overrides| {
+                let sources = instance_variables(definition, &overrides);
+                variable_values(&sources).map(|values| {
+                    values
+                        .into_iter()
+                        .map(|(name, value)| (name.to_owned(), value))
+                        .collect::<BTreeMap<_, _>>()
+                })
+            });
+        let (variables, error) = match evaluated {
+            Ok(values) => (values, None),
+            Err(error) => (BTreeMap::new(), Some(in_instance(error, &path))),
+        };
+        let inner: BTreeMap<&str, f64> = variables
+            .iter()
+            .map(|(name, value)| (name.as_str(), *value))
+            .collect();
+        if error.is_none() {
+            collect_instances(
+                &definition.parts,
+                definitions,
+                &inner,
+                &format!("{path}/"),
+                instances,
+            );
+        }
+        instances.insert(
+            path,
+            InstanceInfo {
+                definition: name,
+                variables,
+                error,
+            },
+        );
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubcircuitInfo<'a> {
+    /// Each port is a terminal of the block, named by the port's part ID.
+    pub ports: Vec<PortInfo<'a>>,
+    /// Variable sources and their default values.
+    pub variables: BTreeMap<&'a str, VariableInfo<'a>>,
+    /// Path IDs of the blocks that use this definition.
+    pub used_by: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<&'a Source>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<Error>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PortInfo<'a> {
+    pub name: &'a str,
+    #[serde(rename = "type")]
+    pub kind: &'a str,
+    pub side: Option<&'a str>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct VariableInfo<'a> {
+    pub source: &'a Value,
+    pub value: Option<f64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct InstanceInfo<'a> {
+    pub definition: &'a str,
+    /// Every variable of the definition for this block.
+    pub variables: BTreeMap<String, f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<Error>,
+}
+
+/// Replace every block of `circuit` by its definition's body. `outer` is the
+/// path of the circuit's own block, empty at the top level.
+fn expand(
+    circuit: &mut Circuit,
+    definitions: &Arc<BTreeMap<String, Subcircuit>>,
+    outer: &str,
+) -> Result<(), Error> {
+    let instances: Vec<_> = circuit
+        .parts
+        .iter()
+        .filter(|(_, part)| part.kind == SUBCIRCUIT_KIND)
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in instances {
+        let part = circuit.parts.remove(&id).expect("block part");
+        circuit.layout.remove(&id);
+        let path = format!("{outer}{id}");
+        let name = part.definition.as_deref().expect("validated block");
+        let definition = &definitions[name];
+        let body = Circuit {
+            version: FILE_VERSION,
+            variables: instance_variables(definition, &part.parameters),
+            subcircuits: BTreeMap::new(),
+            math_programs: BTreeMap::new(),
+            parts: definition.parts.clone(),
+            nets: definition.nets.clone(),
+            layout: BTreeMap::new(),
+            bends: None,
+            simulation: circuit.simulation.clone(),
+            scope: Some(Arc::new(Scope {
+                name: name.into(),
+                definitions: definitions.clone(),
+            })),
+        };
+        let resolved: Result<Circuit, Error> = (|| {
+            let numeric = body.resolve()?.map_or(body, |(numeric, _)| numeric);
+            numeric.validate()?;
+            Ok(numeric)
+        })();
+        let mut body = resolved.map_err(|error| in_instance(in_definition(error, name), &path))?;
+        expand(&mut body, definitions, &format!("{path}/"))?;
+        inline(circuit, &id, &path, body)?;
+    }
+    Ok(())
+}
+
+/// Put an expanded body in place of block `id`, joining its port nets to the
+/// block's nets.
+fn inline(circuit: &mut Circuit, id: &str, path: &str, body: Circuit) -> Result<(), Error> {
+    let prefix = format!("{id}/");
+    let block = format!("{id}.");
+    let mut outer = BTreeMap::new();
+    for (net, pins) in &mut circuit.nets {
+        pins.retain(|terminal| match terminal.strip_prefix(&block) {
+            Some(port) => {
+                outer.insert(port.to_owned(), net.clone());
+                false
+            }
+            None => true,
+        });
+    }
+    let ports: BTreeSet<String> = body
+        .parts
+        .iter()
+        .filter(|(_, part)| is_port(&part.kind))
+        .map(|(id, _)| id.clone())
+        .collect();
+    let port_of = |terminal: &str| {
+        terminal
+            .split_once('.')
+            .map(|(part, _)| part.to_owned())
+            .filter(|part| ports.contains(part))
+    };
+    let mut unconnected = Vec::new();
+    for (port, part) in body.parts.iter().filter(|(_, part)| is_port(&part.kind)) {
+        if outer.contains_key(port.as_str()) {
+            continue;
+        }
+        match part.kind.as_str() {
+            "port" => unconnected.push(format!("{path}.{port}")),
+            "inputPort" => {
+                let terminal = format!("{port}.p");
+                let driven = body.nets.values().find(|pins| pins.contains(&terminal));
+                if driven.is_some_and(|pins| {
+                    pins.iter().any(|pin| {
+                        port_of(pin).is_none()
+                            && matches!(body.require_pin(pin), Ok(PinKind::SignalInput))
+                    })
+                }) {
+                    return Err(Error::invalid(
+                        &format!("{path}.{port}"),
+                        format!("Unconnected signal input {path}.{port}: expected a signal output"),
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(first) = unconnected.first() {
+        return Err(Error::invalid(
+            first,
+            format!("Unconnected pins: {}", unconnected.join(", ")),
+        ));
+    }
+    for (part_id, mut part) in body.parts {
+        if is_port(&part.kind) {
+            continue;
+        }
+        for key in ["soc", "sampleClock"] {
+            if let Some(pwm) = part
+                .parameters
+                .get_mut(key)
+                .and_then(|clock| clock.get_mut("pwm"))
+                && let Some(name) = pwm.as_str()
+            {
+                *pwm = format!("{prefix}{name}").into();
+            }
+        }
+        circuit.parts.insert(format!("{prefix}{part_id}"), part);
+    }
+    for (part_id, program) in body.math_programs {
+        circuit
+            .math_programs
+            .insert(format!("{prefix}{part_id}"), program);
+    }
+    // Outer nets joined through one inner net become one net with the first ID.
+    let mut merged = BTreeMap::<String, String>::new();
+    let resolve = |merged: &BTreeMap<String, String>, mut net: String| {
+        while let Some(next) = merged.get(&net) {
+            net.clone_from(next);
+        }
+        net
+    };
+    for (net, pins) in body.nets {
+        let mut targets = BTreeSet::new();
+        let mut terminals = Vec::new();
+        for pin in &pins {
+            match port_of(pin) {
+                Some(port) => {
+                    if let Some(outer_net) = outer.get(&port) {
+                        targets.insert(resolve(&merged, outer_net.clone()));
+                    }
+                }
+                None => terminals.push(format!("{prefix}{pin}")),
+            }
+        }
+        let Some(target) = targets.pop_first() else {
+            if !terminals.is_empty() {
+                circuit.nets.insert(format!("{prefix}{net}"), terminals);
+            }
+            continue;
+        };
+        for other in targets {
+            let moved = circuit.nets.remove(&other).unwrap_or_default();
+            circuit
+                .nets
+                .entry(target.clone())
+                .or_default()
+                .extend(moved);
+            merged.insert(other, target.clone());
+        }
+        circuit.nets.entry(target).or_default().extend(terminals);
+    }
+    circuit.nets.retain(|_, pins| !pins.is_empty());
+    Ok(())
+}

@@ -18,7 +18,7 @@ fn block(count: usize, expression: &str) -> Value {
 
 fn fixture() -> Value {
     json!({
-        "version":16, "simulation":{"timeStep_s":0.001,"stopTime_s":0.010},
+        "version":17, "simulation":{"timeStep_s":0.001,"stopTime_s":0.010},
         "parts":{
             "One":{"type":"constant","parameters":{"value":1}},
             "MATH1":block(1, "x1")
@@ -157,6 +157,7 @@ fn changing_the_input_count_preserves_connected_pins() {
         &blank,
         &blank.revision(),
         &[Operation::Add {
+            definition: None,
             kind: "mathFunction".into(),
             grid: None,
         }],

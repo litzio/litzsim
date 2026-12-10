@@ -44,7 +44,7 @@ fn show_name_only_omits_block_id_captions() {
     let reopened = Document::from_bytes(&saved).unwrap();
     assert_eq!(reopened, hidden);
     let stored: Value = serde_json::from_slice(&saved).unwrap();
-    assert_eq!(stored["version"], 16);
+    assert_eq!(stored["version"], 17);
     assert_eq!(stored["parts"]["R1"]["showName"], false);
     assert_eq!(stored["parts"]["GND"]["showName"], false);
     assert!(stored["parts"]["V1"].get("showName").is_none());
@@ -95,7 +95,7 @@ fn archived_examples_keep_their_data_and_have_canonical_bytes() {
         assert_eq!(saved, reopened.to_bytes());
         let version_one = std::str::from_utf8(&saved)
             .unwrap()
-            .replacen(r#""version": 16"#, r#""version": 1"#, 1)
+            .replacen(r#""version": 17"#, r#""version": 1"#, 1)
             .replace(",\n    \"integrationMethod\": \"trapezoidal\"", "");
         if !before_mirror.is_empty() {
             assert_eq!(revision(version_one.as_bytes()), before_mirror);
@@ -519,8 +519,8 @@ fn rejects_pfc_and_structural_errors_without_silent_data_loss() {
     assert!(error.message.contains("unsupported circuit version: 1"));
 
     let rc = std::str::from_utf8(RC).unwrap();
-    for version in [0, 12, 13, 14, 15, 17] {
-        let bytes = rc.replacen(r#""version": 16"#, &format!(r#""version": {version}"#), 1);
+    for version in [0, 12, 13, 14, 15, 16, 18] {
+        let bytes = rc.replacen(r#""version": 17"#, &format!(r#""version": {version}"#), 1);
         let error = Document::from_bytes(bytes.as_bytes()).unwrap_err();
         assert_eq!(error.code, "invalidCircuit");
         assert_eq!(error.target_id.as_deref(), Some("version"));
@@ -567,6 +567,7 @@ fn rejects_pfc_and_structural_errors_without_silent_data_loss() {
 fn new_parts_take_short_designators_and_skip_used_numbers() {
     let rc = Document::from_bytes(RC).unwrap();
     let add = |kind: &str| Operation::Add {
+        definition: None,
         kind: kind.into(),
         grid: None,
     };
@@ -632,6 +633,7 @@ fn builds_archived_buck_topology_using_only_apply() {
         let new_id = format!("{}1", part_definition(&part.kind).unwrap().id_prefix);
         names.insert(old_id.as_str(), new_id.clone());
         ops.push(Operation::Add {
+            definition: None,
             kind: part.kind.clone(),
             grid: Some([pos.x, pos.y]),
         });
@@ -1245,6 +1247,7 @@ fn added_voltage_probe_round_trips_with_its_ground_reference() {
         &original.revision(),
         &[
             Operation::Add {
+                definition: None,
                 kind: "voltageProbe".into(),
                 grid: Some([11, 2]),
             },
@@ -1792,6 +1795,7 @@ fn receipt_reports_voltage_sources_newly_shorted_by_the_edit() {
         &rc,
         &rc.revision(),
         &[Operation::Add {
+            definition: None,
             kind: "pwm".into(),
             grid: None,
         }],
@@ -1894,6 +1898,7 @@ fn receipt_distinguishes_new_parts_from_surviving_parts_with_reused_ids() {
     let buck = Document::from_bytes(BUCK).unwrap();
     let revision = buck.revision();
     let add_resistor = || Operation::Add {
+        definition: None,
         kind: "resistor".into(),
         grid: None,
     };
@@ -1989,6 +1994,7 @@ fn transfer_function_arrays_edit_save_and_reopen() {
         &blank,
         &blank.revision(),
         &[Operation::Add {
+            definition: None,
             kind: "transferFunction".into(),
             grid: Some([0, 0]),
         }],
@@ -2123,7 +2129,7 @@ fn transfer_function_arrays_edit_save_and_reopen() {
     assert_eq!(reopened.document, document);
     assert_eq!(reopened.document.to_bytes(), document.to_bytes());
     let stored: Value = serde_json::from_slice(&document.to_bytes()).unwrap();
-    assert_eq!(stored["version"], 16);
+    assert_eq!(stored["version"], 17);
     assert_eq!(
         stored["parts"]["TF1"]["parameters"]["denominator"],
         json!([1.0, 0.0, 98696.044])
@@ -2165,7 +2171,7 @@ fn sine_phase_defaults_survive_save_and_edit() {
     fs::write(
         &path,
         br#"{
-        "version":16, "layout":{"V":{"x":0,"y":0}},
+        "version":17, "layout":{"V":{"x":0,"y":0}},
         "simulation":{"timeStep_s":0.001,"stopTime_s":0.01},
         "parts":{"V":{"type":"sine","parameters":{"amplitude_V":100,"frequency_Hz":50}}},
         "nets":{}
@@ -2186,7 +2192,7 @@ fn sine_phase_defaults_survive_save_and_edit() {
     )
     .unwrap();
     let stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(stored["version"], 16);
+    assert_eq!(stored["version"], 17);
     assert!(
         stored["parts"]["V"]["parameters"]
             .get("phase_deg")
@@ -2295,7 +2301,7 @@ fn sine_theta_output_edits_keep_wiring_until_disconnected_and_round_trip() {
     )
     .unwrap();
     let stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(stored["version"], 16);
+    assert_eq!(stored["version"], 17);
     assert_eq!(
         stored["parts"]["Va"]["parameters"]["thetaOutput"],
         "minusPiToPi"

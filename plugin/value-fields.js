@@ -11,6 +11,13 @@ export function setParameter(id, key, value, current) {
   return Object.is(current[key], value) ? [] : [{ op: "setParameter", id, key, value }];
 }
 
+// A subcircuit block shows every variable of its definition: the block's own
+// value where it sets one, otherwise the definition default.
+export function valueParameters(document, part) {
+  if (part.type !== "subcircuit") return part.parameters;
+  return { ...document.subcircuits?.[part.definition]?.variables, ...part.parameters };
+}
+
 export function parameterFields(part, symbol) {
   const choices = Object.fromEntries(symbol?.choices ?? []);
   return orderedParameters(part.type, part.parameters)

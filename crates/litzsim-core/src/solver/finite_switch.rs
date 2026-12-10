@@ -1343,7 +1343,7 @@ mod tests {
     #[test]
     fn ramp_driven_diode_conducts_in_the_first_step() {
         let mut input: serde_json::Value = serde_json::from_str(r#"{
-            "version": 16,
+            "version": 17,
             "layout": {},
             "simulation": {"timeStep_s": 5e-6, "stopTime_s": 0.0003},
             "parts": {
@@ -1393,7 +1393,7 @@ mod tests {
     #[test]
     fn signal_current_splits_an_off_grid_step_and_keeps_branch_direction() {
         let circuit = Document::from_bytes(br#"{
-            "version": 16,
+            "version": 17,
             "simulation": {"timeStep_s": 0.001, "stopTime_s": 0.003},
             "layout": {},
             "parts": {
@@ -1427,7 +1427,7 @@ mod tests {
     #[test]
     fn signal_voltage_evaluates_a_ramp_at_the_integration_endpoint() {
         let circuit = Document::from_bytes(br#"{
-            "version": 16,
+            "version": 17,
             "simulation": {"timeStep_s": 0.001, "stopTime_s": 0.003},
             "layout": {},
             "parts": {
@@ -1457,7 +1457,7 @@ mod tests {
     #[test]
     fn ideal_current_source_has_one_inductor_impulse_with_a_series_ammeter() {
         let circuit = Document::from_bytes(br#"{
-            "version": 16,
+            "version": 17,
             "simulation": {"timeStep_s": 0.0001, "stopTime_s": 0.001},
             "parts": {
                 "PWM1": {"type": "pwm", "parameters": {"frequency_Hz": 2000, "duty": 0.7}},

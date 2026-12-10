@@ -6,7 +6,7 @@ import {
 import {
   PANEL_SHORTCUTS, arrayText, clockProperty, expressionProblem, inheritedClockText, sourcePreviewRequest,
 } from "./rules.js";
-import { clockFields, parameterFields, setParameter } from "./value-fields.js";
+import { clockFields, parameterFields, setParameter, valueParameters } from "./value-fields.js";
 import { isComposing, keepValueDraft, partFieldOwner } from "./field-edits.js";
 import { SourcePreview, useEditPreview } from "./source-preview.jsx";
 import { TransferFunctionSummary } from "./transfer-function-panel.jsx";
@@ -330,7 +330,8 @@ export function hasPartValues(sheet, id) {
   const part = sheet?.document.parts[id];
   if (!part) return false;
   const symbol = sheet.layout.symbols.find(symbol => symbol.id === id);
-  return Object.keys(part.parameters).length > 0 || Boolean(symbol?.arrays?.length || clockProperty(part, symbol));
+  return Object.keys(valueParameters(sheet.document, part)).length > 0
+    || Boolean(symbol?.arrays?.length || clockProperty(part, symbol));
 }
 
 export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion, busy, editValue, adapter, compact }) {
@@ -344,7 +345,7 @@ export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion
     editValue: (operations, onApplied) => editValue(selectedId, operations, onApplied) };
   const arrayField = name => <ArrayField key={`${fieldOwner}:${name}`} ui={ui} name={name}
     value={part.parameters[name]} scope={scope} disabled={busy} />;
-  const parameters = parameterFields(part, symbol);
+  const parameters = parameterFields({ ...part, parameters: valueParameters(sheet.document, part) }, symbol);
   const resolved = sheet.layout.resolvedParameters[selectedId] ?? {};
   const sineAmplitudeField = (isRms, { value: peak, label, unit, toParameter, invalidMessage }) => <NumberField {...scope} ui={ui} owner={selectedId} fieldOwner={fieldOwner}
     restoreVersion={restoreVersion} name={isRms ? "amplitude_RMS" : "amplitude_V"}
