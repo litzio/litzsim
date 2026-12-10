@@ -87,7 +87,7 @@ Example: litzsim apply circuit.litzsim --expect REV --ops ops.json --only receip
     (
         "status",
         "RUN_DIR",
-        "Read a background run's state. Measure it once the state is completed.",
+        "Read a background run's state, including simulatedTime and writtenTime.",
     ),
     (
         "stop",
@@ -112,12 +112,12 @@ Example: litzsim apply circuit.litzsim --expect REV --ops ops.json --only receip
     (
         "wave",
         "WAVE_FILE|RUN_DIR --channel NAME [--channel NAME ...] --from SECONDS --to SECONDS --pixels WIDTH",
-        "Read a waveform view from the waveform file from run or a completed background run directory.",
+        "Read a waveform view from a waveform file or a running or completed background run directory.\nThe response includes writtenTime and complete.",
     ),
     (
         "measure",
         "WAVE_FILE|RUN_DIR --channel NAME [--channel NAME ...] --from SECONDS --to SECONDS",
-        "Measure the waveform file from run or a completed background run directory.\nRead channel names from run or runs. Interval statistics are average, rms,\nminimum and maximum in the channel's unit. Peak-to-peak is maximum minus minimum.",
+        "Measure a waveform file or a running or completed background run directory.\nRead channel names from run or runs. The response includes writtenTime and complete.\nInterval statistics are average, rms, minimum and maximum in the channel's unit. Peak-to-peak is maximum minus minimum.",
     ),
     (
         "runs",
