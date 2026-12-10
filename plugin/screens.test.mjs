@@ -649,7 +649,7 @@ test("waveform icons use the panel's button sizing and define every referenced s
   assert.doesNotMatch(svg, /\b(?:width|height|className)=/);
 
   // Each graph's name line carries its tools as icons, not behind a menu (#550).
-  const tools = /function GraphTools\([\s\S]+?\n\}\n/.exec(source)?.[0];
+  const tools = /function GraphTools\([\s\S]+?\r?\n\}\r?\n/.exec(source)?.[0];
   assert.ok(tools);
   assert.deepEqual(Array.from(tools.matchAll(/\bWAVE_ICONS\.(\w+)/g), ([, name]) => name), ["Plus", "Grid2X2", "Trash2"]);
   for (const hint of ["신호 추가", "축·격자", "그래프 삭제"]) assert.ok(tools.includes(`"${hint}"`), hint);
