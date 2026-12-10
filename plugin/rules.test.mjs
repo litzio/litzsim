@@ -1527,7 +1527,7 @@ test("the waveform window opens the newest completed run of the circuit folder a
     assert.equal(disabled.document.parts.L1.record, undefined);
     assert.equal(disabled.revision, opened.revision);
     const started = await call("start", {
-      file, document: sheet.document, expectedRevision: sheet.revision, kernel: "exact",
+      file, document: sheet.document, expectedRevision: sheet.revision,
     });
     let status = started;
     while (["running", "stopping"].includes(status.state)) {
@@ -1558,7 +1558,8 @@ test("the waveform window opens the newest completed run of the circuit folder a
     const measured = await call("measure", startRequest({ ...request, from_s: run.timeRange[0], to_s: run.timeRange[1] }));
     assert.equal(measured.channels[0].maximum, current.maximum);
     assert.equal(measured.channels[1].minimum, voltage.minimum);
-    assert.equal(measured.channels[1].to.row, run.rows - 1);
+    // The run ends on a PWM edge: the stop time has a left and a right row, and an interval ends on the left one.
+    assert.equal(measured.channels[1].to.row, run.rows - 2);
     assert.ok(measured.channels[1].average > voltage.minimum && measured.channels[1].average < voltage.maximum);
     // The table shows A (from) and B (to) as sent and the core's differences.
     const swapped = await call("measure", startRequest({ ...request, from_s: run.timeRange[1], to_s: run.timeRange[0] }));

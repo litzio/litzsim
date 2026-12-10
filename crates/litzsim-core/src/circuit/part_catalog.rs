@@ -83,7 +83,6 @@ struct ParameterInfo {
 #[derive(Debug, Serialize)]
 struct KernelModels {
     finite: &'static str,
-    exact: &'static str,
 }
 
 const RADIAN_OUTPUTS: [(&str, &str); 2] = [("sine", "theta"), ("atan2", "out")];
@@ -226,11 +225,9 @@ pub fn part_info(kind: &str) -> Option<PartInfo<'_>> {
     let kernel_models = match kind {
         "nmos" => Some(KernelModels {
             finite: "Gate high selects a low finite drain-source resistance. With gate low an intrinsic diode can conduct from s to d; conduction and blocking use finite resistances.",
-            exact: "Gate high shorts d to s. With gate low the intrinsic ideal diode conducts from s to d or blocks.",
         }),
         "diode" => Some(KernelModels {
             finite: "Anode a to cathode k. Conduction and blocking use low and high finite resistances, respectively, with no fixed forward-voltage drop.",
-            exact: "Ideal diode. Conducts from a to k at zero voltage drop, or blocks at zero current.",
         }),
         _ => None,
     };

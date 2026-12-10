@@ -1,4 +1,4 @@
-use crate::runs::{self, Kernel, Runs};
+use crate::runs::{self, Runs};
 use litzsim_core::{
     circuit::{self, Document, Fragment, Operation, SaveMode},
     waves,
@@ -171,11 +171,11 @@ pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
                 litzsim_core::layout::layout(&opened.document).map_err(core_error)?,
             )));
         }
-        [cmd, file, out, options @ ..] if cmd == "run" => {
-            return run(Path::new(file), Path::new(out), run_options(options)?);
+        [cmd, file, out] if cmd == "run" => {
+            return run(Path::new(file), Path::new(out));
         }
-        [cmd, file, options @ ..] if cmd == "start" => {
-            return runs::start_file(file, run_options(options)?);
+        [cmd, file] if cmd == "start" => {
+            return runs::start_file(file);
         }
         [cmd, path] if cmd == "status" => return runs::status(Path::new(path)),
         [cmd, path] if cmd == "stop" => return runs::stop(Path::new(path)),
@@ -328,49 +328,12 @@ fn wave_file(path: PathBuf, options: &[OsString]) -> Result<Value, Value> {
     Ok(success(view))
 }
 
-pub fn run_options(mut options: &[OsString]) -> Result<Kernel, Value> {
-    let mut kernel = None;
-    let mut audit = None;
-    while let Some((flag, rest)) = options.split_first() {
-        options = match (flag.to_str(), rest) {
-            (Some("--kernel"), [value, remaining @ ..]) if kernel.is_none() => {
-                kernel = Some(
-                    value
-                        .to_str()
-                        .ok_or_else(|| request_error("Invalid kernel"))?,
-                );
-                remaining
-            }
-            (Some("--audit" | "--no-audit"), _) if audit.is_none() => {
-                audit = Some(flag == "--audit");
-                rest
-            }
-            _ => {
-                return Err(request_error(
-                    "Expected [--kernel finite|exact] [--audit|--no-audit]",
-                ));
-            }
-        };
-    }
-    select_kernel(kernel, audit)
-}
-
-fn select_kernel(kernel: Option<&str>, audit: Option<bool>) -> Result<Kernel, Value> {
-    match kernel {
-        None | Some("finite") => Ok(Kernel::Finite),
-        Some("exact") => Ok(Kernel::Exact {
-            audit: audit.unwrap_or(true),
-        }),
-        Some(_) => Err(request_error("Expected kernel finite or exact")),
-    }
-}
-
-fn run(path: &Path, out: &Path, kernel: Kernel) -> Result<Value, Value> {
+fn run(path: &Path, out: &Path) -> Result<Value, Value> {
     let opened = circuit::open(path).map_err(core_error)?;
     let start_cycles = litzsim_core::solver::thread_cycles();
-    let (wave, warnings, integration_step, audit) = kernel
-        .simulate(&opened.document, |_| false)
-        .map_err(core_error)?;
+    let (wave, warnings, integration_step) =
+        litzsim_core::solver::simulate_with_details(&opened.document, |_| false)
+            .map_err(core_error)?;
     let solver_thread_cycles =
         start_cycles.and_then(|start| litzsim_core::solver::thread_cycles()?.checked_sub(start));
     waves::write(out, &wave)
@@ -386,11 +349,6 @@ fn run(path: &Path, out: &Path, kernel: Kernel) -> Result<Value, Value> {
     });
     if let Some(cycles) = solver_thread_cycles {
         response["solverThreadCycles"] = cycles.into();
-    }
-    if let Some(audit) = audit {
-        response["audit"] = json!(audit);
-    } else {
-        response["auditStatus"] = "skipped".into();
     }
     Ok(response)
 }
@@ -441,8 +399,6 @@ struct Request<'a> {
     directory: Option<PathBuf>,
     run_id: Option<&'a str>,
     wave_file: Option<PathBuf>,
-    kernel: Option<&'a str>,
-    audit: Option<bool>,
     channels: Option<Vec<String>>,
     #[serde(rename = "from_s")]
     from_s: Option<f64>,
@@ -687,7 +643,6 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
             required(request.file, "file")?,
             document(required(request.document, "document")?)?,
             required(request.expected_revision, "expectedRevision")?,
-            select_kernel(request.kernel, request.audit)?,
         ),
         "runs" => match (request.file, request.directory) {
             (Some(file), None) => runs::list_circuit(&file),

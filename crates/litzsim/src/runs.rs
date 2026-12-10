@@ -22,7 +22,7 @@ type Response = Result<Value, Value>;
 const SNAPSHOT: &str = "circuit.litzsim";
 const RESULT: &str = "result.litzwave";
 const STAGED: &str = "result.pending";
-const STAGED_AUDIT: &str = "audit.pending";
+const STAGED_METRICS: &str = "metrics.pending";
 const STATUS: &str = "status.json";
 const WORKER_ERROR: &str = "solver-error.json";
 const CONTROL: &str = "status.lock";
@@ -46,12 +46,6 @@ enum State {
     Failed,
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-enum AuditStatus {
-    Skipped,
-}
-
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Status {
@@ -73,10 +67,6 @@ struct Status {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     integration_step: Option<solver::IntegrationStep>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    audit: Option<solver::Audit>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    audit_status: Option<AuditStatus>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     solver_thread_cycles: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<Value>,
@@ -86,7 +76,6 @@ struct Status {
 struct StagedMetrics {
     warnings: Vec<solver::Warning>,
     integration_step: solver::IntegrationStep,
-    audit: Option<solver::Audit>,
     thread_cycles: Option<u64>,
 }
 
@@ -121,59 +110,16 @@ impl Stamp {
     }
 }
 
-#[derive(Clone, Copy)]
-pub enum Kernel {
-    Finite,
-    Exact { audit: bool },
-}
-
-impl Kernel {
-    fn audit_enabled(self) -> bool {
-        matches!(self, Self::Exact { audit: true })
-    }
-
-    fn append_to(self, command: &mut Command) {
-        if let Self::Exact { audit } = self {
-            command.args([
-                "--kernel",
-                "exact",
-                if audit { "--audit" } else { "--no-audit" },
-            ]);
-        }
-    }
-
-    pub fn simulate(
-        self,
-        document: &Document,
-        should_stop: impl FnMut(f64) -> bool,
-    ) -> Result<
-        (
-            waves::Waveform,
-            Vec<solver::Warning>,
-            solver::IntegrationStep,
-            Option<solver::Audit>,
-        ),
-        circuit::Error,
-    > {
-        match self {
-            Self::Finite => solver::simulate_with_details(document, should_stop)
-                .map(|(wave, warnings, step)| (wave, warnings, step, None)),
-            Self::Exact { audit } => solver::simulate_exact(document, audit, should_stop),
-        }
-    }
-}
-
 impl Runs {
     pub fn start(
         &mut self,
         file: PathBuf,
         document: Document,
         expected_revision: &str,
-        kernel: Kernel,
     ) -> Response {
         self.supervisors
             .retain_mut(|child| !matches!(child.try_wait(), Ok(Some(_))));
-        let (response, child) = admit(&file, &document, expected_revision, true, kernel)?;
+        let (response, child) = admit(&file, &document, expected_revision, true)?;
         self.directories.insert(
             response["runId"].as_str().expect("run ID").into(),
             response["runDirectory"]
@@ -319,10 +265,10 @@ impl Drop for Runs {
     }
 }
 
-pub fn start_file(path: &OsStr, kernel: Kernel) -> Response {
+pub fn start_file(path: &OsStr) -> Response {
     let path = Path::new(path).canonicalize().map_err(io_error)?;
     let opened = circuit::open(&path).map_err(|err| json!(err))?;
-    let (response, _) = admit(&path, &opened.document, &opened.revision, false, kernel)?;
+    let (response, _) = admit(&path, &opened.document, &opened.revision, false)?;
     Ok(response)
 }
 
@@ -381,7 +327,6 @@ fn admit(
     document: &Document,
     expected_revision: &str,
     owned: bool,
-    kernel: Kernel,
 ) -> Result<(Value, Child), Value> {
     let revision = document.revision();
     if revision != expected_revision {
@@ -421,8 +366,6 @@ fn admit(
         solver_pid: None,
         warnings: solver::warnings(numeric),
         integration_step: solver::integration_step(numeric).ok(),
-        audit: None,
-        audit_status: (!kernel.audit_enabled()).then_some(AuditStatus::Skipped),
         solver_thread_cycles: None,
         error: None,
     };
@@ -431,7 +374,6 @@ fn admit(
     if owned {
         command.arg("--owned").stdin(Stdio::piped());
     }
-    kernel.append_to(&mut command);
     let launch = (|| {
         let child = command.spawn().map_err(io_error)?;
         let reservation = Reservation {
@@ -454,13 +396,10 @@ fn admit(
         }
     };
     let pruned = prune(&root, circuit);
-    let mut response = json!({
+    let response = json!({
         "ok": true, "runId": status.run_id, "revision": status.revision,
         "state": status.state, "runDirectory": path, "pruned": pruned,
     });
-    if let Some(audit_status) = status.audit_status {
-        response["auditStatus"] = json!(audit_status);
-    }
     Ok((response, child))
 }
 
@@ -712,7 +651,7 @@ fn run_in_progress() -> Value {
     error("runInProgress", "A run is already active in this directory")
 }
 
-pub fn supervise(path: &Path, owned: bool, kernel: Kernel) -> Result<(), Value> {
+pub fn supervise(path: &Path, owned: bool) -> Result<(), Value> {
     let root = path
         .parent()
         .ok_or_else(|| error("invalidRequest", "Expected a run directory"))?;
@@ -737,10 +676,10 @@ pub fn supervise(path: &Path, owned: bool, kernel: Kernel) -> Result<(), Value> 
     } else {
         Arc::default()
     };
-    let exit = supervise_solver(path, &owner_closed, kernel);
+    let exit = supervise_solver(path, &owner_closed);
     let _control = control(path)?;
     let mut status = read_json(&path.join(STATUS)).map_err(io_error)?;
-    finish(path, &mut status, exit, kernel.audit_enabled());
+    finish(path, &mut status, exit);
     let published = write_status(path, &status).map_err(io_error);
     if published.is_err() && status.state == State::Completed {
         let _ = fs::remove_file(path.join(RESULT));
@@ -749,11 +688,7 @@ pub fn supervise(path: &Path, owned: bool, kernel: Kernel) -> Result<(), Value> 
     published
 }
 
-fn supervise_solver(
-    path: &Path,
-    owner_closed: &AtomicBool,
-    kernel: Kernel,
-) -> Result<Option<ExitStatus>, Value> {
+fn supervise_solver(path: &Path, owner_closed: &AtomicBool) -> Result<Option<ExitStatus>, Value> {
     if owner_closed.load(Ordering::Acquire) {
         stop_request(path)?;
         return Ok(None);
@@ -763,7 +698,6 @@ fn supervise_solver(
     }
     let mut command = child_command("_solve")?;
     command.arg(path).stdin(Stdio::piped());
-    kernel.append_to(&mut command);
     let mut worker = Worker(command.spawn().map_err(io_error)?);
     {
         let _control = control(path)?;
@@ -947,30 +881,18 @@ fn monitor(
     }
 }
 
-fn finish(
-    path: &Path,
-    status: &mut Status,
-    exit: Result<Option<ExitStatus>, Value>,
-    audit_enabled: bool,
-) {
+fn finish(path: &Path, status: &mut Status, exit: Result<Option<ExitStatus>, Value>) {
     let result = match exit {
         Ok(_) if status.state == State::Stopping => {
             status.state = State::Canceled;
             Ok(())
         }
         Ok(Some(exit)) if exit.success() => (|| {
-            let metrics: StagedMetrics = read_json(&path.join(STAGED_AUDIT)).map_err(io_error)?;
-            if audit_enabled && metrics.audit.is_none() {
-                return Err(error(
-                    "solverExited",
-                    "Solver completed without its requested audit",
-                ));
-            }
+            let metrics: StagedMetrics = read_json(&path.join(STAGED_METRICS)).map_err(io_error)?;
             fs::rename(path.join(STAGED), path.join(RESULT)).map_err(io_error)?;
             // The solver already includes the warnings computed at admission.
             status.warnings = metrics.warnings;
             status.integration_step = Some(metrics.integration_step);
-            status.audit = metrics.audit;
             status.solver_thread_cycles = metrics.thread_cycles;
             status.state = State::Completed;
             status.simulated_time = status.stop_time;
@@ -985,13 +907,13 @@ fn finish(
         status.state = State::Failed;
         status.error = Some(error);
     }
-    for name in [STAGED, STAGED_AUDIT, "status.json.tmp", WORKER_ERROR] {
+    for name in [STAGED, STAGED_METRICS, "status.json.tmp", WORKER_ERROR] {
         let _ = fs::remove_file(path.join(name));
     }
 }
 
-pub fn solve(path: &Path, kernel: Kernel) -> bool {
-    let result = solve_staged(path, kernel);
+pub fn solve(path: &Path) -> bool {
+    let result = solve_staged(path);
     if let Err(error) = result {
         let _ = fs::write(path.join(WORKER_ERROR), error.to_string());
         return false;
@@ -999,14 +921,14 @@ pub fn solve(path: &Path, kernel: Kernel) -> bool {
     true
 }
 
-fn solve_staged(path: &Path, kernel: Kernel) -> Result<(), Value> {
+fn solve_staged(path: &Path) -> Result<(), Value> {
     let owner_closed = watch_eof(io::stdin());
     let opened = circuit::open(&path.join(SNAPSHOT)).map_err(|err| json!(err))?;
     let mut next_poll = Instant::now();
     let mut next_progress = next_poll + Duration::from_millis(100);
     let mut progress_error = None;
     let start_cycles = solver::thread_cycles();
-    let result = kernel.simulate(&opened.document, |time| {
+    let result = solver::simulate_with_details(&opened.document, |time| {
         if owner_closed.load(Ordering::Acquire) {
             return true;
         }
@@ -1040,15 +962,14 @@ fn solve_staged(path: &Path, kernel: Kernel) -> Result<(), Value> {
     if let Some(error) = progress_error {
         return Err(error);
     }
-    let (wave, warnings, integration_step, audit) = result.map_err(|err| json!(err))?;
+    let (wave, warnings, integration_step) = result.map_err(|err| json!(err))?;
     let bytes = serde_json::to_vec(&StagedMetrics {
         warnings,
         integration_step,
-        audit,
         thread_cycles,
     })
     .map_err(io_error)?;
-    fs::write(path.join(STAGED_AUDIT), bytes).map_err(io_error)?;
+    fs::write(path.join(STAGED_METRICS), bytes).map_err(io_error)?;
     waves::stage(&path.join(STAGED), &wave).map_err(io_error)
 }
 
@@ -1344,7 +1265,7 @@ mod tests {
 
         // In a unit test current_exe is the test runner. The private supervisor
         // arguments make it exit without initializing a solver or replying.
-        let (first, mut child) = admit(&file, &document, &revision, false, Kernel::Finite).unwrap();
+        let (first, mut child) = admit(&file, &document, &revision, false).unwrap();
         let path = Path::new(first["runDirectory"].as_str().unwrap());
         assert_eq!(first["state"], "running");
         assert_eq!(
@@ -1357,7 +1278,7 @@ mod tests {
         let failed = status(path).unwrap();
         assert_eq!(failed["state"], "failed");
         assert_eq!(failed["error"]["code"], "supervisorExited");
-        let (next, mut child) = admit(&file, &document, &revision, false, Kernel::Finite).unwrap();
+        let (next, mut child) = admit(&file, &document, &revision, false).unwrap();
         assert_ne!(first["runId"], next["runId"]);
         child.wait().unwrap();
         fs::remove_dir_all(directory).unwrap();
