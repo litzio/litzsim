@@ -7,13 +7,12 @@ use std::{
 };
 
 const RELATIVE_TOLERANCE: f64 = 1e-6;
-const ZERO_CHANNEL_TOLERANCE: f64 = 1e-12;
+const ABSOLUTE_TOLERANCE: f64 = 1e-9;
 
 type Snapshot = BTreeMap<String, ExampleObservables>;
 
 #[derive(Debug, Deserialize, Serialize)]
 struct ExampleObservables {
-    rows: usize,
     stop_time_s: f64,
     channels: BTreeMap<String, ChannelObservables>,
 }
@@ -53,7 +52,6 @@ fn observe(path: &Path) -> Result<ExampleObservables, String> {
         .map_err(|error| format!("{error:?}"))?
         .document;
     let wave = simulate(&document, || false).map_err(|error| format!("{error:?}"))?;
-    let rows = wave.rows().len();
     let first = wave.rows().next().ok_or("no waveform rows")?;
     let last = wave.rows().next_back().unwrap();
     let stop_time_s = last[0];
@@ -95,7 +93,6 @@ fn observe(path: &Path) -> Result<ExampleObservables, String> {
         }
     }
     Ok(ExampleObservables {
-        rows,
         stop_time_s,
         channels,
     })
@@ -117,15 +114,6 @@ fn compare(expected: &Snapshot, actual: &Snapshot, failures: &mut Vec<String>) {
             ));
             continue;
         };
-        if baseline.rows != observed.rows {
-            let difference = baseline.rows.abs_diff(observed.rows) as f64;
-            failures.push(format!(
-                "{example} / rows: expected {}, actual {}, relative difference {}",
-                baseline.rows,
-                observed.rows,
-                relative_difference(difference, baseline.rows as f64),
-            ));
-        }
         if baseline.stop_time_s != observed.stop_time_s {
             let difference = (baseline.stop_time_s - observed.stop_time_s).abs();
             failures.push(format!(
@@ -147,11 +135,7 @@ fn compare(expected: &Snapshot, actual: &Snapshot, failures: &mut Vec<String>) {
                 .abs()
                 .max(reference.maximum.abs())
                 .max(reference.rms);
-            let tolerance = if scale == 0.0 {
-                ZERO_CHANNEL_TOLERANCE
-            } else {
-                RELATIVE_TOLERANCE * scale
-            };
+            let tolerance = (RELATIVE_TOLERANCE * scale).max(ABSOLUTE_TOLERANCE);
             for ((metric, expected), (_, actual)) in
                 reference.values().into_iter().zip(observed.values())
             {

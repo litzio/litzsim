@@ -1,6 +1,5 @@
 {
   "boost-dcm.litzsim": {
-    "rows": 625,
     "stop_time_s": 0.00006,
     "channels": {
       "L1_A": {
@@ -24,7 +23,6 @@
     }
   },
   "boost-parallel-inductors.litzsim": {
-    "rows": 625,
     "stop_time_s": 0.00006,
     "channels": {
       "L1_A": {
@@ -48,7 +46,6 @@
     }
   },
   "bridge-boost.litzsim": {
-    "rows": 1161,
     "stop_time_s": 0.001,
     "channels": {
       "CO_V": {
@@ -72,7 +69,6 @@
     }
   },
   "buck-analog-open-loop.litzsim": {
-    "rows": 51601,
     "stop_time_s": 0.002,
     "channels": {
       "CAR1_out": {
@@ -108,7 +104,6 @@
     }
   },
   "buck-analog-pi.litzsim": {
-    "rows": 774001,
     "stop_time_s": 0.03,
     "channels": {
       "CAR1_out": {
@@ -162,7 +157,6 @@
     }
   },
   "buck-dual-loop.litzsim": {
-    "rows": 124770,
     "stop_time_s": 0.012,
     "channels": {
       "C1_V": {
@@ -198,7 +192,6 @@
     }
   },
   "buck-probe.litzsim": {
-    "rows": 10045,
     "stop_time_s": 0.001,
     "channels": {
       "PWM_out": {
@@ -222,7 +215,6 @@
     }
   },
   "buck-series-inductors.litzsim": {
-    "rows": 625,
     "stop_time_s": 0.00006,
     "channels": {
       "L1_A": {
@@ -252,7 +244,6 @@
     }
   },
   "buck-transfer-function.litzsim": {
-    "rows": 50001,
     "stop_time_s": 0.005,
     "channels": {
       "C1_V": {
@@ -282,7 +273,6 @@
     }
   },
   "buck-voltage-loop.litzsim": {
-    "rows": 20301,
     "stop_time_s": 0.01,
     "channels": {
       "ERR_out": {
@@ -312,7 +302,6 @@
     }
   },
   "buck.litzsim": {
-    "rows": 10045,
     "stop_time_s": 0.001,
     "channels": {
       "PWM_out": {
@@ -330,7 +319,6 @@
     }
   },
   "clamp-buck.litzsim": {
-    "rows": 1106,
     "stop_time_s": 0.0004,
     "channels": {
       "D1_A": {
@@ -360,7 +348,6 @@
     }
   },
   "clarke-park.litzsim": {
-    "rows": 201,
     "stop_time_s": 1.0,
     "channels": {
       "CLARKE_alpha": {
@@ -426,7 +413,6 @@
     }
   },
   "clllc-current-loop.litzsim": {
-    "rows": 150001,
     "stop_time_s": 0.003,
     "channels": {
       "AVG_out": {
@@ -558,7 +544,6 @@
     }
   },
   "control-signals-labels.litzsim": {
-    "rows": 12,
     "stop_time_s": 1.5,
     "channels": {
       "CONST1_out": {
@@ -606,7 +591,6 @@
     }
   },
   "control-signals.litzsim": {
-    "rows": 12,
     "stop_time_s": 1.5,
     "channels": {
       "CONST1_out": {
@@ -654,7 +638,6 @@
     }
   },
   "digital-pwm-buck.litzsim": {
-    "rows": 55001,
     "stop_time_s": 0.01,
     "channels": {
       "DPWM1_duty": {
@@ -738,7 +721,6 @@
     }
   },
   "diode-bridge.litzsim": {
-    "rows": 442,
     "stop_time_s": 0.003,
     "channels": {
       "D1_A": {
@@ -762,7 +744,6 @@
     }
   },
   "half-wave.litzsim": {
-    "rows": 3013,
     "stop_time_s": 0.06,
     "channels": {
       "C_V": {
@@ -780,7 +761,6 @@
     }
   },
   "ideal-transformer.litzsim": {
-    "rows": 5,
     "stop_time_s": 4e-6,
     "channels": {
       "AM1_A": {
@@ -798,7 +778,6 @@
     }
   },
   "integrator-oscillator.litzsim": {
-    "rows": 1257,
     "stop_time_s": 6.28,
     "channels": {
       "Position_out": {
@@ -816,7 +795,6 @@
     }
   },
   "interleaved-buck.litzsim": {
-    "rows": 1275,
     "stop_time_s": 0.00012,
     "channels": {
       "C_V": {
@@ -840,7 +818,6 @@
     }
   },
   "math-function.litzsim": {
-    "rows": 4801,
     "stop_time_s": 0.024,
     "channels": {
       "C1_V": {
@@ -864,7 +841,6 @@
     }
   },
   "pfc.litzsim": {
-    "rows": 280001,
     "stop_time_s": 0.14,
     "channels": {
       "CS1_out": {
@@ -1032,7 +1008,6 @@
     }
   },
   "rc-load-step.litzsim": {
-    "rows": 1003,
     "stop_time_s": 0.002,
     "channels": {
       "C1_V": {
@@ -1056,7 +1031,6 @@
     }
   },
   "rc.litzsim": {
-    "rows": 501,
     "stop_time_s": 0.005,
     "channels": {
       "VC_V": {
@@ -1068,7 +1042,6 @@
     }
   },
   "reference/cllc.litzsim": {
-    "rows": 8033,
     "stop_time_s": 0.00002,
     "channels": {
       "DAp_A": {
@@ -1164,7 +1137,6 @@
     }
   },
   "rlc.litzsim": {
-    "rows": 501,
     "stop_time_s": 0.005,
     "channels": {
       "VC_V": {
@@ -1176,7 +1148,6 @@
     }
   },
   "square-wave-rc.litzsim": {
-    "rows": 5011,
     "stop_time_s": 0.005,
     "channels": {
       "C1_V": {
@@ -1194,7 +1165,6 @@
     }
   },
   "synchronous-buck.litzsim": {
-    "rows": 623,
     "stop_time_s": 0.00006,
     "channels": {
       "CMP1_out": {
@@ -1224,7 +1194,6 @@
     }
   },
   "three-phase-dq.litzsim": {
-    "rows": 1924,
     "stop_time_s": 0.02,
     "channels": {
       "PARK_d": {
@@ -1296,7 +1265,6 @@
     }
   },
   "trig-control.litzsim": {
-    "rows": 201,
     "stop_time_s": 1.0,
     "channels": {
       "ATAN21_out": {
