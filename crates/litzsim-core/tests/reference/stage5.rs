@@ -3,7 +3,7 @@
 use crate::acceptance::assert_window;
 use litzsim_core::{
     circuit::{Document, Error},
-    solver::{IntegrationMethod, simulate_exact, simulate_for_method},
+    solver::{IntegrationMethod, simulate, simulate_exact, simulate_for_method},
     waves::Waveform,
 };
 use serde_json::{Value, json};
@@ -486,20 +486,27 @@ fn power(v1: f64, i1: f64, v2: f64, i2: f64) {
     );
 }
 
+fn ratio_fixture(reverse: bool) -> Circuit {
+    let mut c = Circuit::new(1e-6, 4e-6);
+    load_and_meter(&mut c);
+    c.dc("Drive", "source", "g", 12., 1.);
+    let [p2, n2] = if reverse {
+        ["g", "dot2"]
+    } else {
+        ["dot2", "g"]
+    };
+    c.transformer(1.5, ["dot1", "g", p2, n2]);
+    c
+}
+
 #[test]
 fn transformer_ratio_polarity_and_power() {
     for method in METHODS {
         for reverse in [false, true] {
-            let mut c = Circuit::new(1e-6, 4e-6);
-            load_and_meter(&mut c);
-            c.dc("Drive", "source", "g", 12., 1.);
-            let [p2, n2] = if reverse {
-                ["g", "dot2"]
-            } else {
-                ["dot2", "g"]
-            };
-            c.transformer(1.5, ["dot1", "g", p2, n2]);
-            let (wave, audit) = meters(&c, method);
+            let mut c = ratio_fixture(reverse);
+            c.doc["simulation"]["integrationMethod"] = json!(method);
+            let doc = Document::from_bytes(&serde_json::to_vec(&c.doc).unwrap()).unwrap();
+            let wave = simulate(&doc, || false).unwrap();
             for row in wave.rows() {
                 let [_, i1, i2, v1, v2] = row else {
                     unreachable!()
@@ -510,6 +517,15 @@ fn transformer_ratio_polarity_and_power() {
                 assert!((v1 - sign * 1.5 * v2).abs() <= 1e-14);
                 power(*v1, *i1, *v2, *i2);
             }
+        }
+    }
+}
+
+#[test]
+fn exact_transformer_ratio_audit() {
+    for method in METHODS {
+        for reverse in [false, true] {
+            let (_, audit) = meters(&ratio_fixture(reverse), method);
             assert_audit(&audit);
         }
     }
