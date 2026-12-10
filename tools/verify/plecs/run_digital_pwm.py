@@ -67,7 +67,7 @@ def run_litzsim(cli, case, label, step, work):
     out = work / f"{case}-{label}.wave"
     out.unlink(missing_ok=True)
     started = perf_counter()
-    proc = subprocess.run([str(cli), "run", str(source), str(out), "--no-audit"],
+    proc = subprocess.run([str(cli), "run", str(source), str(out)],
                           capture_output=True, text=True, check=False)
     elapsed = perf_counter() - started
     if proc.returncode:

@@ -254,12 +254,6 @@ fn edits_validate_names_and_arity_without_running_the_formula() {
         error.message.contains("0.002 s") && error.message.contains("Division by zero"),
         "{error:?}"
     );
-    let error = solver::simulate_exact(&updated, false, |_| false).unwrap_err();
-    assert_eq!(error.target_id.as_deref(), Some("MATH1"));
-    assert!(
-        error.message.contains("default (finite) kernel"),
-        "{error:?}"
-    );
 }
 
 #[test]

@@ -96,7 +96,7 @@ ESR 비교 파일은 [`cllc-esr.litzsim`](../../tests/fixtures/cllc-esr.litzsim)
 | 5 | `insufficientPrecision` | `insufficientPrecision` | 190–195 |
 | 2.5 | `insufficientPrecision` | `insufficientPrecision` | 192.5–195 |
 
-LitzSim은 각 실행을 `T1`을 포함한 정류 모드의 구간 인증 실패로 종료했다. 큰 격자의 오류 구간은 PLECS의 첫 송신 레일 접촉을, 작은 격자의 오류 구간은 첫 수신 대각선 반전을 포함한다. [변압기 회로의 구간 수락 조건](../../crates/litzsim-core/src/solver/natural.rs#L328)이 미확정 구간에서 중단을 반환하는 것을 코드에서 확인했다. ESR 비교의 L1 감사와 정착은 10건 모두 미확보다. 이 결과는 [구간 인증 후속 이슈 #310](https://github.com/litzio/litzsim/issues/310)에 기록했다. 이상 회로의 BE 저장 이력 문제 [#309](https://github.com/litzio/litzsim/issues/309)와 별개로 재현된다.
+LitzSim은 각 실행을 `T1`을 포함한 정류 모드의 구간 인증 실패로 종료했다. 큰 격자의 오류 구간은 PLECS의 첫 송신 레일 접촉을, 작은 격자의 오류 구간은 첫 수신 대각선 반전을 포함한다. 변압기 회로의 구간 수락 조건(보관 가지 `archive/exact-kernel`에 있음)이 미확정 구간에서 중단을 반환하는 것을 코드에서 확인했다. ESR 비교의 L1 감사와 정착은 10건 모두 미확보다. 이 결과는 [구간 인증 후속 이슈 #310](https://github.com/litzio/litzsim/issues/310)에 기록했다. 이상 회로의 BE 저장 이력 문제 [#309](https://github.com/litzio/litzsim/issues/309)와 별개로 재현된다.
 
 [#305](https://github.com/litzio/litzsim/pull/305)의 head `2a5ac7ad271577de578fe5e02578c62e55e85bf8`도 별도 GNU Release 빌드로 같은 ESR 회로의 사다리꼴 10 ns를 한 번 실행했다. 40–50 ns의 `insufficientPrecision`, `T1` 및 진단 문구가 기준 main과 일치했고 파형 파일은 생성되지 않았다. 이 head의 BE와 다른 스텝은 미검증이다.
 
@@ -141,7 +141,7 @@ LitzSim은 각 실행을 `T1`을 포함한 정류 모드의 구간 인증 실패
 
 10건 모두 요청 스텝으로 20 µs까지 완주했다. 행 위반·미측정·미확정·미해결 및 음의 정류 여유는 모두 0이다. 저장량 점프 항목은 감사의 커패시터 전압과 인덕터 전류 중 0보다 큰 최댓값을 기록한 항목 수다. 사다리꼴 다섯 스텝은 L1과 정착을 통과했다. BE 다섯 스텝은 저장량 점프와 정착 기준 초과를 기록했다.
 
-BE 10 ns의 감사 최댓값은 5 µs 게이트 해제에서 `CAh`의 86.569 µV였다. 그 시각의 파형 좌우 행에는 모두 400 V가 기록됐다. 해제 직전의 1차 전류 17.3138 A를 레그 용량 2 nF와 `EDGE_SETTLE × 10 ns = 10 fs`에 적용하면 `i × Δt/C ≈ 86.569 µV`다. 코드에서 BE 명령 에지의 양의 시험 풀이와 h=0 풀이가 같은 시스템을 쓰고, 변압기 모드 탐색은 `exact_endpoints`를 비우지 않은 채 추가한다. 이후 저장량 수락이 앞의 일치 항목을 소비하므로, 양의 시험 풀이의 끝값이 저장 이력에 섞이는 경로가 관측된 크기와 맞는다. 시험 저장 좌표의 유입을 막고 파형·감사·후속 이력을 함께 확인하는 엔진 이슈 [#309](https://github.com/litzio/litzsim/issues/309)에 기록했다. [BE 에지 풀이](../../crates/litzsim-core/src/solver.rs#L832) · [정확 모드 저장 좌표](../../crates/litzsim-core/src/solver/mode_search.rs#L251) · [저장량 수락](../../crates/litzsim-core/src/solver/constitutive.rs#L339)
+BE 10 ns의 감사 최댓값은 5 µs 게이트 해제에서 `CAh`의 86.569 µV였다. 그 시각의 파형 좌우 행에는 모두 400 V가 기록됐다. 해제 직전의 1차 전류 17.3138 A를 레그 용량 2 nF와 `EDGE_SETTLE × 10 ns = 10 fs`에 적용하면 `i × Δt/C ≈ 86.569 µV`다. 코드에서 BE 명령 에지의 양의 시험 풀이와 h=0 풀이가 같은 시스템을 쓰고, 변압기 모드 탐색은 `exact_endpoints`를 비우지 않은 채 추가한다. 이후 저장량 수락이 앞의 일치 항목을 소비하므로, 양의 시험 풀이의 끝값이 저장 이력에 섞이는 경로가 관측된 크기와 맞는다. 시험 저장 좌표의 유입을 막고 파형·감사·후속 이력을 함께 확인하는 엔진 이슈 [#309](https://github.com/litzio/litzsim/issues/309)에 기록했다. [BE 에지 풀이](../../crates/litzsim-core/src/solver.rs#L832) · 정확 모드 저장 좌표(보관 가지 `archive/exact-kernel`에 있음) · [저장량 수락](../../crates/litzsim-core/src/solver/constitutive.rs#L339)
 
 | 방식 · 적용 스텝 | 1차 피크 (A) | 1차 RMS (A) | 2차 RMS (A) | 평균 충전 전력 (W) | Lm 피크 (A) |
 | --- | ---: | ---: | ---: | ---: | ---: |

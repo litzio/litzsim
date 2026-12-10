@@ -1230,12 +1230,6 @@ mod tests {
             edge,
             [&[0.00125, -10., 1., 10.], &[0.00125, 20., -2., -20.]]
         );
-        let error = super::super::simulate_exact(&circuit, false, |_| false).unwrap_err();
-        assert!(
-            error
-                .message
-                .contains("signalCurrent is supported only by the default")
-        );
     }
 
     #[test]
@@ -1324,7 +1318,6 @@ mod tests {
             series_resistance: 0.,
             driven: false,
             conducting: false,
-            winding_history: None,
         };
         let initial = [
             device(

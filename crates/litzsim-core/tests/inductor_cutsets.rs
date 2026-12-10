@@ -1,10 +1,9 @@
 use litzsim_core::{
-    circuit::Document,
-    solver::{
-        Audit, IntegrationMethod,
+    circuit::{
+        Document, IntegrationMethod,
         IntegrationMethod::{BackwardEuler, Trapezoidal},
-        simulate, simulate_for_method,
     },
+    solver::simulate,
     waves::Waveform,
 };
 use serde_json::{Value, json};
@@ -20,11 +19,6 @@ const SETTLED_RELATIVE_ERROR: f64 = 1e-4;
 
 fn input(s: &str) -> Value {
     serde_json::from_str(s).unwrap()
-}
-fn run(d: &Value, m: IntegrationMethod) -> (Waveform, Audit) {
-    let doc = Document::from_bytes(&serde_json::to_vec(d).unwrap()).unwrap();
-    let (w, _, _, a) = simulate_for_method(&doc, m, true, |_| false).unwrap();
-    (w, a.unwrap())
 }
 fn run_finite(d: &Value, m: IntegrationMethod) -> Waveform {
     let mut d = d.clone();
@@ -52,17 +46,6 @@ fn at(w: &Waveform, t: f64) -> &[f64] {
         .filter(|r| (r[0] - t).abs() < 1e-15)
         .last()
         .unwrap()
-}
-
-#[test]
-fn unresolved_mixed_frequency_cut_reports_its_diode() {
-    let d = input(include_str!("cutsets/mixed-clamp.litzsim"));
-    let doc = Document::from_bytes(&serde_json::to_vec(&d).unwrap()).unwrap();
-    for audit in [false, true] {
-        let error = simulate_for_method(&doc, Trapezoidal, audit, |_| false).unwrap_err();
-        assert_eq!(error.code, "insufficientPrecision");
-        assert!(error.message.contains("0 to 1 s (D)"), "{error}");
-    }
 }
 
 fn independent_tone_buck() -> Value {
@@ -99,13 +82,6 @@ fn independent_tones_preserve_the_parallel_buck_extinction() {
             close(a, b, 1e-12);
         }
     }
-}
-
-#[test]
-fn exact_independent_tones_extinction_audit() {
-    let (_, audit) = run(&independent_tone_buck(), Trapezoidal);
-    assert!(audit.commutation.unresolved_intervals.is_empty());
-    assert_eq!(audit.commutation.natural_events, 1);
 }
 
 #[test]
@@ -150,25 +126,6 @@ fn original_bucks_converge_without_false_clamps() {
                 assert!(voltage_error <= 0.75 * previous_voltage || voltage_error < 1e-7);
                 previous_voltage = voltage_error;
                 previous = error;
-            }
-        }
-    }
-}
-
-#[test]
-fn exact_original_bucks_commutation_audit() {
-    for m in [BackwardEuler, Trapezoidal] {
-        for case in [SERIES, PARALLEL] {
-            for h in [200e-9, 100e-9, 50e-9] {
-                let mut d = input(case);
-                d["simulation"]["timeStep_s"] = json!(h);
-                let (_, a) = run(&d, m);
-                let c = a.commutation;
-                assert!(c.unresolved_intervals.is_empty());
-                assert_eq!(c.unverified_endpoints, 0);
-                if case == PARALLEL {
-                    assert_eq!(c.natural_events, 1);
-                }
             }
         }
     }
@@ -266,48 +223,6 @@ fn antiparallel_clamp_starts_in_the_first_nonzero_direction() {
     }
 }
 
-#[test]
-fn exact_antiparallel_clamp_audit_and_trapezoidal_rows() {
-    use std::f64::consts::TAU;
-    for m in [BackwardEuler, Trapezoidal] {
-        for reverse in [false, true] {
-            for h in [1e-6, 0.5e-6, 0.25e-6] {
-                let mut d = input(CLAMP);
-                if reverse {
-                    d["nets"]["ref"][1] = json!("S.p");
-                    d["nets"]["ac"][0] = json!("S.n");
-                }
-                d["simulation"]["timeStep_s"] = json!(h);
-                let (w, a) = run(&d, m);
-                assert_eq!(a.commutation.natural_events, 0);
-                assert_eq!(a.commutation.changed_branches, 0);
-                let (j, k) = (
-                    column(&w, if reverse { "D2_A" } else { "D1_A" }),
-                    column(&w, if reverse { "D1_A" } else { "D2_A" }),
-                );
-                let (mut i, mut t) = (0., 0.);
-                for r in w.rows().skip(1) {
-                    let dt = r[0] - t;
-                    let u = |time: f64| 24. * (TAU * 10000. * time).sin();
-                    i = match m {
-                        BackwardEuler => (220e-6 * i + dt * u(r[0])) / (220e-6 + 8. * dt),
-                        Trapezoidal => {
-                            ((220e-6 - 4. * dt) * i + 0.5 * dt * (u(t) + u(r[0])))
-                                / (220e-6 + 4. * dt)
-                        }
-                    };
-                    close(r[j], i, 1e-12);
-                    close(r[k], 0., 1e-14);
-                    t = r[0];
-                }
-                d["simulation"]["stopTime_s"] = json!(182e-6);
-                let (_, a) = run(&d, m);
-                assert_eq!(a.commutation.natural_events, 3);
-            }
-        }
-    }
-}
-
 // Each converter uses the same 15 µH terminal inductance. The current
 // coordinate is total port current (parallel) or winding current (series).
 fn converter(boost: bool, parallel: bool, initial: f64, weights: &[f64]) -> Value {
@@ -365,44 +280,6 @@ fn converter(boost: bool, parallel: bool, initial: f64, weights: &[f64]) -> Valu
         d["parts"][id] = json!({"type":"inductor","parameters":{"inductance_H":l,"initialCurrent_A":if parallel{initial*15e-6/l}else{initial}},"record":{"voltage":true,"current":true}});
     }
     d
-}
-
-#[test]
-fn strict_ccm_winding_steps_need_one_elimination_and_no_exact_candidate() {
-    for method in [BackwardEuler, Trapezoidal] {
-        for boost in [false, true] {
-            for parallel in [false, true] {
-                let (_, audit) = run(&converter(boost, parallel, 10., &[1., 2.]), method);
-                let steps = &audit.mode_search.positive_step;
-                assert_eq!(steps.f64_eliminations, steps.solves);
-                assert_eq!(steps.exact_certifications + steps.exact_cache_reuses, 0);
-                assert_eq!(audit.mode_search.trial.exact_certifications, 0);
-            }
-        }
-    }
-}
-
-#[test]
-fn synchronous_buck_delegates_only_tied_command_edges() {
-    let mut d = converter(false, false, 0., &[1.]);
-    d["simulation"]["stopTime_s"] = json!(500e-6);
-    d["parts"]["L1"]["parameters"]["inductance_H"] = json!(1. / (1. / 22e-6 + 1. / 47e-6));
-    d["parts"]["Q2"] = d["parts"]["Q1"].clone();
-    d["parts"]["CAR1"] = json!({"type":"carrier","parameters":{"waveform":1,"frequency_Hz":100000,"amplitude_pp":1,"offset":0.5,"phase_deg":0}});
-    d["parts"]["CMD"] = json!({"type":"constant","parameters":{"value":0.30}});
-    d["parts"]["CMP1"] = json!({"type":"comparator","parameters":{},"record":{"output":true}});
-    d["nets"]["sw"].as_array_mut().unwrap().push(json!("Q2.d"));
-    d["nets"]["ground"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!("Q2.s"));
-    d["nets"]["carrier"] = json!(["CAR1.out", "CMP1.plus"]);
-    d["nets"]["threshold"] = json!(["CMD.out", "CMP1.minus"]);
-    d["nets"]["lowgate"] = json!(["CMP1.out", "Q2.g"]);
-    let (_, audit) = run(&d, BackwardEuler);
-    let edges = &audit.mode_search.boundary;
-    assert!(edges.solves > 200);
-    assert!(edges.exact_certifications <= 4);
 }
 
 #[test]
@@ -494,31 +371,6 @@ fn split_buck_and_boost_match_the_equivalent_winding() {
     }
 }
 
-#[test]
-fn exact_split_windings_commutation_audit() {
-    for m in [BackwardEuler, Trapezoidal] {
-        for boost in [false, true] {
-            for initial in [0., 10.] {
-                let (_, ra) = run(&converter(boost, false, initial, &[1.]), m);
-                let expected = if initial == 0. { 1 } else { 0 };
-                assert_eq!(ra.commutation.natural_events, expected);
-                for parallel in [false, true] {
-                    for n in 2..=4 {
-                        for weights in [&[1., 1., 1., 1.][..n], &[1., 2., 5., 10.][..n]] {
-                            let (_, a) = run(&converter(boost, parallel, initial, weights), m);
-                            assert_eq!(
-                                a.commutation.natural_events, expected,
-                                "{m:?} boost={boost} parallel={parallel} {weights:?}"
-                            );
-                            assert!(a.commutation.unresolved_intervals.is_empty());
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 fn parallel_circulation_buck(reverse: bool) -> Value {
     let mut d = input(PARALLEL);
     d["parts"]["L1"]["parameters"]["initialCurrent_A"] = json!(1.);
@@ -565,17 +417,6 @@ fn parallel_circulation_survives_extinction_and_pin_reversal() {
             eprintln!("{m:?} reverse={reverse}: error {max_current:e} A, {max_energy:e} J");
             close(max_current, 0., current_limit);
             close(max_energy, 0., energy_limit);
-        }
-    }
-}
-
-#[test]
-fn exact_parallel_circulation_extinction_audit() {
-    for m in [BackwardEuler, Trapezoidal] {
-        for reverse in [false, true] {
-            let (_, audit) = run(&parallel_circulation_buck(reverse), m);
-            assert_eq!(audit.commutation.natural_events, 1);
-            assert!(audit.commutation.unresolved_intervals.is_empty());
         }
     }
 }
@@ -719,49 +560,11 @@ fn buck_extinction_matches_same_history_discrete_root_and_continuous_waveform() 
     }
 }
 
-#[test]
-fn incompatible_series_start_and_commanded_opening_report_held_current() {
-    for m in [BackwardEuler, Trapezoidal] {
-        let mut d = input(SERIES);
-        d["parts"]["L1"]["parameters"]["initialCurrent_A"] = json!(1.);
-        let doc = Document::from_bytes(&serde_json::to_vec(&d).unwrap()).unwrap();
-        let e = simulate_for_method(&doc, m, false, |_| false).unwrap_err();
-        assert!(
-            e.message.contains("L1") && e.message.contains("L2") && e.message.contains("current"),
-            "{e:?}"
-        );
-        d["parts"].as_object_mut().unwrap().remove("D1");
-        d["parts"].as_object_mut().unwrap().remove("PWM");
-        d["parts"]["Q1"] =
-            json!({"type":"timedSwitch","parameters":{"initiallyClosed":1,"switchTime_s":2.7e-6}});
-        d["nets"].as_object_mut().unwrap().remove("gate");
-        d["nets"]["input"] = json!(["V1.p", "Q1.p"]);
-        d["nets"]["sw"] = json!(["Q1.n", "L1.p"]);
-        d["nets"]["ground"] = json!(["GND.ref", "V1.n", "C1.n", "R1.n", "VC.n"]);
-        d["parts"]["L2"]["parameters"]["initialCurrent_A"] = json!(1.);
-        let doc = Document::from_bytes(&serde_json::to_vec(&d).unwrap()).unwrap();
-        let e = simulate_for_method(&doc, m, false, |_| false).unwrap_err();
-        assert!(
-            e.message.contains("current") && e.message.contains("L"),
-            "{e:?}"
-        );
-    }
-}
-
 fn clamp_with_negative_initial_current() -> Value {
     let mut d = input(CLAMP);
     d["parts"]["L"]["parameters"]["initialCurrent_A"] = json!(-0.001);
     d["simulation"]["stopTime_s"] = json!(1e-6);
     d
-}
-
-#[test]
-fn real_crossing_in_first_positive_interval_is_counted() {
-    for m in [BackwardEuler, Trapezoidal] {
-        let (_, audit) = run(&clamp_with_negative_initial_current(), m);
-        assert_eq!(audit.commutation.natural_events, 1);
-        assert!(audit.commutation.unresolved_intervals.is_empty());
-    }
 }
 
 #[test]
@@ -812,109 +615,6 @@ fn idle_circulation_is_independent_of_recording() {
             let dense = at(&w, r[0]);
             for (i, col) in sparse.channels().iter().enumerate() {
                 assert_eq!(r[i].to_bits(), dense[column(&w, &col.name)].to_bits());
-            }
-        }
-    }
-}
-
-#[test]
-fn exact_idle_circulation_is_independent_of_audit() {
-    for m in [BackwardEuler, Trapezoidal] {
-        let d = idle_circulation_buck();
-        let (w, a) = run(&d, m);
-        assert_eq!(a.commutation.natural_events, 0);
-        let doc = Document::from_bytes(&serde_json::to_vec(&d).unwrap()).unwrap();
-        let (plain, _, _, _) = simulate_for_method(&doc, m, false, |_| false).unwrap();
-        assert_eq!(w.rows().len(), plain.rows().len());
-        for (a, b) in w.rows().zip(plain.rows()) {
-            assert!(a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits()));
-        }
-    }
-}
-
-#[test]
-fn endpoint_energy_audit_matches_port_quadrature() {
-    for source in [SERIES, PARALLEL, CLAMP] {
-        let mut d = input(source);
-        let supply = if source == CLAMP { "S" } else { "V1" };
-        d["parts"][supply]["record"] = json!({"current":true,"voltage":true});
-        for m in [BackwardEuler, Trapezoidal] {
-            let (w, a) = run(&d, m);
-            let stores: Vec<_> = d["parts"]
-                .as_object()
-                .unwrap()
-                .iter()
-                .filter_map(|(id, p)| match p["type"].as_str()? {
-                    "inductor" => Some((
-                        p["parameters"]["inductance_H"].as_f64()?,
-                        column(&w, &format!("{id}_A")),
-                    )),
-                    "capacitor" => Some((
-                        p["parameters"]["capacitance_F"].as_f64()?,
-                        column(&w, &format!("{id}_V")),
-                    )),
-                    _ => None,
-                })
-                .collect();
-            let sv = column(&w, &format!("{supply}_V"));
-            let si = column(&w, &format!("{supply}_A"));
-            let power = |r: &[f64]| {
-                let load = if source == CLAMP {
-                    8. * r[column(&w, "L_A")].powi(2)
-                } else {
-                    r[column(&w, "C1_V")].powi(2) / 120.
-                };
-                -r[sv] * r[si] - load
-            };
-            let (mut d_energy, mut dissipation, mut endpoint, mut integral) = (0., 0., 0., 0.);
-            let mut left = w.rows().next().unwrap();
-            for right in w.rows().skip(1) {
-                let h = right[0] - left[0];
-                if h > 0. {
-                    for &(k, j) in &stores {
-                        d_energy += k * (right[j] - left[j]) * (right[j] + left[j]) / 2.;
-                        dissipation += k * (right[j] - left[j]).powi(2) / 2.;
-                    }
-                    endpoint += h * power(right);
-                    integral += h * (power(left) + power(right)) / 2.;
-                }
-                left = right;
-            }
-            close(
-                a.energy.stored_energy_change.value.unwrap(),
-                d_energy,
-                1e-15,
-            );
-            close(
-                a.energy.continuous_residual.value.unwrap(),
-                d_energy - integral,
-                1e-15,
-            );
-            if m == BackwardEuler {
-                close(
-                    a.energy.be_numerical_dissipation.unwrap().value.unwrap(),
-                    dissipation,
-                    1e-15,
-                );
-                close(
-                    a.energy.be_endpoint_residual.unwrap().value.unwrap(),
-                    d_energy - endpoint + dissipation,
-                    1e-15,
-                );
-            }
-        }
-    }
-}
-
-#[test]
-fn exact_boost_waveform_commutation_audit() {
-    for initial in [0., 10.] {
-        for m in [BackwardEuler, Trapezoidal] {
-            for h in [100e-9, 50e-9, 25e-9] {
-                let mut d = converter(true, true, initial, &[1., 2., 5.]);
-                d["simulation"]["timeStep_s"] = json!(h);
-                let (_, a) = run(&d, m);
-                assert!(a.commutation.unresolved_intervals.is_empty());
             }
         }
     }
@@ -1033,18 +733,6 @@ fn instrumented_parallel_winding_keeps_circulating_flux_through_renaming() {
             }
             eprintln!("{m:?} {names:?}: idle voltage margin {margin:e} V");
             close(margin, 0., limit);
-        }
-    }
-}
-
-#[test]
-fn exact_instrumented_parallel_winding_extinction_audit() {
-    let cases = instrumented_parallel_winding_cases();
-    for m in [BackwardEuler, Trapezoidal] {
-        for (doc, _) in &cases {
-            let (_, audit) = run(doc, m);
-            assert_eq!(audit.commutation.natural_events, 1);
-            assert!(audit.commutation.unresolved_intervals.is_empty());
         }
     }
 }

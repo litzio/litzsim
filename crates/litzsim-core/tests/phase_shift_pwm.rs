@@ -1,5 +1,5 @@
 use litzsim_core::circuit::Document;
-use litzsim_core::solver::{simulate, simulate_exact};
+use litzsim_core::solver::simulate;
 use litzsim_core::waves::Waveform;
 use serde_json::{Value, json};
 
@@ -77,19 +77,6 @@ fn cycle_latches_frequency_and_signed_phase_and_inserts_dead_time() {
             assert!(wave.rows().all(|row| row[a] + row[b] <= 1.0));
         }
     }
-}
-
-#[test]
-fn exact_kernel_rejects_phase_shift_pwm() {
-    let result = simulate_exact(&timer(0.0), false, |_| false);
-    let Err(error) = result else {
-        panic!("exact kernel accepted phaseShiftPwm")
-    };
-    assert!(
-        error
-            .to_string()
-            .contains("only by the default (finite) kernel")
-    );
 }
 
 #[test]

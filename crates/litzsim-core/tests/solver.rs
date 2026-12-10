@@ -1,9 +1,6 @@
-mod common;
-
-use common::exact_wave;
 use litzsim_core::{
     circuit::Document,
-    solver::{simulate, simulate_exact, simulate_with_warnings, source_preview},
+    solver::{simulate, simulate_with_warnings, source_preview},
 };
 use serde_json::{Value, json};
 use std::time::Instant;
@@ -60,114 +57,6 @@ fn transformer_keeps_two_component_history_without_a_winding_cut() {
     // Keeping the two components gives 0x1.a36e2eb1c432dp+1 at 4h.
     let expected = f64::from_bits(0x400a_36e2_eb1c_432d);
     assert!((row[channel(&wave, "VM1_V")] - expected).abs() <= 1e-12 * expected);
-}
-
-#[test]
-fn audit_commits_only_the_selected_initial_load_solution() {
-    let mut circuit = json!({
-        "version": 16, "layout": {}, "simulation": {"timeStep_s": 1e-6, "stopTime_s": 1e-6},
-        "parts": {
-            "G": {"type": "ground", "parameters": {}},
-            "V": {"type": "dc", "parameters": {"voltage_V": 1}},
-            "A": {"type": "resistor", "parameters": {"resistance_ohm": 1}},
-            "B": {"type": "resistor", "parameters": {"resistance_ohm": 2}},
-            "VR": {"type": "variableResistor", "parameters": {}, "record": {"current": true, "voltage": true}},
-            "S": {"type": "voltageSensor", "parameters": {"gain": 2}}
-        },
-        "nets": {
-            "gnd": ["G.ref", "V.n", "B.n", "VR.n", "S.n"],
-            "vin": ["V.p", "A.p", "S.p"],
-            "out": ["A.n", "B.p", "VR.p"],
-            "cmd": ["VR.r", "S.out"]
-        }
-    });
-    let (measured, _, _, audit) = simulate_exact(&document(&circuit), true, |_| false).unwrap();
-    let audit = audit.unwrap();
-
-    circuit["parts"]["S"] = json!({"type": "constant", "parameters": {"value": 2}});
-    circuit["nets"]["gnd"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|pin| pin != "S.n");
-    circuit["nets"]["vin"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|pin| pin != "S.p");
-    let (fixed, _, _, fixed_audit) = simulate_exact(&document(&circuit), true, |_| false).unwrap();
-    let fixed_audit = fixed_audit.unwrap();
-    assert_eq!(measured.channels(), fixed.channels());
-    assert_eq!(
-        measured.rows().collect::<Vec<_>>(),
-        fixed.rows().collect::<Vec<_>>()
-    );
-    for row in measured.rows() {
-        assert_eq!(row[channel(&measured, "VR_A")], 0.25);
-        assert_eq!(row[channel(&measured, "VR_V")], 0.5);
-    }
-    assert_eq!(audit.mode_search.startup.solves, 2);
-    assert_eq!(fixed_audit.mode_search.startup.solves, 1);
-    assert_eq!(audit.linear_residual.evaluated_rows, 6);
-    assert_eq!(audit.linear_residual.maximum.as_ref().unwrap().eta, 0.0);
-    assert_eq!(
-        audit.linear_residual.maximum.as_ref().unwrap().part_ids,
-        ["A", "B", "VR"]
-    );
-    assert_eq!(
-        json!(audit.linear_residual),
-        json!(fixed_audit.linear_residual)
-    );
-    assert_eq!(json!(audit.energy), json!(fixed_audit.energy));
-}
-
-#[test]
-fn audit_integrates_physical_power_on_each_side_of_a_switch_edge() {
-    let mut circuit: Value =
-        serde_json::from_str(include_str!("../../../examples/rc-load-step.litzsim")).unwrap();
-    circuit["simulation"]["integrationMethod"] = json!("backwardEuler");
-    circuit["parts"]["V1"]["parameters"]["internalResistance_ohm"] = json!(50);
-    circuit["parts"]["C1"]["parameters"]["esr_ohm"] = json!(10);
-    for part in ["V1", "C1", "R1", "R2"] {
-        circuit["parts"][part]["record"] = json!({"current": true});
-    }
-    let (wave, _, _, audit) = simulate_exact(&document(&circuit), true, |_| false).unwrap();
-    let audit = audit.unwrap();
-    assert_eq!(audit.mode_search.boundary.solves, 1);
-    assert_eq!(audit.mode_search.trial.solves, 1);
-    assert!(audit.max_capacitor_voltage_jump.unwrap().value <= 1e-12);
-    let indices = ["V1_A", "C1_A", "R1_A", "R2_A"].map(|name| channel(&wave, name));
-    let power = |row: &[f64]| {
-        let [source, cap, r1, r2] = indices.map(|index| row[index]);
-        [
-            -5.0 * source,
-            10.0 * cap.powi(2),
-            1000.0 * (r1.powi(2) + r2.powi(2)),
-            50.0 * source.powi(2),
-        ]
-    };
-    let mut totals = [0.0; 4];
-    let mut rows = wave.rows();
-    let mut prior = rows.next().unwrap();
-    for row in rows {
-        let start = power(prior);
-        let end = power(row);
-        for (index, total) in totals.iter_mut().enumerate() {
-            *total += (row[0] - prior[0]) * (start[index] + end[index]) / 2.0;
-        }
-        prior = row;
-    }
-    let energy = audit.energy;
-    for (actual, expected) in [
-        energy.supplied_work,
-        energy.capacitor_esr_loss,
-        energy.resistor_loss,
-        energy.source_internal_loss,
-    ]
-    .into_iter()
-    .zip(totals)
-    {
-        assert!((actual.value.unwrap() - expected).abs() <= 1e-14);
-    }
-    assert!(energy.be_endpoint_residual.unwrap().value.unwrap().abs() <= 1e-14);
 }
 
 fn controlled_rc(command: Value) -> Value {
@@ -1602,81 +1491,6 @@ fn timed_switch_closes_a_parallel_rc_load_off_grid() {
     assert_eq!(short_edge[short_edge.len() - 1], at_edge[1]);
 }
 
-fn capacitor_short_at_edge() -> Value {
-    let mut circuit: Value = serde_json::from_str(LOAD_STEP).unwrap();
-    circuit["parts"].as_object_mut().unwrap().remove("R2");
-    circuit["layout"].as_object_mut().unwrap().remove("R2");
-    circuit["nets"].as_object_mut().unwrap().remove("branch");
-    circuit["nets"]["output"] = json!(["R1.n", "C1.p", "SW1.p"]);
-    circuit
-}
-
-#[test]
-fn timed_switch_capacitor_short_is_diagnosed_off_the_recording_grid() {
-    let mut circuit = capacitor_short_at_edge();
-    circuit["simulation"]["integrationMethod"] = json!("backwardEuler");
-    for stride in [None, Some(20e-6)] {
-        if let Some(stride) = stride {
-            circuit["simulation"]["outputStep_s"] = json!(stride);
-        }
-        let error = exact_wave(&document(&circuit), || false).unwrap_err();
-        assert_eq!(error.code, "singularCircuit");
-        assert_eq!(error.target_id.as_deref(), Some("SW1"));
-        assert_eq!(
-            error.message,
-            "Ideal voltage constraint loop at 0.000755 s: SW1, C1"
-        );
-        assert_eq!(
-            error.hint,
-            Some("Check the listed connections and add series resistance to break the ideal loop.")
-        );
-    }
-}
-
-#[test]
-fn pwm_capacitor_short_is_diagnosed_off_the_recording_grid() {
-    let mut circuit = capacitor_short_at_edge();
-    circuit["simulation"]["integrationMethod"] = json!("backwardEuler");
-    // Arm the parallel short while the fixed gate is low. The next rising
-    // edge closes Q1 and shorts the charged capacitor.
-    circuit["parts"]["SW1"]["parameters"]["switchTime_s"] = json!(600e-6);
-    circuit["parts"]["Q1"] = json!({"type": "nmos", "parameters": {}});
-    circuit["parts"]["R2"] = json!({"type": "resistor", "parameters": {"resistance_ohm": 1000}});
-    circuit["parts"]["PWM"] = json!({
-        "type": "pwm", "parameters": {"frequency_Hz": 1.0 / 755e-6, "duty": 0.5}
-    });
-    circuit["nets"]["output"] = json!(["R1.n", "C1.p", "Q1.d"]);
-    circuit["nets"]["ground"] = json!(["V1.n", "C1.n", "GND.ref", "SW1.n", "R2.n"]);
-    circuit["nets"]["branch"] = json!(["Q1.s", "R2.p", "SW1.p"]);
-    circuit["nets"]["gate"] = json!(["PWM.out", "Q1.g"]);
-
-    let full = exact_wave(&document(&circuit), || false).unwrap_err();
-    assert_eq!(full.code, "singularCircuit");
-    for part in ["Q1", "C1", "SW1"] {
-        assert!(full.message.contains(part), "{full:?}");
-    }
-    assert!(full.message.contains("at 0.000755 s"), "{full:?}");
-    circuit["simulation"]["outputStep_s"] = json!(20e-6);
-    let sparse = exact_wave(&document(&circuit), || false).unwrap_err();
-    assert_eq!(sparse.code, full.code);
-    assert_eq!(sparse.target_id, full.target_id);
-    assert_eq!(sparse.message, full.message);
-
-    circuit["simulation"]["stopTime_s"] = json!(755e-6);
-    circuit["parts"]["STEP"] = json!({
-        "type": "step", "parameters": {"stepTime_s": 755e-6, "before": 0, "after": 1, "sampleClock": fixed(1.0/755e-6,0.0)}
-    });
-    for record in [true, false] {
-        circuit["parts"]["STEP"]["record"] = json!({"output": record});
-        let Err(error) = exact_wave(&document(&circuit), || false) else {
-            panic!("expected the same short at the final PWM edge with record.output={record}");
-        };
-        assert_eq!(error.code, full.code);
-        assert_eq!(error.target_id, full.target_id);
-        assert_eq!(error.message, full.message);
-    }
-}
-
 #[test]
 fn timed_switch_opens_a_parallel_rl_load_off_grid() {
     let mut circuit: Value = serde_json::from_str(LOAD_STEP).unwrap();
@@ -1788,30 +1602,6 @@ fn timed_switch_and_control_share_final_rows_with_one_ulp_clock_offsets() {
             }
         }
     }
-}
-
-#[test]
-fn timed_switch_opening_reports_the_floating_node_at_the_edge() {
-    let mut circuit: Value = serde_json::from_str(LOAD_STEP).unwrap();
-    circuit["parts"].as_object_mut().unwrap().remove("R2");
-    circuit["parts"]["VM"] = json!({"type": "voltmeter", "parameters": {}});
-    circuit["layout"].as_object_mut().unwrap().remove("R2");
-    circuit["nets"]["output"] = json!(["R1.n", "C1.p"]);
-    circuit["nets"]["branch"] = json!(["SW1.p", "VM.p"]);
-    circuit["nets"]["ground"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!("VM.n"));
-    circuit["parts"]["SW1"]["parameters"]["initiallyClosed"] = json!(1);
-    circuit["simulation"]["stopTime_s"] = json!(755e-6);
-    let error = exact_wave(&document(&circuit), || false).unwrap_err();
-    assert_eq!(error.code, "singularCircuit");
-    assert_eq!(error.target_id.as_deref(), Some("SW1"));
-    assert!(
-        error
-            .message
-            .contains("Floating node or island isolated by open switches at 0.000755 s")
-    );
 }
 
 #[test]
@@ -1958,22 +1748,6 @@ fn coincident_carrier_uses_pi_output_from_left_limit_gate_measurement() {
     assert_eq!(at(0.0), [[1.0, 0.0, 1.0]]);
     assert_eq!(at(100e-6), [[1.0, 0.0, 1.0], [0.0, 1.0, 0.0]]);
     assert_eq!(at(200e-6), [[0.0, 1.0, 0.0], [1.0, 0.0, 1.0]]);
-
-    // Stop after the first positive step to compare the two committed
-    // samples with an independently driven, already-high gate.
-    value["simulation"]["stopTime_s"] = json!(3e-7);
-    let (_, _, _, latched) = simulate_exact(&document(&value), true, |_| false).unwrap();
-    let latched = latched.unwrap();
-    value["parts"]["PWM"]["type"] = json!("pwm");
-    value["parts"]["PWM"]["parameters"]["duty"] = json!(0.5);
-    value["nets"].as_object_mut().unwrap().remove("duty");
-    let (_, _, _, fixed) = simulate_exact(&document(&value), true, |_| false).unwrap();
-    let fixed = fixed.unwrap();
-    assert_eq!(latched.mode_search.startup.solves, 2);
-    assert_eq!(fixed.mode_search.startup.solves, 1);
-    assert_eq!(latched.linear_residual.evaluated_rows, 16);
-    assert_eq!(json!(latched.linear_residual), json!(fixed.linear_residual));
-    assert_eq!(json!(latched.energy), json!(fixed.energy));
 }
 
 #[test]
@@ -2170,26 +1944,6 @@ fn switching_node_feedback_starts_identically_after_diode_rename() {
             "{parallel:?} vs {single:?}"
         );
     }
-}
-
-#[test]
-fn exact_switching_node_feedback_reads_zero_before_the_first_gate() {
-    // Both switching devices are open and the inductor carries no current,
-    // so the ideal switching node has no defined potential at 0 s.
-    let wave = exact_wave(&document(&switching_node_feedback()), || false).unwrap();
-    let first = wave.rows().next().unwrap();
-    assert_eq!(
-        [
-            first[channel(&wave, "VS_out")],
-            first[channel(&wave, "PI_out")]
-        ],
-        [0.0, 0.09375]
-    );
-    let at_first_carrier = wave
-        .rows()
-        .find(|row| (row[0] - 100e-6).abs() < 1e-18)
-        .unwrap();
-    assert!(at_first_carrier[channel(&wave, "VC_V")] > 0.0);
 }
 
 #[test]
@@ -2550,35 +2304,6 @@ fn feedback_buck_load_step_shares_the_carrier_sample() {
 }
 
 #[test]
-fn feedback_buck_load_step_short_is_diagnosed_at_the_carrier_edge() {
-    let edge = 1e-3_f64;
-    let mut circuit = feedback_buck_load_step();
-    for at in [edge, edge.next_down(), edge.next_up()] {
-        feedback_buck_load_switch(&mut circuit, at);
-        let mut short = circuit.clone();
-        short["parts"].as_object_mut().unwrap().remove("R2");
-        short["nets"].as_object_mut().unwrap().remove("branch");
-        *short["nets"]["output"]
-            .as_array_mut()
-            .unwrap()
-            .last_mut()
-            .unwrap() = json!("SW1.p");
-        for stride in [None, Some(4e-6), Some(3.5e-6)] {
-            if let Some(stride) = stride {
-                short["simulation"]["outputStep_s"] = json!(stride);
-            }
-            let error = exact_wave(&document(&short), || false).unwrap_err();
-            assert_eq!(error.code, "singularCircuit");
-            assert_eq!(error.target_id.as_deref(), Some("SW1"));
-            assert_eq!(
-                error.message,
-                "Ideal voltage constraint loop at 0.001 s: SW1, C1"
-            );
-        }
-    }
-}
-
-#[test]
 fn buck_records_only_the_installed_meters_by_default() {
     let mut value: Value = serde_json::from_str(BUCK).unwrap();
     value["parts"]["PWM"]
@@ -2696,99 +2421,34 @@ fn buck_probe_matches_a_two_pin_voltmeter_without_changing_existing_samples() {
     }
 }
 
-fn singular_circuit(parts: Value, nets: Value, reason: &str, ids: &[&str]) {
-    constraint_error(parts, nets, "singularCircuit", reason, ids)
-}
-
-fn constraint_error(parts: Value, nets: Value, code: &str, reason: &str, ids: &[&str]) {
-    let mut value = json!({
+#[test]
+fn rejects_a_loop_of_ideal_voltage_sources() {
+    let value = json!({
         "version": 16,
         "layout": {},
         "simulation": {"timeStep_s": 1e-6, "stopTime_s": 1e-5},
-        "parts": parts,
-        "nets": nets
-    });
-    value["parts"]["G"] = json!({"type": "ground", "parameters": {}});
-    let error = exact_wave(&document(&value), || false).unwrap_err();
-    assert_eq!(error.code, code, "{error:?}");
-    if code == "nonUniqueCircuit" {
-        assert!(error.message.contains("either"));
-    }
-    assert!(
-        ids.contains(&error.target_id.as_deref().unwrap()),
-        "{error:?}"
-    );
-    let (diagnosis, related) = error.message.split_once(" at 0 s: ").unwrap();
-    assert!(diagnosis.starts_with(reason), "{error:?}");
-    let mut related: Vec<_> = related.split(" (").next().unwrap().split(", ").collect();
-    let mut expected = ids.to_vec();
-    related.sort_unstable();
-    expected.sort_unstable();
-    assert_eq!(related, expected);
-}
-
-#[test]
-fn identifies_parallel_initial_voltage_constraints_and_voltage_source_loops() {
-    singular_circuit(
-        json!({
-            "Vin": {"type": "dc", "parameters": {"voltage_V": 5}},
-            "Cin": {"type": "capacitor", "parameters": {"capacitance_F": 1e-6, "initialVoltage_V": 0, "esr_ohm": 0}}
-        }),
-        json!({"input": ["Vin.p", "Cin.p"], "gnd": ["G.ref", "Vin.n", "Cin.n"]}),
-        "Ideal voltage constraint loop (add capacitor ESR or source internal resistance)",
-        &["Vin", "Cin"],
-    );
-    constraint_error(
-        json!({
+        "parts": {
+            "G": {"type": "ground", "parameters": {}},
             "Vin": {"type": "dc", "parameters": {"voltage_V": 5}},
             "Vdrop": {"type": "dc", "parameters": {"voltage_V": 2}},
             "Vout": {"type": "dc", "parameters": {"voltage_V": 3}}
-        }),
-        json!({
+        },
+        "nets": {
             "input": ["Vin.p", "Vdrop.p"],
             "output": ["Vdrop.n", "Vout.p"],
             "gnd": ["G.ref", "Vin.n", "Vout.n"]
-        }),
-        "nonUniqueCircuit",
-        "Ideal voltage constraint loop",
-        &["Vin", "Vdrop", "Vout"],
+        }
+    });
+    let error = simulate(&document(&value), || false).unwrap_err();
+    assert_eq!(error.code, "singularCircuit", "{error:?}");
+    assert_eq!(
+        error.message,
+        "Ideal voltage constraint loop at 0 s: Vout, Vin, Vdrop"
     );
-}
-
-#[test]
-fn identifies_initial_inductor_current_cut_off_by_an_open_diode() {
-    singular_circuit(
-        json!({
-            "Vin": {"type": "dc", "parameters": {"voltage_V": 5}},
-            "L1": {"type": "inductor", "parameters": {"inductance_H": 1e-3, "initialCurrent_A": -0.2}},
-            "D1": {"type": "diode", "parameters": {}}
-        }),
-        json!({
-            "input": ["Vin.p", "L1.p"],
-            "isolated": ["L1.n", "D1.a"],
-            "gnd": ["G.ref", "Vin.n", "D1.k"]
-        }),
-        "Initial inductor current cutset",
-        &["L1", "D1"],
-    );
-}
-
-#[test]
-fn rejects_forward_diode_chain_across_an_ideal_voltage_source() {
-    singular_circuit(
-        json!({
-            "Vin": {"type": "dc", "parameters": {"voltage_V": 5}},
-            "D1": {"type": "diode", "parameters": {}},
-            "D2": {"type": "diode", "parameters": {}},
-            "VM": {"type": "voltmeter", "parameters": {}}
-        }),
-        json!({
-            "input": ["Vin.p", "D1.a"],
-            "isolated": ["D1.k", "D2.a", "VM.p"],
-            "gnd": ["G.ref", "Vin.n", "D2.k", "VM.n"]
-        }),
-        "No diode mode satisfies",
-        &["D1", "D2", "Vin"],
+    assert_eq!(error.target_id.as_deref(), Some("Vout"));
+    assert_eq!(
+        error.hint,
+        Some("Check the listed connections and add series resistance to break the ideal loop.")
     );
 }
 

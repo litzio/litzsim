@@ -1,12 +1,7 @@
 //! NOT gates: complementary switch drive from one command and 0/1 signal
 //! inversion. The criteria are fixed in issue #344 before the results.
-mod common;
-
-use common::exact_wave;
 use litzsim_core::circuit::Document;
-use litzsim_core::solver::{
-    simulate, simulate_exact, simulate_with_details, simulate_with_warnings,
-};
+use litzsim_core::solver::{simulate, simulate_with_details, simulate_with_warnings};
 use litzsim_core::waves::Waveform;
 use serde_json::{Value, json};
 
@@ -143,23 +138,6 @@ fn json(value: impl serde::Serialize) -> Value {
     serde_json::to_value(value).unwrap()
 }
 
-/// Audit counts without measured run time and CPU cycles.
-fn counts(value: impl serde::Serialize) -> Value {
-    fn strip(value: &mut Value) {
-        match value {
-            Value::Object(map) => {
-                map.retain(|key, _| !matches!(key.as_str(), "timeS" | "threadCycles"));
-                map.values_mut().for_each(strip);
-            }
-            Value::Array(items) => items.iter_mut().for_each(strip),
-            _ => {}
-        }
-    }
-    let mut value = json(value);
-    strip(&mut value);
-    value
-}
-
 /// Recording every step or every microsecond keeps the events, diagnostics
 /// and the samples on the coarser grid.
 fn assert_stride_invariant(value: &Value) {
@@ -178,19 +156,6 @@ fn assert_stride_invariant(value: &Value) {
             row[0]
         );
     }
-}
-
-fn assert_exact_stride_audit(value: &Value) {
-    let mut coarse = value.clone();
-    coarse["simulation"]["outputStep_s"] = json!(PERIOD / 10.0);
-    let run = |value: &Value| simulate_exact(&document(value), true, |_| false).unwrap();
-    let (_, _, _, fine_audit) = run(value);
-    let (_, _, _, coarse_audit) = run(&coarse);
-    let [fine_audit, coarse_audit] = [fine_audit, coarse_audit].map(|audit| {
-        let audit = audit.unwrap();
-        (counts(audit.commutation), counts(audit.work_counters))
-    });
-    assert_eq!(fine_audit, coarse_audit);
 }
 
 #[test]
@@ -425,24 +390,6 @@ fn digital_pwm_inverted_gate_stays_open_for_the_first_soc() {
 }
 
 #[test]
-fn exact_not_gate_audits_are_invariant_to_recording_stride() {
-    assert_exact_stride_audit(&comparator_bridge(constant(0.3), carrier(false)));
-    for (command, sawtooth) in comparator_tie_cases() {
-        assert_exact_stride_audit(&comparator_bridge(command, carrier(sawtooth)));
-    }
-    assert_exact_stride_audit(&sawtooth_reset_fixture());
-    for (value, ..) in switching_chain_cases() {
-        assert_exact_stride_audit(&value);
-    }
-    for (value, _) in initial_gate_cases() {
-        assert_exact_stride_audit(&value);
-    }
-    for method in ["backwardEuler", "trapezoidal"] {
-        assert_exact_stride_audit(&digital_pwm_soc_fixture("NOT1.out", method));
-    }
-}
-
-#[test]
 fn not_of_a_continuous_signal_cannot_drive_a_gate() {
     let error = |value: &Value| simulate(&document(value), || false).unwrap_err();
     let mut direct = comparator_bridge(constant(0.3), carrier(false));
@@ -592,48 +539,6 @@ fn low_duty_synchronous_buck(not: bool) -> Value {
     value
 }
 
-/// The L1 audit of tools/verify/release-criterion/verification.py: measured
-/// rows within eta 1e-12, no unverified or unresolved interval, no negative
-/// rectifier margin and no storage jump.
-fn assert_l1(audit: &Value) {
-    let residuals = std::iter::once(&audit["linearResidual"]).chain(
-        audit["eventStepResidual"]
-            .as_object()
-            .into_iter()
-            .flat_map(|events| events.values()),
-    );
-    for (k, residual) in residuals.enumerate() {
-        assert_eq!(residual["unmeasuredRows"], 0, "{residual}");
-        if k == 0 || residual["evaluatedRows"] != 0 {
-            assert_eq!(residual["status"], "measured", "{residual}");
-            assert!(
-                residual["maximum"]["eta"].as_f64().unwrap() <= 1e-12,
-                "{residual}"
-            );
-        }
-        if k != 0 {
-            assert_eq!(residual["violations"], 0, "{residual}");
-        }
-    }
-    let commutation = &audit["commutation"];
-    assert_eq!(commutation["unverifiedEndpoints"], 0);
-    assert_eq!(commutation["unresolvedIntervals"], json!([]));
-    for field in ["conductingCurrent", "blockingVoltage"] {
-        let minimum = &commutation[field]["minimum"];
-        assert!(
-            minimum.is_null() || minimum["value"].as_f64().unwrap() >= 0.0,
-            "{field} {minimum}"
-        );
-    }
-    for field in ["maxCapacitorVoltageJump", "maxInductorCurrentJump"] {
-        let maximum = &audit[field];
-        assert!(
-            maximum.is_null() || maximum["value"] == 0.0,
-            "{field} {maximum}"
-        );
-    }
-}
-
 #[test]
 fn low_duty_synchronous_buck_enters_the_low_side_diode_at_the_current_reversal() {
     let run = |not| {
@@ -666,25 +571,6 @@ fn low_duty_synchronous_buck_enters_the_low_side_diode_at_the_current_reversal()
             row[current].abs() <= limit,
             "{:e} > {limit:e}",
             row[current]
-        );
-    }
-}
-
-#[test]
-fn exact_low_duty_synchronous_buck_audit() {
-    for not in [true, false] {
-        let value = low_duty_synchronous_buck(not);
-        let (wave, warnings, _, audit) =
-            simulate_exact(&document(&value), true, |_| false).unwrap();
-        assert!(warnings.is_empty(), "{warnings:?}");
-        assert_eq!(wave.rows().last().unwrap()[0], 2e-4);
-        assert_l1(&json(audit.unwrap()));
-        assert_eq!(
-            wave.rows().collect::<Vec<_>>(),
-            exact_wave(&document(&value), || false)
-                .unwrap()
-                .rows()
-                .collect::<Vec<_>>()
         );
     }
 }

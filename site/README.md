@@ -105,7 +105,7 @@ python tools/site/fonts.py --sans PretendardVariable.woff2 --mono jetbrains-mono
 | CLLC 세 조건의 차이와 실행시간, 충전 전류 증가량 차이 1.36%와 게이트 전환 시 401 V 초과 표본 | [개루프·전류 폐루프 대조](../docs/spikes/2026-12-08-psim-cllc-reference.md), [주파수 스텝 대조](../docs/spikes/2026-12-08-psim-cllc-edf.md) |
 | 개루프 3 ms가 1.17초가 됨 | [PR #466](https://github.com/litzio/litzsim/pull/466)의 계측 표 |
 | 500 kHz 벅의 200 ns·100 ns | [CLI 안내](../docs/guide/cli.md#cli로-회로-해석하기), [해석 간격 기록](../docs/spikes/2026-12-08-buck25-psim-step.md) |
-| 스위치 모델, 적분법, 전환 시각, `--kernel exact` | [CLI 안내](../docs/guide/cli.md#cli로-회로-해석하기) |
+| 스위치 모델, 적분법, 전환 시각 | [CLI 안내](../docs/guide/cli.md#cli로-회로-해석하기) |
 | 편집·값 팝오버·파형·측정·실행 관리 기능 | [사용 안내](../docs/README.md#사용-안내)의 각 문서 |
 | 네 가지 경계, 목표와 첫 시스템 | [제품 목적](../docs/purpose.md) |
 | 설치 순서, SDK 0.39.0, Rust 1.89 | [README](../README.md#외부-pc에서-설치하기) |

@@ -1,6 +1,6 @@
 use litzsim_core::{
     circuit::Document,
-    solver::{Audit, LinearStatus, simulate, simulate_exact, source_preview},
+    solver::{simulate, source_preview},
     waves::Waveform,
 };
 use serde_json::{Value, json};
@@ -11,25 +11,6 @@ const OMEGA: f64 = TAU * 50.0;
 
 fn document(input: &Value) -> Document {
     Document::from_bytes(&serde_json::to_vec(input).unwrap()).unwrap()
-}
-
-fn run_exact(input: &Value, method: &str) -> (Waveform, Audit) {
-    let mut input = input.clone();
-    input["simulation"]["integrationMethod"] = json!(method);
-    let doc = document(&input);
-    let (wave, _, _, audit) =
-        simulate_exact(&doc, true, |_| false).unwrap_or_else(|e| panic!("{method}: {e:?}"));
-    assert_eq!(wave.rows().last().unwrap()[0], doc.stop_time_s());
-    let audit = audit.unwrap();
-    assert!(matches!(
-        audit.linear_residual.status,
-        LinearStatus::Measured
-    ));
-    assert_eq!(audit.linear_residual.unmeasured_rows, 0);
-    assert!(audit.linear_residual.maximum.as_ref().unwrap().eta <= 1e-12);
-    assert!(audit.commutation.unresolved_intervals.is_empty());
-    assert_eq!(audit.commutation.unverified_endpoints, 0);
-    (wave, audit)
 }
 
 fn run(input: &Value, method: &str) -> Waveform {
@@ -304,28 +285,6 @@ fn balanced_three_phase_voltage_current_and_energy() {
     });
 }
 
-#[test]
-fn exact_balanced_three_phase_energy_audit() {
-    balanced_three_phase_cases(|input, method, _, resistance| {
-        let (_, audit) = run_exact(input, method);
-        let internal_power = 15000. * resistance / (10. + resistance).powi(2);
-        let terminal_power = 150000. / (10. + resistance).powi(2);
-        let work = terminal_power * 0.02;
-        close(
-            audit.energy.supplied_work.value.unwrap(),
-            work + internal_power * 0.02,
-            1e-8,
-        );
-        close(audit.energy.resistor_loss.value.unwrap(), work, 1e-8);
-        let internal_work = internal_power * 0.02;
-        close(
-            audit.energy.source_internal_loss.value.unwrap(),
-            internal_work,
-            1e-9 * internal_work,
-        );
-    });
-}
-
 fn parallel(load: Value) -> Value {
     json!({
         "version":16,"layout":{},
@@ -423,24 +382,6 @@ fn sine_phase_sets_the_initial_current_of_a_direct_capacitor() {
     }
 }
 
-#[test]
-fn exact_phase_source_rejects_inconsistent_capacitor_initial_voltage() {
-    for method in METHODS {
-        for phase in [90., 30.] {
-            let (mut input, voltage) = aligned_sine_capacitor(phase);
-            run_exact(&input, method);
-            input["parts"]["X"]["parameters"]["initialVoltage_V"] = json!(voltage + 1.);
-            input["simulation"]["integrationMethod"] = json!(method);
-            let error = simulate_exact(&document(&input), true, |_| false).unwrap_err();
-            assert_eq!(error.code, "singularCircuit");
-            assert!(
-                error.message.contains("Ideal voltage constraint loop"),
-                "{error:?}"
-            );
-        }
-    }
-}
-
 fn two_sources(
     frequency: f64,
     other_frequency: f64,
@@ -461,43 +402,6 @@ fn two_sources(
     })
 }
 
-#[test]
-fn phase_driven_diode_localizes_hidden_and_harmonic_exits() {
-    for method in METHODS {
-        for (frequency, phase, stop, expected) in [
-            (50., -90., 0.018, vec![PI / 2., 3. * PI / 2.]),
-            (
-                100.,
-                0.,
-                0.018,
-                vec![PI / 6., PI / 2., 5. * PI / 6., 3. * PI / 2.],
-            ),
-        ] {
-            let input = two_sources(50., frequency, phase, stop, stop);
-            let (wave, audit) = run_exact(&input, method);
-            assert_eq!(audit.commutation.natural_events as usize, expected.len());
-            assert_eq!(audit.commutation.changed_branches as usize, expected.len());
-            let mut internal: Vec<_> = wave
-                .rows()
-                .map(|row| row[0])
-                .filter(|t| *t > 0. && *t < stop)
-                .collect();
-            internal.dedup();
-            assert_eq!(internal.len(), expected.len(), "{method}: {internal:?}");
-            for (time, angle) in internal.into_iter().zip(expected) {
-                close(time, angle / OMEGA, 1e-12);
-            }
-            for row in wave.rows() {
-                let delta = 100.
-                    * ((OMEGA * row[0]).cos()
-                        - (TAU * frequency * row[0] + phase.to_radians()).sin());
-                close(row[column(&wave, "D_A")], delta.max(0.) / 10., 1e-10);
-                close(row[column(&wave, "D_V")], delta.min(0.), 1e-9);
-            }
-        }
-    }
-}
-
 fn grid_aligned_exit(steps_per_period: u32) -> Value {
     let frequency = 64.;
     let period = 1. / frequency;
@@ -508,19 +412,6 @@ fn grid_aligned_exit(steps_per_period: u32) -> Value {
         period / f64::from(steps_per_period),
         period / 2.,
     )
-}
-
-#[test]
-fn exact_grid_aligned_exit_audit() {
-    for method in METHODS {
-        for steps in [32, 1024] {
-            let (_, audit) = run_exact(&grid_aligned_exit(steps), method);
-            assert_eq!(audit.commutation.natural_events, 1);
-            assert_eq!(audit.commutation.changed_branches, 1);
-            assert_eq!(audit.commutation.internal_splits, 0);
-            assert_eq!(audit.commutation.grid_changes, 0);
-        }
-    }
 }
 
 fn check_grid_aligned_exit(method: &str, steps_per_period: u32) {
@@ -580,17 +471,6 @@ fn phase_driven_rl(step: f64, inductance: f64) -> Value {
     input["nets"]["return"] = json!(["R.n", "L.p"]);
     input["nets"]["ref"] = json!(["G.ref", "V.n", "L.n"]);
     input
-}
-
-#[test]
-fn exact_phase_driven_rl_extinction_audit() {
-    for method in METHODS {
-        for step in [20e-6, 10e-6] {
-            let (_, audit) = run_exact(&phase_driven_rl(step, 0.01), method);
-            assert_eq!(audit.commutation.natural_events, 2);
-            assert_eq!(audit.commutation.changed_branches, 2);
-        }
-    }
 }
 
 #[test]

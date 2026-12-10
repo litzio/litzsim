@@ -1,10 +1,9 @@
 //! Engine-side observation contracts for the three receiver/dead-time fixtures.
 use crate::acceptance::{passes, roundoff};
 use crate::reference::cllc::*;
-use crate::stage5::{Fixture, run};
 use litzsim_core::{
-    circuit::Document,
-    solver::{IntegrationMethod, simulate_exact, simulate_with_warnings},
+    circuit::{Document, IntegrationMethod},
+    solver::simulate_with_warnings,
 };
 use serde_json::{Value, json};
 
@@ -97,43 +96,9 @@ fn floating_receiver_first_diagonal() {
     }
 }
 
-// These documents are the same fixture inputs produced by stage5's
-// Floating(1.) and MissedZvs builders for the exact kernel.
+// The floating-receiver and missed-ZVS fixture circuits.
 const FLOATING_RECEIVER: &[u8] = include_bytes!("receiver_fixtures/floating-receiver.litzsim");
 const MISSED_ZVS: &[u8] = include_bytes!("receiver_fixtures/missed-zvs.litzsim");
-
-#[test]
-fn exact_receiver_fixtures_match_stage5_builders() {
-    // The fixture files keep the builders' simulation sections, so the exact
-    // kernel must give the same waveform bit for bit.
-    for (fixture, bytes, sign) in [
-        (Fixture::Floating(1.), FLOATING_RECEIVER, 1.),
-        (Fixture::Floating(-1.), FLOATING_RECEIVER, -1.),
-        (Fixture::MissedZvs, MISSED_ZVS, 1.),
-    ] {
-        let mut input: Value = serde_json::from_slice(bytes).unwrap();
-        if sign < 0. {
-            input["parts"]["Drive"]["parameters"]["amplitude_V"] = json!(-1000.);
-        }
-        let h = input["simulation"]["timeStep_s"].as_f64().unwrap();
-        let stop = input["simulation"]["stopTime_s"].as_f64().unwrap();
-        let doc = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
-        let (file, warnings, _, _) = simulate_exact(&doc, false, |_| false).unwrap();
-        assert!(warnings.is_empty(), "{fixture:?}: {warnings:?}");
-        let built = run(fixture, h, stop).unwrap();
-        let names = |w: &litzsim_core::waves::Waveform| {
-            w.channels()
-                .iter()
-                .map(|c| c.name.clone())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(names(&file), names(&built), "{fixture:?}");
-        assert!(
-            file.rows().eq(built.rows()),
-            "{fixture:?}: fixture file and builder differ"
-        );
-    }
-}
 
 fn observe_receiver<const N: usize>(
     mut input: Value,
@@ -270,24 +235,6 @@ fn settled_charge_and_both_clamps_through_every_turn_on() {
 }
 
 #[test]
-fn exact_settled_cllc_storage_and_receiver_audit() {
-    // Include the first gate release at 5 us in the same storage audit.
-    let stop = HALF + 10e-9;
-    let wave = run(Fixture::Cllc(IntegrationMethod::BackwardEuler), 10e-9, stop).unwrap();
-    crate::acceptance::assert_window(wave.rows().map(|row| row[0]), stop);
-    std::thread::scope(|scope| {
-        let trials = [10e-9, 5e-9, 2.5e-9].map(|h| {
-            scope
-                .spawn(move || run(Fixture::Cllc(IntegrationMethod::Trapezoidal), h, STOP).unwrap())
-        });
-        for trial in trials {
-            let wave = trial.join().unwrap();
-            crate::acceptance::assert_window(wave.rows().map(|row| row[0]), STOP);
-        }
-    });
-}
-
-#[test]
 fn missed_zvs_observed_before_gate() {
     let expected = missed_vds(MISSED_GATE);
     let input: Value = serde_json::from_slice(MISSED_ZVS).unwrap();
@@ -315,16 +262,4 @@ fn missed_zvs_observed_before_gate() {
             && errors[2] <= 0.01,
         "{errors:?}"
     );
-}
-
-#[test]
-fn exact_missed_zvs_turn_on_reports_voltage_conflict() {
-    for h in [10e-9, 5e-9, 2.5e-9] {
-        let error = run(Fixture::MissedZvsTurnOn, h, MISSED_GATE + h)
-            .err()
-            .expect("unclamped turn-on must fail");
-        assert_eq!(error.code, "singularCircuit");
-        assert!(error.message.contains("Ideal voltage constraint loop"));
-        assert!(error.message.contains(&format!("at {MISSED_GATE} s")));
-    }
 }

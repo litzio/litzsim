@@ -24,4 +24,4 @@ cargo test -p litzsim-core --release --test finite_switch default_kernel_finishe
 
 [140 ms PFC](../../../examples/pfc.litzsim)와 변경의 영향을 받는 회로 등 대표 회로 몇 개를 골라 같은 PC에서 수정 전후 Release 실행시간을 잰다. CPU와 빌드 조건, 해석 간격·적분법·기록 설정, 측정에 포함한 범위(해석만인지 파일 읽기·파형 쓰기도 포함하는지)를 적는다. 공유 PC에서는 다른 빌드나 측정과 겹치지 않게 한다.
 
-기존 `main_baseline.py`와 `byte_diff.py`의 바이트·전환 추적 대조와 L1 감사, `bench_4pt.py`의 정확 커널 비교는 정확 커널을 고치는 변경에만 쓰며 [#522](https://github.com/litzio/litzsim/issues/522)에서 함께 지운다.
+정확 커널용 `main_baseline.py`·`byte_diff.py`의 바이트·전환 추적 대조와 L1 감사, `bench_4pt.py`는 [#522](https://github.com/litzio/litzsim/issues/522)에서 정확 커널과 함께 지웠다. 보관 가지 `archive/exact-kernel`에 있다.
