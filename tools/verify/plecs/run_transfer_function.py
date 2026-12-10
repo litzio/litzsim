@@ -120,7 +120,7 @@ def run_litzsim(cli, label, step, work):
     out = work / f"{label}.wave"
     out.unlink(missing_ok=True)
     started = perf_counter()
-    with subprocess.Popen([str(cli), "run", str(source), str(out), "--no-audit"],
+    with subprocess.Popen([str(cli), "run", str(source), str(out)],
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8") as proc:
         stdout, stderr = proc.communicate()
         # CPython on Windows retains the process handle after exit.
@@ -131,14 +131,8 @@ def run_litzsim(cli, label, step, work):
     wave = read_wave(out)
     if wave["time"][-1] != STOP:
         raise RuntimeError(f"{label}: stopped at {wave['time'][-1]}")
-    audited = work / f"{label}-audit.wave"
-    audited.unlink(missing_ok=True)
-    audit = subprocess.run([str(cli), "run", str(source), str(audited)],
-                           capture_output=True, encoding="utf-8", check=True)
-    counters = json.loads(audit.stdout).get("audit", {}).get("workCounters", {})
     rows = {"time": wave["time"], "vout": wave["C1_V"], "il": wave["L1_A"], "m": wave["LIM_out"]}
-    return rows, {"cpu_s": cpu, "wall_s": elapsed, "rows": int(wave["time"].size),
-                  "workCounters": counters}
+    return rows, {"cpu_s": cpu, "wall_s": elapsed, "rows": int(wave["time"].size)}
 
 
 def run_plecs(work, pid):

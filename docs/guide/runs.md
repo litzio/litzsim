@@ -40,7 +40,7 @@ $run = & $cli start buck-probe.litzsim | ConvertFrom-Json
 
 `status.json`은 `running`, `stopping`, `completed`, `canceled`, `failed`와 함께 접수 시각 `startedAt`(Unix ms)과 실행한 회로 파일 이름 `circuit`을 기록합니다. `status`와 `stop`은 현재 상태, `simulatedTime`과 `stopTime`(초), `warnings` 배열, 실패 시 `error`를 반환합니다. `stop`은 `stopping`을 접수하고 해석 프로세스 종료를 확인한 뒤 `canceled`로 전이합니다. 완료된 실행에서만 `result.litzwave`를 조회할 수 있습니다.
 
-완료 상태의 `warnings`와 적용 해석 간격 `integrationStep.applied_s`는 같은 회로를 같은 커널로 `run`했을 때의 값과 같습니다. 진행 중이거나 실패·취소된 실행의 `warnings`에는 접수 시점에 계산한 경고가 들어 있습니다.
+완료 상태의 `warnings`와 적용 해석 간격 `integrationStep.applied_s`는 같은 회로를 `run`했을 때의 값과 같습니다. 진행 중이거나 실패·취소된 실행의 `warnings`에는 접수 시점에 계산한 경고가 들어 있습니다.
 
 파형 응답은 요청 범위 `timeRange`와 채널별 `name`, `unit`, `minimum`, `maximum`, `points`를 반환합니다. 각 점의 `row`는 파일의 0부터 시작하는 행 번호이며 `t_s`와 `value`는 원본값입니다. 조회는 양 끝 시각을 포함합니다. 첫 행과 마지막 행, 픽셀 구간별 최솟값·최댓값의 행, 양옆과 값이 다른 피크의 인접 행을 조회 범위 안에서 시간순으로 반환합니다. 같은 시각 두 행에 걸친 피크는 두 행 앞뒤의 행과 비교합니다. 범위에 행이 없으면 극값은 `null`, 점은 빈 배열입니다.
 

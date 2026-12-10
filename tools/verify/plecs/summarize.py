@@ -114,24 +114,6 @@ def plecs_events(case, native, stop):
             "closed": transitions(t, np.array([diode, gate | body]), stop)}
 
 
-def litzsim_events(path, stop):
-    times = []
-    modes = []
-    gates = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        time, *devices = line.split(",")
-        state = {name: (int(gate), int(mode))
-                 for name, gate, mode in (field.split(":") for field in devices)}
-        times.append(float(time))
-        gates.append([gate for name, (gate, _) in state.items() if name.startswith("Q")])
-        modes.append([mode for name, (_, mode) in state.items() if name.startswith(("D", "Q"))])
-    times = np.array(times)
-    result = {"closed": transitions(times, np.array(modes).T, stop)}
-    if gates[0]:
-        result["gate"] = transitions(times, np.array(gates).T, stop)
-    return result
-
-
 def summarize(case, work):
     source = json.loads(CASES[case].read_text(encoding="utf-8"))
     config = source["simulation"]
@@ -164,9 +146,6 @@ def summarize(case, work):
                 with np.load(native) as data:
                     result["events"] = plecs_events(case, data, stop)
         else:
-            trace = stem.with_suffix(".trace")
-            if trace.is_file():
-                result["events"] = litzsim_events(trace, stop)
             path = work / (stem.name + "-1.wave")
             if not path.is_file():
                 continue

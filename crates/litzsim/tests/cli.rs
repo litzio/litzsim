@@ -484,49 +484,6 @@ fn selecting_fields_preserves_edit_revisions_and_rejects_typos_before_writing() 
 }
 
 #[test]
-fn transformer_tap_cli_reports_non_unique_circulation() {
-    let folder = TestDirectory::new("transformer-tap");
-    let file = "tap.litzsim";
-    let mut circuit = json!({
-        "version": 16,
-        "parts": {
-            "A_drive": {"type":"dc","parameters":{"voltage_V":1,"internalResistance_ohm":1}},
-            "P_drive": {"type":"dc","parameters":{"voltage_V":-2,"internalResistance_ohm":1}},
-            "G": {"type":"ground","parameters":{}},
-            "Tap": {"type":"ammeter","parameters":{}},
-            "Primary": {"type":"ammeter","parameters":{}},
-            "PrimaryV": {"type":"voltmeter","parameters":{}},
-            "SecondaryV": {"type":"voltmeter","parameters":{}},
-            "D1": {"type":"diode","parameters":{}},
-            "D2": {"type":"diode","parameters":{}},
-            "T1": {"type":"idealTransformer","parameters":{"turnsRatio":1}}
-        },
-        "nets": {
-            "a": ["A_drive.p","Tap.p","D2.k"],
-            "p": ["P_drive.p","Primary.p"],
-            "dot1": ["Primary.n","PrimaryV.p","T1.p1"],
-            "x": ["Tap.n","SecondaryV.p","D1.a","T1.p2"],
-            "g": ["G.ref","A_drive.n","P_drive.n","PrimaryV.n","SecondaryV.n",
-                "D1.k","D2.a","T1.n1","T1.n2"]
-        },
-        "layout": {},
-        "simulation": {"timeStep_s":1e-6,"stopTime_s":4e-6}
-    });
-    for method in ["backwardEuler", "trapezoidal"] {
-        circuit["simulation"]["integrationMethod"] = method.into();
-        std::fs::write(folder.0.join(file), circuit.to_string()).unwrap();
-        let rejected = folder.run(&["run", file, "tap.litzwave", "--kernel", "exact"], false);
-        assert_eq!(rejected["error"]["code"], "nonUniqueCircuit");
-        assert_eq!(rejected["error"]["targetId"], "T1");
-        let message = rejected["error"]["message"].as_str().unwrap();
-        for evidence in ["at 0 s", "T1", "Tap", "D1", "D2"] {
-            assert!(message.contains(evidence), "{method}: {message}");
-        }
-        assert!(!folder.0.join("tap.litzwave").exists());
-    }
-}
-
-#[test]
 fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
     let folder = TestDirectory::new("edit-help");
     for (args, usage, detail) in [
@@ -1985,9 +1942,7 @@ fn deleting_a_part_before_reusing_its_id_reports_the_deletion_and_undo_restores_
     assert_eq!(std::fs::read(&file).unwrap(), original);
 }
 
-fn renamed_buck_capacitor_runs(
-    kernel_args: &[&str],
-) -> (
+fn renamed_buck_capacitor_runs() -> (
     (Value, litzsim_core::waves::Waveform),
     (Value, litzsim_core::waves::Waveform),
 ) {
@@ -2004,11 +1959,7 @@ fn renamed_buck_capacitor_runs(
         serde_json::to_vec(&input).unwrap(),
     )
     .unwrap();
-    let run = |output| {
-        let mut args = vec!["run", "buck.litzsim", output];
-        args.extend_from_slice(kernel_args);
-        folder.run(&args, true)
-    };
+    let run = |output| folder.run(&["run", "buck.litzsim", output], true);
     let first = run("before.litzwave");
     let inspect = folder.run(&["inspect", "buck.litzsim", "--json"], true);
     std::fs::write(
@@ -2038,7 +1989,7 @@ fn renamed_buck_capacitor_runs(
 fn renaming_a_buck_capacitor_preserves_output_voltage_within_relative_tolerance() {
     use litzsim_core::waves;
 
-    let ((_, before), (_, after)) = renamed_buck_capacitor_runs(&[]);
+    let ((_, before), (_, after)) = renamed_buck_capacitor_runs();
     assert_eq!(before.channels(), after.channels());
     let column = before
         .channels()
@@ -2088,33 +2039,6 @@ fn renaming_a_buck_capacitor_preserves_output_voltage_within_relative_tolerance(
             same_voltage(old_time, old_right, new_right);
         }
     }
-}
-
-#[test]
-fn exact_buck_capacitor_rename_preserves_commutation_audit() {
-    let ((first, _), (second, _)) = renamed_buck_capacitor_runs(&["--kernel", "exact"]);
-    // The same physical branches switch the same number of times.
-    for count in [
-        "naturalEvents",
-        "changedBranches",
-        "internalSplits",
-        "sameModeRestarts",
-        "gridChanges",
-    ] {
-        assert_eq!(
-            first["audit"]["commutation"][count], second["audit"]["commutation"][count],
-            "{count}"
-        );
-    }
-    assert_eq!(first["audit"]["commutation"]["naturalEvents"], json!(10));
-    assert_eq!(
-        first["audit"]["commutation"]["unresolvedIntervals"],
-        json!([])
-    );
-    assert_eq!(
-        second["audit"]["commutation"]["unresolvedIntervals"],
-        json!([])
-    );
 }
 
 #[test]
@@ -2263,104 +2187,6 @@ fn terminal(directory: &TestDirectory, run: &str, state: &str) -> Value {
             "{status}"
         );
         std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-}
-
-#[test]
-fn optional_audit_is_published_with_the_completed_waveform() {
-    use std::fs;
-    let folder = TestDirectory::new("audit");
-    let file = "rc-step.litzsim";
-    fs::write(
-        folder.0.join(file),
-        include_bytes!("../../../examples/rc-load-step.litzsim"),
-    )
-    .unwrap();
-    let mut off = folder.run(
-        &[
-            "run",
-            file,
-            "off.litzwave",
-            "--kernel",
-            "exact",
-            "--no-audit",
-        ],
-        true,
-    );
-    assert_eq!(
-        off.as_object_mut().unwrap().remove("auditStatus").unwrap(),
-        "skipped"
-    );
-    let mut on = folder.run(&["run", file, "on.litzwave", "--kernel", "exact"], true);
-    let mut foreground = on.as_object_mut().unwrap().remove("audit").unwrap();
-    on["waveFile"] = off["waveFile"].clone();
-    for response in [&mut on, &mut off] {
-        let cycles = response
-            .as_object_mut()
-            .unwrap()
-            .remove("solverThreadCycles");
-        if cfg!(windows) {
-            assert!(
-                cycles
-                    .and_then(|value| value.as_u64())
-                    .is_some_and(|n| n > 0)
-            );
-        } else {
-            assert!(cycles.is_none());
-        }
-    }
-    assert_eq!(on, off);
-    let bytes = fs::read(folder.0.join("off.litzwave")).unwrap();
-    assert_eq!(fs::read(folder.0.join("on.litzwave")).unwrap(), bytes);
-
-    for args in [
-        vec!["start", file, "--kernel", "exact", "--no-audit"],
-        vec!["start", file, "--kernel", "exact"],
-    ] {
-        let started = folder.run(&args, true);
-        assert!(started.get("audit").is_none());
-        let run = started["runDirectory"].as_str().unwrap();
-        let status = terminal(&folder, run, "completed");
-        for field in ["warnings", "integrationStep"] {
-            assert_eq!(status[field], off[field], "{field}");
-        }
-        if cfg!(windows) {
-            assert!(status["solverThreadCycles"].as_u64().is_some_and(|n| n > 0));
-        } else {
-            assert!(status.get("solverThreadCycles").is_none());
-        }
-        let path = PathBuf::from(run);
-        assert_eq!(fs::read(path.join("result.litzwave")).unwrap(), bytes);
-        assert!(!path.join("audit.pending").exists());
-        if args.contains(&"--no-audit") {
-            assert_eq!(status["auditStatus"], "skipped");
-            assert!(status.get("audit").is_none());
-            continue;
-        }
-        let mut background = status["audit"].clone();
-        for phase in ["startup", "boundary", "positiveStep", "trial"] {
-            assert!(background["modeSearch"][phase]["exactTimeS"].is_number());
-            for audit in [&mut foreground, &mut background] {
-                audit["modeSearch"][phase]
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("exactTimeS");
-            }
-        }
-        for audit in [&mut foreground, &mut background] {
-            for stage in audit["commutation"]["work"]
-                .as_object_mut()
-                .unwrap()
-                .values_mut()
-            {
-                assert!(stage["timeS"].is_number());
-                let stage = stage.as_object_mut().unwrap();
-                stage.remove("timeS");
-                let cycles = stage.remove("threadCycles");
-                assert_eq!(cycles.is_some_and(|value| value.is_u64()), cfg!(windows));
-            }
-        }
-        assert_eq!(background, foreground);
     }
 }
 
@@ -2947,7 +2773,7 @@ fn serve_owns_run_lifetime_and_checks_the_working_revision() {
     let inspection = request(json!({ "op": "inspect", "document": working }));
     let file = folder.0.join("rc.litzsim");
     let mut start = json!({
-        "op": "start", "file": file, "document": working, "expectedRevision": "stale", "audit": true,
+        "op": "start", "file": file, "document": working, "expectedRevision": "stale",
     });
     assert_eq!(request(start.clone())["error"]["code"], "revisionConflict");
     start["expectedRevision"] = inspection["revision"].clone();
@@ -2970,9 +2796,8 @@ fn serve_owns_run_lifetime_and_checks_the_working_revision() {
     let run = started["runDirectory"].as_str().unwrap();
     let canceled = folder.run(&["status", run], true);
     assert_eq!(canceled["state"], "canceled");
-    assert!(canceled.get("audit").is_none());
     assert!(!PathBuf::from(run).join("result.pending").exists());
-    assert!(!PathBuf::from(run).join("audit.pending").exists());
+    assert!(!PathBuf::from(run).join("metrics.pending").exists());
 }
 
 fn is_run_name(id: &str) -> bool {
@@ -3145,11 +2970,8 @@ fn variable_run_snapshot_reproduces_numeric_waveform_after_source_changes() {
     fs::write(folder.0.join("numeric.litzsim"), numeric.to_string()).unwrap();
     fs::write(&path, source.to_string()).unwrap();
 
-    let fixed = folder.run(
-        &["run", "numeric.litzsim", "numeric.litzwave", "--no-audit"],
-        true,
-    );
-    let formula = folder.run(&["run", file, "formula.litzwave", "--no-audit"], true);
+    let fixed = folder.run(&["run", "numeric.litzsim", "numeric.litzwave"], true);
+    let formula = folder.run(&["run", file, "formula.litzwave"], true);
     let rows = fs::read(folder.0.join("numeric.litzwave")).unwrap();
     assert_eq!(fs::read(folder.0.join("formula.litzwave")).unwrap(), rows);
     assert_eq!(fixed["integrationStep"], formula["integrationStep"]);
@@ -3158,7 +2980,7 @@ fn variable_run_snapshot_reproduces_numeric_waveform_after_source_changes() {
     let inspected = folder.run(&["inspect", file, "--json"], true);
     let layout = folder.run(&["layout", file, "--json"], true);
     assert_eq!(layout["revision"], inspected["revision"]);
-    let started = folder.run(&["start", file, "--no-audit"], true);
+    let started = folder.run(&["start", file], true);
     let run = started["runDirectory"].as_str().unwrap();
     let status = terminal(&folder, run, "completed");
     assert_eq!(status["revision"], inspected["revision"]);
@@ -3175,22 +2997,17 @@ fn variable_run_snapshot_reproduces_numeric_waveform_after_source_changes() {
 
     source["variables"]["f_c"] = json!("2k");
     fs::write(&path, source.to_string()).unwrap();
-    folder.run(&["run", file, "updated.litzwave", "--no-audit"], true);
+    folder.run(&["run", file, "updated.litzwave"], true);
     assert_ne!(fs::read(folder.0.join("updated.litzwave")).unwrap(), rows);
     folder.run(
-        &[
-            "run",
-            snapshot.to_str().unwrap(),
-            "replay.litzwave",
-            "--no-audit",
-        ],
+        &["run", snapshot.to_str().unwrap(), "replay.litzwave"],
         true,
     );
     assert_eq!(fs::read(folder.0.join("replay.litzwave")).unwrap(), rows);
 
     source["variables"]["f_c"] = json!("1/0");
     fs::write(&path, source.to_string()).unwrap();
-    let rejected = folder.run(&["start", file, "--no-audit"], false);
+    let rejected = folder.run(&["start", file], false);
     assert_eq!(rejected["error"]["path"], "/variables/f_c");
     assert_eq!(rejected["error"]["reason"], "nonFinite");
     let run_count = fs::read_dir(run_path.parent().unwrap())
@@ -3209,7 +3026,7 @@ fn rejects_invalid_ramp_formula_before_creating_a_run() {
     circuit["parts"]["RAMP1"]["parameters"]["slope_per_s"] = json!("-1");
     std::fs::write(folder.0.join("ramp.litzsim"), circuit.to_string()).unwrap();
 
-    let rejected = folder.run(&["start", "ramp.litzsim", "--no-audit"], false);
+    let rejected = folder.run(&["start", "ramp.litzsim"], false);
     assert_eq!(rejected["error"]["reason"], "domain");
     assert_eq!(
         rejected["error"]["path"],

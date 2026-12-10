@@ -1,6 +1,3 @@
-mod common;
-
-use common::exact_wave;
 use litzsim_core::{circuit::Document, solver::simulate, waves::Waveform};
 use serde_json::{Value, json};
 
@@ -33,33 +30,26 @@ fn samples(wave: &Waveform, channel: &str) -> Vec<(f64, f64)> {
 }
 
 #[test]
-fn oscillator_converges_at_second_order_in_both_kernels() {
-    for exact in [false, true] {
-        let mut errors = Vec::new();
-        for h in [0.02, 0.01, 0.005] {
-            let mut value = oscillator();
-            value["simulation"]["timeStep_s"] = json!(h);
-            let doc = document(&value);
-            let wave = if exact {
-                exact_wave(&doc, || false).unwrap()
-            } else {
-                simulate(&doc, || false).unwrap()
-            };
-            let positions = samples(&wave, "Position_out");
-            assert_eq!(positions[0], (0.0, 1.0));
-            assert_eq!(positions.last().unwrap().0, 6.28);
-            errors.push(
-                positions
-                    .iter()
-                    .map(|&(t, x)| (x - t.cos()).abs())
-                    .fold(0.0, f64::max),
-            );
-        }
-        println!("exact={exact}, maximum position errors {errors:?}");
-        assert!(errors[0] < 4e-4);
-        for pair in errors.windows(2) {
-            assert!((3.9..4.1).contains(&(pair[0] / pair[1])), "{errors:?}");
-        }
+fn oscillator_converges_at_second_order() {
+    let mut errors = Vec::new();
+    for h in [0.02, 0.01, 0.005] {
+        let mut value = oscillator();
+        value["simulation"]["timeStep_s"] = json!(h);
+        let wave = simulate(&document(&value), || false).unwrap();
+        let positions = samples(&wave, "Position_out");
+        assert_eq!(positions[0], (0.0, 1.0));
+        assert_eq!(positions.last().unwrap().0, 6.28);
+        errors.push(
+            positions
+                .iter()
+                .map(|&(t, x)| (x - t.cos()).abs())
+                .fold(0.0, f64::max),
+        );
+    }
+    println!("maximum position errors {errors:?}");
+    assert!(errors[0] < 4e-4);
+    for pair in errors.windows(2) {
+        assert!((3.9..4.1).contains(&(pair[0] / pair[1])), "{errors:?}");
     }
 }
 
@@ -166,13 +156,6 @@ fn formula_failure_in_the_prediction_reports_the_block_and_time() {
     );
     assert!(
         error.message.to_lowercase().contains("division by zero"),
-        "{error:?}"
-    );
-    let error = exact_wave(&doc, || false).unwrap_err();
-    assert!(
-        error
-            .message
-            .contains("only by the default (finite) kernel"),
         "{error:?}"
     );
 }

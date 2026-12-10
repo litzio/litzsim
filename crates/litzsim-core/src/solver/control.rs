@@ -1876,24 +1876,6 @@ impl<'a> Control<'a> {
         )
     }
 
-    // Persist observation records and discrete observer clocks. Continuous
-    // integrator histories and every power-path block stay at the accepted point.
-    pub(super) fn retain_observations(&mut self, trial: &Self) {
-        for (i, block) in self.blocks.iter_mut().enumerate() {
-            if !self.drives_power[i] {
-                self.values[i] = trial.values[i];
-                if block.clock.is_some() || matches!(block.equation, Equation::DutyPwm { .. }) {
-                    block.clone_from(&trial.blocks[i]);
-                }
-            }
-        }
-        for (sampler, updated) in self.samplers.iter_mut().zip(&trial.samplers) {
-            if !self.drives_power[sampler.index] {
-                sampler.clone_from(updated);
-            }
-        }
-    }
-
     /// Keep only what an observation event at `time` changed: observer blocks
     /// with their own event there and the observer blocks that read them.
     /// Other held values and all controller states stay at the accepted
@@ -2307,11 +2289,6 @@ impl<'a> Control<'a> {
 
     pub(super) fn nonlinear_search(&self, output: usize) -> bool {
         self.nonlinear_search.binary_search(&output).is_ok()
-    }
-
-    pub(super) fn raw_difference(&self, output: usize) -> f64 {
-        let inputs = &self.blocks[output].inputs;
-        self.values[inputs[0]] - self.values[inputs[1]]
     }
 
     pub(super) fn difference(&self, output: usize) -> f64 {

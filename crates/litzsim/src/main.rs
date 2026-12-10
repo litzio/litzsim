@@ -27,24 +27,20 @@ fn main() -> ExitCode {
         }
         [cmd, flag] if (flag == "--help" || flag == "-h") && help::print(Some(cmd)) => {}
         [flag] if flag == "--version" => println!("litzsim {}", litzsim_core::VERSION),
-        [mode, path, flags @ ..] if mode == "_supervise" || mode == "_solve" => {
-            let (owned, flags) = match flags {
-                [flag, rest @ ..] if mode == "_supervise" && flag == "--owned" => (true, rest),
-                _ => (false, flags),
-            };
-            let kernel = match commands::run_options(flags) {
-                Ok(kernel) => kernel,
-                Err(error) => {
-                    eprintln!("{error}");
-                    return ExitCode::FAILURE;
-                }
-            };
-            if mode == "_supervise" {
-                if let Err(error) = runs::supervise(path.as_ref(), owned, kernel) {
-                    eprintln!("{error}");
-                    return ExitCode::FAILURE;
-                }
-            } else if !runs::solve(path.as_ref(), kernel) {
+        [mode, path] if mode == "_supervise" => {
+            if let Err(error) = runs::supervise(path.as_ref(), false) {
+                eprintln!("{error}");
+                return ExitCode::FAILURE;
+            }
+        }
+        [mode, path, flag] if mode == "_supervise" && flag == "--owned" => {
+            if let Err(error) = runs::supervise(path.as_ref(), true) {
+                eprintln!("{error}");
+                return ExitCode::FAILURE;
+            }
+        }
+        [mode, path] if mode == "_solve" => {
+            if !runs::solve(path.as_ref()) {
                 return ExitCode::FAILURE;
             }
         }
