@@ -36,6 +36,25 @@ GNU 도구 체인을 쓰는 PC에서는 NumPy가 설치된 Python을 먼저 확�
 
 해석기 PR의 필수 합격 근거에는 위처럼 양쪽 [계측 빌드](../../../tools/verify/plecs/prepare_cli.py)의 전환·게이트 추적을 포함하고, JSON의 `traceEnabled: true`를 확인한다. `byte_diff`는 기본으로 추적을 요구한다. `--wave-only`는 `--cases`로 고른 입력의 파형·감사 진단에 사용한다. 기본 전체 대조는 main의 입력 목록을 별도로 읽어 누락이나 변경을 확인한다. 완주 여부는 파형 파일 마지막 행의 시각과 요청 종료 시각을 대조해 판정한다.
 
+## 기본 커널의 예제 관측량
+
+`default_kernel_finishes_every_example`은 `examples/` 하위의 모든 `.litzsim` 파일을 기본 커널로 한 번씩 실행한다. 마지막 행의 시각은 요청한 종료 시각과 기준값에 정확히 일치해야 한다. 기록 채널마다 전체 구간의 시간 가중 평균·RMS와 최솟값·최댓값을 비교한다. 리플은 최댓값과 최솟값의 차이로 읽을 수 있다. 각 통계에는 기준 채널의 최대 절댓값과 RMS 중 큰 값의 10⁻⁶배와 절대 허용오차 10⁻⁹ 중 큰 쪽을 적용한다. 절대 허용오차는 이론상 0인 채널에서 빌드마다 달라지는 반올림 잡음을 허용한다. 행 수는 같은 시각에 기록되는 행의 수가 빌드에 따라 달라져 비교에서 제외한다. [이슈 #532](https://github.com/litzio/litzsim/issues/532)
+
+이 기준값은 기본 커널의 결과 변화를 검출하는 데 쓰며, PSIM 정확도 기준은 [제품 목적](../../purpose.md#정확도와-속도)에 있다.
+
+기준값을 의도적으로 갱신할 때 저장소 루트에서 실행한다.
+
+```powershell
+$env:LITZSIM_UPDATE_EXAMPLE_OBSERVABLES = '1'
+try {
+    cargo test -p litzsim-core --release --test finite_switch default_kernel_finishes_every_example -- --exact
+} finally {
+    Remove-Item Env:LITZSIM_UPDATE_EXAMPLE_OBSERVABLES
+}
+```
+
+이 명령은 [기준값 파일](../../../crates/litzsim-core/tests/example_observables/baseline.json)을 다시 쓴다. 변경한 예제·채널, 변화의 크기와 이유를 PR 본문에 기록한다.
+
 ## 비용 측정
 
 `bench_4pt`는 커패시터 브리지 10 µs, 경부하 PI 벅, 140 ms PFC, 동기 벅을 두 적분법에서 측정한다. 이정표에서는 `--cases all`로 등록 13점·같은 예제 목록·커패시터 브리지 40 µs를 측정한다(`de4b174`에서 36점). `--method trapezoidal` 또는 `--method backwardEuler`로 한 방법을 선택할 수 있다.
