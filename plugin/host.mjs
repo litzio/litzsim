@@ -51,49 +51,55 @@ export function openCircuits(now = Date.now) {
   };
 }
 
-export async function activate() {
-  const circuits = openCircuits();
-  const executable = fileURLToPath(new URL("./bin/litzsim.exe", import.meta.url));
-  const examples = fileURLToPath(new URL("./examples/", import.meta.url));
+function spawnCore(executable) {
   const child = spawn(executable, ["serve"], {
-    stdio: ["pipe", "pipe", "ignore"],
+    stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true,
   });
   const closed = new Promise(resolve => child.once("close", resolve));
   let pending;
-  let version;
+  let failure;
   let stopping;
-  let queue = Promise.resolve();
+  let stderr = "";
 
   function fail(error) {
-    version = undefined;
-    pending?.reject(error);
+    failure ??= error;
+    pending?.reject(failure);
   }
 
+  function diagnostic(error) {
+    const tail = stderr.trimEnd().split(/\r?\n/).slice(-6).join("\n").trim();
+    return tail ? new Error(`${error.message}\n${tail}`, { cause: error }) : error;
+  }
+
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", chunk => { stderr = (stderr + chunk).slice(-4096); });
   child.on("error", fail);
   child.stdin.on("error", fail);
-  child.stdout.on("error", fail);
-  child.on("close", () => fail(new Error("LitzSim core exited.")));
+  child.stderr.on("error", fail);
+  child.on("close", (code, signal) => fail(new Error(`LitzSim core exited (${signal ?? code}).`)));
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+  lines.on("error", fail);
   lines.on("line", line => pending?.resolve(line));
+
+  function available() {
+    return !failure && !stopping && child.exitCode === null && child.signalCode === null && child.stdin.writable;
+  }
 
   function dispose() {
     if (!stopping) {
-      fail(new Error("LitzSim core is stopping."));
       const force = setTimeout(() => child.kill("SIGKILL"), 1000);
       stopping = closed.finally(() => clearTimeout(force));
+      pending?.reject(new Error("LitzSim core is stopping."));
       child.stdin.end();
     }
     return stopping;
   }
 
   async function request(op, payload) {
-    if (stopping || child.exitCode !== null || child.signalCode !== null ||
-        !child.stdin.writable) {
-      throw new Error("LitzSim core is unavailable.");
-    }
     let timer;
     try {
+      if (!available()) throw failure ?? new Error("LitzSim core is unavailable.");
       const line = await new Promise((resolve, reject) => {
         pending = { resolve, reject };
         timer = setTimeout(() => reject(new Error("LitzSim core did not respond.")), 3000);
@@ -106,32 +112,65 @@ export async function activate() {
       }
       return response;
     } catch (error) {
-      // Without request IDs, dispose before a late response can reach another call.
+      // Wait for this child and its streams. A late reply belongs to this connection.
+      failure ??= error;
       await dispose();
-      throw error;
+      throw diagnostic(error);
     } finally {
       clearTimeout(timer);
       pending = undefined;
     }
   }
 
+  return { available, dispose, request, problem: () => failure && diagnostic(failure).message };
+}
+
+export async function activate() {
+  const circuits = openCircuits();
+  const executable = fileURLToPath(new URL("./bin/litzsim.exe", import.meta.url));
+  const examples = fileURLToPath(new URL("./examples/", import.meta.url));
+  let core;
+  let version;
+  let disposed = false;
+  let queue = Promise.resolve();
+
+  async function connect() {
+    await core?.dispose();
+    if (disposed) throw new Error("LitzSim core is stopping.");
+    version = undefined;
+    core = spawnCore(executable);
+    const ready = await core.request("ping");
+    version = ready.version;
+    return ready;
+  }
+
   function invoke(op, payload) {
-    const task = queue.then(() => request(op, payload));
+    const task = queue.then(async () => {
+      if (disposed) throw new Error("LitzSim core is stopping.");
+      if (!core?.available()) {
+        const ready = await connect();
+        if (op === "ping") return ready;
+      }
+      return core.request(op, payload);
+    });
     queue = task.catch(() => {});
     return task;
   }
 
   try {
-    version = (await request("ping")).version;
+    await connect();
   } catch {
-    await dispose();
+    // The next request can try a fresh connection.
   }
 
   return {
-    status: () => ({
-      available: version !== undefined,
-      message: version ? `LitzSim core ${version} ready` : "LitzSim core unavailable",
-    }),
+    status() {
+      const available = !disposed && version !== undefined && core.available();
+      return {
+        available,
+        message: available ? `LitzSim core ${version} ready` : core?.problem() ?? "LitzSim core unavailable",
+      };
+    },
     operations: {
       reportOpenCircuit: payload => circuits.reportOpenCircuit(payload),
       "list-open-circuits": () => circuits.listOpenCircuits(),
@@ -162,6 +201,9 @@ export async function activate() {
       wave: payload => invoke("wave", startRequest(payload)),
       measure: payload => invoke("measure", startRequest(payload)),
     },
-    dispose: () => dispose(),
+    async dispose() {
+      disposed = true;
+      await core?.dispose();
+    },
   };
 }
