@@ -5,7 +5,7 @@ import { PartTile } from "./part-tile.jsx";
 import {
   DEFAULT_VIEW, EMPTY_SELECTION, LEFT_VIEWS, PANEL_SHORTCUTS, ambiguousText, checkConnection, circuitSignal, clampPanelWidth, clipboardShortcut, connectOp, deleteSelection, diskChange, editorNotices, errorNotice, fieldCommits,
   NAME_VIEW_SHORTCUT, RECORDING_VIEW_SHORTCUT, recordedParts,
-  failureText, fileName, fileOpenRequest, integrationStepText, isDiskDirty, libraryGroups, nearestPair, ownsEditingKeys,
+  circuitFolder, failureText, fileName, fileOpenRequest, integrationStepText, isDiskDirty, libraryGroups, movedRunsNotice, nearestPair, ownsEditingKeys,
   panelShortcut, pasteClipboard, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runInProgressText, runSignal, sameFile, selectInBox, selectedSegmentIndex,
   pruneVariableDrafts, revealAxis, sameVariableValue, selectionBox, startNotice, toggleAllGroups, toggleGroup, toggleLeftView, undoRenamed, updateVariableDraft, viewSession, wireHint, wireSelectionAt, wireSource, wireTarget,
 } from "./rules.js";
@@ -419,6 +419,8 @@ export function Editor({ ui, adapter, fileOpen }) {
   // cards of the window notification center (see `editorNotices`).
   const [error, setErrorNotice] = useState(null);
   const [start, setStart] = useState(null);
+  // Runs of the old name after the explorer renamed or moved this circuit (see `followMovedCircuit`).
+  const [movedNotice, setMovedNotice] = useState(null);
   const errorSeq = useRef(0);
   const [busy, setBusy] = useState(false);
   const [inputCommits] = useState(fieldCommits);
@@ -465,7 +467,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const groups = useRef({});
   const symbolClick = useRef({ down: null, first: null });
   // The circuit file of the run being polled (the editor can show another circuit by
-  // then), the run already published as a result and the `fileOpen` request already handled.
+  // then), the run already published as a result and the `fileOpen` already handled.
   const runFile = useRef(null);
   const results = useRef(null);
   results.current ??= resultPublisher(adapter);
@@ -608,6 +610,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     activePartEdit.current = null;
     setPartEdit(null);
     setTransferNotice(null);
+    setMovedNotice(null);
     fitPending.current = true;
     // A finished run belongs to the previous circuit; an active one stays stoppable.
     if (!activeRun(latestRun.current)) updateRun(null);
@@ -1308,10 +1311,15 @@ export function Editor({ ui, adapter, fileOpen }) {
   // A file chosen in Litzio (explorer double-click or its file action menu). A circuit
   // that is already open keeps its working copy; a waveform file goes to the waveform screen.
   const openRequest = fileOpen?.request;
+  const openPath = fileOpen?.path;
   useEffect(() => {
     const request = fileOpenRequest(fileOpen, handledOpen.current);
     if (!request) return;
-    handledOpen.current = fileOpen.request;
+    handledOpen.current = { request: fileOpen.request, path: fileOpen.path };
+    if (request.kind === "moved") {
+      followMovedCircuit(request.from, request.path);
+      return;
+    }
     if (request.kind === "waveform") {
       results.current.publish({ waveFile: request.path });
       showWaveform();
@@ -1322,7 +1330,28 @@ export function Editor({ ui, adapter, fileOpen }) {
       if (!(await discardChanges("다른 회로를 열까요?"))) return;
       await showCircuit(request.path, await adapter.call("inspect", { file: request.path }));
     }, { switchCircuit: true });
-  }, [openRequest]);
+  }, [openRequest, openPath]);
+
+  // The explorer renamed or moved the circuit this tab opened. The working copy, its undo
+  // history and the disk baseline (a hash of the file's bytes) stay; saving, running, the
+  // open-circuit report and the waveform signals take the new path. A run already started
+  // keeps the folder it runs in.
+  function followMovedCircuit(from, to) {
+    perform(async () => {
+      const current = latest.current.storage;
+      if (!sameFile(current.file, from)) return;
+      updateStorage({ ...current, file: to });
+      setDiskProblem("");
+      if (sameFile(from, to)) return;
+      let listed;
+      try {
+        listed = await adapter.call("runs", { directory: circuitFolder(from) });
+      } catch {
+        return;
+      }
+      if (latest.current.storage.file === to) setMovedNotice(movedRunsNotice(from, to, listed.runs));
+    }, { clearError: false });
+  }
 
   /** Show the waveform screen beside this one; if it is already open, Litzio activates it where it is. */
   function showWaveform() {
@@ -2008,7 +2037,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       <ui.Button title="파형 화면을 옆에 엽니다. 실행이 끝나면 그 화면이 새 결과로 바뀝니다. 탭 메뉴에서 새 창으로 옮길 수 있습니다."
         data-open-waveform="" onClick={showWaveform}>{run?.state === "completed" ? "파형 보기" : "파형"}</ui.Button>
     </div>}>
-    <ui.Notifications items={[...editorNotices(error, run, start), ...(transferNotice ? [transferNotice] : [])]} />
+    <ui.Notifications items={[...editorNotices(error, run, start), ...[transferNotice, movedNotice].filter(Boolean)]} />
     {diskProblem && <ui.InPlaceStatus tone="error">{diskProblem}</ui.InPlaceStatus>}
     {pendingDisk && <ui.InPlaceStatus>
       <div>디스크의 회로가 바뀌었습니다. 어느 버전을 사용할까요?</div>
