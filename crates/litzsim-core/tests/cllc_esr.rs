@@ -1,42 +1,68 @@
 use litzsim_core::{
     circuit::Document,
-    solver::{IntegrationMethod, simulate_for_method},
+    solver::{IntegrationMethod, simulate, simulate_for_method},
 };
+
+const SWITCH_ON_OHMS: f64 = 10e-6;
+const SWITCH_OFF_OHMS: f64 = 10e6;
+const CIRCUIT: &[u8] = include_bytes!("commutation_circuits/cllc-esr.litzsim");
 
 #[test]
 fn cllc_esr_certifies_simultaneous_rail_contact() {
-    // Same warm start and ESR as the PLECS comparison, with a short stop
-    // just after the first contact in the opening dead time.
-    let doc =
-        Document::from_bytes(include_bytes!("commutation_circuits/cllc-esr.litzsim")).unwrap();
     for method in [
         IntegrationMethod::BackwardEuler,
         IntegrationMethod::Trapezoidal,
     ] {
-        let (wave, _, _, audit) = simulate_for_method(&doc, method, true, |_| false)
-            .unwrap_or_else(|error| panic!("{method:?}: {error}"));
-        let channel = |name| {
-            wave.channels()
-                .iter()
-                .position(|channel| channel.name == name)
-                .unwrap()
-        };
+        let mut input: serde_json::Value = serde_json::from_slice(CIRCUIT).unwrap();
+        input["simulation"]["integrationMethod"] = serde_json::json!(method);
+        let doc = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
+        let wave = simulate(&doc, || false).unwrap_or_else(|error| panic!("{method:?}: {error}"));
+        let channel = |name| wave.channels().iter().position(|c| c.name == name).unwrap();
         let [al, bh, ial, ibh] = ["VdsAl_V", "VdsBh_V", "Dal_A", "Dbh_A"].map(channel);
-        let contact = wave
-            .rows()
-            .find(|r| r[al] == 0. && r[bh] == 0.)
-            .expect("both legs at their rails")[0];
-        assert!(40e-9 < contact && contact < 50e-9);
-        // With ESR the body-diode current starts at zero and then rises.
+
+        // One body diode per leg clamps the rail during the 55 ns window.
+        // The tank starts below 18 A and 20 A bounds the leg current.
+        let contact_limit = 2. * 20. * SWITCH_ON_OHMS;
+        let leakage_limit = 2. * 400. / SWITCH_OFF_OHMS;
+        let contact = |voltage: usize, current: usize| {
+            wave.rows()
+                .find(|r| r[current] > leakage_limit && r[voltage].abs() <= contact_limit)
+                .expect("leg at its rail")
+        };
+        let left = contact(al, ial);
+        let right = contact(bh, ibh);
+        assert_eq!(
+            left[0], right[0],
+            "{method:?}: different rail contact times"
+        );
+        let time = left[0];
+        eprintln!(
+            "{method:?}: contact {time:e} s, Vds {:e}/{:e} V",
+            left[al], right[bh]
+        );
+        assert!(40e-9 < time && time < 50e-9);
         assert!(
             wave.rows()
-                .any(|r| r[0] > contact && r[ial] > 0. && r[ibh] > 0.)
+                .any(|r| r[0] > time && r[ial] > 0. && r[ibh] > 0.)
         );
         if method == IntegrationMethod::Trapezoidal {
-            assert!((contact - 46.142729e-9).abs() <= 2.5e-9);
+            assert!((time - 46.142729e-9).abs() <= 2.5e-9);
         }
         assert_eq!(wave.rows().last().unwrap()[0], 55e-9);
+    }
+}
 
+#[test]
+fn exact_cllc_esr_simultaneous_rail_contact_audit() {
+    // Same warm start and ESR as the PLECS comparison, with a short stop
+    // just after the first contact in the opening dead time.
+    let doc = Document::from_bytes(CIRCUIT).unwrap();
+    for method in [
+        IntegrationMethod::BackwardEuler,
+        IntegrationMethod::Trapezoidal,
+    ] {
+        let (_, _, _, audit) = simulate_for_method(&doc, method, true, |_| false)
+            .unwrap_or_else(|error| panic!("{method:?}: {error}"));
         let audit = audit.unwrap();
         let check = |residual: &litzsim_core::solver::LinearResidual| {
             assert_eq!(residual.unmeasured_rows, 0);
