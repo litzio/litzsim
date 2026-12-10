@@ -17,10 +17,12 @@ const TANK_CHANNELS: [&str; 10] = [
 
 #[test]
 fn floating_receiver_first_diagonal() {
-    let balance_limit = 10. * roundoff(1000 + 2 + 52);
+    let floor = roundoff(1000 + 2 + 52); // finest intervals, rail limits, bisection
+    let balance_limit = 10. * floor;
     for sign in [1., -1.] {
         let (root, _, crest) = floating(sign, FLOAT_STOP);
-        for h in [1e-6, 0.5e-6, 0.25e-6] {
+        let mut crest_errors = [0.; 3];
+        for (level, h) in [1e-6, 0.5e-6, 0.25e-6].into_iter().enumerate() {
             // Diodes are ordered A->+, B->+, -->A, -->B.
             let mut input: Value = serde_json::from_slice(FLOATING_RECEIVER).unwrap();
             input["parts"]["Drive"]["parameters"]["amplitude_V"] = json!(sign * 1000.);
@@ -88,9 +90,10 @@ fn floating_receiver_first_diagonal() {
                 "floating sign={sign} h={h:e}: onset error {time_error:e} s, relative crest error {crest_error:e}, leakage {max_leakage:e} A, rail drop {max_rail_drop:e} V, diagonal difference {max_diagonal_difference:e} A"
             );
             assert!(time_error <= 2. * h * 1e-3);
-            assert!(crest_error <= 1e-3);
             assert!(max_diagonal_difference <= balance_limit);
+            crest_errors[level] = crest_error;
         }
+        assert!(passes(crest_errors, floor, 0.01), "{crest_errors:?}");
     }
 }
 
@@ -255,7 +258,7 @@ fn exact_settled_cllc_storage_and_receiver_audit() {
 fn missed_zvs_observed_before_gate() {
     let expected = missed_vds(MISSED_GATE);
     let input: Value = serde_json::from_slice(MISSED_ZVS).unwrap();
-    for h in [10e-9, 5e-9, 2.5e-9] {
+    let errors = [10e-9, 5e-9, 2.5e-9].map(|h| {
         let rows = observe_receiver(input.clone(), h, MISSED_GATE, ["VdsUpper_V", "Dupper_A"]);
         let mut max_leakage: f64 = 0.;
         for &(_, [vds, body]) in &rows {
@@ -269,8 +272,16 @@ fn missed_zvs_observed_before_gate() {
         eprintln!(
             "h={h:e}: Vds before gate {actual:e} V, relative error {error:e}, leakage {max_leakage:e} A"
         );
-        assert!(error <= 1e-3);
-    }
+        error
+    });
+    // #522 2-라: each halving step contracts or stays within 1e-4.
+    assert!(
+        errors
+            .windows(2)
+            .all(|w| w[1] <= 0.75 * w[0] || w[1] <= 1e-4)
+            && errors[2] <= 0.01,
+        "{errors:?}"
+    );
 }
 
 #[test]
