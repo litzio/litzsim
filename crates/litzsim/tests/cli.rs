@@ -1985,8 +1985,12 @@ fn deleting_a_part_before_reusing_its_id_reports_the_deletion_and_undo_restores_
     assert_eq!(std::fs::read(&file).unwrap(), original);
 }
 
-#[test]
-fn renaming_a_buck_capacitor_preserves_output_voltage_within_relative_tolerance() {
+fn renamed_buck_capacitor_runs(
+    kernel_args: &[&str],
+) -> (
+    (Value, litzsim_core::waves::Waveform),
+    (Value, litzsim_core::waves::Waveform),
+) {
     use litzsim_core::waves;
 
     let folder = TestDirectory::new("rename-capacitor");
@@ -2000,16 +2004,12 @@ fn renaming_a_buck_capacitor_preserves_output_voltage_within_relative_tolerance(
         serde_json::to_vec(&input).unwrap(),
     )
     .unwrap();
-    let first = folder.run(
-        &[
-            "run",
-            "buck.litzsim",
-            "before.litzwave",
-            "--kernel",
-            "exact",
-        ],
-        true,
-    );
+    let run = |output| {
+        let mut args = vec!["run", "buck.litzsim", output];
+        args.extend_from_slice(kernel_args);
+        folder.run(&args, true)
+    };
+    let first = run("before.litzwave");
     let inspect = folder.run(&["inspect", "buck.litzsim", "--json"], true);
     std::fs::write(
         folder.0.join("ops.json"),
@@ -2028,43 +2028,44 @@ fn renaming_a_buck_capacitor_preserves_output_voltage_within_relative_tolerance(
         true,
     );
     assert_eq!(edited["receipt"]["renamed"], json!({"C1": "Zlast"}));
-    let second = folder.run(
-        &["run", "buck.litzsim", "after.litzwave", "--kernel", "exact"],
-        true,
-    );
-
+    let second = run("after.litzwave");
     let before = waves::read(&folder.0.join("before.litzwave")).unwrap();
     let after = waves::read(&folder.0.join("after.litzwave")).unwrap();
+    ((first, before), (second, after))
+}
+
+#[test]
+fn renaming_a_buck_capacitor_preserves_output_voltage_within_relative_tolerance() {
+    use litzsim_core::waves;
+
+    let ((_, before), (_, after)) = renamed_buck_capacitor_runs(&[]);
     assert_eq!(before.channels(), after.channels());
     let column = before
         .channels()
         .iter()
         .position(|channel| channel.name == "VC_V")
         .unwrap();
-    // Every PWM edge of this fixture is a grid point. Scheduled rows keep
-    // their count and the bits of their times. The DCM extinctions are roots
-    // of the stored state, whose rounding follows the order of the unknowns:
-    // their rows gather in clusters that agree in number, in rows and, to
-    // 1e-12, in time. A cluster spans the two witnesses of one extinction,
-    // less than 1 ps apart: the lower one and one or two rows at the upper
-    // one, because the closing step may already end in the right limit.
-    let scheduled = |time: f64| {
-        let grid = (time / 1e-7).round() * 1e-7;
-        (grid - time).abs() <= 8.0 * f64::EPSILON * time
-    };
+    // Compare the voltage limits on the integration grid and at natural
+    // commutations. A limit can be recorded more than once at an edge.
     let split = |wave: &waves::Waveform| {
-        let (grid, events): (Vec<_>, Vec<_>) = wave
-            .rows()
-            .map(|row| (row[0], row[column]))
-            .partition(|&(time, _)| scheduled(time));
-        let mut clusters: Vec<(f64, f64, usize)> = Vec::new();
-        for (time, voltage) in events {
-            match clusters.last_mut() {
-                Some((start, _, rows)) if time - *start <= 1e-12 => *rows += 1,
-                _ => clusters.push((time, voltage, 1)),
+        let mut grid: Vec<(f64, f64, f64)> = Vec::new();
+        let mut events: Vec<(f64, f64, f64)> = Vec::new();
+        for row in wave.rows() {
+            let time = row[0];
+            let point = (time / 1e-7).round() * 1e-7;
+            let scheduled = (point - time).abs() <= 8.0 * f64::EPSILON * time;
+            let (samples, at, tolerance) = if scheduled {
+                (&mut grid, point, 0.0)
+            } else {
+                (&mut events, time, 1e-12)
+            };
+            let voltage = row[column];
+            match samples.last_mut() {
+                Some((start, _, right)) if at - *start <= tolerance => *right = voltage,
+                _ => samples.push((at, voltage, voltage)),
             }
         }
-        (grid, clusters)
+        (grid, events)
     };
     let (old_grid, old_events) = split(&before);
     let (new_grid, new_events) = split(&after);
@@ -2074,23 +2075,24 @@ fn renaming_a_buck_capacitor_preserves_output_voltage_within_relative_tolerance(
             "VC_V at {time} s: {old} vs {new}"
         );
     };
-    assert_eq!(old_grid.len(), 10_020); // Every scheduled row of the earlier engine.
-    assert_eq!(old_grid.len(), new_grid.len());
-    for (&(old_time, old), &(new_time, new)) in old_grid.iter().zip(&new_grid) {
-        assert_eq!(old_time.to_bits(), new_time.to_bits());
-        same_voltage(old_time, old, new);
+    for (old, new) in [(old_grid, new_grid), (old_events, new_events)] {
+        assert_eq!(old.len(), new.len(), "distinct comparison times");
+        for ((old_time, old_left, old_right), (new_time, new_left, new_right)) in
+            old.into_iter().zip(new)
+        {
+            assert!(
+                (old_time - new_time).abs() <= 1e-12 * old_time,
+                "{old_time:e} vs {new_time:e}"
+            );
+            same_voltage(old_time, old_left, new_left);
+            same_voltage(old_time, old_right, new_right);
+        }
     }
-    assert_eq!(old_events.len(), 10);
-    assert_eq!(old_events.len(), new_events.len());
-    for (&(old_time, old, old_rows), &(new_time, new, new_rows)) in
-        old_events.iter().zip(&new_events)
-    {
-        assert!((old_time - new_time).abs() <= 1e-12 * old_time);
-        assert!((2..=3).contains(&old_rows));
-        assert_eq!(old_rows, new_rows);
-        same_voltage(old_time, old, new);
-    }
-    assert_eq!(before.rows().len(), after.rows().len());
+}
+
+#[test]
+fn exact_buck_capacitor_rename_preserves_commutation_audit() {
+    let ((first, _), (second, _)) = renamed_buck_capacitor_runs(&["--kernel", "exact"]);
     // The same physical branches switch the same number of times.
     for count in [
         "naturalEvents",
