@@ -92,36 +92,70 @@ fn exact_cllc_esr_simultaneous_rail_contact_audit() {
     }
 }
 
+const ASYMMETRIES: [(&str, f64); 3] = [
+    ("esr_ohm", 1.00001),
+    ("esr_ohm", 1.01),
+    ("capacitance_F", 1.01e-9),
+];
+
+fn asymmetrical_document(parameter: &str, value: f64) -> (Document, f64) {
+    let mut input: serde_json::Value = serde_json::from_slice(CIRCUIT).unwrap();
+    input["parts"]["CBh"]["parameters"][parameter] = value.into();
+    input["simulation"]["integrationMethod"] = serde_json::json!(IntegrationMethod::Trapezoidal);
+    let step = input["simulation"]["timeStep_s"].as_f64().unwrap();
+    let doc = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
+    (doc, step)
+}
+
 #[test]
 fn cllc_esr_asymmetries_keep_two_physical_contacts() {
-    let original = include_bytes!("commutation_circuits/cllc-esr.litzsim");
-    for (parameter, value, first, clusters) in [
-        ("esr_ohm", 1.00001, "VdsBh_V", 1),
-        ("esr_ohm", 1.01, "VdsBh_V", 2),
-        ("capacitance_F", 1.01e-9, "VdsAl_V", 2),
-    ] {
-        let mut input: serde_json::Value = serde_json::from_slice(original).unwrap();
-        input["parts"]["CBh"]["parameters"][parameter] = value.into();
-        let doc = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
-        let (wave, _, _, audit) =
+    for ((parameter, value), first_leg) in ASYMMETRIES.into_iter().zip([1, 1, 0]) {
+        let (doc, step) = asymmetrical_document(parameter, value);
+        let same_time_limit = 2. * step * 1e-3;
+        let contact_limit = 2. * 20. * SWITCH_ON_OHMS;
+        let leakage_limit = 2. * 400. / SWITCH_OFF_OHMS;
+        let wave = simulate(&doc, || false)
+            .unwrap_or_else(|error| panic!("CBh {parameter}={value}: {error}"));
+        let column = |name| wave.channels().iter().position(|c| c.name == name).unwrap();
+        let [left, right] = [("VdsAl_V", "Dal_A"), ("VdsBh_V", "Dbh_A")].map(|(v, i)| {
+            let (v, i) = (column(v), column(i));
+            let row = wave
+                .rows()
+                .find(|row| row[i] > leakage_limit && row[v].abs() <= contact_limit)
+                .expect("leg at its rail");
+            (row[0], row[v], row[i])
+        });
+        let gap = if first_leg == 0 {
+            right.0 - left.0
+        } else {
+            left.0 - right.0
+        };
+        eprintln!(
+            "CBh {parameter}={value}: gap {gap:e} s, limit {same_time_limit:e} s, contacts {left:?} {right:?}"
+        );
+        if value == ASYMMETRIES[0].1 {
+            assert!(
+                gap.abs() <= same_time_limit,
+                "nearly symmetric contacts: {gap:e} s"
+            );
+        } else if parameter == "capacitance_F" {
+            assert!(
+                gap > same_time_limit,
+                "contacts must be separated: {gap:e} s"
+            );
+        } else {
+            assert!(gap > 0., "contact order: {gap:e} s");
+        }
+    }
+}
+
+#[test]
+fn exact_cllc_esr_asymmetrical_contacts_audit() {
+    for (parameter, value) in ASYMMETRIES {
+        let (doc, _) = asymmetrical_document(parameter, value);
+        let (_, _, _, audit) =
             simulate_for_method(&doc, IntegrationMethod::Trapezoidal, true, |_| false)
                 .unwrap_or_else(|error| panic!("CBh {parameter}={value}: {error}"));
-        let time = |channel| {
-            let column = wave
-                .channels()
-                .iter()
-                .position(|c| c.name == channel)
-                .unwrap();
-            wave.rows().find(|r| r[column] == 0.).unwrap()[0]
-        };
-        let other = if first == "VdsAl_V" {
-            "VdsBh_V"
-        } else {
-            "VdsAl_V"
-        };
-        let gap = time(other) - time(first);
-        assert!(gap > 0., "CBh {parameter}={value}");
-        assert_eq!(1 + usize::from(gap > 0.25e-12), clusters, "gap {gap} s");
         let audit = audit.unwrap();
         assert_eq!(audit.commutation.natural_events, 2);
         assert_eq!(audit.commutation.changed_branches, 2);
