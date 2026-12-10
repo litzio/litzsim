@@ -148,7 +148,7 @@ def render_edges(work, psim, litzsim, fine):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("work", type=Path, help="temporary directory printed by cllc_edf.py")
+    parser.add_argument("work", type=Path, help="directory kept by cllc_edf.py --work-dir")
     parser.add_argument("--install", type=Path, default=INSTALL)
     args = parser.parse_args()
     psim = load_api(args.install)

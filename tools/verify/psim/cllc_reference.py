@@ -2,6 +2,7 @@
 
 import argparse
 import ast
+from contextlib import contextmanager
 import hashlib
 import json
 from pathlib import Path
@@ -146,6 +147,26 @@ def run_case(name, executable, schematic, cli, work, bench, cpu):
                 warnings=warnings, psimDidNotExit=psim_did_not_exit)
 
 
+@contextmanager
+def comparison_work(reference, prefix, output):
+    repository = HERE.parents[2]
+    if output is not None:
+        work = output.resolve()
+        if work.is_relative_to(reference) or work.is_relative_to(repository):
+            raise ValueError("The output directory must be outside both inputs")
+        work.mkdir()
+        print(f"Working directory: {work}", flush=True)
+        yield work
+    else:
+        parent = Path(tempfile.gettempdir()).resolve()
+        if parent.is_relative_to(reference) or parent.is_relative_to(repository):
+            raise ValueError("The system temporary directory must be outside both inputs")
+        with tempfile.TemporaryDirectory(prefix=prefix, dir=parent) as directory:
+            work = Path(directory)
+            print(f"Working directory: {work}", flush=True)
+            yield work
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("reference", type=Path, help="owner PSIM reference folder")
@@ -153,34 +174,31 @@ def main():
     parser.add_argument("--install", type=Path, default=INSTALL)
     parser.add_argument("--case", choices=CASES, action="append", help="default: both")
     parser.add_argument("--cpu", type=int, default=9)
+    parser.add_argument("--work-dir", type=Path,
+                        help="keep results in a new directory outside both inputs")
     args = parser.parse_args()
     root, install = args.reference.resolve(strict=True), args.install.resolve(strict=True)
-    parent = Path(tempfile.gettempdir()).resolve()
-    repository = HERE.parents[2]
-    if parent.is_relative_to(root) or parent.is_relative_to(repository):
-        raise ValueError("The system temporary directory must be outside both inputs")
-    work = Path(tempfile.mkdtemp(prefix="litzsim-cllc-reference-", dir=parent))
-    print(f"Working directory: {work}", flush=True)
-    psim = load_api(install)
-    bench = WindowsBench()
-    report = dict(psimVersion=psim.get_psim_version_name(), logicalCpu=args.cpu, cases={})
-    inventories = {}
-    for relative in sorted(path.relative_to(root) for path in root.rglob("*.psimsch")):
-        folder = work / relative.with_suffix("")
-        folder.mkdir(parents=True)
-        inventory = inspect_reference(psim, root, relative, folder)
-        inventories[relative] = inventory
-        (folder / "inventory.json").write_text(json.dumps(inventory, indent=2), encoding="utf-8")
-    for name in args.case or CASES:
-        relative = CASES[name]
-        folder = work / relative.with_suffix("")
-        hashes = inventories[relative]["inputSha256"]
-        if (hashes[relative.name], hashes["parameters-main.txt"]) != INPUT_HASHES[name]:
-            raise ValueError(f"{relative} or its parameters differ from the fixture source")
-        report["cases"][name] = run_case(
-            name, install / "PsimCmd.exe", folder / relative.name,
-            args.cli.resolve(strict=True), folder, bench, args.cpu)
-        (work / "timings.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    with comparison_work(root, "litzsim-cllc-reference-", args.work_dir) as work:
+        psim = load_api(install)
+        bench = WindowsBench()
+        report = dict(psimVersion=psim.get_psim_version_name(), logicalCpu=args.cpu, cases={})
+        inventories = {}
+        for relative in sorted(path.relative_to(root) for path in root.rglob("*.psimsch")):
+            folder = work / relative.with_suffix("")
+            folder.mkdir(parents=True)
+            inventory = inspect_reference(psim, root, relative, folder)
+            inventories[relative] = inventory
+            (folder / "inventory.json").write_text(json.dumps(inventory, indent=2), encoding="utf-8")
+        for name in args.case or CASES:
+            relative = CASES[name]
+            folder = work / relative.with_suffix("")
+            hashes = inventories[relative]["inputSha256"]
+            if (hashes[relative.name], hashes["parameters-main.txt"]) != INPUT_HASHES[name]:
+                raise ValueError(f"{relative} or its parameters differ from the fixture source")
+            report["cases"][name] = run_case(
+                name, install / "PsimCmd.exe", folder / relative.name,
+                args.cli.resolve(strict=True), folder, bench, args.cpu)
+            (work / "timings.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
 
 
 if __name__ == "__main__":
