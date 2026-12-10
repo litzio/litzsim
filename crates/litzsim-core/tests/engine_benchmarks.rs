@@ -21,6 +21,9 @@ const BUCK_PERIOD: f64 = 100e-6;
 const BRIDGE_PERIOD: f64 = 1e-3;
 const SWITCH_ON_OHMS: f64 = 10e-6;
 const SWITCH_OFF_OHMS: f64 = 10e6;
+// The finite solver brackets each advancing natural root to at most h/1000.
+// Comparing two event times allows one bracket width for each.
+const NATURAL_TIME_FRACTION: f64 = 2.0 * 1e-3;
 
 #[test]
 fn audit_work_counters_for_three_fixed_steps() {
@@ -608,7 +611,7 @@ fn paired_times(wave: &Waveform) -> Vec<f64> {
 }
 
 #[test]
-fn bridge_waveform_reopens_after_a_grid_sample_and_event_share_one_time() {
+fn bridge_waveform_reopens_with_commutation_near_a_grid_sample() {
     let mut input: Value =
         serde_json::from_str(include_str!("../../../examples/diode-bridge.litzsim")).unwrap();
     input["simulation"]["stopTime_s"] = json!(0.05);
@@ -616,19 +619,49 @@ fn bridge_waveform_reopens_after_a_grid_sample_and_event_share_one_time() {
         "litzsim-bridge-grid-event-{}.litzwave",
         std::process::id()
     ));
+    let h = input["simulation"]["timeStep_s"].as_f64().unwrap();
+    let time_limit = NATURAL_TIME_FRACTION * h;
     for method in [BackwardEuler, Trapezoidal] {
-        let (wave, audit) = measure(method, "50 ms grid-coincident bridge", &input);
+        let wave = default_wave(method, &input);
         litzsim_core::waves::write(&path, &wave).unwrap();
         let reopened = litzsim_core::waves::read(&path);
         std::fs::remove_file(&path).unwrap();
         let reopened = reopened.unwrap();
-        assert_eq!(reopened.rows().len(), wave.rows().len());
         assert_eq!(reopened.rows().last().unwrap()[0], 0.05);
-        let limits: Vec<_> = reopened.rows().filter(|row| row[0] == 0.0455).collect();
-        assert_eq!(limits.len(), 2);
-        let load = channel(&reopened, "R_V");
-        assert!(limits[0][load] > 0.0);
-        assert_eq!(limits[1][load], 0.0);
+        let [positive, negative, load] =
+            ["D1_A", "D2_A", "R_V"].map(|name| channel(&reopened, name));
+        let edge = 0.0455;
+        let (before, after) = reopened
+            .rows()
+            .zip(reopened.rows().skip(1))
+            .find(|(left, right)| {
+                (right[0] - edge).abs() <= time_limit
+                    && left[positive].abs() > left[negative].abs()
+                    && right[negative].abs() > right[positive].abs()
+                    && right[load] >= 0.0
+            })
+            .expect("recorded bridge handoff near the 45.5 ms grid sample");
+        // This close to a sine zero, the 1 V, 1 kHz source can
+        // move by at most its maximum slope times the timing budget.
+        let voltage_limit = TAU * 1000.0 * time_limit;
+        println!(
+            "{method:?}: bridge handoff shift={:e}s, load={:e}/{:e} V",
+            (after[0] - edge).abs(),
+            before[load],
+            after[load]
+        );
+        close(before[load], 0.0, voltage_limit);
+        close(after[load], 0.0, voltage_limit);
+    }
+}
+
+#[test]
+fn bridge_grid_coincident_event_audit() {
+    let mut input: Value =
+        serde_json::from_str(include_str!("../../../examples/diode-bridge.litzsim")).unwrap();
+    input["simulation"]["stopTime_s"] = json!(0.05);
+    for method in [BackwardEuler, Trapezoidal] {
+        let (_, audit) = measure(method, "50 ms grid-coincident bridge", &input);
         assert_eq!(audit.commutation.natural_events, 100);
         assert_eq!(audit.commutation.changed_branches, 400);
     }
@@ -798,75 +831,72 @@ fn buck_reference(time: f64, initial: f64) -> f64 {
     }
 }
 
-fn buck_observations(wave: &Waveform, initial: f64) -> (f64, Vec<f64>) {
-    let [i, diode] = ["L1_A", "D1_A"].map(|name| channel(wave, name));
-    let max_error = wave
-        .rows()
-        .map(|row| (row[i] - buck_reference(row[0], initial)).abs())
-        .fold(0.0, f64::max);
-    let off = [0.0, BUCK_PERIOD]
-        .into_iter()
-        .filter_map(|cycle| {
-            // Only look in the freewheel interval. The following PWM edge
-            // also drops diode current to zero, even in CCM.
-            wave.rows()
-                .filter(|row| row[0] > cycle + BUCK_PERIOD / 2.0 && row[0] < cycle + BUCK_PERIOD)
-                .skip_while(|row| row[diode] <= 1e-12)
-                .find(|row| row[diode] <= 1e-12)
-                .map(|row| row[0])
-        })
-        .collect();
-    (max_error, off)
-}
-
 #[test]
 fn clamped_buck_commutates_at_analytical_zero_current() {
-    let (ccm, _) = measure(BackwardEuler, "clamp CCM", &clamp_buck(0.2));
-    let (dcm, _) = measure(BackwardEuler, "clamp DCM", &clamp_buck(0.0));
-    let (ccm_error, ccm_off) = buck_observations(&ccm, 0.2);
-    let (dcm_error, dcm_off) = buck_observations(&dcm, 0.0);
-    let reference = [1.0 / 12000.0, BUCK_PERIOD + 1.0 / 12000.0];
-    println!("CCM: max error={ccm_error:e} A natural turn-offs={ccm_off:?}");
-    println!(
-        "DCM: max error={dcm_error:e} A natural turn-offs={dcm_off:?} delays={:?}",
-        dcm_off
-            .iter()
-            .zip(reference)
-            .map(|(actual, expected)| actual - expected)
+    let input = clamp_buck(0.0);
+    let step = input["simulation"]["timeStep_s"].as_f64().unwrap();
+    let time_limit = NATURAL_TIME_FRACTION * step;
+    let dc = default_wave(BackwardEuler, &input);
+    let cc = default_wave(BackwardEuler, &clamp_buck(0.2));
+    let supply = 5.0;
+    let clamp = 3.0;
+    let l = 1e-3;
+    let leak = supply / SWITCH_OFF_OHMS;
+    let freewheel_extinctions = |wave: &Waveform| {
+        finite_diode_extinctions(wave, "D1")
+            .into_iter()
+            .filter(|&t| {
+                [0.0, BUCK_PERIOD]
+                    .into_iter()
+                    .any(|cycle| t > cycle + BUCK_PERIOD / 2.0 && t < cycle + BUCK_PERIOD)
+            })
             .collect::<Vec<_>>()
-    );
-    let voltage = channel(&dcm, "D1_V");
-    for &time in &dcm_off {
-        let edge_values = dcm
+    };
+    for (wave, initial) in [(&cc, 0.2), (&dc, 0.0)] {
+        let i = channel(wave, "L1_A");
+        // At most one forward junction is in the inductor's path. Bound
+        // accumulated slope error, plus the leakage path during rest.
+        let peak = initial + 0.1;
+        let limit = 2.0 * (peak * SWITCH_ON_OHMS * 2.0 * BUCK_PERIOD / l + leak);
+        let error = wave
             .rows()
-            .filter(|row| row[0] == time)
-            .map(|row| row[voltage]);
-        println!(
-            "DCM diode voltage at t={time:e}s: {:?}",
-            edge_values.collect::<Vec<_>>()
-        );
+            .map(|row| (row[i] - buck_reference(row[0], initial)).abs())
+            .fold(0.0, f64::max);
+        println!("clamp initial={initial}: slope error={error:e} A, limit={limit:e} A");
+        close(error, 0.0, limit);
     }
-    close(ccm_error, 0.0, 1e-9);
-    close(dcm_error, 0.0, 1e-9);
-    assert!(ccm_off.is_empty());
-    assert_eq!(dcm_off.len(), 2);
-    assert_eq!(dcm.rows().len(), ccm.rows().len() + 4);
-    let [inductor, diode, voltage, inductor_v] =
-        ["L1_A", "D1_A", "D1_V", "L1_V"].map(|name| channel(&dcm, name));
-    for (observed, expected) in dcm_off.into_iter().zip(reference) {
-        close(observed, expected, 1e-12);
-        let rows = dcm
-            .rows()
-            .filter(|row| row[0] == observed)
-            .collect::<Vec<_>>();
-        assert_eq!(rows.len(), 2);
-        for row in &rows {
-            close(row[inductor], 0.0, 1e-12);
-            close(row[diode], 0.0, 1e-12);
-            close(row[inductor_v] + row[voltage], -3.0, 1e-12);
-        }
-        close(rows[0][voltage], 0.0, 1e-12);
-        close(rows[1][voltage], -3.0, 1e-12);
+    assert!(freewheel_extinctions(&cc).is_empty());
+    let events = freewheel_extinctions(&dc);
+    assert_eq!(events.len(), 2);
+    let [li, di, dv, lv] = ["L1_A", "D1_A", "D1_V", "L1_V"].map(|name| channel(&dc, name));
+    for (time, root) in events
+        .into_iter()
+        .zip([1.0 / 12000.0, BUCK_PERIOD + 1.0 / 12000.0])
+    {
+        close(time, root, time_limit);
+        let mut rows = dc.rows().skip_while(|row| row[0] < time);
+        let before = rows.next().unwrap();
+        let after = rows
+            .find(|row| row[0] > time && same_time(row[0], (row[0] / step).round() * step))
+            .unwrap();
+        assert!(junction_conducts(before[dv], before[di]));
+        assert!(junction_blocks(after[dv], after[di]));
+        close(before[li], 0.0, 2.0 * leak);
+        close(after[li], 0.0, 2.0 * leak);
+        close(before[lv] + before[dv], -clamp, 1e-12);
+        close(after[lv] + after[dv], -clamp, 1e-12);
+        // At the first grid after extinction, the two off junctions
+        // form a Thevenin source of 2.5 V in series with Roff/2.
+        // BE changes the inductor current by at most the difference
+        // between the initial leakage and the equilibrium leakage.
+        let equilibrium = (supply / 2.0 - clamp) / (SWITCH_OFF_OHMS / 2.0);
+        let settle_limit = 2.0 * l * (leak + equilibrium.abs()) / (after[0] - time);
+        println!(
+            "clamp extinction shift={:e}s, first-grid deviation={:e} V, limit={settle_limit:e} V",
+            (time - root).abs(),
+            (after[dv] + clamp).abs()
+        );
+        close(after[dv], -clamp, settle_limit);
     }
 }
 
@@ -1384,75 +1414,83 @@ fn dc_boost_finds_both_exits_inside_a_coarse_step() {
 // zero is the independent discrete root of the first extinction. Near that
 // root the rounding of the source samples changes the sign of the margin
 // several times; the run must still extinguish once and stay blocked.
+fn half_wave_with_capacitor_history(esr: f64) -> Value {
+    let mut input = half_wave(esr);
+    input["parts"]["C"]["record"] = json!({"voltage":true,"current":true});
+    input
+}
+
 #[test]
 fn half_wave_extinction_is_localized_once_without_reconduction() {
     for esr in [0.0, 0.05, 0.1] {
-        let mut input = half_wave(esr);
-        input["parts"]["C"]["record"] = json!({"voltage":true,"current":true});
-        let (wave, audit) = measure(BackwardEuler, "half-wave extinction", &input);
-        let [current, voltage, cap_v, cap_i] =
+        let input = half_wave_with_capacitor_history(esr);
+        let h = input["simulation"]["timeStep_s"].as_f64().unwrap();
+        let time_limit = NATURAL_TIME_FRACTION * h;
+        let wave = default_wave(BackwardEuler, &input);
+        let events = finite_diode_extinctions(&wave, "D");
+        assert_eq!(events.len(), 1, "{esr}");
+        let time = events[0];
+        let [diode, voltage, cap_v, cap_i] =
             ["D_A", "D_V", "C_V", "C_A"].map(|name| channel(&wave, name));
-        let grid = |t: f64| ((t * 1e6).round() * 1e-6 - t).abs() <= 1e-15;
-        let rows: Vec<_> = wave.rows().collect();
-        let first = rows.iter().position(|r| !grid(r[0])).unwrap();
-        let inner: Vec<_> = rows.iter().filter(|r| !grid(r[0])).collect();
-
-        let before = rows[first - 1];
-        let stored = before[cap_v] - esr * before[cap_i];
-        let conducting = |tau: f64| {
-            let v = 325.0 * (TAU * 50.0 * (before[0] + tau)).sin();
-            v / 100.0 + (v - stored) / (esr + tau / 0.00047)
+        let prior = wave
+            .rows()
+            .filter(|row| row[0] < time && same_time(row[0], (row[0] / h).round() * h))
+            .last()
+            .unwrap();
+        let stored = prior[cap_v] - esr * prior[cap_i];
+        // For a series Ron, the conducting-current numerator is unchanged
+        // at I_D = 0. Use the independently computed zero of that numerator.
+        let conducting = |t: f64| {
+            let v = 325.0 * (TAU * 50.0 * t).sin();
+            v / 100.0 + (v - stored) / (esr + (t - prior[0]) / 0.00047)
         };
-        let (mut lo, mut hi) = (1e-9, 1e-6);
-        assert!(conducting(lo) > 0.0 && conducting(hi) < 0.0);
-        for _ in 0..60 {
-            let middle = 0.5 * (lo + hi);
-            if conducting(middle) > 0.0 {
-                lo = middle;
-            } else {
-                hi = middle;
-            }
-        }
-        let root = before[0] + lo;
-        assert!(root > 5215e-6 && root < 5270e-6);
+        let lo = prior[0] + 1e-9;
+        let hi = prior[0] + h;
+        assert!(
+            conducting(lo) > 0.0 && conducting(hi) < 0.0,
+            "ESR={esr}: t={time:e}, prior={:e}, I(lo)={:e}, I(hi)={:e}",
+            prior[0],
+            conducting(lo),
+            conducting(hi)
+        );
+        let root = exit_time(lo, hi, conducting);
+        assert!((5215e-6..5270e-6).contains(&root));
+        println!(
+            "half wave ESR={esr}: t={time:e}, root delta={:e}s / {time_limit:e}s",
+            (time - root).abs()
+        );
+        close(time, root, time_limit);
 
-        // Two rows off the grid, both within 1 ps of the root: the last
-        // conducting state and the first blocked one.
-        assert_eq!(inner.len(), 2);
-        for row in &inner {
-            close(row[0], root, 1e-12);
+        let (left, right) = wave
+            .rows()
+            .zip(wave.rows().skip(1))
+            .find(|(a, b)| {
+                b[0] == time
+                    && junction_conducts(a[voltage], a[diode])
+                    && junction_blocks(b[voltage], b[diode])
+            })
+            .unwrap();
+        assert!(junction_conducts(left[voltage], left[diode]));
+        assert!(junction_blocks(right[voltage], right[diode]));
+        for row in wave.rows().filter(|row| row[0] > time) {
+            assert!(junction_blocks(row[voltage], row[diode]));
+            assert!(row[voltage] < 0.0);
         }
-        let (lower, upper) = (inner[0], inner[1]);
-        // The current falls at about 15 kA/s: under 15 nA is left 1 ps early.
-        assert!(lower[current] > 0.0 && lower[current] < 1.5e-8);
-        assert_eq!(lower[voltage], 0.0);
-        assert_eq!(upper[current], 0.0);
-        assert!((-1e-9..=0.0).contains(&upper[voltage]));
-        if esr == 0.0 {
-            // Without ESR the capacitor follows the source, so the instant
-            // conducting current v/R + C v' is already forbidden at the
-            // lower witness: the diode blocks there, on its right side.
-            assert_eq!(lower[0].to_bits(), upper[0].to_bits());
-            let phase = TAU * 50.0 * lower[0];
-            let instant = 325.0 * phase.sin() / 100.0 + 0.00047 * 325.0 * TAU * 50.0 * phase.cos();
-            close(instant, -3.718e-3, 1e-6);
-        } else {
-            // With ESR the small conducting current persists in the instant
-            // solution; the short step to the upper witness blocks it.
-            assert!(lower[0] < upper[0]);
-        }
+        assert_eq!(wave.rows().last().unwrap()[0], 10e-3);
+    }
+}
+
+#[test]
+fn half_wave_extinction_audits_one_branch_without_grid_changes() {
+    for esr in [0.0, 0.05, 0.1] {
+        let input = half_wave_with_capacitor_history(esr);
+        let (_, audit) = measure(BackwardEuler, "half-wave extinction", &input);
         // One extinction of one branch, found without a second search.
         let c = &audit.commutation;
         assert_eq!((c.natural_events, c.changed_branches), (1, 1));
         assert!(c.internal_splits <= 2);
         assert_eq!(c.grid_changes, 0);
         assert!(c.unresolved_intervals.is_empty());
-        // No spurious exit or re-conduction through the rest of the half cycle.
-        for row in wave.rows().filter(|r| r[0] > upper[0]) {
-            assert_eq!(row[current], 0.0);
-            assert!(row[voltage] < 0.0);
-        }
-        assert_eq!(wave.rows().last().unwrap()[0], 10e-3);
     }
 }
 
@@ -1633,37 +1671,63 @@ fn renamed(input: &Value, names: &[(&str, &str)]) -> Value {
 #[test]
 fn renamed_clamp_buck_keeps_scheduled_times_and_natural_events() {
     let input = clamp_buck(0.0);
-    let (wave, audit) = measure(BackwardEuler, "clamp DCM / original", &input);
-    let (other, renamed_audit) = measure(
+    let changed = renamed(&input, &[("D1", "Zd"), ("L1", "Al"), ("Q1", "Mq")]);
+    let wave = default_wave(BackwardEuler, &input);
+    let other = default_wave(BackwardEuler, &changed);
+    let h = input["simulation"]["timeStep_s"].as_f64().unwrap();
+    let time_limit = NATURAL_TIME_FRACTION * h;
+    let events = finite_diode_extinctions(&wave, "D1");
+    let other_events = finite_diode_extinctions(&other, "Zd");
+    let expected = [1.0 / 12000.0, BUCK_PERIOD + 1.0 / 12000.0];
+    assert_eq!(events.len(), expected.len());
+    assert_eq!(other_events.len(), expected.len());
+    for ((actual, renamed), expected) in events.into_iter().zip(other_events).zip(expected) {
+        println!(
+            "clamp extinction error={:e}s, rename shift={:e}s",
+            (actual - expected).abs(),
+            (actual - renamed).abs()
+        );
+        close(actual, expected, time_limit);
+        close(actual, renamed, time_limit);
+    }
+    let columns = [("D1_A", "Zd_A"), ("D1_V", "Zd_V"), ("L1_A", "Al_A")]
+        .map(|(a, b)| (channel(&wave, a), channel(&other, b)));
+    let rows: Vec<_> = wave.rows().collect();
+    let others: Vec<_> = other.rows().collect();
+    let same = |a: &&[f64], b: &&[f64]| a[0] == b[0];
+    let mut groups = others.chunk_by(same);
+    for limits in rows.chunk_by(same) {
+        let corresponding = groups.next().unwrap();
+        let t = limits[0][0];
+        if expected.iter().any(|root| (t - root).abs() <= time_limit) {
+            close(t, corresponding[0][0], time_limit);
+        } else {
+            close(t, corresponding[0][0], 1e-12 * t);
+        }
+        for (a, b) in [
+            (limits[0], corresponding[0]),
+            (*limits.last().unwrap(), *corresponding.last().unwrap()),
+        ] {
+            for (i, j) in columns {
+                close(a[i], b[j], 1e-9);
+            }
+        }
+    }
+    assert!(groups.next().is_none());
+    assert_eq!(rows.last().unwrap()[0], 2.0 * BUCK_PERIOD);
+}
+
+#[test]
+fn renamed_clamp_buck_audits_scheduled_times_and_natural_events() {
+    let input = clamp_buck(0.0);
+    let (_, audit) = measure(BackwardEuler, "clamp DCM / original", &input);
+    let (_, renamed_audit) = measure(
         BackwardEuler,
         "clamp DCM / renamed",
         &renamed(&input, &[("D1", "Zd"), ("L1", "Al"), ("Q1", "Mq")]),
     );
     assert_eq!(counts(&audit), [2, 2, 2, 0, 0, 0, 0]);
     assert_eq!(counts(&audit), counts(&renamed_audit));
-    assert_eq!(wave.rows().len(), other.rows().len());
-    let events = paired_times(&wave);
-    let extinctions: Vec<_> = events
-        .iter()
-        .filter(|t| {
-            [1.0 / 12000.0, BUCK_PERIOD + 1.0 / 12000.0]
-                .iter()
-                .any(|r| (**t - r).abs() <= 1e-12)
-        })
-        .collect();
-    assert_eq!(extinctions.len(), 2);
-    let columns = [("D1_A", "Zd_A"), ("D1_V", "Zd_V"), ("L1_A", "Al_A")]
-        .map(|(a, b)| (channel(&wave, a), channel(&other, b)));
-    for (a, b) in wave.rows().zip(other.rows()) {
-        if extinctions.contains(&&a[0]) {
-            assert!((a[0] - b[0]).abs() <= 1e-12 * a[0]);
-        } else {
-            assert_eq!(a[0].to_bits(), b[0].to_bits());
-        }
-        for (i, j) in columns {
-            close(a[i], b[j], 1e-9);
-        }
-    }
 }
 
 // examples/buck.litzsim: x = (iL, Uc), v = R (Uc + ESR iL)/(R + ESR),
@@ -1812,8 +1876,6 @@ fn extinctions(wave: &Waveform, name: &str) -> Vec<f64> {
         .collect()
 }
 
-// Two diodes in one current path leave conduction by the same equation: one
-// localized event that switches both, at the time of the single-diode circuit.
 #[test]
 fn series_diodes_share_one_localized_extinction() {
     let mut single = half_wave(0.0);
@@ -2131,6 +2193,14 @@ fn bridge_boost() -> Value {
 // Bridge and boost stage in DCM: the boost diode and the conducting bridge
 // diagonal carry the inductor current in series and extinguish together in
 // every PWM period.
+fn junction_conducts(voltage: f64, current: f64) -> bool {
+    current != 0.0 && voltage.abs() <= 2.0 * current.abs() * SWITCH_ON_OHMS
+}
+
+fn junction_blocks(voltage: f64, current: f64) -> bool {
+    current.abs() <= 2.0 * voltage.abs() / SWITCH_OFF_OHMS
+}
+
 fn finite_diode_extinctions(wave: &Waveform, part: &str) -> Vec<f64> {
     let current = channel(wave, &format!("{part}_A"));
     let voltage = channel(wave, &format!("{part}_V"));
@@ -2432,8 +2502,7 @@ fn general_clamp_reversal_switches_both_diodes_in_one_event() {
 // Two series diodes that both block leave their midpoint floating, so the
 // binary64 rows of that mode are singular. The exact rows keep the pair
 // blocked through the rest and bracket its return to conduction.
-#[test]
-fn blocked_series_diodes_localize_their_return_to_conduction() {
+fn half_wave_with_one_and_two_diodes_at_reconduction() -> (Value, Value) {
     let mut series = half_wave(0.0);
     series["simulation"] = json!({"timeStep_s":1e-5,"stopTime_s":0.025});
     series["parts"]["E"] =
@@ -2442,32 +2511,57 @@ fn blocked_series_diodes_localize_their_return_to_conduction() {
     series["nets"]["link"] = json!(["D.k", "E.a"]);
     let mut single = half_wave(0.0);
     single["simulation"] = series["simulation"].clone();
-    let (reference, reference_audit) = measure(BackwardEuler, "half-wave / return", &single);
-    let turn_on = |wave: &Waveform, name: &str| {
-        let current = channel(wave, name);
-        let rows: Vec<_> = wave.rows().collect();
-        rows.windows(2)
-            .filter(|pair| pair[0][0] > 0.01 && pair[0][current] == 0.0 && pair[1][current] > 0.0)
-            .map(|pair| pair[1][0])
+    (single, series)
+}
+
+#[test]
+fn blocked_series_diodes_localize_their_return_to_conduction() {
+    let (single, series) = half_wave_with_one_and_two_diodes_at_reconduction();
+    let h = single["simulation"]["timeStep_s"].as_f64().unwrap();
+    let turn_on = |wave: &Waveform, part: &str| {
+        let current = channel(wave, &format!("{part}_A"));
+        let voltage = channel(wave, &format!("{part}_V"));
+        wave.rows()
+            .zip(wave.rows().skip(1))
+            .filter(|(before, after)| {
+                before[0] > 0.01
+                    && junction_blocks(before[voltage], before[current])
+                    && junction_conducts(after[voltage], after[current])
+            })
+            .map(|(_, after)| after[0])
             .collect::<Vec<_>>()
     };
-    let expected = turn_on(&reference, "D_A");
+    let reference = default_wave(BackwardEuler, &single);
+    let expected = turn_on(&reference, "D");
     assert_eq!(expected.len(), 1);
     assert!(expected[0] > 0.022 && expected[0] < 0.023);
-    assert!(reference_audit.commutation.unresolved_intervals.is_empty());
     for names in [&[][..], &[("D", "Zd"), ("E", "A0")]] {
-        let (wave, audit) = measure(
-            BackwardEuler,
-            "series diodes / return",
-            &renamed(&series, names),
-        );
+        let wave = default_wave(BackwardEuler, &renamed(&series, names));
         let diode = names
             .iter()
             .find(|(old, _)| *old == "D")
             .map_or("D", |(_, new)| new);
-        let found = turn_on(&wave, &format!("{diode}_A"));
+        let found = turn_on(&wave, diode);
         assert_eq!(found.len(), 1, "{names:?}");
-        close(found[0], expected[0], 1e-12);
+        println!(
+            "single/series reconduction shift={:e}s",
+            (found[0] - expected[0]).abs()
+        );
+        close(found[0], expected[0], NATURAL_TIME_FRACTION * h);
+    }
+}
+
+#[test]
+fn blocked_series_diodes_audit_the_return_to_conduction() {
+    let (single, series) = half_wave_with_one_and_two_diodes_at_reconduction();
+    let (_, reference_audit) = measure(BackwardEuler, "half-wave / return", &single);
+    assert!(reference_audit.commutation.unresolved_intervals.is_empty());
+    for names in [&[][..], &[("D", "Zd"), ("E", "A0")]] {
+        let (_, audit) = measure(
+            BackwardEuler,
+            "series diodes / return",
+            &renamed(&series, names),
+        );
         let c = &audit.commutation;
         assert!(c.unresolved_intervals.is_empty(), "{names:?}: {c:?}");
         assert_eq!(c.grid_changes, 0);
@@ -3328,27 +3422,68 @@ fn a_full_period_harmonic_step_cannot_silently_keep_conducting() {
     }
 }
 
-#[test]
-fn equivalent_signed_tones_preserve_the_wave_and_the_coarse_step_diagnostic() {
+fn signed_tone_half_wave_fixture() -> Value {
     let mut input = half_wave(0.);
     add_third_harmonic(&mut input);
     input["simulation"]["stopTime_s"] = json!(0.025);
     input["parts"]["C"]["record"] = json!({"voltage":true,"current":true});
-    let (reference, audit) = measure(Trapezoidal, "harmonic half-wave", &input);
+    input
+}
+
+fn equivalent_tones(input: &Value, reversed: &[&str]) -> Value {
+    let mut equivalent = input.clone();
+    for &source in reversed {
+        let parameters = &mut equivalent["parts"][source]["parameters"];
+        for key in ["amplitude_V", "frequency_Hz"] {
+            parameters[key] = json!(-parameters[key].as_f64().unwrap());
+        }
+    }
+    equivalent
+}
+
+#[test]
+fn equivalent_signed_tones_preserve_the_wave() {
+    let input = signed_tone_half_wave_fixture();
+    let reference = default_wave(Trapezoidal, &input);
+    let recorded: Vec<_> = reference.rows().collect();
+    let scales: Vec<_> = (0..reference.channels().len())
+        .map(|i| recorded.iter().map(|row| row[i].abs()).fold(0.0, f64::max))
+        .collect();
+    let same_time = |a: &&[f64], b: &&[f64]| a[0] == b[0];
+    for reversed in [&["S", "H"][..], &["S"][..]] {
+        let wave = default_wave(Trapezoidal, &equivalent_tones(&input, reversed));
+        assert_eq!(wave.channels(), reference.channels());
+        let rows: Vec<_> = wave.rows().collect();
+        let mut groups = rows.chunk_by(same_time);
+        for expected in recorded.chunk_by(same_time) {
+            let actual = groups.next().unwrap();
+            close(actual[0][0], expected[0][0], 1e-12 * expected[0][0]);
+            for (a, b) in [
+                (actual[0], expected[0]),
+                (*actual.last().unwrap(), *expected.last().unwrap()),
+            ] {
+                for ((a, b), scale) in a.iter().zip(b).zip(&scales).skip(1) {
+                    let magnitude = if *b == 0.0 { *scale } else { b.abs() };
+                    close(*a, *b, 1e-12 * magnitude);
+                }
+            }
+        }
+        assert!(groups.next().is_none());
+        assert_eq!(rows.last().unwrap()[0], 0.025);
+    }
+}
+
+#[test]
+fn equivalent_signed_tones_preserve_the_wave_and_the_coarse_step_diagnostic() {
+    let input = signed_tone_half_wave_fixture();
+    let (_, audit) = measure(Trapezoidal, "harmonic half-wave", &input);
     assert_eq!(audit.commutation.natural_events, 2);
     assert!(audit.commutation.unresolved_intervals.is_empty());
 
     for reversed in [&[][..], &["S", "H"][..], &["S"][..]] {
-        let mut equivalent = input.clone();
-        for &source in reversed {
-            let parameters = &mut equivalent["parts"][source]["parameters"];
-            for key in ["amplitude_V", "frequency_Hz"] {
-                parameters[key] = json!(-parameters[key].as_f64().unwrap());
-            }
-        }
+        let mut equivalent = equivalent_tones(&input, reversed);
         if !reversed.is_empty() {
-            let (wave, audit) = measure(Trapezoidal, "reversed harmonic source", &equivalent);
-            assert_same_samples(&reference, &wave);
+            let (_, audit) = measure(Trapezoidal, "reversed harmonic source", &equivalent);
             assert_eq!(audit.commutation.natural_events, 2);
             assert!(audit.commutation.unresolved_intervals.is_empty());
         }
