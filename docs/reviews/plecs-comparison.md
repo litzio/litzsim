@@ -238,7 +238,7 @@ python -B tools/verify/plecs/run_light_pi.py --plecs-pid $plecsPid `
     --cli target/release/litzsim.exe --pi-without-zc --work target/plecs-251-reference
 ```
 
-[실행·집계 스크립트](../../tools/verify/plecs/run_light_pi.py)는 각각의 임시 회로 사본에 `simulation.integrationMethod`를 지정하고, PLECS 모델을 고유한 이름으로 열고 닫는다. `--pi-without-zc`는 먼저 정격 부하에서 채택 모델을 확인한다. 이 옵션을 빼고 새 폴더에서 실행하면 기존 PI 모델의 중단을 재현한다. 실행별 파형과 `summary.json`은 새 `--work` 폴더에 둔다.
+실행·집계 스크립트(보관 가지 `archive/exact-kernel`에 있음)는 각각의 임시 회로 사본에 `simulation.integrationMethod`를 지정하고, PLECS 모델을 고유한 이름으로 열고 닫는다. `--pi-without-zc`는 먼저 정격 부하에서 채택 모델을 확인한다. 이 옵션을 빼고 새 폴더에서 실행하면 기존 PI 모델의 중단을 재현한다. 실행별 파형과 `summary.json`은 새 `--work` 폴더에 둔다.
 
 ## 재현
 

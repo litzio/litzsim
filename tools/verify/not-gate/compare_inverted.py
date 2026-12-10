@@ -101,7 +101,7 @@ def main():
                               encoding="utf-8")
             out = args.work / f"{case}-{variant}.lzw"
             out.unlink(missing_ok=True)
-            result = subprocess.run([str(args.cli.resolve()), "run", str(source), str(out), "--no-audit"],
+            result = subprocess.run([str(args.cli.resolve()), "run", str(source), str(out)],
                                     capture_output=True, text=True)
             response = json.loads(result.stdout)
             if response["ok"]:

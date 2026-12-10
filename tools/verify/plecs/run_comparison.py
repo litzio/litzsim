@@ -2,7 +2,6 @@
 import argparse
 from datetime import datetime
 import json
-import os
 from pathlib import Path
 import statistics
 import subprocess
@@ -116,7 +115,7 @@ def save_timing(stem, durations, errors, solve=None):
     print(stem.name, json.dumps(result), flush=True)
 
 
-def run_cli(case, source, work, repeat, cli, label, trace):
+def run_cli(case, source, work, repeat, cli, label):
     durations, errors, solve = [], [], []
     stem = work / f"{case}-{label}"
     for index in range(repeat):
@@ -124,7 +123,7 @@ def run_cli(case, source, work, repeat, cli, label, trace):
         if wave.exists():
             raise FileExistsError(f"{wave.name}: use a fresh output directory or label")
         started = perf_counter()
-        proc = subprocess.run([str(cli), "run", str(source), str(wave), "--no-audit"],
+        proc = subprocess.run([str(cli), "run", str(source), str(wave)],
                               capture_output=True, encoding="utf-8", timeout=300)
         durations.append(perf_counter() - started)
         if proc.returncode:
@@ -134,16 +133,6 @@ def run_cli(case, source, work, repeat, cli, label, trace):
             if "solveSeconds" in response:
                 solve.append(response["solveSeconds"])
     save_timing(stem, durations, errors, solve)
-    if trace:
-        env = dict(os.environ, LITZSIM_COMPARE_TRACE=str(stem.with_suffix(".trace")))
-        proc = subprocess.run(
-            [str(cli), "run", str(source), str(work / f"{stem.name}-trace.wave"), "--no-audit"],
-            env=env, capture_output=True, encoding="utf-8", timeout=300,
-        )
-        if proc.returncode and not errors:
-            raise RuntimeError(proc.stdout or proc.stderr)
-        if not stem.with_suffix(".trace").is_file():
-            raise RuntimeError("use a comparison CLI prepared by prepare_cli.py")
 
 
 def main():
@@ -155,9 +144,8 @@ def main():
     parser.add_argument("--label", default="be", help="label for the selected CLI")
     parser.add_argument("--method", choices=INTEGRATION_METHODS, default="be")
     parser.add_argument("--skip-plecs", action="store_true")
-    parser.add_argument("--trace", action="store_true", help="capture one untimed mode trace")
     args = parser.parse_args()
-    if args.repeat < 1 or ((args.skip_plecs or args.trace) and not args.cli):
+    if args.repeat < 1 or (args.skip_plecs and not args.cli):
         parser.error("select a runner and at least one repetition")
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
@@ -167,7 +155,7 @@ def main():
     if args.cli:
         with TemporaryDirectory(dir=work) as tmp:
             circuit = method_input(source, Path(tmp) / source.name, args.method)
-            run_cli(args.case, circuit, work, args.repeat, args.cli.resolve(), args.label, args.trace)
+            run_cli(args.case, circuit, work, args.repeat, args.cli.resolve(), args.label)
 
 
 if __name__ == "__main__":
