@@ -110,7 +110,7 @@ Example: litzsim apply circuit.litzsim --expect REV --ops ops.json --only receip
     (
         "status",
         "RUN_DIR",
-        "Read a background run's state, including simulatedTime and writtenTime.",
+        "Read a background run's state, including simulatedTime and writtenTime. Waveforms can be read while running or once completed.",
     ),
     (
         "stop",

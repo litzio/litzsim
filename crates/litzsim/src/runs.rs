@@ -1142,8 +1142,8 @@ fn solve_staged(path: &Path) -> Result<(), Value> {
     let mut progress_error = None;
     let staged = path.join(STAGED);
     let start_cycles = solver::thread_cycles();
-    let (result, stream_error) = waves::stream_staged(&staged, |stream| {
-        solver::simulate_with_details(&flat, |time| {
+    let ((result, write_cycles), stream_error) = waves::stream_staged(&staged, |stream| {
+        let result = solver::simulate_with_details(&flat, |time| {
             if owner_closed.load(Ordering::Acquire) {
                 return true;
             }
@@ -1182,9 +1182,12 @@ fn solve_staged(path: &Path) -> Result<(), Value> {
                     true
                 }
             }
-        })
+        });
+        (result, stream.write_cycles())
     });
-    let thread_cycles = start_cycles.and_then(|start| solver::thread_cycles()?.checked_sub(start));
+    let thread_cycles = start_cycles
+        .and_then(|start| solver::thread_cycles()?.checked_sub(start))
+        .map(|cycles| cycles.saturating_sub(write_cycles));
     if let Some(error) = stream_error {
         return Err(io_error(error));
     }

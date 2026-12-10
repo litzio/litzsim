@@ -2877,7 +2877,7 @@ fn live_wave_and_measure_match_final_result_and_ignore_partial_trailing_rows() {
         serde_json::from_str(include_str!("../../../examples/buck.litzsim")).unwrap();
     buck["parts"]["L1"]["record"] = json!({"current": true});
     // Long enough to flush several times in both debug and release builds, while staying ~1s.
-    let stop_time = if cfg!(debug_assertions) { 0.004 } else { 0.04 };
+    let stop_time = if cfg!(debug_assertions) { 0.005 } else { 0.12 };
     buck["simulation"]["stopTime_s"] = json!(stop_time);
     std::fs::write(folder.0.join("buck.litzsim"), buck.to_string()).unwrap();
 
@@ -2977,7 +2977,7 @@ fn live_wave_and_measure_match_final_result_and_ignore_partial_trailing_rows() {
             }
         }
         assert!(Instant::now() < deadline, "timed out waiting for live run");
-        std::thread::sleep(Duration::from_millis(75));
+        std::thread::sleep(Duration::from_millis(40));
     }
 
     assert!(

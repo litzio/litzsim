@@ -7,7 +7,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 const MAGIC: &[u8; 8] = b"LITZWV02";
@@ -17,6 +17,7 @@ const WRITE_BUFFER_TARGET: usize = 64 * 1024;
 struct SharedStream {
     flush_requested: AtomicBool,
     has_error: AtomicBool,
+    write_cycles: AtomicU64,
     written_time: Mutex<Option<f64>>,
     error: Mutex<Option<io::Error>>,
 }
@@ -41,6 +42,11 @@ impl StreamHandle {
     /// True if an I/O error occurred while streaming rows to disk.
     pub fn has_error(&self) -> bool {
         self.shared.has_error.load(Ordering::Acquire)
+    }
+
+    /// Thread CPU cycles spent writing streamed rows to disk.
+    pub fn write_cycles(&self) -> u64 {
+        self.shared.write_cycles.load(Ordering::Relaxed)
     }
 }
 
@@ -69,6 +75,7 @@ pub fn stream_staged<T>(
     let shared = Arc::new(SharedStream {
         flush_requested: AtomicBool::new(false),
         has_error: AtomicBool::new(false),
+        write_cycles: AtomicU64::new(0),
         written_time: Mutex::new(None),
         error: Mutex::new(None),
     });
@@ -214,6 +221,7 @@ impl Waveform {
             return;
         }
         stream.shared.flush_requested.store(false, Ordering::Relaxed);
+        let flush_start = crate::solver::thread_cycles();
         let result = (|| -> io::Result<()> {
             if stream.file.is_none() {
                 // Write the header and initial batch to a sibling temp file, then
@@ -255,6 +263,14 @@ impl Waveform {
             *stream.shared.written_time.lock().expect("stream lock") = Some(written);
             Ok(())
         })();
+        if let Some(elapsed) =
+            flush_start.and_then(|start| crate::solver::thread_cycles()?.checked_sub(start))
+        {
+            stream
+                .shared
+                .write_cycles
+                .fetch_add(elapsed, Ordering::Relaxed);
+        }
         if let Err(err) = result {
             stream.failed = true;
             *stream.shared.error.lock().expect("stream lock") = Some(err);
