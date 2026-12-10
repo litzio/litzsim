@@ -800,6 +800,7 @@ pub(super) fn simulate(
     let mut natural: Option<usize> = None;
     let mut damping_until = 0.;
     let mut merge_grid = false;
+    let mut grid_rows = None;
     let next_pwm_edge = |timers: &[(_, _, phase_shift_pwm::PhaseShiftPwm)]| {
         timers
             .iter()
@@ -1088,6 +1089,25 @@ pub(super) fn simulate(
         {
             rows.solve(&devices, Sample::step(at, time), method, control.as_ref())?;
         }
+        let skipped_grid = merge_grid && at > grid && !same_clock_time(at, grid);
+        if skipped_grid && time < grid && record(tick, grid) {
+            // The grid can be crossed before the merge ends. Solve the output
+            // sample from the left history before committing the accepted step.
+            let grid_rows = grid_rows.get_or_insert_with(|| {
+                let mut scratch = Rows::new(size, step, &devices);
+                scratch.gauges.clone_from(&rows.gauges);
+                scratch
+            });
+            grid_rows.solve(&devices, Sample::step(grid, time), method, control.as_ref())?;
+            push_row(
+                &mut wave,
+                &devices,
+                &probes,
+                control.as_ref(),
+                grid,
+                &grid_rows.x,
+            )?;
+        }
         let accepted = normalized_sample(Sample::step(at, time), step);
         update_history(&mut devices, &rows.x, accepted.h, method);
         if merge_grid
@@ -1097,20 +1117,7 @@ pub(super) fn simulate(
                 || !crossings.is_empty())
         {
             merge_grid = false;
-            if at > grid && !same_clock_time(at, grid) {
-                // This display-only value never feeds the control or history.
-                if record(tick, grid) {
-                    push_row(
-                        &mut wave,
-                        &devices,
-                        &probes,
-                        control.as_ref(),
-                        grid,
-                        &rows.x,
-                    )?;
-                }
-                tick += 1;
-            }
+            tick += u64::from(skipped_grid);
         }
         time = at;
         boundary = !crossings.is_empty() || at == end || same_clock_time(at, grid);
