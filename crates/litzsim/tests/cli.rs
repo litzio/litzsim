@@ -2199,43 +2199,83 @@ fn write_long_rc(folder: &TestDirectory) {
 }
 
 #[test]
-fn simultaneous_starts_admit_only_one_in_the_same_directory() {
+fn simultaneous_starts_admit_one_run_per_circuit_file() {
+    use std::fs;
     let folder = TestDirectory::new("simultaneous-starts");
     write_long_rc(&folder);
-    let children: Vec<_> = (0..4)
-        .map(|_| {
-            folder
+    fs::copy(
+        folder.0.join("long.litzsim"),
+        folder.0.join("other.litzsim"),
+    )
+    .unwrap();
+    // Four starts of each of two circuit files in one folder race for admission.
+    let children: Vec<_> = ["long.litzsim", "other.litzsim"]
+        .iter()
+        .flat_map(|file| std::iter::repeat_n(*file, 4))
+        .map(|file| {
+            let child = folder
                 .command()
-                .args(["start", "long.litzsim"])
+                .args(["start", file])
                 .current_dir(&folder.0)
                 .stdout(Stdio::piped())
                 .spawn()
-                .unwrap()
+                .unwrap();
+            (file, child)
         })
         .collect();
     let mut admitted = Vec::new();
     let mut rejected = Vec::new();
-    for child in children {
+    for (file, child) in children {
         let output = child.wait_with_output().unwrap();
         let response: Value = serde_json::from_slice(&output.stdout).unwrap();
         if output.status.success() {
-            admitted.push(response);
+            admitted.push((file, response));
         } else {
             rejected.push(response);
         }
     }
-    for response in &admitted {
+
+    // Admitting a third circuit prunes only its own runs while both keep running.
+    let root = folder.0.join("runs");
+    for second in 0..10 {
+        let id = format!("20000101-0000{second:02}");
+        fs::create_dir_all(root.join(&id)).unwrap();
+        let status = json!({ "runId": id, "circuit": "rc.litzsim", "startedAt": second,
+            "revision": "old", "state": "completed", "simulatedTime": 1, "stopTime": 1,
+            "solverPid": null });
+        fs::write(root.join(&id).join("status.json"), status.to_string()).unwrap();
+        fs::File::create_new(root.join(&id).join("status.lock")).unwrap();
+    }
+    fs::write(
+        folder.0.join("rc.litzsim"),
+        include_bytes!("../../../examples/rc.litzsim"),
+    )
+    .unwrap();
+    let rc = folder.run(&["start", "rc.litzsim"], true);
+    terminal(&folder, rc["runDirectory"].as_str().unwrap(), "completed");
+    let running: Vec<_> = admitted
+        .iter()
+        .map(|(_, response)| {
+            let path = response["runDirectory"].as_str().unwrap();
+            folder.run(&["status", path], true)["state"].clone()
+        })
+        .collect();
+
+    for (_, response) in &admitted {
         let path = response["runDirectory"].as_str().unwrap();
         folder.run(&["stop", path], true);
         terminal(&folder, path, "canceled");
     }
-    assert_eq!(admitted.len(), 1, "{admitted:?}");
-    assert_eq!(rejected.len(), 3, "{rejected:?}");
+    let files: Vec<_> = admitted.iter().map(|(file, _)| *file).collect();
+    assert_eq!(files, ["long.litzsim", "other.litzsim"], "{admitted:?}");
+    assert_eq!(rejected.len(), 6, "{rejected:?}");
     assert!(
         rejected
             .iter()
             .all(|r| r["error"]["code"] == "runInProgress")
     );
+    assert_eq!(rc["pruned"], json!(["20000101-000000"]));
+    assert_eq!(running, [json!("running"), json!("running")]);
 }
 
 #[test]
@@ -2255,8 +2295,8 @@ fn stop_before_supervisor_claims_reservation_cancels_without_spawning_solver() {
     fs::write(
         run.join("status.json"),
         json!({
-            "runId": "1-2-0", "revision": "fixture", "state": "running",
-            "simulatedTime": 0, "stopTime": 0.01, "solverPid": null,
+            "runId": "1-2-0", "circuit": "rc.litzsim", "revision": "fixture",
+            "state": "running", "simulatedTime": 0, "stopTime": 0.01, "solverPid": null,
         })
         .to_string(),
     )
@@ -2279,7 +2319,7 @@ fn stop_before_supervisor_claims_reservation_cancels_without_spawning_solver() {
         .spawn()
         .unwrap();
     fs::write(
-        root.join("starting"),
+        root.join("rc.litzsim.starting"),
         json!({
             "run_id": "1-2-0", "supervisor_pid": supervisor.id(),
         })

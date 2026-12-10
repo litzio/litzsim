@@ -27,8 +27,10 @@ const STATUS: &str = "status.json";
 const WORKER_ERROR: &str = "solver-error.json";
 const CONTROL: &str = "status.lock";
 const ADMISSION: &str = "admission.lock";
-const ACTIVE: &str = "active.lock";
-const STARTING: &str = "starting";
+/// Suffix of the lock a circuit file's supervisor holds while its run is in progress.
+const ACTIVE: &str = ".active.lock";
+/// Suffix of the reservation a circuit file's run keeps until its supervisor holds the lock.
+const STARTING: &str = ".starting";
 const PINNED: &str = "pinned";
 const DELETING: &str = ".deleting";
 /// Unpinned runs of one circuit file kept when a new run is admitted.
@@ -348,8 +350,8 @@ fn admit(
     let circuit = circuit.as_str();
     fs::create_dir_all(&root).map_err(io_error)?;
     let _admission = admission_lock(&root)?;
-    let _active = active_lock(&root)?;
-    check_reservation(&root)?;
+    let _active = active_lock(&root, circuit)?;
+    check_reservation(&root, circuit)?;
     let mut command = child_command("_supervise")?;
     let started = SystemTime::now();
     let (path, run_id) = create_run(&root, started).map_err(io_error)?;
@@ -380,7 +382,7 @@ fn admit(
             run_id: status.run_id.clone(),
             supervisor_pid: child.id(),
         };
-        if let Err(err) = replace_json(&root, STARTING, &reservation) {
+        if let Err(err) = replace_json(&root, &starting(circuit), &reservation) {
             drop(Worker(child));
             return Err(io_error(err));
         }
@@ -439,7 +441,8 @@ fn prune(root: &Path, circuit: &str) -> Vec<String> {
         if !valid_run_id(&id) || path.join(PINNED).exists() {
             continue;
         }
-        let Ok(status) = read_json::<Status>(&path.join(STATUS)) else {
+        // Runs of other circuit files may be publishing their status meanwhile.
+        let Ok(status) = read_status(&path) else {
             continue;
         };
         if status.circuit.as_deref() == Some(circuit) {
@@ -524,24 +527,28 @@ pub fn delete(path: &Path) -> Response {
     Ok(ok(json!({ "runId": status.run_id })))
 }
 
-fn check_reservation(root: &Path) -> Result<(), Value> {
-    if let Some(reservation) = read_reservation(root)?
-        && !clear_dead_reservation(root, reservation)?
+fn check_reservation(root: &Path, circuit: &str) -> Result<(), Value> {
+    if let Some(reservation) = read_reservation(root, circuit)?
+        && !clear_dead_reservation(root, circuit, reservation)?
     {
         return Err(run_in_progress());
     }
     Ok(())
 }
 
-fn read_reservation(root: &Path) -> Result<Option<Reservation>, Value> {
-    match read_json(&root.join(STARTING)) {
+fn read_reservation(root: &Path, circuit: &str) -> Result<Option<Reservation>, Value> {
+    match read_json(&root.join(starting(circuit))) {
         Ok(reservation) => Ok(Some(reservation)),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(err) => Err(io_error(err)),
     }
 }
 
-fn clear_dead_reservation(root: &Path, reservation: Reservation) -> Result<bool, Value> {
+fn clear_dead_reservation(
+    root: &Path,
+    circuit: &str,
+    reservation: Reservation,
+) -> Result<bool, Value> {
     if supervisor_alive(reservation.supervisor_pid).map_err(io_error)? {
         return Ok(false);
     }
@@ -557,7 +564,7 @@ fn clear_dead_reservation(root: &Path, reservation: Reservation) -> Result<bool,
         "Run supervisor exited during startup",
     ));
     write_status(&path, &status).map_err(io_error)?;
-    fs::remove_file(root.join(STARTING)).map_err(io_error)?;
+    fs::remove_file(root.join(starting(circuit))).map_err(io_error)?;
     Ok(true)
 }
 
@@ -624,8 +631,18 @@ fn admission_lock(root: &Path) -> Result<File, Value> {
     Ok(lock)
 }
 
-fn active_lock(root: &Path) -> Result<File, Value> {
-    try_folder_lock(root, ACTIVE)?.ok_or_else(run_in_progress)
+/// The lock that keeps a second run of the circuit file from starting. Runs of
+/// other circuit files in the same folder take their own.
+fn active_lock(root: &Path, circuit: &str) -> Result<File, Value> {
+    try_folder_lock(root, &active(circuit))?.ok_or_else(run_in_progress)
+}
+
+fn active(circuit: &str) -> String {
+    format!("{circuit}{ACTIVE}")
+}
+
+fn starting(circuit: &str) -> String {
+    format!("{circuit}{STARTING}")
 }
 
 fn try_folder_lock(root: &Path, name: &str) -> Result<Option<File>, Value> {
@@ -648,16 +665,22 @@ fn folder_lock(root: &Path, name: &str) -> Result<File, Value> {
 }
 
 fn run_in_progress() -> Value {
-    error("runInProgress", "A run is already active in this directory")
+    error(
+        "runInProgress",
+        "A run of this circuit file is already active",
+    )
 }
 
 pub fn supervise(path: &Path, owned: bool) -> Result<(), Value> {
     let root = path
         .parent()
         .ok_or_else(|| error("invalidRequest", "Expected a run directory"))?;
+    let circuit = read_status(path)?
+        .circuit
+        .ok_or_else(|| error("invalidRequest", "Run has no recorded circuit"))?;
     let admission = admission_lock(root)?;
-    let active = active_lock(root)?;
-    let reservation = root.join(STARTING);
+    let active = active_lock(root, &circuit)?;
+    let reservation = root.join(starting(&circuit));
     let reserved: Reservation = read_json(&reservation).map_err(io_error)?;
     if path.file_name() != Some(OsStr::new(&reserved.run_id))
         || reserved.supervisor_pid != std::process::id()
@@ -1093,19 +1116,26 @@ fn recover_run(path: &Path) -> Result<Status, Value> {
     let Some(_admission) = try_folder_lock(root, ADMISSION)? else {
         return Ok(status);
     };
-    let Some(_active) = try_folder_lock(root, ACTIVE)? else {
-        return Ok(status);
-    };
-    if let Some(reservation) = read_reservation(root)?
-        && reservation.run_id == status.run_id
-    {
-        if clear_dead_reservation(root, reservation)? {
-            return read_status(path);
+    // Runs made before circuits were recorded have no supervisor left.
+    let _active = match status.circuit.as_deref() {
+        Some(circuit) => {
+            let Some(lock) = try_folder_lock(root, &active(circuit))? else {
+                return Ok(status);
+            };
+            if let Some(reservation) = read_reservation(root, circuit)?
+                && reservation.run_id == status.run_id
+            {
+                if clear_dead_reservation(root, circuit, reservation)? {
+                    return read_status(path);
+                }
+                return Ok(status);
+            }
+            Some(lock)
         }
-        return Ok(status);
-    }
+        None => None,
+    };
 
-    // A healthy supervisor holds the active lock through terminal publication.
+    // A healthy supervisor holds its circuit's active lock through terminal publication.
     // Re-read under the status lock in case it just finished and released it.
     let _control = control(path)?;
     let mut status: Status = read_json(&path.join(STATUS)).map_err(io_error)?;
