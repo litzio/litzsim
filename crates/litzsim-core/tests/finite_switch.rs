@@ -170,6 +170,66 @@ fn default_kernel_uses_backward_euler_for_every_rc_step() {
 }
 
 #[test]
+fn merged_grid_rows_use_their_own_time() {
+    use serde_json::{Value, json};
+    use std::f64::consts::TAU;
+
+    let step = 100e-9;
+    let frequency = 123456.;
+    let mut input: Value =
+        serde_json::from_str(include_str!("../../../examples/boost-dcm.litzsim")).unwrap();
+    input["parts"]["V_SINE"] = json!({
+        "type": "sine",
+        "parameters": {
+            "amplitude_V": 1, "frequency_Hz": frequency, "phase_deg": 0,
+            "internalResistance_ohm": 0,
+        },
+        "record": {"voltage": true},
+    });
+    input["parts"]["R_SINE"] = json!({"type": "resistor", "parameters": {"resistance_ohm": 1}});
+    input["nets"]["sine"] = json!(["V_SINE.p", "R_SINE.p"]);
+    input["nets"]["ground"]
+        .as_array_mut()
+        .unwrap()
+        .extend([json!("V_SINE.n"), json!("R_SINE.n")]);
+
+    // Issue #516 observed a merged row at grid tick 371 in the 120 us run.
+    let grid: f64 = 371. * step;
+    for (stop, stride) in [
+        (120e-6, None),
+        (120e-6, Some(2.)),
+        (120e-6, Some(5.)),
+        (grid.next_down(), None),
+        (grid, None),
+        (grid.next_up(), None),
+    ] {
+        input["simulation"] = json!({
+            "timeStep_s": step, "stopTime_s": stop, "integrationMethod": "trapezoidal",
+        });
+        if let Some(stride) = stride {
+            input["simulation"]["outputStep_s"] = json!(step * stride);
+        }
+        let document = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
+        let wave = simulate(&document, || false).unwrap();
+        assert_eq!(wave.rows().next_back().unwrap()[0], stop);
+        let column = wave
+            .channels()
+            .iter()
+            .position(|c| c.name == "V_SINE_V")
+            .unwrap();
+        for row in wave.rows() {
+            let expected = (TAU * frequency * row[0]).sin();
+            assert!(
+                (row[column] - expected).abs() <= 1e-8,
+                "stop={stop}, stride={stride:?}, t={}: {} V vs {expected} V",
+                row[0],
+                row[column],
+            );
+        }
+    }
+}
+
+#[test]
 fn boost_dcm_damps_across_observation_samples() {
     use serde_json::{Value, json};
 
