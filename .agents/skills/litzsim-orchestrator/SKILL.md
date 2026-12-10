@@ -79,6 +79,7 @@ description: Orchestrate several LitzSim GitHub issues end to end by planning wa
 ## 3. 작업자 실행
 
 - 이슈마다 새 Paseo worktree를 `baseBranch: "origin/main"`에서 branch-off로 만든다(로컬 `main`은 낡았을 수 있다). 브랜치 이름은 기존 관례대로 `feat/…`, `fix/…`, `docs/…`를 쓴다. 병합 직후의 worktree를 재사용하지 않는다. 선행 PR의 head에서 갈라 미리 시작시키는 것은 선행 PR이 승인돼 병합 검증 중일 때만 하고, 지시문 첫 문단에 선행 PR 번호와 "선행 PR이 병합되면 origin/main을 merge한 뒤 PR을 만든다. 30분이 지나도 병합되지 않으면 보고한다"를 넣는다.
+- worktree가 준비되면 지시문과 작업 파일은 그 worktree의 `tmp/`에 둔다. 작업자·리뷰어에게 각 프롬프트의 작업 파일 배치와 정리 규칙을 전달한다.
 - 지시문에 그 이슈의 **수정 전 재현과 표적 인수 시험 명령**을 적는다. 작업자는 자기 worktree 출력으로 필요한 빌드·시험을 실행한다. 전체 Release 빌드·시험은 병합 전 `pr-verify`에서 맡는다.
 - 해석기·소자 모델을 바꾸는 작업자에게 [해석기 회귀 검증](../../../docs/reviews/release-criterion/README.md) 절차에 따라 `tools/verify/release-criterion/`의 `main_baseline --trace`, 계측 head 빌드, `byte_diff --trace`, `bench_4pt`와 실제 기준 SHA를 지정한다. 보고서의 `traceEnabled=true`, 같은 입력의 파형·전환 추적 바이트 대조, L1 감사, 대표 4점 비용을 확인한다. 파형이 바뀌면 관측량 한도로 판정하고 해석 결과를 바꾸는 PR에서 PLECS L3를 확인한다. 공유 PC의 측정 단계가 다른 측정·빌드와 겹치지 않도록 배정과 시작을 조절한다. 전체 운전점 측정과 공개 기준 표 갱신은 이정표에서 한다. [검증 단계 소유자 결정](https://github.com/litzio/litzsim/issues/163#issuecomment-7428060358)
 - 지시문에 적는 사실 전제(이미 되는 동작, 지원하는 결선, 검사가 쓰는 예제 파일)는 코드나 문서로 확인한 뒤 쓴다. 확인하지 않은 전제는 "확인 필요"로 표시한다.
@@ -117,7 +118,7 @@ description: Orchestrate several LitzSim GitHub issues end to end by planning wa
 
 - 붙이는 기준(위험 PR): 해석기·소자 모델·적분·PFC 축약 방정식, `*.litzsim` 규격과 직렬화·저장 경로, 단자·네트·프로브 극성과 편집 연산(공통 코어), 실행 스냅샷(`runs/`)과 재현성, 대용량 파형 저장·요약(피크 보존), 배포물 구성(설치 파일·런타임 동봉), 파일 삭제·이동이 있는 탐색기 동작. 작은 UI·문구·테스트만·문서만의 수정은 오케스트레이터 확인으로 대신한다.
 - 리뷰어는 구현에 참여하지 않은 새 agent이고, 프롬프트는 [reviewer-prompt.md](references/reviewer-prompt.md)를 쓴다. 이 PR에서 특히 위험한 지점을 중점 확인 항목으로 구체적으로 적는다.
-- 리뷰어는 구현자의 worktree를 같이 쓰며 별도 빌드 출력(예: `CARGO_TARGET_DIR=target-review`)을 쓴다. 리뷰어가 도는 동안 구현자에게 수정·push를 맡기지 않는다.
+- 리뷰어는 구현자의 worktree를 같이 쓰며 `tmp/` 아래 별도 빌드 출력을 쓴다. 리뷰어가 도는 동안 구현자에게 수정·push를 맡기지 않는다.
 - 표적 재현과 반례 탐색에 필요한 빌드를 한 번 실행한다. 파형이나 감사 근거를 다시 볼 때는 `byte_diff --cases`로 대상 입력을 고른다. 전체 시험은 6절의 `pr-verify`에서 실행한다.
 - 리뷰 중 구현자가 head를 바꾸면 리뷰어에게 최종 head 기준으로 판정하라고 알린다.
 - APPROVE 뒤 구현자가 main을 merge하면서 해석기·코어 경로의 충돌을 풀었으면, 같은 리뷰어에게 merge 커밋만 확인 범위로 다시 보게 한다(PR #85). 표시 문자열·캡처만 바뀌었으면 오케스트레이터 확인으로 대신하고 그 판단을 병합 기록에 쓴다.
@@ -148,7 +149,8 @@ node <skill>/scripts/pr-gate.mjs --pr <N> --merge --note-file <note.md> --ai-age
 ## 7. 정리와 보고
 
 - PR이 병합된 것을 `state: MERGED`로 확인한 뒤에만 그 worktree를 archive한다(작업자와 리뷰어 포함). 결과만 남기고 끝난 조사·스파이크 작업자는 결과를 확인한 뒤 archive한다.
-- worktree를 archive하기 전에 그 폴더 안에 worktree 밖(특히 주 checkout)을 가리키는 junction·심볼릭 링크가 있는지 확인한다(PowerShell `Get-ChildItem <worktree> -Recurse -Force -Attributes ReparsePoint`에서 Target이 worktree 밖인 것). 있으면 링크 항목만 먼저 지운다(재귀 삭제 금지). litzio에서 archive가 링크를 따라가 주 checkout의 추적 파일을 지운 사고가 있었다. 병합이나 archive 뒤 주 checkout은 `git status --short`의 줄 수가 0인지로 확인한다.
+- worktree를 archive하기 전에 삭제 대상 경로를 확인하고 대상 자체와 내부의 재분석 지점(junction·심볼릭 링크)을 찾는다. 링크 대상을 따라가지 않고 링크 항목만 먼저 떼어낸다. 병합이나 archive 뒤 주 checkout은 `git status --short`의 줄 수가 0인지로 확인한다.
+- 병합·보관 뒤 시스템 임시 폴더에 해당 이슈·PR 번호가 이름에 독립된 숫자로 들어간 `litzsim*` 항목이 남았는지 확인한다. 목록과 각 항목의 작업 소유권을 확인한 뒤 위와 같은 방식으로 정리한다. 등록된 checkout은 해당 저장소에서 `git worktree remove`로 정리한다. 작업자·리뷰어가 보고한 worktree 밖의 잔재도 확인하고, 지우지 못한 경로를 최종 보고에 적는다.
 - 하나의 PR이 병합될 때마다, 병합을 확인한 그 턴에서 맞물린 다음 작업을 시작한다(선행 조건이 풀린 이슈의 작업자 배정, 다음 PR의 `pr-verify`). 병합 보고만 하고 멈추지 않는다.
 - 세션에서 얻은 지휘 교훈(지시문의 빈 곳, 빠진 확인, 새 공통 규칙)은 세션을 끝내기 전에 이 스킬과 `references/`를 고치는 PR로 올리고 바뀐 문장을 소유자에게 보인다. 더할 때는 지울 조항을 함께 찾는다.
 - 끝나면 확인한다: 대상 이슈의 상태, 열린 PR, 남은 worktree와 작업자, 남은 임시 검증 worktree(`git worktree list`). 직접 시작한 백그라운드 실행도 종료한다.

@@ -86,10 +86,11 @@
 ```powershell
 $env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-gnu'
 cargo build --release -p litzsim
-python -B tools/verify/psim/cllc_reference.py $psimReference target/release/litzsim.exe
+$comparisonWork = Join-Path $env:TEMP 'cllc-reference-results'
+python -B tools/verify/psim/cllc_reference.py $psimReference target/release/litzsim.exe --work-dir $comparisonWork
 python -B tools/verify/psim/plot_cllc_reference.py $comparisonWork
 ```
 
-`$psimReference`는 소유자 PSIM 참조 폴더이고, `$comparisonWork`는 첫 실행이 출력한 작업 폴더다. PSIM 설치 경로는 `--install`, 비교 대상은 `--case open` 또는 `--case current`로 지정할 수 있다. 분석에는 NumPy 2 이상과 Matplotlib이 필요하다. [실행 스크립트](../../tools/verify/psim/cllc_reference.py) · [회로 재작성 스크립트](../../tools/verify/psim/build_cllc_reference.py) · [파형·통계 스크립트](../../tools/verify/psim/plot_cllc_reference.py) · [개루프 회로](../../tools/verify/psim/cllc-reference-open.litzsim) · [전류 폐루프 회로](../../tools/verify/psim/cllc-reference-current.litzsim)
+`$psimReference`는 소유자 PSIM 참조 폴더다. `--work-dir`에 참조 폴더와 저장소 밖의 새 경로를 지정하면 후속 분석용 파일이 남는다. 기본 실행의 작업 폴더는 정상·예외 종료 시 자동으로 지운다. PSIM 설치 경로는 `--install`, 비교 대상은 `--case open` 또는 `--case current`로 지정할 수 있다. 분석에는 NumPy 2 이상과 Matplotlib이 필요하다. [실행 스크립트](../../tools/verify/psim/cllc_reference.py) · [회로 재작성 스크립트](../../tools/verify/psim/build_cllc_reference.py) · [파형·통계 스크립트](../../tools/verify/psim/plot_cllc_reference.py) · [개루프 회로](../../tools/verify/psim/cllc-reference-open.litzsim) · [전류 폐루프 회로](../../tools/verify/psim/cllc-reference-current.litzsim)
 
 두 회로 외의 수치 대조, EDF 직렬 분해 실행, 배터리 전압 변경과 부하 과도, 비이상 소자·데드타임, 폐루프의 200 ns 저장 간격보다 짧은 진동, Litzio 화면에서의 실행은 검증 범위 밖이다.
