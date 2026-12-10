@@ -1200,7 +1200,7 @@ fn sampled_sensors_match_meters_and_use_the_left_limit_at_pwm_edges() {
 }
 
 #[test]
-fn off_grid_soc_distinguishes_direct_sensor_and_held_gain() {
+fn off_grid_soc_reads_direct_sensor_and_gain_at_the_sample_time() {
     let mut value: Value = serde_json::from_str(RC).unwrap();
     let sample = 15e-6_f64;
     value["simulation"]["stopTime_s"] = json!(25e-6);
@@ -1208,7 +1208,7 @@ fn off_grid_soc_distinguishes_direct_sensor_and_held_gain() {
         json!({"type":"voltageSensor","parameters":{"gain":3},"record":{"output":true}});
     value["parts"]["GAIN"] =
         json!({"type":"gain","parameters":{"gain":2},"record":{"output":true}});
-    for id in ["DIRECT", "HELD"] {
+    for id in ["DIRECT", "SCALED"] {
         value["parts"][id] = json!({"type":"sampler","parameters":{"soc":fixed(0.5/sample,180.0)},"record":{"output":true}});
     }
     value["nets"]["output"]
@@ -1220,7 +1220,7 @@ fn off_grid_soc_distinguishes_direct_sensor_and_held_gain() {
         .unwrap()
         .push(json!("VS.n"));
     value["nets"]["sensor"] = json!(["VS.out", "DIRECT.in", "GAIN.in"]);
-    value["nets"]["gain"] = json!(["GAIN.out", "HELD.in"]);
+    value["nets"]["gain"] = json!(["GAIN.out", "SCALED.in"]);
     let wave = simulate(&document(&value), || false).unwrap();
     let rows: Vec<_> = wave
         .rows()
@@ -1229,12 +1229,16 @@ fn off_grid_soc_distinguishes_direct_sensor_and_held_gain() {
     let [left, right] = rows[..] else {
         panic!("expected both SOC limits")
     };
-    let [v, sensor, gain, direct, held] =
-        ["VC_V", "VS_out", "GAIN_out", "DIRECT_out", "HELD_out"].map(|name| channel(&wave, name));
+    let [v, sensor, gain, direct, scaled] =
+        ["VC_V", "VS_out", "GAIN_out", "DIRECT_out", "SCALED_out"].map(|name| channel(&wave, name));
+    // Both SOCs read the sensor at 15 µs, directly or through the gain.
     assert_eq!(right[direct].to_bits(), (left[v] * 3.0).to_bits());
-    assert_eq!(right[direct].to_bits(), right[sensor].to_bits());
-    assert_eq!(right[held].to_bits(), left[gain].to_bits());
-    assert_ne!(right[held], right[gain]);
+    assert_eq!(right[scaled].to_bits(), (right[direct] * 2.0).to_bits());
+    // The recording-only sensor and gain keep their accepted values in the
+    // SOC row, so the trace does not step back at the next boundary.
+    assert_eq!(right[sensor].to_bits(), left[sensor].to_bits());
+    assert_eq!(right[gain].to_bits(), left[gain].to_bits());
+    assert_ne!(right[scaled], right[gain]);
 }
 
 #[test]

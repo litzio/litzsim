@@ -756,7 +756,12 @@ enum Evaluation {
     Observe,
     Late,
     Trial,
-    RightProbe { preparing: bool, output: usize },
+    /// The left limit of sampler inputs at a SOC, from the accepted state.
+    Sample,
+    RightProbe {
+        preparing: bool,
+        output: usize,
+    },
 }
 
 fn midpoint(on: bool, duty: f64) -> f64 {
@@ -775,6 +780,35 @@ struct Sampler {
     index: usize,
     clock: LocalClock,
     boundary_input: Option<f64>,
+    /// The input is a signal evaluated at the SOC, not a sensor or a held output.
+    evaluated: bool,
+}
+
+/// A reusable copy for sampler input evaluation, with the time and the
+/// interval from the accepted state its values were evaluated for. Clones
+/// start without one.
+#[derive(Default)]
+struct Scratch<'a> {
+    control: Option<Box<Control<'a>>>,
+    time: Option<(f64, f64)>,
+}
+
+impl Clone for Scratch<'_> {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl Scratch<'_> {
+    /// The input evaluated at `time`, or `held` if it was not evaluated.
+    fn value(&self, time: f64, index: usize, held: f64) -> f64 {
+        let evaluated = self.time.is_some_and(|(at, _)| at == time);
+        debug_assert!(evaluated, "evaluated sampler input");
+        match &self.control {
+            Some(control) if evaluated => control.values[index],
+            _ => held,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -787,6 +821,8 @@ struct Block<'a> {
     deferred: bool,
     clock: Option<LocalClock>,
     observed: bool,
+    /// Evaluated for the left limit of a sampler input.
+    sample_input: bool,
 }
 
 #[derive(Clone)]
@@ -837,6 +873,8 @@ pub(super) struct Control<'a> {
     observation_sources: Vec<usize>,
     comparator_paths: BTreeMap<usize, Vec<usize>>,
     trial_inputs: Vec<bool>,
+    /// Sampler input values evaluated before the boundary.
+    scratch: Scratch<'a>,
     drives_power: Vec<bool>,
     observer_comparators: bool,
     nonlinear_search: Vec<usize>,
@@ -1052,6 +1090,7 @@ impl<'a> Control<'a> {
                         &part.sample_timing(id)?.expect("validated SOC"),
                     )?,
                     boundary_input: None,
+                    evaluated: false,
                 });
             }
             let name = primary_pins[owner];
@@ -1081,6 +1120,7 @@ impl<'a> Control<'a> {
                 deferred: false,
                 clock: None,
                 observed: part.record.output,
+                sample_input: false,
             });
         }
         for &(owner, name) in &extras {
@@ -1105,6 +1145,7 @@ impl<'a> Control<'a> {
                 deferred: part.kind == PHASE_SHIFT_PWM_KIND,
                 clock: None,
                 observed: part.record.output,
+                sample_input: false,
             });
         }
         let owner_of = |index| extra(index).map_or(index, |(owner, _)| owner);
@@ -1340,6 +1381,28 @@ impl<'a> Control<'a> {
                     .collect(),
             );
         }
+        // A SOC reads its signal input at the sample time. Held outputs keep
+        // their value until their own event, which follows the capture.
+        let mut sample_inputs = vec![false; blocks.len()];
+        for sampler in &mut samplers {
+            let driver = blocks[sampler.index].inputs[0];
+            let block = &blocks[driver];
+            sampler.evaluated = block.clock.is_none()
+                && !matches!(
+                    block.equation,
+                    Equation::Sensor(..)
+                        | Equation::Sampler
+                        | Equation::Comparator
+                        | Equation::Pwm
+                        | Equation::DutyPwm { .. }
+                        | Equation::DigitalPwm { .. }
+                        | Equation::ScheduledOutput
+                        | Equation::PhaseShiftPwm { .. }
+                        | Equation::Not { digital: true }
+                );
+            sample_inputs[driver] |= sampler.evaluated;
+        }
+        include_inputs(&mut sample_inputs, false);
         let mut ancestors = gate_inputs.clone();
         for &index in &comparators {
             ancestors[index] = true;
@@ -1465,6 +1528,9 @@ impl<'a> Control<'a> {
             .into_iter()
             .map(|members| members.into_iter().map(FeedbackBlock::new).collect())
             .collect();
+        for (block, &used) in blocks.iter_mut().zip(&sample_inputs) {
+            block.sample_input = used;
+        }
         Ok(Some(Self {
             blocks,
             order,
@@ -1486,6 +1552,7 @@ impl<'a> Control<'a> {
             observation_sources,
             comparator_paths,
             trial_inputs: ancestors,
+            scratch: Scratch::default(),
             nonlinear_search,
             initial_probe_scale: circuit
                 .simulation
@@ -1684,15 +1751,75 @@ impl<'a> Control<'a> {
         !self.blocks[index].deferred
     }
 
-    pub(super) fn preserve_pwm_inputs(&mut self, id: &str) {
+    /// Keep the boundary's sampler inputs for on/off-center SOCs created
+    /// when this PWM latches a new duty at `time`.
+    pub(super) fn preserve_pwm_inputs(
+        &mut self,
+        id: &str,
+        time: f64,
+        interval: f64,
+        mut sense: impl FnMut(&str, RecordQuantity) -> f64,
+    ) -> Result<(), Error> {
+        let centered = |sampler: &Sampler| matches!(&sampler.clock, LocalClock::PwmCenter { pwm, .. } if pwm == id);
+        if self.samplers.iter().any(|s| centered(s) && s.evaluated) {
+            self.sample_inputs(time, interval, &mut sense)?;
+        }
         for sampler in &mut self.samplers {
-            if matches!(&sampler.clock, LocalClock::PwmCenter { pwm, .. } if pwm == id) {
+            if centered(sampler) {
                 let driver = self.blocks[sampler.index].inputs[0];
                 if !matches!(self.blocks[driver].equation, Equation::Sensor(..)) {
-                    sampler.boundary_input = Some(self.values[driver]);
+                    sampler.boundary_input = Some(if sampler.evaluated {
+                        self.scratch.value(time, driver, self.values[driver])
+                    } else {
+                        self.values[driver]
+                    });
                 }
             }
         }
+        Ok(())
+    }
+
+    /// Move `other`'s sampler input scratch here, so a trial copy reuses it.
+    pub(super) fn take_scratch(&mut self, other: &mut Self) {
+        self.scratch = std::mem::take(&mut other.scratch);
+    }
+
+    /// Evaluate the signal inputs of samplers at `time` from the state
+    /// accepted `interval` earlier: time sources at their left value,
+    /// operators and controller states advanced to `time`, sensors from the
+    /// left electrical solution. Held outputs keep their values.
+    // One shared instance keeps this rare path out of the step loop.
+    #[inline(never)]
+    fn sample_inputs(
+        &mut self,
+        time: f64,
+        interval: f64,
+        sense: &mut dyn FnMut(&str, RecordQuantity) -> f64,
+    ) -> Result<(), Error> {
+        if self.scratch.time == Some((time, interval)) {
+            return Ok(());
+        }
+        self.scratch.time = None;
+        let mut scratch = self
+            .scratch
+            .control
+            .take()
+            .unwrap_or_else(|| Box::new(self.clone()));
+        scratch.reset_trial(self);
+        let evaluated = scratch.evaluate(
+            time,
+            interval,
+            Evaluation::Sample,
+            &[],
+            false,
+            &[],
+            None,
+            sense,
+        );
+        self.scratch.control = Some(scratch);
+        evaluated?;
+        self.scratch.time = Some((time, interval));
+        Ok(())
     }
 
     pub(super) fn latch_pwm(&mut self, id: &str, cycle: u64, frequency: f64, duty: f64) {
@@ -1710,12 +1837,22 @@ impl<'a> Control<'a> {
         }
     }
 
+    /// Capture the SOCs due at `time`, before the boundary evaluates the
+    /// controls accepted `interval` earlier.
     pub(super) fn capture(
         &mut self,
         time: f64,
+        interval: f64,
         include_unrecorded_changes: bool,
-        sense: impl FnMut(&str, RecordQuantity) -> f64,
+        mut sense: impl FnMut(&str, RecordQuantity) -> f64,
     ) -> Result<bool, Error> {
+        if self
+            .samplers
+            .iter()
+            .any(|s| s.evaluated && same_clock_time(s.clock.next(), time))
+        {
+            self.sample_inputs(time, interval, &mut sense)?;
+        }
         self.capture_due(time, include_unrecorded_changes, false, sense)
     }
 
@@ -1747,7 +1884,8 @@ impl<'a> Control<'a> {
         after_latch: bool,
         mut sense: impl FnMut(&str, RecordQuantity) -> f64,
     ) -> Result<bool, Error> {
-        // Capture simultaneously from the pre-event electrical and held signal values.
+        // Capture simultaneously from the pre-event electrical solution and
+        // the signals evaluated at that instant.
         for sampler in &mut self.samplers {
             // Discard the saved input after this boundary even if the SOC is later.
             let boundary_input = if after_latch {
@@ -1760,6 +1898,9 @@ impl<'a> Control<'a> {
                 let source = &self.blocks[driver];
                 let value = match source.equation {
                     Equation::Sensor(quantity, gain) => sense(source.id, quantity) * gain,
+                    _ if sampler.evaluated && boundary_input.is_none() => {
+                        self.scratch.value(time, driver, self.values[driver])
+                    }
                     _ => boundary_input.unwrap_or(self.values[driver]),
                 };
                 self.captures.push((sampler.index, value));
@@ -1948,8 +2089,9 @@ impl<'a> Control<'a> {
     ) -> Result<bool, Error> {
         let trial = matches!(
             evaluation,
-            Evaluation::Trial | Evaluation::RightProbe { .. }
+            Evaluation::Trial | Evaluation::Sample | Evaluation::RightProbe { .. }
         );
+        let sample = evaluation == Evaluation::Sample;
         // A change of slope can place another comparator's root within this
         // very clock instant even when its inputs are distinguishable here.
         let mut changed = false;
@@ -1961,7 +2103,12 @@ impl<'a> Control<'a> {
                 if evaluation == Evaluation::Late
                     || evaluation == Evaluation::Prepare && deferred
                     || evaluation == Evaluation::Finish && !deferred
-                    || trial && !self.trial_inputs[first]
+                    || trial
+                        && !(if sample {
+                            self.blocks[first].sample_input
+                        } else {
+                            self.trial_inputs[first]
+                        })
                     || matches!(
                         evaluation,
                         Evaluation::RightProbe {
@@ -1998,7 +2145,8 @@ impl<'a> Control<'a> {
                 // Comparator outputs are held during a trial. The earliest
                 // crossing is accepted first, then its right value propagates
                 // through the evaluation order at that boundary.
-                || trial && (!self.trial_inputs[index] || block.clock.is_some()
+                || trial && (!(if sample { block.sample_input } else { self.trial_inputs[index] })
+                    || block.clock.is_some()
                     || matches!(block.equation, Equation::Comparator))
                 || matches!(
                     evaluation,
@@ -2092,7 +2240,9 @@ impl<'a> Control<'a> {
                 | Equation::Ramp { .. }
                 | Equation::SineTheta { .. }
                 | Equation::Carrier { .. } => {
-                    if evaluation == Evaluation::Trial {
+                    if evaluation == Evaluation::Trial
+                        || evaluation == Evaluation::Sample && eval_time > 0.0
+                    {
                         block.equation.left_value(eval_time)
                     } else {
                         block.equation.source_value(eval_time)

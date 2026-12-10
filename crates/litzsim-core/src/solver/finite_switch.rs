@@ -754,12 +754,13 @@ fn observe_interval<'a>(
             push_row(wave, devices, probes, Some(control), next, &rows.x)?;
         }
         let mut trial = control.clone();
+        trial.take_scratch(control);
         for (clock, &physical) in clocks.iter().zip(physical) {
             if !physical && clock.sampled.is_some() && clock.cycle_starts_at(next) {
-                trial.preserve_pwm_inputs(clock.id);
+                trial.preserve_pwm_inputs(clock.id, next, next - control_time, &read)?;
             }
         }
-        let mut changed = trial.capture(next, false, &read)?;
+        trial.capture(next, next - control_time, false, &read)?;
         let mut probe = |c: &Control<'_>, output, at| {
             c.right_comparator_level(output, at, end, clocks, |t| {
                 probe_rows.solve(devices, Sample::step(t, time), method, Some(c))?;
@@ -772,29 +773,33 @@ fn observe_interval<'a>(
                 )
             })
         };
-        changed |= trial.observe(next, next - control_time, &edges, clocks, &mut probe, &read)?;
+        trial.observe(next, next - control_time, &edges, clocks, &mut probe, &read)?;
         let mut latched = false;
         for (clock, &physical) in clocks.iter_mut().zip(physical) {
             if physical || clock.sampled.is_none() {
                 continue;
             }
             let duty = trial.duty(clock.output);
-            let (switched, cycle) = clock.advance(next, duty);
-            changed |= switched;
+            let (_, cycle) = clock.advance(next, duty);
             if let Some(cycle) = cycle {
                 trial.latch_pwm(clock.id, cycle, clock.pulse.frequency, duty);
                 latched = true;
             }
         }
         if latched {
-            changed |= trial.capture_after_latch(next, false, &read)?;
+            trial.capture_after_latch(next, false, &read)?;
         }
-        // The row shows every block evaluated at the event. Only the event's
-        // own observer outputs carry forward.
-        if changed && record {
-            push_row(wave, devices, probes, Some(&trial), next, &rows.x)?;
-        }
+        // Only the event's own observer outputs carry forward, and the row
+        // shows those. Other controls stay at their accepted values, so a
+        // continuous signal does not step back at the next boundary.
+        control.take_scratch(&mut trial);
+        let held = record.then(|| control.recorded_values(next).collect::<Vec<_>>());
         control.retain_observation_event(&trial, cursor, next);
+        if let Some(held) = held
+            && control.recorded_values(next).ne(held)
+        {
+            push_row(wave, devices, probes, Some(control), next, &rows.x)?;
+        }
         if last {
             return Ok(());
         }
@@ -1004,9 +1009,9 @@ pub(super) fn simulate(
             };
             if time == 0. {
                 for &(id, _, _) in &pending {
-                    c.preserve_pwm_inputs(id);
+                    c.preserve_pwm_inputs(id, 0., 0., &read)?;
                 }
-                c.capture(0., false, &read)?;
+                c.capture(0., 0., false, &read)?;
                 c.finish_initial(&clocks, &mut probe, read)?;
                 for &(id, index, output) in &pending {
                     let duty = c.duty(output);
@@ -1018,10 +1023,10 @@ pub(super) fn simulate(
             } else {
                 for &(id, index, _) in &sampled {
                     if clocks[index].cycle_starts_at(time) {
-                        c.preserve_pwm_inputs(id);
+                        c.preserve_pwm_inputs(id, time, time - control_time, &read)?;
                     }
                 }
-                control_changed |= c.capture(time, time == stop, &read)?;
+                control_changed |= c.capture(time, time - control_time, time == stop, &read)?;
                 control_changed |= c.run_step(
                     &clocks,
                     time,
