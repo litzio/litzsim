@@ -3,7 +3,7 @@ use litzsim_core::{
     solver::{
         Audit, IntegrationMethod,
         IntegrationMethod::{BackwardEuler, Trapezoidal},
-        simulate_for_method,
+        simulate, simulate_for_method,
     },
     waves::Waveform,
 };
@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 const SERIES: &str = include_str!("cutsets/series-buck.litzsim");
 const PARALLEL: &str = include_str!("cutsets/parallel-buck.litzsim");
 const CLAMP: &str = include_str!("cutsets/antiparallel-rl.litzsim");
+const SWITCH_OFF_OHMS: f64 = 10e6;
+
 fn input(s: &str) -> Value {
     serde_json::from_str(s).unwrap()
 }
@@ -20,6 +22,13 @@ fn run(d: &Value, m: IntegrationMethod) -> (Waveform, Audit) {
     let (w, _, _, a) = simulate_for_method(&doc, m, true, |_| false).unwrap();
     (w, a.unwrap())
 }
+fn run_finite(d: &Value, m: IntegrationMethod) -> Waveform {
+    let mut d = d.clone();
+    d["simulation"]["integrationMethod"] = json!(m);
+    let doc = Document::from_bytes(&serde_json::to_vec(&d).unwrap()).unwrap();
+    simulate(&doc, || false).unwrap()
+}
+
 fn column(w: &Waveform, name: &str) -> usize {
     w.channels().iter().position(|c| c.name == name).unwrap()
 }
@@ -44,8 +53,7 @@ fn unresolved_mixed_frequency_cut_reports_its_diode() {
     }
 }
 
-#[test]
-fn independent_tones_preserve_the_parallel_buck_extinction() {
+fn independent_tone_buck() -> Value {
     let mut d = input(PARALLEL);
     // Two isolated sinusoidal loads exercise the production mixed-frequency
     // delegation without changing a single row of the buck's electrical block.
@@ -62,10 +70,15 @@ fn independent_tones_preserve_the_parallel_buck_extinction() {
             .unwrap()
             .push(json!(format!("R{id}.n")));
     }
-    let (plain, _) = run(&input(PARALLEL), Trapezoidal);
-    let (wave, audit) = run(&d, Trapezoidal);
-    assert!(audit.commutation.unresolved_intervals.is_empty());
-    assert_eq!(audit.commutation.natural_events, 1);
+    d
+}
+
+#[test]
+fn independent_tones_preserve_the_parallel_buck_extinction() {
+    let d = independent_tone_buck();
+    let plain = run_finite(&input(PARALLEL), Trapezoidal);
+    let wave = run_finite(&d, Trapezoidal);
+
     assert_eq!(wave.channels(), plain.channels());
     assert_eq!(wave.rows().len(), plain.rows().len());
     for (actual, expected) in wave.rows().zip(plain.rows()) {
@@ -74,6 +87,13 @@ fn independent_tones_preserve_the_parallel_buck_extinction() {
             close(a, b, 1e-12);
         }
     }
+}
+
+#[test]
+fn exact_independent_tones_extinction_audit() {
+    let (_, audit) = run(&independent_tone_buck(), Trapezoidal);
+    assert!(audit.commutation.unresolved_intervals.is_empty());
+    assert_eq!(audit.commutation.natural_events, 1);
 }
 
 #[test]
@@ -374,37 +394,63 @@ fn split_buck_and_boost_match_the_equivalent_winding() {
     }
 }
 
+fn parallel_circulation_buck(reverse: bool) -> Value {
+    let mut d = input(PARALLEL);
+    d["parts"]["L1"]["parameters"]["initialCurrent_A"] = json!(1.);
+    d["parts"]["L2"]["parameters"]["initialCurrent_A"] = json!(if reverse { 1. } else { -1. });
+    if reverse {
+        for (net, pin) in [("sw", "n"), ("output", "p")] {
+            let pins = d["nets"][net].as_array_mut().unwrap();
+            let p = pins
+                .iter_mut()
+                .find(|p| p.as_str().unwrap().starts_with("L2."))
+                .unwrap();
+            *p = json!(format!("L2.{pin}"));
+        }
+    }
+    d
+}
+
 #[test]
 fn parallel_circulation_survives_extinction_and_pin_reversal() {
     for m in [BackwardEuler, Trapezoidal] {
         for reverse in [false, true] {
-            let mut d = input(PARALLEL);
-            d["parts"]["L1"]["parameters"]["initialCurrent_A"] = json!(1.);
-            d["parts"]["L2"]["parameters"]["initialCurrent_A"] =
-                json!(if reverse { 1. } else { -1. });
-            if reverse {
-                for (net, pin) in [("sw", "n"), ("output", "p")] {
-                    let pins = d["nets"][net].as_array_mut().unwrap();
-                    let p = pins
-                        .iter_mut()
-                        .find(|p| p.as_str().unwrap().starts_with("L2."))
-                        .unwrap();
-                    *p = json!(format!("L2.{pin}"));
-                }
-            }
-            let (w, a) = run(&d, m);
-            assert_eq!(a.commutation.natural_events, 1);
-            assert!(a.commutation.unresolved_intervals.is_empty());
+            let d = parallel_circulation_buck(reverse);
+            let w = run_finite(&d, m);
+
+            // The high-side channel, its body diode and the freewheel diode
+            // can each leak across at most the 48 V bus.
+            let leakage = 3. * 48. / SWITCH_OFF_OHMS;
+            let current_limit = 2. * leakage;
+            // The preserved flux difference fixes the circulating energy.
+            // Leakage adds 1/2 L_eq I^2 to the total winding energy.
+            let energy_limit = 2. * 0.5 * (22e-6 * 47. / 69.) * leakage.powi(2) + 1e-17;
+            let mut max_current = 0.0_f64;
+            let mut max_energy = 0.0_f64;
             for r in w.rows() {
                 let i = r[column(&w, "L1_A")];
                 let j = r[column(&w, "L2_A")] * if reverse { -1. } else { 1. };
                 close(22e-6 * i - 47e-6 * j, 69e-6, 1e-17);
                 if r[0] > 6e-6 {
-                    close(i, 1., 1e-13);
-                    close(j, -1., 1e-13);
-                    close(0.5 * (22e-6 * i * i + 47e-6 * j * j), 34.5e-6, 1e-17);
+                    max_current = max_current.max((i - 1.).abs()).max((j + 1.).abs());
+                    max_energy =
+                        max_energy.max((0.5 * (22e-6 * i * i + 47e-6 * j * j) - 34.5e-6).abs());
                 }
             }
+            eprintln!("{m:?} reverse={reverse}: error {max_current:e} A, {max_energy:e} J");
+            close(max_current, 0., current_limit);
+            close(max_energy, 0., energy_limit);
+        }
+    }
+}
+
+#[test]
+fn exact_parallel_circulation_extinction_audit() {
+    for m in [BackwardEuler, Trapezoidal] {
+        for reverse in [false, true] {
+            let (_, audit) = run(&parallel_circulation_buck(reverse), m);
+            assert_eq!(audit.commutation.natural_events, 1);
+            assert!(audit.commutation.unresolved_intervals.is_empty());
         }
     }
 }
@@ -572,55 +618,86 @@ fn incompatible_series_start_and_commanded_opening_report_held_current() {
     }
 }
 
+fn clamp_with_negative_initial_current() -> Value {
+    let mut d = input(CLAMP);
+    d["parts"]["L"]["parameters"]["initialCurrent_A"] = json!(-0.001);
+    d["simulation"]["stopTime_s"] = json!(1e-6);
+    d
+}
+
 #[test]
 fn real_crossing_in_first_positive_interval_is_counted() {
     for m in [BackwardEuler, Trapezoidal] {
-        let mut d = input(CLAMP);
-        d["parts"]["L"]["parameters"]["initialCurrent_A"] = json!(-0.001);
-        d["simulation"]["stopTime_s"] = json!(1e-6);
-        let (w, a) = run(&d, m);
-        assert_eq!(a.commutation.natural_events, 1);
-        assert!(a.commutation.unresolved_intervals.is_empty());
+        let (_, audit) = run(&clamp_with_negative_initial_current(), m);
+        assert_eq!(audit.commutation.natural_events, 1);
+        assert!(audit.commutation.unresolved_intervals.is_empty());
+    }
+}
+
+#[test]
+fn real_crossing_in_first_positive_interval_changes_diode() {
+    for m in [BackwardEuler, Trapezoidal] {
+        let d = clamp_with_negative_initial_current();
+        let w = run_finite(&d, m);
+
         let (pos, neg) = (column(&w, "D1_A"), column(&w, "D2_A"));
         close(w.rows().next().unwrap()[neg], 0.001, 1e-14);
         assert!(w.rows().last().unwrap()[pos] > 0.);
     }
 }
 
+fn idle_circulation_buck() -> Value {
+    let mut d = input(PARALLEL);
+    d["parts"]["L1"]["parameters"]["initialCurrent_A"] = json!(1.);
+    d["parts"]["L2"]["parameters"]["initialCurrent_A"] = json!(-1.);
+    d["parts"].as_object_mut().unwrap().remove("PWM");
+    d["parts"]["Q1"] =
+        json!({"type":"timedSwitch","parameters":{"initiallyClosed":0,"switchTime_s":1e-3}});
+    d["nets"].as_object_mut().unwrap().remove("gate");
+    d["nets"]["input"] = json!(["V1.p", "Q1.p"]);
+    d["nets"]["sw"] = json!(["Q1.n", "D1.k", "L1.p", "L2.p"]);
+    d
+}
+
 #[test]
-fn idle_circulation_is_independent_of_recording_and_audit() {
+fn idle_circulation_is_independent_of_recording() {
     for m in [BackwardEuler, Trapezoidal] {
-        let mut d = input(PARALLEL);
-        d["parts"]["L1"]["parameters"]["initialCurrent_A"] = json!(1.);
-        d["parts"]["L2"]["parameters"]["initialCurrent_A"] = json!(-1.);
-        d["parts"].as_object_mut().unwrap().remove("PWM");
-        d["parts"]["Q1"] =
-            json!({"type":"timedSwitch","parameters":{"initiallyClosed":0,"switchTime_s":1e-3}});
-        d["nets"].as_object_mut().unwrap().remove("gate");
-        d["nets"]["input"] = json!(["V1.p", "Q1.p"]);
-        d["nets"]["sw"] = json!(["Q1.n", "D1.k", "L1.p", "L2.p"]);
-        let (w, a) = run(&d, m);
-        assert_eq!(a.commutation.natural_events, 0);
+        let mut d = idle_circulation_buck();
+        let w = run_finite(&d, m);
+
         let j = column(&w, "L1_A");
         let k = column(&w, "L2_A");
+        // The open timed switch and freewheel diode are the two leakage paths.
+        let limit = 2. * 2. * 48. / SWITCH_OFF_OHMS;
+        let mut max_current = 0.0_f64;
         for r in w.rows() {
-            close(r[j], 1., 1e-14);
-            close(r[k], -1., 1e-14);
+            max_current = max_current.max((r[j] - 1.).abs()).max((r[k] + 1.).abs());
         }
-        let doc = Document::from_bytes(&serde_json::to_vec(&d).unwrap()).unwrap();
-        let (plain, _, _, _) = simulate_for_method(&doc, m, false, |_| false).unwrap();
-        assert_eq!(w.rows().len(), plain.rows().len());
-        for (a, b) in w.rows().zip(plain.rows()) {
-            assert!(a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits()));
-        }
+        eprintln!("{m:?} idle maximum current error {max_current:e} A");
+        close(max_current, 0., limit);
         d["simulation"]["outputStep_s"] = json!(1e-6);
         d["parts"]["L1"]["record"]["voltage"] = json!(false);
-        let (sparse, _) = run(&d, m);
+        let sparse = run_finite(&d, m);
         for r in sparse.rows() {
             let dense = at(&w, r[0]);
             for (i, col) in sparse.channels().iter().enumerate() {
                 assert_eq!(r[i].to_bits(), dense[column(&w, &col.name)].to_bits());
             }
+        }
+    }
+}
+
+#[test]
+fn exact_idle_circulation_is_independent_of_audit() {
+    for m in [BackwardEuler, Trapezoidal] {
+        let d = idle_circulation_buck();
+        let (w, a) = run(&d, m);
+        assert_eq!(a.commutation.natural_events, 0);
+        let doc = Document::from_bytes(&serde_json::to_vec(&d).unwrap()).unwrap();
+        let (plain, _, _, _) = simulate_for_method(&doc, m, false, |_| false).unwrap();
+        assert_eq!(w.rows().len(), plain.rows().len());
+        for (a, b) in w.rows().zip(plain.rows()) {
+            assert!(a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits()));
         }
     }
 }
@@ -774,8 +851,7 @@ fn boost_waveform_metrics_converge_to_continuous_segments() {
     }
 }
 
-#[test]
-fn instrumented_parallel_winding_keeps_circulating_flux_through_renaming() {
+fn instrumented_parallel_winding_cases() -> [(Value, [&'static str; 3]); 2] {
     let mut d = input(PARALLEL);
     d["parts"]["M"] = json!({"type":"ammeter","parameters":{}});
     d["nets"]["sw"] = json!(["Q1.s", "D1.k", "L1.p", "M.p"]);
@@ -786,21 +862,44 @@ fn instrumented_parallel_winding_keeps_circulating_flux_through_renaming() {
             .replace("L2", "AA")
             .replace("D1", "YD"),
     );
+    [
+        (d, ["L1_A", "L2_A", "D1_V"]),
+        (renamed, ["ZZ_A", "AA_A", "YD_V"]),
+    ]
+}
+
+#[test]
+fn instrumented_parallel_winding_keeps_circulating_flux_through_renaming() {
+    let cases = instrumented_parallel_winding_cases();
     for m in [BackwardEuler, Trapezoidal] {
-        for (doc, names) in [
-            (&d, ["L1_A", "L2_A", "D1_V"]),
-            (&renamed, ["ZZ_A", "AA_A", "YD_V"]),
-        ] {
-            let (w, a) = run(doc, m);
-            assert_eq!(a.commutation.natural_events, 1);
-            assert!(a.commutation.unresolved_intervals.is_empty());
+        for (doc, names) in &cases {
+            let w = run_finite(doc, m);
+
             let [i, j, v] = names.map(|n| column(&w, n));
+            // In idle, the winding voltage is L_eq dI_leak/dt. The
+            // off paths see the output slope bounded by Vmax / (Rload C).
+            let limit = 2. * (22e-6 * 47. / 69.) * (3. / SWITCH_OFF_OHMS) * 48. / (120. * 1e-5);
+            let mut margin: f64 = 0.;
             for r in w.rows() {
                 close(22e-6 * r[i], 47e-6 * r[j], 1e-16);
                 if r[0] > 5.8e-6 {
-                    close(-r[v], r[column(&w, "C1_V")], 1e-9);
+                    margin = margin.max((r[v] + r[column(&w, "C1_V")]).abs());
                 }
             }
+            eprintln!("{m:?} {names:?}: idle voltage margin {margin:e} V");
+            close(margin, 0., limit);
+        }
+    }
+}
+
+#[test]
+fn exact_instrumented_parallel_winding_extinction_audit() {
+    let cases = instrumented_parallel_winding_cases();
+    for m in [BackwardEuler, Trapezoidal] {
+        for (doc, _) in &cases {
+            let (_, audit) = run(doc, m);
+            assert_eq!(audit.commutation.natural_events, 1);
+            assert!(audit.commutation.unresolved_intervals.is_empty());
         }
     }
 }
