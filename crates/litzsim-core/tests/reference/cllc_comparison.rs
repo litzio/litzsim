@@ -4,7 +4,7 @@ use crate::reference::cllc::*;
 use crate::stage5::{Fixture, run};
 use litzsim_core::{
     circuit::Document,
-    solver::{IntegrationMethod, simulate_with_warnings},
+    solver::{IntegrationMethod, simulate_exact, simulate_with_warnings},
 };
 use serde_json::{Value, json};
 
@@ -101,6 +101,39 @@ fn floating_receiver_first_diagonal() {
 // Floating(1.) and MissedZvs builders for the exact kernel.
 const FLOATING_RECEIVER: &[u8] = include_bytes!("receiver_fixtures/floating-receiver.litzsim");
 const MISSED_ZVS: &[u8] = include_bytes!("receiver_fixtures/missed-zvs.litzsim");
+
+#[test]
+fn exact_receiver_fixtures_match_stage5_builders() {
+    // The fixture files keep the builders' simulation sections, so the exact
+    // kernel must give the same waveform bit for bit.
+    for (fixture, bytes, sign) in [
+        (Fixture::Floating(1.), FLOATING_RECEIVER, 1.),
+        (Fixture::Floating(-1.), FLOATING_RECEIVER, -1.),
+        (Fixture::MissedZvs, MISSED_ZVS, 1.),
+    ] {
+        let mut input: Value = serde_json::from_slice(bytes).unwrap();
+        if sign < 0. {
+            input["parts"]["Drive"]["parameters"]["amplitude_V"] = json!(-1000.);
+        }
+        let h = input["simulation"]["timeStep_s"].as_f64().unwrap();
+        let stop = input["simulation"]["stopTime_s"].as_f64().unwrap();
+        let doc = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
+        let (file, warnings, _, _) = simulate_exact(&doc, false, |_| false).unwrap();
+        assert!(warnings.is_empty(), "{fixture:?}: {warnings:?}");
+        let built = run(fixture, h, stop).unwrap();
+        let names = |w: &litzsim_core::waves::Waveform| {
+            w.channels()
+                .iter()
+                .map(|c| c.name.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&file), names(&built), "{fixture:?}");
+        assert!(
+            file.rows().eq(built.rows()),
+            "{fixture:?}: fixture file and builder differ"
+        );
+    }
+}
 
 fn observe_receiver<const N: usize>(
     mut input: Value,
