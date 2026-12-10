@@ -1,9 +1,7 @@
 //! Fixed linear constitutive laws. Each emitted branch owns its oriented port
 //! and, for storage, the variable whose derivative is driven by the conjugate
 //! port quantity. Both matrix backends evaluate the original binary64 inputs.
-use super::{Device, Kind, Node, Sample, System, sine_pair, sine_voltage};
-use num_rational::BigRational as Q;
-use num_traits::{One, Zero};
+use super::{Device, Kind, Node, Sample, sine_voltage};
 use std::ops::{Add, Div, Mul, Neg};
 
 #[derive(Clone, Copy)]
@@ -34,14 +32,6 @@ impl Storage {
             state: initial,
             slope: None,
         }
-    }
-
-    pub(super) fn exact_history(self, sample: Sample, initial: Q) -> Q {
-        self.history(sample, initial)
-    }
-
-    pub(super) fn history<S: Scalar>(self, sample: Sample, initial: S) -> S {
-        self.companion(sample).row(initial, 0.).2
     }
 
     fn companion(self, sample: Sample) -> Companion {
@@ -107,23 +97,6 @@ impl Companion {
                 (true, minus_z.clone(), minus_z * initial)
             }
             Self::Capacitive { h, c } => (true, -(raw(series) + raw(h) / raw(c)), initial),
-        }
-    }
-
-    fn voltage_increment(self, current: f64) -> Option<f64> {
-        match self {
-            Self::TrapC { c, h, slope } => Some((h * 0.5) * (slope + current / c)),
-            Self::Capacitive { h, c } if h > 0.0 => Some((h / c) * current),
-            _ => None,
-        }
-    }
-
-    fn endpoint(self, initial: f64, current: f64) -> f64 {
-        match self {
-            Self::TrapL { .. } | Self::Inductive { .. } => current,
-            _ => self
-                .voltage_increment(current)
-                .map_or(initial, |delta| initial + delta),
         }
     }
 
@@ -206,89 +179,6 @@ impl Device<'_> {
             .filter(|s| s.variable == Variable::Voltage && self.series_resistance == 0.0)
     }
 
-    pub(super) fn certifies_storage_trial(&self, sample: Sample, x: &[f64]) -> bool {
-        let storage = self.storage().expect("trial storage coordinate");
-        let (_, coefficient, history) = storage
-            .companion(sample)
-            .row(storage.state, self.series_resistance);
-        super::audit::certifies_row(
-            history,
-            [
-                (1.0, super::node(x, self.p)),
-                (-1.0, super::node(x, self.n)),
-                (coefficient, x[self.branch()]),
-            ]
-            .into_iter(),
-        )
-    }
-
-    pub(super) fn needs_exact_endpoint(&self, sample: Sample, x: &[f64]) -> bool {
-        let Some(storage) = self.storage().filter(|s| {
-            s.variable == Variable::Voltage && (s.slope.is_some() || self.series_resistance == 0.)
-        }) else {
-            return false;
-        };
-        let Some(delta) = storage
-            .companion(sample)
-            .voltage_increment(x[self.branch()])
-        else {
-            return false;
-        };
-        let mut scale = storage.state.abs().max(delta.abs());
-        if let Some(slope) = storage.slope {
-            scale = scale
-                .max((0.5 * sample.h * slope).abs())
-                .max((0.5 * sample.h * x[self.branch()] / storage.scale).abs());
-        }
-        let roundoff = f64::EPSILON * scale;
-        !super::within_relative_tie(roundoff, (storage.state + delta).abs())
-    }
-
-    pub(super) fn exact_endpoint(
-        &self,
-        solution: &[Q],
-        time: f64,
-    ) -> Result<Option<f64>, super::Error> {
-        if !self.has_exact_voltage_endpoint() {
-            return Ok(None);
-        }
-        let at = |node: Node| node.map_or_else(Q::zero, |j| solution[j].clone());
-        let mut voltage = at(self.p) - at(self.n);
-        if self.series_resistance != 0.0 {
-            voltage -= Q::raw(self.series_resistance) * &solution[self.branch()];
-        }
-        num_traits::ToPrimitive::to_f64(&voltage)
-            .filter(|v| v.is_finite())
-            .map(Some)
-            .ok_or_else(|| {
-                super::Error::invalid(self.id, format!("Non-finite capacitor voltage at {time} s"))
-            })
-    }
-
-    pub(super) fn has_exact_voltage_endpoint(&self) -> bool {
-        self.storage().is_some_and(|s| {
-            s.variable == Variable::Voltage && (s.slope.is_some() || self.series_resistance == 0.)
-        })
-    }
-
-    pub(super) fn step_impedance(&self, sample: Sample) -> Impedance {
-        let mut result = Impedance::Open;
-        self.relations(|relation| {
-            result = match relation {
-                Relation::Conductance(_, r) if r.is_infinite() => Impedance::Open,
-                Relation::Conductance(..) => Impedance::Positive,
-                Relation::Transformer { .. } => Impedance::Ideal,
-                Relation::Branch(b) => match b.law {
-                    Law::Open => Impedance::Open,
-                    Law::Storage(s) => s.companion(sample).impedance(b.series),
-                    Law::Dc(_) | Law::Sine(..) if b.series > 0.0 => Impedance::Positive,
-                    _ => Impedance::Ideal,
-                },
-            }
-        });
-        result
-    }
-
     fn relations(&self, mut emit: impl FnMut(Relation)) {
         let port = Port {
             p: self.p,
@@ -330,60 +220,6 @@ pub(super) enum Impedance {
     Open,
     Positive,
     Ideal,
-    Tied,
-}
-
-impl System {
-    // Exact endpoints are emitted in device order by the selected candidate.
-    // Trial solves may replace that scratch space, but never write a history.
-    pub(super) fn accept_storage(
-        &mut self,
-        devices: &mut [Device<'_>],
-        sample: Sample,
-    ) -> Result<(), super::Error> {
-        if sample.h > 0.0 {
-            if let Some(x) = self.winding_solution.take() {
-                super::cutsets::accept(devices, &mut self.rhs, x)?;
-            } else {
-                self.singletons.settle(devices, &mut self.rhs);
-            }
-        }
-        let reduction = self.voltage_modes.get(devices, self.rhs.len(), sample);
-        let mut exact = self.exact_endpoints.drain(..).peekable();
-        for (index, device) in devices.iter_mut().enumerate() {
-            let voltage = device.voltage(&self.rhs);
-            let Kind::Storage(storage) = &mut device.kind else {
-                continue;
-            };
-            storage.state = if let Some((_, state)) = exact.next_if(|(i, _)| *i == index) {
-                state
-            } else if reduction.as_ref().is_some_and(|r| r.contains(index)) {
-                voltage
-            } else {
-                storage
-                    .companion(sample)
-                    .endpoint(storage.state, self.rhs[device.branch.unwrap()])
-            };
-            if sample.h > 0.0 && storage.slope.is_some() {
-                storage.slope = Some(
-                    match storage.variable {
-                        Variable::Current => voltage,
-                        Variable::Voltage => self.rhs[device.branch.unwrap()],
-                    } / storage.scale,
-                );
-                if !storage.state.is_finite() || !storage.slope.is_some_and(f64::is_finite) {
-                    return Err(super::Error::new(
-                        "insufficientPrecision",
-                        format!(
-                            "Non-finite storage history at {} s: {}",
-                            sample.time, device.id
-                        ),
-                    ));
-                }
-            }
-        }
-        Ok(())
-    }
 }
 
 pub(super) trait Scalar:
@@ -396,12 +232,6 @@ impl Scalar for f64 {
         v
     }
 }
-impl Scalar for Q {
-    fn raw(v: f64) -> Self {
-        Q::from_float(v).expect("finite circuit coefficient")
-    }
-}
-
 pub(super) trait Matrix {
     type Value: Scalar;
     fn state_supplies_rhs(&self, _branch: usize) -> bool {
@@ -409,40 +239,6 @@ pub(super) trait Matrix {
     }
     fn add(&mut self, i: Node, j: Node, v: Self::Value);
     fn rhs(&mut self, branch: usize, value: Self::Value);
-}
-
-impl Matrix for System {
-    type Value = f64;
-    fn add(&mut self, i: Node, j: Node, v: f64) {
-        System::add(self, i, j, v);
-    }
-    fn rhs(&mut self, branch: usize, value: f64) {
-        self.rhs[branch] = value;
-    }
-}
-
-struct ExactMatrix<'a> {
-    rows: &'a mut [Vec<Q>],
-    states: &'a [Option<usize>],
-}
-impl Matrix for ExactMatrix<'_> {
-    type Value = Q;
-    fn state_supplies_rhs(&self, branch: usize) -> bool {
-        self.states.get(branch).copied().flatten().is_some()
-    }
-    fn add(&mut self, i: Node, j: Node, v: Q) {
-        if let (Some(i), Some(j)) = (i, j) {
-            self.rows[i][j] += v;
-        }
-    }
-    fn rhs(&mut self, branch: usize, value: Q) {
-        let n = self.rows.len();
-        if let Some(k) = self.states.get(branch).copied().flatten() {
-            self.rows[branch][n + k] = -Q::one();
-        } else {
-            self.rows[branch][n] = -value;
-        }
-    }
 }
 
 pub(super) fn assemble<M: Matrix>(matrix: &mut M, device: &Device<'_>, sample: Sample) {
@@ -496,55 +292,6 @@ pub(super) fn assemble<M: Matrix>(matrix: &mut M, device: &Device<'_>, sample: S
 }
 
 impl Branch {
-    /// Append this row's storage or source coordinates and their linear right
-    /// derivatives on [x,z]. The first coordinate supplies the branch RHS.
-    fn initial_states(
-        self,
-        time: f64,
-        n: usize,
-        event: Option<(&super::commutation::Root, &Device<'_>)>,
-        initial: &mut Vec<Q>,
-        terms: &mut Vec<(usize, Node, Q)>,
-    ) -> Option<usize> {
-        let k = initial.len();
-        match self.law {
-            Law::Storage(Storage {
-                variable,
-                scale,
-                state: value,
-                ..
-            }) => {
-                initial.push(
-                    event
-                        .and_then(|(e, d)| e.storage(d))
-                        .unwrap_or_else(|| Q::raw(value)),
-                );
-                let gain = Q::raw(scale).recip();
-                match variable {
-                    Variable::Current => {
-                        terms.push((k, self.port.p, gain.clone()));
-                        terms.push((k, self.port.n, -gain));
-                    }
-                    Variable::Voltage => terms.push((k, Some(self.index), gain)),
-                }
-            }
-            Law::Sine(a, frequency, b) => {
-                let (value, quadrature) = if let Some((e, d)) = event {
-                    e.source(d).expect("event contains each sine source")
-                } else {
-                    let (v, c) = sine_pair(a, frequency, b, time);
-                    (Q::raw(v), Q::raw(c))
-                };
-                initial.extend([value, quadrature]);
-                let omega = Q::raw(std::f64::consts::TAU * frequency);
-                terms.push((k, Some(n + k + 1), omega.clone()));
-                terms.push((k + 1, Some(n + k), -omega));
-            }
-            _ => return None,
-        }
-        Some(k)
-    }
-
     fn constitutive_row<S: Scalar>(self, sample: Sample, state_supplies_rhs: bool) -> (bool, S, S) {
         let raw = S::raw;
         match self.law {
@@ -563,83 +310,6 @@ impl Branch {
             Law::Storage(storage) => storage
                 .companion(sample)
                 .row(raw(storage.state), self.series),
-        }
-    }
-}
-
-pub(super) fn assemble_float(system: &mut System, device: &Device<'_>, sample: Sample) {
-    assemble(system, device, sample);
-}
-pub(super) fn assemble_exact(
-    rows: &mut [Vec<Q>],
-    devices: &[Device<'_>],
-    sample: Sample,
-    model: Option<&Dynamics>,
-) {
-    let mut matrix = ExactMatrix {
-        rows,
-        states: model.map_or(&[], |m| m.states.as_slice()),
-    };
-    for device in devices {
-        assemble(&mut matrix, device, sample);
-        if sample.h > 0.0
-            && let Some(history) = &device.winding_history
-        {
-            let n = matrix.rows.len();
-            matrix.rows[device.branch()][n] = -history.rhs(device, sample, &history.current);
-        }
-    }
-}
-
-pub(super) struct Dynamics {
-    pub(super) initial: Vec<Q>,
-    pub(super) derivative: Vec<Vec<Q>>,
-    states: Vec<Option<usize>>,
-}
-
-impl Dynamics {
-    pub(super) fn at(
-        devices: &[Device<'_>],
-        n: usize,
-        sample: Sample,
-        event: Option<&super::commutation::Root>,
-    ) -> Self {
-        let mut initial = vec![Q::one()];
-        let mut states = vec![None; n];
-        // Sparse derivative terms are collected until the final state dimension is known.
-        let mut terms = Vec::new();
-        if sample.h == 0.0 {
-            for device in devices {
-                device.relations(|relation| {
-                    let Relation::Branch(branch) = relation else {
-                        return;
-                    };
-                    let state = branch.initial_states(
-                        sample.time,
-                        n,
-                        event.map(|root| (root, device)),
-                        &mut initial,
-                        &mut terms,
-                    );
-                    if event.is_none()
-                        && let (Some(k), Some(h)) = (state, &device.winding_history)
-                    {
-                        initial[k] = h.current.clone();
-                    }
-                    states[branch.index] = state;
-                });
-            }
-        }
-        let mut derivative = vec![vec![Q::zero(); n + initial.len()]; initial.len()];
-        for (row, column, value) in terms {
-            if let Some(column) = column {
-                derivative[row][column] += value;
-            }
-        }
-        Self {
-            initial,
-            derivative,
-            states,
         }
     }
 }
@@ -666,9 +336,5 @@ mod tests {
         assert!(voltage);
         assert_eq!(coefficient.to_bits(), (-1.0_f64 / 3.0).to_bits());
         assert_eq!(rhs.to_bits(), (-0.0_f64).to_bits());
-        let (voltage, coefficient, rhs) = branch.constitutive_row::<Q>(sample, false);
-        assert!(voltage);
-        assert_eq!(coefficient, Q::new((-1).into(), 3.into()));
-        assert!(rhs.is_zero());
     }
 }

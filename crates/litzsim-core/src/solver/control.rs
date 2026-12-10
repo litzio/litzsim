@@ -1499,10 +1499,6 @@ impl<'a> Control<'a> {
         }))
     }
 
-    pub(super) fn drives_power(&self, index: usize) -> bool {
-        self.drives_power[index]
-    }
-
     pub(super) fn has_observation_events(&self) -> bool {
         self.observer_comparators
             || !self.observation_sources.is_empty()
@@ -1514,10 +1510,6 @@ impl<'a> Control<'a> {
                             Equation::Sampler | Equation::DutyPwm { .. } | Equation::Pwm
                         ))
             })
-    }
-
-    pub(super) fn has_monitor(&self) -> bool {
-        self.observer_comparators
     }
 
     pub(super) fn next_event(&self, time: f64, physical: bool) -> f64 {
@@ -1853,45 +1845,6 @@ impl<'a> Control<'a> {
             probe,
             sense,
         )
-    }
-
-    pub(super) fn observe(
-        &mut self,
-        time: f64,
-        h: f64,
-        crossings: &[super::ComparatorEdge],
-        clocks: &[super::Clock<'_>],
-        probe: &mut RightProbe<'a, '_>,
-        sense: impl FnMut(&str, RecordQuantity) -> f64,
-    ) -> Result<bool, Error> {
-        self.evaluate(
-            time,
-            h,
-            Evaluation::Observe,
-            clocks,
-            false,
-            crossings,
-            Some(probe),
-            sense,
-        )
-    }
-
-    // Persist observation records and discrete observer clocks. Continuous
-    // integrator histories and every power-path block stay at the accepted point.
-    pub(super) fn retain_observations(&mut self, trial: &Self) {
-        for (i, block) in self.blocks.iter_mut().enumerate() {
-            if !self.drives_power[i] {
-                self.values[i] = trial.values[i];
-                if block.clock.is_some() || matches!(block.equation, Equation::DutyPwm { .. }) {
-                    block.clone_from(&trial.blocks[i]);
-                }
-            }
-        }
-        for (sampler, updated) in self.samplers.iter_mut().zip(&trial.samplers) {
-            if !self.drives_power[sampler.index] {
-                sampler.clone_from(updated);
-            }
-        }
     }
 
     fn evaluate(
@@ -2248,11 +2201,6 @@ impl<'a> Control<'a> {
 
     pub(super) fn nonlinear_search(&self, output: usize) -> bool {
         self.nonlinear_search.binary_search(&output).is_ok()
-    }
-
-    pub(super) fn raw_difference(&self, output: usize) -> f64 {
-        let inputs = &self.blocks[output].inputs;
-        self.values[inputs[0]] - self.values[inputs[1]]
     }
 
     pub(super) fn difference(&self, output: usize) -> f64 {

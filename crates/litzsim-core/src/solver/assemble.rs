@@ -157,7 +157,6 @@ pub(super) fn assemble<'a>(
             ..Default::default()
         };
         devices.push(Device {
-            winding_history: None,
             id,
             kind,
             p: pin_node(id.as_str(), p),
@@ -203,7 +202,6 @@ pub(super) fn assemble<'a>(
             p,
             n,
             branch: Some(branch),
-            winding_history: None,
             record: Record::default(),
             series_resistance: 0.0,
             driven: false,
