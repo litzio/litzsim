@@ -1,7 +1,10 @@
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+
+#[path = "../../../tests/support/save_test.rs"]
+mod save_test;
 
 struct TestDirectory(PathBuf);
 
@@ -14,7 +17,11 @@ impl TestDirectory {
                 std::process::id()
             ));
             match std::fs::create_dir(&path) {
-                Ok(()) => return Self(path),
+                Ok(()) => {
+                    let directory = Self(path.join("work"));
+                    std::fs::create_dir(&directory.0).expect("create test working directory");
+                    return directory;
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(e) => panic!("create test directory: {e}"),
             }
@@ -22,8 +29,22 @@ impl TestDirectory {
         unreachable!()
     }
 
+    fn temporary_root(&self) -> &Path {
+        self.0.parent().expect("test temporary directory")
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_litzsim"));
+        command
+            .env("TMP", self.temporary_root())
+            .env("TEMP", self.temporary_root())
+            .env("TMPDIR", self.temporary_root());
+        command
+    }
+
     fn run(&self, args: &[&str], ok: bool) -> Value {
-        let output = Command::new(env!("CARGO_BIN_EXE_litzsim"))
+        let output = self
+            .command()
             .args(args)
             .current_dir(&self.0)
             .output()
@@ -37,7 +58,7 @@ impl TestDirectory {
 
 impl Drop for TestDirectory {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        let _ = std::fs::remove_dir_all(self.temporary_root());
     }
 }
 
@@ -552,7 +573,8 @@ fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
             "WAVE_FILE|RUN_DIR",
         ),
     ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_litzsim"))
+        let output = folder
+            .command()
             .args(args)
             .current_dir(&folder.0)
             .output()
@@ -1092,6 +1114,9 @@ fn replacing_unedited_examples_preserves_raw_bytes() {
     use litzsim_core::circuit::{SaveMode, open, save};
     use std::fs;
 
+    if !save_test::run_in_isolated_process() {
+        return;
+    }
     let folder = TestDirectory::new("unchanged-save");
     let path = folder.0.join("circuit.litzsim");
     for bytes in [
@@ -1159,7 +1184,8 @@ fn same_path_cli_saves_omit_explicit_show_name_default() {
         true,
     );
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_litzsim"))
+    let mut child = folder
+        .command()
         .arg("serve")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1496,7 +1522,9 @@ fn control_connections_are_checked_on_load_and_edit_and_undo_restores_bytes() {
 
 #[test]
 fn serves_json_lines_until_stdin_closes() {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_litzsim"))
+    let directory = TestDirectory::new("serve");
+    let mut child = directory
+        .command()
         .arg("serve")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1587,7 +1615,6 @@ fn serves_json_lines_until_stdin_closes() {
     assert_eq!(rejected["error"]["targetId"], "previous");
     assert_eq!(rejected["error"]["actual"], inspection["revision"]);
 
-    let directory = TestDirectory::new("serve");
     let file = directory.0.join("circuit.litzsim");
     let saved = request(
         json!({ "op": "save", "file": file, "document": edited["document"] }),
@@ -1677,6 +1704,9 @@ fn replacing_a_readonly_circuit_reports_the_destination() {
     use litzsim_core::circuit::{Document, SaveMode, save};
     use std::fs;
 
+    if !save_test::run_in_isolated_process() {
+        return;
+    }
     let directory = TestDirectory::new("readonly-save");
     let path = directory.0.join("circuit.litzsim");
     let original = include_bytes!("../../../examples/rc.litzsim");
@@ -2291,7 +2321,8 @@ fn simultaneous_starts_admit_only_one_in_the_same_directory() {
     write_long_rc(&folder);
     let children: Vec<_> = (0..4)
         .map(|_| {
-            Command::new(env!("CARGO_BIN_EXE_litzsim"))
+            folder
+                .command()
                 .args(["start", "long.litzsim"])
                 .current_dir(&folder.0)
                 .stdout(Stdio::piped())
@@ -2357,7 +2388,8 @@ fn stop_before_supervisor_claims_reservation_cancels_without_spawning_solver() {
         .open(root.join("admission.lock"))
         .unwrap();
     gate.lock().unwrap();
-    let mut supervisor = Command::new(env!("CARGO_BIN_EXE_litzsim"))
+    let mut supervisor = folder
+        .command()
         .arg("_supervise")
         .arg(&run)
         .stdin(Stdio::null())
@@ -2792,7 +2824,8 @@ fn serve_reads_a_waveform_file_again_after_it_is_replaced() {
     let (first, second) = (fresh("shown.litzwave"), fresh("other.litzwave"));
     assert_ne!(first, second);
 
-    let mut serve = Command::new(env!("CARGO_BIN_EXE_litzsim"))
+    let mut serve = folder
+        .command()
         .arg("serve")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -2835,7 +2868,8 @@ fn serve_reads_a_waveform_file_again_after_it_is_replaced() {
 #[test]
 fn serve_owns_run_lifetime_and_checks_the_working_revision() {
     let folder = TestDirectory::new("serve-runs");
-    let mut serve = Command::new(env!("CARGO_BIN_EXE_litzsim"))
+    let mut serve = folder
+        .command()
         .arg("serve")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -3351,7 +3385,9 @@ fn variable_batches_preview_and_restore_through_file_commands() {
 
 #[test]
 fn serve_previews_candidate_and_redoes_post_edit_snapshot() {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_litzsim"))
+    let folder = TestDirectory::new("serve-preview");
+    let mut child = folder
+        .command()
         .arg("serve")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

@@ -1249,6 +1249,10 @@ pub fn io_error(err: impl std::fmt::Display) -> Value {
 }
 
 #[cfg(test)]
+#[path = "../../../tests/support/save_test.rs"]
+mod save_test;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1319,6 +1323,9 @@ mod tests {
 
     #[test]
     fn admission_does_not_wait_for_supervisor_handshake() {
+        if !save_test::run_in_isolated_process() {
+            return;
+        }
         let directory =
             std::env::temp_dir().join(format!("litzsim-admission-{}", std::process::id()));
         fs::create_dir(&directory).unwrap();
