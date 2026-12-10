@@ -1,5 +1,5 @@
 import React from "react";
-import { PARAMETERS, formatSI } from "./parts.js";
+import { PARAMETER_LABELS, formatSI } from "./parts.js";
 import { expressionProblem, variableEdit } from "./rules.js";
 import { useEditPreview } from "./source-preview.jsx";
 import { useFieldCommit } from "./field-commit.jsx";
@@ -18,7 +18,7 @@ function VariableUses({ ui, paths, jumpToPart }) {
   return <ul aria-label="직접 사용처" style={{ margin: 0, padding: 0, listStyle: "none" }}>
     {paths.map(path => {
       const [, section, target, , key] = path.split("/").map(decode);
-      const label = key ? [target, PARAMETERS[key]?.[0] ?? key].join(" · ") : target;
+      const label = key ? [target, PARAMETER_LABELS[key] ?? key].join(" · ") : target;
       return <li key={path} title={section === "parts" ? undefined : path}>{section === "parts" ? <ui.Button type="button" size="sm" variant="ghost"
         title={label} style={{ paddingInline: 0, maxWidth: "100%" }}
         onClick={() => jumpToPart(target)}><span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{label}</span></ui.Button>

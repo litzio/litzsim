@@ -25,6 +25,7 @@ pub use file::{Opened, SaveMode, open, open_if_changed, save, save_snapshot};
 pub(crate) use library::PinKind;
 pub(crate) use library::{CLARKE_KINDS, PARK_KINDS};
 pub use library::{Measurement, PART_KINDS, PartDefinition, RecordQuantity, part_definition};
+pub(crate) use part_catalog::parameter_unit;
 pub use part_catalog::{PartInfo, TransformerConvention, part_info};
 pub(crate) use sum::Sum;
 pub(crate) use transfer::{MAX_ORDER as MAX_TRANSFER_ORDER, TransferFunction};
