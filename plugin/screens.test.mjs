@@ -647,6 +647,13 @@ test("waveform icons use the panel's button sizing and define every referenced s
     assert.ok(svg.includes(attribute), attribute);
   }
   assert.doesNotMatch(svg, /\b(?:width|height|className)=/);
+
+  // Each graph's name line carries its tools as icons, not behind a menu (#550).
+  const tools = /function GraphTools\([\s\S]+?\n\}\n/.exec(source)?.[0];
+  assert.ok(tools);
+  assert.deepEqual(Array.from(tools.matchAll(/\bWAVE_ICONS\.(\w+)/g), ([, name]) => name), ["Plus", "Grid2X2", "Trash2"]);
+  for (const hint of ["신호 추가", "축·격자", "그래프 삭제"]) assert.ok(tools.includes(`"${hint}"`), hint);
+  assert.doesNotMatch(source, /\[⋯\]/, "no hint points at a graph menu that no longer exists");
 });
 
 test("the circuit screen reports its existing dirty state to the Host and clears it on save", () => {

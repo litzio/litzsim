@@ -51,9 +51,11 @@ const styles = {
     fontSize: "var(--font-size-sm)", fontWeight: "var(--font-weight-semibold)" },
   legendEntries: { display: "flex", flex: 1, minWidth: 0, gap: "var(--space-3)" },
   legendLabel: { display: "inline-flex", gap: "var(--space-1)", minWidth: 0, overflow: "hidden", whiteSpace: "nowrap" },
+  legendButton: { display: "inline-flex", minWidth: 0, padding: 0, border: "none", background: "transparent",
+    font: "inherit", color: "inherit", cursor: "pointer" },
+  graphTools: { display: "flex", flex: "none", alignItems: "center" },
   graphTool: { width: LEGEND_HEIGHT + 2, height: LEGEND_HEIGHT },
   ellipsis: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 },
-  menuRow: { display: "grid", gridTemplateColumns: "minmax(0, 1fr) auto auto", alignItems: "center", gap: "var(--space-1)" },
   menu: { display: "grid", gap: "var(--space-1)", minWidth: 0 },
   toolbar: { display: "flex", alignItems: "center", gap: "var(--space-1)", minWidth: 0, whiteSpace: "nowrap" },
   swatch: { width: "var(--space-4)", height: "var(--space-1)", borderRadius: "var(--id-radius-sm)" },
@@ -88,34 +90,31 @@ const runClock = { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCy
 const signalInput = { boxSizing: "border-box", width: "100%", font: "inherit", color: "inherit",
   background: "var(--id-color-surface)", border, borderRadius: "var(--id-radius-sm)", padding: "var(--space-1)" };
 
-function SignalName({ ui, signal, onRename }) {
-  const [draft, setDraft] = React.useState(null);
-  const button = React.useRef(null);
-  const returnFocus = React.useRef(false);
-  const label = plotSignalLabel(signal);
-  React.useLayoutEffect(() => {
-    if (draft === null && returnFocus.current) {
-      returnFocus.current = false;
-      button.current?.querySelector("button")?.focus();
-    }
-  }, [draft]);
-  return draft === null
-    ? <span ref={button} style={{ minWidth: 0 }}><ui.Button size="sm" variant="ghost" title={label === signal.name ? label : `${label} · ${signal.name}`}
-      aria-label={`${label} 표시 이름 편집`} style={{ maxWidth: "100%", color: signal.color }} onClick={() => setDraft(label)}>
-      <span style={styles.ellipsis}>{label}</span></ui.Button></span>
-    : <input autoFocus aria-label={`${signal.name} 표시 이름`} style={signalInput}
-      value={draft} placeholder={signal.name} onFocus={event => event.currentTarget.select()}
-      onChange={event => setDraft(event.target.value)} onBlur={() => setDraft(null)}
-      onKeyDown={event => {
-        if (event.nativeEvent.isComposing || !["Enter", "Escape"].includes(event.key)) return;
+// The selected signal's own controls: display name, axis and removal from the graph.
+function SignalEdit({ ui, signal, onSignal, close }) {
+  const [draft, setDraft] = React.useState(plotSignalLabel(signal));
+  const other = toggleSignalAxis(signal).axis;
+  const unit = axisUnits([signal]);
+  return <div style={{ ...styles.menu, width: "min(16rem, 75vw)" }}>
+    <span style={{ ...styles.note, ...styles.ellipsis }} title={signal.name}>
+      {unit ? `${signal.name} (${unit})` : signal.name}</span>
+    <ui.Input compact size={1} autoFocus aria-label={`${signal.name} 표시 이름`} placeholder={signal.name}
+      value={draft} autoComplete="off" spellCheck={false} onFocus={event => event.currentTarget.select()}
+      onChange={event => setDraft(event.target.value)} onKeyDown={event => {
+        if (event.nativeEvent.isComposing || event.key !== "Enter") return;
         event.preventDefault();
-        event.stopPropagation();
-        if (event.key === "Enter") onRename(draft);
-        returnFocus.current = true;
-        setDraft(null);
-      }} />;
+        onSignal(item => [renamePlotSignal(item, draft)]);
+        close();
+      }} />
+    <div role="group" aria-label="축" style={styles.pair}>
+      {AXES.map(axis => <ui.Button key={axis} size="sm" variant={signal.axis === axis ? "outline" : "ghost"}
+        aria-pressed={signal.axis === axis} style={{ flex: 1 }}
+        title={signal.axis === axis ? `${AXIS_NAME[axis]} 축에 있습니다` : `${AXIS_NAME[axis]} 축으로 옮기기`}
+        onClick={() => { if (axis === other) onSignal(item => [toggleSignalAxis(item)]); }}>{`${AXIS_NAME[axis]} 축`}</ui.Button>)}
+    </div>
+    <MenuButton ui={ui} danger onClick={() => { close(true); onSignal(() => []); }}>그래프에서 빼기</MenuButton>
+  </div>;
 }
-
 
 /*! @license lucide-react 1.47.0 icon geometry
  * When Litzio Host updates Lucide, copy the geometry from the same version.
@@ -245,7 +244,7 @@ function MenuButton({ ui, icon, danger, style, children, ...props }) {
   </ui.Button>;
 }
 
-function WavePopover({ ui, icon, triggerStyle, label, side, children }) {
+function WavePopover({ ui, icon, triggerStyle, label, hint, side, children, ...props }) {
   const [anchor, setAnchor] = React.useState(null);
   const [open, setOpen] = React.useState(false);
   const close = () => {
@@ -253,7 +252,7 @@ function WavePopover({ ui, icon, triggerStyle, label, side, children }) {
     setOpen(false);
   };
   return <>
-    <IconButton ui={ui} icon={icon} style={triggerStyle} label={label} aria-expanded={open} aria-haspopup="dialog"
+    <IconButton ui={ui} icon={icon} style={triggerStyle} label={label} hint={hint} {...props} aria-expanded={open} aria-haspopup="dialog"
       onClick={event => { setAnchor(event.currentTarget); setOpen(shown => !shown); }} />
     <ui.Popover anchor={anchor} open={open} onOpenChange={setOpen} side={side} label={label}>
       {open && <div style={styles.menu} onKeyDown={event => {
@@ -266,30 +265,23 @@ function WavePopover({ ui, icon, triggerStyle, label, side, children }) {
   </>;
 }
 
-function GraphTools({ ui, index, channels, graph, onAdd, onSignal, onSettings, onRemove }) {
-  return <WavePopover ui={ui} icon={WAVE_ICONS.Ellipsis} triggerStyle={styles.graphTool} label={`그래프 ${index + 1} 도구`}>{close => <>
-    <SignalPicker ui={ui} index={index} channels={channels} signals={graph.signals}
-      onAdd={name => { close(); onAdd(name); }} />
-    {graph.signals.map(signal => <div key={signal.name} style={styles.menuRow} data-signal={signal.name}>
-      <SignalName ui={ui} signal={signal} onRename={value => onSignal(signal.name, item => [renamePlotSignal(item, value)])} />
-      <ui.Button size="sm" variant="ghost" title={`${AXIS_NAME[toggleSignalAxis(signal).axis]} 축으로 옮기기`}
-        aria-label={`${plotSignalLabel(signal)} ${AXIS_NAME[toggleSignalAxis(signal).axis]} 축으로 옮기기`}
-        onClick={() => onSignal(signal.name, item => [toggleSignalAxis(item)])}>
-        {signal.axis === "left" ? "좌" : "우"}</ui.Button>
-      <ui.Button size="sm" variant="ghost" aria-label={`${plotSignalLabel(signal)} 빼기`} title="이 그래프에서 빼기"
-        style={{ color: "var(--id-color-danger)" }} onClick={() => onSignal(signal.name, () => [])}>×</ui.Button>
-    </div>)}
-    <MenuButton ui={ui} icon={WAVE_ICONS.Grid2X2} onClick={() => { close(); onSettings(); }}>축·격자</MenuButton>
-    <MenuButton ui={ui} icon={WAVE_ICONS.Trash2} danger onClick={() => { close(); onRemove(); }}>그래프 삭제</MenuButton>
-  </>}</WavePopover>;
+function GraphTools({ ui, index, channels, graph, onAdd, onSettings, onRemove }) {
+  const left = searchPlotChannels(channels, graph.signals, "");
+  return <div style={styles.graphTools}>
+    <WavePopover ui={ui} icon={WAVE_ICONS.Plus} triggerStyle={styles.graphTool} label={`그래프 ${index + 1}에 신호 추가`}
+      hint={left.length ? "신호 추가" : "추가할 신호가 없습니다"} disabled={!left.length}>{close =>
+      <SignalPicker ui={ui} channels={channels} signals={graph.signals} onAdd={name => { close(); onAdd(name); }} />
+    }</WavePopover>
+    <IconButton ui={ui} icon={WAVE_ICONS.Grid2X2} style={styles.graphTool} label={`그래프 ${index + 1} 축·격자`}
+      hint="축·격자" onClick={onSettings} />
+    <IconButton ui={ui} icon={WAVE_ICONS.Trash2} style={styles.graphTool} className="litzsim-wave-danger"
+      label={`그래프 ${index + 1} 삭제`} hint="그래프 삭제" onClick={onRemove} />
+  </div>;
 }
 
-function SignalPicker({ ui, index, channels, signals, onAdd }) {
-  const [query, setQuery] = React.useState(null);
-  const matches = searchPlotChannels(channels, signals, query ?? "");
-  if (query === null) return <MenuButton ui={ui} icon={WAVE_ICONS.Plus}
-    disabled={!matches.length} aria-label={`그래프 ${index + 1}에 신호 추가`} onClick={() => setQuery("")}>신호 추가</MenuButton>;
-
+function SignalPicker({ ui, channels, signals, onAdd }) {
+  const [query, setQuery] = React.useState("");
+  const matches = searchPlotChannels(channels, signals, query);
   return <>
     <input autoFocus type="search" aria-label="신호 검색" placeholder="이름 또는 단위 검색" style={signalInput}
       value={query} onChange={event => setQuery(event.target.value)} onKeyDown={event => {
@@ -316,18 +308,38 @@ function HeaderDetail({ text, style, children }) {
   </span>;
 }
 
-function LegendLabel({ signal }) {
+function LegendLabel({ ui, signal, onSignal }) {
+  const [anchor, setAnchor] = React.useState(null);
+  const [open, setOpen] = React.useState(false);
   const name = plotSignalLabel(signal);
   const unit = axisUnits([signal]);
   const text = unit ? `${name} (${unit})` : name;
-  return <span className="litzsim-wave-legend-label" role="group" tabIndex={0}
-    aria-label={text} style={{ display: "inline-flex", minWidth: 0 }}>
-    <span style={{ ...styles.legendLabel, color: signal.color }} aria-hidden="true">
-      <span style={styles.ellipsis}>{name}</span>
-      {unit && <span>({unit})</span>}
-    </span>
-    <span className="litzsim-wave-hint" aria-hidden="true">{text}</span>
-  </span>;
+  // Focus goes back to the name, or to the plot when the signal left the graph.
+  const close = removed => {
+    setOpen(false);
+    (removed ? anchor?.closest("[data-graph]")?.querySelector("canvas") : anchor)?.focus();
+  };
+  return <>
+    <button type="button" className="litzsim-wave-legend-label" aria-label={`${text} 신호 설정`}
+      aria-haspopup="dialog" aria-expanded={open} style={styles.legendButton}
+      onClick={event => { setAnchor(event.currentTarget); setOpen(shown => !shown); }}>
+      <span style={{ ...styles.legendLabel, color: signal.color }} aria-hidden="true">
+        <span style={styles.ellipsis}>{name}</span>
+        {unit && <span>({unit})</span>}
+      </span>
+      <span className="litzsim-wave-hint" aria-hidden="true">{text}</span>
+    </button>
+    <ui.Popover anchor={anchor} open={open} onOpenChange={setOpen} side="bottom" align="start" compact label={`${signal.name} 신호 설정`}>
+      {open && <div onKeyDown={event => {
+        if (event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing) {
+          event.stopPropagation();
+          close();
+        }
+      }}>
+        <SignalEdit ui={ui} signal={signal} onSignal={onSignal} close={close} />
+      </div>}
+    </ui.Popover>
+  </>;
 }
 
 /** The plot rectangle inside a canvas, in CSS pixels. Hit tests and drawing share it. */
@@ -464,7 +476,7 @@ function drawGraph(canvas, graph, live) {
     ctx.fillStyle = colors.muted;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText("[⋯] → [신호 추가]에서 볼 신호를 고르세요", (x0 + x1) / 2, (y0 + y1) / 2);
+    ctx.fillText("오른쪽 위 [+]에서 볼 신호를 고르세요", (x0 + x1) / 2, (y0 + y1) / 2);
   }
   if (live.cursorsOn) {
     live.cursor.forEach((t, index) => {
@@ -1417,6 +1429,9 @@ function WaveformWindow({ ui, adapter }) {
         padding: var(--space-2); color: var(--id-color-text); background: var(--id-color-surface);
         border: var(--border-width) solid var(--id-color-border); border-radius: var(--id-radius-sm); box-shadow: var(--shadow-overlay); }
       .litzsim-wave-detail:hover .litzsim-wave-hint, .litzsim-wave-detail:focus-within .litzsim-wave-hint { visibility: visible; }
+      .litzsim-wave-legend-label[aria-expanded="true"] .litzsim-wave-hint { visibility: hidden !important; }
+      [data-graph] .litzsim-wave-danger { color: var(--id-color-text-muted); }
+      [data-graph] .litzsim-wave-danger:hover, [data-graph] .litzsim-wave-danger:focus-visible { color: var(--id-color-danger); }
       .litzsim-wave-legend-label .litzsim-wave-hint {
         max-width: 100%; box-sizing: border-box; font-weight: normal; pointer-events: none;
       }
@@ -1451,7 +1466,7 @@ function WaveformWindow({ ui, adapter }) {
 
     <div ref={areaRef} style={styles.graphs}>
       {!graphs.length && <ui.EmptyState title="그래프를 추가하세요"
-        description="[그래프 추가]로 빈 그래프를 만들고 그래프의 [⋯]에서 볼 신호를 고릅니다." />}
+        description="머리의 [그래프 추가](+)로 빈 그래프를 만들고 그래프 오른쪽 위의 [신호 추가](+)에서 볼 신호를 고릅니다." />}
       {graphs.map((graph, index) => (
         <div key={graph.id} style={styles.graph} data-graph={index + 1}>
           <canvas ref={canvasRef(graph.id)} style={styles.canvas} tabIndex={0}
@@ -1461,11 +1476,11 @@ function WaveformWindow({ ui, adapter }) {
             aria-label={`그래프 ${index + 1}: ${graph.signals.map(plotSignalLabel).join(", ") || "신호 없음"}`} />
           <div className="litzsim-wave-legend" style={styles.legend}>
             <div style={styles.legendEntries}>
-              {graph.signals.map(signal => <LegendLabel key={signal.name} signal={signal} />)}
+              {graph.signals.map(signal => <LegendLabel key={`${runKey}\n${signal.name}`} ui={ui} signal={signal}
+                onSignal={change => changeSignal(graph.id, signal.name, change)} />)}
             </div>
             <GraphTools key={runKey} ui={ui} index={index} channels={run.channels} graph={graph}
               onAdd={name => addSignal(graph.id, name)}
-              onSignal={(name, change) => changeSignal(graph.id, name, change)}
               onSettings={() => setEditing(graph.id)} onRemove={() => removeGraph(graph.id)} />
           </div>
         </div>
