@@ -1,0 +1,38 @@
+{
+  "version": 16,
+  "layout": {},
+  "simulation": {"stopTime_s": 0.00025, "timeStep_s": 1e-06},
+  "parts": {
+    "BatteryMinus": {"parameters": {"internalResistance_ohm": 0.0, "voltage_V": -200.0}, "type": "dc"},
+    "BatteryPlus": {"parameters": {"internalResistance_ohm": 0.0, "voltage_V": 200.0}, "type": "dc"},
+    "DAp": {"parameters": {}, "record": {"current": true}, "type": "diode"},
+    "DBp": {"parameters": {}, "record": {"current": true}, "type": "diode"},
+    "DnA": {"parameters": {}, "record": {"current": true}, "type": "diode"},
+    "DnB": {"parameters": {}, "record": {"current": true}, "type": "diode"},
+    "Drive": {"parameters": {"amplitude_V": 1000.0, "frequency_Hz": 1000.0}, "type": "sine"},
+    "G": {"parameters": {}, "type": "ground"},
+    "I1": {"parameters": {}, "type": "ammeter"},
+    "I2": {"parameters": {}, "type": "ammeter"},
+    "L1": {"parameters": {"inductance_H": 0.0005, "initialCurrent_A": 0.0}, "type": "inductor"},
+    "L2": {"parameters": {"inductance_H": 0.0005, "initialCurrent_A": 0.0}, "type": "inductor"},
+    "Lm": {"parameters": {"inductance_H": 0.0005, "initialCurrent_A": 0.0}, "type": "inductor"},
+    "Return": {"parameters": {}, "type": "ammeter"},
+    "T1": {"parameters": {"turnsRatio": 1.0}, "type": "idealTransformer"},
+    "V1": {"parameters": {}, "type": "voltmeter"},
+    "V2": {"parameters": {}, "type": "voltmeter"},
+    "Vab": {"parameters": {}, "type": "voltmeter"}
+  },
+  "nets": {
+    "N1": ["V1.n", "Lm.n", "T1.n1", "Return.p"],
+    "N2": ["V2.n", "I2.n", "DBp.a", "DnB.k", "Vab.n"],
+    "P1": ["I1.p", "V1.p", "Drive.p"],
+    "P2": ["V2.p", "L2.p", "DAp.a", "DnA.k", "Vab.p"],
+    "T1P": ["L1.n", "Lm.p", "T1.p1"],
+    "T2N": ["I2.p", "T1.n2"],
+    "T2P": ["L2.n", "T1.p2"],
+    "X1": ["I1.n", "L1.p"],
+    "bn": ["BatteryMinus.p", "DnA.a", "DnB.a"],
+    "bp": ["BatteryPlus.p", "DAp.k", "DBp.k"],
+    "g": ["G.ref", "Drive.n", "Return.n", "BatteryPlus.n", "BatteryMinus.n"]
+  }
+}

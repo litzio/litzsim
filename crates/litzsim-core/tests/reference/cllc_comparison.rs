@@ -1,7 +1,7 @@
 //! Engine-side observation contracts for the three receiver/dead-time fixtures.
 use crate::acceptance::{passes, roundoff};
 use crate::reference::cllc::*;
-use crate::stage5::{Fixture, observe, run};
+use crate::stage5::{Fixture, run};
 use litzsim_core::{
     circuit::Document,
     solver::{IntegrationMethod, simulate_with_warnings},
@@ -17,12 +17,15 @@ const TANK_CHANNELS: [&str; 10] = [
 
 #[test]
 fn floating_receiver_first_diagonal() {
+    let balance_limit = 10. * roundoff(1000 + 2 + 52);
     for sign in [1., -1.] {
-        let floor = roundoff(1000 + 2 + 52); // finest intervals, rail limits, bisection
-        let errors = [1e-6, 0.5e-6, 0.25e-6].map(|h| {
+        let (root, _, crest) = floating(sign, FLOAT_STOP);
+        for h in [1e-6, 0.5e-6, 0.25e-6] {
             // Diodes are ordered A->+, B->+, -->A, -->B.
-            let rows = observe(
-                Fixture::Floating(sign),
+            let mut input: Value = serde_json::from_slice(FLOATING_RECEIVER).unwrap();
+            input["parts"]["Drive"]["parameters"]["amplitude_V"] = json!(sign * 1000.);
+            let rows = observe_receiver(
+                input,
                 h,
                 FLOAT_STOP,
                 ["Vab_V", "DAp_A", "DBp_A", "DnA_A", "DnB_A"],
@@ -30,14 +33,26 @@ fn floating_receiver_first_diagonal() {
 
             let active = if sign > 0. { [0, 3] } else { [1, 2] };
             let inactive = if sign > 0. { [1, 2] } else { [0, 3] };
+            let leakage_limit = 2. * BUS / SWITCH_OFF_OHMS;
+            // Two conducting diodes on the active diagonal and a 10 A bound
+            // on the independent reference's roughly 9 A crest.
+            let rail_limit = 2. * 2. * 10. * SWITCH_ON_OHMS;
             let mut onset = None;
+            let mut max_leakage: f64 = 0.;
+            let mut max_diagonal_difference: f64 = 0.;
+            let mut max_rail_drop: f64 = 0.;
 
             for &(t, [v, a, b, c, d]) in &rows {
                 let i = [a, b, c, d];
-                assert_eq!([i[inactive[0]], i[inactive[1]]], [0.; 2]);
-                assert!(i[active[0]] >= 0. && i[active[1]] >= 0.);
-                assert!((i[active[0]] - i[active[1]]).abs() <= 10. * floor);
-                if (v - sign * BUS).abs() <= BUS * floor {
+                for j in inactive {
+                    assert!(i[j].abs() <= leakage_limit);
+                    max_leakage = max_leakage.max(i[j].abs());
+                }
+                assert!(active.iter().all(|&j| i[j] >= -leakage_limit));
+                max_diagonal_difference =
+                    max_diagonal_difference.max((i[active[0]] - i[active[1]]).abs());
+                if (v - sign * BUS).abs() <= rail_limit {
+                    max_rail_drop = max_rail_drop.max((v - sign * BUS).abs());
                     // Record the FIRST point on the differential rail. A first
                     // positive diode-current sample can occur a grid step later.
                     let first = *onset.get_or_insert(t);
@@ -50,7 +65,10 @@ fn floating_receiver_first_diagonal() {
                         onset.is_none() && v.abs() < BUS,
                         "invalid floating bridge voltage"
                     );
-                    assert_eq!(i, [0.; 4]);
+                    for current in i {
+                        assert!(current.abs() <= leakage_limit);
+                        max_leakage = max_leakage.max(current.abs());
+                    }
                 }
             }
             let onset = onset.expect("first diagonal");
@@ -62,17 +80,46 @@ fn floating_receiver_first_diagonal() {
                     assert!(pair[1].0 > pair[0].0, "event before the first diagonal");
                 }
             }
-            let (root, _, crest) = floating(sign, FLOAT_STOP);
             let final_current = rows.last().unwrap().1[active[0] + 1];
             assert!(final_current > 0.);
-            [
-                (onset - root).abs(),
-                (final_current / crest[active[0]] - 1.).abs(),
-            ]
-        });
-        assert!(passes(errors.map(|x| x[0]), floor * FLOAT_STOP, 0.25e-6));
-        assert!(passes(errors.map(|x| x[1]), floor, 0.01));
+            let time_error = (onset - root).abs();
+            let crest_error = (final_current / crest[active[0]] - 1.).abs();
+            eprintln!(
+                "floating sign={sign} h={h:e}: onset error {time_error:e} s, relative crest error {crest_error:e}, leakage {max_leakage:e} A, rail drop {max_rail_drop:e} V, diagonal difference {max_diagonal_difference:e} A"
+            );
+            assert!(time_error <= 2. * h * 1e-3);
+            assert!(crest_error <= 1e-3);
+            assert!(max_diagonal_difference <= balance_limit);
+        }
     }
+}
+
+// These documents are the same fixture inputs produced by stage5's
+// Floating(1.) and MissedZvs builders for the exact kernel.
+const FLOATING_RECEIVER: &[u8] = include_bytes!("receiver_fixtures/floating-receiver.litzsim");
+const MISSED_ZVS: &[u8] = include_bytes!("receiver_fixtures/missed-zvs.litzsim");
+
+fn observe_receiver<const N: usize>(
+    mut input: Value,
+    h: f64,
+    stop: f64,
+    channels: [&str; N],
+) -> Vec<(f64, [f64; N])> {
+    input["simulation"]["timeStep_s"] = json!(h);
+    input["simulation"]["stopTime_s"] = json!(stop);
+    input["simulation"]["integrationMethod"] = json!(IntegrationMethod::Trapezoidal);
+    let doc = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
+    let (wave, warnings) = simulate_with_warnings(&doc, |_| false).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    crate::acceptance::assert_window(wave.rows().map(|row| row[0]), stop);
+    let columns = channels.map(|name| wave.channels().iter().position(|c| c.name == name).unwrap());
+    wave.rows()
+        .map(|row| {
+            let values = columns.map(|c| row[c]);
+            assert!(values.iter().all(|v| v.is_finite()), "at {}", row[0]);
+            (row[0], values)
+        })
+        .collect()
 }
 
 fn observe_settled_cllc(h: f64) -> Vec<(f64, [f64; 10])> {
@@ -205,30 +252,35 @@ fn exact_settled_cllc_storage_and_receiver_audit() {
 }
 
 #[test]
-fn missed_zvs_observed_before_gate_then_voltage_conflict() {
+fn missed_zvs_observed_before_gate() {
     let expected = missed_vds(MISSED_GATE);
-    let floor = roundoff(40 + 1); // finest intervals and one reference exponential
-    let errors = [10e-9, 5e-9, 2.5e-9].map(|h| {
-        let rows = observe(
-            Fixture::MissedZvs,
-            h,
-            MISSED_GATE,
-            ["VdsUpper_V", "Dupper_A"],
-        );
-
+    let input: Value = serde_json::from_slice(MISSED_ZVS).unwrap();
+    for h in [10e-9, 5e-9, 2.5e-9] {
+        let rows = observe_receiver(input.clone(), h, MISSED_GATE, ["VdsUpper_V", "Dupper_A"]);
+        let mut max_leakage: f64 = 0.;
         for &(_, [vds, body]) in &rows {
             assert!(vds > 0.);
-            assert_eq!(body, 0.);
+            assert!(body.abs() <= 2. * vds / SWITCH_OFF_OHMS);
+            max_leakage = max_leakage.max(body.abs());
         }
         let actual = rows.last().unwrap().1[0];
         assert!(actual >= 432.);
+        let error = (actual / expected - 1.).abs();
+        eprintln!(
+            "h={h:e}: Vds before gate {actual:e} V, relative error {error:e}, leakage {max_leakage:e} A"
+        );
+        assert!(error <= 1e-3);
+    }
+}
+
+#[test]
+fn exact_missed_zvs_turn_on_reports_voltage_conflict() {
+    for h in [10e-9, 5e-9, 2.5e-9] {
         let error = run(Fixture::MissedZvsTurnOn, h, MISSED_GATE + h)
             .err()
             .expect("unclamped turn-on must fail");
         assert_eq!(error.code, "singularCircuit");
         assert!(error.message.contains("Ideal voltage constraint loop"));
         assert!(error.message.contains(&format!("at {MISSED_GATE} s")));
-        (actual / expected - 1.).abs()
-    });
-    assert!(passes(errors, floor, 0.01), "{errors:?}");
+    }
 }
