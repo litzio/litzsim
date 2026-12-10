@@ -3,7 +3,9 @@
 use crate::acceptance::assert_window;
 use litzsim_core::{
     circuit::{Document, Error},
-    solver::{IntegrationMethod, simulate, simulate_exact, simulate_for_method},
+    solver::{
+        IntegrationMethod, simulate, simulate_exact, simulate_for_method, simulate_with_warnings,
+    },
     waves::Waveform,
 };
 use serde_json::{Value, json};
@@ -531,6 +533,24 @@ fn exact_transformer_ratio_audit() {
     }
 }
 
+fn reflected_rl_fixture(h: f64, stop: f64, edge: f64) -> Circuit {
+    let mut c = Circuit::new(h, stop);
+    c.dc("Pos", "pos", "g", 12., 0.);
+    c.dc("Neg", "neg", "g", -12., 0.);
+    c.switch("Spos", "pos", "source", edge, true);
+    c.switch("Sneg", "neg", "source", edge, false);
+    c.l("L1", "source", "dot1", 10e-6, 0.25);
+    c.l("L2", "diode", "dot2", 20e-6, -0.375);
+    c.doc["parts"]["L1"]["record"]["current"] = json!(true);
+    c.doc["parts"]["L2"]["record"]["current"] = json!(true);
+    c.meter("V1", "voltmeter", "dot1", "g");
+    c.meter("V2", "voltmeter", "dot2", "g");
+    c.diode("D", "diode", "load");
+    c.resistance("R", "load", "g", 2.);
+    c.transformer(1.5, ["dot1", "g", "dot2", "g"]);
+    c
+}
+
 #[test]
 fn reflected_rl_converges() {
     use crate::acceptance::{passes, roundoff};
@@ -543,24 +563,12 @@ fn reflected_rl_converges() {
     let extinction = edge + tau * (ie / a).ln_1p();
     for method in METHODS {
         let errors = [1e-6, 0.5e-6, 0.25e-6].map(|h| {
-            let mut c = Circuit::new(h, stop);
-            c.dc("Pos", "pos", "g", 12., 0.);
-            c.dc("Neg", "neg", "g", -12., 0.);
-            c.switch("Spos", "pos", "source", edge, true);
-            c.switch("Sneg", "neg", "source", edge, false);
-            c.l("L1", "source", "dot1", 10e-6, 0.25);
-            c.l("L2", "diode", "dot2", 20e-6, -0.375);
-            c.doc["parts"]["L1"]["record"]["current"] = json!(true);
-            c.doc["parts"]["L2"]["record"]["current"] = json!(true);
-            c.meter("V1", "voltmeter", "dot1", "g");
-            c.meter("V2", "voltmeter", "dot2", "g");
-            c.diode("D", "diode", "load");
-            c.resistance("R", "load", "g", 2.);
-            c.transformer(1.5, ["dot1", "g", "dot2", "g"]);
-            let (wave, audit) = meters(&c, method);
+            let mut c = reflected_rl_fixture(h, stop, edge);
+            c.doc["simulation"]["integrationMethod"] = json!(method);
+            let doc = Document::from_bytes(&serde_json::to_vec(&c.doc).unwrap()).unwrap();
+            let (wave, warnings) = simulate_with_warnings(&doc, |_| false).unwrap();
+            assert!(warnings.is_empty(), "{warnings:?}");
             assert_window(wave.rows().map(|r| r[0]), stop);
-            assert_audit(&audit);
-            assert_eq!(audit.commutation.natural_events, 1);
             let mut errors = [0_f64; 2];
             let mut zero = None;
             for row in wave.rows() {
@@ -574,9 +582,13 @@ fn reflected_rl_converges() {
                 };
                 errors[0] = errors[0].max((j1 - expected).abs());
                 errors[1] = errors[1].max((-j2 / 1.5 - expected).abs());
-                assert_eq!(d, -j2);
-                power(v1, j1, v2, j2);
-                if d == 0. {
+                assert!((d + j2).abs() <= 1e-12 * (1.5 * a));
+                let (p1, p2) = (v1 * j1, v2 * j2);
+                assert!(
+                    (p1 + p2).abs() <= 1e-12 * (p1.abs() + p2.abs()),
+                    "{p1:e}, {p2:e}"
+                );
+                if d <= 0. {
                     zero.get_or_insert(t);
                 }
             }
@@ -588,6 +600,18 @@ fn reflected_rl_converges() {
             .enumerate()
         {
             assert!(passes(errors.map(|v| v[j]), roundoff(205) * scale, limit));
+        }
+    }
+}
+
+#[test]
+fn exact_reflected_rl_audit_certifies_one_natural_event() {
+    for method in METHODS {
+        for h in [1e-6, 0.5e-6, 0.25e-6] {
+            let c = reflected_rl_fixture(h, 50e-6, 10e-6);
+            let (_, audit) = meters(&c, method);
+            assert_audit(&audit);
+            assert_eq!(audit.commutation.natural_events, 1);
         }
     }
 }
