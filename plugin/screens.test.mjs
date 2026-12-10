@@ -8,7 +8,7 @@ import { startRequest } from "./host.mjs";
 import { TRACE_COLORS, addPlotSignal, defaultRun, keepSignals, keepView } from "./plot.js";
 import {
   FILE_ACTIONS, HELLO_SIGNAL, PROGRESS_EXPIRES_MS, RESULT_KEY, WAVEFORM_SCREEN, WAVE_VIEW_KEY, circuitSignal, coreCall, fileName,
-  fileOpenRequest, isDiskDirty, postSignal, progressAfterResult, publishResult, readSignal, resultPointer, resultSession, resultPublisher, resultStatus,
+  circuitFolder, fileOpenRequest, isDiskDirty, movedRunsNotice, postSignal, progressAfterResult, publishResult, readSignal, resultPointer, resultSession, resultPublisher, resultStatus,
   receiveRunProgress, runSignal, sameFile, sameResult, waveTimeView, waveViewSession, waveViewSettings, waveViewSourceKey,
 } from "./rules.js";
 import { apply, call, memoryStorage, root, send } from "./fixtures.mjs";
@@ -705,10 +705,17 @@ test("file association: the manifest hands both file types to the circuit screen
   const circuit = { request: 3, actionId: FILE_ACTIONS.circuit, path: "C:\\work\\buck.litzsim" };
   assert.deepEqual(fileOpenRequest(circuit, null), { kind: "circuit", path: circuit.path });
   // A re-render with the same prop does nothing; choosing the same file again is a new request.
-  assert.equal(fileOpenRequest(circuit, 3), null);
-  assert.deepEqual(fileOpenRequest({ ...circuit, request: 4 }, 3), { kind: "circuit", path: circuit.path });
-  assert.deepEqual(fileOpenRequest({ request: 5, actionId: FILE_ACTIONS.waveform, path: "C:\\work\\out.litzwave" }, 4),
+  assert.equal(fileOpenRequest(circuit, circuit), null);
+  assert.deepEqual(fileOpenRequest({ ...circuit, request: 4 }, circuit), { kind: "circuit", path: circuit.path });
+  assert.deepEqual(fileOpenRequest({ request: 5, actionId: FILE_ACTIONS.waveform, path: "C:\\work\\out.litzwave" }, circuit),
     { kind: "waveform", path: "C:\\work\\out.litzwave" });
+  // The explorer renamed or moved the opened circuit: the same request brings the new path, once.
+  const renamed = { ...circuit, path: "C:\\work\\buck-v2.litzsim" };
+  assert.deepEqual(fileOpenRequest(renamed, circuit), { kind: "moved", from: circuit.path, path: renamed.path });
+  assert.equal(fileOpenRequest(renamed, renamed), null);
+  // A renamed waveform file is not followed: the waveform screen already read it.
+  const wave = { request: 5, actionId: FILE_ACTIONS.waveform, path: "C:\\work\\out.litzwave" };
+  assert.equal(fileOpenRequest({ ...wave, path: "C:\\work\\out2.litzwave" }, wave), null);
   assert.equal(fileOpenRequest(undefined, null), null);
   assert.equal(fileOpenRequest({ request: 6, actionId: "other", path: "C:\\work\\a.txt" }, null), null);
   assert.equal(fileOpenRequest({ request: 6, actionId: FILE_ACTIONS.circuit }, null), null);
@@ -716,6 +723,21 @@ test("file association: the manifest hands both file types to the circuit screen
   assert.equal(sameFile("C:\\Work\\Buck.litzsim", "c:/work/buck.litzsim"), true);
   assert.equal(sameFile("C:\\work\\buck.litzsim", "C:\\work\\buck2.litzsim"), false);
   assert.equal(sameFile(null, "C:\\work\\buck.litzsim"), false);
+  // The run list keeps the runs of a circuit's file name: one notice counts those of the old name.
+  // Runs of unknown circuit stay listed under any name and are not counted.
+  const oldRuns = [
+    { runId: "a", circuit: "buck.litzsim", pinned: true },
+    { runId: "b", circuit: "Buck.litzsim", pinned: false },
+    { runId: "c", circuit: "pfc.litzsim", pinned: false },
+    { runId: "d", circuit: null, pinned: false },
+  ];
+  const moved = movedRunsNotice(circuit.path, renamed.path, oldRuns);
+  assert.equal(moved.severity, "warning");
+  assert.match(moved.message, /^이전 이름의 buck\.litzsim 실행 2개\(고정 1개 포함\)는 실행 선택에 나오지 않습니다\. 회로 폴더의 runs/);
+  assert.match(movedRunsNotice(circuit.path, "C:\\work\\sub\\buck.litzsim", oldRuns.slice(1)).message,
+    /^옮기기 전 폴더의 buck\.litzsim 실행 1개는 .* 그 폴더의 runs/);
+  assert.equal(movedRunsNotice(circuit.path, renamed.path, oldRuns.slice(2)), null);
+  assert.equal(circuitFolder(circuit.path), "C:\\work\\");
 
   // A waveform file opened from the explorer is the stored last result and the signal, like a finished run.
   const open = screenChannels();
