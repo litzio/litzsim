@@ -1,0 +1,31 @@
+{
+  "version": 16,
+  "layout": {},
+  "simulation": {"stopTime_s": 0.0001, "timeStep_s": 1e-06},
+  "parts": {
+    "Drive": {"parameters": {"internalResistance_ohm": 0.0, "voltage_V": 12.0}, "type": "dc"},
+    "G": {"parameters": {}, "type": "ground"},
+    "I1": {"parameters": {}, "type": "ammeter"},
+    "I2": {"parameters": {}, "type": "ammeter"},
+    "L1": {"parameters": {"inductance_H": 0.0005, "initialCurrent_A": 0.0}, "type": "inductor"},
+    "L2": {"parameters": {"inductance_H": 0.0005, "initialCurrent_A": -0.2}, "type": "inductor"},
+    "Lm": {"parameters": {"inductance_H": 0.0005, "initialCurrent_A": -0.2}, "type": "inductor"},
+    "Return1": {"parameters": {}, "type": "ammeter"},
+    "Return2": {"parameters": {}, "type": "ammeter"},
+    "S_cut": {"parameters": {"initiallyClosed": 1, "switchTime_s": 5e-05}, "type": "timedSwitch"},
+    "T1": {"parameters": {"turnsRatio": 1.0}, "type": "idealTransformer"},
+    "V1": {"parameters": {}, "type": "voltmeter"},
+    "V2": {"parameters": {}, "type": "voltmeter"}
+  },
+  "nets": {
+    "N1": ["V1.n", "Lm.n", "T1.n1", "Return1.p"],
+    "N2": ["V2.n", "T1.n2", "Return2.p", "S_cut.n"],
+    "P1": ["I1.p", "V1.p", "Drive.p"],
+    "P2": ["I2.p", "V2.p", "S_cut.p"],
+    "T1P": ["L1.n", "Lm.p", "T1.p1"],
+    "T2P": ["L2.n", "T1.p2"],
+    "X1": ["I1.n", "L1.p"],
+    "X2": ["I2.n", "L2.p"],
+    "g": ["G.ref", "Drive.n", "Return1.n", "Return2.n"]
+  }
+}

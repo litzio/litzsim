@@ -1,0 +1,25 @@
+{
+  "version": 16,
+  "layout": {},
+  "simulation": {"stopTime_s": 0.0001, "timeStep_s": 1e-06},
+  "parts": {
+    "C1": {"parameters": {"capacitance_F": 0.001, "esr_ohm": 0.0, "initialVoltage_V": 1.0}, "type": "capacitor"},
+    "C2": {"parameters": {"capacitance_F": 0.001, "esr_ohm": 0.0, "initialVoltage_V": 0.0}, "type": "capacitor"},
+    "G": {"parameters": {}, "type": "ground"},
+    "I1": {"parameters": {}, "type": "ammeter"},
+    "I2": {"parameters": {}, "type": "ammeter"},
+    "L1": {"parameters": {"inductance_H": 0.001, "initialCurrent_A": 0.0}, "type": "inductor"},
+    "L2": {"parameters": {"inductance_H": 0.001, "initialCurrent_A": 0.0}, "type": "inductor"},
+    "Reference2": {"parameters": {}, "type": "ammeter"},
+    "V1": {"parameters": {}, "type": "voltmeter"},
+    "V2": {"parameters": {}, "type": "voltmeter"}
+  },
+  "nets": {
+    "N1": ["L1.n", "V1.n", "C1.n", "G.ref", "Reference2.n"],
+    "N2": ["L2.n", "V2.n", "C2.n", "Reference2.p"],
+    "P1": ["I1.p", "V1.p", "C1.p"],
+    "P2": ["I2.p", "V2.p", "C2.p"],
+    "X1": ["I1.n", "L1.p"],
+    "X2": ["I2.n", "L2.p"]
+  }
+}

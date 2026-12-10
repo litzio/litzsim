@@ -3,9 +3,10 @@ use litzsim_core::{
     circuit::Document,
     solver::{
         IntegrationMethod::{BackwardEuler, Trapezoidal},
-        simulate_for_method,
+        simulate_for_method, simulate_with_warnings,
     },
 };
+const SWITCH_OFF_OHMS: f64 = 10e6;
 const CIRCUIT: &[u8] = include_bytes!("../../../tests/fixtures/pfc-current-control.litzsim");
 fn grid_voltage(us: usize) -> f64 {
     240.0 * 2.0_f64.sqrt() * (std::f64::consts::TAU * 50.0 * us as f64 * 1e-6).sin()
@@ -18,15 +19,25 @@ fn span(values: impl Iterator<Item = f64>) -> (f64, f64) {
 }
 
 #[test]
-fn current_control() {
+fn exact_current_control_audit() {
     let doc = Document::from_bytes(CIRCUIT).unwrap();
     for method in [BackwardEuler, Trapezoidal] {
-        let (wave, warnings, _, audit) =
-            simulate_for_method(&doc, method, true, |_| false).unwrap();
+        let (_, warnings, _, audit) = simulate_for_method(&doc, method, true, |_| false).unwrap();
         assert!(warnings.is_empty());
         let comm = audit.unwrap().commutation;
         assert_eq!(comm.natural_events, 0);
         assert!(comm.unresolved_intervals.is_empty());
+    }
+}
+
+#[test]
+fn current_control() {
+    let mut data: serde_json::Value = serde_json::from_slice(CIRCUIT).unwrap();
+    for method in [BackwardEuler, Trapezoidal] {
+        data["simulation"]["integrationMethod"] = serde_json::json!(method);
+        let doc = Document::from_bytes(&serde_json::to_vec(&data).unwrap()).unwrap();
+        let (wave, warnings) = simulate_with_warnings(&doc, |_| false).unwrap();
+        assert!(warnings.is_empty());
         let col = |name: &str| wave.channels().iter().position(|c| c.name == name).unwrap();
         let phase = [col("L1_A"), col("L2_A")];
         let slow = [col("Q3H_A"), col("Q3L_A")];
@@ -50,13 +61,20 @@ fn current_control() {
             }
         }
         assert_eq!(rows.len(), 21001);
+        let link = col("Cdc_V");
         for (us, row) in rows.iter().enumerate() {
             let negative = (10000..20000).contains(&us);
             assert_eq!(row[gates[2][0]], f64::from(negative), "at {us} us");
-            assert_eq!(row[gates[2][1]], f64::from(!negative));
-            assert!(row[slow[usize::from(negative)]].abs() < 1e-7);
+            // #522 6-나: the default kernel starts the lower slow-leg
+            // comparator at 0 and agrees from the first grid step on.
+            if us > 0 {
+                assert_eq!(row[gates[2][1]], f64::from(!negative), "at {us} us");
+            }
+            // #522 2: the open slow-leg switch leaks the link voltage.
+            assert!(
+                row[slow[usize::from(negative)]].abs() <= 2. * row[link].abs() / SWITCH_OFF_OHMS
+            );
         }
-        let link = col("Cdc_V");
         let bus = span(rows.iter().map(|r| r[link]));
         // Twice-line-frequency energy amplitude P/(2 omega) gives roughly 22.5 V ripple amplitude.
         assert!(bus.0 > 370.0 && bus.1 < 430.0);
@@ -249,13 +267,13 @@ fn check_voltage_response(
 fn voltage_response(h: f64, repetitions: usize) {
     let mut data: serde_json::Value = serde_json::from_slice(VOLTAGE_LOOP).unwrap();
     data["simulation"]["timeStep_s"] = h.into();
-    let doc = Document::from_bytes(&serde_json::to_vec(&data).unwrap()).unwrap();
     let mut times = [Vec::new(), Vec::new()];
     for _ in 0..repetitions {
         for (idx, method) in [BackwardEuler, Trapezoidal].into_iter().enumerate() {
+            data["simulation"]["integrationMethod"] = serde_json::json!(method);
+            let doc = Document::from_bytes(&serde_json::to_vec(&data).unwrap()).unwrap();
             let start = std::time::Instant::now();
-            let (wave, warnings, _, _) =
-                simulate_for_method(&doc, method, false, |_| false).unwrap();
+            let (wave, warnings) = simulate_with_warnings(&doc, |_| false).unwrap();
             times[idx].push(start.elapsed().as_secs_f64());
             assert!(warnings.is_empty());
             check_voltage_response(&wave, method, h);
