@@ -3,9 +3,6 @@
 //! completion, shadow load, gate request and turn-on dead time.
 
 use litzsim_core::circuit::{Document, Fragment, Operation, apply, copy};
-mod common;
-
-use common::exact_wave;
 use litzsim_core::solver::simulate;
 use litzsim_core::waves::Waveform;
 use serde_json::{Value, json};
@@ -13,6 +10,7 @@ use serde_json::{Value, json};
 const EDGE_LIMIT: f64 = 1e-12;
 const F: f64 = 250e3;
 const T: f64 = 1.0 / F;
+const SWITCH_OFF_OHMS: f64 = 10e6;
 /// A power-of-two frequency makes every scheduled time exact in binary.
 const DYADIC_F: f64 = 262_144.0;
 
@@ -461,11 +459,13 @@ fn dead_time_conducts_through_the_body_diode_in_the_current_direction() {
         initial: 0.5,
         ..Timer::new(F)
     };
-    let wave = exact_wave(
-        &document(&leg(timer, constant(0.5), 5e-8, 10.0 * T)),
-        || false,
-    )
-    .unwrap();
+    let value = leg(timer, constant(0.5), 5e-8, 10.0 * T);
+    let bus = value["parts"]["V1"]["parameters"]["voltage_V"]
+        .as_f64()
+        .unwrap();
+    // The opposite MOSFET blocks about the bus voltage. Allow twice its leakage.
+    let leakage = 2.0 * bus / SWITCH_OFF_OHMS;
+    let wave = run(&value);
     let [a, b, q1, q2, il] =
         ["DPWM1_gateA", "DPWM1_gateB", "Q1_A", "Q2_A", "L1_A"].map(|name| column(&wave, name));
     let (mut positive, mut negative) = (0, 0);
@@ -474,15 +474,14 @@ fn dead_time_conducts_through_the_body_diode_in_the_current_direction() {
         if row[a] != 0.0 || row[b] != 0.0 {
             continue;
         }
-        let tolerance = 1e-9 * row[il].abs().max(1e-3);
         if row[il] > 1e-3 {
             positive += 1;
-            assert!((row[q2] + row[il]).abs() <= tolerance, "{row:?}");
-            assert_eq!(row[q1], 0.0, "{row:?}");
+            assert!((row[q2] + row[il]).abs() <= leakage, "{row:?}");
+            assert!(row[q1].abs() <= leakage, "{row:?}");
         } else if row[il] < -1e-3 {
             negative += 1;
-            assert!((row[q1] - row[il]).abs() <= tolerance, "{row:?}");
-            assert_eq!(row[q2], 0.0, "{row:?}");
+            assert!((row[q1] - row[il]).abs() <= leakage, "{row:?}");
+            assert!(row[q2].abs() <= leakage, "{row:?}");
         }
     }
     assert!(positive >= 20 && negative >= 20, "{positive} {negative}");
