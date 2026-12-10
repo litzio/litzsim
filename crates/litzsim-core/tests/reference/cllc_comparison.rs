@@ -2,7 +2,18 @@
 use crate::acceptance::{passes, roundoff};
 use crate::reference::cllc::*;
 use crate::stage5::{Fixture, observe, run};
-use litzsim_core::solver::IntegrationMethod;
+use litzsim_core::{
+    circuit::Document,
+    solver::{IntegrationMethod, simulate_with_warnings},
+};
+use serde_json::{Value, json};
+
+const SWITCH_ON_OHMS: f64 = 10e-6;
+const SWITCH_OFF_OHMS: f64 = 10e6;
+const TANK_CHANNELS: [&str; 10] = [
+    "I1_A", "Ibat_A", "VdsAh_V", "VdsAl_V", "VdsBh_V", "VdsBl_V", "Dah_A", "Dal_A", "Dbh_A",
+    "Dbl_A",
+];
 
 #[test]
 fn floating_receiver_first_diagonal() {
@@ -64,25 +75,38 @@ fn floating_receiver_first_diagonal() {
     }
 }
 
+fn observe_settled_cllc(h: f64) -> Vec<(f64, [f64; 10])> {
+    let mut input: Value =
+        serde_json::from_str(include_str!("../../../../examples/reference/cllc.litzsim")).unwrap();
+    input["simulation"]["timeStep_s"] = json!(h);
+    input["simulation"]["stopTime_s"] = json!(STOP);
+    input["simulation"]["integrationMethod"] = json!(IntegrationMethod::Trapezoidal);
+    let doc = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
+    let (wave, warnings) = simulate_with_warnings(&doc, |_| false).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    crate::acceptance::assert_window(wave.rows().map(|row| row[0]), STOP);
+    let columns =
+        TANK_CHANNELS.map(|name| wave.channels().iter().position(|c| c.name == name).unwrap());
+    wave.rows()
+        .map(|row| {
+            let values = columns.map(|column| row[column]);
+            assert!(values.iter().all(|v| v.is_finite()), "at {}", row[0]);
+            (row[0], values)
+        })
+        .collect()
+}
+
 #[test]
 fn settled_charge_and_both_clamps_through_every_turn_on() {
-    // Include the first gate release at 5 µs in the same storage audit.
-    let stop = HALF + 10e-9;
-    let wave = run(Fixture::Cllc(IntegrationMethod::BackwardEuler), 10e-9, stop).unwrap();
-    crate::acceptance::assert_window(wave.rows().map(|row| row[0]), stop);
-
     let truth = settled();
     let floor = roundoff(8000 + 4 * 8 + 4096); // finest steps, event side rows, reference grid
     let compare = |h| {
-        let rows = observe(
-            Fixture::Cllc(IntegrationMethod::Trapezoidal),
-            h,
-            STOP,
-            [
-                "I1_A", "Ibat_A", "VdsAh_V", "VdsAl_V", "VdsBh_V", "VdsBl_V", "Dah_A", "Dal_A",
-                "Dbh_A", "Dbl_A",
-            ],
-        );
+        let rows = observe_settled_cllc(h);
+        // Each Vds is clamped by one body diode. The independent 18.68 A
+        // peak bounds the leg current to 20 A. The bus bounds off leakage.
+        let contact_limit = 2. * 20. * SWITCH_ON_OHMS;
+        let leakage_limit = 2. * BUS / SWITCH_OFF_OHMS;
+        let mut max_contact_drop: f64 = 0.;
 
         let mut zvs_error = 0_f64;
         for (k, &contact) in truth.clamp_starts.iter().enumerate() {
@@ -101,12 +125,14 @@ fn settled_charge_and_both_clamps_through_every_turn_on() {
             );
             let targets = if k % 2 == 0 { [1, 2] } else { [0, 3] };
             for leg in targets {
-                let clamped =
-                    |row: &[f64; 10]| row[2 + leg].abs() <= BUS * floor && row[6 + leg] > 0.;
+                let clamped = |row: &[f64; 10]| {
+                    row[2 + leg].abs() <= contact_limit && row[6 + leg] > leakage_limit
+                };
                 assert!(
                     clamped(&rows[end].1),
                     "target body diode must conduct at gate minus"
                 );
+                max_contact_drop = max_contact_drop.max(rows[end].1[2 + leg].abs());
                 let first = rows[..=end]
                     .iter()
                     .rev()
@@ -132,6 +158,7 @@ fn settled_charge_and_both_clamps_through_every_turn_on() {
                 (t, [ip, is.abs()])
             })
             .collect();
+        eprintln!("h={h:e}: max gate-minus diode drop {max_contact_drop:e} V");
         let [peak, rms, p] = metrics(&actual);
         let [ref_peak, ref_rms, ref_p] = metrics(&matched);
         assert!(p > 0., "battery must absorb power");
@@ -157,6 +184,24 @@ fn settled_charge_and_both_clamps_through_every_turn_on() {
             "metric {j}: {sequence:?}"
         );
     }
+}
+
+#[test]
+fn exact_settled_cllc_storage_and_receiver_audit() {
+    // Include the first gate release at 5 us in the same storage audit.
+    let stop = HALF + 10e-9;
+    let wave = run(Fixture::Cllc(IntegrationMethod::BackwardEuler), 10e-9, stop).unwrap();
+    crate::acceptance::assert_window(wave.rows().map(|row| row[0]), stop);
+    std::thread::scope(|scope| {
+        let trials = [10e-9, 5e-9, 2.5e-9].map(|h| {
+            scope
+                .spawn(move || run(Fixture::Cllc(IntegrationMethod::Trapezoidal), h, STOP).unwrap())
+        });
+        for trial in trials {
+            let wave = trial.join().unwrap();
+            crate::acceptance::assert_window(wave.rows().map(|row| row[0]), STOP);
+        }
+    });
 }
 
 #[test]
