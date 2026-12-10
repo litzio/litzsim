@@ -2,13 +2,13 @@
 //! stage-5 fixtures saved as files.
 use crate::acceptance::{assert_window, passes, roundoff};
 use crate::reference::{advance, coupled::*};
-use crate::stage5::{self, Fixture, run};
+use crate::stage5::Fixture;
 use litzsim_core::{
-    circuit::Document,
-    solver::{
+    circuit::{
+        Document,
         IntegrationMethod::{BackwardEuler, Trapezoidal},
-        simulate_with_warnings,
     },
+    solver::simulate_with_warnings,
 };
 use serde_json::{Value, json};
 
@@ -39,7 +39,6 @@ fn source(fixture: Fixture) -> &'static str {
         Fixture::Clamped => include_str!("coupled_fixtures/clamped.litzsim"),
         Fixture::ForcedOpen => include_str!("coupled_fixtures/forced-open.litzsim"),
         Fixture::Forward => include_str!("coupled_fixtures/forward.litzsim"),
-        _ => unreachable!("{fixture:?}"),
     }
 }
 
@@ -254,31 +253,6 @@ fn coupled_cutsets_preserve_winding_currents_and_diagnose_missing_return() {
         for j in 0..2 {
             assert!((actual[j] - expected[j]).abs() < 0.01);
         }
-    }
-}
-
-#[test]
-fn exact_coupled_cut_diagnoses_missing_return() {
-    let stop = 100e-6;
-    for h in [1e-6, 0.5e-6, 0.25e-6] {
-        // Establish that this circuit actually carries current up to the
-        // commanded opening; an unrelated startup diagnosis must fail.
-        let last_closed = OPEN_EDGE - h / 2.;
-        let before = stage5::observe(Fixture::ForcedOpen, h, last_closed, CHANNELS);
-        let expected = switched_cut_at(last_closed, false, false).unwrap();
-        let (_, actual) = before.last().unwrap();
-        for j in 0..2 {
-            assert!((actual[j] - expected[j]).abs() < 0.01);
-        }
-        let error = run(Fixture::ForcedOpen, h, stop)
-            .err()
-            .expect("no return for nonzero i2");
-        assert_eq!(error.code, "singularCircuit", "{error}");
-        let evidence = error.to_string();
-        assert!(
-            evidence.contains("T1") && evidence.contains("S_cut") && evidence.contains("p2"),
-            "{evidence}"
-        );
     }
 }
 

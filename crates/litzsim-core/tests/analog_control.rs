@@ -1,9 +1,6 @@
-mod common;
-
-use common::exact_wave;
 use litzsim_core::circuit::Document;
 use litzsim_core::solver::{
-    ROOT_TIME_TOLERANCE, simulate, simulate_exact, simulate_with_details, simulate_with_warnings,
+    ROOT_TIME_TOLERANCE, simulate, simulate_with_details, simulate_with_warnings,
 };
 use litzsim_core::waves::Waveform;
 use serde_json::{Value, json};
@@ -197,15 +194,6 @@ fn comparator_root_stops_within_the_event_time_budget() {
     };
     let error = (fall - DUTY * PERIOD).abs();
     assert!(error <= EDGE_TOLERANCE, "edge error {error:e} s");
-}
-
-#[test]
-fn exact_comparator_root_stops_within_the_trial_budget() {
-    let document = short_comparator_buck();
-    let (_, _, _, audit) = simulate_exact(&document, true, |_| false).unwrap();
-    // Includes subdivision, root and right-limit trials on this short fixture.
-    let trials = audit.unwrap().mode_search.trial.solves;
-    assert!(trials <= 36, "{trials} trial solves");
 }
 
 #[test]
@@ -1616,21 +1604,6 @@ fn rc_observation_fixture() -> (Value, Value) {
 }
 
 #[test]
-fn exact_rc_observation_audit_excludes_the_trial_from_accepted_energy() {
-    let (base, watch) = rc_observation_fixture();
-    let (_, _, _, base_audit) = simulate_exact(&document(&base), true, |_| false).unwrap();
-    let (_, _, _, watch_audit) = simulate_exact(&document(&watch), true, |_| false).unwrap();
-    let base_audit = base_audit.unwrap();
-    let watch_audit = watch_audit.unwrap();
-    assert!(watch_audit.mode_search.trial.solves > base_audit.mode_search.trial.solves);
-    // One recorded off-grid observation adds six electrical equations.
-    let mut expected_residual = json!(base_audit.linear_residual);
-    expected_residual["evaluatedRows"] = json!(base_audit.linear_residual.evaluated_rows + 6);
-    assert_eq!(json!(watch_audit.linear_residual), expected_residual);
-    assert_eq!(json!(watch_audit.energy), json!(base_audit.energy));
-}
-
-#[test]
 #[ignore = "#535: the RC observation changes the accepted capacitor voltage"]
 fn rc_observation_reads_the_trial_voltage_without_committing_the_half_step() {
     let (base, mut v) = rc_observation_fixture();
@@ -1978,48 +1951,6 @@ fn initial_comparator_feedback_is_read_before_switching_and_only_once() {
 }
 
 #[test]
-fn exact_initial_comparator_feedback_audit_and_open_inductor_diagnostic() {
-    let (independent, mut value) = initial_comparator_feedback_fixture();
-    let (_, _, _, independent_audit) =
-        simulate_exact(&document(&independent), true, |_| false).unwrap();
-    let independent_audit = independent_audit.unwrap();
-    let (_, _, _, audit) = simulate_exact(&document(&value), true, |_| false).unwrap();
-    let audit = audit.unwrap();
-    assert_eq!(independent_audit.mode_search.startup.solves, 1);
-    assert_eq!(audit.mode_search.startup.solves, 2);
-    // The feedback gate also switches at the stop boundary. Both runs
-    // commit one eight-row startup solve and one positive step.
-    assert_eq!(audit.mode_search.boundary.solves, 1);
-    assert_eq!(independent_audit.mode_search.boundary.solves, 0);
-    assert_eq!(audit.linear_residual.evaluated_rows, 24);
-    assert_eq!(independent_audit.linear_residual.evaluated_rows, 16);
-    assert_eq!(
-        json!(audit.linear_residual.maximum),
-        json!(independent_audit.linear_residual.maximum)
-    );
-    assert_eq!(json!(audit.energy), json!(independent_audit.energy));
-    // Only an already-closed gate can provide a path for the initial iL
-    // once the freewheel diode is removed.
-    value["parts"].as_object_mut().unwrap().remove("D1");
-    value["layout"].as_object_mut().unwrap().remove("D1");
-    value["nets"]["sw"] = json!(["Q1.s", "L1.p", "VS.p", "VSW.p"]);
-    value["nets"]["ground"] = json!(["GND.ref", "V1.n", "C1.n", "R1.n", "VC.n", "VS.n", "VSW.n"]);
-    let error = exact_wave(&document(&value), || false).unwrap_err();
-    assert_eq!(error.code, "singularCircuit");
-    assert!(
-        error.message.contains("L1") && error.message.contains("at 0 s"),
-        "{error}"
-    );
-    value["nets"]["carrier"] = json!(["ZERO.out", "CMP1.minus"]);
-    value["parts"]["ZERO"] = json!({"type": "constant", "parameters": {"value": 0}});
-    let independent = exact_wave(&document(&value), || false).unwrap();
-    assert_eq!(
-        independent.rows().next().unwrap()[column(&independent, "VSW_V")],
-        12.0
-    );
-}
-
-#[test]
 fn feedback_and_timed_switch_change_together_using_one_left_limit() {
     let edge = 15e-6_f64;
     let step = 10e-6;
@@ -2166,55 +2097,6 @@ fn comparator_final_switch_rows_match_continuation_and_recording_stride() {
         }
     }
     assert_eq!(full.rows().last().unwrap()[0], longer);
-}
-
-#[test]
-fn comparator_right_limit_diagnoses_final_and_unrecorded_shorts() {
-    let mut value: Value =
-        serde_json::from_str(include_str!("../../../examples/rc-load-step.litzsim")).unwrap();
-    value["simulation"]["integrationMethod"] = json!("backwardEuler");
-    value["parts"].as_object_mut().unwrap().remove("R2");
-    value["layout"].as_object_mut().unwrap().remove("R2");
-    value["nets"].as_object_mut().unwrap().remove("branch");
-    let edge = 755e-6_f64;
-    value["simulation"]["timeStep_s"] = json!(edge / 151.0);
-    value["parts"]["SW1"] = json!({"type": "nmos", "parameters": {}});
-    value["parts"]["REF"] =
-        json!({"type": "step", "parameters": {"stepTime_s": edge, "before": 10, "after": -1}});
-    value["parts"]["VS"] = json!({"type": "voltageSensor", "parameters": {"gain": 1}});
-    value["parts"]["CMP1"] =
-        json!({"type": "comparator", "parameters": {}, "record": {"output": true}});
-    value["nets"]["ground"] = json!(["V1.n", "C1.n", "GND.ref", "SW1.s", "VS.n"]);
-    value["nets"]["output"] = json!(["R1.n", "C1.p", "SW1.d", "VS.p"]);
-    value["nets"]["gate"] = json!(["CMP1.out", "SW1.g"]);
-    value["nets"]["plus"] = json!(["VS.out", "CMP1.plus"]);
-    value["nets"]["minus"] = json!(["REF.out", "CMP1.minus"]);
-    for stop in [edge.next_down(), edge, edge.next_up(), edge + 20e-6] {
-        value["simulation"]["stopTime_s"] = json!(stop);
-        let mut first = None;
-        for stride in [None, Some(4.0 * edge / 151.0)] {
-            if let Some(stride) = stride {
-                value["simulation"]["outputStep_s"] = json!(stride);
-            } else {
-                value["simulation"]
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("outputStep_s");
-            }
-            let error = exact_wave(&document(&value), || false).unwrap_err();
-            assert_eq!(error.code, "singularCircuit");
-            assert!(error.message.contains("Ideal voltage constraint loop"));
-            assert!(error.message.contains("SW1") && error.message.contains("C1"));
-            let at = if stop <= edge.next_up() {
-                stop
-            } else {
-                151.0 * (edge / 151.0)
-            };
-            assert!(error.message.contains(&format!("at {at} s")), "{error}");
-            let error = json!(error);
-            assert_eq!(&error, first.get_or_insert_with(|| error.clone()));
-        }
-    }
 }
 
 #[test]

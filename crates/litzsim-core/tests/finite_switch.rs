@@ -1,8 +1,4 @@
-use litzsim_core::{
-    circuit::Document,
-    solver::{simulate, simulate_exact},
-    waves::Waveform,
-};
+use litzsim_core::{circuit::Document, solver::simulate, waves::Waveform};
 mod example_observables;
 
 #[test]
@@ -94,40 +90,6 @@ fn measures(wave: &Waveform, name: &str) -> [f64; 4] {
         max.abs().max(min.abs()),
         max - min,
     ]
-}
-
-#[test]
-fn default_kernel_matches_exact_observables() {
-    for (input, channels) in [
-        (
-            include_bytes!("../../../examples/clamp-buck.litzsim").as_slice(),
-            ["VC_V", "L1_A"],
-        ),
-        (
-            include_bytes!("../../../examples/boost-dcm.litzsim").as_slice(),
-            ["VC_V", "L1_A"],
-        ),
-        (
-            include_bytes!("../../../examples/synchronous-buck.litzsim").as_slice(),
-            ["VC_V", "L1_A"],
-        ),
-    ] {
-        let document = Document::from_bytes(input).unwrap();
-        let actual = simulate(&document, || false).unwrap();
-        let (reference, _, _, _) = simulate_exact(&document, false, |_| false).unwrap();
-        for channel in channels {
-            let expected = measures(&reference, channel);
-            for (index, got) in measures(&actual, channel).into_iter().enumerate() {
-                let scale = expected[index].abs().max(0.01 * expected[2]);
-                let tolerance = if index == 3 { 0.05 } else { 0.01 };
-                assert!(
-                    (got - expected[index]).abs() <= tolerance * scale,
-                    "{channel} metric {index}: {got} vs {}",
-                    expected[index],
-                );
-            }
-        }
-    }
 }
 
 #[test]

@@ -1,11 +1,10 @@
 use super::reference::cases::{Case, Trace, checked_reference, waveform_errors};
 use litzsim_core::{
-    circuit::Document,
-    solver::{
-        IntegrationMethod,
+    circuit::{
+        Document, IntegrationMethod,
         IntegrationMethod::{BackwardEuler, Trapezoidal},
-        simulate_with_warnings,
     },
+    solver::simulate_with_warnings,
     waves::Waveform,
 };
 use serde_json::{Value, json};

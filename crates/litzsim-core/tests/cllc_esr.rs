@@ -1,6 +1,6 @@
 use litzsim_core::{
-    circuit::Document,
-    solver::{IntegrationMethod, simulate, simulate_for_method},
+    circuit::{Document, IntegrationMethod},
+    solver::simulate,
 };
 
 const SWITCH_ON_OHMS: f64 = 10e-6;
@@ -49,46 +49,6 @@ fn cllc_esr_certifies_simultaneous_rail_contact() {
             assert!((time - 46.142729e-9).abs() <= 2.5e-9);
         }
         assert_eq!(wave.rows().last().unwrap()[0], 55e-9);
-    }
-}
-
-#[test]
-fn exact_cllc_esr_simultaneous_rail_contact_audit() {
-    // Same warm start and ESR as the PLECS comparison, with a short stop
-    // just after the first contact in the opening dead time.
-    let doc = Document::from_bytes(CIRCUIT).unwrap();
-    for method in [
-        IntegrationMethod::BackwardEuler,
-        IntegrationMethod::Trapezoidal,
-    ] {
-        let (_, _, _, audit) = simulate_for_method(&doc, method, true, |_| false)
-            .unwrap_or_else(|error| panic!("{method:?}: {error}"));
-        let audit = audit.unwrap();
-        let check = |residual: &litzsim_core::solver::LinearResidual| {
-            assert_eq!(residual.unmeasured_rows, 0);
-            assert!(residual.maximum.as_ref().unwrap().eta <= 1e-12);
-        };
-        check(&audit.linear_residual);
-        let events = audit.event_step_residual.unwrap();
-        check(&events.natural.rows);
-        assert_eq!(events.natural.violations, 0);
-        let commutation = audit.commutation;
-        assert_eq!(commutation.natural_events, 1);
-        assert_eq!(commutation.changed_branches, 2);
-        assert!(commutation.unresolved_intervals.is_empty());
-        assert_eq!(commutation.unverified_endpoints, 0);
-        assert!(commutation.conducting_current.minimum.unwrap().value >= 0.);
-        assert!(commutation.blocking_voltage.minimum.unwrap().value >= 0.);
-        assert!(
-            audit
-                .max_inductor_current_jump
-                .is_none_or(|jump| jump.value == 0.)
-        );
-        assert!(
-            audit
-                .max_capacitor_voltage_jump
-                .is_none_or(|jump| jump.value == 0.)
-        );
     }
 }
 
@@ -146,38 +106,5 @@ fn cllc_esr_asymmetries_keep_two_physical_contacts() {
         } else {
             assert!(gap > 0., "contact order: {gap:e} s");
         }
-    }
-}
-
-#[test]
-fn exact_cllc_esr_asymmetrical_contacts_audit() {
-    for (parameter, value) in ASYMMETRIES {
-        let (doc, _) = asymmetrical_document(parameter, value);
-        let (_, _, _, audit) =
-            simulate_for_method(&doc, IntegrationMethod::Trapezoidal, true, |_| false)
-                .unwrap_or_else(|error| panic!("CBh {parameter}={value}: {error}"));
-        let audit = audit.unwrap();
-        assert_eq!(audit.commutation.natural_events, 2);
-        assert_eq!(audit.commutation.changed_branches, 2);
-        assert!(audit.commutation.unresolved_intervals.is_empty());
-        assert_eq!(audit.commutation.unverified_endpoints, 0);
-        assert!(audit.commutation.conducting_current.minimum.unwrap().value >= 0.);
-        assert!(audit.commutation.blocking_voltage.minimum.unwrap().value >= 0.);
-        assert!(
-            audit
-                .max_capacitor_voltage_jump
-                .is_none_or(|jump| jump.value == 0.)
-        );
-        assert!(
-            audit
-                .max_inductor_current_jump
-                .is_none_or(|jump| jump.value == 0.)
-        );
-        assert_eq!(audit.linear_residual.unmeasured_rows, 0);
-        assert!(audit.linear_residual.maximum.unwrap().eta <= 1e-12);
-        let natural = audit.event_step_residual.unwrap().natural;
-        assert_eq!(natural.violations, 0);
-        assert_eq!(natural.rows.unmeasured_rows, 0);
-        assert!(natural.rows.maximum.unwrap().eta <= 1e-12);
     }
 }

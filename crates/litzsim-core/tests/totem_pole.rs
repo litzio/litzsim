@@ -1,10 +1,9 @@
-#![cfg(feature = "kernel-comparison")]
 use litzsim_core::{
-    circuit::Document,
-    solver::{
+    circuit::{
+        Document,
         IntegrationMethod::{BackwardEuler, Trapezoidal},
-        simulate_for_method, simulate_with_warnings,
     },
+    solver::simulate_with_warnings,
 };
 const SWITCH_OFF_OHMS: f64 = 10e6;
 const CIRCUIT: &[u8] = include_bytes!("../../../tests/fixtures/pfc-current-control.litzsim");
@@ -16,18 +15,6 @@ fn span(values: impl Iterator<Item = f64>) -> (f64, f64) {
     values.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
         (lo.min(v), hi.max(v))
     })
-}
-
-#[test]
-fn exact_current_control_audit() {
-    let doc = Document::from_bytes(CIRCUIT).unwrap();
-    for method in [BackwardEuler, Trapezoidal] {
-        let (_, warnings, _, audit) = simulate_for_method(&doc, method, true, |_| false).unwrap();
-        assert!(warnings.is_empty());
-        let comm = audit.unwrap().commutation;
-        assert_eq!(comm.natural_events, 0);
-        assert!(comm.unresolved_intervals.is_empty());
-    }
 }
 
 #[test]
@@ -136,63 +123,11 @@ fn current_control() {
         }
     }
 }
-#[test]
-#[ignore = "nine alternating release timing pairs"]
-fn wall_time() {
-    benchmark(true);
-}
-
-#[test]
-#[ignore = "nine alternating release timing pairs with audit disabled"]
-fn wall_time_without_audit() {
-    benchmark(false);
-}
-
-fn benchmark(audit_enabled: bool) {
-    use std::time::Instant;
-    let doc = Document::from_bytes(CIRCUIT).unwrap();
-    let mut times = [Vec::new(), Vec::new()];
-    for _ in 0..9 {
-        for (i, method) in [BackwardEuler, Trapezoidal].into_iter().enumerate() {
-            let start = Instant::now();
-            let run = simulate_for_method(&doc, method, audit_enabled, |_| false).unwrap();
-            times[i].push(start.elapsed().as_secs_f64());
-            drop(run);
-        }
-    }
-    for (method, mut values) in [BackwardEuler, Trapezoidal].into_iter().zip(times) {
-        values.sort_by(f64::total_cmp);
-        println!("{method:?}: median {:.4} s ({values:?})", values[4]);
-    }
-}
-
-#[test]
-#[ignore = "repeat the grid refinement comparison in release mode"]
-fn grid_refinement() {
-    let mut data: serde_json::Value = serde_json::from_slice(CIRCUIT).unwrap();
-    for h in [1e-6, 0.5e-6, 0.25e-6] {
-        data["simulation"]["timeStep_s"] = h.into();
-        let doc = Document::from_bytes(&serde_json::to_vec(&data).unwrap()).unwrap();
-        for method in [BackwardEuler, Trapezoidal] {
-            let (wave, _, _, audit) = simulate_for_method(&doc, method, true, |_| false).unwrap();
-            let bus = wave
-                .channels()
-                .iter()
-                .position(|c| c.name == "Cdc_V")
-                .unwrap();
-            let range = span(wave.rows().map(|r| r[bus]));
-            let at_cycle = wave.rows().find(|r| (r[0] - 0.02).abs() < 1e-14).unwrap()[bus];
-            assert_eq!(audit.unwrap().commutation.natural_events, 0);
-            println!("{method:?} h={h} bus={range:?} at 20 ms={at_cycle}");
-        }
-    }
-}
-
 const VOLTAGE_LOOP: &[u8] = include_bytes!("../../../examples/pfc.litzsim");
 
 fn check_voltage_response(
     wave: &litzsim_core::waves::Waveform,
-    method: litzsim_core::solver::IntegrationMethod,
+    method: litzsim_core::circuit::IntegrationMethod,
     h: f64,
 ) {
     let col = |name: &str| wave.channels().iter().position(|c| c.name == name).unwrap();
