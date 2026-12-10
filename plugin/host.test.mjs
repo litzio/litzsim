@@ -8,6 +8,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { coreTestTemp } from "./core-test-temp.mjs";
 import { activate } from "./host.mjs";
 
 const release = fileURLToPath(new URL("../target/release/", import.meta.url));
@@ -15,10 +16,11 @@ const executable = ["litzsim.exe", "litzsim"].map(name => path.join(release, nam
 const realSpawn = childProcess.spawn;
 
 function trackCore(t, start = options => realSpawn(executable, ["serve"], options)) {
+  const temp = coreTestTemp();
   const children = [];
   t.mock.method(childProcess, "spawn", (_file, args, options) => {
     assert.deepEqual(args, ["serve"]);
-    const child = start(options, children.length);
+    const child = start({ ...options, env: temp.env(options.env) }, children.length);
     children.push({ child, closed: once(child, "close") });
     return child;
   });
@@ -26,9 +28,13 @@ function trackCore(t, start = options => realSpawn(executable, ["serve"], option
   t.after(async () => {
     t.mock.restoreAll();
     syncBuiltinESMExports();
-    for (const { child, closed } of children) {
-      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-      await closed;
+    try {
+      for (const { child, closed } of children) {
+        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+        await closed;
+      }
+    } finally {
+      temp.remove();
     }
   });
   return children;

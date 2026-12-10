@@ -3,6 +3,9 @@ use serde_json::json;
 use std::fs;
 use std::sync::Barrier;
 
+#[path = "../../../../tests/support/save_test.rs"]
+mod save_test;
+
 const RC: &[u8] = include_bytes!("../../../../examples/rc.litzsim");
 const RLC: &[u8] = include_bytes!("../../../../examples/rlc.litzsim");
 const BUCK: &[u8] = include_bytes!("../../../../examples/buck.litzsim");
@@ -886,6 +889,9 @@ struct SaveTestDirectory(std::path::PathBuf);
 
 #[test]
 fn label_text_changes_connections_while_part_rename_preserves_them() {
+    if !save_test::run_in_isolated_process() {
+        return;
+    }
     let original = Document::from_bytes(RC).unwrap();
     let ops = serde_json::from_value::<Vec<Operation>>(json!([
         {"op":"add","type":"label","grid":[2,-1]},
@@ -1091,6 +1097,9 @@ fn copies_one_part_with_its_pose_parameters_and_recording() {
 
 #[test]
 fn pastes_only_internal_wiring_and_keeps_label_links_through_save_and_undo() {
+    if !save_test::run_in_isolated_process() {
+        return;
+    }
     let rc = Document::from_bytes(RC).unwrap();
     let ops = serde_json::from_value::<Vec<Operation>>(json!([
         {"op":"add","type":"label","grid":[-2,-1]},
@@ -1227,6 +1236,9 @@ impl Drop for SaveTestDirectory {
 
 #[test]
 fn added_voltage_probe_round_trips_with_its_ground_reference() {
+    if !save_test::run_in_isolated_process() {
+        return;
+    }
     let original = Document::from_bytes(BUCK).unwrap();
     let edited = apply(
         &original,
@@ -1260,6 +1272,9 @@ fn added_voltage_probe_round_trips_with_its_ground_reference() {
 
 #[test]
 fn signal_probe_round_trips_and_follows_the_renamed_channel() {
+    if !save_test::run_in_isolated_process() {
+        return;
+    }
     let original = Document::from_bytes(include_bytes!(
         "../../../../examples/control-signals.litzsim"
     ))
@@ -1316,6 +1331,9 @@ fn signal_probe_round_trips_and_follows_the_renamed_channel() {
 
 #[test]
 fn feedback_parts_round_trip_through_save_layout_and_undo() {
+    if !save_test::run_in_isolated_process() {
+        return;
+    }
     let original = Document::from_bytes(BUCK).unwrap();
     let revision = original.revision();
     let ops: Vec<Operation> = serde_json::from_value(json!([
@@ -1352,6 +1370,9 @@ fn feedback_parts_round_trip_through_save_layout_and_undo() {
 
 #[test]
 fn comparator_gate_round_trips_as_v5_through_edit_save_and_reopen() {
+    if !save_test::run_in_isolated_process() {
+        return;
+    }
     let original = Document::from_bytes(BUCK).unwrap();
     let ops: Vec<Operation> = serde_json::from_value(json!([
         {"op": "delete", "id": "PWM"},
@@ -1420,6 +1441,9 @@ fn carrier_and_fixed_clock_use_degrees() {
 
 #[test]
 fn pwm_clock_references_follow_rename_and_survive_save_and_undo() {
+    if !save_test::run_in_isolated_process() {
+        return;
+    }
     let bytes = include_bytes!("../../../../examples/buck-dual-loop.litzsim");
     let original = Document::from_bytes(bytes).unwrap();
     let delete = |id: &str| Operation::Delete { id: id.into() };
@@ -1477,6 +1501,9 @@ fn pwm_clock_references_follow_rename_and_survive_save_and_undo() {
 
 #[test]
 fn save_guards_raw_bytes_and_serializes_competing_writers() {
+    if !save_test::run_in_isolated_process() {
+        return;
+    }
     let folder = SaveTestDirectory::new("save");
     let directory = &folder.0;
     let path = directory.join("test.litzsim");
@@ -1666,6 +1693,9 @@ fn windows_replacement_checks_for_changes_before_retrying() {
 #[cfg(windows)]
 #[test]
 fn competing_save_reports_the_winners_revision_after_path_sharing_errors() {
+    if !save_test::run_in_isolated_process() {
+        return;
+    }
     use super::file::save_with_canonicalize;
     use std::io;
 
@@ -1779,6 +1809,9 @@ fn rename(id: &str, new_id: &str) -> Operation {
 
 #[test]
 fn rename_updates_every_reference_round_trips_and_names_the_channel() {
+    if !save_test::run_in_isolated_process() {
+        return;
+    }
     let buck = Document::from_bytes(BUCK).unwrap();
     let revision = buck.revision();
     // Q1 has a net terminal, a placement and a bend; VC is the output voltmeter.
@@ -1948,6 +1981,9 @@ fn rename_rejects_invalid_or_taken_ids_without_changing_the_document() {
 
 #[test]
 fn transfer_function_arrays_edit_save_and_reopen() {
+    if !save_test::run_in_isolated_process() {
+        return;
+    }
     let blank = Document::new();
     let added = apply(
         &blank,
@@ -2121,6 +2157,9 @@ fn transfer_function_arrays_edit_save_and_reopen() {
 
 #[test]
 fn sine_phase_defaults_survive_save_and_edit() {
+    if !save_test::run_in_isolated_process() {
+        return;
+    }
     let folder = SaveTestDirectory::new("sine-phase");
     let path = folder.0.join("sine.litzsim");
     fs::write(
@@ -2187,6 +2226,9 @@ fn sine_phase_defaults_survive_save_and_edit() {
 
 #[test]
 fn sine_theta_output_edits_keep_wiring_until_disconnected_and_round_trip() {
+    if !save_test::run_in_isolated_process() {
+        return;
+    }
     let folder = SaveTestDirectory::new("sine-theta");
     let path = folder.0.join("three-phase-dq.litzsim");
     fs::write(

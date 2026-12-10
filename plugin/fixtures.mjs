@@ -1,21 +1,36 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { after, before } from "node:test";
 import { fileURLToPath } from "node:url";
+import { coreTestTemp } from "./core-test-temp.mjs";
 
 export const root = fileURLToPath(new URL("..", import.meta.url));
 const executable = ["litzsim.exe", "litzsim"].map(name => `${root}target/release/${name}`).find(existsSync);
 let core;
 let lines;
+let closed;
+let temp;
 
 before(() => {
   assert.ok(executable, "build the core first: cargo build --release");
-  core = spawn(executable, ["serve"], { stdio: ["pipe", "pipe", "inherit"] });
+  temp = coreTestTemp();
+  core = spawn(executable, ["serve"], { stdio: ["pipe", "pipe", "inherit"], env: temp.env() });
+  closed = once(core, "close");
   lines = createInterface({ input: core.stdout })[Symbol.asyncIterator]();
 });
-after(() => core.stdin.end());
+after(async () => {
+  try {
+    if (core) {
+      core.stdin.end();
+      await closed;
+    }
+  } finally {
+    temp?.remove();
+  }
+});
 
 export async function send(op, payload = {}) {
   core.stdin.write(JSON.stringify({ ...payload, op }) + "\n");

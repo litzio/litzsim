@@ -2,8 +2,10 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
 import subprocess
+from tempfile import TemporaryDirectory
 
 
 class Circuit:
@@ -35,8 +37,12 @@ class Circuit:
                 self.ops.append(dict(op="connect", a=pins[0], b=pin))
         for key, value in dict(timeStep_s=step, stopTime_s=stop, outputStep_s=output).items():
             self.ops.append(dict(op="setSimulation", key=key, value=value))
-        with subprocess.Popen([cli, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                              text=True, encoding="utf-8") as server:
+        with (
+            TemporaryDirectory(prefix=".litzsim-save-", dir=path.parent) as temp,
+            subprocess.Popen([cli, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             text=True, encoding="utf-8",
+                             env={**os.environ, "TMP": temp, "TEMP": temp, "TMPDIR": temp}) as server,
+        ):
             def request(**payload):
                 server.stdin.write(json.dumps(payload) + "\n")
                 server.stdin.flush()
