@@ -3,7 +3,7 @@ use litzsim_core::{
     circuit::Document,
     solver::{
         IntegrationMethod::{BackwardEuler, Trapezoidal},
-        simulate_for_method,
+        simulate_for_method, simulate_with_warnings,
     },
 };
 const CIRCUIT: &[u8] = include_bytes!("../../../tests/fixtures/pfc-current-control.litzsim");
@@ -249,13 +249,13 @@ fn check_voltage_response(
 fn voltage_response(h: f64, repetitions: usize) {
     let mut data: serde_json::Value = serde_json::from_slice(VOLTAGE_LOOP).unwrap();
     data["simulation"]["timeStep_s"] = h.into();
-    let doc = Document::from_bytes(&serde_json::to_vec(&data).unwrap()).unwrap();
     let mut times = [Vec::new(), Vec::new()];
     for _ in 0..repetitions {
         for (idx, method) in [BackwardEuler, Trapezoidal].into_iter().enumerate() {
+            data["simulation"]["integrationMethod"] = serde_json::json!(method);
+            let doc = Document::from_bytes(&serde_json::to_vec(&data).unwrap()).unwrap();
             let start = std::time::Instant::now();
-            let (wave, warnings, _, _) =
-                simulate_for_method(&doc, method, false, |_| false).unwrap();
+            let (wave, warnings) = simulate_with_warnings(&doc, |_| false).unwrap();
             times[idx].push(start.elapsed().as_secs_f64());
             assert!(warnings.is_empty());
             check_voltage_response(&wave, method, h);
