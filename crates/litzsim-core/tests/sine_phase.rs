@@ -572,8 +572,30 @@ fn grid_aligned_exit_trapezoidal_coarse() {
     check_grid_aligned_exit("trapezoidal", 32);
 }
 
+fn phase_driven_rl(step: f64, inductance: f64) -> Value {
+    let mut input = two_sources(50., 50., 0., step, 0.024);
+    input["parts"].as_object_mut().unwrap().remove("U");
+    input["parts"]["L"] = json!({"type":"inductor","parameters":{
+        "inductance_H":inductance,"initialCurrent_A":0},"record":{"current":true}});
+    input["nets"]["return"] = json!(["R.n", "L.p"]);
+    input["nets"]["ref"] = json!(["G.ref", "V.n", "L.n"]);
+    input
+}
+
+#[test]
+fn exact_phase_driven_rl_extinction_audit() {
+    for method in METHODS {
+        for step in [20e-6, 10e-6] {
+            let (_, audit) = run_exact(&phase_driven_rl(step, 0.01), method);
+            assert_eq!(audit.commutation.natural_events, 2);
+            assert_eq!(audit.commutation.changed_branches, 2);
+        }
+    }
+}
+
 #[test]
 fn phase_driven_rl_extinction_matches_discrete_rows_and_continuous_current() {
+    const SWITCH_OFF_OHMS: f64 = 10e6;
     let voltage = |t: f64| 100. * (OMEGA * t).cos();
     let resistance = 10.;
     let inductance = 0.01;
@@ -589,24 +611,29 @@ fn phase_driven_rl_extinction_matches_discrete_rows_and_continuous_current() {
     for method in METHODS {
         let mut errors = Vec::new();
         for step in [20e-6, 10e-6] {
-            let mut input = two_sources(50., 50., 0., step, 0.024);
-            input["parts"].as_object_mut().unwrap().remove("U");
-            input["parts"]["L"] = json!({"type":"inductor","parameters":{
-                "inductance_H":inductance,"initialCurrent_A":0},"record":{"current":true}});
-            input["nets"]["return"] = json!(["R.n", "L.p"]);
-            input["nets"]["ref"] = json!(["G.ref", "V.n", "L.n"]);
-            let (wave, audit) = run_exact(&input, method);
-            assert_eq!(audit.commutation.natural_events, 2);
-            assert_eq!(audit.commutation.changed_branches, 2);
+            let wave = run(&phase_driven_rl(step, inductance), method);
             let channel = column(&wave, "L_A");
+            let diode_voltage = column(&wave, "D_V");
+            // #522 2-나: the series diode blocks when the loop current is
+            // within twice the leakage of its voltage.
+            let leakage = |row: &[f64]| 2. * row[diode_voltage].abs() / SWITCH_OFF_OHMS;
             let rows: Vec<_> = wave.rows().collect();
-            let extinction = rows
+            let exit = rows
                 .windows(2)
-                .find(|pair| pair[0][channel] > 0. && pair[1][channel] == 0.)
+                .position(|pair| {
+                    pair[0][channel] > leakage(pair[0]) && pair[1][channel] <= leakage(pair[1])
+                })
+                .unwrap()
+                + 1;
+            let actual = rows[exit][0];
+            // The discrete root starts from the last row before the exit.
+            let base = rows[..exit]
+                .iter()
+                .rev()
+                .find(|row| row[0] < actual)
                 .unwrap();
-            let t0 = extinction[0][0];
-            let i0 = extinction[0][channel];
-            let actual = extinction[1][0];
+            let t0 = base[0];
+            let i0 = base[channel];
             let numerator = |t: f64| {
                 if method == "backwardEuler" {
                     i0 + (t - t0) / inductance * voltage(t)
@@ -624,7 +651,8 @@ fn phase_driven_rl_extinction_matches_discrete_rows_and_continuous_current() {
                     hi = mid
                 }
             }
-            close(actual, (lo + hi) / 2., 1e-12);
+            // #522 2-가: the extinction search narrows to h × 1e-3.
+            close(actual, (lo + hi) / 2., 2. * step * 1e-3);
             let restart = 3. * PI / (2. * OMEGA);
             let mut squared_error = 0.;
             let mut squared_reference = 0.;
@@ -641,9 +669,10 @@ fn phase_driven_rl_extinction_matches_discrete_rows_and_continuous_current() {
                 squared_reference += reference.powi(2);
                 peak = peak.max(i);
                 peak_reference = peak_reference.max(reference);
-                assert!(i >= 0.0);
+                // #522 2: the diode blocks at most the 100 V amplitude.
+                assert!(i >= -2. * 100. / SWITCH_OFF_OHMS, "{method} {t}: {i}");
                 if actual < t && t < restart {
-                    assert_eq!(i, 0.);
+                    assert!(i.abs() <= leakage(row), "{method} {t}: {i}");
                 }
             }
             let rms = (squared_error / squared_reference).sqrt();
