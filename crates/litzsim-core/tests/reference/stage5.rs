@@ -396,6 +396,42 @@ pub fn observe<const N: usize>(
 }
 
 #[test]
+fn default_cllc_receiver_reverses_in_each_dead_time() {
+    // The receiver check of `run` for the trapezoidal CLLC, on the default
+    // kernel: the differential receiver voltage changes sign once inside
+    // each of the four dead times, alternating from the start.
+    use crate::reference::cllc::{DEAD, HALF, STOP};
+    for h in [10e-9, 5e-9, 2.5e-9] {
+        let c = document(Fixture::Cllc(IntegrationMethod::Trapezoidal), h, STOP);
+        let doc = Document::from_bytes(&serde_json::to_vec(&c.doc).unwrap()).unwrap();
+        let (wave, warnings) = simulate_with_warnings(&doc, |_| false).unwrap();
+        assert!(warnings.is_empty(), "h={h}: {warnings:?}");
+        crate::acceptance::assert_window(wave.rows().map(|row| row[0]), STOP);
+        let column = wave
+            .channels()
+            .iter()
+            .position(|c| c.name == "Vab_V")
+            .unwrap();
+        let mut previous = None;
+        let mut reversals = Vec::new();
+        for row in wave.rows() {
+            let sign = row[column].signum();
+            if previous.is_some_and(|prior| sign != prior) {
+                reversals.push((row[0], sign));
+            }
+            previous = Some(sign);
+        }
+        assert_eq!(reversals.len(), 4, "h={h}: {reversals:?}");
+        for (half, &(at, sign)) in reversals.iter().enumerate() {
+            let start = half as f64 * HALF;
+            assert!(at >= start && at < start + DEAD, "h={h}: {at:e} s");
+            assert_eq!(sign, if half % 2 == 0 { -1.0 } else { 1.0 });
+        }
+        eprintln!("CLLC receiver h={h}: reversals {reversals:?}");
+    }
+}
+
+#[test]
 fn transformer_tap_current_sharing() {
     for instrument_secondary in [false, true] {
         let mut c = Circuit::new(1e-6, 4e-6);
