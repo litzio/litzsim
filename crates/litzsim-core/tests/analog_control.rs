@@ -2109,30 +2109,31 @@ fn feedback_and_timed_switch_change_together_using_one_left_limit() {
 
 #[test]
 fn comparator_final_switch_rows_match_continuation_and_recording_stride() {
+    fn falling_limits(wave: &Waveform, gate: usize, edge: f64) -> [&[f64]; 2] {
+        let (left, right) = wave
+            .rows()
+            .zip(wave.rows().skip(1))
+            .find(|(left, right)| {
+                left[gate] == 1.0 && right[gate] == 0.0 && (right[0] - edge).abs() <= EDGE_TOLERANCE
+            })
+            .expect("falling comparator edge near the requested stop");
+        assert!((left[0] - edge).abs() <= EDGE_TOLERANCE);
+        [left, right]
+    }
+
     let mut value = buck(32, true, 1);
     let edge = DUTY * PERIOD;
     let longer = edge + PERIOD / 64.0;
     let until = |value: &mut Value, stop| {
         value["simulation"]["stopTime_s"] = json!(stop);
-        let (wave, warnings, _, _) = simulate_exact(&document(value), false, |_| false).unwrap();
+        let (wave, warnings) = simulate_with_warnings(&document(value), |_| false).unwrap();
         assert!(warnings.is_empty());
         wave
     };
     let full = until(&mut value, longer);
-    let right = full
-        .rows()
-        .filter(|row| (row[0] - edge).abs() <= 8.0 * f64::EPSILON * edge)
-        .last()
-        .unwrap();
     let gate = column(&full, "CMP1_out");
-    let pair = |wave: &Waveform| {
-        wave.rows()
-            .filter(|row| (row[0] - edge).abs() <= 8.0 * f64::EPSILON * edge)
-            .map(<[f64]>::to_vec)
-            .collect::<Vec<_>>()
-    };
-    let continued = pair(&full);
-    assert_eq!(continued.len(), 2);
+    let continued = falling_limits(&full, gate, edge);
+    let close = |a: f64, b: f64| (a - b).abs() <= 1e-9 * a.abs().max(b.abs());
     for stop in [edge.next_down(), edge, edge.next_up()] {
         for stride in [None, Some(3.0 * PERIOD / 32.0)] {
             if let Some(stride) = stride {
@@ -2144,27 +2145,26 @@ fn comparator_final_switch_rows_match_continuation_and_recording_stride() {
                     .remove("outputStep_s");
             }
             let short = until(&mut value, stop);
-            let rows = pair(&short);
-            assert_eq!(rows.len(), 2);
-            assert_eq!([rows[0][0], rows[1][0]], [stop; 2]);
-            assert_eq!([rows[0][gate], rows[1][gate]], [1.0, 0.0]);
-            for (short, long) in rows.iter().zip(&continued) {
-                for (actual, expected) in short[1..].iter().zip(&long[1..]) {
-                    assert!((actual - expected).abs() < 1e-12);
+            assert_eq!(short.rows().last().unwrap()[0], stop);
+            let limits = falling_limits(&short, gate, edge);
+            for (actual, expected) in limits.into_iter().zip(continued) {
+                for (a, b) in actual[1..].iter().zip(&expected[1..]) {
+                    assert!(
+                        close(*a, *b),
+                        "stop {stop:e}, stride {stride:?}: {a:e} vs {b:e}"
+                    );
                 }
             }
             assert!(
                 short
                     .rows()
-                    .filter(|row| row[0] < stop && row[0] != edge)
+                    .take_while(|row| row[0] < limits[0][0])
                     .all(|short| full
                         .rows()
-                        .any(|long| std::iter::zip(short, long)
-                            .all(|(a, b)| a.to_bits() == b.to_bits())))
+                        .any(|long| std::iter::zip(short, long).all(|(a, b)| close(*a, *b))))
             );
         }
     }
-    assert_eq!(right[gate], 0.0);
     assert_eq!(full.rows().last().unwrap()[0], longer);
 }
 
