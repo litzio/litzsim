@@ -24,6 +24,7 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
   한 배치에서 소자를 삭제한 뒤 다른 소자가 그 ID를 사용해도, 처음 소자의 ID는 `deleted`에 기록됩니다.
 - `undo`는 현재 문서와 스냅샷의 revision을 각각 receipt의 `afterRevision`, `beforeRevision`과 대조합니다. 스냅샷이 다르면 `previousMismatch`를 반환합니다. `litzsim redo FILE --expect BEFORE --after AFTER --next SNAPSHOT`은 현재 문서와 편집 후 스냅샷을 역방향으로 대조합니다. 편집 후 스냅샷이 다르면 `nextMismatch`를 반환합니다.
 - `layout`은 같은 문서 revision의 기호·단자·직각 배선·접속점·교차 점프·라벨과 겹침 진단을 반환합니다. 배선 기하는 네트의 단자 배열 순서와 무관하며, 라벨은 소유 기호 주변에 배치합니다. 좌표와 라벨 치수는 [회로도 기하 규약](../layout.md)을 따릅니다.
+- 각 기호의 `parameterUnits`는 현재 소자의 파라미터 이름과 `parts TYPE`과 같은 코어 단위를 짝지은 읽기 전용 정보입니다. 예를 들어 신호 입력 전압원과 전류원의 `gain`은 각각 `V/signal`, `A/signal`입니다. 단위가 정의된 파라미터가 없으면 이 필드를 생략합니다.
 
 회로를 만들거나 크게 고칠 때는 `litzsim layout --help`의 배치 규칙을 따릅니다. 편집 뒤 `litzsim layout FILE --json`의 `quality` 또는 파일 편집이나 상주 모드 `apply` 응답의 `layout.quality`에서 교차·꺾임·배선 길이와 라벨 수를 확인합니다. `issues`에서 겹침과 배선 실패 위치를 찾고, `labelCandidates`의 네트 ID를 `inspect`의 `pinNets`와 대조해 라벨로 이을 신호를 찾습니다. 배치를 고친 뒤 `layout`을 다시 실행해 전후 수치를 비교합니다. [품질 항목의 계산 기준](../layout.md#도면-품질-요약)
 

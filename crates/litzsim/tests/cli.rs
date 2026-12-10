@@ -52,6 +52,13 @@ fn transformer_file_runs_measures_and_round_trips_through_save() {
     let layout = folder.run(&["layout", file, "--json"], true);
     assert_eq!(layout["revision"], inspected["revision"]);
     assert_eq!(layout["issues"], json!([]));
+    let symbols = layout["symbols"].as_array().unwrap();
+    let transformer = symbols.iter().find(|symbol| symbol["id"] == "T1").unwrap();
+    let catalog = folder.run(&["parts", "idealTransformer"], true);
+    assert_eq!(
+        transformer["parameterUnits"],
+        json!({ "turnsRatio": catalog["part"]["parameters"]["turnsRatio"]["unit"] })
+    );
     for pin in ["T1.p1", "T1.n1", "T1.p2", "T1.n2"] {
         assert_eq!(layout["pins"][pin]["netId"], inspected["pinNets"][pin]);
     }

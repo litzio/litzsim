@@ -9,7 +9,7 @@ import {
   TRACE_COLORS, addPlotSignal, applyToAll, autoRange, axisUnits, defaultRun, formatValue, keepSignals, keepView, niceStep, panRange, readTimeAxis, ticks, toggleSignalAxis,
   plotRanges, plotSignalLabel, renamePlotSignal, resetPlotRanges, searchPlotChannels, showsTimeAxis, tickLabels, timeAxisProblem, zoomAxis, zoomRange,
 } from "./plot.js";
-import { CATEGORIES, CHOICES, DUTY_UPDATE_LABELS, PARAMETERS, PARTS, RECORDING_LABELS, ROTATE_SHORTCUT, formatSI, libraryCategories, partLabel, shortcutOf } from "./parts.js";
+import { CATEGORIES, CHOICES, DUTY_UPDATE_LABELS, PARAMETER_LABELS, PARTS, RECORDING_LABELS, ROTATE_SHORTCUT, formatSI, libraryCategories, partLabel, shortcutOf } from "./parts.js";
 import {
   arrayText, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming, deleteSelection, diskChange, editorNotices, errorNotice, failureText,
   inheritedClockText, initialClock, integrationStepText, isDirty, isDiskDirty, nearestPair, pasteClipboard, renameOps,
@@ -844,7 +844,7 @@ test("transfer function coefficients are typed as text and checked only by the c
   const symbol = sheet.layout.symbols.find(item => item.id === "TF1");
   assert.deepEqual(symbol.arrays, ["numerator", "denominator", "initialState"]);
   assert.equal(symbol.meterMark.text, "TF");
-  assert.deepEqual(symbol.arrays.map(name => PARAMETERS[name][0]),
+  assert.deepEqual(symbol.arrays.map(name => PARAMETER_LABELS[name]),
     ["분자 계수 (s 내림차순)", "분모 계수 (s 내림차순)", "초기 상태 (비우면 0)"]);
   assert.deepEqual(sheet.document.parts.TF1.parameters, { expression: "1/(100u*s+1)" });
   assert.deepEqual(sheet.layout.resolvedParameters.TF1, { numerator: [1], denominator: [1e-4, 1] });
@@ -1643,7 +1643,7 @@ test("a digital PWM offers its SOC to samplers and its ISR to PI blocks, and nam
     assert.ok(CHOICES[name][0], name);
     assert.deepEqual(Object.keys(CHOICES[name][1]), options);
   }
-  for (const name of Object.keys(parts.DPWM1.parameters).filter(name => !CHOICES[name])) assert.ok(PARAMETERS[name], name);
+  for (const name of Object.keys(parts.DPWM1.parameters).filter(name => !CHOICES[name])) assert.ok(PARAMETER_LABELS[name], name);
   const edited = await apply({ document: opened.document, revision: opened.revision },
     [{ op: "setParameter", id: "DPWM1", key: "shadowLoad", value: "both" }]);
   assert.equal(edited.document.parts.DPWM1.parameters.shadowLoad, "both");

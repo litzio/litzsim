@@ -101,6 +101,9 @@ pub struct Symbol<'a> {
     /// Text parameters and their allowed values, the default first.
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     pub choices: &'static [(&'static str, &'static [&'static str])],
+    /// Units declared by the core for the parameters on this part.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub parameter_units: BTreeMap<&'a str, &'static str>,
     /// Number-array parameters, in editing order. Optional ones may be absent.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub arrays: Vec<&'static str>,
