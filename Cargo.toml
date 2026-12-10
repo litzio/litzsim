@@ -1,7 +1,6 @@
 [workspace]
 members = ["crates/litzsim-core", "crates/litzsim", "xtask"]
 resolver = "3"
-exclude = ["third-party/num-bigint"]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,7 +12,3 @@ litzsim-core = { path = "crates/litzsim-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
 sha2 = "0.10"
-
-# Keep num-rational on the same BigInt type and dispatch its GCD here.
-[patch.crates-io]
-num-bigint = { path = "third-party/num-bigint" }
