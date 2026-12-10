@@ -4,7 +4,7 @@ mod common;
 
 use common::exact_wave;
 use litzsim_core::circuit::Document;
-use litzsim_core::solver::simulate_exact;
+use litzsim_core::solver::{simulate, simulate_exact};
 use litzsim_core::waves::Waveform;
 use serde_json::{Value, json};
 
@@ -393,7 +393,7 @@ fn digital_pwm_inverted_gate_stays_open_for_the_first_soc() {
 
 #[test]
 fn not_of_a_continuous_signal_cannot_drive_a_gate() {
-    let error = |value: &Value| exact_wave(&document(value), || false).unwrap_err();
+    let error = |value: &Value| simulate(&document(value), || false).unwrap_err();
     let mut direct = comparator_bridge(constant(0.3), carrier(false));
     direct["nets"]["high"] = json!(["CMP.out", "Q1.g"]);
     direct["nets"]["command"] = json!(["CMD.out", "CMP.plus", "NOT1.in"]);
@@ -449,7 +449,7 @@ fn not_of_a_continuous_signal_cannot_drive_a_gate() {
     );
     digital["parts"].as_object_mut().unwrap().remove("G");
     digital["nets"]["low"] = json!(["NOT1.out", "Q2.g"]);
-    exact_wave(&document(&digital), || false).unwrap();
+    simulate(&document(&digital), || false).unwrap();
 }
 
 #[test]
