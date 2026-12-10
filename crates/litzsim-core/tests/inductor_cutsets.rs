@@ -197,7 +197,7 @@ fn antiparallel_clamp_starts_in_the_first_nonzero_direction() {
                     column(&w, &format!("{forward}_V")),
                     column(&w, &format!("{backward}_V")),
                 );
-                let (mut i, mut t) = (0., 0.);
+                let (mut i, mut t, mut last) = (0., 0., 0.);
                 for r in w.rows().skip(1) {
                     let dt = r[0] - t;
                     let u = |time: f64| 24. * (TAU * 10000. * time).sin();
@@ -218,7 +218,7 @@ fn antiparallel_clamp_starts_in_the_first_nonzero_direction() {
                     // #522 2: the blocked diode leaks its voltage.
                     close(r[k], 0., 2. * r[vk].abs() / SWITCH_OFF_OHMS);
                     assert!(r[j] > 0.);
-                    t = r[0];
+                    (t, last) = (r[0], r[j]);
                 }
                 // Closed-form convolution of the RL impulse response and sine.
                 let rate = 8. / 220e-6;
@@ -227,8 +227,10 @@ fn antiparallel_clamp_starts_in_the_first_nonzero_direction() {
                     * (rate * (omega * t).sin() - omega * (omega * t).cos()
                         + omega * (-rate * t).exp())
                     / (rate * rate + omega * omega);
+                // The last waveform row, not the recursion, meets the closed
+                // form, so both integration methods check the waveform.
                 if h == 0.25e-6 {
-                    close(i, exact, 0.01 * exact);
+                    close(last, exact, 0.01 * exact);
                 }
                 d["simulation"]["stopTime_s"] = json!(182e-6);
                 let w = run_finite(&d, m);
@@ -450,10 +452,13 @@ fn split_buck_and_boost_match_the_equivalent_winding() {
                                 }
                             }
                             // #522 5-가: a series split starts its windings
-                            // h × 1e-4 into the first step, so it is held to
-                            // 1e-3 of each reference channel's peak.
+                            // h × 1e-4 into the first step, so its currents
+                            // and capacitor voltage are held to 1e-3 of each
+                            // reference channel's peak. The diode voltage
+                            // still meets the original 4e-6.
+                            let diode_voltage = pairs[2].1;
                             let limit = |l: usize| {
-                                if parallel {
+                                if parallel || l == diode_voltage {
                                     4e-6
                                 } else {
                                     1e-3 * reference.rows().map(|r| r[l].abs()).fold(0., f64::max)
