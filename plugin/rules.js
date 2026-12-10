@@ -606,6 +606,14 @@ export function startNotice(runId, labelWarnings) {
   return { id: `start:${runId}`, message: `짝 없는 네트 라벨 ${labelWarnings.length}개가 있는 채로 실행합니다: ${labels}`, severity: "warning" };
 }
 
+/**
+ * The card for a start refused because a run of the same circuit file is already active, started
+ * from another tab or by the assistant. The refusal leaves this circuit's run state as it was.
+ */
+export function runInProgressText(failure, file) {
+  return failureText({ ...failure, message: `${fileName(file)} 회로가 이미 실행 중입니다. 다른 탭이나 비서가 시작한 그 실행이 끝나거나 중지된 뒤 다시 실행하세요.` });
+}
+
 /** Cards of the editor: its error, then the shown run's start warning and failure (one each per run). */
 export function editorNotices(error, run, start) {
   const failed = run?.state === "failed" && run.error

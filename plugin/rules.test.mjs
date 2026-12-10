@@ -13,7 +13,7 @@ import { CATEGORIES, CHOICES, DUTY_UPDATE_LABELS, PARAMETER_LABELS, PARTS, RECOR
 import {
   arrayText, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming, deleteSelection, diskChange, editorNotices, errorNotice, failureText,
   inheritedClockText, initialClock, integrationStepText, isDirty, isDiskDirty, nearestPair, pasteClipboard, renameOps,
-  recordedParts, renameProblem, renamedIds, runBlockReason, samplingPositions, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice,
+  recordedParts, renameProblem, renamedIds, runBlockReason, runInProgressText, samplingPositions, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice,
   sumParameterOps, undoRenamed, wireStyle, SNAP_DISTANCE, ambiguousText, checkConnection, connectOp, wireHint, wirePath, wireSelectionAt, wireShape, wireSource, wireTarget,
   DEFAULT_VIEW, PANEL_SHORTCUTS, VIEW_KEY, clampPanelWidth, fieldCommits, libraryGroups, measurementRows, panelShortcut, pruneVariableDrafts, revealAxis, toggleAllGroups, toggleGroup, toggleLeftView, updateVariableDraft, variableEdit, viewSession, viewSettings, viewStore,
   coreCall, waveViewSession, waveViewSettings,
@@ -1610,6 +1610,10 @@ test("notifications: a new error replaces the card, a run warns and fails once, 
   assert.deepEqual(editorNotices(null, { runId: "r2", state: "running" }, warning), []);
   assert.deepEqual(editorNotices(null, null, null), []);
   assert.ok(editorNotices(first, failed, warning).every(card => card.id && card.message));
+
+  // A second run of the same circuit file keeps the core code and names the circuit in Korean.
+  const busy = runInProgressText({ code: "runInProgress", message: "A run of this circuit file is already active" }, "C:\\work\\buck.litzsim");
+  assert.equal(busy, "runInProgress: buck.litzsim 회로가 이미 실행 중입니다. 다른 탭이나 비서가 시작한 그 실행이 끝나거나 중지된 뒤 다시 실행하세요.");
 });
 
 test("a digital PWM offers its SOC to samplers and its ISR to PI blocks, and names its text choices", async () => {

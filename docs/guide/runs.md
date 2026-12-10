@@ -4,9 +4,9 @@ CLI에서 실행을 시작·조회·중지하고 완료된 실행을 보관하�
 
 [CLI 빌드와 빠른 시작](../../README.md#cli-빌드와-빠른-시작)을 참고합니다.
 
-`start`는 저장한 회로 파일 옆 `runs/<runId>/`에 `circuit.litzsim` 스냅샷을 저장하고 별도 감독 프로세스를 띄운 뒤 바로 반환합니다. `runId`는 접수한 로컬 시각 `YYYYMMDD-HHMMSS`(예: `20261128-093015`)이고, 같은 초의 폴더가 이미 있으면 `-1`, `-2`…를 붙입니다. 감독 프로세스가 이어서 해석 프로세스를 시작합니다. 응답의 `runDirectory`를 후속 CLI 호출에 넘기며, `pruned`는 이번 접수에서 [정리](#실행-보관과-정리)한 실행 ID 배열입니다. 같은 회로 폴더에 진행 중인 실행이 있으면 `runInProgress`를 반환합니다.
+`start`는 저장한 회로 파일 옆 `runs/<runId>/`에 `circuit.litzsim` 스냅샷을 저장하고 별도 감독 프로세스를 띄운 뒤 바로 반환합니다. `runId`는 접수한 로컬 시각 `YYYYMMDD-HHMMSS`(예: `20261128-093015`)이고, 같은 초의 폴더가 이미 있으면 `-1`, `-2`…를 붙입니다. 감독 프로세스가 이어서 해석 프로세스를 시작합니다. 응답의 `runDirectory`를 후속 CLI 호출에 넘기며, `pruned`는 이번 접수에서 [정리](#실행-보관과-정리)한 실행 ID 배열입니다. 같은 회로 파일의 실행이 진행 중이면 `runInProgress`를 반환합니다. 같은 폴더의 다른 회로 파일은 동시에 실행할 수 있습니다.
 
-`runs/active.lock`, `runs/admission.lock`과 실행 폴더의 `status.lock`은 실행이 끝나도 잠금에 다시 쓸 파일로 남습니다.
+`runs/admission.lock`, 회로 파일마다 만드는 `runs/<회로 파일 이름>.active.lock`(예: `runs/buck.litzsim.active.lock`)과 실행 폴더의 `status.lock`은 실행이 끝나도 잠금에 다시 쓸 파일로 남습니다.
 Windows의 `runDirectory`는 `\\?\`로 시작하는 verbatim 경로로 반환됩니다. 표시용으로 일반 경로가 필요하면 화면에서 변환할 수 있습니다.
 
 ```powershell
