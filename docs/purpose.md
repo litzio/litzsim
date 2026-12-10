@@ -23,7 +23,7 @@ PSIM 사용자가 받아들일 결과인지 판단한다. 설정한 종료 시�
 
 기본 경로는 온 10 µΩ·오프 10 MΩ의 유한 저항 스위치를 배정밀도(f64)로 해석한다. 기본 적분법은 사다리꼴이며 전환 뒤 적용 해석 간격 하나 동안 후진 오일러로 수치 진동을 감쇠한다. 회로에서 후진 오일러를 선택하면 전 구간에 적용한다. [실험 #427](https://github.com/litzio/litzsim/issues/427) · [기본 전환 #428](https://github.com/litzio/litzsim/issues/428)
 
-기존 정확 커널은 [CLI 비교 옵션](guide/cli.md#기존-정확-커널로-비교하기)으로 선택할 수 있다. 이전 L1 물리 불변량·L2 수치 정책·L3 관측량 계약은 그 커널의 검증 기록이다. [이전 L1/L2/L3 결정](https://github.com/litzio/litzsim/issues/163#issuecomment-7372636537)
+기존 정확 커널은 [CLI 비교 옵션](guide/cli.md#기존-정확-커널로-비교하기)으로 선택할 수 있으며 [#522](https://github.com/litzio/litzsim/issues/522)에서 삭제한다. 그때까지 새 소자·제어 블록·기능은 기본 커널에만 넣는다.
 
 ## 이후 AI 공동 편집 시연에서 해볼 일
 
