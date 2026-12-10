@@ -131,6 +131,20 @@ fn audit_counts_exact_certification_of_a_tied_positive_step() {
 
 #[test]
 fn trapezoidal_startup_certifies_the_instant_current() {
+    let input: Value = serde_json::from_str(include_str!("instant-kcl.litzsim")).unwrap();
+    let wave = default_wave(Trapezoidal, &input);
+    let initial = wave.rows().next().unwrap();
+    assert_eq!(initial[0], 0.0);
+    let current = channel(&wave, "C_A");
+    // The 10 uV cell sits on a 24 V source; binary64 cancellation alone
+    // leaves 3.8e-11 relative error. Bound it by one tenth of the product
+    // accuracy target of the channel peak.
+    close(initial[current], 0.1, 1e-3 * peak(&wave, current));
+    close(initial[channel(&wave, "R_A")], initial[current], 1e-12);
+}
+
+#[test]
+fn trapezoidal_startup_audits_the_instant_current() {
     let document = Document::from_bytes(include_bytes!("instant-kcl.litzsim")).unwrap();
     let (wave, _, _, audit) = simulate_for_method(&document, Trapezoidal, true, |_| false).unwrap();
     let audit = audit.unwrap();
@@ -222,8 +236,73 @@ fn linear_audit_includes_only_recorded_observation_solves() {
     }
 }
 
+fn probed_inductive_bridge(source: &str) -> Value {
+    let mut probed: Value = serde_json::from_str(source).unwrap();
+    probed["parts"]["Probe"] = json!({
+        "type": "currentSensor", "parameters": {"gain": 1}, "record": {"output": true}
+    });
+    let ac = probed["nets"]["acPlus"].as_array_mut().unwrap();
+    ac.retain(|pin| pin != "D1.a");
+    ac.push(json!("Probe.n"));
+    probed["nets"]["probe"] = json!(["Probe.p", "D1.a"]);
+    probed
+}
+
 #[test]
 fn inductive_bridge_reports_the_same_minimum_current_in_sensors_and_waves() {
+    let source = include_str!("../../../tests/fixtures/bridge-rl.litzsim");
+    let original: Value = serde_json::from_str(source).unwrap();
+    let probed = probed_inductive_bridge(source);
+    for (method, input) in [(BackwardEuler, &probed), (Trapezoidal, &original)] {
+        let wave = default_wave(method, input);
+        let plain = default_wave(method, &original);
+        assert_eq!(wave.rows().last().unwrap()[0], 0.02);
+        let current = channel(&wave, "L_A");
+        let diodes = ["D1_A", "D2_A", "D3_A", "D4_A"].map(|name| channel(&wave, name));
+        let middle = wave.rows().filter(|row| row[0] == 0.01).last().unwrap();
+        assert!(middle[current] > 0.0);
+        if method == BackwardEuler {
+            close(
+                middle[channel(&wave, "Probe_out")],
+                -middle[diodes[0]],
+                1e-12,
+            );
+        }
+        let diode_peak = diodes
+            .into_iter()
+            .map(|column| peak(&wave, column))
+            .fold(0.0, f64::max);
+        for row in wave.rows() {
+            let [d1, d2, d3, d4] = diodes.map(|column| row[column]);
+            close(d1 + d2, row[current], 1e-12);
+            close(d3 + d4, row[current], 1e-12);
+            if [d1, d2, d3, d4].iter().all(|&i| i > 0.0) {
+                let line = 200.0 * (TAU * 50.0 * row[0]).sin();
+                // With all four junctions on, the AC terminals see two
+                // 2 Ron paths in parallel behind the 0.5 ohm source. The line
+                // current falls short of 200 A sin by line Ron / (0.5 + Ron),
+                // and each diode carries half of that shortfall.
+                let limit =
+                    1e-12 + 2.0 * (line * SWITCH_ON_OHMS / (0.5 + SWITCH_ON_OHMS) / 2.0).abs();
+                close(d1, (row[current] + line) / 2.0, limit);
+                close(d2, (row[current] - line) / 2.0, limit);
+                // At the turn-on instants the junction that just closed
+                // differs from its partner by microamperes.
+                close(d4, d1, 1e-3 * diode_peak);
+                close(d3, d2, 1e-3 * diode_peak);
+            }
+        }
+        let plain_mid = plain.rows().filter(|row| row[0] == 0.01).last().unwrap();
+        close(middle[current], plain_mid[channel(&plain, "L_A")], 1e-12);
+        // At the line zero the four junctions share the inductor current.
+        for column in diodes {
+            close(middle[column], middle[current] / 2.0, 1e-12);
+        }
+    }
+}
+
+#[test]
+fn inductive_bridge_audits_sensor_and_branch_sharing() {
     let source = include_str!("../../../tests/fixtures/bridge-rl.litzsim");
     let mut probed: Value = serde_json::from_str(source).unwrap();
     probed["parts"]["Probe"] = json!({
@@ -326,6 +405,10 @@ fn close(actual: f64, expected: f64, tolerance: f64) {
         (actual - expected).abs() <= tolerance,
         "{actual:.16e} vs {expected:.16e} (tolerance {tolerance:e})"
     );
+}
+
+fn peak(wave: &Waveform, column: usize) -> f64 {
+    wave.rows().map(|row| row[column].abs()).fold(0.0, f64::max)
 }
 
 fn assert_same_samples(left: &Waveform, right: &Waveform) {
@@ -670,6 +753,49 @@ fn bridge_grid_coincident_event_audit() {
 #[test]
 fn rectifier_commutates_at_zeros_including_the_stop() {
     let end: f64 = 2e-3;
+    let step = diode_bridge()["simulation"]["timeStep_s"].as_f64().unwrap();
+    let time_limit = NATURAL_TIME_FRACTION * step;
+    // Within the timing budget the 1 V, 1 kHz source moves by at most its
+    // maximum slope times the budget; the 10 ohm load carries that voltage.
+    let voltage_limit = TAU * 1000.0 * time_limit;
+    let current_limit = voltage_limit / 10.0;
+    for stop in [end.next_down(), end, end.next_up()] {
+        let mut input = diode_bridge();
+        input["simulation"]["stopTime_s"] = json!(stop);
+        let wave = default_wave(BackwardEuler, &input);
+        let events = paired_times(&wave);
+        println!("stop={stop:.18e} s, paired times={events:?}");
+        let currents = ["D1_A", "D2_A", "D3_A", "D4_A", "R_A"].map(|name| channel(&wave, name));
+        let voltages = ["D1_V", "D2_V", "D3_V", "D4_V"].map(|name| channel(&wave, name));
+        let at_zero = |row: &[f64]| {
+            for index in currents {
+                close(row[index], 0.0, current_limit);
+            }
+            for index in voltages {
+                close(row[index], 0.0, voltage_limit);
+            }
+        };
+        for index in 1..4 {
+            let zero = index as f64 * BRIDGE_PERIOD / 2.0;
+            let time = events
+                .iter()
+                .copied()
+                .find(|time| (time - zero).abs() <= time_limit)
+                .expect("recorded handoff at the line zero");
+            for row in wave.rows().filter(|row| row[0] == time) {
+                at_zero(row);
+            }
+        }
+        // The last line zero is the stop; the run ends on its left limit.
+        let last = wave.rows().next_back().unwrap();
+        assert_eq!(last[0].to_bits(), stop.to_bits());
+        at_zero(last);
+    }
+}
+
+#[test]
+fn rectifier_commutation_at_the_stop_audit() {
+    let end: f64 = 2e-3;
     let runs = [end.next_down(), end, end.next_up()].map(|stop| {
         let mut input = diode_bridge();
         input["simulation"]["stopTime_s"] = json!(stop);
@@ -903,6 +1029,64 @@ fn clamped_buck_commutates_at_analytical_zero_current() {
 #[test]
 fn clamped_buck_preserves_dcm_event_at_stop_and_with_sparse_recording() {
     let mut input = clamp_buck(0.0);
+    let step = input["simulation"]["timeStep_s"].as_f64().unwrap();
+    let leak = 5.0 / SWITCH_OFF_OHMS;
+    let full = default_wave(BackwardEuler, &input);
+    // The finite junction localizes the first extinction near the root.
+    let target = finite_diode_extinctions(&full, "D1")[0];
+    close(target, 1.0 / 12000.0, NATURAL_TIME_FRACTION * step);
+    let stops = [target.next_down(), target, target.next_up()];
+    let trials = stops.map(|stop| {
+        input["simulation"]["stopTime_s"] = json!(stop);
+        default_wave(BackwardEuler, &input)
+    });
+    input["simulation"]["stopTime_s"] = json!(target - 2e-12);
+    let before = default_wave(BackwardEuler, &input);
+    assert_eq!(paired_times(&before), [BUCK_PERIOD / 2.0]);
+    for (stop, wave) in stops.into_iter().zip(trials) {
+        let events = paired_times(&wave);
+        println!("DCM stop={stop:.18e} s, paired times={events:?}");
+        // A run that ends at the root finds the same root up to the
+        // rounding of its differently split last step.
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0], BUCK_PERIOD / 2.0);
+        close(events[1], stop, 1e-9 * stop);
+        let last = wave.rows().next_back().unwrap();
+        assert_eq!(last[0].to_bits(), stop.to_bits());
+        // It ends on the blocked side: the inductor keeps the leakage of
+        // the open switch. The -3 V clamp settles at the next grid, which
+        // clamped_buck_commutates_at_analytical_zero_current checks.
+        close(last[channel(&wave, "L1_A")], 0.0, 2.0 * leak);
+        assert!(junction_blocks(
+            last[channel(&wave, "D1_V")],
+            last[channel(&wave, "D1_A")]
+        ));
+    }
+
+    input = clamp_buck(0.0);
+    input["simulation"]["outputStep_s"] = json!(7.0 * 0.37e-6);
+    input["parts"]["PWM"]["record"] = json!({"output":false});
+    let sparse = default_wave(BackwardEuler, &input);
+    let mut full_rows = full.rows().peekable();
+    let columns: Vec<_> = sparse
+        .channels()
+        .iter()
+        .map(|c| channel(&full, &c.name))
+        .collect();
+    for row in sparse.rows() {
+        while full_rows.peek().is_some_and(|sample| sample[0] < row[0]) {
+            full_rows.next();
+        }
+        let sample = full_rows.next().expect("missing shared sample");
+        for (&column, &value) in columns.iter().zip(row) {
+            assert_eq!(sample[column].to_bits(), value.to_bits(), "t={}", row[0]);
+        }
+    }
+}
+
+#[test]
+fn clamped_buck_dcm_stop_and_sparse_audit() {
+    let mut input = clamp_buck(0.0);
     let (full, full_audit) = measure(BackwardEuler, "clamp DCM / full recording", &input);
     let expected = 1.0 / 12000.0;
     // Use the localized timestamp from the full run. With today's BE engine
@@ -995,6 +1179,38 @@ fn rc_step() -> Value {
 
 #[test]
 fn trapezoidal_rc_restarts_without_an_edge_oscillation() {
+    let wave = default_wave(Trapezoidal, &rc_step());
+    let [v, i] = ["C_V", "R_A"].map(|name| channel(&wave, name));
+    let edge = 5e-6;
+    let (mut reverse_v, mut reverse_i) = (0.0_f64, 0.0_f64);
+    let (mut previous_v, mut previous_i) = (0.0_f64, 1.0_f64);
+    let rows = wave
+        .rows()
+        .filter(|row| row[0] > edge)
+        .take(10)
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), 10);
+    for (index, row) in rows.into_iter().enumerate() {
+        close(row[0], edge + (index + 1) as f64 * 0.1e-6, 1e-15);
+        let current = (-(row[0] - edge) / 1e-6).exp();
+        println!(
+            "RC t={:e}: error={:e} V / {:e} A",
+            row[0],
+            row[v] - (1.0 - current),
+            row[i] - current
+        );
+        reverse_v = reverse_v.max(previous_v - row[v]);
+        reverse_i = reverse_i.max(row[i] - previous_i);
+        (previous_v, previous_i) = (row[v], row[i]);
+    }
+    close(reverse_v, 0.0, 1e-12);
+    close(reverse_i, 0.0, 1e-12);
+}
+
+// Pure trapezoidal restart accuracy. The finite kernel restarts each switch
+// edge with backward Euler half steps by design.
+#[test]
+fn trapezoidal_rc_restart_pure_trapezoidal_accuracy() {
     let (wave, _) = measure(Trapezoidal, "RC timed step", &rc_step());
     let [v, i] = ["C_V", "R_A"].map(|name| channel(&wave, name));
     let edge = 5e-6;
@@ -1266,8 +1482,56 @@ fn resting_inductor_survives_an_independent_load_edge() {
     }
 }
 
+fn ordinary_grid_rectifier() -> Value {
+    json!({"version":16,"layout":{},"simulation":{"timeStep_s":1e-6,"stopTime_s":2e-6},
+        "parts":{"G":{"type":"ground","parameters":{}},
+        "S":{"type":"sine","parameters":{"frequency_Hz":50,"amplitude_V":325}},
+        "D":{"type":"diode","parameters":{},"record":{"current":true,"voltage":true}},
+        "C":{"type":"capacitor","parameters":{"capacitance_F":0.00047,"initialVoltage_V":0,"esr_ohm":0}},
+        "R":{"type":"resistor","parameters":{"resistance_ohm":100}}},
+        "nets":{"gnd":["G.ref","S.n","R.n","C.n"],"source":["S.p","D.a"],"load":["D.k","C.p","R.p"]}})
+}
+
 #[test]
 fn ordinary_grid_keeps_the_conducting_rectifier_endpoint() {
+    let (step, capacitance, load) = (1e-6, 0.00047, 100.0);
+    let wave = default_wave(BackwardEuler, &ordinary_grid_rectifier());
+    let current = channel(&wave, "D_A");
+    let voltage = channel(&wave, "D_V");
+    let mut previous = 0.0;
+    for (k, expected) in [47.98782778358409_f64, 47.988848011811584, 47.98986429309779]
+        .into_iter()
+        .enumerate()
+    {
+        let time = k as f64 * step;
+        let r = wave
+            .rows()
+            .find(|row| row[0].to_bits() == time.to_bits())
+            .expect("grid sample");
+        if k == 0 {
+            // #536: t = 0 행의 커패시터 전류는 0 A로 기록된다
+            assert_eq!(r[voltage].to_bits(), 0_f64.to_bits());
+            continue;
+        }
+        // The capacitor follows the source minus the junction drop I Ron.
+        // BE turns the change of that drop over one step into C/h times it,
+        // and the load sees the drop itself. The capacitor starts at the
+        // source voltage, so the first step starts without a drop.
+        let limit = 2.0
+            * SWITCH_ON_OHMS
+            * (capacitance / step * (r[current] - previous).abs() + r[current].abs() / load);
+        println!(
+            "t={time:e}: D_A error={:e} A, limit={limit:e} A",
+            r[current] - expected
+        );
+        close(r[current], expected, limit);
+        assert!(junction_conducts(r[voltage], r[current]));
+        previous = r[current];
+    }
+}
+
+#[test]
+fn ordinary_grid_rectifier_endpoint_audit() {
     let input = json!({"version":16,"layout":{},"simulation":{"timeStep_s":1e-6,"stopTime_s":2e-6},
         "parts":{"G":{"type":"ground","parameters":{}},
         "S":{"type":"sine","parameters":{"frequency_Hz":50,"amplitude_V":325}},
@@ -1767,6 +2031,68 @@ fn buck_discrete_root(step: f64) -> f64 {
 #[test]
 fn buck_first_extinction_is_the_discrete_root_and_converges() {
     const CONTINUOUS: f64 = 75.288014577e-6;
+    let (supply, inductance) = (5.0, 1e-3);
+    let leak = supply / SWITCH_OFF_OHMS;
+    let mut input: Value =
+        serde_json::from_str(include_str!("../../../examples/buck.litzsim")).unwrap();
+    for part in ["D1", "Q1", "L1"] {
+        input["parts"][part]["record"] = json!({"voltage":true,"current":true});
+    }
+    let mut errors = Vec::new();
+    for (step, recorded) in [
+        (100e-9, 75.251559454900e-6),
+        (50e-9, 75.269746032848e-6),
+        (25e-9, 75.278870075038e-6),
+    ] {
+        input["simulation"] = json!({"timeStep_s":step,"stopTime_s":80e-6});
+        let wave = default_wave(BackwardEuler, &input);
+        let root = buck_discrete_root(step);
+        close(root, recorded, 1e-17);
+        let [diode, diode_v, inductor, mos_v, output] =
+            ["D1_A", "D1_V", "L1_A", "Q1_V", "VC_V"].map(|name| channel(&wave, name));
+        let rows: Vec<_> = wave.rows().collect();
+        let index = rows
+            .windows(2)
+            .position(|pair| {
+                junction_conducts(pair[0][diode_v], pair[0][diode])
+                    && !junction_conducts(pair[1][diode_v], pair[1][diode])
+            })
+            .expect("first freewheel extinction")
+            + 1;
+        let (lower, upper) = (rows[index - 1], rows[index]);
+        // The open switch leaks the 5 V input into the switch node, so the
+        // junction current reaches zero while the inductor still carries
+        // that leakage. At the freewheel slope Vout / L that moves the root
+        // by leak L / Vout.
+        let shift = leak * inductance / lower[output];
+        let limit = 2.0 * shift + NATURAL_TIME_FRACTION * step;
+        println!(
+            "h={step:e}: root shift={:e}s, limit={limit:e}s",
+            upper[0] - root
+        );
+        close(upper[0], root, limit);
+        close(lower[inductor], lower[diode], 2.0 * leak);
+        assert!(junction_blocks(upper[diode_v], upper[diode]));
+        // The body diode then holds the node at the input. Its own turn-on
+        // follows the extinction, so check the first grid sample after it.
+        let right = rows[index..]
+            .iter()
+            .find(|row| {
+                row[0] > upper[0] && ((row[0] / step).round() * step - row[0]).abs() <= 1e-15
+            })
+            .unwrap();
+        close(right[diode_v], -5.0, 1e-9);
+        close(right[mos_v], 0.0, 1e-9);
+        errors.push((upper[0] - CONTINUOUS).abs());
+    }
+    for pair in errors.windows(2) {
+        assert!(pair[1] <= 0.6 * pair[0], "{errors:?}");
+    }
+}
+
+#[test]
+fn buck_first_extinction_witness_audit() {
+    const CONTINUOUS: f64 = 75.288014577e-6;
     let mut input: Value =
         serde_json::from_str(include_str!("../../../examples/buck.litzsim")).unwrap();
     for part in ["D1", "Q1", "L1"] {
@@ -1878,6 +2204,44 @@ fn extinctions(wave: &Waveform, name: &str) -> Vec<f64> {
 
 #[test]
 fn series_diodes_share_one_localized_extinction() {
+    let mut single = half_wave(0.0);
+    single["simulation"]["stopTime_s"] = json!(7e-3);
+    let step = single["simulation"]["timeStep_s"].as_f64().unwrap();
+    let reference = default_wave(BackwardEuler, &single);
+    let expected = finite_diode_extinctions(&reference, "D");
+    assert_eq!(expected.len(), 1);
+
+    let mut series = single.clone();
+    series["parts"]["E"] =
+        json!({"type":"diode","parameters":{},"record":{"current":true,"voltage":true}});
+    series["nets"]["load"] = json!(["E.k", "C.p", "R.p"]);
+    series["nets"]["link"] = json!(["D.k", "E.a"]);
+    for names in [&[][..], &[("D", "Zd")], &[("E", "A0"), ("C", "Zc")]] {
+        let wave = default_wave(BackwardEuler, &renamed(&series, names));
+        let id = |old: &str| {
+            names
+                .iter()
+                .find(|(from, _)| *from == old)
+                .map_or(old.to_owned(), |(_, new)| (*new).to_owned())
+        };
+        let found = finite_diode_extinctions(&wave, &id("D"));
+        assert_eq!(found.len(), 1, "{names:?}");
+        // Blocking one diode opens the path; the other then carries only
+        // the leakage of the first. Which one blocks first follows the
+        // unknown order, so the path opens at the earlier extinction.
+        let opening = found[0].min(finite_diode_extinctions(&wave, &id("E"))[0]);
+        // The added junction's finite resistance moves the extinction of
+        // the series path, together with the discretization: one step.
+        println!(
+            "{names:?}: series opening shift={:e}s",
+            opening - expected[0]
+        );
+        close(opening, expected[0], step);
+    }
+}
+
+#[test]
+fn series_diodes_extinction_audit() {
     let mut single = half_wave(0.0);
     single["simulation"]["stopTime_s"] = json!(7e-3);
     let (reference, reference_audit) = measure(BackwardEuler, "half-wave / one diode", &single);
@@ -2853,6 +3217,82 @@ fn buck_freewheel_extinction(i: f64, vout: f64, h: f64) -> (f64, f64) {
 
 #[test]
 fn trapezoidal_buck_extinctions_restart_at_fixed_storage() {
+    let (supply, inductance, load, capacitance, step) = (5.0, 1e-3, 1000.0, 1e-6, 100e-9);
+    let leak = supply / SWITCH_OFF_OHMS;
+    let time_limit = NATURAL_TIME_FRACTION * step;
+    let mut input: Value =
+        serde_json::from_str(include_str!("../../../examples/buck.litzsim")).unwrap();
+    for part in ["D1", "Q1", "L1"] {
+        input["parts"][part]["record"] = json!({"current":true,"voltage":true});
+    }
+    input["simulation"]["stopTime_s"] = json!(455e-6);
+    let wave = default_wave(Trapezoidal, &input);
+    let [di, dv, li, lv, mi, mv, vo] =
+        ["D1_A", "D1_V", "L1_A", "L1_V", "Q1_A", "Q1_V", "VC_V"].map(|s| channel(&wave, s));
+    let output_peak = peak(&wave, vo);
+    let rows: Vec<_> = wave.rows().collect();
+    let mut rest = false;
+    let mut body = false;
+    for index in 1..rows.len() - 1 {
+        let (l, r, after) = (rows[index - 1], rows[index], rows[index + 1]);
+        if !junction_conducts(l[dv], l[di]) || junction_conducts(r[dv], r[di]) {
+            continue;
+        }
+        println!(
+            "diode extinction {} us, output {} V, right vSW {}",
+            l[0] * 1e6,
+            r[vo],
+            -r[dv]
+        );
+        let prior = *rows[..index - 1]
+            .iter()
+            .rev()
+            .find(|row| row[0] < l[0])
+            .unwrap();
+        let (tau, reference_v) = buck_freewheel_extinction(prior[li], prior[vo], step);
+        close(l[0], prior[0] + tau, time_limit);
+        // The open switch leaks into the node, so the junction current
+        // reaches zero while the inductor still carries that leakage. At
+        // the freewheel slope Vout / L that delays the root by leak L / Vout,
+        // and the output, discharging at Vout / (R C), by leak L / (R C).
+        close(
+            l[vo],
+            reference_v,
+            2.0 * leak * inductance / (load * capacitance),
+        );
+        close(l[li], 0.0, 2.0 * leak);
+        close(r[li], 0.0, 2.0 * leak);
+        // The junction voltages settle by the first grid after the event.
+        let grid = *rows[index..]
+            .iter()
+            .find(|row| row[0] > r[0] && ((row[0] / step).round() * step - row[0]).abs() <= 1e-15)
+            .unwrap();
+        if r[vo] > 5.0 {
+            assert!(junction_conducts(grid[mv], grid[mi]));
+            assert!(r[lv] < 0. && after[li] < 0.);
+            body = true;
+        } else if (450e-6..455e-6).contains(&r[0]) {
+            close(r[0], 454.185540e-6, time_limit);
+            close(r[vo], 4.880788, 1e-3 * output_peak);
+            // Up to that grid, BE moves the inductor current from one
+            // leakage to the opposite one; L di/dt is the node's remaining
+            // distance from the output.
+            let settle = 2.0 * inductance * 2.0 * leak / (grid[0] - r[0]);
+            close(-grid[dv], grid[vo], settle);
+            close(grid[lv], 0., settle);
+            assert!(
+                rows.iter()
+                    .filter(|x| x[0] >= r[0])
+                    .all(|x| x[li].abs() <= 2.0 * leak)
+            );
+            rest = true;
+        }
+    }
+    assert!(rest && body);
+}
+
+#[test]
+fn trapezoidal_buck_extinctions_restart_audit() {
     let mut input: Value =
         serde_json::from_str(include_str!("../../../examples/buck.litzsim")).unwrap();
     for part in ["D1", "Q1", "L1"] {
@@ -2907,6 +3347,61 @@ fn trapezoidal_buck_extinctions_restart_at_fixed_storage() {
 }
 #[test]
 fn trapezoidal_interleaved_restarts_survive_full_renaming() {
+    for (phases, stop) in [(2, 4e-4), (4, 2e-4)] {
+        let input = interleaved_buck(phases, stop);
+        let labels: Vec<_> = input["parts"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .enumerate()
+            .map(|(j, s)| {
+                (
+                    s.as_str(),
+                    format!("{}{s}", if j % 2 == 0 { "Z" } else { "A" }),
+                )
+            })
+            .collect();
+        let names: Vec<_> = labels.iter().map(|(a, b)| (*a, b.as_str())).collect();
+        let a = default_wave(Trapezoidal, &input);
+        let b = default_wave(Trapezoidal, &renamed(&input, &names));
+        let ids: Vec<_> = a.channels()[1..]
+            .iter()
+            .map(|c| {
+                let (id, unit) = c.name.rsplit_once('_').unwrap();
+                let renamed = names.iter().find(|(s, _)| *s == id).unwrap().1;
+                channel(&b, &format!("{renamed}_{unit}"))
+            })
+            .collect();
+        // Renaming reorders the unknowns, so rounding differs. Bound each
+        // channel by one tenth of the product accuracy target of its peak.
+        let limits: Vec<_> = (1..a.channels().len())
+            .map(|column| 1e-3 * peak(&a, column))
+            .collect();
+        let (mut dt, mut dy) = (0f64, 0f64);
+        let source: Vec<_> = a.rows().collect();
+        let renamed: Vec<_> = b.rows().collect();
+        let same_time = |a: &&[f64], b: &&[f64]| a[0] == b[0];
+        let mut groups = renamed.chunk_by(same_time);
+        for x in source.chunk_by(same_time) {
+            let y = groups.next().expect("missing recorded boundary");
+            dt = dt.max((x[0][0] - y[0][0]).abs());
+            for (left, right) in [(x[0], y[0]), (*x.last().unwrap(), *y.last().unwrap())] {
+                for (i, &j) in ids.iter().enumerate() {
+                    let delta = (left[i + 1] - right[j]).abs();
+                    dy = dy.max(delta / limits[i]);
+                    close(left[i + 1], right[j], limits[i]);
+                }
+            }
+        }
+        assert!(groups.next().is_none());
+        println!("interleaved {phases} phases time delta={dt:e} max channel delta/limit={dy:e}");
+        assert_eq!(a.rows().last().unwrap()[0], stop);
+        assert!(dt <= 1e-12, "{dt:e}");
+    }
+}
+
+#[test]
+fn trapezoidal_interleaved_restarts_audit_full_renaming() {
     for (phases, stop) in [(2, 4e-4), (4, 2e-4)] {
         let input = interleaved_buck(phases, stop);
         let labels: Vec<_> = input["parts"]
@@ -2978,6 +3473,184 @@ fn add_third_harmonic(input: &mut Value) {
 // discharge from the last crest until the rising line catches the capacitor.
 #[test]
 fn half_wave_charge_and_extinctions_match_the_continuous_reference() {
+    for harmonic in [false, true] {
+        let mut input = half_wave(0.);
+        let step = input["simulation"]["timeStep_s"].as_f64().unwrap();
+        let time_limit = NATURAL_TIME_FRACTION * step;
+        let stop = if harmonic { 0.025 } else { 0.2 };
+        input["simulation"]["stopTime_s"] = json!(stop);
+        input["parts"]["C"]["record"] = json!({"voltage":true,"current":true});
+        if harmonic {
+            add_third_harmonic(&mut input);
+        }
+        let wave = default_wave(Trapezoidal, &input);
+        let [u, i, di, dv] = ["C_V", "C_A", "D_A", "D_V"].map(|s| channel(&wave, s));
+        let source = |t: f64| {
+            325. * (TAU * 50. * t).sin()
+                + if harmonic {
+                    3.25 * (TAU * 150. * t).sin()
+                } else {
+                    0.
+                }
+        };
+        let slope = |t: f64| {
+            325. * TAU * 50. * (TAU * 50. * t).cos()
+                + if harmonic {
+                    3.25 * TAU * 150. * (TAU * 150. * t).cos()
+                } else {
+                    0.
+                }
+        };
+        let root = |mut a: f64, mut b: f64, fun: &dyn Fn(f64) -> f64| {
+            for _ in 0..60 {
+                let t = (a + b) / 2.;
+                if fun(t) > 0. { a = t } else { b = t }
+            }
+            (a + b) / 2.
+        };
+        let off = root(0.005, 0.006, &|t| source(t) / 100. + 0.00047 * slope(t));
+        let discharge = |t: f64| source(off) * (-(t - off) / 0.047).exp();
+        let on = root(0.020, 0.025, &|t| discharge(t) - source(t));
+        if harmonic {
+            close(off, 0.005233990793, 0.5e-12);
+            close(on, 0.022371236061, 0.5e-12);
+        }
+        let rows: Vec<_> = wave.rows().collect();
+        let conducts = |row: &[f64]| junction_conducts(row[dv], row[di]);
+        // Junction state changes after the start-up turn-on at t = 0.
+        let events: Vec<f64> = rows
+            .windows(2)
+            .filter(|r| r[1][0] > time_limit && conducts(r[0]) != conducts(r[1]))
+            .map(|r| r[1][0])
+            .collect();
+        assert_eq!(events.len(), if harmonic { 2 } else { 19 });
+        let (current_peak, voltage_peak) = (peak(&wave, di), peak(&wave, dv));
+        for r in rows
+            .windows(2)
+            .filter(|r| r[0][0] == r[1][0] && r[0][0] > time_limit)
+        {
+            close(r[0][u], r[1][u], 1e-12);
+            close(r[0][dv], 0., 1e-3 * voltage_peak);
+            close(r[0][di], 0., 1e-3 * current_peak);
+        }
+        for (k, &t) in events.iter().enumerate() {
+            let reference = (k / 2) as f64 * 0.020 + if k % 2 == 0 { off } else { on };
+            // The finite junctions and the discretization move the event
+            // against the ideal continuous solution by up to one step.
+            close(t, reference, step);
+        }
+        if harmonic {
+            let mut sparse = renamed(&input, &[("C", "ZC"), ("H", "AA"), ("D", "ZD")]);
+            sparse["simulation"]["outputStep_s"] = json!(10e-6);
+            let other = default_wave(Trapezoidal, &sparse);
+            let cols = ["ZC_V", "ZC_A", "ZD_A", "ZD_V"].map(|name| channel(&other, name));
+            let mut cursor = 0;
+            for p in other.rows() {
+                while rows[cursor][0] + 1e-15 < p[0] {
+                    cursor += 1;
+                }
+                // Sparse recording can keep only the right side of a boundary.
+                let end = rows[cursor..].partition_point(|r| r[0] <= p[0] + 1e-15);
+                assert!(rows[cursor..cursor + end].iter().any(|r| {
+                    [u, i, di, dv]
+                        .into_iter()
+                        .zip(cols)
+                        .all(|(a, b)| (r[a] - p[b]).abs() <= 1e-9 * r[a].abs().max(p[b].abs()))
+                }));
+            }
+        } else {
+            let be = default_wave(BackwardEuler, &input);
+            let j = channel(&be, "D_A");
+            let v = channel(&be, "C_V");
+            let be_voltage = channel(&be, "D_V");
+            let be_events = be
+                .rows()
+                .zip(be.rows().skip(1))
+                .filter(|(a, b)| {
+                    b[0] > time_limit
+                        && junction_conducts(a[be_voltage], a[j])
+                            != junction_conducts(b[be_voltage], b[j])
+                })
+                .count();
+            assert_eq!(be_events, 19);
+            let physical = |t: f64| {
+                let elapsed = (t - off).rem_euclid(0.020);
+                if t < off || elapsed >= on - off {
+                    (source(t), source(t) / 100. + 0.00047 * slope(t))
+                } else {
+                    (discharge(off + elapsed), 0.)
+                }
+            };
+            // Compare integral observables, including the effect of BE's
+            // discrete extinction on the following capacitor discharge.
+            let metrics = |points: &[(f64, f64, f64)]| {
+                let mut mean = 0.;
+                let mut rms = 0.;
+                let mut peak = 0f64;
+                let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+                for r in points.windows(2) {
+                    let h = r[1].0 - r[0].0;
+                    mean += h * 0.5 * (r[0].2 + r[1].2);
+                    rms += h * 0.5 * (r[0].2.powi(2) + r[1].2.powi(2));
+                    peak = peak.max(r[0].2);
+                    if r[1].0 >= stop - 0.020 {
+                        lo = lo.min(r[1].1);
+                        hi = hi.max(r[1].1);
+                    }
+                }
+                [mean / stop, (rms / stop).sqrt(), peak, hi - lo]
+            };
+            let reference: Vec<_> = (0..=200000)
+                .map(|k| {
+                    let t = k as f64 * 1e-6;
+                    let (v, i) = physical(t);
+                    (t, v, i)
+                })
+                .collect();
+            for (actual, truth) in
+                metrics(&be.rows().map(|r| (r[0], r[v], r[j])).collect::<Vec<_>>())
+                    .into_iter()
+                    .zip(metrics(&reference))
+            {
+                close(actual, truth, 0.01 * truth);
+            }
+        }
+        // The reverse junction leaks at most the source amplitude plus the
+        // stored voltage through Roff into the capacitor for one period.
+        let discharge_limit = 2.0 * (2.0 * 325.0 / SWITCH_OFF_OHMS) * 0.020 / 0.00047;
+        let (mut charge_error, mut discharge_error) = (0f64, 0f64);
+        for (k, r) in rows.iter().enumerate() {
+            if r[0] <= time_limit {
+                // #536: t = 0 행의 커패시터 전류는 0 A로 기록된다. The
+                // start-up turn-on is localized within the event budget.
+                close(r[u], source(r[0]), slope(0.0) * time_limit);
+                continue;
+            }
+            if conducts(r) {
+                close(r[u], source(r[0]), 2.0 * r[di].abs() * SWITCH_ON_OHMS);
+                // At the reconduction instant the capacitor still carries
+                // its discharge current; the junction takes over within
+                // C Ron. Check the charge current from the first grid on.
+                if rows[k - 1][0] == r[0] {
+                    continue;
+                }
+                charge_error = charge_error.max((r[i] - 0.00047 * slope(r[0])).abs());
+            } else {
+                close(r[i], -r[u] / 100., 2.0 * r[dv].abs() / SWITCH_OFF_OHMS);
+                let since = (r[0] - off + 1e-12).rem_euclid(0.020) - 1e-12;
+                discharge_error = discharge_error.max((r[u] - discharge(off + since)).abs());
+            }
+        }
+        println!(
+            "harmonic={harmonic}: charge current error={charge_error:e} A, discharge error={discharge_error:e} V (limit {discharge_limit:e} V)"
+        );
+        close(discharge_error, 0.0, discharge_limit);
+        close(charge_error, 0.0, 1e-3 * peak(&wave, i));
+    }
+}
+
+#[test]
+fn half_wave_charge_and_extinctions_audit() {
     for harmonic in [false, true] {
         let mut input = half_wave(0.);
         let stop = if harmonic { 0.025 } else { 0.2 };
@@ -3204,6 +3877,56 @@ fn capacitor_bridge_certifies_the_grid_coincident_line_zeros() {
     input["simulation"]["stopTime_s"] = json!(0.2);
     input["parts"]["D3"]["record"] = json!({"voltage":true,"current":true});
     input["parts"]["CB"]["record"] = json!({"voltage":true,"current":true});
+    let wave = default_wave(Trapezoidal, &input);
+    let rows: Vec<_> = wave.rows().collect();
+    let vc = channel(&wave, "CB_V");
+    // Full-wave rectification leaves a scalar Lipschitz ODE, including
+    // across rail commutations. RK4 below uses only the independent equation.
+    let rate = |t: f64, u: f64| {
+        ((325. * (TAU * 50. * t).sin().abs() - u).max(0.) / 0.5 - u / 100.) / 0.00047
+    };
+    let mut u = 0.;
+    let mut worst = 0f64;
+    for pair in rows.windows(2) {
+        let h = (pair[1][0] - pair[0][0]) / 32.;
+        for j in 0..32 {
+            let t = pair[0][0] + f64::from(j) * h;
+            let k1 = rate(t, u);
+            let k2 = rate(t + h / 2., u + h * k1 / 2.);
+            let k3 = rate(t + h / 2., u + h * k2 / 2.);
+            let k4 = rate(t + h, u + h * k3);
+            u += h * (k1 + 2. * k2 + 2. * k3 + k4) / 6.;
+        }
+        worst = worst.max((u - pair[1][vc]).abs());
+    }
+    let limit = 1e-3 * peak(&wave, vc);
+    println!("bridge capacitor maximum error {worst} V, limit {limit} V");
+    assert!(worst < limit, "bridge capacitor maximum error {worst} V");
+    let [v3, v4] = ["D3_V", "D4_V"].map(|name| channel(&wave, name));
+    for k in 1..=20 {
+        let zero = k as f64 / 100.;
+        let at = rows
+            .iter()
+            .position(|r| (r[0] - zero).abs() < 1e-12)
+            .unwrap();
+        let direction = if k % 2 == 0 { 1. } else { -1. };
+        assert!((rows[at - 1][v4] - rows[at - 1][v3]) * direction < 0.);
+        let mut next = at;
+        while next < rows.len() && (rows[next][0] - zero).abs() < 1e-12 {
+            next += 1;
+        }
+        if k < 20 {
+            assert!((rows[next][v4] - rows[next][v3]) * direction > 0.);
+        }
+    }
+}
+
+#[test]
+fn capacitor_bridge_grid_coincident_line_zeros_audit() {
+    let mut input = capacitor_bridge();
+    input["simulation"]["stopTime_s"] = json!(0.2);
+    input["parts"]["D3"]["record"] = json!({"voltage":true,"current":true});
+    input["parts"]["CB"]["record"] = json!({"voltage":true,"current":true});
     let (wave, audit) = measure(Trapezoidal, "capacitor bridge grid zeros", &input);
     use litzsim_core::solver::TieCut;
     // The structural path must run in both stages. Conservation and the
@@ -3267,6 +3990,51 @@ fn capacitor_bridge_certifies_the_grid_coincident_line_zeros() {
 
 #[test]
 fn voltage_clamp_keeps_rail_charge_and_releases_into_the_rc_load() {
+    let d: Value = serde_json::from_str(include_str!("dependent-clamp.litzsim")).unwrap();
+    let (capacitance, series, amplitude, frequency) = (1e-7, 100., 5., 1000.);
+    let w = default_wave(Trapezoidal, &d);
+    let [u, i, up, down, up_v, down_v] =
+        ["C_V", "C_A", "D_A", "E_A", "D_V", "E_V"].map(|s| channel(&w, s));
+    let rows: Vec<_> = w.rows().collect();
+    // While clamped the capacitor sits at the rail plus the junction drop,
+    // so it carries C Ron dI/dt with the junction current slope at most
+    // that of the 5 V, 1 kHz source over 100 ohm.
+    let clamped_limit = 2.0 * capacitance * SWITCH_ON_OHMS * amplitude * TAU * frequency / series;
+    let mut onsets = 0;
+    for (k, r) in rows.iter().enumerate() {
+        let upper = junction_conducts(r[up_v], r[up]);
+        let lower = junction_conducts(r[down_v], r[down]);
+        if upper || lower {
+            let current = if upper { r[up] } else { r[down] };
+            close(
+                r[u],
+                if upper { 2. } else { -2. },
+                2.0 * current.abs() * SWITCH_ON_OHMS,
+            );
+            // At the turn-on instant the capacitor still carries its
+            // approach current, which the junction takes over within
+            // C Ron. Check the clamp from the first grid sample on.
+            if k > 0 && rows[k - 1][0] == r[0] {
+                onsets += 1;
+                continue;
+            }
+            close(r[i], 0., clamped_limit);
+        } else {
+            close(
+                r[i],
+                (amplitude * (TAU * frequency * r[0]).sin() - r[u]) / series - r[u] / 10000.,
+                2.0 * (r[up_v].abs() + r[down_v].abs()) / SWITCH_OFF_OHMS,
+            );
+        }
+    }
+    println!("clamp onsets={onsets}, clamped limit={clamped_limit:e} A");
+    for sides in rows.windows(2).filter(|s| s[0][0] == s[1][0]) {
+        close(sides[0][u], sides[1][u], 1e-14);
+    }
+}
+
+#[test]
+fn voltage_clamp_rail_charge_audit() {
     let d: Value = serde_json::from_str(include_str!("dependent-clamp.litzsim")).unwrap();
     let (w, a) = measure(Trapezoidal, "voltage clamp", &d);
     let c = &a.commutation;
@@ -3496,8 +4264,43 @@ fn equivalent_signed_tones_preserve_the_wave_and_the_coarse_step_diagnostic() {
     }
 }
 
+fn variable_load_half_wave() -> Value {
+    let mut d = half_wave(0.);
+    d["simulation"]["stopTime_s"] = json!(0.001);
+    d["parts"]["R"] = json!({"type":"variableResistor","parameters":{}});
+    d["parts"]["carrier"] = json!({"type":"carrier","parameters":{"waveform":1,"frequency_Hz":50,"amplitude_pp":20,"offset":100,"phase_deg":0}});
+    d["nets"]["command"] = json!(["carrier.out", "R.r"]);
+    d["parts"]["C"]["record"] = json!({"voltage":true,"current":true});
+    d
+}
+
 #[test]
 fn a_strict_variable_load_uses_no_exact_root_solves() {
+    let d = variable_load_half_wave();
+    let time_limit = NATURAL_TIME_FRACTION * d["simulation"]["timeStep_s"].as_f64().unwrap();
+    let w = default_wave(Trapezoidal, &d);
+    let [v, i, j] = ["C_V", "C_A", "D_A"].map(|s| channel(&w, s));
+    let current_limit = 1e-3 * peak(&w, i);
+    let mut worst = 0f64;
+    for r in w.rows() {
+        let phase = TAU * 50. * r[0];
+        if r[0] <= time_limit {
+            // #536: t = 0 행의 커패시터 전류는 0 A로 기록된다. The
+            // start-up turn-on is localized within the event budget.
+            close(r[v], 325. * phase.sin(), 325. * TAU * 50. * time_limit);
+            continue;
+        }
+        close(r[v], 325. * phase.sin(), 2.0 * r[j].abs() * SWITCH_ON_OHMS);
+        let expected = 0.00047 * 325. * TAU * 50. * phase.cos();
+        worst = worst.max((r[i] - expected).abs());
+        close(r[i], expected, current_limit);
+        assert!(r[j] > 46.);
+    }
+    println!("variable load: capacitor current error={worst:e} A, limit={current_limit:e} A");
+}
+
+#[test]
+fn a_strict_variable_load_audits_exact_root_solves() {
     let mut d = half_wave(0.);
     d["simulation"]["stopTime_s"] = json!(0.001);
     d["parts"]["R"] = json!({"type":"variableResistor","parameters":{}});
@@ -3539,8 +4342,60 @@ fn command_cannot_join_unequal_held_voltages() {
     }
 }
 
+fn harmonic_half_wave_with_load_edge() -> Value {
+    let mut d = half_wave(0.);
+    d["simulation"]["stopTime_s"] = json!(0.00073);
+    d["parts"]["T"] = json!({"type":"sine","parameters":{"amplitude_V":3.25,"frequency_Hz":150,"internalResistance_ohm":0}});
+    d["nets"]["gnd"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|v| v != "S.n");
+    d["nets"]["gnd"].as_array_mut().unwrap().push(json!("T.n"));
+    d["nets"]["mid"] = json!(["T.p", "S.n"]);
+    d["parts"]["K"] =
+        json!({"type":"timedSwitch","parameters":{"initiallyClosed":0,"switchTime_s":0.0007135}});
+    d["parts"]["X"] = d["parts"]["R"].clone();
+    d["nets"]["gnd"].as_array_mut().unwrap().push(json!("K.n"));
+    d["nets"]["load"].as_array_mut().unwrap().push(json!("X.p"));
+    d["nets"]["edge"] = json!(["X.n", "K.p"]);
+    d["parts"]["C"]["record"] = json!({"voltage":true,"current":true});
+    d
+}
+
 #[test]
 fn an_independent_command_preserves_the_driven_harmonic_charge() {
+    let d = harmonic_half_wave_with_load_edge();
+    let time_limit = NATURAL_TIME_FRACTION * d["simulation"]["timeStep_s"].as_f64().unwrap();
+    let w = default_wave(Trapezoidal, &d);
+    let [u, i, j] = ["C_V", "C_A", "D_A"].map(|s| channel(&w, s));
+    let current_limit = 1e-3 * peak(&w, i);
+    let rows: Vec<_> = w.rows().collect();
+    let mut worst = 0f64;
+    for (k, r) in rows.iter().enumerate() {
+        let t = TAU * 50. * r[0];
+        let voltage = 325. * t.sin() + 3.25 * (3. * t).sin();
+        if r[0] <= time_limit {
+            // #536: t = 0 행의 커패시터 전류는 0 A로 기록된다. The
+            // start-up turn-on is localized within the event budget.
+            close(r[u], voltage, (325. + 9.75) * TAU * 50. * time_limit);
+            continue;
+        }
+        close(r[u], voltage, 2.0 * r[j].abs() * SWITCH_ON_OHMS);
+        // At the load edge the junction current cannot jump, so the
+        // capacitor supplies the new load for C Ron. Check the charge
+        // current from the first grid sample after the edge.
+        if k > 0 && rows[k - 1][0] == r[0] {
+            continue;
+        }
+        let expected = 0.00047 * TAU * 50. * (325. * t.cos() + 9.75 * (3. * t).cos());
+        worst = worst.max((r[i] - expected).abs());
+        close(r[i], expected, current_limit);
+    }
+    println!("load edge: capacitor current error={worst:e} A, limit={current_limit:e} A");
+}
+
+#[test]
+fn an_independent_command_driven_harmonic_charge_audit() {
     let mut d = half_wave(0.);
     d["simulation"]["stopTime_s"] = json!(0.00073);
     d["parts"]["T"] = json!({"type":"sine","parameters":{"amplitude_V":3.25,"frequency_Hz":150,"internalResistance_ohm":0}});
@@ -3731,6 +4586,104 @@ fn half_wave_with_esr_preserves_the_natural_boundary() {
 
 #[test]
 fn synchronous_buck_diode_handoff_preserves_the_inductor_and_capacitor() {
+    let (l, c) = (1.4985507246376809e-5, 10e-6);
+    // The open high-side switch leaks the 48 V input into the switch node.
+    let leak = 48.0 / SWITCH_OFF_OHMS;
+    for (resistance, initial_voltage, expected_events) in [(120.0, 22.0, 2), (240.0, 0.0, 1)] {
+        let alpha = 1.0 / (2.0 * resistance * c);
+        let omega = (1.0_f64 / (l * c) - alpha * alpha).sqrt();
+        // Closed-form output voltage and its derivative for a clamped node.
+        let advance = |[i, v]: [f64; 2], drive: f64, dt: f64| {
+            let a = v - drive;
+            let b = ((i - v / resistance) / c + alpha * a) / omega;
+            let (sin, cos) = (omega * dt).sin_cos();
+            let decay = (-alpha * dt).exp();
+            let offset = a * cos + b * sin;
+            let out = drive + decay * offset;
+            let slope = decay * (omega * (b * cos - a * sin) - alpha * offset);
+            [c * slope + out / resistance, out]
+        };
+        for h in [100e-9, 50e-9] {
+            let mut input: Value =
+                serde_json::from_str(include_str!("../../../examples/synchronous-buck.litzsim"))
+                    .unwrap();
+            input["simulation"]["timeStep_s"] = json!(h);
+            input["parts"]["R1"]["parameters"]["resistance_ohm"] = json!(resistance);
+            input["parts"]["C1"]["parameters"]["initialVoltage_V"] = json!(initial_voltage);
+            input["parts"]["D1"]["record"] = json!({"current":true,"voltage":true});
+            input["parts"]["Q2"]["record"] = json!({"current":true});
+            let wave = default_wave(Trapezoidal, &input);
+            let [il, vc, id, vd, iq, gate] =
+                ["L1_A", "VC_V", "D1_A", "D1_V", "Q2_A", "CMP1_out"].map(|s| channel(&wave, s));
+            let rows: Vec<_> = wave.rows().collect();
+            let mut state = [0.0, initial_voltage];
+            let mut checked = 0;
+            for cycle in 0..6 {
+                let start = (cycle as f64 * 10.0 + 3.0) * 1e-6;
+                let end = start + 7e-6;
+                let edge = advance(state, 48.0, 2.7e-6);
+                let dead_time_clamp = if edge[0] > 0.0 { 0.0 } else { 48.0 };
+                state = advance(edge, dead_time_clamp, 0.3e-6);
+                assert!(edge[0] * state[0] > 0.0);
+                let continuous = |t: f64| advance(state, 0.0, t - start);
+                let finish = continuous(end);
+                if state[0] > 0.0 && finish[0] < 0.0 {
+                    let t_ref = exit_time(start, end, |t| continuous(t)[0]);
+                    let mut extinctions = (1..rows.len()).filter(|&k| {
+                        (rows[k][0] - t_ref).abs() < h
+                            && junction_conducts(rows[k - 1][vd], rows[k - 1][id])
+                            && !junction_conducts(rows[k][vd], rows[k][id])
+                    });
+                    let index = extinctions.next().expect("one localized D1 extinction");
+                    assert!(extinctions.next().is_none());
+                    let (left, right) = (rows[index - 1], rows[index]);
+                    let before = *rows[..index - 1]
+                        .iter()
+                        .rev()
+                        .find(|row| row[0] < left[0])
+                        .unwrap();
+                    let after = *rows[index..].iter().find(|row| row[0] > right[0]).unwrap();
+                    let discrete = |t: f64| {
+                        let a = (t - before[0]) / (2.0 * l);
+                        let b = (t - before[0]) / (2.0 * c);
+                        let [i, v] = [before[il], before[vc]];
+                        let out = (v + b * (2.0 * i - v / resistance - a * v))
+                            / (1.0 + b * (1.0 / resistance + a));
+                        i - a * (v + out)
+                    };
+                    close(
+                        left[0],
+                        exit_time(before[0], after[0], discrete),
+                        NATURAL_TIME_FRACTION * h,
+                    );
+                    // With D1 and Q2 at zero current the inductor carries
+                    // only the leakage of the open high-side switch.
+                    close(left[il], 0.0, 2.0 * leak);
+                    assert_eq!(right[il], left[il]);
+                    close(right[vc], left[vc], 1e-12 * left[vc].abs());
+                    assert!(before[id] > 0.0 && before[il] > 0.0 && after[il] < 0.0);
+                    assert!(junction_blocks(after[vd], after[id]));
+                    for row in [before, left, right, after] {
+                        assert_eq!(row[gate], 1.0);
+                        assert!(row[vd].abs() <= 2.0 * row[il].abs() * SWITCH_ON_OHMS);
+                        close(row[il], row[id] - row[iq], 2.0 * leak);
+                        let [i, v] = continuous(row[0]);
+                        close(row[il], i, 0.01 * 48.0 * 2.7e-6 / l);
+                        close(row[vc], v, 0.01 * 48.0);
+                    }
+                    checked += 1;
+                }
+                state = finish;
+            }
+            assert_eq!(checked, expected_events);
+        }
+    }
+}
+
+// Pure trapezoidal first step after the handoff. The finite kernel restarts
+// each junction change with backward Euler half steps by design.
+#[test]
+fn synchronous_buck_diode_handoff_trapezoidal_restart() {
     let (l, c) = (1.4985507246376809e-5, 10e-6);
     for (resistance, initial_voltage, expected_events) in [(120.0, 22.0, 2), (240.0, 0.0, 1)] {
         let alpha = 1.0 / (2.0 * resistance * c);
