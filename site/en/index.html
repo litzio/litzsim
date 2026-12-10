@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>LitzSim — a power electronics simulator where people and AI work on the same circuit</title>
-  <meta name="description" content="LitzSim is an open-source power electronics simulator for building power conversion circuits easily and solving them quickly. Draw, run, and read waveforms in a Litzio plugin, and call the same edit and solve operations from the CLI.">
+  <meta name="description" content="LitzSim is an open-source simulator that makes it easy to model power converters and run fast simulations. Edit circuits and inspect waveforms in Litzio or run the same circuits from the CLI.">
   <meta name="color-scheme" content="dark light">
   <meta name="theme-color" content="#08090c" media="(prefers-color-scheme: dark)">
   <meta name="theme-color" content="#f5f3ee" media="(prefers-color-scheme: light)">
@@ -16,7 +16,7 @@
   <meta property="og:locale:alternate" content="ko_KR">
   <meta property="og:site_name" content="LitzSim">
   <meta property="og:title" content="LitzSim — a power electronics simulator where people and AI work on the same circuit">
-  <meta property="og:description" content="An open-source simulator for building power conversion circuits easily and solving them quickly. Litzio plugin, Rust core, CLI.">
+  <meta property="og:description" content="Model power converters with ease and run fast simulations in Litzio. Edit and run the same circuits from the CLI.">
   <meta property="og:url" content="https://litzio.github.io/litzsim/en/">
   <meta property="og:image" content="https://litzio.github.io/litzsim/assets/og-en.jpg">
   <meta property="og:image:width" content="1200">
@@ -48,7 +48,7 @@
       <nav class="nav" aria-label="Sections">
         <a href="#scope">Waveforms</a>
         <a href="#screens">Screens</a>
-        <a href="#same">Same operations</a>
+        <a href="#same">Editor & CLI</a>
         <a href="#verify">Accuracy</a>
         <a href="#examples">Examples</a>
         <a href="#install">Install</a>
@@ -71,12 +71,11 @@
         <ul class="chips" aria-label="At a glance">
           <li>Open source · MIT</li>
           <li>Litzio plugin</li>
-          <li>Rust core + CLI</li>
-          <li class="chip-now">Early development</li>
+          <li>CLI</li>
         </ul>
         <h1 id="hero-title"><span class="line">People and AI,</span> <span class="line">on <em>the same circuit</em>.</span></h1>
         <div class="hero-foot">
-          <p class="lede">LitzSim is a power electronics simulator for building power conversion circuits easily and solving them quickly. You draw the circuit, run it, and read the waveforms inside Litzio. The edit and solve operations the screen calls are also in the CLI, so an AI points at the same parts, the same terminals, and the same current direction.</p>
+          <p class="lede">LitzSim is an open-source simulator that makes it easy to model power converters and run fast simulations. Connect components in Litzio, run the circuit, and inspect voltage and current waveforms. You can also edit the same circuit and take measurements from the CLI or with an AI assistant.</p>
           <p class="cta">
             <a class="btn btn-main" href="#install">Install</a>
             <a class="btn" href="https://github.com/litzio/litzsim">GitHub repository<span aria-hidden="true"> ↗</span></a>
@@ -86,7 +85,7 @@
         <figure class="bench" data-bench>
           <div class="bench-bar">
             <span class="bench-file"><i aria-hidden="true"></i>examples/buck-dual-loop.litzsim</span>
-            <span class="bench-step"><b>litzsim layout</b> schematic placed by the core</span>
+            <span class="bench-step"><b>litzsim layout</b> schematic</span>
             <span class="bench-step"><b>litzsim run</b> 12 ms · 124,770 rows</span>
             <output class="bench-read" data-hero-read aria-live="off"></output>
           </div>
@@ -104,7 +103,7 @@
               </div>
             </div>
           </div>
-          <figcaption>This is not an illustration. It is the bundled example <a href="https://github.com/litzio/litzsim/blob/main/examples/buck-dual-loop.litzsim">closed-loop (dual-loop) buck converter</a>: the schematic as the core places it, and the waveform from running that same file. The load changes at 6 ms. <a href="https://github.com/litzio/litzsim/blob/main/site/README.md#그림과-데이터를-다시-만들기">How to regenerate it</a></figcaption>
+          <figcaption>At 6 ms, the load on the <a href="https://github.com/litzio/litzsim/blob/main/examples/buck-dual-loop.litzsim">dual-loop buck converter</a> changes. Follow the inductor current and its reference through the load step. <a href="https://github.com/litzio/litzsim/blob/main/site/README.md#그림과-데이터를-다시-만들기">Schematic and waveform sources</a></figcaption>
         </figure>
       </div>
     </section>
@@ -115,8 +114,8 @@
         <div class="scope-stage">
           <div class="scope-head wrap">
             <p class="eyebrow">Solver output</p>
-            <h2 id="scope-title">From 140 ms down to one switching period,<br>it is one result.</h2>
-            <p class="scope-lede">The two inductor currents and the link voltage of the two-phase interleaved totem-pole PFC example. The 280,001 rows recorded every 1 µs are reduced to a minimum and maximum per span to fit the screen width. This is the same <code>wave</code> query the product's waveform screen uses.</p>
+            <h2 id="scope-title">From a 140 ms waveform<br>to switching ripple</h2>
+            <p class="scope-lede">Inspect the link voltage as it recovers in a two-phase interleaved totem-pole PFC, then zoom in to one switching period to compare the inductor currents. The plot shows the minimum and maximum in each visible bin across 280,001 rows recorded at 1 µs intervals.</p>
           </div>
           <div class="scope-screen">
             <canvas data-scope-canvas role="img" aria-label="Inductor currents L1_A and L2_A and link voltage Cdc_V of the PFC example. The view can zoom from the full 140 ms down to the switching period."></canvas>
@@ -147,14 +146,14 @@
     <section class="screens" id="screens" aria-labelledby="screens-title">
       <div class="wrap">
         <p class="eyebrow">Product screens</p>
-        <h2 id="screens-title">Draw, run, and read<br>inside Litzio.</h2>
-        <p class="section-lede">These are captures taken from a real Litzio. LitzSim opens as a plugin of <a href="https://github.com/litzio/litzio">Litzio</a>, and the circuit screen and the waveform screen each become a tab. The interface is in Korean.</p>
+        <h2 id="screens-title">Edit the circuit.<br>Measure its waveforms.</h2>
+        <p class="section-lede">Switch between the circuit and waveform tabs in <a href="https://github.com/litzio/litzio">Litzio</a> to adjust component values and inspect the results. The interface is in Korean.</p>
 
         <article class="shot" data-reveal>
           <div class="shot-text">
             <span class="shot-no">01</span>
             <h3>Circuit editing</h3>
-            <p>Find a part on the left, place it, and drag from terminal to terminal to wire. Common parts have a one-letter shortcut. Before you release, the core checks the connection and shows which ones will work and which will not.</p>
+            <p>Place components from the library or use single-key shortcuts for common parts. Drag a wire from a terminal to see which connections are valid before you release it.</p>
             <ul class="ticks">
               <li>A searchable library of sources, passives, switches, control blocks, and meters</li>
               <li>Area selection, rotate and mirror, copy and paste, undo</li>
@@ -171,7 +170,7 @@
               <source type="image/avif" srcset="../assets/shot-editor-light-1440.avif 1440w, ../assets/shot-editor-light-2880.avif 2880w" sizes="(min-width: 1100px) 760px, 92vw">
               <img src="../assets/shot-editor-light-1440.webp" srcset="../assets/shot-editor-light-1440.webp 1440w, ../assets/shot-editor-light-2880.webp 2880w" sizes="(min-width: 1100px) 760px, 92vw" width="1440" height="900" loading="lazy" decoding="async" alt="The LitzSim circuit editor (light theme): part library on the left, the dual-loop buck converter schematic in the middle, circuit settings on the right.">
             </picture>
-            <figcaption><span class="real">Real screen</span>Litzio (SDK 0.39.0) · example “closed-loop (dual-loop) buck converter”</figcaption>
+            <figcaption>Power stage and control loops of the dual-loop buck converter · Litzio SDK 0.39.0</figcaption>
           </figure>
         </article>
 
@@ -196,7 +195,7 @@
               <source type="image/avif" srcset="../assets/shot-popover-light-1440.avif 1440w, ../assets/shot-popover-light-2880.avif 2880w" sizes="(min-width: 1100px) 760px, 92vw">
               <img src="../assets/shot-popover-light-1440.webp" srcset="../assets/shot-popover-light-1440.webp 1440w, ../assets/shot-popover-light-2880.webp 2880w" sizes="(min-width: 1100px) 760px, 92vw" width="1440" height="900" loading="lazy" decoding="async" alt="The value popover open next to the current-loop PI controller (light theme), with proportional gain, integral gain, limits, and update timing.">
             </picture>
-            <figcaption><span class="real">Real screen</span>Value popover of the PI controller <code>PI_I</code></figcaption>
+            <figcaption>Gain and update timing for the <code>PI_I</code> current controller</figcaption>
           </figure>
         </article>
 
@@ -204,7 +203,7 @@
           <div class="shot-text">
             <span class="shot-no">03</span>
             <h3>Waveforms and measurement</h3>
-            <p>When a run finishes, the waveform screen switches to its result. Split it into graphs, zoom the shared time axis with the wheel, and measure the average, RMS, minimum, and maximum between two cursors. The core computes the measurements, not the screen.</p>
+            <p>When a run finishes, its results open in the waveform tab. Split signals across plots, zoom along their shared time axis, and place two cursors to measure the mean, RMS, minimum, and maximum over an interval.</p>
             <ul class="ticks">
               <li>Pick an earlier run from the run history; pin or delete runs</li>
               <li>Left and right axes, grid, and explicit ranges</li>
@@ -221,7 +220,7 @@
               <source type="image/avif" srcset="../assets/shot-wave-light-1440.avif 1440w, ../assets/shot-wave-light-2880.avif 2880w" sizes="(min-width: 1100px) 760px, 92vw">
               <img src="../assets/shot-wave-light-1440.webp" srcset="../assets/shot-wave-light-1440.webp 1440w, ../assets/shot-wave-light-2880.webp 2880w" sizes="(min-width: 1100px) 760px, 92vw" width="1440" height="900" loading="lazy" decoding="async" alt="The LitzSim waveform screen (light theme): graphs of inductor currents L1_A and L2_A, link voltage Cdc_V, and duty Duty1_out of the PFC example, with the measurement table for the span between cursors A and B.">
             </picture>
-            <figcaption><span class="real">Real screen</span>Run result of the example “two-phase interleaved totem-pole PFC”</figcaption>
+            <figcaption>Inductor currents, link voltage, and duty cycle in the two-phase totem-pole PFC</figcaption>
           </figure>
         </article>
       </div>
@@ -230,9 +229,9 @@
     <!-- Same operations -->
     <section class="same" id="same" aria-labelledby="same-title">
       <div class="wrap">
-        <p class="eyebrow">Common core</p>
-        <h2 id="same-title">The screen and the AI<br>call the same operations.</h2>
-        <p class="section-lede">The Rust core owns the circuit's terminals, connections, measurement directions, and edit operations. The screen keeps only screen state such as selection and zoom, and calls the core's edit operations to change the circuit. The CLI exposes those operations as they are.</p>
+        <p class="eyebrow">Editor and CLI</p>
+        <h2 id="same-title">Draw a circuit in Litzio.<br>Measure it from the CLI.</h2>
+        <p class="section-lede">Address components and terminals by name from the CLI or an AI assistant, just as they appear on the schematic. All three interfaces use the same Rust core for connections and current direction.</p>
 
         <div class="same-grid">
           <div class="flow" aria-label="The screen and the CLI call the same core">
@@ -266,7 +265,7 @@
           </div>
 
           <div class="term" data-term>
-            <div class="term-bar"><span>Insert an ammeter in a branch, run, measure</span><small>Real run log</small></div>
+            <div class="term-bar"><span>Measure load current in a buck converter</span><small>CLI</small></div>
             <pre class="term-body" tabindex="0"><code><span class="t-c"># Insert an ammeter in the branch between the inductor and the load</span>
 <span class="t-p">$</span> litzsim apply buck.litzsim --expect 41c6ffa8… --ops ops.json
 <span class="t-in">[{"op":"insertInBranch","type":"ammeter",
@@ -284,15 +283,15 @@
 <span class="t-p">$</span> litzsim measure buck.litzwave --channel AM1_A --from 0.0008 --to 0.001
 <span class="t-out">{"name":"AM1_A","unit":"A","average":0.0047204,"rms":0.0047211,
  "minimum":0.0046142,"maximum":0.0048675}</span></code></pre>
-            <p class="term-note">Output from running these on a copy of the bundled example <code>buck.litzsim</code>. Lines are wrapped for reading, and some fields, the long hashes, and decimal places are shortened. An ammeter reads positive for current flowing from <code>terminals[0]</code> toward <code>terminals[1]</code>.</p>
+            <p class="term-note">In <code>buck.litzsim</code>, the ammeter reads positive from <code>terminals[0]</code> toward <code>terminals[1]</code>. The output excerpt uses shortened hashes and rounded values.</p>
           </div>
         </div>
 
         <ul class="pillars">
-          <li><b>The core stands alone</b><span>Circuit documents, editing, solving, layout, and waveform queries do not depend on Litzio and work from the CLI alone.</span></li>
-          <li><b>Edits can be undone</b><span>Every edit returns a receipt with the revisions before and after and the nets that changed. <code>undo</code> and <code>redo</code> check against those revisions.</span></li>
-          <li><b>The data is your files</b><span>A circuit is a <code>.litzsim</code> file, and run results stay in <code>runs/</code> next to it. A file changed from the CLI is reflected in the open screen.</span></li>
-          <li><b>Everything works without AI</b><span>Core features do not depend on the assistant. The assistant reads, edits, solves, and measures through the CLI installed with its skill.</span></li>
+          <li><b>Run from the command line</b><span>Use the standalone CLI to open, edit, and simulate circuits, inspect layouts, and query waveforms.</span></li>
+          <li><b>Inspect and undo edits</b><span>Each edit lists the affected nets and the revisions before and after the change. The <code>undo</code> and <code>redo</code> commands check those revisions.</span></li>
+          <li><b>Local circuit files</b><span>Your circuit lives in a <code>.litzsim</code> file, with results in the adjacent <code>runs/</code> folder. Changes made from the CLI appear in the open editor.</span></li>
+          <li><b>Optional AI assistant</b><span>Edit, simulate, and measure circuits yourself, or ask the Litzio assistant to carry out the same tasks through the CLI.</span></li>
         </ul>
         <p class="refs"><a href="https://github.com/litzio/litzsim/blob/main/docs/guide/cli.md">Editing and solving a circuit from the CLI</a> · <a href="https://github.com/litzio/litzsim/blob/main/docs/purpose.md#litzio-플러그인-우선">The four boundaries</a> · <a href="https://github.com/litzio/litzsim/blob/main/docs/spikes/2026-11-30-assistant-cli-trial.md">Assistant CLI trial record</a></p>
       </div>
@@ -302,8 +301,8 @@
     <section class="verify" id="verify" aria-labelledby="verify-title">
       <div class="wrap">
         <p class="eyebrow">Accuracy</p>
-        <h2 id="verify-title">Measured side by side with<br>a reference under the same conditions.</h2>
-        <p class="section-lede">The reference is a commercial power electronics simulator (the “reference tool” below) solving the same circuit, control, and initial conditions. The line to accept is a difference within 1% for average, RMS, and peak, and within 5% for ripple. Below are the comparisons recorded so far; they hold only for the circuits and spans that were measured.</p>
+        <h2 id="verify-title">How closely do CLLC waveforms<br>match the reference?</h2>
+        <p class="section-lede">The three CLLC comparisons use identical circuits, controls, and initial conditions in LitzSim and a commercial reference tool. For the intervals in the table, the tolerances are 1% for mean, RMS, and peak, and 5% for ripple.</p>
 
         <div class="verify-grid">
           <figure class="dots">
@@ -315,7 +314,7 @@
               <div class="dots-row"><b>RMS</b><div class="dots-track" style="--limit: 80%"><i class="d1" style="--x: 7.6%"></i><i class="d2" style="--x: 44.3%"></i><i class="d3" style="--x: 59%"></i></div></div>
               <div class="dots-row"><b>Peak</b><div class="dots-track" style="--limit: 80%"><i class="d1" style="--x: 34.3%"></i><i class="d2" style="--x: 60.3%"></i><i class="d3" style="--x: 59.5%"></i></div></div>
               <div class="dots-row"><b>Ripple</b><div class="dots-track" style="--limit: 94%"><i class="d1" style="--x: 64%"></i><i class="d2" style="--x: 61.1%"></i><i class="d3" style="--x: 59.6%"></i></div></div>
-              <p class="dots-key"><span class="k1">11 kW open loop</span><span class="k2">Battery current closed loop</span><span class="k3">Frequency step</span><span class="kl">Line to accept</span></p>
+              <p class="dots-key"><span class="k1">11 kW open loop</span><span class="k2">Battery current closed loop</span><span class="k3">Frequency step</span><span class="kl">Tolerance</span></p>
             </div>
             <figcaption>Largest difference from the reference tool (log scale). Left of the line is within the criterion.</figcaption>
           </figure>
@@ -337,12 +336,12 @@
         </div>
 
         <div class="caveats">
-          <h3>What did not match, or is not known yet</h3>
+          <h3>Transient response and simulation conditions</h3>
           <ul>
-            <li><b>Size of the step response</b>After the frequency step, the increase in average charging current was 2.0565 A in the reference tool and 2.0844 A in LitzSim, a 1.36% difference. The cause has not been isolated.</li>
-            <li><b>Voltage at the switching instant</b>In the same comparison, the reference tool's inverter voltage had samples above 401 V on gate-transition rows and LitzSim had none. The charging-current metrics were within the criterion, but these edge values did not match.</li>
+            <li><b>Rise in charging current</b>After the frequency step, average charging current rose by 2.0565 A in the reference tool and 2.0844 A in LitzSim. The cause of the 1.36% difference remains unknown.</li>
+            <li><b>Voltage at gate transitions</b>The charging-current metrics met their tolerances in the same comparison. Only the reference tool recorded inverter voltage samples above 401 V at gate transitions.</li>
             <li><b>Solver step</b>A 500 kHz buck exceeded the criterion for inductor RMS and peak at 200 ns (1/10 of the period) and came within it at 100 ns (1/20). For switching waveforms, start at 1/20 of the period or less.</li>
-            <li><b>Run time</b>On the recorded circuits LitzSim was sometimes faster and sometimes slower than the reference tool. The 40 ms current closed loop took 25.90 s in the reference tool and 22.60 s in LitzSim; the 18 ms frequency step took 7.61 s and 10.00 s (same PC, median of three). The 3 ms open loop first took 1.90 s in the reference tool and 27.73 s in LitzSim, and 1.17 s in LitzSim after the diode-transition search was fixed (the reference tool was not timed again). No speed criterion has been set yet.</li>
+            <li><b>Run time</b>The 40 ms current closed loop took 25.90 s in the reference tool and 22.60 s in LitzSim; the 18 ms frequency step took 7.61 s and 10.00 s (same PC, median of three). The 3 ms open loop first took 1.90 s in the reference tool and 27.73 s in LitzSim, and 1.17 s in LitzSim after the diode-transition search was fixed (the reference tool was not timed again). No speed criterion has been set yet.</li>
             <li><b>Scope</b>These numbers are for ideal parts, zero dead time, and one operating point. Other voltages and loads, non-ideal parts, and runs from the Litzio screen are outside what these comparisons verified.</li>
           </ul>
           <p class="refs"><a href="https://github.com/litzio/litzsim/blob/main/docs/spikes/2026-12-08-buck25-psim-step.md">Solver-step record for the 500 kHz buck</a> · <a href="https://github.com/litzio/litzsim/pull/466">Record of the open-loop run-time fix</a> · <a href="https://github.com/litzio/litzsim/blob/main/docs/guide/cli.md#cli로-회로-해석하기">The default solve path</a></p>
@@ -360,7 +359,7 @@
     <!-- What works now -->
     <section class="feat" id="features" aria-labelledby="feat-title">
       <div class="wrap">
-        <p class="eyebrow">What works now</p>
+        <p class="eyebrow">Components and features</p>
         <h2 id="feat-title">Power stage to digital control,<br>on one schematic.</h2>
         <div class="feat-grid">
           <article data-reveal>
@@ -381,7 +380,7 @@
           </article>
           <article data-reveal>
             <h3>Measurement and recording</h3>
-            <p>Voltmeters, ammeters, and node voltmeters are always recorded; for parts and control blocks you choose which voltage, current, or output to record. The core sets the measurement direction.</p>
+            <p>Voltmeters, ammeters, and node voltmeters always record their signals. For components and control blocks, choose which voltages, currents, and outputs to record.</p>
           </article>
           <article data-reveal>
             <h3>Run management</h3>
@@ -396,8 +395,8 @@
     <section class="ex" id="examples" aria-labelledby="ex-title">
       <div class="wrap">
         <p class="eyebrow">Bundled examples</p>
-        <h2 id="ex-title">24 examples,<br>each one run to draw it.</h2>
-        <p class="section-lede">These are the circuits in the plugin's <b>Examples…</b> menu. The waveform on each card is the result of running that example with <code>litzsim run</code> while building this page. All 24 finished without a warning.</p>
+        <h2 id="ex-title">Explore power converters<br>with 24 examples</h2>
+        <p class="section-lede">Browse the waveforms to find a circuit, then open a copy from the plugin’s <b>Examples…</b> menu to try different component values or control settings.</p>
         <ul class="ex-grid" data-examples>
           <li><a href="https://github.com/litzio/litzsim/blob/main/examples/pfc.litzsim" data-example="pfc"><b>Two-phase interleaved totem-pole PFC</b><span>Link-voltage regulation and current tracking of both phases as the load goes from 50% to 100%</span></a></li>
           <li><a href="https://github.com/litzio/litzsim/blob/main/examples/clllc-current-loop.litzsim" data-example="clllc-current-loop"><b>CLLLC battery charging current control</b><span>A PI changes the switching frequency to hold the charging current of a 400 V battery at 6 A</span></a></li>
@@ -424,7 +423,7 @@
           <li><a href="https://github.com/litzio/litzsim/blob/main/examples/math-function.litzsim" data-example="math-function"><b>Driving an RC circuit with an expression</b><span>A 60 Hz sine made from time t drives a signal-input voltage source</span></a></li>
           <li><a href="https://github.com/litzio/litzsim/blob/main/examples/square-wave-rc.litzsim" data-example="square-wave-rc"><b>RC driven by a signal-input voltage source</b><span>A 2/12 V square wave made from PWM with gain and offset, charging and discharging</span></a></li>
         </ul>
-        <p class="refs"><a href="https://github.com/litzio/litzsim/tree/main/examples">Examples folder</a> · <a href="https://github.com/litzio/litzsim/blob/main/examples/catalog.json">Example catalog</a></p>
+        <p class="refs"><a href="https://github.com/litzio/litzsim/tree/main/examples">Example files</a> · <a href="https://github.com/litzio/litzsim/blob/main/examples/catalog.json">Example catalog</a> · All 24 ran without warnings at their default settings.</p>
       </div>
     </section>
 
@@ -433,7 +432,7 @@
       <div class="wrap">
         <p class="eyebrow">Install</p>
         <h2 id="install-title">Build from source and<br>register it in Litzio.</h2>
-        <p class="section-lede">There is no packaged release yet. On Windows x64, clone the repository, build the plugin, and add that folder to Litzio. The LitzSim screens need <b>a Litzio that includes SDK 0.39.0 or later</b>.</p>
+        <p class="section-lede">On Windows x64, clone the repository, build the plugin, and add the resulting folder to Litzio. The plugin requires <b>Litzio with SDK 0.39.0 or later</b>.</p>
 
         <div class="install-grid">
           <ol class="steps">
@@ -487,28 +486,28 @@ cargo xtask plugin</code></pre>
     <!-- Now and direction -->
     <section class="status" id="status" aria-labelledby="status-title">
       <div class="wrap">
-        <p class="eyebrow">Now and direction</p>
-        <h2 id="status-title">It is still early.<br>So this page says it as it is.</h2>
+        <p class="eyebrow">Project status</p>
+        <h2 id="status-title">Current version and project goals</h2>
         <div class="status-grid">
           <div>
-            <h3>Now</h3>
+            <h3>Early development</h3>
             <ul class="ticks">
-              <li>LitzSim is being rebuilt in Rust. In the Litzio plugin you create or open a circuit and edit it, run and stop it, and read the waveform of a finished run.</li>
-              <li>There is no package or release yet, so you build from source. It has been checked on Windows x64.</li>
+              <li>The Rust rebuild supports circuit creation and editing in Litzio. You can start and stop simulations and view waveforms from completed runs.</li>
+              <li>Build the current version from source on Windows x64, the tested platform. A packaged release is not yet available.</li>
               <li>Accuracy was compared with the reference tool on the circuits and spans listed above. No speed criterion has been set.</li>
             </ul>
           </div>
           <div>
-            <h3>Direction</h3>
-            <p>The goal is to be used like a familiar commercial tool, but <q>easy and light</q>. The first system is a bidirectional on-board charger.</p>
+            <h3>First target system</h3>
+            <p>The first target is a bidirectional on-board charger. The goal is a lightweight simulator with familiar schematic editing tools for combining power stages and controllers.</p>
             <p class="chain" aria-label="The first target system"><span>Grid</span><i aria-hidden="true">↔</i><span>Interleaved totem-pole PFC</span><i aria-hidden="true">↔</i><span>DC link</span><i aria-hidden="true">↔</i><span>CLLLC</span><i aria-hidden="true">↔</i><span>Battery</span></p>
-            <p>The aim is composability: adding an input filter or swapping the current controller should not mean rewriting the circuit around it.</p>
+            <p>The design goal is to let you add an input filter or replace the current controller while keeping the surrounding circuit intact.</p>
             <a class="more" href="https://github.com/litzio/litzsim/blob/main/docs/purpose.md">The purpose of LitzSim<span aria-hidden="true"> →</span></a>
           </div>
         </div>
         <figure class="status-art" data-schematic="../assets/schematic-clllc-current-loop.svg" data-reveal>
           <img src="../assets/schematic-clllc-current-loop.svg" width="2239" height="951" loading="lazy" decoding="async" alt="Schematic of the CLLLC battery charging current control example: full bridge, resonant tank and transformer, diode rectifier, 400 V battery, and the frequency control loop.">
-          <figcaption>The bundled example “CLLLC battery charging current control”, as the core places it.</figcaption>
+          <figcaption>Frequency control loop in the CLLC battery charging example</figcaption>
         </figure>
       </div>
     </section>
@@ -518,7 +517,7 @@ cargo xtask plugin</code></pre>
     <div class="wrap foot-in">
       <div class="foot-brand">
         <a class="brand" href="#top"><img src="../assets/favicon.svg" alt="" width="26" height="26"><span>LitzSim</span></a>
-        <p>An open-source simulator for building power conversion circuits easily and solving them quickly.</p>
+        <p>An open-source simulator for easy power converter modeling and fast simulation.</p>
       </div>
       <nav class="foot-links" aria-label="Links">
         <a href="https://github.com/litzio/litzsim">GitHub repository</a>
@@ -529,7 +528,7 @@ cargo xtask plugin</code></pre>
         <a href="https://github.com/litzio/litzio">Litzio</a>
         <a href="https://github.com/litzio/litzsim/blob/main/LICENSE">MIT license</a>
       </nav>
-      <p class="foot-note">This page does not track visitors, sets no cookies, and loads nothing from other servers. The screens are real captures, and the waveforms and schematics are real output from the bundled examples. The linked documentation is in Korean. Font notices are in <a href="../fonts/NOTICE.txt">fonts/NOTICE.txt</a>.</p>
+      <p class="foot-note">This page does not track visitors, sets no cookies, and loads nothing from other servers. The linked documentation is in Korean. Font notices are in <a href="../fonts/NOTICE.txt">fonts/NOTICE.txt</a>.</p>
     </div>
   </footer>
 </body>
