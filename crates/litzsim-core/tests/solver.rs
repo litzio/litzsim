@@ -720,7 +720,7 @@ fn pwm_midpoint_uses_latched_duty_through_zero_and_full_intervals() {
             } else {
                 for stop in [event.next_down(), event, event.next_up()] {
                     let dense = check(stop, false);
-                    assert!((check(stop, true) - dense).abs() <= 1e-9 * dense.abs());
+                    assert_eq!(check(stop, true), dense);
                 }
             }
         }
@@ -1387,11 +1387,7 @@ fn final_control_change_at_pwm_edge_matches_the_rows_of_a_longer_run() {
     for row in &continued {
         assert!((row[4] - 10.0).abs() <= 2.0 * limit);
     }
-    for (stop, continued) in at_edge(&mut value, true).iter().zip(&continued) {
-        for (stop, continued) in stop.iter().zip(continued) {
-            assert!((stop - continued).abs() <= 1e-9 * continued.abs());
-        }
-    }
+    assert_eq!(at_edge(&mut value, true), continued);
 }
 
 #[test]
@@ -1595,24 +1591,15 @@ fn timed_switch_closes_a_parallel_rc_load_off_grid() {
         }
         closed |= row[0] == edge;
     }
-    let same = |a: &[f64], b: &[f64]| {
-        a.len() == b.len()
-            && a.iter()
-                .zip(b)
-                .all(|(a, b)| (a - b).abs() <= 1e-9 * b.abs())
-    };
     circuit["simulation"]["outputStep_s"] = json!(20e-6);
     let sparse = simulate(&document(&circuit), || false).unwrap();
-    let mut full_grid = wave.rows().filter(|row| row[0] != edge).step_by(10);
-    for row in sparse.rows() {
-        assert!(same(row, full_grid.next().unwrap()), "{row:?}");
-    }
-    assert!(full_grid.next().is_none());
+    let full_grid = wave.rows().filter(|row| row[0] != edge).step_by(10);
+    assert!(sparse.rows().eq(full_grid));
     circuit["simulation"]["stopTime_s"] = json!(edge);
     let short = simulate(&document(&circuit), || false).unwrap();
     let short_edge: Vec<_> = short.rows().filter(|row| row[0] == edge).collect();
-    assert!(same(short_edge[0], at_edge[0]));
-    assert!(same(short_edge[short_edge.len() - 1], at_edge[1]));
+    assert_eq!(short_edge[0], at_edge[0]);
+    assert_eq!(short_edge[short_edge.len() - 1], at_edge[1]);
 }
 
 fn capacitor_short_at_edge() -> Value {
@@ -1721,7 +1708,7 @@ fn timed_switch_opens_a_parallel_rl_load_off_grid() {
     );
     let at_edge: Vec<_> = wave.rows().filter(|row| row[0] == edge).collect();
     let at_edge = [at_edge[0], at_edge[at_edge.len() - 1]];
-    assert!((at_edge[0][i] - at_edge[1][i]).abs() <= 1e-12 * at_edge[0][i].abs());
+    assert_eq!(at_edge[0][i], at_edge[1][i]);
     let mut open = false;
     for row in wave.rows() {
         let expected = if open { after(row[0]) } else { before(row[0]) };
@@ -1793,7 +1780,7 @@ fn timed_switch_and_control_share_final_rows_with_one_ulp_clock_offsets() {
                     assert_eq!(preview.events[0].time, stop);
                     for (short, long) in final_rows.into_iter().zip(continued) {
                         for index in [v, sw_v, sw_i] {
-                            assert!((short[index] - long[index]).abs() <= 1e-9 * long[index].abs());
+                            assert!((short[index] - long[index]).abs() <= 1e-12);
                         }
                         assert_eq!(short[out], long[out]);
                     }
@@ -2510,12 +2497,6 @@ fn feedback_buck_load_step_shares_the_carrier_sample() {
     let edge = 1e-3_f64;
     let mut circuit = feedback_buck_load_step();
     let at_edge = |row: &[f64]| (row[0] - edge).abs() <= 8.0 * f64::EPSILON * edge;
-    let same = |a: &[f64], b: &[f64]| {
-        a.len() == b.len()
-            && a.iter()
-                .zip(b)
-                .all(|(a, b)| (a - b).abs() <= 1e-9 * b.abs())
-    };
     // The output stays below the 5 V input. The open switch leaks it over
     // Roff. The closed switch adds Ron to the 10 Ohm load.
     let open_current = 2.0 * 5.0 / SWITCH_OFF_OHMS;
@@ -2542,8 +2523,7 @@ fn feedback_buck_load_step_shares_the_carrier_sample() {
         assert!((pair[1][err] - (2.5 - pair[0][v])).abs() < 1e-12);
         assert_ne!(pair[0][duty], pair[1][duty]);
         let owned: Vec<_> = pair.iter().map(|row| row.to_vec()).collect();
-        let first = exact_pair.get_or_insert_with(|| owned.clone());
-        assert!(owned.iter().zip(first.iter()).all(|(a, b)| same(a, b)));
+        assert_eq!(&owned, exact_pair.get_or_insert_with(|| owned.clone()));
 
         for (stride, records_edge) in [(None, true), (Some(4e-6), true), (Some(3.5e-6), false)] {
             let mut configured = circuit.clone();
@@ -2553,15 +2533,15 @@ fn feedback_buck_load_step_shares_the_carrier_sample() {
             let sparse = simulate(&document(&configured), || false).unwrap();
             let saved: Vec<_> = sparse.rows().filter(|row| at_edge(row)).collect();
             if records_edge {
-                assert!(same(saved[0], pair[0]));
-                assert!(same(saved[saved.len() - 1], pair[1]));
+                assert_eq!(saved[0], pair[0]);
+                assert_eq!(saved[saved.len() - 1], pair[1]);
             } else {
                 assert!(saved.is_empty());
             }
             let mut full_rows = full.rows();
             for row in sparse.rows() {
                 assert!(
-                    full_rows.any(|full| same(row, full)),
+                    full_rows.any(|full| full == row),
                     "saved row differs: {row:?}"
                 );
             }
@@ -3142,10 +3122,7 @@ fn output_stride_preserves_grid_samples_and_the_off_grid_stop() {
         for (index, row) in sparse.rows().enumerate() {
             let expected = f64::min(step * (index * every) as f64, end);
             assert_eq!(row[0], expected);
-            let sample = original.find(|sample| sample[0] == expected).unwrap();
-            for (saved, sample) in row.iter().zip(sample) {
-                assert!((saved - sample).abs() <= 1e-9 * sample.abs(), "{row:?}");
-            }
+            assert_eq!(row, original.find(|sample| sample[0] == expected).unwrap());
         }
         assert_eq!(sparse.rows().last().unwrap()[0], end);
     }
