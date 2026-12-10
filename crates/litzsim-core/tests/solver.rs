@@ -2422,6 +2422,37 @@ fn buck_probe_matches_a_two_pin_voltmeter_without_changing_existing_samples() {
 }
 
 #[test]
+fn rejects_a_loop_of_ideal_voltage_sources() {
+    let value = json!({
+        "version": 16,
+        "layout": {},
+        "simulation": {"timeStep_s": 1e-6, "stopTime_s": 1e-5},
+        "parts": {
+            "G": {"type": "ground", "parameters": {}},
+            "Vin": {"type": "dc", "parameters": {"voltage_V": 5}},
+            "Vdrop": {"type": "dc", "parameters": {"voltage_V": 2}},
+            "Vout": {"type": "dc", "parameters": {"voltage_V": 3}}
+        },
+        "nets": {
+            "input": ["Vin.p", "Vdrop.p"],
+            "output": ["Vdrop.n", "Vout.p"],
+            "gnd": ["G.ref", "Vin.n", "Vout.n"]
+        }
+    });
+    let error = simulate(&document(&value), || false).unwrap_err();
+    assert_eq!(error.code, "singularCircuit", "{error:?}");
+    assert_eq!(
+        error.message,
+        "Ideal voltage constraint loop at 0 s: Vout, Vin, Vdrop"
+    );
+    assert_eq!(error.target_id.as_deref(), Some("Vout"));
+    assert_eq!(
+        error.hint,
+        Some("Check the listed connections and add series resistance to break the ideal loop.")
+    );
+}
+
+#[test]
 fn rc_and_rlc_converge_to_the_step_response() {
     for (name, example, archive_mv) in [
         ("RC", RC, [9.159, 4.589, 2.297]),
