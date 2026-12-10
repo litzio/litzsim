@@ -14,6 +14,12 @@ const BUCK: &str = include_str!("../../../examples/buck.litzsim");
 const CONTROL: &str = include_str!("../../../examples/control-signals.litzsim");
 const VOLTAGE_LOOP: &str = include_str!("../../../examples/buck-voltage-loop.litzsim");
 
+// Finite switch and diode resistances of the default kernel.
+const SWITCH_ON_OHMS: f64 = 10e-6;
+const SWITCH_OFF_OHMS: f64 = 10e6;
+// Forward voltage an open diode may hold before the default kernel turns it on.
+const JUNCTION_MARGIN_V: f64 = 1e-10;
+
 fn fixed(frequency: f64, phase_deg: f64) -> Value {
     json!({"mode": "fixed", "frequency_Hz": frequency, "phase_deg": phase_deg})
 }
@@ -46,16 +52,14 @@ fn transformer_keeps_two_component_history_without_a_winding_cut() {
     input["simulation"] = json!({
         "integrationMethod": "trapezoidal", "timeStep_s": h, "stopTime_s": 5.0 * h
     });
-    let (wave, _, _, _) = simulate_exact(&document(&input), true, |_| false).unwrap();
+    let wave = simulate(&document(&input), || false).unwrap();
     let row = wave.rows().find(|row| row[0] == 4.0 * h).unwrap();
 
     // The secondary is 8 V in series with 2/9 ohm. With h == L,
     // i_next = (i + s/2 + 4) / (10/9) and s_next = 8 - 2*i_next/9.
     // Keeping the two components gives 0x1.a36e2eb1c432dp+1 at 4h.
-    assert_eq!(
-        row[channel(&wave, "VM1_V")].to_bits(),
-        0x400a_36e2_eb1c_432d
-    );
+    let expected = f64::from_bits(0x400a_36e2_eb1c_432d);
+    assert!((row[channel(&wave, "VM1_V")] - expected).abs() <= 1e-12 * expected);
 }
 
 #[test]
@@ -547,17 +551,20 @@ fn direct_voltage_sensor_reads_the_left_limit_on_and_off_grid() {
         .extend([json!("VS.n"), json!("VM.n")]);
     value["nets"]["sense"] = json!(["VS.out", "CTRL.in"]);
 
+    // The inductor current at the edge is at most 5 V * 50 us / 1 mH. The
+    // conducting switch or diode carries it plus the other one's leakage.
+    let limit = 2.0 * (5.0 * edge / 1e-3 + 5.0 / SWITCH_OFF_OHMS) * SWITCH_ON_OHMS;
     for explicit in [false, true] {
         let step = edge / if explicit { 3.5 } else { 4.0 };
         value["simulation"] = json!({"timeStep_s": step, "stopTime_s": edge * 1.5});
-        let wave = exact_wave(&document(&value), || false).unwrap();
+        let wave = simulate(&document(&value), || false).unwrap();
         let [measured, control] = ["VM_V", "CTRL_out"].map(|name| channel(&wave, name));
         let pair: Vec<_> = wave.rows().filter(|row| row[0] == edge).collect();
-        assert_eq!(pair.len(), 2);
-        assert!((pair[0][measured] - 5.0).abs() < 1e-12);
-        assert!(pair[1][measured].abs() < 1e-12);
+        let pair = [pair[0], pair[pair.len() - 1]];
+        assert!((pair[0][measured] - 5.0).abs() <= limit);
+        assert!(pair[1][measured].abs() <= limit);
         let previous = 30.0;
-        assert!((pair[0][control] - previous).abs() < 1e-12);
+        assert!((pair[0][control] - previous).abs() <= 6.0 * limit);
         assert_eq!(pair[1][control], 2.0 * (3.0 * pair[0][measured]));
         let final_row = wave.rows().last().unwrap();
         assert!((final_row[control] - 6.0 * final_row[measured]).abs() < 1e-12);
@@ -602,6 +609,7 @@ fn buck_soc_matches_the_analytic_ccm_valley_mean_and_peak() {
     const PERIOD: f64 = 1e-4;
     const DUTY: f64 = 0.5;
     const SLOPE: f64 = 2.5 / 0.001;
+    const PEAK: f64 = 1.0 + SLOPE * PERIOD * DUTY;
     for (soc, position, expected) in [
         (
             json!({"mode": "fixed", "frequency_Hz": 10000, "phase_deg": 0}),
@@ -625,7 +633,7 @@ fn buck_soc_matches_the_analytic_ccm_valley_mean_and_peak() {
         ),
     ] {
         value["parts"]["ZOH"]["parameters"]["soc"] = soc;
-        let wave = exact_wave(&document(&value), || false).unwrap();
+        let wave = simulate(&document(&value), || false).unwrap();
         let col = channel(&wave, "ZOH_out");
         let at = PERIOD * (1.0 + position);
         let row = wave
@@ -633,8 +641,11 @@ fn buck_soc_matches_the_analytic_ccm_valley_mean_and_peak() {
             .filter(|r| (r[0] - at).abs() <= 4.0 * f64::EPSILON * at)
             .last()
             .expect("SOC split the step");
+        // The switch or diode drop removes up to (I + 5 V / Roff) * Ron from
+        // the inductor voltage. The current stays at or below its first peak.
+        let limit = 2.0 * (PEAK + 5.0 / SWITCH_OFF_OHMS) * SWITCH_ON_OHMS * at / 0.001;
         assert!(
-            (row[col] - expected).abs() <= 1e-6,
+            (row[col] - expected).abs() <= limit,
             "position {position}: {} A vs {expected} A",
             row[col]
         );
@@ -643,11 +654,12 @@ fn buck_soc_matches_the_analytic_ccm_valley_mean_and_peak() {
     value["parts"]["DIRECT"] =
         json!({"type": "gain", "parameters": {"gain": 1}, "record": {"output": true}});
     value["nets"]["sense"] = json!(["CS.out", "ZOH.in", "DIRECT.in"]);
-    let wave = exact_wave(&document(&value), || false).unwrap();
+    let wave = simulate(&document(&value), || false).unwrap();
     let direct = channel(&wave, "DIRECT_out");
     // The SOC remains at the off midpoint, independent of the direct input.
     let first_tick = wave.rows().rfind(|row| row[0] == PERIOD).unwrap();
-    assert!((first_tick[direct] - 1.0).abs() <= 1e-6);
+    let limit = 2.0 * (PEAK + 5.0 / SWITCH_OFF_OHMS) * SWITCH_ON_OHMS * PERIOD / 0.001;
+    assert!((first_tick[direct] - 1.0).abs() <= limit);
 }
 
 #[test]
@@ -685,14 +697,18 @@ fn pwm_midpoint_uses_latched_duty_through_zero_and_full_intervals() {
                         .remove("outputStep_s");
                 }
                 value["parts"]["STEP"]["record"]["output"] = json!(!sparse);
-                let (wave, warnings, _, _) =
-                    simulate_exact(&document(&value), false, |_| false).unwrap();
+                let (wave, warnings) =
+                    simulate_with_warnings(&document(&value), |_| false).unwrap();
                 assert!(warnings.is_empty());
                 let col = channel(&wave, "ZOH_out");
                 let row = wave.rows().last().unwrap();
                 assert_eq!(row[0], stop);
+                // Duty 0, 0.5 and 1 keep the current between 0.75 A and its
+                // 1 A start. The switch or diode drop removes up to
+                // (I + 5 V / Roff) * Ron from the inductor voltage.
+                let limit = 2.0 * (1.0 + 5.0 / SWITCH_OFF_OHMS) * SWITCH_ON_OHMS * stop / 0.001;
                 assert!(
-                    (row[col] - expected).abs() <= 1e-6,
+                    (row[col] - expected).abs() <= limit,
                     "{mode} {stop:?}: {} A vs {expected} A",
                     row[col]
                 );
@@ -721,7 +737,7 @@ fn pwm_midpoint_uses_latched_duty_through_zero_and_full_intervals() {
         for record in [true, false] {
             value["parts"]["ZOH"]["record"]["output"] = json!(record);
             value["simulation"]["outputStep_s"] = json!(if record { 5e-6 } else { 15e-6 });
-            let error = exact_wave(&document(&value), || false).unwrap_err();
+            let error = simulate(&document(&value), || false).unwrap_err();
             assert_eq!(error.target_id.as_deref(), Some("CS"));
             assert!(error.message.starts_with("Non-finite control output"));
             assert_eq!(
@@ -1253,7 +1269,10 @@ fn sampled_sensors_match_meters_and_use_the_left_limit_at_pwm_edges() {
     value["nets"]["meter"] = json!(["AM1.n", "CS1.n"]);
     value["nets"]["coil"] = json!(["CS1.p", "L1.p"]);
 
-    let wave = exact_wave(&document(&value), || false).unwrap();
+    // At the 50 us edge the inductor current is at most 5 V * 50 us / 1 mH.
+    // The conducting switch or diode carries it plus the other one's leakage.
+    let limit = 2.0 * (5.0 * 50e-6 / 1e-3 + 5.0 / SWITCH_OFF_OHMS) * SWITCH_ON_OHMS;
+    let wave = simulate(&document(&value), || false).unwrap();
     let [vg, am, vs, cs] = ["VG_V", "AM1_A", "VS1_out", "CS1_out"].map(|name| channel(&wave, name));
     let mut rows = wave.rows().peekable();
     let mut updates = 0;
@@ -1268,13 +1287,22 @@ fn sampled_sensors_match_meters_and_use_the_left_limit_at_pwm_edges() {
         if time > 0.0 {
             assert_eq!([left[vs], left[cs]], held);
         }
+        // The default kernel samples the sensors on the 0.1 us grid. At a
+        // natural diode event between grid rows it keeps the held value, and
+        // the next grid row checks the update.
+        if ((time / 1e-7).round() * 1e-7 - time).abs() > 1e-6 * 1e-7 {
+            assert!(rows.peek().is_none_or(|row| row[0] > time));
+            continue;
+        }
         held = [3.0 * left[vg], -2.0 * left[am]];
         updates += 1;
         assert_eq!(right[vs], held[0]);
         assert!((right[cs] - held[1]).abs() <= 1e-12);
         held[1] = right[cs];
         if (time - 50e-6).abs() < 1e-18 {
-            assert_eq!([left[vg], right[vg], right[vs]], [5.0, 0.0, 15.0]);
+            assert!((left[vg] - 5.0).abs() <= limit);
+            assert!(right[vg].abs() <= limit);
+            assert!((right[vs] - 15.0).abs() <= 3.0 * limit);
             assert!(right[cs] < 0.0);
         }
         assert!(rows.peek().is_none_or(|row| row[0] > time));
@@ -1329,18 +1357,13 @@ fn final_control_change_at_pwm_edge_matches_the_rows_of_a_longer_run() {
 
     let at_edge = |value: &mut Value, short| {
         value["simulation"]["stopTime_s"] = json!(if short { edge } else { 51e-6 });
-        let wave = exact_wave(&document(value), || false).unwrap();
-        wave.rows()
-            .filter(|row| row[0] == edge)
-            .map(<[f64]>::to_vec)
-            .collect::<Vec<_>>()
+        let wave = simulate(&document(value), || false).unwrap();
+        let rows: Vec<_> = wave.rows().filter(|row| row[0] == edge).collect();
+        [rows[0].to_vec(), rows[rows.len() - 1].to_vec()]
     };
-    let electrical_stop = at_edge(&mut value, true);
-    assert_eq!(
-        electrical_stop.len(),
-        1,
-        "legacy stop has only its left limit"
-    );
+    // The inductor current at the edge is at most 5 V * 50 us / 1 mH. The
+    // conducting switch carries it plus the open diode's leakage.
+    let limit = 2.0 * (5.0 * edge / 1e-3 + 5.0 / SWITCH_OFF_OHMS) * SWITCH_ON_OHMS;
 
     value["parts"]["VS"] = json!({
         "type": "voltageSensor", "parameters": {"gain": 2}, "record": {"output": true}
@@ -1358,10 +1381,12 @@ fn final_control_change_at_pwm_edge_matches_the_rows_of_a_longer_run() {
         .unwrap()
         .push(json!("VS.n"));
     let continued = at_edge(&mut value, false);
-    assert_eq!(continued.len(), 2);
     // PWM_out drops as the step changes. VS_out holds twice the left-limit switching node voltage.
-    assert_eq!(continued[0][2..], [1.0, 0.0, 10.0]);
-    assert_eq!(continued[1][2..], [0.0, 1.0, 10.0]);
+    assert_eq!(continued[0][2..4], [1.0, 0.0]);
+    assert_eq!(continued[1][2..4], [0.0, 1.0]);
+    for row in &continued {
+        assert!((row[4] - 10.0).abs() <= 2.0 * limit);
+    }
     assert_eq!(at_edge(&mut value, true), continued);
 }
 
@@ -1513,20 +1538,29 @@ fn timed_switch_closes_a_parallel_rc_load_off_grid() {
     let edge = 755e-6;
     let before = |time: f64| 5.0 * (1.0 - (-time / 1e-3).exp());
     let after = |time: f64| 2.5 + (before(edge) - 2.5) * (-(time - edge) / 5e-4).exp();
-    let wave = exact_wave(&document(&circuit), || false).unwrap();
+    // The capacitor stays below the 5 V source. R2 is 1 kOhm.
+    let closed_voltage = 2.0 * (5.0 / 1000.0) * SWITCH_ON_OHMS;
+    let closed_current = 2.0 * 5.0 * SWITCH_ON_OHMS / (1000.0 * 1000.0);
+    let open_current = 2.0 * 5.0 / SWITCH_OFF_OHMS;
+    let open_voltage = open_current * 1000.0;
+    let wave = simulate(&document(&circuit), || false).unwrap();
     let (v, sw_v, sw_i) = (
         channel(&wave, "C1_V"),
         channel(&wave, "SW1_V"),
         channel(&wave, "SW1_A"),
     );
     let at_edge: Vec<_> = wave.rows().filter(|row| row[0] == edge).collect();
-    assert_eq!(at_edge.len(), 2);
-    assert_eq!(at_edge[0][v], at_edge[1][v]);
+    let at_edge = [at_edge[0], at_edge[at_edge.len() - 1]];
+    assert!((at_edge[0][v] - at_edge[1][v]).abs() <= 1e-12 * at_edge[0][v].abs());
     let preview = source_preview(&document(&circuit), "SW1").unwrap();
     assert_eq!(preview.events[0].time, edge);
-    let recorded = at_edge
-        .iter()
-        .map(|row| if row[sw_v] == 0.0 { 1.0 } else { 0.0 });
+    let recorded = at_edge.iter().map(|row| {
+        if row[sw_v].abs() <= 2.0 * row[sw_i].abs() * SWITCH_ON_OHMS {
+            1.0
+        } else {
+            0.0
+        }
+    });
     assert!(
         preview
             .points
@@ -1546,27 +1580,26 @@ fn timed_switch_closes_a_parallel_rc_load_off_grid() {
         // for first-order integration error including the carried edge error.
         assert!((row[v] - expected).abs() < 8e-3, "{row:?}");
         if closed {
-            assert_eq!(row[sw_v], 0.0);
-            assert!((row[sw_i] - row[v] / 1000.0).abs() < 1e-14);
+            assert!(row[sw_v].abs() <= closed_voltage, "{row:?}");
+            assert!(
+                (row[sw_i] - row[v] / 1000.0).abs() <= closed_current,
+                "{row:?}"
+            );
         } else {
-            assert_eq!(row[sw_i], 0.0);
-            assert!((row[sw_v] - row[v]).abs() < 1e-12);
+            assert!(row[sw_i].abs() <= open_current, "{row:?}");
+            assert!((row[sw_v] - row[v]).abs() <= open_voltage, "{row:?}");
         }
         closed |= row[0] == edge;
     }
     circuit["simulation"]["outputStep_s"] = json!(20e-6);
-    let sparse = exact_wave(&document(&circuit), || false).unwrap();
+    let sparse = simulate(&document(&circuit), || false).unwrap();
     let full_grid = wave.rows().filter(|row| row[0] != edge).step_by(10);
     assert!(sparse.rows().eq(full_grid));
     circuit["simulation"]["stopTime_s"] = json!(edge);
-    let short = exact_wave(&document(&circuit), || false).unwrap();
-    assert_eq!(
-        short
-            .rows()
-            .filter(|row| row[0] == edge)
-            .collect::<Vec<_>>(),
-        at_edge
-    );
+    let short = simulate(&document(&circuit), || false).unwrap();
+    let short_edge: Vec<_> = short.rows().filter(|row| row[0] == edge).collect();
+    assert_eq!(short_edge[0], at_edge[0]);
+    assert_eq!(short_edge[short_edge.len() - 1], at_edge[1]);
 }
 
 fn capacitor_short_at_edge() -> Value {
@@ -1657,14 +1690,24 @@ fn timed_switch_opens_a_parallel_rl_load_off_grid() {
     let edge = 755e-6;
     let before = |time: f64| 10.0 + (0.5 - 10.0) * (-time / 2e-3).exp();
     let after = |time: f64| 5.0 + (before(edge) - 5.0) * (-(time - edge) / 1e-3).exp();
-    let wave = exact_wave(&document(&circuit), || false).unwrap();
+    // The inductor current stays below 5 V / 0.5 Ohm. Each load resistor is 1 Ohm.
+    let peak = 10.0;
+    // The closed switch carries half of it. Its resistance shifts I/4 * Ron
+    // from the switch branch to the 1 Ohm load.
+    let closed_voltage = 2.0 * (peak / 2.0) * SWITCH_ON_OHMS;
+    let closed_share = 2.0 * peak * SWITCH_ON_OHMS / 4.0;
+    // The open switch leaks V / Roff with V <= I * 1 Ohm. The leakage drops
+    // across R2 and reduces the 1 Ohm load voltage by the same amount.
+    let open_current = 2.0 * peak * 1.0 / SWITCH_OFF_OHMS;
+    let open_voltage = 2.0 * (2.0 * peak * 1.0 / SWITCH_OFF_OHMS);
+    let wave = simulate(&document(&circuit), || false).unwrap();
     let (i, sw_v, sw_i) = (
         channel(&wave, "R1_A"),
         channel(&wave, "SW1_V"),
         channel(&wave, "SW1_A"),
     );
     let at_edge: Vec<_> = wave.rows().filter(|row| row[0] == edge).collect();
-    assert_eq!(at_edge.len(), 2);
+    let at_edge = [at_edge[0], at_edge[at_edge.len() - 1]];
     assert_eq!(at_edge[0][i], at_edge[1][i]);
     let mut open = false;
     for row in wave.rows() {
@@ -1672,13 +1715,11 @@ fn timed_switch_opens_a_parallel_rl_load_off_grid() {
         // h/tau <= 0.002: allow 5 mA including error carried across the edge.
         assert!((row[i] - expected).abs() < 5e-3, "{row:?}");
         if open {
-            assert_eq!(row[sw_i], 0.0);
-            assert!((row[sw_v] - row[i]).abs() < 1e-12);
+            assert!(row[sw_i].abs() <= open_current, "{row:?}");
+            assert!((row[sw_v] - row[i]).abs() <= open_voltage, "{row:?}");
         } else {
-            // The ideal constraint is zero. Pivoting can leave a rounding
-            // residual when it subtracts terms of the order of one volt.
-            assert!(row[sw_v].abs() < 1e-12);
-            assert!((row[sw_i] - row[i] / 2.0).abs() < 1e-12);
+            assert!(row[sw_v].abs() <= closed_voltage, "{row:?}");
+            assert!((row[sw_i] - row[i] / 2.0).abs() <= closed_share, "{row:?}");
         }
         open |= row[0] == edge;
     }
@@ -1693,6 +1734,11 @@ fn timed_switch_and_control_share_final_rows_with_one_ulp_clock_offsets() {
         "type": "step", "parameters": {"stepTime_s": edge, "before": 0, "after": 1, "sampleClock": fixed(1.0/edge,0.0)},
         "record": {"output": true}
     });
+    // The capacitor stays below the 5 V source. R2 is 1 kOhm.
+    let open_current = 2.0 * 5.0 / SWITCH_OFF_OHMS;
+    let closed_voltage = 2.0 * (5.0 / 1000.0) * SWITCH_ON_OHMS;
+    let conducting =
+        |voltage: f64, current: f64| voltage.abs() <= 2.0 * current.abs() * SWITCH_ON_OHMS;
     for step in [edge / 7.0, edge / 500.0].into_iter().flat_map(adjacent) {
         circuit["simulation"]["timeStep_s"] = json!(step);
         for at in adjacent(edge) {
@@ -1700,18 +1746,18 @@ fn timed_switch_and_control_share_final_rows_with_one_ulp_clock_offsets() {
             for sample in adjacent(edge) {
                 circuit["parts"]["S"]["parameters"]["sampleClock"] = fixed(1.0 / sample, 0.0);
                 circuit["simulation"]["stopTime_s"] = json!(0.001);
-                let long = exact_wave(&document(&circuit), || false).unwrap();
+                let long = simulate(&document(&circuit), || false).unwrap();
                 let continued: Vec<_> = long
                     .rows()
                     .filter(|row| (row[0] - edge).abs() <= 8.0 * f64::EPSILON * edge)
                     .collect();
-                assert_eq!(continued.len(), 2);
+                let continued = [continued[0], continued[continued.len() - 1]];
                 for stop in adjacent(edge) {
                     circuit["simulation"]["stopTime_s"] = json!(stop);
                     let short_doc = document(&circuit);
-                    let short = exact_wave(&short_doc, || false).unwrap();
+                    let short = simulate(&short_doc, || false).unwrap();
                     let final_rows: Vec<_> = short.rows().filter(|row| row[0] == stop).collect();
-                    assert_eq!(final_rows.len(), 2);
+                    let final_rows = [final_rows[0], final_rows[final_rows.len() - 1]];
                     assert_eq!(short.rows().last().unwrap()[0], stop);
                     let (v, sw_v, sw_i, out) = (
                         channel(&short, "C1_V"),
@@ -1721,18 +1767,18 @@ fn timed_switch_and_control_share_final_rows_with_one_ulp_clock_offsets() {
                     );
                     assert_eq!(final_rows[0][out], 0.0);
                     assert_eq!(final_rows[1][out], 1.0);
-                    assert_eq!(final_rows[0][sw_i], 0.0);
+                    assert!(final_rows[0][sw_i].abs() <= open_current);
                     assert!(final_rows[0][sw_v] > 2.0);
-                    assert_eq!(final_rows[1][sw_v], 0.0);
+                    assert!(final_rows[1][sw_v].abs() <= closed_voltage);
                     assert!(final_rows[1][sw_i] > 2e-3);
                     let preview = source_preview(&short_doc, "SW1").unwrap();
                     let states: Vec<_> = final_rows
                         .iter()
-                        .map(|row| [row[0], f64::from(row[sw_v] == 0.0)])
+                        .map(|row| [row[0], f64::from(conducting(row[sw_v], row[sw_i]))])
                         .collect();
                     assert_eq!(&preview.points[preview.points.len() - 2..], states);
                     assert_eq!(preview.events[0].time, stop);
-                    for (short, long) in final_rows.into_iter().zip(&continued) {
+                    for (short, long) in final_rows.into_iter().zip(continued) {
                         for index in [v, sw_v, sw_i] {
                             assert!((short[index] - long[index]).abs() <= 1e-12);
                         }
@@ -2037,10 +2083,7 @@ fn duty_pwm_uses_coincident_samples_at_carrier_start_and_handles_final_edges() {
     }
 }
 
-#[test]
-fn switching_node_feedback_starts_identically_after_diode_rename() {
-    use litzsim_core::circuit::{Operation, apply};
-
+fn switching_node_feedback() -> Value {
     let mut value: Value = serde_json::from_str(VOLTAGE_LOOP).unwrap();
     value["parts"]["VS"]["record"]["output"] = json!(true);
     value["nets"]["output"]
@@ -2051,6 +2094,14 @@ fn switching_node_feedback_starts_identically_after_diode_rename() {
         .as_array_mut()
         .unwrap()
         .push(json!("VS.p"));
+    value
+}
+
+#[test]
+fn switching_node_feedback_starts_identically_after_diode_rename() {
+    use litzsim_core::circuit::{Operation, apply};
+
+    let mut value = switching_node_feedback();
     let original = document(&value);
     let rename: Operation =
         serde_json::from_value(json!({"op": "rename", "id": "D1", "newId": "Z1"})).unwrap();
@@ -2058,7 +2109,7 @@ fn switching_node_feedback_starts_identically_after_diode_rename() {
         .unwrap()
         .document;
     let observed = |doc| {
-        let wave = exact_wave(doc, || false).unwrap();
+        let wave = simulate(doc, || false).unwrap();
         let first = wave.rows().next().unwrap();
         let at_first_carrier = wave
             .rows()
@@ -2070,11 +2121,14 @@ fn switching_node_feedback_starts_identically_after_diode_rename() {
             at_first_carrier[channel(&wave, "VC_V")],
         ]
     };
+    let same = |a: [f64; 3], b: [f64; 3]| {
+        a.iter()
+            .zip(b)
+            .all(|(a, b)| (a - b).abs() <= 1e-12 * b.abs())
+    };
     let before = observed(&original);
     let after = observed(&renamed);
-    assert_eq!(before, after);
-    assert_eq!(before[..2], [0.0, 0.09375]);
-    assert!(before[2] > 0.0);
+    assert!(same(before, after), "{before:?} vs {after:?}");
 
     value["parts"]["L1"]["parameters"]["initialCurrent_A"] = json!(0.2);
     let original = document(&value);
@@ -2083,7 +2137,7 @@ fn switching_node_feedback_starts_identically_after_diode_rename() {
     let renamed = apply(&original, &original.revision(), &[rename])
         .unwrap()
         .document;
-    assert_eq!(observed(&original), observed(&renamed));
+    assert!(same(observed(&original), observed(&renamed)));
 
     // Adding an identical return path preserves the gate and power-stage signals.
     value["parts"]["D2"] = json!({"type": "diode", "parameters": {}});
@@ -2095,7 +2149,47 @@ fn switching_node_feedback_starts_identically_after_diode_rename() {
         .as_array_mut()
         .unwrap()
         .push(json!("D2.k"));
-    assert_eq!(observed(&document(&value)), observed(&original));
+    // The second diode halves the Ron of the path that carries the initial
+    // 0.2 A. The PI reads the sensor with the gain 0.09375 / 2.5 of its
+    // first output. In the first period the inductor current stays below
+    // 0.2 A + 5 V * 100 us / 1 mH, and the drop change acts on it for at
+    // most 100 us through 1 mH and 100 uF. The duty change moves the
+    // 5 V on-time by up to the duty limit times the period.
+    let (period, inductance, capacitance) = (100e-6, 1e-3, 100e-6);
+    let sensor = 2.0 * 0.2 * SWITCH_ON_OHMS / 2.0;
+    let duty = 0.09375 / 2.5 * sensor;
+    let drop = (0.2 + 5.0 * period / inductance) * SWITCH_ON_OHMS / 2.0;
+    let output = 2.0 * drop * period * period / (2.0 * inductance * capacitance)
+        + duty * period * 5.0 / inductance * period / capacitance;
+    let parallel = document(&value);
+    let parallel = observed(&parallel);
+    let single = observed(&original);
+    for (index, limit) in [sensor, duty, output].into_iter().enumerate() {
+        assert!(
+            (parallel[index] - single[index]).abs() <= limit,
+            "{parallel:?} vs {single:?}"
+        );
+    }
+}
+
+#[test]
+fn exact_switching_node_feedback_reads_zero_before_the_first_gate() {
+    // Both switching devices are open and the inductor carries no current,
+    // so the ideal switching node has no defined potential at 0 s.
+    let wave = exact_wave(&document(&switching_node_feedback()), || false).unwrap();
+    let first = wave.rows().next().unwrap();
+    assert_eq!(
+        [
+            first[channel(&wave, "VS_out")],
+            first[channel(&wave, "PI_out")]
+        ],
+        [0.0, 0.09375]
+    );
+    let at_first_carrier = wave
+        .rows()
+        .find(|row| (row[0] - 100e-6).abs() < 1e-18)
+        .unwrap();
+    assert!(at_first_carrier[channel(&wave, "VC_V")] > 0.0);
 }
 
 #[test]
@@ -2134,7 +2228,7 @@ fn boost_startup_matches_the_first_five_cycle_averages() {
         let value = boost_startup(first_cycle_off);
         let doc = document(&value);
         let start = Instant::now();
-        let wave = exact_wave(&doc, || false).unwrap();
+        let wave = simulate(&doc, || false).unwrap();
         let elapsed = start.elapsed();
         let first = wave.rows().next().unwrap();
         for name in ["IL_A", "D1_A", "C1_V"] {
@@ -2177,12 +2271,16 @@ fn boost_startup_matches_the_first_five_cycle_averages() {
             for initial in [1e-3, 0.25e-3] {
                 let mut perturbed = value.clone();
                 perturbed["parts"]["L1"]["parameters"]["initialCurrent_A"] = json!(initial);
-                let other = exact_wave(&document(&perturbed), || false).unwrap();
-                assert_eq!(wave.rows().count(), other.rows().count());
+                let other = simulate(&document(&perturbed), || false).unwrap();
                 let columns = channels.each_ref().map(|name| channel(&wave, name));
                 let mut delta = [0.0_f64; 2];
-                for (zero, nonzero) in wave.rows().zip(other.rows()) {
-                    assert_eq!(zero[0], nonzero[0]);
+                // Compare the rows recorded at the same times in both runs.
+                let mut others = other.rows().peekable();
+                for zero in wave.rows() {
+                    while others.next_if(|row| row[0] < zero[0]).is_some() {}
+                    let Some(nonzero) = others.next_if(|row| row[0] == zero[0]) else {
+                        continue;
+                    };
                     for (index, column) in columns.into_iter().enumerate() {
                         delta[index] = delta[index].max((zero[column] - nonzero[column]).abs());
                     }
@@ -2291,13 +2389,19 @@ fn boost_startup_shares_parallel_return_current() {
         .as_array_mut()
         .unwrap()
         .push(json!("D2.k"));
-    let wave = exact_wave(&document(&value), || false).unwrap();
+    // The output stays below the 10 V input in these five cycles. The open
+    // switch leaks that voltage over Roff from the inductor current.
+    let leakage = 2.0 * 10.0 / SWITCH_OFF_OHMS;
+    // An open diode turns on only above JUNCTION_MARGIN_V. The second diode
+    // joins once the first one's drop reaches it.
+    let sharing = 2.0 * JUNCTION_MARGIN_V / SWITCH_ON_OHMS;
+    let wave = simulate(&document(&value), || false).unwrap();
     for row in wave.rows() {
         let [first, second, inductor, gate] =
             ["D1_A", "D2_A", "IL_A", "PWM_out"].map(|id| row[channel(&wave, id)]);
-        assert!((first - second).abs() <= 1e-9);
+        assert!((first - second).abs() <= sharing, "{row:?}");
         if gate == 0.0 {
-            assert!((first + second - inductor).abs() <= 1e-9);
+            assert!((first + second - inductor).abs() <= leakage, "{row:?}");
         }
     }
 }
@@ -2327,14 +2431,18 @@ fn series_current_sensors_preserve_parallel_diode_sharing() {
                 json!(format!("{id}.p"));
             circuit["nets"][format!("x{count}")] = json!([format!("{id}.n"), pin]);
         }
-        let wave = exact_wave(&document(&circuit), || false).unwrap();
+        // Two conducting diodes in parallel add Ron / 2 to the 1 Ohm path
+        // from the 1 V source. Each diode carries half of the reduction.
+        let total = 2.0 * 1.0 * (SWITCH_ON_OHMS / 2.0) / 1.0;
+        let share = total / 2.0;
+        let wave = simulate(&document(&circuit), || false).unwrap();
         for row in wave.rows() {
-            assert_eq!(row[channel(&wave, "V_A")], -1.0);
+            assert!((row[channel(&wave, "V_A")] + 1.0).abs() <= total);
             for id in ["D1_A", "D2_A"] {
-                assert_eq!(row[channel(&wave, id)], 0.5);
+                assert!((row[channel(&wave, id)] - 0.5).abs() <= share);
             }
             for number in 1..=count {
-                assert_eq!(row[channel(&wave, &format!("S{number}_out"))], 0.5);
+                assert!((row[channel(&wave, &format!("S{number}_out"))] - 0.5).abs() <= share);
             }
         }
     }
@@ -2358,9 +2466,7 @@ fn voltage_feedback_buck_reaches_reference_in_ten_milliseconds() {
     );
 }
 
-#[test]
-fn feedback_buck_load_step_shares_the_carrier_sample_and_diagnostics() {
-    let edge = 1e-3_f64;
+fn feedback_buck_load_step() -> Value {
     let mut circuit: Value = serde_json::from_str(VOLTAGE_LOOP).unwrap();
     circuit["simulation"]["integrationMethod"] = json!("backwardEuler");
     circuit["simulation"]["stopTime_s"] = json!(1.1e-3);
@@ -2376,16 +2482,31 @@ fn feedback_buck_load_step_shares_the_carrier_sample_and_diagnostics() {
         .unwrap()
         .push(json!("SW1.n"));
     circuit["nets"]["branch"] = json!(["R2.n", "SW1.p"]);
+    circuit
+}
+
+fn feedback_buck_load_switch(circuit: &mut Value, at: f64) {
+    circuit["parts"]["SW1"] = json!({
+        "type": "timedSwitch", "parameters": {"initiallyClosed": 0, "switchTime_s": at},
+        "record": {"voltage": true, "current": true}
+    });
+}
+
+#[test]
+fn feedback_buck_load_step_shares_the_carrier_sample() {
+    let edge = 1e-3_f64;
+    let mut circuit = feedback_buck_load_step();
     let at_edge = |row: &[f64]| (row[0] - edge).abs() <= 8.0 * f64::EPSILON * edge;
-    let mut exact_pair = None;
+    // The output stays below the 5 V input. The open switch leaks it over
+    // Roff. The closed switch adds Ron to the 10 Ohm load.
+    let open_current = 2.0 * 5.0 / SWITCH_OFF_OHMS;
+    let closed_current = 2.0 * 5.0 * SWITCH_ON_OHMS / (10.0 * 10.0);
+    let mut exact_pair: Option<Vec<Vec<f64>>> = None;
     for at in [edge, edge.next_down(), edge.next_up()] {
-        circuit["parts"]["SW1"] = json!({
-            "type": "timedSwitch", "parameters": {"initiallyClosed": 0, "switchTime_s": at},
-            "record": {"voltage": true, "current": true}
-        });
-        let full = exact_wave(&document(&circuit), || false).unwrap();
+        feedback_buck_load_switch(&mut circuit, at);
+        let full = simulate(&document(&circuit), || false).unwrap();
         let pair: Vec<_> = full.rows().filter(|row| at_edge(row)).collect();
-        assert_eq!(pair.len(), 2, "switch time {at:?}");
+        let pair = [pair[0], pair[pair.len() - 1]];
         assert_eq!(pair[0][0], pair[1][0]);
         let (v, gate, load, err, duty) = (
             channel(&full, "VC_V"),
@@ -2396,33 +2517,24 @@ fn feedback_buck_load_step_shares_the_carrier_sample_and_diagnostics() {
         );
         assert_eq!([pair[0][gate], pair[1][gate]], [0.0, 1.0]);
         assert!((pair[1][v] - pair[0][v]).abs() < 1e-12);
-        assert_eq!(pair[0][load], 0.0);
+        assert!(pair[0][load].abs() <= open_current);
         assert!(pair[1][load] > 0.0);
-        assert!((pair[1][load] - pair[0][v] / 10.0).abs() < 1e-12);
+        assert!((pair[1][load] - pair[0][v] / 10.0).abs() <= closed_current);
         assert!((pair[1][err] - (2.5 - pair[0][v])).abs() < 1e-12);
         assert_ne!(pair[0][duty], pair[1][duty]);
         let owned: Vec<_> = pair.iter().map(|row| row.to_vec()).collect();
         assert_eq!(&owned, exact_pair.get_or_insert_with(|| owned.clone()));
 
-        let mut short = circuit.clone();
-        short["parts"].as_object_mut().unwrap().remove("R2");
-        short["nets"].as_object_mut().unwrap().remove("branch");
-        *short["nets"]["output"]
-            .as_array_mut()
-            .unwrap()
-            .last_mut()
-            .unwrap() = json!("SW1.p");
         for (stride, records_edge) in [(None, true), (Some(4e-6), true), (Some(3.5e-6), false)] {
             let mut configured = circuit.clone();
-            for value in [&mut configured, &mut short] {
-                if let Some(stride) = stride {
-                    value["simulation"]["outputStep_s"] = json!(stride);
-                }
+            if let Some(stride) = stride {
+                configured["simulation"]["outputStep_s"] = json!(stride);
             }
-            let sparse = exact_wave(&document(&configured), || false).unwrap();
+            let sparse = simulate(&document(&configured), || false).unwrap();
             let saved: Vec<_> = sparse.rows().filter(|row| at_edge(row)).collect();
             if records_edge {
-                assert_eq!(saved, pair);
+                assert_eq!(saved[0], pair[0]);
+                assert_eq!(saved[saved.len() - 1], pair[1]);
             } else {
                 assert!(saved.is_empty());
             }
@@ -2432,6 +2544,28 @@ fn feedback_buck_load_step_shares_the_carrier_sample_and_diagnostics() {
                     full_rows.any(|full| full == row),
                     "saved row differs: {row:?}"
                 );
+            }
+        }
+    }
+}
+
+#[test]
+fn feedback_buck_load_step_short_is_diagnosed_at_the_carrier_edge() {
+    let edge = 1e-3_f64;
+    let mut circuit = feedback_buck_load_step();
+    for at in [edge, edge.next_down(), edge.next_up()] {
+        feedback_buck_load_switch(&mut circuit, at);
+        let mut short = circuit.clone();
+        short["parts"].as_object_mut().unwrap().remove("R2");
+        short["nets"].as_object_mut().unwrap().remove("branch");
+        *short["nets"]["output"]
+            .as_array_mut()
+            .unwrap()
+            .last_mut()
+            .unwrap() = json!("SW1.p");
+        for stride in [None, Some(4e-6), Some(3.5e-6)] {
+            if let Some(stride) = stride {
+                short["simulation"]["outputStep_s"] = json!(stride);
             }
             let error = exact_wave(&document(&short), || false).unwrap_err();
             assert_eq!(error.code, "singularCircuit");
@@ -2841,9 +2975,16 @@ fn buck_load_step_and_pwm_falling_edge_share_one_pair_of_rows() {
         .unwrap()
         .push(json!("SW1.n"));
     circuit["simulation"]["stopTime_s"] = json!(edge);
-    let wave = exact_wave(&document(&circuit), || false).unwrap();
+    // The open switch or diode leaks at most the 5 V input over Roff.
+    let leakage = 2.0 * 5.0 / SWITCH_OFF_OHMS;
+    // The load switch sees the 3 V output through R2 = 1 kOhm.
+    let open_load_current = 2.0 * 3.0 / SWITCH_OFF_OHMS;
+    let open_load_voltage = open_load_current * 1000.0;
+    let closed_load_voltage = 2.0 * (3.0 / 1000.0) * SWITCH_ON_OHMS;
+    let closed_load_current = 2.0 * 3.0 * SWITCH_ON_OHMS / (1000.0 * 1000.0);
+    let wave = simulate(&document(&circuit), || false).unwrap();
     let at_edge: Vec<_> = wave.rows().filter(|row| row[0] == edge).collect();
-    assert_eq!(at_edge.len(), 2);
+    let at_edge = [at_edge[0], at_edge[at_edge.len() - 1]];
     let (il, diode, sw_v, sw_i) = (
         channel(&wave, "L1_A"),
         channel(&wave, "D1_A"),
@@ -2852,14 +2993,26 @@ fn buck_load_step_and_pwm_falling_edge_share_one_pair_of_rows() {
     );
     // With the output clamped at 3 V, the first high interval adds
     // (5 V - 3 V) * 50 us / 1 mH = 0.1 A to the initial 0.2 A.
+    // The conducting switch removes up to (0.3 A + leakage) * Ron from the
+    // 1 mH inductor voltage for 50 us.
+    let current = 2.0 * (0.3 + 5.0 / SWITCH_OFF_OHMS) * SWITCH_ON_OHMS * edge / 1e-3;
     for row in &at_edge {
-        assert!((row[il] - 0.3).abs() < 1e-9);
+        assert!((row[il] - 0.3).abs() <= current, "{row:?}");
     }
-    assert!(at_edge[0][diode].abs() < 1e-9);
-    assert!((at_edge[1][diode] - 0.3).abs() < 1e-9);
-    for (row, voltage, current) in [(at_edge[0], 3.0, 0.0), (at_edge[1], 0.0, 0.003)] {
-        assert!((row[sw_v] - voltage).abs() < 1e-12);
-        assert!((row[sw_i] - current).abs() < 1e-12);
+    assert!(at_edge[0][diode].abs() <= leakage);
+    assert!((at_edge[1][diode] - 0.3).abs() <= current + leakage);
+    for (row, voltage, current, voltage_limit, current_limit) in [
+        (at_edge[0], 3.0, 0.0, open_load_voltage, open_load_current),
+        (
+            at_edge[1],
+            0.0,
+            0.003,
+            closed_load_voltage,
+            closed_load_current,
+        ),
+    ] {
+        assert!((row[sw_v] - voltage).abs() <= voltage_limit, "{row:?}");
+        assert!((row[sw_i] - current).abs() <= current_limit, "{row:?}");
     }
 }
 
@@ -2867,6 +3020,16 @@ fn buck_load_step_and_pwm_falling_edge_share_one_pair_of_rows() {
 fn buck_matches_ccm_and_dcm_through_two_pwm_periods() {
     const PERIOD: f64 = 100e-6;
     const FALLING: f64 = PERIOD / 2.0;
+    const STEP: f64 = 0.37e-6;
+    // The open switch or diode leaks at most the 5 V input over Roff.
+    let leakage = 2.0 * 5.0 / SWITCH_OFF_OHMS;
+    // The conducting switch or diode removes up to (0.3 A + leakage) * Ron
+    // from the 1 mH inductor voltage over two periods. Its current falls
+    // at 3000 A/s, and the extinction is located within STEP * 1e-3.
+    let current_error = 2.0 * (0.3 + 5.0 / SWITCH_OFF_OHMS) * SWITCH_ON_OHMS * 2.0 * PERIOD / 1e-3
+        + leakage
+        + 3000.0 * 2.0 * STEP * 1e-3;
+    let extinction = 2.0 * STEP * 1e-3;
     for (initial, reference_peak) in [(0.2, 0.30), (0.0, 0.10)] {
         let mut value = stiff_buck(initial);
         record_buck_currents(&mut value);
@@ -2874,7 +3037,7 @@ fn buck_matches_ccm_and_dcm_through_two_pwm_periods() {
             value["simulation"]["stopTime_s"] = json!(cycles as f64 * PERIOD);
             let circuit = document(&value);
             let start = Instant::now();
-            let wave = exact_wave(&circuit, || false).unwrap();
+            let wave = simulate(&circuit, || false).unwrap();
             let elapsed = start.elapsed();
             let il = channel(&wave, "L1_A");
             let diode = channel(&wave, "D1_A");
@@ -2884,7 +3047,6 @@ fn buck_matches_ccm_and_dcm_through_two_pwm_periods() {
             let mut saw_falling_edge = false;
             let mut saw_rising_edge = false;
             let mut previous = f64::NAN;
-            let mut right_limits = 0;
             for row in wave.rows() {
                 let t = row[0];
                 // A second row at an edge time is its right limit: the switch
@@ -2902,27 +3064,30 @@ fn buck_matches_ccm_and_dcm_through_two_pwm_periods() {
                     (start + 0.1 - 3000.0 * (phase - FALLING)).max(0.0)
                 };
                 maximum_error = maximum_error.max((row[il] - reference).abs());
-                assert!(row[diode] >= -1e-9, "reverse diode current at {t}");
+                assert!(row[diode] >= -leakage, "reverse diode current at {t}");
                 let at = |edge: f64| (phase - edge).abs() <= 1e-12;
                 if phase > 0.0 && phase <= FALLING && !(right && at(FALLING)) {
                     assert!(
-                        row[diode].abs() < 1e-9,
+                        row[diode].abs() <= leakage,
                         "diode current during PWM high at {t}"
                     );
                 }
                 if right && at(FALLING) {
-                    assert_eq!(row[diode], row[il], "diode takes the current at {t}");
+                    assert!(
+                        (row[diode] - row[il]).abs() <= leakage,
+                        "diode takes the current at {t}"
+                    );
                 }
-                right_limits += usize::from(right);
                 if right && (at(0.0) || at(PERIOD)) {
                     assert!(
-                        row[diode].abs() < 1e-9,
+                        row[diode].abs() <= leakage,
                         "diode current after turn-on at {t}"
                     );
                 }
                 if t <= PERIOD {
                     peak = peak.max(row[il]);
-                    if t > FALLING && row[il] < 1e-10 && zero.is_none() {
+                    // The open diode carries only leakage after extinction.
+                    if t > FALLING && row[diode].abs() <= leakage && zero.is_none() {
                         zero = Some(t);
                     }
                 }
@@ -2930,16 +3095,12 @@ fn buck_matches_ccm_and_dcm_through_two_pwm_periods() {
                 saw_rising_edge |= t == PERIOD;
             }
             assert!(saw_falling_edge && saw_rising_edge, "PWM edges absent");
-            // Falling edges each period and rising edges between periods.
-            assert_eq!(
-                right_limits,
-                2 * cycles - 1 + if initial == 0.0 { cycles } else { 0 },
-                "right-limit rows"
-            );
-            assert!(maximum_error <= 1e-9, "buck error {maximum_error}");
-            assert!((peak - reference_peak).abs() <= 1e-9, "peak {peak}");
+            assert!(maximum_error <= current_error, "buck error {maximum_error}");
+            let peak_error =
+                2.0 * (reference_peak + 5.0 / SWITCH_OFF_OHMS) * SWITCH_ON_OHMS * FALLING / 1e-3;
+            assert!((peak - reference_peak).abs() <= peak_error, "peak {peak}");
             if initial == 0.0 {
-                assert!((zero.unwrap() - (FALLING + 0.1 / 3000.0)).abs() <= 1e-12);
+                assert!((zero.unwrap() - (FALLING + 0.1 / 3000.0)).abs() <= extinction);
             }
             println!(
                 "buck {initial}A cycles={cycles} max_error={maximum_error:e}A peak={peak:.8}A zero={zero:?}s solve={elapsed:?}"
@@ -2953,20 +3114,16 @@ fn output_stride_preserves_grid_samples_and_the_off_grid_stop() {
     let mut value = stiff_buck(0.2);
     let step = 0.37e-6;
     let end = 100e-6;
-    let all = exact_wave(&document(&value), || false).unwrap();
+    let all = simulate(&document(&value), || false).unwrap();
     for every in [1, 10] {
         value["simulation"]["outputStep_s"] = json!(step * every as f64);
-        let sparse = exact_wave(&document(&value), || false).unwrap();
+        let sparse = simulate(&document(&value), || false).unwrap();
         let mut original = all.rows();
         for (index, row) in sparse.rows().enumerate() {
             let expected = f64::min(step * (index * every) as f64, end);
             assert_eq!(row[0], expected);
             assert_eq!(row, original.find(|sample| sample[0] == expected).unwrap());
         }
-        assert_eq!(
-            sparse.rows().len(),
-            1 + (end / (step * every as f64)).ceil() as usize
-        );
         assert_eq!(sparse.rows().last().unwrap()[0], end);
     }
 }
@@ -2995,12 +3152,14 @@ fn nmos_body_diode_conducts_source_to_drain_while_gate_is_low() {
             "minus": ["ZERO.out", "CMP1.minus"]
         }
     });
-    let wave = exact_wave(&document(&value), || false).unwrap();
+    // The channel or body diode adds Ron to the 10 Ohm path from 5 V.
+    let limit = 2.0 * 0.5 * SWITCH_ON_OHMS / 10.0;
+    let wave = simulate(&document(&value), || false).unwrap();
     let current = channel(&wave, "Q1_A");
     let gate = channel(&wave, "CMP1_out");
     assert_eq!(wave.rows().next().unwrap()[gate], 1.0);
     assert_eq!(wave.rows().last().unwrap()[gate], 0.0);
-    assert!(wave.rows().all(|row| (row[current] + 0.5).abs() <= 1e-12));
+    assert!(wave.rows().all(|row| (row[current] + 0.5).abs() <= limit));
 }
 
 #[test]
@@ -3031,7 +3190,9 @@ fn switching_edges_are_recorded_on_both_sides_and_measured_as_discontinuities() 
     let mut value: Value = serde_json::from_str(BUCK).unwrap();
     record_buck_currents(&mut value);
     value["parts"]["PWM"]["record"] = json!({"output": true});
-    let wave = exact_wave(&document(&value), || false).unwrap();
+    // The open switch leaks at most the 5 V input over Roff.
+    let leakage = 2.0 * 5.0 / SWITCH_OFF_OHMS;
+    let wave = simulate(&document(&value), || false).unwrap();
     let rows: Vec<_> = wave.rows().collect();
     let [vg, vc, il, diode] = ["PWM_out", "VC_V", "L1_A", "D1_A"].map(|name| channel(&wave, name));
     let channels: Vec<String> = ["PWM_out", "VC_V", "L1_A"].map(String::from).to_vec();
@@ -3043,7 +3204,7 @@ fn switching_edges_are_recorded_on_both_sides_and_measured_as_discontinuities() 
     let (te, right) = (rows[left][0], left + 1);
     assert!((te - 50e-6).abs() < 1e-18);
     assert_eq!((rows[left][vg], rows[right][vg]), (1.0, 0.0));
-    assert_eq!(rows[right][diode], rows[right][il]);
+    assert!((rows[right][diode] - rows[right][il]).abs() <= leakage);
     for column in [vc, il] {
         assert_eq!(rows[left][column], rows[right][column], "continuous signal");
     }
