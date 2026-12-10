@@ -1,8 +1,8 @@
-use litzsim_core::circuit::Document;
 mod common;
 
 use common::exact_wave;
 use litzsim_core::waves::Waveform;
+use litzsim_core::{circuit::Document, solver::simulate};
 use serde_json::{Value, json};
 use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
@@ -11,7 +11,7 @@ const EDGE_TOLERANCE_S: f64 = 1e-12;
 
 fn run(value: Value) -> Waveform {
     let document = Document::from_bytes(&serde_json::to_vec(&value).unwrap()).unwrap();
-    exact_wave(&document, || false).unwrap()
+    simulate(&document, || false).unwrap()
 }
 
 fn constant(value: f64) -> Value {
@@ -134,7 +134,8 @@ fn comparator_finds_two_crossings_within_one_step() {
             case["nets"]["y"] = json!(["SHIFT.out", "TRIG.y", "REF.in"]);
             case["nets"]["x"] = json!(["X.out", "TRIG.x"]);
         }
-        let wave = run(case);
+        let doc = Document::from_bytes(&serde_json::to_vec(&case).unwrap()).unwrap();
+        let wave = exact_wave(&doc, || false).unwrap();
         let output = column(&wave, "CMP_out");
         let mut rows = wave.rows();
         let mut level = rows.next().unwrap()[output];
