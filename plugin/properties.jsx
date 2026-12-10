@@ -6,7 +6,7 @@ import {
 import {
   PANEL_SHORTCUTS, arrayText, clockProperty, expressionProblem, inheritedClockText, sourcePreviewRequest,
 } from "./rules.js";
-import { clockFields, parameterFields, setParameter } from "./value-fields.js";
+import { clockFields, definitionDefaults, parameterFields, setParameter, valueParameters } from "./value-fields.js";
 import { isComposing, keepValueDraft, partFieldOwner } from "./field-edits.js";
 import { SourcePreview, useEditPreview } from "./source-preview.jsx";
 import { TransferFunctionSummary } from "./transfer-function-panel.jsx";
@@ -124,7 +124,8 @@ function NumberField({ ui, owner, fieldOwner = owner, restoreVersion, name, text
   const evaluated = preview?.response?.resolvedParameters[owner]?.[name]
     ?? (draft === shown ? resolved : undefined);
   const compact = React.useContext(CompactValues);
-  const result = typeof next === "string" && Number.isFinite(evaluated) ? formatSI(evaluated) : null;
+  // An empty draft has no formula of its own; a block default shows in the placeholder.
+  const result = typeof next === "string" && next.trim() && Number.isFinite(evaluated) ? formatSI(evaluated) : null;
   const rms = formulaRms && result ? formatSI(sineRmsFromPeak(evaluated)) : null;
   const unitSuffix = unit ? ` ${unit}` : "";
   const resultText = result && `계산 결과 ${result}${unitSuffix}${rms ? ` · RMS ${rms}${unitSuffix}` : ""}`;
@@ -257,7 +258,7 @@ const SIMULATION = [
 function ParameterField({ ui, field, scope, disabled, context, resolved }) {
   const { name, label, unit, value, read, operations, options, scalar, textExpression, mixed, confirmedValue,
     toParameter, invalidMessage = name === "expression" ? "수식을 입력하세요." : undefined } = field;
-  const placeholder = mixed ? "여러 값" : undefined;
+  const placeholder = mixed ? "여러 값" : field.placeholder;
   if (options) return <ValueSelect ui={ui} scope={{ ...scope, confirmedValue }} label={label}
     value={mixed ? "" : value} options={options} placeholder={placeholder} disabled={disabled} read={read} operations={operations} />;
   return <NumberField {...scope} ui={ui} name={name} text={label} unit={unit} value={value}
@@ -330,7 +331,8 @@ export function hasPartValues(sheet, id) {
   const part = sheet?.document.parts[id];
   if (!part) return false;
   const symbol = sheet.layout.symbols.find(symbol => symbol.id === id);
-  return Object.keys(part.parameters).length > 0 || Boolean(symbol?.arrays?.length || clockProperty(part, symbol));
+  return Object.keys(valueParameters(sheet.document, part)).length > 0
+    || Boolean(symbol?.arrays?.length || clockProperty(part, symbol));
 }
 
 export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion, busy, editValue, adapter, compact }) {
@@ -344,8 +346,10 @@ export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion
     editValue: (operations, onApplied) => editValue(selectedId, operations, onApplied) };
   const arrayField = name => <ArrayField key={`${fieldOwner}:${name}`} ui={ui} name={name}
     value={part.parameters[name]} scope={scope} disabled={busy} />;
-  const parameters = parameterFields(part, symbol);
   const resolved = sheet.layout.resolvedParameters[selectedId] ?? {};
+  const defaults = definitionDefaults(sheet.document, part, resolved);
+  const parameters = parameterFields({ ...part, parameters: valueParameters(sheet.document, part) }, symbol)
+    .map(field => Object.hasOwn(defaults, field.name) ? { ...field, placeholder: defaults[field.name] } : field);
   const sineAmplitudeField = (isRms, { value: peak, label, unit, toParameter, invalidMessage }) => <NumberField {...scope} ui={ui} owner={selectedId} fieldOwner={fieldOwner}
     restoreVersion={restoreVersion} name={isRms ? "amplitude_RMS" : "amplitude_V"}
     text={isRms ? "실효값 (RMS)" : label} unit={unit}

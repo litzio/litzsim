@@ -1,8 +1,10 @@
 use super::expression::{self, Expression, Problem};
 use super::math_block;
 use super::part_catalog::parameter_unit;
+use super::subcircuit::{in_definition, instance_variables};
 use super::{
-    Circuit, Document, Error, Part, TRANSFER_FUNCTION_KIND, TransferFunction, part_definition,
+    Circuit, Document, Error, Part, SUBCIRCUIT_KIND, TRANSFER_FUNCTION_KIND, TransferFunction,
+    part_definition,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -31,7 +33,7 @@ pub(super) fn parameter_path(id: &str, key: &str) -> String {
     )
 }
 
-fn pointer_token(token: &str) -> String {
+pub(super) fn pointer_token(token: &str) -> String {
     token.replace('~', "~0").replace('/', "~1")
 }
 
@@ -80,7 +82,9 @@ impl<'a> Scalar<'a> {
     }
 }
 
-fn variable_values(source: &BTreeMap<String, Value>) -> Result<BTreeMap<&str, f64>, Error> {
+pub(super) fn variable_values(
+    source: &BTreeMap<String, Value>,
+) -> Result<BTreeMap<&str, f64>, Error> {
     let definitions = source
         .iter()
         .map(|(name, value)| {
@@ -164,6 +168,9 @@ fn variable_values(source: &BTreeMap<String, Value>) -> Result<BTreeMap<&str, f6
 /// True only for fields that can carry an expression.
 fn has_formulas(kind: &str, parameters: &BTreeMap<String, Value>) -> bool {
     if kind == math_block::KIND {
+        true
+    } else if kind == SUBCIRCUIT_KIND {
+        // The numeric block lists every definition variable's value.
         true
     } else if kind == TRANSFER_FUNCTION_KIND {
         parameters.contains_key(EXPRESSION)
@@ -249,6 +256,36 @@ impl Circuit {
                     .insert(id.clone(), std::sync::Arc::new(program));
             } else if part.kind == TRANSFER_FUNCTION_KIND {
                 resolve_transfer(id, &mut part.parameters, &values)?;
+            } else if part.kind == SUBCIRCUIT_KIND {
+                // A block's parameters use the variables where the block is placed.
+                for (key, parameter) in &mut part.parameters {
+                    if parameter.is_string() {
+                        *parameter = evaluate(parameter, &values)
+                            .map_err(|problem| {
+                                parameter_error(id, parameter_path(id, key), problem)
+                            })?
+                            .into();
+                    }
+                }
+                // Like the defaults of other parts, the numeric block holds
+                // every definition variable, computed with the block's values.
+                // An unknown definition is reported by validation.
+                if let Some((name, definition)) = part
+                    .definition
+                    .as_deref()
+                    .and_then(|name| Some((name, self.definitions().get(name)?)))
+                {
+                    let sources = instance_variables(definition, &part.parameters);
+                    let filled = variable_values(&sources).map_err(|error| {
+                        let mut error = in_definition(error, name);
+                        error.target_id = Some(id.clone());
+                        error
+                    })?;
+                    part.parameters = filled
+                        .into_iter()
+                        .map(|(key, value)| (key.to_owned(), value.into()))
+                        .collect();
+                }
             } else if let Some(definition) = part_definition(&part.kind) {
                 for &(key, _) in definition.defaults {
                     if let Some(parameter @ Value::String(_)) = part.parameters.get_mut(key) {
@@ -283,7 +320,7 @@ impl Circuit {
     }
 }
 
-fn evaluate(value: &Value, values: &BTreeMap<&str, f64>) -> Result<f64, Problem> {
+pub(super) fn evaluate(value: &Value, values: &BTreeMap<&str, f64>) -> Result<f64, Problem> {
     Scalar::read(value)?.evaluate(values)
 }
 
@@ -438,6 +475,10 @@ impl Circuit {
                             );
                         }
                     }
+                }
+            } else if part.kind == SUBCIRCUIT_KIND {
+                for (key, value) in &part.parameters {
+                    references.insert(parameter_path(id, key), value, false);
                 }
             } else if let Some(definition) = part_definition(&part.kind) {
                 for &(key, _) in definition.defaults {

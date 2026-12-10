@@ -90,8 +90,17 @@ function controlSubgroups(parts) {
   return subgroups.filter(group => group.parts.length);
 }
 
+// Subcircuit blocks and the ports inside a definition are not library entries yet.
+const SUBCIRCUIT_LABELS = {
+  subcircuit: "서브회로",
+  port: "전기 단자",
+  inputPort: "신호 입력 단자",
+  outputPort: "신호 출력 단자",
+};
+
 export function partLabel(type) {
-  return PARTS[type]?.label ?? (Object.hasOwn(CONTROL_LABELS, type) ? CONTROL_LABELS[type] : type);
+  const labels = Object.hasOwn(SUBCIRCUIT_LABELS, type) ? SUBCIRCUIT_LABELS : CONTROL_LABELS;
+  return PARTS[type]?.label ?? (Object.hasOwn(labels, type) ? labels[type] : type);
 }
 
 const QWERTY_JAMO = "ㅁㅠㅊㅇㄷㄹㅎㅗㅑㅓㅏㅣㅡㅜㅐㅔㅂㄱㄴㅅㅕㅍㅈㅌㅛㅋ";

@@ -10,16 +10,18 @@ The response includes its revision for apply. The destination must be a new file
 For inspect, layout and apply requests, "only" accepts the same comma-separated
 field list as --only (example: {"op":"inspect","file":"circuit.litzsim","only":"signalFlow"}).
 Projected replies keep ok, revision and diskRevision when available. An unchanged
-file still returns {"ok":true,"unchanged":true}."#,
+file still returns {"ok":true,"unchanged":true}.
+For inspect, layout and apply requests, "in" names a subcircuit definition, as --in does."#,
     ),
     (
         "parts",
         "[TYPE]",
-        "List all supported part types in the JSON parts array, or get one entry in part by exact type (example: litzsim parts sine).\nUse type and defaultParameters for a new part's type and parameters in a circuit file, and pins for net terminals. Use type with apply add. See parameters for units and defaults, and recordable and alwaysRecorded for waveform quantities.",
+        "List all supported part types in the JSON parts array, or get one entry in part by exact type (example: litzsim parts sine).\nUse type and defaultParameters for a new part's type and parameters in a circuit file, and pins for net terminals. Use type with apply add. See parameters for units and defaults, and recordable and alwaysRecorded for waveform quantities.
+port, inputPort and outputPort exist only inside a subcircuit definition and become its block's terminals. subcircuit is a block whose terminals come from its definition (litzsim parts subcircuit).",
     ),
     (
         "inspect",
-        "FILE --json [--only FIELD[,FIELD...]]",
+        "FILE --json [--in NAME] [--only FIELD[,FIELD...]]",
         "Read a circuit's document, revision, pins, variables with direct uses, resolved parameters and transfer function displays.
 Compare pinNets (file net IDs) and resolvedPinNets (net IDs after merging labels). See transformerConventions for winding polarity.
 Use --only to select top-level fields. ok, revision and diskRevision are always included.
@@ -27,12 +29,24 @@ Example: litzsim inspect circuit.litzsim --json --only signalFlow,resolvedParame
 signalFlow lists each output (from), its input terminals (to) and its resolved net.
 Unused outputs have an empty to list; an unconnected output has net null.
 Inputs without a driver have no incoming edge. Use document.parts for each block's
-type, then litzsim parts TYPE for its pins and parameter conventions.",
+type, then litzsim parts TYPE for its pins and parameter conventions.
+Subcircuits: document.subcircuits holds each definition (parts, nets, layout, variables, source).
+A part {\"type\":\"subcircuit\",\"definition\":NAME,\"parameters\":{...}} is a block of that definition.
+subcircuits lists each definition's ports (block terminals: name, type, side), variables
+(source and default value), usedBy (block path IDs) and source.
+instances lists each block by path ID (X1, X1/CTRL1) with its definition and variable values.
+flat, only with --only flat, gives the parts and nets the solver runs: X1's parts become
+X1/L1, inner nets X1/net, and nets joined through a port keep the outer net ID.
+--in NAME reads definition NAME's body as one circuit (pinNets, missingPins, measurements,
+signalFlow); revision stays the file revision.
+Example: litzsim inspect system.litzsim --json --in CurrentLoop --only signalFlow",
     ),
     (
         "layout",
-        "FILE --json [--only FIELD[,FIELD...]]",
+        "FILE --json [--in NAME] [--only FIELD[,FIELD...]]",
         "Read circuit geometry, including segments with terminals, from and to.
+--in NAME reads the drawing of subcircuit definition NAME. A subcircuit block is a rectangle
+with the definition name inside and each port's terminal on the port's side.
 Use --only to select top-level fields (example: --only quality,issues). ok and revision are always included.
 After creating or editing a circuit, read quality for crossingCount, bendCount, wireLengthGrid,
 netLabelCount, overlapCount and wireThroughSymbolCount. Inspect issues for individual diagnostics.
@@ -41,7 +55,7 @@ multiple power stages or control loops, use this list to find long signals betwe
     ),
     (
         "apply",
-        "FILE --expect REV --ops OPS.json [--only FIELD[,FIELD...]]",
+        "FILE --expect REV --ops OPS.json [--in NAME] [--only FIELD[,FIELD...]]",
         "Apply a UTF-8 JSON batch to a saved circuit. Get REV from inspect.\nUse litzsim apply --schema for the batch schema and examples.\nUse setParameter with soc on sampler or with sampleClock on pi, integrator, step or ramp.
 Use rotateGroup with ids for a clockwise quarter turn. Use mirrorGroup with ids and axis (horizontal or vertical) to reflect the same selection.
 Carrier parameters and fixed clocks use phase_deg in [0, 360). PWM-synchronized clocks use position in [0, 1].
@@ -49,11 +63,20 @@ Use setVariable and removeVariable for circuit variables. Numeric slots accept n
 For part parameters with a single physical unit (see litzsim parts), a single signed or unsigned literal with a unit must match that unit. For example, capacitance_F accepts 47uF and rejects 47kHz. The check also runs when opening a circuit.
 Set transferFunction expression to a ratio in s, or set numerator and denominator together to coefficient arrays in descending powers of s. initialState takes numbers only.
 Add sin or cos with a radian input in and output out. Add atan2 with inputs y, x and output out in radians [-pi, pi].
-Circuit files must use version 16. Use setShowName with id and show to change a block name caption; network labels keep their text. Sine voltage sources accept phase_deg in degrees (default 0); positive phase advances the waveform. Set thetaOutput to zeroToTwoPi or minusPiToPi to expose theta in radians (default off). Add abcToAlphaBeta or alphaBetaToAbc for amplitude-invariant Clarke transforms. Set zeroSequence to on to expose zero (default off).
+Circuit files must use version 17. Use setShowName with id and show to change a block name caption; network labels keep their text. Sine voltage sources accept phase_deg in degrees (default 0); positive phase advances the waveform. Set thetaOutput to zeroToTwoPi or minusPiToPi to expose theta in radians (default off). Add abcToAlphaBeta or alphaBetaToAbc for amplitude-invariant Clarke transforms. Set zeroSequence to on to expose zero (default off).
 Add alphaBetaToDq or dqToAlphaBeta with theta in radians. Set alignment to cos for a=d at theta=0 (default) or sin for a=q at theta=0.
 Enable output recording to record each transform terminal as <id>_<pin>.
 Add phaseShiftPwm with frequency in Hz and phase in degrees [-180, 180]. Connect gateA through gateD to nmos gates.
 A not output drives an nmos g only when its input is a pwm, dutyPwm, comparator, digitalPwm or phaseShiftPwm gate output, or such a not.
+Subcircuits: no operation creates a definition yet. Write it under the file's subcircuits
+(see the circuit file format), then edit it with --in NAME.
+Add a block with {\"op\":\"add\",\"type\":\"subcircuit\",\"definition\":\"NAME\",\"grid\":[x,y]}.
+setParameter on a block takes a definition variable as key and a number or expression in the
+variables where the block is placed; null restores the definition's value.
+--in NAME applies the batch to definition NAME: its parts, nets and layout, and with setVariable
+and removeVariable its variables. Expressions inside a definition use only its own variables.
+Add port, inputPort or outputPort there for block terminals. Renaming a port renames the
+terminal where blocks use it; deleting a port that a block connects is rejected.
 The response includes layout.quality for the edited circuit. See litzsim layout --help for placement rules.
 Use --only to select top-level fields. A selected response always includes ok, revision
 (the new document revision) and diskRevision. Unknown fields are rejected before the file is written.
@@ -147,6 +170,10 @@ pub fn print(command: Option<&OsStr>) -> bool {
             println!("  {}", syntax(name, args));
         }
         println!("\nCreate a blank circuit file with the create request in litzsim serve --help.");
+        println!(
+            "\nSubcircuits: a file's subcircuits hold definitions, and a subcircuit part is a block of one.\n\
+             inspect, layout and apply take --in NAME to work inside definition NAME."
+        );
         println!("\nUse litzsim COMMAND --help for command details.");
     }
     true

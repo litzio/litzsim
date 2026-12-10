@@ -113,7 +113,7 @@ pub struct Symbol<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub current_arrow: Option<Arrow>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub meter_mark: Option<MeterMark>,
+    pub meter_mark: Option<MeterMark<'a>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -124,9 +124,9 @@ pub struct Arrow {
 }
 
 #[derive(Debug, Serialize)]
-pub struct MeterMark {
+pub struct MeterMark<'a> {
     pub at: Point,
-    pub text: &'static str,
+    pub text: std::borrow::Cow<'a, str>,
 }
 
 #[derive(Debug, Serialize)]
@@ -418,7 +418,8 @@ pub(crate) fn series_part_overlap<'a>(
     placement: crate::circuit::Placement,
     endpoints: [Point; 2],
 ) -> Option<&'a str> {
-    let inserted: Vec<_> = symbols::ink_bounds(kind, placement, None, None, None, false).collect();
+    let inserted: Vec<_> =
+        symbols::ink_bounds(kind, placement, None, None, None, false, None).collect();
     document
         .layout_parts()
         .find(|part| {
@@ -431,6 +432,7 @@ pub(crate) fn series_part_overlap<'a>(
                 part.math_input_count,
                 label_text,
                 crate::circuit::zero_pin_enabled(part.parameters),
+                part.block,
             )
             .any(|neighbor| {
                 inserted.iter().any(|&stroke| {

@@ -3,9 +3,9 @@ use super::{
     Rect, Stroke, Symbol, Target, add, lead_direction, scene,
 };
 use crate::circuit::{
-    DIGITAL_PWM_KIND, LayoutPart, Measurement, Mirror, NOT_KIND, PHASE_SHIFT_PWM_KIND, PinKind,
-    Placement, Sum, TRANSFER_FUNCTION_KIND, TRANSFORMER_KIND, TURNS_RATIO, math_block,
-    part_definition, theta_output_enabled, zero_pin_enabled,
+    Block, DIGITAL_PWM_KIND, LayoutPart, Measurement, Mirror, NOT_KIND, PHASE_SHIFT_PWM_KIND,
+    PinKind, Placement, SUBCIRCUIT_KIND, Sum, TRANSFER_FUNCTION_KIND, TRANSFORMER_KIND,
+    TURNS_RATIO, math_block, part_definition, theta_output_enabled, zero_pin_enabled,
 };
 use std::collections::BTreeMap;
 
@@ -104,6 +104,44 @@ fn control_outline(
         line(&[edge, tip])
     }));
     body
+}
+
+/// A subcircuit block: a rectangle with a lead to each terminal on its side.
+fn block_strokes(block: &Block) -> Vec<Stroke> {
+    let pitch = GRID_PITCH as i32;
+    let [width, height] = block.half;
+    let [half_width, half_height] = [width * pitch + 12, height * pitch + 12];
+    let mut body = vec![line(&[
+        [-half_width, -half_height],
+        [half_width, -half_height],
+        [half_width, half_height],
+        [-half_width, half_height],
+        [-half_width, -half_height],
+    ])];
+    body.extend(block.pins.iter().map(|pin| {
+        let [x, y] = pin.offset;
+        let tip = [x * pitch, y * pitch];
+        let edge = if x.abs() > width {
+            [x.signum() * half_width, tip[1]]
+        } else {
+            [tip[0], y.signum() * half_height]
+        };
+        line(&[edge, tip])
+    }));
+    body
+}
+
+/// Each block terminal's name beyond its tip, clear of the outgoing wire and of
+/// the lead clearance that `place_labels` keeps free.
+fn block_terminal_anchor(block: &Block, [x, y]: LocalPoint, name: &str) -> LocalPoint {
+    let pitch = GRID_PITCH as i32;
+    let half_text = (8 * name.chars().count() as i32 + 4) / 2;
+    let tip = [x * pitch, y * pitch];
+    if x.abs() > block.half[0] {
+        [tip[0] + x.signum() * (4 + half_text), tip[1] - 14]
+    } else {
+        [tip[0] + 4 + half_text, tip[1] + y.signum() * 14]
+    }
 }
 
 fn math_strokes(count: usize) -> Vec<Stroke> {
@@ -404,6 +442,27 @@ fn strokes(kind: &str, zero: bool) -> Vec<Stroke> {
             }
             strokes
         }
+        // A connector inside a subcircuit definition; its lead points inward.
+        "port" => vec![
+            line(&[
+                [-14, 0],
+                [-8, -8],
+                [8, -8],
+                [14, 0],
+                [8, 8],
+                [-8, 8],
+                [-14, 0],
+            ]),
+            line(&[[14, 0], [32, 0]]),
+        ],
+        "inputPort" => vec![
+            line(&[[-14, -8], [4, -8], [12, 0], [4, 8], [-14, 8], [-14, -8]]),
+            line(&[[12, 0], [32, 0]]),
+        ],
+        "outputPort" => vec![
+            line(&[[-12, -8], [6, -8], [14, 0], [6, 8], [-12, 8], [-12, -8]]),
+            line(&[[-32, 0], [-12, 0]]),
+        ],
         "voltmeter" | "sine" => {
             let mut strokes = vec![
                 Stroke::Circle {
@@ -472,9 +531,12 @@ pub(super) fn ink_bounds(
     math_input_count: Option<usize>,
     label_text: Option<&str>,
     zero: bool,
+    block: Option<&Block>,
 ) -> impl Iterator<Item = Rect> {
     let center = scene([placement.x.into(), placement.y.into()]);
-    let strokes = if let Some(text) = label_text {
+    let strokes = if let Some(block) = block {
+        block_strokes(block)
+    } else if let Some(text) = label_text {
         vec![net_label_tag("", text, placement, center).0]
     } else if let Some(count) = math_input_count {
         math_strokes(count)
@@ -653,7 +715,24 @@ pub(super) fn geometry<'a>(
     let zero = zero_pin_enabled(part.parameters);
     let theta = theta_output_enabled(part.parameters);
     let mut labels = Vec::new();
-    let (mut strokes, output_tips) = if kind == "label" {
+    let (mut strokes, output_tips): (_, Vec<(&str, Stroke)>) = if let Some(block) = part.block {
+        for pin in &block.pins {
+            labels.push(caption(
+                id,
+                LabelKind::Terminal,
+                pin.name.clone(),
+                Some(&pin.name),
+                at(block_terminal_anchor(block, pin.offset, &pin.name)),
+            ));
+        }
+        let tips = block
+            .pins
+            .iter()
+            .filter(|pin| pin.kind == PinKind::SignalOutput)
+            .map(|pin| (pin.name.as_str(), output_tip(pin.offset)))
+            .collect();
+        (block_strokes(block), tips)
+    } else if kind == "label" {
         let text = part.parameters["text"].as_str().expect("validated label");
         let (outline, label) = net_label_tag(id, text, placement, center);
         labels.push(label);
@@ -823,7 +902,16 @@ pub(super) fn geometry<'a>(
         "alphaBetaToDq" => Some("→dq"),
         _ => None,
     };
-    let mut meter_mark = mark.map(|text| MeterMark { at: center, text });
+    let mut meter_mark = mark.map(|text| MeterMark {
+        at: center,
+        text: text.into(),
+    });
+    if let Some(definition) = part.definition {
+        meter_mark = Some(MeterMark {
+            at: center,
+            text: definition.into(),
+        });
+    }
     if let Some(measurement) = measurement {
         if measurement.quantity == "current" {
             let from = offset(measurement.from_pin);
@@ -837,12 +925,12 @@ pub(super) fn geometry<'a>(
             });
             meter_mark = Some(MeterMark {
                 at: at([0, -7]),
-                text: "A",
+                text: "A".into(),
             });
         } else {
             meter_mark = Some(MeterMark {
                 at: center,
-                text: "V",
+                text: "V".into(),
             });
             if let Some(to_pin) = measurement.to_pin {
                 for (pin, mark) in [(measurement.from_pin, "+"), (to_pin, "−")] {
@@ -866,7 +954,8 @@ pub(super) fn geometry<'a>(
             | "inductor"
             | "currentSensor"
             | TRANSFORMER_KIND
-    ) || (measurement.is_none() && CONTROL_SYMBOLS.contains(&kind)))
+    ) || (measurement.is_none() && CONTROL_SYMBOLS.contains(&kind))
+        || kind == SUBCIRCUIT_KIND)
         ^ (placement.rotation.unwrap_or_default() % 180 != 0);
     let id_text = if kind == "ground" { "GND" } else { id };
     let width = 10 * id_text.len() as i64 + 4;
@@ -923,6 +1012,7 @@ pub(super) fn geometry<'a>(
         parameter_units: part
             .parameters
             .keys()
+            .filter(|_| kind != SUBCIRCUIT_KIND)
             .filter_map(|key| {
                 crate::circuit::parameter_unit(kind, key).map(|unit| (key.as_str(), unit))
             })
