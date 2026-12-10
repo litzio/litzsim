@@ -84,6 +84,8 @@ struct Status {
 
 #[derive(Deserialize, Serialize)]
 struct StagedMetrics {
+    warnings: Vec<solver::Warning>,
+    integration_step: solver::IntegrationStep,
     audit: Option<solver::Audit>,
     thread_cycles: Option<u64>,
 }
@@ -965,6 +967,9 @@ fn finish(
                 ));
             }
             fs::rename(path.join(STAGED), path.join(RESULT)).map_err(io_error)?;
+            // The solver already includes the warnings computed at admission.
+            status.warnings = metrics.warnings;
+            status.integration_step = Some(metrics.integration_step);
             status.audit = metrics.audit;
             status.solver_thread_cycles = metrics.thread_cycles;
             status.state = State::Completed;
@@ -1035,8 +1040,10 @@ fn solve_staged(path: &Path, kernel: Kernel) -> Result<(), Value> {
     if let Some(error) = progress_error {
         return Err(error);
     }
-    let (wave, _, _, audit) = result.map_err(|err| json!(err))?;
+    let (wave, warnings, integration_step, audit) = result.map_err(|err| json!(err))?;
     let bytes = serde_json::to_vec(&StagedMetrics {
+        warnings,
+        integration_step,
         audit,
         thread_cycles,
     })
