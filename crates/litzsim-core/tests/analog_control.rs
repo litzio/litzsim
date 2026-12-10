@@ -1410,23 +1410,26 @@ fn observation_soc_preserves_sampled_ramp_and_step_integral_bits() {
             .push(json!("OBS.in"));
         let watch = simulate(&document(&v), || false).unwrap();
         assert_common_trace_bits(&base, &watch);
+        if sample {
+            // OUT reads the ramp at its 10 µs SOC. OBS's 5 µs row keeps the
+            // accepted ramp value, so the recorded ramp never steps back.
+            let at = |name| watch.rows().rfind(|r| r[0] == 1e-5).unwrap()[column(&watch, name)];
+            assert_eq!(at("OUT_out"), 1.0);
+            let src = column(&watch, "SRC_out");
+            let ramp: Vec<_> = watch.rows().map(|r| r[src]).collect();
+            assert!(ramp.is_sorted(), "{ramp:?}");
+        }
         let obs = column(&watch, "OBS_out");
         assert_eq!(
             watch.rows().rfind(|r| r[0] == 5e-6).unwrap()[obs],
             threshold
         );
-        // The finite switch divides the 12 V supply with the 2.5 Ω load.
+        // OUT samples the ramp at 10 µs (1.0 > 0.25), and the step integral
+        // is 1.0 > 0.75. The finite switch divides the 12 V supply with the
+        // 2.5 Ω load.
         let last = watch.rows().last().unwrap();
-        assert_eq!(
-            last[column(&watch, "C_out")],
-            if sample { 0.0 } else { 1.0 }
-        );
-        let switch = if sample {
-            SWITCH_OFF_OHMS
-        } else {
-            SWITCH_ON_OHMS
-        };
-        let load = 12.0 * 2.5 / (2.5 + switch);
+        assert_eq!(last[column(&watch, "C_out")], 1.0);
+        let load = 12.0 * 2.5 / (2.5 + SWITCH_ON_OHMS);
         let measured = last[column(&watch, "VM_V")];
         assert!((measured - load).abs() <= 1e-12 * load, "{measured} V");
         if sample {
@@ -1490,15 +1493,43 @@ fn observation_soc_keeps_two_power_sampler_clocks() {
         .push(json!("OBS.in"));
     let watch = simulate(&document(&v), || false).unwrap();
     assert_common_trace_bits(&base, &watch);
-    // A and B hold the ramp from the last accepted boundary: A reads 1.0
-    // at 20 µs, and B reads 3.0 at 31.25 µs. With OBS committed at 5 µs,
-    // B would read 0.5 at 6.25 µs instead of 0.
-    for (gate, at) in [("CA_out", 20e-6), ("CB_out", 31.25e-6)] {
+    // Each SOC reads the ramp at its own sample time: A reads 1.0 at
+    // 10 µs, and B reads 0.625 at 6.25 µs.
+    for (gate, at) in [("CA_out", 10e-6), ("CB_out", 6.25e-6)] {
         let edges = gate_edges(&watch, gate);
         assert_eq!(edges.len(), 1, "{gate}: {edges:?}");
         assert_eq!(edges[0].1, 1.0);
         assert!((edges[0].0 - at).abs() < 1e-16, "{gate}: {edges:?}");
     }
+    // B's SOC splits the step before A's 10 µs and 30 µs samples. A still
+    // reads the ramp at its own SOC, as it does without B.
+    let a_samples = |wave: &Waveform| {
+        [10e-6, 20e-6, 30e-6, 40e-6].map(|at| {
+            wave.rows().rfind(|r| (r[0] - at).abs() < 1e-18).unwrap()[column(wave, "A_out")]
+        })
+    };
+    for id in ["B", "REFB", "CB", "QB", "RB", "VB"] {
+        v["parts"].as_object_mut().unwrap().remove(id);
+    }
+    for net in ["loadB", "b", "refB", "gateB"] {
+        v["nets"].as_object_mut().unwrap().remove(net);
+    }
+    for (net, pins) in [
+        ("input", json!(["V.p", "QA.d"])),
+        ("gnd", json!(["V.n", "G.ref", "RA.n", "VA.n"])),
+        ("src", json!(["SRC.out", "A.in"])),
+    ] {
+        v["nets"][net] = pins;
+    }
+    let alone = simulate(&document(&v), || false).unwrap();
+    // The clock rounds 30 µs, so the sample is the ramp to within roundoff.
+    for (sample, ramp) in a_samples(&watch).into_iter().zip([1.0, 2.0, 3.0, 4.0]) {
+        assert!(
+            (sample - ramp).abs() <= 4.0 * f64::EPSILON * ramp,
+            "{sample}"
+        );
+    }
+    assert_eq!(a_samples(&alone), a_samples(&watch));
 }
 
 #[test]
@@ -1516,7 +1547,7 @@ fn observation_sources_update_downstream_before_the_next_soc() {
         ("step", 1.0),
         ("ramp", 0.75),
         ("comparator", 1.0),
-        ("carrier", 0.0),
+        ("carrier", 0.25),
     ] {
         let mut v: Value =
             serde_json::from_str(include_str!("../../../examples/rc.litzsim")).unwrap();
@@ -1551,9 +1582,9 @@ fn observation_sources_update_downstream_before_the_next_soc() {
         v["parts"]["LIM"] = block("limiter", json!({"min":0.125,"max":0.875}));
         v["nets"]["raw"] = json!(["SRC.out", "GAIN.in", "SUM.in1", "LIM.in", "DIRECT.in"]);
         v["nets"]["bias"] = json!(["BIAS.out", "SUM.in2"]);
-        // After a reset the carrier is already rising again. Sample before
-        // the next fine grid tick so both runs see the held reset value.
-        let phase = if kind == "carrier" { 0.305 } else { 0.5 };
+        // The sawtooth resets at 3 µs and rises 0.1 per µs. Sample it at
+        // 5.5 µs, between grid ticks of either step.
+        let phase = if kind == "carrier" { 0.55 } else { 0.5 };
         for (z, driver) in [
             ("DIRECT", "SRC"),
             ("SCALED", "GAIN"),
@@ -1611,9 +1642,11 @@ fn observation_sources_update_downstream_before_the_next_soc() {
                 assert_eq!(edge[column(&wave, "EDGE_RAW_out")], 1.0);
                 assert_eq!(edge[column(&wave, "EDGE_GAIN_out")], 2.0);
             }
+            // The sawtooth's own reset is the event at 3 µs.
+            let reset = if kind == "carrier" { 0.0 } else { expected };
             assert_eq!(
                 edge[column(&wave, "GAIN_out")],
-                2.0 * expected,
+                2.0 * reset,
                 "{kind} right gain"
             );
         }
@@ -1925,8 +1958,12 @@ fn comparator_gate_integrates_only_elapsed_intervals() {
         let wave = simulate(&document(&value), || false).unwrap();
         let integrated = column(&wave, &format!("{id}_out"));
         let gate = column(&wave, "CMP_out");
+        // The unused PWM2 edge at 6 µs is an observation event. Its row shows
+        // the controls accepted at the gate rise, not a trial integral that
+        // the 10 µs boundary would step back from.
         let edge = wave.rows().rfind(|row| row[0] == 0.5 / frequency).unwrap();
-        assert!((edge[integrated] - 0.06).abs() < 1e-15);
+        let accepted = wave.rows().rfind(|row| row[0] == rise).unwrap();
+        assert_eq!(edge[integrated], accepted[integrated]);
         assert_eq!(edge[gate], 1.0);
         let final_row = wave.rows().last().unwrap();
         assert!((final_row[integrated] - 0.25).abs() < 1e-15);

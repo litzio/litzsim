@@ -93,6 +93,7 @@ def psim_case(psim, case, step, stop, *, second=True):
         s.element("R", "R1", PORTS=[150, 100], DIRECTION=0, Resistance=repr(R_OHM))
         s.wire((200, 100), (250, 100))
         s.element("C", "C1", PORTS=[250, 100], DIRECTION=90, Capacitance=repr(C_F))
+        s.probe("Vc", (250, 100))  # the node voltage the sensor measures
         s.wire((100, 150), (250, 150), (300, 150), (300, 120))
         s.wire((250, 100), (300, 100))
         s.element("VSEN", "VS", PORTS=[300, 100, 300, 120, 350, 110], Gain="1")
@@ -257,22 +258,26 @@ def rc_exact(t):
 
 
 def cases(steps):
-    """(case, kwargs, step, stop, PSIM name, LitzSim name, instants, analytical)."""
+    """(case, kwargs, step, stop, PSIM name, LitzSim name, instants, analytical, node).
+
+    `node` names the PSIM node voltage and the gain that a sensor path is
+    compared with. The PSIM voltage sensor outputs it one time step late.
+    """
     ramp = [10e-6 * k for k in range(1, 5)]
     rc = [k / RC_SAMPLE_HZ for k in (1, 2, 4, 8)]
     for step in steps["ramp"]:
-        yield "ramp", {}, step, 40e-6, "A", "A_out", ramp, lambda t: SLOPE * t
+        yield "ramp", {}, step, 40e-6, "A", "A_out", ramp, lambda t: SLOPE * t, None
     for step in steps["rc"]:
-        yield "rc", {}, step, 400e-6, "A", "A_out", rc, rc_exact
-        yield "rc", {}, step, 400e-6, "B", "B_out", rc, lambda t: 2 * rc_exact(t)
+        yield "rc", {}, step, 400e-6, "A", "A_out", rc, rc_exact, ("Vc", 1)
+        yield "rc", {}, step, 400e-6, "B", "B_out", rc, lambda t: 2 * rc_exact(t), ("Vc", 2)
     a_times = [10e-6 * k for k in range(1, 7)]
     for step in steps["two"]:
         for second in (False, True):
             yield ("two", {"second": second}, step, 60e-6, "A", "A_out", a_times,
-                   lambda t: SLOPE * t)
+                   lambda t: SLOPE * t, None)
     for step in steps["integrator"]:
         yield ("integrator", {}, step, 30e-6, "Integral", "Int_out", [10e-6, 20e-6, 30e-6],
-               lambda t: max(0.0, SLOPE * (t - 10e-6)))
+               lambda t: max(0.0, SLOPE * (t - 10e-6)), None)
 
 
 def main():
@@ -297,7 +302,7 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="litzsim-545-") as directory:
         work = Path(directory)
-        for case, kwargs, step, stop, psim_name, litz_name, times, exact in cases(steps):
+        for case, kwargs, step, stop, psim_name, litz_name, times, exact, node in cases(steps):
             key = (case, tuple(sorted(kwargs.items())), step)
             p = cached(key + ("PSIM",),
                        lambda: run_psim_case(psim, work, case, step, stop, **kwargs))
@@ -313,15 +318,20 @@ def main():
                 row = dict(case=case + "".join(f" {k}={v}" for k, v in kwargs.items()),
                            channel=litz_name, step=step, time=t, exact=exact(t),
                            psim=psim_at(p, psim_name, t))
+                if node:
+                    row["psimNode"] = node[1] * psim_at(p, node[0], t)
                 row.update({label: litzsim_at(w, litz_name, t) for label, w in litz.items()})
                 report.append(row)
     labels = list(dict.fromkeys(k for row in report for k in row
-                                if k not in ("case", "channel", "step", "time", "exact", "psim")))
-    print("| case | channel | step | t | analytical | PSIM | " + " | ".join(labels) + " |")
-    print("|" + "---|" * (6 + len(labels)))
+                                if k not in ("case", "channel", "step", "time", "exact", "psim",
+                                             "psimNode")))
+    print("| case | channel | step | t | analytical | PSIM | PSIM node | "
+          + " | ".join(labels) + " |")
+    print("|" + "---|" * (7 + len(labels)))
     for row in report:
         cells = [row["case"], row["channel"], f"{row['step']*1e6:g} µs", f"{row['time']*1e6:g} µs",
-                 f"{row['exact']:.6g}", f"{row['psim']:.6g}"]
+                 f"{row['exact']:.6g}", f"{row['psim']:.6g}",
+                 f"{row['psimNode']:.6g}" if "psimNode" in row else "–"]
         cells += [f"{row[k]:.6g}" if k in row else "–" for k in labels]
         print("| " + " | ".join(cells) + " |")
     if args.json:
