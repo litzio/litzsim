@@ -312,7 +312,6 @@ fn clocks_stop_at_the_transfer_function() {
 }
 
 #[test]
-#[ignore = "#535: a recording-only ZOH changes accepted transfer function output"]
 fn observation_events_do_not_advance_the_state() {
     // An observation ZOH between steps evaluates the block from the accepted
     // state. The accepted outputs stay bit-identical without it.

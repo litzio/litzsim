@@ -574,8 +574,10 @@ fn crossing(
     Ok(first)
 }
 
-// A trial electrically advances from the current accepted storage while the
-// cloned controller measures its interval from the last control boundary.
+// A trial electrically advances from the accepted storage at `origin` while
+// the cloned controller measures its interval from the last control boundary.
+// `left` is the solution at `start`. Only comparators that drive the power
+// stage (`power`) or only observers (`!power`) are searched.
 fn comparator_edges<'a>(
     control: &Control<'a>,
     trial: &mut Control<'a>,
@@ -583,9 +585,11 @@ fn comparator_edges<'a>(
     devices: &[Device<'a>],
     rows: &mut Rows,
     left: &[f64],
+    origin: f64,
     start: f64,
     end: f64,
     method: IntegrationMethod,
+    power: bool,
     crossings: &mut Vec<ComparatorEdge>,
     differences: &mut [f64],
 ) -> Result<f64, Error> {
@@ -607,6 +611,7 @@ fn comparator_edges<'a>(
         .iter()
         .zip(differences.iter().copied())
         .enumerate()
+        .filter(|(_, (output, _))| control.drives_power(**output) == power)
         .filter_map(|(index, (&output, difference))| {
             let high = control.gate_high("comparator", output, start);
             match high {
@@ -635,7 +640,7 @@ fn comparator_edges<'a>(
         let sign = if high { 1. } else { -1. };
         let (hi, after) = bracket_root(start, end, sign * before, sign * after, width, |at| {
             if electrical {
-                rows.solve(devices, Sample::step(at, start), method, Some(control))?;
+                rows.solve(devices, Sample::step(at, origin), method, Some(control))?;
             }
             differences_at(at, &rows.x, differences)?;
             Ok(sign * differences[index])
@@ -652,6 +657,150 @@ fn comparator_edges<'a>(
         );
     }
     Ok(first)
+}
+
+/// Evaluate observation events in `(time, end]` from the accepted storage at
+/// `time`. Each event solves the electrical trial and the cloned controller at
+/// its own instant, then keeps only what that event changed. Observer
+/// comparator crossings are found the same way. Events at a closing control
+/// boundary are left to that boundary, with their comparator edges.
+#[allow(clippy::too_many_arguments)]
+fn observe_interval<'a>(
+    control: &mut Control<'a>,
+    mut search: Option<&mut Control<'a>>,
+    differences: &mut [f64],
+    devices: &[Device<'a>],
+    clocks: &mut [Clock<'a>],
+    physical: &[bool],
+    rows: &mut Rows,
+    probe_rows: &mut Rows,
+    left: &[f64],
+    accepted: &[f64],
+    control_time: f64,
+    time: f64,
+    end: f64,
+    closes: bool,
+    method: IntegrationMethod,
+    endpoint_edges: &mut Vec<ComparatorEdge>,
+    probes: &[(usize, RecordQuantity)],
+    record: bool,
+    wave: &mut Waveform,
+) -> Result<(), Error> {
+    let monitor = control.has_monitor();
+    let mut cursor = time;
+    let mut cursor_x = left.to_vec();
+    let mut edges = Vec::new();
+    loop {
+        let event = clocks
+            .iter()
+            .zip(physical)
+            .filter(|(_, physical)| !**physical)
+            .map(|(clock, _)| clock.next_edge(cursor))
+            .fold(control.next_event(cursor, false), f64::min);
+        let due = event < end || same_clock_time(event, end);
+        if !due && !monitor {
+            return Ok(());
+        }
+        let mut next = if due && !same_clock_time(event, end) {
+            event
+        } else {
+            end
+        };
+        if next <= cursor {
+            return Err(
+                Error::new("simulationFailed", "Observation below clock resolution").with_hint(
+                    "Check the sample frequencies and offsets on recorded control paths.",
+                ),
+            );
+        }
+        if next == end {
+            rows.x.copy_from_slice(accepted);
+        } else {
+            rows.solve(devices, Sample::step(next, time), method, Some(control))?;
+        }
+        edges.clear();
+        if monitor {
+            let search = search.as_deref_mut().expect("observer comparator search");
+            let found = comparator_edges(
+                control,
+                search,
+                control_time,
+                devices,
+                rows,
+                &cursor_x,
+                time,
+                cursor,
+                next,
+                method,
+                false,
+                &mut edges,
+                differences,
+            )?;
+            if edges.is_empty() && !due {
+                return Ok(());
+            }
+            if found != next || !edges.is_empty() && control.has_electrical_sensors() {
+                next = found;
+                rows.solve(devices, Sample::step(next, time), method, Some(control))?;
+            }
+        }
+        let last = same_clock_time(next, end);
+        if last && closes {
+            endpoint_edges.append(&mut edges);
+            return Ok(());
+        }
+        let read = read_for_devices(devices, &rows.x);
+        if record {
+            push_row(wave, devices, probes, Some(control), next, &rows.x)?;
+        }
+        let mut trial = control.clone();
+        for (clock, &physical) in clocks.iter().zip(physical) {
+            if !physical && clock.sampled.is_some() && clock.cycle_starts_at(next) {
+                trial.preserve_pwm_inputs(clock.id);
+            }
+        }
+        let mut changed = trial.capture(next, false, &read)?;
+        let mut probe = |c: &Control<'_>, output, at| {
+            c.right_comparator_level(output, at, end, clocks, |t| {
+                probe_rows.solve(devices, Sample::step(t, time), method, Some(c))?;
+                c.probe_comparator(
+                    output,
+                    at,
+                    t,
+                    false,
+                    &mut read_for_devices(devices, &probe_rows.x),
+                )
+            })
+        };
+        changed |= trial.observe(next, next - control_time, &edges, clocks, &mut probe, &read)?;
+        let mut latched = false;
+        for (clock, &physical) in clocks.iter_mut().zip(physical) {
+            if physical || clock.sampled.is_none() {
+                continue;
+            }
+            let duty = trial.duty(clock.output);
+            let (switched, cycle) = clock.advance(next, duty);
+            changed |= switched;
+            if let Some(cycle) = cycle {
+                trial.latch_pwm(clock.id, cycle, clock.pulse.frequency, duty);
+                latched = true;
+            }
+        }
+        if latched {
+            changed |= trial.capture_after_latch(next, false, &read)?;
+        }
+        // The row shows every block evaluated at the event. Only the event's
+        // own observer outputs carry forward.
+        if changed && record {
+            push_row(wave, devices, probes, Some(&trial), next, &rows.x)?;
+        }
+        control.retain_observation_event(&trial, cursor, next);
+        if last {
+            return Ok(());
+        }
+        cursor = next;
+        cursor_x.copy_from_slice(&rows.x);
+    }
 }
 
 pub(super) fn simulate(
@@ -734,8 +883,19 @@ pub(super) fn simulate(
         .enumerate()
         .filter_map(|(i, c)| c.digital.is_some().then_some(i))
         .collect::<Vec<_>>();
-    // Include recorded clocks as boundaries, also when they only drive a scope.
-    let use_clock = vec![true; clocks.len()];
+    // Clocks that only reach observers are observation events, evaluated
+    // from the accepted state without splitting the step.
+    let physical = clocks
+        .iter()
+        .map(|c| {
+            control
+                .as_ref()
+                .is_none_or(|control| control.drives_power(c.output))
+        })
+        .collect::<Vec<_>>();
+    let observing = control
+        .as_ref()
+        .is_some_and(Control::has_observation_events);
     let can_merge = resistors.is_empty()
         && sampled.is_empty()
         && digital.is_empty()
@@ -801,6 +961,7 @@ pub(super) fn simulate(
     let mut damping_until = 0.;
     let mut merge_grid = false;
     let mut grid_rows = None;
+    let mut observe_rows = None;
     let next_pwm_edge = |timers: &[(_, _, phase_shift_pwm::PhaseShiftPwm)]| {
         timers
             .iter()
@@ -908,7 +1069,7 @@ pub(super) fn simulate(
         if boundary || natural.is_some() {
             let drives = devices.iter().map(|d| d.driven).collect::<Vec<_>>();
             let reserved =
-                next_discontinuity(time, &clocks, &use_clock, &switches, control.as_ref())
+                next_discontinuity(time, &clocks, &physical, &switches, control.as_ref())
                     .min(next_pwm_edge(&phase_shift));
             let right = time.midpoint(reserved.min(grid_time(tick + u64::from(on_grid))));
             update_drives(
@@ -975,13 +1136,8 @@ pub(super) fn simulate(
             tick += 1;
         }
         let grid = grid_time(tick);
-        let reserved = next_discontinuity(time, &clocks, &use_clock, &switches, control.as_ref())
-            .min(next_pwm_edge(&phase_shift))
-            .min(
-                control
-                    .as_ref()
-                    .map_or(f64::INFINITY, |c| c.next_event(time, false)),
-            );
+        let reserved = next_discontinuity(time, &clocks, &physical, &switches, control.as_ref())
+            .min(next_pwm_edge(&phase_shift));
         let following = grid_time(tick + 1);
         let boundary_end = if merge_grid { following } else { grid }.min(stop);
         let mut end = if same_clock_time(boundary_end, reserved) {
@@ -1074,8 +1230,10 @@ pub(super) fn simulate(
                 &mut rows,
                 &left,
                 time,
+                time,
                 at,
                 method,
+                true,
                 &mut crossings,
                 &mut differences,
             )?;
@@ -1108,6 +1266,35 @@ pub(super) fn simulate(
                 &grid_rows.x,
             )?;
         }
+        let closes = !crossings.is_empty() || at == end || same_clock_time(at, grid);
+        if observing && let Some(c) = &mut control {
+            let observe_rows = observe_rows.get_or_insert_with(|| {
+                let mut scratch = Rows::new(size, step, &devices);
+                scratch.gauges.clone_from(&rows.gauges);
+                scratch
+            });
+            observe_interval(
+                c,
+                trial.as_mut(),
+                &mut differences,
+                &devices,
+                &mut clocks,
+                &physical,
+                observe_rows,
+                &mut probe_rows,
+                &left,
+                &rows.x,
+                control_time,
+                time,
+                at,
+                closes,
+                method,
+                &mut crossings,
+                &probes,
+                stride.is_none(),
+                &mut wave,
+            )?;
+        }
         let accepted = normalized_sample(Sample::step(at, time), step);
         update_history(&mut devices, &rows.x, accepted.h, method);
         if merge_grid
@@ -1120,7 +1307,7 @@ pub(super) fn simulate(
             tick += u64::from(skipped_grid);
         }
         time = at;
-        boundary = !crossings.is_empty() || at == end || same_clock_time(at, grid);
+        boundary = closes;
     }
     let mut warnings = source_paths(&devices, step);
     warnings.extend(source_warning);

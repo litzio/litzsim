@@ -291,10 +291,12 @@ fn sampler_and_gate_observe_the_correct_sides_of_close_comparator_edges() {
     for (waveform, command, crossing, high_before) in
         [(1, 0.425, 4.25e-6, 1.0), (0, 0.99, 5.05e-6, 0.0)]
     {
+        let mut value = buck(10, true, waveform);
+        value["simulation"]["stopTime_s"] = json!(9e-6);
+        value["parts"]["CMD"]["parameters"]["value"] = json!(command);
+        let alone = gate_edges(&simulate(&document(&value), || false).unwrap(), "CMP1_out");
         for delay in [0.0, 0.3e-12] {
-            let mut value = buck(10, true, waveform);
-            value["simulation"]["stopTime_s"] = json!(9e-6);
-            value["parts"]["CMD"]["parameters"]["value"] = json!(command);
+            let mut value = value.clone();
             value["parts"]["ZOH"] = json!({
                 "type":"sampler", "parameters":{"soc":{"mode":"fixed","phase_deg":180,"frequency_Hz":0.5/(crossing+delay)}},
                 "record":{"output":true}
@@ -317,6 +319,9 @@ fn sampler_and_gate_observe_the_correct_sides_of_close_comparator_edges() {
                 .unwrap()
                 .0;
             assert!((edge - crossing).abs() < 1e-12);
+            // The recording-only SOC does not move the edge, even within
+            // the root tolerance of the crossing.
+            assert_eq!(gate_edges(&wave, "CMP1_out"), alone);
             let at_soc = crossing + delay;
             let row = wave
                 .rows()
@@ -330,11 +335,17 @@ fn sampler_and_gate_observe_the_correct_sides_of_close_comparator_edges() {
                     1.0 - high_before
                 }
             );
-            assert_eq!(row[cmp], 1.0 - high_before);
+            // An SOC at the crossing reads the left level before the edge.
+            assert_eq!(
+                row[cmp],
+                if delay == 0.0 {
+                    high_before
+                } else {
+                    1.0 - high_before
+                }
+            );
             assert_eq!(row[gain], row[cmp]);
-            if delay != 0.0 {
-                assert!(edge < row[0]);
-            }
+            assert_eq!(edge < row[0], delay != 0.0);
         }
     }
 }
@@ -685,12 +696,19 @@ fn coincident_comparators_propagate_once_and_soc_reads_the_left_value() {
         .push(json!("ZOH.in"));
     let wave = simulate(&document(&value), || false).unwrap();
     let columns = ["LOW_out", "HIGH_out", "CMP1_out", "ZOH_out"].map(|name| column(&wave, name));
-    let around: Vec<_> = wave
-        .rows()
-        .filter(|row| (row[0] - 4.25e-6).abs() < 1e-16)
-        .collect();
+    // The recording-only SOC at the tie reads the left value and does not
+    // move the edge. All three comparators change at that one edge.
+    let soc = wave.rows().rfind(|row| row[0] == 4.25e-6).unwrap();
+    assert_eq!(columns.map(|i| soc[i]), [0., 0., 0., 0.]);
+    let edges = gate_edges(&wave, "CMP1_out");
+    assert_eq!(edges.len(), 1);
+    let edge = edges[0].0;
+    assert!(
+        edge > 4.25e-6 && edge - 4.25e-6 < ROOT_TIME_TOLERANCE,
+        "{edges:?}"
+    );
+    let around: Vec<_> = wave.rows().filter(|row| row[0] == edge).collect();
     assert_eq!(around.len(), 2);
-    assert_eq!(around[0][0], around[1][0]);
     assert_eq!(columns.map(|i| around[0][i]), [0., 0., 0., 0.]);
     assert_eq!(columns.map(|i| around[1][i]), [1., 1., 1., 0.]);
 
@@ -1358,7 +1376,6 @@ fn assert_common_trace_bits(base: &Waveform, observed: &Waveform) {
 }
 
 #[test]
-#[ignore = "#535: recording-only SOC changes accepted control output"]
 fn observation_soc_preserves_sampled_ramp_and_step_integral_bits() {
     for sample in [true, false] {
         let threshold = if sample { 0.25 } else { 0.75 };
@@ -1398,10 +1415,20 @@ fn observation_soc_preserves_sampled_ramp_and_step_integral_bits() {
             watch.rows().rfind(|r| r[0] == 5e-6).unwrap()[obs],
             threshold
         );
+        // The finite switch divides the 12 V supply with the 2.5 Ω load.
+        let last = watch.rows().last().unwrap();
         assert_eq!(
-            watch.rows().last().unwrap()[column(&watch, "VM_V")],
-            if sample { 0.0 } else { 12.0 }
+            last[column(&watch, "C_out")],
+            if sample { 0.0 } else { 1.0 }
         );
+        let switch = if sample {
+            SWITCH_OFF_OHMS
+        } else {
+            SWITCH_ON_OHMS
+        };
+        let load = 12.0 * 2.5 / (2.5 + switch);
+        let measured = last[column(&watch, "VM_V")];
+        assert!((measured - load).abs() <= 1e-12 * load, "{measured} V");
         if sample {
             // SRC drives the loop through a held input. Adding a comparator
             // directly to SRC must not promote its off-grid corner to a loop tick.
@@ -1421,8 +1448,56 @@ fn observation_soc_preserves_sampled_ramp_and_step_integral_bits() {
             let edges = gate_edges(&watch, "WATCH_out");
             assert_eq!(edges.len(), 1);
             assert_eq!(edges[0].1, 1.0);
-            assert!((edges[0].0 - 4.5e-6).abs() < 1e-16);
+            // The ramp crosses mid-slope. The default kernel resolves a
+            // signal-only root to ROOT_TIME_TOLERANCE.
+            assert!(
+                (edges[0].0 - 4.5e-6).abs() < ROOT_TIME_TOLERANCE,
+                "{edges:?}"
+            );
         }
+    }
+}
+
+#[test]
+fn observation_soc_keeps_two_power_sampler_clocks() {
+    // A and B sample one ramp on different clocks and each switch a load.
+    // B's SOC is an accepted boundary. The recording-only OBS is not.
+    let zoh = |frequency: f64, phase: f64| json!({"type":"sampler","parameters":{"soc":{"mode":"fixed","frequency_Hz":frequency,"phase_deg":phase}},"record":{"output":true}});
+    let mut v = json!({
+        "version":16,"simulation":{"timeStep_s":1e-5,"stopTime_s":40e-6},"layout":{},
+        "parts":{"V":{"type":"dc","parameters":{"voltage_V":12}},"G":{"type":"ground","parameters":{}},
+        "SRC":{"type":"ramp","parameters":{"startTime_s":0,"slope_per_s":100000,"finalValue":4},"record":{"output":true}},
+        "A":zoh(100000.0, 0.0),"B":zoh(40000.0, 90.0),
+        "REFA":{"type":"constant","parameters":{"value":0.75}},
+        "REFB":{"type":"constant","parameters":{"value":0.4}},
+        "CA":{"type":"comparator","parameters":{},"record":{"output":true}},
+        "CB":{"type":"comparator","parameters":{},"record":{"output":true}},
+        "QA":{"type":"nmos","parameters":{}},"QB":{"type":"nmos","parameters":{}},
+        "RA":{"type":"resistor","parameters":{"resistance_ohm":2.5}},
+        "RB":{"type":"resistor","parameters":{"resistance_ohm":2.5}},
+        "VA":{"type":"voltmeter","parameters":{}},"VB":{"type":"voltmeter","parameters":{}}},
+        "nets":{"input":["V.p","QA.d","QB.d"],"gnd":["V.n","G.ref","RA.n","RB.n","VA.n","VB.n"],
+        "loadA":["QA.s","RA.p","VA.p"],"loadB":["QB.s","RB.p","VB.p"],
+        "src":["SRC.out","A.in","B.in"],"a":["A.out","CA.plus"],"b":["B.out","CB.plus"],
+        "refA":["REFA.out","CA.minus"],"refB":["REFB.out","CB.minus"],
+        "gateA":["CA.out","QA.g"],"gateB":["CB.out","QB.g"]}
+    });
+    let base = simulate(&document(&v), || false).unwrap();
+    v["parts"]["OBS"] = zoh(100000.0, 180.0);
+    v["nets"]["refA"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("OBS.in"));
+    let watch = simulate(&document(&v), || false).unwrap();
+    assert_common_trace_bits(&base, &watch);
+    // A and B hold the ramp from the last accepted boundary: A reads 1.0
+    // at 20 µs, and B reads 3.0 at 31.25 µs. With OBS committed at 5 µs,
+    // B would read 0.5 at 6.25 µs instead of 0.
+    for (gate, at) in [("CA_out", 20e-6), ("CB_out", 31.25e-6)] {
+        let edges = gate_edges(&watch, gate);
+        assert_eq!(edges.len(), 1, "{gate}: {edges:?}");
+        assert_eq!(edges[0].1, 1.0);
+        assert!((edges[0].0 - at).abs() < 1e-16, "{gate}: {edges:?}");
     }
 }
 
@@ -1604,7 +1679,6 @@ fn rc_observation_fixture() -> (Value, Value) {
 }
 
 #[test]
-#[ignore = "#535: the RC observation changes the accepted capacitor voltage"]
 fn rc_observation_reads_the_trial_voltage_without_committing_the_half_step() {
     let (base, mut v) = rc_observation_fixture();
     let base = simulate(&document(&base), || false).unwrap();
@@ -1621,7 +1695,6 @@ fn rc_observation_reads_the_trial_voltage_without_committing_the_half_step() {
 }
 
 #[test]
-#[ignore = "#535: a monitor corner changes the accepted capacitor voltage"]
 fn monitor_corner_does_not_delay_the_gate_or_change_its_sample() {
     let end = 4.25e-6;
     let mut baseline = None;
