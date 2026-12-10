@@ -1,8 +1,8 @@
-use litzsim_core::circuit::Document;
 mod common;
 
 use common::exact_wave;
 use litzsim_core::waves::Waveform;
+use litzsim_core::{circuit::Document, solver::simulate};
 use serde_json::{Value, json};
 use std::f64::consts::{PI, TAU};
 
@@ -10,7 +10,7 @@ const TOLERANCE: f64 = 1e-13;
 
 fn run(value: &Value) -> Waveform {
     let doc = Document::from_bytes(&serde_json::to_vec(value).unwrap()).unwrap();
-    exact_wave(&doc, || false).unwrap()
+    simulate(&doc, || false).unwrap()
 }
 
 fn column(wave: &Waveform, name: &str) -> usize {
@@ -134,7 +134,7 @@ fn balanced_cosines_produce_dc_in_both_alignments_and_round_trip_without_zero() 
 
 #[test]
 fn comparator_finds_two_crossings_on_the_secondary_park_output() {
-    let waveform = run(&json!({
+    let value = json!({
         "version": 16, "layout": {},
         "simulation": {"timeStep_s": 1, "stopTime_s": 1},
         "parts": {
@@ -148,7 +148,9 @@ fn comparator_finds_two_crossings_on_the_secondary_park_output() {
             "theta": ["THETA.out", "PARK.theta"], "q": ["PARK.q", "CMP.plus"],
             "reference": ["REF.out", "CMP.minus"]
         }
-    }));
+    });
+    let doc = Document::from_bytes(&serde_json::to_vec(&value).unwrap()).unwrap();
+    let waveform = exact_wave(&doc, || false).unwrap();
     let output = column(&waveform, "CMP_out");
     let mut level = 0.0;
     let mut edges = Vec::new();

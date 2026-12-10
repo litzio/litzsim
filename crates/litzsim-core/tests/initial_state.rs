@@ -1,3 +1,4 @@
+use litzsim_core::solver::simulate;
 mod common;
 
 use common::exact_wave;
@@ -315,7 +316,7 @@ fn feedback_start_and_continuity() {
             let run = |offset: f64| {
                 let mut input = fixture(case, nonzero, h);
                 input["parts"]["L1"]["parameters"]["initialCurrent_A"] = json!(offset);
-                exact_wave(
+                simulate(
                     &Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap(),
                     || false,
                 )
@@ -522,7 +523,7 @@ fn bridge_stop_and_recording_stride_preserve_the_electrical_solution() {
         if sparse {
             input["simulation"]["outputStep_s"] = json!(1e-6);
         }
-        exact_wave(
+        simulate(
             &Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap(),
             || false,
         )
@@ -636,7 +637,7 @@ fn signed_source_loop_preserves_capacitor_voltage_across_pwm_edges() {
         .as_array_mut()
         .unwrap()
         .extend([json!("VX.n"), json!("CX.n")]);
-    let w = exact_wave(
+    let w = simulate(
         &Document::from_bytes(&serde_json::to_vec(&d).unwrap()).unwrap(),
         || false,
     )

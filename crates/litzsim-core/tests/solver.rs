@@ -1424,7 +1424,7 @@ fn check_pwm_control_stop(frequency: f64, step: f64, edge: f64, sample: f64, sto
     );
     let simulate_until = |stop, value: &mut Value| {
         value["simulation"]["stopTime_s"] = json!(stop);
-        exact_wave(&document(value), || false).unwrap_or_else(|error| panic!("{context}: {error}"))
+        simulate(&document(value), || false).unwrap_or_else(|error| panic!("{context}: {error}"))
     };
     let short = simulate_until(stop, &mut value);
     let long = simulate_until(edge + 1e-6, &mut value);

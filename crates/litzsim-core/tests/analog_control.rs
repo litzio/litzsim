@@ -174,26 +174,34 @@ fn ccm_buck_matches_analytic_edges_and_independent_pulse_solutions() {
     }
 }
 
-#[test]
-fn comparator_root_stops_within_the_event_time_and_trial_budgets() {
+fn short_comparator_buck() -> Document {
     let mut value: Value = serde_json::from_str(include_str!(
         "../../../examples/buck-analog-open-loop.litzsim"
     ))
     .unwrap();
     value["simulation"] = json!({"timeStep_s": 1e-6, "stopTime_s": 5e-6});
-    let (wave, _, _, audit) = simulate_exact(&document(&value), true, |_| false).unwrap();
+    document(&value)
+}
+
+#[test]
+fn comparator_root_stops_within_the_event_time_budget() {
+    let document = short_comparator_buck();
+    let wave = simulate(&document, || false).unwrap();
     let edges = gate_edges(&wave, "CMP1_out");
     let &[(0.0, 1.0), (fall, 0.0)] = edges.as_slice() else {
         panic!("expected one pulse: {edges:?}");
     };
     let error = (fall - DUTY * PERIOD).abs();
     assert!(error <= EDGE_TOLERANCE, "edge error {error:e} s");
+}
+
+#[test]
+fn exact_comparator_root_stops_within_the_trial_budget() {
+    let document = short_comparator_buck();
+    let (_, _, _, audit) = simulate_exact(&document, true, |_| false).unwrap();
     // Includes subdivision, root and right-limit trials on this short fixture.
     let trials = audit.unwrap().mode_search.trial.solves;
-    assert!(
-        trials <= 36,
-        "edge error {error:e} s, {trials} trial solves"
-    );
+    assert!(trials <= 36, "{trials} trial solves");
 }
 
 #[test]
