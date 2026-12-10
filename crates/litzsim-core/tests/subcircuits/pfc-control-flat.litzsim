@@ -73,7 +73,7 @@
         "current": true
       }
     },
-    "X1_Cmp1H": {
+    "X1_Cmp1H_inner": {
       "type": "comparator",
       "parameters": {},
       "record": {
@@ -87,7 +87,7 @@
         "current": true
       }
     },
-    "X1_Cmp1L": {
+    "X1_Cmp1L_inner": {
       "type": "comparator",
       "parameters": {},
       "record": {
@@ -121,7 +121,7 @@
         "current": true
       }
     },
-    "X1_Cmp2H": {
+    "X1_Cmp2H_inner": {
       "type": "comparator",
       "parameters": {},
       "record": {
@@ -135,7 +135,7 @@
         "current": true
       }
     },
-    "X1_Cmp2L": {
+    "X1_Cmp2L_inner": {
       "type": "comparator",
       "parameters": {},
       "record": {
@@ -149,7 +149,7 @@
         "current": true
       }
     },
-    "X1_Cmp3H": {
+    "X1_Cmp3H_inner": {
       "type": "comparator",
       "parameters": {},
       "record": {
@@ -163,7 +163,7 @@
         "current": true
       }
     },
-    "X1_Cmp3L": {
+    "X1_Cmp3L_inner": {
       "type": "comparator",
       "parameters": {},
       "record": {
@@ -343,13 +343,13 @@
     ],
     "X1_zero": [
       "X1_Zero.out",
-      "X1_Cmp3H.plus",
-      "X1_Cmp3L.minus"
+      "X1_Cmp3H_inner.plus",
+      "X1_Cmp3L_inner.minus"
     ],
     "pol": [
       "Vs.out",
-      "X1_Cmp3H.minus",
-      "X1_Cmp3L.plus",
+      "X1_Cmp3H_inner.minus",
+      "X1_Cmp3L_inner.plus",
       "X1_Iref.a",
       "X1_Feed.in"
     ],
@@ -360,15 +360,15 @@
     ],
     "X1_car1": [
       "X1_Car1.out",
-      "X1_Cmp1H.minus",
-      "X1_Cmp1L.plus"
+      "X1_Cmp1H_inner.minus",
+      "X1_Cmp1L_inner.plus"
     ],
     "Cmp1H": [
-      "X1_Cmp1H.out",
+      "X1_Cmp1H_inner.out",
       "Q1H.g"
     ],
     "Cmp1L": [
-      "X1_Cmp1L.out",
+      "X1_Cmp1L_inner.out",
       "Q1L.g"
     ],
     "sw2": [
@@ -378,25 +378,25 @@
     ],
     "X1_car2": [
       "X1_Car2.out",
-      "X1_Cmp2H.minus",
-      "X1_Cmp2L.plus"
+      "X1_Cmp2H_inner.minus",
+      "X1_Cmp2L_inner.plus"
     ],
     "Cmp2H": [
-      "X1_Cmp2H.out",
+      "X1_Cmp2H_inner.out",
       "Q2H.g"
     ],
     "Cmp2L": [
-      "X1_Cmp2L.out",
+      "X1_Cmp2L_inner.out",
       "Q2L.g"
     ],
     "Cmp3H": [
-      "X1_Cmp3H.out",
+      "X1_Cmp3H_inner.out",
       "Q3H.g",
       "X1_Duty1.in2",
       "X1_Duty2.in2"
     ],
     "Cmp3L": [
-      "X1_Cmp3L.out",
+      "X1_Cmp3L_inner.out",
       "Q3L.g"
     ],
     "X1_reference": [
@@ -427,8 +427,8 @@
     ],
     "X1_Duty1": [
       "X1_Duty1.out",
-      "X1_Cmp1H.plus",
-      "X1_Cmp1L.minus"
+      "X1_Cmp1H_inner.plus",
+      "X1_Cmp1L_inner.minus"
     ],
     "CS2branch": [
       "CS2.n",
@@ -448,8 +448,8 @@
     ],
     "X1_Duty2": [
       "X1_Duty2.out",
-      "X1_Cmp2H.plus",
-      "X1_Cmp2L.minus"
+      "X1_Cmp2H_inner.plus",
+      "X1_Cmp2L_inner.minus"
     ],
     "X1_vset": [
       "X1_Vset.out",
@@ -510,7 +510,7 @@
       "x": 30,
       "y": 4
     },
-    "X1_Cmp1H": {
+    "X1_Cmp1H_inner": {
       "x": 25,
       "y": 29
     },
@@ -518,7 +518,7 @@
       "x": 30,
       "y": 16
     },
-    "X1_Cmp1L": {
+    "X1_Cmp1L_inner": {
       "x": 35,
       "y": 34
     },
@@ -534,7 +534,7 @@
       "x": 46,
       "y": 4
     },
-    "X1_Cmp2H": {
+    "X1_Cmp2H_inner": {
       "x": 41,
       "y": 29
     },
@@ -542,7 +542,7 @@
       "x": 46,
       "y": 16
     },
-    "X1_Cmp2L": {
+    "X1_Cmp2L_inner": {
       "x": 51,
       "y": 34
     },
@@ -550,7 +550,7 @@
       "x": 62,
       "y": 4
     },
-    "X1_Cmp3H": {
+    "X1_Cmp3H_inner": {
       "x": 57,
       "y": 29
     },
@@ -558,7 +558,7 @@
       "x": 62,
       "y": 16
     },
-    "X1_Cmp3L": {
+    "X1_Cmp3L_inner": {
       "x": 67,
       "y": 34
     },

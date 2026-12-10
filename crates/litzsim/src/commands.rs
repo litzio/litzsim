@@ -1,6 +1,6 @@
 use crate::runs::{self, Runs};
 use litzsim_core::{
-    circuit::{self, Document, Fragment, Operation, SaveMode},
+    circuit::{self, Document, Fragment, Operation, SaveMode, SubcircuitSource},
     waves,
 };
 use serde::{Deserialize, Serialize};
@@ -228,6 +228,9 @@ pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
         [cmd, flag] if cmd == "apply" && flag == "--schema" => {
             return Ok(json!({ "ok": true, "schema": circuit::operation_schema() }));
         }
+        [cmd, file, expect, revision, options @ ..] if cmd == "import" && expect == "--expect" => {
+            return import_subcircuit(Path::new(file), text_arg(revision)?, options);
+        }
         [cmd, file, expect, revision, option, input, options @ ..]
             if cmd == "apply" && expect == "--expect" && option == "--ops" =>
         {
@@ -308,6 +311,104 @@ pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
     Ok(json!({
         "ok": true, "document": result.document, "receipt": result.receipt, "diskRevision": disk_revision
     }))
+}
+
+fn import_subcircuit(path: &Path, revision: &str, options: &[OsString]) -> Result<Value, Value> {
+    let (mut name, mut from, mut replace) = (None, None, false);
+    let mut options = options.iter();
+    while let Some(flag) = options.next() {
+        match flag.to_str() {
+            Some("--name") if name.is_none() => {
+                name = Some(text_arg(options.next().ok_or_else(usage)?)?);
+            }
+            Some("--from") if from.is_none() => {
+                from = Some(Path::new(options.next().ok_or_else(usage)?));
+            }
+            Some("--replace") if !replace => replace = true,
+            _ => return Err(usage()),
+        }
+    }
+    let name = name.ok_or_else(usage)?;
+    if from.is_none() && !replace {
+        return Err(usage());
+    }
+    let opened = circuit::open(path).map_err(core_error)?;
+    let target = path
+        .canonicalize()
+        .map_err(|error| request_error(error.to_string()))?;
+    let parent = target.parent().expect("circuit file has a parent");
+    let recorded;
+    let source_path = match from {
+        Some(path) => path,
+        None => {
+            let source = opened
+                .document
+                .subcircuit_source(name)
+                .map_err(core_error)?
+                .ok_or_else(|| {
+                    request_error(format!(
+                        "Definition {name} has no recorded source; supply --from SOURCE"
+                    ))
+                })?;
+            recorded = parent.join(&source.file);
+            &recorded
+        }
+    };
+    let source_path = source_path.canonicalize().map_err(|error| {
+        request_error(format!(
+            "Could not find source for {name}: {error}. Supply --from SOURCE to update its path."
+        ))
+    })?;
+    let source = circuit::open(&source_path).map_err(core_error)?;
+    let bundle = source
+        .document
+        .subcircuit_bundle(name)
+        .map_err(core_error)?;
+    let relative = parent
+        .ancestors()
+        .enumerate()
+        .find_map(|(up, ancestor)| {
+            // An empty ancestor (on some platforms) cannot anchor an absolute path.
+            if !ancestor.has_root() {
+                return None;
+            }
+            let tail = source_path.strip_prefix(ancestor).ok()?;
+            Some(
+                std::iter::repeat_n(OsStr::new(".."), up)
+                    .collect::<PathBuf>()
+                    .join(tail),
+            )
+        })
+        .ok_or_else(|| {
+            request_error("Source must be on the same filesystem root as the destination")
+        })?;
+    let file = relative
+        .to_str()
+        .ok_or_else(|| request_error("Source path must be valid Unicode"))?;
+    let result = circuit::apply(
+        &opened.document,
+        revision,
+        &[Operation::ImportSubcircuit {
+            bundle,
+            source: SubcircuitSource {
+                file: file.replace(std::path::MAIN_SEPARATOR, "/"),
+                definition: name.into(),
+            },
+            replace,
+        }],
+    )
+    .map_err(core_error)?;
+    let disk_revision = circuit::save(
+        path,
+        &result.document,
+        SaveMode::Replace {
+            expected_disk_revision: &opened.disk_revision,
+        },
+    )
+    .map_err(core_error)?;
+    Ok(
+        json!({"ok": true, "document": result.document, "receipt": result.receipt, "diskRevision": disk_revision}),
+    )
 }
 
 fn measure_file(path: &Path, options: &[OsString]) -> Result<Value, Value> {
@@ -434,6 +535,7 @@ struct Request<'a> {
     only: Option<String>,
     part_id: Option<&'a str>,
     part_ids: Option<Vec<String>>,
+    name: Option<&'a str>,
     types: Option<Vec<String>>,
     text: Option<String>,
     grid: Option<[i32; 2]>,
@@ -576,6 +678,20 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
             let ids = required(request.part_ids, "partIds")?;
             let fragment = circuit::copy(&document, &ids).map_err(core_error)?;
             Ok(json!({ "ok": true, "text": fragment.to_text() }))
+        }
+        "subcircuitBundle" => {
+            let name = required(request.name, "name")?;
+            let document = match (request.file, request.document) {
+                (Some(file), None) => circuit::open(&file).map_err(core_error)?.document,
+                (None, Some(raw)) => document(raw)?,
+                _ => {
+                    return Err(request_error(
+                        "subcircuitBundle requires either file or document",
+                    ));
+                }
+            };
+            let bundle = document.subcircuit_bundle(name).map_err(core_error)?;
+            Ok(json!({"ok": true, "bundle": bundle}))
         }
         "paste" => {
             let text = required(request.text, "text")?;

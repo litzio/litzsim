@@ -6,6 +6,7 @@ use super::{
     Circuit, Document, Error, FILE_VERSION, PORT_KINDS, PORT_SIDES, Part, PinKind, Placement,
     Point, SUBCIRCUIT_KIND,
 };
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::borrow::Cow;
@@ -17,7 +18,7 @@ pub(crate) fn is_port(kind: &str) -> bool {
 }
 
 /// A definition's body has the same fields and rules as the top-level circuit.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Subcircuit {
     #[serde(
@@ -25,7 +26,7 @@ pub(crate) struct Subcircuit {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "super::present"
     )]
-    pub(crate) source: Option<Source>,
+    pub(crate) source: Option<SubcircuitSource>,
     #[serde(
         default,
         skip_serializing_if = "BTreeMap::is_empty",
@@ -47,17 +48,17 @@ pub(crate) struct Subcircuit {
 }
 
 /// Where an imported definition came from. Not used to simulate.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Source {
+pub struct SubcircuitSource {
     /// Relative to the folder of this circuit file.
-    pub(crate) file: String,
+    pub file: String,
     /// The definition's name in that file.
-    pub(crate) definition: String,
+    pub definition: String,
 }
 
 /// The definition whose body a circuit holds, and the file's definition table.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Scope {
     pub(crate) name: String,
     pub(crate) definitions: Arc<BTreeMap<String, Subcircuit>>,
@@ -412,18 +413,23 @@ impl Circuit {
                             bends.remove(&format!("{id}.{port}"));
                         }
                     }
-                    for (old, new) in renamed {
-                        let (old, new) = (format!("{id}.{old}"), format!("{id}.{new}"));
-                        for terminal in nets.values_mut().flatten() {
-                            if *terminal == old {
-                                terminal.clone_from(&new);
-                            }
+                    let names: BTreeMap<_, _> = renamed
+                        .iter()
+                        .map(|(old, new)| (format!("{id}.{old}"), format!("{id}.{new}")))
+                        .collect();
+                    for terminal in nets.values_mut().flatten() {
+                        if let Some(new) = names.get(terminal) {
+                            terminal.clone_from(new);
                         }
-                        if let Some(bends) = bends
-                            && let Some(bend) = bends.remove(&old)
-                        {
-                            bends.insert(new, bend);
-                        }
+                    }
+                    if let Some(bends) = bends {
+                        let moved: Vec<_> = names
+                            .iter()
+                            .filter_map(|(old, new)| {
+                                bends.remove(old).map(|bend| (new.clone(), bend))
+                            })
+                            .collect();
+                        bends.extend(moved);
                     }
                 }
             };
@@ -436,6 +442,31 @@ impl Circuit {
             );
         }
         Ok(())
+    }
+
+    pub(super) fn check_override_removal(&self, name: &str, variable: &str) -> Result<(), Error> {
+        let overrides = |parts: &BTreeMap<String, Part>, prefix: &str| {
+            parts
+                .iter()
+                .filter(|(_, part)| {
+                    part.definition.as_deref() == Some(name)
+                        && part.parameters.contains_key(variable)
+                })
+                .map(|(id, _)| format!("{prefix}{}", parameter_path(id, variable)))
+                .collect::<Vec<_>>()
+        };
+        let mut uses = overrides(&self.parts, "");
+        for (owner, definition) in &self.subcircuits {
+            uses.extend(overrides(&definition.parts, &definition_path(owner)));
+        }
+        if uses.is_empty() {
+            return Ok(());
+        }
+        let mut error = Error::invalid(variable, format!(
+            "Variable {variable} has block overrides; set them to null with setParameter before removing it"
+        )).at("inUse", format!("{}{}", definition_path(name), super::variables::variable_path(variable)));
+        error.uses = uses;
+        Err(error)
     }
 }
 
@@ -690,7 +721,7 @@ pub struct SubcircuitInfo<'a> {
     /// Path IDs of the blocks that use this definition.
     pub used_by: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    source: Option<&'a Source>,
+    source: Option<&'a SubcircuitSource>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<Error>,
 }
@@ -801,12 +832,23 @@ fn inline(circuit: &mut Circuit, id: &str, path: &str, body: Circuit) -> Result<
             "inputPort" => {
                 let terminal = format!("{port}.p");
                 let driven = body.nets.values().find(|pins| pins.contains(&terminal));
-                if driven.is_some_and(|pins| {
+                let feeds_part = driven.is_some_and(|pins| {
                     pins.iter().any(|pin| {
-                        port_of(pin).is_none()
-                            && matches!(body.require_pin(pin), Ok(PinKind::SignalInput))
+                        matches!(body.require_pin(pin), Ok(PinKind::SignalInput))
+                            && port_of(pin).is_none()
                     })
-                }) {
+                });
+                // A pass-through can feed a consumer even when its body has
+                // no signal input part. Diagnose the missing input of the block.
+                let feeds_outer = driven.is_some_and(|pins| {
+                    pins.iter().filter_map(|pin| port_of(pin)).any(|port| {
+                        body.parts[&port].kind == "outputPort"
+                            && outer
+                                .get(&port)
+                                .is_some_and(|net| !circuit.nets[net].is_empty())
+                    })
+                });
+                if feeds_part || feeds_outer {
                     return Err(Error::invalid(
                         &format!("{path}.{port}"),
                         format!("Unconnected signal input {path}.{port}: expected a signal output"),

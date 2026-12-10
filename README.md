@@ -107,6 +107,7 @@ Litzio Codex 비서에서 **LitzSim · 회로 편집·해석** 스킬을 선택�
 - [아날로그 PI 폐루프 벅](examples/buck-analog-pi.litzsim)은 출력 전압 센서를 합산 블록에 직결하고, PI 출력으로 비교기를 구동해 5 V를 추종합니다. 10 ms에 5 Ω이 병렬 연결됩니다. `litzsim run examples/buck-analog-pi.litzsim buck-analog-pi.litzwave`로 실행하고 `VC_V`와 `L1_A`에서 부하 계단 응답을 확인할 수 있습니다.
 
 - [2상 인터리브드 토템폴 PFC](examples/pfc.litzsim)는 링크 전압 PI 출력과 계통 전압을 곱해 두 상의 전류 지령을 만듭니다. 40 ms에 부하를 50%에서 100%로 올립니다. 링크 전압과 상별 전류 응답을 [검증 기록](docs/reviews/totem-pole-current-control.md)에서 확인할 수 있습니다.
+- [PFC 서브회로](examples/pfc-stage.litzsim)는 제어부를 안쪽 정의에 둡니다. [CLLC 서브회로](examples/cllc-stage.litzsim)는 별도 DC 전원에서 배터리를 충전합니다. [PFC–CLLC 시스템](examples/pfc-cllc-system.litzsim)은 두 정의를 가져와 DC 링크 커패시터로 연결하고 처음 20 ms를 해석합니다. [서브회로 만들기와 가져오기](docs/guide/cli.md#서브회로-조회와-편집)
 
 [예제 카탈로그](examples/catalog.json)에는 해석기 검증에 쓰는 회로도 있습니다. 반파 정류기(커패시터 입력), 다이오드 브리지, 브리지+부스트에서는 정류 전류를 관찰할 수 있습니다. 부스트 DCM, 동기 벅, 2상 인터리브 벅, 직렬 인덕터 벅, 병렬 인덕터 부스트, 클램프 벅에서는 스위칭 주기에 따른 인덕터 전류를 확인할 수 있습니다.
 

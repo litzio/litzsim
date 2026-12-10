@@ -15,8 +15,8 @@ mod variables;
 pub(crate) use connections::Connections;
 pub use connections::LabelWarning;
 pub use edit::{
-    EditResult, Fragment, MirrorAxis, NetChange, Notice, Operation, Receipt, apply, apply_in, copy,
-    operation_schema, preview, redo, undo,
+    EditResult, Fragment, MirrorAxis, NetChange, Notice, Operation, Receipt, SubcircuitBundle,
+    SubcircuitSource, apply, apply_in, copy, operation_schema, preview, redo, undo,
 };
 pub(crate) use expression::ScalarEvaluator;
 #[cfg(windows)]
@@ -538,7 +538,7 @@ impl Placement {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Point {
     #[serde(deserialize_with = "integer")]
@@ -787,7 +787,7 @@ pub struct Inspection<'a> {
     pub pin_nets: BTreeMap<String, Option<&'a str>>,
     pub resolved_pin_nets: BTreeMap<String, Option<&'a str>>,
     pub pin_positions: BTreeMap<String, [i64; 2]>,
-    pub measurements: BTreeMap<&'a str, Measurement>,
+    pub measurements: BTreeMap<String, Measurement>,
     pub transformer_conventions: BTreeMap<&'a str, TransformerConvention>,
     pub missing_pins: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1018,7 +1018,13 @@ impl Document {
 
     /// Missing terminals are diagnosed separately from file/operation validation.
     pub fn inspect(&self) -> Inspection<'_> {
-        self.inspect_with_connections(self.0.connections())
+        let mut inspection = self.inspect_with_connections(self.0.connections());
+        if let Ok(Cow::Owned(flat)) = self.flatten() {
+            inspection
+                .measurements
+                .extend(part_catalog::subcircuit_measurements(&flat.0));
+        }
+        inspection
     }
 
     pub(crate) fn inspect_with_connections<'a>(
@@ -1051,7 +1057,7 @@ impl Document {
                     measurement.quantity = "output";
                     measurement.unit = RecordQuantity::Output.unit();
                 }
-                measurements.insert(id.as_str(), measurement);
+                measurements.insert(id.clone(), measurement);
             }
         }
         let missing_pins = pin_nets

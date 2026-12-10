@@ -1,0 +1,1531 @@
+{
+  "version": 17,
+  "subcircuits": {
+    "CLLC": {
+      "source": {
+        "file": "cllc-stage.litzsim",
+        "definition": "CLLC"
+      },
+      "parts": {
+        "AVG": {
+          "type": "transferFunction",
+          "parameters": {
+            "expression": "10000/(s+10000)"
+          },
+          "record": {
+            "output": true
+          }
+        },
+        "A_FROM": {
+          "type": "label",
+          "parameters": {
+            "text": "Gate A"
+          }
+        },
+        "A_TO": {
+          "type": "label",
+          "parameters": {
+            "text": "Gate A"
+          }
+        },
+        "B_FROM": {
+          "type": "label",
+          "parameters": {
+            "text": "Gate B"
+          }
+        },
+        "B_TO": {
+          "type": "label",
+          "parameters": {
+            "text": "Gate B"
+          }
+        },
+        "CAh": {
+          "type": "capacitor",
+          "parameters": {
+            "capacitance_F": 1e-09,
+            "esr_ohm": 0.0,
+            "initialVoltage_V": 0.0
+          }
+        },
+        "CAl": {
+          "type": "capacitor",
+          "parameters": {
+            "capacitance_F": 1e-09,
+            "esr_ohm": 0.0,
+            "initialVoltage_V": 400.0
+          }
+        },
+        "CBh": {
+          "type": "capacitor",
+          "parameters": {
+            "capacitance_F": 1e-09,
+            "esr_ohm": 0.0,
+            "initialVoltage_V": 400.0
+          }
+        },
+        "CBl": {
+          "type": "capacitor",
+          "parameters": {
+            "capacitance_F": 1e-09,
+            "esr_ohm": 0.0,
+            "initialVoltage_V": 0.0
+          }
+        },
+        "CS": {
+          "type": "currentSensor",
+          "parameters": {
+            "gain": 1.0
+          },
+          "record": {
+            "output": true
+          }
+        },
+        "C_FROM": {
+          "type": "label",
+          "parameters": {
+            "text": "Gate C"
+          }
+        },
+        "C_TO": {
+          "type": "label",
+          "parameters": {
+            "text": "Gate C"
+          }
+        },
+        "Cr1": {
+          "type": "capacitor",
+          "parameters": {
+            "capacitance_F": 4e-07,
+            "esr_ohm": 0.6,
+            "initialVoltage_V": 58.493183586271
+          }
+        },
+        "Cr2": {
+          "type": "capacitor",
+          "parameters": {
+            "capacitance_F": 4e-07,
+            "esr_ohm": 0.6,
+            "initialVoltage_V": -54.819811031377
+          }
+        },
+        "DAp": {
+          "type": "diode",
+          "parameters": {},
+          "record": {
+            "current": true
+          }
+        },
+        "DBp": {
+          "type": "diode",
+          "parameters": {},
+          "record": {
+            "current": true
+          }
+        },
+        "D_FROM": {
+          "type": "label",
+          "parameters": {
+            "text": "Gate D"
+          }
+        },
+        "D_TO": {
+          "type": "label",
+          "parameters": {
+            "text": "Gate D"
+          }
+        },
+        "Dah": {
+          "type": "ammeter",
+          "parameters": {}
+        },
+        "Dal": {
+          "type": "ammeter",
+          "parameters": {}
+        },
+        "Dbh": {
+          "type": "ammeter",
+          "parameters": {}
+        },
+        "Dbl": {
+          "type": "ammeter",
+          "parameters": {}
+        },
+        "DnA": {
+          "type": "diode",
+          "parameters": {},
+          "record": {
+            "current": true
+          }
+        },
+        "DnB": {
+          "type": "diode",
+          "parameters": {},
+          "record": {
+            "current": true
+          }
+        },
+        "ERR": {
+          "type": "sum",
+          "parameters": {
+            "iconShape": "round",
+            "inputs": "+-"
+          }
+        },
+        "I1": {
+          "type": "ammeter",
+          "parameters": {}
+        },
+        "L1": {
+          "type": "inductor",
+          "parameters": {
+            "inductance_H": 1e-05,
+            "initialCurrent_A": 17.428330529811
+          }
+        },
+        "L2": {
+          "type": "inductor",
+          "parameters": {
+            "inductance_H": 1e-05,
+            "initialCurrent_A": -7.7303281266845
+          }
+        },
+        "Lm": {
+          "type": "inductor",
+          "parameters": {
+            "inductance_H": 0.0001,
+            "initialCurrent_A": 8.83907705571711
+          }
+        },
+        "PH": {
+          "type": "constant",
+          "parameters": {
+            "value": 0.0
+          }
+        },
+        "PI": {
+          "type": "pi",
+          "parameters": {
+            "initialIntegral": 100000.0,
+            "ki": 8000000.0,
+            "kp": 600.0,
+            "max": 150000.0,
+            "min": 90000.0
+          },
+          "record": {
+            "output": true
+          }
+        },
+        "PWM": {
+          "type": "phaseShiftPwm",
+          "parameters": {
+            "deadTime_s": 2e-07,
+            "maxFrequency_Hz": 150000.0,
+            "minFrequency_Hz": 90000.0
+          },
+          "record": {
+            "output": true
+          }
+        },
+        "QAh": {
+          "type": "nmos",
+          "parameters": {}
+        },
+        "QAl": {
+          "type": "nmos",
+          "parameters": {}
+        },
+        "QBh": {
+          "type": "nmos",
+          "parameters": {}
+        },
+        "QBl": {
+          "type": "nmos",
+          "parameters": {}
+        },
+        "REF": {
+          "type": "constant",
+          "parameters": {
+            "value": 6.0
+          }
+        },
+        "T1": {
+          "type": "idealTransformer",
+          "parameters": {
+            "turnsRatio": 0.9
+          }
+        },
+        "Vab": {
+          "type": "voltmeter",
+          "parameters": {}
+        },
+        "VdsAh": {
+          "type": "voltmeter",
+          "parameters": {}
+        },
+        "VdsAl": {
+          "type": "voltmeter",
+          "parameters": {}
+        },
+        "VdsBh": {
+          "type": "voltmeter",
+          "parameters": {}
+        },
+        "VdsBl": {
+          "type": "voltmeter",
+          "parameters": {}
+        },
+        "battery": {
+          "type": "port",
+          "parameters": {
+            "side": "right"
+          }
+        },
+        "bn": {
+          "type": "port",
+          "parameters": {
+            "side": "right"
+          }
+        },
+        "bus": {
+          "type": "port",
+          "parameters": {
+            "side": "left"
+          }
+        },
+        "g": {
+          "type": "port",
+          "parameters": {
+            "side": "left"
+          }
+        }
+      },
+      "nets": {
+        "A": [
+          "PWM.gateA",
+          "A_FROM.p"
+        ],
+        "A_switch": [
+          "A_TO.p",
+          "QAl.g"
+        ],
+        "B": [
+          "PWM.gateB",
+          "B_FROM.p"
+        ],
+        "B_switch": [
+          "B_TO.p",
+          "QAh.g"
+        ],
+        "C": [
+          "PWM.gateC",
+          "C_FROM.p"
+        ],
+        "C_switch": [
+          "C_TO.p",
+          "QBh.g"
+        ],
+        "D": [
+          "PWM.gateD",
+          "D_FROM.p"
+        ],
+        "D_switch": [
+          "D_TO.p",
+          "QBl.g"
+        ],
+        "battery": [
+          "CS.n",
+          "battery.p"
+        ],
+        "bn": [
+          "DnA.a",
+          "DnB.a",
+          "bn.p"
+        ],
+        "bp": [
+          "CS.p",
+          "DAp.k",
+          "DBp.k"
+        ],
+        "bus": [
+          "QAh.d",
+          "VdsAh.p",
+          "CAh.p",
+          "QBh.d",
+          "VdsBh.p",
+          "CBh.p",
+          "bus.p"
+        ],
+        "current": [
+          "CS.out",
+          "AVG.in"
+        ],
+        "error": [
+          "ERR.out",
+          "PI.in"
+        ],
+        "filtered": [
+          "AVG.out",
+          "ERR.in1"
+        ],
+        "freq": [
+          "PI.out",
+          "PWM.frequency"
+        ],
+        "g": [
+          "Dal.p",
+          "VdsAl.n",
+          "CAl.n",
+          "Dbl.p",
+          "VdsBl.n",
+          "CBl.n",
+          "g.p"
+        ],
+        "legA": [
+          "I1.p",
+          "Dah.p",
+          "VdsAh.n",
+          "CAh.n",
+          "QAl.d",
+          "VdsAl.p",
+          "CAl.p"
+        ],
+        "legB": [
+          "Lm.n",
+          "Dbh.p",
+          "VdsBh.n",
+          "CBh.n",
+          "QBl.d",
+          "VdsBl.p",
+          "CBl.p",
+          "T1.n1"
+        ],
+        "phase": [
+          "PH.out",
+          "PWM.phase"
+        ],
+        "primaryC": [
+          "I1.n",
+          "Cr1.p"
+        ],
+        "primaryDot": [
+          "L1.n",
+          "Lm.p",
+          "T1.p1"
+        ],
+        "primaryL": [
+          "Cr1.n",
+          "L1.p"
+        ],
+        "qAh": [
+          "QAh.s",
+          "Dah.n"
+        ],
+        "qAl": [
+          "QAl.s",
+          "Dal.n"
+        ],
+        "qBh": [
+          "QBh.s",
+          "Dbh.n"
+        ],
+        "qBl": [
+          "QBl.s",
+          "Dbl.n"
+        ],
+        "recA": [
+          "Cr2.p",
+          "DAp.a",
+          "DnA.k",
+          "Vab.p"
+        ],
+        "recB": [
+          "DBp.a",
+          "DnB.k",
+          "Vab.n",
+          "T1.n2"
+        ],
+        "reference": [
+          "REF.out",
+          "ERR.in2"
+        ],
+        "secondaryDot": [
+          "L2.n",
+          "T1.p2"
+        ],
+        "secondaryL": [
+          "Cr2.n",
+          "L2.p"
+        ]
+      },
+      "layout": {
+        "AVG": {
+          "x": 37,
+          "y": 27,
+          "rotation": 180
+        },
+        "A_FROM": {
+          "x": 30,
+          "y": 21
+        },
+        "A_TO": {
+          "x": 3,
+          "y": 9,
+          "mirror": "horizontal"
+        },
+        "B_FROM": {
+          "x": 33,
+          "y": 22
+        },
+        "B_TO": {
+          "x": 3,
+          "y": 1,
+          "mirror": "horizontal"
+        },
+        "CAh": {
+          "x": 10,
+          "y": 3
+        },
+        "CAl": {
+          "x": 10,
+          "y": 11
+        },
+        "CBh": {
+          "x": 24,
+          "y": 3
+        },
+        "CBl": {
+          "x": 24,
+          "y": 11
+        },
+        "CS": {
+          "x": 62,
+          "y": 1,
+          "mirror": "vertical"
+        },
+        "C_FROM": {
+          "x": 33,
+          "y": 24
+        },
+        "C_TO": {
+          "x": 30,
+          "y": 1
+        },
+        "Cr1": {
+          "x": 14,
+          "y": 7,
+          "rotation": 270
+        },
+        "Cr2": {
+          "x": 45,
+          "y": 7,
+          "rotation": 90
+        },
+        "DAp": {
+          "x": 52,
+          "y": 4
+        },
+        "DBp": {
+          "x": 57,
+          "y": 4
+        },
+        "D_FROM": {
+          "x": 30,
+          "y": 25
+        },
+        "D_TO": {
+          "x": 30,
+          "y": 9
+        },
+        "Dah": {
+          "x": 6,
+          "y": 5,
+          "rotation": 270
+        },
+        "Dal": {
+          "x": 6,
+          "y": 13,
+          "rotation": 270
+        },
+        "Dbh": {
+          "x": 27,
+          "y": 5,
+          "rotation": 270
+        },
+        "Dbl": {
+          "x": 27,
+          "y": 13,
+          "rotation": 270
+        },
+        "DnA": {
+          "x": 52,
+          "y": 12
+        },
+        "DnB": {
+          "x": 57,
+          "y": 12
+        },
+        "ERR": {
+          "x": 13,
+          "y": 23
+        },
+        "I1": {
+          "x": 10,
+          "y": 7
+        },
+        "L1": {
+          "x": 18,
+          "y": 7
+        },
+        "L2": {
+          "x": 41,
+          "y": 7,
+          "rotation": 180
+        },
+        "Lm": {
+          "x": 32,
+          "y": 8,
+          "rotation": 90
+        },
+        "PH": {
+          "x": 21,
+          "y": 27
+        },
+        "PI": {
+          "x": 19,
+          "y": 23
+        },
+        "PWM": {
+          "x": 26,
+          "y": 24
+        },
+        "QAh": {
+          "x": 6,
+          "y": 2
+        },
+        "QAl": {
+          "x": 6,
+          "y": 10
+        },
+        "QBh": {
+          "x": 27,
+          "y": 2,
+          "mirror": "horizontal"
+        },
+        "QBl": {
+          "x": 27,
+          "y": 10,
+          "mirror": "horizontal"
+        },
+        "REF": {
+          "x": 7,
+          "y": 22
+        },
+        "T1": {
+          "x": 36,
+          "y": 8
+        },
+        "Vab": {
+          "x": 48,
+          "y": 10
+        },
+        "VdsAh": {
+          "x": 13,
+          "y": 3
+        },
+        "VdsAl": {
+          "x": 13,
+          "y": 11
+        },
+        "VdsBh": {
+          "x": 20,
+          "y": 3
+        },
+        "VdsBl": {
+          "x": 20,
+          "y": 11
+        },
+        "battery": {
+          "x": 58,
+          "y": 1
+        },
+        "bn": {
+          "x": 48,
+          "y": 12
+        },
+        "bus": {
+          "x": 2,
+          "y": 2
+        },
+        "g": {
+          "x": 2,
+          "y": 13
+        }
+      }
+    },
+    "PFC": {
+      "source": {
+        "file": "pfc-stage.litzsim",
+        "definition": "PFC"
+      },
+      "parts": {
+        "CS1": {
+          "type": "currentSensor",
+          "parameters": {
+            "gain": 1.0
+          },
+          "record": {
+            "output": true
+          }
+        },
+        "CS2": {
+          "type": "currentSensor",
+          "parameters": {
+            "gain": 1.0
+          },
+          "record": {
+            "output": true
+          }
+        },
+        "L1": {
+          "type": "inductor",
+          "parameters": {
+            "inductance_H": 0.0004,
+            "initialCurrent_A": 0.0
+          },
+          "record": {
+            "current": true
+          }
+        },
+        "L2": {
+          "type": "inductor",
+          "parameters": {
+            "inductance_H": 0.0004,
+            "initialCurrent_A": 0.0
+          },
+          "record": {
+            "current": true
+          }
+        },
+        "Q1H": {
+          "type": "nmos",
+          "parameters": {},
+          "record": {
+            "current": true
+          }
+        },
+        "Q1L": {
+          "type": "nmos",
+          "parameters": {},
+          "record": {
+            "current": true
+          }
+        },
+        "Q2H": {
+          "type": "nmos",
+          "parameters": {},
+          "record": {
+            "current": true
+          }
+        },
+        "Q2L": {
+          "type": "nmos",
+          "parameters": {},
+          "record": {
+            "current": true
+          }
+        },
+        "Q3H": {
+          "type": "nmos",
+          "parameters": {},
+          "record": {
+            "current": true
+          }
+        },
+        "Q3L": {
+          "type": "nmos",
+          "parameters": {},
+          "record": {
+            "current": true
+          }
+        },
+        "Vlink": {
+          "type": "voltageSensor",
+          "parameters": {
+            "gain": 1.0
+          }
+        },
+        "Vs": {
+          "type": "voltageSensor",
+          "parameters": {
+            "gain": 1.0
+          },
+          "record": {
+            "output": true
+          }
+        },
+        "X1": {
+          "type": "subcircuit",
+          "definition": "PfcControl",
+          "parameters": {}
+        },
+        "ac": {
+          "type": "port",
+          "parameters": {
+            "side": "left"
+          }
+        },
+        "dc": {
+          "type": "port",
+          "parameters": {
+            "side": "right"
+          }
+        },
+        "neutral": {
+          "type": "port",
+          "parameters": {
+            "side": "left"
+          }
+        },
+        "ret": {
+          "type": "port",
+          "parameters": {
+            "side": "right"
+          }
+        }
+      },
+      "nets": {
+        "CS1": [
+          "CS1.out",
+          "X1.CS1"
+        ],
+        "CS1branch": [
+          "CS1.n",
+          "L1.p"
+        ],
+        "CS2": [
+          "CS2.out",
+          "X1.CS2"
+        ],
+        "CS2branch": [
+          "CS2.n",
+          "L2.p"
+        ],
+        "Cmp1H": [
+          "Q1H.g",
+          "X1.Cmp1H"
+        ],
+        "Cmp1L": [
+          "Q1L.g",
+          "X1.Cmp1L"
+        ],
+        "Cmp2H": [
+          "Q2H.g",
+          "X1.Cmp2H"
+        ],
+        "Cmp2L": [
+          "Q2L.g",
+          "X1.Cmp2L"
+        ],
+        "Cmp3H": [
+          "Q3H.g",
+          "X1.Cmp3H"
+        ],
+        "Cmp3L": [
+          "Q3L.g",
+          "X1.Cmp3L"
+        ],
+        "ac": [
+          "Vs.p",
+          "CS1.p",
+          "CS2.p",
+          "ac.p"
+        ],
+        "dc": [
+          "Q1H.d",
+          "Q2H.d",
+          "Q3H.d",
+          "Vlink.p",
+          "dc.p"
+        ],
+        "neutral": [
+          "Vs.n",
+          "Q3H.s",
+          "Q3L.d",
+          "neutral.p"
+        ],
+        "pol": [
+          "Vs.out",
+          "X1.pol"
+        ],
+        "ret": [
+          "Q1L.s",
+          "Q2L.s",
+          "Q3L.s",
+          "Vlink.n",
+          "ret.p"
+        ],
+        "sw1": [
+          "L1.n",
+          "Q1H.s",
+          "Q1L.d"
+        ],
+        "sw2": [
+          "L2.n",
+          "Q2H.s",
+          "Q2L.d"
+        ],
+        "vlink": [
+          "Vlink.out",
+          "X1.vlink"
+        ]
+      },
+      "layout": {
+        "CS1": {
+          "x": 12,
+          "y": 5
+        },
+        "CS2": {
+          "x": 12,
+          "y": 13
+        },
+        "L1": {
+          "x": 19,
+          "y": 5
+        },
+        "L2": {
+          "x": 19,
+          "y": 13
+        },
+        "Q1H": {
+          "x": 30,
+          "y": 4
+        },
+        "Q1L": {
+          "x": 30,
+          "y": 16
+        },
+        "Q2H": {
+          "x": 46,
+          "y": 4
+        },
+        "Q2L": {
+          "x": 46,
+          "y": 16
+        },
+        "Q3H": {
+          "x": 62,
+          "y": 4
+        },
+        "Q3L": {
+          "x": 62,
+          "y": 16
+        },
+        "Vlink": {
+          "x": 87,
+          "y": 9
+        },
+        "Vs": {
+          "x": 4,
+          "y": 20
+        },
+        "X1": {
+          "x": 23,
+          "y": 47
+        },
+        "ac": {
+          "x": 0,
+          "y": 20
+        },
+        "dc": {
+          "x": 26,
+          "y": 4
+        },
+        "neutral": {
+          "x": 0,
+          "y": 20
+        },
+        "ret": {
+          "x": 26,
+          "y": 16
+        }
+      }
+    },
+    "PfcControl": {
+      "source": {
+        "file": "pfc-stage.litzsim",
+        "definition": "PfcControl"
+      },
+      "parts": {
+        "CS1": {
+          "type": "inputPort",
+          "parameters": {
+            "side": "left"
+          }
+        },
+        "CS2": {
+          "type": "inputPort",
+          "parameters": {
+            "side": "left"
+          }
+        },
+        "Car1": {
+          "type": "carrier",
+          "parameters": {
+            "amplitude_pp": 1.0,
+            "frequency_Hz": 62500.0,
+            "offset": 0.5,
+            "phase_deg": 0.0,
+            "waveform": 1.0
+          }
+        },
+        "Car2": {
+          "type": "carrier",
+          "parameters": {
+            "amplitude_pp": 1.0,
+            "frequency_Hz": 62500.0,
+            "offset": 0.5,
+            "phase_deg": 180.0,
+            "waveform": 1.0
+          }
+        },
+        "Cmp1H": {
+          "type": "outputPort",
+          "parameters": {
+            "side": "right"
+          }
+        },
+        "Cmp1H_inner": {
+          "type": "comparator",
+          "parameters": {},
+          "record": {
+            "output": true
+          }
+        },
+        "Cmp1L": {
+          "type": "outputPort",
+          "parameters": {
+            "side": "right"
+          }
+        },
+        "Cmp1L_inner": {
+          "type": "comparator",
+          "parameters": {},
+          "record": {
+            "output": true
+          }
+        },
+        "Cmp2H": {
+          "type": "outputPort",
+          "parameters": {
+            "side": "right"
+          }
+        },
+        "Cmp2H_inner": {
+          "type": "comparator",
+          "parameters": {},
+          "record": {
+            "output": true
+          }
+        },
+        "Cmp2L": {
+          "type": "outputPort",
+          "parameters": {
+            "side": "right"
+          }
+        },
+        "Cmp2L_inner": {
+          "type": "comparator",
+          "parameters": {},
+          "record": {
+            "output": true
+          }
+        },
+        "Cmp3H": {
+          "type": "outputPort",
+          "parameters": {
+            "side": "right"
+          }
+        },
+        "Cmp3H_inner": {
+          "type": "comparator",
+          "parameters": {},
+          "record": {
+            "output": true
+          }
+        },
+        "Cmp3L": {
+          "type": "outputPort",
+          "parameters": {
+            "side": "right"
+          }
+        },
+        "Cmp3L_inner": {
+          "type": "comparator",
+          "parameters": {},
+          "record": {
+            "output": true
+          }
+        },
+        "Duty1": {
+          "type": "sum",
+          "parameters": {
+            "iconShape": "round",
+            "inputs": "++-"
+          },
+          "record": {
+            "output": true
+          }
+        },
+        "Duty2": {
+          "type": "sum",
+          "parameters": {
+            "iconShape": "round",
+            "inputs": "++-"
+          },
+          "record": {
+            "output": true
+          }
+        },
+        "Error1": {
+          "type": "sum",
+          "parameters": {
+            "iconShape": "round",
+            "inputs": "+-"
+          },
+          "record": {
+            "output": true
+          }
+        },
+        "Error2": {
+          "type": "sum",
+          "parameters": {
+            "iconShape": "round",
+            "inputs": "+-"
+          },
+          "record": {
+            "output": true
+          }
+        },
+        "Feed": {
+          "type": "gain",
+          "parameters": {
+            "gain": 0.0025
+          },
+          "record": {
+            "output": true
+          }
+        },
+        "G": {
+          "type": "pi",
+          "parameters": {
+            "initialIntegral": 0.05,
+            "ki": 0.04,
+            "kp": 0.00055,
+            "max": 0.2,
+            "min": 0.0
+          },
+          "record": {
+            "output": true
+          }
+        },
+        "Iref": {
+          "type": "multiply",
+          "parameters": {},
+          "record": {
+            "output": true
+          }
+        },
+        "PI1": {
+          "type": "pi",
+          "parameters": {
+            "initialIntegral": 0.0,
+            "ki": 12.0,
+            "kp": 0.008,
+            "max": 0.5,
+            "min": -0.5
+          },
+          "record": {
+            "output": true
+          }
+        },
+        "PI2": {
+          "type": "pi",
+          "parameters": {
+            "initialIntegral": 0.0,
+            "ki": 12.0,
+            "kp": 0.008,
+            "max": 0.5,
+            "min": -0.5
+          },
+          "record": {
+            "output": true
+          }
+        },
+        "Verror": {
+          "type": "sum",
+          "parameters": {
+            "iconShape": "round",
+            "inputs": "+-"
+          }
+        },
+        "Vset": {
+          "type": "constant",
+          "parameters": {
+            "value": 400.0
+          }
+        },
+        "Zero": {
+          "type": "constant",
+          "parameters": {
+            "value": 0.0
+          }
+        },
+        "pol": {
+          "type": "inputPort",
+          "parameters": {
+            "side": "left"
+          }
+        },
+        "vlink": {
+          "type": "inputPort",
+          "parameters": {
+            "side": "left"
+          }
+        }
+      },
+      "nets": {
+        "CS1": [
+          "Error1.in2",
+          "CS1.p"
+        ],
+        "CS2": [
+          "Error2.in2",
+          "CS2.p"
+        ],
+        "Cmp1H": [
+          "Cmp1H_inner.out",
+          "Cmp1H.p"
+        ],
+        "Cmp1L": [
+          "Cmp1L_inner.out",
+          "Cmp1L.p"
+        ],
+        "Cmp2H": [
+          "Cmp2H_inner.out",
+          "Cmp2H.p"
+        ],
+        "Cmp2L": [
+          "Cmp2L_inner.out",
+          "Cmp2L.p"
+        ],
+        "Cmp3H": [
+          "Cmp3H_inner.out",
+          "Duty1.in2",
+          "Duty2.in2",
+          "Cmp3H.p"
+        ],
+        "Cmp3L": [
+          "Cmp3L_inner.out",
+          "Cmp3L.p"
+        ],
+        "Duty1": [
+          "Duty1.out",
+          "Cmp1H_inner.plus",
+          "Cmp1L_inner.minus"
+        ],
+        "Duty2": [
+          "Duty2.out",
+          "Cmp2H_inner.plus",
+          "Cmp2L_inner.minus"
+        ],
+        "Error1": [
+          "Error1.out",
+          "PI1.in"
+        ],
+        "Error2": [
+          "Error2.out",
+          "PI2.in"
+        ],
+        "PI1": [
+          "PI1.out",
+          "Duty1.in3"
+        ],
+        "PI2": [
+          "PI2.out",
+          "Duty2.in3"
+        ],
+        "car1": [
+          "Car1.out",
+          "Cmp1H_inner.minus",
+          "Cmp1L_inner.plus"
+        ],
+        "car2": [
+          "Car2.out",
+          "Cmp2H_inner.minus",
+          "Cmp2L_inner.plus"
+        ],
+        "conductance": [
+          "G.out",
+          "Iref.b"
+        ],
+        "feedforward": [
+          "Feed.out",
+          "Duty1.in1",
+          "Duty2.in1"
+        ],
+        "pol": [
+          "Cmp3H_inner.minus",
+          "Cmp3L_inner.plus",
+          "Iref.a",
+          "Feed.in",
+          "pol.p"
+        ],
+        "reference": [
+          "Iref.out",
+          "Error1.in1",
+          "Error2.in1"
+        ],
+        "verror": [
+          "Verror.out",
+          "G.in"
+        ],
+        "vlink": [
+          "Verror.in2",
+          "vlink.p"
+        ],
+        "vset": [
+          "Vset.out",
+          "Verror.in1"
+        ],
+        "zero": [
+          "Zero.out",
+          "Cmp3H_inner.plus",
+          "Cmp3L_inner.minus"
+        ]
+      },
+      "layout": {
+        "CS1": {
+          "x": 31,
+          "y": 61
+        },
+        "CS2": {
+          "x": 47,
+          "y": 61
+        },
+        "Car1": {
+          "x": 25,
+          "y": 41
+        },
+        "Car2": {
+          "x": 41,
+          "y": 41
+        },
+        "Cmp1H": {
+          "x": 29,
+          "y": 29
+        },
+        "Cmp1H_inner": {
+          "x": 25,
+          "y": 29
+        },
+        "Cmp1L": {
+          "x": 39,
+          "y": 34
+        },
+        "Cmp1L_inner": {
+          "x": 35,
+          "y": 34
+        },
+        "Cmp2H": {
+          "x": 45,
+          "y": 29
+        },
+        "Cmp2H_inner": {
+          "x": 41,
+          "y": 29
+        },
+        "Cmp2L": {
+          "x": 55,
+          "y": 34
+        },
+        "Cmp2L_inner": {
+          "x": 51,
+          "y": 34
+        },
+        "Cmp3H": {
+          "x": 61,
+          "y": 29
+        },
+        "Cmp3H_inner": {
+          "x": 57,
+          "y": 29
+        },
+        "Cmp3L": {
+          "x": 71,
+          "y": 34
+        },
+        "Cmp3L_inner": {
+          "x": 67,
+          "y": 34
+        },
+        "Duty1": {
+          "x": 35,
+          "y": 46
+        },
+        "Duty2": {
+          "x": 51,
+          "y": 46
+        },
+        "Error1": {
+          "x": 35,
+          "y": 61
+        },
+        "Error2": {
+          "x": 51,
+          "y": 61
+        },
+        "Feed": {
+          "x": 10,
+          "y": 46
+        },
+        "G": {
+          "x": -2,
+          "y": 66
+        },
+        "Iref": {
+          "x": 10,
+          "y": 66
+        },
+        "PI1": {
+          "x": 35,
+          "y": 53
+        },
+        "PI2": {
+          "x": 51,
+          "y": 53
+        },
+        "Verror": {
+          "x": -12,
+          "y": 66
+        },
+        "Vset": {
+          "x": -21,
+          "y": 58
+        },
+        "Zero": {
+          "x": 54,
+          "y": 35
+        },
+        "pol": {
+          "x": 53,
+          "y": 29
+        },
+        "vlink": {
+          "x": -16,
+          "y": 66
+        }
+      }
+    }
+  },
+  "parts": {
+    "Bat": {
+      "type": "dc",
+      "parameters": {
+        "voltage_V": 400.0
+      }
+    },
+    "Cdc": {
+      "type": "capacitor",
+      "parameters": {
+        "capacitance_F": 0.00204,
+        "initialVoltage_V": 400.0
+      },
+      "record": {
+        "voltage": true
+      }
+    },
+    "GND": {
+      "type": "ground",
+      "parameters": {}
+    },
+    "Vac": {
+      "type": "sine",
+      "parameters": {
+        "amplitude_V": 339.4112549695428,
+        "frequency_Hz": 50.0
+      }
+    },
+    "X1": {
+      "type": "subcircuit",
+      "definition": "PFC",
+      "parameters": {}
+    },
+    "X2": {
+      "type": "subcircuit",
+      "definition": "CLLC",
+      "parameters": {}
+    }
+  },
+  "nets": {
+    "ac": [
+      "Vac.p",
+      "X1.ac"
+    ],
+    "neutral": [
+      "Vac.n",
+      "X1.neutral"
+    ],
+    "dc": [
+      "Cdc.p",
+      "X1.dc",
+      "X2.bus"
+    ],
+    "ret": [
+      "Cdc.n",
+      "GND.ref",
+      "X1.ret",
+      "X2.g"
+    ],
+    "battery": [
+      "Bat.p",
+      "X2.battery"
+    ],
+    "bn": [
+      "Bat.n",
+      "X2.bn"
+    ]
+  },
+  "layout": {
+    "Vac": {
+      "x": -15,
+      "y": -1
+    },
+    "X1": {
+      "x": -6,
+      "y": -1
+    },
+    "Cdc": {
+      "x": 0,
+      "y": -1
+    },
+    "X2": {
+      "x": 6,
+      "y": -1
+    },
+    "Bat": {
+      "x": 15,
+      "y": -1
+    },
+    "GND": {
+      "x": 0,
+      "y": 5
+    }
+  },
+  "simulation": {
+    "timeStep_s": 4e-08,
+    "stopTime_s": 0.02,
+    "outputStep_s": 1e-06,
+    "integrationMethod": "trapezoidal"
+  }
+}
