@@ -6,24 +6,32 @@ use super::{
         pfc::{LABELS, periodic_reference, quality, signed_line},
     },
 };
-use litzsim_core::{circuit::Document, solver::simulate_exact};
+use litzsim_core::{
+    circuit::Document,
+    solver::{simulate_exact, simulate_with_warnings},
+    waves::Waveform,
+};
 use serde_json::json;
 
 // Fixed time resolution of the measurement, independent of the integration step.
 const EXTINCTION_LIMIT_S: f64 = 0.625e-6;
 const EXTINCTION: usize = 5;
 
-fn compare_line(case: Case, prepare_record: impl Fn(&mut Trace)) {
+const RELATIVE_ERROR_LIMIT: f64 = 1e-3;
+
+fn line_errors(
+    case: Case,
+    truth: &Trace,
+    prepare_record: impl Fn(&mut Trace),
+    run_circuit: impl Fn(&Document) -> Waveform,
+) -> [[f64; 6]; 3] {
     let p = case.point();
-    let truth = periodic_reference(case);
-    let floor = relative_floor(case, &truth);
     let mut history = [[0.; 6]; 3];
     for (level, divisor) in [1., 2., 4.].into_iter().enumerate() {
         let mut file = circuit(case, p.step / divisor);
         file["parts"]["V"]["record"] = json!({"current":true});
         let doc = Document::from_bytes(&serde_json::to_vec(&file).unwrap()).unwrap();
-        let (wave, warnings, _, _) = simulate_exact(&doc, false, |_| false).unwrap();
-        assert!(warnings.is_empty(), "{warnings:?}");
+        let wave = run_circuit(&doc);
         let [line, link, inductor] = ["V_A", "C_V", "L_A"]
             .map(|name| wave.channels().iter().position(|c| c.name == name).unwrap());
         let mut run = Trace {
@@ -69,6 +77,17 @@ fn compare_line(case: Case, prepare_record: impl Fn(&mut Trace)) {
             history[level]
         );
     }
+    history
+}
+
+fn compare_line(case: Case, prepare_record: impl Fn(&mut Trace)) {
+    let truth = periodic_reference(case);
+    let floor = relative_floor(case, &truth);
+    let history = line_errors(case, &truth, prepare_record, |doc| {
+        let (wave, warnings, _, _) = simulate_exact(doc, false, |_| false).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        wave
+    });
     for (j, name) in LABELS.into_iter().chain(["extinction"]).enumerate() {
         let errors = history.map(|r| r[j]);
         let (budget, limit) = if j == EXTINCTION {
@@ -95,7 +114,28 @@ fn periodic_pfc_dcm() {
 
 #[test]
 fn periodic_pfc_mixed_ccm_dcm() {
-    compare_line(Case::LineMixed, |_| {});
+    let case = Case::LineMixed;
+    let truth = periodic_reference(case);
+    let errors = line_errors(
+        case,
+        &truth,
+        |_| {},
+        |doc| {
+            let (wave, warnings) = simulate_with_warnings(doc, |_| false).unwrap();
+            assert!(warnings.is_empty(), "{warnings:?}");
+            wave
+        },
+    );
+    for (level, divisor) in [1, 2, 4].into_iter().enumerate() {
+        for (j, name) in LABELS.into_iter().enumerate() {
+            let error = errors[level][j];
+            assert!(
+                error <= RELATIVE_ERROR_LIMIT,
+                "{case:?} h/{divisor} {name} relative error {error} exceeds {RELATIVE_ERROR_LIMIT}"
+            );
+        }
+    }
+    assert!(errors[2][EXTINCTION] <= EXTINCTION_LIMIT_S, "{errors:?}");
 }
 
 #[test]
