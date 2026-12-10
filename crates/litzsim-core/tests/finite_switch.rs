@@ -1,36 +1,13 @@
 use litzsim_core::{
-    circuit::{self, Document},
+    circuit::Document,
     solver::{simulate, simulate_exact},
     waves::Waveform,
 };
-use std::path::Path;
-
-fn check_examples(directory: &Path) -> usize {
-    let mut count = 0;
-    for entry in directory.read_dir().unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_dir() {
-            count += check_examples(&path);
-        } else if path.extension().is_some_and(|ext| ext == "litzsim") {
-            let document = circuit::open(&path).unwrap().document;
-            let wave = simulate(&document, || false)
-                .unwrap_or_else(|error| panic!("{}: {error:?}", path.display()));
-            assert_eq!(
-                wave.rows().next_back().unwrap()[0],
-                document.stop_time_s(),
-                "{}",
-                path.display(),
-            );
-            count += 1;
-        }
-    }
-    count
-}
+mod example_observables;
 
 #[test]
 fn default_kernel_finishes_every_example() {
-    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
-    assert!(check_examples(&examples) >= 28);
+    example_observables::check();
 }
 
 #[test]
