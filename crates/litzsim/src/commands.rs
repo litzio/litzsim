@@ -463,10 +463,10 @@ fn wave_file(path: PathBuf, options: &[OsString]) -> Result<Value, Value> {
 
 fn run(path: &Path, out: &Path) -> Result<Value, Value> {
     let opened = circuit::open(path).map_err(core_error)?;
-    let flat = opened.document.flatten().map_err(core_error)?;
     let start_cycles = litzsim_core::solver::thread_cycles();
     let (wave, warnings, integration_step) =
-        litzsim_core::solver::simulate_with_details(&flat, |_| false).map_err(core_error)?;
+        litzsim_core::solver::simulate_with_details(&opened.document, |_| false)
+            .map_err(core_error)?;
     let solver_thread_cycles =
         start_cycles.and_then(|start| litzsim_core::solver::thread_cycles()?.checked_sub(start));
     waves::write(out, &wave)

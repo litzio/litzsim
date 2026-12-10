@@ -17,7 +17,7 @@ fn rejected(source: &Value) -> Error {
 }
 
 fn run(document: &Document) -> Waveform {
-    solver::simulate(&document.flatten().unwrap(), || false).unwrap()
+    solver::simulate(document, || false).unwrap()
 }
 
 fn ops(batch: Value) -> Vec<Operation> {
