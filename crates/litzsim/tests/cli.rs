@@ -3862,6 +3862,11 @@ fn admission_keeps_the_ten_newest_unpinned_runs_of_each_circuit() {
         let status = terminal(&folder, path, "completed");
         assert_eq!(status["circuit"], file);
         assert!(status["startedAt"].as_f64().unwrap() > 1.7e12);
+        let bytes: u64 = fs::read_dir(path)
+            .unwrap()
+            .map(|entry| entry.unwrap().metadata().unwrap().len())
+            .sum();
+        assert_eq!(status["sizeBytes"], bytes);
         started
     };
     let ids =
@@ -3893,6 +3898,11 @@ fn admission_keeps_the_ten_newest_unpinned_runs_of_each_circuit() {
     expected.reverse();
     expected.extend([pinned["runId"].clone(), json!(stale), json!(legacy)]);
     assert_eq!(ids(listed), expected);
+    let latest_dir = unpinned.last().unwrap()["runDirectory"].as_str().unwrap();
+    assert_eq!(
+        listed[0]["sizeBytes"],
+        folder.run(&["status", latest_dir], true)["sizeBytes"]
+    );
     assert_eq!(listed[10]["pinned"], true);
     assert_eq!(listed[11]["circuit"], "a.litzsim");
     assert_eq!(listed[12]["circuit"], Value::Null);
@@ -3916,6 +3926,12 @@ fn admission_keeps_the_ten_newest_unpinned_runs_of_each_circuit() {
         let next = start("a.litzsim");
         assert_eq!(next["pruned"], json!([stale]));
         assert!(PathBuf::from(&oldest).join("status.json").is_file());
+        assert!(
+            folder.run(&["status", &oldest], true)["sizeBytes"]
+                .as_u64()
+                .unwrap()
+                > 0
+        );
         let refused = folder.run(&["delete", &oldest], false);
         assert_eq!(refused["error"]["code"], "runInUse");
         assert!(PathBuf::from(&oldest).join("result.litzwave").is_file());
