@@ -1,6 +1,6 @@
 //! Finite-resistance transient switching with binary64 MNA.
 use super::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 const SWITCH_ON_OHMS: f64 = 10e-6;
 const SWITCH_OFF_OHMS: f64 = 10e6;
@@ -211,10 +211,12 @@ struct Rows {
     gauges: Vec<usize>,
     step: f64,
     key: Vec<u64>,
-    factors: BTreeMap<Vec<u64>, factor::Factors>,
-    /// The last factorization of a width that is not cached, for the second
-    /// stage of a step cut short by an event.
-    recent: Option<(Vec<u64>, factor::Factors)>,
+    factors: Vec<(Vec<u64>, factor::Factors)>,
+    recent_factor: usize,
+    trial_factor: factor::Factors,
+    /// The key of `trial_factor`, kept for the second stage of a step cut
+    /// short by an event, which shares the uncached width.
+    trial_key: Option<Vec<u64>>,
     stamp_matrix: bool,
     source_values: Vec<f64>,
     sources: Vec<usize>,
@@ -258,8 +260,10 @@ impl Rows {
             gauges: Vec::new(),
             step,
             key: Vec::new(),
-            factors: BTreeMap::new(),
-            recent: None,
+            factors: Vec::new(),
+            recent_factor: 0,
+            trial_factor: factor::Factors::default(),
+            trial_key: None,
             stamp_matrix: true,
             source_values: Vec::new(),
             sources,
@@ -411,14 +415,19 @@ impl Rows {
         if pinned {
             self.key.extend(self.pinned.iter().map(|&p| u64::from(p)));
         }
-        let cached = if cacheable {
-            self.factors.contains_key(&self.key)
+        let cached = if !cacheable {
+            None
+        } else if self
+            .factors
+            .get(self.recent_factor)
+            .is_some_and(|(key, _)| *key == self.key)
+        {
+            Some(self.recent_factor)
         } else {
-            self.recent
-                .as_ref()
-                .is_some_and(|(key, _)| *key == self.key)
+            self.factors.iter().position(|(key, _)| *key == self.key)
         };
-        self.stamp_matrix = !cached;
+        let reuse_trial = !cacheable && self.trial_key.as_ref() == Some(&self.key);
+        self.stamp_matrix = cached.is_none() && !reuse_trial;
         self.b.fill(0.);
         if self.stamp_matrix {
             for row in &mut self.a {
@@ -496,8 +505,12 @@ impl Rows {
                 self.b[i] = self.pin_values[i];
             }
         }
-        self.x.copy_from_slice(&self.b);
-        if self.stamp_matrix {
+        let factors = if let Some(index) = cached {
+            self.recent_factor = index;
+            &self.factors[index].1
+        } else if reuse_trial {
+            &self.trial_factor
+        } else {
             for &i in &self.gauges {
                 self.a[i].fill(0.);
                 self.a[i][i] = 1.;
@@ -508,27 +521,24 @@ impl Rows {
                     self.a[i][i] = 1.;
                 }
             }
-            let factors = factor::Factors::build(&mut self.a)
+            self.trial_key = None;
+            self.trial_factor
+                .build(&mut self.a)
                 .map_err(|column| diagnose_constraint(devices, column, sample))?;
-            factors.apply(&mut self.x);
             if cacheable {
                 if self.factors.len() == FACTOR_CACHE_SIZE {
                     self.factors.clear();
                 }
-                self.factors.insert(self.key.clone(), factors);
+                self.recent_factor = self.factors.len();
+                self.factors
+                    .push((self.key.clone(), std::mem::take(&mut self.trial_factor)));
+                &self.factors[self.recent_factor].1
             } else {
-                self.recent = Some((self.key.clone(), factors));
+                self.trial_key = Some(self.key.clone());
+                &self.trial_factor
             }
-        } else if cacheable {
-            self.factors[&self.key].apply(&mut self.x);
-        } else {
-            self.recent
-                .as_ref()
-                .expect("recent factors")
-                .1
-                .apply(&mut self.x);
-        }
-        if self.x.iter().any(|x| !x.is_finite()) {
+        };
+        if !factors.apply(&self.b, &mut self.x) {
             return Err(Error::new(
                 "simulationFailed",
                 format!("Non-finite solve at {} s", sample.time),
