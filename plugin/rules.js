@@ -663,6 +663,7 @@ export function viewSettings(stored) {
 export function viewStore(storage, key = VIEW_KEY, settings = viewSettings) {
   let tail = Promise.resolve();
   return {
+    afterWrites() { return tail; },
     async load() {
       try {
         const stored = await storage.get(key);
@@ -1276,19 +1277,31 @@ export function waveTimeView(previous, full, sourceKey) {
  * The remembered view of one waveform screen, with the editor's rule for late replies:
  * `restore` answers null once the user touched the screen or a change was saved.
  */
-export function waveViewSession(storage, file) {
+export function waveViewSession(storage, file, ready) {
   const key = file ? circuitStorageKey(WAVE_VIEW_KEY, file) : WAVE_VIEW_KEY;
   const scoped = file ? {
     async get(key) {
       const stored = await storage.get(key);
       return sameFile(stored?.file, file) ? stored.view : null;
     },
-    set: (key, view) => storage.set(key, { file, view }),
+    async set(key, view) {
+      if (ready && !(await ready)) throw new Error("The waveform view could not be moved.");
+      await storage.set(key, { file, view });
+    },
   } : storage;
   const store = viewStore(scoped, key, waveViewSettings);
   let touched = false;
   return {
     touch() { touched = true; },
+    relocate(to, move) {
+      // Drain the old session and join the Host's move before saving to the new key.
+      const transferred = store.afterWrites().then(async () => {
+        if (ready && !(await ready)) return false;
+        await move(file, to);
+        return true;
+      }).catch(() => false);
+      return waveViewSession(storage, to, transferred);
+    },
     async restore() {
       let stored = await store.load();
       if (file && !stored) {
@@ -1304,23 +1317,26 @@ export function waveViewSession(storage, file) {
   };
 }
 
-/** Carry a saved view along even when the waveform screen is closed. */
+/** Run in the Host queue. Only the source supplies the view, and a successful move consumes it. */
 export async function moveWaveView(storage, from, to) {
   if (sameFile(from, to)) return;
   const previous = circuitStorageKey(WAVE_VIEW_KEY, from);
   const next = circuitStorageKey(WAVE_VIEW_KEY, to);
-  try {
-    const saved = await waveViewSession(storage, from).restore();
-    if (!saved) return;
-    // An open waveform window can already have saved its current view under the new key.
-    const destination = await storage.get(next);
-    if (!sameFile(destination?.file, to)) {
-      const sourceKey = saved.sourceKey === waveViewSourceKey({ file: from })
-        ? waveViewSourceKey({ file: to }) : saved.sourceKey;
-      if (!(await waveViewSession(storage, to).save({ ...saved, sourceKey }))) return;
-    }
-    if (next !== previous && sameFile((await storage.get(previous))?.file, from)) {
-      await storage.delete(previous);
-    }
-  } catch { /* Keep the previous view if the storage refuses the move. */ }
+  const source = await storage.get(previous);
+  const scoped = sameFile(source?.file, from) && source.view != null;
+  const legacy = await storage.get(WAVE_VIEW_KEY);
+  const oldSource = waveViewSourceKey({ file: from });
+  const hasLegacy = legacy?.sourceKey === oldSource;
+  const saved = scoped ? source.view : hasLegacy ? legacy : null;
+  if (!saved) return;
+  const newSource = waveViewSourceKey({ file: to });
+  const view = waveViewSettings({ ...saved, sourceKey: saved.sourceKey === oldSource ? newSource : saved.sourceKey });
+  await storage.set(next, { file: to, view });
+  if (hasLegacy) {
+    // Keep the fileless view, but consume its association with the old circuit.
+    await storage.set(WAVE_VIEW_KEY, { ...legacy, sourceKey: newSource });
+  }
+  if (scoped && previous !== next) {
+    await storage.delete(previous);
+  }
 }

@@ -976,16 +976,18 @@ test("renaming a circuit moves saved graphs with the waveform screen closed", as
   assert.equal(restored.sourceKey, waveViewSourceKey({ file: to }));
   assert.deepEqual(restored.view, [1, 2]);
   assert.equal(await waveViewSession(storage, from).restore(), null);
-  // A live tab can already have saved a newer view at the destination.
+  // A deleted circuit formerly used the destination name and left a different view.
   await waveViewSession(storage, from).save(save);
-  await waveViewSession(storage, to).save({ graphs: [] });
+  await waveViewSession(storage, to).save({ graphs: [{ signals: [{ name: "V_B", label: "old B" }] }] });
+  await waveViewSession(storage).save({ ...save, graphs: [] });
   await moveWaveView(storage, from, to);
-  assert.deepEqual((await waveViewSession(storage, to).restore()).graphs, []);
+  await moveWaveView(storage, from, to);
+  assert.equal((await waveViewSession(storage, to).restore()).graphs[0].signals[0].label, "output");
   assert.equal(await waveViewSession(storage, from).restore(), null);
 
   await waveViewSession(storage, from).save(save);
   const full = { ...storage, set: async () => { throw new Error("storage limit"); } };
-  await moveWaveView(full, from, "C:/work/another.litzsim");
+  await assert.rejects(moveWaveView(full, from, "C:/work/another.litzsim"), /storage limit/);
   assert.equal((await waveViewSession(storage, from).restore()).graphs[0].signals[0].label, "output");
 });
 

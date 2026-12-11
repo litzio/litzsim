@@ -781,8 +781,10 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
     if (live.sourceKey === waveViewSourceKey({ file: viewFile.current })) {
       live.sourceKey = waveViewSourceKey({ file: circuitFile });
     }
+    viewState.current = viewFile.current && circuitFile
+      ? viewState.current.relocate(circuitFile, (from, to) => adapter.call("moveWaveView", { from, to }))
+      : waveViewSession(adapter.storage, circuitFile);
     viewFile.current = circuitFile;
-    viewState.current = waveViewSession(adapter.storage, circuitFile);
     saveView();
   }, [adapter.storage, circuitFile]);
 

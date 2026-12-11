@@ -5,7 +5,7 @@ import { PartTile } from "./part-tile.jsx";
 import {
   DEFAULT_VIEW, EMPTY_SELECTION, LEFT_VIEWS, PANEL_SHORTCUTS, ambiguousText, checkConnection, circuitSignal, clampPanelWidth, clipboardShortcut, connectOp, deleteSelection, diskChange, editorNotices, errorNotice, fieldCommits,
   NAME_VIEW_SHORTCUT, RECORDING_VIEW_SHORTCUT, recordedParts,
-  circuitFolder, failureText, fileName, fileOpenRequest, integrationStepText, isDiskDirty, libraryGroups, moveWaveView, movedRunsNotice, nearestPair, ownsEditingKeys,
+  circuitFolder, failureText, fileName, fileOpenRequest, integrationStepText, isDiskDirty, libraryGroups, movedRunsNotice, nearestPair, ownsEditingKeys,
   panelShortcut, pasteClipboard, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runInProgressText, runSignal, sameFile, selectInBox, selectedSegmentIndex,
   pruneVariableDrafts, revealAxis, sameVariableValue, selectionBox, startNotice, toggleAllGroups, toggleGroup, toggleLeftView, undoRenamed, updateVariableDraft, viewSession, wireHint, wireSelectionAt, wireSource, wireTarget,
 } from "./rules.js";
@@ -1349,7 +1349,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       updateStorage({ ...current, file: to });
       setDiskProblem("");
       if (sameFile(from, to)) return;
-      await moveWaveView(adapter.storage, from, to);
+      await adapter.call("moveWaveView", { from, to }).catch(() => {});
       let listed;
       try {
         listed = await adapter.call("runs", { directory: circuitFolder(from) });
@@ -2042,7 +2042,8 @@ export function Editor({ ui, adapter, fileOpen }) {
         title={runReason?.detail} aria-describedby={runReason ? "litzsim-run-reason" : undefined} onClick={activateRun} />
       <RunStatus ui={ui} run={run} display={display} />
       <ui.Button title="파형 화면을 옆에 엽니다. 실행이 끝나면 그 화면이 새 결과로 바뀝니다. 탭 메뉴에서 새 창으로 옮길 수 있습니다."
-        data-open-waveform="" onClick={() => showWaveform(file)}>{run?.state === "completed" ? "파형 보기" : "파형"}</ui.Button>
+        data-open-waveform="" onClick={() => perform(() => showWaveform(latest.current.storage.file))}>
+        {run?.state === "completed" ? "파형 보기" : "파형"}</ui.Button>
     </div>}>
     <ui.Notifications items={[...editorNotices(error, run, start), ...[transferNotice, movedNotice].filter(Boolean)]} />
     {diskProblem && <ui.InPlaceStatus tone="error">{diskProblem}</ui.InPlaceStatus>}
