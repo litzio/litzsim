@@ -1,7 +1,7 @@
 {
   "id": "local.litzsim",
   "name": "LitzSim",
-  "description": "회로 편집·시뮬레이션과 회로별 파형 보기, .litzsim·.litzwave 파일 열기. SDK 0.46.0 이상을 포함한 Litzio가 필요합니다.",
+  "description": "회로 편집·시뮬레이션과 회로별 파형 보기, .litzsim·.litzwave 파일 열기. SDK 0.47.0 이상을 포함한 Litzio가 필요합니다.",
   "icon": "ChartColumn",
   "entry": "host.mjs",
   "screen": "screen.jsx",

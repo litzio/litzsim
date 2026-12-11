@@ -767,10 +767,11 @@ test("close-save writes the whole circuit and keeps the tab when another edit is
 
 test("file association routes circuit and waveform files to their own screens", async () => {
   const manifest = JSON.parse(readFileSync(`${root}plugin/litzio-plugin.json`, "utf8"));
-  assert.match(manifest.description, /SDK 0\.46\.0 이상/);
+  assert.match(manifest.description, /SDK 0\.47\.0 이상/);
   assert.deepEqual(manifest.screens.map(screen => screen.id), [WAVEFORM_SCREEN]);
   // Every screen entry and what it imports is packaged.
   const packaged = readFileSync(`${root}xtask/src/main.rs`, "utf8");
+  assert.match(packaged, /--min-sdk 0\.47\.0\b/);
   for (const entry of [manifest.screen, ...manifest.screens.map(screen => screen.entry)]) {
     assert.ok(existsSync(`${root}plugin/${entry}`), entry);
     const pending = [entry];
@@ -1040,6 +1041,51 @@ test("the file picker routes the chosen Host path to a file-bound circuit screen
   open();
   await task;
   assert.equal(errors.length, 1);
+});
+
+test("an accepted run opens only a missing waveform tab for its circuit", async () => {
+  const editor = readFileSync(new URL("./editor.jsx", import.meta.url), "utf8");
+  const screen = readFileSync(new URL("./screen.jsx", import.meta.url), "utf8");
+  const startRun = /^  function startRun\(\) \{[\s\S]+?^  \}/m.exec(editor)?.[0];
+  const showWaveform = /^  function showWaveform\(.*\) \{[\s\S]+?^  \}/m.exec(editor)?.[0];
+  const route = /^    async openScreen\(.*\) \{[\s\S]+?^    \}/m.exec(screen)?.[0];
+  assert.ok(startRun && showWaveform && route);
+
+  const file = "C:\\Work\\Buck.litzsim";
+  const events = [];
+  const errors = [];
+  const openScreen = new Function("openScreen", "WAVEFORM_SCREEN", `return ({${route}}).openScreen;`)(
+    (id, options) => { events.push({ id, options }); return true; }, "waveform");
+  let task;
+  let rejectStart = false;
+  const handlers = new Function("adapter", "withCommittedInputs", "refreshDisk", "latest", "lockedUntil",
+    "RUN_REVEAL_MS", "setStart", "startNotice", "updateRun", "observeRun", "setError", "runInProgressText", "failureText",
+    `${startRun}\n${showWaveform}\nreturn { startRun, showWaveform };`)(
+    { openScreen, async call(op, input) {
+      assert.equal(op, "start");
+      assert.equal(input.file, file);
+      if (rejectStart) throw Object.assign(new Error("Already running"), { code: "runInProgress" });
+      return { runId: "run-1" };
+    } },
+    action => { task = action(); }, async () => true,
+    { current: { sheet: { layout: {} }, storage: { file } } }, { current: 0 }, 300,
+    () => {}, () => {}, () => events.push("run accepted"), (_previous, status) => status,
+    message => errors.push(message), () => "Already running", failure => failure.message);
+
+  handlers.startRun();
+  await task;
+  assert.deepEqual(events, ["run accepted", { id: "waveform", options: { beside: true, file, ifAbsent: true } }]);
+  assert.deepEqual(errors, []);
+
+  rejectStart = true;
+  handlers.startRun();
+  await task;
+  assert.equal(events.length, 2);
+  assert.deepEqual(errors, ["Already running"]);
+
+  handlers.showWaveform(file);
+  await Promise.resolve();
+  assert.deepEqual(events.at(-1), { id: "waveform", options: { beside: true, file, ifAbsent: undefined } });
 });
 
 test("renaming a circuit moves saved graphs with the waveform screen closed", async () => {

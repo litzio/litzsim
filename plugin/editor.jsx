@@ -1345,6 +1345,7 @@ export function Editor({ ui, adapter, fileOpen }) {
         lockedUntil.current = at + RUN_REVEAL_MS;
         setStart(startNotice(started.runId, layout.labelWarnings));
         updateRun(observeRun(null, { ...started, attempt }, at, requestedAt), file);
+        showWaveform(file, { ifAbsent: true });
       } catch (error) {
         lockedUntil.current = Date.now() + RUN_REVEAL_MS;
         if (error?.code === "runInProgress") return setError(runInProgressText(error, file));
@@ -1519,10 +1520,9 @@ export function Editor({ ui, adapter, fileOpen }) {
     }, { clearError: false });
   }
 
-  /** Show the waveform screen beside this one; if it is already open, Litzio activates it where it is. */
-  function showWaveform(file) {
-    Promise.resolve().then(() => adapter.openScreen(file)).then(opened => {
-      if (opened === false) setError("파형 화면을 열 수 없습니다. Litzio가 SDK 0.46.0 이상을 포함하는지 확인하세요.");
+  function showWaveform(file, options) {
+    Promise.resolve().then(() => adapter.openScreen(file, options)).then(opened => {
+      if (opened === false) setError("파형 화면을 열 수 없습니다. Litzio가 SDK 0.47.0 이상을 포함하는지 확인하세요.");
     }, failure => setError(failureText(failure)));
   }
 
