@@ -10,7 +10,7 @@ use crate::circuit::{
     SIGNAL_CURRENT_KIND, SIGNAL_VOLTAGE_KIND, TRANSFORMER_KIND, TRANSFORMER_PINS, TURNS_RATIO,
     part_definition,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 pub(super) struct Assembly<'a> {
     pub devices: Vec<Device<'a>>,
@@ -52,12 +52,7 @@ pub(super) fn assemble<'a>(
             .net_of(&format!("{id}.{pin}"))
             .expect("connected terminal")
     };
-    let grounds: BTreeSet<_> = circuit
-        .parts
-        .iter()
-        .filter(|(_, part)| part.kind == "ground")
-        .map(|(id, _)| pin_net(id.as_str(), "ref"))
-        .collect();
+    let electrical = connections.electrical_nodes(circuit);
     let mut modeled_parts = circuit
         .parts
         .iter()
@@ -69,7 +64,7 @@ pub(super) fn assemble<'a>(
             signal_probes.contains_key(id.as_str())
                 || definition.is_control() && definition.measurement.is_none()
         });
-    if grounds.is_empty() && !signal_only {
+    if !electrical.has_ground() && !signal_only {
         return Err(Error::invalid("ground", "Missing reference ground"));
     }
 
@@ -78,7 +73,14 @@ pub(super) fn assemble<'a>(
         .nets
         .iter()
         .filter(|(_, net)| !net.terminals.is_empty() && !net.signal)
-        .map(|(&net, _)| (net, (!grounds.contains(net)).then(|| take_index(&mut size))))
+        .map(|(&net, _)| {
+            (
+                net,
+                electrical
+                    .of_resolved_net(net)
+                    .map(|_| take_index(&mut size)),
+            )
+        })
         .collect();
     let node_count = size;
     let pin_node = |id, pin| nodes[pin_net(id, pin)];

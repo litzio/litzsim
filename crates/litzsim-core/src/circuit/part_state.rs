@@ -157,13 +157,18 @@ pub(super) fn apply(
 }
 
 /// Find the bypass path between a protected device's terminals. Existing
-/// connections, including labels, are already collapsed in this graph.
+/// connections share the node identities used by solver assembly.
 fn check_shorts(circuit: &Circuit, shorts: &[(&str, &str, String)]) -> Result<(), Error> {
     let connections = circuit.connections();
+    let electrical = connections.electrical_nodes(circuit);
+    let node_of_net = |net| electrical.of_resolved_net(net);
     let mut edges = BTreeMap::<_, Vec<_>>::new();
     for (a, b, id) in shorts {
-        let a = connections.resolved_id(a).expect("drawn bypass net");
-        let b = connections.resolved_id(b).expect("drawn bypass net");
+        let [a, b] =
+            [a, b].map(|net| node_of_net(connections.resolved_id(net).expect("drawn bypass net")));
+        if a == b {
+            continue;
+        }
         edges.entry(a).or_default().push((b, id.as_str()));
         edges.entry(b).or_default().push((a, id.as_str()));
     }
@@ -180,11 +185,12 @@ fn check_shorts(circuit: &Circuit, shorts: &[(&str, &str, String)]) -> Result<()
             }
             _ => continue,
         };
-        let [Some(p), Some(n)] = ["p", "n"].map(|pin| connections.net_of(&format!("{id}.{pin}")))
+        let [Some(p), Some(n)] =
+            ["p", "n"].map(|pin| connections.net_of(&format!("{id}.{pin}")).map(node_of_net))
         else {
             continue;
         };
-        if p == n || !edges.contains_key(p) || !edges.contains_key(n) {
+        if p == n || !edges.contains_key(&p) || !edges.contains_key(&n) {
             continue;
         }
         let mut previous = BTreeMap::from([(p, (p, ""))]);
@@ -194,7 +200,7 @@ fn check_shorts(circuit: &Circuit, shorts: &[(&str, &str, String)]) -> Result<()
                 let mut path = Vec::new();
                 let mut end = node;
                 while end != p {
-                    let (from, bypass) = previous[end];
+                    let (from, bypass) = previous[&end];
                     path.push(bypass);
                     end = from;
                 }
@@ -206,7 +212,7 @@ fn check_shorts(circuit: &Circuit, shorts: &[(&str, &str, String)]) -> Result<()
                 error.reason = Some("bypassShortCircuit".into());
                 return Err(error);
             }
-            for &(next, bypass) in &edges[node] {
+            for &(next, bypass) in &edges[&node] {
                 if let Entry::Vacant(entry) = previous.entry(next) {
                     entry.insert((node, bypass));
                     pending.push_back(next);

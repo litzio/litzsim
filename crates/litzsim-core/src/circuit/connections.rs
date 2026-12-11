@@ -1,7 +1,7 @@
 use super::{Circuit, Document, Error, PinKind};
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -45,6 +45,21 @@ pub(crate) struct Connections<'a> {
     pub(crate) label_counts: BTreeMap<&'a str, usize>,
 }
 
+/// Node identities in an expanded circuit. All resolved nets carrying a
+/// ground terminal represent the same reference node, even across sheets.
+pub(crate) struct ElectricalNodes<'a>(BTreeSet<&'a str>);
+
+impl<'a> ElectricalNodes<'a> {
+    pub(crate) fn has_ground(&self) -> bool {
+        !self.0.is_empty()
+    }
+
+    /// The reference node is None; other nodes keep their resolved net ID.
+    pub(crate) fn of_resolved_net(&self, net: &'a str) -> Option<&'a str> {
+        (!self.0.contains(net)).then_some(net)
+    }
+}
+
 impl<'a> Connections<'a> {
     pub(crate) fn net_of(&self, terminal: &str) -> Option<&'a str> {
         self.pin_nets.get(terminal).copied()
@@ -56,6 +71,17 @@ impl<'a> Connections<'a> {
 
     pub(super) fn resolved_id(&self, drawn: &str) -> Option<&'a str> {
         self.drawn_to_resolved.get(drawn).copied()
+    }
+
+    pub(crate) fn electrical_nodes(&self, circuit: &Circuit) -> ElectricalNodes<'a> {
+        ElectricalNodes(
+            circuit
+                .parts
+                .iter()
+                .filter(|(_, part)| part.kind == "ground")
+                .filter_map(|(id, _)| self.net_of(&format!("{id}.ref")))
+                .collect(),
+        )
     }
 
     pub(crate) fn signal_nets(&self) -> impl Iterator<Item = &'a str> + '_ {

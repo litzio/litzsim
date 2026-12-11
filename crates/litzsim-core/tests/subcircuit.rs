@@ -21,6 +21,57 @@ fn run(document: &Document) -> Waveform {
 }
 
 #[test]
+fn bypass_short_checks_share_the_common_ground_across_sheets() {
+    let mut source = json!({
+        "version":18,
+        "simulation":{"timeStep_s":1e-5,"stopTime_s":1e-4},
+        "parts":{
+            "D":{"type":"capacitor","parameters":{"capacitance_F":1e-6,"initialVoltage_V":2}},
+            "L":{"type":"inductor","parameters":{"inductance_H":1e-3,"initialCurrent_A":0}},
+            "R":{"type":"resistor","parameters":{"resistance_ohm":10}},
+            "G":{"type":"ground","parameters":{}},
+            "G2":{"type":"ground","parameters":{}}
+        },
+        "nets":{"a":["D.p","L.p","R.p"],"g":["D.n","R.n","G.ref"],"g2":["L.n","G2.ref"]},
+        "layout":{}
+    });
+    for (part, kind) in [
+        (source["parts"]["D"].clone(), "capacitor"),
+        (
+            json!({"type":"dc","parameters":{"voltage_V":5}}),
+            "ideal voltage source",
+        ),
+    ] {
+        source["parts"]["D"] = part;
+        for folded in [false, true] {
+            let mut input = source.clone();
+            if folded {
+                input["subcircuits"] = json!({"Return":{
+                    "parts":{"ref":{"type":"port","parameters":{"side":"left"}},
+                             "ground":{"type":"ground","parameters":{}}},
+                    "nets":{"low":["ref.p","ground.ref"]},
+                    "layout":{}
+                }});
+                input["parts"]["G2"] =
+                    json!({"type":"subcircuit","definition":"Return","parameters":{}});
+            }
+            let active = document(&input);
+            run(&active);
+            let bypassed = edit(
+                &active,
+                None,
+                json!([{"op":"setState","id":"L","state":"bypassed"}]),
+            )
+            .unwrap();
+            let error = solver::simulate(&bypassed, || false).unwrap_err();
+            assert_eq!(error.reason.as_deref(), Some("bypassShortCircuit"));
+            assert_eq!(error.target_id.as_deref(), Some("L"));
+            assert_eq!(error.message, format!("Bypassed parts L short {kind} D"));
+        }
+    }
+}
+
+#[test]
 fn bypass_rejects_new_shorts_across_capacitors_and_ideal_voltage_sources() {
     let mut source = json!({
         "version":18,

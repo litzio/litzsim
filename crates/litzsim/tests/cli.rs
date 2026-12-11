@@ -1480,6 +1480,13 @@ fn ground_referenced_probe_requires_the_islands_reference() {
         .remove("state");
 
     circuit["parts"]["Rg"]["state"] = json!("disabled");
+    circuit["parts"]["G2"] = json!({"type":"ground","parameters":{}});
+    circuit["parts"]["G3"] = json!({"type":"ground","parameters":{}});
+    circuit["nets"]["g3"] = json!(["G3.ref"]);
+    circuit["nets"]["b"].as_array_mut().unwrap().push(json!("G2.ref"));
+    save(&circuit);
+    folder.run(&["run", file, "second-ground.litzwave"], true);
+    circuit["parts"]["G2"]["state"] = json!("disabled");
     let reject = |circuit: &Value| {
         save(circuit);
         let run = folder.run(&["run", file, "invalid.litzwave"], false);
@@ -1502,6 +1509,8 @@ fn ground_referenced_probe_requires_the_islands_reference() {
     assert!(!Path::new(run).join("result.litzwave").exists());
 
     circuit["parts"].as_object_mut().unwrap().remove("Rg");
+    circuit["parts"].as_object_mut().unwrap().remove("G2");
+    circuit["nets"]["b"].as_array_mut().unwrap().pop();
     circuit["nets"]["b"].as_array_mut().unwrap().pop();
     circuit["nets"]["g"].as_array_mut().unwrap().pop();
     let first = circuit["nets"]["a"].take();
