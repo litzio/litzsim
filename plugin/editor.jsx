@@ -1234,7 +1234,6 @@ export function Editor({ ui, adapter, fileOpen }) {
   function createCircuit(example = null) {
     perform(async () => {
       const title = example ? "예제 회로 만들기" : "새 회로";
-      if (!(await discardChanges(example ? "예제 회로를 만들까요?" : "새 회로를 만들까요?"))) return;
       const retry = retryCreation.current?.example === example ? retryCreation.current : null;
       const path = await adapter.pickNewCircuit({
         title,
@@ -1243,9 +1242,8 @@ export function Editor({ ui, adapter, fileOpen }) {
       });
       if (!path) return;
       retryCreation.current = null;
-      let opened;
       try {
-        opened = await adapter.call(example ? "createExample" : "create", { file: path, example });
+        await adapter.call(example ? "createExample" : "create", { file: path, example });
       } catch (failure) {
         if (failure.code === "fileExists") {
           const name = path.split(/[\\/]/).at(-1);
@@ -1253,16 +1251,19 @@ export function Editor({ ui, adapter, fileOpen }) {
         }
         throw failure;
       }
-      await showCircuit(path, opened);
+      openCircuitTab(path);
     }, { switchCircuit: true });
   }
 
   function openCircuit() {
     perform(async () => {
-      if (!(await discardChanges("다른 회로를 열까요?"))) return;
       const path = await adapter.pickCircuit();
-      if (path) await showCircuit(path, await adapter.call("inspect", { file: path }));
+      if (path) openCircuitTab(path);
     }, { switchCircuit: true });
+  }
+
+  function openCircuitTab(path) {
+    if (!adapter.openCircuit(path)) setError("회로 탭을 열 수 없습니다. 탐색기에서 회로를 열어 주세요.");
   }
 
   // A field blur can queue an edit before the click. Keep the command clickable
@@ -1441,8 +1442,13 @@ export function Editor({ ui, adapter, fileOpen }) {
     let unsubscribe;
     try {
       unsubscribe = adapter.channel.subscribe(message => {
-        if (readSignal(message)?.type !== "hello") return;
+        const signal = readSignal(message);
         const { sheet: current, storage: { file: openFile } } = latest.current;
+        if (signal?.type === "circuitQuery") {
+          if (sameFile(signal.file, openFile)) postSignal(adapter.channel, circuitSignal(openFile, current?.revision));
+          return;
+        }
+        if (signal?.type !== "hello") return;
         postSignal(adapter.channel, circuitSignal(openFile, current?.revision));
         results.current.replay(runSignal(runFile.current, latestRun.current));
       });
@@ -1487,6 +1493,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       updateStorage({ ...current, file: to });
       setDiskProblem("");
       if (sameFile(from, to)) return;
+      await adapter.call("moveWaveView", { from, to }).catch(() => {});
       let listed;
       try {
         listed = await adapter.call("runs", { directory: circuitFolder(from) });
@@ -1498,9 +1505,9 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   /** Show the waveform screen beside this one; if it is already open, Litzio activates it where it is. */
-  function showWaveform() {
-    Promise.resolve().then(() => adapter.openScreen()).then(opened => {
-      if (opened === false) setError("파형 화면을 열 수 없습니다. Litzio가 SDK 0.39.0 이상을 포함하는지 확인하세요.");
+  function showWaveform(file) {
+    Promise.resolve().then(() => adapter.openScreen(file)).then(opened => {
+      if (opened === false) setError("파형 화면을 열 수 없습니다. Litzio가 SDK 0.44.0 이상을 포함하는지 확인하세요.");
     }, failure => setError(failureText(failure)));
   }
 
@@ -2193,7 +2200,8 @@ export function Editor({ ui, adapter, fileOpen }) {
         title={runReason?.detail} aria-describedby={runReason ? "litzsim-run-reason" : undefined} onClick={activateRun} />
       <RunStatus ui={ui} run={run} display={display} />
       <ui.Button title="파형 화면을 옆에 엽니다. 실행이 끝나면 그 화면이 새 결과로 바뀝니다. 탭 메뉴에서 새 창으로 옮길 수 있습니다."
-        data-open-waveform="" onClick={showWaveform}>{run?.state === "completed" ? "파형 보기" : "파형"}</ui.Button>
+        data-open-waveform="" onClick={() => perform(() => showWaveform(latest.current.storage.file))}>
+        {run?.state === "completed" ? "파형 보기" : "파형"}</ui.Button>
     </div>}>
     <ui.Notifications items={[...editorNotices(error, run, start), ...[transferNotice, movedNotice].filter(Boolean)]} />
     {diskProblem && <ui.InPlaceStatus tone="error">{diskProblem}</ui.InPlaceStatus>}
