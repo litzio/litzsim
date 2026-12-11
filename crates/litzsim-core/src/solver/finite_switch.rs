@@ -1035,6 +1035,8 @@ fn crossing(
 // the cloned controller measures its interval from the last control boundary.
 // `left` is the solution at `start`. Only comparators that drive the power
 // stage (`power`) or only observers (`!power`) are searched.
+type ComparatorCandidate = (usize, usize, bool, f64, f64);
+
 fn comparator_edges<'a>(
     control: &Control<'a>,
     trial: &mut Control<'a>,
@@ -1049,6 +1051,7 @@ fn comparator_edges<'a>(
     power: bool,
     crossings: &mut Vec<ComparatorEdge>,
     differences: &mut [f64],
+    candidates: &mut Vec<ComparatorCandidate>,
 ) -> Result<f64, Error> {
     let mut differences_at = |at, x: &[f64], differences: &mut [f64]| {
         trial.reset_trial(control);
@@ -1063,24 +1066,22 @@ fn comparator_edges<'a>(
     let mut first = end;
     // Root probes write scratch differences. Read the candidate set from
     // the common endpoint before starting any root probe.
-    let mut candidates = control
+    candidates.clear();
+    for (index, (&output, &difference)) in control
         .comparator_outputs()
         .iter()
-        .zip(differences.iter().copied())
+        .zip(differences.iter())
         .enumerate()
         .filter(|(_, (output, _))| control.drives_power(**output) == power)
-        .filter_map(|(index, (&output, difference))| {
-            let high = control.gate_high("comparator", output, start);
-            match high {
-                Ok(high) if difference == 0. || (difference > 0.) == high => None,
-                Ok(high) => Some(Ok((index, output, high, difference, 0.))),
-                Err(e) => Some(Err(e)),
-            }
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    {
+        let high = control.gate_high("comparator", output, start)?;
+        if difference != 0. && (difference > 0.) != high {
+            candidates.push((index, output, high, difference, 0.));
+        }
+    }
     if !candidates.is_empty() {
         differences_at(start, left, differences)?;
-        for (index, _, _, _, before) in &mut candidates {
+        for (index, _, _, _, before) in &mut *candidates {
             *before = differences[*index];
         }
     }
@@ -1093,7 +1094,7 @@ fn comparator_edges<'a>(
         ROOT_TIME_TOLERANCE
     }
     .min((end - start) / 16.);
-    for (index, output, high, after, before) in candidates {
+    for &(index, output, high, after, before) in candidates.iter() {
         let sign = if high { 1. } else { -1. };
         let (hi, after) = bracket_root(start, end, sign * before, sign * after, width, |at| {
             if electrical {
@@ -1126,6 +1127,7 @@ fn observe_interval<'a>(
     control: &mut Control<'a>,
     mut search: Option<&mut Control<'a>>,
     differences: &mut [f64],
+    candidates: &mut Vec<ComparatorCandidate>,
     devices: &[Device<'a>],
     clocks: &mut [Clock<'a>],
     physical: &[bool],
@@ -1192,6 +1194,7 @@ fn observe_interval<'a>(
                 false,
                 &mut edges,
                 differences,
+                candidates,
             )?;
             if edges.is_empty() && !due {
                 return Ok(());
@@ -1327,6 +1330,9 @@ pub(super) fn simulate(
         mut clocks,
         gauges,
     } = assemble(document, &connections, &signal_probes, control.as_ref())?;
+    if let Some(c) = &mut control {
+        c.bind_sensor_devices(&devices[..sensor_device_count(&devices)]);
+    }
     let (integration, divisions) =
         IntegrationStep::from_control(settings.time_step_s, control.as_ref());
     let step = integration.applied_s;
@@ -1420,6 +1426,8 @@ pub(super) fn simulate(
     });
     let mut wave = Waveform::new(channels.chain(control.iter().flat_map(Control::channels)));
     check_channel_names(&wave, !signal_probes.is_empty())?;
+    let output_step = step * stride.unwrap_or(1).max(1) as f64;
+    wave.reserve_rows((((stop - output_start) / output_step) as usize).saturating_add(1));
     let mut rows = Rows::new(size, step, &devices);
     rows.gauges = gauges;
     let mut source_warning = None;
@@ -1452,7 +1460,7 @@ pub(super) fn simulate(
         update_resistances(&mut devices, &resistors, c, 0., true, |_| {})?;
         hold_unknown_inverted_gates(&mut devices, c, &pending);
     }
-    update_drives(&mut devices, &clocks, Sample::step(0., 0.));
+    update_drives(&mut devices, &clocks, Sample::step(0., 0.), |_| {});
     resolve_modes(
         &mut rows,
         &mut devices,
@@ -1464,14 +1472,17 @@ pub(super) fn simulate(
     let mut control_time = 0.;
     let mut tick = 1;
     let mut crossings = Vec::new();
+    let mut candidates = Vec::new();
     let mut trial = control
         .as_ref()
         .filter(|c| !c.comparator_outputs().is_empty())
         .cloned();
     let mut differences = vec![0.; trial.as_ref().map_or(0, |c| c.comparator_outputs().len())];
+    let mut reuse_trial = false;
     let mut boundary = true;
     let mut left = vec![0.; size];
     let mut natural: Option<usize> = None;
+    let mut modes = Vec::new();
     let mut observe_rows = None;
     let next_pwm_edge = |timers: &[(_, _, phase_shift_pwm::PhaseShiftPwm)]| {
         timers
@@ -1542,6 +1553,7 @@ pub(super) fn simulate(
                     time == stop,
                     &crossings,
                     Some(&mut probe),
+                    trial.as_ref().filter(|_| reuse_trial),
                     read,
                 )?;
             }
@@ -1594,11 +1606,9 @@ pub(super) fn simulate(
             devices[i].conducting ^= true;
             dirty[blocks.of_device[i]] = true;
         }
+        let reserved = next_discontinuity(time, &clocks, &physical, &switches, control.as_ref())
+            .min(next_pwm_edge(&phase_shift));
         if boundary || natural.is_some() {
-            let drives = devices.iter().map(|d| d.driven).collect::<Vec<_>>();
-            let reserved =
-                next_discontinuity(time, &clocks, &physical, &switches, control.as_ref())
-                    .min(next_pwm_edge(&phase_shift));
             let right = time.midpoint(reserved.min(grid_time(tick + u64::from(on_grid))));
             update_drives(
                 &mut devices,
@@ -1607,12 +1617,8 @@ pub(super) fn simulate(
                     interior: right,
                     ..Sample::step(time, time)
                 },
+                |i| dirty[blocks.of_device[i]] = true,
             );
-            for (i, (d, was)) in devices.iter().zip(drives).enumerate() {
-                if d.driven != was {
-                    dirty[blocks.of_device[i]] = true;
-                }
-            }
         }
         let switching = dirty.contains(&true);
         if switching {
@@ -1631,11 +1637,12 @@ pub(super) fn simulate(
                 if time > 0. {
                     rows.pin(&blocks, &dirty, &left);
                 }
-                let modes: Vec<_> = devices.iter().map(|d| d.conducting).collect();
+                modes.clear();
+                modes.extend(devices.iter().map(|d| d.conducting));
                 let fallback =
                     resolve_modes(&mut rows, &mut devices, sample, step, control.as_ref())?;
                 let mut grown = false;
-                for (i, (d, was)) in devices.iter().zip(modes).enumerate() {
+                for (i, (d, &was)) in devices.iter().zip(&modes).enumerate() {
                     let block = blocks.of_device[i];
                     if d.conducting != was && !dirty[block] {
                         dirty[block] = true;
@@ -1690,8 +1697,6 @@ pub(super) fn simulate(
             tick += 1;
         }
         let grid = grid_time(tick);
-        let reserved = next_discontinuity(time, &clocks, &physical, &switches, control.as_ref())
-            .min(next_pwm_edge(&phase_shift));
         let boundary_end = grid.min(stop);
         let mut end = if same_clock_time(boundary_end, reserved) {
             boundary_end
@@ -1785,6 +1790,7 @@ pub(super) fn simulate(
                 true,
                 &mut crossings,
                 &mut differences,
+                &mut candidates,
             )?;
         }
         natural = crossing.filter(|(root, _)| *root == at).map(|(_, i)| i);
@@ -1797,6 +1803,21 @@ pub(super) fn simulate(
             rows.solve(&devices, Sample::step(at, time), method, control.as_ref())?;
         }
         let closes = !crossings.is_empty() || at == end || same_clock_time(at, grid);
+        // Only an untouched endpoint trial can serve the next acceptance.
+        // Exclude discontinuous time sources, samplers, local clocks, PWM
+        // and switch events, and intervals with any active local restart.
+        reuse_trial = trial.is_some()
+            && closes
+            && !observing
+            && at == prior_endpoint
+            && crossing.is_none()
+            && crossings.is_empty()
+            && at < reserved
+            && !same_clock_time(at, reserved)
+            && !restart_until
+                .iter()
+                .any(|&until| time < until && !same_clock_time(time, until))
+            && control.as_ref().is_some_and(|c| !c.has_trial_boundary(at));
         if observing && let Some(c) = &mut control {
             let observe_rows = observe_rows.get_or_insert_with(|| {
                 let mut scratch = Rows::new(size, step, &devices);
@@ -1807,6 +1828,7 @@ pub(super) fn simulate(
                 c,
                 trial.as_mut(),
                 &mut differences,
+                &mut candidates,
                 &devices,
                 &mut clocks,
                 &physical,
