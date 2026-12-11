@@ -2288,6 +2288,28 @@ fn serves_json_lines_until_stdin_closes() {
         assert_eq!(response["ok"], expected_ok, "{}: {response}", request["op"]);
         response
     };
+    let bundled_catalog = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let bundled = request(
+        json!({ "op": "listExamples", "directory": bundled_catalog }),
+        true,
+    );
+    let catalog: Value =
+        serde_json::from_str(include_str!("../../../examples/catalog.json")).unwrap();
+    assert_eq!(bundled["examples"], catalog);
+    let legacy_catalog = json!([{
+        "file": "legacy.litzsim", "title": "Legacy", "description": "An old example"
+    }]);
+    let legacy_directory = TestDirectory::new("legacy-example-catalog");
+    std::fs::write(
+        legacy_directory.0.join("catalog.json"),
+        legacy_catalog.to_string(),
+    )
+    .unwrap();
+    let legacy = request(
+        json!({ "op": "listExamples", "directory": legacy_directory.0 }),
+        true,
+    );
+    assert_eq!(legacy["examples"], legacy_catalog);
     let blank = request(json!({ "op": "new" }), true);
     let edited = request(
         json!({

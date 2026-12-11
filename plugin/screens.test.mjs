@@ -741,7 +741,7 @@ test("close-save writes the whole circuit and keeps the tab when another edit is
   const source = /  async function save\(\) \{[\s\S]+?\r?\n  \}/.exec(editor)?.[0];
   assert.ok(source);
   const createSave = new Function("withCommittedInputs", "refreshDisk", "latest", "adapter", "updateStorage",
-    "waiting", "isDiskDirty", source + "\nreturn save;");
+    "waiting", "isDiskDirty", "rememberRecentCircuit", source + "\nreturn save;");
   const file = "C:\\work\\buck.litzsim";
   const latest = { current: {
     sheet: { scope: "controller", document: { name: "controller" }, rootDocument: { name: "buck" }, revision: "edited" },
@@ -750,19 +750,22 @@ test("close-save writes the whole circuit and keeps the tab when another edit is
   const waiting = { current: 0 };
   let finishWrite;
   let request;
+  const remembered = [];
   const save = createSave(async work => work(), async () => true, latest, {
     async call(op, input) {
       request = [op, input];
       return new Promise(resolve => { finishWrite = resolve; });
     },
-  }, storage => { latest.current.storage = storage; }, waiting, isDiskDirty);
+  }, storage => { latest.current.storage = storage; }, waiting, isDiskDirty, path => remembered.push(path));
   const closing = save();
   await Promise.resolve();
   assert.deepEqual(request, ["save", { file, document: latest.current.sheet.rootDocument, expectedDiskRevision: "old-bytes" }]);
+  assert.deepEqual(remembered, []);
   waiting.current = 1;
   finishWrite({ diskRevision: "new-bytes" });
   assert.equal(await closing, false);
   assert.deepEqual(latest.current.storage.disk, { diskRevision: "new-bytes", revision: "edited" });
+  assert.deepEqual(remembered, [file]);
 });
 
 test("file association routes circuit and waveform files to their own screens", async () => {

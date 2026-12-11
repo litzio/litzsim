@@ -2,136 +2,163 @@
   {
     "file": "square-wave-rc.litzsim",
     "title": "신호 입력 전압원으로 구동하는 RC",
+    "category": "제어·변환",
     "description": "PWM에 이득과 오프셋을 더해 2/12 V로 RC를 구동하고 입력 에지와 충·방전을 관찰합니다."
   },
   {
     "file": "buck.litzsim",
     "title": "개루프 벅 컨버터",
+    "category": "DC-DC",
     "description": "고정 듀티 PWM 게이트 신호와 출력 전압을 관찰합니다."
   },
   {
     "file": "buck-dual-loop.litzsim",
     "title": "폐루프(이중루프) 벅 컨버터",
+    "category": "DC-DC",
     "description": "전압·전류 제어 루프의 소프트스타트와 가변저항의 6 ms 부하 계단 응답을 관찰합니다."
   },
   {
     "file": "buck-analog-open-loop.litzsim",
     "title": "아날로그 개루프 벅 컨버터",
+    "category": "DC-DC",
     "description": "상수 지령과 캐리어를 비교하여 NMOS를 구동합니다."
   },
   {
     "file": "buck-analog-pi.litzsim",
     "title": "아날로그 PI 폐루프 벅 컨버터",
+    "category": "DC-DC",
     "description": "출력 전압 센서를 PI 제어 경로에 직결하고 10 ms 부하 계단 응답을 관찰합니다."
   },
   {
     "file": "half-wave.litzsim",
     "title": "커패시터 입력 반파 정류기",
+    "category": "정류·PFC",
     "description": "50 Hz 전원의 양의 반주기마다 흐르는 충전 전류와 출력 전압 리플을 관찰합니다."
   },
   {
     "file": "diode-bridge.litzsim",
     "title": "다이오드 브리지 정류기",
+    "category": "정류·PFC",
     "description": "교류의 두 반주기에서 도통하는 다이오드와 저항 부하의 전파 정류 전압을 비교합니다."
   },
   {
     "file": "bridge-boost.litzsim",
     "title": "브리지 정류기와 부스트 컨버터",
+    "category": "정류·PFC",
     "description": "정류기 뒤의 인덕터 전류와 부스트 다이오드 전류를 20 kHz 스위칭 주기에 맞춰 비교합니다."
   },
   {
     "file": "boost-dcm.litzsim",
     "title": "불연속 전도 부스트 컨버터",
+    "category": "DC-DC",
     "description": "각 주기에서 인덕터 전류가 0 A에 머무는 구간과 출력 전압을 관찰합니다."
   },
   {
     "file": "synchronous-buck.litzsim",
     "title": "동기 벅 컨버터",
+    "category": "DC-DC",
     "description": "상·하측 게이트 신호와 인덕터 전류를 같은 시간축에서 비교합니다."
   },
   {
     "file": "digital-pwm-buck.litzsim",
     "title": "디지털 PWM 동기 벅 컨버터",
+    "category": "DC-DC",
     "description": "SOC 표본, 100 ns 뒤 ISR, 꼭짓점 섀도 로드와 20 ns 데드타임으로 구동한 동기 벅의 200 Hz 부하 응답을 관찰합니다."
   },
   {
     "file": "buck-transfer-function.litzsim",
     "title": "전달함수 보상기 벅 컨버터",
+    "category": "DC-DC",
     "description": "리드 전달함수와 적분기로 28 V에서 15 V를 만드는 벅의 0 V 기동과 출력 전압·인덕터 전류·변조지수를 관찰합니다."
   },
   {
     "file": "interleaved-buck.litzsim",
     "title": "2상 인터리브 벅 컨버터",
+    "category": "DC-DC",
     "description": "반 주기 어긋나게 구동한 두 상의 인덕터 전류와 공통 출력 전압을 관찰합니다."
   },
   {
     "file": "buck-series-inductors.litzsim",
     "title": "직렬 인덕터 벅 컨버터",
+    "category": "DC-DC",
     "description": "직렬인 5 µH·10 µH 인덕터의 공통 전류와 각 권선의 전압을 비교합니다."
   },
   {
     "file": "boost-parallel-inductors.litzsim",
     "title": "병렬 인덕터 부스트 컨버터",
+    "category": "DC-DC",
     "description": "병렬인 두 인덕터의 전류 분담과 출력 전압을 관찰합니다."
   },
   {
     "file": "clamp-buck.litzsim",
     "title": "출력 전압 클램프 벅 컨버터",
+    "category": "DC-DC",
     "description": "3 V로 출력을 고정했을 때 인덕터 전류가 감소하고 환류 다이오드 전류가 끊기는 시점을 관찰합니다."
   },
   {
     "file": "ideal-transformer.litzsim",
     "title": "이상 변압기",
+    "category": "절연·공진",
     "description": "2:1 이상 변압기의 2차 전압과 부하 전류를 확인합니다."
   },
   {
     "file": "trig-control.litzsim",
     "title": "삼각함수와 각도 복원",
+    "category": "제어·변환",
     "description": "0에서 2π까지 증가하는 각도의 사인과 코사인, atan2로 복원한 −π~π 각도를 관찰합니다."
   },
   {
     "file": "math-function.litzsim",
     "title": "수식으로 RC 회로 구동",
+    "category": "제어·변환",
     "description": "시뮬레이션 시각 t로 만든 60 Hz 사인파를 신호 입력 전압원에 연결하고 RC 응답을 관찰합니다."
   },
   {
     "file": "clarke-park.litzsim",
     "title": "클라크·파크 좌표 변환",
+    "category": "제어·변환",
     "description": "불평형 abc 입력을 dq로 변환하고 영상분을 전달해 원래 abc 입력을 복원합니다."
   },
   {
     "file": "three-phase-dq.litzsim",
     "title": "3상 평형 계통과 DQ 변환",
+    "category": "제어·변환",
     "description": "50 Hz, 100 V 피크의 3상 전압을 계측해 d축 100 V와 q축 0 V를 확인합니다."
   },
   {
     "file": "clllc-current-loop.litzsim",
     "title": "CLLLC 배터리 충전 전류 제어",
+    "category": "절연·공진",
     "description": "PI가 스위칭 주파수를 바꿔 400 V 배터리의 평균 충전 전류를 6 A로 조절합니다."
   },
   {
     "file": "integrator-oscillator.litzsim",
     "title": "두 적분기로 만든 조화 진동자",
+    "category": "제어·변환",
     "description": "위치에 음의 이득을 곱해 가속도로 되먹이고, 두 적분기의 위치와 속도를 관찰합니다."
   },
   {
     "file": "pfc.litzsim",
     "title": "2상 인터리브드 토템폴 PFC",
+    "category": "정류·PFC",
     "description": "부하를 50%에서 100%로 올려 외부 전압 루프의 링크 전압 조정과 두 상의 전류 추종을 관찰합니다. 후진 오일러(BE) 기준 약 15초가 걸립니다."
   },
   {
     "file": "pfc-stage.litzsim",
     "title": "PFC 서브회로",
+    "category": "시스템·서브회로",
     "description": "토템폴 PFC를 블록으로 묶고 제어부는 안쪽 정의에 둡니다."
   },
   {
     "file": "cllc-stage.litzsim",
     "title": "CLLC 서브회로",
+    "category": "시스템·서브회로",
     "description": "배터리 충전 전류를 제어하는 CLLC 블록에 DC 전원과 배터리를 연결합니다."
   },
   {
     "file": "pfc-cllc-system.litzsim",
     "title": "PFC와 CLLC 충전 시스템",
+    "category": "시스템·서브회로",
     "description": "두 서브회로를 DC 링크 커패시터로 연결한 뒤 처음 2 ms의 응답을 관찰합니다."
   }
 ]

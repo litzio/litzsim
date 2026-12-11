@@ -3,6 +3,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { moveWaveView } from "./rules.js";
+import { recentCircuits } from "./recent-circuits.mjs";
 
 /**
  * Requests about a run name the circuit folder: `directory`, or the parent folder
@@ -131,6 +132,7 @@ function spawnCore(executable) {
 
 export async function activate({ storage } = {}) {
   const circuits = openCircuits();
+  const recent = recentCircuits(storage);
   const executable = fileURLToPath(new URL("./bin/litzsim.exe", import.meta.url));
   const examples = fileURLToPath(new URL("./examples/", import.meta.url));
   let core;
@@ -184,6 +186,8 @@ export async function activate({ storage } = {}) {
     operations: {
       reportOpenCircuit: payload => circuits.reportOpenCircuit(payload),
       "list-open-circuits": () => circuits.listOpenCircuits(),
+      listRecentCircuits: () => recent.list(),
+      rememberRecentCircuit: ({ file, from }) => recent.remember(file, from),
       moveWaveView: ({ from, to }) => enqueue(async () => {
         if (![from, to].every(file => typeof file === "string" && path.isAbsolute(file))) {
           throw new Error("Expected absolute circuit paths.");
@@ -195,6 +199,15 @@ export async function activate({ storage } = {}) {
       parts: () => invoke("parts"),
       create: payload => invoke("create", payload),
       listExamples: () => invoke("listExamples", { directory: examples }),
+      inspectExample: async ({ example }) => {
+        const listed = await invoke("listExamples", { directory: examples });
+        if (!listed.ok) return listed;
+        if (typeof example !== "string" || path.basename(example) !== example
+          || !listed.examples.some(entry => entry.file === example)) {
+          return { ok: false, error: { code: "invalidRequest", message: "등록된 예제 회로가 아닙니다." } };
+        }
+        return invoke("inspect", { file: path.join(examples, example), only: "document" });
+      },
       createExample: ({ file, example }) => invoke("createExample", { directory: examples, file, example }),
       inspect: payload => invoke("inspect", payload),
       layout: payload => invoke("layout", payload),

@@ -22,6 +22,7 @@ import { VariableTable } from "./variable-table.jsx";
 import { activeRun, observeRun, runAction, RUN_POLL_MS, RUN_REVEAL_MS } from "./run-progress.js";
 import { RunButton, RunStatus, RunTime, useRunDisplay } from "./run-progress.jsx";
 import { FieldCommits, PartValueDrafts } from "./field-commit.jsx";
+import { StartScreen } from "./start-screen.jsx";
 
 // The editor owns only screen state: selection, drag previews, hover, the
 // folded library groups, the hidden panels and the undo snapshots it hands back to the core. Every
@@ -637,6 +638,12 @@ export function Editor({ ui, adapter, fileOpen }) {
     const drawn = await adapter.call("layout", { document: opened.document });
     reset(editorSheet(opened.document, drawn), path,
       { diskRevision: opened.diskRevision, revision: opened.revision });
+    rememberRecentCircuit(path);
+  }
+
+  function rememberRecentCircuit(file, from) {
+    // Bookkeeping must not undo a successful circuit open or save.
+    adapter.call("rememberRecentCircuit", { file, from }).catch(() => {});
   }
 
   useEffect(() => {
@@ -1339,6 +1346,7 @@ export function Editor({ ui, adapter, fileOpen }) {
           file, document: current.rootDocument, expectedDiskRevision: disk.diskRevision,
         });
         updateStorage({ file, disk: { diskRevision: saved.diskRevision, revision: current.revision }, pendingDisk: null });
+        rememberRecentCircuit(file);
         return true;
       } catch (failure) {
         if (failure.code === "diskRevisionConflict") await refreshDisk();
@@ -1515,7 +1523,10 @@ export function Editor({ ui, adapter, fileOpen }) {
       return;
     }
     perform(async () => {
-      if (sameFile(latest.current.storage.file, request.path)) return;
+      if (sameFile(latest.current.storage.file, request.path)) {
+        rememberRecentCircuit(latest.current.storage.file);
+        return;
+      }
       if (!(await discardChanges("다른 회로를 열까요?"))) return;
       await showCircuit(request.path, await adapter.call("inspect", { file: request.path }));
     }, { switchCircuit: true });
@@ -1530,6 +1541,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       const current = latest.current.storage;
       if (!sameFile(current.file, from)) return;
       updateStorage({ ...current, file: to });
+      rememberRecentCircuit(to, from);
       setDiskProblem("");
       if (sameFile(from, to)) return;
       await adapter.call("moveWaveView", { from, to }).catch(() => {});
@@ -2125,12 +2137,9 @@ export function Editor({ ui, adapter, fileOpen }) {
   </>;
 
   if (!sheet) {
-    return <ui.ScreenLayout fillHeight>
-      <ui.Notifications items={editorNotices(error, run, start)} />
-      <ui.EmptyState title="회로 시작하기" action={
-        <ui.Toolbar label="회로 시작하기">{circuitActions}</ui.Toolbar>
-      } />
-    </ui.ScreenLayout>;
+    return <StartScreen ui={ui} adapter={adapter} examples={examples} pending={circuitActionPending}
+      createCircuit={createCircuit} openCircuit={openCircuit} openCircuitTab={openCircuitTab} showWaveform={showWaveform}
+      notices={<ui.Notifications items={editorNotices(error, run, start)} />} />;
   }
 
   const view = sheetView(sheet.layout, canvasSize.map(value => value / zoom));
