@@ -20,8 +20,8 @@ export default function Screen({ React, ui, invoke, storage, pickPath, confirm, 
     channel,
     setUnsaved,
     /** Resolves false when this Litzio cannot open the waveform screen. */
-    async openScreen() {
-      return typeof openScreen === "function" && openScreen(WAVEFORM_SCREEN, { beside: true });
+    async openScreen(file) {
+      return typeof openScreen === "function" && openScreen(WAVEFORM_SCREEN, file ? { beside: true, file } : { beside: true });
     },
   }), [invoke, pickPath, confirm, storage, channel, openScreen, setUnsaved]);
   return <Editor ui={ui} adapter={adapter} fileOpen={fileOpen} />;

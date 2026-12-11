@@ -1297,8 +1297,13 @@ export function Editor({ ui, adapter, fileOpen }) {
     let unsubscribe;
     try {
       unsubscribe = adapter.channel.subscribe(message => {
-        if (readSignal(message)?.type !== "hello") return;
+        const signal = readSignal(message);
         const { sheet: current, storage: { file: openFile } } = latest.current;
+        if (signal?.type === "circuitQuery") {
+          if (sameFile(signal.file, openFile)) postSignal(adapter.channel, circuitSignal(openFile, current?.revision));
+          return;
+        }
+        if (signal?.type !== "hello") return;
         postSignal(adapter.channel, circuitSignal(openFile, current?.revision));
         results.current.replay(runSignal(runFile.current, latestRun.current));
       });
@@ -1354,9 +1359,9 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   /** Show the waveform screen beside this one; if it is already open, Litzio activates it where it is. */
-  function showWaveform() {
-    Promise.resolve().then(() => adapter.openScreen()).then(opened => {
-      if (opened === false) setError("파형 화면을 열 수 없습니다. Litzio가 SDK 0.39.0 이상을 포함하는지 확인하세요.");
+  function showWaveform(file) {
+    Promise.resolve().then(() => adapter.openScreen(file)).then(opened => {
+      if (opened === false) setError("파형 화면을 열 수 없습니다. Litzio가 SDK 0.44.0 이상을 포함하는지 확인하세요.");
     }, failure => setError(failureText(failure)));
   }
 
@@ -2035,7 +2040,7 @@ export function Editor({ ui, adapter, fileOpen }) {
         title={runReason?.detail} aria-describedby={runReason ? "litzsim-run-reason" : undefined} onClick={activateRun} />
       <RunStatus ui={ui} run={run} display={display} />
       <ui.Button title="파형 화면을 옆에 엽니다. 실행이 끝나면 그 화면이 새 결과로 바뀝니다. 탭 메뉴에서 새 창으로 옮길 수 있습니다."
-        data-open-waveform="" onClick={showWaveform}>{run?.state === "completed" ? "파형 보기" : "파형"}</ui.Button>
+        data-open-waveform="" onClick={() => showWaveform(file)}>{run?.state === "completed" ? "파형 보기" : "파형"}</ui.Button>
     </div>}>
     <ui.Notifications items={[...editorNotices(error, run, start), ...[transferNotice, movedNotice].filter(Boolean)]} />
     {diskProblem && <ui.InPlaceStatus tone="error">{diskProblem}</ui.InPlaceStatus>}

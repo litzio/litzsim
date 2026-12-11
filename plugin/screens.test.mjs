@@ -9,7 +9,7 @@ import { TRACE_COLORS, addPlotSignal, defaultRun, keepSignals, keepView } from "
 import {
   FILE_ACTIONS, HELLO_SIGNAL, PROGRESS_EXPIRES_MS, RESULT_KEY, WAVEFORM_SCREEN, WAVE_VIEW_KEY, circuitSignal, coreCall, fileName,
   circuitFolder, fileOpenRequest, isDiskDirty, movedRunsNotice, postSignal, progressAfterResult, publishResult, readSignal, resultPointer, resultSession, resultPublisher, resultStatus,
-  receiveRunProgress, runSignal, sameFile, sameResult, waveTimeView, waveViewSession, waveViewSettings, waveViewSourceKey,
+  receiveRunProgress, runSignal, sameFile, sameResult, watchCircuitRevision, waveTimeView, waveViewSession, waveViewSettings, waveViewSourceKey,
 } from "./rules.js";
 import { apply, call, memoryStorage, root, send } from "./fixtures.mjs";
 import { observeRun, runDisplay } from "./run-progress.js";
@@ -631,7 +631,7 @@ test("screens: signals are checked before use and a progress report expires", ()
 
 test("waveform icons use the panel's button sizing and define every referenced shape", () => {
   const source = readFileSync(`${root}plugin/waveform.jsx`, "utf8");
-  const geometry = /const WAVE_ICONS = \{([\s\S]+?)\n\};/.exec(source)?.[1];
+  const geometry = /const WAVE_ICONS = \{([\s\S]+?)\r?\n\};/.exec(source)?.[1];
   assert.ok(geometry);
   const defined = new Set(Array.from(geometry.matchAll(/^  (\w+): \[/gm), ([, name]) => name));
   const used = new Set(Array.from(source.matchAll(/\bWAVE_ICONS\.(\w+)/g), ([, name]) => name));
@@ -683,7 +683,7 @@ test("the circuit screen reports its existing dirty state to the Host and clears
 
 test("file association: the manifest hands both file types to the circuit screen, which opens a circuit once or relays a waveform file", async () => {
   const manifest = JSON.parse(readFileSync(`${root}plugin/litzio-plugin.json`, "utf8"));
-  assert.match(manifest.description, /SDK 0\.39\.0 이상/);
+  assert.match(manifest.description, /SDK 0\.44\.0 이상/);
   assert.deepEqual(manifest.screens.map(screen => screen.id), [WAVEFORM_SCREEN]);
   // Every screen entry and what it imports is packaged.
   const packaged = readFileSync(`${root}xtask/src/main.rs`, "utf8");
@@ -704,6 +704,9 @@ test("file association: the manifest hands both file types to the circuit screen
 
   const circuit = { request: 3, actionId: FILE_ACTIONS.circuit, path: "C:\\work\\buck.litzsim" };
   assert.deepEqual(fileOpenRequest(circuit, null), { kind: "circuit", path: circuit.path });
+  // openScreen("main", { file }) is the same circuit tab with no file action.
+  const sdk = { ...circuit, actionId: "" };
+  assert.deepEqual(fileOpenRequest(sdk, null), { kind: "circuit", path: sdk.path });
   // A re-render with the same prop does nothing; choosing the same file again is a new request.
   assert.equal(fileOpenRequest(circuit, circuit), null);
   assert.deepEqual(fileOpenRequest({ ...circuit, request: 4 }, circuit), { kind: "circuit", path: circuit.path });
@@ -712,6 +715,7 @@ test("file association: the manifest hands both file types to the circuit screen
   // The explorer renamed or moved the opened circuit: the same request brings the new path, once.
   const renamed = { ...circuit, path: "C:\\work\\buck-v2.litzsim" };
   assert.deepEqual(fileOpenRequest(renamed, circuit), { kind: "moved", from: circuit.path, path: renamed.path });
+  assert.deepEqual(fileOpenRequest({ ...renamed, actionId: "" }, sdk), { kind: "moved", from: sdk.path, path: renamed.path });
   assert.equal(fileOpenRequest(renamed, renamed), null);
   // A renamed waveform file is not followed: the waveform screen already read it.
   const wave = { request: 5, actionId: FILE_ACTIONS.waveform, path: "C:\\work\\out.litzwave" };
@@ -854,4 +858,69 @@ test("a remembered X range and cursor follow the circuit, across runs and screen
   assert.deepEqual(waveTimeView(remembered, [0, 0.0005], sourceKey), {
     view: [0, 0.0005], cursor: [0.0005, 0.0005],
   });
+});
+
+test("file-bound waveforms restore only their circuit's result and graph settings", async () => {
+  const open = screenChannels();
+  const storage = memoryStorage();
+  // The SDK's 128-byte storage-key limit also applies to deeply nested files.
+  const bottom = "긴 폴더/".repeat(45) + "buck.litzsim";
+  const [a, b] = ["C:/a/" + bottom, "C:/b/" + bottom];
+  const publisher = resultPublisher({ storage, channel: open() });
+  await publisher.publish({ file: a, runId: "a", elapsedMs: 120 });
+  await publisher.publish({ file: b, runId: "b", elapsedMs: 360 });
+  const scoped = resultSession(storage, undefined, a);
+  assert.equal(scoped.receive({ file: b, runId: "b", at: Date.now() + 1000 }), null);
+  assert.equal(scoped.receive({ waveFile: "C:/a/standalone.litzwave" }), null);
+  const { runId, elapsedMs } = await scoped.restore(0);
+  assert.deepEqual({ runId, elapsedMs }, { runId: "a", elapsedMs: 120 });
+  assert.equal((await resultSession(storage).restore(0)).runId, "b");
+
+  const runRef = { file: "../example/buck.litzsim", runId: "other" };
+  const signal = { name: "VC_V", unit: "V" };
+  const saved = { graphs: [{ signals: [signal, { ...signal, runRef }, { ...signal, runRef },
+    { ...signal, runRef: { ...runRef, file: "C:/example/buck.litzsim" } }] }] };
+  await waveViewSession(storage, a).save(saved);
+  await waveViewSession(storage, b).save({ graphs: [{ signals: [{ name: "I_A", unit: "A" }] }] });
+  const aView = await waveViewSession(storage, a).restore();
+  assert.deepEqual(aView.graphs[0].signals.map(trace => trace.runRef ?? null), [null, runRef]);
+  assert.equal(keepSignals(aView.graphs, [signal])[0].signals.length, 1);
+  assert.equal((await waveViewSession(storage, b).restore()).graphs[0].signals[0].name, "I_A");
+  assert.equal(await waveViewSession(storage).restore(), null);
+  assert.ok([...storage.kept.keys()].every(key => Buffer.byteLength(key) <= 128));
+  const legacy = { ...saved, sourceKey: waveViewSourceKey({ file: a }) };
+  await waveViewSession(storage).save(legacy);
+  const onlyLegacy = { get: key => key === WAVE_VIEW_KEY ? storage.get(key) : undefined };
+  assert.equal((await waveViewSession(onlyLegacy, a).restore()).sourceKey, legacy.sourceKey);
+  assert.equal(await waveViewSession(onlyLegacy, b).restore(), null);
+});
+
+test("working revision yields to the disk when its circuit screen closes", { timeout: 1000 }, async t => {
+  const open = screenChannels();
+  const editor = open();
+  const file = "C:/work/buck.litzsim";
+  const disconnect = editor.subscribe(message => {
+    if (message.type === "circuitQuery") editor.post(circuitSignal(file, "working"));
+  });
+  const revisions = [];
+  const disk = Promise.withResolvers();
+  let inspections = 0;
+  const stop = watchCircuitRevision({
+    channel: open(),
+    async call(operation, input) {
+      assert.equal(operation, "inspect");
+      assert.equal(input.file, file);
+      inspections += 1;
+      return { revision: "saved", diskRevision: "disk" };
+    },
+  }, file, value => {
+    revisions.push(value);
+    if (value === "saved") disk.resolve();
+  }, 10, 0);
+  t.after(stop);
+  assert.deepEqual(revisions, ["working"]);
+  assert.equal(inspections, 0);
+  disconnect();
+  await disk.promise;
+  assert.equal(revisions.at(-1), "saved");
 });
