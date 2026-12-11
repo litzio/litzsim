@@ -1654,7 +1654,7 @@ mod tests {
         ))
         .unwrap();
         // The circuit has 300,000 grid steps. Allow extra intervals for
-        // switching and damping without allowing repeated rejected roots.
+        // switching and restarts without allowing repeated rejected roots.
         let mut intervals = 0;
         let (wave, _, _) = simulate_with_details(&circuit, |_| {
             intervals += 1;
