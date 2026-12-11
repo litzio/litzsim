@@ -31,8 +31,15 @@ test("subcircuit actions present current block and port state and use paths retu
   const port = await call("apply", { document, in: "CLLC", expectedRevision: opened.revision,
     ops: [{ op: "setState", id: "bus", state: "disabled" }] });
   assert.equal(expandBlockReason({ rootDocument: port.document }, port.document.parts.X2), "정의 안의 포트를 활성으로 되돌린 뒤 펼치세요.");
+  assert.equal(port.layout.symbols.find(symbol => symbol.id === "bus").meterMark, undefined);
   assert.equal(expandBlockReason({ rootDocument: document, scope: "PFC" }, document.subcircuits.PFC.parts.X1),
     "회로 최상위의 블록만 펼칠 수 있습니다.");
+
+  const control = await call("layout", { document, in: "PfcControl" });
+  for (const [id, text] of [["CS1", "I"], ["Cmp1H", "O"]]) {
+    const symbol = control.symbols.find(symbol => symbol.id === id);
+    assert.deepEqual(symbol.meterMark, { at: symbol.center, text });
+  }
 
   for (const [name, label] of [["CLLC", "X2"], ["PfcControl", "PFC/X1"]]) {
     const response = await send("apply", { document, expectedRevision: opened.revision, ops: [{ op: "removeSubcircuit", name }] });

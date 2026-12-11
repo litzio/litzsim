@@ -890,6 +890,8 @@ pub(super) fn geometry<'a>(
     }
     let mut current_arrow = None;
     let mark = match kind {
+        "inputPort" => Some("I"),
+        "outputPort" => Some("O"),
         "pi" => Some("PI"),
         "integrator" => Some("∫"),
         TRANSFER_FUNCTION_KIND => Some("TF"),
