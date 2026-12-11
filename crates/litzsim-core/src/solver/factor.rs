@@ -9,29 +9,61 @@ fn row_scale(coefficients: impl Iterator<Item = f64>) -> f64 {
     }
 }
 
+#[derive(Default)]
 pub(super) struct Factors {
     row_scales: Vec<f64>,
     pivots: Vec<usize>,
-    lower_columns: Vec<f64>,
-    upper_rows: Vec<f64>,
+    diagonal: Vec<f64>,
+    lower: Entries,
+    upper: Entries,
+    skip_zeros: bool,
+}
+
+#[derive(Default)]
+struct Entries {
+    offsets: Vec<usize>,
+    values: Vec<(usize, f64)>,
+}
+
+impl Entries {
+    fn clear(&mut self) {
+        self.offsets.clear();
+        self.offsets.push(0);
+        self.values.clear();
+    }
+
+    fn finish_group(&mut self) {
+        self.offsets.push(self.values.len());
+    }
+
+    fn group(&self, index: usize) -> &[(usize, f64)] {
+        &self.values[self.offsets[index]..self.offsets[index + 1]]
+    }
 }
 
 impl Factors {
-    pub(super) fn build(matrix: &mut [Vec<f64>]) -> Result<Self, usize> {
-        let row_scales = matrix
-            .iter_mut()
-            .map(|row| {
-                let scale = row_scale(row.iter().copied());
-                for coefficient in row {
-                    *coefficient /= scale;
-                }
-                scale
-            })
-            .collect();
+    pub(super) fn build(&mut self, matrix: &mut [Vec<f64>]) -> Result<(), usize> {
+        self.row_scales.clear();
+        self.pivots.clear();
+        self.diagonal.clear();
+        self.lower.clear();
+        self.upper.clear();
+
         let n = matrix.len();
-        let mut pivots = Vec::with_capacity(n);
-        let mut lower_columns = Vec::new();
-        let mut upper_rows = Vec::new();
+        // Scaled finite entries start at |a| <= 1, pivoting bounds each
+        // multiplier by 1, and each column can at most double |a|. Keep all
+        // cells if that bound permits overflow or a scaled cell is -0 or NaN/Inf.
+        self.skip_zeros = n <= f64::MAX_EXP as usize;
+        for row in matrix.iter_mut() {
+            let scale = row_scale(row.iter().copied());
+            self.row_scales.push(scale);
+            for coefficient in row {
+                *coefficient /= scale;
+                self.skip_zeros &=
+                    coefficient.is_finite() && coefficient.to_bits() != (-0.0f64).to_bits();
+            }
+        }
+
         for k in 0..n {
             let mut pivot = k;
             for i in k + 1..n {
@@ -42,56 +74,134 @@ impl Factors {
             if matrix[pivot][k] == 0.0 {
                 return Err(k);
             }
-            pivots.push(pivot);
+            self.pivots.push(pivot);
             matrix.swap(k, pivot);
             let (head, tail) = matrix.split_at_mut(k + 1);
             let upper = &head[k];
-            upper_rows.extend_from_slice(&upper[k..]);
-            for row in tail {
-                let factor = row[k] / upper[k];
-                lower_columns.push(factor);
-                for (value, coefficient) in row[k + 1..].iter_mut().zip(&upper[k + 1..]) {
-                    *value -= factor * coefficient;
+            let diagonal = upper[k];
+            self.diagonal.push(diagonal);
+            for (j, &coefficient) in upper.iter().enumerate().skip(k + 1) {
+                if !self.skip_zeros || coefficient != 0. {
+                    self.upper.values.push((j, coefficient));
+                }
+            }
+            self.upper.finish_group();
+
+            // A finite zero product can only change the sign of a -0 cell.
+            // Here scaled cells never start at -0, and subtracting binary64
+            // values cannot create -0 from a nonzero cell or from +0.
+            let upper = self.upper.group(k);
+            for (i, row) in tail.iter_mut().enumerate() {
+                if self.skip_zeros && row[k] == 0. {
+                    continue;
+                }
+                let factor = row[k] / diagonal;
+                self.lower.values.push((k + 1 + i, factor));
+                for &(j, coefficient) in upper {
+                    row[j] -= factor * coefficient;
+                }
+            }
+            self.lower.finish_group();
+        }
+        Ok(())
+    }
+
+    pub(super) fn apply(&self, input: &[f64], rhs: &mut [f64]) -> bool {
+        let mut has_negative_zero = false;
+        for ((value, &input), scale) in rhs.iter_mut().zip(input).zip(&self.row_scales) {
+            *value = input / scale;
+            has_negative_zero |= value.to_bits() == (-0.0f64).to_bits();
+        }
+        if self.skip_zeros && has_negative_zero {
+            self.solve::<true>(rhs);
+        } else {
+            self.solve::<false>(rhs);
+            // A non-finite intermediate survives to the result. Repeat with
+            // the omitted terms so 0 * Inf and 0 * NaN still propagate.
+            if rhs.iter().all(|value| value.is_finite()) {
+                return true;
+            }
+            if self.skip_zeros {
+                for ((value, &input), scale) in rhs.iter_mut().zip(input).zip(&self.row_scales) {
+                    *value = input / scale;
+                }
+                self.solve::<true>(rhs);
+            }
+            return false;
+        }
+        rhs.iter().all(|value| value.is_finite())
+    }
+
+    fn solve<const RESTORE_ZEROS: bool>(&self, rhs: &mut [f64]) {
+        for (k, &pivot) in self.pivots.iter().enumerate() {
+            rhs.swap(k, pivot);
+            let value = rhs[k];
+            let column = self.lower.group(k);
+            if RESTORE_ZEROS {
+                let zero = 0.0f64.copysign(self.diagonal[k]);
+                let mut entries = column.iter().copied().peekable();
+                for (i, target) in rhs.iter_mut().enumerate().skip(k + 1) {
+                    *target -= coefficient_at(&mut entries, i, zero) * value;
+                }
+            } else {
+                for &(i, factor) in column {
+                    rhs[i] -= factor * value;
                 }
             }
         }
-        Ok(Self {
-            row_scales,
-            pivots,
-            lower_columns,
-            upper_rows,
-        })
-    }
-
-    pub(super) fn apply(&self, rhs: &mut [f64]) {
-        for (value, scale) in rhs.iter_mut().zip(&self.row_scales) {
-            *value /= scale;
-        }
-        let mut lower = self.lower_columns.as_slice();
-        for (k, &pivot) in self.pivots.iter().enumerate() {
-            rhs.swap(k, pivot);
-            let (head, tail) = rhs.split_at_mut(k + 1);
-            let (column, rest) = lower.split_at(tail.len());
-            for (value, factor) in tail.iter_mut().zip(column) {
-                *value -= factor * head[k];
-            }
-            lower = rest;
-        }
-        let mut upper = self.upper_rows.as_slice();
         for i in (0..rhs.len()).rev() {
-            let (rest, row) = upper.split_at(upper.len() - (rhs.len() - i));
-            for (j, coefficient) in row[1..].iter().enumerate() {
-                rhs[i] -= coefficient * rhs[i + 1 + j];
+            let mut value = rhs[i];
+            let row = self.upper.group(i);
+            if RESTORE_ZEROS {
+                let mut entries = row.iter().copied().peekable();
+                for (j, &solved) in rhs.iter().enumerate().skip(i + 1) {
+                    value -= coefficient_at(&mut entries, j, 0.) * solved;
+                }
+            } else {
+                for &(j, coefficient) in row {
+                    value -= coefficient * rhs[j];
+                }
             }
-            rhs[i] /= row[0];
-            upper = rest;
+            rhs[i] = value / self.diagonal[i];
         }
     }
+}
+
+fn coefficient_at(
+    entries: &mut std::iter::Peekable<impl Iterator<Item = (usize, f64)>>,
+    index: usize,
+    zero: f64,
+) -> f64 {
+    entries
+        .next_if(|&(i, _)| i == index)
+        .map_or(zero, |(_, coefficient)| coefficient)
 }
 
 #[cfg(test)]
 mod tests {
     use super::Factors;
+
+    #[test]
+    fn zero_terms_preserve_signed_zero_and_nonfinite_propagation() {
+        let mut factors = Factors::default();
+        let mut rhs = [0.; 2];
+        factors.build(&mut [vec![1., 0.], vec![0., 1.]]).unwrap();
+
+        for input in [[-1., -0.], [-0., -1.]] {
+            assert!(factors.apply(&input, &mut rhs));
+            let expected = if input[0] == 0. { [0., -1.] } else { [-1., 0.] };
+            assert_eq!(rhs.map(f64::to_bits), expected.map(f64::to_bits));
+        }
+
+        factors.build(&mut [vec![1., -0.], vec![0., 1.]]).unwrap();
+        assert!(factors.apply(&[-0., 1.], &mut rhs));
+        assert_eq!(rhs.map(f64::to_bits), [0., 1.].map(f64::to_bits));
+
+        factors.build(&mut [vec![1., 0.], vec![0., 0.5]]).unwrap();
+        assert!(!factors.apply(&[1., f64::MAX], &mut rhs));
+        assert!(rhs[0].is_nan());
+        assert_eq!(rhs[1], f64::INFINITY);
+    }
 
     #[test]
     fn scaled_rl_bridge_keeps_the_exact_blocking_margin_sign() {
@@ -111,8 +221,11 @@ mod tests {
             vec![0., 0., 1., -1., 0., 0., 0., 0., -impedance, 0.],
             vec![1., 0., 0., 0., 0., 0., 0., 0., 0., -0.5],
         ];
-        let mut rhs = [0., 0., 0., 0., 0., 0., 0., 0., history, source];
-        Factors::build(&mut matrix).unwrap().apply(&mut rhs);
+        let input = [0., 0., 0., 0., 0., 0., 0., 0., history, source];
+        let mut rhs = [0.; 10];
+        let mut factors = Factors::default();
+        factors.build(&mut matrix).unwrap();
+        assert!(factors.apply(&input, &mut rhs));
 
         // KCL gives the same I in R, L and the source. KVL gives
         // -(L/h + R + Rs) I = history + source, and V(D1) = source + Rs I.
