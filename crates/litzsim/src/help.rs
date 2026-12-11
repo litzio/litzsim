@@ -129,12 +129,12 @@ The destination keeps its simulation settings.",
     (
         "status",
         "RUN_DIR",
-        "Read a background run's state, including simulatedTime and writtenTime. Waveforms can be read while running or once completed.",
+        "Read a background run's state, including simulatedTime and the published writtenTime when available. A canceled run keeps writtenTime if it retained a waveform.",
     ),
     (
         "stop",
         "RUN_DIR",
-        "Request cancellation of a background run.",
+        "Request cancellation of a background run and return its current state and writtenTime, if published. When the run becomes canceled, result.litzwave retains the rows through that writtenTime.",
     ),
     (
         "pin",
@@ -154,17 +154,17 @@ The destination keeps its simulation settings.",
     (
         "wave",
         "WAVE_FILE|RUN_DIR --channel NAME [--channel NAME ...] --from SECONDS --to SECONDS --pixels WIDTH",
-        "Read a waveform view from a waveform file or a running or completed background run directory.\nThe response includes writtenTime and complete.",
+        "Read a waveform view from a waveform file or a background run with recorded rows.\nThe response includes writtenTime and complete. A canceled run with recorded rows returns complete: false.",
     ),
     (
         "measure",
         "WAVE_FILE|RUN_DIR --channel NAME [--channel NAME ...] --from SECONDS --to SECONDS",
-        "Measure a waveform file or a running or completed background run directory.\nRead channel names from run or runs. The response includes writtenTime and complete.\nInterval statistics are average, rms, minimum and maximum in the channel's unit. Peak-to-peak is maximum minus minimum.",
+        "Measure a waveform file or a background run with recorded rows.\nRead channel names from run or runs. The response includes writtenTime and complete. A canceled run with recorded rows returns complete: false.\nInterval statistics are average, rms, minimum and maximum in the channel's unit. Peak-to-peak is maximum minus minimum.",
     ),
     (
         "runs",
         "DIR|FILE",
-        "List background runs in a circuit folder or for a specific circuit file.",
+        "List background runs in a circuit folder or for a specific circuit file. Runs with recorded rows include writtenTime, rows, timeRange and channels, including canceled runs with retained rows.",
     ),
 ];
 

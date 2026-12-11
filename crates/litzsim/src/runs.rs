@@ -80,6 +80,13 @@ struct Status {
     error: Option<Value>,
 }
 
+impl Status {
+    fn has_final_wave(&self) -> bool {
+        self.state == State::Completed
+            || (self.state == State::Canceled && self.written_time.is_some())
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 struct StagedMetrics {
     warnings: Vec<solver::Warning>,
@@ -250,20 +257,20 @@ impl Runs {
         })
     }
 
-    /// The waveform of a completed or running run folder, or of a waveform file
-    /// given directly, along with whether the data is complete. Completed rows
+    /// The waveform of a run folder or a file, along with whether the run
+    /// reached the end of its simulation (or a file was given directly). Final rows
     /// stay in memory while the file stamp matches; in-progress runs append
     /// newly flushed rows incrementally.
     fn waveform(&mut self, path: PathBuf) -> Result<(&waves::Waveform, bool), Value> {
         if path.is_file() {
-            return self.complete_waveform(path.clone(), &path);
+            return self.complete_waveform(path.clone(), &path, true);
         }
         let status = recover_run(&path)?;
+        if status.has_final_wave() {
+            let result = path.join(RESULT);
+            return self.complete_waveform(path, &result, status.state == State::Completed);
+        }
         match status.state {
-            State::Completed => {
-                let result = path.join(RESULT);
-                self.complete_waveform(path, &result)
-            }
             State::Running | State::Stopping => {
                 let Some(written_time) = status.written_time else {
                     if self
@@ -312,12 +319,16 @@ impl Runs {
                             // The run may have completed, canceled or failed while opening
                             // `result.pending`, or not flushed its first batch yet.
                             let status = recover_run(&path)?;
+                            if status.has_final_wave() {
+                                let result = path.join(RESULT);
+                                return self.complete_waveform(
+                                    path,
+                                    &result,
+                                    status.state == State::Completed,
+                                );
+                            }
                             match status.state {
-                                State::Completed => {
-                                    let result = path.join(RESULT);
-                                    return self.complete_waveform(path, &result);
-                                }
-                                State::Canceled | State::Failed => {
+                                State::Completed | State::Canceled | State::Failed => {
                                     return Err(run_not_completed());
                                 }
                                 State::Running | State::Stopping
@@ -335,7 +346,7 @@ impl Runs {
                     }
                 }
             }
-            State::Canceled | State::Failed => {
+            State::Completed | State::Canceled | State::Failed => {
                 if self
                     .wave
                     .as_ref()
@@ -352,6 +363,7 @@ impl Runs {
         &mut self,
         key: PathBuf,
         result: &Path,
+        complete: bool,
     ) -> Result<(&waves::Waveform, bool), Value> {
         let stamp = Stamp::of(result).map_err(io_error)?;
         let reuse = matches!(
@@ -372,7 +384,7 @@ impl Runs {
         let Some(CachedWave::Complete { wave, .. }) = self.wave.as_ref() else {
             unreachable!("completed waveform loaded");
         };
-        Ok((wave, true))
+        Ok((wave, complete))
     }
 }
 
@@ -865,7 +877,7 @@ pub fn supervise(path: &Path, owned: bool) -> Result<(), Value> {
     let mut status = read_json(&path.join(STATUS)).map_err(io_error)?;
     finish(path, &mut status, exit);
     let published = write_status(path, &status).map_err(io_error);
-    if published.is_err() && status.state == State::Completed {
+    if published.is_err() && status.has_final_wave() {
         let _ = fs::remove_file(path.join(RESULT));
     }
     drop(active);
@@ -1067,11 +1079,15 @@ fn monitor(
 
 fn finish(path: &Path, status: &mut Status, exit: Result<Option<ExitStatus>, Value>) {
     let result = match exit {
-        Ok(_) if status.state == State::Stopping => {
+        Ok(_) if status.state == State::Stopping => (|| {
+            if let Some(written_time) = status.written_time {
+                let staged = path.join(STAGED);
+                waves::finish_staged_until(&staged, written_time).map_err(io_error)?;
+                rename_staged(&staged, &path.join(RESULT)).map_err(io_error)?;
+            }
             status.state = State::Canceled;
-            status.written_time = None;
             Ok(())
-        }
+        })(),
         Ok(Some(exit)) if exit.success() => (|| {
             let metrics: StagedMetrics = read_json(&path.join(STAGED_METRICS)).map_err(io_error)?;
             rename_staged(&path.join(STAGED), &path.join(RESULT)).map_err(io_error)?;
@@ -1307,7 +1323,7 @@ fn read_listed_run(
     run["startedAt"] = json!(started);
     run["circuit"] = json!(status.circuit);
     run["pinned"] = path.join(PINNED).exists().into();
-    if status.state == State::Completed {
+    if status.has_final_wave() {
         let summary = waves::summary(&path.join(RESULT)).map_err(io_error)?;
         run["rows"] = summary.rows.into();
         run["timeRange"] = json!(summary.time_range);
@@ -1407,6 +1423,11 @@ fn recover_run(path: &Path) -> Result<Status, Value> {
     let _control = control(path)?;
     let mut status: Status = read_json(&path.join(STATUS)).map_err(io_error)?;
     if matches!(status.state, State::Running | State::Stopping) {
+        // A supervisor can exit between sealing a stopped result and publishing
+        // the terminal state. Recovery still treats that run as failed.
+        if status.state == State::Stopping && status.written_time.is_some() {
+            let _ = fs::remove_file(path.join(RESULT));
+        }
         status.state = State::Failed;
         status.written_time = None;
         status.error = Some(error(
@@ -1463,10 +1484,7 @@ fn replace_json(path: &Path, name: &str, value: &impl Serialize) -> io::Result<(
 }
 
 fn run_not_completed() -> Value {
-    error(
-        "runNotCompleted",
-        "Waveforms are available only for running or completed runs",
-    )
+    error("runNotCompleted", "This run has no available waveform")
 }
 
 fn ok(mut result: Value) -> Value {

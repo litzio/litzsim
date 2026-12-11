@@ -680,6 +680,16 @@ mod tests {
         assert_eq!(summary.rows, 3);
         assert_eq!(summary.time_range, [0.0, 1.0]);
 
+        let stopped = dir.join("stopped.litzwave");
+        fs::copy(&path, &stopped).unwrap();
+        finish_staged_until(&stopped, 1.0).unwrap();
+        assert_eq!(super::summary(&stopped).unwrap().rows, 3);
+        assert_eq!(read(&stopped).unwrap().samples, bounded.samples);
+        assert_eq!(
+            fs::metadata(&stopped).unwrap().len() + 16 + 5,
+            fs::metadata(&path).unwrap().len()
+        );
+
         let mut incremental = read_partial_until(&path, 0.0).unwrap();
         assert_eq!(incremental.rows().len(), 1);
         extend_partial_until(&mut incremental, &path, 1.0).unwrap();
@@ -755,6 +765,31 @@ pub fn finish_staged(path: &Path, wave: &mut Waveform) -> io::Result<()> {
     file.seek(SeekFrom::Start(MAGIC.len() as u64))?;
     file.write_all(&(total_rows as u64).to_le_bytes())?;
     file.flush()?;
+    file.sync_all()
+}
+
+/// Seal the published prefix after the writer exits. The published time is
+/// always at the end of a complete timestamp group, including both limits.
+pub fn finish_staged_until(path: &Path, written_time: f64) -> io::Result<()> {
+    let mut file = open_shared_write(path, false)?;
+    let mut reader = open_shared_read(path)?;
+    let file_size = reader.metadata()?.len();
+    let PartialHeader {
+        rows,
+        header_size,
+        channels,
+    } = read_header_partial(&mut reader, file_size)?;
+    let row_size = channels.len() as u64 * 8;
+    let rows = bounded_row_count(&mut reader, header_size, rows, row_size, written_time)?;
+    let end = header_size + rows * row_size;
+    reader.seek(SeekFrom::Start(end - row_size))?;
+    if f64::from_le_bytes(read_bytes(&mut reader)?) != written_time {
+        return Err(invalid("waveform is missing its published last timestamp"));
+    }
+    drop(reader);
+    file.set_len(end)?;
+    file.seek(SeekFrom::Start(MAGIC.len() as u64))?;
+    file.write_all(&rows.to_le_bytes())?;
     file.sync_all()
 }
 
