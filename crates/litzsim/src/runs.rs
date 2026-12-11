@@ -1317,7 +1317,8 @@ pub fn list_circuit(file: &Path) -> Response {
 
 /// Runs of a circuit folder, newest first, or only those of `circuit` and those
 /// without a recorded circuit. Completed runs add the rows, time range and
-/// signals of their result, read from its header.
+/// signals of their result, read from its header. Folder listings omit runs
+/// with missing or damaged final waveforms.
 pub fn list(directory: &Path, circuit: Option<&str>) -> Response {
     let root = directory.join("runs");
     let entries = match fs::read_dir(&root) {
@@ -1388,7 +1389,21 @@ fn read_listed_run(
     run["circuit"] = json!(status.circuit);
     run["pinned"] = path.join(PINNED).exists().into();
     if status.has_final_wave() {
-        let summary = waves::summary(&path.join(RESULT)).map_err(io_error)?;
+        let summary = match waves::summary(&path.join(RESULT)) {
+            Ok(summary) => summary,
+            Err(err)
+                if circuit.is_none()
+                    && matches!(
+                        err.kind(),
+                        io::ErrorKind::InvalidData
+                            | io::ErrorKind::UnexpectedEof
+                            | io::ErrorKind::NotFound
+                    ) =>
+            {
+                return Ok(None);
+            }
+            Err(err) => return Err(io_error(err)),
+        };
         run["rows"] = summary.rows.into();
         run["timeRange"] = json!(summary.time_range);
         run["channels"] = snapshot_channels(path, &status.revision, &summary.channels);

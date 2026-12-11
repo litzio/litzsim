@@ -19,8 +19,27 @@ import {
   coreCall, waveViewSession, waveViewSettings,
 } from "./rules.js";
 import { apply, call, memoryStorage, root, send } from "./fixtures.mjs";
-import { editorSheet, locatedPart, ownEntry, scopedRequest, subcircuitTrail } from "./subcircuits.js";
+import { definitionUseLabel, editorSheet, expandBlockReason, locatedPart, ownEntry, scopedRequest, subcircuitTrail } from "./subcircuits.js";
 import { definitionDefaults, parameterFields, valueParameters } from "./value-fields.js";
+
+test("subcircuit actions present current block and port state and use paths returned by the core", async () => {
+  const opened = await call("inspect", { file: `${root}examples/pfc-cllc-system.litzsim` });
+  const { document } = opened;
+  assert.equal(expandBlockReason({ rootDocument: document }, document.parts.X2), undefined);
+  const disabled = await apply(opened, [{ op: "setState", id: "X2", state: "disabled" }]);
+  assert.equal(expandBlockReason({ rootDocument: disabled.document }, disabled.document.parts.X2), "블록을 활성으로 되돌린 뒤 펼치세요.");
+  const port = await call("apply", { document, in: "CLLC", expectedRevision: opened.revision,
+    ops: [{ op: "setState", id: "bus", state: "disabled" }] });
+  assert.equal(expandBlockReason({ rootDocument: port.document }, port.document.parts.X2), "정의 안의 포트를 활성으로 되돌린 뒤 펼치세요.");
+  assert.equal(expandBlockReason({ rootDocument: document, scope: "PFC" }, document.subcircuits.PFC.parts.X1),
+    "회로 최상위의 블록만 펼칠 수 있습니다.");
+
+  for (const [name, label] of [["CLLC", "X2"], ["PfcControl", "PFC/X1"]]) {
+    const response = await send("apply", { document, expectedRevision: opened.revision, ops: [{ op: "removeSubcircuit", name }] });
+    assert.equal(response.error.reason, "inUse");
+    assert.deepEqual(response.error.uses.map(definitionUseLabel), [label]);
+  }
+});
 
 test("definition and variable names that match JavaScript keys use only explicit file scope and own values", async () => {
   const opened = await rc();
@@ -186,6 +205,11 @@ test("creating blank and bundled circuits returns a saved revision and never rep
   const folder = mkdtempSync(path.join(tmpdir(), "litzsim-create-"));
   try {
     const directory = path.join(root, "examples");
+    const catalog = JSON.parse(readFileSync(path.join(directory, "catalog.json"), "utf8"));
+    const listed = await call("listExamples", { directory });
+    assert.deepEqual(listed.examples, catalog);
+    assert.ok(listed.examples.every(example => typeof example.category === "string" && example.category.length > 0));
+    assert.equal(listed.examples.find(example => example.file === "buck.litzsim").category, "DC-DC");
     const blank = path.join(folder, "blank.litzsim");
     const example = "buck.litzsim";
     const original = path.join(directory, example);

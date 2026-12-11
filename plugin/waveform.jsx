@@ -1,7 +1,7 @@
 import React from "react";
 import { formatSI, parseSI } from "./parts.js";
 import {
-  addPlotSignal, applyToAll, axisUnits, defaultRun, formatValue, keepSignals, niceStep, panRange,
+  addPlotSignal, applyToAll, axisUnits, chooseWaveformRun, defaultRun, formatValue, keepSignals, niceStep, panRange,
   plotRanges, plotSignalLabel, readTimeAxis, renamePlotSignal, resetPlotRanges, searchPlotChannels,
   showsTimeAxis, tickLabels, ticks, timeAxisProblem, toggleSignalAxis, zoomAxis, zoomRange,
 } from "./plot.js";
@@ -203,6 +203,11 @@ const WAVE_ICONS = {
   Plus: [
     ["path", { d: "M5 12h14", key: "1ays0h" }],
     ["path", { d: "M12 5v14", key: "s699le" }],
+  ],
+  Rows3: [
+    ["rect", { width: "18", height: "18", x: "3", y: "3", rx: "2", key: "afitv7" }],
+    ["path", { d: "M21 9H3", key: "1338ky" }],
+    ["path", { d: "M21 15H3", key: "9uk58r" }],
   ],
   Ruler: [
     ["path", { d: "M21.3 15.3a2.4 2.4 0 0 1 0 3.4l-2.6 2.6a2.4 2.4 0 0 1-3.4 0L2.7 8.7a2.41 2.41 0 0 1 0-3.4l2.6-2.6a2.41 2.41 0 0 1 3.4 0Z", key: "icamh8" }],
@@ -665,7 +670,7 @@ function TimeAxis({ ui, live, full, step, onApply, onAuto }) {
   </div>;
 }
 
-function WaveformWindow({ ui, adapter, circuitFile, waveOpen }) {
+function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) {
   const { useState, useRef, useMemo, useEffect, useLayoutEffect } = React;
   // The result to show (a run of a circuit file, or a waveform file) and whether the
   // storage has answered; what the circuit screens last said about their circuits and runs.
@@ -683,6 +688,7 @@ function WaveformWindow({ ui, adapter, circuitFile, waveOpen }) {
   const [loaded, setLoaded] = useState(null);
   const loadedPublication = useRef(null);
   const [runId, setRunId] = useState(null);
+  const requestedRun = useRef(null);
   const [selectedGraphs, setGraphs] = useState([]);
   const [cursorsOn, setCursorsOn] = useState(false);
   const [readout, setReadout] = useState(null);
@@ -768,6 +774,10 @@ function WaveformWindow({ ui, adapter, circuitFile, waveOpen }) {
     let open = true;
     const session = resultSession(adapter.storage, (pointer, count, opened) => {
       if (!open) return;
+      const requested = requestedRun.current;
+      if (requested && pointer.at > requested.at && pointer.runId !== requested.runId) {
+        requestedRun.current = null;
+      }
       setResult(pointer);
       setOpens(count);
       setProgress(current => progressAfterResult(current, pointer, opened));
@@ -803,6 +813,19 @@ function WaveformWindow({ ui, adapter, circuitFile, waveOpen }) {
       try { unsubscribe?.(); } catch { /* the Host already dropped the subscription */ }
     };
   }, [adapter, circuitFile, Boolean(waveOpen)]);
+
+  useEffect(() => {
+    if (!circuitFile || circuitRequest == null) return undefined;
+    let current = true;
+    adapter.call("readWaveformOpen", { file: circuitFile }).then(({ selection }) => {
+      if (!current || !selection) return;
+      requestedRun.current = selection;
+      setReload(count => count + 1);
+    }).catch(failure => {
+      if (current) fail(failure);
+    });
+    return () => { current = false; };
+  }, [adapter, circuitFile, circuitRequest]);
 
   // Litzio keeps this screen mounted when its entry file moves.
   useLayoutEffect(() => {
@@ -960,8 +983,17 @@ function WaveformWindow({ ui, adapter, circuitFile, waveOpen }) {
       const samePublication = publication === loadedPublication.current;
       loadedPublication.current = publication;
       setLoaded(previous => samePublication ? { ...previous, runs: list } : { source: result, runs: list, load: request });
-      const preferred = defaultRun(list, result.runId ?? FILE_RUN) ?? (circuitFile ? list[0]?.runId : null) ?? null;
-      setRunId(previous => samePublication && list.some(item => item.runId === previous) ? previous : preferred);
+      const selection = requestedRun.current;
+      const requested = sameFile(selection?.file, circuitFile) ? selection : null;
+      setRunId(previous => chooseWaveformRun(list, requested?.runId, previous, result.runId ?? FILE_RUN, circuitFile, samePublication));
+      if (requested && !requested.acknowledged) {
+        requested.acknowledged = true;
+        void adapter.call("clearWaveformOpen", { file: circuitFile, token: requested.token }).catch(() => {});
+        if (!list.some(run => run.runId === requested.runId)) {
+          requestedRun.current = null;
+          setError("선택한 실행 기록을 찾을 수 없습니다.");
+        }
+      }
     }).catch(failure => {
       if (!live.closed && request === live.request) fail(failure);
     });
@@ -1583,7 +1615,10 @@ function WaveformWindow({ ui, adapter, circuitFile, waveOpen }) {
           <span style={styles.formLabel} tabIndex={0} aria-describedby={hintId}>파형 파일</span>
         }</HeaderDetail>
         : <HeaderDetail text={runDetail} style={compactHeader ? { flex: "1 1 0", minWidth: "6.75rem" } : undefined}>{hintId =>
-          <ui.Select label="실행 기록" hideLabel value={runId} options={runOptions} onValueChange={setRunId}
+          <ui.Select label="실행 기록" hideLabel value={runId} options={runOptions} onValueChange={value => {
+            requestedRun.current = null;
+            setRunId(value);
+          }}
             aria-describedby={hintId} style={{
               width: wideHeader ? "15rem" : compactHeader ? "100%" : "8rem", minWidth: 0,
               textOverflow: "ellipsis", paddingInlineStart: "var(--space-2)", paddingInlineEnd: "var(--space-6)",
@@ -1608,7 +1643,9 @@ function WaveformWindow({ ui, adapter, circuitFile, waveOpen }) {
         : <ui.Button size="sm" style={{ paddingInline: "var(--space-1)" }}
           title={circuitTarget ?? "LitzSim 회로 화면을 엽니다."} data-open-circuit="" onClick={openCircuit}>회로</ui.Button>}
       {run && <>
-        {wideHeader && <ui.Button size="sm" {...timeAxisToggle}><WaveIcon icon={timeAxisIcon} />각 그래프에 X축 표시</ui.Button>}
+        {wideHeader && <IconButton ui={ui} icon={WAVE_ICONS.Rows3} label="각 그래프에 X축 표시"
+          hint={showEachTimeAxis ? "각 그래프의 X축 숨기기" : "각 그래프에 X축 표시"}
+          variant={showEachTimeAxis ? "outline" : "ghost"} {...timeAxisToggle} />}
         <IconButton ui={ui} icon={WAVE_ICONS.Ruler} label="커서" aria-pressed={cursorsOn}
           hint={cursorsOn ? "커서 끄기" : "커서 켜기"} variant={cursorsOn ? "outline" : "ghost"} onClick={toggleCursors} />
         <IconButton ui={ui} icon={WAVE_ICONS.Maximize} label="전체 보기" hint="전체 보기 (그래프에서 Home)" onClick={() => fullView(performance.now())} />

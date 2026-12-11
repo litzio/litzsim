@@ -12,6 +12,9 @@ export default function Screen({ React, ui, invoke, storage, pickPath, confirm, 
     async pickCircuit() {
       return (await pickPath({ kind: "file", extensions: [".litzsim"] }))?.path ?? null;
     },
+    async pickWave() {
+      return (await pickPath({ kind: "file", extensions: [".litzwave"] }))?.path ?? null;
+    },
     async pickNewCircuit(options) {
       return (await pickPath({ ...options, kind: "newFile", extension: ".litzsim" }))?.path ?? null;
     },

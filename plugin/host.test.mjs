@@ -65,6 +65,53 @@ function fakeCore(script, options) {
   return realSpawn(process.execPath, ["--input-type=module", "-e", script], options);
 }
 
+test("Host recent paths cap concurrent opens, promote saves, and prune missing files without reopening circuits", async t => {
+  const children = trackCore(t);
+  const folder = mkdtempSync(path.join(tmpdir(), "litzsim-recents-"));
+  const paths = Array.from({ length: 22 }, (_, index) => path.join(folder, `${index}.litzsim`));
+  // These are intentionally not valid circuits. Listing recents only stats the files.
+  for (const file of paths) writeFileSync(file, "{}");
+  const values = new Map();
+  const storage = {
+    get: async key => values.get(key),
+    async set(key, value) {
+      await delay(1);
+      values.set(key, value);
+    },
+  };
+  const host = await activate({ storage });
+  t.after(async () => {
+    await host.dispose();
+    rmSync(folder, { recursive: true, force: true });
+  });
+  const { rememberRecentCircuit: remember, listRecentCircuits: list } = host.operations;
+  assert.deepEqual(await list(), { ok: true, entries: [] });
+  await Promise.all(paths.map(file => remember({ file })));
+  const expected = paths.slice(2).reverse();
+  assert.deepEqual(values.get("recentCircuitPaths"), expected);
+
+  const [recent, reopened] = expected;
+  rmSync(recent);
+  const [result] = await Promise.all([list(), remember({ file: paths[0] }), remember({ file: reopened })]);
+  assert.deepEqual(result.entries.map(entry => entry.file), expected.slice(1));
+  assert.equal(result.entries[0].folder, path.basename(folder));
+  assert.ok(Number.isFinite(result.entries[0].modified));
+  assert.deepEqual(values.get("recentCircuitPaths"), [reopened, paths[0], ...expected.slice(2)]);
+  await remember({ file: paths[1], from: reopened });
+  assert.deepEqual(values.get("recentCircuitPaths"), [paths[1], paths[0], ...expected.slice(2)]);
+  if (process.platform === "win32") {
+    const alias = paths[0].toUpperCase().replaceAll("\\", "/");
+    const original = (await list()).entries.find(entry => entry.file === paths[0]);
+    await remember({ file: alias });
+    const records = (await list()).entries;
+    assert.equal(records.length, 20);
+    assert.equal(records[0].fileKey, original.fileKey);
+    assert.equal(records[0].directoryKey, original.directoryKey);
+  }
+  assert.equal((await remember({ file: "relative.litzsim" })).ok, false);
+  assert.equal(children.length, 1);
+});
+
 test("a rename cannot overwrite a newer view from the open waveform", { timeout: 5000 }, async t => {
   assert.ok(executable, "build the core first: cargo build --release");
   trackCore(t);

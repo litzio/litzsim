@@ -61,8 +61,12 @@ fn package_plugin() -> Result<(), Box<dyn Error>> {
     fs::create_dir_all(output.join("vendor/katex"))?;
     for file in [
         "host.mjs",
+        "recent-circuits.mjs",
+        "recent-runs.js",
         "screen.jsx",
         "editor.jsx",
+        "start-screen.jsx",
+        "start-screen.css",
         "run-progress.js",
         "run-progress.jsx",
         "properties.jsx",

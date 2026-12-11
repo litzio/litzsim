@@ -33,6 +33,20 @@ export function scopedRequest(sheet) {
   return { document: sheet.rootDocument, in: sheet.scope };
 }
 
+export function expandBlockReason(sheet, block) {
+  if (block.state) return "블록을 활성으로 되돌린 뒤 펼치세요.";
+  if (sheet.scope) return "회로 최상위의 블록만 펼칠 수 있습니다.";
+  const parts = ownEntry(sheet.rootDocument.subcircuits, block.definition)?.parts;
+  if (Object.values(parts ?? {}).some(part => part.state && ["port", "inputPort", "outputPort"].includes(part.type))) {
+    return "정의 안의 포트를 활성으로 되돌린 뒤 펼치세요.";
+  }
+}
+
+export function definitionUseLabel(path) {
+  const parts = /^\/(?:subcircuits\/([^/]+)\/)?parts\/(.+)$/.exec(path);
+  return parts ? parts.slice(1).filter(Boolean).join("/") : path;
+}
+
 export function locatedPart(document, partPath) {
   if (!partPath) return null;
   const ids = partPath.split("/");

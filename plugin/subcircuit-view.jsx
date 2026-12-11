@@ -38,7 +38,9 @@ export function DefinitionSummary({ ui, name, info, onHide, onUse }) {
   </>;
 }
 
-export function CreateSubcircuitPopover({ ui, session, onClose, onCreate }) {
+export function SubcircuitNamePopover({ ui, session, onClose, onApply }) {
+  const detach = session.operation.op === "detachSubcircuit";
+  const title = detach ? "링크 끊기" : "서브회로로 만들기";
   const id = React.useId();
   const form = React.useRef(null);
   const [name, setName] = React.useState("");
@@ -51,28 +53,38 @@ export function CreateSubcircuitPopover({ ui, session, onClose, onCreate }) {
     if (!name.trim() || submitting.current) return;
     submitting.current = true;
     setPending(true);
-    const result = await onCreate(name.trim());
-    if (result?.created) onClose();
+    const result = await onApply(name.trim());
+    if (result?.applied) onClose();
     else {
       setError(result?.error ?? "");
       submitting.current = false;
       setPending(false);
     }
   }
-  return <ui.Popover anchor={session.anchor} open compact side="right" align="start" label="서브회로로 만들기"
+  return <ui.Popover anchor={session.anchor} open compact side="right" align="start" label={title}
     onOpenChange={open => { if (!open && !submitting.current) onClose(false); }}>
     <form ref={form} onSubmit={submit} style={{ ...grid, minWidth: "13rem" }}>
-      <strong>서브회로로 만들기</strong>
-      <span style={muted}>선택한 소자 {session.ids.length}개</span>
-      <label htmlFor={id}>정의 이름</label>
+      <strong>{title}</strong>
+      <span style={muted}>{detach ? `${session.operation.id} · ${session.definition}` : `선택한 소자 ${session.operation.ids.length}개`}</span>
+      <label htmlFor={id}>{detach ? "새 정의 이름" : "정의 이름"}</label>
       <ui.Input compact id={id} data-circuit-draft="" value={name} disabled={pending}
         onChange={event => { setName(event.target.value); setError(""); }} aria-invalid={Boolean(error)} />
       {error && <div role="alert" style={{ ...muted, color: "var(--id-color-warning)" }}>{error}</div>}
       <div style={{ ...row, justifyContent: "end" }}>
         <ui.Button size="sm" type="button" variant="ghost" disabled={pending} onClick={() => onClose()}>취소</ui.Button>
-        <ui.Button size="sm" type="submit" disabled={pending || !name.trim()}>만들기</ui.Button>
+        <ui.Button size="sm" type="submit" disabled={pending || !name.trim()}>{detach ? "링크 끊기" : "만들기"}</ui.Button>
       </div>
     </form>
+  </ui.Popover>;
+}
+
+export function DefinitionInUsePopover({ ui, problem, onClose }) {
+  return <ui.Popover anchor={problem.anchor} open compact side="right" align="start" label="정의 삭제"
+    onOpenChange={open => { if (!open) onClose(); }}>
+    <div role="alert" style={{ display: "grid", gap: "var(--space-1)", maxWidth: "18rem" }}>
+      <strong>{problem.name} 정의를 삭제할 수 없습니다</strong>
+      <span style={muted}>사용 중인 블록 · {problem.uses.join(", ")}</span>
+    </div>
   </ui.Popover>;
 }
 
