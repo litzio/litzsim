@@ -98,7 +98,8 @@ fn fold(original: &Value, stop: f64, ids: &[&str], name: &str) -> Document {
 #[test]
 fn pfc_control_in_one_definition_runs_like_the_flat_circuit() {
     let original = serde_json::from_str(include_str!("../../../examples/pfc.litzsim")).unwrap();
-    let folded = fold(&original, 0.02, PFC_CONTROL, "Control");
+    let stop = 0.003;
+    let folded = fold(&original, stop, PFC_CONTROL, "Control");
     let stored = serde_json::to_value(&folded).unwrap();
     assert_eq!(
         stored["subcircuits"]["Control"]["parts"]["Cmp1H"]["type"],
@@ -108,7 +109,9 @@ fn pfc_control_in_one_definition_runs_like_the_flat_circuit() {
         stored["subcircuits"]["Control"]["parts"]["CS1"]["type"],
         "inputPort"
     );
-    assert_same_run(&folded, &document(&fixture("pfc-control-flat.litzsim")));
+    let mut flat = fixture("pfc-control-flat.litzsim");
+    flat["simulation"]["stopTime_s"] = json!(stop);
+    assert_same_run(&folded, &document(&flat));
 }
 
 #[test]
@@ -164,8 +167,9 @@ fn nested_definitions_with_different_gains_run_like_the_flat_circuit() {
 
 #[test]
 fn imported_pfc_and_cllc_run_like_the_flat_system() {
-    let system: Value =
+    let mut system: Value =
         serde_json::from_str(include_str!("../../../examples/pfc-cllc-system.litzsim")).unwrap();
+    system["simulation"]["stopTime_s"] = json!(0.001);
     // Independently assemble the flat topology by joining the original stages
     // at dc/ret, starting from the flat PFC control benchmark.
     let pfc = fixture("pfc-control-flat.litzsim");

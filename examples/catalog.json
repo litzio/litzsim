@@ -132,6 +132,6 @@
   {
     "file": "pfc-cllc-system.litzsim",
     "title": "PFC와 CLLC 충전 시스템",
-    "description": "두 서브회로를 DC 링크 커패시터로 연결한 뒤 처음 20 ms의 응답을 관찰합니다."
+    "description": "두 서브회로를 DC 링크 커패시터로 연결한 뒤 처음 2 ms의 응답을 관찰합니다."
   }
 ]

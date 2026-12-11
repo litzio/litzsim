@@ -1524,7 +1524,7 @@
   },
   "simulation": {
     "timeStep_s": 4e-08,
-    "stopTime_s": 0.02,
+    "stopTime_s": 0.002,
     "outputStep_s": 1e-06,
     "integrationMethod": "trapezoidal"
   }
