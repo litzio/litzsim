@@ -294,6 +294,28 @@ impl Factors {
         rhs.iter().all(|value| value.is_finite())
     }
 
+    /// Only the listed rows can contain values other than positive zero.
+    /// Row scales are positive, so scaling the other rows leaves +0 unchanged.
+    pub(super) fn apply_sparse(&self, input: &[f64], rows: &[usize], rhs: &mut [f64]) -> bool {
+        rhs.fill(0.);
+        let mut has_negative_zero = false;
+        for &i in rows {
+            let value = input[i] / self.row_scales[i];
+            rhs[i] = value;
+            has_negative_zero |= value.to_bits() == (-0.0f64).to_bits();
+        }
+        if self.skip_zeros && has_negative_zero {
+            self.solve::<true>(rhs);
+            return rhs.iter().all(|value| value.is_finite());
+        }
+        self.solve::<false>(rhs);
+        if rhs.iter().all(|value| value.is_finite()) {
+            return true;
+        }
+        // Use the normal fallback to restore the omitted zero terms.
+        self.apply(input, rhs)
+    }
+
     fn solve<const RESTORE_ZEROS: bool>(&self, rhs: &mut [f64]) {
         for (k, &pivot) in self.pivots.iter().enumerate() {
             rhs.swap(k, pivot);
@@ -374,12 +396,23 @@ mod tests {
             assert_eq!(rhs.map(f64::to_bits), expected.map(f64::to_bits));
         }
 
+        let factors = factor_rows(&[vec![1., 0., 0.], vec![0., 1., 0.], vec![0., 0., 1.]]);
+        let mut sparse_rhs = [f64::NAN; 3];
+        assert!(factors.apply_sparse(&[0., -1., -0.], &[1, 2], &mut sparse_rhs));
+        assert_eq!(
+            sparse_rhs.map(f64::to_bits),
+            [0., -1., 0.].map(f64::to_bits)
+        );
+
         let factors = factor_rows(&[vec![1., -0.], vec![0., 1.]]);
         assert!(factors.apply(&[-0., 1.], &mut rhs));
         assert_eq!(rhs.map(f64::to_bits), [0., 1.].map(f64::to_bits));
 
         let factors = factor_rows(&[vec![1., 0.], vec![0., 0.5]]);
         assert!(!factors.apply(&[1., f64::MAX], &mut rhs));
+        assert!(rhs[0].is_nan());
+        assert_eq!(rhs[1], f64::INFINITY);
+        assert!(!factors.apply_sparse(&[0., f64::MAX], &[1], &mut rhs));
         assert!(rhs[0].is_nan());
         assert_eq!(rhs[1], f64::INFINITY);
     }
