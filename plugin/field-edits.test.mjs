@@ -7,7 +7,7 @@ import { arrayText, clockParameterOps, clockProperty, expressionProblem, failure
 import { PARAMETER_LABELS, formatSI, parseSI, scalarInput } from "./parts.js";
 import { clockFields, commonValueFields, parameterFields, setParameter } from "./value-fields.js";
 import { apply, call, root, send } from "./fixtures.mjs";
-import { editorSheet, subcircuitTrail } from "./subcircuits.js";
+import { editorSheet, ownEntry, subcircuitTrail } from "./subcircuits.js";
 
 test("batch fields intersect the single-part fields, comparing original values and choice lists", () => {
   const sheet = {
@@ -315,12 +315,12 @@ function renderValueField(name, ui, props) {
     },
   };
   const render = new Function("React", "arrayText", "useFieldCommit", "usePartValueDraft", "CompactValues",
-    "PARAMETER_LABELS", "setParameter", "keepValueDraft", "expressionProblem", "formatSI", "parseSI", "scalarInput", "useEditPreview",
+    "PARAMETER_LABELS", "setParameter", "keepValueDraft", "expressionProblem", "formatSI", "parseSI", "scalarInput", "useEditPreview", "ownEntry",
     `${sourceFunction(properties, "useValueDraft")}\n${prefix}
     return submission;\n}\nreturn ${name};`)(
     React, arrayText, () => ({ run: handler => ui.commits.run("field", handler), clear: () => ui.commits.clear("field") }),
     (_, submission) => ui.registerDraft(submission), null, PARAMETER_LABELS, setParameter, keepValueDraft, expressionProblem,
-    formatSI, parseSI, scalarInput, () => null,
+    formatSI, parseSI, scalarInput, () => null, ownEntry,
   );
   return (id = "R1") => {
     cursor = 0;

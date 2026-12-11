@@ -2,7 +2,7 @@ import React from "react";
 import { PARAMETER_LABELS, formatSI } from "./parts.js";
 import { expressionProblem, variableEdit } from "./rules.js";
 import { useEditPreview } from "./source-preview.jsx";
-import { scopedRequest } from "./subcircuits.js";
+import { ownEntry, scopedRequest } from "./subcircuits.js";
 import { useFieldCommit } from "./field-commit.jsx";
 
 const muted = { fontSize: "var(--font-size-xs)", color: "var(--id-color-text-muted)" };
@@ -30,7 +30,7 @@ function VariableUses({ ui, paths, jumpToPart }) {
 
 function VariableRow({ ui, context, variables, name, disabled, commit, jumpToPart, addNameInput, drafts, changeDraft }) {
   const adding = name === undefined;
-  const variable = adding ? undefined : variables[name];
+  const variable = ownEntry(variables, name);
   const source = adding ? "" : String(variable.source);
   const { newName = "", draft = source, attempted = false, failure, previewFailure } = drafts.get(name) ?? {};
   const { run: commitField, clear: clearCommit } = useFieldCommit();
@@ -64,7 +64,7 @@ function VariableRow({ ui, context, variables, name, disabled, commit, jumpToPar
   const nameError = nameRefused ? expressionProblem(problem) : (newName.trim() || attempted) && intent.nameError;
   const valueError = problem && !nameRefused ? expressionProblem(problem) : attempted && intent.valueError;
   const deleteError = failure?.action === "delete" ? expressionProblem(failure.problem) : "";
-  const evaluated = preview?.response?.variables[intent.op?.name]?.value ?? (!changed ? variable?.value : undefined);
+  const evaluated = ownEntry(preview?.response?.variables, intent.op?.name)?.value ?? (!changed ? variable?.value : undefined);
 
   function updateInput(field, value) {
     clearCommit();

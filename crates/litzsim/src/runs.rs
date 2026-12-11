@@ -1311,17 +1311,52 @@ fn read_listed_run(
         let summary = waves::summary(&path.join(RESULT)).map_err(io_error)?;
         run["rows"] = summary.rows.into();
         run["timeRange"] = json!(summary.time_range);
-        run["channels"] = json!(summary.channels);
+        run["channels"] = snapshot_channels(path, &status.revision, &summary.channels);
     } else if matches!(status.state, State::Running | State::Stopping)
         && let Some(written_time) = status.written_time
         && let Ok(summary) = waves::summary_partial_until(&path.join(STAGED), written_time)
     {
         run["rows"] = summary.rows.into();
         run["timeRange"] = json!(summary.time_range);
-        run["channels"] = json!(summary.channels);
+        run["channels"] = snapshot_channels(path, &status.revision, &summary.channels);
         run["writtenTime"] = json!(summary.time_range[1]);
     }
     Ok(Some((started, id, run)))
+}
+
+fn snapshot_channels(path: &Path, revision: &str, channels: &[waves::Channel]) -> Value {
+    // Archived runs can still be viewed if their original snapshot is unavailable.
+    let snapshot = circuit::open(&path.join(SNAPSHOT))
+        .ok()
+        .filter(|opened| opened.revision == revision);
+    channels_with_part_paths(channels, snapshot.as_ref().map(|opened| &opened.document))
+}
+
+pub(crate) fn channels_with_part_paths(
+    channels: &[waves::Channel],
+    document: Option<&Document>,
+) -> Value {
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Description<'a> {
+        #[serde(flatten)]
+        channel: &'a waves::Channel,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        part_path: Option<&'a str>,
+    }
+
+    let paths = document.and_then(|document| document.recorded_channel_paths().ok());
+    let descriptions: Vec<_> = channels
+        .iter()
+        .map(|channel| Description {
+            channel,
+            part_path: paths
+                .as_ref()
+                .and_then(|paths| paths.get(&channel.name))
+                .map(String::as_str),
+        })
+        .collect();
+    json!(descriptions)
 }
 
 pub fn status(path: &Path) -> Response {

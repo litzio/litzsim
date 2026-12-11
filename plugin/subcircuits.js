@@ -1,9 +1,13 @@
+export function ownEntry(map, key) {
+  return typeof key === "string" && map && Object.hasOwn(map, key) ? map[key] : undefined;
+}
+
 export function subcircuitTrail(document, ids) {
   const trail = [];
   let body = document;
   for (const id of ids) {
-    const definition = body.parts[id]?.definition;
-    const next = definition && document.subcircuits?.[definition];
+    const definition = ownEntry(body.parts, id)?.definition;
+    const next = ownEntry(document.subcircuits, definition);
     if (!next) break;
     trail.push({ id, definition });
     body = next;
@@ -13,7 +17,7 @@ export function subcircuitTrail(document, ids) {
 
 export function editorSheet(rootDocument, layout, trail = []) {
   const scope = trail.at(-1)?.definition;
-  const definition = rootDocument.subcircuits?.[scope];
+  const definition = ownEntry(rootDocument.subcircuits, scope);
   const document = definition ? {
     ...rootDocument,
     parts: definition.parts,
@@ -29,14 +33,13 @@ export function scopedRequest(sheet) {
   return { document: sheet.rootDocument, in: sheet.scope };
 }
 
-export function locatedPart(document, target) {
-  if (!target?.includes("/")) return null;
-  const ids = target.split("/");
-  const [last] = ids.pop().split(".");
+export function locatedPart(document, partPath) {
+  if (!partPath) return null;
+  const ids = partPath.split("/");
+  const id = ids.pop();
   const trail = subcircuitTrail(document, ids);
   if (trail.length !== ids.length) return null;
-  const parts = document.subcircuits[trail.at(-1).definition].parts;
-  const id = Object.hasOwn(parts, last) ? last : Object.keys(parts).reduce((match, id) =>
-    last.startsWith(id + "_") && id.length > (match?.length ?? 0) ? id : match, null);
-  return id ? { trail, id, path: [...ids, id].join("/") } : null;
+  const scope = trail.at(-1)?.definition;
+  const body = scope === undefined ? document : ownEntry(document.subcircuits, scope);
+  return ownEntry(body?.parts, id) ? { trail, id } : null;
 }

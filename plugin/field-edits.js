@@ -1,9 +1,10 @@
 import { pruneVariableDrafts, renamedIds, sameVariableValue, updateVariableDraft } from "./rules.js";
+import { ownEntry } from "./subcircuits.js";
 
 /** Resolve queued field edits through accepted edits to the same working copy. */
 export function queuedFieldOps(ops, document, history, current, scope) {
   if (scope !== current.sheet.scope) return null;
-  const variablesOf = snapshot => (scope ? snapshot.subcircuits?.[scope] : snapshot)?.variables ?? {};
+  const variablesOf = snapshot => (scope === undefined ? snapshot : ownEntry(snapshot.subcircuits, scope))?.variables ?? {};
   const before = history.at(-1) ?? document;
   const base = history.length ? current.history[history.length - 1]
     : current.history[0]?.previous ?? current.sheet.rootDocument ?? current.sheet.document;
@@ -50,7 +51,7 @@ export function pruneVariableDraftsAfterEdit(drafts, variables, activeName) {
   let rebased = drafts;
   for (const [name, draft] of drafts) {
     if (name === undefined || (name !== activeName && !draft.pending)) continue;
-    const current = variables[name];
+    const current = ownEntry(variables, name);
     if (current && Object.is(draft.base.source, current.source) && !sameVariableValue(draft.base, current)) {
       rebased = updateVariableDraft(rebased, name, current, previous => ({ ...previous }));
     }

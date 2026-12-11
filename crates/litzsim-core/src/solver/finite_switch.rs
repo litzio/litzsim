@@ -910,7 +910,7 @@ pub(super) fn simulate(
     let channels = probes.iter().map(|&(i, q)| {
         let unit = q.unit();
         Channel {
-            name: format!("{}_{unit}", devices[i].id),
+            name: Channel::part_name(devices[i].id, unit),
             unit: unit.into(),
         }
     });

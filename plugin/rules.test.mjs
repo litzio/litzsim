@@ -19,7 +19,45 @@ import {
   coreCall, waveViewSession, waveViewSettings,
 } from "./rules.js";
 import { apply, call, memoryStorage, root, send } from "./fixtures.mjs";
-import { editorSheet, locatedPart, scopedRequest, subcircuitTrail } from "./subcircuits.js";
+import { editorSheet, locatedPart, ownEntry, scopedRequest, subcircuitTrail } from "./subcircuits.js";
+import { definitionDefaults, parameterFields, valueParameters } from "./value-fields.js";
+
+test("definition and variable names that match JavaScript keys use only explicit file scope and own values", async () => {
+  const opened = await rc();
+  const names = ["undefined", "constructor", "__proto__"];
+  for (const name of names) {
+    const created = await call("apply", {
+      document: opened.document, expectedRevision: opened.revision,
+      ops: [{ op: "createSubcircuit", ids: ["R1", "C1"], name }],
+    });
+    const [id] = created.receipt.created;
+    const edited = await call("apply", {
+      document: created.document, expectedRevision: created.layout.revision, in: name,
+      ops: names.map((name, index) => ({ op: "setVariable", name, value: index + 1 })),
+    });
+    const reopened = await call("inspect", { document: edited.document });
+    const layout = await call("layout", { document: reopened.document });
+    const top = editorSheet(reopened.document, layout);
+    assert.equal(top.document, reopened.document);
+    assert.deepEqual(recordedParts(top).meters, [{ id: "VC", type: "voltmeter", tag: "계측" }]);
+    const trail = subcircuitTrail(reopened.document, [id]);
+    const inside = editorSheet(reopened.document, edited.layout, trail);
+    assert.equal(inside.scope, name);
+    assert.ok(Object.hasOwn(inside.document.parts, "R1"));
+    const part = top.document.parts[id];
+    const fields = parameterFields({ ...part, parameters: valueParameters(top.document, part) });
+    const defaults = definitionDefaults(top.document, part);
+    for (const [index, variable] of names.entries()) {
+      const field = fields.find(field => field.name === variable);
+      assert.equal(field.label, variable);
+      assert.equal(field.read(part.parameters), undefined);
+      assert.equal(defaults[variable], `기본값 ${index + 1}`);
+    }
+  }
+  assert.equal(ownEntry({}, "constructor"), undefined);
+  assert.equal(ownEntry({}, "__proto__"), undefined);
+  assert.equal(ownEntry({ undefined: 1 }, undefined), undefined);
+});
 
 test("a definition edit keeps the file revision across the editor's JSON round trip", async () => {
   const opened = await call("inspect", { file: `${root}examples/pfc-stage.litzsim` });
@@ -54,8 +92,8 @@ test("a definition edit keeps the file revision across the editor's JSON round t
   });
   assert.equal(restored.receipt.beforeRevision, edited.receipt.afterRevision);
   assert.deepEqual(restored.document, created.document);
-  assert.equal(locatedPart(created.document, `X2/X1/${id}/PI1_out`).id, "PI1");
-  assert.equal(locatedPart(created.document, `X2/X1/${id}/PI1.in`).id, "PI1");
+  assert.equal(locatedPart(created.document, `X2/X1/${id}/PI1`).id, "PI1");
+  assert.equal(locatedPart(created.document, `X2/X1/${id}/PI1_out`), null);
 });
 
 test("the editor prepares a relative import and reimports through the same core operation", async () => {

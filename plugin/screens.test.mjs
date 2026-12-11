@@ -13,6 +13,35 @@ import {
 } from "./rules.js";
 import { apply, call, memoryStorage, root, send } from "./fixtures.mjs";
 import { observeRun, runDisplay } from "./run-progress.js";
+import { locatedPart } from "./subcircuits.js";
+
+test("the measurement and run channel identify their owner even when the channel name is another part ID", async () => {
+  const folder = mkdtempSync(path.join(tmpdir(), "litzsim-channel-origin-"));
+  try {
+    const file = path.join(folder, "system.litzsim");
+    copyFileSync(`${root}examples/pfc-cllc-system.litzsim`, file);
+    const opened = await call("inspect", { file });
+    const { document, layout } = await call("apply", {
+      document: opened.document, expectedRevision: opened.revision, in: "PFC",
+      ops: [{ op: "rename", id: "L2", newId: "L1_A" }],
+    });
+    const result = await call("inspect", { document, only: "measurements" });
+    const started = await call("start", { file, document, expectedRevision: layout.revision });
+    assert.equal((await finished(file, started.runId)).state, "completed");
+    const [run] = (await call("runs", { file })).runs;
+    for (const [name, partPath] of [["X1/L1_A", "X1/L1"], ["X1/L1_A_A", "X1/L1_A"]]) {
+      assert.equal(result.measurements[name].partPath, partPath);
+      const channel = run.channels.find(channel => channel.name === name);
+      const signal = readSignal({ type: "revealSignal", file, partPath: channel?.partPath });
+      assert.equal(signal?.partPath, partPath);
+      const target = locatedPart(document, signal.partPath);
+      assert.deepEqual(target, { trail: [{ id: "X1", definition: "PFC" }], id: partPath.split("/")[1] });
+    }
+    assert.equal(readSignal({ type: "revealSignal", file, name: "X1/L1_A" }), null);
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
 
 function screenChannels() {
   const screens = new Set();
@@ -769,7 +798,9 @@ test("a waveform file is read by the same core view and measurement as the run i
     copyFileSync(path.join(folder, "runs", run.runId, "result.litzwave"), waveFile);
 
     const info = await call("waveInfo", { waveFile });
-    assert.deepEqual([info.rows, info.timeRange, info.channels], [run.rows, run.timeRange, run.channels]);
+    assert.deepEqual([info.rows, info.timeRange, info.channels],
+      [run.rows, run.timeRange, run.channels.map(({ name, unit }) => ({ name, unit }))]);
+    assert.equal(run.channels.find(channel => channel.name === "VC_V").partPath, "VC");
     const channels = run.channels.map(channel => channel.name);
     const view = { channels, from_s: run.timeRange[0], to_s: run.timeRange[1] };
     // The Host passes a waveform-file request unchanged and names the folder for a run request.

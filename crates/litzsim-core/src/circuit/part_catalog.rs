@@ -95,11 +95,23 @@ fn output_unit(kind: &str, pin: &str) -> &'static str {
     }
 }
 
-/// Recorded channels of flattened parts that belong to a block.
-pub(super) fn subcircuit_measurements(circuit: &Circuit) -> BTreeMap<String, Measurement> {
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartMeasurement {
+    pub part_path: String,
+    #[serde(flatten)]
+    pub measurement: Measurement,
+}
+
+/// Recorded channels of the flat circuit, with their owning part IDs.
+pub(super) fn recorded_measurements(circuit: &Circuit) -> BTreeMap<String, PartMeasurement> {
     let connections = circuit.connections();
     let mut channels = BTreeMap::new();
-    for (id, part) in circuit.parts.iter().filter(|(id, _)| id.contains('/')) {
+    for (id, part) in &circuit.parts {
+        let describe = |measurement| PartMeasurement {
+            part_path: id.clone(),
+            measurement,
+        };
         let definition = part_definition(&part.kind).expect("validated part");
         let mut always = definition.always_recorded();
         if part.kind == "voltageProbe"
@@ -113,12 +125,12 @@ pub(super) fn subcircuit_measurements(circuit: &Circuit) -> BTreeMap<String, Mea
             }) {
                 channels.insert(
                     id.clone(),
-                    Measurement {
+                    describe(Measurement {
                         quantity: "output",
                         unit: output_unit(kind, pin),
                         from_pin: "p",
                         to_pin: None,
-                    },
+                    }),
                 );
             }
             always = None;
@@ -139,7 +151,7 @@ pub(super) fn subcircuit_measurements(circuit: &Circuit) -> BTreeMap<String, Mea
                         to_pin: Some(to_pin),
                     }
                 });
-                channels.insert(format!("{id}_{unit}"), measurement);
+                channels.insert(Channel::part_name(id, unit), describe(measurement));
             }
         }
         if part.record.output {
@@ -159,13 +171,13 @@ pub(super) fn subcircuit_measurements(circuit: &Circuit) -> BTreeMap<String, Mea
             }
             for pin in pins {
                 channels.insert(
-                    format!("{id}_{pin}"),
-                    Measurement {
+                    Channel::part_name(id, pin),
+                    describe(Measurement {
                         quantity: "output",
                         unit: output_unit(&part.kind, pin),
                         from_pin: pin,
                         to_pin: None,
-                    },
+                    }),
                 );
             }
         }

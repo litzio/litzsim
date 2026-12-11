@@ -476,7 +476,7 @@ fn run(path: &Path, out: &Path) -> Result<Value, Value> {
         "ok": true,
         "waveFile": out.to_str(),
         "rows": wave.rows().len(),
-        "channels": wave.channels(),
+        "channels": runs::channels_with_part_paths(wave.channels(), Some(&opened.document)),
         "stopTime_s": wave.rows().last().expect("initial sample")[0],
         "warnings": warnings,
         "integrationStep": integration_step,

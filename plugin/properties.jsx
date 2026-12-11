@@ -9,7 +9,7 @@ import {
 import { clockFields, definitionDefaults, parameterFields, setParameter, valueParameters } from "./value-fields.js";
 import { isComposing, keepValueDraft, partFieldOwner } from "./field-edits.js";
 import { SourcePreview, useEditPreview } from "./source-preview.jsx";
-import { scopedRequest } from "./subcircuits.js";
+import { ownEntry, scopedRequest } from "./subcircuits.js";
 import { TransferFunctionSummary } from "./transfer-function-panel.jsx";
 import { useFieldCommit, usePartValueDraft } from "./field-commit.jsx";
 
@@ -122,7 +122,7 @@ function NumberField({ ui, owner, fieldOwner = owner, restoreVersion, name, text
   const ops = [{ op: "setParameter", id: owner, key: name, value: parameter }];
   const preview = useEditPreview(context, draft !== shown && draft.trim() && parameter !== undefined ? ops : null);
   const error = problem ?? (preview?.error && expressionProblem(preview.error));
-  const evaluated = preview?.response?.resolvedParameters[owner]?.[name]
+  const evaluated = ownEntry(ownEntry(preview?.response?.resolvedParameters, owner), name)
     ?? (draft === shown ? resolved : undefined);
   const compact = React.useContext(CompactValues);
   // An empty draft has no formula of its own; a block default shows in the placeholder.
@@ -347,7 +347,7 @@ export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion
     editValue: (operations, onApplied) => editValue(selectedId, operations, onApplied) };
   const arrayField = name => <ArrayField key={`${fieldOwner}:${name}`} ui={ui} name={name}
     value={part.parameters[name]} scope={scope} disabled={busy} />;
-  const resolved = sheet.layout.resolvedParameters[selectedId] ?? {};
+  const resolved = ownEntry(sheet.layout.resolvedParameters, selectedId) ?? {};
   const defaults = definitionDefaults(sheet.document, part, resolved);
   const parameters = parameterFields({ ...part, parameters: valueParameters(sheet.document, part) }, symbol)
     .map(field => Object.hasOwn(defaults, field.name) ? { ...field, placeholder: defaults[field.name] } : field);
@@ -371,7 +371,7 @@ export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion
             {typeof field.value === "number" && sineAmplitudeField(true, field)}
           </React.Fragment>
           : <ParameterField key={field.name} ui={ui} field={field} scope={{ ...scope, owner: selectedId, fieldOwner }}
-            disabled={busy} context={context} resolved={resolved[field.name]} />)}
+            disabled={busy} context={context} resolved={ownEntry(resolved, field.name)} />)}
     </FieldGroup>}
     {clock && <FieldGroup>
       <ClockProperties key={fieldOwner} ui={ui} property={clock} scope={scope} disabled={busy} />

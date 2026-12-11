@@ -3,7 +3,7 @@ import { CATEGORIES, PARTS, ROTATE_SHORTCUT, libraryCategories, partLabel, short
 import { Schematic, sheetView, contentBounds } from "./schematic.jsx";
 import { PartTile } from "./part-tile.jsx";
 import { CircuitPath, CreateSubcircuitPopover, DefinitionSummary, ImportSubcircuitDialog } from "./subcircuit-view.jsx";
-import { editorSheet, locatedPart, scopedRequest, subcircuitTrail } from "./subcircuits.js";
+import { editorSheet, locatedPart, ownEntry, scopedRequest, subcircuitTrail } from "./subcircuits.js";
 import {
   DEFAULT_VIEW, EMPTY_SELECTION, LEFT_VIEWS, PANEL_SHORTCUTS, ambiguousText, checkConnection, circuitSignal, clampPanelWidth, clipboardShortcut, connectOp, deleteSelection, diskChange, editorNotices, errorNotice, fieldCommits,
   NAME_VIEW_SHORTCUT, RECORDING_VIEW_SHORTCUT, recordedParts,
@@ -388,7 +388,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const [widthPreview, setWidthPreview] = useState(null);
   const [variableDrafts, setVariableDrafts] = useState(() => new Map());
   const changeVariableDraft = React.useCallback((name, base, update, allowRecalculation = false) => {
-    const current = latest.current.sheet?.layout.variables[name];
+    const current = ownEntry(latest.current.sheet?.layout.variables, name);
     if (name !== undefined && !sameVariableValue(base, current)
       && !(allowRecalculation && current && Object.is(base.source, current.source))) return;
     setVariableDrafts(drafts => updateVariableDraft(drafts, name, current, update));
@@ -736,23 +736,19 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   function enterBlock(id) {
     const current = latest.current.sheet;
-    const definition = current.document.parts[id]?.definition;
+    const definition = ownEntry(current.document.parts, id)?.definition;
     if (definition) navigate([...current.trail, { id, definition }]);
   }
 
-  function revealTarget(target) {
-    const document = latest.current.sheet.rootDocument;
-    if (!target.includes("/")) navigate([], target);
-    else {
-      const found = locatedPart(document, target);
-      if (found) navigate(found.trail, found.id);
-    }
+  function revealTarget(partPath) {
+    const found = locatedPart(latest.current.sheet.rootDocument, partPath);
+    if (found) navigate(found.trail, found.id);
   }
 
   function startImport(definition) {
     const current = latest.current.sheet;
     if (definition) {
-      const source = current.rootDocument.subcircuits[definition]?.source;
+      const source = ownEntry(current.rootDocument.subcircuits, definition)?.source;
       if (source) setImportSubcircuit({ names: [source.definition], fileName: source.file, replace: true });
       return;
     }
@@ -1449,7 +1445,7 @@ export function Editor({ ui, adapter, fileOpen }) {
         const signal = readSignal(message);
         const { sheet: current, storage: { file: openFile } } = latest.current;
         if (signal?.type === "revealSignal") {
-          if (current && sameFile(signal.file, openFile)) revealTarget(signal.name);
+          if (current && sameFile(signal.file, openFile)) revealTarget(signal.partPath);
           return;
         }
         if (signal?.type === "circuitQuery") {
@@ -2117,7 +2113,8 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   const library = { ...sheet.layout, definitions: sheet.rootDocument.subcircuits ?? {}, scope: sheet.scope };
   const categories = libraryGroups(libraryCategories(library, query), collapsedGroups, query);
-  const info = definitionInfo?.[sheet.scope];
+  const info = ownEntry(definitionInfo, sheet.scope);
+  const errorPart = run?.state === "failed" ? run.error?.targetId?.split(".", 1)[0] : undefined;
   const scopeHistory = sheet.scope ? history.filter(entry => entry.scope === sheet.scope) : history.filter(entry => !entry.scope);
   const searching = Boolean(query.trim());
   const allFolded = categories.every(group => !group.open && (group.subgroups ?? []).every(subgroup => !subgroup.open));
@@ -2364,8 +2361,8 @@ export function Editor({ ui, adapter, fileOpen }) {
           <span style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
             {issues && <span style={{ color: "var(--id-color-warning)" }}>{issues}</span>}
             {runReason && <span id="litzsim-run-reason" style={{ overflowWrap: "anywhere" }}>{runReason.detail}</span>}
-            {run?.state === "failed" && locatedPart(sheet.rootDocument, run.error?.targetId) &&
-              <ui.Button size="sm" variant="ghost" onClick={() => revealTarget(run.error.targetId)}>{run.error.targetId} 보기</ui.Button>}
+            {errorPart?.includes("/") && locatedPart(sheet.rootDocument, errorPart) &&
+              <ui.Button size="sm" variant="ghost" onClick={() => revealTarget(errorPart)}>{run.error.targetId} 보기</ui.Button>}
           </span>
           <RunTime run={run} display={display} />
         </footer>

@@ -290,7 +290,10 @@ pub fn layout(document: &Document) -> Result<Layout<'_>, Error> {
 
     let mut captions = Vec::new();
     for part in document.layout_parts() {
-        let measurement = inspection.measurements.get(part.id);
+        let measurement = inspection
+            .measurements
+            .get(part.id)
+            .map(|info| &info.measurement);
         let id = part.id;
         let connected = |pin: &str| inspection.pin_nets[&format!("{id}.{pin}")].is_some();
         let (mut symbol, labels) = symbols::geometry(part, measurement, connected);

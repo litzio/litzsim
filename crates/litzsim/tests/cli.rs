@@ -301,7 +301,7 @@ fn parts_catalog_authors_a_sine_transformer_circuit() {
     let inspected = folder.run(&["inspect", "sine.litzsim", "--json"], true);
     assert_eq!(inspected["missingPins"], json!([]));
     let run = folder.run(&["run", "sine.litzsim", "sine.litzwave"], true);
-    assert_eq!(run["channels"][1], json!({"name": "VM1_V", "unit": "V"}));
+    assert_eq!(run["channels"][1], json!({"name": "VM1_V", "unit": "V", "partPath": "VM1"}));
 
     let example = include_bytes!("../../../examples/clllc-current-loop.litzsim");
     std::fs::write(folder.0.join("clllc.litzsim"), example).unwrap();
@@ -898,7 +898,10 @@ fn probe_requires_ground_before_run_admission_and_reports_an_unconnected_pin() {
         "unit": cases["signal"]["defaultUnit"]
     });
     assert_eq!(signal_channel, json!({"name":"P","unit":"1"}));
-    assert_eq!(run["channels"][1], signal_channel);
+    assert_eq!(
+        run["channels"][1],
+        json!({"name":signal_channel["name"], "unit":signal_channel["unit"], "partPath":"P"})
+    );
     let measured = directory.run(
         &[
             "measure",
@@ -955,7 +958,7 @@ fn probe_requires_ground_before_run_admission_and_reports_an_unconnected_pin() {
     circuit["nets"]["inputs"] = json!(["K.out", "A.x", "A.y"]);
     save(&circuit);
     let run = directory.run(&["run", "probe.litzsim", "angle.litzwave"], true);
-    assert_eq!(run["channels"][1], json!({"name":"P","unit":"rad"}));
+    assert_eq!(run["channels"][1], json!({"name":"P","unit":"rad","partPath":"P"}));
     assert_eq!(
         run["channels"][1]["unit"],
         cases["signal"]["unitsByDriver"]["atan2.out"]
@@ -965,7 +968,7 @@ fn probe_requires_ground_before_run_admission_and_reports_an_unconnected_pin() {
     let invalid = directory.run(&["inspect", "probe.litzsim", "--json"], false);
     assert_eq!(
         invalid["error"]["alwaysRecordedChannel"],
-        run["channels"][1]
+        json!({"name":"P","unit":"rad"})
     );
 }
 
@@ -1010,7 +1013,7 @@ fn run_publishes_ordered_original_rows_and_rejects_invalid_circuits() {
     assert_eq!(summary["warnings"], json!([]));
     assert_eq!(
         summary["channels"],
-        json!([{"name":"time","unit":"s"},{"name":"VC_V","unit":"V"}])
+        json!([{"name":"time","unit":"s"},{"name":"VC_V","unit":"V","partPath":"VC"}])
     );
     assert_eq!(wave.channels(), expected.channels());
     assert!(wave.rows().eq(expected.rows()));
@@ -1727,7 +1730,7 @@ fn control_connections_are_checked_on_load_and_edit_and_undo_restores_bytes() {
         wave["channels"]
             .as_array()
             .unwrap()
-            .contains(&json!({"name": "GAIN2_out", "unit": "1"}))
+            .contains(&json!({"name": "GAIN2_out", "unit": "1", "partPath": "GAIN2"}))
     );
 
     let edited_bytes = fs::read(&path).unwrap();
@@ -1870,7 +1873,7 @@ fn serves_json_lines_until_stdin_closes() {
     assert_eq!(
         inspection["measurements"]["AM1"],
         json!({
-            "quantity": "current", "unit": "A", "fromPin": "p", "toPin": "n"
+            "quantity": "current", "unit": "A", "fromPin": "p", "toPin": "n", "partPath": "AM1"
         })
     );
     assert_eq!(inspection["missingPins"], json!(["AM1.n", "AM1.p"]));
@@ -3044,7 +3047,11 @@ fn managed_buck_wave_matches_the_original_rows_and_failed_runs_have_no_wave() {
         listed[1]["timeRange"],
         json!([rows[0][0], rows[rows.len() - 1][0]])
     );
-    assert_eq!(listed[1]["channels"], json!(wave.channels()[1..]));
+    let channel_names = |channels: &Value| {
+        channels.as_array().unwrap().iter().map(|channel|
+            json!({"name":channel["name"], "unit":channel["unit"]})).collect::<Vec<_>>()
+    };
+    assert_eq!(channel_names(&listed[1]["channels"]), channel_names(&json!(wave.channels()[1..])));
     assert!(listed[0]["startedAt"].as_f64() >= listed[1]["startedAt"].as_f64());
     assert_eq!(listed[0]["circuit"], "broken.litzsim");
     assert_eq!(listed[1]["circuit"], "buck.litzsim");

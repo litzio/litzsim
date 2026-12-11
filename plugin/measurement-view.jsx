@@ -1,7 +1,6 @@
 import React from "react";
 import { partLabel } from "./parts.js";
 import { measurementRows } from "./rules.js";
-import { locatedPart } from "./subcircuits.js";
 
 const border = "var(--border-width) solid var(--id-color-border)";
 const list = { display: "grid", gap: "var(--space-1)", margin: 0, padding: 0, listStyle: "none" };
@@ -13,8 +12,8 @@ export function MeasurementView({ ui, sheet, recordings, busy, jumpToPart, edit,
   React.useLayoutEffect(() => () => setHover(null), [setHover]);
   const parts = measurementRows(sheet, recordings, changedIds);
   const prefix = sheet.scope ? sheet.trail.map(({ id }) => id).join("/") + "/" : "";
-  const nested = !sheet.scope ? new Map(Object.keys(measurements ?? {})
-    .map(name => locatedPart(sheet.rootDocument, name)).filter(Boolean).map(part => [part.path, part])) : null;
+  const nested = !sheet.scope ? new Set(Object.values(measurements ?? {})
+    .map(({ partPath }) => partPath).filter(partPath => partPath?.includes("/"))) : null;
   const hover = id => ({ onMouseEnter: () => setHover(id), onMouseLeave: () => setHover(null) });
   const partLink = (id, type) => <ui.Button type="button" size="sm" variant="ghost"
     style={{ justifyContent: "start", paddingInline: 0, maxWidth: "100%", height: "auto",
@@ -46,7 +45,7 @@ export function MeasurementView({ ui, sheet, recordings, busy, jumpToPart, edit,
     </ul> : <span style={muted}>놓인 계측기가 없습니다.</span>}
     {nested?.size > 0 && <>
       <h4 style={{ margin: "var(--space-3) 0 0" }}>서브회로 기록</h4>
-      <ul style={list}>{[...nested.keys()].map(path => <li key={path}>
+      <ul style={list}>{[...nested].map(path => <li key={path}>
         <ui.Button size="sm" variant="ghost" style={{ ...muted, maxWidth: "100%", whiteSpace: "normal", height: "auto" }}
           disabled={busy} onClick={() => revealTarget(path)}>{path}</ui.Button>
       </li>)}</ul>
