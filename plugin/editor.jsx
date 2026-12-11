@@ -1082,7 +1082,7 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   const hasParts = Boolean(sheet && Object.keys(sheet.rootDocument.parts).length);
   const dirty = Boolean(sheet && isDiskDirty(sheet.revision, storage));
-  useLayoutEffect(() => { adapter.setUnsaved?.(dirty); }, [adapter.setUnsaved, dirty]);
+  useLayoutEffect(() => { adapter.setUnsaved?.(dirty, dirty ? { save } : undefined); }, [adapter.setUnsaved, dirty, save]);
   const running = activeRun(run);
   const display = useRunDisplay(run, running && stoppingRun === run.timing.revealAt);
 
@@ -1275,7 +1275,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     setCommandPending(true);
     try {
       if (await inputCommits.accepted()) {
-        await afterPartValues(() => perform(() => {
+        return await afterPartValues(() => perform(() => {
           if (session === circuitSession.current && !circuitSwitches.current) return task();
         }));
       }
@@ -1287,8 +1287,8 @@ export function Editor({ ui, adapter, fileOpen }) {
     }
   }
 
-  function save() {
-    withCommittedInputs(async () => {
+  async function save() {
+    const saved = await withCommittedInputs(async () => {
       if (!(await refreshDisk())) return;
       const { sheet: current, storage } = latest.current;
       const { file, disk } = storage;
@@ -1302,11 +1302,15 @@ export function Editor({ ui, adapter, fileOpen }) {
           file, document: current.rootDocument, expectedDiskRevision: disk.diskRevision,
         });
         updateStorage({ file, disk: { diskRevision: saved.diskRevision, revision: current.revision }, pendingDisk: null });
+        return true;
       } catch (failure) {
         if (failure.code === "diskRevisionConflict") await refreshDisk();
         throw failure;
       }
     });
+    // A queued edit may have arrived while the core was writing the saved snapshot.
+    const { sheet: current, storage } = latest.current;
+    return Boolean(saved && waiting.current === 0 && !isDiskDirty(current.revision, storage));
   }
 
   function updateRun(next, file = runFile.current) {
@@ -1462,8 +1466,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     return () => { try { unsubscribe?.(); } catch { /* the Host already dropped the subscription */ } };
   }, [adapter, sheet?.scope, variablesCoverCanvas]);
 
-  // A file chosen in Litzio (explorer double-click or its file action menu). A circuit
-  // that is already open keeps its working copy; a waveform file goes to the waveform screen.
+  // A circuit chosen in Litzio keeps its working copy if it is already open.
   const openRequest = fileOpen?.request;
   const openPath = fileOpen?.path;
   useEffect(() => {
@@ -1472,11 +1475,6 @@ export function Editor({ ui, adapter, fileOpen }) {
     handledOpen.current = { request: fileOpen.request, path: fileOpen.path };
     if (request.kind === "moved") {
       followMovedCircuit(request.from, request.path);
-      return;
-    }
-    if (request.kind === "waveform") {
-      results.current.publish({ waveFile: request.path });
-      showWaveform();
       return;
     }
     perform(async () => {
@@ -1511,7 +1509,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   /** Show the waveform screen beside this one; if it is already open, Litzio activates it where it is. */
   function showWaveform(file) {
     Promise.resolve().then(() => adapter.openScreen(file)).then(opened => {
-      if (opened === false) setError("파형 화면을 열 수 없습니다. Litzio가 SDK 0.44.0 이상을 포함하는지 확인하세요.");
+      if (opened === false) setError("파형 화면을 열 수 없습니다. Litzio가 SDK 0.46.0 이상을 포함하는지 확인하세요.");
     }, failure => setError(failureText(failure)));
   }
 

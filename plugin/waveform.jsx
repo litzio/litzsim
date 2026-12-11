@@ -665,7 +665,7 @@ function TimeAxis({ ui, live, full, step, onApply, onAuto }) {
   </div>;
 }
 
-function WaveformWindow({ ui, adapter, circuitFile }) {
+function WaveformWindow({ ui, adapter, circuitFile, waveOpen }) {
   const { useState, useRef, useMemo, useEffect, useLayoutEffect } = React;
   // The result to show (a run of a circuit file, or a waveform file) and whether the
   // storage has answered; what the circuit screens last said about their circuits and runs.
@@ -677,7 +677,8 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
   const receiveResult = useRef(null);
   const [reload, setReload] = useState(0);
   // Results taken so far: one opened again is read again (see `resultSession`).
-  const [opens, setOpens] = useState(0);
+  const [resultOpens, setOpens] = useState(0);
+  const opens = waveOpen?.request ?? resultOpens;
   // The run list as read for `loaded.source`; it stays shown while a newer result loads.
   const [loaded, setLoaded] = useState(null);
   const loadedPublication = useRef(null);
@@ -700,8 +701,9 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
   const detach = useRef(new Map());
   const nextId = useRef(1);
   const viewState = useRef(null);
-  const viewFile = useRef(circuitFile);
-  viewState.current ??= waveViewSession(adapter.storage, circuitFile);
+  const viewPath = waveOpen?.path ?? circuitFile;
+  const viewFile = useRef(viewPath);
+  viewState.current ??= waveViewSession(adapter.storage, viewPath);
   // Live drawing state, read by native input handlers between React renders.
   const live = useRef({
     sourceKey: null, view: [0, 1], full: [0, 1], exact: null, ranges: new Map(), cursor: [0, 0], seq: 0, frames: 0,
@@ -710,7 +712,7 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
     drawFrame: null, frameTiming: null,
     extremes: new Map(), extremesThrough: new Map(), growingRanges: new Map(), autoRanges: new WeakMap(), axisLayout: new Map(),
   }).current;
-  const result = circuitFile
+  const result = waveOpen ? { waveFile: waveOpen.path } : circuitFile
     ? (sameFile(published?.file, circuitFile) ? { ...published, file: circuitFile } : { file: circuitFile })
     : published;
   const source = !circuitFile || loaded?.source.file === circuitFile ? loaded?.source ?? null : null;
@@ -762,6 +764,7 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
   // its signal (first opened, moved to another window, reloaded). The channel does not
   // replay, so the window also asks the circuit screens to repeat their state.
   useEffect(() => {
+    if (waveOpen) return undefined;
     let open = true;
     const session = resultSession(adapter.storage, (pointer, count, opened) => {
       if (!open) return;
@@ -799,21 +802,21 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
       receiveResult.current = null;
       try { unsubscribe?.(); } catch { /* the Host already dropped the subscription */ }
     };
-  }, [adapter, circuitFile]);
+  }, [adapter, circuitFile, Boolean(waveOpen)]);
 
-  // Litzio keeps this screen mounted when its file moves. Keep its current graphs
-  // under the new path, while reloading run history from the new circuit file.
+  // Litzio keeps this screen mounted when its entry file moves.
   useLayoutEffect(() => {
-    if (viewFile.current === circuitFile) return;
-    if (live.sourceKey === waveViewSourceKey({ file: viewFile.current })) {
-      live.sourceKey = waveViewSourceKey({ file: circuitFile });
+    if (viewFile.current === viewPath) return;
+    const sourceAt = file => waveOpen ? { waveFile: file } : { file };
+    if (live.sourceKey === waveViewSourceKey(sourceAt(viewFile.current))) {
+      live.sourceKey = waveViewSourceKey(sourceAt(viewPath));
     }
     viewState.current = viewFile.current && circuitFile
       ? viewState.current.relocate(circuitFile, (from, to) => adapter.call("moveWaveView", { from, to }))
-      : waveViewSession(adapter.storage, circuitFile);
-    viewFile.current = circuitFile;
+      : waveViewSession(adapter.storage, viewPath);
+    viewFile.current = viewPath;
     saveView();
-  }, [adapter.storage, circuitFile]);
+  }, [adapter.storage, viewPath, circuitFile, Boolean(waveOpen)]);
 
   // The remembered graphs, time range and cursors, unless the user already works in this window.
   useEffect(() => {
@@ -944,7 +947,7 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
   const attemptKey = circuitFile && attempt?.runId
     ? JSON.stringify([attempt.runId, attempt.state, recordedTime(attempt) !== null]) : null;
   useEffect(() => {
-    if (!restored || !result) return;
+    if ((!waveOpen && !restored) || !result) return;
     const request = ++live.request;
     const reading = result.waveFile
       ? adapter.call("waveInfo", { waveFile: result.waveFile }).then(info => [{
