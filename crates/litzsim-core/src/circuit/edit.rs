@@ -36,6 +36,19 @@ pub enum Operation {
         ids: Vec<String>,
         name: String,
     },
+    /// Copy the definition under a new name and point only this block to it.
+    DetachSubcircuit {
+        id: String,
+        name: String,
+    },
+    /// Replace one top-level block with its contents, keeping nested blocks.
+    ExpandSubcircuit {
+        id: String,
+    },
+    /// Delete a file-level definition that has no remaining blocks.
+    RemoveSubcircuit {
+        name: String,
+    },
     /// Import a named definition and its dependencies. Use replace to update an import.
     ImportSubcircuit {
         bundle: SubcircuitBundle,
@@ -406,6 +419,9 @@ pub fn operation_schema() -> Value {
         ],
         [{"op":"setParameter", "id":"X1", "key":"Kp", "value":null}],
         [{"op":"createSubcircuit", "ids":["ZOH_V","REF","ERR","PI_V","DPWM1"], "name":"Controller"}],
+        [{"op":"detachSubcircuit", "id":"X1", "name":"CurrentLoopCopy"}],
+        [{"op":"expandSubcircuit", "id":"X1"}],
+        [{"op":"removeSubcircuit", "name":"CurrentLoop"}],
         [{
             "op":"importSubcircuit",
             "bundle":{"Meter":{"parts":{"VM1":{"type":"voltmeter","parameters":{}}},"nets":{},"layout":{}}},
@@ -512,6 +528,11 @@ pub fn apply(
                 source,
                 replace,
             } => next.0.import_subcircuit(bundle, source, *replace),
+            Operation::ExpandSubcircuit { id } => next.0.expand_subcircuit(id).map(|()| {
+                origins.remove(id.as_str());
+                edits.parts.remove(id);
+                edits.pasted.remove(id);
+            }),
             Operation::Rename { id, new_id } => next.0.rename(id, new_id).map(|()| {
                 if let Some(origin) = origins.remove(id.as_str()) {
                     origins.insert(new_id, origin);
@@ -1209,12 +1230,15 @@ impl Circuit {
             }
             Operation::Paste { .. }
             | Operation::CreateSubcircuit { .. }
+            | Operation::ExpandSubcircuit { .. }
             | Operation::ImportSubcircuit { .. }
             | Operation::RemoveBranch { .. }
             | Operation::InsertInBranch { .. }
             | Operation::Rename { .. } => {
                 unreachable!("applied by `apply`")
             }
+            Operation::DetachSubcircuit { id, name } => self.detach_subcircuit(id, name)?,
+            Operation::RemoveSubcircuit { name } => self.remove_subcircuit(name)?,
         }
         Ok(())
     }

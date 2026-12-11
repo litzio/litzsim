@@ -179,6 +179,40 @@ impl<'a> Expression<'a> {
         })
     }
 
+    /// Keep the runtime expression and write out its local constants.
+    pub(super) fn with_constants(&self, source: &'a str, values: &BTreeMap<&str, f64>) -> String {
+        let mut result = String::new();
+        let mut end = 0;
+        for node in &self.0 {
+            let (token, value) = match *node {
+                Node::Name(name) => match values.get(name) {
+                    Some(&value) => (name, value),
+                    None => continue,
+                },
+                // Remove units so names in the destination scope cannot make
+                // an already evaluated numeric literal ambiguous.
+                Node::Number {
+                    literal,
+                    value,
+                    suffix_start,
+                    ..
+                } if suffix_start < literal.len() => (literal, value),
+                _ => continue,
+            };
+            // Tokens are slices of source, in source order.
+            let start = token.as_ptr().addr() - source.as_ptr().addr();
+            result.push_str(&source[end..start]);
+            if value.is_sign_negative() {
+                result.push_str(&format!("({value:e})"));
+            } else {
+                result.push_str(&format!("{value:e}"));
+            }
+            end = start + token.len();
+        }
+        result.push_str(&source[end..]);
+        result
+    }
+
     pub fn validate_units(&self, is_defined: impl Fn(&str) -> bool) -> Result<(), Problem> {
         for node in &self.0 {
             if let Node::Number {

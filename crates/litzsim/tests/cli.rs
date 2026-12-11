@@ -1289,6 +1289,107 @@ fn a_definition_with_blocks_flattens_inside_its_scope() {
 }
 
 #[test]
+fn subcircuit_lifecycle_batches_check_uses_and_restore_file_bytes() {
+    let folder = TestDirectory::new("subcircuit-lifecycle");
+    let file = "nested.litzsim";
+    let mut source: Value = serde_json::from_slice(include_bytes!(
+        "../../litzsim-core/tests/subcircuits/nested.litzsim"
+    ))
+    .unwrap();
+    source["simulation"]["outputStart_s"] = json!(0.0002);
+    let original = serde_json::to_vec_pretty(&source).unwrap();
+    for path in [file, "snapshot.litzsim"] {
+        std::fs::write(folder.0.join(path), &original).unwrap();
+    }
+    let inspected = folder.run(
+        &["inspect", file, "--json", "--only", "document,revision"],
+        true,
+    );
+    let before = inspected["revision"].as_str().unwrap();
+    let apply = |batch: Value, scope: Option<&str>, ok| {
+        std::fs::write(folder.0.join("ops.json"), batch.to_string()).unwrap();
+        let mut args = vec!["apply", file, "--expect", before, "--ops", "ops.json"];
+        if let Some(scope) = scope {
+            args.extend(["--in", scope]);
+        }
+        folder.run(&args, ok)
+    };
+    let blocked = apply(
+        json!([{"op":"removeSubcircuit","name":"Stage"}]),
+        None,
+        false,
+    );
+    assert_eq!(blocked["error"]["reason"], "inUse");
+    assert_eq!(
+        blocked["error"]["uses"],
+        json!(["/subcircuits/Drive/parts/S1", "/subcircuits/Drive/parts/S2"])
+    );
+    let scoped_expand = apply(
+        json!([{"op":"expandSubcircuit","id":"S1"}]),
+        Some("Drive"),
+        false,
+    );
+    assert!(
+        scoped_expand["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("without --in")
+    );
+    assert_eq!(std::fs::read(folder.0.join(file)).unwrap(), original);
+
+    for (batch, scope) in [
+        (
+            json!([{"op":"detachSubcircuit","id":"S1","name":"LocalStage"}]),
+            Some("Drive"),
+        ),
+        (json!([{"op":"expandSubcircuit","id":"X1"}]), None),
+        (
+            json!([{"op":"expandSubcircuit","id":"X1"}, {"op":"removeSubcircuit","name":"Drive"}]),
+            None,
+        ),
+    ] {
+        let applied = apply(batch.clone(), scope, true);
+        let saved: Value =
+            serde_json::from_slice(&std::fs::read(folder.0.join(file)).unwrap()).unwrap();
+        assert_eq!(saved["version"], 19);
+        assert_eq!(saved["simulation"], inspected["document"]["simulation"]);
+        match scope {
+            Some(_) => {
+                assert_eq!(
+                    applied["document"]["subcircuits"]["Drive"]["parts"]["S1"]["definition"],
+                    "LocalStage"
+                );
+                assert_eq!(
+                    applied["document"]["subcircuits"]["Drive"]["parts"]["S2"]["definition"],
+                    "Stage"
+                );
+            }
+            None => {
+                assert_eq!(applied["receipt"]["deleted"], json!(["X1"]));
+                assert_eq!(
+                    applied["document"]["subcircuits"].get("Drive").is_some(),
+                    batch.as_array().unwrap().len() == 1
+                );
+            }
+        }
+        folder.run(
+            &[
+                "undo",
+                file,
+                "--expect",
+                applied["receipt"]["afterRevision"].as_str().unwrap(),
+                "--before",
+                before,
+                "--previous",
+                "snapshot.litzsim",
+            ],
+            true,
+        );
+        assert_eq!(std::fs::read(folder.0.join(file)).unwrap(), original);
+    }
+}
+
+#[test]
 fn a_subcircuit_run_snapshot_alone_reproduces_the_waveform() {
     let folder = TestDirectory::new("subcircuit-run");
     let nested: Value = serde_json::from_str(include_str!(
