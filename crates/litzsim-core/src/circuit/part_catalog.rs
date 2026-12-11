@@ -2,9 +2,10 @@
 
 use super::variables::COEFFICIENT_KEYS;
 use super::{
-    CLARKE_KINDS, Circuit, Error, Measurement, NOT_KIND, Part, PartState, PinKind, RecordQuantity,
-    SIGNAL_CURRENT_KIND, SIGNAL_VOLTAGE_KIND, TRANSFER_FUNCTION_KIND, TRANSFORMER_KIND,
-    TRANSFORMER_PINS, TURNS_RATIO, math_block, part_definition, variables::pointer_token,
+    CLARKE_KINDS, Circuit, Document, Error, Measurement, NOT_KIND, Part, PartState, PinKind,
+    RecordQuantity, SIGNAL_CURRENT_KIND, SIGNAL_VOLTAGE_KIND, TRANSFER_FUNCTION_KIND,
+    TRANSFORMER_KIND, TRANSFORMER_PINS, TURNS_RATIO, math_block, part_definition,
+    subcircuit::Subcircuit, variables::pointer_token,
 };
 use crate::waves::Channel;
 use serde::Serialize;
@@ -152,6 +153,53 @@ pub struct PartMeasurement {
     pub part_path: String,
     #[serde(flatten)]
     pub measurement: Measurement,
+}
+
+impl Document {
+    /// Authored recording sources and state exclusions, even when the circuit cannot run.
+    pub fn configured_recordings(&self) -> BTreeMap<String, Option<PartState>> {
+        let mut recordings = BTreeMap::new();
+        collect_recordings(
+            &self.0.parts,
+            self.0.definitions(),
+            "",
+            false,
+            &mut recordings,
+        );
+        recordings
+    }
+}
+
+fn collect_recordings(
+    parts: &BTreeMap<String, Part>,
+    definitions: &BTreeMap<String, Subcircuit>,
+    prefix: &str,
+    ancestor_disabled: bool,
+    recordings: &mut BTreeMap<String, Option<PartState>>,
+) {
+    for (id, part) in parts {
+        if let Some(name) = part.definition.as_deref() {
+            collect_recordings(
+                &definitions[name].parts,
+                definitions,
+                &format!("{prefix}{id}/"),
+                ancestor_disabled || part.state == Some(PartState::Disabled),
+                recordings,
+            );
+        } else if !part.record.is_off()
+            || part_definition(&part.kind)
+                .expect("validated part")
+                .always_recorded()
+                .is_some()
+        {
+            let state = if ancestor_disabled {
+                Some(PartState::Disabled)
+            } else {
+                part.state
+            };
+            recordings.insert(format!("{prefix}{id}"), state);
+        }
+    }
 }
 
 /// Recorded channels of the flat circuit, with their owning part IDs.

@@ -34,6 +34,7 @@ impl<'a> Selection<'a> {
         // CLI contract tests compare these names with the responses, including optional fields.
         let valid = match command {
             "inspect" => &[
+                "configuredRecordings",
                 "diskRevision",
                 "document",
                 "flat",
@@ -176,15 +177,17 @@ fn create_circuit(file: &Path, document: Document) -> Result<Value, Value> {
     Ok(response)
 }
 
+fn parts_reply() -> Value {
+    let parts: Vec<_> = circuit::PART_KINDS
+        .iter()
+        .map(|kind| circuit::part_info(kind).expect("registered part"))
+        .collect();
+    json!({ "ok": true, "parts": parts })
+}
+
 pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
     let (result, disk_revision) = match args {
-        [cmd] if cmd == "parts" => {
-            let parts: Vec<_> = circuit::PART_KINDS
-                .iter()
-                .map(|kind| circuit::part_info(kind).expect("registered part"))
-                .collect();
-            return Ok(json!({ "ok": true, "parts": parts }));
-        }
+        [cmd] if cmd == "parts" => return Ok(parts_reply()),
         [cmd, kind] if cmd == "parts" => {
             let kind = text_arg(kind)?;
             let part = circuit::part_info(kind)
@@ -525,6 +528,9 @@ fn inspect_reply(
     if selection.includes("signalFlow") {
         response["signalFlow"] = json!(inspection.signal_flow());
     }
+    if selection.includes("configuredRecordings") {
+        response["configuredRecordings"] = json!(target.configured_recordings());
+    }
     if selection.includes("flat") {
         response["flat"] = target
             .flat_json()
@@ -666,6 +672,7 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
     let scope = request.scope.as_deref();
     let response = match request.op {
         "ping" => Ok(litzsim_core::ping()),
+        "parts" => Ok(parts_reply()),
         "new" => Ok(success(Document::new().inspect())),
         "listExamples" => Ok(json!({
             "ok": true,

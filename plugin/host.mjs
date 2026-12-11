@@ -192,6 +192,7 @@ export async function activate({ storage } = {}) {
         return { ok: true };
       }),
       ping: () => invoke("ping"),
+      parts: () => invoke("parts"),
       create: payload => invoke("create", payload),
       listExamples: () => invoke("listExamples", { directory: examples }),
       createExample: ({ file, example }) => invoke("createExample", { directory: examples, file, example }),

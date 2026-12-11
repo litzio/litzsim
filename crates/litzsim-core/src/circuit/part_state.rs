@@ -30,13 +30,13 @@ pub(super) fn apply(
     let mut shorts = Vec::new();
     let mut disabled_outputs = Vec::new();
     let mut bypassed_outputs = Vec::new();
-    let mut grounds = circuit
+    let disabled_grounds = circuit
         .parts
         .iter()
-        .filter(|(_, part)| part.kind == "ground");
-    let disabled_ground = grounds.next().and_then(|(id, part)| {
-        (grounds.next().is_none() && part.state == Some(PartState::Disabled)).then(|| id.clone())
-    });
+        .filter(|(_, part)| part.kind == "ground")
+        .map(|(id, part)| (part.state == Some(PartState::Disabled)).then(|| id.clone()))
+        .collect::<Option<Vec<_>>>()
+        .unwrap_or_default();
     for (id, part) in &circuit.parts {
         let Some(state) = part.state else {
             if let Some(timing) = part.sample_timing(id)?
@@ -46,10 +46,13 @@ pub(super) fn apply(
                     .get(pwm)
                     .is_some_and(|part| part.state == Some(PartState::Disabled))
             {
-                return Err(Error::invalid(
+                let mut error = Error::invalid(
                     pwm,
                     format!("Disabled part {pwm} provides the sample clock for {id}"),
-                ));
+                );
+                error.reason = Some("disabledSampleClock");
+                error.related_ids.push(id.clone());
+                return Err(error);
             }
             continue;
         };
@@ -116,19 +119,27 @@ pub(super) fn apply(
     }
     let connections = circuit.connections();
     connections.validate(circuit)?;
-    if let Some(id) = disabled_ground
+    if let Some(id) = disabled_grounds.first()
         && connections
             .nets
             .values()
             .any(|net| !net.signal && !net.terminals.is_empty())
     {
-        let mut error = Error::invalid(&id, format!("Missing reference ground: {id} is disabled"));
-        error.reason = Some("disabledReferenceGround".into());
+        let message = if disabled_grounds.len() == 1 {
+            format!("Missing reference ground: {id} is disabled")
+        } else {
+            "Missing reference ground".into()
+        };
+        let mut error = Error::invalid(id, message);
+        error.reason = Some("disabledReferenceGround");
+        if disabled_grounds.len() > 1 {
+            error.related_ids = disabled_grounds;
+        }
         return Err(error);
     }
-    for (state, outputs) in [
-        ("Disabled", disabled_outputs),
-        ("Bypassed", bypassed_outputs),
+    for (state, reason, outputs) in [
+        ("Disabled", "disabledSignalDriver", disabled_outputs),
+        ("Bypassed", "bypassedSignalDriver", bypassed_outputs),
     ] {
         for (net, id) in outputs {
             let Some(net) = connections.resolved_net(representative(&merged, net)) else {
@@ -146,10 +157,13 @@ pub(super) fn apply(
                 }
             }
             if let Some(consumer) = consumer.filter(|_| !driver) {
-                return Err(Error::invalid(
+                let mut error = Error::invalid(
                     &id,
                     format!("{state} part {id} leaves {consumer} without a signal driver"),
-                ));
+                );
+                error.reason = Some(reason);
+                error.related_ids.push(consumer.to_owned());
+                return Err(error);
             }
         }
     }
@@ -209,7 +223,11 @@ fn check_shorts(circuit: &Circuit, shorts: &[(&str, &str, String)]) -> Result<()
                     path[0],
                     format!("Bypassed parts {} short {protected} {id}", path.join(", ")),
                 );
-                error.reason = Some("bypassShortCircuit".into());
+                error.reason = Some("bypassShortCircuit");
+                error
+                    .related_ids
+                    .extend(path.into_iter().skip(1).map(str::to_owned));
+                error.related_ids.push(id.clone());
                 return Err(error);
             }
             for &(next, bypass) in &edges[&node] {
