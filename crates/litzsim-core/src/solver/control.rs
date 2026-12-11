@@ -452,6 +452,11 @@ impl Equation {
     }
 
     fn left_value(&self, time: f64) -> f64 {
+        self.left_override(time)
+            .unwrap_or_else(|| self.source_value(time))
+    }
+
+    fn left_override(&self, time: f64) -> Option<f64> {
         match *self {
             Self::Carrier {
                 sawtooth: true,
@@ -459,14 +464,14 @@ impl Equation {
                 amplitude,
                 offset,
                 phase,
-            } if cycle_resets_at(time, frequency, phase) => offset + amplitude * 0.5,
+            } if cycle_resets_at(time, frequency, phase) => Some(offset + amplitude * 0.5),
             Self::SineTheta {
                 frequency,
                 phase,
                 signed,
-            } if cycle_resets_at(time, frequency, phase) => theta_bounds(signed).1,
-            Self::Step { at, before, .. } if same_clock_time(at, time) => before,
-            _ => self.source_value(time),
+            } if cycle_resets_at(time, frequency, phase) => Some(theta_bounds(signed).1),
+            Self::Step { at, before, .. } if same_clock_time(at, time) => Some(before),
+            _ => None,
         }
     }
 }
@@ -486,7 +491,7 @@ fn theta_bounds(signed: bool) -> (f64, f64) {
 /// The controllable canonical realization of a transfer function, advanced
 /// with the trapezoidal rule
 /// `(I − hA/2)xₖ = (I + hA/2)xₖ₋₁ + (h/2)B(uₖ₋₁ + uₖ)`.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct StateSpace {
     order: usize,
     a: [f64; MAX_TRANSFER_ORDER],
@@ -495,6 +500,8 @@ pub(super) struct StateSpace {
     state: [f64; MAX_TRANSFER_ORDER],
     /// The input of the previous evaluation, None before the first.
     input: Option<f64>,
+    factors: [Option<TransferFactors>; 2],
+    next_factor: usize,
 }
 
 impl StateSpace {
@@ -506,6 +513,8 @@ impl StateSpace {
             d: function.d,
             state: [0.0; MAX_TRANSFER_ORDER],
             input: None,
+            factors: [const { None }; 2],
+            next_factor: 0,
         };
         space.a[..space.order].copy_from_slice(&function.a);
         space.c[..space.order].copy_from_slice(&function.c);
@@ -515,9 +524,24 @@ impl StateSpace {
 
     /// Advance over `interval` to the input `u` and return the output.
     fn advance(&mut self, u: f64, interval: f64) -> f64 {
+        self.state = self.advanced_state(self.input, u, interval);
+        self.input = Some(u);
+        self.output(&self.state, u)
+    }
+
+    fn output(&self, state: &[f64; MAX_TRANSFER_ORDER], u: f64) -> f64 {
+        (0..self.order).map(|j| self.c[j] * state[j]).sum::<f64>() + self.d * u
+    }
+
+    fn advanced_state(
+        &mut self,
+        previous: Option<f64>,
+        u: f64,
+        interval: f64,
+    ) -> [f64; MAX_TRANSFER_ORDER] {
         let n = self.order;
         if interval > 0.0
-            && let Some(previous) = self.input
+            && let Some(previous) = previous
         {
             let half = interval / 2.0;
             // ẋ = Ax + Bu with A's superdiagonal of ones, last row −a and B = eₙ.
@@ -528,53 +552,92 @@ impl StateSpace {
                     -(0..n).map(|j| self.a[j] * x[j]).sum::<f64>()
                 }
             };
-            let mut matrix = [[0.0; MAX_TRANSFER_ORDER]; MAX_TRANSFER_ORDER];
             let mut rhs = [0.0; MAX_TRANSFER_ORDER];
-            for row in 0..n {
-                matrix[row][row] = 1.0;
-                if row + 1 < n {
-                    matrix[row][row + 1] = -half;
-                } else {
-                    for (j, a) in self.a[..n].iter().enumerate() {
-                        matrix[row][j] += half * a;
-                    }
-                }
-                rhs[row] = self.state[row] + half * derivative(&self.state, row);
+            for (row, value) in rhs[..n].iter_mut().enumerate() {
+                *value = self.state[row] + half * derivative(&self.state, row);
             }
             rhs[n - 1] += half * (previous + u);
-            self.state[..n].copy_from_slice(&solve(&mut matrix, &mut rhs, n)[..n]);
+            // Each block owns its fixed matrix coefficients. A cache hit
+            // requires the exact interval bits for this same matrix.
+            let bits = interval.to_bits();
+            let slot = self
+                .factors
+                .iter()
+                .position(|entry| entry.as_ref().is_some_and(|f| f.interval == bits))
+                .unwrap_or_else(|| {
+                    let slot = self.next_factor;
+                    self.next_factor = (slot + 1) % self.factors.len();
+                    self.factors[slot] = Some(TransferFactors::new(&self.a, n, interval));
+                    slot
+                });
+            self.factors[slot].as_ref().unwrap().solve(&mut rhs, n)
+        } else {
+            self.state
         }
-        self.input = Some(u);
-        (0..n).map(|j| self.c[j] * self.state[j]).sum::<f64>() + self.d * u
     }
 }
 
-/// Gaussian elimination with partial pivoting for the leading `n` rows.
-fn solve(
-    matrix: &mut [[f64; MAX_TRANSFER_ORDER]; MAX_TRANSFER_ORDER],
-    rhs: &mut [f64; MAX_TRANSFER_ORDER],
-    n: usize,
-) -> [f64; MAX_TRANSFER_ORDER] {
-    for column in 0..n {
-        let pivot = (column..n)
-            .max_by(|&i, &j| matrix[i][column].abs().total_cmp(&matrix[j][column].abs()))
-            .expect("nonempty column");
-        matrix.swap(column, pivot);
-        rhs.swap(column, pivot);
-        for row in column + 1..n {
-            let factor = matrix[row][column] / matrix[column][column];
-            for j in column..n {
-                matrix[row][j] -= factor * matrix[column][j];
+#[derive(Clone)]
+struct TransferFactors {
+    interval: u64,
+    upper: [[f64; MAX_TRANSFER_ORDER]; MAX_TRANSFER_ORDER],
+    pivots: [usize; MAX_TRANSFER_ORDER],
+    factors: [[f64; MAX_TRANSFER_ORDER]; MAX_TRANSFER_ORDER],
+}
+
+impl TransferFactors {
+    fn new(a: &[f64; MAX_TRANSFER_ORDER], n: usize, interval: f64) -> Self {
+        let half = interval / 2.0;
+        let mut matrix = [[0.0; MAX_TRANSFER_ORDER]; MAX_TRANSFER_ORDER];
+        for row in 0..n {
+            matrix[row][row] = 1.0;
+            if row + 1 < n {
+                matrix[row][row + 1] = -half;
+            } else {
+                for (j, a) in a[..n].iter().enumerate() {
+                    matrix[row][j] += half * a;
+                }
             }
-            rhs[row] -= factor * rhs[column];
+        }
+        let mut pivots = [0; MAX_TRANSFER_ORDER];
+        let mut factors = [[0.0; MAX_TRANSFER_ORDER]; MAX_TRANSFER_ORDER];
+        for column in 0..n {
+            let pivot = (column..n)
+                .max_by(|&i, &j| matrix[i][column].abs().total_cmp(&matrix[j][column].abs()))
+                .expect("nonempty column");
+            matrix.swap(column, pivot);
+            pivots[column] = pivot;
+            for row in column + 1..n {
+                let factor = matrix[row][column] / matrix[column][column];
+                factors[column][row] = factor;
+                for j in column..n {
+                    matrix[row][j] -= factor * matrix[column][j];
+                }
+            }
+        }
+        Self {
+            interval: interval.to_bits(),
+            upper: matrix,
+            pivots,
+            factors,
         }
     }
-    let mut x = [0.0; MAX_TRANSFER_ORDER];
-    for row in (0..n).rev() {
-        let known: f64 = (row + 1..n).map(|j| matrix[row][j] * x[j]).sum();
-        x[row] = (rhs[row] - known) / matrix[row][row];
+
+    fn solve(&self, rhs: &mut [f64; MAX_TRANSFER_ORDER], n: usize) -> [f64; MAX_TRANSFER_ORDER] {
+        // Replay the original swaps and RHS elimination in column order.
+        for column in 0..n {
+            rhs.swap(column, self.pivots[column]);
+            for row in column + 1..n {
+                rhs[row] -= self.factors[column][row] * rhs[column];
+            }
+        }
+        let mut x = [0.0; MAX_TRANSFER_ORDER];
+        for row in (0..n).rev() {
+            let known: f64 = (row + 1..n).map(|j| self.upper[row][j] * x[j]).sum();
+            x[row] = (rhs[row] - known) / self.upper[row][row];
+        }
+        x
     }
-    x
 }
 
 #[derive(Clone, Copy)]
@@ -817,12 +880,29 @@ struct Block<'a> {
     /// Output name in the recorded channel `<id>_<name>`.
     name: &'static str,
     equation: Equation,
+    sensor_device: usize,
     inputs: Vec<usize>,
     deferred: bool,
     clock: Option<LocalClock>,
     observed: bool,
     /// Evaluated for the left limit of a sampler input.
     sample_input: bool,
+}
+
+impl Block<'_> {
+    fn take_evaluated_state(&mut self, evaluated: &Self) {
+        match (&mut self.equation, &evaluated.equation) {
+            (Equation::Pi { state, .. }, Equation::Pi { state: value, .. })
+            | (Equation::Integrator { state, .. }, Equation::Integrator { state: value, .. }) => {
+                *state = *value;
+            }
+            (Equation::TransferFunction(space), Equation::TransferFunction(value)) => {
+                space.state = value.state;
+                space.input = value.input;
+            }
+            _ => {}
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -867,16 +947,19 @@ pub(super) struct Control<'a> {
     source_path: Vec<usize>,
     resistance_consumers: BTreeMap<usize, &'a str>,
     comparators: Vec<usize>,
-    search_sources: Vec<usize>,
     physical_sources: Vec<usize>,
     observation_sources: Vec<usize>,
+    clocked_blocks: [Vec<usize>; 2],
+    discontinuous_sources: Vec<usize>,
+    electrical_sensors: bool,
     comparator_paths: BTreeMap<usize, Vec<usize>>,
+    comparator_event_paths: BTreeMap<usize, Vec<usize>>,
     trial_inputs: Vec<bool>,
     /// Sampler input values evaluated before the boundary.
     scratch: Scratch<'a>,
     drives_power: Vec<bool>,
     observer_comparators: bool,
-    nonlinear_search: Vec<usize>,
+    right_probe_outputs: Vec<usize>,
     initial_probe_scale: f64,
     step_limit: Option<(&'a str, f64, f64)>,
     late_affected: Vec<bool>,
@@ -1115,6 +1198,7 @@ impl<'a> Control<'a> {
                 id,
                 name,
                 equation,
+                sensor_device: usize::MAX,
                 inputs,
                 deferred: false,
                 clock: None,
@@ -1140,6 +1224,7 @@ impl<'a> Control<'a> {
                 id,
                 name,
                 equation,
+                sensor_device: usize::MAX,
                 inputs,
                 deferred: part.kind == PHASE_SHIFT_PWM_KIND,
                 clock: None,
@@ -1469,13 +1554,33 @@ impl<'a> Control<'a> {
                     .then_some(i)
             })
             .collect();
-        let nonlinear_search = comparators
+        let right_probe_outputs = comparators
             .iter()
             .copied()
             .filter(|output| {
                 comparator_paths[output]
                     .iter()
-                    .any(|&i| nonlinear_blocks[i])
+                    .any(|&i| nonlinear_blocks[i] || search_sources.binary_search(&i).is_ok())
+            })
+            .collect();
+        let comparator_event_paths = comparator_paths
+            .iter()
+            .map(|(&output, path)| {
+                let events = path
+                    .iter()
+                    .copied()
+                    .filter(|&i| {
+                        matches!(
+                            blocks[i].equation,
+                            Equation::Comparator
+                                | Equation::Step { .. }
+                                | Equation::Ramp { .. }
+                                | Equation::Carrier { .. }
+                                | Equation::SineTheta { .. }
+                        )
+                    })
+                    .collect();
+                (output, events)
             })
             .collect();
         // Probes share the driver's held value and recording events without
@@ -1522,6 +1627,23 @@ impl<'a> Control<'a> {
         for (block, &used) in blocks.iter_mut().zip(&sample_inputs) {
             block.sample_input = used;
         }
+        let mut clocked_blocks = [Vec::new(), Vec::new()];
+        let mut discontinuous_sources = Vec::new();
+        let mut electrical_sensors = false;
+        for (index, block) in blocks.iter().enumerate() {
+            if block.clock.is_some() {
+                clocked_blocks[usize::from(drives_power[index])].push(index);
+            }
+            if matches!(
+                block.equation,
+                Equation::Step { .. }
+                    | Equation::SineTheta { .. }
+                    | Equation::Carrier { sawtooth: true, .. }
+            ) {
+                discontinuous_sources.push(index);
+            }
+            electrical_sensors |= matches!(block.equation, Equation::Sensor(..));
+        }
         Ok(Some(Self {
             blocks,
             order,
@@ -1537,13 +1659,16 @@ impl<'a> Control<'a> {
             observer_comparators: comparators.iter().any(|&i| !drives_power[i]),
             drives_power,
             comparators,
-            search_sources,
             physical_sources,
             observation_sources,
+            clocked_blocks,
+            discontinuous_sources,
+            electrical_sensors,
             comparator_paths,
+            comparator_event_paths,
             trial_inputs: ancestors,
             scratch: Scratch::default(),
-            nonlinear_search,
+            right_probe_outputs,
             initial_probe_scale: circuit
                 .simulation
                 .time_step_s
@@ -1577,14 +1702,35 @@ impl<'a> Control<'a> {
         self.observer_comparators
     }
 
-    pub(super) fn next_event(&self, time: f64, physical: bool) -> f64 {
-        let ticks = self
-            .blocks
+    pub(super) fn bind_sensor_devices(&mut self, devices: &[super::Device<'_>]) {
+        for block in &mut self.blocks {
+            if matches!(block.equation, Equation::Sensor(..)) {
+                block.sensor_device = devices
+                    .binary_search_by_key(&block.id, |device| device.id)
+                    .expect("sensor has an electrical device");
+            }
+        }
+    }
+
+    pub(super) fn has_trial_boundary(&self, time: f64) -> bool {
+        self.discontinuous_sources
             .iter()
-            .enumerate()
-            .filter(|(i, _)| self.drives_power[*i] == physical)
-            .filter_map(|(_, block)| block.clock.as_ref())
-            .map(LocalClock::next)
+            .any(|&i| self.blocks[i].equation.left_override(time).is_some())
+            || self
+                .clocked_blocks
+                .iter()
+                .flatten()
+                .any(|&i| same_clock_time(self.blocks[i].clock.as_ref().unwrap().next(), time))
+            || self
+                .samplers
+                .iter()
+                .any(|s| same_clock_time(s.clock.next(), time))
+    }
+
+    pub(super) fn next_event(&self, time: f64, physical: bool) -> f64 {
+        let ticks = self.clocked_blocks[usize::from(physical)]
+            .iter()
+            .map(|&i| self.blocks[i].clock.as_ref().unwrap().next())
             .chain(
                 self.samplers
                     .iter()
@@ -1665,17 +1811,27 @@ impl<'a> Control<'a> {
             if self.is_discrete(i) {
                 right[i] = self.values[i];
             } else if block.equation.is_time_source() {
-                left[i] = block.equation.left_value(time);
                 right[i] = block.equation.source_value(time);
+                left[i] = block.equation.left_override(time).unwrap_or(right[i]);
             } else if block.equation.is_combinational() {
-                for side in [&mut *left, &mut *right] {
-                    side[i] = block.equation.combinational_value(
+                let evaluate = |side: &[f64]| {
+                    block.equation.combinational_value(
                         block.id,
                         time,
                         |pin| side[block.inputs[pin]],
                         block.inputs.len(),
-                    )?;
-                }
+                    )
+                };
+                left[i] = evaluate(left)?;
+                right[i] = if block
+                    .inputs
+                    .iter()
+                    .all(|&driver| left[driver].to_bits() == right[driver].to_bits())
+                {
+                    left[i]
+                } else {
+                    evaluate(right)?
+                };
             } else if let Equation::TransferFunction(space) = &block.equation {
                 let input = block.inputs[0];
                 right[i] = held[i] + space.d * (right[input] - left[input]);
@@ -1826,7 +1982,7 @@ impl<'a> Control<'a> {
         id: &str,
         time: f64,
         interval: f64,
-        mut sense: impl FnMut(&str, RecordQuantity) -> f64,
+        mut sense: impl FnMut(usize, RecordQuantity) -> f64,
     ) -> Result<(), Error> {
         let centered = |sampler: &Sampler| matches!(&sampler.clock, LocalClock::PwmCenter { pwm, .. } if pwm == id);
         if self.samplers.iter().any(|s| centered(s) && s.evaluated) {
@@ -1862,7 +2018,7 @@ impl<'a> Control<'a> {
         &mut self,
         time: f64,
         interval: f64,
-        sense: &mut dyn FnMut(&str, RecordQuantity) -> f64,
+        sense: &mut dyn FnMut(usize, RecordQuantity) -> f64,
     ) -> Result<(), Error> {
         if self.scratch.time == Some((time, interval)) {
             return Ok(());
@@ -1881,6 +2037,7 @@ impl<'a> Control<'a> {
             &[],
             false,
             &[],
+            None,
             None,
             sense,
         );
@@ -1912,7 +2069,7 @@ impl<'a> Control<'a> {
         time: f64,
         interval: f64,
         include_unrecorded_changes: bool,
-        mut sense: impl FnMut(&str, RecordQuantity) -> f64,
+        mut sense: impl FnMut(usize, RecordQuantity) -> f64,
     ) -> Result<bool, Error> {
         if self
             .samplers
@@ -1928,7 +2085,7 @@ impl<'a> Control<'a> {
         &mut self,
         time: f64,
         include_unrecorded_changes: bool,
-        sense: impl FnMut(&str, RecordQuantity) -> f64,
+        sense: impl FnMut(usize, RecordQuantity) -> f64,
     ) -> Result<bool, Error> {
         self.late_affected.fill(false);
         let changed = self.capture_due(time, include_unrecorded_changes, true, sense)?;
@@ -1941,6 +2098,7 @@ impl<'a> Control<'a> {
                 include_unrecorded_changes,
                 &[],
                 None,
+                None,
                 |_, _| unreachable!("late evaluation uses already evaluated sensors"),
             )?)
     }
@@ -1950,7 +2108,7 @@ impl<'a> Control<'a> {
         time: f64,
         include_unrecorded_changes: bool,
         after_latch: bool,
-        mut sense: impl FnMut(&str, RecordQuantity) -> f64,
+        mut sense: impl FnMut(usize, RecordQuantity) -> f64,
     ) -> Result<bool, Error> {
         // Capture simultaneously from the pre-event electrical solution and
         // the signals evaluated at that instant.
@@ -1965,7 +2123,9 @@ impl<'a> Control<'a> {
                 let driver = self.blocks[sampler.index].inputs[0];
                 let source = &self.blocks[driver];
                 let value = match source.equation {
-                    Equation::Sensor(quantity, gain) => sense(source.id, quantity) * gain,
+                    Equation::Sensor(quantity, gain) => {
+                        sense(source.sensor_device, quantity) * gain
+                    }
                     _ if sampler.evaluated && boundary_input.is_none() => {
                         self.scratch.value(time, driver, self.values[driver])
                     }
@@ -2018,6 +2178,7 @@ impl<'a> Control<'a> {
             false,
             &[],
             Some(&mut probe),
+            None,
             |_, _| unreachable!("sensor-independent block"),
         )?;
         Ok(())
@@ -2027,7 +2188,7 @@ impl<'a> Control<'a> {
         &mut self,
         clocks: &[super::Clock<'_>],
         probe: &mut RightProbe<'a, '_>,
-        sense: impl FnMut(&str, RecordQuantity) -> f64,
+        sense: impl FnMut(usize, RecordQuantity) -> f64,
     ) -> Result<(), Error> {
         self.evaluate(
             0.0,
@@ -2037,6 +2198,7 @@ impl<'a> Control<'a> {
             false,
             &[],
             Some(probe),
+            None,
             sense,
         )?;
         Ok(())
@@ -2050,7 +2212,8 @@ impl<'a> Control<'a> {
         include_unrecorded_changes: bool,
         crossings: &[super::ComparatorEdge],
         probe: Option<&mut RightProbe<'a, '_>>,
-        sense: impl FnMut(&str, RecordQuantity) -> f64,
+        endpoint: Option<&Self>,
+        sense: impl FnMut(usize, RecordQuantity) -> f64,
     ) -> Result<bool, Error> {
         self.evaluate(
             time,
@@ -2060,6 +2223,7 @@ impl<'a> Control<'a> {
             include_unrecorded_changes,
             crossings,
             probe,
+            endpoint,
             sense,
         )
     }
@@ -2071,7 +2235,7 @@ impl<'a> Control<'a> {
         crossings: &[super::ComparatorEdge],
         clocks: &[super::Clock<'_>],
         probe: &mut RightProbe<'a, '_>,
-        sense: impl FnMut(&str, RecordQuantity) -> f64,
+        sense: impl FnMut(usize, RecordQuantity) -> f64,
     ) -> Result<bool, Error> {
         self.evaluate(
             time,
@@ -2081,6 +2245,7 @@ impl<'a> Control<'a> {
             false,
             crossings,
             Some(probe),
+            None,
             sense,
         )
     }
@@ -2153,7 +2318,8 @@ impl<'a> Control<'a> {
         include_unrecorded_changes: bool,
         crossings: &[super::ComparatorEdge],
         mut probe: Option<&mut RightProbe<'a, '_>>,
-        mut sense: impl FnMut(&str, RecordQuantity) -> f64,
+        endpoint: Option<&Self>,
+        mut sense: impl FnMut(usize, RecordQuantity) -> f64,
     ) -> Result<bool, Error> {
         let trial = matches!(
             evaluation,
@@ -2247,7 +2413,7 @@ impl<'a> Control<'a> {
                     let mut right_difference = difference;
                     let check_coincident = probe.is_some()
                         && time > 0.0
-                        && self.comparator_paths[&index].iter().any(|&i| {
+                        && self.comparator_event_paths[&index].iter().any(|&i| {
                             crossings.iter().any(|edge| edge.output == i)
                                 || same_clock_time(
                                     time,
@@ -2266,11 +2432,7 @@ impl<'a> Control<'a> {
                     }
                     if right_difference == 0.0
                         && let Some(probe) = &mut probe
-                        && self.comparators.binary_search(&index).is_ok()
-                        && (self.nonlinear_search(index)
-                            || self.comparator_paths[&index]
-                                .iter()
-                                .any(|i| self.search_sources.binary_search(i).is_ok()))
+                        && self.right_probe_outputs.binary_search(&index).is_ok()
                     {
                         probe(self, index, time)?
                     } else {
@@ -2301,62 +2463,95 @@ impl<'a> Control<'a> {
                     .expect("compiled PWM");
                 f64::from(clocks[slot].right_level(time, duty))
             };
-            let value = match &mut block.equation {
-                Equation::Sensor(quantity, gain) => sense(block.id, *quantity) * *gain,
-                Equation::Constant(_)
-                | Equation::Step { .. }
-                | Equation::Ramp { .. }
-                | Equation::SineTheta { .. }
-                | Equation::Carrier { .. } => {
-                    if evaluation == Evaluation::Trial
-                        || evaluation == Evaluation::Sample && eval_time > 0.0
-                    {
-                        block.equation.left_value(eval_time)
-                    } else {
-                        block.equation.source_value(eval_time)
+            // A trial holds comparator and PWM outputs. Reuse an evaluated
+            // block only after its accepted inputs are known to have the
+            // same bits. Clocked blocks and feedback components use their
+            // ordinary acceptance path.
+            let reusable = endpoint.filter(|trial| {
+                self.trial_inputs[index]
+                    && block.clock.is_none()
+                    && (passthrough
+                        || block.equation.is_time_source()
+                        || matches!(
+                            block.equation,
+                            Equation::Sensor(..)
+                                | Equation::Integrator { .. }
+                                | Equation::Pi { .. }
+                                | Equation::TransferFunction(_)
+                        ))
+                    && block
+                        .inputs
+                        .iter()
+                        .all(|&i| self.values[i].to_bits() == trial.values[i].to_bits())
+            });
+            let value = if let Some(trial) = reusable {
+                block.take_evaluated_state(&trial.blocks[index]);
+                trial.values[index]
+            } else {
+                match &mut block.equation {
+                    Equation::Sensor(quantity, gain) => {
+                        sense(block.sensor_device, *quantity) * *gain
                     }
-                }
-                Equation::Integrator { state, min, max } => {
-                    if interval > 0.0 {
-                        *state = (*state + input(0) * interval).clamp(*min, *max);
+                    Equation::Constant(_)
+                    | Equation::Step { .. }
+                    | Equation::Ramp { .. }
+                    | Equation::SineTheta { .. }
+                    | Equation::Carrier { .. } => {
+                        if evaluation == Evaluation::Trial
+                            || evaluation == Evaluation::Sample && eval_time > 0.0
+                        {
+                            block.equation.left_value(eval_time)
+                        } else {
+                            block.equation.source_value(eval_time)
+                        }
                     }
-                    *state
-                }
-                Equation::Pi {
-                    state,
-                    kp,
-                    ki,
-                    min,
-                    max,
-                } => {
-                    let error = input(0);
-                    let increment = if interval == 0.0 {
-                        0.0
-                    } else {
-                        (*ki * error) * interval
-                    };
-                    pi_output(state, *kp * error, increment, *min, *max)
-                }
-                Equation::TransferFunction(space) => space.advance(input(0), interval),
-                Equation::Comparator => u8::from(comparator_high) as f64,
-                Equation::Pwm => pwm_level(None),
-                Equation::DutyPwm { duty } => {
-                    *duty = input(0).clamp(0.0, 1.0);
-                    if clocks.is_empty() {
-                        continue;
+                    Equation::Integrator { state, min, max } => {
+                        if interval > 0.0 {
+                            *state = (*state + input(0) * interval).clamp(*min, *max);
+                        }
+                        *state
                     }
-                    pwm_level(Some(*duty))
-                }
-                Equation::DigitalPwm { shadow, .. } => {
-                    // Every ISR input block rejects a non-finite output.
-                    *shadow = input(0).clamp(0.0, 1.0);
-                    *shadow
-                }
-                Equation::Sampler | Equation::ScheduledOutput | Equation::PhaseShiftPwm { .. } => {
-                    unreachable!("output captured or set before evaluation")
-                }
-                equation => {
-                    equation.combinational_value(block.id, eval_time, input, block.inputs.len())?
+                    Equation::Pi {
+                        state,
+                        kp,
+                        ki,
+                        min,
+                        max,
+                    } => {
+                        let error = input(0);
+                        let increment = if interval == 0.0 {
+                            0.0
+                        } else {
+                            (*ki * error) * interval
+                        };
+                        pi_output(state, *kp * error, increment, *min, *max)
+                    }
+                    Equation::TransferFunction(space) => space.advance(input(0), interval),
+                    Equation::Comparator => u8::from(comparator_high) as f64,
+                    Equation::Pwm => pwm_level(None),
+                    Equation::DutyPwm { duty } => {
+                        *duty = input(0).clamp(0.0, 1.0);
+                        if clocks.is_empty() {
+                            continue;
+                        }
+                        pwm_level(Some(*duty))
+                    }
+                    Equation::DigitalPwm { shadow, .. } => {
+                        // Every ISR input block rejects a non-finite output.
+                        *shadow = input(0).clamp(0.0, 1.0);
+                        *shadow
+                    }
+                    Equation::Sampler
+                    | Equation::ScheduledOutput
+                    | Equation::PhaseShiftPwm { .. } => {
+                        unreachable!("output captured or set before evaluation")
+                    }
+                    equation => equation.combinational_value(
+                        block.id,
+                        eval_time,
+                        input,
+                        block.inputs.len(),
+                    )?,
                 }
             };
             if !value.is_finite() {
@@ -2454,7 +2649,7 @@ impl<'a> Control<'a> {
         start: f64,
         time: f64,
         preparing: bool,
-        sense: &mut dyn FnMut(&str, RecordQuantity) -> f64,
+        sense: &mut dyn FnMut(usize, RecordQuantity) -> f64,
     ) -> Result<f64, Error> {
         let mut trial = self.clone();
         trial.evaluate(
@@ -2465,6 +2660,7 @@ impl<'a> Control<'a> {
             false,
             &[],
             None,
+            None,
             sense,
         )?;
         Ok(trial.difference(output))
@@ -2474,24 +2670,7 @@ impl<'a> Control<'a> {
         self.values.copy_from_slice(&accepted.values);
         self.feedback.clone_from(&accepted.feedback);
         for (trial, block) in self.blocks.iter_mut().zip(&accepted.blocks) {
-            match (&mut trial.equation, &block.equation) {
-                (
-                    Equation::Pi { state, .. },
-                    Equation::Pi {
-                        state: accepted, ..
-                    },
-                )
-                | (
-                    Equation::Integrator { state, .. },
-                    Equation::Integrator {
-                        state: accepted, ..
-                    },
-                ) => *state = *accepted,
-                (Equation::TransferFunction(space), Equation::TransferFunction(accepted)) => {
-                    **space = **accepted;
-                }
-                _ => {}
-            }
+            trial.take_evaluated_state(block);
         }
     }
 
@@ -2500,13 +2679,7 @@ impl<'a> Control<'a> {
     }
 
     pub(super) fn has_electrical_sensors(&self) -> bool {
-        self.blocks
-            .iter()
-            .any(|b| matches!(b.equation, Equation::Sensor(..)))
-    }
-
-    pub(super) fn nonlinear_search(&self, output: usize) -> bool {
-        self.nonlinear_search.binary_search(&output).is_ok()
+        self.electrical_sensors
     }
 
     pub(super) fn difference(&self, output: usize) -> f64 {
@@ -2526,10 +2699,20 @@ impl<'a> Control<'a> {
         &mut self,
         time: f64,
         h: f64,
-        sense: impl FnMut(&str, RecordQuantity) -> f64,
+        sense: impl FnMut(usize, RecordQuantity) -> f64,
         differences: &mut [f64],
     ) -> Result<(), Error> {
-        self.evaluate(time, h, Evaluation::Trial, &[], false, &[], None, sense)?;
+        self.evaluate(
+            time,
+            h,
+            Evaluation::Trial,
+            &[],
+            false,
+            &[],
+            None,
+            None,
+            sense,
+        )?;
         for (&output, difference) in self.comparators.iter().zip(differences) {
             *difference = self.difference(output);
         }
@@ -2607,20 +2790,17 @@ fn feedback_value(
             next
         }
         Equation::TransferFunction(space) => {
-            let mut next = **space;
-            next.input = Some(previous);
-            let value = next.advance(
-                if predict && next.d == 0.0 {
-                    previous
-                } else {
-                    u
-                },
-                interval,
-            );
+            let input = if predict && space.d == 0.0 {
+                previous
+            } else {
+                u
+            };
+            let state = space.advanced_state(Some(previous), input, interval);
             if !predict {
-                **space = next;
+                space.state = state;
+                space.input = Some(input);
             }
-            value
+            space.output(&state, input)
         }
         Equation::Pi {
             state,

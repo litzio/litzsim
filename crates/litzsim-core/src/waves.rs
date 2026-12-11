@@ -187,23 +187,41 @@ impl Waveform {
         self.rows().last().map(|row| row[0])
     }
 
-    pub(crate) fn push(&mut self, time: f64, signals: impl Iterator<Item = f64>) {
+    pub(crate) fn reserve_rows(&mut self, rows: usize) {
+        // Bound the upfront allocation for long runs and canceled simulations.
+        let max_values = (1024 * 1024) / size_of::<f64>();
+        self.samples
+            .reserve(rows.saturating_mul(self.channels.len()).min(max_values));
+    }
+
+    pub(crate) fn push(&mut self, time: f64, signals: impl Iterator<Item = f64>) -> bool {
         let width = self.channels.len();
+        let start = self.samples.len();
+        self.samples.reserve(width);
+        self.samples.push(time);
+        for value in signals {
+            if !value.is_finite() {
+                self.samples.truncate(start);
+                return false;
+            }
+            self.samples.push(value);
+        }
+        debug_assert_eq!(self.samples.len() - start, width);
         // A grid sample and successive events can share one displayed time.
         // Keep the first left limit and replace the right limit as events arrive.
-        if let Some(pair_start) = self.samples.len().checked_sub(2 * width)
+        if let Some(pair_start) = start.checked_sub(2 * width)
             && self.samples[pair_start + width] == time
             && self.samples[pair_start] == time
         {
-            self.samples.truncate(pair_start + width);
+            self.samples.copy_within(start.., pair_start + width);
+            self.samples.truncate(start);
         }
-        self.samples.push(time);
-        self.samples.extend(signals);
         if let Some(stream) = &mut self.stream
             && stream.shared.flush_requested.load(Ordering::Relaxed)
         {
             self.flush_stream_safe();
         }
+        true
     }
 
     #[cold]
@@ -662,6 +680,8 @@ mod tests {
 
             // Push temporary and final right limits at t=2; flushing must NOT expose half-pair at t=2.
             wave.push(2.0, [99.0].into_iter());
+            assert!(!wave.push(2.0, [f64::NAN].into_iter()));
+            assert_eq!(wave.rows().last().unwrap(), &[2.0, 99.0]);
             handle.request_flush();
             wave.push(2.0, [5.0].into_iter());
             assert_eq!(handle.written_time(), Some(1.0));
