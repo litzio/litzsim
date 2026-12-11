@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { moveWaveView } from "./rules.js";
 
 /**
  * Requests about a run name the circuit folder: `directory`, or the parent folder
@@ -125,7 +126,7 @@ function spawnCore(executable) {
   return { available, dispose, request, problem: () => failure && diagnostic(failure).message };
 }
 
-export async function activate() {
+export async function activate({ storage } = {}) {
   const circuits = openCircuits();
   const executable = fileURLToPath(new URL("./bin/litzsim.exe", import.meta.url));
   const examples = fileURLToPath(new URL("./examples/", import.meta.url));
@@ -144,17 +145,23 @@ export async function activate() {
     return ready;
   }
 
-  function invoke(op, payload) {
+  function enqueue(operation) {
     const task = queue.then(async () => {
       if (disposed) throw new Error("LitzSim core is stopping.");
+      return operation();
+    });
+    queue = task.catch(() => {});
+    return task;
+  }
+
+  function invoke(op, payload) {
+    return enqueue(async () => {
       if (!core?.available()) {
         const ready = await connect();
         if (op === "ping") return ready;
       }
       return core.request(op, payload);
     });
-    queue = task.catch(() => {});
-    return task;
   }
 
   try {
@@ -174,6 +181,13 @@ export async function activate() {
     operations: {
       reportOpenCircuit: payload => circuits.reportOpenCircuit(payload),
       "list-open-circuits": () => circuits.listOpenCircuits(),
+      moveWaveView: ({ from, to }) => enqueue(async () => {
+        if (![from, to].every(file => typeof file === "string" && path.isAbsolute(file))) {
+          throw new Error("Expected absolute circuit paths.");
+        }
+        await moveWaveView(storage, from, to);
+        return { ok: true };
+      }),
       ping: () => invoke("ping"),
       create: payload => invoke("create", payload),
       listExamples: () => invoke("listExamples", { directory: examples }),

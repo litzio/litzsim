@@ -663,6 +663,7 @@ export function viewSettings(stored) {
 export function viewStore(storage, key = VIEW_KEY, settings = viewSettings) {
   let tail = Promise.resolve();
   return {
+    afterWrites() { return tail; },
     async load() {
       try {
         const stored = await storage.get(key);
@@ -786,6 +787,16 @@ export function sameFile(a, b) {
   return text(a) && text(b) && fileKey(a) === fileKey(b);
 }
 
+// A full Host path can exceed the storage key's 128 byte limit. The value for
+// a scoped key also carries its file so a hash collision cannot restore another view.
+function circuitStorageKey(key, file) {
+  let hash = 0xcbf29ce484222325n;
+  for (const byte of new TextEncoder().encode(fileKey(file))) {
+    hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x100000001b3n);
+  }
+  return key + ":" + hash.toString(16);
+}
+
 /**
  * What a result signal or the stored last result points at: a run of a circuit file
  * (`file`, `runId`) or a waveform file (`waveFile`). Null for anything else. `at` is
@@ -807,6 +818,15 @@ const publishedAt = result => result?.at ?? 0;
 export function sameResult(a, b) {
   return Boolean(a && b) && (a.waveFile !== undefined ? a.waveFile === b.waveFile
     : b.waveFile === undefined && a.runId === b.runId && sameFile(a.file, b.file));
+}
+
+/** A run may have a status and partial channels before it has a plottable result. */
+export function waveformRunSelection(selected, file, progress) {
+  const run = selected?.state === "completed" ? selected : null;
+  const matches = selected && sameResult(progress, { file, runId: selected.runId })
+    && (activeRun(selected) || progress.state === selected?.state);
+  const status = matches ? progress : selected?.waveFile ? null : selected;
+  return { run, status };
 }
 
 /** Runs of a circuit share its time view; an opened waveform file has its own identity. */
@@ -854,6 +874,7 @@ export function readSignal(message) {
         ...(message.replay === true ? { replay: true } : message.stored === true ? { stored: true } : {}) };
     }
     case "circuit": return circuitSignal(message.file, message.revision);
+    case "circuitQuery": return text(message.file) ? { type: "circuitQuery", file: message.file } : null;
     case "progress": {
       const runId = text(message.runId) ? message.runId : null;
       const attempt = text(message.attempt?.id) && Number.isFinite(message.attempt.at)
@@ -887,12 +908,52 @@ export function postSignal(channel, signal) {
   }
 }
 
+/** Prefer a working revision only while an editor for this file still answers. */
+export function watchCircuitRevision(adapter, file, update, interval = 2000, wait = REPLAY_WAIT_MS) {
+  let closed = false;
+  let received = 0;
+  let timer;
+  let disk = null;
+  let unsubscribe;
+  try {
+    unsubscribe = adapter.channel?.subscribe?.(message => {
+      const signal = readSignal(message);
+      if (closed || signal?.type !== "circuit" || !sameFile(file, signal.file)) return;
+      received += 1;
+      update(signal.revision);
+    });
+  } catch { /* if the channel is unavailable, inspect the saved file */ }
+
+  function check() {
+    const before = received;
+    const asked = postSignal(adapter.channel, { type: "circuitQuery", file });
+    timer = setTimeout(async () => {
+      if (received === before) {
+          const diskHint = disk ? { expectedDiskRevision: disk.diskRevision } : {};
+        try {
+          const reply = await adapter.call("inspect", { file, ...diskHint });
+          if (!reply.unchanged) disk = reply;
+        } catch { disk = null; }
+        if (!closed && received === before) update(disk?.revision ?? null);
+      }
+      if (!closed) timer = setTimeout(check, interval);
+    }, asked ? wait : 0);
+  }
+  check();
+  return () => {
+    closed = true;
+    clearTimeout(timer);
+    try { unsubscribe?.(); } catch { /* the Host already dropped the subscription */ }
+  };
+}
+
 /** How long a result waits for the storage to answer before the open screens are signalled anyway. */
 export const PUBLISH_WAIT_MS = 5000;
 
 // The last publication for each storage: its write and its signal. The next one follows both.
 const publishing = new WeakMap();
 const IDLE = { written: Promise.resolve(), signalled: Promise.resolve() };
+const circuitWrites = new WeakMap();
 
 /**
  * The circuit screen's side of a result: remember it for waveform screens that open
@@ -939,6 +1000,13 @@ export function resultPublisher(adapter, wait = PUBLISH_WAIT_MS) {
     const result = resultPointer(pointer);
     if (!result) return Promise.resolve(false);
     last = { ...result, at: Math.max(Date.now(), publishedAt(last) + 1) };
+    const { storage } = adapter;
+    if (last.file && storage) {
+      const saved = last;
+      const key = circuitStorageKey(RESULT_KEY, saved.file);
+      const previous = circuitWrites.get(storage) ?? Promise.resolve();
+      circuitWrites.set(storage, previous.then(() => storage.set(key, saved)).catch(() => {}));
+    }
     return publishResult(adapter, last, wait);
   }
   return {
@@ -984,7 +1052,7 @@ function compareResultKeys(a, b) {
  * and supersede the initial storage snapshot. The saved pointer still beats replays
  * and unconfirmed notifications, which use identity to break ties.
  */
-export function resultSession(storage, onAccepted) {
+export function resultSession(storage, onAccepted, file) {
   let shown = null;
   let initial = null;
   let opens = 0;
@@ -1004,7 +1072,7 @@ export function resultSession(storage, onAccepted) {
 
   function offer(value, source) {
     const pointer = resultPointer(value);
-    if (!pointer) return null;
+    if (!pointer || (file && !sameFile(file, pointer.file))) return null;
     const live = source === "live";
     const opened = live && pointer.waveFile !== undefined;
     // Unstamped live messages predate publication clocks and keep their arrival
@@ -1018,9 +1086,9 @@ export function resultSession(storage, onAccepted) {
     return null;
   }
 
-  async function readStored() {
+  async function readStored(key) {
     try {
-      return await storage.get(RESULT_KEY);
+      return await storage.get(key);
     } catch {
       return null;
     }
@@ -1035,7 +1103,8 @@ export function resultSession(storage, onAccepted) {
     async restore(wait = REPLAY_WAIT_MS) {
       const window = { best: null };
       initial = window;
-      void readStored().then(stored => offer(stored, "storage"));
+      void readStored(RESULT_KEY).then(stored => offer(stored, "storage"));
+      if (file) void readStored(circuitStorageKey(RESULT_KEY, file)).then(stored => offer(stored, "storage"));
       await new Promise(resolve => setTimeout(resolve, wait));
       initial = null;
       return accept(window.best);
@@ -1052,7 +1121,8 @@ export function resultSession(storage, onAccepted) {
  */
 export function fileOpenRequest(fileOpen, handled) {
   if (!fileOpen || !Number.isFinite(fileOpen.request) || !text(fileOpen.path)) return null;
-  const kind = fileOpen.actionId === FILE_ACTIONS.circuit ? "circuit"
+  const kind = (fileOpen.actionId === FILE_ACTIONS.circuit
+    || (fileOpen.actionId === "" && /\.litzsim$/i.test(fileOpen.path))) ? "circuit"
     : fileOpen.actionId === FILE_ACTIONS.waveform ? "waveform" : null;
   if (!kind) return null;
   if (fileOpen.request !== handled?.request) return { kind, path: fileOpen.path };
@@ -1144,20 +1214,32 @@ function waveAxis(stored) {
   return { auto: !manual, min: manual ? min : null, max: manual ? max : null, step: value.step > 0 && Number.isFinite(value.step) ? value.step : null };
 }
 
+/** The file is relative to the waveform tab's circuit directory, with "/" separators. */
+function relativeRunRef(value) {
+  if (!text(value?.file) || !text(value?.runId)) return null;
+  const file = value.file.replaceAll("\\", "/");
+  return !file.startsWith("/") && !/[:\u0000]/.test(file) && /\.litzsim$/i.test(file)
+    ? { file, runId: value.runId } : null;
+}
+
 /** A stored waveform view with every missing or malformed part dropped or replaced by its default. */
 export function waveViewSettings(stored) {
   const value = stored && typeof stored === "object" && !Array.isArray(stored) ? stored : {};
   const graphs = (Array.isArray(value.graphs) ? value.graphs : []).filter(graph => graph && typeof graph === "object")
     .slice(0, MAX_GRAPHS).map(graph => {
       const names = new Set();
-      const signals = (Array.isArray(graph.signals) ? graph.signals : []).filter(signal => {
-        if (!signal || !text(signal.name) || names.has(signal.name)) return false;
-        names.add(signal.name);
-        return true;
-      }).slice(0, MAX_SIGNALS).map(signal => renamePlotSignal({
-        name: signal.name, unit: typeof signal.unit === "string" ? signal.unit : "", axis: signal.axis === "right" ? "right" : "left",
-        color: signal.color,
-      }, signal.label));
+      const signals = (Array.isArray(graph.signals) ? graph.signals : []).flatMap(signal => {
+        if (!text(signal?.name)) return [];
+        const runRef = relativeRunRef(signal.runRef);
+        if (signal.runRef != null && !runRef) return [];
+        const identity = JSON.stringify([signal.name, runRef]);
+        if (names.has(identity)) return [];
+        names.add(identity);
+        return [renamePlotSignal({
+          name: signal.name, unit: typeof signal.unit === "string" ? signal.unit : "", axis: signal.axis === "right" ? "right" : "left",
+          color: signal.color, ...(runRef ? { runRef } : {}),
+        }, signal.label)];
+      }).slice(0, MAX_SIGNALS);
       const settings = graph.settings && typeof graph.settings === "object" ? graph.settings : {};
       return {
         signals: restoreTraceColors(signals),
@@ -1195,13 +1277,37 @@ export function waveTimeView(previous, full, sourceKey) {
  * The remembered view of one waveform screen, with the editor's rule for late replies:
  * `restore` answers null once the user touched the screen or a change was saved.
  */
-export function waveViewSession(storage) {
-  const store = viewStore(storage, WAVE_VIEW_KEY, waveViewSettings);
+export function waveViewSession(storage, file, ready) {
+  const key = file ? circuitStorageKey(WAVE_VIEW_KEY, file) : WAVE_VIEW_KEY;
+  const scoped = file ? {
+    async get(key) {
+      const stored = await storage.get(key);
+      return sameFile(stored?.file, file) ? stored.view : null;
+    },
+    async set(key, view) {
+      if (ready && !(await ready)) throw new Error("The waveform view could not be moved.");
+      await storage.set(key, { file, view });
+    },
+  } : storage;
+  const store = viewStore(scoped, key, waveViewSettings);
   let touched = false;
   return {
     touch() { touched = true; },
+    relocate(to, move) {
+      // Drain the old session and join the Host's move before saving to the new key.
+      const transferred = store.afterWrites().then(async () => {
+        if (ready && !(await ready)) return false;
+        await move(file, to);
+        return true;
+      }).catch(() => false);
+      return waveViewSession(storage, to, transferred);
+    },
     async restore() {
-      const stored = await store.load();
+      let stored = await store.load();
+      if (file && !stored) {
+        const legacy = await viewStore(storage, WAVE_VIEW_KEY, waveViewSettings).load();
+        if (legacy?.sourceKey === waveViewSourceKey({ file })) stored = legacy;
+      }
       return stored && !touched ? stored : null;
     },
     save(view) {
@@ -1209,4 +1315,28 @@ export function waveViewSession(storage) {
       return store.save(view);
     },
   };
+}
+
+/** Run in the Host queue. Only the source supplies the view, and a successful move consumes it. */
+export async function moveWaveView(storage, from, to) {
+  if (sameFile(from, to)) return;
+  const previous = circuitStorageKey(WAVE_VIEW_KEY, from);
+  const next = circuitStorageKey(WAVE_VIEW_KEY, to);
+  const source = await storage.get(previous);
+  const scoped = sameFile(source?.file, from) && source.view != null;
+  const legacy = await storage.get(WAVE_VIEW_KEY);
+  const oldSource = waveViewSourceKey({ file: from });
+  const hasLegacy = legacy?.sourceKey === oldSource;
+  const saved = scoped ? source.view : hasLegacy ? legacy : null;
+  if (!saved) return;
+  const newSource = waveViewSourceKey({ file: to });
+  const view = waveViewSettings({ ...saved, sourceKey: saved.sourceKey === oldSource ? newSource : saved.sourceKey });
+  await storage.set(next, { file: to, view });
+  if (hasLegacy) {
+    // Keep the fileless view, but consume its association with the old circuit.
+    await storage.set(WAVE_VIEW_KEY, { ...legacy, sourceKey: newSource });
+  }
+  if (scoped && previous !== next) {
+    await storage.delete(previous);
+  }
 }

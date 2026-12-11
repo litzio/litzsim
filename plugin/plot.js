@@ -107,7 +107,7 @@ export function restoreTraceColors(signals) {
 }
 
 export function addPlotSignal(signals, name, unit) {
-  if (signals.some(signal => signal.name === name)) return signals;
+  if (signals.some(signal => !signal.runRef && signal.name === name)) return signals;
   const color = nextTraceColor(new Set(signals.map(signal => signal.color)), signals.length);
   return [...signals, { name, unit, axis: "left", color }];
 }
@@ -160,8 +160,9 @@ export function keepView(view, previous, full) {
 /** A new run keeps every graph and its settings; only signals it did not record leave. */
 export function keepSignals(graphs, channels) {
   const names = new Set(channels.map(channel => channel.name));
-  return graphs.map(graph => (graph.signals.every(signal => names.has(signal.name)) ? graph
-    : { ...graph, signals: graph.signals.filter(signal => names.has(signal.name)) }));
+  const visible = signal => !signal.runRef && names.has(signal.name);
+  return graphs.map(graph => (graph.signals.every(visible) ? graph
+    : { ...graph, signals: graph.signals.filter(visible) }));
 }
 
 const TIME_FIELDS = { from: "시작", to: "끝", step: "눈금 간격" };

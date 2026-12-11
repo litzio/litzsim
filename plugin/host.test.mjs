@@ -10,6 +10,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { coreTestTemp } from "./core-test-temp.mjs";
 import { activate } from "./host.mjs";
+import { waveViewSession } from "./rules.js";
 
 const release = fileURLToPath(new URL("../target/release/", import.meta.url));
 const executable = ["litzsim.exe", "litzsim"].map(name => path.join(release, name)).find(existsSync);
@@ -63,6 +64,59 @@ async function waitFor(check) {
 function fakeCore(script, options) {
   return realSpawn(process.execPath, ["--input-type=module", "-e", script], options);
 }
+
+test("a rename cannot overwrite a newer view from the open waveform", { timeout: 5000 }, async t => {
+  assert.ok(executable, "build the core first: cargo build --release");
+  trackCore(t);
+  const from = path.resolve("a.litzsim");
+  const to = path.resolve("b.litzsim");
+  const view = label => ({ graphs: [{ signals: [{ name: "V", label }] }] });
+  const label = value => value.graphs[0].signals[0].label;
+  const kept = new Map();
+  let block;
+  const storage = {
+    get: async key => kept.get(key),
+    async set(key, value) {
+      if (block && value.file === to && label(value.view) === "saved A") {
+        block.entered.resolve();
+        await block.release.promise;
+      }
+      kept.set(key, value);
+    },
+    delete: async key => kept.delete(key),
+  };
+  const host = await activate({ storage });
+  const move = (from, to) => host.operations.moveWaveView({ from, to });
+  t.after(async () => {
+    block?.release.resolve();
+    await host.dispose();
+  });
+
+  for (const editorFirst of [true, false]) {
+    block = null;
+    kept.clear();
+    const live = waveViewSession(storage, from);
+    await live.save(view("saved A"));
+    await waveViewSession(storage, to).save(view("old B"));
+    block = { entered: Promise.withResolvers(), release: Promise.withResolvers() };
+    const first = editorFirst ? move(from, to) : live.relocate(to, move);
+    await block.entered.promise;
+
+    const wave = editorFirst ? live.relocate(to, move) : first;
+    const saving = wave.save(view("live A"));
+    const editor = editorFirst ? first : move(from, to);
+    await Promise.resolve();
+    assert.equal(label(await waveViewSession(storage, to).restore()), "old B");
+    block.release.resolve();
+
+    await editor;
+    assert.equal(await saving, true);
+    assert.equal(label(await waveViewSession(storage, to).restore()), "live A");
+    await move(from, to);
+    assert.equal(label(await waveViewSession(storage, to).restore()), "live A");
+    assert.equal(await waveViewSession(storage, from).restore(), null);
+  }
+});
 
 test("Host respawns after the real core is killed, recovers the run status and saves the editor document", async t => {
   assert.ok(executable, "build the core first: cargo build --release");

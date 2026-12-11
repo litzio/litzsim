@@ -5,16 +5,16 @@ import { Waveform } from "./waveform.jsx";
 // layer of it that touches Litzio: the plugin invoke channel, confirmation, the plugin
 // storage (last result, remembered graphs), the channel from the circuit screen and
 // the way back to it.
-export default function WaveformScreen({ React, ui, invoke, storage, confirm, openScreen, channel }) {
+export default function WaveformScreen({ React, ui, invoke, storage, confirm, openScreen, channel, fileOpen }) {
   const adapter = React.useMemo(() => ({
     call: coreCall(invoke),
     confirm,
     storage,
     channel,
     /** Resolves false when this Litzio cannot open the circuit screen. */
-    async openCircuit() {
-      return typeof openScreen === "function" && openScreen("main");
+    async openCircuit(file) {
+      return typeof openScreen === "function" && openScreen("main", file ? { file } : undefined);
     },
   }), [invoke, confirm, storage, channel, openScreen]);
-  return <Waveform ui={ui} adapter={adapter} />;
+  return <Waveform ui={ui} adapter={adapter} circuitFile={fileOpen?.path} />;
 }

@@ -1,12 +1,12 @@
 {
   "id": "local.litzsim",
   "name": "LitzSim",
-  "description": "회로 편집·시뮬레이션과 별도 화면의 파형 보기, .litzsim·.litzwave 파일 열기. SDK 0.39.0 이상을 포함한 Litzio가 필요합니다.",
+  "description": "회로 편집·시뮬레이션과 회로별 파형 보기, .litzsim·.litzwave 파일 열기. SDK 0.44.0 이상을 포함한 Litzio가 필요합니다.",
   "icon": "ChartColumn",
   "entry": "host.mjs",
   "screen": "screen.jsx",
   "screens": [
-    { "id": "waveform", "title": "LitzSim 파형", "icon": "ChartColumn", "entry": "waveform-screen.jsx" }
+    { "id": "waveform", "title": "파형", "icon": "ChartColumn", "entry": "waveform-screen.jsx" }
   ],
   "fileActions": [
     { "id": "open-circuit", "label": "LitzSim에서 회로 열기", "icon": "ChartColumn", "extensions": [".litzsim"], "openByDefault": true },
