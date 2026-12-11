@@ -1,6 +1,6 @@
 //! Finite-resistance transient switching with binary64 MNA.
 use super::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 const SWITCH_ON_OHMS: f64 = 10e-6;
 const SWITCH_OFF_OHMS: f64 = 10e6;
@@ -29,7 +29,9 @@ struct Rows {
     gauges: Vec<usize>,
     step: f64,
     key: Vec<u64>,
-    factors: BTreeMap<Vec<u64>, factor::Factors>,
+    factors: Vec<(Vec<u64>, factor::Factors)>,
+    recent_factor: usize,
+    trial_factor: factor::Factors,
     stamp_matrix: bool,
     source_values: Vec<f64>,
     sources: Vec<usize>,
@@ -65,7 +67,9 @@ impl Rows {
             gauges: Vec::new(),
             step,
             key: Vec::new(),
-            factors: BTreeMap::new(),
+            factors: Vec::new(),
+            recent_factor: 0,
+            trial_factor: factor::Factors::default(),
             stamp_matrix: true,
             source_values: Vec::new(),
             sources,
@@ -130,7 +134,7 @@ impl Rows {
         use constitutive::Matrix;
         let sample = normalized_sample(sample, self.step);
         let cacheable = sample.h == 0. || sample.h == self.step || sample.h == self.step * 0.5;
-        if cacheable {
+        let cached = if cacheable {
             self.key.clear();
             let trap = method == IntegrationMethod::Trapezoidal;
             // The key tracks each storage row's effective width. TR at h
@@ -147,8 +151,19 @@ impl Rows {
                     self.key.push(bits);
                 }
             }
-        }
-        self.stamp_matrix = !cacheable || !self.factors.contains_key(&self.key);
+            if self
+                .factors
+                .get(self.recent_factor)
+                .is_some_and(|(key, _)| *key == self.key)
+            {
+                Some(self.recent_factor)
+            } else {
+                self.factors.iter().position(|(key, _)| *key == self.key)
+            }
+        } else {
+            None
+        };
+        self.stamp_matrix = cached.is_none();
         self.b.fill(0.);
         if self.stamp_matrix {
             for row in &mut self.a {
@@ -216,25 +231,30 @@ impl Rows {
                 constitutive::assemble(self, d, sample);
             }
         }
-        self.x.copy_from_slice(&self.b);
-        if self.stamp_matrix {
+        let factors = if let Some(index) = cached {
+            self.recent_factor = index;
+            &self.factors[index].1
+        } else {
             for &i in &self.gauges {
                 self.a[i].fill(0.);
                 self.a[i][i] = 1.;
             }
-            let factors = factor::Factors::build(&mut self.a)
+            self.trial_factor
+                .build(&mut self.a)
                 .map_err(|column| diagnose_constraint(devices, column, sample))?;
-            factors.apply(&mut self.x);
             if cacheable {
                 if self.factors.len() == FACTOR_CACHE_SIZE {
                     self.factors.clear();
                 }
-                self.factors.insert(self.key.clone(), factors);
+                self.recent_factor = self.factors.len();
+                self.factors
+                    .push((self.key.clone(), std::mem::take(&mut self.trial_factor)));
+                &self.factors[self.recent_factor].1
+            } else {
+                &self.trial_factor
             }
-        } else {
-            self.factors[&self.key].apply(&mut self.x);
-        }
-        if self.x.iter().any(|x| !x.is_finite()) {
+        };
+        if !factors.apply(&self.b, &mut self.x) {
             return Err(Error::new(
                 "simulationFailed",
                 format!("Non-finite solve at {} s", sample.time),
