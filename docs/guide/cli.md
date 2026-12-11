@@ -75,6 +75,17 @@ LPF를 통과시키려면 해당 전달함수에 `{"op":"setState","id":"TF1","s
 
 `inspect`의 `document.parts`에서 현재 상태를 확인합니다. 상태 필드가 없으면 정상입니다. `inspect --only flat`은 상태를 반영한 실행 회로를 보여 줍니다. `apply --in NAME`이나 상주 모드 `apply`의 `in`으로 공유 정의 안 소자의 상태를 바꿉니다.
 
+다음 실행 거절 진단의 `error.code`는 `invalidCircuit`입니다. `reason`으로 원인을 구분하고, `targetId`에서 찾아갈 소자 ID를 읽습니다. 서브회로 안의 ID는 `X1/LPF` 같은 경로입니다. 관련 ID가 있으면 `relatedIds`에 담고 영문 상세는 `message`에 둡니다.
+
+| `reason` | `targetId` | `relatedIds` |
+| --- | --- | --- |
+| `disabledSignalDriver` | 비활성 신호 구동원 | 구동원을 잃은 단자 ID |
+| `bypassedSignalDriver` | 통과 신호 블록 | 구동원을 잃은 단자 ID |
+| `disabledSampleClock` | 비활성 PWM 시계 | 그 시계를 쓰는 소자 ID |
+| `bypassShortCircuit` | 통과 단락 경로의 첫 소자 | 경로의 나머지 통과 소자 ID, 마지막에 단락된 커패시터 또는 이상 전압원 ID |
+| `floatingReference` | 기준 접지가 없는 접지 기준 전압계 | 분리된 섬의 네트 ID |
+| `disabledReferenceGround` | 비활성으로 바꾼 유일한 기준 접지 | 생략 |
+
 ### 서브회로 조회와 편집
 
 [서브회로 파일 규격](file-format.md#서브회로)을 참고합니다. `inspect`의 `subcircuits`는 정의마다 단자(`ports`: 이름, 종류, 변), 변수(원본과 기본값), 그 정의를 쓰는 블록의 경로 ID(`usedBy`), 출처를 반환합니다. `instances`는 블록마다 경로 ID(`X1`, `X1/S1`), 정의 이름, 계산한 변수 값을 반환합니다. 해석기가 실행하는 펼친 회로는 `--only flat`으로만 받으며 `parts`와 `nets`를 담습니다. 회로를 펼칠 수 있으면 `measurements`에 블록 안의 기록 채널도 `X1/L1_A` 같은 이름으로 표시합니다. 각 항목의 `partPath`는 기록 소자 경로입니다. 예를 들어 `measurements["X1/L1_A"].partPath`는 `X1/L1`입니다.
@@ -103,6 +114,7 @@ litzsim import system.litzsim --expect REV --name PFC --replace
 | `op` | 필드 |
 | --- | --- |
 | `inspect` | `file` 또는 `document`. 파일 조회에서 `expectedDiskRevision`이 현재 파일과 같으면 `{"ok":true,"unchanged":true}` |
+| `parts` | 추가 필드 없음. CLI `litzsim parts`와 같은 부품 목록을 반환 |
 | `layout` | `file` 또는 `document` |
 | `copy` | `document`, `partIds` 배열. 응답의 `text`는 직렬화한 조각입니다. |
 | `subcircuitBundle` | `file` 또는 `document`, 정의 이름 `name`. 응답의 `bundle`을 `apply`의 `importSubcircuit` 연산에 `source`, 선택 `replace`와 함께 넘깁니다. |

@@ -176,15 +176,17 @@ fn create_circuit(file: &Path, document: Document) -> Result<Value, Value> {
     Ok(response)
 }
 
+fn parts_reply() -> Value {
+    let parts: Vec<_> = circuit::PART_KINDS
+        .iter()
+        .map(|kind| circuit::part_info(kind).expect("registered part"))
+        .collect();
+    json!({ "ok": true, "parts": parts })
+}
+
 pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
     let (result, disk_revision) = match args {
-        [cmd] if cmd == "parts" => {
-            let parts: Vec<_> = circuit::PART_KINDS
-                .iter()
-                .map(|kind| circuit::part_info(kind).expect("registered part"))
-                .collect();
-            return Ok(json!({ "ok": true, "parts": parts }));
-        }
+        [cmd] if cmd == "parts" => return Ok(parts_reply()),
         [cmd, kind] if cmd == "parts" => {
             let kind = text_arg(kind)?;
             let part = circuit::part_info(kind)
@@ -666,6 +668,7 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
     let scope = request.scope.as_deref();
     let response = match request.op {
         "ping" => Ok(litzsim_core::ping()),
+        "parts" => Ok(parts_reply()),
         "new" => Ok(success(Document::new().inspect())),
         "listExamples" => Ok(json!({
             "ok": true,

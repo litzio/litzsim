@@ -46,10 +46,13 @@ pub(super) fn apply(
                     .get(pwm)
                     .is_some_and(|part| part.state == Some(PartState::Disabled))
             {
-                return Err(Error::invalid(
+                let mut error = Error::invalid(
                     pwm,
                     format!("Disabled part {pwm} provides the sample clock for {id}"),
-                ));
+                );
+                error.reason = Some("disabledSampleClock");
+                error.related_ids.push(id.clone());
+                return Err(error);
             }
             continue;
         };
@@ -123,12 +126,12 @@ pub(super) fn apply(
             .any(|net| !net.signal && !net.terminals.is_empty())
     {
         let mut error = Error::invalid(&id, format!("Missing reference ground: {id} is disabled"));
-        error.reason = Some("disabledReferenceGround".into());
+        error.reason = Some("disabledReferenceGround");
         return Err(error);
     }
-    for (state, outputs) in [
-        ("Disabled", disabled_outputs),
-        ("Bypassed", bypassed_outputs),
+    for (state, reason, outputs) in [
+        ("Disabled", "disabledSignalDriver", disabled_outputs),
+        ("Bypassed", "bypassedSignalDriver", bypassed_outputs),
     ] {
         for (net, id) in outputs {
             let Some(net) = connections.resolved_net(representative(&merged, net)) else {
@@ -146,10 +149,13 @@ pub(super) fn apply(
                 }
             }
             if let Some(consumer) = consumer.filter(|_| !driver) {
-                return Err(Error::invalid(
+                let mut error = Error::invalid(
                     &id,
                     format!("{state} part {id} leaves {consumer} without a signal driver"),
-                ));
+                );
+                error.reason = Some(reason);
+                error.related_ids.push(consumer.to_owned());
+                return Err(error);
             }
         }
     }
@@ -209,7 +215,11 @@ fn check_shorts(circuit: &Circuit, shorts: &[(&str, &str, String)]) -> Result<()
                     path[0],
                     format!("Bypassed parts {} short {protected} {id}", path.join(", ")),
                 );
-                error.reason = Some("bypassShortCircuit".into());
+                error.reason = Some("bypassShortCircuit");
+                error
+                    .related_ids
+                    .extend(path.into_iter().skip(1).map(str::to_owned));
+                error.related_ids.push(id.clone());
                 return Err(error);
             }
             for &(next, bypass) in &edges[&node] {

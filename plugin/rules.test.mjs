@@ -12,7 +12,7 @@ import {
 import { CATEGORIES, CHOICES, DUTY_UPDATE_LABELS, PARAMETER_LABELS, PARTS, RECORDING_LABELS, ROTATE_SHORTCUT, formatSI, libraryCategories, partLabel, shortcutOf } from "./parts.js";
 import {
   arrayText, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming, deleteSelection, diskChange, editorNotices, errorNotice, failureText,
-  inheritedClockText, initialClock, integrationStepText, isDirty, isDiskDirty, nearestPair, pasteClipboard, renameOps,
+  inheritedClockText, initialClock, integrationStepText, isDirty, isDiskDirty, nearestPair, partStateActions, pasteClipboard, renameOps,
   recordedParts, renameProblem, renamedIds, runBlockReason, runInProgressText, samplingPositions, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice,
   sumParameterOps, undoRenamed, wireStyle, SNAP_DISTANCE, ambiguousText, checkConnection, connectOp, wireHint, wirePath, wireSelectionAt, wireShape, wireSource, wireTarget,
   DEFAULT_VIEW, PANEL_SHORTCUTS, VIEW_KEY, clampPanelWidth, fieldCommits, libraryGroups, measurementRows, panelShortcut, pruneVariableDrafts, revealAxis, toggleAllGroups, toggleGroup, toggleLeftView, updateVariableDraft, variableEdit, viewSession, viewSettings, viewStore,
@@ -1694,6 +1694,14 @@ test("notifications: a new error replaces the card, a run warns and fails once, 
   const cards = editorNotices(first, failed, warning);
   assert.deepEqual(cards.map(card => card.id), ["reject:1", "start:r1", "fail:r1"]);
   assert.equal(cards[2].message, "실행 실패 — invalidCircuit: PI_I: Conflicting input clocks; set sampleClock");
+  const noticed = (reason, targetId, relatedIds) => editorNotices(null, {
+    ...failed, error: { ...failed.error, reason, targetId, relatedIds, message: "Core text" },
+  })[0].message;
+  assert.equal(noticed("bypassShortCircuit", "X1/R1", ["X1/L1", "C1"]),
+    "실행 실패 — X1/R1, X1/L1의 통과로 C1의 양단이 단락됩니다.");
+  assert.match(noticed("disabledSampleClock", "PWM1", ["PI1"]), /PWM1.*PI1.*샘플 시계/);
+  assert.match(noticed("disabledSignalDriver", "PWM1", ["Q1.g"]), /PWM1.*Q1\.g.*신호/);
+  assert.match(noticed("unknownReason", "R1", []), /Core text/);
   // Polling the same failed run gives the same IDs; a new run drops the old run's cards.
   assert.deepEqual(editorNotices(null, { ...failed }, warning).map(card => card.id), ["start:r1", "fail:r1"]);
   assert.deepEqual(editorNotices(null, { runId: "r2", state: "running" }, warning), []);
@@ -1703,6 +1711,27 @@ test("notifications: a new error replaces the card, a run warns and fails once, 
   // A second run of the same circuit file keeps the core code and names the circuit in Korean.
   const busy = runInProgressText({ code: "runInProgress", message: "A run of this circuit file is already active" }, "C:\\work\\buck.litzsim");
   assert.equal(busy, "runInProgress: buck.litzsim 회로가 이미 실행 중입니다. 다른 탭이나 비서가 시작한 그 실행이 끝나거나 중지된 뒤 다시 실행하세요.");
+});
+
+test("part state choices follow the core catalog and edit the selection as one batch", async () => {
+  const { parts: catalog } = await call("parts");
+  const parts = { R: { type: "resistor" }, C: { type: "capacitor" }, TF: { type: "transferFunction", state: "disabled" } };
+  const modes = Object.fromEntries(catalog.map(({ type, bypass }) => [type, bypass]));
+  const batches = [];
+  const actions = ids => partStateActions(parts, ids, modes, false, ops => batches.push(ops));
+  const mixed = actions(["R", "C", "TF"]);
+  assert.deepEqual(mixed.map(({ id }) => id), ["disable-state", "bypass-state", "restore-state"]);
+  assert.equal(mixed[1].disabled, true);
+  assert.match(mixed[1].disabledReason, /C/);
+  mixed[0].run();
+  assert.equal(actions(["R", "TF"])[1].disabled, false);
+  actions(["R", "TF"])[1].run();
+  mixed[2].run();
+  assert.deepEqual(batches, [
+    [{ op: "setState", id: "R", state: "disabled" }, { op: "setState", id: "C", state: "disabled" }],
+    [{ op: "setState", id: "R", state: "bypassed" }, { op: "setState", id: "TF", state: "bypassed" }],
+    [{ op: "setState", id: "TF", state: null }],
+  ]);
 });
 
 test("a digital PWM offers its SOC to samplers and its ISR to PI blocks, and names its text choices", async () => {

@@ -100,6 +100,8 @@ pub struct Error {
     pub actual: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<&'static str>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub related_ids: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -143,6 +145,7 @@ impl Error {
             expected: None,
             actual: None,
             reason: None,
+            related_ids: Vec::new(),
             path: None,
             chain: None,
             uses: Vec::new(),

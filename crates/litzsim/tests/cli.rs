@@ -1454,6 +1454,77 @@ fn a_subcircuit_run_snapshot_alone_reproduces_the_waveform() {
 }
 
 #[test]
+fn state_run_refusals_report_reasons_and_related_ids() {
+    let folder = TestDirectory::new("state-run-refusal");
+    let file = "state.litzsim";
+    let reject = |document: &Value, reason: &str, target: &str, related: Value, message: &str| {
+        std::fs::write(folder.0.join(file), document.to_string()).unwrap();
+        for args in [vec!["run", file, "invalid.litzwave"], vec!["start", file]] {
+            let response = folder.run(&args, false);
+            assert_eq!(
+                response["error"],
+                json!({
+                    "code":"invalidCircuit", "reason":reason, "targetId":target,
+                    "relatedIds":related, "message":message
+                })
+            );
+        }
+        assert!(!folder.0.join("invalid.litzwave").exists());
+    };
+    let mut signal = json!({
+        "version":18, "simulation":{"timeStep_s":1e-5,"stopTime_s":1e-4},
+        "parts":{"A":{"type":"gain","parameters":{"gain":1}},
+                 "B":{"type":"gain","parameters":{"gain":1}}},
+        "nets":{"out":["A.out","B.in"]}, "layout":{}
+    });
+    for (state, reason, description) in [
+        ("disabled", "disabledSignalDriver", "Disabled"),
+        ("bypassed", "bypassedSignalDriver", "Bypassed"),
+    ] {
+        signal["parts"]["A"]["state"] = json!(state);
+        reject(
+            &signal,
+            reason,
+            "A",
+            json!(["B.in"]),
+            &format!("{description} part A leaves B.in without a signal driver"),
+        );
+    }
+
+    let mut digital: Value =
+        serde_json::from_slice(include_bytes!("../../../examples/digital-pwm-buck.litzsim"))
+            .unwrap();
+    digital["parts"]["DPWM1"]["state"] = json!("disabled");
+    reject(
+        &digital,
+        "disabledSampleClock",
+        "DPWM1",
+        json!(["PI_V"]),
+        "Disabled part DPWM1 provides the sample clock for PI_V",
+    );
+
+    let mut short: Value =
+        serde_json::from_slice(include_bytes!("../../../examples/rc.litzsim")).unwrap();
+    short["parts"]["Rshort"] =
+        json!({"type":"resistor", "state":"bypassed", "parameters":{"resistance_ohm":1}});
+    short["nets"]["output"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("Rshort.p"));
+    short["nets"]["ground"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("Rshort.n"));
+    reject(
+        &short,
+        "bypassShortCircuit",
+        "Rshort",
+        json!(["C1"]),
+        "Bypassed parts Rshort short capacitor C1",
+    );
+}
+
+#[test]
 fn ground_referenced_probe_requires_the_islands_reference() {
     let folder = TestDirectory::new("floating-probe");
     let file = "island.litzsim";
@@ -1480,6 +1551,12 @@ fn ground_referenced_probe_requires_the_islands_reference() {
     save(&circuit);
     let ground = folder.run(&["run", file, "disabled-ground.litzwave"], false);
     assert_eq!(ground["error"]["targetId"], "G");
+    assert_eq!(ground["error"]["reason"], "disabledReferenceGround");
+    assert_eq!(
+        ground["error"]["message"],
+        "Missing reference ground: G is disabled"
+    );
+    assert!(ground["error"].get("relatedIds").is_none());
     circuit["parts"]["G"]
         .as_object_mut()
         .unwrap()
@@ -1498,6 +1575,7 @@ fn ground_referenced_probe_requires_the_islands_reference() {
         let run = folder.run(&["run", file, "invalid.litzwave"], false);
         assert_eq!(run["error"]["targetId"], "P");
         assert_eq!(run["error"]["reason"], "floatingReference");
+        assert_eq!(run["error"]["relatedIds"], json!(["a", "b"]));
         assert!(
             run["error"]["message"]
                 .as_str()
@@ -1512,6 +1590,7 @@ fn ground_referenced_probe_requires_the_islands_reference() {
     let failed = terminal(&folder, run, "failed");
     assert_eq!(failed["error"]["reason"], "floatingReference");
     assert_eq!(failed["error"]["targetId"], "P");
+    assert_eq!(failed["error"]["relatedIds"], json!(["a", "b"]));
     assert!(!Path::new(run).join("result.litzwave").exists());
 
     circuit["parts"].as_object_mut().unwrap().remove("Rg");

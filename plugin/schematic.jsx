@@ -1,6 +1,7 @@
 import React from "react";
 // Wires are drawn with `wirePath`, the same pieces the editor picks a wire end from.
 import { SIGNAL_INK, wirePath, wireStyle } from "./rules.js";
+import { ownEntry } from "./subcircuits.js";
 
 // Publication decision: white paper and black electrical ink in every theme.
 // These two values are the documented exception to Litzio color tokens.
@@ -9,6 +10,7 @@ const PAPER = "#fff";
 const ACCENT = "var(--id-color-accent)";
 const WARNING = "var(--id-color-warning)";
 const LINE = 2;
+const INACTIVE_INK = "#707882";
 // Labels use the Litzio body face; the core sizes each label box (docs/layout.md).
 const SANS = { fontFamily: "var(--font-family-sans)" };
 
@@ -42,8 +44,10 @@ function symbolTransform(symbol) {
   return `translate(${symbol.center[0]} ${symbol.center[1]}) scale(${sx} ${sy}) rotate(${symbol.rotation})`;
 }
 
-function Symbol({ symbol, tagInk }) {
+function Symbol({ symbol, tagInk, bypassLine }) {
   const arrow = symbol.currentArrow;
+  const mark = symbol.meterMark;
+  const vertical = bypassLine && bypassLine[0][0] === bypassLine[1][0];
   return <g>
     <g transform={symbolTransform(symbol)} stroke={tagInk}>
       {symbol.strokes.map((stroke, index) => <Stroke key={index} stroke={stroke} />)}
@@ -52,8 +56,8 @@ function Symbol({ symbol, tagInk }) {
       <line x1={arrow.from[0]} y1={arrow.from[1]} x2={arrow.to[0]} y2={arrow.to[1]} />
       <polyline points={join([arrow.head[0], arrow.to, arrow.head[1]])} />
     </g>}
-    {symbol.meterMark && <text x={symbol.meterMark.at[0]} y={symbol.meterMark.at[1]} fontSize={14}
-      textAnchor="middle" dominantBaseline="central" fill={INK} stroke="none" style={SANS}>{symbol.meterMark.text}</text>}
+    {mark && <text x={mark.at[0] - (vertical ? 9 : 0)} y={mark.at[1] - (bypassLine && !vertical ? 8 : 0)}
+      fontSize={bypassLine ? 10 : 14} textAnchor="middle" dominantBaseline="central" fill={INK} stroke="none" style={SANS}>{mark.text}</text>}
   </g>;
 }
 
@@ -113,12 +117,12 @@ function RecordingBadge({ symbol, tag }) {
   </g>;
 }
 
-function BlockSignalArrows({ layout }) {
+function BlockSignalArrows({ layout, state }) {
   const blocks = new Map(layout.symbols.filter(symbol => symbol.type === "subcircuit").map(symbol => [symbol.id, symbol]));
   return <g pointerEvents="none" fill="none" stroke={SIGNAL_INK} strokeWidth={1.5}>
     {Object.entries(layout.pins).map(([id, pin]) => {
       const block = blocks.get(pin.partId);
-      if (!block || !pin.signalDirection) return null;
+      if (!block || !pin.signalDirection || state(pin.partId) === "disabled") return null;
       const { min, max } = block.bounds;
       const [x, y] = pin.at;
       const sides = [[x - min[0], 1, 0, 0], [max[0] - x, -1, 0, 180],
@@ -132,12 +136,21 @@ function BlockSignalArrows({ layout }) {
 }
 
 export function Schematic({
-  layout, view, zoom, svgRef, selectedIds, pendingPin, hoverSegment, selectedWires, showGrid, marquee, preview, ghost, suggestion, wiring, verdict, joined,
+  layout, parts, bypassCatalog, view, zoom, svgRef, selectedIds, pendingPin, hoverSegment, selectedWires, showGrid, marquee, preview, ghost, suggestion, wiring, verdict, joined,
   recordings, recordingHover, showRecording, showNames,
   onSymbolDown, onPinDown, onSegmentDown, onEditLabel, onBackgroundDown, onPointerMove, onPointerUp, onPointerCancel,
   onPointerStart, onClick,
 }) {
   const labels = React.useRef(null);
+  const state = id => ownEntry(parts, id)?.state;
+  const bypassLines = new Map();
+  for (const { id, type } of layout.symbols) {
+    if (state(id) !== "bypassed") continue;
+    const mode = ownEntry(bypassCatalog, type);
+    const names = mode === "short" ? ["p", "n"] : mode === "signalThrough" ? ["in", "out"] : [];
+    const [from, to] = names.map(name => layout.pins[`${id}.${name}`]?.at);
+    if (from && to) bypassLines.set(id, [from, to]);
+  }
   React.useLayoutEffect(() => {
     const group = labels.current;
     if (!group) return undefined;
@@ -200,20 +213,29 @@ export function Schematic({
     <g stroke={INK} strokeWidth={LINE} strokeLinecap="square" strokeLinejoin="miter" fill="none" pointerEvents="none">
       {layout.segments.map((segment, index) => <path key={index} d={wirePath(segment, layout.jumps)}
         {...wireStyle(layout.signalNets, segment.netId)} />)}
-      {layout.symbols.map(symbol => <Symbol key={symbol.id} symbol={symbol} tagInk={tagInk.get(symbol.id)} />)}
+      {layout.symbols.map(symbol => <g key={symbol.id} opacity={state(symbol.id) ? 0.47 : undefined}>
+        <Symbol symbol={symbol} tagInk={tagInk.get(symbol.id)} bypassLine={bypassLines.get(symbol.id)} />
+      </g>)}
     </g>
     <g fill={INK} stroke="none" pointerEvents="none">
       {layout.junctions.map((junction, index) => <circle key={index} cx={junction.at[0]} cy={junction.at[1]} r={3.5}
         fill={layout.signalNets.includes(junction.netId) ? SIGNAL_INK : undefined} />)}
     </g>
-    <BlockSignalArrows layout={layout} />
+    <BlockSignalArrows layout={layout} state={state} />
     <g ref={labels} style={SANS} pointerEvents="none">
       {layout.labels.filter(label => showNames || label.kind !== "id" || tagInk.has(label.partId))
-        .map(label => <Label key={label.id} label={label} tagInk={tagInk.get(label.partId)} />)}
+        .map(label => <Label key={label.id} label={label} tagInk={state(label.partId) ? INACTIVE_INK : tagInk.get(label.partId)} />)}
     </g>
     <g fill={PAPER} stroke={INK} strokeWidth={1.5} pointerEvents="none">
-      {Object.entries(layout.pins).filter(([, pin]) => pin.netId === null).map(([id, pin]) =>
-        <circle key={id} cx={pin.at[0]} cy={pin.at[1]} r={3} stroke={pin.signalDirection ? SIGNAL_INK : undefined} />)}
+      {Object.entries(layout.pins).map(([id, pin]) => state(pin.partId) === "disabled"
+        ? <circle key={id} cx={pin.at[0]} cy={pin.at[1]} r={4.5} stroke={INACTIVE_INK} vectorEffect="non-scaling-stroke" />
+        : pin.netId === null && <circle key={id} cx={pin.at[0]} cy={pin.at[1]} r={3} stroke={pin.signalDirection ? SIGNAL_INK : undefined} />)}
+    </g>
+    <g fill="none" pointerEvents="none">
+      {[...bypassLines].map(([id, points]) => <g key={id} data-bypass-line={id}>
+        <polyline points={join(points)} stroke={PAPER} strokeWidth={3.5} vectorEffect="non-scaling-stroke" />
+        <polyline points={join(points)} stroke={INACTIVE_INK} strokeWidth={1.7} strokeDasharray="4 3" vectorEffect="non-scaling-stroke" />
+      </g>)}
     </g>
     <g fill="none" stroke={WARNING} strokeWidth={1.5} strokeDasharray="3 3" pointerEvents="none">
       {layout.issues.map((issue, index) => <rect key={index} data-issue={issue.code} {...boxProps(issue.area, 4)}>

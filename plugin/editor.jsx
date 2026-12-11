@@ -8,7 +8,7 @@ import {
   DEFAULT_VIEW, EMPTY_SELECTION, LEFT_VIEWS, PANEL_SHORTCUTS, ambiguousText, checkConnection, circuitSignal, clampPanelWidth, clipboardShortcut, connectOp, deleteSelection, diskChange, editorNotices, errorNotice, fieldCommits,
   NAME_VIEW_SHORTCUT, RECORDING_VIEW_SHORTCUT, recordedParts,
   circuitFolder, failureText, fileName, fileOpenRequest, integrationStepText, isDiskDirty, libraryGroups, movedRunsNotice, nearestPair, ownsEditingKeys,
-  panelShortcut, pasteClipboard, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runInProgressText, runSignal, sameFile, selectInBox, selectedSegmentIndex,
+  panelShortcut, partStateActions, pasteClipboard, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runInProgressText, runSignal, sameFile, selectInBox, selectedSegmentIndex,
   pruneVariableDrafts, revealAxis, sameVariableValue, selectionBox, startNotice, toggleAllGroups, toggleGroup, toggleLeftView, undoRenamed, updateVariableDraft, viewSession, wireHint, wireSelectionAt, wireSource, wireTarget,
 } from "./rules.js";
 import { canEditPartValues, dismissPartValues, isComposing, labelDraftSubmission, labelSubmitKey, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
@@ -405,6 +405,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const viewState = useRef(null);
   viewState.current ??= viewSession(adapter.storage);
   const [previews, setPreviews] = useState({});
+  const [bypassCatalog, setBypassCatalog] = useState(null);
   const [query, setQuery] = useState("");
   const [quickInsert, setQuickInsert] = useState(null);
   const [labelEdit, setLabelEdit] = useState(null);
@@ -642,6 +643,15 @@ export function Editor({ ui, adapter, fileOpen }) {
   }, []);
 
   const ready = Boolean(sheet);
+  useEffect(() => {
+    if (!ready) return undefined;
+    let live = true;
+    adapter.call("parts").then(({ parts }) => {
+      if (live) setBypassCatalog(Object.fromEntries(parts.map(({ type, bypass }) => [type, bypass])));
+    }, failure => { if (live) setError(failureText(failure)); });
+    return () => { live = false; };
+  }, [adapter, ready]);
+
   useEffect(() => {
     if (!ready) return;
     const types = libraryCategories(sheet.layout).flatMap(group => group.parts.map(part => part.type));
@@ -2168,6 +2178,7 @@ export function Editor({ ui, adapter, fileOpen }) {
               : "빈 곳 끌기 영역 선택 · 가운데 버튼 또는 Space+끌기 이동 · R 저항 · Ctrl+' 격자 보기 · Ctrl+Z 되돌리기";
 
   const menu = [
+    ...partStateActions(sheet.document.parts, selected.parts, bypassCatalog, busy, edit),
     { id: "enter-block", label: "안 보기", visible: selection?.type === "subcircuit", disabled: busy, run: () => enterBlock(selectedId) },
     { id: "create-subcircuit", label: "서브회로로 만들기…", visible: selected.parts.length > 1, disabled: busy, run: () => {
       const id = selected.parts.includes(extractAnchor.current) ? extractAnchor.current : selected.parts[0];
@@ -2293,7 +2304,8 @@ export function Editor({ ui, adapter, fileOpen }) {
               }}
               onPointerLeave={() => { pointer.current = null; setHoverSegment(null); }}>
               <div style={{ position: "relative", width: scaled(view.width), height: scaled(view.height) }}>
-                <Schematic layout={sheet.layout} view={view} zoom={zoom} svgRef={svgRef} selectedIds={selected.parts} pendingPin={wiring?.source.pin}
+                <Schematic layout={sheet.layout} parts={sheet.document.parts} bypassCatalog={bypassCatalog}
+                  view={view} zoom={zoom} svgRef={svgRef} selectedIds={selected.parts} pendingPin={wiring?.source.pin}
                   hoverSegment={hoverSegment} selectedWires={selectedWires} showGrid={showGrid} showNames={showNames} marquee={marquee}
                   recordings={recordings} recordingHover={recordingHover} showRecording={showRecording}
                   preview={preview} ghost={ghost} suggestion={suggestion}
@@ -2340,7 +2352,7 @@ export function Editor({ ui, adapter, fileOpen }) {
           {propertiesOpen && <aside aria-label="속성" data-panel="properties" style={styles.panel}>
             {sheet.scope && !selectedCount ? <DefinitionSummary ui={ui} name={sheet.scope} info={info} onUse={revealTarget}
               onHide={() => togglePanel("properties")} /> : <Properties key={JSON.stringify([file, sheet.scope])} ui={ui} sheet={sheet} selectedId={selectedId}
-              history={scopeHistory} common={common} onEnter={enterBlock}
+              history={scopeHistory} common={common} onEnter={enterBlock} bypassCatalog={bypassCatalog}
               restoreVersion={restoreVersion} busy={switchingCircuit} edit={editProperty} rename={rename}
               selectionSummary={selectedCount && !selectedId ? {
                 title: wire ? "도선" : "여러 항목 선택",
@@ -2361,7 +2373,7 @@ export function Editor({ ui, adapter, fileOpen }) {
           <span style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
             {issues && <span style={{ color: "var(--id-color-warning)" }}>{issues}</span>}
             {runReason && <span id="litzsim-run-reason" style={{ overflowWrap: "anywhere" }}>{runReason.detail}</span>}
-            {errorPart?.includes("/") && locatedPart(sheet.rootDocument, errorPart) &&
+            {locatedPart(sheet.rootDocument, errorPart) &&
               <ui.Button size="sm" variant="ghost" onClick={() => revealTarget(errorPart)}>{run.error.targetId} 보기</ui.Button>}
           </span>
           <RunTime run={run} display={display} />

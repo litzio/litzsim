@@ -4,7 +4,7 @@ import {
   sinePeakFromInput, sineRmsFromPeak,
 } from "./parts.js";
 import {
-  PANEL_SHORTCUTS, arrayText, clockProperty, expressionProblem, inheritedClockText, sourcePreviewRequest,
+  PANEL_SHORTCUTS, PART_STATE_LABELS, arrayText, clockProperty, expressionProblem, inheritedClockText, sourcePreviewRequest,
 } from "./rules.js";
 import { clockFields, definitionDefaults, parameterFields, setParameter, valueParameters } from "./value-fields.js";
 import { isComposing, keepValueDraft, partFieldOwner } from "./field-edits.js";
@@ -395,7 +395,7 @@ function CommonValueFields({ ui, sheet, common, history, restoreVersion, busy, e
   </FieldGroup>;
 }
 
-export function Properties({ ui, sheet, selectedId, history, restoreVersion, selectionSummary, common, busy, selectPart, edit, rename, editLabelText, editValue, openTransferEdit, adapter, onHide, onEnter }) {
+export function Properties({ ui, sheet, selectedId, history, restoreVersion, selectionSummary, common, busy, selectPart, edit, rename, editLabelText, editValue, openTransferEdit, adapter, onHide, onEnter, bypassCatalog }) {
   const hideLabel = `속성 패널 숨기기 (${PANEL_SHORTCUTS.properties})`;
   const head = title => <div style={styles.panelHead}>
     <h3 style={{ margin: 0, minWidth: 0, overflowWrap: "anywhere" }}>{title}</h3>
@@ -459,8 +459,17 @@ export function Properties({ ui, sheet, selectedId, history, restoreVersion, sel
   const preview = sourcePreviewRequest(sheet.document, selectedId);
   const labelCount = sheet.layout.labelCounts?.[selectedId];
   const transfer = part.type === "transferFunction";
+  const state = part.state ?? "active";
+  const stateOptions = Object.entries(PART_STATE_LABELS)
+    .filter(([value]) => value !== "bypassed" || value === state || ownEntry(bypassCatalog, part.type))
+    .map(([value, label]) => ({ value, label }));
   return <>
     {head(partLabel(part.type))}
+    <div style={{ display: "grid", gridTemplateColumns: "auto minmax(0, 1fr)", alignItems: "center", gap: "var(--space-3)" }}>
+      <span>상태</span>
+      <ui.Select label="상태" hideLabel compact value={state} disabled={busy} options={stateOptions}
+        onValueChange={value => edit([{ op: "setState", id: selectedId, state: value === "active" ? null : value }])} />
+    </div>
     {part.type === "subcircuit" && <div style={styles.group}>
       <div style={styles.fact}><span>정의</span><strong>{part.definition}</strong></div>
       <div><ui.Button size="sm" disabled={busy} onClick={() => onEnter(selectedId)}>안 보기</ui.Button></div>

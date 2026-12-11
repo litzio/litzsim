@@ -238,15 +238,16 @@ pub(super) fn assemble<'a>(
                         .filter(|&i| component_root(&mut components, i) == reference)
                         .map(|_| net)
                 })
-                .collect::<Vec<_>>()
-                .join(", ");
+                .collect::<Vec<_>>();
             let mut error = Error::invalid(
                 id,
                 format!(
-                    "Voltage probe {id} has no reference ground in floating island (nets: {island})"
+                    "Voltage probe {id} has no reference ground in floating island (nets: {})",
+                    island.join(", ")
                 ),
             );
-            error.reason = Some("floatingReference".into());
+            error.reason = Some("floatingReference");
+            error.related_ids = island.into_iter().map(str::to_owned).collect();
             return Err(error);
         }
     }
