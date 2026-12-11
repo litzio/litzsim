@@ -13,6 +13,7 @@ use std::sync::{
 const MAGIC: &[u8; 8] = b"LITZWV02";
 const HEADER_SIZE: u64 = 20;
 const WRITE_BUFFER_TARGET: usize = 64 * 1024;
+const FILE_BATCH_BYTES: usize = 1024 * 1024;
 
 struct SharedStream {
     flush_requested: AtomicBool,
@@ -812,6 +813,20 @@ mod tests {
             [(0.0, 0.0), (1.0, 10.0), (1.0, 20.0)]
         );
 
+        // A bad value after a valid appended row must leave the cached prefix intact.
+        let prefix_len = fs::metadata(&stopped).unwrap().len();
+        file.set_len(prefix_len).unwrap();
+        file.seek(SeekFrom::End(0)).unwrap();
+        write_rows(&mut file, &[2.0, 30.0, 2.0, f64::NAN], 2, &mut scratch).unwrap();
+        file.flush().unwrap();
+        assert_eq!(
+            extend_partial_until(&mut incremental, &path, 2.0)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(incremental.samples, bounded.samples);
+
         // Once the right limit at t=2.0 is flushed and writtenTime advances to 2.0, both rows appear.
         drop(file);
         let mut complete_file = open_shared_write(&path, false).unwrap();
@@ -957,9 +972,19 @@ fn write_rows(
     width: usize,
     buffer: &mut Vec<u8>,
 ) -> io::Result<()> {
+    write_row_batches(out, samples, width, WRITE_BUFFER_TARGET, buffer)
+}
+
+fn write_row_batches(
+    out: &mut impl Write,
+    samples: &[f64],
+    width: usize,
+    batch_bytes: usize,
+    _buffer: &mut Vec<u8>,
+) -> io::Result<()> {
     let row_bytes = width * 8;
     let total_rows = samples.len() / width;
-    let chunk_rows = (WRITE_BUFFER_TARGET / row_bytes).max(1);
+    let chunk_rows = (batch_bytes / row_bytes).max(1);
     let mut start = 0;
     while start < total_rows {
         let mut end = (start + chunk_rows).min(total_rows);
@@ -968,11 +993,27 @@ fn write_rows(
             end += 1;
         }
         let chunk = &samples[start * width..end * width];
-        buffer.resize(chunk.len() * 8, 0);
-        for (dst, &sample) in buffer.chunks_exact_mut(8).zip(chunk) {
-            dst.copy_from_slice(&sample.to_le_bytes());
+        #[cfg(target_endian = "little")]
+        {
+            // SAFETY: The initialized f64 slice has no padding and already has
+            // the on-disk byte order. A byte view needs no extra alignment and
+            // lives only as long as the shared sample borrow.
+            let bytes = unsafe {
+                std::slice::from_raw_parts(
+                    chunk.as_ptr().cast::<u8>(),
+                    std::mem::size_of_val(chunk),
+                )
+            };
+            out.write_all(bytes)?;
         }
-        out.write_all(buffer)?;
+        #[cfg(target_endian = "big")]
+        {
+            _buffer.resize(chunk.len() * 8, 0);
+            for (dst, &sample) in _buffer.chunks_exact_mut(8).zip(chunk) {
+                dst.copy_from_slice(&sample.to_le_bytes());
+            }
+            out.write_all(_buffer)?;
+        }
         start = end;
     }
     Ok(())
@@ -982,7 +1023,13 @@ fn encode(file: &mut File, wave: &Waveform) -> io::Result<()> {
     let rows = wave.rows().len() as u64;
     write_header(file, rows, wave.channels())?;
     let mut buffer = Vec::new();
-    write_rows(file, &wave.samples, wave.channels().len(), &mut buffer)?;
+    write_row_batches(
+        file,
+        &wave.samples,
+        wave.channels().len(),
+        FILE_BATCH_BYTES,
+        &mut buffer,
+    )?;
     file.flush()
 }
 
@@ -1078,15 +1125,38 @@ fn read_rows_into(
         .try_reserve_exact(total_values)
         .map_err(|_| invalid("waveform too large to read into memory"))?;
     let row_bytes = width * 8;
-    let chunk_rows = (WRITE_BUFFER_TARGET / row_bytes).max(1);
+    let chunk_rows = (FILE_BATCH_BYTES / row_bytes).max(1);
+    #[cfg(target_endian = "big")]
     let mut buffer = vec![0u8; chunk_rows * row_bytes];
     let mut remaining = row_count as usize;
     while remaining > 0 {
         let batch = remaining.min(chunk_rows);
-        let bytes = &mut buffer[..batch * row_bytes];
-        input.read_exact(bytes)?;
-        for row in bytes.chunks_exact(row_bytes) {
-            let time = f64::from_le_bytes(row[..8].try_into().unwrap());
+        let start = samples.len();
+        samples.resize(start + batch * width, 0.0);
+        let added = &mut samples[start..];
+        #[cfg(target_endian = "little")]
+        {
+            // SAFETY: The destination is initialized and exclusively borrowed.
+            // u8 is less strictly aligned than f64, all bit patterns are valid
+            // f64, and on little-endian hosts the file has native byte order.
+            let bytes = unsafe {
+                std::slice::from_raw_parts_mut(
+                    added.as_mut_ptr().cast::<u8>(),
+                    std::mem::size_of_val(added),
+                )
+            };
+            input.read_exact(bytes)?;
+        }
+        #[cfg(target_endian = "big")]
+        {
+            let bytes = &mut buffer[..batch * row_bytes];
+            input.read_exact(bytes)?;
+            for (value, cell) in added.iter_mut().zip(bytes.chunks_exact(8)) {
+                *value = f64::from_le_bytes(cell.try_into().unwrap());
+            }
+        }
+        for row in added.chunks_exact(width) {
+            let time = row[0];
             if !time.is_finite() {
                 return Err(invalid("non-finite waveform value"));
             }
@@ -1098,13 +1168,8 @@ fn read_rows_into(
                 ));
             }
             last = (time, repeated);
-            samples.push(time);
-            for cell in row[8..].chunks_exact(8) {
-                let value = f64::from_le_bytes(cell.try_into().unwrap());
-                if !value.is_finite() {
-                    return Err(invalid("non-finite waveform value"));
-                }
-                samples.push(value);
+            if row[1..].iter().any(|value| !value.is_finite()) {
+                return Err(invalid("non-finite waveform value"));
             }
         }
         remaining -= batch;
@@ -1452,24 +1517,8 @@ struct ChannelSummary {
 }
 
 impl ChannelSummary {
-    fn extend(&mut self, wave: &Waveform, column: usize) {
-        // Partial file readers expose only complete rows through writtenTime.
-        // A trailing incomplete block stays raw until enough rows arrive.
-        let total_blocks = wave.rows().len() / BLOCK_ROWS;
-        self.blocks.reserve_exact(total_blocks - self.blocks.len());
-        let stride = wave.channels.len();
-        for block in self.blocks.len()..total_blocks {
-            let start = block * BLOCK_ROWS;
-            let cells = &wave.samples[start * stride + column..(start + BLOCK_ROWS) * stride];
-            let mut rows = cells.iter().step_by(stride).copied();
-            let mut extremes = Extremes::at(start, rows.next().unwrap());
-            for (offset, value) in rows.enumerate() {
-                extremes.merge(Extremes::at(start + 1 + offset, value));
-            }
-            self.blocks.push(extremes);
-        }
-
-        let total_groups = total_blocks / BLOCKS_PER_GROUP;
+    fn extend_groups(&mut self) {
+        let total_groups = self.blocks.len() / BLOCKS_PER_GROUP;
         self.groups.reserve_exact(total_groups - self.groups.len());
         for group in self.groups.len()..total_groups {
             let start = group * BLOCKS_PER_GROUP;
@@ -1482,7 +1531,80 @@ impl ChannelSummary {
     }
 }
 
+struct Interval {
+    previous: f64,
+    area: f64,
+    square: f64,
+    minimum: f64,
+    maximum: f64,
+}
+
+impl Interval {
+    fn new(first: f64) -> Self {
+        Self {
+            previous: first,
+            area: 0.0,
+            square: 0.0,
+            minimum: first,
+            maximum: first,
+        }
+    }
+
+    fn add(&mut self, h: f64, value: f64) {
+        let (a, b) = (self.previous, value);
+        self.area += h * (a + b) / 2.0;
+        self.square += h * (a * a + a * b + b * b) / 3.0;
+        self.minimum = self.minimum.min(b);
+        self.maximum = self.maximum.max(b);
+        self.previous = b;
+    }
+}
+
 impl Waveform {
+    fn extend_summaries(&self, cache: &mut Vec<Option<ChannelSummary>>, columns: &[usize]) {
+        // A partial file's trailing incomplete block stays raw until it fills.
+        let total_blocks = self.rows().len() / BLOCK_ROWS;
+        cache.resize_with(self.channels.len(), || None);
+        let mut pending = Vec::new();
+        for &column in columns {
+            let summary = cache[column].get_or_insert_with(ChannelSummary::default);
+            let start = summary.blocks.len();
+            if start < total_blocks {
+                summary.blocks.reserve_exact(total_blocks - start);
+                pending.push((start, column));
+            }
+        }
+        pending.sort_unstable();
+        let Some(&(first, _)) = pending.first() else {
+            return;
+        };
+        let mut extremes = vec![Extremes::at(0, 0.0); pending.len()];
+        let stride = self.channels.len();
+        let mut active = 0;
+        for block in first..total_blocks {
+            // Start each channel at its own cached boundary.
+            active += pending[active..].partition_point(|&(start, _)| start <= block);
+            let start = block * BLOCK_ROWS;
+            let (first, rest) =
+                self.samples[start * stride..(start + BLOCK_ROWS) * stride].split_at(stride);
+            let columns = &pending[..active];
+            for (extreme, &(_, column)) in extremes.iter_mut().zip(columns) {
+                *extreme = Extremes::at(start, first[column]);
+            }
+            for (offset, row) in rest.chunks_exact(stride).enumerate() {
+                for (extreme, &(_, column)) in extremes.iter_mut().zip(columns) {
+                    extreme.merge(Extremes::at(start + 1 + offset, row[column]));
+                }
+            }
+            for (&extreme, &(_, column)) in extremes.iter().zip(columns) {
+                cache[column].as_mut().unwrap().blocks.push(extreme);
+            }
+        }
+        for (_, column) in pending {
+            cache[column].as_mut().unwrap().extend_groups();
+        }
+    }
+
     pub fn view(
         &self,
         channels: &[String],
@@ -1505,11 +1627,7 @@ impl Waveform {
             .filter(|_| start < end && self.rows().len() >= SUMMARY_MIN_ROWS)
             .map(|cache| cache.lock().unwrap());
         let summaries = cached.as_mut().map(|cache| {
-            cache.resize_with(self.channels.len(), || None);
-            for &column in &columns {
-                let summary = cache[column].get_or_insert_with(ChannelSummary::default);
-                summary.extend(self, column);
-            }
+            self.extend_summaries(cache, &columns);
             cache.as_slice()
         });
         let mut series: Vec<_> = columns
@@ -1622,16 +1740,18 @@ impl Waveform {
             from.max(to).min(self.row(last)[0]),
         );
         let (from_row, to_row) = (self.nearest(from), self.nearest(to));
-        let channels = self
-            .columns(channels)?
+        let columns = self.columns(channels)?;
+        let intervals = (low <= high).then(|| self.intervals(&columns, low, high));
+        let channels = columns
             .into_iter()
-            .map(|column| {
+            .enumerate()
+            .map(|(slot, column)| {
                 let point = |row| Point {
                     row,
                     t_s: self.row(row)[0],
                     value: self.row(row)[column],
                 };
-                let interval = (low <= high).then(|| self.interval(column, low, high));
+                let interval = intervals.as_ref().map(|stats| stats[slot]);
                 let (from, to) = (point(from_row), point(to_row));
                 Statistics {
                     name: &self.channels[column].name,
@@ -1712,33 +1832,45 @@ impl Waveform {
     /// The interval starts with the right limit and ends with the left limit
     /// of a discontinuity; its two rows add no area. A zero-width interval at
     /// a discontinuity takes the left limit, as the cursor rows do.
-    fn interval(&self, column: usize, low: f64, high: f64) -> (f64, f64, f64, f64) {
+    fn intervals(&self, columns: &[usize], low: f64, high: f64) -> Vec<(f64, f64, f64, f64)> {
         if low == high {
-            let value = self.value_at(column, low, false);
-            return (value, value.abs(), value, value);
+            return columns
+                .iter()
+                .map(|&column| {
+                    let value = self.value_at(column, low, false);
+                    (value, value.abs(), value, value)
+                })
+                .collect();
         }
-        let first = self.value_at(column, low, true);
-        let inside = self.time_bound(|t| t <= low)..self.time_bound(|t| t < high);
-        let knots = std::iter::once((low, first))
-            .chain(inside.map(|row| (self.row(row)[0], self.row(row)[column])))
-            .chain(std::iter::once((high, self.value_at(column, high, false))));
-        let (mut area, mut square, mut minimum, mut maximum) = (0.0, 0.0, first, first);
-        let mut previous = (low, first);
-        for (t, value) in knots.skip(1) {
-            let (h, a, b) = (t - previous.0, previous.1, value);
-            area += h * (a + b) / 2.0;
-            square += h * (a * a + a * b + b * b) / 3.0;
-            minimum = minimum.min(value);
-            maximum = maximum.max(value);
-            previous = (t, value);
+        let mut intervals: Vec<_> = columns
+            .iter()
+            .map(|&column| Interval::new(self.value_at(column, low, true)))
+            .collect();
+        let stride = self.channels.len();
+        let start = self.time_bound(|t| t <= low);
+        let end = self.time_bound(|t| t < high);
+        let mut previous = low;
+        for row in self.samples[start * stride..end * stride].chunks_exact(stride) {
+            let h = row[0] - previous;
+            for (interval, &column) in intervals.iter_mut().zip(columns) {
+                interval.add(h, row[column]);
+            }
+            previous = row[0];
         }
         let width = high - low;
-        (
-            area / width,
-            (square / width).max(0.0).sqrt(),
-            minimum,
-            maximum,
-        )
+        intervals
+            .into_iter()
+            .zip(columns)
+            .map(|(mut interval, &column)| {
+                interval.add(high - previous, self.value_at(column, high, false));
+                (
+                    interval.area / width,
+                    (interval.square / width).max(0.0).sqrt(),
+                    interval.minimum,
+                    interval.maximum,
+                )
+            })
+            .collect()
     }
 
     fn row(&self, row: usize) -> &[f64] {
