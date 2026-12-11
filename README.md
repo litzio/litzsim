@@ -10,11 +10,13 @@
 
 **Rust로 다시 만드는 중입니다.** Litzio 플러그인 화면에서 회로를 새로 만들거나 열어 편집하고, 저장한 뒤 실행·중지하고, 실행 중이거나 완료된 파형과 중지 시점까지 기록한 파형을 회로별 **파형** 탭에서 볼 수 있습니다. 재구축 기준은 [Rust 재구축](docs/rebuild.md)에 있습니다.
 
+첫 파형이 기록되거나 실행이 완료되면, 나란히 볼 공간이 있을 때 회로 편집을 이어가며 새 **파형** 탭을 볼 수 있습니다.
+
 C++·Qt로 만든 1차 MVP(회로 편집기, 해석 엔진, 파형 창, 논문용 SVG/PDF 내보내기)는 [`archive/qt-cpp-mvp`](https://github.com/litzio/litzsim/tree/archive/qt-cpp-mvp) 브랜치와 `archive/qt-cpp-mvp-2026-11-26` 태그에 보관했습니다.
 
 ## 외부 PC에서 설치하기
 
-LitzSim 화면에는 SDK 0.46.0 이상을 포함한 Litzio가 필요합니다. Windows x64에 Rust가 없다면 [rustup](https://rustup.rs/)을 설치합니다. PowerShell에서 저장소를 복제하고 기본 Rust 툴체인으로 플러그인을 빌드합니다.
+LitzSim 화면에는 SDK 0.48.0 이상을 포함한 Litzio가 필요합니다. Windows x64에 Rust가 없다면 [rustup](https://rustup.rs/)을 설치합니다. PowerShell에서 저장소를 복제하고 기본 Rust 툴체인으로 플러그인을 빌드합니다.
 
 ```powershell
 git clone https://github.com/litzio/litzsim.git
@@ -26,7 +28,7 @@ cargo xtask plugin
 2. 목록에서 **LitzSim**을 켜고 **신뢰하고 켜기**를 선택합니다.
 3. 작업 막대에서 **LitzSim**을 엽니다. 처음에는 **예제**가 열립니다. 표에서 도면을 확인하고 **사본 만들기**를 누르거나 **새 회로…**로 파일을 만듭니다. 기존 파일을 열려면 Litzio에서 해당 폴더를 먼저 엽니다.
 
-`cargo xtask plugin`은 로컬 설치 폴더를 만듭니다. 배포처에 게시할 때는 `litzio plugins publish target/plugin/litzsim --to <배포처> --min-sdk 0.46.0`으로 꾸러미와 목록에 최소 SDK를 기록합니다.
+`cargo xtask plugin`은 로컬 설치 폴더를 만듭니다. 배포처에 게시할 때는 `litzio plugins publish target/plugin/litzsim --to <배포처> --min-sdk 0.48.0`으로 꾸러미와 목록에 최소 SDK를 기록합니다.
 
 ### `link.exe`를 찾을 수 없을 때
 

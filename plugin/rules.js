@@ -28,7 +28,7 @@ export function partStateActions(parts, ids, catalog, busy, edit) {
       : ["capacitor", "dc", "sine", "signalVoltage", "signalCurrent"].includes(parts[unsupported[0]].type)
         ? "커패시터와 전원은 비활성을 쓰세요." : "이 소자는 통과를 지원하지 않습니다."
     : undefined;
-  const action = (id, label, state, reason) => ({ id, label: prefix + label, icon: null,
+  const action = (id, label, state, reason) => ({ id, label: prefix + label, icon: null, group: "state",
     visible: selected.some(id => (parts[id].state ?? null) !== state), disabled: busy || Boolean(reason),
     disabledReason: reason,
     run: () => edit(selected.filter(id => (parts[id].state ?? null) !== state)
