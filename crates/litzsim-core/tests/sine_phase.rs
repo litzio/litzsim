@@ -362,22 +362,17 @@ fn aligned_sine_capacitor(phase: f64) -> (Value, f64) {
 }
 
 #[test]
-#[ignore = "#536: a capacitor directly on a voltage source starts at zero current"]
 fn sine_phase_sets_the_initial_current_of_a_direct_capacitor() {
     for method in METHODS {
         for phase in [90., 30.] {
             let (input, _) = aligned_sine_capacitor(phase);
             let wave = run(&input, method);
             let current = wave.rows().next().unwrap()[column(&wave, "X_A")];
-            if phase == 90. {
-                assert_eq!(current, 0.);
-            } else {
-                close(
-                    current,
-                    1e-4 * 100. * OMEGA * phase.to_radians().cos(),
-                    1e-9 * (0.01 * OMEGA),
-                );
-            }
+            close(
+                current,
+                1e-4 * 100. * OMEGA * phase.to_radians().cos(),
+                1e-9 * (0.01 * OMEGA),
+            );
         }
     }
 }

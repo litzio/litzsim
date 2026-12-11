@@ -431,7 +431,6 @@ fn feedback_start_and_continuity() {
     }
 }
 #[test]
-#[ignore = "#536: the initial current of the source-connected capacitor is zero"]
 fn initial_sine_source_sets_the_current_of_an_aligned_capacitor() {
     let input = json!({"version":19,"simulation":{"timeStep_s":1e-6,"stopTime_s":3e-6},"layout":{},
         "parts":{"G":{"type":"ground","parameters":{}},
@@ -623,7 +622,6 @@ fn buck_with_sine_capacitor(frequency: u32) -> Value {
 }
 
 #[test]
-#[ignore = "#536: source-connected capacitor current depends on the switching history"]
 fn review_sine_capacitor_history_is_independent_of_buck_edges() {
     for frequency in [9500, 10000] {
         let input = buck_with_sine_capacitor(frequency);
