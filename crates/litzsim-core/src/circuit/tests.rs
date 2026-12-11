@@ -142,7 +142,7 @@ fn archived_examples_keep_their_data_and_have_canonical_bytes() {
         assert_eq!(
             inspection["measurements"]["VC"],
             json!({
-                "quantity": "voltage", "unit": "V", "fromPin": "p", "toPin": "n"
+                "quantity": "voltage", "unit": "V", "fromPin": "p", "toPin": "n", "partPath": "VC"
             })
         );
     }
@@ -1269,7 +1269,7 @@ fn added_voltage_probe_round_trips_with_its_ground_reference() {
     assert_eq!(inspection.pin_nets["VP1.p"], Some("sw"));
     assert_eq!(
         json!(inspection.measurements["VP1"]),
-        json!({"quantity": "voltage", "unit": "V", "fromPin": "p", "toPin": null})
+        json!({"quantity": "voltage", "unit": "V", "fromPin": "p", "toPin": null, "partPath": "VP1"})
     );
 }
 
@@ -1299,7 +1299,7 @@ fn signal_probe_round_trips_and_follows_the_renamed_channel() {
     assert_eq!(inspection.pin_nets["Command.p"], Some("ramp"));
     assert_eq!(
         json!(inspection.measurements["Command"]),
-        json!({"quantity": "output", "unit": "1", "fromPin": "p", "toPin": null})
+        json!({"quantity": "output", "unit": "1", "fromPin": "p", "toPin": null, "partPath": "Command"})
     );
     crate::solver::validate_probe_reference(&opened.document).unwrap();
     let wave = crate::solver::simulate(&opened.document, || false).unwrap();

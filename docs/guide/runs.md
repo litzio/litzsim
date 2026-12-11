@@ -21,6 +21,8 @@ $run = & $cli start buck-probe.litzsim | ConvertFrom-Json
 
 `runs DIR`은 회로 폴더의 실행을 시작 시각 `startedAt`의 최근 순으로 반환합니다. `runs FILE`처럼 회로 파일을 주면 그 파일에서 시작한 실행과 회로를 알 수 없는 이전 형식 실행만 반환합니다. 각 항목은 `status`와 같은 필드, 시작 시각 `startedAt`(Unix ms), 실행한 회로 파일 이름 `circuit`(이전 형식은 `null`), 고정 여부 `pinned`를 가지며, 완료된 실행과 행이 쓰이기 시작한 진행 중(`running`, `stopping`) 실행에는 결과 파일 머리에서 읽은 행 수 `rows`, 시간 범위 `timeRange`, 시간을 뺀 신호 `channels`(`name`, `unit`)가 더해집니다.
 
+회로 스냅샷에서 소자를 확인할 수 있으면 `channels` 항목에 `partPath`도 반환합니다. 예를 들어 전류 채널 `X1/L1_A`의 기록 소자는 `X1/L1`입니다. `waveInfo`로 독립 파형 파일을 열면 파일에 기록된 채널 이름과 단위를 반환합니다.
+
 ```powershell
 & $cli runs .
 & $cli measure $run.runDirectory --channel VC_V --channel VP1_V --from 0.0002 --to 0.0008

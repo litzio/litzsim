@@ -3,12 +3,13 @@ import {
   clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming,
   initialClock, samplingPositions, sumParameterOps,
 } from "./rules.js";
+import { ownEntry } from "./subcircuits.js";
 
 // Keep the editor's existing notation, including its omitted control units.
 const UNIT_LABELS = { ohm: "Ω", deg: "°", "1": "", signal: "", "1/s": "", "signal/s": "1/s" };
 
 export function setParameter(id, key, value, current) {
-  return Object.is(current[key], value) ? [] : [{ op: "setParameter", id, key, value }];
+  return Object.is(ownEntry(current, key), value) ? [] : [{ op: "setParameter", id, key, value }];
 }
 
 // A subcircuit block shows every variable of its definition. A variable the
@@ -17,7 +18,7 @@ export function setParameter(id, key, value, current) {
 // commit write it back in the block's (outer) scope.
 export function valueParameters(document, part) {
   if (part.type !== "subcircuit") return part.parameters;
-  const variables = document.subcircuits?.[part.definition]?.variables ?? {};
+  const variables = ownEntry(document.subcircuits, part.definition)?.variables ?? {};
   return { ...Object.fromEntries(Object.keys(variables).map(name => [name, undefined])), ...part.parameters };
 }
 
@@ -25,11 +26,11 @@ export function valueParameters(document, part) {
 // evaluated number, followed by the definition's own formula when it has one.
 export function definitionDefaults(document, part, resolved = {}) {
   if (part.type !== "subcircuit") return {};
-  const variables = document.subcircuits?.[part.definition]?.variables ?? {};
+  const variables = ownEntry(document.subcircuits, part.definition)?.variables ?? {};
   return Object.fromEntries(Object.entries(variables)
-    .filter(([name]) => part.parameters[name] === undefined)
+    .filter(([name]) => ownEntry(part.parameters, name) === undefined)
     .map(([name, source]) => {
-      const value = resolved[name] ?? source;
+      const value = ownEntry(resolved, name) ?? source;
       const number = typeof value === "number" ? formatSI(value) : null;
       const formula = typeof source === "string" ? source : null;
       return [name, `기본값 ${[number, formula && (number ? `(${formula})` : formula)].filter(Boolean).join(" ")}`];
@@ -41,11 +42,11 @@ export function parameterFields(part, symbol) {
   return orderedParameters(part.type, part.parameters)
     .filter(([name]) => name !== symbol?.clock?.key && !symbol?.arrays?.includes(name))
     .map(([name, value]) => {
-      const label = PARAMETER_LABELS[name] ?? name;
-      const coreUnit = symbol?.parameterUnits?.[name];
+      const label = part.type === "subcircuit" ? name : ownEntry(PARAMETER_LABELS, name) ?? name;
+      const coreUnit = ownEntry(symbol?.parameterUnits, name);
       const unit = UNIT_LABELS[coreUnit] ?? coreUnit ?? "";
       const field = {
-        name, label, unit, coreUnit, value, read: values => values[name],
+        name, label, unit, coreUnit, value, read: values => ownEntry(values, name),
         operations: (next, values, id) => setParameter(id, name, next, values),
       };
       if (part.type === "sum") {
@@ -60,9 +61,10 @@ export function parameterFields(part, symbol) {
         operations: (next, values, id) => setParameter(id, name, Number(next), values),
         options: [{ value: "0", label: "삼각파" }, { value: "1", label: "상승 톱니파" }],
       };
-      if (choices[name]) return {
+      const options = ownEntry(choices, name);
+      if (options) return {
         ...field, label: CHOICES[name]?.[0] ?? name,
-        options: choices[name].map(option => ({ value: option, label: CHOICES[name]?.[1][option] ?? option })),
+        options: options.map(option => ({ value: option, label: ownEntry(ownEntry(CHOICES, name)?.[1], option) ?? option })),
       };
       if (part.type === "sine" && name === "amplitude_V") return {
         ...field, scalar: true, toParameter: sinePeakFromInput, invalidMessage: "0 이상의 유한한 전압을 입력하세요.",

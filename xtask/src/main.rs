@@ -81,6 +81,8 @@ fn package_plugin() -> Result<(), Box<dyn Error>> {
         "vendor/katex/katex.css",
         "vendor/katex/LICENSE",
         "schematic.jsx",
+        "subcircuits.js",
+        "subcircuit-view.jsx",
         "rules.js",
         "parts.js",
         "waveform.jsx",

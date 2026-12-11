@@ -775,6 +775,15 @@ pub fn preview(
     expected_revision: &str,
     ops: &[Operation],
 ) -> Result<Document, Error> {
+    preview_in(document, expected_revision, ops, None)
+}
+
+pub fn preview_in(
+    document: &Document,
+    expected_revision: &str,
+    ops: &[Operation],
+    scope: Option<&str>,
+) -> Result<Document, Error> {
     if let Some(index) = ops.iter().position(|op| {
         !matches!(
             op,
@@ -789,7 +798,7 @@ pub fn preview(
             index,
         ));
     }
-    Ok(apply(document, expected_revision, ops)?.document)
+    Ok(apply_in(document, expected_revision, ops, scope)?.document)
 }
 
 pub fn undo(

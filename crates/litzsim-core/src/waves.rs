@@ -120,6 +120,12 @@ pub struct Channel {
     pub unit: String,
 }
 
+impl Channel {
+    pub(crate) fn part_name(part_path: &str, suffix: &str) -> String {
+        format!("{part_path}_{suffix}")
+    }
+}
+
 /// The requested name did not occur in the waveform's channel header.
 #[derive(Debug)]
 pub struct UnknownChannel(pub String);

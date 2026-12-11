@@ -1,5 +1,6 @@
 import { formatSI } from "./parts.js";
 import { parameterFields } from "./value-fields.js";
+import { ownEntry } from "./subcircuits.js";
 
 // Recognize a single core literal. The resolved value always comes from layout.
 const literal = /^\s*[+-]?\s*(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?[pnumkKMG]?(?:Ohm|ohm|Hz|[HFVAW])?\s*$/;
@@ -20,8 +21,8 @@ export function extractionTargets(sheet, selected, common) {
     ids,
     values: fields.filter(field => field.scalar && !field.textExpression && !field.options && !field.match).map(field => {
       const { name, label, unit } = field;
-      const sources = ids.map(id => sheet.document.parts[id].parameters[name]);
-      const numbers = ids.map(id => sheet.layout.resolvedParameters[id]?.[name]);
+      const sources = ids.map(id => ownEntry(sheet.document.parts[id].parameters, name));
+      const numbers = ids.map(id => ownEntry(ownEntry(sheet.layout.resolvedParameters, id), name));
       const expressions = [...new Set(sources.filter(source => typeof source === "string" && !literal.test(source)))];
       const [value] = numbers;
       const different = numbers.some(number => number !== value);
@@ -36,7 +37,7 @@ export async function applyVariableExtraction(openedSheet, currentSheet, ids, fi
   if (openedSheet !== currentSheet) throw Error(extractionChanged);
   if (field.problem) throw Error(field.problem);
   const variables = openedSheet.layout.variables;
-  const existing = Object.hasOwn(variables, name) ? variables[name] : undefined;
+  const existing = ownEntry(variables, name);
   if (existing && existing.value !== field.value) {
     const value = formatSI(existing.value, { unit: field.unit, space: true });
     throw Error(`${name}의 현재 값은 ${value}입니다. 다른 이름을 입력하세요.`);

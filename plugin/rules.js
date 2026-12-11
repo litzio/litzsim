@@ -1,6 +1,7 @@
 import { formatSI, scalarInput } from "./parts.js";
 import { keepView, renamePlotSignal, restoreTraceColors } from "./plot.js";
 import { activeRun } from "./run-progress.js";
+import { ownEntry } from "./subcircuits.js";
 
 // Editor decisions that do not draw anything, kept free of React so `node --test plugin`
 // can check them against real core output.
@@ -24,7 +25,7 @@ export function recordedParts({ document, layout }) {
       meters.push({ id, type, tag: "계측" });
       continue;
     }
-    const record = document.parts[id].record;
+    const record = ownEntry(document.parts, id)?.record;
     const quantities = Object.keys(RECORDING_QUANTITIES)
       .filter(quantity => recordable.includes(quantity) && record?.[quantity] === true);
     if (quantities.length) {
@@ -42,7 +43,7 @@ export function measurementRows(sheet, recordings, changedIds) {
     id, type,
     quantities: Object.entries(RECORDING_QUANTITIES)
       .filter(([key]) => recordable.includes(key))
-      .map(([key, { label }]) => ({ key, label, enabled: sheet.document.parts[id].record?.[key] === true })),
+      .map(([key, { label }]) => ({ key, label, enabled: ownEntry(sheet.document.parts, id)?.record?.[key] === true })),
   }));
 }
 
@@ -51,7 +52,7 @@ export function variableEdit(variables, name, newName, draft) {
   const target = name ?? newName.trim();
   if (adding && Object.hasOwn(variables, target)) return { nameError: "이미 정의된 변수 이름입니다." };
   if (!target) return { nameError: draft.trim() ? "변수 이름을 입력하세요." : "" };
-  if (!adding && draft === String(variables[name].source)) return {};
+  if (!adding && draft === String(ownEntry(variables, name)?.source)) return {};
   if (!draft.trim()) return { valueError: adding && !newName ? "" : "수식 또는 값을 입력하세요." };
   return { op: { op: "setVariable", name: target, value: scalarInput(draft) } };
 }
@@ -98,7 +99,7 @@ export function sameVariableValue(previous, current) {
 export function pruneVariableDrafts(drafts, variables) {
   let retained = drafts;
   for (const [name, { base }] of drafts) {
-    if (name !== undefined && !sameVariableValue(base, variables[name])) {
+    if (name !== undefined && !sameVariableValue(base, ownEntry(variables, name))) {
       if (retained === drafts) retained = new Map(drafts);
       retained.delete(name);
     }
@@ -875,6 +876,9 @@ export function readSignal(message) {
     }
     case "circuit": return circuitSignal(message.file, message.revision);
     case "circuitQuery": return text(message.file) ? { type: "circuitQuery", file: message.file } : null;
+    case "revealSignal":
+      return text(message.file) && text(message.partPath)
+        ? { type: "revealSignal", file: message.file, partPath: message.partPath } : null;
     case "progress": {
       const runId = text(message.runId) ? message.runId : null;
       const attempt = text(message.attempt?.id) && Number.isFinite(message.attempt.at)

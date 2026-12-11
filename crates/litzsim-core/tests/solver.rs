@@ -359,7 +359,7 @@ fn labels_match_wired_control_through_a_label_only_bridge_and_probe() {
     linked["nets"]["monitor"] = json!(["REMOTE.p", "VP.p"]);
     let circuit = document(&linked);
     let layout = litzsim_core::layout::layout(&circuit).unwrap();
-    assert_eq!(circuit.inspect().measurements["VP"].quantity, "output");
+    assert_eq!(circuit.inspect().measurements["VP"].measurement.quantity, "output");
     assert!(
         layout.signal_nets.is_superset(
             &["bridge", "monitor", "step", "step_receiver"]

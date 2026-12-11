@@ -113,6 +113,24 @@ function RecordingBadge({ symbol, tag }) {
   </g>;
 }
 
+function BlockSignalArrows({ layout }) {
+  const blocks = new Map(layout.symbols.filter(symbol => symbol.type === "subcircuit").map(symbol => [symbol.id, symbol]));
+  return <g pointerEvents="none" fill="none" stroke={SIGNAL_INK} strokeWidth={1.5}>
+    {Object.entries(layout.pins).map(([id, pin]) => {
+      const block = blocks.get(pin.partId);
+      if (!block || !pin.signalDirection) return null;
+      const { min, max } = block.bounds;
+      const [x, y] = pin.at;
+      const sides = [[x - min[0], 1, 0, 0], [max[0] - x, -1, 0, 180],
+        [y - min[1], 0, 1, 90], [max[1] - y, 0, -1, -90]];
+      const [, dx, dy, inward] = sides.reduce((closest, side) => side[0] < closest[0] ? side : closest);
+      const angle = inward + (pin.signalDirection === "output" ? 180 : 0);
+      return <path key={id} data-block-pin={id} data-signal-direction={pin.signalDirection} d="M-3 -4 L3 0 L-3 4"
+        transform={`translate(${x + 8 * dx} ${y + 8 * dy}) rotate(${angle})`} />;
+    })}
+  </g>;
+}
+
 export function Schematic({
   layout, view, zoom, svgRef, selectedIds, pendingPin, hoverSegment, selectedWires, showGrid, marquee, preview, ghost, suggestion, wiring, verdict, joined,
   recordings, recordingHover, showRecording, showNames,
@@ -188,6 +206,7 @@ export function Schematic({
       {layout.junctions.map((junction, index) => <circle key={index} cx={junction.at[0]} cy={junction.at[1]} r={3.5}
         fill={layout.signalNets.includes(junction.netId) ? SIGNAL_INK : undefined} />)}
     </g>
+    <BlockSignalArrows layout={layout} />
     <g ref={labels} style={SANS} pointerEvents="none">
       {layout.labels.filter(label => showNames || label.kind !== "id" || tagInk.has(label.partId))
         .map(label => <Label key={label.id} label={label} tagInk={tagInk.get(label.partId)} />)}

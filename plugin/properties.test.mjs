@@ -97,4 +97,6 @@ test("a subcircuit block lists every definition variable and leaves defaults out
   assert.equal(valueParameters(document, resistor), resistor.parameters);
   assert.deepEqual(definitionDefaults(document, resistor), {});
   assert.equal(partLabel("subcircuit"), "서브회로");
+  const namedFields = parameterFields({ ...part, parameters: { gain: 1, kp: 0.1, ki: 10 } });
+  assert.deepEqual(namedFields.map(({ label }) => label).sort(), ["gain", "ki", "kp"]);
 });

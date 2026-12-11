@@ -7,6 +7,7 @@ import { arrayText, clockParameterOps, clockProperty, expressionProblem, failure
 import { PARAMETER_LABELS, formatSI, parseSI, scalarInput } from "./parts.js";
 import { clockFields, commonValueFields, parameterFields, setParameter } from "./value-fields.js";
 import { apply, call, root, send } from "./fixtures.mjs";
+import { editorSheet, ownEntry, subcircuitTrail } from "./subcircuits.js";
 
 test("batch fields intersect the single-part fields, comparing original values and choice lists", () => {
   const sheet = {
@@ -132,21 +133,28 @@ function partEditHarness(callCore, initial = 1100, otherPart, panel) {
     sourceFunction(editor, "perform"), sourceFunction(editor, "applyEdit"),
     sourceFunction(editor, "applyNow"), sourceFunction(editor, "editValue"), sourceFunction(editor, "editExtraction"),
     sourceFunction(editor, "restorePartEdit"), sourceFunction(editor, "restoreEdit"), sourceFunction(popover, "dismiss"),
+    sourceFunction(editor, "restoreSheet"),
   ].join("\n");
   return new Function("fieldCommits", "dismissPartValues", "failureText", "queuedFieldOps", "undoRenamed",
-    "applyVariableExtraction", "callCore", "initial", "otherPart", "panel", `
+    "applyVariableExtraction", "editorSheet", "subcircuitTrail", "callCore", "initial", "otherPart", "panel", `
     const ref = current => ({ current });
     const noop = () => {};
-    const sheetOf = response => response.sheet;
+    const cameraKey = trail => trail.map(({ id }) => id).join("/");
+    const toSheet = source => Object.assign(source, editorSheet(source.document, source.layout ?? { revision: source.revision }));
     const setError = noop, setBusy = noop, setSwitchingCircuit = noop, setExtractNotice = noop;
     const setHoverSegment = noop, keepSelection = noop, requestAnimationFrame = noop, clearWire = noop, setSuggestion = noop;
-    const adapter = { call: callCore };
+    const adapter = { call: async (...args) => {
+      const response = await callCore(...args);
+      if (!response?.sheet) return response;
+      const { document, layout } = toSheet(response.sheet);
+      return { ...response, document, layout };
+    } };
     const queue = ref(Promise.resolve()), waiting = ref(0);
     const frame = ref(null), screenRoot = ref(null), fitPending = ref(false);
     const request = ref(null), form = ref(null);
     const drafts = new Map(), lastField = ref("value");
     const commits = fieldCommits();
-    const sheet = panel?.sheet ?? { document: { parts: { R1: initial, ...(otherPart && { R2: otherPart }) } }, revision: String(initial) };
+    const sheet = toSheet(panel?.sheet ?? { document: { parts: { R1: initial, ...(otherPart && { R2: otherPart }) } }, revision: String(initial) });
     const history = panel?.history ?? [{ previous: { parts: { R1: 1000 } }, next: sheet.document }];
     const redoHistory = [{ previous: sheet.document, next: { parts: { R1: 1300 } } }];
     const session = { before: sheet, history, redoHistory };
@@ -175,7 +183,7 @@ function partEditHarness(callCore, initial = 1100, otherPart, panel) {
       },
       enter: () => dismiss("enter"),
       registerDraft(submission) { drafts.set("value", submission); },
-      setExternalSheet(sheet) { latest.current.sheet = sheet; },
+      setExternalSheet(sheet) { latest.current.sheet = toSheet(sheet); },
       enqueue: task => perform(task),
       editValue: (operations, onApplied, id = "R1") => editValue(id, operations, onApplied, panel ? undefined : session),
       extract: (session, field, name) => editExtraction(session, field, name),
@@ -188,7 +196,7 @@ function partEditHarness(callCore, initial = 1100, otherPart, panel) {
       original: { history, redoHistory },
     };
   `)(fieldCommits, dismissPartValues, failureText, queuedFieldOps, undoRenamed,
-    applyVariableExtraction, callCore, initial, otherPart, panel);
+    applyVariableExtraction, editorSheet, subcircuitTrail, callCore, initial, otherPart, panel);
 }
 
 function editResponse(current, value) {
@@ -307,12 +315,12 @@ function renderValueField(name, ui, props) {
     },
   };
   const render = new Function("React", "arrayText", "useFieldCommit", "usePartValueDraft", "CompactValues",
-    "PARAMETER_LABELS", "setParameter", "keepValueDraft", "expressionProblem", "formatSI", "parseSI", "scalarInput", "useEditPreview",
+    "PARAMETER_LABELS", "setParameter", "keepValueDraft", "expressionProblem", "formatSI", "parseSI", "scalarInput", "useEditPreview", "ownEntry",
     `${sourceFunction(properties, "useValueDraft")}\n${prefix}
     return submission;\n}\nreturn ${name};`)(
     React, arrayText, () => ({ run: handler => ui.commits.run("field", handler), clear: () => ui.commits.clear("field") }),
     (_, submission) => ui.registerDraft(submission), null, PARAMETER_LABELS, setParameter, keepValueDraft, expressionProblem,
-    formatSI, parseSI, scalarInput, () => null,
+    formatSI, parseSI, scalarInput, () => null, ownEntry,
   );
   return (id = "R1") => {
     cursor = 0;
