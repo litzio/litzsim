@@ -7,6 +7,7 @@ const SWITCH_OFF_OHMS: f64 = 10e6;
 const MARGIN_FLOOR: f64 = -1e-10;
 const ROOT_STEP_FRACTION: f64 = 1e-3;
 const FACTOR_CACHE_SIZE: usize = 32;
+const INSTANT_CACHE_SIZE: usize = 128;
 const INSTANT_PROBE_FRACTION: f64 = 1e-4;
 const STORAGE_PROBE_RATIO: f64 = 1. / 16.;
 /// TR-BDF2 splits a step at `GAMMA`. Its BDF2 stage then has the same
@@ -234,6 +235,44 @@ impl Blocks {
     }
 }
 
+#[derive(Default)]
+struct FactorCache {
+    entries: Vec<(Vec<u64>, Result<factor::Factors, usize>)>,
+    recent: usize,
+}
+
+impl FactorCache {
+    fn find(&self, key: &[u64]) -> Option<usize> {
+        if self.entries.get(self.recent).is_some_and(|(k, _)| k == key) {
+            Some(self.recent)
+        } else {
+            self.entries.iter().position(|(k, _)| k == key)
+        }
+    }
+}
+
+enum StageError {
+    Singular(usize, Sample),
+    NonFinite(f64),
+    Input(Error),
+}
+
+impl StageError {
+    fn report(self, devices: &[Device]) -> Error {
+        match self {
+            Self::Singular(column, sample) => diagnose_constraint(devices, column, sample),
+            Self::NonFinite(time) => non_finite_solve(time),
+            Self::Input(error) => error,
+        }
+    }
+}
+
+impl From<Error> for StageError {
+    fn from(error: Error) -> Self {
+        Self::Input(error)
+    }
+}
+
 struct Rows {
     a: factor::MatrixBuffer,
     b: Vec<f64>,
@@ -241,8 +280,8 @@ struct Rows {
     gauges: Vec<usize>,
     step: f64,
     key: Vec<u64>,
-    factors: Vec<(Vec<u64>, factor::Factors)>,
-    recent_factor: usize,
+    factors: FactorCache,
+    instant_factors: FactorCache,
     trial_factor: factor::Factors,
     /// The key of `trial_factor`, kept for the second stage of a step cut
     /// short by an event, which shares the uncached width.
@@ -340,8 +379,8 @@ impl Rows {
             gauges: Vec::new(),
             step,
             key: Vec::new(),
-            factors: Vec::new(),
-            recent_factor: 0,
+            factors: FactorCache::default(),
+            instant_factors: FactorCache::default(),
             trial_factor: factor::Factors::default(),
             trial_key: None,
             stamp_matrix: true,
@@ -446,11 +485,12 @@ impl Rows {
             h: first,
             ..Sample::step(sample.interval_start + first, sample.interval_start)
         };
-        if uniform {
-            self.stage::<true>(devices, stage, true, cacheable, false, control)?;
+        let result = if uniform {
+            self.stage::<true>(devices, stage, true, cacheable, false, control)
         } else {
-            self.stage::<false>(devices, stage, true, cacheable, false, control)?;
-        }
+            self.stage::<false>(devices, stage, true, cacheable, false, control)
+        };
+        result.map_err(|error| error.report(devices))?;
         self.stage_x.copy_from_slice(&self.x);
         self.stage_end = Some(stage.time);
         if uniform {
@@ -472,6 +512,25 @@ impl Rows {
         self.final_stage(devices, sample, cacheable, control)
     }
 
+    /// The search keeps this marker only while the origin, device modes,
+    /// accepted storage and control inputs stay fixed. The same timestamp
+    /// then leaves the same solution, stage values and commit history.
+    fn solve_trial(
+        &mut self,
+        devices: &[Device],
+        sample: Sample,
+        method: IntegrationMethod,
+        control: Option<&Control>,
+        solved_at: &mut Option<u64>,
+    ) -> Result<(), Error> {
+        let at = Some(sample.time.to_bits());
+        if *solved_at != at {
+            self.solve(devices, sample, method, control)?;
+            *solved_at = at;
+        }
+        Ok(())
+    }
+
     fn final_stage(
         &mut self,
         devices: &[Device],
@@ -479,7 +538,8 @@ impl Rows {
         cacheable: bool,
         control: Option<&Control>,
     ) -> Result<(), Error> {
-        self.stage::<false>(devices, sample, true, cacheable, false, control)?;
+        self.stage::<false>(devices, sample, true, cacheable, false, control)
+            .map_err(|error| error.report(devices))?;
         for &i in &self.storage_devices {
             let companion = self.companions[i].unwrap();
             self.history[i] = (companion.state, companion.h);
@@ -517,7 +577,10 @@ impl Rows {
             self.history[i] = (storage.state, width);
         }
         let factors = if cacheable {
-            &self.factors[self.recent_factor].1
+            self.factors.entries[self.factors.recent]
+                .1
+                .as_ref()
+                .expect("successful first stage")
         } else {
             &self.trial_factor
         };
@@ -535,7 +598,7 @@ impl Rows {
         source_sample: Sample,
         width: f64,
         control: Option<&Control>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), StageError> {
         for (companion, d) in self.companions.iter_mut().zip(devices) {
             *companion = d.storage().map(|s| Companion::euler(s.state, width));
         }
@@ -548,7 +611,7 @@ impl Rows {
                 ..Sample::step(source_sample.time, source_sample.time)
             },
             source_sample.time > source_sample.interval_start,
-            width == 0.,
+            true,
             true,
             control,
         )
@@ -564,9 +627,13 @@ impl Rows {
         cacheable: bool,
         instant: bool,
         control: Option<&Control>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), StageError> {
         use constitutive::Matrix;
         let pinned = instant && !self.pinned.is_empty();
+        // Topology, device order and gauges are fixed for these rows. The
+        // changing matrix inputs are the companion widths, mode coefficients
+        // and the set of pinned rows. Storage, source and pin values go in b.
+        // Instantaneous entries use only BE companions, in a separate cache.
         self.key.clear();
         if UNIFORM_TR {
             let width = (sample.h * 0.5).to_bits();
@@ -586,17 +653,12 @@ impl Rows {
         if pinned {
             self.key.extend(self.pinned.iter().map(|&p| u64::from(p)));
         }
-        let cached = if !cacheable {
-            None
-        } else if self
-            .factors
-            .get(self.recent_factor)
-            .is_some_and(|(key, _)| *key == self.key)
-        {
-            Some(self.recent_factor)
+        let cache = if instant {
+            &mut self.instant_factors
         } else {
-            self.factors.iter().position(|(key, _)| *key == self.key)
+            &mut self.factors
         };
+        let cached = cacheable.then(|| cache.find(&self.key)).flatten();
         let reuse_trial = !cacheable && self.trial_key.as_ref() == Some(&self.key);
         self.stamp_matrix = cached.is_none() && !reuse_trial;
         self.b.fill(0.);
@@ -684,11 +746,18 @@ impl Rows {
                 self.b[i] = self.pin_values[i];
             }
         }
+        // Evaluate the RHS before returning even a cached failure, preserving
+        // any input error that would have preceded the matrix diagnosis.
+        let (cache, capacity) = if instant {
+            (&mut self.instant_factors, INSTANT_CACHE_SIZE)
+        } else {
+            (&mut self.factors, FACTOR_CACHE_SIZE)
+        };
         let factors = if let Some(index) = cached {
-            self.recent_factor = index;
-            &self.factors[index].1
+            cache.recent = index;
+            cache.entries[index].1.as_ref()
         } else if reuse_trial {
-            &self.trial_factor
+            Ok(&self.trial_factor)
         } else {
             for &i in &self.gauges {
                 self.a.set_gauge(i);
@@ -699,29 +768,32 @@ impl Rows {
                 }
             }
             self.trial_key = None;
-            self.trial_factor
-                .build(&mut self.a)
-                .map_err(|column| diagnose_constraint(devices, column, sample))?;
+            let built = self.trial_factor.build(&mut self.a);
             if cacheable {
-                if self.factors.len() == FACTOR_CACHE_SIZE {
-                    self.factors.clear();
+                if !instant && let Err(column) = built {
+                    return Err(StageError::Singular(column, sample));
                 }
-                self.recent_factor = self.factors.len();
-                self.factors
-                    .push((self.key.clone(), std::mem::take(&mut self.trial_factor)));
-                &self.factors[self.recent_factor].1
+                if cache.entries.len() == capacity {
+                    cache.entries.clear();
+                }
+                cache.recent = cache.entries.len();
+                let entry = built.map(|()| std::mem::take(&mut self.trial_factor));
+                cache.entries.push((self.key.clone(), entry));
+                cache.entries[cache.recent].1.as_ref()
             } else {
+                built.map_err(|column| StageError::Singular(column, sample))?;
                 self.trial_key = Some(self.key.clone());
-                &self.trial_factor
+                Ok(&self.trial_factor)
             }
-        };
+        }
+        .map_err(|&column| StageError::Singular(column, sample))?;
         let ok = if UNIFORM_TR {
             factors.apply_sparse(&self.b, &self.rhs_rows, &mut self.x)
         } else {
             factors.apply(&self.b, &mut self.x)
         };
         if !ok {
-            return Err(non_finite_solve(sample.time));
+            return Err(StageError::NonFinite(sample.time));
         }
         Ok(())
     }
@@ -766,7 +838,7 @@ fn instant(
     sample: Sample,
     step: f64,
     control: Option<&Control>,
-) -> Result<bool, Error> {
+) -> Result<bool, StageError> {
     rows.solve_instant(devices, sample, 0., control)
         .map(|_| false)
         .or_else(|_| {
@@ -835,7 +907,8 @@ fn resolve_modes(
     step: f64,
     control: Option<&Control>,
 ) -> Result<bool, Error> {
-    let fallback = instant(rows, devices, sample, step, control)?;
+    let fallback =
+        instant(rows, devices, sample, step, control).map_err(|error| error.report(devices))?;
     if !devices.iter().any(|d| invalid_margin(d, &rows.x)) {
         return Ok(fallback);
     }
@@ -887,7 +960,8 @@ fn resolve_modes(
                 devices[i].conducting ^= invalid_margin(&devices[i], &rows.x);
             }
         }
-        let fallback = instant(rows, devices, sample, step, control)?;
+        let fallback =
+            instant(rows, devices, sample, step, control).map_err(|error| error.report(devices))?;
         if passive
             .iter()
             .all(|&i| !invalid_margin(&devices[i], &rows.x))
@@ -965,6 +1039,7 @@ fn crossing(
     end: f64,
     method: IntegrationMethod,
     control: Option<&Control>,
+    solved_at: &mut Option<u64>,
     mut right_margin: impl FnMut(&mut Rows, f64, usize) -> Result<f64, Error>,
 ) -> Result<Option<(f64, usize)>, Error> {
     // A junction may leave its mode inside the step and return by its end.
@@ -1001,24 +1076,26 @@ fn crossing(
             after,
             width,
             |at| {
-                rows.solve(devices, Sample::step(at, start), method, control)?;
+                rows.solve_trial(devices, Sample::step(at, start), method, control, solved_at)?;
                 Ok(margin_residual(device, &rows.x).expect("passive junction"))
             },
         )?;
         // The advancing solve proposes a root. The instantaneous solve must
         // also reject the old mode at the storage reached by that root.
-        let before = right_margin(rows, at, i)?;
+        let mut test_right = |at| {
+            rows.solve_trial(devices, Sample::step(at, start), method, control, solved_at)?;
+            right_margin(rows, at, i)
+        };
+        let before = test_right(at)?;
         if before >= 0. {
             if at == end {
                 continue;
             }
-            let after = right_margin(rows, end, i)?;
+            let after = test_right(end)?;
             if after >= 0. {
                 continue;
             }
-            (at, _) = bracket_root(at, end, before, after, width, |trial| {
-                right_margin(rows, trial, i)
-            })?;
+            (at, _) = bracket_root(at, end, before, after, width, test_right)?;
         }
         if first.is_none_or(|(earlier, _)| at < earlier) {
             first = Some((at, i));
@@ -1026,7 +1103,13 @@ fn crossing(
     }
     if first.is_none() {
         // The caller still needs the original advancing endpoint.
-        rows.solve(devices, Sample::step(end, start), method, control)?;
+        rows.solve_trial(
+            devices,
+            Sample::step(end, start),
+            method,
+            control,
+            solved_at,
+        )?;
     }
     Ok(first)
 }
@@ -1052,6 +1135,7 @@ fn comparator_edges<'a>(
     crossings: &mut Vec<ComparatorEdge>,
     differences: &mut [f64],
     candidates: &mut Vec<ComparatorCandidate>,
+    solved_at: &mut Option<u64>,
 ) -> Result<f64, Error> {
     let mut differences_at = |at, x: &[f64], differences: &mut [f64]| {
         trial.reset_trial(control);
@@ -1098,7 +1182,13 @@ fn comparator_edges<'a>(
         let sign = if high { 1. } else { -1. };
         let (hi, after) = bracket_root(start, end, sign * before, sign * after, width, |at| {
             if electrical {
-                rows.solve(devices, Sample::step(at, origin), method, Some(control))?;
+                rows.solve_trial(
+                    devices,
+                    Sample::step(at, origin),
+                    method,
+                    Some(control),
+                    solved_at,
+                )?;
             }
             differences_at(at, &rows.x, differences)?;
             Ok(sign * differences[index])
@@ -1172,10 +1262,19 @@ fn observe_interval<'a>(
                 ),
             );
         }
+        // Copying the accepted endpoint does not install its stage history.
+        // Observer updates can also change the input between iterations.
+        let mut solved_at = None;
         if next == end {
             rows.x.copy_from_slice(accepted);
         } else {
-            rows.solve(devices, Sample::step(next, time), method, Some(control))?;
+            rows.solve_trial(
+                devices,
+                Sample::step(next, time),
+                method,
+                Some(control),
+                &mut solved_at,
+            )?;
         }
         edges.clear();
         if monitor {
@@ -1195,13 +1294,20 @@ fn observe_interval<'a>(
                 &mut edges,
                 differences,
                 candidates,
+                &mut solved_at,
             )?;
             if edges.is_empty() && !due {
                 return Ok(());
             }
             if found != next || !edges.is_empty() && control.has_electrical_sensors() {
                 next = found;
-                rows.solve(devices, Sample::step(next, time), method, Some(control))?;
+                rows.solve_trial(
+                    devices,
+                    Sample::step(next, time),
+                    method,
+                    Some(control),
+                    &mut solved_at,
+                )?;
             }
         }
         let last = same_clock_time(next, end);
@@ -1741,9 +1847,9 @@ pub(super) fn simulate(
             method,
             control.as_ref(),
         )?;
+        let mut solved_at = Some(target.to_bits());
         let right_margin = |rows: &mut Rows, at, i: usize| {
             let sample = normalized_sample(Sample::step(at, time), step);
-            rows.solve(&devices, sample, method, control.as_ref())?;
             probe_devices.clone_from_slice(&devices);
             rows.commit(&mut probe_devices);
             // An unsolvable old mode cannot veto a transition. The
@@ -1767,11 +1873,18 @@ pub(super) fn simulate(
             target,
             method,
             control.as_ref(),
+            &mut solved_at,
             right_margin,
         )?;
         let mut at = crossing.map_or(target, |(at, _)| at);
         if crossing.is_some() {
-            rows.solve(&devices, Sample::step(at, time), method, control.as_ref())?;
+            rows.solve_trial(
+                &devices,
+                Sample::step(at, time),
+                method,
+                control.as_ref(),
+                &mut solved_at,
+            )?;
         }
         let prior_endpoint = at;
         crossings.clear();
@@ -1791,6 +1904,7 @@ pub(super) fn simulate(
                 &mut crossings,
                 &mut differences,
                 &mut candidates,
+                &mut solved_at,
             )?;
         }
         natural = crossing.filter(|(root, _)| *root == at).map(|(_, i)| i);
@@ -1800,7 +1914,13 @@ pub(super) fn simulate(
                     .as_ref()
                     .is_some_and(Control::has_electrical_sensors)
         {
-            rows.solve(&devices, Sample::step(at, time), method, control.as_ref())?;
+            rows.solve_trial(
+                &devices,
+                Sample::step(at, time),
+                method,
+                control.as_ref(),
+                &mut solved_at,
+            )?;
         }
         let closes = !crossings.is_empty() || at == end || same_clock_time(at, grid);
         // Only an untouched endpoint trial can serve the next acceptance.
@@ -2088,6 +2208,6 @@ mod tests {
         }
         // Both restart stages share one factorization, and both TR-BDF2
         // stages share another.
-        assert_eq!(rows.factors.len(), 2);
+        assert_eq!(rows.factors.entries.len(), 2);
     }
 }
