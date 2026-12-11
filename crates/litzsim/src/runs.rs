@@ -265,15 +265,30 @@ impl Runs {
                 self.complete_waveform(path, &result)
             }
             State::Running | State::Stopping => {
+                let Some(written_time) = status.written_time else {
+                    if self
+                        .wave
+                        .as_ref()
+                        .is_some_and(|cached| cached.path() == path)
+                    {
+                        self.wave = None;
+                    }
+                    return Err(error(
+                        "waveformNotReady",
+                        "Waveform data has not been written yet",
+                    ));
+                };
                 let staged = path.join(STAGED);
                 let live_result = match &mut self.wave {
                     Some(CachedWave::Live {
                         path: cached_path,
                         wave,
-                    }) if *cached_path == path => waves::extend_partial(wave, &staged),
+                    }) if *cached_path == path => {
+                        waves::extend_partial_until(wave, &staged, written_time)
+                    }
                     _ => {
                         self.wave = None;
-                        waves::read_partial(&staged).map(|wave| {
+                        waves::read_partial_until(&staged, written_time).map(|wave| {
                             self.wave = Some(CachedWave::Live {
                                 path: path.clone(),
                                 wave,
@@ -1298,7 +1313,8 @@ fn read_listed_run(
         run["timeRange"] = json!(summary.time_range);
         run["channels"] = json!(summary.channels);
     } else if matches!(status.state, State::Running | State::Stopping)
-        && let Ok(summary) = waves::summary_partial(&path.join(STAGED))
+        && let Some(written_time) = status.written_time
+        && let Ok(summary) = waves::summary_partial_until(&path.join(STAGED), written_time)
     {
         run["rows"] = summary.rows.into();
         run["timeRange"] = json!(summary.time_range);

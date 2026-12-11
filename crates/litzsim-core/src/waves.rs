@@ -585,6 +585,122 @@ mod tests {
         assert_eq!(final_wave.rows().len(), 5);
         fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[test]
+    fn write_rows_and_bounded_partial_reads_never_split_discontinuity_pairs() {
+        // 1. Writer chunk alignment: 27 columns (216 B/row -> 303-row nominal chunk).
+        // Put a discontinuity pair right across row 302 and row 303 (the chunk boundary).
+        let width = 27;
+        let mut samples = Vec::new();
+        let mut row_time = 0.0;
+        for row in 0..320 {
+            let t = if row == 303 {
+                row_time
+            } else {
+                row_time = row as f64;
+                row_time
+            };
+            samples.push(t);
+            for col in 1..width {
+                samples.push((row * width + col) as f64);
+            }
+        }
+        struct ChunkRecorder {
+            writes: Vec<Vec<u8>>,
+        }
+        impl Write for ChunkRecorder {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.writes.push(buf.to_vec());
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut recorder = ChunkRecorder { writes: Vec::new() };
+        let mut scratch = Vec::new();
+        write_rows(&mut recorder, &samples, width, &mut scratch).unwrap();
+        assert!(recorder.writes.len() >= 2);
+        let row_bytes = width * 8;
+        let mut offset_rows = 0;
+        for chunk in &recorder.writes {
+            assert_eq!(chunk.len() % row_bytes, 0);
+            let count = chunk.len() / row_bytes;
+            let end_row = offset_rows + count;
+            if end_row < 320 {
+                let last_t = samples[(end_row - 1) * width];
+                let next_t = samples[end_row * width];
+                assert_ne!(
+                    last_t, next_t,
+                    "write chunk split a discontinuity pair between rows {} and {} at t={last_t}",
+                    end_row - 1,
+                    end_row
+                );
+            }
+            offset_rows = end_row;
+        }
+        assert_eq!(offset_rows, 320);
+
+        // 2. Reader bound: a file whose tail stops between the left and right limits of a
+        // discontinuity (plus partial trailing bytes) must expose only up to `writtenTime`.
+        let dir = std::env::temp_dir().join(format!("litzsim-pair-bound-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("result.pending");
+        let channels = vec![
+            Channel {
+                name: "time".into(),
+                unit: "s".into(),
+            },
+            Channel {
+                name: "probe".into(),
+                unit: "V".into(),
+            },
+        ];
+        let mut file = open_shared_write(&path, true).unwrap();
+        write_header(&mut file, 0, &channels).unwrap();
+        // Complete flush through t=1.0 (including pair at t=1.0), plus ONLY left limit at t=2.0.
+        let initial_rows = [0.0, 0.0, 1.0, 10.0, 1.0, 20.0, 2.0, 30.0];
+        write_rows(&mut file, &initial_rows, 2, &mut scratch).unwrap();
+        file.write_all(&[0xaa, 0xbb, 0xcc, 0xdd, 0xee]).unwrap();
+        file.flush().unwrap();
+
+        let bounded = read_partial_until(&path, 1.0).unwrap();
+        assert_eq!(
+            bounded.rows().map(|r| (r[0], r[1])).collect::<Vec<_>>(),
+            [(0.0, 0.0), (1.0, 10.0), (1.0, 20.0)]
+        );
+        let summary = summary_partial_until(&path, 1.0).unwrap();
+        assert_eq!(summary.rows, 3);
+        assert_eq!(summary.time_range, [0.0, 1.0]);
+
+        let mut incremental = read_partial_until(&path, 0.0).unwrap();
+        assert_eq!(incremental.rows().len(), 1);
+        extend_partial_until(&mut incremental, &path, 1.0).unwrap();
+        assert_eq!(
+            incremental.rows().map(|r| (r[0], r[1])).collect::<Vec<_>>(),
+            [(0.0, 0.0), (1.0, 10.0), (1.0, 20.0)]
+        );
+
+        // Once the right limit at t=2.0 is flushed and writtenTime advances to 2.0, both rows appear.
+        drop(file);
+        let mut complete_file = open_shared_write(&path, false).unwrap();
+        complete_file.set_len(0).unwrap();
+        write_header(&mut complete_file, 0, &channels).unwrap();
+        let next_rows = [0.0, 0.0, 1.0, 10.0, 1.0, 20.0, 2.0, 30.0, 2.0, 40.0];
+        write_rows(&mut complete_file, &next_rows, 2, &mut scratch).unwrap();
+        complete_file.flush().unwrap();
+
+        extend_partial_until(&mut incremental, &path, 2.0).unwrap();
+        assert_eq!(
+            incremental.rows().map(|r| (r[0], r[1])).collect::<Vec<_>>(),
+            [(0.0, 0.0), (1.0, 10.0), (1.0, 20.0), (2.0, 30.0), (2.0, 40.0)]
+        );
+        let summary2 = summary_partial_until(&path, 2.0).unwrap();
+        assert_eq!(summary2.rows, 5);
+        assert_eq!(summary2.time_range, [0.0, 2.0]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }
 
 /// Publish a complete result at a new path. An existing file is preserved.
@@ -687,14 +803,22 @@ fn write_rows(
     buffer: &mut Vec<u8>,
 ) -> io::Result<()> {
     let row_bytes = width * 8;
+    let total_rows = samples.len() / width;
     let chunk_rows = (WRITE_BUFFER_TARGET / row_bytes).max(1);
-    let chunk_samples = chunk_rows * width;
-    for chunk in samples.chunks(chunk_samples) {
+    let mut start = 0;
+    while start < total_rows {
+        let mut end = (start + chunk_rows).min(total_rows);
+        // Never split a same-time discontinuity pair across two write_all calls.
+        if end < total_rows && samples[(end - 1) * width] == samples[end * width] {
+            end += 1;
+        }
+        let chunk = &samples[start * width..end * width];
         buffer.resize(chunk.len() * 8, 0);
         for (dst, &sample) in buffer.chunks_exact_mut(8).zip(chunk) {
             dst.copy_from_slice(&sample.to_le_bytes());
         }
         out.write_all(buffer)?;
+        start = end;
     }
     Ok(())
 }
@@ -854,18 +978,80 @@ pub fn read(path: &Path) -> io::Result<Waveform> {
     })
 }
 
+/// Count complete rows in `file` whose timestamp is `<= max_time`.
+/// Assumes row timestamps are non-decreasing and uses an O(1) check on the last
+/// row before falling back to binary search.
+fn bounded_row_count(
+    file: &mut File,
+    header_size: u64,
+    complete_rows: u64,
+    row_size: u64,
+    max_time: f64,
+) -> io::Result<u64> {
+    if !max_time.is_finite() {
+        return Err(invalid("invalid written time bound"));
+    }
+    let read_time = |file: &mut File, row: u64| -> io::Result<f64> {
+        file.seek(SeekFrom::Start(header_size + row * row_size))?;
+        let t = f64::from_le_bytes(read_bytes(file)?);
+        if !t.is_finite() {
+            return Err(invalid("non-finite waveform value"));
+        }
+        Ok(t)
+    };
+    if read_time(file, complete_rows - 1)? <= max_time {
+        return Ok(complete_rows);
+    }
+    let (mut low, mut high) = (0_u64, complete_rows);
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if read_time(file, mid)? <= max_time {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    if low == 0 {
+        return Err(invalid("waveform has no rows within written time"));
+    }
+    Ok(low)
+}
+
 /// Read all complete rows currently written to a streaming (or finalized) waveform file,
 /// ignoring any partial trailing row at EOF.
 pub fn read_partial(path: &Path) -> io::Result<Waveform> {
-    let file = open_shared_read(path)?;
+    read_partial_bounded(path, None)
+}
+
+/// Read all complete rows written up to and including `max_time`, ignoring any
+/// rows beyond `max_time` (such as an in-flight flush) and any partial trailing row.
+pub fn read_partial_until(path: &Path, max_time: f64) -> io::Result<Waveform> {
+    read_partial_bounded(path, Some(max_time))
+}
+
+fn read_partial_bounded(path: &Path, max_time: Option<f64>) -> io::Result<Waveform> {
+    let mut file = open_shared_read(path)?;
     let file_size = file.metadata()?.len();
-    let mut input = BufReader::new(file);
-    let PartialHeader { rows, channels, .. } = read_header_partial(&mut input, file_size)?;
+    let mut input = BufReader::new(&mut file);
+    let PartialHeader {
+        rows,
+        header_size,
+        channels,
+    } = read_header_partial(&mut input, file_size)?;
+    drop(input);
+    let width = channels.len();
+    let row_size = width as u64 * 8;
+    let rows = match max_time {
+        Some(limit) => bounded_row_count(&mut file, header_size, rows, row_size, limit)?,
+        None => rows,
+    };
+    file.seek(SeekFrom::Start(header_size))?;
+    let mut reader = BufReader::new(file);
     let mut samples = Vec::new();
     read_rows_into(
-        &mut input,
+        &mut reader,
         &mut samples,
-        channels.len(),
+        width,
         rows,
         (f64::NEG_INFINITY, false),
     )?;
@@ -879,6 +1065,20 @@ pub fn read_partial(path: &Path) -> io::Result<Waveform> {
 /// Append any newly completed rows written to `path` onto an existing partial waveform.
 /// Reloads from scratch if the file header or size shrank unexpectedly.
 pub fn extend_partial(wave: &mut Waveform, path: &Path) -> io::Result<()> {
+    extend_partial_bounded(wave, path, None)
+}
+
+/// Append any newly completed rows written up to and including `max_time` onto
+/// an existing partial waveform.
+pub fn extend_partial_until(wave: &mut Waveform, path: &Path, max_time: f64) -> io::Result<()> {
+    extend_partial_bounded(wave, path, Some(max_time))
+}
+
+fn extend_partial_bounded(
+    wave: &mut Waveform,
+    path: &Path,
+    max_time: Option<f64>,
+) -> io::Result<()> {
     let mut file = open_shared_read(path)?;
     let file_size = file.metadata()?.len();
     let mut input = BufReader::new(&mut file);
@@ -888,16 +1088,20 @@ pub fn extend_partial(wave: &mut Waveform, path: &Path) -> io::Result<()> {
         channels,
     } = read_header_partial(&mut input, file_size)?;
     drop(input);
+    let row_size = channels.len() as u64 * 8;
+    let rows = match max_time {
+        Some(limit) => bounded_row_count(&mut file, header_size, rows, row_size, limit)?,
+        None => rows,
+    };
     let existing_rows = wave.rows().len() as u64;
     if channels != wave.channels || rows < existing_rows {
-        *wave = read_partial(path)?;
+        *wave = read_partial_bounded(path, max_time)?;
         return Ok(());
     }
     if rows == existing_rows {
         return Ok(());
     }
     let width = wave.channels.len();
-    let row_size = width as u64 * 8;
     let offset = header_size
         .checked_add(existing_rows * row_size)
         .ok_or_else(|| invalid("invalid waveform offset"))?;
@@ -912,7 +1116,8 @@ pub fn extend_partial(wave: &mut Waveform, path: &Path) -> io::Result<()> {
     };
     let previous_len = wave.samples.len();
     let mut reader = BufReader::new(file);
-    if let Err(err) = read_rows_into(&mut reader, &mut wave.samples, width, rows - existing_rows, last)
+    if let Err(err) =
+        read_rows_into(&mut reader, &mut wave.samples, width, rows - existing_rows, last)
     {
         wave.samples.truncate(previous_len);
         return Err(err);
@@ -950,6 +1155,16 @@ pub fn summary(path: &Path) -> io::Result<Summary> {
 
 /// Rows, time range and signals of complete rows in a streaming (or finalized) waveform file.
 pub fn summary_partial(path: &Path) -> io::Result<Summary> {
+    summary_partial_bounded(path, None)
+}
+
+/// Rows, time range and signals of complete rows up to and including `max_time`
+/// in a streaming (or finalized) waveform file.
+pub fn summary_partial_until(path: &Path, max_time: f64) -> io::Result<Summary> {
+    summary_partial_bounded(path, Some(max_time))
+}
+
+fn summary_partial_bounded(path: &Path, max_time: Option<f64>) -> io::Result<Summary> {
     let mut file = open_shared_read(path)?;
     let file_size = file.metadata()?.len();
     let mut input = BufReader::new(&mut file);
@@ -961,6 +1176,10 @@ pub fn summary_partial(path: &Path) -> io::Result<Summary> {
     let first = f64::from_le_bytes(read_bytes(&mut input)?);
     drop(input);
     let row_size = channels.len() as u64 * 8;
+    let rows = match max_time {
+        Some(limit) => bounded_row_count(&mut file, header_size, rows, row_size, limit)?,
+        None => rows,
+    };
     let last_offset = header_size + (rows - 1) * row_size;
     file.seek(SeekFrom::Start(last_offset))?;
     let last = f64::from_le_bytes(read_bytes(&mut file)?);

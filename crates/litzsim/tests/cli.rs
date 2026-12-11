@@ -2924,7 +2924,7 @@ fn live_wave_and_measure_match_final_result_and_ignore_partial_trailing_rows() {
             let view = wave_request(&folder, &run, true, "0", &stop_time.to_string(), "80");
             if view["complete"] == false {
                 let written = view["writtenTime"].as_f64().unwrap();
-                assert!(written >= status_written && written < stop_time, "{view}");
+                assert!(written >= status_written && written <= stop_time, "{view}");
                 if let Some((prev, _)) = cli_snapshots.last() {
                     assert!(written >= *prev, "writtenTime decreased: {written} < {prev}");
                 }
@@ -3056,7 +3056,16 @@ fn live_wave_and_measure_match_final_result_and_ignore_partial_trailing_rows() {
         assert_eq!(live_measured["channels"], final_measured["channels"]);
     }
 
-    // Verify CLI wave and measure skip a partial trailing row in an active run's result.pending.
+    // Verify CLI wave, measure and runs skip both a split discontinuity pair past
+    // status.writtenTime and a partial trailing row in an active run's result.pending.
+    let edge_left = (1..final_rows.len() - 1)
+        .find(|&row| final_rows[row][0] == final_rows[row + 1][0])
+        .expect("buck waveform has a switching discontinuity pair");
+    let edge_right = edge_left + 1;
+    let edge_time = final_rows[edge_left][0];
+    let flushed_time = final_rows[edge_left - 1][0];
+    assert!(flushed_time < edge_time);
+
     let partial_run = folder.0.join("runs").join("20261211-000001");
     std::fs::create_dir_all(&partial_run).unwrap();
     let active_lock = std::fs::OpenOptions::new()
@@ -3068,41 +3077,72 @@ fn live_wave_and_measure_match_final_result_and_ignore_partial_trailing_rows() {
         .unwrap();
     active_lock.lock().unwrap();
     std::fs::File::create_new(partial_run.join("status.lock")).unwrap();
-    std::fs::write(
-        partial_run.join("status.json"),
-        json!({
-            "runId": "20261211-000001",
-            "circuit": "partial.litzsim",
-            "revision": "fixture",
-            "state": "running",
-            "simulatedTime": stop_time,
-            "writtenTime": final_rows[10][0],
-            "stopTime": stop_time,
-            "solverPid": null,
-        })
-        .to_string(),
-    )
-    .unwrap();
+    let write_partial_status = |written: f64| {
+        std::fs::write(
+            partial_run.join("status.json"),
+            json!({
+                "runId": "20261211-000001",
+                "circuit": "partial.litzsim",
+                "revision": "fixture",
+                "state": "running",
+                "simulatedTime": stop_time,
+                "writtenTime": written,
+                "stopTime": stop_time,
+                "solverPid": null,
+            })
+            .to_string(),
+        )
+        .unwrap();
+    };
+    write_partial_status(flushed_time);
+
     let full_bytes = std::fs::read(&result_path).unwrap();
     let header_len = 20 + u32::from_le_bytes(full_bytes[16..20].try_into().unwrap()) as usize;
     let row_bytes = final_wave.channels().len() * 8;
-    let keep_rows = 11;
-    let mut partial_bytes = full_bytes[..header_len + keep_rows * row_bytes + 7].to_vec();
-    partial_bytes[8..16].copy_from_slice(&0u64.to_le_bytes());
-    std::fs::write(partial_run.join("result.pending"), &partial_bytes).unwrap();
+    // File ends right after `edge_left` (missing `edge_right`) plus 7 partial bytes.
+    let mut split_bytes = full_bytes[..header_len + (edge_left + 1) * row_bytes + 7].to_vec();
+    split_bytes[8..16].copy_from_slice(&0u64.to_le_bytes());
+    std::fs::write(partial_run.join("result.pending"), &split_bytes).unwrap();
 
     let partial_dir = partial_run.to_str().unwrap();
     let partial_view = wave_request(&folder, partial_dir, true, "0", &stop_time.to_string(), "40");
     assert_eq!(partial_view["complete"], false, "{partial_view}");
-    assert_eq!(partial_view["writtenTime"], final_rows[keep_rows - 1][0]);
+    assert_eq!(partial_view["writtenTime"], flushed_time);
     for (channel, column) in [(0, 1), (1, 2)] {
         for point in partial_view["channels"][channel]["points"].as_array().unwrap() {
             let row = point["row"].as_u64().unwrap() as usize;
-            assert!(row < keep_rows, "read beyond complete rows: {row}");
+            assert!(row < edge_left, "exposed split discontinuity row: {row}");
             assert_eq!(point["t_s"], final_rows[row][0]);
             assert_eq!(point["value"], final_rows[row][column]);
         }
     }
+    let at_split_edge = wave_request(
+        &folder,
+        partial_dir,
+        true,
+        &edge_time.to_string(),
+        &edge_time.to_string(),
+        "10",
+    );
+    assert_eq!(at_split_edge["complete"], false);
+    assert_eq!(at_split_edge["writtenTime"], flushed_time);
+    assert!(
+        at_split_edge["channels"][0]["points"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "split discontinuity pair must not appear before flush finishes: {at_split_edge}"
+    );
+    let listed_partial = folder.run(&["runs", "."], true);
+    let listed_entry = listed_partial["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["runId"] == "20261211-000001")
+        .unwrap();
+    assert_eq!(listed_entry["rows"], edge_left);
+    assert_eq!(listed_entry["timeRange"][1], flushed_time);
+
     let partial_measured = folder.run(
         &[
             "measure",
@@ -3114,12 +3154,12 @@ fn live_wave_and_measure_match_final_result_and_ignore_partial_trailing_rows() {
             "--from",
             "0",
             "--to",
-            &final_rows[keep_rows - 1][0].to_string(),
+            &flushed_time.to_string(),
         ],
         true,
     );
     assert_eq!(partial_measured["complete"], false, "{partial_measured}");
-    assert_eq!(partial_measured["writtenTime"], final_rows[keep_rows - 1][0]);
+    assert_eq!(partial_measured["writtenTime"], flushed_time);
     let exact_measured = folder.run(
         &[
             "measure",
@@ -3131,11 +3171,35 @@ fn live_wave_and_measure_match_final_result_and_ignore_partial_trailing_rows() {
             "--from",
             "0",
             "--to",
-            &final_rows[keep_rows - 1][0].to_string(),
+            &flushed_time.to_string(),
         ],
         true,
     );
     assert_eq!(partial_measured["channels"], exact_measured["channels"]);
+
+    // Once `edge_right` is written and `status.writtenTime` advances to `edge_time`, both rows appear.
+    let mut pair_bytes = full_bytes[..header_len + (edge_right + 1) * row_bytes + 5].to_vec();
+    pair_bytes[8..16].copy_from_slice(&0u64.to_le_bytes());
+    std::fs::write(partial_run.join("result.pending"), &pair_bytes).unwrap();
+    write_partial_status(edge_time);
+    let at_complete_edge = wave_request(
+        &folder,
+        partial_dir,
+        true,
+        &edge_time.to_string(),
+        &edge_time.to_string(),
+        "10",
+    );
+    let final_edge = wave_request(
+        &folder,
+        result_path.to_str().unwrap(),
+        true,
+        &edge_time.to_string(),
+        &edge_time.to_string(),
+        "10",
+    );
+    assert_eq!(at_complete_edge["writtenTime"], edge_time);
+    assert_eq!(at_complete_edge["channels"], final_edge["channels"]);
     drop(active_lock);
 }
 
