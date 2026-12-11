@@ -204,6 +204,11 @@ const WAVE_ICONS = {
     ["path", { d: "M5 12h14", key: "1ays0h" }],
     ["path", { d: "M12 5v14", key: "s699le" }],
   ],
+  Rows3: [
+    ["rect", { width: "18", height: "18", x: "3", y: "3", rx: "2", key: "afitv7" }],
+    ["path", { d: "M21 9H3", key: "1338ky" }],
+    ["path", { d: "M21 15H3", key: "9uk58r" }],
+  ],
   Ruler: [
     ["path", { d: "M21.3 15.3a2.4 2.4 0 0 1 0 3.4l-2.6 2.6a2.4 2.4 0 0 1-3.4 0L2.7 8.7a2.41 2.41 0 0 1 0-3.4l2.6-2.6a2.41 2.41 0 0 1 3.4 0Z", key: "icamh8" }],
     ["path", { d: "m14.5 12.5 2-2", key: "inckbg" }],
@@ -1638,7 +1643,9 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
         : <ui.Button size="sm" style={{ paddingInline: "var(--space-1)" }}
           title={circuitTarget ?? "LitzSim 회로 화면을 엽니다."} data-open-circuit="" onClick={openCircuit}>회로</ui.Button>}
       {run && <>
-        {wideHeader && <ui.Button size="sm" {...timeAxisToggle}><WaveIcon icon={timeAxisIcon} />각 그래프에 X축 표시</ui.Button>}
+        {wideHeader && <IconButton ui={ui} icon={WAVE_ICONS.Rows3} label="각 그래프에 X축 표시"
+          hint={showEachTimeAxis ? "각 그래프의 X축 숨기기" : "각 그래프에 X축 표시"}
+          variant={showEachTimeAxis ? "outline" : "ghost"} {...timeAxisToggle} />}
         <IconButton ui={ui} icon={WAVE_ICONS.Ruler} label="커서" aria-pressed={cursorsOn}
           hint={cursorsOn ? "커서 끄기" : "커서 켜기"} variant={cursorsOn ? "outline" : "ghost"} onClick={toggleCursors} />
         <IconButton ui={ui} icon={WAVE_ICONS.Maximize} label="전체 보기" hint="전체 보기 (그래프에서 Home)" onClick={() => fullView(performance.now())} />
