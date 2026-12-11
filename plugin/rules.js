@@ -11,6 +11,12 @@ export const EMPTY_SELECTION = { parts: [], wires: [] };
 
 export const PART_STATE_LABELS = { active: "활성", disabled: "비활성", bypassed: "통과" };
 
+export function recordingExclusionText(state) {
+  if (state === "disabled") return "비활성 · 실행에서 제외";
+  if (state === "bypassed") return "통과 · 자체 출력 제외";
+  return null;
+}
+
 export function partStateActions(parts, ids, catalog, busy, edit) {
   const selected = ids.filter(id => ownEntry(parts, id));
   if (!selected.length) return [];
@@ -625,7 +631,7 @@ function runFailureText(failure) {
     case "floatingReference":
       return `${id}의 접지 기준 측정에 기준 접지가 없습니다.${related.length ? ` 분리된 네트 ${related.join(", ")}` : ""}`;
     case "disabledReferenceGround":
-      return `유일한 기준 접지 ${id}가 비활성입니다.`;
+      return related.length > 1 ? `기준 접지가 모두 비활성입니다. ${related.join(", ")}` : `유일한 기준 접지 ${id}가 비활성입니다.`;
     default:
       return failureText(failure);
   }

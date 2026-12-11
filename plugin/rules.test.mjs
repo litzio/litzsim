@@ -1701,6 +1701,8 @@ test("notifications: a new error replaces the card, a run warns and fails once, 
     "실행 실패 — X1/R1, X1/L1의 통과로 C1의 양단이 단락됩니다.");
   assert.match(noticed("disabledSampleClock", "PWM1", ["PI1"]), /PWM1.*PI1.*샘플 시계/);
   assert.match(noticed("disabledSignalDriver", "PWM1", ["Q1.g"]), /PWM1.*Q1\.g.*신호/);
+  assert.equal(noticed("disabledReferenceGround", "G2", ["G2", "GND"]),
+    "실행 실패 — 기준 접지가 모두 비활성입니다. G2, GND");
   assert.match(noticed("unknownReason", "R1", []), /Core text/);
   // Polling the same failed run gives the same IDs; a new run drops the old run's cards.
   assert.deepEqual(editorNotices(null, { ...failed }, warning).map(card => card.id), ["start:r1", "fail:r1"]);

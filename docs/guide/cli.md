@@ -84,11 +84,13 @@ LPF를 통과시키려면 해당 전달함수에 `{"op":"setState","id":"TF1","s
 | `disabledSampleClock` | 비활성 PWM 시계 | 그 시계를 쓰는 소자 ID |
 | `bypassShortCircuit` | 통과 단락 경로의 첫 소자 | 경로의 나머지 통과 소자 ID, 마지막에 단락된 커패시터 또는 이상 전압원 ID |
 | `floatingReference` | 기준 접지가 없는 접지 기준 전압계 | 분리된 섬의 네트 ID |
-| `disabledReferenceGround` | 비활성으로 바꾼 유일한 기준 접지 | 생략 |
+| `disabledReferenceGround` | 기준 접지를 모두 비활성화했을 때 ID 순서의 첫 접지 | 접지가 여러 개면 `targetId`를 포함한 비활성 접지 ID 전체, 한 개면 생략 |
 
 ### 서브회로 조회와 편집
 
 [서브회로 파일 규격](file-format.md#서브회로)을 참고합니다. `inspect`의 `subcircuits`는 정의마다 단자(`ports`: 이름, 종류, 변), 변수(원본과 기본값), 그 정의를 쓰는 블록의 경로 ID(`usedBy`), 출처를 반환합니다. `instances`는 블록마다 경로 ID(`X1`, `X1/S1`), 정의 이름, 계산한 변수 값을 반환합니다. 해석기가 실행하는 펼친 회로는 `--only flat`으로만 받으며 `parts`와 `nets`를 담습니다. 회로를 펼칠 수 있으면 `measurements`에 블록 안의 기록 채널도 `X1/L1_A` 같은 이름으로 표시합니다. 각 항목의 `partPath`는 기록 소자 경로입니다. 예를 들어 `measurements["X1/L1_A"].partPath`는 `X1/L1`입니다.
+
+`inspect --json --only configuredRecordings`는 기록이 켜진 소자와 기록이 고정된 계측기를 경로별로 반환합니다. 값은 상태로 인한 제외가 없으면 `null`, 소자나 상위 블록이 비활성이면 `"disabled"`, 소자가 통과 상태면 `"bypassed"`입니다. 배선이 끝나기 전에도 조회할 수 있습니다. 이 필드는 명시적으로 요청할 때 응답에 추가됩니다.
 
 `inspect`, `layout`, `apply`에 `--in NAME`을 붙이면 정의 `NAME` 안을 하나의 회로처럼 다룹니다. 예를 들어 `litzsim inspect system.litzsim --json --in Stage --only signalFlow`는 정의 안의 신호 흐름을, `litzsim apply system.litzsim --expect REV --ops ops.json --in Stage`는 정의 안의 소자·배선·변수에 기존 연산을 적용합니다. `revision`과 `--expect`는 파일 전체의 값을 씁니다. 해석 설정과 가져오기는 파일 수준에서 이루어집니다. 블록의 `resolvedParameters`에는 블록이 덮어쓴 값과 정의 기본값을 합친 모든 정의 변수의 계산값이 들어갑니다. 단자 소자의 이름을 바꾸면 그 정의를 쓰는 모든 블록의 단자 연결이 함께 바뀝니다. 블록에 연결된 단자를 지우면 `reason: "inUse"`와 그 블록 위치(`uses`)를 담은 오류로 거절합니다.
 

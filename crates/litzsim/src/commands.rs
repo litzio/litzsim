@@ -34,6 +34,7 @@ impl<'a> Selection<'a> {
         // CLI contract tests compare these names with the responses, including optional fields.
         let valid = match command {
             "inspect" => &[
+                "configuredRecordings",
                 "diskRevision",
                 "document",
                 "flat",
@@ -526,6 +527,9 @@ fn inspect_reply(
     }
     if selection.includes("signalFlow") {
         response["signalFlow"] = json!(inspection.signal_flow());
+    }
+    if selection.includes("configuredRecordings") {
+        response["configuredRecordings"] = json!(target.configured_recordings());
     }
     if selection.includes("flat") {
         response["flat"] = target

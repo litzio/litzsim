@@ -376,6 +376,12 @@ fn bundled_query_responses_match_their_selectable_fields() {
             folder.run(&[command, file, "--json", "--only", "labelWarnings"], true);
         assert!(without_warning.get("labelWarnings").is_none());
         if command == "inspect" {
+            let opt_in = folder.run(
+                &[command, file, "--json", "--only", "configuredRecordings"],
+                true,
+            );
+            assert!(opt_in["configuredRecordings"].is_object());
+            observed.insert("configuredRecordings".into());
             let opt_in = folder.run(&[command, file, "--json", "--only", "signalFlow"], true);
             assert!(opt_in["signalFlow"].is_array());
             observed.insert("signalFlow".into());
@@ -1521,6 +1527,50 @@ fn state_run_refusals_report_reasons_and_related_ids() {
         "Rshort",
         json!(["C1"]),
         "Bypassed parts Rshort short capacitor C1",
+    );
+}
+
+#[test]
+fn disabling_both_grounds_reports_every_ground_and_preserves_the_groundless_error() {
+    let folder = TestDirectory::new("multiple-disabled-grounds");
+    let file = "grounds.litzsim";
+    let mut circuit: Value =
+        serde_json::from_slice(include_bytes!("../../../examples/rc.litzsim")).unwrap();
+    circuit["parts"]["G2"] = json!({"type":"ground","parameters":{}});
+    circuit["nets"]["ground"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("G2.ref"));
+    let save = |document: &Value| std::fs::write(folder.0.join(file), document.to_string()).unwrap();
+    save(&circuit);
+    folder.run(&["run", file, "both-active.litzwave"], true);
+    circuit["parts"]["G2"]["state"] = json!("disabled");
+    save(&circuit);
+    folder.run(&["run", file, "one-active.litzwave"], true);
+    circuit["parts"]["GND"]["state"] = json!("disabled");
+    save(&circuit);
+    for args in [vec!["run", file, "both-disabled.litzwave"], vec!["start", file]] {
+        assert_eq!(
+            folder.run(&args, false)["error"],
+            json!({
+                "code":"invalidCircuit", "reason":"disabledReferenceGround", "targetId":"G2",
+                "relatedIds":["G2","GND"], "message":"Missing reference ground"
+            })
+        );
+    }
+
+    let parts = circuit["parts"].as_object_mut().unwrap();
+    parts.remove("G2");
+    parts.remove("GND");
+    circuit["nets"]["ground"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|pin| pin != "G2.ref" && pin != "GND.ref");
+    circuit["layout"].as_object_mut().unwrap().remove("GND");
+    save(&circuit);
+    assert_eq!(
+        folder.run(&["run", file, "no-grounds.litzwave"], false)["error"],
+        json!({"code":"invalidCircuit", "targetId":"ground", "message":"Missing reference ground"})
     );
 }
 

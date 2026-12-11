@@ -354,10 +354,12 @@ export function Editor({ ui, adapter, fileOpen }) {
   const cameras = useRef(new Map());
   const pendingCamera = useRef(null);
   const definitionInfo = inspection?.document === sheet?.rootDocument ? inspection?.data.subcircuits : null;
-  const measurements = inspection?.document === sheet?.rootDocument ? inspection?.data.measurements : null;
   // The disk baseline advances when the screen adopts or the user acknowledges a version.
   const [storage, setStorage] = useState({ file: null, disk: null, pendingDisk: null });
   const { file, pendingDisk } = storage;
+  const hasDefinitions = Object.keys(sheet?.rootDocument.subcircuits ?? {}).length > 0;
+  // Keep the current circuit's list in place while its new exclusion states are queried.
+  const configuredRecordings = hasDefinitions && inspection?.file === file ? inspection.data.configuredRecordings : null;
   const [examples, setExamples] = useState([]);
   const [history, setHistory] = useState([]);
   const [redoHistory, setRedoHistory] = useState([]);
@@ -686,13 +688,14 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   useEffect(() => {
     const document = sheet?.rootDocument;
-    if (!document || (!sheet.scope && leftView !== "measurements") || !Object.keys(document.subcircuits ?? {}).length) return;
+    if (!document || !hasDefinitions || (!sheet.scope && leftView !== "measurements")) return;
     let live = true;
-    adapter.call("inspect", { document, only: "subcircuits,measurements" }).then(data => {
-      if (live) setInspection({ document, data });
+    const only = leftView === "measurements" ? "subcircuits,configuredRecordings" : "subcircuits";
+    adapter.call("inspect", { document, only }).then(data => {
+      if (live) setInspection({ document, file, data });
     }, failure => { if (live) setError(failureText(failure)); });
     return () => { live = false; };
-  }, [adapter, sheet?.rootDocument, sheet?.scope, leftView]);
+  }, [adapter, file, hasDefinitions, sheet?.rootDocument, sheet?.scope, leftView]);
 
   function cameraKey(trail) { return trail.map(({ id }) => id).join("/"); }
 
@@ -2277,7 +2280,8 @@ export function Editor({ ui, adapter, fileOpen }) {
           {leftView === "measurements" && <aside ref={leftPanelRef} id={leftPanelId} aria-label="측정 신호" data-left-view="measurements"
             style={leftPanelStyle}>
             <MeasurementView key={file} ui={ui} sheet={sheet} recordings={recordings} busy={busy}
-              jumpToPart={jumpToPart} edit={edit} setHover={setRecordingHover} measurements={measurements} revealTarget={revealTarget} />
+              jumpToPart={jumpToPart} edit={edit} setHover={setRecordingHover}
+              configuredRecordings={configuredRecordings} revealTarget={revealTarget} />
           </aside>}
           {leftView === "variables" && <section ref={leftPanelRef} id={leftPanelId} aria-label="변수" data-left-view="variables"
             style={variablesWide ? { ...styles.library, minWidth: variableWidth, flex: 1, borderRight: "none" } : leftPanelStyle}>
