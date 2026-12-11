@@ -6,11 +6,13 @@ use serde_json::json;
 use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
 
-fn serve(input: impl BufRead, mut output: impl Write) -> io::Result<()> {
+fn serve(input: impl BufRead, output: impl Write) -> io::Result<()> {
+    let mut output = io::BufWriter::with_capacity(64 * 1024, output);
     let mut runs = runs::Runs::default();
     for line in input.lines() {
         let response = commands::serve_request(&mut runs, &line?);
-        writeln!(output, "{}", serde_json::to_string(&response)?)?;
+        serde_json::to_writer(&mut output, &response)?;
+        output.write_all(b"\n")?;
         output.flush()?;
     }
     Ok(())
