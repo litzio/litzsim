@@ -384,6 +384,51 @@ fn a_sampled_command_reaches_the_source_at_the_sample_instant() {
 }
 
 #[test]
+fn a_continuous_command_through_a_unit_transfer_function_does_not_step() {
+    use serde_json::json;
+    // A 10 kV/s ramp drives 100 µF with 10 mΩ (τ = 1 µs), h = 10 µs, so
+    // the capacitor carries 1 A. A unit transfer function in the command
+    // path adds no step at the grid boundaries. Its state reaches the
+    // source one grid later, so the rows agree once the start has settled.
+    let wave = |transfer: bool| {
+        let mut input = json!({
+            "version": 19, "layout": {},
+            "simulation": {"timeStep_s": 1e-5, "stopTime_s": 2e-4},
+            "parts": {
+                "G": {"type": "ground", "parameters": {}},
+                "RA": {"type": "ramp", "parameters": {"startTime_s": 0, "slope_per_s": 10000, "finalValue": 1e9}},
+                "VS": {"type": "signalVoltage", "parameters": {}},
+                "C": {"type": "capacitor", "parameters":
+                    {"capacitance_F": 1e-4, "esr_ohm": 0.01, "initialVoltage_V": 0},
+                    "record": {"current": true}}
+            },
+            "nets": {"cmd": ["RA.out", "VS.in"], "p": ["VS.p", "C.p"], "g": ["G.ref", "VS.n", "C.n"]}
+        });
+        if transfer {
+            input["parts"]["TF"] = json!({"type": "transferFunction",
+                "parameters": {"numerator": [2e-4, 1.], "denominator": [2e-4, 1.]}});
+            input["nets"]["cmd"] = json!(["TF.out", "VS.in"]);
+            input["nets"]["r"] = json!(["RA.out", "TF.in"]);
+        }
+        run_value(&input)
+    };
+    let [bare, unit] = [false, true].map(wave);
+    for wave in [&bare, &unit] {
+        let (left, right) = sides(wave, 1e-4, "C_A");
+        assert!(
+            (left - 1.0).abs() < 1e-6 && (right - 1.0).abs() < 1e-6,
+            "{left} {right}"
+        );
+    }
+    let [a, b] = [&bare, &unit].map(|wave| wave.rows().map(|row| row.to_vec()).collect::<Vec<_>>());
+    assert_eq!(a.len(), b.len());
+    for (a, b) in a.iter().zip(&b).filter(|(a, _)| a[0] >= 1e-4) {
+        assert_eq!(a[0], b[0]);
+        assert!((a[1] - b[1]).abs() < 1e-5, "{a:?} {b:?}");
+    }
+}
+
+#[test]
 fn a_restart_ends_one_step_after_an_off_grid_step() {
     use serde_json::json;
     // A 1 V step at 120 µs drives 100 µF with 0.1 Ω (τ = 10 µs), h = 50 µs.

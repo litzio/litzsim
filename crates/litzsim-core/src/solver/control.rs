@@ -1642,41 +1642,44 @@ impl<'a> Control<'a> {
             )
     }
 
-    /// The values a boundary at `time` gives at once, from the `held`
-    /// values before it. Discrete outputs take their new values, time
-    /// sources their right values, and stateless operators and the direct
-    /// feedthrough of transfer functions pass these changes on. Sensors,
-    /// controller states and continuous feedback loops keep their held
-    /// values.
+    /// The left and right values of a boundary at `time`, from the `held`
+    /// values before it. Discrete outputs take their new values and time
+    /// sources their right values on the right side. Stateless operators
+    /// and the direct feedthrough of transfer functions pass on the jump
+    /// between the two sides. Sensors, controller states and continuous
+    /// feedback loops keep their held values on both sides.
     pub(super) fn stepped_values(
         &self,
         time: f64,
         held: &[f64],
-        values: &mut Vec<f64>,
+        [left, right]: &mut [Vec<f64>; 2],
     ) -> Result<(), Error> {
-        values.clear();
-        values.extend_from_slice(held);
+        for side in [&mut *left, &mut *right] {
+            side.clear();
+            side.extend_from_slice(held);
+        }
         // A continuous feedback loop stands for its members in the order
         // and keeps their held values.
         for &i in self.order.iter().filter(|&&i| i < self.blocks.len()) {
             let block = &self.blocks[i];
-            values[i] = if self.is_discrete(i) {
-                self.values[i]
+            if self.is_discrete(i) {
+                right[i] = self.values[i];
             } else if block.equation.is_time_source() {
-                block.equation.source_value(time)
+                left[i] = block.equation.left_value(time);
+                right[i] = block.equation.source_value(time);
             } else if block.equation.is_combinational() {
-                block.equation.combinational_value(
-                    block.id,
-                    time,
-                    |pin| values[block.inputs[pin]],
-                    block.inputs.len(),
-                )?
+                for side in [&mut *left, &mut *right] {
+                    side[i] = block.equation.combinational_value(
+                        block.id,
+                        time,
+                        |pin| side[block.inputs[pin]],
+                        block.inputs.len(),
+                    )?;
+                }
             } else if let Equation::TransferFunction(space) = &block.equation {
                 let input = block.inputs[0];
-                held[i] + space.d * (values[input] - held[input])
-            } else {
-                held[i]
-            };
+                right[i] = held[i] + space.d * (right[input] - left[input]);
+            }
         }
         Ok(())
     }

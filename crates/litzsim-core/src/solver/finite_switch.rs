@@ -1120,14 +1120,14 @@ fn update_commands(
     control: &Control,
     held: &[f64],
     (time, end): (f64, f64),
-    [left, stepped]: &mut [Vec<f64>; 2],
+    commands: &mut [Vec<f64>; 2],
     dirty: &mut [bool],
 ) -> Result<(), Error> {
     if sources.is_empty() {
         return Ok(());
     }
-    control.source_values(time, false, held, left)?;
-    control.stepped_values(time, held, stepped)?;
+    control.stepped_values(time, held, commands)?;
+    let [left, stepped] = commands;
     for &i in sources {
         let Kind::SignalSource {
             input,
