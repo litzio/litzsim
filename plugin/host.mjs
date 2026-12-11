@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { moveWaveView } from "./rules.js";
+import { fileKey, moveWaveView } from "./rules.js";
 import { recentCircuits } from "./recent-circuits.mjs";
 
 /**
@@ -13,6 +13,48 @@ import { recentCircuits } from "./recent-circuits.mjs";
  */
 export function startRequest({ file, ...payload }) {
   return file === undefined ? payload : { ...payload, directory: path.dirname(file) };
+}
+
+export function waveformOpens(now = Date.now) {
+  const paths = new Map();
+  const pending = new Map();
+  let serial = 0;
+  const key = file => fileKey(path.normalize(file));
+  function requestFor(circuit) {
+    const request = pending.get(circuit);
+    if (request && now() >= request.expires) {
+      pending.delete(circuit);
+      return null;
+    }
+    return request ?? null;
+  }
+  return {
+    prepare({ file, runId }) {
+      if (typeof file !== "string" || !path.isAbsolute(file) || !/\.litzsim$/i.test(file)
+        || (runId !== undefined && (typeof runId !== "string" || !/^[\d-]+$/.test(runId)))) {
+        return { ok: false, error: { code: "invalidRequest", message: "회로 경로와 실행 ID를 확인하세요." } };
+      }
+      const circuit = key(file);
+      const admitted = paths.get(circuit) ?? requestFor(circuit)?.file ?? file;
+      if (!runId) return { ok: true, file: admitted };
+      const at = now();
+      const request = { file: admitted, runId, token: ++serial, at, expires: at + 30_000 };
+      pending.set(circuit, request);
+      for (const circuit of pending.keys()) requestFor(circuit);
+      return { ok: true, file: admitted, token: request.token };
+    },
+    read({ file }) {
+      const circuit = key(file);
+      // The Host's admitted spelling identifies the actual tab, even for a case alias.
+      paths.set(circuit, file);
+      return { ok: true, selection: requestFor(circuit) };
+    },
+    clear({ file, token }) {
+      const circuit = key(file);
+      if (pending.get(circuit)?.token === token) pending.delete(circuit);
+      return { ok: true };
+    },
+  };
 }
 
 export function openCircuits(now = Date.now) {
@@ -133,6 +175,7 @@ function spawnCore(executable) {
 export async function activate({ storage } = {}) {
   const circuits = openCircuits();
   const recent = recentCircuits(storage);
+  const waveOpens = waveformOpens();
   const executable = fileURLToPath(new URL("./bin/litzsim.exe", import.meta.url));
   const examples = fileURLToPath(new URL("./examples/", import.meta.url));
   let core;
@@ -169,6 +212,13 @@ export async function activate({ storage } = {}) {
     });
   }
 
+  async function changePin(operation, payload) {
+    const request = startRequest(payload);
+    const reply = await invoke(operation, request);
+    if (reply.ok && request.directory) recent.runsChanged(request.directory);
+    return reply;
+  }
+
   try {
     await connect();
   } catch {
@@ -188,6 +238,9 @@ export async function activate({ storage } = {}) {
       "list-open-circuits": () => circuits.listOpenCircuits(),
       listRecentCircuits: () => recent.list(),
       rememberRecentCircuit: ({ file, from }) => recent.remember(file, from),
+      prepareWaveformOpen: payload => waveOpens.prepare(payload),
+      readWaveformOpen: payload => waveOpens.read(payload),
+      clearWaveformOpen: payload => waveOpens.clear(payload),
       moveWaveView: ({ from, to }) => enqueue(async () => {
         if (![from, to].every(file => typeof file === "string" && path.isAbsolute(file))) {
           throw new Error("Expected absolute circuit paths.");
@@ -226,8 +279,8 @@ export async function activate({ storage } = {}) {
       status: payload => invoke("status", startRequest(payload)),
       stop: payload => invoke("stop", startRequest(payload)),
       runs: payload => invoke("runs", payload),
-      pin: payload => invoke("pin", startRequest(payload)),
-      unpin: payload => invoke("unpin", startRequest(payload)),
+      pin: payload => changePin("pin", payload),
+      unpin: payload => changePin("unpin", payload),
       delete: payload => invoke("delete", startRequest(payload)),
       waveInfo: payload => invoke("waveInfo", payload),
       wave: payload => invoke("wave", startRequest(payload)),

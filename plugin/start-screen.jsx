@@ -1,9 +1,10 @@
 import React from "react";
 import css from "./start-screen.css";
 import { formatSI } from "./parts.js";
-import { circuitFolder, failureText, fileName } from "./rules.js";
+import { failureText, fileName } from "./rules.js";
 import { activeRun } from "./run-progress.js";
 import { Schematic, contentBounds } from "./schematic.jsx";
+import { monitorRecentRuns } from "./recent-runs.js";
 
 const date = new Intl.DateTimeFormat("ko-KR", {
   month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
@@ -18,76 +19,10 @@ const previewWires = new Set();
 const hasWave = run => Boolean(run?.channels?.length);
 const stamp = modified => modified === null ? "—" : date.format(modified);
 
-async function readRuns(adapter, entry) {
-  try {
-    const { runs } = await adapter.call("runs", { file: entry.file });
-    return { ...entry, runs: runs.filter(run => run.circuit === fileName(entry.file)) };
-  } catch {
-    return { ...entry, runs: [], runsUnavailable: true };
-  }
-}
-
-async function refreshRuns(adapter, entry, previous, force) {
-  if (force || !previous || previous.runsUnavailable || entry.runsStamp !== previous.runsStamp) {
-    return readRuns(adapter, entry);
-  }
-  const { runs } = previous;
-  const run = runs[0];
-  if (!activeRun(run)) return { ...entry, runs };
-  try {
-    const status = await adapter.call("status", { file: entry.file, runId: run.runId });
-    if (!activeRun(status) || (!hasWave(run) && status.writtenTime != null)) return readRuns(adapter, entry);
-    return { ...entry, runs: [{ ...run, ...status }, ...runs.slice(1)] };
-  } catch {
-    return readRuns(adapter, entry);
-  }
-}
-
-function useRecents(adapter) {
+function useRecents(adapter, root) {
   const [entries, setEntries] = React.useState(null);
   const [error, setError] = React.useState("");
-
-  React.useEffect(() => {
-    let live = true;
-    let loading = false;
-    let force = true;
-    let timer;
-    let previous = new Map();
-    async function refresh() {
-      if (loading) return;
-      clearTimeout(timer);
-      loading = true;
-      const refreshAll = force;
-      force = false;
-      try {
-        const { entries } = await adapter.call("listRecentCircuits");
-        if (!live) return;
-        const refreshed = await Promise.all(entries.map(entry =>
-          refreshRuns(adapter, entry, previous.get(entry.file), refreshAll)));
-        if (!live) return;
-        previous = new Map(refreshed.map(entry => [entry.file, entry]));
-        setEntries(refreshed);
-        setError("");
-      } catch (failure) {
-        if (live) setError(failureText(failure));
-      } finally {
-        loading = false;
-        if (live) timer = setTimeout(refresh, force ? 0 : 1500);
-      }
-    }
-    function onFocus() {
-      force = true;
-      refresh();
-    }
-    refresh();
-    window.addEventListener("focus", onFocus);
-    return () => {
-      live = false;
-      clearTimeout(timer);
-      window.removeEventListener("focus", onFocus);
-    };
-  }, [adapter]);
-
+  React.useEffect(() => monitorRecentRuns(root.current, adapter.call, setEntries, setError), [adapter, root]);
   return { entries, error };
 }
 
@@ -174,13 +109,14 @@ function RecentTable({ ui, rows, selected, pick, openCircuit, openWave, stop, st
       const latest = row.runs[0];
       const playable = row.runs.find(hasWave);
       const name = fileName(row.file);
-      return <tr key={row.file} data-picked={row === selected ? "" : undefined}
-        onClick={() => pick(row.file)} onDoubleClick={() => openCircuit(row.file)}>
+      return <tr key={row.fileKey} data-picked={row === selected ? "" : undefined}
+        onClick={() => pick(row.fileKey)} onDoubleClick={() => openCircuit(row.file)}>
         <td title={name}><button type="button" className="row-title" aria-pressed={row === selected}
-          onClick={() => pick(row.file)}>{name}</button>
+          onClick={() => pick(row.fileKey)}>{name}</button>
           <span className="narrow-info muted">{row.folder} · {stamp(row.modified)}</span></td>
         <td className="secondary muted" title={row.folder}>{row.folder}</td>
-        <td>{row.runsUnavailable ? "조회 실패" : <RunState run={latest} />}</td>
+        <td>{row.runsLoading ? <span className="muted">조회 중…</span>
+          : row.runsUnavailable ? "조회 실패" : <RunState run={latest} />}</td>
         <td className="secondary muted">{stamp(row.modified)}</td>
         <td onDoubleClick={event => event.stopPropagation()}><div className="row-actions">
           <ui.Button size="sm" onClick={() => openCircuit(row.file)}>도면</ui.Button>
@@ -225,12 +161,14 @@ function RecentRuns({ ui, entry, openWave, stop, stopping }) {
           onWave={() => openWave(entry.file, run)} onStop={() => stop(entry.file, run)} /></td>
       </tr>;
     })}</tbody></table> : <p className="note">
-      {entry.runsUnavailable ? "실행 기록을 불러올 수 없습니다." : "실행 기록이 없습니다."}</p>}
+      {entry.runsLoading ? "실행 기록을 불러오는 중…" : entry.runsUnavailable
+        ? "실행 기록을 불러올 수 없습니다." : "실행 기록이 없습니다."}</p>}
   </section>;
 }
 
 export function StartScreen({ ui, adapter, examples, pending, createCircuit, openCircuit, openCircuitTab, showWaveform, notices }) {
-  const { entries, error } = useRecents(adapter);
+  const root = React.useRef(null);
+  const { entries, error } = useRecents(adapter, root);
   const [bypassCatalog, setBypassCatalog] = React.useState({});
   const [requestedView, setView] = React.useState(null);
   const [query, setQuery] = React.useState("");
@@ -245,7 +183,7 @@ export function StartScreen({ ui, adapter, examples, pending, createCircuit, ope
   const categories = [...new Set(examples.map(example => example.category).filter(Boolean))];
   const visible = isRecent ? (entries ?? []).filter(entry => matches(fileName(entry.file), entry.folder))
     : examples.filter(entry => (!category || entry.category === category) && matches(entry.title, entry.category, entry.description));
-  const entry = visible.find(entry => entry.file === picked) ?? visible[0];
+  const entry = visible.find(entry => (isRecent ? entry.fileKey : entry.file) === picked) ?? visible[0];
   const drawing = useDrawing(adapter, view ? entry?.file : null, isRecent, entry?.modified);
 
   React.useEffect(() => {
@@ -264,10 +202,7 @@ export function StartScreen({ ui, adapter, examples, pending, createCircuit, ope
   }
 
   function openWave(file, run) {
-    if (activeRun(run)) return showWaveform(file);
-    const folder = circuitFolder(file);
-    const separator = folder.at(-1);
-    return showWaveform([folder + "runs", run.runId, "result.litzwave"].join(separator));
+    return showWaveform(file, run.runId);
   }
 
   async function pickWave() {
@@ -304,7 +239,7 @@ export function StartScreen({ ui, adapter, examples, pending, createCircuit, ope
   const name = entry && (isRecent ? fileName(entry.file) : entry.title);
 
   return <ui.ScreenLayout fillHeight actions={tools}>
-    <div className="litzsim-start">
+    <div className="litzsim-start" ref={root}>
       <style>{css}</style>
       {notices}
       <div className="workspace">

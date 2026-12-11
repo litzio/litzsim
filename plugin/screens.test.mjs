@@ -4,16 +4,53 @@ import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from "nod
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { startRequest } from "./host.mjs";
-import { TRACE_COLORS, addPlotSignal, defaultRun, keepSignals, keepView } from "./plot.js";
+import { startRequest, waveformOpens } from "./host.mjs";
+import { TRACE_COLORS, addPlotSignal, chooseWaveformRun, defaultRun, keepSignals, keepView } from "./plot.js";
 import {
   FILE_ACTIONS, HELLO_SIGNAL, PROGRESS_EXPIRES_MS, RESULT_KEY, WAVEFORM_SCREEN, WAVE_VIEW_KEY, canRefreshWave, circuitSignal, coreCall, fileName,
-  circuitFolder, fileOpenRequest, isDiskDirty, moveWaveView, movedRunsNotice, postSignal, progressAfterResult, publishResult, readSignal, resultPointer, resultSession, resultPublisher, resultStatus,
+  circuitFolder, fileOpenRequest, isDiskDirty, moveWaveView, movedRunsNotice, openCircuitWaveform, postSignal, progressAfterResult, publishResult, readSignal, resultPointer, resultSession, resultPublisher, resultStatus,
   readWaveFrame, receiveRunProgress, recordedCircuit, recordingExclusionText, runSignal, sameFile, sameResult, watchCircuitRevision, waveformRunSelection, waveformTimeRange, waveTimeView, waveViewSession, waveViewSettings, waveViewSourceKey,
 } from "./rules.js";
 import { apply, call, memoryStorage, root, send } from "./fixtures.mjs";
 import { observeRun, runDisplay } from "./run-progress.js";
 import { locatedPart } from "./subcircuits.js";
+
+test("the waveform launch reuses the circuit tab and requests the exact completed or recording run", async () => {
+  const file = path.resolve("buck.litzsim");
+  const alias = file.toUpperCase().replaceAll("\\", "/");
+  const display = [];
+  let now = 1000;
+  const broker = waveformOpens(() => now);
+  const calls = {
+    prepareWaveformOpen: broker.prepare, readWaveformOpen: broker.read, clearWaveformOpen: broker.clear,
+  };
+  const adapter = {
+    call: (op, input) => Promise.resolve(calls[op](input)),
+    openScreen: async path => { display.push(path); return true; },
+  };
+  const list = [
+    { runId: "3", state: "running", channels: [{ name: "I" }] },
+    { runId: "2", state: "completed" },
+    { runId: "1", state: "completed" },
+  ];
+  await openCircuitWaveform(adapter, file);
+  assert.equal(broker.read({ file }).selection, null);
+  await openCircuitWaveform(adapter, alias, "1");
+  const {selection: completed} = broker.read({ file });
+  assert.equal(chooseWaveformRun(list, completed.runId, "2", "2", file, true), "1");
+  await openCircuitWaveform(adapter, alias, "3");
+  broker.clear({ file, token: completed.token });
+  const {selection: running} = broker.read({ file });
+  assert.equal(chooseWaveformRun(list, running.runId, "1", "2", file, true), "3");
+  assert.deepEqual(display, [file, file, file]);
+  broker.clear({ file, token: running.token });
+  assert.equal(broker.read({ file }).selection, null);
+  await openCircuitWaveform({ ...adapter, openScreen: async () => false }, file, "2");
+  assert.equal(broker.read({ file }).selection, null);
+  await openCircuitWaveform(adapter, file, "1");
+  now += 30_001;
+  assert.equal(broker.read({ file }).selection, null);
+});
 
 test("configured subcircuit recordings survive state exclusions in the parent measurement list", async () => {
   const opened = await call("inspect", { file: `${root}examples/pfc-cllc-system.litzsim` });

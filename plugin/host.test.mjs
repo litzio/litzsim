@@ -99,6 +99,15 @@ test("Host recent paths cap concurrent opens, promote saves, and prune missing f
   assert.deepEqual(values.get("recentCircuitPaths"), [reopened, paths[0], ...expected.slice(2)]);
   await remember({ file: paths[1], from: reopened });
   assert.deepEqual(values.get("recentCircuitPaths"), [paths[1], paths[0], ...expected.slice(2)]);
+  if (process.platform === "win32") {
+    const alias = paths[0].toUpperCase().replaceAll("\\", "/");
+    const original = (await list()).entries.find(entry => entry.file === paths[0]);
+    await remember({ file: alias });
+    const records = (await list()).entries;
+    assert.equal(records.length, 20);
+    assert.equal(records[0].fileKey, original.fileKey);
+    assert.equal(records[0].directoryKey, original.directoryKey);
+  }
   assert.equal((await remember({ file: "relative.litzsim" })).ok, false);
   assert.equal(children.length, 1);
 });

@@ -8,7 +8,7 @@ import {
   DEFAULT_VIEW, EMPTY_SELECTION, LEFT_VIEWS, PANEL_SHORTCUTS, ambiguousText, checkConnection, circuitSignal, clampPanelWidth, clipboardShortcut, connectOp, deleteSelection, diskChange, editorNotices, errorNotice, fieldCommits,
   NAME_VIEW_SHORTCUT, RECORDING_VIEW_SHORTCUT, recordedParts,
   circuitFolder, failureText, fileName, fileOpenRequest, integrationStepText, isDiskDirty, libraryGroups, movedRunsNotice, nearestPair, ownsEditingKeys,
-  panelShortcut, partStateActions, pasteClipboard, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runInProgressText, runSignal, sameFile, selectInBox, selectedSegmentIndex,
+  openCircuitWaveform, panelShortcut, partStateActions, pasteClipboard, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runInProgressText, runSignal, sameFile, selectInBox, selectedSegmentIndex,
   pruneVariableDrafts, revealAxis, sameVariableValue, selectionBox, startNotice, toggleAllGroups, toggleGroup, toggleLeftView, undoRenamed, updateVariableDraft, viewSession, wireHint, wireSelectionAt, wireSource, wireTarget,
 } from "./rules.js";
 import { canEditPartValues, dismissPartValues, isComposing, labelDraftSubmission, labelSubmitKey, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
@@ -1556,8 +1556,8 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   /** Show the waveform screen beside this one; if it is already open, Litzio activates it where it is. */
-  function showWaveform(file) {
-    Promise.resolve().then(() => adapter.openScreen(file)).then(opened => {
+  function showWaveform(file, runId) {
+    return openCircuitWaveform(adapter, file, runId).then(opened => {
       if (opened === false) setError("파형 화면을 열 수 없습니다. Litzio가 SDK 0.46.0 이상을 포함하는지 확인하세요.");
     }, failure => setError(failureText(failure)));
   }

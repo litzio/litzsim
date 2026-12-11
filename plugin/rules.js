@@ -843,6 +843,22 @@ export function sameFile(a, b) {
   return text(a) && text(b) && fileKey(a) === fileKey(b);
 }
 
+/** Open the circuit-keyed tab; its file-open event reads the request from our Host. */
+export async function openCircuitWaveform(adapter, file, runId) {
+  if (!/\.litzsim$/i.test(file ?? "")) return adapter.openScreen(file);
+  const admission = await adapter.call("prepareWaveformOpen", { file, runId });
+  let opened = false;
+  try {
+    opened = await adapter.openScreen(admission.file);
+    if (!opened && admission.file !== file) opened = await adapter.openScreen(file);
+    return opened;
+  } finally {
+    if (!opened && admission.token !== undefined) {
+      await adapter.call("clearWaveformOpen", { file, token: admission.token }).catch(() => {});
+    }
+  }
+}
+
 // A full Host path can exceed the storage key's 128 byte limit. The value for
 // a scoped key also carries its file so a hash collision cannot restore another view.
 function circuitStorageKey(key, file) {

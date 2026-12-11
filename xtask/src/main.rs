@@ -62,6 +62,7 @@ fn package_plugin() -> Result<(), Box<dyn Error>> {
     for file in [
         "host.mjs",
         "recent-circuits.mjs",
+        "recent-runs.js",
         "screen.jsx",
         "editor.jsx",
         "start-screen.jsx",

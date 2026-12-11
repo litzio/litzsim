@@ -32,6 +32,8 @@ async function runsStamp(folder) {
 
 export function recentCircuits(storage) {
   let queue = Promise.resolve();
+  let version = 0;
+  const changes = new Map();
 
   function serialize(operation) {
     const task = queue.then(operation);
@@ -59,6 +61,12 @@ export function recentCircuits(storage) {
   }
 
   return {
+    runsChanged(directory) {
+      const key = keyOf(directory);
+      changes.delete(key);
+      changes.set(key, ++version);
+      if (changes.size > LIMIT) changes.delete(changes.keys().next().value);
+    },
     remember: (file, from) => serialize(async () => {
       if (!validPath(file)) return { ok: false, error: { code: "invalidRequest", message: "회로 파일의 절대 경로가 필요합니다." } };
       const previous = validPath(from) ? keyOf(from) : null;
@@ -79,7 +87,12 @@ export function recentCircuits(storage) {
         const directory = path.dirname(file);
         const key = keyOf(directory);
         if (!folders.has(key)) folders.set(key, runsStamp(directory));
-        return { file, folder: path.basename(directory) || directory, ...info, runsStamp: await folders.get(key) };
+        const stamp = await folders.get(key);
+        return {
+          file, fileKey: keyOf(file), directory, directoryKey: key,
+          folder: path.basename(directory) || directory, ...info,
+          runsStamp: `${stamp ?? ""}:${changes.get(key) ?? 0}`,
+        };
       }));
       const entries = checked.filter(Boolean);
       if (entries.length !== saved.length) await storage?.set(KEY, entries.map(entry => entry.file));
