@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { applyVariableExtraction, canRestoreExtractionFocus, extractionTargets } from "./extract-variable.js";
 import { canEditPartValues, dismissPartValues, isComposing, keepValueDraft, labelDraftSubmission, labelSubmitKey, partFieldOwner, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
-import { arrayText, clockParameterOps, clockProperty, expressionProblem, failureText, fieldCommits, pruneVariableDrafts, renameOps, undoRenamed, updateVariableDraft } from "./rules.js";
+import { EMPTY_SELECTION, arrayText, clockParameterOps, clockProperty, errorNotice, expressionProblem, failureText, fieldCommits, pruneVariableDrafts, renameOps, subcircuitFailureText, undoRenamed, updateVariableDraft } from "./rules.js";
 import { PARAMETER_LABELS, formatSI, parseSI, scalarInput } from "./parts.js";
 import { clockFields, commonValueFields, parameterFields, setParameter } from "./value-fields.js";
 import { apply, call, root, send } from "./fixtures.mjs";
@@ -125,6 +125,51 @@ function sourceFunction(source, name) {
   assert.ok(end, name);
   return body.slice(0, end.index + end[0].length);
 }
+
+test("subcircuit diagnostic highlights leave rotation and subsequent selection tied to the original selection", async () => {
+  const sheet = await call("inspect", { file: `${root}examples/buck-dual-loop.litzsim` });
+  const editor = readFileSync(new URL("./editor.jsx", import.meta.url), "utf8");
+  const functions = ["applySubcircuitName", "setSelected", "setError", "perform", "rotateSelection"]
+    .map(name => sourceFunction(editor, name)).join("\n");
+  const applyNow = async ops => {
+    const result = await send("apply", { document: sheet.document, expectedRevision: sheet.revision, ops });
+    if (!result.ok) throw result.error;
+    return result.document;
+  };
+  const run = new Function("sheet", "applyNow", "ownEntry", "subcircuitFailureText", "failureText", "errorNotice", "EMPTY_SELECTION", `
+    const ref = current => ({ current });
+    const latest = ref({ sheet }), queue = ref(Promise.resolve()), waiting = ref(0);
+    const selectionVersion = ref(0), errorSeq = ref(0);
+    const noop = () => {};
+    const requestAnimationFrame = noop, setBusy = noop, setErrorNotice = noop;
+    const setSubcircuitNameEdit = noop, confirmShortedSources = noop, revealParts = noop;
+    let selected = EMPTY_SELECTION, diagnosticParts = null;
+    const setSelection = next => { selected = next; };
+    const setDiagnosticParts = parts => { diagnosticParts = parts; };
+    const edit = ops => perform(() => applyNow(ops));
+    ${functions}
+    return {
+      select: parts => setSelected({ ...EMPTY_SELECTION, parts }),
+      refuse: () => applySubcircuitName({
+        sheet, selectionVersion: selectionVersion.current,
+        operation: { op: "createSubcircuit", ids: selected.parts },
+      }, "Loop"),
+      state: () => ({ selection: selected.parts, diagnosticParts }),
+      rotate: rotateSelection,
+    };
+  `)(sheet, applyNow, ownEntry, subcircuitFailureText, failureText, errorNotice, EMPTY_SELECTION);
+  run.select(["PI_I", "REF"]);
+  await run.refuse();
+  assert.deepEqual(run.state(), { selection: ["PI_I", "REF"],
+    diagnosticParts: ["PI_I", "PWM", "LOAD", "REF", "ZOH_I", "ZOH_V"] });
+  const rotated = await run.rotate();
+  assert.deepEqual(rotated.layout.PWM, sheet.document.layout.PWM);
+  assert.notDeepEqual(rotated.layout.REF, sheet.document.layout.REF);
+  assert.equal(run.state().diagnosticParts, null);
+  await run.refuse();
+  run.select(["PWM"]);
+  assert.deepEqual(run.state(), { selection: ["PWM"], diagnosticParts: null });
+});
 
 function partEditHarness(callCore, initial = 1100, otherPart, panel) {
   const editor = readFileSync(new URL("./editor.jsx", import.meta.url), "utf8");

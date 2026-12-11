@@ -366,7 +366,9 @@ export function Editor({ ui, adapter, fileOpen }) {
   const [history, setHistory] = useState([]);
   const [redoHistory, setRedoHistory] = useState([]);
   const [restoreVersion, setRestoreVersion] = useState(0);
-  const [selected, setSelected] = useState(EMPTY_SELECTION);
+  const [selected, setSelection] = useState(EMPTY_SELECTION);
+  const [diagnosticParts, setDiagnosticParts] = useState(null);
+  const selectionVersion = useRef(0);
   const selectedCount = selected.parts.length + selected.wires.length;
   const selectedId = selectedCount === 1 ? selected.parts[0] : undefined;
   const common = useMemo(() => commonValueFields(sheet, selected.parts), [sheet, selected.parts]);
@@ -527,11 +529,21 @@ export function Editor({ ui, adapter, fileOpen }) {
     requestAnimationFrame(() => groups.current[id]?.scrollIntoView({ block: "start", inline: "nearest" }));
   }
 
-  function jumpToPart(id, parts = [id]) {
-    const { symbols } = latest.current.sheet.layout;
-    const symbol = symbols.find(item => item.id === id);
-    if (!symbol) return;
-    setSelected({ ...EMPTY_SELECTION, parts });
+  function setSelected(next) {
+    selectionVersion.current += 1;
+    setDiagnosticParts(null);
+    setSelection(next);
+  }
+
+  function jumpToPart(id) {
+    if (!latest.current.sheet.layout.symbols.some(symbol => symbol.id === id)) return;
+    setSelected({ ...EMPTY_SELECTION, parts: [id] });
+    revealParts([id]);
+  }
+
+  function revealParts(parts) {
+    const symbols = latest.current.sheet.layout.symbols.filter(symbol => parts.includes(symbol.id));
+    if (!symbols.length) return;
     if (variablesCoverCanvas) updatePanels(() => ({ leftView: null }));
     requestAnimationFrame(() => {
       const pane = scrollRef.current;
@@ -547,11 +559,11 @@ export function Editor({ ui, adapter, fileOpen }) {
       const visibleRight = Math.min(end, left + pane.clientWidth);
       const at = [(visibleLeft + visibleRight) / 2 - left, pane.clientHeight / 2];
       pane.focus({ preventScroll: true });
-      if (parts.length === 1) {
-        zoomTo(geometry.current.zoom, symbol.center, at);
+      if (symbols.length === 1) {
+        zoomTo(geometry.current.zoom, symbols[0].center, at);
         return;
       }
-      const bounds = symbols.filter(item => parts.includes(item.id)).map(item => item.bounds);
+      const bounds = symbols.map(item => item.bounds);
       const size = [visibleRight - visibleLeft, pane.clientHeight];
       const min = [0, 1].map(axis => Math.min(...bounds.map(box => box.min[axis])));
       const max = [0, 1].map(axis => Math.max(...bounds.map(box => box.max[axis])));
@@ -562,6 +574,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   function setError(message) {
+    if (!message) setDiagnosticParts(null);
     const seq = ++errorSeq.current;
     setErrorNotice(previous => errorNotice(previous, "reject", seq, message));
   }
@@ -827,7 +840,8 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   function openSubcircuitName(operation, id) {
     const anchor = svgRef.current?.querySelector(`[data-part="${CSS.escape(id)}"]`);
-    if (anchor) setSubcircuitNameEdit({ sheet, operation, anchor, definition: sheet.document.parts[id]?.definition });
+    if (anchor) setSubcircuitNameEdit({ sheet, operation, anchor, selectionVersion: selectionVersion.current,
+      definition: sheet.document.parts[id]?.definition });
   }
 
   function applySubcircuitName(session, name) {
@@ -843,10 +857,14 @@ export function Editor({ ui, adapter, fileOpen }) {
         if (failure.reason === "invalidSubcircuitName") return { error: message };
         setSubcircuitNameEdit(null);
         setError(message);
+        if (selectionVersion.current !== session.selectionVersion) return;
         const ids = [failure.targetId, ...(failure.relatedIds ?? [])];
         const parts = [...new Set(ids.map(id => id?.split(".", 1)[0]))]
           .filter(id => ownEntry(current.document.parts, id));
-        if (parts.length) jumpToPart(parts[0], parts);
+        if (parts.length) {
+          setDiagnosticParts(parts);
+          revealParts(parts);
+        }
       }
     });
   }
@@ -2071,6 +2089,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   function onKeyDown(event) {
+    if (event.key === "Escape") setDiagnosticParts(null);
     const panel = sheet && panelShortcut(event);
     if (panel) {
       event.preventDefault();
@@ -2377,7 +2396,7 @@ export function Editor({ ui, adapter, fileOpen }) {
               onPointerLeave={() => { pointer.current = null; setHoverSegment(null); }}>
               <div style={{ position: "relative", width: scaled(view.width), height: scaled(view.height) }}>
                 <Schematic layout={sheet.layout} parts={sheet.document.parts} bypassCatalog={bypassCatalog}
-                  view={view} zoom={zoom} svgRef={svgRef} selectedIds={selected.parts} pendingPin={wiring?.source.pin}
+                  view={view} zoom={zoom} svgRef={svgRef} selectedIds={selected.parts} diagnosticParts={diagnosticParts} pendingPin={wiring?.source.pin}
                   hoverSegment={hoverSegment} selectedWires={selectedWires} showGrid={showGrid} showNames={showNames} marquee={marquee}
                   recordings={recordings} recordingHover={recordingHover} showRecording={showRecording}
                   preview={preview} ghost={ghost} suggestion={suggestion}
