@@ -1624,17 +1624,61 @@ impl<'a> Control<'a> {
 
     /// An output that changes only at a scheduled or located event: a PWM
     /// level, a comparator or a digital gate. A power input steps with it.
-    pub(super) fn is_discrete(&self, index: usize) -> bool {
-        matches!(
-            self.blocks[index].equation,
-            Equation::Pwm
-                | Equation::DutyPwm { .. }
-                | Equation::DigitalPwm { .. }
-                | Equation::PhaseShiftPwm { .. }
-                | Equation::ScheduledOutput
-                | Equation::Comparator
-                | Equation::Not { digital: true }
-        )
+    /// Outputs that change only at their own instants: PWM, comparator,
+    /// sampler and clocked block outputs.
+    fn is_discrete(&self, index: usize) -> bool {
+        let block = &self.blocks[index];
+        block.clock.is_some()
+            || matches!(
+                block.equation,
+                Equation::Pwm
+                    | Equation::DutyPwm { .. }
+                    | Equation::DigitalPwm { .. }
+                    | Equation::PhaseShiftPwm { .. }
+                    | Equation::ScheduledOutput
+                    | Equation::Comparator
+                    | Equation::Sampler
+                    | Equation::Not { digital: true }
+            )
+    }
+
+    /// The values a boundary at `time` gives at once, from the `held`
+    /// values before it. Discrete outputs take their new values, time
+    /// sources their right values, and stateless operators and the direct
+    /// feedthrough of transfer functions pass these changes on. Sensors,
+    /// controller states and continuous feedback loops keep their held
+    /// values.
+    pub(super) fn stepped_values(
+        &self,
+        time: f64,
+        held: &[f64],
+        values: &mut Vec<f64>,
+    ) -> Result<(), Error> {
+        values.clear();
+        values.extend_from_slice(held);
+        // A continuous feedback loop stands for its members in the order
+        // and keeps their held values.
+        for &i in self.order.iter().filter(|&&i| i < self.blocks.len()) {
+            let block = &self.blocks[i];
+            values[i] = if self.is_discrete(i) {
+                self.values[i]
+            } else if block.equation.is_time_source() {
+                block.equation.source_value(time)
+            } else if block.equation.is_combinational() {
+                block.equation.combinational_value(
+                    block.id,
+                    time,
+                    |pin| values[block.inputs[pin]],
+                    block.inputs.len(),
+                )?
+            } else if let Equation::TransferFunction(space) = &block.equation {
+                let input = block.inputs[0];
+                held[i] + space.d * (values[input] - held[input])
+            } else {
+                held[i]
+            };
+        }
+        Ok(())
     }
 
     pub(super) fn source_endpoint(&self, time: f64, values: &mut Vec<f64>) -> Result<(), Error> {

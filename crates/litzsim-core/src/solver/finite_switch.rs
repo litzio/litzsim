@@ -99,11 +99,14 @@ impl Blocks {
             }
         }
         let clamps = |d: &Device| ideal(d) && is_held(&held, d.p) && is_held(&held, d.n);
-        let terminals = |d: &Device| {
-            let (p2, n2, second) = d.transformer().map_or((None, None, None), |(p2, n2, _)| {
-                (p2, n2, Some(d.branch() + 1))
-            });
+        // Every node terminal, with the second winding of a transformer.
+        let nodes = |d: &Device| {
+            let (p2, n2) = d.transformer().map_or((None, None), |(p2, n2, _)| (p2, n2));
             [d.p, d.n, p2, n2]
+        };
+        let terminals = |d: &Device| {
+            let second = d.transformer().map(|_| d.branch() + 1);
+            nodes(d)
                 .map(|node| node.filter(|&i| !held[i]))
                 .into_iter()
                 .chain([d.branch, second])
@@ -167,7 +170,7 @@ impl Blocks {
             if matches!(d.kind, Kind::Voltmeter) || clamps(d) {
                 continue;
             }
-            for node in [d.p, d.n].into_iter().flatten().filter(|&i| held[i]) {
+            for node in nodes(d).into_iter().flatten().filter(|&i| held[i]) {
                 attached
                     .entry(component_root(&mut clamp_parent, node))
                     .or_default()
@@ -225,6 +228,10 @@ struct Rows {
     /// The last stage's backward Euler history, from which an accepted
     /// solve commits each stored state.
     history: Vec<(f64, f64)>,
+    /// The first stage of the last two-stage solve and its time, so a
+    /// junction that conducts only inside the step is still found.
+    stage_x: Vec<f64>,
+    stage_end: Option<f64>,
     /// Variables an instantaneous solve keeps at their left limits.
     pinned: Vec<bool>,
     pin_values: Vec<f64>,
@@ -269,6 +276,8 @@ impl Rows {
             sources,
             companions: vec![None; devices.len()],
             history: vec![(0., 0.); devices.len()],
+            stage_x: vec![0.; size],
+            stage_end: None,
             pinned: Vec::new(),
             pin_values: Vec::new(),
         }
@@ -311,6 +320,7 @@ impl Rows {
         let cacheable = sample.h == self.step;
         let h = sample.h;
         let restarting = |s: &Storage| s.restart || s.slope.is_none();
+        self.stage_end = None;
         if method == IntegrationMethod::BackwardEuler {
             for (companion, d) in self.companions.iter_mut().zip(devices) {
                 *companion = d.storage().map(|s| Companion::euler(s.state, h));
@@ -339,6 +349,8 @@ impl Rows {
             ..Sample::step(sample.interval_start + first, sample.interval_start)
         };
         self.stage(devices, stage, true, cacheable, false, control)?;
+        self.stage_x.copy_from_slice(&self.x);
+        self.stage_end = Some(stage.time);
         for (companion, d) in self.companions.iter_mut().zip(devices) {
             let (Some(c), Some(storage)) = (companion.as_mut(), d.storage()) else {
                 continue;
@@ -795,25 +807,36 @@ fn crossing(
     control: Option<&Control>,
     mut right_margin: impl FnMut(&mut Rows, f64, usize) -> Result<f64, Error>,
 ) -> Result<Option<(f64, usize)>, Error> {
+    // A junction may leave its mode inside the step and return by its end.
+    // The first stage of the step is checked as well, earliest first.
+    let stage = rows.stage_end.filter(|&t| t > start && t < end);
     let candidates = devices
         .iter()
         .enumerate()
         .filter_map(|(i, d)| {
-            margin_residual(d, &rows.x)
-                .filter(|&m| m < 0.)
-                .map(|m| (i, m))
+            stage
+                .and_then(|t| {
+                    margin_residual(d, &rows.stage_x)
+                        .filter(|&m| m < 0.)
+                        .map(|m| (i, t, m))
+                })
+                .or_else(|| {
+                    margin_residual(d, &rows.x)
+                        .filter(|&m| m < 0.)
+                        .map(|m| (i, end, m))
+                })
         })
         .collect::<Vec<_>>();
     if candidates.is_empty() {
         return Ok(None);
     }
     let mut first = None;
-    for (i, after) in candidates {
+    for (i, hi, after) in candidates {
         let device = &devices[i];
         let width = (rows.step * ROOT_STEP_FRACTION).min((end - start) / 16.);
         let (mut at, _) = bracket_root(
             start,
-            end,
+            hi,
             margin_residual(device, left).expect("passive junction"),
             after,
             width,
@@ -1084,10 +1107,12 @@ fn observe_interval<'a>(
 }
 
 /// Apply the commands that a control boundary at `time` computed to the
-/// signal sources. A change made by time functions and discrete outputs
-/// steps the source and restarts the blocks it drives. A change made by
-/// sensors, controller states and samplers reaches the source linearly at
-/// the next grid time `end`, whatever happens electrically in between.
+/// signal sources. A change made by time functions and by outputs that
+/// change at their own instants (PWM, comparator, sampler, clocked blocks,
+/// and the direct feedthrough of what they drive) steps the source and
+/// restarts the blocks it drives. A change made by sensors and continuous
+/// controller states reaches the source linearly at the next grid time
+/// `end`, whatever happens electrically in between.
 fn update_commands(
     devices: &mut [Device],
     sources: &[usize],
@@ -1095,21 +1120,14 @@ fn update_commands(
     control: &Control,
     held: &[f64],
     (time, end): (f64, f64),
-    [left, stepped, partial]: &mut [Vec<f64>; 3],
+    [left, stepped]: &mut [Vec<f64>; 2],
     dirty: &mut [bool],
 ) -> Result<(), Error> {
     if sources.is_empty() {
         return Ok(());
     }
     control.source_values(time, false, held, left)?;
-    partial.clear();
-    partial.extend(
-        held.iter()
-            .zip(control.values())
-            .enumerate()
-            .map(|(i, (&old, &new))| if control.is_discrete(i) { new } else { old }),
-    );
-    control.source_values(time, true, partial, stepped)?;
+    control.stepped_values(time, held, stepped)?;
     for &i in sources {
         let Kind::SignalSource {
             input,
@@ -1253,7 +1271,7 @@ pub(super) fn simulate(
     let mut restart_until = vec![0.; blocks.count];
     let mut dirty = vec![false; blocks.count];
     let mut held = Vec::new();
-    let mut commands = [Vec::new(), Vec::new(), Vec::new()];
+    let mut commands = [Vec::new(), Vec::new()];
     let mut pending = Vec::new();
     if let Some(c) = &mut control {
         for clock in clocks.iter().filter(|c| c.digital.is_none()) {
@@ -1523,15 +1541,28 @@ pub(super) fn simulate(
         if same_clock_time(end, stop) {
             end = stop;
         }
-        let (target, method) = (end, base_method);
+        // A restart lasts one integration step of elapsed time. If it ends
+        // inside this interval, stop there and continue with TR-BDF2.
+        let restart_end = restart_until
+            .iter()
+            .copied()
+            .filter(|&until| {
+                base_method != IntegrationMethod::BackwardEuler
+                    && until > time
+                    && until < end
+                    && !same_clock_time(until, time)
+                    && !same_clock_time(until, end)
+            })
+            .fold(f64::INFINITY, f64::min);
+        let (target, method) = (end.min(restart_end), base_method);
         if target <= time {
             return Err(Error::new(
                 "simulationFailed",
                 format!("Non-advancing grid or control clock at {time} s"),
             ));
         }
-        // A restart lasts one integration step of elapsed time, even if
-        // grid or control boundaries split it into smaller intervals.
+        // Grid or control boundaries may split a restart into smaller
+        // intervals.
         for (d, &block) in devices.iter_mut().zip(&blocks.of_device) {
             if let Kind::Storage(storage) = &mut d.kind {
                 let until = restart_until[block];

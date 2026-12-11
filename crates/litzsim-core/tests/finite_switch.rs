@@ -239,3 +239,182 @@ fn boost_dcm_damps_across_observation_samples() {
         "blocked ripple with sampler: {with} Vpp, without: {without} Vpp",
     );
 }
+
+// Review circuits of the TR-BDF2 restart (#605).
+
+fn run_value(input: &serde_json::Value) -> Waveform {
+    let document = Document::from_bytes(&serde_json::to_vec(input).unwrap()).unwrap();
+    simulate(&document, || false).unwrap()
+}
+
+fn column(wave: &Waveform, name: &str) -> usize {
+    wave.channels().iter().position(|c| c.name == name).unwrap()
+}
+
+/// The left and right rows at `time`.
+fn sides(wave: &Waveform, time: f64, name: &str) -> (f64, f64) {
+    let c = column(wave, name);
+    let rows: Vec<_> = wave
+        .rows()
+        .filter(|row| (row[0] - time).abs() < 1e-12)
+        .map(|row| row[c])
+        .collect();
+    (rows[0], *rows.last().unwrap())
+}
+
+#[test]
+fn a_command_step_restarts_the_load_across_either_transformer_winding() {
+    use serde_json::json;
+    // A 1 V step drives one winding of a 1:1 ideal transformer between a
+    // signal source and a 0 V rail. The other winding feeds 100 µF with
+    // 10 mΩ, so the right limit at the step carries 100 A.
+    let waves = ["1", "2"].map(|side| {
+        let other = if side == "1" { "2" } else { "1" };
+        run_value(&json!({
+            "version": 19, "layout": {},
+            "simulation": {"timeStep_s": 5e-5, "stopTime_s": 3e-4},
+            "parts": {
+                "G": {"type": "ground", "parameters": {}},
+                "ST": {"type": "step", "parameters": {"stepTime_s": 1e-4, "before": 0, "after": 1}},
+                "VS": {"type": "signalVoltage", "parameters": {}},
+                "Z": {"type": "dc", "parameters": {"voltage_V": 0}},
+                "T": {"type": "idealTransformer", "parameters": {"turnsRatio": 1}},
+                "C": {"type": "capacitor", "parameters":
+                    {"capacitance_F": 1e-4, "esr_ohm": 0.01, "initialVoltage_V": 0},
+                    "record": {"current": true}}
+            },
+            "nets": {
+                "cmd": ["ST.out", "VS.in"],
+                "drive": ["VS.p", format!("T.p{side}")],
+                "rail": ["Z.p", format!("T.n{side}")],
+                "load": [format!("T.p{other}"), "C.p"],
+                "g": ["G.ref", "VS.n", "Z.n", format!("T.n{other}"), "C.n"]
+            }
+        }))
+    });
+    for wave in &waves {
+        let (left, right) = sides(wave, 1e-4, "C_A");
+        assert_eq!(left, 0.0);
+        assert!((right - 100.0).abs() < 1e-9, "{right}");
+    }
+    let [a, b] = waves.map(|wave| wave.rows().map(|row| row.to_vec()).collect::<Vec<_>>());
+    assert_eq!(a.len(), b.len());
+    for (a, b) in a.iter().zip(&b) {
+        assert!(
+            (a[1] - b[1]).abs() <= 1e-12 * a[1].abs().max(1.0),
+            "{a:?} {b:?}"
+        );
+    }
+}
+
+#[test]
+fn a_junction_that_conducts_inside_a_restart_step_is_found() {
+    use serde_json::json;
+    // The switch closes at 50 µs. The 63° sine is 9.877 V at both 50 and
+    // 100 µs but 10 V in between, above the 9.95 V capacitor.
+    let input = |h: f64| {
+        json!({
+            "version": 19, "layout": {},
+            "simulation": {"timeStep_s": h, "stopTime_s": 2e-4},
+            "parts": {
+                "G": {"type": "ground", "parameters": {}},
+                "V": {"type": "sine", "parameters": {"amplitude_V": 10, "frequency_Hz": 1000, "phase_deg": 63}},
+                "S": {"type": "timedSwitch", "parameters": {"switchTime_s": 5e-5, "initiallyClosed": 0}},
+                "D": {"type": "diode", "parameters": {}},
+                "R": {"type": "resistor", "parameters": {"resistance_ohm": 0.05}},
+                "C": {"type": "capacitor", "parameters":
+                    {"capacitance_F": 1e-3, "esr_ohm": 0, "initialVoltage_V": 9.95},
+                    "record": {"voltage": true}}
+            },
+            "nets": {"a": ["V.p", "S.p"], "b": ["S.n", "D.a"], "c": ["D.k", "R.p"],
+                     "d": ["R.n", "C.p"], "g": ["G.ref", "V.n", "C.n"]}
+        })
+    };
+    let coarse = sides(&run_value(&input(5e-5)), 1.5e-4, "C_V").1;
+    let fine = sides(&run_value(&input(1e-7)), 1.5e-4, "C_V").1;
+    // The fine grid charges to 9.966016 V (PSIM 2026.1: 9.965997 V).
+    assert!((fine - 9.966016).abs() < 1e-6, "{fine}");
+    // 50 µs steps resolve the conduction from its two edges.
+    assert!(coarse > 9.961 && coarse < fine, "{coarse}");
+}
+
+fn sampled_command(transfer: Option<([f64; 2], [f64; 2])>) -> Waveform {
+    use serde_json::json;
+    let mut input = json!({
+        "version": 19, "layout": {},
+        "simulation": {"timeStep_s": 1e-5, "stopTime_s": 2e-4},
+        "parts": {
+            "G": {"type": "ground", "parameters": {}},
+            "RA": {"type": "ramp", "parameters": {"startTime_s": 0, "slope_per_s": 50000, "finalValue": 1e9}},
+            "ZOH": {"type": "sampler", "parameters":
+                {"soc": {"mode": "fixed", "frequency_Hz": 10000, "phase_deg": 0}}},
+            "VS": {"type": "signalVoltage", "parameters": {}, "record": {"voltage": true}},
+            "R": {"type": "resistor", "parameters": {"resistance_ohm": 1}, "record": {"current": true}}
+        },
+        "nets": {"r": ["RA.out", "ZOH.in"], "cmd": ["ZOH.out", "VS.in"],
+                 "p": ["VS.p", "R.p"], "g": ["G.ref", "VS.n", "R.n"]}
+    });
+    if let Some((numerator, denominator)) = transfer {
+        input["parts"]["TF"] = json!({"type": "transferFunction",
+            "parameters": {"numerator": numerator, "denominator": denominator},
+            "record": {"output": true}});
+        input["nets"]["cmd"] = json!(["TF.out", "VS.in"]);
+        input["nets"]["z"] = json!(["ZOH.out", "TF.in"]);
+    }
+    run_value(&input)
+}
+
+#[test]
+fn a_sampled_command_reaches_the_source_at_the_sample_instant() {
+    // PSIM 2026.1 applies a ZOH output to the source at its sample instant:
+    // 5 V and 5 A at 100 µs for a 50 kV/s ramp sampled at 10 kHz.
+    let wave = sampled_command(None);
+    assert_eq!(sides(&wave, 1e-4, "R_A"), (0.0, 5.0));
+    // A unit transfer function passes the step on at the same instant.
+    let wave = sampled_command(Some(([1., 1.], [1., 1.])));
+    assert_eq!(sides(&wave, 1e-4, "R_A"), (0.0, 5.0));
+    // (1 + 100 µs s)/(1 + 200 µs s): the direct feedthrough 0.5 steps at
+    // the sample; the state follows by the next grid time.
+    let wave = sampled_command(Some(([1e-4, 1.], [2e-4, 1.])));
+    let (left, right) = sides(&wave, 1e-4, "VS_V");
+    assert_eq!(left, 0.0);
+    assert!((right - 2.5).abs() < 1e-12, "{right}");
+    let output = sides(&wave, 1e-4, "TF_out").1;
+    assert_eq!(sides(&wave, 1.1e-4, "VS_V").0, output);
+}
+
+#[test]
+fn a_restart_ends_one_step_after_an_off_grid_step() {
+    use serde_json::json;
+    // A 1 V step at 120 µs drives 100 µF with 0.1 Ω (τ = 10 µs), h = 50 µs.
+    let wave = run_value(&json!({
+        "version": 19, "layout": {},
+        "simulation": {"timeStep_s": 5e-5, "stopTime_s": 3e-4},
+        "parts": {
+            "G": {"type": "ground", "parameters": {}},
+            "ST": {"type": "step", "parameters": {"stepTime_s": 1.2e-4, "before": 0, "after": 1}},
+            "VS": {"type": "signalVoltage", "parameters": {}},
+            "C": {"type": "capacitor", "parameters":
+                {"capacitance_F": 1e-4, "esr_ohm": 0.1, "initialVoltage_V": 0},
+                "record": {"current": true}}
+        },
+        "nets": {"cmd": ["ST.out", "VS.in"], "p": ["VS.p", "C.p"], "g": ["G.ref", "VS.n", "C.n"]}
+    }));
+    // Backward Euler halves over 120–150 and 150–170 µs, then TR-BDF2 over
+    // 170–200 µs, applied to the error e = v - 1 with i = -e / R.
+    let tau = 1e-5;
+    let euler = |e: f64, k: f64| e / (1.0 + k / tau);
+    let mut e = -1.0;
+    for k in [15e-6, 15e-6, 10e-6, 10e-6] {
+        e = euler(e, k);
+    }
+    let a = 1.0 - 0.5_f64.sqrt();
+    let z = -30e-6 / tau;
+    e *= (1.0 + (1.0 - 2.0 * a) * z) / (1.0 - a * z).powi(2);
+    let current = sides(&wave, 2e-4, "C_A").1;
+    assert!(
+        (current + e / 0.1).abs() < 1e-12,
+        "{current} vs {}",
+        -e / 0.1
+    );
+}
