@@ -317,10 +317,6 @@ fn measure_file(path: &Path, options: &[OsString]) -> Result<Value, Value> {
     }
     let from = required(from, "--from")?;
     let to = required(to, "--to")?;
-    if path.is_file() {
-        let wave = waves::read(path).map_err(runs::io_error)?;
-        return Ok(success(runs::measure_waveform(&wave, &channels, from, to)?));
-    }
     let mut runs = Runs::default();
     Ok(success(runs.measure(path.into(), &channels, from, to)?))
 }
@@ -468,12 +464,12 @@ pub enum Reply<'a> {
     Wave {
         ok: bool,
         #[serde(flatten)]
-        view: litzsim_core::waves::View<'a>,
+        view: runs::WaveView<'a>,
     },
     Measure {
         ok: bool,
         #[serde(flatten)]
-        measured: litzsim_core::waves::Measurement<'a>,
+        measured: runs::WaveMeasurement<'a>,
     },
 }
 
@@ -503,7 +499,7 @@ pub fn serve_request<'a>(runs: &'a mut Runs, line: &str) -> Reply<'a> {
     Reply::Json(response.unwrap_or_else(|error| json!({ "ok": false, "error": error })))
 }
 
-/// `waveFile` names a waveform file; otherwise `runId` names a completed run.
+/// `waveFile` names a waveform file; otherwise `runId` names a running or completed run.
 fn wave_source(runs: &Runs, request: &Request<'_>) -> Result<PathBuf, Value> {
     match (&request.wave_file, request.run_id) {
         (Some(_), Some(_)) => Err(request_error("Give either waveFile or runId")),
@@ -513,10 +509,7 @@ fn wave_source(runs: &Runs, request: &Request<'_>) -> Result<PathBuf, Value> {
     }
 }
 
-fn wave_view<'a>(
-    runs: &'a mut Runs,
-    request: Request<'_>,
-) -> Result<litzsim_core::waves::View<'a>, Value> {
+fn wave_view<'a>(runs: &'a mut Runs, request: Request<'_>) -> Result<runs::WaveView<'a>, Value> {
     let path = wave_source(runs, &request)?;
     runs.wave(
         path,
@@ -530,7 +523,7 @@ fn wave_view<'a>(
 fn measure_view<'a>(
     runs: &'a mut Runs,
     request: Request<'_>,
-) -> Result<litzsim_core::waves::Measurement<'a>, Value> {
+) -> Result<runs::WaveMeasurement<'a>, Value> {
     let path = wave_source(runs, &request)?;
     runs.measure(
         path,

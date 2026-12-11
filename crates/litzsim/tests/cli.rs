@@ -2342,7 +2342,36 @@ fn simultaneous_starts_admit_one_run_per_circuit_file() {
         .iter()
         .map(|(_, response)| {
             let path = response["runDirectory"].as_str().unwrap();
-            folder.run(&["status", path], true)["state"].clone()
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let status = loop {
+                let st = folder.run(&["status", path], true);
+                if st["writtenTime"].as_f64().is_some() {
+                    break st;
+                }
+                assert!(std::time::Instant::now() < deadline, "{st}");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            };
+            let live = folder.run(
+                &[
+                    "wave",
+                    path,
+                    "--channel",
+                    "VC_V",
+                    "--from",
+                    "0",
+                    "--to",
+                    &status["writtenTime"].to_string(),
+                    "--pixels",
+                    "20",
+                ],
+                true,
+            );
+            assert_eq!(live["complete"], false, "{live}");
+            assert!(
+                live["writtenTime"].as_f64().unwrap() >= status["writtenTime"].as_f64().unwrap(),
+                "{live} vs {status}"
+            );
+            status["state"].clone()
         })
         .collect();
 
@@ -2350,6 +2379,7 @@ fn simultaneous_starts_admit_one_run_per_circuit_file() {
         let path = response["runDirectory"].as_str().unwrap();
         folder.run(&["stop", path], true);
         terminal(&folder, path, "canceled");
+        assert!(!PathBuf::from(path).join("result.pending").exists());
     }
     let files: Vec<_> = admitted.iter().map(|(file, _)| *file).collect();
     assert_eq!(files, ["long.litzsim", "other.litzsim"], "{admitted:?}");
@@ -2456,12 +2486,15 @@ fn status_and_stop_report_failure_after_the_supervisor_is_killed() {
         let solver = loop {
             let status = folder.run(&["status", path], true);
             assert_eq!(status["state"], "running");
-            if let Some(pid) = status["solverPid"].as_u64() {
+            if let Some(pid) = status["solverPid"].as_u64()
+                && status["writtenTime"].as_f64().is_some()
+            {
                 break pid;
             }
             assert!(Instant::now() < deadline, "{status}");
             std::thread::sleep(Duration::from_millis(20));
         };
+        assert!(PathBuf::from(path).join("result.pending").is_file());
         let powershell = format!(
             r"$ErrorActionPreference='Stop'
             $worker = Get-Process -Id {solver}
@@ -2481,7 +2514,11 @@ fn status_and_stop_report_failure_after_the_supervisor_is_killed() {
             "{}",
             String::from_utf8_lossy(&result.stderr)
         );
-        recovered.push(folder.run(&[operation, path], true));
+        let settled = folder.run(&[operation, path], true);
+        assert!(!PathBuf::from(path).join("result.pending").exists());
+        assert!(!PathBuf::from(path).join("result.pending.init").exists());
+        assert!(settled.get("writtenTime").is_none(), "{settled}");
+        recovered.push(settled);
     }
     for status in recovered {
         assert_eq!(status["state"], "failed", "{status}");
@@ -2551,6 +2588,26 @@ fn long_run_snapshots_and_releases_the_directory_after_stop() {
     assert_eq!(running["state"], "running");
     assert_eq!(running["stopTime"], 100_000.0);
     assert!(running["simulatedTime"].as_f64().unwrap() > 0.0);
+    let written = running["writtenTime"].as_f64().unwrap();
+    assert!(written > 0.0 && written <= running["simulatedTime"].as_f64().unwrap());
+    let live_wave = folder.run(
+        &[
+            "wave",
+            run,
+            "--channel",
+            "VC_V",
+            "--from",
+            "0",
+            "--to",
+            &written.to_string(),
+            "--pixels",
+            "40",
+        ],
+        true,
+    );
+    assert_eq!(live_wave["complete"], false, "{live_wave}");
+    assert!(live_wave["writtenTime"].as_f64().unwrap() >= written);
+    assert!(!live_wave["channels"][0]["points"].as_array().unwrap().is_empty());
     assert_eq!(
         litzsim_core::circuit::open(&snapshot).unwrap().revision,
         old.revision
@@ -2563,6 +2620,7 @@ fn long_run_snapshots_and_releases_the_directory_after_stop() {
     assert_eq!(stopping["state"], "stopping");
     let canceled = terminal(&folder, run, "canceled");
     assert_eq!(canceled["solverPid"], running["solverPid"]);
+    assert!(canceled.get("writtenTime").is_none(), "{canceled}");
     assert!(
         canceled["simulatedTime"].as_f64().unwrap() >= running["simulatedTime"].as_f64().unwrap()
     );
@@ -2572,6 +2630,7 @@ fn long_run_snapshots_and_releases_the_directory_after_stop() {
     );
     assert!(!PathBuf::from(run).join("result.litzwave").exists());
     assert!(!PathBuf::from(run).join("result.pending").exists());
+    assert!(!PathBuf::from(run).join("result.pending.init").exists());
 
     let next = folder.run(&["start", "source.litzsim"], true);
     assert_ne!(next["runId"], started["runId"]);
@@ -2597,11 +2656,15 @@ fn managed_buck_wave_matches_the_original_rows_and_failed_runs_have_no_wave() {
     let run = started["runDirectory"].as_str().unwrap();
     let completed = terminal(&folder, run, "completed");
     assert_eq!(completed["simulatedTime"], completed["stopTime"]);
+    assert_eq!(completed["writtenTime"], completed["stopTime"]);
     let result = PathBuf::from(run).join("result.litzwave");
     // The waveform file itself gives the same view as its run folder.
+    let completed_view = wave_request(&folder, run, true, "0", "0.001", "40");
+    assert_eq!(completed_view["complete"], true);
+    assert_eq!(completed_view["writtenTime"], completed["stopTime"]);
     assert_eq!(
         wave_request(&folder, result.to_str().unwrap(), true, "0", "0.001", "40"),
-        wave_request(&folder, run, true, "0", "0.001", "40")
+        completed_view
     );
     let wave = litzsim_core::waves::read(&result).unwrap();
     let rows: Vec<_> = wave.rows().collect();
@@ -2803,6 +2866,341 @@ fn managed_buck_wave_matches_the_original_rows_and_failed_runs_have_no_wave() {
     assert!(files.map(|entry| entry.unwrap().file_name()).all(|name| {
         name == "status.json" || name == "status.lock" || name == "circuit.litzsim"
     }));
+}
+
+#[test]
+fn live_wave_and_measure_match_final_result_and_ignore_partial_trailing_rows() {
+    use std::time::{Duration, Instant};
+
+    let folder = TestDirectory::new("live-wave");
+    let mut buck: Value =
+        serde_json::from_str(include_str!("../../../examples/buck.litzsim")).unwrap();
+    buck["parts"]["L1"]["record"] = json!({"current": true});
+    // Long enough to flush several times in both debug and release builds, while staying ~1s.
+    let stop_time = if cfg!(debug_assertions) { 0.005 } else { 0.12 };
+    buck["simulation"]["stopTime_s"] = json!(stop_time);
+    std::fs::write(folder.0.join("buck.litzsim"), buck.to_string()).unwrap();
+
+    let mut serve = folder
+        .command()
+        .arg("serve")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = serve.stdin.take().unwrap();
+    let mut output = BufReader::new(serve.stdout.take().unwrap());
+    let mut serve_call = |json: Value| -> Value {
+        writeln!(input, "{json}").unwrap();
+        let mut response = String::new();
+        output.read_line(&mut response).unwrap();
+        serde_json::from_str(&response).unwrap()
+    };
+
+    let started = folder.run(&["start", "buck.litzsim"], true);
+    let run_id = started["runId"].as_str().unwrap().to_owned();
+    let run = started["runDirectory"].as_str().unwrap().to_owned();
+
+    let mut cli_snapshots = Vec::new();
+    let mut cli_inner_views = Vec::new();
+    let mut cli_measures = Vec::new();
+    let mut serve_written_times = Vec::new();
+    let mut saw_running_channels = false;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let status = folder.run(&["status", &run], true);
+        if status["state"] == "completed" {
+            break;
+        }
+        assert_eq!(status["state"], "running", "{status}");
+        if let Some(status_written) = status["writtenTime"].as_f64() {
+            let listed = folder.run(&["runs", "buck.litzsim"], true);
+            let entry = &listed["runs"][0];
+            if entry["state"] == "running" && entry.get("channels").is_some() {
+                saw_running_channels = true;
+                assert!(entry["rows"].as_u64().unwrap() > 0);
+                assert!(entry["timeRange"][1].as_f64().unwrap() >= status_written);
+            }
+            let view = wave_request(&folder, &run, true, "0", &stop_time.to_string(), "80");
+            if view["complete"] == false {
+                let written = view["writtenTime"].as_f64().unwrap();
+                assert!(written >= status_written && written <= stop_time, "{view}");
+                if let Some((prev, _)) = cli_snapshots.last() {
+                    assert!(written >= *prev, "writtenTime decreased: {written} < {prev}");
+                }
+                cli_snapshots.push((written, view));
+
+                let safe_to = written * 0.9;
+                if safe_to > 0.0 {
+                    let inner = wave_request(&folder, &run, true, "0", &safe_to.to_string(), "40");
+                    if inner["complete"] == false {
+                        cli_inner_views.push((safe_to, inner));
+                    }
+                }
+
+                let measured = folder.run(
+                    &[
+                        "measure",
+                        &run,
+                        "--channel",
+                        "L1_A",
+                        "--channel",
+                        "VC_V",
+                        "--from",
+                        "0",
+                        "--to",
+                        &written.to_string(),
+                    ],
+                    true,
+                );
+                if measured["complete"] == false {
+                    cli_measures.push((written, measured));
+                }
+
+                let served = serve_call(json!({
+                    "op": "wave",
+                    "runId": run_id,
+                    "directory": folder.0,
+                    "channels": ["L1_A", "VC_V"],
+                    "from_s": 0.0,
+                    "to_s": stop_time,
+                    "pixels": 80,
+                }));
+                assert_eq!(served["ok"], true, "{served}");
+                if served["complete"] == false {
+                    let sw = served["writtenTime"].as_f64().unwrap();
+                    if let Some(&prev) = serve_written_times.last() {
+                        assert!(sw >= prev, "serve writtenTime decreased: {sw} < {prev}");
+                    }
+                    serve_written_times.push(sw);
+                }
+            }
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for live run");
+        std::thread::sleep(Duration::from_millis(40));
+    }
+
+    assert!(
+        cli_snapshots.len() >= 2,
+        "expected multiple live wave snapshots, got {}",
+        cli_snapshots.len()
+    );
+    assert!(
+        cli_snapshots.last().unwrap().0 > cli_snapshots[0].0,
+        "expected strictly increasing writtenTime across live snapshots: {:?}",
+        cli_snapshots.iter().map(|(t, _)| *t).collect::<Vec<_>>()
+    );
+    assert!(!cli_inner_views.is_empty());
+    assert!(!cli_measures.is_empty());
+    assert!(saw_running_channels, "expected runs listing to expose live channels");
+    assert!(!serve_written_times.is_empty());
+
+    // After completion, serve transitions seamlessly from live cache to final result.litzwave.
+    let final_served = serve_call(json!({
+        "op": "wave",
+        "runId": run_id,
+        "directory": folder.0,
+        "channels": ["L1_A", "VC_V"],
+        "from_s": 0.0,
+        "to_s": stop_time,
+        "pixels": 80,
+    }));
+    assert_eq!(final_served["complete"], true, "{final_served}");
+    assert_eq!(final_served["writtenTime"], stop_time);
+    drop(input);
+    assert!(serve.wait().unwrap().success());
+
+    // Compare every point, decimated view and measurement captured live against result.litzwave.
+    let result_path = PathBuf::from(&run).join("result.litzwave");
+    let final_wave = litzsim_core::waves::read(&result_path).unwrap();
+    let final_rows: Vec<_> = final_wave.rows().collect();
+    for (written, view) in &cli_snapshots {
+        for (channel, column) in [(0, 1), (1, 2)] {
+            let points = view["channels"][channel]["points"].as_array().unwrap();
+            assert!(!points.is_empty());
+            for point in points {
+                let row = point["row"].as_u64().unwrap() as usize;
+                assert_eq!(point["t_s"], final_rows[row][0]);
+                assert_eq!(point["value"], final_rows[row][column]);
+                assert!(final_rows[row][0] <= *written);
+            }
+        }
+    }
+    for (safe_to, live_inner) in &cli_inner_views {
+        let final_inner = wave_request(
+            &folder,
+            result_path.to_str().unwrap(),
+            true,
+            "0",
+            &safe_to.to_string(),
+            "40",
+        );
+        assert_eq!(live_inner["channels"], final_inner["channels"]);
+    }
+    for (written, live_measured) in &cli_measures {
+        let final_measured = folder.run(
+            &[
+                "measure",
+                result_path.to_str().unwrap(),
+                "--channel",
+                "L1_A",
+                "--channel",
+                "VC_V",
+                "--from",
+                "0",
+                "--to",
+                &written.to_string(),
+            ],
+            true,
+        );
+        assert_eq!(live_measured["channels"], final_measured["channels"]);
+    }
+
+    // Verify CLI wave, measure and runs skip both a split discontinuity pair past
+    // status.writtenTime and a partial trailing row in an active run's result.pending.
+    let edge_left = (1..final_rows.len() - 1)
+        .find(|&row| final_rows[row][0] == final_rows[row + 1][0])
+        .expect("buck waveform has a switching discontinuity pair");
+    let edge_right = edge_left + 1;
+    let edge_time = final_rows[edge_left][0];
+    let flushed_time = final_rows[edge_left - 1][0];
+    assert!(flushed_time < edge_time);
+
+    let partial_run = folder.0.join("runs").join("20261211-000001");
+    std::fs::create_dir_all(&partial_run).unwrap();
+    let active_lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(folder.0.join("runs").join("partial.litzsim.active.lock"))
+        .unwrap();
+    active_lock.lock().unwrap();
+    std::fs::File::create_new(partial_run.join("status.lock")).unwrap();
+    let write_partial_status = |written: f64| {
+        std::fs::write(
+            partial_run.join("status.json"),
+            json!({
+                "runId": "20261211-000001",
+                "circuit": "partial.litzsim",
+                "revision": "fixture",
+                "state": "running",
+                "simulatedTime": stop_time,
+                "writtenTime": written,
+                "stopTime": stop_time,
+                "solverPid": null,
+            })
+            .to_string(),
+        )
+        .unwrap();
+    };
+    write_partial_status(flushed_time);
+
+    let full_bytes = std::fs::read(&result_path).unwrap();
+    let header_len = 20 + u32::from_le_bytes(full_bytes[16..20].try_into().unwrap()) as usize;
+    let row_bytes = final_wave.channels().len() * 8;
+    // File ends right after `edge_left` (missing `edge_right`) plus 7 partial bytes.
+    let mut split_bytes = full_bytes[..header_len + (edge_left + 1) * row_bytes + 7].to_vec();
+    split_bytes[8..16].copy_from_slice(&0u64.to_le_bytes());
+    std::fs::write(partial_run.join("result.pending"), &split_bytes).unwrap();
+
+    let partial_dir = partial_run.to_str().unwrap();
+    let partial_view = wave_request(&folder, partial_dir, true, "0", &stop_time.to_string(), "40");
+    assert_eq!(partial_view["complete"], false, "{partial_view}");
+    assert_eq!(partial_view["writtenTime"], flushed_time);
+    for (channel, column) in [(0, 1), (1, 2)] {
+        for point in partial_view["channels"][channel]["points"].as_array().unwrap() {
+            let row = point["row"].as_u64().unwrap() as usize;
+            assert!(row < edge_left, "exposed split discontinuity row: {row}");
+            assert_eq!(point["t_s"], final_rows[row][0]);
+            assert_eq!(point["value"], final_rows[row][column]);
+        }
+    }
+    let at_split_edge = wave_request(
+        &folder,
+        partial_dir,
+        true,
+        &edge_time.to_string(),
+        &edge_time.to_string(),
+        "10",
+    );
+    assert_eq!(at_split_edge["complete"], false);
+    assert_eq!(at_split_edge["writtenTime"], flushed_time);
+    assert!(
+        at_split_edge["channels"][0]["points"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "split discontinuity pair must not appear before flush finishes: {at_split_edge}"
+    );
+    let listed_partial = folder.run(&["runs", "."], true);
+    let listed_entry = listed_partial["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["runId"] == "20261211-000001")
+        .unwrap();
+    assert_eq!(listed_entry["rows"], edge_left);
+    assert_eq!(listed_entry["timeRange"][1], flushed_time);
+
+    let partial_measured = folder.run(
+        &[
+            "measure",
+            partial_dir,
+            "--channel",
+            "L1_A",
+            "--channel",
+            "VC_V",
+            "--from",
+            "0",
+            "--to",
+            &flushed_time.to_string(),
+        ],
+        true,
+    );
+    assert_eq!(partial_measured["complete"], false, "{partial_measured}");
+    assert_eq!(partial_measured["writtenTime"], flushed_time);
+    let exact_measured = folder.run(
+        &[
+            "measure",
+            result_path.to_str().unwrap(),
+            "--channel",
+            "L1_A",
+            "--channel",
+            "VC_V",
+            "--from",
+            "0",
+            "--to",
+            &flushed_time.to_string(),
+        ],
+        true,
+    );
+    assert_eq!(partial_measured["channels"], exact_measured["channels"]);
+
+    // Once `edge_right` is written and `status.writtenTime` advances to `edge_time`, both rows appear.
+    let mut pair_bytes = full_bytes[..header_len + (edge_right + 1) * row_bytes + 5].to_vec();
+    pair_bytes[8..16].copy_from_slice(&0u64.to_le_bytes());
+    std::fs::write(partial_run.join("result.pending"), &pair_bytes).unwrap();
+    write_partial_status(edge_time);
+    let at_complete_edge = wave_request(
+        &folder,
+        partial_dir,
+        true,
+        &edge_time.to_string(),
+        &edge_time.to_string(),
+        "10",
+    );
+    let final_edge = wave_request(
+        &folder,
+        result_path.to_str().unwrap(),
+        true,
+        &edge_time.to_string(),
+        &edge_time.to_string(),
+        "10",
+    );
+    assert_eq!(at_complete_edge["writtenTime"], edge_time);
+    assert_eq!(at_complete_edge["channels"], final_edge["channels"]);
+    drop(active_lock);
 }
 
 #[test]

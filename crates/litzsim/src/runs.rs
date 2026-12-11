@@ -22,6 +22,7 @@ type Response = Result<Value, Value>;
 const SNAPSHOT: &str = "circuit.litzsim";
 const RESULT: &str = "result.litzwave";
 const STAGED: &str = "result.pending";
+const STAGED_INIT: &str = "result.pending.init";
 const STAGED_METRICS: &str = "metrics.pending";
 const STATUS: &str = "status.json";
 const WORKER_ERROR: &str = "solver-error.json";
@@ -36,6 +37,9 @@ const DELETING: &str = ".deleting";
 /// Unpinned runs of one circuit file kept when a new run is admitted.
 const KEEP: usize = 10;
 const POLL: Duration = Duration::from_millis(10);
+const PROGRESS: Duration = Duration::from_millis(100);
+const FIRST_FLUSH: Duration = Duration::from_millis(80);
+const FLUSH: Duration = Duration::from_millis(150);
 const GRACE: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
@@ -62,6 +66,8 @@ struct Status {
     revision: String,
     state: State,
     simulated_time: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    written_time: Option<f64>,
     stop_time: f64,
     solver_pid: Option<u32>,
     #[serde(default)]
@@ -91,7 +97,45 @@ struct Reservation {
 pub struct Runs {
     directories: HashMap<String, PathBuf>,
     supervisors: Vec<Child>,
-    wave: Option<(PathBuf, Stamp, waves::Waveform)>,
+    wave: Option<CachedWave>,
+}
+
+enum CachedWave {
+    Complete {
+        path: PathBuf,
+        stamp: Stamp,
+        wave: waves::Waveform,
+    },
+    Live {
+        path: PathBuf,
+        wave: waves::Waveform,
+    },
+}
+
+impl CachedWave {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Complete { path, .. } | Self::Live { path, .. } => path,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaveView<'a> {
+    pub written_time: f64,
+    pub complete: bool,
+    #[serde(flatten)]
+    pub view: waves::View<'a>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaveMeasurement<'a> {
+    pub written_time: f64,
+    pub complete: bool,
+    #[serde(flatten)]
+    pub measurement: waves::Measurement<'a>,
 }
 
 /// Tells the result file a waveform was read from apart from one written to the same
@@ -157,7 +201,11 @@ impl Runs {
     /// Deletes a run folder. The cached waveform is held in memory, not as an open
     /// file, so a run shown in this session can be deleted.
     pub fn delete(&mut self, path: PathBuf) -> Response {
-        if self.wave.as_ref().is_some_and(|cached| cached.0 == path) {
+        if self
+            .wave
+            .as_ref()
+            .is_some_and(|cached| cached.path() == path)
+        {
             self.wave = None;
         }
         let response = delete(&path)?;
@@ -172,10 +220,17 @@ impl Runs {
         from: f64,
         to: f64,
         pixels: u32,
-    ) -> Result<waves::View<'_>, Value> {
-        let wave = self.waveform(path)?;
-        wave.view(channels, from, to, pixels)
-            .map_err(|err| wave_request_error(wave, err))
+    ) -> Result<WaveView<'_>, Value> {
+        let (wave, complete) = self.waveform(path)?;
+        let written_time = wave.last_time().expect("non-empty waveform");
+        let view = wave
+            .view(channels, from, to, pixels)
+            .map_err(|err| wave_request_error(wave, err))?;
+        Ok(WaveView {
+            written_time,
+            complete,
+            view,
+        })
     }
 
     pub fn measure(
@@ -184,38 +239,140 @@ impl Runs {
         channels: &[String],
         from: f64,
         to: f64,
-    ) -> Result<waves::Measurement<'_>, Value> {
-        measure_waveform(self.waveform(path)?, channels, from, to)
+    ) -> Result<WaveMeasurement<'_>, Value> {
+        let (wave, complete) = self.waveform(path)?;
+        let written_time = wave.last_time().expect("non-empty waveform");
+        let measurement = measure_waveform(wave, channels, from, to)?;
+        Ok(WaveMeasurement {
+            written_time,
+            complete,
+            measurement,
+        })
     }
 
-    /// The waveform of a completed run folder, or of a waveform file given directly.
-    /// The rows stay in memory while the file they were read from is still the one at
-    /// that path; a file replaced since is read again.
-    fn waveform(&mut self, path: PathBuf) -> Result<&waves::Waveform, Value> {
-        let file = path.is_file();
-        if !file && read_status(&path)?.state != State::Completed {
-            return Err(error(
-                "runNotCompleted",
-                "Waveforms are available only for completed runs",
-            ));
+    /// The waveform of a completed or running run folder, or of a waveform file
+    /// given directly, along with whether the data is complete. Completed rows
+    /// stay in memory while the file stamp matches; in-progress runs append
+    /// newly flushed rows incrementally.
+    fn waveform(&mut self, path: PathBuf) -> Result<(&waves::Waveform, bool), Value> {
+        if path.is_file() {
+            return self.complete_waveform(path.clone(), &path);
         }
-        let result = if file {
-            path.clone()
-        } else {
-            path.join(RESULT)
-        };
-        let stamp = Stamp::of(&result).map_err(io_error)?;
-        if self
-            .wave
-            .as_ref()
-            .is_none_or(|cached| cached.0 != path || cached.1 != stamp)
-        {
+        let status = recover_run(&path)?;
+        match status.state {
+            State::Completed => {
+                let result = path.join(RESULT);
+                self.complete_waveform(path, &result)
+            }
+            State::Running | State::Stopping => {
+                let Some(written_time) = status.written_time else {
+                    if self
+                        .wave
+                        .as_ref()
+                        .is_some_and(|cached| cached.path() == path)
+                    {
+                        self.wave = None;
+                    }
+                    return Err(error(
+                        "waveformNotReady",
+                        "Waveform data has not been written yet",
+                    ));
+                };
+                let staged = path.join(STAGED);
+                let live_result = match &mut self.wave {
+                    Some(CachedWave::Live {
+                        path: cached_path,
+                        wave,
+                    }) if *cached_path == path => {
+                        waves::extend_partial_until(wave, &staged, written_time)
+                    }
+                    _ => {
+                        self.wave = None;
+                        waves::read_partial_until(&staged, written_time).map(|wave| {
+                            self.wave = Some(CachedWave::Live {
+                                path: path.clone(),
+                                wave,
+                            });
+                        })
+                    }
+                };
+                match live_result {
+                    Ok(()) => {
+                        let Some(CachedWave::Live { wave, .. }) = self.wave.as_ref() else {
+                            unreachable!("live waveform loaded");
+                        };
+                        Ok((wave, false))
+                    }
+                    Err(err) => {
+                        self.wave = None;
+                        if matches!(
+                            err.kind(),
+                            io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+                        ) {
+                            // The run may have completed, canceled or failed while opening
+                            // `result.pending`, or not flushed its first batch yet.
+                            let status = recover_run(&path)?;
+                            match status.state {
+                                State::Completed => {
+                                    let result = path.join(RESULT);
+                                    return self.complete_waveform(path, &result);
+                                }
+                                State::Canceled | State::Failed => {
+                                    return Err(run_not_completed());
+                                }
+                                State::Running | State::Stopping
+                                    if err.kind() == io::ErrorKind::NotFound =>
+                                {
+                                    return Err(error(
+                                        "waveformNotReady",
+                                        "Waveform data has not been written yet",
+                                    ));
+                                }
+                                State::Running | State::Stopping => {}
+                            }
+                        }
+                        Err(io_error(err))
+                    }
+                }
+            }
+            State::Canceled | State::Failed => {
+                if self
+                    .wave
+                    .as_ref()
+                    .is_some_and(|cached| cached.path() == path)
+                {
+                    self.wave = None;
+                }
+                Err(run_not_completed())
+            }
+        }
+    }
+
+    fn complete_waveform(
+        &mut self,
+        key: PathBuf,
+        result: &Path,
+    ) -> Result<(&waves::Waveform, bool), Value> {
+        let stamp = Stamp::of(result).map_err(io_error)?;
+        let reuse = matches!(
+            self.wave.as_ref(),
+            Some(CachedWave::Complete { path, stamp: cached_stamp, .. })
+                if *path == key && *cached_stamp == stamp
+        );
+        if !reuse {
             // A file that cannot be read leaves nothing to answer from.
             self.wave = None;
-            let waveform = waves::read(&result).map_err(io_error)?;
-            self.wave = Some((path, stamp, waveform));
+            let waveform = waves::read(result).map_err(io_error)?;
+            self.wave = Some(CachedWave::Complete {
+                path: key,
+                stamp,
+                wave: waveform,
+            });
         }
-        Ok(&self.wave.as_ref().expect("waveform loaded").2)
+        let Some(CachedWave::Complete { wave, .. }) = self.wave.as_ref() else {
+            unreachable!("completed waveform loaded");
+        };
+        Ok((wave, true))
     }
 }
 
@@ -229,7 +386,7 @@ pub fn wave_info(file: &Path) -> Response {
     })))
 }
 
-pub fn measure_waveform<'a>(
+fn measure_waveform<'a>(
     wave: &'a waves::Waveform,
     channels: &[String],
     from: f64,
@@ -365,6 +522,7 @@ fn admit(
         revision,
         state: State::Running,
         simulated_time: 0.0,
+        written_time: None,
         stop_time: document.stop_time_s(),
         solver_pid: None,
         warnings: solver::warnings(numeric),
@@ -560,11 +718,13 @@ fn clear_dead_reservation(
     let _control = control(&path)?;
     let mut status: Status = read_json(&path.join(STATUS)).map_err(io_error)?;
     status.state = State::Failed;
+    status.written_time = None;
     status.error = Some(error(
         "supervisorExited",
         "Run supervisor exited during startup",
     ));
     write_status(&path, &status).map_err(io_error)?;
+    cleanup_staged(&path);
     fs::remove_file(root.join(starting(circuit))).map_err(io_error)?;
     Ok(true)
 }
@@ -909,17 +1069,19 @@ fn finish(path: &Path, status: &mut Status, exit: Result<Option<ExitStatus>, Val
     let result = match exit {
         Ok(_) if status.state == State::Stopping => {
             status.state = State::Canceled;
+            status.written_time = None;
             Ok(())
         }
         Ok(Some(exit)) if exit.success() => (|| {
             let metrics: StagedMetrics = read_json(&path.join(STAGED_METRICS)).map_err(io_error)?;
-            fs::rename(path.join(STAGED), path.join(RESULT)).map_err(io_error)?;
+            rename_staged(&path.join(STAGED), &path.join(RESULT)).map_err(io_error)?;
             // The solver already includes the warnings computed at admission.
             status.warnings = metrics.warnings;
             status.integration_step = Some(metrics.integration_step);
             status.solver_thread_cycles = metrics.thread_cycles;
             status.state = State::Completed;
             status.simulated_time = status.stop_time;
+            status.written_time = Some(status.stop_time);
             Ok(())
         })(),
         Ok(Some(exit)) => Err(read_json(&path.join(WORKER_ERROR))
@@ -929,10 +1091,49 @@ fn finish(path: &Path, status: &mut Status, exit: Result<Option<ExitStatus>, Val
     };
     if let Err(error) = result {
         status.state = State::Failed;
+        status.written_time = None;
         status.error = Some(error);
     }
-    for name in [STAGED, STAGED_METRICS, "status.json.tmp", WORKER_ERROR] {
+    cleanup_staged(path);
+}
+
+fn cleanup_staged(path: &Path) {
+    for name in [
+        STAGED,
+        STAGED_INIT,
+        STAGED_METRICS,
+        "status.json.tmp",
+        WORKER_ERROR,
+    ] {
         let _ = fs::remove_file(path.join(name));
+    }
+}
+
+fn rename_staged(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    const RETRY_DELAYS: [Duration; 4] = [
+        Duration::from_millis(10),
+        Duration::from_millis(25),
+        Duration::from_millis(50),
+        Duration::from_millis(100),
+    ];
+    #[cfg(not(windows))]
+    const RETRY_DELAYS: [Duration; 0] = [];
+
+    let mut attempt = 0;
+    loop {
+        match fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(err)
+                if attempt < RETRY_DELAYS.len()
+                    && (err.kind() == io::ErrorKind::PermissionDenied
+                        || matches!(err.raw_os_error(), Some(5 | 32))) =>
+            {
+                thread::sleep(RETRY_DELAYS[attempt]);
+                attempt += 1;
+            }
+            Err(err) => return Err(err),
+        }
     }
 }
 
@@ -949,45 +1150,66 @@ fn solve_staged(path: &Path) -> Result<(), Value> {
     let owner_closed = watch_eof(io::stdin());
     let opened = circuit::open(&path.join(SNAPSHOT)).map_err(|err| json!(err))?;
     let flat = opened.document.flatten().map_err(|err| json!(err))?;
-    let mut next_poll = Instant::now();
-    let mut next_progress = next_poll + Duration::from_millis(100);
+    let started = Instant::now();
+    let mut next_poll = started;
+    let mut next_flush = started + FIRST_FLUSH;
+    let mut next_progress = started + PROGRESS;
     let mut progress_error = None;
+    let staged = path.join(STAGED);
     let start_cycles = solver::thread_cycles();
-    let result = solver::simulate_with_details(&flat, |time| {
-        if owner_closed.load(Ordering::Acquire) {
-            return true;
-        }
-        let now = Instant::now();
-        if now < next_poll {
-            return false;
-        }
-        next_poll = now + POLL;
-        let mut observe = || -> Result<bool, Value> {
-            let _control = control(path)?;
-            let mut status: Status = read_json(&path.join(STATUS)).map_err(io_error)?;
-            if status.state == State::Stopping {
-                return Ok(true);
+    let ((result, write_cycles), stream_error) = waves::stream_staged(&staged, |stream| {
+        let result = solver::simulate_with_details(&flat, |time| {
+            if owner_closed.load(Ordering::Acquire) {
+                return true;
             }
-            if now >= next_progress {
-                status.simulated_time = time;
-                write_status(path, &status).map_err(io_error)?;
-                next_progress = now + Duration::from_millis(100);
+            let now = Instant::now();
+            if now < next_poll {
+                return false;
             }
-            Ok(false)
-        };
-        match observe() {
-            Ok(stop) => stop,
-            Err(err) => {
-                progress_error = Some(err);
-                true
+            next_poll = now + POLL;
+            if stream.has_error() {
+                return true;
             }
-        }
+            if now >= next_flush {
+                stream.request_flush();
+                next_flush = now + FLUSH;
+            }
+            let mut observe = || -> Result<bool, Value> {
+                let _control = control(path)?;
+                let mut status: Status = read_json(&path.join(STATUS)).map_err(io_error)?;
+                if status.state == State::Stopping {
+                    return Ok(true);
+                }
+                if now >= next_progress {
+                    status.simulated_time = time;
+                    if let Some(written) = stream.written_time() {
+                        status.written_time = Some(written);
+                    }
+                    write_status(path, &status).map_err(io_error)?;
+                    next_progress = now + PROGRESS;
+                }
+                Ok(false)
+            };
+            match observe() {
+                Ok(stop) => stop,
+                Err(err) => {
+                    progress_error = Some(err);
+                    true
+                }
+            }
+        });
+        (result, stream.write_cycles())
     });
-    let thread_cycles = start_cycles.and_then(|start| solver::thread_cycles()?.checked_sub(start));
+    let thread_cycles = start_cycles
+        .and_then(|start| solver::thread_cycles()?.checked_sub(start))
+        .map(|cycles| cycles.saturating_sub(write_cycles));
+    if let Some(error) = stream_error {
+        return Err(io_error(error));
+    }
     if let Some(error) = progress_error {
         return Err(error);
     }
-    let (wave, warnings, integration_step) = result.map_err(|err| json!(err))?;
+    let (mut wave, warnings, integration_step) = result.map_err(|err| json!(err))?;
     let bytes = serde_json::to_vec(&StagedMetrics {
         warnings,
         integration_step,
@@ -995,7 +1217,7 @@ fn solve_staged(path: &Path) -> Result<(), Value> {
     })
     .map_err(io_error)?;
     fs::write(path.join(STAGED_METRICS), bytes).map_err(io_error)?;
-    waves::stage(&path.join(STAGED), &wave).map_err(io_error)
+    waves::finish_staged(&staged, &mut wave).map_err(io_error)
 }
 
 fn watch_eof(mut input: impl Read + Send + 'static) -> Arc<AtomicBool> {
@@ -1090,6 +1312,14 @@ fn read_listed_run(
         run["rows"] = summary.rows.into();
         run["timeRange"] = json!(summary.time_range);
         run["channels"] = json!(summary.channels);
+    } else if matches!(status.state, State::Running | State::Stopping)
+        && let Some(written_time) = status.written_time
+        && let Ok(summary) = waves::summary_partial_until(&path.join(STAGED), written_time)
+    {
+        run["rows"] = summary.rows.into();
+        run["timeRange"] = json!(summary.time_range);
+        run["channels"] = json!(summary.channels);
+        run["writtenTime"] = json!(summary.time_range[1]);
     }
     Ok(Some((started, id, run)))
 }
@@ -1143,11 +1373,13 @@ fn recover_run(path: &Path) -> Result<Status, Value> {
     let mut status: Status = read_json(&path.join(STATUS)).map_err(io_error)?;
     if matches!(status.state, State::Running | State::Stopping) {
         status.state = State::Failed;
+        status.written_time = None;
         status.error = Some(error(
             "supervisorExited",
             "Run supervisor exited before completing the run",
         ));
         write_status(path, &status).map_err(io_error)?;
+        cleanup_staged(path);
     }
     Ok(status)
 }
@@ -1193,6 +1425,13 @@ fn replace_json(path: &Path, name: &str, value: &impl Serialize) -> io::Result<(
         let _ = fs::remove_file(staged);
     }
     result
+}
+
+fn run_not_completed() -> Value {
+    error(
+        "runNotCompleted",
+        "Waveforms are available only for running or completed runs",
+    )
 }
 
 fn ok(mut result: Value) -> Value {
