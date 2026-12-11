@@ -18,7 +18,7 @@ fn block(count: usize, expression: &str) -> Value {
 
 fn fixture() -> Value {
     json!({
-        "version":18, "simulation":{"timeStep_s":0.001,"stopTime_s":0.010},
+        "version":19, "simulation":{"timeStep_s":0.001,"stopTime_s":0.010},
         "parts":{
             "One":{"type":"constant","parameters":{"value":1}},
             "MATH1":block(1, "x1")

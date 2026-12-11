@@ -42,7 +42,7 @@ fn sin_and_cos_match_quadrants_and_axis_values() {
         (TAU, 0.0, 1.0),
     ] {
         let wave = run(json!({
-            "version": 18, "layout": {},
+            "version": 19, "layout": {},
             "simulation": {"timeStep_s": 1, "stopTime_s": 1},
             "parts": {"IN": constant(angle), "SIN": block("sin"), "COS": block("cos")},
             "nets": {"angle": ["IN.out", "SIN.in", "COS.in"]}
@@ -80,7 +80,7 @@ fn atan2_matches_quadrants_axes_and_signed_zero() {
         (-0.0, -0.0, -PI),
     ] {
         let wave = run(json!({
-            "version": 18, "layout": {},
+            "version": 19, "layout": {},
             "simulation": {"timeStep_s": 1, "stopTime_s": 1},
             "parts": {"Y": constant(y), "X": constant(x), "ANGLE": block("atan2")},
             "nets": {"y": ["Y.out", "ANGLE.y"], "x": ["X.out", "ANGLE.x"]}
@@ -110,7 +110,7 @@ fn comparator_finds_two_crossings_within_one_step() {
         ("atan2", 2.0, "y", [0.25, 0.75], [1.0, 0.0]),
     ] {
         let mut case = json!({
-            "version": 18, "layout": {},
+            "version": 19, "layout": {},
             "simulation": {"timeStep_s": 1, "stopTime_s": 1},
             "parts": {
                 "RAMP": {"type": "ramp", "parameters": {"startTime_s": 0, "slope_per_s": slope, "finalValue": 10}},

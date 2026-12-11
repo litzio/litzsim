@@ -281,7 +281,7 @@ fn parts_catalog_authors_a_sine_transformer_circuit() {
     ratio["parameters"]["turnsRatio"] = json!(0.9);
     let find = |kind: &str| parts.iter().find(|part| part["type"] == kind).unwrap();
     let circuit = json!({
-        "version": 18,
+        "version": 19,
         "parts": {
             "V1": source,
             "T1": ratio,
@@ -399,7 +399,7 @@ fn selecting_fields_preserves_edit_revisions_and_rejects_typos_before_writing() 
     let file = "partial.litzsim";
     let path = folder.0.join(file);
     let partial = json!({
-        "version": 18,
+        "version": 19,
         "parts": {
             "REF": {"type":"constant","parameters":{"value":1}},
             "A": {"type":"gain","parameters":{"gain":1}},
@@ -542,7 +542,7 @@ fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
         (
             &["apply", "--help"],
             "Usage: litzsim apply ",
-            "Circuit files are saved as version 18",
+            "Circuit files are saved as version 19",
         ),
         (
             &["apply", "--help"],
@@ -744,7 +744,7 @@ fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
     );
     let reopened = folder.run(&["inspect", file, "--json"], true);
     assert_eq!(reopened["revision"], applied["receipt"]["afterRevision"]);
-    assert_eq!(reopened["document"]["version"], 18);
+    assert_eq!(reopened["document"]["version"], 19);
     for (id, kind) in [("SIN1", "sin"), ("COS1", "cos"), ("ATAN21", "atan2")] {
         assert_eq!(reopened["document"]["parts"][id]["type"], kind);
         assert_eq!(reopened["document"]["parts"][id]["parameters"], json!({}));
@@ -796,7 +796,7 @@ fn clarke_park_applies_saves_and_reopens_with_dynamic_zero_pins() {
     );
     let reopened = folder.run(&["inspect", file, "--json"], true);
     assert_eq!(reopened["revision"], first["receipt"]["afterRevision"]);
-    assert_eq!(reopened["document"]["version"], 18);
+    assert_eq!(reopened["document"]["version"], 19);
     assert_eq!(
         reopened["document"]["parts"]["AB2DQ1"]["parameters"]["alignment"],
         "sin"
@@ -885,7 +885,7 @@ fn probe_requires_ground_before_run_admission_and_reports_an_unconnected_pin() {
         json!({"quantity":"voltage","channel":"<ID>_V","unit":"V"})
     );
     let mut circuit = json!({
-        "version": 18,
+        "version": 19,
         "parts": {
             "K": {"type":"constant","parameters":{"value":3}},
             "L1": {"type":"label","parameters":{"text":"signal"}},
@@ -1124,7 +1124,7 @@ fn completed_run_reports_solver_warning_and_step() {
     let folder = TestDirectory::new("solver-warning");
     let file = "current-source.litzsim";
     let circuit = json!({
-        "version": 18,
+        "version": 19,
         "simulation": {"timeStep_s": 0.0001, "stopTime_s": 0.001},
         "parts": {
             "PWM1": {"type": "pwm", "parameters": {"frequency_Hz": 2000, "duty": 0.7}},
@@ -1195,7 +1195,7 @@ fn folding_a_signal_driver_saves_and_reports_inherited_clocks() {
     };
 
     let minimal = json!({
-        "version":18,
+        "version":19,
         "parts":{
             "Ref":{"type":"constant","parameters":{"value":2}},
             "PI":{"type":"pi","parameters":{"kp":1,"ki":1,"min":-10,"max":10,"initialIntegral":0}}
@@ -1458,7 +1458,7 @@ fn ground_referenced_probe_requires_the_islands_reference() {
     let folder = TestDirectory::new("floating-probe");
     let file = "island.litzsim";
     let mut circuit = json!({
-        "version":18,
+        "version":19,
         "simulation":{"timeStep_s":1e-5,"stopTime_s":1e-4},
         "parts":{
             "V":{"type":"dc","parameters":{"voltage_V":5}},
@@ -1551,14 +1551,21 @@ fn ground_referenced_probe_requires_the_islands_reference() {
 #[test]
 fn legacy_examples_keep_their_waveforms_and_save_as_the_latest_version() {
     let folder = TestDirectory::new("migration");
-    for (old, current) in [
+    for (version, old, current) in [
         (
+            17,
             include_bytes!("../../../tests/fixtures/v17/rc.litzsim").as_slice(),
             include_bytes!("../../../examples/rc.litzsim").as_slice(),
         ),
         (
+            17,
             include_bytes!("../../../tests/fixtures/v17/cllc-stage.litzsim").as_slice(),
             include_bytes!("../../../examples/cllc-stage.litzsim").as_slice(),
+        ),
+        (
+            18,
+            include_bytes!("../../../tests/fixtures/v18/rc.litzsim").as_slice(),
+            include_bytes!("../../../examples/rc.litzsim").as_slice(),
         ),
     ] {
         let original = folder.0.join("old.litzsim");
@@ -1567,8 +1574,8 @@ fn legacy_examples_keep_their_waveforms_and_save_as_the_latest_version() {
         std::fs::write(&current_file, current).unwrap();
         let opened = folder.run(&["inspect", "old.litzsim", "--json"], true);
         let expected = folder.run(&["inspect", "current.litzsim", "--json"], true);
-        assert_eq!(opened["upgradedFromVersion"], 17);
-        assert_eq!(opened["document"]["version"], 18);
+        assert_eq!(opened["upgradedFromVersion"], version);
+        assert_eq!(opened["document"]["version"], 19);
         assert_eq!(opened["revision"], expected["revision"]);
         folder.run(&["run", "old.litzsim", "old.litzwave"], true);
         folder.run(&["run", "current.litzsim", "current.litzwave"], true);
@@ -1595,7 +1602,7 @@ fn legacy_examples_keep_their_waveforms_and_save_as_the_latest_version() {
             true,
         );
         let saved = folder.run(&["inspect", "old.litzsim", "--json"], true);
-        assert_eq!(saved["document"]["version"], 18);
+        assert_eq!(saved["document"]["version"], 19);
         assert!(saved.get("upgradedFromVersion").is_none());
         assert_eq!(saved["revision"], expected["revision"]);
         assert_ne!(saved["diskRevision"], opened["diskRevision"]);
@@ -2314,7 +2321,7 @@ fn file_commands_round_trip_and_reject_failed_batches() {
     assert_eq!(stored["revision"], after);
     assert_eq!(stored["diskRevision"], edited["diskRevision"]);
     assert_eq!(stored["document"]["layout"]["Q1"]["mirror"], "horizontal");
-    assert_eq!(stored["document"]["version"], 18);
+    assert_eq!(stored["document"]["version"], 19);
     assert_eq!(stored["document"]["parts"]["R1"]["showName"], false);
     assert_eq!(
         stored["document"]["simulation"]["integrationMethod"],
@@ -3354,6 +3361,8 @@ fn live_wave_and_measure_match_final_result_and_ignore_partial_trailing_rows() {
     // Long enough to flush several times in both debug and release builds, while staying ~1s.
     let stop_time = if cfg!(debug_assertions) { 0.005 } else { 0.12 };
     buck["simulation"]["stopTime_s"] = json!(stop_time);
+    let output_start = stop_time / 10.0;
+    buck["simulation"]["outputStart_s"] = json!(output_start);
     std::fs::write(folder.0.join("buck.litzsim"), buck.to_string()).unwrap();
 
     let mut serve = folder
@@ -3384,16 +3393,19 @@ fn live_wave_and_measure_match_final_result_and_ignore_partial_trailing_rows() {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let status = folder.run(&["status", &run], true);
+        assert_eq!(status["outputStart"], output_start);
         if status["state"] == "completed" {
             break;
         }
         assert_eq!(status["state"], "running", "{status}");
         if let Some(status_written) = status["writtenTime"].as_f64() {
+            assert!(status_written >= output_start, "{status}");
             let listed = folder.run(&["runs", "buck.litzsim"], true);
             let entry = &listed["runs"][0];
             if entry["state"] == "running" && entry.get("channels").is_some() {
                 saw_running_channels = true;
                 assert!(entry["rows"].as_u64().unwrap() > 0);
+                assert!(entry["timeRange"][0].as_f64().unwrap() >= output_start);
                 assert!(entry["timeRange"][1].as_f64().unwrap() >= status_written);
             }
             let view = wave_request(&folder, &run, true, "0", &stop_time.to_string(), "80");
@@ -3408,8 +3420,8 @@ fn live_wave_and_measure_match_final_result_and_ignore_partial_trailing_rows() {
                 }
                 cli_snapshots.push((written, view));
 
-                let safe_to = written * 0.9;
-                if safe_to > 0.0 {
+                let safe_to = output_start + (written - output_start) * 0.9;
+                if safe_to > output_start {
                     let inner = wave_request(&folder, &run, true, "0", &safe_to.to_string(), "40");
                     if inner["complete"] == false {
                         cli_inner_views.push((safe_to, inner));

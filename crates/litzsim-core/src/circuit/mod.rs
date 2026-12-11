@@ -80,7 +80,7 @@ fn choice_parameter<'a>(
     }
 }
 
-const FILE_VERSION: i32 = 18;
+const FILE_VERSION: i32 = 19;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -579,6 +579,13 @@ pub(crate) struct Simulation {
     )]
     pub(crate) output_step_s: Option<f64>,
     #[serde(
+        rename = "outputStart_s",
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    pub(crate) output_start_s: Option<f64>,
+    #[serde(
         rename = "integrationMethod",
         default,
         deserialize_with = "integration_method"
@@ -908,6 +915,7 @@ impl Document {
                     time_step_s: 1e-6,
                     stop_time_s: 0.001,
                     output_step_s: None,
+                    output_start_s: None,
                     integration_method: IntegrationMethod::default(),
                     model: None,
                 },
@@ -1013,6 +1021,10 @@ impl Document {
 
     pub fn stop_time_s(&self) -> f64 {
         self.0.simulation.stop_time_s
+    }
+
+    pub fn output_start_s(&self) -> f64 {
+        self.0.simulation.output_start_s.unwrap_or(0.0)
     }
 
     pub(crate) fn circuit(&self) -> &Circuit {
@@ -1503,6 +1515,14 @@ impl Simulation {
                     "expected positive finite simulation time",
                 ));
             }
+        }
+        if let Some(start) = self.output_start_s
+            && !(0.0..self.stop_time_s).contains(&start)
+        {
+            return Err(Error::invalid(
+                "outputStart_s",
+                "recording start time must be at least 0 and less than stopTime_s",
+            ));
         }
         if let Some(step) = self.output_step_s {
             let ratio = step / self.time_step_s;

@@ -122,6 +122,31 @@ fn variable_resistance_uses_control_ticks_and_solves_both_limits() {
             .rows()
             .eq(full.rows().filter(|row| row[0] != dt && row[0] != edge))
     );
+    // Cut the dense trace at a discontinuity and the sparse trace both on
+    // and off its zero-based grid. The tail can consist of only the stop row.
+    for (stride, from, reference) in [
+        (None, edge, &full),
+        (Some(3.0 * dt), 2.5 * dt, &sparse),
+        (Some(3.0 * dt), 3.0 * dt, &sparse),
+        (Some(3.0 * dt), 3.5 * dt, &sparse),
+    ] {
+        let mut tail = circuit.clone();
+        if stride.is_none() {
+            tail["simulation"]
+                .as_object_mut()
+                .unwrap()
+                .remove("outputStep_s");
+        }
+        tail["simulation"]["outputStart_s"] = json!(from);
+        let wave = simulate(&document(&tail), || false).unwrap();
+        let bits = |row: &[f64]| row.iter().map(|value| value.to_bits()).collect::<Vec<_>>();
+        assert!(
+            wave.rows()
+                .map(bits)
+                .eq(reference.rows().filter(|row| row[0] >= from).map(bits)),
+            "stride {stride:?}, start {from}"
+        );
+    }
     for stop in [edge.next_down(), edge, edge.next_up()] {
         circuit["simulation"]["stopTime_s"] = json!(stop);
         let short = simulate(&document(&circuit), || false).unwrap();
@@ -178,7 +203,7 @@ fn invalid_resistance_reports_the_consumer_and_evaluation_time() {
 fn local_integrators_use_nominal_intervals_and_dependency_order() {
     for [slow, fast] in [["A", "Z"], ["Z", "A"]] {
         let mut value = json!({
-            "version": 18, "layout": {},
+            "version": 19, "layout": {},
             "simulation": {"timeStep_s": 3e-6, "stopTime_s": 110e-6},
             "parts": {
                 "ONE": {"type": "constant", "parameters": {"value": 1}},
@@ -220,7 +245,7 @@ fn local_integrators_use_nominal_intervals_and_dependency_order() {
 fn simultaneous_zohs_capture_previous_values_and_inherited_clocks_conflict() {
     for (upstream, downstream) in [("A", "Z"), ("Z", "A")] {
         let mut value = json!({
-            "version":18, "layout":{},
+            "version":19, "layout":{},
             "simulation":{"timeStep_s":3e-6,"stopTime_s":20e-6},
             "parts":{"ONE":{"type":"constant","parameters":{"value":1}}},
             "nets":{
@@ -730,7 +755,7 @@ fn sum_uses_numbered_inputs_in_list_order() {
         ("-", vec![7.0], -7.0),
     ] {
         let mut value = json!({
-            "version": 18,
+            "version": 19,
             "simulation": {"stopTime_s": 1, "timeStep_s": 1},
             "parts": {"SUM": {"type": "sum", "parameters": {
                 "inputs": inputs, "iconShape": "round"
@@ -891,7 +916,7 @@ fn assert_decimated_ramp_preview_matches_wave(doc: &Document) {
 #[test]
 fn source_preview_matches_ideal_source_records_and_preserves_pwm_edges() {
     let mut circuit = json!({
-        "version": 18,
+        "version": 19,
         "simulation": { "timeStep_s": 0.03125, "stopTime_s": 0.6875 },
         "parts": {
             "V": { "type": "dc", "parameters": { "voltage_V": 2 }, "record": {"voltage": true} },
@@ -972,7 +997,7 @@ fn source_preview_matches_ideal_source_records_and_preserves_pwm_edges() {
 #[test]
 fn source_preview_keeps_both_pwm_values_when_falling_edge_rounds_to_stop() {
     let circuit = json!({
-        "version": 18,
+        "version": 19,
         "simulation": {
             "timeStep_s": 0.000001, "stopTime_s": 0.000011
         },
@@ -1611,7 +1636,7 @@ fn timed_switch_and_control_share_final_rows_with_one_ulp_clock_offsets() {
 #[test]
 fn integrator_and_pi_update_at_each_tick_and_saturate_without_winding_up() {
     let value = json!({
-        "version": 18,
+        "version": 19,
         "layout": {},
         "simulation": {"timeStep_s": 0.25, "stopTime_s": 1.5},
         "parts": {
@@ -2056,7 +2081,7 @@ fn boost_startup_matches_the_first_five_cycle_averages() {
 
 fn boost_startup(first_cycle_off: bool) -> Value {
     let mut value = json!({
-        "version": 18,
+        "version": 19,
         "simulation": {"timeStep_s": 1e-7, "stopTime_s": 5e-4},
         "parts": {
             "V1": {"type":"dc","parameters":{"voltage_V":10}},
@@ -2167,7 +2192,7 @@ fn boost_startup_shares_parallel_return_current() {
 #[test]
 fn series_current_sensors_preserve_parallel_diode_sharing() {
     let mut circuit = json!({
-        "version":18, "simulation":{"timeStep_s":1e-7,"stopTime_s":5e-7},
+        "version":19, "simulation":{"timeStep_s":1e-7,"stopTime_s":5e-7},
         "parts":{
             "G":{"type":"ground","parameters":{}},
             "V":{"type":"dc","parameters":{"voltage_V":1},"record":{"current":true}},
@@ -2428,7 +2453,7 @@ fn buck_probe_matches_a_two_pin_voltmeter_without_changing_existing_samples() {
 #[test]
 fn rejects_a_loop_of_ideal_voltage_sources() {
     let value = json!({
-        "version": 18,
+        "version": 19,
         "layout": {},
         "simulation": {"timeStep_s": 1e-6, "stopTime_s": 1e-5},
         "parts": {
@@ -2514,7 +2539,7 @@ fn rc_and_rlc_converge_to_the_step_response() {
 
 fn inrush(step: f64, initial: f64) -> Value {
     json!({
-        "version": 18,
+        "version": 19,
         "layout": {},
         "simulation": {"timeStep_s": step, "stopTime_s": 5e-6},
         "parts": {
@@ -2795,7 +2820,7 @@ fn output_stride_preserves_grid_samples_and_the_off_grid_stop() {
 #[test]
 fn nmos_body_diode_conducts_source_to_drain_while_gate_is_low() {
     let value = json!({
-        "version": 18,
+        "version": 19,
         "layout": {},
         "simulation": {"timeStep_s": 0.37e-6, "stopTime_s": 100e-6},
         "parts": {

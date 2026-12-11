@@ -9,7 +9,7 @@ import { TRACE_COLORS, addPlotSignal, defaultRun, keepSignals, keepView } from "
 import {
   FILE_ACTIONS, HELLO_SIGNAL, PROGRESS_EXPIRES_MS, RESULT_KEY, WAVEFORM_SCREEN, WAVE_VIEW_KEY, canRefreshWave, circuitSignal, coreCall, fileName,
   circuitFolder, fileOpenRequest, isDiskDirty, moveWaveView, movedRunsNotice, postSignal, progressAfterResult, publishResult, readSignal, resultPointer, resultSession, resultPublisher, resultStatus,
-  readWaveFrame, receiveRunProgress, recordedCircuit, runSignal, sameFile, sameResult, watchCircuitRevision, waveformRunSelection, waveTimeView, waveViewSession, waveViewSettings, waveViewSourceKey,
+  readWaveFrame, receiveRunProgress, recordedCircuit, runSignal, sameFile, sameResult, watchCircuitRevision, waveformRunSelection, waveformTimeRange, waveTimeView, waveViewSession, waveViewSettings, waveViewSourceKey,
 } from "./rules.js";
 import { apply, call, memoryStorage, root, send } from "./fixtures.mjs";
 import { observeRun, runDisplay } from "./run-progress.js";
@@ -1060,6 +1060,16 @@ test("the selected execution's state is available without enabling partial plott
     assert.equal(signal.writtenTime, expected);
     assert.equal(readSignal({ ...signal, writtenTime }).writtenTime, expected);
   }
+});
+
+test("the waveform axis keeps the configured recording interval across run states", () => {
+  for (const state of ["running", "stopping", "canceled", "completed"]) {
+    assert.deepEqual(waveformTimeRange({
+      state, outputStart: 0.12, stopTime: 0.14, timeRange: [0.121, 0.13],
+    }), [0.12, 0.14]);
+  }
+  assert.deepEqual(waveformTimeRange({ state: "running", stopTime: 0.14 }), [0, 0.14]);
+  assert.deepEqual(waveformTimeRange({ state: "completed", timeRange: [0.121, 0.14] }), [0.121, 0.14]);
 });
 
 test("dragging defers visible traces and extrema through partial, completed and canceled updates", async () => {

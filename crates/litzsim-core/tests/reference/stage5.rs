@@ -25,7 +25,7 @@ struct Circuit {
 impl Circuit {
     fn new(h: f64, stop: f64) -> Self {
         let mut circuit = Self {
-            doc: json!({"version":18, "layout":{}, "parts":{}, "nets":{},
+            doc: json!({"version":19, "layout":{}, "parts":{}, "nets":{},
                 "simulation":{"timeStep_s":h,"stopTime_s":stop}}),
         };
         circuit.part("G", "ground", json!({}), &[("ref", "g")]);

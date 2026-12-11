@@ -253,6 +253,7 @@ function NameField({ ui, id, disabled, onRename, labelText }) {
 const SIMULATION = [
   ["timeStep_s", "해석 간격", "s"],
   ["stopTime_s", "종료 시각", "s"],
+  ["outputStart_s", "기록 시작", "s", "0"],
   ["outputStep_s", "저장 간격", "s", "모든 스텝"],
 ];
 

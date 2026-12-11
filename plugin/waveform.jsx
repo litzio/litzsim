@@ -7,7 +7,7 @@ import {
 } from "./plot.js";
 import {
   HELLO_SIGNAL, PROGRESS_EXPIRES_MS, canRefreshWave, defaultWaveCursors, errorNotice, failureText, fileName, integrationStepText, postSignal,
-  progressAfterResult, readSignal, readWaveFrame, receiveRunProgress, recordedCircuit, recordedTime, resultSession, resultStatus, sameFile, sameResult, watchCircuitRevision,
+  progressAfterResult, readSignal, readWaveFrame, receiveRunProgress, recordedCircuit, recordedTime, resultSession, resultStatus, sameFile, sameResult, watchCircuitRevision, waveformTimeRange,
   waveformRunSelection, waveTimeView, waveViewSession, waveViewSourceKey,
 } from "./rules.js";
 import { activeRun, elapsedLabel, observeRun, RUN_POLL_MS } from "./run-progress.js";
@@ -729,7 +729,7 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
   const display = useRunDisplay(progress);
   const streaming = activeRun(run);
   const writtenTime = Math.max(recordedTime(run) ?? -1, streaming ? recordedTime(chosenStatus) ?? -1 : -1);
-  const full = run && (streaming || run.state === "canceled") && run.stopTime > 0 ? [0, run.stopTime] : run?.timeRange;
+  const full = waveformTimeRange(run);
   const runKey = runKeyOf(source, run?.runId, loaded?.load);
   // Filter for drawing only. Saved selections come back when a run has those channels again.
   const graphs = useMemo(() => run ? keepSignals(selectedGraphs, run.channels) : selectedGraphs, [selectedGraphs, run]);

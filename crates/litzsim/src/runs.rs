@@ -69,6 +69,8 @@ struct Status {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     written_time: Option<f64>,
     stop_time: f64,
+    #[serde(default)]
+    output_start: f64,
     solver_pid: Option<u32>,
     #[serde(default)]
     warnings: Vec<solver::Warning>,
@@ -536,6 +538,7 @@ fn admit(
         simulated_time: 0.0,
         written_time: None,
         stop_time: document.stop_time_s(),
+        output_start: document.output_start_s(),
         solver_pid: None,
         warnings: solver::warnings(numeric),
         integration_step: solver::integration_step(numeric).ok(),

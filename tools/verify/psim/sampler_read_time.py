@@ -213,7 +213,7 @@ def litzsim_case(case, step, stop, *, second=True, observe=False):
         raise ValueError(case)
     for name in [n for n, pins in nets.items() if len(pins) == 1]:
         del nets[name]  # an unconnected output needs no net
-    return {"version": 18, "simulation": {"timeStep_s": step, "stopTime_s": stop},
+    return {"version": 19, "simulation": {"timeStep_s": step, "stopTime_s": stop},
             "layout": {}, "parts": parts, "nets": nets}
 
 
