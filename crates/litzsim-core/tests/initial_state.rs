@@ -713,6 +713,38 @@ fn signal_driven_capacitor_reads_no_input_after_the_instant() {
 }
 
 #[test]
+fn sine_capacitor_leaves_the_history_of_a_signal_capacitor() {
+    // A sine source and a ramp-driven signal source each drive their own
+    // capacitor. After the damping that follows the 50 us switch, the
+    // signal capacitor's current is back at C times the slope, 0.1 A. The
+    // sine capacitor's correction must not overwrite it.
+    let ramp =
+        json!({"type":"ramp","parameters":{"startTime_s":0,"slope_per_s":1e5,"finalValue":100}});
+    let mut circuit = signal_capacitor_fixture(ramp, 0., 75e-6);
+    circuit["simulation"]["timeStep_s"] = json!(1e-6);
+    circuit["parts"]["VS"] =
+        json!({"type":"sine","parameters":{"amplitude_V":10,"frequency_Hz":1000}});
+    circuit["parts"]["CX"] = json!({"type":"capacitor","parameters":{"capacitance_F":1e-6,"initialVoltage_V":0,"esr_ohm":0},"record":{"current":true}});
+    circuit["nets"]["s"] = json!(["VS.p", "CX.p"]);
+    for pin in ["VS.n", "CX.n"] {
+        circuit["nets"]["g"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(pin));
+    }
+    let w = run_signal_capacitor(circuit).unwrap();
+    let (signal, sine) = (channel(&w, "C_A"), channel(&w, "CX_A"));
+    let omega = std::f64::consts::TAU * 1000.;
+    for row in w.rows() {
+        if row[0] > 50.5e-6 {
+            assert!((row[signal] - 0.1).abs() < 1e-9, "{row:?}");
+        }
+        let exact = 1e-5 * omega * (omega * row[0]).cos();
+        assert!((row[sine] - exact).abs() < 1e-4, "{row:?}");
+    }
+}
+
+#[test]
 fn signed_source_loop_preserves_capacitor_voltage_across_pwm_edges() {
     let mut d: Value =
         serde_json::from_str(include_str!("../../../examples/buck.litzsim")).unwrap();

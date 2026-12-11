@@ -33,7 +33,8 @@ struct Rows {
     stamp_matrix: bool,
     source_values: Vec<f64>,
     sources: Vec<usize>,
-    source_rates: bool,
+    /// Held capacitors whose current a sine source's rate of change sets.
+    rate_storage: Vec<usize>,
     rate_rows: Option<Box<Rows>>,
 }
 
@@ -71,7 +72,7 @@ impl Rows {
             stamp_matrix: true,
             source_values: Vec::new(),
             sources,
-            source_rates: sine_closes_voltage_loop(devices, size),
+            rate_storage: sine_set_storage(devices, size),
             rate_rows: None,
         }
     }
@@ -139,7 +140,7 @@ impl Rows {
         width: f64,
         control: Option<&Control>,
     ) -> Result<(), Error> {
-        if !self.source_rates {
+        if self.rate_storage.is_empty() {
             return Ok(());
         }
         let mut scratch = self.rate_rows.take().unwrap_or_else(|| {
@@ -312,10 +313,12 @@ fn sine_rate(a: f64, frequency: f64, b: f64, time: f64) -> f64 {
     omega * (a * phase.cos() - b * phase.sin())
 }
 
-/// Whether an ideal sine source closes a loop of ideal voltage branches. Its
-/// rate of change then sets the current of a held capacitor in that loop.
-/// Switches are finite resistors, so this does not depend on the mode.
-fn sine_closes_voltage_loop(devices: &[Device], size: usize) -> bool {
+/// The held capacitors that share a loop of ideal voltage branches with an
+/// ideal sine source. The sine's rate of change sets their current. Two
+/// branches share a loop when they lie in the same biconnected block. A
+/// transformer's windings carry the drive between their blocks. Switches are
+/// finite resistors, so this does not depend on the mode.
+fn sine_set_storage(devices: &[Device], size: usize) -> Vec<usize> {
     let ideal_voltage = |d: &Device| {
         d.series_resistance == 0.
             && match d.kind {
@@ -329,31 +332,109 @@ fn sine_closes_voltage_loop(devices: &[Device], size: usize) -> bool {
             }
     };
     let index = |node: Node| node.unwrap_or(size);
-    let find = |parent: &mut Vec<usize>, mut i: usize| {
-        while parent[i] != i {
-            parent[i] = parent[parent[i]];
-            i = parent[i];
+    // Each edge is (device, end nodes); a transformer has one per winding.
+    let mut edges = Vec::new();
+    for (i, d) in devices.iter().enumerate() {
+        if !ideal_voltage(d) {
+            continue;
         }
-        i
-    };
-    devices.iter().enumerate().any(|(skip, sine)| {
-        if !matches!(sine.kind, Kind::Sine(..)) || sine.series_resistance != 0. {
-            return false;
+        let second = d.transformer().map(|(p, n, _)| (p, n));
+        for (p, n) in std::iter::once((d.p, d.n)).chain(second) {
+            if index(p) != index(n) {
+                edges.push((i, index(p), index(n)));
+            }
         }
-        let mut parent: Vec<_> = (0..=size).collect();
-        for (i, d) in devices.iter().enumerate() {
-            if i == skip || !ideal_voltage(d) {
+    }
+    let mut adjacent = vec![Vec::new(); size + 1];
+    for (e, &(_, p, n)) in edges.iter().enumerate() {
+        adjacent[p].push((e, n));
+        adjacent[n].push((e, p));
+    }
+    // Hopcroft-Tarjan blocks over the edges.
+    let mut order = vec![0; size + 1];
+    let mut low = vec![0; size + 1];
+    let mut block = vec![usize::MAX; edges.len()];
+    let mut blocks = 0;
+    let mut pending = Vec::new();
+    let mut time = 0;
+    for root in 0..=size {
+        if order[root] != 0 {
+            continue;
+        }
+        time += 1;
+        order[root] = time;
+        low[root] = time;
+        // (node, edge that reached it, next adjacency position)
+        let mut path = vec![(root, usize::MAX, 0)];
+        while let Some(&mut (node, entry, ref mut next)) = path.last_mut() {
+            if let Some(&(e, other)) = adjacent[node].get(*next) {
+                *next += 1;
+                if e == entry {
+                    continue;
+                }
+                if order[other] == 0 {
+                    pending.push(e);
+                    time += 1;
+                    order[other] = time;
+                    low[other] = time;
+                    path.push((other, e, 0));
+                } else if order[other] < order[node] {
+                    pending.push(e);
+                    low[node] = low[node].min(order[other]);
+                }
                 continue;
             }
-            let second = d.transformer().map(|(p, n, _)| (p, n));
-            for (p, n) in std::iter::once((d.p, d.n)).chain(second) {
-                let root = find(&mut parent, index(p));
-                let other = find(&mut parent, index(n));
-                parent[root] = other;
+            path.pop();
+            let Some(&(parent, _, _)) = path.last() else {
+                continue;
+            };
+            low[parent] = low[parent].min(low[node]);
+            if low[node] >= order[parent] {
+                while let Some(e) = pending.pop() {
+                    block[e] = blocks;
+                    if e == entry {
+                        break;
+                    }
+                }
+                blocks += 1;
             }
         }
-        find(&mut parent, index(sine.p)) == find(&mut parent, index(sine.n))
-    })
+    }
+    let mut size_of = vec![0; blocks];
+    for &b in &block {
+        size_of[b] += 1;
+    }
+    let mut driven = vec![false; blocks];
+    for (e, &(i, _, _)) in edges.iter().enumerate() {
+        if matches!(devices[i].kind, Kind::Sine(..)) && size_of[block[e]] > 1 {
+            driven[block[e]] = true;
+        }
+    }
+    let windings: Vec<_> = edges
+        .iter()
+        .enumerate()
+        .filter(|(_, (i, _, _))| matches!(devices[*i].kind, Kind::IdealTransformer { .. }))
+        .collect();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for pair in windings.windows(2) {
+            let [(a, (i, _, _)), (b, (j, _, _))] = pair else {
+                unreachable!()
+            };
+            if i == j && driven[block[*a]] != driven[block[*b]] {
+                driven[block[*a]] = true;
+                driven[block[*b]] = true;
+                changed = true;
+            }
+        }
+    }
+    edges
+        .iter()
+        .enumerate()
+        .filter(|&(e, &(i, _, _))| driven[block[e]] && matches!(devices[i].kind, Kind::Storage(_)))
+        .map(|(_, &(i, _, _))| i)
+        .collect()
 }
 
 fn margin(d: &Device, x: &[f64]) -> Option<f64> {
@@ -1398,18 +1479,22 @@ pub(super) fn simulate(
         let accepted = normalized_sample(Sample::step(at, time), step);
         update_history(&mut devices, &rows.x, accepted.h, method);
         if method != base_method
-            && rows.source_rates
+            && !rows.rate_storage.is_empty()
             && (at >= damping_until || same_clock_time(at, damping_until))
         {
             // A backward-Euler interval gives a sine-set capacitor current
             // as its secant. The trapezoidal rule would carry that error as
             // an alternation, so resume from the current at the instant.
-            // Such a capacitor makes the instant singular.
+            // Such a capacitor makes the instant singular. Other storage keeps
+            // its history: the instant holds the signal sources, so it would
+            // read their capacitors' currents as zero.
             let width = step * INSTANT_PROBE_FRACTION;
             let control = control.as_ref();
             probe_rows.solve_instant(&devices, accepted, width, control)?;
             probe_rows.add_source_rates(&devices, accepted, width, control)?;
-            update_history(&mut devices, &probe_rows.x, 0., base_method);
+            for &i in &rows.rate_storage {
+                update_history(&mut devices[i..=i], &probe_rows.x, 0., base_method);
+            }
         }
         if merge_grid
             && (at == end
