@@ -90,12 +90,11 @@ function controlSubgroups(parts) {
   return subgroups.filter(group => group.parts.length);
 }
 
-// Subcircuit blocks and the ports inside a definition are not library entries yet.
 const SUBCIRCUIT_LABELS = {
   subcircuit: "서브회로",
-  port: "전기 단자",
-  inputPort: "신호 입력 단자",
-  outputPort: "신호 출력 단자",
+  port: "전기 포트",
+  inputPort: "신호 입력 포트",
+  outputPort: "신호 출력 포트",
 };
 
 export function partLabel(type) {
@@ -121,7 +120,7 @@ function hangulJamo(text) {
     .replace(/[ㅘㅙㅚㅝㅞㅟㅢㄳㄵㄶㄺㄻㄼㄽㄾㄿㅀㅄ]/g, char => COMPOUND_JAMO[char]);
 }
 
-export function libraryCategories({ controlKinds, powerSwitchKinds }, query = "") {
+export function libraryCategories({ controlKinds, powerSwitchKinds, definitions, scope }, query = "") {
   const coreKinds = { control: controlKinds, switches: powerSwitchKinds };
   const trimmed = query.trim();
   const search = trimmed.toLowerCase();
@@ -129,6 +128,12 @@ export function libraryCategories({ controlKinds, powerSwitchKinds }, query = ""
     const parts = [...group.parts, ...(coreKinds[group.id] ?? []).map(type => ({ type, label: partLabel(type) }))];
     return group.id === "control" ? { ...group, parts, subgroups: controlSubgroups(parts) } : { ...group, parts };
   });
+  if (scope) categories.unshift({ id: "ports", label: "포트",
+    parts: ["port", "inputPort", "outputPort"].map(type => ({ type, label: partLabel(type) })) });
+  if (definitions) categories.unshift({ id: "subcircuits", label: "서브회로",
+    parts: Object.entries(definitions).filter(([name]) => name !== scope).map(([name, definition]) => ({
+      type: "subcircuit", definition: name, label: name, source: definition.source,
+    })) });
   const filter = matches => categories.map(group => {
     const subgroupLabels = new Map(group.subgroups?.flatMap(subgroup =>
       subgroup.parts.map(part => [part, subgroup.label])));
@@ -141,7 +146,7 @@ export function libraryCategories({ controlKinds, powerSwitchKinds }, query = ""
       ...subgroup, parts: subgroup.parts.filter(part => matching.has(part)),
     })).filter(subgroup => subgroup.parts.length);
     return { ...group, parts, subgroups };
-  }).filter(group => group.parts.length);
+  }).filter(group => group.parts.length || (group.id === "subcircuits" && !search));
   const direct = filter(text => text.includes(search));
   if (direct.length) return direct;
 

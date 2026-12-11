@@ -1,22 +1,26 @@
 import React from "react";
 import { partLabel } from "./parts.js";
 import { measurementRows } from "./rules.js";
+import { locatedPart } from "./subcircuits.js";
 
 const border = "var(--border-width) solid var(--id-color-border)";
 const list = { display: "grid", gap: "var(--space-1)", margin: 0, padding: 0, listStyle: "none" };
 const row = { padding: "var(--space-2) 0", borderBottom: border };
 const muted = { color: "var(--id-color-text-muted)", fontSize: "var(--font-size-xs)" };
 
-export function MeasurementView({ ui, sheet, recordings, busy, jumpToPart, edit, setHover }) {
+export function MeasurementView({ ui, sheet, recordings, busy, jumpToPart, edit, setHover, measurements, revealTarget }) {
   const [changedIds, setChangedIds] = React.useState([]);
   React.useLayoutEffect(() => () => setHover(null), [setHover]);
   const parts = measurementRows(sheet, recordings, changedIds);
+  const prefix = sheet.scope ? sheet.trail.map(({ id }) => id).join("/") + "/" : "";
+  const nested = !sheet.scope ? new Map(Object.keys(measurements ?? {})
+    .map(name => locatedPart(sheet.rootDocument, name)).filter(Boolean).map(part => [part.path, part])) : null;
   const hover = id => ({ onMouseEnter: () => setHover(id), onMouseLeave: () => setHover(null) });
   const partLink = (id, type) => <ui.Button type="button" size="sm" variant="ghost"
     style={{ justifyContent: "start", paddingInline: 0, maxWidth: "100%", height: "auto",
       minHeight: "var(--size-control-compact)", whiteSpace: "normal", overflowWrap: "anywhere" }}
     onClick={() => { setHover(null); jumpToPart(id); }}>
-    <span>{id} <span style={muted}>· {partLabel(type)}</span></span>
+    <span>{prefix}{id} <span style={muted}>· {partLabel(type)}</span></span>
   </ui.Button>;
   return <>
     <h3 style={{ margin: 0 }} {...hover(true)}>측정 신호</h3>
@@ -40,5 +44,12 @@ export function MeasurementView({ ui, sheet, recordings, busy, jumpToPart, edit,
     {recordings.meters.length ? <ul aria-label="항상 기록되는 계측기" style={list}>
       {recordings.meters.map(({ id, type }) => <li key={id} style={row} {...hover(id)}>{partLink(id, type)}</li>)}
     </ul> : <span style={muted}>놓인 계측기가 없습니다.</span>}
+    {nested?.size > 0 && <>
+      <h4 style={{ margin: "var(--space-3) 0 0" }}>서브회로 기록</h4>
+      <ul style={list}>{[...nested.keys()].map(path => <li key={path}>
+        <ui.Button size="sm" variant="ghost" style={{ ...muted, maxWidth: "100%", whiteSpace: "normal", height: "auto" }}
+          disabled={busy} onClick={() => revealTarget(path)}>{path}</ui.Button>
+      </li>)}</ul>
+    </>}
   </>;
 }

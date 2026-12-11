@@ -261,7 +261,7 @@ pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
         {
             let ops = parse_ops(&read_input(input)?)?;
             let opened = circuit::open(Path::new(file)).map_err(core_error)?;
-            return preview_reply(&opened.document, text_arg(revision)?, &ops);
+            return preview_reply(&opened.document, text_arg(revision)?, &ops, None);
         }
         [
             cmd,
@@ -333,6 +333,28 @@ fn import_subcircuit(path: &Path, revision: &str, options: &[OsString]) -> Resul
         return Err(usage());
     }
     let opened = circuit::open(path).map_err(core_error)?;
+    let operation = prepare_subcircuit_import(path, &opened.document, from, name, replace)?;
+    let result = circuit::apply(&opened.document, revision, &[operation]).map_err(core_error)?;
+    let disk_revision = circuit::save(
+        path,
+        &result.document,
+        SaveMode::Replace {
+            expected_disk_revision: &opened.disk_revision,
+        },
+    )
+    .map_err(core_error)?;
+    Ok(
+        json!({"ok": true, "document": result.document, "receipt": result.receipt, "diskRevision": disk_revision}),
+    )
+}
+
+fn prepare_subcircuit_import(
+    path: &Path,
+    document: &Document,
+    from: Option<&Path>,
+    name: &str,
+    replace: bool,
+) -> Result<Operation, Value> {
     let target = path
         .canonicalize()
         .map_err(|error| request_error(error.to_string()))?;
@@ -341,8 +363,7 @@ fn import_subcircuit(path: &Path, revision: &str, options: &[OsString]) -> Resul
     let source_path = match from {
         Some(path) => path,
         None => {
-            let source = opened
-                .document
+            let source = document
                 .subcircuit_source(name)
                 .map_err(core_error)?
                 .ok_or_else(|| {
@@ -385,30 +406,14 @@ fn import_subcircuit(path: &Path, revision: &str, options: &[OsString]) -> Resul
     let file = relative
         .to_str()
         .ok_or_else(|| request_error("Source path must be valid Unicode"))?;
-    let result = circuit::apply(
-        &opened.document,
-        revision,
-        &[Operation::ImportSubcircuit {
-            bundle,
-            source: SubcircuitSource {
-                file: file.replace(std::path::MAIN_SEPARATOR, "/"),
-                definition: name.into(),
-            },
-            replace,
-        }],
-    )
-    .map_err(core_error)?;
-    let disk_revision = circuit::save(
-        path,
-        &result.document,
-        SaveMode::Replace {
-            expected_disk_revision: &opened.disk_revision,
+    Ok(Operation::ImportSubcircuit {
+        bundle,
+        source: SubcircuitSource {
+            file: file.replace(std::path::MAIN_SEPARATOR, "/"),
+            definition: name.into(),
         },
-    )
-    .map_err(core_error)?;
-    Ok(
-        json!({"ok": true, "document": result.document, "receipt": result.receipt, "diskRevision": disk_revision}),
-    )
+        replace,
+    })
 }
 
 fn measure_file(path: &Path, options: &[OsString]) -> Result<Value, Value> {
@@ -536,6 +541,8 @@ struct Request<'a> {
     text: Option<String>,
     grid: Option<[i32; 2]>,
     file: Option<PathBuf>,
+    source_file: Option<PathBuf>,
+    replace: Option<bool>,
     example: Option<&'a str>,
     document: Option<&'a RawValue>,
     expected_revision: Option<&'a str>,
@@ -637,10 +644,20 @@ fn measure_view<'a>(
 
 fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
     let selection = Selection::new(request.op, request.only.as_deref())?;
-    if request.scope.is_some() && !matches!(request.op, "inspect" | "layout" | "apply") {
-        return Err(request_error(
-            "in is supported for inspect, layout and apply",
-        ));
+    if request.scope.is_some()
+        && !matches!(
+            request.op,
+            "inspect"
+                | "layout"
+                | "apply"
+                | "preview"
+                | "copy"
+                | "paste"
+                | "labelRenameMerges"
+                | "sourcePreview"
+        )
+    {
+        return Err(request_error("in is not supported for this operation"));
     }
     let scope = request.scope.as_deref();
     let response = match request.op {
@@ -669,7 +686,12 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
         "copy" => {
             let document = document(required(request.document, "document")?)?;
             let ids = required(request.part_ids, "partIds")?;
-            let fragment = circuit::copy(&document, &ids).map_err(core_error)?;
+            let body = scope
+                .map(|name| document.scoped(name))
+                .transpose()
+                .map_err(core_error)?;
+            let fragment =
+                circuit::copy(body.as_ref().unwrap_or(&document), &ids).map_err(core_error)?;
             Ok(json!({ "ok": true, "text": fragment.to_text() }))
         }
         "subcircuitBundle" => {
@@ -686,6 +708,18 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
             let bundle = document.subcircuit_bundle(name).map_err(core_error)?;
             Ok(json!({"ok": true, "bundle": bundle}))
         }
+        "prepareSubcircuitImport" => {
+            let file = required(request.file, "file")?;
+            let source = request.source_file.as_deref();
+            let document = document(required(request.document, "document")?)?;
+            let name = required(request.name, "name")?;
+            let replace = request.replace.unwrap_or(false);
+            if source.is_none() && !replace {
+                return Err(request_error("sourceFile is required for a new import"));
+            }
+            let operation = prepare_subcircuit_import(&file, &document, source, name, replace)?;
+            Ok(json!({ "ok": true, "operation": operation }))
+        }
         "paste" => {
             let text = required(request.text, "text")?;
             let fragment = Fragment::from_text(&text).map_err(core_error)?;
@@ -698,7 +732,7 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
                     fragment,
                     grid: request.grid,
                 }],
-                None,
+                scope,
             )
         }
         "apply" => {
@@ -711,7 +745,13 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
             let document = document(required(request.document, "document")?)?;
             let id = required(request.part_id, "partId")?;
             let text = required(request.text, "text")?;
-            let merges = document
+            let body = scope
+                .map(|name| document.scoped(name))
+                .transpose()
+                .map_err(core_error)?;
+            let merges = body
+                .as_ref()
+                .unwrap_or(&document)
                 .label_rename_merges(id, &text)
                 .map_err(core_error)?;
             Ok(json!({ "ok": true, "merges": merges }))
@@ -724,7 +764,7 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
             };
             let expected = required(request.expected_revision, "expectedRevision")?;
             let ops = parse_ops(required(request.ops, "ops")?.get().as_bytes())?;
-            preview_reply(&source, expected, &ops)
+            preview_reply(&source, expected, &ops, scope)
         }
         "undo" | "redo" => {
             let current = document(required(request.document, "document")?)?;
@@ -789,8 +829,12 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
                     ));
                 }
             };
+            let body = scope
+                .map(|name| document.scoped(name))
+                .transpose()
+                .map_err(core_error)?;
             let preview = litzsim_core::solver::source_preview(
-                document.numeric(),
+                body.as_ref().unwrap_or(&document).numeric(),
                 required(request.part_id, "partId")?,
             )
             .map_err(core_error)?;
@@ -834,8 +878,18 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
     Ok(selection.project(response))
 }
 
-fn preview_reply(document: &Document, expected: &str, ops: &[Operation]) -> Result<Value, Value> {
-    let candidate = circuit::preview(document, expected, ops).map_err(core_error)?;
+fn preview_reply(
+    document: &Document,
+    expected: &str,
+    ops: &[Operation],
+    scope: Option<&str>,
+) -> Result<Value, Value> {
+    let edited = circuit::preview_in(document, expected, ops, scope).map_err(core_error)?;
+    let body = scope
+        .map(|name| edited.scoped(name))
+        .transpose()
+        .map_err(core_error)?;
+    let candidate = body.as_ref().unwrap_or(&edited);
     let mut response = success(candidate.evaluated_parameters());
     response["revision"] = expected.into();
     Ok(response)

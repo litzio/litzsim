@@ -17,7 +17,9 @@ const shortcut = {
 export function PartTile({ part, preview, style, ...buttonProps }) {
   return <button type="button" aria-label={part.key ? `${part.label} ${part.key}` : part.label}
     style={{ ...tile, ...style }} {...buttonProps}>
-    {preview ? <SymbolThumbnail preview={preview} /> : <span aria-hidden="true" />}
+    {preview ? <SymbolThumbnail preview={preview} /> : part.definition
+      ? <span aria-hidden="true" style={{ justifySelf: "center", width: 28, height: 20, border: "1px solid currentColor" }} />
+      : <span aria-hidden="true" />}
     <span style={{ minWidth: 0, wordBreak: "keep-all", overflowWrap: "anywhere" }}>{part.label}</span>
     {part.key && <kbd aria-hidden="true" style={shortcut}>{part.key}</kbd>}
   </button>;

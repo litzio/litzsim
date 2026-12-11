@@ -2,6 +2,8 @@ import React from "react";
 import { CATEGORIES, PARTS, ROTATE_SHORTCUT, libraryCategories, partLabel, shortcutOf } from "./parts.js";
 import { Schematic, sheetView, contentBounds } from "./schematic.jsx";
 import { PartTile } from "./part-tile.jsx";
+import { CircuitPath, CreateSubcircuitPopover, DefinitionSummary, ImportSubcircuitDialog } from "./subcircuit-view.jsx";
+import { editorSheet, locatedPart, scopedRequest, subcircuitTrail } from "./subcircuits.js";
 import {
   DEFAULT_VIEW, EMPTY_SELECTION, LEFT_VIEWS, PANEL_SHORTCUTS, ambiguousText, checkConnection, circuitSignal, clampPanelWidth, clipboardShortcut, connectOp, deleteSelection, diskChange, editorNotices, errorNotice, fieldCommits,
   NAME_VIEW_SHORTCUT, RECORDING_VIEW_SHORTCUT, recordedParts,
@@ -66,7 +68,6 @@ const styles = {
 };
 
 const gridOf = ([x, y]) => [Math.round(x / GRID), Math.round(y / GRID)];
-const sheetOf = response => ({ document: response.document, revision: response.layout.revision, layout: response.layout });
 const additive = event => event.button === 0 && (event.shiftKey || event.ctrlKey);
 const toggle = (items, item) => items.includes(item) ? items.filter(value => value !== item) : [...items, item];
 const branchTieNotice = "도선 가지를 구분할 수 없습니다. 선택할 가지에서 조금 옆을 누르세요.";
@@ -347,6 +348,13 @@ function LeftPanelResize({ label, panelId, panelRef, frameRef, stageRef, preview
 export function Editor({ ui, adapter, fileOpen }) {
   const { useState, useRef, useEffect, useLayoutEffect, useMemo } = React;
   const [sheet, setSheet] = useState(null);
+  const [inspection, setInspection] = useState(null);
+  const [createSubcircuit, setCreateSubcircuit] = useState(null);
+  const [importSubcircuit, setImportSubcircuit] = useState(null);
+  const cameras = useRef(new Map());
+  const pendingCamera = useRef(null);
+  const definitionInfo = inspection?.document === sheet?.rootDocument ? inspection?.data.subcircuits : null;
+  const measurements = inspection?.document === sheet?.rootDocument ? inspection?.data.measurements : null;
   // The disk baseline advances when the screen adopts or the user acknowledges a version.
   const [storage, setStorage] = useState({ file: null, disk: null, pendingDisk: null });
   const { file, pendingDisk } = storage;
@@ -515,7 +523,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   function jumpToPart(id) {
-    const symbol = sheet.layout.symbols.find(item => item.id === id);
+    const symbol = latest.current.sheet.layout.symbols.find(item => item.id === id);
     if (!symbol) return;
     setSelected({ ...EMPTY_SELECTION, parts: [id] });
     if (variablesCoverCanvas) updatePanels(() => ({ leftView: null }));
@@ -531,7 +539,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       const { left } = pane.getBoundingClientRect();
       const visibleCenter = (Math.max(start, left) + Math.min(end, left + pane.clientWidth)) / 2;
       pane.focus({ preventScroll: true });
-      zoomTo(zoom, symbol.center, [visibleCenter - left, pane.clientHeight / 2]);
+      zoomTo(geometry.current.zoom, symbol.center, [visibleCenter - left, pane.clientHeight / 2]);
     });
   }
 
@@ -595,6 +603,10 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   function reset(next, nextFile, nextDisk) {
     circuitSession.current += 1;
+    cameras.current.clear();
+    pendingCamera.current = null;
+    setCreateSubcircuit(null);
+    setImportSubcircuit(null);
     lastActiveAt.current = Date.now();
     if (!sameFile(nextFile, latest.current.storage.file)) setVariableDrafts(new Map());
     commit(next, []);
@@ -618,7 +630,7 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   async function showCircuit(path, opened) {
     const drawn = await adapter.call("layout", { document: opened.document });
-    reset({ document: opened.document, revision: opened.revision, layout: drawn }, path,
+    reset(editorSheet(opened.document, drawn), path,
       { diskRevision: opened.diskRevision, revision: opened.revision });
   }
 
@@ -662,6 +674,133 @@ export function Editor({ ui, adapter, fileOpen }) {
     return () => { observer.disconnect(); pane.removeEventListener("wheel", onWheel); };
   }, [ready]);
 
+  useEffect(() => {
+    const document = sheet?.rootDocument;
+    if (!document || (!sheet.scope && leftView !== "measurements") || !Object.keys(document.subcircuits ?? {}).length) return;
+    let live = true;
+    adapter.call("inspect", { document, only: "subcircuits,measurements" }).then(data => {
+      if (live) setInspection({ document, data });
+    }, failure => { if (live) setError(failureText(failure)); });
+    return () => { live = false; };
+  }, [adapter, sheet?.rootDocument, sheet?.scope, leftView]);
+
+  function cameraKey(trail) { return trail.map(({ id }) => id).join("/"); }
+
+  function moveTo(next, current, history, redoHistory) {
+    const pane = scrollRef.current;
+    if (pane?.clientWidth) {
+      const { left, top, width, height } = pane.getBoundingClientRect();
+      const center = sceneFromClient(left + width / 2, top + height / 2);
+      if (center) cameras.current.set(cameraKey(current.trail), { zoom: geometry.current.zoom, center });
+    }
+    pendingCamera.current = cameras.current.get(cameraKey(next.trail));
+    fitPending.current = true;
+    setSelected(EMPTY_SELECTION);
+    setVariableDrafts(new Map());
+    setLabelEdit(null);
+    setTransferEditId(null);
+    setQuickInsert(null);
+    setCreateSubcircuit(null);
+    setSuggestion(null);
+    setRecordingHover(null);
+    setHoverSegment(null);
+    setGhost(null);
+    pointer.current = null;
+    clearWire();
+    commit(next, history, redoHistory);
+  }
+
+  async function restoreSheet(document, current, layout, scope) {
+    const trail = subcircuitTrail(document, current.trail.map(({ id }) => id));
+    const inScope = trail.at(-1)?.definition;
+    const drawn = layout && scope === inScope ? layout : await adapter.call("layout", { document, in: inScope });
+    return editorSheet(document, drawn, trail);
+  }
+
+  function navigate(trail, targetId) {
+    withCommittedInputs(async () => {
+      const { sheet: current, history, redoHistory } = latest.current;
+      const resolved = subcircuitTrail(current.rootDocument, trail.map(({ id }) => id));
+      if (resolved.length !== trail.length) return;
+      if (variablesCoverCanvas) setVariablesWide(false);
+      if (cameraKey(resolved) !== cameraKey(current.trail)) {
+        const layout = await adapter.call("layout", { document: current.rootDocument, in: resolved.at(-1)?.definition });
+        moveTo(editorSheet(current.rootDocument, layout, resolved), current, history, redoHistory);
+      }
+      requestAnimationFrame(() => {
+        scrollRef.current?.focus({ preventScroll: true });
+        if (targetId) jumpToPart(targetId);
+      });
+    });
+  }
+
+  function enterBlock(id) {
+    const current = latest.current.sheet;
+    const definition = current.document.parts[id]?.definition;
+    if (definition) navigate([...current.trail, { id, definition }]);
+  }
+
+  function revealTarget(target) {
+    const document = latest.current.sheet.rootDocument;
+    if (!target.includes("/")) navigate([], target);
+    else {
+      const found = locatedPart(document, target);
+      if (found) navigate(found.trail, found.id);
+    }
+  }
+
+  function startImport(definition) {
+    const current = latest.current.sheet;
+    if (definition) {
+      const source = current.rootDocument.subcircuits[definition]?.source;
+      if (source) setImportSubcircuit({ names: [source.definition], fileName: source.file, replace: true });
+      return;
+    }
+    perform(async () => {
+      const sourceFile = await adapter.pickCircuit();
+      if (!sourceFile) return;
+      const result = await adapter.call("inspect", { file: sourceFile, only: "subcircuits" });
+      const names = Object.keys(result.subcircuits);
+      if (!names.length) throw Error("선택한 파일에 서브회로 정의가 없습니다.");
+      setImportSubcircuit({ names, sourceFile, fileName: fileName(sourceFile), replace: false });
+    });
+  }
+
+  async function pickReplacement() {
+    const sourceFile = await adapter.pickCircuit();
+    if (sourceFile) setImportSubcircuit(previous => previous && { ...previous, sourceFile, fileName: fileName(sourceFile) });
+  }
+
+  function confirmImport(session, name) {
+    return afterPartValues(() => perform(async () => {
+      try {
+        const { sheet: current, storage: { file } } = latest.current;
+        const { operation } = await adapter.call("prepareSubcircuitImport", {
+          document: current.rootDocument, file, sourceFile: session.sourceFile, name, replace: session.replace,
+        });
+        const result = await applyNow([operation], { fileLevel: true });
+        if (result) {
+          setImportSubcircuit(null);
+          updatePanels(view => ({ collapsedGroups: view.collapsedGroups.filter(id => id !== "subcircuits") }));
+        }
+      } catch (failure) {
+        return { error: failureText(failure) };
+      }
+    }));
+  }
+
+  function confirmCreate(session, name) {
+    return perform(async () => {
+      const current = latest.current.sheet;
+      if (current !== session.sheet) return { error: "회로가 바뀌었습니다. 소자를 다시 선택하세요." };
+      try {
+        return await applyNow([{ op: "createSubcircuit", ids: session.ids, name }], { review: confirmShortedSources });
+      } catch (failure) {
+        return { error: failureText(failure) };
+      }
+    });
+  }
+
   // Keep the drawing in place across zoom, panel changes, and changes to the padded sheet.
   useLayoutEffect(() => {
     const pane = scrollRef.current;
@@ -674,7 +813,10 @@ export function Editor({ ui, adapter, fileOpen }) {
     }
     if (fitPending.current) {
       fitPending.current = false;
-      fitAll();
+      const camera = pendingCamera.current;
+      pendingCamera.current = null;
+      if (camera) zoomTo(camera.zoom, camera.center, [pane.clientWidth / 2, pane.clientHeight / 2]);
+      else fitAll();
       return;
     }
     const target = anchor.current;
@@ -780,7 +922,7 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   function applyField(ops, options) {
     const current = latest.current;
-    const resolved = queuedFieldOps(ops, sheet.document, history, current);
+    const resolved = queuedFieldOps(ops, sheet.rootDocument, history, current, sheet.scope);
     if (!resolved) {
       throw Object.assign(new Error("회로가 바뀌었습니다. 초안을 확인하고 다시 적용하세요."), { reason: "revisionConflict" });
     }
@@ -791,22 +933,23 @@ export function Editor({ ui, adapter, fileOpen }) {
     return afterPartValues(() => perform(() => applyField(ops)));
   }
 
-  async function applyEdit(operation, input, { kind, started = performance.now(), review, partSession, onApplied }) {
+  async function applyEdit(operation, input, { kind, started = performance.now(), review, partSession, onApplied, fileLevel }) {
     // Esc restores the opening snapshot. Keep other edits out until the popover closes.
     if (activePartEdit.current !== (partSession ?? null) || partSession?.restoring) {
       throw Error("소자 값 편집을 먼저 마치세요.");
     }
     const { sheet: before, history: undoable } = latest.current;
-    const response = await adapter.call(operation, { document: before.document, expectedRevision: before.revision, ...input });
+    const scope = fileLevel ? undefined : before.scope;
+    const response = await adapter.call(operation, { document: before.rootDocument, in: scope, expectedRevision: before.revision, ...input });
     if (review && !(await review(response))) return undefined;
-    const next = sheetOf(response);
+    const next = await restoreSheet(response.document, before, response.layout, scope);
     const { receipt } = response;
     const result = { ...next, created: receipt.created, notices: receipt.notices ?? [] };
     if (receipt.beforeRevision === receipt.afterRevision) return result;
     frame.current = { kind, started, received: performance.now(), revision: next.revision };
     const activeName = screenRoot.current?.querySelector("[data-variable-name]:focus")?.dataset.variableName;
     onApplied?.(next.document);
-    commit(next, [...undoable, { previous: before.document, next: next.document, receipt }], [], { activeName });
+    commit(next, [...undoable, { previous: before.rootDocument, next: next.rootDocument, scope, receipt }], [], { activeName });
     if (!Object.keys(before.document.parts).length && Object.keys(next.document.parts).length) fitPending.current = true;
     setHoverSegment(null);
     if (kind === "paste") {
@@ -838,7 +981,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       try {
         const current = latest.current;
         const batch = Array.isArray(id);
-        const targets = queuedFieldOps((batch ? id : [id]).map(id => ({ id })), sheet.document, history, current);
+        const targets = queuedFieldOps((batch ? id : [id]).map(id => ({ id })), sheet.rootDocument, history, current, sheet.scope);
         if (!targets) throw Error("회로가 바뀌었습니다. 초안을 확인하고 다시 적용하세요.");
         const { document } = current.sheet;
         const values = target => target.id === undefined ? document.simulation : document.parts[target.id].parameters;
@@ -921,21 +1064,23 @@ export function Editor({ ui, adapter, fileOpen }) {
       const last = (undoing ? undoable : redoable).at(-1);
       if (!last) return;
       const response = await adapter.call(operation, {
-        document: current.document, expectedAfter: last.receipt.afterRevision,
+        document: current.rootDocument, expectedAfter: last.receipt.afterRevision,
         expectedBefore: last.receipt.beforeRevision,
         ...(undoing ? { previous: last.previous } : { next: last.next }),
       });
-      const next = sheetOf(response);
-      if (undoing) commit(next, undoable.slice(0, -1), [...redoable, last]);
-      else commit(next, [...undoable, last], redoable.slice(0, -1));
+      const next = await restoreSheet(response.document, current, response.layout);
+      const nextHistory = undoing ? undoable.slice(0, -1) : [...undoable, last];
+      const nextRedo = undoing ? [...redoable, last] : redoable.slice(0, -1);
+      if (cameraKey(next.trail) !== cameraKey(current.trail)) moveTo(next, current, nextHistory, nextRedo);
+      else commit(next, nextHistory, nextRedo);
       setSuggestion(null);
       clearWire();
       setHoverSegment(null);
-      keepSelection(next, undefined, undoing ? undoRenamed(last.receipt) : last.receipt.renamed);
+      if (current.scope === next.scope && current.scope === last.scope) keepSelection(next, undefined, undoing ? undoRenamed(last.receipt) : last.receipt.renamed);
     });
   }
 
-  const hasParts = Boolean(sheet && Object.keys(sheet.document.parts).length);
+  const hasParts = Boolean(sheet && Object.keys(sheet.rootDocument.parts).length);
   const dirty = Boolean(sheet && isDiskDirty(sheet.revision, storage));
   useLayoutEffect(() => { adapter.setUnsaved?.(dirty); }, [adapter.setUnsaved, dirty]);
   const running = activeRun(run);
@@ -1025,12 +1170,11 @@ export function Editor({ ui, adapter, fileOpen }) {
       if (pendingDisk?.diskRevision !== nextDisk.diskRevision) updateStorage({ ...storage, pendingDisk: nextDisk });
       return false;
     }
-    const drawn = opened.revision === current.revision ? current.layout
-      : await adapter.call("layout", { document: opened.document });
+    const next = opened.revision === current.revision ? current : await restoreSheet(opened.document, current);
     if (background && (waiting.current || drag.current || area.current || libraryDrag.current || drawing.current?.mode === "drag"
         || floatingEdit.current || screenRoot.current?.querySelector("[data-circuit-draft]:focus"))) return false;
-    const next = { document: opened.document, revision: opened.revision, layout: drawn };
-    commit(next, []);
+    if (cameraKey(next.trail) !== cameraKey(current.trail)) moveTo(next, current, [], []);
+    else commit(next, []);
     updateStorage({ file, disk: nextDisk, pendingDisk: null });
     keepSelection(next);
     clearWire();
@@ -1154,7 +1298,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       }))) return;
       try {
         const saved = await adapter.call("save", {
-          file, document: current.document, expectedDiskRevision: disk.diskRevision,
+          file, document: current.rootDocument, expectedDiskRevision: disk.diskRevision,
         });
         updateStorage({ file, disk: { diskRevision: saved.diskRevision, revision: current.revision }, pendingDisk: null });
       } catch (failure) {
@@ -1177,10 +1321,11 @@ export function Editor({ ui, adapter, fileOpen }) {
       const requestedAt = Date.now();
       const attempt = { id: Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-"), at: requestedAt };
       try {
-        const started = await adapter.call("start", { file, document: current.document, expectedRevision: current.revision });
+        const layout = current.scope ? await adapter.call("layout", { document: current.rootDocument }) : current.layout;
+        const started = await adapter.call("start", { file, document: current.rootDocument, expectedRevision: current.revision });
         const at = Date.now();
         lockedUntil.current = at + RUN_REVEAL_MS;
-        setStart(startNotice(started.runId, current.layout.labelWarnings));
+        setStart(startNotice(started.runId, layout.labelWarnings));
         updateRun(observeRun(null, { ...started, attempt }, at, requestedAt), file);
       } catch (error) {
         lockedUntil.current = Date.now() + RUN_REVEAL_MS;
@@ -1260,7 +1405,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   // Before a wire is released, ask the core whether its connection would be accepted.
   // The answer is shown and thrown away; releasing sends the same edit as an ordinary one.
   const aimed = wiring?.target && !wiring.target.ambiguous && sheet ? connectOp(wiring.source, wiring.target) : null;
-  const aimedKey = aimed && `${sheet.revision} ${aimed.a} ${aimed.b}`;
+  const aimedKey = aimed && `${sheet.revision} ${sheet.scope ?? ""} ${aimed.a} ${aimed.b}`;
   useEffect(() => {
     if (!aimedKey) return undefined;
     const known = wireChecks.current.get(aimedKey);
@@ -1269,8 +1414,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       return undefined;
     }
     let live = true;
-    const { document, revision } = sheet;
-    checkConnection(ops => adapter.call("apply", { document, expectedRevision: revision, ops }), aimed).then(result => {
+    checkConnection(ops => adapter.call("apply", { ...scopedRequest(sheet), expectedRevision: sheet.revision, ops }), aimed).then(result => {
       if (wireChecks.current.size > 64) wireChecks.current.clear();
       wireChecks.current.set(aimedKey, result);
       if (live) setWireCheck({ key: aimedKey, ...result });
@@ -1373,10 +1517,10 @@ export function Editor({ ui, adapter, fileOpen }) {
     return gridOf(sceneFromClient(box.left + box.width / 2, box.top + box.height / 2) ?? [0, 0]);
   }
 
-  async function place(type, grid, started) {
+  async function place(type, grid, started, definition) {
     const at = grid ?? (pointer.current ? gridOf(pointer.current) : freeSpot(sheet.layout, visibleCenter()));
     setSuggestion(null);
-    const next = await edit([{ op: "add", type, grid: at }], { kind: "add", started });
+    const next = await edit([{ op: "add", type, grid: at, definition }], { kind: "add", started });
     if (next?.created.length) setSuggestion(nearestPair(next.layout, next.created[0]));
   }
 
@@ -1672,7 +1816,8 @@ export function Editor({ ui, adapter, fileOpen }) {
         if (anchor) openLabelEdit(id, anchor);
       } else if (sheet.document.parts[id]?.type === "transferFunction") {
         openTransferEdit(id);
-      } else openPartEdit(id);
+      } else if (sheet.document.parts[id]?.type === "subcircuit") enterBlock(id);
+      else openPartEdit(id);
       return;
     }
     const eligible = firstBackgroundClick.current && backgroundClick.current;
@@ -1722,10 +1867,10 @@ export function Editor({ ui, adapter, fileOpen }) {
         const current = latest.current.sheet;
         if (current !== session.before) {
           const response = await adapter.call("undo", {
-            document: current.document, previous: session.before.document,
+            document: current.rootDocument, previous: session.before.rootDocument,
             expectedAfter: current.revision, expectedBefore: session.before.revision,
           });
-          commit(sheetOf(response), session.history, session.redoHistory);
+          commit(await restoreSheet(response.document, current, response.layout), session.history, session.redoHistory);
         }
         return true;
       });
@@ -1750,7 +1895,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     // Moving focus to Edit can queue a name change before the click arrives.
     perform(() => {
       const current = latest.current;
-      const [target] = queuedFieldOps([{ id }], sheet.document, history, current) ?? [];
+      const [target] = queuedFieldOps([{ id }], sheet.rootDocument, history, current, sheet.scope) ?? [];
       if (circuitSwitches.current || !target || current.sheet.document.parts[target.id]?.type !== "transferFunction") return;
       setTransferNotice(null);
       setTransferEditId(target.id);
@@ -1765,7 +1910,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   function insertQuickPart(part) {
     if (!part) return;
     closeQuickInsert();
-    place(part.type, quickInsert.grid);
+    place(part.type, quickInsert.grid, undefined, part.definition);
   }
 
   function onQuickInsertKey(event) {
@@ -1782,10 +1927,10 @@ export function Editor({ ui, adapter, fileOpen }) {
     event.preventDefault();
   }
 
-  function onLibraryDown(type, event) {
+  function onLibraryDown(part, event) {
     if (event.button !== 0) return;
     event.currentTarget.setPointerCapture(event.pointerId);
-    libraryDrag.current = { type, x: event.clientX, y: event.clientY, moved: false };
+    libraryDrag.current = { part, x: event.clientX, y: event.clientY, moved: false };
   }
 
   function onLibraryMove(event) {
@@ -1794,7 +1939,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     active.moved = true;
     const at = sceneFromClient(event.clientX, event.clientY);
     setGhost(at ? {
-      at: gridOf(at).map(value => value * GRID), label: partLabel(active.type), symbol: previews[active.type]?.symbol,
+      at: gridOf(at).map(value => value * GRID), label: active.part.label, symbol: previews[active.part.type]?.symbol,
     } : null);
   }
 
@@ -1805,17 +1950,17 @@ export function Editor({ ui, adapter, fileOpen }) {
     if (!active) return;
     const started = performance.now();
     if (!active.moved) {
-      place(active.type, freeSpot(sheet.layout, visibleCenter()), started);
+      place(active.part.type, freeSpot(sheet.layout, visibleCenter()), started, active.part.definition);
       return;
     }
     const at = sceneFromClient(event.clientX, event.clientY);
-    if (at) place(active.type, gridOf(at), started);
+    if (at) place(active.part.type, gridOf(at), started, active.part.definition);
   }
 
   function copySelection(partIds) {
     const clipboard = circuitClipboard.current;
     const pending = perform(async () => {
-      const { text } = await adapter.call("copy", { document: latest.current.sheet.document, partIds });
+      const { text } = await adapter.call("copy", { ...scopedRequest(latest.current.sheet), partIds });
       try {
         await navigator.clipboard.writeText(text);
         clipboard.local = null;
@@ -1955,7 +2100,10 @@ export function Editor({ ui, adapter, fileOpen }) {
   const runReason = running ? null : runBlockReason({ running, hasParts });
   const appliedStep = integrationStepText(run?.integrationStep);
 
-  const categories = libraryGroups(libraryCategories(sheet.layout, query), collapsedGroups, query);
+  const library = { ...sheet.layout, definitions: sheet.rootDocument.subcircuits ?? {}, scope: sheet.scope };
+  const categories = libraryGroups(libraryCategories(library, query), collapsedGroups, query);
+  const info = definitionInfo?.[sheet.scope];
+  const scopeHistory = sheet.scope ? history.filter(entry => entry.scope === sheet.scope) : history.filter(entry => !entry.scope);
   const searching = Boolean(query.trim());
   const allFolded = categories.every(group => !group.open && (group.subgroups ?? []).every(subgroup => !subgroup.open));
   const foldAllLabel = allFolded ? "모두 펼치기" : "모두 접기";
@@ -1963,7 +2111,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     const Heading = nested ? "h5" : "h4";
     return <div key={group.id} ref={nested ? undefined : node => { groups.current[group.id] = node; }}
       style={styles.group} data-library-group={group.id}>
-      <Heading style={{ ...styles.groupTitle, marginInlineStart: nested ? "var(--space-2)" : 0 }}>
+      <Heading style={{ ...styles.groupTitle, display: "flex", alignItems: "center", gap: "var(--space-1)", marginInlineStart: nested ? "var(--space-2)" : 0 }}>
         <button type="button" style={{ ...styles.groupToggle, cursor: searching ? "default" : "pointer" }}
           aria-expanded={group.open} aria-controls={`litzsim-library-${group.id}`} aria-disabled={searching || undefined}
           title={searching ? undefined : group.open ? `${group.label} 접기` : `${group.label} 펼치기`}
@@ -1974,19 +2122,23 @@ export function Editor({ ui, adapter, fileOpen }) {
           <span>{group.label}</span>
           <span style={styles.groupCount} aria-label={`부품 ${group.parts.length}개`}>{group.parts.length}</span>
         </button>
+        {group.id === "subcircuits" && <ui.Button size="sm" disabled={busy} onClick={() => startImport()}>가져오기…</ui.Button>}
       </Heading>
       {group.open && <div id={`litzsim-library-${group.id}`} style={group.subgroups ? undefined : styles.libraryGrid}>
-        {group.subgroups ? group.subgroups.map(subgroup => renderLibraryGroup(subgroup, true)) : group.parts.map(part => <PartTile key={part.type} part={part}
+        {group.subgroups ? group.subgroups.map(subgroup => renderLibraryGroup(subgroup, true)) : group.parts.map(part =>
+          <React.Fragment key={part.definition ?? part.type}><PartTile part={part}
           preview={previews[part.type]} style={styles.libraryTile} data-library={part.type}
           title={`${part.label} — 누르면 빈 자리에, 끌면 놓은 자리에 배치`}
-          onPointerDown={event => onLibraryDown(part.type, event)} onPointerMove={onLibraryMove} onPointerUp={onLibraryUp}
-          onClick={event => { if (event.detail === 0) place(part.type, freeSpot(sheet.layout, visibleCenter())); }} />)}
+          onPointerDown={event => onLibraryDown(part, event)} onPointerMove={onLibraryMove} onPointerUp={onLibraryUp}
+          onClick={event => { if (event.detail === 0) place(part.type, freeSpot(sheet.layout, visibleCenter()), undefined, part.definition); }} />
+          {part.source && <ui.Button size="sm" variant="ghost" disabled={busy} aria-label={part.label + " 다시 가져오기"} onClick={() => startImport(part.definition)}>다시 가져오기</ui.Button>}
+          </React.Fragment>)}
       </div>}
     </div>;
   }
 
   const revealLabel = `속성 패널 표시 (${PANEL_SHORTCUTS.properties})`;
-  const quickParts = quickInsert ? libraryCategories(sheet.layout, quickInsert.query).flatMap(group => group.parts) : [];
+  const quickParts = quickInsert ? libraryCategories(library, quickInsert.query).flatMap(group => group.parts) : [];
   const quickWidth = Math.min(256, canvasSize[0]);
   const quickHeight = Math.min(240, canvasSize[1]);
 
@@ -2004,6 +2156,12 @@ export function Editor({ ui, adapter, fileOpen }) {
               : "빈 곳 끌기 영역 선택 · 가운데 버튼 또는 Space+끌기 이동 · R 저항 · Ctrl+' 격자 보기 · Ctrl+Z 되돌리기";
 
   const menu = [
+    { id: "enter-block", label: "안 보기", visible: selection?.type === "subcircuit", disabled: busy, run: () => enterBlock(selectedId) },
+    { id: "create-subcircuit", label: "서브회로로 만들기…", visible: selected.parts.length > 1, disabled: busy, run: () => {
+      const id = selected.parts.includes(extractAnchor.current) ? extractAnchor.current : selected.parts[0];
+      const anchor = svgRef.current?.querySelector('[data-part="' + CSS.escape(id) + '"]');
+      if (anchor) setCreateSubcircuit({ sheet, ids: selected.parts, anchor });
+    } },
     { id: "rotate", label: `회전 (${ROTATE_SHORTCUT})`, icon: null, visible: canTransform, disabled: busy, run: rotateSelection },
     { id: "mirror-h", label: "좌우 반전 (F)", icon: null, visible: canTransform, disabled: busy, run: () => mirrorSelection("horizontal") },
     { id: "mirror-v", label: "상하 반전 (Shift+F)", icon: null, visible: canTransform, disabled: busy, run: () => mirrorSelection("vertical") },
@@ -2095,11 +2253,11 @@ export function Editor({ ui, adapter, fileOpen }) {
           {leftView === "measurements" && <aside ref={leftPanelRef} id={leftPanelId} aria-label="측정 신호" data-left-view="measurements"
             style={leftPanelStyle}>
             <MeasurementView key={file} ui={ui} sheet={sheet} recordings={recordings} busy={busy}
-              jumpToPart={jumpToPart} edit={edit} setHover={setRecordingHover} />
+              jumpToPart={jumpToPart} edit={edit} setHover={setRecordingHover} measurements={measurements} revealTarget={revealTarget} />
           </aside>}
           {leftView === "variables" && <section ref={leftPanelRef} id={leftPanelId} aria-label="변수" data-left-view="variables"
             style={variablesWide ? { ...styles.library, minWidth: variableWidth, flex: 1, borderRight: "none" } : leftPanelStyle}>
-            <VariableTable key={file} ui={ui} sheet={sheet} adapter={adapter} wide={variablesWide}
+            <VariableTable key={JSON.stringify([file, sheet.scope])} ui={ui} sheet={sheet} adapter={adapter} wide={variablesWide}
               drafts={variableDrafts} changeDraft={changeVariableDraft}
               togglePlacement={() => { setWidthPreview(null); setVariablesWide(wide => !wide); }}
               disabled={switchingCircuit} commit={editDraft} jumpToPart={jumpToPart} />
@@ -2107,7 +2265,8 @@ export function Editor({ ui, adapter, fileOpen }) {
           {leftView && !variablesCoverCanvas && <LeftPanelResize key={leftView} label={LEFT_VIEWS[leftView]} panelId={leftPanelId}
             panelRef={leftPanelRef} frameRef={frameRef} stageRef={stageRef} previewWidth={setWidthPreview}
             saveWidth={width => updatePanels(() => ({ [widthKey]: width }))} />}
-          <div ref={stageRef} style={variablesCoverCanvas ? { display: "none" } : styles.stage}>
+          <div ref={stageRef} style={variablesCoverCanvas ? { display: "none" } : sheet.scope ? { ...styles.stage, flexDirection: "column" } : styles.stage}>
+          {sheet.scope && <CircuitPath ui={ui} trail={sheet.trail} onNavigate={navigate} />}
           <ui.ContextMenu actions={menu} trigger={
             <div ref={scrollRef} tabIndex={0} role="application" aria-label="회로도 편집 영역"
               style={{ ...styles.canvas, cursor: panning ? "grab" : undefined }}
@@ -2166,7 +2325,9 @@ export function Editor({ ui, adapter, fileOpen }) {
             </div>
           </div>
           {propertiesOpen && <aside aria-label="속성" data-panel="properties" style={styles.panel}>
-            <Properties key={file} ui={ui} sheet={sheet} selectedId={selectedId} history={history} common={common}
+            {sheet.scope && !selectedCount ? <DefinitionSummary ui={ui} name={sheet.scope} info={info} onUse={revealTarget}
+              onHide={() => togglePanel("properties")} /> : <Properties key={JSON.stringify([file, sheet.scope])} ui={ui} sheet={sheet} selectedId={selectedId}
+              history={scopeHistory} common={common} onEnter={enterBlock}
               restoreVersion={restoreVersion} busy={switchingCircuit} edit={editProperty} rename={rename}
               selectionSummary={selectedCount && !selectedId ? {
                 title: wire ? "도선" : "여러 항목 선택",
@@ -2176,10 +2337,11 @@ export function Editor({ ui, adapter, fileOpen }) {
               onHide={() => togglePanel("properties")}
               selectPart={id => setSelected({ ...EMPTY_SELECTION, parts: [id] })}
               editValue={editValue}
-              editLabelText={editLabelText} openTransferEdit={openTransferEdit} adapter={adapter} />
+              editLabelText={editLabelText} openTransferEdit={openTransferEdit} adapter={adapter} />}
           </aside>}
         </div>
         <footer style={styles.status} aria-live="polite">
+          {info && <strong>이 정의를 쓰는 곳 {info.usedBy.length}개</strong>}
           <span data-hint="">{extractNotice?.sheet === sheet ? extractNotice.message
             : variablesCoverCanvas ? "변수 표 · Enter 적용 · Esc 취소" : hint}</span>
           {appliedStep && <span style={{ overflowWrap: "anywhere" }}>{appliedStep}</span>}
@@ -2190,14 +2352,21 @@ export function Editor({ ui, adapter, fileOpen }) {
           <RunTime run={run} display={display} />
         </footer>
     </section>
+    {createSubcircuit && <CreateSubcircuitPopover ui={ui} session={createSubcircuit}
+      onCreate={name => confirmCreate(createSubcircuit, name)} onClose={(focus = true) => {
+        setCreateSubcircuit(null);
+        if (focus) requestAnimationFrame(() => scrollRef.current?.focus({ preventScroll: true }));
+      }} />}
+    {importSubcircuit && <ImportSubcircuitDialog ui={ui} session={importSubcircuit}
+      onApply={name => confirmImport(importSubcircuit, name)} onClose={() => setImportSubcircuit(null)} onPick={pickReplacement} />}
     {labelEdit && <LabelPopover key={labelEdit.id} ui={ui} anchor={labelEdit.anchor} value={labelEdit.value}
       count={sheet.layout.labelCounts?.[labelEdit.id]}
-      checkMerge={text => adapter.call("labelRenameMerges", { document: sheet.document, partId: labelEdit.id, text })}
+      checkMerge={text => adapter.call("labelRenameMerges", { ...scopedRequest(sheet), partId: labelEdit.id, text })}
       rename={(value, all) => editLabelText(labelEdit.id, value, labelEdit.revision, all)}
       close={() => setLabelEdit(current => current === labelEdit ? null : current)} />}
     {transferPart && <TransferFunctionDialog key={transferEditId} ui={ui} id={transferEditId}
       parameters={transferPart.parameters} display={sheet.layout.transferFunctions[transferEditId]}
-      context={{ adapter, document: sheet.document, revision: sheet.revision }} disabled={busy}
+      context={{ adapter, ...scopedRequest(sheet), revision: sheet.revision }} disabled={busy}
       commit={editTransferDraft} onClose={() => setTransferEditId(null)} />}
     {extractEdit && <ExtractVariablePopover ui={ui} session={extractEdit} canvas={scrollRef.current}
       anchor={sheet.document.parts[extractEdit.anchorId] ? extractEdit.anchor : scrollRef.current}
@@ -2205,7 +2374,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       close={restoreFocus => closeExtraction(extractEdit, restoreFocus)} />}
     {partEdit && <PartValuePopover session={partEdit}
       close={outsideField => closePartEdit(partEdit, outsideField)} restore={() => restorePartEdit(partEdit)}
-      fields={{ ui, sheet, history, restoreVersion, busy: switchingCircuit, adapter,
+      fields={{ ui, sheet, history: scopeHistory, restoreVersion, busy: switchingCircuit, adapter,
         editValue: (id, operations, onApplied) => editValue(id, operations, onApplied, partEdit),
       }} />}
   </ui.ScreenLayout></FieldCommits.Provider>;

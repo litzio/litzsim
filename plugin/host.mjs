@@ -182,6 +182,7 @@ export async function activate() {
       layout: payload => invoke("layout", payload),
       librarySymbols: payload => invoke("librarySymbols", payload),
       copy: payload => invoke("copy", payload),
+      prepareSubcircuitImport: payload => invoke("prepareSubcircuitImport", payload),
       paste: payload => invoke("paste", payload),
       sourcePreview: payload => invoke("sourcePreview", payload),
       preview: payload => invoke("preview", payload),

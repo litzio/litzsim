@@ -2,6 +2,7 @@ import React from "react";
 import { PARAMETER_LABELS, formatSI } from "./parts.js";
 import { expressionProblem, variableEdit } from "./rules.js";
 import { useEditPreview } from "./source-preview.jsx";
+import { scopedRequest } from "./subcircuits.js";
 import { useFieldCommit } from "./field-commit.jsx";
 
 const muted = { fontSize: "var(--font-size-xs)", color: "var(--id-color-text-muted)" };
@@ -157,7 +158,7 @@ function VariableRow({ ui, context, variables, name, disabled, commit, jumpToPar
 
 export function VariableTable({ ui, sheet, adapter, wide, togglePlacement, disabled, commit, jumpToPart, drafts, changeDraft }) {
   const variables = sheet.layout.variables;
-  const context = { adapter, document: sheet.document, revision: sheet.revision };
+  const context = { adapter, ...scopedRequest(sheet), revision: sheet.revision };
   const rowProps = { ui, context, variables, disabled, commit, jumpToPart, drafts, changeDraft };
   const addNameInput = React.useRef(null);
   React.useLayoutEffect(() => { addNameInput.current?.focus({ preventScroll: true }); }, []);

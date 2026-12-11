@@ -6,12 +6,12 @@ const labelStyle = { margin: 0, color: muted, fontSize: "var(--font-size-xs)" };
 const eventLabels = { step: "계단 지정", rampEnd: "램프 끝", switch: "스위치 전환" };
 
 export function useEditPreview(context, operations) {
-  const { adapter, document, revision } = context ?? {};
+  const { adapter, document, revision, in: scope } = context ?? {};
   const serialized = operations?.length ? JSON.stringify(operations) : null;
   const request = React.useMemo(() => {
     if (!adapter || !serialized) return null;
-    return { document, expectedRevision: revision, ops: JSON.parse(serialized) };
-  }, [adapter, document, revision, serialized]);
+    return { document, in: scope, expectedRevision: revision, ops: JSON.parse(serialized) };
+  }, [adapter, document, revision, scope, serialized]);
   const [result, setResult] = React.useState(null);
   React.useLayoutEffect(() => {
     if (!request) return;
@@ -38,7 +38,7 @@ export function SourcePreview({ adapter, request }) {
       error => { if (active) setResult({ error: error.message }); },
     );
     return () => { active = false; };
-  }, [adapter, request.document, request.partId]);
+  }, [adapter, request.document, request.in, request.partId]);
 
   return <section aria-label="출력 미리보기" style={{ display: "flex", flexDirection: "column", gap: "var(--space-1)" }}>
     <h4 style={{ margin: 0 }}>출력 미리보기</h4>

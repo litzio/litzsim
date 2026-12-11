@@ -41,7 +41,7 @@ export function parameterFields(part, symbol) {
   return orderedParameters(part.type, part.parameters)
     .filter(([name]) => name !== symbol?.clock?.key && !symbol?.arrays?.includes(name))
     .map(([name, value]) => {
-      const label = PARAMETER_LABELS[name] ?? name;
+      const label = part.type === "subcircuit" ? name : PARAMETER_LABELS[name] ?? name;
       const coreUnit = symbol?.parameterUnits?.[name];
       const unit = UNIT_LABELS[coreUnit] ?? coreUnit ?? "";
       const field = {
