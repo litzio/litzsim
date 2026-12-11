@@ -153,54 +153,64 @@ impl Rows {
     /// sources held reads that rate as zero. Add the probe's response to the
     /// source rate, extrapolated to zero width so that the values at the
     /// instant do not move.
+    ///
+    /// The rate is the right derivative over the interval that the solver
+    /// advances next, which ends at `rate_end`. Source corners and control
+    /// events are reserved boundaries, so the inputs are smooth inside it.
+    /// The probes read the inputs at the instant and at two times inside the
+    /// interval, the last at most at its end, where a source gives its left
+    /// value. Without such an interval the rate is not added.
     fn add_source_rates(
         &mut self,
         devices: &[Device],
         source_sample: Sample,
         width: f64,
         control: Option<&Control>,
-    ) -> Result<(), Error> {
-        if !self.source_rates {
-            return Ok(());
-        }
+        rate_end: f64,
+    ) -> Result<bool, Error> {
         let time = source_sample.time;
+        let last = (time + 2. * self.step * RATE_PROBE_FRACTION).min(rate_end);
+        let middle = time.midpoint(last);
+        // Use the represented offsets so the weights match the times read.
+        let (a, b) = (middle - time, last - time);
+        if !self.source_rates || !(a > 0. && b > a) {
+            return Ok(false);
+        }
+        // Second-order one-sided weights at the instant, middle and last.
+        let weights = [-(a + b) / (a * b), b / (a * (b - a)), -a / (b * (b - a))];
         let left = time > source_sample.interval_start;
-        let advance = self.step * RATE_PROBE_FRACTION;
         let mut scratch = self.rate_rows.take().unwrap_or_else(|| {
             let mut rows = Rows::new(self.x.len(), self.step, devices);
             rows.gauges.clone_from(&self.gauges);
             Box::new(rows)
         });
-        // A one-sided second-order difference of the probe over source time.
-        let difference = |rows: &mut Rows, width: f64, held: Option<&[f64]>| {
-            let held = match held {
+        let rate = |rows: &mut Rows, width: f64, held: Option<&[f64]>| {
+            let mut sum: Vec<f64> = match held {
                 Some(x) => x.to_vec(),
                 None => {
                     rows.solve_probe(devices, time, 0., width, control, left)?;
                     rows.x.clone()
                 }
             };
-            rows.solve_probe(devices, time, advance, width, control, true)?;
-            let next = rows.x.clone();
-            rows.solve_probe(devices, time, 2. * advance, width, control, true)?;
-            Ok::<_, Error>(
-                held.iter()
-                    .zip(next)
-                    .zip(&rows.x)
-                    .map(|((held, next), last)| 4. * next - 3. * held - last)
-                    .collect::<Vec<_>>(),
-            )
+            sum.iter_mut().for_each(|x| *x *= weights[0]);
+            for (offset, weight) in [(a, weights[1]), (b, weights[2])] {
+                rows.solve_probe(devices, time, offset, width, control, true)?;
+                for (sum, x) in sum.iter_mut().zip(&rows.x) {
+                    *sum += weight * x;
+                }
+            }
+            Ok::<_, Error>(sum)
         };
-        let result = difference(&mut scratch, width, Some(&self.x)).and_then(|wide| {
-            let narrow = difference(&mut scratch, width * STORAGE_PROBE_RATIO, None)?;
+        let result = rate(&mut scratch, width, Some(&self.x)).and_then(|wide| {
+            let narrow = rate(&mut scratch, width * STORAGE_PROBE_RATIO, None)?;
             // The response over a probe width is that width times the rate
             // response, which is linear in the width to leading order.
             let ratio = STORAGE_PROBE_RATIO.recip();
-            let scale = width / (2. * advance) / (ratio - 1.);
+            let scale = width / (ratio - 1.);
             for ((x, narrow), wide) in self.x.iter_mut().zip(narrow).zip(wide) {
                 *x += scale * (narrow - wide);
             }
-            Ok(())
+            Ok(true)
         });
         self.rate_rows = Some(scratch);
         result
@@ -434,6 +444,7 @@ fn instant(
     sample: Sample,
     step: f64,
     control: Option<&Control>,
+    rate_end: f64,
 ) -> Result<bool, Error> {
     rows.solve_instant(devices, sample, 0., control)
         .map(|_| false)
@@ -443,7 +454,7 @@ fn instant(
             // companion width, without committing any storage increment.
             let width = step * INSTANT_PROBE_FRACTION;
             rows.solve_instant(devices, sample, width, control)?;
-            rows.add_source_rates(devices, sample, width, control)
+            rows.add_source_rates(devices, sample, width, control, rate_end)
                 .map(|_| true)
         })
 }
@@ -504,8 +515,9 @@ fn resolve_modes(
     sample: Sample,
     step: f64,
     control: Option<&Control>,
+    rate_end: f64,
 ) -> Result<bool, Error> {
-    let fallback = instant(rows, devices, sample, step, control)?;
+    let fallback = instant(rows, devices, sample, step, control, rate_end)?;
     if !devices.iter().any(|d| invalid_margin(d, &rows.x)) {
         return Ok(fallback);
     }
@@ -557,7 +569,7 @@ fn resolve_modes(
                 devices[i].conducting ^= invalid_margin(&devices[i], &rows.x);
             }
         }
-        let fallback = instant(rows, devices, sample, step, control)?;
+        let fallback = instant(rows, devices, sample, step, control, rate_end)?;
         if passive
             .iter()
             .all(|&i| !invalid_margin(&devices[i], &rows.x))
@@ -1067,12 +1079,24 @@ pub(super) fn simulate(
         hold_unknown_inverted_gates(&mut devices, c, &pending);
     }
     update_drives(&mut devices, &clocks, Sample::step(0., 0.));
+    let next_pwm_edge = |timers: &[(_, _, phase_shift_pwm::PhaseShiftPwm)]| {
+        timers
+            .iter()
+            .map(|(_, _, timer)| timer.next_edge())
+            .fold(f64::INFINITY, f64::min)
+    };
+    // The interval the solver advances next ends at the first reserved
+    // boundary or grid sample after the instant.
+    let mut interval_end = next_discontinuity(0., &clocks, &physical, &switches, control.as_ref())
+        .min(next_pwm_edge(&phase_shift))
+        .min(grid_time(1));
     resolve_modes(
         &mut rows,
         &mut devices,
         Sample::step(0., 0.),
         step,
         control.as_ref(),
+        interval_end,
     )?;
     update_history(&mut devices, &rows.x, 0., base_method);
     let mut time = 0.;
@@ -1091,12 +1115,6 @@ pub(super) fn simulate(
     let mut merge_grid = false;
     let mut grid_rows = None;
     let mut observe_rows = None;
-    let next_pwm_edge = |timers: &[(_, _, phase_shift_pwm::PhaseShiftPwm)]| {
-        timers
-            .iter()
-            .map(|(_, _, timer)| timer.next_edge())
-            .fold(f64::INFINITY, f64::min)
-    };
     loop {
         if should_stop(time) {
             return Err(Error::new("simulationCanceled", "Simulation canceled"));
@@ -1200,7 +1218,8 @@ pub(super) fn simulate(
             let reserved =
                 next_discontinuity(time, &clocks, &physical, &switches, control.as_ref())
                     .min(next_pwm_edge(&phase_shift));
-            let right = time.midpoint(reserved.min(grid_time(tick + u64::from(on_grid))));
+            interval_end = reserved.min(grid_time(tick + u64::from(on_grid)));
+            let right = time.midpoint(interval_end);
             update_drives(
                 &mut devices,
                 &clocks,
@@ -1219,7 +1238,14 @@ pub(super) fn simulate(
                 interval_start: if boundary { time } else { control_time },
                 ..Sample::step(time, time)
             };
-            let fallback = resolve_modes(&mut rows, &mut devices, sample, step, control.as_ref())?;
+            let fallback = resolve_modes(
+                &mut rows,
+                &mut devices,
+                sample,
+                step,
+                control.as_ref(),
+                interval_end,
+            )?;
             let source_conflict = fallback
                 && !rows.sources.is_empty()
                 && probe_rows
@@ -1331,6 +1357,7 @@ pub(super) fn simulate(
                 sample,
                 step,
                 control.as_ref(),
+                end,
             )
             .map_or(f64::NEG_INFINITY, |_| {
                 margin_residual(&probe_devices[i], &probe_rows.x).expect("passive junction")
@@ -1434,9 +1461,25 @@ pub(super) fn simulate(
         {
             // A backward-Euler interval gives a source-set storage rate as
             // its secant. The trapezoidal rule would carry that error as an
-            // alternation, so resume from the rate at the instant.
-            instant(&mut probe_rows, &devices, accepted, step, control.as_ref())?;
-            update_history(&mut devices, &probe_rows.x, 0., base_method);
+            // alternation, so resume from the rate at the instant when the
+            // interval that follows it is known.
+            let grid = grid_time(tick);
+            let next_grid = if at < grid && !same_clock_time(at, grid) {
+                grid
+            } else {
+                grid_time(tick + 1)
+            };
+            let following = next_discontinuity(at, &clocks, &physical, &switches, control.as_ref())
+                .min(next_pwm_edge(&phase_shift))
+                .min(next_grid);
+            // Such a storage makes the instant singular, so read it with the
+            // probe and keep the secant when no rate can be read.
+            let width = step * INSTANT_PROBE_FRACTION;
+            let control = control.as_ref();
+            probe_rows.solve_instant(&devices, accepted, width, control)?;
+            if probe_rows.add_source_rates(&devices, accepted, width, control, following)? {
+                update_history(&mut devices, &probe_rows.x, 0., base_method);
+            }
         }
         if merge_grid
             && (at == end
