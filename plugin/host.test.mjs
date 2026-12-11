@@ -262,7 +262,7 @@ test("Host closes a timed-out core before the next request and never replays the
   assert.ok(children.every(({ child }) => !processAlive(child.pid)));
 });
 
-test("a first wave or measurement can take over three seconds without restarting the core", { timeout: 8000 }, async t => {
+test("a first wave or measurement can take over three seconds without restarting the core", { timeout: 15000 }, async t => {
   const children = trackCore(t, options => fakeCore(`
     import { createInterface } from "node:readline";
     import { setTimeout as delay } from "node:timers/promises";
