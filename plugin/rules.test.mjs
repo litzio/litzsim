@@ -205,6 +205,11 @@ test("creating blank and bundled circuits returns a saved revision and never rep
   const folder = mkdtempSync(path.join(tmpdir(), "litzsim-create-"));
   try {
     const directory = path.join(root, "examples");
+    const catalog = JSON.parse(readFileSync(path.join(directory, "catalog.json"), "utf8"));
+    const listed = await call("listExamples", { directory });
+    assert.deepEqual(listed.examples, catalog);
+    assert.ok(listed.examples.every(example => typeof example.category === "string" && example.category.length > 0));
+    assert.equal(listed.examples.find(example => example.file === "buck.litzsim").category, "DC-DC");
     const blank = path.join(folder, "blank.litzsim");
     const example = "buck.litzsim";
     const original = path.join(directory, example);

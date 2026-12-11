@@ -146,6 +146,12 @@ export function defaultRun(runs, preferred) {
   return (completed.find(run => run.runId === preferred) ?? completed[0])?.runId ?? null;
 }
 
+export function chooseWaveformRun(runs, requested, current, preferred, circuitFile, keepCurrent) {
+  if (requested && runs.some(run => run.runId === requested)) return requested;
+  if (keepCurrent && runs.some(run => run.runId === current)) return current;
+  return defaultRun(runs, preferred) ?? (circuitFile ? runs[0]?.runId : null) ?? null;
+}
+
 /**
  * A new run keeps the visible time range where it still has rows; a whole-run view
  * stays whole, so a finished run that is longer or shorter shows all of it.

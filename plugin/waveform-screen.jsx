@@ -17,5 +17,6 @@ export default function WaveformScreen({ React, ui, invoke, storage, confirm, op
     },
   }), [invoke, confirm, storage, channel, openScreen]);
   const waveOpen = /\.litzwave$/i.test(fileOpen?.path ?? "") ? fileOpen : null;
-  return <Waveform ui={ui} adapter={adapter} circuitFile={waveOpen ? undefined : fileOpen?.path} waveOpen={waveOpen} />;
+  return <Waveform ui={ui} adapter={adapter} circuitFile={waveOpen ? undefined : fileOpen?.path}
+    circuitRequest={fileOpen?.request} waveOpen={waveOpen} />;
 }

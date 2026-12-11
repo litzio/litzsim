@@ -14,6 +14,8 @@ struct Example {
     file: String,
     title: String,
     description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    category: Option<String>,
 }
 
 struct Selection<'a>(Vec<&'a str>);
