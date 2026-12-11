@@ -1043,49 +1043,81 @@ test("the file picker routes the chosen Host path to a file-bound circuit screen
   assert.equal(errors.length, 1);
 });
 
-test("an accepted run opens only a missing waveform tab for its circuit", async () => {
+test("progress opens a missing waveform tab once after publication or completion", async () => {
   const editor = readFileSync(new URL("./editor.jsx", import.meta.url), "utf8");
   const screen = readFileSync(new URL("./screen.jsx", import.meta.url), "utf8");
   const startRun = /^  function startRun\(\) \{[\s\S]+?^  \}/m.exec(editor)?.[0];
+  const acceptRunStatus = /^  function acceptRunStatus\(.*\) \{[\s\S]+?^  \}/m.exec(editor)?.[0];
   const showWaveform = /^  function showWaveform\(.*\) \{[\s\S]+?^  \}/m.exec(editor)?.[0];
   const route = /^    async openScreen\(.*\) \{[\s\S]+?^    \}/m.exec(screen)?.[0];
-  assert.ok(startRun && showWaveform && route);
+  assert.ok(startRun && acceptRunStatus && showWaveform && route);
 
   const file = "C:\\Work\\Buck.litzsim";
-  const events = [];
+  const requests = [];
   const errors = [];
   const openScreen = new Function("openScreen", "WAVEFORM_SCREEN", `return ({${route}}).openScreen;`)(
-    (id, options) => { events.push({ id, options }); return true; }, "waveform");
+    (id, options) => { requests.push({ id, options }); return true; }, "waveform");
+  const latestRun = { current: null };
+  const runFile = { current: null };
   let task;
   let rejectStart = false;
+  let runNumber = 0;
   const handlers = new Function("adapter", "withCommittedInputs", "refreshDisk", "latest", "lockedUntil",
     "RUN_REVEAL_MS", "setStart", "startNotice", "updateRun", "observeRun", "setError", "runInProgressText", "failureText",
-    `${startRun}\n${showWaveform}\nreturn { startRun, showWaveform };`)(
+    "latestRun", "runFile", "waveformRequestedFor",
+    `${startRun}\n${acceptRunStatus}\n${showWaveform}\nreturn { startRun, acceptRunStatus, showWaveform };`)(
     { openScreen, async call(op, input) {
       assert.equal(op, "start");
       assert.equal(input.file, file);
       if (rejectStart) throw Object.assign(new Error("Already running"), { code: "runInProgress" });
-      return { runId: "run-1" };
+      return { runId: `run-${++runNumber}`, state: "running" };
     } },
     action => { task = action(); }, async () => true,
     { current: { sheet: { layout: {} }, storage: { file } } }, { current: 0 }, 300,
-    () => {}, () => {}, () => events.push("run accepted"), (_previous, status) => status,
-    message => errors.push(message), () => "Already running", failure => failure.message);
+    () => {}, () => {}, (next, target = runFile.current) => { latestRun.current = next; runFile.current = target; },
+    observeRun, message => errors.push(message), () => "Already running", failure => failure.message,
+    latestRun, runFile, { current: null });
+
+  const poll = async (status, revealAt = latestRun.current.timing.revealAt) => {
+    handlers.acceptRunStatus({ runId: latestRun.current.runId, ...status }, revealAt, { fromPoll: true });
+    await Promise.resolve();
+  };
+  const expected = { id: "waveform", options: { beside: true, file, ifAbsent: true } };
 
   handlers.startRun();
   await task;
-  assert.deepEqual(events, ["run accepted", { id: "waveform", options: { beside: true, file, ifAbsent: true } }]);
+  assert.equal(requests.length, 0);
+  await poll({ state: "running", writtenTime: null });
+  assert.equal(requests.length, 0);
+  await poll({ state: "failed", error: { code: "invalidCircuit", targetId: "VC.p" } });
+  assert.equal(latestRun.current.error.code, "invalidCircuit");
+  assert.equal(requests.length, 0);
+
+  handlers.startRun();
+  await task;
+  await poll({ state: "running", writtenTime: 0 }, latestRun.current.timing.revealAt - 1);
+  assert.equal(requests.length, 0);
+  await poll({ state: "running", writtenTime: 0 });
+  assert.deepEqual(requests, [expected]);
+  await poll({ state: "running", writtenTime: 0.001 });
+  await poll({ state: "completed", writtenTime: 0.005 });
+  assert.deepEqual(requests, [expected]);
+
+  handlers.startRun();
+  await task;
+  await poll({ state: "completed" });
+  assert.deepEqual(requests, [expected, expected]);
   assert.deepEqual(errors, []);
 
   rejectStart = true;
   handlers.startRun();
   await task;
-  assert.equal(events.length, 2);
+  assert.equal(requests.length, 2);
   assert.deepEqual(errors, ["Already running"]);
 
   handlers.showWaveform(file);
   await Promise.resolve();
-  assert.deepEqual(events.at(-1), { id: "waveform", options: { beside: true, file, ifAbsent: undefined } });
+  assert.deepEqual(requests.at(-1), { id: "waveform", options: { beside: true, file, ifAbsent: undefined } });
 });
 
 test("renaming a circuit moves saved graphs with the waveform screen closed", async () => {

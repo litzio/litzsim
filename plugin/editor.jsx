@@ -423,6 +423,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const retryCreation = useRef(null);
   const [run, setRun] = useState(null);
   const latestRun = useRef(null);
+  const waveformRequestedFor = useRef(null);
   const lockedUntil = useRef(0);
   const stopRequest = useRef(null);
   const [stoppingRun, setStoppingRun] = useState(null);
@@ -1345,7 +1346,6 @@ export function Editor({ ui, adapter, fileOpen }) {
         lockedUntil.current = at + RUN_REVEAL_MS;
         setStart(startNotice(started.runId, layout.labelWarnings));
         updateRun(observeRun(null, { ...started, attempt }, at, requestedAt), file);
-        showWaveform(file, { ifAbsent: true });
       } catch (error) {
         lockedUntil.current = Date.now() + RUN_REVEAL_MS;
         if (error?.code === "runInProgress") return setError(runInProgressText(error, file));
@@ -1355,10 +1355,17 @@ export function Editor({ ui, adapter, fileOpen }) {
     });
   }
 
-  function acceptRunStatus(status, revealAt) {
+  function acceptRunStatus(status, revealAt, { fromPoll = false } = {}) {
     const current = latestRun.current;
     if (!current || current.runId !== status.runId || current.timing.revealAt !== revealAt) return;
-    updateRun(observeRun(current, status, Date.now()));
+    const next = observeRun(current, status, Date.now());
+    if (next === current) return;
+    updateRun(next);
+    if (fromPoll && next.attempt && waveformRequestedFor.current !== next.attempt
+        && next.state !== "failed" && (next.state === "completed" || Number.isFinite(next.writtenTime))) {
+      waveformRequestedFor.current = next.attempt;
+      showWaveform(runFile.current, { ifAbsent: true });
+    }
   }
 
   async function stopRun({ runId, timing: { revealAt } }) {
@@ -1399,7 +1406,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       inFlight = true;
       try {
         const status = await adapter.call("status", request);
-        if (live) acceptRunStatus(status, run.timing.revealAt);
+        if (live) acceptRunStatus(status, run.timing.revealAt, { fromPoll: true });
       } catch (failure) {
         if (live && latestRun.current?.timing.revealAt === run.timing.revealAt && activeRun(latestRun.current)) setError(failureText(failure));
       } finally {
