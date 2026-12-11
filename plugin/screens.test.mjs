@@ -7,9 +7,9 @@ import { test } from "node:test";
 import { startRequest } from "./host.mjs";
 import { TRACE_COLORS, addPlotSignal, defaultRun, keepSignals, keepView } from "./plot.js";
 import {
-  FILE_ACTIONS, HELLO_SIGNAL, PROGRESS_EXPIRES_MS, RESULT_KEY, WAVEFORM_SCREEN, WAVE_VIEW_KEY, circuitSignal, coreCall, fileName,
+  FILE_ACTIONS, HELLO_SIGNAL, PROGRESS_EXPIRES_MS, RESULT_KEY, WAVEFORM_SCREEN, WAVE_VIEW_KEY, canRefreshWave, circuitSignal, coreCall, fileName,
   circuitFolder, fileOpenRequest, isDiskDirty, moveWaveView, movedRunsNotice, postSignal, progressAfterResult, publishResult, readSignal, resultPointer, resultSession, resultPublisher, resultStatus,
-  receiveRunProgress, recordedCircuit, runSignal, sameFile, sameResult, watchCircuitRevision, waveformRunSelection, waveTimeView, waveViewSession, waveViewSettings, waveViewSourceKey,
+  readWaveFrame, receiveRunProgress, recordedCircuit, runSignal, sameFile, sameResult, watchCircuitRevision, waveformRunSelection, waveTimeView, waveViewSession, waveViewSettings, waveViewSourceKey,
 } from "./rules.js";
 import { apply, call, memoryStorage, root, send } from "./fixtures.mjs";
 import { observeRun, runDisplay } from "./run-progress.js";
@@ -1029,6 +1029,46 @@ test("the selected execution's state is available without enabling partial plott
     assert.equal(signal.writtenTime, expected);
     assert.equal(readSignal({ ...signal, writtenTime }).writtenTime, expected);
   }
+});
+
+test("dragging defers visible traces and extrema through partial, completed and canceled updates", async () => {
+  const view = { channels: ["VC_V"], from_s: 0.2, to_s: 0.4, pixels: 450 };
+  const extrema = { from_s: 0, to_s: 1, pixels: 1 };
+  const live = { closed: false, drag: null, seq: 0, runKey: "run", streaming: true };
+  const start = call => {
+    const request = { seq: live.seq, runKey: live.runKey };
+    return readWaveFrame(call, view, () => canRefreshWave(live, request), () => extrema);
+  };
+  for (const state of ["running", "completed", "canceled"]) {
+    const calls = [];
+    const response = { writtenTime: state === "completed" ? 1 : 0.5, complete: state === "completed" };
+    const pendingExtrema = Promise.withResolvers();
+    const read = async (op, params) => {
+      calls.push([op, params]);
+      return params.pixels === 1 ? pendingExtrema.promise : response;
+    };
+    live.streaming = true;
+    const inFlight = start(read);
+    await Promise.resolve();
+    assert.equal(calls.length, 2, "hold the second reply in flight");
+    live.drag = {};
+    live.streaming = state === "running";
+    pendingExtrema.resolve(response);
+    assert.equal(await inFlight, null, "a late extrema reply cannot publish a frame during a drag");
+    calls.length = 0;
+    assert.equal(await start(read), null);
+    assert.deepEqual(calls, [], "neither query starts until release");
+    live.drag = null;
+    live.seq += 1;
+    assert.deepEqual(await start(read), { trace: response, extrema: response });
+    assert.deepEqual(calls, [["wave", view], ["wave", { ...view, ...extrema }]]);
+  }
+
+  const pendingTrace = Promise.withResolvers();
+  const read = start(() => pendingTrace.promise);
+  live.drag = {};
+  pendingTrace.resolve({ writtenTime: 1, complete: true });
+  assert.equal(await read, null, "a late trace reply cannot start an extrema query while held");
 });
 
 test("a managed waveform locates its recorded circuit without changing the Host's path spelling", async () => {

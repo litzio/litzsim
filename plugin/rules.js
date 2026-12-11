@@ -835,6 +835,20 @@ export function recordedTime(run) {
   return Number.isFinite(time) && time >= 0 ? time : null;
 }
 
+export function canRefreshWave(live, request = live) {
+  return !live.closed && !live.drag && live.seq === request.seq && live.runKey === request.runKey;
+}
+
+/** Read visible traces and any missing extrema as one update of the current view. */
+export async function readWaveFrame(call, params, current, extremaQuery) {
+  if (!current()) return null;
+  const trace = await call("wave", params);
+  if (!current()) return null;
+  const query = extremaQuery(trace);
+  const extrema = query ? await call("wave", { ...params, ...query }) : null;
+  return current() ? { trace, extrema } : null;
+}
+
 /** Resolve the recorded circuit using the waveform path's original spelling. */
 export async function recordedCircuit(call, waveFile) {
   const match = /^(.*[\\/])runs[\\/]([^\\/]+)[\\/]result\.litzwave$/i.exec(waveFile);

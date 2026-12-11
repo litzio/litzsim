@@ -6,8 +6,8 @@ import {
   showsTimeAxis, tickLabels, ticks, timeAxisProblem, toggleSignalAxis, zoomAxis, zoomRange,
 } from "./plot.js";
 import {
-  HELLO_SIGNAL, PROGRESS_EXPIRES_MS, defaultWaveCursors, errorNotice, failureText, fileName, integrationStepText, postSignal,
-  progressAfterResult, readSignal, receiveRunProgress, recordedCircuit, recordedTime, resultSession, resultStatus, sameFile, sameResult, watchCircuitRevision,
+  HELLO_SIGNAL, PROGRESS_EXPIRES_MS, canRefreshWave, defaultWaveCursors, errorNotice, failureText, fileName, integrationStepText, postSignal,
+  progressAfterResult, readSignal, readWaveFrame, receiveRunProgress, recordedCircuit, recordedTime, resultSession, resultStatus, sameFile, sameResult, watchCircuitRevision,
   waveformRunSelection, waveTimeView, waveViewSession, waveViewSourceKey,
 } from "./rules.js";
 import { activeRun, elapsedLabel, observeRun, RUN_POLL_MS } from "./run-progress.js";
@@ -1006,29 +1006,30 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
     return width;
   }
 
-  // While zoomed, the visible range does not cover all rows that can grow the
-  // automatic Y axis. Read just the unaccounted suffix, with one bucket.
-  async function liveExtremes(response, params, canApply) {
+  // While zoomed, a single bucket covers the rows outside the visible range.
+  // During a run, only its suffix since the last extrema query is needed.
+  function extremaQuery(params, range, streaming, writtenTime) {
     const through = live.extremesThrough;
-    let extremes = response;
-    if (params.from_s !== live.full[0] || params.to_s !== live.full[1]) {
-      const channels = params.channels.filter(name => (through.get(name) ?? -1) < response.writtenTime);
-      if (!channels.length) return false;
-      const from_s = Math.min(...channels.map(name => through.get(name) ?? live.full[0]));
-      extremes = await adapter.call("wave", { ...params, channels, from_s, to_s: live.full[1], pixels: 1 });
-    }
-    if (!canApply()) return false;
+    const channels = params.channels.filter(name => streaming
+      ? (through.get(name) ?? -1) < writtenTime : !live.extremes.has(name) || through.has(name));
+    if (!channels.length) return null;
+    const from_s = streaming ? Math.min(...channels.map(name => through.get(name) ?? range[0])) : range[0];
+    return { channels, from_s, to_s: range[1], pixels: 1 };
+  }
+
+  function applyExtrema(extrema, streaming) {
     let changed = false;
-    for (const { name, minimum, maximum } of extremes.channels) {
+    for (const { name, minimum, maximum } of extrema.channels) {
       if (minimum === null || maximum === null) continue;
-      const previous = live.extremes.get(name) ?? [Infinity, -Infinity];
-      const low = Math.min(previous[0], minimum);
-      const high = Math.max(previous[1], maximum);
-      if (low !== previous[0] || high !== previous[1]) {
+      const previous = live.extremes.get(name);
+      const low = streaming ? Math.min(previous?.[0] ?? Infinity, minimum) : minimum;
+      const high = streaming ? Math.max(previous?.[1] ?? -Infinity, maximum) : maximum;
+      if (low !== previous?.[0] || high !== previous?.[1]) {
         live.extremes.set(name, [low, high]);
         changed = true;
       }
-      through.set(name, extremes.writtenTime);
+      if (streaming) live.extremesThrough.set(name, extrema.writtenTime);
+      else live.extremesThrough.delete(name);
     }
     if (changed) live.autoRanges = new WeakMap();
     return changed;
@@ -1038,8 +1039,7 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
   function fetchExact() {
     const current = live.run;
     const channels = shownChannels(live.graphs, current?.channels);
-    if (!current || !channels.length || live.closed) return;
-    if (live.streaming && live.drag) return;
+    if (!current || !channels.length || !canRefreshWave(live)) return;
     // A hidden tab has no width to draw for: ask when it is shown (see the resize observer).
     const pixels = plotWidth();
     if (!pixels) {
@@ -1056,18 +1056,27 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
     const params = {
       ...live.target, channels, from_s: view[0], to_s: view[1], pixels,
     };
-    const canApply = () => seq === live.seq && live.runKey === key && !live.closed
-      && (!streaming || (!live.drag && plotWidth() > 0));
-    adapter.call("wave", params).then(async response => {
-      if (!canApply()) return;
+    const request = { seq, runKey: key };
+    const range = streaming ? live.full : current.timeRange;
+    const coversRange = view[0] <= range[0] && view[1] >= range[1];
+    const canApply = () => canRefreshWave(live, request) && plotWidth() > 0;
+    readWaveFrame(adapter.call, params, canApply, trace => (
+      coversRange ? null : extremaQuery(params, range, streaming, trace.writtenTime)
+    )).then(frame => {
+      if (!frame || !canApply()) return;
       const received = performance.now();
-      const resized = streaming && await liveExtremes(response, params, canApply);
-      if (!canApply()) return;
-      live.exact = { view, pixels, writtenTime: response.writtenTime, complete: response.complete,
-        series: new Map(response.channels.map(series => [series.name, series])) };
-      if (streaming) setDrawn({ key, time: response.writtenTime });
-      if (resized) redrawForSize();
-      else drawAll();
+      const { trace } = frame;
+      const extrema = coversRange ? trace : frame.extrema;
+      const resized = extrema && applyExtrema(extrema, streaming);
+      const changedState = live.exact?.streaming !== streaming;
+      live.exact = { view, pixels, streaming, writtenTime: trace.writtenTime, complete: trace.complete,
+        series: new Map(trace.channels.map(series => [series.name, series])) };
+      if (streaming || current.state === "canceled") setDrawn({ key, time: trace.writtenTime });
+      if (resized || changedState) {
+        measurePlotAxes();
+        live.width = plotWidth();
+      }
+      drawAll();
       shown(seq, sent, received);
     }).catch(failure => {
       if (canApply() && !(streaming && ["waveformNotReady", "runNotCompleted"].includes(failure?.code))) fail(failure);
@@ -1098,7 +1107,7 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
   function fetchMeasure() {
     const current = live.run;
     const channels = shownChannels(live.graphs, current?.channels);
-    if (!current || !live.cursorsOn || live.closed || (live.streaming && (live.drag || !plotWidth()))) return;
+    if (!current || !live.cursorsOn || !canRefreshWave(live) || !plotWidth()) return;
     live.measureSeq += 1;
     if (!channels.length) {
       setReadout(null);
@@ -1112,13 +1121,11 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
     live.measureAgain = false;
     const [seq, key] = [live.measureSeq, live.runKey];
     const cursor = [...live.cursor];
+    const canApply = () => canRefreshWave(live) && seq === live.measureSeq && live.runKey === key;
     adapter.call("measure", { ...live.target, channels, from_s: cursor[0], to_s: cursor[1] }).then(response => {
-      if (seq === live.measureSeq && live.runKey === key && !live.closed && !(live.streaming && live.drag)) {
-        setReadout({ cursor, ...response });
-      }
+      if (canApply()) setReadout({ cursor, ...response });
     }).catch(failure => {
-      if (!live.closed && seq === live.measureSeq && live.runKey === key
-        && !(activeRun(current) && ["waveformNotReady", "runNotCompleted"].includes(failure?.code))) fail(failure);
+      if (canApply() && !(activeRun(current) && ["waveformNotReady", "runNotCompleted"].includes(failure?.code))) fail(failure);
     })
       .finally(() => {
         live.measuring = false;
@@ -1219,6 +1226,9 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
     pointercancel(graphId, canvas) {
       releaseDrag();
     },
+    lostpointercapture() {
+      releaseDrag();
+    },
     dblclick(graphId, canvas, event) {
       event.preventDefault();
       if (live.run) fullView(event.timeStamp, graphId);
@@ -1234,8 +1244,9 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
     },
   };
   function releaseDrag() {
+    if (!live.drag) return;
     live.drag = null;
-    if (!live.streaming) return;
+    if (live.input?.seq === live.seq) live.input.seq += 1;
     live.seq += 1;
     fetchExact();
     fetchMeasure();
@@ -1253,7 +1264,7 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
           return;
         }
         canvases.current.set(graphId, canvas);
-        const off = ["wheel", "pointerdown", "pointermove", "pointerup", "pointercancel", "dblclick", "keydown"].map(type => {
+        const off = ["wheel", "pointerdown", "pointermove", "pointerup", "pointercancel", "lostpointercapture", "dblclick", "keydown"].map(type => {
           const listener = event => handlerRef.current[type](graphId, canvas, event);
           const options = type === "wheel" ? { passive: false } : undefined;
           canvas.addEventListener(type, listener, options);
@@ -1291,37 +1302,13 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
     if (changedSource) saveView();
   }, [runKey, streaming]);
 
-  // A single bucket yields exact extrema from all original rows with a small reply.
-  // Reuse these for all graphs in this run, even while the X axis is zoomed.
-  useLayoutEffect(() => {
-    if (!run || streaming) return undefined;
-    const channels = shownChannels(live.graphs, run.channels)
-      .filter(name => !live.extremes.has(name) || live.extremesThrough.has(name));
-    if (!channels.length) return undefined;
-    let canceled = false;
-    adapter.call("wave", {
-      ...target, channels, from_s: run.timeRange[0], to_s: run.timeRange[1], pixels: 1,
-    }).then(response => {
-      if (canceled) return;
-      for (const { name, minimum, maximum } of response.channels) {
-        live.extremes.set(name, [minimum, maximum]);
-        live.extremesThrough.delete(name);
-      }
-      for (const graph of live.graphs) {
-        if (graph.signals.some(signal => channels.includes(signal.name))) live.autoRanges.delete(graph.signals);
-      }
-      redrawForSize();
-    }).catch(failure => { if (!canceled) fail(failure); });
-    return () => { canceled = true; };
-  }, [runKey, channelKey, streaming]);
-
   useLayoutEffect(() => {
     live.seq += 1;
     fetchExact();
   }, [runKey, channelKey, streaming]);
 
   useEffect(() => {
-    if (!streaming || live.drag || writtenTime <= (live.exact?.writtenTime ?? -1)) return;
+    if (!streaming || writtenTime <= (live.exact?.writtenTime ?? -1)) return;
     fetchExact();
     fetchMeasure();
   }, [streaming, writtenTime]);
@@ -1369,6 +1356,7 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
 
   // Settings, cursors and graph changes redraw from the live state after each render.
   function redrawForSize() {
+    if (live.drag) return;
     measurePlotAxes();
     const width = plotWidth();
     drawAll();
@@ -1706,7 +1694,7 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
       }</WavePopover></span>
       <span>{`${run.channels.length}개 신호${streaming ? "" : ` · 원본 ${run.rows.toLocaleString("ko-KR")}행`}`}</span>
       {(streaming || run.state === "canceled") && <span>
-        {`기록 ${formatValue(streaming && drawn?.key === runKey ? drawn.time : run.writtenTime, "s", 4)}까지`}
+        {`기록 ${formatValue(drawn?.key === runKey ? drawn.time : run.writtenTime, "s", 4)}까지`}
       </span>}
     </footer>
   </>);
