@@ -72,16 +72,24 @@ impl Rows {
         }
     }
 
-    /// Whether a source command steps at this boundary. A held continuous
-    /// command keeps the integration method; see `Control::jumps`.
-    fn source_steps(&self, devices: &[Device], control: &Control, time: f64, left: &[f64]) -> bool {
+    /// Whether a source command stepped since the previous control boundary
+    /// at `from`. A held continuous command keeps the integration method;
+    /// see `Control::jumps`.
+    fn source_steps(
+        &self,
+        devices: &[Device],
+        control: &Control,
+        from: f64,
+        to: f64,
+        left: &[f64],
+    ) -> bool {
         self.sources.iter().any(|&i| {
             let d = &devices[i];
             let Kind::SignalSource { input, gain, .. } = d.kind else {
                 unreachable!()
             };
             self.b[d.branch()] != gain * control.signal_value(input)
-                && control.jumps(input, time, left)
+                && control.jumps(input, from, to, left)
         })
     }
 
@@ -946,7 +954,9 @@ pub(super) fn simulate(
     let mut left = vec![0.; size];
     let mut natural: Option<usize> = None;
     let mut damping_until = 0.;
+    let commands = !rows.sources.is_empty() || !resistors.is_empty();
     let mut left_values = Vec::new();
+    let mut restart_left = vec![0.; size];
     let mut merge_grid = false;
     let mut grid_rows = None;
     let mut observe_rows = None;
@@ -976,7 +986,7 @@ pub(super) fn simulate(
         let mut switching = false;
         let mut control_changed = false;
         if boundary && let Some(c) = &mut control {
-            if !rows.sources.is_empty() || !resistors.is_empty() {
+            if commands {
                 c.copy_values(&mut left_values);
             }
             let read = read_for_devices(&devices, &rows.x);
@@ -1050,8 +1060,10 @@ pub(super) fn simulate(
                     c.capture_after_latch(time, time == stop, read_for_devices(&devices, &rows.x))?;
             }
             update_comparator_gates(&mut devices, c, time)?;
-            switching |= update_resistances(&mut devices, &resistors, c, time, Some(&left_values))?;
-            switching |= rows.source_steps(&devices, c, time, &left_values);
+            let left = Some((control_time, left_values.as_slice()));
+            switching |= update_resistances(&mut devices, &resistors, c, time, left)?;
+            switching |= rows.source_steps(&devices, c, control_time, time, &left_values);
+            c.clear_sensor_steps();
             control_time = time;
         }
         if let Some(i) = natural {
@@ -1081,6 +1093,7 @@ pub(super) fn simulate(
                 interval_start: if boundary { time } else { control_time },
                 ..Sample::step(time, time)
             };
+            restart_left.copy_from_slice(&rows.x);
             let fallback = resolve_modes(&mut rows, &mut devices, sample, step, control.as_ref())?;
             let source_conflict = fallback
                 && !rows.sources.is_empty()
@@ -1100,6 +1113,12 @@ pub(super) fn simulate(
                     &mut source_warning,
                 );
             update_history(&mut devices, &rows.x, 0., base_method);
+            if commands && let Some(c) = &mut control {
+                c.note_sensor_steps(
+                    read_for_devices(&devices, &restart_left),
+                    read_for_devices(&devices, &rows.x),
+                );
+            }
             if damp
                 && (time > 0.
                     || source_conflict
@@ -1512,6 +1531,103 @@ mod tests {
                 "{load} step: {values:?}"
             );
         }
+    }
+
+    #[test]
+    fn steps_seen_after_their_instant_still_damp() {
+        // 50 us steps. Each command steps between two control boundaries:
+        // a step at 120 us read by a variable resistor at 150 us, a voltage
+        // step at 100 us passed on by a sensor, and a sign() crossing of a
+        // sensed ramp. The 150 us boundary must restart and damp.
+        let run = |parts: serde_json::Value, nets: serde_json::Value| {
+            let mut input = serde_json::json!({
+                "version": 19,
+                "layout": {},
+                "simulation": {"timeStep_s": 5e-5, "stopTime_s": 4e-4},
+                "parts": {"G": {"type": "ground", "parameters": {}}},
+                "nets": nets
+            });
+            input["parts"]
+                .as_object_mut()
+                .unwrap()
+                .extend(parts.as_object().unwrap().clone());
+            let circuit = Document::from_bytes(input.to_string().as_bytes()).unwrap();
+            super::super::simulate(&circuit, || false).unwrap()
+        };
+        let capacitor = |esr: f64| serde_json::json!({"type": "capacitor", "parameters": {"capacitance_F": 1e-4, "initialVoltage_V": 0, "esr_ohm": esr}, "record": {"current": true}});
+        // Rows after the 150 us boundary: its right limit, then the grid.
+        let after = |wave: &Waveform| {
+            let rows = wave.rows().collect::<Vec<_>>();
+            let start = rows.iter().rposition(|row| same_clock_time(row[0], 1.5e-4)).unwrap();
+            rows[start..]
+                .iter()
+                .map(|row| row.to_vec())
+                .collect::<Vec<_>>()
+        };
+
+        let resistor = run(
+            serde_json::json!({
+                "ST": {"type": "step", "parameters": {"stepTime_s": 1.2e-4, "before": 1, "after": 0.01}},
+                "V1": {"type": "dc", "parameters": {"voltage_V": 1}},
+                "VR": {"type": "variableResistor", "parameters": {}},
+                "C1": capacitor(0.)
+            }),
+            serde_json::json!({
+                "r": ["ST.out", "VR.r"],
+                "a": ["V1.p", "VR.p"],
+                "b": ["VR.n", "C1.p"],
+                "g": ["G.ref", "V1.n", "C1.n"]
+            }),
+        );
+        let rows = after(&resistor);
+        // 0.784 V across 0.01 ohm at the boundary, then damped ripple.
+        assert!((rows[0][1] - 21.6).abs() < 1e-9, "{rows:?}");
+        assert!(rows[1..].iter().all(|row| row[1].abs() < 0.04), "{rows:?}");
+
+        let sensed = |esr, expression: Option<&str>| {
+            let mut parts = serde_json::json!({
+                "ST": {"type": "step", "parameters": {"stepTime_s": 1e-4, "before": 0, "after": 1}},
+                "S1": {"type": "signalVoltage", "parameters": {"gain": 1}},
+                "R1": {"type": "resistor", "parameters": {"resistance_ohm": 1}},
+                "VS": {"type": "voltageSensor", "parameters": {"gain": 1}},
+                "K": {"type": "gain", "parameters": {"gain": 1}},
+                "S2": {"type": "signalVoltage", "parameters": {"gain": 1}, "record": {"voltage": true}},
+                "C1": capacitor(esr)
+            });
+            if let Some(expression) = expression {
+                // The sensor reads a ramp that crosses 1.225 V at 122.5 us.
+                parts["ST"] = serde_json::json!({"type": "ramp", "parameters": {"startTime_s": 0, "slope_per_s": 1e4, "finalValue": 10}});
+                parts["K"] = serde_json::json!({"type": "mathFunction", "parameters": {"inputCount": 1, "expression": expression}});
+            }
+            let gain_in = if expression.is_some() {
+                "K.in1"
+            } else {
+                "K.in"
+            };
+            let wave = run(
+                parts,
+                serde_json::json!({
+                    "cmd": ["ST.out", "S1.in"],
+                    "a": ["S1.p", "R1.p", "VS.p"],
+                    "sense": ["VS.out", gain_in],
+                    "cmd2": ["K.out", "S2.in"],
+                    "b": ["S2.p", "C1.p"],
+                    "g": ["G.ref", "S1.n", "R1.n", "VS.n", "S2.n", "C1.n"]
+                }),
+            );
+            after(&wave)
+        };
+        for rows in [sensed(0., None), sensed(0., Some("(1+sign(x1-1.225))/2"))] {
+            // Channels: time, C1_A, S2_V. The source steps to 1 V at the
+            // boundary and the capacitor current settles to zero.
+            assert!((rows[0][2] - 1.).abs() < 1e-12, "{rows:?}");
+            assert!(rows[0][1] > 1e3, "{rows:?}");
+            assert!(rows[1..].iter().all(|row| row[1] == 0.), "{rows:?}");
+        }
+        let rows = sensed(0.01, None);
+        assert!((rows[0][2] - 1.).abs() < 1e-12, "{rows:?}");
+        assert!((rows[0][1] - 100.).abs() < 1e-9, "{rows:?}");
+        assert!(rows[1..].iter().all(|row| row[1].abs() < 0.15), "{rows:?}");
     }
 
     #[test]

@@ -451,6 +451,20 @@ impl Equation {
         }
     }
 
+    /// Whether the source value steps at some time in (from, to].
+    fn steps_between(&self, from: f64, to: f64) -> bool {
+        let mut at = from;
+        loop {
+            at = self.next_corner(at);
+            if at > to && !same_clock_time(at, to) {
+                return false;
+            }
+            if self.left_value(at) != self.source_value(at) {
+                return true;
+            }
+        }
+    }
+
     fn left_value(&self, time: f64) -> f64 {
         match *self {
             Self::Carrier {
@@ -867,6 +881,9 @@ pub(super) struct Control<'a> {
     /// For each power input driver, the blocks whose step reaches it
     /// without passing through a state. See `jumps`.
     jump_sources: BTreeMap<usize, Vec<usize>>,
+    /// Sensors whose quantity stepped at an electrical restart since they
+    /// were last read.
+    stepped_sensors: Vec<bool>,
     source_path: Vec<usize>,
     resistance_consumers: BTreeMap<usize, &'a str>,
     active: bool,
@@ -1534,6 +1551,7 @@ impl<'a> Control<'a> {
         for (block, &used) in blocks.iter_mut().zip(&sample_inputs) {
             block.sample_input = used;
         }
+        let stepped_sensors = vec![false; blocks.len()];
         let jump_sources = power_inputs
             .values()
             .map(|&(_, driver)| (driver, jump_sources(&blocks, driver)))
@@ -1549,6 +1567,7 @@ impl<'a> Control<'a> {
             gates,
             power_inputs,
             jump_sources,
+            stepped_sensors,
             source_path,
             resistance_consumers,
             active,
@@ -1644,19 +1663,54 @@ impl<'a> Control<'a> {
         values.clone_from(&self.values);
     }
 
-    /// Whether the power input driven by `index` steps at this boundary:
-    /// a time source on its path steps at `time`, or a held discrete output
-    /// changed from `left`, the values before the boundary. Sensors and
-    /// states are continuous, so their held updates do not step.
-    pub(super) fn jumps(&self, index: usize, time: f64, left: &[f64]) -> bool {
+    /// Whether the power input driven by `index` stepped since the previous
+    /// control boundary at `from`. `left` holds the values after that
+    /// boundary. A step is an event on the input's path: a time source
+    /// steps in (from, to], a held discrete output changes, a sensed
+    /// quantity stepped at an electrical restart, or a stepping function
+    /// in an expression changes level. Other updates of a held input follow
+    /// a continuous signal and do not restart the integration.
+    pub(super) fn jumps(&self, index: usize, from: f64, to: f64, left: &[f64]) -> bool {
         self.jump_sources[&index].iter().any(|&i| {
-            let equation = &self.blocks[i].equation;
-            if self.blocks[i].clock.is_none() && equation.is_time_source() {
-                equation.left_value(time) != equation.source_value(time)
-            } else {
-                left[i] != self.values[i]
+            let block = &self.blocks[i];
+            match &block.equation {
+                equation if block.clock.is_none() && equation.is_time_source() => {
+                    equation.steps_between(from, to)
+                }
+                Equation::Sensor(..) => self.stepped_sensors[i],
+                Equation::MathFunction(expression) if block.clock.is_none() => {
+                    let levels = |time, values: &[f64], levels: &mut Vec<f64>| {
+                        expression.step_levels(time, |pin| values[block.inputs[pin]], levels)
+                    };
+                    let (mut before, mut after) = (Vec::new(), Vec::new());
+                    levels(from, left, &mut before).is_err()
+                        || levels(to, &self.values, &mut after).is_err()
+                        || before != after
+                }
+                _ => left[i] != self.values[i],
             }
         })
+    }
+
+    /// Mark the sensors whose quantity differs between the left and right
+    /// solutions of an electrical restart.
+    pub(super) fn note_sensor_steps(
+        &mut self,
+        left: impl Fn(&str, RecordQuantity) -> f64,
+        right: impl Fn(&str, RecordQuantity) -> f64,
+    ) {
+        for (block, stepped) in self.blocks.iter().zip(&mut self.stepped_sensors) {
+            if let Equation::Sensor(quantity, _) = block.equation {
+                let (before, after) = (left(block.id, quantity), right(block.id, quantity));
+                let tolerance = 64. * f64::EPSILON * before.abs().max(after.abs()).max(1.);
+                *stepped |= (after - before).abs() > tolerance;
+            }
+        }
+    }
+
+    /// Forget sensor steps once a boundary has read the sensors.
+    pub(super) fn clear_sensor_steps(&mut self) {
+        self.stepped_sensors.fill(false);
     }
 
     pub(super) fn source_endpoint(&self, time: f64, values: &mut Vec<f64>) -> Result<(), Error> {
@@ -2688,7 +2742,8 @@ fn signal_drivers<'a>(
 
 /// Blocks whose output can step and reaches `driver` through blocks that
 /// pass a step on: combinational blocks and states with direct feedthrough.
-/// Sensors, integrators and strictly proper transfer functions are continuous.
+/// Integrators and strictly proper transfer functions are continuous. See
+/// `Control::jumps` for when each kind of block steps.
 fn jump_sources(blocks: &[Block], driver: usize) -> Vec<usize> {
     let mut seen = vec![false; blocks.len()];
     let mut pending = vec![driver];
@@ -2711,10 +2766,14 @@ fn jump_sources(blocks: &[Block], driver: usize) -> Vec<usize> {
                     | Equation::Comparator
                     | Equation::Sampler
                     | Equation::Not { .. }
+                    | Equation::Sensor(..)
             )
         {
             found.push(index);
-        } else if !matches!(equation, Equation::Sensor(..)) && !equation.breaks_feedback() {
+        } else if !equation.breaks_feedback() {
+            if matches!(equation, Equation::MathFunction(expression) if expression.has_steps()) {
+                found.push(index);
+            }
             pending.extend(&block.inputs);
         }
     }
