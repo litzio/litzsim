@@ -275,9 +275,9 @@ impl Factors {
             has_negative_zero |= value.to_bits() == (-0.0f64).to_bits();
         }
         if self.skip_zeros && has_negative_zero {
-            self.solve::<true>(rhs);
+            self.solve::<true, false>(rhs);
         } else {
-            self.solve::<false>(rhs);
+            self.solve::<false, false>(rhs);
             // A non-finite intermediate survives to the result. Repeat with
             // the omitted terms so 0 * Inf and 0 * NaN still propagate.
             if rhs.iter().all(|value| value.is_finite()) {
@@ -287,7 +287,7 @@ impl Factors {
                 for ((value, &input), scale) in rhs.iter_mut().zip(input).zip(&self.row_scales) {
                     *value = input / scale;
                 }
-                self.solve::<true>(rhs);
+                self.solve::<true, false>(rhs);
             }
             return false;
         }
@@ -300,15 +300,16 @@ impl Factors {
         rhs.fill(0.);
         let mut has_negative_zero = false;
         for &i in rows {
-            let value = input[i] / self.row_scales[i];
+            let input = input[i];
+            let scale = self.row_scales[i];
+            let value = if scale == 1. { input } else { input / scale };
             rhs[i] = value;
             has_negative_zero |= value.to_bits() == (-0.0f64).to_bits();
         }
         if self.skip_zeros && has_negative_zero {
-            self.solve::<true>(rhs);
-            return rhs.iter().all(|value| value.is_finite());
+            return self.apply(input, rhs);
         }
-        self.solve::<false>(rhs);
+        self.solve::<false, true>(rhs);
         if rhs.iter().all(|value| value.is_finite()) {
             return true;
         }
@@ -316,7 +317,7 @@ impl Factors {
         self.apply(input, rhs)
     }
 
-    fn solve<const RESTORE_ZEROS: bool>(&self, rhs: &mut [f64]) {
+    fn solve<const RESTORE_ZEROS: bool, const UNIT_DIAGONAL: bool>(&self, rhs: &mut [f64]) {
         for (k, &pivot) in self.pivots.iter().enumerate() {
             rhs.swap(k, pivot);
             let value = rhs[k];
@@ -346,7 +347,15 @@ impl Factors {
                     value -= coefficient * rhs[j];
                 }
             }
-            rhs[i] = value / self.diagonal[i];
+            let diagonal = self.diagonal[i];
+            // Division by either unit preserves the magnitude, even for zero.
+            rhs[i] = if UNIT_DIAGONAL && diagonal == 1. {
+                value
+            } else if UNIT_DIAGONAL && diagonal == -1. {
+                -value
+            } else {
+                value / diagonal
+            };
         }
     }
 }
@@ -403,6 +412,10 @@ mod tests {
             sparse_rhs.map(f64::to_bits),
             [0., -1., 0.].map(f64::to_bits)
         );
+
+        let factors = factor_rows(&[vec![-1., 0.], vec![0., 2.]]);
+        assert!(factors.apply_sparse(&[0., 1.], &[1], &mut rhs));
+        assert_eq!(rhs.map(f64::to_bits), [-0., 0.5].map(f64::to_bits));
 
         let factors = factor_rows(&[vec![1., -0.], vec![0., 1.]]);
         assert!(factors.apply(&[-0., 1.], &mut rhs));

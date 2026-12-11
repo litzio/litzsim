@@ -252,6 +252,8 @@ struct Rows {
     sources: Vec<usize>,
     storage_devices: Vec<usize>,
     time_sources: Vec<usize>,
+    key_devices: Vec<usize>,
+    rhs_devices: Vec<usize>,
     rhs_rows: Vec<usize>,
     /// Each storage device's companion in the current solve.
     companions: Vec<Option<Companion>>,
@@ -283,12 +285,53 @@ impl constitutive::Matrix for Rows {
     }
 }
 
+struct RhsOnly<'a>(&'a mut [f64]);
+
+impl constitutive::Matrix for RhsOnly<'_> {
+    type Value = f64;
+
+    fn add(&mut self, _: Node, _: Node, _: f64) {}
+
+    fn rhs(&mut self, row: usize, value: f64) {
+        self.0[row] = value;
+    }
+}
+
+impl RhsOnly<'_> {
+    fn stamp(&mut self, d: &Device, sample: Sample, source_values: &[f64]) -> Result<(), Error> {
+        if let Kind::SignalSource {
+            input, gain, ramp, ..
+        } = d.kind
+        {
+            self.0[d.branch()] = source_command(
+                d,
+                sample.time,
+                gain * source_values[input] - ramp.at(sample.time),
+            )?;
+        } else {
+            constitutive::assemble(self, d, sample);
+        }
+        Ok(())
+    }
+}
+
 impl Rows {
     fn new(size: usize, step: f64, devices: &[Device]) -> Self {
         let sources = devices
             .iter()
             .enumerate()
             .filter_map(|(i, d)| matches!(d.kind, Kind::SignalSource { .. }).then_some(i))
+            .collect();
+        let rhs_devices: Vec<_> = devices
+            .iter()
+            .enumerate()
+            .filter_map(|(i, d)| {
+                matches!(
+                    d.kind,
+                    Kind::Dc(_) | Kind::Sine(..) | Kind::SignalSource { .. } | Kind::Storage(_)
+                )
+                .then_some(i)
+            })
             .collect();
         Self {
             a: factor::MatrixBuffer::new(size),
@@ -316,16 +359,15 @@ impl Rows {
                     matches!(d.kind, Kind::Sine(..) | Kind::SignalSource { .. }).then_some(i)
                 })
                 .collect(),
-            rhs_rows: devices
+            key_devices: devices
                 .iter()
-                .filter(|d| {
-                    matches!(
-                        d.kind,
-                        Kind::Dc(_) | Kind::Sine(..) | Kind::SignalSource { .. } | Kind::Storage(_)
-                    )
+                .enumerate()
+                .filter_map(|(i, d)| {
+                    (d.storage().is_some() || d.mode_coefficient().is_some()).then_some(i)
                 })
-                .map(Device::branch)
                 .collect(),
+            rhs_rows: rhs_devices.iter().map(|&i| devices[i].branch()).collect(),
+            rhs_devices,
             companions: vec![None; devices.len()],
             history: vec![(0., 0.); devices.len()],
             stage_x: vec![0.; size],
@@ -404,7 +446,11 @@ impl Rows {
             h: first,
             ..Sample::step(sample.interval_start + first, sample.interval_start)
         };
-        self.stage(devices, stage, true, cacheable, false, control)?;
+        if uniform {
+            self.stage::<true>(devices, stage, true, cacheable, false, control)?;
+        } else {
+            self.stage::<false>(devices, stage, true, cacheable, false, control)?;
+        }
         self.stage_x.copy_from_slice(&self.x);
         self.stage_end = Some(stage.time);
         if uniform {
@@ -433,7 +479,7 @@ impl Rows {
         cacheable: bool,
         control: Option<&Control>,
     ) -> Result<(), Error> {
-        self.stage(devices, sample, true, cacheable, false, control)?;
+        self.stage::<false>(devices, sample, true, cacheable, false, control)?;
         for &i in &self.storage_devices {
             let companion = self.companions[i].unwrap();
             self.history[i] = (companion.state, companion.h);
@@ -451,36 +497,23 @@ impl Rows {
         cacheable: bool,
         control: Option<&Control>,
     ) -> Result<(), Error> {
-        self.stamp_matrix = false;
         if !self.sources.is_empty() {
             control
                 .expect("compiled source inputs")
                 .source_endpoint(sample.time, &mut self.source_values)?;
         }
-        for index in 0..self.time_sources.len() {
-            let d = &devices[self.time_sources[index]];
-            if let Kind::SignalSource {
-                input, gain, ramp, ..
-            } = d.kind
-            {
-                self.b[d.branch()] = source_command(
-                    d,
-                    sample.time,
-                    gain * self.source_values[input] - ramp.at(sample.time),
-                )?;
-            } else {
-                constitutive::assemble(self, d, sample);
-            }
+        let mut rhs = RhsOnly(&mut self.b);
+        for &i in &self.time_sources {
+            rhs.stamp(&devices[i], sample, &self.source_values)?;
         }
         let width = first * 0.5;
         let stage = Sample { h: width, ..sample };
-        for index in 0..self.storage_devices.len() {
-            let i = self.storage_devices[index];
+        for &i in &self.storage_devices {
             let d = &devices[i];
             let mut storage = d.storage().unwrap();
             storage.state = bdf2_history(d, storage, width, &self.x);
             storage.slope = None;
-            constitutive::assemble_storage(self, d, storage, stage);
+            constitutive::assemble_storage(&mut rhs, d, storage, stage);
             self.history[i] = (storage.state, width);
         }
         let factors = if cacheable {
@@ -508,7 +541,7 @@ impl Rows {
         }
         // The companion width is independent of the source side. Preserve
         // the advancing endpoint inputs when testing a trial in an interval.
-        self.stage(
+        self.stage::<false>(
             devices,
             Sample {
                 h: width,
@@ -523,7 +556,7 @@ impl Rows {
 
     /// One linear solve with the storage companions in `self.companions`.
     /// An instantaneous solve keeps the pinned variables.
-    fn stage(
+    fn stage<const UNIFORM_TR: bool>(
         &mut self,
         devices: &[Device],
         sample: Sample,
@@ -535,11 +568,19 @@ impl Rows {
         use constitutive::Matrix;
         let pinned = instant && !self.pinned.is_empty();
         self.key.clear();
-        for (d, companion) in devices.iter().zip(&self.companions) {
-            if let Some(companion) = companion {
-                self.key.push(companion.width().to_bits());
-            } else if let Some(bits) = d.mode_coefficient() {
-                self.key.push(bits);
+        if UNIFORM_TR {
+            let width = (sample.h * 0.5).to_bits();
+            for &i in &self.key_devices {
+                self.key
+                    .push(devices[i].mode_coefficient().unwrap_or(width));
+            }
+        } else {
+            for (d, companion) in devices.iter().zip(&self.companions) {
+                if let Some(companion) = companion {
+                    self.key.push(companion.width().to_bits());
+                } else if let Some(bits) = d.mode_coefficient() {
+                    self.key.push(bits);
+                }
             }
         }
         if pinned {
@@ -567,7 +608,23 @@ impl Rows {
                 .expect("compiled source inputs")
                 .source_endpoint(sample.time, &mut self.source_values)?;
         }
-        for (i, d) in devices.iter().enumerate() {
+        let rhs_only = UNIFORM_TR && !self.stamp_matrix;
+        let count = if rhs_only {
+            self.rhs_devices.len()
+        } else {
+            devices.len()
+        };
+        for index in 0..count {
+            if rhs_only {
+                RhsOnly(&mut self.b).stamp(
+                    &devices[self.rhs_devices[index]],
+                    sample,
+                    &self.source_values,
+                )?;
+                continue;
+            }
+            let i = index;
+            let d = &devices[i];
             let companion = self.companions[i];
             if let Kind::SignalSource {
                 input,
@@ -658,7 +715,12 @@ impl Rows {
                 &self.trial_factor
             }
         };
-        if !factors.apply(&self.b, &mut self.x) {
+        let ok = if UNIFORM_TR {
+            factors.apply_sparse(&self.b, &self.rhs_rows, &mut self.x)
+        } else {
+            factors.apply(&self.b, &mut self.x)
+        };
+        if !ok {
             return Err(non_finite_solve(sample.time));
         }
         Ok(())
