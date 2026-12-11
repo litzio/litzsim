@@ -102,11 +102,6 @@ const FUNCTIONS: &[(&[&str], Math)] = &[
     ),
 ];
 
-/// Functions whose value steps where the argument crosses a threshold.
-fn steps(function: usize) -> bool {
-    matches!(FUNCTIONS[function].0[0], "sign" | "ceil" | "floor")
-}
-
 fn function(name: &str) -> Option<&'static Math> {
     FUNCTIONS.iter().find_map(|(names, math)| {
         names
@@ -432,37 +427,6 @@ impl ScalarEvaluator {
     }
 
     pub(crate) fn evaluate(&self, time: f64, input: impl Fn(usize) -> f64) -> Result<f64, Problem> {
-        self.run(time, input, |_| ())
-    }
-
-    /// Whether the expression calls a function that steps (`sign`, `ceil`,
-    /// `floor`).
-    pub(crate) fn has_steps(&self) -> bool {
-        self.program
-            .0
-            .iter()
-            .any(|instruction| matches!(instruction, Instruction::Call(f, _) if steps(*f)))
-    }
-
-    /// The outputs of the stepping function calls, in program order. The
-    /// expression steps between two evaluations only if these differ.
-    pub(crate) fn step_levels(
-        &self,
-        time: f64,
-        input: impl Fn(usize) -> f64,
-        levels: &mut Vec<f64>,
-    ) -> Result<(), Problem> {
-        levels.clear();
-        self.run(time, input, |level| levels.push(level))
-            .map(|_| ())
-    }
-
-    fn run(
-        &self,
-        time: f64,
-        input: impl Fn(usize) -> f64,
-        mut step_level: impl FnMut(f64),
-    ) -> Result<f64, Problem> {
         let ScalarScratch { terms, arguments } = &mut *self.scratch.borrow_mut();
         terms.clear();
         for instruction in &self.program.0 {
@@ -480,11 +444,7 @@ impl ScalarEvaluator {
                     arguments.clear();
                     arguments.extend(indices.iter().map(|&index| terms[index]));
                     let (names, math) = &FUNCTIONS[function];
-                    let value = math.evaluate(names[0], arguments)?;
-                    if steps(function) {
-                        step_level(value);
-                    }
-                    value
+                    math.evaluate(names[0], arguments)?
                 }
             };
             terms.push(value);

@@ -1667,9 +1667,10 @@ impl<'a> Control<'a> {
     /// control boundary at `from`. `left` holds the values after that
     /// boundary. A step is an event on the input's path: a time source
     /// steps in (from, to], a held discrete output changes, a sensed
-    /// quantity stepped at an electrical restart, or a stepping function
-    /// in an expression changes level. Other updates of a held input follow
-    /// a continuous signal and do not restart the integration.
+    /// quantity stepped at an electrical restart, or a function block's
+    /// output keeps a change as the interval narrows. Other updates of a
+    /// held input follow a continuous signal and do not restart the
+    /// integration.
     pub(super) fn jumps(&self, index: usize, from: f64, to: f64, left: &[f64]) -> bool {
         self.jump_sources[&index].iter().any(|&i| {
             let block = &self.blocks[i];
@@ -1678,18 +1679,55 @@ impl<'a> Control<'a> {
                     equation.steps_between(from, to)
                 }
                 Equation::Sensor(..) => self.stepped_sensors[i],
-                Equation::MathFunction(expression) if block.clock.is_none() => {
-                    let levels = |time, values: &[f64], levels: &mut Vec<f64>| {
-                        expression.step_levels(time, |pin| values[block.inputs[pin]], levels)
-                    };
-                    let (mut before, mut after) = (Vec::new(), Vec::new());
-                    levels(from, left, &mut before).is_err()
-                        || levels(to, &self.values, &mut after).is_err()
-                        || before != after
+                equation if block.clock.is_none() && equation.is_combinational() => {
+                    self.function_jumps(block, from, to, left)
                 }
                 _ => left[i] != self.values[i],
             }
         })
+    }
+
+    /// Whether a function block's output jumps between the previous
+    /// boundary and now, with its inputs and time moving linearly over the
+    /// interval. The half with the larger change is halved again: a jump
+    /// keeps its change at every width, while a continuous output, kinks
+    /// and extrema included, shrinks with the width.
+    fn function_jumps(&self, block: &Block, from: f64, to: f64, left: &[f64]) -> bool {
+        let value = |share: f64| {
+            block.equation.combinational_value(
+                block.id,
+                from + (to - from) * share,
+                |pin| {
+                    let input = block.inputs[pin];
+                    left[input] + (self.values[input] - left[input]) * share
+                },
+                block.inputs.len(),
+            )
+        };
+        let (Ok(start), Ok(end)) = (value(0.), value(1.)) else {
+            return true;
+        };
+        let ((mut low, mut low_value), (mut high, mut high_value)) = ((0., start), (1., end));
+        let mut largest = 0.;
+        for halving in 0..9 {
+            let middle = 0.5 * (low + high);
+            let Ok(middle_value) = value(middle) else {
+                return true;
+            };
+            if (middle_value - low_value).abs() >= (high_value - middle_value).abs() {
+                (high, high_value) = (middle, middle_value);
+            } else {
+                (low, low_value) = (middle, middle_value);
+            }
+            if halving == 0 {
+                largest = (high_value - low_value).abs();
+                let scale = start.abs().max(end.abs()).max(1.);
+                if largest <= 64. * f64::EPSILON * scale {
+                    return false;
+                }
+            }
+        }
+        (high_value - low_value).abs() > 0.25 * largest
     }
 
     /// Mark the sensors whose quantity differs between the left and right
@@ -2771,7 +2809,7 @@ fn jump_sources(blocks: &[Block], driver: usize) -> Vec<usize> {
         {
             found.push(index);
         } else if !equation.breaks_feedback() {
-            if matches!(equation, Equation::MathFunction(expression) if expression.has_steps()) {
+            if equation.is_combinational() {
                 found.push(index);
             }
             pending.extend(&block.inputs);

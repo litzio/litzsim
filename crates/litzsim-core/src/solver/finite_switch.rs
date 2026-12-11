@@ -1537,8 +1537,9 @@ mod tests {
     fn steps_seen_after_their_instant_still_damp() {
         // 50 us steps. Each command steps between two control boundaries:
         // a step at 120 us read by a variable resistor at 150 us, a voltage
-        // step at 100 us passed on by a sensor, and a sign() crossing of a
-        // sensed ramp. The 150 us boundary must restart and damp.
+        // step at 100 us passed on by a sensor, a sign() crossing of a
+        // sensed ramp and an atan2 wrap of one. The 150 us boundary must
+        // restart and damp.
         let run = |parts: serde_json::Value, nets: serde_json::Value| {
             let mut input = serde_json::json!({
                 "version": 19,
@@ -1558,7 +1559,10 @@ mod tests {
         // Rows after the 150 us boundary: its right limit, then the grid.
         let after = |wave: &Waveform| {
             let rows = wave.rows().collect::<Vec<_>>();
-            let start = rows.iter().rposition(|row| same_clock_time(row[0], 1.5e-4)).unwrap();
+            let start = rows
+                .iter()
+                .rposition(|row| same_clock_time(row[0], 1.5e-4))
+                .unwrap();
             rows[start..]
                 .iter()
                 .map(|row| row.to_vec())
@@ -1584,7 +1588,7 @@ mod tests {
         assert!((rows[0][1] - 21.6).abs() < 1e-9, "{rows:?}");
         assert!(rows[1..].iter().all(|row| row[1].abs() < 0.04), "{rows:?}");
 
-        let sensed = |esr, expression: Option<&str>| {
+        let sensed = |esr, function: Option<(&str, f64, f64)>| {
             let mut parts = serde_json::json!({
                 "ST": {"type": "step", "parameters": {"stepTime_s": 1e-4, "before": 0, "after": 1}},
                 "S1": {"type": "signalVoltage", "parameters": {"gain": 1}},
@@ -1594,16 +1598,12 @@ mod tests {
                 "S2": {"type": "signalVoltage", "parameters": {"gain": 1}, "record": {"voltage": true}},
                 "C1": capacitor(esr)
             });
-            if let Some(expression) = expression {
-                // The sensor reads a ramp that crosses 1.225 V at 122.5 us.
-                parts["ST"] = serde_json::json!({"type": "ramp", "parameters": {"startTime_s": 0, "slope_per_s": 1e4, "finalValue": 10}});
+            if let Some((expression, slope, end)) = function {
+                // The sensor reads a ramp instead of the step.
+                parts["ST"] = serde_json::json!({"type": "ramp", "parameters": {"startTime_s": 0, "slope_per_s": slope, "finalValue": end}});
                 parts["K"] = serde_json::json!({"type": "mathFunction", "parameters": {"inputCount": 1, "expression": expression}});
             }
-            let gain_in = if expression.is_some() {
-                "K.in1"
-            } else {
-                "K.in"
-            };
+            let gain_in = if function.is_some() { "K.in1" } else { "K.in" };
             let wave = run(
                 parts,
                 serde_json::json!({
@@ -1617,7 +1617,11 @@ mod tests {
             );
             after(&wave)
         };
-        for rows in [sensed(0., None), sensed(0., Some("(1+sign(x1-1.225))/2"))] {
+        // The ramp crosses 1.225 V at 122.5 us.
+        for rows in [
+            sensed(0., None),
+            sensed(0., Some(("(1+sign(x1-1.225))/2", 1e4, 10.))),
+        ] {
             // Channels: time, C1_A, S2_V. The source steps to 1 V at the
             // boundary and the capacitor current settles to zero.
             assert!((rows[0][2] - 1.).abs() < 1e-12, "{rows:?}");
@@ -1628,6 +1632,70 @@ mod tests {
         assert!((rows[0][2] - 1.).abs() < 1e-12, "{rows:?}");
         assert!((rows[0][1] - 100.).abs() < 1e-9, "{rows:?}");
         assert!(rows[1..].iter().all(|row| row[1].abs() < 0.15), "{rows:?}");
+        // The ramp passes pi at 125.7 us and stops at 150 us: the angle
+        // wraps from +1 to -1.
+        let rows = sensed(0.01, Some(("atan2(sin(x1),cos(x1))/pi", 2.5e4, 3.75)));
+        let wrapped = (3.75 - std::f64::consts::TAU) / std::f64::consts::PI;
+        assert!((rows[0][2] - wrapped).abs() < 1e-12, "{rows:?}");
+        assert!(rows[1..].iter().all(|row| row[1].abs() < 0.25), "{rows:?}");
+    }
+
+    #[test]
+    fn a_sensed_limiter_matches_the_direct_ramp_one_interval_later() {
+        // A limiter's kink is continuous: read through a sensor it must not
+        // damp, and so repeats the waveform of the ramp wired straight to
+        // it, delayed by the sensor's one step.
+        let run = |sensed: bool| {
+            let mut circuit = serde_json::json!({
+                "version": 19,
+                "layout": {},
+                "simulation": {"timeStep_s": 5e-5, "stopTime_s": 4.5e-4},
+                "parts": {
+                    "G": {"type": "ground", "parameters": {}},
+                    "RA": {"type": "ramp", "parameters": {"startTime_s": 0, "slope_per_s": 1e4, "finalValue": 10}},
+                    "S1": {"type": "signalVoltage", "parameters": {"gain": 1}},
+                    "R1": {"type": "resistor", "parameters": {"resistance_ohm": 1}},
+                    "VS": {"type": "voltageSensor", "parameters": {"gain": 1}},
+                    "K": {"type": "limiter", "parameters": {"min": 0, "max": 1.225}},
+                    "S2": {"type": "signalVoltage", "parameters": {"gain": 1}, "record": {"voltage": true}},
+                    "C1": {"type": "capacitor", "parameters": {"capacitance_F": 1e-4, "initialVoltage_V": 0, "esr_ohm": 0.01}, "record": {"current": true}}
+                },
+                "nets": {
+                    "cmd": ["RA.out", "S1.in"],
+                    "a": ["S1.p", "R1.p", "VS.p"],
+                    "cmd2": ["K.out", "S2.in"],
+                    "b": ["S2.p", "C1.p"],
+                    "g": ["G.ref", "S1.n", "R1.n", "VS.n", "S2.n", "C1.n"]
+                }
+            });
+            let nets = circuit["nets"].as_object_mut().unwrap();
+            if sensed {
+                nets.insert("limit".into(), serde_json::json!(["VS.out", "K.in"]));
+            } else {
+                nets["cmd"] = serde_json::json!(["RA.out", "S1.in", "K.in"]);
+            }
+            let circuit = Document::from_bytes(circuit.to_string().as_bytes()).unwrap();
+            let wave = super::super::simulate(&circuit, || false).unwrap();
+            // The last row at each grid time.
+            let mut grid = Vec::<Vec<f64>>::new();
+            for row in wave.rows() {
+                match grid.last_mut() {
+                    Some(last) if same_clock_time(last[0], row[0]) => *last = row.to_vec(),
+                    _ => grid.push(row.to_vec()),
+                }
+            }
+            grid
+        };
+        let (direct, sensed) = (run(false), run(true));
+        // Channels: time, C1_A, S2_V. The limit is reached at 150 us and
+        // the stiff capacitor current rings at the trapezoidal factor.
+        assert!((direct[3][1] - 0.728835).abs() < 1e-6, "{direct:?}");
+        assert!((direct[4][1] + 0.672771).abs() < 1e-6, "{direct:?}");
+        assert_eq!(sensed.len(), direct.len());
+        for (sensed, direct) in sensed[1..].iter().zip(&direct) {
+            assert!(same_clock_time(sensed[0] - 5e-5, direct[0]));
+            assert_eq!(sensed[1..], direct[1..]);
+        }
     }
 
     #[test]
