@@ -75,21 +75,14 @@ impl Rows {
     /// Whether a source command stepped since the previous control boundary
     /// at `from`. A held continuous command keeps the integration method;
     /// see `Control::jumps`.
-    fn source_steps(
-        &self,
-        devices: &[Device],
-        control: &Control,
-        from: f64,
-        to: f64,
-        left: &[f64],
-    ) -> bool {
+    fn source_steps(&self, devices: &[Device], control: &Control, from: f64, to: f64) -> bool {
         self.sources.iter().any(|&i| {
             let d = &devices[i];
             let Kind::SignalSource { input, gain, .. } = d.kind else {
                 unreachable!()
             };
             self.b[d.branch()] != gain * control.signal_value(input)
-                && control.jumps(input, from, to, left)
+                && control.jumps(input, from, to)
         })
     }
 
@@ -955,7 +948,6 @@ pub(super) fn simulate(
     let mut natural: Option<usize> = None;
     let mut damping_until = 0.;
     let commands = !rows.sources.is_empty() || !resistors.is_empty();
-    let mut left_values = Vec::new();
     let mut restart_left = vec![0.; size];
     let mut merge_grid = false;
     let mut grid_rows = None;
@@ -986,9 +978,6 @@ pub(super) fn simulate(
         let mut switching = false;
         let mut control_changed = false;
         if boundary && let Some(c) = &mut control {
-            if commands {
-                c.copy_values(&mut left_values);
-            }
             let read = read_for_devices(&devices, &rows.x);
             let probe_end = grid_time(tick + u64::from(on_grid));
             let mut probe = |c: &Control<'_>, output, start| {
@@ -1060,9 +1049,9 @@ pub(super) fn simulate(
                     c.capture_after_latch(time, time == stop, read_for_devices(&devices, &rows.x))?;
             }
             update_comparator_gates(&mut devices, c, time)?;
-            let left = Some((control_time, left_values.as_slice()));
-            switching |= update_resistances(&mut devices, &resistors, c, time, left)?;
-            switching |= rows.source_steps(&devices, c, control_time, time, &left_values);
+            let from = Some(control_time);
+            switching |= update_resistances(&mut devices, &resistors, c, time, from)?;
+            switching |= rows.source_steps(&devices, c, control_time, time);
             c.clear_sensor_steps();
             control_time = time;
         }
@@ -1462,11 +1451,13 @@ mod tests {
     }
 
     #[test]
-    fn only_a_command_step_damps_a_neighbouring_rc() {
+    fn only_a_continuous_command_path_keeps_a_neighbouring_rc_trapezoidal() {
         // A 1 ohm, 100 uF RC shares only ground with a signal source or a
         // variable resistor commanded by 1 + the RC's sensed voltage, a ramp
-        // or a step. Only the step restarts and damps the integration.
-        let run = |signal: Option<&serde_json::Value>, load: &str| {
+        // or a step. Through a sum only the step restarts and damps the
+        // integration. A limiter, even one that never limits, makes every
+        // change of the command a step.
+        let run = |signal: Option<&serde_json::Value>, load: &str, limiter: bool| {
             let mut input = serde_json::json!({
                 "version": 19,
                 "layout": {},
@@ -1477,11 +1468,13 @@ mod tests {
                     "R0": {"type": "resistor", "parameters": {"resistance_ohm": 1}},
                     "C0": {"type": "capacitor", "parameters": {"capacitance_F": 1e-4, "esr_ohm": 0, "initialVoltage_V": 0}, "record": {"voltage": true}},
                     "VS": {"type": "voltageSensor", "parameters": {"gain": 1}},
-                    "CMD": {"type": "mathFunction", "parameters": {"inputCount": 1, "expression": "1 + x1"}},
+                    "ONE": {"type": "constant", "parameters": {"value": 1}},
+                    "CMD": {"type": "sum", "parameters": {"inputs": "++", "iconShape": "round"}},
                     "LOAD": {"type": load, "parameters": if load == "variableResistor" { serde_json::json!({}) } else { serde_json::json!({"gain": 1}) }},
                     "R1": {"type": "resistor", "parameters": {"resistance_ohm": 1}}
                 },
                 "nets": {
+                    "one": ["ONE.out", "CMD.in1"],
                     "in": ["V0.p", "R0.p"],
                     "rc": ["R0.n", "C0.p", "VS.p"],
                     "load": ["LOAD.p", "R1.p"],
@@ -1493,13 +1486,20 @@ mod tests {
             } else {
                 "LOAD.in"
             };
-            input["nets"]["command"] = serde_json::json!(["CMD.out", pin]);
+            if limiter {
+                input["parts"]["LIM"] =
+                    serde_json::json!({"type": "limiter", "parameters": {"min": -100, "max": 100}});
+                input["nets"]["sum"] = serde_json::json!(["CMD.out", "LIM.in"]);
+                input["nets"]["command"] = serde_json::json!(["LIM.out", pin]);
+            } else {
+                input["nets"]["command"] = serde_json::json!(["CMD.out", pin]);
+            }
             input["nets"]["signal"] = serde_json::json!(match signal {
                 Some(signal) => {
                     input["parts"]["SIG"] = signal.clone();
-                    ["SIG.out", "CMD.in1"]
+                    ["SIG.out", "CMD.in2"]
                 }
-                None => ["VS.out", "CMD.in1"],
+                None => ["VS.out", "CMD.in2"],
             });
             let circuit = Document::from_bytes(input.to_string().as_bytes()).unwrap();
             let wave = super::super::simulate(&circuit, || false).unwrap();
@@ -1512,20 +1512,27 @@ mod tests {
         };
         let ramp = serde_json::json!({"type": "ramp", "parameters": {"startTime_s": 0, "slope_per_s": 1e4, "finalValue": 10}});
         let step = serde_json::json!({"type": "step", "parameters": {"stepTime_s": 1e-4, "before": 0, "after": 1}});
-        // Trapezoidal 1 - 0.6^k at k steps, then a backward Euler step of
-        // two halves from 100 us.
+        // Trapezoidal 1 - 0.6^k at k steps. Damped from 50 us, each step
+        // is two backward Euler halves: 1 - 0.6 * 0.64^(k - 1).
         let trapezoidal = [0.64, 0.784, 0.953344];
+        let damped = [0.616, 0.75424, 1. - 0.6 * 0.64_f64.powi(5)];
         for load in ["signalVoltage", "signalCurrent", "variableResistor"] {
             for signal in [None, Some(&ramp)] {
-                let values = run(signal, load);
-                for (value, expected) in values.iter().zip(trapezoidal) {
-                    assert!(
-                        (value - expected).abs() < 1e-12,
-                        "{load} {signal:?}: {values:?}"
-                    );
+                for limiter in [false, true] {
+                    // As on main, a source evaluates a command of time
+                    // alone at the step end, so it never differs there.
+                    let held = signal.is_none() || load == "variableResistor";
+                    let expected = if limiter && held { damped } else { trapezoidal };
+                    let values = run(signal, load, limiter);
+                    for (value, expected) in values.iter().zip(expected) {
+                        assert!(
+                            (value - expected).abs() < 1e-12,
+                            "{load} {signal:?} {limiter}: {values:?}"
+                        );
+                    }
                 }
             }
-            let values = run(Some(&step), load);
+            let values = run(Some(&step), load, false);
             assert!(
                 (values[1] - 0.7696).abs() < 1e-12,
                 "{load} step: {values:?}"
@@ -1538,8 +1545,8 @@ mod tests {
         // 50 us steps. Each command steps between two control boundaries:
         // a step at 120 us read by a variable resistor at 150 us, a voltage
         // step at 100 us passed on by a sensor, a sign() crossing of a
-        // sensed ramp and an atan2 wrap of one. The 150 us boundary must
-        // restart and damp.
+        // sensed ramp, alone and on a continuous part, and an atan2 wrap of
+        // one. The 150 us boundary must restart and damp.
         let run = |parts: serde_json::Value, nets: serde_json::Value| {
             let mut input = serde_json::json!({
                 "version": 19,
@@ -1632,70 +1639,17 @@ mod tests {
         assert!((rows[0][2] - 1.).abs() < 1e-12, "{rows:?}");
         assert!((rows[0][1] - 100.).abs() < 1e-9, "{rows:?}");
         assert!(rows[1..].iter().all(|row| row[1].abs() < 0.15), "{rows:?}");
+        // A step riding on a continuous part: 1 + 2 x1 rises 1 V per
+        // step and the sign() term adds 0.1 V at 122.5 us.
+        let rows = sensed(0.01, Some(("1 + 2*x1 + 0.05*sign(x1-1.225)", 1e4, 1.5)));
+        assert!((rows[0][2] - 4.05).abs() < 1e-12, "{rows:?}");
+        assert!(rows[1..].iter().all(|row| row[1].abs() < 0.2), "{rows:?}");
         // The ramp passes pi at 125.7 us and stops at 150 us: the angle
         // wraps from +1 to -1.
         let rows = sensed(0.01, Some(("atan2(sin(x1),cos(x1))/pi", 2.5e4, 3.75)));
         let wrapped = (3.75 - std::f64::consts::TAU) / std::f64::consts::PI;
         assert!((rows[0][2] - wrapped).abs() < 1e-12, "{rows:?}");
         assert!(rows[1..].iter().all(|row| row[1].abs() < 0.25), "{rows:?}");
-    }
-
-    #[test]
-    fn a_sensed_limiter_matches_the_direct_ramp_one_interval_later() {
-        // A limiter's kink is continuous: read through a sensor it must not
-        // damp, and so repeats the waveform of the ramp wired straight to
-        // it, delayed by the sensor's one step.
-        let run = |sensed: bool| {
-            let mut circuit = serde_json::json!({
-                "version": 19,
-                "layout": {},
-                "simulation": {"timeStep_s": 5e-5, "stopTime_s": 4.5e-4},
-                "parts": {
-                    "G": {"type": "ground", "parameters": {}},
-                    "RA": {"type": "ramp", "parameters": {"startTime_s": 0, "slope_per_s": 1e4, "finalValue": 10}},
-                    "S1": {"type": "signalVoltage", "parameters": {"gain": 1}},
-                    "R1": {"type": "resistor", "parameters": {"resistance_ohm": 1}},
-                    "VS": {"type": "voltageSensor", "parameters": {"gain": 1}},
-                    "K": {"type": "limiter", "parameters": {"min": 0, "max": 1.225}},
-                    "S2": {"type": "signalVoltage", "parameters": {"gain": 1}, "record": {"voltage": true}},
-                    "C1": {"type": "capacitor", "parameters": {"capacitance_F": 1e-4, "initialVoltage_V": 0, "esr_ohm": 0.01}, "record": {"current": true}}
-                },
-                "nets": {
-                    "cmd": ["RA.out", "S1.in"],
-                    "a": ["S1.p", "R1.p", "VS.p"],
-                    "cmd2": ["K.out", "S2.in"],
-                    "b": ["S2.p", "C1.p"],
-                    "g": ["G.ref", "S1.n", "R1.n", "VS.n", "S2.n", "C1.n"]
-                }
-            });
-            let nets = circuit["nets"].as_object_mut().unwrap();
-            if sensed {
-                nets.insert("limit".into(), serde_json::json!(["VS.out", "K.in"]));
-            } else {
-                nets["cmd"] = serde_json::json!(["RA.out", "S1.in", "K.in"]);
-            }
-            let circuit = Document::from_bytes(circuit.to_string().as_bytes()).unwrap();
-            let wave = super::super::simulate(&circuit, || false).unwrap();
-            // The last row at each grid time.
-            let mut grid = Vec::<Vec<f64>>::new();
-            for row in wave.rows() {
-                match grid.last_mut() {
-                    Some(last) if same_clock_time(last[0], row[0]) => *last = row.to_vec(),
-                    _ => grid.push(row.to_vec()),
-                }
-            }
-            grid
-        };
-        let (direct, sensed) = (run(false), run(true));
-        // Channels: time, C1_A, S2_V. The limit is reached at 150 us and
-        // the stiff capacitor current rings at the trapezoidal factor.
-        assert!((direct[3][1] - 0.728835).abs() < 1e-6, "{direct:?}");
-        assert!((direct[4][1] + 0.672771).abs() < 1e-6, "{direct:?}");
-        assert_eq!(sensed.len(), direct.len());
-        for (sensed, direct) in sensed[1..].iter().zip(&direct) {
-            assert!(same_clock_time(sensed[0] - 5e-5, direct[0]));
-            assert_eq!(sensed[1..], direct[1..]);
-        }
     }
 
     #[test]

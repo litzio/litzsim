@@ -878,9 +878,9 @@ pub(super) struct Control<'a> {
     /// Each switch's gate source and whether a NOT chain inverts it.
     gates: BTreeMap<&'a str, (GateSource<'a>, bool)>,
     power_inputs: BTreeMap<&'a str, (&'static str, usize)>,
-    /// For each power input driver, the blocks whose step reaches it
-    /// without passing through a state. See `jumps`.
-    jump_sources: BTreeMap<usize, Vec<usize>>,
+    /// For each power input driver, the time sources and sensors on its
+    /// path when the path is continuous otherwise. See `jumps`.
+    jump_sources: BTreeMap<usize, Option<Vec<usize>>>,
     /// Sensors whose quantity stepped at an electrical restart since they
     /// were last read.
     stepped_sensors: Vec<bool>,
@@ -1659,75 +1659,20 @@ impl<'a> Control<'a> {
         self.values[index]
     }
 
-    pub(super) fn copy_values(&self, values: &mut Vec<f64>) {
-        values.clone_from(&self.values);
-    }
-
     /// Whether the power input driven by `index` stepped since the previous
-    /// control boundary at `from`. `left` holds the values after that
-    /// boundary. A step is an event on the input's path: a time source
-    /// steps in (from, to], a held discrete output changes, a sensed
-    /// quantity stepped at an electrical restart, or a function block's
-    /// output keeps a change as the interval narrows. Other updates of a
-    /// held input follow a continuous signal and do not restart the
-    /// integration.
-    pub(super) fn jumps(&self, index: usize, from: f64, to: f64, left: &[f64]) -> bool {
-        self.jump_sources[&index].iter().any(|&i| {
-            let block = &self.blocks[i];
-            match &block.equation {
-                equation if block.clock.is_none() && equation.is_time_source() => {
-                    equation.steps_between(from, to)
-                }
-                Equation::Sensor(..) => self.stepped_sensors[i],
-                equation if block.clock.is_none() && equation.is_combinational() => {
-                    self.function_jumps(block, from, to, left)
-                }
-                _ => left[i] != self.values[i],
-            }
-        })
-    }
-
-    /// Whether a function block's output jumps between the previous
-    /// boundary and now, with its inputs and time moving linearly over the
-    /// interval. The half with the larger change is halved again: a jump
-    /// keeps its change at every width, while a continuous output, kinks
-    /// and extrema included, shrinks with the width.
-    fn function_jumps(&self, block: &Block, from: f64, to: f64, left: &[f64]) -> bool {
-        let value = |share: f64| {
-            block.equation.combinational_value(
-                block.id,
-                from + (to - from) * share,
-                |pin| {
-                    let input = block.inputs[pin];
-                    left[input] + (self.values[input] - left[input]) * share
-                },
-                block.inputs.len(),
-            )
-        };
-        let (Ok(start), Ok(end)) = (value(0.), value(1.)) else {
+    /// control boundary at `from`. Only a path built from blocks that keep a
+    /// continuous input continuous can be told apart: there a step is a
+    /// time source stepping in (from, to] or a sensed quantity stepping at
+    /// an electrical restart, and other updates do not restart the
+    /// integration. Any other path counts every change as a step.
+    pub(super) fn jumps(&self, index: usize, from: f64, to: f64) -> bool {
+        let Some(sources) = &self.jump_sources[&index] else {
             return true;
         };
-        let ((mut low, mut low_value), (mut high, mut high_value)) = ((0., start), (1., end));
-        let mut largest = 0.;
-        for halving in 0..9 {
-            let middle = 0.5 * (low + high);
-            let Ok(middle_value) = value(middle) else {
-                return true;
-            };
-            if (middle_value - low_value).abs() >= (high_value - middle_value).abs() {
-                (high, high_value) = (middle, middle_value);
-            } else {
-                (low, low_value) = (middle, middle_value);
-            }
-            if halving == 0 {
-                largest = (high_value - low_value).abs();
-                let scale = start.abs().max(end.abs()).max(1.);
-                if largest <= 64. * f64::EPSILON * scale {
-                    return false;
-                }
-            }
-        }
-        (high_value - low_value).abs() > 0.25 * largest
+        sources.iter().any(|&i| match &self.blocks[i].equation {
+            Equation::Sensor(..) => self.stepped_sensors[i],
+            equation => equation.steps_between(from, to),
+        })
     }
 
     /// Mark the sensors whose quantity differs between the left and right
@@ -2778,11 +2723,14 @@ fn signal_drivers<'a>(
     Ok(drivers)
 }
 
-/// Blocks whose output can step and reaches `driver` through blocks that
-/// pass a step on: combinational blocks and states with direct feedthrough.
-/// Integrators and strictly proper transfer functions are continuous. See
-/// `Control::jumps` for when each kind of block steps.
-fn jump_sources(blocks: &[Block], driver: usize) -> Vec<usize> {
+/// The time sources and sensors on the path to `driver`, or `None` when the
+/// path holds a block that can step a continuous input: a limiter, a math
+/// or trigonometric function, a comparator, a PWM, a sampler, a NOT or a
+/// block on a sample clock. Gains, sums, products, PIs and transfer
+/// functions keep a continuous input continuous, and integrators and
+/// strictly proper transfer functions are continuous whatever their input.
+/// See `Control::jumps`.
+fn jump_sources(blocks: &[Block], driver: usize) -> Option<Vec<usize>> {
     let mut seen = vec![false; blocks.len()];
     let mut pending = vec![driver];
     let mut found = Vec::new();
@@ -2792,31 +2740,23 @@ fn jump_sources(blocks: &[Block], driver: usize) -> Vec<usize> {
         }
         let block = &blocks[index];
         let equation = &block.equation;
-        if block.clock.is_some()
-            || equation.is_time_source()
-            || matches!(
-                equation,
-                Equation::Pwm
-                    | Equation::DutyPwm { .. }
-                    | Equation::DigitalPwm { .. }
-                    | Equation::PhaseShiftPwm { .. }
-                    | Equation::ScheduledOutput
-                    | Equation::Comparator
-                    | Equation::Sampler
-                    | Equation::Not { .. }
-                    | Equation::Sensor(..)
-            )
-        {
-            found.push(index);
-        } else if !equation.breaks_feedback() {
-            if equation.is_combinational() {
-                found.push(index);
-            }
-            pending.extend(&block.inputs);
+        match equation {
+            _ if block.clock.is_some() => return None,
+            Equation::Sensor(..) => found.push(index),
+            _ if equation.is_time_source() => found.push(index),
+            // A state's output is continuous whatever its input.
+            _ if equation.breaks_feedback() => {}
+            // Continuous while their inputs are.
+            Equation::Gain(_)
+            | Equation::Sum(_)
+            | Equation::Multiply
+            | Equation::Pi { .. }
+            | Equation::TransferFunction(_) => pending.extend(&block.inputs),
+            _ => return None,
         }
     }
     found.sort_unstable();
-    found
+    Some(found)
 }
 
 /// PLECS Logical Operator NOT: a nonzero input is true.
