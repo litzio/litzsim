@@ -208,7 +208,7 @@ impl Blocks {
 }
 
 struct Rows {
-    a: Vec<Vec<f64>>,
+    a: factor::MatrixBuffer,
     b: Vec<f64>,
     x: Vec<f64>,
     gauges: Vec<usize>,
@@ -244,7 +244,7 @@ impl constitutive::Matrix for Rows {
         if self.stamp_matrix
             && let (Some(i), Some(j)) = (row, col)
         {
-            self.a[i][j] += value;
+            self.a.add(i, j, value);
         }
     }
 
@@ -261,7 +261,7 @@ impl Rows {
             .filter_map(|(i, d)| matches!(d.kind, Kind::SignalSource { .. }).then_some(i))
             .collect();
         Self {
-            a: vec![vec![0.; size]; size],
+            a: factor::MatrixBuffer::new(size),
             b: vec![0.; size],
             x: vec![0.; size],
             gauges: Vec::new(),
@@ -442,9 +442,7 @@ impl Rows {
         self.stamp_matrix = cached.is_none() && !reuse_trial;
         self.b.fill(0.);
         if self.stamp_matrix {
-            for row in &mut self.a {
-                row.fill(0.);
-            }
+            self.a.clear();
         }
         if left_endpoint && !self.sources.is_empty() {
             control
@@ -524,13 +522,11 @@ impl Rows {
             &self.trial_factor
         } else {
             for &i in &self.gauges {
-                self.a[i].fill(0.);
-                self.a[i][i] = 1.;
+                self.a.set_gauge(i);
             }
             if pinned {
                 for (i, _) in self.pinned.iter().enumerate().filter(|(_, p)| **p) {
-                    self.a[i].fill(0.);
-                    self.a[i][i] = 1.;
+                    self.a.set_gauge(i);
                 }
             }
             self.trial_key = None;
