@@ -244,35 +244,6 @@ impl Rows {
     }
 }
 
-// One free common-mode voltage per galvanically isolated island. The
-// transformer relates differential voltages, so each port is joined separately.
-fn floating_references(devices: &[Device], size: usize) -> Vec<usize> {
-    let nodes = devices
-        .iter()
-        .filter_map(|d| d.branch)
-        .min()
-        .unwrap_or(size);
-    let mut parent = (0..=nodes).collect::<Vec<_>>();
-    let mut join = |p: Node, n: Node| {
-        let i = component_root(&mut parent, p.unwrap_or(nodes));
-        let j = component_root(&mut parent, n.unwrap_or(nodes));
-        parent[i.max(j)] = i.min(j);
-    };
-    for d in devices
-        .iter()
-        .filter(|d| !matches!(d.kind, Kind::Voltmeter))
-    {
-        join(d.p, d.n);
-        if let Some((p, n, _)) = d.transformer() {
-            join(p, n);
-        }
-    }
-    let grounded = component_root(&mut parent, nodes);
-    (0..nodes)
-        .filter(|&i| i != grounded && component_root(&mut parent, i) == i)
-        .collect()
-}
-
 fn margin(d: &Device, x: &[f64]) -> Option<f64> {
     let sign = switch_sign(d)?;
     Some(if d.conducting {
@@ -818,8 +789,12 @@ pub(super) fn simulate(
     let connections = document.circuit().connections();
     let signal_probes = signal_probes(document, &connections);
     let mut control = Control::compile(document, &connections, &signal_probes)?;
-    let (mut devices, size, mut clocks) =
-        assemble(document, &connections, &signal_probes, control.as_ref())?;
+    let super::assemble::Assembly {
+        mut devices,
+        size,
+        mut clocks,
+        gauges,
+    } = assemble(document, &connections, &signal_probes, control.as_ref())?;
     let (integration, divisions) =
         IntegrationStep::from_control(settings.time_step_s, control.as_ref());
     let step = integration.applied_s;
@@ -917,7 +892,7 @@ pub(super) fn simulate(
     let mut wave = Waveform::new(channels.chain(control.iter().flat_map(Control::channels)));
     check_channel_names(&wave, !signal_probes.is_empty())?;
     let mut rows = Rows::new(size, step, &devices);
-    rows.gauges = floating_references(&devices, size);
+    rows.gauges = gauges;
     let mut source_warning = None;
     let mut probe_rows = Rows::new(size, step, &devices);
     probe_rows.gauges.clone_from(&rows.gauges);
@@ -1343,7 +1318,7 @@ mod tests {
     #[test]
     fn ramp_driven_diode_conducts_in_the_first_step() {
         let mut input: serde_json::Value = serde_json::from_str(r#"{
-            "version": 17,
+            "version": 18,
             "layout": {},
             "simulation": {"timeStep_s": 5e-6, "stopTime_s": 0.0003},
             "parts": {
@@ -1393,7 +1368,7 @@ mod tests {
     #[test]
     fn signal_current_splits_an_off_grid_step_and_keeps_branch_direction() {
         let circuit = Document::from_bytes(br#"{
-            "version": 17,
+            "version": 18,
             "simulation": {"timeStep_s": 0.001, "stopTime_s": 0.003},
             "layout": {},
             "parts": {
@@ -1427,7 +1402,7 @@ mod tests {
     #[test]
     fn signal_voltage_evaluates_a_ramp_at_the_integration_endpoint() {
         let circuit = Document::from_bytes(br#"{
-            "version": 17,
+            "version": 18,
             "simulation": {"timeStep_s": 0.001, "stopTime_s": 0.003},
             "layout": {},
             "parts": {
@@ -1457,7 +1432,7 @@ mod tests {
     #[test]
     fn ideal_current_source_has_one_inductor_impulse_with_a_series_ammeter() {
         let circuit = Document::from_bytes(br#"{
-            "version": 17,
+            "version": 18,
             "simulation": {"timeStep_s": 0.0001, "stopTime_s": 0.001},
             "parts": {
                 "PWM1": {"type": "pwm", "parameters": {"frequency_Hz": 2000, "duty": 0.7}},

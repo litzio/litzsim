@@ -166,7 +166,7 @@ fn diagnoses_expression_failures_at_source_paths() {
         source["parts"]["R"] = json!({"type":"resistor", "parameters":{"resistance_ohm":value}});
         rejection(&source, "domain", "/parts/R/parameters/resistance_ohm");
     }
-    let duplicate = r#"{"version":17,"variables":{"z":1,"z":2},"parts":{},"nets":{},"layout":{},"simulation":{"timeStep_s":1,"stopTime_s":1}}"#;
+    let duplicate = r#"{"version":18,"variables":{"z":1,"z":2},"parts":{},"nets":{},"layout":{},"simulation":{"timeStep_s":1,"stopTime_s":1}}"#;
     assert!(
         Document::from_bytes(duplicate.as_bytes())
             .unwrap_err()

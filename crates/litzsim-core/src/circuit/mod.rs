@@ -4,7 +4,9 @@ mod expression;
 mod file;
 mod library;
 pub(crate) mod math_block;
+mod migration;
 mod part_catalog;
+mod part_state;
 mod subcircuit;
 mod sum;
 #[cfg(test)]
@@ -78,7 +80,7 @@ fn choice_parameter<'a>(
     }
 }
 
-const FILE_VERSION: i32 = 17;
+const FILE_VERSION: i32 = 18;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -290,6 +292,13 @@ pub(crate) struct Part {
     #[serde(default, skip_serializing_if = "Record::is_off")]
     pub(crate) record: Record,
     #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "PartState")]
+    pub(crate) state: Option<PartState>,
+    #[serde(
         rename = "showName",
         default,
         deserialize_with = "present",
@@ -301,6 +310,13 @@ pub(crate) struct Part {
     #[serde(skip)]
     #[schemars(skip)]
     pub(crate) block: Option<Arc<Block>>,
+}
+
+#[derive(Clone, Copy, Debug, JsonSchema, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PartState {
+    Disabled,
+    Bypassed,
 }
 
 fn name_is_visible(show_name: &Option<bool>) -> bool {
@@ -902,23 +918,17 @@ impl Document {
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
-        Self::read(bytes).map(|(document, _)| document)
+        Self::from_bytes_with_version(bytes).map(|(document, _)| document)
     }
 
-    fn read(bytes: &[u8]) -> Result<(Self, bool), Error> {
-        #[derive(Deserialize)]
-        struct FileVersion {
-            version: i32,
-        }
-        let version: FileVersion = serde_json::from_slice(bytes)
-            .map_err(|error| Error::new("invalidCircuit", error.to_string()))?;
-        if version.version != FILE_VERSION {
-            return Err(Error::invalid(
-                "version",
-                format!("unsupported circuit version: {}", version.version),
-            ));
-        }
-        let mut circuit: Circuit = serde_json::from_slice(bytes)
+    /// Read a document and report its source version when migration was needed.
+    pub fn from_bytes_with_version(bytes: &[u8]) -> Result<(Self, Option<i32>), Error> {
+        Self::read(bytes).map(|(document, _, upgraded_from)| (document, upgraded_from))
+    }
+
+    fn read(bytes: &[u8]) -> Result<(Self, bool, Option<i32>), Error> {
+        let (bytes, upgraded_from) = migration::upgrade(bytes)?;
+        let mut circuit: Circuit = serde_json::from_slice(&bytes)
             .map_err(|error| Error::new("invalidCircuit", error.to_string()))?;
         for source in circuit.variables.values_mut().chain(
             circuit
@@ -938,7 +948,7 @@ impl Document {
         if let Some((numeric, _)) = &mut projection {
             numeric.normalize();
         }
-        let mut needs_canonical_save = false;
+        let mut needs_canonical_save = upgraded_from.is_some();
         for part in circuit.parts.values().chain(
             circuit
                 .subcircuits
@@ -952,6 +962,7 @@ impl Document {
         Ok((
             Self(circuit, projection.map(Projection::new)),
             needs_canonical_save,
+            upgraded_from,
         ))
     }
 
@@ -1061,7 +1072,9 @@ impl Document {
                 let terminal = format!("{id}.{pin}");
                 pin_positions.insert(terminal, position.pin_position(offset));
             }
-            if let Some(mut measurement) = definition.measurement {
+            if part.state.is_none()
+                && let Some(mut measurement) = definition.measurement
+            {
                 if part.kind == "voltageProbe"
                     && let Some(net) = connections.net_of(&format!("{id}.p"))
                     && connections.nets[net].signal
@@ -1182,6 +1195,7 @@ impl Circuit {
                 Error::invalid(id, format!("unsupported part type: {}", part.kind))
                     .with_part_types()
             })?;
+            part_catalog::validate_state(id, &part.kind, part.state)?;
             if part.kind == SUBCIRCUIT_KIND {
                 if part.record != Record::default() {
                     return Err(self.recording_error(id, part, definition));

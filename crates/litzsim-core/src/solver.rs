@@ -128,7 +128,7 @@ pub fn warnings(document: &Document) -> Vec<Warning> {
             .map(|assembled| (assembled, step))
     });
     match assembled {
-        Ok(((devices, _, _), step)) => source_paths(&devices, step.applied_s),
+        Ok((assembled, step)) => source_paths(&assembled.devices, step.applied_s),
         Err(_) => Vec::new(), // The worker reports invalid circuits through the normal error path.
     }
 }

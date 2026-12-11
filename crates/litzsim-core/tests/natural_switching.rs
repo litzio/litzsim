@@ -300,7 +300,7 @@ fn rotated_harmonic_rectifier_turns_off_at_the_first_crossing() {
     // From `rotated_harmonic_exit_encloses_first_crossing`:
     // 100 cos(wt) - 100 sin(2wt) first vanishes at sin(wt) = 1/2, t = 1/600 s.
     let input = json!({
-        "version":17,"layout":{},
+        "version":18,"layout":{},
         "simulation":{"timeStep_s":1e-4,"stopTime_s":0.002},
         "parts":{
             "F":{"type":"sine","parameters":{"amplitude_V":100,"frequency_Hz":50,"phase_deg":90}},
@@ -442,7 +442,7 @@ fn zero_start_bridge_conducts_on_the_rising_diagonal() {
     // first value and slope of every diode current are zero at t = 0.
     let diode = || json!({"type":"diode","parameters":{},"record":{"current":true,"voltage":true}});
     let input = json!({
-        "version":17,"layout":{},
+        "version":18,"layout":{},
         "simulation":{"timeStep_s":1e-5,"stopTime_s":4e-3},
         "parts":{
             "G":{"type":"ground","parameters":{}},
@@ -531,7 +531,7 @@ fn parallel_diodes_split_a_positive_current_equally() {
     for names in [["D1", "D2"], ["D2", "D1"]] {
         let diode = json!({"type":"diode","parameters":{},"record":{"current":true}});
         let mut input = json!({
-            "version":17,"layout":{},
+            "version":18,"layout":{},
             "simulation":{"timeStep_s":1e-7,"stopTime_s":1e-7},
             "parts":{
                 "G":{"type":"ground","parameters":{}},

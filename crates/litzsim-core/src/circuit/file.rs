@@ -24,6 +24,8 @@ pub struct Opened {
     pub document: Document,
     pub revision: String,
     pub disk_revision: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upgraded_from_version: Option<i32>,
 }
 
 pub enum SaveMode<'a> {
@@ -44,11 +46,12 @@ pub fn open_if_changed(
     if known_disk_revision == Some(disk_revision.as_str()) {
         return Ok(None);
     }
-    let document = Document::from_bytes(&bytes)?;
+    let (document, upgraded_from_version) = Document::from_bytes_with_version(&bytes)?;
     Ok(Some(Opened {
         revision: document.revision(),
         disk_revision,
         document,
+        upgraded_from_version,
     }))
 }
 
@@ -68,15 +71,16 @@ pub(super) fn save_with_canonicalize(
     save_bytes(path, &document.to_bytes(), mode, canonicalize, true)
 }
 
-/// Restore the exact bytes of a snapshot already validated by the caller.
+/// Restore a validated snapshot, preserving its bytes in the current format.
 pub fn save_snapshot(
     path: &Path,
     bytes: &[u8],
     expected_disk_revision: &str,
 ) -> Result<String, Error> {
+    let (bytes, _) = super::migration::upgrade(bytes)?;
     save_bytes(
         path,
-        bytes,
+        &bytes,
         SaveMode::Replace {
             expected_disk_revision,
         },
@@ -117,7 +121,7 @@ fn save_bytes(
     if let Some(existing) = existing {
         if existing == bytes
             || (preserve_equivalent
-                && Document::read(&existing).is_ok_and(|(current, needs_canonical_save)| {
+                && Document::read(&existing).is_ok_and(|(current, needs_canonical_save, _)| {
                     !needs_canonical_save && current.to_bytes() == bytes
                 }))
         {

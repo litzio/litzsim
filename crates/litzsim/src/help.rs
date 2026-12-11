@@ -19,6 +19,7 @@ and its dependencies. Pass the bundle to apply importSubcircuit with its source 
         "parts",
         "[TYPE]",
         "List all supported part types in the JSON parts array, or get one entry in part by exact type (example: litzsim parts sine).\nUse type and defaultParameters for a new part's type and parameters in a circuit file, and pins for net terminals. Use type with apply add. See parameters for units and defaults, and recordable and alwaysRecorded for waveform quantities.
+bypass reports short, signalThrough or null (unsupported).
 port, inputPort and outputPort exist only inside a subcircuit definition and become its block's terminals. subcircuit is a block whose terminals come from its definition (litzsim parts subcircuit). Use apply createSubcircuit for a selection or import to bring a definition from another file.",
     ),
     (
@@ -32,6 +33,8 @@ signalFlow lists each output (from), its input terminals (to) and its resolved n
 Unused outputs have an empty to list; an unconnected output has net null.
 Inputs without a driver have no incoming edge. Use document.parts for each block's
 type, then litzsim parts TYPE for its pins and parameter conventions.
+document.parts shows state for disabled or bypassed parts. Omitted state means active.
+upgradedFromVersion appears when an older circuit was read and upgraded in memory.
 Subcircuits: document.subcircuits holds each definition (parts, nets, layout, variables, source).
 A part {\"type\":\"subcircuit\",\"definition\":NAME,\"parameters\":{...}} is a block of that definition.
 subcircuits lists each definition's ports (block terminals: name, type, side), variables
@@ -39,6 +42,7 @@ subcircuits lists each definition's ports (block terminals: name, type, side), v
 instances lists each block by path ID (X1, X1/CTRL1) with its definition and variable values.
 flat, only with --only flat, gives the parts and nets the solver runs: X1's parts become
 X1/L1, inner nets X1/net, and nets joined through a port keep the outer net ID.
+flat applies part states, including disabled blocks and bypassed connections.
 --in NAME reads definition NAME's body as one circuit (pinNets, missingPins, measurements,
 signalFlow); revision stays the file revision.
 Example: litzsim inspect system.litzsim --json --in CurrentLoop --only signalFlow",
@@ -65,7 +69,8 @@ Use setVariable and removeVariable for circuit variables. Numeric slots accept n
 For part parameters with a single physical unit (see litzsim parts), a single signed or unsigned literal with a unit must match that unit. For example, capacitance_F accepts 47uF and rejects 47kHz. The check also runs when opening a circuit.
 Set transferFunction expression to a ratio in s, or set numerator and denominator together to coefficient arrays in descending powers of s. initialState takes numbers only.
 Add sin or cos with a radian input in and output out. Add atan2 with inputs y, x and output out in radians [-pi, pi].
-Circuit files must use version 17. Use setShowName with id and show to change a block name caption; network labels keep their text. Sine voltage sources accept phase_deg in degrees (default 0); positive phase advances the waveform. Set thetaOutput to zeroToTwoPi or minusPiToPi to expose theta in radians (default off). Add abcToAlphaBeta or alphaBetaToAbc for amplitude-invariant Clarke transforms. Set zeroSequence to on to expose zero (default off).
+Circuit files are saved as version 18. Version 17 is also readable. Use setShowName with id and show to change a block name caption; network labels keep their text. Sine voltage sources accept phase_deg in degrees (default 0); positive phase advances the waveform. Set thetaOutput to zeroToTwoPi or minusPiToPi to expose theta in radians (default off). Add abcToAlphaBeta or alphaBetaToAbc for amplitude-invariant Clarke transforms. Set zeroSequence to on to expose zero (default off).
+Use setState with id and state (disabled, bypassed or null to restore). See litzsim parts TYPE for bypass support. --in NAME sets state in a shared definition.
 Add alphaBetaToDq or dqToAlphaBeta with theta in radians. Set alignment to cos for a=d at theta=0 (default) or sin for a=q at theta=0.
 Enable output recording to record each transform terminal as <id>_<pin>.
 Add phaseShiftPwm with frequency in Hz and phase in degrees [-180, 180]. Connect gateA through gateD to nmos gates.
