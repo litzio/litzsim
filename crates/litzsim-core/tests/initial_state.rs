@@ -433,7 +433,7 @@ fn feedback_start_and_continuity() {
 #[test]
 #[ignore = "#536: the initial current of the source-connected capacitor is zero"]
 fn initial_sine_source_sets_the_current_of_an_aligned_capacitor() {
-    let input = json!({"version":18,"simulation":{"timeStep_s":1e-6,"stopTime_s":3e-6},"layout":{},
+    let input = json!({"version":19,"simulation":{"timeStep_s":1e-6,"stopTime_s":3e-6},"layout":{},
         "parts":{"G":{"type":"ground","parameters":{}},
         "V":{"type":"sine","parameters":{"frequency_Hz":60,"amplitude_V":100}},
         "C":{"type":"capacitor","parameters":{"initialVoltage_V":0,"capacitance_F":1e-6,"esr_ohm":0},"record":{"current":true}}},
@@ -455,7 +455,7 @@ fn initial_sine_source_sets_the_current_of_an_aligned_capacitor() {
 fn bidirectional_parallel_groups_keep_voltage_and_direction_at_edges() {
     for anti_parallel in [false, true] {
         for supply in [-1.0_f64, 0.0, 1.0] {
-            let mut input = json!({"version":18,"simulation":{"timeStep_s":1e-7,"stopTime_s":1e-5},"layout":{},
+            let mut input = json!({"version":19,"simulation":{"timeStep_s":1e-7,"stopTime_s":1e-5},"layout":{},
             "parts":{"G":{"type":"ground","parameters":{}},
             "V":{"type":"dc","parameters":{"voltage_V":supply}},
             "R":{"type":"resistor","parameters":{"resistance_ohm":1}},
@@ -573,7 +573,7 @@ fn bridge_stop_and_recording_stride_preserve_the_electrical_solution() {
 #[test]
 fn review_sensor_ground_is_a_voltage_reference_on_either_net() {
     for ground in ["b", "mid"] {
-        let mut input = json!({"version":18,"simulation":{"timeStep_s":1e-7,"stopTime_s":1e-6},"layout":{},
+        let mut input = json!({"version":19,"simulation":{"timeStep_s":1e-7,"stopTime_s":1e-6},"layout":{},
             "parts":{"G":{"type":"ground","parameters":{}},"V":{"type":"dc","parameters":{"voltage_V":1}},
                 "R":{"type":"resistor","parameters":{"resistance_ohm":1}},
                 "D1":{"type":"diode","parameters":{},"record":{"current":true}},
@@ -681,7 +681,7 @@ fn signed_source_loop_preserves_capacitor_voltage_across_pwm_edges() {
 }
 
 fn voltage_tie_fixture(a: f64, series: bool, reconnect: f64, step: f64, capacitance: f64) -> Value {
-    let mut d = json!({"version":18,"layout":{},"simulation":{"integrationMethod":"backwardEuler","timeStep_s":step,"stopTime_s":500e-6},
+    let mut d = json!({"version":19,"layout":{},"simulation":{"integrationMethod":"backwardEuler","timeStep_s":step,"stopTime_s":500e-6},
         "parts":{"G":{"type":"ground","parameters":{}},
           "V":{"type":"dc","parameters":{"voltage_V":1}},
           "A":{"type":"sine","parameters":{"frequency_Hz":1000,"amplitude_V":a}},
@@ -781,7 +781,7 @@ fn canonical_parallel_voltage_survives_a_renamed_net_and_the_next_switch() {
                     } else {
                         ("p", "n", 1.0)
                     };
-                    let mut d = json!({"version":18,"layout":{},"parts":{"G":{"type":"ground","parameters":{}},"V":{"type":"dc","parameters":{"voltage_V":sign}},
+                    let mut d = json!({"version":19,"layout":{},"parts":{"G":{"type":"ground","parameters":{}},"V":{"type":"dc","parameters":{"voltage_V":sign}},
                       "S":{"type":"timedSwitch","parameters":{"initiallyClosed":0,"switchTime_s":5e-7}}},
                       "nets":{"g":["G.ref","V.n"],"u":[format!("{a}.p"),format!("{b}.{bp}"),"S.p"],"x":[format!("{c}.p"),"S.n"]}});
                     d["nets"][common] = json!([

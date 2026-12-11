@@ -23,7 +23,7 @@ pub(super) fn upgrade(source: &[u8]) -> Result<(Cow<'_, [u8]>, Option<i32>), Err
         let version = serde_json::from_str(header.version.get()).map_err(invalid_json)?;
         match version {
             FILE_VERSION => return Ok((bytes, upgraded_from)),
-            17 => {
+            17 | 18 => {
                 upgraded_from.get_or_insert(version);
                 // Keep everything except the top-level version token verbatim,
                 // including duplicate keys for the circuit parser to reject.
@@ -31,7 +31,9 @@ pub(super) fn upgrade(source: &[u8]) -> Result<(Cow<'_, [u8]>, Option<i32>), Err
                 let start = token.as_ptr() as usize - bytes.as_ptr() as usize;
                 let end = start + token.len();
                 let mut next = bytes.into_owned();
-                next.splice(start..end, *b"18");
+                // v18 -> v19 leaves outputStart_s absent, which defaults to zero.
+                let next_version = (version + 1).to_string();
+                next.splice(start..end, next_version.bytes());
                 bytes = Cow::Owned(next);
             }
             _ => {

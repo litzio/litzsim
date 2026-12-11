@@ -23,7 +23,7 @@ fn run(document: &Document) -> Waveform {
 #[test]
 fn bypass_short_checks_share_the_common_ground_across_sheets() {
     let mut source = json!({
-        "version":18,
+        "version":19,
         "simulation":{"timeStep_s":1e-5,"stopTime_s":1e-4},
         "parts":{
             "D":{"type":"capacitor","parameters":{"capacitance_F":1e-6,"initialVoltage_V":2}},
@@ -74,7 +74,7 @@ fn bypass_short_checks_share_the_common_ground_across_sheets() {
 #[test]
 fn bypass_rejects_new_shorts_across_capacitors_and_ideal_voltage_sources() {
     let mut source = json!({
-        "version":18,
+        "version":19,
         "simulation":{"timeStep_s":1e-5,"stopTime_s":1e-4},
         "parts":{
             "C":{"type":"capacitor","parameters":{"capacitance_F":1e-6,"initialVoltage_V":2}},
@@ -135,7 +135,7 @@ fn part_states_run_like_deletion_or_direct_wiring() {
     rlc["parts"]["R1"]["record"] = json!({"current":true});
     rlc["parts"]["L1"]["record"] = json!({"current":true});
     let control = json!({
-        "version":18,
+        "version":19,
         "simulation":{"timeStep_s":1e-5,"stopTime_s":1e-4},
         "parts":{
             "Source":{"type":"step","parameters":{"stepTime_s":5e-5,"before":0,"after":1}},
@@ -182,7 +182,7 @@ fn part_states_run_like_deletion_or_direct_wiring() {
 #[test]
 fn disabled_signal_drivers_are_reported_after_labels_and_subcircuit_ports() {
     let base = document(&json!({
-        "version":18,
+        "version":19,
         "simulation":{"timeStep_s":1e-5,"stopTime_s":1e-4},
         "subcircuits":{"Stage":{
             "parts":{
@@ -426,7 +426,7 @@ fn imported_pfc_and_cllc_run_like_the_flat_system() {
     }
     nets.retain(|_, pins| !pins.is_empty());
     let flat = document(&json!({
-        "version":18, "parts":parts, "nets":nets, "layout":{}, "simulation":system["simulation"]
+        "version":19, "parts":parts, "nets":nets, "layout":{}, "simulation":system["simulation"]
     }));
     assert_same_run(&document(&system), &flat);
 }
@@ -454,7 +454,7 @@ fn saving_and_reopening_keeps_the_bytes() {
 /// Definition `Amp` joins its two `sig` labels inside each block only.
 fn labelled() -> Value {
     json!({
-        "version": 18,
+        "version": 19,
         "subcircuits": {"Amp": {
             "variables": {"k": 1},
             "parts": {
@@ -668,7 +668,7 @@ fn ports_are_the_block_terminals() {
 #[test]
 fn pass_through_reports_the_open_block_input() {
     let mut source = json!({
-        "version":18,
+        "version":19,
         "subcircuits":{"Pass":{
             "parts":{
                 "in":{"type":"inputPort","parameters":{"side":"left"}},

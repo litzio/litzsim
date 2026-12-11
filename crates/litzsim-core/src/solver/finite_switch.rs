@@ -654,7 +654,7 @@ fn observe_interval<'a>(
     method: IntegrationMethod,
     endpoint_edges: &mut Vec<ComparatorEdge>,
     probes: &[(usize, RecordQuantity)],
-    record: bool,
+    record_from: Option<f64>,
     wave: &mut Waveform,
 ) -> Result<(), Error> {
     let monitor = control.has_monitor();
@@ -720,6 +720,7 @@ fn observe_interval<'a>(
             endpoint_edges.append(&mut edges);
             return Ok(());
         }
+        let record = record_from.is_some_and(|start| next >= start);
         let read = read_for_devices(devices, &rows.x);
         if record {
             push_row(wave, devices, probes, Some(control), next, &rows.x)?;
@@ -799,6 +800,7 @@ pub(super) fn simulate(
         IntegrationStep::from_control(settings.time_step_s, control.as_ref());
     let step = integration.applied_s;
     let stop = settings.stop_time_s;
+    let output_start = document.output_start_s();
     let grid_time = |tick: u64| {
         if tick % divisions == 0 {
             (tick / divisions) as f64 * settings.time_step_s
@@ -810,9 +812,11 @@ pub(super) fn simulate(
         .output_step_s
         .map(|output| ((output / settings.time_step_s).round() as u64).saturating_mul(divisions));
     let record = |tick, at| {
-        at == stop
-            || stride
-                .is_none_or(|stride| same_clock_time(at, grid_time(tick)) && tick % stride == 0)
+        at >= output_start
+            && (at == stop
+                || stride.is_none_or(|stride| {
+                    same_clock_time(at, grid_time(tick)) && tick % stride == 0
+                }))
     };
     let probes = devices
         .iter()
@@ -1099,7 +1103,9 @@ pub(super) fn simulate(
                 damping_until = time + step;
             }
         }
-        if time == 0. || left_recorded && (switching || natural.is_some() || control_changed) {
+        if (time == 0. && output_start == 0.)
+            || left_recorded && (switching || natural.is_some() || control_changed)
+        {
             push_row(
                 &mut wave,
                 &devices,
@@ -1271,7 +1277,7 @@ pub(super) fn simulate(
                 method,
                 &mut crossings,
                 &probes,
-                stride.is_none(),
+                stride.is_none().then_some(output_start),
                 &mut wave,
             )?;
         }
@@ -1318,7 +1324,7 @@ mod tests {
     #[test]
     fn ramp_driven_diode_conducts_in_the_first_step() {
         let mut input: serde_json::Value = serde_json::from_str(r#"{
-            "version": 18,
+            "version": 19,
             "layout": {},
             "simulation": {"timeStep_s": 5e-6, "stopTime_s": 0.0003},
             "parts": {
@@ -1368,7 +1374,7 @@ mod tests {
     #[test]
     fn signal_current_splits_an_off_grid_step_and_keeps_branch_direction() {
         let circuit = Document::from_bytes(br#"{
-            "version": 18,
+            "version": 19,
             "simulation": {"timeStep_s": 0.001, "stopTime_s": 0.003},
             "layout": {},
             "parts": {
@@ -1402,7 +1408,7 @@ mod tests {
     #[test]
     fn signal_voltage_evaluates_a_ramp_at_the_integration_endpoint() {
         let circuit = Document::from_bytes(br#"{
-            "version": 18,
+            "version": 19,
             "simulation": {"timeStep_s": 0.001, "stopTime_s": 0.003},
             "layout": {},
             "parts": {
@@ -1432,7 +1438,7 @@ mod tests {
     #[test]
     fn ideal_current_source_has_one_inductor_impulse_with_a_series_ammeter() {
         let circuit = Document::from_bytes(br#"{
-            "version": 18,
+            "version": 19,
             "simulation": {"timeStep_s": 0.0001, "stopTime_s": 0.001},
             "parts": {
                 "PWM1": {"type": "pwm", "parameters": {"frequency_Hz": 2000, "duty": 0.7}},

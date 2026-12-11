@@ -891,6 +891,12 @@ export function recordedTime(run) {
   return Number.isFinite(time) && time >= 0 ? time : null;
 }
 
+export function waveformTimeRange(run) {
+  const start = run?.outputStart ?? 0;
+  return run?.stopTime > start && (run.outputStart !== undefined || activeRun(run) || run.state === "canceled")
+    ? [start, run.stopTime] : run?.timeRange;
+}
+
 export function canRefreshWave(live, request = live) {
   return !live.closed && !live.drag && live.seq === request.seq && live.runKey === request.runKey;
 }

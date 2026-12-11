@@ -281,7 +281,7 @@ fn parts_catalog_authors_a_sine_transformer_circuit() {
     ratio["parameters"]["turnsRatio"] = json!(0.9);
     let find = |kind: &str| parts.iter().find(|part| part["type"] == kind).unwrap();
     let circuit = json!({
-        "version": 18,
+        "version": 19,
         "parts": {
             "V1": source,
             "T1": ratio,
@@ -405,7 +405,7 @@ fn selecting_fields_preserves_edit_revisions_and_rejects_typos_before_writing() 
     let file = "partial.litzsim";
     let path = folder.0.join(file);
     let partial = json!({
-        "version": 18,
+        "version": 19,
         "parts": {
             "REF": {"type":"constant","parameters":{"value":1}},
             "A": {"type":"gain","parameters":{"gain":1}},
@@ -548,7 +548,7 @@ fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
         (
             &["apply", "--help"],
             "Usage: litzsim apply ",
-            "Circuit files are saved as version 18",
+            "Circuit files are saved as version 19",
         ),
         (
             &["apply", "--help"],
@@ -750,7 +750,7 @@ fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
     );
     let reopened = folder.run(&["inspect", file, "--json"], true);
     assert_eq!(reopened["revision"], applied["receipt"]["afterRevision"]);
-    assert_eq!(reopened["document"]["version"], 18);
+    assert_eq!(reopened["document"]["version"], 19);
     for (id, kind) in [("SIN1", "sin"), ("COS1", "cos"), ("ATAN21", "atan2")] {
         assert_eq!(reopened["document"]["parts"][id]["type"], kind);
         assert_eq!(reopened["document"]["parts"][id]["parameters"], json!({}));
@@ -802,7 +802,7 @@ fn clarke_park_applies_saves_and_reopens_with_dynamic_zero_pins() {
     );
     let reopened = folder.run(&["inspect", file, "--json"], true);
     assert_eq!(reopened["revision"], first["receipt"]["afterRevision"]);
-    assert_eq!(reopened["document"]["version"], 18);
+    assert_eq!(reopened["document"]["version"], 19);
     assert_eq!(
         reopened["document"]["parts"]["AB2DQ1"]["parameters"]["alignment"],
         "sin"
@@ -891,7 +891,7 @@ fn probe_requires_ground_before_run_admission_and_reports_an_unconnected_pin() {
         json!({"quantity":"voltage","channel":"<ID>_V","unit":"V"})
     );
     let mut circuit = json!({
-        "version": 18,
+        "version": 19,
         "parts": {
             "K": {"type":"constant","parameters":{"value":3}},
             "L1": {"type":"label","parameters":{"text":"signal"}},
@@ -1130,7 +1130,7 @@ fn completed_run_reports_solver_warning_and_step() {
     let folder = TestDirectory::new("solver-warning");
     let file = "current-source.litzsim";
     let circuit = json!({
-        "version": 18,
+        "version": 19,
         "simulation": {"timeStep_s": 0.0001, "stopTime_s": 0.001},
         "parts": {
             "PWM1": {"type": "pwm", "parameters": {"frequency_Hz": 2000, "duty": 0.7}},
@@ -1201,7 +1201,7 @@ fn folding_a_signal_driver_saves_and_reports_inherited_clocks() {
     };
 
     let minimal = json!({
-        "version":18,
+        "version":19,
         "parts":{
             "Ref":{"type":"constant","parameters":{"value":2}},
             "PI":{"type":"pi","parameters":{"kp":1,"ki":1,"min":-10,"max":10,"initialIntegral":0}}
@@ -1579,7 +1579,7 @@ fn ground_referenced_probe_requires_the_islands_reference() {
     let folder = TestDirectory::new("floating-probe");
     let file = "island.litzsim";
     let mut circuit = json!({
-        "version":18,
+        "version":19,
         "simulation":{"timeStep_s":1e-5,"stopTime_s":1e-4},
         "parts":{
             "V":{"type":"dc","parameters":{"voltage_V":5}},
@@ -1680,14 +1680,21 @@ fn ground_referenced_probe_requires_the_islands_reference() {
 #[test]
 fn legacy_examples_keep_their_waveforms_and_save_as_the_latest_version() {
     let folder = TestDirectory::new("migration");
-    for (old, current) in [
+    for (version, old, current) in [
         (
+            17,
             include_bytes!("../../../tests/fixtures/v17/rc.litzsim").as_slice(),
             include_bytes!("../../../examples/rc.litzsim").as_slice(),
         ),
         (
+            17,
             include_bytes!("../../../tests/fixtures/v17/cllc-stage.litzsim").as_slice(),
             include_bytes!("../../../examples/cllc-stage.litzsim").as_slice(),
+        ),
+        (
+            18,
+            include_bytes!("../../../tests/fixtures/v18/rc.litzsim").as_slice(),
+            include_bytes!("../../../examples/rc.litzsim").as_slice(),
         ),
     ] {
         let original = folder.0.join("old.litzsim");
@@ -1696,8 +1703,8 @@ fn legacy_examples_keep_their_waveforms_and_save_as_the_latest_version() {
         std::fs::write(&current_file, current).unwrap();
         let opened = folder.run(&["inspect", "old.litzsim", "--json"], true);
         let expected = folder.run(&["inspect", "current.litzsim", "--json"], true);
-        assert_eq!(opened["upgradedFromVersion"], 17);
-        assert_eq!(opened["document"]["version"], 18);
+        assert_eq!(opened["upgradedFromVersion"], version);
+        assert_eq!(opened["document"]["version"], 19);
         assert_eq!(opened["revision"], expected["revision"]);
         folder.run(&["run", "old.litzsim", "old.litzwave"], true);
         folder.run(&["run", "current.litzsim", "current.litzwave"], true);
@@ -1724,7 +1731,7 @@ fn legacy_examples_keep_their_waveforms_and_save_as_the_latest_version() {
             true,
         );
         let saved = folder.run(&["inspect", "old.litzsim", "--json"], true);
-        assert_eq!(saved["document"]["version"], 18);
+        assert_eq!(saved["document"]["version"], 19);
         assert!(saved.get("upgradedFromVersion").is_none());
         assert_eq!(saved["revision"], expected["revision"]);
         assert_ne!(saved["diskRevision"], opened["diskRevision"]);
@@ -2443,7 +2450,7 @@ fn file_commands_round_trip_and_reject_failed_batches() {
     assert_eq!(stored["revision"], after);
     assert_eq!(stored["diskRevision"], edited["diskRevision"]);
     assert_eq!(stored["document"]["layout"]["Q1"]["mirror"], "horizontal");
-    assert_eq!(stored["document"]["version"], 18);
+    assert_eq!(stored["document"]["version"], 19);
     assert_eq!(stored["document"]["parts"]["R1"]["showName"], false);
     assert_eq!(
         stored["document"]["simulation"]["integrationMethod"],
@@ -3492,14 +3499,19 @@ fn live_wave_and_measure_match_final_result_and_ignore_partial_trailing_rows() {
         serde_json::from_str(include_str!("../../../examples/buck.litzsim")).unwrap();
     buck["parts"]["L1"]["record"] = json!({"current": true});
     let stop_time = buck["simulation"]["stopTime_s"].as_f64().unwrap();
+    let output_start = stop_time / 3.0;
+    buck["simulation"]["outputStart_s"] = json!(output_start);
     std::fs::write(folder.0.join("buck.litzsim"), buck.to_string()).unwrap();
 
     let started = folder.run(&["start", "buck.litzsim"], true);
     let run = started["runDirectory"].as_str().unwrap();
-    terminal(&folder, run, "completed");
+    let completed = terminal(&folder, run, "completed");
+    assert_eq!(completed["outputStart"], output_start);
     let result_path = PathBuf::from(run).join("result.litzwave");
     let final_wave = litzsim_core::waves::read(&result_path).unwrap();
     let final_rows: Vec<_> = final_wave.rows().collect();
+    let first_time = final_rows[0][0];
+    assert!(first_time >= output_start);
 
     // Publish prefixes from the real result on demand so the reader can observe
     // both boundaries regardless of how quickly the solver runs.
@@ -3534,6 +3546,7 @@ fn live_wave_and_measure_match_final_result_and_ignore_partial_trailing_rows() {
                 "simulatedTime": written,
                 "writtenTime": written,
                 "stopTime": stop_time,
+                "outputStart": output_start,
                 "solverPid": null,
             })
             .to_string(),
@@ -3578,6 +3591,9 @@ fn live_wave_and_measure_match_final_result_and_ignore_partial_trailing_rows() {
     };
 
     let partial_dir = partial_run.to_str().unwrap();
+    let live_status = folder.run(&["status", partial_dir], true);
+    assert_eq!(live_status["state"], "running");
+    assert_eq!(live_status["outputStart"], output_start);
     let partial_view = wave_request(
         &folder,
         partial_dir,
@@ -3604,7 +3620,7 @@ fn live_wave_and_measure_match_final_result_and_ignore_partial_trailing_rows() {
             assert_eq!(point["value"], final_rows[row][column]);
         }
     }
-    let inner_to = (flushed_time * 0.9).to_string();
+    let inner_to = (first_time + (flushed_time - first_time) * 0.9).to_string();
     let inner_view = wave_request(&folder, partial_dir, true, "0", &inner_to, "40");
     let final_inner = wave_request(
         &folder,
@@ -3645,6 +3661,8 @@ fn live_wave_and_measure_match_final_result_and_ignore_partial_trailing_rows() {
     assert_eq!(listed_entry["channels"][0]["name"], "L1_A");
     assert_eq!(listed_entry["channels"][1]["name"], "VC_V");
     assert_eq!(listed_entry["rows"], edge_left);
+    assert_eq!(listed_entry["outputStart"], output_start);
+    assert_eq!(listed_entry["timeRange"][0], first_time);
     assert_eq!(listed_entry["timeRange"][1], flushed_time);
 
     let partial_measured = folder.run(
