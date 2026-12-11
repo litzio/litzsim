@@ -5,7 +5,7 @@ import { PartTile } from "./part-tile.jsx";
 import {
   DEFAULT_VIEW, EMPTY_SELECTION, LEFT_VIEWS, PANEL_SHORTCUTS, ambiguousText, checkConnection, circuitSignal, clampPanelWidth, clipboardShortcut, connectOp, deleteSelection, diskChange, editorNotices, errorNotice, fieldCommits,
   NAME_VIEW_SHORTCUT, RECORDING_VIEW_SHORTCUT, recordedParts,
-  circuitFolder, failureText, fileName, fileOpenRequest, integrationStepText, isDiskDirty, libraryGroups, movedRunsNotice, nearestPair, ownsEditingKeys,
+  circuitFolder, failureText, fileName, fileOpenRequest, integrationStepText, isDiskDirty, libraryGroups, moveWaveView, movedRunsNotice, nearestPair, ownsEditingKeys,
   panelShortcut, pasteClipboard, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runInProgressText, runSignal, sameFile, selectInBox, selectedSegmentIndex,
   pruneVariableDrafts, revealAxis, sameVariableValue, selectionBox, startNotice, toggleAllGroups, toggleGroup, toggleLeftView, undoRenamed, updateVariableDraft, viewSession, wireHint, wireSelectionAt, wireSource, wireTarget,
 } from "./rules.js";
@@ -1090,7 +1090,6 @@ export function Editor({ ui, adapter, fileOpen }) {
   function createCircuit(example = null) {
     perform(async () => {
       const title = example ? "예제 회로 만들기" : "새 회로";
-      if (!(await discardChanges(example ? "예제 회로를 만들까요?" : "새 회로를 만들까요?"))) return;
       const retry = retryCreation.current?.example === example ? retryCreation.current : null;
       const path = await adapter.pickNewCircuit({
         title,
@@ -1099,9 +1098,8 @@ export function Editor({ ui, adapter, fileOpen }) {
       });
       if (!path) return;
       retryCreation.current = null;
-      let opened;
       try {
-        opened = await adapter.call(example ? "createExample" : "create", { file: path, example });
+        await adapter.call(example ? "createExample" : "create", { file: path, example });
       } catch (failure) {
         if (failure.code === "fileExists") {
           const name = path.split(/[\\/]/).at(-1);
@@ -1109,16 +1107,19 @@ export function Editor({ ui, adapter, fileOpen }) {
         }
         throw failure;
       }
-      await showCircuit(path, opened);
+      openCircuitTab(path);
     }, { switchCircuit: true });
   }
 
   function openCircuit() {
     perform(async () => {
-      if (!(await discardChanges("다른 회로를 열까요?"))) return;
       const path = await adapter.pickCircuit();
-      if (path) await showCircuit(path, await adapter.call("inspect", { file: path }));
+      if (path) openCircuitTab(path);
     }, { switchCircuit: true });
+  }
+
+  function openCircuitTab(path) {
+    if (!adapter.openCircuit(path)) setError("회로 탭을 열 수 없습니다. 탐색기에서 회로를 열어 주세요.");
   }
 
   // A field blur can queue an edit before the click. Keep the command clickable
@@ -1348,6 +1349,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       updateStorage({ ...current, file: to });
       setDiskProblem("");
       if (sameFile(from, to)) return;
+      await moveWaveView(adapter.storage, from, to);
       let listed;
       try {
         listed = await adapter.call("runs", { directory: circuitFolder(from) });

@@ -8,7 +8,7 @@ import {
 import {
   HELLO_SIGNAL, PROGRESS_EXPIRES_MS, defaultWaveCursors, errorNotice, failureText, fileName, integrationStepText, postSignal,
   progressAfterResult, readSignal, receiveRunProgress, resultSession, resultStatus, sameFile, sameResult, watchCircuitRevision,
-  waveTimeView, waveViewSession, waveViewSourceKey,
+  waveformRunSelection, waveTimeView, waveViewSession, waveViewSourceKey,
 } from "./rules.js";
 import { activeRun, elapsedLabel, observeRun, RUN_POLL_MS } from "./run-progress.js";
 import { RunStatus, RunTime, useRunDisplay } from "./run-progress.jsx";
@@ -672,6 +672,7 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
   const [opens, setOpens] = useState(0);
   // The run list as read for `loaded.source`; it stays shown while a newer result loads.
   const [loaded, setLoaded] = useState(null);
+  const loadedPublication = useRef(null);
   const [runId, setRunId] = useState(null);
   const [selectedGraphs, setGraphs] = useState([]);
   const [cursorsOn, setCursorsOn] = useState(false);
@@ -705,11 +706,13 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
   const source = !circuitFile || loaded?.source.file === circuitFile ? loaded?.source ?? null : null;
   const runs = source ? loaded.runs : null;
   const file = source?.file;
-  const run = runs?.find(item => item.runId === runId) ?? null;
-  // Keep polling the latest attempt while an older run is selected, but only
-  // use that attempt's status in the header if it is the result shown.
-  const progress = !circuitFile || (sameFile(latestProgress?.file, circuitFile)
-    && (!run || sameResult(latestProgress, { file, runId }))) ? latestProgress : null;
+  const selected = runs?.find(item => item.runId === runId) ?? null;
+  const { run, status: chosenStatus } = waveformRunSelection(selected, file, latestProgress);
+  const attempt = !circuitFile || sameFile(latestProgress?.file, circuitFile) ? latestProgress : null;
+  const progress = circuitFile ? chosenStatus ?? (!selected ? attempt : null) : latestProgress;
+  const diskAttempt = activeRun(selected) && selected.runId !== attempt?.runId ? selected : null;
+  const watchedRun = activeRun(attempt) ? attempt : diskAttempt;
+  const watchedFile = watchedRun?.file ?? file;
   const display = useRunDisplay(progress);
   const runKey = runKeyOf(source, run?.runId, loaded?.load);
   // Filter for drawing only. Saved selections come back when a run has those channels again.
@@ -854,25 +857,24 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
 
   // When its circuit tab stops relaying, a known run can still be read from the core.
   useEffect(() => {
-    const progress = latestProgress;
-    if (!activeRun(progress) || !progress.runId || (circuitFile && !sameFile(progress.file, circuitFile))) return undefined;
+    if (!watchedFile || !watchedRun?.runId) return undefined;
     let current = true;
     const timer = setTimeout(async () => {
       try {
-        const status = await adapter.call("status", { file: progress.file, runId: progress.runId });
+        const status = await adapter.call("status", { file: watchedFile, runId: watchedRun.runId });
         if (!current) return;
         const at = Date.now();
-        const observed = observeRun(progress.timing ? progress : null, status, at);
-        setProgress(latest => latest === progress ? { ...observed, file: progress.file, at, polled: true } : latest);
+        const observed = observeRun(watchedRun.timing ? watchedRun : null, status, at);
+        setProgress(latest => latest === latestProgress ? { ...observed, file: watchedFile, at, polled: true } : latest);
         if (status.state === "completed") {
-          receiveResult.current?.({ type: "result", file: progress.file, runId: progress.runId, at, timing: observed.timing });
+          receiveResult.current?.({ type: "result", file: watchedFile, runId: watchedRun.runId, at, timing: observed.timing });
         }
       } catch {
-        if (current) setProgress(latest => latest === progress ? null : latest);
+        if (current) setProgress(latest => latest === watchedRun ? null : latest);
       }
-    }, progress.polled ? RUN_POLL_MS : PROGRESS_EXPIRES_MS);
+    }, watchedRun === diskAttempt || watchedRun.polled ? RUN_POLL_MS : PROGRESS_EXPIRES_MS);
     return () => { current = false; clearTimeout(timer); };
-  }, [latestProgress, circuitFile, adapter]);
+  }, [watchedRun, watchedFile, diskAttempt, latestProgress, adapter]);
 
   // A closed or unreachable editor cannot keep a working revision alive.
   useEffect(() => {
@@ -886,6 +888,10 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
   // of which the signalled run becomes the shown one, or the header of its waveform
   // file. Graphs keep their signals (see `runKey`).
   const resultKey = result ? JSON.stringify(result) : null;
+  const publication = JSON.stringify([resultKey, opens, reload]);
+  // The core records admitted attempts before it sends progress. Refresh on an
+  // ID or state change so that every persisted attempt stays selectable.
+  const attemptKey = circuitFile && attempt?.runId ? JSON.stringify([attempt.runId, attempt.state]) : null;
   useEffect(() => {
     if (!restored || !result) return;
     const request = ++live.request;
@@ -897,13 +903,16 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
     reading.then(list => {
       if (live.closed || request !== live.request) return;
       setError("");
-      setLoaded({ source: result, runs: list, load: request });
-      setRunId(defaultRun(list, result.runId ?? FILE_RUN));
+      const samePublication = publication === loadedPublication.current;
+      loadedPublication.current = publication;
+      setLoaded(previous => samePublication ? { ...previous, runs: list } : { source: result, runs: list, load: request });
+      const preferred = defaultRun(list, result.runId ?? FILE_RUN) ?? (circuitFile ? list[0]?.runId : null) ?? null;
+      setRunId(previous => samePublication && list.some(item => item.runId === previous) ? previous : preferred);
     }).catch(failure => {
       if (!live.closed && request === live.request) fail(failure);
     });
     return () => { live.request += 1; };
-  }, [restored, resultKey, opens, reload, adapter]);
+  }, [restored, publication, attemptKey, adapter]);
 
   /** Pinning and deleting are core operations; the window only shows their result. */
   function togglePin() {
@@ -934,7 +943,7 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
       setError("");
       const remaining = live.runs.filter(item => item.runId !== current.runId);
       setLoaded(state => ({ ...state, source: shown, runs: remaining }));
-      setRunId(defaultRun(remaining, shown.runId));
+      setRunId(defaultRun(remaining, shown.runId) ?? (circuitFile ? remaining[0]?.runId : null) ?? null);
     } catch (failure) {
       if (!live.closed) fail(failure);
     }
@@ -1344,12 +1353,15 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
     setEditing(null);
   }
 
-  const completed = runs?.filter(item => item.state === "completed") ?? [];
-  const runOptions = completed.map(item => {
+  const choices = (circuitFile ? runs : runs?.filter(item => item.state === "completed")) ?? [];
+  const runOptions = choices.map(item => {
     const date = new Date(item.startedAt);
     const time = date.toLocaleTimeString("ko-KR", runClock);
     const day = date.toLocaleDateString("ko-KR", { month: "2-digit", day: "2-digit" });
-    const length = formatValue(item.timeRange[1] - item.timeRange[0], "s", 4);
+    const state = waveformRunSelection(item, file, attempt).status?.state ?? item.state;
+    const length = item.state === "completed" && item.timeRange
+      ? formatValue(item.timeRange[1] - item.timeRange[0], "s", 4)
+      : { running: "실행 중", stopping: "중지하는 중", canceled: "중지됨", failed: "실행 실패", completed: "완료" }[state];
     return {
       value: item.runId,
       label: [time, length, day, item.revision === circuitRevision && "현재 회로",
@@ -1383,9 +1395,11 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
   const wideHeader = headerWidth >= WIDE_HEADER;
   const compactHeader = !wideHeader && headerWidth >= (display.active && status.length ? 533 : 500);
   const selectedRunLabel = runOptions.find(option => option.value === runId)?.label;
-  const runDetail = [circuitFile ? fileName(circuitFile) : shownName, selectedRunLabel].filter(Boolean).join(" · ");
-  const completion = run && !run.waveFile && (!display.finish && !display.active
-    || progress?.state === "completed" && !display.visible && sameResult(progress, { file, runId }));
+  const runDetail = [circuitFile ? fileName(circuitFile) : shownName, selectedRunLabel, circuitFile && runId].filter(Boolean).join(" · ");
+  const hasSelection = Boolean(selected);
+  const completion = run && !run.waveFile && (circuitFile ? !display.visible
+    : (!display.finish && !display.active
+      || progress?.state === "completed" && !display.visible && sameResult(progress, { file, runId })));
   const storedDuration = runId === source?.runId ? source?.elapsedMs : undefined;
   const duration = sameResult(progress, { file, runId }) ? progress.timing?.elapsedMs ?? storedDuration : storedDuration;
   const completeLabel = Number.isFinite(duration) ? `완료 · ${elapsedLabel(duration)}` : "완료";
@@ -1396,10 +1410,10 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
   // End-align the controls into the clear space after the title. The Host reserves
   // a tab's worth of space for the heading even when the actual title is shorter.
   const toolbar = <div onPointerDownCapture={touchView} onKeyDownCapture={touchView} onChangeCapture={touchView}
-    style={run && compactHeader ? { width: 0, display: "flex", justifyContent: "flex-end" } : undefined}>
-    <div style={{ ...styles.toolbar, flex: "none", width: run && compactHeader ? headerWidth - HEADER_TITLE_ROOM : undefined,
+    style={hasSelection && compactHeader ? { width: 0, display: "flex", justifyContent: "flex-end" } : undefined}>
+    <div style={{ ...styles.toolbar, flex: "none", width: hasSelection && compactHeader ? headerWidth - HEADER_TITLE_ROOM : undefined,
       gap: wideHeader ? "var(--space-2)" : "var(--space-1)" }} data-wave-toolbar="">
-      {run && (run.waveFile
+      {hasSelection && (selected.waveFile
         ? <HeaderDetail text={shownName}>{hintId =>
           <span style={styles.formLabel} tabIndex={0} aria-describedby={hintId}>파형 파일</span>
         }</HeaderDetail>
@@ -1481,6 +1495,7 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
         : !runs ? (error ? <ui.EmptyState title="결과를 읽을 수 없습니다" description={error.message}
           action={<ui.Button onClick={() => { setError(""); setReload(count => count + 1); }}>다시 읽기</ui.Button>} />
           : <ui.Progress label="실행 기록 읽기" />)
+          : selected ? <ui.EmptyState title={display.active ? (display.stopping ? "중지하는 중" : "실행 중") : "표시할 파형이 없습니다"} />
           : <ui.EmptyState title="완료된 실행이 없습니다" description="회로 화면에서 [실행]을 누르고 완료되면 이 화면에서 파형을 볼 수 있습니다." />);
   }
 

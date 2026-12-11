@@ -819,6 +819,15 @@ export function sameResult(a, b) {
     : b.waveFile === undefined && a.runId === b.runId && sameFile(a.file, b.file));
 }
 
+/** A run may have a status and partial channels before it has a plottable result. */
+export function waveformRunSelection(selected, file, progress) {
+  const run = selected?.state === "completed" ? selected : null;
+  const matches = selected && sameResult(progress, { file, runId: selected.runId })
+    && (activeRun(selected) || progress.state === selected?.state);
+  const status = matches ? progress : selected?.waveFile ? null : selected;
+  return { run, status };
+}
+
 /** Runs of a circuit share its time view; an opened waveform file has its own identity. */
 export function waveViewSourceKey(source) {
   if (text(source?.waveFile)) return `wave:${source.waveFile}`;
@@ -1293,4 +1302,25 @@ export function waveViewSession(storage, file) {
       return store.save(view);
     },
   };
+}
+
+/** Carry a saved view along even when the waveform screen is closed. */
+export async function moveWaveView(storage, from, to) {
+  if (sameFile(from, to)) return;
+  const previous = circuitStorageKey(WAVE_VIEW_KEY, from);
+  const next = circuitStorageKey(WAVE_VIEW_KEY, to);
+  try {
+    const saved = await waveViewSession(storage, from).restore();
+    if (!saved) return;
+    // An open waveform window can already have saved its current view under the new key.
+    const destination = await storage.get(next);
+    if (!sameFile(destination?.file, to)) {
+      const sourceKey = saved.sourceKey === waveViewSourceKey({ file: from })
+        ? waveViewSourceKey({ file: to }) : saved.sourceKey;
+      if (!(await waveViewSession(storage, to).save({ ...saved, sourceKey }))) return;
+    }
+    if (next !== previous && sameFile((await storage.get(previous))?.file, from)) {
+      await storage.delete(previous);
+    }
+  } catch { /* Keep the previous view if the storage refuses the move. */ }
 }

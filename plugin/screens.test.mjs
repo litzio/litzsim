@@ -8,8 +8,8 @@ import { startRequest } from "./host.mjs";
 import { TRACE_COLORS, addPlotSignal, defaultRun, keepSignals, keepView } from "./plot.js";
 import {
   FILE_ACTIONS, HELLO_SIGNAL, PROGRESS_EXPIRES_MS, RESULT_KEY, WAVEFORM_SCREEN, WAVE_VIEW_KEY, circuitSignal, coreCall, fileName,
-  circuitFolder, fileOpenRequest, isDiskDirty, movedRunsNotice, postSignal, progressAfterResult, publishResult, readSignal, resultPointer, resultSession, resultPublisher, resultStatus,
-  receiveRunProgress, runSignal, sameFile, sameResult, watchCircuitRevision, waveTimeView, waveViewSession, waveViewSettings, waveViewSourceKey,
+  circuitFolder, fileOpenRequest, isDiskDirty, moveWaveView, movedRunsNotice, postSignal, progressAfterResult, publishResult, readSignal, resultPointer, resultSession, resultPublisher, resultStatus,
+  receiveRunProgress, runSignal, sameFile, sameResult, watchCircuitRevision, waveformRunSelection, waveTimeView, waveViewSession, waveViewSettings, waveViewSourceKey,
 } from "./rules.js";
 import { apply, call, memoryStorage, root, send } from "./fixtures.mjs";
 import { observeRun, runDisplay } from "./run-progress.js";
@@ -923,4 +923,98 @@ test("working revision yields to the disk when its circuit screen closes", { tim
   disconnect();
   await disk.promise;
   assert.equal(revisions.at(-1), "saved");
+});
+
+test("the file picker routes the chosen Host path to a file-bound circuit screen", async () => {
+  const editor = readFileSync(new URL("./editor.jsx", import.meta.url), "utf8");
+  const screen = readFileSync(new URL("./screen.jsx", import.meta.url), "utf8");
+  const handlers = /  function openCircuit\(\) \{[\s\S]+?\r?\n  function openCircuitTab\(path\) \{[\s\S]+?\r?\n  \}/.exec(editor)?.[0];
+  const route = /^    openCircuit: (.+),\r?$/m.exec(screen)?.[1];
+  assert.ok(handlers && route);
+  const path = "C:\\Work\\Buck.litzsim";
+  let selected = path;
+  let task;
+  let allowed = true;
+  const requests = [];
+  const errors = [];
+  const openCircuit = new Function("openScreen", "return " + route)((id, options) => {
+    requests.push({ id, options });
+    return allowed;
+  });
+  const open = new Function("adapter", "perform", "setError", handlers + "\nreturn openCircuit;")({
+    pickCircuit: async () => selected,
+    openCircuit,
+  }, action => { task = action(); }, message => errors.push(message));
+  open();
+  await task;
+  assert.deepEqual(requests, [{ id: "main", options: { file: path } }]);
+  selected = null;
+  open();
+  await task;
+  assert.equal(requests.length, 1);
+  selected = path;
+  allowed = false;
+  open();
+  await task;
+  assert.equal(errors.length, 1);
+});
+
+test("renaming a circuit moves saved graphs with the waveform screen closed", async () => {
+  const storage = memoryStorage();
+  storage.delete = async key => storage.kept.delete(key);
+  const from = "C:/work/buck.litzsim";
+  const to = "C:/work/buck-renamed.litzsim";
+  const save = { graphs: [{ signals: [{ name: "VC_V", label: "output" }] }],
+    sourceKey: waveViewSourceKey({ file: from }), view: [1, 2], full: [0, 3] };
+  await waveViewSession(storage, from).save(save);
+  const before = { request: 1, path: from, actionId: "" };
+  const change = fileOpenRequest({ ...before, path: to }, before);
+  assert.equal(change.kind, "moved");
+  await moveWaveView(storage, change.from, change.path);
+  const restored = await waveViewSession(storage, to).restore();
+  assert.equal(restored.graphs[0].signals[0].label, "output");
+  assert.equal(restored.sourceKey, waveViewSourceKey({ file: to }));
+  assert.deepEqual(restored.view, [1, 2]);
+  assert.equal(await waveViewSession(storage, from).restore(), null);
+  // A live tab can already have saved a newer view at the destination.
+  await waveViewSession(storage, from).save(save);
+  await waveViewSession(storage, to).save({ graphs: [] });
+  await moveWaveView(storage, from, to);
+  assert.deepEqual((await waveViewSession(storage, to).restore()).graphs, []);
+  assert.equal(await waveViewSession(storage, from).restore(), null);
+
+  await waveViewSession(storage, from).save(save);
+  const full = { ...storage, set: async () => { throw new Error("storage limit"); } };
+  await moveWaveView(full, from, "C:/work/another.litzsim");
+  assert.equal((await waveViewSession(storage, from).restore()).graphs[0].signals[0].label, "output");
+});
+
+test("the selected execution's state is available without enabling partial plotting", () => {
+  const file = "C:/work/buck.litzsim";
+  const completed = { runId: "complete", state: "completed", channels: [{ name: "VC_V" }] };
+  const active = { runId: "active", state: "running", channels: completed.channels, writtenTime: 0.001 };
+  const stopped = { runId: "stopped", state: "canceled" };
+  const failed = { runId: "failed", state: "failed" };
+  const listing = [active, stopped, failed, completed];
+  const waveform = readFileSync(new URL("./waveform.jsx", import.meta.url), "utf8");
+  const choice = /^  const choices = (.+);\r?$/m.exec(waveform)?.[1];
+  assert.ok(choice);
+  assert.deepEqual(new Function("runs", "circuitFile", "return " + choice)(listing, file).map(item => item.runId),
+    ["active", "stopped", "failed", "complete"]);
+
+  for (const [persisted, report, label] of [
+    [active, null, "실행 중"],
+    [active, { file, runId: active.runId, state: "stopping" }, "중지하는 중"],
+    [stopped, { file, runId: stopped.runId, state: "running" }, "중지됨"],
+    [active, { file: "C:/other/buck.litzsim", runId: active.runId, state: "stopping" }, "실행 중"],
+    [failed, { file, runId: active.runId, state: "running" }, "실행 실패"],
+  ]) {
+    const { run, status } = waveformRunSelection(persisted, file, report);
+    const display = runDisplay(status, Date.now());
+    assert.equal(run, null);
+    assert.equal(display.finish ?? display.wave, label);
+  }
+  const { run, status } = waveformRunSelection(completed, file, { ...active, file });
+  assert.equal(run, completed);
+  assert.equal(runDisplay(status, Date.now()).finish, "완료");
 });
