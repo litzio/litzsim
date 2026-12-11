@@ -164,13 +164,17 @@ test("Host respawns after the real core is killed, recovers the run status and s
     assert.equal((await call("status", query)).state, "canceled");
     const after = await call("apply", {
       document: edited.document, expectedRevision: edited.layout.revision,
-      ops: [{ op: "setSimulation", key: "outputStep_s", value: 2 }],
+      ops: [
+        { op: "setSimulation", key: "outputStep_s", value: 2 },
+        { op: "setSimulation", key: "outputStart_s", value: 99_000 },
+      ],
     });
     const saved = await call("save", { file, document: after.document, expectedDiskRevision: opened.diskRevision });
     const reopened = await call("inspect", { file });
     assert.equal(reopened.diskRevision, saved.diskRevision);
     assert.equal(reopened.document.simulation.stopTime_s, 99_999);
     assert.equal(reopened.document.simulation.outputStep_s, 2);
+    assert.equal(reopened.document.simulation.outputStart_s, 99_000);
   } finally {
     await host.dispose();
     rmSync(folder, { recursive: true, force: true });

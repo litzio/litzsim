@@ -1,5 +1,5 @@
 {
-  "version": 18,
+  "version": 19,
   "simulation": {"timeStep_s": 0.01, "stopTime_s": 6.28},
   "parts": {
     "Acceleration": {"type": "gain", "parameters": {"gain": -1}},

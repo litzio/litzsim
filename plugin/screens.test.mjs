@@ -9,11 +9,36 @@ import { TRACE_COLORS, addPlotSignal, defaultRun, keepSignals, keepView } from "
 import {
   FILE_ACTIONS, HELLO_SIGNAL, PROGRESS_EXPIRES_MS, RESULT_KEY, WAVEFORM_SCREEN, WAVE_VIEW_KEY, canRefreshWave, circuitSignal, coreCall, fileName,
   circuitFolder, fileOpenRequest, isDiskDirty, moveWaveView, movedRunsNotice, postSignal, progressAfterResult, publishResult, readSignal, resultPointer, resultSession, resultPublisher, resultStatus,
-  readWaveFrame, receiveRunProgress, recordedCircuit, runSignal, sameFile, sameResult, watchCircuitRevision, waveformRunSelection, waveTimeView, waveViewSession, waveViewSettings, waveViewSourceKey,
+  readWaveFrame, receiveRunProgress, recordedCircuit, recordingExclusionText, runSignal, sameFile, sameResult, watchCircuitRevision, waveformRunSelection, waveformTimeRange, waveTimeView, waveViewSession, waveViewSettings, waveViewSourceKey,
 } from "./rules.js";
 import { apply, call, memoryStorage, root, send } from "./fixtures.mjs";
 import { observeRun, runDisplay } from "./run-progress.js";
 import { locatedPart } from "./subcircuits.js";
+
+test("configured subcircuit recordings survive state exclusions in the parent measurement list", async () => {
+  const opened = await call("inspect", { file: `${root}examples/pfc-cllc-system.litzsim` });
+  assert.equal(opened.configuredRecordings, undefined);
+  const read = document => call("inspect", { document, only: "configuredRecordings,measurements" });
+  const path = "X2/AVG";
+  const active = await read(opened.document);
+  assert.equal(active.configuredRecordings[path], null);
+  assert.ok(Object.values(active.measurements).some(channel => channel.partPath === path));
+  const disabled = await apply(opened, [{ op: "setState", id: "X2", state: "disabled" }]);
+  const projection = await read(disabled.document);
+  assert.deepEqual(Object.keys(projection.configuredRecordings), Object.keys(active.configuredRecordings));
+  assert.equal(recordingExclusionText(projection.configuredRecordings[path]), "비활성 · 실행에서 제외");
+  assert.equal(projection.configuredRecordings["X1/L1"], null);
+  assert.ok(!Object.values(projection.measurements).some(channel => channel.partPath === path));
+  assert.ok(locatedPart(disabled.document, path));
+
+  const bypassed = await call("apply", { document: opened.document, expectedRevision: opened.revision, in: "PFC",
+    ops: [{ op: "setState", id: "L1", state: "bypassed" }] });
+  const bypassedPath = (await read(bypassed.document)).configuredRecordings["X1/L1"];
+  assert.equal(recordingExclusionText(bypassedPath), "통과 · 자체 출력 제외");
+  const excluded = await apply({ document: bypassed.document, revision: bypassed.layout.revision },
+    [{ op: "setState", id: "X1", state: "disabled" }]);
+  assert.equal((await read(excluded.document)).configuredRecordings["X1/L1"], "disabled");
+});
 
 test("the measurement and run channel identify their owner even when the channel name is another part ID", async () => {
   const folder = mkdtempSync(path.join(tmpdir(), "litzsim-channel-origin-"));
@@ -1087,6 +1112,16 @@ test("the selected execution's state is available without enabling partial plott
     assert.equal(signal.writtenTime, expected);
     assert.equal(readSignal({ ...signal, writtenTime }).writtenTime, expected);
   }
+});
+
+test("the waveform axis keeps the configured recording interval across run states", () => {
+  for (const state of ["running", "stopping", "canceled", "completed"]) {
+    assert.deepEqual(waveformTimeRange({
+      state, outputStart: 0.12, stopTime: 0.14, timeRange: [0.121, 0.13],
+    }), [0.12, 0.14]);
+  }
+  assert.deepEqual(waveformTimeRange({ state: "running", stopTime: 0.14 }), [0, 0.14]);
+  assert.deepEqual(waveformTimeRange({ state: "completed", timeRange: [0.121, 0.14] }), [0.121, 0.14]);
 });
 
 test("dragging defers visible traces and extrema through partial, completed and canceled updates", async () => {

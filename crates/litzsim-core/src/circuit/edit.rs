@@ -130,7 +130,7 @@ pub enum Operation {
     },
     /// Change a simulation setting.
     SetSimulation {
-        /// timeStep_s, stopTime_s, outputStep_s or integrationMethod.
+        /// timeStep_s, stopTime_s, outputStep_s, outputStart_s or integrationMethod.
         key: String,
         /// Time in seconds, or "trapezoidal" / "backwardEuler" for integrationMethod.
         value: Value,
@@ -1178,6 +1178,11 @@ impl Circuit {
                     "timeStep_s" => simulation.time_step_s = seconds()?,
                     "stopTime_s" => simulation.stop_time_s = seconds()?,
                     "outputStep_s" => simulation.output_step_s = Some(seconds()?),
+                    "outputStart_s" => {
+                        simulation.output_start_s = Some(value.as_f64().ok_or_else(|| {
+                            Error::invalid(key, "expected a numeric recording start time")
+                        })?);
+                    }
                     "integrationMethod" => {
                         simulation.integration_method = IntegrationMethod::deserialize(value)
                             .map_err(|error| {

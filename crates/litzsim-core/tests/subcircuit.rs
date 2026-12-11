@@ -23,7 +23,7 @@ fn run(document: &Document) -> Waveform {
 #[test]
 fn bypass_short_checks_share_the_common_ground_across_sheets() {
     let mut source = json!({
-        "version":18,
+        "version":19,
         "simulation":{"timeStep_s":1e-5,"stopTime_s":1e-4},
         "parts":{
             "D":{"type":"capacitor","parameters":{"capacitance_F":1e-6,"initialVoltage_V":2}},
@@ -74,7 +74,7 @@ fn bypass_short_checks_share_the_common_ground_across_sheets() {
 #[test]
 fn bypass_rejects_new_shorts_across_capacitors_and_ideal_voltage_sources() {
     let mut source = json!({
-        "version":18,
+        "version":19,
         "simulation":{"timeStep_s":1e-5,"stopTime_s":1e-4},
         "parts":{
             "C":{"type":"capacitor","parameters":{"capacitance_F":1e-6,"initialVoltage_V":2}},
@@ -118,6 +118,7 @@ fn bypass_rejects_new_shorts_across_capacitors_and_ideal_voltage_sources() {
         let error = solver::simulate(&state, || false).unwrap_err();
         assert_eq!(error.reason.as_deref(), Some("bypassShortCircuit"));
         assert_eq!(error.target_id.as_deref(), Some("L"));
+        assert_eq!(error.related_ids, ["R", "C"]);
         assert_eq!(error.message, format!("Bypassed parts L, R short {kind} C"));
     }
     source["parts"]["C"]["parameters"]["internalResistance_ohm"] = json!(1);
@@ -134,7 +135,7 @@ fn part_states_run_like_deletion_or_direct_wiring() {
     rlc["parts"]["R1"]["record"] = json!({"current":true});
     rlc["parts"]["L1"]["record"] = json!({"current":true});
     let control = json!({
-        "version":18,
+        "version":19,
         "simulation":{"timeStep_s":1e-5,"stopTime_s":1e-4},
         "parts":{
             "Source":{"type":"step","parameters":{"stepTime_s":5e-5,"before":0,"after":1}},
@@ -181,7 +182,7 @@ fn part_states_run_like_deletion_or_direct_wiring() {
 #[test]
 fn disabled_signal_drivers_are_reported_after_labels_and_subcircuit_ports() {
     let base = document(&json!({
-        "version":18,
+        "version":19,
         "simulation":{"timeStep_s":1e-5,"stopTime_s":1e-4},
         "subcircuits":{"Stage":{
             "parts":{
@@ -214,6 +215,8 @@ fn disabled_signal_drivers_are_reported_after_labels_and_subcircuit_ports() {
         .unwrap();
         let error = disabled.flatten().unwrap_err();
         assert_eq!(error.target_id.as_deref(), Some(target));
+        assert_eq!(error.reason, Some("disabledSignalDriver"));
+        assert_eq!(error.related_ids, ["Probe.p"]);
         assert!(error.message.contains("Probe.p"), "{}", error.message);
     }
     let disabled = edit(
@@ -337,6 +340,12 @@ fn clocked_control_in_one_definition_runs_like_the_flat_circuit() {
         &folded,
         &document(&fixture("digital-pwm-regulator-flat.litzsim")),
     );
+    let folded = edit(
+        &folded,
+        None,
+        json!([{"op":"setSimulation","key":"outputStart_s","value":0.0001}]),
+    )
+    .unwrap();
     let expanded = edit(&folded, None, json!([{"op":"expandSubcircuit","id":"X1"}])).unwrap();
     let reopened = Document::from_bytes(&expanded.to_bytes()).unwrap();
     let nets = |doc: &Document| {
@@ -358,6 +367,10 @@ fn clocked_control_in_one_definition_runs_like_the_flat_circuit() {
             .collect::<std::collections::BTreeMap<_, _>>()
     };
     assert_eq!(nets(&folded), nets(&reopened));
+    let stored = serde_json::to_value(&reopened).unwrap();
+    assert_eq!(stored["version"], 19);
+    assert_eq!(stored["simulation"]["outputStart_s"], 0.0001);
+    assert!(run(&reopened).rows().next().unwrap()[0] >= 0.0001);
     assert_same_run(&folded, &reopened);
     for ids in [json!(["PI_V"]), json!(["DPWM1"])] {
         let error = edit(
@@ -445,7 +458,7 @@ fn imported_pfc_and_cllc_run_like_the_flat_system() {
     }
     nets.retain(|_, pins| !pins.is_empty());
     let flat = document(&json!({
-        "version":18, "parts":parts, "nets":nets, "layout":{}, "simulation":system["simulation"]
+        "version":19, "parts":parts, "nets":nets, "layout":{}, "simulation":system["simulation"]
     }));
     assert_same_run(&document(&system), &flat);
 }
@@ -473,7 +486,7 @@ fn saving_and_reopening_keeps_the_bytes() {
 /// Definition `Amp` joins its two `sig` labels inside each block only.
 fn labelled() -> Value {
     json!({
-        "version": 18,
+        "version": 19,
         "subcircuits": {"Amp": {
             "variables": {"k": 1},
             "parts": {
@@ -544,7 +557,11 @@ fn labels_join_only_inside_one_block() {
 #[test]
 fn detaching_copies_the_definition_without_coupling_other_runs() {
     let mut source = labelled();
+    source["simulation"]["outputStart_s"] = json!(0.001);
     source["subcircuits"]["Amp"]["source"] = json!({"file":"amp.litzsim","definition":"Amp"});
+    source["subcircuits"]["Amp"]["parts"]["Spare"] = json!({
+        "type":"gain","parameters":{"gain":1},"state":"disabled","record":{"output":true}
+    });
     let before = document(&source);
     for name in ["Amp", "bad/name"] {
         let error = edit(
@@ -563,6 +580,15 @@ fn detaching_copies_the_definition_without_coupling_other_runs() {
     .unwrap();
     assert!(detached.subcircuit_source("Copy").unwrap().is_none());
     assert!(detached.subcircuit_source("Amp").unwrap().is_some());
+    let stored: Value = serde_json::from_slice(&detached.to_bytes()).unwrap();
+    let original: Value = serde_json::from_slice(&before.to_bytes()).unwrap();
+    assert_eq!(stored["version"], 19);
+    assert_eq!(stored["simulation"], original["simulation"]);
+    let mut copied = original["subcircuits"]["Amp"].clone();
+    copied.as_object_mut().unwrap().remove("source");
+    assert_eq!(stored["subcircuits"]["Copy"], copied);
+    assert_eq!(copied["parts"]["Spare"]["state"], "disabled");
+    assert_eq!(copied["parts"]["Spare"]["record"]["output"], true);
     let changed = edit(
         &detached,
         Some("Copy"),
@@ -571,6 +597,7 @@ fn detaching_copies_the_definition_without_coupling_other_runs() {
     .unwrap();
     let (before, changed) = (run(&before), run(&changed));
     assert_eq!(before.channels(), changed.channels());
+    assert_eq!(changed.rows().next().unwrap()[0], 0.001);
     for (before, after) in before.rows().zip(changed.rows()) {
         assert_eq!(before[1], 2.0);
         assert_eq!(after[1], 4.0);
@@ -777,7 +804,7 @@ fn ports_are_the_block_terminals() {
 #[test]
 fn pass_through_reports_the_open_block_input() {
     let mut source = json!({
-        "version":18,
+        "version":19,
         "subcircuits":{"Pass":{
             "parts":{
                 "in":{"type":"inputPort","parameters":{"side":"left"}},

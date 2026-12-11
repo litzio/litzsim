@@ -52,7 +52,7 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
 | `disconnect` | `pin` |
 | `delete` | `id` |
 | `rename` | `id`, `newId`. 소자의 ID를 바꾸고 `nets`의 단자, `layout`, `bends`를 함께 고칩니다. 새 ID는 영문자로 시작하는 영문자·숫자·밑줄 32자 이하이고, 회로의 다른 소자 ID와 대소문자를 무시하고 달라야 합니다. 같은 ID, 빈 ID, 규칙 위반은 바꿀 소자 ID를 `targetId`로 담은 오류로 일괄 편집을 취소합니다. PWM을 가리키는 표본 및 계산 시계도 함께 갱신합니다. |
-| `setSimulation` | `key`가 `timeStep_s`, `stopTime_s`, `outputStep_s`이면 `value`는 초 단위 숫자, `integrationMethod`이면 `"trapezoidal"` 또는 `"backwardEuler"` |
+| `setSimulation` | `key`가 `timeStep_s`, `stopTime_s`, `outputStart_s`, `outputStep_s`이면 `value`는 초 단위 숫자, `integrationMethod`이면 `"trapezoidal"` 또는 `"backwardEuler"` |
 | `insertInBranch` | `type`(예: `ammeter`, `currentSensor`), `layout` 전기 선분의 `terminals`, `from`, `to`. 선분을 끊고 소자를 직렬로 넣습니다. 첫 전기 단자(전류계와 전류 센서의 `p`)는 `terminals[0]` 쪽에 연결하므로 `terminals[0]`에서 `terminals[1]` 쪽으로 흐르는 전류가 양수입니다. 3격자 이하에서 전류계나 전류 센서가 이웃 기호와 겹치면 연산을 거절합니다. [가지에 끼우기](../layout.md#가지에-끼우기) |
 | `removeBranch` | `layout` 선분의 `terminals`, `from`, `to`. 선택한 선분에서 네트를 나누고, 단자가 하나만 남은 쪽은 미접속으로 만듭니다. [가지 끊기](../layout.md#가지-끊기) |
 
@@ -75,9 +75,22 @@ LPF를 통과시키려면 해당 전달함수에 `{"op":"setState","id":"TF1","s
 
 `inspect`의 `document.parts`에서 현재 상태를 확인합니다. 상태 필드가 없으면 정상입니다. `inspect --only flat`은 상태를 반영한 실행 회로를 보여 줍니다. `apply --in NAME`이나 상주 모드 `apply`의 `in`으로 공유 정의 안 소자의 상태를 바꿉니다.
 
+다음 실행 거절 진단의 `error.code`는 `invalidCircuit`입니다. `reason`으로 원인을 구분하고, `targetId`에서 찾아갈 소자 ID를 읽습니다. 서브회로 안의 ID는 `X1/LPF` 같은 경로입니다. 관련 ID가 있으면 `relatedIds`에 담고 영문 상세는 `message`에 둡니다.
+
+| `reason` | `targetId` | `relatedIds` |
+| --- | --- | --- |
+| `disabledSignalDriver` | 비활성 신호 구동원 | 구동원을 잃은 단자 ID |
+| `bypassedSignalDriver` | 통과 신호 블록 | 구동원을 잃은 단자 ID |
+| `disabledSampleClock` | 비활성 PWM 시계 | 그 시계를 쓰는 소자 ID |
+| `bypassShortCircuit` | 통과 단락 경로의 첫 소자 | 경로의 나머지 통과 소자 ID, 마지막에 단락된 커패시터 또는 이상 전압원 ID |
+| `floatingReference` | 기준 접지가 없는 접지 기준 전압계 | 분리된 섬의 네트 ID |
+| `disabledReferenceGround` | 기준 접지를 모두 비활성화했을 때 ID 순서의 첫 접지 | 접지가 여러 개면 `targetId`를 포함한 비활성 접지 ID 전체, 한 개면 생략 |
+
 ### 서브회로 조회와 편집
 
 [서브회로 파일 규격](file-format.md#서브회로)을 참고합니다. `inspect`의 `subcircuits`는 정의마다 단자(`ports`: 이름, 종류, 변), 변수(원본과 기본값), 그 정의를 쓰는 블록의 경로 ID(`usedBy`), 출처를 반환합니다. `instances`는 블록마다 경로 ID(`X1`, `X1/S1`), 정의 이름, 계산한 변수 값을 반환합니다. 해석기가 실행하는 펼친 회로는 `--only flat`으로만 받으며 `parts`와 `nets`를 담습니다. 회로를 펼칠 수 있으면 `measurements`에 블록 안의 기록 채널도 `X1/L1_A` 같은 이름으로 표시합니다. 각 항목의 `partPath`는 기록 소자 경로입니다. 예를 들어 `measurements["X1/L1_A"].partPath`는 `X1/L1`입니다.
+
+`inspect --json --only configuredRecordings`는 기록이 켜진 소자와 기록이 고정된 계측기를 경로별로 반환합니다. 값은 상태로 인한 제외가 없으면 `null`, 소자나 상위 블록이 비활성이면 `"disabled"`, 소자가 통과 상태면 `"bypassed"`입니다. 배선이 끝나기 전에도 조회할 수 있습니다. 이 필드는 명시적으로 요청할 때 응답에 추가됩니다.
 
 `inspect`, `layout`, `apply`에 `--in NAME`을 붙이면 정의 `NAME` 안을 하나의 회로처럼 다룹니다. 예를 들어 `litzsim inspect system.litzsim --json --in Stage --only signalFlow`는 정의 안의 신호 흐름을, `litzsim apply system.litzsim --expect REV --ops ops.json --in Stage`는 정의 안의 소자·배선·변수에 기존 연산을 적용합니다. `revision`과 `--expect`는 파일 전체의 값을 씁니다. 해석 설정과 가져오기는 파일 수준에서 이루어집니다. 블록의 `resolvedParameters`에는 블록이 덮어쓴 값과 정의 기본값을 합친 모든 정의 변수의 계산값이 들어갑니다. 단자 소자의 이름을 바꾸면 그 정의를 쓰는 모든 블록의 단자 연결이 함께 바뀝니다. 블록에 연결된 단자를 지우면 `reason: "inUse"`와 그 블록 위치(`uses`)를 담은 오류로 거절합니다.
 
@@ -93,7 +106,7 @@ LPF를 통과시키려면 해당 전달함수에 `{"op":"setState","id":"TF1","s
 | 펼치기 | `{"op":"expandSubcircuit","id":"X1"}` | 최상위 블록 한 단계의 소자와 배선을 꺼냅니다. 포트가 잇던 넷을 합칩니다. 소자 ID는 `X1_L1`처럼 바꾸고 충돌하면 `_2`부터 번호를 붙입니다. 라벨에는 `X1/`를 붙이고 바깥 라벨과 이름이 겹치면 번호로 구분합니다. 안쪽 변수 값은 숫자로 고정하고 소자의 상태와 기록 설정을 보존합니다. 중첩 블록은 연결된 정의를 유지합니다. 블록과 포트의 상태는 먼저 정상으로 돌립니다. |
 | 정의 삭제 | `{"op":"removeSubcircuit","name":"Stage"}` | 파일의 최상위나 다른 정의 안에 사용처가 있을 때는 `reason: "inUse"`와 `uses` 목록을 반환합니다. 사용처가 모두 사라지면 삭제합니다. |
 
-정의 삭제와 펼치기는 파일 수준에서 실행합니다. 펼친 뒤에는 소자와 파형 채널 이름이 바뀝니다.
+정의 삭제와 펼치기는 파일 수준에서 실행합니다. 펼친 뒤에는 소자와 파형 채널 이름이 바뀝니다. v19 파일의 기록 시작 시각(`outputStart_s`)은 링크 끊기와 펼치기 뒤에도 유지됩니다.
 
 ```powershell
 litzsim import system.litzsim --expect REV --from pfc-stage.litzsim --name PFC
@@ -106,13 +119,14 @@ litzsim import system.litzsim --expect REV --name PFC --replace
 
 [회로 파일 규격과 저장 동작](file-format.md#회로-파일)을 참고합니다.
 
-`litzsim serve`는 요청 한 줄마다 JSON 한 줄을 반환합니다. `ping`은 버전을, `new`는 빈 v18 문서와 revision을 반환합니다. 빈 회로를 파일로 만들려면 `{"op":"create","file":"circuit.litzsim"}`을 표준 입력에 한 줄로 보냅니다. 응답의 `revision`으로 편집을 시작합니다. 성공한 `apply`, `undo`, `redo` 응답에는 `document`, `receipt`, 같은 revision의 `layout`이 함께 들어갑니다. 실패 응답의 `error` 객체에는 `code`와 `message`가 들어갑니다. 편집과 파일 요청의 필드는 다음과 같습니다.
+`litzsim serve`는 요청 한 줄마다 JSON 한 줄을 반환합니다. `ping`은 버전을, `new`는 빈 v19 문서와 revision을 반환합니다. 빈 회로를 파일로 만들려면 `{"op":"create","file":"circuit.litzsim"}`을 표준 입력에 한 줄로 보냅니다. 응답의 `revision`으로 편집을 시작합니다. 성공한 `apply`, `undo`, `redo` 응답에는 `document`, `receipt`, 같은 revision의 `layout`이 함께 들어갑니다. 실패 응답의 `error` 객체에는 `code`와 `message`가 들어갑니다. 편집과 파일 요청의 필드는 다음과 같습니다.
 
 상주의 `inspect`, `layout`, `apply`에는 같은 필드 목록을 선택 문자열 `only`로 보낼 수 있습니다. 이 세 요청과 `preview`, `copy`, `paste`, `labelRenameMerges`, `sourcePreview`에 `in`으로 정의 이름을 보내면 정의 안을 대상으로 삼습니다. `document`와 리비전은 파일 전체의 값을 보냅니다. 예를 들어 `{"op":"inspect","file":"circuit.litzsim","only":"signalFlow"}`로 신호 흐름을 조회합니다. `expectedDiskRevision`이 맞아 다시 읽을 필요가 없는 경우에는 `{"ok":true,"unchanged":true}`가 돌아옵니다.
 
 | `op` | 필드 |
 | --- | --- |
 | `inspect` | `file` 또는 `document`. 파일 조회에서 `expectedDiskRevision`이 현재 파일과 같으면 `{"ok":true,"unchanged":true}` |
+| `parts` | 추가 필드 없음. CLI `litzsim parts`와 같은 부품 목록을 반환 |
 | `layout` | `file` 또는 `document` |
 | `copy` | `document`, `partIds` 배열. 응답의 `text`는 직렬화한 조각입니다. |
 | `subcircuitBundle` | `file` 또는 `document`, 정의 이름 `name`. 응답의 `bundle`을 `apply`의 `importSubcircuit` 연산에 `source`, 선택 `replace`와 함께 넘깁니다. |
@@ -157,7 +171,7 @@ litzsim import system.litzsim --expect REV --name PFC --replace
 
 스위칭 파형을 비교할 때는 주기의 1/20 이하에서 시작하고, 스텝을 더 줄여 관심 지표가 수렴하는지 확인합니다. 500 kHz·듀티 25% 벅의 마지막 20주기에서 200 ns(주기의 1/10)일 때 PSIM 대비 인덕터 RMS·피크 한도를 넘었고, 100 ns(1/20)에서는 평균·RMS·피크 1%와 리플 5% 기준을 충족했습니다. [측정 조건과 판정](../spikes/2026-12-08-buck25-psim-step.md)
 
-결과 파일에서 같은 시각의 두 행은 왼쪽 극한과 오른쪽 극한 순으로 기록합니다. 한 시각에 세 행 이상은 두지 않습니다. `outputStep_s`를 지정하면 저장 격자 밖의 전환은 적분에 반영되고, 저장된 파형에는 종료점이 포함됩니다.
+결과 파일에서 같은 시각의 두 행은 왼쪽 극한과 오른쪽 극한 순으로 기록합니다. 한 시각에 세 행 이상은 두지 않습니다. `outputStep_s`를 지정하면 저장 격자 밖의 전환은 적분에 반영되고, 저장 격자는 시각 0을 기준으로 합니다. `outputStart_s`로 기록을 늦추면 기존 격자나 적분 결과에서 그 시각 이상의 행만 남깁니다. 종료점은 항상 포함합니다. 예를 들어 종료 시각이 140 ms인 PFC 회로에서 `[{"op":"setSimulation","key":"outputStart_s","value":0.12}]`를 적용하면 마지막 20 ms의 파형을 저장합니다.
 
 Windows에서는 실행 완료 JSON의 `solverThreadCycles`에 솔버 스레드의 사이클 차이를 기록합니다. 회로 읽기와 결과 파일 쓰기는 측정 구간 밖입니다.
 

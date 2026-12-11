@@ -34,8 +34,9 @@ const ACTIVE: &str = ".active.lock";
 const STARTING: &str = ".starting";
 const PINNED: &str = "pinned";
 const DELETING: &str = ".deleting";
-/// Unpinned runs of one circuit file kept when a new run is admitted.
+/// Limits for the unpinned runs of one circuit file.
 const KEEP: usize = 10;
+const KEEP_BYTES: u64 = 2_000_000_000;
 const POLL: Duration = Duration::from_millis(10);
 const PROGRESS: Duration = Duration::from_millis(100);
 const FIRST_FLUSH: Duration = Duration::from_millis(80);
@@ -69,6 +70,8 @@ struct Status {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     written_time: Option<f64>,
     stop_time: f64,
+    #[serde(default)]
+    output_start: f64,
     solver_pid: Option<u32>,
     #[serde(default)]
     warnings: Vec<solver::Warning>,
@@ -536,6 +539,7 @@ fn admit(
         simulated_time: 0.0,
         written_time: None,
         stop_time: document.stop_time_s(),
+        output_start: document.output_start_s(),
         solver_pid: None,
         warnings: solver::warnings(numeric),
         integration_step: solver::integration_step(numeric).ok(),
@@ -568,7 +572,7 @@ fn admit(
             return Err(cause);
         }
     };
-    let pruned = prune(&root, circuit);
+    let pruned = prune(&root, circuit, &status.run_id, KEEP_BYTES);
     let response = json!({
         "ok": true, "runId": status.run_id, "revision": status.revision,
         "state": status.state, "runDirectory": path, "pruned": pruned,
@@ -590,14 +594,19 @@ fn circuit_file(file: &Path) -> Result<(PathBuf, String), Value> {
     Ok((directory, name.into()))
 }
 
-/// Removes the circuit's unpinned runs beyond the newest [`KEEP`], oldest
-/// first, and returns their IDs. Runs in progress count but stay. A run whose
-/// folder cannot be removed (a file in it is open) stays until a later
-/// admission; earlier failures left as `*.deleting` folders are retried here.
+/// Removes the circuit's oldest unpinned runs to meet the count and size
+/// limits. The new run and runs in progress count but stay. Locked runs and
+/// `*.deleting` folders are retried at later admissions and completions.
 /// Runs without a recorded circuit are never removed here.
-fn prune(root: &Path, circuit: &str) -> Vec<String> {
+fn prune(root: &Path, circuit: &str, current_id: &str, max_bytes: u64) -> Vec<String> {
     let Ok(entries) = fs::read_dir(root) else {
         return Vec::new();
+    };
+    let current = root.join(current_id);
+    let (slots, bytes) = if current.join(PINNED).exists() {
+        (KEEP, Some(0))
+    } else {
+        (KEEP - 1, directory_size(&current).ok())
     };
     let mut runs = Vec::new();
     for entry in entries.flatten() {
@@ -609,7 +618,7 @@ fn prune(root: &Path, circuit: &str) -> Vec<String> {
             let _ = fs::remove_dir_all(&path);
             continue;
         }
-        if !valid_run_id(&id) || path.join(PINNED).exists() {
+        if id == current_id || !valid_run_id(&id) || path.join(PINNED).exists() {
             continue;
         }
         // Runs of other circuit files may be publishing their status meanwhile.
@@ -617,16 +626,52 @@ fn prune(root: &Path, circuit: &str) -> Vec<String> {
             continue;
         };
         if status.circuit.as_deref() == Some(circuit) {
-            runs.push((status.started_at.unwrap_or_default(), id, status.state));
+            runs.push((
+                status.started_at.unwrap_or_default(),
+                id,
+                (status.state, directory_size(&path).ok()),
+            ));
         }
     }
     runs.sort_by(newest_first);
+    // If a size is unavailable, still enforce the count. The next pass can retry the size check.
+    let mut total = bytes.and_then(|bytes| {
+        runs.iter()
+            .try_fold(bytes, |total, (_, _, (_, size))| Some(total + (*size)?))
+    });
     runs.into_iter()
-        .skip(KEEP)
+        .enumerate()
         .rev()
-        .filter(|(_, _, state)| !matches!(state, State::Running | State::Stopping))
-        .filter_map(|(_, id, _)| remove_run(root, &id).ok().map(|()| id))
+        .filter_map(|(index, (_, id, (state, size)))| {
+            if (index < slots && total.is_none_or(|bytes| bytes <= max_bytes))
+                || matches!(state, State::Running | State::Stopping)
+            {
+                return None;
+            }
+            remove_run(root, &id).ok()?;
+            total = total.zip(size).map(|(bytes, size)| bytes - size);
+            Some(id)
+        })
         .collect()
+}
+
+fn directory_size(path: &Path) -> io::Result<u64> {
+    let mut bytes = 0;
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        let metadata = match entry.metadata() {
+            Ok(metadata) => metadata,
+            // A running solver may rename a staged file during the scan.
+            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(err),
+        };
+        if metadata.is_file() {
+            bytes += metadata.len();
+        } else if metadata.is_dir() {
+            bytes += directory_size(&entry.path())?;
+        }
+    }
+    Ok(bytes)
 }
 
 fn newest_first<T>(a: &(f64, String, T), b: &(f64, String, T)) -> std::cmp::Ordering {
@@ -643,8 +688,7 @@ fn remove_run(root: &Path, id: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// The `runs` folder and ID of a run folder; locks it against admission, which
-/// prunes runs.
+/// The `runs` folder and ID of a run folder; locks it against automatic pruning.
 fn run_entry(path: &Path) -> Result<(PathBuf, String, File), Value> {
     let path = path.canonicalize().map_err(io_error)?;
     let id = path
@@ -658,7 +702,7 @@ fn run_entry(path: &Path) -> Result<(PathBuf, String, File), Value> {
     Ok((root, id, admission))
 }
 
-/// Pins a run so admission never removes it, or unpins it. The mark is an
+/// Pins a run so automatic pruning never removes it, or unpins it. The mark is an
 /// empty `pinned` file in the run folder.
 pub fn pin(path: &Path, pinned: bool) -> Response {
     let status = read_status(path)?;
@@ -873,12 +917,31 @@ pub fn supervise(path: &Path, owned: bool) -> Result<(), Value> {
         Arc::default()
     };
     let exit = supervise_solver(path, &owner_closed);
+    finish_run(path, root, active, exit, KEEP_BYTES)
+}
+
+fn finish_run(
+    path: &Path,
+    root: &Path,
+    active: File,
+    exit: Result<Option<ExitStatus>, Value>,
+    max_bytes: u64,
+) -> Result<(), Value> {
+    // Take the locks in the same order as admission. Keep the status locked
+    // through pruning so readers that see completion can refresh the history.
+    let admission = admission_lock(root).ok();
     let _control = control(path)?;
     let mut status = read_json(&path.join(STATUS)).map_err(io_error)?;
     finish(path, &mut status, exit);
     let published = write_status(path, &status).map_err(io_error);
     if published.is_err() && status.has_final_wave() {
         let _ = fs::remove_file(path.join(RESULT));
+    }
+    if published.is_ok()
+        && admission.is_some()
+        && let Some(circuit) = status.circuit.as_deref()
+    {
+        prune(root, circuit, &status.run_id, max_bytes);
     }
     drop(active);
     published
@@ -1320,6 +1383,7 @@ fn read_listed_run(
             .map_or(0.0, |nanos| (nanos / 1_000_000) as f64)
     });
     let mut run = json!(status);
+    run["sizeBytes"] = directory_size(path).map_err(io_error)?.into();
     run["startedAt"] = json!(started);
     run["circuit"] = json!(status.circuit);
     run["pinned"] = path.join(PINNED).exists().into();
@@ -1376,7 +1440,9 @@ pub(crate) fn channels_with_part_paths(
 }
 
 pub fn status(path: &Path) -> Response {
-    Ok(ok(json!(recover_run(path)?)))
+    let mut result = json!(recover_run(path)?);
+    result["sizeBytes"] = directory_size(path).map_err(io_error)?.into();
+    Ok(ok(result))
 }
 
 pub fn stop(path: &Path) -> Response {
@@ -1507,6 +1573,84 @@ mod save_test;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retention_trims_bytes_at_admission_and_again_after_publishing_the_result() {
+        #[cfg(unix)]
+        use std::os::unix::process::ExitStatusExt;
+        #[cfg(windows)]
+        use std::os::windows::process::ExitStatusExt;
+
+        let root =
+            std::env::temp_dir().join(format!("litzsim-retention-bytes-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let circuit = "rc.litzsim";
+        let make_run = |index, state, name| {
+            let id = format!("20261211-1000{index:02}");
+            let path = root.join(&id);
+            fs::create_dir_all(path.join("extra")).unwrap();
+            fs::write(path.join("extra/data"), [0; 256]).unwrap();
+            File::create_new(path.join(CONTROL)).unwrap();
+            let status = json!({
+                "runId": id, "circuit": name, "startedAt": index,
+                "revision": "r", "state": state, "simulatedTime": 0,
+                "stopTime": 1, "solverPid": null,
+            });
+            fs::write(path.join(STATUS), status.to_string()).unwrap();
+            (id, path)
+        };
+        let (old_id, old) = make_run(0, "failed", Some(circuit));
+        let (_, newer) = make_run(1, "failed", Some(circuit));
+        let (_, running) = make_run(2, "running", Some(circuit));
+        let (_, stopping) = make_run(3, "stopping", Some(circuit));
+        let (_, pinned) = make_run(4, "failed", Some(circuit));
+        File::create_new(pinned.join(PINNED)).unwrap();
+        let (_, other) = make_run(5, "failed", Some("other.litzsim"));
+        let (_, legacy) = make_run(6, "failed", None);
+        let (current_id, current) = make_run(7, "running", Some(circuit));
+
+        let cap: u64 = [&newer, &running, &stopping, &current]
+            .into_iter()
+            .map(|path| fs::metadata(path.join(STATUS)).unwrap().len() + 256)
+            .sum();
+        assert_eq!(prune(&root, circuit, &current_id, cap), [old_id]);
+        assert!(!old.exists() && newer.is_dir());
+
+        let document =
+            Document::from_bytes(include_bytes!("../../../examples/rc.litzsim")).unwrap();
+        let flat = document.flatten().unwrap();
+        replace_json(
+            &current,
+            STAGED_METRICS,
+            &StagedMetrics {
+                warnings: Vec::new(),
+                integration_step: solver::integration_step(flat.numeric()).unwrap(),
+                thread_cycles: None,
+            },
+        )
+        .unwrap();
+        fs::write(current.join(STAGED), [0; 4096]).unwrap();
+        finish_run(
+            &current,
+            &root,
+            active_lock(&root, circuit).unwrap(),
+            Ok(Some(ExitStatus::from_raw(0))),
+            cap,
+        )
+        .unwrap();
+        assert!(!newer.exists());
+        let finished = status(&current).unwrap();
+        assert_eq!(finished["state"], "completed");
+        assert_eq!(
+            finished["sizeBytes"],
+            4096 + 256 + fs::metadata(current.join(STATUS)).unwrap().len()
+        );
+        assert!(finished["sizeBytes"].as_u64().unwrap() > cap);
+        for retained in [&running, &stopping, &pinned, &other, &legacy] {
+            assert!(retained.is_dir());
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn run_folders_are_named_by_local_start_time_and_never_reused() {

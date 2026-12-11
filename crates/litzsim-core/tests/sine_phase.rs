@@ -287,7 +287,7 @@ fn balanced_three_phase_voltage_current_and_energy() {
 
 fn parallel(load: Value) -> Value {
     json!({
-        "version":18,"layout":{},
+        "version":19,"layout":{},
         "simulation":{"timeStep_s":0.00002,"stopTime_s":0.0001},
         "parts":{"V":source(50.,0.),"X":load,"G":{"type":"ground","parameters":{}}},
         "nets":{"hi":["V.p","X.p"],"lo":["G.ref","V.n","X.n"]}
@@ -305,7 +305,7 @@ fn source_phase_initial_conditions_preview_and_round_trip() {
         );
         let original = document(&input);
         let stored: Value = serde_json::from_slice(&original.to_bytes()).unwrap();
-        assert_eq!(stored["version"], 18);
+        assert_eq!(stored["version"], 19);
         assert!(
             stored["parts"]["V"]["parameters"]
                 .get("phase_deg")
@@ -390,7 +390,7 @@ fn two_sources(
     stop: f64,
 ) -> Value {
     json!({
-        "version":18,"layout":{},
+        "version":19,"layout":{},
         "simulation":{"timeStep_s":step,"stopTime_s":stop},
         "parts":{
             "V":source(frequency,90.), "U":source(other_frequency,other_phase),

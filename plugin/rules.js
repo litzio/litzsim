@@ -9,6 +9,36 @@ export const GRID = 32;
 export const SUGGEST_DISTANCE = 1.5 * GRID;
 export const EMPTY_SELECTION = { parts: [], wires: [] };
 
+export const PART_STATE_LABELS = { active: "활성", disabled: "비활성", bypassed: "통과" };
+
+export function recordingExclusionText(state) {
+  if (state === "disabled") return "비활성 · 실행에서 제외";
+  if (state === "bypassed") return "통과 · 자체 출력 제외";
+  return null;
+}
+
+export function partStateActions(parts, ids, catalog, busy, edit) {
+  const selected = ids.filter(id => ownEntry(parts, id));
+  if (!selected.length) return [];
+  const prefix = selected.length > 1 ? "선택 소자 " : "";
+  const unsupported = catalog && selected.filter(id => !ownEntry(catalog, parts[id].type));
+  const cannotBypass = unsupported?.length > 0;
+  const disabledReason = !catalog ? "통과 지원 여부를 불러오는 중입니다." : cannotBypass
+    ? prefix ? `통과 미지원 소자 · ${unsupported.join(", ")}`
+      : ["capacitor", "dc", "sine", "signalVoltage", "signalCurrent"].includes(parts[unsupported[0]].type)
+        ? "커패시터와 전원은 비활성을 쓰세요." : "이 소자는 통과를 지원하지 않습니다."
+    : undefined;
+  const action = (id, label, state, reason) => ({ id, label: prefix + label, icon: null,
+    visible: selected.some(id => (parts[id].state ?? null) !== state), disabled: busy || Boolean(reason),
+    disabledReason: reason,
+    run: () => edit(selected.filter(id => (parts[id].state ?? null) !== state)
+      .map(id => ({ op: "setState", id, state }))),
+  });
+  return [action("disable-state", "비활성", "disabled"),
+    action("bypass-state", "통과", "bypassed", disabledReason),
+    action("restore-state", "활성으로 되돌리기", null)];
+}
+
 export const RECORDING_VIEW_SHORTCUT = "Ctrl+;";
 export const NAME_VIEW_SHORTCUT = "Ctrl+Shift+;";
 export const RECORDING_QUANTITIES = {
@@ -583,6 +613,30 @@ export function failureText(failure) {
   return failure?.hint ? `${diagnostic} — ${failure.hint}` : diagnostic;
 }
 
+function runFailureText(failure) {
+  const id = failure.targetId;
+  if (!id) return failureText(failure);
+  const related = failure.relatedIds ?? [];
+  switch (failure.reason) {
+    case "disabledSignalDriver":
+      return `${id}의 비활성으로 ${related[0] ?? "연결된 입력"}에 신호를 공급하는 소자가 없습니다.`;
+    case "bypassedSignalDriver":
+      return `${id}의 통과로 ${related[0] ?? "연결된 입력"}에 신호를 공급하는 소자가 없습니다.`;
+    case "disabledSampleClock":
+      return `${id}의 비활성으로 ${related[0] ?? "연결된 소자"}에 샘플 시계가 공급되지 않습니다.`;
+    case "bypassShortCircuit": {
+      const bypassed = [id, ...related.slice(0, -1)].join(", ");
+      return `${bypassed}의 통과로 ${related.at(-1) ?? "연결된 소자"}의 양단이 단락됩니다.`;
+    }
+    case "floatingReference":
+      return `${id}의 접지 기준 측정에 기준 접지가 없습니다.${related.length ? ` 분리된 네트 ${related.join(", ")}` : ""}`;
+    case "disabledReferenceGround":
+      return related.length > 1 ? `기준 접지가 모두 비활성입니다. ${related.join(", ")}` : `유일한 기준 접지 ${id}가 비활성입니다.`;
+    default:
+      return failureText(failure);
+  }
+}
+
 export function expressionProblem(failure) {
   return [failure.message, failure.reason && `원인: ${failure.reason}`,
     failure.path && `위치: ${failure.path}`,
@@ -618,7 +672,7 @@ export function runInProgressText(failure, file) {
 /** Cards of the editor: its error, then the shown run's start warning and failure (one each per run). */
 export function editorNotices(error, run, start) {
   const failed = run?.state === "failed" && run.error
-    ? { id: `fail:${run.runId}`, message: `실행 실패 — ${failureText(run.error)}`, severity: "error" } : null;
+    ? { id: `fail:${run.runId}`, message: `실행 실패 — ${runFailureText(run.error)}`, severity: "error" } : null;
   return [error, run && start?.id === `start:${run.runId}` ? start : null, failed].filter(Boolean);
 }
 
@@ -766,6 +820,7 @@ export function coreCall(invoke) {
       error.targetId = response?.error?.targetId;
       error.hint = response?.error?.hint;
       error.reason = response?.error?.reason;
+      error.relatedIds = response?.error?.relatedIds;
       error.path = response?.error?.path;
       error.chain = response?.error?.chain;
       error.uses = response?.error?.uses;
@@ -834,6 +889,12 @@ export function waveformRunSelection(selected, file, progress) {
 export function recordedTime(run) {
   const time = run?.writtenTime;
   return Number.isFinite(time) && time >= 0 ? time : null;
+}
+
+export function waveformTimeRange(run) {
+  const start = run?.outputStart ?? 0;
+  return run?.stopTime > start && (run.outputStart !== undefined || activeRun(run) || run.state === "canceled")
+    ? [start, run.stopTime] : run?.timeRange;
 }
 
 export function canRefreshWave(live, request = live) {
