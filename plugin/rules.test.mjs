@@ -19,6 +19,95 @@ import {
   coreCall, waveViewSession, waveViewSettings,
 } from "./rules.js";
 import { apply, call, memoryStorage, root, send } from "./fixtures.mjs";
+import { editorSheet, locatedPart, ownEntry, scopedRequest, subcircuitTrail } from "./subcircuits.js";
+import { definitionDefaults, parameterFields, valueParameters } from "./value-fields.js";
+
+test("definition and variable names that match JavaScript keys use only explicit file scope and own values", async () => {
+  const opened = await rc();
+  const names = ["undefined", "constructor", "__proto__"];
+  for (const name of names) {
+    const created = await call("apply", {
+      document: opened.document, expectedRevision: opened.revision,
+      ops: [{ op: "createSubcircuit", ids: ["R1", "C1"], name }],
+    });
+    const [id] = created.receipt.created;
+    const edited = await call("apply", {
+      document: created.document, expectedRevision: created.layout.revision, in: name,
+      ops: names.map((name, index) => ({ op: "setVariable", name, value: index + 1 })),
+    });
+    const reopened = await call("inspect", { document: edited.document });
+    const layout = await call("layout", { document: reopened.document });
+    const top = editorSheet(reopened.document, layout);
+    assert.equal(top.document, reopened.document);
+    assert.deepEqual(recordedParts(top).meters, [{ id: "VC", type: "voltmeter", tag: "계측" }]);
+    const trail = subcircuitTrail(reopened.document, [id]);
+    const inside = editorSheet(reopened.document, edited.layout, trail);
+    assert.equal(inside.scope, name);
+    assert.ok(Object.hasOwn(inside.document.parts, "R1"));
+    const part = top.document.parts[id];
+    const fields = parameterFields({ ...part, parameters: valueParameters(top.document, part) });
+    const defaults = definitionDefaults(top.document, part);
+    for (const [index, variable] of names.entries()) {
+      const field = fields.find(field => field.name === variable);
+      assert.equal(field.label, variable);
+      assert.equal(field.read(part.parameters), undefined);
+      assert.equal(defaults[variable], `기본값 ${index + 1}`);
+    }
+  }
+  assert.equal(ownEntry({}, "constructor"), undefined);
+  assert.equal(ownEntry({}, "__proto__"), undefined);
+  assert.equal(ownEntry({ undefined: 1 }, undefined), undefined);
+});
+
+test("a definition edit keeps the file revision across the editor's JSON round trip", async () => {
+  const opened = await call("inspect", { file: `${root}examples/pfc-stage.litzsim` });
+  const prepared = await call("apply", {
+    document: opened.document, expectedRevision: opened.revision, in: "PfcControl", ops: [
+      { op: "setVariable", name: "Kp", value: 0.008 },
+      { op: "setVariable", name: "Ki", value: 12 },
+      { op: "setParameter", id: "PI1", key: "kp", value: "Kp" },
+      { op: "setParameter", id: "PI1", key: "ki", value: "Ki" },
+    ],
+  });
+  const created = await call("apply", {
+    document: prepared.document, expectedRevision: prepared.layout.revision, in: "PfcControl",
+    ops: [{ op: "createSubcircuit", ids: ["PI1", "Error1"], name: "CurrentLoop" }],
+  });
+  const [id] = created.receipt.created;
+  const trail = subcircuitTrail(created.document, ["X2", "X1"]);
+  const sheet = editorSheet(created.document, created.layout, trail);
+  const input = {
+    ...scopedRequest(sheet), expectedRevision: sheet.revision,
+    ops: [{ op: "setParameter", id, key: "Kp", value: 0.01 }],
+  };
+  const preview = await call("preview", input);
+  assert.equal(preview.revision, created.receipt.afterRevision);
+  assert.equal(preview.resolvedParameters[id].Kp, 0.01);
+  const edited = await call("apply", input);
+  assert.equal(edited.document.subcircuits.CurrentLoop.variables.Kp, 0.008);
+  assert.equal(edited.document.subcircuits.PfcControl.parts[id].parameters.Kp, 0.01);
+  const restored = await call("undo", {
+    document: edited.document, expectedAfter: edited.receipt.afterRevision,
+    previous: created.document, expectedBefore: edited.receipt.beforeRevision,
+  });
+  assert.equal(restored.receipt.beforeRevision, edited.receipt.afterRevision);
+  assert.deepEqual(restored.document, created.document);
+  assert.equal(locatedPart(created.document, `X2/X1/${id}/PI1`).id, "PI1");
+  assert.equal(locatedPart(created.document, `X2/X1/${id}/PI1_out`), null);
+});
+
+test("the editor prepares a relative import and reimports through the same core operation", async () => {
+  const file = `${root}examples/pfc-cllc-system.litzsim`;
+  const { document, revision } = await call("new");
+  const sourceFile = `${root}examples/pfc-stage.litzsim`;
+  const { operation } = await call("prepareSubcircuitImport", { file, document, sourceFile, name: "PFC" });
+  assert.deepEqual(operation.source, { file: "pfc-stage.litzsim", definition: "PFC" });
+  const imported = await call("apply", { document, expectedRevision: revision, ops: [operation] });
+  assert.deepEqual(Object.keys(imported.document.subcircuits), ["PFC", "PfcControl"]);
+  const replacement = await call("prepareSubcircuitImport", { file, document: imported.document, name: "PFC", replace: true });
+  const replaced = await call("apply", { document: imported.document, expectedRevision: imported.layout.revision, ops: [replacement.operation] });
+  assert.equal(replaced.layout.revision, imported.layout.revision);
+});
 
 /** The clock parameter of a part as the core's layout describes it. */
 function coreClock(sheet, id) {

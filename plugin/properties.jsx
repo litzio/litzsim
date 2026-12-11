@@ -9,6 +9,7 @@ import {
 import { clockFields, definitionDefaults, parameterFields, setParameter, valueParameters } from "./value-fields.js";
 import { isComposing, keepValueDraft, partFieldOwner } from "./field-edits.js";
 import { SourcePreview, useEditPreview } from "./source-preview.jsx";
+import { ownEntry, scopedRequest } from "./subcircuits.js";
 import { TransferFunctionSummary } from "./transfer-function-panel.jsx";
 import { useFieldCommit, usePartValueDraft } from "./field-commit.jsx";
 
@@ -121,7 +122,7 @@ function NumberField({ ui, owner, fieldOwner = owner, restoreVersion, name, text
   const ops = [{ op: "setParameter", id: owner, key: name, value: parameter }];
   const preview = useEditPreview(context, draft !== shown && draft.trim() && parameter !== undefined ? ops : null);
   const error = problem ?? (preview?.error && expressionProblem(preview.error));
-  const evaluated = preview?.response?.resolvedParameters[owner]?.[name]
+  const evaluated = ownEntry(ownEntry(preview?.response?.resolvedParameters, owner), name)
     ?? (draft === shown ? resolved : undefined);
   const compact = React.useContext(CompactValues);
   // An empty draft has no formula of its own; a block default shows in the placeholder.
@@ -338,7 +339,7 @@ export function hasPartValues(sheet, id) {
 export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion, busy, editValue, adapter, compact }) {
   const part = sheet.document.parts[selectedId];
   const symbol = sheet.layout.symbols.find(symbol => symbol.id === selectedId);
-  const context = { adapter, document: sheet.document, revision: sheet.revision };
+  const context = { adapter, ...scopedRequest(sheet), revision: sheet.revision };
   const clock = clockProperty(part, symbol, sheet.layout.inheritedClocks?.[selectedId]);
   const arrays = symbol?.arrays ?? [];
   const fieldOwner = partFieldOwner(selectedId, history);
@@ -346,7 +347,7 @@ export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion
     editValue: (operations, onApplied) => editValue(selectedId, operations, onApplied) };
   const arrayField = name => <ArrayField key={`${fieldOwner}:${name}`} ui={ui} name={name}
     value={part.parameters[name]} scope={scope} disabled={busy} />;
-  const resolved = sheet.layout.resolvedParameters[selectedId] ?? {};
+  const resolved = ownEntry(sheet.layout.resolvedParameters, selectedId) ?? {};
   const defaults = definitionDefaults(sheet.document, part, resolved);
   const parameters = parameterFields({ ...part, parameters: valueParameters(sheet.document, part) }, symbol)
     .map(field => Object.hasOwn(defaults, field.name) ? { ...field, placeholder: defaults[field.name] } : field);
@@ -370,7 +371,7 @@ export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion
             {typeof field.value === "number" && sineAmplitudeField(true, field)}
           </React.Fragment>
           : <ParameterField key={field.name} ui={ui} field={field} scope={{ ...scope, owner: selectedId, fieldOwner }}
-            disabled={busy} context={context} resolved={resolved[field.name]} />)}
+            disabled={busy} context={context} resolved={ownEntry(resolved, field.name)} />)}
     </FieldGroup>}
     {clock && <FieldGroup>
       <ClockProperties key={fieldOwner} ui={ui} property={clock} scope={scope} disabled={busy} />
@@ -394,7 +395,7 @@ function CommonValueFields({ ui, sheet, common, history, restoreVersion, busy, e
   </FieldGroup>;
 }
 
-export function Properties({ ui, sheet, selectedId, history, restoreVersion, selectionSummary, common, busy, selectPart, edit, rename, editLabelText, editValue, openTransferEdit, adapter, onHide }) {
+export function Properties({ ui, sheet, selectedId, history, restoreVersion, selectionSummary, common, busy, selectPart, edit, rename, editLabelText, editValue, openTransferEdit, adapter, onHide, onEnter }) {
   const hideLabel = `속성 패널 숨기기 (${PANEL_SHORTCUTS.properties})`;
   const head = title => <div style={styles.panelHead}>
     <h3 style={{ margin: 0, minWidth: 0, overflowWrap: "anywhere" }}>{title}</h3>
@@ -460,6 +461,10 @@ export function Properties({ ui, sheet, selectedId, history, restoreVersion, sel
   const transfer = part.type === "transferFunction";
   return <>
     {head(partLabel(part.type))}
+    {part.type === "subcircuit" && <div style={styles.group}>
+      <div style={styles.fact}><span>정의</span><strong>{part.definition}</strong></div>
+      <div><ui.Button size="sm" disabled={busy} onClick={() => onEnter(selectedId)}>안 보기</ui.Button></div>
+    </div>}
     {transfer && <TransferFunctionSummary ui={ui} display={sheet.layout.transferFunctions[selectedId]} disabled={busy}
       onEdit={() => openTransferEdit(selectedId)} />}
     <div style={styles.group}>
@@ -480,7 +485,8 @@ export function Properties({ ui, sheet, selectedId, history, restoreVersion, sel
     </div>
     {part.type !== "label" && !transfer && <PartValueFields ui={ui} sheet={sheet} selectedId={selectedId}
       history={history} restoreVersion={restoreVersion} busy={busy} editValue={editValue} adapter={adapter} />}
-    {preview && <SourcePreview key={JSON.stringify([sheet.revision, selectedId])} adapter={adapter} request={preview} />}
+    {preview && <SourcePreview key={JSON.stringify([sheet.revision, sheet.scope, selectedId])}
+      adapter={adapter} request={{ ...preview, ...scopedRequest(sheet) }} />}
     {dutyUpdate && <div style={styles.fact}><span>듀티 갱신 시점</span><span>{dutyUpdate}</span></div>}
     {recordable.length > 0 && <div style={styles.group}>
       {recordable.map(quantity => <label key={quantity} style={styles.fact}>

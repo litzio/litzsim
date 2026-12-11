@@ -79,7 +79,9 @@ impl Document {
         let defaults = variables::variable_values(&self.0.variables)?;
         for (key, value) in defaults {
             if references.uses(key).next().is_some() {
-                inner.variables.insert(key.to_owned(), value.into());
+                let mut source = value.into();
+                variables::normalize_variable_source(&mut source);
+                inner.variables.insert(key.to_owned(), source);
                 outer_variables.insert(key.to_owned(), key.into());
             }
         }

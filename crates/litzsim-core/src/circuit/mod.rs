@@ -16,7 +16,7 @@ pub(crate) use connections::Connections;
 pub use connections::LabelWarning;
 pub use edit::{
     EditResult, Fragment, MirrorAxis, NetChange, Notice, Operation, Receipt, SubcircuitBundle,
-    SubcircuitSource, apply, apply_in, copy, operation_schema, preview, redo, undo,
+    SubcircuitSource, apply, apply_in, copy, operation_schema, preview, preview_in, redo, undo,
 };
 pub(crate) use expression::ScalarEvaluator;
 #[cfg(windows)]
@@ -26,6 +26,7 @@ pub use file::{Opened, SaveMode, open, open_if_changed, save, save_snapshot};
 pub(crate) use library::PinKind;
 pub(crate) use library::{CLARKE_KINDS, PARK_KINDS};
 pub use library::{Measurement, PART_KINDS, PartDefinition, RecordQuantity, part_definition};
+pub use part_catalog::PartMeasurement;
 pub(crate) use part_catalog::parameter_unit;
 pub use part_catalog::{PartInfo, TransformerConvention, part_info};
 pub(crate) use subcircuit::Block;
@@ -787,7 +788,7 @@ pub struct Inspection<'a> {
     pub pin_nets: BTreeMap<String, Option<&'a str>>,
     pub resolved_pin_nets: BTreeMap<String, Option<&'a str>>,
     pub pin_positions: BTreeMap<String, [i64; 2]>,
-    pub measurements: BTreeMap<String, Measurement>,
+    pub measurements: BTreeMap<String, PartMeasurement>,
     pub transformer_conventions: BTreeMap<&'a str, TransformerConvention>,
     pub missing_pins: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1020,11 +1021,22 @@ impl Document {
     pub fn inspect(&self) -> Inspection<'_> {
         let mut inspection = self.inspect_with_connections(self.0.connections());
         if let Ok(Cow::Owned(flat)) = self.flatten() {
-            inspection
-                .measurements
-                .extend(part_catalog::subcircuit_measurements(&flat.0));
+            inspection.measurements.extend(
+                part_catalog::recorded_measurements(&flat.0)
+                    .into_iter()
+                    .filter(|(_, measurement)| measurement.part_path.contains('/')),
+            );
         }
         inspection
+    }
+
+    /// Map recorded channel names to the parts that created them, in run snapshot scope.
+    pub fn recorded_channel_paths(&self) -> Result<BTreeMap<String, String>, Error> {
+        let flat = self.flatten()?;
+        Ok(part_catalog::recorded_measurements(&flat.0)
+            .into_iter()
+            .map(|(name, measurement)| (name, measurement.part_path))
+            .collect())
     }
 
     pub(crate) fn inspect_with_connections<'a>(
@@ -1057,7 +1069,13 @@ impl Document {
                     measurement.quantity = "output";
                     measurement.unit = RecordQuantity::Output.unit();
                 }
-                measurements.insert(id.clone(), measurement);
+                measurements.insert(
+                    id.clone(),
+                    PartMeasurement {
+                        part_path: id.clone(),
+                        measurement,
+                    },
+                );
             }
         }
         let missing_pins = pin_nets

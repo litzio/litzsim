@@ -59,7 +59,7 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
 
 ### 서브회로 조회와 편집
 
-[서브회로 파일 규격](file-format.md#서브회로)을 참고합니다. `inspect`의 `subcircuits`는 정의마다 단자(`ports`: 이름, 종류, 변), 변수(원본과 기본값), 그 정의를 쓰는 블록의 경로 ID(`usedBy`), 출처를 반환합니다. `instances`는 블록마다 경로 ID(`X1`, `X1/S1`), 정의 이름, 계산한 변수 값을 반환합니다. 해석기가 실행하는 펼친 회로는 `--only flat`으로만 받으며 `parts`와 `nets`를 담습니다. 회로를 펼칠 수 있으면 `measurements`에 블록 안의 기록 채널도 `X1/L1_A` 같은 이름으로 표시합니다.
+[서브회로 파일 규격](file-format.md#서브회로)을 참고합니다. `inspect`의 `subcircuits`는 정의마다 단자(`ports`: 이름, 종류, 변), 변수(원본과 기본값), 그 정의를 쓰는 블록의 경로 ID(`usedBy`), 출처를 반환합니다. `instances`는 블록마다 경로 ID(`X1`, `X1/S1`), 정의 이름, 계산한 변수 값을 반환합니다. 해석기가 실행하는 펼친 회로는 `--only flat`으로만 받으며 `parts`와 `nets`를 담습니다. 회로를 펼칠 수 있으면 `measurements`에 블록 안의 기록 채널도 `X1/L1_A` 같은 이름으로 표시합니다. 각 항목의 `partPath`는 기록 소자 경로입니다. 예를 들어 `measurements["X1/L1_A"].partPath`는 `X1/L1`입니다.
 
 `inspect`, `layout`, `apply`에 `--in NAME`을 붙이면 정의 `NAME` 안을 하나의 회로처럼 다룹니다. 예를 들어 `litzsim inspect system.litzsim --json --in Stage --only signalFlow`는 정의 안의 신호 흐름을, `litzsim apply system.litzsim --expect REV --ops ops.json --in Stage`는 정의 안의 소자·배선·변수에 기존 연산을 적용합니다. `revision`과 `--expect`는 파일 전체의 값을 씁니다. 해석 설정과 가져오기는 파일 수준에서 이루어집니다. 블록의 `resolvedParameters`에는 블록이 덮어쓴 값과 정의 기본값을 합친 모든 정의 변수의 계산값이 들어갑니다. 단자 소자의 이름을 바꾸면 그 정의를 쓰는 모든 블록의 단자 연결이 함께 바뀝니다. 블록에 연결된 단자를 지우면 `reason: "inUse"`와 그 블록 위치(`uses`)를 담은 오류로 거절합니다.
 
@@ -80,7 +80,7 @@ litzsim import system.litzsim --expect REV --name PFC --replace
 
 `litzsim serve`는 요청 한 줄마다 JSON 한 줄을 반환합니다. `ping`은 버전을, `new`는 빈 v17 문서와 revision을 반환합니다. 빈 회로를 파일로 만들려면 `{"op":"create","file":"circuit.litzsim"}`을 표준 입력에 한 줄로 보냅니다. 응답의 `revision`으로 편집을 시작합니다. 성공한 `apply`, `undo`, `redo` 응답에는 `document`, `receipt`, 같은 revision의 `layout`이 함께 들어갑니다. 실패 응답의 `error` 객체에는 `code`와 `message`가 들어갑니다. 편집과 파일 요청의 필드는 다음과 같습니다.
 
-상주의 `inspect`, `layout`, `apply`에는 같은 필드 목록을 선택 문자열 `only`로 보낼 수 있습니다. 같은 세 요청에 `in`으로 정의 이름을 보내면 아래 `--in`과 같이 그 정의 안을 조회·편집합니다. 예를 들어 `{"op":"inspect","file":"circuit.litzsim","only":"signalFlow"}`로 신호 흐름을 조회합니다. `expectedDiskRevision`이 맞아 다시 읽을 필요가 없는 경우에는 `{"ok":true,"unchanged":true}`가 돌아옵니다.
+상주의 `inspect`, `layout`, `apply`에는 같은 필드 목록을 선택 문자열 `only`로 보낼 수 있습니다. 이 세 요청과 `preview`, `copy`, `paste`, `labelRenameMerges`, `sourcePreview`에 `in`으로 정의 이름을 보내면 정의 안을 대상으로 삼습니다. `document`와 리비전은 파일 전체의 값을 보냅니다. 예를 들어 `{"op":"inspect","file":"circuit.litzsim","only":"signalFlow"}`로 신호 흐름을 조회합니다. `expectedDiskRevision`이 맞아 다시 읽을 필요가 없는 경우에는 `{"ok":true,"unchanged":true}`가 돌아옵니다.
 
 | `op` | 필드 |
 | --- | --- |
@@ -88,6 +88,7 @@ litzsim import system.litzsim --expect REV --name PFC --replace
 | `layout` | `file` 또는 `document` |
 | `copy` | `document`, `partIds` 배열. 응답의 `text`는 직렬화한 조각입니다. |
 | `subcircuitBundle` | `file` 또는 `document`, 정의 이름 `name`. 응답의 `bundle`을 `apply`의 `importSubcircuit` 연산에 `source`, 선택 `replace`와 함께 넘깁니다. |
+| `prepareSubcircuitImport` | 대상 `file`과 현재 `document`, `sourceFile`, 정의 이름 `name`, 선택 `replace`. 기록된 출처를 다시 가져올 때는 `replace: true`와 함께 `sourceFile`을 생략합니다. 응답의 `operation`을 `apply`에 넘기면 대상을 갱신합니다. |
 | `paste` | `document`, `expectedRevision`, 조각 문자열 `text`, 선택 `grid`. 배치의 `paste`와 같은 연산을 적용해 `document`, `receipt`, `layout`을 반환합니다. |
 | `apply` | `document`, `expectedRevision`, `ops` |
 | `undo` | `document`, `expectedAfter`, `expectedBefore`, `previous`(편집 전 문서) |
@@ -118,7 +119,7 @@ litzsim import system.litzsim --expect REV --name PFC --replace
 
 ## CLI로 회로 해석하기
 
-`litzsim run FILE OUT`은 RC·RLC·벅 등의 과도응답을 계산하고 지정한 새 파일에 원본 파형을 저장합니다. 성공 응답에는 출력 경로 `waveFile`, 행 수, 채널 이름과 단위, 종료 시각, 해석 경고 `warnings`, 적용 해석 간격 `integrationStep.applied_s`가 들어 있습니다. 출력 경로는 하드 링크를 지원하는 파일시스템의 기존 폴더에 지정합니다. 기존 파일은 보존합니다.
+`litzsim run FILE OUT`은 RC·RLC·벅 등의 과도응답을 계산하고 지정한 새 파일에 원본 파형을 저장합니다. 성공 응답에는 출력 경로 `waveFile`, 행 수, 채널 이름과 단위, 종료 시각, 해석 경고 `warnings`, 적용 해석 간격 `integrationStep.applied_s`가 들어 있습니다. 각 소자 채널에는 기록을 만든 소자의 `partPath`도 포함됩니다. 출력 경로는 하드 링크를 지원하는 파일시스템의 기존 폴더에 지정합니다. 기존 파일은 보존합니다.
 
 [RC 실행과 측정 예제](../../README.md#rc-실행과-측정)를 참고합니다.
 

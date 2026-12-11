@@ -2473,7 +2473,7 @@ impl<'a> Control<'a> {
             .iter()
             .map(|&index| {
                 let block = &self.blocks[index];
-                (format!("{}_{}", block.id, block.name), index)
+                (Channel::part_name(block.id, block.name), index)
             })
             .chain(self.probes.iter().map(|&(id, driver)| (id.into(), driver)))
             .map(|(name, index)| Channel {
