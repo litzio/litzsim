@@ -2,9 +2,9 @@ use super::connections::{label_name, read_text};
 use super::subcircuit::{in_definition, is_port};
 use super::variables::{COEFFICIENT_KEYS, EXPRESSION, References, parameter_path, variable_path};
 use super::{
-    Circuit, Document, Error, IntegrationMethod, Mirror, Part, Placement, RecordQuantity,
-    SUBCIRCUIT_KIND, Sum, TRANSFER_FUNCTION_KIND, choice_parameter, numeric_parameter,
-    part_definition, transfer,
+    Circuit, Document, Error, IntegrationMethod, Mirror, Part, PartState, Placement,
+    RecordQuantity, SUBCIRCUIT_KIND, Sum, TRANSFER_FUNCTION_KIND, choice_parameter,
+    numeric_parameter, part_definition, transfer,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -102,6 +102,13 @@ pub enum Operation {
         id: String,
         quantity: RecordQuantity,
         enabled: bool,
+    },
+    /// Exclude a part from simulation, bypass a supported kind, or restore it with null.
+    SetState {
+        id: String,
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        #[schemars(required, schema_with = "state_value_schema")]
+        state: Option<PartState>,
     },
     /// Show or hide a block's ID caption. Network labels keep their text.
     SetShowName {
@@ -282,6 +289,10 @@ fn variable_value_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema 
     schemars::json_schema!({ "type": ["number", "string"] })
 }
 
+fn state_value_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    Option::<PartState>::json_schema(generator)
+}
+
 /// The UTF-8 JSON array accepted by both file and in-memory batch editing.
 pub fn operation_schema() -> Value {
     let mut schema = schemars::schema_for!(Vec<Operation>).to_value();
@@ -294,6 +305,8 @@ pub fn operation_schema() -> Value {
         [{"op":"renameLabelGroup", "id":"LABEL1", "text":"Gate"}],
         [{"op":"rotateGroup", "ids":["PI_I", "PI_V"]}],
         [{"op":"mirrorGroup", "ids":["PI_I", "PI_V"], "axis":"horizontal"}],
+        [{"op":"setState", "id":"TF1", "state":"bypassed"}],
+        [{"op":"setState", "id":"X2", "state":"disabled"}, {"op":"setState", "id":"Rload", "state":null}],
         [Operation::SetParameter {
             id: "C1".into(),
             key: "capacitance_F".into(),
@@ -942,6 +955,7 @@ impl Circuit {
                         parameters,
                         record: Default::default(),
                         show_name: None,
+                        state: None,
                         block,
                     },
                 );
@@ -1110,6 +1124,11 @@ impl Circuit {
                 }
                 let record = &mut self.parts.get_mut(id).unwrap().record;
                 record.set(*quantity, *enabled);
+            }
+            Operation::SetState { id, state } => {
+                let part = self.require_part(id)?;
+                super::part_catalog::validate_state(id, &part.kind, *state)?;
+                self.parts.get_mut(id).unwrap().state = *state;
             }
             Operation::SetShowName { id, show } => {
                 let part = self.require_part(id)?;
@@ -1639,6 +1658,7 @@ fn insert_in_branch(
             definition: None,
             record: Default::default(),
             show_name: None,
+            state: None,
             block: None,
             parameters: definition
                 .defaults

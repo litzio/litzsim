@@ -1,5 +1,5 @@
 {
-  "version": 17,
+  "version": 18,
   "subcircuits": {
     "CLLC": {
       "source": {
@@ -1449,12 +1449,33 @@
       "type": "ground",
       "parameters": {}
     },
+    "Rload": {
+      "type": "resistor",
+      "parameters": {
+        "resistance_ohm": 14.545454545454545
+      },
+      "record": {
+        "current": true
+      },
+      "state": "disabled"
+    },
     "Vac": {
       "type": "sine",
       "parameters": {
         "amplitude_V": 339.4112549695428,
         "frequency_Hz": 50.0
       }
+    },
+    "Vlink": {
+      "type": "dc",
+      "parameters": {
+        "voltage_V": 400.0,
+        "internalResistance_ohm": 0.05
+      },
+      "record": {
+        "current": true
+      },
+      "state": "disabled"
     },
     "X1": {
       "type": "subcircuit",
@@ -1479,13 +1500,17 @@
     "dc": [
       "Cdc.p",
       "X1.dc",
-      "X2.bus"
+      "X2.bus",
+      "Rload.p",
+      "Vlink.p"
     ],
     "ret": [
       "Cdc.n",
       "GND.ref",
       "X1.ret",
-      "X2.g"
+      "X2.g",
+      "Rload.n",
+      "Vlink.n"
     ],
     "battery": [
       "Bat.p",
@@ -1520,6 +1545,16 @@
     "GND": {
       "x": 0,
       "y": 5
+    },
+    "Rload": {
+      "x": 4,
+      "y": -9,
+      "rotation": 90
+    },
+    "Vlink": {
+      "x": -4,
+      "y": -9,
+      "rotation": 90
     }
   },
   "simulation": {

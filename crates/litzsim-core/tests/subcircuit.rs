@@ -20,6 +20,108 @@ fn run(document: &Document) -> Waveform {
     solver::simulate(document, || false).unwrap()
 }
 
+#[test]
+fn part_states_run_like_deletion_or_direct_wiring() {
+    let mut rlc: Value =
+        serde_json::from_str(include_str!("../../../examples/rlc.litzsim")).unwrap();
+    rlc["simulation"]["stopTime_s"] = json!(0.0001);
+    rlc["parts"]["R1"]["record"] = json!({"current":true});
+    rlc["parts"]["L1"]["record"] = json!({"current":true});
+    let control = json!({
+        "version":18,
+        "simulation":{"timeStep_s":1e-5,"stopTime_s":1e-4},
+        "parts":{
+            "Source":{"type":"step","parameters":{"stepTime_s":5e-5,"before":0,"after":1}},
+            "LPF":{"type":"transferFunction","parameters":{"expression":"1000/(s+1000)"},
+                "record":{"output":true}},
+            "Probe":{"type":"voltageProbe","parameters":{}}
+        },
+        "nets":{"a":["Source.out","LPF.in"],"b":["LPF.out","Probe.p"]},
+        "layout":{}
+    });
+    for (source, id, state, joined) in [
+        (&rlc, "L1", "disabled", None),
+        (&rlc, "R1", "bypassed", Some(("input", "mid"))),
+        (&rlc, "L1", "bypassed", Some(("mid", "output"))),
+        (&control, "LPF", "bypassed", Some(("a", "b"))),
+    ] {
+        let staged = edit(
+            &document(source),
+            None,
+            json!([{"op":"setState","id":id,"state":state}]),
+        )
+        .unwrap();
+        let mut direct: Value = serde_json::from_slice(
+            &edit(&document(source), None, json!([{"op":"delete","id":id}]))
+                .unwrap()
+                .to_bytes(),
+        )
+        .unwrap();
+        if let Some((first, second)) = joined {
+            let moved = direct["nets"]
+                .as_object_mut()
+                .unwrap()
+                .remove(second)
+                .unwrap();
+            direct["nets"][first]
+                .as_array_mut()
+                .unwrap()
+                .extend(moved.as_array().unwrap().iter().cloned());
+        }
+        assert_same_run(&staged, &document(&direct));
+    }
+}
+
+#[test]
+fn disabled_signal_drivers_are_reported_after_labels_and_subcircuit_ports() {
+    let base = document(&json!({
+        "version":18,
+        "simulation":{"timeStep_s":1e-5,"stopTime_s":1e-4},
+        "subcircuits":{"Stage":{
+            "parts":{
+                "C":{"type":"constant","parameters":{"value":2}},
+                "out":{"type":"outputPort","parameters":{"side":"right"}}
+            },
+            "nets":{"a":["C.out","out.p"]},
+            "layout":{}
+        }},
+        "parts":{
+            "X":{"type":"subcircuit","definition":"Stage","parameters":{}},
+            "Y":{"type":"subcircuit","definition":"Stage","parameters":{}},
+            "A":{"type":"label","parameters":{"text":"signal"}},
+            "B":{"type":"label","parameters":{"text":"Signal"}},
+            "Probe":{"type":"voltageProbe","parameters":{}}
+        },
+        "nets":{"a":["X.out","A.p"],"b":["B.p","Probe.p"]},
+        "layout":{}
+    }));
+    for (scope, id, target) in [
+        (None, "X", "X"),
+        (Some("Stage"), "C", "X/C"),
+        (Some("Stage"), "out", "X/out"),
+    ] {
+        let disabled = edit(
+            &base,
+            scope,
+            json!([{"op":"setState","id":id,"state":"disabled"}]),
+        )
+        .unwrap();
+        let error = disabled.flatten().unwrap_err();
+        assert_eq!(error.target_id.as_deref(), Some(target));
+        assert!(error.message.contains("Probe.p"), "{}", error.message);
+    }
+    let disabled = edit(
+        &base,
+        Some("Stage"),
+        json!([
+            {"op":"setState","id":"C","state":"disabled"}
+        ]),
+    )
+    .unwrap();
+    let unused = edit(&disabled, None, json!([{"op":"delete","id":"Probe"}])).unwrap();
+    assert!(!names(&unused, "parts").iter().any(|id| id.ends_with("/C")));
+}
+
 fn ops(batch: Value) -> Vec<Operation> {
     serde_json::from_value(batch).unwrap()
 }
@@ -215,7 +317,7 @@ fn imported_pfc_and_cllc_run_like_the_flat_system() {
     }
     nets.retain(|_, pins| !pins.is_empty());
     let flat = document(&json!({
-        "version":17, "parts":parts, "nets":nets, "layout":{}, "simulation":system["simulation"]
+        "version":18, "parts":parts, "nets":nets, "layout":{}, "simulation":system["simulation"]
     }));
     assert_same_run(&document(&system), &flat);
 }
@@ -243,7 +345,7 @@ fn saving_and_reopening_keeps_the_bytes() {
 /// Definition `Amp` joins its two `sig` labels inside each block only.
 fn labelled() -> Value {
     json!({
-        "version": 17,
+        "version": 18,
         "subcircuits": {"Amp": {
             "variables": {"k": 1},
             "parts": {
@@ -455,7 +557,7 @@ fn ports_are_the_block_terminals() {
 #[test]
 fn pass_through_reports_the_open_block_input() {
     let mut source = json!({
-        "version":17,
+        "version":18,
         "subcircuits":{"Pass":{
             "parts":{
                 "in":{"type":"inputPort","parameters":{"side":"left"}},

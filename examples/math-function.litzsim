@@ -1,5 +1,5 @@
 {
-  "version": 17,
+  "version": 18,
   "simulation": {"timeStep_s": 0.00001, "stopTime_s": 0.024},
   "parts": {
     "BIAS": {"type": "constant", "parameters": {"value": 0}},

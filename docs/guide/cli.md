@@ -13,6 +13,7 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
 - `parts voltageProbe`의 `recordingCases`에서 연결별 기록을 확인합니다. 전기 넷의 채널은 `<ID>_V`(V)입니다. 신호 넷의 채널은 `<ID>`이고 단위는 기본 `1`, 직접 구동하는 출력이 `atan2.out` 또는 `sine.theta`이면 `rad`입니다. 실행에서 사용된 이름과 단위는 `run`의 `channels`에서 확인합니다.
 - `parts transferFunction`의 새 소자는 `defaultParameters.expression`으로 시작합니다. `numerator`와 `denominator`의 조회 기본값은 `null`이며 `usedWhen`에 계수 쌍이 수식의 대체 입력임을 표시합니다.
 - `inspect`는 회로 문서, 정규화한 문서의 `revision`, 읽은 파일 바이트의 `diskRevision`, 단자별 네트와 격자 좌표, 계기 기준 방향을 반환합니다. 미접속 단자는 `missingPins`에서 확인할 수 있습니다. 같은 숫자 변수의 표기(`1000`, `1000.0`)는 문서 revision에 같은 값으로 반영됩니다.
+- CLI와 상주 모드의 `inspect`는 이전 버전을 열어 변환했을 때만 `upgradedFromVersion`에 원본 버전 번호를 반환합니다. 조회는 파일을 그대로 두고, 저장하면 현재 규격으로 갱신합니다.
 - `pinNets`는 저장된 네트 ID를, `resolvedPinNets`는 라벨 병합을 적용한 대표 네트 ID를 단자별로 반환합니다. 양쪽 모두 미접속 단자는 `null`입니다. `examples/clllc-current-loop.litzsim`에서 `PWM.gateB`와 `QAh.g`의 저장 ID는 각각 `B`, `B_switch`이고, 두 단자의 대표 ID는 모두 `B`입니다. `transformerConventions`는 이상 변압기 ID별로 `parts idealTransformer`와 같은 권선 규약을 반환합니다. `turnsRatio`가 0.9이면 v₁ = 0.9·v₂이고 점 단자는 `p1`, `p2`입니다.
 - `litzsim inspect examples/clllc-current-loop.litzsim --json --only signalFlow`는 신호 출력 `from`, 그 출력을 받는 입력 배열 `to`, 라벨 병합 후 대표 넷 `net`을 반환합니다. 센서 출력, 스위치 게이트 입력과 신호 넷의 노드 전압계도 추적할 수 있습니다. 받는 입력이 없는 출력은 `to: []`, 미접속 출력의 `net`은 `null`입니다. 구동원이 없는 입력으로 들어오는 연결 항목은 없습니다. 블록의 종류는 `document.parts`에서 확인하고, `litzsim parts TYPE`의 단자와 파라미터 및 [제어 블록 설명](control.md)으로 블록의 동작을 확인합니다.
 - 오류의 `validTerminals`는 대상 소자에서 현재 쓸 수 있는 단자명입니다. 대상 소자를 찾지 못하면 `validPartIds`를, 알 수 없는 종류에는 `validPartTypes`를 반환합니다. 기록 설정이 허용되지 않는 경우 `recordable`과 `alwaysRecorded`를 확인합니다. 전압계의 경우 각각 빈 배열과 `"voltage"`입니다. 노드 전압계는 연결에서 확인한 기록 채널의 이름과 단위를 `alwaysRecordedChannel`에 반환합니다. `measure`에서 채널을 찾지 못하면 `channel`과 `availableChannels`를 반환합니다.
@@ -57,6 +58,23 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
 
 묶음 중심은 선택한 소자 중심 좌표의 최소·최대 사이 중점입니다. 중점이 격자 사이에 있으면 좌표축마다 ID 정렬상 첫 소자 쪽 격자를 사용합니다. 연결은 유지하며, 겹침은 이동과 같이 도면 진단에 표시합니다.
 
+### 소자 비활성과 통과
+
+`apply`의 `setState`에 소자 ID와 상태를 넣습니다. 아래 배치는 PFC–CLLC 시스템 예제의 사본에서 CLLC를 빼고 11 kW 정격 대체 저항을 켭니다. `inspect`로 얻은 현재 revision을 `--expect`에 넣고 배치를 `--ops`로 전달합니다.
+
+```json
+[
+  {"op":"setState","id":"X2","state":"disabled"},
+  {"op":"setState","id":"Rload","state":null}
+]
+```
+
+원본 사본에서 PFC 대신 DC 링크 전원을 쓰려면 `X1`을 비활성으로 바꾸고 `Vlink`의 상태를 `null`로 설정합니다. 원래 조합으로 돌리려면 블록은 `null`, 대체 소자는 `"disabled"`로 설정합니다. 기본 실행은 기동 구간 2 ms를 기록합니다.
+
+LPF를 통과시키려면 해당 전달함수에 `{"op":"setState","id":"TF1","state":"bypassed"}`를 적용합니다. `parts TYPE`의 `bypass`는 `short`(전기 단락), `signalThrough`(입력에서 출력으로 직접 연결), `null`(통과 미지원) 중 하나입니다. 종류별 동작과 채널 보존 규칙은 [소자 상태 규격](file-format.md#소자-상태)을 참고합니다.
+
+`inspect`의 `document.parts`에서 현재 상태를 확인합니다. 상태 필드가 없으면 정상입니다. `inspect --only flat`은 상태를 반영한 실행 회로를 보여 줍니다. `apply --in NAME`이나 상주 모드 `apply`의 `in`으로 공유 정의 안 소자의 상태를 바꿉니다.
+
 ### 서브회로 조회와 편집
 
 [서브회로 파일 규격](file-format.md#서브회로)을 참고합니다. `inspect`의 `subcircuits`는 정의마다 단자(`ports`: 이름, 종류, 변), 변수(원본과 기본값), 그 정의를 쓰는 블록의 경로 ID(`usedBy`), 출처를 반환합니다. `instances`는 블록마다 경로 ID(`X1`, `X1/S1`), 정의 이름, 계산한 변수 값을 반환합니다. 해석기가 실행하는 펼친 회로는 `--only flat`으로만 받으며 `parts`와 `nets`를 담습니다. 회로를 펼칠 수 있으면 `measurements`에 블록 안의 기록 채널도 `X1/L1_A` 같은 이름으로 표시합니다.
@@ -78,7 +96,7 @@ litzsim import system.litzsim --expect REV --name PFC --replace
 
 [회로 파일 규격과 저장 동작](file-format.md#회로-파일)을 참고합니다.
 
-`litzsim serve`는 요청 한 줄마다 JSON 한 줄을 반환합니다. `ping`은 버전을, `new`는 빈 v17 문서와 revision을 반환합니다. 빈 회로를 파일로 만들려면 `{"op":"create","file":"circuit.litzsim"}`을 표준 입력에 한 줄로 보냅니다. 응답의 `revision`으로 편집을 시작합니다. 성공한 `apply`, `undo`, `redo` 응답에는 `document`, `receipt`, 같은 revision의 `layout`이 함께 들어갑니다. 실패 응답의 `error` 객체에는 `code`와 `message`가 들어갑니다. 편집과 파일 요청의 필드는 다음과 같습니다.
+`litzsim serve`는 요청 한 줄마다 JSON 한 줄을 반환합니다. `ping`은 버전을, `new`는 빈 v18 문서와 revision을 반환합니다. 빈 회로를 파일로 만들려면 `{"op":"create","file":"circuit.litzsim"}`을 표준 입력에 한 줄로 보냅니다. 응답의 `revision`으로 편집을 시작합니다. 성공한 `apply`, `undo`, `redo` 응답에는 `document`, `receipt`, 같은 revision의 `layout`이 함께 들어갑니다. 실패 응답의 `error` 객체에는 `code`와 `message`가 들어갑니다. 편집과 파일 요청의 필드는 다음과 같습니다.
 
 상주의 `inspect`, `layout`, `apply`에는 같은 필드 목록을 선택 문자열 `only`로 보낼 수 있습니다. 같은 세 요청에 `in`으로 정의 이름을 보내면 아래 `--in`과 같이 그 정의 안을 조회·편집합니다. 예를 들어 `{"op":"inspect","file":"circuit.litzsim","only":"signalFlow"}`로 신호 흐름을 조회합니다. `expectedDiskRevision`이 맞아 다시 읽을 필요가 없는 경우에는 `{"ok":true,"unchanged":true}`가 돌아옵니다.
 

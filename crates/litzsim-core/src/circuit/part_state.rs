@@ -1,0 +1,126 @@
+use super::{
+    Circuit, Error, PartState, PinKind,
+    part_catalog::{self, Bypass},
+};
+use std::collections::BTreeMap;
+
+fn representative<'a>(merged: &BTreeMap<&'a str, &'a str>, mut net: &'a str) -> &'a str {
+    while let Some(&next) = merged.get(net) {
+        net = next;
+    }
+    net
+}
+
+/// Remove inactive devices from the expanded circuit and join bypassed terminals.
+/// Keep the first drawn net ID in a join, as for labels and subcircuit ports.
+pub(super) fn apply(
+    circuit: &mut Circuit,
+    open_inputs: &mut BTreeMap<String, String>,
+) -> Result<(), Error> {
+    if circuit.parts.values().all(|part| part.state.is_none()) {
+        return Ok(());
+    }
+    let nets = std::mem::take(&mut circuit.nets);
+    let by_pin: BTreeMap<_, _> = nets
+        .iter()
+        .flat_map(|(net, pins)| pins.iter().map(move |pin| (pin.as_str(), net.as_str())))
+        .collect();
+    let mut merged = BTreeMap::new();
+    let mut disabled_outputs = Vec::new();
+    let mut bypassed_outputs = Vec::new();
+    for (id, part) in &circuit.parts {
+        let Some(state) = part.state else {
+            if let Some(timing) = part.sample_timing(id)?
+                && let Some(pwm) = timing.pwm()
+                && circuit
+                    .parts
+                    .get(pwm)
+                    .is_some_and(|part| part.state == Some(PartState::Disabled))
+            {
+                return Err(Error::invalid(
+                    pwm,
+                    format!("Disabled part {pwm} provides the sample clock for {id}"),
+                ));
+            }
+            continue;
+        };
+        let net_of = |pin: &str| by_pin.get(format!("{id}.{pin}").as_str()).copied();
+        if state == PartState::Disabled {
+            for (pin, _, kind) in part.pins() {
+                if kind == PinKind::SignalOutput
+                    && let Some(net) = net_of(&pin)
+                {
+                    disabled_outputs.push((net, id.clone()));
+                }
+            }
+            continue;
+        }
+        let bypass = part_catalog::bypass(&part.kind).expect("validated bypass");
+        let [a, b] = bypass.pins().map(net_of);
+        if bypass == Bypass::SignalThrough
+            && let Some(output) = b
+        {
+            bypassed_outputs.push((output, id.clone()));
+        }
+        if let (Some(a), Some(b)) = (a, b) {
+            let a = representative(&merged, a);
+            let b = representative(&merged, b);
+            if a != b {
+                merged.insert(a.max(b), a.min(b));
+            }
+        }
+    }
+    for (net, pins) in &nets {
+        let id = representative(&merged, net);
+        let pins = pins.iter().filter(|pin| {
+            let (part, _) = pin.split_once('.').expect("validated terminal");
+            circuit.parts[part].state.is_none()
+        });
+        circuit
+            .nets
+            .entry(id.into())
+            .or_default()
+            .extend(pins.cloned());
+    }
+    circuit.nets.retain(|_, pins| !pins.is_empty());
+    for (net, port) in std::mem::take(open_inputs) {
+        open_inputs
+            .entry(representative(&merged, &net).into())
+            .or_insert(port);
+    }
+    circuit.parts.retain(|_, part| part.state.is_none());
+    circuit
+        .math_programs
+        .retain(|id, _| circuit.parts.contains_key(id));
+
+    let connections = circuit.connections();
+    connections.validate(circuit)?;
+    for (state, outputs) in [
+        ("Disabled", disabled_outputs),
+        ("Bypassed", bypassed_outputs),
+    ] {
+        for (net, id) in outputs {
+            let Some(net) = connections.resolved_net(representative(&merged, net)) else {
+                continue;
+            };
+            let mut consumer = None;
+            let mut driver = false;
+            for &terminal in &net.terminals {
+                match circuit.require_pin(terminal)? {
+                    PinKind::SignalInput | PinKind::VoltageProbe => {
+                        consumer.get_or_insert(terminal);
+                    }
+                    PinKind::SignalOutput => driver = true,
+                    _ => {}
+                }
+            }
+            if let Some(consumer) = consumer.filter(|_| !driver) {
+                return Err(Error::invalid(
+                    &id,
+                    format!("{state} part {id} leaves {consumer} without a signal driver"),
+                ));
+            }
+        }
+    }
+    Ok(())
+}

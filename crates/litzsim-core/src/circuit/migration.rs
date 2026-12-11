@@ -1,0 +1,47 @@
+use super::{Error, FILE_VERSION};
+use serde::Deserialize;
+use serde_json::value::RawValue;
+use std::borrow::Cow;
+
+const FIRST_READABLE_VERSION: i32 = 17;
+
+#[derive(Deserialize)]
+struct Header<'a> {
+    #[serde(borrow)]
+    version: &'a RawValue,
+}
+
+fn invalid_json(error: serde_json::Error) -> Error {
+    Error::new("invalidCircuit", error.to_string())
+}
+
+pub(super) fn upgrade(source: &[u8]) -> Result<(Cow<'_, [u8]>, Option<i32>), Error> {
+    let mut bytes = Cow::Borrowed(source);
+    let mut upgraded_from = None;
+    loop {
+        let header: Header<'_> = serde_json::from_slice(&bytes).map_err(invalid_json)?;
+        let version = serde_json::from_str(header.version.get()).map_err(invalid_json)?;
+        match version {
+            FILE_VERSION => return Ok((bytes, upgraded_from)),
+            17 => {
+                upgraded_from.get_or_insert(version);
+                // Keep everything except the top-level version token verbatim,
+                // including duplicate keys for the circuit parser to reject.
+                let token = header.version.get().as_bytes();
+                let start = token.as_ptr() as usize - bytes.as_ptr() as usize;
+                let end = start + token.len();
+                let mut next = bytes.into_owned();
+                next.splice(start..end, *b"18");
+                bytes = Cow::Owned(next);
+            }
+            _ => {
+                return Err(Error::invalid(
+                    "version",
+                    format!(
+                        "unsupported circuit version: {version} (supported: v{FIRST_READABLE_VERSION}–v{FILE_VERSION})"
+                    ),
+                ));
+            }
+        }
+    }
+}

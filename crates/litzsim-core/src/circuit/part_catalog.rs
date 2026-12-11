@@ -2,9 +2,9 @@
 
 use super::variables::COEFFICIENT_KEYS;
 use super::{
-    CLARKE_KINDS, Circuit, Measurement, Part, PinKind, RecordQuantity, SIGNAL_CURRENT_KIND,
-    SIGNAL_VOLTAGE_KIND, TRANSFER_FUNCTION_KIND, TRANSFORMER_KIND, TRANSFORMER_PINS, TURNS_RATIO,
-    math_block, part_definition,
+    CLARKE_KINDS, Circuit, Error, Measurement, NOT_KIND, Part, PartState, PinKind, RecordQuantity,
+    SIGNAL_CURRENT_KIND, SIGNAL_VOLTAGE_KIND, TRANSFER_FUNCTION_KIND, TRANSFORMER_KIND,
+    TRANSFORMER_PINS, TURNS_RATIO, math_block, part_definition, variables::pointer_token,
 };
 use crate::waves::Channel;
 use serde::Serialize;
@@ -38,6 +38,7 @@ pub(super) const TRANSFORMER_CONVENTION: TransformerConvention = TransformerConv
 pub struct PartInfo<'a> {
     #[serde(rename = "type")]
     kind: &'a str,
+    bypass: Option<Bypass>,
     id_prefix: &'static str,
     pins: Vec<PinInfo>,
     default_parameters: BTreeMap<String, Value>,
@@ -58,6 +59,56 @@ pub struct PartInfo<'a> {
     kernel_models: Option<KernelModels>,
     #[serde(skip_serializing_if = "Option::is_none")]
     convention: Option<&'static str>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum Bypass {
+    Short,
+    SignalThrough,
+}
+
+impl Bypass {
+    pub(super) fn pins(self) -> [&'static str; 2] {
+        match self {
+            Self::Short => ["p", "n"],
+            Self::SignalThrough => ["in", "out"],
+        }
+    }
+}
+
+pub(super) fn bypass(kind: &str) -> Option<Bypass> {
+    match kind {
+        "resistor" | "inductor" => Some(Bypass::Short),
+        TRANSFER_FUNCTION_KIND
+        | "gain"
+        | "sampler"
+        | "limiter"
+        | "integrator"
+        | "pi"
+        | NOT_KIND
+        | "sin"
+        | "cos" => Some(Bypass::SignalThrough),
+        _ => None,
+    }
+}
+
+pub(super) fn validate_state(id: &str, kind: &str, state: Option<PartState>) -> Result<(), Error> {
+    if state == Some(PartState::Bypassed) && bypass(kind).is_none() {
+        let advice = match kind {
+            "capacitor" | "dc" | "sine" | SIGNAL_VOLTAGE_KIND | SIGNAL_CURRENT_KIND => {
+                ". Use disabled to exclude it from simulation"
+            }
+            _ => "",
+        };
+        return Err(
+            Error::invalid(id, format!("Cannot bypass {id} ({kind}){advice}")).at(
+                "unsupportedBypass",
+                format!("/parts/{}/state", pointer_token(id)),
+            ),
+        );
+    }
+    Ok(())
 }
 
 #[derive(Debug, Serialize)]
@@ -234,6 +285,7 @@ pub fn part_info(kind: &str) -> Option<PartInfo<'_>> {
         definition: None,
         record: Default::default(),
         show_name: None,
+        state: None,
         block: None,
         parameters: definition.new_parameters(kind, &format!("{}1", definition.id_prefix)),
     };
@@ -376,6 +428,7 @@ pub fn part_info(kind: &str) -> Option<PartInfo<'_>> {
     let is_probe = kind == "voltageProbe";
     Some(PartInfo {
         kind,
+        bypass: bypass(kind),
         id_prefix: definition.id_prefix,
         pins,
         default_parameters: part.parameters,

@@ -183,6 +183,7 @@ impl Document {
                 parameters: BTreeMap::from([("side".into(), side.into())]),
                 record: Default::default(),
                 show_name: None,
+                state: None,
                 block: None,
             };
             inner.layout.insert(
@@ -236,6 +237,7 @@ impl Document {
                 parameters: outer_variables,
                 record: Default::default(),
                 show_name: None,
+                state: None,
                 block: Some(geometry),
             },
         );

@@ -51,6 +51,7 @@ impl<'a> Selection<'a> {
                 "subcircuits",
                 "transferFunctions",
                 "transformerConventions",
+                "upgradedFromVersion",
                 "variables",
             ][..],
             "layout" => &[
@@ -494,6 +495,9 @@ fn inspect_file(
     };
     let mut response = inspect_reply(&opened.document, selection, scope)?;
     response["diskRevision"] = opened.disk_revision.into();
+    if let Some(version) = opened.upgraded_from_version {
+        response["upgradedFromVersion"] = version.into();
+    }
     Ok(response)
 }
 
@@ -663,7 +667,15 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
             (Some(file), None) => {
                 inspect_file(&file, request.expected_disk_revision, &selection, scope)
             }
-            (None, Some(raw)) => inspect_reply(&document(raw)?, &selection, scope),
+            (None, Some(raw)) => {
+                let (document, version) =
+                    Document::from_bytes_with_version(raw.get().as_bytes()).map_err(core_error)?;
+                let mut response = inspect_reply(&document, &selection, scope)?;
+                if let Some(version) = version {
+                    response["upgradedFromVersion"] = version.into();
+                }
+                Ok(response)
+            }
             _ => Err(request_error("inspect requires either file or document")),
         },
         "copy" => {

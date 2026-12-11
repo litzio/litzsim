@@ -546,8 +546,8 @@ impl Document {
 
     /// The circuit the solver runs. Each block is replaced by its definition's
     /// parts with path IDs such as `X1/L1`; inner nets are `X1/net`, and a net
-    /// joined through a port keeps the outer net ID. A circuit without blocks
-    /// is its numeric circuit unchanged.
+    /// joined through a port keeps the outer net ID. Apply part states to
+    /// the expanded graph before handing it to the solver.
     pub fn flatten(&self) -> Result<Cow<'_, Self>, Error> {
         self.flatten_with_open_ports(false)
     }
@@ -563,7 +563,7 @@ impl Document {
             .0
             .parts
             .values()
-            .any(|part| part.kind == SUBCIRCUIT_KIND)
+            .any(|part| part.kind == SUBCIRCUIT_KIND || !allow_open_ports && part.state.is_some())
         {
             return Ok(Cow::Borrowed(self));
         }
@@ -573,7 +573,10 @@ impl Document {
             Some(scope) => scope.definitions.clone(),
             None => Arc::new(std::mem::take(&mut circuit.subcircuits)),
         };
-        let open_inputs = expand(&mut circuit, &definitions, "", allow_open_ports)?;
+        let mut open_inputs = expand(&mut circuit, &definitions, "", allow_open_ports)?;
+        if !allow_open_ports {
+            super::part_state::apply(&mut circuit, &mut open_inputs)?;
+        }
         if !open_inputs.is_empty() {
             check_open_signal_inputs(&circuit, open_inputs)?;
         }
@@ -776,7 +779,9 @@ fn expand(
     let instances: Vec<_> = circuit
         .parts
         .iter()
-        .filter(|(_, part)| part.kind == SUBCIRCUIT_KIND)
+        .filter(|(_, part)| {
+            part.kind == SUBCIRCUIT_KIND && (allow_open_ports || part.state.is_none())
+        })
         .map(|(id, _)| id.clone())
         .collect();
     for id in instances {
@@ -879,14 +884,20 @@ fn inline(
     let ports: BTreeMap<_, _> = body
         .parts
         .iter()
-        .filter(|(_, part)| is_port(&part.kind))
+        .filter(|(_, part)| {
+            is_port(&part.kind)
+                && (allow_open_ports || part.state.is_none() || part.kind != "inputPort")
+        })
         .map(|(id, part)| (id.clone(), part.kind == "inputPort"))
         .collect();
     let unconnected: Vec<_> = body
         .parts
         .iter()
         .filter(|(port, part)| {
-            !allow_open_ports && part.kind == "port" && !outer.contains_key(*port)
+            !allow_open_ports
+                && part.kind == "port"
+                && part.state.is_none()
+                && !outer.contains_key(*port)
         })
         .map(|(port, _)| format!("{path}.{port}"))
         .collect();
@@ -898,7 +909,29 @@ fn inline(
     }
     for (part_id, mut part) in body.parts {
         if is_port(&part.kind) {
-            continue;
+            if allow_open_ports || part.state.is_none() {
+                continue;
+            }
+            match part.kind.as_str() {
+                // Retain a disabled driver on the side it used to drive until
+                // the final graph can identify any remaining consumers.
+                "inputPort" => {}
+                "outputPort" => {
+                    let Some(net) = outer.remove(&part_id) else {
+                        continue;
+                    };
+                    part.kind = "inputPort".into();
+                    circuit
+                        .nets
+                        .get_mut(&net)
+                        .expect("port net")
+                        .push(format!("{prefix}{part_id}.p"));
+                }
+                _ => {
+                    outer.remove(&part_id);
+                    continue;
+                }
+            }
         }
         for key in ["soc", "sampleClock"] {
             if let Some(pwm) = part
