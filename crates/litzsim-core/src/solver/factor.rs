@@ -275,9 +275,9 @@ impl Factors {
             has_negative_zero |= value.to_bits() == (-0.0f64).to_bits();
         }
         if self.skip_zeros && has_negative_zero {
-            self.solve::<true>(rhs);
+            self.solve::<true, false>(rhs);
         } else {
-            self.solve::<false>(rhs);
+            self.solve::<false, false>(rhs);
             // A non-finite intermediate survives to the result. Repeat with
             // the omitted terms so 0 * Inf and 0 * NaN still propagate.
             if rhs.iter().all(|value| value.is_finite()) {
@@ -287,14 +287,37 @@ impl Factors {
                 for ((value, &input), scale) in rhs.iter_mut().zip(input).zip(&self.row_scales) {
                     *value = input / scale;
                 }
-                self.solve::<true>(rhs);
+                self.solve::<true, false>(rhs);
             }
             return false;
         }
         rhs.iter().all(|value| value.is_finite())
     }
 
-    fn solve<const RESTORE_ZEROS: bool>(&self, rhs: &mut [f64]) {
+    /// Only the listed rows can contain values other than positive zero.
+    /// Row scales are positive, so scaling the other rows leaves +0 unchanged.
+    pub(super) fn apply_sparse(&self, input: &[f64], rows: &[usize], rhs: &mut [f64]) -> bool {
+        rhs.fill(0.);
+        let mut has_negative_zero = false;
+        for &i in rows {
+            let input = input[i];
+            let scale = self.row_scales[i];
+            let value = if scale == 1. { input } else { input / scale };
+            rhs[i] = value;
+            has_negative_zero |= value.to_bits() == (-0.0f64).to_bits();
+        }
+        if self.skip_zeros && has_negative_zero {
+            return self.apply(input, rhs);
+        }
+        self.solve::<false, true>(rhs);
+        if rhs.iter().all(|value| value.is_finite()) {
+            return true;
+        }
+        // Use the normal fallback to restore the omitted zero terms.
+        self.apply(input, rhs)
+    }
+
+    fn solve<const RESTORE_ZEROS: bool, const UNIT_DIAGONAL: bool>(&self, rhs: &mut [f64]) {
         for (k, &pivot) in self.pivots.iter().enumerate() {
             rhs.swap(k, pivot);
             let value = rhs[k];
@@ -324,7 +347,15 @@ impl Factors {
                     value -= coefficient * rhs[j];
                 }
             }
-            rhs[i] = value / self.diagonal[i];
+            let diagonal = self.diagonal[i];
+            // Division by either unit preserves the magnitude, even for zero.
+            rhs[i] = if UNIT_DIAGONAL && diagonal == 1. {
+                value
+            } else if UNIT_DIAGONAL && diagonal == -1. {
+                -value
+            } else {
+                value / diagonal
+            };
         }
     }
 }
@@ -374,12 +405,27 @@ mod tests {
             assert_eq!(rhs.map(f64::to_bits), expected.map(f64::to_bits));
         }
 
+        let factors = factor_rows(&[vec![1., 0., 0.], vec![0., 1., 0.], vec![0., 0., 1.]]);
+        let mut sparse_rhs = [f64::NAN; 3];
+        assert!(factors.apply_sparse(&[0., -1., -0.], &[1, 2], &mut sparse_rhs));
+        assert_eq!(
+            sparse_rhs.map(f64::to_bits),
+            [0., -1., 0.].map(f64::to_bits)
+        );
+
+        let factors = factor_rows(&[vec![-1., 0.], vec![0., 2.]]);
+        assert!(factors.apply_sparse(&[0., 1.], &[1], &mut rhs));
+        assert_eq!(rhs.map(f64::to_bits), [-0., 0.5].map(f64::to_bits));
+
         let factors = factor_rows(&[vec![1., -0.], vec![0., 1.]]);
         assert!(factors.apply(&[-0., 1.], &mut rhs));
         assert_eq!(rhs.map(f64::to_bits), [0., 1.].map(f64::to_bits));
 
         let factors = factor_rows(&[vec![1., 0.], vec![0., 0.5]]);
         assert!(!factors.apply(&[1., f64::MAX], &mut rhs));
+        assert!(rhs[0].is_nan());
+        assert_eq!(rhs[1], f64::INFINITY);
+        assert!(!factors.apply_sparse(&[0., f64::MAX], &[1], &mut rhs));
         assert!(rhs[0].is_nan());
         assert_eq!(rhs[1], f64::INFINITY);
     }

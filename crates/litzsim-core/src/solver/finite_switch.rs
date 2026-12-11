@@ -60,6 +60,33 @@ fn storage_slope(d: &Device, storage: Storage, x: &[f64]) -> f64 {
     conjugate / storage.scale
 }
 
+fn bdf2_history(d: &Device, storage: Storage, half: f64, x: &[f64]) -> f64 {
+    let reached = match storage.variable {
+        Variable::Current => x[d.branch()],
+        Variable::Voltage => {
+            storage.state + half * (storage.slope.unwrap() + storage_slope(d, storage, x))
+        }
+    };
+    BDF2_STAGE * reached - BDF2_START * storage.state
+}
+
+fn source_command(d: &Device, time: f64, command: f64) -> Result<f64, Error> {
+    if !command.is_finite() {
+        return Err(Error::invalid(
+            d.id,
+            format!("{}: non-finite source command at {} s", d.id, time),
+        ));
+    }
+    Ok(command)
+}
+
+fn non_finite_solve(time: f64) -> Error {
+    Error::new(
+        "simulationFailed",
+        format!("Non-finite solve at {} s", time),
+    )
+}
+
 /// Electrical blocks that integrate independently. Ground and nodes held by
 /// ideal voltage sources from ground do not join blocks: a block behind such
 /// a node sees a fixed voltage whatever another block does.
@@ -223,6 +250,11 @@ struct Rows {
     stamp_matrix: bool,
     source_values: Vec<f64>,
     sources: Vec<usize>,
+    storage_devices: Vec<usize>,
+    time_sources: Vec<usize>,
+    key_devices: Vec<usize>,
+    rhs_devices: Vec<usize>,
+    rhs_rows: Vec<usize>,
     /// Each storage device's companion in the current solve.
     companions: Vec<Option<Companion>>,
     /// The last stage's backward Euler history, from which an accepted
@@ -253,12 +285,53 @@ impl constitutive::Matrix for Rows {
     }
 }
 
+struct RhsOnly<'a>(&'a mut [f64]);
+
+impl constitutive::Matrix for RhsOnly<'_> {
+    type Value = f64;
+
+    fn add(&mut self, _: Node, _: Node, _: f64) {}
+
+    fn rhs(&mut self, row: usize, value: f64) {
+        self.0[row] = value;
+    }
+}
+
+impl RhsOnly<'_> {
+    fn stamp(&mut self, d: &Device, sample: Sample, source_values: &[f64]) -> Result<(), Error> {
+        if let Kind::SignalSource {
+            input, gain, ramp, ..
+        } = d.kind
+        {
+            self.0[d.branch()] = source_command(
+                d,
+                sample.time,
+                gain * source_values[input] - ramp.at(sample.time),
+            )?;
+        } else {
+            constitutive::assemble(self, d, sample);
+        }
+        Ok(())
+    }
+}
+
 impl Rows {
     fn new(size: usize, step: f64, devices: &[Device]) -> Self {
         let sources = devices
             .iter()
             .enumerate()
             .filter_map(|(i, d)| matches!(d.kind, Kind::SignalSource { .. }).then_some(i))
+            .collect();
+        let rhs_devices: Vec<_> = devices
+            .iter()
+            .enumerate()
+            .filter_map(|(i, d)| {
+                matches!(
+                    d.kind,
+                    Kind::Dc(_) | Kind::Sine(..) | Kind::SignalSource { .. } | Kind::Storage(_)
+                )
+                .then_some(i)
+            })
             .collect();
         Self {
             a: factor::MatrixBuffer::new(size),
@@ -274,6 +347,27 @@ impl Rows {
             stamp_matrix: true,
             source_values: Vec::new(),
             sources,
+            storage_devices: devices
+                .iter()
+                .enumerate()
+                .filter_map(|(i, d)| d.storage().is_some().then_some(i))
+                .collect(),
+            time_sources: devices
+                .iter()
+                .enumerate()
+                .filter_map(|(i, d)| {
+                    matches!(d.kind, Kind::Sine(..) | Kind::SignalSource { .. }).then_some(i)
+                })
+                .collect(),
+            key_devices: devices
+                .iter()
+                .enumerate()
+                .filter_map(|(i, d)| {
+                    (d.storage().is_some() || d.mode_coefficient().is_some()).then_some(i)
+                })
+                .collect(),
+            rhs_rows: rhs_devices.iter().map(|&i| devices[i].branch()).collect(),
+            rhs_devices,
             companions: vec![None; devices.len()],
             history: vec![(0., 0.); devices.len()],
             stage_x: vec![0.; size],
@@ -325,54 +419,112 @@ impl Rows {
             for (companion, d) in self.companions.iter_mut().zip(devices) {
                 *companion = d.storage().map(|s| Companion::euler(s.state, h));
             }
-            return self.stage(devices, sample, true, cacheable, false, control);
+            return self.final_stage(devices, sample, cacheable, control);
         }
-        let fraction = if devices
+        let fraction = if self
+            .storage_devices
             .iter()
-            .filter_map(Device::storage)
-            .all(|s| restarting(&s))
+            .all(|&i| restarting(&devices[i].storage().unwrap()))
         {
             0.5
         } else {
             GAMMA
         };
         let first = fraction * h;
-        for (companion, d) in self.companions.iter_mut().zip(devices) {
-            *companion = d.storage().map(|s| Companion {
+        let mut uniform = fraction == GAMMA;
+        for &i in &self.storage_devices {
+            let s = devices[i].storage().unwrap();
+            let trapezoidal = !restarting(&s);
+            uniform &= trapezoidal;
+            self.companions[i] = Some(Companion {
                 state: s.state,
                 h: first,
-                trapezoidal: !restarting(&s),
+                trapezoidal,
             });
         }
         let stage = Sample {
             h: first,
             ..Sample::step(sample.interval_start + first, sample.interval_start)
         };
-        self.stage(devices, stage, true, cacheable, false, control)?;
+        if uniform {
+            self.stage::<true>(devices, stage, true, cacheable, false, control)?;
+        } else {
+            self.stage::<false>(devices, stage, true, cacheable, false, control)?;
+        }
         self.stage_x.copy_from_slice(&self.x);
         self.stage_end = Some(stage.time);
-        for (companion, d) in self.companions.iter_mut().zip(devices) {
-            let (Some(c), Some(storage)) = (companion.as_mut(), d.storage()) else {
-                continue;
-            };
-            let slope = storage_slope(d, storage, &self.x);
-            let reached = match storage.variable {
-                Variable::Current => self.x[d.branch()],
-                Variable::Voltage if c.trapezoidal => {
-                    storage.state + (first * 0.5) * (storage.slope.unwrap() + slope)
-                }
-                Variable::Voltage => storage.state + first * slope,
-            };
-            *c = if c.trapezoidal {
-                Companion::euler(
-                    BDF2_STAGE * reached - BDF2_START * storage.state,
-                    first * 0.5,
-                )
-            } else {
-                Companion::euler(reached, h - first)
-            };
+        if uniform {
+            return self.bdf2_stage(devices, sample, first, cacheable, control);
         }
-        self.stage(devices, sample, true, cacheable, false, control)
+        for &i in &self.storage_devices {
+            let d = &devices[i];
+            let storage = d.storage().unwrap();
+            self.companions[i] = Some(if self.companions[i].unwrap().trapezoidal {
+                Companion::euler(bdf2_history(d, storage, first * 0.5, &self.x), first * 0.5)
+            } else {
+                let reached = match storage.variable {
+                    Variable::Current => self.x[d.branch()],
+                    Variable::Voltage => storage.state + first * storage_slope(d, storage, &self.x),
+                };
+                Companion::euler(reached, h - first)
+            });
+        }
+        self.final_stage(devices, sample, cacheable, control)
+    }
+
+    fn final_stage(
+        &mut self,
+        devices: &[Device],
+        sample: Sample,
+        cacheable: bool,
+        control: Option<&Control>,
+    ) -> Result<(), Error> {
+        self.stage::<false>(devices, sample, true, cacheable, false, control)?;
+        for &i in &self.storage_devices {
+            let companion = self.companions[i].unwrap();
+            self.history[i] = (companion.state, companion.h);
+        }
+        Ok(())
+    }
+
+    /// The TR stage left the DC inputs and the factorization for this width
+    /// in place. Overwrite only the time-dependent inputs and storage history.
+    fn bdf2_stage(
+        &mut self,
+        devices: &[Device],
+        sample: Sample,
+        first: f64,
+        cacheable: bool,
+        control: Option<&Control>,
+    ) -> Result<(), Error> {
+        if !self.sources.is_empty() {
+            control
+                .expect("compiled source inputs")
+                .source_endpoint(sample.time, &mut self.source_values)?;
+        }
+        let mut rhs = RhsOnly(&mut self.b);
+        for &i in &self.time_sources {
+            rhs.stamp(&devices[i], sample, &self.source_values)?;
+        }
+        let width = first * 0.5;
+        let stage = Sample { h: width, ..sample };
+        for &i in &self.storage_devices {
+            let d = &devices[i];
+            let mut storage = d.storage().unwrap();
+            storage.state = bdf2_history(d, storage, width, &self.x);
+            storage.slope = None;
+            constitutive::assemble_storage(&mut rhs, d, storage, stage);
+            self.history[i] = (storage.state, width);
+        }
+        let factors = if cacheable {
+            &self.factors[self.recent_factor].1
+        } else {
+            &self.trial_factor
+        };
+        if !factors.apply_sparse(&self.b, &self.rhs_rows, &mut self.x) {
+            return Err(non_finite_solve(sample.time));
+        }
+        Ok(())
     }
 
     /// Solve at `sample.time` with the storage held (`width` zero) or with a
@@ -389,7 +541,7 @@ impl Rows {
         }
         // The companion width is independent of the source side. Preserve
         // the advancing endpoint inputs when testing a trial in an interval.
-        self.stage(
+        self.stage::<false>(
             devices,
             Sample {
                 h: width,
@@ -403,9 +555,8 @@ impl Rows {
     }
 
     /// One linear solve with the storage companions in `self.companions`.
-    /// An instantaneous solve keeps the pinned variables and leaves the
-    /// history of the last advancing solve.
-    fn stage(
+    /// An instantaneous solve keeps the pinned variables.
+    fn stage<const UNIFORM_TR: bool>(
         &mut self,
         devices: &[Device],
         sample: Sample,
@@ -417,11 +568,19 @@ impl Rows {
         use constitutive::Matrix;
         let pinned = instant && !self.pinned.is_empty();
         self.key.clear();
-        for (d, companion) in devices.iter().zip(&self.companions) {
-            if let Some(companion) = companion {
-                self.key.push(companion.width().to_bits());
-            } else if let Some(bits) = d.mode_coefficient() {
-                self.key.push(bits);
+        if UNIFORM_TR {
+            let width = (sample.h * 0.5).to_bits();
+            for &i in &self.key_devices {
+                self.key
+                    .push(devices[i].mode_coefficient().unwrap_or(width));
+            }
+        } else {
+            for (d, companion) in devices.iter().zip(&self.companions) {
+                if let Some(companion) = companion {
+                    self.key.push(companion.width().to_bits());
+                } else if let Some(bits) = d.mode_coefficient() {
+                    self.key.push(bits);
+                }
             }
         }
         if pinned {
@@ -449,7 +608,23 @@ impl Rows {
                 .expect("compiled source inputs")
                 .source_endpoint(sample.time, &mut self.source_values)?;
         }
-        for (i, d) in devices.iter().enumerate() {
+        let rhs_only = UNIFORM_TR && !self.stamp_matrix;
+        let count = if rhs_only {
+            self.rhs_devices.len()
+        } else {
+            devices.len()
+        };
+        for index in 0..count {
+            if rhs_only {
+                RhsOnly(&mut self.b).stamp(
+                    &devices[self.rhs_devices[index]],
+                    sample,
+                    &self.source_values,
+                )?;
+                continue;
+            }
+            let i = index;
+            let d = &devices[i];
             let companion = self.companions[i];
             if let Kind::SignalSource {
                 input,
@@ -463,13 +638,7 @@ impl Rows {
                 } else {
                     control.expect("compiled source inputs").signal_value(input)
                 };
-                let command = gain * signal - ramp.at(sample.time);
-                if !command.is_finite() {
-                    return Err(Error::invalid(
-                        d.id,
-                        format!("{}: non-finite source command at {} s", d.id, sample.time),
-                    ));
-                }
+                let command = source_command(d, sample.time, gain * signal - ramp.at(sample.time))?;
                 let branch = d.branch();
                 let k = Some(branch);
                 self.add(d.p, k, 1.);
@@ -546,18 +715,13 @@ impl Rows {
                 &self.trial_factor
             }
         };
-        if !factors.apply(&self.b, &mut self.x) {
-            return Err(Error::new(
-                "simulationFailed",
-                format!("Non-finite solve at {} s", sample.time),
-            ));
-        }
-        if !instant {
-            for (history, companion) in self.history.iter_mut().zip(&self.companions) {
-                if let Some(companion) = companion {
-                    *history = (companion.state, companion.h);
-                }
-            }
+        let ok = if UNIFORM_TR {
+            factors.apply_sparse(&self.b, &self.rhs_rows, &mut self.x)
+        } else {
+            factors.apply(&self.b, &mut self.x)
+        };
+        if !ok {
+            return Err(non_finite_solve(sample.time));
         }
         Ok(())
     }
