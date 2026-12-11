@@ -9,17 +9,202 @@ const ROOT_STEP_FRACTION: f64 = 1e-3;
 const FACTOR_CACHE_SIZE: usize = 32;
 const INSTANT_PROBE_FRACTION: f64 = 1e-4;
 const STORAGE_PROBE_RATIO: f64 = 1. / 16.;
+/// TR-BDF2 splits a step at `GAMMA`. Its BDF2 stage then has the same
+/// effective width as the trapezoidal half step, so both share one matrix.
+const GAMMA: f64 = 2. - std::f64::consts::SQRT_2;
+/// BDF2 stage history: `BDF2_STAGE` times the stage state less
+/// `BDF2_START` times the step's starting state.
+const BDF2_STAGE: f64 = 1. / (GAMMA * (2. - GAMMA));
+const BDF2_START: f64 = (1. - GAMMA) * (1. - GAMMA) / (GAMMA * (2. - GAMMA));
 
 fn normalized_sample(mut sample: Sample, step: f64) -> Sample {
-    let width = if sample.h <= step * 0.75 {
-        step * 0.5
-    } else {
-        step
-    };
-    if sample.is_fixed_h(width) {
-        sample.h = width;
+    if sample.is_fixed_h(step) {
+        sample.h = step;
     }
     sample
+}
+
+/// One storage companion in one solve: trapezoidal from `state` with the
+/// stored slope, or backward Euler from `state`, over width `h`.
+#[derive(Clone, Copy)]
+struct Companion {
+    state: f64,
+    h: f64,
+    trapezoidal: bool,
+}
+
+impl Companion {
+    fn euler(state: f64, h: f64) -> Self {
+        Self {
+            state,
+            h,
+            trapezoidal: false,
+        }
+    }
+
+    // TR at h and BE at h/2 stamp the same matrix.
+    fn width(self) -> f64 {
+        if self.trapezoidal {
+            self.h * 0.5
+        } else {
+            self.h
+        }
+    }
+}
+
+fn storage_slope(d: &Device, storage: Storage, x: &[f64]) -> f64 {
+    let conjugate = match storage.variable {
+        Variable::Current => d.voltage(x),
+        Variable::Voltage => x[d.branch()],
+    };
+    conjugate / storage.scale
+}
+
+/// Electrical blocks that integrate independently. Ground and nodes held by
+/// ideal voltage sources from ground do not join blocks: a block behind such
+/// a node sees a fixed voltage whatever another block does.
+struct Blocks {
+    /// Block of each MNA variable; none for a held node or its source current.
+    of_variable: Vec<Option<usize>>,
+    of_device: Vec<usize>,
+    /// Blocks whose input changes with each signal source's command.
+    of_command: Vec<Vec<usize>>,
+    count: usize,
+}
+
+impl Blocks {
+    fn new(devices: &[Device], size: usize) -> Self {
+        let ideal = |d: &Device| {
+            d.series_resistance == 0.
+                && matches!(
+                    d.kind,
+                    Kind::Dc(_) | Kind::Sine(..) | Kind::SignalSource { voltage: true, .. }
+                )
+        };
+        let mut held = vec![false; size];
+        let is_held = |held: &[bool], node: Node| node.is_none_or(|i| held[i]);
+        let mut grown = true;
+        while grown {
+            grown = false;
+            for d in devices.iter().filter(|d| ideal(d)) {
+                for (from, to) in [(d.p, d.n), (d.n, d.p)] {
+                    if let Some(to) = to
+                        && !held[to]
+                        && is_held(&held, from)
+                    {
+                        held[to] = true;
+                        grown = true;
+                    }
+                }
+            }
+        }
+        let clamps = |d: &Device| ideal(d) && is_held(&held, d.p) && is_held(&held, d.n);
+        // Every node terminal, with the second winding of a transformer.
+        let nodes = |d: &Device| {
+            let (p2, n2) = d.transformer().map_or((None, None), |(p2, n2, _)| (p2, n2));
+            [d.p, d.n, p2, n2]
+        };
+        let terminals = |d: &Device| {
+            let second = d.transformer().map(|_| d.branch() + 1);
+            nodes(d)
+                .map(|node| node.filter(|&i| !held[i]))
+                .into_iter()
+                .chain([d.branch, second])
+                .flatten()
+        };
+        let mut parent: Vec<_> = (0..size).collect();
+        let mut clamp_parent: Vec<_> = (0..size).collect();
+        for d in devices
+            .iter()
+            .filter(|d| !matches!(d.kind, Kind::Voltmeter))
+        {
+            if clamps(d) {
+                if let (Some(p), Some(n)) = (d.p, d.n) {
+                    let (i, j) = (
+                        component_root(&mut clamp_parent, p),
+                        component_root(&mut clamp_parent, n),
+                    );
+                    clamp_parent[i.max(j)] = i.min(j);
+                }
+                continue;
+            }
+            let mut vars = terminals(d);
+            if let Some(first) = vars.next() {
+                for other in vars {
+                    let (i, j) = (
+                        component_root(&mut parent, first),
+                        component_root(&mut parent, other),
+                    );
+                    parent[i.max(j)] = i.min(j);
+                }
+            }
+        }
+        let mut ids = BTreeMap::new();
+        let mut of_variable = vec![None; size];
+        for (i, block) in of_variable.iter_mut().enumerate() {
+            if !held[i] {
+                let root = component_root(&mut parent, i);
+                let next = ids.len();
+                *block = Some(*ids.entry(root).or_insert(next));
+            }
+        }
+        let mut count = ids.len();
+        for d in devices.iter().filter(|d| clamps(d)) {
+            if let Some(branch) = d.branch {
+                of_variable[branch] = None;
+            }
+        }
+        let of_device: Vec<_> = devices
+            .iter()
+            .map(|d| {
+                terminals(d)
+                    .find_map(|i| of_variable[i])
+                    .unwrap_or_else(|| {
+                        count += 1;
+                        count - 1
+                    })
+            })
+            .collect();
+        let mut attached = BTreeMap::<usize, BTreeSet<usize>>::new();
+        for (d, &block) in devices.iter().zip(&of_device) {
+            if matches!(d.kind, Kind::Voltmeter) || clamps(d) {
+                continue;
+            }
+            for node in nodes(d).into_iter().flatten().filter(|&i| held[i]) {
+                attached
+                    .entry(component_root(&mut clamp_parent, node))
+                    .or_default()
+                    .insert(block);
+            }
+        }
+        let of_command = devices
+            .iter()
+            .zip(&of_device)
+            .map(|(d, &block)| match d.kind {
+                Kind::SignalSource { .. } if clamps(d) => [d.p, d.n]
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|node| {
+                        attached
+                            .get(&component_root(&mut clamp_parent, node))
+                            .into_iter()
+                            .flatten()
+                            .copied()
+                    })
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect(),
+                Kind::SignalSource { .. } => vec![block],
+                _ => Vec::new(),
+            })
+            .collect();
+        Self {
+            of_variable,
+            of_device,
+            of_command,
+            count,
+        }
+    }
 }
 
 struct Rows {
@@ -32,9 +217,24 @@ struct Rows {
     factors: Vec<(Vec<u64>, factor::Factors)>,
     recent_factor: usize,
     trial_factor: factor::Factors,
+    /// The key of `trial_factor`, kept for the second stage of a step cut
+    /// short by an event, which shares the uncached width.
+    trial_key: Option<Vec<u64>>,
     stamp_matrix: bool,
     source_values: Vec<f64>,
     sources: Vec<usize>,
+    /// Each storage device's companion in the current solve.
+    companions: Vec<Option<Companion>>,
+    /// The last stage's backward Euler history, from which an accepted
+    /// solve commits each stored state.
+    history: Vec<(f64, f64)>,
+    /// The first stage of the last two-stage solve and its time, so a
+    /// junction that conducts only inside the step is still found.
+    stage_x: Vec<f64>,
+    stage_end: Option<f64>,
+    /// Variables an instantaneous solve keeps at their left limits.
+    pinned: Vec<bool>,
+    pin_values: Vec<f64>,
 }
 
 impl constitutive::Matrix for Rows {
@@ -70,22 +270,45 @@ impl Rows {
             factors: Vec::new(),
             recent_factor: 0,
             trial_factor: factor::Factors::default(),
+            trial_key: None,
             stamp_matrix: true,
             source_values: Vec::new(),
             sources,
+            companions: vec![None; devices.len()],
+            history: vec![(0., 0.); devices.len()],
+            stage_x: vec![0.; size],
+            stage_end: None,
+            pinned: Vec::new(),
+            pin_values: Vec::new(),
         }
     }
 
-    fn source_changed(&self, devices: &[Device], control: &Control) -> bool {
-        self.sources.iter().any(|&i| {
-            let d = &devices[i];
-            let Kind::SignalSource { input, gain, .. } = d.kind else {
-                unreachable!()
-            };
-            self.b[d.branch()] != gain * control.signal_value(input)
-        })
+    /// Keep the variables of blocks without a discontinuity at their left
+    /// limits `x` in the following instantaneous solves.
+    fn pin(&mut self, blocks: &Blocks, dirty: &[bool], x: &[f64]) {
+        self.pinned.clear();
+        self.pinned.extend(
+            blocks
+                .of_variable
+                .iter()
+                .map(|block| block.is_some_and(|b| !dirty[b])),
+        );
+        if self.pinned.contains(&true) {
+            self.pin_values.clear();
+            self.pin_values.extend_from_slice(x);
+        } else {
+            self.pinned.clear();
+        }
     }
 
+    fn unpin(&mut self) {
+        self.pinned.clear();
+    }
+
+    /// Advance the stored state from `sample.interval_start` to `sample.time`.
+    /// The default method is TR-BDF2. A restarting element takes two backward
+    /// Euler stages instead: half steps if every element restarts, otherwise
+    /// at the TR-BDF2 stage time so the other blocks keep their steps.
     fn solve(
         &mut self,
         devices: &[Device],
@@ -93,15 +316,67 @@ impl Rows {
         method: IntegrationMethod,
         control: Option<&Control>,
     ) -> Result<(), Error> {
-        self.solve_with_source_side(
-            devices,
-            sample,
-            method,
-            control,
-            sample.time > sample.interval_start,
-        )
+        let sample = normalized_sample(sample, self.step);
+        let cacheable = sample.h == self.step;
+        let h = sample.h;
+        let restarting = |s: &Storage| s.restart || s.slope.is_none();
+        self.stage_end = None;
+        if method == IntegrationMethod::BackwardEuler {
+            for (companion, d) in self.companions.iter_mut().zip(devices) {
+                *companion = d.storage().map(|s| Companion::euler(s.state, h));
+            }
+            return self.stage(devices, sample, true, cacheable, false, control);
+        }
+        let fraction = if devices
+            .iter()
+            .filter_map(Device::storage)
+            .all(|s| restarting(&s))
+        {
+            0.5
+        } else {
+            GAMMA
+        };
+        let first = fraction * h;
+        for (companion, d) in self.companions.iter_mut().zip(devices) {
+            *companion = d.storage().map(|s| Companion {
+                state: s.state,
+                h: first,
+                trapezoidal: !restarting(&s),
+            });
+        }
+        let stage = Sample {
+            h: first,
+            ..Sample::step(sample.interval_start + first, sample.interval_start)
+        };
+        self.stage(devices, stage, true, cacheable, false, control)?;
+        self.stage_x.copy_from_slice(&self.x);
+        self.stage_end = Some(stage.time);
+        for (companion, d) in self.companions.iter_mut().zip(devices) {
+            let (Some(c), Some(storage)) = (companion.as_mut(), d.storage()) else {
+                continue;
+            };
+            let slope = storage_slope(d, storage, &self.x);
+            let reached = match storage.variable {
+                Variable::Current => self.x[d.branch()],
+                Variable::Voltage if c.trapezoidal => {
+                    storage.state + (first * 0.5) * (storage.slope.unwrap() + slope)
+                }
+                Variable::Voltage => storage.state + first * slope,
+            };
+            *c = if c.trapezoidal {
+                Companion::euler(
+                    BDF2_STAGE * reached - BDF2_START * storage.state,
+                    first * 0.5,
+                )
+            } else {
+                Companion::euler(reached, h - first)
+            };
+        }
+        self.stage(devices, sample, true, cacheable, false, control)
     }
 
+    /// Solve at `sample.time` with the storage held (`width` zero) or with a
+    /// short backward Euler probe from the stored state.
     fn solve_instant(
         &mut self,
         devices: &[Device],
@@ -109,61 +384,62 @@ impl Rows {
         width: f64,
         control: Option<&Control>,
     ) -> Result<(), Error> {
+        for (companion, d) in self.companions.iter_mut().zip(devices) {
+            *companion = d.storage().map(|s| Companion::euler(s.state, width));
+        }
         // The companion width is independent of the source side. Preserve
         // the advancing endpoint inputs when testing a trial in an interval.
-        self.solve_with_source_side(
+        self.stage(
             devices,
             Sample {
                 h: width,
                 ..Sample::step(source_sample.time, source_sample.time)
             },
-            IntegrationMethod::BackwardEuler,
-            control,
             source_sample.time > source_sample.interval_start,
+            width == 0.,
+            true,
+            control,
         )
     }
 
-    fn solve_with_source_side(
+    /// One linear solve with the storage companions in `self.companions`.
+    /// An instantaneous solve keeps the pinned variables and leaves the
+    /// history of the last advancing solve.
+    fn stage(
         &mut self,
         devices: &[Device],
         sample: Sample,
-        method: IntegrationMethod,
-        control: Option<&Control>,
         left_endpoint: bool,
+        cacheable: bool,
+        instant: bool,
+        control: Option<&Control>,
     ) -> Result<(), Error> {
         use constitutive::Matrix;
-        let sample = normalized_sample(sample, self.step);
-        let cacheable = sample.h == 0. || sample.h == self.step || sample.h == self.step * 0.5;
-        let cached = if cacheable {
-            self.key.clear();
-            let trap = method == IntegrationMethod::Trapezoidal;
-            // The key tracks each storage row's effective width. TR at h
-            // and BE at h/2 share A, but still stamp their own history RHS.
-            for d in devices {
-                if let Some(storage) = d.storage() {
-                    let width = if trap && storage.slope.is_some() {
-                        sample.h * 0.5
-                    } else {
-                        sample.h
-                    };
-                    self.key.push(width.to_bits());
-                } else if let Some(bits) = d.mode_coefficient() {
-                    self.key.push(bits);
-                }
+        let pinned = instant && !self.pinned.is_empty();
+        self.key.clear();
+        for (d, companion) in devices.iter().zip(&self.companions) {
+            if let Some(companion) = companion {
+                self.key.push(companion.width().to_bits());
+            } else if let Some(bits) = d.mode_coefficient() {
+                self.key.push(bits);
             }
-            if self
-                .factors
-                .get(self.recent_factor)
-                .is_some_and(|(key, _)| *key == self.key)
-            {
-                Some(self.recent_factor)
-            } else {
-                self.factors.iter().position(|(key, _)| *key == self.key)
-            }
-        } else {
+        }
+        if pinned {
+            self.key.extend(self.pinned.iter().map(|&p| u64::from(p)));
+        }
+        let cached = if !cacheable {
             None
+        } else if self
+            .factors
+            .get(self.recent_factor)
+            .is_some_and(|(key, _)| *key == self.key)
+        {
+            Some(self.recent_factor)
+        } else {
+            self.factors.iter().position(|(key, _)| *key == self.key)
         };
-        self.stamp_matrix = cached.is_none();
+        let reuse_trial = !cacheable && self.trial_key.as_ref() == Some(&self.key);
+        self.stamp_matrix = cached.is_none() && !reuse_trial;
         self.b.fill(0.);
         if self.stamp_matrix {
             self.a.clear();
@@ -173,11 +449,13 @@ impl Rows {
                 .expect("compiled source inputs")
                 .source_endpoint(sample.time, &mut self.source_values)?;
         }
-        for d in devices {
+        for (i, d) in devices.iter().enumerate() {
+            let companion = self.companions[i];
             if let Kind::SignalSource {
                 input,
                 gain,
                 voltage,
+                ramp,
             } = d.kind
             {
                 let signal = if left_endpoint {
@@ -185,7 +463,7 @@ impl Rows {
                 } else {
                     control.expect("compiled source inputs").signal_value(input)
                 };
-                let command = gain * signal;
+                let command = gain * signal - ramp.at(sample.time);
                 if !command.is_finite() {
                     return Err(Error::invalid(
                         d.id,
@@ -218,24 +496,40 @@ impl Rows {
                 self.add(k, d.p, voltage);
                 self.add(k, d.n, -voltage);
                 self.add(k, k, current);
-            } else if method == IntegrationMethod::BackwardEuler
-                && let Some(mut storage) = d.storage()
-            {
-                storage.slope = None;
-                let mut branch = d.clone();
-                branch.kind = Kind::Storage(storage);
-                constitutive::assemble(self, &branch, sample);
+            } else if let (Some(companion), Some(mut storage)) = (companion, d.storage()) {
+                storage.state = companion.state;
+                if !companion.trapezoidal {
+                    storage.slope = None;
+                }
+                let sample = Sample {
+                    h: companion.h,
+                    ..sample
+                };
+                constitutive::assemble_storage(self, d, storage, sample);
             } else {
                 constitutive::assemble(self, d, sample);
+            }
+        }
+        if pinned {
+            for (i, _) in self.pinned.iter().enumerate().filter(|(_, p)| **p) {
+                self.b[i] = self.pin_values[i];
             }
         }
         let factors = if let Some(index) = cached {
             self.recent_factor = index;
             &self.factors[index].1
+        } else if reuse_trial {
+            &self.trial_factor
         } else {
             for &i in &self.gauges {
                 self.a.set_gauge(i);
             }
+            if pinned {
+                for (i, _) in self.pinned.iter().enumerate().filter(|(_, p)| **p) {
+                    self.a.set_gauge(i);
+                }
+            }
+            self.trial_key = None;
             self.trial_factor
                 .build(&mut self.a)
                 .map_err(|column| diagnose_constraint(devices, column, sample))?;
@@ -248,6 +542,7 @@ impl Rows {
                     .push((self.key.clone(), std::mem::take(&mut self.trial_factor)));
                 &self.factors[self.recent_factor].1
             } else {
+                self.trial_key = Some(self.key.clone());
                 &self.trial_factor
             }
         };
@@ -257,7 +552,30 @@ impl Rows {
                 format!("Non-finite solve at {} s", sample.time),
             ));
         }
+        if !instant {
+            for (history, companion) in self.history.iter_mut().zip(&self.companions) {
+                if let Some(companion) = companion {
+                    *history = (companion.state, companion.h);
+                }
+            }
+        }
         Ok(())
+    }
+
+    /// Commit the last advancing solve to the stored states and slopes.
+    fn commit(&self, devices: &mut [Device]) {
+        for (d, &(history, width)) in devices.iter_mut().zip(&self.history) {
+            let Some(mut storage) = d.storage() else {
+                continue;
+            };
+            let slope = storage_slope(d, storage, &self.x);
+            storage.state = match storage.variable {
+                Variable::Current => self.x[d.branch()],
+                Variable::Voltage => history + width * slope,
+            };
+            storage.slope = Some(slope);
+            d.kind = Kind::Storage(storage);
+        }
     }
 }
 
@@ -268,30 +586,6 @@ fn margin(d: &Device, x: &[f64]) -> Option<f64> {
     } else {
         -sign * d.voltage(x)
     })
-}
-
-fn update_history(devices: &mut [Device], x: &[f64], h: f64, method: IntegrationMethod) {
-    for d in devices {
-        let Some(mut storage) = d.storage() else {
-            continue;
-        };
-        let current = x[d.branch()];
-        let slope = match storage.variable {
-            Variable::Current => d.voltage(x),
-            Variable::Voltage => current,
-        } / storage.scale;
-        if h > 0. {
-            storage.state = match storage.variable {
-                Variable::Current => current,
-                Variable::Voltage if method == IntegrationMethod::BackwardEuler => {
-                    storage.state + h * slope
-                }
-                Variable::Voltage => storage.state + (h * 0.5) * (storage.slope.unwrap() + slope),
-            };
-        }
-        storage.slope = Some(slope);
-        d.kind = Kind::Storage(storage);
-    }
 }
 
 fn margin_residual(d: &Device, x: &[f64]) -> Option<f64> {
@@ -509,25 +803,36 @@ fn crossing(
     control: Option<&Control>,
     mut right_margin: impl FnMut(&mut Rows, f64, usize) -> Result<f64, Error>,
 ) -> Result<Option<(f64, usize)>, Error> {
+    // A junction may leave its mode inside the step and return by its end.
+    // The first stage of the step is checked as well, earliest first.
+    let stage = rows.stage_end.filter(|&t| t > start && t < end);
     let candidates = devices
         .iter()
         .enumerate()
         .filter_map(|(i, d)| {
-            margin_residual(d, &rows.x)
-                .filter(|&m| m < 0.)
-                .map(|m| (i, m))
+            stage
+                .and_then(|t| {
+                    margin_residual(d, &rows.stage_x)
+                        .filter(|&m| m < 0.)
+                        .map(|m| (i, t, m))
+                })
+                .or_else(|| {
+                    margin_residual(d, &rows.x)
+                        .filter(|&m| m < 0.)
+                        .map(|m| (i, end, m))
+                })
         })
         .collect::<Vec<_>>();
     if candidates.is_empty() {
         return Ok(None);
     }
     let mut first = None;
-    for (i, after) in candidates {
+    for (i, hi, after) in candidates {
         let device = &devices[i];
         let width = (rows.step * ROOT_STEP_FRACTION).min((end - start) / 16.);
         let (mut at, _) = bracket_root(
             start,
-            end,
+            hi,
             margin_residual(device, left).expect("passive junction"),
             after,
             width,
@@ -797,13 +1102,58 @@ fn observe_interval<'a>(
     }
 }
 
+/// Apply the commands that a control boundary at `time` computed to the
+/// signal sources. A change made by time functions and by outputs that
+/// change at their own instants (PWM, comparator, sampler, clocked blocks,
+/// and the direct feedthrough of what they drive) steps the source and
+/// restarts the blocks it drives. A change made by sensors and continuous
+/// controller states reaches the source linearly at the next grid time
+/// `end`, whatever happens electrically in between.
+fn update_commands(
+    devices: &mut [Device],
+    sources: &[usize],
+    blocks: &Blocks,
+    control: &Control,
+    held: &[f64],
+    (time, end): (f64, f64),
+    commands: &mut [Vec<f64>; 2],
+    dirty: &mut [bool],
+) -> Result<(), Error> {
+    if sources.is_empty() {
+        return Ok(());
+    }
+    control.stepped_values(time, held, commands)?;
+    let [left, stepped] = commands;
+    for &i in sources {
+        let Kind::SignalSource {
+            input,
+            gain,
+            ref mut ramp,
+            ..
+        } = devices[i].kind
+        else {
+            unreachable!("signal source")
+        };
+        if stepped[input] != left[input] {
+            for &block in &blocks.of_command[i] {
+                dirty[block] = true;
+            }
+        }
+        *ramp = CommandRamp {
+            remaining: ramp.at(time) + gain * (control.signal_value(input) - stepped[input]),
+            start: time,
+            end,
+        };
+    }
+    Ok(())
+}
+
 pub(super) fn simulate(
     document: &Document,
     mut should_stop: impl FnMut(f64) -> bool,
 ) -> Result<(Waveform, Vec<Warning>, IntegrationStep), Error> {
     let settings = &document.circuit().simulation;
     let base_method = settings.integration_method;
-    let damp = base_method == IntegrationMethod::Trapezoidal;
     let connections = document.circuit().connections();
     let signal_probes = signal_probes(document, &connections);
     let mut control = Control::compile(document, &connections, &signal_probes)?;
@@ -897,12 +1247,6 @@ pub(super) fn simulate(
     let observing = control
         .as_ref()
         .is_some_and(Control::has_observation_events);
-    let can_merge = resistors.is_empty()
-        && sampled.is_empty()
-        && digital.is_empty()
-        && control
-            .as_ref()
-            .is_none_or(|c| !c.active() && !c.has_observation_events());
     let channels = probes.iter().map(|&(i, q)| {
         let unit = q.unit();
         Channel {
@@ -918,6 +1262,12 @@ pub(super) fn simulate(
     let mut probe_rows = Rows::new(size, step, &devices);
     probe_rows.gauges.clone_from(&rows.gauges);
     let mut probe_devices = devices.clone();
+    let blocks = Blocks::new(&devices, size);
+    // Each block integrates with backward Euler until its restart time.
+    let mut restart_until = vec![0.; blocks.count];
+    let mut dirty = vec![false; blocks.count];
+    let mut held = Vec::new();
+    let mut commands = [Vec::new(), Vec::new()];
     let mut pending = Vec::new();
     if let Some(c) = &mut control {
         for clock in clocks.iter().filter(|c| c.digital.is_none()) {
@@ -935,7 +1285,7 @@ pub(super) fn simulate(
                 pending.push((id, index, output));
             }
         }
-        update_resistances(&mut devices, &resistors, c, 0., true)?;
+        update_resistances(&mut devices, &resistors, c, 0., true, |_| {})?;
         hold_unknown_inverted_gates(&mut devices, c, &pending);
     }
     update_drives(&mut devices, &clocks, Sample::step(0., 0.));
@@ -946,7 +1296,6 @@ pub(super) fn simulate(
         step,
         control.as_ref(),
     )?;
-    update_history(&mut devices, &rows.x, 0., base_method);
     let mut time = 0.;
     let mut control_time = 0.;
     let mut tick = 1;
@@ -959,9 +1308,6 @@ pub(super) fn simulate(
     let mut boundary = true;
     let mut left = vec![0.; size];
     let mut natural: Option<usize> = None;
-    let mut damping_until = 0.;
-    let mut merge_grid = false;
-    let mut grid_rows = None;
     let mut observe_rows = None;
     let next_pwm_edge = |timers: &[(_, _, phase_shift_pwm::PhaseShiftPwm)]| {
         timers
@@ -986,9 +1332,11 @@ pub(super) fn simulate(
                 &rows.x,
             )?;
         }
-        let mut switching = false;
+        dirty.fill(time == 0.);
         let mut control_changed = false;
         if boundary && let Some(c) = &mut control {
+            held.clear();
+            held.extend_from_slice(c.values());
             let read = read_for_devices(&devices, &rows.x);
             let probe_end = grid_time(tick + u64::from(on_grid));
             let mut probe = |c: &Control<'_>, output, start| {
@@ -1015,7 +1363,7 @@ pub(super) fn simulate(
                     c.latch_pwm(id, 0, clocks[index].pulse.frequency, duty);
                     c.set_pwm_output(output, clocks[index].is_high(0.));
                 }
-                switching |= release_held_gates(&mut devices);
+                release_held_gates(&mut devices);
             } else {
                 for &(id, index, _) in &sampled {
                     if clocks[index].cycle_starts_at(time) {
@@ -1060,12 +1408,27 @@ pub(super) fn simulate(
                     c.capture_after_latch(time, time == stop, read_for_devices(&devices, &rows.x))?;
             }
             update_comparator_gates(&mut devices, c, time)?;
-            switching |= update_resistances(&mut devices, &resistors, c, time, false)?;
-            switching |= rows.source_changed(&devices, c);
+            update_resistances(&mut devices, &resistors, c, time, false, |i| {
+                dirty[blocks.of_device[i]] = true;
+            })?;
+            if time > 0. {
+                let end = grid_time(tick + u64::from(on_grid));
+                update_commands(
+                    &mut devices,
+                    &rows.sources,
+                    &blocks,
+                    c,
+                    &held,
+                    (time, end),
+                    &mut commands,
+                    &mut dirty,
+                )?;
+            }
             control_time = time;
         }
         if let Some(i) = natural {
             devices[i].conducting ^= true;
+            dirty[blocks.of_device[i]] = true;
         }
         if boundary || natural.is_some() {
             let drives = devices.iter().map(|d| d.driven).collect::<Vec<_>>();
@@ -1081,9 +1444,14 @@ pub(super) fn simulate(
                     ..Sample::step(time, time)
                 },
             );
-            switching |= devices.iter().zip(drives).any(|(d, was)| d.driven != was);
+            for (i, (d, was)) in devices.iter().zip(drives).enumerate() {
+                if d.driven != was {
+                    dirty[blocks.of_device[i]] = true;
+                }
+            }
         }
-        if switching || natural.is_some() || time == 0. {
+        let switching = dirty.contains(&true);
+        if switching {
             // A control boundary has committed its right-side values. A
             // natural edge inside that interval still uses the endpoint
             // inputs from the advancing solve.
@@ -1091,10 +1459,33 @@ pub(super) fn simulate(
                 interval_start: if boundary { time } else { control_time },
                 ..Sample::step(time, time)
             };
-            let fallback = resolve_modes(&mut rows, &mut devices, sample, step, control.as_ref())?;
-            let source_conflict = fallback
-                && !rows.sources.is_empty()
-                && probe_rows
+            // The instantaneous solve gives the right limit and the modes
+            // of the blocks with a discontinuity. The others continue from
+            // their left limits, so their states and slopes stay as they are.
+            left.copy_from_slice(&rows.x);
+            let fallback = loop {
+                if time > 0. {
+                    rows.pin(&blocks, &dirty, &left);
+                }
+                let modes: Vec<_> = devices.iter().map(|d| d.conducting).collect();
+                let fallback =
+                    resolve_modes(&mut rows, &mut devices, sample, step, control.as_ref())?;
+                let mut grown = false;
+                for (i, (d, was)) in devices.iter().zip(modes).enumerate() {
+                    let block = blocks.of_device[i];
+                    if d.conducting != was && !dirty[block] {
+                        dirty[block] = true;
+                        grown = true;
+                    }
+                }
+                if !grown {
+                    break fallback;
+                }
+            };
+            if fallback && !rows.sources.is_empty() {
+                probe_rows.pinned.clone_from(&rows.pinned);
+                probe_rows.pin_values.clone_from(&rows.pin_values);
+                if probe_rows
                     .solve_instant(
                         &devices,
                         sample,
@@ -1102,27 +1493,23 @@ pub(super) fn simulate(
                         control.as_ref(),
                     )
                     .is_ok()
-                && accept_source_conflicts(
-                    &mut devices,
-                    [&rows.x, &probe_rows.x],
-                    time,
-                    step,
-                    &mut source_warning,
-                );
-            update_history(&mut devices, &rows.x, 0., base_method);
-            if damp
-                && (time > 0.
-                    || source_conflict
-                    || devices
-                        .iter()
-                        .any(|d| matches!(d.kind, Kind::Nmos(_)) && d.driven))
-            {
-                damping_until = time + step;
+                {
+                    accept_source_conflicts(
+                        &mut devices,
+                        [&rows.x, &probe_rows.x],
+                        time,
+                        step,
+                        &mut source_warning,
+                    );
+                }
+                probe_rows.unpin();
+            }
+            rows.unpin();
+            for (until, _) in restart_until.iter_mut().zip(&dirty).filter(|(_, d)| **d) {
+                *until = time + step;
             }
         }
-        if (time == 0. && output_start == 0.)
-            || left_recorded && (switching || natural.is_some() || control_changed)
-        {
+        if (time == 0. && output_start == 0.) || left_recorded && (switching || control_changed) {
             push_row(
                 &mut wave,
                 &devices,
@@ -1141,8 +1528,7 @@ pub(super) fn simulate(
         let grid = grid_time(tick);
         let reserved = next_discontinuity(time, &clocks, &physical, &switches, control.as_ref())
             .min(next_pwm_edge(&phase_shift));
-        let following = grid_time(tick + 1);
-        let boundary_end = if merge_grid { following } else { grid }.min(stop);
+        let boundary_end = grid.min(stop);
         let mut end = if same_clock_time(boundary_end, reserved) {
             boundary_end
         } else {
@@ -1151,37 +1537,33 @@ pub(super) fn simulate(
         if same_clock_time(end, stop) {
             end = stop;
         }
-        // Preserve the display sample policy for a grid tick immediately
-        // after a natural edge when nothing needs to evaluate at that tick.
-        if can_merge
-            && damp
-            && natural.is_some()
-            && end == grid
-            && grid - time < step * 0.5
-            && following <= reserved
-            && following <= stop
-        {
-            merge_grid = true;
-            end = following;
-        }
-        let (target, method) = if time < damping_until && !same_clock_time(time, damping_until) {
-            // Keep damping for one integration step of elapsed time, even if
-            // grid or control boundaries split it into smaller intervals.
-            let limit = damping_until.min(time + step * 0.5);
-            let target = if same_clock_time(limit, end) {
-                end
-            } else {
-                end.min(limit)
-            };
-            (target, IntegrationMethod::BackwardEuler)
-        } else {
-            (end, base_method)
-        };
+        // A restart lasts one integration step of elapsed time. If it ends
+        // inside this interval, stop there and continue with TR-BDF2.
+        let restart_end = restart_until
+            .iter()
+            .copied()
+            .filter(|&until| {
+                base_method != IntegrationMethod::BackwardEuler
+                    && until > time
+                    && until < end
+                    && !same_clock_time(until, time)
+                    && !same_clock_time(until, end)
+            })
+            .fold(f64::INFINITY, f64::min);
+        let (target, method) = (end.min(restart_end), base_method);
         if target <= time {
             return Err(Error::new(
                 "simulationFailed",
                 format!("Non-advancing grid or control clock at {time} s"),
             ));
+        }
+        // Grid or control boundaries may split a restart into smaller
+        // intervals.
+        for (d, &block) in devices.iter_mut().zip(&blocks.of_device) {
+            if let Kind::Storage(storage) = &mut d.kind {
+                let until = restart_until[block];
+                storage.restart = time < until && !same_clock_time(time, until);
+            }
         }
         left.copy_from_slice(&rows.x);
         rows.solve(
@@ -1194,7 +1576,7 @@ pub(super) fn simulate(
             let sample = normalized_sample(Sample::step(at, time), step);
             rows.solve(&devices, sample, method, control.as_ref())?;
             probe_devices.clone_from_slice(&devices);
-            update_history(&mut probe_devices, &rows.x, sample.h, method);
+            rows.commit(&mut probe_devices);
             // An unsolvable old mode cannot veto a transition. The
             // resolver still checks the proposed mode after the edge.
             Ok(instant(
@@ -1250,25 +1632,6 @@ pub(super) fn simulate(
         {
             rows.solve(&devices, Sample::step(at, time), method, control.as_ref())?;
         }
-        let skipped_grid = merge_grid && at > grid && !same_clock_time(at, grid);
-        if skipped_grid && time < grid && record(tick, grid) {
-            // The grid can be crossed before the merge ends. Solve the output
-            // sample from the left history before committing the accepted step.
-            let grid_rows = grid_rows.get_or_insert_with(|| {
-                let mut scratch = Rows::new(size, step, &devices);
-                scratch.gauges.clone_from(&rows.gauges);
-                scratch
-            });
-            grid_rows.solve(&devices, Sample::step(grid, time), method, control.as_ref())?;
-            push_row(
-                &mut wave,
-                &devices,
-                &probes,
-                control.as_ref(),
-                grid,
-                &grid_rows.x,
-            )?;
-        }
         let closes = !crossings.is_empty() || at == end || same_clock_time(at, grid);
         if observing && let Some(c) = &mut control {
             let observe_rows = observe_rows.get_or_insert_with(|| {
@@ -1298,17 +1661,7 @@ pub(super) fn simulate(
                 &mut wave,
             )?;
         }
-        let accepted = normalized_sample(Sample::step(at, time), step);
-        update_history(&mut devices, &rows.x, accepted.h, method);
-        if merge_grid
-            && (at == end
-                || same_clock_time(at, damping_until)
-                || natural.is_some()
-                || !crossings.is_empty())
-        {
-            merge_grid = false;
-            tick += u64::from(skipped_grid);
-        }
+        rows.commit(&mut devices);
         time = at;
         boundary = closes;
     }
@@ -1328,7 +1681,7 @@ mod tests {
         ))
         .unwrap();
         // The circuit has 300,000 grid steps. Allow extra intervals for
-        // switching and damping without allowing repeated rejected roots.
+        // switching and restarts without allowing repeated rejected roots.
         let mut intervals = 0;
         let (wave, _, _) = simulate_with_details(&circuit, |_| {
             intervals += 1;
@@ -1449,7 +1802,9 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[1][2], 1.);
-        assert!((rows[1][1] - 1. / 3.).abs() < 1e-14);
+        // The start restarts with two backward Euler half steps (tau = h):
+        // the capacitor reaches 1/6 V at 0.5 ms, then (1/6 + 1/2) / 1.5 V.
+        assert!((rows[1][1] - 4. / 9.).abs() < 1e-14);
     }
 
     #[test]
@@ -1497,7 +1852,7 @@ mod tests {
     }
 
     #[test]
-    fn rc_matches_trapezoidal_and_damped_closed_forms() {
+    fn rc_matches_restart_and_tr_bdf2_closed_forms() {
         let device = |id, kind, branch| Device {
             id,
             kind,
@@ -1509,7 +1864,8 @@ mod tests {
             driven: false,
             conducting: false,
         };
-        let initial = [
+        // dv/dt = -v with 2 ohm and 0.5 F, in steps of 0.25 s.
+        let mut devices = [
             device(
                 "R",
                 Kind::Resistance {
@@ -1524,33 +1880,28 @@ mod tests {
                 Some(1),
             ),
         ];
-        for damp in [false, true] {
-            let mut devices = initial.clone();
-            let mut rows = Rows::new(2, 0.25, &devices);
-            let tr = IntegrationMethod::Trapezoidal;
-            let be = IntegrationMethod::BackwardEuler;
-            let mut time = 0.;
-            let mut expected = 3.;
-            let mut steps = vec![(0., tr)];
-            if damp {
-                steps.extend([(0.125, be), (0.25, be)]);
-            } else {
-                steps.push((0.25, tr));
-            }
-            steps.extend([(0.5, tr), (0.75, tr)]);
-            for (target, method) in steps {
-                let sample = Sample::step(target, time);
-                rows.solve(&devices, sample, method, None).unwrap();
-                expected *= match method {
-                    IntegrationMethod::BackwardEuler => 1. / (1. + sample.h),
-                    IntegrationMethod::Trapezoidal => (1. - sample.h / 2.) / (1. + sample.h / 2.),
-                };
-                assert!((rows.x[0] - expected).abs() < 1e-14);
-                update_history(&mut devices, &rows.x, sample.h, method);
-                time = target;
-            }
-            // Held capacitor plus one positive-width factor for both methods.
-            assert_eq!(rows.factors.len(), 2);
+        let mut rows = Rows::new(2, 0.25, &devices);
+        let z: f64 = -0.25;
+        let a = 1. - std::f64::consts::FRAC_1_SQRT_2;
+        // Without a slope the first step restarts with two half-step BE stages.
+        let restart = (1. - z / 2.).powi(-2);
+        let tr_bdf2 = (1. + (1. - 2. * a) * z) / (1. - a * z).powi(2);
+        let mut expected = 3.;
+        for (i, factor) in [restart, tr_bdf2, tr_bdf2, tr_bdf2].into_iter().enumerate() {
+            let time = i as f64 * 0.25;
+            let sample = Sample::step(time + 0.25, time);
+            rows.solve(&devices, sample, IntegrationMethod::Trapezoidal, None)
+                .unwrap();
+            expected *= factor;
+            assert!(
+                (rows.x[0] - expected).abs() < 1e-14,
+                "step {i}: {}",
+                rows.x[0]
+            );
+            rows.commit(&mut devices);
         }
+        // Both restart stages share one factorization, and both TR-BDF2
+        // stages share another.
+        assert_eq!(rows.factors.len(), 2);
     }
 }

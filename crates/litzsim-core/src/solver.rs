@@ -272,24 +272,24 @@ fn hold_unknown_inverted_gates(
     }
 }
 
-fn release_held_gates(devices: &mut [Device<'_>]) -> bool {
-    let mut released = false;
+fn release_held_gates(devices: &mut [Device<'_>]) {
     for device in devices {
         if let Kind::Nmos(Drive { held, .. }) = &mut device.kind {
-            released |= std::mem::take(held);
+            *held = false;
         }
     }
-    released
 }
 
+/// Set each variable resistor from its command and report the device index
+/// of each one whose resistance changed.
 fn update_resistances(
     devices: &mut [Device<'_>],
     resistors: &[(usize, usize)],
     control: &Control<'_>,
     time: f64,
     known_only: bool,
-) -> Result<bool, Error> {
-    let mut changed = false;
+    mut changed: impl FnMut(usize),
+) -> Result<(), Error> {
     for &(index, input) in resistors {
         if known_only && !control.initially_known(input) {
             continue;
@@ -299,10 +299,12 @@ fn update_resistances(
             unreachable!("variable resistor");
         };
         let next = control.resistance(device.id, input, time)?;
-        changed |= next != *ohms;
+        if next != *ohms {
+            changed(index);
+        }
         *ohms = next;
     }
-    Ok(changed)
+    Ok(())
 }
 
 fn sensor_device_count(devices: &[Device<'_>]) -> usize {
@@ -565,6 +567,7 @@ enum Kind {
         input: usize,
         gain: f64,
         voltage: bool,
+        ramp: CommandRamp,
     },
     // Binary64 coefficients A and B on a common sine/cosine clock.
     Sine(f64, f64, f64),
@@ -578,6 +581,26 @@ enum Kind {
         n2: Node,
         ratio: f64,
     },
+}
+
+/// The part of a signal source command change not yet applied. A sampled
+/// command reaches the circuit linearly by the end of its control interval,
+/// so a new controller value does not step the source.
+#[derive(Clone, Copy, Default)]
+struct CommandRamp {
+    remaining: f64,
+    start: f64,
+    end: f64,
+}
+
+impl CommandRamp {
+    fn at(self, time: f64) -> f64 {
+        if self.remaining == 0.0 || time >= self.end || same_clock_time(time, self.end) {
+            0.0
+        } else {
+            self.remaining * ((self.end - time) / (self.end - self.start)).min(1.0)
+        }
+    }
 }
 
 #[derive(Clone, Copy)]

@@ -147,6 +147,7 @@ pub(super) fn assemble<'a>(
                     .power_input(id),
                 gain: part.parameters["gain"].as_f64().expect("validated gain"),
                 voltage: part.kind == SIGNAL_VOLTAGE_KIND,
+                ramp: Default::default(),
             }
         } else {
             device_kind(id, part)?
