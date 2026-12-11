@@ -14,7 +14,7 @@ C++·Qt로 만든 1차 MVP(회로 편집기, 해석 엔진, 파형 창, 논문�
 
 ## 외부 PC에서 설치하기
 
-LitzSim 화면에는 SDK 0.44.0 이상을 포함한 Litzio가 필요합니다. Windows x64에 Rust가 없다면 [rustup](https://rustup.rs/)을 설치합니다. PowerShell에서 저장소를 복제하고 기본 Rust 툴체인으로 플러그인을 빌드합니다.
+LitzSim 화면에는 SDK 0.46.0 이상을 포함한 Litzio가 필요합니다. Windows x64에 Rust가 없다면 [rustup](https://rustup.rs/)을 설치합니다. PowerShell에서 저장소를 복제하고 기본 Rust 툴체인으로 플러그인을 빌드합니다.
 
 ```powershell
 git clone https://github.com/litzio/litzsim.git
@@ -26,7 +26,7 @@ cargo xtask plugin
 2. 목록에서 **LitzSim**을 켜고 **신뢰하고 켜기**를 선택합니다.
 3. 작업 막대에서 **LitzSim**을 열고 **회로 시작하기**가 표시되는지 확인합니다. **새 회로…**로 파일을 만들거나 **예제…**로 동봉 회로의 사본을 만듭니다. 기존 파일을 **열기…**로 열려면 Litzio에서 해당 폴더를 먼저 엽니다.
 
-`cargo xtask plugin`은 로컬 설치 폴더를 만듭니다. 배포처에 게시할 때는 `litzio plugins publish target/plugin/litzsim --to <배포처> --min-sdk 0.44.0`으로 꾸러미와 목록에 최소 SDK를 기록합니다.
+`cargo xtask plugin`은 로컬 설치 폴더를 만듭니다. 배포처에 게시할 때는 `litzio plugins publish target/plugin/litzsim --to <배포처> --min-sdk 0.46.0`으로 꾸러미와 목록에 최소 SDK를 기록합니다.
 
 ### `link.exe`를 찾을 수 없을 때
 

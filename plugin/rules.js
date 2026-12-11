@@ -1153,19 +1153,16 @@ export function resultSession(storage, onAccepted, file) {
 
 /**
  * What a `fileOpen` prop asks of the circuit screen, given the `fileOpen` it last acted
- * on (`handled`). A new `request` opens the circuit, or shows the waveform file on the
- * waveform screen. Litzio repeats a `request` when it remounts the screen, which starts
- * with nothing handled, and when the explorer renames or moves the circuit the tab
- * opened: the same `request` then brings the new `path` (`moved`, from the old one).
+ * on (`handled`). A new `request` opens the circuit. Litzio repeats a request on
+ * remount, when nothing has been handled. On rename or move it repeats the request
+ * with the new path (`moved`, from the old one).
  */
 export function fileOpenRequest(fileOpen, handled) {
   if (!fileOpen || !Number.isFinite(fileOpen.request) || !text(fileOpen.path)) return null;
-  const kind = (fileOpen.actionId === FILE_ACTIONS.circuit
-    || (fileOpen.actionId === "" && /\.litzsim$/i.test(fileOpen.path))) ? "circuit"
-    : fileOpen.actionId === FILE_ACTIONS.waveform ? "waveform" : null;
-  if (!kind) return null;
-  if (fileOpen.request !== handled?.request) return { kind, path: fileOpen.path };
-  return kind === "circuit" && fileOpen.path !== handled.path ? { kind: "moved", from: handled.path, path: fileOpen.path } : null;
+  if (fileOpen.actionId !== FILE_ACTIONS.circuit
+      && !(fileOpen.actionId === "" && /\.litzsim$/i.test(fileOpen.path))) return null;
+  if (fileOpen.request !== handled?.request) return { kind: "circuit", path: fileOpen.path };
+  return fileOpen.path !== handled.path ? { kind: "moved", from: handled.path, path: fileOpen.path } : null;
 }
 
 /** The folder of a circuit file with its trailing separator, for a request about all runs in it. */
