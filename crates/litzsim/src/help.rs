@@ -129,7 +129,7 @@ The destination keeps its simulation settings.",
     (
         "status",
         "RUN_DIR",
-        "Read a background run's state, including simulatedTime and the published writtenTime when available. A canceled run keeps writtenTime if it retained a waveform.",
+        "Read a background run's state, including simulatedTime, outputStart (configured recording start in seconds, default 0), and the published writtenTime when available. A canceled run keeps writtenTime if it retained a waveform.",
     ),
     (
         "stop",
