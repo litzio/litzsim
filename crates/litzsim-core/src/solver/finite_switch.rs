@@ -9,7 +9,6 @@ const ROOT_STEP_FRACTION: f64 = 1e-3;
 const FACTOR_CACHE_SIZE: usize = 32;
 const INSTANT_PROBE_FRACTION: f64 = 1e-4;
 const STORAGE_PROBE_RATIO: f64 = 1. / 16.;
-const RATE_PROBE_FRACTION: f64 = 1e-3;
 
 fn normalized_sample(mut sample: Sample, step: f64) -> Sample {
     let width = if sample.h <= step * 0.75 {
@@ -56,7 +55,7 @@ impl constitutive::Matrix for Rows {
 
 impl Rows {
     fn new(size: usize, step: f64, devices: &[Device]) -> Self {
-        let sources: Vec<_> = devices
+        let sources = devices
             .iter()
             .enumerate()
             .filter_map(|(i, d)| matches!(d.kind, Kind::SignalSource { .. }).then_some(i))
@@ -71,8 +70,8 @@ impl Rows {
             factors: BTreeMap::new(),
             stamp_matrix: true,
             source_values: Vec::new(),
-            source_rates: source_rates_set_storage(devices, size),
             sources,
+            source_rates: sine_closes_voltage_loop(devices, size),
             rate_rows: None,
         }
     }
@@ -100,6 +99,7 @@ impl Rows {
             method,
             control,
             sample.time > sample.interval_start,
+            false,
         )
     }
 
@@ -112,110 +112,66 @@ impl Rows {
     ) -> Result<(), Error> {
         // The companion width is independent of the source side. Preserve
         // the advancing endpoint inputs when testing a trial in an interval.
-        self.solve_probe(
-            devices,
-            source_sample.time,
-            0.,
-            width,
-            control,
-            source_sample.time > source_sample.interval_start,
-        )
-    }
-
-    /// Solve a backward-Euler probe of `width` from the held storage at
-    /// `time`, with the sources evaluated `advance` later.
-    fn solve_probe(
-        &mut self,
-        devices: &[Device],
-        time: f64,
-        advance: f64,
-        width: f64,
-        control: Option<&Control>,
-        left_endpoint: bool,
-    ) -> Result<(), Error> {
         self.solve_with_source_side(
             devices,
             Sample {
-                time: time + advance,
                 h: width,
-                interior: time + advance,
-                interval_start: time,
+                ..Sample::step(source_sample.time, source_sample.time)
             },
             IntegrationMethod::BackwardEuler,
             control,
-            left_endpoint,
+            source_sample.time > source_sample.interval_start,
+            false,
         )
     }
 
-    /// A held capacitor that closes a loop of ideal voltage branches, or a
-    /// held inductor in a cutset of current branches, takes its current or
-    /// voltage from the rate of change of the sources. A probe with the
-    /// sources held reads that rate as zero. Add the probe's response to the
-    /// source rate, extrapolated to zero width so that the values at the
-    /// instant do not move.
-    ///
-    /// The rate is the right derivative over the interval that the solver
-    /// advances next, which ends at `rate_end`. Source corners and control
-    /// events are reserved boundaries, so the inputs are smooth inside it.
-    /// The probes read the inputs at the instant and at two times inside the
-    /// interval, the last at most at its end, where a source gives its left
-    /// value. Without such an interval the rate is not added.
+    /// A held capacitor that closes a loop of ideal voltage branches with a
+    /// sine source conducts C times the rate of change of that loop. A probe
+    /// with the sources held reads that current as zero. Add the probe's
+    /// response to the sine rates at the instant, extrapolated to zero width
+    /// so that the values at the instant do not move. The rate is the
+    /// analytic derivative at the instant, so no other time is evaluated.
+    /// Signal sources keep their held values.
     fn add_source_rates(
         &mut self,
         devices: &[Device],
         source_sample: Sample,
         width: f64,
         control: Option<&Control>,
-        rate_end: f64,
-    ) -> Result<bool, Error> {
-        let time = source_sample.time;
-        let last = (time + 2. * self.step * RATE_PROBE_FRACTION).min(rate_end);
-        let middle = time.midpoint(last);
-        // Use the represented offsets so the weights match the times read.
-        let (a, b) = (middle - time, last - time);
-        if !self.source_rates || !(a > 0. && b > a) {
-            return Ok(false);
+    ) -> Result<(), Error> {
+        if !self.source_rates {
+            return Ok(());
         }
-        // Second-order one-sided weights at the instant, middle and last.
-        let weights = [-(a + b) / (a * b), b / (a * (b - a)), -a / (b * (b - a))];
-        let left = time > source_sample.interval_start;
         let mut scratch = self.rate_rows.take().unwrap_or_else(|| {
             let mut rows = Rows::new(self.x.len(), self.step, devices);
             rows.gauges.clone_from(&self.gauges);
             Box::new(rows)
         });
-        let rate = |rows: &mut Rows, width: f64, held: Option<&[f64]>| {
-            let mut sum: Vec<f64> = match held {
-                Some(x) => x.to_vec(),
-                None => {
-                    rows.solve_probe(devices, time, 0., width, control, left)?;
-                    rows.x.clone()
-                }
+        let response = |rows: &mut Rows, width: f64| {
+            let sample = Sample {
+                h: width,
+                ..Sample::step(source_sample.time, source_sample.time)
             };
-            sum.iter_mut().for_each(|x| *x *= weights[0]);
-            for (offset, weight) in [(a, weights[1]), (b, weights[2])] {
-                rows.solve_probe(devices, time, offset, width, control, true)?;
-                for (sum, x) in sum.iter_mut().zip(&rows.x) {
-                    *sum += weight * x;
-                }
-            }
-            Ok::<_, Error>(sum)
+            let method = IntegrationMethod::BackwardEuler;
+            rows.solve_with_source_side(devices, sample, method, control, false, true)
         };
-        let result = rate(&mut scratch, width, Some(&self.x)).and_then(|wide| {
-            let narrow = rate(&mut scratch, width * STORAGE_PROBE_RATIO, None)?;
-            // The response over a probe width is that width times the rate
-            // response, which is linear in the width to leading order.
+        // The response over a probe width is that width times the rate,
+        // which is linear in the width to leading order.
+        let result = response(&mut scratch, width).and_then(|()| {
+            let wide = scratch.x.clone();
+            response(&mut scratch, width * STORAGE_PROBE_RATIO)?;
             let ratio = STORAGE_PROBE_RATIO.recip();
-            let scale = width / (ratio - 1.);
-            for ((x, narrow), wide) in self.x.iter_mut().zip(narrow).zip(wide) {
-                *x += scale * (narrow - wide);
+            for ((x, narrow), wide) in self.x.iter_mut().zip(&scratch.x).zip(wide) {
+                *x += (ratio * narrow - wide) / (ratio - 1.);
             }
-            Ok(true)
+            Ok(())
         });
         self.rate_rows = Some(scratch);
         result
     }
 
+    /// With `source_rate`, the right side holds each sine source's rate of
+    /// change at `sample.time` times `sample.h`, and zero elsewhere.
     fn solve_with_source_side(
         &mut self,
         devices: &[Device],
@@ -223,6 +179,7 @@ impl Rows {
         method: IntegrationMethod,
         control: Option<&Control>,
         left_endpoint: bool,
+        source_rate: bool,
     ) -> Result<(), Error> {
         use constitutive::Matrix;
         let sample = normalized_sample(sample, self.step);
@@ -313,6 +270,14 @@ impl Rows {
                 constitutive::assemble(self, d, sample);
             }
         }
+        if source_rate {
+            self.b.fill(0.);
+            for d in devices {
+                if let Kind::Sine(a, frequency, b) = d.kind {
+                    self.b[d.branch()] = sample.h * sine_rate(a, frequency, b, sample.time);
+                }
+            }
+        }
         self.x.copy_from_slice(&self.b);
         if self.stamp_matrix {
             for &i in &self.gauges {
@@ -341,34 +306,16 @@ impl Rows {
     }
 }
 
-/// Whether a time-varying source closes a loop of ideal voltage branches or a
-/// cutset of current branches. Its rate of change then sets the current of a
-/// held capacitor or the voltage of a held inductor in that loop or cutset.
+fn sine_rate(a: f64, frequency: f64, b: f64, time: f64) -> f64 {
+    let omega = std::f64::consts::TAU * frequency;
+    let phase = omega * time;
+    omega * (a * phase.cos() - b * phase.sin())
+}
+
+/// Whether an ideal sine source closes a loop of ideal voltage branches. Its
+/// rate of change then sets the current of a held capacitor in that loop.
 /// Switches are finite resistors, so this does not depend on the mode.
-fn source_rates_set_storage(devices: &[Device], size: usize) -> bool {
-    let connected = |skip: usize, joins: &dyn Fn(&Device) -> bool, d: &Device| {
-        let mut parent: Vec<_> = (0..=size).collect();
-        let index = |node: Node| node.unwrap_or(size);
-        let find = |parent: &mut Vec<usize>, mut i: usize| {
-            while parent[i] != i {
-                parent[i] = parent[parent[i]];
-                i = parent[i];
-            }
-            i
-        };
-        for (i, other) in devices.iter().enumerate() {
-            if i == skip || !joins(other) {
-                continue;
-            }
-            let second = other.transformer().map(|(p, n, _)| (p, n));
-            for (p, n) in std::iter::once((other.p, other.n)).chain(second) {
-                let root = find(&mut parent, index(p));
-                let other_root = find(&mut parent, index(n));
-                parent[root] = other_root;
-            }
-        }
-        find(&mut parent, index(d.p)) == find(&mut parent, index(d.n))
-    };
+fn sine_closes_voltage_loop(devices: &[Device], size: usize) -> bool {
     let ideal_voltage = |d: &Device| {
         d.series_resistance == 0.
             && match d.kind {
@@ -381,19 +328,31 @@ fn source_rates_set_storage(devices: &[Device], size: usize) -> bool {
                 _ => false,
             }
     };
-    let conducts = |d: &Device| match d.kind {
-        Kind::Storage(storage) => storage.variable == Variable::Voltage,
-        Kind::SignalSource { voltage, .. } => voltage,
-        Kind::Resistance { ohms, .. } => ohms.is_finite(),
-        Kind::Voltmeter => false,
-        _ => true,
-    };
-    devices.iter().enumerate().any(|(i, d)| match d.kind {
-        Kind::Sine(..) | Kind::SignalSource { voltage: true, .. } => {
-            d.series_resistance == 0. && connected(i, &ideal_voltage, d)
+    let index = |node: Node| node.unwrap_or(size);
+    let find = |parent: &mut Vec<usize>, mut i: usize| {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
         }
-        Kind::SignalSource { voltage: false, .. } => !connected(i, &conducts, d),
-        _ => false,
+        i
+    };
+    devices.iter().enumerate().any(|(skip, sine)| {
+        if !matches!(sine.kind, Kind::Sine(..)) || sine.series_resistance != 0. {
+            return false;
+        }
+        let mut parent: Vec<_> = (0..=size).collect();
+        for (i, d) in devices.iter().enumerate() {
+            if i == skip || !ideal_voltage(d) {
+                continue;
+            }
+            let second = d.transformer().map(|(p, n, _)| (p, n));
+            for (p, n) in std::iter::once((d.p, d.n)).chain(second) {
+                let root = find(&mut parent, index(p));
+                let other = find(&mut parent, index(n));
+                parent[root] = other;
+            }
+        }
+        find(&mut parent, index(sine.p)) == find(&mut parent, index(sine.n))
     })
 }
 
@@ -444,7 +403,6 @@ fn instant(
     sample: Sample,
     step: f64,
     control: Option<&Control>,
-    rate_end: f64,
 ) -> Result<bool, Error> {
     rows.solve_instant(devices, sample, 0., control)
         .map(|_| false)
@@ -454,7 +412,7 @@ fn instant(
             // companion width, without committing any storage increment.
             let width = step * INSTANT_PROBE_FRACTION;
             rows.solve_instant(devices, sample, width, control)?;
-            rows.add_source_rates(devices, sample, width, control, rate_end)
+            rows.add_source_rates(devices, sample, width, control)
                 .map(|_| true)
         })
 }
@@ -515,9 +473,8 @@ fn resolve_modes(
     sample: Sample,
     step: f64,
     control: Option<&Control>,
-    rate_end: f64,
 ) -> Result<bool, Error> {
-    let fallback = instant(rows, devices, sample, step, control, rate_end)?;
+    let fallback = instant(rows, devices, sample, step, control)?;
     if !devices.iter().any(|d| invalid_margin(d, &rows.x)) {
         return Ok(fallback);
     }
@@ -569,7 +526,7 @@ fn resolve_modes(
                 devices[i].conducting ^= invalid_margin(&devices[i], &rows.x);
             }
         }
-        let fallback = instant(rows, devices, sample, step, control, rate_end)?;
+        let fallback = instant(rows, devices, sample, step, control)?;
         if passive
             .iter()
             .all(|&i| !invalid_margin(&devices[i], &rows.x))
@@ -1079,24 +1036,12 @@ pub(super) fn simulate(
         hold_unknown_inverted_gates(&mut devices, c, &pending);
     }
     update_drives(&mut devices, &clocks, Sample::step(0., 0.));
-    let next_pwm_edge = |timers: &[(_, _, phase_shift_pwm::PhaseShiftPwm)]| {
-        timers
-            .iter()
-            .map(|(_, _, timer)| timer.next_edge())
-            .fold(f64::INFINITY, f64::min)
-    };
-    // The interval the solver advances next ends at the first reserved
-    // boundary or grid sample after the instant.
-    let mut interval_end = next_discontinuity(0., &clocks, &physical, &switches, control.as_ref())
-        .min(next_pwm_edge(&phase_shift))
-        .min(grid_time(1));
     resolve_modes(
         &mut rows,
         &mut devices,
         Sample::step(0., 0.),
         step,
         control.as_ref(),
-        interval_end,
     )?;
     update_history(&mut devices, &rows.x, 0., base_method);
     let mut time = 0.;
@@ -1115,6 +1060,12 @@ pub(super) fn simulate(
     let mut merge_grid = false;
     let mut grid_rows = None;
     let mut observe_rows = None;
+    let next_pwm_edge = |timers: &[(_, _, phase_shift_pwm::PhaseShiftPwm)]| {
+        timers
+            .iter()
+            .map(|(_, _, timer)| timer.next_edge())
+            .fold(f64::INFINITY, f64::min)
+    };
     loop {
         if should_stop(time) {
             return Err(Error::new("simulationCanceled", "Simulation canceled"));
@@ -1218,8 +1169,7 @@ pub(super) fn simulate(
             let reserved =
                 next_discontinuity(time, &clocks, &physical, &switches, control.as_ref())
                     .min(next_pwm_edge(&phase_shift));
-            interval_end = reserved.min(grid_time(tick + u64::from(on_grid)));
-            let right = time.midpoint(interval_end);
+            let right = time.midpoint(reserved.min(grid_time(tick + u64::from(on_grid))));
             update_drives(
                 &mut devices,
                 &clocks,
@@ -1238,14 +1188,7 @@ pub(super) fn simulate(
                 interval_start: if boundary { time } else { control_time },
                 ..Sample::step(time, time)
             };
-            let fallback = resolve_modes(
-                &mut rows,
-                &mut devices,
-                sample,
-                step,
-                control.as_ref(),
-                interval_end,
-            )?;
+            let fallback = resolve_modes(&mut rows, &mut devices, sample, step, control.as_ref())?;
             let source_conflict = fallback
                 && !rows.sources.is_empty()
                 && probe_rows
@@ -1357,7 +1300,6 @@ pub(super) fn simulate(
                 sample,
                 step,
                 control.as_ref(),
-                end,
             )
             .map_or(f64::NEG_INFINITY, |_| {
                 margin_residual(&probe_devices[i], &probe_rows.x).expect("passive junction")
@@ -1459,27 +1401,15 @@ pub(super) fn simulate(
             && rows.source_rates
             && (at >= damping_until || same_clock_time(at, damping_until))
         {
-            // A backward-Euler interval gives a source-set storage rate as
-            // its secant. The trapezoidal rule would carry that error as an
-            // alternation, so resume from the rate at the instant when the
-            // interval that follows it is known.
-            let grid = grid_time(tick);
-            let next_grid = if at < grid && !same_clock_time(at, grid) {
-                grid
-            } else {
-                grid_time(tick + 1)
-            };
-            let following = next_discontinuity(at, &clocks, &physical, &switches, control.as_ref())
-                .min(next_pwm_edge(&phase_shift))
-                .min(next_grid);
-            // Such a storage makes the instant singular, so read it with the
-            // probe and keep the secant when no rate can be read.
+            // A backward-Euler interval gives a sine-set capacitor current
+            // as its secant. The trapezoidal rule would carry that error as
+            // an alternation, so resume from the current at the instant.
+            // Such a capacitor makes the instant singular.
             let width = step * INSTANT_PROBE_FRACTION;
             let control = control.as_ref();
             probe_rows.solve_instant(&devices, accepted, width, control)?;
-            if probe_rows.add_source_rates(&devices, accepted, width, control, following)? {
-                update_history(&mut devices, &probe_rows.x, 0., base_method);
-            }
+            probe_rows.add_source_rates(&devices, accepted, width, control)?;
+            update_history(&mut devices, &probe_rows.x, 0., base_method);
         }
         if merge_grid
             && (at == end

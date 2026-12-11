@@ -649,96 +649,66 @@ fn review_sine_capacitor_history_is_independent_of_buck_edges() {
     }
 }
 
-/// A signal source drives a capacitor or an inductor directly, so the rate of
-/// its input sets the storage current or voltage. An unrelated switch closes
-/// at 50 us. The input starts `start` after the instant it follows.
-fn source_rate_fixture(inductor: bool, input: Value, step: f64) -> Value {
-    let (source, storage) = if inductor {
-        (
-            json!({"type":"signalCurrent","parameters":{}}),
-            json!({"type":"inductor","parameters":{"inductance_H":1e-3,"initialCurrent_A":0},"record":{"current":true,"voltage":true}}),
-        )
-    } else {
-        (
-            json!({"type":"signalVoltage","parameters":{}}),
-            json!({"type":"capacitor","parameters":{"capacitance_F":1e-6,"initialVoltage_V":0,"esr_ohm":0},"record":{"current":true,"voltage":true}}),
-        )
-    };
-    // The voltage source sets V(X) = in. The current source drives
-    // I(p -> n) = in from ground into X.p.
-    let (into, back) = if inductor {
-        ("S.n", "S.p")
-    } else {
-        ("S.p", "S.n")
-    };
-    json!({"version":19,"layout":{},"simulation":{"timeStep_s":step,"stopTime_s":6e-4},
-        "parts":{"G":{"type":"ground","parameters":{}},"IN":input,"S":source,"X":storage,
+/// A signal source drives an ideal capacitor directly. An unrelated switch
+/// closes at 50 us. `input` drives the source and `n` feeds its `in1`.
+fn signal_capacitor_fixture(input: Value, initial: f64, stop: f64) -> Value {
+    json!({"version":19,"layout":{},"simulation":{"timeStep_s":1e-4,"stopTime_s":stop},
+        "parts":{"G":{"type":"ground","parameters":{}},"IN":input,
+          "K":{"type":"constant","parameters":{"value":0}},
+          "V":{"type":"signalVoltage","parameters":{}},
+          "C":{"type":"capacitor","parameters":{"capacitance_F":1e-6,"initialVoltage_V":initial,"esr_ohm":0},"record":{"current":true,"voltage":true}},
           "DC":{"type":"dc","parameters":{"voltage_V":5}},
           "SW":{"type":"timedSwitch","parameters":{"switchTime_s":50e-6,"initiallyClosed":0}},
           "RL":{"type":"resistor","parameters":{"resistance_ohm":10}}},
-        "nets":{"in":["IN.out","S.in"],"a":[into,"X.p"],"g":["G.ref",back,"X.n","DC.n","RL.n"],
+        "nets":{"in":["IN.out","V.in"],"a":["V.p","C.p"],"g":["G.ref","V.n","C.n","DC.n","RL.n"],
           "dc":["DC.p","SW.p"],"sw":["SW.n","RL.p"]}})
 }
 
+fn math_input(expression: &str) -> Value {
+    json!({"type":"mathFunction","parameters":{"expression":expression,"inputCount":1}})
+}
+
+fn run_signal_capacitor(mut circuit: Value) -> Result<Waveform, String> {
+    if circuit["parts"]["IN"]["type"] == "mathFunction" {
+        circuit["nets"]["k"] = json!(["K.out", "IN.in1"]);
+    }
+    simulate(
+        &Document::from_bytes(&serde_json::to_vec(&circuit).unwrap()).unwrap(),
+        || false,
+    )
+    .map_err(|e| format!("{e:?}"))
+}
+
 #[test]
-fn source_rate_reads_only_the_interval_after_the_instant() {
-    let step = 1e-4;
-    // 1.5e-3 steps lies inside the rate probe span of the start-up row and
-    // the switching row, before the next reserved input boundary.
+fn signal_driven_capacitor_reads_no_input_after_the_instant() {
+    // The input changes 0.15 us after the start-up row or the switching row.
+    // Before that, the capacitor holds 0 V and carries no current.
     for at in [0., 50e-6] {
-        let start = at + 1.5e-3 * step;
-        for inductor in [false, true] {
-            let ramp = json!({"type":"ramp","parameters":{"startTime_s":start,"slope_per_s":1e5,"finalValue":100}});
-            let jump =
-                json!({"type":"step","parameters":{"before":0,"after":1,"stepTime_s":start}});
-            for (ramped, input) in [(true, ramp), (false, jump)] {
-                let w = simulate(
-                    &Document::from_bytes(
-                        &serde_json::to_vec(&source_rate_fixture(inductor, input, step)).unwrap(),
-                    )
-                    .unwrap(),
-                    || false,
-                )
-                .unwrap();
-                // Once the ramp has started, C dV/dt = 0.1 A and L dI/dt = 100 V.
-                let rate = channel(&w, if inductor { "X_V" } else { "X_A" });
-                for row in w.rows().filter(|row| row[0] < start) {
-                    assert!(
-                        row[rate].abs() < 1e-12,
-                        "{inductor} {ramped} start {start}: {row:?}"
-                    );
-                }
-                if ramped {
-                    let later = w.rows().find(|row| row[0] == 2e-4).unwrap();
-                    let expected = if inductor { 100. } else { 0.1 };
-                    assert!(
-                        (later[rate] - expected).abs() < 1e-9 * expected,
-                        "{later:?}"
-                    );
-                }
+        let start = at + 0.15e-6;
+        let inputs = [
+            json!({"type":"ramp","parameters":{"startTime_s":start,"slope_per_s":1e5,"finalValue":100}}),
+            json!({"type":"step","parameters":{"before":0,"after":1,"stepTime_s":start}}),
+            math_input(&format!("max(0, 1e5*(t-{start:e}))")),
+            math_input(&format!("min(1, floor(t/{start:e}))")),
+        ];
+        for input in inputs {
+            let w =
+                run_signal_capacitor(signal_capacitor_fixture(input.clone(), 0., 6e-4)).unwrap();
+            let current = channel(&w, "C_A");
+            for row in w.rows().filter(|row| row[0] < start) {
+                assert_eq!(row[current], 0., "{input}: {row:?}");
             }
         }
     }
-    // A ramp from zero is read at the start-up row.
-    let ramp =
-        json!({"type":"ramp","parameters":{"startTime_s":0,"slope_per_s":1e5,"finalValue":100}});
-    for inductor in [false, true] {
-        let w = simulate(
-            &Document::from_bytes(
-                &serde_json::to_vec(&source_rate_fixture(inductor, ramp.clone(), step)).unwrap(),
-            )
-            .unwrap(),
-            || false,
-        )
-        .unwrap();
-        let rate = channel(&w, if inductor { "X_V" } else { "X_A" });
-        let expected = if inductor { 100. } else { 0.1 };
-        for row in w.rows() {
-            assert!(
-                (row[rate] - expected).abs() < 1e-9 * expected,
-                "{inductor}: {row:?}"
-            );
-        }
+    // The expression is defined up to the stop time only. The instant at
+    // the switching row and at start-up evaluates no later time.
+    for (expression, stop) in [
+        ("sqrt(1-max(0,t-50e-6)/0.08e-6)", 50.05e-6),
+        ("sqrt(1-t/8e-8)", 50e-9),
+    ] {
+        let w = run_signal_capacitor(signal_capacitor_fixture(math_input(expression), 1., stop))
+            .unwrap();
+        assert_eq!(w.rows().last().unwrap()[0], stop, "{expression}");
     }
 }
 
