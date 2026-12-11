@@ -119,6 +119,7 @@ fn channel(wave: &Waveform, name: &str) -> usize {
     wave.channels().iter().position(|c| c.name == name).unwrap()
 }
 
+#[track_caller]
 fn close(actual: f64, expected: f64, tolerance: f64) {
     assert!(
         (actual - expected).abs() <= tolerance,
@@ -204,16 +205,50 @@ fn backward_euler_resonator_matches_independent_amplitude() {
 fn trapezoidal_resonator_tracks_continuous_amplitude_and_phase() {
     let mut results = Vec::new();
     for resistance in [0.0, 0.01] {
-        let wave = default_wave(Trapezoidal, &resonator(100, resistance));
+        let n = 100;
+        let wave = default_wave(Trapezoidal, &resonator(n, resistance));
         let v = channel(&wave, "VC_V");
         let i = channel(&wave, "L1_A");
+        // Independently step x' = A x with M = hA = k [[0, 1], [-1, -R]]:
+        // t = 0 restarts with two backward Euler halves, then TR-BDF2
+        // (gamma = 2 - sqrt 2) whose two stages share I - (gamma/2) M.
+        let h = RESONANT_PERIOD / f64::from(n);
+        let k = h / STORAGE;
+        let solve = |w: f64, (v, i): (f64, f64)| {
+            let diagonal = 1.0 + w * k * resistance;
+            let det = diagonal + (w * k).powi(2);
+            ((diagonal * v + w * k * i) / det, (i - w * k * v) / det)
+        };
+        let apply = |w: f64, (v, i): (f64, f64)| (v + w * k * i, i - w * k * (v + resistance * i));
+        let gamma = 2.0 - 2.0_f64.sqrt();
+        let (stage, start) = (
+            1.0 / (gamma * (2.0 - gamma)),
+            (1.0 - gamma).powi(2) / (gamma * (2.0 - gamma)),
+        );
+        let mut discrete = vec![solve(0.5, solve(0.5, (1.0, 0.0)))];
+        for _ in 1..4 * n {
+            let x = *discrete.last().unwrap();
+            let middle = solve(gamma / 2.0, apply(gamma / 2.0, x));
+            let history = (
+                stage * middle.0 - start * x.0,
+                stage * middle.1 - start * x.1,
+            );
+            discrete.push(solve(gamma / 2.0, history));
+        }
         let (mut amplitude, mut phase, mut energy) = (0.0_f64, 0.0_f64, 0.0_f64);
         let (mut previous, mut accumulated) = (0.0_f64, 0.0_f64);
         assert_eq!(wave.rows().last().unwrap()[0], 4.0 * RESONANT_PERIOD);
         for row in wave.rows() {
+            let step = (row[0] / h).round() as usize;
+            if step > 0 {
+                let (dv, di) = discrete[step - 1];
+                close(row[v], dv, 1e-9);
+                close(row[i], di, 1e-9);
+            }
             let [vr, ir] = resonant_state(resistance, row[0]);
             amplitude = amplitude.max((row[v].hypot(row[i]) - vr.hypot(ir)).abs());
-            energy = energy.max((row[v].powi(2) + row[i].powi(2) - 1.0).abs());
+            // TR-BDF2 is L-stable: it may lose energy but never gains it.
+            energy = energy.max(row[v].powi(2) + row[i].powi(2) - 1.0);
             // L = C, so the common sqrt(L) factor cancels in atan2.
             // Unwrap the phase difference using consecutive samples.
             let wrapped = (-row[i]).atan2(row[v]) - (-ir).atan2(vr);
@@ -226,12 +261,11 @@ fn trapezoidal_resonator_tracks_continuous_amplitude_and_phase() {
         );
         results.push((resistance, amplitude, phase, energy));
     }
-    for (resistance, amplitude, phase, energy) in results {
-        close(amplitude, 0.0, 0.001);
+    for (_, amplitude, phase, energy) in results {
+        // 100 steps a period over 4 periods: TR-BDF2 damps by about 0.1 %.
+        close(amplitude, 0.0, 0.002);
         close(phase, 0.0, 0.010);
-        if resistance == 0.0 {
-            close(energy, 0.0, 1e-10);
-        }
+        assert!(energy <= 1e-12, "energy gain {energy:e}");
     }
 }
 
@@ -1515,10 +1549,17 @@ fn trapezoidal_parallel_lc_departs_blocked() {
         let wave = default_wave(Trapezoidal, &parallel_lc(h));
         let [i, v] = ["D_A", "D_V"].map(|c| channel(&wave, c));
         let first = wave.rows().find(|r| r[0] == h).unwrap();
-        let reverse = h / (1.0 + h * h / 4.0) - 0.5 * (2.0 * h).sin();
-        // The first trapezoidal step sees the parallel impedance of
-        // the 1 F capacitor and 1 H inductor, with zero initial leakage.
-        let parallel_ohms = (2.0 / h + h / 2.0).recip();
+        // t = 0 restarts the circuit with two backward Euler halves of
+        // v' = -i, i' = v from v = 0, i = -1.
+        let k = h / 2.0;
+        let euler = |(v, i): (f64, f64)| {
+            let v = (v - k * i) / (1.0 + k * k);
+            (v, i + k * v)
+        };
+        let reverse = euler(euler((0.0, -1.0))).0 - 0.5 * (2.0 * h).sin();
+        // Each half sees the parallel impedance of the 1 F capacitor and
+        // 1 H inductor, with zero initial leakage.
+        let parallel_ohms = (1.0 / k + k).recip();
         let leakage_limit = 2.0 * reverse / SWITCH_OFF_OHMS;
         let voltage_limit = leakage_limit * parallel_ohms;
         println!(
@@ -1868,7 +1909,14 @@ fn half_wave_charge_and_extinctions_match_the_continuous_reference() {
                 }
                 charge_error = charge_error.max((r[i] - 0.00047 * slope(r[0])).abs());
             } else {
-                close(r[i], -r[u] / 100., 2.0 * r[dv].abs() / SWITCH_OFF_OHMS);
+                // The capacitor current is rebuilt from its BDF2 history,
+                // so allow a few rounding units beside the leakage.
+                let rounding = 4.0 * f64::EPSILON * r[i].abs();
+                close(
+                    r[i],
+                    -r[u] / 100.,
+                    2.0 * r[dv].abs() / SWITCH_OFF_OHMS + rounding,
+                );
                 let since = (r[0] - off + 1e-12).rem_euclid(0.020) - 1e-12;
                 discharge_error = discharge_error.max((r[u] - discharge(off + since)).abs());
             }

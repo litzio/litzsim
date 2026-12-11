@@ -218,6 +218,9 @@ fn signal_voltage_and_sensor_use_the_left_electrical_solution() {
     // At 0.1 s the sensor reads the held 1 V, so the new derivative is -1.9.
     assert_eq!(sensed[1], (0.1, 1.0));
     assert!((x[1].1 - 0.855).abs() < 1e-14, "{x:?}");
-    assert_eq!(voltage[1], x[1]);
+    // The source stays continuous at the boundary and reaches the new
+    // command at the next grid time, where the sensor reads it.
+    assert_eq!(voltage[1], (0.1, 1.0));
+    assert_eq!(voltage[2], (0.2, x[1].1));
     assert_eq!(sensed[2].1, x[1].1);
 }

@@ -52,10 +52,14 @@ fn transformer_keeps_two_component_history_without_a_winding_cut() {
     let wave = simulate(&document(&input), || false).unwrap();
     let row = wave.rows().find(|row| row[0] == 4.0 * h).unwrap();
 
-    // The secondary is 8 V in series with 2/9 ohm. With h == L,
-    // i_next = (i + s/2 + 4) / (10/9) and s_next = 8 - 2*i_next/9.
-    // Keeping the two components gives 0x1.a36e2eb1c432dp+1 at 4h.
-    let expected = f64::from_bits(0x400a_36e2_eb1c_432d);
+    // The secondary is 8 V in series with 2/9 ohm. With h == L the
+    // winding voltage 8 - 2i/9 decays by z = -2/9 per step. t = 0
+    // restarts with two backward Euler halves; the next three steps are
+    // TR-BDF2, whose first stage needs the slope as well as the current.
+    let z: f64 = -2.0 / 9.0;
+    let a = 1.0 - 0.5_f64.sqrt();
+    let tr_bdf2 = (1.0 + (1.0 - 2.0 * a) * z) / (1.0 - a * z).powi(2);
+    let expected = 8.0 * (1.0 - z / 2.0).powi(-2) * tr_bdf2.powi(3);
     assert!((row[channel(&wave, "VM1_V")] - expected).abs() <= 1e-12 * expected);
 }
 

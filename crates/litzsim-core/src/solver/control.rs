@@ -866,7 +866,6 @@ pub(super) struct Control<'a> {
     power_inputs: BTreeMap<&'a str, (&'static str, usize)>,
     source_path: Vec<usize>,
     resistance_consumers: BTreeMap<usize, &'a str>,
-    active: bool,
     comparators: Vec<usize>,
     search_sources: Vec<usize>,
     physical_sources: Vec<usize>,
@@ -1507,14 +1506,6 @@ impl<'a> Control<'a> {
             values[index] = not(values[blocks[index].inputs[0]]);
         }
         let late_affected = vec![false; blocks.len()];
-        let active = blocks
-            .iter()
-            .enumerate()
-            .any(|(index, block)| match block.equation {
-                Equation::Pwm => false,
-                Equation::SineTheta { .. } => drives_power[index],
-                _ => true,
-            });
         let order = order
             .into_iter()
             .filter_map(|index| match feedback_of[index] {
@@ -1543,7 +1534,6 @@ impl<'a> Control<'a> {
             power_inputs,
             source_path,
             resistance_consumers,
-            active,
             observer_comparators: comparators.iter().any(|&i| !drives_power[i]),
             drives_power,
             comparators,
@@ -1612,10 +1602,6 @@ impl<'a> Control<'a> {
         ticks.chain(corners).fold(f64::INFINITY, f64::min)
     }
 
-    pub(super) fn active(&self) -> bool {
-        self.active
-    }
-
     pub(super) fn step_limit(&self) -> Option<(&str, f64, f64)> {
         self.step_limit
     }
@@ -1632,19 +1618,54 @@ impl<'a> Control<'a> {
         self.values[index]
     }
 
+    pub(super) fn values(&self) -> &[f64] {
+        &self.values
+    }
+
+    /// An output that changes only at a scheduled or located event: a PWM
+    /// level, a comparator or a digital gate. A power input steps with it.
+    pub(super) fn is_discrete(&self, index: usize) -> bool {
+        matches!(
+            self.blocks[index].equation,
+            Equation::Pwm
+                | Equation::DutyPwm { .. }
+                | Equation::DigitalPwm { .. }
+                | Equation::PhaseShiftPwm { .. }
+                | Equation::ScheduledOutput
+                | Equation::Comparator
+                | Equation::Not { digital: true }
+        )
+    }
+
     pub(super) fn source_endpoint(&self, time: f64, values: &mut Vec<f64>) -> Result<(), Error> {
-        values.clone_from(&self.values);
+        self.source_values(time, false, &self.values, values)
+    }
+
+    /// Evaluate the time sources and stateless operators that feed power
+    /// inputs at `time`, on its `right` or left side, from `held` values of
+    /// every other block.
+    pub(super) fn source_values(
+        &self,
+        time: f64,
+        right: bool,
+        held: &[f64],
+        values: &mut Vec<f64>,
+    ) -> Result<(), Error> {
+        values.clear();
+        values.extend_from_slice(held);
         for &i in &self.source_path {
             let block = &self.blocks[i];
-            values[i] = if block.equation.is_time_source() {
-                block.equation.left_value(time)
-            } else {
+            values[i] = if !block.equation.is_time_source() {
                 block.equation.combinational_value(
                     block.id,
                     time,
                     |pin| values[block.inputs[pin]],
                     block.inputs.len(),
                 )?
+            } else if right {
+                block.equation.source_value(time)
+            } else {
+                block.equation.left_value(time)
             };
         }
         Ok(())

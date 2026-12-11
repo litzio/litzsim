@@ -22,6 +22,9 @@ pub(super) struct Storage {
     pub(super) scale: f64,
     pub(super) state: f64,
     pub(super) slope: Option<f64>,
+    /// The element's electrical block is restarting after a discontinuity:
+    /// integrate with backward Euler and ignore the stored slope.
+    pub(super) restart: bool,
 }
 
 impl Storage {
@@ -31,6 +34,7 @@ impl Storage {
             scale,
             state: initial,
             slope: None,
+            restart: false,
         }
     }
 
@@ -274,21 +278,44 @@ pub(super) fn assemble<M: Matrix>(matrix: &mut M, device: &Device<'_>, sample: S
             matrix.add(n, p, -g.clone());
             matrix.add(n, n, g);
         }
-        Relation::Branch(branch) => {
-            let Port { p, n } = branch.port;
-            let k = Some(branch.index);
-            matrix.add(p, k, raw(1.0));
-            matrix.add(n, k, raw(-1.0));
-            let (voltage, coefficient, rhs) = branch
-                .constitutive_row::<M::Value>(sample, matrix.state_supplies_rhs(branch.index));
-            if voltage {
-                matrix.add(k, p, raw(1.0));
-                matrix.add(k, n, raw(-1.0));
-            }
-            matrix.add(k, k, coefficient);
-            matrix.rhs(branch.index, rhs);
-        }
+        Relation::Branch(branch) => assemble_branch(matrix, branch, sample),
     });
+}
+
+/// Stamp a storage device with a stage's own history in place of its stored
+/// one: `storage.state` and `storage.slope` select the companion over `sample.h`.
+pub(super) fn assemble_storage<M: Matrix>(
+    matrix: &mut M,
+    device: &Device<'_>,
+    storage: Storage,
+    sample: Sample,
+) {
+    let branch = Branch {
+        port: Port {
+            p: device.p,
+            n: device.n,
+        },
+        index: device.branch(),
+        series: device.series_resistance,
+        law: Law::Storage(storage),
+    };
+    assemble_branch(matrix, branch, sample);
+}
+
+fn assemble_branch<M: Matrix>(matrix: &mut M, branch: Branch, sample: Sample) {
+    let raw = M::Value::raw;
+    let Port { p, n } = branch.port;
+    let k = Some(branch.index);
+    matrix.add(p, k, raw(1.0));
+    matrix.add(n, k, raw(-1.0));
+    let (voltage, coefficient, rhs) =
+        branch.constitutive_row::<M::Value>(sample, matrix.state_supplies_rhs(branch.index));
+    if voltage {
+        matrix.add(k, p, raw(1.0));
+        matrix.add(k, n, raw(-1.0));
+    }
+    matrix.add(k, k, coefficient);
+    matrix.rhs(branch.index, rhs);
 }
 
 impl Branch {
