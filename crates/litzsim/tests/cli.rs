@@ -509,7 +509,12 @@ fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
         (
             &["apply", "--help"],
             "Usage: litzsim apply",
-            "no operation creates a definition yet",
+            "Use createSubcircuit with ids and name",
+        ),
+        (
+            &["import", "--help"],
+            "Usage: litzsim import",
+            "With --replace and no --from, read the recorded source",
         ),
         (
             &["serve", "--help"],
@@ -581,6 +586,18 @@ fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
             include_str!("../../../examples/rc.litzsim"),
             "insertInBranch",
             &["op", "type", "terminals", "from", "to"],
+        ),
+        (
+            "digital-pwm-buck.litzsim",
+            include_str!("../../../examples/digital-pwm-buck.litzsim"),
+            "createSubcircuit",
+            &["op", "ids", "name"],
+        ),
+        (
+            "meter-import.litzsim",
+            include_str!("../../../examples/rc.litzsim"),
+            "importSubcircuit",
+            &["op", "bundle", "source"],
         ),
     ];
     for (file, document, op, required) in cases {
@@ -1136,6 +1153,74 @@ fn completed_run_reports_solver_warning_and_step() {
 }
 
 #[test]
+fn folding_a_signal_driver_saves_and_reports_inherited_clocks() {
+    let folder = TestDirectory::new("fold-clock-driver");
+    let fold = |file: &str, source: &Value, name: &str, ids: &[&str]| {
+        std::fs::write(folder.0.join(file), source.to_string()).unwrap();
+        let inspected = folder.run(&["inspect", file, "--json", "--only", "revision"], true);
+        let ops = json!([{"op":"createSubcircuit","ids":ids,"name":name}]);
+        std::fs::write(folder.0.join("ops.json"), ops.to_string()).unwrap();
+        let edited = folder.run(
+            &[
+                "apply",
+                file,
+                "--expect",
+                inspected["revision"].as_str().unwrap(),
+                "--ops",
+                "ops.json",
+                "--only",
+                "receipt,layout",
+            ],
+            true,
+        );
+        assert_eq!(edited["receipt"]["created"], json!(["X1"]));
+        let drawing = folder.run(&["layout", file, "--json"], true);
+        assert_eq!(
+            edited["layout"]["inheritedClocks"],
+            drawing["inheritedClocks"]
+        );
+        drawing
+    };
+
+    let minimal = json!({
+        "version":17,
+        "parts":{
+            "Ref":{"type":"constant","parameters":{"value":2}},
+            "PI":{"type":"pi","parameters":{"kp":1,"ki":1,"min":-10,"max":10,"initialIntegral":0}}
+        },
+        "nets":{"ref":["Ref.out","PI.in"]},
+        "layout":{},
+        "simulation":{"timeStep_s":0.001,"stopTime_s":0.002}
+    });
+    let drawing = fold("minimal.litzsim", &minimal, "Source", &["Ref"]);
+    assert_eq!(drawing["inheritedClocks"]["PI"]["state"], "continuous");
+    folder.run(&["run", "minimal.litzsim", "minimal.litzwave"], true);
+
+    let mut buck: Value =
+        serde_json::from_str(include_str!("../../../examples/buck-dual-loop.litzsim")).unwrap();
+    let gates = buck["nets"]
+        .as_object_mut()
+        .unwrap()
+        .remove("gate")
+        .unwrap();
+    buck["nets"]["PWM"] = gates;
+    let drawing = fold(
+        "buck.litzsim",
+        &buck,
+        "Pwm",
+        &["PWM", "ZOH_V", "ZOH_I", "REF", "PI_I", "LOAD"],
+    );
+    assert_eq!(
+        drawing["inheritedClocks"]["PI_V"]["clock"],
+        json!({
+            "mode":"pwm", "pwm":"X1/PWM_inner", "position":0.0
+        })
+    );
+    assert_eq!(drawing["inheritedClocks"].as_object().unwrap().len(), 1);
+    folder.run(&["run", "buck.litzsim", "buck.litzwave"], true);
+}
+
+#[test]
 fn a_definition_with_blocks_flattens_inside_its_scope() {
     let folder = TestDirectory::new("subcircuit-flat");
     let nested = include_str!("../../litzsim-core/tests/subcircuits/nested.litzsim");
@@ -1165,6 +1250,7 @@ fn a_definition_with_blocks_flattens_inside_its_scope() {
     for request in [
         json!({"op": "ping"}),
         json!({"op": "inspect", "file": "nested.litzsim", "in": "Drive", "only": "flat"}),
+        json!({"op": "subcircuitBundle", "file": "nested.litzsim", "name": "Drive"}),
         json!({"op": "ping"}),
     ] {
         writeln!(input, "{request}").unwrap();
@@ -1175,6 +1261,10 @@ fn a_definition_with_blocks_flattens_inside_its_scope() {
         if request["op"] == "inspect" {
             assert_eq!(response["flat"], flat["flat"]);
         }
+        if request["op"] == "subcircuitBundle" {
+            let bundle = response["bundle"].as_object().unwrap();
+            assert_eq!(bundle.keys().collect::<Vec<_>>(), ["Drive", "Stage"]);
+        }
     }
     drop(input);
     assert!(child.wait().unwrap().success());
@@ -1183,24 +1273,126 @@ fn a_definition_with_blocks_flattens_inside_its_scope() {
 #[test]
 fn a_subcircuit_run_snapshot_alone_reproduces_the_waveform() {
     let folder = TestDirectory::new("subcircuit-run");
-    let nested = include_str!("../../litzsim-core/tests/subcircuits/nested.litzsim");
-    std::fs::write(folder.0.join("nested.litzsim"), nested).unwrap();
+    let nested: Value = serde_json::from_str(include_str!(
+        "../../litzsim-core/tests/subcircuits/nested.litzsim"
+    ))
+    .unwrap();
+    let write =
+        |file: &str, doc: &Value| std::fs::write(folder.0.join(file), doc.to_string()).unwrap();
+    let mut source = json!({
+        "version":17,"parts":{},"nets":{},"layout":{},
+        "subcircuits":nested["subcircuits"],"simulation":nested["simulation"]
+    });
+    let mut target = nested.clone();
+    target.as_object_mut().unwrap().remove("subcircuits");
+    target["parts"].as_object_mut().unwrap().remove("X1");
+    target["layout"].as_object_mut().unwrap().remove("X1");
+    for pins in target["nets"].as_object_mut().unwrap().values_mut() {
+        pins.as_array_mut()
+            .unwrap()
+            .retain(|pin| !pin.as_str().unwrap().starts_with("X1."));
+    }
+    let file = "nested.litzsim";
+    let input = "source.litzsim";
+    let relocated = "relocated.litzsim";
+    write(file, &target);
+    write(input, &source);
+    let revision = || {
+        folder.run(&["inspect", file, "--json", "--only", "revision"], true)["revision"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let import = |from: Option<&str>, replace: bool, ok: bool| {
+        let rev = revision();
+        let mut args = vec!["import", file, "--expect", &rev, "--name", "Drive"];
+        if let Some(from) = from {
+            args.extend(["--from", from]);
+        }
+        if replace {
+            args.push("--replace");
+        }
+        folder.run(&args, ok)
+    };
+    let imported = import(Some(input), false, true);
+    let path = folder.0.join(file);
+    let bytes = std::fs::read(&path).unwrap();
+    assert_eq!(
+        litzsim_core::circuit::Document::from_bytes(&bytes)
+            .unwrap()
+            .to_bytes(),
+        bytes
+    );
+    assert_eq!(
+        import(Some(input), false, true)["diskRevision"],
+        imported["diskRevision"]
+    );
+    let ops = json!([
+        {"op":"add","type":"subcircuit","definition":"Drive","grid":[8,0]},
+        {"op":"setParameter","id":"X1","key":"kb","value":"k_total*2"},
+        {"op":"connect","a":"STEP1.out","b":"X1.in"},
+        {"op":"connect","a":"R1.p","b":"X1.p"},
+        {"op":"connect","a":"R1.n","b":"X1.n"}
+    ]);
+    write("ops.json", &ops);
+    folder.run(
+        &["apply", file, "--expect", &revision(), "--ops", "ops.json"],
+        true,
+    );
+
+    source["subcircuits"]["Stage"]["parts"]["G1"]["parameters"]["gain"] = json!("2*k");
+    write(input, &source);
+    let collision = import(Some(input), false, false);
+    assert_eq!(collision["error"]["targetId"], "Stage");
+    let refreshed = import(None, true, true);
+    assert_eq!(
+        refreshed["document"]["parts"]["X1"]["parameters"]["kb"],
+        "k_total*2"
+    );
+    assert_eq!(
+        refreshed["document"]["subcircuits"]["Stage"]["parts"]["G1"]["parameters"]["gain"],
+        "2*k"
+    );
+
+    std::fs::rename(folder.0.join(input), folder.0.join(relocated)).unwrap();
+    assert!(
+        import(None, true, false)["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("--from")
+    );
+    let relinked = import(Some(relocated), true, true);
+    for name in ["Drive", "Stage"] {
+        assert_eq!(
+            relinked["document"]["subcircuits"][name]["source"]["file"],
+            relocated
+        );
+    }
+    let bytes = std::fs::read(&path).unwrap();
+    let drive = &mut source["subcircuits"]["Drive"];
+    drive["parts"].as_object_mut().unwrap().remove("p");
+    drive["layout"].as_object_mut().unwrap().remove("p");
+    drive["nets"]["out"] = json!(["Rs.n"]);
+    write(relocated, &source);
+    assert_eq!(import(None, true, false)["error"]["reason"], "inUse");
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+
     let started = folder.run(&["start", "nested.litzsim"], true);
     let run = PathBuf::from(started["runDirectory"].as_str().unwrap());
     terminal(&folder, run.to_str().unwrap(), "completed");
     // The snapshot keeps the definitions; it runs without the source file.
     std::fs::remove_file(folder.0.join("nested.litzsim")).unwrap();
+    std::fs::remove_file(folder.0.join(relocated)).unwrap();
     let snapshot = run.join("circuit.litzsim");
     folder.run(&["run", snapshot.to_str().unwrap(), "again.litzwave"], true);
-    let staged = litzsim_core::waves::read(&run.join("result.litzwave")).unwrap();
-    let again = litzsim_core::waves::read(&folder.0.join("again.litzwave")).unwrap();
-    let names = |wave: &litzsim_core::waves::Waveform| -> Vec<String> {
-        wave.channels().iter().map(|c| c.name.clone()).collect()
-    };
-    assert_eq!(names(&staged), names(&again));
-    assert!(names(&staged).contains(&"X1/S2/G1_out".to_owned()));
+    let wave = run.join("result.litzwave");
+    assert_eq!(
+        std::fs::read(&wave).unwrap(),
+        std::fs::read(folder.0.join("again.litzwave")).unwrap()
+    );
+    let staged = litzsim_core::waves::read(&wave).unwrap();
+    assert!(staged.channels().iter().any(|c| c.name == "X1/S2/G1_out"));
     assert!(staged.rows().len() > 1);
-    assert!(staged.rows().eq(again.rows()));
 }
 
 #[test]

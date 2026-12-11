@@ -17,7 +17,7 @@ fn rejected(source: &Value) -> Error {
 }
 
 fn run(document: &Document) -> Waveform {
-    solver::simulate(&document.flatten().unwrap(), || false).unwrap()
+    solver::simulate(document, || false).unwrap()
 }
 
 fn ops(batch: Value) -> Vec<Operation> {
@@ -45,19 +45,21 @@ fn names(document: &Document, field: &str) -> Vec<String> {
 
 /// The folded circuit runs the flat reference: same channels (path IDs with
 /// `/` written as `_`) and bit-identical samples.
-fn assert_same_run(folded: &str, flat: &str) {
-    let folded = document(&fixture(folded));
-    let flat = document(&fixture(flat));
+fn assert_same_run(folded: &Document, flat: &Document) {
     // Solver order follows the sorted IDs; the byte comparison below only
     // holds when renaming keeps that order.
     for field in ["parts", "nets"] {
+        assert_eq!(expanded_names(folded, field), names(flat, field), "{field}");
+    }
+    let inspect = serde_json::to_value(folded.inspect()).unwrap();
+    let (folded, flat) = (run(folded), run(flat));
+    for channel in folded.channels().iter().filter(|c| c.name.contains('/')) {
         assert_eq!(
-            expanded_names(&folded, field),
-            names(&flat, field),
-            "{field}"
+            inspect["measurements"][&channel.name]["unit"], channel.unit,
+            "{}",
+            channel.name
         );
     }
-    let (folded, flat) = (run(&folded), run(&flat));
     let channels = |wave: &Waveform| -> Vec<String> {
         wave.channels()
             .iter()
@@ -72,24 +74,81 @@ fn assert_same_run(folded: &str, flat: &str) {
     }
 }
 
+const PFC_CONTROL: &[&str] = &[
+    "Zero", "Car1", "Cmp1H", "Cmp1L", "Car2", "Cmp2H", "Cmp2L", "Cmp3H", "Cmp3L", "Iref", "Feed",
+    "Error1", "PI1", "Duty1", "Error2", "PI2", "Duty2", "Vset", "Verror", "G",
+];
+
+fn fold(original: &Value, stop: f64, ids: &[&str], name: &str) -> Document {
+    let mut source = original.clone();
+    source["simulation"]["stopTime_s"] = json!(stop);
+    let folded = edit(
+        &document(&source),
+        None,
+        json!([
+            {"op":"createSubcircuit","ids":ids,"name":name}
+        ]),
+    )
+    .unwrap();
+    let bytes = folded.to_bytes();
+    assert_eq!(Document::from_bytes(&bytes).unwrap().to_bytes(), bytes);
+    folded
+}
+
 #[test]
 fn pfc_control_in_one_definition_runs_like_the_flat_circuit() {
-    assert_same_run("pfc-control.litzsim", "pfc-control-flat.litzsim");
+    let original = serde_json::from_str(include_str!("../../../examples/pfc.litzsim")).unwrap();
+    let stop = 0.003;
+    let folded = fold(&original, stop, PFC_CONTROL, "Control");
+    let stored = serde_json::to_value(&folded).unwrap();
+    assert_eq!(
+        stored["subcircuits"]["Control"]["parts"]["Cmp1H"]["type"],
+        "outputPort"
+    );
+    assert_eq!(
+        stored["subcircuits"]["Control"]["parts"]["CS1"]["type"],
+        "inputPort"
+    );
+    let mut flat = fixture("pfc-control-flat.litzsim");
+    flat["simulation"]["stopTime_s"] = json!(stop);
+    assert_same_run(&folded, &document(&flat));
 }
 
 #[test]
 fn clocked_control_in_one_definition_runs_like_the_flat_circuit() {
     // The sampler's SOC and the PI's ISR follow the digital PWM inside the block.
-    assert_same_run(
-        "digital-pwm-regulator.litzsim",
-        "digital-pwm-regulator-flat.litzsim",
+    let original =
+        serde_json::from_str(include_str!("../../../examples/digital-pwm-buck.litzsim")).unwrap();
+    let folded = fold(
+        &original,
+        0.0005,
+        &["ZOH_V", "REF", "ERR", "PI_V", "DPWM1"],
+        "Regulator",
     );
+    assert_same_run(
+        &folded,
+        &document(&fixture("digital-pwm-regulator-flat.litzsim")),
+    );
+    for ids in [json!(["PI_V"]), json!(["DPWM1"])] {
+        let error = edit(
+            &document(&original),
+            None,
+            json!([
+                {"op":"createSubcircuit","ids":ids,"name":"ClockCut"}
+            ]),
+        )
+        .unwrap_err();
+        assert!(
+            error.message.contains("crosses the subcircuit boundary"),
+            "{error:?}"
+        );
+    }
 }
 
 #[test]
 fn nested_definitions_with_different_gains_run_like_the_flat_circuit() {
-    assert_same_run("nested.litzsim", "nested-flat.litzsim");
     let nested = document(&fixture("nested.litzsim"));
+    assert_same_run(&nested, &document(&fixture("nested-flat.litzsim")));
     let instances = serde_json::to_value(nested.instance_info()).unwrap();
     assert_eq!(instances["X1"]["variables"]["kb"], json!(4.0));
     assert_eq!(instances["X1/S1"]["variables"]["k"], json!(2.0));
@@ -104,6 +163,61 @@ fn nested_definitions_with_different_gains_run_like_the_flat_circuit() {
     let drive = nested.scoped("Drive").unwrap().flat_json().unwrap();
     assert_eq!(drive["parts"]["S2/G1"]["parameters"]["gain"], json!(3.0));
     assert_eq!(drive["nets"]["m"], json!(["S1/G1.out", "S2/G1.in"]));
+}
+
+#[test]
+fn imported_pfc_and_cllc_run_like_the_flat_system() {
+    let mut system: Value =
+        serde_json::from_str(include_str!("../../../examples/pfc-cllc-system.litzsim")).unwrap();
+    system["simulation"]["stopTime_s"] = json!(0.001);
+    // Independently assemble the flat topology by joining the original stages
+    // at dc/ret, starting from the flat PFC control benchmark.
+    let pfc = fixture("pfc-control-flat.litzsim");
+    let cllc: Value =
+        serde_json::from_str(include_str!("../../../examples/clllc-current-loop.litzsim")).unwrap();
+    let mut parts = serde_json::Map::new();
+    let mut nets = std::collections::BTreeMap::<String, Vec<String>>::new();
+    for (source, prefix, removed, outside) in [
+        (
+            &pfc,
+            "X1_",
+            &["Load", "Rstep"][..],
+            &["Cdc", "Vac", "GND"][..],
+        ),
+        (&cllc, "X2_", &["Bus", "G"][..], &["Bat"][..]),
+    ] {
+        let part_id = |id: &str| {
+            if outside.contains(&id) {
+                id.to_owned()
+            } else {
+                format!("{prefix}{id}")
+            }
+        };
+        for (id, part) in source["parts"].as_object().unwrap() {
+            if !removed.contains(&id.as_str()) {
+                parts.insert(part_id(id), part.clone());
+            }
+        }
+        for (id, pins) in source["nets"].as_object().unwrap() {
+            let net = match id.as_str() {
+                "bus" => "dc".into(),
+                "g" => "ret".into(),
+                "ac" | "neutral" | "dc" | "ret" | "battery" | "bn" => id.clone(),
+                _ => format!("{prefix}{id}"),
+            };
+            nets.entry(net)
+                .or_default()
+                .extend(pins.as_array().unwrap().iter().filter_map(|pin| {
+                    let (id, terminal) = pin.as_str().unwrap().split_once('.').unwrap();
+                    (!removed.contains(&id)).then(|| format!("{}.{terminal}", part_id(id)))
+                }));
+        }
+    }
+    nets.retain(|_, pins| !pins.is_empty());
+    let flat = document(&json!({
+        "version":17, "parts":parts, "nets":nets, "layout":{}, "simulation":system["simulation"]
+    }));
+    assert_same_run(&document(&system), &flat);
 }
 
 #[test]
@@ -182,6 +296,65 @@ fn labels_join_only_inside_one_block() {
 }
 
 #[test]
+fn folding_a_label_boundary_captures_direct_variable_values() {
+    let mut source = labelled();
+    source["variables"] = json!({"base":2,"factor":"2*base"});
+    source["parts"]["O3"]["parameters"]["gain"] = json!("factor");
+    // O3 and Five share only a label, with no drawn net crossing the selection.
+    let folded = fold(&source, 0.002, &["Five", "Lt"], "Driver");
+    let stored = serde_json::to_value(&folded).unwrap();
+    assert_eq!(
+        stored["subcircuits"]["Driver"]["parts"]["sig"]["type"],
+        "outputPort"
+    );
+    let folded = edit(
+        &folded,
+        None,
+        json!([{"op":"createSubcircuit","ids":["O3"],"name":"Consumer"}]),
+    )
+    .unwrap();
+    let stored = serde_json::to_value(&folded).unwrap();
+    assert_eq!(
+        stored["subcircuits"]["Consumer"]["variables"],
+        json!({"factor":4.0})
+    );
+    assert_eq!(
+        stored["parts"]["X4"]["parameters"],
+        json!({"factor":"factor"})
+    );
+    let changed = edit(
+        &folded,
+        None,
+        json!([{"op":"setVariable","name":"base","value":3}]),
+    )
+    .unwrap();
+    assert_eq!(
+        changed.flat_json().unwrap()["parts"]["X4/O3"]["parameters"]["gain"],
+        6.0
+    );
+    let wave = run(&changed);
+    let index = wave
+        .channels()
+        .iter()
+        .position(|c| c.name == "X4/O3_out")
+        .unwrap();
+    assert_eq!(wave.rows().last().unwrap()[index], 30.0);
+
+    // A fold inside an existing definition keeps that definition's interface.
+    let nested = edit(
+        &folded,
+        Some("Amp"),
+        json!([
+            {"op":"createSubcircuit","ids":["G"],"name":"Core"}
+        ]),
+    )
+    .unwrap();
+    let flat = nested.flat_json().unwrap();
+    assert_eq!(flat["parts"]["X1/X1/G"]["parameters"]["gain"], 2.0);
+    assert_eq!(flat["parts"]["X2/X1/G"]["parameters"]["gain"], 3.0);
+}
+
+#[test]
 fn definitions_see_only_their_own_variables() {
     let mut source = fixture("nested.litzsim");
     source["subcircuits"]["Stage"]["parts"]["G1"]["parameters"]["gain"] = json!("k_total");
@@ -229,7 +402,9 @@ fn cyclic_definitions_are_rejected() {
 
 #[test]
 fn ports_are_the_block_terminals() {
-    let nested = document(&fixture("nested.litzsim"));
+    let mut source = fixture("nested.litzsim");
+    source["bends"] = json!({"X1.p":{"x":5,"y":6}, "X1.n":{"x":7,"y":8}});
+    let nested = document(&source);
     // A port still wired at a block cannot be deleted.
     let error = edit(&nested, Some("Stage"), json!([{"op":"delete","id":"out"}])).unwrap_err();
     assert_eq!(error.reason, Some("inUse"));
@@ -246,6 +421,22 @@ fn ports_are_the_block_terminals() {
     .unwrap();
     let stored: Value = serde_json::from_slice(&renamed.to_bytes()).unwrap();
     assert_eq!(stored["nets"]["load"], json!(["X1.plus", "R1.p", "C1.p"]));
+    let swapped = edit(
+        &nested,
+        Some("Drive"),
+        json!([
+            {"op":"rename","id":"p","newId":"Tmp"},
+            {"op":"rename","id":"n","newId":"p"},
+            {"op":"rename","id":"Tmp","newId":"n"}
+        ]),
+    )
+    .unwrap();
+    let stored = serde_json::to_value(&swapped).unwrap();
+    assert_eq!(stored["nets"]["load"], json!(["X1.n", "R1.p", "C1.p"]));
+    assert_eq!(
+        stored["bends"],
+        json!({"X1.n":{"x":5,"y":6}, "X1.p":{"x":7,"y":8}})
+    );
     // A port no block wires can be deleted.
     let disconnected = edit(&nested, None, json!([{"op":"disconnect","pin":"X1.n"}])).unwrap();
     let deleted = edit(
@@ -259,6 +450,58 @@ fn ports_are_the_block_terminals() {
     // An electrical port left open is an unconnected pin when the circuit runs.
     let error = disconnected.flatten().unwrap_err();
     assert!(error.message.contains("X1.n"), "{error:?}");
+}
+
+#[test]
+fn pass_through_reports_the_open_block_input() {
+    let mut source = json!({
+        "version":17,
+        "subcircuits":{"Pass":{
+            "parts":{
+                "in":{"type":"inputPort","parameters":{"side":"left"}},
+                "out":{"type":"outputPort","parameters":{"side":"right"}}
+            },
+            "nets":{"pass":["in.p","out.p"]},"layout":{}
+        }},
+        "parts":{
+            "X1":{"type":"subcircuit","definition":"Pass","parameters":{}},
+            "Tag":{"type":"label","parameters":{"text":"outer"}},
+            "S":{"type":"constant","parameters":{"value":2},"record":{"output":true}}
+        },
+        "nets":{"wire":["X1.out","Tag.p"]},"layout":{},
+        "simulation":{"timeStep_s":0.001,"stopTime_s":0.002}
+    });
+    let wave = run(&document(&source));
+    assert_eq!(wave.channels()[1].name, "S_out");
+    assert_eq!(wave.rows().last().unwrap(), [0.002, 2.0]);
+
+    source["parts"]["G"] = json!({"type":"gain","parameters":{"gain":1}});
+    source["nets"]["wire"] = json!(["X1.out", "G.in"]);
+    let error = solver::simulate(&document(&source), || false).unwrap_err();
+    assert_eq!(error.target_id.as_deref(), Some("X1.in"));
+
+    // The input and the consumer are on separate drawn nets on both sheets.
+    let pass = &mut source["subcircuits"]["Pass"];
+    pass["parts"]["A"] = json!({"type":"label","parameters":{"text":"inner"}});
+    pass["parts"]["B"] = pass["parts"]["A"].clone();
+    pass["nets"] = json!({"left":["in.p","A.p"],"right":["B.p","out.p"]});
+    source["parts"]["Twin"] = source["parts"]["Tag"].clone();
+    source["nets"] = json!({"wire":["X1.out","Tag.p"],"consumer":["Twin.p","G.in"]});
+    let error = solver::simulate(&document(&source), || false).unwrap_err();
+    assert_eq!(error.target_id.as_deref(), Some("X1.in"));
+
+    // Keep the originating port when the floating signal crosses another
+    // definition's output before reaching the paired labels.
+    source["subcircuits"]["Relay"] = json!({
+        "parts":{
+            "Inner":{"type":"subcircuit","definition":"Pass","parameters":{}},
+            "out":{"type":"outputPort","parameters":{"side":"right"}}
+        },
+        "nets":{"relay":["Inner.out","out.p"]},"layout":{}
+    });
+    source["parts"]["X1"]["definition"] = json!("Relay");
+    let error = solver::simulate(&document(&source), || false).unwrap_err();
+    assert_eq!(error.target_id.as_deref(), Some("X1/Inner.in"));
 }
 
 #[test]
@@ -297,6 +540,23 @@ fn blocks_are_added_and_parameters_return_to_the_default() {
     )
     .unwrap_err();
     assert!(error.message.contains("Missing"), "{error:?}");
+
+    let mut source = fixture("nested.litzsim");
+    source["subcircuits"]["Stage"]["variables"]["unused"] = json!(2);
+    source["subcircuits"]["Drive"]["parts"]["S1"]["parameters"]["unused"] = json!(3);
+    let error = edit(
+        &document(&source),
+        Some("Stage"),
+        json!([
+            {"op":"removeVariable","name":"unused"}
+        ]),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.uses,
+        ["/subcircuits/Drive/parts/S1/parameters/unused"]
+    );
+    assert!(error.message.contains("null"), "{error:?}");
 }
 
 #[test]

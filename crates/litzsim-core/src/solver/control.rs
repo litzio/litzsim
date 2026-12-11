@@ -2645,11 +2645,14 @@ fn signal_drivers<'a>(
         for terminal in &net.terminals {
             if document.circuit().require_pin(terminal)? == PinKind::SignalOutput {
                 let (part, _) = terminal.split_once('.').expect("validated terminal");
-                let index = extra_outputs
+                // A scoped layout still shows definition inputs as sources at
+                // its boundary. Only compiled outputs contribute a driver.
+                if let Some(&index) = extra_outputs
                     .get(&terminal[..])
-                    .copied()
-                    .unwrap_or(indices[part]);
-                drivers.insert(id, index);
+                    .or_else(|| indices.get(part))
+                {
+                    drivers.insert(id, index);
+                }
             }
         }
     }
@@ -2843,13 +2846,35 @@ pub(crate) fn inherited_clocks<'a>(
     document: &'a Document,
     connections: &Connections<'a>,
 ) -> Result<BTreeMap<&'a str, InheritedClock>, Error> {
-    let parts: Vec<_> = document.control_parts().collect();
-    if !parts
-        .iter()
+    if !document
+        .control_parts()
         .any(|(_, part)| inherits_clock(part) && !part.parameters.contains_key("sampleClock"))
     {
         return Ok(BTreeMap::new());
     }
+    match document.flatten_for_layout()? {
+        std::borrow::Cow::Borrowed(_) => inherited_clocks_on_sheet(document, connections),
+        std::borrow::Cow::Owned(flat) => {
+            let connections = flat.circuit().connections();
+            let clocks = inherited_clocks_on_sheet(&flat, &connections)?;
+            let visible = &document.circuit().parts;
+            Ok(clocks
+                .into_iter()
+                .filter_map(|(id, clock)| {
+                    visible
+                        .get_key_value(id)
+                        .map(|(id, _)| (id.as_str(), clock))
+                })
+                .collect())
+        }
+    }
+}
+
+fn inherited_clocks_on_sheet<'a>(
+    document: &'a Document,
+    connections: &Connections<'a>,
+) -> Result<BTreeMap<&'a str, InheritedClock>, Error> {
+    let parts: Vec<_> = document.control_parts().collect();
     let indices = parts
         .iter()
         .enumerate()

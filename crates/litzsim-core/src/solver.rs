@@ -161,7 +161,8 @@ pub fn simulate_with_details(
     document: &Document,
     should_stop: impl FnMut(f64) -> bool,
 ) -> Result<(Waveform, Vec<Warning>, IntegrationStep), Error> {
-    finite_switch::simulate(document.numeric(), should_stop)
+    let flat = document.flatten()?;
+    finite_switch::simulate(flat.numeric(), should_stop)
 }
 
 fn next_discontinuity(

@@ -59,11 +59,20 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
 
 ### 서브회로 조회와 편집
 
-[서브회로 파일 규격](file-format.md#서브회로)을 참고합니다. `inspect`의 `subcircuits`는 정의마다 단자(`ports`: 이름, 종류, 변), 변수(원본과 기본값), 그 정의를 쓰는 블록의 경로 ID(`usedBy`), 출처를 반환합니다. `instances`는 블록마다 경로 ID(`X1`, `X1/S1`), 정의 이름, 계산한 변수 값을 반환합니다. 해석기가 실행하는 펼친 회로는 `--only flat`으로만 받으며 `parts`와 `nets`를 담습니다.
+[서브회로 파일 규격](file-format.md#서브회로)을 참고합니다. `inspect`의 `subcircuits`는 정의마다 단자(`ports`: 이름, 종류, 변), 변수(원본과 기본값), 그 정의를 쓰는 블록의 경로 ID(`usedBy`), 출처를 반환합니다. `instances`는 블록마다 경로 ID(`X1`, `X1/S1`), 정의 이름, 계산한 변수 값을 반환합니다. 해석기가 실행하는 펼친 회로는 `--only flat`으로만 받으며 `parts`와 `nets`를 담습니다. 회로를 펼칠 수 있으면 `measurements`에 블록 안의 기록 채널도 `X1/L1_A` 같은 이름으로 표시합니다.
 
-`inspect`, `layout`, `apply`에 `--in NAME`을 붙이면 정의 `NAME` 안을 하나의 회로처럼 다룹니다. 예를 들어 `litzsim inspect system.litzsim --json --in Stage --only signalFlow`는 정의 안의 신호 흐름을, `litzsim apply system.litzsim --expect REV --ops ops.json --in Stage`는 정의 안의 소자·배선·변수에 기존 연산을 적용합니다. `revision`과 `--expect`는 파일 전체의 값을 씁니다. `setSimulation`은 정의 안에서 거절합니다. 정의를 만드는 연산은 아직 없으므로 파일의 `subcircuits`에 정의를 직접 써서 만든 뒤 `--in`으로 편집합니다. 블록의 `resolvedParameters`에는 블록이 덮어쓴 값과 정의 기본값을 합친 모든 정의 변수의 계산값이 들어갑니다. 단자 소자의 이름을 바꾸면 그 정의를 쓰는 모든 블록의 단자 연결이 함께 바뀝니다. 블록에 연결된 단자를 지우면 `reason: "inUse"`와 그 블록 위치(`uses`)를 담은 오류로 거절합니다.
+`inspect`, `layout`, `apply`에 `--in NAME`을 붙이면 정의 `NAME` 안을 하나의 회로처럼 다룹니다. 예를 들어 `litzsim inspect system.litzsim --json --in Stage --only signalFlow`는 정의 안의 신호 흐름을, `litzsim apply system.litzsim --expect REV --ops ops.json --in Stage`는 정의 안의 소자·배선·변수에 기존 연산을 적용합니다. `revision`과 `--expect`는 파일 전체의 값을 씁니다. 해석 설정과 가져오기는 파일 수준에서 이루어집니다. 블록의 `resolvedParameters`에는 블록이 덮어쓴 값과 정의 기본값을 합친 모든 정의 변수의 계산값이 들어갑니다. 단자 소자의 이름을 바꾸면 그 정의를 쓰는 모든 블록의 단자 연결이 함께 바뀝니다. 블록에 연결된 단자를 지우면 `reason: "inUse"`와 그 블록 위치(`uses`)를 담은 오류로 거절합니다.
 
 블록은 `{"op":"add","type":"subcircuit","definition":"Stage","grid":[x,y]}`로 추가하며 ID 접두어는 `X`입니다. 블록 값은 `setParameter`의 `key`에 정의 변수 이름을 넣어 바꾸고, `value: null`이면 정의 기본값으로 돌아갑니다. 정의에 없는 변수 이름은 거절합니다.
+
+`[{"op":"createSubcircuit","ids":["ZOH_V","REF","ERR","PI_V","DPWM1"],"name":"Regulator"}]`를 `apply`에 넘기면 [디지털 PWM 벅](../../examples/digital-pwm-buck.litzsim)의 제어부를 블록 하나로 접습니다. 경계를 지나는 넷마다 바깥 넷 이름으로 단자를 만들며, 신호 단자 방향은 구동 소자를 기준으로 정합니다. 이름이 겹치는 안쪽 소자에는 `_inner` 계열 접미사를 붙입니다. 선택이 쓰던 변수는 현재 계산값을 정의 기본값으로 저장하고 블록에서 바깥 변수와 연결합니다. 샘플 시계와 참조하는 PWM은 같은 쪽에 둡니다.
+
+```powershell
+litzsim import system.litzsim --expect REV --from pfc-stage.litzsim --name PFC
+litzsim import system.litzsim --expect REV --name PFC --replace
+```
+
+각 명령 전에 `inspect`로 현재 `REV`를 읽습니다. 가져오기는 이름을 지정한 정의와 그 안에서 쓰는 정의를 복사합니다. 이름과 내용이 같으면 공유합니다. 내용이 다르면 `--replace`가 필요합니다. 다시 가져와도 블록에서 설정한 값은 보존됩니다. 연결된 단자가 사라지거나 블록 값이 참조하는 변수가 사라지면 갱신을 거절합니다. 출처 파일을 옮겼으면 `--replace`와 `--from`으로 새 경로를 기록합니다. 가져온 정의는 `add`로 배치합니다. 기존 정의 변수의 블록 값을 지운 뒤 변수를 삭제하려면 블록에서 먼저 `setParameter`의 값을 `null`로 설정합니다.
 
 ### 회로 파일과 상주 모드
 
@@ -78,6 +87,7 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
 | `inspect` | `file` 또는 `document`. 파일 조회에서 `expectedDiskRevision`이 현재 파일과 같으면 `{"ok":true,"unchanged":true}` |
 | `layout` | `file` 또는 `document` |
 | `copy` | `document`, `partIds` 배열. 응답의 `text`는 직렬화한 조각입니다. |
+| `subcircuitBundle` | `file` 또는 `document`, 정의 이름 `name`. 응답의 `bundle`을 `apply`의 `importSubcircuit` 연산에 `source`, 선택 `replace`와 함께 넘깁니다. |
 | `paste` | `document`, `expectedRevision`, 조각 문자열 `text`, 선택 `grid`. 배치의 `paste`와 같은 연산을 적용해 `document`, `receipt`, `layout`을 반환합니다. |
 | `apply` | `document`, `expectedRevision`, `ops` |
 | `undo` | `document`, `expectedAfter`, `expectedBefore`, `previous`(편집 전 문서) |

@@ -11,6 +11,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod subcircuit;
+pub use subcircuit::{SubcircuitBundle, SubcircuitSource};
+
 #[derive(Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Operation {
@@ -26,6 +29,19 @@ pub enum Operation {
     Paste {
         fragment: Fragment,
         grid: Option<[i32; 2]>,
+    },
+    /// Move the selected parts into a new definition and put one block in their place.
+    CreateSubcircuit {
+        #[schemars(length(min = 1))]
+        ids: Vec<String>,
+        name: String,
+    },
+    /// Import a named definition and its dependencies. Use replace to update an import.
+    ImportSubcircuit {
+        bundle: SubcircuitBundle,
+        source: SubcircuitSource,
+        #[serde(default)]
+        replace: bool,
     },
     Move {
         id: String,
@@ -376,6 +392,13 @@ pub fn operation_schema() -> Value {
             {"op":"setParameter", "id":"X1", "key":"Kp", "value":"Kp_i"},
         ],
         [{"op":"setParameter", "id":"X1", "key":"Kp", "value":null}],
+        [{"op":"createSubcircuit", "ids":["ZOH_V","REF","ERR","PI_V","DPWM1"], "name":"Controller"}],
+        [{
+            "op":"importSubcircuit",
+            "bundle":{"Meter":{"parts":{"VM1":{"type":"voltmeter","parameters":{}}},"nets":{},"layout":{}}},
+            "source":{"file":"meter.litzsim","definition":"Meter"},
+            "replace":false
+        }],
     ]);
     schema
 }
@@ -462,6 +485,20 @@ pub fn apply(
             Operation::Paste { fragment, grid } => next.0.paste(fragment, *grid).map(|ids| {
                 edits.pasted.extend(ids.into_iter().map(|id| (id, index)));
             }),
+            Operation::CreateSubcircuit { ids, name } => {
+                next.create_subcircuit(ids, name).map(|()| {
+                    for id in ids {
+                        origins.remove(id.as_str());
+                        edits.parts.remove(id);
+                        edits.pasted.remove(id);
+                    }
+                })
+            }
+            Operation::ImportSubcircuit {
+                bundle,
+                source,
+                replace,
+            } => next.0.import_subcircuit(bundle, source, *replace),
             Operation::Rename { id, new_id } => next.0.rename(id, new_id).map(|()| {
                 if let Some(origin) = origins.remove(id.as_str()) {
                     origins.insert(new_id, origin);
@@ -551,7 +588,13 @@ pub fn apply_in(
         .cloned()
         .collect();
     let mut next = document.clone();
-    next.0.store_body(name, edited.document.0);
+    let mut edited_body = edited.document.0;
+    let scope = edited_body.scope.take().expect("definition scope");
+    if !std::sync::Arc::ptr_eq(&scope, body.0.scope.as_ref().expect("original scope")) {
+        next.0.subcircuits =
+            std::sync::Arc::unwrap_or_clone(std::sync::Arc::unwrap_or_clone(scope).definitions);
+    }
+    next.0.store_body(name, edited_body);
     next.0
         .update_ports(name, &deleted, &renamed)
         .map_err(|error| {
@@ -563,6 +606,14 @@ pub fn apply_in(
                 None => error,
             }
         })?;
+    for (index, op) in ops.iter().enumerate() {
+        if let Operation::RemoveVariable { name: variable } = op
+            && !next.0.subcircuits[name].variables.contains_key(variable)
+            && let Err(error) = next.0.check_override_removal(name, variable)
+        {
+            return Err(operation_failed(error, index));
+        }
+    }
     next.refresh_projection()
         .and_then(|()| next.numeric().0.validate())?;
     let mut receipt = edited.receipt;
@@ -1124,6 +1175,8 @@ impl Circuit {
                 self.layout.remove(id);
             }
             Operation::Paste { .. }
+            | Operation::CreateSubcircuit { .. }
+            | Operation::ImportSubcircuit { .. }
             | Operation::RemoveBranch { .. }
             | Operation::InsertInBranch { .. }
             | Operation::Rename { .. } => {

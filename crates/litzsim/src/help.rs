@@ -11,13 +11,15 @@ For inspect, layout and apply requests, "only" accepts the same comma-separated
 field list as --only (example: {"op":"inspect","file":"circuit.litzsim","only":"signalFlow"}).
 Projected replies keep ok, revision and diskRevision when available. An unchanged
 file still returns {"ok":true,"unchanged":true}.
-For inspect, layout and apply requests, "in" names a subcircuit definition, as --in does."#,
+For inspect, layout and apply requests, "in" names a subcircuit definition, as --in does.
+Request {"op":"subcircuitBundle","file":"stage.litzsim","name":"Stage"} to get a definition
+and its dependencies. Pass the bundle to apply importSubcircuit with its source and replace flag."#,
     ),
     (
         "parts",
         "[TYPE]",
         "List all supported part types in the JSON parts array, or get one entry in part by exact type (example: litzsim parts sine).\nUse type and defaultParameters for a new part's type and parameters in a circuit file, and pins for net terminals. Use type with apply add. See parameters for units and defaults, and recordable and alwaysRecorded for waveform quantities.
-port, inputPort and outputPort exist only inside a subcircuit definition and become its block's terminals. subcircuit is a block whose terminals come from its definition (litzsim parts subcircuit).",
+port, inputPort and outputPort exist only inside a subcircuit definition and become its block's terminals. subcircuit is a block whose terminals come from its definition (litzsim parts subcircuit). Use apply createSubcircuit for a selection or import to bring a definition from another file.",
     ),
     (
         "inspect",
@@ -68,19 +70,31 @@ Add alphaBetaToDq or dqToAlphaBeta with theta in radians. Set alignment to cos f
 Enable output recording to record each transform terminal as <id>_<pin>.
 Add phaseShiftPwm with frequency in Hz and phase in degrees [-180, 180]. Connect gateA through gateD to nmos gates.
 A not output drives an nmos g only when its input is a pwm, dutyPwm, comparator, digitalPwm or phaseShiftPwm gate output, or such a not.
-Subcircuits: no operation creates a definition yet. Write it under the file's subcircuits
-(see the circuit file format), then edit it with --in NAME.
+Use createSubcircuit with ids and name to replace a selection with one block.
+Electrical nets across the boundary become ports, and signal ports follow the driver.
+Clock references must stay on one side of the boundary.
+Use litzsim import for definitions from another file, or importSubcircuit with a bundle.
 Add a block with {\"op\":\"add\",\"type\":\"subcircuit\",\"definition\":\"NAME\",\"grid\":[x,y]}.
 setParameter on a block takes a definition variable as key and a number or expression in the
 variables where the block is placed; null restores the definition's value.
 --in NAME applies the batch to definition NAME: its parts, nets and layout, and with setVariable
 and removeVariable its variables. Expressions inside a definition use only its own variables.
+Before removing a definition variable, clear any block overrides for it with setParameter null.
 Add port, inputPort or outputPort there for block terminals. Renaming a port renames the
 terminal where blocks use it; deleting a port that a block connects is rejected.
 The response includes layout.quality for the edited circuit. See litzsim layout --help for placement rules.
 Use --only to select top-level fields. A selected response always includes ok, revision
 (the new document revision) and diskRevision. Unknown fields are rejected before the file is written.
 Example: litzsim apply circuit.litzsim --expect REV --ops ops.json --only receipt",
+    ),
+    (
+        "import",
+        "FILE --expect REV [--from SOURCE] --name NAME [--replace]",
+        "Import NAME and all its dependencies into FILE. Get REV from inspect.
+Equal definitions are shared. Conflicting definitions require --replace.
+Replacing preserves block overrides and refuses to remove a connected port.
+With --replace and no --from, read the recorded source. Give --from to update the path.
+The destination keeps its simulation settings.",
     ),
     (
         "undo",
@@ -172,7 +186,8 @@ pub fn print(command: Option<&OsStr>) -> bool {
         println!("\nCreate a blank circuit file with the create request in litzsim serve --help.");
         println!(
             "\nSubcircuits: a file's subcircuits hold definitions, and a subcircuit part is a block of one.\n\
-             inspect, layout and apply take --in NAME to work inside definition NAME."
+             inspect, layout and apply take --in NAME to work inside definition NAME.\n\
+             apply createSubcircuit folds a selection, and import brings a definition from another file."
         );
         println!("\nUse litzsim COMMAND --help for command details.");
     }

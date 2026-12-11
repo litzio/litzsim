@@ -118,5 +118,20 @@
     "file": "pfc.litzsim",
     "title": "2상 인터리브드 토템폴 PFC",
     "description": "부하를 50%에서 100%로 올려 외부 전압 루프의 링크 전압 조정과 두 상의 전류 추종을 관찰합니다. 후진 오일러(BE) 기준 약 15초가 걸립니다."
+  },
+  {
+    "file": "pfc-stage.litzsim",
+    "title": "PFC 서브회로",
+    "description": "토템폴 PFC를 블록으로 묶고 제어부는 안쪽 정의에 둡니다."
+  },
+  {
+    "file": "cllc-stage.litzsim",
+    "title": "CLLC 서브회로",
+    "description": "배터리 충전 전류를 제어하는 CLLC 블록에 DC 전원과 배터리를 연결합니다."
+  },
+  {
+    "file": "pfc-cllc-system.litzsim",
+    "title": "PFC와 CLLC 충전 시스템",
+    "description": "두 서브회로를 DC 링크 커패시터로 연결한 뒤 처음 2 ms의 응답을 관찰합니다."
   }
 ]

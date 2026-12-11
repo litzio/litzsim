@@ -95,6 +95,84 @@ fn output_unit(kind: &str, pin: &str) -> &'static str {
     }
 }
 
+/// Recorded channels of flattened parts that belong to a block.
+pub(super) fn subcircuit_measurements(circuit: &Circuit) -> BTreeMap<String, Measurement> {
+    let connections = circuit.connections();
+    let mut channels = BTreeMap::new();
+    for (id, part) in circuit.parts.iter().filter(|(id, _)| id.contains('/')) {
+        let definition = part_definition(&part.kind).expect("validated part");
+        let mut always = definition.always_recorded();
+        if part.kind == "voltageProbe"
+            && let Some(net) = connections.net_of(&format!("{id}.p"))
+            && connections.nets[net].signal
+        {
+            if let Some((kind, pin)) = connections.nets[net].terminals.iter().find_map(|terminal| {
+                let (driver, pin) = terminal.split_once('.')?;
+                (circuit.require_pin(terminal).ok()? == PinKind::SignalOutput)
+                    .then_some((circuit.parts[driver].kind.as_str(), pin))
+            }) {
+                channels.insert(
+                    id.clone(),
+                    Measurement {
+                        quantity: "output",
+                        unit: output_unit(kind, pin),
+                        from_pin: "p",
+                        to_pin: None,
+                    },
+                );
+            }
+            always = None;
+        }
+        for (quantity, name) in [
+            (RecordQuantity::Voltage, "voltage"),
+            (RecordQuantity::Current, "current"),
+        ] {
+            if part.record.enabled(quantity) || always == Some(quantity) {
+                let unit = quantity.unit();
+                let measurement = definition.measurement.unwrap_or_else(|| {
+                    let [from_pin, to_pin] =
+                        definition.recording_pins.expect("recording terminals");
+                    Measurement {
+                        quantity: name,
+                        unit,
+                        from_pin,
+                        to_pin: Some(to_pin),
+                    }
+                });
+                channels.insert(format!("{id}_{unit}"), measurement);
+            }
+        }
+        if part.record.output {
+            let mut pins: Vec<_> = definition
+                .pins
+                .iter()
+                .copied()
+                .filter(|pin| {
+                    definition.pin_kind(pin) == PinKind::SignalOutput
+                        && (*pin != "zero" || super::zero_pin_enabled(&part.parameters))
+                })
+                .collect();
+            if part.kind == super::DIGITAL_PWM_KIND {
+                // The remaining recorded digital-PWM values are solver-owned,
+                // with no terminal on the symbol.
+                pins.extend(["shadow", "duty", "socTick", "isrTick", "loadTick"]);
+            }
+            for pin in pins {
+                channels.insert(
+                    format!("{id}_{pin}"),
+                    Measurement {
+                        quantity: "output",
+                        unit: output_unit(&part.kind, pin),
+                        from_pin: pin,
+                        to_pin: None,
+                    },
+                );
+            }
+        }
+    }
+    channels
+}
+
 fn probe_recording_cases() -> Value {
     let units: BTreeMap<_, _> = RADIAN_OUTPUTS
         .into_iter()
@@ -275,7 +353,7 @@ pub fn part_info(kind: &str) -> Option<PartInfo<'_>> {
             "Only inside a subcircuit definition. Its ID names a signal output of the block; inside, p reads the definition's net. side places the terminal on the block. An unconnected output is allowed.",
         ),
         "subcircuit" => Some(
-            "A block that uses definition, an entry of the circuit's subcircuits: {\"type\":\"subcircuit\",\"definition\":\"CurrentLoop\",\"parameters\":{\"Kp\":\"Kp_i\"}}. Its terminals are the definition's port IDs (X1.ref). parameters may set any of the definition's variables to a number or an expression in the variables where the block is placed; others use the definition's values. Expressions inside a definition use only its own variables. Before simulating, X1's parts become X1/L1 and their channels X1/L1_A; labels join only within the same block. Add with {\"op\":\"add\",\"type\":\"subcircuit\",\"definition\":\"CurrentLoop\"}. Edit a definition with apply --in NAME.",
+            "A block that uses definition, an entry of the circuit's subcircuits: {\"type\":\"subcircuit\",\"definition\":\"CurrentLoop\",\"parameters\":{\"Kp\":\"Kp_i\"}}. Its terminals are the definition's port IDs (X1.ref). parameters may set any of the definition's variables to a number or an expression in the variables where the block is placed; others use the definition's values. Expressions inside a definition use only its own variables. Before simulating, X1's parts become X1/L1 and their channels X1/L1_A; labels join only within the same block. Add with {\"op\":\"add\",\"type\":\"subcircuit\",\"definition\":\"CurrentLoop\"}. Create from a selection with apply createSubcircuit, import a definition with litzsim import, or edit it with apply --in NAME.",
         ),
         _ => None,
     };
