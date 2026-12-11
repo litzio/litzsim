@@ -141,6 +141,7 @@ export function Schematic({
   onSymbolDown, onPinDown, onSegmentDown, onEditLabel, onBackgroundDown, onPointerMove, onPointerUp, onPointerCancel,
   onPointerStart, onClick,
 }) {
+  const gridId = `litzsim-grid-${React.useId()}`;
   const labels = React.useRef(null);
   const state = id => ownEntry(parts, id)?.state;
   const bypassLines = new Map();
@@ -190,12 +191,12 @@ export function Schematic({
     onPointerDownCapture={onPointerStart} onPointerDown={onBackgroundDown} onPointerMove={onPointerMove}
     onPointerUp={onPointerUp} onPointerCancel={onPointerCancel} onClick={onClick}>
     <defs>
-      <pattern id="litzsim-grid" width={32} height={32} patternUnits="userSpaceOnUse" x={0} y={0}>
+      <pattern id={gridId} width={32} height={32} patternUnits="userSpaceOnUse" x={0} y={0}>
         <circle cx={0} cy={0} r={1} fill="var(--id-color-border)" />
       </pattern>
     </defs>
     <rect {...boxProps({ min: [view.x, view.y], max: [view.x + view.width, view.y + view.height] })}
-      fill={showGrid ? "url(#litzsim-grid)" : PAPER} data-background="" />
+      fill={showGrid ? `url(#${gridId})` : PAPER} data-background="" />
 
     {hovered && !selectedWires.has(hovered) && <path d={wirePath(hovered, layout.jumps)}
       stroke={ACCENT} strokeWidth={8} strokeOpacity={0.35} fill="none" strokeLinecap="round" pointerEvents="none" />}
