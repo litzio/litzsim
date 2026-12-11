@@ -9,7 +9,7 @@ import {
   NAME_VIEW_SHORTCUT, RECORDING_VIEW_SHORTCUT, recordedParts,
   circuitFolder, failureText, fileName, fileOpenRequest, integrationStepText, isDiskDirty, libraryGroups, movedRunsNotice, nearestPair, ownsEditingKeys,
   openCircuitWaveform, panelShortcut, partStateActions, pasteClipboard, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runInProgressText, runSignal, sameFile, selectInBox, selectedSegmentIndex,
-  pruneVariableDrafts, revealAxis, sameVariableValue, selectionBox, startNotice, toggleAllGroups, toggleGroup, toggleLeftView, undoRenamed, updateVariableDraft, viewSession, wireHint, wireSelectionAt, wireSource, wireTarget,
+  pruneVariableDrafts, revealAxis, sameVariableValue, selectionBox, startNotice, subcircuitFailureText, toggleAllGroups, toggleGroup, toggleLeftView, undoRenamed, updateVariableDraft, viewSession, wireHint, wireSelectionAt, wireSource, wireTarget,
 } from "./rules.js";
 import { canEditPartValues, dismissPartValues, isComposing, labelDraftSubmission, labelSubmitKey, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
 import { hasPartValues, Icon, PartValueFields, Properties, propertyStyles } from "./properties.jsx";
@@ -527,10 +527,11 @@ export function Editor({ ui, adapter, fileOpen }) {
     requestAnimationFrame(() => groups.current[id]?.scrollIntoView({ block: "start", inline: "nearest" }));
   }
 
-  function jumpToPart(id) {
-    const symbol = latest.current.sheet.layout.symbols.find(item => item.id === id);
+  function jumpToPart(id, parts = [id]) {
+    const { symbols } = latest.current.sheet.layout;
+    const symbol = symbols.find(item => item.id === id);
     if (!symbol) return;
-    setSelected({ ...EMPTY_SELECTION, parts: [id] });
+    setSelected({ ...EMPTY_SELECTION, parts });
     if (variablesCoverCanvas) updatePanels(() => ({ leftView: null }));
     requestAnimationFrame(() => {
       const pane = scrollRef.current;
@@ -542,9 +543,21 @@ export function Editor({ ui, adapter, fileOpen }) {
       const before = pane.getBoundingClientRect();
       frame.scrollLeft += revealAxis(start, end, before.left, before.left + pane.clientWidth);
       const { left } = pane.getBoundingClientRect();
-      const visibleCenter = (Math.max(start, left) + Math.min(end, left + pane.clientWidth)) / 2;
+      const visibleLeft = Math.max(start, left);
+      const visibleRight = Math.min(end, left + pane.clientWidth);
+      const at = [(visibleLeft + visibleRight) / 2 - left, pane.clientHeight / 2];
       pane.focus({ preventScroll: true });
-      zoomTo(geometry.current.zoom, symbol.center, [visibleCenter - left, pane.clientHeight / 2]);
+      if (parts.length === 1) {
+        zoomTo(geometry.current.zoom, symbol.center, at);
+        return;
+      }
+      const bounds = symbols.filter(item => parts.includes(item.id)).map(item => item.bounds);
+      const size = [visibleRight - visibleLeft, pane.clientHeight];
+      const min = [0, 1].map(axis => Math.min(...bounds.map(box => box.min[axis])));
+      const max = [0, 1].map(axis => Math.max(...bounds.map(box => box.max[axis])));
+      const fit = Math.min(geometry.current.zoom, ...size.map((value, axis) =>
+        (value - 2 * ZOOM.margin) / Math.max(GRID, max[axis] - min[axis])));
+      zoomTo(fit, min.map((value, axis) => (value + max[axis]) / 2), at);
     });
   }
 
@@ -825,7 +838,15 @@ export function Editor({ ui, adapter, fileOpen }) {
         const result = await applyNow([{ ...session.operation, name }], { review: confirmShortedSources });
         return { applied: Boolean(result) };
       } catch (failure) {
-        return { error: failureText(failure) };
+        if (session.operation.op !== "createSubcircuit") return { error: failureText(failure) };
+        const message = subcircuitFailureText(failure);
+        if (failure.reason === "invalidSubcircuitName") return { error: message };
+        setSubcircuitNameEdit(null);
+        setError(message);
+        const ids = [failure.targetId, ...(failure.relatedIds ?? [])];
+        const parts = [...new Set(ids.map(id => id?.split(".", 1)[0]))]
+          .filter(id => ownEntry(current.document.parts, id));
+        if (parts.length) jumpToPart(parts[0], parts);
       }
     });
   }

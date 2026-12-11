@@ -98,6 +98,15 @@ LPF를 통과시키려면 해당 전달함수에 `{"op":"setState","id":"TF1","s
 
 `[{"op":"createSubcircuit","ids":["ZOH_V","REF","ERR","PI_V","DPWM1"],"name":"Regulator"}]`를 `apply`에 넘기면 [디지털 PWM 벅](../../examples/digital-pwm-buck.litzsim)의 제어부를 블록 하나로 접습니다. 경계를 지나는 넷마다 바깥 넷 이름으로 단자를 만들며, 신호 단자 방향은 구동 소자를 기준으로 정합니다. 이름이 겹치는 안쪽 소자에는 `_inner` 계열 접미사를 붙입니다. 선택이 쓰던 변수는 현재 계산값을 정의 기본값으로 저장하고 블록에서 바깥 변수와 연결합니다. 샘플 시계와 참조하는 PWM은 같은 쪽에 둡니다.
 
+서브회로 만들기의 다음 거절은 `error.code`가 `operationFailed`이며, 영문 상세는 `message`에 담깁니다. 회로 자체의 검사 오류는 해당 검사의 진단을 반환합니다.
+
+| `reason` | 원인 | `targetId` | `relatedIds` |
+| --- | --- | --- | --- |
+| `invalidSubcircuitName` | 이름 형식이 맞지 않거나 같은 정의 이름이 이미 있음 | 입력한 정의 이름 | 생략 |
+| `enclosingSubcircuitPort` | 현재 정의의 포트를 함께 선택함 | 포트 소자 ID | 생략 |
+| `subcircuitClockOutside` | 선택한 블록이 선택 밖의 PWM을 참조함 | 시계를 쓰는 블록 ID | 참조하는 PWM ID |
+| `subcircuitClockConsumerOutside` | 선택 밖의 블록이 선택한 PWM을 참조함 | 시계를 쓰는 블록 ID | 참조하는 PWM ID |
+
 아래 연산도 같은 `apply` 배치에 넣습니다. 파일 편집은 배치 전 사본과 양쪽 리비전을 사용해 `undo` 한 번으로 되돌립니다.
 
 | 연산 | 요청 | 동작 |

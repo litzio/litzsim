@@ -39,29 +39,37 @@ impl Document {
 
     pub(super) fn create_subcircuit(&mut self, ids: &[String], name: &str) -> Result<(), Error> {
         if !identifier(name) || self.0.definitions().contains_key(name) {
-            return Err(Error::invalid(
-                name,
-                "Expected an unused subcircuit definition name",
-            ));
+            let mut error = Error::invalid(name, "Expected an unused subcircuit definition name");
+            error.reason = Some("invalidSubcircuitName");
+            return Err(error);
         }
         let fragment = copy(self, ids)?;
         let selected = |id: &str| fragment.parts.contains_key(id);
         let inside = |pin: &str| selected(pin.split_once('.').expect("terminal").0);
         for (id, part) in &self.0.parts {
             if selected(id) && is_port(&part.kind) {
-                return Err(Error::invalid(
+                let mut error = Error::invalid(
                     id,
                     "Keep the enclosing definition's ports outside the selection",
-                ));
+                );
+                error.reason = Some("enclosingSubcircuitPort");
+                return Err(error);
             }
             if let Some(clock) = part.sample_timing(id)?
                 && let Some(pwm) = clock.pwm()
                 && selected(id) != selected(pwm)
             {
-                return Err(Error::invalid(
+                let mut error = Error::invalid(
                     id,
                     format!("Clock reference {id} to {pwm} crosses the subcircuit boundary"),
-                ));
+                );
+                error.reason = Some(if selected(id) {
+                    "subcircuitClockOutside"
+                } else {
+                    "subcircuitClockConsumerOutside"
+                });
+                error.related_ids.push(pwm.to_owned());
+                return Err(error);
             }
         }
         // A batch may contain preceding edits. Check the drawn graph before

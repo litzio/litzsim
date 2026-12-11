@@ -13,7 +13,7 @@ import { CATEGORIES, CHOICES, DUTY_UPDATE_LABELS, PARAMETER_LABELS, PARTS, RECOR
 import {
   arrayText, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming, deleteSelection, diskChange, editorNotices, errorNotice, failureText,
   inheritedClockText, initialClock, integrationStepText, isDirty, isDiskDirty, nearestPair, partStateActions, pasteClipboard, renameOps,
-  recordedParts, renameProblem, renamedIds, runBlockReason, runInProgressText, samplingPositions, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice,
+  recordedParts, renameProblem, renamedIds, runBlockReason, runInProgressText, samplingPositions, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice, subcircuitFailureText,
   sumParameterOps, undoRenamed, wireStyle, SNAP_DISTANCE, ambiguousText, checkConnection, connectOp, wireHint, wirePath, wireSelectionAt, wireShape, wireSource, wireTarget,
   DEFAULT_VIEW, PANEL_SHORTCUTS, VIEW_KEY, clampPanelWidth, fieldCommits, libraryGroups, measurementRows, panelShortcut, pruneVariableDrafts, revealAxis, toggleAllGroups, toggleGroup, toggleLeftView, updateVariableDraft, variableEdit, viewSession, viewSettings, viewStore,
   coreCall, waveViewSession, waveViewSettings,
@@ -38,6 +38,29 @@ test("subcircuit actions present current block and port state and use paths retu
     const response = await send("apply", { document, expectedRevision: opened.revision, ops: [{ op: "removeSubcircuit", name }] });
     assert.equal(response.error.reason, "inUse");
     assert.deepEqual(response.error.uses.map(definitionUseLabel), [label]);
+  }
+});
+
+test("subcircuit creation refusals tell the user how to correct each name or selection", async () => {
+  const buck = await call("inspect", { file: `${root}examples/buck-dual-loop.litzsim` });
+  const system = await call("inspect", { file: `${root}examples/pfc-cllc-system.litzsim` });
+  const cases = [
+    [buck, ["PI_I"], "1Loop", undefined,
+      "이미 쓰는 이름이거나 이름 형식이 맞지 않습니다. 영문자나 밑줄로 시작하는 새 이름을 입력하세요. 뒤에는 영문자, 숫자, 밑줄, 하이픈을 쓸 수 있습니다."],
+    [system, ["bus"], "Stage", "CLLC",
+      "bus 포트는 현재 정의의 연결에 쓰이므로 옮길 수 없습니다. 이 포트를 선택에서 빼고 다시 시도하세요."],
+    [buck, ["PI_I"], "Loop", undefined,
+      "PI_I가 바깥의 PWM에 샘플 시계를 맞추고 있어 서브회로로 만들 수 없습니다. PWM도 함께 선택하거나 PI_I의 샘플 시계를 고정 주기로 바꾸세요."],
+    [buck, ["PWM"], "Loop", undefined,
+      "바깥의 LOAD가 선택한 PWM에 샘플 시계를 맞추고 있어 서브회로로 만들 수 없습니다. LOAD도 함께 선택하거나 LOAD의 샘플 시계를 고정 주기로 바꾸세요."],
+  ];
+  for (const [opened, ids, name, scope, message] of cases) {
+    const response = await send("apply", {
+      document: opened.document, expectedRevision: opened.revision, in: scope,
+      ops: [{ op: "createSubcircuit", ids, name }],
+    });
+    assert.equal(response.ok, false);
+    assert.equal(subcircuitFailureText(response.error), message);
   }
 });
 

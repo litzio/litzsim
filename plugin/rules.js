@@ -613,9 +613,9 @@ export function failureText(failure) {
   return failure?.hint ? `${diagnostic} — ${failure.hint}` : diagnostic;
 }
 
-function runFailureText(failure) {
+function runFailureText(failure, fallback = failureText(failure)) {
   const id = failure.targetId;
-  if (!id) return failureText(failure);
+  if (!id) return fallback;
   const related = failure.relatedIds ?? [];
   switch (failure.reason) {
     case "disabledSignalDriver":
@@ -633,7 +633,25 @@ function runFailureText(failure) {
     case "disabledReferenceGround":
       return related.length > 1 ? `기준 접지가 모두 비활성입니다. ${related.join(", ")}` : `유일한 기준 접지 ${id}가 비활성입니다.`;
     default:
-      return failureText(failure);
+      return fallback;
+  }
+}
+
+export function subcircuitFailureText(failure) {
+  const { reason, targetId: id, relatedIds: [pwm] = [] } = failure;
+  switch (reason) {
+    case "invalidSubcircuitName":
+      return "이미 쓰는 이름이거나 이름 형식이 맞지 않습니다. 영문자나 밑줄로 시작하는 새 이름을 입력하세요. 뒤에는 영문자, 숫자, 밑줄, 하이픈을 쓸 수 있습니다.";
+    case "enclosingSubcircuitPort":
+      return `${id} 포트는 현재 정의의 연결에 쓰이므로 옮길 수 없습니다. 이 포트를 선택에서 빼고 다시 시도하세요.`;
+    case "subcircuitClockOutside":
+      return `${id}가 바깥의 ${pwm}에 샘플 시계를 맞추고 있어 서브회로로 만들 수 없습니다. ${pwm}도 함께 선택하거나 ${id}의 샘플 시계를 고정 주기로 바꾸세요.`;
+    case "subcircuitClockConsumerOutside":
+      return `바깥의 ${id}가 선택한 ${pwm}에 샘플 시계를 맞추고 있어 서브회로로 만들 수 없습니다. ${id}도 함께 선택하거나 ${id}의 샘플 시계를 고정 주기로 바꾸세요.`;
+    default: {
+      const detail = runFailureText(failure, failure.message ?? "");
+      return `서브회로를 만들 수 없습니다. 회로 오류를 확인하고 다시 시도하세요.${detail ? ` (${detail})` : ""}`;
+    }
   }
 }
 
