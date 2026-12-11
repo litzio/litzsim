@@ -1494,13 +1494,15 @@ function WaveformWindow({ ui, adapter, circuitFile, waveOpen }) {
     const date = new Date(item.startedAt);
     const time = date.toLocaleTimeString("ko-KR", runClock);
     const day = date.toLocaleDateString("ko-KR", { month: "2-digit", day: "2-digit" });
-    const state = waveformRunSelection(item, file, attempt).status?.state ?? item.state;
+    const status = waveformRunSelection(item, file, attempt).status;
+    const state = status?.state ?? item.state;
+    const size = status?.sizeBytes ?? item.sizeBytes;
     const length = item.state === "completed" && item.timeRange
       ? formatValue(item.timeRange[1] - item.timeRange[0], "s", 4)
       : { running: "실행 중", stopping: "중지하는 중", canceled: "중지됨", failed: "실행 실패", completed: "완료" }[state];
     return {
       value: item.runId,
-      label: [time, length, day, item.revision === circuitRevision && "현재 회로",
+      label: [time, length, Number.isFinite(size) && formatValue(size, "B", 3), day, item.revision === circuitRevision && "현재 회로",
         item.circuit === null && "이전 형식", item.pinned && "고정"].filter(Boolean).join(" · "),
     };
   });
