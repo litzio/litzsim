@@ -143,6 +143,9 @@ pub struct Waveform {
     channels: Vec<Channel>,
     samples: Vec<f64>,
     stream: Option<Box<WaveStream>>,
+    // Only file readers cache summaries. The solver's in-memory writer can
+    // replace its last row as successive events arrive at the same time.
+    summaries: Option<Mutex<Vec<Option<ChannelSummary>>>>,
 }
 
 impl Waveform {
@@ -151,20 +154,23 @@ impl Waveform {
             name: "time".into(),
             unit: "s".into(),
         };
-        let stream = PENDING_STREAM.with(|slot| slot.borrow_mut().take()).map(|pending| {
-            Box::new(WaveStream {
-                path: pending.path,
-                shared: pending.shared,
-                file: None,
-                flushed_rows: 0,
-                buffer: Vec::new(),
-                failed: false,
-            })
-        });
+        let stream = PENDING_STREAM
+            .with(|slot| slot.borrow_mut().take())
+            .map(|pending| {
+                Box::new(WaveStream {
+                    path: pending.path,
+                    shared: pending.shared,
+                    file: None,
+                    flushed_rows: 0,
+                    buffer: Vec::new(),
+                    failed: false,
+                })
+            });
         Self {
             channels: std::iter::once(time).chain(signals).collect(),
             samples: Vec::new(),
             stream,
+            summaries: None,
         }
     }
 
@@ -490,10 +496,118 @@ mod tests {
             channels: step.channels().to_vec(),
             samples: vec![0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 2.0],
             stream: None,
+            summaries: None,
         };
         stage(&path, &triple).unwrap();
         assert!(read(&path).is_err());
         fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn summarized_views_match_the_row_sweep_as_published_rows_grow() {
+        let dir = std::env::temp_dir().join(format!("litzsim-blocks-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("result.pending");
+        let channels = ["spike", "ripple"].map(String::from);
+        let mut original = Waveform::new(channels.iter().map(|name| Channel {
+            name: name.clone(),
+            unit: "V".into(),
+        }));
+        let time = |row: usize| (if row == GROUP_ROWS { row - 1 } else { row }) as f64;
+        for row in 0..(8 * GROUP_ROWS + 17) {
+            let spike = if row == GROUP_ROWS + BLOCK_ROWS {
+                99.0
+            } else {
+                0.0
+            };
+            let ripple = [1.0, -0.0, 0.0, -1.0][row % 4];
+            original.push(time(row), [spike, ripple].into_iter());
+        }
+        let mut file = open_shared_write(&path, true).unwrap();
+        write_header(&mut file, 0, original.channels()).unwrap();
+        let mut scratch = Vec::new();
+        write_rows(
+            &mut file,
+            &original.samples[..3 * (2 * GROUP_ROWS + 7)],
+            3,
+            &mut scratch,
+        )
+        .unwrap();
+        file.flush().unwrap();
+        let mut indexed = read_partial_until(&path, time(GROUP_ROWS - 2)).unwrap();
+
+        fn compare(wave: &mut Waveform, channels: &[String], from: f64, to: f64, pixels: u32) {
+            let cached =
+                serde_json::to_vec(&wave.view(channels, from, to, pixels).unwrap()).unwrap();
+            let summaries = wave.summaries.take();
+            let swept =
+                serde_json::to_vec(&wave.view(channels, from, to, pixels).unwrap()).unwrap();
+            wave.summaries = summaries;
+            assert_eq!(cached, swept, "view {from}..{to} with {pixels} pixels");
+        }
+
+        let end = original.last_time().unwrap();
+        compare(&mut indexed, &channels[..1], 0.0, end, 1);
+        assert_eq!(indexed.rows().len(), GROUP_ROWS - 1);
+        {
+            let cache = indexed.summaries.as_mut().unwrap().get_mut().unwrap();
+            assert_eq!(
+                cache[1].as_ref().unwrap().blocks.len(),
+                BLOCKS_PER_GROUP - 1
+            );
+            assert!(cache[2].is_none());
+        }
+        extend_partial_until(&mut indexed, &path, time(GROUP_ROWS)).unwrap();
+        compare(&mut indexed, &channels, 0.0, time(GROUP_ROWS), 1);
+        assert_eq!(indexed.rows().len(), GROUP_ROWS + 1);
+        assert_eq!(
+            indexed.summaries.as_mut().unwrap().get_mut().unwrap()[1]
+                .as_ref()
+                .unwrap()
+                .groups
+                .len(),
+            1
+        );
+
+        write_rows(
+            &mut file,
+            &original.samples[3 * (2 * GROUP_ROWS + 7)..],
+            3,
+            &mut scratch,
+        )
+        .unwrap();
+        file.flush().unwrap();
+        extend_partial_until(&mut indexed, &path, end).unwrap();
+        for (from, to, pixels) in [
+            (0.0, end, 1),
+            (13.0, end - 3.0, 3),
+            (time(GROUP_ROWS - 1), time(GROUP_ROWS + 2 * BLOCK_ROWS), 2),
+            (time(GROUP_ROWS), time(GROUP_ROWS), 9),
+            (
+                time(GROUP_ROWS + BLOCK_ROWS - 2),
+                time(GROUP_ROWS + BLOCK_ROWS + 2),
+                100,
+            ),
+            (0.0, 2.0 * GROUP_ROWS as f64, 2),
+            (end + 1.0, end + 2.0, 1),
+        ] {
+            compare(&mut indexed, &channels, from, to, pixels);
+        }
+        let mut seed = 577u32;
+        let mut draw = |limit| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) % limit
+        };
+        for _ in 0..24 {
+            let from = f64::from(draw(end as u32));
+            let to = (from + f64::from(draw(end as u32))).min(end);
+            compare(&mut indexed, &channels, from, to, 1 + draw(80));
+        }
+        // A regressing bound reloads both the sample rows and their summaries.
+        extend_partial_until(&mut indexed, &path, time(GROUP_ROWS - 2)).unwrap();
+        compare(&mut indexed, &channels, 0.0, end, 1);
+        drop(file);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1016,6 +1130,7 @@ pub fn read(path: &Path) -> io::Result<Waveform> {
         channels,
         samples,
         stream: None,
+        summaries: Some(Mutex::default()),
     })
 }
 
@@ -1100,6 +1215,7 @@ fn read_partial_bounded(path: &Path, max_time: Option<f64>) -> io::Result<Wavefo
         channels,
         samples,
         stream: None,
+        summaries: Some(Mutex::default()),
     })
 }
 
@@ -1297,6 +1413,75 @@ pub struct Point {
     pub value: f64,
 }
 
+const BLOCK_ROWS: usize = 64;
+const BLOCKS_PER_GROUP: usize = 16;
+const GROUP_ROWS: usize = BLOCK_ROWS * BLOCKS_PER_GROUP;
+// Keep the per-channel vector overhead small relative to short waveforms.
+const SUMMARY_MIN_ROWS: usize = 4 * BLOCK_ROWS;
+
+#[derive(Clone, Copy, Debug)]
+struct Extremes {
+    low: (usize, f64),
+    high: (usize, f64),
+}
+
+impl Extremes {
+    fn at(row: usize, value: f64) -> Self {
+        Self {
+            low: (row, value),
+            high: (row, value),
+        }
+    }
+
+    fn merge(&mut self, later: Self) {
+        // Strict comparisons keep the earliest row on a tie, as in the
+        // original sweep (including equal values with different zero signs).
+        if later.low.1 < self.low.1 {
+            self.low = later.low;
+        }
+        if later.high.1 > self.high.1 {
+            self.high = later.high;
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct ChannelSummary {
+    blocks: Vec<Extremes>,
+    groups: Vec<Extremes>,
+}
+
+impl ChannelSummary {
+    fn extend(&mut self, wave: &Waveform, column: usize) {
+        // Partial file readers expose only complete rows through writtenTime.
+        // A trailing incomplete block stays raw until enough rows arrive.
+        let total_blocks = wave.rows().len() / BLOCK_ROWS;
+        self.blocks.reserve_exact(total_blocks - self.blocks.len());
+        let stride = wave.channels.len();
+        for block in self.blocks.len()..total_blocks {
+            let start = block * BLOCK_ROWS;
+            let cells = &wave.samples[start * stride + column..(start + BLOCK_ROWS) * stride];
+            let mut rows = cells.iter().step_by(stride).copied();
+            let mut extremes = Extremes::at(start, rows.next().unwrap());
+            for (offset, value) in rows.enumerate() {
+                extremes.merge(Extremes::at(start + 1 + offset, value));
+            }
+            self.blocks.push(extremes);
+        }
+
+        let total_groups = total_blocks / BLOCKS_PER_GROUP;
+        self.groups.reserve_exact(total_groups - self.groups.len());
+        for group in self.groups.len()..total_groups {
+            let start = group * BLOCKS_PER_GROUP;
+            let mut extremes = self.blocks[start];
+            for &block in &self.blocks[start + 1..start + BLOCKS_PER_GROUP] {
+                extremes.merge(block);
+            }
+            self.groups.push(extremes);
+        }
+    }
+}
+
 impl Waveform {
     pub fn view(
         &self,
@@ -1314,6 +1499,19 @@ impl Waveform {
         let start = self.time_bound(|t| t < from);
         let end = self.time_bound(|t| t <= to);
         let columns = self.columns(channels)?;
+        let mut cached = self
+            .summaries
+            .as_ref()
+            .filter(|_| start < end && self.rows().len() >= SUMMARY_MIN_ROWS)
+            .map(|cache| cache.lock().unwrap());
+        let summaries = cached.as_mut().map(|cache| {
+            cache.resize_with(self.channels.len(), || None);
+            for &column in &columns {
+                let summary = cache[column].get_or_insert_with(ChannelSummary::default);
+                summary.extend(self, column);
+            }
+            cache.as_slice()
+        });
         let mut series: Vec<_> = columns
             .iter()
             .map(|&column| Series {
@@ -1343,30 +1541,56 @@ impl Waveform {
         };
         let mut begin = start;
         let mut next_edge = f64::NEG_INFINITY;
-        let mut extremes = vec![(start, start); columns.len()];
-        for (row, values) in (start..end).zip(self.rows().skip(start)) {
+        let mut extremes = vec![Extremes::at(start, 0.0); columns.len()];
+        let mut row = start;
+        while row < end {
+            let values = self.row(row);
             if values[0] >= next_edge {
                 if row > begin {
                     self.emit(start..end, &columns, &extremes, &mut series);
                 }
                 begin = row;
-                extremes.fill((row, row));
+                for (&column, extremes) in columns.iter().zip(&mut extremes) {
+                    *extremes = Extremes::at(row, values[column]);
+                }
                 let next = bucket(values[0]) + 1;
                 next_edge = if next < pixels {
                     edge(next)
                 } else {
                     f64::INFINITY
                 };
-            } else {
-                for (&column, (low, high)) in columns.iter().zip(&mut extremes) {
-                    if values[column] < self.row(*low)[column] {
-                        *low = row;
+            }
+            // Timestamps are nondecreasing. The last row suffices to check
+            // that the entire aligned block stays in this pixel bucket.
+            if let Some(summaries) = summaries
+                && row.is_multiple_of(BLOCK_ROWS)
+            {
+                let fits = |size| end - row >= size && self.row(row + size - 1)[0] < next_edge;
+                let size = if row.is_multiple_of(GROUP_ROWS) && fits(GROUP_ROWS) {
+                    GROUP_ROWS
+                } else if fits(BLOCK_ROWS) {
+                    BLOCK_ROWS
+                } else {
+                    0
+                };
+                if size != 0 {
+                    for (&column, extremes) in columns.iter().zip(&mut extremes) {
+                        let summary = summaries[column].as_ref().unwrap();
+                        let block = if size == GROUP_ROWS {
+                            summary.groups[row / GROUP_ROWS]
+                        } else {
+                            summary.blocks[row / BLOCK_ROWS]
+                        };
+                        extremes.merge(block);
                     }
-                    if values[column] > self.row(*high)[column] {
-                        *high = row;
-                    }
+                    row += size;
+                    continue;
                 }
             }
+            for (&column, extremes) in columns.iter().zip(&mut extremes) {
+                extremes.merge(Extremes::at(row, values[column]));
+            }
+            row += 1;
         }
         if begin < end {
             self.emit(start..end, &columns, &extremes, &mut series);
@@ -1539,12 +1763,14 @@ impl Waveform {
         &self,
         visible: Range<usize>,
         columns: &[usize],
-        extremes: &[(usize, usize)],
+        extremes: &[Extremes],
         series: &mut [Series<'_>],
     ) {
-        for ((&column, &(low, high)), series) in columns.iter().zip(extremes).zip(series) {
-            let minimum = self.row(low)[column];
-            let maximum = self.row(high)[column];
+        for ((&column, extremes), series) in columns.iter().zip(extremes).zip(series) {
+            let Extremes {
+                low: (low, minimum),
+                high: (high, maximum),
+            } = *extremes;
             series.minimum = Some(series.minimum.map_or(minimum, |old| old.min(minimum)));
             series.maximum = Some(series.maximum.map_or(maximum, |old| old.max(maximum)));
             if series.points.is_empty() {

@@ -707,6 +707,7 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
     sourceKey: null, view: [0, 1], full: [0, 1], exact: null, ranges: new Map(), cursor: [0, 0], seq: 0, frames: 0,
     waiting: false, measuring: false, measureAgain: false, measureSeq: 0, input: null, drag: null, width: 0, closed: false,
     stale: false, request: 0, onView: null, viewReady: false, viewDirty: false, saveTimer: null,
+    drawFrame: null, frameTiming: null,
     extremes: new Map(), extremesThrough: new Map(), growingRanges: new Map(), autoRanges: new WeakMap(), axisLayout: new Map(),
   }).current;
   const result = circuitFile
@@ -750,7 +751,11 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
 
   useEffect(() => {
     live.closed = false;
-    return () => { live.closed = true; };
+    return () => {
+      live.closed = true;
+      if (live.drawFrame !== null) cancelAnimationFrame(live.drawFrame);
+      live.drawFrame = live.frameTiming = null;
+    };
   }, []);
 
   // Signals of the circuit screens, and the last result for a window that opened after
@@ -995,11 +1000,20 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
     }
   }
 
-  function drawAll() {
-    for (const graph of live.graphs) {
-      const canvas = canvases.current.get(graph.id);
-      if (canvas?.clientWidth) drawGraph(canvas, graph, live);
-    }
+  function drawAll(timing) {
+    if (timing) live.frameTiming = timing;
+    if (live.drawFrame !== null) return;
+    live.drawFrame = requestAnimationFrame(() => {
+      live.drawFrame = null;
+      if (live.closed) return;
+      for (const graph of live.graphs) {
+        const canvas = canvases.current.get(graph.id);
+        if (canvas?.clientWidth) drawGraph(canvas, graph, live);
+      }
+      const timing = live.frameTiming;
+      live.frameTiming = null;
+      if (timing?.seq === live.seq) shown(timing.seq, timing.sent, timing.received);
+    });
   }
 
   function plotWidth() {
@@ -1083,8 +1097,7 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
         measurePlotAxes();
         live.width = plotWidth();
       }
-      drawAll();
-      shown(seq, sent, received);
+      drawAll({ seq, sent, received });
     }).catch(failure => {
       if (canApply() && !(streaming && ["waveformNotReady", "runNotCompleted"].includes(failure?.code))) fail(failure);
     })

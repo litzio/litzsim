@@ -84,3 +84,5 @@ $run = & $cli start buck-probe.litzsim | ConvertFrom-Json
 `wave`와 `measure`에 `waveFile`과 `runId`를 함께 주면 `invalidRequest`, `waveFile`이 없는 파일이면 `ioError`를 반환합니다. 명령행 `litzsim wave`도 `measure`처럼 실행 폴더 대신 파형 파일을 받습니다.
 
 플러그인 Host는 `status`, `stop`, `pin`, `unpin`, `delete`, `wave`, `measure`에서 `directory` 대신 회로 `file`을 받으면 그 부모 폴더(드라이브 루트 포함)를 씁니다. `start`와 `runs`에는 회로 `file`을 그대로 넘깁니다.
+
+큰 파일을 읽거나 원본 행을 훑는 데 시간이 걸릴 수 있어, 플러그인 Host는 상주 코어의 `wave`와 `measure` 응답을 최대 60초 기다립니다. 다른 요청의 응답 제한은 3초입니다.

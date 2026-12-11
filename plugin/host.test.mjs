@@ -211,6 +211,29 @@ test("Host closes a timed-out core before the next request and never replays the
   assert.ok(children.every(({ child }) => !processAlive(child.pid)));
 });
 
+test("a first wave or measurement can take over three seconds without restarting the core", { timeout: 8000 }, async t => {
+  const children = trackCore(t, options => fakeCore(`
+    import { createInterface } from "node:readline";
+    import { setTimeout as delay } from "node:timers/promises";
+    for await (const line of createInterface({ input: process.stdin })) {
+      const { op } = JSON.parse(line);
+      if (op !== "ping") await delay(3100);
+      console.log(JSON.stringify({ ok: true, version: "fixture", op }));
+    }
+  `, options));
+  const host = await activate();
+  try {
+    for (const op of ["wave", "measure"]) {
+      assert.equal((await host.operations[op]({})).op, op);
+      assert.equal((await host.operations.ping()).version, "fixture");
+      assert.equal(children.length, 1);
+      assert.equal(processAlive(children[0].child.pid), true);
+    }
+  } finally {
+    await host.dispose();
+  }
+});
+
 test("Host reports the stderr tail on a failed restart ping and closes permanently on dispose", async t => {
   const children = trackCore(t, (options, index) => {
     if (index !== 1) return realSpawn(executable, ["serve"], options);
