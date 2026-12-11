@@ -201,9 +201,8 @@ fn advance_digital(
 fn read_for_devices<'a>(
     devices: &'a [Device<'_>],
     x: &'a [f64],
-) -> impl Fn(&str, RecordQuantity) -> f64 + 'a {
-    let devices = &devices[..sensor_device_count(devices)];
-    move |id, quantity| sense(devices, x, id, quantity)
+) -> impl Fn(usize, RecordQuantity) -> f64 + 'a {
+    move |index, quantity| devices[index].signal(quantity, x)
 }
 
 struct ComparatorEdge {
@@ -311,13 +310,6 @@ fn sensor_device_count(devices: &[Device<'_>]) -> usize {
     devices.partition_point(|d| d.transformer().is_none())
 }
 
-fn sense(devices: &[Device<'_>], x: &[f64], id: &str, quantity: RecordQuantity) -> f64 {
-    let index = devices
-        .binary_search_by_key(&id, |device| device.id)
-        .expect("sensor has an electrical device");
-    devices[index].signal(quantity, x)
-}
-
 fn push_row(
     wave: &mut Waveform,
     devices: &[Device<'_>],
@@ -334,10 +326,9 @@ fn push_row(
                 .into_iter()
                 .flat_map(|control| control.recorded_values(time)),
         );
-    if signals.clone().any(|value| !value.is_finite()) {
+    if !wave.push(time, signals) {
         return Err(Error::new("simulationFailed", "Non-finite waveform value"));
     }
-    wave.push(time, signals);
     Ok(())
 }
 
@@ -942,10 +933,14 @@ fn device_kind(id: &str, part: &Part) -> Result<Kind, Error> {
     })
 }
 
-fn update_drives(devices: &mut [Device<'_>], clocks: &[Clock<'_>], sample: Sample) -> bool {
+fn update_drives(
+    devices: &mut [Device<'_>],
+    clocks: &[Clock<'_>],
+    sample: Sample,
+    mut changed: impl FnMut(usize),
+) {
     let interior = sample.interior;
-    let mut turned_on = false;
-    for device in devices.iter_mut() {
+    for (index, device) in devices.iter_mut().enumerate() {
         let driven = match device.kind {
             Kind::Nmos(Drive { held: true, .. }) => false,
             Kind::Nmos(Drive { gate, inverted, .. }) => {
@@ -961,13 +956,14 @@ fn update_drives(devices: &mut [Device<'_>], clocks: &[Clock<'_>], sample: Sampl
             Kind::TimedSwitch(switch) => switch.closed(sample.interval_start),
             _ => continue,
         };
-        turned_on |= driven && !device.driven;
+        if driven != device.driven {
+            changed(index);
+        }
         device.driven = driven;
         if driven {
             device.conducting = false;
         }
     }
-    turned_on
 }
 
 fn voltage_loop_error(devices: &[Device<'_>], ids: &[&str], time: f64) -> Error {
