@@ -118,6 +118,7 @@ fn bypass_rejects_new_shorts_across_capacitors_and_ideal_voltage_sources() {
         let error = solver::simulate(&state, || false).unwrap_err();
         assert_eq!(error.reason.as_deref(), Some("bypassShortCircuit"));
         assert_eq!(error.target_id.as_deref(), Some("L"));
+        assert_eq!(error.related_ids, ["R", "C"]);
         assert_eq!(error.message, format!("Bypassed parts L, R short {kind} C"));
     }
     source["parts"]["C"]["parameters"]["internalResistance_ohm"] = json!(1);
@@ -214,6 +215,8 @@ fn disabled_signal_drivers_are_reported_after_labels_and_subcircuit_ports() {
         .unwrap();
         let error = disabled.flatten().unwrap_err();
         assert_eq!(error.target_id.as_deref(), Some(target));
+        assert_eq!(error.reason, Some("disabledSignalDriver"));
+        assert_eq!(error.related_ids, ["Probe.p"]);
         assert!(error.message.contains("Probe.p"), "{}", error.message);
     }
     let disabled = edit(

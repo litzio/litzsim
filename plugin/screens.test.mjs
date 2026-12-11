@@ -9,11 +9,36 @@ import { TRACE_COLORS, addPlotSignal, defaultRun, keepSignals, keepView } from "
 import {
   FILE_ACTIONS, HELLO_SIGNAL, PROGRESS_EXPIRES_MS, RESULT_KEY, WAVEFORM_SCREEN, WAVE_VIEW_KEY, canRefreshWave, circuitSignal, coreCall, fileName,
   circuitFolder, fileOpenRequest, isDiskDirty, moveWaveView, movedRunsNotice, postSignal, progressAfterResult, publishResult, readSignal, resultPointer, resultSession, resultPublisher, resultStatus,
-  readWaveFrame, receiveRunProgress, recordedCircuit, runSignal, sameFile, sameResult, watchCircuitRevision, waveformRunSelection, waveformTimeRange, waveTimeView, waveViewSession, waveViewSettings, waveViewSourceKey,
+  readWaveFrame, receiveRunProgress, recordedCircuit, recordingExclusionText, runSignal, sameFile, sameResult, watchCircuitRevision, waveformRunSelection, waveformTimeRange, waveTimeView, waveViewSession, waveViewSettings, waveViewSourceKey,
 } from "./rules.js";
 import { apply, call, memoryStorage, root, send } from "./fixtures.mjs";
 import { observeRun, runDisplay } from "./run-progress.js";
 import { locatedPart } from "./subcircuits.js";
+
+test("configured subcircuit recordings survive state exclusions in the parent measurement list", async () => {
+  const opened = await call("inspect", { file: `${root}examples/pfc-cllc-system.litzsim` });
+  assert.equal(opened.configuredRecordings, undefined);
+  const read = document => call("inspect", { document, only: "configuredRecordings,measurements" });
+  const path = "X2/AVG";
+  const active = await read(opened.document);
+  assert.equal(active.configuredRecordings[path], null);
+  assert.ok(Object.values(active.measurements).some(channel => channel.partPath === path));
+  const disabled = await apply(opened, [{ op: "setState", id: "X2", state: "disabled" }]);
+  const projection = await read(disabled.document);
+  assert.deepEqual(Object.keys(projection.configuredRecordings), Object.keys(active.configuredRecordings));
+  assert.equal(recordingExclusionText(projection.configuredRecordings[path]), "비활성 · 실행에서 제외");
+  assert.equal(projection.configuredRecordings["X1/L1"], null);
+  assert.ok(!Object.values(projection.measurements).some(channel => channel.partPath === path));
+  assert.ok(locatedPart(disabled.document, path));
+
+  const bypassed = await call("apply", { document: opened.document, expectedRevision: opened.revision, in: "PFC",
+    ops: [{ op: "setState", id: "L1", state: "bypassed" }] });
+  const bypassedPath = (await read(bypassed.document)).configuredRecordings["X1/L1"];
+  assert.equal(recordingExclusionText(bypassedPath), "통과 · 자체 출력 제외");
+  const excluded = await apply({ document: bypassed.document, revision: bypassed.layout.revision },
+    [{ op: "setState", id: "X1", state: "disabled" }]);
+  assert.equal((await read(excluded.document)).configuredRecordings["X1/L1"], "disabled");
+});
 
 test("the measurement and run channel identify their owner even when the channel name is another part ID", async () => {
   const folder = mkdtempSync(path.join(tmpdir(), "litzsim-channel-origin-"));
@@ -693,9 +718,10 @@ test("the circuit screen reports its existing dirty state to the Host and clears
   const editor = readFileSync(new URL("./editor.jsx", import.meta.url), "utf8");
   const stateAndEffect = /  const dirty = [^\n]+;\r?\n  useLayoutEffect\([^\n]+;/.exec(editor)?.[0];
   assert.ok(stateAndEffect, "the dirty state must be reported by the editor");
-  const render = new Function("sheet", "storage", "adapter", "isDiskDirty", "useLayoutEffect", stateAndEffect);
+  const save = async () => true;
+  const render = new Function("sheet", "storage", "adapter", "isDiskDirty", "useLayoutEffect", "save", stateAndEffect);
   const reported = [];
-  const adapter = { setUnsaved: value => reported.push(value) };
+  const adapter = { setUnsaved: (...args) => reported.push(args) };
   let previous;
   const effect = (publish, dependencies) => {
     if (!previous || dependencies.some((value, index) => value !== previous[index])) publish();
@@ -703,16 +729,45 @@ test("the circuit screen reports its existing dirty state to the Host and clears
   };
   const saved = { disk: { revision: "saved" } };
   const edited = { revision: "edited" };
-  render(null, saved, adapter, isDiskDirty, effect);
-  render(edited, saved, adapter, isDiskDirty, effect);
-  render(edited, { disk: { revision: edited.revision } }, adapter, isDiskDirty, effect);
-  assert.deepEqual(reported, [false, true, false]);
-  assert.doesNotThrow(() => render(edited, saved, {}, isDiskDirty, effect));
+  render(null, saved, adapter, isDiskDirty, effect, save);
+  render(edited, saved, adapter, isDiskDirty, effect, save);
+  render(edited, { disk: { revision: edited.revision } }, adapter, isDiskDirty, effect, save);
+  assert.deepEqual(reported, [[false, undefined], [true, { save }], [false, undefined]]);
+  assert.doesNotThrow(() => render(edited, saved, {}, isDiskDirty, effect, save));
 });
 
-test("file association: the manifest hands both file types to the circuit screen, which opens a circuit once or relays a waveform file", async () => {
+test("close-save writes the whole circuit and keeps the tab when another edit is queued", async () => {
+  const editor = readFileSync(new URL("./editor.jsx", import.meta.url), "utf8");
+  const source = /  async function save\(\) \{[\s\S]+?\r?\n  \}/.exec(editor)?.[0];
+  assert.ok(source);
+  const createSave = new Function("withCommittedInputs", "refreshDisk", "latest", "adapter", "updateStorage",
+    "waiting", "isDiskDirty", source + "\nreturn save;");
+  const file = "C:\\work\\buck.litzsim";
+  const latest = { current: {
+    sheet: { scope: "controller", document: { name: "controller" }, rootDocument: { name: "buck" }, revision: "edited" },
+    storage: { file, disk: { diskRevision: "old-bytes", revision: "saved" } },
+  } };
+  const waiting = { current: 0 };
+  let finishWrite;
+  let request;
+  const save = createSave(async work => work(), async () => true, latest, {
+    async call(op, input) {
+      request = [op, input];
+      return new Promise(resolve => { finishWrite = resolve; });
+    },
+  }, storage => { latest.current.storage = storage; }, waiting, isDiskDirty);
+  const closing = save();
+  await Promise.resolve();
+  assert.deepEqual(request, ["save", { file, document: latest.current.sheet.rootDocument, expectedDiskRevision: "old-bytes" }]);
+  waiting.current = 1;
+  finishWrite({ diskRevision: "new-bytes" });
+  assert.equal(await closing, false);
+  assert.deepEqual(latest.current.storage.disk, { diskRevision: "new-bytes", revision: "edited" });
+});
+
+test("file association routes circuit and waveform files to their own screens", async () => {
   const manifest = JSON.parse(readFileSync(`${root}plugin/litzio-plugin.json`, "utf8"));
-  assert.match(manifest.description, /SDK 0\.44\.0 이상/);
+  assert.match(manifest.description, /SDK 0\.46\.0 이상/);
   assert.deepEqual(manifest.screens.map(screen => screen.id), [WAVEFORM_SCREEN]);
   // Every screen entry and what it imports is packaged.
   const packaged = readFileSync(`${root}xtask/src/main.rs`, "utf8");
@@ -728,7 +783,7 @@ test("file association: the manifest hands both file types to the circuit screen
   }
   assert.deepEqual(manifest.fileActions.map(({ id, extensions, openByDefault, screenId }) => [id, extensions, openByDefault, screenId]), [
     [FILE_ACTIONS.circuit, [".litzsim"], true, undefined],
-    [FILE_ACTIONS.waveform, [".litzwave"], true, undefined],
+    [FILE_ACTIONS.waveform, [".litzwave"], true, WAVEFORM_SCREEN],
   ]);
 
   const circuit = { request: 3, actionId: FILE_ACTIONS.circuit, path: "C:\\work\\buck.litzsim" };
@@ -739,16 +794,13 @@ test("file association: the manifest hands both file types to the circuit screen
   // A re-render with the same prop does nothing; choosing the same file again is a new request.
   assert.equal(fileOpenRequest(circuit, circuit), null);
   assert.deepEqual(fileOpenRequest({ ...circuit, request: 4 }, circuit), { kind: "circuit", path: circuit.path });
-  assert.deepEqual(fileOpenRequest({ request: 5, actionId: FILE_ACTIONS.waveform, path: "C:\\work\\out.litzwave" }, circuit),
-    { kind: "waveform", path: "C:\\work\\out.litzwave" });
+  const wave = { request: 5, actionId: FILE_ACTIONS.waveform, path: "C:\\work\\out.litzwave" };
+  assert.equal(fileOpenRequest(wave, circuit), null);
   // The explorer renamed or moved the opened circuit: the same request brings the new path, once.
   const renamed = { ...circuit, path: "C:\\work\\buck-v2.litzsim" };
   assert.deepEqual(fileOpenRequest(renamed, circuit), { kind: "moved", from: circuit.path, path: renamed.path });
   assert.deepEqual(fileOpenRequest({ ...renamed, actionId: "" }, sdk), { kind: "moved", from: sdk.path, path: renamed.path });
   assert.equal(fileOpenRequest(renamed, renamed), null);
-  // A renamed waveform file is not followed: the waveform screen already read it.
-  const wave = { request: 5, actionId: FILE_ACTIONS.waveform, path: "C:\\work\\out.litzwave" };
-  assert.equal(fileOpenRequest({ ...wave, path: "C:\\work\\out2.litzwave" }, wave), null);
   assert.equal(fileOpenRequest(undefined, null), null);
   assert.equal(fileOpenRequest({ request: 6, actionId: "other", path: "C:\\work\\a.txt" }, null), null);
   assert.equal(fileOpenRequest({ request: 6, actionId: FILE_ACTIONS.circuit }, null), null);

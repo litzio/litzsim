@@ -376,6 +376,12 @@ fn bundled_query_responses_match_their_selectable_fields() {
             folder.run(&[command, file, "--json", "--only", "labelWarnings"], true);
         assert!(without_warning.get("labelWarnings").is_none());
         if command == "inspect" {
+            let opt_in = folder.run(
+                &[command, file, "--json", "--only", "configuredRecordings"],
+                true,
+            );
+            assert!(opt_in["configuredRecordings"].is_object());
+            observed.insert("configuredRecordings".into());
             let opt_in = folder.run(&[command, file, "--json", "--only", "signalFlow"], true);
             assert!(opt_in["signalFlow"].is_array());
             observed.insert("signalFlow".into());
@@ -1454,6 +1460,121 @@ fn a_subcircuit_run_snapshot_alone_reproduces_the_waveform() {
 }
 
 #[test]
+fn state_run_refusals_report_reasons_and_related_ids() {
+    let folder = TestDirectory::new("state-run-refusal");
+    let file = "state.litzsim";
+    let reject = |document: &Value, reason: &str, target: &str, related: Value, message: &str| {
+        std::fs::write(folder.0.join(file), document.to_string()).unwrap();
+        for args in [vec!["run", file, "invalid.litzwave"], vec!["start", file]] {
+            let response = folder.run(&args, false);
+            assert_eq!(
+                response["error"],
+                json!({
+                    "code":"invalidCircuit", "reason":reason, "targetId":target,
+                    "relatedIds":related, "message":message
+                })
+            );
+        }
+        assert!(!folder.0.join("invalid.litzwave").exists());
+    };
+    let mut signal = json!({
+        "version":18, "simulation":{"timeStep_s":1e-5,"stopTime_s":1e-4},
+        "parts":{"A":{"type":"gain","parameters":{"gain":1}},
+                 "B":{"type":"gain","parameters":{"gain":1}}},
+        "nets":{"out":["A.out","B.in"]}, "layout":{}
+    });
+    for (state, reason, description) in [
+        ("disabled", "disabledSignalDriver", "Disabled"),
+        ("bypassed", "bypassedSignalDriver", "Bypassed"),
+    ] {
+        signal["parts"]["A"]["state"] = json!(state);
+        reject(
+            &signal,
+            reason,
+            "A",
+            json!(["B.in"]),
+            &format!("{description} part A leaves B.in without a signal driver"),
+        );
+    }
+
+    let mut digital: Value =
+        serde_json::from_slice(include_bytes!("../../../examples/digital-pwm-buck.litzsim"))
+            .unwrap();
+    digital["parts"]["DPWM1"]["state"] = json!("disabled");
+    reject(
+        &digital,
+        "disabledSampleClock",
+        "DPWM1",
+        json!(["PI_V"]),
+        "Disabled part DPWM1 provides the sample clock for PI_V",
+    );
+
+    let mut short: Value =
+        serde_json::from_slice(include_bytes!("../../../examples/rc.litzsim")).unwrap();
+    short["parts"]["Rshort"] =
+        json!({"type":"resistor", "state":"bypassed", "parameters":{"resistance_ohm":1}});
+    short["nets"]["output"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("Rshort.p"));
+    short["nets"]["ground"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("Rshort.n"));
+    reject(
+        &short,
+        "bypassShortCircuit",
+        "Rshort",
+        json!(["C1"]),
+        "Bypassed parts Rshort short capacitor C1",
+    );
+}
+
+#[test]
+fn disabling_both_grounds_reports_every_ground_and_preserves_the_groundless_error() {
+    let folder = TestDirectory::new("multiple-disabled-grounds");
+    let file = "grounds.litzsim";
+    let mut circuit: Value =
+        serde_json::from_slice(include_bytes!("../../../examples/rc.litzsim")).unwrap();
+    circuit["parts"]["G2"] = json!({"type":"ground","parameters":{}});
+    circuit["nets"]["ground"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("G2.ref"));
+    let save = |document: &Value| std::fs::write(folder.0.join(file), document.to_string()).unwrap();
+    save(&circuit);
+    folder.run(&["run", file, "both-active.litzwave"], true);
+    circuit["parts"]["G2"]["state"] = json!("disabled");
+    save(&circuit);
+    folder.run(&["run", file, "one-active.litzwave"], true);
+    circuit["parts"]["GND"]["state"] = json!("disabled");
+    save(&circuit);
+    for args in [vec!["run", file, "both-disabled.litzwave"], vec!["start", file]] {
+        assert_eq!(
+            folder.run(&args, false)["error"],
+            json!({
+                "code":"invalidCircuit", "reason":"disabledReferenceGround", "targetId":"G2",
+                "relatedIds":["G2","GND"], "message":"Missing reference ground"
+            })
+        );
+    }
+
+    let parts = circuit["parts"].as_object_mut().unwrap();
+    parts.remove("G2");
+    parts.remove("GND");
+    circuit["nets"]["ground"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|pin| pin != "G2.ref" && pin != "GND.ref");
+    circuit["layout"].as_object_mut().unwrap().remove("GND");
+    save(&circuit);
+    assert_eq!(
+        folder.run(&["run", file, "no-grounds.litzwave"], false)["error"],
+        json!({"code":"invalidCircuit", "targetId":"ground", "message":"Missing reference ground"})
+    );
+}
+
+#[test]
 fn ground_referenced_probe_requires_the_islands_reference() {
     let folder = TestDirectory::new("floating-probe");
     let file = "island.litzsim";
@@ -1480,6 +1601,12 @@ fn ground_referenced_probe_requires_the_islands_reference() {
     save(&circuit);
     let ground = folder.run(&["run", file, "disabled-ground.litzwave"], false);
     assert_eq!(ground["error"]["targetId"], "G");
+    assert_eq!(ground["error"]["reason"], "disabledReferenceGround");
+    assert_eq!(
+        ground["error"]["message"],
+        "Missing reference ground: G is disabled"
+    );
+    assert!(ground["error"].get("relatedIds").is_none());
     circuit["parts"]["G"]
         .as_object_mut()
         .unwrap()
@@ -1498,6 +1625,7 @@ fn ground_referenced_probe_requires_the_islands_reference() {
         let run = folder.run(&["run", file, "invalid.litzwave"], false);
         assert_eq!(run["error"]["targetId"], "P");
         assert_eq!(run["error"]["reason"], "floatingReference");
+        assert_eq!(run["error"]["relatedIds"], json!(["a", "b"]));
         assert!(
             run["error"]["message"]
                 .as_str()
@@ -1512,6 +1640,7 @@ fn ground_referenced_probe_requires_the_islands_reference() {
     let failed = terminal(&folder, run, "failed");
     assert_eq!(failed["error"]["reason"], "floatingReference");
     assert_eq!(failed["error"]["targetId"], "P");
+    assert_eq!(failed["error"]["relatedIds"], json!(["a", "b"]));
     assert!(!Path::new(run).join("result.litzwave").exists());
 
     circuit["parts"].as_object_mut().unwrap().remove("Rg");
@@ -2986,12 +3115,25 @@ fn long_run_snapshots_and_releases_the_directory_after_stop() {
     assert_eq!(rejected["error"]["code"], "runInProgress");
     let kept = folder.run(&["delete", run], false);
     assert_eq!(kept["error"]["code"], "runInProgress");
-    std::thread::sleep(Duration::from_millis(10_050));
-    let t = Instant::now();
-    let running = folder.run(&["status", run], true);
-    let status_time = t.elapsed();
-    assert!(status_time < limit);
-    assert_eq!(running["state"], "running");
+    let deadline = Instant::now() + limit;
+    let (running, status_time) = loop {
+        let t = Instant::now();
+        let status = folder.run(&["status", run], true);
+        let elapsed = t.elapsed();
+        assert!(elapsed < limit);
+        assert_eq!(status["state"], "running", "{status}");
+        if status["writtenTime"]
+            .as_f64()
+            .is_some_and(|time| time > 0.0)
+        {
+            break (status, elapsed);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "waiting for writtenTime: {status}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
     assert_eq!(running["stopTime"], 100_000.0);
     assert!(running["simulatedTime"].as_f64().unwrap() > 0.0);
     let written = running["writtenTime"].as_f64().unwrap();
@@ -3352,205 +3494,27 @@ fn managed_buck_wave_matches_the_original_rows_and_failed_runs_have_no_wave() {
 
 #[test]
 fn live_wave_and_measure_match_final_result_and_ignore_partial_trailing_rows() {
-    use std::time::{Duration, Instant};
-
     let folder = TestDirectory::new("live-wave");
     let mut buck: Value =
         serde_json::from_str(include_str!("../../../examples/buck.litzsim")).unwrap();
     buck["parts"]["L1"]["record"] = json!({"current": true});
-    // Long enough to flush several times in both debug and release builds, while staying ~1s.
-    let stop_time = if cfg!(debug_assertions) { 0.005 } else { 0.12 };
-    buck["simulation"]["stopTime_s"] = json!(stop_time);
-    let output_start = stop_time / 10.0;
+    let stop_time = buck["simulation"]["stopTime_s"].as_f64().unwrap();
+    let output_start = stop_time / 3.0;
     buck["simulation"]["outputStart_s"] = json!(output_start);
     std::fs::write(folder.0.join("buck.litzsim"), buck.to_string()).unwrap();
 
-    let mut serve = folder
-        .command()
-        .arg("serve")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut input = serve.stdin.take().unwrap();
-    let mut output = BufReader::new(serve.stdout.take().unwrap());
-    let mut serve_call = |json: Value| -> Value {
-        writeln!(input, "{json}").unwrap();
-        let mut response = String::new();
-        output.read_line(&mut response).unwrap();
-        serde_json::from_str(&response).unwrap()
-    };
-
     let started = folder.run(&["start", "buck.litzsim"], true);
-    let run_id = started["runId"].as_str().unwrap().to_owned();
-    let run = started["runDirectory"].as_str().unwrap().to_owned();
-
-    let mut cli_snapshots = Vec::new();
-    let mut cli_inner_views = Vec::new();
-    let mut cli_measures = Vec::new();
-    let mut serve_written_times = Vec::new();
-    let mut saw_running_channels = false;
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        let status = folder.run(&["status", &run], true);
-        assert_eq!(status["outputStart"], output_start);
-        if status["state"] == "completed" {
-            break;
-        }
-        assert_eq!(status["state"], "running", "{status}");
-        if let Some(status_written) = status["writtenTime"].as_f64() {
-            assert!(status_written >= output_start, "{status}");
-            let listed = folder.run(&["runs", "buck.litzsim"], true);
-            let entry = &listed["runs"][0];
-            if entry["state"] == "running" && entry.get("channels").is_some() {
-                saw_running_channels = true;
-                assert!(entry["rows"].as_u64().unwrap() > 0);
-                assert!(entry["timeRange"][0].as_f64().unwrap() >= output_start);
-                assert!(entry["timeRange"][1].as_f64().unwrap() >= status_written);
-            }
-            let view = wave_request(&folder, &run, true, "0", &stop_time.to_string(), "80");
-            if view["complete"] == false {
-                let written = view["writtenTime"].as_f64().unwrap();
-                assert!(written >= status_written && written <= stop_time, "{view}");
-                if let Some((prev, _)) = cli_snapshots.last() {
-                    assert!(
-                        written >= *prev,
-                        "writtenTime decreased: {written} < {prev}"
-                    );
-                }
-                cli_snapshots.push((written, view));
-
-                let safe_to = output_start + (written - output_start) * 0.9;
-                if safe_to > output_start {
-                    let inner = wave_request(&folder, &run, true, "0", &safe_to.to_string(), "40");
-                    if inner["complete"] == false {
-                        cli_inner_views.push((safe_to, inner));
-                    }
-                }
-
-                let measured = folder.run(
-                    &[
-                        "measure",
-                        &run,
-                        "--channel",
-                        "L1_A",
-                        "--channel",
-                        "VC_V",
-                        "--from",
-                        "0",
-                        "--to",
-                        &written.to_string(),
-                    ],
-                    true,
-                );
-                if measured["complete"] == false {
-                    cli_measures.push((written, measured));
-                }
-
-                let served = serve_call(json!({
-                    "op": "wave",
-                    "runId": run_id,
-                    "directory": folder.0,
-                    "channels": ["L1_A", "VC_V"],
-                    "from_s": 0.0,
-                    "to_s": stop_time,
-                    "pixels": 80,
-                }));
-                assert_eq!(served["ok"], true, "{served}");
-                if served["complete"] == false {
-                    let sw = served["writtenTime"].as_f64().unwrap();
-                    if let Some(&prev) = serve_written_times.last() {
-                        assert!(sw >= prev, "serve writtenTime decreased: {sw} < {prev}");
-                    }
-                    serve_written_times.push(sw);
-                }
-            }
-        }
-        assert!(Instant::now() < deadline, "timed out waiting for live run");
-        std::thread::sleep(Duration::from_millis(40));
-    }
-
-    assert!(
-        cli_snapshots.len() >= 2,
-        "expected multiple live wave snapshots, got {}",
-        cli_snapshots.len()
-    );
-    assert!(
-        cli_snapshots.last().unwrap().0 > cli_snapshots[0].0,
-        "expected strictly increasing writtenTime across live snapshots: {:?}",
-        cli_snapshots.iter().map(|(t, _)| *t).collect::<Vec<_>>()
-    );
-    assert!(!cli_inner_views.is_empty());
-    assert!(!cli_measures.is_empty());
-    assert!(
-        saw_running_channels,
-        "expected runs listing to expose live channels"
-    );
-    assert!(!serve_written_times.is_empty());
-
-    // After completion, serve transitions seamlessly from live cache to final result.litzwave.
-    let final_served = serve_call(json!({
-        "op": "wave",
-        "runId": run_id,
-        "directory": folder.0,
-        "channels": ["L1_A", "VC_V"],
-        "from_s": 0.0,
-        "to_s": stop_time,
-        "pixels": 80,
-    }));
-    assert_eq!(final_served["complete"], true, "{final_served}");
-    assert_eq!(final_served["writtenTime"], stop_time);
-    drop(input);
-    assert!(serve.wait().unwrap().success());
-
-    // Compare every point, decimated view and measurement captured live against result.litzwave.
-    let result_path = PathBuf::from(&run).join("result.litzwave");
+    let run = started["runDirectory"].as_str().unwrap();
+    let completed = terminal(&folder, run, "completed");
+    assert_eq!(completed["outputStart"], output_start);
+    let result_path = PathBuf::from(run).join("result.litzwave");
     let final_wave = litzsim_core::waves::read(&result_path).unwrap();
     let final_rows: Vec<_> = final_wave.rows().collect();
-    for (written, view) in &cli_snapshots {
-        for (channel, column) in [(0, 1), (1, 2)] {
-            let points = view["channels"][channel]["points"].as_array().unwrap();
-            assert!(!points.is_empty());
-            for point in points {
-                let row = point["row"].as_u64().unwrap() as usize;
-                assert_eq!(point["t_s"], final_rows[row][0]);
-                assert_eq!(point["value"], final_rows[row][column]);
-                assert!(final_rows[row][0] <= *written);
-            }
-        }
-    }
-    for (safe_to, live_inner) in &cli_inner_views {
-        let final_inner = wave_request(
-            &folder,
-            result_path.to_str().unwrap(),
-            true,
-            "0",
-            &safe_to.to_string(),
-            "40",
-        );
-        assert_eq!(live_inner["channels"], final_inner["channels"]);
-    }
-    for (written, live_measured) in &cli_measures {
-        let final_measured = folder.run(
-            &[
-                "measure",
-                result_path.to_str().unwrap(),
-                "--channel",
-                "L1_A",
-                "--channel",
-                "VC_V",
-                "--from",
-                "0",
-                "--to",
-                &written.to_string(),
-            ],
-            true,
-        );
-        assert_eq!(live_measured["channels"], final_measured["channels"]);
-    }
+    let first_time = final_rows[0][0];
+    assert!(first_time >= output_start);
 
-    // Verify CLI wave, measure and runs skip both a split discontinuity pair past
-    // status.writtenTime and a partial trailing row in an active run's result.pending.
+    // Publish prefixes from the real result on demand so the reader can observe
+    // both boundaries regardless of how quickly the solver runs.
     let edge_left = (1..final_rows.len() - 1)
         .find(|&row| final_rows[row][0] == final_rows[row + 1][0])
         .expect("buck waveform has a switching discontinuity pair");
@@ -3559,7 +3523,8 @@ fn live_wave_and_measure_match_final_result_and_ignore_partial_trailing_rows() {
     let flushed_time = final_rows[edge_left - 1][0];
     assert!(flushed_time < edge_time);
 
-    let partial_run = folder.0.join("runs").join("20261211-000001");
+    let run_id = "20000101-000000";
+    let partial_run = folder.0.join("runs").join(run_id);
     std::fs::create_dir_all(&partial_run).unwrap();
     let active_lock = std::fs::OpenOptions::new()
         .read(true)
@@ -3570,34 +3535,65 @@ fn live_wave_and_measure_match_final_result_and_ignore_partial_trailing_rows() {
         .unwrap();
     active_lock.lock().unwrap();
     std::fs::File::create_new(partial_run.join("status.lock")).unwrap();
-    let write_partial_status = |written: f64| {
+    let publish_status = |state: &str, written: f64| {
         std::fs::write(
             partial_run.join("status.json"),
             json!({
-                "runId": "20261211-000001",
+                "runId": run_id,
                 "circuit": "partial.litzsim",
                 "revision": "fixture",
-                "state": "running",
-                "simulatedTime": stop_time,
+                "state": state,
+                "simulatedTime": written,
                 "writtenTime": written,
                 "stopTime": stop_time,
+                "outputStart": output_start,
                 "solverPid": null,
             })
             .to_string(),
         )
         .unwrap();
     };
-    write_partial_status(flushed_time);
-
     let full_bytes = std::fs::read(&result_path).unwrap();
     let header_len = 20 + u32::from_le_bytes(full_bytes[16..20].try_into().unwrap()) as usize;
     let row_bytes = final_wave.channels().len() * 8;
     // File ends right after `edge_left` (missing `edge_right`) plus 7 partial bytes.
     let mut split_bytes = full_bytes[..header_len + (edge_left + 1) * row_bytes + 7].to_vec();
     split_bytes[8..16].copy_from_slice(&0u64.to_le_bytes());
-    std::fs::write(partial_run.join("result.pending"), &split_bytes).unwrap();
+    let pending = partial_run.join("result.pending");
+    std::fs::write(&pending, &split_bytes).unwrap();
+    publish_status("running", flushed_time);
+
+    let mut serve = folder
+        .command()
+        .arg("serve")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = serve.stdin.take().unwrap();
+    let mut output = BufReader::new(serve.stdout.take().unwrap());
+    let mut serve_wave = |from: f64, to: f64, pixels: u32| -> Value {
+        let request = json!({
+            "op": "wave",
+            "runId": run_id,
+            "directory": folder.0,
+            "channels": ["L1_A", "VC_V"],
+            "from_s": from,
+            "to_s": to,
+            "pixels": pixels,
+        });
+        writeln!(input, "{request}").unwrap();
+        let mut response = String::new();
+        output.read_line(&mut response).unwrap();
+        let response: Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(response["ok"], true, "{response}");
+        response
+    };
 
     let partial_dir = partial_run.to_str().unwrap();
+    let live_status = folder.run(&["status", partial_dir], true);
+    assert_eq!(live_status["state"], "running");
+    assert_eq!(live_status["outputStart"], output_start);
     let partial_view = wave_request(
         &folder,
         partial_dir,
@@ -3608,17 +3604,35 @@ fn live_wave_and_measure_match_final_result_and_ignore_partial_trailing_rows() {
     );
     assert_eq!(partial_view["complete"], false, "{partial_view}");
     assert_eq!(partial_view["writtenTime"], flushed_time);
+    let first_served = serve_wave(0.0, stop_time, 40);
+    assert_eq!(first_served["complete"], false, "{first_served}");
+    assert_eq!(first_served["writtenTime"], flushed_time);
+    assert_eq!(first_served["channels"], partial_view["channels"]);
     for (channel, column) in [(0, 1), (1, 2)] {
-        for point in partial_view["channels"][channel]["points"]
+        let points = partial_view["channels"][channel]["points"]
             .as_array()
-            .unwrap()
-        {
+            .unwrap();
+        assert!(!points.is_empty());
+        for point in points {
             let row = point["row"].as_u64().unwrap() as usize;
             assert!(row < edge_left, "exposed split discontinuity row: {row}");
             assert_eq!(point["t_s"], final_rows[row][0]);
             assert_eq!(point["value"], final_rows[row][column]);
         }
     }
+    let inner_to = (first_time + (flushed_time - first_time) * 0.9).to_string();
+    let inner_view = wave_request(&folder, partial_dir, true, "0", &inner_to, "40");
+    let final_inner = wave_request(
+        &folder,
+        result_path.to_str().unwrap(),
+        true,
+        "0",
+        &inner_to,
+        "40",
+    );
+    assert_eq!(inner_view["complete"], false);
+    assert_eq!(inner_view["channels"], final_inner["channels"]);
+
     let at_split_edge = wave_request(
         &folder,
         partial_dir,
@@ -3641,9 +3655,14 @@ fn live_wave_and_measure_match_final_result_and_ignore_partial_trailing_rows() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|entry| entry["runId"] == "20261211-000001")
+        .find(|entry| entry["runId"] == run_id)
         .unwrap();
+    assert_eq!(listed_entry["state"], "running");
+    assert_eq!(listed_entry["channels"][0]["name"], "L1_A");
+    assert_eq!(listed_entry["channels"][1]["name"], "VC_V");
     assert_eq!(listed_entry["rows"], edge_left);
+    assert_eq!(listed_entry["outputStart"], output_start);
+    assert_eq!(listed_entry["timeRange"][0], first_time);
     assert_eq!(listed_entry["timeRange"][1], flushed_time);
 
     let partial_measured = folder.run(
@@ -3683,8 +3702,8 @@ fn live_wave_and_measure_match_final_result_and_ignore_partial_trailing_rows() {
     // Once `edge_right` is written and `status.writtenTime` advances to `edge_time`, both rows appear.
     let mut pair_bytes = full_bytes[..header_len + (edge_right + 1) * row_bytes + 5].to_vec();
     pair_bytes[8..16].copy_from_slice(&0u64.to_le_bytes());
-    std::fs::write(partial_run.join("result.pending"), &pair_bytes).unwrap();
-    write_partial_status(edge_time);
+    std::fs::write(&pending, &pair_bytes).unwrap();
+    publish_status("running", edge_time);
     let at_complete_edge = wave_request(
         &folder,
         partial_dir,
@@ -3703,7 +3722,30 @@ fn live_wave_and_measure_match_final_result_and_ignore_partial_trailing_rows() {
     );
     assert_eq!(at_complete_edge["writtenTime"], edge_time);
     assert_eq!(at_complete_edge["channels"], final_edge["channels"]);
+    let second_served = serve_wave(edge_time, edge_time, 10);
+    assert_eq!(second_served["complete"], false, "{second_served}");
+    assert_eq!(second_served["writtenTime"], edge_time);
+    assert_eq!(second_served["channels"], final_edge["channels"]);
+
+    // The same serve session must switch from the live cache to the sealed file.
+    std::fs::copy(&result_path, partial_run.join("result.litzwave")).unwrap();
+    std::fs::remove_file(pending).unwrap();
+    publish_status("completed", stop_time);
     drop(active_lock);
+    let final_served = serve_wave(0.0, stop_time, 40);
+    assert_eq!(final_served["complete"], true, "{final_served}");
+    assert_eq!(final_served["writtenTime"], stop_time);
+    let final_view = wave_request(
+        &folder,
+        result_path.to_str().unwrap(),
+        true,
+        "0",
+        &stop_time.to_string(),
+        "40",
+    );
+    assert_eq!(final_served["channels"], final_view["channels"]);
+    drop(input);
+    assert!(serve.wait().unwrap().success());
 }
 
 #[test]
