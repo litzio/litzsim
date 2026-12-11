@@ -7,7 +7,7 @@ import {
 } from "./plot.js";
 import {
   HELLO_SIGNAL, PROGRESS_EXPIRES_MS, defaultWaveCursors, errorNotice, failureText, fileName, integrationStepText, postSignal,
-  progressAfterResult, readSignal, receiveRunProgress, resultSession, resultStatus, sameFile, sameResult, watchCircuitRevision,
+  progressAfterResult, readSignal, receiveRunProgress, recordedCircuit, recordedTime, resultSession, resultStatus, sameFile, sameResult, watchCircuitRevision,
   waveformRunSelection, waveTimeView, waveViewSession, waveViewSourceKey,
 } from "./rules.js";
 import { activeRun, elapsedLabel, observeRun, RUN_POLL_MS } from "./run-progress.js";
@@ -27,6 +27,7 @@ import { RunStatus, RunTime, useRunDisplay } from "./run-progress.jsx";
 const LEGEND_HEIGHT = 22;
 const MARGIN = { edge: 2, label: 6, cursor: 16, bottom: 20, noTimeAxis: 7 };
 const WIDE_HEADER = 900;
+const missingCircuit = "기록된 회로 파일을 찾을 수 없거나 읽을 수 없습니다.";
 // Leave room for the Host title when the toolbar fits beside it.
 const HEADER_TITLE_ROOM = 98;
 const WHEEL = 0.0015;
@@ -458,11 +459,16 @@ function drawGraph(canvas, graph, live) {
   ctx.textAlign = "center";
   ctx.textBaseline = "top";
   if (canvas.hasAttribute("data-time-axis")) {
+    const endLabel = live.run && !live.run.waveFile && view[0] === 0 && view[1] === live.full[1]
+      ? formatValue(view[1], "s", 4) : null;
+    const endWidth = endLabel ? ctx.measureText(endLabel).width : 0;
+    const endX = Math.min(x1, box.w - endWidth / 2 - 1);
     tickLabels(time.values, time.step, "s").forEach((label, index) => {
       const half = ctx.measureText(label).width / 2;
       const x = Math.max(half, Math.min(box.w - half - 1, xOf(box, view, time.values[index])));
-      ctx.fillText(label, x, y1 + 4);
+      if (!endLabel || x + half + 8 < endX - endWidth / 2) ctx.fillText(label, x, y1 + 4);
     });
+    if (endLabel) ctx.fillText(endLabel, endX, y1 + 4);
   }
   for (const axis of AXES) {
     if (!ranges[axis]) continue;
@@ -665,6 +671,7 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
   const [published, setResult] = useState(null);
   const [restored, setRestored] = useState(false);
   const [revision, setRevision] = useState(null);
+  const [waveCircuit, setWaveCircuit] = useState(null);
   const [latestProgress, setProgress] = useState(null);
   const receiveResult = useRef(null);
   const [reload, setReload] = useState(0);
@@ -677,6 +684,7 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
   const [selectedGraphs, setGraphs] = useState([]);
   const [cursorsOn, setCursorsOn] = useState(false);
   const [readout, setReadout] = useState(null);
+  const [drawn, setDrawn] = useState(null);
   const [editing, setEditing] = useState(null);
   const [timeStep, setTimeStep] = useState(null);
   const [showEachTimeAxis, setShowEachTimeAxis] = useState(false);
@@ -698,7 +706,7 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
     sourceKey: null, view: [0, 1], full: [0, 1], exact: null, ranges: new Map(), cursor: [0, 0], seq: 0, frames: 0,
     waiting: false, measuring: false, measureAgain: false, measureSeq: 0, input: null, drag: null, width: 0, closed: false,
     stale: false, request: 0, onView: null, viewReady: false, viewDirty: false, saveTimer: null,
-    extremes: new Map(), autoRanges: new WeakMap(), axisLayout: new Map(),
+    extremes: new Map(), extremesThrough: new Map(), growingRanges: new Map(), autoRanges: new WeakMap(), axisLayout: new Map(),
   }).current;
   const result = circuitFile
     ? (sameFile(published?.file, circuitFile) ? { ...published, file: circuitFile } : { file: circuitFile })
@@ -706,6 +714,9 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
   const source = !circuitFile || loaded?.source.file === circuitFile ? loaded?.source ?? null : null;
   const runs = source ? loaded.runs : null;
   const file = source?.file;
+  const waveFile = source?.waveFile;
+  const waveLink = waveCircuit?.waveFile === waveFile && waveCircuit?.opens === opens ? waveCircuit : null;
+  const circuitTarget = circuitFile ?? file ?? waveLink?.file;
   const selected = runs?.find(item => item.runId === runId) ?? null;
   const { run, status: chosenStatus } = waveformRunSelection(selected, file, latestProgress);
   const attempt = !circuitFile || sameFile(latestProgress?.file, circuitFile) ? latestProgress : null;
@@ -714,6 +725,9 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
   const watchedRun = activeRun(attempt) ? attempt : diskAttempt;
   const watchedFile = watchedRun?.file ?? file;
   const display = useRunDisplay(progress);
+  const streaming = activeRun(run);
+  const writtenTime = Math.max(recordedTime(run) ?? -1, streaming ? recordedTime(chosenStatus) ?? -1 : -1);
+  const full = run && (streaming || run.state === "canceled") && run.stopTime > 0 ? [0, run.stopTime] : run?.timeRange;
   const runKey = runKeyOf(source, run?.runId, loaded?.load);
   // Filter for drawing only. Saved selections come back when a run has those channels again.
   const graphs = useMemo(() => run ? keepSignals(selectedGraphs, run.channels) : selectedGraphs, [selectedGraphs, run]);
@@ -721,6 +735,7 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
   const target = run?.waveFile ? { waveFile: run.waveFile } : { file, runId: run?.runId };
   const appliedStep = integrationStepText(run?.integrationStep);
   Object.assign(live, { runs, run, runKey, target, source, graphs, selectedGraphs, cursorsOn, timeStep, showEachTimeAxis });
+  Object.assign(live, { streaming, writtenTime });
   const channelKey = shownChannels(graphs, run?.channels).join("\n");
   const revisionFile = circuitFile ?? file;
   const circuitRevision = revision?.file === revisionFile ? revision?.value ?? null : null;
@@ -886,14 +901,36 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
     });
   }, [adapter, revisionFile]);
 
+  useEffect(() => {
+    if (!waveFile) return undefined;
+    let closed = false;
+    let unwatch;
+    recordedCircuit(adapter.call, waveFile).then(path => {
+      if (closed) return;
+      if (!path) {
+        setWaveCircuit({ waveFile, opens, reason: "이 파형 파일에서 원래 회로를 확인할 수 없습니다." });
+        return;
+      }
+      // Check the saved file even if an editor still has a working copy open.
+      const disk = { call: (op, input) => adapter.call(op, { ...input, only: "revision" }) };
+      unwatch = watchCircuitRevision(disk, path, revision => {
+        const file = revision ? path : null;
+        setWaveCircuit(previous => previous?.waveFile === waveFile && previous.opens === opens && previous.file === file
+          ? previous : { waveFile, opens, file, reason: file ? undefined : missingCircuit });
+      });
+    });
+    return () => { closed = true; unwatch?.(); };
+  }, [adapter, waveFile, opens]);
+
   // The result's data: the runs of its circuit file (and older runs of unknown circuit),
   // of which the signalled run becomes the shown one, or the header of its waveform
   // file. Graphs keep their signals (see `runKey`).
   const resultKey = result ? JSON.stringify(result) : null;
   const publication = JSON.stringify([resultKey, opens, reload]);
   // The core records admitted attempts before it sends progress. Refresh on an
-  // ID or state change so that every persisted attempt stays selectable.
-  const attemptKey = circuitFile && attempt?.runId ? JSON.stringify([attempt.runId, attempt.state]) : null;
+  // ID/state changes and on the first recorded timestamp to obtain the channels.
+  const attemptKey = circuitFile && attempt?.runId
+    ? JSON.stringify([attempt.runId, attempt.state, recordedTime(attempt) !== null]) : null;
   useEffect(() => {
     if (!restored || !result) return;
     const request = ++live.request;
@@ -959,6 +996,7 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
   }
 
   function plotWidth() {
+    if (document.hidden) return 0;
     let width = 0;
     for (const canvas of canvases.current.values()) {
       if (!canvas.clientWidth) continue;
@@ -968,11 +1006,40 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
     return width;
   }
 
+  // While zoomed, the visible range does not cover all rows that can grow the
+  // automatic Y axis. Read just the unaccounted suffix, with one bucket.
+  async function liveExtremes(response, params, canApply) {
+    const through = live.extremesThrough;
+    let extremes = response;
+    if (params.from_s !== live.full[0] || params.to_s !== live.full[1]) {
+      const channels = params.channels.filter(name => (through.get(name) ?? -1) < response.writtenTime);
+      if (!channels.length) return false;
+      const from_s = Math.min(...channels.map(name => through.get(name) ?? live.full[0]));
+      extremes = await adapter.call("wave", { ...params, channels, from_s, to_s: live.full[1], pixels: 1 });
+    }
+    if (!canApply()) return false;
+    let changed = false;
+    for (const { name, minimum, maximum } of extremes.channels) {
+      if (minimum === null || maximum === null) continue;
+      const previous = live.extremes.get(name) ?? [Infinity, -Infinity];
+      const low = Math.min(previous[0], minimum);
+      const high = Math.max(previous[1], maximum);
+      if (low !== previous[0] || high !== previous[1]) {
+        live.extremes.set(name, [low, high]);
+        changed = true;
+      }
+      through.set(name, extremes.writtenTime);
+    }
+    if (changed) live.autoRanges = new WeakMap();
+    return changed;
+  }
+
   /** Ask the core for the newest view; one request at a time, older replies are dropped. */
   function fetchExact() {
     const current = live.run;
     const channels = shownChannels(live.graphs, current?.channels);
     if (!current || !channels.length || live.closed) return;
+    if (live.streaming && live.drag) return;
     // A hidden tab has no width to draw for: ask when it is shown (see the resize observer).
     const pixels = plotWidth();
     if (!pixels) {
@@ -982,21 +1049,32 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
     if (live.waiting) return;
     live.width = pixels;
     const [seq, key] = [live.seq, live.runKey];
+    const { streaming, writtenTime } = live;
     const view = [...live.view];
     live.waiting = true;
     const sent = performance.now();
-    adapter.call("wave", {
+    const params = {
       ...live.target, channels, from_s: view[0], to_s: view[1], pixels,
-    }).then(response => {
-      if (seq !== live.seq || live.runKey !== key || live.closed) return;
+    };
+    const canApply = () => seq === live.seq && live.runKey === key && !live.closed
+      && (!streaming || (!live.drag && plotWidth() > 0));
+    adapter.call("wave", params).then(async response => {
+      if (!canApply()) return;
       const received = performance.now();
-      live.exact = { view, pixels, series: new Map(response.channels.map(series => [series.name, series])) };
-      drawAll();
+      const resized = streaming && await liveExtremes(response, params, canApply);
+      if (!canApply()) return;
+      live.exact = { view, pixels, writtenTime: response.writtenTime, complete: response.complete,
+        series: new Map(response.channels.map(series => [series.name, series])) };
+      if (streaming) setDrawn({ key, time: response.writtenTime });
+      if (resized) redrawForSize();
+      else drawAll();
       shown(seq, sent, received);
-    }).catch(failure => { if (!live.closed) fail(failure); })
+    }).catch(failure => {
+      if (canApply() && !(streaming && ["waveformNotReady", "runNotCompleted"].includes(failure?.code))) fail(failure);
+    })
       .finally(() => {
         live.waiting = false;
-        if (seq !== live.seq) fetchExact();
+        if (seq !== live.seq || (live.streaming && live.writtenTime > Math.max(writtenTime, live.exact?.writtenTime ?? -1))) fetchExact();
       });
   }
 
@@ -1020,7 +1098,7 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
   function fetchMeasure() {
     const current = live.run;
     const channels = shownChannels(live.graphs, current?.channels);
-    if (!current || !live.cursorsOn || live.closed) return;
+    if (!current || !live.cursorsOn || live.closed || (live.streaming && (live.drag || !plotWidth()))) return;
     live.measureSeq += 1;
     if (!channels.length) {
       setReadout(null);
@@ -1035,8 +1113,13 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
     const [seq, key] = [live.measureSeq, live.runKey];
     const cursor = [...live.cursor];
     adapter.call("measure", { ...live.target, channels, from_s: cursor[0], to_s: cursor[1] }).then(response => {
-      if (seq === live.measureSeq && live.runKey === key && !live.closed) setReadout({ cursor, ...response });
-    }).catch(failure => { if (!live.closed) fail(failure); })
+      if (seq === live.measureSeq && live.runKey === key && !live.closed && !(live.streaming && live.drag)) {
+        setReadout({ cursor, ...response });
+      }
+    }).catch(failure => {
+      if (!live.closed && seq === live.measureSeq && live.runKey === key
+        && !(activeRun(current) && ["waveformNotReady", "runNotCompleted"].includes(failure?.code))) fail(failure);
+    })
       .finally(() => {
         live.measuring = false;
         if (live.measureAgain) fetchMeasure();
@@ -1060,7 +1143,7 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
     setView([...live.full], "full", at);
   }
 
-  const minimumSpan = () => (live.run ? ((live.full[1] - live.full[0]) / Math.max(1, live.run.rows - 1)) * 4 : 0);
+  const minimumSpan = () => (live.run ? ((live.run.timeRange[1] - live.run.timeRange[0]) / Math.max(1, live.run.rows - 1)) * 4 : 0);
 
   function zoomTime(factor, at, event) {
     setView(zoomRange(live.view, factor, at, live.full, minimumSpan()), "wheel", event.timeStamp);
@@ -1130,11 +1213,11 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
     },
     pointerup(graphId, canvas, event) {
       if (live.drag?.cursor !== undefined) saveView();
-      live.drag = null;
+      releaseDrag();
       if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
     },
     pointercancel(graphId, canvas) {
-      live.drag = null;
+      releaseDrag();
     },
     dblclick(graphId, canvas, event) {
       event.preventDefault();
@@ -1150,6 +1233,13 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
       event.preventDefault();
     },
   };
+  function releaseDrag() {
+    live.drag = null;
+    if (!live.streaming) return;
+    live.seq += 1;
+    fetchExact();
+    fetchMeasure();
+  }
   const handlerRef = useRef(handlers);
   handlerRef.current = handlers;
 
@@ -1183,44 +1273,58 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
 
   // The range and cursor positions follow runs of the same circuit.
   useLayoutEffect(() => {
-    live.extremes.clear();
-    live.autoRanges = new WeakMap();
-    if (!run) return;
     const sourceKey = waveViewSourceKey(source);
     const changedSource = live.sourceKey !== sourceKey;
-    fitTimeView(live, run.timeRange, sourceKey);
-    if (changedSource) {
+    const sameRun = !changedSource && run && run.runId === live.plottedRun && !run.waveFile;
+    live.plottedRun = run?.runId;
+    if (!sameRun) {
+      live.extremes.clear();
+      live.extremesThrough.clear();
+      live.growingRanges.clear();
+      live.autoRanges = new WeakMap();
+      live.exact = null;
       live.drag = null;
-      saveView();
+      setReadout(null);
     }
-    live.exact = null;
-    setReadout(null);
-  }, [runKey]);
+    if (!run) return;
+    fitTimeView(live, full, sourceKey);
+    if (changedSource) saveView();
+  }, [runKey, streaming]);
 
   // A single bucket yields exact extrema from all original rows with a small reply.
   // Reuse these for all graphs in this run, even while the X axis is zoomed.
   useLayoutEffect(() => {
-    if (!run) return undefined;
-    const channels = shownChannels(live.graphs, run.channels).filter(name => !live.extremes.has(name));
+    if (!run || streaming) return undefined;
+    const channels = shownChannels(live.graphs, run.channels)
+      .filter(name => !live.extremes.has(name) || live.extremesThrough.has(name));
     if (!channels.length) return undefined;
     let canceled = false;
     adapter.call("wave", {
       ...target, channels, from_s: run.timeRange[0], to_s: run.timeRange[1], pixels: 1,
     }).then(response => {
       if (canceled) return;
-      for (const { name, minimum, maximum } of response.channels) live.extremes.set(name, [minimum, maximum]);
+      for (const { name, minimum, maximum } of response.channels) {
+        live.extremes.set(name, [minimum, maximum]);
+        live.extremesThrough.delete(name);
+      }
       for (const graph of live.graphs) {
         if (graph.signals.some(signal => channels.includes(signal.name))) live.autoRanges.delete(graph.signals);
       }
       redrawForSize();
     }).catch(failure => { if (!canceled) fail(failure); });
     return () => { canceled = true; };
-  }, [runKey, channelKey]);
+  }, [runKey, channelKey, streaming]);
 
   useLayoutEffect(() => {
     live.seq += 1;
     fetchExact();
-  }, [runKey, channelKey]);
+  }, [runKey, channelKey, streaming]);
+
+  useEffect(() => {
+    if (!streaming || live.drag || writtenTime <= (live.exact?.writtenTime ?? -1)) return;
+    fetchExact();
+    fetchMeasure();
+  }, [streaming, writtenTime]);
 
   // All plots share the widest left scale. The right scale is specific to each graph.
   function measurePlotAxes() {
@@ -1232,6 +1336,18 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
       const ctx = canvas.getContext("2d");
       ctx.font = palette(canvas).font;
       const ranges = plotRanges(live.autoRanges, graph, live.extremes);
+      if (live.streaming) {
+        const previous = live.growingRanges.get(graph.id) ?? {};
+        for (const axis of AXES) {
+          if (!graph.settings[axis].auto || !graph.signals.some(signal => signal.axis === axis)) continue;
+          if (ranges[axis] && previous[axis]) {
+            ranges[axis] = [Math.min(ranges[axis][0], previous[axis][0]), Math.max(ranges[axis][1], previous[axis][1])];
+          }
+          ranges[axis] ??= previous[axis];
+          previous[axis] = ranges[axis];
+        }
+        live.growingRanges.set(graph.id, previous);
+      }
       const axes = {
         left: measureAxis(ctx, ranges.left, graph.settings.left.step, box.y1 - box.y0),
         right: measureAxis(ctx, ranges.right, graph.settings.right.step, box.y1 - box.y0),
@@ -1264,12 +1380,12 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
     }
   }
 
-  useLayoutEffect(redrawForSize);
+  useLayoutEffect(redrawForSize, [graphs, runKey, streaming, cursorsOn, showEachTimeAxis, timeStep]);
 
   useEffect(() => {
     if (cursorsOn) fetchMeasure();
     else setReadout(null);
-  }, [runKey, channelKey, cursorsOn]);
+  }, [runKey, channelKey, streaming, cursorsOn]);
 
   useEffect(() => {
     const area = areaRef.current;
@@ -1279,9 +1395,15 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
     });
     observer.observe(area);
     document.fonts?.addEventListener("loadingdone", redrawForSize);
+    const onVisibility = () => {
+      if (document.hidden) live.stale = true;
+      else redrawForSize();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       observer.disconnect();
       document.fonts?.removeEventListener("loadingdone", redrawForSize);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [Boolean(run)]);
 
@@ -1311,6 +1433,7 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
     setGraphs(list => list.filter(graph => graph.id !== graphId));
     canvasRefs.current.delete(graphId);
     live.ranges.delete(graphId);
+    live.growingRanges.delete(graphId);
     live.axisLayout.delete(graphId);
     if (editing === graphId) setEditing(null);
   }
@@ -1384,8 +1507,19 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
     };
   }) ?? [];
 
-  function openCircuit() {
-    Promise.resolve().then(() => adapter.openCircuit(circuitFile ?? file)).then(opened => {
+  async function openCircuit() {
+    if (waveFile && !circuitTarget) return;
+    if (waveFile) {
+      try {
+        await adapter.call("inspect", { file: circuitTarget, only: "revision" });
+      } catch {
+        setWaveCircuit(current => current === waveLink
+          ? { waveFile, opens, file: null, reason: missingCircuit } : current);
+        return;
+      }
+      if (live.closed || live.source?.waveFile !== waveFile) return;
+    }
+    Promise.resolve().then(() => adapter.openCircuit(circuitTarget)).then(opened => {
       if (opened === false) setError("회로 화면을 열 수 없습니다.");
     }, fail);
   }
@@ -1399,7 +1533,7 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
   const selectedRunLabel = runOptions.find(option => option.value === runId)?.label;
   const runDetail = [circuitFile ? fileName(circuitFile) : shownName, selectedRunLabel, circuitFile && runId].filter(Boolean).join(" · ");
   const hasSelection = Boolean(selected);
-  const completion = run && !run.waveFile && (circuitFile ? !display.visible
+  const completion = run?.state === "completed" && !run.waveFile && (circuitFile ? !display.visible
     : (!display.finish && !display.active
       || progress?.state === "completed" && !display.visible && sameResult(progress, { file, runId })));
   const storedDuration = runId === source?.runId ? source?.elapsedMs : undefined;
@@ -1435,8 +1569,15 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
           <span tabIndex={0} aria-describedby={hintId}><ui.Status tone={item.tone} variant="plain" label={wideHeader ? item.label : "이전 결과"} /></span>
         }</HeaderDetail>)}
       </div>
-      <ui.Button size="sm" style={{ paddingInline: "var(--space-1)" }}
-        title={circuitFile ?? file ?? "LitzSim 회로 화면을 엽니다."} data-open-circuit="" onClick={openCircuit}>회로</ui.Button>
+      {waveFile && !circuitTarget
+        ? <HeaderDetail text={waveLink?.reason ?? "원래 회로 파일을 확인하는 중입니다."}>{hintId =>
+          <span tabIndex={0} aria-describedby={hintId} aria-label="회로">
+            <ui.Button size="sm" style={{ paddingInline: "var(--space-1)", pointerEvents: "none" }}
+              disabled data-open-circuit="">회로</ui.Button>
+          </span>}
+        </HeaderDetail>
+        : <ui.Button size="sm" style={{ paddingInline: "var(--space-1)" }}
+          title={circuitTarget ?? "LitzSim 회로 화면을 엽니다."} data-open-circuit="" onClick={openCircuit}>회로</ui.Button>}
       {run && <>
         {wideHeader && <ui.Button size="sm" {...timeAxisToggle}><WaveIcon icon={timeAxisIcon} />각 그래프에 X축 표시</ui.Button>}
         <IconButton ui={ui} icon={WAVE_ICONS.Ruler} label="커서" aria-pressed={cursorsOn}
@@ -1444,7 +1585,7 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
         <IconButton ui={ui} icon={WAVE_ICONS.Maximize} label="전체 보기" hint="전체 보기 (그래프에서 Home)" onClick={() => fullView(performance.now())} />
         <IconButton ui={ui} icon={WAVE_ICONS.Plus} label="그래프 추가" variant="default" onClick={addGraph} />
         <WavePopover key={runKey} ui={ui} icon={WAVE_ICONS.Ellipsis} label="파형 도구">{close => <>
-          {!run.waveFile && <>
+          {!run.waveFile && !streaming && <>
             <MenuButton ui={ui} icon={run.pinned ? WAVE_ICONS.PinOff : WAVE_ICONS.Pin} aria-pressed={run.pinned}
               title="고정한 실행은 자동 정리에서 빠집니다. 고정하지 않은 실행은 회로마다 최근 10개만 남습니다."
               onClick={togglePin}>{run.pinned ? "고정 해제" : "고정"}</MenuButton>
@@ -1453,7 +1594,7 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
           </>}
           {!wideHeader && <MenuButton ui={ui} icon={timeAxisIcon} {...timeAxisToggle}>각 그래프에 X축 표시</MenuButton>}
           <MenuButton ui={ui} icon={WAVE_ICONS.Sigma} disabled title="수식으로 새 신호를 만드는 기능은 후속 단계에서 제공합니다.">수식 신호</MenuButton>
-          <TimeAxis ui={ui} live={live} full={run.timeRange} step={timeStep} onApply={applyTimeAxis} onAuto={autoTimeAxis} />
+          <TimeAxis ui={ui} live={live} full={full} step={timeStep} onApply={applyTimeAxis} onAuto={autoTimeAxis} />
         </>}</WavePopover>
       </>}
     </div>
@@ -1497,7 +1638,7 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
         : !runs ? (error ? <ui.EmptyState title="결과를 읽을 수 없습니다" description={error.message}
           action={<ui.Button onClick={() => { setError(""); setReload(count => count + 1); }}>다시 읽기</ui.Button>} />
           : <ui.Progress label="실행 기록 읽기" />)
-          : selected ? <ui.EmptyState title={display.active ? (display.stopping ? "중지하는 중" : "실행 중") : "표시할 파형이 없습니다"} />
+          : selected ? <ui.EmptyState title={display.active ? (display.stopping ? "중지하는 중" : "첫 파형을 기다리는 중") : "표시할 파형이 없습니다"} />
           : <ui.EmptyState title="완료된 실행이 없습니다" description="회로 화면에서 [실행]을 누르고 완료되면 이 화면에서 파형을 볼 수 있습니다." />);
   }
 
@@ -1563,8 +1704,10 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
           <li>그래프에 초점을 둔 뒤 Home으로 전체 보기, +·-로 시간축 확대·축소</li>
         </ul>
       }</WavePopover></span>
-      <span>{`${run.channels.length}개 신호 · 원본 ${run.rows.toLocaleString("ko-KR")}행`}</span>
-      <RunTime run={progress} display={display} />
+      <span>{`${run.channels.length}개 신호${streaming ? "" : ` · 원본 ${run.rows.toLocaleString("ko-KR")}행`}`}</span>
+      {(streaming || run.state === "canceled") && <span>
+        {`기록 ${formatValue(streaming && drawn?.key === runKey ? drawn.time : run.writtenTime, "s", 4)}까지`}
+      </span>}
     </footer>
   </>);
 }

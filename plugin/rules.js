@@ -820,13 +820,32 @@ export function sameResult(a, b) {
     : b.waveFile === undefined && a.runId === b.runId && sameFile(a.file, b.file));
 }
 
-/** A run may have a status and partial channels before it has a plottable result. */
+/** Progress selects the status, while the run list supplies the recorded channels. */
 export function waveformRunSelection(selected, file, progress) {
-  const run = selected?.state === "completed" ? selected : null;
+  const run = selected?.state === "completed" || (recordedTime(selected) !== null
+    && (activeRun(selected) || selected.state === "canceled") && selected.channels?.length) ? selected : null;
   const matches = selected && sameResult(progress, { file, runId: selected.runId })
     && (activeRun(selected) || progress.state === selected?.state);
   const status = matches ? progress : selected?.waveFile ? null : selected;
   return { run, status };
+}
+
+export function recordedTime(run) {
+  const time = run?.writtenTime;
+  return Number.isFinite(time) && time >= 0 ? time : null;
+}
+
+/** Resolve the recorded circuit using the waveform path's original spelling. */
+export async function recordedCircuit(call, waveFile) {
+  const match = /^(.*[\\/])runs[\\/]([^\\/]+)[\\/]result\.litzwave$/i.exec(waveFile);
+  if (!match) return null;
+  const [, directory, runId] = match;
+  try {
+    const { circuit } = await call("status", { directory, runId });
+    return text(circuit) && !/[\\/:]/.test(circuit) && circuit !== "." && circuit !== ".." ? directory + circuit : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Runs of a circuit share its time view; an opened waveform file has its own identity. */
@@ -845,6 +864,7 @@ export function runSignal(file, run) {
   const timed = Number.isFinite(run.simulatedTime) && run.stopTime > 0;
   return {
     type: "progress", file, ...receipt, ...attempt, state: run.state,
+    ...(recordedTime(run) !== null ? { writtenTime: run.writtenTime } : {}),
     progress: timed ? Math.min(1, Math.max(0, run.simulatedTime / run.stopTime)) : null, ...timing,
   };
 }
@@ -886,6 +906,7 @@ export function readSignal(message) {
       const times = timing?.stopTime > 0 && Number.isFinite(timing.stopTime) && Number.isFinite(timing.simulatedTime);
       return { type: "progress", file: message.file, ...(runId ? { runId } : {}), ...(attempt ? { attempt } : {}),
         state: message.state, progress,
+        ...(recordedTime(message) !== null ? { writtenTime: message.writtenTime } : {}),
         ...(clock ? { timing: {
           at: timing.at, startedAt: timing.startedAt, revealAt: timing.revealAt, elapsedMs: Math.max(0, timing.elapsedMs),
           simulatedTime: times ? timing.simulatedTime : null, stopTime: times ? timing.stopTime : null,

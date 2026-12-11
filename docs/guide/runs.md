@@ -19,14 +19,14 @@ $run = & $cli start buck-probe.litzsim | ConvertFrom-Json
 & $cli stop $run.runDirectory
 ```
 
-`runs DIR`은 회로 폴더의 실행을 시작 시각 `startedAt`의 최근 순으로 반환합니다. `runs FILE`처럼 회로 파일을 주면 그 파일에서 시작한 실행과 회로를 알 수 없는 이전 형식 실행만 반환합니다. 각 항목은 `status`와 같은 필드, 시작 시각 `startedAt`(Unix ms), 실행한 회로 파일 이름 `circuit`(이전 형식은 `null`), 고정 여부 `pinned`를 가지며, 완료된 실행과 행이 쓰이기 시작한 진행 중(`running`, `stopping`) 실행에는 결과 파일 머리에서 읽은 행 수 `rows`, 시간 범위 `timeRange`, 시간을 뺀 신호 `channels`(`name`, `unit`)가 더해집니다.
+`runs DIR`은 회로 폴더의 실행을 시작 시각 `startedAt`의 최근 순으로 반환합니다. `runs FILE`처럼 회로 파일을 주면 그 파일에서 시작한 실행과 회로를 알 수 없는 이전 형식 실행만 반환합니다. 각 항목은 `status`와 같은 필드, 시작 시각 `startedAt`(Unix ms), 실행한 회로 파일 이름 `circuit`(이전 형식은 `null`), 고정 여부 `pinned`를 가집니다. 완료된 실행과 파형이 있는 진행 중 또는 중지된 실행에는 행 수 `rows`, 시간 범위 `timeRange`, 시간을 뺀 신호 `channels`(`name`, `unit`)가 더해집니다. 중지된 실행의 목록에도 `writtenTime`이 남고 `timeRange`의 끝은 그 시각입니다.
 
 ```powershell
 & $cli runs .
 & $cli measure $run.runDirectory --channel VC_V --channel VP1_V --from 0.0002 --to 0.0008
 ```
 
-`measure`는 `run`으로 만든 파형 파일 또는 진행 중이거나 완료된 백그라운드 실행 폴더를 받습니다. 두 커서 시각 `from`, `to`(초, 순서 무관)를 받아 신호별로 다음을 반환합니다.
+`measure`는 파형 파일 또는 기록된 파형이 있는 백그라운드 실행 폴더를 받습니다. 두 커서 시각 `from`, `to`(초, 순서 무관)를 받아 신호별로 다음을 반환합니다.
 
 - 각 시각에 가장 가까운 원본 행(`from`, `to`의 `row`, `t_s`, `value`)과 그 차이 `delta`(`to.value − from.value`). 같은 거리면 앞 행입니다.
 - 두 시각 사이 구간에서 원본 행을 직선으로 이은 파형의 평균 `average`, RMS `rms`, 최솟값 `minimum`, 최댓값 `maximum`.
@@ -38,13 +38,15 @@ $run = & $cli start buck-probe.litzsim | ConvertFrom-Json
 - 두 행 사이는 폭이 0이라 적분에 더하지 않고, 최소·최대에는 두 값을 모두 넣습니다.
 - 커서가 정확히 에지 시각이면 왼쪽 극한 행을, 에지 뒤면 오른쪽 극한 행을 가장 가까운 행으로 고릅니다. 두 시각이 같은 구간의 통계도 왼쪽 극한입니다.
 
-`status.json`은 `running`, `stopping`, `completed`, `canceled`, `failed`와 함께 접수 시각 `startedAt`(Unix ms)과 실행한 회로 파일 이름 `circuit`을 기록합니다. `status`와 `stop`은 현재 상태, `simulatedTime`, 지금까지 파일에 쓰여 조회할 수 있는 끝 시각 `writtenTime`(아직 쓰인 행이 없거나 취소·실패했으면 생략), `stopTime`(초), `warnings` 배열, 실패 시 `error`를 반환합니다. `stop`은 `stopping`을 접수하고 해석 프로세스 종료를 확인한 뒤 `canceled`로 전이하며 임시 파형 파일을 정리합니다. 실행 중에도 일정 간격으로 행을 임시 파일에 내보내므로 `wave`와 `measure`로 지금까지 쓰인 구간을 조회할 수 있습니다. 아직 첫 행 묶음이 쓰이기 전에는 `waveformNotReady`, 취소·실패한 실행에는 `runNotCompleted`를 반환합니다.
+`status.json`은 `running`, `stopping`, `completed`, `canceled`, `failed`와 함께 접수 시각 `startedAt`(Unix ms)과 실행한 회로 파일 이름 `circuit`을 기록합니다. `status`와 `stop`은 현재 상태, `simulatedTime`, 조회할 수 있는 파형의 끝 시각 `writtenTime`(게시된 행이 없거나 실행이 실패했으면 생략), `stopTime`(초), `warnings` 배열, 실패 시 `error`를 반환합니다.
+
+`stop`의 접수 응답은 `stopping`과 그 시점의 `writtenTime`을 반환합니다. 해석 프로세스가 종료되면 그 시각까지의 완전한 행만 `result.litzwave`로 확정하고 상태를 `canceled`로 게시합니다. 이후 `status`와 다시 호출한 `stop`에서도 같은 `writtenTime`을 반환합니다. 첫 기록 전에 중지하면 결과 파일을 만들지 않습니다. 실행 중 첫 행 묶음이 게시되기 전에는 `waveformNotReady`를 반환합니다. 파형을 남기지 않은 중지 실행이나 실패한 실행을 조회하면 `runNotCompleted`를 반환합니다.
 
 완료 상태의 `warnings`와 적용 해석 간격 `integrationStep.applied_s`는 같은 회로를 `run`했을 때의 값과 같습니다. 진행 중이거나 실패·취소된 실행의 `warnings`에는 접수 시점에 계산한 경고가 들어 있습니다.
 
-파형 응답은 요청 범위 `timeRange`, 지금까지 쓰인 구간의 끝 시각 `writtenTime`(초), 완료 여부 `complete`(완료된 실행이나 파형 파일이면 `true`, 실행 중이면 `false`)와 채널별 `name`, `unit`, `minimum`, `maximum`, `points`를 반환합니다. `measure` 응답에도 `writtenTime`과 `complete`가 함께 들어갑니다. 실행 중 읽기에서는 `status.json`에 게시된 `writtenTime` 이하의 완전한 행만 읽어 파일 끝의 쓰다 만 행이나 같은 시각 두 행 중 한쪽만 노출하지 않습니다. 각 점의 `row`는 파일의 0부터 시작하는 행 번호이며 `t_s`와 `value`는 원본값입니다. 조회는 양 끝 시각을 포함합니다. 첫 행과 마지막 행, 픽셀 구간별 최솟값·최댓값의 행, 양옆과 값이 다른 피크의 인접 행을 조회 범위 안에서 시간순으로 반환합니다. 같은 시각 두 행에 걸친 피크는 두 행 앞뒤의 행과 비교합니다. 범위에 행이 없으면 극값은 `null`, 점은 빈 배열입니다.
+파형 응답은 요청 범위 `timeRange`, 지금까지 쓰인 구간의 끝 시각 `writtenTime`(초), 완료 여부 `complete`(완료된 실행이나 직접 연 파형 파일이면 `true`, 진행 중이거나 중지된 실행 폴더면 `false`)와 채널별 `name`, `unit`, `minimum`, `maximum`, `points`를 반환합니다. `measure` 응답에도 `writtenTime`과 `complete`가 함께 들어갑니다. 실행 중 읽기에서는 `status.json`에 게시된 `writtenTime` 이하의 완전한 행만 읽어 파일 끝의 쓰다 만 행이나 같은 시각 두 행 중 한쪽만 노출하지 않습니다. 각 점의 `row`는 파일의 0부터 시작하는 행 번호이며 `t_s`와 `value`는 원본값입니다. 조회는 양 끝 시각을 포함합니다. 첫 행과 마지막 행, 픽셀 구간별 최솟값·최댓값의 행, 양옆과 값이 다른 피크의 인접 행을 조회 범위 안에서 시간순으로 반환합니다. 같은 시각 두 행에 걸친 피크는 두 행 앞뒤의 행과 비교합니다. 범위에 행이 없으면 극값은 `null`, 점은 빈 배열입니다.
 
-첫 조회는 결과 파일 전체를 메모리에 읽으므로 시간과 메모리가 파일 크기에 비례합니다. 상주 모드는 읽은 결과를 다음 조회에 다시 쓰되, 완료된 파일은 조회마다 크기와 수정 시각을 확인해 바뀌었으면 새로 읽고, 진행 중인 실행은 새로 쓰인 완전한 행만 이어서 읽다가 완료되면 최종 `result.litzwave`를 다시 읽습니다. Windows 상주 모드에서 160 MB 벅 결과의 첫 조회는 228 ms였습니다.
+첫 조회는 결과 파일 전체를 메모리에 읽으므로 시간과 메모리가 파일 크기에 비례합니다. 상주 모드는 읽은 결과를 다음 조회에 다시 쓰되, 확정된 파일은 조회마다 크기와 수정 시각을 확인해 바뀌었으면 새로 읽고, 진행 중인 실행은 새로 쓰인 완전한 행만 이어서 읽다가 완료되거나 중지되면 최종 `result.litzwave`를 다시 읽습니다. Windows 상주 모드에서 160 MB 벅 결과의 첫 조회는 228 ms였습니다.
 
 ## 실행 보관과 정리
 
