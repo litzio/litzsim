@@ -316,8 +316,10 @@ fn folding_a_label_boundary_captures_direct_variable_values() {
     let stored = serde_json::to_value(&folded).unwrap();
     assert_eq!(
         stored["subcircuits"]["Consumer"]["variables"],
-        json!({"factor":4.0})
+        json!({"factor":4})
     );
+    let reopened = Document::from_bytes(&folded.to_bytes()).unwrap();
+    assert_eq!(reopened.revision(), folded.revision());
     assert_eq!(
         stored["parts"]["X4"]["parameters"],
         json!({"factor":"factor"})

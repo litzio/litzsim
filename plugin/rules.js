@@ -875,6 +875,9 @@ export function readSignal(message) {
     }
     case "circuit": return circuitSignal(message.file, message.revision);
     case "circuitQuery": return text(message.file) ? { type: "circuitQuery", file: message.file } : null;
+    case "revealSignal":
+      return text(message.file) && text(message.name) && message.name.includes("/")
+        ? { type: "revealSignal", file: message.file, name: message.name } : null;
     case "progress": {
       const runId = text(message.runId) ? message.runId : null;
       const attempt = text(message.attempt?.id) && Number.isFinite(message.attempt.at)

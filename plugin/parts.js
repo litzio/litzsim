@@ -129,7 +129,7 @@ export function libraryCategories({ controlKinds, powerSwitchKinds, definitions,
     return group.id === "control" ? { ...group, parts, subgroups: controlSubgroups(parts) } : { ...group, parts };
   });
   if (scope) categories.unshift({ id: "ports", label: "포트",
-    parts: ["port", "inputPort", "outputPort"].map(type => ({ type, label: partLabel(type) })) });
+    parts: ["port", "inputPort", "outputPort"].map(type => ({ type, label: partLabel(type), compact: true })) });
   if (definitions) categories.unshift({ id: "subcircuits", label: "서브회로",
     parts: Object.entries(definitions).filter(([name]) => name !== scope).map(([name, definition]) => ({
       type: "subcircuit", definition: name, label: name, source: definition.source,

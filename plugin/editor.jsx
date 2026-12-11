@@ -767,8 +767,12 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   async function pickReplacement() {
-    const sourceFile = await adapter.pickCircuit();
-    if (sourceFile) setImportSubcircuit(previous => previous && { ...previous, sourceFile, fileName: fileName(sourceFile) });
+    try {
+      const sourceFile = await adapter.pickCircuit();
+      if (sourceFile) setImportSubcircuit(previous => previous && { ...previous, sourceFile, fileName: fileName(sourceFile) });
+    } catch (failure) {
+      if (failure.name !== "AbortError") return { error: failureText(failure) };
+    }
   }
 
   function confirmImport(session, name) {
@@ -1444,6 +1448,10 @@ export function Editor({ ui, adapter, fileOpen }) {
       unsubscribe = adapter.channel.subscribe(message => {
         const signal = readSignal(message);
         const { sheet: current, storage: { file: openFile } } = latest.current;
+        if (signal?.type === "revealSignal") {
+          if (current && sameFile(signal.file, openFile)) revealTarget(signal.name);
+          return;
+        }
         if (signal?.type === "circuitQuery") {
           if (sameFile(signal.file, openFile)) postSignal(adapter.channel, circuitSignal(openFile, current?.revision));
           return;
@@ -1456,7 +1464,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       return undefined;
     }
     return () => { try { unsubscribe?.(); } catch { /* the Host already dropped the subscription */ } };
-  }, [adapter]);
+  }, [adapter, sheet?.scope, variablesCoverCanvas]);
 
   // A file chosen in Litzio (explorer double-click or its file action menu). A circuit
   // that is already open keeps its working copy; a waveform file goes to the waveform screen.
@@ -2313,7 +2321,7 @@ export function Editor({ ui, adapter, fileOpen }) {
               <input autoFocus aria-label="삽입할 소자 검색" placeholder="소자 검색" value={quickInsert.query}
                 onChange={event => setQuickInsert(current => ({ ...current, query: event.target.value, index: 0 }))} />
               <div style={{ ...styles.libraryGrid, overflow: "auto" }}>
-                {quickParts.map((part, index) => <PartTile key={part.type} part={part} preview={previews[part.type]}
+                {quickParts.map((part, index) => <PartTile key={part.definition ?? part.type} part={part} preview={previews[part.type]}
                   tabIndex={-1} data-quick-index={index} aria-pressed={index === quickInsert.index}
                   style={{ cursor: "pointer", outline: index === quickInsert.index ? "2px solid var(--id-color-interaction)" : undefined,
                     outlineOffset: -2 }} onMouseDown={event => event.preventDefault()} onClick={() => insertQuickPart(part)} />)}
@@ -2356,6 +2364,8 @@ export function Editor({ ui, adapter, fileOpen }) {
           <span style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
             {issues && <span style={{ color: "var(--id-color-warning)" }}>{issues}</span>}
             {runReason && <span id="litzsim-run-reason" style={{ overflowWrap: "anywhere" }}>{runReason.detail}</span>}
+            {run?.state === "failed" && locatedPart(sheet.rootDocument, run.error?.targetId) &&
+              <ui.Button size="sm" variant="ghost" onClick={() => revealTarget(run.error.targetId)}>{run.error.targetId} 보기</ui.Button>}
           </span>
           <RunTime run={run} display={display} />
         </footer>

@@ -80,7 +80,7 @@ litzsim import system.litzsim --expect REV --name PFC --replace
 
 `litzsim serve`는 요청 한 줄마다 JSON 한 줄을 반환합니다. `ping`은 버전을, `new`는 빈 v17 문서와 revision을 반환합니다. 빈 회로를 파일로 만들려면 `{"op":"create","file":"circuit.litzsim"}`을 표준 입력에 한 줄로 보냅니다. 응답의 `revision`으로 편집을 시작합니다. 성공한 `apply`, `undo`, `redo` 응답에는 `document`, `receipt`, 같은 revision의 `layout`이 함께 들어갑니다. 실패 응답의 `error` 객체에는 `code`와 `message`가 들어갑니다. 편집과 파일 요청의 필드는 다음과 같습니다.
 
-상주의 `inspect`, `layout`, `apply`에는 같은 필드 목록을 선택 문자열 `only`로 보낼 수 있습니다. 같은 세 요청에 `in`으로 정의 이름을 보내면 아래 `--in`과 같이 그 정의 안을 조회·편집합니다. 예를 들어 `{"op":"inspect","file":"circuit.litzsim","only":"signalFlow"}`로 신호 흐름을 조회합니다. `expectedDiskRevision`이 맞아 다시 읽을 필요가 없는 경우에는 `{"ok":true,"unchanged":true}`가 돌아옵니다.
+상주의 `inspect`, `layout`, `apply`에는 같은 필드 목록을 선택 문자열 `only`로 보낼 수 있습니다. 이 세 요청과 `preview`, `copy`, `paste`, `labelRenameMerges`, `sourcePreview`에 `in`으로 정의 이름을 보내면 정의 안을 대상으로 삼습니다. `document`와 리비전은 파일 전체의 값을 보냅니다. 예를 들어 `{"op":"inspect","file":"circuit.litzsim","only":"signalFlow"}`로 신호 흐름을 조회합니다. `expectedDiskRevision`이 맞아 다시 읽을 필요가 없는 경우에는 `{"ok":true,"unchanged":true}`가 돌아옵니다.
 
 | `op` | 필드 |
 | --- | --- |
@@ -88,6 +88,7 @@ litzsim import system.litzsim --expect REV --name PFC --replace
 | `layout` | `file` 또는 `document` |
 | `copy` | `document`, `partIds` 배열. 응답의 `text`는 직렬화한 조각입니다. |
 | `subcircuitBundle` | `file` 또는 `document`, 정의 이름 `name`. 응답의 `bundle`을 `apply`의 `importSubcircuit` 연산에 `source`, 선택 `replace`와 함께 넘깁니다. |
+| `prepareSubcircuitImport` | 대상 `file`과 현재 `document`, `sourceFile`, 정의 이름 `name`, 선택 `replace`. 기록된 출처를 다시 가져올 때는 `replace: true`와 함께 `sourceFile`을 생략합니다. 응답의 `operation`을 `apply`에 넘기면 대상을 갱신합니다. |
 | `paste` | `document`, `expectedRevision`, 조각 문자열 `text`, 선택 `grid`. 배치의 `paste`와 같은 연산을 적용해 `document`, `receipt`, `layout`을 반환합니다. |
 | `apply` | `document`, `expectedRevision`, `ops` |
 | `undo` | `document`, `expectedAfter`, `expectedBefore`, `previous`(편집 전 문서) |

@@ -15,11 +15,13 @@ const shortcut = {
 };
 
 export function PartTile({ part, preview, style, ...buttonProps }) {
+  const compact = part.compact || Boolean(part.definition);
   return <button type="button" aria-label={part.key ? `${part.label} ${part.key}` : part.label}
-    style={{ ...tile, ...style }} {...buttonProps}>
+    style={{ ...tile, ...(compact && { display: "flex", justifyContent: "center", gap: "var(--space-1)",
+      height: "var(--size-control-compact)" }), ...style }} {...buttonProps}>
     {preview ? <SymbolThumbnail preview={preview} /> : part.definition
-      ? <span aria-hidden="true" style={{ justifySelf: "center", width: 28, height: 20, border: "1px solid currentColor" }} />
-      : <span aria-hidden="true" />}
+      ? <span aria-hidden="true" style={{ width: 13, height: 10, flex: "none", border: "1px solid currentColor" }} />
+      : !compact && <span aria-hidden="true" />}
     <span style={{ minWidth: 0, wordBreak: "keep-all", overflowWrap: "anywhere" }}>{part.label}</span>
     {part.key && <kbd aria-hidden="true" style={shortcut}>{part.key}</kbd>}
   </button>;

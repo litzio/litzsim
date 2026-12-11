@@ -309,7 +309,7 @@ function HeaderDetail({ text, style, children }) {
   </span>;
 }
 
-function LegendLabel({ ui, signal, onSignal }) {
+function LegendLabel({ ui, signal, onSignal, onReveal }) {
   const [anchor, setAnchor] = React.useState(null);
   const [open, setOpen] = React.useState(false);
   const name = plotSignalLabel(signal);
@@ -338,6 +338,7 @@ function LegendLabel({ ui, signal, onSignal }) {
         }
       }}>
         <SignalEdit ui={ui} signal={signal} onSignal={onSignal} close={close} />
+        {onReveal && <ui.Button size="sm" variant="ghost" onClick={() => { close(); onReveal(signal.name); }}>회로에서 보기</ui.Button>}
       </div>}
     </ui.Popover>
   </>;
@@ -724,6 +725,7 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
   const channelKey = shownChannels(graphs, run?.channels).join("\n");
   const revisionFile = circuitFile ?? file;
   const circuitRevision = revision?.file === revisionFile ? revision?.value ?? null : null;
+  const pendingReveal = useRef(null);
 
   function setError(message) {
     const seq = ++errorSeq.current;
@@ -751,6 +753,11 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
     function onSignal(message) {
       const signal = readSignal(message);
       if (!open || !signal || (circuitFile && !sameFile(signal.file, circuitFile))) return;
+      const requested = pendingReveal.current;
+      if (signal.type === "circuit" && requested && sameFile(signal.file, requested.file)) {
+        pendingReveal.current = null;
+        if (Date.now() < requested.expires) postSignal(adapter.channel, { type: "revealSignal", file: requested.file, name: requested.name });
+      }
       if (signal.type === "result") {
         session.receive(signal);
       } else if (signal.type === "progress") {
@@ -1390,6 +1397,22 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
     }, fail);
   }
 
+  async function revealSignal(name) {
+    const target = circuitFile ?? file;
+    try {
+      pendingReveal.current = { file: target, name, expires: Date.now() + 5000 };
+      if (!(await adapter.openCircuit(target))) {
+        pendingReveal.current = null;
+        setError("회로 화면을 열 수 없습니다.");
+        return;
+      }
+      postSignal(adapter.channel, { type: "circuitQuery", file: target });
+    } catch (failure) {
+      pendingReveal.current = null;
+      fail(failure);
+    }
+  }
+
 
   const shownFile = source ?? result;
   const shownName = !circuitFile && shownFile ? fileName(shownFile.waveFile ?? shownFile.file) : undefined;
@@ -1516,6 +1539,7 @@ function WaveformWindow({ ui, adapter, circuitFile }) {
           <div className="litzsim-wave-legend" style={styles.legend}>
             <div style={styles.legendEntries}>
               {graph.signals.map(signal => <LegendLabel key={`${runKey}\n${signal.name}`} ui={ui} signal={signal}
+                onReveal={revisionFile && signal.name.includes("/") && run.channels.some(channel => channel.name === signal.name) ? revealSignal : undefined}
                 onSignal={change => changeSignal(graph.id, signal.name, change)} />)}
             </div>
             <GraphTools key={runKey} ui={ui} index={index} channels={run.channels} graph={graph}

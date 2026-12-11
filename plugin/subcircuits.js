@@ -32,7 +32,7 @@ export function scopedRequest(sheet) {
 export function locatedPart(document, target) {
   if (!target?.includes("/")) return null;
   const ids = target.split("/");
-  const last = ids.pop();
+  const [last] = ids.pop().split(".");
   const trail = subcircuitTrail(document, ids);
   if (trail.length !== ids.length) return null;
   const parts = document.subcircuits[trail.at(-1).definition].parts;
