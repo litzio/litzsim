@@ -3616,6 +3616,40 @@ fn managed_buck_wave_matches_the_original_rows_and_failed_runs_have_no_wave() {
 }
 
 #[test]
+fn folder_run_list_skips_only_the_run_with_a_damaged_waveform() {
+    let folder = TestDirectory::new("folder-damaged-wave");
+    let fixture = include_bytes!("../../../examples/rc.litzsim");
+    let healthy = "healthy.litzsim";
+    let damaged = "damaged.litzsim";
+    for file in [healthy, damaged] {
+        std::fs::write(folder.0.join(file), fixture).unwrap();
+    }
+    let healthy_run = folder.run(&["start", healthy], true);
+    let damaged_run = folder.run(&["start", damaged], true);
+    for run in [&healthy_run, &damaged_run] {
+        terminal(&folder, run["runDirectory"].as_str().unwrap(), "completed");
+    }
+    let complete = folder.run(&["runs", "."], true);
+    assert_eq!(complete["runs"].as_array().unwrap().len(), 2);
+    let expected = folder.run(&["runs", healthy], true);
+    assert_eq!(expected["runs"][0]["runId"], healthy_run["runId"]);
+    assert!(!expected["runs"][0]["channels"].as_array().unwrap().is_empty());
+
+    let waveform = Path::new(damaged_run["runDirectory"].as_str().unwrap()).join("result.litzwave");
+    for bytes in [b"L".as_slice(), b"invalid!".as_slice()] {
+        std::fs::write(&waveform, bytes).unwrap();
+        assert_eq!(folder.run(&["runs", healthy], true), expected);
+        assert_eq!(
+            folder.run(&["runs", damaged], false)["error"]["code"],
+            "ioError"
+        );
+        assert_eq!(folder.run(&["runs", "."], true), expected);
+    }
+    std::fs::remove_file(waveform).unwrap();
+    assert_eq!(folder.run(&["runs", "."], true), expected);
+}
+
+#[test]
 fn live_wave_and_measure_match_final_result_and_ignore_partial_trailing_rows() {
     let folder = TestDirectory::new("live-wave");
     let mut buck: Value =
