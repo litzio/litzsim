@@ -284,30 +284,59 @@ impl<'a> Expression<'a> {
         &self,
         mut name: impl FnMut(&str) -> Result<ScalarSlot, Problem>,
     ) -> Result<ScalarProgram, Problem> {
-        let instructions = self
-            .0
+        let mut instructions: Vec<(usize, Instruction)> = Vec::new();
+        let mut constants = Vec::new();
+        let mut depth = 0;
+        for node in &self.0 {
+            let (mut instruction, arity) = match *node {
+                Node::Number { value, .. } => (Instruction::read(ScalarSlot::Constant(value)), 0),
+                Node::Pi => (Instruction::Constant(std::f64::consts::PI), 0),
+                Node::Name(variable) => (Instruction::read(name(variable)?), 0),
+                Node::S => return Err(Problem::syntax("Expected a scalar expression")),
+                Node::Negate(_) => (Instruction::Negate, 1),
+                Node::Binary(op, _, _) => (Instruction::Binary(op), 2),
+                Node::Call(name, _, ref arguments) => {
+                    let function = FUNCTIONS
+                        .iter()
+                        .position(|(names, _)| {
+                            names.iter().any(|alias| alias.eq_ignore_ascii_case(name))
+                        })
+                        .expect("parsed function");
+                    (
+                        Instruction::Call(function, arguments.len()),
+                        arguments.len(),
+                    )
+                }
+            };
+            let destination = depth - arity;
+            let start = instructions.len() - arity;
+            // In postorder, fully folded operands are consecutive constant pushes.
+            // Keep any failed fold in place so evaluation reports the first error.
+            constants.clear();
+            let mut operands = instructions[start..].iter();
+            while let Some((_, Instruction::Constant(value))) = operands.next() {
+                constants.push(*value);
+            }
+            if arity != 0
+                && constants.len() == arity
+                && let Ok(value) =
+                    instruction.evaluate(&constants, 0.0, &|_| unreachable!("constant operands"))
+            {
+                instructions.truncate(start);
+                instruction = Instruction::Constant(value);
+            }
+            instructions.push((destination, instruction));
+            depth = destination + 1;
+        }
+        let scratch_len = instructions
             .iter()
-            .map(|node| {
-                Ok(match *node {
-                    Node::Number { value, .. } => Instruction::Read(ScalarSlot::Constant(value)),
-                    Node::Pi => Instruction::Read(ScalarSlot::Constant(std::f64::consts::PI)),
-                    Node::Name(variable) => Instruction::Read(name(variable)?),
-                    Node::S => return Err(Problem::syntax("Expected a scalar expression")),
-                    Node::Negate(index) => Instruction::Negate(index),
-                    Node::Binary(op, left, right) => Instruction::Binary(op, left, right),
-                    Node::Call(name, _, ref arguments) => {
-                        let function = FUNCTIONS
-                            .iter()
-                            .position(|(names, _)| {
-                                names.iter().any(|alias| alias.eq_ignore_ascii_case(name))
-                            })
-                            .expect("parsed function");
-                        Instruction::Call(function, arguments.clone())
-                    }
-                })
-            })
-            .collect::<Result<_, Problem>>()?;
-        Ok(ScalarProgram(instructions))
+            .map(|(destination, _)| destination + 1)
+            .max()
+            .expect("parsed expression");
+        Ok(ScalarProgram {
+            instructions,
+            scratch_len,
+        })
     }
 
     pub fn transfer(&self, values: &BTreeMap<&str, f64>) -> Result<(Vec<f64>, Vec<f64>), Problem> {
@@ -384,72 +413,92 @@ pub(super) enum ScalarSlot {
 
 #[derive(Debug, PartialEq)]
 enum Instruction {
+    Constant(f64),
     Read(ScalarSlot),
-    Negate(usize),
-    Binary(u8, usize, usize),
-    Call(usize, Box<[usize]>),
+    Negate,
+    Binary(u8),
+    Call(usize, usize),
+}
+
+impl Instruction {
+    fn read(slot: ScalarSlot) -> Self {
+        match slot {
+            ScalarSlot::Constant(value) if value.is_finite() => Self::Constant(value),
+            _ => Self::Read(slot),
+        }
+    }
+
+    #[inline]
+    fn evaluate(
+        &self,
+        operands: &[f64],
+        time: f64,
+        input: &impl Fn(usize) -> f64,
+    ) -> Result<f64, Problem> {
+        match *self {
+            Self::Constant(value) => Ok(value),
+            Self::Read(slot) => finite(match slot {
+                ScalarSlot::Constant(value) => value,
+                ScalarSlot::Input(index) => input(index),
+                ScalarSlot::Time => time,
+            }),
+            Self::Negate => Ok(-operands[0]),
+            Self::Binary(op) => scalar_binary(op, operands[0], operands[1]),
+            Self::Call(function, arity) => {
+                let (names, math) = &FUNCTIONS[function];
+                math.evaluate(names[0], &operands[..arity])
+            }
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]
-pub(crate) struct ScalarProgram(Vec<Instruction>);
+pub(crate) struct ScalarProgram {
+    instructions: Vec<(usize, Instruction)>,
+    scratch_len: usize,
+}
+
+const INLINE_SCALAR_SLOTS: usize = 32;
 
 /// Trial and accepted evaluations share the immutable program and own their scratch space.
 #[derive(Clone)]
 pub(crate) struct ScalarEvaluator {
     program: std::sync::Arc<ScalarProgram>,
-    scratch: std::cell::RefCell<ScalarScratch>,
-}
-
-#[derive(Clone)]
-struct ScalarScratch {
-    terms: Vec<f64>,
-    arguments: Vec<f64>,
+    scratch: std::cell::RefCell<Vec<f64>>,
 }
 
 impl ScalarEvaluator {
     pub(crate) fn new(program: std::sync::Arc<ScalarProgram>) -> Self {
-        let terms = Vec::with_capacity(program.0.len());
-        let arguments = Vec::with_capacity(
-            program
-                .0
-                .iter()
-                .filter_map(|instruction| match instruction {
-                    Instruction::Call(_, arguments) => Some(arguments.len()),
-                    _ => None,
-                })
-                .max()
-                .unwrap_or(0),
-        );
+        let scratch = if program.scratch_len <= INLINE_SCALAR_SLOTS {
+            Vec::new()
+        } else {
+            vec![0.0; program.scratch_len]
+        };
         Self {
             program,
-            scratch: std::cell::RefCell::new(ScalarScratch { terms, arguments }),
+            scratch: std::cell::RefCell::new(scratch),
         }
     }
 
     pub(crate) fn evaluate(&self, time: f64, input: impl Fn(usize) -> f64) -> Result<f64, Problem> {
-        let ScalarScratch { terms, arguments } = &mut *self.scratch.borrow_mut();
-        terms.clear();
-        for instruction in &self.program.0 {
-            let value = match *instruction {
-                Instruction::Read(slot) => finite(match slot {
-                    ScalarSlot::Constant(value) => value,
-                    ScalarSlot::Input(index) => input(index),
-                    ScalarSlot::Time => time,
-                })?,
-                Instruction::Negate(index) => -terms[index],
-                Instruction::Binary(op, left, right) => {
-                    scalar_binary(op, terms[left], terms[right])?
-                }
-                Instruction::Call(function, ref indices) => {
-                    arguments.clear();
-                    arguments.extend(indices.iter().map(|&index| terms[index]));
-                    let (names, math) = &FUNCTIONS[function];
-                    math.evaluate(names[0], arguments)?
-                }
-            };
-            terms.push(value);
+        if self.program.scratch_len <= INLINE_SCALAR_SLOTS {
+            self.evaluate_into(&mut [0.0; INLINE_SCALAR_SLOTS], time, input)
+        } else {
+            self.evaluate_into(&mut self.scratch.borrow_mut(), time, input)
         }
-        Ok(*terms.last().expect("compiled expression"))
+    }
+
+    fn evaluate_into(
+        &self,
+        scratch: &mut [f64],
+        time: f64,
+        input: impl Fn(usize) -> f64,
+    ) -> Result<f64, Problem> {
+        for (destination, instruction) in &self.program.instructions {
+            let operands = &mut scratch[*destination..];
+            operands[0] = instruction.evaluate(operands, time, &input)?;
+        }
+        Ok(scratch[0])
     }
 }
 
@@ -470,6 +519,90 @@ fn scalar_binary(op: u8, left: f64, right: f64) -> Result<f64, Problem> {
         b'^' => left.powf(right),
         _ => unreachable!("parsed operator"),
     })
+}
+
+#[cfg(test)]
+mod scalar_tests {
+    use super::*;
+
+    #[test]
+    fn compiled_scalar_matches_unfolded_bits_and_errors() {
+        let wide = format!("hypot({}x)", "1,".repeat(INLINE_SCALAR_SLOTS));
+        for source in [
+            "2*pi*x",
+            "x*2*pi",
+            "0.1*pi*x",
+            "x*0.1*pi",
+            "x+1e16-1e16",
+            "-c*x",
+            "(-0)*x",
+            "min(1, -2, x)+sin(2*pi*t)+atan2(x, c)",
+            "hypot(3, 4)*x",
+            "2^3^2+x",
+            "x*1e308*1e-308",
+            "x+1e500",
+            "x+(1e308*1e308)",
+            "x+(1/-0)",
+            "x+sqrt(-1)",
+            "x+exp(1000)",
+            &wide,
+        ] {
+            let expression = Expression::parse(source, false).unwrap();
+            let program = expression
+                .bind(|name| {
+                    Ok(match name {
+                        "x" => ScalarSlot::Input(0),
+                        "t" => ScalarSlot::Time,
+                        "c" => ScalarSlot::Constant(2.0),
+                        _ => unreachable!("test name"),
+                    })
+                })
+                .unwrap();
+            let evaluator = ScalarEvaluator::new(std::sync::Arc::new(program));
+            // Reuse scratch across both failed and successful evaluations.
+            for x in [f64::NAN, 3.0, -0.0, 0.0, f64::INFINITY, -1.25] {
+                let time = 0.125;
+                let expected =
+                    expression.scalar(&BTreeMap::from([("x", x), ("t", time), ("c", 2.0)]));
+                let actual = evaluator.evaluate(time, |_| x);
+                match (actual, expected) {
+                    (Ok(a), Ok(b)) => assert_eq!(a.to_bits(), b.to_bits(), "{source}, x={x}"),
+                    (Err(a), Err(b)) => {
+                        assert_eq!((a.reason, a.message), (b.reason, b.message), "{source}");
+                    }
+                    pair => panic!("{source}, x={x}: {pair:?}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn failing_constant_subtrees_keep_runtime_error_order() {
+        for (source, expected_reads, message) in [
+            ("1/0+x", 0, "Division by zero"),
+            ("x+1/0", 1, "Division by zero"),
+            ("ARCSIN(2)+x", 0, "asin is undefined for these arguments"),
+            ("1e500+x", 0, "Expression produced a non-finite value"),
+        ] {
+            let program = Expression::parse(source, false)
+                .unwrap()
+                .bind(|_| Ok(ScalarSlot::Input(0)))
+                .unwrap();
+            let evaluator = ScalarEvaluator::new(std::sync::Arc::new(program));
+            let reads = std::cell::Cell::new(0);
+            let problem = evaluator
+                .evaluate(0.0, |_| {
+                    reads.set(reads.get() + 1);
+                    1.0
+                })
+                .unwrap_err();
+            assert_eq!(reads.get(), expected_reads, "{source}");
+            assert_eq!(
+                (problem.reason, problem.message.as_str()),
+                ("nonFinite", message)
+            );
+        }
+    }
 }
 
 struct Parser<'a> {
