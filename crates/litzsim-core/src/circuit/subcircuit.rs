@@ -140,7 +140,7 @@ impl Block {
     }
 }
 
-fn definition_path(name: &str) -> String {
+pub(super) fn definition_path(name: &str) -> String {
     format!("/subcircuits/{}", super::variables::pointer_token(name))
 }
 
@@ -820,7 +820,10 @@ fn expand(
         inline(
             circuit,
             &id,
-            &path,
+            &InlineNames::Solver {
+                prefix: format!("{id}/"),
+                path: &path,
+            },
             body,
             &mut open_inputs,
             body_inputs,
@@ -858,18 +861,76 @@ fn check_open_signal_inputs(circuit: &Circuit, open_inputs: OpenSignalInputs) ->
     Ok(())
 }
 
+pub(super) enum InlineNames<'a> {
+    Solver {
+        prefix: String,
+        path: &'a str,
+    },
+    Edit {
+        parts: &'a BTreeMap<String, String>,
+        nets: &'a BTreeMap<String, String>,
+    },
+}
+
+impl InlineNames<'_> {
+    fn part(&self, id: &str) -> String {
+        match self {
+            Self::Solver { prefix, .. } => format!("{prefix}{id}"),
+            Self::Edit { parts, .. } => parts[id].clone(),
+        }
+    }
+
+    fn net(&self, id: &str) -> String {
+        match self {
+            Self::Solver { prefix, .. } => format!("{prefix}{id}"),
+            Self::Edit { nets, .. } => nets[id].clone(),
+        }
+    }
+
+    pub(super) fn terminal(&self, terminal: &str) -> String {
+        match self {
+            Self::Solver { prefix, .. } => format!("{prefix}{terminal}"),
+            Self::Edit { parts, .. } => {
+                let (id, pin) = terminal.split_once('.').expect("validated terminal");
+                format!("{}.{pin}", parts[id])
+            }
+        }
+    }
+}
+
+/// Expand for editing, where an unfinished circuit may have open ports.
+pub(super) fn inline_for_edit(
+    circuit: &mut Circuit,
+    id: &str,
+    body: Circuit,
+    names: &InlineNames<'_>,
+) -> Result<(), Error> {
+    inline(
+        circuit,
+        id,
+        names,
+        body,
+        &mut BTreeMap::new(),
+        BTreeMap::new(),
+        true,
+    )
+}
+
 /// Put an expanded body in place of block `id`, joining its port nets to the
 /// block's nets.
 fn inline(
     circuit: &mut Circuit,
     id: &str,
-    path: &str,
+    names: &InlineNames<'_>,
     body: Circuit,
     open_inputs: &mut OpenSignalInputs,
     mut body_inputs: OpenSignalInputs,
     allow_open_ports: bool,
 ) -> Result<(), Error> {
-    let prefix = format!("{id}/");
+    let path = match names {
+        InlineNames::Solver { path, .. } => *path,
+        InlineNames::Edit { .. } => id,
+    };
     let block = format!("{id}.");
     let mut outer = BTreeMap::new();
     for (net, pins) in &mut circuit.nets {
@@ -925,7 +986,7 @@ fn inline(
                         .nets
                         .get_mut(&net)
                         .expect("port net")
-                        .push(format!("{prefix}{part_id}.p"));
+                        .push(format!("{}.p", names.part(&part_id)));
                 }
                 _ => {
                     outer.remove(&part_id);
@@ -940,15 +1001,13 @@ fn inline(
                 .and_then(|clock| clock.get_mut("pwm"))
                 && let Some(name) = pwm.as_str()
             {
-                *pwm = format!("{prefix}{name}").into();
+                *pwm = names.part(name).into();
             }
         }
-        circuit.parts.insert(format!("{prefix}{part_id}"), part);
+        circuit.parts.insert(names.part(&part_id), part);
     }
     for (part_id, program) in body.math_programs {
-        circuit
-            .math_programs
-            .insert(format!("{prefix}{part_id}"), program);
+        circuit.math_programs.insert(names.part(&part_id), program);
     }
     // Outer nets joined through one inner net become one net with the first ID.
     let mut merged = BTreeMap::<String, String>::new();
@@ -972,15 +1031,13 @@ fn inline(
                         open.get_or_insert_with(|| format!("{path}.{part}"));
                     }
                 }
-                None => terminals.push(format!("{prefix}{pin}")),
+                None => terminals.push(names.terminal(pin)),
             }
         }
         if targets.is_empty() && terminals.is_empty() {
             continue;
         }
-        let target = targets
-            .pop_first()
-            .unwrap_or_else(|| format!("{prefix}{net}"));
+        let target = targets.pop_first().unwrap_or_else(|| names.net(&net));
         if let Some(port) = open {
             open_inputs.entry(target.clone()).or_insert(port);
         }
@@ -998,6 +1055,9 @@ fn inline(
         }
         circuit.nets.entry(target).or_default().extend(terminals);
     }
-    circuit.nets.retain(|_, pins| !pins.is_empty());
+    circuit.nets.retain(|net, pins| {
+        !pins.is_empty()
+            || (matches!(names, InlineNames::Edit { .. }) && !outer.values().any(|id| id == net))
+    });
     Ok(())
 }

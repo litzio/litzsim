@@ -1,5 +1,10 @@
-use super::{Circuit, Document, Error, Placement, copy, next_id};
-use crate::circuit::subcircuit::{Subcircuit, is_port};
+use super::{Circuit, Document, Error, LayoutTransform, MirrorAxis, Placement, copy, next_id};
+use crate::circuit::connections::label_name;
+use crate::circuit::subcircuit::{
+    InlineNames, Subcircuit, definition_path, in_definition, inline_for_edit, instance_variables,
+    is_port,
+};
+use crate::circuit::{Mirror, Point, expression::Expression, math_block};
 use crate::circuit::{Part, PinKind, SUBCIRCUIT_KIND, identifier, part_definition, variables};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -218,11 +223,9 @@ impl Document {
             bends: inner.bends.filter(|bends| !bends.is_empty()),
         };
         let circuit = &mut self.0;
-        match &mut circuit.scope {
-            Some(scope) => Arc::make_mut(&mut Arc::make_mut(scope).definitions),
-            None => &mut circuit.subcircuits,
-        }
-        .insert(name.to_owned(), definition);
+        circuit
+            .definitions_mut()
+            .insert(name.to_owned(), definition);
         let geometry = circuit.block(name)?;
         circuit.parts.retain(|id, _| !selected(id));
         circuit.layout.retain(|id, _| !selected(id));
@@ -265,6 +268,141 @@ fn selection_center(layout: &BTreeMap<String, Placement>) -> Placement {
     }
 }
 
+fn numeric_body(body: Circuit) -> Result<Circuit, Error> {
+    let Some((mut numeric, values)) = body.resolve()? else {
+        return Ok(body);
+    };
+    let values = values
+        .iter()
+        .map(|(key, &value)| (key.as_str(), value))
+        .collect();
+    for (id, part) in &mut numeric.parts {
+        if part.kind == SUBCIRCUIT_KIND {
+            // The nested block stays linked. Freeze its explicit overrides
+            // only and let its definition continue to supply the defaults.
+            part.parameters
+                .retain(|key, _| body.parts[id].parameters.contains_key(key));
+        } else if part.kind == math_block::KIND {
+            let (_, source) = math_block::validate_parameters(id, &part.parameters)?;
+            let source = Expression::parse(source, false)
+                .expect("resolved math expression")
+                .with_constants(source, &values);
+            part.parameters
+                .insert(math_block::EXPRESSION.into(), source.into());
+        }
+    }
+    Ok(numeric)
+}
+
+fn expanded_ids<'a>(
+    prefix: &str,
+    existing: impl Iterator<Item = &'a String>,
+    inner: impl Iterator<Item = &'a String>,
+) -> BTreeMap<String, String> {
+    let mut used: BTreeSet<_> = existing.map(|id| id.to_ascii_lowercase()).collect();
+    inner
+        .map(|id| {
+            let base = format!("{prefix}_{id}");
+            let name = available_name(&base, &mut used, str::to_ascii_lowercase);
+            (id.clone(), name)
+        })
+        .collect()
+}
+
+fn available_name(base: &str, used: &mut BTreeSet<String>, key: impl Fn(&str) -> String) -> String {
+    if used.insert(key(base)) {
+        return base.into();
+    }
+    (2..)
+        .map(|n| format!("{base}_{n}"))
+        .find(|name| used.insert(key(name)))
+        .expect("available name")
+}
+
+fn prefix_labels(body: &mut Circuit, id: &str, outer: &BTreeMap<String, Part>) {
+    let mut used = outer
+        .values()
+        .filter(|part| part.kind == "label")
+        .map(|part| label_name(part.parameters["text"].as_str().expect("validated label")))
+        .collect();
+    let mut groups = BTreeMap::new();
+    for part in body.parts.values_mut().filter(|part| part.kind == "label") {
+        let text = part.parameters["text"]
+            .as_str()
+            .expect("validated label")
+            .trim();
+        let renamed = groups
+            .entry(label_name(text))
+            .or_insert_with(|| available_name(&format!("{id}/{text}"), &mut used, label_name));
+        part.parameters
+            .insert("text".into(), renamed.as_str().into());
+    }
+}
+
+type ExpandedLayout = (BTreeMap<String, Placement>, BTreeMap<String, Point>);
+
+fn expanded_layout(
+    id: &str,
+    at: Placement,
+    body: &Circuit,
+    part_names: &BTreeMap<String, String>,
+    names: &InlineNames<'_>,
+) -> Result<ExpandedLayout, Error> {
+    let center = if body.layout.is_empty() {
+        Placement::default()
+    } else {
+        selection_center(&body.layout)
+    };
+    let transforms = std::iter::repeat_n(
+        LayoutTransform::Rotate,
+        (at.rotation.unwrap_or(0) / 90) as usize,
+    )
+    .chain(match at.mirror {
+        Some(Mirror::Horizontal) => Some(LayoutTransform::Mirror(MirrorAxis::Horizontal)),
+        Some(Mirror::Vertical) => Some(LayoutTransform::Mirror(MirrorAxis::Vertical)),
+        None | Some(Mirror::Both) => None,
+    });
+    let relocate = |x: i32, y: i32| {
+        let offset = [
+            i64::from(x) - i64::from(center.x),
+            i64::from(y) - i64::from(center.y),
+        ];
+        let [x, y] = transforms
+            .clone()
+            .fold(offset, |offset, transform| transform.offset(offset));
+        let overflow = |_| Error::invalid(id, "Expanded position is outside the grid range");
+        Ok::<_, Error>([
+            i32::try_from(i64::from(at.x) + x).map_err(overflow)?,
+            i32::try_from(i64::from(at.y) + y).map_err(overflow)?,
+        ])
+    };
+    let layout = part_names
+        .iter()
+        .map(|(old, new)| {
+            let mut position = body.layout.get(old).copied().unwrap_or_default();
+            [position.x, position.y] = relocate(position.x, position.y)?;
+            for transform in transforms.clone() {
+                transform.orient(&mut position);
+            }
+            Ok((new.clone(), position))
+        })
+        .collect::<Result<_, Error>>()?;
+    let bends = body
+        .bends
+        .iter()
+        .flatten()
+        .filter(|(pin, _)| {
+            let (part, _) = pin.split_once('.').expect("validated terminal");
+            part_names.contains_key(part)
+        })
+        .map(|(pin, at)| {
+            let [x, y] = relocate(at.x, at.y)?;
+            Ok((names.terminal(pin), Point { x, y }))
+        })
+        .collect::<Result<_, Error>>()?;
+    Ok((layout, bends))
+}
+
 fn bundle_names<'a>(
     definitions: &'a BTreeMap<String, Subcircuit>,
     root: &'a str,
@@ -292,6 +430,138 @@ fn bundle_names<'a>(
 }
 
 impl Circuit {
+    fn definitions_mut(&mut self) -> &mut BTreeMap<String, Subcircuit> {
+        match &mut self.scope {
+            Some(scope) => Arc::make_mut(&mut Arc::make_mut(scope).definitions),
+            None => &mut self.subcircuits,
+        }
+    }
+
+    fn block_definition_name(&self, id: &str) -> Result<&str, Error> {
+        self.require_part(id)?
+            .definition
+            .as_deref()
+            .ok_or_else(|| Error::invalid(id, "Expected a subcircuit block"))
+    }
+
+    pub(super) fn detach_subcircuit(&mut self, id: &str, name: &str) -> Result<(), Error> {
+        let original = self.block_definition_name(id)?;
+        if !identifier(name) || self.definitions().contains_key(name) {
+            return Err(Error::invalid(
+                name,
+                "Expected an unused subcircuit definition name",
+            ));
+        }
+        let mut definition = self.require_definition(original)?.clone();
+        definition.source = None;
+        self.definitions_mut().insert(name.into(), definition);
+        let geometry = self.block(name)?;
+        let part = self.parts.get_mut(id).expect("required block");
+        part.definition = Some(name.into());
+        part.block = Some(geometry);
+        Ok(())
+    }
+
+    pub(super) fn remove_subcircuit(&mut self, name: &str) -> Result<(), Error> {
+        if self.scope.is_some() {
+            return Err(Error::invalid(
+                name,
+                "Remove definitions at the file level without --in",
+            ));
+        }
+        self.require_definition(name)?;
+        let mut uses = Vec::new();
+        let mut collect = |prefix: &str, parts: &BTreeMap<String, Part>| {
+            uses.extend(parts.iter().filter_map(|(id, part)| {
+                (part.definition.as_deref() == Some(name)).then(|| format!("{prefix}/parts/{id}"))
+            }));
+        };
+        collect("", &self.parts);
+        for (owner, definition) in &self.subcircuits {
+            collect(&definition_path(owner), &definition.parts);
+        }
+        if !uses.is_empty() {
+            let mut error = Error::invalid(name, format!("Definition {name} is still in use"))
+                .at("inUse", definition_path(name));
+            error.uses = uses;
+            return Err(error);
+        }
+        self.subcircuits.remove(name);
+        Ok(())
+    }
+
+    pub(super) fn expand_subcircuit(&mut self, id: &str) -> Result<(), Error> {
+        if self.scope.is_some() {
+            return Err(Error::invalid(
+                id,
+                "Expand at the file level without --in. Nested overrides can depend on the enclosing block's variables",
+            ));
+        }
+        let name = self.block_definition_name(id)?;
+        let definition = self.require_definition(name)?;
+        let block = &self.parts[id];
+        if block.state.is_some()
+            || definition
+                .parts
+                .values()
+                .any(|part| is_port(&part.kind) && part.state.is_some())
+        {
+            return Err(Error::invalid(
+                id,
+                "Restore the block and its ports to normal state before expanding",
+            ));
+        }
+
+        let values = variables::variable_values(&self.variables)?;
+        let overrides = block
+            .parameters
+            .iter()
+            .map(|(key, source)| {
+                variables::evaluate(source, &values)
+                    .map(|value| (key.clone(), value.into()))
+                    .map_err(|problem| {
+                        Error::invalid(id, problem.message)
+                            .at(problem.reason, variables::parameter_path(id, key))
+                    })
+            })
+            .collect::<Result<_, _>>()?;
+        self.validate_instance(id, block, true)?;
+        let mut body = self.body(name)?;
+        body.variables = instance_variables(definition, &overrides);
+        body.refresh_blocks();
+        let mut body = numeric_body(body).map_err(|error| in_definition(error, name))?;
+
+        let part_names = expanded_ids(
+            id,
+            self.parts.keys(),
+            body.parts
+                .iter()
+                .filter(|(_, part)| !is_port(&part.kind))
+                .map(|(id, _)| id),
+        );
+        let net_names = expanded_ids(id, self.nets.keys(), body.nets.keys());
+        let names = InlineNames::Edit {
+            parts: &part_names,
+            nets: &net_names,
+        };
+        prefix_labels(&mut body, id, &self.parts);
+        let position = self.layout.get(id).copied().unwrap_or_default();
+        let (layout, bends) = expanded_layout(id, position, &body, &part_names, &names)?;
+        // The solver stores transient compiled math programs; the edited file
+        // now carries its own expression source with the constants written in.
+        body.math_programs.clear();
+        self.parts.remove(id);
+        self.layout.remove(id);
+        self.layout.extend(layout);
+        if let Some(existing) = &mut self.bends {
+            existing.retain(|pin, _| !pin.split_once('.').is_some_and(|(part, _)| part == id));
+        }
+        if !bends.is_empty() {
+            self.bends.get_or_insert_default().extend(bends);
+        }
+        inline_for_edit(self, id, body, &names)
+    }
+
     pub(super) fn import_subcircuit(
         &mut self,
         bundle: &SubcircuitBundle,

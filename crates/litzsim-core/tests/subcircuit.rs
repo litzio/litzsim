@@ -337,6 +337,28 @@ fn clocked_control_in_one_definition_runs_like_the_flat_circuit() {
         &folded,
         &document(&fixture("digital-pwm-regulator-flat.litzsim")),
     );
+    let expanded = edit(&folded, None, json!([{"op":"expandSubcircuit","id":"X1"}])).unwrap();
+    let reopened = Document::from_bytes(&expanded.to_bytes()).unwrap();
+    let nets = |doc: &Document| {
+        let flat = doc.flat_json().unwrap();
+        flat["nets"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(id, pins)| {
+                let mut pins: Vec<_> = pins
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|pin| pin.as_str().unwrap().replace('/', "_"))
+                    .collect();
+                pins.sort();
+                (id.replace('/', "_"), pins)
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    assert_eq!(nets(&folded), nets(&reopened));
+    assert_same_run(&folded, &reopened);
     for ids in [json!(["PI_V"]), json!(["DPWM1"])] {
         let error = edit(
             &document(&original),
@@ -491,7 +513,23 @@ fn labelled() -> Value {
 
 #[test]
 fn labels_join_only_inside_one_block() {
-    let wave = run(&document(&labelled()));
+    let mut source = labelled();
+    let wave = run(&document(&source));
+    // A name on the outer sheet can already look like an expanded label.
+    source["parts"]["Lt"]["parameters"]["text"] = json!("X1/sig");
+    source["parts"]["Lu"]["parameters"]["text"] = json!("X1/sig");
+    source["parts"]["X1_G"] = json!({"type":"label","parameters":{"text":"unused"}});
+    let original = document(&source);
+    let expanded = edit(
+        &original,
+        None,
+        json!([{"op":"expandSubcircuit","id":"X1"}]),
+    )
+    .unwrap();
+    let flat = expanded.flat_json().unwrap();
+    assert_eq!(flat["parts"]["X1_G_2"]["parameters"]["gain"], 2.0);
+    assert_eq!(flat["parts"]["X1_La"]["parameters"]["text"], "X1/sig_2");
+    assert!(wave.rows().eq(run(&expanded).rows()));
     let last = wave.rows().last().unwrap().to_vec();
     let value = |name: &str| {
         let index = wave.channels().iter().position(|c| c.name == name).unwrap();
@@ -501,6 +539,80 @@ fn labels_join_only_inside_one_block() {
     assert_eq!(value("O1_out"), 2.0);
     assert_eq!(value("O2_out"), 30.0);
     assert_eq!(value("O3_out"), 5.0);
+}
+
+#[test]
+fn detaching_copies_the_definition_without_coupling_other_runs() {
+    let mut source = labelled();
+    source["subcircuits"]["Amp"]["source"] = json!({"file":"amp.litzsim","definition":"Amp"});
+    let before = document(&source);
+    for name in ["Amp", "bad/name"] {
+        let error = edit(
+            &before,
+            None,
+            json!([{"op":"detachSubcircuit","id":"X1","name":name}]),
+        )
+        .unwrap_err();
+        assert_eq!(error.operation, Some(1));
+    }
+    let detached = edit(
+        &before,
+        None,
+        json!([{"op":"detachSubcircuit","id":"X1","name":"Copy"}]),
+    )
+    .unwrap();
+    assert!(detached.subcircuit_source("Copy").unwrap().is_none());
+    assert!(detached.subcircuit_source("Amp").unwrap().is_some());
+    let changed = edit(
+        &detached,
+        Some("Copy"),
+        json!([{"op":"setParameter","id":"G","key":"gain","value":4}]),
+    )
+    .unwrap();
+    let (before, changed) = (run(&before), run(&changed));
+    assert_eq!(before.channels(), changed.channels());
+    for (before, after) in before.rows().zip(changed.rows()) {
+        assert_eq!(before[1], 2.0);
+        assert_eq!(after[1], 4.0);
+        assert_eq!(before[2].to_bits(), after[2].to_bits());
+    }
+}
+
+#[test]
+fn expanding_keeps_inner_states_and_freezes_math_and_nested_overrides() {
+    let mut source = fixture("nested.litzsim");
+    source["subcircuits"]["Drive"]["parts"]["V1"]["state"] = json!("disabled");
+    source["subcircuits"]["Drive"]["parts"]["Rs"]["state"] = json!("bypassed");
+    source["subcircuits"]["Drive"]["variables"]["offset"] = json!(-2.0);
+    source["subcircuits"]["Drive"]["parts"]["Math"] = json!({
+        "type":"mathFunction","parameters":{"inputCount":1,"expression":"x + offset^2 + 1mV"}
+    });
+    source["variables"]["offset"] = json!(100);
+    source["variables"]["V"] = json!(3);
+    source["subcircuits"]["Drive"]["parts"]["S1"]["parameters"] = json!({});
+    let expanded = edit(
+        &document(&source),
+        None,
+        json!([{"op":"expandSubcircuit","id":"X1"}]),
+    )
+    .unwrap();
+    let stored = serde_json::to_value(&expanded).unwrap();
+    assert_eq!(stored["parts"]["X1_Rs"]["state"], "bypassed");
+    assert_eq!(stored["parts"]["X1_Rs"]["record"]["current"], true);
+    assert_eq!(stored["parts"]["X1_V1"]["state"], "disabled");
+    assert_eq!(
+        stored["parts"]["X1_Math"]["parameters"]["expression"],
+        "x + (-2e0)^2 + 1e-3"
+    );
+    assert_eq!(stored["parts"]["X1_S1"]["definition"], "Stage");
+    assert_eq!(stored["parts"]["X1_S1"]["parameters"], json!({}));
+    assert_eq!(stored["parts"]["X1_S2"]["parameters"]["k"], 4.0);
+    assert_eq!(
+        Document::from_bytes(&expanded.to_bytes())
+            .unwrap()
+            .revision(),
+        expanded.revision()
+    );
 }
 
 #[test]

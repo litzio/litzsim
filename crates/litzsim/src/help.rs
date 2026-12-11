@@ -78,6 +78,9 @@ A not output drives an nmos g only when its input is a pwm, dutyPwm, comparator,
 Use createSubcircuit with ids and name to replace a selection with one block.
 Electrical nets across the boundary become ports, and signal ports follow the driver.
 Clock references must stay on one side of the boundary.
+Use detachSubcircuit with id and name to copy a block's definition without its import source.
+Use expandSubcircuit with id to inline one level of a top-level block.
+Use removeSubcircuit with name at the file level to delete an unused definition.
 Use litzsim import for definitions from another file, or importSubcircuit with a bundle.
 Add a block with {\"op\":\"add\",\"type\":\"subcircuit\",\"definition\":\"NAME\",\"grid\":[x,y]}.
 setParameter on a block takes a definition variable as key and a number or expression in the

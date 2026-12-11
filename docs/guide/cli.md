@@ -85,6 +85,16 @@ LPF를 통과시키려면 해당 전달함수에 `{"op":"setState","id":"TF1","s
 
 `[{"op":"createSubcircuit","ids":["ZOH_V","REF","ERR","PI_V","DPWM1"],"name":"Regulator"}]`를 `apply`에 넘기면 [디지털 PWM 벅](../../examples/digital-pwm-buck.litzsim)의 제어부를 블록 하나로 접습니다. 경계를 지나는 넷마다 바깥 넷 이름으로 단자를 만들며, 신호 단자 방향은 구동 소자를 기준으로 정합니다. 이름이 겹치는 안쪽 소자에는 `_inner` 계열 접미사를 붙입니다. 선택이 쓰던 변수는 현재 계산값을 정의 기본값으로 저장하고 블록에서 바깥 변수와 연결합니다. 샘플 시계와 참조하는 PWM은 같은 쪽에 둡니다.
 
+아래 연산도 같은 `apply` 배치에 넣습니다. 파일 편집은 배치 전 사본과 양쪽 리비전을 사용해 `undo` 한 번으로 되돌립니다.
+
+| 연산 | 요청 | 동작 |
+| --- | --- | --- |
+| 링크 끊기 | `{"op":"detachSubcircuit","id":"X2","name":"StageCopy"}` | 정의를 사용하지 않는 새 이름으로 복사해 이 블록만 가리키게 합니다. 가져온 출처는 원래 정의에 남고 하위 정의는 계속 공유합니다. 정의 안의 블록은 `--in NAME`으로 지정합니다. |
+| 펼치기 | `{"op":"expandSubcircuit","id":"X1"}` | 최상위 블록 한 단계의 소자와 배선을 꺼냅니다. 포트가 잇던 넷을 합칩니다. 소자 ID는 `X1_L1`처럼 바꾸고 충돌하면 `_2`부터 번호를 붙입니다. 라벨에는 `X1/`를 붙이고 바깥 라벨과 이름이 겹치면 번호로 구분합니다. 안쪽 변수 값은 숫자로 고정하고 소자의 상태와 기록 설정을 보존합니다. 중첩 블록은 연결된 정의를 유지합니다. 블록과 포트의 상태는 먼저 정상으로 돌립니다. |
+| 정의 삭제 | `{"op":"removeSubcircuit","name":"Stage"}` | 파일의 최상위나 다른 정의 안에 사용처가 있을 때는 `reason: "inUse"`와 `uses` 목록을 반환합니다. 사용처가 모두 사라지면 삭제합니다. |
+
+정의 삭제와 펼치기는 파일 수준에서 실행합니다. 펼친 뒤에는 소자와 파형 채널 이름이 바뀝니다.
+
 ```powershell
 litzsim import system.litzsim --expect REV --from pfc-stage.litzsim --name PFC
 litzsim import system.litzsim --expect REV --name PFC --replace
