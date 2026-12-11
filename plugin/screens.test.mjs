@@ -807,11 +807,11 @@ test("close-save writes the whole circuit and keeps the tab when another edit is
 
 test("file association routes circuit and waveform files to their own screens", async () => {
   const manifest = JSON.parse(readFileSync(`${root}plugin/litzio-plugin.json`, "utf8"));
-  assert.match(manifest.description, /SDK 0\.47\.0 이상/);
+  assert.match(manifest.description, /SDK 0\.48\.0 이상/);
   assert.deepEqual(manifest.screens.map(screen => screen.id), [WAVEFORM_SCREEN]);
   // Every screen entry and what it imports is packaged.
   const packaged = readFileSync(`${root}xtask/src/main.rs`, "utf8");
-  assert.match(packaged, /--min-sdk 0\.47\.0\b/);
+  assert.match(packaged, /--min-sdk 0\.48\.0\b/);
   for (const entry of [manifest.screen, ...manifest.screens.map(screen => screen.entry)]) {
     assert.ok(existsSync(`${root}plugin/${entry}`), entry);
     const pending = [entry];
@@ -1095,8 +1095,9 @@ test("progress opens a missing waveform tab once after publication or completion
   const file = "C:\\Work\\Buck.litzsim";
   const requests = [];
   const errors = [];
+  let canOpen = true;
   const openScreen = new Function("openScreen", "WAVEFORM_SCREEN", `return ({${route}}).openScreen;`)(
-    (id, options) => { requests.push({ id, options }); return true; }, "waveform");
+    (id, options) => { requests.push({ id, options }); return canOpen; }, "waveform");
   const latestRun = { current: null };
   const runFile = { current: null };
   let task;
@@ -1122,8 +1123,9 @@ test("progress opens a missing waveform tab once after publication or completion
   const poll = async (status, revealAt = latestRun.current.timing.revealAt) => {
     handlers.acceptRunStatus({ runId: latestRun.current.runId, ...status }, revealAt, { fromPoll: true });
     await Promise.resolve();
+    await Promise.resolve();
   };
-  const expected = { id: "waveform", options: { beside: true, file, ifAbsent: true } };
+  const expected = { id: "waveform", options: { beside: true, file, ifAbsent: true, preserveFocus: true } };
 
   handlers.startRun();
   await task;
@@ -1146,6 +1148,7 @@ test("progress opens a missing waveform tab once after publication or completion
 
   handlers.startRun();
   await task;
+  canOpen = false;
   await poll({ state: "completed" });
   assert.deepEqual(requests, [expected, expected]);
   assert.deepEqual(errors, []);
@@ -1157,7 +1160,8 @@ test("progress opens a missing waveform tab once after publication or completion
   assert.deepEqual(errors, ["Already running"]);
 
   await handlers.showWaveform(file);
-  assert.deepEqual(requests.at(-1), { id: "waveform", options: { beside: true, file, ifAbsent: undefined } });
+  assert.deepEqual(requests.at(-1), { id: "waveform", options: { beside: true, file, ifAbsent: undefined, preserveFocus: undefined } });
+  assert.match(errors.at(-1), /파형 화면을 열 수 없습니다/);
 });
 
 test("renaming a circuit moves saved graphs with the waveform screen closed", async () => {

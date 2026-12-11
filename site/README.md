@@ -57,7 +57,7 @@ node tools/site/build-data.mjs
 
 ### 화면 캡처
 
-1. SDK 0.39.0 이상을 포함한 Litzio를 실행하고 `cargo xtask plugin`으로 만든 LitzSim을 등록합니다.
+1. SDK 0.48.0 이상을 포함한 Litzio를 실행하고 `cargo xtask plugin`으로 만든 LitzSim을 등록합니다.
 2. 브라우저 화면을 1440×900, 배율 2로 두고(결과 2880×1800) 밝은 테마와 어두운 테마에서 각각 찍습니다. 동봉 `examples/`의 사본만 엽니다. 탐색기는 접어 둡니다(폴더 경로가 보이지 않게).
    - `shot-editor-{dark,light}.png`: `buck-dual-loop.litzsim`을 열고 **전체 보기**.
    - `shot-popover-{dark,light}.png`: 같은 회로에서 속성 패널을 숨기고 `PI_I`를 더블클릭.
@@ -108,5 +108,5 @@ python tools/site/fonts.py --sans PretendardVariable.woff2 --mono jetbrains-mono
 | 스위치 모델, 적분법, 전환 시각 | [CLI 안내](../docs/guide/cli.md#cli로-회로-해석하기) |
 | 편집·값 팝오버·파형·측정·실행 관리 기능 | [사용 안내](../docs/README.md#사용-안내)의 각 문서 |
 | 네 가지 경계, 목표와 첫 시스템 | [제품 목적](../docs/purpose.md) |
-| 설치 순서, SDK 0.39.0, Rust 1.89 | [README](../README.md#외부-pc에서-설치하기) |
+| 설치 순서, SDK 0.48.0, Rust 1.89 | [README](../README.md#외부-pc에서-설치하기) |
 | 대조 점의 가로 위치 | 표의 값 `p`(%)에서 `(log10(p) + 4) × 20`% |

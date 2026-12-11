@@ -1396,7 +1396,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     if (fromPoll && next.attempt && waveformRequestedFor.current !== next.attempt
         && next.state !== "failed" && (next.state === "completed" || Number.isFinite(next.writtenTime))) {
       waveformRequestedFor.current = next.attempt;
-      showWaveform(runFile.current, undefined, { ifAbsent: true });
+      showWaveform(runFile.current, undefined, { ifAbsent: true, preserveFocus: true });
     }
   }
 
@@ -1566,7 +1566,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   function showWaveform(file, runId, options) {
     const opening = options ? adapter.openScreen(file, options) : openCircuitWaveform(adapter, file, runId);
     return opening.then(opened => {
-      if (opened === false) setError("파형 화면을 열 수 없습니다. Litzio가 SDK 0.47.0 이상을 포함하는지 확인하세요.");
+      if (opened === false && !options?.preserveFocus) setError("파형 화면을 열 수 없습니다. Litzio가 SDK 0.48.0 이상을 포함하는지 확인하세요.");
     }, failure => setError(failureText(failure)));
   }
 
@@ -2230,29 +2230,29 @@ export function Editor({ ui, adapter, fileOpen }) {
   const block = selection?.type === "subcircuit";
   const expandReason = block ? expandBlockReason(sheet, selection) : undefined;
   const blockActions = block ? [
-    { id: "enter-block", label: "내부 보기", icon: null, disabled: busy, run: () => enterBlock(selectedId) },
-    { id: "detach-block", label: "링크 끊기…", icon: null, disabled: busy,
+    { id: "enter-block", label: "내부 보기", icon: null, group: "subcircuit", disabled: busy, run: () => enterBlock(selectedId) },
+    { id: "detach-block", label: "링크 끊기…", icon: null, group: "subcircuit", disabled: busy,
       run: () => openSubcircuitName({ op: "detachSubcircuit", id: selectedId }, selectedId) },
-    { id: "expand-block", label: "펼치기", icon: null, disabled: busy || Boolean(expandReason), disabledReason: expandReason,
+    { id: "expand-block", label: "펼치기", icon: null, group: "subcircuit", disabled: busy || Boolean(expandReason), disabledReason: expandReason,
       run: () => edit([{ op: "expandSubcircuit", id: selectedId }], { review: confirmShortedSources }) },
   ] : [];
   const menu = [
     ...blockActions,
     ...partStateActions(sheet.document.parts, selected.parts, bypassCatalog, busy, edit),
-    { id: "create-subcircuit", label: "서브회로로 만들기…", visible: selected.parts.length > 1, disabled: busy, run: () => {
+    { id: "create-subcircuit", label: "서브회로로 만들기…", group: "subcircuit", visible: selected.parts.length > 1, disabled: busy, run: () => {
       const id = selected.parts.includes(extractAnchor.current) ? extractAnchor.current : selected.parts[0];
       openSubcircuitName({ op: "createSubcircuit", ids: selected.parts }, id);
     } },
-    { id: "rotate", label: `회전 (${ROTATE_SHORTCUT})`, icon: null, visible: canTransform, disabled: busy, run: rotateSelection },
-    { id: "mirror-h", label: "좌우 반전 (F)", icon: null, visible: canTransform, disabled: busy, run: () => mirrorSelection("horizontal") },
-    { id: "mirror-v", label: "상하 반전 (Shift+F)", icon: null, visible: canTransform, disabled: busy, run: () => mirrorSelection("vertical") },
-    { id: "extract-variable", label: extractLabel, icon: null, visible: extraction.ids.length > 0,
+    { id: "rotate", label: `회전 (${ROTATE_SHORTCUT})`, icon: null, group: "transform", visible: canTransform, disabled: busy, run: rotateSelection },
+    { id: "mirror-h", label: "좌우 반전 (F)", icon: null, group: "transform", visible: canTransform, disabled: busy, run: () => mirrorSelection("horizontal") },
+    { id: "mirror-v", label: "상하 반전 (Shift+F)", icon: null, group: "transform", visible: canTransform, disabled: busy, run: () => mirrorSelection("vertical") },
+    { id: "extract-variable", label: extractLabel, icon: null, group: "variables", visible: extraction.ids.length > 0,
       disabled: busy || !extraction.values.some(value => !value.problem), run: () => {
         const anchorId = extraction.ids.includes(extractAnchor.current) ? extractAnchor.current : extraction.ids[0];
         const anchor = svgRef.current?.querySelector(`[data-part="${CSS.escape(anchorId)}"]`);
         if (anchor) setExtractEdit({ ...extraction, anchor, anchorId, sheet });
       } },
-    { id: "delete", label: wire ? "도선 삭제" : "삭제 (Delete)", icon: null, danger: true, visible: selectedCount > 0, disabled: busy, run: () => edit(deleteSelection(selected)) },
+    { id: "delete", label: wire ? "도선 삭제" : "삭제 (Delete)", icon: null, group: "delete", danger: true, visible: selectedCount > 0, disabled: busy, run: () => edit(deleteSelection(selected)) },
     { id: "grid", label: "격자 보기 (Ctrl+')", icon: <span aria-label={showGrid ? "켜짐" : "꺼짐"}>{showGrid ? "✓" : "□"}</span>, visible: !selectedCount, run: () => setShowGrid(show => !show) },
     { id: "names", label: `이름 표시 (${NAME_VIEW_SHORTCUT})`, icon: <span aria-label={showNames ? "켜짐" : "꺼짐"}>{showNames ? "✓" : "□"}</span>, visible: !selectedCount, run: () => setShowNames(show => !show) },
     { id: "recording", label: `기록 표시 (${RECORDING_VIEW_SHORTCUT})`, icon: <span aria-label={showRecording ? "켜짐" : "꺼짐"}>{showRecording ? "✓" : "□"}</span>, visible: !selectedCount, run: () => setShowRecording(show => !show) },
