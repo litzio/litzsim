@@ -282,16 +282,19 @@ fn release_held_gates(devices: &mut [Device<'_>]) -> bool {
     released
 }
 
+/// Set variable resistances from their inputs. Without `left`, the values
+/// before the boundary, only initially known inputs are set. Returns whether
+/// a resistance stepped (see `Control::jumps`).
 fn update_resistances(
     devices: &mut [Device<'_>],
     resistors: &[(usize, usize)],
     control: &Control<'_>,
     time: f64,
-    known_only: bool,
+    left: Option<&[f64]>,
 ) -> Result<bool, Error> {
     let mut changed = false;
     for &(index, input) in resistors {
-        if known_only && !control.initially_known(input) {
+        if left.is_none() && !control.initially_known(input) {
             continue;
         }
         let device = &mut devices[index];
@@ -299,7 +302,7 @@ fn update_resistances(
             unreachable!("variable resistor");
         };
         let next = control.resistance(device.id, input, time)?;
-        changed |= next != *ohms;
+        changed |= next != *ohms && left.is_some_and(|left| control.jumps(input, time, left));
         *ohms = next;
     }
     Ok(changed)

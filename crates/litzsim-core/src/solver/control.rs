@@ -864,6 +864,9 @@ pub(super) struct Control<'a> {
     /// Each switch's gate source and whether a NOT chain inverts it.
     gates: BTreeMap<&'a str, (GateSource<'a>, bool)>,
     power_inputs: BTreeMap<&'a str, (&'static str, usize)>,
+    /// For each power input driver, the blocks whose step reaches it
+    /// without passing through a state. See `jumps`.
+    jump_sources: BTreeMap<usize, Vec<usize>>,
     source_path: Vec<usize>,
     resistance_consumers: BTreeMap<usize, &'a str>,
     active: bool,
@@ -1531,6 +1534,10 @@ impl<'a> Control<'a> {
         for (block, &used) in blocks.iter_mut().zip(&sample_inputs) {
             block.sample_input = used;
         }
+        let jump_sources = power_inputs
+            .values()
+            .map(|&(_, driver)| (driver, jump_sources(&blocks, driver)))
+            .collect();
         Ok(Some(Self {
             blocks,
             order,
@@ -1541,6 +1548,7 @@ impl<'a> Control<'a> {
             outputs: indices,
             gates,
             power_inputs,
+            jump_sources,
             source_path,
             resistance_consumers,
             active,
@@ -1630,6 +1638,25 @@ impl<'a> Control<'a> {
 
     pub(super) fn signal_value(&self, index: usize) -> f64 {
         self.values[index]
+    }
+
+    pub(super) fn copy_values(&self, values: &mut Vec<f64>) {
+        values.clone_from(&self.values);
+    }
+
+    /// Whether the power input driven by `index` steps at this boundary:
+    /// a time source on its path steps at `time`, or a held discrete output
+    /// changed from `left`, the values before the boundary. Sensors and
+    /// states are continuous, so their held updates do not step.
+    pub(super) fn jumps(&self, index: usize, time: f64, left: &[f64]) -> bool {
+        self.jump_sources[&index].iter().any(|&i| {
+            let equation = &self.blocks[i].equation;
+            if self.blocks[i].clock.is_none() && equation.is_time_source() {
+                equation.left_value(time) != equation.source_value(time)
+            } else {
+                left[i] != self.values[i]
+            }
+        })
     }
 
     pub(super) fn source_endpoint(&self, time: f64, values: &mut Vec<f64>) -> Result<(), Error> {
@@ -2657,6 +2684,42 @@ fn signal_drivers<'a>(
         }
     }
     Ok(drivers)
+}
+
+/// Blocks whose output can step and reaches `driver` through blocks that
+/// pass a step on: combinational blocks and states with direct feedthrough.
+/// Sensors, integrators and strictly proper transfer functions are continuous.
+fn jump_sources(blocks: &[Block], driver: usize) -> Vec<usize> {
+    let mut seen = vec![false; blocks.len()];
+    let mut pending = vec![driver];
+    let mut found = Vec::new();
+    while let Some(index) = pending.pop() {
+        if std::mem::replace(&mut seen[index], true) {
+            continue;
+        }
+        let block = &blocks[index];
+        let equation = &block.equation;
+        if block.clock.is_some()
+            || equation.is_time_source()
+            || matches!(
+                equation,
+                Equation::Pwm
+                    | Equation::DutyPwm { .. }
+                    | Equation::DigitalPwm { .. }
+                    | Equation::PhaseShiftPwm { .. }
+                    | Equation::ScheduledOutput
+                    | Equation::Comparator
+                    | Equation::Sampler
+                    | Equation::Not { .. }
+            )
+        {
+            found.push(index);
+        } else if !matches!(equation, Equation::Sensor(..)) && !equation.breaks_feedback() {
+            pending.extend(&block.inputs);
+        }
+    }
+    found.sort_unstable();
+    found
 }
 
 /// PLECS Logical Operator NOT: a nonzero input is true.
