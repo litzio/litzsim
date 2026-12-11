@@ -103,7 +103,10 @@ function spawnCore(executable) {
       if (!available()) throw failure ?? new Error("LitzSim core is unavailable.");
       const line = await new Promise((resolve, reject) => {
         pending = { resolve, reject };
-        timer = setTimeout(() => reject(new Error("LitzSim core did not respond.")), 3000);
+        // These requests can load a whole file and scan original samples.
+        // Keep a finite limit because serve handles all requests in order.
+        const timeout = op === "wave" || op === "measure" ? 60_000 : 3000;
+        timer = setTimeout(() => reject(new Error("LitzSim core did not respond.")), timeout);
         child.stdin.write(JSON.stringify({ ...payload, op }) + "\n");
       });
       const response = JSON.parse(line);
