@@ -2,8 +2,8 @@ import React from "react";
 import { CATEGORIES, PARTS, ROTATE_SHORTCUT, libraryCategories, partLabel, shortcutOf } from "./parts.js";
 import { Schematic, sheetView, contentBounds } from "./schematic.jsx";
 import { PartTile } from "./part-tile.jsx";
-import { CircuitPath, CreateSubcircuitPopover, DefinitionSummary, ImportSubcircuitDialog } from "./subcircuit-view.jsx";
-import { editorSheet, locatedPart, ownEntry, scopedRequest, subcircuitTrail } from "./subcircuits.js";
+import { CircuitPath, DefinitionInUsePopover, DefinitionSummary, ImportSubcircuitDialog, SubcircuitNamePopover } from "./subcircuit-view.jsx";
+import { definitionUseLabel, editorSheet, expandBlockReason, locatedPart, ownEntry, scopedRequest, subcircuitTrail } from "./subcircuits.js";
 import {
   DEFAULT_VIEW, EMPTY_SELECTION, LEFT_VIEWS, PANEL_SHORTCUTS, ambiguousText, checkConnection, circuitSignal, clampPanelWidth, clipboardShortcut, connectOp, deleteSelection, diskChange, editorNotices, errorNotice, fieldCommits,
   NAME_VIEW_SHORTCUT, RECORDING_VIEW_SHORTCUT, recordedParts,
@@ -349,8 +349,9 @@ export function Editor({ ui, adapter, fileOpen }) {
   const { useState, useRef, useEffect, useLayoutEffect, useMemo } = React;
   const [sheet, setSheet] = useState(null);
   const [inspection, setInspection] = useState(null);
-  const [createSubcircuit, setCreateSubcircuit] = useState(null);
+  const [subcircuitNameEdit, setSubcircuitNameEdit] = useState(null);
   const [importSubcircuit, setImportSubcircuit] = useState(null);
+  const [definitionInUse, setDefinitionInUse] = useState(null);
   const cameras = useRef(new Map());
   const pendingCamera = useRef(null);
   const definitionInfo = inspection?.document === sheet?.rootDocument ? inspection?.data.subcircuits : null;
@@ -608,8 +609,9 @@ export function Editor({ ui, adapter, fileOpen }) {
     circuitSession.current += 1;
     cameras.current.clear();
     pendingCamera.current = null;
-    setCreateSubcircuit(null);
+    setSubcircuitNameEdit(null);
     setImportSubcircuit(null);
+    setDefinitionInUse(null);
     lastActiveAt.current = Date.now();
     if (!sameFile(nextFile, latest.current.storage.file)) setVariableDrafts(new Map());
     commit(next, []);
@@ -713,7 +715,8 @@ export function Editor({ ui, adapter, fileOpen }) {
     setLabelEdit(null);
     setTransferEditId(null);
     setQuickInsert(null);
-    setCreateSubcircuit(null);
+    setSubcircuitNameEdit(null);
+    setDefinitionInUse(null);
     setSuggestion(null);
     setRecordingHover(null);
     setHoverSegment(null);
@@ -802,16 +805,37 @@ export function Editor({ ui, adapter, fileOpen }) {
     }));
   }
 
-  function confirmCreate(session, name) {
+  function openSubcircuitName(operation, id) {
+    const anchor = svgRef.current?.querySelector(`[data-part="${CSS.escape(id)}"]`);
+    if (anchor) setSubcircuitNameEdit({ sheet, operation, anchor, definition: sheet.document.parts[id]?.definition });
+  }
+
+  function applySubcircuitName(session, name) {
     return perform(async () => {
       const current = latest.current.sheet;
       if (current !== session.sheet) return { error: "회로가 바뀌었습니다. 소자를 다시 선택하세요." };
       try {
-        return await applyNow([{ op: "createSubcircuit", ids: session.ids, name }], { review: confirmShortedSources });
+        const result = await applyNow([{ ...session.operation, name }], { review: confirmShortedSources });
+        return { applied: Boolean(result) };
       } catch (failure) {
         return { error: failureText(failure) };
       }
     });
+  }
+
+  function removeDefinition(name) {
+    const anchor = leftPanelRef.current?.querySelector(`[data-definition="${CSS.escape(name)}"]`);
+    const session = circuitSession.current;
+    return afterPartValues(() => perform(async () => {
+      if (circuitSession.current !== session) return;
+      setDefinitionInUse(null);
+      try {
+        await applyNow([{ op: "removeSubcircuit", name }], { fileLevel: true });
+      } catch (failure) {
+        if (failure.reason !== "inUse" || !anchor?.isConnected) throw failure;
+        setDefinitionInUse({ name, anchor, uses: failure.uses.map(definitionUseLabel) });
+      }
+    }));
   }
 
   // Keep the drawing in place across zoom, panel changes, and changes to the padded sheet.
@@ -2130,6 +2154,18 @@ export function Editor({ ui, adapter, fileOpen }) {
   const searching = Boolean(query.trim());
   const allFolded = categories.every(group => !group.open && (group.subgroups ?? []).every(subgroup => !subgroup.open));
   const foldAllLabel = allFolded ? "모두 펼치기" : "모두 접기";
+  function renderLibraryTile(part) {
+    const tile = <PartTile part={part} preview={previews[part.type]} style={styles.libraryTile}
+      data-library={part.type} data-definition={part.definition}
+      title={`${part.label} — 누르면 빈 자리에, 끌면 놓은 자리에 배치`}
+      onPointerDown={event => onLibraryDown(part, event)} onPointerMove={onLibraryMove} onPointerUp={onLibraryUp}
+      onClick={event => { if (event.detail === 0) place(part.type, freeSpot(sheet.layout, visibleCenter()), undefined, part.definition); }} />;
+    return part.definition ? <ui.ContextMenu trigger={tile} actions={[
+      { id: "remove-definition", label: "정의 삭제", icon: null, danger: true, disabled: busy,
+        run: () => removeDefinition(part.definition) },
+    ]} /> : tile;
+  }
+
   function renderLibraryGroup(group, nested = false) {
     const Heading = nested ? "h5" : "h4";
     return <div key={group.id} ref={nested ? undefined : node => { groups.current[group.id] = node; }}
@@ -2149,11 +2185,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       </Heading>
       {group.open && <div id={`litzsim-library-${group.id}`} style={group.subgroups ? undefined : styles.libraryGrid}>
         {group.subgroups ? group.subgroups.map(subgroup => renderLibraryGroup(subgroup, true)) : group.parts.map(part =>
-          <React.Fragment key={part.definition ?? part.type}><PartTile part={part}
-          preview={previews[part.type]} style={styles.libraryTile} data-library={part.type}
-          title={`${part.label} — 누르면 빈 자리에, 끌면 놓은 자리에 배치`}
-          onPointerDown={event => onLibraryDown(part, event)} onPointerMove={onLibraryMove} onPointerUp={onLibraryUp}
-          onClick={event => { if (event.detail === 0) place(part.type, freeSpot(sheet.layout, visibleCenter()), undefined, part.definition); }} />
+          <React.Fragment key={part.definition ?? part.type}>{renderLibraryTile(part)}
           {part.source && <ui.Button size="sm" variant="ghost" disabled={busy} aria-label={part.label + " 다시 가져오기"} onClick={() => startImport(part.definition)}>다시 가져오기</ui.Button>}
           </React.Fragment>)}
       </div>}
@@ -2178,13 +2210,21 @@ export function Editor({ ui, adapter, fileOpen }) {
             : selection ? `${selectionName} 선택 · ${transformHint} · Delete 삭제 · 끌어서 이동`
               : "빈 곳 끌기 영역 선택 · 가운데 버튼 또는 Space+끌기 이동 · R 저항 · Ctrl+' 격자 보기 · Ctrl+Z 되돌리기";
 
+  const block = selection?.type === "subcircuit";
+  const expandReason = block ? expandBlockReason(sheet, selection) : undefined;
+  const blockActions = block ? [
+    { id: "enter-block", label: "내부 보기", icon: null, disabled: busy, run: () => enterBlock(selectedId) },
+    { id: "detach-block", label: "링크 끊기…", icon: null, disabled: busy,
+      run: () => openSubcircuitName({ op: "detachSubcircuit", id: selectedId }, selectedId) },
+    { id: "expand-block", label: "펼치기", icon: null, disabled: busy || Boolean(expandReason), disabledReason: expandReason,
+      run: () => edit([{ op: "expandSubcircuit", id: selectedId }], { review: confirmShortedSources }) },
+  ] : [];
   const menu = [
+    ...blockActions,
     ...partStateActions(sheet.document.parts, selected.parts, bypassCatalog, busy, edit),
-    { id: "enter-block", label: "안 보기", visible: selection?.type === "subcircuit", disabled: busy, run: () => enterBlock(selectedId) },
     { id: "create-subcircuit", label: "서브회로로 만들기…", visible: selected.parts.length > 1, disabled: busy, run: () => {
       const id = selected.parts.includes(extractAnchor.current) ? extractAnchor.current : selected.parts[0];
-      const anchor = svgRef.current?.querySelector('[data-part="' + CSS.escape(id) + '"]');
-      if (anchor) setCreateSubcircuit({ sheet, ids: selected.parts, anchor });
+      openSubcircuitName({ op: "createSubcircuit", ids: selected.parts }, id);
     } },
     { id: "rotate", label: `회전 (${ROTATE_SHORTCUT})`, icon: null, visible: canTransform, disabled: busy, run: rotateSelection },
     { id: "mirror-h", label: "좌우 반전 (F)", icon: null, visible: canTransform, disabled: busy, run: () => mirrorSelection("horizontal") },
@@ -2354,7 +2394,7 @@ export function Editor({ ui, adapter, fileOpen }) {
           {propertiesOpen && <aside aria-label="속성" data-panel="properties" style={styles.panel}>
             {sheet.scope && !selectedCount ? <DefinitionSummary ui={ui} name={sheet.scope} info={info} onUse={revealTarget}
               onHide={() => togglePanel("properties")} /> : <Properties key={JSON.stringify([file, sheet.scope])} ui={ui} sheet={sheet} selectedId={selectedId}
-              history={scopeHistory} common={common} onEnter={enterBlock} bypassCatalog={bypassCatalog}
+              history={scopeHistory} common={common} blockActions={blockActions} bypassCatalog={bypassCatalog}
               restoreVersion={restoreVersion} busy={switchingCircuit} edit={editProperty} rename={rename}
               selectionSummary={selectedCount && !selectedId ? {
                 title: wire ? "도선" : "여러 항목 선택",
@@ -2381,9 +2421,11 @@ export function Editor({ ui, adapter, fileOpen }) {
           <RunTime run={run} display={display} />
         </footer>
     </section>
-    {createSubcircuit && <CreateSubcircuitPopover ui={ui} session={createSubcircuit}
-      onCreate={name => confirmCreate(createSubcircuit, name)} onClose={(focus = true) => {
-        setCreateSubcircuit(null);
+    {leftView === "library" && definitionInUse?.anchor.isConnected && <DefinitionInUsePopover ui={ui} problem={definitionInUse}
+      onClose={() => setDefinitionInUse(null)} />}
+    {subcircuitNameEdit && <SubcircuitNamePopover ui={ui} session={subcircuitNameEdit}
+      onApply={name => applySubcircuitName(subcircuitNameEdit, name)} onClose={(focus = true) => {
+        setSubcircuitNameEdit(null);
         if (focus) requestAnimationFrame(() => scrollRef.current?.focus({ preventScroll: true }));
       }} />}
     {importSubcircuit && <ImportSubcircuitDialog ui={ui} session={importSubcircuit}

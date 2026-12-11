@@ -396,7 +396,7 @@ function CommonValueFields({ ui, sheet, common, history, restoreVersion, busy, e
   </FieldGroup>;
 }
 
-export function Properties({ ui, sheet, selectedId, history, restoreVersion, selectionSummary, common, busy, selectPart, edit, rename, editLabelText, editValue, openTransferEdit, adapter, onHide, onEnter, bypassCatalog }) {
+export function Properties({ ui, sheet, selectedId, history, restoreVersion, selectionSummary, common, busy, selectPart, edit, rename, editLabelText, editValue, openTransferEdit, adapter, onHide, blockActions, bypassCatalog }) {
   const hideLabel = `속성 패널 숨기기 (${PANEL_SHORTCUTS.properties})`;
   const head = title => <div style={styles.panelHead}>
     <h3 style={{ margin: 0, minWidth: 0, overflowWrap: "anywhere" }}>{title}</h3>
@@ -473,7 +473,11 @@ export function Properties({ ui, sheet, selectedId, history, restoreVersion, sel
     </div>
     {part.type === "subcircuit" && <div style={styles.group}>
       <div style={styles.fact}><span>정의</span><strong>{part.definition}</strong></div>
-      <div><ui.Button size="sm" disabled={busy} onClick={() => onEnter(selectedId)}>안 보기</ui.Button></div>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: "var(--space-1)" }}>
+        {blockActions.map(({ id, label, disabled, disabledReason, run }) => <ui.Button key={id} size="sm"
+          style={{ paddingInline: "var(--space-2)" }} disabled={disabled} title={disabledReason}
+          aria-description={disabledReason} onClick={run}>{label}</ui.Button>)}
+      </div>
     </div>}
     {transfer && <TransferFunctionSummary ui={ui} display={sheet.layout.transferFunctions[selectedId]} disabled={busy}
       onEdit={() => openTransferEdit(selectedId)} />}
