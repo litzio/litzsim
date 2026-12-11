@@ -551,7 +551,13 @@ fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
             "Usage: litzsim layout FILE --json",
             "게이트 신호와 센서 출력",
         ),
-        (&["status", "--help"], "Usage: litzsim status ", "completed"),
+        (
+            &["status", "--help"],
+            "Usage: litzsim status ",
+            "A canceled run keeps writtenTime",
+        ),
+        (&["stop", "--help"], "Usage: litzsim stop ", "result.litzwave"),
+        (&["runs", "--help"], "Usage: litzsim runs ", "canceled runs"),
         (&["run", "--help"], "Usage: litzsim run ", "waveFile"),
         (
             &["measure", "--help"],
@@ -2785,24 +2791,49 @@ fn long_run_snapshots_and_releases_the_directory_after_stop() {
     assert!(running["simulatedTime"].as_f64().unwrap() > 0.0);
     let written = running["writtenTime"].as_f64().unwrap();
     assert!(written > 0.0 && written <= running["simulatedTime"].as_f64().unwrap());
-    let live_wave = folder.run(
-        &[
-            "wave",
-            run,
-            "--channel",
-            "VC_V",
-            "--from",
-            "0",
-            "--to",
-            &written.to_string(),
-            "--pixels",
-            "40",
-        ],
-        true,
-    );
+    let wave = |to: f64| {
+        folder.run(
+            &[
+                "wave",
+                run,
+                "--channel",
+                "VC_V",
+                "--from",
+                "0",
+                "--to",
+                &to.to_string(),
+                "--pixels",
+                "40",
+            ],
+            true,
+        )
+    };
+    let live_wave = wave(written);
     assert_eq!(live_wave["complete"], false, "{live_wave}");
     assert!(live_wave["writtenTime"].as_f64().unwrap() >= written);
-    assert!(!live_wave["channels"][0]["points"].as_array().unwrap().is_empty());
+    assert!(
+        !live_wave["channels"][0]["points"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let measure = |to: f64| {
+        folder.run(
+            &[
+                "measure",
+                run,
+                "--channel",
+                "VC_V",
+                "--from",
+                "0",
+                "--to",
+                &to.to_string(),
+            ],
+            true,
+        )
+    };
+    let live_measure = measure(written);
+    assert_eq!(live_measure["complete"], false, "{live_measure}");
     assert_eq!(
         litzsim_core::circuit::open(&snapshot).unwrap().revision,
         old.revision
@@ -2815,15 +2846,62 @@ fn long_run_snapshots_and_releases_the_directory_after_stop() {
     assert_eq!(stopping["state"], "stopping");
     let canceled = terminal(&folder, run, "canceled");
     assert_eq!(canceled["solverPid"], running["solverPid"]);
-    assert!(canceled.get("writtenTime").is_none(), "{canceled}");
+    // Publishing Stopping under the status lock freezes the last published
+    // boundary, even if the worker writes more bytes before it exits.
+    assert_eq!(
+        canceled["writtenTime"],
+        stopping["writtenTime"],
+        "the stop receipt and canceled status must report the same published boundary"
+    );
+    let retained_time = canceled["writtenTime"].as_f64().unwrap();
+    assert!(retained_time >= live_wave["writtenTime"].as_f64().unwrap());
+    assert!(retained_time >= live_measure["writtenTime"].as_f64().unwrap());
     assert!(
         canceled["simulatedTime"].as_f64().unwrap() >= running["simulatedTime"].as_f64().unwrap()
     );
+    let retained_wave = wave(retained_time);
+    assert_eq!(retained_wave["writtenTime"], retained_time);
+    assert_eq!(retained_wave["complete"], false);
+    let retained_measure = measure(written);
+    assert_eq!(retained_measure["channels"], live_measure["channels"]);
+    assert_eq!(retained_measure["writtenTime"], retained_time);
+    assert_eq!(retained_measure["complete"], false);
+    let summary = folder.run(&["runs", "source.litzsim"], true);
+    let stopped = &summary["runs"][0];
+    assert_eq!(stopped["runId"], canceled["runId"]);
+    assert_eq!(stopped["state"], "canceled");
+    assert_eq!(stopped["writtenTime"], retained_time);
+    assert_eq!(stopped["timeRange"], json!([0.0, retained_time]));
+    let result = litzsim_core::waves::read(&PathBuf::from(run).join("result.litzwave")).unwrap();
     assert_eq!(
-        wave_request(&folder, run, false, "0", "1", "10")["error"]["code"],
-        "runNotCompleted"
+        result.rows().len(),
+        stopped["rows"].as_u64().unwrap() as usize
     );
-    assert!(!PathBuf::from(run).join("result.litzwave").exists());
+    assert_eq!(result.rows().last().unwrap()[0], retained_time);
+    let channel = result
+        .channels()
+        .iter()
+        .position(|channel| channel.name == "VC_V")
+        .unwrap();
+    for response in [&live_wave, &retained_wave] {
+        let points = response["channels"][0]["points"].as_array().unwrap();
+        for point in points {
+            // Wave may include an extra neighbor when a later row establishes
+            // a peak at the query edge. Each displayed point must still be
+            // the same original row in the sealed file.
+            let index = point["row"].as_u64().unwrap() as usize;
+            let row = result.rows().nth(index).unwrap();
+            assert_eq!(point["t_s"], row[0]);
+            assert_eq!(point["value"], row[channel]);
+        }
+    }
+    let tail = retained_wave["channels"][0]["points"].as_array().unwrap();
+    let last = tail.last().unwrap();
+    assert_eq!(
+        last["row"].as_u64().unwrap() as usize,
+        result.rows().len() - 1
+    );
+    assert_eq!(last["t_s"], retained_time);
     assert!(!PathBuf::from(run).join("result.pending").exists());
     assert!(!PathBuf::from(run).join("result.pending.init").exists());
 

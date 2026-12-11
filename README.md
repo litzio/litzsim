@@ -8,7 +8,7 @@
 
 ## 현재 상태
 
-**Rust로 다시 만드는 중입니다.** Litzio 플러그인 화면에서 회로를 새로 만들거나 열어 편집하고, 저장한 뒤 실행·중지하고, 완료된 실행의 파형을 회로별 **파형** 탭에서 볼 수 있습니다. 재구축 기준은 [Rust 재구축](docs/rebuild.md)에 있습니다.
+**Rust로 다시 만드는 중입니다.** Litzio 플러그인 화면에서 회로를 새로 만들거나 열어 편집하고, 저장한 뒤 실행·중지하고, 실행 중이거나 완료된 파형과 중지 시점까지 기록한 파형을 회로별 **파형** 탭에서 볼 수 있습니다. 재구축 기준은 [Rust 재구축](docs/rebuild.md)에 있습니다.
 
 C++·Qt로 만든 1차 MVP(회로 편집기, 해석 엔진, 파형 창, 논문용 SVG/PDF 내보내기)는 [`archive/qt-cpp-mvp`](https://github.com/litzio/litzsim/tree/archive/qt-cpp-mvp) 브랜치와 `archive/qt-cpp-mvp-2026-11-26` 태그에 보관했습니다.
 

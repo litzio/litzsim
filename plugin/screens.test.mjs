@@ -7,9 +7,9 @@ import { test } from "node:test";
 import { startRequest } from "./host.mjs";
 import { TRACE_COLORS, addPlotSignal, defaultRun, keepSignals, keepView } from "./plot.js";
 import {
-  FILE_ACTIONS, HELLO_SIGNAL, PROGRESS_EXPIRES_MS, RESULT_KEY, WAVEFORM_SCREEN, WAVE_VIEW_KEY, circuitSignal, coreCall, fileName,
+  FILE_ACTIONS, HELLO_SIGNAL, PROGRESS_EXPIRES_MS, RESULT_KEY, WAVEFORM_SCREEN, WAVE_VIEW_KEY, canRefreshWave, circuitSignal, coreCall, fileName,
   circuitFolder, fileOpenRequest, isDiskDirty, moveWaveView, movedRunsNotice, postSignal, progressAfterResult, publishResult, readSignal, resultPointer, resultSession, resultPublisher, resultStatus,
-  receiveRunProgress, runSignal, sameFile, sameResult, watchCircuitRevision, waveformRunSelection, waveTimeView, waveViewSession, waveViewSettings, waveViewSourceKey,
+  readWaveFrame, receiveRunProgress, recordedCircuit, runSignal, sameFile, sameResult, watchCircuitRevision, waveformRunSelection, waveTimeView, waveViewSession, waveViewSettings, waveViewSourceKey,
 } from "./rules.js";
 import { apply, call, memoryStorage, root, send } from "./fixtures.mjs";
 import { observeRun, runDisplay } from "./run-progress.js";
@@ -1027,6 +1027,7 @@ test("the selected execution's state is available without enabling partial plott
   const completed = { runId: "complete", state: "completed", channels: [{ name: "VC_V" }] };
   const active = { runId: "active", state: "running", channels: completed.channels, writtenTime: 0.001 };
   const stopped = { runId: "stopped", state: "canceled" };
+  const retained = { ...active, runId: "retained", state: "canceled" };
   const failed = { runId: "failed", state: "failed" };
   const listing = [active, stopped, failed, completed];
   const waveform = readFileSync(new URL("./waveform.jsx", import.meta.url), "utf8");
@@ -1035,19 +1036,89 @@ test("the selected execution's state is available without enabling partial plott
   assert.deepEqual(new Function("runs", "circuitFile", "return " + choice)(listing, file).map(item => item.runId),
     ["active", "stopped", "failed", "complete"]);
 
-  for (const [persisted, report, label] of [
-    [active, null, "실행 중"],
-    [active, { file, runId: active.runId, state: "stopping" }, "중지하는 중"],
-    [stopped, { file, runId: stopped.runId, state: "running" }, "중지됨"],
-    [active, { file: "C:/other/buck.litzsim", runId: active.runId, state: "stopping" }, "실행 중"],
-    [failed, { file, runId: active.runId, state: "running" }, "실행 실패"],
+  for (const [persisted, report, label, plottable] of [
+    [active, null, "실행 중", true],
+    [active, { file, runId: active.runId, state: "stopping" }, "중지하는 중", true],
+    [{ ...active, writtenTime: undefined }, null, "실행 중", false],
+    [stopped, { file, runId: stopped.runId, state: "running" }, "중지됨", false],
+    [retained, { file, runId: retained.runId, state: "running" }, "중지됨", true],
+    [active, { file: "C:/other/buck.litzsim", runId: active.runId, state: "stopping" }, "실행 중", true],
+    [failed, { file, runId: active.runId, state: "running" }, "실행 실패", false],
   ]) {
     const { run, status } = waveformRunSelection(persisted, file, report);
     const display = runDisplay(status, Date.now());
-    assert.equal(run, null);
+    assert.equal(run, plottable ? persisted : null);
     assert.equal(display.finish ?? display.wave, label);
   }
   const { run, status } = waveformRunSelection(completed, file, { ...active, file });
   assert.equal(run, completed);
   assert.equal(runDisplay(status, Date.now()).finish, "완료");
+
+  for (const writtenTime of [0, 0.001, -1, NaN, "0.001"]) {
+    const signal = runSignal(file, { ...active, writtenTime });
+    const expected = typeof writtenTime === "number" && writtenTime >= 0 ? writtenTime : undefined;
+    assert.equal(signal.writtenTime, expected);
+    assert.equal(readSignal({ ...signal, writtenTime }).writtenTime, expected);
+  }
+});
+
+test("dragging defers visible traces and extrema through partial, completed and canceled updates", async () => {
+  const view = { channels: ["VC_V"], from_s: 0.2, to_s: 0.4, pixels: 450 };
+  const extrema = { from_s: 0, to_s: 1, pixels: 1 };
+  const live = { closed: false, drag: null, seq: 0, runKey: "run", streaming: true };
+  const start = call => {
+    const request = { seq: live.seq, runKey: live.runKey };
+    return readWaveFrame(call, view, () => canRefreshWave(live, request), () => extrema);
+  };
+  for (const state of ["running", "completed", "canceled"]) {
+    const calls = [];
+    const response = { writtenTime: state === "completed" ? 1 : 0.5, complete: state === "completed" };
+    const pendingExtrema = Promise.withResolvers();
+    const read = async (op, params) => {
+      calls.push([op, params]);
+      return params.pixels === 1 ? pendingExtrema.promise : response;
+    };
+    live.streaming = true;
+    const inFlight = start(read);
+    await Promise.resolve();
+    assert.equal(calls.length, 2, "hold the second reply in flight");
+    live.drag = {};
+    live.streaming = state === "running";
+    pendingExtrema.resolve(response);
+    assert.equal(await inFlight, null, "a late extrema reply cannot publish a frame during a drag");
+    calls.length = 0;
+    assert.equal(await start(read), null);
+    assert.deepEqual(calls, [], "neither query starts until release");
+    live.drag = null;
+    live.seq += 1;
+    assert.deepEqual(await start(read), { trace: response, extrema: response });
+    assert.deepEqual(calls, [["wave", view], ["wave", { ...view, ...extrema }]]);
+  }
+
+  const pendingTrace = Promise.withResolvers();
+  const read = start(() => pendingTrace.promise);
+  live.drag = {};
+  pendingTrace.resolve({ writtenTime: 1, complete: true });
+  assert.equal(await read, null, "a late trace reply cannot start an extrema query while held");
+});
+
+test("a managed waveform locates its recorded circuit without changing the Host's path spelling", async () => {
+  const runId = "20261211-101500-12";
+  for (const directory of ["C:/Project/Root/", "D:\\", "\\\\Share\\Project\\Mixed/"]) {
+    const load = async (operation, args) => {
+      assert.equal(operation, "status");
+      assert.deepEqual(args, { directory, runId });
+      return { circuit: "Pfc.Circuit.litzsim" };
+    };
+    assert.equal(await recordedCircuit(load, directory + "Runs\\" + runId + "/Result.LitzWave"),
+      directory + "Pfc.Circuit.litzsim");
+  }
+  const waveform = "D:/runs/" + runId + "/result.litzwave";
+  for (const circuit of [undefined, "", "../other.litzsim", "other\\Pfc.litzsim", "C:other.litzsim"]) {
+    assert.equal(await recordedCircuit(async () => ({ circuit }), waveform), null);
+  }
+  assert.equal(await recordedCircuit(async () => { throw new Error("unknown run"); }, waveform), null);
+  let requested = false;
+  assert.equal(await recordedCircuit(async () => { requested = true; }, "D:/export.litzwave"), null);
+  assert.equal(requested, false);
 });
