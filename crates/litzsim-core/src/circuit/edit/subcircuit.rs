@@ -39,30 +39,63 @@ impl Document {
 
     pub(super) fn create_subcircuit(&mut self, ids: &[String], name: &str) -> Result<(), Error> {
         if !identifier(name) || self.0.definitions().contains_key(name) {
-            return Err(Error::invalid(
-                name,
-                "Expected an unused subcircuit definition name",
-            ));
+            let mut error = Error::invalid(name, "Expected an unused subcircuit definition name");
+            error.reason = Some("invalidSubcircuitName");
+            return Err(error);
         }
         let fragment = copy(self, ids)?;
         let selected = |id: &str| fragment.parts.contains_key(id);
         let inside = |pin: &str| selected(pin.split_once('.').expect("terminal").0);
+        let mut clocks = Vec::new();
         for (id, part) in &self.0.parts {
             if selected(id) && is_port(&part.kind) {
-                return Err(Error::invalid(
+                let mut error = Error::invalid(
                     id,
                     "Keep the enclosing definition's ports outside the selection",
-                ));
+                );
+                error.reason = Some("enclosingSubcircuitPort");
+                return Err(error);
             }
             if let Some(clock) = part.sample_timing(id)?
                 && let Some(pwm) = clock.pwm()
-                && selected(id) != selected(pwm)
             {
-                return Err(Error::invalid(
-                    id,
-                    format!("Clock reference {id} to {pwm} crosses the subcircuit boundary"),
-                ));
+                clocks.push((id.as_str(), pwm.to_owned()));
             }
+        }
+        let mut crossings = clocks
+            .iter()
+            .filter(|(id, pwm)| selected(id) != selected(pwm));
+        if let Some((target, pwm)) = crossings.next() {
+            let mut message =
+                format!("Clock reference {target} to {pwm} crosses the subcircuit boundary");
+            let mut blocked_pwms = BTreeSet::from([pwm.as_str()]);
+            for (id, pwm) in crossings {
+                message.push_str(&format!(
+                    ". Clock reference {id} to {pwm} also crosses the subcircuit boundary"
+                ));
+                blocked_pwms.insert(pwm);
+            }
+            let mut error = Error::invalid(target, message);
+            error.reason = Some(if selected(target) {
+                "subcircuitClockOutside"
+            } else {
+                "subcircuitClockConsumerOutside"
+            });
+            // Include consumers on both sides so selecting the entire group
+            // does not introduce another crossing at one of these PWMs.
+            let mut related = blocked_pwms.clone();
+            related.extend(
+                clocks
+                    .iter()
+                    .filter(|(_, pwm)| blocked_pwms.contains(pwm.as_str()))
+                    .map(|(id, _)| *id),
+            );
+            related.remove(pwm.as_str());
+            related.remove(*target);
+            error.related_ids = std::iter::once(pwm.clone())
+                .chain(related.into_iter().map(str::to_owned))
+                .collect();
+            return Err(error);
         }
         // A batch may contain preceding edits. Check the drawn graph before
         // resolving its label groups.

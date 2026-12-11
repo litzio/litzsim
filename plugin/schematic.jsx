@@ -137,7 +137,7 @@ function BlockSignalArrows({ layout, state }) {
 
 export function Schematic({
   layout, parts, bypassCatalog, view, zoom, svgRef, selectedIds, pendingPin, hoverSegment, selectedWires, showGrid, marquee, preview, ghost, suggestion, wiring, verdict, joined,
-  recordings, recordingHover, showRecording, showNames,
+  recordings, recordingHover, showRecording, showNames, diagnosticParts,
   onSymbolDown, onPinDown, onSegmentDown, onEditLabel, onBackgroundDown, onPointerMove, onPointerUp, onPointerCancel,
   onPointerStart, onClick,
 }) {
@@ -205,6 +205,9 @@ export function Schematic({
     {layout.symbols.filter(symbol => selectedIds.includes(symbol.id)).map(symbol =>
       <rect key={symbol.id} {...boxProps(symbol.bounds, 6)} fill="var(--id-color-surface-selected)" fillOpacity={0.5}
         stroke={ACCENT} strokeWidth={1.5} strokeDasharray="4 3" pointerEvents="none" />)}
+    {diagnosticParts && layout.symbols.filter(symbol => diagnosticParts.includes(symbol.id)).map(symbol =>
+      <rect key={symbol.id} data-diagnostic-part={symbol.id} {...boxProps(symbol.bounds, 2)}
+        rx={4} fill="none" stroke={WARNING} strokeWidth={2} pointerEvents="none" />)}
     {aimedWires.map((d, index) => <path key={index} d={d} data-aimed={joined ? "joined" : "current"}
       stroke={aimInk} strokeWidth={8} strokeOpacity={0.45} fill="none" strokeLinecap="round" pointerEvents="none" />)}
 

@@ -372,20 +372,90 @@ fn clocked_control_in_one_definition_runs_like_the_flat_circuit() {
     assert_eq!(stored["simulation"]["outputStart_s"], 0.0001);
     assert!(run(&reopened).rows().next().unwrap()[0] >= 0.0001);
     assert_same_run(&folded, &reopened);
-    for ids in [json!(["PI_V"]), json!(["DPWM1"])] {
+    for (id, reason) in [
+        ("PI_V", "subcircuitClockOutside"),
+        ("DPWM1", "subcircuitClockConsumerOutside"),
+    ] {
         let error = edit(
             &document(&original),
             None,
             json!([
-                {"op":"createSubcircuit","ids":ids,"name":"ClockCut"}
+                {"op":"createSubcircuit","ids":[id],"name":"ClockCut"}
             ]),
         )
         .unwrap_err();
+        assert_eq!(error.reason, Some(reason));
+        assert_eq!(error.target_id.as_deref(), Some("PI_V"));
+        assert_eq!(error.related_ids, ["DPWM1", "ZOH_V"]);
         assert!(
             error.message.contains("crosses the subcircuit boundary"),
             "{error:?}"
         );
     }
+}
+
+#[test]
+fn clock_refusal_reports_all_affected_groups_and_selecting_them_succeeds() {
+    let mut source: Value =
+        serde_json::from_str(include_str!("../../../examples/buck-dual-loop.litzsim")).unwrap();
+    source["parts"]["OtherPWM"] = source["parts"]["PWM"].clone();
+    source["parts"]["OtherPI"] = source["parts"]["PI_I"].clone();
+    source["parts"]["OtherPI"]["parameters"]["sampleClock"]["pwm"] = json!("OtherPWM");
+    let original = document(&source);
+    let ids = ["PI_I", "REF", "OtherPWM"];
+    let error = edit(
+        &original,
+        None,
+        json!([{"op":"createSubcircuit","ids":ids,"name":"Loop"}]),
+    )
+    .unwrap_err();
+    assert_eq!(error.reason, Some("subcircuitClockConsumerOutside"));
+    assert_eq!(error.target_id.as_deref(), Some("OtherPI"));
+    assert_eq!(
+        error.related_ids,
+        ["OtherPWM", "LOAD", "PI_I", "PWM", "REF", "ZOH_I", "ZOH_V"]
+    );
+    assert!(error.message.contains("OtherPI to OtherPWM"));
+    assert!(error.message.contains("PI_I to PWM"));
+    assert!(error.message.contains("REF to PWM"));
+    assert!(!error.message.contains("LOAD to PWM"));
+
+    let whole_groups: Vec<_> = error
+        .target_id
+        .into_iter()
+        .chain(error.related_ids)
+        .collect();
+    edit(
+        &original,
+        None,
+        json!([{"op":"createSubcircuit","ids":whole_groups,"name":"Loop"}]),
+    )
+    .unwrap();
+}
+
+#[test]
+fn folding_reports_invalid_names_and_enclosing_ports() {
+    let nested = document(&fixture("nested.litzsim"));
+    for name in ["1Invalid", "Drive"] {
+        let error = edit(
+            &nested,
+            None,
+            json!([{"op":"createSubcircuit","ids":["X1"],"name":name}]),
+        )
+        .unwrap_err();
+        assert_eq!(error.reason, Some("invalidSubcircuitName"));
+        assert_eq!(error.target_id.as_deref(), Some(name));
+        assert!(error.related_ids.is_empty());
+    }
+    let error = edit(
+        &nested,
+        Some("Drive"),
+        json!([{"op":"createSubcircuit","ids":["in","S1"],"name":"Inner"}]),
+    )
+    .unwrap_err();
+    assert_eq!(error.reason, Some("enclosingSubcircuitPort"));
+    assert_eq!(error.target_id.as_deref(), Some("in"));
+    assert!(error.related_ids.is_empty());
 }
 
 #[test]
