@@ -2,7 +2,8 @@
 
 use super::control::{Control, GateSource};
 use super::{
-    Clock, Device, Drive, Gate, Kind, check_probe_reference, checked_series_resistance, device_kind,
+    Clock, Device, Drive, Gate, Kind, Node, check_probe_reference, checked_series_resistance,
+    component_root, device_kind,
 };
 use crate::circuit::{
     Connections, DIGITAL_PWM_KIND, Document, Error, PinKind, Record, RecordQuantity,
@@ -11,12 +12,19 @@ use crate::circuit::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(super) struct Assembly<'a> {
+    pub devices: Vec<Device<'a>>,
+    pub size: usize,
+    pub clocks: Vec<Clock<'a>>,
+    pub gauges: Vec<usize>,
+}
+
 pub(super) fn assemble<'a>(
     document: &'a Document,
     connections: &Connections<'a>,
     signal_probes: &BTreeMap<&str, &str>,
     control: Option<&Control<'a>>,
-) -> Result<(Vec<Device<'a>>, usize, Vec<Clock<'a>>), Error> {
+) -> Result<Assembly<'a>, Error> {
     check_probe_reference(document, signal_probes)?;
     let circuit = document.circuit();
     let mut missing: Vec<_> = circuit
@@ -72,8 +80,10 @@ pub(super) fn assemble<'a>(
         .filter(|(_, net)| !net.terminals.is_empty() && !net.signal)
         .map(|(&net, _)| (net, (!grounds.contains(net)).then(|| take_index(&mut size))))
         .collect();
+    let node_count = size;
     let pin_node = |id, pin| nodes[pin_net(id, pin)];
     let mut devices = Vec::new();
+    let mut reference_probes = Vec::new();
     let mut clocks = Vec::new();
     let mut clock_indices = BTreeMap::new();
     for (id, part) in &circuit.parts {
@@ -156,10 +166,16 @@ pub(super) fn assemble<'a>(
             current: part.record.current || always_recorded == Some(RecordQuantity::Current),
             ..Default::default()
         };
+        let p = pin_node(id.as_str(), p);
+        if n.is_none()
+            && let Some(node) = p
+        {
+            reference_probes.push((id, node));
+        }
         devices.push(Device {
             id,
             kind,
-            p: pin_node(id.as_str(), p),
+            p,
             n: n.and_then(|pin| pin_node(id.as_str(), pin)),
             branch,
             record,
@@ -208,7 +224,60 @@ pub(super) fn assemble<'a>(
             conducting: false,
         });
     }
-    Ok((devices, size, clocks))
+    let mut components = node_components(&devices, node_count);
+    let ground = component_root(&mut components, node_count);
+    for (id, node) in reference_probes {
+        let reference = component_root(&mut components, node);
+        if reference != ground {
+            let island = nodes
+                .iter()
+                .filter_map(|(&net, index)| {
+                    index
+                        .filter(|&i| component_root(&mut components, i) == reference)
+                        .map(|_| net)
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let mut error = Error::invalid(
+                id,
+                format!(
+                    "Voltage probe {id} has no reference ground in floating island (nets: {island})"
+                ),
+            );
+            error.reason = Some("floatingReference".into());
+            return Err(error);
+        }
+    }
+    let gauges = (0..node_count)
+        .filter(|&i| i != ground && component_root(&mut components, i) == i)
+        .collect();
+    Ok(Assembly {
+        devices,
+        size,
+        clocks,
+        gauges,
+    })
+}
+
+// An ideal transformer couples differential voltages without joining the
+// common-mode references of its windings. Voltage measurements add no path.
+fn node_components(devices: &[Device], nodes: usize) -> Vec<usize> {
+    let mut parent = (0..=nodes).collect::<Vec<_>>();
+    let mut join = |p: Node, n: Node| {
+        let i = component_root(&mut parent, p.unwrap_or(nodes));
+        let j = component_root(&mut parent, n.unwrap_or(nodes));
+        parent[i.max(j)] = i.min(j);
+    };
+    for device in devices
+        .iter()
+        .filter(|d| !matches!(d.kind, Kind::Voltmeter))
+    {
+        join(device.p, device.n);
+        if let Some((p, n, _)) = device.transformer() {
+            join(p, n);
+        }
+    }
+    parent
 }
 
 fn take_index(size: &mut usize) -> usize {

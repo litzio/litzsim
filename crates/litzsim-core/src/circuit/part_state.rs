@@ -1,8 +1,9 @@
 use super::{
-    Circuit, Error, PartState, PinKind,
+    Circuit, Error, PartState, PinKind, SIGNAL_VOLTAGE_KIND,
     part_catalog::{self, Bypass},
+    part_definition,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque, btree_map::Entry};
 
 fn representative<'a>(merged: &BTreeMap<&'a str, &'a str>, mut net: &'a str) -> &'a str {
     while let Some(&next) = merged.get(net) {
@@ -26,8 +27,16 @@ pub(super) fn apply(
         .flat_map(|(net, pins)| pins.iter().map(move |pin| (pin.as_str(), net.as_str())))
         .collect();
     let mut merged = BTreeMap::new();
+    let mut shorts = Vec::new();
     let mut disabled_outputs = Vec::new();
     let mut bypassed_outputs = Vec::new();
+    let mut grounds = circuit
+        .parts
+        .iter()
+        .filter(|(_, part)| part.kind == "ground");
+    let disabled_ground = grounds.next().and_then(|(id, part)| {
+        (grounds.next().is_none() && part.state == Some(PartState::Disabled)).then(|| id.clone())
+    });
     for (id, part) in &circuit.parts {
         let Some(state) = part.state else {
             if let Some(timing) = part.sample_timing(id)?
@@ -63,6 +72,9 @@ pub(super) fn apply(
             bypassed_outputs.push((output, id.clone()));
         }
         if let (Some(a), Some(b)) = (a, b) {
+            if bypass == Bypass::Short {
+                shorts.push((a, b, id.clone()));
+            }
             let a = representative(&merged, a);
             let b = representative(&merged, b);
             if a != b {
@@ -71,30 +83,49 @@ pub(super) fn apply(
         }
     }
     for (net, pins) in &nets {
-        let id = representative(&merged, net);
         let pins = pins.iter().filter(|pin| {
             let (part, _) = pin.split_once('.').expect("validated terminal");
             circuit.parts[part].state.is_none()
         });
         circuit
             .nets
-            .entry(id.into())
+            .entry(net.clone())
             .or_default()
             .extend(pins.cloned());
-    }
-    circuit.nets.retain(|_, pins| !pins.is_empty());
-    for (net, port) in std::mem::take(open_inputs) {
-        open_inputs
-            .entry(representative(&merged, &net).into())
-            .or_insert(port);
     }
     circuit.parts.retain(|_, part| part.state.is_none());
     circuit
         .math_programs
         .retain(|id, _| circuit.parts.contains_key(id));
-
+    if !shorts.is_empty() {
+        check_shorts(circuit, &shorts)?;
+    }
+    for (net, pins) in std::mem::take(&mut circuit.nets) {
+        if !pins.is_empty() {
+            circuit
+                .nets
+                .entry(representative(&merged, &net).into())
+                .or_default()
+                .extend(pins);
+        }
+    }
+    for (net, port) in std::mem::take(open_inputs) {
+        open_inputs
+            .entry(representative(&merged, &net).into())
+            .or_insert(port);
+    }
     let connections = circuit.connections();
     connections.validate(circuit)?;
+    if let Some(id) = disabled_ground
+        && connections
+            .nets
+            .values()
+            .any(|net| !net.signal && !net.terminals.is_empty())
+    {
+        let mut error = Error::invalid(&id, format!("Missing reference ground: {id} is disabled"));
+        error.reason = Some("disabledReferenceGround".into());
+        return Err(error);
+    }
     for (state, outputs) in [
         ("Disabled", disabled_outputs),
         ("Bypassed", bypassed_outputs),
@@ -119,6 +150,67 @@ pub(super) fn apply(
                     &id,
                     format!("{state} part {id} leaves {consumer} without a signal driver"),
                 ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Find the bypass path between a protected device's terminals. Existing
+/// connections, including labels, are already collapsed in this graph.
+fn check_shorts(circuit: &Circuit, shorts: &[(&str, &str, String)]) -> Result<(), Error> {
+    let connections = circuit.connections();
+    let mut edges = BTreeMap::<_, Vec<_>>::new();
+    for (a, b, id) in shorts {
+        let a = connections.resolved_id(a).expect("drawn bypass net");
+        let b = connections.resolved_id(b).expect("drawn bypass net");
+        edges.entry(a).or_default().push((b, id.as_str()));
+        edges.entry(b).or_default().push((a, id.as_str()));
+    }
+    for (id, part) in &circuit.parts {
+        let protected = match part.kind.as_str() {
+            "capacitor" => "capacitor",
+            "dc" | "sine" | SIGNAL_VOLTAGE_KIND => {
+                if let Some((key, _)) = part_definition(&part.kind).unwrap().series_resistance()
+                    && part.parameters[key].as_f64() != Some(0.0)
+                {
+                    continue;
+                }
+                "ideal voltage source"
+            }
+            _ => continue,
+        };
+        let [Some(p), Some(n)] = ["p", "n"].map(|pin| connections.net_of(&format!("{id}.{pin}")))
+        else {
+            continue;
+        };
+        if p == n || !edges.contains_key(p) || !edges.contains_key(n) {
+            continue;
+        }
+        let mut previous = BTreeMap::from([(p, (p, ""))]);
+        let mut pending = VecDeque::from([p]);
+        while let Some(node) = pending.pop_front() {
+            if node == n {
+                let mut path = Vec::new();
+                let mut end = node;
+                while end != p {
+                    let (from, bypass) = previous[end];
+                    path.push(bypass);
+                    end = from;
+                }
+                path.reverse();
+                let mut error = Error::invalid(
+                    path[0],
+                    format!("Bypassed parts {} short {protected} {id}", path.join(", ")),
+                );
+                error.reason = Some("bypassShortCircuit".into());
+                return Err(error);
+            }
+            for &(next, bypass) in &edges[node] {
+                if let Entry::Vacant(entry) = previous.entry(next) {
+                    entry.insert((node, bypass));
+                    pending.push_back(next);
+                }
             }
         }
     }

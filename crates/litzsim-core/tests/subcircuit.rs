@@ -21,6 +21,61 @@ fn run(document: &Document) -> Waveform {
 }
 
 #[test]
+fn bypass_rejects_new_shorts_across_capacitors_and_ideal_voltage_sources() {
+    let mut source = json!({
+        "version":18,
+        "simulation":{"timeStep_s":1e-5,"stopTime_s":1e-4},
+        "parts":{
+            "C":{"type":"capacitor","parameters":{"capacitance_F":1e-6,"initialVoltage_V":2}},
+            "L":{"type":"inductor","parameters":{"inductance_H":1e-3,"initialCurrent_A":0}},
+            "R":{"type":"resistor","parameters":{"resistance_ohm":10}},
+            "A":{"type":"label","parameters":{"text":"link"}},
+            "B":{"type":"label","parameters":{"text":"LINK"}},
+            "G":{"type":"ground","parameters":{}}
+        },
+        "nets":{"a":["C.p","L.p"],"b":["L.n","A.p"],"c":["B.p","R.p"],
+                "g":["C.n","R.n","G.ref"]},
+        "layout":{}
+    });
+    for (part, kind) in [
+        (source["parts"]["C"].clone(), "capacitor"),
+        (
+            json!({"type":"capacitor","parameters":{"capacitance_F":1e-6,"initialVoltage_V":0}}),
+            "capacitor",
+        ),
+        (
+            json!({"type":"dc","parameters":{"voltage_V":5}}),
+            "ideal voltage source",
+        ),
+    ] {
+        source["parts"]["C"] = part;
+        let active = document(&source);
+        run(&active);
+        let first = edit(
+            &active,
+            None,
+            json!([{"op":"setState","id":"L","state":"bypassed"}]),
+        )
+        .unwrap();
+        run(&first);
+        let state = edit(
+            &first,
+            None,
+            json!([{"op":"setState","id":"R","state":"bypassed"}]),
+        )
+        .unwrap();
+        let error = solver::simulate(&state, || false).unwrap_err();
+        assert_eq!(error.reason.as_deref(), Some("bypassShortCircuit"));
+        assert_eq!(error.target_id.as_deref(), Some("L"));
+        assert_eq!(error.message, format!("Bypassed parts L, R short {kind} C"));
+    }
+    source["parts"]["C"]["parameters"]["internalResistance_ohm"] = json!(1);
+    source["parts"]["L"]["state"] = json!("bypassed");
+    source["parts"]["R"]["state"] = json!("bypassed");
+    assert!(document(&source).flatten().is_ok());
+}
+
+#[test]
 fn part_states_run_like_deletion_or_direct_wiring() {
     let mut rlc: Value =
         serde_json::from_str(include_str!("../../../examples/rlc.litzsim")).unwrap();

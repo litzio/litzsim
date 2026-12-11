@@ -1383,6 +1383,15 @@ fn a_subcircuit_run_snapshot_alone_reproduces_the_waveform() {
     assert_eq!(import(None, true, false)["error"]["reason"], "inUse");
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
 
+    let active = folder.run(&["run", file, "active.litzwave"], true);
+    assert!(
+        active["channels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["name"] == "X1/S2/G1_out")
+    );
+
     write(
         "ops.json",
         &json!([{"op":"setState","id":"G1","state":"bypassed"}]),
@@ -1436,6 +1445,92 @@ fn a_subcircuit_run_snapshot_alone_reproduces_the_waveform() {
             .all(|c| !c.name.ends_with("/G1_out"))
     );
     assert!(staged.rows().len() > 1);
+}
+
+#[test]
+fn ground_referenced_probe_requires_the_islands_reference() {
+    let folder = TestDirectory::new("floating-probe");
+    let file = "island.litzsim";
+    let mut circuit = json!({
+        "version":18,
+        "simulation":{"timeStep_s":1e-5,"stopTime_s":1e-4},
+        "parts":{
+            "V":{"type":"dc","parameters":{"voltage_V":5}},
+            "R":{"type":"resistor","parameters":{"resistance_ohm":10}},
+            "Rg":{"type":"resistor","parameters":{"resistance_ohm":10}},
+            "P":{"type":"voltageProbe","parameters":{}},
+            "M":{"type":"voltmeter","parameters":{}},
+            "G":{"type":"ground","parameters":{}}
+        },
+        "nets":{"a":["V.p","P.p","M.p","R.p"],
+                "b":["V.n","M.n","R.n","Rg.p"],"g":["G.ref","Rg.n"]},
+        "layout":{}
+    });
+    let save = |doc: &Value| std::fs::write(folder.0.join(file), doc.to_string()).unwrap();
+    save(&circuit);
+    folder.run(&["run", file, "grounded.litzwave"], true);
+
+    circuit["parts"]["G"]["state"] = json!("disabled");
+    save(&circuit);
+    let ground = folder.run(&["run", file, "disabled-ground.litzwave"], false);
+    assert_eq!(ground["error"]["targetId"], "G");
+    circuit["parts"]["G"]
+        .as_object_mut()
+        .unwrap()
+        .remove("state");
+
+    circuit["parts"]["Rg"]["state"] = json!("disabled");
+    let reject = |circuit: &Value| {
+        save(circuit);
+        let run = folder.run(&["run", file, "invalid.litzwave"], false);
+        assert_eq!(run["error"]["targetId"], "P");
+        assert_eq!(run["error"]["reason"], "floatingReference");
+        assert!(
+            run["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("nets: a, b")
+        );
+        assert!(!folder.0.join("invalid.litzwave").exists());
+    };
+    reject(&circuit);
+    let started = folder.run(&["start", file], true);
+    let run = started["runDirectory"].as_str().unwrap();
+    let failed = terminal(&folder, run, "failed");
+    assert_eq!(failed["error"]["reason"], "floatingReference");
+    assert_eq!(failed["error"]["targetId"], "P");
+    assert!(!Path::new(run).join("result.litzwave").exists());
+
+    circuit["parts"].as_object_mut().unwrap().remove("Rg");
+    circuit["nets"]["b"].as_array_mut().unwrap().pop();
+    circuit["nets"]["g"].as_array_mut().unwrap().pop();
+    let first = circuit["nets"]["a"].take();
+    circuit["nets"]["a"] = circuit["nets"]["b"].take();
+    circuit["nets"]["b"] = first;
+    reject(&circuit);
+
+    circuit["parts"].as_object_mut().unwrap().remove("P");
+    circuit["nets"]["b"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|pin| pin != "P.p");
+    save(&circuit);
+    folder.run(&["run", file, "differential.litzwave"], true);
+    let stats = folder.run(
+        &[
+            "measure",
+            "differential.litzwave",
+            "--channel",
+            "M_V",
+            "--from",
+            "0",
+            "--to",
+            "1e-4",
+        ],
+        true,
+    );
+    let average = stats["channels"][0]["average"].as_f64().unwrap();
+    assert!((average - 5.0).abs() < 1e-12);
 }
 
 #[test]

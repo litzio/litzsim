@@ -51,7 +51,11 @@ impl<'a> Connections<'a> {
     }
 
     pub(super) fn resolved_net(&self, drawn: &str) -> Option<&Net<'a>> {
-        Some(&self.nets[self.drawn_to_resolved.get(drawn)?])
+        Some(&self.nets[self.resolved_id(drawn)?])
+    }
+
+    pub(super) fn resolved_id(&self, drawn: &str) -> Option<&'a str> {
+        self.drawn_to_resolved.get(drawn).copied()
     }
 
     pub(crate) fn signal_nets(&self) -> impl Iterator<Item = &'a str> + '_ {
