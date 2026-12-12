@@ -897,6 +897,7 @@ fn accept_source_conflicts(
     }
     warning.get_or_insert_with(|| Warning {
         code: "sourceStorageConflict".into(),
+        basis: None,
         message: format!("Storage state changed discontinuously at {at} s. The voltage or current peak depends on the time step."),
         part_ids: changed,
         time_constant_s: Some(0.),
@@ -1466,7 +1467,7 @@ pub(super) fn simulate(
     let (integration, divisions) =
         IntegrationStep::from_control(settings.time_step_s, control.as_ref());
     let step = integration.applied_s;
-    let coarse_step = coarse_step_warning(document, control.as_ref(), step);
+    let coarse_step = coarse_step_warning(document, control.as_ref(), &devices, step);
     let stop = settings.stop_time_s;
     let output_start = document.output_start_s();
     let grid_time = |tick: u64| {

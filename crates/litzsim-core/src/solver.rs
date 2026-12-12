@@ -10,6 +10,7 @@ mod factor;
 mod finite_switch;
 mod phase_shift_pwm;
 mod preview;
+mod resonance;
 
 pub(crate) use control::{InheritedClock, inherited_clocks};
 pub use preview::{SourcePreview, source_preview};
@@ -55,6 +56,8 @@ fn same_clock_time(a: f64, b: f64) -> bool {
 #[serde(rename_all = "camelCase")]
 pub struct Warning {
     pub code: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub basis: Option<StepBasis>,
     pub message: String,
     pub part_ids: Vec<String>,
     #[serde(rename = "timeConstant_s", skip_serializing_if = "Option::is_none")]
@@ -117,9 +120,17 @@ pub fn integration_step(document: &Document) -> Result<IntegrationStep, Error> {
     )
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StepBasis {
+    Switching,
+    Resonance,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StepGuidance {
+    pub basis: StepBasis,
     pub part_ids: Vec<String>,
     #[serde(rename = "frequency_Hz")]
     pub frequency_hz: f64,
@@ -141,7 +152,9 @@ pub fn step_guidance(document: &Document) -> Option<StepGuidance> {
     let control = Control::compile(document, &connections, &probes).ok()?;
     let requested = document.circuit().simulation.time_step_s;
     let (step, _) = IntegrationStep::from_control(requested, control.as_ref());
-    let mut guidance = switching_step(document, control.as_ref(), step.applied_s)?;
+    let assembly = assemble(document, &connections, &probes, control.as_ref()).ok();
+    let devices = assembly.as_ref().map_or(&[][..], |a| a.devices.as_slice());
+    let mut guidance = guidance_for_step(document, control.as_ref(), devices, step.applied_s)?;
     if guidance.coarse {
         guidance.apply_step_s = document
             .circuit()
@@ -173,6 +186,7 @@ fn switching_step(
         return None;
     }
     Some(StepGuidance {
+        basis: StepBasis::Switching,
         part_ids: ids.into_iter().map(str::to_owned).collect(),
         frequency_hz: frequency,
         recommended_step_s: recommended,
@@ -182,18 +196,64 @@ fn switching_step(
     })
 }
 
+fn guidance_for_step(
+    document: &Document,
+    control: Option<&Control<'_>>,
+    devices: &[Device<'_>],
+    step: f64,
+) -> Option<StepGuidance> {
+    let switching = switching_step(document, control, step);
+    let Some((frequency_hz, part_ids)) = resonance::fastest(devices, document.circuit().simulation.stop_time_s)
+    else {
+        return switching;
+    };
+    let threshold = 1.0 / (20.0 * frequency_hz);
+    let recommended_step_s = threshold / 2.0;
+    if !recommended_step_s.is_finite() || recommended_step_s <= 0.0 {
+        return switching;
+    }
+    let coarse = step > threshold && !same_clock_time(step, threshold);
+    // Compare recommendations only for triggered warnings. In particular,
+    // T/40 < step <= T/20 does not trigger a resonance warning.
+    if let Some(ref other) = switching {
+        if other.coarse && (!coarse || other.recommended_step_s <= recommended_step_s)
+            || !coarse && other.frequency_hz >= frequency_hz
+        {
+            return switching;
+        }
+    } else if !coarse && control.is_some_and(|c| c.switching_sources(document).next().is_some()) {
+        // An unrepresentable switching period must not produce a safe-looking limit.
+        return None;
+    }
+    Some(StepGuidance {
+        basis: StepBasis::Resonance,
+        part_ids,
+        frequency_hz,
+        recommended_step_s,
+        time_step_s: step,
+        coarse,
+        apply_step_s: None,
+    })
+}
+
 fn coarse_step_warning(
     document: &Document,
     control: Option<&Control<'_>>,
+    devices: &[Device<'_>],
     step: f64,
 ) -> Option<Warning> {
-    let guidance = switching_step(document, control, step).filter(|g| g.coarse)?;
+    let guidance = guidance_for_step(document, control, devices, step).filter(|g| g.coarse)?;
     let frequency = guidance.frequency_hz;
     let recommended = guidance.recommended_step_s;
+    let basis = match guidance.basis {
+        StepBasis::Switching => "switching",
+        StepBasis::Resonance => "resonance",
+    };
     Some(Warning {
         code: "coarseTimeStep".into(),
+        basis: Some(guidance.basis),
         message: format!(
-            "Time step {step:.4e} s exceeds the recommended {recommended:.4e} s at {frequency} Hz. Check convergence with a smaller step."
+            "Time step {step:.4e} s exceeds the recommended {recommended:.4e} s at {frequency} Hz ({basis}). Check convergence with a smaller step."
         ),
         part_ids: guidance.part_ids,
         time_constant_s: None,
@@ -203,7 +263,7 @@ fn coarse_step_warning(
     })
 }
 
-/// Inspect charging paths and switching periods before a background run.
+/// Inspect charging paths, switching and resonance periods before a background run.
 pub fn warnings(document: &Document) -> Vec<Warning> {
     let document = document.numeric();
     let connections = document.circuit().connections();
@@ -219,6 +279,7 @@ pub fn warnings(document: &Document) -> Vec<Warning> {
         warnings.extend(coarse_step_warning(
             document,
             control.as_ref(),
+            &assembled.devices,
             step.applied_s,
         ));
         Ok(warnings)
@@ -900,6 +961,7 @@ fn source_paths(devices: &[Device<'_>], step: f64) -> Vec<Warning> {
             path.push(source.id);
             warnings.push(Warning {
                 code: "inrushTimeStep".into(),
+                basis: None,
                 message: "Inrush current peak depends on the time step".into(),
                 part_ids: path.into_iter().map(str::to_owned).collect(),
                 time_constant_s: Some(time_constant),
