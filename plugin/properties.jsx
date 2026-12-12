@@ -4,7 +4,7 @@ import {
   sinePeakFromInput, sineRmsFromPeak,
 } from "./parts.js";
 import {
-  PANEL_SHORTCUTS, PART_STATE_LABELS, arrayText, clockProperty, expressionProblem, inheritedClockText, sourcePreviewRequest,
+  PANEL_SHORTCUTS, PART_STATE_LABELS, arrayText, clockProperty, expressionProblem, inheritedClockText, sourcePreviewRequest, stepLimitText,
 } from "./rules.js";
 import { clockFields, definitionDefaults, parameterFields, setParameter, valueParameters } from "./value-fields.js";
 import { isComposing, keepValueDraft, partFieldOwner } from "./field-edits.js";
@@ -399,7 +399,7 @@ function CommonValueFields({ ui, sheet, common, history, restoreVersion, busy, e
 function StepGuidance({ ui, guidance, edit, busy }) {
   const { frequency_Hz, recommendedStep_s, applyStep_s } = guidance;
   const frequency = formatSI(frequency_Hz, { unit: "Hz", digits: 4 });
-  const limit = formatSI(recommendedStep_s, { unit: "s", digits: 4 });
+  const limit = stepLimitText(recommendedStep_s);
   const hint = `${frequency} · ${limit} 이하`;
   const title = applyStep_s == null ? "저장 간격을 먼저 조정하세요."
     : applyStep_s === recommendedStep_s ? "권장 해석 간격 적용"

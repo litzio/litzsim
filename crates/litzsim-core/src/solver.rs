@@ -167,10 +167,11 @@ fn switching_step(
             ids.push(id);
         }
     }
-    if ids.is_empty() {
+    let period = 1.0 / frequency;
+    let recommended = 1.0 / (20.0 * frequency);
+    if !period.is_finite() || period <= 0.0 || !recommended.is_finite() || recommended <= 0.0 {
         return None;
     }
-    let recommended = 1.0 / (20.0 * frequency);
     Some(StepGuidance {
         part_ids: ids.into_iter().map(str::to_owned).collect(),
         frequency_hz: frequency,

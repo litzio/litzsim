@@ -12,7 +12,7 @@ import {
 import { CATEGORIES, CHOICES, DUTY_UPDATE_LABELS, PARAMETER_LABELS, PARTS, RECORDING_LABELS, ROTATE_SHORTCUT, formatSI, libraryCategories, partLabel, shortcutOf } from "./parts.js";
 import {
   arrayText, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming, deleteSelection, diskChange, editorNotices, errorNotice, failureText,
-  inheritedClockText, initialClock, integrationStepText, isDirty, isDiskDirty, nearestPair, partStateActions, pasteClipboard, renameOps,
+  inheritedClockText, initialClock, integrationStepText, isDirty, isDiskDirty, nearestPair, partStateActions, pasteClipboard, renameOps, stepLimitText,
   recordedParts, renameProblem, renamedIds, runBlockReason, runInProgressText, samplingPositions, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice, subcircuitFailureText,
   sumParameterOps, undoRenamed, wireStyle, SNAP_DISTANCE, ambiguousText, checkConnection, connectOp, wireHint, wirePath, wireSelectionAt, wireShape, wireSource, wireTarget,
   DEFAULT_VIEW, PANEL_SHORTCUTS, VIEW_KEY, clampPanelWidth, fieldCommits, libraryGroups, measurementRows, panelShortcut, pruneVariableDrafts, revealAxis, toggleAllGroups, toggleGroup, toggleLeftView, updateVariableDraft, variableEdit, viewSession, viewSettings, viewStore,
@@ -2041,6 +2041,8 @@ test("a narrow frame reveals the drawing from either side and leaves an already 
 });
 
 test("engineering notation normalizes at rounding and prefix boundaries", () => {
+  assert.equal(stepLimitText(1 / (20 * 300_000)), "166.6 ns");
+  assert.equal(stepLimitText(1 / (20 * 500_000)), "100 ns");
   for (const [value, expected] of [[1e-15, "1 f"], [1e12, "1 T"], [999.9999, "1 k"],
     [-0.9999999, "-1"], [0.999, "999 m"], [1e-18, "1e-18"], [1e15, "1e+15"]]) {
     assert.equal(formatSI(value, { space: true }), expected);

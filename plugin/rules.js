@@ -588,6 +588,13 @@ export function inheritedClockText(inherited) {
   }
 }
 
+export function stepLimitText(seconds) {
+  // Truncate the positive mantissa before SI formatting so the displayed limit is safe to enter.
+  const [mantissa, exponent] = seconds.toExponential().split("e");
+  const digits = 4;
+  return formatSI(Number(`${mantissa.slice(0, digits + 1)}e${exponent}`), { unit: "s", digits });
+}
+
 export function integrationStepText(step) {
   if (!step || !(step.applied_s < step.requested_s)) return null;
   const requested = unitValue(step.requested_s, "s");

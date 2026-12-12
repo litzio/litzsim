@@ -52,6 +52,12 @@ fn coarse_step_uses_the_fastest_switching_period_and_all_tied_sources() {
     let result = warnings(&variable);
     assert_eq!(result[0].part_ids, ["PWM"]);
     assert_eq!(result[0].frequency_hz, Some(150000.0));
+    let mut buck: Value = serde_json::from_str(BUCK).unwrap();
+    for hz in [1e-310, 1e308] {
+        buck["parts"]["PWM"]["parameters"]["frequency_Hz"] = json!(hz);
+        assert!(litzsim_core::solver::step_guidance(&document(&buck)).is_none());
+        assert!(warnings(&buck).is_empty());
+    }
 }
 
 #[test]
