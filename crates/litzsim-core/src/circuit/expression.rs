@@ -324,6 +324,25 @@ impl<'a> Expression<'a> {
             {
                 instructions.truncate(start);
                 instruction = Instruction::Constant(value);
+            } else if let Instruction::Binary(op) = instruction {
+                // Only a final push is movable into the binary instruction.
+                // A compound right operand must finish evaluating in place.
+                let fused = match instructions.last() {
+                    Some((_, Instruction::Constant(value))) => {
+                        Some(Instruction::BinaryConstant(op, *value))
+                    }
+                    Some((_, Instruction::Read(ScalarSlot::Input(index)))) => {
+                        Some(Instruction::BinaryInput(op, *index))
+                    }
+                    Some((_, Instruction::Read(ScalarSlot::Time))) => {
+                        Some(Instruction::BinaryTime(op))
+                    }
+                    _ => None,
+                };
+                if let Some(fused) = fused {
+                    instructions.pop();
+                    instruction = fused;
+                }
             }
             instructions.push((destination, instruction));
             depth = destination + 1;
@@ -417,6 +436,9 @@ enum Instruction {
     Read(ScalarSlot),
     Negate,
     Binary(u8),
+    BinaryConstant(u8, f64),
+    BinaryInput(u8, usize),
+    BinaryTime(u8),
     Call(usize, usize),
 }
 
@@ -444,6 +466,9 @@ impl Instruction {
             }),
             Self::Negate => Ok(-operands[0]),
             Self::Binary(op) => scalar_binary(op, operands[0], operands[1]),
+            Self::BinaryConstant(op, right) => scalar_binary(op, operands[0], right),
+            Self::BinaryInput(op, index) => scalar_binary(op, operands[0], finite(input(index))?),
+            Self::BinaryTime(op) => scalar_binary(op, operands[0], finite(time)?),
             Self::Call(function, arity) => {
                 let (names, math) = &FUNCTIONS[function];
                 math.evaluate(names[0], &operands[..arity])
@@ -573,6 +598,29 @@ mod scalar_tests {
                     pair => panic!("{source}, x={x}: {pair:?}"),
                 }
             }
+        }
+    }
+
+    #[test]
+    fn binary_reads_follow_source_order_and_stop_at_non_finite_input() {
+        let program = Expression::parse("x - (y + x) + y", false)
+            .unwrap()
+            .bind(|name| Ok(ScalarSlot::Input(usize::from(name == "y"))))
+            .unwrap();
+        let evaluator = ScalarEvaluator::new(std::sync::Arc::new(program));
+        for fail_at in 0..=4 {
+            let reads = std::cell::RefCell::new(Vec::new());
+            let result = evaluator.evaluate(0.0, |index| {
+                let mut reads = reads.borrow_mut();
+                reads.push(index);
+                if reads.len() == fail_at + 1 {
+                    f64::NAN
+                } else {
+                    1.0
+                }
+            });
+            assert_eq!(*reads.borrow(), [0, 1, 0, 1][..(fail_at + 1).min(4)]);
+            assert_eq!(result.is_err(), fail_at < 4);
         }
     }
 
