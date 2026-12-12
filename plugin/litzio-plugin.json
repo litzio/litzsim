@@ -1,6 +1,8 @@
 {
   "id": "local.litzsim",
   "name": "LitzSim",
+  "version": "0.1.0",
+  "repository": "https://github.com/litzio/litzsim",
   "description": "회로 편집·시뮬레이션과 회로별 파형 보기, .litzsim·.litzwave 파일 열기. SDK 0.48.0 이상을 포함한 Litzio가 필요합니다.",
   "icon": "ChartColumn",
   "entry": "host.mjs",
