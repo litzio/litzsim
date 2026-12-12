@@ -175,14 +175,14 @@
         "L1": {
           "type": "inductor",
           "parameters": {
-            "inductance_H": 0.00001,
+            "inductance_H": 1e-5,
             "initialCurrent_A": 17.428330529811
           }
         },
         "L2": {
           "type": "inductor",
           "parameters": {
-            "inductance_H": 0.00001,
+            "inductance_H": 1e-5,
             "initialCurrent_A": -7.7303281266845
           }
         },
@@ -294,6 +294,18 @@
           "parameters": {
             "side": "left"
           }
+        },
+        "Tag_iBat_1": {
+          "type": "label",
+          "parameters": {
+            "text": "iBat"
+          }
+        },
+        "Tag_iBat_2": {
+          "type": "label",
+          "parameters": {
+            "text": "iBat"
+          }
         }
       },
       "nets": {
@@ -354,7 +366,7 @@
         ],
         "current": [
           "CS.out",
-          "AVG.in"
+          "Tag_iBat_1.p"
         ],
         "error": [
           "ERR.out",
@@ -452,210 +464,299 @@
         "secondaryL": [
           "Cr2.n",
           "L2.p"
+        ],
+        "current_2": [
+          "AVG.in",
+          "Tag_iBat_2.p"
         ]
       },
       "layout": {
         "AVG": {
-          "x": 37,
-          "y": 27,
+          "x": 30,
+          "y": 30,
           "rotation": 180
         },
         "A_FROM": {
-          "x": 30,
-          "y": 21
+          "x": 48,
+          "y": 24
         },
         "A_TO": {
-          "x": 3,
-          "y": 9,
-          "mirror": "horizontal"
+          "x": 16,
+          "y": 12
         },
         "B_FROM": {
-          "x": 33,
-          "y": 22
+          "x": 51,
+          "y": 25
         },
         "B_TO": {
-          "x": 3,
-          "y": 1,
-          "mirror": "horizontal"
+          "x": 16,
+          "y": 2
         },
         "CAh": {
-          "x": 10,
-          "y": 3
+          "x": 5,
+          "y": 5
         },
         "CAl": {
-          "x": 10,
-          "y": 11
+          "x": 5,
+          "y": 15
         },
         "CBh": {
-          "x": 24,
-          "y": 3
+          "x": 33,
+          "y": 5
         },
         "CBl": {
-          "x": 24,
-          "y": 11
+          "x": 33,
+          "y": 15
         },
         "CS": {
-          "x": 62,
-          "y": 1,
+          "x": 71,
+          "y": 0,
           "mirror": "vertical"
         },
         "C_FROM": {
-          "x": 33,
-          "y": 24
+          "x": 51,
+          "y": 27
         },
         "C_TO": {
-          "x": 30,
-          "y": 1
+          "x": 22,
+          "y": 2,
+          "mirror": "horizontal"
         },
         "Cr1": {
+          "x": 37,
+          "y": 9,
+          "rotation": 270
+        },
+        "Cr2": {
+          "x": 57,
+          "y": 9,
+          "rotation": 90
+        },
+        "DAp": {
+          "x": 63,
+          "y": 5
+        },
+        "DBp": {
+          "x": 67,
+          "y": 5
+        },
+        "D_FROM": {
+          "x": 48,
+          "y": 28
+        },
+        "D_TO": {
+          "x": 22,
+          "y": 12,
+          "mirror": "horizontal"
+        },
+        "Dah": {
           "x": 14,
           "y": 7,
           "rotation": 270
         },
-        "Cr2": {
-          "x": 45,
-          "y": 7,
-          "rotation": 90
-        },
-        "DAp": {
-          "x": 52,
-          "y": 4
-        },
-        "DBp": {
-          "x": 57,
-          "y": 4
-        },
-        "D_FROM": {
-          "x": 30,
-          "y": 25
-        },
-        "D_TO": {
-          "x": 30,
-          "y": 9
-        },
-        "Dah": {
-          "x": 6,
-          "y": 5,
-          "rotation": 270
-        },
         "Dal": {
-          "x": 6,
-          "y": 13,
+          "x": 14,
+          "y": 17,
           "rotation": 270
         },
         "Dbh": {
-          "x": 27,
-          "y": 5,
+          "x": 24,
+          "y": 7,
           "rotation": 270
         },
         "Dbl": {
-          "x": 27,
-          "y": 13,
+          "x": 24,
+          "y": 17,
           "rotation": 270
         },
         "DnA": {
-          "x": 52,
-          "y": 12
+          "x": 63,
+          "y": 15
         },
         "DnB": {
-          "x": 57,
-          "y": 12
+          "x": 67,
+          "y": 15
         },
         "ERR": {
-          "x": 13,
-          "y": 23
+          "x": 25,
+          "y": 26,
+          "mirror": "vertical"
         },
         "I1": {
-          "x": 10,
-          "y": 7
+          "x": 19,
+          "y": 9
         },
         "L1": {
-          "x": 18,
-          "y": 7
+          "x": 41,
+          "y": 9
         },
         "L2": {
-          "x": 41,
-          "y": 7,
+          "x": 53,
+          "y": 9,
           "rotation": 180
         },
         "Lm": {
-          "x": 32,
-          "y": 8,
+          "x": 45,
+          "y": 10,
           "rotation": 90
         },
         "PH": {
-          "x": 21,
-          "y": 27
+          "x": 39,
+          "y": 29
         },
         "PI": {
-          "x": 19,
-          "y": 23
+          "x": 30,
+          "y": 26
         },
         "PWM": {
-          "x": 26,
-          "y": 24
+          "x": 44,
+          "y": 27
         },
         "QAh": {
-          "x": 6,
-          "y": 2
+          "x": 14,
+          "y": 3,
+          "mirror": "horizontal"
         },
         "QAl": {
-          "x": 6,
-          "y": 10
+          "x": 14,
+          "y": 13,
+          "mirror": "horizontal"
         },
         "QBh": {
-          "x": 27,
-          "y": 2,
-          "mirror": "horizontal"
+          "x": 24,
+          "y": 3
         },
         "QBl": {
-          "x": 27,
-          "y": 10,
-          "mirror": "horizontal"
+          "x": 24,
+          "y": 13
         },
         "REF": {
-          "x": 7,
-          "y": 22
+          "x": 19,
+          "y": 24
         },
         "T1": {
-          "x": 36,
-          "y": 8
+          "x": 49,
+          "y": 10
         },
         "Vab": {
-          "x": 48,
+          "x": 60,
           "y": 10
         },
         "VdsAh": {
-          "x": 13,
-          "y": 3
+          "x": 9,
+          "y": 5
         },
         "VdsAl": {
-          "x": 13,
-          "y": 11
+          "x": 9,
+          "y": 15
         },
         "VdsBh": {
-          "x": 20,
-          "y": 3
+          "x": 29,
+          "y": 5
         },
         "VdsBl": {
-          "x": 20,
-          "y": 11
+          "x": 29,
+          "y": 15
         },
         "battery": {
-          "x": 58,
-          "y": 1
+          "x": 75,
+          "y": 0,
+          "mirror": "horizontal"
         },
         "bn": {
-          "x": 48,
-          "y": 12
+          "x": 75,
+          "y": 20,
+          "mirror": "horizontal"
         },
         "bus": {
-          "x": 2,
-          "y": 2
+          "x": 0,
+          "y": 0
         },
         "g": {
-          "x": 2,
-          "y": 13
+          "x": 0,
+          "y": 20
+        },
+        "Tag_iBat_1": {
+          "x": 72,
+          "y": 2
+        },
+        "Tag_iBat_2": {
+          "x": 33,
+          "y": 29
+        }
+      },
+      "bends": {
+        "VdsAh.p": {
+          "x": 9,
+          "y": 0
+        },
+        "QBh.d": {
+          "x": 24,
+          "y": 0
+        },
+        "VdsBh.p": {
+          "x": 29,
+          "y": 0
+        },
+        "CBh.p": {
+          "x": 33,
+          "y": 0
+        },
+        "VdsAl.n": {
+          "x": 9,
+          "y": 20
+        },
+        "Dal.p": {
+          "x": 14,
+          "y": 20
+        },
+        "Dbl.p": {
+          "x": 24,
+          "y": 20
+        },
+        "VdsBl.n": {
+          "x": 29,
+          "y": 20
+        },
+        "CBl.n": {
+          "x": 33,
+          "y": 20
+        },
+        "CAl.p": {
+          "x": 5,
+          "y": 9
+        },
+        "VdsAl.p": {
+          "x": 9,
+          "y": 9
+        },
+        "DAp.a": {
+          "x": 63,
+          "y": 9
+        },
+        "DBp.a": {
+          "x": 67,
+          "y": 11
+        },
+        "CAh.n": {
+          "x": 5,
+          "y": 9
+        },
+        "VdsAh.n": {
+          "x": 9,
+          "y": 9
+        },
+        "CBh.n": {
+          "x": 33,
+          "y": 11
+        },
+        "VdsBh.n": {
+          "x": 29,
+          "y": 11
+        },
+        "DnB.a": {
+          "x": 67,
+          "y": 20
         }
       }
     }

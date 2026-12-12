@@ -265,6 +265,26 @@ fn assert_same_run(folded: &Document, flat: &Document) {
     assert_same_waveforms(folded, flat);
 }
 
+// The independent references use direct wires. Account for each tag and
+// extra wire explicitly, including the path of the sheet that owns it.
+fn assert_labeled_run(folded: &Document, flat: &Document, groups: &[(&str, &str, &str, usize)]) {
+    let mut parts = names(flat, "parts");
+    let mut nets = names(flat, "nets");
+    for &(prefix, label, net, count) in groups {
+        for i in 1..=count {
+            parts.push(format!("{prefix}Tag_{label}_{i}"));
+            if i > 1 {
+                nets.push(format!("{prefix}{net}_{i}"));
+            }
+        }
+    }
+    parts.sort();
+    nets.sort();
+    assert_eq!(expanded_names(folded, "parts"), parts);
+    assert_eq!(expanded_names(folded, "nets"), nets);
+    assert_same_waveforms(folded, flat);
+}
+
 fn assert_same_waveforms(folded: &Document, flat: &Document) {
     let inspect = serde_json::to_value(folded.inspect()).unwrap();
     let (folded, flat) = (run(folded), run(flat));
@@ -402,9 +422,15 @@ fn clocked_control_in_one_definition_runs_like_the_flat_circuit() {
         &["ZOH_V", "REF", "ERR", "PI_V", "DPWM1"],
         "Regulator",
     );
-    assert_same_run(
+    assert_labeled_run(
         &folded,
         &document(&fixture("digital-pwm-regulator-flat.litzsim")),
+        &[
+            ("", "gH", "gate_high", 2),
+            ("", "gL", "gate_low", 2),
+            ("", "load", "load_resistance", 2),
+            ("", "vout", "voltage_sense", 2),
+        ],
     );
     let folded = edit(
         &folded,
@@ -596,7 +622,25 @@ fn imported_pfc_and_cllc_run_like_the_flat_system() {
     let flat = document(&json!({
         "version":19, "parts":parts, "nets":nets, "layout":{}, "simulation":system["simulation"]
     }));
-    assert_same_run(&document(&system), &flat);
+    assert_labeled_run(
+        &document(&system),
+        &flat,
+        &[
+            ("X1_", "vac", "pol", 2),
+            ("X1_", "vdc", "vlink", 2),
+            ("X1_", "iL1", "CS1", 2),
+            ("X1_", "iL2", "CS2", 2),
+            ("X1_", "g1h", "Cmp1H", 2),
+            ("X1_", "g1l", "Cmp1L", 2),
+            ("X1_", "g2h", "Cmp2H", 2),
+            ("X1_", "g2l", "Cmp2L", 2),
+            ("X1_", "g3h", "Cmp3H", 2),
+            ("X1_", "g3l", "Cmp3L", 2),
+            ("X1_X1_", "ff", "feedforward", 3),
+            ("X1_X1_", "iref", "reference", 3),
+            ("X1_X1_", "g3h", "Cmp3H", 3),
+        ],
+    );
 }
 
 #[test]

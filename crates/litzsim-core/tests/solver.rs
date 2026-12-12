@@ -590,17 +590,22 @@ fn labels_match_wired_direct_sensor_feedback() {
         .to_owned();
     linked["parts"].as_object_mut().unwrap().remove(&sampler);
     linked["layout"].as_object_mut().unwrap().remove(&sampler);
+    // Bypass the sampler, keeping the example's vout labels on the direct feedback.
+    linked["nets"]
+        .as_object_mut()
+        .unwrap()
+        .remove("voltage_sample_2");
+    linked["nets"]["voltage_feedback"] = json!(["Tag_vout_2.p", "ERR_V.in2"]);
     let mut wired = linked.clone();
     wired["nets"]
         .as_object_mut()
         .unwrap()
         .remove("voltage_sample");
     wired["nets"]["voltage_feedback"] = json!(["VS.out", "ERR_V.in2"]);
-    for id in ["SENSOR_FLAG", "CTRL_FLAG"] {
-        linked["parts"][id] = json!({"type":"label","parameters":{"text":"feedback"}});
+    for id in ["Tag_vout_1", "Tag_vout_2"] {
+        wired["parts"].as_object_mut().unwrap().remove(id);
+        wired["layout"].as_object_mut().unwrap().remove(id);
     }
-    linked["nets"]["voltage_sample"] = json!(["VS.out", "SENSOR_FLAG.p"]);
-    linked["nets"]["voltage_feedback"] = json!(["CTRL_FLAG.p", "ERR_V.in2"]);
     assert_wave_bits(&wired, &linked);
 }
 

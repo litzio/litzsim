@@ -1,51 +1,53 @@
 {
   "layout": {
-    "Bus": {"x": 0, "y": 7},
-    "G": {"x": 0, "y": 16},
-    "QAh": {"x": 6, "y": 2},
-    "Dah": {"x": 6, "y": 5, "rotation": 270},
-    "QAl": {"x": 6, "y": 10},
-    "Dal": {"x": 6, "y": 13, "rotation": 270},
-    "CAh": {"x": 10, "y": 3},
-    "CAl": {"x": 10, "y": 11},
-    "VdsAh": {"x": 13, "y": 3},
-    "VdsAl": {"x": 13, "y": 11},
-    "QBh": {"x": 27, "y": 2, "mirror": "horizontal"},
-    "Dbh": {"x": 27, "y": 5, "rotation": 270},
-    "QBl": {"x": 27, "y": 10, "mirror": "horizontal"},
-    "Dbl": {"x": 27, "y": 13, "rotation": 270},
-    "CBh": {"x": 24, "y": 3},
-    "CBl": {"x": 24, "y": 11},
-    "VdsBh": {"x": 20, "y": 3},
-    "VdsBl": {"x": 20, "y": 11},
-    "I1": {"x": 10, "y": 7},
-    "Cr1": {"x": 14, "y": 7, "rotation": 270},
-    "L1": {"x": 18, "y": 7},
-    "Lm": {"x": 32, "y": 8, "rotation": 90},
-    "T1": {"x": 36, "y": 8},
-    "Cr2": {"x": 45, "y": 7, "rotation": 90},
-    "L2": {"x": 41, "y": 7, "rotation": 180},
-    "Vab": {"x": 48, "y": 10},
-    "DAp": {"x": 52, "y": 4},
-    "DnA": {"x": 52, "y": 12},
-    "DBp": {"x": 57, "y": 4},
-    "DnB": {"x": 57, "y": 12},
-    "CS": {"x": 62, "y": 1, "mirror": "vertical"},
-    "Bat": {"x": 66, "y": 8},
-    "REF": {"x": 7, "y": 22},
-    "ERR": {"x": 13, "y": 23},
-    "PI": {"x": 19, "y": 23},
-    "PH": {"x": 21, "y": 27},
-    "PWM": {"x": 26, "y": 24},
-    "AVG": {"x": 37, "y": 27, "rotation": 180},
-    "A_FROM": {"x": 30, "y": 21},
-    "A_TO": {"x": 3, "y": 9, "mirror": "horizontal"},
-    "B_FROM": {"x": 33, "y": 22},
-    "B_TO": {"x": 3, "y": 1, "mirror": "horizontal"},
-    "C_FROM": {"x": 33, "y": 24},
-    "C_TO": {"x": 30, "y": 1},
-    "D_FROM": {"x": 30, "y": 25},
-    "D_TO": {"x": 30, "y": 9}
+    "Bus": {"x": 0, "y": 10},
+    "G": {"x": 5, "y": 21},
+    "QAh": {"x": 14, "y": 3, "mirror": "horizontal"},
+    "Dah": {"x": 14, "y": 7, "rotation": 270},
+    "QAl": {"x": 14, "y": 13, "mirror": "horizontal"},
+    "Dal": {"x": 14, "y": 17, "rotation": 270},
+    "CAh": {"x": 5, "y": 5},
+    "CAl": {"x": 5, "y": 15},
+    "VdsAh": {"x": 9, "y": 5},
+    "VdsAl": {"x": 9, "y": 15},
+    "QBh": {"x": 24, "y": 3},
+    "Dbh": {"x": 24, "y": 7, "rotation": 270},
+    "QBl": {"x": 24, "y": 13},
+    "Dbl": {"x": 24, "y": 17, "rotation": 270},
+    "CBh": {"x": 33, "y": 5},
+    "CBl": {"x": 33, "y": 15},
+    "VdsBh": {"x": 29, "y": 5},
+    "VdsBl": {"x": 29, "y": 15},
+    "I1": {"x": 19, "y": 9},
+    "Cr1": {"x": 37, "y": 9, "rotation": 270},
+    "L1": {"x": 41, "y": 9},
+    "Lm": {"x": 45, "y": 10, "rotation": 90},
+    "T1": {"x": 49, "y": 10},
+    "Cr2": {"x": 57, "y": 9, "rotation": 90},
+    "L2": {"x": 53, "y": 9, "rotation": 180},
+    "Vab": {"x": 60, "y": 10},
+    "DAp": {"x": 63, "y": 5},
+    "DnA": {"x": 63, "y": 15},
+    "DBp": {"x": 67, "y": 5},
+    "DnB": {"x": 67, "y": 15},
+    "CS": {"x": 71, "y": 0, "mirror": "vertical"},
+    "Bat": {"x": 75, "y": 10},
+    "REF": {"x": 19, "y": 24},
+    "ERR": {"x": 25, "y": 26, "mirror": "vertical"},
+    "PI": {"x": 30, "y": 26},
+    "PH": {"x": 39, "y": 29},
+    "PWM": {"x": 44, "y": 27},
+    "AVG": {"x": 30, "y": 30, "rotation": 180},
+    "A_FROM": {"x": 48, "y": 24},
+    "A_TO": {"x": 16, "y": 12},
+    "B_FROM": {"x": 51, "y": 25},
+    "B_TO": {"x": 16, "y": 2},
+    "C_FROM": {"x": 51, "y": 27},
+    "C_TO": {"x": 22, "y": 2, "mirror": "horizontal"},
+    "D_FROM": {"x": 48, "y": 28},
+    "D_TO": {"x": 22, "y": 12, "mirror": "horizontal"},
+    "Tag_iBat_1": {"x": 72, "y": 2},
+    "Tag_iBat_2": {"x": 33, "y": 29}
   },
   "nets": {
     "battery": [
@@ -175,7 +177,7 @@
     ],
     "current": [
       "CS.out",
-      "AVG.in"
+      "Tag_iBat_1.p"
     ],
     "filtered": [
       "AVG.out",
@@ -204,6 +206,10 @@
     "D_switch": [
       "D_TO.p",
       "QBl.g"
+    ],
+    "current_2": [
+      "AVG.in",
+      "Tag_iBat_2.p"
     ]
   },
   "parts": {
@@ -492,6 +498,18 @@
       "parameters": {
         "text": "Gate D"
       }
+    },
+    "Tag_iBat_1": {
+      "type": "label",
+      "parameters": {
+        "text": "iBat"
+      }
+    },
+    "Tag_iBat_2": {
+      "type": "label",
+      "parameters": {
+        "text": "iBat"
+      }
     }
   },
   "simulation": {
@@ -499,5 +517,29 @@
     "timeStep_s": 4e-08,
     "outputStep_s": 4e-08
   },
-  "version": 20
+  "version": 20,
+  "bends": {
+    "VdsAh.p": {"x": 9, "y": 0},
+    "QAh.d": {"x": 14, "y": 0},
+    "QBh.d": {"x": 24, "y": 0},
+    "VdsBh.p": {"x": 29, "y": 0},
+    "CBh.p": {"x": 33, "y": 0},
+    "VdsAl.n": {"x": 9, "y": 20},
+    "Dal.p": {"x": 14, "y": 20},
+    "Dbl.p": {"x": 24, "y": 20},
+    "VdsBl.n": {"x": 29, "y": 20},
+    "CBl.n": {"x": 33, "y": 20},
+    "CAl.p": {"x": 5, "y": 9},
+    "VdsAl.p": {"x": 9, "y": 9},
+    "DAp.a": {"x": 63, "y": 9},
+    "DBp.a": {"x": 67, "y": 11},
+    "CAh.n": {"x": 5, "y": 9},
+    "VdsAh.n": {"x": 9, "y": 9},
+    "CBh.n": {"x": 33, "y": 11},
+    "VdsBh.n": {"x": 29, "y": 11},
+    "DnB.a": {"x": 67, "y": 20},
+    "Bus.p": {"x": 0, "y": 0},
+    "Bus.n": {"x": 0, "y": 20},
+    "Bat.n": {"x": 75, "y": 20}
+  }
 }
