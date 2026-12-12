@@ -135,6 +135,53 @@ fn coarse_step_picks_the_smaller_triggered_recommendation() {
     assert_eq!(g.recommended_step_s, 1.0 / 240000.0);
 }
 
+fn check_metered_resonance(mut value: Value, net: &str, pin: &str) {
+    use litzsim_core::solver::{StepBasis, step_guidance};
+    let before = step_guidance(&document(&value)).unwrap();
+    assert_eq!(before.basis, StepBasis::Resonance);
+    assert!(before.coarse);
+
+    value["parts"]["AM1"] = json!({"type": "ammeter", "parameters": {}});
+    let pins = value["nets"][net].as_array_mut().unwrap();
+    *pins.iter_mut().find(|p| **p == pin).unwrap() = json!("AM1.p");
+    value["nets"]["meter"] = json!(["AM1.n", pin]);
+    let after = step_guidance(&document(&value)).unwrap();
+    assert_eq!(json!(after), json!(before));
+}
+
+#[test]
+fn coarse_step_keeps_buck_shunt_load_with_ammeter() {
+    let mut buck: Value = serde_json::from_str(BUCK).unwrap();
+    buck["parts"]["L1"]["parameters"]["inductance_H"] = json!(47e-6);
+    buck["parts"]["R1"]["parameters"]["resistance_ohm"] = json!(100);
+    buck["simulation"]["timeStep_s"] = json!(2.5e-6);
+    buck["simulation"]["outputStep_s"] = json!(2.5e-6);
+    check_metered_resonance(buck, "output", "R1.p");
+}
+
+#[test]
+fn coarse_step_keeps_bridge_diagonals_with_ammeter() {
+    let mut bridge: Value =
+        serde_json::from_str(include_str!("../../../examples/diode-bridge.litzsim")).unwrap();
+    bridge["simulation"]["timeStep_s"] = json!(20e-6);
+    bridge["simulation"]["outputStep_s"] = json!(20e-6);
+    let parts = &mut bridge["parts"];
+    parts["V"]["parameters"]["amplitude_V"] = json!(24);
+    parts["R"]["parameters"]["resistance_ohm"] = json!(100);
+    parts["L"] = json!({
+        "type": "inductor", "parameters": {"inductance_H": 100e-6, "initialCurrent_A": 0}
+    });
+    parts["C"] = json!({
+        "type": "capacitor", "parameters": {"capacitance_F": 10e-6, "initialVoltage_V": 0}
+    });
+    let nets = &mut bridge["nets"];
+    nets["input"] = json!(["V.p", "L.p"]);
+    nets["acPlus"] = json!(["L.n", "D1.a", "D4.k"]);
+    nets["dcPlus"].as_array_mut().unwrap().push(json!("C.p"));
+    nets["dcMinus"].as_array_mut().unwrap().push(json!("C.n"));
+    check_metered_resonance(bridge, "dcPlus", "D1.k");
+}
+
 #[test]
 fn transformer_keeps_two_component_history_without_a_winding_cut() {
     let mut input: Value =

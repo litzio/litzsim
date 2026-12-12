@@ -60,35 +60,45 @@ pub(super) fn fastest(devices: &[Device<'_>], stop: f64) -> Option<(f64, Vec<Str
     if nc == 0 || nc == storage.len() {
         return None;
     }
-    let mut degree = BTreeMap::new();
-    for d in devices
-        .iter()
-        .filter(|d| !matches!(d.kind, Kind::Voltmeter))
-    {
-        *degree.entry(d.p).or_insert(0) += 1;
-        *degree.entry(d.n).or_insert(0) += 1;
-        if let Some((p, n, _)) = d.transformer() {
-            *degree.entry(p).or_insert(0) += 1;
-            *degree.entry(n).or_insert(0) += 1;
-        }
+    let terminals = |d: &Device| {
+        [d.p, d.n]
+            .into_iter()
+            .chain(d.transformer().into_iter().flat_map(|(p, n, _)| [p, n]))
+    };
+    let nodes = devices.iter().flat_map(terminals).flatten().max()? + 1;
+    // The freshly assembled switches are open. Collapse permanent shorts
+    // before counting branches or identifying shared rectifier terminals.
+    let mut wires: Vec<_> = (0..=nodes).collect();
+    for d in devices.iter().filter(|d| d.is_ideal_short()) {
+        join(&mut wires, d.p.unwrap_or(nodes), d.n.unwrap_or(nodes));
     }
-    let nodes = degree.keys().flatten().max()? + 1;
-    let mut fixed: Vec<_> = (0..=nodes).collect();
+    // Source clamps and series losses affect modes, not physical connectivity.
+    let mut fixed = wires.clone();
+    let mut representative = |p: Node| {
+        let i = component_root(&mut wires, p.unwrap_or(nodes));
+        (i != nodes).then_some(i)
+    };
+    let branches = devices
+        .iter()
+        .filter(|d| !d.is_ideal_short() && !matches!(d.kind, Kind::Voltmeter));
+    let mut degree = BTreeMap::new();
+    for pin in branches.clone().flat_map(terminals) {
+        *degree.entry(representative(pin)).or_insert(0) += 1;
+    }
     let mut diodes = BTreeSet::new();
     let mut switches = Vec::new();
     let mut transformers = Vec::new();
     let mut timed = Vec::new();
-    for d in devices {
-        let port = (d.p, d.n);
+    for d in branches {
+        let port = (representative(d.p), representative(d.n));
         match d.kind {
-            Kind::Ammeter
-            | Kind::Dc(_)
-            | Kind::Sine(..)
-            | Kind::SignalSource { voltage: true, .. } => {
+            Kind::Dc(_) | Kind::Sine(..) | Kind::SignalSource { voltage: true, .. } => {
                 join(&mut fixed, d.p.unwrap_or(nodes), d.n.unwrap_or(nodes))
             }
             // Ignore shunt loads, retain the path through series losses.
-            Kind::Resistance { input: None, .. } if degree[&d.p] == 2 || degree[&d.n] == 2 => {
+            Kind::Resistance { input: None, .. }
+                if degree[&port.0] == 2 || degree[&port.1] == 2 =>
+            {
                 join(&mut fixed, d.p.unwrap_or(nodes), d.n.unwrap_or(nodes))
             }
             Kind::IdealTransformer { p2, n2, ratio } => transformers.push((port, (p2, n2), ratio)),
