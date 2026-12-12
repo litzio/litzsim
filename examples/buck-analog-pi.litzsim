@@ -124,6 +124,30 @@
         "switchTime_s": 0.01,
         "initiallyClosed": 0
       }
+    },
+    "Tag_gate_1": {
+      "type": "label",
+      "parameters": {
+        "text": "gate"
+      }
+    },
+    "Tag_gate_2": {
+      "type": "label",
+      "parameters": {
+        "text": "gate"
+      }
+    },
+    "Tag_vout_1": {
+      "type": "label",
+      "parameters": {
+        "text": "vout"
+      }
+    },
+    "Tag_vout_2": {
+      "type": "label",
+      "parameters": {
+        "text": "vout"
+      }
     }
   },
   "nets": {
@@ -133,7 +157,7 @@
     ],
     "gate": [
       "CMP1.out",
-      "Q1.g"
+      "Tag_gate_1.p"
     ],
     "sw": [
       "Q1.s",
@@ -172,7 +196,7 @@
     ],
     "feedback": [
       "VS.out",
-      "ERR.in2"
+      "Tag_vout_1.p"
     ],
     "error": [
       "ERR.out",
@@ -181,81 +205,122 @@
     "duty": [
       "PI.out",
       "CMP1.plus"
+    ],
+    "gate_2": [
+      "Q1.g",
+      "Tag_gate_2.p"
+    ],
+    "feedback_2": [
+      "ERR.in2",
+      "Tag_vout_2.p"
     ]
   },
   "layout": {
     "V1": {
-      "x": 15,
+      "x": 0,
       "y": 5
     },
     "Q1": {
-      "x": 23,
-      "y": 2
+      "x": 5,
+      "y": 2,
+      "rotation": 270
     },
     "D1": {
-      "x": 26,
+      "x": 9,
       "y": 5
     },
     "L1": {
-      "x": 28,
-      "y": 4
+      "x": 13,
+      "y": 2
     },
     "C1": {
-      "x": 31,
+      "x": 17,
       "y": 5
     },
     "R1": {
-      "x": 35,
+      "x": 21,
       "y": 5,
       "rotation": 90
     },
     "VC": {
-      "x": 39,
-      "y": 4
-    },
-    "GND": {
-      "x": 26,
-      "y": 12
-    },
-    "CMD": {
-      "x": -5,
-      "y": -1
-    },
-    "CAR1": {
-      "x": 5,
+      "x": 29,
       "y": 5
     },
+    "GND": {
+      "x": 9,
+      "y": 9
+    },
+    "CMD": {
+      "x": 5,
+      "y": 13
+    },
+    "CAR1": {
+      "x": 20,
+      "y": 17
+    },
     "CMP1": {
-      "x": 10,
-      "y": 2
+      "x": 25,
+      "y": 16
     },
     "ERR": {
-      "x": 0,
-      "y": 0
+      "x": 10,
+      "y": 15
     },
     "PI": {
-      "x": 5,
-      "y": 0
+      "x": 15,
+      "y": 15
     },
     "VS": {
-      "x": 38,
-      "y": 10,
-      "rotation": 180
+      "x": 33,
+      "y": 5
     },
     "R2": {
-      "x": 44,
-      "y": 5,
+      "x": 25,
+      "y": 3,
       "rotation": 90
     },
     "LOAD": {
-      "x": 44,
-      "y": 8
+      "x": 25,
+      "y": 6
+    },
+    "Tag_gate_1": {
+      "x": 28,
+      "y": 15
+    },
+    "Tag_gate_2": {
+      "x": 6,
+      "y": 4
+    },
+    "Tag_vout_1": {
+      "x": 36,
+      "y": 4
+    },
+    "Tag_vout_2": {
+      "x": 8,
+      "y": 16,
+      "mirror": "horizontal"
     }
   },
   "bends": {
-    "Q1.d": {
-      "x": 15,
-      "y": 1
+    "V1.n": {
+      "x": 0,
+      "y": 8
+    },
+    "D1.a": {
+      "x": 9,
+      "y": 8
+    },
+    "C1.n": {
+      "x": 17,
+      "y": 8
+    },
+    "VC.n": {
+      "x": 29,
+      "y": 8
+    },
+    "VC.p": {
+      "x": 29,
+      "y": 2
     }
   }
 }

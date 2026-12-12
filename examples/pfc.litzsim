@@ -309,6 +309,186 @@
         "after": 13.88888888888889,
         "stepTime_s": 0.04
       }
+    },
+    "Tag_vac_1": {
+      "type": "label",
+      "parameters": {
+        "text": "vac"
+      }
+    },
+    "Tag_vac_2": {
+      "type": "label",
+      "parameters": {
+        "text": "vac"
+      }
+    },
+    "Tag_vac_3": {
+      "type": "label",
+      "parameters": {
+        "text": "vac"
+      }
+    },
+    "Tag_vac_4": {
+      "type": "label",
+      "parameters": {
+        "text": "vac"
+      }
+    },
+    "Tag_vdc_1": {
+      "type": "label",
+      "parameters": {
+        "text": "vdc"
+      }
+    },
+    "Tag_vdc_2": {
+      "type": "label",
+      "parameters": {
+        "text": "vdc"
+      }
+    },
+    "Tag_iref_1": {
+      "type": "label",
+      "parameters": {
+        "text": "iref"
+      }
+    },
+    "Tag_iref_2": {
+      "type": "label",
+      "parameters": {
+        "text": "iref"
+      }
+    },
+    "Tag_iref_3": {
+      "type": "label",
+      "parameters": {
+        "text": "iref"
+      }
+    },
+    "Tag_ff_1": {
+      "type": "label",
+      "parameters": {
+        "text": "ff"
+      }
+    },
+    "Tag_ff_2": {
+      "type": "label",
+      "parameters": {
+        "text": "ff"
+      }
+    },
+    "Tag_ff_3": {
+      "type": "label",
+      "parameters": {
+        "text": "ff"
+      }
+    },
+    "Tag_g1h_1": {
+      "type": "label",
+      "parameters": {
+        "text": "g1h"
+      }
+    },
+    "Tag_g1h_2": {
+      "type": "label",
+      "parameters": {
+        "text": "g1h"
+      }
+    },
+    "Tag_g1l_1": {
+      "type": "label",
+      "parameters": {
+        "text": "g1l"
+      }
+    },
+    "Tag_g1l_2": {
+      "type": "label",
+      "parameters": {
+        "text": "g1l"
+      }
+    },
+    "Tag_i_l1_1": {
+      "type": "label",
+      "parameters": {
+        "text": "i_l1"
+      }
+    },
+    "Tag_i_l1_2": {
+      "type": "label",
+      "parameters": {
+        "text": "i_l1"
+      }
+    },
+    "Tag_g2h_1": {
+      "type": "label",
+      "parameters": {
+        "text": "g2h"
+      }
+    },
+    "Tag_g2h_2": {
+      "type": "label",
+      "parameters": {
+        "text": "g2h"
+      }
+    },
+    "Tag_g2l_1": {
+      "type": "label",
+      "parameters": {
+        "text": "g2l"
+      }
+    },
+    "Tag_g2l_2": {
+      "type": "label",
+      "parameters": {
+        "text": "g2l"
+      }
+    },
+    "Tag_i_l2_1": {
+      "type": "label",
+      "parameters": {
+        "text": "i_l2"
+      }
+    },
+    "Tag_i_l2_2": {
+      "type": "label",
+      "parameters": {
+        "text": "i_l2"
+      }
+    },
+    "Tag_g3h_1": {
+      "type": "label",
+      "parameters": {
+        "text": "g3h"
+      }
+    },
+    "Tag_g3h_2": {
+      "type": "label",
+      "parameters": {
+        "text": "g3h"
+      }
+    },
+    "Tag_g3h_3": {
+      "type": "label",
+      "parameters": {
+        "text": "g3h"
+      }
+    },
+    "Tag_g3h_4": {
+      "type": "label",
+      "parameters": {
+        "text": "g3h"
+      }
+    },
+    "Tag_g3l_1": {
+      "type": "label",
+      "parameters": {
+        "text": "g3l"
+      }
+    },
+    "Tag_g3l_2": {
+      "type": "label",
+      "parameters": {
+        "text": "g3l"
+      }
     }
   },
   "nets": {
@@ -348,10 +528,7 @@
     ],
     "pol": [
       "Vs.out",
-      "Cmp3H.minus",
-      "Cmp3L.plus",
-      "Iref.a",
-      "Feed.in"
+      "Tag_vac_1.p"
     ],
     "sw1": [
       "L1.n",
@@ -365,11 +542,11 @@
     ],
     "Cmp1H": [
       "Cmp1H.out",
-      "Q1H.g"
+      "Tag_g1h_1.p"
     ],
     "Cmp1L": [
       "Cmp1L.out",
-      "Q1L.g"
+      "Tag_g1l_1.p"
     ],
     "sw2": [
       "L2.n",
@@ -383,31 +560,27 @@
     ],
     "Cmp2H": [
       "Cmp2H.out",
-      "Q2H.g"
+      "Tag_g2h_1.p"
     ],
     "Cmp2L": [
       "Cmp2L.out",
-      "Q2L.g"
+      "Tag_g2l_1.p"
     ],
     "Cmp3H": [
       "Cmp3H.out",
-      "Q3H.g",
-      "Duty1.in2",
-      "Duty2.in2"
+      "Tag_g3h_1.p"
     ],
     "Cmp3L": [
       "Cmp3L.out",
-      "Q3L.g"
+      "Tag_g3l_1.p"
     ],
     "reference": [
       "Iref.out",
-      "Error1.in1",
-      "Error2.in1"
+      "Tag_iref_1.p"
     ],
     "feedforward": [
       "Feed.out",
-      "Duty1.in1",
-      "Duty2.in1"
+      "Tag_ff_1.p"
     ],
     "CS1branch": [
       "CS1.n",
@@ -415,7 +588,7 @@
     ],
     "CS1": [
       "CS1.out",
-      "Error1.in2"
+      "Tag_i_l1_1.p"
     ],
     "Error1": [
       "Error1.out",
@@ -436,7 +609,7 @@
     ],
     "CS2": [
       "CS2.out",
-      "Error2.in2"
+      "Tag_i_l2_1.p"
     ],
     "Error2": [
       "Error2.out",
@@ -457,7 +630,7 @@
     ],
     "vlink": [
       "Vlink.out",
-      "Verror.in2"
+      "Tag_vdc_1.p"
     ],
     "verror": [
       "Verror.out",
@@ -470,157 +643,466 @@
     "resistance": [
       "Rstep.out",
       "Load.r"
+    ],
+    "pol_2": [
+      "Iref.a",
+      "Tag_vac_2.p"
+    ],
+    "pol_3": [
+      "Feed.in",
+      "Tag_vac_3.p"
+    ],
+    "pol_4": [
+      "Cmp3H.minus",
+      "Cmp3L.plus",
+      "Tag_vac_4.p"
+    ],
+    "vlink_2": [
+      "Verror.in2",
+      "Tag_vdc_2.p"
+    ],
+    "reference_2": [
+      "Error1.in1",
+      "Tag_iref_2.p"
+    ],
+    "reference_3": [
+      "Error2.in1",
+      "Tag_iref_3.p"
+    ],
+    "feedforward_2": [
+      "Duty1.in1",
+      "Tag_ff_2.p"
+    ],
+    "feedforward_3": [
+      "Duty2.in1",
+      "Tag_ff_3.p"
+    ],
+    "Cmp1H_2": [
+      "Q1H.g",
+      "Tag_g1h_2.p"
+    ],
+    "Cmp1L_2": [
+      "Q1L.g",
+      "Tag_g1l_2.p"
+    ],
+    "CS1_2": [
+      "Error1.in2",
+      "Tag_i_l1_2.p"
+    ],
+    "Cmp2H_2": [
+      "Q2H.g",
+      "Tag_g2h_2.p"
+    ],
+    "Cmp2L_2": [
+      "Q2L.g",
+      "Tag_g2l_2.p"
+    ],
+    "CS2_2": [
+      "Error2.in2",
+      "Tag_i_l2_2.p"
+    ],
+    "Cmp3H_2": [
+      "Q3H.g",
+      "Tag_g3h_2.p"
+    ],
+    "Cmp3H_3": [
+      "Duty1.in2",
+      "Tag_g3h_3.p"
+    ],
+    "Cmp3H_4": [
+      "Duty2.in2",
+      "Tag_g3h_4.p"
+    ],
+    "Cmp3L_2": [
+      "Q3L.g",
+      "Tag_g3l_2.p"
     ]
   },
   "layout": {
     "Vac": {
-      "x": 4,
-      "y": 8
+      "x": 0,
+      "y": 9
     },
     "Vs": {
-      "x": 4,
-      "y": 20
+      "x": 5,
+      "y": 9
     },
     "Cdc": {
-      "x": 70,
+      "x": 38,
       "y": 9
     },
     "Load": {
-      "x": 79,
+      "x": 42,
       "y": 9,
       "rotation": 90
     },
     "GND": {
-      "x": 70,
-      "y": 17
+      "x": 38,
+      "y": 19
     },
     "Zero": {
-      "x": 54,
-      "y": 35
+      "x": 38,
+      "y": 24
     },
     "L1": {
-      "x": 19,
+      "x": 16,
       "y": 5
     },
     "Car1": {
-      "x": 25,
-      "y": 41
+      "x": 38,
+      "y": 33
     },
     "Q1H": {
-      "x": 30,
-      "y": 4
+      "x": 20,
+      "y": 3
     },
     "Cmp1H": {
-      "x": 25,
-      "y": 29
+      "x": 43,
+      "y": 31
     },
     "Q1L": {
-      "x": 30,
-      "y": 16
+      "x": 20,
+      "y": 15
     },
     "Cmp1L": {
-      "x": 35,
-      "y": 34
+      "x": 43,
+      "y": 35
     },
     "L2": {
-      "x": 19,
-      "y": 13
+      "x": 16,
+      "y": 9
     },
     "Car2": {
-      "x": 41,
-      "y": 41
+      "x": 38,
+      "y": 42
     },
     "Q2H": {
-      "x": 46,
-      "y": 4
+      "x": 27,
+      "y": 3
     },
     "Cmp2H": {
-      "x": 41,
-      "y": 29
+      "x": 43,
+      "y": 40
     },
     "Q2L": {
-      "x": 46,
-      "y": 16
+      "x": 27,
+      "y": 15
     },
     "Cmp2L": {
-      "x": 51,
-      "y": 34
+      "x": 43,
+      "y": 44
     },
     "Q3H": {
-      "x": 62,
-      "y": 4
+      "x": 34,
+      "y": 3
     },
     "Cmp3H": {
-      "x": 57,
-      "y": 29
+      "x": 43,
+      "y": 22,
+      "mirror": "vertical"
     },
     "Q3L": {
-      "x": 62,
-      "y": 16
+      "x": 34,
+      "y": 15
     },
     "Cmp3L": {
-      "x": 67,
-      "y": 34
+      "x": 43,
+      "y": 26,
+      "mirror": "vertical"
     },
     "Iref": {
-      "x": 10,
-      "y": 66
+      "x": 17,
+      "y": 23
     },
     "Feed": {
-      "x": 10,
-      "y": 46
+      "x": 27,
+      "y": 22
     },
     "CS1": {
       "x": 12,
       "y": 5
     },
     "Error1": {
-      "x": 35,
-      "y": 61
+      "x": 7,
+      "y": 35
     },
     "PI1": {
-      "x": 35,
-      "y": 53
+      "x": 15,
+      "y": 35
     },
     "Duty1": {
-      "x": 35,
-      "y": 46
+      "x": 25,
+      "y": 33
     },
     "CS2": {
       "x": 12,
-      "y": 13
+      "y": 9,
+      "mirror": "vertical"
     },
     "Error2": {
-      "x": 51,
-      "y": 61
+      "x": 7,
+      "y": 44
     },
     "PI2": {
-      "x": 51,
-      "y": 53
+      "x": 15,
+      "y": 44
     },
     "Duty2": {
-      "x": 51,
-      "y": 46
+      "x": 25,
+      "y": 42
     },
     "Vlink": {
-      "x": 87,
+      "x": 50,
       "y": 9
     },
     "Vset": {
-      "x": -21,
-      "y": 58
+      "x": 2,
+      "y": 22
     },
     "Verror": {
-      "x": -12,
-      "y": 66
+      "x": 7,
+      "y": 24
     },
     "G": {
-      "x": -2,
-      "y": 66
+      "x": 12,
+      "y": 24
     },
     "Rstep": {
-      "x": 90,
-      "y": 20
+      "x": 46,
+      "y": 9,
+      "rotation": 180
+    },
+    "Tag_vac_1": {
+      "x": 8,
+      "y": 8
+    },
+    "Tag_vac_2": {
+      "x": 14,
+      "y": 21,
+      "mirror": "horizontal"
+    },
+    "Tag_vac_3": {
+      "x": 25,
+      "y": 21,
+      "mirror": "horizontal"
+    },
+    "Tag_vac_4": {
+      "x": 32,
+      "y": 23,
+      "mirror": "horizontal"
+    },
+    "Tag_vdc_1": {
+      "x": 53,
+      "y": 8
+    },
+    "Tag_vdc_2": {
+      "x": 4,
+      "y": 25,
+      "mirror": "horizontal"
+    },
+    "Tag_iref_1": {
+      "x": 20,
+      "y": 22
+    },
+    "Tag_iref_2": {
+      "x": 4,
+      "y": 32,
+      "mirror": "horizontal"
+    },
+    "Tag_iref_3": {
+      "x": 4,
+      "y": 41,
+      "mirror": "horizontal"
+    },
+    "Tag_ff_1": {
+      "x": 30,
+      "y": 21
+    },
+    "Tag_ff_2": {
+      "x": 23,
+      "y": 29,
+      "mirror": "horizontal"
+    },
+    "Tag_ff_3": {
+      "x": 23,
+      "y": 38,
+      "mirror": "horizontal"
+    },
+    "Tag_g1h_1": {
+      "x": 46,
+      "y": 30
+    },
+    "Tag_g1h_2": {
+      "x": 18,
+      "y": 2,
+      "mirror": "horizontal"
+    },
+    "Tag_g1l_1": {
+      "x": 46,
+      "y": 34
+    },
+    "Tag_g1l_2": {
+      "x": 18,
+      "y": 14,
+      "mirror": "horizontal"
+    },
+    "Tag_i_l1_1": {
+      "x": 13,
+      "y": 2
+    },
+    "Tag_i_l1_2": {
+      "x": 4,
+      "y": 36,
+      "mirror": "horizontal"
+    },
+    "Tag_g2h_1": {
+      "x": 46,
+      "y": 39
+    },
+    "Tag_g2h_2": {
+      "x": 25,
+      "y": 2,
+      "mirror": "horizontal"
+    },
+    "Tag_g2l_1": {
+      "x": 46,
+      "y": 43
+    },
+    "Tag_g2l_2": {
+      "x": 25,
+      "y": 14,
+      "mirror": "horizontal"
+    },
+    "Tag_i_l2_1": {
+      "x": 13,
+      "y": 10
+    },
+    "Tag_i_l2_2": {
+      "x": 4,
+      "y": 45,
+      "mirror": "horizontal"
+    },
+    "Tag_g3h_1": {
+      "x": 46,
+      "y": 21
+    },
+    "Tag_g3h_2": {
+      "x": 32,
+      "y": 2,
+      "mirror": "horizontal"
+    },
+    "Tag_g3h_3": {
+      "x": 23,
+      "y": 32,
+      "mirror": "horizontal"
+    },
+    "Tag_g3h_4": {
+      "x": 23,
+      "y": 41,
+      "mirror": "horizontal"
+    },
+    "Tag_g3l_1": {
+      "x": 46,
+      "y": 25
+    },
+    "Tag_g3l_2": {
+      "x": 32,
+      "y": 14,
+      "mirror": "horizontal"
+    }
+  },
+  "bends": {
+    "Q1H.d": {
+      "x": 20,
+      "y": 0
+    },
+    "Q1L.s": {
+      "x": 20,
+      "y": 18
+    },
+    "Q2H.d": {
+      "x": 27,
+      "y": 0
+    },
+    "Q2L.s": {
+      "x": 27,
+      "y": 18
+    },
+    "Q3H.d": {
+      "x": 34,
+      "y": 0
+    },
+    "Q3L.s": {
+      "x": 34,
+      "y": 18
+    },
+    "Cdc.p": {
+      "x": 38,
+      "y": 0
+    },
+    "Cdc.n": {
+      "x": 38,
+      "y": 18
+    },
+    "Load.p": {
+      "x": 42,
+      "y": 0
+    },
+    "Load.n": {
+      "x": 42,
+      "y": 18
+    },
+    "Vac.p": {
+      "x": 0,
+      "y": 5
+    },
+    "Vs.p": {
+      "x": 5,
+      "y": 5
+    },
+    "Vac.n": {
+      "x": 0,
+      "y": 13
+    },
+    "Vs.n": {
+      "x": 5,
+      "y": 13
+    },
+    "Cmp1H.plus": {
+      "x": 34,
+      "y": 30
+    },
+    "Duty1.out": {
+      "x": 34,
+      "y": 33
+    },
+    "Car1.out": {
+      "x": 41,
+      "y": 33
+    },
+    "Cmp2H.plus": {
+      "x": 34,
+      "y": 39
+    },
+    "Duty2.out": {
+      "x": 34,
+      "y": 42
+    },
+    "Car2.out": {
+      "x": 41,
+      "y": 42
+    },
+    "Cmp3H.minus": {
+      "x": 34,
+      "y": 21
+    },
+    "Tag_vac_4.p": {
+      "x": 34,
+      "y": 24
+    },
+    "Zero.out": {
+      "x": 41,
+      "y": 24
     }
   }
 }
