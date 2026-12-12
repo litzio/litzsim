@@ -117,11 +117,45 @@ pub fn integration_step(document: &Document) -> Result<IntegrationStep, Error> {
     )
 }
 
-fn coarse_step_warning(
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepGuidance {
+    pub part_ids: Vec<String>,
+    #[serde(rename = "frequency_Hz")]
+    pub frequency_hz: f64,
+    #[serde(rename = "recommendedStep_s")]
+    pub recommended_step_s: f64,
+    #[serde(rename = "timeStep_s")]
+    pub time_step_s: f64,
+    pub coarse: bool,
+    #[serde(rename = "applyStep_s", skip_serializing_if = "Option::is_none")]
+    pub apply_step_s: Option<f64>,
+}
+
+/// A partially wired circuit must remain inspectable even when control compilation fails.
+pub fn step_guidance(document: &Document) -> Option<StepGuidance> {
+    let flat = document.flatten().ok()?;
+    let document = flat.numeric();
+    let connections = document.circuit().connections();
+    let probes = signal_probes(document, &connections);
+    let control = Control::compile(document, &connections, &probes).ok()?;
+    let requested = document.circuit().simulation.time_step_s;
+    let (step, _) = IntegrationStep::from_control(requested, control.as_ref());
+    let mut guidance = switching_step(document, control.as_ref(), step.applied_s)?;
+    if guidance.coarse {
+        guidance.apply_step_s = document
+            .circuit()
+            .simulation
+            .step_at_most(guidance.recommended_step_s);
+    }
+    Some(guidance)
+}
+
+fn switching_step(
     document: &Document,
     control: Option<&Control<'_>>,
     step: f64,
-) -> Option<Warning> {
+) -> Option<StepGuidance> {
     let mut frequency = 0.0;
     let mut ids = Vec::new();
     for (id, hz) in control?.switching_sources(document) {
@@ -137,15 +171,30 @@ fn coarse_step_warning(
         return None;
     }
     let recommended = 1.0 / (20.0 * frequency);
-    if step <= recommended || same_clock_time(step, recommended) {
-        return None;
-    }
+    Some(StepGuidance {
+        part_ids: ids.into_iter().map(str::to_owned).collect(),
+        frequency_hz: frequency,
+        recommended_step_s: recommended,
+        time_step_s: step,
+        coarse: step > recommended && !same_clock_time(step, recommended),
+        apply_step_s: None,
+    })
+}
+
+fn coarse_step_warning(
+    document: &Document,
+    control: Option<&Control<'_>>,
+    step: f64,
+) -> Option<Warning> {
+    let guidance = switching_step(document, control, step).filter(|g| g.coarse)?;
+    let frequency = guidance.frequency_hz;
+    let recommended = guidance.recommended_step_s;
     Some(Warning {
         code: "coarseTimeStep".into(),
         message: format!(
             "Time step {step:.4e} s exceeds the recommended {recommended:.4e} s at {frequency} Hz. Check convergence with a smaller step."
         ),
-        part_ids: ids.into_iter().map(str::to_owned).collect(),
+        part_ids: guidance.part_ids,
         time_constant_s: None,
         frequency_hz: Some(frequency),
         recommended_step_s: Some(recommended),

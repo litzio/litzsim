@@ -396,7 +396,23 @@ function CommonValueFields({ ui, sheet, common, history, restoreVersion, busy, e
   </FieldGroup>;
 }
 
-export function Properties({ ui, sheet, selectedId, history, restoreVersion, selectionSummary, common, busy, selectPart, edit, rename, editLabelText, editValue, openTransferEdit, adapter, onHide, blockActions, bypassCatalog }) {
+function StepGuidance({ ui, guidance, edit, busy }) {
+  const { frequency_Hz, recommendedStep_s, applyStep_s } = guidance;
+  const frequency = formatSI(frequency_Hz, { unit: "Hz", digits: 4 });
+  const limit = formatSI(recommendedStep_s, { unit: "s", digits: 4 });
+  const hint = `${frequency} · ${limit} 이하`;
+  const title = applyStep_s == null ? "저장 간격을 먼저 조정하세요."
+    : applyStep_s === recommendedStep_s ? "권장 해석 간격 적용"
+    : `저장 간격을 유지하도록 ${formatSI(applyStep_s, { unit: "s" })} 적용`;
+  return <div style={{ ...styles.fact, flexWrap: "nowrap", gap: "var(--space-1)", fontSize: "var(--font-size-xs)" }}>
+    <span title={hint} style={{ color: "var(--id-color-warning)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{hint}</span>
+    <ui.Button type="button" size="sm" title={title} disabled={busy || applyStep_s == null}
+      style={{ height: "var(--size-control-compact)", paddingInline: "var(--space-2)", fontSize: "inherit" }}
+      onClick={() => edit([{ op: "setSimulation", key: "timeStep_s", value: applyStep_s }])}>권장값 적용</ui.Button>
+  </div>;
+}
+
+export function Properties({ ui, sheet, selectedId, history, restoreVersion, selectionSummary, common, busy, selectPart, edit, rename, editLabelText, editValue, openTransferEdit, adapter, onHide, blockActions, bypassCatalog, stepGuidance }) {
   const hideLabel = `속성 패널 숨기기 (${PANEL_SHORTCUTS.properties})`;
   const head = title => <div style={styles.panelHead}>
     <h3 style={{ margin: 0, minWidth: 0, overflowWrap: "anywhere" }}>{title}</h3>
@@ -421,10 +437,14 @@ export function Properties({ ui, sheet, selectedId, history, restoreVersion, sel
       </div>
       <div style={styles.group}>
         <h4 style={{ margin: 0 }}>해석 설정</h4>
-        {SIMULATION.map(([name, text, unit, placeholder]) => <NumberField key={name} ui={ui} owner="simulation"
-          restoreVersion={restoreVersion} name={name} text={text} unit={unit} placeholder={placeholder} value={simulation[name]} disabled={busy}
-          document={sheet.document} editValue={(operations, onApplied) => editValue(undefined, operations, onApplied)}
-          operations={(value, current) => Object.is(current[name], value) ? [] : [{ op: "setSimulation", key: name, value }]} />)}
+        {SIMULATION.map(([name, text, unit, placeholder]) => <React.Fragment key={name}>
+          <NumberField ui={ui} owner="simulation"
+            restoreVersion={restoreVersion} name={name} text={text} unit={unit} placeholder={placeholder} value={simulation[name]} disabled={busy}
+            document={sheet.document} editValue={(operations, onApplied) => editValue(undefined, operations, onApplied)}
+            operations={(value, current) => Object.is(current[name], value) ? [] : [{ op: "setSimulation", key: name, value }]} />
+          {name === "timeStep_s" && stepGuidance?.coarse &&
+            <StepGuidance ui={ui} guidance={stepGuidance} edit={edit} busy={busy} />}
+        </React.Fragment>)}
         <ui.Select label="적분법" value={simulation.integrationMethod} disabled={busy}
           options={[
             { value: "trapezoidal", label: "사다리꼴" },

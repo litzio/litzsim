@@ -1166,6 +1166,13 @@ fn completed_run_reports_solver_warning_and_step() {
     assert_eq!(coarse["recommendedStep_s"], 25e-6);
     assert_eq!(coarse["timeStep_s"], 100e-6);
     assert!(coarse.get("timeConstant_s").is_none());
+    let inspected = folder.run(&["inspect", file, "--json", "--only", "stepGuidance"], true);
+    let guidance = &inspected["stepGuidance"];
+    for key in ["partIds", "frequency_Hz", "recommendedStep_s", "timeStep_s"] {
+        assert_eq!(guidance[key], coarse[key], "{key}");
+    }
+    assert_eq!(guidance["coarse"], true);
+    assert_eq!(guidance["applyStep_s"], coarse["recommendedStep_s"]);
     assert_eq!(status["warnings"], foreground["warnings"]);
     assert_eq!(foreground["integrationStep"]["applied_s"], 0.0001);
     assert_eq!(status["integrationStep"], foreground["integrationStep"]);

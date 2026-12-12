@@ -52,6 +52,25 @@ test("the waveform launch reuses the circuit tab and requests the exact complete
   assert.equal(broker.read({ file }).selection, null);
 });
 
+test("step guidance follows the working circuit, preserves the output grid and clears after apply", async () => {
+  const read = async document => (await call("inspect", { document, only: "stepGuidance" })).stepGuidance;
+  const opened = await call("inspect", { file: `${root}examples/pfc-stage.litzsim` });
+  assert.deepEqual(opened.stepGuidance.partIds, ["X2/X1/Car1", "X2/X1/Car2"]);
+  assert.equal(opened.stepGuidance.recommendedStep_s, 800e-9);
+  assert.equal(opened.document.stepGuidance, undefined);
+  const guidance = await read(opened.document);
+  assert.equal(guidance.coarse, true);
+  assert.equal(guidance.applyStep_s, 500e-9);
+  const applied = await apply(opened, [{ op: "setSimulation", key: "timeStep_s", value: guidance.applyStep_s }]);
+  assert.equal(applied.document.simulation.outputStep_s, 1e-6);
+  assert.equal((await read(applied.document)).coarse, false);
+  const undone = await call("undo", { document: applied.document, previous: opened.document,
+    expectedAfter: applied.revision, expectedBefore: opened.revision });
+  assert.deepEqual(await read(undone.document), guidance);
+  const rc = await call("inspect", { file: `${root}examples/rc.litzsim` });
+  assert.equal(await read(rc.document), undefined);
+});
+
 test("configured subcircuit recordings survive state exclusions in the parent measurement list", async () => {
   const opened = await call("inspect", { file: `${root}examples/pfc-cllc-system.litzsim` });
   assert.equal(opened.configuredRecordings, undefined);
