@@ -141,7 +141,7 @@
     "file": "pfc.litzsim",
     "title": "2상 인터리브드 토템폴 PFC",
     "category": "정류·PFC",
-    "description": "부하를 50%에서 100%로 올려 외부 전압 루프의 링크 전압 조정과 두 상의 전류 추종을 관찰합니다. 후진 오일러(BE) 기준 약 15초가 걸립니다."
+    "description": "부하를 50%에서 100%로 올려 외부 전압 루프의 링크 전압 조정과 두 상의 전류 추종을 관찰합니다."
   },
   {
     "file": "pfc-stage.litzsim",
