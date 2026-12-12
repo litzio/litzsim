@@ -1,22 +1,46 @@
-use serde_json::{Value, json};
+use semver::Version;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::error::Error;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
+use zip::{ZipWriter, write::SimpleFileOptions};
 
-fn copy_examples(source: &Path, output: &Path) -> Result<(), Box<dyn Error>> {
+fn copy_examples(source: &Path, output: &Path) -> Result<Vec<String>, Box<dyn Error>> {
     let catalog = fs::read(source.join("catalog.json"))?;
     let entries: Vec<Value> = serde_json::from_slice(&catalog)?;
     fs::create_dir_all(output)?;
+    let mut files = vec!["examples/catalog.json".to_owned()];
     for entry in entries {
         let file = entry["file"].as_str().ok_or("Example entry has no file.")?;
         fs::copy(source.join(file), output.join(file))?;
+        files.push(format!("examples/{file}"));
     }
     fs::write(output.join("catalog.json"), catalog)?;
+    Ok(files)
+}
+
+fn write_zip(output: &Path, version: &Version, files: &[String]) -> Result<(), Box<dyn Error>> {
+    let name = format!("litzsim-{version}-win32-x64.zip");
+    let path = output.with_file_name(&name);
+    let mut zip = ZipWriter::new(fs::File::create(&path)?);
+    // Only include files copied this time, even when updating a local install folder.
+    for file in files {
+        zip.start_file(file, SimpleFileOptions::default())?;
+        std::io::copy(&mut fs::File::open(output.join(file))?, &mut zip)?;
+    }
+    zip.finish()?.sync_all()?;
+    let hash = Sha256::digest(fs::read(&path)?);
+    fs::write(
+        path.with_extension("zip.sha256"),
+        format!("{hash:x}  {name}\n"),
+    )?;
+    println!("{hash:x}  {}", path.display());
     Ok(())
 }
 
-fn package_plugin() -> Result<(), Box<dyn Error>> {
+fn package_plugin(zip: bool, tag: Option<&str>) -> Result<(), Box<dyn Error>> {
     if !cfg!(windows) {
         return Err("The Litzio plugin package currently targets Windows.".into());
     }
@@ -24,6 +48,22 @@ fn package_plugin() -> Result<(), Box<dyn Error>> {
         .parent()
         .expect("xtask is inside the workspace");
     let target = root.join("target");
+    let source = root.join("plugin");
+    let manifest = "litzio-plugin.json";
+    let config: Value = serde_json::from_slice(&fs::read(source.join(manifest))?)?;
+    let version = Version::parse(
+        config["version"]
+            .as_str()
+            .ok_or("Missing plugin version.")?,
+    )?;
+    if let Some(tag) = tag
+        && tag != format!("v{version}")
+    {
+        return Err(format!("Tag {tag} does not match plugin version {version}.").into());
+    }
+    if zip && !cfg!(target_arch = "x86_64") {
+        return Err("The release zip requires Windows x64.".into());
+    }
     let build = Command::new(env!("CARGO"))
         .args([
             "build",
@@ -54,12 +94,14 @@ fn package_plugin() -> Result<(), Box<dyn Error>> {
         .and_then(|mut message| message["executable"].take().as_str().map(str::to_owned))
         .ok_or("Cargo did not report a LitzSim executable.")?;
 
-    let source = root.join("plugin");
     let output = target.join("plugin/litzsim");
     let bin = output.join("bin");
     fs::create_dir_all(&bin)?;
     fs::create_dir_all(output.join("vendor/katex"))?;
+    let mut files = copy_examples(&root.join("examples"), &output.join("examples"))?;
     for file in [
+        manifest,
+        "bin/SKILL.md",
         "host.mjs",
         "recent-circuits.mjs",
         "recent-runs.js",
@@ -94,14 +136,13 @@ fn package_plugin() -> Result<(), Box<dyn Error>> {
         "plot.js",
     ] {
         fs::copy(source.join(file), output.join(file))?;
+        files.push(file.to_owned());
     }
-    fs::copy(source.join("bin/SKILL.md"), bin.join("SKILL.md"))?;
-    let manifest = "litzio-plugin.json";
-    let mut config: Value = serde_json::from_slice(&fs::read(source.join(manifest))?)?;
-    config["version"] = json!(env!("CARGO_PKG_VERSION"));
     fs::copy(executable, bin.join("litzsim.exe"))?;
-    copy_examples(&root.join("examples"), &output.join("examples"))?;
-    fs::write(output.join(manifest), serde_json::to_vec_pretty(&config)?)?;
+    if zip {
+        files.push("bin/litzsim.exe".to_owned());
+        write_zip(&output, &version, &files)?;
+    }
     eprintln!("When publishing this folder with litzio plugins publish, use --min-sdk 0.48.0.");
     println!("{}", output.display());
     Ok(())
@@ -139,10 +180,14 @@ mod tests {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let args: Vec<_> = std::env::args().skip(1).collect();
     let result = match args.as_slice() {
-        [command] if command == "plugin" => package_plugin(),
-        _ => Err("Usage: cargo xtask plugin".into()),
+        [command] if command == "plugin" => package_plugin(false, None),
+        [command, zip] if command == "plugin" && zip == "--zip" => package_plugin(true, None),
+        [command, zip, flag, tag] if command == "plugin" && zip == "--zip" && flag == "--tag" => {
+            package_plugin(true, Some(tag))
+        }
+        _ => Err("Usage: cargo xtask plugin [--zip [--tag v<version>]]".into()),
     };
     if let Err(error) = result {
         eprintln!("{error}");

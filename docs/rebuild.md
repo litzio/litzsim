@@ -39,4 +39,9 @@ Rust 기반 아키텍처 설계에서 판정한다.
 
 - Rust 코어를 플러그인에 싣는 방식: WASM, 플러그인에 동봉한 실행 파일(상주 프로세스), Node 네이티브 모듈. Litzio는 플러그인 설치 때 네이티브 빌드를 하지 않는다.
 - 단독 앱 껍데기(Electron 또는 Tauri)는 단독 배포를 결정할 때 정한다.
-- 1차 배포는 외부 PC에서 clone·빌드한 뒤 Litzio에 로컬 폴더로 설치한다. CI 릴리스는 빌드된 묶음을 다른 PC에 배포할 필요가 실제로 생길 때 결정한다. [Rust 플러그인 아키텍처](spikes/2026-11-26-rust-plugin-architecture.md)
+
+## Windows x64 플러그인 배포
+
+[Rust 플러그인 아키텍처](spikes/2026-11-26-rust-plugin-architecture.md)에서 정한 [로컬 폴더 설치](../README.md#외부-pc에서-설치하기)는 그대로 지원한다. 배포 전에는 Windows x64에서 `cargo xtask plugin --zip --tag v0.1.0`처럼 `plugin/litzio-plugin.json`의 버전 앞에 `v`를 붙여 검사한다. 버전이 맞으면 `target/plugin/`에 설치 폴더 내용이 담긴 ZIP과 `.zip.sha256`을 만든다.
+
+소유자 승인 후 새 버전 태그를 푸시하면 [릴리스 작업](../.github/workflows/plugin-release.yml)이 두 파일을 GitHub Release에 올린다. 기존 릴리스는 덮어쓰지 않는다. 공식 카탈로그 등록은 공개된 ZIP의 태그와 SHA-256을 고정하는 별도 PR로 진행한다.
