@@ -1157,8 +1157,15 @@ fn completed_run_reports_solver_warning_and_step() {
         started["runDirectory"].as_str().unwrap(),
         "completed",
     );
-    assert_eq!(foreground["warnings"].as_array().unwrap().len(), 1);
+    assert_eq!(foreground["warnings"].as_array().unwrap().len(), 2);
     assert_eq!(foreground["warnings"][0]["code"], "sourceStorageConflict");
+    let coarse = &foreground["warnings"][1];
+    assert_eq!(coarse["code"], "coarseTimeStep");
+    assert_eq!(coarse["partIds"], json!(["PWM1"]));
+    assert_eq!(coarse["frequency_Hz"], 2000.0);
+    assert_eq!(coarse["recommendedStep_s"], 25e-6);
+    assert_eq!(coarse["timeStep_s"], 100e-6);
+    assert!(coarse.get("timeConstant_s").is_none());
     assert_eq!(status["warnings"], foreground["warnings"]);
     assert_eq!(foreground["integrationStep"]["applied_s"], 0.0001);
     assert_eq!(status["integrationStep"], foreground["integrationStep"]);

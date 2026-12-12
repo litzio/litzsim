@@ -894,7 +894,9 @@ fn accept_source_conflicts(
         code: "sourceStorageConflict".into(),
         message: format!("Storage state changed discontinuously at {at} s. The voltage or current peak depends on the time step."),
         part_ids: changed,
-        time_constant_s: 0.,
+        time_constant_s: Some(0.),
+        frequency_hz: None,
+        recommended_step_s: None,
         time_step_s: step,
     });
     true
@@ -1459,6 +1461,7 @@ pub(super) fn simulate(
     let (integration, divisions) =
         IntegrationStep::from_control(settings.time_step_s, control.as_ref());
     let step = integration.applied_s;
+    let coarse_step = coarse_step_warning(document, control.as_ref(), step);
     let stop = settings.stop_time_s;
     let output_start = document.output_start_s();
     let grid_time = |tick: u64| {
@@ -2001,6 +2004,7 @@ pub(super) fn simulate(
     }
     let mut warnings = source_paths(&devices, step);
     warnings.extend(source_warning);
+    warnings.extend(coarse_step);
     Ok((wave, warnings, integration))
 }
 
@@ -2179,7 +2183,8 @@ mod tests {
             assert!((row[2] - sign * 40_000.).abs() < 1e-8);
             assert_eq!(row[3], if sign > 0. { 0.4 } else { 0. });
         }
-        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings.len(), 2);
+        assert_eq!(warnings[1].code, "coarseTimeStep");
         assert_eq!(warnings[0].code, "sourceStorageConflict");
         assert_eq!(warnings[0].part_ids, ["L1"]);
         assert!(warnings[0].message.contains("at 0 s"));

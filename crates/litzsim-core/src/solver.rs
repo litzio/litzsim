@@ -57,8 +57,12 @@ pub struct Warning {
     pub code: String,
     pub message: String,
     pub part_ids: Vec<String>,
-    #[serde(rename = "timeConstant_s")]
-    pub time_constant_s: f64,
+    #[serde(rename = "timeConstant_s", skip_serializing_if = "Option::is_none")]
+    pub time_constant_s: Option<f64>,
+    #[serde(rename = "frequency_Hz", skip_serializing_if = "Option::is_none")]
+    pub frequency_hz: Option<f64>,
+    #[serde(rename = "recommendedStep_s", skip_serializing_if = "Option::is_none")]
+    pub recommended_step_s: Option<f64>,
     #[serde(rename = "timeStep_s")]
     pub time_step_s: f64,
 }
@@ -113,24 +117,63 @@ pub fn integration_step(document: &Document) -> Result<IntegrationStep, Error> {
     )
 }
 
-/// Inspect simple voltage-source charging paths before a background run.
+fn coarse_step_warning(
+    document: &Document,
+    control: Option<&Control<'_>>,
+    step: f64,
+) -> Option<Warning> {
+    let mut frequency = 0.0;
+    let mut ids = Vec::new();
+    for (id, hz) in control?.switching_sources(document) {
+        if hz > frequency {
+            frequency = hz;
+            ids.clear();
+        }
+        if hz == frequency {
+            ids.push(id);
+        }
+    }
+    if ids.is_empty() {
+        return None;
+    }
+    let recommended = 1.0 / (20.0 * frequency);
+    if step <= recommended || same_clock_time(step, recommended) {
+        return None;
+    }
+    Some(Warning {
+        code: "coarseTimeStep".into(),
+        message: format!(
+            "Time step {step:.4e} s exceeds the recommended {recommended:.4e} s at {frequency} Hz. Check convergence with a smaller step."
+        ),
+        part_ids: ids.into_iter().map(str::to_owned).collect(),
+        time_constant_s: None,
+        frequency_hz: Some(frequency),
+        recommended_step_s: Some(recommended),
+        time_step_s: step,
+    })
+}
+
+/// Inspect charging paths and switching periods before a background run.
 pub fn warnings(document: &Document) -> Vec<Warning> {
     let document = document.numeric();
     let connections = document.circuit().connections();
     let probes = signal_probes(document, &connections);
-    let assembled = Control::compile(document, &connections, &probes).and_then(|control| {
+    let result = Control::compile(document, &connections, &probes).and_then(|control| {
         let step = IntegrationStep::from_control(
             document.circuit().simulation.time_step_s,
             control.as_ref(),
         )
         .0;
-        assemble(document, &connections, &probes, control.as_ref())
-            .map(|assembled| (assembled, step))
+        let assembled = assemble(document, &connections, &probes, control.as_ref())?;
+        let mut warnings = source_paths(&assembled.devices, step.applied_s);
+        warnings.extend(coarse_step_warning(
+            document,
+            control.as_ref(),
+            step.applied_s,
+        ));
+        Ok(warnings)
     });
-    match assembled {
-        Ok((assembled, step)) => source_paths(&assembled.devices, step.applied_s),
-        Err(_) => Vec::new(), // The worker reports invalid circuits through the normal error path.
-    }
+    result.unwrap_or_default() // The worker reports invalid circuits through the normal error path.
 }
 
 /// Solve from the document's initial conditions. The callback returns true to
@@ -809,7 +852,9 @@ fn source_paths(devices: &[Device<'_>], step: f64) -> Vec<Warning> {
                 code: "inrushTimeStep".into(),
                 message: "Inrush current peak depends on the time step".into(),
                 part_ids: path.into_iter().map(str::to_owned).collect(),
-                time_constant_s: time_constant,
+                time_constant_s: Some(time_constant),
+                frequency_hz: None,
+                recommended_step_s: None,
                 time_step_s: step,
             });
         }

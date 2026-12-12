@@ -30,6 +30,31 @@ fn channel(wave: &litzsim_core::waves::Waveform, name: &str) -> usize {
 }
 
 #[test]
+fn coarse_step_uses_the_fastest_switching_period_and_all_tied_sources() {
+    let warnings = |value: &Value| litzsim_core::solver::warnings(&document(value));
+    // Fixed sampling clocks alone are not switching sources.
+    assert!(warnings(&serde_json::from_str(CONTROL).unwrap()).is_empty());
+    let mut value: Value =
+        serde_json::from_str(include_str!("../../../examples/digital-pwm-buck.litzsim")).unwrap();
+    value["simulation"] = json!({"timeStep_s": 200e-9, "stopTime_s": 20e-6});
+    assert!(warnings(&value).is_empty());
+    value["simulation"]["timeStep_s"] = json!(201e-9);
+    let result = warnings(&value);
+    assert_eq!(result.len(), 1);
+    assert_eq!(result[0].part_ids, ["DPWM1"]);
+    assert_eq!(result[0].recommended_step_s, Some(200e-9));
+    value["parts"]["LOAD"]["parameters"]["frequency_Hz"] = json!(250000);
+    assert_eq!(warnings(&value)[0].part_ids, ["DPWM1", "LOAD"]);
+
+    let mut variable: Value =
+        serde_json::from_str(include_str!("../../../examples/clllc-current-loop.litzsim")).unwrap();
+    variable["simulation"] = json!({"timeStep_s": 400e-9, "stopTime_s": 20e-6});
+    let result = warnings(&variable);
+    assert_eq!(result[0].part_ids, ["PWM"]);
+    assert_eq!(result[0].frequency_hz, Some(150000.0));
+}
+
+#[test]
 fn transformer_keeps_two_component_history_without_a_winding_cut() {
     let mut input: Value =
         serde_json::from_str(include_str!("../../../examples/ideal-transformer.litzsim")).unwrap();

@@ -182,6 +182,10 @@ litzsim import system.litzsim --expect REV --name PFC --replace
 
 스위칭 파형을 비교할 때는 주기의 1/20 이하에서 시작하고, 스텝을 더 줄여 관심 지표가 수렴하는지 확인합니다. 500 kHz·듀티 25% 벅의 마지막 20주기에서 200 ns(주기의 1/10)일 때 PSIM 대비 인덕터 RMS·피크 한도를 넘었고, 100 ns(1/20)에서는 평균·RMS·피크 1%와 리플 5% 기준을 충족했습니다. [측정 조건과 판정](../spikes/2026-12-08-buck25-psim-step.md)
 
+적용 해석 간격이 가장 짧은 스위칭 주기의 1/20을 넘으면 `warnings`에 `coarseTimeStep` 경고가 한 건 들어갑니다. 해석은 그대로 계속합니다. 비교기로 이어지는 연속 입력 경로의 캐리어와 `pwm`·`dutyPwm`·`digitalPwm`의 주파수를 비교합니다. `phaseShiftPwm`은 실행 중 지령이 바뀔 수 있어 설정 상한 `maxFrequency_Hz`를 씁니다.
+
+경고의 `partIds`는 최고 주파수(`frequency_Hz`)를 가진 모든 신호원입니다. `recommendedStep_s`는 권장 간격(초), `timeStep_s`는 [기존 캐리어 상한](file-format.md#해석-설정)을 반영한 적용 간격(초)입니다. 공진 주기는 이 계산에 포함되지 않습니다. [빠른 공진이 있는 회로](../spikes/2026-12-12-coarse-step-cllc.md)는 경고가 없어도 간격을 줄여 결과를 비교하세요.
+
 결과 파일에서 같은 시각의 두 행은 왼쪽 극한과 오른쪽 극한 순으로 기록합니다. 한 시각에 세 행 이상은 두지 않습니다. `outputStep_s`를 지정하면 저장 격자 밖의 전환은 적분에 반영되고, 저장 격자는 시각 0을 기준으로 합니다. `outputStart_s`로 기록을 늦추면 기존 격자나 적분 결과에서 그 시각 이상의 행만 남깁니다. 종료점은 항상 포함합니다. 예를 들어 종료 시각이 140 ms인 PFC 회로에서 `[{"op":"setSimulation","key":"outputStart_s","value":0.12}]`를 적용하면 마지막 20 ms의 파형을 저장합니다.
 
 Windows에서는 실행 완료 JSON의 `solverThreadCycles`에 솔버 스레드의 사이클 차이를 기록합니다. 회로 읽기와 결과 파일 쓰기는 측정 구간 밖입니다.

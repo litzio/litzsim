@@ -397,10 +397,14 @@ fn mixed_gates_keep_independent_edge_times_and_output_grid() {
         assert!((gate_edges(&wave, id)[1].0 - time).abs() <= EDGE_TOLERANCE);
     }
     value["simulation"]["timeStep_s"] = json!(2.5e-6);
-    let (dense, _, details) = simulate_with_details(&document(&value), |_| false).unwrap();
+    let (dense, warnings, details) = simulate_with_details(&document(&value), |_| false).unwrap();
     assert_eq!(details.requested_s, 2.5e-6);
     assert_eq!(details.applied_s, 2.5e-6 / 3.0);
     assert_eq!(details.limiting_part_id.as_deref(), Some("CAR1"));
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(warnings[0].code, "coarseTimeStep");
+    assert_eq!(warnings[0].part_ids, ["CAR1", "DIG_PWM"]);
+    assert_eq!(warnings[0].time_step_s, details.applied_s);
     value["simulation"]["outputStep_s"] = json!(5e-6);
     let (sparse, _, _) = simulate_with_details(&document(&value), |_| false).unwrap();
     assert!(
