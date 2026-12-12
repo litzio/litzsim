@@ -1028,10 +1028,16 @@ fn bracket_root(
     Ok((hi, after))
 }
 
+struct JunctionSearch {
+    junctions: Vec<usize>,
+    candidates: Vec<(usize, f64, f64)>,
+}
+
 /// Find the earliest loss of a mode that also fails the right-limit test.
 /// Each junction gets one advancing bracket and at most one right-limit
 /// bracket from the same accepted history, without accepting a rejected step.
 fn crossing(
+    search: &mut JunctionSearch,
     rows: &mut Rows,
     devices: &[Device],
     left: &[f64],
@@ -1045,28 +1051,32 @@ fn crossing(
     // A junction may leave its mode inside the step and return by its end.
     // The first stage of the step is checked as well, earliest first.
     let stage = rows.stage_end.filter(|&t| t > start && t < end);
-    let candidates = devices
-        .iter()
-        .enumerate()
-        .filter_map(|(i, d)| {
-            stage
-                .and_then(|t| {
-                    margin_residual(d, &rows.stage_x)
-                        .filter(|&m| m < 0.)
-                        .map(|m| (i, t, m))
-                })
-                .or_else(|| {
-                    margin_residual(d, &rows.x)
-                        .filter(|&m| m < 0.)
-                        .map(|m| (i, end, m))
-                })
-        })
-        .collect::<Vec<_>>();
+    let candidates = &mut search.candidates;
+    candidates.clear();
+    candidates.extend(search.junctions.iter().filter_map(|&i| {
+        let d = &devices[i];
+        stage
+            .and_then(|t| {
+                margin_residual(d, &rows.stage_x)
+                    .filter(|&m| m < 0.)
+                    .map(|m| (i, t, m))
+            })
+            .or_else(|| {
+                margin_residual(d, &rows.x)
+                    .filter(|&m| m < 0.)
+                    .map(|m| (i, end, m))
+            })
+    }));
     if candidates.is_empty() {
         return Ok(None);
     }
     let mut first = None;
-    for (i, hi, after) in candidates {
+    // Within this search the accepted storage, switch modes and control
+    // inputs are fixed. Identical time bits therefore give the same width,
+    // source values and RHS. Only advancing margins read these saved x's.
+    let mut probes: Vec<(u64, Vec<f64>)> = Vec::new();
+    let mut candidates = candidates.iter().copied();
+    while let Some((i, hi, after)) = candidates.next() {
         let device = &devices[i];
         let width = (rows.step * ROOT_STEP_FRACTION).min((end - start) / 16.);
         let (mut at, _) = bracket_root(
@@ -1076,7 +1086,14 @@ fn crossing(
             after,
             width,
             |at| {
+                let bits = at.to_bits();
+                if let Some((_, x)) = probes.iter().find(|(key, _)| *key == bits) {
+                    return Ok(margin_residual(device, x).expect("passive junction"));
+                }
                 rows.solve_trial(devices, Sample::step(at, start), method, control, solved_at)?;
+                if candidates.len() > 0 {
+                    probes.push((bits, rows.x.clone()));
+                }
                 Ok(margin_residual(device, &rows.x).expect("passive junction"))
             },
         )?;
@@ -1577,6 +1594,16 @@ pub(super) fn simulate(
     let mut time = 0.;
     let mut control_time = 0.;
     let mut tick = 1;
+    // Only diodes and MOSFET body diodes can produce a passive margin.
+    // Their order is fixed; margin_residual still checks the current drive.
+    let mut junction_search = JunctionSearch {
+        junctions: devices
+            .iter()
+            .enumerate()
+            .filter_map(|(i, d)| matches!(d.kind, Kind::Diode | Kind::Nmos(_)).then_some(i))
+            .collect(),
+        candidates: Vec::new(),
+    };
     let mut crossings = Vec::new();
     let mut candidates = Vec::new();
     let mut trial = control
@@ -1866,6 +1893,7 @@ pub(super) fn simulate(
             }))
         };
         let crossing = crossing(
+            &mut junction_search,
             &mut rows,
             &devices,
             &left,
