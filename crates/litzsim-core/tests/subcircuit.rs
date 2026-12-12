@@ -368,7 +368,7 @@ fn clocked_control_in_one_definition_runs_like_the_flat_circuit() {
     };
     assert_eq!(nets(&folded), nets(&reopened));
     let stored = serde_json::to_value(&reopened).unwrap();
-    assert_eq!(stored["version"], 19);
+    assert_eq!(stored["version"], 20);
     assert_eq!(stored["simulation"]["outputStart_s"], 0.0001);
     assert!(run(&reopened).rows().next().unwrap()[0] >= 0.0001);
     assert_same_run(&folded, &reopened);
@@ -652,7 +652,7 @@ fn detaching_copies_the_definition_without_coupling_other_runs() {
     assert!(detached.subcircuit_source("Amp").unwrap().is_some());
     let stored: Value = serde_json::from_slice(&detached.to_bytes()).unwrap();
     let original: Value = serde_json::from_slice(&before.to_bytes()).unwrap();
-    assert_eq!(stored["version"], 19);
+    assert_eq!(stored["version"], 20);
     assert_eq!(stored["simulation"], original["simulation"]);
     let mut copied = original["subcircuits"]["Amp"].clone();
     copied.as_object_mut().unwrap().remove("source");

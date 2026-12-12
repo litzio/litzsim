@@ -553,6 +553,81 @@ fn clamped_buck() -> Value {
 }
 
 #[test]
+fn inductor_dcr_matches_rl_transient_and_external_resistor() {
+    let mut value = json!({
+        "version":20, "layout":{}, "simulation":{"timeStep_s":1e-7,"stopTime_s":0.002},
+        "parts":{
+            "G":{"type":"ground","parameters":{}},
+            "V":{"type":"dc","parameters":{"voltage_V":10}},
+            "L":{"type":"inductor","parameters":{"inductance_H":0.001,"initialCurrent_A":0,"dcr_ohm":1},"record":{"current":true}},
+            "R":{"type":"resistor","parameters":{"resistance_ohm":9},"record":{"voltage":true}}
+        },
+        "nets":{"input":["V.p","L.p"],"out":["L.n","R.p"],"gnd":["G.ref","V.n","R.n"]}
+    });
+    let internal = simulate(&document(&value), || false).unwrap();
+    value["parts"]["L"]["parameters"]["dcr_ohm"] = json!(0);
+    value["parts"]["Rs"] = json!({"type":"resistor","parameters":{"resistance_ohm":1}});
+    value["nets"]["input"] = json!(["V.p", "Rs.p"]);
+    value["nets"]["series"] = json!(["Rs.n", "L.p"]);
+    let external = simulate(&document(&value), || false).unwrap();
+    let i = channel(&internal, "L_A");
+    let v = channel(&internal, "R_V");
+    assert_eq!(internal.rows().count(), external.rows().count());
+    // I_inf = 10 V / (9 + 1) Ω, tau = 1 mH / 10 Ω.
+    for (a, b) in internal.rows().zip(external.rows()) {
+        assert_eq!(a[0], b[0]);
+        assert!((a[i] - (1. - (-a[0] / 1e-4).exp())).abs() < 1e-6, "{a:?}");
+        for col in [i, v] {
+            assert!(
+                (a[col] - b[col]).abs() <= 1e-9 * b[col].abs(),
+                "{a:?} {b:?}"
+            );
+        }
+    }
+    assert!((internal.rows().next_back().unwrap()[i] - 1.).abs() < 3e-9);
+}
+
+#[test]
+fn buck_on_resistance_matches_series_resistors_during_conduction() {
+    let mut value = clamped_buck();
+    for id in ["Q1", "D1"] {
+        value["parts"][id]["parameters"]["onResistance_ohm"] = json!(0.05);
+        value["parts"][id]["record"] = json!({"voltage":true,"current":true});
+    }
+    let internal = simulate(&document(&value), || false).unwrap();
+    for (id, resistor) in [("Q1", "Rq"), ("D1", "Rd")] {
+        value["parts"][id]["parameters"] = json!({});
+        value["parts"][resistor] = json!({"type":"resistor","parameters":{"resistance_ohm":0.05},"record":{"voltage":true}});
+    }
+    value["nets"]["input"] = json!(["V1.p", "Rq.p"]);
+    value["nets"]["drain"] = json!(["Rq.n", "Q1.d"]);
+    value["nets"]["ground"] = json!(["GND.ref", "V1.n", "Rd.p", "LOAD.n"]);
+    value["nets"]["anode"] = json!(["Rd.n", "D1.a"]);
+    let external = simulate(&document(&value), || false).unwrap();
+    assert_eq!(internal.rows().count(), external.rows().count());
+    for (id, resistor) in [("Q1", "Rq_V"), ("D1", "Rd_V")] {
+        let [i, v] = ["A", "V"].map(|unit| channel(&internal, &format!("{id}_{unit}")));
+        let [ie, ve] = ["A", "V"].map(|unit| channel(&external, &format!("{id}_{unit}")));
+        let r = channel(&external, resistor);
+        let mut conducting = 0;
+        for (a, b) in internal.rows().zip(external.rows()) {
+            assert_eq!(a[0], b[0]);
+            if a[i] < 0.5 {
+                assert!((a[i] - a[v] / SWITCH_OFF_OHMS).abs() < 1e-12);
+                continue;
+            }
+            conducting += 1;
+            assert!((a[v] - 0.05 * a[i]).abs() < 1e-12);
+            // Extra 10 µΩ at <= 1.125 A over 200 µs across 1 mH.
+            let delta_i = SWITCH_ON_OHMS * 1.125 * 2e-4 / 1e-3;
+            assert!((a[i] - b[ie]).abs() <= delta_i);
+            assert!((a[v] - (b[ve] + b[r])).abs() <= 1.125 * SWITCH_ON_OHMS + 0.05 * delta_i);
+        }
+        assert!(conducting > 0);
+    }
+}
+
+#[test]
 fn buck_soc_matches_the_analytic_ccm_valley_mean_and_peak() {
     let mut value = clamped_buck();
     const PERIOD: f64 = 1e-4;

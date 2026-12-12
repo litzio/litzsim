@@ -416,10 +416,10 @@ pub fn part_info(kind: &str) -> Option<PartInfo<'_>> {
     }
     let kernel_models = match kind {
         "nmos" => Some(KernelModels {
-            finite: "Gate high selects a low finite drain-source resistance. With gate low an intrinsic diode can conduct from s to d; conduction and blocking use finite resistances.",
+            finite: "Gate high selects a low finite drain-source resistance. With gate low an intrinsic diode can conduct from s to d; onResistance_ohm applies to both conduction paths (0 selects 10 µΩ). Blocking uses 10 MΩ.",
         }),
         "diode" => Some(KernelModels {
-            finite: "Anode a to cathode k. Conduction and blocking use low and high finite resistances, respectively, with no fixed forward-voltage drop.",
+            finite: "Anode a to cathode k. onResistance_ohm sets conduction resistance (0 selects 10 µΩ), with no fixed forward-voltage drop. Blocking uses 10 MΩ.",
         }),
         _ => None,
     };

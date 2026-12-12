@@ -153,10 +153,12 @@ impl PartDefinition {
     }
 
     pub(crate) fn series_resistance(self) -> Option<(&'static str, f64)> {
-        self.defaults
-            .iter()
-            .copied()
-            .find(|(key, _)| matches!(*key, "esr_ohm" | "internalResistance_ohm"))
+        self.defaults.iter().copied().find(|(key, _)| {
+            matches!(
+                *key,
+                "esr_ohm" | "internalResistance_ohm" | "dcr_ohm" | "onResistance_ohm"
+            )
+        })
     }
 }
 
@@ -214,7 +216,7 @@ define_part_terminals! {
         "variableResistor" => (&["p", "n", "r"], &[]),
         "inductor" => (
             &["p", "n"],
-            &[("inductance_H", 1e-3), ("initialCurrent_A", 0.0)],
+            &[("inductance_H", 1e-3), ("initialCurrent_A", 0.0), ("dcr_ohm", 0.0)],
         ),
         "capacitor" => (
             &["p", "n"],
@@ -226,8 +228,8 @@ define_part_terminals! {
         ),
         TRANSFORMER_KIND => (&TRANSFORMER_PINS, &[(TURNS_RATIO, 1.0)]),
         "ground" => (&["ref"], &[]),
-        "diode" => (&["a", "k"], &[]),
-        "nmos" => (&["d", "g", "s"], &[]),
+        "diode" => (&["a", "k"], &[("onResistance_ohm", 0.0)]),
+        "nmos" => (&["d", "g", "s"], &[("onResistance_ohm", 0.0)]),
         "timedSwitch" => (
             &["p", "n"],
             &[("initiallyClosed", 0.0), ("switchTime_s", 1e-3)],
@@ -521,7 +523,7 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
 }
 
 /// Check local constraints on the numeric slots before inspecting connectivity
-/// or building solver equations. Optional ESR values use the library defaults.
+/// or building solver equations. Optional resistances use the library defaults.
 pub(super) fn validate_numeric_domains(id: &str, part: &super::Part) -> Result<(), super::Error> {
     let number = |key: &str| part.parameters[key].as_f64().expect("validated parameter");
     let domain = |key: &str, message: String| super::Error::parameter_domain(id, key, message);

@@ -55,7 +55,7 @@ impl Companion {
 
 fn storage_slope(d: &Device, storage: Storage, x: &[f64]) -> f64 {
     let conjugate = match storage.variable {
-        Variable::Current => d.voltage(x),
+        Variable::Current => d.voltage(x) - d.series_resistance * x[d.branch()],
         Variable::Voltage => x[d.branch()],
     };
     conjugate / storage.scale
@@ -720,7 +720,12 @@ impl Rows {
                 self.add(d.p, k, 1.);
                 self.add(d.n, k, -1.);
                 let (voltage, current) = if d.driven || d.conducting {
-                    (1., -SWITCH_ON_OHMS)
+                    let on = if d.series_resistance > 0. {
+                        d.series_resistance
+                    } else {
+                        SWITCH_ON_OHMS
+                    };
+                    (1., -on)
                 } else {
                     (-SWITCH_OFF_OHMS.recip(), 1.)
                 };
