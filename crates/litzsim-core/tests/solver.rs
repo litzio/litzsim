@@ -48,7 +48,22 @@ fn coarse_step_uses_the_fastest_switching_period_and_all_tied_sources() {
 
     let mut variable: Value =
         serde_json::from_str(include_str!("../../../examples/clllc-current-loop.litzsim")).unwrap();
+    let guidance = litzsim_core::solver::step_guidance(&document(&variable)).unwrap();
+    // Each floating leg sees 2 nF to the fixed rails. With the rectifier
+    // conducting, use both tank loops and the reflected secondary (n=0.9).
+    assert!((guidance.frequency_hz - 1_205_881.296748).abs() < 1e-5);
+    assert!(!guidance.coarse);
     variable["simulation"] = json!({"timeStep_s": 400e-9, "stopTime_s": 20e-6});
+    let resonant = warnings(&variable);
+    assert_eq!(resonant.len(), 1);
+    assert_eq!(
+        resonant[0].recommended_step_s,
+        Some(guidance.recommended_step_s)
+    );
+    // Isolate the variable PWM ceiling by moving the bridge mode below it.
+    for id in ["CAh", "CAl", "CBh", "CBl"] {
+        variable["parts"][id]["parameters"]["capacitance_F"] = json!(1e-6);
+    }
     let result = warnings(&variable);
     assert_eq!(result[0].part_ids, ["PWM"]);
     assert_eq!(result[0].frequency_hz, Some(150000.0));
@@ -58,6 +73,113 @@ fn coarse_step_uses_the_fastest_switching_period_and_all_tied_sources() {
         assert!(litzsim_core::solver::step_guidance(&document(&buck)).is_none());
         assert!(warnings(&buck).is_empty());
     }
+}
+
+#[test]
+fn coarse_step_distinguishes_resonance_threshold_from_recommendation() {
+    use litzsim_core::solver::{StepBasis, step_guidance, warnings};
+    let mut rlc: Value = serde_json::from_str(RLC).unwrap();
+    let period = std::f64::consts::TAU * 1e-3;
+    rlc["simulation"]["timeStep_s"] = json!(period / 20.0);
+    assert!(!step_guidance(&document(&rlc)).unwrap().coarse);
+    assert!(warnings(&document(&rlc)).is_empty());
+    rlc["simulation"] = json!({"timeStep_s": 400e-6, "outputStep_s": 800e-6, "stopTime_s": 0.005});
+    let circuit = document(&rlc);
+    let g = step_guidance(&circuit).unwrap();
+    assert!(g.coarse);
+    assert_eq!(g.basis, StepBasis::Resonance);
+    assert_eq!(g.part_ids, ["C1", "L1"]);
+    assert!((g.recommended_step_s - period / 40.0).abs() < 1e-18);
+    assert_eq!(g.apply_step_s, Some(800e-6 / 6.0));
+    let (_, actual) = simulate_with_warnings(&circuit, |_| false).unwrap();
+    assert_eq!(actual.len(), 1);
+    assert_eq!(actual[0].code, "coarseTimeStep");
+    assert_eq!(actual[0].basis, Some(g.basis));
+    assert_eq!(actual[0].recommended_step_s, Some(g.recommended_step_s));
+
+    // Put C directly across the source and close L through R. No LC mode.
+    rlc["parts"]["C1"]["parameters"]["initialVoltage_V"] = json!(5);
+    rlc["nets"]["input"] = json!(["V1.p", "R1.p", "C1.p", "VC.p"]);
+    rlc["nets"]["ground"] = json!(["GND.ref", "V1.n", "C1.n", "VC.n", "L1.n"]);
+    rlc["nets"].as_object_mut().unwrap().remove("output");
+    let isolated = document(&rlc);
+    assert!(step_guidance(&isolated).is_none());
+    assert!(
+        simulate_with_warnings(&isolated, |_| false)
+            .unwrap()
+            .1
+            .iter()
+            .all(|w| w.code != "coarseTimeStep")
+    );
+}
+
+#[test]
+fn coarse_step_picks_the_smaller_triggered_recommendation() {
+    use litzsim_core::solver::{StepBasis, step_guidance};
+    let mut buck: Value = serde_json::from_str(BUCK).unwrap();
+    // 5.033 kHz resonance, 9 kHz PWM. Only PWM triggers at 8 us.
+    buck["parts"]["PWM"]["parameters"]["frequency_Hz"] = json!(9000);
+    buck["simulation"]["timeStep_s"] = json!(8e-6);
+    let read = |v: &Value| step_guidance(&document(v)).unwrap();
+    assert!(read(&buck).coarse);
+    assert_eq!(read(&buck).basis, StepBasis::Switching);
+    buck["simulation"]["timeStep_s"] = json!(12e-6);
+    let g = read(&buck);
+    assert!(g.coarse);
+    assert_eq!(g.basis, StepBasis::Resonance);
+    assert!((g.recommended_step_s - std::f64::consts::TAU * 1e-9_f64.sqrt() / 40.0).abs() < 1e-18);
+    buck["parts"]["PWM"]["parameters"]["frequency_Hz"] = json!(12000);
+    let g = read(&buck);
+    assert!(g.coarse);
+    assert_eq!(g.basis, StepBasis::Switching);
+    assert_eq!(g.recommended_step_s, 1.0 / 240000.0);
+}
+
+fn check_metered_resonance(mut value: Value, net: &str, pin: &str) {
+    use litzsim_core::solver::{StepBasis, step_guidance};
+    let before = step_guidance(&document(&value)).unwrap();
+    assert_eq!(before.basis, StepBasis::Resonance);
+    assert!(before.coarse);
+
+    value["parts"]["AM1"] = json!({"type": "ammeter", "parameters": {}});
+    let pins = value["nets"][net].as_array_mut().unwrap();
+    *pins.iter_mut().find(|p| **p == pin).unwrap() = json!("AM1.p");
+    value["nets"]["meter"] = json!(["AM1.n", pin]);
+    let after = step_guidance(&document(&value)).unwrap();
+    assert_eq!(json!(after), json!(before));
+}
+
+#[test]
+fn coarse_step_keeps_buck_shunt_load_with_ammeter() {
+    let mut buck: Value = serde_json::from_str(BUCK).unwrap();
+    buck["parts"]["L1"]["parameters"]["inductance_H"] = json!(47e-6);
+    buck["parts"]["R1"]["parameters"]["resistance_ohm"] = json!(100);
+    buck["simulation"]["timeStep_s"] = json!(2.5e-6);
+    buck["simulation"]["outputStep_s"] = json!(2.5e-6);
+    check_metered_resonance(buck, "output", "R1.p");
+}
+
+#[test]
+fn coarse_step_keeps_bridge_diagonals_with_ammeter() {
+    let mut bridge: Value =
+        serde_json::from_str(include_str!("../../../examples/diode-bridge.litzsim")).unwrap();
+    bridge["simulation"]["timeStep_s"] = json!(20e-6);
+    bridge["simulation"]["outputStep_s"] = json!(20e-6);
+    let parts = &mut bridge["parts"];
+    parts["V"]["parameters"]["amplitude_V"] = json!(24);
+    parts["R"]["parameters"]["resistance_ohm"] = json!(100);
+    parts["L"] = json!({
+        "type": "inductor", "parameters": {"inductance_H": 100e-6, "initialCurrent_A": 0}
+    });
+    parts["C"] = json!({
+        "type": "capacitor", "parameters": {"capacitance_F": 10e-6, "initialVoltage_V": 0}
+    });
+    let nets = &mut bridge["nets"];
+    nets["input"] = json!(["V.p", "L.p"]);
+    nets["acPlus"] = json!(["L.n", "D1.a", "D4.k"]);
+    nets["dcPlus"].as_array_mut().unwrap().push(json!("C.p"));
+    nets["dcMinus"].as_array_mut().unwrap().push(json!("C.n"));
+    check_metered_resonance(bridge, "dcPlus", "D1.k");
 }
 
 #[test]
