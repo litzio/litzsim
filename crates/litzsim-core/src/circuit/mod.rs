@@ -342,10 +342,10 @@ impl Part {
                     .or_insert_with(|| allowed[0].into());
             }
         }
-        if let Some((key, default)) = definition.series_resistance()
-            && !self.parameters.contains_key(key)
-        {
-            self.parameters.insert(key.into(), default.into());
+        for (key, default) in definition.optional_nonnegative() {
+            self.parameters
+                .entry(key.into())
+                .or_insert_with(|| default.into());
         }
         if self.kind == "sine" {
             self.parameters
@@ -485,9 +485,10 @@ impl Part {
         })
     }
 
-    fn series_resistance_at_default(&self) -> Option<&'static str> {
-        let (key, default) = part_definition(&self.kind)?.series_resistance()?;
-        (self.parameters.get(key)?.as_f64() == Some(default)).then_some(key)
+    fn optional_defaults(&self) -> impl Iterator<Item = (&'static str, f64)> + use<> {
+        part_definition(&self.kind)
+            .into_iter()
+            .flat_map(PartDefinition::optional_nonnegative)
     }
 }
 
@@ -966,8 +967,9 @@ impl Document {
                 .values()
                 .flat_map(|definition| definition.parts.values()),
         ) {
-            needs_canonical_save |=
-                part.series_resistance_at_default().is_some() || part.show_name == Some(true);
+            needs_canonical_save |= part.optional_defaults().any(|(key, default)| {
+                part.parameters.get(key).and_then(Value::as_f64) == Some(default)
+            }) || part.show_name == Some(true);
         }
         circuit.normalize();
         Ok((
@@ -1001,8 +1003,10 @@ impl Document {
                 .values_mut()
                 .flat_map(|definition| definition.parts.values_mut()),
         ) {
-            if let Some(key) = part.series_resistance_at_default() {
-                part.parameters.remove(key);
+            for (key, default) in part.optional_defaults() {
+                if part.parameters.get(key).and_then(Value::as_f64) == Some(default) {
+                    part.parameters.remove(key);
+                }
             }
             if part.kind == "sine" {
                 if part.parameters["phase_deg"].as_f64() == Some(0.0) {
@@ -1296,13 +1300,14 @@ impl Circuit {
                     numeric_parameter(id, key, value)?;
                 }
             }
-            let optional = definition.series_resistance().map(|(key, _)| key);
             for key in definition.defaults.iter().map(|(key, _)| key).chain(
                 definition.choices.iter().filter_map(|(key, _)| {
                     (!matches!(*key, "zeroSequence" | "alignment" | "thetaOutput")).then_some(key)
                 }),
             ) {
-                if Some(*key) != optional
+                if !definition
+                    .optional_nonnegative()
+                    .any(|(name, _)| name == *key)
                     && *key != "phase_deg"
                     && !(*key == "gain"
                         && matches!(

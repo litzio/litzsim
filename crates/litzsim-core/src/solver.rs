@@ -655,7 +655,7 @@ enum Kind {
     },
     // Binary64 coefficients A and B on a common sine/cosine clock.
     Sine(f64, f64, f64),
-    Diode,
+    Diode(f64),
     Nmos(Drive),
     TimedSwitch(TimedSwitch),
     Voltmeter,
@@ -732,7 +732,7 @@ impl Device<'_> {
     fn is_open_switch(&self) -> bool {
         matches!(
             self.kind,
-            Kind::Diode | Kind::Nmos(_) | Kind::TimedSwitch(_)
+            Kind::Diode(_) | Kind::Nmos(_) | Kind::TimedSwitch(_)
         ) && !self.driven
             && !self.conducting
     }
@@ -742,7 +742,7 @@ impl Device<'_> {
     fn is_ideal_short(&self) -> bool {
         match self.kind {
             Kind::Ammeter => true,
-            Kind::Diode | Kind::Nmos(_) | Kind::TimedSwitch(_) => !self.is_open_switch(),
+            Kind::Diode(_) | Kind::Nmos(_) | Kind::TimedSwitch(_) => !self.is_open_switch(),
             Kind::Dc(0.0) => self.series_resistance == 0.0,
             _ => false,
         }
@@ -1002,7 +1002,7 @@ fn device_kind(id: &str, part: &Part) -> Result<Kind, Error> {
                 Kind::Sine(a, frequency, b)
             }
         }
-        "diode" => Kind::Diode,
+        "diode" => Kind::Diode(param("forwardVoltage_V")),
         "timedSwitch" => {
             let closed = param("initiallyClosed");
             if closed != 0.0 && closed != 1.0 {
@@ -1229,10 +1229,11 @@ fn transformer_error(devices: &[Device<'_>], time: f64, reason: &str) -> Error {
     error
 }
 
-fn switch_sign(device: &Device<'_>) -> Option<f64> {
+/// Forward direction and threshold of a passive junction.
+fn passive_junction(device: &Device<'_>) -> Option<(f64, f64)> {
     match device.kind {
-        Kind::Diode => Some(1.0),
-        Kind::Nmos(_) if !device.driven => Some(-1.0), // Body diode: source to drain.
+        Kind::Diode(vf) => Some((1.0, vf)),
+        Kind::Nmos(_) if !device.driven => Some((-1.0, 0.0)), // Body diode: source to drain.
         _ => None,
     }
 }

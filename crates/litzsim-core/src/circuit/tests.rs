@@ -259,6 +259,7 @@ fn buck_resistances_are_optional_nonnegative_and_round_trip() {
         ("L1", "dcr_ohm"),
         ("Q1", "onResistance_ohm"),
         ("D1", "onResistance_ohm"),
+        ("D1", "forwardVoltage_V"),
     ] {
         let set = |doc: &Document, value: Value| {
             apply(

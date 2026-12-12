@@ -588,6 +588,38 @@ fn inductor_dcr_matches_rl_transient_and_external_resistor() {
 }
 
 #[test]
+fn diode_turns_on_at_forward_voltage_and_drops_vf_plus_ri() {
+    let circuit = document(&json!({
+        "version":20, "layout":{}, "simulation":{"timeStep_s":1e-6,"stopTime_s":0.00075},
+        "parts":{
+            "G":{"type":"ground","parameters":{}},
+            "V":{"type":"sine","parameters":{"amplitude_V":2,"frequency_Hz":1000}},
+            "R":{"type":"resistor","parameters":{"resistance_ohm":1}},
+            "D":{"type":"diode","parameters":{"forwardVoltage_V":0.7,"onResistance_ohm":0.05},
+                 "record":{"voltage":true,"current":true}}
+        },
+        "nets":{"src":["V.p","R.p"],"a":["R.n","D.a"],"g":["D.k","V.n","G.ref"]}
+    }));
+    let wave = simulate(&circuit, || false).unwrap();
+    let v = channel(&wave, "D_V");
+    let i = channel(&wave, "D_A");
+    // The open diode and 1 ohm feed form a divider. The first off-grid
+    // row is the crossing, located to within 1/1000 of the step.
+    let threshold = (0.7 + JUNCTION_MARGIN_V) * (1. + 1. / SWITCH_OFF_OHMS);
+    let expected = (threshold / 2.).asin() / (std::f64::consts::TAU * 1000.);
+    let edge = wave
+        .rows()
+        .find(|r| (r[0] * 1e6 - (r[0] * 1e6).round()).abs() > 1e-6)
+        .unwrap();
+    assert!((edge[0] - expected).abs() <= 1e-9, "{edge:?}");
+    let peak = wave.rows().find(|r| (r[0] - 250e-6).abs() < 1e-15).unwrap();
+    assert!((peak[i] - (2. - 0.7) / 1.05).abs() < 1e-10);
+    assert!((peak[v] - 0.7 - 0.05 * peak[i]).abs() < 1e-10);
+    let reverse = wave.rows().next_back().unwrap();
+    assert!((reverse[i] + 2. / (SWITCH_OFF_OHMS + 1.)).abs() < 1e-14);
+}
+
+#[test]
 fn buck_on_resistance_matches_series_resistors_during_conduction() {
     let mut value = clamped_buck();
     for id in ["Q1", "D1"] {

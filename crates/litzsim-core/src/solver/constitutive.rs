@@ -153,7 +153,7 @@ impl Device<'_> {
                 ohms,
                 input: Some(_),
             } => Some(ohms.to_bits()),
-            Kind::Diode | Kind::Nmos(_) | Kind::TimedSwitch(_) => {
+            Kind::Diode(_) | Kind::Nmos(_) | Kind::TimedSwitch(_) => {
                 Some((u64::from(self.driven) << 1) | u64::from(self.conducting))
             }
             _ => None,
@@ -205,10 +205,10 @@ impl Device<'_> {
             }
             Kind::Sine(a, f, b) => Law::Sine(a, f, b),
             Kind::Storage(storage) => Law::Storage(storage),
-            Kind::Diode | Kind::Nmos(_) | Kind::TimedSwitch(_) if self.is_open_switch() => {
+            Kind::Diode(_) | Kind::Nmos(_) | Kind::TimedSwitch(_) if self.is_open_switch() => {
                 Law::Open
             }
-            Kind::Ammeter | Kind::Diode | Kind::Nmos(_) | Kind::TimedSwitch(_) => Law::Short,
+            Kind::Ammeter | Kind::Diode(_) | Kind::Nmos(_) | Kind::TimedSwitch(_) => Law::Short,
         };
         emit(Relation::Branch(Branch {
             port,
