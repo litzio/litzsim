@@ -24,7 +24,10 @@ fn current_control() {
         data["simulation"]["integrationMethod"] = serde_json::json!(method);
         let doc = Document::from_bytes(&serde_json::to_vec(&data).unwrap()).unwrap();
         let (wave, warnings) = simulate_with_warnings(&doc, |_| false).unwrap();
-        assert!(warnings.is_empty());
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].code, "coarseTimeStep");
+        assert_eq!(warnings[0].part_ids, ["Car1", "Car2"]);
+        assert_eq!(warnings[0].recommended_step_s, Some(800e-9));
         let col = |name: &str| wave.channels().iter().position(|c| c.name == name).unwrap();
         let phase = [col("L1_A"), col("L2_A")];
         let slow = [col("Q3H_A"), col("Q3L_A")];
@@ -210,7 +213,11 @@ fn voltage_response(h: f64, repetitions: usize) {
             let start = std::time::Instant::now();
             let (wave, warnings) = simulate_with_warnings(&doc, |_| false).unwrap();
             times[idx].push(start.elapsed().as_secs_f64());
-            assert!(warnings.is_empty());
+            assert_eq!(warnings.len(), usize::from(h > 800e-9));
+            if let Some(warning) = warnings.first() {
+                assert_eq!(warning.code, "coarseTimeStep");
+                assert_eq!(warning.part_ids, ["Car1", "Car2"]);
+            }
             check_voltage_response(&wave, method, h);
         }
     }

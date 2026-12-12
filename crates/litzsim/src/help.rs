@@ -28,6 +28,8 @@ port, inputPort and outputPort exist only inside a subcircuit definition and bec
         "Read a circuit's document, revision, pins, variables with direct uses, resolved parameters and transfer function displays.
 Compare pinNets (file net IDs) and resolvedPinNets (net IDs after merging labels). See transformerConventions for winding polarity.
 Use --only to select top-level fields. ok, revision and diskRevision are always included.
+Top-level stepGuidance reports the fastest switching sources, recommendedStep_s and applied
+timeStep_s. When coarse is true, applyStep_s preserves the recording grid if possible.
 Example: litzsim inspect circuit.litzsim --json --only signalFlow,resolvedParameters
 signalFlow lists each output (from), its input terminals (to) and its resolved net.
 Unused outputs have an empty to list; an unconnected output has net null.

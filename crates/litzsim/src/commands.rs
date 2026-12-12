@@ -51,6 +51,7 @@ impl<'a> Selection<'a> {
                 "resolvedPinNets",
                 "revision",
                 "signalFlow",
+                "stepGuidance",
                 "subcircuits",
                 "transferFunctions",
                 "transformerConventions",
@@ -174,7 +175,7 @@ fn example_document(directory: &Path, file: &str) -> Result<Document, Value> {
 
 fn create_circuit(file: &Path, document: Document) -> Result<Value, Value> {
     let disk_revision = circuit::save(file, &document, SaveMode::New).map_err(core_error)?;
-    let mut response = success(document.inspect());
+    let mut response = inspect_reply(&document, &Selection(Vec::new()), None)?;
     response["diskRevision"] = disk_revision.into();
     Ok(response)
 }
@@ -529,6 +530,12 @@ fn inspect_reply(
     }
     if selection.includes("signalFlow") {
         response["signalFlow"] = json!(inspection.signal_flow());
+    }
+    if scope.is_none()
+        && (selection.0.is_empty() || selection.includes("stepGuidance"))
+        && let Some(guidance) = litzsim_core::solver::step_guidance(document)
+    {
+        response["stepGuidance"] = json!(guidance);
     }
     if selection.includes("configuredRecordings") {
         response["configuredRecordings"] = json!(target.configured_recordings());

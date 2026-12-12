@@ -1752,6 +1752,37 @@ impl<'a> Control<'a> {
         self.step_limit
     }
 
+    /// Only continuous comparator inputs count as switching carriers.
+    pub(super) fn switching_sources<'b>(
+        &'b self,
+        document: &'b Document,
+    ) -> impl Iterator<Item = (&'a str, f64)> + 'b {
+        self.blocks
+            .iter()
+            .enumerate()
+            .filter_map(move |(i, block)| {
+                let frequency = match block.equation {
+                    Equation::Pwm | Equation::DutyPwm { .. } | Equation::DigitalPwm { .. } => {
+                        document.circuit().parts[block.id].parameters["frequency_Hz"].as_f64()?
+                    }
+                    // The command can change at every cycle, including after startup.
+                    Equation::PhaseShiftPwm { .. } => {
+                        document.circuit().parts[block.id].parameters["maxFrequency_Hz"].as_f64()?
+                    }
+                    Equation::Carrier { frequency, .. }
+                        if self
+                            .comparator_event_paths
+                            .values()
+                            .any(|path| path.binary_search(&i).is_ok()) =>
+                    {
+                        frequency
+                    }
+                    _ => return None,
+                };
+                Some((block.id, frequency))
+            })
+    }
+
     pub(super) fn gate(&self, id: &str) -> (GateSource<'a>, bool) {
         self.gates[id]
     }

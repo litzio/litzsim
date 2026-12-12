@@ -355,7 +355,8 @@ export function Editor({ ui, adapter, fileOpen }) {
   const [definitionInUse, setDefinitionInUse] = useState(null);
   const cameras = useRef(new Map());
   const pendingCamera = useRef(null);
-  const definitionInfo = inspection?.document === sheet?.rootDocument ? inspection?.data.subcircuits : null;
+  const currentInspection = inspection?.document === sheet?.rootDocument ? inspection?.data : null;
+  const definitionInfo = currentInspection?.subcircuits;
   // The disk baseline advances when the screen adopts or the user acknowledges a version.
   const [storage, setStorage] = useState({ file: null, disk: null, pendingDisk: null });
   const { file, pendingDisk } = storage;
@@ -722,16 +723,20 @@ export function Editor({ ui, adapter, fileOpen }) {
     return () => { observer.disconnect(); pane.removeEventListener("wheel", onWheel); };
   }, [ready]);
 
+  const inspectFields = [
+    hasDefinitions && (sheet?.scope || leftView === "measurements") && "subcircuits",
+    hasDefinitions && leftView === "measurements" && "configuredRecordings",
+    propertiesOpen && !sheet?.scope && !selectedCount && "stepGuidance",
+  ].filter(Boolean).join(",");
   useEffect(() => {
     const document = sheet?.rootDocument;
-    if (!document || !hasDefinitions || (!sheet.scope && leftView !== "measurements")) return;
+    if (!document || !inspectFields) return;
     let live = true;
-    const only = leftView === "measurements" ? "subcircuits,configuredRecordings" : "subcircuits";
-    adapter.call("inspect", { document, only }).then(data => {
+    adapter.call("inspect", { document, only: inspectFields }).then(data => {
       if (live) setInspection({ document, file, data });
     }, failure => { if (live) setError(failureText(failure)); });
     return () => { live = false; };
-  }, [adapter, file, hasDefinitions, sheet?.rootDocument, sheet?.scope, leftView]);
+  }, [adapter, file, sheet?.rootDocument, inspectFields]);
 
   function cameraKey(trail) { return trail.map(({ id }) => id).join("/"); }
 
@@ -2452,6 +2457,7 @@ export function Editor({ ui, adapter, fileOpen }) {
             {sheet.scope && !selectedCount ? <DefinitionSummary ui={ui} name={sheet.scope} info={info} onUse={revealTarget}
               onHide={() => togglePanel("properties")} /> : <Properties key={JSON.stringify([file, sheet.scope])} ui={ui} sheet={sheet} selectedId={selectedId}
               history={scopeHistory} common={common} blockActions={blockActions} bypassCatalog={bypassCatalog}
+              stepGuidance={currentInspection?.stepGuidance}
               restoreVersion={restoreVersion} busy={switchingCircuit} edit={editProperty} rename={rename}
               selectionSummary={selectedCount && !selectedId ? {
                 title: wire ? "도선" : "여러 항목 선택",

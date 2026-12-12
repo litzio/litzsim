@@ -14,6 +14,7 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
 - `parts transferFunction`의 새 소자는 `defaultParameters.expression`으로 시작합니다. `numerator`와 `denominator`의 조회 기본값은 `null`이며 `usedWhen`에 계수 쌍이 수식의 대체 입력임을 표시합니다.
 - `inspect`는 회로 문서, 정규화한 문서의 `revision`, 읽은 파일 바이트의 `diskRevision`, 단자별 네트와 격자 좌표, 계기 기준 방향을 반환합니다. 미접속 단자는 `missingPins`에서 확인할 수 있습니다. 같은 숫자 변수의 표기(`1000`, `1000.0`)는 문서 revision에 같은 값으로 반영됩니다.
 - CLI와 상주 모드의 `inspect`는 이전 버전을 열어 변환했을 때만 `upgradedFromVersion`에 원본 버전 번호를 반환합니다. 조회는 파일을 그대로 두고, 저장하면 현재 규격으로 갱신합니다.
+- 실행 전에 `litzsim inspect examples/pfc.litzsim --json --only stepGuidance`로 [권장 해석 간격](#해석-간격-안내)을 확인할 수 있습니다. 상주 모드에서는 `{"op":"inspect","file":"examples/pfc.litzsim","only":"stepGuidance"}`를 보냅니다. `file` 대신 편집 중인 `document`도 받습니다.
 - `pinNets`는 저장된 네트 ID를, `resolvedPinNets`는 라벨 병합을 적용한 대표 네트 ID를 단자별로 반환합니다. 양쪽 모두 미접속 단자는 `null`입니다. `examples/clllc-current-loop.litzsim`에서 `PWM.gateB`와 `QAh.g`의 저장 ID는 각각 `B`, `B_switch`이고, 두 단자의 대표 ID는 모두 `B`입니다. `transformerConventions`는 이상 변압기 ID별로 `parts idealTransformer`와 같은 권선 규약을 반환합니다. `turnsRatio`가 0.9이면 v₁ = 0.9·v₂이고 점 단자는 `p1`, `p2`입니다.
 - `litzsim inspect examples/clllc-current-loop.litzsim --json --only signalFlow`는 신호 출력 `from`, 그 출력을 받는 입력 배열 `to`, 라벨 병합 후 대표 넷 `net`을 반환합니다. 센서 출력, 스위치 게이트 입력과 신호 넷의 노드 전압계도 추적할 수 있습니다. 받는 입력이 없는 출력은 `to: []`, 미접속 출력의 `net`은 `null`입니다. 구동원이 없는 입력으로 들어오는 연결 항목은 없습니다. 블록의 종류는 `document.parts`에서 확인하고, `litzsim parts TYPE`의 단자와 파라미터 및 [제어 블록 설명](control.md)으로 블록의 동작을 확인합니다.
 - 오류의 `validTerminals`는 대상 소자에서 현재 쓸 수 있는 단자명입니다. 대상 소자를 찾지 못하면 `validPartIds`를, 알 수 없는 종류에는 `validPartTypes`를 반환합니다. 기록 설정이 허용되지 않는 경우 `recordable`과 `alwaysRecorded`를 확인합니다. 전압계의 경우 각각 빈 배열과 `"voltage"`입니다. 노드 전압계는 연결에서 확인한 기록 채널의 이름과 단위를 `alwaysRecordedChannel`에 반환합니다. `measure`에서 채널을 찾지 못하면 `channel`과 `availableChannels`를 반환합니다.
@@ -180,7 +181,17 @@ litzsim import system.litzsim --expect REV --name PFC --replace
 
 기본 적분법(`"trapezoidal"`)은 TR-BDF2입니다. 해석 간격마다 앞 (2−√2)배(약 0.586배)를 사다리꼴로, 나머지를 2차 후진 차분(BDF2)으로 풉니다. 두 단계는 같은 행렬을 씁니다. 스위치·다이오드 전환, 시간 함수·PWM·비교기·샘플러·로컬 시계 블록에서 온 신호 전원 지령의 계단, 가변 저항 값의 변화, 시각 0에서는 영향받는 전기 묶음만 적용 해석 간격(`integrationStep.applied_s`) 하나 동안 후진 오일러로 다시 시작합니다. 전기 묶음은 접지와 이상 전압원(직류·사인·신호 입력 전압원)이 고정한 노드에서 나뉘므로, 한 묶음의 전환이 공통 전원 건너편 묶음의 적분을 바꾸지 않습니다. 출력 격자나 제어 시각이 재시작 구간을 나눠도 이 기간은 유지됩니다. 회로에서 후진 오일러를 선택하면 전 구간에 적용합니다. 전환은 끝점의 부호 변화가 있는 구간에서 보간과 이분을 섞어 시각을 좁힙니다. 자연 전환과 전기 센서가 있는 제어의 비교기 전환은 적용 해석 간격의 1/1000 이하, 전기 센서가 없는 제어의 비교기 전환은 0.25 ps 이하까지 좁힙니다. 한 스텝 안에서 전환 후 되돌아오면 놓칠 수 있습니다.
 
+### 해석 간격 안내
+
 스위칭 파형을 비교할 때는 주기의 1/20 이하에서 시작하고, 스텝을 더 줄여 관심 지표가 수렴하는지 확인합니다. 500 kHz·듀티 25% 벅의 마지막 20주기에서 200 ns(주기의 1/10)일 때 PSIM 대비 인덕터 RMS·피크 한도를 넘었고, 100 ns(1/20)에서는 평균·RMS·피크 1%와 리플 5% 기준을 충족했습니다. [측정 조건과 판정](../spikes/2026-12-08-buck25-psim-step.md)
+
+적용 해석 간격이 가장 짧은 스위칭 주기의 1/20을 넘으면 `warnings`에 `coarseTimeStep` 경고가 한 건 들어갑니다. 해석은 그대로 계속합니다. 비교기로 이어지는 연속 입력 경로의 캐리어와 `pwm`·`dutyPwm`·`digitalPwm`의 주파수를 비교합니다. `phaseShiftPwm`은 실행 중 지령이 바뀔 수 있어 설정 상한 `maxFrequency_Hz`를 씁니다.
+
+경고의 `partIds`는 최고 주파수(`frequency_Hz`)를 가진 모든 신호원입니다. `recommendedStep_s`는 권장 간격(초), `timeStep_s`는 [기존 캐리어 상한](file-format.md#해석-설정)을 반영한 적용 간격(초)입니다. 공진 주기는 이 계산에 포함되지 않습니다. [빠른 공진이 있는 회로](../spikes/2026-12-12-coarse-step-cllc.md)는 경고가 없어도 간격을 줄여 결과를 비교하세요.
+
+최상위 회로의 `inspect` 응답에는 같은 네 필드와 경고 여부 `coarse`를 담은 `stepGuidance`가 들어갑니다. 스위칭 주기를 구할 수 없으면 이 항목을 생략합니다. `coarse`가 참이고 저장 간격을 유지할 수 있으면 `applyStep_s`에 적용할 값이 들어갑니다. 예를 들어 PFC 예제의 권장 상한은 800 ns이지만 저장 간격 1 µs를 정수로 나누기 위해 500 ns를 적용합니다. 이 값으로 `setSimulation`의 `timeStep_s`를 바꿀 수 있습니다. 안내 자체는 회로에 저장하지 않습니다.
+
+### 파형 기록
 
 결과 파일에서 같은 시각의 두 행은 왼쪽 극한과 오른쪽 극한 순으로 기록합니다. 한 시각에 세 행 이상은 두지 않습니다. `outputStep_s`를 지정하면 저장 격자 밖의 전환은 적분에 반영되고, 저장 격자는 시각 0을 기준으로 합니다. `outputStart_s`로 기록을 늦추면 기존 격자나 적분 결과에서 그 시각 이상의 행만 남깁니다. 종료점은 항상 포함합니다. 예를 들어 종료 시각이 140 ms인 PFC 회로에서 `[{"op":"setSimulation","key":"outputStart_s","value":0.12}]`를 적용하면 마지막 20 ms의 파형을 저장합니다.
 

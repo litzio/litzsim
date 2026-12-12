@@ -1499,6 +1499,19 @@ impl Circuit {
 }
 
 impl Simulation {
+    /// Keep an explicit recording grid intact when applying a smaller step.
+    pub(crate) fn step_at_most(&self, limit: f64) -> Option<f64> {
+        let mut candidate = self.clone();
+        candidate.time_step_s = limit;
+        if let Some(output) = self.output_step_s
+            && candidate.validate().is_err()
+        {
+            candidate.time_step_s = output / (output / limit).ceil();
+        }
+        candidate.validate().ok()?;
+        Some(candidate.time_step_s)
+    }
+
     fn validate(&self) -> Result<(), Error> {
         if let Some(model) = &self.model
             && model != "mna"
