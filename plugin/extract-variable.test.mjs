@@ -22,12 +22,14 @@ test("extractable rows share the editor's numeric fields and explain blocked val
   let sheet = await fixture();
   const ids = ["L1", "L2"];
   assert.equal(inductance(targets(sheet, ids)).problem, "");
+  assert.equal(targets(sheet, ids).values.find(field => field.name === "dcr_ohm").problem, "");
   assert.equal(inductance(targets(sheet, ids)).source, "100uH");
   assert.equal(targets(sheet, ["PI_V"]).values.length, 5);
   assert.deepEqual(targets(sheet, ["GND"]).values, []);
   sheet = await apply(sheet, [
     { op: "setParameter", id: "L2", key: "inductance_H", value: 0.00012 },
     { op: "setParameter", id: "L2", key: "initialCurrent_A", value: "2*0.125" },
+    { op: "setParameter", id: "L2", key: "dcr_ohm", value: 0.1 },
   ]);
   const selected = targets(sheet, ids);
   assert.equal(inductance(selected).problem, "값이 서로 다름");

@@ -314,6 +314,11 @@ pub fn operation_schema() -> Value {
             {"op":"setVariable", "name":"f_c", "value":"2k"},
             {"op":"setParameter", "id":"TF1", "key":"expression", "value":"f_c/(s+f_c)"},
         ],
+        [
+            {"op":"setParameter", "id":"L1", "key":"dcr_ohm", "value":0.1},
+            {"op":"setParameter", "id":"Q1", "key":"onResistance_ohm", "value":0.05},
+            {"op":"setParameter", "id":"D1", "key":"onResistance_ohm", "value":0.05},
+        ],
         [{"op":"removeVariable", "name":"unused"}],
         [{"op":"renameLabelGroup", "id":"LABEL1", "text":"Gate"}],
         [{"op":"rotateGroup", "ids":["PI_I", "PI_V"]}],

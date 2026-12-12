@@ -83,7 +83,7 @@ impl Companion {
                 let minus_z = -(raw(2.0) * raw(l) / raw(h));
                 (
                     true,
-                    minus_z.clone(),
+                    minus_z.clone() + -raw(series),
                     minus_z * initial + -(raw(l) * raw(slope)),
                 )
             }
@@ -98,7 +98,7 @@ impl Companion {
             Self::HeldCurrent => (false, raw(1.0), initial),
             Self::Inductive { l, h } => {
                 let minus_z = -(raw(l) / raw(h));
-                (true, minus_z.clone(), minus_z * initial)
+                (true, minus_z.clone() + -raw(series), minus_z * initial)
             }
             Self::Capacitive { h, c } => (true, -(raw(series) + raw(h) / raw(c)), initial),
         }
