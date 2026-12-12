@@ -1,5 +1,7 @@
 //! Row-scaled MNA factorization.
 
+use std::ops::{BitAnd, BitOr, BitOrAssign, BitXor, BitXorAssign, Not, Shl, Shr, Sub};
+
 fn row_scale(coefficients: impl Iterator<Item = f64>) -> f64 {
     let scale = coefficients.map(f64::abs).fold(0.0, f64::max);
     if scale > 0.0 && scale.is_finite() {
@@ -11,22 +13,73 @@ fn row_scale(coefficients: impl Iterator<Item = f64>) -> f64 {
 
 const MASK_WIDTH: usize = u64::BITS as usize;
 
-fn indices(mut mask: u64) -> impl Iterator<Item = usize> {
+const WIDE_MASK_WIDTH: usize = u128::BITS as usize;
+
+// Specialize the same elimination loop for both widths. Small matrices keep
+// single-word arithmetic, including the inner bit scans.
+trait Mask:
+    Copy
+    + Default
+    + PartialEq
+    + BitAnd<Output = Self>
+    + BitOr<Output = Self>
+    + BitOrAssign
+    + BitXor<Output = Self>
+    + BitXorAssign
+    + Not<Output = Self>
+    + Shl<usize, Output = Self>
+    + Shr<usize, Output = Self>
+    + Sub<Output = Self>
+{
+    const ONE: Self;
+    const MAX: Self;
+    fn trailing_zeros(self) -> u32;
+}
+
+impl Mask for u64 {
+    const ONE: Self = 1;
+    const MAX: Self = u64::MAX;
+    fn trailing_zeros(self) -> u32 {
+        self.trailing_zeros()
+    }
+}
+
+impl Mask for u128 {
+    const ONE: Self = 1;
+    const MAX: Self = u128::MAX;
+    fn trailing_zeros(self) -> u32 {
+        self.trailing_zeros()
+    }
+}
+
+fn indices<M: Mask>(mut mask: M) -> impl Iterator<Item = usize> {
     std::iter::from_fn(move || {
-        if mask == 0 {
+        if mask == M::default() {
             return None;
         }
         let index = mask.trailing_zeros() as usize;
-        mask &= mask - 1;
+        mask = mask & (mask - M::ONE);
         Some(index)
     })
+}
+
+enum Touched {
+    Narrow(Vec<u64>),
+    Wide(Vec<u128>),
+    Dense,
+}
+
+fn clear_row<M: Mask>(row: &mut [f64], mask: &mut M) {
+    for j in indices(std::mem::take(mask)) {
+        row[j] = 0.;
+    }
 }
 
 pub(super) struct MatrixBuffer {
     rows: Vec<Vec<f64>>,
     // Includes every cell written since clear, even after cancellation to +0.
     // The masks move with their rows. Matrices wider than a mask use dense rows.
-    touched: Vec<u64>,
+    touched: Touched,
 }
 
 impl MatrixBuffer {
@@ -34,42 +87,55 @@ impl MatrixBuffer {
         Self {
             rows: vec![vec![0.; size]; size],
             touched: if size <= MASK_WIDTH {
-                vec![0; size]
+                Touched::Narrow(vec![0; size])
+            } else if size <= WIDE_MASK_WIDTH {
+                Touched::Wide(vec![0; size])
             } else {
-                Vec::new()
+                Touched::Dense
             },
         }
     }
 
     pub(super) fn add(&mut self, i: usize, j: usize, value: f64) {
         self.rows[i][j] += value;
-        if !self.touched.is_empty() {
-            self.touched[i] |= 1 << j;
+        match &mut self.touched {
+            Touched::Narrow(masks) => masks[i] |= 1 << j,
+            Touched::Wide(masks) => masks[i] |= 1 << j,
+            Touched::Dense => {}
         }
     }
 
     pub(super) fn set_gauge(&mut self, i: usize) {
         let row = &mut self.rows[i];
-        if self.touched.is_empty() {
-            row.fill(0.);
-        } else {
-            for j in indices(self.touched[i]) {
-                row[j] = 0.;
+        match &mut self.touched {
+            Touched::Narrow(masks) => {
+                clear_row(row, &mut masks[i]);
+                masks[i] = 1 << i;
             }
-            self.touched[i] = 1 << i;
+            Touched::Wide(masks) => {
+                clear_row(row, &mut masks[i]);
+                masks[i] = 1 << i;
+            }
+            Touched::Dense => row.fill(0.),
         }
         row[i] = 1.;
     }
 
     pub(super) fn clear(&mut self) {
-        if self.touched.is_empty() {
-            for row in &mut self.rows {
-                row.fill(0.);
+        match &mut self.touched {
+            Touched::Narrow(masks) => {
+                for (row, mask) in self.rows.iter_mut().zip(masks) {
+                    clear_row(row, mask);
+                }
             }
-        } else {
-            for (row, mask) in self.rows.iter_mut().zip(&mut self.touched) {
-                for j in indices(std::mem::take(mask)) {
-                    row[j] = 0.;
+            Touched::Wide(masks) => {
+                for (row, mask) in self.rows.iter_mut().zip(masks) {
+                    clear_row(row, mask);
+                }
+            }
+            Touched::Dense => {
+                for row in &mut self.rows {
+                    row.fill(0.);
                 }
             }
         }
@@ -116,8 +182,14 @@ impl Factors {
         self.lower.clear();
         self.upper.clear();
 
-        if !matrix.touched.is_empty() {
-            return self.build_masked(matrix);
+        match &mut matrix.touched {
+            Touched::Narrow(masks) => {
+                return self.build_masked(&mut matrix.rows, masks, &mut [0; MASK_WIDTH]);
+            }
+            Touched::Wide(masks) => {
+                return self.build_masked(&mut matrix.rows, masks, &mut [0; WIDE_MASK_WIDTH]);
+            }
+            Touched::Dense => {}
         }
 
         let n = matrix.rows.len();
@@ -138,34 +210,34 @@ impl Factors {
         self.eliminate_dense(&mut matrix.rows)
     }
 
-    fn build_masked(&mut self, matrix: &mut MatrixBuffer) -> Result<(), usize> {
-        let mut columns = [0; MASK_WIDTH];
+    fn build_masked<M: Mask>(
+        &mut self,
+        rows: &mut [Vec<f64>],
+        touched: &mut [M],
+        columns: &mut [M],
+    ) -> Result<(), usize> {
         self.skip_zeros = true;
-        for (i, (row, &mask)) in matrix.rows.iter_mut().zip(&matrix.touched).enumerate() {
+        for (i, (row, &mask)) in rows.iter_mut().zip(touched.iter()).enumerate() {
             let scale = row_scale(indices(mask).map(|j| row[j]));
             self.row_scales.push(scale);
             for j in indices(mask) {
                 row[j] /= scale;
                 self.skip_zeros &= row[j].is_finite() && row[j].to_bits() != (-0.0f64).to_bits();
-                columns[j] |= 1 << i;
+                columns[j] |= M::ONE << i;
             }
         }
         if !self.skip_zeros {
             // Scaling has already run. Dense elimination can write any cell,
             // including -0 or NaN from a zero product, so clear them all later.
-            matrix
-                .touched
-                .fill(u64::MAX >> (MASK_WIDTH - matrix.rows.len()));
-            return self.eliminate_dense(&mut matrix.rows);
+            touched.fill(M::MAX >> (columns.len() - rows.len()));
+            return self.eliminate_dense(rows);
         }
 
-        // The finite growth bound holds for at most MASK_WIDTH columns.
+        // The finite growth bound holds for both mask widths.
         // As in dense elimination, visit pivot candidates and entries in
         // increasing index order. Untouched cells are always positive zero.
-        let rows = &mut matrix.rows;
-        let touched = &mut matrix.touched;
         for k in 0..rows.len() {
-            let after_k = (u64::MAX << k) << 1;
+            let after_k = (M::MAX << k) << 1;
             let mut pivot = k;
             let mut largest = rows[k][k].abs();
             for i in indices(columns[k] & after_k) {
@@ -180,9 +252,9 @@ impl Factors {
             }
             self.pivots.push(pivot);
             if pivot != k {
-                let swapped = (1 << k) | (1 << pivot);
+                let swapped = (M::ONE << k) | (M::ONE << pivot);
                 // Earlier columns are no longer used.
-                for j in indices((touched[k] ^ touched[pivot]) & (u64::MAX << k)) {
+                for j in indices((touched[k] ^ touched[pivot]) & (M::MAX << k)) {
                     columns[j] ^= swapped;
                 }
                 rows.swap(k, pivot);
@@ -193,12 +265,12 @@ impl Factors {
             let upper = &head[k];
             let diagonal = upper[k];
             self.diagonal.push(diagonal);
-            let mut upper_mask = 0;
+            let mut upper_mask = M::default();
             for j in indices(touched[k] & after_k) {
                 let coefficient = upper[j];
                 if coefficient != 0. {
                     self.upper.values.push((j, coefficient));
-                    upper_mask |= 1 << j;
+                    upper_mask |= M::ONE << j;
                 }
             }
             self.upper.finish_group();
@@ -212,7 +284,7 @@ impl Factors {
                 let factor = row[k] / diagonal;
                 self.lower.values.push((i, factor));
                 for j in indices(upper_mask & !touched[i]) {
-                    columns[j] |= 1 << i;
+                    columns[j] |= M::ONE << i;
                 }
                 touched[i] |= upper_mask;
                 for &(j, coefficient) in upper {
@@ -372,7 +444,7 @@ fn coefficient_at(
 
 #[cfg(test)]
 mod tests {
-    use super::{Factors, MatrixBuffer};
+    use super::{Factors, MatrixBuffer, Touched};
 
     fn stamp(buffer: &mut MatrixBuffer, rows: &[Vec<f64>]) {
         for (i, row) in rows.iter().enumerate() {
@@ -439,10 +511,13 @@ mod tests {
             seed ^= seed << 17;
             seed
         };
-        for n in [2, 8, 19, 44, 64, 65] {
+        for n in [2, 8, 19, 44, 64, 65, 67, 128, 129] {
             let mut matrix = MatrixBuffer::new(n);
             let mut dense = MatrixBuffer::new(n);
-            dense.touched.clear();
+            dense.touched = Touched::Dense;
+            if (65..=128).contains(&n) {
+                assert!(matches!(matrix.touched, Touched::Wide(_)));
+            }
             let mut factors = Factors::default();
             let mut reference = Factors::default();
             for trial in 0..24 {
