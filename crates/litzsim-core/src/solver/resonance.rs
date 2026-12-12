@@ -102,7 +102,7 @@ pub(super) fn fastest(devices: &[Device<'_>], stop: f64) -> Option<(f64, Vec<Str
                 join(&mut fixed, d.p.unwrap_or(nodes), d.n.unwrap_or(nodes))
             }
             Kind::IdealTransformer { p2, n2, ratio } => transformers.push((port, (p2, n2), ratio)),
-            Kind::Diode => {
+            Kind::Diode(_) => {
                 diodes.insert(port);
             }
             Kind::Nmos(_) => switches.push(port),

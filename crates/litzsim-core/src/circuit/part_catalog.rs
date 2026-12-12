@@ -419,7 +419,7 @@ pub fn part_info(kind: &str) -> Option<PartInfo<'_>> {
             finite: "Gate high selects a low finite drain-source resistance. With gate low an intrinsic diode can conduct from s to d; onResistance_ohm applies to both conduction paths (0 selects 10 µΩ). Blocking uses 10 MΩ.",
         }),
         "diode" => Some(KernelModels {
-            finite: "Anode a to cathode k. onResistance_ohm sets conduction resistance (0 selects 10 µΩ), with no fixed forward-voltage drop. Blocking uses 10 MΩ.",
+            finite: "Anode a to cathode k. onResistance_ohm sets conduction resistance (0 selects 10 µΩ), and forwardVoltage_V sets the turn-on threshold and fixed drop (default 0 V). Blocking uses 10 MΩ.",
         }),
         _ => None,
     };

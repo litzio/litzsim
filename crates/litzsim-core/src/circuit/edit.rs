@@ -318,6 +318,7 @@ pub fn operation_schema() -> Value {
             {"op":"setParameter", "id":"L1", "key":"dcr_ohm", "value":0.1},
             {"op":"setParameter", "id":"Q1", "key":"onResistance_ohm", "value":0.05},
             {"op":"setParameter", "id":"D1", "key":"onResistance_ohm", "value":0.05},
+            {"op":"setParameter", "id":"D1", "key":"forwardVoltage_V", "value":0.7},
         ],
         [{"op":"removeVariable", "name":"unused"}],
         [{"op":"renameLabelGroup", "id":"LABEL1", "text":"Gate"}],

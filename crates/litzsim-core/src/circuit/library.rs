@@ -153,10 +153,19 @@ impl PartDefinition {
     }
 
     pub(crate) fn series_resistance(self) -> Option<(&'static str, f64)> {
-        self.defaults.iter().copied().find(|(key, _)| {
+        self.optional_nonnegative()
+            .find(|(key, _)| key.ends_with("_ohm"))
+    }
+
+    pub(super) fn optional_nonnegative(self) -> impl Iterator<Item = (&'static str, f64)> {
+        self.defaults.iter().copied().filter(|(key, _)| {
             matches!(
                 *key,
-                "esr_ohm" | "internalResistance_ohm" | "dcr_ohm" | "onResistance_ohm"
+                "esr_ohm"
+                    | "internalResistance_ohm"
+                    | "dcr_ohm"
+                    | "onResistance_ohm"
+                    | "forwardVoltage_V"
             )
         })
     }
@@ -228,7 +237,7 @@ define_part_terminals! {
         ),
         TRANSFORMER_KIND => (&TRANSFORMER_PINS, &[(TURNS_RATIO, 1.0)]),
         "ground" => (&["ref"], &[]),
-        "diode" => (&["a", "k"], &[("onResistance_ohm", 0.0)]),
+        "diode" => (&["a", "k"], &[("onResistance_ohm", 0.0), ("forwardVoltage_V", 0.0)]),
         "nmos" => (&["d", "g", "s"], &[("onResistance_ohm", 0.0)]),
         "timedSwitch" => (
             &["p", "n"],
@@ -523,19 +532,20 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
 }
 
 /// Check local constraints on the numeric slots before inspecting connectivity
-/// or building solver equations. Optional resistances use the library defaults.
+/// or building solver equations. Optional parameters use the library defaults.
 pub(super) fn validate_numeric_domains(id: &str, part: &super::Part) -> Result<(), super::Error> {
     let number = |key: &str| part.parameters[key].as_f64().expect("validated parameter");
     let domain = |key: &str, message: String| super::Error::parameter_domain(id, key, message);
     let definition = part_definition(&part.kind).expect("validated part");
-    if let Some((key, _)) = definition.series_resistance()
-        && part
+    for (key, _) in definition.optional_nonnegative() {
+        if part
             .parameters
             .get(key)
             .and_then(serde_json::Value::as_f64)
             .is_some_and(|value| value < 0.0)
-    {
-        return Err(domain(key, format!("{key} must be nonnegative")));
+        {
+            return Err(domain(key, format!("{key} must be nonnegative")));
+        }
     }
     let positive = match part.kind.as_str() {
         "resistor" => Some("resistance_ohm"),

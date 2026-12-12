@@ -294,6 +294,7 @@ struct Rows {
     key_devices: Vec<usize>,
     rhs_devices: Vec<usize>,
     rhs_rows: Vec<usize>,
+    forward_drops: Vec<(usize, usize, f64)>,
     /// Each storage device's companion in the current solve.
     companions: Vec<Option<Companion>>,
     /// The last stage's backward Euler history, from which an accepted
@@ -361,6 +362,14 @@ impl Rows {
             .enumerate()
             .filter_map(|(i, d)| matches!(d.kind, Kind::SignalSource { .. }).then_some(i))
             .collect();
+        let forward_drops: Vec<_> = devices
+            .iter()
+            .enumerate()
+            .filter_map(|(i, d)| match d.kind {
+                Kind::Diode(vf) if vf > 0. => Some((i, d.branch(), vf)),
+                _ => None,
+            })
+            .collect();
         let rhs_devices: Vec<_> = devices
             .iter()
             .enumerate()
@@ -405,7 +414,12 @@ impl Rows {
                     (d.storage().is_some() || d.mode_coefficient().is_some()).then_some(i)
                 })
                 .collect(),
-            rhs_rows: rhs_devices.iter().map(|&i| devices[i].branch()).collect(),
+            rhs_rows: rhs_devices
+                .iter()
+                .map(|&i| devices[i].branch())
+                .chain(forward_drops.iter().map(|&(_, row, _)| row))
+                .collect(),
+            forward_drops,
             rhs_devices,
             companions: vec![None; devices.len()],
             history: vec![(0., 0.); devices.len()],
@@ -662,6 +676,12 @@ impl Rows {
         let reuse_trial = !cacheable && self.trial_key.as_ref() == Some(&self.key);
         self.stamp_matrix = cached.is_none() && !reuse_trial;
         self.b.fill(0.);
+        // The conducting row is V(a) - V(k) - Ron * I = Vf, even on a cache hit.
+        for &(i, row, vf) in &self.forward_drops {
+            if devices[i].conducting {
+                self.b[row] = vf;
+            }
+        }
         if self.stamp_matrix {
             self.a.clear();
         }
@@ -712,7 +732,10 @@ impl Rows {
                     self.add(k, k, 1.);
                 }
                 self.rhs(branch, command);
-            } else if matches!(d.kind, Kind::Nmos(_) | Kind::Diode | Kind::TimedSwitch(_)) {
+            } else if matches!(
+                d.kind,
+                Kind::Nmos(_) | Kind::Diode(_) | Kind::TimedSwitch(_)
+            ) {
                 if !self.stamp_matrix {
                     continue;
                 }
@@ -821,11 +844,11 @@ impl Rows {
 }
 
 fn margin(d: &Device, x: &[f64]) -> Option<f64> {
-    let sign = switch_sign(d)?;
+    let (sign, vf) = passive_junction(d)?;
     Some(if d.conducting {
         sign * x[d.branch()]
     } else {
-        -sign * d.voltage(x)
+        vf - sign * d.voltage(x)
     })
 }
 
@@ -923,7 +946,7 @@ fn resolve_modes(
     let passive: Vec<_> = devices
         .iter()
         .enumerate()
-        .filter_map(|(i, d)| switch_sign(d).map(|_| i))
+        .filter_map(|(i, d)| passive_junction(d).map(|_| i))
         .collect();
     let mut seen = BTreeSet::new();
     let mut single = false;
@@ -1609,7 +1632,7 @@ pub(super) fn simulate(
         junctions: devices
             .iter()
             .enumerate()
-            .filter_map(|(i, d)| matches!(d.kind, Kind::Diode | Kind::Nmos(_)).then_some(i))
+            .filter_map(|(i, d)| matches!(d.kind, Kind::Diode(_) | Kind::Nmos(_)).then_some(i))
             .collect(),
         candidates: Vec::new(),
     };
