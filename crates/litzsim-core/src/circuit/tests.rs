@@ -295,12 +295,12 @@ fn mirrors_across_sheet_axes_at_every_rotation_and_restores_on_undo() {
         id: id.clone(),
         axis,
     };
-    // Q1 has its center at [8, 2]. D, G and S have asymmetric offsets.
+    // Q1 starts at 270° around [8, 2]. D, G and S have asymmetric offsets.
     for expected in [
+        [[7, 2], [8, 3], [9, 2]],
         [[8, 1], [7, 2], [8, 3]],
         [[9, 2], [8, 1], [7, 2]],
         [[8, 3], [9, 2], [8, 1]],
-        [[7, 2], [8, 3], [9, 2]],
     ] {
         let pins = |document: &Document| {
             let position = document.inspect().pin_positions;
@@ -512,7 +512,12 @@ fn group_transforms_match_single_part_edits_and_reject_unknown_parts_atomically(
 
 #[test]
 fn canonical_orientation_elides_zero_and_folds_double_reflection() {
-    let original = Document::from_bytes(BUCK).unwrap();
+    let mut input: Value = serde_json::from_slice(BUCK).unwrap();
+    input["layout"]["Q1"]
+        .as_object_mut()
+        .unwrap()
+        .remove("rotation");
+    let original = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
     let revision = original.revision();
     let rotate = || Operation::Rotate { id: "Q1".into() };
     let ops = [rotate(), rotate(), rotate(), rotate()];
@@ -521,7 +526,6 @@ fn canonical_orientation_elides_zero_and_folds_double_reflection() {
     assert_eq!(cycled.receipt.after_revision, revision);
     assert!(cycled.receipt.modified.is_empty());
 
-    let mut input = json!(original);
     input["layout"]["Q1"]["rotation"] = json!(0);
     let explicit_zero = Document::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
     assert_eq!(explicit_zero.to_bytes(), original.to_bytes());
@@ -831,7 +835,9 @@ fn batch_is_atomic_and_receipt_tracks_net_merges_deletes_and_undo() {
         })
     );
     assert!(!edited.document.0.layout.contains_key("Q1"));
-    assert!(edited.document.0.bends.as_ref().unwrap().is_empty());
+    let mut remaining = document.0.bends.clone().unwrap();
+    assert!(remaining.remove("Q1.d").is_some());
+    assert_eq!(edited.document.0.bends, Some(remaining));
 
     let disconnected = apply(
         &edited.document,
@@ -1896,7 +1902,7 @@ fn rename_updates_every_reference_round_trips_and_names_the_channel() {
         edited.document,
         Document::from_bytes(expected.as_bytes()).unwrap()
     );
-    assert_eq!(edited.document.layout_bend("Q_high.d"), Some([0, 1]));
+    assert_eq!(edited.document.layout_bend("Q_high.d"), Some([0, 2]));
 
     let drawn = crate::layout::layout(&edited.document).unwrap();
     assert!(drawn.labels.iter().any(|label| label.text == "Vout"));
