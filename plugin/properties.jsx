@@ -400,12 +400,13 @@ function StepGuidance({ ui, guidance, edit, busy }) {
   const { frequency_Hz, recommendedStep_s, applyStep_s } = guidance;
   const frequency = formatSI(frequency_Hz, { unit: "Hz", digits: 4 });
   const limit = stepLimitText(recommendedStep_s);
-  const hint = `${frequency} · ${limit} 이하`;
+  const basis = guidance.basis === "resonance" ? "공진" : "스위칭";
+  const hint = `${basis} · ${limit} 이하`;
   const title = applyStep_s == null ? "저장 간격을 먼저 조정하세요."
     : applyStep_s === recommendedStep_s ? "권장 해석 간격 적용"
     : `저장 간격을 유지하도록 ${formatSI(applyStep_s, { unit: "s" })} 적용`;
   return <div style={{ ...styles.fact, flexWrap: "nowrap", gap: "var(--space-1)", fontSize: "var(--font-size-xs)" }}>
-    <span title={hint} style={{ color: "var(--id-color-warning)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{hint}</span>
+    <span title={`${basis} ${frequency} · ${limit} 이하`} style={{ color: "var(--id-color-warning)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{hint}</span>
     <ui.Button type="button" size="sm" title={title} disabled={busy || applyStep_s == null}
       style={{ height: "var(--size-control-compact)", paddingInline: "var(--space-2)", fontSize: "inherit" }}
       onClick={() => edit([{ op: "setSimulation", key: "timeStep_s", value: applyStep_s }])}>권장값 적용</ui.Button>
