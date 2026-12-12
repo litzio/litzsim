@@ -166,16 +166,6 @@ pub(super) enum Equation {
 }
 
 impl Equation {
-    fn held_output(&self, has_pwm_clocks: bool) -> bool {
-        matches!(
-            self,
-            Self::Sampler
-                | Self::ScheduledOutput
-                | Self::PhaseShiftPwm { .. }
-                | Self::Not { digital: true }
-        ) || !has_pwm_clocks && matches!(self, Self::Pwm)
-    }
-
     fn breaks_feedback(&self) -> bool {
         matches!(self, Self::Integrator { .. })
             || matches!(self, Self::TransferFunction(space) if space.d == 0.0)
@@ -946,8 +936,6 @@ pub(super) enum GateSource<'a> {
 pub(super) struct Control<'a> {
     blocks: Vec<Block<'a>>,
     order: Vec<usize>,
-    trial_order: Box<[usize]>,
-    evaluated_state_blocks: Box<[usize]>,
     feedback: Vec<Vec<FeedbackBlock>>,
     values: Vec<f64>,
     recorded: Vec<usize>,
@@ -1623,29 +1611,13 @@ impl<'a> Control<'a> {
             values[index] = not(values[blocks[index].inputs[0]]);
         }
         let late_affected = vec![false; blocks.len()];
-        let order: Vec<_> = order
+        let order = order
             .into_iter()
             .filter_map(|index| match feedback_of[index] {
                 Some(component) => {
                     (index == feedback_components[component][0]).then_some(blocks.len() + component)
                 }
                 None => Some(index),
-            })
-            .collect();
-        // Comparator trials use the compiled order, hold clocked outputs and
-        // have no PWM clocks. A feedback component executes as one entry.
-        let trial_order = order
-            .iter()
-            .copied()
-            .filter(|&index| {
-                if index >= blocks.len() {
-                    return ancestors[feedback_components[index - blocks.len()][0]];
-                }
-                let block = &blocks[index];
-                ancestors[index]
-                    && block.clock.is_none()
-                    && !block.equation.held_output(false)
-                    && !matches!(block.equation, Equation::Comparator)
             })
             .collect();
         let feedback = feedback_components
@@ -1658,14 +1630,7 @@ impl<'a> Control<'a> {
         let mut clocked_blocks = [Vec::new(), Vec::new()];
         let mut discontinuous_sources = Vec::new();
         let mut electrical_sensors = false;
-        let mut evaluated_state_blocks = Vec::new();
         for (index, block) in blocks.iter().enumerate() {
-            if matches!(
-                block.equation,
-                Equation::Pi { .. } | Equation::Integrator { .. } | Equation::TransferFunction(_)
-            ) {
-                evaluated_state_blocks.push(index);
-            }
             if block.clock.is_some() {
                 clocked_blocks[usize::from(drives_power[index])].push(index);
             }
@@ -1682,8 +1647,6 @@ impl<'a> Control<'a> {
         Ok(Some(Self {
             blocks,
             order,
-            trial_order,
-            evaluated_state_blocks: evaluated_state_blocks.into_boxed_slice(),
             feedback,
             values,
             recorded,
@@ -2358,20 +2321,15 @@ impl<'a> Control<'a> {
         endpoint: Option<&Self>,
         mut sense: impl FnMut(usize, RecordQuantity) -> f64,
     ) -> Result<bool, Error> {
-        let filter_probe_inputs = matches!(
+        let trial = matches!(
             evaluation,
-            Evaluation::Sample | Evaluation::RightProbe { .. }
+            Evaluation::Trial | Evaluation::Sample | Evaluation::RightProbe { .. }
         );
         let sample = evaluation == Evaluation::Sample;
         // A change of slope can place another comparator's root within this
         // very clock instant even when its inputs are distinguishable here.
         let mut changed = false;
-        let order: &[usize] = if evaluation == Evaluation::Trial {
-            &self.trial_order
-        } else {
-            &self.order
-        };
-        for &index in order {
+        for &index in &self.order {
             if index >= self.blocks.len() {
                 let component = &mut self.feedback[index - self.blocks.len()];
                 let first = component[0].index;
@@ -2379,7 +2337,7 @@ impl<'a> Control<'a> {
                 if evaluation == Evaluation::Late
                     || evaluation == Evaluation::Prepare && deferred
                     || evaluation == Evaluation::Finish && !deferred
-                    || filter_probe_inputs
+                    || trial
                         && !(if sample {
                             self.blocks[first].sample_input
                         } else {
@@ -2410,14 +2368,18 @@ impl<'a> Control<'a> {
             }
             let block = &self.blocks[index];
             let passthrough = block.equation.is_combinational();
-            if evaluation != Evaluation::Trial && block.equation.held_output(!clocks.is_empty())
+            if matches!(
+                block.equation,
+                Equation::Sampler | Equation::ScheduledOutput | Equation::PhaseShiftPwm { .. } | Equation::Not { digital: true }
+            )
+                || clocks.is_empty() && matches!(block.equation, Equation::Pwm)
                 || evaluation == Evaluation::Observe && self.drives_power[index] && matches!(block.equation, Equation::Comparator)
                 || evaluation == Evaluation::Prepare && block.deferred
                 || evaluation == Evaluation::Finish && !block.deferred
                 // Comparator outputs are held during a trial. The earliest
                 // crossing is accepted first, then its right value propagates
                 // through the evaluation order at that boundary.
-                || filter_probe_inputs && (!(if sample { block.sample_input } else { self.trial_inputs[index] })
+                || trial && (!(if sample { block.sample_input } else { self.trial_inputs[index] })
                     || block.clock.is_some()
                     || matches!(block.equation, Equation::Comparator))
                 || matches!(
@@ -2707,8 +2669,8 @@ impl<'a> Control<'a> {
     pub(super) fn reset_trial(&mut self, accepted: &Self) {
         self.values.copy_from_slice(&accepted.values);
         self.feedback.clone_from(&accepted.feedback);
-        for &index in &self.evaluated_state_blocks {
-            self.blocks[index].take_evaluated_state(&accepted.blocks[index]);
+        for (trial, block) in self.blocks.iter_mut().zip(&accepted.blocks) {
+            trial.take_evaluated_state(block);
         }
     }
 
