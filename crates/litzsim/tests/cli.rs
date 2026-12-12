@@ -2532,7 +2532,9 @@ fn file_commands_round_trip_and_reject_failed_batches() {
     let before = original["revision"].as_str().unwrap();
     assert_ne!(original["diskRevision"], original["revision"]);
     assert_eq!(original["pinNets"]["Q1.g"], "gate");
-    assert_eq!(original["pinPositions"]["Q1.g"], json!([7, 2]));
+    assert_eq!(original["pinPositions"]["Q1.d"], json!([7, 2]));
+    assert_eq!(original["pinPositions"]["Q1.g"], json!([8, 3]));
+    assert_eq!(original["pinPositions"]["Q1.s"], json!([9, 2]));
     assert_eq!(original["measurements"]["VC"]["fromPin"], "p");
 
     let apply = |ok| {
@@ -2602,7 +2604,9 @@ fn file_commands_round_trip_and_reject_failed_batches() {
         stored["document"]["parts"]["L1"]["record"],
         json!({"voltage": true, "current": true})
     );
-    assert_eq!(stored["pinPositions"]["Q1.g"], json!([9, 2]));
+    assert_eq!(stored["pinPositions"]["Q1.d"], json!([9, 2]));
+    assert_eq!(stored["pinPositions"]["Q1.g"], json!([8, 3]));
+    assert_eq!(stored["pinPositions"]["Q1.s"], json!([7, 2]));
     assert_eq!(stored["pinNets"]["Vout.p"], "output");
     assert_eq!(stored["measurements"]["Vout"]["fromPin"], "p");
     assert_eq!(
