@@ -2324,7 +2324,14 @@ fn sine_theta_output_edits_keep_wiring_until_disconnected_and_round_trip() {
     .unwrap();
     let connect = crate::layout::layout(&enabled.document).unwrap();
     assert_eq!(connect.pins["Va.theta"].signal_direction, Some("output"));
-    assert_eq!(connect.pins["Va.theta"].at, [32, 12 * 32]);
+    let va = original.document.0.layout["Va"];
+    let pitch = crate::layout::GRID_PITCH;
+    assert_eq!(
+        connect.pins["Va.theta"].at,
+        [(i64::from(va.x) + 1) * pitch, i64::from(va.y) * pitch]
+    );
+    let net = connect.pins["Va.theta"].net_id.unwrap();
+    assert_eq!(connect.pins["PARK.theta"].net_id, Some(net));
     let error = apply(
         &enabled.document,
         &enabled.document.revision(),
