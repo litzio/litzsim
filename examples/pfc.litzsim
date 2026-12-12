@@ -541,12 +541,12 @@
       "Cmp1L.plus"
     ],
     "Cmp1H": [
-      "Cmp1H.out",
-      "Tag_g1h_1.p"
+      "Q1H.g",
+      "Tag_g1h_2.p"
     ],
     "Cmp1L": [
-      "Cmp1L.out",
-      "Tag_g1l_1.p"
+      "Q1L.g",
+      "Tag_g1l_2.p"
     ],
     "sw2": [
       "L2.n",
@@ -559,20 +559,20 @@
       "Cmp2L.plus"
     ],
     "Cmp2H": [
-      "Cmp2H.out",
-      "Tag_g2h_1.p"
+      "Q2H.g",
+      "Tag_g2h_2.p"
     ],
     "Cmp2L": [
-      "Cmp2L.out",
-      "Tag_g2l_1.p"
+      "Q2L.g",
+      "Tag_g2l_2.p"
     ],
     "Cmp3H": [
-      "Cmp3H.out",
-      "Tag_g3h_1.p"
+      "Q3H.g",
+      "Tag_g3h_2.p"
     ],
     "Cmp3L": [
-      "Cmp3L.out",
-      "Tag_g3l_1.p"
+      "Q3L.g",
+      "Tag_g3l_2.p"
     ],
     "reference": [
       "Iref.out",
@@ -678,32 +678,32 @@
       "Tag_ff_3.p"
     ],
     "Cmp1H_2": [
-      "Q1H.g",
-      "Tag_g1h_2.p"
+      "Cmp1H.out",
+      "Tag_g1h_1.p"
     ],
     "Cmp1L_2": [
-      "Q1L.g",
-      "Tag_g1l_2.p"
+      "Cmp1L.out",
+      "Tag_g1l_1.p"
     ],
     "CS1_2": [
       "Error1.in2",
       "Tag_i_l1_2.p"
     ],
     "Cmp2H_2": [
-      "Q2H.g",
-      "Tag_g2h_2.p"
+      "Cmp2H.out",
+      "Tag_g2h_1.p"
     ],
     "Cmp2L_2": [
-      "Q2L.g",
-      "Tag_g2l_2.p"
+      "Cmp2L.out",
+      "Tag_g2l_1.p"
     ],
     "CS2_2": [
       "Error2.in2",
       "Tag_i_l2_2.p"
     ],
     "Cmp3H_2": [
-      "Q3H.g",
-      "Tag_g3h_2.p"
+      "Cmp3H.out",
+      "Tag_g3h_1.p"
     ],
     "Cmp3H_3": [
       "Duty1.in2",
@@ -714,8 +714,8 @@
       "Tag_g3h_4.p"
     ],
     "Cmp3L_2": [
-      "Q3L.g",
-      "Tag_g3l_2.p"
+      "Cmp3L.out",
+      "Tag_g3l_1.p"
     ]
   },
   "layout": {

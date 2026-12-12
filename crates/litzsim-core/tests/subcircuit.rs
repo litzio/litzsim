@@ -262,6 +262,10 @@ fn assert_same_run(folded: &Document, flat: &Document) {
     for field in ["parts", "nets"] {
         assert_eq!(expanded_names(folded, field), names(flat, field), "{field}");
     }
+    assert_same_waveforms(folded, flat);
+}
+
+fn assert_same_waveforms(folded: &Document, flat: &Document) {
     let inspect = serde_json::to_value(folded.inspect()).unwrap();
     let (folded, flat) = (run(folded), run(flat));
     for channel in folded.channels().iter().filter(|c| c.name.contains('/')) {
@@ -310,7 +314,31 @@ fn fold(original: &Value, stop: f64, ids: &[&str], name: &str) -> Document {
 fn pfc_control_in_one_definition_runs_like_the_flat_circuit() {
     let original = serde_json::from_str(include_str!("../../../examples/pfc.litzsim")).unwrap();
     let stop = 0.003;
-    let folded = fold(&original, stop, PFC_CONTROL, "Control");
+    // Labels are sheet-local. Select the control-side tags with their blocks.
+    let control_tags = [
+        "Tag_vac_2",
+        "Tag_vac_3",
+        "Tag_vac_4",
+        "Tag_vdc_2",
+        "Tag_iref_1",
+        "Tag_iref_2",
+        "Tag_iref_3",
+        "Tag_ff_1",
+        "Tag_ff_2",
+        "Tag_ff_3",
+        "Tag_i_l1_2",
+        "Tag_i_l2_2",
+        "Tag_g1h_1",
+        "Tag_g1l_1",
+        "Tag_g2h_1",
+        "Tag_g2l_1",
+        "Tag_g3h_1",
+        "Tag_g3h_3",
+        "Tag_g3h_4",
+        "Tag_g3l_1",
+    ];
+    let ids = [PFC_CONTROL, &control_tags].concat();
+    let folded = fold(&original, stop, &ids, "Control");
     let stored = serde_json::to_value(&folded).unwrap();
     assert_eq!(
         stored["subcircuits"]["Control"]["parts"]["Cmp1H"]["type"],
@@ -322,7 +350,45 @@ fn pfc_control_in_one_definition_runs_like_the_flat_circuit() {
     );
     let mut flat = fixture("pfc-control-flat.litzsim");
     flat["simulation"]["stopTime_s"] = json!(stop);
-    assert_same_run(&folded, &document(&flat));
+    let flat = document(&flat);
+    // Keep the independently wired reference. Assert every original ID plus
+    // the exact tags and extra wire segments in the labeled drawing.
+    let mut parts = names(&flat, "parts");
+    parts.extend(control_tags.map(|id| format!("X1_{id}")));
+    parts.extend(
+        [
+            "Tag_vac_1",
+            "Tag_vdc_1",
+            "Tag_i_l1_1",
+            "Tag_i_l2_1",
+            "Tag_g1h_2",
+            "Tag_g1l_2",
+            "Tag_g2h_2",
+            "Tag_g2l_2",
+            "Tag_g3h_2",
+            "Tag_g3l_2",
+        ]
+        .map(String::from),
+    );
+    parts.sort();
+    assert_eq!(expanded_names(&folded, "parts"), parts);
+    let mut nets = names(&flat, "nets");
+    nets.extend(
+        [
+            "X1_Cmp3H_3",
+            "X1_Cmp3H_4",
+            "X1_feedforward_2",
+            "X1_feedforward_3",
+            "X1_pol_3",
+            "X1_pol_4",
+            "X1_reference_2",
+            "X1_reference_3",
+        ]
+        .map(String::from),
+    );
+    nets.sort();
+    assert_eq!(expanded_names(&folded, "nets"), nets);
+    assert_same_waveforms(&folded, &flat);
 }
 
 #[test]
