@@ -38,8 +38,9 @@ const DELETING: &str = ".deleting";
 const KEEP: usize = 10;
 const KEEP_BYTES: u64 = 2_000_000_000;
 const POLL: Duration = Duration::from_millis(10);
+const FIRST_PROGRESS: Duration = Duration::from_millis(25);
 const PROGRESS: Duration = Duration::from_millis(100);
-const FIRST_FLUSH: Duration = Duration::from_millis(80);
+const FIRST_FLUSH: Duration = Duration::from_millis(10);
 const FLUSH: Duration = Duration::from_millis(150);
 const GRACE: Duration = Duration::from_millis(250);
 
@@ -1232,7 +1233,7 @@ fn solve_staged(path: &Path) -> Result<(), Value> {
     let started = Instant::now();
     let mut next_poll = started;
     let mut next_flush = started + FIRST_FLUSH;
-    let mut next_progress = started + PROGRESS;
+    let mut next_progress = started + FIRST_PROGRESS;
     let mut progress_error = None;
     let staged = path.join(STAGED);
     let start_cycles = solver::thread_cycles();
