@@ -882,6 +882,74 @@ fn examples_are_connected_clear_and_deterministic() {
 }
 
 #[test]
+fn automatic_tee_taps_a_horizontal_bridge_leg_between_the_switches() {
+    // The inductor comes first in sheet order. Attaching the left switch
+    // first used to take the branch all the way to its source terminal.
+    let doc = document(&json!({
+        "version":21, "simulation":{"timeStep_s":1e-6,"stopTime_s":0.001},
+        "parts":{
+            "H":{"type":"nmos","parameters":{}},
+            "L":{"type":"nmos","parameters":{}},
+            "L1":{"type":"inductor","parameters":{"inductance_H":0.0004,"initialCurrent_A":0}}
+        },
+        "nets":{"sw":["H.s","L.d","L1.n"]},
+        "layout":{
+            "H":{"x":0,"y":0,"rotation":270},
+            "L":{"x":10,"y":0,"rotation":270},
+            "L1":{"x":7,"y":-5,"rotation":180}
+        }
+    }));
+    let drawing = layout(&doc);
+    assert!(drawing.issues.is_empty());
+    check_geometry(&doc, &drawing);
+    assert_eq!(drawing.quality.bend_count, 0);
+    assert_eq!(drawing.junctions[0].at, scene([6, 0]));
+}
+
+#[test]
+fn automatic_tees_keep_the_pfc_stems_straight() {
+    let mut fixture: Value =
+        serde_json::from_slice(include_bytes!("../../../../examples/pfc.litzsim")).unwrap();
+    let stems = [
+        ("Duty1", "Duty1.out"),
+        ("Duty2", "Duty2.out"),
+        ("car1", "Car1.out"),
+        ("car2", "Car2.out"),
+        ("pol_4", "Tag_vac_4.p"),
+        ("zero", "Zero.out"),
+        ("sw1", "L1.n"),
+        ("sw2", "L2.n"),
+    ];
+    for (net, _) in stems {
+        fixture["routes"].as_object_mut().unwrap().remove(net);
+    }
+    let doc = document(&fixture);
+    let drawing = layout(&doc);
+    assert!(drawing.issues.is_empty());
+    check_geometry(&doc, &drawing);
+    for (net, stem) in stems {
+        let tee = drawing.junctions.iter().find(|j| j.net_id == net).unwrap();
+        let pin = drawing.pins[stem].at;
+        assert_eq!(pin[1], tee.at[1], "{net}");
+        let wires: Vec<_> = drawing
+            .segments
+            .iter()
+            .filter(|s| s.net_id == net)
+            .collect();
+        assert!(
+            wires
+                .iter()
+                .any(|s| Rect::between(s.from, s.to) == Rect::between(pin, tee.at))
+        );
+        assert_eq!(
+            wires.len(),
+            if net.starts_with("sw") { 3 } else { 5 },
+            "{net}"
+        );
+    }
+}
+
+#[test]
 fn automatic_routes_keep_signal_crossings_and_rail_turns_down() {
     // The saved waypoints in these examples would hide routing regressions.
     let automatic = |bytes: &[u8]| {

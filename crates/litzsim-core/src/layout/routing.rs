@@ -642,6 +642,16 @@ fn first_pass<'a>(
 
         let mut route = grow(board, document, pins, leads, net, &ids);
         failed_after_rail |= used_rail && !route.failures.is_empty();
+        if allow_rails
+            && route.automatic()
+            && route.turns > 0
+            && let &[a, b, c] = ids.as_slice()
+            && let Some(tee) =
+                junction::automatic_tee(board, net, [a, b, c].map(|id| pins[id].at), &route)
+        {
+            used_rail = true;
+            route = tee;
+        }
         // Compare the rail and sheet orders before occupying any channel.
         // Keep the rail order for the single retry even if it loses here.
         if allow_rails
