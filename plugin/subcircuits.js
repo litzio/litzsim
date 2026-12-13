@@ -24,6 +24,7 @@ export function editorSheet(rootDocument, layout, trail = []) {
     nets: definition.nets,
     layout: definition.layout,
     bends: definition.bends ?? {},
+    routes: definition.routes ?? {},
     variables: definition.variables ?? {},
   } : rootDocument;
   return { rootDocument, document, revision: layout.revision, layout, trail, scope };

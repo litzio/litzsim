@@ -45,6 +45,12 @@ pub(crate) struct Subcircuit {
         deserialize_with = "super::optional_map"
     )]
     pub(crate) bends: Option<BTreeMap<String, Point>>,
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "crate::circuit::unique_map"
+    )]
+    pub(crate) routes: BTreeMap<String, crate::layout::RouteTree>,
 }
 
 /// Where an imported definition came from. Not used to simulate.
@@ -216,6 +222,7 @@ impl Circuit {
             nets: definition.nets.clone(),
             layout: definition.layout.clone(),
             bends: definition.bends.clone(),
+            routes: definition.routes.clone(),
             simulation: self.simulation.clone(),
             scope: Some(Arc::new(Scope {
                 name: name.into(),
@@ -232,6 +239,7 @@ impl Circuit {
         definition.nets = body.nets;
         definition.layout = body.layout;
         definition.bends = body.bends;
+        definition.routes = body.routes;
     }
 
     /// Attach each block's terminals from its definition. Parts of an unknown
@@ -582,6 +590,7 @@ impl Document {
         }
         circuit.layout.clear();
         circuit.bends = None;
+        circuit.routes.clear();
         Ok(Cow::Owned(Self(circuit, None)))
     }
 
@@ -799,6 +808,7 @@ fn expand(
             nets: definition.nets.clone(),
             layout: BTreeMap::new(),
             bends: None,
+            routes: BTreeMap::new(),
             simulation: circuit.simulation.clone(),
             scope: Some(Arc::new(Scope {
                 name: name.into(),

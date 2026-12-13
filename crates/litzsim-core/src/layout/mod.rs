@@ -6,6 +6,7 @@ use crate::circuit::{ClockChoices, Document, Error, LabelWarning, RecordQuantity
 use crate::solver::{InheritedClock, inherited_clocks};
 pub use quality::{LabelCandidate, LayoutQuality};
 pub use routing::fixed::RouteTree;
+pub(crate) use routing::junction::junction_routes;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -66,6 +67,7 @@ pub struct Layout<'a> {
     pub evaluated: crate::circuit::EvaluatedParameters<'a>,
     pub control_kinds: Vec<&'static str>,
     pub power_switch_kinds: Vec<&'static str>,
+    pub fixed_net_ids: BTreeSet<&'a str>,
     pub signal_nets: BTreeSet<&'a str>,
     pub symbols: Vec<Symbol<'a>>,
     pub pins: BTreeMap<String, Pin<'a>>,
@@ -230,7 +232,7 @@ pub struct Issue {
     pub area: Rect,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Target {
     pub kind: &'static str,
     pub id: String,
@@ -264,7 +266,7 @@ struct Obstacle<'a> {
 
 /// Compute the schematic from the normalized document, in scene units.
 pub fn layout(document: &Document) -> Result<Layout<'_>, Error> {
-    layout_with_routes(document, &BTreeMap::new())
+    layout_with_routes(document, &document.circuit().routes)
 }
 
 /// Preview fixed file nets in memory. Invalid trees fail before routing.
@@ -274,6 +276,16 @@ pub fn layout_with_routes<'a>(
     document: &'a Document,
     routes: &BTreeMap<String, RouteTree>,
 ) -> Result<Layout<'a>, Error> {
+    let (mut result, obstacles, fixed_turns) = prepare(document, routes)?;
+    let bend_count = routing::route(document, &obstacles, &mut result, routes) + fixed_turns;
+    result.quality = LayoutQuality::summarize(&result, bend_count);
+    Ok(result)
+}
+
+fn prepare<'a>(
+    document: &'a Document,
+    routes: &BTreeMap<String, RouteTree>,
+) -> Result<(Layout<'a>, Vec<Obstacle<'a>>, usize), Error> {
     let mut connections = document.circuit().connections();
     let signal_nets = connections.signal_nets().collect();
     let inherited_clocks = inherited_clocks(document.numeric(), &connections).unwrap_or_default();
@@ -285,6 +297,7 @@ pub fn layout_with_routes<'a>(
         evaluated: inspection.evaluated,
         control_kinds,
         power_switch_kinds,
+        fixed_net_ids: BTreeSet::new(),
         signal_nets,
         symbols: Vec::new(),
         pins: BTreeMap::new(),
@@ -351,6 +364,7 @@ pub fn layout_with_routes<'a>(
             .get_key_value(id)
             .ok_or_else(|| Error::invalid(id, format!("routes.{id} has no matching file net")))?;
         let tree = tree.normalized(net, terminals, &inspection.pin_positions)?;
+        result.fixed_net_ids.insert(net);
         fixed_turns += routing::fixed::draw_fixed(net, terminals, &tree, &mut result);
     }
     let reserved = routing::fixed::label_clearance(&result.segments);
@@ -378,9 +392,7 @@ pub fn layout_with_routes<'a>(
             }
         }
     }
-    let bend_count = routing::route(document, &obstacles, &mut result, routes) + fixed_turns;
-    result.quality = LayoutQuality::summarize(&result, bend_count);
-    Ok(result)
+    Ok((result, obstacles, fixed_turns))
 }
 
 impl Layout<'_> {
@@ -419,6 +431,17 @@ pub(crate) fn branch_cut(
         ));
     };
     let net = result.segments[cut].net_id;
+    if let Some(issue) = result.issues.iter().find(|issue| {
+        issue.code == "routeConflict" && issue.area.intersection(Rect::between(from, to)).is_some()
+    }) {
+        return Err(Error::invalid(
+            net,
+            format!(
+                "Route conflict at {:?}..{:?}. Use clearNetRoute on {} first",
+                issue.area.min, issue.area.max, issue.targets[0].id
+            ),
+        ));
+    }
     let mut far = BTreeSet::from([to]);
     let mut grown = true;
     while grown {

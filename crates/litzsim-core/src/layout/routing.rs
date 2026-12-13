@@ -1,4 +1,5 @@
 pub(super) mod fixed;
+pub(super) mod junction;
 
 use super::{
     GRID_PITCH, Issue, JUMP_RADIUS, Jump, Junction, Layout, Obstacle, Pin, Point, Rect, RouteTree,
@@ -150,6 +151,19 @@ impl Board<'_, '_> {
         goals: &BTreeSet<Point>,
         avoid: &BTreeSet<Point>,
     ) -> Option<Vec<Point>> {
+        self.search(net, (start, None), incoming_axis, lead, goals, avoid)
+            .map(|(_, path)| path)
+    }
+
+    fn search(
+        &self,
+        net: &str,
+        (start, first_step): (Point, Option<Point>),
+        incoming_axis: Option<Axis>,
+        lead: Option<Axis>,
+        goals: &BTreeSet<Point>,
+        avoid: &BTreeSet<Point>,
+    ) -> Option<(Cost, Vec<Point>)> {
         if self.wires.contains_key(&start) || !self.allows_node(net, start, true) {
             return None;
         }
@@ -210,7 +224,7 @@ impl Board<'_, '_> {
                     path.push(current.0);
                 }
                 path.reverse();
-                return Some(path);
+                return Some((cost, path));
             }
             if expanded == MAX_EXPANDED {
                 break;
@@ -224,7 +238,8 @@ impl Board<'_, '_> {
             for next in self.grid.neighbors(point) {
                 let goal = goal_at(next);
                 let axis = Axis::between(point, next);
-                if next == start
+                if (point == start && first_step.is_some_and(|first| next != first))
+                    || next == start
                     || (goal.is_none()
                         && (avoid.contains(&next) || !self.allows_node(net, next, false)))
                     || !self.allows_edge(point, next, axis)
@@ -397,22 +412,16 @@ impl Board<'_, '_> {
     }
 }
 
-pub(super) fn route<'a>(
+fn prepare_board<'a, 'b>(
     document: &'a Document,
-    obstacles: &[Obstacle<'a>],
-    layout: &mut Layout<'a>,
+    obstacles: &'b [Obstacle<'a>],
+    pins: &'b BTreeMap<String, Pin<'a>>,
+    symbols: &[super::Symbol],
+    segments: &[Segment],
+    issues: &mut Vec<Issue>,
     fixed: &BTreeMap<String, RouteTree>,
-) -> usize {
-    let Layout {
-        pins,
-        symbols,
-        segments,
-        junctions,
-        jumps,
-        issues,
-        signal_nets,
-        ..
-    } = layout;
+    junction: Option<Point>,
+) -> (Board<'a, 'b>, BTreeMap<&'b str, Axis>) {
     let mut grid_pins = GridPins::new();
     for (id, pin) in pins.iter() {
         grid_pins.entry(pin.at).or_default().push((id, pin));
@@ -459,13 +468,14 @@ pub(super) fn route<'a>(
     for (&id, &axis) in &leads {
         lead_points.entry(pins[id].at).or_default().push(axis);
     }
-    let mut board = Board {
+    let board = Board {
         grid: Grid::new(
             grid_pins
                 .keys()
                 .chain(bends.keys())
                 .copied()
-                .chain(segments.iter().flat_map(|s| [s.from, s.to])),
+                .chain(segments.iter().flat_map(|s| [s.from, s.to]))
+                .chain(junction),
             obstacles,
         ),
         obstacles,
@@ -480,6 +490,28 @@ pub(super) fn route<'a>(
         expanded: Cell::new(0),
     };
 
+    (board, leads)
+}
+
+pub(super) fn route<'a>(
+    document: &'a Document,
+    obstacles: &[Obstacle<'a>],
+    layout: &mut Layout<'a>,
+    fixed: &BTreeMap<String, RouteTree>,
+) -> usize {
+    let Layout {
+        pins,
+        symbols,
+        segments,
+        junctions,
+        jumps,
+        issues,
+        signal_nets,
+        ..
+    } = layout;
+    let (mut board, leads) = prepare_board(
+        document, obstacles, pins, symbols, segments, issues, fixed, None,
+    );
     if !fixed.is_empty() {
         board.reserve_fixed(segments, jumps, issues);
     }

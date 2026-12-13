@@ -548,7 +548,7 @@ fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
         (
             &["apply", "--help"],
             "Usage: litzsim apply ",
-            "Circuit files are saved as version 20",
+            "Circuit files are saved as version 21",
         ),
         (
             &["apply", "--help"],
@@ -750,7 +750,7 @@ fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
     );
     let reopened = folder.run(&["inspect", file, "--json"], true);
     assert_eq!(reopened["revision"], applied["receipt"]["afterRevision"]);
-    assert_eq!(reopened["document"]["version"], 20);
+    assert_eq!(reopened["document"]["version"], 21);
     for (id, kind) in [("SIN1", "sin"), ("COS1", "cos"), ("ATAN21", "atan2")] {
         assert_eq!(reopened["document"]["parts"][id]["type"], kind);
         assert_eq!(reopened["document"]["parts"][id]["parameters"], json!({}));
@@ -802,7 +802,7 @@ fn clarke_park_applies_saves_and_reopens_with_dynamic_zero_pins() {
     );
     let reopened = folder.run(&["inspect", file, "--json"], true);
     assert_eq!(reopened["revision"], first["receipt"]["afterRevision"]);
-    assert_eq!(reopened["document"]["version"], 20);
+    assert_eq!(reopened["document"]["version"], 21);
     assert_eq!(
         reopened["document"]["parts"]["AB2DQ1"]["parameters"]["alignment"],
         "sin"
@@ -1365,7 +1365,7 @@ fn subcircuit_lifecycle_batches_check_uses_and_restore_file_bytes() {
         let applied = apply(batch.clone(), scope, true);
         let saved: Value =
             serde_json::from_slice(&std::fs::read(folder.0.join(file)).unwrap()).unwrap();
-        assert_eq!(saved["version"], 20);
+        assert_eq!(saved["version"], 21);
         assert_eq!(saved["simulation"], inspected["document"]["simulation"]);
         match scope {
             Some(_) => {
@@ -1816,6 +1816,11 @@ fn legacy_examples_keep_their_waveforms_and_save_as_the_latest_version() {
             include_bytes!("../../../tests/fixtures/v19/buck.litzsim").as_slice(),
             include_bytes!("../../../examples/buck.litzsim").as_slice(),
         ),
+        (
+            20,
+            include_bytes!("../../../tests/fixtures/v20/rc.litzsim").as_slice(),
+            include_bytes!("../../../examples/rc.litzsim").as_slice(),
+        ),
     ] {
         let original = folder.0.join("old.litzsim");
         let current_file = folder.0.join("current.litzsim");
@@ -1824,7 +1829,7 @@ fn legacy_examples_keep_their_waveforms_and_save_as_the_latest_version() {
         let opened = folder.run(&["inspect", "old.litzsim", "--json"], true);
         let expected = folder.run(&["inspect", "current.litzsim", "--json"], true);
         assert_eq!(opened["upgradedFromVersion"], version);
-        assert_eq!(opened["document"]["version"], 20);
+        assert_eq!(opened["document"]["version"], 21);
         assert_eq!(opened["revision"], expected["revision"]);
         folder.run(&["run", "old.litzsim", "old.litzwave"], true);
         folder.run(&["run", "current.litzsim", "current.litzwave"], true);
@@ -1851,7 +1856,7 @@ fn legacy_examples_keep_their_waveforms_and_save_as_the_latest_version() {
             true,
         );
         let saved = folder.run(&["inspect", "old.litzsim", "--json"], true);
-        assert_eq!(saved["document"]["version"], 20);
+        assert_eq!(saved["document"]["version"], 21);
         assert!(saved.get("upgradedFromVersion").is_none());
         assert_eq!(saved["revision"], expected["revision"]);
         assert_ne!(saved["diskRevision"], opened["diskRevision"]);
@@ -2594,7 +2599,7 @@ fn file_commands_round_trip_and_reject_failed_batches() {
     assert_eq!(stored["revision"], after);
     assert_eq!(stored["diskRevision"], edited["diskRevision"]);
     assert_eq!(stored["document"]["layout"]["Q1"]["mirror"], "horizontal");
-    assert_eq!(stored["document"]["version"], 20);
+    assert_eq!(stored["document"]["version"], 21);
     assert_eq!(stored["document"]["parts"]["R1"]["showName"], false);
     assert_eq!(
         stored["document"]["simulation"]["integrationMethod"],
@@ -4620,4 +4625,308 @@ fn serve_previews_candidate_and_redoes_post_edit_snapshot() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
     drop(input);
     assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn pfc_junction_matches_serve_and_round_trips_as_one_edit() {
+    use std::fs;
+    let folder = TestDirectory::new("junction");
+    let mut source: Value =
+        serde_json::from_slice(include_bytes!("../../../examples/pfc.litzsim")).unwrap();
+    for pin in ["Cmp1H.plus", "Duty1.out"] {
+        source["bends"]
+            .as_object_mut()
+            .unwrap()
+            .remove(pin)
+            .unwrap();
+    }
+    let file = "pfc.litzsim";
+    let path = folder.0.join(file);
+    let original = serde_json::to_vec(&source).unwrap();
+    fs::write(&path, &original).unwrap();
+    fs::write(folder.0.join("before.litzsim"), &original).unwrap();
+    let inspect = || folder.run(&["inspect", file, "--json"], true);
+    let before = inspect();
+    let revision = before["revision"].as_str().unwrap();
+    let apply = |rev: &str, ops: Value, ok| {
+        fs::write(folder.0.join("ops.json"), ops.to_string()).unwrap();
+        folder.run(&["apply", file, "--expect", rev, "--ops", "ops.json"], ok)
+    };
+    let ops = json!([{"op":"setNetRoute","netId":"Duty1","junctionGrid":[34,33]}]);
+    assert_eq!(
+        apply("stale", ops.clone(), false)["error"]["code"],
+        "revisionConflict"
+    );
+    assert_eq!(fs::read(&path).unwrap(), original);
+    let edited = apply(revision, ops.clone(), true);
+    let mut child = folder
+        .command()
+        .arg("serve")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let request = json!({"op":"apply","document":source,"expectedRevision":revision,"ops":ops});
+    writeln!(child.stdin.take().unwrap(), "{request}").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let served: Value = serde_json::from_slice(&output.stdout).unwrap();
+    for field in ["document", "receipt", "layout"] {
+        assert_eq!(edited[field], served[field], "{field}");
+    }
+    let route = json!({"points":[[34,30],[42,30],[26,33],[34,33],[34,36],[42,36]],"edges":[[0,1],[0,3],[2,3],[3,4],[4,5]],"pins":{"Cmp1H.plus":1,"Cmp1L.minus":5,"Duty1.out":2}});
+    assert_eq!(edited["document"]["routes"], json!({"Duty1":route}));
+    assert_eq!(edited["receipt"]["nets"], json!({}));
+    assert_eq!(
+        edited["receipt"]["routeChanges"],
+        json!([{"scope":null,"netId":"Duty1","before":"auto","after":"fixed","reroutedPins":["Cmp1H.plus","Cmp1L.minus","Duty1.out"]}])
+    );
+    let layout = &edited["layout"];
+    assert_eq!(layout["fixedNetIds"], json!(["Duty1"]));
+    assert_eq!(layout["issues"], json!([]));
+    assert!(
+        layout["junctions"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"netId":"Duty1","at":[1088,1056]}))
+    );
+    assert!(
+        layout["jumps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|j| j["horizontalNetId"] != "Duty1" && j["verticalNetId"] != "Duty1")
+    );
+    let after = inspect();
+    for key in ["pinNets", "resolvedPinNets", "measurements"] {
+        assert!(before.get(key).is_some());
+        assert_eq!(after[key], before[key]);
+    }
+    let rev = after["revision"].as_str().unwrap();
+    assert_ne!(rev, revision);
+    let saved = fs::read(&path).unwrap();
+    fs::write(folder.0.join("after.litzsim"), &saved).unwrap();
+    apply(rev, json!([]), true);
+    assert_eq!(fs::read(&path).unwrap(), saved);
+    let failed = apply(
+        rev,
+        json!([{"op":"setShowName","id":"Duty1","show":false},{"op":"move","id":"Duty1","grid":[1,1]}]),
+        false,
+    );
+    assert_eq!(failed["error"]["operation"], 2);
+    assert_eq!(failed["error"]["targetId"], "Duty1");
+    assert_eq!(fs::read(&path).unwrap(), saved);
+    folder.run(
+        &[
+            "undo",
+            file,
+            "--expect",
+            rev,
+            "--before",
+            revision,
+            "--previous",
+            "before.litzsim",
+        ],
+        true,
+    );
+    assert_eq!(fs::read(&path).unwrap(), original);
+    folder.run(
+        &[
+            "redo",
+            file,
+            "--expect",
+            revision,
+            "--after",
+            rev,
+            "--next",
+            "after.litzsim",
+        ],
+        true,
+    );
+    assert_eq!(fs::read(&path).unwrap(), saved);
+    let cleared = apply(rev, json!([{"op":"clearNetRoute","netId":"Duty1"}]), true);
+    assert_eq!(cleared["layout"]["fixedNetIds"], json!([]));
+    assert!(cleared["document"].get("routes").is_none());
+    assert_eq!(inspect()["revision"], revision);
+}
+
+fn port_route_case(nested: bool) -> Value {
+    let sheet = json!({
+        "parts":{
+            "l":{"type":"ground","parameters":{},"showName":false},
+            "r":{"type":"ground","parameters":{},"showName":false},
+            "X1":{"type":"subcircuit","definition":"A","parameters":{},"showName":false}
+        },
+        "layout":{"l":{"x":-6,"y":3},"r":{"x":6,"y":3},"X1":{"x":0,"y":0}},
+        "nets":{"a":["l.ref","r.ref"]},
+        "routes":{"a":{"points":[[-6,2],[6,2]],"edges":[[0,1]],"pins":{"l.ref":0,"r.ref":1}}}
+    });
+    let mut source = json!({
+        "version":21,"simulation":{"timeStep_s":1e-6,"stopTime_s":0.001},
+        "parts":{},"layout":{},"nets":{},
+        "subcircuits":{"A":{
+            "parts":{"P":{"type":"port","parameters":{"side":"left"}}},
+            "layout":{"P":{"x":0,"y":0}},"nets":{}
+        }}
+    });
+    if !nested {
+        source
+            .as_object_mut()
+            .unwrap()
+            .extend(sheet.as_object().unwrap().clone());
+    } else {
+        source["subcircuits"]["Parent"] = sheet;
+    }
+    source
+}
+
+#[test]
+fn port_edits_check_fixed_wires_in_each_using_sheet_before_saving() {
+    let folder = TestDirectory::new("port-route");
+    let file = "case.litzsim";
+    let path = folder.0.join(file);
+    for prefix in ["", "/subcircuits/Parent"] {
+        let mut source = port_route_case(!prefix.is_empty());
+        let bytes = serde_json::to_vec(&source).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        let before = folder.run(&["inspect", file, "--json"], true);
+        let apply = |op: Value, ok| {
+            let ops = json!([{"op":"setVariable","name":"gain","value":1},op]);
+            std::fs::write(folder.0.join("ops.json"), ops.to_string()).unwrap();
+            folder.run(
+                &[
+                    "apply",
+                    file,
+                    "--expect",
+                    before["revision"].as_str().unwrap(),
+                    "--ops",
+                    "ops.json",
+                    "--in",
+                    "A",
+                ],
+                ok,
+            )
+        };
+        for (op, target, area) in [
+            (
+                json!({"op":"setParameter","id":"P","key":"side","value":"bottom"}),
+                "pin X1.P",
+                "[0, 64]..[0, 64]",
+            ),
+            (
+                json!({"op":"add","type":"port","grid":[0,5]}),
+                "symbol X1",
+                "[-64, 64]..[44, 64]",
+            ),
+        ] {
+            let response = apply(op, false);
+            let error = &response["error"];
+            assert_eq!(error["code"], "operationFailed");
+            assert_eq!(error["operation"], 2);
+            assert_eq!(error["reason"], "routeConflict");
+            assert_eq!(error["targetId"], "a");
+            assert_eq!(error["path"], format!("{prefix}/routes/a"));
+            let message = error["message"].as_str().unwrap();
+            assert!(
+                message.contains(target) && message.contains(area),
+                "{message}"
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+        // A clear side is still editable and leaves the fixed tree alone.
+        let safe = apply(
+            json!({"op":"setParameter","id":"P","key":"side","value":"top"}),
+            true,
+        );
+        let route_path = format!("{prefix}/routes");
+        assert_eq!(
+            safe["document"].pointer(&route_path).unwrap(),
+            source.pointer(&route_path).unwrap()
+        );
+
+        let routes = source.pointer_mut(&route_path).unwrap();
+        *routes = json!({"WRONG":routes["a"]});
+        std::fs::write(&path, source.to_string()).unwrap();
+        let invalid = folder.run(&["inspect", file, "--json"], false);
+        assert_eq!(invalid["error"]["path"], format!("{route_path}/WRONG"));
+    }
+}
+
+#[test]
+fn port_import_checks_nested_users_before_saving() {
+    let folder = TestDirectory::new("port-import");
+    let file = "target.litzsim";
+    let path = folder.0.join(file);
+    let mut target = port_route_case(true);
+    target["parts"]["U"] = json!({"type":"subcircuit","definition":"Parent","parameters":{}});
+    target["layout"]["U"] = json!({"x":0,"y":0});
+    let bytes = serde_json::to_vec(&target).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    let before = folder.run(&["layout", file, "--json", "--in", "Parent"], true);
+    assert_eq!(before["issues"], json!([]));
+    let revision = before["revision"].as_str().unwrap();
+    let check = |response: Value, operation: usize, obstacle: &str| {
+        let error = &response["error"];
+        assert_eq!(error["code"], "operationFailed");
+        assert_eq!(error["operation"], operation);
+        assert_eq!(error["reason"], "routeConflict");
+        assert_eq!(error["targetId"], "a");
+        assert_eq!(error["path"], "/subcircuits/Parent/routes/a");
+        assert!(
+            error["message"].as_str().unwrap().contains(obstacle),
+            "{error}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    };
+
+    let mut source = json!({
+        "version":21,"simulation":target["simulation"],"parts":{},"layout":{},"nets":{},
+        "subcircuits":{"A":target["subcircuits"]["A"]}
+    });
+    let replace = |source: &Value, name: &str| {
+        std::fs::write(folder.0.join("source.litzsim"), source.to_string()).unwrap();
+        folder.run(
+            &[
+                "import",
+                file,
+                "--expect",
+                revision,
+                "--name",
+                name,
+                "--from",
+                "source.litzsim",
+                "--replace",
+            ],
+            false,
+        )
+    };
+    source["subcircuits"]["A"]["parts"]["P"]["parameters"]["side"] = json!("bottom");
+    check(replace(&source, "A"), 1, "pin X1.P");
+    let a = &mut source["subcircuits"]["A"];
+    a["parts"]["P"]["parameters"]["side"] = json!("left");
+    a["parts"]["Q"] = json!({"type":"port","parameters":{"side":"left"}});
+    a["layout"]["Q"] = json!({"x":0,"y":5});
+    check(replace(&source, "A"), 1, "symbol X1");
+
+    // A can also be replaced as a dependency of a newly imported definition.
+    source["subcircuits"]["Wrapper"] = json!({
+        "parts":{"Y":{"type":"subcircuit","definition":"A","parameters":{}}},
+        "layout":{"Y":{"x":0,"y":0}},"nets":{}
+    });
+    check(replace(&source, "Wrapper"), 1, "symbol X1");
+
+    // K exists only during this batch. Its final rename is still a port edit.
+    let ops = json!([
+        {"op":"rename","id":"P","newId":"K"},
+        {"op":"setParameter","id":"K","key":"side","value":"bottom"},
+        {"op":"rename","id":"K","newId":"Z"}
+    ]);
+    std::fs::write(folder.0.join("ops.json"), ops.to_string()).unwrap();
+    let result = folder.run(
+        &[
+            "apply", file, "--expect", revision, "--ops", "ops.json", "--in", "A",
+        ],
+        false,
+    );
+    check(result, 3, "pin X1.Z");
 }

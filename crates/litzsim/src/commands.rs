@@ -60,6 +60,7 @@ impl<'a> Selection<'a> {
             ][..],
             "layout" => &[
                 "controlKinds",
+                "fixedNetIds",
                 "inheritedClocks",
                 "issues",
                 "jumps",
@@ -951,7 +952,12 @@ fn parse_ops(bytes: &[u8]) -> Result<Vec<Operation>, Value> {
                     "code": "invalidOperation", "operation": index + 1, "message": error.to_string()
                 });
                 let value: Value = serde_json::from_str(raw.get()).unwrap_or(Value::Null);
-                if let Some(id) = ["id", "pin", "a", "type"]
+                if matches!(value["op"].as_str(), Some("setNetRoute" | "clearNetRoute")) {
+                    response["code"] = "operationFailed".into();
+                    response["reason"] = "invalidRoute".into();
+                    response["path"] = format!("/ops/{index}").into();
+                }
+                if let Some(id) = ["netId", "id", "pin", "a", "type"]
                     .iter()
                     .find_map(|key| value[*key].as_str())
                 {

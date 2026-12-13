@@ -102,6 +102,12 @@ test("definition and variable names that match JavaScript keys use only explicit
     const trail = subcircuitTrail(reopened.document, [id]);
     const inside = editorSheet(reopened.document, edited.layout, trail);
     assert.equal(inside.scope, name);
+    const root = { ...reopened.document, routes: { outer: {} } };
+    assert.deepEqual(editorSheet(root, edited.layout, trail).document.routes, {});
+    const inner = { ...root.subcircuits[name], routes: { inner: {} } };
+    const scoped = editorSheet({ ...root, subcircuits: { [name]: inner } }, edited.layout, trail);
+    assert.equal(scoped.document.routes, inner.routes);
+    assert.equal(scopedRequest(scoped).document.routes, root.routes);
     assert.ok(Object.hasOwn(inside.document.parts, "R1"));
     const part = top.document.parts[id];
     const fields = parameterFields({ ...part, parameters: valueParameters(top.document, part) });

@@ -11,7 +11,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod routes;
 mod subcircuit;
+pub use routes::RouteChange;
 pub use subcircuit::{SubcircuitBundle, SubcircuitSource};
 
 #[derive(Debug, Deserialize, JsonSchema, Serialize)]
@@ -135,6 +137,32 @@ pub enum Operation {
         /// Time in seconds, or "trapezoidal" / "backwardEuler" for integrationMethod.
         value: Value,
     },
+    /// Fix one file net. Supply exactly one of route and junctionGrid.
+    #[schemars(extend("oneOf" = [{"required":["route"]},{"required":["junctionGrid"]}]))]
+    SetNetRoute {
+        #[serde(rename = "netId")]
+        net_id: String,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "super::present"
+        )]
+        #[schemars(with = "crate::layout::RouteTree")]
+        route: Option<crate::layout::RouteTree>,
+        #[serde(
+            rename = "junctionGrid",
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "super::present"
+        )]
+        #[schemars(with = "[i32;2]")]
+        junction_grid: Option<[i32; 2]>,
+    },
+    /// Return this file net to automatic routing, dropping its bends too.
+    ClearNetRoute {
+        #[serde(rename = "netId")]
+        net_id: String,
+    },
     Connect {
         a: String,
         b: String,
@@ -215,6 +243,7 @@ pub fn copy(document: &Document, part_ids: &[String]) -> Result<Fragment, Error>
         ));
     }
     let circuit = &document.0;
+    circuit.guard_selection(part_ids)?;
     let parts: BTreeMap<_, _> = part_ids
         .iter()
         .map(|id| {
@@ -320,6 +349,8 @@ pub fn operation_schema() -> Value {
             {"op":"setParameter", "id":"D1", "key":"onResistance_ohm", "value":0.05},
             {"op":"setParameter", "id":"D1", "key":"forwardVoltage_V", "value":0.7},
         ],
+        [{"op":"setNetRoute","netId":"Duty1","junctionGrid":[34,33]}],
+        [{"op":"clearNetRoute","netId":"Duty1"}],
         [{"op":"removeVariable", "name":"unused"}],
         [{"op":"renameLabelGroup", "id":"LABEL1", "text":"Gate"}],
         [{"op":"rotateGroup", "ids":["PI_I", "PI_V"]}],
@@ -457,6 +488,7 @@ pub struct Receipt {
     /// Surviving parts with changed evaluated parameters or references to changed variables.
     pub affected_parts: Vec<String>,
     pub nets: BTreeMap<String, NetChange>,
+    pub route_changes: Vec<RouteChange>,
     /// Surviving parts with a new ID, as old ID → new ID.
     pub renamed: BTreeMap<String, String>,
     /// Voltage sources whose two terminals share one net after, but not before.
@@ -486,6 +518,15 @@ pub fn apply(
     expected_revision: &str,
     ops: &[Operation],
 ) -> Result<EditResult, Error> {
+    apply_in(document, expected_revision, ops, None)
+}
+
+fn apply_batch(
+    document: &Document,
+    expected_revision: &str,
+    ops: &[Operation],
+    edits: &mut EditPaths,
+) -> Result<EditResult, Error> {
     let before = check_revision(document, expected_revision)?;
     let mut next = document.clone();
     // Current ID → original ID, only for surviving parts from before the batch.
@@ -495,10 +536,31 @@ pub fn apply(
         .keys()
         .map(|id| (id.as_str(), id.as_str()))
         .collect();
-    let mut edits = EditPaths::default();
     let mut remaining = ops.iter().enumerate().peekable();
     while let Some((index, op)) = remaining.next() {
+        // Resolve IDs against this step, including ports renamed twice in one batch.
+        if let Some(scope) = &next.0.scope
+            && next.0.edits_ports(op)
+        {
+            edits.definitions.insert(scope.name.clone(), index);
+        }
+        next.0
+            .guard_routes(op)
+            .map_err(|e| operation_failed(e, index))?;
+        let previous = (!next.0.routes.is_empty()).then(|| routing_view(&next, document, &origins));
         let result = match op {
+            Operation::SetNetRoute {
+                net_id,
+                route,
+                junction_grid,
+            } => {
+                let routing = previous.unwrap_or_else(|| routing_view(&next, document, &origins));
+                next.0
+                    .set_route(routing, net_id, route.as_ref(), *junction_grid)
+                    .map_err(|e| operation_failed(e, index))?;
+                continue;
+            }
+            Operation::ClearNetRoute { net_id } => next.0.clear_route(net_id),
             Operation::RemoveBranch { .. } => {
                 // All consecutive wire selections refer to the same drawn layout.
                 let cuts = std::iter::once((index, op)).chain(std::iter::from_fn(|| {
@@ -506,7 +568,7 @@ pub fn apply(
                 }));
                 let routing = routing_view(&next, document, &origins);
                 remove_branches(&mut next.0, &routing, cuts)?;
-                continue;
+                Ok(())
             }
             Operation::InsertInBranch {
                 kind,
@@ -533,7 +595,14 @@ pub fn apply(
                 bundle,
                 source,
                 replace,
-            } => next.0.import_subcircuit(bundle, source, *replace),
+            } => next
+                .0
+                .import_subcircuit(bundle, source, *replace)
+                .map(|replaced| {
+                    edits
+                        .definitions
+                        .extend(replaced.into_iter().map(|name| (name, index)));
+                }),
             Operation::ExpandSubcircuit { id } => next.0.expand_subcircuit(id).map(|()| {
                 origins.remove(id.as_str());
                 edits.parts.remove(id);
@@ -570,6 +639,12 @@ pub fn apply(
             _ => next.0.apply(op),
         };
         result.map_err(|error| operation_failed(error, index))?;
+        if let Some(previous) = previous
+            && !next.0.routes.is_empty()
+        {
+            routes::check_edit(&previous, &routing_view(&next, document, &origins), None)
+                .map_err(|e| operation_failed(e, index))?;
+        }
     }
     let references = next.0.references();
     edits.check_removals(&next.0, &references)?;
@@ -579,6 +654,24 @@ pub fn apply(
         .map_err(|error| edits.attribute(error, &references))?;
     let mut receipt = receipt(document, &next, before, &origins);
     receipt.notices = notices;
+    for change in &mut receipt.route_changes {
+        let last = ops.iter().rev().find(|op| match op {
+            Operation::SetNetRoute { net_id, .. } | Operation::ClearNetRoute { net_id } => {
+                net_id == &change.net_id
+            }
+            _ => false,
+        });
+        if matches!(
+            last,
+            Some(Operation::SetNetRoute {
+                junction_grid: Some(_),
+                ..
+            })
+        ) && let Some(tree) = next.0.routes.get(&change.net_id)
+        {
+            change.rerouted_pins = tree.pins.keys().cloned().collect();
+        }
+    }
     Ok(EditResult {
         receipt,
         document: next,
@@ -594,9 +687,23 @@ pub fn apply_in(
     ops: &[Operation],
     scope: Option<&str>,
 ) -> Result<EditResult, Error> {
-    let Some(name) = scope else {
-        return apply(document, expected_revision, ops);
-    };
+    let mut edits = EditPaths::default();
+    let result = match scope {
+        Some(name) => apply_definition(document, expected_revision, ops, name, &mut edits),
+        None => apply_batch(document, expected_revision, ops, &mut edits),
+    }?;
+    // Both paths have now refreshed the blocks and validated the complete file.
+    routes::check_instances(document, &result.document, &edits.definitions)?;
+    Ok(result)
+}
+
+fn apply_definition(
+    document: &Document,
+    expected_revision: &str,
+    ops: &[Operation],
+    name: &str,
+    edits: &mut EditPaths,
+) -> Result<EditResult, Error> {
     let before = check_revision(document, expected_revision)?;
     if let Some(index) = ops
         .iter()
@@ -611,7 +718,15 @@ pub fn apply_in(
         ));
     }
     let body = document.scoped(name)?;
-    let edited = apply(&body, &body.revision(), ops).map_err(|error| in_definition(error, name))?;
+    let port_edit = ops.iter().position(|op| body.0.edits_ports(op));
+    if let Some(index) = port_edit {
+        document
+            .0
+            .guard_instances(name)
+            .map_err(|e| operation_failed(e, index))?;
+    }
+    let edited = apply_batch(&body, &body.revision(), ops, edits)
+        .map_err(|error| in_definition(error, name))?;
     let port = |id: &String| body.0.parts.get(id).is_some_and(|part| is_port(&part.kind));
     let renamed: BTreeMap<_, _> = edited
         .receipt
@@ -673,6 +788,8 @@ fn operation_failed(mut error: Error, index: usize) -> Error {
 
 #[derive(Default)]
 struct EditPaths {
+    // Last port edit or replacement, by definition (including imported dependencies).
+    definitions: BTreeMap<String, usize>,
     parts: BTreeMap<String, BTreeMap<String, usize>>,
     variables: BTreeMap<String, usize>,
     pasted: BTreeMap<String, usize>,
@@ -1234,7 +1351,9 @@ impl Circuit {
                 self.parts.remove(id);
                 self.layout.remove(id);
             }
-            Operation::Paste { .. }
+            Operation::SetNetRoute { .. }
+            | Operation::ClearNetRoute { .. }
+            | Operation::Paste { .. }
             | Operation::CreateSubcircuit { .. }
             | Operation::ExpandSubcircuit { .. }
             | Operation::ImportSubcircuit { .. }
@@ -1585,6 +1704,10 @@ fn remove_branches<'a>(
         else {
             unreachable!("only wire cuts are grouped");
         };
+        routing
+            .0
+            .guard_routes(op)
+            .map_err(|e| operation_failed(e, index))?;
         let (net, far) = crate::layout::branch_cut(routing, terminals, *from, *to)
             .map_err(|error| operation_failed(error, index))?;
         let groups = partitions
@@ -1756,6 +1879,7 @@ fn receipt(
             .collect(),
         affected_parts: Vec::new(),
         nets: BTreeMap::new(),
+        route_changes: routes::changes(&before.0, &after.0),
         renamed: origins
             .iter()
             .filter(|(id, old)| id != old)

@@ -253,6 +253,7 @@ impl Document {
             parts: inner.parts,
             nets: inner.nets,
             layout: inner.layout,
+            routes: BTreeMap::new(),
             bends: inner.bends.filter(|bends| !bends.is_empty()),
         };
         let circuit = &mut self.0;
@@ -600,7 +601,7 @@ impl Circuit {
         bundle: &SubcircuitBundle,
         source: &SubcircuitSource,
         replace: bool,
-    ) -> Result<(), Error> {
+    ) -> Result<Vec<String>, Error> {
         if self.scope.is_some() {
             return Err(Error::invalid(
                 &source.definition,
@@ -632,7 +633,15 @@ impl Circuit {
             .get(&source.definition)
             .and_then(|definition| definition.source.as_ref())
             .map(|source| source.file.clone());
+        for &name in &names {
+            self.guard_definition(name)?;
+            self.guard_instances(name)?;
+            if let Some(net) = bundle.0[name].routes.keys().next() {
+                return Err(in_definition(super::routes::locked(net), name));
+            }
+        }
         let mut imports = BTreeMap::new();
+        let mut replaced = Vec::new();
         for name in names {
             let mut incoming = bundle.0[name].clone();
             for value in incoming.variables.values_mut() {
@@ -695,6 +704,7 @@ impl Circuit {
                     .map(|(id, _)| id.clone())
                     .collect();
                 self.update_ports(name, &removed, &BTreeMap::new())?;
+                replaced.push(name.to_owned());
             }
             incoming.source = Some(SubcircuitSource {
                 file: source.file.clone(),
@@ -704,6 +714,6 @@ impl Circuit {
         }
         self.subcircuits.extend(imports);
         self.refresh_blocks();
-        Ok(())
+        Ok(replaced)
     }
 }

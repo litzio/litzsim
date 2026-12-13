@@ -7,10 +7,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Orthogonal tree in grid coordinates. Indices are local to this tree.
 /// The document's file net owns the terminals and their positions.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(
+    Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize, schemars::JsonSchema,
+)]
+#[serde(deny_unknown_fields)]
 pub struct RouteTree {
     pub points: Vec<Point>,
     pub edges: Vec<[usize; 2]>,
+    #[serde(deserialize_with = "crate::circuit::unique_map")]
     pub pins: BTreeMap<String, usize>,
 }
 

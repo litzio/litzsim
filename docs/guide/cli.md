@@ -50,6 +50,8 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
 | `setRecording` | `id`, `quantity`(`voltage`, `current`, `output` 중 하나), `enabled`(`true` 또는 `false`). 지원 여부는 `layout`의 소자별 `recordable` 배열에 표시됩니다. |
 | `setShowName` | `id`, `show`(`true` 또는 `false`). 접지를 포함한 소자의 도면 이름을 변경합니다. 네트 라벨은 이 연산을 지원하지 않습니다. |
 | `connect` | `a`, `b`(`Q1.g`처럼 소자 ID와 단자명) |
+| `setNetRoute` | `netId`와 [직각 트리](file-format.md#고정-배선-경로) `route` 또는 분기점 `junctionGrid: [x,y]` 중 하나를 지정합니다. |
+| `clearNetRoute` | `netId`의 고정 경로와 경유점을 지우고 자동 배선으로 돌립니다. |
 | `disconnect` | `pin` |
 | `delete` | `id` |
 | `rename` | `id`, `newId`. 소자의 ID를 바꾸고 `nets`의 단자, `layout`, `bends`를 함께 고칩니다. 새 ID는 영문자로 시작하는 영문자·숫자·밑줄 32자 이하이고, 회로의 다른 소자 ID와 대소문자를 무시하고 달라야 합니다. 같은 ID, 빈 ID, 규칙 위반은 바꿀 소자 ID를 `targetId`로 담은 오류로 일괄 편집을 취소합니다. PWM을 가리키는 표본 및 계산 시계도 함께 갱신합니다. |
@@ -58,6 +60,26 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
 | `removeBranch` | `layout` 선분의 `terminals`, `from`, `to`. 선택한 선분에서 네트를 나누고, 단자가 하나만 남은 쪽은 미접속으로 만듭니다. [가지 끊기](../layout.md#가지-끊기) |
 
 묶음 중심은 선택한 소자 중심 좌표의 최소·최대 사이 중점입니다. 중점이 격자 사이에 있으면 좌표축마다 ID 정렬상 첫 소자 쪽 격자를 사용합니다. 연결은 유지하며, 겹침은 이동과 같이 도면 진단에 표시합니다.
+
+### 네트 경로 고정과 자동 복귀
+
+PFC 사본에서 `litzsim inspect pfc.litzsim --json --only pinNets`로 `Duty1.out`의 파일 네트 ID와 revision을 확인합니다. 아래 배열을 `ops.json`으로 저장하고 `litzsim apply pfc.litzsim --expect REV --ops ops.json`에서 REV에 그 revision을 넣습니다. 정의 안에서는 `--in NAME`을 붙이고 파일 전체 revision을 씁니다.
+
+```json
+[{"op":"setNetRoute","netId":"Duty1","junctionGrid":[34,33]}]
+```
+
+세 단자에서 지정한 격자점으로 모이는 T를 만들면 `layout.junctions`의 장면 좌표는 [1088,1056]입니다. 트리 전체를 직접 지정하려면 `junctionGrid` 대신 `"route":{"points":[[34,30],[42,30],[26,33],[34,33],[34,36],[42,36]],"edges":[[0,1],[0,3],[2,3],[3,4],[4,5]],"pins":{"Cmp1H.plus":1,"Cmp1L.minus":5,"Duty1.out":2}}`를 넣습니다. 처음 고정할 때 그 네트에 연결된 단자들의 경유점만 지웁니다.
+
+`layout.fixedNetIds`에서 고정된 네트를 확인합니다. `receipt.routeChanges`의 각 항목은 범위 `scope`(최상위는 null), `netId`, 전후 상태 `before`와 `after`(`absent`, `auto`, `bends`, `fixed`), T를 만들며 다시 이은 단자 `reroutedPins`를 담습니다. 경로만 바꾸면 `receipt.nets`는 비어 있고 단자 연결과 측정 방향은 유지됩니다.
+
+아래 배열로 바꾸고 새 revision으로 적용하면 자동으로 돌아갑니다. 고정 전 경유점까지 복원하려면 고정 작업을 `undo`합니다.
+
+```json
+[{"op":"clearNetRoute","netId":"Duty1"}]
+```
+
+고정 경로에 닿는 이동·회전·반전·이름 변경·연결 편집·가지 절단·복사·서브회로 변환 등은 먼저 해당 범위에서 `clearNetRoute`를 적용한 뒤 시도합니다. 대상이나 좌표가 잘못됐거나 새 충돌·배선 실패가 생기면 배치 전체가 취소됩니다. `operationFailed`의 `operation`, `targetId`, `reason`, `path`와 메시지를 확인합니다.
 
 ### 소자 비활성과 통과
 
@@ -125,13 +147,13 @@ litzsim import system.litzsim --expect REV --from pfc-stage.litzsim --name PFC
 litzsim import system.litzsim --expect REV --name PFC --replace
 ```
 
-각 명령 전에 `inspect`로 현재 `REV`를 읽습니다. 가져오기는 이름을 지정한 정의와 그 안에서 쓰는 정의를 복사합니다. 이름과 내용이 같으면 공유합니다. 내용이 다르면 `--replace`가 필요합니다. 다시 가져와도 블록에서 설정한 값은 보존됩니다. 연결된 단자가 사라지거나 블록 값이 참조하는 변수가 사라지면 갱신을 거절합니다. 출처 파일을 옮겼으면 `--replace`와 `--from`으로 새 경로를 기록합니다. 가져온 정의는 `add`로 배치합니다. 기존 정의 변수의 블록 값을 지운 뒤 변수를 삭제하려면 블록에서 먼저 `setParameter`의 값을 `null`로 설정합니다.
+각 명령 전에 `inspect`로 현재 `REV`를 읽습니다. 가져오기는 이름을 지정한 정의와 그 안에서 쓰는 정의를 복사합니다. 이름과 내용이 같으면 공유합니다. 내용이 다르면 `--replace`가 필요합니다. 다시 가져와도 블록에서 설정한 값은 보존됩니다. 연결된 단자가 사라지거나 블록 값이 참조하는 변수가 사라지면 갱신을 거절합니다. 정의를 교체하거나 포트를 편집할 때 최상위나 상위 정의에서 고정선과 새로 충돌하거나 고정선 때문에 자동 배선이 새로 실패하면 변경을 취소합니다. 오류의 `path`는 문제가 생긴 도면을 가리킵니다. 출처 파일을 옮겼으면 `--replace`와 `--from`으로 새 경로를 기록합니다. 가져온 정의는 `add`로 배치합니다. 기존 정의 변수의 블록 값을 지운 뒤 변수를 삭제하려면 블록에서 먼저 `setParameter`의 값을 `null`로 설정합니다.
 
 ### 회로 파일과 상주 모드
 
 [회로 파일 규격과 저장 동작](file-format.md#회로-파일)을 참고합니다.
 
-`litzsim serve`는 요청 한 줄마다 JSON 한 줄을 반환합니다. `ping`은 버전을, `new`는 빈 v20 문서와 revision을 반환합니다. 빈 회로를 파일로 만들려면 `{"op":"create","file":"circuit.litzsim"}`을 표준 입력에 한 줄로 보냅니다. 응답의 `revision`으로 편집을 시작합니다. 성공한 `apply`, `undo`, `redo` 응답에는 `document`, `receipt`, 같은 revision의 `layout`이 함께 들어갑니다. 실패 응답의 `error` 객체에는 `code`와 `message`가 들어갑니다. 편집과 파일 요청의 필드는 다음과 같습니다.
+`litzsim serve`는 요청 한 줄마다 JSON 한 줄을 반환합니다. `ping`은 버전을, `new`는 빈 v21 문서와 revision을 반환합니다. 빈 회로를 파일로 만들려면 `{"op":"create","file":"circuit.litzsim"}`을 표준 입력에 한 줄로 보냅니다. 응답의 `revision`으로 편집을 시작합니다. 성공한 `apply`, `undo`, `redo` 응답에는 `document`, `receipt`, 같은 revision의 `layout`이 함께 들어갑니다. 실패 응답의 `error` 객체에는 `code`와 `message`가 들어갑니다. 편집과 파일 요청의 필드는 다음과 같습니다.
 
 상주의 `inspect`, `layout`, `apply`에는 같은 필드 목록을 선택 문자열 `only`로 보낼 수 있습니다. 이 세 요청과 `preview`, `copy`, `paste`, `labelRenameMerges`, `sourcePreview`에 `in`으로 정의 이름을 보내면 정의 안을 대상으로 삼습니다. `document`와 리비전은 파일 전체의 값을 보냅니다. 예를 들어 `{"op":"inspect","file":"circuit.litzsim","only":"signalFlow"}`로 신호 흐름을 조회합니다. `expectedDiskRevision`이 맞아 다시 읽을 필요가 없는 경우에는 `{"ok":true,"unchanged":true}`가 돌아옵니다.
 
