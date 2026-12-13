@@ -1,10 +1,10 @@
 # 고친 선을 자동 배선으로 돌릴 때의 화면 시안
 
-2026-12-13 · [이슈 #668](https://github.com/litzio/litzsim/issues/668) 1단계 · [화면 규칙](../ui-rules.md) · **화면은 소유자 결정 대기**
+2026-12-13 · [이슈 #668](https://github.com/litzio/litzsim/issues/668) 1단계 · [화면 규칙](../ui-rules.md) · **소유자 결정(2026-12-13) · 1가·2가 채택**
 
 **채택된 동작** · 소자·구조 편집 때 고친 선을 최대한 유지한다. 끝 선분을 먼저 조절하고, 안 되면 그 가지만 다시 찾는다. 그래도 고정선을 유지할 수 없으면 그 네트만 자동 배선으로 돌리고 상태 줄에 알린다. `Ctrl+Z` 한 번으로 편집과 선 모양을 함께 되돌린다.
 
-**1가와 2가를 추천한다.** 소자를 끄는 동안 고정이 풀릴 네트에 점선 띠를 깔고, 놓은 뒤에는 상태 줄 왼쪽에 네트 이름과 되돌리는 방법을 남긴다. 오른쪽 속성은 그대로 둔다.
+소자를 끄는 동안 고정이 풀릴 네트에만 경고색 점선 띠를 깐다. 놓은 뒤에는 다음 조작까지 상태 줄 왼쪽의 조작 안내를 “ground, input 배선 2개를 자동으로 바꿈 · Ctrl+Z로 되돌리기”처럼 네트 이름·개수와 되돌리는 방법으로 교체한다. 오른쪽 속성은 그대로 둔다.
 
 ## 1. 끌 때 어느 선이 풀리는지 어떻게 보일까?
 
@@ -14,7 +14,7 @@
 
 두 안 모두 놓으면 생길 **같은 자동 경로**를 보여 준다. C1이 원래 레일 자리에 오면서 레일이 두 칸 내려가고 D1 아래 분기도 바뀐다. 아래에는 “놓으면 ground 배선을 자동으로 바꿈 · Esc 취소”를 표시한다.
 
-| 가 · 풀릴 네트에만 점선 띠 **추천** | 나 · 평소처럼 실선만 표시 |
+| 가 · 풀릴 네트에만 경고색 점선 띠 **채택** | 나 · 평소처럼 실선만 표시 |
 | --- | --- |
 | ![검은 선과 분기점 뒤로 경고색 점선 띠가 이어진 모습](../reviews/assets/668-soft-yield-mockups/01a-band-detail.png) | ![같은 위치에서 띠 없이 보이는 귀환선](../reviews/assets/668-soft-yield-mockups/01b-plain-detail.png) |
 | [도면과 상태 줄](../reviews/assets/668-soft-yield-mockups/01a-band.png) · C1에서 멀리 떨어진 가지까지 고정이 풀린다는 점이 보인다. 여러 선이 몰리면 띠가 복잡해진다. | [도면과 상태 줄](../reviews/assets/668-soft-yield-mockups/01b-plain.png) · 확정 뒤 모습과 같다. 상태 줄을 놓치면 끝 선분만 늘어난 경우와 구별하기 어렵다. |
@@ -27,13 +27,13 @@
 
 ![두 네트의 고정이 풀린 뒤 왼쪽 안내 자리에 이름 두 개와 개수, Ctrl+Z를 표시한 벅 회로](../reviews/assets/668-soft-yield-mockups/03a-hint.png)
 
-| 가 · 왼쪽 조작 안내를 잠시 교체 **추천** | 나 · 선택 안내를 두고 오른쪽에 요약 |
+| 가 · 다음 조작까지 왼쪽 조작 안내를 교체 **채택** | 나 · 선택 안내를 두고 오른쪽에 요약 |
 | --- | --- |
 | [![ground 배선을 자동으로 바꿈 · Ctrl+Z로 되돌리기](../reviews/assets/668-soft-yield-mockups/02a-hint-detail.png)](../reviews/assets/668-soft-yield-mockups/02a-hint.png) | [![자동 배선 전환 · ground · Ctrl+Z](../reviews/assets/668-soft-yield-mockups/02b-end-detail.png)](../reviews/assets/668-soft-yield-mockups/02b-end.png) |
 | [![ground, input 배선 2개를 자동으로 바꿈 · Ctrl+Z로 되돌리기](../reviews/assets/668-soft-yield-mockups/03a-hint-detail.png)](../reviews/assets/668-soft-yield-mockups/03a-hint.png) | [![자동 배선 전환 · ground, input (2개) · Ctrl+Z](../reviews/assets/668-soft-yield-mockups/03b-end-detail.png)](../reviews/assets/668-soft-yield-mockups/03b-end.png) |
 | 미리보기와 같은 자리에서 결과를 읽는다. 다음 조작까지 회전·반전 안내가 가려진다. | 선택 단축키를 계속 볼 수 있다. 창이 좁으면 경고 요약과 실행 시간 자리까지 필요하다. |
 
-표의 캡처를 누르면 도면도 볼 수 있다. 가안은 다음 조작이나 선택 변경, 실행 취소 때 기존 안내로 돌아간다. 셋 이상이면 “ground 등 3개 네트를 자동 배선으로 전환 · Ctrl+Z로 되돌리기”처럼 첫 이름과 총수를 남긴다. 같은 이름도 범위가 다르면 따로 센다. 창이 좁으면 긴 이름부터 줄인다.
+표의 캡처를 누르면 도면도 볼 수 있다. 가안은 다음 조작이나 선택 변경, 실행 취소 때 기존 안내로 돌아간다. 셋 이상이면 “ground 등 3개 네트의 배선을 자동으로 바꿈 · Ctrl+Z로 되돌리기”처럼 첫 이름과 총수를 남긴다. 같은 이름도 범위가 다르면 따로 센다. 창이 좁으면 긴 이름부터 줄인다.
 
 ## Rust 코어에서 바꿀 범위
 
