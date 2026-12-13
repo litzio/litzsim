@@ -11,7 +11,7 @@ import {
   openCircuitWaveform, panelShortcut, partStateActions, pasteClipboard, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runInProgressText, runSignal, sameFile, selectInBox, selectedSegmentIndex,
   pruneVariableDrafts, revealAxis, sameVariableValue, selectionBox, startNotice, subcircuitFailureText, toggleAllGroups, toggleGroup, toggleLeftView, undoRenamed, updateVariableDraft, viewSession, handleAt, handleOp, routeHandles, startsWireDrag, wireHint, wireSelectionAt, wireSource, wireTarget, yieldNotice,
 } from "./rules.js";
-import { canEditPartValues, dismissPartValues, isComposing, labelDraftSubmission, labelSubmitKey, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
+import { canEditPartValues, dismissPartValues, isComposing, labelDraftSubmission, labelSubmitKey, opensNamePopover, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
 import { hasPartValues, Icon, PartValueFields, Properties, propertyStyles } from "./properties.jsx";
 import { applyVariableExtraction, extractionTargets } from "./extract-variable.js";
 import { ExtractVariablePopover, extractLabel } from "./extract-variable.jsx";
@@ -107,7 +107,9 @@ function freeSpot(layout, near) {
   return near;
 }
 
-function LabelPopover({ ui, anchor, value, count, checkMerge, rename, close }) {
+function NamePopover({ ui, anchor, drawing, type, value, count, checkMerge, rename, close }) {
+  const isLabel = type === "label";
+  const title = partLabel(type) + " 이름";
   const { useRef, useState } = React;
   const input = useRef(null);
   const submitting = useRef(false);
@@ -124,8 +126,10 @@ function LabelPopover({ ui, anchor, value, count, checkMerge, rename, close }) {
   function dismiss(restoreFocus = false) {
     close();
     requestAnimationFrame(() => {
-      if (anchor.isConnected && (restoreFocus || document.activeElement === document.body)) {
-        anchor.focus({ preventScroll: true });
+      // Renaming a meter replaces its SVG target. Keep drawing shortcuts available.
+      const target = isLabel ? anchor : drawing;
+      if (target?.isConnected && (restoreFocus || document.activeElement === document.body)) {
+        target.focus({ preventScroll: true });
       }
     });
   }
@@ -163,7 +167,7 @@ function LabelPopover({ ui, anchor, value, count, checkMerge, rename, close }) {
     else if (input.current) {
       submitting.current = false;
       setPending(false);
-      setProblem(reason ?? "라벨 이름을 변경하지 못했습니다.");
+      setProblem(reason ?? "이름을 변경하지 못했습니다.");
       input.current.focus({ preventScroll: true });
     }
   }
@@ -173,26 +177,27 @@ function LabelPopover({ ui, anchor, value, count, checkMerge, rename, close }) {
     setDraft(text);
     setProblem(null);
     setMergeWarning(false);
-    const check = text === value ? null : checkMerge(text).catch(error => ({ error }));
+    const check = isLabel && text !== value ? checkMerge(text).catch(error => ({ error })) : null;
     mergeCheck.current = check;
     check?.then(({ merges }) => {
       if (mergeCheck.current === check) setMergeWarning(Boolean(merges));
     });
   }
 
-  return <ui.Popover anchor={anchor} open label="네트 라벨 이름 변경"
+  return <ui.Popover anchor={anchor} open label={title + " 변경"}
+    compact={!isLabel} side={type === "voltageProbe" ? "top" : undefined} align={isLabel ? undefined : "start"}
     onOpenChange={open => { if (!open && !submitting.current) dismiss(); }}>
     <form onSubmit={submit} onKeyDown={labelSubmitKey} onBlur={closeOnFocusExit} style={{ display: "grid", gap: "var(--space-2)" }}>
       <label style={{ display: "grid", gap: "var(--space-1)" }}>
-        <span className="type-item-name">네트 라벨 이름</span>
-        <ui.Input ref={input} onFocus={event => event.target.select()}
+        <span className="type-item-name">{title}</span>
+        <ui.Input compact={!isLabel} ref={input} onFocus={event => event.target.select()}
           value={draft} readOnly={pending} aria-invalid={!!problem}
           aria-describedby={[problem && problemId, mergeWarning && mergeId].filter(Boolean).join(" ") || undefined}
           data-circuit-draft=""
           autoComplete="off" spellCheck={false}
           onChange={event => changeDraft(event.target.value)} />
       </label>
-      {count > 1 && <label style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
+      {isLabel && count > 1 && <label style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
         <input type="checkbox" checked={all} disabled={pending}
           onChange={event => {
             submission.invalidate();
@@ -204,7 +209,9 @@ function LabelPopover({ ui, anchor, value, count, checkMerge, rename, close }) {
       {mergeWarning && <div id={mergeId} role="status" className="type-helper">
         같은 이름이 이미 있어 두 연결이 합쳐집니다.
       </div>}
-      <ui.FieldError id={problemId}>{problem}</ui.FieldError>
+      {isLabel ? <ui.FieldError id={problemId}>{problem}</ui.FieldError>
+        : problem && <span id={problemId} role="alert" className="type-helper"
+          style={{ color: "var(--id-color-danger)", maxWidth: "13rem", overflowWrap: "anywhere" }}>{problem}</span>}
       <div style={{ display: "flex", justifyContent: "end", gap: "var(--space-2)" }}>
         <ui.Button type="button" size="sm" disabled={pending} onClick={() => dismiss(true)}>취소</ui.Button>
         <ui.Button type="submit" size="sm" variant="default" disabled={pending}>적용</ui.Button>
@@ -444,7 +451,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const [bypassCatalog, setBypassCatalog] = useState(null);
   const [query, setQuery] = useState("");
   const [quickInsert, setQuickInsert] = useState(null);
-  const [labelEdit, setLabelEdit] = useState(null);
+  const [nameEdit, setNameEdit] = useState(null);
   const [transferEditId, setTransferEditId] = useState(null);
   const [transferNotice, setTransferNotice] = useState(null);
   const [partEdit, setPartEdit] = useState(null);
@@ -454,7 +461,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const extractAnchor = useRef(null);
   const activePartEdit = useRef(null);
   const floatingEdit = useRef(false);
-  floatingEdit.current = Boolean(labelEdit || transferEditId || partEdit);
+  floatingEdit.current = Boolean(nameEdit || transferEditId || partEdit);
   const retryCreation = useRef(null);
   const [run, setRun] = useState(null);
   const latestRun = useRef(null);
@@ -652,8 +659,9 @@ export function Editor({ ui, adapter, fileOpen }) {
     if (!edit) setRestoreVersion(version => version + 1);
     setVariableDrafts(drafts => edit ? pruneVariableDraftsAfterEdit(drafts, next.layout.variables, edit.activeName)
       : pruneVariableDrafts(drafts, next.layout.variables));
-    setLabelEdit(current => current?.revision === next.revision
-      && next.document.parts[current.id]?.parameters.text === current.value ? current : null);
+    setNameEdit(current => current?.revision === next.revision
+      && next.document.parts[current.id]?.type === current.type
+      && (current.type !== "label" || next.document.parts[current.id].parameters.text === current.value) ? current : null);
     Object.assign(latest.current, { sheet: next, history, redoHistory });
     setSheet(next);
     setHistory(history);
@@ -682,7 +690,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     setSuggestion(null);
     setHoverSegment(null);
     setQuickInsert(null);
-    setLabelEdit(null);
+    setNameEdit(null);
     setTransferEditId(null);
     activePartEdit.current = null;
     setPartEdit(null);
@@ -782,7 +790,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     fitPending.current = true;
     setSelected(EMPTY_SELECTION);
     setVariableDrafts(new Map());
-    setLabelEdit(null);
+    setNameEdit(null);
     setTransferEditId(null);
     setQuickInsert(null);
     setSubcircuitNameEdit(null);
@@ -1311,7 +1319,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     setSuggestion(null);
     setHoverSegment(null);
     setQuickInsert(null);
-    setLabelEdit(null);
+    setNameEdit(null);
     setTransferEditId(null);
     activePartEdit.current = null;
     setPartEdit(null);
@@ -2029,12 +2037,13 @@ export function Editor({ ui, adapter, fileOpen }) {
     if (pressed.down && pressed.down === pressed.first) {
       const id = pressed.down;
       pressed.first = null;
-      if (sheet.document.parts[id]?.type === "label") {
+      const type = sheet.document.parts[id]?.type;
+      if (opensNamePopover(type)) {
         const anchor = svgRef.current?.querySelector(`[data-part="${CSS.escape(id)}"]`);
-        if (anchor) openLabelEdit(id, anchor);
-      } else if (sheet.document.parts[id]?.type === "transferFunction") {
+        if (anchor) openNameEdit(id, anchor);
+      } else if (type === "transferFunction") {
         openTransferEdit(id);
-      } else if (sheet.document.parts[id]?.type === "subcircuit") enterBlock(id);
+      } else if (type === "subcircuit") enterBlock(id);
       else openPartEdit(id);
       return;
     }
@@ -2050,7 +2059,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   function openPartEdit(id) {
-    if (waiting.current || activePartEdit.current || labelEdit || transferEditId || selectedId !== id
+    if (waiting.current || activePartEdit.current || nameEdit || transferEditId || selectedId !== id
       || !canEditPartValues(sheet.document.parts[id]?.type, selectedCount, suggestion, hasPartValues(sheet, id))) return;
     const anchor = svgRef.current?.querySelector(`[data-part="${CSS.escape(id)}"]`);
     if (!anchor) return;
@@ -2099,13 +2108,14 @@ export function Editor({ ui, adapter, fileOpen }) {
     }
   }
 
-  function openLabelEdit(id, anchor) {
+  function openNameEdit(id, anchor) {
     if (waiting.current || activePartEdit.current) return;
     anchor.focus({ preventScroll: true });
     clearWire();
     setSuggestion(null);
     setSelected({ ...EMPTY_SELECTION, parts: [id] });
-    setLabelEdit({ id, anchor, revision: sheet.revision, value: sheet.document.parts[id].parameters.text });
+    const { type, parameters } = sheet.document.parts[id];
+    setNameEdit({ id, anchor, type, revision: sheet.revision, value: type === "label" ? parameters.text : id });
   }
 
   function openTransferEdit(id) {
@@ -2541,7 +2551,7 @@ export function Editor({ ui, adapter, fileOpen }) {
                   onSymbolDown={onSymbolDown} onPinDown={onPinDown}
                   onBackgroundDown={onBackgroundDown} onPointerStart={onPointerStart}
                   onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerCancel}
-                  onClick={onSchematicClick} onEditLabel={openLabelEdit} />
+                  onClick={onSchematicClick} onEditLabel={openNameEdit} />
                 {suggestion && !preview && <div style={{ ...styles.hint, left: scaled(suggestion.to[0] - view.x) + 12, top: scaled(suggestion.to[1] - view.y) + 12 }}>
                   <ui.Button size="sm" disabled={busy} onClick={() => acceptSuggestion()}>{`${suggestion.a} ↔ ${suggestion.b} 연결 (Enter)`}</ui.Button>
                 </div>}
@@ -2618,11 +2628,13 @@ export function Editor({ ui, adapter, fileOpen }) {
       }} />}
     {importSubcircuit && <ImportSubcircuitDialog ui={ui} session={importSubcircuit}
       onApply={name => confirmImport(importSubcircuit, name)} onClose={() => setImportSubcircuit(null)} onPick={pickReplacement} />}
-    {labelEdit && <LabelPopover key={labelEdit.id} ui={ui} anchor={labelEdit.anchor} value={labelEdit.value}
-      count={sheet.layout.labelCounts?.[labelEdit.id]}
-      checkMerge={text => adapter.call("labelRenameMerges", { ...scopedRequest(sheet), partId: labelEdit.id, text })}
-      rename={(value, all) => editLabelText(labelEdit.id, value, labelEdit.revision, all)}
-      close={() => setLabelEdit(current => current === labelEdit ? null : current)} />}
+    {nameEdit && <NamePopover key={nameEdit.id} ui={ui} anchor={nameEdit.anchor} drawing={scrollRef.current}
+      type={nameEdit.type} value={nameEdit.value}
+      count={sheet.layout.labelCounts?.[nameEdit.id]}
+      checkMerge={text => adapter.call("labelRenameMerges", { ...scopedRequest(sheet), partId: nameEdit.id, text })}
+      rename={(value, all) => nameEdit.type === "label" ? editLabelText(nameEdit.id, value, nameEdit.revision, all)
+        : rename(nameEdit.id, value)}
+      close={() => setNameEdit(current => current === nameEdit ? null : current)} />}
     {transferPart && <TransferFunctionDialog key={transferEditId} ui={ui} id={transferEditId}
       parameters={transferPart.parameters} display={sheet.layout.transferFunctions[transferEditId]}
       context={{ adapter, ...scopedRequest(sheet), revision: sheet.revision }} disabled={busy}
