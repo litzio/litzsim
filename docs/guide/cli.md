@@ -84,7 +84,7 @@ PFC 사본에서 `litzsim inspect pfc.litzsim --json --only pinNets`로 `Duty1.o
 [{"op":"clearNetRoute","netId":"Duty1"}]
 ```
 
-대상이나 좌표가 잘못되면 배치 전체가 취소됩니다. 고정선이 관여한 편집에서는 편집 직전 도면과 비교해 고정선 충돌이나 자동 배선 실패가 새로 생겨도 전체가 취소됩니다. `operationFailed`의 `operation`, `targetId`, `reason`, `path`와 메시지를 확인합니다. 충돌한 선을 자동 배선으로 바꿔도 된다면 해당 범위에서 `clearNetRoute`를 적용한 뒤 다시 시도합니다.
+대상이나 좌표가 잘못되면 배치 전체가 취소됩니다. 고정선이 관여한 편집에서는 편집 직전 도면과 비교해 고정선 충돌이나 자동 배선 실패가 새로 생겨도 전체가 취소됩니다. 같은 파일 네트에서 자동 배선에 실패한 두 단자의 표시 순서가 바뀌거나 `rename`으로 소자·포트 이름만 바뀌면 기존 실패로 처리합니다. `operationFailed`의 `operation`, `targetId`, `reason`, `path`와 메시지를 확인합니다. 충돌한 선을 자동 배선으로 바꿔도 된다면 해당 범위에서 `clearNetRoute`를 적용한 뒤 다시 시도합니다.
 
 ### 소자 비활성과 통과
 

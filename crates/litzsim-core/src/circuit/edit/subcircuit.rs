@@ -365,12 +365,17 @@ impl Document {
         let route = |sheet: &mut Document| {
             let mut pins = BTreeSet::new();
             routes::rebuild(sheet, Vec::new(), &mut pins)?;
-            routes::check_edit(before, sheet, None, |e, _| e)?;
+            routes::check_edit(before, sheet, routes::RouteEdit::Other, |e, _| e)?;
             Ok(pins)
         };
         let mut inner_error = None;
         let mut outer_error = None;
         for (offset, swap) in wider.chain(swaps) {
+            // Widening only moves inner ports. Once the outside failed,
+            // only a change of pin order can produce a different block.
+            if swap.is_none() && outer_error.is_some() {
+                continue;
+            }
             let mut candidate = self.clone();
             let def = candidate.0.definitions_mut().get_mut(name).unwrap();
             for (right, _, id) in &ports {

@@ -668,7 +668,7 @@ fn apply_batch(
                         &previous,
                         &mut view,
                         &changed,
-                        true,
+                        None,
                         &mut rerouted,
                         &mut nested,
                     )
@@ -753,7 +753,11 @@ fn apply_batch(
                 routes::adapt(&previous, &mut view, op, &mut rerouted)
             }
             .map_err(|e| operation_failed(e, last))?;
-            routes::check_edit(&previous, &view, None, |error, part| {
+            let edit = match op {
+                Operation::Rename { id, new_id } => routes::RouteEdit::Rename(id, new_id),
+                _ => routes::RouteEdit::Other,
+            };
+            routes::check_edit(&previous, &view, edit, |error, part| {
                 let movement = ops[index..=last].iter().rposition(
                     |op| matches!(op, Operation::Move { id, .. } if Some(id.as_str()) == part),
                 );
@@ -869,7 +873,7 @@ fn apply_definition(
             document,
             &mut next,
             &[name.into()],
-            false,
+            Some(&receipt.renamed),
             &mut rerouted,
             &mut nested,
         )

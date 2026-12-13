@@ -2982,6 +2982,127 @@ fn fixed_fragment_uses_local_indices_and_only_keeps_whole_trees() {
     assert_eq!(legacy.document.0.nets, pasted.document.0.nets);
 }
 
+fn failed_pair(d: &Document) -> [String; 2] {
+    let drawing = crate::layout::layout(d).unwrap();
+    let [issue] = drawing.issues.as_slice() else {
+        panic!("{:?}", drawing.issues)
+    };
+    assert_eq!(issue.code, "routeFailed");
+    issue.targets.each_ref().map(|t| t.id.clone())
+}
+
+#[test]
+fn fixed_prior_failure_survives_a_change_of_routing_root() {
+    let mut rc: Value = serde_json::from_slice(RC).unwrap();
+    rc["bends"] = json!({"V1.p":{"x":0,"y":2},"R1.p":{"x":2,"y":0}});
+    let d = Document::from_bytes(&serde_json::to_vec(&rc).unwrap()).unwrap();
+    let output = json!({"op":"setNetRoute","netId":"output","route":{
+        "points":[[5,1],[8,1],[12,1]],"edges":[[0,1],[1,2]],"pins":{"R1.n":0,"C1.p":1,"VC.p":2}
+    }});
+    let fixed = apply(
+        &d,
+        &d.revision(),
+        &[serde_json::from_value(output.clone()).unwrap()],
+    )
+    .unwrap()
+    .document;
+    assert_eq!(failed_pair(&fixed), ["R1.p", "V1.p"]);
+    let movement = json!({"op":"move","id":"R1","grid":[4,0]});
+    for op in [
+        movement.clone(),
+        json!({"op":"rotate","id":"R1"}),
+        json!({"op":"rotateGroup","ids":["R1"]}),
+    ] {
+        let result = apply(
+            &fixed,
+            &fixed.revision(),
+            &[serde_json::from_value(op).unwrap()],
+        )
+        .unwrap();
+        assert_eq!(failed_pair(&result.document), ["V1.p", "R1.p"]);
+    }
+    let clear = json!({"op":"clearNetRoute","netId":"input"});
+    let repaired = route_batch(&d, json!([output, movement, clear]));
+    assert_eq!(
+        repaired.document,
+        route_batch(&d, json!([output, clear, movement])).document
+    );
+}
+
+fn buck_gate() -> Value {
+    json!({"op":"setNetRoute","netId":"gate","route":{
+        "points":[[8,3],[5,4],[8,4]],"edges":[[0,2],[1,2]],"pins":{"PWM.out":1,"Q1.g":0}
+    }})
+}
+
+#[test]
+fn fixed_prior_failure_follows_only_explicit_part_renames() {
+    let buck = Document::from_bytes(BUCK).unwrap();
+    let ops: Vec<Operation> = serde_json::from_value(json!([
+        {"op":"move","id":"V1","grid":[0,2]},buck_gate(), rename("V1","V2")
+    ]))
+    .unwrap();
+    let fixed = apply(&buck, &buck.revision(), &ops[..2]).unwrap().document;
+    assert_eq!(failed_pair(&fixed), ["Q1.d", "V1.p"]);
+    let renamed = apply(&buck, &buck.revision(), &ops).unwrap().document;
+    assert_eq!(failed_pair(&renamed), ["Q1.d", "V2.p"]);
+    assert_eq!(
+        renamed,
+        apply(&fixed, &fixed.revision(), &ops[2..])
+            .unwrap()
+            .document
+    );
+
+    // Importing the same geometry with a different pair or file net is
+    // not an explicit rename. Both must still fail.
+    let body = |d: &Document| {
+        let mut v: Value = serde_json::from_slice(&d.to_bytes()).unwrap();
+        for key in ["version", "simulation"] {
+            v.as_object_mut().unwrap().remove(key);
+        }
+        v
+    };
+    let mut parent: Value = serde_json::from_slice(RC).unwrap();
+    parent["subcircuits"] = json!({"Stage":body(&fixed)});
+    let d = Document::from_bytes(&serde_json::to_vec(&parent).unwrap()).unwrap();
+    let mut new_net = body(&fixed);
+    let pins = new_net["nets"]
+        .as_object_mut()
+        .unwrap()
+        .remove("input")
+        .unwrap();
+    new_net["nets"]["other"] = pins;
+    for (stage, net) in [(body(&renamed), "input"), (new_net, "other")] {
+        let op = serde_json::from_value(json!({
+            "op":"importSubcircuit","replace":true,"bundle":{"Stage":stage},
+            "source":{"file":"stage.litzsim","definition":"Stage"}
+        }))
+        .unwrap();
+        let e = apply(&d, &d.revision(), &[op]).unwrap_err();
+        assert_eq!(e.reason, Some("routeFailed"));
+        assert_eq!(e.target_id.as_deref(), Some(net));
+    }
+}
+
+#[test]
+fn fixed_port_rename_tracks_the_failed_pair_in_every_user() {
+    let mut file: Value =
+        serde_json::from_slice(include_bytes!("../../../../examples/pfc-stage.litzsim")).unwrap();
+    file["bends"] = json!({"Vac.p":{"x":-12,"y":-2}});
+    file["routes"] = json!({"neutral":{"points":[[-12,-1],[-5,-1]],"edges":[[0,1]],"pins":{"Vac.n":0,"X2.neutral":1}}});
+    file["subcircuits"]["Parent"] = json!({"parts":file["parts"],"nets":file["nets"],"layout":file["layout"],
+        "bends":file["bends"],"routes":file["routes"]});
+    let d = Document::from_bytes(&serde_json::to_vec(&file).unwrap()).unwrap();
+    assert_eq!(failed_pair(&d), ["Vac.p", "X2.ac"]);
+    let updated = apply_in(&d, &d.revision(), &[rename("ac", "Line")], Some("PFC"))
+        .unwrap()
+        .document;
+    for user in [&updated, &updated.scoped("Parent").unwrap()] {
+        assert_eq!(failed_pair(user), ["Vac.p", "X2.Line"]);
+        assert_eq!(user.0.routes, d.0.routes);
+    }
+}
+
 #[test]
 fn fixed_gate_fold_keeps_the_input_bend_and_both_switch_branches() {
     let mut file: Value = serde_json::from_slice(BUCK).unwrap();
@@ -2992,9 +3113,7 @@ fn fixed_gate_fold_keeps_the_input_bend_and_both_switch_branches() {
         "parts":{}, "nets":{}, "layout":{}, "subcircuits":{"Parent":file}
     });
     let nested = Document::from_bytes(&serde_json::to_vec(&parent).unwrap()).unwrap();
-    let gate = json!({"op":"setNetRoute","netId":"gate","route":{
-        "points":[[8,3],[5,4],[8,4]],"edges":[[0,2],[1,2]],"pins":{"PWM.out":1,"Q1.g":0}
-    }});
+    let gate = buck_gate();
     for (original, scope) in [(&top, None), (&nested, Some("Parent"))] {
         let edit = |d: &Document, ops: &[Operation]| {
             apply_in(d, &d.revision(), ops, scope).unwrap().document
@@ -3019,12 +3138,12 @@ fn fixed_gate_fold_keeps_the_input_bend_and_both_switch_branches() {
         );
         assert!(e.message.contains("GND.ref") && e.message.contains("R1.n"));
 
+        let fixed = edit(original, &[serde_json::from_value(gate.clone()).unwrap()]);
         for ids in [["Q1", "D1", "L1", "PWM"], ["V1", "C1", "Q1", "PWM"]] {
             let ops: Vec<Operation> = serde_json::from_value(json!([
                 gate, {"op":"createSubcircuit","ids":ids,"name":"Power"}
             ]))
             .unwrap();
-            let fixed = edit(original, &ops[..1]);
             let folded = edit(&fixed, &ops[1..]);
             assert_eq!(folded.to_bytes(), edit(original, &ops).to_bytes());
             let body = folded.scoped("Power").unwrap();

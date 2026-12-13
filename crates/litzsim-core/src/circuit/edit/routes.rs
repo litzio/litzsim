@@ -108,7 +108,7 @@ impl Circuit {
         for tree in candidates {
             view.0.routes.insert(net.into(), tree);
             view.0.normalize_sheet()?;
-            if let Err(e) = check_edit(&before, &view, Some(net), |e, _| e) {
+            if let Err(e) = check_edit(&before, &view, RouteEdit::Set(net), |e, _| e) {
                 failure.get_or_insert(e);
                 continue;
             }
@@ -130,7 +130,7 @@ pub(super) fn check_instances(
     before: &Document,
     after: &mut Document,
     changed: &[String],
-    imported: bool,
+    renamed: Option<&BTreeMap<String, String>>,
     rerouted: &mut BTreeSet<String>,
     nested: &mut BTreeMap<String, BTreeSet<String>>,
 ) -> Result<(), Error> {
@@ -146,7 +146,11 @@ pub(super) fn check_instances(
     };
     let repair = |old: &Document, new: &mut Document, pins: &mut BTreeSet<String>| {
         relocate(old, new, None, pins)?;
-        check_edit(old, new, None, |e, _| e)
+        let edit = match (changed, renamed) {
+            ([name], Some(names)) => RouteEdit::Ports(name, names),
+            _ => RouteEdit::Other,
+        };
+        check_edit(old, new, edit, |e, _| e)
     };
     // Fixed wires can be in the edited body or in one of its users.
     // Include replacements that remove the last fixed tree.
@@ -183,10 +187,13 @@ pub(super) fn check_instances(
             };
             if changed.contains(&owner) {
                 // The body already has the edited or imported geometry.
-                if imported {
+                let edit = if let Some(names) = renamed {
+                    RouteEdit::Parts(names)
+                } else {
                     new.0.normalize_sheet()?;
-                }
-                check_edit(&old, &new, None, |e, _| e)?;
+                    RouteEdit::Other
+                };
+                check_edit(&old, &new, edit, |e, _| e)?;
             } else {
                 repair(&old, &mut new, nested.entry(owner.clone()).or_default())?;
             }
@@ -198,16 +205,48 @@ pub(super) fn check_instances(
     Ok(())
 }
 
+// Only explicit renames carry a failed branch across a change of ID.
+// A local operation compares one step, while a port edit checks the whole
+// batch once against the original definition and each of its users.
+pub(super) enum RouteEdit<'a> {
+    Other,
+    Set(&'a str),
+    Rename(&'a str, &'a str),
+    Parts(&'a BTreeMap<String, String>),
+    Ports(&'a str, &'a BTreeMap<String, String>),
+}
+
+impl RouteEdit<'_> {
+    fn same_pin(&self, sheet: &Circuit, old: &str, new: &str) -> bool {
+        let Some((part, pin)) = old.split_once('.') else {
+            return false;
+        };
+        let (part, pin) = match *self {
+            Self::Rename(from, to) if part == from => (to, pin),
+            Self::Parts(names) => (names.get(part).map_or(part, String::as_str), pin),
+            Self::Ports(name, names) if sheet.parts[part].definition.as_deref() == Some(name) => {
+                (part, names.get(pin).map_or(pin, String::as_str))
+            }
+            _ => return old == new,
+        };
+        new.split_once('.') == Some((part, pin))
+    }
+}
+
 pub(super) fn check_edit(
     before: &Document,
     after: &Document,
-    changed: Option<&str>,
+    edit: RouteEdit,
     failure: impl Fn(Error, Option<&str>) -> Error,
 ) -> Result<(), Error> {
     let drawing = layout::layout(after).map_err(|e| {
         let net = e.target_id.clone().unwrap_or_default();
         failure(e.at("invalidRoute", path(&net)), None)
     })?;
+    let changed = match edit {
+        RouteEdit::Set(net) => Some(net),
+        _ => None,
+    };
     let mut old = None;
 
     for issue in drawing
@@ -222,23 +261,25 @@ pub(super) fn check_edit(
         // Compare to the actual previous drawing. Removing fixed trees
         // from the edited drawing would keep newly blocked ports in place.
         let old = old.as_ref().unwrap();
-        if !(direct
+        let [a, b] = &issue.targets;
+        let existing = old.issues.iter().filter(|i| i.code == issue.code).any(|i| {
+            if direct {
+                return i.targets == issue.targets && i.area == issue.area;
+            }
+            // Routing can choose the other endpoint as its root.
+            let [x, y] = &i.targets;
+            let same = |from: &layout::Target, to: &layout::Target| {
+                edit.same_pin(&before.0, &from.id, &to.id)
+            };
+            old.pins[&x.id].net_id == drawing.pins[&a.id].net_id
+                && ((same(x, a) && same(y, b)) || (same(x, b) && same(y, a)))
+        });
+        let newly_fixed = direct
             && changed
-                .is_some_and(|net| issue.targets.iter().any(|t| t.kind == "net" && t.id == net)))
-            && old.issues.iter().any(|i| {
-                i.code == issue.code
-                    && i.targets == issue.targets
-                    && if direct {
-                        i.area == issue.area
-                    } else {
-                        let pin = &i.targets[0].id;
-                        old.pins[pin].net_id == drawing.pins[pin].net_id
-                    }
-            })
-        {
+                .is_some_and(|net| issue.targets.iter().any(|t| t.kind == "net" && t.id == net));
+        if existing && !newly_fixed {
             continue;
         }
-        let [a, b] = &issue.targets;
         let (net, location) = if let Some(id) = changed {
             (id, path(id))
         } else if direct {
