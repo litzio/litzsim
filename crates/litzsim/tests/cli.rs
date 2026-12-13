@@ -1890,6 +1890,24 @@ fn replacing_unedited_examples_preserves_raw_bytes() {
     }
     let folder = TestDirectory::new("unchanged-save");
     let path = folder.0.join("circuit.litzsim");
+    let replace = |bytes: &[u8]| {
+        fs::write(&path, bytes).unwrap();
+        let opened = open(&path).unwrap();
+        let revision = save(
+            &path,
+            &opened.document,
+            SaveMode::Replace {
+                expected_disk_revision: &opened.disk_revision,
+            },
+        )
+        .unwrap();
+        (opened, revision)
+    };
+    let check_unchanged = |file: &str, bytes: &[u8]| {
+        let (opened, revision) = replace(bytes);
+        assert_eq!(revision, opened.disk_revision, "{file}");
+        assert_eq!(fs::read(&path).unwrap(), bytes, "{file}");
+    };
     let examples = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples");
     for file in [
         "rc.litzsim",
@@ -1920,37 +1938,44 @@ fn replacing_unedited_examples_preserves_raw_bytes() {
         "synchronous-buck.litzsim",
         "three-phase-dq.litzsim",
     ] {
-        let bytes = fs::read(examples.join(file)).unwrap();
-        fs::write(&path, &bytes).unwrap();
-        let opened = open(&path).unwrap();
-        let revision = save(
-            &path,
-            &opened.document,
-            SaveMode::Replace {
-                expected_disk_revision: &opened.disk_revision,
-            },
-        )
-        .unwrap();
-        assert_eq!(revision, opened.disk_revision, "{file}");
-        assert_eq!(fs::read(&path).unwrap(), bytes, "{file}");
+        let source = fs::read_to_string(examples.join(file)).unwrap();
+        check_unchanged(file, source.as_bytes());
+        // Exercise both line endings regardless of the checkout's Git settings.
+        let alternate = if source.contains("\r\n") {
+            source.replace("\r\n", "\n")
+        } else {
+            source.replace('\n', "\r\n")
+        };
+        check_unchanged(file, alternate.as_bytes());
     }
+
+    let check_normalized = |source: &Value| {
+        let (opened, revision) = replace(&serde_json::to_vec(source).unwrap());
+        assert_ne!(revision, opened.disk_revision);
+        assert_eq!(fs::read(&path).unwrap(), opened.document.to_bytes());
+    };
+    for nested in [false, true] {
+        let mut source = port_route_case(nested);
+        check_unchanged("compact routes", &serde_json::to_vec(&source).unwrap());
+        let sheet = if nested {
+            &mut source["subcircuits"]["Parent"]
+        } else {
+            &mut source
+        };
+        // A redundant collinear point must still trigger a canonical save.
+        sheet["routes"]["a"]["points"] = json!([[-6,2],[6,2],[0,2]]);
+        sheet["routes"]["a"]["edges"] = json!([[0,2],[2,1]]);
+        check_normalized(&source);
+    }
+    let mut empty = port_route_case(false);
+    empty["subcircuits"]["A"]["routes"] = json!({});
+    check_normalized(&empty);
 
     let mut explicit: Value =
         serde_json::from_slice(include_bytes!("../../../examples/rc.litzsim")).unwrap();
     explicit["parts"]["C1"]["parameters"]["esr_ohm"] = json!(1e-6);
     explicit["parts"]["V1"]["parameters"]["internalResistance_ohm"] = json!(0);
-    fs::write(&path, explicit.to_string()).unwrap();
-    let opened = open(&path).unwrap();
-    let revision = save(
-        &path,
-        &opened.document,
-        SaveMode::Replace {
-            expected_disk_revision: &opened.disk_revision,
-        },
-    )
-    .unwrap();
-    assert_ne!(revision, opened.disk_revision);
-    assert_eq!(fs::read(&path).unwrap(), opened.document.to_bytes());
+    check_normalized(&explicit);
 }
 
 #[test]
