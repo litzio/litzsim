@@ -26,7 +26,7 @@ impl Axis {
 type Tree = BTreeMap<Point, Vec<Point>>;
 type GridPins<'a> = BTreeMap<Point, Vec<(&'a str, &'a Pin<'a>)>>;
 type State = (Point, Option<Axis>);
-// Bends including terminals met across their leads, wire turns, then length.
+// Weighted bends (lead departures and retry crossings included), wire turns, length.
 type Cost = (usize, usize, i64);
 
 // Search a grid of representative rows and columns rather than stepping over
@@ -87,7 +87,12 @@ struct Board<'a, 'b> {
     // Lead axes of the terminals at each point.
     leads: BTreeMap<Point, Vec<Axis>>,
     wires: BTreeMap<Point, Occupied<'a>>,
-    // Search states expanded so far, over every path of this board.
+    crossing_cost: usize,
+    // Required paths keep their own per-path limit. Optional paths also
+    // share a sheet-wide allowance for rail comparisons and rerouting.
+    extra_left: Cell<usize>,
+    optional: bool,
+    #[cfg(test)]
     expanded: Cell<usize>,
 }
 
@@ -201,11 +206,15 @@ impl Board<'_, '_> {
                 path.reverse();
                 return Some(path);
             }
-            expanded += 1;
-            self.expanded.set(self.expanded.get() + 1);
-            if expanded > MAX_EXPANDED {
+            if expanded == MAX_EXPANDED {
                 break;
             }
+            if self.optional {
+                self.extra_left.set(self.extra_left.get().checked_sub(1)?);
+            }
+            expanded += 1;
+            #[cfg(test)]
+            self.expanded.set(self.expanded.get() + 1);
             for next in self.grid.neighbors(point) {
                 let goal = goal_at(next);
                 let axis = Axis::between(point, next);
@@ -222,8 +231,17 @@ impl Board<'_, '_> {
                 // bend at the terminal.
                 let across = usize::from(point == start && lead.is_some_and(|lead| lead != axis))
                     + usize::from(goal.is_some_and(|across| across[axis as usize]));
+                // Each crossed grid point is entered once. Both incident
+                // edges must be perpendicular to the occupied straight run.
                 let next_cost = (
-                    cost.0 + turn + across,
+                    cost.0
+                        + turn
+                        + across
+                        + if self.crossing_cost > 0 && self.wires.contains_key(&next) {
+                            self.crossing_cost
+                        } else {
+                            0
+                        },
                     cost.1 + turn,
                     cost.2 + distance(point, next),
                 );
@@ -381,6 +399,7 @@ pub(super) fn route<'a>(
         junctions,
         jumps,
         issues,
+        signal_nets,
         ..
     } = layout;
     let mut grid_pins = GridPins::new();
@@ -433,10 +452,104 @@ pub(super) fn route<'a>(
         bends,
         leads: lead_points,
         wires: BTreeMap::new(),
+        crossing_cost: 0,
+        extra_left: Cell::new(MAX_EXTRA),
+        optional: false,
+        #[cfg(test)]
         expanded: Cell::new(0),
     };
 
+    let (mut routes, failed_after_rail) =
+        first_pass(&mut board, document, pins, &leads, jumps, true);
+    // A rail can close off a later net. Compare complete drawings on a
+    // clean board so the fallback has exactly the original search space.
+    if failed_after_rail {
+        board.wires.clear();
+        let mut plain_jumps = Vec::new();
+        let (plain, _) = first_pass(&mut board, document, pins, &leads, &mut plain_jumps, false);
+        let score = |routes: &Routes, crossings| {
+            let failures: usize = routes.values().map(|(_, r)| r.failures.len()).sum();
+            let turns: usize = routes.values().map(|(_, r)| r.turns).sum();
+            (failures, crossings, turns)
+        };
+        if score(&plain, plain_jumps.len()) <= score(&routes, jumps.len()) {
+            routes = plain;
+            *jumps = plain_jumps;
+        }
+    } else {
+        // Freeze the original candidates. A wire freed by an earlier retry
+        // may already have lost all its crossings by the time we reach it.
+        let candidates: BTreeSet<_> = jumps
+            .iter()
+            .flat_map(|jump| [jump.horizontal_net_id, jump.vertical_net_id])
+            .map(|net| (!signal_nets.contains(net), net))
+            .collect();
+
+        board.optional = true;
+        board.crossing_cost = CROSSING_COST;
+        for (power, net) in candidates {
+            if board.extra_left.get() == 0 {
+                break;
+            }
+            let (ids, route) = routes.get_mut(net).unwrap();
+            if !route.automatic() || (power && (ids.len() == 2 || route.turns == 0)) {
+                continue;
+            }
+            let count = board.remove(net, route, jumps);
+            if count == 0 {
+                continue;
+            }
+            let candidate = grow(&board, document, pins, &leads, net, ids);
+            let saved = count.saturating_sub(candidate.crossings);
+            let extra = CROSSING_COST * saved;
+            if candidate.failures.is_empty()
+                && saved > 0
+                && candidate.turns <= route.turns + extra
+                && candidate.length <= route.length + BEND_LENGTH * extra as i64
+            {
+                *route = candidate;
+            }
+            board.place(net, route, jumps);
+        }
+    }
     let mut bend_count = 0;
+    for (net, (_, route)) in routes {
+        bend_count += route.turns;
+        for (&point, neighbors) in &route.tree {
+            if neighbors.len() + route.attached.get(&point).map_or(0, Vec::len) >= 3 {
+                junctions.push(Junction {
+                    at: point,
+                    net_id: net,
+                });
+            }
+        }
+        collect_segments(
+            &route.tree,
+            &route.attached,
+            &route.waypoints,
+            pins[route.root_id].at,
+            route.root_id,
+            net,
+            segments,
+        );
+        issues.extend(route.failures);
+    }
+    bend_count
+}
+
+type Routes<'a> = BTreeMap<&'a str, (Vec<&'a String>, Routed<'a>)>;
+
+fn first_pass<'a>(
+    board: &mut Board<'a, '_>,
+    document: &'a Document,
+    pins: &BTreeMap<String, Pin>,
+    leads: &BTreeMap<&str, Axis>,
+    jumps: &mut Vec<Jump<'a>>,
+    allow_rails: bool,
+) -> (Routes<'a>, bool) {
+    let mut routes = BTreeMap::new();
+    let mut used_rail = false;
+    let mut failed_after_rail = false;
     for (net, ids) in document.layout_nets() {
         if ids.len() < 2 {
             continue;
@@ -447,69 +560,228 @@ pub(super) fn route<'a>(
             let [x, y] = pins[id].at;
             (document.layout_bend(id).is_some(), y, x, id)
         });
-        let root_id = ids[0];
-        let root = pins[root_id].at;
-        let root_bend = document.layout_bend(root_id).map(scene);
-        let mut tree = Tree::from([(root, Vec::new())]);
-        let mut attached = BTreeMap::from([(root, vec![root_id.as_str()])]);
-        let mut waypoints = BTreeSet::new();
-        let mut connected = false;
-        for id in ids.into_iter().skip(1) {
-            let start = pins[id].at;
-            let goals: BTreeSet<_> = tree
-                .keys()
-                .filter(|point| !board.wires.contains_key(*point))
-                .copied()
-                .collect();
-            let required: Vec<_> = document
-                .layout_bend(id)
-                .map(scene)
-                .into_iter()
-                .chain(root_bend.filter(|_| !connected))
-                .collect();
-            let lead = leads.get(id.as_str()).copied();
-            if let Some(path) = board.branch(net, start, lead, &required, &goals, &tree) {
-                for edge in path.windows(2) {
-                    let (a, b) = (edge[0], edge[1]);
-                    tree.entry(a).or_default().push(b);
-                    tree.entry(b).or_default().push(a);
+
+        let mut route = grow(board, document, pins, leads, net, &ids);
+        failed_after_rail |= used_rail && !route.failures.is_empty();
+        // Compare the rail and sheet orders before occupying any channel.
+        // Keep the rail order for the single retry even if it loses here.
+        if allow_rails
+            && board.extra_left.get() > 0
+            && ids.len() >= 4
+            && route.automatic()
+            && route.turns > 0
+        {
+            let rail = rail_order(&ids, pins, leads);
+            if rail != ids {
+                ids = rail;
+                board.optional = true;
+                let aligned = grow(board, document, pins, leads, net, &ids);
+                board.optional = false;
+                if aligned.failures.is_empty()
+                    && (aligned.turns, aligned.length) < (route.turns, route.length)
+                    && aligned.length
+                        <= route.length + BEND_LENGTH * (route.turns - aligned.turns) as i64
+                    && aligned.crossings <= route.crossings
+                {
+                    used_rail = true;
+                    route = aligned;
                 }
-                attached.entry(start).or_default().push(id);
-                waypoints.extend(required);
-                connected = true;
-            } else {
-                let area = required
-                    .iter()
-                    .fold(Rect::between(start, root), |area, &point| {
-                        area.union(Rect::point(point))
-                    });
-                issues.push(Issue {
-                    code: "routeFailed",
-                    targets: [Target::new("pin", id), Target::new("pin", root_id)],
-                    area,
-                });
             }
         }
+        board.place(net, &route, jumps);
+        routes.insert(net.as_str(), (ids, route));
+    }
 
-        for (&point, neighbors) in &tree {
-            let terminal_count = attached.get(&point).map_or(0, Vec::len);
-            if neighbors.len() + terminal_count >= 3 {
-                junctions.push(Junction {
-                    at: point,
-                    net_id: net,
+    (routes, failed_after_rail)
+}
+
+const MAX_EXTRA: usize = 1024;
+
+// One crossing can pay for two bends. Limit added wire separately so
+// that saving a single bend never justifies an arbitrarily long detour.
+const CROSSING_COST: usize = 2;
+const BEND_LENGTH: i64 = 6 * GRID_PITCH;
+
+fn rail_order<'a>(
+    ids: &[&'a String],
+    pins: &BTreeMap<String, Pin>,
+    leads: &BTreeMap<&str, Axis>,
+) -> Vec<&'a String> {
+    let mut rail = ids.to_vec();
+    // Only consider a rail when some terminals share a row or column.
+    if ids
+        .windows(2)
+        .all(|pair| pins[pair[0]].at[1] != pins[pair[1]].at[1])
+        && ids
+            .iter()
+            .map(|id| pins[*id].at[0])
+            .collect::<BTreeSet<_>>()
+            .len()
+            == ids.len()
+    {
+        return rail;
+    }
+    let left = ids.iter().map(|id| pins[*id].at[0]).min().unwrap();
+    let right = ids.iter().map(|id| pins[*id].at[0]).max().unwrap();
+    let height = pins[*ids.last().unwrap()].at[1] - pins[ids[0]].at[1];
+    // Stable sorts retain the original sheet order on ties.
+    if let Some(anchor) = ids
+        .iter()
+        .find(|id| leads.get(id.as_str()) == Some(&Axis::Horizontal))
+    {
+        // Extend the lead along its row before attaching the farthest branch.
+        let [x, y] = pins[*anchor].at;
+        rail.sort_by_key(|id| {
+            let [u, v] = pins[*id].at;
+            let span = (u - x).abs();
+            (v != y, if v == y { span } else { -span })
+        });
+    } else if height > right - left {
+        rail.sort_by_key(|id| pins[*id].at[0] != left);
+    } else {
+        // Span the outside columns first. A lone pin parallel to a row
+        // of terminals (often ground) gives the rail its own row.
+        let mut rows = BTreeMap::new();
+        for id in ids {
+            *rows.entry(pins[*id].at[1]).or_insert(0) += 1;
+        }
+        rail.sort_by_key(|id| {
+            let [x, y] = pins[*id].at;
+            (rows.len() != 2 || rows[&y] != 1, x != left && x != right, x)
+        });
+    }
+    rail
+}
+
+struct Routed<'a> {
+    tree: Tree,
+    root_id: &'a str,
+    attached: BTreeMap<Point, Vec<&'a str>>,
+    waypoints: BTreeSet<Point>,
+    failures: Vec<Issue>,
+    turns: usize,
+    length: i64,
+    crossings: usize,
+}
+
+impl Routed<'_> {
+    fn automatic(&self) -> bool {
+        self.waypoints.is_empty() && self.failures.is_empty()
+    }
+}
+
+fn grow<'a>(
+    board: &Board,
+    document: &Document,
+    pins: &BTreeMap<String, Pin>,
+    leads: &BTreeMap<&str, Axis>,
+    net: &str,
+    ids: &[&'a String],
+) -> Routed<'a> {
+    let mut failures = Vec::new();
+    let mut length = 0;
+    let root_id = ids[0];
+    let root = pins[root_id].at;
+    let root_bend = document.layout_bend(root_id).map(scene);
+    let mut tree = Tree::from([(root, Vec::new())]);
+    let mut attached = BTreeMap::from([(root, vec![root_id.as_str()])]);
+    let mut waypoints = BTreeSet::new();
+    let mut connected = false;
+    for id in ids.iter().copied().skip(1) {
+        let start = pins[id].at;
+        let goals: BTreeSet<_> = tree
+            .keys()
+            .filter(|point| !board.wires.contains_key(*point))
+            .copied()
+            .collect();
+        let required: Vec<_> = document
+            .layout_bend(id)
+            .map(scene)
+            .into_iter()
+            .chain(root_bend.filter(|_| !connected))
+            .collect();
+        let lead = leads.get(id.as_str()).copied();
+        if let Some(path) = board.branch(net, start, lead, &required, &goals, &tree) {
+            for edge in path.windows(2) {
+                let (a, b) = (edge[0], edge[1]);
+                length += distance(a, b);
+                tree.entry(a).or_default().push(b);
+                tree.entry(b).or_default().push(a);
+            }
+            attached.entry(start).or_default().push(id);
+            waypoints.extend(required);
+            connected = true;
+        } else {
+            let area = required
+                .iter()
+                .fold(Rect::between(start, root), |area, &point| {
+                    area.union(Rect::point(point))
                 });
+            failures.push(Issue {
+                code: "routeFailed",
+                targets: [Target::new("pin", id), Target::new("pin", root_id)],
+                area,
+            });
+        }
+    }
+
+    Routed {
+        turns: tree
+            .iter()
+            .filter(|(p, n)| n.len() == 2 && straight_axis(**p, n).is_none())
+            .count(),
+        crossings: tree.keys().filter(|p| board.wires.contains_key(*p)).count(),
+        length,
+        tree,
+        root_id,
+        attached,
+        waypoints,
+        failures,
+    }
+}
+
+impl<'a> Board<'a, '_> {
+    // Restore the other straight run at each jump. It may now be crossed again.
+    fn remove(&mut self, net: &str, route: &Routed, jumps: &mut Vec<Jump<'a>>) -> usize {
+        let crosses = |jump: &Jump| jump.horizontal_net_id == net || jump.vertical_net_id == net;
+        let before = jumps.len();
+        if !jumps.iter().any(crosses) {
+            return 0;
+        }
+        for point in route.tree.keys() {
+            self.wires.remove(point);
+        }
+        jumps.retain(|jump| {
+            if !crosses(jump) {
+                return true;
             }
+            let (net, axis) = if jump.horizontal_net_id == net {
+                (jump.vertical_net_id, Axis::Vertical)
+            } else {
+                (jump.horizontal_net_id, Axis::Horizontal)
+            };
+            self.wires.insert(
+                jump.at,
+                Occupied {
+                    net,
+                    crossable: Some(axis),
+                },
+            );
+            false
+        });
+        before - jumps.len()
+    }
+
+    fn place(&mut self, net: &'a str, route: &Routed, jumps: &mut Vec<Jump<'a>>) {
+        for (&point, neighbors) in &route.tree {
             let straight = straight_axis(point, neighbors);
-            if neighbors.len() == 2 && straight.is_none() {
-                bend_count += 1;
-            }
-            if let Some(other) = board.wires.get(&point) {
+            if let Some(other) = self.wires.get(&point) {
                 if let (Some(axis), Some(other_axis)) = (straight, other.crossable) {
                     debug_assert_ne!(axis, other_axis);
                     let (horizontal, vertical) = if axis == Axis::Horizontal {
-                        (net.as_str(), other.net)
+                        (net, other.net)
                     } else {
-                        (other.net, net.as_str())
+                        (other.net, net)
                     };
                     jumps.push(Jump {
                         at: point,
@@ -518,7 +790,7 @@ pub(super) fn route<'a>(
                         vertical_net_id: vertical,
                     });
                     // A third net may not visit this point.
-                    board.wires.insert(
+                    self.wires.insert(
                         point,
                         Occupied {
                             net,
@@ -528,16 +800,14 @@ pub(super) fn route<'a>(
                 }
             } else if !neighbors.is_empty() {
                 let crossable = straight.filter(|_| {
-                    terminal_count == 0
-                        && !board.bends.contains_key(&point)
-                        && board.jump_fits(point)
+                    !route.attached.contains_key(&point)
+                        && !self.bends.contains_key(&point)
+                        && self.jump_fits(point)
                 });
-                board.wires.insert(point, Occupied { net, crossable });
+                self.wires.insert(point, Occupied { net, crossable });
             }
         }
-        collect_segments(&tree, &attached, &waypoints, root, root_id, net, segments);
     }
-    bend_count
 }
 
 fn straight_axis(point: Point, neighbors: &[Point]) -> Option<Axis> {
@@ -614,8 +884,33 @@ mod tests {
             bends: BTreeMap::new(),
             leads: BTreeMap::new(),
             wires: BTreeMap::new(),
+            crossing_cost: 0,
+            extra_left: Cell::new(MAX_EXTRA),
+            optional: false,
             expanded: Cell::new(0),
         }
+    }
+
+    #[test]
+    fn optional_paths_share_one_allowance_without_limiting_required_paths() {
+        let mut board = board([[0, 0], [64, 0]].into_iter());
+        let path = |board: &Board| {
+            board.path(
+                "net",
+                [0, 0],
+                None,
+                None,
+                &BTreeSet::from([[64, 0]]),
+                &BTreeSet::new(),
+            )
+        };
+        board.extra_left.set(3);
+        board.optional = true;
+        assert!(path(&board).is_some());
+        assert!(path(&board).is_none());
+        assert_eq!(board.expanded.get(), 3);
+        board.optional = false;
+        assert!(path(&board).is_some());
     }
 
     #[test]
