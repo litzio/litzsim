@@ -1,41 +1,11 @@
 {
   "version": 21,
-  "simulation": {
-    "timeStep_s": 3.7e-07,
-    "stopTime_s": 0.0004
-  },
   "parts": {
-    "V1": {
-      "type": "dc",
-      "parameters": {
-        "voltage_V": 5,
-        "internalResistance_ohm": 0
-      }
-    },
-    "R1": {
-      "type": "resistor",
-      "parameters": {
-        "resistance_ohm": 1000
-      }
-    },
     "C1": {
       "type": "dc",
       "parameters": {
-        "voltage_V": 3,
-        "internalResistance_ohm": 0
+        "voltage_V": 3.0
       }
-    },
-    "GND": {
-      "type": "ground",
-      "parameters": {}
-    },
-    "VC": {
-      "type": "voltmeter",
-      "parameters": {}
-    },
-    "Q1": {
-      "type": "nmos",
-      "parameters": {}
     },
     "D1": {
       "type": "diode",
@@ -44,11 +14,15 @@
         "current": true
       }
     },
+    "GND": {
+      "type": "ground",
+      "parameters": {}
+    },
     "L1": {
       "type": "inductor",
       "parameters": {
         "inductance_H": 0.001,
-        "initialCurrent_A": 0
+        "initialCurrent_A": 0.0
       },
       "record": {
         "current": true
@@ -57,33 +31,38 @@
     "PWM": {
       "type": "pwm",
       "parameters": {
-        "frequency_Hz": 10000,
-        "duty": 0.5
+        "duty": 0.5,
+        "frequency_Hz": 10000.0
       },
       "record": {
         "output": true
       }
+    },
+    "Q1": {
+      "type": "nmos",
+      "parameters": {}
+    },
+    "R1": {
+      "type": "resistor",
+      "parameters": {
+        "resistance_ohm": 1000.0
+      }
+    },
+    "V1": {
+      "type": "dc",
+      "parameters": {
+        "voltage_V": 5.0
+      }
+    },
+    "VC": {
+      "type": "voltmeter",
+      "parameters": {}
     }
   },
   "nets": {
-    "input": [
-      "V1.p",
-      "Q1.d"
-    ],
     "gate": [
       "PWM.out",
       "Q1.g"
-    ],
-    "sw": [
-      "Q1.s",
-      "D1.k",
-      "L1.p"
-    ],
-    "output": [
-      "L1.n",
-      "C1.p",
-      "R1.p",
-      "VC.p"
     ],
     "ground": [
       "GND.ref",
@@ -92,11 +71,42 @@
       "C1.n",
       "R1.n",
       "VC.n"
+    ],
+    "input": [
+      "V1.p",
+      "Q1.d"
+    ],
+    "output": [
+      "L1.n",
+      "C1.p",
+      "R1.p",
+      "VC.p"
+    ],
+    "sw": [
+      "Q1.s",
+      "D1.k",
+      "L1.p"
     ]
   },
   "layout": {
-    "V1": {
-      "x": 0,
+    "C1": {
+      "x": 18,
+      "y": 4
+    },
+    "D1": {
+      "x": 12,
+      "y": 4
+    },
+    "GND": {
+      "x": 12,
+      "y": 7
+    },
+    "L1": {
+      "x": 15,
+      "y": 2
+    },
+    "PWM": {
+      "x": 4,
       "y": 4
     },
     "Q1": {
@@ -104,56 +114,145 @@
       "y": 2,
       "rotation": 270
     },
-    "PWM": {
-      "x": 4,
-      "y": 4
-    },
-    "D1": {
-      "x": 12,
-      "y": 4
-    },
-    "L1": {
-      "x": 15,
-      "y": 2
-    },
-    "C1": {
-      "x": 18,
-      "y": 4
-    },
     "R1": {
       "x": 21,
       "y": 4,
       "rotation": 90
     },
+    "V1": {
+      "x": 0,
+      "y": 4
+    },
     "VC": {
       "x": 25,
       "y": 4
-    },
-    "GND": {
-      "x": 12,
-      "y": 7
     }
   },
-  "bends": {
-    "Q1.d": {
-      "x": 0,
-      "y": 2
+  "routes": {
+    "ground": {
+      "points": [
+        [
+          0,
+          5
+        ],
+        [
+          12,
+          5
+        ],
+        [
+          18,
+          5
+        ],
+        [
+          21,
+          5
+        ],
+        [
+          25,
+          5
+        ],
+        [
+          0,
+          6
+        ],
+        [
+          12,
+          6
+        ],
+        [
+          18,
+          6
+        ],
+        [
+          21,
+          6
+        ],
+        [
+          25,
+          6
+        ]
+      ],
+      "edges": [
+        [
+          0,
+          5
+        ],
+        [
+          1,
+          6
+        ],
+        [
+          2,
+          7
+        ],
+        [
+          3,
+          8
+        ],
+        [
+          4,
+          9
+        ],
+        [
+          5,
+          6
+        ],
+        [
+          6,
+          7
+        ],
+        [
+          7,
+          8
+        ],
+        [
+          8,
+          9
+        ]
+      ],
+      "pins": {
+        "C1.n": 2,
+        "D1.a": 1,
+        "GND.ref": 6,
+        "R1.n": 3,
+        "V1.n": 0,
+        "VC.n": 4
+      }
     },
-    "V1.n": {
-      "x": 0,
-      "y": 6
-    },
-    "D1.a": {
-      "x": 12,
-      "y": 6
-    },
-    "C1.n": {
-      "x": 18,
-      "y": 6
-    },
-    "VC.n": {
-      "x": 25,
-      "y": 6
+    "input": {
+      "points": [
+        [
+          0,
+          2
+        ],
+        [
+          7,
+          2
+        ],
+        [
+          0,
+          3
+        ]
+      ],
+      "edges": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          2
+        ]
+      ],
+      "pins": {
+        "Q1.d": 1,
+        "V1.p": 2
+      }
     }
+  },
+  "simulation": {
+    "timeStep_s": 3.7e-7,
+    "stopTime_s": 0.0004,
+    "integrationMethod": "trapezoidal"
   }
 }

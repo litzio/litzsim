@@ -1,92 +1,577 @@
 {
   "version": 21,
-  "simulation": {"timeStep_s": 2e-8, "stopTime_s": 0.01, "outputStep_s": 2e-7},
   "parts": {
-    "V1": {"type": "dc", "parameters": {"voltage_V": 12}},
-    "Q1": {"type": "nmos", "parameters": {}},
-    "Q2": {"type": "nmos", "parameters": {}, "record": {"current": true}},
-    "L1": {"type": "inductor", "parameters": {"inductance_H": 3e-5, "initialCurrent_A": 0}, "record": {"current": true}},
-    "RL": {"type": "resistor", "parameters": {"resistance_ohm": 0.001}},
-    "C1": {"type": "capacitor", "parameters": {"capacitance_F": 1.5e-5, "initialVoltage_V": 0, "esr_ohm": 0.0075}},
-    "RLOAD": {"type": "variableResistor", "parameters": {}, "record": {"current": true, "voltage": true}},
-    "VC": {"type": "voltmeter", "parameters": {}},
-    "GND": {"type": "ground", "parameters": {}},
-    "LOAD": {"type": "pwm", "parameters": {"frequency_Hz": 200, "duty": 0.5}},
-    "LOAD_R": {"type": "gain", "parameters": {"gain": -2.5}},
-    "R_FIX": {"type": "constant", "parameters": {"value": 5}},
-    "R_SUM": {"type": "sum", "parameters": {"inputs": "|++", "iconShape": "round"}},
-    "VS": {"type": "voltageSensor", "parameters": {"gain": 1}},
-    "ZOH_V": {"type": "sampler", "parameters": {"soc": {"mode": "pwmSoc", "pwm": "DPWM1"}}, "record": {"output": true}},
-    "REF": {"type": "constant", "parameters": {"value": 5}},
-    "ERR": {"type": "sum", "parameters": {"inputs": "|+-", "iconShape": "round"}},
-    "PI_V": {"type": "pi", "parameters": {"kp": 0.08, "ki": 80, "initialIntegral": 0.4166666666666667, "min": 0.01, "max": 0.99, "sampleClock": {"mode": "pwmIsr", "pwm": "DPWM1"}}},
-    "DPWM1": {"type": "digitalPwm", "parameters": {"frequency_Hz": 250000, "socEvent": "zero", "isrDelay_s": 1e-7, "shadowLoad": "prd", "deadTime_s": 2e-8, "initialDuty": 0.4166666666666667}, "record": {"output": true}},
-    "Tag_gH_1": {"type": "label", "parameters": {"text": "gH"}},
-    "Tag_gH_2": {"type": "label", "parameters": {"text": "gH"}},
-    "Tag_gL_1": {"type": "label", "parameters": {"text": "gL"}},
-    "Tag_gL_2": {"type": "label", "parameters": {"text": "gL"}},
-    "Tag_vout_1": {"type": "label", "parameters": {"text": "vout"}},
-    "Tag_vout_2": {"type": "label", "parameters": {"text": "vout"}},
-    "Tag_load_1": {"type": "label", "parameters": {"text": "load"}},
-    "Tag_load_2": {"type": "label", "parameters": {"text": "load"}}
+    "C1": {
+      "type": "capacitor",
+      "parameters": {
+        "capacitance_F": 0.000015,
+        "esr_ohm": 0.0075,
+        "initialVoltage_V": 0.0
+      }
+    },
+    "DPWM1": {
+      "type": "digitalPwm",
+      "parameters": {
+        "deadTime_s": 2e-8,
+        "frequency_Hz": 250000.0,
+        "initialDuty": 0.4166666666666667,
+        "isrDelay_s": 1e-7,
+        "shadowLoad": "prd",
+        "socEvent": "zero"
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "ERR": {
+      "type": "sum",
+      "parameters": {
+        "iconShape": "round",
+        "inputs": "|+-"
+      }
+    },
+    "GND": {
+      "type": "ground",
+      "parameters": {}
+    },
+    "L1": {
+      "type": "inductor",
+      "parameters": {
+        "inductance_H": 0.00003,
+        "initialCurrent_A": 0.0
+      },
+      "record": {
+        "current": true
+      }
+    },
+    "LOAD": {
+      "type": "pwm",
+      "parameters": {
+        "duty": 0.5,
+        "frequency_Hz": 200.0
+      }
+    },
+    "LOAD_R": {
+      "type": "gain",
+      "parameters": {
+        "gain": -2.5
+      }
+    },
+    "PI_V": {
+      "type": "pi",
+      "parameters": {
+        "initialIntegral": 0.4166666666666667,
+        "ki": 80.0,
+        "kp": 0.08,
+        "max": 0.99,
+        "min": 0.01,
+        "sampleClock": {
+          "mode": "pwmIsr",
+          "pwm": "DPWM1"
+        }
+      }
+    },
+    "Q1": {
+      "type": "nmos",
+      "parameters": {}
+    },
+    "Q2": {
+      "type": "nmos",
+      "parameters": {},
+      "record": {
+        "current": true
+      }
+    },
+    "REF": {
+      "type": "constant",
+      "parameters": {
+        "value": 5.0
+      }
+    },
+    "RL": {
+      "type": "resistor",
+      "parameters": {
+        "resistance_ohm": 0.001
+      }
+    },
+    "RLOAD": {
+      "type": "variableResistor",
+      "parameters": {},
+      "record": {
+        "voltage": true,
+        "current": true
+      }
+    },
+    "R_FIX": {
+      "type": "constant",
+      "parameters": {
+        "value": 5.0
+      }
+    },
+    "R_SUM": {
+      "type": "sum",
+      "parameters": {
+        "iconShape": "round",
+        "inputs": "|++"
+      }
+    },
+    "Tag_gH_1": {
+      "type": "label",
+      "parameters": {
+        "text": "gH"
+      }
+    },
+    "Tag_gH_2": {
+      "type": "label",
+      "parameters": {
+        "text": "gH"
+      }
+    },
+    "Tag_gL_1": {
+      "type": "label",
+      "parameters": {
+        "text": "gL"
+      }
+    },
+    "Tag_gL_2": {
+      "type": "label",
+      "parameters": {
+        "text": "gL"
+      }
+    },
+    "Tag_load_1": {
+      "type": "label",
+      "parameters": {
+        "text": "load"
+      }
+    },
+    "Tag_load_2": {
+      "type": "label",
+      "parameters": {
+        "text": "load"
+      }
+    },
+    "Tag_vout_1": {
+      "type": "label",
+      "parameters": {
+        "text": "vout"
+      }
+    },
+    "Tag_vout_2": {
+      "type": "label",
+      "parameters": {
+        "text": "vout"
+      }
+    },
+    "V1": {
+      "type": "dc",
+      "parameters": {
+        "voltage_V": 12.0
+      }
+    },
+    "VC": {
+      "type": "voltmeter",
+      "parameters": {}
+    },
+    "VS": {
+      "type": "voltageSensor",
+      "parameters": {
+        "gain": 1.0
+      }
+    },
+    "ZOH_V": {
+      "type": "sampler",
+      "parameters": {
+        "soc": {
+          "mode": "pwmSoc",
+          "pwm": "DPWM1"
+        }
+      },
+      "record": {
+        "output": true
+      }
+    }
   },
   "nets": {
-    "input": ["V1.p", "Q1.d"],
-    "sw": ["Q1.s", "Q2.d", "L1.p"],
-    "lr": ["L1.n", "RL.p"],
-    "output": ["RL.n", "C1.p", "RLOAD.p", "VC.p", "VS.p"],
-    "ground": ["GND.ref", "V1.n", "Q2.s", "C1.n", "RLOAD.n", "VC.n", "VS.n"],
-    "gate_high": ["DPWM1.gateA", "Tag_gH_1.p"],
-    "gate_low": ["DPWM1.gateB", "Tag_gL_1.p"],
-    "load_step": ["LOAD.out", "LOAD_R.in"],
-    "load_delta": ["LOAD_R.out", "R_SUM.in2"],
-    "load_base": ["R_FIX.out", "R_SUM.in1"],
-    "load_resistance": ["R_SUM.out", "Tag_load_1.p"],
-    "voltage_sense": ["VS.out", "Tag_vout_1.p"],
-    "reference": ["REF.out", "ERR.in1"],
-    "feedback": ["ZOH_V.out", "ERR.in2"],
-    "error": ["ERR.out", "PI_V.in"],
-    "duty": ["PI_V.out", "DPWM1.duty"],
-    "gate_high_2": ["Q1.g", "Tag_gH_2.p"],
-    "gate_low_2": ["Q2.g", "Tag_gL_2.p"],
-    "voltage_sense_2": ["ZOH_V.in", "Tag_vout_2.p"],
-    "load_resistance_2": ["RLOAD.r", "Tag_load_2.p"]
+    "duty": [
+      "PI_V.out",
+      "DPWM1.duty"
+    ],
+    "error": [
+      "ERR.out",
+      "PI_V.in"
+    ],
+    "feedback": [
+      "ZOH_V.out",
+      "ERR.in2"
+    ],
+    "gate_high": [
+      "DPWM1.gateA",
+      "Tag_gH_1.p"
+    ],
+    "gate_high_2": [
+      "Q1.g",
+      "Tag_gH_2.p"
+    ],
+    "gate_low": [
+      "DPWM1.gateB",
+      "Tag_gL_1.p"
+    ],
+    "gate_low_2": [
+      "Q2.g",
+      "Tag_gL_2.p"
+    ],
+    "ground": [
+      "GND.ref",
+      "V1.n",
+      "Q2.s",
+      "C1.n",
+      "RLOAD.n",
+      "VC.n",
+      "VS.n"
+    ],
+    "input": [
+      "V1.p",
+      "Q1.d"
+    ],
+    "load_base": [
+      "R_FIX.out",
+      "R_SUM.in1"
+    ],
+    "load_delta": [
+      "LOAD_R.out",
+      "R_SUM.in2"
+    ],
+    "load_resistance": [
+      "R_SUM.out",
+      "Tag_load_1.p"
+    ],
+    "load_resistance_2": [
+      "RLOAD.r",
+      "Tag_load_2.p"
+    ],
+    "load_step": [
+      "LOAD.out",
+      "LOAD_R.in"
+    ],
+    "lr": [
+      "L1.n",
+      "RL.p"
+    ],
+    "output": [
+      "RL.n",
+      "C1.p",
+      "RLOAD.p",
+      "VC.p",
+      "VS.p"
+    ],
+    "reference": [
+      "REF.out",
+      "ERR.in1"
+    ],
+    "sw": [
+      "Q1.s",
+      "Q2.d",
+      "L1.p"
+    ],
+    "voltage_sense": [
+      "VS.out",
+      "Tag_vout_1.p"
+    ],
+    "voltage_sense_2": [
+      "ZOH_V.in",
+      "Tag_vout_2.p"
+    ]
   },
   "layout": {
-    "V1": {"x": 0, "y": 4},
-    "Q1": {"x": 6, "y": 2},
-    "Q2": {"x": 6, "y": 6},
-    "L1": {"x": 10, "y": 4},
-    "RL": {"x": 13, "y": 4},
-    "C1": {"x": 16, "y": 6},
-    "RLOAD": {"x": 23, "y": 6, "rotation": 90, "mirror": "horizontal"},
-    "VC": {"x": 27, "y": 6},
-    "GND": {"x": 6, "y": 9},
-    "DPWM1": {"x": 12, "y": 13},
-    "PI_V": {"x": 8, "y": 13},
-    "ERR": {"x": 4, "y": 13},
-    "REF": {"x": 0, "y": 13},
-    "ZOH_V": {"x": 8, "y": 16, "rotation": 180},
-    "VS": {"x": 31, "y": 6},
-    "LOAD": {"x": 20, "y": 16},
-    "LOAD_R": {"x": 24, "y": 16},
-    "R_FIX": {"x": 24, "y": 13},
-    "R_SUM": {"x": 28, "y": 13},
-    "Tag_gH_1": {"x": 15, "y": 11},
-    "Tag_gH_2": {"x": 3, "y": 1, "mirror": "horizontal"},
-    "Tag_gL_1": {"x": 15, "y": 13},
-    "Tag_gL_2": {"x": 3, "y": 5, "mirror": "horizontal"},
-    "Tag_vout_1": {"x": 34, "y": 5},
-    "Tag_vout_2": {"x": 11, "y": 15},
-    "Tag_load_1": {"x": 31, "y": 12},
-    "Tag_load_2": {"x": 21, "y": 5, "mirror": "horizontal"}
+    "C1": {
+      "x": 16,
+      "y": 6
+    },
+    "DPWM1": {
+      "x": 12,
+      "y": 13
+    },
+    "ERR": {
+      "x": 4,
+      "y": 13
+    },
+    "GND": {
+      "x": 6,
+      "y": 9
+    },
+    "L1": {
+      "x": 10,
+      "y": 4
+    },
+    "LOAD": {
+      "x": 20,
+      "y": 16
+    },
+    "LOAD_R": {
+      "x": 24,
+      "y": 16
+    },
+    "PI_V": {
+      "x": 8,
+      "y": 13
+    },
+    "Q1": {
+      "x": 6,
+      "y": 2
+    },
+    "Q2": {
+      "x": 6,
+      "y": 6
+    },
+    "REF": {
+      "x": 0,
+      "y": 13
+    },
+    "RL": {
+      "x": 13,
+      "y": 4
+    },
+    "RLOAD": {
+      "x": 23,
+      "y": 6,
+      "rotation": 90,
+      "mirror": "horizontal"
+    },
+    "R_FIX": {
+      "x": 24,
+      "y": 13
+    },
+    "R_SUM": {
+      "x": 28,
+      "y": 13
+    },
+    "Tag_gH_1": {
+      "x": 15,
+      "y": 11
+    },
+    "Tag_gH_2": {
+      "x": 3,
+      "y": 1,
+      "mirror": "horizontal"
+    },
+    "Tag_gL_1": {
+      "x": 15,
+      "y": 13
+    },
+    "Tag_gL_2": {
+      "x": 3,
+      "y": 5,
+      "mirror": "horizontal"
+    },
+    "Tag_load_1": {
+      "x": 31,
+      "y": 12
+    },
+    "Tag_load_2": {
+      "x": 21,
+      "y": 5,
+      "mirror": "horizontal"
+    },
+    "Tag_vout_1": {
+      "x": 34,
+      "y": 5
+    },
+    "Tag_vout_2": {
+      "x": 11,
+      "y": 15
+    },
+    "V1": {
+      "x": 0,
+      "y": 4
+    },
+    "VC": {
+      "x": 27,
+      "y": 6
+    },
+    "VS": {
+      "x": 31,
+      "y": 6
+    },
+    "ZOH_V": {
+      "x": 8,
+      "y": 16,
+      "rotation": 180
+    }
   },
-  "bends": {
-    "Q1.d": {"x": 6, "y": 0},
-    "Q2.s": {"x": 6, "y": 8},
-    "C1.n": {"x": 16, "y": 8},
-    "RLOAD.n": {"x": 23, "y": 8},
-    "VC.n": {"x": 27, "y": 8},
-    "VS.n": {"x": 31, "y": 8}
+  "routes": {
+    "gate_high": {
+      "points": [
+        [
+          13,
+          12
+        ],
+        [
+          15,
+          12
+        ]
+      ],
+      "edges": [
+        [
+          0,
+          1
+        ]
+      ],
+      "pins": {
+        "DPWM1.gateA": 0,
+        "Tag_gH_1.p": 1
+      }
+    },
+    "ground": {
+      "points": [
+        [
+          0,
+          5
+        ],
+        [
+          6,
+          7
+        ],
+        [
+          16,
+          7
+        ],
+        [
+          23,
+          7
+        ],
+        [
+          27,
+          7
+        ],
+        [
+          31,
+          7
+        ],
+        [
+          0,
+          8
+        ],
+        [
+          6,
+          8
+        ],
+        [
+          16,
+          8
+        ],
+        [
+          23,
+          8
+        ],
+        [
+          27,
+          8
+        ],
+        [
+          31,
+          8
+        ]
+      ],
+      "edges": [
+        [
+          0,
+          6
+        ],
+        [
+          1,
+          7
+        ],
+        [
+          2,
+          8
+        ],
+        [
+          3,
+          9
+        ],
+        [
+          4,
+          10
+        ],
+        [
+          5,
+          11
+        ],
+        [
+          6,
+          7
+        ],
+        [
+          7,
+          8
+        ],
+        [
+          8,
+          9
+        ],
+        [
+          9,
+          10
+        ],
+        [
+          10,
+          11
+        ]
+      ],
+      "pins": {
+        "C1.n": 2,
+        "GND.ref": 7,
+        "Q2.s": 1,
+        "RLOAD.n": 3,
+        "V1.n": 0,
+        "VC.n": 4,
+        "VS.n": 5
+      }
+    },
+    "input": {
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          6,
+          0
+        ],
+        [
+          6,
+          1
+        ],
+        [
+          0,
+          3
+        ]
+      ],
+      "edges": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          3
+        ],
+        [
+          1,
+          2
+        ]
+      ],
+      "pins": {
+        "Q1.d": 2,
+        "V1.p": 3
+      }
+    }
+  },
+  "simulation": {
+    "timeStep_s": 2e-8,
+    "stopTime_s": 0.01,
+    "outputStep_s": 2e-7,
+    "integrationMethod": "trapezoidal"
   }
 }

@@ -354,6 +354,7 @@ fn sampler_and_gate_observe_the_correct_sides_of_close_comparator_edges() {
 fn mixed_gates_keep_independent_edge_times_and_output_grid() {
     let step = 1e-6;
     let mut value = buck(10, true, 1);
+    value.as_object_mut().unwrap().remove("routes");
     value["simulation"]["timeStep_s"] = json!(step);
     value["simulation"]["stopTime_s"] = json!(13e-6);
     value["parts"]["CMD"]["parameters"]["value"] = json!(0.425);
@@ -2022,6 +2023,7 @@ fn comparator_pi_buck_tracks_five_volts_through_a_ccm_load_step() {
 
 fn initial_comparator_feedback_fixture() -> (Value, Value) {
     let mut value = buck(32, true, 1);
+    value.as_object_mut().unwrap().remove("routes");
     value["simulation"]["integrationMethod"] = json!("backwardEuler");
     value["simulation"]["stopTime_s"] = value["simulation"]["timeStep_s"].clone();
     value["parts"]["CMD"]["parameters"]["value"] = json!(1);

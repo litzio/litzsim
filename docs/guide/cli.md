@@ -49,21 +49,23 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
 | `removeVariable` | `name`. 배치 끝에 직접 사용처가 남으면 거부합니다. |
 | `setRecording` | `id`, `quantity`(`voltage`, `current`, `output` 중 하나), `enabled`(`true` 또는 `false`). 지원 여부는 `layout`의 소자별 `recordable` 배열에 표시됩니다. |
 | `setShowName` | `id`, `show`(`true` 또는 `false`). 접지를 포함한 소자의 도면 이름을 변경합니다. 네트 라벨은 이 연산을 지원하지 않습니다. |
-| `connect` | `a`, `b`(`Q1.g`처럼 소자 ID와 단자명) |
+| `connect` | `a`, `b`(`Q1.g`처럼 소자 ID와 단자명). 선택 필드 `viaGrid`, `attachA`, `attachB`로 꺾임과 분기 위치를 지정합니다. |
+| `moveJunction` | `netId`, `atGrid`, `toGrid`. 단자가 붙지 않은 분기점을 옮깁니다. |
+| `dragSegment` | `netId`, `segment`, 정수 `deltaGrid`. 가로선은 y, 세로선은 x에 격자 수를 더합니다. |
 | `setNetRoute` | `netId`와 [직각 트리](file-format.md#고정-배선-경로) `route` 또는 분기점 `junctionGrid: [x,y]` 중 하나를 지정합니다. |
 | `clearNetRoute` | `netId`의 고정 경로와 경유점을 지우고 자동 배선으로 돌립니다. |
 | `disconnect` | `pin` |
 | `delete` | `id` |
-| `rename` | `id`, `newId`. 소자의 ID를 바꾸고 `nets`의 단자, `layout`, `bends`를 함께 고칩니다. 새 ID는 영문자로 시작하는 영문자·숫자·밑줄 32자 이하이고, 회로의 다른 소자 ID와 대소문자를 무시하고 달라야 합니다. 같은 ID, 빈 ID, 규칙 위반은 바꿀 소자 ID를 `targetId`로 담은 오류로 일괄 편집을 취소합니다. PWM을 가리키는 표본 및 계산 시계도 함께 갱신합니다. |
+| `rename` | `id`, `newId`. 소자의 ID를 바꾸고 `nets`의 단자, `layout`, `bends`, `routes`를 함께 고칩니다. 새 ID는 영문자로 시작하는 영문자·숫자·밑줄 32자 이하이고, 회로의 다른 소자 ID와 대소문자를 무시하고 달라야 합니다. 같은 ID, 빈 ID, 규칙 위반은 바꿀 소자 ID를 `targetId`로 담은 오류로 일괄 편집을 취소합니다. PWM을 가리키는 표본 및 계산 시계도 함께 갱신합니다. |
 | `setSimulation` | `key`가 `timeStep_s`, `stopTime_s`, `outputStart_s`, `outputStep_s`이면 `value`는 초 단위 숫자, `integrationMethod`이면 `"trapezoidal"` 또는 `"backwardEuler"` |
-| `insertInBranch` | `type`(예: `ammeter`, `currentSensor`), `layout` 전기 선분의 `terminals`, `from`, `to`. 선분을 끊고 소자를 직렬로 넣습니다. 첫 전기 단자(전류계와 전류 센서의 `p`)는 `terminals[0]` 쪽에 연결하므로 `terminals[0]`에서 `terminals[1]` 쪽으로 흐르는 전류가 양수입니다. 3격자 이하에서 전류계나 전류 센서가 이웃 기호와 겹치면 연산을 거절합니다. [가지에 끼우기](../layout.md#가지에-끼우기) |
+| `insertInBranch` | `type`(예: `ammeter`, `currentSensor`), `layout` 전기 선분의 `terminals`, `from`, `to`. 선분을 끊고 소자를 직렬로 넣습니다. 중점에 놓았을 때 고정선과 충돌하면 같은 선분 안에서 중점에 가장 가까운 빈자리를 찾습니다. 첫 전기 단자(전류계와 전류 센서의 `p`)는 `terminals[0]` 쪽에 연결하므로 `terminals[0]`에서 `terminals[1]` 쪽으로 흐르는 전류가 양수입니다. 3격자 이하에서 전류계나 전류 센서가 이웃 기호와 겹치면 연산을 거절합니다. [가지에 끼우기](../layout.md#가지에-끼우기) |
 | `removeBranch` | `layout` 선분의 `terminals`, `from`, `to`. 선택한 선분에서 네트를 나누고, 단자가 하나만 남은 쪽은 미접속으로 만듭니다. [가지 끊기](../layout.md#가지-끊기) |
 
 묶음 중심은 선택한 소자 중심 좌표의 최소·최대 사이 중점입니다. 중점이 격자 사이에 있으면 좌표축마다 ID 정렬상 첫 소자 쪽 격자를 사용합니다. 연결은 유지하며, 겹침은 이동과 같이 도면 진단에 표시합니다.
 
 ### 네트 경로 고정과 자동 복귀
 
-PFC 사본에서 `litzsim inspect pfc.litzsim --json --only pinNets`로 `Duty1.out`의 파일 네트 ID와 revision을 확인합니다. 아래 배열을 `ops.json`으로 저장하고 `litzsim apply pfc.litzsim --expect REV --ops ops.json`에서 REV에 그 revision을 넣습니다. 정의 안에서는 `--in NAME`을 붙이고 파일 전체 revision을 씁니다.
+[PFC 예제](../../examples/pfc.litzsim)의 `Duty1`은 이미 [34,33]에 분기점이 고정돼 있습니다. 자동 배선에서 시작하려면 먼저 아래의 `clearNetRoute`를 적용합니다. 사본에서 `litzsim inspect pfc.litzsim --json --only pinNets`로 `Duty1.out`의 파일 네트 ID와 revision을 확인합니다. 아래 배열을 `ops.json`으로 저장하고 `litzsim apply pfc.litzsim --expect REV --ops ops.json`에서 REV에 그 revision을 넣습니다. 정의 안에서는 `--in NAME`을 붙이고 파일 전체 revision을 씁니다.
 
 ```json
 [{"op":"setNetRoute","netId":"Duty1","junctionGrid":[34,33]}]
@@ -84,7 +86,44 @@ PFC 사본에서 `litzsim inspect pfc.litzsim --json --only pinNets`로 `Duty1.o
 [{"op":"clearNetRoute","netId":"Duty1"}]
 ```
 
-대상이나 좌표가 잘못되면 배치 전체가 취소됩니다. 고정선이 관여한 편집에서는 도면의 실제 선을 확인합니다. 편집 뒤에도 같은 네트에 남는 단자끼리 기존 연결이 끊기거나 고정선 충돌이 새로 생기면 배치 전체를 취소합니다. 단자가 둘 이상인 네트에서 어떤 단자가 다른 단자와 하나도 이어지지 않으면 편집 전에도 그 단자가 같은 상태였을 때만 허용합니다. 혼자 쓰던 네트의 단자를 다른 네트에 연결할 때도 적어도 한 단자와 선이 이어져야 합니다. 연결이 그대로라면 자동 배선 실패의 표시나 네트 ID만 바뀌어도 편집할 수 있습니다. `operationFailed`의 `operation`, `targetId`, `reason`, `path`와 메시지를 확인합니다. 충돌한 선을 자동 배선으로 바꿔도 된다면 해당 범위에서 `clearNetRoute`를 적용한 뒤 다시 시도합니다.
+대상이나 좌표가 잘못되면 배치 전체가 취소됩니다. 고정선이 관여한 편집에서는 도면의 실제 선을 확인합니다. 편집 뒤에도 같은 네트에 남는 단자끼리 기존 연결이 끊기거나 고정선 충돌이 새로 생기면 배치 전체를 취소합니다. 단자가 둘 이상인 네트에서 어떤 단자가 다른 단자와 하나도 이어지지 않으면 편집 전에도 그 단자가 같은 상태였을 때만 허용합니다. 혼자 쓰던 네트의 단자를 다른 네트에 연결할 때도 적어도 한 단자와 선이 이어져야 합니다. 연결이 그대로라면 자동 배선 실패의 표시나 네트 ID만 바뀌어도 편집할 수 있습니다. `operationFailed`의 `operation`, `targetId`, `reason`, `path`와 메시지를 확인합니다. 분기점이나 선분을 옮길 때 `unknownNet`이 나오면 메시지의 요청 좌표를 확인하고 `hint`에 따라 같은 범위의 `layout`을 다시 조회해 네트와 대상을 고릅니다. 충돌한 선을 자동 배선으로 바꿔도 된다면 해당 범위에서 `clearNetRoute`를 적용한 뒤 다시 시도합니다.
+
+### 분기점과 선분 옮기기
+
+`layout.junctions[].at`은 장면 좌표입니다. 한 칸이 32이므로 [1088,1056]은 격자 [34,33]입니다. 원본 PFC 사본에서 다음 배열로 T점을 오른쪽 한 칸 옮깁니다. 이웃 단자나 다음 분기점까지의 가지만 다시 찾습니다. 단자가 붙은 분기점은 옮길 수 없고 두 분기점을 합칠 수도 없습니다.
+
+```json
+[{"op":"moveJunction","netId":"Duty1","atGrid":[34,33],"toGrid":[35,33]}]
+```
+
+별도의 원본 PFC 사본에서 T점 위쪽 세로선만 오른쪽 한 칸 밀려면 다음과 같이 합니다. `segment`에는 연산 직전 `layout.segments`의 해당 항목을 그대로 복사합니다. `from`과 `to`는 장면 좌표 그대로 쓰고 `terminals` 순서도 유지합니다. 안쪽 `netId`는 생략할 수 있습니다.
+
+```json
+[{"op":"dragSegment","netId":"Duty1","deltaGrid":1,
+  "segment":{"terminals":["Cmp1H.plus","Cmp1L.minus"],"from":[1088,960],"to":[1088,1056]}}]
+```
+
+인접한 선은 늘이거나 줄이고 단자와 분기점은 원래 위치에서 직각으로 잇습니다. 선이 겹치거나 이웃 가지가 뒤집히는 방향은 거절합니다. 편집 뒤에는 `layout`에서 선분을 다시 고릅니다.
+
+### 꺾임과 분기 위치를 지정해 연결하기
+
+[벅 예제](../../examples/buck.litzsim)에서 게이트 선을 끊고 두 격자점에서 차례로 꺾어 다시 잇는 배치입니다. 각 점에서 실제로 방향이 바뀌어야 합니다.
+
+```json
+[{"op":"disconnect","pin":"Q1.g"},
+ {"op":"connect","a":"PWM.out","b":"Q1.g","viaGrid":[[7,4],[7,3]]}]
+```
+
+기존 도선 위의 정확한 위치에서 분기하려면 `a` 쪽에 `attachA`, `b` 쪽에 `attachB`를 줍니다. 각각 `segment`와 그 선분 위의 격자점 `grid`를 받습니다. 다음은 y=0과 y=6에 있는 두 수평선을 잇는 예입니다. 각 선택자는 해당 단자의 파일 네트에 속해야 합니다. 점프 위에 붙이거나 이미 같은 네트에 경로를 추가할 수 없습니다.
+
+```json
+[{"op":"connect","a":"l.ref","b":"m.ref",
+  "attachA":{"segment":{"terminals":["l.ref","r.ref"],"from":[-160,0],"to":[160,0]},"grid":[-2,0]},
+  "attachB":{"segment":{"terminals":["m.ref","t.ref"],"from":[-160,192],"to":[160,192]},"grid":[2,6]},
+  "viaGrid":[[-2,3],[2,3]]}]
+```
+
+위 직접 편집은 자동 네트의 현재 모양을 가져와 결과를 고정합니다. 빠진 가지가 있으면 먼저 장애물을 옮기거나 `setNetRoute`로 완전한 경로를 지정합니다. 위치를 지정하지 않은 `connect`는 두 쪽 모두 자동이면 자동 배선을 유지합니다.
 
 ### 소자 비활성과 통과
 

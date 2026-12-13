@@ -153,8 +153,8 @@ fn transformer_file_runs_measures_and_round_trips_through_save() {
             json!(litzsim_core::circuit::PART_KINDS),
         ),
         (
-            r#""type": "voltmeter", "parameters": {}"#,
-            r#""type": "voltmeter", "parameters": {}, "record": {"voltage":true}"#,
+            r#""type": "voltmeter","#,
+            r#""type": "voltmeter", "record": {"voltage":true},"#,
             "VM1",
             "part does not support waveform recording",
             "alwaysRecorded",
@@ -1230,6 +1230,7 @@ fn folding_a_signal_driver_saves_and_reports_inherited_clocks() {
 
     let mut buck: Value =
         serde_json::from_str(include_str!("../../../examples/buck-dual-loop.litzsim")).unwrap();
+    buck.as_object_mut().unwrap().remove("routes");
     let gates = buck["nets"]
         .as_object_mut()
         .unwrap()
@@ -1827,7 +1828,23 @@ fn legacy_examples_keep_their_waveforms_and_save_as_the_latest_version() {
         std::fs::write(&original, old).unwrap();
         std::fs::write(&current_file, current).unwrap();
         let opened = folder.run(&["inspect", "old.litzsim", "--json"], true);
-        let expected = folder.run(&["inspect", "current.litzsim", "--json"], true);
+        // Upgrading a file preserves bends and never opts into fixed routes.
+        // Compare revisions against today's circuit with the legacy drawing.
+        let mut reference: Value = serde_json::from_slice(current).unwrap();
+        let legacy: Value = serde_json::from_slice(old).unwrap();
+        let restore_bends = |sheet: &mut Value, prior: &Value| {
+            if sheet.as_object_mut().unwrap().remove("routes").is_some() {
+                sheet["bends"] = prior["bends"].clone();
+            }
+        };
+        restore_bends(&mut reference, &legacy);
+        if let Some(defs) = reference.get_mut("subcircuits").and_then(Value::as_object_mut) {
+            for (name, body) in defs {
+                restore_bends(body, &legacy["subcircuits"][name]);
+            }
+        }
+        std::fs::write(folder.0.join("reference.litzsim"), reference.to_string()).unwrap();
+        let expected = folder.run(&["inspect", "reference.litzsim", "--json"], true);
         assert_eq!(opened["upgradedFromVersion"], version);
         assert_eq!(opened["document"]["version"], 21);
         assert_eq!(opened["revision"], expected["revision"]);
@@ -1873,14 +1890,7 @@ fn replacing_unedited_examples_preserves_raw_bytes() {
     }
     let folder = TestDirectory::new("unchanged-save");
     let path = folder.0.join("circuit.litzsim");
-    for bytes in [
-        include_bytes!("../../../examples/rc.litzsim").as_slice(),
-        include_bytes!("../../../examples/rlc.litzsim").as_slice(),
-        include_bytes!("../../../examples/buck.litzsim").as_slice(),
-        include_bytes!("../../../examples/buck-probe.litzsim").as_slice(),
-        include_bytes!("../../../examples/control-signals.litzsim").as_slice(),
-        include_bytes!("../../../examples/rc-load-step.litzsim").as_slice(),
-    ] {
+    let replace = |bytes: &[u8]| {
         fs::write(&path, bytes).unwrap();
         let opened = open(&path).unwrap();
         let revision = save(
@@ -1891,26 +1901,81 @@ fn replacing_unedited_examples_preserves_raw_bytes() {
             },
         )
         .unwrap();
-        assert_eq!(revision, opened.disk_revision);
-        assert_eq!(fs::read(&path).unwrap(), bytes);
+        (opened, revision)
+    };
+    let check_unchanged = |file: &str, bytes: &[u8]| {
+        let (opened, revision) = replace(bytes);
+        assert_eq!(revision, opened.disk_revision, "{file}");
+        assert_eq!(fs::read(&path).unwrap(), bytes, "{file}");
+    };
+    let examples = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    for file in [
+        "rc.litzsim",
+        "rlc.litzsim",
+        "buck-probe.litzsim",
+        "control-signals.litzsim",
+        "rc-load-step.litzsim",
+        // Saved routes, including those inside subcircuit definitions.
+        "boost-dcm.litzsim",
+        "boost-parallel-inductors.litzsim",
+        "bridge-boost.litzsim",
+        "buck.litzsim",
+        "buck-analog-open-loop.litzsim",
+        "buck-analog-pi.litzsim",
+        "buck-dual-loop.litzsim",
+        "buck-series-inductors.litzsim",
+        "buck-transfer-function.litzsim",
+        "clamp-buck.litzsim",
+        "cllc-stage.litzsim",
+        "clllc-current-loop.litzsim",
+        "digital-pwm-buck.litzsim",
+        "half-wave.litzsim",
+        "ideal-transformer.litzsim",
+        "interleaved-buck.litzsim",
+        "pfc-cllc-system.litzsim",
+        "pfc-stage.litzsim",
+        "pfc.litzsim",
+        "synchronous-buck.litzsim",
+        "three-phase-dq.litzsim",
+    ] {
+        let source = fs::read_to_string(examples.join(file)).unwrap();
+        check_unchanged(file, source.as_bytes());
+        // Exercise both line endings regardless of the checkout's Git settings.
+        let alternate = if source.contains("\r\n") {
+            source.replace("\r\n", "\n")
+        } else {
+            source.replace('\n', "\r\n")
+        };
+        check_unchanged(file, alternate.as_bytes());
     }
+
+    let check_normalized = |source: &Value| {
+        let (opened, revision) = replace(&serde_json::to_vec(source).unwrap());
+        assert_ne!(revision, opened.disk_revision);
+        assert_eq!(fs::read(&path).unwrap(), opened.document.to_bytes());
+    };
+    for nested in [false, true] {
+        let mut source = port_route_case(nested);
+        check_unchanged("compact routes", &serde_json::to_vec(&source).unwrap());
+        let sheet = if nested {
+            &mut source["subcircuits"]["Parent"]
+        } else {
+            &mut source
+        };
+        // A redundant collinear point must still trigger a canonical save.
+        sheet["routes"]["a"]["points"] = json!([[-6,2],[6,2],[0,2]]);
+        sheet["routes"]["a"]["edges"] = json!([[0,2],[2,1]]);
+        check_normalized(&source);
+    }
+    let mut empty = port_route_case(false);
+    empty["subcircuits"]["A"]["routes"] = json!({});
+    check_normalized(&empty);
 
     let mut explicit: Value =
         serde_json::from_slice(include_bytes!("../../../examples/rc.litzsim")).unwrap();
     explicit["parts"]["C1"]["parameters"]["esr_ohm"] = json!(1e-6);
     explicit["parts"]["V1"]["parameters"]["internalResistance_ohm"] = json!(0);
-    fs::write(&path, explicit.to_string()).unwrap();
-    let opened = open(&path).unwrap();
-    let revision = save(
-        &path,
-        &opened.document,
-        SaveMode::Replace {
-            expected_disk_revision: &opened.disk_revision,
-        },
-    )
-    .unwrap();
-    assert_ne!(revision, opened.disk_revision);
-    assert_eq!(fs::read(&path).unwrap(), opened.document.to_bytes());
+    check_normalized(&explicit);
 }
 
 #[test]
@@ -2524,12 +2589,15 @@ fn replacing_a_readonly_circuit_reports_the_destination() {
 
 #[test]
 fn file_commands_round_trip_and_reject_failed_batches() {
-    const BUCK: &[u8] = include_bytes!("../../../examples/buck.litzsim");
+    // Keep the noncanonical disk snapshot and its required bends.
+    let source = include_str!("../../../tests/fixtures/v19/buck.litzsim")
+        .replacen(r#""version": 19"#, r#""version": 21"#, 1);
+    let buck = source.as_bytes();
     const PFC: &[u8] = include_bytes!("../../../tests/fixtures/archived-pfc-v1.litzsim");
     let cleanup = TestDirectory::new("file");
     let directory = &cleanup.0;
-    std::fs::write(directory.join("buck.litzsim"), BUCK).unwrap();
-    std::fs::write(directory.join("snapshot.litzsim"), BUCK).unwrap();
+    std::fs::write(directory.join("buck.litzsim"), buck).unwrap();
+    std::fs::write(directory.join("snapshot.litzsim"), buck).unwrap();
     std::fs::write(directory.join("pfc.litzsim"), PFC).unwrap();
     let run = |args: &[&str], ok| cleanup.run(args, ok);
     let original = run(&["inspect", "buck.litzsim", "--json"], true);
@@ -2567,7 +2635,7 @@ fn file_commands_round_trip_and_reject_failed_batches() {
     let failure = apply(false);
     assert_eq!(failure["error"]["operation"], 2);
     assert_eq!(failure["error"]["targetId"], "Q1.missing");
-    assert_eq!(std::fs::read(directory.join("buck.litzsim")).unwrap(), BUCK);
+    assert_eq!(std::fs::read(directory.join("buck.litzsim")).unwrap(), buck);
     std::fs::write(
         &ops,
         r#"[{"op":"setRecording","id":"PWM","quantity":"current","enabled":true}]"#,
@@ -2576,7 +2644,7 @@ fn file_commands_round_trip_and_reject_failed_batches() {
     let unsupported = apply(false);
     assert_eq!(unsupported["error"]["operation"], 1);
     assert_eq!(unsupported["error"]["targetId"], "PWM");
-    assert_eq!(std::fs::read(directory.join("buck.litzsim")).unwrap(), BUCK);
+    assert_eq!(std::fs::read(directory.join("buck.litzsim")).unwrap(), buck);
 
     std::fs::write(
         &ops,
@@ -2639,7 +2707,7 @@ fn file_commands_round_trip_and_reject_failed_batches() {
     assert_eq!(final_read["diskRevision"], original["diskRevision"]);
     assert_eq!(restored["diskRevision"], final_read["diskRevision"]);
     assert_eq!(restored["document"], final_read["document"]);
-    assert_eq!(std::fs::read(directory.join("buck.litzsim")).unwrap(), BUCK);
+    assert_eq!(std::fs::read(directory.join("buck.litzsim")).unwrap(), buck);
     assert_eq!(
         run(&["layout", "buck.litzsim", "--json"], true),
         original_layout
@@ -4633,13 +4701,7 @@ fn pfc_junction_matches_serve_and_round_trips_as_one_edit() {
     let folder = TestDirectory::new("junction");
     let mut source: Value =
         serde_json::from_slice(include_bytes!("../../../examples/pfc.litzsim")).unwrap();
-    for pin in ["Cmp1H.plus", "Duty1.out"] {
-        source["bends"]
-            .as_object_mut()
-            .unwrap()
-            .remove(pin)
-            .unwrap();
-    }
+    source.as_object_mut().unwrap().remove("routes").unwrap();
     let file = "pfc.litzsim";
     let path = folder.0.join(file);
     let original = serde_json::to_vec(&source).unwrap();
@@ -4674,6 +4736,22 @@ fn pfc_junction_matches_serve_and_round_trips_as_one_edit() {
     for field in ["document", "receipt", "layout"] {
         assert_eq!(edited[field], served[field], "{field}");
     }
+    let automatic = folder.run(&["layout", "before.litzsim", "--json"], true);
+    let junction = automatic["junctions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|j| j["netId"] == "Duty1")
+        .unwrap();
+    let at = [0, 1].map(|k| junction["at"][k].as_i64().unwrap() / 32);
+    let ops = json!([{"op":"moveJunction","netId":"Duty1","atGrid":at,"toGrid":[34,33]}]);
+    fs::write(folder.0.join("move.json"), ops.to_string()).unwrap();
+    let direct = folder.run(
+        &["apply", "before.litzsim", "--expect", revision, "--ops", "move.json"],
+        true,
+    );
+    assert_eq!(direct, edited);
+    fs::write(folder.0.join("before.litzsim"), &original).unwrap();
     let route = json!({"points":[[34,30],[42,30],[26,33],[34,33],[34,36],[42,36]],"edges":[[0,1],[0,3],[2,3],[3,4],[4,5]],"pins":{"Cmp1H.plus":1,"Cmp1L.minus":5,"Duty1.out":2}});
     assert_eq!(edited["document"]["routes"], json!({"Duty1":route}));
     assert_eq!(edited["receipt"]["nets"], json!({}));

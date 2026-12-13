@@ -24,7 +24,7 @@ impl From<&RouteTree> for Wires {
 }
 
 impl Wires {
-    fn points(&self) -> impl Iterator<Item = Point> + '_ {
+    pub(super) fn points(&self) -> impl Iterator<Item = Point> + '_ {
         self.edges
             .iter()
             .flatten()
@@ -87,7 +87,7 @@ impl Wires {
         self
     }
 
-    fn samples(&self, grid: &Grid) -> BTreeSet<Point> {
+    pub(super) fn samples(&self, grid: &Grid) -> BTreeSet<Point> {
         let mut set: BTreeSet<_> = self.pins.values().copied().collect();
         for &[a, b] in &self.edges {
             let k = Axis::between(a, b) as usize;
@@ -131,10 +131,18 @@ impl Wires {
     // A single pin is an endpoint, never a T. On a tree only free wire
     // points qualify. Keep ineligible points in avoid so the path cannot
     // pass through a retained segment on its way to a different target.
-    fn bridge(&mut self, other: &Self, board: &Board, net: &str, jumps: &[Jump]) -> bool {
+    fn bridge(
+        &mut self,
+        other: &Self,
+        board: &Board,
+        net: &str,
+        jumps: &[Jump],
+        ends: [Option<Point>; 2],
+        via: &[Point],
+    ) -> bool {
         let mut starts = self.samples(&board.grid);
         let mut goals = other.samples(&board.grid);
-        let avoid = starts.union(&goals).copied().collect();
+        let mut avoid: BTreeSet<_> = starts.union(&goals).copied().collect();
         let free = |p: &Point| {
             !board.pins.contains_key(p)
                 && !board.wires.contains_key(p)
@@ -145,6 +153,18 @@ impl Wires {
         }
         if !other.edges.is_empty() {
             goals.retain(free);
+        }
+        for (points, at) in [&mut starts, &mut goals].into_iter().zip(ends) {
+            if let Some(p) = at {
+                *points = BTreeSet::from([p]);
+            }
+        }
+        if !via.is_empty() {
+            if !via.iter().all(|&p| avoid.insert(p)) {
+                return false;
+            }
+            let paths = super::direct::through(board, net, &starts, &goals, via, &avoid);
+            return self.choose_bridge(other, net, paths);
         }
         if starts.len() > goals.len() {
             std::mem::swap(&mut starts, &mut goals);
@@ -177,6 +197,10 @@ impl Wires {
                 paths.push(path);
             }
         }
+        self.choose_bridge(other, net, paths)
+    }
+
+    fn choose_bridge(&mut self, other: &Self, net: &str, paths: Vec<Vec<Point>>) -> bool {
         // Use the same tie break as junction_routes, after splicing away
         // any obsolete collinear junctions. Never compare raw path order.
         if paths.len() == 1 {
@@ -215,7 +239,7 @@ impl Wires {
     ) -> Result<(), Error> {
         let points = self.points().chain(other.points()).collect();
         if board_for(document, points, jumps, &[], keep_labels, |board| {
-            self.bridge(&other, board, net, jumps)
+            self.bridge(&other, board, net, jumps, [None; 2], &[])
         })? {
             return Ok(());
         }
@@ -226,6 +250,34 @@ impl Wires {
                 self.pins.values().next().unwrap(),
                 other.pins.values().next().unwrap()
             ),
+        ))
+    }
+
+    pub fn join_at(
+        &mut self,
+        other: Self,
+        document: &Document,
+        net: &str,
+        jumps: &[Jump],
+        ends: [Option<Point>; 2],
+        via: &[Point],
+    ) -> Result<(), Error> {
+        let points = self
+            .points()
+            .chain(other.points())
+            .chain(ends.into_iter().flatten())
+            .chain(via.iter().copied())
+            .collect();
+        if board_for(document, points, jumps, &[], false, |board| {
+            self.bridge(&other, board, net, jumps, ends, via)
+        })? {
+            return Ok(());
+        }
+        let start = ends[0].unwrap_or(*self.pins.values().next().unwrap());
+        let end = ends[1].unwrap_or(*other.pins.values().next().unwrap());
+        Err(Error::invalid(
+            net,
+            format!("Cannot join {net} from {start:?} to {end:?} with turns at {via:?} (scene)"),
         ))
     }
 
@@ -336,7 +388,7 @@ impl Wires {
                     };
                     if self.pins.is_empty() {
                         *self = branch;
-                    } else if !self.bridge(&branch, board, net, jumps) {
+                    } else if !self.bridge(&branch, board, net, jumps, [None; 2], &[]) {
                         return Err(Error::invalid(
                             net,
                             format!(
@@ -398,7 +450,7 @@ fn clear(board: &Board, net: &str, a: Point, b: Point, kept: &BTreeSet<Point>) -
 
 // Only already valid fixed trees go through prepare. Additional rows and
 // columns keep old corners and junctions available after a pin moves.
-fn board_for<T>(
+pub(super) fn board_for<T>(
     document: &Document,
     points: Vec<Point>,
     jumps: &[Jump],

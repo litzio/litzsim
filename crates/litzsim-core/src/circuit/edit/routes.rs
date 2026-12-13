@@ -525,7 +525,23 @@ pub(super) fn adapt(
 ) -> Result<(), Error> {
     use Operation::*;
     match op {
-        Connect { a, b } => join(before, after, a, b, rerouted),
+        Connect {
+            a,
+            b,
+            via_grid,
+            attach_a,
+            attach_b,
+        } => join(
+            before,
+            after,
+            [a, b],
+            via_grid.as_deref(),
+            [attach_a.as_deref(), attach_b.as_deref()],
+            rerouted,
+        ),
+        MoveJunction { net_id, .. } | DragSegment { net_id, .. } => {
+            direct(before, after, net_id, op, rerouted)
+        }
         Disconnect { .. } | Delete { .. } | RemoveBranch { .. } | InsertInBranch { .. } => {
             let positions = crate::circuit::pin_positions(&after.0.parts, &after.0.layout);
             for (old, tree) in &before.0.routes {
@@ -569,6 +585,58 @@ pub(super) fn adapt(
         | SetParameter { .. } => relocate(before, after, Some(op), rerouted),
         _ => Ok(()),
     }
+}
+
+// The cut and terminal order stay the same for every candidate. Only the
+// position of the new part and the two wire ends depend on the placement.
+pub(super) fn place_insert(
+    before: &Document,
+    after: &mut Document,
+    op: &Operation,
+    id: &str,
+) -> Result<(), Error> {
+    let Operation::InsertInBranch { kind, from, to, .. } = op else {
+        unreachable!()
+    };
+    let check = |sheet: &mut Document| {
+        adapt(before, sheet, op, &mut BTreeSet::new())?;
+        check_edit(before, sheet, RouteEdit::Other, |e, _| e)
+    };
+    let conflict = match check(after) {
+        Err(e) if e.reason == Some("routeConflict") => e,
+        result => return result,
+    };
+
+    let axis = usize::from(from[0] == to[0]);
+    let low = from[axis].min(to[axis]) / layout::GRID_PITCH;
+    let high = from[axis].max(to[axis]) / layout::GRID_PITCH;
+    let center = after.0.layout[id];
+    let mid = i64::from(if axis == 0 { center.x } else { center.y });
+    // The original midpoint rounds up, so try the lower coordinate first
+    // at each distance. Both pins must fit inside the selected segment.
+    for offset in 1..=(high - low) / 2 {
+        for at in [mid - offset, mid + offset] {
+            if at <= low || at >= high {
+                continue;
+            }
+            let Ok(at) = i32::try_from(at) else { continue };
+            let mut placement = center;
+            if axis == 0 {
+                placement.x = at;
+            } else {
+                placement.y = at;
+            }
+            if layout::series_part_overlap(before, kind, placement, [*from, *to]).is_some() {
+                continue;
+            }
+            after.0.routes.clone_from(&before.0.routes);
+            *after.0.layout.get_mut(id).unwrap() = placement;
+            if check(after).is_ok() {
+                return Ok(());
+            }
+        }
+    }
+    Err(conflict)
 }
 
 fn relocate(
@@ -667,30 +735,196 @@ fn relocate(
     Ok(())
 }
 
+fn scene(grid: [i32; 2]) -> Point {
+    grid.map(|n| i64::from(n) * layout::GRID_PITCH)
+}
+
+fn rejected(net: &str, message: impl std::fmt::Display) -> Error {
+    Error::invalid(
+        net,
+        format!("{message}. Check layout and select a clear segment or a different grid point."),
+    )
+    .at("routeFailed", path(net))
+}
+
+fn select(drawing: &layout::Layout, net: &str, s: &super::SegmentSelector) -> Result<usize, Error> {
+    let error = |why: &str| {
+        rejected(
+            net,
+            format!("{why} on {net} at {:?}..{:?} (scene)", s.from, s.to),
+        )
+    };
+    let i = drawing
+        .select_segment(&s.terminals, s.from, s.to)
+        .map_err(|e| error(&e.message))?;
+    if drawing.segments[i].net_id != net || s.net_id.as_deref().is_some_and(|id| id != net) {
+        return Err(error("Segment belongs to another net"));
+    }
+    Ok(i)
+}
+
+fn direct(
+    before: &Document,
+    after: &mut Document,
+    net: &str,
+    op: &Operation,
+    rerouted: &mut BTreeSet<String>,
+) -> Result<(), Error> {
+    after.0.clear_route(net).map_err(|mut error| {
+        let location = match op {
+            Operation::MoveJunction { at_grid, to_grid, .. } => {
+                format!("{at_grid:?} to {to_grid:?} (grid)")
+            }
+            Operation::DragSegment { segment, .. } => {
+                format!("{:?}..{:?} (scene)", segment.from, segment.to)
+            }
+            _ => unreachable!(),
+        };
+        error.message.push_str(&format!(" for the edit at {location}."));
+        error.with_hint("Query layout again in the current scope and reselect the net and the junction or segment.")
+    })?;
+    let drawing = layout::layout(before)?;
+    let mut wires = drawing
+        .net_wires(net, &before.0.nets[net])
+        .map_err(|e| e.at("routeFailed", path(net)))?;
+    let tree = match op {
+        Operation::DragSegment {
+            segment,
+            delta_grid,
+            ..
+        } => {
+            select(&drawing, net, segment)?;
+            let positions = crate::circuit::pin_positions(&after.0.parts, &after.0.layout);
+            let fail = |why: &str| {
+                rejected(
+                    net,
+                    format!(
+                        "Cannot drag {:?}..{:?} (scene) by {delta_grid} grid units: {why}",
+                        segment.from, segment.to
+                    ),
+                )
+            };
+            wires
+                .drag(
+                    [segment.from, segment.to],
+                    i64::from(*delta_grid) * layout::GRID_PITCH,
+                )
+                .map_err(fail)?;
+            wires
+                .finish(net, &after.0.nets[net], &positions)
+                .map_err(|e| fail(&e.message))?
+                .ok_or_else(|| fail("no wire remains"))?
+        }
+        Operation::MoveJunction {
+            at_grid, to_grid, ..
+        } => {
+            let at = scene(*at_grid);
+            let fail = |why: &str| {
+                rejected(
+                    net,
+                    format!("Cannot move junction {at_grid:?} to {to_grid:?} (grid): {why}"),
+                )
+            };
+            if !drawing
+                .junctions
+                .iter()
+                .any(|j| j.net_id == net && j.at == at)
+                || wires.pins.values().any(|&p| p == at)
+            {
+                return Err(fail("expected a current junction without terminals"));
+            }
+            if let Some(issue) = drawing.issues.iter().find(|i| {
+                i.code == "routeConflict"
+                    && i.targets.iter().any(|t| t.kind == "net" && t.id == net)
+            }) {
+                return Err(fail(&format!(
+                    "resolve conflict at {:?}..{:?} (scene) first",
+                    issue.area.min, issue.area.max
+                )));
+            }
+            wires
+                .move_junction(after, net, at, scene(*to_grid), rerouted)?
+                .ok_or_else(|| {
+                    fail("no disjoint paths to the neighboring junctions and terminals")
+                })?
+        }
+        _ => unreachable!(),
+    };
+    after.0.routes.insert(net.into(), tree);
+    Ok(())
+}
+
 fn join(
     before: &Document,
     after: &mut Document,
-    a: &str,
-    b: &str,
+    [a, b]: [&str; 2],
+    via: Option<&[[i32; 2]]>,
+    attachments: [Option<&super::Attachment>; 2],
     rerouted: &mut BTreeSet<String>,
 ) -> Result<(), Error> {
     let old = &before.0;
     let sides = [a, b].map(|pin| old.net_of(pin));
-    if sides[0] == sides[1] {
-        return Ok(());
+    let explicit = via.is_some() || attachments.iter().any(Option::is_some);
+    if a == b || sides[0].is_some() && sides[0] == sides[1] {
+        if !explicit {
+            return Ok(());
+        }
+        let drawing = layout::layout(before)?;
+        let target = sides[0].unwrap_or(a);
+        return Err(Error::invalid(target,format!(
+            "{a} at {:?} and {b} at {:?} (scene) are already connected. Use moveJunction or dragSegment on the existing wire.",
+            drawing.pins[a].at,drawing.pins[b].at
+        )).at("routeFailed",path(target)));
     }
-    let Some(fixed) = sides
+    let fixed = sides
         .into_iter()
         .flatten()
-        .find(|id| old.routes.contains_key(*id))
-    else {
+        .find(|id| old.routes.contains_key(*id));
+    if !explicit && fixed.is_none() {
         return Ok(());
-    };
+    }
     let net = after.0.net_of(a).unwrap().to_owned();
+    let fixed = fixed.unwrap_or(&net);
     let drawing = layout::layout(before)?;
+    let mut ends = [None, None];
+    for (i, item) in attachments.into_iter().enumerate() {
+        let Some(item) = item else { continue };
+        let s = &item.segment;
+        let pin = [a, b][i];
+        let point = scene(item.grid);
+        let id = sides[i].ok_or_else(|| {
+            rejected(
+                pin,
+                format!(
+                    "Unconnected terminal {pin} has no segment at {:?} (grid)",
+                    item.grid
+                ),
+            )
+        })?;
+        let index = select(&drawing, id, s)?;
+        if !drawing.can_attach(&drawing.segments[index], point) {
+            return Err(rejected(
+                id,
+                format!(
+                    "Attachment of {pin} at {:?} (grid) is outside the segment or on a jump",
+                    item.grid
+                ),
+            ));
+        }
+        ends[i] = Some(point);
+    }
     if let Some(jump) = drawing.jumps.iter().find(|j| {
         sides.contains(&Some(j.horizontal_net_id)) && sides.contains(&Some(j.vertical_net_id))
     }) {
+        if explicit {
+            return Err(rejected(
+                &net,
+                format!(
+                    "Cannot join {} and {} across their jump at {:?} (scene). Move the crossing first",
+                    jump.horizontal_net_id, jump.vertical_net_id, jump.at
+                ),
+            ));
+        }
         let targets = if sides
             .into_iter()
             .flatten()
@@ -709,39 +943,18 @@ fn join(
         )).at("routeFailed", path(fixed)));
     }
     let side = |pin: &str, id: Option<&str>| -> Result<Wires, Error> {
-        let mut wires = Wires::default();
         if let Some(id) = id {
             if let Some(tree) = old.routes.get(id) {
                 return Ok(Wires::from(tree));
             }
-            for p in &old.nets[id] {
-                let at = drawing.pins[p].at;
-                if drawing
-                    .issues
-                    .iter()
-                    .any(|i| i.code == "routeFailed" && i.targets[0].id == *p)
-                {
-                    return Err(failed(
-                        Error::invalid(
-                            fixed,
-                            format!("Incomplete automatic branch {id} {p} at {at:?} (scene)"),
-                        ),
-                        fixed,
-                    ));
-                }
-                wires.pins.insert(p.clone(), at);
-            }
-            wires.edges.extend(
-                drawing
-                    .segments
-                    .iter()
-                    .filter(|s| s.net_id == id)
-                    .map(|s| [s.from, s.to]),
-            );
+            drawing
+                .net_wires(id, &old.nets[id])
+                .map_err(|e| e.at("routeFailed", path(id)))
         } else {
+            let mut wires = Wires::default();
             wires.pins.insert(pin.into(), drawing.pins[pin].at);
+            Ok(wires)
         }
-        Ok(wires)
     };
     let mut wires = side(a, sides[0])?;
     let other = side(b, sides[1])?;
@@ -749,9 +962,16 @@ fn join(
         after.0.routes.remove(id);
     }
     after.0.clear_route(&net)?;
-    wires
-        .join(other, after, &net, &drawing.jumps, false)
-        .map_err(|e| failed(e, fixed))?;
+    if explicit {
+        let via: Vec<_> = via.unwrap_or_default().iter().copied().map(scene).collect();
+        wires
+            .join_at(other, after, &net, &drawing.jumps, ends, &via)
+            .map_err(|e| rejected(&net, e.message))?;
+    } else {
+        wires
+            .join(other, after, &net, &drawing.jumps, false)
+            .map_err(|e| failed(e, fixed))?;
+    }
     let positions = crate::circuit::pin_positions(&after.0.parts, &after.0.layout);
     if let Some(t) = wires
         .finish(&net, &after.0.nets[&net], &positions)
@@ -759,10 +979,15 @@ fn join(
     {
         after.0.routes.insert(net, t);
         for (pin, id) in [(a, sides[0]), (b, sides[1])] {
-            if id.is_none() {
+            if id.is_none() || explicit && id.is_some_and(|n| old.nets[n].len() == 1) {
                 rerouted.insert(pin.into());
             }
         }
+    } else if explicit {
+        return Err(rejected(
+            &net,
+            format!("No distinct terminal positions for {a} and {b}"),
+        ));
     }
     Ok(())
 }

@@ -1,5 +1,6 @@
 use super::{Document, Error, revision};
 use serde::Serialize;
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -89,16 +90,31 @@ pub fn save_snapshot(
     )
 }
 
-// Equivalent source bytes may still contain an empty or noncanonical tree
-// map. Only check this on the unchanged-file path, never on ordinary opens.
-fn has_route_fields(bytes: &[u8]) -> bool {
-    let Ok(raw) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+// Read only the original route maps here. Document::read already normalized
+// the trees and no longer distinguishes an omitted map from an empty one.
+fn routes_are_canonical(bytes: &[u8], document: &Document) -> bool {
+    type Routes = BTreeMap<String, crate::layout::RouteTree>;
+    #[derive(serde::Deserialize)]
+    struct Sheet {
+        routes: Option<Routes>,
+        #[serde(default)]
+        subcircuits: BTreeMap<String, Sheet>,
+    }
+
+    let Ok(source) = serde_json::from_slice::<Sheet>(bytes) else {
         return false;
     };
-    raw.get("routes").is_some()
-        || raw["subcircuits"]
-            .as_object()
-            .is_some_and(|defs| defs.values().any(|def| def.get("routes").is_some()))
+    let matches = |sheet: &Sheet, routes: &Routes| {
+        sheet.routes.as_ref() == (!routes.is_empty()).then_some(routes)
+    };
+    let circuit = document.circuit();
+    matches(&source, &circuit.routes)
+        && circuit.subcircuits.iter().all(|(name, definition)| {
+            source
+                .subcircuits
+                .get(name)
+                .is_some_and(|sheet| matches(sheet, &definition.routes))
+        })
 }
 
 fn save_bytes(
@@ -136,7 +152,7 @@ fn save_bytes(
                 && Document::read(&existing).is_ok_and(|(current, needs_canonical_save, _)| {
                     !needs_canonical_save
                         && current.to_bytes() == bytes
-                        && !has_route_fields(&existing)
+                        && routes_are_canonical(&existing, &current)
                 }))
         {
             return Ok(revision(&existing));

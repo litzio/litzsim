@@ -17,9 +17,9 @@ mod variables;
 pub(crate) use connections::Connections;
 pub use connections::LabelWarning;
 pub use edit::{
-    EditResult, Fragment, MirrorAxis, NetChange, Notice, Operation, Receipt, RouteChange,
-    SubcircuitBundle, SubcircuitSource, apply, apply_in, copy, operation_schema, preview,
-    preview_in, redo, undo,
+    Attachment, EditResult, Fragment, MirrorAxis, NetChange, Notice, Operation, Receipt,
+    RouteChange, SegmentSelector, SubcircuitBundle, SubcircuitSource, apply, apply_in, copy,
+    operation_schema, preview, preview_in, redo, undo,
 };
 pub(crate) use expression::ScalarEvaluator;
 #[cfg(windows)]

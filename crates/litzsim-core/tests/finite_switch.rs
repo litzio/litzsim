@@ -117,6 +117,7 @@ fn merged_grid_rows_use_their_own_time() {
     let frequency = 123456.;
     let mut input: Value =
         serde_json::from_str(include_str!("../../../examples/boost-dcm.litzsim")).unwrap();
+    input.as_object_mut().unwrap().remove("routes");
     input["parts"]["V_SINE"] = json!({
         "type": "sine",
         "parameters": {
@@ -174,6 +175,7 @@ fn boost_dcm_damps_across_observation_samples() {
 
     let mut input: Value =
         serde_json::from_str(include_str!("../../../examples/boost-dcm.litzsim")).unwrap();
+    input.as_object_mut().unwrap().remove("routes");
     input["simulation"] = json!({"timeStep_s": 90. * 1e-9, "stopTime_s": 0.002});
     input["parts"]["VSW"] = json!({"type": "voltmeter", "parameters": {}});
     input["nets"]["sw"]

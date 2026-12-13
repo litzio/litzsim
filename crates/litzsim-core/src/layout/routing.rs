@@ -1,3 +1,4 @@
+mod direct;
 pub(super) mod fixed;
 pub(super) mod junction;
 pub(super) mod repair;

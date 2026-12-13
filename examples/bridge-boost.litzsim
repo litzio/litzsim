@@ -1,101 +1,31 @@
 {
   "version": 21,
-  "layout": {
-    "VAC": {
-      "x": 0,
-      "y": 6
-    },
-    "D1": {
-      "x": 6,
-      "y": 3
-    },
-    "D2": {
-      "x": 10,
-      "y": 3
-    },
-    "D3": {
-      "x": 6,
-      "y": 9
-    },
-    "D4": {
-      "x": 10,
-      "y": 9
-    },
-    "LB": {
-      "x": 14,
-      "y": 2
-    },
-    "QB": {
-      "x": 18,
-      "y": 6
-    },
-    "PWM": {
-      "x": 14,
-      "y": 6
-    },
-    "DB": {
-      "x": 22,
-      "y": 2,
-      "rotation": 90
-    },
-    "CO": {
-      "x": 26,
-      "y": 6
-    },
-    "RO": {
-      "x": 30,
-      "y": 6,
-      "rotation": 90
-    },
-    "GND": {
-      "x": 18,
-      "y": 11
-    }
-  },
-  "simulation": {
-    "timeStep_s": 1e-06,
-    "stopTime_s": 0.001
-  },
   "parts": {
-    "GND": {
-      "type": "ground",
-      "parameters": {}
-    },
-    "VAC": {
-      "type": "sine",
+    "CO": {
+      "type": "capacitor",
       "parameters": {
-        "amplitude_V": 100,
-        "frequency_Hz": 50
-      }
-    },
-    "D1": {
-      "type": "diode",
-      "parameters": {}
-    },
-    "D2": {
-      "type": "diode",
-      "parameters": {}
-    },
-    "D3": {
-      "type": "diode",
-      "parameters": {}
-    },
-    "D4": {
-      "type": "diode",
-      "parameters": {}
-    },
-    "LB": {
-      "type": "inductor",
-      "parameters": {
-        "inductance_H": 0.001,
-        "initialCurrent_A": 0
+        "capacitance_F": 0.0001,
+        "esr_ohm": 0.0,
+        "initialVoltage_V": 100.0
       },
       "record": {
-        "current": true
+        "voltage": true
       }
     },
-    "QB": {
-      "type": "nmos",
+    "D1": {
+      "type": "diode",
+      "parameters": {}
+    },
+    "D2": {
+      "type": "diode",
+      "parameters": {}
+    },
+    "D3": {
+      "type": "diode",
+      "parameters": {}
+    },
+    "D4": {
+      "type": "diode",
       "parameters": {}
     },
     "DB": {
@@ -105,16 +35,30 @@
         "current": true
       }
     },
-    "CO": {
-      "type": "capacitor",
+    "GND": {
+      "type": "ground",
+      "parameters": {}
+    },
+    "LB": {
+      "type": "inductor",
       "parameters": {
-        "capacitance_F": 0.0001,
-        "initialVoltage_V": 100,
-        "esr_ohm": 0
+        "inductance_H": 0.001,
+        "initialCurrent_A": 0.0
       },
       "record": {
-        "voltage": true
+        "current": true
       }
+    },
+    "PWM": {
+      "type": "pwm",
+      "parameters": {
+        "duty": 0.5,
+        "frequency_Hz": 20000.0
+      }
+    },
+    "QB": {
+      "type": "nmos",
+      "parameters": {}
     },
     "RO": {
       "type": "resistor",
@@ -122,11 +66,11 @@
         "resistance_ohm": 200.0
       }
     },
-    "PWM": {
-      "type": "pwm",
+    "VAC": {
+      "type": "sine",
       "parameters": {
-        "frequency_Hz": 20000.0,
-        "duty": 0.5
+        "amplitude_V": 100.0,
+        "frequency_Hz": 50.0
       }
     }
   },
@@ -141,20 +85,9 @@
       "D2.a",
       "D4.k"
     ],
-    "rp": [
-      "D1.k",
-      "D2.k",
-      "LB.p"
-    ],
-    "sw": [
-      "LB.n",
-      "QB.d",
-      "DB.a"
-    ],
-    "out": [
-      "DB.k",
-      "CO.p",
-      "RO.p"
+    "gate": [
+      "PWM.out",
+      "QB.g"
     ],
     "neg": [
       "D3.a",
@@ -164,27 +97,200 @@
       "RO.n",
       "GND.ref"
     ],
-    "gate": [
-      "PWM.out",
-      "QB.g"
+    "out": [
+      "DB.k",
+      "CO.p",
+      "RO.p"
+    ],
+    "rp": [
+      "D1.k",
+      "D2.k",
+      "LB.p"
+    ],
+    "sw": [
+      "LB.n",
+      "QB.d",
+      "DB.a"
     ]
   },
-  "bends": {
-    "QB.s": {
-      "x": 18,
-      "y": 10
-    },
-    "CO.n": {
+  "layout": {
+    "CO": {
       "x": 26,
-      "y": 10
+      "y": 6
     },
-    "RO.n": {
-      "x": 30,
-      "y": 10
+    "D1": {
+      "x": 6,
+      "y": 3
     },
-    "RO.p": {
-      "x": 30,
+    "D2": {
+      "x": 10,
+      "y": 3
+    },
+    "D3": {
+      "x": 6,
+      "y": 9
+    },
+    "D4": {
+      "x": 10,
+      "y": 9
+    },
+    "DB": {
+      "x": 22,
+      "y": 2,
+      "rotation": 90
+    },
+    "GND": {
+      "x": 18,
+      "y": 11
+    },
+    "LB": {
+      "x": 14,
       "y": 2
+    },
+    "PWM": {
+      "x": 14,
+      "y": 6
+    },
+    "QB": {
+      "x": 18,
+      "y": 6
+    },
+    "RO": {
+      "x": 30,
+      "y": 6,
+      "rotation": 90
+    },
+    "VAC": {
+      "x": 0,
+      "y": 6
     }
+  },
+  "routes": {
+    "neg": {
+      "points": [
+        [
+          18,
+          7
+        ],
+        [
+          26,
+          7
+        ],
+        [
+          30,
+          7
+        ],
+        [
+          6,
+          10
+        ],
+        [
+          10,
+          10
+        ],
+        [
+          18,
+          10
+        ],
+        [
+          26,
+          10
+        ],
+        [
+          30,
+          10
+        ]
+      ],
+      "edges": [
+        [
+          0,
+          5
+        ],
+        [
+          1,
+          6
+        ],
+        [
+          2,
+          7
+        ],
+        [
+          3,
+          4
+        ],
+        [
+          4,
+          5
+        ],
+        [
+          5,
+          6
+        ],
+        [
+          6,
+          7
+        ]
+      ],
+      "pins": {
+        "CO.n": 1,
+        "D3.a": 3,
+        "D4.a": 4,
+        "GND.ref": 5,
+        "QB.s": 0,
+        "RO.n": 2
+      }
+    },
+    "out": {
+      "points": [
+        [
+          23,
+          2
+        ],
+        [
+          26,
+          2
+        ],
+        [
+          30,
+          2
+        ],
+        [
+          26,
+          5
+        ],
+        [
+          30,
+          5
+        ]
+      ],
+      "edges": [
+        [
+          0,
+          1
+        ],
+        [
+          1,
+          2
+        ],
+        [
+          1,
+          3
+        ],
+        [
+          2,
+          4
+        ]
+      ],
+      "pins": {
+        "CO.p": 3,
+        "DB.k": 0,
+        "RO.p": 4
+      }
+    }
+  },
+  "simulation": {
+    "timeStep_s": 1e-6,
+    "stopTime_s": 0.001,
+    "integrationMethod": "trapezoidal"
   }
 }

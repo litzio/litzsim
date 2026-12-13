@@ -1,55 +1,386 @@
 {
   "version": 21,
-  "simulation": {"timeStep_s": 2e-05, "stopTime_s": 0.02},
   "parts": {
-    "G": {"type": "ground", "parameters": {}},
-    "Va": {"type": "sine", "parameters": {"amplitude_V": 100, "frequency_Hz": 50}, "record": {"voltage": true, "current": true}},
-    "Ra": {"type": "resistor", "parameters": {"resistance_ohm": 10}, "record": {"current": true}},
-    "Ua": {"type": "voltageSensor", "parameters": {"gain": 1}},
-    "Vb": {"type": "sine", "parameters": {"amplitude_V": 100, "frequency_Hz": 50, "phase_deg": -120}, "record": {"voltage": true, "current": true}},
-    "Rb": {"type": "resistor", "parameters": {"resistance_ohm": 10}, "record": {"current": true}},
-    "Ub": {"type": "voltageSensor", "parameters": {"gain": 1}},
-    "Vc": {"type": "sine", "parameters": {"amplitude_V": 100, "frequency_Hz": 50, "phase_deg": 120}, "record": {"voltage": true, "current": true}},
-    "Rc": {"type": "resistor", "parameters": {"resistance_ohm": 10}, "record": {"current": true}},
-    "Uc": {"type": "voltageSensor", "parameters": {"gain": 1}},
-    "CLARKE": {"type": "abcToAlphaBeta", "parameters": {"zeroSequence": "off"}},
-    "PARK": {"type": "alphaBetaToDq", "parameters": {"alignment": "sin"}, "record": {"output": true}},
-    "THETA": {"type": "ramp", "parameters": {"startTime_s": 0, "slope_per_s": 314.1592653589793, "finalValue": 6.283185307179586}}
+    "CLARKE": {
+      "type": "abcToAlphaBeta",
+      "parameters": {
+        "zeroSequence": "off"
+      }
+    },
+    "G": {
+      "type": "ground",
+      "parameters": {}
+    },
+    "PARK": {
+      "type": "alphaBetaToDq",
+      "parameters": {
+        "alignment": "sin"
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "Ra": {
+      "type": "resistor",
+      "parameters": {
+        "resistance_ohm": 10.0
+      },
+      "record": {
+        "current": true
+      }
+    },
+    "Rb": {
+      "type": "resistor",
+      "parameters": {
+        "resistance_ohm": 10.0
+      },
+      "record": {
+        "current": true
+      }
+    },
+    "Rc": {
+      "type": "resistor",
+      "parameters": {
+        "resistance_ohm": 10.0
+      },
+      "record": {
+        "current": true
+      }
+    },
+    "THETA": {
+      "type": "ramp",
+      "parameters": {
+        "finalValue": 6.283185307179586,
+        "slope_per_s": 314.1592653589793,
+        "startTime_s": 0.0
+      }
+    },
+    "Ua": {
+      "type": "voltageSensor",
+      "parameters": {
+        "gain": 1.0
+      }
+    },
+    "Ub": {
+      "type": "voltageSensor",
+      "parameters": {
+        "gain": 1.0
+      }
+    },
+    "Uc": {
+      "type": "voltageSensor",
+      "parameters": {
+        "gain": 1.0
+      }
+    },
+    "Va": {
+      "type": "sine",
+      "parameters": {
+        "amplitude_V": 100.0,
+        "frequency_Hz": 50.0
+      },
+      "record": {
+        "voltage": true,
+        "current": true
+      }
+    },
+    "Vb": {
+      "type": "sine",
+      "parameters": {
+        "amplitude_V": 100.0,
+        "frequency_Hz": 50.0,
+        "phase_deg": -120.0
+      },
+      "record": {
+        "voltage": true,
+        "current": true
+      }
+    },
+    "Vc": {
+      "type": "sine",
+      "parameters": {
+        "amplitude_V": 100.0,
+        "frequency_Hz": 50.0,
+        "phase_deg": 120.0
+      },
+      "record": {
+        "voltage": true,
+        "current": true
+      }
+    }
   },
   "nets": {
-    "neutral": ["G.ref", "Va.n", "Ra.n", "Ua.n", "Vb.n", "Rb.n", "Ub.n", "Vc.n", "Rc.n", "Uc.n"],
-    "phase_a": ["Va.p", "Ra.p", "Ua.p"],
-    "a": ["Ua.out", "CLARKE.a"],
-    "phase_b": ["Vb.p", "Rb.p", "Ub.p"],
-    "b": ["Ub.out", "CLARKE.b"],
-    "phase_c": ["Vc.p", "Rc.p", "Uc.p"],
-    "c": ["Uc.out", "CLARKE.c"],
-    "alpha": ["CLARKE.alpha", "PARK.alpha"],
-    "beta": ["CLARKE.beta", "PARK.beta"],
-    "theta": ["THETA.out", "PARK.theta"]
+    "a": [
+      "Ua.out",
+      "CLARKE.a"
+    ],
+    "alpha": [
+      "CLARKE.alpha",
+      "PARK.alpha"
+    ],
+    "b": [
+      "Ub.out",
+      "CLARKE.b"
+    ],
+    "beta": [
+      "CLARKE.beta",
+      "PARK.beta"
+    ],
+    "c": [
+      "Uc.out",
+      "CLARKE.c"
+    ],
+    "neutral": [
+      "G.ref",
+      "Va.n",
+      "Ra.n",
+      "Ua.n",
+      "Vb.n",
+      "Rb.n",
+      "Ub.n",
+      "Vc.n",
+      "Rc.n",
+      "Uc.n"
+    ],
+    "phase_a": [
+      "Va.p",
+      "Ra.p",
+      "Ua.p"
+    ],
+    "phase_b": [
+      "Vb.p",
+      "Rb.p",
+      "Ub.p"
+    ],
+    "phase_c": [
+      "Vc.p",
+      "Rc.p",
+      "Uc.p"
+    ],
+    "theta": [
+      "THETA.out",
+      "PARK.theta"
+    ]
   },
   "layout": {
-    "G": {"x": -3, "y": 19},
-    "Va": {"x": 0, "y": 3},
-    "Ra": {"x": 5, "y": 3, "rotation": 90},
-    "Ua": {"x": 9, "y": 3},
-    "Vb": {"x": 0, "y": 9},
-    "Rb": {"x": 5, "y": 9, "rotation": 90},
-    "Ub": {"x": 9, "y": 9},
-    "Vc": {"x": 0, "y": 15},
-    "Rc": {"x": 5, "y": 15, "rotation": 90},
-    "Uc": {"x": 9, "y": 15},
-    "CLARKE": {"x": 15, "y": 9},
-    "PARK": {"x": 20, "y": 9},
-    "THETA": {"x": 20, "y": 15, "rotation": 270}
+    "CLARKE": {
+      "x": 15,
+      "y": 9
+    },
+    "G": {
+      "x": -3,
+      "y": 19
+    },
+    "PARK": {
+      "x": 20,
+      "y": 9
+    },
+    "Ra": {
+      "x": 5,
+      "y": 3,
+      "rotation": 90
+    },
+    "Rb": {
+      "x": 5,
+      "y": 9,
+      "rotation": 90
+    },
+    "Rc": {
+      "x": 5,
+      "y": 15,
+      "rotation": 90
+    },
+    "THETA": {
+      "x": 20,
+      "y": 15,
+      "rotation": 270
+    },
+    "Ua": {
+      "x": 9,
+      "y": 3
+    },
+    "Ub": {
+      "x": 9,
+      "y": 9
+    },
+    "Uc": {
+      "x": 9,
+      "y": 15
+    },
+    "Va": {
+      "x": 0,
+      "y": 3
+    },
+    "Vb": {
+      "x": 0,
+      "y": 9
+    },
+    "Vc": {
+      "x": 0,
+      "y": 15
+    }
   },
-  "bends": {
-    "Uc.out": {"x": 11, "y": 10},
-    "Va.n": {"x": -3, "y": 4},
-    "Ra.n": {"x": 4, "y": 4},
-    "Ua.n": {"x": 8, "y": 4},
-    "Vb.n": {"x": -3, "y": 10},
-    "Rb.n": {"x": 4, "y": 10},
-    "Ub.n": {"x": 8, "y": 10}
+  "routes": {
+    "c": {
+      "points": [
+        [
+          11,
+          10
+        ],
+        [
+          14,
+          10
+        ],
+        [
+          10,
+          15
+        ],
+        [
+          11,
+          15
+        ]
+      ],
+      "edges": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          3
+        ],
+        [
+          2,
+          3
+        ]
+      ],
+      "pins": {
+        "CLARKE.c": 1,
+        "Uc.out": 2
+      }
+    },
+    "neutral": {
+      "points": [
+        [
+          -3,
+          4
+        ],
+        [
+          0,
+          4
+        ],
+        [
+          5,
+          4
+        ],
+        [
+          9,
+          4
+        ],
+        [
+          -3,
+          10
+        ],
+        [
+          0,
+          10
+        ],
+        [
+          5,
+          10
+        ],
+        [
+          9,
+          10
+        ],
+        [
+          -3,
+          16
+        ],
+        [
+          0,
+          16
+        ],
+        [
+          5,
+          16
+        ],
+        [
+          9,
+          16
+        ],
+        [
+          -3,
+          18
+        ]
+      ],
+      "edges": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          4
+        ],
+        [
+          1,
+          2
+        ],
+        [
+          2,
+          3
+        ],
+        [
+          4,
+          5
+        ],
+        [
+          4,
+          8
+        ],
+        [
+          5,
+          6
+        ],
+        [
+          6,
+          7
+        ],
+        [
+          8,
+          9
+        ],
+        [
+          8,
+          12
+        ],
+        [
+          9,
+          10
+        ],
+        [
+          10,
+          11
+        ]
+      ],
+      "pins": {
+        "G.ref": 12,
+        "Ra.n": 2,
+        "Rb.n": 6,
+        "Rc.n": 10,
+        "Ua.n": 3,
+        "Ub.n": 7,
+        "Uc.n": 11,
+        "Va.n": 1,
+        "Vb.n": 5,
+        "Vc.n": 9
+      }
+    }
+  },
+  "simulation": {
+    "timeStep_s": 0.00002,
+    "stopTime_s": 0.02,
+    "integrationMethod": "trapezoidal"
   }
 }
