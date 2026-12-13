@@ -911,6 +911,53 @@ fn automatic_routes_keep_signal_crossings_and_rail_turns_down() {
 }
 
 #[test]
+fn moving_a_bridge_switch_keeps_its_branch_available_for_a_meter() {
+    let mut fixture: Value = serde_json::from_slice(include_bytes!(
+        "../../../../examples/clllc-current-loop.litzsim"
+    ))
+    .unwrap();
+    fixture.as_object_mut().unwrap().remove("bends");
+    let doc = document(&fixture);
+    for (id, x, net, pins, column) in [
+        ("QAh", 14, "qAh", ["QAh.s", "Dah.n"], 12),
+        ("QBh", 24, "qBh", ["QBh.s", "Dbh.n"], 26),
+    ] {
+        let moved = apply(
+            &doc,
+            &doc.revision(),
+            &[Operation::Move {
+                id: id.into(),
+                grid: [x, -1],
+            }],
+        )
+        .unwrap()
+        .document;
+        let drawing = layout(&moved);
+        assert!(drawing.issues.is_empty(), "{id}: {:?}", drawing.issues);
+        assert_eq!(
+            drawing.segments.iter().filter(|s| s.net_id == net).count(),
+            3
+        );
+        check_geometry(&moved, &drawing);
+        let insert = Operation::InsertInBranch {
+            kind: "ammeter".into(),
+            terminals: pins.map(str::to_owned),
+            from: scene([column, 0]),
+            to: scene([column, 6]),
+        };
+        let metered = apply(&moved, &moved.revision(), &[insert])
+            .unwrap()
+            .document;
+        let result = layout(&metered);
+        assert!(result.issues.is_empty(), "{id}: {:?}", result.issues);
+        check_geometry(&metered, &result);
+        assert_eq!(result.pins[pins[0]].net_id, result.pins["AM1.p"].net_id);
+        assert_eq!(result.pins[pins[1]].net_id, result.pins["AM1.n"].net_id);
+        assert_ne!(result.pins["AM1.p"].net_id, result.pins["AM1.n"].net_id);
+    }
+}
+
+#[test]
 fn terminal_permutations_preserve_buck_geometry() {
     let mut fixture: Value = serde_json::from_slice(BUCK).unwrap();
     let expected = document(&fixture);

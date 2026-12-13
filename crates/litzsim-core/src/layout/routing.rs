@@ -88,7 +88,11 @@ struct Board<'a, 'b> {
     leads: BTreeMap<Point, Vec<Axis>>,
     wires: BTreeMap<Point, Occupied<'a>>,
     crossing_cost: usize,
-    // Search states expanded so far, over every path of this board.
+    // Required paths keep their own per-path limit. Optional paths also
+    // share a sheet-wide allowance for rail comparisons and rerouting.
+    extra_left: Cell<usize>,
+    optional: bool,
+    #[cfg(test)]
     expanded: Cell<usize>,
 }
 
@@ -202,11 +206,15 @@ impl Board<'_, '_> {
                 path.reverse();
                 return Some(path);
             }
-            expanded += 1;
-            self.expanded.set(self.expanded.get() + 1);
-            if expanded > MAX_EXPANDED {
+            if expanded == MAX_EXPANDED {
                 break;
             }
+            if self.optional {
+                self.extra_left.set(self.extra_left.get().checked_sub(1)?);
+            }
+            expanded += 1;
+            #[cfg(test)]
+            self.expanded.set(self.expanded.get() + 1);
             for next in self.grid.neighbors(point) {
                 let goal = goal_at(next);
                 let axis = Axis::between(point, next);
@@ -445,74 +453,65 @@ pub(super) fn route<'a>(
         leads: lead_points,
         wires: BTreeMap::new(),
         crossing_cost: 0,
+        extra_left: Cell::new(MAX_EXTRA),
+        optional: false,
+        #[cfg(test)]
         expanded: Cell::new(0),
     };
 
-    let mut routes = BTreeMap::new();
-    for (net, ids) in document.layout_nets() {
-        if ids.len() < 2 {
-            continue;
+    let (mut routes, failed_after_rail) =
+        first_pass(&mut board, document, pins, &leads, jumps, true);
+    // A rail can close off a later net. Compare complete drawings on a
+    // clean board so the fallback has exactly the original search space.
+    if failed_after_rail {
+        board.wires.clear();
+        let mut plain_jumps = Vec::new();
+        let (plain, _) = first_pass(&mut board, document, pins, &leads, &mut plain_jumps, false);
+        let score = |routes: &Routes, crossings| {
+            let failures: usize = routes.values().map(|(_, r)| r.failures.len()).sum();
+            let turns: usize = routes.values().map(|(_, r)| r.turns).sum();
+            (failures, crossings, turns)
+        };
+        if score(&plain, plain_jumps.len()) <= score(&routes, jumps.len()) {
+            routes = plain;
+            *jumps = plain_jumps;
         }
-        // Grow the tree in sheet order, attaching unbent terminals first.
-        let mut ids: Vec<_> = ids.iter().collect();
-        ids.sort_unstable_by_key(|&id| {
-            let [x, y] = pins[id].at;
-            (document.layout_bend(id).is_some(), y, x, id)
-        });
+    } else {
+        // Freeze the original candidates. A wire freed by an earlier retry
+        // may already have lost all its crossings by the time we reach it.
+        let candidates: BTreeSet<_> = jumps
+            .iter()
+            .flat_map(|jump| [jump.horizontal_net_id, jump.vertical_net_id])
+            .map(|net| (!signal_nets.contains(net), net))
+            .collect();
 
-        let mut route = grow(&board, document, pins, &leads, net, &ids);
-        // Compare the rail and sheet orders before occupying any channel.
-        // Keep the rail order for the single retry even if it loses here.
-        if ids.len() >= 4 && route.automatic() && route.turns > 0 {
-            let rail = rail_order(&ids, pins, &leads);
-            if rail != ids {
-                ids = rail;
-                let aligned = grow(&board, document, pins, &leads, net, &ids);
-                if aligned.failures.is_empty()
-                    && (aligned.turns, aligned.length) < (route.turns, route.length)
-                    && aligned.length
-                        <= route.length + BEND_LENGTH * (route.turns - aligned.turns) as i64
-                    && aligned.crossings <= route.crossings
-                {
-                    route = aligned;
-                }
+        board.optional = true;
+        board.crossing_cost = CROSSING_COST;
+        for (power, net) in candidates {
+            if board.extra_left.get() == 0 {
+                break;
             }
+            let (ids, route) = routes.get_mut(net).unwrap();
+            if !route.automatic() || (power && (ids.len() == 2 || route.turns == 0)) {
+                continue;
+            }
+            let count = board.remove(net, route, jumps);
+            if count == 0 {
+                continue;
+            }
+            let candidate = grow(&board, document, pins, &leads, net, ids);
+            let saved = count.saturating_sub(candidate.crossings);
+            let extra = CROSSING_COST * saved;
+            if candidate.failures.is_empty()
+                && saved > 0
+                && candidate.turns <= route.turns + extra
+                && candidate.length <= route.length + BEND_LENGTH * extra as i64
+            {
+                *route = candidate;
+            }
+            board.place(net, route, jumps);
         }
-        board.place(net, &route, jumps);
-        routes.insert(net.as_str(), (ids, route));
     }
-
-    // Freeze the original candidates. A wire freed by an earlier retry
-    // may already have lost all its crossings by the time we reach it.
-    let candidates: BTreeSet<_> = jumps
-        .iter()
-        .flat_map(|jump| [jump.horizontal_net_id, jump.vertical_net_id])
-        .map(|net| (!signal_nets.contains(net), net))
-        .collect();
-
-    board.crossing_cost = CROSSING_COST;
-    for (power, net) in candidates {
-        let (ids, route) = routes.get_mut(net).unwrap();
-        if !route.automatic() || (power && (ids.len() == 2 || route.turns == 0)) {
-            continue;
-        }
-        let count = board.remove(net, route, jumps);
-        if count == 0 {
-            continue;
-        }
-        let candidate = grow(&board, document, pins, &leads, net, ids);
-        let saved = count.saturating_sub(candidate.crossings);
-        let extra = CROSSING_COST * saved;
-        if candidate.failures.is_empty()
-            && saved > 0
-            && candidate.turns <= route.turns + extra
-            && candidate.length <= route.length + BEND_LENGTH * extra as i64
-        {
-            *route = candidate;
-        }
-        board.place(net, route, jumps);
-    }
-
     let mut bend_count = 0;
     for (net, (_, route)) in routes {
         bend_count += route.turns;
@@ -537,6 +536,66 @@ pub(super) fn route<'a>(
     }
     bend_count
 }
+
+type Routes<'a> = BTreeMap<&'a str, (Vec<&'a String>, Routed<'a>)>;
+
+fn first_pass<'a>(
+    board: &mut Board<'a, '_>,
+    document: &'a Document,
+    pins: &BTreeMap<String, Pin>,
+    leads: &BTreeMap<&str, Axis>,
+    jumps: &mut Vec<Jump<'a>>,
+    allow_rails: bool,
+) -> (Routes<'a>, bool) {
+    let mut routes = BTreeMap::new();
+    let mut used_rail = false;
+    let mut failed_after_rail = false;
+    for (net, ids) in document.layout_nets() {
+        if ids.len() < 2 {
+            continue;
+        }
+        // Grow the tree in sheet order, attaching unbent terminals first.
+        let mut ids: Vec<_> = ids.iter().collect();
+        ids.sort_unstable_by_key(|&id| {
+            let [x, y] = pins[id].at;
+            (document.layout_bend(id).is_some(), y, x, id)
+        });
+
+        let mut route = grow(board, document, pins, leads, net, &ids);
+        failed_after_rail |= used_rail && !route.failures.is_empty();
+        // Compare the rail and sheet orders before occupying any channel.
+        // Keep the rail order for the single retry even if it loses here.
+        if allow_rails
+            && board.extra_left.get() > 0
+            && ids.len() >= 4
+            && route.automatic()
+            && route.turns > 0
+        {
+            let rail = rail_order(&ids, pins, leads);
+            if rail != ids {
+                ids = rail;
+                board.optional = true;
+                let aligned = grow(board, document, pins, leads, net, &ids);
+                board.optional = false;
+                if aligned.failures.is_empty()
+                    && (aligned.turns, aligned.length) < (route.turns, route.length)
+                    && aligned.length
+                        <= route.length + BEND_LENGTH * (route.turns - aligned.turns) as i64
+                    && aligned.crossings <= route.crossings
+                {
+                    used_rail = true;
+                    route = aligned;
+                }
+            }
+        }
+        board.place(net, &route, jumps);
+        routes.insert(net.as_str(), (ids, route));
+    }
+
+    (routes, failed_after_rail)
+}
+
+const MAX_EXTRA: usize = 1024;
 
 // One crossing can pay for two bends. Limit added wire separately so
 // that saving a single bend never justifies an arbitrarily long detour.
@@ -826,8 +885,32 @@ mod tests {
             leads: BTreeMap::new(),
             wires: BTreeMap::new(),
             crossing_cost: 0,
+            extra_left: Cell::new(MAX_EXTRA),
+            optional: false,
             expanded: Cell::new(0),
         }
+    }
+
+    #[test]
+    fn optional_paths_share_one_allowance_without_limiting_required_paths() {
+        let mut board = board([[0, 0], [64, 0]].into_iter());
+        let path = |board: &Board| {
+            board.path(
+                "net",
+                [0, 0],
+                None,
+                None,
+                &BTreeSet::from([[64, 0]]),
+                &BTreeSet::new(),
+            )
+        };
+        board.extra_left.set(3);
+        board.optional = true;
+        assert!(path(&board).is_some());
+        assert!(path(&board).is_none());
+        assert_eq!(board.expanded.get(), 3);
+        board.optional = false;
+        assert!(path(&board).is_some());
     }
 
     #[test]
