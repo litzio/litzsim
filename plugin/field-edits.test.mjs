@@ -6,7 +6,7 @@ import { canEditPartValues, dismissPartValues, isComposing, keepValueDraft, labe
 import { EMPTY_SELECTION, arrayText, clockParameterOps, clockProperty, errorNotice, expressionProblem, failureText, fieldCommits, pruneVariableDrafts, renameOps, subcircuitFailureText, undoRenamed, updateVariableDraft } from "./rules.js";
 import { PARAMETER_LABELS, formatSI, parseSI, scalarInput } from "./parts.js";
 import { clockFields, commonValueFields, parameterFields, setParameter } from "./value-fields.js";
-import { apply, call, root, send } from "./fixtures.mjs";
+import { apply, call, root, send, sourceFunction } from "./fixtures.mjs";
 import { editorSheet, ownEntry, subcircuitTrail } from "./subcircuits.js";
 
 test("batch fields intersect the single-part fields, comparing original values and choice lists", () => {
@@ -114,17 +114,6 @@ test("Esc skips the draft and the core restores the snapshot before multiple par
     return true;
   }), true);
 });
-
-// Run the screen's JSX-free functions with a controlled core response and the real field registry.
-function sourceFunction(source, name) {
-  const head = new RegExp(`^ *(?:async )?function ${name}\\(`, "m").exec(source);
-  assert.ok(head, name);
-  const body = source.slice(head.index);
-  const indent = /^ */.exec(body)[0];
-  const end = new RegExp(`^${indent}}$`, "m").exec(body);
-  assert.ok(end, name);
-  return body.slice(0, end.index + end[0].length);
-}
 
 test("subcircuit diagnostic highlights leave rotation and subsequent selection tied to the original selection", async () => {
   const sheet = await call("inspect", { file: `${root}examples/buck-dual-loop.litzsim` });

@@ -417,8 +417,9 @@ export function routeHandles(layout, netId) {
     const at = from.map((n, i) => (n + to[i]) / 2);
     handles.push({ at, segment, axis: from[0] === to[0] ? 0 : 1, netId });
   }
+  const pins = Object.values(layout.pins);
   for (const { at, netId: net } of layout.junctions) {
-    if (net === netId) handles.push({ at, netId });
+    if (net === netId && !pins.some(pin => pin.at[0] === at[0] && pin.at[1] === at[1])) handles.push({ at, netId });
   }
   return handles;
 }
