@@ -874,7 +874,11 @@ fn apply_batch(
                 &previous,
                 &mut view,
                 edit,
-                can_yield.then_some(&mut yielded),
+                if can_yield {
+                    routes::Routing::Yield(&mut yielded)
+                } else {
+                    routes::Routing::Strict
+                },
                 &mut rerouted,
                 |sheet, pins, skip| {
                     if matches!(op, Operation::ExpandSubcircuit { .. }) {

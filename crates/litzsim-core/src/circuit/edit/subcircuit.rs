@@ -375,25 +375,36 @@ impl Document {
             .windows(2)
             .filter(|p| p[0].0 == p[1].0)
             .map(|p| (2, Some(p)));
-        let route = |sheet: &mut Document, edit, log: Option<&mut routes::Yielded>| {
-            let mut pins = BTreeSet::new();
-            routes::route_edit(
-                before,
-                sheet,
-                edit,
-                log,
-                &mut pins,
-                |sheet, pins, skip| routes::rebuild(sheet, Vec::new(), pins, skip),
-                |e, _| e,
-            )?;
-            Ok(pins)
-        };
-        // Exhaust all port placements before allowing either sheet to yield.
         let mut first_error = None;
-        for allow in [false, true] {
+        // Only accept automatic failures at the original placement after
+        // exhausting all placements with and without fixed wire release.
+        use routes::Routing;
+        for (allow, fallback) in [(false, false), (true, false), (true, true)] {
+            let route = |sheet: &mut Document, edit, log: &mut routes::Yielded| {
+                let mut pins = BTreeSet::new();
+                routes::route_edit(
+                    before,
+                    sheet,
+                    edit,
+                    if fallback {
+                        Routing::Yield(log)
+                    } else if allow {
+                        Routing::Connected(log)
+                    } else {
+                        Routing::Strict
+                    },
+                    &mut pins,
+                    |sheet, pins, skip| routes::rebuild(sheet, Vec::new(), pins, skip),
+                    |e, _| e,
+                )?;
+                Ok(pins)
+            };
             let mut inner_error = None;
             let mut outer_error = None;
             for (offset, swap) in wider.clone().chain(swaps.clone()) {
+                if fallback && (offset != 0 || swap.is_some()) {
+                    break;
+                }
                 let mut trial = routes::Yielded::default();
                 // Widening only moves inner ports. Once the outside failed,
                 // only a change of pin order can produce a different block.
@@ -415,16 +426,12 @@ impl Document {
                 let (error, slot) = match route(
                     &mut body,
                     routes::RouteEdit::Selection(selected_names),
-                    allow.then_some(&mut trial),
+                    &mut trial,
                 ) {
                     Err(e) => (in_definition(e, name), &mut inner_error),
                     Ok(inside) => {
                         candidate.0.definitions_mut().get_mut(name).unwrap().routes = body.0.routes;
-                        match route(
-                            &mut candidate,
-                            routes::RouteEdit::Other,
-                            allow.then_some(&mut trial),
-                        ) {
+                        match route(&mut candidate, routes::RouteEdit::Other, &mut trial) {
                             Ok(outside) => {
                                 yielded.extend(trial);
                                 *self = candidate;

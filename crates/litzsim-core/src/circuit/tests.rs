@@ -2552,9 +2552,20 @@ fn port_edit_frees_both_ends_of_the_same_automatic_net() {
     add_end(&mut file, 1);
     // First reproduce the two blocked ends. Then put another fixed wire
     // beside a third pin with a clear exit: it must survive restoration.
-    for extra in [false, true] {
-        if extra {
+    for count in 2..=4 {
+        if count == 3 {
             add_end(&mut file, 2);
+        } else if count == 4 {
+            // X3.P lands on m3.p. Even without fixed wires this fourth
+            // pin cannot join b, but a0 and a1 still block the others.
+            file["parts"]["X3"] = file["parts"]["X0"].clone();
+            file["parts"]["m3"] = file["parts"]["m0"].clone();
+            file["layout"]["X3"] = json!({"x":34,"y":0});
+            file["layout"]["m3"] = json!({"x":36,"y":1});
+            file["nets"]["b"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("m3.p"));
         }
         let before = Document::from_bytes(&serde_json::to_vec(&file).unwrap()).unwrap();
         assert!(crate::layout::layout(&before).unwrap().issues.is_empty());
@@ -2565,9 +2576,20 @@ fn port_edit_frees_both_ends_of_the_same_automatic_net() {
         };
         let edited = apply_in(&before, &before.revision(), &[op], Some("A")).unwrap();
         assert_eq!(edited.document.0.nets, before.0.nets);
-        assert!(crate::layout::layout(&edited.document).unwrap().issues.is_empty());
-        assert_eq!(edited.document.0.routes.len(), usize::from(extra));
-        if extra {
+        let drawing = crate::layout::layout(&edited.document).unwrap();
+        if count == 4 {
+            let groups = drawing.pin_components();
+            assert_eq!(groups["m0.p"], groups["m1.p"]);
+            assert_eq!(groups["m0.p"], groups["m2.p"]);
+            assert_ne!(groups["m0.p"], groups["m3.p"]);
+            let auto =
+                crate::layout::layout_with_routes(&edited.document, &BTreeMap::new()).unwrap();
+            assert_eq!(json!(drawing.issues), json!(auto.issues));
+        } else {
+            assert!(drawing.issues.is_empty());
+        }
+        assert_eq!(edited.document.0.routes.len(), usize::from(count >= 3));
+        if count >= 3 {
             assert_eq!(edited.document.0.routes["a2"], before.0.routes["a2"]);
         }
         let receipt = &edited.receipt;
@@ -2822,23 +2844,33 @@ fn fixed_buck_moves_yield_only_blocking_routes_and_undo_together() {
     let shifted = apply(&d, &d.revision(), &moves(15, 6)).unwrap();
     assert!(shifted.receipt.route_changes[0].yielded);
     assert_eq!(shifted.receipt.route_changes[0].net_id, "ground");
-    let pin = apply(&d, &d.revision(), &moves(15, 1)).unwrap_err();
-    assert_eq!(
-        serde_json::to_value(&pin).unwrap()["sceneArea"],
-        json!({"min":[480,64],"max":[480,64]})
-    );
-    assert_eq!(pin.operation, Some(3));
-
-    // If automatic routing is impossible, keep the original conflict and
-    // the index of the last move of that symbol, not the end of the batch.
-    let error = apply(&d, &d.revision(), &moves(21, 6)).unwrap_err();
-    assert_eq!(error.reason, Some("routeConflict"));
-    assert!(error.message.contains("symbol C1"));
-    assert_eq!(error.operation, Some(2));
-    assert_eq!(
-        serde_json::to_value(&error).unwrap()["sceneArea"],
-        json!({"min":[657,192],"max":[672,192]})
-    );
+    // Ground must yield even when automatic routing still fails.
+    for (x, y, pin, at) in [(15, 1, "C1.n", [480, 64]), (21, 6, "C1.p", [672, 160])] {
+        let edited = apply(&d, &d.revision(), &moves(x, y)).unwrap();
+        assert_eq!(edited.document.0.nets, d.0.nets);
+        let changes = &edited.receipt.route_changes;
+        assert_eq!(changes.len(), 1);
+        assert!(changes[0].yielded && changes[0].net_id == "ground");
+        let drawing = crate::layout::layout(&edited.document).unwrap();
+        assert_eq!(drawing.pins[pin].at, at);
+        assert!(drawing.issues.iter().any(|issue| {
+            issue.code == "routeFailed" && issue.targets.iter().any(|t| t.id == pin)
+        }));
+        assert!(
+            drawing
+                .issues
+                .iter()
+                .all(|issue| issue.code != "routeConflict")
+        );
+        let restored = undo(
+            &edited.document,
+            &edited.receipt.after_revision,
+            &d.revision(),
+            &d,
+        )
+        .unwrap();
+        assert_eq!(restored.document.to_bytes(), d.to_bytes());
+    }
 }
 
 #[test]
@@ -3621,7 +3653,7 @@ fn fixed_singleton_nets_cannot_merge_into_an_isolated_buck_input() {
 }
 
 #[test]
-fn fixed_components_reject_losing_the_drawn_rc_output() {
+fn fixed_components_allow_automatic_rc_failure_only_for_movement() {
     let mut rc: Value = serde_json::from_slice(RC).unwrap();
     rc["bends"] = json!({"R1.n":{"x":4,"y":3},"C1.p":{"x":4,"y":1},"VC.p":{"x":10,"y":1}});
     let top = Document::from_bytes(&serde_json::to_vec(&rc).unwrap()).unwrap();
@@ -3631,29 +3663,33 @@ fn fixed_components_reject_losing_the_drawn_rc_output() {
     }});
     let movement = json!({"op":"move","id":"R1","grid":[4,3]});
     for (d, scope) in [(&top, None), (&nested, Some("Parent"))] {
-        for (batch, at, pin) in [
-            (json!([fix, movement]), 2, "R1.n"),
-            (json!([fix, movement, rename("R1", "R2")]), 2, "R1.n"),
+        for (batch, pin) in [
+            (json!([fix, movement]), "R1.n"),
+            (json!([fix, movement, rename("R1", "R2")]), "R2.n"),
             (
                 json!([fix,rename("R1","R2"),{"op":"move","id":"R2","grid":[4,3]}]),
-                3,
                 "R2.n",
             ),
-            (json!([fix,{"op":"move","id":"R1","grid":[4,2]}]), 2, "R1.n"),
+            (json!([fix,{"op":"move","id":"R1","grid":[4,2]}]), "R1.n"),
         ] {
             let ops: Vec<Operation> = serde_json::from_value(batch).unwrap();
-            let e = apply_in(d, &d.revision(), &ops, scope).unwrap_err();
-            assert_eq!(e.reason, Some("routeFailed"));
-            assert_eq!(e.operation, Some(at));
-            assert_eq!(
-                e.path.as_deref(),
-                Some(if scope.is_some() {
-                    "/subcircuits/Parent/nets/output"
-                } else {
-                    "/nets/output"
-                })
+            let edited = apply_in(d, &d.revision(), &ops, scope).unwrap();
+            assert!(edited.receipt.route_changes.iter().all(|c| !c.yielded));
+            let result = &edited.document;
+            let view = scope.map(|name| result.scoped(name).unwrap());
+            let sheet = view.as_ref().unwrap_or(result);
+            assert!(sheet.0.routes.contains_key("input"));
+            let drawing = crate::layout::layout(sheet).unwrap();
+            let groups = drawing.pin_components();
+            assert_ne!(groups[pin], groups["VC.p"]);
+            assert!(
+                drawing
+                    .issues
+                    .iter()
+                    .any(|issue| { issue.code == "routeFailed" && issue.targets[0].id == pin })
             );
-            assert!(e.message.contains(pin) && e.message.contains("VC.p"));
+            let auto = crate::layout::layout_with_routes(sheet, &BTreeMap::new()).unwrap();
+            assert_eq!(json!(drawing.issues), json!(auto.issues));
         }
     }
 
@@ -3730,10 +3766,16 @@ fn fixed_components_distinguish_a_new_root_from_an_isolated_terminal() {
                 assert_ne!(groups["R1.p"], groups["V1.p"]);
             }
         } else {
-            for error in [moved.unwrap_err(), added.unwrap_err()] {
-                assert_eq!(error.reason, Some("routeFailed"));
-                assert!(error.message.contains("VM2.p"));
-            }
+            let moved = moved.unwrap().document;
+            assert_eq!(moved.0.routes, joined.0.routes);
+            assert_eq!(moved.0.nets, joined.0.nets);
+            let drawing = crate::layout::layout(&moved).unwrap();
+            let groups = drawing.pin_components();
+            assert_ne!(groups["VM2.p"], groups["R1.p"]);
+            assert_ne!(groups["VM2.p"], groups["V1.p"]);
+            let error = added.unwrap_err();
+            assert_eq!(error.reason, Some("routeFailed"));
+            assert!(error.message.contains("VM2.p"));
         }
     }
 }
@@ -3768,25 +3810,24 @@ fn fixed_gate_fold_keeps_the_input_bend_and_both_switch_branches() {
         };
         let sheet = |d: &Document| scope.map_or_else(|| d.clone(), |s| d.scoped(s).unwrap());
         // This block covers D1 and GND, so moving its inner ports cannot
-        // open the outer branches. Reject the whole batch including gate.
+        // open the outer branches. Keep gate and diagnose the lost pair.
         let blocked: Vec<Operation> = serde_json::from_value(json!([
             gate, {"op":"createSubcircuit","ids":["Q1","PWM","C1"],"name":"Power"}
         ]))
         .unwrap();
-        let e = apply_in(original, &original.revision(), &blocked, scope).unwrap_err();
-        assert_eq!(e.operation, Some(2));
-        assert_eq!(e.reason, Some("routeFailed"));
-        assert_eq!(
-            e.path.as_deref(),
-            Some(if scope.is_some() {
-                "/subcircuits/Parent/nets/ground"
-            } else {
-                "/nets/ground"
-            })
-        );
-        assert!(e.message.contains("GND.ref") && e.message.contains("R1.n"));
-
         let fixed = edit(original, &[serde_json::from_value(gate.clone()).unwrap()]);
+        let folded = edit(original, &blocked);
+        assert_eq!(
+            folded.scoped("Power").unwrap().0.routes["gate"],
+            sheet(&fixed).0.routes["gate"]
+        );
+        let outer = sheet(&folded);
+        let drawing = crate::layout::layout(&outer).unwrap();
+        assert!(drawing.issues.iter().any(|issue| {
+            issue.code == "routeFailed"
+                && issue.targets.each_ref().map(|t| t.id.as_str()) == ["GND.ref", "R1.n"]
+        }));
+
         for ids in [["Q1", "D1", "L1", "PWM"], ["V1", "C1", "Q1", "PWM"]] {
             let ops: Vec<Operation> = serde_json::from_value(json!([
                 gate, {"op":"createSubcircuit","ids":ids,"name":"Power"}
@@ -3821,12 +3862,18 @@ fn fixed_gate_fold_keeps_the_input_bend_and_both_switch_branches() {
                         "source":{"file":"power.litzsim","definition":"Power"}
                     }))
                     .unwrap();
-                    for (op, target) in [(movement, Some("Power")), (replace, None)] {
-                        let e = apply_in(&folded, &folded.revision(), &[op], target).unwrap_err();
-                        assert_eq!(e.reason, Some("routeFailed"));
-                        assert_eq!(e.path.as_deref(), Some("/subcircuits/Power/nets/input"));
-                        assert!(e.message.contains("input.p") && e.message.contains("Q1.d"));
-                    }
+                    let moved = apply_in(&folded, &folded.revision(), &[movement], Some("Power"))
+                        .unwrap()
+                        .document
+                        .scoped("Power")
+                        .unwrap();
+                    assert_eq!(moved.0.routes, body.0.routes);
+                    assert_eq!(moved.0.nets, body.0.nets);
+                    assert_eq!(failed_pair(&moved), ["Q1.d", "input.p"]);
+                    let e = apply(&folded, &folded.revision(), &[replace]).unwrap_err();
+                    assert_eq!(e.reason, Some("routeFailed"));
+                    assert_eq!(e.path.as_deref(), Some("/subcircuits/Power/nets/input"));
+                    assert!(e.message.contains("input.p") && e.message.contains("Q1.d"));
                 }
                 &inside
             } else {
