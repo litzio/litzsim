@@ -7,6 +7,7 @@ use crate::solver::{InheritedClock, inherited_clocks};
 pub use quality::{LabelCandidate, LayoutQuality};
 pub use routing::fixed::RouteTree;
 pub(crate) use routing::junction::junction_routes;
+pub(crate) use routing::repair::Wires;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 

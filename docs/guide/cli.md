@@ -71,7 +71,12 @@ PFC 사본에서 `litzsim inspect pfc.litzsim --json --only pinNets`로 `Duty1.o
 
 세 단자에서 지정한 격자점으로 모이는 T를 만들면 `layout.junctions`의 장면 좌표는 [1088,1056]입니다. 트리 전체를 직접 지정하려면 `junctionGrid` 대신 `"route":{"points":[[34,30],[42,30],[26,33],[34,33],[34,36],[42,36]],"edges":[[0,1],[0,3],[2,3],[3,4],[4,5]],"pins":{"Cmp1H.plus":1,"Cmp1L.minus":5,"Duty1.out":2}}`를 넣습니다. 처음 고정할 때 그 네트에 연결된 단자들의 경유점만 지웁니다.
 
-`layout.fixedNetIds`에서 고정된 네트를 확인합니다. `receipt.routeChanges`의 각 항목은 범위 `scope`(최상위는 null), `netId`, 전후 상태 `before`와 `after`(`absent`, `auto`, `bends`, `fixed`), T를 만들며 다시 이은 단자 `reroutedPins`를 담습니다. 경로만 바꾸면 `receipt.nets`는 비어 있고 단자 연결과 측정 방향은 유지됩니다.
+`layout.fixedNetIds`에서 고정된 네트를 확인합니다. `receipt.routeChanges`의 각 항목은 범위 `scope`(최상위는 null), `netId`, 전후 상태 `before`와 `after`(`absent`, `auto`, `bends`, `fixed`), 가지를 다시 찾은 단자 `reroutedPins`를 담습니다. 경로만 바꾸면 `receipt.nets`는 비어 있고 단자 연결과 측정 방향은 유지됩니다.
+
+- 소자를 이동·회전·반전하면 끝 선분부터 늘이거나 줄입니다. 그 자리에 이을 수 없으면 남은 고정선에서 새로 붙을 자리를 찾습니다. 늘인 선분이 같은 가지의 다른 구간을 가로지를 때도 이렇게 합니다. 예를 들어 벅 귀환선을 고정하고 C1을 [18,4]에서 [18,3]으로 옮기면 아래 선분만 늘어나고 `reroutedPins`는 비어 있습니다. 원래 자리에서 [17,4]로 옮기면 바로 아래 [17,6]에 새 분기가 생기고 옛 [18,6] 분기는 사라집니다. `reroutedPins`는 `["C1.n"]`입니다.
+- 연속된 `move`는 마지막 위치를 함께 적용합니다. 이동한 소자의 기호가 고정선과 충돌하면 오류의 `operation`은 그 소자의 마지막 이동 번호입니다. 네트 전체를 같은 거리와 방향으로 이동하거나 함께 회전·반전하면 고정선도 따라갑니다. `rename`은 고정선의 단자 이름을 갱신합니다. 포트라면 사용처 블록의 단자 이름도 함께 바뀝니다.
+- `disconnect`와 `delete`는 더 이상 단자로 이어지지 않는 가지를 잘라냅니다. 고정선에 `connect`로 다른 네트를 이으면 양쪽 모양을 가져와 한 번 잇고 고정합니다. 두 네트 중 `a`의 ID가 남습니다. 두 네트가 점프로 교차해 연결할 수 없으면 오류 메시지에서 두 네트 ID와 교차 위치(장면 좌표)를 확인할 수 있습니다.
+- `insertInBranch`로 전류계를 넣으면 `from` 쪽은 원래 네트와 p, `to` 쪽은 새 네트와 n을 받습니다. 연속된 `removeBranch`에는 첫 절단 직전의 도면을 씁니다. 끊은 양쪽에 같은 이름의 라벨을 연결하면 해석상 연결되지만 파일 네트와 고정선은 각각 유지됩니다.
 
 아래 배열로 바꾸고 새 revision으로 적용하면 자동으로 돌아갑니다. 고정 전 경유점까지 복원하려면 고정 작업을 `undo`합니다.
 
@@ -79,7 +84,7 @@ PFC 사본에서 `litzsim inspect pfc.litzsim --json --only pinNets`로 `Duty1.o
 [{"op":"clearNetRoute","netId":"Duty1"}]
 ```
 
-고정 경로에 닿는 이동·회전·반전·이름 변경·연결 편집·가지 절단·복사·서브회로 변환 등은 먼저 해당 범위에서 `clearNetRoute`를 적용한 뒤 시도합니다. 대상이나 좌표가 잘못됐거나 새 충돌·배선 실패가 생기면 배치 전체가 취소됩니다. `operationFailed`의 `operation`, `targetId`, `reason`, `path`와 메시지를 확인합니다.
+대상이나 좌표가 잘못됐거나 고정선 때문에 새 충돌·배선 실패가 생기면 배치 전체가 취소됩니다. `operationFailed`의 `operation`, `targetId`, `reason`, `path`와 메시지를 확인합니다. 고정선에 닿는 복사·서브회로 변환 등에서 `fixedRoute`가 나오면 해당 범위에서 `clearNetRoute`를 적용한 뒤 다시 시도합니다.
 
 ### 소자 비활성과 통과
 

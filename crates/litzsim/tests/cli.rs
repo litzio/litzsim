@@ -4710,11 +4710,13 @@ fn pfc_junction_matches_serve_and_round_trips_as_one_edit() {
     assert_eq!(fs::read(&path).unwrap(), saved);
     let failed = apply(
         rev,
-        json!([{"op":"setShowName","id":"Duty1","show":false},{"op":"move","id":"Duty1","grid":[1,1]}]),
+        json!([{"op":"setShowName","id":"Duty1","show":false},{"op":"move","id":"Duty1","grid":[34,31]}]),
         false,
     );
     assert_eq!(failed["error"]["operation"], 2);
     assert_eq!(failed["error"]["targetId"], "Duty1");
+    assert_eq!(failed["error"]["reason"], "routeConflict");
+    assert!(failed["error"]["message"].as_str().unwrap().contains("clearNetRoute"));
     assert_eq!(fs::read(&path).unwrap(), saved);
     folder.run(
         &[
@@ -4858,6 +4860,10 @@ fn port_import_checks_nested_users_before_saving() {
     let file = "target.litzsim";
     let path = folder.0.join(file);
     let mut target = port_route_case(true);
+    target["subcircuits"]["B"] = target["subcircuits"]["A"].clone();
+    let parent = &mut target["subcircuits"]["Parent"];
+    parent["parts"]["X2"] = json!({"type":"subcircuit","definition":"B","parameters":{}});
+    parent["layout"]["X2"] = json!({"x":30,"y":0});
     target["parts"]["U"] = json!({"type":"subcircuit","definition":"Parent","parameters":{}});
     target["layout"]["U"] = json!({"x":0,"y":0});
     let bytes = serde_json::to_vec(&target).unwrap();
@@ -4902,6 +4908,16 @@ fn port_import_checks_nested_users_before_saving() {
     };
     source["subcircuits"]["A"]["parts"]["P"]["parameters"]["side"] = json!("bottom");
     check(replace(&source, "A"), 1, "pin X1.P");
+
+    // X2 uses the later replacement, but only X1 collides.
+    let mut b = target["subcircuits"]["B"].clone();
+    b["parts"]["P"]["parameters"]["side"] = json!("top");
+    let ops = json!([
+        {"op":"importSubcircuit","bundle":source["subcircuits"],"source":{"file":"source.litzsim","definition":"A"},"replace":true},
+        {"op":"importSubcircuit","bundle":{"B":b},"source":{"file":"source.litzsim","definition":"B"},"replace":true}
+    ]);
+    std::fs::write(folder.0.join("ops.json"), ops.to_string()).unwrap();
+    check(folder.run(&["apply",file,"--expect",revision,"--ops","ops.json"],false),1,"pin X1.P");
     let a = &mut source["subcircuits"]["A"];
     a["parts"]["P"]["parameters"]["side"] = json!("left");
     a["parts"]["Q"] = json!({"type":"port","parameters":{"side":"left"}});

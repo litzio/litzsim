@@ -173,7 +173,7 @@ pub enum Operation {
     Delete {
         id: String,
     },
-    /// Give a part a new ID, updating its terminals in `nets`, `layout` and `bends`.
+    /// Give a part a new ID, updating its terminals in `nets`, `layout`, `bends` and `routes`.
     Rename {
         id: String,
         #[serde(rename = "newId")]
@@ -536,19 +536,40 @@ fn apply_batch(
         .keys()
         .map(|id| (id.as_str(), id.as_str()))
         .collect();
+    let mut rerouted = BTreeSet::<String>::new();
     let mut remaining = ops.iter().enumerate().peekable();
     while let Some((index, op)) = remaining.next() {
         // Resolve IDs against this step, including ports renamed twice in one batch.
         if let Some(scope) = &next.0.scope
             && next.0.edits_ports(op)
         {
+            if !matches!(op, Operation::Rename { .. }) {
+                edits.port_geometry.get_or_insert(index);
+            }
             edits.definitions.insert(scope.name.clone(), index);
         }
         next.0
             .guard_routes(op)
             .map_err(|e| operation_failed(e, index))?;
         let previous = (!next.0.routes.is_empty()).then(|| routing_view(&next, document, &origins));
+        let mut last = index;
         let result = match op {
+            Operation::Move { .. } if previous.is_some() => {
+                next.0.apply(op).map_err(|e| operation_failed(e, index))?;
+                while let Some((i, movement)) =
+                    remaining.next_if(|(_, op)| matches!(op, Operation::Move { .. }))
+                {
+                    next.0.apply(movement).map_err(|e| operation_failed(e, i))?;
+                    if let Some(scope) = &next.0.scope
+                        && next.0.edits_ports(movement)
+                    {
+                        edits.port_geometry.get_or_insert(i);
+                        edits.definitions.insert(scope.name.clone(), i);
+                    }
+                    last = i;
+                }
+                Ok(())
+            }
             Operation::SetNetRoute {
                 net_id,
                 route,
@@ -558,9 +579,16 @@ fn apply_batch(
                 next.0
                     .set_route(routing, net_id, route.as_ref(), *junction_grid)
                     .map_err(|e| operation_failed(e, index))?;
+                let pins = &next.0.nets[net_id];
+                rerouted.retain(|p| !pins.contains(p));
+                if junction_grid.is_some() {
+                    rerouted.extend(pins.iter().cloned());
+                }
                 continue;
             }
-            Operation::ClearNetRoute { net_id } => next.0.clear_route(net_id),
+            Operation::ClearNetRoute { net_id } => next.0.clear_route(net_id).map(|()| {
+                rerouted.retain(|p| !next.0.nets[net_id].contains(p));
+            }),
             Operation::RemoveBranch { .. } => {
                 // All consecutive wire selections refer to the same drawn layout.
                 let cuts = std::iter::once((index, op)).chain(std::iter::from_fn(|| {
@@ -609,6 +637,15 @@ fn apply_batch(
                 edits.pasted.remove(id);
             }),
             Operation::Rename { id, new_id } => next.0.rename(id, new_id).map(|()| {
+                if !rerouted.is_empty() {
+                    rerouted = std::mem::take(&mut rerouted)
+                        .into_iter()
+                        .map(|pin| match pin.split_once('.') {
+                            Some((part, name)) if part == id => format!("{new_id}.{name}"),
+                            _ => pin,
+                        })
+                        .collect();
+                }
                 if let Some(origin) = origins.remove(id.as_str()) {
                     origins.insert(new_id, origin);
                 }
@@ -619,7 +656,11 @@ fn apply_batch(
                     edits.parts.insert(new_id.clone(), parameters);
                 }
             }),
+            Operation::Disconnect { pin } => next.0.apply(op).map(|()| {
+                rerouted.remove(pin);
+            }),
             Operation::Delete { id } => next.0.apply(op).map(|()| {
+                rerouted.retain(|p| !p.split_once('.').is_some_and(|(part, _)| part == id));
                 origins.remove(id.as_str());
                 edits.parts.remove(id);
                 edits.pasted.remove(id);
@@ -642,8 +683,17 @@ fn apply_batch(
         if let Some(previous) = previous
             && !next.0.routes.is_empty()
         {
-            routes::check_edit(&previous, &routing_view(&next, document, &origins), None)
-                .map_err(|e| operation_failed(e, index))?;
+            let mut view = routing_view(&next, document, &origins);
+            routes::adapt(&previous, &mut view, op, &mut rerouted)
+                .map_err(|e| operation_failed(e, last))?;
+            routes::check_edit(&previous, &view, None, |error, part| {
+                let movement = ops[index..=last].iter().rposition(
+                    |op| matches!(op, Operation::Move { id, .. } if Some(id.as_str()) == part),
+                );
+                operation_failed(error, movement.map_or(last, |offset| index + offset))
+            })?;
+            next.0.routes = view.0.routes;
+            next.0.bends = view.0.bends;
         }
     }
     let references = next.0.references();
@@ -655,21 +705,13 @@ fn apply_batch(
     let mut receipt = receipt(document, &next, before, &origins);
     receipt.notices = notices;
     for change in &mut receipt.route_changes {
-        let last = ops.iter().rev().find(|op| match op {
-            Operation::SetNetRoute { net_id, .. } | Operation::ClearNetRoute { net_id } => {
-                net_id == &change.net_id
-            }
-            _ => false,
-        });
-        if matches!(
-            last,
-            Some(Operation::SetNetRoute {
-                junction_grid: Some(_),
-                ..
-            })
-        ) && let Some(tree) = next.0.routes.get(&change.net_id)
-        {
-            change.rerouted_pins = tree.pins.keys().cloned().collect();
+        if let Some(tree) = next.0.routes.get(&change.net_id) {
+            change.rerouted_pins = tree
+                .pins
+                .keys()
+                .filter(|id| rerouted.contains(*id))
+                .cloned()
+                .collect();
         }
     }
     Ok(EditResult {
@@ -718,15 +760,14 @@ fn apply_definition(
         ));
     }
     let body = document.scoped(name)?;
-    let port_edit = ops.iter().position(|op| body.0.edits_ports(op));
-    if let Some(index) = port_edit {
+    let edited = apply_batch(&body, &body.revision(), ops, edits)
+        .map_err(|error| in_definition(error, name))?;
+    if let Some(index) = edits.port_geometry {
         document
             .0
             .guard_instances(name)
             .map_err(|e| operation_failed(e, index))?;
     }
-    let edited = apply_batch(&body, &body.revision(), ops, edits)
-        .map_err(|error| in_definition(error, name))?;
     let port = |id: &String| body.0.parts.get(id).is_some_and(|part| is_port(&part.kind));
     let renamed: BTreeMap<_, _> = edited
         .receipt
@@ -772,6 +813,18 @@ fn apply_definition(
     next.refresh_projection()
         .and_then(|()| next.numeric().0.validate())?;
     let mut receipt = edited.receipt;
+    if !renamed.is_empty() {
+        receipt
+            .route_changes
+            .extend(
+                routes::changes(&document.0, &next.0)
+                    .into_iter()
+                    .filter(|change| {
+                        change.scope.as_deref() != Some(name)
+                            && [change.before, change.after].contains(&"fixed")
+                    }),
+            );
+    }
     receipt.before_revision = before;
     receipt.after_revision = next.revision();
     Ok(EditResult {
@@ -788,6 +841,9 @@ fn operation_failed(mut error: Error, index: usize) -> Error {
 
 #[derive(Default)]
 struct EditPaths {
+    // Port renames can update instance keys. Other changes to the block
+    // interface still require users to clear its attached fixed routes.
+    port_geometry: Option<usize>,
     // Last port edit or replacement, by definition (including imported dependencies).
     definitions: BTreeMap<String, usize>,
     parts: BTreeMap<String, BTreeMap<String, usize>>,
@@ -1567,6 +1623,11 @@ impl Circuit {
                     terminal.clone_from(&new);
                 }
             }
+            for tree in self.routes.values_mut() {
+                if let Some(i) = tree.pins.remove(&old) {
+                    tree.pins.insert(new.clone(), i);
+                }
+            }
             if let Some(bends) = &mut self.bends
                 && let Some(bend) = bends.remove(&old)
             {
@@ -1704,10 +1765,6 @@ fn remove_branches<'a>(
         else {
             unreachable!("only wire cuts are grouped");
         };
-        routing
-            .0
-            .guard_routes(op)
-            .map_err(|e| operation_failed(e, index))?;
         let (net, far) = crate::layout::branch_cut(routing, terminals, *from, *to)
             .map_err(|error| operation_failed(error, index))?;
         let groups = partitions

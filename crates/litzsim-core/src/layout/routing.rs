@@ -1,5 +1,6 @@
 pub(super) mod fixed;
 pub(super) mod junction;
+pub(super) mod repair;
 
 use super::{
     GRID_PITCH, Issue, JUMP_RADIUS, Jump, Junction, Layout, Obstacle, Pin, Point, Rect, RouteTree,
@@ -420,7 +421,7 @@ fn prepare_board<'a, 'b>(
     segments: &[Segment],
     issues: &mut Vec<Issue>,
     fixed: &BTreeMap<String, RouteTree>,
-    junction: Option<Point>,
+    extra_points: impl IntoIterator<Item = Point>,
 ) -> (Board<'a, 'b>, BTreeMap<&'b str, Axis>) {
     let mut grid_pins = GridPins::new();
     for (id, pin) in pins.iter() {
@@ -475,7 +476,7 @@ fn prepare_board<'a, 'b>(
                 .chain(bends.keys())
                 .copied()
                 .chain(segments.iter().flat_map(|s| [s.from, s.to]))
-                .chain(junction),
+                .chain(extra_points),
             obstacles,
         ),
         obstacles,
