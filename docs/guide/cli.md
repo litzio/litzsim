@@ -25,7 +25,7 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
 - `apply`, `undo`, `redo`는 문서와 receipt를 반환하고 파일을 교체합니다. receipt는 작업 전후 revision, 생성·수정·삭제된 소자 ID, 변경된 네트별 전후 단자 목록, 이 작업으로 두 단자가 새로 같은 해석 노드가 된 전압원(직류·사인·신호 입력 전압원) ID 목록 `shortedSources`, 이름을 바꾼 소자의 `{이전 ID: 새 ID}` 객체 `renamed`를 담습니다. 이름을 바꾼 소자는 생성·삭제 목록에 넣지 않습니다. `undo`와 `redo` receipt의 `renamed`는 비어 있으며 복원한 이름은 생성·삭제로 나타납니다. 실패하면 JSON 오류와 0이 아닌 종료 코드를 반환합니다. 배치 연산 오류에는 1부터 시작하는 연산 번호와 대상 ID가 들어갑니다.
   한 배치에서 소자를 삭제한 뒤 다른 소자가 그 ID를 사용해도, 처음 소자의 ID는 `deleted`에 기록됩니다.
 - `undo`는 현재 문서와 스냅샷의 revision을 각각 receipt의 `afterRevision`, `beforeRevision`과 대조합니다. 스냅샷이 다르면 `previousMismatch`를 반환합니다. `litzsim redo FILE --expect BEFORE --after AFTER --next SNAPSHOT`은 현재 문서와 편집 후 스냅샷을 역방향으로 대조합니다. 편집 후 스냅샷이 다르면 `nextMismatch`를 반환합니다.
-- `layout`은 같은 문서 revision의 기호·단자·직각 배선·접속점·교차 점프·라벨과 겹침 진단을 반환합니다. 배선 기하는 네트의 단자 배열 순서와 무관하며, 라벨은 소유 기호 주변에 배치합니다. 좌표와 라벨 치수는 [회로도 기하 규약](../layout.md)을 따릅니다.
+- `layout`은 같은 문서 revision의 기호·단자·직각 배선·접속점·교차 점프·라벨과 겹침 진단을 반환합니다. 자동 배선은 [레일과 교차](../layout.md#레일과-교차-줄이기)를 고려하므로 단자를 연결하면 다른 네트의 경로도 바뀔 수 있습니다. 배선 기하는 네트의 단자 배열 순서와 무관하며, 라벨은 소유 기호 주변에 배치합니다. 좌표와 라벨 치수는 [회로도 기하 규약](../layout.md)을 따릅니다.
 - 각 기호의 `parameterUnits`는 현재 소자의 파라미터 이름과 `parts TYPE`과 같은 코어 단위를 짝지은 읽기 전용 정보입니다. 예를 들어 신호 입력 전압원과 전류원의 `gain`은 각각 `V/signal`, `A/signal`입니다. 단위가 정의된 파라미터가 없으면 이 필드를 생략합니다.
 
 회로를 만들거나 크게 고칠 때는 `litzsim layout --help`의 배치 규칙을 따릅니다. 편집 뒤 `litzsim layout FILE --json`의 `quality` 또는 파일 편집이나 상주 모드 `apply` 응답의 `layout.quality`에서 교차·꺾임·배선 길이와 라벨 수를 확인합니다. `issues`에서 겹침과 배선 실패 위치를 찾고, `labelCandidates`의 네트 ID를 `inspect`의 `pinNets`와 대조해 라벨로 이을 신호를 찾습니다. 배치를 고친 뒤 `layout`을 다시 실행해 전후 수치를 비교합니다. [품질 항목의 계산 기준](../layout.md#도면-품질-요약)
