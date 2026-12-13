@@ -2833,6 +2833,30 @@ fn direct_edits_preserve_the_other_junction_and_require_current_handles() {
         [[0, 1], [1, 2], [1, 3], [3, 4], [4, 6], [5, 6], [6, 7]]
     );
 
+    // The join absorbed b. Old handles must identify what to reselect.
+    for (op, location) in [
+        (
+            json!({"op":"moveJunction","netId":"b","atGrid":[2,6],"toGrid":[3,6]}),
+            "[2, 6]",
+        ),
+        (
+            json!({"op":"dragSegment","netId":"b","segment":b,"deltaGrid":1}),
+            "[-160, 192]..[160, 192]",
+        ),
+    ] {
+        let ops: Vec<Operation> = serde_json::from_value(json!([join, op])).unwrap();
+        let e = apply(&d, &d.revision(), &ops).unwrap_err();
+        assert_eq!(e.operation, Some(2));
+        assert_eq!(e.reason, Some("unknownNet"));
+        assert_eq!(e.path.as_deref(), Some("/nets/b"));
+        assert_eq!(e.target_id.as_deref(), Some("b"));
+        assert!(e.message.contains(location), "{}", e.message);
+        assert!(
+            e.hint
+                .is_some_and(|h| h.contains("layout") && h.contains("current scope"))
+        );
+    }
+
     let drawing = crate::layout::layout(&joined).unwrap();
     let handle = drawing
         .segments
@@ -2951,8 +2975,88 @@ fn fixed_route_connect_skips_pins_and_jumps_and_breaks_ties_by_normalized_tree()
 }
 
 #[test]
+fn series_insertion_finds_the_nearest_clear_position_without_moving_fixed_wires() {
+    for (bytes, scope) in [
+        (
+            include_bytes!("../../../../examples/pfc.litzsim").as_slice(),
+            None,
+        ),
+        (
+            include_bytes!("../../../../examples/pfc-stage.litzsim"),
+            Some("PFC"),
+        ),
+        (
+            include_bytes!("../../../../examples/pfc-cllc-system.litzsim"),
+            Some("PFC"),
+        ),
+    ] {
+        let d = Document::from_bytes(bytes).unwrap();
+        let sheet = |doc: &Document| match scope {
+            Some(name) => doc.scoped(name).unwrap(),
+            None => doc.clone(),
+        };
+        let before = sheet(&d);
+        for kind in ["ammeter", "currentSensor", "resistor"] {
+            let op = Operation::InsertInBranch {
+                kind: kind.into(),
+                terminals: ["Q2H.s".into(), "Q2L.d".into()],
+                from: [864, 288],
+                to: [864, 448],
+            };
+            let edited = apply_in(&d, &d.revision(), &[op], scope).unwrap();
+            let id = &edited.receipt.created[0];
+            let after = sheet(&edited.document);
+            assert_eq!(after.0.routes["neutral"], before.0.routes["neutral"]);
+            assert_eq!(after.0.layout[id].y, 11);
+            let drawing = crate::layout::layout(&after).unwrap();
+            assert!(drawing.issues.is_empty(), "{:?}", drawing.issues);
+            for (pin, terminal, y) in [("p", "Q2H.s", 320), ("n", "Q2L.d", 384)] {
+                let p = &drawing.pins[format!("{id}.{pin}").as_str()];
+                assert_eq!(p.at, [864, y]);
+                assert_eq!(p.net_id, drawing.pins[terminal].net_id);
+            }
+            assert_eq!(drawing.pins["Q2H.s"].net_id, Some("sw2"));
+            assert!(drawing.pins["Q2L.d"].net_id.is_some());
+            assert_ne!(drawing.pins["Q2L.d"].net_id, Some("sw2"));
+            if kind != "resistor" {
+                let inspect = after.inspect();
+                let direction = inspect.measurements[id].measurement;
+                assert_eq!((direction.from_pin, direction.to_pin), ("p", Some("n")));
+            }
+        }
+    }
+
+    // At x=10 the body hits gnd. At x=9 and 11 a pin hits it instead.
+    let d = Document::from_bytes(include_bytes!(
+        "../../../../examples/interleaved-buck.litzsim"
+    ))
+    .unwrap();
+    let after = route_batch(
+        &d,
+        json!([{
+            "op":"insertInBranch","type":"ammeter","terminals":["Q1.s","D1.k"],
+            "from":[224,288],"to":[416,288]
+        }]),
+    )
+    .document;
+    assert_eq!(after.0.layout["AM1"].x, 8);
+    assert_eq!(after.0.routes["gnd"], d.0.routes["gnd"]);
+    assert!(crate::layout::layout(&after).unwrap().issues.is_empty());
+}
+
+#[test]
 fn fixed_buck_cuts_keep_file_ids_and_meter_polarity() {
     let d = fixed_buck();
+    // A one-grid stub has no other interior position. Keep the first conflict.
+    let short = Operation::InsertInBranch {
+        kind: "ammeter".into(),
+        terminals: ["V1.n".into(), "R1.n".into()],
+        from: [672, 192],
+        to: [672, 160],
+    };
+    let e = apply(&d, &d.revision(), &[short]).unwrap_err();
+    assert_eq!(e.reason, Some("routeConflict"));
+    assert_eq!(e.target_id.as_deref(), Some("ground"));
     let cut =
         json!({"op":"removeBranch","terminals":["V1.n","C1.n"],"from":[384,192],"to":[576,192]});
     for (kind, id) in [("ammeter", "AM1"), ("currentSensor", "CS1")] {

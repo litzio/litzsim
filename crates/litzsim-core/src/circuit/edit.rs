@@ -716,8 +716,17 @@ fn apply_batch(
                 from,
                 to,
             } => {
-                let routing = routing_view(&next, document, &origins);
-                insert_in_branch(&mut next.0, &routing, kind, terminals, *from, *to)
+                let routing = previous.unwrap_or_else(|| routing_view(&next, document, &origins));
+                let id = insert_in_branch(&mut next.0, &routing, kind, terminals, *from, *to)
+                    .map_err(|e| operation_failed(e, index))?;
+                if !routing.0.routes.is_empty() {
+                    let mut view = routing_view(&next, document, &origins);
+                    routes::place_insert(&routing, &mut view, op, &id)
+                        .map_err(|e| operation_failed(e, index))?;
+                    *next.0.layout.get_mut(&id).unwrap() = view.0.layout[&id];
+                    next.0.routes = view.0.routes;
+                }
+                continue;
             }
             Operation::Paste { fragment, grid } => next
                 .0
@@ -2011,7 +2020,7 @@ fn insert_in_branch(
     terminals: &[String; 2],
     from: [i64; 2],
     to: [i64; 2],
-) -> Result<(), Error> {
+) -> Result<String, Error> {
     let definition = part_definition(kind).ok_or_else(|| Error::unknown_part_type(kind))?;
     if definition.is_control() && kind != "currentSensor" {
         return Err(Error::invalid(
@@ -2097,7 +2106,7 @@ fn insert_in_branch(
         .chain(far)
         .collect();
     circuit.nets.insert(split, far_side);
-    Ok(())
+    Ok(id)
 }
 
 /// Renamed parts may use any case, so skip numbers taken in another case too.

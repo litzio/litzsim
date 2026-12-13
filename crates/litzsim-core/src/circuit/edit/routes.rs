@@ -587,6 +587,58 @@ pub(super) fn adapt(
     }
 }
 
+// The cut and terminal order stay the same for every candidate. Only the
+// position of the new part and the two wire ends depend on the placement.
+pub(super) fn place_insert(
+    before: &Document,
+    after: &mut Document,
+    op: &Operation,
+    id: &str,
+) -> Result<(), Error> {
+    let Operation::InsertInBranch { kind, from, to, .. } = op else {
+        unreachable!()
+    };
+    let check = |sheet: &mut Document| {
+        adapt(before, sheet, op, &mut BTreeSet::new())?;
+        check_edit(before, sheet, RouteEdit::Other, |e, _| e)
+    };
+    let conflict = match check(after) {
+        Err(e) if e.reason == Some("routeConflict") => e,
+        result => return result,
+    };
+
+    let axis = usize::from(from[0] == to[0]);
+    let low = from[axis].min(to[axis]) / layout::GRID_PITCH;
+    let high = from[axis].max(to[axis]) / layout::GRID_PITCH;
+    let center = after.0.layout[id];
+    let mid = i64::from(if axis == 0 { center.x } else { center.y });
+    // The original midpoint rounds up, so try the lower coordinate first
+    // at each distance. Both pins must fit inside the selected segment.
+    for offset in 1..=(high - low) / 2 {
+        for at in [mid - offset, mid + offset] {
+            if at <= low || at >= high {
+                continue;
+            }
+            let Ok(at) = i32::try_from(at) else { continue };
+            let mut placement = center;
+            if axis == 0 {
+                placement.x = at;
+            } else {
+                placement.y = at;
+            }
+            if layout::series_part_overlap(before, kind, placement, [*from, *to]).is_some() {
+                continue;
+            }
+            after.0.routes.clone_from(&before.0.routes);
+            *after.0.layout.get_mut(id).unwrap() = placement;
+            if check(after).is_ok() {
+                return Ok(());
+            }
+        }
+    }
+    Err(conflict)
+}
+
 fn relocate(
     before: &Document,
     after: &mut Document,
@@ -718,8 +770,20 @@ fn direct(
     op: &Operation,
     rerouted: &mut BTreeSet<String>,
 ) -> Result<(), Error> {
+    after.0.clear_route(net).map_err(|mut error| {
+        let location = match op {
+            Operation::MoveJunction { at_grid, to_grid, .. } => {
+                format!("{at_grid:?} to {to_grid:?} (grid)")
+            }
+            Operation::DragSegment { segment, .. } => {
+                format!("{:?}..{:?} (scene)", segment.from, segment.to)
+            }
+            _ => unreachable!(),
+        };
+        error.message.push_str(&format!(" for the edit at {location}."));
+        error.with_hint("Query layout again in the current scope and reselect the net and the junction or segment.")
+    })?;
     let drawing = layout::layout(before)?;
-    after.0.clear_route(net)?;
     let mut wires = drawing
         .net_wires(net, &before.0.nets[net])
         .map_err(|e| e.at("routeFailed", path(net)))?;
