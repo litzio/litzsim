@@ -34,6 +34,8 @@ v20에서 v21로 올릴 때 최상위와 서브회로 정의에 있던 `bends`�
 
 ### 고정 배선 경로
 
+[벅](../../examples/buck.litzsim)과 [PFC](../../examples/pfc.litzsim), [PFC–CLLC 시스템](../../examples/pfc-cllc-system.litzsim)의 내부 정의 등은 손으로 정한 배선을 `routes`에 저장합니다. [CLI 경로 편집](cli.md#분기점과-선분-옮기기)으로 고치거나 `clearNetRoute`로 자동 배선에 돌려줄 수 있습니다.
+
 최상위와 각 서브회로 정의의 선택 필드 `routes`는 해당 범위의 **파일 네트 ID**를 키로 씁니다. 단자 연결은 `nets`가 정합니다. 항목이 없는 네트는 자동 배선하며, `bends`가 있으면 연결된 단자의 필수 경유점으로 사용합니다. 같은 네트에 두 표현이 있으면 읽을 때 거절합니다.
 
 ```json

@@ -22,7 +22,10 @@ fn fixed(frequency: f64, phase_deg: f64) -> Value {
 }
 
 fn document(value: &Value) -> Document {
-    Document::from_bytes(&serde_json::to_vec(value).unwrap()).unwrap()
+    // These solver variants edit nets and pin positions directly.
+    let mut value = value.clone();
+    value.as_object_mut().unwrap().remove("routes");
+    Document::from_bytes(&serde_json::to_vec(&value).unwrap()).unwrap()
 }
 
 fn channel(wave: &litzsim_core::waves::Waveform, name: &str) -> usize {

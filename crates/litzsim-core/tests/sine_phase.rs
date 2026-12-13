@@ -193,6 +193,7 @@ fn theta_buck(mode: &str, frequency: f64, phase: f64, threshold: f64, step: f64)
         "../../../examples/buck-analog-open-loop.litzsim"
     ))
     .unwrap();
+    input.as_object_mut().unwrap().remove("routes");
     input["simulation"]["timeStep_s"] = json!(step);
     input["simulation"]["stopTime_s"] = json!(20e-6);
     input["parts"]["CAR1"] = json!({
@@ -218,6 +219,7 @@ fn balanced_three_phase_cases(check: impl Fn(&Value, &str, [char; 3], f64)) {
         for phases in [['a', 'b', 'c'], ['c', 'a', 'b']] {
             for resistance in [0.0_f64, 1.] {
                 let mut input = example.clone();
+                input.as_object_mut().unwrap().remove("routes");
                 for (id, ch) in ['a', 'b', 'c'].into_iter().zip(phases) {
                     let source = format!("V{id}");
                     input["parts"][&source] = example["parts"][format!("V{ch}")].clone();

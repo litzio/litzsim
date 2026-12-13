@@ -16,6 +16,29 @@ mod subcircuit;
 pub use routes::RouteChange;
 pub use subcircuit::{SubcircuitBundle, SubcircuitSource};
 
+/// Copy these fields from a current layout segment (scene coordinates).
+#[derive(Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SegmentSelector {
+    pub terminals: [String; 2],
+    pub from: [i64; 2],
+    pub to: [i64; 2],
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::present"
+    )]
+    #[schemars(with = "String")]
+    pub net_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Attachment {
+    pub segment: SegmentSelector,
+    pub grid: [i32; 2],
+}
+
 #[derive(Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Operation {
@@ -163,9 +186,51 @@ pub enum Operation {
         #[serde(rename = "netId")]
         net_id: String,
     },
+    /// Reroute only the legs up to the neighboring terminals or junctions.
+    MoveJunction {
+        #[serde(rename = "netId")]
+        net_id: String,
+        #[serde(rename = "atGrid")]
+        at_grid: [i32; 2],
+        #[serde(rename = "toGrid")]
+        to_grid: [i32; 2],
+    },
+    /// Move a horizontal segment along y or a vertical one along x.
+    DragSegment {
+        #[serde(rename = "netId")]
+        net_id: String,
+        segment: SegmentSelector,
+        #[serde(rename = "deltaGrid")]
+        delta_grid: i32,
+    },
     Connect {
         a: String,
         b: String,
+        /// Ordered grid points where the new wire must turn.
+        #[serde(
+            rename = "viaGrid",
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "super::present"
+        )]
+        #[schemars(with = "Vec<[i32;2]>")]
+        via_grid: Option<Vec<[i32; 2]>>,
+        #[serde(
+            rename = "attachA",
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "super::present"
+        )]
+        #[schemars(with = "Attachment")]
+        attach_a: Option<Box<Attachment>>,
+        #[serde(
+            rename = "attachB",
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "super::present"
+        )]
+        #[schemars(with = "Attachment")]
+        attach_b: Option<Box<Attachment>>,
     },
     Disconnect {
         pin: String,
@@ -372,6 +437,11 @@ pub fn operation_schema() -> Value {
             {"op":"setParameter", "id":"D1", "key":"forwardVoltage_V", "value":0.7},
         ],
         [{"op":"setNetRoute","netId":"Duty1","junctionGrid":[34,33]}],
+        [{"op":"moveJunction","netId":"Duty1","atGrid":[34,33],"toGrid":[35,33]}],
+        [{"op":"dragSegment","netId":"Duty1","deltaGrid":1,"segment":{
+            "from":[1088,960],"to":[1088,1056],"terminals":["Cmp1H.plus","Cmp1L.minus"]
+        }}],
+        [{"op":"disconnect","pin":"Q1.g"},{"op":"connect","a":"PWM.out","b":"Q1.g","viaGrid":[[7,4],[7,3]]}],
         [{"op":"clearNetRoute","netId":"Duty1"}],
         [{"op":"removeVariable", "name":"unused"}],
         [{"op":"renameLabelGroup", "id":"LABEL1", "text":"Gate"}],
@@ -442,10 +512,16 @@ pub fn operation_schema() -> Value {
             Operation::Connect {
                 a: "SIN1.out".into(),
                 b: "ATAN21.y".into(),
+                via_grid: None,
+                attach_a: None,
+                attach_b: None,
             },
             Operation::Connect {
                 a: "COS1.out".into(),
                 b: "ATAN21.x".into(),
+                via_grid: None,
+                attach_a: None,
+                attach_b: None,
             },
         ],
         // Drive the low-side switch with the inverted high-side PWM.
@@ -459,10 +535,16 @@ pub fn operation_schema() -> Value {
             Operation::Connect {
                 a: "PWM.out".into(),
                 b: "NOT1.in".into(),
+                via_grid: None,
+                attach_a: None,
+                attach_b: None,
             },
             Operation::Connect {
                 a: "NOT1.out".into(),
                 b: "Q2.g".into(),
+                via_grid: None,
+                attach_a: None,
+                attach_b: None,
             },
         ],
         [Operation::InsertInBranch {
@@ -567,7 +649,15 @@ fn apply_batch(
         if next.0.scope.is_some() && next.0.edits_ports(op) {
             edits.port_edit = Some(index);
         }
-        let previous = (!next.0.routes.is_empty()
+        let direct = match op {
+            Operation::MoveJunction { .. } | Operation::DragSegment { .. } => true,
+            Operation::Connect {
+                via_grid, attach_a, attach_b, ..
+            } => via_grid.is_some() || attach_a.is_some() || attach_b.is_some(),
+            _ => false,
+        };
+        let previous = (direct
+            || !next.0.routes.is_empty()
             || match op {
                 Operation::ImportSubcircuit { .. } | Operation::ExpandSubcircuit { .. } => true,
                 Operation::Paste { fragment, .. } => !fragment.routes.is_empty(),
@@ -607,6 +697,7 @@ fn apply_batch(
                 }
                 continue;
             }
+            Operation::MoveJunction { .. } | Operation::DragSegment { .. } => Ok(()),
             Operation::ClearNetRoute { net_id } => next.0.clear_route(net_id).map(|()| {
                 rerouted.retain(|p| !next.0.nets[net_id].contains(p));
             }),
@@ -731,7 +822,10 @@ fn apply_batch(
         };
         result.map_err(|error| operation_failed(error, index))?;
         if let Some(previous) = previous
-            && (!previous.0.routes.is_empty() || !next.0.routes.is_empty() || !expanded.is_empty())
+            && (direct
+                || !previous.0.routes.is_empty()
+                || !next.0.routes.is_empty()
+                || !expanded.is_empty())
         {
             let mut view = routing_view(&next, document, &origins);
             if let Operation::CreateSubcircuit { name, .. } = op {
@@ -1436,7 +1530,7 @@ impl Circuit {
                 }
                 simulation.validate()?;
             }
-            Operation::Connect { a, b } => self.connect(a, b)?,
+            Operation::Connect { a, b, .. } => self.connect(a, b)?,
             Operation::Disconnect { pin } => {
                 self.require_pin(pin)?;
                 self.disconnect(pin);
@@ -1467,6 +1561,8 @@ impl Circuit {
                 self.layout.remove(id);
             }
             Operation::SetNetRoute { .. }
+            | Operation::MoveJunction { .. }
+            | Operation::DragSegment { .. }
             | Operation::ClearNetRoute { .. }
             | Operation::Paste { .. }
             | Operation::CreateSubcircuit { .. }

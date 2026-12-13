@@ -441,6 +441,68 @@ impl Layout<'_> {
         components
     }
 
+    pub(crate) fn select_segment(
+        &self,
+        terminals: &[String; 2],
+        from: Point,
+        to: Point,
+    ) -> Result<usize, Error> {
+        let Some(cut) = self.segments.iter().position(|segment| {
+            segment.from == from
+                && segment.to == to
+                && segment.terminals == [&terminals[0], &terminals[1]]
+        }) else {
+            return Err(Error::invalid(
+                &terminals[1],
+                "no segment with these terminals and endpoints in the current layout",
+            ));
+        };
+        let net = self.segments[cut].net_id;
+        if let Some(issue) = self.issues.iter().find(|issue| {
+            issue.code == "routeConflict"
+                && issue.area.intersection(Rect::between(from, to)).is_some()
+        }) {
+            return Err(Error::invalid(
+                net,
+                format!(
+                    "Route conflict at {:?}..{:?}. Use clearNetRoute on {} first",
+                    issue.area.min, issue.area.max, issue.targets[0].id
+                ),
+            ));
+        }
+        Ok(cut)
+    }
+
+    pub(crate) fn can_attach(&self, segment: &Segment, at: Point) -> bool {
+        Rect::between(segment.from, segment.to)
+            .intersection(Rect::point(at))
+            .is_some()
+            && !self.jumps.iter().any(|jump| jump.at == at)
+    }
+
+    pub(crate) fn net_wires(&self, net: &str, pins: &[String]) -> Result<Wires, Error> {
+        let mut wires = Wires::default();
+        for p in pins {
+            let at = self.pins[p].at;
+            if self.unattached.contains(p.as_str()) {
+                return Err(Error::invalid(
+                    net,
+                    format!(
+                        "Incomplete automatic branch {net} {p} at {at:?} (scene). Supply a complete setNetRoute first"
+                    ),
+                ));
+            }
+            wires.pins.insert(p.clone(), at);
+        }
+        wires.edges.extend(
+            self.segments
+                .iter()
+                .filter(|s| s.net_id == net)
+                .map(|s| [s.from, s.to]),
+        );
+        Ok(wires)
+    }
+
     /// Reject a conflicting preview without losing the geometry or the
     /// remaining diagnostics in the drawing.
     pub fn check_route_conflicts(&self) -> Result<(), &Issue> {
@@ -465,28 +527,8 @@ pub(crate) fn branch_cut(
     to: Point,
 ) -> Result<(String, Vec<String>), Error> {
     let result = layout(document)?;
-    let Some(cut) = result.segments.iter().position(|segment| {
-        segment.from == from
-            && segment.to == to
-            && segment.terminals == [&terminals[0], &terminals[1]]
-    }) else {
-        return Err(Error::invalid(
-            &terminals[1],
-            "no segment with these terminals and endpoints in the current layout",
-        ));
-    };
+    let cut = result.select_segment(terminals, from, to)?;
     let net = result.segments[cut].net_id;
-    if let Some(issue) = result.issues.iter().find(|issue| {
-        issue.code == "routeConflict" && issue.area.intersection(Rect::between(from, to)).is_some()
-    }) {
-        return Err(Error::invalid(
-            net,
-            format!(
-                "Route conflict at {:?}..{:?}. Use clearNetRoute on {} first",
-                issue.area.min, issue.area.max, issue.targets[0].id
-            ),
-        ));
-    }
     let mut far = BTreeSet::from([to]);
     let mut grown = true;
     while grown {

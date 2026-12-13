@@ -9,6 +9,8 @@ mod save_test;
 const RC: &[u8] = include_bytes!("../../../../examples/rc.litzsim");
 const RLC: &[u8] = include_bytes!("../../../../examples/rlc.litzsim");
 const BUCK: &[u8] = include_bytes!("../../../../examples/buck.litzsim");
+// Automatic editing and migration cases need the original required bends.
+const BENT_BUCK: &[u8] = include_bytes!("../../../../tests/fixtures/v19/buck.litzsim");
 const PFC: &[u8] = include_bytes!("../../../../tests/fixtures/archived-pfc-v1.litzsim");
 
 #[test]
@@ -287,7 +289,7 @@ fn buck_resistances_are_optional_nonnegative_and_round_trip() {
 
 #[test]
 fn mirrors_across_sheet_axes_at_every_rotation_and_restores_on_undo() {
-    let original = Document::from_bytes(BUCK).unwrap();
+    let original = Document::from_bytes(BENT_BUCK).unwrap();
     let mut rotated = original.clone();
     let id = "Q1".to_owned();
     let rotate = || Operation::Rotate { id: id.clone() };
@@ -358,6 +360,7 @@ fn group_transforms_move_centers_and_pins_together_without_changing_nets() {
         "../../../../examples/buck-dual-loop.litzsim"
     ))
     .unwrap();
+    input.as_object_mut().unwrap().remove("routes");
     input["parts"]["NET"] = json!({"type": "label", "parameters": {"text": "SENSE"}});
     // NET and unselected REF use the implicit origin.
     input["layout"].as_object_mut().unwrap().remove("REF");
@@ -512,7 +515,7 @@ fn group_transforms_match_single_part_edits_and_reject_unknown_parts_atomically(
 
 #[test]
 fn canonical_orientation_elides_zero_and_folds_double_reflection() {
-    let mut input: Value = serde_json::from_slice(BUCK).unwrap();
+    let mut input: Value = serde_json::from_slice(BENT_BUCK).unwrap();
     input["layout"]["Q1"]
         .as_object_mut()
         .unwrap()
@@ -705,6 +708,9 @@ fn builds_archived_buck_topology_using_only_apply() {
             ops.push(Operation::Connect {
                 a: mapped[0].clone(),
                 b: pin.clone(),
+                via_grid: None,
+                attach_a: None,
+                attach_b: None,
             });
         }
         mapped.sort();
@@ -783,12 +789,15 @@ fn checks_units_on_single_parameter_literals_in_edits_and_file_reads() {
 
 #[test]
 fn batch_is_atomic_and_receipt_tracks_net_merges_deletes_and_undo() {
-    let document = Document::from_bytes(BUCK).unwrap();
+    let document = Document::from_bytes(BENT_BUCK).unwrap();
     let revision = document.revision();
     let mut ops = vec![
         Operation::Connect {
             a: "V1.p".into(),
             b: "Q1.s".into(),
+            via_grid: None,
+            attach_a: None,
+            attach_b: None,
         },
         Operation::Disconnect { pin: "Q1.s".into() },
         Operation::Move {
@@ -799,13 +808,16 @@ fn batch_is_atomic_and_receipt_tracks_net_merges_deletes_and_undo() {
         Operation::Connect {
             a: "L1.p".into(),
             b: "Q1.bad".into(),
+            via_grid: None,
+            attach_a: None,
+            attach_b: None,
         },
     ];
     let error = apply(&document, &revision, &ops).unwrap_err();
     assert_eq!(error.code, "operationFailed");
     assert_eq!(error.operation, Some(5));
     assert_eq!(error.target_id.as_deref(), Some("Q1.bad"));
-    assert_eq!(document, Document::from_bytes(BUCK).unwrap());
+    assert_eq!(document, Document::from_bytes(BENT_BUCK).unwrap());
     assert_eq!(
         apply(&document, "old", &[]).unwrap_err().code,
         "revisionConflict"
@@ -1309,6 +1321,9 @@ fn added_voltage_probe_round_trips_with_its_ground_reference() {
             Operation::Connect {
                 a: "VP1.p".into(),
                 b: "Q1.s".into(),
+                via_grid: None,
+                attach_a: None,
+                attach_b: None,
             },
         ],
     )
@@ -1392,7 +1407,7 @@ fn feedback_parts_round_trip_through_save_layout_and_undo() {
     if !save_test::run_in_isolated_process() {
         return;
     }
-    let original = Document::from_bytes(BUCK).unwrap();
+    let original = Document::from_bytes(BENT_BUCK).unwrap();
     let revision = original.revision();
     let ops: Vec<Operation> = serde_json::from_value(json!([
         {"op": "add", "type": "integrator", "grid": [-2, 0]},
@@ -1431,7 +1446,7 @@ fn comparator_gate_round_trips_as_v5_through_edit_save_and_reopen() {
     if !save_test::run_in_isolated_process() {
         return;
     }
-    let original = Document::from_bytes(BUCK).unwrap();
+    let original = Document::from_bytes(BENT_BUCK).unwrap();
     let ops: Vec<Operation> = serde_json::from_value(json!([
         {"op": "delete", "id": "PWM"},
         {"op": "add", "type": "carrier", "grid": [-9, 1]},
@@ -1814,6 +1829,9 @@ fn receipt_reports_voltage_sources_newly_shorted_by_the_edit() {
     let connect = |a: &str, b: &str| Operation::Connect {
         a: a.into(),
         b: b.into(),
+        via_grid: None,
+        attach_a: None,
+        attach_b: None,
     };
     // Review repro: R1.p (input) to V1.n (ground) merges both V1 terminals.
     let shorted = apply(&rc, &rc.revision(), &[connect("R1.p", "V1.n")]).unwrap();
@@ -1871,7 +1889,7 @@ fn rename_updates_every_reference_round_trips_and_names_the_channel() {
     if !save_test::run_in_isolated_process() {
         return;
     }
-    let buck = Document::from_bytes(BUCK).unwrap();
+    let buck = Document::from_bytes(BENT_BUCK).unwrap();
     let revision = buck.revision();
     // Q1 has a net terminal, a placement and a bend; VC is the output voltmeter.
     let edited = apply(
@@ -1894,7 +1912,7 @@ fn rename_updates_every_reference_round_trips_and_names_the_channel() {
         })
     );
     // The same file with every reference rewritten by hand.
-    let expected = String::from_utf8(BUCK.to_vec())
+    let expected = String::from_utf8(BENT_BUCK.to_vec())
         .unwrap()
         .replace("\"Q1", "\"Q_high")
         .replace("\"VC", "\"Vout");
@@ -2324,6 +2342,9 @@ fn sine_theta_output_edits_keep_wiring_until_disconnected_and_round_trip() {
             Operation::Connect {
                 a: "Va.theta".into(),
                 b: "PARK.theta".into(),
+                via_grid: None,
+                attach_a: None,
+                attach_b: None,
             },
         ],
     )
@@ -2609,7 +2630,7 @@ fn route_batch(d: &Document, ops: Value) -> EditResult {
 }
 
 fn fixed_buck() -> Document {
-    let d = Document::from_bytes(BUCK).unwrap();
+    let d = Document::from_bytes(BENT_BUCK).unwrap();
     route_batch(
         &d,
         json!([{"op":"setNetRoute","netId":"ground","route":{
@@ -2766,6 +2787,111 @@ fn fixed_buck_preserves_rail_and_only_searches_the_moved_leg() {
 }
 
 #[test]
+fn direct_edits_preserve_the_other_junction_and_require_current_handles() {
+    let mut file = route_fixture();
+    for (id, x, y) in [("l", -5, 1), ("r", 5, 1), ("m", -5, 7), ("t", 5, 7)] {
+        file["layout"][id] = json!({"x":x,"y":y});
+    }
+    let d = Document::from_bytes(&serde_json::to_vec(&file).unwrap()).unwrap();
+    let layout = crate::layout::layout(&d).unwrap();
+    let [a, b] = &layout.segments[..] else {
+        panic!("expected two automatic rails")
+    };
+    let shifted = route_batch(
+        &d,
+        json!([{
+            "op":"dragSegment","netId":"a","segment":a,"deltaGrid":-1
+        }]),
+    );
+    assert_eq!(shifted.receipt.route_changes[0].before, "auto");
+    assert_eq!(
+        shifted.document.0.routes["a"].points,
+        [[-5, -1], [5, -1], [-5, 0], [5, 0]]
+    );
+    assert!(!shifted.document.0.routes.contains_key("b"));
+    let join = json!({"op":"connect","a":"l.ref","b":"m.ref",
+        "attachA":{"segment":a,"grid":[-2,0]},"attachB":{"segment":b,"grid":[2,6]},
+        "viaGrid":[[-2,3],[2,3]]});
+    let joined = route_batch(&d, json!([join])).document;
+    assert_eq!(joined.0.nets.len(), 1);
+    let tree = &joined.0.routes["a"];
+    assert_eq!(
+        tree.points,
+        [
+            [-5, 0],
+            [-2, 0],
+            [5, 0],
+            [-2, 3],
+            [2, 3],
+            [-5, 6],
+            [2, 6],
+            [5, 6]
+        ]
+    );
+    assert_eq!(
+        tree.edges,
+        [[0, 1], [1, 2], [1, 3], [3, 4], [4, 6], [5, 6], [6, 7]]
+    );
+
+    let drawing = crate::layout::layout(&joined).unwrap();
+    let handle = drawing
+        .segments
+        .iter()
+        .find(|s| s.from == [-64, 96])
+        .unwrap();
+    let drag = json!({"op":"dragSegment","netId":"a","segment":handle,"deltaGrid":1});
+    let dragged = route_batch(&joined, json!([drag]));
+    assert!(dragged.receipt.nets.is_empty());
+    assert_eq!(
+        dragged.document.0.routes["a"].points[3..5],
+        [[-2, 4], [2, 4]]
+    );
+    let movement = json!({"op":"moveJunction","netId":"a","atGrid":[-2,0],"toGrid":[-1,0]});
+    let moved = route_batch(&joined, json!([movement]));
+    assert_eq!(
+        moved.receipt.route_changes[0].rerouted_pins,
+        ["l.ref", "r.ref"]
+    );
+    let moved_layout = crate::layout::layout(&moved.document).unwrap();
+    for (from, to) in [
+        ([-160, 0], [-32, 0]),
+        ([-32, 0], [160, 0]),
+        ([-160, 192], [64, 192]),
+        ([64, 192], [160, 192]),
+    ] {
+        assert!(
+            moved_layout
+                .segments
+                .iter()
+                .any(|s| [s.from, s.to] == [from, to] || [s.to, s.from] == [from, to])
+        );
+    }
+    let reject = |doc: &Document, ops: Value| {
+        let ops: Vec<Operation> = serde_json::from_value(ops).unwrap();
+        let e = apply(doc, &doc.revision(), &ops).unwrap_err();
+        assert_eq!(e.operation, Some(ops.len()));
+        assert_eq!(e.reason, Some("routeFailed"));
+    };
+    reject(&joined, json!([drag, drag]));
+    reject(&joined, json!([join]));
+    let mut reversed = drag;
+    reversed["deltaGrid"] = json!(4);
+    reject(&joined, json!([reversed]));
+    let mut merged = movement;
+    merged["toGrid"] = json!([2, 6]);
+    reject(&joined, json!([merged]));
+    let mut invalid = join.clone();
+    invalid["attachA"] = join["attachB"].clone();
+    reject(&d, json!([invalid]));
+    invalid = join.clone();
+    invalid["attachB"]["grid"] = json!([2, 7]);
+    reject(&d, json!([invalid]));
+    invalid = join;
+    invalid["viaGrid"] = json!([[-2, 3], [-2, 3]]);
+    reject(&d, json!([invalid]));
+}
+
+#[test]
 fn fixed_route_connect_skips_pins_and_jumps_and_breaks_ties_by_normalized_tree() {
     for jump in [false, true] {
         let mut file = route_fixture();
@@ -2792,6 +2918,14 @@ fn fixed_route_connect_skips_pins_and_jumps_and_breaks_ties_by_normalized_tree()
         assert_eq!(tree.points[0], [-1, -5]);
         assert!(tree.points.contains(&[-1, 0]));
         if jump {
+            let layout = crate::layout::layout(&d).unwrap();
+            let edge = layout.segments.iter().find(|s| s.net_id == "a").unwrap();
+            let ops: Vec<Operation> = serde_json::from_value(json!([{
+                "op":"connect","a":"free.ref","b":"l.ref","attachB":{"segment":edge,"grid":[0,0]}
+            }]))
+            .unwrap();
+            let e = apply(&d, &d.revision(), &ops).unwrap_err();
+            assert!(e.message.contains("jump") && e.message.contains("[0, 0]"));
             file["routes"]["b"] = json!({"points":[[0,-2],[0,2]],"edges":[[0,1]],
                 "pins":{"t.ref":0,"m.ref":1}});
             let fixed = Document::from_bytes(&serde_json::to_vec(&file).unwrap()).unwrap();
@@ -3037,13 +3171,26 @@ fn buck_gate() -> Value {
 
 #[test]
 fn fixed_prior_failure_follows_only_explicit_part_renames() {
-    let buck = Document::from_bytes(BUCK).unwrap();
+    let buck = Document::from_bytes(BENT_BUCK).unwrap();
     let ops: Vec<Operation> = serde_json::from_value(json!([
         {"op":"move","id":"V1","grid":[0,2]},buck_gate(), rename("V1","V2")
     ]))
     .unwrap();
     let fixed = apply(&buck, &buck.revision(), &ops[..2]).unwrap().document;
     assert_eq!(failed_pair(&fixed), ["Q1.d", "V1.p"]);
+    // The partial automatic drawing cannot be frozen by a direct edit.
+    let direct: Operation = serde_json::from_value(json!({
+        "op":"moveJunction","netId":"input","atGrid":[0,2],"toGrid":[1,2]
+    }))
+    .unwrap();
+    let error = apply(&fixed, &fixed.revision(), &[direct]).unwrap_err();
+    assert_eq!(error.reason, Some("routeFailed"));
+    assert!(
+        error
+            .message
+            .contains("Incomplete automatic branch input Q1.d")
+    );
+    assert!(error.message.contains("setNetRoute"));
     let renamed = apply(&buck, &buck.revision(), &ops).unwrap().document;
     assert_eq!(failed_pair(&renamed), ["Q1.d", "V2.p"]);
     assert_eq!(
@@ -3092,7 +3239,7 @@ fn with_parent(d: &Document) -> Document {
 
 #[test]
 fn fixed_singleton_nets_cannot_merge_into_an_isolated_buck_input() {
-    let buck = Document::from_bytes(BUCK).unwrap();
+    let buck = Document::from_bytes(BENT_BUCK).unwrap();
     let mut ops: Vec<Operation> = serde_json::from_value(json!([
         buck_gate(),
         {"op":"disconnect","pin":"V1.p"},
@@ -3118,6 +3265,9 @@ fn fixed_singleton_nets_cannot_merge_into_an_isolated_buck_input() {
     let reverse = Operation::Connect {
         a: "V1.p".into(),
         b: "Q1.d".into(),
+        via_grid: None,
+        attach_a: None,
+        attach_b: None,
     };
     for ready in [&single, &metered] {
         assert_eq!(ready.0.nets["input"], ["Q1.d"]);
@@ -3244,6 +3394,9 @@ fn fixed_components_distinguish_a_new_root_from_an_isolated_terminal() {
     let connect = Operation::Connect {
         a: "R1.p".into(),
         b: "VM2.p".into(),
+        via_grid: None,
+        attach_a: None,
+        attach_b: None,
     };
     let movement = Operation::Move {
         id: "VM2".into(),
@@ -3298,7 +3451,7 @@ fn fixed_port_rename_tracks_the_failed_pair_in_every_user() {
 
 #[test]
 fn fixed_gate_fold_keeps_the_input_bend_and_both_switch_branches() {
-    let top = Document::from_bytes(BUCK).unwrap();
+    let top = Document::from_bytes(BENT_BUCK).unwrap();
     let nested = with_parent(&top);
     let gate = buck_gate();
     for (original, scope) in [(&top, None), (&nested, Some("Parent"))] {

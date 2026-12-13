@@ -702,6 +702,7 @@ fn resting_inductor_survives_an_independent_load_edge() {
         (voltage_loop, 1e-3, "ground"),
         (clamp_buck(0.0), 90e-6, "gnd"),
     ] {
+        input.as_object_mut().unwrap().remove("routes");
         let ground = if input["nets"][ground].is_array() {
             ground
         } else {

@@ -868,7 +868,8 @@ fn examples_are_connected_clear_and_deterministic() {
     }
     let buck = Document::from_bytes(BUCK).unwrap();
     let result = layout(&buck);
-    let bend = scene(buck.layout_bend("Q1.d").unwrap());
+    assert!(result.fixed_net_ids.contains(&"input"));
+    let bend = scene([0, 2]);
     assert!(
         result
             .segments
@@ -886,6 +887,7 @@ fn automatic_routes_keep_signal_crossings_and_rail_turns_down() {
     let automatic = |bytes: &[u8]| {
         let mut fixture: Value = serde_json::from_slice(bytes).unwrap();
         fixture.as_object_mut().unwrap().remove("bends");
+        fixture.as_object_mut().unwrap().remove("routes");
         let doc = document(&fixture);
         let result = layout(&doc);
         assert!(result.issues.is_empty(), "{:?}", result.issues);
@@ -917,6 +919,7 @@ fn moving_a_bridge_switch_keeps_its_branch_available_for_a_meter() {
     ))
     .unwrap();
     fixture.as_object_mut().unwrap().remove("bends");
+    fixture.as_object_mut().unwrap().remove("routes");
     let doc = document(&fixture);
     for (id, x, net, pins, column) in [
         ("QAh", 14, "qAh", ["QAh.s", "Dah.n"], 12),
@@ -986,6 +989,7 @@ fn terminal_permutations_preserve_buck_geometry() {
 #[test]
 fn compact_buck_value_stays_beside_its_inductor() {
     let mut fixture: Value = serde_json::from_slice(BUCK).unwrap();
+    fixture.as_object_mut().unwrap().remove("routes");
     fixture["layout"]["L1"] = json!({"x":10,"y":5});
     fixture["layout"]["D1"] = json!({"x":9,"y":6});
     let doc = document(&fixture);
@@ -1079,6 +1083,8 @@ fn fixed_path(points: &[Point], a: &str, b: &str) -> RouteTree {
 fn fixed_duty_tree_has_canonical_indices_and_directed_branches() {
     let mut file: Value =
         serde_json::from_slice(include_bytes!("../../../../examples/pfc.litzsim")).unwrap();
+    file.as_object_mut().unwrap().remove("routes");
+    file["bends"] = json!({"Cmp1H.plus":{"x":34,"y":30},"Duty1.out":{"x":34,"y":33}});
     let duty = RouteTree {
         points: vec![[34, 30], [42, 30], [26, 33], [34, 33], [34, 36], [42, 36]],
         edges: vec![[0, 1], [0, 3], [2, 3], [3, 4], [4, 5]],
@@ -1456,7 +1462,10 @@ fn crossing_has_one_horizontal_jump_and_continuous_vertical_run_in_both_net_orde
 
 #[test]
 fn move_rotate_and_mirror_update_overlap_regions_and_undo_restores_layout() {
-    let original = Document::from_bytes(BUCK).unwrap();
+    let original = Document::from_bytes(include_bytes!(
+        "../../../../tests/fixtures/v19/buck.litzsim"
+    ))
+    .unwrap();
     let mut current = original.clone();
     let operations = [
         Operation::Move {

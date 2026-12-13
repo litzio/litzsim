@@ -1,43 +1,15 @@
 {
   "version": 21,
-  "layout": {
-    "S": {
-      "x": 0,
-      "y": 4
-    },
-    "D": {
-      "x": 5,
-      "y": 2,
-      "rotation": 90
-    },
-    "C": {
-      "x": 9,
-      "y": 4
-    },
-    "R": {
-      "x": 13,
-      "y": 4,
-      "rotation": 90
-    },
-    "G": {
-      "x": 9,
-      "y": 7
-    }
-  },
-  "simulation": {
-    "timeStep_s": 2e-05,
-    "stopTime_s": 0.06
-  },
   "parts": {
-    "G": {
-      "type": "ground",
-      "parameters": {}
-    },
-    "S": {
-      "type": "sine",
+    "C": {
+      "type": "capacitor",
       "parameters": {
-        "frequency_Hz": 50,
-        "amplitude_V": 325
+        "capacitance_F": 0.00047,
+        "esr_ohm": 0.05,
+        "initialVoltage_V": 0.0
+      },
+      "record": {
+        "voltage": true
       }
     },
     "D": {
@@ -47,21 +19,21 @@
         "current": true
       }
     },
-    "C": {
-      "type": "capacitor",
-      "parameters": {
-        "capacitance_F": 0.00047,
-        "initialVoltage_V": 0,
-        "esr_ohm": 0.05
-      },
-      "record": {
-        "voltage": true
-      }
+    "G": {
+      "type": "ground",
+      "parameters": {}
     },
     "R": {
       "type": "resistor",
       "parameters": {
-        "resistance_ohm": 100
+        "resistance_ohm": 100.0
+      }
+    },
+    "S": {
+      "type": "sine",
+      "parameters": {
+        "amplitude_V": 325.0,
+        "frequency_Hz": 50.0
       }
     }
   },
@@ -72,24 +44,101 @@
       "R.n",
       "C.n"
     ],
-    "source": [
-      "S.p",
-      "D.a"
-    ],
     "load": [
       "D.k",
       "C.p",
       "R.p"
+    ],
+    "source": [
+      "S.p",
+      "D.a"
     ]
   },
-  "bends": {
-    "S.n": {
-      "x": 0,
-      "y": 6
+  "layout": {
+    "C": {
+      "x": 9,
+      "y": 4
     },
-    "R.n": {
+    "D": {
+      "x": 5,
+      "y": 2,
+      "rotation": 90
+    },
+    "G": {
+      "x": 9,
+      "y": 7
+    },
+    "R": {
       "x": 13,
-      "y": 6
+      "y": 4,
+      "rotation": 90
+    },
+    "S": {
+      "x": 0,
+      "y": 4
     }
+  },
+  "routes": {
+    "gnd": {
+      "points": [
+        [
+          0,
+          5
+        ],
+        [
+          9,
+          5
+        ],
+        [
+          13,
+          5
+        ],
+        [
+          0,
+          6
+        ],
+        [
+          9,
+          6
+        ],
+        [
+          13,
+          6
+        ]
+      ],
+      "edges": [
+        [
+          0,
+          3
+        ],
+        [
+          1,
+          4
+        ],
+        [
+          2,
+          5
+        ],
+        [
+          3,
+          4
+        ],
+        [
+          4,
+          5
+        ]
+      ],
+      "pins": {
+        "C.n": 1,
+        "G.ref": 4,
+        "R.n": 2,
+        "S.n": 0
+      }
+    }
+  },
+  "simulation": {
+    "timeStep_s": 0.00002,
+    "stopTime_s": 0.06,
+    "integrationMethod": "trapezoidal"
   }
 }
