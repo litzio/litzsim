@@ -1031,6 +1031,7 @@ pub(super) fn place_labels<'a>(
     captions: Vec<Label<'a>>,
     symbols: &[Symbol<'_>],
     pins: &BTreeMap<String, Pin<'_>>,
+    reserved: &[Rect],
     obstacles: &mut Vec<Obstacle<'a>>,
     issues: &mut Vec<Issue>,
 ) -> Vec<Label<'a>> {
@@ -1085,6 +1086,9 @@ pub(super) fn place_labels<'a>(
                 });
                 near_terminal
                     && clear_of_obstacles(bounds)
+                    && reserved
+                        .iter()
+                        .all(|wire| bounds.intersection(*wire).is_none())
                     && pin_clearance
                         .iter()
                         .all(|&(_, pin)| bounds.intersection(pin).is_none())

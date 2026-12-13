@@ -1067,6 +1067,196 @@ fn example_voltmeters_take_manhattan_paths_to_their_rails() {
     }
 }
 
+fn fixed_path(points: &[Point], a: &str, b: &str) -> RouteTree {
+    RouteTree {
+        points: points.to_vec(),
+        edges: (1..points.len()).map(|i| [i - 1, i]).collect(),
+        pins: BTreeMap::from([(a.into(), 0), (b.into(), points.len() - 1)]),
+    }
+}
+
+#[test]
+fn fixed_duty_tree_has_canonical_indices_and_directed_branches() {
+    let mut file: Value =
+        serde_json::from_slice(include_bytes!("../../../../examples/pfc.litzsim")).unwrap();
+    let duty = RouteTree {
+        points: vec![[34, 30], [42, 30], [26, 33], [34, 33], [34, 36], [42, 36]],
+        edges: vec![[0, 1], [0, 3], [2, 3], [3, 4], [4, 5]],
+        pins: BTreeMap::from([
+            ("Cmp1H.plus".into(), 1),
+            ("Cmp1L.minus".into(), 5),
+            ("Duty1.out".into(), 2),
+        ]),
+    };
+    let shuffled = RouteTree {
+        points: vec![
+            [34, 33],
+            [42, 36],
+            [38, 30],
+            [26, 33],
+            [34, 36],
+            [34, 30],
+            [42, 30],
+            [40, 30],
+        ],
+        edges: vec![[1, 4], [0, 4], [7, 6], [5, 0], [0, 3], [7, 2], [2, 5]],
+        pins: BTreeMap::from([
+            ("Duty1.out".into(), 3),
+            ("Cmp1L.minus".into(), 1),
+            ("Cmp1H.plus".into(), 6),
+        ]),
+    };
+    for tree in [duty.clone(), shuffled] {
+        let doc = document(&file);
+        assert_eq!(
+            tree.normalized(
+                "Duty1",
+                &doc.layout_nets()["Duty1"],
+                &doc.inspect().pin_positions
+            )
+            .unwrap(),
+            duty
+        );
+        let drawing = layout_with_routes(&doc, &BTreeMap::from([("Duty1".into(), tree)])).unwrap();
+        assert!(drawing.issues.is_empty(), "{:?}", drawing.issues);
+        check_geometry(&doc, &drawing);
+        let wires: Vec<_> = drawing
+            .segments
+            .iter()
+            .filter(|s| s.net_id == "Duty1")
+            .map(|s| (s.from, s.to, s.terminals))
+            .collect();
+        let branch = |a, b, id| (scene(a), scene(b), ["Cmp1H.plus", id]);
+        assert_eq!(
+            wires,
+            [
+                branch([42, 30], [34, 30], "Cmp1L.minus"),
+                branch([34, 30], [34, 33], "Cmp1L.minus"),
+                branch([34, 33], [26, 33], "Duty1.out"),
+                branch([34, 33], [34, 36], "Cmp1L.minus"),
+                branch([34, 36], [42, 36], "Cmp1L.minus"),
+            ]
+        );
+        let junctions: Vec<_> = drawing
+            .junctions
+            .iter()
+            .filter(|j| j.net_id == "Duty1")
+            .map(|j| j.at)
+            .collect();
+        assert_eq!(junctions, [scene([34, 33])]);
+        file["nets"]["Duty1"].as_array_mut().unwrap().reverse();
+        for id in ["Cmp1H.plus", "Duty1.out"] {
+            file["bends"].as_object_mut().unwrap().remove(id);
+        }
+    }
+}
+
+#[test]
+fn fixed_tree_rejects_bad_references_topology_and_implicit_contacts() {
+    let path = |points: &[Point]| fixed_path(points, "a", "b");
+    let original = path(&[[0, 0], [4, 0]]);
+    let pins = ["a".to_string(), "b".to_string()];
+    let positions = BTreeMap::from([(pins[0].clone(), [0, 0]), (pins[1].clone(), [4, 0])]);
+    let reject = |tree: RouteTree, why: &str| {
+        let error = tree.normalized("rail", &pins, &positions).unwrap_err();
+        assert_eq!(error.target_id.as_deref(), Some("rail"));
+        assert!(
+            error.message.starts_with("routes.rail.") && error.message.contains(why),
+            "{}",
+            error.message
+        );
+    };
+    for (edge, reason) in [
+        ([1, 0], "duplicate"),
+        ([1, 1], "zero length"),
+        ([0, 2], "missing point"),
+    ] {
+        let mut tree = original.clone();
+        tree.edges.push(edge);
+        reject(tree, reason);
+    }
+    let mut cycle = path(&[[0, 0], [0, 2], [4, 2], [4, 0]]);
+    cycle.edges.push([3, 0]);
+    reject(cycle, "cycle");
+    let mut missing = original.clone();
+    missing.pins.remove("b");
+    reject(missing, "missing b at [4, 0]");
+    let mut extra = original.clone();
+    extra.pins.insert("c".into(), 0);
+    reject(extra, "pins.c");
+    let mut invalid = original.clone();
+    invalid.pins.insert("a".into(), 9);
+    reject(invalid, "points[9]");
+    let mut leaf = original.clone();
+    leaf.points.push([0, 2]);
+    reject(leaf.clone(), "disconnected");
+    leaf.edges.push([0, 2]);
+    reject(leaf, "leaf");
+    reject(path(&[[0, 0], [5, 0]]), "must reference [4, 0]");
+    reject(path(&[[0, 0], [0, 0], [4, 0]]), "duplicates");
+    reject(path(&[[0, 0], [2, 2], [4, 0]]), "diagonal");
+    reject(path(&[[0, 0], [6, 0], [4, 0]]), "overlaps");
+    reject(
+        path(&[[0, 0], [6, 0], [6, 2], [2, 2], [2, 0], [4, 0]]),
+        "touches",
+    );
+    reject(
+        path(&[[0, 0], [6, 0], [6, 2], [2, 2], [2, -2], [4, -2], [4, 0]]),
+        "touches",
+    );
+    reject(path(&[[0, 0], [i64::MAX, 0], [4, 0]]), "out of grid range");
+    let mut shared = path(&[[0, 0], [2, 0], [4, 0]]);
+    shared.pins.extend([("c".into(), 1), ("d".into(), 1)]);
+    let mut positions = positions;
+    positions.extend([("c".into(), [2, 0]), ("d".into(), [2, 0])]);
+    let ids = positions.keys().cloned().collect::<Vec<_>>();
+    assert_eq!(shared.normalized("rail", &ids, &positions).unwrap(), shared);
+}
+
+#[test]
+fn fixed_wires_displace_labels_but_report_symbols_and_required_bends() {
+    let doc = Document::from_bytes(RC).unwrap();
+    let input =
+        |points: &[Point]| BTreeMap::from([("input".into(), fixed_path(points, "V1.p", "R1.p"))]);
+    let around = input(&[[0, 1], [1, 1], [1, 2], [2, 2], [2, 1], [3, 1]]);
+    let drawing = layout_with_routes(&doc, &around).unwrap();
+    assert!(drawing.issues.is_empty(), "{:?}", drawing.issues);
+    check_geometry(&doc, &drawing);
+    let caption = |drawing: &Layout| {
+        drawing
+            .labels
+            .iter()
+            .find(|l| l.id == "V1:id")
+            .unwrap()
+            .bounds
+    };
+    assert_ne!(caption(&layout(&doc)), caption(&drawing));
+    let through = input(&[[0, 1], [0, 2], [3, 2], [3, 1]]);
+    let blocked = layout_with_routes(&doc, &through).unwrap();
+    let conflict = blocked.check_route_conflicts().unwrap_err();
+    assert_eq!(
+        conflict.targets.each_ref().map(|t| t.id.as_str()),
+        ["input", "V1"]
+    );
+    assert_eq!(conflict.area, Rect::between(scene([0, 1]), scene([0, 2])));
+    let mut file: Value = serde_json::from_slice(RC).unwrap();
+    file["bends"] = json!({"R1.n":{"x":1,"y":1}});
+    let doc = document(&file);
+    let blocked = layout_with_routes(&doc, &around).unwrap();
+    let conflict = blocked.check_route_conflicts().unwrap_err();
+    assert_eq!(
+        conflict.targets.each_ref().map(|t| t.id.as_str()),
+        ["input", "output"]
+    );
+    assert_eq!(conflict.area, Rect::point(scene([1, 1])));
+    assert!(
+        blocked
+            .issues
+            .iter()
+            .any(|issue| issue.code == "routeFailed")
+    );
+}
+
 #[test]
 fn crossing_has_one_horizontal_jump_and_continuous_vertical_run_in_both_net_orders() {
     for (horizontal, vertical) in [("a", "b"), ("b", "a")] {
@@ -1109,6 +1299,109 @@ fn crossing_has_one_horizontal_jump_and_continuous_vertical_run_in_both_net_orde
             wire.net_id == vertical && wire.from == [0, -96] && wire.to == [0, 96]
         }));
         assert!(result.junctions.is_empty());
+
+        let h = fixed_path(&[[-4, 0], [4, 0]], "left.ref", "right.ref");
+        let v = fixed_path(&[[0, -3], [0, 3]], "top.n", "bottom.p");
+        let mut both = BTreeMap::from([
+            (horizontal.to_owned(), h.clone()),
+            (vertical.to_owned(), v.clone()),
+        ]);
+        for routes in [
+            both.clone(),
+            BTreeMap::from([(horizontal.to_owned(), h.clone())]),
+            BTreeMap::from([(vertical.to_owned(), v)]),
+        ] {
+            let drawing = layout_with_routes(&document, &routes).unwrap();
+            assert!(drawing.issues.is_empty(), "{:?}", drawing.issues);
+            check_geometry(&document, &drawing);
+            assert_eq!(json!(drawing.jumps), json!(result.jumps));
+        }
+
+        // A third run blocks the jump even when the first two alone fit.
+        let mut triple = fixture.clone();
+        for (id, x) in [("west", -2), ("east", 2)] {
+            triple["parts"][id] = json!({"type":"ground","parameters":{}});
+            triple["layout"][id] = json!({"x":x,"y":1});
+        }
+        triple["nets"]["c"] = json!(["west.ref", "east.ref"]);
+        let doc = self::document(&triple);
+        let mut three = both.clone();
+        three.insert(
+            "c".into(),
+            fixed_path(&[[-2, 0], [2, 0]], "west.ref", "east.ref"),
+        );
+        let drawing = layout_with_routes(&doc, &three).unwrap();
+        assert!(drawing.jumps.is_empty());
+        assert_eq!(
+            drawing
+                .issues
+                .iter()
+                .filter(|issue| issue.code == "routeConflict"
+                    && issue.area == Rect::point([0, 0])
+                    && issue.targets.iter().all(|target| target.kind == "net"))
+                .count(),
+            3
+        );
+
+        // The horizontal run turns onto the auto net's former column.
+        // With both fixed the contact must be reported; when free it detours.
+        let corner = fixed_path(
+            &[[-4, 0], [0, 0], [0, 1], [3, 1], [3, 0], [4, 0]],
+            "left.ref",
+            "right.ref",
+        );
+        both.insert(horizontal.into(), corner.clone());
+        let collision = layout_with_routes(&document, &both).unwrap();
+        assert!(collision.jumps.is_empty());
+        assert!(collision.check_route_conflicts().is_err());
+        assert!(
+            collision
+                .issues
+                .iter()
+                .any(|issue| issue.code == "routeConflict"
+                    && issue.area == Rect::point([0, 0])
+                    && issue.targets.each_ref().map(|t| (t.kind, t.id.as_str()))
+                        == [("net", "a"), ("net", "b")])
+        );
+        let detour =
+            layout_with_routes(&document, &BTreeMap::from([(horizontal.into(), corner)])).unwrap();
+        assert!(detour.issues.is_empty(), "{:?}", detour.issues);
+        check_geometry(&document, &detour);
+        assert!(
+            detour
+                .segments
+                .iter()
+                .filter(|s| s.net_id == vertical)
+                .all(|s| !contains(s, [0, 0]))
+        );
+
+        // A terminal or a junction on the other wire is not a jump.
+        for endpoint in [true, false] {
+            let mut contact = fixture.clone();
+            contact["parts"]["mid"] = json!({"type":"ground","parameters":{}});
+            contact["layout"]["mid"] = json!({"x":0,"y":1});
+            let mut wire = fixed_path(&[[-4, 0], [0, 0]], "left.ref", "mid.ref");
+            contact["nets"][horizontal] = json!(["left.ref", "mid.ref"]);
+            if !endpoint {
+                contact["nets"][horizontal] = json!(["left.ref", "mid.ref", "right.ref"]);
+                wire.points.push([4, 0]);
+                wire.edges.push([1, 2]);
+                wire.pins.insert("right.ref".into(), 2);
+            }
+            both.insert(horizontal.into(), wire);
+            let doc = self::document(&contact);
+            let drawing = layout_with_routes(&doc, &both).unwrap();
+            assert!(drawing.jumps.is_empty());
+            assert!(
+                drawing
+                    .issues
+                    .iter()
+                    .any(|issue| issue.code == "routeConflict"
+                        && issue.area == Rect::point([0, 0])
+                        && issue.targets.each_ref().map(|t| t.id.as_str()) == ["a", "b"])
+            );
+            assert_eq!(drawing.junctions.len(), usize::from(!endpoint));
+        }
 
         let mut labeled_fixture = fixture.clone();
         for (id, y) in [("labelTop", -3), ("labelBottom", 1)] {
