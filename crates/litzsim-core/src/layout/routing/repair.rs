@@ -1,12 +1,13 @@
 //! Work in scene coordinates while editing. A pruned side may temporarily
 //! consist of just one terminal. Only complete trees go back into the file.
 use super::{
-    Axis, Board, Document, GRID_PITCH, Grid, Point, Rect, RouteTree, prepare_board, scene,
+    Axis, Board, Cost, Document, GRID_PITCH, Grid, Jump, Point, Rect, RouteTree, Segment, estimate,
+    prepare_board, scene,
 };
 use crate::circuit::Error;
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Wires {
     pub edges: Vec<[Point; 2]>,
     pub pins: BTreeMap<String, Point>,
@@ -41,6 +42,22 @@ impl Wires {
         if self.pins.values().collect::<BTreeSet<_>>().len() < 2 {
             return Ok(None);
         }
+        self.prune();
+        let points: Vec<_> = self.points().collect::<BTreeSet<_>>().into_iter().collect();
+        let index = |p| points.binary_search(&p).unwrap();
+        let tree = RouteTree {
+            edges: self.edges.iter().map(|e| e.map(index)).collect(),
+            pins: self
+                .pins
+                .into_iter()
+                .map(|(id, p)| (id, index(p)))
+                .collect(),
+            points: points.iter().map(|p| p.map(|v| v / GRID_PITCH)).collect(),
+        };
+        tree.normalized(net, pins, positions).map(Some)
+    }
+
+    fn prune(&mut self) {
         // Repeatedly strip unpinned leaves, including the discarded side
         // of a cut. The file normalizer then splices straight vertices.
         let mut degree = BTreeMap::new();
@@ -62,18 +79,12 @@ impl Wires {
                 break;
             }
         }
-        let points: Vec<_> = self.points().collect::<BTreeSet<_>>().into_iter().collect();
-        let index = |p| points.binary_search(&p).unwrap();
-        let tree = RouteTree {
-            edges: self.edges.iter().map(|e| e.map(index)).collect(),
-            pins: self
-                .pins
-                .into_iter()
-                .map(|(id, p)| (id, index(p)))
-                .collect(),
-            points: points.iter().map(|p| p.map(|v| v / GRID_PITCH)).collect(),
-        };
-        tree.normalized(net, pins, positions).map(Some)
+    }
+
+    pub fn stationary(mut self, positions: &BTreeMap<String, Point>) -> Self {
+        self.pins.retain(|id, at| *at == scene(positions[id]));
+        self.prune();
+        self
     }
 
     fn samples(&self, grid: &Grid) -> BTreeSet<Point> {
@@ -109,44 +120,112 @@ impl Wires {
         true
     }
 
-    // Join two complete sides exactly once, allowing attachment inside
-    // an edge. Sample only the normal router's sparse grid.
-    pub fn join(&mut self, mut other: Self, document: &Document, net: &str) -> Result<(), Error> {
-        let points = self.points().chain(other.points()).collect();
-        let path = board_for(document, points, |board| {
-            let mut starts = self.samples(&board.grid);
-            let mut goals = other.samples(&board.grid);
-            if starts.len() > goals.len() {
-                std::mem::swap(&mut starts, &mut goals);
-            }
-            let avoid = starts.union(&goals).copied().collect();
-            starts
-                .iter()
-                .filter_map(|&p| {
-                    let lead = board.leads.get(&p).and_then(|a| a.first()).copied();
-                    board.search(net, (p, None), None, lead, &goals, &avoid)
-                })
-                .min()
-                .map(|(_, path)| path)
-        })?
-        .ok_or_else(|| {
-            Error::invalid(
-                net,
-                format!(
-                    "Cannot join {net} near {:?} and {:?} (scene)",
-                    self.pins.values().next().unwrap(),
-                    other.pins.values().next().unwrap()
-                ),
-            )
-        })?;
-        for at in [path[0], *path.last().unwrap()] {
-            self.attach(at);
-            other.attach(at);
-        }
-        self.edges.extend(other.edges);
+    fn splice(&mut self, other: &Self, path: &[Point]) {
+        self.edges.extend_from_slice(&other.edges);
+        self.pins.extend(other.pins.clone());
+        self.attach(path[0]);
+        self.attach(*path.last().unwrap());
         self.edges.extend(path.windows(2).map(|p| [p[0], p[1]]));
-        self.pins.extend(other.pins);
-        Ok(())
+    }
+
+    // A single pin is an endpoint, never a T. On a tree only free wire
+    // points qualify. Keep ineligible points in avoid so the path cannot
+    // pass through a retained segment on its way to a different target.
+    fn bridge(&mut self, other: &Self, board: &Board, net: &str, jumps: &[Jump]) -> bool {
+        let mut starts = self.samples(&board.grid);
+        let mut goals = other.samples(&board.grid);
+        let avoid = starts.union(&goals).copied().collect();
+        let free = |p: &Point| {
+            !board.pins.contains_key(p)
+                && !board.wires.contains_key(p)
+                && !jumps.iter().any(|jump| jump.at == *p)
+        };
+        if !self.edges.is_empty() {
+            starts.retain(free);
+        }
+        if !other.edges.is_empty() {
+            goals.retain(free);
+        }
+        if starts.len() > goals.len() {
+            std::mem::swap(&mut starts, &mut goals);
+        }
+        let mut best: Option<Cost> = None;
+        let mut paths = Vec::new();
+        for start in starts {
+            let lead = board.leads.get(&start).and_then(|a| a.first()).copied();
+            let mut remaining = goals.clone();
+            // search returns the cheapest attachment. Only revisit goals
+            // whose unobstructed lower bound can still match that cost.
+            loop {
+                if let Some(limit) = best {
+                    remaining
+                        .retain(|&goal| estimate((start, None), lead, goal, [false; 2]) <= limit);
+                }
+                let Some((cost, path)) =
+                    board.search(net, (start, None), None, lead, &remaining, &avoid)
+                else {
+                    break;
+                };
+                if best.is_some_and(|b| cost > b) {
+                    break;
+                }
+                if best != Some(cost) {
+                    best = Some(cost);
+                    paths.clear();
+                }
+                remaining.remove(path.last().unwrap());
+                paths.push(path);
+            }
+        }
+        // Use the same tie break as junction_routes, after splicing away
+        // any obsolete collinear junctions. Never compare raw path order.
+        if paths.len() == 1 {
+            self.splice(other, &paths[0]);
+            return true;
+        }
+        let chosen = paths
+            .into_iter()
+            .filter_map(|path| {
+                let mut candidate = self.clone();
+                candidate.splice(other, &path);
+                let pins: Vec<_> = candidate.pins.keys().cloned().collect();
+                let positions = candidate
+                    .pins
+                    .iter()
+                    .map(|(p, at)| (p.clone(), at.map(|v| v / GRID_PITCH)))
+                    .collect();
+                let tree = candidate.finish(net, &pins, &positions).ok()??;
+                Some((tree.points, tree.edges, path))
+            })
+            .min();
+        if let Some((_, _, path)) = chosen {
+            self.splice(other, &path);
+            return true;
+        }
+        false
+    }
+
+    pub fn join(
+        &mut self,
+        other: Self,
+        document: &Document,
+        net: &str,
+        jumps: &[Jump],
+    ) -> Result<(), Error> {
+        let points = self.points().chain(other.points()).collect();
+        if board_for(document, points, jumps, &[], |board| {
+            self.bridge(&other, board, net, jumps)
+        })? {
+            return Ok(());
+        }
+        Err(Error::invalid(
+            net,
+            format!(
+                "Cannot join {net} near {:?} and {:?} (scene)",
+                self.pins.values().next().unwrap(),
+                other.pins.values().next().unwrap()
+            ),
+        ))
     }
 
     pub fn relocate(
@@ -155,6 +234,8 @@ impl Wires {
         net: &str,
         positions: &BTreeMap<String, Point>,
         rerouted: &mut BTreeSet<String>,
+        jumps: &[Jump],
+        reserved: &[Segment],
     ) -> Result<(), Error> {
         let mut degree = BTreeMap::new();
         for p in self.points() {
@@ -201,56 +282,74 @@ impl Wires {
             pending.push((pin, to, goal, leg));
         }
 
-        board_for(document, degree.into_keys().collect(), |board| {
-            let mut search = Vec::new();
-            for (pin, to, goal, mut leg) in pending {
-                // Sliding a terminal along a retained rail needs only a
-                // vertex at its new position, never a second parallel edge.
-                if self.attach(to) {
-                    continue;
+        board_for(
+            document,
+            degree.into_keys().collect(),
+            jumps,
+            reserved,
+            |board| {
+                let mut search = Vec::new();
+                for (pin, to, goal, mut leg) in pending {
+                    // Sliding a terminal along a retained rail needs only a
+                    // vertex at its new position, never a second parallel edge.
+                    if !jumps.iter().any(|jump| jump.at == to) && self.attach(to) {
+                        continue;
+                    }
+                    if leg.len() >= 2 {
+                        let last = leg.len() - 1;
+                        // Extending or shortening may consume the first
+                        // edge but must never reverse it through a corner.
+                        let along = |a: Point, b: Point, p: Point| {
+                            let k = Axis::between(a, b) as usize;
+                            p[1 - k] == a[1 - k] && (p == b || p[k].cmp(&b[k]) == a[k].cmp(&b[k]))
+                        };
+                        if along(leg[0], leg[1], to) && along(leg[last], leg[last - 1], goal) {
+                            leg[0] = to;
+                            leg[last] = goal;
+                            leg.dedup();
+                            let kept = self.samples(&board.grid);
+                            if leg.windows(2).all(|w| clear(board, net, w[0], w[1], &kept)) {
+                                self.edges.extend(leg.windows(2).map(|w| [w[0], w[1]]));
+                                continue;
+                            }
+                        }
+                    }
+                    search.push((pin, to, goal));
                 }
-                if leg.len() >= 2 {
-                    let last = leg.len() - 1;
-                    // Extending or shortening may consume the first
-                    // edge but must never reverse it through a corner.
-                    let along = |a: Point, b: Point, p: Point| {
-                        let k = Axis::between(a, b) as usize;
-                        p[1 - k] == a[1 - k] && (p == b || p[k].cmp(&b[k]) == a[k].cmp(&b[k]))
+                if search.is_empty() {
+                    return Ok(());
+                }
+                // Remove the detached terminals before sampling the remaining
+                // tree. For two pins the opposite terminal is the sole goal.
+                for &(pin, _, _) in &search {
+                    self.pins.remove(pin);
+                }
+                self.prune();
+                for (pin, to, goal) in search {
+                    let branch = Self {
+                        pins: BTreeMap::from([(pin.clone(), to)]),
+                        edges: vec![],
                     };
-                    if along(leg[0], leg[1], to) && along(leg[last], leg[last - 1], goal) {
-                        leg[0] = to;
-                        leg[last] = goal;
-                        leg.dedup();
-                        let kept = self.samples(&board.grid);
-                        if leg.windows(2).all(|w| clear(board, net, w[0], w[1], &kept)) {
-                            self.edges.extend(leg.windows(2).map(|w| [w[0], w[1]]));
-                            continue;
+                    if self.pins.is_empty() {
+                        *self = branch;
+                    } else if !self.bridge(&branch, board, net, jumps) {
+                        return Err(Error::invalid(
+                            net,
+                            format!(
+                                "Cannot route {pin} at {to:?} to the remaining tree of {net} (scene)"
+                            ),
+                        ));
+                    }
+                    rerouted.insert(pin.clone());
+                    for &(other, end) in ends.values() {
+                        if end == goal {
+                            rerouted.insert(other.clone());
                         }
                     }
                 }
-                search.push((pin, to, goal));
-            }
-            for (pin, to, goal) in search {
-                let avoid = self.samples(&board.grid);
-                let lead = board.leads.get(&to).and_then(|a| a.first()).copied();
-                let path = board
-                    .path(net, to, None, lead, &BTreeSet::from([goal]), &avoid)
-                    .ok_or_else(|| {
-                        Error::invalid(
-                            net,
-                            format!("Cannot route {pin} on {net} from {to:?} to {goal:?} (scene)"),
-                        )
-                    })?;
-                self.edges.extend(path.windows(2).map(|w| [w[0], w[1]]));
-                rerouted.insert(pin.clone());
-                for &(other, end) in ends.values() {
-                    if end == goal {
-                        rerouted.insert(other.clone());
-                    }
-                }
-            }
-            Ok(())
-        })?
+                Ok(())
+            },
+        )?
     }
 }
 
@@ -281,10 +380,15 @@ fn clear(board: &Board, net: &str, a: Point, b: Point, kept: &BTreeSet<Point>) -
 fn board_for<T>(
     document: &Document,
     points: Vec<Point>,
+    jumps: &[Jump],
+    reserved: &[Segment],
     f: impl FnOnce(&Board) -> T,
 ) -> Result<T, Error> {
     let fixed = &document.circuit().routes;
     let (mut layout, mut obstacles, _) = super::super::prepare(document, fixed)?;
+    layout
+        .segments
+        .extend(reserved.iter().map(|s| Segment { ..*s }));
     obstacles.retain(|o| o.symbol.is_some());
     let (mut board, _) = prepare_board(
         document,
@@ -294,7 +398,7 @@ fn board_for<T>(
         &layout.segments,
         &mut layout.issues,
         fixed,
-        points,
+        points.into_iter().chain(jumps.iter().map(|jump| jump.at)),
     );
     board.reserve_fixed(&layout.segments, &mut layout.jumps, &mut layout.issues);
     board.crossing_cost = super::CROSSING_COST;

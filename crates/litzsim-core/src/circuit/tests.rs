@@ -2630,8 +2630,28 @@ fn fixed_buck_preserves_rail_and_only_searches_the_moved_leg() {
         assert_eq!(edited.receipt.route_changes[0].rerouted_pins, ["C1.n"]);
         assert_eq!(edited.document.inspect().pin_nets, d.inspect().pin_nets);
         let tree = &edited.document.0.routes["ground"];
-        for x in [0, 12, 18, 21, 25] {
-            assert!(tree.points.contains(&[x, 6]));
+        // The horizontal rail is unchanged even when the T slides.
+        let edges: Vec<_> = tree
+            .edges
+            .iter()
+            .map(|edge| edge.map(|i| tree.points[i]))
+            .collect();
+        let rail: Vec<_> = edges
+            .iter()
+            .filter(|[a, b]| a[1] == 6 && b[1] == 6)
+            .collect();
+        assert_eq!(rail.first().unwrap()[0], [0, 6]);
+        assert_eq!(rail.last().unwrap()[1], [25, 6]);
+        assert!(rail.windows(2).all(|pair| pair[0][1] == pair[1][0]));
+        if op["op"] == "move" {
+            assert_eq!(tree.points[tree.pins["C1.n"]], [17, 5]);
+            assert!(edges.contains(&[[17, 5], [17, 6]]), "{edges:?}");
+            assert_eq!(
+                edges.iter().filter(|edge| edge.contains(&[17, 6])).count(),
+                3
+            );
+            assert!(!tree.points.contains(&[18, 6]));
+            assert_eq!(tree.edges.len(), 9);
         }
     }
     let slide = route_batch(&d, json!([{"op":"move","id":"GND","grid":[11,7]}]));
@@ -2653,11 +2673,13 @@ fn fixed_buck_preserves_rail_and_only_searches_the_moved_leg() {
         ["Cap.n", "R1.n"]
     );
     assert_eq!(group.document.inspect().pin_nets["Cap.n"], Some("ground"));
+    let points = &group.document.0.routes["ground"].points;
+    assert!(points.contains(&[17, 6]) && points.contains(&[22, 6]));
     let deleted = route_batch(&group.document, json!([{"op":"delete","id":"Cap"}]));
     assert!(
         !deleted.document.0.routes["ground"]
             .points
-            .contains(&[18, 6])
+            .contains(&[17, 6])
     );
 
     let ids: Vec<_> = d.0.parts.keys().collect();
@@ -2673,6 +2695,39 @@ fn fixed_buck_preserves_rail_and_only_searches_the_moved_leg() {
     let tree = &mirrored.document.0.routes["ground"];
     let [x, y] = tree.points[tree.pins["V1.n"]];
     assert!(tree.points.contains(&[x - 18, y + 1]));
+}
+
+#[test]
+fn fixed_route_connect_skips_pins_and_jumps_and_breaks_ties_by_normalized_tree() {
+    for jump in [false, true] {
+        let mut file = route_fixture();
+        file["layout"]["l"]["x"] = json!(-5);
+        file["layout"]["r"]["x"] = json!(5);
+        file["layout"]["free"] = json!({"x":0,"y":-6,"rotation":180});
+        if jump {
+            file["layout"]["m"]["y"] = json!(3);
+            file["layout"]["t"] = json!({"x":0,"y":-3,"rotation":180});
+            file["routes"] = json!({"a":{"points":[[-5,0],[5,0]],"edges":[[0,1]],
+                "pins":{"l.ref":0,"r.ref":1}}});
+        } else {
+            file["parts"].as_object_mut().unwrap().remove("t");
+            file["layout"].as_object_mut().unwrap().remove("t");
+            file["nets"] = json!({"a":["l.ref","m.ref","r.ref"]});
+            file["routes"] = json!({"a":{"points":[[-5,0],[0,0],[5,0]],"edges":[[0,1],[1,2]],
+                "pins":{"l.ref":0,"m.ref":1,"r.ref":2}}});
+        }
+        let d = Document::from_bytes(&serde_json::to_vec(&file).unwrap()).unwrap();
+        let edited = route_batch(&d, json!([{"op":"connect","a":"l.ref","b":"free.ref"}])).document;
+        // The first rightward search step and the leftward one cost the
+        // same. The normalized point list for the left branch sorts first.
+        let tree = &edited.0.routes["a"];
+        assert_eq!(tree.points[0], [-1, -5]);
+        assert!(tree.points.contains(&[-1, 0]));
+        if jump {
+            assert_eq!(crate::layout::layout(&edited).unwrap().jumps[0].at, [0, 0]);
+            assert!(!tree.points.contains(&[0, 0]));
+        }
+    }
 }
 
 #[test]

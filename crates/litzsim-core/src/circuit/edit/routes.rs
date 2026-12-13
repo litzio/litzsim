@@ -521,10 +521,35 @@ pub(super) fn adapt(
                     partial.push((net, tree));
                 }
             }
+            if partial.is_empty() {
+                return Ok(());
+            }
+            let mut drawing = layout::layout(before)?;
+            // Other partially moved nets are temporarily absent from after.
+            // Reserve the wires between their stationary pins until rebuilt.
+            let stationary: BTreeMap<_, _> = partial
+                .iter()
+                .skip(1)
+                .map(|&(id, tree)| (id.as_str(), Wires::from(tree).stationary(&positions)))
+                .collect();
+            drawing.segments.retain(|seg| {
+                stationary.get(seg.net_id).is_some_and(|wires| {
+                    wires.edges.contains(&[seg.from, seg.to])
+                        || wires.edges.contains(&[seg.to, seg.from])
+                })
+            });
             for (net, tree) in partial {
+                drawing.segments.retain(|seg| seg.net_id != net);
                 let mut wires = Wires::from(tree);
                 wires
-                    .relocate(after, net, &positions, rerouted)
+                    .relocate(
+                        after,
+                        net,
+                        &positions,
+                        rerouted,
+                        &drawing.jumps,
+                        &drawing.segments,
+                    )
                     .map_err(|e| failed(e, net))?;
                 if let Some(t) = wires
                     .finish(net, &after.0.nets[net], &positions)
@@ -602,7 +627,7 @@ fn join(
     }
     after.0.clear_route(&net)?;
     wires
-        .join(other, after, &net)
+        .join(other, after, &net, &drawing.jumps)
         .map_err(|e| failed(e, fixed))?;
     let positions = crate::circuit::pin_positions(&after.0.parts, &after.0.layout);
     if let Some(t) = wires
