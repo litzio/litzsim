@@ -128,19 +128,26 @@ function RecentTable({ ui, rows, selected, pick, openCircuit, openWave, stop, st
   </table>;
 }
 
-function ExampleTable({ ui, rows, selected, pick, makeCopy, pending }) {
-  return <table className="examples" aria-label="예제 회로">
-    <thead><tr><th>이름</th><th>분류</th><th className="description">설명</th><th>동작</th></tr></thead>
-    <tbody>{rows.map(row => <tr key={row.file} data-picked={row === selected ? "" : undefined}
-      onClick={() => pick(row.file)}>
-      <td title={row.title}><button type="button" className="row-title" aria-pressed={row === selected}
-        onClick={() => pick(row.file)}>{row.title}</button>
-        <span className="narrow-info muted" title={row.description}>{row.description}</span></td>
-      <td className="muted">{row.category}</td>
-      <td className="description muted" title={row.description}>{row.description}</td>
-      <td><ui.Button size="sm" disabled={pending} onClick={() => makeCopy(row.file)}>사본 만들기</ui.Button></td>
-    </tr>)}</tbody>
-  </table>;
+function ExampleCard({ adapter, row, bypassCatalog, makeCopy, pending }) {
+  const drawing = useDrawing(adapter, row.file, false);
+  return <button type="button" className="example-card" disabled={pending}
+    title={`${row.title}\n${row.description}\n사본 만들기…`}
+    aria-label={`${row.title} 사본 만들기`} onClick={() => makeCopy(row.file)}>
+    <strong>{row.title}</strong>
+    <span className="description muted">{row.description}</span>
+    <Preview drawing={drawing} bypassCatalog={bypassCatalog} />
+  </button>;
+}
+
+function ExampleCards({ rows, ...props }) {
+  const groups = Object.groupBy(rows, row => row.category || "기타");
+  return Object.entries(groups).sort(([a], [b]) => a.localeCompare(b, "en")).map(([category, items]) =>
+    <section key={category} aria-label={category} data-count={items.length}>
+      <h3>{category}<span className="count muted">{items.length}개</span></h3>
+      <div className="cards">
+        {items.map(row => <ExampleCard key={row.file} row={row} {...props} />)}
+      </div>
+    </section>);
 }
 
 function RecentRuns({ ui, entry, openWave, stop, stopping }) {
@@ -183,8 +190,8 @@ export function StartScreen({ ui, adapter, examples, pending, createCircuit, ope
   const categories = [...new Set(examples.map(example => example.category).filter(Boolean))];
   const visible = isRecent ? (entries ?? []).filter(entry => matches(fileName(entry.file), entry.folder))
     : examples.filter(entry => (!category || entry.category === category) && matches(entry.title, entry.category, entry.description));
-  const entry = visible.find(entry => (isRecent ? entry.fileKey : entry.file) === picked) ?? visible[0];
-  const drawing = useDrawing(adapter, view ? entry?.file : null, isRecent, entry?.modified);
+  const entry = isRecent ? visible.find(entry => entry.fileKey === picked) ?? visible[0] : null;
+  const drawing = useDrawing(adapter, entry?.file, true, entry?.modified);
 
   React.useEffect(() => {
     let live = true;
@@ -236,7 +243,7 @@ export function StartScreen({ ui, adapter, examples, pending, createCircuit, ope
     <div className="search"><ui.Input compact aria-label="검색" value={query}
       placeholder={isRecent ? "회로·폴더 검색" : "예제 검색"} onChange={event => setQuery(event.target.value)} /></div>
   </div>;
-  const name = entry && (isRecent ? fileName(entry.file) : entry.title);
+  const name = entry && fileName(entry.file);
 
   return <ui.ScreenLayout fillHeight actions={tools}>
     <div className="litzsim-start" ref={root}>
@@ -253,26 +260,28 @@ export function StartScreen({ ui, adapter, examples, pending, createCircuit, ope
           {(error || actionError) && <div className="note" role="alert">{error || actionError}</div>}
           {!view ? !error && <p className="note">최근 회로를 불러오는 중…</p> : <>
             <div className="bar">
-              <strong>{isRecent ? "최근 회로" : "예제 회로"}<span className="count">{visible.length}개</span></strong>
+              <strong>{isRecent ? "최근 회로" : "예제 회로"}<span className="count">{visible.length}개</span>
+                {!isRecent && <span className="count">· 카드를 선택하면 사본을 저장할 위치를 묻습니다.</span>}
+              </strong>
               {!isRecent && <div className="filter"><ui.Select compact label="분류" hideLabel value={category}
                 onValueChange={setCategory} options={[{ label: "전체", value: "" }, ...categories.map(name => ({ label: name, value: name }))]} /></div>}
             </div>
-            <div className="list" tabIndex={visible.length ? 0 : undefined} aria-label={isRecent ? "최근 회로 목록" : "예제 목록"}>
+            <div className={isRecent ? "list" : "gallery"} tabIndex={isRecent && visible.length ? 0 : undefined} aria-label={isRecent ? "최근 회로 목록" : "예제 목록"}>
               {visible.length ? isRecent
                 ? <RecentTable ui={ui} rows={visible} selected={entry} pick={setPicked} openCircuit={openCircuitTab}
                   openWave={openWave} stop={stop} stopping={stopping} />
-                : <ExampleTable ui={ui} rows={visible} selected={entry} pick={setPicked} makeCopy={createCircuit} pending={pending} />
+                : <ExampleCards adapter={adapter} rows={visible} bypassCatalog={bypassCatalog} makeCopy={createCircuit} pending={pending} />
                 : <div className="empty"><span className="muted">
                   {filter ? "일치하는 회로가 없습니다." : isRecent ? "최근 회로가 없습니다." : "예제가 없습니다."}</span>
                   {isRecent && !filter && <ui.Button size="sm" onClick={() => selectView("examples")}>예제 보기</ui.Button>}</div>}
             </div>
-            {entry && <div className={`details${isRecent ? "" : " example-detail"}`}>
+            {entry && <div className="details">
               <section className="drawing" aria-label="도면 미리보기">
                 <div className="bar"><strong title={name}>도면 미리보기<span className="count">{name}</span></strong>
-                  {isRecent && <ui.Button size="sm" onClick={() => openCircuitTab(entry.file)}>도면 열기</ui.Button>}</div>
+                  <ui.Button size="sm" onClick={() => openCircuitTab(entry.file)}>도면 열기</ui.Button></div>
                 <Preview drawing={drawing} bypassCatalog={bypassCatalog} />
               </section>
-              {isRecent && <RecentRuns ui={ui} entry={entry} openWave={openWave} stop={stop} stopping={stopping === entry.file} />}
+              <RecentRuns ui={ui} entry={entry} openWave={openWave} stop={stop} stopping={stopping === entry.file} />
             </div>}
           </>}
         </div>
