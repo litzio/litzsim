@@ -1890,15 +1890,38 @@ fn replacing_unedited_examples_preserves_raw_bytes() {
     }
     let folder = TestDirectory::new("unchanged-save");
     let path = folder.0.join("circuit.litzsim");
-    for bytes in [
-        include_bytes!("../../../examples/rc.litzsim").as_slice(),
-        include_bytes!("../../../examples/rlc.litzsim").as_slice(),
-        include_bytes!("../../../examples/buck.litzsim").as_slice(),
-        include_bytes!("../../../examples/buck-probe.litzsim").as_slice(),
-        include_bytes!("../../../examples/control-signals.litzsim").as_slice(),
-        include_bytes!("../../../examples/rc-load-step.litzsim").as_slice(),
+    let examples = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    for file in [
+        "rc.litzsim",
+        "rlc.litzsim",
+        "buck-probe.litzsim",
+        "control-signals.litzsim",
+        "rc-load-step.litzsim",
+        // Saved routes, including those inside subcircuit definitions.
+        "boost-dcm.litzsim",
+        "boost-parallel-inductors.litzsim",
+        "bridge-boost.litzsim",
+        "buck.litzsim",
+        "buck-analog-open-loop.litzsim",
+        "buck-analog-pi.litzsim",
+        "buck-dual-loop.litzsim",
+        "buck-series-inductors.litzsim",
+        "buck-transfer-function.litzsim",
+        "clamp-buck.litzsim",
+        "cllc-stage.litzsim",
+        "clllc-current-loop.litzsim",
+        "digital-pwm-buck.litzsim",
+        "half-wave.litzsim",
+        "ideal-transformer.litzsim",
+        "interleaved-buck.litzsim",
+        "pfc-cllc-system.litzsim",
+        "pfc-stage.litzsim",
+        "pfc.litzsim",
+        "synchronous-buck.litzsim",
+        "three-phase-dq.litzsim",
     ] {
-        fs::write(&path, bytes).unwrap();
+        let bytes = fs::read(examples.join(file)).unwrap();
+        fs::write(&path, &bytes).unwrap();
         let opened = open(&path).unwrap();
         let revision = save(
             &path,
@@ -1908,8 +1931,8 @@ fn replacing_unedited_examples_preserves_raw_bytes() {
             },
         )
         .unwrap();
-        assert_eq!(revision, opened.disk_revision);
-        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert_eq!(revision, opened.disk_revision, "{file}");
+        assert_eq!(fs::read(&path).unwrap(), bytes, "{file}");
     }
 
     let mut explicit: Value =

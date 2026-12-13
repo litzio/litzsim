@@ -1,0 +1,2 @@
+# Match the core's serialized bytes even with core.autocrlf=true.
+examples/*.litzsim text eol=lf
