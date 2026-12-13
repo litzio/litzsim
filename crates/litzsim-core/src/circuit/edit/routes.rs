@@ -290,6 +290,18 @@ fn disconnected<'a>(
     Some((pin, peer))
 }
 
+// A fixed edge can close an exit from a pin or required bend by occupying
+// the next grid point. Include the interior of long edges, not just corners.
+fn borders_exit(tree: &RouteTree, exits: &[Point]) -> bool {
+    tree.edges.iter().any(|&[i, j]| {
+        let bounds = Rect::between(tree.points[i], tree.points[j]);
+        exits.iter().any(|p| {
+            let gap = |k: usize| (p[k] - p[k].clamp(bounds.min[k], bounds.max[k])).abs();
+            gap(0) + gap(1) <= 1
+        })
+    })
+}
+
 // Retry only the drawing. Membership, pin order and label cuts were decided
 // before this step and must never depend on which wire was released.
 pub(super) fn route_edit(
@@ -476,18 +488,42 @@ fn check_edit(
             && !buried(a)
             && !buried(b)
         {
-            let mut routes = after.0.routes.clone();
-            for id in after.0.routes.keys() {
-                let tree = routes.remove(id).unwrap();
-                let trial = layout::layout_with_routes(after, &routes)?;
+            let reconnects = |routes: &_| -> Result<bool, Error> {
+                let trial = layout::layout_with_routes(after, routes)?;
                 let groups = trial.pin_components();
                 let mut isolated = isolated_pins(&after.0, &groups);
                 isolated.retain(|p| !already_isolated.contains(*p));
-                if disconnected(pins, &previous, &groups, &isolated, None).is_none() {
+                Ok(disconnected(pins, &previous, &groups, &isolated, None).is_none())
+            };
+            let mut routes = after.0.routes.clone();
+            let prior = skip.len();
+            for id in after.0.routes.keys() {
+                let tree = routes.remove(id).unwrap();
+                if reconnects(&routes)? {
                     skip.insert(id.clone());
                     break;
                 }
                 routes.insert(id.clone(), tree);
+            }
+            // Different fixed wires can trap opposite ends of this net.
+            // Only try a joint release if no single release worked. The
+            // restoration pass in route_edit rechecks each candidate.
+            if skip.len() == prior && routes.len() > 1 {
+                let mut exits = Vec::new();
+                for pin in pins {
+                    exits.push(drawing.pins[pin].at.map(|n| n / layout::GRID_PITCH));
+                    exits.extend(after.layout_bend(pin));
+                }
+                let mut candidates = Vec::new();
+                for (id, tree) in &after.0.routes {
+                    if borders_exit(tree, &exits) {
+                        routes.remove(id);
+                        candidates.push(id.clone());
+                    }
+                }
+                if candidates.len() >= 2 && reconnects(&routes)? {
+                    skip.extend(candidates);
+                }
             }
         }
         let (target, location, advice) = match changed {

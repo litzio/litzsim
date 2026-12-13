@@ -2510,6 +2510,85 @@ fn port_edit_can_trap_an_automatic_branch_without_touching_the_fixed_wire() {
 }
 
 #[test]
+fn port_edit_frees_both_ends_of_the_same_automatic_net() {
+    let mut file = json!({
+        "version":21,"simulation":{"timeStep_s":1e-6,"stopTime_s":0.001},
+        "parts":{},"layout":{},"nets":{"b":[]},"routes":{},
+        "subcircuits":{"A":{"parts":{"P":{"type":"port","parameters":{"side":"left"}}},
+            "layout":{"P":{"x":0,"y":0}},"nets":{}}}
+    });
+    let add_end = |file: &mut Value, k: i32| {
+        let x = k * 12;
+        for (part, dx, y) in [("l", 0, -5), ("r", 1, 1), ("m", 0, 1), ("X", -3, 0)] {
+            if k == 2 && part == "X" {
+                continue;
+            }
+            let id = format!("{part}{k}");
+            file["parts"][&id] = match part {
+                "r" => json!({"type":"ground","parameters":{}}),
+                "X" => json!({"type":"subcircuit","definition":"A","parameters":{}}),
+                _ => json!({"type":"capacitor","parameters":{
+                    "capacitance_F":1e-6,"initialVoltage_V":0
+                }}),
+            };
+            file["parts"][&id]["showName"] = json!(false);
+            file["layout"][&id] = json!({"x":x+dx,"y":y});
+            if part == "l" {
+                file["layout"][&id]["rotation"] = json!(180);
+            }
+        }
+        let (u, v) = (format!("l{k}.p"), format!("r{k}.ref"));
+        file["nets"][format!("a{k}")] = json!([u,v]);
+        file["routes"][format!("a{k}")] = json!({
+            "points":[[x,-4],[x,-1],[x+1,-1],[x+1,0]],
+            "edges":[[0,1],[1,2],[2,3]],"pins":{(u):0,(v):3}
+        });
+        file["nets"]["b"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(format!("m{k}.p")));
+    };
+    add_end(&mut file, 0);
+    add_end(&mut file, 1);
+    // First reproduce the two blocked ends. Then put another fixed wire
+    // beside a third pin with a clear exit: it must survive restoration.
+    for extra in [false, true] {
+        if extra {
+            add_end(&mut file, 2);
+        }
+        let before = Document::from_bytes(&serde_json::to_vec(&file).unwrap()).unwrap();
+        assert!(crate::layout::layout(&before).unwrap().issues.is_empty());
+        let op = Operation::SetParameter {
+            id: "P".into(),
+            key: "side".into(),
+            value: json!("right"),
+        };
+        let edited = apply_in(&before, &before.revision(), &[op], Some("A")).unwrap();
+        assert_eq!(edited.document.0.nets, before.0.nets);
+        assert!(crate::layout::layout(&edited.document).unwrap().issues.is_empty());
+        assert_eq!(edited.document.0.routes.len(), usize::from(extra));
+        if extra {
+            assert_eq!(edited.document.0.routes["a2"], before.0.routes["a2"]);
+        }
+        let receipt = &edited.receipt;
+        assert_eq!(receipt.route_changes.len(), 2);
+        for (change, net) in receipt.route_changes.iter().zip(["a0", "a1"]) {
+            assert_eq!(change.net_id, net);
+            assert!(change.yielded && change.scope.is_none());
+            assert_eq!((change.before, change.after), ("fixed", "auto"));
+        }
+        let restored = undo(
+            &edited.document,
+            &receipt.after_revision,
+            &receipt.before_revision,
+            &before,
+        )
+        .unwrap();
+        assert_eq!(restored.document.to_bytes(), before.to_bytes());
+    }
+}
+
+#[test]
 fn fixed_route_scope_preserves_old_bends_and_guards_edits() {
     let mut body = route_fixture();
     body["nets"].as_object_mut().unwrap().remove("b");
