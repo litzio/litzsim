@@ -42,13 +42,13 @@
 | 진입점 | 바꿀 부분과 남길 검사 |
 | --- | --- |
 | `move`(연속 이동 포함), `rotate`, `mirror`, `rotateGroup`, `mirrorGroup` | 전체가 함께 움직이면 트리도 함께 변환한다. 일부만 움직이면 [끝 선분 조절 → 가지 재탐색](../../crates/litzsim-core/src/layout/routing/repair.rs)을 유지한다. [`relocate`와 `check_edit`](../../crates/litzsim-core/src/circuit/edit/routes.rs)에서 복구 실패나 새 충돌을 일으킨 고정 네트만 푼다. 움직인 기호가 다른 고정선을 덮는 경우도 포함한다. |
-| `insertInBranch` | `place_insert`에서 고정선 충돌만 피하려고 중점 양옆의 대체 자리를 찾는 특례는 제거 후보다. 선택 선분 확인, 기호 겹침 검사, 양쪽 네트 분할과 계기 p→n 방향은 유지한다. |
-| `createSubcircuit`, `expandSubcircuit` | [`route_fold`](../../crates/litzsim-core/src/circuit/edit/subcircuit.rs)는 접은 블록 안팎을 모두 검사한다. 접거나 펼칠 때 `rebuild`가 경계의 고정 가지를 다시 잇지 못하면 해당 네트를 자동으로 돌린다. 포트 바깥 이동·이웃 순서 교환은 필수 경유점이나 자동 배선에도 필요할 수 있어 제거 범위는 **구현 때 확인**한다. |
+| `insertInBranch` | **유지 결정(2026-12-13)** · `place_insert`는 중점 양옆의 대체 자리까지 찾아 고정선을 먼저 지킨다. 이 탐색이 있어야 PFC와 인터리브드 벅에서 이미 성공하던 삽입 위치와 고정선이 보존된다. 후보를 모두 소진하면 중점에서 자동 배선으로 전환한다. 선택 선분 확인, 기호 겹침 검사, 양쪽 네트 분할과 계기 p→n 방향은 유지한다. |
+| `createSubcircuit`, `expandSubcircuit` | [`route_fold`](../../crates/litzsim-core/src/circuit/edit/subcircuit.rs)는 접은 블록 안팎을 모두 검사한다. 접거나 펼칠 때 `rebuild`가 경계의 고정 가지를 다시 잇지 못하면 해당 네트를 자동으로 돌린다. 필수 경유점과 기존 성공 배치를 지키기 위해 포트 바깥 이동·이웃 순서 교환을 모두 시도한 뒤에만 고정선을 푼다. |
 | 포트 편집 | `edits_ports`로 포트 변경을 추적한다. 정의 안과 `check_instances`가 검사하는 최상위·중첩 사용처별로 판단한다. 연결된 포트 삭제 금지와 이름 대응을 유지한다. 같은 함수를 쓰는 정의 가져오기까지 일괄 적용하지 않는다. |
 
 - **엄격한 거절 유지** · `moveJunction`, `dragSegment`, `setNetRoute`, 위치를 명시한 `connect`(`viaGrid`·`attachA`·`attachB`)는 요청한 경로를 만들 수 없으면 배치 전체를 취소한다. 직접 지정한 `clearNetRoute`도 기존대로 둔다.
 - **접기에서 남는 문제** · [#656](https://github.com/litzio/litzsim/issues/656)은 고정선이 없어도 라벨 그룹의 해석 연결이 끊기는 문제다. `check_fixed_cuts`의 `subcircuitLabelSplit` 거절은 유지한다. [#657](https://github.com/litzio/litzsim/issues/657)의 성공한 접기·펼치기 뒤 모양 복원과 [#659](https://github.com/litzio/litzsim/issues/659)의 블록 겹침·빈자리 탐색도 별개다.
-- **AI·CLI 응답** · 첫 장면의 `receipt.routeChanges` 항목은 `{"scope":null,"netId":"ground","before":"fixed","after":"auto","reroutedPins":[]}`다. `layout.fixedNetIds`에는 `input`만 남고 `receipt.nets`는 비어 있다. 정의 안에서는 `scope`에 정의 이름이 온다. 재탐색으로 고정을 지킨 경우와 수동 해제는 자동 양보 알림에서 뺀다.
+- **AI·CLI 응답** · 첫 장면의 `receipt.routeChanges` 항목은 `{"scope":null,"netId":"ground","before":"fixed","after":"auto","reroutedPins":[],"yielded":true}`다. `layout.fixedNetIds`에는 `input`만 남고 `receipt.nets`는 비어 있다. 정의 안에서는 `scope`에 정의 이름이 온다. 재탐색으로 고정을 지킨 경우와 수동 해제는 자동 양보 알림에서 뺀다.
 - **구현 때 확인** · `routeFailed`의 대상은 막힌 자동 네트일 수도 있다. 원인이 된 고정선을 식별하고 자동 배선 뒤에도 새로 끊긴 연결·고립 단자를 검사한다. 분할·병합·범위 이동으로 ID가 바뀌면 `fixed → absent`가 되거나 새 자동 네트가 변경 목록에 없을 수 있다. 수동 해제도 `fixed → auto`이므로 혼합 배치에서 양보한 네트를 구별할 방법을 확인한다.
 
 ## 캡처와 검증 범위

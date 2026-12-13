@@ -4788,11 +4788,14 @@ fn pfc_junction_matches_serve_and_round_trips_as_one_edit() {
     assert_eq!(fs::read(&path).unwrap(), saved);
     let failed = apply(
         rev,
-        json!([{"op":"setShowName","id":"Duty1","show":false},{"op":"move","id":"Duty1","grid":[34,31]}]),
+        json!([{"op":"setShowName","id":"Duty1","show":false},{"op":"dragSegment","netId":"Duty1",
+            "segment":{"from":[1088,960],"to":[1088,1056],"terminals":["Cmp1H.plus","Cmp1L.minus"]},
+            "deltaGrid":4}]),
         false,
     );
     assert_eq!(failed["error"]["operation"], 2);
     assert_eq!(failed["error"]["targetId"], "Duty1");
+    assert_eq!(failed["error"]["sceneArea"], json!({"min":[1216,1040],"max":[1216,1056]}));
     assert_eq!(failed["error"]["reason"], "routeConflict");
     assert!(failed["error"]["message"].as_str().unwrap().contains("clearNetRoute"));
     assert_eq!(fs::read(&path).unwrap(), saved);
@@ -4887,31 +4890,22 @@ fn port_edits_check_fixed_wires_in_each_using_sheet_before_saving() {
                 ok,
             )
         };
-        for (op, target, area) in [
-            (
-                json!({"op":"setParameter","id":"P","key":"side","value":"bottom"}),
-                "pin X1.P",
-                "[0, 64]..[0, 64]",
-            ),
-            (
-                json!({"op":"add","type":"port","grid":[0,5]}),
-                "symbol X1",
-                "[-64, 64]..[44, 64]",
-            ),
+        let scope = if prefix.is_empty() { None } else { Some("Parent") };
+        for op in [
+            json!({"op":"setParameter","id":"P","key":"side","value":"bottom"}),
+            json!({"op":"add","type":"port","grid":[0,5]}),
         ] {
-            let response = apply(op, false);
-            let error = &response["error"];
-            assert_eq!(error["code"], "operationFailed");
-            assert_eq!(error["operation"], 2);
-            assert_eq!(error["reason"], "routeConflict");
-            assert_eq!(error["targetId"], "a");
-            assert_eq!(error["path"], format!("{prefix}/routes/a"));
-            let message = error["message"].as_str().unwrap();
-            assert!(
-                message.contains(target) && message.contains(area),
-                "{message}"
-            );
-            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            let response = apply(op, true);
+            assert_eq!(response["receipt"]["routeChanges"], json!([{
+                "scope":scope,"netId":"a","before":"fixed","after":"auto",
+                "reroutedPins":[],"yielded":true
+            }]));
+            assert!(response["document"].pointer(&format!("{prefix}/routes")).is_none());
+            let saved = folder.run(&["inspect", file, "--json"], true);
+            assert_eq!(saved["document"], response["document"]);
+            assert_eq!(saved["document"].pointer(&format!("{prefix}/nets")),
+                source.pointer(&format!("{prefix}/nets")));
+            std::fs::write(&path, &bytes).unwrap();
         }
         // A clear side is still editable and leaves the fixed tree alone.
         let safe = apply(
@@ -5020,7 +5014,12 @@ fn port_import_checks_nested_users_before_saving() {
         &[
             "apply", file, "--expect", revision, "--ops", "ops.json", "--in", "A",
         ],
-        false,
+        true,
     );
-    check(result, 3, "pin X1.Z");
+    assert_eq!(result["receipt"]["renamed"]["P"], "Z");
+    assert_eq!(result["receipt"]["routeChanges"], json!([{
+        "scope":"Parent","netId":"a","before":"fixed","after":"auto",
+        "reroutedPins":[],"yielded":true
+    }]));
+    assert_eq!(folder.run(&["layout", file, "--json", "--in", "Parent"], true)["issues"], json!([]));
 }

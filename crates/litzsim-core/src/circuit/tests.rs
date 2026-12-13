@@ -2500,10 +2500,92 @@ fn port_edit_can_trap_an_automatic_branch_without_touching_the_fixed_wire() {
         key: "side".into(),
         value: json!("right"),
     };
-    let error = apply_in(&before, &before.revision(), &[op], Some("A")).unwrap_err();
-    assert_eq!(error.reason, Some("routeFailed"));
-    assert_eq!(error.path.as_deref(), Some("/nets/b"));
-    assert!(error.message.contains("m.ref") && error.message.contains("t.ref"));
+    let edited = apply_in(&before, &before.revision(), &[op], Some("A")).unwrap();
+    assert_eq!(edited.document.0.nets, before.0.nets);
+    assert!(crate::layout::layout(&edited.document).unwrap().issues.is_empty());
+    let changes = &edited.receipt.route_changes;
+    assert_eq!(changes.len(), 1);
+    assert!(changes[0].yielded && changes[0].scope.is_none());
+    assert_eq!(changes[0].net_id, "a");
+}
+
+#[test]
+fn port_edit_frees_both_ends_of_the_same_automatic_net() {
+    let mut file = json!({
+        "version":21,"simulation":{"timeStep_s":1e-6,"stopTime_s":0.001},
+        "parts":{},"layout":{},"nets":{"b":[]},"routes":{},
+        "subcircuits":{"A":{"parts":{"P":{"type":"port","parameters":{"side":"left"}}},
+            "layout":{"P":{"x":0,"y":0}},"nets":{}}}
+    });
+    let add_end = |file: &mut Value, k: i32| {
+        let x = k * 12;
+        for (part, dx, y) in [("l", 0, -5), ("r", 1, 1), ("m", 0, 1), ("X", -3, 0)] {
+            if k == 2 && part == "X" {
+                continue;
+            }
+            let id = format!("{part}{k}");
+            file["parts"][&id] = match part {
+                "r" => json!({"type":"ground","parameters":{}}),
+                "X" => json!({"type":"subcircuit","definition":"A","parameters":{}}),
+                _ => json!({"type":"capacitor","parameters":{
+                    "capacitance_F":1e-6,"initialVoltage_V":0
+                }}),
+            };
+            file["parts"][&id]["showName"] = json!(false);
+            file["layout"][&id] = json!({"x":x+dx,"y":y});
+            if part == "l" {
+                file["layout"][&id]["rotation"] = json!(180);
+            }
+        }
+        let (u, v) = (format!("l{k}.p"), format!("r{k}.ref"));
+        file["nets"][format!("a{k}")] = json!([u,v]);
+        file["routes"][format!("a{k}")] = json!({
+            "points":[[x,-4],[x,-1],[x+1,-1],[x+1,0]],
+            "edges":[[0,1],[1,2],[2,3]],"pins":{(u):0,(v):3}
+        });
+        file["nets"]["b"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(format!("m{k}.p")));
+    };
+    add_end(&mut file, 0);
+    add_end(&mut file, 1);
+    // First reproduce the two blocked ends. Then put another fixed wire
+    // beside a third pin with a clear exit: it must survive restoration.
+    for extra in [false, true] {
+        if extra {
+            add_end(&mut file, 2);
+        }
+        let before = Document::from_bytes(&serde_json::to_vec(&file).unwrap()).unwrap();
+        assert!(crate::layout::layout(&before).unwrap().issues.is_empty());
+        let op = Operation::SetParameter {
+            id: "P".into(),
+            key: "side".into(),
+            value: json!("right"),
+        };
+        let edited = apply_in(&before, &before.revision(), &[op], Some("A")).unwrap();
+        assert_eq!(edited.document.0.nets, before.0.nets);
+        assert!(crate::layout::layout(&edited.document).unwrap().issues.is_empty());
+        assert_eq!(edited.document.0.routes.len(), usize::from(extra));
+        if extra {
+            assert_eq!(edited.document.0.routes["a2"], before.0.routes["a2"]);
+        }
+        let receipt = &edited.receipt;
+        assert_eq!(receipt.route_changes.len(), 2);
+        for (change, net) in receipt.route_changes.iter().zip(["a0", "a1"]) {
+            assert_eq!(change.net_id, net);
+            assert!(change.yielded && change.scope.is_none());
+            assert_eq!((change.before, change.after), ("fixed", "auto"));
+        }
+        let restored = undo(
+            &edited.document,
+            &receipt.after_revision,
+            &receipt.before_revision,
+            &before,
+        )
+        .unwrap();
+        assert_eq!(restored.document.to_bytes(), before.to_bytes());
+    }
 }
 
 #[test]
@@ -2688,28 +2770,115 @@ fn fixed_route_reroutes_only_when_stretching_would_hit_the_same_leg() {
 }
 
 #[test]
-fn fixed_buck_conflict_names_the_last_move_of_the_colliding_symbol() {
+fn fixed_buck_moves_yield_only_blocking_routes_and_undo_together() {
+    let buck = Document::from_bytes(BUCK).unwrap();
+    let moved = route_batch(&buck, json!([{"op":"move","id":"PWM","grid":[4,0]}])).document;
+    for (doc, ops, names) in [
+        (&buck, json!([{"op":"move","id":"C1","grid":[18,6]}]), vec!["ground"]),
+        (&moved, json!([
+            {"op":"move","id":"C1","grid":[18,3]},
+            {"op":"move","id":"C1","grid":[18,6]},
+            {"op":"move","id":"PWM","grid":[4,2]}
+        ]), vec!["ground", "input"]),
+    ] {
+        let edited = route_batch(doc, ops);
+        let receipt = &edited.receipt;
+        assert!(receipt.nets.is_empty());
+        assert_eq!(edited.document.0.nets, doc.0.nets);
+        assert_eq!(receipt.route_changes.len(), names.len());
+        for (change, name) in receipt.route_changes.iter().zip(&names) {
+            assert!(change.yielded && change.scope.is_none());
+            assert_eq!(change.net_id, *name);
+            assert_eq!((change.before, change.after), ("fixed", "auto"));
+            assert!(change.rerouted_pins.is_empty());
+        }
+        let reopened = Document::from_bytes(&edited.document.to_bytes()).unwrap();
+        assert_eq!(reopened, edited.document);
+        let drawing = crate::layout::layout(&reopened).unwrap();
+        assert!(drawing.issues.is_empty());
+        assert_eq!(drawing.fixed_net_ids.len(), 2 - names.len());
+        if names.len() == 1 {
+            assert_eq!(reopened.0.routes["input"], doc.0.routes["input"]);
+        }
+        let restored = undo(&reopened, &receipt.after_revision, &receipt.before_revision, doc).unwrap();
+        assert_eq!(restored.document.to_bytes(), doc.to_bytes());
+        assert!(restored.receipt.route_changes.iter().all(|c| !c.yielded));
+    }
+    let mixed = route_batch(&moved, json!([
+        {"op":"clearNetRoute","netId":"input"},
+        {"op":"move","id":"C1","grid":[18,6]},
+        {"op":"move","id":"PWM","grid":[4,2]}
+    ]));
+    assert_eq!(mixed.receipt.route_changes.len(), 2);
+    for c in mixed.receipt.route_changes {
+        assert_eq!(c.yielded, c.net_id == "ground");
+    }
     let d = fixed_buck();
-    let ops: Vec<Operation> = serde_json::from_value(json!([
+    let moves = |x, y| serde_json::from_value::<Vec<Operation>>(json!([
         {"op":"move","id":"C1","grid":[18,3]},
-        {"op":"move","id":"C1","grid":[15,6]},
+        {"op":"move","id":"C1","grid":[x,y]},
         {"op":"move","id":"PWM","grid":[4,4]}
-    ]))
-    .unwrap();
-    let error = apply(&d, &d.revision(), &ops).unwrap_err();
-    assert_eq!(error.reason, Some("routeConflict"));
-    assert!(error.message.contains("symbol C1"));
+    ])).unwrap();
+    let shifted = apply(&d, &d.revision(), &moves(15, 6)).unwrap();
+    assert!(shifted.receipt.route_changes[0].yielded);
+    assert_eq!(shifted.receipt.route_changes[0].net_id, "ground");
+    let pin = apply(&d, &d.revision(), &moves(15, 1)).unwrap_err();
     assert_eq!(
-        serde_json::to_value(&error).unwrap()["sceneArea"],
-        json!({"min":[465,192],"max":[495,192]})
-    );
-    let blocked = serde_json::from_value(json!({"op":"move","id":"C1","grid":[15,1]})).unwrap();
-    let pin = apply(&d, &d.revision(), &[blocked]).unwrap_err();
-    assert_eq!(
-        serde_json::to_value(pin).unwrap()["sceneArea"],
+        serde_json::to_value(&pin).unwrap()["sceneArea"],
         json!({"min":[480,64],"max":[480,64]})
     );
+    assert_eq!(pin.operation, Some(3));
+
+    // If automatic routing is impossible, keep the original conflict and
+    // the index of the last move of that symbol, not the end of the batch.
+    let error = apply(&d, &d.revision(), &moves(21, 6)).unwrap_err();
+    assert_eq!(error.reason, Some("routeConflict"));
+    assert!(error.message.contains("symbol C1"));
     assert_eq!(error.operation, Some(2));
+    assert_eq!(
+        serde_json::to_value(&error).unwrap()["sceneArea"],
+        json!({"min":[657,192],"max":[672,192]})
+    );
+}
+
+#[test]
+fn folding_and_expanding_buck_reports_the_destination_of_each_yield() {
+    let d = Document::from_bytes(BUCK).unwrap();
+    let folded = route_batch(&d, json!([
+        {"op":"createSubcircuit","ids":["C1","R1"],"name":"Block"}
+    ]));
+    let changes = &folded.receipt.route_changes;
+    assert_eq!(changes.len(), 2);
+    assert!(changes[0].scope.is_none() && changes[0].yielded);
+    assert_eq!(changes[1].scope.as_deref(), Some("Block"));
+    assert!(!changes[1].yielded);
+    assert!(folded.document.0.subcircuits["Block"].routes.contains_key("ground"));
+
+    // The destination was already automatic. Only the incoming tree yields.
+    let moved = route_batch(&folded.document, json!([{"op":"move","id":"X1","grid":[12,0]}]));
+    let expanded = route_batch(&moved.document, json!([{"op":"expandSubcircuit","id":"X1"}]));
+    let changes = &expanded.receipt.route_changes;
+    assert_eq!(changes.len(), 1);
+    assert!(changes[0].yielded && changes[0].scope.is_none());
+    assert_eq!(changes[0].net_id, "ground");
+    assert_eq!((changes[0].before, changes[0].after), ("auto", "auto"));
+    assert_eq!(expanded.document.0.nets["ground"],
+        ["GND.ref", "V1.n", "D1.a", "VC.n", "X1_C1.n", "X1_R1.n"]);
+    assert_eq!(expanded.document.0.routes["input"], d.0.routes["input"]);
+}
+
+#[test]
+fn moving_q3l_retries_the_other_rail_after_the_obstruction_yields() {
+    let d = Document::from_bytes(include_bytes!("../../../../examples/pfc.litzsim")).unwrap();
+    for (y, released) in [(12, "neutral"), (19, "ret")] {
+        let movement = json!({"op":"move","id":"Q3L","grid":[34,y]});
+        let edited = route_batch(&d, json!([movement]));
+        let expected = route_batch(&d, json!([{"op":"clearNetRoute","netId":released}, movement]));
+        assert_eq!(edited.document.to_bytes(), expected.document.to_bytes());
+        let changes = edited.receipt.route_changes.iter().filter(|c| c.yielded)
+            .map(|c| c.net_id.as_str()).collect::<Vec<_>>();
+        assert_eq!(changes, [released]);
+    }
 }
 
 #[test]
@@ -3077,16 +3246,21 @@ fn series_insertion_finds_the_nearest_clear_position_without_moving_fixed_wires(
 #[test]
 fn fixed_buck_cuts_keep_file_ids_and_meter_polarity() {
     let d = fixed_buck();
-    // A one-grid stub has no other interior position. Keep the first conflict.
+    // A one-grid stub has no other interior position. Only the conflicting half yields.
     let short = Operation::InsertInBranch {
         kind: "ammeter".into(),
         terminals: ["V1.n".into(), "R1.n".into()],
         from: [672, 192],
         to: [672, 160],
     };
-    let e = apply(&d, &d.revision(), &[short]).unwrap_err();
-    assert_eq!(e.reason, Some("routeConflict"));
-    assert_eq!(e.target_id.as_deref(), Some("ground"));
+    let short = apply(&d, &d.revision(), &[short]).unwrap();
+    let change = &short.receipt.route_changes[0];
+    assert!(change.yielded);
+    assert_eq!(change.net_id, "ground");
+    let inspected = short.document.inspect();
+    assert_eq!(inspected.pin_nets["AM1.p"], Some("ground"));
+    assert_eq!(inspected.pin_nets["AM1.n"], inspected.pin_nets["R1.n"]);
+    assert_ne!(inspected.pin_nets["AM1.n"], Some("ground"));
     let cut =
         json!({"op":"removeBranch","terminals":["V1.n","C1.n"],"from":[384,192],"to":[576,192]});
     for (kind, id) in [("ammeter", "AM1"), ("currentSensor", "CS1")] {

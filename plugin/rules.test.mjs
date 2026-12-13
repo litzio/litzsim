@@ -14,13 +14,26 @@ import {
   EMPTY_SELECTION, GRID, arrayText, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming, deleteSelection, diskChange, editorNotices, errorNotice, failureText,
   inheritedClockText, initialClock, integrationStepText, isDirty, isDiskDirty, nearestPair, partStateActions, pasteClipboard, renameOps, stepLimitText,
   recordedParts, renameProblem, renamedIds, runBlockReason, runInProgressText, samplingPositions, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice, subcircuitFailureText,
-  sumParameterOps, undoRenamed, handleAt, handleOp, routeHandles, startsWireDrag, wireStyle, SNAP_DISTANCE, ambiguousText, checkConnection, connectOp, wireHint, wirePath, wireSelectionAt, wireShape, wireSource, wireTarget,
+  sumParameterOps, undoRenamed, handleAt, handleOp, routeHandles, startsWireDrag, wireStyle, SNAP_DISTANCE, ambiguousText, checkConnection, connectOp, wireHint, wirePath, wireSelectionAt, wireShape, wireSource, wireTarget, yieldNotice,
   DEFAULT_VIEW, PANEL_SHORTCUTS, VIEW_KEY, clampPanelWidth, fieldCommits, libraryGroups, measurementRows, panelShortcut, pruneVariableDrafts, revealAxis, toggleAllGroups, toggleGroup, toggleLeftView, updateVariableDraft, variableEdit, viewSession, viewSettings, viewStore,
   coreCall, waveViewSession, waveViewSettings,
 } from "./rules.js";
 import { apply, call, memoryStorage, root, send, sourceFunction } from "./fixtures.mjs";
 import { definitionUseLabel, editorSheet, expandBlockReason, locatedPart, ownEntry, scopedRequest, subcircuitTrail } from "./subcircuits.js";
 import { definitionDefaults, parameterFields, valueParameters } from "./value-fields.js";
+
+test("only yielded routes get a band and a scoped count in the status hint", () => {
+  const clear = { scope: null, netId: "input", before: "fixed", after: "auto" };
+  const ground = { ...clear, netId: "ground", yielded: true };
+  assert.equal(yieldNotice({ routeChanges: [clear] }), null);
+  const preview = yieldNotice({ routeChanges: [clear, ground] }, true);
+  assert.deepEqual(preview.changes, [ground]);
+  assert.equal(preview.label + preview.action, "ground 배선을 자동으로 바꿈 · Esc 취소");
+  const two = yieldNotice({ routeChanges: [ground, { ...clear, yielded: true }] });
+  assert.equal(two.label + two.action, "ground, input 배선 2개를 자동으로 바꿈 · Ctrl+Z로 되돌리기");
+  const many = yieldNotice({ routeChanges: [ground, { ...ground, scope: "A" }, { ...ground, scope: "B" }] });
+  assert.equal(many.label + many.action, "ground 등 3개 네트를 자동 배선으로 전환 · Ctrl+Z로 되돌리기");
+});
 
 test("subcircuit actions present current block and port state and use paths returned by the core", async () => {
   const opened = await call("inspect", { file: `${root}examples/pfc-cllc-system.litzsim` });

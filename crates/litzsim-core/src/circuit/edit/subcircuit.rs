@@ -352,6 +352,7 @@ impl Document {
         before: &Document,
         name: &str,
         selected_names: &BTreeMap<String, String>,
+        yielded: &mut routes::Yielded,
     ) -> Result<(BTreeSet<String>, BTreeSet<String>), Error> {
         let body = self.0.require_definition(name)?;
         let mut ports: Vec<_> = body
@@ -374,53 +375,76 @@ impl Document {
             .windows(2)
             .filter(|p| p[0].0 == p[1].0)
             .map(|p| (2, Some(p)));
-        let route = |sheet: &mut Document, edit| {
+        let route = |sheet: &mut Document, edit, log: Option<&mut routes::Yielded>| {
             let mut pins = BTreeSet::new();
-            routes::rebuild(sheet, Vec::new(), &mut pins)?;
-            routes::check_edit(before, sheet, edit, |e, _| e)?;
+            routes::route_edit(
+                before,
+                sheet,
+                edit,
+                log,
+                &mut pins,
+                |sheet, pins, skip| routes::rebuild(sheet, Vec::new(), pins, skip),
+                |e, _| e,
+            )?;
             Ok(pins)
         };
-        let mut inner_error = None;
-        let mut outer_error = None;
-        for (offset, swap) in wider.chain(swaps) {
-            // Widening only moves inner ports. Once the outside failed,
-            // only a change of pin order can produce a different block.
-            if swap.is_none() && outer_error.is_some() {
-                continue;
-            }
-            let mut candidate = self.clone();
-            let def = candidate.0.definitions_mut().get_mut(name).unwrap();
-            for (right, _, id) in &ports {
-                let at = def.layout.get_mut(id).unwrap();
-                at.x = at.x.saturating_add(if *right { offset } else { -offset });
-            }
-            if let Some(pair) = swap {
-                def.layout.get_mut(&pair[0].2).unwrap().y = pair[1].1;
-                def.layout.get_mut(&pair[1].2).unwrap().y = pair[0].1;
-            }
-            candidate.0.refresh_blocks();
-            let mut body = candidate.scoped(name)?;
-            let (error, slot) = match route(&mut body, routes::RouteEdit::Selection(selected_names))
-            {
-                Err(e) => (in_definition(e, name), &mut inner_error),
-                Ok(inside) => {
-                    candidate.0.definitions_mut().get_mut(name).unwrap().routes = body.0.routes;
-                    match route(&mut candidate, routes::RouteEdit::Other) {
-                        Ok(outside) => {
-                            *self = candidate;
-                            return Ok((inside, outside));
-                        }
-                        Err(e) => (e, &mut outer_error),
-                    }
+        // Exhaust all port placements before allowing either sheet to yield.
+        let mut first_error = None;
+        for allow in [false, true] {
+            let mut inner_error = None;
+            let mut outer_error = None;
+            for (offset, swap) in wider.clone().chain(swaps.clone()) {
+                let mut trial = routes::Yielded::default();
+                // Widening only moves inner ports. Once the outside failed,
+                // only a change of pin order can produce a different block.
+                if swap.is_none() && outer_error.is_some() {
+                    continue;
                 }
-            };
-            if ports.is_empty() || !matches!(error.reason, Some("routeFailed" | "routeConflict")) {
-                return Err(error);
+                let mut candidate = self.clone();
+                let def = candidate.0.definitions_mut().get_mut(name).unwrap();
+                for (right, _, id) in &ports {
+                    let at = def.layout.get_mut(id).unwrap();
+                    at.x = at.x.saturating_add(if *right { offset } else { -offset });
+                }
+                if let Some(pair) = swap {
+                    def.layout.get_mut(&pair[0].2).unwrap().y = pair[1].1;
+                    def.layout.get_mut(&pair[1].2).unwrap().y = pair[0].1;
+                }
+                candidate.0.refresh_blocks();
+                let mut body = candidate.scoped(name)?;
+                let (error, slot) = match route(
+                    &mut body,
+                    routes::RouteEdit::Selection(selected_names),
+                    allow.then_some(&mut trial),
+                ) {
+                    Err(e) => (in_definition(e, name), &mut inner_error),
+                    Ok(inside) => {
+                        candidate.0.definitions_mut().get_mut(name).unwrap().routes = body.0.routes;
+                        match route(
+                            &mut candidate,
+                            routes::RouteEdit::Other,
+                            allow.then_some(&mut trial),
+                        ) {
+                            Ok(outside) => {
+                                yielded.extend(trial);
+                                *self = candidate;
+                                return Ok((inside, outside));
+                            }
+                            Err(e) => (e, &mut outer_error),
+                        }
+                    }
+                };
+                if !matches!(error.reason, Some("routeFailed" | "routeConflict")) {
+                    return Err(error);
+                }
+                slot.get_or_insert(error);
             }
-            slot.get_or_insert(error);
+            // Prefer the blocker left after the inner drawing was repaired.
+            first_error.get_or_insert_with(|| {
+                outer_error.or(inner_error).expect("at least one candidate")
+            });
         }
-        // Prefer the blocker left after the inner drawing was repaired.
-        Err(outer_error.or(inner_error).expect("at least one candidate"))
+        Err(first_error.unwrap())
     }
 }
 

@@ -156,7 +156,7 @@ function RouteGuides({ op, view, zoom, blocked }) {
 }
 
 export function Schematic({
-  layout, handles = [], contextNet, check, parts, bypassCatalog, view, zoom, svgRef, selectedIds, pendingPin, hoverSegment, selectedWires, showGrid, marquee, preview, ghost, suggestion, wiring, verdict, joined,
+  layout, handles = [], contextNet, check, yielding, parts, bypassCatalog, view, zoom, svgRef, selectedIds, pendingPin, hoverSegment, selectedWires, showGrid, marquee, preview, ghost, suggestion, wiring, verdict, joined,
   recordings, recordingHover, showRecording, showNames, diagnosticParts,
   onSymbolDown, onPinDown, onSegmentDown, onEditLabel, onBackgroundDown, onPointerMove, onPointerUp, onPointerCancel,
   onPointerStart, onClick,
@@ -274,6 +274,9 @@ export function Schematic({
     <rect {...boxProps({ min: [view.x, view.y], max: [view.x + view.width, view.y + view.height] })}
       fill={showGrid ? `url(#${gridId})` : PAPER} data-background="" />
 
+    {yielding?.length > 0 && layout.segments.filter(s => yielding.includes(s.netId)).map((s, i) =>
+      <path key={i} data-yield-net={s.netId} d={wirePath(s, layout.jumps)} stroke={WARNING}
+        strokeWidth={9} strokeOpacity={0.55} strokeDasharray="12 6" fill="none" pointerEvents="none" />)}
     {selectedNet && layout.segments.filter(s => s.netId === selectedNet).map((s, i) =>
       <path key={i} data-route-net={selectedNet} d={wirePath(s, layout.jumps)} stroke={ACCENT}
         strokeWidth={8} strokeOpacity={contextNet ? 0.45 : 0.22} fill="none" strokeLinecap="round" pointerEvents="none" />)}

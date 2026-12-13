@@ -9,7 +9,7 @@ import {
   NAME_VIEW_SHORTCUT, RECORDING_VIEW_SHORTCUT, recordedParts,
   circuitFolder, failureText, fileName, fileOpenRequest, integrationStepText, isDiskDirty, libraryGroups, movedRunsNotice, nearestPair, ownsEditingKeys,
   openCircuitWaveform, panelShortcut, partStateActions, pasteClipboard, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runInProgressText, runSignal, sameFile, selectInBox, selectedSegmentIndex,
-  pruneVariableDrafts, revealAxis, sameVariableValue, selectionBox, startNotice, subcircuitFailureText, toggleAllGroups, toggleGroup, toggleLeftView, undoRenamed, updateVariableDraft, viewSession, handleAt, handleOp, routeHandles, startsWireDrag, wireHint, wireSelectionAt, wireSource, wireTarget,
+  pruneVariableDrafts, revealAxis, sameVariableValue, selectionBox, startNotice, subcircuitFailureText, toggleAllGroups, toggleGroup, toggleLeftView, undoRenamed, updateVariableDraft, viewSession, handleAt, handleOp, routeHandles, startsWireDrag, wireHint, wireSelectionAt, wireSource, wireTarget, yieldNotice,
 } from "./rules.js";
 import { canEditPartValues, dismissPartValues, isComposing, labelDraftSubmission, labelSubmitKey, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
 import { hasPartValues, Icon, PartValueFields, Properties, propertyStyles } from "./properties.jsx";
@@ -449,6 +449,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const [transferNotice, setTransferNotice] = useState(null);
   const [partEdit, setPartEdit] = useState(null);
   const [extractEdit, setExtractEdit] = useState(null);
+  const [routeNotice, setRouteNotice] = useState(null);
   const [extractNotice, setExtractNotice] = useState(null);
   const extractAnchor = useRef(null);
   const activePartEdit = useRef(null);
@@ -1083,6 +1084,10 @@ export function Editor({ ui, adapter, fileOpen }) {
       setSuggestion(null);
     } else {
       keepSelection(next, receipt.created[0], receipt.renamed);
+    }
+    if (receipt.routeChanges?.length) {
+      const notice = yieldNotice(receipt);
+      if (notice) setRouteNotice({ ...notice, sheet: next, selection: selectionVersion.current });
     }
     return result;
   }
@@ -1925,7 +1930,10 @@ export function Editor({ ui, adapter, fileOpen }) {
       const { center } = sheet.layout.symbols.find(item => item.id === id);
       return { op: "move", id, grid: gridOf([center[0] + dx, center[1] + dy]) };
     });
-    setPreview({ ids: dragged.ids, dx, dy, ops: sheet.layout.fixedNetIds?.length ? dragged.ops : null });
+    // Moving a port may affect a fixed wire in a different sheet.
+    const fixed = sheet.layout.fixedNetIds?.length || (sheet.scope && (sheet.rootDocument.routes ||
+      Object.values(sheet.rootDocument.subcircuits).some(definition => definition.routes)));
+    setPreview({ ids: dragged.ids, dx, dy, ops: fixed ? dragged.ops : null });
     if (dragged.ids.length === 1) setSuggestion(nearestPair(sheet.layout, dragged.id, [dx, dy]));
   }
 
@@ -2364,6 +2372,8 @@ export function Editor({ ui, adapter, fileOpen }) {
   const selectionName = selection?.type === "label" ? `${selection.parameters.text} 라벨`
     : selection?.type === "ground" ? "GND" : selectedId;
   const canTransform = selected.parts.length > 0;
+  const pendingYield = preview && check?.ok ? yieldNotice(check.response.receipt, true) : null;
+  const notice = pendingYield ?? (routeNotice?.sheet === sheet && routeNotice.selection === selectionVersion.current ? routeNotice : null);
   const transformHint = `${ROTATE_SHORTCUT} 회전 · F 좌우 반전 · Shift+F 상하 반전`;
   const hint = contextNet ? `${contextNet} 전체 · 자동 배선은 연결 유지 · 도선 삭제는 선택한 가지만`
     : preview && check && !check.ok ? (check.reason === "routeConflict" ? `${check.targetId} 배선과 충돌 · 이동할 수 없습니다`
@@ -2412,11 +2422,12 @@ export function Editor({ ui, adapter, fileOpen }) {
   ];
 
   const markActivity = () => reportActivity.current?.();
-  const clearExtractionNotice = () => { if (extractNotice) setExtractNotice(null); };
+  const clearRouteNotice = () => { if (routeNotice) setRouteNotice(null); };
+  const clearExtractionNotice = () => { clearRouteNotice(); if (extractNotice) setExtractNotice(null); };
   return <FieldCommits.Provider value={inputCommits}><ui.ScreenLayout fillHeight
     details={`${fileName(file)}${dirty ? " · 저장하지 않은 변경" : ""}`}
     status={runReason?.label ? <ui.Status tone="warning" label={runReason.label} /> : undefined}
-    actions={<div onFocus={markActivity} onPointerDown={markActivity} onKeyDown={markActivity}
+    actions={<div onPointerDownCapture={clearRouteNotice} onKeyDownCapture={clearRouteNotice} onFocus={markActivity} onPointerDown={markActivity} onKeyDown={markActivity}
       style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "var(--space-3)", minWidth: 0 }}>
       {circuitActions}
       <ui.Button disabled={commandPending || switchingCircuit || Boolean(pendingDisk)} onClick={save}>저장</ui.Button>
@@ -2523,6 +2534,7 @@ export function Editor({ ui, adapter, fileOpen }) {
                   view={view} zoom={zoom} svgRef={svgRef} selectedIds={selected.parts} diagnosticParts={diagnosticParts} pendingPin={wiring?.source.pin}
                   hoverSegment={preview || wiring ? null : hoverSegment} selectedWires={selectedWires} showGrid={showGrid} showNames={showNames} marquee={marquee}
                   recordings={recordings} recordingHover={recordingHover} showRecording={showRecording}
+                  yielding={pendingYield?.changes.filter(c => c.scope === (sheet.scope ?? null)).map(c => c.netId)}
                   preview={preview} ghost={ghost} suggestion={check ? null : suggestion}
                   wiring={wiring?.mode === "press" ? null : wiring} verdict={aimedCheck && (aimedCheck.ok ? "ok" : "refused")} joined={aimedCheck?.ok ? aimedCheck : null}
                   onSegmentDown={onSegmentDown}
@@ -2583,8 +2595,10 @@ export function Editor({ ui, adapter, fileOpen }) {
         </div>
         <footer style={styles.status} aria-live="polite">
           {info && <strong>이 정의를 쓰는 곳 {info.usedBy.length}개</strong>}
-          <span data-hint="">{extractNotice?.sheet === sheet ? extractNotice.message
-            : variablesCoverCanvas ? "변수 표 · Enter 적용 · Esc 취소" : hint}</span>
+          {notice ? <span data-hint="" style={{ display: "flex", minWidth: 0, whiteSpace: "pre" }}>
+            {pendingYield && "놓으면 "}<span title={notice.label} style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{notice.label}</span>{notice.action}
+          </span> : <span data-hint="">{extractNotice?.sheet === sheet ? extractNotice.message
+            : variablesCoverCanvas ? "변수 표 · Enter 적용 · Esc 취소" : hint}</span>}
           {appliedStep && <span style={{ overflowWrap: "anywhere" }}>{appliedStep}</span>}
           <span style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
             {issues && <span style={{ color: "var(--id-color-warning)" }}>{issues}</span>}
