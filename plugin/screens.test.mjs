@@ -37,11 +37,13 @@ test("the waveform launch reuses the circuit tab and requests the exact complete
   assert.equal(broker.read({ file }).selection, null);
   await openCircuitWaveform(adapter, alias, "1");
   const {selection: completed} = broker.read({ file });
-  assert.equal(chooseWaveformRun(list, completed.runId, "2", "2", file, true), "1");
+  const viewing = { circuitFile: file, preferred: "2", attemptId: "3" };
+  const current = chooseWaveformRun(list, { ...viewing, current: { runId: "2" }, requested: completed.runId });
+  assert.equal(current.runId, "1");
   await openCircuitWaveform(adapter, alias, "3");
   broker.clear({ file, token: completed.token });
   const {selection: running} = broker.read({ file });
-  assert.equal(chooseWaveformRun(list, running.runId, "1", "2", file, true), "3");
+  assert.equal(chooseWaveformRun(list, { ...viewing, current, requested: running.runId }).runId, "3");
   assert.deepEqual(display, [file, file, file]);
   broker.clear({ file, token: running.token });
   assert.equal(broker.read({ file }).selection, null);
@@ -1324,4 +1326,35 @@ test("a managed waveform locates its recorded circuit without changing the Host'
   let requested = false;
   assert.equal(await recordedCircuit(async () => { requested = true; }, "D:/export.litzwave"), null);
   assert.equal(requested, false);
+});
+
+test("a newly admitted run replaces a completed waveform before result publication", () => {
+  const circuitFile = "buck.litzsim";
+  const history = [{ runId: "2", state: "completed" }, { runId: "1", state: "completed" }];
+  const next = { runId: "3", state: "running" };
+  const list = [next, ...history];
+  const options = { circuitFile, preferred: "2", attemptId: "3" };
+  assert.equal(chooseWaveformRun([next], { circuitFile }).runId, "3");
+  const before = chooseWaveformRun(history, { circuitFile, preferred: "2" });
+  const following = chooseWaveformRun(list, { ...options, current: before });
+  assert.equal(following.runId, "3");
+  const manual = chooseWaveformRun(list, { ...options, current: following, requested: "1" });
+  assert.equal(chooseWaveformRun([{ ...next, writtenTime: 0 }, ...history], { ...options, current: manual }).runId, "1");
+  const finished = [{ ...next, state: "completed" }, ...history];
+  const after = chooseWaveformRun(finished, { ...options, preferred: "3", current: manual });
+  assert.equal(after.runId, "1");
+  assert.equal(chooseWaveformRun([{ ...next, runId: "4" }, ...finished],
+    { ...options, attemptId: "4", current: after }).runId, "4");
+});
+
+test("an empty attempt restores the exact prior run, a stopped recording stays selected", () => {
+  const history = [{ runId: "2", state: "completed" }, { runId: "1", state: "completed" }];
+  const options = { circuitFile: "buck.litzsim", preferred: "2", attemptId: "3" };
+  const next = { runId: "3", state: "running" };
+  const current = chooseWaveformRun([next, ...history], { ...options, current: { runId: "1" } });
+  for (const state of ["failed", "canceled"]) {
+    assert.equal(chooseWaveformRun([{ ...next, state }, ...history], { ...options, current }).runId, "1");
+  }
+  assert.equal(chooseWaveformRun([{ ...next, state: "canceled", writtenTime: 0 }, ...history],
+    { ...options, current }).runId, "3");
 });
