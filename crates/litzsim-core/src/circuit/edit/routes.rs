@@ -29,7 +29,7 @@ impl Circuit {
         Ok(())
     }
 
-    fn normalize_sheet(&mut self) -> Result<(), Error> {
+    pub(super) fn normalize_sheet(&mut self) -> Result<(), Error> {
         normalize(
             &self.parts,
             &self.layout,
@@ -128,48 +128,54 @@ fn missing(net: &str, location: String) -> Error {
 // wire even when none of the instance's pins belong to the fixed tree.
 pub(super) fn check_instances(
     before: &Document,
-    after: &Document,
-    changed: &BTreeMap<String, usize>,
+    after: &mut Document,
+    changed: &[String],
+    imported: bool,
+    rerouted: &mut BTreeSet<String>,
+    nested: &mut BTreeMap<String, BTreeSet<String>>,
 ) -> Result<(), Error> {
-    if changed.is_empty() {
-        return Ok(());
-    }
-    // Check each affected drawing once, even for shared or nested imports.
-    let last_edit = |parts: &BTreeMap<String, Part>| {
-        changed
-            .iter()
-            .filter_map(|(name, &index)| {
-                parts
-                    .values()
-                    .filter_map(|part| part.definition.as_deref())
-                    .any(|used| used == name || after.0.definition_chain(used, name).is_some())
-                    .then_some(index)
+    let affected = |sheet: &Circuit, parts: &BTreeMap<String, Part>| {
+        parts
+            .values()
+            .filter_map(|part| part.definition.as_ref())
+            .any(|name| {
+                changed
+                    .iter()
+                    .any(|target| name == target || sheet.definition_chain(name, target).is_some())
             })
-            .max()
     };
-    let check = |old: &Document, new: &Document, fallback| {
-        check_edit(old, new, None, |error, block| {
-            let index = block
-                .and_then(|id| new.0.parts.get(id))
-                .and_then(|p| p.definition.as_ref())
-                .and_then(|name| changed.get(name))
-                .copied()
-                .unwrap_or(fallback);
-            super::operation_failed(error, index)
-        })
+    let repair = |old: &Document, new: &mut Document, pins: &mut BTreeSet<String>| {
+        relocate(old, new, None, pins)?;
+        check_edit(old, new, None, |e, _| e)
     };
-    if !after.0.routes.is_empty()
-        && let Some(index) = last_edit(&after.0.parts)
-    {
-        check(before, after, index)?;
+    if !after.0.routes.is_empty() && affected(&after.0, &after.0.parts) {
+        repair(before, after, rerouted)?;
     }
-    for (owner, def) in &after.0.subcircuits {
-        if !def.routes.is_empty()
-            && let Some(index) = last_edit(&def.parts)
-        {
-            check(&before.scoped(owner)?, &after.scoped(owner)?, index)
-                .map_err(|e| in_definition(e, owner))?;
+    for owner in after.0.subcircuits.keys().cloned().collect::<Vec<_>>() {
+        let def = &after.0.subcircuits[&owner];
+        let incoming = imported && changed.contains(&owner);
+        if def.routes.is_empty() || !(incoming || affected(&after.0, &def.parts)) {
+            continue;
         }
+        let mut update = || -> Result<(), Error> {
+            let mut new = after.scoped(&owner)?;
+            let old = if before.0.subcircuits.contains_key(&owner) {
+                before.scoped(&owner)?
+            } else {
+                Document::new()
+            };
+            if incoming {
+                // A replacement owns its geometry. Verify the supplied trees
+                // against the new ports instead of adapting the former body.
+                new.0.normalize_sheet()?;
+                check_edit(&old, &new, None, |e, _| e)?;
+            } else {
+                repair(&old, &mut new, nested.entry(owner.clone()).or_default())?;
+            }
+            after.0.subcircuits.get_mut(&owner).unwrap().routes = new.0.routes;
+            Ok(())
+        };
+        update().map_err(|e| in_definition(e, &owner))?;
     }
     Ok(())
 }
@@ -260,6 +266,34 @@ pub struct RouteChange {
     pub rerouted_pins: Vec<String>,
 }
 
+pub(super) fn record_pins(
+    changes: &mut [RouteChange],
+    sheet: &Circuit,
+    local: &BTreeSet<String>,
+    nested: &BTreeMap<String, BTreeSet<String>>,
+) {
+    for change in changes {
+        let (routes, pins) = match &change.scope {
+            Some(name) if sheet.scope.is_none() => {
+                let Some((definition, pins)) = sheet.subcircuits.get(name).zip(nested.get(name))
+                else {
+                    continue;
+                };
+                (&definition.routes, pins)
+            }
+            _ => (&sheet.routes, local),
+        };
+        if let Some(tree) = routes.get(&change.net_id) {
+            change.rerouted_pins = tree
+                .pins
+                .keys()
+                .filter(|p| pins.contains(*p))
+                .cloned()
+                .collect();
+        }
+    }
+}
+
 fn state(c: &Circuit, net: &str) -> &'static str {
     if c.routes.contains_key(net) {
         "fixed"
@@ -307,54 +341,26 @@ pub(super) fn changes(before: &Circuit, after: &Circuit) -> Vec<RouteChange> {
             ));
         }
     }
-    changes
-}
-
-// Protect tree ownership across clipboard and subcircuit boundaries.
-pub(super) fn locked(net: &str) -> Error {
-    Error::invalid(
-        net,
-        format!("Net {net} has a fixed route. Use clearNetRoute first, then retry."),
-    )
-    .at("fixedRoute", path(net))
-}
-
-fn guard(
-    routes: &BTreeMap<String, RouteTree>,
-    mut touches: impl FnMut(&str) -> bool,
-) -> Result<(), Error> {
-    for (net, tree) in routes {
-        for pin in tree.pins.keys() {
-            let (id, _) = pin.split_once('.').expect("validated pin");
-            if touches(id) {
-                return Err(locked(net));
+    for (a, b, from, to) in [
+        (before, after, "fixed", "absent"),
+        (after, before, "absent", "fixed"),
+    ] {
+        for (name, def) in &a.subcircuits {
+            if !b.subcircuits.contains_key(name) {
+                changes.extend(def.routes.keys().map(|net| RouteChange {
+                    scope: Some(name.clone()),
+                    net_id: net.clone(),
+                    before: from,
+                    after: to,
+                    rerouted_pins: vec![],
+                }));
             }
         }
     }
-    Ok(())
+    changes
 }
 
 impl Circuit {
-    pub(super) fn guard_definition(&self, name: &str) -> Result<(), Error> {
-        if let Some(def) = self.definitions().get(name)
-            && let Some(net) = def.routes.keys().next()
-        {
-            return Err(in_definition(locked(net), name));
-        }
-        Ok(())
-    }
-
-    pub(super) fn guard_instances(&self, name: &str) -> Result<(), Error> {
-        let uses = |parts: &BTreeMap<String, Part>, id: &str| {
-            parts[id].definition.as_deref() == Some(name)
-        };
-        guard(&self.routes, |id| uses(&self.parts, id))?;
-        for (owner, def) in &self.subcircuits {
-            guard(&def.routes, |id| uses(&def.parts, id)).map_err(|e| in_definition(e, owner))?;
-        }
-        Ok(())
-    }
-
     pub(super) fn edits_ports(&self, op: &Operation) -> bool {
         let port = |id: &String| self.parts.get(id).is_some_and(|p| is_port(&p.kind));
         match op {
@@ -372,38 +378,6 @@ impl Circuit {
             }
             _ => false,
         }
-    }
-
-    pub(super) fn guard_selection(&self, ids: &[String]) -> Result<(), Error> {
-        guard(&self.routes, |id| ids.iter().any(|s| s == id))?;
-        for id in ids {
-            if let Some(name) = self.parts.get(id).and_then(|p| p.definition.as_deref()) {
-                self.guard_definition(name)?;
-            }
-        }
-        Ok(())
-    }
-
-    pub(super) fn guard_routes(&self, op: &Operation) -> Result<(), Error> {
-        use Operation::*;
-        match op {
-            CreateSubcircuit { ids, .. } => {
-                guard(&self.routes, |part| ids.iter().any(|id| id == part))?
-            }
-            RemoveSubcircuit { name } => return self.guard_definition(name),
-            DetachSubcircuit { id, .. } | ExpandSubcircuit { id } => {
-                return self.guard_selection(std::slice::from_ref(id));
-            }
-            Paste { fragment, .. } => {
-                for entry in fragment.parts.values() {
-                    if let Some(name) = entry.part.definition.as_deref() {
-                        self.guard_definition(name)?;
-                    }
-                }
-            }
-            _ => {}
-        }
-        Ok(())
     }
 }
 
@@ -425,6 +399,7 @@ pub(super) fn adapt(
     use Operation::*;
     match op {
         Connect { a, b } => join(before, after, a, b, rerouted),
+        CreateSubcircuit { .. } => rebuild(after, Vec::new(), rerouted),
         Disconnect { .. } | Delete { .. } | RemoveBranch { .. } | InsertInBranch { .. } => {
             let positions = crate::circuit::pin_positions(&after.0.parts, &after.0.layout);
             for (old, tree) in &before.0.routes {
@@ -464,98 +439,106 @@ pub(super) fn adapt(
         | Mirror { .. }
         | RotateGroup { .. }
         | MirrorGroup { .. }
-        | SetParameter { .. } => {
-            let positions = crate::circuit::pin_positions(&after.0.parts, &after.0.layout);
-            let mut partial = Vec::new();
-            for (net, tree) in &before.0.routes {
-                let all_selected = |ids: &[String]| {
-                    tree.pins
-                        .keys()
-                        .all(|p| ids.iter().any(|id| id == p.split_once('.').unwrap().0))
-                };
-                let transform = match op {
-                    RotateGroup { ids } if all_selected(ids) => {
-                        Some(super::LayoutTransform::Rotate)
-                    }
-                    MirrorGroup { ids, axis } if all_selected(ids) => {
-                        Some(super::LayoutTransform::Mirror(*axis))
-                    }
-                    _ => None,
-                };
-                if transform.is_none()
-                    && tree
-                        .pins
-                        .iter()
-                        .all(|(p, &i)| positions[p] == tree.points[i])
-                {
-                    continue;
-                }
-                after.0.routes.remove(net);
-                // The same rigid transform as the placements, expressed
-                // relative to one pin to reuse the group's rounded center.
-                let (pin, &index) = tree.pins.first_key_value().unwrap();
-                let map = |p: Point| {
-                    let offset = [0, 1].map(|k| p[k] - tree.points[index][k]);
-                    let delta = transform.map_or(offset, |t| t.offset(offset));
-                    [0, 1].map(|k| positions[pin][k] + delta[k])
-                };
-                if (transform.is_some() || matches!(op, Move { .. }))
-                    && tree
-                        .pins
-                        .iter()
-                        .all(|(p, &i)| map(tree.points[i]) == positions[p])
-                {
-                    let mut moved = tree.clone();
-                    moved.points.iter_mut().for_each(|p| *p = map(*p));
-                    let moved = moved
-                        .normalized(net, &after.0.nets[net], &positions)
-                        .map_err(|e| failed(e, net))?;
-                    after.0.routes.insert(net.clone(), moved);
-                } else {
-                    partial.push((net, tree));
-                }
-            }
-            if partial.is_empty() {
-                return Ok(());
-            }
-            let mut drawing = layout::layout(before)?;
-            // Other partially moved nets are temporarily absent from after.
-            // Reserve the wires between their stationary pins until rebuilt.
-            let stationary: BTreeMap<_, _> = partial
-                .iter()
-                .skip(1)
-                .map(|&(id, tree)| (id.as_str(), Wires::from(tree).stationary(&positions)))
-                .collect();
-            drawing.segments.retain(|seg| {
-                stationary.get(seg.net_id).is_some_and(|wires| {
-                    wires.edges.contains(&[seg.from, seg.to])
-                        || wires.edges.contains(&[seg.to, seg.from])
-                })
-            });
-            for (net, tree) in partial {
-                drawing.segments.retain(|seg| seg.net_id != net);
-                let mut wires = Wires::from(tree);
-                wires
-                    .relocate(
-                        after,
-                        net,
-                        &positions,
-                        rerouted,
-                        &drawing.jumps,
-                        &drawing.segments,
-                    )
-                    .map_err(|e| failed(e, net))?;
-                if let Some(t) = wires
-                    .finish(net, &after.0.nets[net], &positions)
-                    .map_err(|e| failed(e, net))?
-                {
-                    after.0.routes.insert(net.clone(), t);
-                }
-            }
-            Ok(())
-        }
+        | DetachSubcircuit { .. }
+        | SetParameter { .. } => relocate(before, after, Some(op), rerouted),
         _ => Ok(()),
     }
+}
+
+fn relocate(
+    before: &Document,
+    after: &mut Document,
+    op: Option<&Operation>,
+    rerouted: &mut BTreeSet<String>,
+) -> Result<(), Error> {
+    use Operation::*;
+    let positions = crate::circuit::pin_positions(&after.0.parts, &after.0.layout);
+    let mut partial = Vec::new();
+    // Port renames have already updated the keys on the old geometry.
+    let renamed = op.is_none().then(|| after.0.routes.clone());
+    for (net, tree) in renamed.as_ref().unwrap_or(&before.0.routes) {
+        let all_selected = |ids: &[String]| {
+            tree.pins
+                .keys()
+                .all(|p| ids.iter().any(|id| id == p.split_once('.').unwrap().0))
+        };
+        let transform = match op {
+            Some(RotateGroup { ids }) if all_selected(ids) => Some(super::LayoutTransform::Rotate),
+            Some(MirrorGroup { ids, axis }) if all_selected(ids) => {
+                Some(super::LayoutTransform::Mirror(*axis))
+            }
+            _ => None,
+        };
+        if transform.is_none()
+            && tree
+                .pins
+                .iter()
+                .all(|(p, &i)| positions[p] == tree.points[i])
+        {
+            continue;
+        }
+        after.0.routes.remove(net);
+        // The same rigid transform as the placements, expressed
+        // relative to one pin to reuse the group's rounded center.
+        let (pin, &index) = tree.pins.first_key_value().unwrap();
+        let map = |p: Point| {
+            let offset = [0, 1].map(|k| p[k] - tree.points[index][k]);
+            let delta = transform.map_or(offset, |t| t.offset(offset));
+            [0, 1].map(|k| positions[pin][k] + delta[k])
+        };
+        if (transform.is_some() || matches!(op, Some(Move { .. })))
+            && tree
+                .pins
+                .iter()
+                .all(|(p, &i)| map(tree.points[i]) == positions[p])
+        {
+            let mut moved = tree.clone();
+            moved.points.iter_mut().for_each(|p| *p = map(*p));
+            let moved = moved
+                .normalized(net, &after.0.nets[net], &positions)
+                .map_err(|e| failed(e, net))?;
+            after.0.routes.insert(net.clone(), moved);
+        } else {
+            partial.push((net, tree));
+        }
+    }
+    if partial.is_empty() {
+        return Ok(());
+    }
+    let mut drawing = layout::layout(before)?;
+    // Other partially moved nets are temporarily absent from after.
+    // Reserve the wires between their stationary pins until rebuilt.
+    let stationary: BTreeMap<_, _> = partial
+        .iter()
+        .skip(1)
+        .map(|&(id, tree)| (id.as_str(), Wires::from(tree).stationary(&positions)))
+        .collect();
+    drawing.segments.retain(|seg| {
+        stationary.get(seg.net_id).is_some_and(|wires| {
+            wires.edges.contains(&[seg.from, seg.to]) || wires.edges.contains(&[seg.to, seg.from])
+        })
+    });
+    for (net, tree) in partial {
+        drawing.segments.retain(|seg| seg.net_id != net);
+        let mut wires = Wires::from(tree);
+        wires
+            .relocate(
+                after,
+                net,
+                &positions,
+                rerouted,
+                &drawing.jumps,
+                &drawing.segments,
+            )
+            .map_err(|e| failed(e, net))?;
+        if let Some(t) = wires
+            .finish(net, &after.0.nets[net], &positions)
+            .map_err(|e| failed(e, net))?
+        {
+            after.0.routes.insert(net.clone(), t);
+        }
+    }
+    Ok(())
 }
 
 fn join(
@@ -582,16 +565,22 @@ fn join(
     if let Some(jump) = drawing.jumps.iter().find(|j| {
         sides.contains(&Some(j.horizontal_net_id)) && sides.contains(&Some(j.vertical_net_id))
     }) {
-        return Err(failed(
-            Error::invalid(
-                fixed,
-                format!(
-                    "Cannot join net {} and net {} across their jump at {:?} (scene)",
-                    jump.horizontal_net_id, jump.vertical_net_id, jump.at
-                ),
-            ),
-            fixed,
-        ));
+        let targets = if sides
+            .into_iter()
+            .flatten()
+            .all(|net| old.routes.contains_key(net))
+        {
+            format!(
+                "both {} and {}",
+                jump.horizontal_net_id, jump.vertical_net_id
+            )
+        } else {
+            fixed.to_owned()
+        };
+        return Err(Error::invalid(fixed, format!(
+            "Cannot join net {} and net {} across their jump at {:?} (scene). Avoid the crossing or use clearNetRoute on {targets} before connecting to allow automatic routing.",
+            jump.horizontal_net_id, jump.vertical_net_id, jump.at
+        )).at("routeFailed", path(fixed)));
     }
     let side = |pin: &str, id: Option<&str>| -> Result<Wires, Error> {
         let mut wires = Wires::default();
@@ -635,7 +624,7 @@ fn join(
     }
     after.0.clear_route(&net)?;
     wires
-        .join(other, after, &net, &drawing.jumps)
+        .join(other, after, &net, &drawing.jumps, false)
         .map_err(|e| failed(e, fixed))?;
     let positions = crate::circuit::pin_positions(&after.0.parts, &after.0.layout);
     if let Some(t) = wires
@@ -647,6 +636,70 @@ fn join(
             if id.is_none() {
                 rerouted.insert(pin.into());
             }
+        }
+    }
+    Ok(())
+}
+
+// The circuit edit has already decided the file nets. Group the surviving
+// trees by a real terminal, never by a port, a label, or an old net ID.
+pub(super) fn rebuild(
+    sheet: &mut Document,
+    mut pieces: Vec<Wires>,
+    rerouted: &mut BTreeSet<String>,
+) -> Result<(), Error> {
+    let positions = crate::circuit::pin_positions(&sheet.0.parts, &sheet.0.layout);
+    for tree in std::mem::take(&mut sheet.0.routes).values() {
+        pieces.push(Wires::from(tree));
+    }
+    let mut groups = BTreeMap::<String, Vec<Wires>>::new();
+    for mut piece in pieces {
+        piece.pins.retain(|p, _| positions.contains_key(p));
+        let Some(pin) = piece.pins.keys().next() else {
+            continue;
+        };
+        let net = sheet.0.net_of(pin).expect("retained terminal").to_owned();
+        piece.prune();
+        groups.entry(net).or_default().push(piece);
+    }
+    // Install intact trees first so the bridges respect them. Keep a
+    // single terminal until all new ports and other pieces have joined.
+    let mut pending = Vec::new();
+    for (net, mut pieces) in groups {
+        let pins = &sheet.0.nets[&net];
+        let wires = pieces.remove(0);
+        for pin in pins {
+            if !wires.pins.contains_key(pin) && !pieces.iter().any(|w| w.pins.contains_key(pin)) {
+                let at = positions[pin].map(|n| n * layout::GRID_PITCH);
+                pieces.push(Wires {
+                    edges: vec![],
+                    pins: BTreeMap::from([(pin.clone(), at)]),
+                });
+                rerouted.insert(pin.clone());
+            }
+        }
+        if !pieces.is_empty() {
+            sheet.0.clear_route(&net)?;
+            pending.push((net, wires, pieces));
+        } else if let Some(tree) = wires
+            .finish(&net, pins, &positions)
+            .map_err(|e| failed(e, &net))?
+        {
+            sheet.0.routes.insert(net, tree);
+        }
+    }
+    // Account for the labels of the newly placed block and its ports.
+    for (net, mut wires, pieces) in pending {
+        for other in pieces {
+            wires
+                .join(other, sheet, &net, &[], true)
+                .map_err(|e| failed(e, &net))?;
+        }
+        if let Some(tree) = wires
+            .finish(&net, &sheet.0.nets[&net], &positions)
+            .map_err(|e| failed(e, &net))?
+        {
+            sheet.0.routes.insert(net, tree);
         }
     }
     Ok(())

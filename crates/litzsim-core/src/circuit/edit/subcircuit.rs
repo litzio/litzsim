@@ -1,3 +1,4 @@
+use super::routes;
 use super::{Circuit, Document, Error, LayoutTransform, MirrorAxis, Placement, copy, next_id};
 use crate::circuit::connections::label_name;
 use crate::circuit::subcircuit::{
@@ -6,6 +7,7 @@ use crate::circuit::subcircuit::{
 };
 use crate::circuit::{Mirror, Point, expression::Expression, math_block};
 use crate::circuit::{Part, PinKind, SUBCIRCUIT_KIND, identifier, part_definition, variables};
+use crate::layout::Wires;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -37,7 +39,12 @@ impl Document {
         Ok(self.0.require_definition(name)?.source.as_ref())
     }
 
-    pub(super) fn create_subcircuit(&mut self, ids: &[String], name: &str) -> Result<(), Error> {
+    pub(super) fn create_subcircuit(
+        &mut self,
+        ids: &[String],
+        name: &str,
+        nested: &mut BTreeMap<String, BTreeSet<String>>,
+    ) -> Result<(), Error> {
         if !identifier(name) || self.0.definitions().contains_key(name) {
             let mut error = Error::invalid(name, "Expected an unused subcircuit definition name");
             error.reason = Some("invalidSubcircuitName");
@@ -143,6 +150,11 @@ impl Document {
             let cut = cuts.entry(resolved).or_default();
             let (local, external): (Vec<_>, Vec<_>) =
                 pins.iter().cloned().partition(|pin| inside(pin));
+            // Nets iterate in ID order. Keep the public port name, but land
+            // both ends on the first fixed file net that actually crosses.
+            if !local.is_empty() && !external.is_empty() && self.0.routes.contains_key(net) {
+                cut.fixed.get_or_insert(net);
+            }
             if !local.is_empty() {
                 cut.inner.get_or_insert(net);
                 inner.nets.insert(net.clone(), local);
@@ -150,6 +162,29 @@ impl Document {
             if !external.is_empty() {
                 cut.outer.get_or_insert(net);
                 outer_nets.insert(net.clone(), external);
+            }
+        }
+        if !self.0.routes.is_empty() {
+            // Before adding the port, each half of a label group must
+            // already resolve to the file net that will receive it.
+            let mut outer = Document::new().0;
+            outer.nets = outer_nets;
+            outer.parts = self
+                .0
+                .parts
+                .iter()
+                .filter(|(id, _)| !selected(id))
+                .map(|(id, part)| (id.clone(), part.clone()))
+                .collect();
+            check_fixed_cuts(&self.0, &connections, &cuts, &inner, &outer)?;
+            outer_nets = outer.nets;
+        }
+        // Copy before collision renames so those update the tree keys too.
+        for (net, tree) in &self.0.routes {
+            if let Some(pins) = inner.nets.get(net) {
+                let mut tree = tree.clone();
+                tree.pins.retain(|p, _| pins.contains(p));
+                inner.routes.insert(net.clone(), tree);
             }
         }
         let reserved: BTreeSet<_> = cuts
@@ -194,10 +229,23 @@ impl Document {
                 .expect("available part ID");
             inner.rename(id, &replacement)?;
         }
+        // With fixed wires, keep new ports outside the selected symbols.
+        // Two outputs of the same PWM must not occupy the same point.
+        let anchors = (!inner.routes.is_empty()).then(|| {
+            let left = inner.layout.values().map(|at| at.x).min().unwrap();
+            let right = inner.layout.values().map(|at| at.x).max().unwrap();
+            (
+                left,
+                right,
+                crate::circuit::pin_positions(&inner.parts, &inner.layout),
+            )
+        });
+        let mut occupied = BTreeSet::new();
         for (resolved, cut) in cuts {
             let Some((local, external)) = cut.inner.zip(cut.outer) else {
                 continue;
             };
+            let local = cut.fixed.unwrap_or(local);
             let net = &connections.nets[resolved];
             let (kind, side) = if net.signal {
                 let local_driver = net.terminals.iter().any(|pin| {
@@ -216,7 +264,17 @@ impl Document {
                 ("port", "left")
             };
             let at = &inner.nets[local][0];
-            let position = inner.layout[at.split_once('.').expect("terminal").0];
+            let mut position = inner.layout[at.split_once('.').expect("terminal").0];
+            if let Some((left, right, pins)) = &anchors {
+                position.x = if side == "left" { *left } else { *right };
+                position.y = i32::try_from(pins[at][1]).unwrap_or(position.y);
+                while !occupied.insert((side, position.y)) {
+                    position.y = position
+                        .y
+                        .checked_add(2)
+                        .ok_or_else(|| Error::invalid(external, "Port outside the grid range"))?;
+                }
+            }
             let part = Part {
                 kind: kind.into(),
                 definition: None,
@@ -243,7 +301,7 @@ impl Document {
                 .expect("inner net")
                 .push(format!("{external}.p"));
             outer_nets
-                .get_mut(external)
+                .get_mut(cut.fixed.unwrap_or(external))
                 .expect("outer net")
                 .push(format!("{block}.{external}"));
         }
@@ -253,7 +311,7 @@ impl Document {
             parts: inner.parts,
             nets: inner.nets,
             layout: inner.layout,
-            routes: BTreeMap::new(),
+            routes: inner.routes,
             bends: inner.bends.filter(|bends| !bends.is_empty()),
         };
         let circuit = &mut self.0;
@@ -280,6 +338,19 @@ impl Document {
                 block: Some(geometry),
             },
         );
+        if anchors.is_some() {
+            let mut body = self.scoped(name)?;
+            let mut build = || -> Result<(), Error> {
+                routes::rebuild(
+                    &mut body,
+                    Vec::new(),
+                    nested.entry(name.to_owned()).or_default(),
+                )?;
+                routes::check_edit(&Document::new(), &body, None, |e, _| e)
+            };
+            build().map_err(|e| in_definition(e, name))?;
+            self.0.definitions_mut().get_mut(name).unwrap().routes = body.0.routes;
+        }
         Ok(())
     }
 }
@@ -288,6 +359,51 @@ impl Document {
 struct Cut<'a> {
     inner: Option<&'a str>,
     outer: Option<&'a str>,
+    fixed: Option<&'a str>,
+}
+
+fn check_fixed_cuts(
+    original: &Circuit,
+    before: &crate::circuit::connections::Connections<'_>,
+    cuts: &BTreeMap<&str, Cut<'_>>,
+    inner: &Circuit,
+    outer: &Circuit,
+) -> Result<(), Error> {
+    let fixed: BTreeSet<_> = original
+        .routes
+        .keys()
+        .filter_map(|net| before.resolved_id(net))
+        .collect();
+    for (sheet, inside) in [(inner, true), (outer, false)] {
+        let after = sheet.connections();
+        for (net, pins) in &sheet.nets {
+            if pins.is_empty() {
+                continue;
+            }
+            let group = before.resolved_id(net).expect("original file net");
+            if !fixed.contains(group) {
+                continue;
+            }
+            let cut = &cuts[group];
+            let Some((local, external)) = cut.inner.zip(cut.outer) else {
+                continue;
+            };
+            let anchor = cut.fixed.unwrap_or(if inside { local } else { external });
+            if after.resolved_id(net) != after.resolved_id(anchor) {
+                let mut error = Error::invalid(net, format!(
+                    "Folding net {net} would disconnect {} from label group {group} at port {external}",
+                    pins.join(", ")
+                )).at("subcircuitLabelSplit", format!("/nets/{}", variables::pointer_token(net)));
+                error.related_ids = pins.clone();
+                error = before.nets[group].describe_labels(error, false);
+                error
+                    .message
+                    .push_str(". Select the matching labels or parts in the same group together.");
+                return Err(error);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn selection_center(layout: &BTreeMap<String, Placement>) -> Placement {
@@ -373,7 +489,11 @@ fn prefix_labels(body: &mut Circuit, id: &str, outer: &BTreeMap<String, Part>) {
     }
 }
 
-type ExpandedLayout = (BTreeMap<String, Placement>, BTreeMap<String, Point>);
+type ExpandedLayout = (
+    BTreeMap<String, Placement>,
+    BTreeMap<String, Point>,
+    Vec<Wires>,
+);
 
 fn expanded_layout(
     id: &str,
@@ -381,8 +501,19 @@ fn expanded_layout(
     body: &Circuit,
     part_names: &BTreeMap<String, String>,
     names: &InlineNames<'_>,
+    fixed: bool,
 ) -> Result<ExpandedLayout, Error> {
-    let center = if body.layout.is_empty() {
+    // Generated ports disappear on expansion. Including them in the
+    // transform would shift even an untouched, just-folded fixed tree.
+    let retained: BTreeMap<_, _> = body
+        .layout
+        .iter()
+        .filter(|(id, _)| part_names.contains_key(*id))
+        .map(|(id, at)| (id.clone(), *at))
+        .collect();
+    let center = if fixed && !retained.is_empty() {
+        selection_center(&retained)
+    } else if body.layout.is_empty() {
         Placement::default()
     } else {
         selection_center(&body.layout)
@@ -396,18 +527,19 @@ fn expanded_layout(
         Some(Mirror::Vertical) => Some(LayoutTransform::Mirror(MirrorAxis::Vertical)),
         None | Some(Mirror::Both) => None,
     });
-    let relocate = |x: i32, y: i32| {
-        let offset = [
-            i64::from(x) - i64::from(center.x),
-            i64::from(y) - i64::from(center.y),
-        ];
+    let transform_point = |[x, y]: [i64; 2]| {
+        let offset = [x - i64::from(center.x), y - i64::from(center.y)];
         let [x, y] = transforms
             .clone()
             .fold(offset, |offset, transform| transform.offset(offset));
+        [i64::from(at.x) + x, i64::from(at.y) + y]
+    };
+    let relocate = |x: i32, y: i32| {
+        let [x, y] = transform_point([x.into(), y.into()]);
         let overflow = |_| Error::invalid(id, "Expanded position is outside the grid range");
         Ok::<_, Error>([
-            i32::try_from(i64::from(at.x) + x).map_err(overflow)?,
-            i32::try_from(i64::from(at.y) + y).map_err(overflow)?,
+            i32::try_from(x).map_err(overflow)?,
+            i32::try_from(y).map_err(overflow)?,
         ])
     };
     let layout = part_names
@@ -434,7 +566,24 @@ fn expanded_layout(
             Ok((names.terminal(pin), Point { x, y }))
         })
         .collect::<Result<_, Error>>()?;
-    Ok((layout, bends))
+    let pieces = body
+        .routes
+        .values()
+        .map(|tree| {
+            let mut moved = tree.clone();
+            for p in &mut moved.points {
+                *p = transform_point(*p);
+            }
+            moved.pins = moved
+                .pins
+                .into_iter()
+                .filter(|(p, _)| part_names.contains_key(p.split_once('.').unwrap().0))
+                .map(|(p, i)| (names.terminal(&p), i))
+                .collect();
+            Wires::from(&moved)
+        })
+        .collect();
+    Ok((layout, bends, pieces))
 }
 
 fn bundle_names<'a>(
@@ -524,7 +673,7 @@ impl Circuit {
         Ok(())
     }
 
-    pub(super) fn expand_subcircuit(&mut self, id: &str) -> Result<(), Error> {
+    pub(super) fn expand_subcircuit(&mut self, id: &str) -> Result<Vec<Wires>, Error> {
         if self.scope.is_some() {
             return Err(Error::invalid(
                 id,
@@ -580,7 +729,13 @@ impl Circuit {
         };
         prefix_labels(&mut body, id, &self.parts);
         let position = self.layout.get(id).copied().unwrap_or_default();
-        let (layout, bends) = expanded_layout(id, position, &body, &part_names, &names)?;
+        let fixed = !body.routes.is_empty()
+            || self
+                .routes
+                .values()
+                .any(|t| t.pins.keys().any(|p| p.split_once('.').unwrap().0 == id));
+        let (layout, bends, pieces) =
+            expanded_layout(id, position, &body, &part_names, &names, fixed)?;
         // The solver stores transient compiled math programs; the edited file
         // now carries its own expression source with the constants written in.
         body.math_programs.clear();
@@ -593,7 +748,8 @@ impl Circuit {
         if !bends.is_empty() {
             self.bends.get_or_insert_default().extend(bends);
         }
-        inline_for_edit(self, id, body, &names)
+        inline_for_edit(self, id, body, &names)?;
+        Ok(pieces)
     }
 
     pub(super) fn import_subcircuit(
@@ -633,15 +789,8 @@ impl Circuit {
             .get(&source.definition)
             .and_then(|definition| definition.source.as_ref())
             .map(|source| source.file.clone());
-        for &name in &names {
-            self.guard_definition(name)?;
-            self.guard_instances(name)?;
-            if let Some(net) = bundle.0[name].routes.keys().next() {
-                return Err(in_definition(super::routes::locked(net), name));
-            }
-        }
         let mut imports = BTreeMap::new();
-        let mut replaced = Vec::new();
+        let mut changed = Vec::new();
         for name in names {
             let mut incoming = bundle.0[name].clone();
             for value in incoming.variables.values_mut() {
@@ -704,8 +853,8 @@ impl Circuit {
                     .map(|(id, _)| id.clone())
                     .collect();
                 self.update_ports(name, &removed, &BTreeMap::new())?;
-                replaced.push(name.to_owned());
             }
+            changed.push(name.to_owned());
             incoming.source = Some(SubcircuitSource {
                 file: source.file.clone(),
                 definition: name.to_owned(),
@@ -714,6 +863,6 @@ impl Circuit {
         }
         self.subcircuits.extend(imports);
         self.refresh_blocks();
-        Ok(replaced)
+        Ok(changed)
     }
 }

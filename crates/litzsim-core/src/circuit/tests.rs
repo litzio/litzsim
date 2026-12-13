@@ -2533,9 +2533,12 @@ fn fixed_route_scope_preserves_old_bends_and_guards_edits() {
     assert_eq!(error.path.as_deref(), Some("/subcircuits/Stage/routes/a"));
     assert_eq!(error.related_paths, ["/subcircuits/Stage/bends/l.ref"]);
     let scope = fixed.scoped("Stage").unwrap();
-    assert_eq!(
-        copy(&scope, &["l".into()]).unwrap_err().reason,
-        Some("fixedRoute")
+    let single = copy(&scope, &["l".into()]).unwrap();
+    assert!(
+        serde_json::to_value(single)
+            .unwrap()
+            .get("routes")
+            .is_none()
     );
     for op in [
         json!({"op":"rotate","id":"l"}),
@@ -2571,13 +2574,18 @@ fn fixed_route_scope_preserves_old_bends_and_guards_edits() {
             _ => assert_eq!(stage.routes["a"].pins.len(), 2),
         }
     }
-    let e = edit(
+    let nested = edit(
         &fixed,
-        json!({"op":"createSubcircuit","name":"Nested","ids":["l"]}),
+        json!({"op":"createSubcircuit","name":"Nested","ids":["l","r"]}),
     )
-    .unwrap_err();
-    assert_eq!(e.reason, Some("fixedRoute"));
-    assert!(e.message.contains("clearNetRoute"));
+    .unwrap()
+    .document;
+    assert_eq!(nested.0.subcircuits["Nested"].routes, scope.0.routes);
+    assert!(nested.0.subcircuits["Stage"].routes.is_empty());
+    assert_eq!(
+        Document::from_bytes(&nested.to_bytes()).unwrap().to_bytes(),
+        nested.to_bytes()
+    );
     let restored = undo(&fixed, &fixed.revision(), &doc.revision(), &doc).unwrap();
     assert_eq!(restored.document.to_bytes(), doc.to_bytes());
     assert_eq!(restored.receipt.route_changes[0].after, "bends");
@@ -2797,6 +2805,10 @@ fn fixed_route_connect_skips_pins_and_jumps_and_breaks_ties_by_normalized_tree()
                 assert!(error.message.contains("net a") && error.message.contains("net b"));
                 assert!(error.message.contains("[0, 0]"));
                 assert!(error.message.contains("clearNetRoute"));
+                assert_eq!(
+                    error.message.contains("both a and b"),
+                    crossing.0.routes.len() == 2
+                );
             }
             assert_eq!(crate::layout::layout(&edited).unwrap().jumps[0].at, [0, 0]);
             assert!(!tree.points.contains(&[0, 0]));
@@ -2919,4 +2931,185 @@ fn fixed_route_connects_not_to_synchronous_gate() {
     assert!(edited.0.routes["gate"].pins.contains_key("NOT1.in"));
     assert_eq!(pins["NOT1.out"], pins["Q2.g"]);
     assert_ne!(pins["NOT1.out"], pins["NOT1.in"]);
+}
+
+#[test]
+fn fixed_fragment_uses_local_indices_and_only_keeps_whole_trees() {
+    let d = fixed_buck();
+    let fragment = |ids: &[&str]| {
+        let selection: Vec<_> = ids.iter().map(|s| s.to_string()).collect();
+        serde_json::to_value(copy(&d, &selection).unwrap()).unwrap()
+    };
+    let paste = |f: &Value| route_batch(&d, json!([{"op":"paste","fragment":f,"grid":[30,10]}]));
+    let mut full = fragment(&["C1", "V1", "D1", "GND", "VC", "R1"]);
+    assert_eq!(full["version"], 2);
+    let pasted = paste(&full);
+    let net = &pasted.receipt.route_changes[0].net_id;
+    let tree = &pasted.document.0.routes[net];
+    assert_eq!(tree.edges, d.0.routes["ground"].edges);
+    assert_eq!(tree.points[0][0], 30);
+    assert!(
+        tree.pins
+            .keys()
+            .all(|p| !d.0.routes["ground"].pins.contains_key(p))
+    );
+    let mut invalid = full.clone();
+    let key = full["routes"].as_object().unwrap().keys().next().unwrap();
+    invalid["routes"][key]["pins"]["outside.n"] = json!(0);
+    let ops = serde_json::from_value::<Vec<Operation>>(json!([{"op":"paste","fragment":invalid}]))
+        .unwrap();
+    assert_eq!(
+        apply(&d, &d.revision(), &ops)
+            .unwrap_err()
+            .target_id
+            .as_deref(),
+        Some("outside.n")
+    );
+    let partial = paste(&fragment(&["C1", "R1"]));
+    assert_eq!(partial.document.0.routes, d.0.routes);
+    assert_eq!(partial.receipt.notices.len(), 1);
+    assert!(
+        partial
+            .document
+            .0
+            .nets
+            .contains_key(&partial.receipt.notices[0].target_id)
+    );
+    full["version"] = json!(1);
+    full.as_object_mut().unwrap().remove("routes");
+    let legacy = paste(&full);
+    assert_eq!(legacy.document.0.routes, d.0.routes);
+    assert_eq!(legacy.document.0.nets, pasted.document.0.nets);
+}
+
+#[test]
+fn fixed_pwm_fold_preserves_the_crossing_file_net_and_resolved_connections() {
+    let mut file: Value = serde_json::from_slice(include_bytes!(
+        "../../../../examples/digital-pwm-buck.litzsim"
+    ))
+    .unwrap();
+    file["routes"] = json!({
+        "feedback":{"points":[[4,14],[4,16],[7,16]],"edges":[[0,1],[1,2]],"pins":{"ERR.in2":0,"ZOH_V.out":2}},
+        "gate_high":{"points":[[13,12],[15,12]],"edges":[[0,1]],"pins":{"DPWM1.gateA":0,"Tag_gH_1.p":1}},
+        "gate_low":{"points":[[13,14],[15,14]],"edges":[[0,1]],"pins":{"DPWM1.gateB":0,"Tag_gL_1.p":1}},
+        "voltage_sense_2":{"points":[[9,16],[11,16]],"edges":[[0,1]],"pins":{"ZOH_V.in":0,"Tag_vout_2.p":1}}
+    });
+    let original = Document::from_bytes(&serde_json::to_vec(&file).unwrap()).unwrap();
+    let folded = route_batch(
+        &original,
+        json!([{
+            "op":"createSubcircuit", "name":"Control",
+            "ids":["ZOH_V","REF","ERR","PI_V","DPWM1"]
+        }]),
+    )
+    .document;
+    let body = folded.scoped("Control").unwrap();
+    assert!(crate::layout::layout(&body).unwrap().issues.is_empty());
+    assert_eq!(body.0.routes["feedback"], original.0.routes["feedback"]);
+    assert_eq!(
+        folded.inspect().pin_nets["X1.voltage_sense"],
+        Some("voltage_sense_2")
+    );
+    assert_eq!(
+        body.inspect().pin_nets["voltage_sense.p"],
+        Some("voltage_sense_2")
+    );
+    let flat = folded.flatten().unwrap();
+    assert!(flat.0.routes.is_empty());
+    let expanded = route_batch(&folded, json!([{"op":"expandSubcircuit","id":"X1"}])).document;
+    for (doc, prefix) in [(flat.as_ref(), "X1/"), (&expanded, "X1_")] {
+        let resolved: BTreeMap<_, _> = doc
+            .inspect()
+            .resolved_pin_nets
+            .into_iter()
+            .map(|(pin, net)| {
+                (
+                    pin.trim_start_matches(prefix).to_string(),
+                    net.map(|n| n.trim_start_matches(prefix)),
+                )
+            })
+            .collect();
+        assert_eq!(resolved, original.inspect().resolved_pin_nets);
+    }
+    for (net, tree) in original.0.routes {
+        let after = &expanded.0.routes[if net == "feedback" {
+            "X1_feedback"
+        } else {
+            &net
+        }];
+        assert_eq!(after.points, tree.points);
+        assert_eq!(after.edges, tree.edges);
+    }
+}
+
+#[test]
+fn imported_port_changes_repair_every_sheet_and_keep_the_incoming_tree() {
+    let mut file: Value = serde_json::from_slice(include_bytes!(
+        "../../../../examples/pfc-cllc-system.litzsim"
+    ))
+    .unwrap();
+    file["routes"] = json!({
+        "ac":{"points":[[-19,-2],[-12,-2]],"edges":[[0,1]],"pins":{"Vac.p":0,"X1.ac":1}},
+        "neutral":{"points":[[-19,0],[-12,0]],"edges":[[0,1]],"pins":{"Vac.n":0,"X1.neutral":1}}
+    });
+    file["subcircuits"]["Parent"] = json!({"parts":file["parts"],"nets":file["nets"],"layout":file["layout"],"routes":file["routes"]});
+    let d = Document::from_bytes(&serde_json::to_vec(&file).unwrap()).unwrap();
+    let mut pfc = file["subcircuits"]["PFC"].clone();
+    pfc["parts"]["ac"]["parameters"]["side"] = json!("top");
+    pfc["routes"] =
+        json!({"CS1branch":{"points":[[13,5],[15,5]],"edges":[[0,1]],"pins":{"CS1.n":0,"L1.p":1}}});
+    let imported = route_batch(
+        &d,
+        json!([{
+            "op":"importSubcircuit", "replace":true,
+            "bundle":{"PFC":pfc,"PfcControl":file["subcircuits"]["PfcControl"]},
+            "source":{"file":"stage.litzsim","definition":"PFC"}
+        }]),
+    )
+    .document;
+    assert_eq!(imported.0.routes, imported.0.subcircuits["Parent"].routes);
+    assert_ne!(imported.0.routes, d.0.routes);
+    assert!(
+        imported.0.subcircuits["PFC"]
+            .routes
+            .contains_key("CS1branch")
+    );
+    let op =
+        serde_json::from_value(json!({"op":"setParameter","id":"ac","key":"side","value":"left"}))
+            .unwrap();
+    let edited = apply_in(&imported, &imported.revision(), &[op], Some("PFC"))
+        .unwrap()
+        .document;
+    assert_eq!(edited.0.routes, edited.0.subcircuits["Parent"].routes);
+    assert_ne!(edited.0.routes, imported.0.routes);
+    Document::from_bytes(&edited.to_bytes()).unwrap();
+}
+
+#[test]
+fn fixed_label_group_refuses_to_strand_a_second_crossing() {
+    let mut file = json!({
+        "version":21, "simulation":{"timeStep_s":1e-6,"stopTime_s":0.001},
+        "nets":{"b":["bg.ref","bl.p"],"a":["ag.ref","al.p"]}
+    });
+    for (net, y) in [("b", 10), ("a", 0)] {
+        let (ground, label) = (format!("{net}g"), format!("{net}l"));
+        file["parts"][&ground] = json!({"type":"ground","parameters":{},"showName":false});
+        file["parts"][&label] = json!({"type":"label","parameters":{"text":"common"}});
+        file["layout"][&ground] = json!({"x":0,"y":y+1});
+        file["layout"][&label] = json!({"x":12,"y":y-1});
+        file["routes"][net] = json!({"points":[[0,y],[12,y]],"edges":[[0,1]],
+            "pins":{format!("{net}g.ref"):0,format!("{net}l.p"):1}});
+    }
+    let d = Document::from_bytes(&serde_json::to_vec(&file).unwrap()).unwrap();
+    for ids in [["ag", "bg"], ["al", "bl"]] {
+        let ops = serde_json::from_value::<Vec<Operation>>(json!([{
+            "op":"createSubcircuit","name":"Fold","ids":ids
+        }]))
+        .unwrap();
+        let e = apply(&d, &d.revision(), &ops).unwrap_err();
+        assert_eq!(e.reason, Some("subcircuitLabelSplit"));
+        assert_eq!(e.target_id.as_deref(), Some("b"));
+        assert_eq!(e.related_ids, ["bg.ref"]);
+        assert!(e.message.contains("common") && e.message.contains("Select"));
+    }
 }
