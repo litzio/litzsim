@@ -1,7 +1,7 @@
 //! Exact handles on the current drawing. Work on a detached tree so that
 //! normal routing sees only the other fixed nets as obstacles.
 use super::{
-    Axis, Board, Cost, Document, GRID_PITCH, Point, RouteTree,
+    Axis, Board, Cost, Document, GRID_PITCH, Point, Rect, RouteTree,
     repair::{Wires, board_for},
 };
 use crate::circuit::Error;
@@ -28,14 +28,21 @@ impl Wires {
                 .edges
                 .iter()
                 .enumerate()
-                .filter(|(j, e)| *j != i && e.contains(&p));
-            let neighbor = neighbors.next();
-            if self.pins.values().any(|&pin| pin == p) || neighbors.next().is_some() {
-                // A terminal or branch stays put. The short stub must not
-                // fold back over another arm (checked by normalization).
+                .filter(|(j, e)| *j != i && e.contains(&p))
+                .map(|(j, &[a, b])| (j, if a == p { b } else { a }));
+            if self.pins.values().any(|&pin| pin == p) || neighbors.clone().nth(1).is_some() {
+                // Split only an incident arm covering the entire stub.
+                // Normalization removes p if it is now an unpinned straight point.
+                if let Some((j, end)) = neighbors
+                    .find(|&(_, end)| Rect::between(p, end).intersection(Rect::point(q)).is_some())
+                {
+                    if q == end {
+                        continue;
+                    }
+                    self.edges[j] = [q, end];
+                }
                 self.edges.push([p, q]);
-            } else if let Some((j, &[a, b])) = neighbor {
-                let end = if a == p { b } else { a };
+            } else if let Some((j, end)) = neighbors.next() {
                 if end[k] == p[k] || (q != end && q[k].cmp(&end[k]) != p[k].cmp(&end[k])) {
                     return Err("would reverse an adjacent branch");
                 }

@@ -2868,6 +2868,25 @@ fn direct_edits_preserve_the_other_junction_and_require_current_handles() {
     }
 
     let drawing = crate::layout::layout(&joined).unwrap();
+    let leg = drawing
+        .segments
+        .iter()
+        .find(|s| s.from == [64, 96] && s.to == [64, 192])
+        .unwrap();
+    let slide = |delta| json!({"op":"dragSegment","netId":"a","segment":leg,"deltaGrid":delta});
+    let slid = route_batch(&joined, json!([slide(1)]));
+    let mut expected = tree.clone();
+    expected.points[4] = [3, 3];
+    expected.points[6] = [3, 6];
+    assert_eq!(slid.document.0.routes["a"], expected);
+    assert!(slid.receipt.nets.is_empty());
+    // At the rail end the existing edge already spans the whole stub.
+    let end = route_batch(&joined, json!([slide(3)]));
+    assert_eq!(
+        end.document.0.routes["a"].points[4..],
+        [[5, 3], [-5, 6], [5, 6]]
+    );
+
     let handle = drawing
         .segments
         .iter()
@@ -2907,6 +2926,7 @@ fn direct_edits_preserve_the_other_junction_and_require_current_handles() {
         assert_eq!(e.reason, Some("routeFailed"));
     };
     reject(&joined, json!([drag, drag]));
+    reject(&joined, json!([slide(4)]));
     reject(&joined, json!([join]));
     let mut reversed = drag;
     reversed["deltaGrid"] = json!(4);
