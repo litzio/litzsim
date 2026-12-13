@@ -582,7 +582,15 @@ pub(super) fn route<'a>(
         }
     }
     let mut bend_count = 0;
-    for (net, (_, route)) in routes {
+    for (net, (ids, route)) in routes {
+        if route.attached.len() < ids.len() {
+            let attached: BTreeSet<_> = route.attached.values().flatten().copied().collect();
+            layout.unattached.extend(
+                ids.into_iter()
+                    .map(String::as_str)
+                    .filter(|id| !attached.contains(id)),
+            );
+        }
         bend_count += route.turns;
         for (&point, neighbors) in &route.tree {
             if neighbors.len() + route.attached.get(&point).map_or(0, Vec::len) >= 3 {

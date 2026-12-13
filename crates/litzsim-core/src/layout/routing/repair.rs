@@ -57,7 +57,7 @@ impl Wires {
         tree.normalized(net, pins, positions).map(Some)
     }
 
-    fn prune(&mut self) {
+    pub(crate) fn prune(&mut self) {
         // Repeatedly strip unpinned leaves, including the discarded side
         // of a cut. The file normalizer then splices straight vertices.
         let mut degree = BTreeMap::new();
@@ -211,9 +211,10 @@ impl Wires {
         document: &Document,
         net: &str,
         jumps: &[Jump],
+        keep_labels: bool,
     ) -> Result<(), Error> {
         let points = self.points().chain(other.points()).collect();
-        if board_for(document, points, jumps, &[], |board| {
+        if board_for(document, points, jumps, &[], keep_labels, |board| {
             self.bridge(&other, board, net, jumps)
         })? {
             return Ok(());
@@ -287,6 +288,7 @@ impl Wires {
             degree.into_keys().collect(),
             jumps,
             reserved,
+            false,
             |board| {
                 let mut search = Vec::new();
                 for (pin, to, goal, mut leg) in pending {
@@ -401,6 +403,7 @@ fn board_for<T>(
     points: Vec<Point>,
     jumps: &[Jump],
     reserved: &[Segment],
+    keep_labels: bool,
     f: impl FnOnce(&Board) -> T,
 ) -> Result<T, Error> {
     let fixed = &document.circuit().routes;
@@ -408,7 +411,9 @@ fn board_for<T>(
     layout
         .segments
         .extend(reserved.iter().map(|s| Segment { ..*s }));
-    obstacles.retain(|o| o.symbol.is_some());
+    if !keep_labels {
+        obstacles.retain(|o| o.symbol.is_some());
+    }
     let (mut board, _) = prepare_board(
         document,
         &obstacles,
