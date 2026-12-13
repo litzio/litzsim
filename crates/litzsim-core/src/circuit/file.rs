@@ -89,6 +89,18 @@ pub fn save_snapshot(
     )
 }
 
+// Equivalent source bytes may still contain an empty or noncanonical tree
+// map. Only check this on the unchanged-file path, never on ordinary opens.
+fn has_route_fields(bytes: &[u8]) -> bool {
+    let Ok(raw) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        return false;
+    };
+    raw.get("routes").is_some()
+        || raw["subcircuits"]
+            .as_object()
+            .is_some_and(|defs| defs.values().any(|def| def.get("routes").is_some()))
+}
+
 fn save_bytes(
     path: &Path,
     bytes: &[u8],
@@ -122,7 +134,9 @@ fn save_bytes(
         if existing == bytes
             || (preserve_equivalent
                 && Document::read(&existing).is_ok_and(|(current, needs_canonical_save, _)| {
-                    !needs_canonical_save && current.to_bytes() == bytes
+                    !needs_canonical_save
+                        && current.to_bytes() == bytes
+                        && !has_route_fields(&existing)
                 }))
         {
             return Ok(revision(&existing));

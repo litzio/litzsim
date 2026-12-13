@@ -44,7 +44,7 @@ fn show_name_only_omits_block_id_captions() {
     let reopened = Document::from_bytes(&saved).unwrap();
     assert_eq!(reopened, hidden);
     let stored: Value = serde_json::from_slice(&saved).unwrap();
-    assert_eq!(stored["version"], 20);
+    assert_eq!(stored["version"], 21);
     assert_eq!(stored["parts"]["R1"]["showName"], false);
     assert_eq!(stored["parts"]["GND"]["showName"], false);
     assert!(stored["parts"]["V1"].get("showName").is_none());
@@ -95,7 +95,7 @@ fn archived_examples_keep_their_data_and_have_canonical_bytes() {
         assert_eq!(saved, reopened.to_bytes());
         let version_one = std::str::from_utf8(&saved)
             .unwrap()
-            .replacen(r#""version": 20"#, r#""version": 1"#, 1)
+            .replacen(r#""version": 21"#, r#""version": 1"#, 1)
             .replace(",\n    \"integrationMethod\": \"trapezoidal\"", "");
         if !before_mirror.is_empty() {
             assert_eq!(revision(version_one.as_bytes()), before_mirror);
@@ -556,14 +556,14 @@ fn rejects_pfc_and_structural_errors_without_silent_data_loss() {
     assert!(error.message.contains("unsupported circuit version: 1"));
 
     let rc = std::str::from_utf8(RC).unwrap();
-    for version in [0, 12, 13, 14, 15, 16, 21] {
-        let bytes = rc.replacen(r#""version": 20"#, &format!(r#""version": {version}"#), 1);
+    for version in [0, 12, 13, 14, 15, 16, 22] {
+        let bytes = rc.replacen(r#""version": 21"#, &format!(r#""version": {version}"#), 1);
         let error = Document::from_bytes(bytes.as_bytes()).unwrap_err();
         assert_eq!(error.code, "invalidCircuit");
         assert_eq!(error.target_id.as_deref(), Some("version"));
         assert_eq!(
             error.message,
-            format!("unsupported circuit version: {version} (supported: v17–v20)")
+            format!("unsupported circuit version: {version} (supported: v17–v21)")
         );
     }
     for (old, new, id, reason) in [
@@ -2184,7 +2184,7 @@ fn transfer_function_arrays_edit_save_and_reopen() {
     assert_eq!(reopened.document, document);
     assert_eq!(reopened.document.to_bytes(), document.to_bytes());
     let stored: Value = serde_json::from_slice(&document.to_bytes()).unwrap();
-    assert_eq!(stored["version"], 20);
+    assert_eq!(stored["version"], 21);
     assert_eq!(
         stored["parts"]["TF1"]["parameters"]["denominator"],
         json!([1.0, 0.0, 98696.044])
@@ -2247,7 +2247,7 @@ fn sine_phase_defaults_survive_save_and_edit() {
     )
     .unwrap();
     let stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(stored["version"], 20);
+    assert_eq!(stored["version"], 21);
     assert!(
         stored["parts"]["V"]["parameters"]
             .get("phase_deg")
@@ -2363,7 +2363,7 @@ fn sine_theta_output_edits_keep_wiring_until_disconnected_and_round_trip() {
     )
     .unwrap();
     let stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(stored["version"], 20);
+    assert_eq!(stored["version"], 21);
     assert_eq!(
         stored["parts"]["Va"]["parameters"]["thetaOutput"],
         "minusPiToPi"
@@ -2404,4 +2404,132 @@ fn sine_theta_output_edits_keep_wiring_until_disconnected_and_round_trip() {
             .pins
             .contains_key("Va.theta")
     );
+}
+
+fn route_fixture() -> Value {
+    let mut file = json!({
+        "version":21,"simulation":{"timeStep_s":1e-6,"stopTime_s":0.001},
+        "parts":{},"nets":{"a":["l.ref","r.ref"],"b":["m.ref","t.ref"]},"layout":{}
+    });
+    for (id, x, y) in [
+        ("l", -1, 1),
+        ("r", 1, 1),
+        ("m", 0, 1),
+        ("t", 0, -5),
+        ("free", 8, 1),
+    ] {
+        file["parts"][id] = json!({"type":"ground","parameters":{},"showName":false});
+        file["layout"][id] = json!({"x":x,"y":y});
+    }
+    file
+}
+
+#[test]
+fn fixed_route_rejects_a_newly_trapped_branch_but_preserves_prior_failures() {
+    let mut file = route_fixture();
+    let read = |v: &Value| Document::from_bytes(&serde_json::to_vec(v).unwrap()).unwrap();
+    let before = read(&file);
+    let blocked = json!({"points":[[-1,0],[-1,-2],[0,-2],[0,-1],[1,-1],[1,0]],"edges":[[0,1],[1,2],[2,3],[3,4],[4,5]],"pins":{"l.ref":0,"r.ref":5}});
+    let through_pin = json!({"points":[[-1,0],[1,0]],"edges":[[0,1]],"pins":{"l.ref":0,"r.ref":1}});
+    for (route, reason) in [(&blocked, "routeFailed"), (&through_pin, "routeConflict")] {
+        let ops: Vec<Operation> =
+            serde_json::from_value(json!([{"op":"setNetRoute","netId":"a","route":route}]))
+                .unwrap();
+        let e = apply(&before, &before.revision(), &ops).unwrap_err();
+        assert_eq!(e.code, "operationFailed");
+        assert_eq!(e.operation, Some(1));
+        assert_eq!(e.target_id.as_deref(), Some("a"));
+        assert_eq!(e.reason, Some(reason));
+        assert!(e.message.contains("m.ref") && e.message.contains("[0, 0]"));
+        file["routes"] = json!({"a":route});
+        let opened = read(&file);
+        let drawing = crate::layout::layout(&opened).unwrap();
+        assert!(drawing.issues.iter().any(|issue| issue.code == reason));
+        let moved = apply(
+            &opened,
+            &opened.revision(),
+            &[Operation::Move {
+                id: "free".into(),
+                grid: [9, 1],
+            }],
+        )
+        .unwrap();
+        assert_eq!(moved.document.0.routes, opened.0.routes);
+    }
+}
+
+#[test]
+fn fixed_route_scope_preserves_old_bends_and_guards_edits() {
+    let mut body = route_fixture();
+    body["nets"].as_object_mut().unwrap().remove("b");
+    body["layout"]["m"]["y"] = json!(4);
+    body["bends"] = json!({"l.ref":{"x":-1,"y":-1},"free.ref":{"x":8,"y":-1}});
+    let mut file = route_fixture();
+    for key in ["version", "simulation"] {
+        body.as_object_mut().unwrap().remove(key);
+    }
+    file["subcircuits"] = json!({"Stage":body});
+    let read = |v: &Value| Document::from_bytes(&serde_json::to_vec(v).unwrap());
+    for version in 17..=20 {
+        file["version"] = json!(version);
+        let doc = read(&file).unwrap();
+        let saved: Value = serde_json::from_slice(&doc.to_bytes()).unwrap();
+        assert_eq!(saved["subcircuits"]["Stage"]["bends"], body["bends"]);
+        assert!(saved["subcircuits"]["Stage"].get("routes").is_none());
+    }
+    let doc = read(&file).unwrap();
+    let edit = |d: &Document, op: Value| {
+        apply_in(
+            d,
+            &d.revision(),
+            &[serde_json::from_value(op).unwrap()],
+            Some("Stage"),
+        )
+    };
+    let route =
+        json!({"points":[[1,0],[0,0],[-1,0]],"edges":[[0,1],[1,2]],"pins":{"l.ref":2,"r.ref":0}});
+    let fixed = edit(&doc, json!({"op":"setNetRoute","netId":"a","route":route})).unwrap();
+    assert!(fixed.receipt.nets.is_empty());
+    let change = &fixed.receipt.route_changes[0];
+    assert_eq!(change.scope.as_deref(), Some("Stage"));
+    assert_eq!(change.before, "bends");
+    let fixed = fixed.document;
+    let saved = fixed.to_bytes();
+    let mut stored: Value = serde_json::from_slice(&saved).unwrap();
+    let stage = &mut stored["subcircuits"]["Stage"];
+    assert_eq!(stage["bends"], json!({"free.ref":{"x":8,"y":-1}}));
+    assert_eq!(stage["routes"]["a"]["points"], json!([[-1, 0], [1, 0]]));
+    stage["routes"]["a"] = route;
+    assert_eq!(read(&stored).unwrap().to_bytes(), saved);
+    stored["subcircuits"]["Stage"]["bends"] = body["bends"].clone();
+    let error = read(&stored).unwrap_err();
+    assert_eq!(error.path.as_deref(), Some("/subcircuits/Stage/routes/a"));
+    assert_eq!(error.related_paths, ["/subcircuits/Stage/bends/l.ref"]);
+    let scope = fixed.scoped("Stage").unwrap();
+    assert_eq!(
+        copy(&scope, &["l".into()]).unwrap_err().reason,
+        Some("fixedRoute")
+    );
+    for op in [
+        json!({"op":"rotate","id":"l"}),
+        json!({"op":"mirror","id":"l","axis":"vertical"}),
+        json!({"op":"rotateGroup","ids":["free","r"]}),
+        json!({"op":"rename","id":"l","newId":"left"}),
+        json!({"op":"delete","id":"r"}),
+        json!({"op":"disconnect","pin":"r.ref"}),
+        json!({"op":"connect","a":"free.ref","b":"l.ref"}),
+        json!({"op":"removeBranch","terminals":["l.ref","r.ref"],"from":[-32,0],"to":[32,0]}),
+        json!({"op":"insertInBranch","type":"ammeter","terminals":["l.ref","r.ref"],"from":[-32,0],"to":[32,0]}),
+        json!({"op":"createSubcircuit","name":"Nested","ids":["l"]}),
+    ] {
+        let e = edit(&fixed, op).unwrap_err();
+        assert_eq!(e.reason, Some("fixedRoute"));
+        assert!(e.message.contains("clearNetRoute"));
+    }
+    let restored = undo(&fixed, &fixed.revision(), &doc.revision(), &doc).unwrap();
+    assert_eq!(restored.document.to_bytes(), doc.to_bytes());
+    assert_eq!(restored.receipt.route_changes[0].after, "bends");
+    let cleared = edit(&fixed, json!({"op":"clearNetRoute","netId":"a"})).unwrap();
+    assert_eq!(cleared.receipt.route_changes[0].after, "auto");
+    assert_eq!(cleared.document.0.subcircuits["Stage"].bends, scope.0.bends);
 }

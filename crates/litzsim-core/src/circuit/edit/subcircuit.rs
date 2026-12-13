@@ -253,6 +253,7 @@ impl Document {
             parts: inner.parts,
             nets: inner.nets,
             layout: inner.layout,
+            routes: BTreeMap::new(),
             bends: inner.bends.filter(|bends| !bends.is_empty()),
         };
         let circuit = &mut self.0;
@@ -632,6 +633,13 @@ impl Circuit {
             .get(&source.definition)
             .and_then(|definition| definition.source.as_ref())
             .map(|source| source.file.clone());
+        for &name in &names {
+            self.guard_definition(name)?;
+            self.guard_instances(name)?;
+            if let Some(net) = bundle.0[name].routes.keys().next() {
+                return Err(in_definition(super::routes::locked(net), name));
+            }
+        }
         let mut imports = BTreeMap::new();
         for name in names {
             let mut incoming = bundle.0[name].clone();

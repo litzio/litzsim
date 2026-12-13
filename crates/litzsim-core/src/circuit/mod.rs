@@ -17,8 +17,9 @@ mod variables;
 pub(crate) use connections::Connections;
 pub use connections::LabelWarning;
 pub use edit::{
-    EditResult, Fragment, MirrorAxis, NetChange, Notice, Operation, Receipt, SubcircuitBundle,
-    SubcircuitSource, apply, apply_in, copy, operation_schema, preview, preview_in, redo, undo,
+    EditResult, Fragment, MirrorAxis, NetChange, Notice, Operation, Receipt, RouteChange,
+    SubcircuitBundle, SubcircuitSource, apply, apply_in, copy, operation_schema, preview,
+    preview_in, redo, undo,
 };
 pub(crate) use expression::ScalarEvaluator;
 #[cfg(windows)]
@@ -80,7 +81,7 @@ fn choice_parameter<'a>(
     }
 }
 
-const FILE_VERSION: i32 = 20;
+const FILE_VERSION: i32 = 21;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -271,6 +272,12 @@ pub(crate) struct Circuit {
         deserialize_with = "optional_map"
     )]
     bends: Option<BTreeMap<String, Point>>,
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "crate::circuit::unique_map"
+    )]
+    pub(crate) routes: BTreeMap<String, crate::layout::RouteTree>,
     pub(crate) simulation: Simulation,
     /// Set when this circuit is the body of a subcircuit definition.
     #[serde(skip)]
@@ -915,6 +922,7 @@ impl Document {
                 nets: BTreeMap::new(),
                 layout: BTreeMap::new(),
                 bends: None,
+                routes: BTreeMap::new(),
                 simulation: Simulation {
                     time_step_s: 1e-6,
                     stop_time_s: 0.001,
@@ -957,7 +965,9 @@ impl Document {
             .as_ref()
             .map_or(&circuit, |(numeric, _)| numeric)
             .validate()?;
+        circuit.normalize_routes()?;
         if let Some((numeric, _)) = &mut projection {
+            numeric.normalize_routes()?;
             numeric.normalize();
         }
         let mut needs_canonical_save = upgraded_from.is_some();
@@ -1078,18 +1088,13 @@ impl Document {
             .keys()
             .map(|pin| (pin.clone(), connections.net_of(pin)))
             .collect();
-        let mut pin_positions = BTreeMap::new();
+        let pin_positions = pin_positions(&self.0.parts, &self.0.layout);
         let mut measurements = BTreeMap::new();
         let mut transformer_conventions = BTreeMap::new();
         for (id, part) in &self.0.parts {
             let definition = part_definition(&part.kind).expect("validated part");
             if part.kind == TRANSFORMER_KIND {
                 transformer_conventions.insert(id.as_str(), part_catalog::TRANSFORMER_CONVENTION);
-            }
-            let position = self.0.layout.get(id).copied().unwrap_or_default();
-            for (pin, offset, _) in part.pins() {
-                let terminal = format!("{id}.{pin}");
-                pin_positions.insert(terminal, position.pin_position(offset));
             }
             if part.state.is_none()
                 && let Some(mut measurement) = definition.measurement
@@ -1136,6 +1141,20 @@ impl Default for Document {
     fn default() -> Self {
         Self::new()
     }
+}
+
+fn pin_positions(
+    parts: &BTreeMap<String, Part>,
+    placements: &BTreeMap<String, Placement>,
+) -> BTreeMap<String, [i64; 2]> {
+    let mut positions = BTreeMap::new();
+    for (id, part) in parts {
+        let position = placements.get(id).copied().unwrap_or_default();
+        for (pin, offset, _) in part.pins() {
+            positions.insert(format!("{id}.{pin}"), position.pin_position(offset));
+        }
+    }
+    positions
 }
 
 impl Circuit {
@@ -1595,7 +1614,7 @@ fn optional_map<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     unique_map(input).map(Some)
 }
 
-fn unique_map<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+pub(crate) fn unique_map<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     input: D,
 ) -> Result<BTreeMap<String, T>, D::Error> {
     struct Unique<T>(std::marker::PhantomData<T>);
