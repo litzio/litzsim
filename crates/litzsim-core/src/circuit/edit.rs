@@ -683,15 +683,20 @@ pub fn apply_in(
         ));
     }
     let body = document.scoped(name)?;
-    for (index, op) in ops.iter().enumerate() {
-        if body.0.edits_ports(op) {
-            document
-                .0
-                .guard_instances(name)
-                .map_err(|e| operation_failed(e, index))?;
-        }
+    let port_edit = ops.iter().position(|op| body.0.edits_ports(op));
+    if let Some(index) = port_edit {
+        document
+            .0
+            .guard_instances(name)
+            .map_err(|e| operation_failed(e, index))?;
     }
     let edited = apply(&body, &body.revision(), ops).map_err(|error| in_definition(error, name))?;
+    // Later operations can refer to a port added or renamed in this batch.
+    let last_port_edit = port_edit.map(|first| {
+        ops.iter()
+            .rposition(|op| body.0.edits_ports(op) || edited.document.0.edits_ports(op))
+            .unwrap_or(first)
+    });
     let port = |id: &String| body.0.parts.get(id).is_some_and(|part| is_port(&part.kind));
     let renamed: BTreeMap<_, _> = edited
         .receipt
@@ -736,6 +741,10 @@ pub fn apply_in(
     }
     next.refresh_projection()
         .and_then(|()| next.numeric().0.validate())?;
+    if let Some(index) = last_port_edit {
+        routes::check_instances(document, &next, name)
+            .map_err(|error| operation_failed(error, index))?;
+    }
     let mut receipt = edited.receipt;
     receipt.before_revision = before;
     receipt.after_revision = next.revision();

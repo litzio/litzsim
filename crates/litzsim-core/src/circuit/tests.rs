@@ -2459,6 +2459,33 @@ fn fixed_route_rejects_a_newly_trapped_branch_but_preserves_prior_failures() {
 }
 
 #[test]
+fn port_edit_can_trap_an_automatic_branch_without_touching_the_fixed_wire() {
+    let mut file = route_fixture();
+    file["layout"]["l"] = json!({"x":0,"y":-5,"rotation":180});
+    file["layout"]["t"]["x"] = json!(-1);
+    file["routes"] = json!({"a":{"points":[[0,-4],[0,-1],[1,-1],[1,0]],
+        "edges":[[0,1],[1,2],[2,3]],"pins":{"l.ref":0,"r.ref":3}}});
+    file["subcircuits"] = json!({"A":{"parts":{"P":{"type":"port","parameters":{"side":"left"}}},
+        "nets":{},"layout":{"P":{"x":0,"y":0}}}});
+    file["parts"]["X1"] =
+        json!({"type":"subcircuit","definition":"A","parameters":{},"showName":false});
+    file["layout"]["X1"] = json!({"x":-3,"y":0});
+    let before = Document::from_bytes(&serde_json::to_vec(&file).unwrap()).unwrap();
+    assert!(crate::layout::layout(&before).unwrap().issues.is_empty());
+
+    // The right port closes the last exit from m.ref at (-1, 0).
+    let op = Operation::SetParameter {
+        id: "P".into(),
+        key: "side".into(),
+        value: json!("right"),
+    };
+    let error = apply_in(&before, &before.revision(), &[op], Some("A")).unwrap_err();
+    assert_eq!(error.reason, Some("routeFailed"));
+    assert_eq!(error.path.as_deref(), Some("/nets/b"));
+    assert!(error.message.contains("m.ref") && error.message.contains("t.ref"));
+}
+
+#[test]
 fn fixed_route_scope_preserves_old_bends_and_guards_edits() {
     let mut body = route_fixture();
     body["nets"].as_object_mut().unwrap().remove("b");

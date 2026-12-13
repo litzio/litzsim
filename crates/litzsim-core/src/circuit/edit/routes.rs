@@ -5,6 +5,10 @@ use super::{
 use crate::circuit::variables::pointer_token;
 use crate::layout::{self, RouteTree};
 
+fn net_path(net: &str) -> String {
+    format!("/nets/{}", pointer_token(net))
+}
+
 fn path(net: &str) -> String {
     format!("/routes/{}", pointer_token(net))
 }
@@ -48,7 +52,7 @@ fn normalize(
     }
     let positions = crate::circuit::pin_positions(parts, placements);
     for (net, tree) in routes {
-        let pins = nets.get(net).ok_or_else(|| missing(net))?;
+        let pins = nets.get(net).ok_or_else(|| missing(net, path(net)))?;
         if let Some(pin) = pins
             .iter()
             .find(|pin| bends.is_some_and(|b| b.contains_key(*pin)))
@@ -68,7 +72,10 @@ fn normalize(
 
 impl Circuit {
     pub(super) fn clear_route(&mut self, net: &str) -> Result<(), Error> {
-        let pins = self.nets.get(net).ok_or_else(|| missing(net))?;
+        let pins = self
+            .nets
+            .get(net)
+            .ok_or_else(|| missing(net, net_path(net)))?;
         self.routes.remove(net);
         if let Some(bends) = &mut self.bends {
             bends.retain(|pin, _| !pins.contains(pin));
@@ -113,9 +120,32 @@ impl Circuit {
     }
 }
 
-fn missing(net: &str) -> Error {
-    Error::invalid(net, format!("No file net {net} in this scope"))
-        .at("unknownNet", format!("/nets/{}", pointer_token(net)))
+fn missing(net: &str, location: String) -> Error {
+    Error::invalid(net, format!("No file net {net} in this scope")).at("unknownNet", location)
+}
+
+// A port can move an unconnected pin or resize the block onto a fixed
+// wire even when none of the instance's pins belong to the fixed tree.
+pub(super) fn check_instances(
+    before: &Document,
+    after: &Document,
+    name: &str,
+) -> Result<(), Error> {
+    let uses = |parts: &BTreeMap<String, Part>| {
+        parts
+            .values()
+            .any(|part| part.definition.as_deref() == Some(name))
+    };
+    if !after.0.routes.is_empty() && uses(&after.0.parts) {
+        check_edit(before, after, None)?;
+    }
+    for (owner, def) in &after.0.subcircuits {
+        if !def.routes.is_empty() && uses(&def.parts) {
+            check_edit(&before.scoped(owner)?, &after.scoped(owner)?, None)
+                .map_err(|error| in_definition(error, owner))?;
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn check_edit(
@@ -166,13 +196,15 @@ pub(super) fn check_edit(
             }
         }
         let [a, b] = &issue.targets;
-        let net = changed.unwrap_or_else(|| {
-            if direct {
-                &a.id
-            } else {
-                drawing.pins[&a.id].net_id.unwrap()
-            }
-        });
+        let (net, location) = if let Some(id) = changed {
+            (id, path(id))
+        } else if direct {
+            (a.id.as_str(), path(&a.id))
+        } else {
+            // A failed automatic branch has a file net but no routes entry.
+            let id = drawing.pins[&a.id].net_id.unwrap();
+            (id, net_path(id))
+        };
         return Err(Error::invalid(
             net,
             format!(
@@ -180,7 +212,7 @@ pub(super) fn check_edit(
                 issue.code, a.kind, a.id, b.kind, b.id, issue.area.min, issue.area.max
             ),
         )
-        .at(issue.code, path(net)));
+        .at(issue.code, location));
     }
     Ok(())
 }
