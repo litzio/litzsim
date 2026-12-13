@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { exampleDrawings, openCircuits, startRequest } from "./host.mjs";
 import {
   TRACE_COLORS, addPlotSignal, applyToAll, autoRange, axisUnits, defaultRun, formatValue, keepSignals, keepView, niceStep, panRange, readTimeAxis, ticks, toggleSignalAxis,
-  plotRanges, plotSignalLabel, renamePlotSignal, resetPlotRanges, searchPlotChannels, graphDoubleClickAction, showsTimeAxis, tickLabels, timeAxisProblem, zoomAxis, zoomRange,
+  hangulToKeys, plotRanges, plotSignalLabel, renamePlotSignal, resetPlotRanges, searchPlotChannels, graphDoubleClickAction, showsTimeAxis, tickLabels, timeAxisProblem, zoomAxis, zoomRange,
 } from "./plot.js";
 import { CATEGORIES, CHOICES, DUTY_UPDATE_LABELS, PARAMETER_LABELS, PARTS, RECORDING_LABELS, ROTATE_SHORTCUT, formatSI, libraryCategories, partLabel, shortcutOf } from "./parts.js";
 import {
@@ -1857,6 +1857,23 @@ test("signal search matches names and units and excludes only channels on this g
   assert.deepEqual(searchPlotChannels(channels, signals, " "), channels.slice(1));
   assert.deepEqual(searchPlotChannels(channels, signals, "output"), []);
   assert.deepEqual(searchPlotChannels(channels, [], "out"), [channels[0]]);
+});
+
+test("two-set keys cover jamo, syllables and mixed input (#683)", () => {
+  assert.equal(hangulToKeys("ㅑㅁㅊ"), "iac");
+  assert.equal(hangulToKeys("패"), "vo");
+  assert.equal(hangulToKeys("ㅘㄳㅃ"), "hkrtq");
+  assert.equal(hangulToKeys("과값"), "rhkrkqt");
+  assert.equal(hangulToKeys("Iㅁㅊ_2패"), "Iac_2vo");
+  assert.equal(hangulToKeys(""), "");
+});
+
+test("signal search matches both Hangul and its two-set keys (#683)", () => {
+  const channels = [{ name: "Iac_A" }, { name: "패널", unit: "mA" }, { name: "Vout" }];
+  assert.deepEqual(searchPlotChannels(channels, [], "ㅑㅁㅊ"), [channels[0]]);
+  assert.deepEqual(searchPlotChannels(channels, [], "패"), channels.slice(1));
+  assert.deepEqual(searchPlotChannels(channels, [], "ㅡㅁ"), [channels[1]]);
+  assert.deepEqual(searchPlotChannels(channels, [channels[0]], "ㅑㅁㅊ"), []);
 });
 
 test("signal aliases belong to each graph and survive session restore and a new run (#370)", async () => {

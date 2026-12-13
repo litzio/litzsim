@@ -121,11 +121,35 @@ export function renamePlotSignal(signal, value) {
   return label === previous ? signal : { ...original, label };
 }
 
+const TWO_SET_KEYS = {
+  ㄱ: "r", ㄲ: "r", ㄳ: "rt", ㄴ: "s", ㄵ: "sw", ㄶ: "sg", ㄷ: "e", ㄸ: "e",
+  ㄹ: "f", ㄺ: "fr", ㄻ: "fa", ㄼ: "fq", ㄽ: "ft", ㄾ: "fx", ㄿ: "fv", ㅀ: "fg",
+  ㅁ: "a", ㅂ: "q", ㅃ: "q", ㅄ: "qt", ㅅ: "t", ㅆ: "t", ㅇ: "d", ㅈ: "w",
+  ㅉ: "w", ㅊ: "c", ㅋ: "z", ㅌ: "x", ㅍ: "v", ㅎ: "g",
+  ㅏ: "k", ㅐ: "o", ㅑ: "i", ㅒ: "o", ㅓ: "j", ㅔ: "p", ㅕ: "u", ㅖ: "p",
+  ㅗ: "h", ㅘ: "hk", ㅙ: "ho", ㅚ: "hl", ㅛ: "y", ㅜ: "n", ㅝ: "nj", ㅞ: "np",
+  ㅟ: "nl", ㅠ: "b", ㅡ: "m", ㅢ: "ml", ㅣ: "l",
+};
+
+export function hangulToKeys(text) {
+  return text.replace(/[ㄱ-ㅣ가-힣]/g, char => {
+    if (char < "가") return TWO_SET_KEYS[char];
+    // Unicode orders syllables by initial, vowel (21), then final (28 including none).
+    const offset = char.charCodeAt(0) - 0xac00;
+    const initial = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ"[Math.floor(offset / (21 * 28))];
+    const vowel = "ㅏㅐㅑㅒㅓㅔㅕㅖㅗㅘㅙㅚㅛㅜㅝㅞㅟㅠㅡㅢㅣ"[Math.floor(offset / 28) % 21];
+    const final = " ㄱㄲㄳㄴㄵㄶㄷㄹㄺㄻㄼㄽㄾㄿㅀㅁㅂㅄㅅㅆㅇㅈㅊㅋㅌㅍㅎ"[offset % 28];
+    return TWO_SET_KEYS[initial] + TWO_SET_KEYS[vowel] + (offset % 28 ? TWO_SET_KEYS[final] : "");
+  });
+}
+
 export function searchPlotChannels(channels, signals, query) {
   const added = new Set(signals.map(signal => signal.name));
   const term = query.trim().toLowerCase();
+  const keys = hangulToKeys(term);
+  const matches = value => value.includes(term) || (keys !== term && value.includes(keys));
   return channels.filter(({ name, unit }) => !added.has(name)
-    && (name.toLowerCase().includes(term) || unit?.toLowerCase().includes(term)));
+    && (matches(name.toLowerCase()) || matches(unit?.toLowerCase() ?? "")));
 }
 
 export function toggleSignalAxis(signal) {
