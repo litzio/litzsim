@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { applyVariableExtraction, canRestoreExtractionFocus, extractionTargets } from "./extract-variable.js";
-import { canEditPartValues, dismissPartValues, isComposing, keepValueDraft, labelDraftSubmission, labelSubmitKey, partFieldOwner, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
+import { canEditPartValues, dismissPartValues, isComposing, keepValueDraft, labelDraftSubmission, labelSubmitKey, opensNamePopover, partFieldOwner, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
 import { EMPTY_SELECTION, arrayText, clockParameterOps, clockProperty, errorNotice, expressionProblem, failureText, fieldCommits, pruneVariableDrafts, renameOps, subcircuitFailureText, undoRenamed, updateVariableDraft } from "./rules.js";
 import { PARAMETER_LABELS, formatSI, parseSI, scalarInput } from "./parts.js";
 import { clockFields, commonValueFields, parameterFields, setParameter } from "./value-fields.js";
@@ -75,6 +75,15 @@ test("a common field sends one atomic apply, leaves other values alone and undoe
     expectedAfter: next.revision, expectedBefore: prepared.revision,
   });
   assert.deepEqual(restored.document, prepared.document);
+});
+
+test("only labels and the three meters open a name popover on double-click", () => {
+  for (const type of ["label", "voltageProbe", "voltmeter", "ammeter"]) {
+    assert.equal(opensNamePopover(type), true, type);
+  }
+  for (const type of ["resistor", "comparator", "multiply", "ground", "transferFunction", "subcircuit"]) {
+    assert.equal(opensNamePopover(type), false, type);
+  }
 });
 
 test("part values open for one selected part with fields when there is no connection suggestion", () => {

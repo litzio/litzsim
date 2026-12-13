@@ -79,6 +79,10 @@ export function labelSubmitKey(event) {
   if (!event.repeat) event.currentTarget.requestSubmit();
 }
 
+export function opensNamePopover(type) {
+  return ["label", "voltageProbe", "voltmeter", "ammeter"].includes(type);
+}
+
 export function canEditPartValues(type, selectionCount, suggestion, hasValues) {
   return selectionCount === 1 && !suggestion && hasValues && type !== "label" && type !== "transferFunction";
 }
