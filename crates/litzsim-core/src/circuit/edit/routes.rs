@@ -148,15 +148,32 @@ pub(super) fn check_instances(
         relocate(old, new, None, pins)?;
         check_edit(old, new, None, |e, _| e)
     };
-    if !after.0.routes.is_empty() && affected(&after.0, &after.0.parts) {
+    // Fixed wires can be in the edited body or in one of its users.
+    // Include replacements that remove the last fixed tree.
+    let top = affected(&after.0, &after.0.parts);
+    let owners: Vec<_> = after
+        .0
+        .subcircuits
+        .iter()
+        .filter(|(name, def)| changed.contains(name) || affected(&after.0, &def.parts))
+        .map(|(name, _)| name.clone())
+        .collect();
+    let involved = [&before.0, &after.0].iter().any(|sheet| {
+        (top && !sheet.routes.is_empty())
+            || owners.iter().any(|name| {
+                sheet
+                    .subcircuits
+                    .get(name)
+                    .is_some_and(|def| !def.routes.is_empty())
+            })
+    });
+    if !involved {
+        return Ok(());
+    }
+    if top {
         repair(before, after, rerouted)?;
     }
-    for owner in after.0.subcircuits.keys().cloned().collect::<Vec<_>>() {
-        let def = &after.0.subcircuits[&owner];
-        let incoming = imported && changed.contains(&owner);
-        if def.routes.is_empty() || !(incoming || affected(&after.0, &def.parts)) {
-            continue;
-        }
+    for owner in owners {
         let mut update = || -> Result<(), Error> {
             let mut new = after.scoped(&owner)?;
             let old = if before.0.subcircuits.contains_key(&owner) {
@@ -164,10 +181,11 @@ pub(super) fn check_instances(
             } else {
                 Document::new()
             };
-            if incoming {
-                // A replacement owns its geometry. Verify the supplied trees
-                // against the new ports instead of adapting the former body.
-                new.0.normalize_sheet()?;
+            if changed.contains(&owner) {
+                // The body already has the edited or imported geometry.
+                if imported {
+                    new.0.normalize_sheet()?;
+                }
                 check_edit(&old, &new, None, |e, _| e)?;
             } else {
                 repair(&old, &mut new, nested.entry(owner.clone()).or_default())?;
@@ -191,7 +209,7 @@ pub(super) fn check_edit(
         failure(e.at("invalidRoute", path(&net)), None)
     })?;
     let mut old = None;
-    let mut automatic = None;
+
     for issue in drawing
         .issues
         .iter()
@@ -201,32 +219,24 @@ pub(super) fn check_edit(
             old = Some(layout::layout(before)?)
         }
         let direct = issue.code == "routeConflict";
+        // Compare to the actual previous drawing. Removing fixed trees
+        // from the edited drawing would keep newly blocked ports in place.
+        let old = old.as_ref().unwrap();
         if !(direct
             && changed
                 .is_some_and(|net| issue.targets.iter().any(|t| t.kind == "net" && t.id == net)))
-            && old.as_ref().unwrap().issues.iter().any(|i| {
+            && old.issues.iter().any(|i| {
                 i.code == issue.code
                     && i.targets == issue.targets
-                    && (!direct || i.area == issue.area)
+                    && if direct {
+                        i.area == issue.area
+                    } else {
+                        let pin = &i.targets[0].id;
+                        old.pins[pin].net_id == drawing.pins[pin].net_id
+                    }
             })
         {
             continue;
-        }
-        // An ordinary edit can also fail without the fixed wires. Keep
-        // that existing automatic-mode behavior for unrelated nets.
-        if !direct && changed.is_none() {
-            if automatic.is_none() {
-                automatic = Some(layout::layout_with_routes(after, &BTreeMap::new())?);
-            }
-            if automatic
-                .as_ref()
-                .unwrap()
-                .issues
-                .iter()
-                .any(|i| i.code == issue.code && i.targets == issue.targets)
-            {
-                continue;
-            }
         }
         let [a, b] = &issue.targets;
         let (net, location) = if let Some(id) = changed {
@@ -243,14 +253,22 @@ pub(super) fn check_edit(
             "symbol" => Some(b.id.as_str()),
             _ => None,
         };
-        let error = Error::invalid(
+        let advice = if direct || changed.is_some() {
+            "Use clearNetRoute on the fixed net, then retry."
+        } else {
+            "No path for this automatic branch. Move the part or port clear of required bends and other wires."
+        };
+        let mut error = Error::invalid(
             net,
             format!(
-                "{}: {} {} and {} {} at {:?}..{:?} (scene). Use clearNetRoute on the fixed net, then retry.",
+                "{}: {} {} and {} {} at {:?}..{:?} (scene). {advice}",
                 issue.code, a.kind, a.id, b.kind, b.id, issue.area.min, issue.area.max
             ),
         )
         .at(issue.code, location);
+        if direct {
+            error.related_ids = after.0.nets[net].clone();
+        }
         return Err(failure(error, block));
     }
     Ok(())
@@ -399,7 +417,6 @@ pub(super) fn adapt(
     use Operation::*;
     match op {
         Connect { a, b } => join(before, after, a, b, rerouted),
-        CreateSubcircuit { .. } => rebuild(after, Vec::new(), rerouted),
         Disconnect { .. } | Delete { .. } | RemoveBranch { .. } | InsertInBranch { .. } => {
             let positions = crate::circuit::pin_positions(&after.0.parts, &after.0.layout);
             for (old, tree) in &before.0.routes {
@@ -691,9 +708,10 @@ pub(super) fn rebuild(
     // Account for the labels of the newly placed block and its ports.
     for (net, mut wires, pieces) in pending {
         for other in pieces {
-            wires
-                .join(other, sheet, &net, &[], true)
-                .map_err(|e| failed(e, &net))?;
+            wires.join(other, sheet, &net, &[], true).map_err(|mut e| {
+                e.related_ids = sheet.0.nets[&net].clone();
+                failed(e, &net)
+            })?;
         }
         if let Some(tree) = wires
             .finish(&net, &sheet.0.nets[&net], &positions)

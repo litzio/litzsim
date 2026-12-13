@@ -39,12 +39,7 @@ impl Document {
         Ok(self.0.require_definition(name)?.source.as_ref())
     }
 
-    pub(super) fn create_subcircuit(
-        &mut self,
-        ids: &[String],
-        name: &str,
-        nested: &mut BTreeMap<String, BTreeSet<String>>,
-    ) -> Result<(), Error> {
+    pub(super) fn create_subcircuit(&mut self, ids: &[String], name: &str) -> Result<(), Error> {
         if !identifier(name) || self.0.definitions().contains_key(name) {
             let mut error = Error::invalid(name, "Expected an unused subcircuit definition name");
             error.reason = Some("invalidSubcircuitName");
@@ -338,20 +333,76 @@ impl Document {
                 block: Some(geometry),
             },
         );
-        if anchors.is_some() {
-            let mut body = self.scoped(name)?;
-            let mut build = || -> Result<(), Error> {
-                routes::rebuild(
-                    &mut body,
-                    Vec::new(),
-                    nested.entry(name.to_owned()).or_default(),
-                )?;
-                routes::check_edit(&Document::new(), &body, None, |e, _| e)
-            };
-            build().map_err(|e| in_definition(e, name))?;
-            self.0.definitions_mut().get_mut(name).unwrap().routes = body.0.routes;
-        }
         Ok(())
+    }
+
+    pub(super) fn route_fold(
+        &mut self,
+        before: &Document,
+        name: &str,
+    ) -> Result<(BTreeSet<String>, BTreeSet<String>), Error> {
+        let body = self.0.require_definition(name)?;
+        let mut ports: Vec<_> = body
+            .parts
+            .iter()
+            .filter(|(_, part)| is_port(&part.kind))
+            .map(|(id, part)| {
+                (
+                    part.parameters["side"] == "right",
+                    body.layout[id].y,
+                    id.clone(),
+                )
+            })
+            .collect();
+        ports.sort();
+        // Try moving the ports farther out before changing their order.
+        // Swapping neighbors also changes the corresponding block pins.
+        let wider = [0, 2, 4].into_iter().map(|offset| (offset, None));
+        let swaps = ports
+            .windows(2)
+            .filter(|p| p[0].0 == p[1].0)
+            .map(|p| (2, Some(p)));
+        let route = |sheet: &mut Document| {
+            let mut pins = BTreeSet::new();
+            routes::rebuild(sheet, Vec::new(), &mut pins)?;
+            routes::check_edit(before, sheet, None, |e, _| e)?;
+            Ok(pins)
+        };
+        let mut inner_error = None;
+        let mut outer_error = None;
+        for (offset, swap) in wider.chain(swaps) {
+            let mut candidate = self.clone();
+            let def = candidate.0.definitions_mut().get_mut(name).unwrap();
+            for (right, _, id) in &ports {
+                let at = def.layout.get_mut(id).unwrap();
+                at.x = at.x.saturating_add(if *right { offset } else { -offset });
+            }
+            if let Some(pair) = swap {
+                def.layout.get_mut(&pair[0].2).unwrap().y = pair[1].1;
+                def.layout.get_mut(&pair[1].2).unwrap().y = pair[0].1;
+            }
+            candidate.0.refresh_blocks();
+            let mut body = candidate.scoped(name)?;
+            let (error, slot) = match route(&mut body) {
+                Err(e) => (in_definition(e, name), &mut inner_error),
+                Ok(inside) => {
+                    candidate.0.definitions_mut().get_mut(name).unwrap().routes = body.0.routes;
+                    match route(&mut candidate) {
+                        Ok(outside) => {
+                            *self = candidate;
+                            return Ok((inside, outside));
+                        }
+                        Err(e) => (e, &mut outer_error),
+                    }
+                }
+            };
+            if ports.is_empty() || !matches!(error.reason, Some("routeFailed" | "routeConflict")) {
+                return Err(error);
+            }
+            slot.get_or_insert(error);
+        }
+        // Prefer the blocker left after the inner drawing was repaired.
+        Err(outer_error.or(inner_error).expect("at least one candidate"))
     }
 }
 

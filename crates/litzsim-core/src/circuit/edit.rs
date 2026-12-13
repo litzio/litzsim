@@ -634,7 +634,7 @@ fn apply_batch(
                     edits.pasted.extend(ids.into_iter().map(|id| (id, index)));
                 }),
             Operation::CreateSubcircuit { ids, name } => {
-                next.create_subcircuit(ids, name, &mut nested).map(|()| {
+                next.create_subcircuit(ids, name).map(|()| {
                     for id in ids {
                         origins.remove(id.as_str());
                         edits.parts.remove(id);
@@ -651,9 +651,12 @@ fn apply_batch(
                     .0
                     .import_subcircuit(bundle, source, *replace)
                     .map_err(|e| operation_failed(e, index))?;
+                let previous = previous.expect("import has a routing view");
                 if !changed.is_empty()
-                    && (!next.0.routes.is_empty()
-                        || next.0.subcircuits.values().any(|d| !d.routes.is_empty()))
+                    && [&previous.0, &next.0].iter().any(|sheet| {
+                        !sheet.routes.is_empty()
+                            || sheet.subcircuits.values().any(|d| !d.routes.is_empty())
+                    })
                 {
                     // Validate even a raw bundle before indexing its terminals.
                     next.0
@@ -662,7 +665,7 @@ fn apply_batch(
                         .map_err(|e| operation_failed(e, index))?;
                     let mut view = routing_view(&next, document, &origins);
                     routes::check_instances(
-                        &previous.unwrap(),
+                        &previous,
                         &mut view,
                         &changed,
                         true,
@@ -726,9 +729,24 @@ fn apply_batch(
         };
         result.map_err(|error| operation_failed(error, index))?;
         if let Some(previous) = previous
-            && (!next.0.routes.is_empty() || !expanded.is_empty())
+            && (!previous.0.routes.is_empty() || !next.0.routes.is_empty() || !expanded.is_empty())
         {
             let mut view = routing_view(&next, document, &origins);
+            if let Operation::CreateSubcircuit { name, .. } = op {
+                // The port order controls both drawings. Commit the first
+                // candidate that routes the definition and its new block.
+                let (inside, outside) = view
+                    .route_fold(&previous, name)
+                    .map_err(|e| operation_failed(e, index))?;
+                nested.insert(name.clone(), inside);
+                rerouted.extend(outside);
+                next.0.subcircuits = view.0.subcircuits;
+                next.0.scope = view.0.scope;
+                next.0.refresh_blocks();
+                next.0.bends = view.0.bends;
+                next.0.routes = view.0.routes;
+                continue;
+            }
             if matches!(op, Operation::ExpandSubcircuit { .. }) {
                 routes::rebuild(&mut view, expanded, &mut rerouted)
             } else {
