@@ -172,6 +172,28 @@ function spawnCore(executable) {
   return { available, dispose, request, problem: () => failure && diagnostic(failure).message };
 }
 
+// One catalog check and one Host round trip for the cards entering the viewport.
+export async function exampleDrawings(invoke, directory, files) {
+  const listed = await invoke("listExamples", { directory });
+  if (!listed.ok) return listed;
+  const allowed = new Set(listed.examples.map(entry => entry.file));
+  if (!Array.isArray(files) || files.length > allowed.size || new Set(files).size !== files.length ||
+    files.some(file => typeof file !== "string" || path.basename(file) !== file || !allowed.has(file))) {
+    return { ok: false, error: { code: "invalidRequest", message: "등록된 예제 회로를 한 번씩만 요청하세요." } };
+  }
+  const drawings = [];
+  for (const file of files) {
+    const opened = await invoke("inspect", { file: path.join(directory, file), only: "document" });
+    if (!opened.ok) {
+      drawings.push({ file, error: opened.error });
+      continue;
+    }
+    const layout = await invoke("layout", { document: opened.document });
+    drawings.push(layout.ok ? { file, layout, parts: opened.document.parts } : { file, error: layout.error });
+  }
+  return { ok: true, drawings };
+}
+
 export async function activate({ storage } = {}) {
   const circuits = openCircuits();
   const recent = recentCircuits(storage);
@@ -252,15 +274,7 @@ export async function activate({ storage } = {}) {
       parts: () => invoke("parts"),
       create: payload => invoke("create", payload),
       listExamples: () => invoke("listExamples", { directory: examples }),
-      inspectExample: async ({ example }) => {
-        const listed = await invoke("listExamples", { directory: examples });
-        if (!listed.ok) return listed;
-        if (typeof example !== "string" || path.basename(example) !== example
-          || !listed.examples.some(entry => entry.file === example)) {
-          return { ok: false, error: { code: "invalidRequest", message: "등록된 예제 회로가 아닙니다." } };
-        }
-        return invoke("inspect", { file: path.join(examples, example), only: "document" });
-      },
+      exampleDrawings: ({ files }) => exampleDrawings(invoke, examples, files),
       createExample: ({ file, example }) => invoke("createExample", { directory: examples, file, example }),
       inspect: payload => invoke("inspect", payload),
       layout: payload => invoke("layout", payload),
