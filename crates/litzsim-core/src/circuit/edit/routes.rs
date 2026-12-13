@@ -233,18 +233,28 @@ impl RouteEdit<'_> {
     }
 }
 
+// A singleton file net needs no wire. On a multi-pin net, only a
+// component with exactly one terminal counts as an isolated pin.
+fn isolated_pins<'a>(sheet: &'a Circuit, groups: &BTreeMap<&str, usize>) -> BTreeSet<&'a str> {
+    let mut only_pin = BTreeMap::new();
+    for pin in sheet.nets.values().filter(|pins| pins.len() >= 2).flatten() {
+        only_pin
+            .entry(groups[pin.as_str()])
+            .and_modify(|only| *only = None)
+            .or_insert(Some(pin.as_str()));
+    }
+    only_pin.into_values().flatten().collect()
+}
+
 // Compare within each resulting net, so an intentional cut can separate
 // pins and a merge can change net IDs without losing terminal identity.
 fn disconnected<'a>(
     pins: &'a [String],
     previous: &BTreeMap<String, usize>,
     current: &BTreeMap<&str, usize>,
+    newly_isolated: &BTreeSet<&str>,
     root: Option<&'a str>,
 ) -> Option<(&'a str, &'a str)> {
-    let mut sizes = BTreeMap::<usize, usize>::new();
-    for pin in pins {
-        *sizes.entry(current[pin.as_str()]).or_default() += 1;
-    }
     // One surviving representative per former component is sufficient.
     // Prefer the drawn tree's root when naming the affected connection.
     let mut first = BTreeMap::new();
@@ -260,12 +270,13 @@ fn disconnected<'a>(
             if current[peer] != group {
                 return Some((pin, peer));
             }
-        } else if sizes[&group] == 1 {
-            let peer = if pin == pins[0] { &pins[1] } else { &pins[0] };
-            return Some((pin, peer));
         }
     }
-    None
+    // Prefer reporting a lost pair above. Even without a former peer,
+    // the edit can have left a terminal isolated for the first time.
+    let pin = pins.iter().find(|p| newly_isolated.contains(p.as_str()))?;
+    let peer = pins.iter().find(|p| *p != pin)?;
+    Some((pin, peer))
 }
 
 pub(super) fn check_edit(
@@ -330,8 +341,14 @@ pub(super) fn check_edit(
         error.related_ids = after.0.nets[net].clone();
         return Err(failure(error, block));
     }
-    let previous = old
-        .pin_components()
+    let old_groups = old.pin_components();
+    let mut newly_isolated = isolated_pins(&after.0, &current);
+    for id in isolated_pins(&before.0, &old_groups) {
+        if let Some(pin) = edit.pin_after(&before.0, id) {
+            newly_isolated.remove(pin.as_str());
+        }
+    }
+    let previous = old_groups
         .into_iter()
         .filter_map(|(id, group)| edit.pin_after(&before.0, id).map(|pin| (pin, group)))
         .collect();
@@ -341,7 +358,7 @@ pub(super) fn check_edit(
             .iter()
             .find(|s| s.net_id == net)
             .map(|s| s.terminals[0]);
-        let Some((a, b)) = disconnected(pins, &previous, &current, root) else {
+        let Some((a, b)) = disconnected(pins, &previous, &current, &newly_isolated, root) else {
             continue;
         };
         let (target, location, advice) = match changed {

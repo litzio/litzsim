@@ -3091,6 +3091,78 @@ fn with_parent(d: &Document) -> Document {
 }
 
 #[test]
+fn fixed_singleton_nets_cannot_merge_into_an_isolated_buck_input() {
+    let buck = Document::from_bytes(BUCK).unwrap();
+    let mut ops: Vec<Operation> = serde_json::from_value(json!([
+        buck_gate(),
+        {"op":"disconnect","pin":"V1.p"},
+        {"op":"move","id":"V1","grid":[0,2]},
+        {"op":"disconnect","pin":"VC.p"},
+        {"op":"connect","a":"V1.p","b":"VC.p"},
+        {"op":"disconnect","pin":"VC.p"},
+        {"op":"connect","a":"Q1.d","b":"V1.p"}
+    ]))
+    .unwrap();
+    let e = apply(&buck, &buck.revision(), &ops).unwrap_err();
+    assert_eq!(e.operation, Some(7));
+    assert_eq!(e.reason, Some("routeFailed"));
+    assert!(e.message.contains("Q1.d") && e.message.contains("V1.p"));
+
+    // V1 covers Q1.d's required bend. Keeping the meter connected leaves
+    // a drawn V1.p–VC.p pair, but Q1.d still becomes isolated.
+    let metered = apply(&buck, &buck.revision(), &ops[..5]).unwrap().document;
+    let single = apply(&metered, &metered.revision(), &ops[5..6])
+        .unwrap()
+        .document;
+    assert_eq!(single.0.nets["net1"], ["V1.p"]);
+    let reverse = Operation::Connect {
+        a: "V1.p".into(),
+        b: "Q1.d".into(),
+    };
+    for ready in [&single, &metered] {
+        assert_eq!(ready.0.nets["input"], ["Q1.d"]);
+        let parent = with_parent(ready);
+        for (d, scope) in [(ready, None), (&parent, Some("Parent"))] {
+            for (op, net) in [(&ops[6], "input"), (&reverse, "net1")] {
+                let e = apply_in(d, &d.revision(), std::slice::from_ref(op), scope).unwrap_err();
+                assert_eq!(e.reason, Some("routeFailed"));
+                assert_eq!(e.target_id.as_deref(), Some(net));
+                assert!(e.message.contains("Q1.d"));
+            }
+        }
+
+        // Replacement has no connect operation to identify the new net.
+        let mut merged = ready.clone();
+        let pins = merged.0.nets.remove("net1").unwrap();
+        merged.0.nets.get_mut("input").unwrap().extend(pins);
+        let replace = serde_json::from_value(json!({
+            "op":"importSubcircuit","replace":true,"bundle":with_parent(&merged).0.subcircuits,
+            "source":{"file":"power.litzsim","definition":"Parent"}
+        }))
+        .unwrap();
+        let e = apply(&parent, &parent.revision(), &[replace]).unwrap_err();
+        assert_eq!(e.reason, Some("routeFailed"));
+        assert_eq!(e.path.as_deref(), Some("/subcircuits/Parent/nets/input"));
+        assert!(e.message.contains("Q1.d"));
+    }
+
+    ops.insert(6, Operation::Disconnect { pin: "Q1.d".into() });
+    let e = apply(&buck, &buck.revision(), &ops).unwrap_err();
+    assert_eq!(e.operation, Some(8));
+    assert_eq!(e.reason, Some("routeFailed"));
+    ops.remove(6);
+    ops[2] = Operation::Move {
+        id: "V1".into(),
+        grid: [-2, 2],
+    };
+    let joined = apply(&buck, &buck.revision(), &ops).unwrap().document;
+    let drawing = crate::layout::layout(&joined).unwrap();
+    assert!(drawing.issues.is_empty());
+    let groups = drawing.pin_components();
+    assert_eq!(groups["Q1.d"], groups["V1.p"]);
+}
+
+#[test]
 fn fixed_components_reject_losing_the_drawn_rc_output() {
     let mut rc: Value = serde_json::from_slice(RC).unwrap();
     rc["bends"] = json!({"R1.n":{"x":4,"y":3},"C1.p":{"x":4,"y":1},"VC.p":{"x":10,"y":1}});
