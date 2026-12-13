@@ -77,6 +77,10 @@ pub struct Layout<'a> {
     pub jumps: Vec<Jump<'a>>,
     pub labels: Vec<Label<'a>>,
     pub issues: Vec<Issue>,
+    // Geometry alone cannot identify a pin that coincides with a routed
+    // point but could not reach its required waypoint.
+    #[serde(skip)]
+    unattached: BTreeSet<&'a str>,
     pub quality: LayoutQuality<'a>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) inherited_clocks: BTreeMap<&'a str, InheritedClock>,
@@ -307,6 +311,7 @@ fn prepare<'a>(
         junctions: Vec::new(),
         jumps: Vec::new(),
         issues: Vec::new(),
+        unattached: BTreeSet::new(),
         quality: LayoutQuality::default(),
         inherited_clocks,
         label_counts,
@@ -397,6 +402,45 @@ fn prepare<'a>(
 }
 
 impl Layout<'_> {
+    // Only endpoints on the same file net meet. Turns, junctions and
+    // attached terminals are explicit endpoints in both kinds of routing.
+    pub(crate) fn pin_components(&self) -> BTreeMap<&str, usize> {
+        let mut edges = BTreeMap::new();
+        for s in &self.segments {
+            edges
+                .entry((s.net_id, s.from))
+                .or_insert_with(Vec::new)
+                .push(s.to);
+            edges
+                .entry((s.net_id, s.to))
+                .or_insert_with(Vec::new)
+                .push(s.from);
+        }
+        let mut visited = BTreeMap::new();
+        let mut components = BTreeMap::new();
+        for (index, (id, pin)) in self.pins.iter().enumerate() {
+            let Some(net) = pin.net_id else { continue };
+            let node = (net, pin.at);
+            let component = if self.unattached.contains(id.as_str()) {
+                index
+            } else if let Some(&group) = visited.get(&node) {
+                group
+            } else {
+                let mut stack = vec![pin.at];
+                while let Some(point) = stack.pop() {
+                    if visited.insert((net, point), index).is_none()
+                        && let Some(adjacent) = edges.remove(&(net, point))
+                    {
+                        stack.extend(adjacent);
+                    }
+                }
+                index
+            };
+            components.insert(id.as_str(), component);
+        }
+        components
+    }
+
     /// Reject a conflicting preview without losing the geometry or the
     /// remaining diagnostics in the drawing.
     pub fn check_route_conflicts(&self) -> Result<(), &Issue> {
@@ -457,18 +501,10 @@ pub(crate) fn branch_cut(
             }
         }
     }
-    // A terminal whose branch failed can sit on a routed point without being
-    // attached there; it stays with the root side as documented.
-    let unrouted: BTreeSet<&str> = result
-        .issues
-        .iter()
-        .filter(|issue| issue.code == "routeFailed")
-        .map(|issue| issue.targets[0].id.as_str())
-        .collect();
     let pins: Vec<String> = document.layout_nets()[net]
         .iter()
         .filter(|pin| {
-            !unrouted.contains(pin.as_str()) && far.contains(&result.pins[pin.as_str()].at)
+            !result.unattached.contains(pin.as_str()) && far.contains(&result.pins[pin.as_str()].at)
         })
         .cloned()
         .collect();

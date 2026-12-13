@@ -39,7 +39,11 @@ impl Document {
         Ok(self.0.require_definition(name)?.source.as_ref())
     }
 
-    pub(super) fn create_subcircuit(&mut self, ids: &[String], name: &str) -> Result<(), Error> {
+    pub(super) fn create_subcircuit(
+        &mut self,
+        ids: &[String],
+        name: &str,
+    ) -> Result<BTreeMap<String, String>, Error> {
         if !identifier(name) || self.0.definitions().contains_key(name) {
             let mut error = Error::invalid(name, "Expected an unused subcircuit definition name");
             error.reason = Some("invalidSubcircuitName");
@@ -190,6 +194,12 @@ impl Document {
                     .map(|(_, name)| name.to_ascii_lowercase())
             })
             .collect();
+        // Only selected parts survive in the body. A new port can reuse
+        // a part ID, even one that already had a terminal called p.
+        let mut selected_names = BTreeMap::new();
+        if !self.0.routes.is_empty() {
+            selected_names.extend(ids.iter().map(|id| (id.clone(), id.clone())));
+        }
         // Ports use the outer net ID. Move colliding body IDs out of that
         // namespace using the ordinary reference-preserving rename.
         for id in fragment
@@ -223,6 +233,7 @@ impl Document {
                 })
                 .expect("available part ID");
             inner.rename(id, &replacement)?;
+            selected_names.insert(id.clone(), replacement);
         }
         // With fixed wires, keep new ports outside the selected symbols.
         // Two outputs of the same PWM must not occupy the same point.
@@ -333,13 +344,14 @@ impl Document {
                 block: Some(geometry),
             },
         );
-        Ok(())
+        Ok(selected_names)
     }
 
     pub(super) fn route_fold(
         &mut self,
         before: &Document,
         name: &str,
+        selected_names: &BTreeMap<String, String>,
     ) -> Result<(BTreeSet<String>, BTreeSet<String>), Error> {
         let body = self.0.require_definition(name)?;
         let mut ports: Vec<_> = body
@@ -362,10 +374,10 @@ impl Document {
             .windows(2)
             .filter(|p| p[0].0 == p[1].0)
             .map(|p| (2, Some(p)));
-        let route = |sheet: &mut Document| {
+        let route = |sheet: &mut Document, edit| {
             let mut pins = BTreeSet::new();
             routes::rebuild(sheet, Vec::new(), &mut pins)?;
-            routes::check_edit(before, sheet, routes::RouteEdit::Other, |e, _| e)?;
+            routes::check_edit(before, sheet, edit, |e, _| e)?;
             Ok(pins)
         };
         let mut inner_error = None;
@@ -388,11 +400,12 @@ impl Document {
             }
             candidate.0.refresh_blocks();
             let mut body = candidate.scoped(name)?;
-            let (error, slot) = match route(&mut body) {
+            let (error, slot) = match route(&mut body, routes::RouteEdit::Selection(selected_names))
+            {
                 Err(e) => (in_definition(e, name), &mut inner_error),
                 Ok(inside) => {
                     candidate.0.definitions_mut().get_mut(name).unwrap().routes = body.0.routes;
-                    match route(&mut candidate) {
+                    match route(&mut candidate, routes::RouteEdit::Other) {
                         Ok(outside) => {
                             *self = candidate;
                             return Ok((inside, outside));

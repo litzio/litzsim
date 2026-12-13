@@ -576,6 +576,7 @@ fn apply_batch(
         .then(|| routing_view(&next, document, &origins));
         let mut last = index;
         let mut expanded = Vec::new();
+        let mut selected_names = BTreeMap::new();
         let result = match op {
             Operation::Move { .. } if previous.is_some() => {
                 next.0.apply(op).map_err(|e| operation_failed(e, index))?;
@@ -634,7 +635,8 @@ fn apply_batch(
                     edits.pasted.extend(ids.into_iter().map(|id| (id, index)));
                 }),
             Operation::CreateSubcircuit { ids, name } => {
-                next.create_subcircuit(ids, name).map(|()| {
+                next.create_subcircuit(ids, name).map(|names| {
+                    selected_names = names;
                     for id in ids {
                         origins.remove(id.as_str());
                         edits.parts.remove(id);
@@ -736,7 +738,7 @@ fn apply_batch(
                 // The port order controls both drawings. Commit the first
                 // candidate that routes the definition and its new block.
                 let (inside, outside) = view
-                    .route_fold(&previous, name)
+                    .route_fold(&previous, name, &selected_names)
                     .map_err(|e| operation_failed(e, index))?;
                 nested.insert(name.clone(), inside);
                 rerouted.extend(outside);

@@ -205,7 +205,7 @@ pub(super) fn check_instances(
     Ok(())
 }
 
-// Only explicit renames carry a failed branch across a change of ID.
+// Preserve terminal identity through explicit renames and folding.
 // A local operation compares one step, while a port edit checks the whole
 // batch once against the original definition and each of its users.
 pub(super) enum RouteEdit<'a> {
@@ -213,24 +213,59 @@ pub(super) enum RouteEdit<'a> {
     Set(&'a str),
     Rename(&'a str, &'a str),
     Parts(&'a BTreeMap<String, String>),
+    Selection(&'a BTreeMap<String, String>),
     Ports(&'a str, &'a BTreeMap<String, String>),
 }
 
 impl RouteEdit<'_> {
-    fn same_pin(&self, sheet: &Circuit, old: &str, new: &str) -> bool {
-        let Some((part, pin)) = old.split_once('.') else {
-            return false;
-        };
+    fn pin_after(&self, sheet: &Circuit, old: &str) -> Option<String> {
+        let (part, pin) = old.split_once('.')?;
         let (part, pin) = match *self {
             Self::Rename(from, to) if part == from => (to, pin),
             Self::Parts(names) => (names.get(part).map_or(part, String::as_str), pin),
+            Self::Selection(names) => (names.get(part)?.as_str(), pin),
             Self::Ports(name, names) if sheet.parts[part].definition.as_deref() == Some(name) => {
                 (part, names.get(pin).map_or(pin, String::as_str))
             }
-            _ => return old == new,
+            _ => return Some(old.to_owned()),
         };
-        new.split_once('.') == Some((part, pin))
+        Some(format!("{part}.{pin}"))
     }
+}
+
+// Compare within each resulting net, so an intentional cut can separate
+// pins and a merge can change net IDs without losing terminal identity.
+fn disconnected<'a>(
+    pins: &'a [String],
+    previous: &BTreeMap<String, usize>,
+    current: &BTreeMap<&str, usize>,
+    root: Option<&'a str>,
+) -> Option<(&'a str, &'a str)> {
+    let mut sizes = BTreeMap::<usize, usize>::new();
+    for pin in pins {
+        *sizes.entry(current[pin.as_str()]).or_default() += 1;
+    }
+    // One surviving representative per former component is sufficient.
+    // Prefer the drawn tree's root when naming the affected connection.
+    let mut first = BTreeMap::new();
+    if let Some(pin) = root
+        && let Some(&group) = previous.get(pin)
+    {
+        first.insert(group, pin);
+    }
+    for pin in pins.iter().map(String::as_str) {
+        let group = current[pin];
+        if let Some(&old) = previous.get(pin) {
+            let peer = *first.entry(old).or_insert(pin);
+            if current[peer] != group {
+                return Some((pin, peer));
+            }
+        } else if sizes[&group] == 1 {
+            let peer = if pin == pins[0] { &pins[1] } else { &pins[0] };
+            return Some((pin, peer));
+        }
+    }
+    None
 }
 
 pub(super) fn check_edit(
@@ -247,70 +282,86 @@ pub(super) fn check_edit(
         RouteEdit::Set(net) => Some(net),
         _ => None,
     };
-    let mut old = None;
-
-    for issue in drawing
+    let current = drawing.pin_components();
+    let mut conflicts = drawing
         .issues
         .iter()
-        .filter(|i| matches!(i.code, "routeConflict" | "routeFailed"))
-    {
-        if old.is_none() {
-            old = Some(layout::layout(before)?)
-        }
-        let direct = issue.code == "routeConflict";
-        // Compare to the actual previous drawing. Removing fixed trees
-        // from the edited drawing would keep newly blocked ports in place.
-        let old = old.as_ref().unwrap();
-        let [a, b] = &issue.targets;
-        let existing = old.issues.iter().filter(|i| i.code == issue.code).any(|i| {
-            if direct {
-                return i.targets == issue.targets && i.area == issue.area;
-            }
-            // Routing can choose the other endpoint as its root.
-            let [x, y] = &i.targets;
-            let same = |from: &layout::Target, to: &layout::Target| {
-                edit.same_pin(&before.0, &from.id, &to.id)
-            };
-            old.pins[&x.id].net_id == drawing.pins[&a.id].net_id
-                && ((same(x, a) && same(y, b)) || (same(x, b) && same(y, a)))
-        });
-        let newly_fixed = direct
-            && changed
-                .is_some_and(|net| issue.targets.iter().any(|t| t.kind == "net" && t.id == net));
-        if existing && !newly_fixed {
+        .filter(|i| i.code == "routeConflict")
+        .peekable();
+    let mut split = after
+        .0
+        .nets
+        .iter()
+        .filter(|(_, pins)| {
+            pins.windows(2)
+                .any(|p| current[p[0].as_str()] != current[p[1].as_str()])
+        })
+        .peekable();
+    // Only a split or a collision needs the previous layout.
+    if conflicts.peek().is_none() && split.peek().is_none() {
+        return Ok(());
+    }
+    let old = layout::layout(before)?;
+    for issue in conflicts {
+        let newly_fixed =
+            changed.is_some_and(|net| issue.targets.iter().any(|t| t.kind == "net" && t.id == net));
+        if !newly_fixed
+            && old
+                .issues
+                .iter()
+                .any(|i| i.code == issue.code && i.targets == issue.targets && i.area == issue.area)
+        {
             continue;
         }
-        let (net, location) = if let Some(id) = changed {
-            (id, path(id))
-        } else if direct {
-            (a.id.as_str(), path(&a.id))
-        } else {
-            // A failed automatic branch has a file net but no routes entry.
-            let id = drawing.pins[&a.id].net_id.unwrap();
-            (id, net_path(id))
-        };
+        let [a, b] = &issue.targets;
+        let net = changed.unwrap_or(&a.id);
         let block = match b.kind {
             "pin" => drawing.pins.get(&b.id).map(|p| p.part_id),
             "symbol" => Some(b.id.as_str()),
             _ => None,
         };
-        let advice = if direct || changed.is_some() {
-            "Use clearNetRoute on the fixed net, then retry."
-        } else {
-            "No path for this automatic branch. Move the part or port clear of required bends and other wires."
-        };
         let mut error = Error::invalid(
             net,
             format!(
-                "{}: {} {} and {} {} at {:?}..{:?} (scene). {advice}",
+                "{}: {} {} and {} {} at {:?}..{:?} (scene). Use clearNetRoute on the fixed net, then retry.",
                 issue.code, a.kind, a.id, b.kind, b.id, issue.area.min, issue.area.max
             ),
-        )
-        .at(issue.code, location);
-        if direct {
-            error.related_ids = after.0.nets[net].clone();
-        }
+        ).at(issue.code, path(net));
+        error.related_ids = after.0.nets[net].clone();
         return Err(failure(error, block));
+    }
+    let previous = old
+        .pin_components()
+        .into_iter()
+        .filter_map(|(id, group)| edit.pin_after(&before.0, id).map(|pin| (pin, group)))
+        .collect();
+    for (net, pins) in split {
+        let root = drawing
+            .segments
+            .iter()
+            .find(|s| s.net_id == net)
+            .map(|s| s.terminals[0]);
+        let Some((a, b)) = disconnected(pins, &previous, &current, root) else {
+            continue;
+        };
+        let (target, location, advice) = match changed {
+            Some(id) => (
+                id,
+                path(id),
+                "Use clearNetRoute on the fixed net, then retry.",
+            ),
+            None => (
+                net.as_str(),
+                net_path(net),
+                "Move the part or port clear of required bends and other wires.",
+            ),
+        };
+        let mut error = Error::invalid(target, format!(
+            "routeFailed: pin {a} at {:?} and pin {b} at {:?} (scene) are disconnected on net {net}. {advice}",
+            drawing.pins[a].at, drawing.pins[b].at
+        )).at("routeFailed", location);
+        error.related_ids = vec![a.to_owned(), b.to_owned()];
+        return Err(failure(error, Some(drawing.pins[b].part_id)));
     }
     Ok(())
 }
