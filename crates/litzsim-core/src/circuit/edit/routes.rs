@@ -129,20 +129,35 @@ fn missing(net: &str, location: String) -> Error {
 pub(super) fn check_instances(
     before: &Document,
     after: &Document,
-    name: &str,
+    changed: &BTreeMap<String, usize>,
 ) -> Result<(), Error> {
-    let uses = |parts: &BTreeMap<String, Part>| {
-        parts
-            .values()
-            .any(|part| part.definition.as_deref() == Some(name))
+    if changed.is_empty() {
+        return Ok(());
+    }
+    // Check each affected drawing once, even for shared or nested imports.
+    let last_edit = |parts: &BTreeMap<String, Part>| {
+        changed
+            .iter()
+            .filter_map(|(name, &index)| {
+                parts
+                    .values()
+                    .filter_map(|part| part.definition.as_deref())
+                    .any(|used| used == name || after.0.definition_chain(used, name).is_some())
+                    .then_some(index)
+            })
+            .max()
     };
-    if !after.0.routes.is_empty() && uses(&after.0.parts) {
-        check_edit(before, after, None)?;
+    if !after.0.routes.is_empty()
+        && let Some(index) = last_edit(&after.0.parts)
+    {
+        check_edit(before, after, None).map_err(|e| super::operation_failed(e, index))?;
     }
     for (owner, def) in &after.0.subcircuits {
-        if !def.routes.is_empty() && uses(&def.parts) {
+        if !def.routes.is_empty()
+            && let Some(index) = last_edit(&def.parts)
+        {
             check_edit(&before.scoped(owner)?, &after.scoped(owner)?, None)
-                .map_err(|error| in_definition(error, owner))?;
+                .map_err(|e| super::operation_failed(in_definition(e, owner), index))?;
         }
     }
     Ok(())

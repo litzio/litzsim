@@ -4750,11 +4750,7 @@ fn pfc_junction_matches_serve_and_round_trips_as_one_edit() {
     assert_eq!(inspect()["revision"], revision);
 }
 
-#[test]
-fn port_edits_check_fixed_wires_in_each_using_sheet_before_saving() {
-    let folder = TestDirectory::new("port-route");
-    let file = "case.litzsim";
-    let path = folder.0.join(file);
+fn port_route_case(nested: bool) -> Value {
     let sheet = json!({
         "parts":{
             "l":{"type":"ground","parameters":{},"showName":false},
@@ -4765,23 +4761,32 @@ fn port_edits_check_fixed_wires_in_each_using_sheet_before_saving() {
         "nets":{"a":["l.ref","r.ref"]},
         "routes":{"a":{"points":[[-6,2],[6,2]],"edges":[[0,1]],"pins":{"l.ref":0,"r.ref":1}}}
     });
+    let mut source = json!({
+        "version":21,"simulation":{"timeStep_s":1e-6,"stopTime_s":0.001},
+        "parts":{},"layout":{},"nets":{},
+        "subcircuits":{"A":{
+            "parts":{"P":{"type":"port","parameters":{"side":"left"}}},
+            "layout":{"P":{"x":0,"y":0}},"nets":{}
+        }}
+    });
+    if !nested {
+        source
+            .as_object_mut()
+            .unwrap()
+            .extend(sheet.as_object().unwrap().clone());
+    } else {
+        source["subcircuits"]["Parent"] = sheet;
+    }
+    source
+}
+
+#[test]
+fn port_edits_check_fixed_wires_in_each_using_sheet_before_saving() {
+    let folder = TestDirectory::new("port-route");
+    let file = "case.litzsim";
+    let path = folder.0.join(file);
     for prefix in ["", "/subcircuits/Parent"] {
-        let mut source = json!({
-            "version":21,"simulation":{"timeStep_s":1e-6,"stopTime_s":0.001},
-            "parts":{},"layout":{},"nets":{},
-            "subcircuits":{"A":{
-                "parts":{"P":{"type":"port","parameters":{"side":"left"}}},
-                "layout":{"P":{"x":0,"y":0}},"nets":{}
-            }}
-        });
-        if prefix.is_empty() {
-            source
-                .as_object_mut()
-                .unwrap()
-                .extend(sheet.as_object().unwrap().clone());
-        } else {
-            source["subcircuits"]["Parent"] = sheet.clone();
-        }
+        let mut source = port_route_case(!prefix.is_empty());
         let bytes = serde_json::to_vec(&source).unwrap();
         std::fs::write(&path, &bytes).unwrap();
         let before = folder.run(&["inspect", file, "--json"], true);
@@ -4836,13 +4841,92 @@ fn port_edits_check_fixed_wires_in_each_using_sheet_before_saving() {
         let route_path = format!("{prefix}/routes");
         assert_eq!(
             safe["document"].pointer(&route_path).unwrap(),
-            &sheet["routes"]
+            source.pointer(&route_path).unwrap()
         );
 
         let routes = source.pointer_mut(&route_path).unwrap();
-        *routes = json!({"WRONG":sheet["routes"]["a"]});
+        *routes = json!({"WRONG":routes["a"]});
         std::fs::write(&path, source.to_string()).unwrap();
         let invalid = folder.run(&["inspect", file, "--json"], false);
         assert_eq!(invalid["error"]["path"], format!("{route_path}/WRONG"));
     }
+}
+
+#[test]
+fn port_import_checks_nested_users_before_saving() {
+    let folder = TestDirectory::new("port-import");
+    let file = "target.litzsim";
+    let path = folder.0.join(file);
+    let mut target = port_route_case(true);
+    target["parts"]["U"] = json!({"type":"subcircuit","definition":"Parent","parameters":{}});
+    target["layout"]["U"] = json!({"x":0,"y":0});
+    let bytes = serde_json::to_vec(&target).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    let before = folder.run(&["layout", file, "--json", "--in", "Parent"], true);
+    assert_eq!(before["issues"], json!([]));
+    let revision = before["revision"].as_str().unwrap();
+    let check = |response: Value, operation: usize, obstacle: &str| {
+        let error = &response["error"];
+        assert_eq!(error["code"], "operationFailed");
+        assert_eq!(error["operation"], operation);
+        assert_eq!(error["reason"], "routeConflict");
+        assert_eq!(error["targetId"], "a");
+        assert_eq!(error["path"], "/subcircuits/Parent/routes/a");
+        assert!(
+            error["message"].as_str().unwrap().contains(obstacle),
+            "{error}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    };
+
+    let mut source = json!({
+        "version":21,"simulation":target["simulation"],"parts":{},"layout":{},"nets":{},
+        "subcircuits":{"A":target["subcircuits"]["A"]}
+    });
+    let replace = |source: &Value, name: &str| {
+        std::fs::write(folder.0.join("source.litzsim"), source.to_string()).unwrap();
+        folder.run(
+            &[
+                "import",
+                file,
+                "--expect",
+                revision,
+                "--name",
+                name,
+                "--from",
+                "source.litzsim",
+                "--replace",
+            ],
+            false,
+        )
+    };
+    source["subcircuits"]["A"]["parts"]["P"]["parameters"]["side"] = json!("bottom");
+    check(replace(&source, "A"), 1, "pin X1.P");
+    let a = &mut source["subcircuits"]["A"];
+    a["parts"]["P"]["parameters"]["side"] = json!("left");
+    a["parts"]["Q"] = json!({"type":"port","parameters":{"side":"left"}});
+    a["layout"]["Q"] = json!({"x":0,"y":5});
+    check(replace(&source, "A"), 1, "symbol X1");
+
+    // A can also be replaced as a dependency of a newly imported definition.
+    source["subcircuits"]["Wrapper"] = json!({
+        "parts":{"Y":{"type":"subcircuit","definition":"A","parameters":{}}},
+        "layout":{"Y":{"x":0,"y":0}},"nets":{}
+    });
+    check(replace(&source, "Wrapper"), 1, "symbol X1");
+
+    // K exists only during this batch. Its final rename is still a port edit.
+    let ops = json!([
+        {"op":"rename","id":"P","newId":"K"},
+        {"op":"setParameter","id":"K","key":"side","value":"bottom"},
+        {"op":"rename","id":"K","newId":"Z"}
+    ]);
+    std::fs::write(folder.0.join("ops.json"), ops.to_string()).unwrap();
+    let result = folder.run(
+        &[
+            "apply", file, "--expect", revision, "--ops", "ops.json", "--in", "A",
+        ],
+        false,
+    );
+    check(result, 3, "pin X1.Z");
 }

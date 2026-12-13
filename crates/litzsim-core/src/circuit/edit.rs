@@ -518,6 +518,15 @@ pub fn apply(
     expected_revision: &str,
     ops: &[Operation],
 ) -> Result<EditResult, Error> {
+    apply_in(document, expected_revision, ops, None)
+}
+
+fn apply_batch(
+    document: &Document,
+    expected_revision: &str,
+    ops: &[Operation],
+    edits: &mut EditPaths,
+) -> Result<EditResult, Error> {
     let before = check_revision(document, expected_revision)?;
     let mut next = document.clone();
     // Current ID → original ID, only for surviving parts from before the batch.
@@ -527,9 +536,14 @@ pub fn apply(
         .keys()
         .map(|id| (id.as_str(), id.as_str()))
         .collect();
-    let mut edits = EditPaths::default();
     let mut remaining = ops.iter().enumerate().peekable();
     while let Some((index, op)) = remaining.next() {
+        // Resolve IDs against this step, including ports renamed twice in one batch.
+        if let Some(scope) = &next.0.scope
+            && next.0.edits_ports(op)
+        {
+            edits.definitions.insert(scope.name.clone(), index);
+        }
         next.0
             .guard_routes(op)
             .map_err(|e| operation_failed(e, index))?;
@@ -581,7 +595,14 @@ pub fn apply(
                 bundle,
                 source,
                 replace,
-            } => next.0.import_subcircuit(bundle, source, *replace),
+            } => next
+                .0
+                .import_subcircuit(bundle, source, *replace)
+                .map(|replaced| {
+                    edits
+                        .definitions
+                        .extend(replaced.into_iter().map(|name| (name, index)));
+                }),
             Operation::ExpandSubcircuit { id } => next.0.expand_subcircuit(id).map(|()| {
                 origins.remove(id.as_str());
                 edits.parts.remove(id);
@@ -666,9 +687,23 @@ pub fn apply_in(
     ops: &[Operation],
     scope: Option<&str>,
 ) -> Result<EditResult, Error> {
-    let Some(name) = scope else {
-        return apply(document, expected_revision, ops);
-    };
+    let mut edits = EditPaths::default();
+    let result = match scope {
+        Some(name) => apply_definition(document, expected_revision, ops, name, &mut edits),
+        None => apply_batch(document, expected_revision, ops, &mut edits),
+    }?;
+    // Both paths have now refreshed the blocks and validated the complete file.
+    routes::check_instances(document, &result.document, &edits.definitions)?;
+    Ok(result)
+}
+
+fn apply_definition(
+    document: &Document,
+    expected_revision: &str,
+    ops: &[Operation],
+    name: &str,
+    edits: &mut EditPaths,
+) -> Result<EditResult, Error> {
     let before = check_revision(document, expected_revision)?;
     if let Some(index) = ops
         .iter()
@@ -690,13 +725,8 @@ pub fn apply_in(
             .guard_instances(name)
             .map_err(|e| operation_failed(e, index))?;
     }
-    let edited = apply(&body, &body.revision(), ops).map_err(|error| in_definition(error, name))?;
-    // Later operations can refer to a port added or renamed in this batch.
-    let last_port_edit = port_edit.map(|first| {
-        ops.iter()
-            .rposition(|op| body.0.edits_ports(op) || edited.document.0.edits_ports(op))
-            .unwrap_or(first)
-    });
+    let edited = apply_batch(&body, &body.revision(), ops, edits)
+        .map_err(|error| in_definition(error, name))?;
     let port = |id: &String| body.0.parts.get(id).is_some_and(|part| is_port(&part.kind));
     let renamed: BTreeMap<_, _> = edited
         .receipt
@@ -741,10 +771,6 @@ pub fn apply_in(
     }
     next.refresh_projection()
         .and_then(|()| next.numeric().0.validate())?;
-    if let Some(index) = last_port_edit {
-        routes::check_instances(document, &next, name)
-            .map_err(|error| operation_failed(error, index))?;
-    }
     let mut receipt = edited.receipt;
     receipt.before_revision = before;
     receipt.after_revision = next.revision();
@@ -762,6 +788,8 @@ fn operation_failed(mut error: Error, index: usize) -> Error {
 
 #[derive(Default)]
 struct EditPaths {
+    // Last port edit or replacement, by definition (including imported dependencies).
+    definitions: BTreeMap<String, usize>,
     parts: BTreeMap<String, BTreeMap<String, usize>>,
     variables: BTreeMap<String, usize>,
     pasted: BTreeMap<String, usize>,

@@ -601,7 +601,7 @@ impl Circuit {
         bundle: &SubcircuitBundle,
         source: &SubcircuitSource,
         replace: bool,
-    ) -> Result<(), Error> {
+    ) -> Result<Vec<String>, Error> {
         if self.scope.is_some() {
             return Err(Error::invalid(
                 &source.definition,
@@ -641,6 +641,7 @@ impl Circuit {
             }
         }
         let mut imports = BTreeMap::new();
+        let mut replaced = Vec::new();
         for name in names {
             let mut incoming = bundle.0[name].clone();
             for value in incoming.variables.values_mut() {
@@ -703,6 +704,7 @@ impl Circuit {
                     .map(|(id, _)| id.clone())
                     .collect();
                 self.update_ports(name, &removed, &BTreeMap::new())?;
+                replaced.push(name.to_owned());
             }
             incoming.source = Some(SubcircuitSource {
                 file: source.file.clone(),
@@ -712,6 +714,6 @@ impl Circuit {
         }
         self.subcircuits.extend(imports);
         self.refresh_blocks();
-        Ok(())
+        Ok(replaced)
     }
 }
