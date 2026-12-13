@@ -1,6 +1,8 @@
+pub(super) mod fixed;
+
 use super::{
-    GRID_PITCH, Issue, JUMP_RADIUS, Jump, Junction, Layout, Obstacle, Pin, Point, Rect, Segment,
-    Target, add, lead_direction, scene,
+    GRID_PITCH, Issue, JUMP_RADIUS, Jump, Junction, Layout, Obstacle, Pin, Point, Rect, RouteTree,
+    Segment, Target, add, lead_direction, scene,
 };
 use crate::circuit::Document;
 use std::cell::Cell;
@@ -94,6 +96,11 @@ struct Board<'a, 'b> {
     optional: bool,
     #[cfg(test)]
     expanded: Cell<usize>,
+}
+
+fn jump_envelope(point: Point) -> Rect {
+    let rim = JUMP_RADIUS + 4;
+    Rect::between(add(point, [-rim, -rim]), add(point, [rim, 4]))
 }
 
 fn distance(a: Point, b: Point) -> i64 {
@@ -190,7 +197,6 @@ impl Board<'_, '_> {
         )));
 
         // Keep a heavily obstructed edit from searching the full Cartesian grid.
-        const MAX_EXPANDED: usize = 4096;
         let mut expanded = 0;
         while let Some(Reverse((_, _, _, cost, state @ (point, previous_axis)))) = queue.pop() {
             if best[&state].0 != cost {
@@ -300,34 +306,38 @@ impl Board<'_, '_> {
             let Some(contact) = wire.intersection(obstacle.bounds) else {
                 return true;
             };
-            obstacle.symbol.is_some_and(|(part, center)| {
-                let owns_pin = |at| {
-                    self.pins
-                        .get(&at)
-                        .is_some_and(|pins| pins.iter().any(|(_, pin)| pin.part_id == part))
-                };
-                if contact.min == contact.max
-                    && (contact.min == a || contact.min == b)
-                    && owns_pin(contact.min)
-                {
-                    return true;
-                }
-                // The terminal face contains only the tip of its lead. Meeting
-                // it tangentially lets opposing tips share a straight rail.
-                let normal = if axis == Axis::Horizontal { 1 } else { 0 };
-                let mut tip = center;
-                tip[normal] = a[normal];
-                obstacle.terminal_face_is_clear
-                    && (a[normal] == obstacle.bounds.min[normal]
-                        || a[normal] == obstacle.bounds.max[normal])
-                    && owns_pin(tip)
-            })
+            self.allows_contact(wire, axis, obstacle, contact)
+        })
+    }
+
+    fn allows_contact(&self, wire: Rect, axis: Axis, obstacle: &Obstacle, contact: Rect) -> bool {
+        let Rect { min: a, max: b } = wire;
+        obstacle.symbol.is_some_and(|(part, center)| {
+            let owns_pin = |at| {
+                self.pins
+                    .get(&at)
+                    .is_some_and(|pins| pins.iter().any(|(_, pin)| pin.part_id == part))
+            };
+            if contact.min == contact.max
+                && (contact.min == a || contact.min == b)
+                && owns_pin(contact.min)
+            {
+                return true;
+            }
+            // The terminal face contains only the tip of its lead. Meeting
+            // it tangentially lets opposing tips share a straight rail.
+            let normal = if axis == Axis::Horizontal { 1 } else { 0 };
+            let mut tip = center;
+            tip[normal] = a[normal];
+            obstacle.terminal_face_is_clear
+                && (a[normal] == obstacle.bounds.min[normal]
+                    || a[normal] == obstacle.bounds.max[normal])
+                && owns_pin(tip)
         })
     }
 
     fn jump_fits(&self, point: Point) -> bool {
-        let rim = JUMP_RADIUS + 4;
-        let envelope = Rect::between(add(point, [-rim, -rim]), add(point, [rim, 4]));
+        let envelope = jump_envelope(point);
         self.obstacles
             .iter()
             .all(|obstacle| envelope.intersection(obstacle.bounds).is_none())
@@ -391,6 +401,7 @@ pub(super) fn route<'a>(
     document: &'a Document,
     obstacles: &[Obstacle<'a>],
     layout: &mut Layout<'a>,
+    fixed: &BTreeMap<String, RouteTree>,
 ) -> usize {
     let Layout {
         pins,
@@ -435,6 +446,9 @@ pub(super) fn route<'a>(
         .collect();
     let mut bends: BTreeMap<Point, BTreeSet<&str>> = BTreeMap::new();
     for (net, terminals) in document.layout_nets() {
+        if fixed.contains_key(net) {
+            continue;
+        }
         for terminal in terminals.iter().filter(|_| terminals.len() > 1) {
             if let Some(bend) = document.layout_bend(terminal) {
                 bends.entry(scene(bend)).or_default().insert(net);
@@ -446,7 +460,14 @@ pub(super) fn route<'a>(
         lead_points.entry(pins[id].at).or_default().push(axis);
     }
     let mut board = Board {
-        grid: Grid::new(grid_pins.keys().chain(bends.keys()).copied(), obstacles),
+        grid: Grid::new(
+            grid_pins
+                .keys()
+                .chain(bends.keys())
+                .copied()
+                .chain(segments.iter().flat_map(|s| [s.from, s.to])),
+            obstacles,
+        ),
         obstacles,
         pins: grid_pins,
         bends,
@@ -459,14 +480,27 @@ pub(super) fn route<'a>(
         expanded: Cell::new(0),
     };
 
+    if !fixed.is_empty() {
+        board.reserve_fixed(segments, jumps, issues);
+    }
+    let fixed_wires = board.wires.clone();
+    let fixed_jumps = jumps.len();
     let (mut routes, failed_after_rail) =
-        first_pass(&mut board, document, pins, &leads, jumps, true);
+        first_pass(&mut board, document, pins, &leads, jumps, fixed, true);
     // A rail can close off a later net. Compare complete drawings on a
     // clean board so the fallback has exactly the original search space.
     if failed_after_rail {
-        board.wires.clear();
-        let mut plain_jumps = Vec::new();
-        let (plain, _) = first_pass(&mut board, document, pins, &leads, &mut plain_jumps, false);
+        board.wires = fixed_wires;
+        let mut plain_jumps = jumps[..fixed_jumps].to_vec();
+        let (plain, _) = first_pass(
+            &mut board,
+            document,
+            pins,
+            &leads,
+            &mut plain_jumps,
+            fixed,
+            false,
+        );
         let score = |routes: &Routes, crossings| {
             let failures: usize = routes.values().map(|(_, r)| r.failures.len()).sum();
             let turns: usize = routes.values().map(|(_, r)| r.turns).sum();
@@ -491,7 +525,9 @@ pub(super) fn route<'a>(
             if board.extra_left.get() == 0 {
                 break;
             }
-            let (ids, route) = routes.get_mut(net).unwrap();
+            let Some((ids, route)) = routes.get_mut(net) else {
+                continue; // Fixed nets are never rerouted.
+            };
             if !route.automatic() || (power && (ids.len() == 2 || route.turns == 0)) {
                 continue;
             }
@@ -545,13 +581,14 @@ fn first_pass<'a>(
     pins: &BTreeMap<String, Pin>,
     leads: &BTreeMap<&str, Axis>,
     jumps: &mut Vec<Jump<'a>>,
+    fixed: &BTreeMap<String, RouteTree>,
     allow_rails: bool,
 ) -> (Routes<'a>, bool) {
     let mut routes = BTreeMap::new();
     let mut used_rail = false;
     let mut failed_after_rail = false;
     for (net, ids) in document.layout_nets() {
-        if ids.len() < 2 {
+        if ids.len() < 2 || fixed.contains_key(net) {
             continue;
         }
         // Grow the tree in sheet order, attaching unbent terminals first.
@@ -595,6 +632,7 @@ fn first_pass<'a>(
     (routes, failed_after_rail)
 }
 
+const MAX_EXPANDED: usize = 4096;
 const MAX_EXTRA: usize = 1024;
 
 // One crossing can pay for two bends. Limit added wire separately so

@@ -5,6 +5,7 @@ mod symbols;
 use crate::circuit::{ClockChoices, Document, Error, LabelWarning, RecordQuantity};
 use crate::solver::{InheritedClock, inherited_clocks};
 pub use quality::{LabelCandidate, LayoutQuality};
+pub use routing::fixed::RouteTree;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -178,7 +179,7 @@ pub struct Junction<'a> {
     pub net_id: &'a str,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Jump<'a> {
     pub at: Point,
@@ -263,6 +264,16 @@ struct Obstacle<'a> {
 
 /// Compute the schematic from the normalized document, in scene units.
 pub fn layout(document: &Document) -> Result<Layout<'_>, Error> {
+    layout_with_routes(document, &BTreeMap::new())
+}
+
+/// Preview fixed file nets in memory. Invalid trees fail before routing.
+/// Geometric conflicts keep both targets and their area as `routeConflict`
+/// issues so a caller can reject the change and display the offending wires.
+pub fn layout_with_routes<'a>(
+    document: &'a Document,
+    routes: &BTreeMap<String, RouteTree>,
+) -> Result<Layout<'a>, Error> {
     let mut connections = document.circuit().connections();
     let signal_nets = connections.signal_nets().collect();
     let inherited_clocks = inherited_clocks(document.numeric(), &connections).unwrap_or_default();
@@ -333,10 +344,21 @@ pub fn layout(document: &Document) -> Result<Layout<'_>, Error> {
             terminal_face_is_clear: symbol.kind != "label",
         })
         .collect();
+    let mut fixed_turns = 0;
+    for (id, tree) in routes {
+        let (net, terminals) = document
+            .layout_nets()
+            .get_key_value(id)
+            .ok_or_else(|| Error::invalid(id, format!("routes.{id} has no matching file net")))?;
+        let tree = tree.normalized(net, terminals, &inspection.pin_positions)?;
+        fixed_turns += routing::fixed::draw_fixed(net, terminals, &tree, &mut result);
+    }
+    let reserved = routing::fixed::label_clearance(&result.segments);
     result.labels = symbols::place_labels(
         captions,
         &result.symbols,
         &result.pins,
+        &reserved,
         &mut obstacles,
         &mut result.issues,
     );
@@ -356,9 +378,24 @@ pub fn layout(document: &Document) -> Result<Layout<'_>, Error> {
             }
         }
     }
-    let bend_count = routing::route(document, &obstacles, &mut result);
+    let bend_count = routing::route(document, &obstacles, &mut result, routes) + fixed_turns;
     result.quality = LayoutQuality::summarize(&result, bend_count);
     Ok(result)
+}
+
+impl Layout<'_> {
+    /// Reject a conflicting preview without losing the geometry or the
+    /// remaining diagnostics in the drawing.
+    pub fn check_route_conflicts(&self) -> Result<(), &Issue> {
+        match self
+            .issues
+            .iter()
+            .find(|issue| issue.code == "routeConflict")
+        {
+            Some(issue) => Err(issue),
+            None => Ok(()),
+        }
+    }
 }
 
 /// Split a net at one routed segment of this document's layout. Returns the
