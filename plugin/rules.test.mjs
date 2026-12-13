@@ -4,7 +4,7 @@ import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSyn
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { openCircuits, startRequest } from "./host.mjs";
+import { exampleDrawings, openCircuits, startRequest } from "./host.mjs";
 import {
   TRACE_COLORS, addPlotSignal, applyToAll, autoRange, axisUnits, defaultRun, formatValue, keepSignals, keepView, niceStep, panRange, readTimeAxis, ticks, toggleSignalAxis,
   plotRanges, plotSignalLabel, renamePlotSignal, resetPlotRanges, searchPlotChannels, showsTimeAxis, tickLabels, timeAxisProblem, zoomAxis, zoomRange,
@@ -294,6 +294,27 @@ test("creating blank and bundled circuits returns a saved revision and never rep
     assert.deepEqual(readFileSync(original), source);
   } finally {
     rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test("example cards validate the batch before reading and keep each drawing with its file", async () => {
+  const directory = path.join(root, "examples");
+  const files = ["trig-control.litzsim", "buck.litzsim"];
+  const calls = [];
+  const invoke = (op, input) => {
+    calls.push(op);
+    return send(op, input);
+  };
+  for (const invalid of ["../buck.litzsim", "unknown.litzsim", files[0]]) {
+    const result = await exampleDrawings(invoke, directory, [files[0], invalid]);
+    assert.equal(result.error.code, "invalidRequest");
+    assert.deepEqual(calls.splice(0), ["listExamples"]);
+  }
+  const { drawings } = await exampleDrawings(invoke, directory, files);
+  assert.deepEqual(calls, ["listExamples", "inspect", "layout", "inspect", "layout"]);
+  for (const [index, file] of files.entries()) {
+    const { document } = await call("inspect", { file: path.join(directory, file), only: "document" });
+    assert.deepEqual(drawings[index], { file, layout: await call("layout", { document }), parts: document.parts });
   }
 });
 
