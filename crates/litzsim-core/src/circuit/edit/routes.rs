@@ -108,7 +108,7 @@ impl Circuit {
         for tree in candidates {
             view.0.routes.insert(net.into(), tree);
             view.0.normalize_sheet()?;
-            if let Err(e) = check_edit(&before, &view, Some(net), None) {
+            if let Err(e) = check_edit(&before, &view, Some(net), |e, _| e) {
                 failure.get_or_insert(e);
                 continue;
             }
@@ -147,22 +147,28 @@ pub(super) fn check_instances(
             })
             .max()
     };
+    let check = |old: &Document, new: &Document, fallback| {
+        check_edit(old, new, None, |error, block| {
+            let index = block
+                .and_then(|id| new.0.parts.get(id))
+                .and_then(|p| p.definition.as_ref())
+                .and_then(|name| changed.get(name))
+                .copied()
+                .unwrap_or(fallback);
+            super::operation_failed(error, index)
+        })
+    };
     if !after.0.routes.is_empty()
         && let Some(index) = last_edit(&after.0.parts)
     {
-        check_edit(before, after, None, Some((changed, index)))?;
+        check(before, after, index)?;
     }
     for (owner, def) in &after.0.subcircuits {
         if !def.routes.is_empty()
             && let Some(index) = last_edit(&def.parts)
         {
-            check_edit(
-                &before.scoped(owner)?,
-                &after.scoped(owner)?,
-                None,
-                Some((changed, index)),
-            )
-            .map_err(|e| in_definition(e, owner))?;
+            check(&before.scoped(owner)?, &after.scoped(owner)?, index)
+                .map_err(|e| in_definition(e, owner))?;
         }
     }
     Ok(())
@@ -172,20 +178,8 @@ pub(super) fn check_edit(
     before: &Document,
     after: &Document,
     changed: Option<&str>,
-    instances: Option<(&BTreeMap<String, usize>, usize)>,
+    failure: impl Fn(Error, Option<&str>) -> Error,
 ) -> Result<(), Error> {
-    let failure = |error, block: Option<&str>| match instances {
-        None => error,
-        Some((changed, fallback)) => {
-            let index = block
-                .and_then(|id| after.0.parts.get(id))
-                .and_then(|p| p.definition.as_ref())
-                .and_then(|name| changed.get(name))
-                .copied()
-                .unwrap_or(fallback);
-            super::operation_failed(error, index)
-        }
-    };
     let drawing = layout::layout(after).map_err(|e| {
         let net = e.target_id.clone().unwrap_or_default();
         failure(e.at("invalidRoute", path(&net)), None)
@@ -585,6 +579,20 @@ fn join(
     };
     let net = after.0.net_of(a).unwrap().to_owned();
     let drawing = layout::layout(before)?;
+    if let Some(jump) = drawing.jumps.iter().find(|j| {
+        sides.contains(&Some(j.horizontal_net_id)) && sides.contains(&Some(j.vertical_net_id))
+    }) {
+        return Err(failed(
+            Error::invalid(
+                fixed,
+                format!(
+                    "Cannot join net {} and net {} across their jump at {:?} (scene)",
+                    jump.horizontal_net_id, jump.vertical_net_id, jump.at
+                ),
+            ),
+            fixed,
+        ));
+    }
     let side = |pin: &str, id: Option<&str>| -> Result<Wires, Error> {
         let mut wires = Wires::default();
         if let Some(id) = id {

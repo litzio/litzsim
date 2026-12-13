@@ -308,7 +308,9 @@ impl Wires {
                             leg[last] = goal;
                             leg.dedup();
                             let kept = self.samples(&board.grid);
-                            if leg.windows(2).all(|w| clear(board, net, w[0], w[1], &kept)) {
+                            if ends_clear(&leg)
+                                && leg.windows(2).all(|w| clear(board, net, w[0], w[1], &kept))
+                            {
                                 self.edges.extend(leg.windows(2).map(|w| [w[0], w[1]]));
                                 continue;
                             }
@@ -351,6 +353,23 @@ impl Wires {
             },
         )?
     }
+}
+
+// The detached leg is absent from the board. Only its two ends can
+// change, and only neighboring segments may share a single endpoint.
+fn ends_clear(leg: &[Point]) -> bool {
+    if leg.len() < 3 {
+        return true;
+    }
+    [0, leg.len() - 2].into_iter().all(|i| {
+        let end = Rect::between(leg[i], leg[i + 1]);
+        leg.windows(2).enumerate().all(|(j, pair)| {
+            i == j
+                || end
+                    .intersection(Rect::between(pair[0], pair[1]))
+                    .is_none_or(|hit| i.abs_diff(j) == 1 && hit == Rect::point(leg[i.max(j)]))
+        })
+    })
 }
 
 fn clear(board: &Board, net: &str, a: Point, b: Point, kept: &BTreeSet<Point>) -> bool {

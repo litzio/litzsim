@@ -2614,6 +2614,66 @@ fn fixed_buck() -> Document {
 }
 
 #[test]
+fn fixed_route_reroutes_only_when_stretching_would_hit_the_same_leg() {
+    let mut file = json!({
+        "version":21,"simulation":{"timeStep_s":1e-6,"stopTime_s":0.001},
+        "parts":{},"layout":{},"nets":{"a":["A.n","B.p","C.p"]},
+        "routes":{"a":{
+            "points":[[0,0],[3,0],[3,-4],[-3,-4],[-3,3],[-9,3],[3,3]],
+            "edges":[[0,1],[1,2],[2,3],[3,4],[4,5],[4,6]],
+            "pins":{"A.n":0,"B.p":5,"C.p":6}
+        }}
+    });
+    for (id, x, y) in [("A", 0, -1), ("B", -9, 4), ("C", 3, 4)] {
+        file["parts"][id] =
+            json!({"type":"resistor","parameters":{"resistance_ohm":10},"showName":false});
+        file["layout"][id] = json!({"x":x,"y":y,"rotation":90});
+    }
+    let d = Document::from_bytes(&serde_json::to_vec(&file).unwrap()).unwrap();
+    let short = route_batch(&d, json!([{"op":"move","id":"A","grid":[-2,-1]}]));
+    assert!(short.receipt.route_changes[0].rerouted_pins.is_empty());
+    let mut expected = d.0.routes["a"].clone();
+    expected.points[expected.pins["A.n"]] = [-2, 0];
+    assert_eq!(short.document.0.routes["a"], expected);
+
+    let direct = json!({"op":"move","id":"A","grid":[-5,-1]});
+    for ops in [
+        json!([direct]),
+        json!([{"op":"move","id":"A","grid":[-5,-2]}, direct]),
+    ] {
+        let result = route_batch(&d, ops);
+        assert_eq!(result.receipt.route_changes[0].rerouted_pins, ["A.n"]);
+        let tree = &result.document.0.routes["a"];
+        assert_eq!(tree.points, [[-5, 0], [-9, 3], [-5, 3], [3, 3]]);
+        assert_eq!(tree.edges, [[0, 2], [1, 2], [2, 3]]);
+    }
+
+    // Without C, the entire bent path to B is a single leg.
+    let two = route_batch(&d, json!([{"op":"delete","id":"C"}])).document;
+    let result = route_batch(&two, json!([direct]));
+    assert_eq!(result.receipt.route_changes[0].rerouted_pins, ["A.n"]);
+    let tree = &result.document.0.routes["a"];
+    assert_eq!(tree.points.len(), 3);
+    assert_eq!(tree.points[tree.pins["A.n"]], [-5, 0]);
+    assert_eq!(tree.points[tree.pins["B.p"]], [-9, 3]);
+}
+
+#[test]
+fn fixed_buck_conflict_names_the_last_move_of_the_colliding_symbol() {
+    let d = fixed_buck();
+    let ops: Vec<Operation> = serde_json::from_value(json!([
+        {"op":"move","id":"C1","grid":[18,3]},
+        {"op":"move","id":"C1","grid":[15,6]},
+        {"op":"move","id":"PWM","grid":[4,4]}
+    ]))
+    .unwrap();
+    let error = apply(&d, &d.revision(), &ops).unwrap_err();
+    assert_eq!(error.reason, Some("routeConflict"));
+    assert!(error.message.contains("symbol C1"));
+    assert_eq!(error.operation, Some(2));
+}
+
+#[test]
 fn fixed_buck_preserves_rail_and_only_searches_the_moved_leg() {
     let d = fixed_buck();
     let up = route_batch(&d, json!([{"op":"move","id":"C1","grid":[18,3]}]));
@@ -2724,6 +2784,20 @@ fn fixed_route_connect_skips_pins_and_jumps_and_breaks_ties_by_normalized_tree()
         assert_eq!(tree.points[0], [-1, -5]);
         assert!(tree.points.contains(&[-1, 0]));
         if jump {
+            file["routes"]["b"] = json!({"points":[[0,-2],[0,2]],"edges":[[0,1]],
+                "pins":{"t.ref":0,"m.ref":1}});
+            let fixed = Document::from_bytes(&serde_json::to_vec(&file).unwrap()).unwrap();
+            let ops: Vec<Operation> = serde_json::from_value(json!([
+                {"op":"connect","a":"t.ref","b":"l.ref"}
+            ]))
+            .unwrap();
+            for crossing in [&d, &fixed] {
+                let error = apply(crossing, &crossing.revision(), &ops).unwrap_err();
+                assert_eq!(error.reason, Some("routeFailed"));
+                assert!(error.message.contains("net a") && error.message.contains("net b"));
+                assert!(error.message.contains("[0, 0]"));
+                assert!(error.message.contains("clearNetRoute"));
+            }
             assert_eq!(crate::layout::layout(&edited).unwrap().jumps[0].at, [0, 0]);
             assert!(!tree.points.contains(&[0, 0]));
         }

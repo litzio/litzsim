@@ -685,8 +685,13 @@ fn apply_batch(
         {
             let mut view = routing_view(&next, document, &origins);
             routes::adapt(&previous, &mut view, op, &mut rerouted)
-                .and_then(|()| routes::check_edit(&previous, &view, None, None))
                 .map_err(|e| operation_failed(e, last))?;
+            routes::check_edit(&previous, &view, None, |error, part| {
+                let movement = ops[index..=last].iter().rposition(
+                    |op| matches!(op, Operation::Move { id, .. } if Some(id.as_str()) == part),
+                );
+                operation_failed(error, movement.map_or(last, |offset| index + offset))
+            })?;
             next.0.routes = view.0.routes;
             next.0.bends = view.0.bends;
         }
