@@ -407,29 +407,77 @@ function drawnWireAt(layout, at, zoom) {
   return first;
 }
 
+export const startsWireDrag = (start, end) => Math.hypot(end[0] - start[0], end[1] - start[1]) >= 4;
+
+export function routeHandles(layout, netId) {
+  const handles = [];
+  for (const segment of layout.segments) {
+    if (segment.netId !== netId) continue;
+    const { from, to } = segment;
+    const at = from.map((n, i) => (n + to[i]) / 2);
+    handles.push({ at, segment, axis: from[0] === to[0] ? 0 : 1, netId });
+  }
+  const pins = Object.values(layout.pins);
+  for (const { at, netId: net } of layout.junctions) {
+    if (net === netId && !pins.some(pin => pin.at[0] === at[0] && pin.at[1] === at[1])) handles.push({ at, netId });
+  }
+  return handles;
+}
+
+export function handleAt(handles, [x, y], zoom) {
+  // In paint order, junctions are above segment handles. Ignore the outline.
+  return handles.findLast(({ at, segment }) => {
+    const dx = x * zoom - at[0] * zoom, dy = y * zoom - at[1] * zoom;
+    return segment ? Math.max(Math.abs(dx), Math.abs(dy)) <= 4 : Math.hypot(dx, dy) <= 7;
+  });
+}
+
+const selector = ({ terminals, from, to }) => ({ terminals, from, to });
+
+export function handleOp({ netId, at, segment, axis }, dx, dy) {
+  if (segment) {
+    const deltaGrid = [dx, dy][axis] / GRID;
+    return deltaGrid ? { op: "dragSegment", netId, segment: selector(segment), deltaGrid } : null;
+  }
+  const atGrid = at.map(value => value / GRID);
+  const toGrid = [(at[0] + dx) / GRID, (at[1] + dy) / GRID];
+  return dx || dy ? { op: "moveJunction", netId, atGrid, toGrid } : null;
+}
+
 /** The one edit a finished wire sends; the source net keeps its name, as with two clicked terminals. */
-export function connectOp(source, target) {
-  return { op: "connect", a: source.terminal, b: target.terminal };
+export function connectOp(source, target, layout, viaGrid = []) {
+  const op = { op: "connect", a: source.terminal, b: target.terminal };
+  if (viaGrid.length) op.viaGrid = viaGrid;
+  for (const [key, end] of [["attachA", source], ["attachB", target]]) {
+    if (end.segment === undefined || !layout) continue;
+    if (!viaGrid.length && !end.selected && !layout.fixedNetIds?.includes(end.netId)) continue;
+    // A tied branch or a point on the curved stroke has no unique grid selector.
+    if (end.branchTie || end.at.some(n => n % GRID)) return null;
+    const segment = layout.segments[end.segment];
+    if (segment?.netId !== end.netId) return null;
+    op[key] = { segment: selector(segment), grid: end.at.map(n => n / GRID) };
+  }
+  return op;
 }
 
 /**
  * Ask the core about a connection before the wire is released. `apply` sends the ops against
- * the shown document and throws the core failure; its result is never kept except for showing
- * how the core would draw the joined net (`wires` as path data, `junctions`): its branch point can
- * differ from where the wire is released.
+ * the shown document and throws the core failure. Keep the full result for confirmation
+ * and the paths and junctions for highlighting the new net.
  */
 export async function checkConnection(apply, op) {
   try {
-    const { receipt, layout } = await apply([op]);
+    const response = await apply([op]);
+    const { receipt, layout } = response;
     const net = layout.pins[op.a].netId;
     return {
       ok: true,
-      shortedSources: receipt.shortedSources,
+      response, layout, shortedSources: receipt.shortedSources,
       wires: layout.segments.filter(wire => wire.netId === net).map(wire => wirePath(wire, layout.jumps)),
       junctions: layout.junctions.filter(junction => junction.netId === net).map(junction => junction.at),
     };
   } catch (failure) {
-    return { ok: false, message: failureText(failure) };
+    return { ok: false, message: failureText(failure), sceneArea: failure.sceneArea };
   }
 }
 
@@ -441,8 +489,9 @@ export function ambiguousText({ nets }) {
 }
 
 /** Status-bar text while a wire is drawn; `check` is the core's answer for the current target. */
-export function wireHint({ source, target, mode }, check) {
+export function wireHint({ source, target, mode, viaGrid = [] }, check) {
   const from = wireEndName(source);
+  if (!target && mode === "click") return `꺾임 ${viaGrid.length}개 · 빈 격자 클릭으로 추가 · 단자나 도선 클릭으로 연결 · Esc 취소`;
   if (!target) return `${from}에서 이을 단자나 배선을 ${mode === "click" ? "누르세요" : "향해 끌어 놓으세요"} · Esc 취소`;
   if (target.ambiguous) return `연결할 수 없음 · ${ambiguousText(target)}`;
   const pair = `${from} ↔ ${wireEndName(target)}`;
@@ -848,6 +897,7 @@ export function coreCall(invoke) {
       const error = new Error(response?.error?.message ?? "LitzSim core did not complete the request.");
       error.code = response?.error?.code;
       error.targetId = response?.error?.targetId;
+      error.sceneArea = response?.error?.sceneArea;
       error.hint = response?.error?.hint;
       error.reason = response?.error?.reason;
       error.relatedIds = response?.error?.relatedIds;

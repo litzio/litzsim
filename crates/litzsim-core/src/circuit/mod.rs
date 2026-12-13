@@ -101,6 +101,8 @@ pub struct Error {
     pub actual: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scene_area: Option<Box<crate::layout::Rect>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub related_ids: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -146,6 +148,7 @@ impl Error {
             expected: None,
             actual: None,
             reason: None,
+            scene_area: None,
             related_ids: Vec::new(),
             path: None,
             chain: None,
@@ -157,6 +160,11 @@ impl Error {
 
     pub(crate) fn parameter_domain(target: &str, key: &str, message: impl Into<String>) -> Self {
         Self::invalid(target, message).at("domain", variables::parameter_path(target, key))
+    }
+
+    pub(crate) fn in_scene(mut self, area: crate::layout::Rect) -> Self {
+        self.scene_area = Some(Box::new(area));
+        self
     }
 
     fn at(mut self, reason: &'static str, path: String) -> Self {

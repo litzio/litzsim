@@ -1,6 +1,6 @@
 import React from "react";
 // Wires are drawn with `wirePath`, the same pieces the editor picks a wire end from.
-import { SIGNAL_INK, wirePath, wireStyle } from "./rules.js";
+import { GRID, SIGNAL_INK, wirePath, wireStyle } from "./rules.js";
 import { ownEntry } from "./subcircuits.js";
 
 // Publication decision: white paper and black electrical ink in every theme.
@@ -91,14 +91,16 @@ export function SymbolThumbnail({ preview: { symbol, labels } }) {
 
 /** Keep each label's ink inside the padding of its core box; squeeze only if a glyph run is wider. */
 function fitLabels(group) {
-  for (const text of group.querySelectorAll("text[data-room]")) {
+  const labels = [...group.querySelectorAll("text[data-room]")];
+  for (const text of labels) {
     text.removeAttribute("textLength");
     text.removeAttribute("lengthAdjust");
-    const room = Number(text.dataset.room);
-    if (text.getComputedTextLength() > room) {
-      text.setAttribute("textLength", room);
-      text.setAttribute("lengthAdjust", "spacingAndGlyphs");
-    }
+  }
+  // Batch layout reads so fitting one label never forces the next to reflow.
+  const wide = labels.filter(text => text.getComputedTextLength() > Number(text.dataset.room));
+  for (const text of wide) {
+    text.setAttribute("textLength", text.dataset.room);
+    text.setAttribute("lengthAdjust", "spacingAndGlyphs");
   }
 }
 
@@ -135,8 +137,26 @@ function BlockSignalArrows({ layout, state }) {
   </g>;
 }
 
+function RouteGuides({ op, view, zoom, blocked }) {
+  if (!op) return null;
+  const { segment, toGrid, deltaGrid } = op;
+  let points;
+  if (segment) {
+    const axis = segment.from[0] === segment.to[0] ? 0 : 1;
+    points = [segment.from, segment.to].map(p => p.map((n, i) => i === axis ? n + deltaGrid * GRID : n));
+  } else {
+    const [x, y] = toGrid.map(n => n * GRID);
+    return <g pointerEvents="none" stroke={blocked ? WARNING : ACCENT} fill="none" strokeWidth={1 / zoom} strokeDasharray="5 4">
+      <path d={`M${view.x} ${y}h${view.width}M${x} ${view.y}v${view.height}`} />
+      <circle cx={x} cy={y} r={7 / zoom} />
+    </g>;
+  }
+  return <polyline points={join(points)} stroke={blocked ? WARNING : ACCENT} strokeWidth={3 / zoom}
+    pointerEvents="none" fill="none" strokeDasharray="5 4" />;
+}
+
 export function Schematic({
-  layout, parts, bypassCatalog, view, zoom, svgRef, selectedIds, pendingPin, hoverSegment, selectedWires, showGrid, marquee, preview, ghost, suggestion, wiring, verdict, joined,
+  layout, handles = [], contextNet, check, parts, bypassCatalog, view, zoom, svgRef, selectedIds, pendingPin, hoverSegment, selectedWires, showGrid, marquee, preview, ghost, suggestion, wiring, verdict, joined,
   recordings, recordingHover, showRecording, showNames, diagnosticParts,
   onSymbolDown, onPinDown, onSegmentDown, onEditLabel, onBackgroundDown, onPointerMove, onPointerUp, onPointerCancel,
   onPointerStart, onClick,
@@ -152,15 +172,21 @@ export function Schematic({
     const [from, to] = names.map(name => layout.pins[`${id}.${name}`]?.at);
     if (from && to) bypassLines.set(id, [from, to]);
   }
+  // Wire edits can change the route without changing any symbol or label.
+  const labelKey = React.useMemo(() => JSON.stringify(layout.labels), [layout.labels]);
   React.useLayoutEffect(() => {
     const group = labels.current;
     if (!group) return undefined;
     fitLabels(group);
     let live = true;
-    document.fonts?.ready.then(() => { if (live) fitLabels(group); });
+    if (document.fonts?.status === "loading") document.fonts.ready.then(() => { if (live) fitLabels(group); });
     return () => { live = false; };
-  });
-  const moving = preview ? layout.symbols.filter(symbol => preview.ids.includes(symbol.id)) : [];
+  }, [labelKey, showNames, zoom]);
+  const blocked = check && !check.ok;
+  const area = check?.sceneArea;
+  const cross = area && area.min.map((n, i) => (n + area.max[i]) / 2);
+  const selectedNet = contextNet ?? handles[0]?.netId ?? (check?.ok && preview?.handle?.netId);
+  const moving = preview?.ids && !check?.ok ? layout.symbols.filter(symbol => preview.ids.includes(symbol.id)) : [];
   const unpairedLabels = new Set(layout.labelWarnings?.map(warning => warning.partId));
   const tagInk = new Map(layout.symbols.filter(symbol => symbol.type === "label").map(({ id }) => [
     id, unpairedLabels.has(id) ? WARNING : layout.pins[`${id}.p`].signalDirection ? SIGNAL_INK : INK,
@@ -185,41 +211,20 @@ export function Schematic({
     }
   }
   const marked = recordingMarks.size ? layout.symbols.filter(symbol => recordingMarks.has(symbol.id)) : [];
-  return <svg ref={svgRef} role="group" aria-label="회로도" data-revision={layout.revision}
-    viewBox={`${view.x} ${view.y} ${view.width} ${view.height}`} width={view.width * zoom} height={view.height * zoom}
-    style={{ display: "block", background: PAPER, touchAction: "none", userSelect: "none" }}
-    onPointerDownCapture={onPointerStart} onPointerDown={onBackgroundDown} onPointerMove={onPointerMove}
-    onPointerUp={onPointerUp} onPointerCancel={onPointerCancel} onClick={onClick}>
-    <defs>
-      <pattern id={gridId} width={32} height={32} patternUnits="userSpaceOnUse" x={0} y={0}>
-        <circle cx={0} cy={0} r={1} fill="var(--id-color-border)" />
-      </pattern>
-    </defs>
-    <rect {...boxProps({ min: [view.x, view.y], max: [view.x + view.width, view.y + view.height] })}
-      fill={showGrid ? `url(#${gridId})` : PAPER} data-background="" />
-
-    {hovered && !selectedWires.has(hovered) && <path d={wirePath(hovered, layout.jumps)}
-      stroke={ACCENT} strokeWidth={8} strokeOpacity={0.35} fill="none" strokeLinecap="round" pointerEvents="none" />}
-    {[...selectedWires].map((segment, index) => <path key={index} d={wirePath(segment, layout.jumps)}
-      stroke={ACCENT} strokeWidth={8} strokeOpacity={0.9} fill="none" strokeLinecap="round" pointerEvents="none" />)}
-    {layout.symbols.filter(symbol => selectedIds.includes(symbol.id)).map(symbol =>
-      <rect key={symbol.id} {...boxProps(symbol.bounds, 6)} fill="var(--id-color-surface-selected)" fillOpacity={0.5}
-        stroke={ACCENT} strokeWidth={1.5} strokeDasharray="4 3" pointerEvents="none" />)}
-    {diagnosticParts && layout.symbols.filter(symbol => diagnosticParts.includes(symbol.id)).map(symbol =>
-      <rect key={symbol.id} data-diagnostic-part={symbol.id} {...boxProps(symbol.bounds, 2)}
-        rx={4} fill="none" stroke={WARNING} strokeWidth={2} pointerEvents="none" />)}
-    {aimedWires.map((d, index) => <path key={index} d={d} data-aimed={joined ? "joined" : "current"}
-      stroke={aimInk} strokeWidth={8} strokeOpacity={0.45} fill="none" strokeLinecap="round" pointerEvents="none" />)}
-
-    {layout.symbols.filter(symbol => recordingHover === symbol.id || recordingMarks.get(symbol.id)?.highlighted).map(symbol =>
-      <rect key={symbol.id} data-recording-highlight={symbol.id} {...boxProps(symbol.bounds, 5)}
-        rx={6} fill={ACCENT} fillOpacity={0.12} stroke={ACCENT} strokeOpacity={0.5} pointerEvents="none" />)}
+  const symbolKey = React.useMemo(() => JSON.stringify(layout.symbols), [layout.symbols]);
+  const styleKey = JSON.stringify([layout.symbols.map(({ id }) => [id, state(id)]), [...bypassLines], [...tagInk]]);
+  const symbols = React.useMemo(() => layout.symbols.map(symbol => <g key={symbol.id} opacity={state(symbol.id) ? 0.47 : undefined}>
+    <Symbol symbol={symbol} tagInk={tagInk.get(symbol.id)} bypassLine={bypassLines.get(symbol.id)} />
+  </g>), [symbolKey, styleKey]);
+  const texts = React.useMemo(() => layout.labels.filter(label => showNames || label.kind !== "id" || tagInk.has(label.partId))
+    .map(label => <Label key={label.id} label={label} tagInk={state(label.partId) ? INACTIVE_INK : tagInk.get(label.partId)} />),
+    [labelKey, styleKey, showNames]);
+  // Selection, pointer feedback and confirmation can share the same core drawing.
+  const ink = React.useMemo(() => <>
     <g stroke={INK} strokeWidth={LINE} strokeLinecap="square" strokeLinejoin="miter" fill="none" pointerEvents="none">
       {layout.segments.map((segment, index) => <path key={index} d={wirePath(segment, layout.jumps)}
         {...wireStyle(layout.signalNets, segment.netId)} />)}
-      {layout.symbols.map(symbol => <g key={symbol.id} opacity={state(symbol.id) ? 0.47 : undefined}>
-        <Symbol symbol={symbol} tagInk={tagInk.get(symbol.id)} bypassLine={bypassLines.get(symbol.id)} />
-      </g>)}
+      {symbols}
     </g>
     <g fill={INK} stroke="none" pointerEvents="none">
       {layout.junctions.map((junction, index) => <circle key={index} cx={junction.at[0]} cy={junction.at[1]} r={3.5}
@@ -227,8 +232,7 @@ export function Schematic({
     </g>
     <BlockSignalArrows layout={layout} state={state} />
     <g ref={labels} style={SANS} pointerEvents="none">
-      {layout.labels.filter(label => showNames || label.kind !== "id" || tagInk.has(label.partId))
-        .map(label => <Label key={label.id} label={label} tagInk={state(label.partId) ? INACTIVE_INK : tagInk.get(label.partId)} />)}
+      {texts}
     </g>
     <g fill={PAPER} stroke={INK} strokeWidth={1.5} pointerEvents="none">
       {Object.entries(layout.pins).map(([id, pin]) => state(pin.partId) === "disabled"
@@ -246,14 +250,55 @@ export function Schematic({
         <title>{`${issue.code === "overlap" ? "겹침" : "배선 실패"}: ${issue.targets.map(target => target.id).join(", ")}`}</title>
       </rect>)}
     </g>
+  </>, [layout, parts, bypassCatalog, symbols, texts]);
+  const wireHits = React.useMemo(() => layout.segments.map((segment, index) =>
+    <path key={index} data-segment={index} data-terminals={segment.terminals.join(" ")} data-net={segment.netId}
+      data-selected={selectedWires.has(segment) || undefined} d={wirePath(segment, layout.jumps)}
+      pointerEvents="stroke" style={{ cursor: "pointer" }} />), [layout, selectedWires]);
+  const pinHits = React.useMemo(() => Object.entries(layout.pins).map(([id, pin]) =>
+    <circle key={id} data-pin={id} cx={pin.at[0]} cy={pin.at[1]} r={7}
+      fill={id === pendingPin ? ACCENT : "transparent"} fillOpacity={id === pendingPin ? 0.35 : 1}
+      stroke={id === pendingPin ? ACCENT : "none"} strokeWidth={1.5} style={{ cursor: "crosshair" }}>
+      <title>{id}</title>
+    </circle>), [layout.pins, pendingPin]);
+  return <svg ref={svgRef} role="group" aria-label="회로도" data-revision={layout.revision}
+    viewBox={`${view.x} ${view.y} ${view.width} ${view.height}`} width={view.width * zoom} height={view.height * zoom}
+    style={{ display: "block", background: PAPER, touchAction: "none", userSelect: "none" }}
+    onPointerDownCapture={onPointerStart} onPointerDown={onBackgroundDown} onPointerMove={onPointerMove}
+    onPointerUp={onPointerUp} onPointerCancel={onPointerCancel} onClick={onClick}>
+    <defs>
+      <pattern id={gridId} width={32} height={32} patternUnits="userSpaceOnUse" x={0} y={0}>
+        <circle cx={0} cy={0} r={1} fill="var(--id-color-border)" />
+      </pattern>
+    </defs>
+    <rect {...boxProps({ min: [view.x, view.y], max: [view.x + view.width, view.y + view.height] })}
+      fill={showGrid ? `url(#${gridId})` : PAPER} data-background="" />
+
+    {selectedNet && layout.segments.filter(s => s.netId === selectedNet).map((s, i) =>
+      <path key={i} data-route-net={selectedNet} d={wirePath(s, layout.jumps)} stroke={ACCENT}
+        strokeWidth={8} strokeOpacity={contextNet ? 0.45 : 0.22} fill="none" strokeLinecap="round" pointerEvents="none" />)}
+    {hovered && !selectedWires.has(hovered) && <path d={wirePath(hovered, layout.jumps)}
+      stroke={ACCENT} strokeWidth={8} strokeOpacity={0.35} fill="none" strokeLinecap="round" pointerEvents="none" />}
+    {[...selectedWires].map((segment, index) => <path key={index} d={wirePath(segment, layout.jumps)}
+      stroke={ACCENT} strokeWidth={8} strokeOpacity={0.9} fill="none" strokeLinecap="round" pointerEvents="none" />)}
+    {layout.symbols.filter(symbol => selectedIds.includes(symbol.id)).map(symbol =>
+      <rect key={symbol.id} {...boxProps(symbol.bounds, 6)} fill="var(--id-color-surface-selected)" fillOpacity={0.5}
+        stroke={ACCENT} strokeWidth={1.5} strokeDasharray="4 3" pointerEvents="none" />)}
+    {diagnosticParts && layout.symbols.filter(symbol => diagnosticParts.includes(symbol.id)).map(symbol =>
+      <rect key={symbol.id} data-diagnostic-part={symbol.id} {...boxProps(symbol.bounds, 2)}
+        rx={4} fill="none" stroke={WARNING} strokeWidth={2} pointerEvents="none" />)}
+    {aimedWires.map((d, index) => <path key={index} d={d} data-aimed={joined ? "joined" : "current"}
+      stroke={aimInk} strokeWidth={8} strokeOpacity={0.45} fill="none" strokeLinecap="round" pointerEvents="none" />)}
+
+    {layout.symbols.filter(symbol => recordingHover === symbol.id || recordingMarks.get(symbol.id)?.highlighted).map(symbol =>
+      <rect key={symbol.id} data-recording-highlight={symbol.id} {...boxProps(symbol.bounds, 5)}
+        rx={6} fill={ACCENT} fillOpacity={0.12} stroke={ACCENT} strokeOpacity={0.5} pointerEvents="none" />)}
+    {ink}
 
     {marked.map(symbol => <RecordingBadge key={symbol.id} symbol={symbol} tag={recordingMarks.get(symbol.id).tag} />)}
     {/* Hit targets, drawn transparent above the ink. */}
-    <g fill="none" stroke="transparent" strokeWidth={12}>
-      {layout.segments.map((segment, index) => <path key={index} data-segment={index} data-terminals={segment.terminals.join(" ")} data-net={segment.netId}
-        data-selected={selectedWires.has(segment) || undefined} d={wirePath(segment, layout.jumps)}
-        pointerEvents="stroke" style={{ cursor: "pointer" }}
-        onPointerDown={onSegmentDown} />)}
+    <g fill="none" stroke="transparent" strokeWidth={12} onPointerDown={onSegmentDown}>
+      {wireHits}
     </g>
     <g fill="transparent">
       {layout.symbols.map(symbol => <rect key={symbol.id} data-part={symbol.id} data-selected={selectedIds.includes(symbol.id) || undefined}
@@ -272,18 +317,26 @@ export function Schematic({
         {unpairedLabels.has(symbol.id) && <title>같은 이름의 라벨 없음</title>}
       </rect>)}
     </g>
-    <g>
-      {Object.entries(layout.pins).map(([id, pin]) => <circle key={id} data-pin={id} cx={pin.at[0]} cy={pin.at[1]} r={7}
-        fill={id === pendingPin ? ACCENT : "transparent"} fillOpacity={id === pendingPin ? 0.35 : 1}
-        stroke={id === pendingPin ? ACCENT : "none"} strokeWidth={1.5} style={{ cursor: "crosshair" }}
-        onPointerDown={event => onPinDown(id, event)}><title>{id}</title></circle>)}
+    {/* Keep the original pointer target mounted while ContextMenu opens on a handle. */}
+    <g stroke={ACCENT} strokeWidth={1.5 / zoom} visibility={contextNet ? "hidden" : undefined}>
+      {handles.map(({ at: [x, y], segment, axis }, i) => segment
+        ? <rect key={i} data-handle="segment" x={x - 4 / zoom} y={y - 4 / zoom} width={8 / zoom} height={8 / zoom}
+          fill={PAPER} pointerEvents="visibleFill" style={{ cursor: axis ? "ns-resize" : "ew-resize" }} onPointerDown={onSegmentDown} />
+        : <circle key={i} data-handle="junction" cx={x} cy={y} r={7 / zoom} fill="transparent" pointerEvents="visibleFill"
+          style={{ cursor: "move" }} onPointerDown={onSegmentDown} />)}
+    </g>
+    <g onPointerDown={event => onPinDown(event.target.dataset.pin, event)}>
+      {pinHits}
     </g>
 
+    {preview?.handle && <RouteGuides op={preview.ops[0]} view={view} zoom={zoom} blocked={blocked} />}
+    {cross && <path data-rejection={cross.join(" ")} transform={`translate(${cross.join(" ")}) scale(${1 / zoom})`}
+      pointerEvents="none" stroke={WARNING} strokeWidth={2.5} d="M-6 -6L6 6M-6 6L6 -6" />}
     {moving.length > 0 && <g transform={`translate(${preview.dx} ${preview.dy})`} opacity={0.55} pointerEvents="none"
-      stroke={ACCENT} strokeWidth={LINE} fill="none">
+      stroke={blocked ? WARNING : ACCENT} strokeWidth={LINE} fill="none">
       {moving.map(symbol => <g key={symbol.id}>
-        <g transform={symbolTransform(symbol)}>{symbol.strokes.map((stroke, index) => <Stroke key={index} stroke={stroke} />)}</g>
-        <rect {...boxProps(symbol.bounds, 6)} strokeWidth={1} strokeDasharray="4 3" />
+        {!blocked && <g transform={symbolTransform(symbol)}>{symbol.strokes.map((stroke, index) => <Stroke key={index} stroke={stroke} />)}</g>}
+        <rect {...boxProps(symbol.bounds, 6)} strokeWidth={blocked ? 2 : 1} strokeDasharray="4 3" />
       </g>)}
     </g>}
     {/* The dragged library part shows the symbol the core will place, at the drop grid point. */}
@@ -303,11 +356,12 @@ export function Schematic({
       <circle cx={suggestion.to[0]} cy={suggestion.to[1]} r={7} strokeWidth={2} />
     </g>}
     {wiring && <g pointerEvents="none" stroke={aimInk} fill="none" strokeWidth={2} data-wiring={aimed?.ambiguous ? "ambiguous" : verdict ?? (aimed ? "checking" : "free")}>
-      <line x1={wiring.source.at[0]} y1={wiring.source.at[1]} x2={wiring.end[0]} y2={wiring.end[1]} strokeDasharray="5 4" />
+      {!joined && <polyline points={join([wiring.source.at, ...wiring.viaGrid.map(p => p.map(n => n * GRID)), wiring.end])} strokeDasharray="5 4" />}
+      {!joined && wiring.viaGrid.map(([x, y], i) => <rect key={i} data-bend="" x={x * GRID - 3} y={y * GRID - 3} width={6} height={6} fill={PAPER} />)}
       <circle cx={wiring.source.at[0]} cy={wiring.source.at[1]} r={4} fill={ACCENT} stroke="none" />
       {aimed && <circle cx={aimed.at[0]} cy={aimed.at[1]} r={9} fill={aimInk} fillOpacity={0.2} />}
       {joined?.junctions.map(([x, y], index) => <circle key={index} cx={x} cy={y} r={5} fill={ACCENT} stroke="none" data-joined-junction="" />)}
-      {(verdict === "refused" || aimed?.ambiguous) && <path d={`M${aimed.at[0] - 5} ${aimed.at[1] - 5}l10 10m0 -10l-10 10`} />}
+      {!cross && (verdict === "refused" || aimed?.ambiguous) && <path d={`M${aimed.at[0] - 5} ${aimed.at[1] - 5}l10 10m0 -10l-10 10`} />}
     </g>}
     {marquee && <rect {...boxProps(marquee)} data-marquee="" fill={ACCENT} fillOpacity={0.08}
       stroke={ACCENT} strokeWidth={1.5} strokeDasharray="4 3" pointerEvents="none" />}
