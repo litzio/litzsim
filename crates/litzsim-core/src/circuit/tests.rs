@@ -2699,6 +2699,16 @@ fn fixed_buck_conflict_names_the_last_move_of_the_colliding_symbol() {
     let error = apply(&d, &d.revision(), &ops).unwrap_err();
     assert_eq!(error.reason, Some("routeConflict"));
     assert!(error.message.contains("symbol C1"));
+    assert_eq!(
+        serde_json::to_value(&error).unwrap()["sceneArea"],
+        json!({"min":[465,192],"max":[495,192]})
+    );
+    let blocked = serde_json::from_value(json!({"op":"move","id":"C1","grid":[15,1]})).unwrap();
+    let pin = apply(&d, &d.revision(), &[blocked]).unwrap_err();
+    assert_eq!(
+        serde_json::to_value(pin).unwrap()["sceneArea"],
+        json!({"min":[480,64],"max":[480,64]})
+    );
     assert_eq!(error.operation, Some(2));
 }
 

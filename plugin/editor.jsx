@@ -9,7 +9,7 @@ import {
   NAME_VIEW_SHORTCUT, RECORDING_VIEW_SHORTCUT, recordedParts,
   circuitFolder, failureText, fileName, fileOpenRequest, integrationStepText, isDiskDirty, libraryGroups, movedRunsNotice, nearestPair, ownsEditingKeys,
   openCircuitWaveform, panelShortcut, partStateActions, pasteClipboard, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runInProgressText, runSignal, sameFile, selectInBox, selectedSegmentIndex,
-  pruneVariableDrafts, revealAxis, sameVariableValue, selectionBox, startNotice, subcircuitFailureText, toggleAllGroups, toggleGroup, toggleLeftView, undoRenamed, updateVariableDraft, viewSession, wireHint, wireSelectionAt, wireSource, wireTarget,
+  pruneVariableDrafts, revealAxis, sameVariableValue, selectionBox, startNotice, subcircuitFailureText, toggleAllGroups, toggleGroup, toggleLeftView, undoRenamed, updateVariableDraft, viewSession, handleAt, handleOp, routeHandles, startsWireDrag, wireHint, wireSelectionAt, wireSource, wireTarget,
 } from "./rules.js";
 import { canEditPartValues, dismissPartValues, isComposing, labelDraftSubmission, labelSubmitKey, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
 import { hasPartValues, Icon, PartValueFields, Properties, propertyStyles } from "./properties.jsx";
@@ -71,6 +71,7 @@ const styles = {
 const gridOf = ([x, y]) => [Math.round(x / GRID), Math.round(y / GRID)];
 const additive = event => event.button === 0 && (event.shiftKey || event.ctrlKey);
 const toggle = (items, item) => items.includes(item) ? items.filter(value => value !== item) : [...items, item];
+const attachmentNotice = "분기할 위치가 모호합니다. 교차나 분기점을 피해 직선 한 곳을 가리키세요.";
 const branchTieNotice = "도선 가지를 구분할 수 없습니다. 선택할 가지에서 조금 옆을 누르세요.";
 
 function intersects(a, b) {
@@ -383,6 +384,19 @@ export function Editor({ ui, adapter, fileOpen }) {
   // A wire being drawn: `drawing` holds the pointer state, `wiring` what the drawing shows.
   const [wiring, setWiring] = useState(null);
   const [wireCheck, setWireCheck] = useState(null);
+  const [menuWire, setMenuWire] = useState(null);
+  useEffect(() => {
+    if (!menuWire) return;
+    // ContextMenu has no dismissal callback. Clear the scope at the next input.
+    const clear = () => setMenuWire(null);
+    const escape = event => { if (event.key === "Escape") clear(); };
+    window.addEventListener("pointerdown", clear, true);
+    window.addEventListener("keydown", escape, true);
+    return () => {
+      window.removeEventListener("pointerdown", clear, true);
+      window.removeEventListener("keydown", escape, true);
+    };
+  }, [menuWire]);
   const [hoverSegment, setHoverSegment] = useState(null);
   const [preview, setPreview] = useState(null);
   const [ghost, setGhost] = useState(null);
@@ -473,7 +487,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const [diskProblem, setDiskProblem] = useState("");
   const drag = useRef(null);
   const drawing = useRef(null);
-  const wireChecks = useRef(new Map());
+  const previewQueue = useRef(Promise.resolve());
   const area = useRef(null);
   const backgroundClick = useRef(false);
   const firstBackgroundClick = useRef(false);
@@ -532,6 +546,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   function setSelected(next) {
+    setMenuWire(null);
     selectionVersion.current += 1;
     setDiagnosticParts(null);
     setSelection(next);
@@ -1022,17 +1037,24 @@ export function Editor({ ui, adapter, fileOpen }) {
     return afterPartValues(() => perform(() => applyField(ops)));
   }
 
-  async function applyEdit(operation, input, { kind, started = performance.now(), review, partSession, onApplied, fileLevel }) {
+  async function applyEdit(operation, input, { kind, started = performance.now(), review, partSession, onApplied, fileLevel, trialResult }) {
     // Esc restores the opening snapshot. Keep other edits out until the popover closes.
     if (activePartEdit.current !== (partSession ?? null) || partSession?.restoring) {
       throw Error("소자 값 편집을 먼저 마치세요.");
     }
     const { sheet: before, history: undoable } = latest.current;
     const scope = fileLevel ? undefined : before.scope;
-    const response = await adapter.call(operation, { document: before.rootDocument, in: scope, expectedRevision: before.revision, ...input });
+    // A successful apply already includes the new document, receipt and layout.
+    // Reuse it only for the exact input, before any other edit or scope change.
+    const response = trialResult?.sheet === before && trialResult.key === JSON.stringify([before.revision, scope, input.ops])
+      ? trialResult.response
+      : await adapter.call(operation, { document: before.rootDocument, in: scope, expectedRevision: before.revision, ...input });
     if (review && !(await review(response))) return undefined;
     const next = await restoreSheet(response.document, before, response.layout, scope);
-    const { receipt } = response;
+    return acceptEdit(before, next, response.receipt, undoable, { kind, started, scope, onApplied });
+  }
+
+  function acceptEdit(before, next, receipt, undoable, { kind, started, scope, onApplied }) {
     const result = { ...next, created: receipt.created, notices: receipt.notices ?? [] };
     if (receipt.beforeRevision === receipt.afterRevision) return result;
     frame.current = { kind, started, received: performance.now(), revision: next.revision };
@@ -1504,26 +1526,35 @@ export function Editor({ ui, adapter, fileOpen }) {
     };
   }, [run?.timing.revealAt, running]);
 
-  // Before a wire is released, ask the core whether its connection would be accepted.
-  // The answer is shown and thrown away; releasing sends the same edit as an ordinary one.
-  const aimed = wiring?.target && !wiring.target.ambiguous && sheet ? connectOp(wiring.source, wiring.target) : null;
-  const aimedKey = aimed && `${sheet.revision} ${sheet.scope ?? ""} ${aimed.a} ${aimed.b}`;
+  // Coalesce pointer samples while the resident core is busy. Never display a
+  // response for a different revision, scope, segment, attachment or bend.
+  const aiming = sheet && wiring?.target && !wiring.target.ambiguous;
+  const aimed = aiming && connectOp(wiring.source, wiring.target, sheet.layout, wiring.viaGrid);
+  const trial = aimed ? [aimed] : preview?.ops;
+  const trialKey = trial && sheet && JSON.stringify([sheet.revision, sheet.scope, trial]);
   useEffect(() => {
-    if (!aimedKey) return undefined;
-    const known = wireChecks.current.get(aimedKey);
-    if (known) {
-      setWireCheck({ key: aimedKey, ...known });
-      return undefined;
-    }
+    if (!trialKey) return;
     let live = true;
-    checkConnection(ops => adapter.call("apply", { ...scopedRequest(sheet), expectedRevision: sheet.revision, ops }), aimed).then(result => {
-      if (wireChecks.current.size > 64) wireChecks.current.clear();
-      wireChecks.current.set(aimedKey, result);
-      if (live) setWireCheck({ key: aimedKey, ...result });
+    const apply = ops => adapter.call("apply", { ...scopedRequest(sheet), expectedRevision: sheet.revision, ops });
+    previewQueue.current = previewQueue.current.then(async () => {
+      if (!live) return;
+      let result;
+      try {
+        if (aimed) result = await checkConnection(apply, aimed);
+        else {
+          const response = await apply(trial);
+          result = { ok: true, layout: response.layout, response };
+        }
+      } catch (failure) {
+        result = { ok: false, sceneArea: failure.sceneArea, message: failureText(failure),
+          reason: failure.reason, targetId: failure.targetId };
+      }
+      if (live) setWireCheck({ key: trialKey, sheet, ...result });
     });
     return () => { live = false; };
-  }, [aimedKey]);
-  const aimedCheck = aimedKey && wireCheck?.key === aimedKey ? wireCheck : null;
+  }, [trialKey, sheet]);
+  const check = trialKey && wireCheck?.sheet === sheet && wireCheck.key === trialKey ? wireCheck : null;
+  const aimedCheck = aiming && !aimed ? { ok: false, message: attachmentNotice } : aimed ? check : null;
 
   // Every polled state of the run goes to the waveform screen; a completed run is also
   // remembered once as the last result for a waveform screen opened later.
@@ -1643,10 +1674,11 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   /** Connect two terminals; if the core reports a newly shorted voltage source, ask first. */
-  function connect(a, b, started) {
-    return edit([{ op: "connect", a, b }], {
+  function connect(op, started) {
+    return edit([op], {
       kind: "connect",
       started,
+      trialResult: aimedCheck?.ok ? aimedCheck : undefined,
       review: confirmShortedSources,
     });
   }
@@ -1655,7 +1687,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     const { a, b } = suggestion;
     const partId = sheet.layout.pins[a].partId;
     setSuggestion(null);
-    const next = await connect(a, b, started);
+    const next = await connect({ op: "connect", a, b }, started);
     if (next) setSuggestion(nearestPair(next.layout, partId));
   }
 
@@ -1663,7 +1695,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   // is released; a click on a terminal leaves it waiting for the next click (docs/design-rules.md).
   function showWire() {
     const active = drawing.current;
-    setWiring(active && active.mode !== "press" ? { source: active.source, end: active.end, target: active.target, mode: active.mode } : null);
+    setWiring(active && active.mode !== "press" ? { ...active } : null);
   }
 
   function clearWire() {
@@ -1676,7 +1708,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   function beginWire(source, event) {
-    drawing.current = { source, mode: "press", client: [event.clientX, event.clientY], end: source.at, target: null, pointerId: event.pointerId };
+    drawing.current = { source, viaGrid: [], mode: "press", client: [event.clientX, event.clientY], end: source.at, target: null, pointerId: event.pointerId };
     svgRef.current.setPointerCapture(event.pointerId);
     setSuggestion(null);
     if (source.pin !== undefined) setWiring({ source, end: source.at, target: null, mode: "press" });
@@ -1693,28 +1725,53 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   function finishWire(target, started) {
-    const { source } = drawing.current;
+    const { source, viaGrid } = drawing.current;
     clearWire();
     if (!target || (source.pin !== undefined && !sheet.layout.pins[source.pin])) return;
     if (target.ambiguous) {
       setError(ambiguousText(target));
       return;
     }
-    const { a, b } = connectOp(source, target);
-    connect(a, b, started);
+    const op = connectOp(source, target, sheet.layout, viaGrid);
+    if (!op) return setError(attachmentNotice);
+    connect(op, started);
   }
 
-  /** While a clicked terminal waits, the next press anywhere ends the wire at what it lands on. */
+  /** While a clicked terminal waits, only empty grid clicks extend the draft. */
   function onPointerStart(event) {
     backgroundClick.current = false;
     symbolClick.current.down = null;
     const active = drawing.current;
-    if (active?.mode !== "click" || event.button !== 0 || space.current) return;
+    if (event.button !== 0 || space.current) return;
+    if (active?.mode !== "click" && (!handles.length || contextNet)) return;
     const at = sceneFromClient(event.clientX, event.clientY);
+    if (active?.mode !== "click") {
+      if (!at || additive(event) || busy || activePartEdit.current || event.target.hasAttribute("data-pin")) return;
+      const handle = handleAt(handles, at, zoom);
+      if (!handle) return;
+      event.stopPropagation();
+      scrollRef.current.focus({ preventScroll: true });
+      drag.current = { handle, start: at, sheet };
+      svgRef.current.setPointerCapture(event.pointerId);
+      setHoverSegment(null);
+      return;
+    }
     const target = at && wireTarget(sheet.layout, at, active.source, zoom);
     if (target) {
       event.stopPropagation();
       finishWire(target, performance.now());
+      return;
+    }
+    // The transparent part hit box also covers empty grid corners (e.g. Q1).
+    const bounds = sheet.layout.symbols.find(s => s.id === event.target.dataset.part)?.bounds;
+    const corner = at && bounds && gridOf(at).every((n, i) => n * GRID === bounds.min[i] || n * GRID === bounds.max[i]);
+    if (at && (event.target.hasAttribute("data-background") || corner)) {
+      event.stopPropagation();
+      const point = gridOf(at);
+      active.viaGrid = [...active.viaGrid, point];
+      active.end = point.map(n => n * GRID);
+      active.target = null;
+      showWire();
       return;
     }
     // A second click on the waiting terminal cancels it; elsewhere the press does what it always did.
@@ -1768,8 +1825,9 @@ export function Editor({ ui, adapter, fileOpen }) {
     setSuggestion(null);
     setHoverSegment(wire ? source.segment : null);
     // A click selects the wire; dragging past a few pixels pulls a new wire out of its net.
-    if (source && event.button === 0 && !add) beginWire(source, event);
-    else if (source?.branchTie) setError(branchTieNotice);
+    if (source && event.button === 0 && !add) {
+      beginWire({ ...source, selected: handles.length > 0 && selected.wires[0].netId === source.netId }, event);
+    } else if (source?.branchTie) setError(branchTieNotice);
   }
 
   function onBackgroundDown(event) {
@@ -1806,7 +1864,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     const active = drawing.current;
     if (active) {
       if (active.mode === "press") {
-        if (Math.hypot(event.clientX - active.client[0], event.clientY - active.client[1]) < 4) return;
+        if (!startsWireDrag(active.client, [event.clientX, event.clientY])) return;
         if (active.source.ambiguous) {
           clearWire();
           setSelected(EMPTY_SELECTION);
@@ -1814,6 +1872,7 @@ export function Editor({ ui, adapter, fileOpen }) {
           return;
         }
         active.mode = "drag";
+        showWire();
         // The pressed wire was selected by the press; pulling a branch out of it is not a selection.
         if (active.source.segment !== undefined) setSelected(EMPTY_SELECTION);
         setHoverSegment(null);
@@ -1841,7 +1900,17 @@ export function Editor({ ui, adapter, fileOpen }) {
     dragged.moved = true;
     if (dx === dragged.dx && dy === dragged.dy && preview) return;
     Object.assign(dragged, { dx, dy });
-    setPreview({ ids: dragged.ids, dx, dy });
+    if (dragged.handle) {
+      const op = handleOp(dragged.handle, dx, dy);
+      dragged.ops = op && [op];
+      setPreview(op && { handle: dragged.handle, ops: dragged.ops });
+      return;
+    }
+    dragged.ops = dragged.ids.map(id => {
+      const { center } = sheet.layout.symbols.find(item => item.id === id);
+      return { op: "move", id, grid: gridOf([center[0] + dx, center[1] + dy]) };
+    });
+    setPreview({ ids: dragged.ids, dx, dy, ops: sheet.layout.fixedNetIds?.length ? dragged.ops : null });
     if (dragged.ids.length === 1) setSuggestion(nearestPair(sheet.layout, dragged.id, [dx, dy]));
   }
 
@@ -1880,21 +1949,33 @@ export function Editor({ ui, adapter, fileOpen }) {
     }
     const active = drag.current;
     if (!active) return;
-    const started = performance.now();
+    const started = event.timeStamp;
     drag.current = null;
     if (svgRef.current.hasPointerCapture(event.pointerId)) svgRef.current.releasePointerCapture(event.pointerId);
     setPreview(null);
     setSuggestion(null);
+    if (active.handle) {
+      if (!active.ops || active.sheet !== latest.current.sheet || waiting.current || activePartEdit.current) return;
+      // The pointer release can commit the already drawn route in this frame.
+      // These two operations cannot change scope or require a connection review.
+      if (check?.ok && active.ops === preview?.ops) {
+        const { document, layout, receipt } = check.response;
+        setError("");
+        acceptEdit(sheet, editorSheet(document, layout, sheet.trail), receipt, latest.current.history,
+          { kind: active.ops[0].op, started, scope: sheet.scope });
+      } else await edit(active.ops, { started });
+      return;
+    }
     if (active.revision !== sheet.revision) return;
-    if (!active.moved) setSelected({ ...EMPTY_SELECTION, parts: [active.id] });
-    else symbolClick.current.down = null;
-    if (!active.dx && !active.dy) return;
-    const ops = active.ids.map(id => {
-      const symbol = sheet.layout.symbols.find(item => item.id === id);
-      return { op: "move", id, grid: gridOf([symbol.center[0] + active.dx, symbol.center[1] + active.dy]) };
-    });
-    const next = await edit(ops, { kind: "move", started });
-    if (next && active.ids.length === 1) setSuggestion(nearestPair(next.layout, active.id));
+    if (active.moved) {
+      if (active.dx || active.dy) {
+        const next = await edit(active.ops, { started, trialResult: check?.ok ? check : undefined });
+        if (next && active.ids.length === 1) setSuggestion(nearestPair(next.layout, active.id));
+      }
+      symbolClick.current.down = null;
+      return;
+    }
+    setSelected({ ...EMPTY_SELECTION, parts: [active.id] });
   }
 
   function onPointerCancel() {
@@ -2205,6 +2286,8 @@ export function Editor({ ui, adapter, fileOpen }) {
   const selection = selectedId && sheet.document.parts[selectedId];
   const wire = selectedCount === 1 ? selected.wires[0] : undefined;
   const selectedWires = new Set(selected.wires);
+  const contextNet = wire && menuWire === wire ? wire.netId : null;
+  const handles = wire && !wiring && !preview ? routeHandles(sheet.layout, wire.netId) : [];
   const runReason = running ? null : runBlockReason({ running, hasParts });
   const appliedStep = integrationStepText(run?.integrationStep);
 
@@ -2263,11 +2346,15 @@ export function Editor({ ui, adapter, fileOpen }) {
     : selection?.type === "ground" ? "GND" : selectedId;
   const canTransform = selected.parts.length > 0;
   const transformHint = `${ROTATE_SHORTCUT} 회전 · F 좌우 반전 · Shift+F 상하 반전`;
-  const hint = marquee ? `영역 선택 · 소자 ${selected.parts.length} · 도선 ${selected.wires.length}`
+  const hint = contextNet ? `${contextNet} 전체 · 자동 배선은 연결 유지 · 도선 삭제는 선택한 가지만`
+    : preview && check && !check.ok ? (check.reason === "routeConflict" ? `${check.targetId} 배선과 충돌 · 이동할 수 없습니다`
+      : check.reason === "routeFailed" ? `${check.targetId} 배선에 연결할 수 없습니다 · 다른 위치로 옮기세요` : check.message)
+    : preview?.handle ? `${preview.handle.netId} · ${preview.handle.segment ? "선분" : "분기점"} 이동 · 놓으면 적용 · Esc 취소`
+    : marquee ? `영역 선택 · 소자 ${selected.parts.length} · 도선 ${selected.wires.length}`
     : suggestion && !preview ? `연결 추천: ${suggestion.a} ↔ ${suggestion.b} · Enter 연결 · Esc 취소`
     : preview ? (suggestion ? `놓으면 ${suggestion.a} ↔ ${suggestion.b} 연결을 추천합니다` : "놓을 위치로 끌어 옮기세요")
       : wiring && wiring.mode !== "press" ? wireHint(wiring, aimedCheck)
-        : wire ? `도선 선택 · ${wire.terminals.join(" – ")} · Delete / Backspace / 우클릭으로 삭제`
+        : wire ? `도선 선택 · ${wire.terminals.join(" – ")} · 원은 분기점, 사각형은 선분 이동 · 선을 끌면 새 가지 · Delete 삭제`
           : selectedCount > 1 ? `소자 ${selected.parts.length} · 도선 ${selected.wires.length} 선택${canTransform ? ` · ${transformHint}` : ""} · Delete 삭제 · Esc 해제`
             : selection ? `${selectionName} 선택 · ${transformHint} · Delete 삭제 · 끌어서 이동`
               : "빈 곳 끌기 영역 선택 · 가운데 버튼 또는 Space+끌기 이동 · R 저항 · Ctrl+' 격자 보기 · Ctrl+Z 되돌리기";
@@ -2297,7 +2384,9 @@ export function Editor({ ui, adapter, fileOpen }) {
         const anchor = svgRef.current?.querySelector(`[data-part="${CSS.escape(anchorId)}"]`);
         if (anchor) setExtractEdit({ ...extraction, anchor, anchorId, sheet });
       } },
-    { id: "delete", label: wire ? "도선 삭제" : "삭제 (Delete)", icon: null, group: "delete", danger: true, visible: selectedCount > 0, disabled: busy, run: () => edit(deleteSelection(selected)) },
+    { id: "auto-route", label: "이 네트 자동 배선으로 되돌리기", icon: null, group: "route", visible: Boolean(wire), disabled: busy,
+      run: () => { setMenuWire(null); edit([{ op: "clearNetRoute", netId: wire.netId }]); } },
+    { id: "delete", label: wire ? "도선 삭제" : "삭제 (Delete)", icon: null, group: "delete", danger: true, visible: selectedCount > 0, disabled: busy, run: () => { setMenuWire(null); edit(deleteSelection(selected)); } },
     { id: "grid", label: "격자 보기 (Ctrl+')", icon: <span aria-label={showGrid ? "켜짐" : "꺼짐"}>{showGrid ? "✓" : "□"}</span>, visible: !selectedCount, run: () => setShowGrid(show => !show) },
     { id: "names", label: `이름 표시 (${NAME_VIEW_SHORTCUT})`, icon: <span aria-label={showNames ? "켜짐" : "꺼짐"}>{showNames ? "✓" : "□"}</span>, visible: !selectedCount, run: () => setShowNames(show => !show) },
     { id: "recording", label: `기록 표시 (${RECORDING_VIEW_SHORTCUT})`, icon: <span aria-label={showRecording ? "켜짐" : "꺼짐"}>{showRecording ? "✓" : "□"}</span>, visible: !selectedCount, run: () => setShowRecording(show => !show) },
@@ -2398,7 +2487,10 @@ export function Editor({ ui, adapter, fileOpen }) {
           <ui.ContextMenu actions={menu} trigger={
             <div ref={scrollRef} tabIndex={0} role="application" aria-label="회로도 편집 영역"
               style={{ ...styles.canvas, cursor: panning ? "grab" : undefined }}
-              onContextMenuCapture={event => { extractAnchor.current = event.target.closest("[data-part]")?.dataset.part; }}
+              onContextMenuCapture={event => {
+                extractAnchor.current = event.target.closest("[data-part]")?.dataset.part;
+                setMenuWire(wire);
+              }}
               onScroll={event => {
                 const last = shown.current;
                 if (last && last.scrollLeft !== event.currentTarget.scrollLeft) {
@@ -2408,11 +2500,11 @@ export function Editor({ ui, adapter, fileOpen }) {
               }}
               onPointerLeave={() => { pointer.current = null; setHoverSegment(null); }}>
               <div style={{ position: "relative", width: scaled(view.width), height: scaled(view.height) }}>
-                <Schematic layout={sheet.layout} parts={sheet.document.parts} bypassCatalog={bypassCatalog}
+                <Schematic layout={check?.layout ?? sheet.layout} handles={handles} contextNet={contextNet} check={check} parts={sheet.document.parts} bypassCatalog={bypassCatalog}
                   view={view} zoom={zoom} svgRef={svgRef} selectedIds={selected.parts} diagnosticParts={diagnosticParts} pendingPin={wiring?.source.pin}
-                  hoverSegment={hoverSegment} selectedWires={selectedWires} showGrid={showGrid} showNames={showNames} marquee={marquee}
+                  hoverSegment={preview || wiring ? null : hoverSegment} selectedWires={preview || wiring ? new Set() : selectedWires} showGrid={showGrid} showNames={showNames} marquee={marquee}
                   recordings={recordings} recordingHover={recordingHover} showRecording={showRecording}
-                  preview={preview} ghost={ghost} suggestion={suggestion}
+                  preview={preview} ghost={ghost} suggestion={check ? null : suggestion}
                   wiring={wiring?.mode === "press" ? null : wiring} verdict={aimedCheck && (aimedCheck.ok ? "ok" : "refused")} joined={aimedCheck?.ok ? aimedCheck : null}
                   onSegmentDown={onSegmentDown}
                   onSymbolDown={onSymbolDown} onPinDown={onPinDown}

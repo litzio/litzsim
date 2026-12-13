@@ -1,6 +1,6 @@
 import React from "react";
 // Wires are drawn with `wirePath`, the same pieces the editor picks a wire end from.
-import { SIGNAL_INK, wirePath, wireStyle } from "./rules.js";
+import { GRID, SIGNAL_INK, wirePath, wireStyle } from "./rules.js";
 import { ownEntry } from "./subcircuits.js";
 
 // Publication decision: white paper and black electrical ink in every theme.
@@ -91,14 +91,16 @@ export function SymbolThumbnail({ preview: { symbol, labels } }) {
 
 /** Keep each label's ink inside the padding of its core box; squeeze only if a glyph run is wider. */
 function fitLabels(group) {
-  for (const text of group.querySelectorAll("text[data-room]")) {
+  const labels = [...group.querySelectorAll("text[data-room]")];
+  for (const text of labels) {
     text.removeAttribute("textLength");
     text.removeAttribute("lengthAdjust");
-    const room = Number(text.dataset.room);
-    if (text.getComputedTextLength() > room) {
-      text.setAttribute("textLength", room);
-      text.setAttribute("lengthAdjust", "spacingAndGlyphs");
-    }
+  }
+  // Batch layout reads so fitting one label never forces the next to reflow.
+  const wide = labels.filter(text => text.getComputedTextLength() > Number(text.dataset.room));
+  for (const text of wide) {
+    text.setAttribute("textLength", text.dataset.room);
+    text.setAttribute("lengthAdjust", "spacingAndGlyphs");
   }
 }
 
@@ -135,8 +137,26 @@ function BlockSignalArrows({ layout, state }) {
   </g>;
 }
 
+function RouteGuides({ op, view, zoom, blocked }) {
+  if (!op) return null;
+  const { segment, toGrid, deltaGrid } = op;
+  let points;
+  if (segment) {
+    const axis = segment.from[0] === segment.to[0] ? 0 : 1;
+    points = [segment.from, segment.to].map(p => p.map((n, i) => i === axis ? n + deltaGrid * GRID : n));
+  } else {
+    const [x, y] = toGrid.map(n => n * GRID);
+    return <g pointerEvents="none" stroke={blocked ? WARNING : ACCENT} fill="none" strokeWidth={1 / zoom} strokeDasharray="5 4">
+      <path d={`M${view.x} ${y}h${view.width}M${x} ${view.y}v${view.height}`} />
+      <circle cx={x} cy={y} r={7 / zoom} />
+    </g>;
+  }
+  return <polyline points={join(points)} stroke={blocked ? WARNING : ACCENT} strokeWidth={3 / zoom}
+    pointerEvents="none" fill="none" strokeDasharray="5 4" />;
+}
+
 export function Schematic({
-  layout, parts, bypassCatalog, view, zoom, svgRef, selectedIds, pendingPin, hoverSegment, selectedWires, showGrid, marquee, preview, ghost, suggestion, wiring, verdict, joined,
+  layout, handles = [], contextNet, check, parts, bypassCatalog, view, zoom, svgRef, selectedIds, pendingPin, hoverSegment, selectedWires, showGrid, marquee, preview, ghost, suggestion, wiring, verdict, joined,
   recordings, recordingHover, showRecording, showNames, diagnosticParts,
   onSymbolDown, onPinDown, onSegmentDown, onEditLabel, onBackgroundDown, onPointerMove, onPointerUp, onPointerCancel,
   onPointerStart, onClick,
@@ -157,10 +177,14 @@ export function Schematic({
     if (!group) return undefined;
     fitLabels(group);
     let live = true;
-    document.fonts?.ready.then(() => { if (live) fitLabels(group); });
+    if (document.fonts?.status === "loading") document.fonts.ready.then(() => { if (live) fitLabels(group); });
     return () => { live = false; };
-  });
-  const moving = preview ? layout.symbols.filter(symbol => preview.ids.includes(symbol.id)) : [];
+  }, [layout.labels, showNames, zoom]);
+  const blocked = check && !check.ok;
+  const area = check?.sceneArea;
+  const cross = area && area.min.map((n, i) => (n + area.max[i]) / 2);
+  const selectedNet = contextNet ?? handles[0]?.netId ?? (check?.ok && preview?.handle?.netId);
+  const moving = preview?.ids && !check?.ok ? layout.symbols.filter(symbol => preview.ids.includes(symbol.id)) : [];
   const unpairedLabels = new Set(layout.labelWarnings?.map(warning => warning.partId));
   const tagInk = new Map(layout.symbols.filter(symbol => symbol.type === "label").map(({ id }) => [
     id, unpairedLabels.has(id) ? WARNING : layout.pins[`${id}.p`].signalDirection ? SIGNAL_INK : INK,
@@ -198,6 +222,9 @@ export function Schematic({
     <rect {...boxProps({ min: [view.x, view.y], max: [view.x + view.width, view.y + view.height] })}
       fill={showGrid ? `url(#${gridId})` : PAPER} data-background="" />
 
+    {selectedNet && layout.segments.filter(s => s.netId === selectedNet).map((s, i) =>
+      <path key={i} data-route-net={selectedNet} d={wirePath(s, layout.jumps)} stroke={ACCENT}
+        strokeWidth={8} strokeOpacity={contextNet ? 0.45 : 0.22} fill="none" strokeLinecap="round" pointerEvents="none" />)}
     {hovered && !selectedWires.has(hovered) && <path d={wirePath(hovered, layout.jumps)}
       stroke={ACCENT} strokeWidth={8} strokeOpacity={0.35} fill="none" strokeLinecap="round" pointerEvents="none" />}
     {[...selectedWires].map((segment, index) => <path key={index} d={wirePath(segment, layout.jumps)}
@@ -279,11 +306,22 @@ export function Schematic({
         onPointerDown={event => onPinDown(id, event)}><title>{id}</title></circle>)}
     </g>
 
+    {/* Keep the original pointer target mounted while ContextMenu opens on a handle. */}
+    <g stroke={ACCENT} strokeWidth={1.5 / zoom} visibility={contextNet ? "hidden" : undefined}>
+      {handles.map(({ at: [x, y], segment, axis }, i) => segment
+        ? <rect key={i} data-handle="segment" x={x - 4 / zoom} y={y - 4 / zoom} width={8 / zoom} height={8 / zoom}
+          fill={PAPER} pointerEvents="visibleFill" style={{ cursor: axis ? "ns-resize" : "ew-resize" }} onPointerDown={onSegmentDown} />
+        : <circle key={i} data-handle="junction" cx={x} cy={y} r={7 / zoom} fill="transparent" pointerEvents="visibleFill"
+          style={{ cursor: "move" }} onPointerDown={onSegmentDown} />)}
+    </g>
+    {preview?.handle && <RouteGuides op={preview.ops[0]} view={view} zoom={zoom} blocked={blocked} />}
+    {cross && <path data-rejection={cross.join(" ")} transform={`translate(${cross.join(" ")}) scale(${1 / zoom})`}
+      pointerEvents="none" stroke={WARNING} strokeWidth={2.5} d="M-6 -6L6 6M-6 6L6 -6" />}
     {moving.length > 0 && <g transform={`translate(${preview.dx} ${preview.dy})`} opacity={0.55} pointerEvents="none"
-      stroke={ACCENT} strokeWidth={LINE} fill="none">
+      stroke={blocked ? WARNING : ACCENT} strokeWidth={LINE} fill="none">
       {moving.map(symbol => <g key={symbol.id}>
-        <g transform={symbolTransform(symbol)}>{symbol.strokes.map((stroke, index) => <Stroke key={index} stroke={stroke} />)}</g>
-        <rect {...boxProps(symbol.bounds, 6)} strokeWidth={1} strokeDasharray="4 3" />
+        {!blocked && <g transform={symbolTransform(symbol)}>{symbol.strokes.map((stroke, index) => <Stroke key={index} stroke={stroke} />)}</g>}
+        <rect {...boxProps(symbol.bounds, 6)} strokeWidth={blocked ? 2 : 1} strokeDasharray="4 3" />
       </g>)}
     </g>}
     {/* The dragged library part shows the symbol the core will place, at the drop grid point. */}
@@ -303,11 +341,12 @@ export function Schematic({
       <circle cx={suggestion.to[0]} cy={suggestion.to[1]} r={7} strokeWidth={2} />
     </g>}
     {wiring && <g pointerEvents="none" stroke={aimInk} fill="none" strokeWidth={2} data-wiring={aimed?.ambiguous ? "ambiguous" : verdict ?? (aimed ? "checking" : "free")}>
-      <line x1={wiring.source.at[0]} y1={wiring.source.at[1]} x2={wiring.end[0]} y2={wiring.end[1]} strokeDasharray="5 4" />
+      {!joined && <polyline points={join([wiring.source.at, ...wiring.viaGrid.map(p => p.map(n => n * GRID)), wiring.end])} strokeDasharray="5 4" />}
+      {!joined && wiring.viaGrid.map(([x, y], i) => <rect key={i} data-bend="" x={x * GRID - 3} y={y * GRID - 3} width={6} height={6} fill={PAPER} />)}
       <circle cx={wiring.source.at[0]} cy={wiring.source.at[1]} r={4} fill={ACCENT} stroke="none" />
       {aimed && <circle cx={aimed.at[0]} cy={aimed.at[1]} r={9} fill={aimInk} fillOpacity={0.2} />}
       {joined?.junctions.map(([x, y], index) => <circle key={index} cx={x} cy={y} r={5} fill={ACCENT} stroke="none" data-joined-junction="" />)}
-      {(verdict === "refused" || aimed?.ambiguous) && <path d={`M${aimed.at[0] - 5} ${aimed.at[1] - 5}l10 10m0 -10l-10 10`} />}
+      {!cross && (verdict === "refused" || aimed?.ambiguous) && <path d={`M${aimed.at[0] - 5} ${aimed.at[1] - 5}l10 10m0 -10l-10 10`} />}
     </g>}
     {marquee && <rect {...boxProps(marquee)} data-marquee="" fill={ACCENT} fillOpacity={0.08}
       stroke={ACCENT} strokeWidth={1.5} strokeDasharray="4 3" pointerEvents="none" />}

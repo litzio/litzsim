@@ -22,7 +22,7 @@ pub struct Rect {
 }
 
 impl Rect {
-    fn between(a: Point, b: Point) -> Self {
+    pub(crate) fn between(a: Point, b: Point) -> Self {
         Self {
             min: [a[0].min(b[0]), a[1].min(b[1])],
             max: [a[0].max(b[0]), a[1].max(b[1])],
@@ -47,7 +47,7 @@ impl Rect {
         }
     }
 
-    fn point(at: Point) -> Self {
+    pub(crate) fn point(at: Point) -> Self {
         Self::between(at, at)
     }
 }
@@ -468,7 +468,8 @@ impl Layout<'_> {
                     "Route conflict at {:?}..{:?}. Use clearNetRoute on {} first",
                     issue.area.min, issue.area.max, issue.targets[0].id
                 ),
-            ));
+            )
+            .in_scene(issue.area));
         }
         Ok(cut)
     }
@@ -490,7 +491,7 @@ impl Layout<'_> {
                     format!(
                         "Incomplete automatic branch {net} {p} at {at:?} (scene). Supply a complete setNetRoute first"
                     ),
-                ));
+                ).in_scene(Rect::point(at)));
             }
             wires.pins.insert(p.clone(), at);
         }

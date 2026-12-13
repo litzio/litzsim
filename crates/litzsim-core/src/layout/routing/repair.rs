@@ -250,7 +250,8 @@ impl Wires {
                 self.pins.values().next().unwrap(),
                 other.pins.values().next().unwrap()
             ),
-        ))
+        )
+        .in_scene(Rect::point(*other.pins.values().next().unwrap())))
     }
 
     pub fn join_at(
@@ -278,7 +279,8 @@ impl Wires {
         Err(Error::invalid(
             net,
             format!("Cannot join {net} from {start:?} to {end:?} with turns at {via:?} (scene)"),
-        ))
+        )
+        .in_scene(Rect::point(end)))
     }
 
     pub fn relocate(
@@ -394,7 +396,7 @@ impl Wires {
                             format!(
                                 "Cannot route {pin} at {to:?} to the remaining tree of {net} (scene)"
                             ),
-                        ));
+                        ).in_scene(Rect::point(to)));
                     }
                     rerouted.insert(pin.clone());
                     for &(other, end) in ends.values() {

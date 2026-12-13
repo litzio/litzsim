@@ -141,7 +141,7 @@ test("subcircuit diagnostic highlights leave rotation and subsequent selection t
     const latest = ref({ sheet }), queue = ref(Promise.resolve()), waiting = ref(0);
     const selectionVersion = ref(0), errorSeq = ref(0);
     const noop = () => {};
-    const requestAnimationFrame = noop, setBusy = noop, setErrorNotice = noop;
+    const requestAnimationFrame = noop, setBusy = noop, setErrorNotice = noop, setMenuWire = noop;
     const setSubcircuitNameEdit = noop, confirmShortedSources = noop, revealParts = noop;
     let selected = EMPTY_SELECTION, diagnosticParts = null;
     const setSelection = next => { selected = next; };
@@ -175,7 +175,7 @@ function partEditHarness(callCore, initial = 1100, otherPart, panel) {
   const editor = readFileSync(new URL("./editor.jsx", import.meta.url), "utf8");
   const popover = editor.slice(editor.indexOf("function PartValuePopover"));
   const functions = [
-    sourceFunction(editor, "perform"), sourceFunction(editor, "applyEdit"),
+    sourceFunction(editor, "perform"), sourceFunction(editor, "applyEdit"), sourceFunction(editor, "acceptEdit"),
     sourceFunction(editor, "applyNow"), sourceFunction(editor, "editValue"), sourceFunction(editor, "editExtraction"),
     sourceFunction(editor, "restorePartEdit"), sourceFunction(editor, "restoreEdit"), sourceFunction(popover, "dismiss"),
     sourceFunction(editor, "restoreSheet"),

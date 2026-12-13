@@ -14,7 +14,7 @@ import {
   arrayText, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming, deleteSelection, diskChange, editorNotices, errorNotice, failureText,
   inheritedClockText, initialClock, integrationStepText, isDirty, isDiskDirty, nearestPair, partStateActions, pasteClipboard, renameOps, stepLimitText,
   recordedParts, renameProblem, renamedIds, runBlockReason, runInProgressText, samplingPositions, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice, subcircuitFailureText,
-  sumParameterOps, undoRenamed, wireStyle, SNAP_DISTANCE, ambiguousText, checkConnection, connectOp, wireHint, wirePath, wireSelectionAt, wireShape, wireSource, wireTarget,
+  sumParameterOps, undoRenamed, handleAt, handleOp, routeHandles, startsWireDrag, wireStyle, SNAP_DISTANCE, ambiguousText, checkConnection, connectOp, wireHint, wirePath, wireSelectionAt, wireShape, wireSource, wireTarget,
   DEFAULT_VIEW, PANEL_SHORTCUTS, VIEW_KEY, clampPanelWidth, fieldCommits, libraryGroups, measurementRows, panelShortcut, pruneVariableDrafts, revealAxis, toggleAllGroups, toggleGroup, toggleLeftView, updateVariableDraft, variableEdit, viewSession, viewSettings, viewStore,
   coreCall, waveViewSession, waveViewSettings,
 } from "./rules.js";
@@ -1198,6 +1198,53 @@ const probe = sheet => async ops => {
   return response;
 };
 
+test("route handles keep screen dimensions and reserve only their own hit area for moves", async () => {
+  const pfc = await call("inspect", { file: `${root}examples/pfc.litzsim` });
+  const { layout } = await apply(pfc, [{ op: "moveJunction", netId: "Duty1", atGrid: [34, 33], toGrid: [38, 32] }]);
+  const handles = routeHandles(layout, "Duty1");
+  const segment = handleAt(handles, [832, 1040], 1);
+  const junction = handleAt(handles, [1216, 1024], 1);
+  for (const zoom of [0.5, 1.25, 4]) {
+    assert.equal(handleAt(handles, [832 + 4 / zoom, 1040], zoom), segment);
+    assert.equal(handleAt(handles, [832 + 4.1 / zoom, 1040], zoom), undefined);
+    assert.equal(handleAt(handles, [1216 - 7 / zoom, 1024], zoom), junction);
+    assert.equal(handleAt(handles, [1216 - 7.1 / zoom, 1024], zoom), undefined);
+  }
+  assert.equal(handleOp(segment, 0, 32), null);
+  assert.deepEqual(handleOp(segment, 32, 64), { op: "dragSegment", netId: "Duty1", deltaGrid: 1,
+    segment: { from: [832, 1024], to: [832, 1056], terminals: ["Cmp1H.plus", "Duty1.out"] } });
+  assert.deepEqual(handleOp(junction, -128, 32), { op: "moveJunction", netId: "Duty1", atGrid: [38, 32], toGrid: [34, 33] });
+  assert.equal(startsWireDrag([10, 10], [10, 13.99]), false);
+  assert.equal(startsWireDrag([10, 10], [10, 14]), true);
+});
+
+test("a selected branch or a bend requests the exact wire point, ordinary connections stay automatic", async () => {
+  const buck = await call("inspect", { file: `${root}examples/buck.litzsim` });
+  const sheet = await apply(buck, [{ op: "disconnect", pin: "VC.p" }]);
+  const { layout } = sheet;
+  const pin = wireSource(layout, { pin: "VC.p" });
+  const { wire, source } = wireSelectionAt(layout, [640, 64], 1.25);
+  assert.equal(wire.netId, "output");
+  assert.equal(handleAt(routeHandles(layout, wire.netId), [640, 64], 1.25), undefined);
+  const { from, to, terminals } = wire;
+  const attachment = { segment: { from, to, terminals }, grid: [20, 2] };
+  const viaGrid = [[25, 0], [20, 0]];
+  const pull = connectOp({ ...source, selected: true }, pin, layout);
+  const drop = connectOp(pin, wireTarget(layout, [640, 64], pin), layout, viaGrid);
+  assert.deepEqual(pull.attachA, attachment);
+  assert.deepEqual(drop.attachB, attachment);
+  assert.deepEqual(drop.viaGrid, viaGrid);
+  assert.deepEqual(connectOp(pin, source, layout), { op: "connect", a: "VC.p", b: terminals[0] });
+  for (const op of [pull, drop]) {
+    const preview = await checkConnection(probe(sheet), op);
+    assert.equal(preview.ok, true);
+    assert.deepEqual(preview.layout, (await apply(sheet, [op])).layout);
+    assert.ok(preview.junctions.some(([x, y]) => x === 640 && y === 64));
+  }
+  const ground = wireTarget(layout, [512, 192], pin);
+  assert.deepEqual(connectOp(pin, ground, layout).attachB.grid, [16, 6]);
+});
+
 test("a wire released on an existing wire joins that wire's net with the core connect", async () => {
   // R2 at [9,6] has free terminals R2.p (256,192) and R2.n (320,192).
   const sheet = await apply(await rc(), [{ op: "add", type: "resistor", grid: [9, 6] }]);
@@ -1301,6 +1348,7 @@ test("at a crossing a wire end joins the wire drawn there, and a spot drawn by t
   const shared = wireTarget(sheet.layout, [0, -8], source);
   assert.deepEqual([shared.ambiguous, shared.nets], [true, ["a", "b"]]);
   assert.equal(wireHint({ source, target: shared, mode: "drag" }, null), `연결할 수 없음 · ${ambiguousText(shared)}`);
+  assert.equal(connectOp(source, wireTarget(sheet.layout, [Math.sqrt(28), -6], source), sheet.layout, [[4, 3]]), null);
   // The pre-release band of the joined net keeps its hop, as the core draws it.
   const target = wireTarget(sheet.layout, [Math.sqrt(28), -6], source);
   const check = await checkConnection(probe(sheet), connectOp(source, target));
@@ -1375,6 +1423,7 @@ test("a T-junction tie refuses branch selection but still connects its net", asy
   const pin = wireSource(sheet.layout, { pin: "R2.p" });
   const target = wireTarget(sheet.layout, at, pin, 2);
   assert.equal(target.netId, "ground");
+  assert.equal(connectOp(pin, target, sheet.layout, [[9, 4]]), null);
   for (const op of [connectOp(source, pin), connectOp(pin, target)]) {
     const joined = await apply(sheet, [op]);
     assert.equal(joined.layout.pins["R2.p"].netId, "ground");
