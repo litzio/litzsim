@@ -2547,16 +2547,247 @@ fn fixed_route_scope_preserves_old_bends_and_guards_edits() {
         json!({"op":"connect","a":"free.ref","b":"l.ref"}),
         json!({"op":"removeBranch","terminals":["l.ref","r.ref"],"from":[-32,0],"to":[32,0]}),
         json!({"op":"insertInBranch","type":"ammeter","terminals":["l.ref","r.ref"],"from":[-32,0],"to":[32,0]}),
-        json!({"op":"createSubcircuit","name":"Nested","ids":["l"]}),
     ] {
-        let e = edit(&fixed, op).unwrap_err();
-        assert_eq!(e.reason, Some("fixedRoute"));
-        assert!(e.message.contains("clearNetRoute"));
+        let result = edit(&fixed, op.clone()).unwrap_or_else(|e| panic!("{op}: {e:?}"));
+        let saved = result.document.to_bytes();
+        assert_eq!(Document::from_bytes(&saved).unwrap().to_bytes(), saved);
+        let stage = &result.document.0.subcircuits["Stage"];
+        match op["op"].as_str().unwrap() {
+            "disconnect" => {
+                assert_eq!(stage.nets["a"], ["l.ref"]);
+                assert!(stage.routes.is_empty());
+            }
+            "delete" => assert!(stage.routes.is_empty()),
+            "removeBranch" => {
+                assert!(!stage.nets.contains_key("a"));
+                assert!(stage.routes.is_empty());
+            }
+            "rename" => assert!(stage.routes["a"].pins.contains_key("left.ref")),
+            "connect" => {
+                assert!(stage.routes["a"].pins.contains_key("free.ref"));
+                assert!(!stage.bends.as_ref().unwrap().contains_key("free.ref"));
+            }
+            "insertInBranch" => assert_eq!(stage.nets["a"], ["l.ref", "AM1.p"]),
+            _ => assert_eq!(stage.routes["a"].pins.len(), 2),
+        }
     }
+    let e = edit(
+        &fixed,
+        json!({"op":"createSubcircuit","name":"Nested","ids":["l"]}),
+    )
+    .unwrap_err();
+    assert_eq!(e.reason, Some("fixedRoute"));
+    assert!(e.message.contains("clearNetRoute"));
     let restored = undo(&fixed, &fixed.revision(), &doc.revision(), &doc).unwrap();
     assert_eq!(restored.document.to_bytes(), doc.to_bytes());
     assert_eq!(restored.receipt.route_changes[0].after, "bends");
     let cleared = edit(&fixed, json!({"op":"clearNetRoute","netId":"a"})).unwrap();
     assert_eq!(cleared.receipt.route_changes[0].after, "auto");
     assert_eq!(cleared.document.0.subcircuits["Stage"].bends, scope.0.bends);
+}
+
+fn route_batch(d: &Document, ops: Value) -> EditResult {
+    let ops: Vec<Operation> = serde_json::from_value(ops).unwrap();
+    let result = apply(d, &d.revision(), &ops).unwrap();
+    let bytes = result.document.to_bytes();
+    assert_eq!(Document::from_bytes(&bytes).unwrap().to_bytes(), bytes);
+    assert!(
+        crate::layout::layout(&result.document)
+            .unwrap()
+            .issues
+            .is_empty()
+    );
+    result
+}
+
+fn fixed_buck() -> Document {
+    let d = Document::from_bytes(BUCK).unwrap();
+    route_batch(
+        &d,
+        json!([{"op":"setNetRoute","netId":"ground","route":{
+            "points":[[0,5],[12,5],[18,5],[21,5],[25,5],[0,6],[12,6],[18,6],[21,6],[25,6]],
+            "edges":[[0,5],[1,6],[2,7],[3,8],[4,9],[5,6],[6,7],[7,8],[8,9]],
+            "pins":{"V1.n":0,"D1.a":1,"C1.n":2,"R1.n":3,"VC.n":4,"GND.ref":6}
+        }}]),
+    )
+    .document
+}
+
+#[test]
+fn fixed_buck_preserves_rail_and_only_searches_the_moved_leg() {
+    let d = fixed_buck();
+    let up = route_batch(&d, json!([{"op":"move","id":"C1","grid":[18,3]}]));
+    assert!(up.receipt.route_changes[0].rerouted_pins.is_empty());
+    let tree = &up.document.0.routes["ground"];
+    assert_eq!(tree.points[tree.pins["C1.n"]], [18, 4]);
+    assert_eq!(tree.edges.len(), 9);
+    for op in [
+        json!({"op":"move","id":"C1","grid":[17,4]}),
+        json!({"op":"rotate","id":"C1"}),
+        json!({"op":"mirror","id":"C1","axis":"vertical"}),
+    ] {
+        let edited = route_batch(&d, json!([op]));
+        assert_eq!(edited.receipt.route_changes[0].rerouted_pins, ["C1.n"]);
+        assert_eq!(edited.document.inspect().pin_nets, d.inspect().pin_nets);
+        let tree = &edited.document.0.routes["ground"];
+        for x in [0, 12, 18, 21, 25] {
+            assert!(tree.points.contains(&[x, 6]));
+        }
+    }
+    let slide = route_batch(&d, json!([{"op":"move","id":"GND","grid":[11,7]}]));
+    let tree = &slide.document.0.routes["ground"];
+    assert_eq!(tree.points[tree.pins["GND.ref"]], [11, 6]);
+    assert_eq!(tree.edges.len(), 10);
+    assert!(slide.receipt.route_changes[0].rerouted_pins.is_empty());
+    let group = route_batch(
+        &d,
+        json!([
+            {"op":"move","id":"C1","grid":[18,6]},
+            {"op":"move","id":"C1","grid":[17,4]},
+            {"op":"move","id":"R1","grid":[22,4]},
+            {"op":"rename","id":"C1","newId":"Cap"}
+        ]),
+    );
+    assert_eq!(
+        group.receipt.route_changes[0].rerouted_pins,
+        ["Cap.n", "R1.n"]
+    );
+    assert_eq!(group.document.inspect().pin_nets["Cap.n"], Some("ground"));
+    let deleted = route_batch(&group.document, json!([{"op":"delete","id":"Cap"}]));
+    assert!(
+        !deleted.document.0.routes["ground"]
+            .points
+            .contains(&[18, 6])
+    );
+
+    let ids: Vec<_> = d.0.parts.keys().collect();
+    let rotated = route_batch(&d, json!([{"op":"rotateGroup","ids":ids}]));
+    let tree = &rotated.document.0.routes["ground"];
+    let [x, y] = tree.points[tree.pins["V1.n"]];
+    assert!(tree.points.contains(&[x - 1, y + 18]));
+    assert!(rotated.receipt.route_changes[0].rerouted_pins.is_empty());
+    let mirrored = route_batch(
+        &d,
+        json!([{"op":"mirrorGroup","axis":"horizontal","ids":ids}]),
+    );
+    let tree = &mirrored.document.0.routes["ground"];
+    let [x, y] = tree.points[tree.pins["V1.n"]];
+    assert!(tree.points.contains(&[x - 18, y + 1]));
+}
+
+#[test]
+fn fixed_buck_cuts_keep_file_ids_and_meter_polarity() {
+    let d = fixed_buck();
+    let cut =
+        json!({"op":"removeBranch","terminals":["V1.n","C1.n"],"from":[384,192],"to":[576,192]});
+    for (kind, id) in [("ammeter", "AM1"), ("currentSensor", "CS1")] {
+        let mut insert = cut.clone();
+        insert["op"] = json!("insertInBranch");
+        insert["type"] = json!(kind);
+        let metered = route_batch(&d, json!([insert])).document;
+        let m = metered.inspect();
+        let direction = m.measurements[id].measurement;
+        assert_eq!((direction.from_pin, direction.to_pin), ("p", Some("n")));
+        for (pin, x, net) in [("p", 14, "ground"), ("n", 16, "net1")] {
+            let p = format!("{id}.{pin}");
+            assert_eq!(m.pin_nets[&p], Some(net));
+            assert_eq!(m.pin_positions[&p], [x, 6]);
+            assert!(metered.0.routes[net].pins.contains_key(&p));
+        }
+        assert_eq!(m.pin_nets["V1.n"], Some("ground"));
+        assert_eq!(m.pin_nets["C1.n"], Some("net1"));
+        if kind == "currentSensor" {
+            assert_eq!(m.pin_nets["CS1.out"], None);
+        }
+        let trimmed = route_batch(
+            &metered,
+            json!([
+                {"op":"removeBranch","terminals":["C1.n","R1.n"],"from":[576,192],"to":[672,192]},
+                {"op":"removeBranch","terminals":["C1.n","VC.n"],"from":[672,192],"to":[800,192]}
+            ]),
+        )
+        .document;
+        let m = trimmed.inspect();
+        assert_eq!(m.pin_nets[&format!("{id}.p")], Some("ground"));
+        assert_eq!(m.pin_nets[&format!("{id}.n")], Some("net1"));
+        assert_eq!(m.pin_nets["C1.n"], Some("net1"));
+        assert_eq!((m.pin_nets["R1.n"], m.pin_nets["VC.n"]), (None, None));
+        let direction = m.measurements[id].measurement;
+        assert_eq!((direction.from_pin, direction.to_pin), ("p", Some("n")));
+    }
+    let split = route_batch(
+        &d,
+        json!([
+            cut,
+            {"op":"removeBranch","terminals":["V1.n","R1.n"],"from":[576,192],"to":[672,192]}
+        ]),
+    )
+    .document;
+    assert_eq!(split.0.nets["ground"], ["GND.ref", "V1.n", "D1.a"]);
+    assert_eq!(split.0.nets["net1"], ["R1.n", "VC.n"]);
+    assert_eq!(split.inspect().pin_nets["C1.n"], None);
+    assert_eq!(split.0.routes.len(), 2);
+    for clear in [false, true] {
+        let mut ops = vec![];
+        if clear {
+            ops.push(json!({"op":"clearNetRoute","netId":"net1"}));
+        }
+        ops.push(json!({"op":"connect","a":"R1.n","b":"V1.n"}));
+        let joined = route_batch(&split, json!(ops)).document;
+        assert_eq!(joined.0.routes.len(), 1);
+        assert_eq!(joined.0.routes["net1"].pins.len(), 5);
+        assert!(!joined.0.nets.contains_key("ground"));
+    }
+    let labeled = route_batch(
+        &d,
+        json!([cut,
+            {"op":"add","type":"label","grid":[7,9]},
+            {"op":"add","type":"label","grid":[21,9]},
+            {"op":"connect","a":"LABEL1.p","b":"V1.n"},
+            {"op":"connect","a":"LABEL2.p","b":"R1.n"}
+        ]),
+    )
+    .document;
+    let joined = route_batch(
+        &labeled,
+        json!([
+            {"op":"setParameter","id":"LABEL2","key":"text","value":"LABEL1"},
+            {"op":"renameLabelGroup","id":"LABEL1","text":"Return"}
+        ]),
+    )
+    .document;
+    assert_eq!(joined.0.routes, labeled.0.routes);
+    let m = joined.inspect();
+    assert_eq!(m.pin_nets["LABEL1.p"], Some("ground"));
+    assert_eq!(m.pin_nets["LABEL2.p"], Some("net1"));
+    assert_eq!(m.resolved_pin_nets["V1.n"], m.resolved_pin_nets["R1.n"]);
+}
+
+#[test]
+fn fixed_route_connects_not_to_synchronous_gate() {
+    let d = Document::from_bytes(include_bytes!(
+        "../../../../examples/synchronous-buck.litzsim"
+    ))
+    .unwrap();
+    let mut ops = operation_schema()["examples"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|ops| ops[0]["type"] == "not")
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .clone();
+    ops.insert(
+        0,
+        json!({"op":"setNetRoute","netId":"gate","route":{
+            "points":[[10,12],[15,12]],"edges":[[0,1]],"pins":{"PWM.out":0,"Q1.g":1}
+        }}),
+    );
+    let edited = route_batch(&d, json!(ops)).document;
+    let pins = edited.inspect().pin_nets;
+    assert_eq!(pins["Q1.g"], Some("gate"));
+    assert!(edited.0.routes["gate"].pins.contains_key("NOT1.in"));
+    assert_eq!(pins["NOT1.out"], pins["Q2.g"]);
+    assert_ne!(pins["NOT1.out"], pins["NOT1.in"]);
 }

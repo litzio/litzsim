@@ -966,6 +966,26 @@ fn ports_are_the_block_terminals() {
         stored["bends"],
         json!({"X1.n":{"x":5,"y":6}, "X1.p":{"x":7,"y":8}})
     );
+    // A fixed route on each side of the definition boundary must follow the same rename.
+    let mut fixed = fixture("nested.litzsim");
+    fixed["routes"] = json!({"ref":{"points":[[1,0],[6,0]],"edges":[[0,1]],
+        "pins":{"STEP1.out":0,"X1.in":1}}});
+    fixed["subcircuits"]["Drive"]["routes"] = json!({"a":{
+        "points":[[1,0],[3,0]],"edges":[[0,1]],"pins":{"in.p":0,"S1.in":1}}});
+    let file = document(&fixed);
+    let change = apply_in(
+        &file,
+        &file.revision(),
+        &ops(json!([{"op":"rename","id":"in","newId":"command"}])),
+        Some("Drive"),
+    )
+    .unwrap();
+    assert_eq!(change.receipt.route_changes.len(), 2);
+    let stored = serde_json::to_value(&change.document).unwrap();
+    assert_eq!(stored["routes"]["ref"]["pins"]["X1.command"], 1);
+    assert_eq!(stored["subcircuits"]["Drive"]["routes"]["a"]["pins"]["command.p"], 0);
+    assert_eq!(document(&stored).to_bytes(), change.document.to_bytes());
+
     // A port no block wires can be deleted.
     let disconnected = edit(&nested, None, json!([{"op":"disconnect","pin":"X1.n"}])).unwrap();
     let deleted = edit(

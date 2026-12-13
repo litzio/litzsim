@@ -411,7 +411,8 @@ impl Circuit {
         let rename_terminals =
             |parts: &BTreeMap<String, Part>,
              nets: &mut BTreeMap<String, Vec<String>>,
-             bends: &mut Option<BTreeMap<String, Point>>| {
+             bends: &mut Option<BTreeMap<String, Point>>,
+             routes: &mut BTreeMap<String, crate::layout::RouteTree>| {
                 for (id, part) in parts {
                     if part.definition.as_deref() != Some(name) {
                         continue;
@@ -430,6 +431,15 @@ impl Circuit {
                             terminal.clone_from(new);
                         }
                     }
+                    for tree in routes.values_mut() {
+                        let moved: Vec<_> = names
+                            .iter()
+                            .filter_map(|(old, new)| {
+                                tree.pins.remove(old).map(|i| (new.clone(), i))
+                            })
+                            .collect();
+                        tree.pins.extend(moved);
+                    }
                     if let Some(bends) = bends {
                         let moved: Vec<_> = names
                             .iter()
@@ -441,12 +451,18 @@ impl Circuit {
                     }
                 }
             };
-        rename_terminals(&self.parts, &mut self.nets, &mut self.bends);
+        rename_terminals(
+            &self.parts,
+            &mut self.nets,
+            &mut self.bends,
+            &mut self.routes,
+        );
         for definition in self.subcircuits.values_mut() {
             rename_terminals(
                 &definition.parts,
                 &mut definition.nets,
                 &mut definition.bends,
+                &mut definition.routes,
             );
         }
         Ok(())
