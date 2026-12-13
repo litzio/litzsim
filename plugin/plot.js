@@ -140,16 +140,24 @@ export function showsTimeAxis(index, graphCount, showEachTimeAxis) {
   return showEachTimeAxis || index === graphCount - 1;
 }
 
-/** The preferred run if it completed, otherwise the newest completed run. */
-export function defaultRun(runs, preferred) {
+/** Prefer a completed result. A circuit tab can also show a run with only a status. */
+export function defaultRun(runs, preferred, circuitFile) {
   const completed = runs.filter(run => run.state === "completed");
-  return (completed.find(run => run.runId === preferred) ?? completed[0])?.runId ?? null;
+  return (completed.find(run => run.runId === preferred) ?? completed[0])?.runId
+    ?? (circuitFile ? runs[0]?.runId : null) ?? null;
 }
 
-export function chooseWaveformRun(runs, requested, current, preferred, circuitFile, keepCurrent) {
-  if (requested && runs.some(run => run.runId === requested)) return requested;
-  if (keepCurrent && runs.some(run => run.runId === current)) return current;
-  return defaultRun(runs, preferred) ?? (circuitFile ? runs[0]?.runId : null) ?? null;
+/** Follow each admission once. A later pick belongs to that same attempt, even at publication. */
+export function chooseWaveformRun(runs, { current, requested, preferred, circuitFile, attemptId }) {
+  const find = id => runs.find(run => run.runId === id);
+  const attempt = find(attemptId);
+  const admitted = attempt && attemptId !== current?.attemptId;
+  const previousId = admitted ? current?.runId : current?.previousId;
+  const following = admitted || current?.runId === attemptId;
+  const empty = attempt?.state === "failed" || (attempt?.state === "canceled" && !Number.isFinite(attempt.writtenTime));
+  const automatic = following && attempt ? (empty ? find(previousId) : attempt) : find(current?.runId);
+  const runId = find(requested)?.runId ?? automatic?.runId ?? defaultRun(runs, preferred, circuitFile);
+  return { file: circuitFile, runId, attemptId, previousId };
 }
 
 /**

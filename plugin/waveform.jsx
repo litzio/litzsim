@@ -687,7 +687,8 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   // The run list as read for `loaded.source`; it stays shown while a newer result loads.
   const [loaded, setLoaded] = useState(null);
   const loadedPublication = useRef(null);
-  const [runId, setRunId] = useState(null);
+  const [choice, setChoice] = useState(null);
+  const runId = choice?.runId;
   const requestedRun = useRef(null);
   const [selectedGraphs, setGraphs] = useState([]);
   const [cursorsOn, setCursorsOn] = useState(false);
@@ -774,10 +775,6 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
     let open = true;
     const session = resultSession(adapter.storage, (pointer, count, opened) => {
       if (!open) return;
-      const requested = requestedRun.current;
-      if (requested && pointer.at > requested.at && pointer.runId !== requested.runId) {
-        requestedRun.current = null;
-      }
       setResult(pointer);
       setOpens(count);
       setProgress(current => progressAfterResult(current, pointer, opened));
@@ -965,8 +962,8 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   // file. Graphs keep their signals (see `runKey`).
   const resultKey = result ? JSON.stringify(result) : null;
   const publication = JSON.stringify([resultKey, opens, reload]);
-  // The core records admitted attempts before it sends progress. Refresh on an
-  // ID/state changes and on the first recorded timestamp to obtain the channels.
+  const attemptId = circuitFile ? (attempt ?? result)?.runId : null;
+  // Refresh on admission, state changes and the first record (to obtain channels).
   const attemptKey = circuitFile && attempt?.runId
     ? JSON.stringify([attempt.runId, attempt.state, recordedTime(attempt) !== null]) : null;
   useEffect(() => {
@@ -985,14 +982,16 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
       setLoaded(previous => samePublication ? { ...previous, runs: list } : { source: result, runs: list, load: request });
       const selection = requestedRun.current;
       const requested = sameFile(selection?.file, circuitFile) ? selection : null;
-      setRunId(previous => chooseWaveformRun(list, requested?.runId, previous, result.runId ?? FILE_RUN, circuitFile, samePublication));
-      if (requested && !requested.acknowledged) {
-        requested.acknowledged = true;
+      const started = attempt?.attempt?.at ?? attempt?.timing?.startedAt ?? result.at ?? 0;
+      setChoice(previous => chooseWaveformRun(list, {
+        current: circuitFile && sameFile(previous?.file, circuitFile) ? previous : null,
+        requested: requested?.at >= started ? requested.runId : null,
+        preferred: result.runId ?? FILE_RUN, circuitFile, attemptId,
+      }));
+      if (requested) {
+        requestedRun.current = null;
         void adapter.call("clearWaveformOpen", { file: circuitFile, token: requested.token }).catch(() => {});
-        if (!list.some(run => run.runId === requested.runId)) {
-          requestedRun.current = null;
-          setError("선택한 실행 기록을 찾을 수 없습니다.");
-        }
+        if (!list.some(run => run.runId === requested.runId)) setError("선택한 실행 기록을 찾을 수 없습니다.");
       }
     }).catch(failure => {
       if (!live.closed && request === live.request) fail(failure);
@@ -1029,7 +1028,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
       setError("");
       const remaining = live.runs.filter(item => item.runId !== current.runId);
       setLoaded(state => ({ ...state, source: shown, runs: remaining }));
-      setRunId(defaultRun(remaining, shown.runId) ?? (circuitFile ? remaining[0]?.runId : null) ?? null);
+      setChoice({ file: circuitFile, runId: defaultRun(remaining, shown.runId, circuitFile), attemptId });
     } catch (failure) {
       if (!live.closed) fail(failure);
     }
@@ -1588,7 +1587,8 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
 
   const shownFile = source ?? result;
   const shownName = !circuitFile && shownFile ? fileName(shownFile.waveFile ?? shownFile.file) : undefined;
-  const status = resultStatus({ run, circuitRevision, progress: null, now: Date.now() });
+  const failure = circuitFile && selected && attempt?.state === "failed" && attempt.runId !== runId ? attempt : null;
+  const status = resultStatus({ run, circuitRevision, progress: failure, now: Date.now() });
   const wideHeader = headerWidth >= WIDE_HEADER;
   const compactHeader = !wideHeader && headerWidth >= (display.active && status.length ? 533 : 500);
   const selectedRunLabel = runOptions.find(option => option.value === runId)?.label;
@@ -1617,7 +1617,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
         : <HeaderDetail text={runDetail} style={compactHeader ? { flex: "1 1 0", minWidth: "6.75rem" } : undefined}>{hintId =>
           <ui.Select label="실행 기록" hideLabel value={runId} options={runOptions} onValueChange={value => {
             requestedRun.current = null;
-            setRunId(value);
+            setChoice(previous => chooseWaveformRun(runs, { current: previous, requested: value, circuitFile, attemptId }));
           }}
             aria-describedby={hintId} style={{
               width: wideHeader ? "15rem" : compactHeader ? "100%" : "8rem", minWidth: 0,
@@ -1630,7 +1630,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
           <span tabIndex={0} aria-describedby={hintId}><ui.Status tone="ok" variant="plain" label="완료" /></span>
         }</HeaderDetail> : <ui.Status tone="ok" variant="plain" label={completeLabel} />)}
         {status.map(item => <HeaderDetail key={item.label} text={item.label}>{hintId =>
-          <span tabIndex={0} aria-describedby={hintId}><ui.Status tone={item.tone} variant="plain" label={wideHeader ? item.label : "이전 결과"} /></span>
+          <span tabIndex={0} aria-describedby={hintId}><ui.Status tone={item.tone} variant="plain" label={wideHeader ? item.label : item.tone === "error" ? "실행 실패" : "이전 결과"} /></span>
         }</HeaderDetail>)}
       </div>
       {waveFile && !circuitTarget
