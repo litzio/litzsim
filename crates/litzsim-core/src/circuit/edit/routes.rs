@@ -110,7 +110,7 @@ impl Circuit {
         for tree in candidates {
             view.0.routes.insert(net.into(), tree);
             view.0.normalize_sheet()?;
-            if let Err(e) = check_edit(&before, &view, RouteEdit::Set(net), None, |e, _| e) {
+            if let Err(e) = check_edit(&before, &view, RouteEdit::Set(net), false, None, |e, _| e) {
                 failure.get_or_insert(e);
                 continue;
             }
@@ -156,7 +156,9 @@ pub(super) fn check_instances(
             old,
             new,
             edit,
-            yielded.as_deref_mut(),
+            yielded
+                .as_deref_mut()
+                .map_or(Routing::Strict, Routing::Yield),
             pins,
             |sheet, pins, skip| relocate(old, sheet, None, pins, skip),
             |e, _| e,
@@ -203,7 +205,7 @@ pub(super) fn check_instances(
                     new.0.normalize_sheet()?;
                     RouteEdit::Other
                 };
-                check_edit(&old, &new, edit, None, |e, _| e)?;
+                check_edit(&old, &new, edit, renamed.is_some(), None, |e, _| e)?;
             } else {
                 repair(&old, &mut new, nested.entry(owner.clone()).or_default())?;
             }
@@ -261,12 +263,12 @@ fn isolated_pins<'a>(sheet: &'a Circuit, groups: &BTreeMap<&str, usize>) -> BTre
 // pins and a merge can change net IDs without losing terminal identity.
 fn disconnected<'a>(
     pins: &'a [String],
-    previous: &BTreeMap<String, usize>,
+    previous: &BTreeMap<String, (usize, Option<usize>)>,
     current: &BTreeMap<&str, usize>,
     newly_isolated: &BTreeSet<&str>,
     root: Option<&'a str>,
 ) -> Option<(&'a str, &'a str)> {
-    // One surviving representative per former component is sufficient.
+    // One representative per protected group is sufficient.
     // Prefer the drawn tree's root when naming the affected connection.
     let mut first = BTreeMap::new();
     if let Some(pin) = root
@@ -290,16 +292,11 @@ fn disconnected<'a>(
     Some((pin, peer))
 }
 
-// A fixed edge can close an exit from a pin or required bend by occupying
-// the next grid point. Include the interior of long edges, not just corners.
-fn borders_exit(tree: &RouteTree, exits: &[Point]) -> bool {
-    tree.edges.iter().any(|&[i, j]| {
-        let bounds = Rect::between(tree.points[i], tree.points[j]);
-        exits.iter().any(|p| {
-            let gap = |k: usize| (p[k] - p[k].clamp(bounds.min[k], bounds.max[k])).abs();
-            gap(0) + gap(1) <= 1
-        })
-    })
+pub(super) enum Routing<'a> {
+    Strict,
+    // Prefer a fully connected fold, even if it needs a different port order.
+    Connected(&'a mut Yielded),
+    Yield(&'a mut Yielded),
 }
 
 // Retry only the drawing. Membership, pin order and label cuts were decided
@@ -308,11 +305,12 @@ pub(super) fn route_edit(
     before: &Document,
     after: &mut Document,
     edit: RouteEdit,
-    yielded: Option<&mut Yielded>,
+    routing: Routing,
     rerouted: &mut BTreeSet<String>,
     repair: impl Fn(&mut Document, &mut BTreeSet<String>, &BTreeSet<String>) -> Result<(), Error>,
     failure: impl Fn(Error, Option<&str>) -> Error,
 ) -> Result<(), Error> {
+    let allow_auto_failure = matches!(routing, Routing::Yield(_));
     let attempt = |sheet: &mut Document,
                    pins: &mut BTreeSet<String>,
                    skip: &mut BTreeSet<String>,
@@ -329,10 +327,17 @@ pub(super) fn route_edit(
         for id in skip.iter() {
             sheet.0.routes.remove(id);
         }
-        check_edit(before, sheet, edit, allow.then_some(skip), &failure)
+        check_edit(
+            before,
+            sheet,
+            edit,
+            allow_auto_failure,
+            allow.then_some(skip),
+            &failure,
+        )
     };
     let mut omitted = BTreeSet::new();
-    let Some(log) = yielded else {
+    let (Routing::Connected(log) | Routing::Yield(log)) = routing else {
         return attempt(after, rerouted, &mut omitted, false);
     };
     let original = after.0.routes.clone();
@@ -382,6 +387,7 @@ fn check_edit(
     before: &Document,
     after: &Document,
     edit: RouteEdit,
+    allow_auto_failure: bool,
     omit: Option<&mut BTreeSet<String>>,
     failure: impl Fn(Error, Option<&str>) -> Error,
 ) -> Result<(), Error> {
@@ -389,6 +395,9 @@ fn check_edit(
         let net = e.target_id.clone().unwrap_or_default();
         failure(e.at("invalidRoute", path(&net)), None)
     })?;
+    if allow_auto_failure && after.0.routes.is_empty() {
+        return Ok(());
+    }
     let changed = match edit {
         RouteEdit::Set(net) => Some(net),
         _ => None,
@@ -450,18 +459,41 @@ fn check_edit(
         error.related_ids = after.0.nets[net].clone();
         return Err(failure(error, block));
     }
+    // For a soft edit protect pairs connected both before the edit and
+    // in the same placement with no fixed wires. A new terminal must also
+    // have a peer if automatic routing can give it one.
+    let automatic = allow_auto_failure
+        .then(|| layout::layout_with_routes(after, &BTreeMap::new()))
+        .transpose()?;
+    let auto_groups = automatic.as_ref().map(|drawing| drawing.pin_components());
     let old_groups = old.pin_components();
-    let mut newly_isolated = isolated_pins(&after.0, &current);
-    let mut already_isolated = BTreeSet::new();
-    for id in isolated_pins(&before.0, &old_groups) {
-        if let Some(pin) = edit.pin_after(&before.0, id) {
-            newly_isolated.remove(pin.as_str());
-            already_isolated.insert(pin);
-        }
+    let mut allowed_isolated: BTreeSet<_> = isolated_pins(&before.0, &old_groups)
+        .into_iter()
+        .filter_map(|id| edit.pin_after(&before.0, id))
+        .collect();
+    if let Some(groups) = &auto_groups {
+        allowed_isolated.extend(
+            isolated_pins(&after.0, groups)
+                .into_iter()
+                .map(str::to_owned),
+        );
     }
+    let new_isolations = |groups: &BTreeMap<&str, usize>| {
+        let mut isolated = isolated_pins(&after.0, groups);
+        isolated.retain(|p| !allowed_isolated.contains(*p));
+        isolated
+    };
+    let newly_isolated = new_isolations(&current);
     let previous = old_groups
         .into_iter()
-        .filter_map(|(id, group)| edit.pin_after(&before.0, id).map(|pin| (pin, group)))
+        .filter_map(|(id, group)| {
+            let pin = edit.pin_after(&before.0, id)?;
+            let auto = auto_groups
+                .as_ref()
+                .and_then(|groups| groups.get(pin.as_str()))
+                .copied();
+            Some((pin, (group, auto)))
+        })
         .collect();
     for (net, pins) in split {
         let root = drawing
@@ -474,25 +506,11 @@ fn check_edit(
         };
         // A split names the victim. Only release a wire if omitting it
         // repairs this net under the same component and isolation rules.
-        // No wire can free a terminal buried inside another symbol.
-        let buried = |id: &str| {
-            let pin = &drawing.pins[id];
-            newly_isolated.contains(id)
-                && drawing.symbols.iter().any(|s| {
-                    s.id != pin.part_id
-                        && (0..2)
-                            .all(|k| s.bounds.min[k] < pin.at[k] && pin.at[k] < s.bounds.max[k])
-                })
-        };
-        if let Some(skip) = omit
-            && !buried(a)
-            && !buried(b)
-        {
+        if let Some(skip) = omit {
             let reconnects = |routes: &_| -> Result<bool, Error> {
                 let trial = layout::layout_with_routes(after, routes)?;
                 let groups = trial.pin_components();
-                let mut isolated = isolated_pins(&after.0, &groups);
-                isolated.retain(|p| !already_isolated.contains(*p));
+                let isolated = new_isolations(&groups);
                 Ok(disconnected(pins, &previous, &groups, &isolated, None).is_none())
             };
             let mut routes = after.0.routes.clone();
@@ -505,25 +523,13 @@ fn check_edit(
                 }
                 routes.insert(id.clone(), tree);
             }
-            // Different fixed wires can trap opposite ends of this net.
-            // Only try a joint release if no single release worked. The
-            // restoration pass in route_edit rechecks each candidate.
-            if skip.len() == prior && routes.len() > 1 {
-                let mut exits = Vec::new();
-                for pin in pins {
-                    exits.push(drawing.pins[pin].at.map(|n| n / layout::GRID_PITCH));
-                    exits.extend(after.layout_bend(pin));
-                }
-                let mut candidates = Vec::new();
-                for (id, tree) in &after.0.routes {
-                    if borders_exit(tree, &exits) {
-                        routes.remove(id);
-                        candidates.push(id.clone());
-                    }
-                }
-                if candidates.len() >= 2 && reconnects(&routes)? {
-                    skip.extend(candidates);
-                }
+            // Several wires may block different exits. Try freeing them
+            // together, then restore every unnecessary release in route_edit.
+            if skip.len() == prior
+                && routes.len() > 1
+                && (allow_auto_failure || reconnects(&BTreeMap::new())?)
+            {
+                skip.extend(routes.into_keys());
             }
         }
         let (target, location, advice) = match changed {
@@ -824,7 +830,7 @@ pub(super) fn place_insert(
     };
     let check = |sheet: &mut Document| {
         adapt(before, sheet, op, &mut BTreeSet::new(), &BTreeSet::new())?;
-        check_edit(before, sheet, RouteEdit::Other, None, |e, _| e)
+        check_edit(before, sheet, RouteEdit::Other, false, None, |e, _| e)
     };
     match check(after) {
         Err(e) if matches!(e.reason, Some("routeConflict" | "routeFailed")) => (),
@@ -867,7 +873,7 @@ pub(super) fn place_insert(
         before,
         after,
         RouteEdit::Other,
-        Some(yielded),
+        Routing::Yield(yielded),
         &mut BTreeSet::new(),
         |sheet, pins, skip| adapt(before, sheet, op, pins, skip),
         |e, _| e,
