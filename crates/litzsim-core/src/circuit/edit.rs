@@ -643,10 +643,12 @@ fn apply_batch(
     let mut rerouted = BTreeSet::<String>::new();
     let mut nested = BTreeMap::new();
     let mut notices = Vec::new();
+    let mut yielded = routes::Yielded::default();
     let mut remaining = ops.iter().enumerate().peekable();
     while let Some((index, op)) = remaining.next() {
         // Resolve IDs against this step, including ports renamed twice in one batch.
-        if next.0.scope.is_some() && next.0.edits_ports(op) {
+        let port_edit = next.0.scope.is_some() && next.0.edits_ports(op);
+        if port_edit {
             edits.port_edit = Some(index);
         }
         let direct = match op {
@@ -690,6 +692,7 @@ fn apply_batch(
                 next.0
                     .set_route(routing, net_id, route.as_ref(), *junction_grid)
                     .map_err(|e| operation_failed(e, index))?;
+                yielded.forget(&next.0, net_id);
                 let pins = &next.0.nets[net_id];
                 rerouted.retain(|p| !pins.contains(p));
                 if junction_grid.is_some() {
@@ -721,7 +724,7 @@ fn apply_batch(
                     .map_err(|e| operation_failed(e, index))?;
                 if !routing.0.routes.is_empty() {
                     let mut view = routing_view(&next, document, &origins);
-                    routes::place_insert(&routing, &mut view, op, &id)
+                    routes::place_insert(&routing, &mut view, op, &id, &mut yielded)
                         .map_err(|e| operation_failed(e, index))?;
                     *next.0.layout.get_mut(&id).unwrap() = view.0.layout[&id];
                     next.0.routes = view.0.routes;
@@ -773,6 +776,7 @@ fn apply_batch(
                         None,
                         &mut rerouted,
                         &mut nested,
+                        None,
                     )
                     .map_err(|e| operation_failed(e, index))?;
                     next.0.routes = view.0.routes;
@@ -841,7 +845,7 @@ fn apply_batch(
                 // The port order controls both drawings. Commit the first
                 // candidate that routes the definition and its new block.
                 let (inside, outside) = view
-                    .route_fold(&previous, name, &selected_names)
+                    .route_fold(&previous, name, &selected_names, &mut yielded)
                     .map_err(|e| operation_failed(e, index))?;
                 nested.insert(name.clone(), inside);
                 rerouted.extend(outside);
@@ -852,22 +856,40 @@ fn apply_batch(
                 next.0.routes = view.0.routes;
                 continue;
             }
-            if matches!(op, Operation::ExpandSubcircuit { .. }) {
-                routes::rebuild(&mut view, expanded, &mut rerouted)
-            } else {
-                routes::adapt(&previous, &mut view, op, &mut rerouted)
-            }
-            .map_err(|e| operation_failed(e, last))?;
+            let can_yield = port_edit
+                || matches!(
+                    op,
+                    Operation::Move { .. }
+                        | Operation::Rotate { .. }
+                        | Operation::Mirror { .. }
+                        | Operation::RotateGroup { .. }
+                        | Operation::MirrorGroup { .. }
+                        | Operation::ExpandSubcircuit { .. }
+                );
             let edit = match op {
                 Operation::Rename { id, new_id } => routes::RouteEdit::Rename(id, new_id),
                 _ => routes::RouteEdit::Other,
             };
-            routes::check_edit(&previous, &view, edit, |error, part| {
-                let movement = ops[index..=last].iter().rposition(
-                    |op| matches!(op, Operation::Move { id, .. } if Some(id.as_str()) == part),
-                );
-                operation_failed(error, movement.map_or(last, |offset| index + offset))
-            })?;
+            routes::route_edit(
+                &previous,
+                &mut view,
+                edit,
+                can_yield.then_some(&mut yielded),
+                &mut rerouted,
+                |sheet, pins, skip| {
+                    if matches!(op, Operation::ExpandSubcircuit { .. }) {
+                        routes::rebuild(sheet, expanded.clone(), pins, skip)
+                    } else {
+                        routes::adapt(&previous, sheet, op, pins, skip)
+                    }
+                },
+                |error, part| {
+                    let movement = ops[index..=last].iter().rposition(
+                        |op| matches!(op, Operation::Move { id, .. } if Some(id.as_str()) == part),
+                    );
+                    operation_failed(error, movement.map_or(last, |offset| index + offset))
+                },
+            )?;
             next.0.routes = view.0.routes;
             next.0.bends = view.0.bends;
         }
@@ -880,6 +902,7 @@ fn apply_batch(
         .map_err(|error| edits.attribute(error, &references))?;
     let mut receipt = receipt(document, &next, before, &origins);
     receipt.notices = notices;
+    yielded.report(&mut receipt.route_changes, &document.0, &next.0);
     routes::record_pins(&mut receipt.route_changes, &next.0, &rerouted, &nested);
     Ok(EditResult {
         receipt,
@@ -973,6 +996,7 @@ fn apply_definition(
     let mut receipt = edited.receipt;
     let mut rerouted = BTreeSet::new();
     let mut nested = BTreeMap::new();
+    let mut yielded = routes::Yielded::default();
     if let Some(index) = edits.port_edit {
         routes::check_instances(
             document,
@@ -981,6 +1005,7 @@ fn apply_definition(
             Some(&receipt.renamed),
             &mut rerouted,
             &mut nested,
+            Some(&mut yielded),
         )
         .map_err(|e| operation_failed(e, index))?;
         next.refresh_projection()?;
@@ -991,6 +1016,7 @@ fn apply_definition(
     });
     routes::record_pins(&mut changes, &next.0, &rerouted, &nested);
     receipt.route_changes.extend(changes);
+    yielded.report(&mut receipt.route_changes, &document.0, &next.0);
     receipt.before_revision = before;
     receipt.after_revision = next.revision();
     Ok(EditResult {

@@ -409,6 +409,18 @@ function drawnWireAt(layout, at, zoom) {
 
 export const startsWireDrag = (start, end) => Math.hypot(end[0] - start[0], end[1] - start[1]) >= 4;
 
+// The core is the only source of the distinction from a manual clear.
+export function yieldNotice(receipt, preview = false) {
+  const changes = receipt?.routeChanges?.filter(change => change.yielded) ?? [];
+  const count = changes.length;
+  if (!count) return null;
+  const names = changes.map(change => change.netId);
+  const label = count > 2 ? names[0] : names.join(", ");
+  const action = count > 2 ? ` 등 ${count}개 네트를 자동 배선으로 전환`
+    : preview ? " 배선을 자동으로 바꿈" : ` 배선 ${count}개를 자동으로 바꿈`;
+  return { changes, label, action: action + (preview ? " · Esc 취소" : " · Ctrl+Z로 되돌리기") };
+}
+
 export function routeHandles(layout, netId) {
   const handles = [];
   for (const segment of layout.segments) {
