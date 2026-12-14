@@ -64,6 +64,8 @@ $edited = & $cli apply buck.litzsim --expect $before.revision --ops ops.json | C
 & $cli layout buck.litzsim --json
 ```
 
+[회로도를 SVG로 저장](docs/guide/cli.md#회로도를-svg로-저장하기)하려면 `& $cli schematic examples/rc.litzsim rc.svg`를 실행합니다. 기존 `rc.svg`는 덮어씁니다.
+
 ### RC 실행과 측정
 
 ```powershell

@@ -35,7 +35,7 @@ function useDrawing(adapter, file, modified) {
       const opened = await adapter.call("inspect", { file, only: "document" });
       if (!live) return;
       const layout = await adapter.call("layout", { document: opened.document });
-      if (live) setDrawing({ file, modified, layout, parts: opened.document.parts });
+      if (live) setDrawing({ file, modified, layout });
     };
     read().catch(failure => {
       if (live) setDrawing({ file, modified, error: failureText(failure) });
@@ -97,7 +97,7 @@ function RunState({ run }) {
   </span>;
 }
 
-function Preview({ drawing, bypassCatalog }) {
+function Preview({ drawing }) {
   const ref = React.useRef(null);
   const [size, setSize] = React.useState([1, 1]);
   React.useLayoutEffect(() => {
@@ -113,7 +113,7 @@ function Preview({ drawing, bypassCatalog }) {
     width: bounds.max[0] - bounds.min[0] + 72, height: bounds.max[1] - bounds.min[1] + 72,
   };
   return <div className="canvas" ref={ref}>
-    {view ? <Schematic layout={drawing.layout} parts={drawing.parts} bypassCatalog={bypassCatalog}
+    {view ? <Schematic layout={drawing.layout}
       view={view} zoom={Math.min(size[0] / view.width, size[1] / view.height, 1.3)}
       selectedIds={[]} selectedWires={previewWires} showNames showGrid />
       : drawing?.error ? <span className="note" role="alert">{drawing.error}</span>
@@ -164,13 +164,13 @@ function RecentTable({ ui, rows, selected, pick, openCircuit, openWave, stop, st
   </table>;
 }
 
-const ExampleCard = React.memo(function ExampleCard({ row, drawing, bypassCatalog, makeCopy, pending }) {
+const ExampleCard = React.memo(function ExampleCard({ row, drawing, makeCopy, pending }) {
   return <button type="button" className="example-card" data-example={row.file} disabled={pending}
     title={`${row.title}\n${row.description}\n사본 만들기…`}
     aria-label={`${row.title} 사본 만들기`} aria-description={row.description} onClick={() => makeCopy(row.file)}>
     <strong>{row.title}</strong>
     <span className="description muted">{row.description}</span>
-    <Preview drawing={drawing} bypassCatalog={bypassCatalog} />
+    <Preview drawing={drawing} />
   </button>;
 });
 
@@ -215,7 +215,6 @@ export function StartScreen({ ui, adapter, examples, collapsedExamples, toggleEx
   createCircuit, openCircuit, openCircuitTab, showWaveform, notices }) {
   const root = React.useRef(null);
   const { entries, error } = useRecents(adapter, root);
-  const [bypassCatalog, setBypassCatalog] = React.useState({});
   const [requestedView, setView] = React.useState(null);
   const [query, setQuery] = React.useState("");
   const [category, setCategory] = React.useState("");
@@ -236,14 +235,6 @@ export function StartScreen({ ui, adapter, examples, collapsedExamples, toggleEx
     : filtered;
   const entry = isRecent ? visible.find(entry => entry.fileKey === picked) ?? visible[0] : null;
   const drawing = useDrawing(adapter, entry?.file, entry?.modified);
-
-  React.useEffect(() => {
-    let live = true;
-    adapter.call("parts").then(({ parts }) => {
-      if (live) setBypassCatalog(Object.fromEntries(parts.map(({ type, bypass }) => [type, bypass])));
-    }).catch(() => {});
-    return () => { live = false; };
-  }, [adapter]);
 
   function selectView(next) {
     setView(next);
@@ -317,7 +308,7 @@ export function StartScreen({ ui, adapter, examples, collapsedExamples, toggleEx
                   openWave={openWave} stop={stop} stopping={stopping} />
                 : <ExampleCards categories={categories} rows={visible} drawings={drawings}
                   collapsedExamples={collapsedExamples} toggleExample={toggleExample} filter={filter}
-                  bypassCatalog={bypassCatalog} makeCopy={createCircuit} pending={pending} />
+                  makeCopy={createCircuit} pending={pending} />
                 : <div className="empty"><span className="muted">
                   {filter ? "일치하는 회로가 없습니다." : isRecent ? "최근 회로가 없습니다." : "예제가 없습니다."}</span>
                   {isRecent && !filter && <ui.Button size="sm" onClick={() => selectView("examples")}>예제 보기</ui.Button>}</div>}
@@ -326,7 +317,7 @@ export function StartScreen({ ui, adapter, examples, collapsedExamples, toggleEx
               <section className="drawing" aria-label="도면 미리보기">
                 <div className="bar"><strong title={name}>도면 미리보기<span className="count">{name}</span></strong>
                   <ui.Button size="sm" onClick={() => openCircuitTab(entry.file)}>도면 열기</ui.Button></div>
-                <Preview drawing={drawing} bypassCatalog={bypassCatalog} />
+                <Preview drawing={drawing} />
               </section>
               <RecentRuns ui={ui} entry={entry} openWave={openWave} stop={stop} stopping={stopping === entry.file} />
             </div>}

@@ -690,6 +690,24 @@ fn net_label_tag<'a>(
     (outline, label)
 }
 
+/// The chevron sits eight units inside the nearest edge, even for a mirrored block.
+/// Keep the left, right, top, bottom tie order at corners.
+pub(super) fn block_arrow(bounds: Rect, [x, y]: Point, direction: &str) -> [Point; 3] {
+    let (_, [dx, dy]) = [
+        (x - bounds.min[0], [1, 0]),
+        (bounds.max[0] - x, [-1, 0]),
+        (y - bounds.min[1], [0, 1]),
+        (bounds.max[1] - y, [0, -1]),
+    ]
+    .into_iter()
+    .min_by_key(|&(distance, _)| distance)
+    .unwrap();
+    let center = [x + 8 * dx, y + 8 * dy];
+    let sign = if direction == "output" { -1 } else { 1 };
+    [[-3, -4], [3, 0], [-3, 4]]
+        .map(|[u, v]| add(center, [sign * (u * dx - v * dy), sign * (u * dy + v * dx)]))
+}
+
 pub(super) fn geometry<'a>(
     part: LayoutPart<'a>,
     measurement: Option<&Measurement>,
@@ -995,7 +1013,14 @@ pub(super) fn geometry<'a>(
         labels.push(caption(id, LabelKind::Value, value, None, value_pos));
     }
 
+    let bypass_line = part.bypass_pins.map(|pins| pins.map(|pin| at(offset(pin))));
+    if let (Some([from, to]), Some(mark)) = (bypass_line, &mut meter_mark) {
+        // Keep the upright mark clear of the through line after rotation.
+        mark.at = add(mark.at, if from[0] == to[0] { [-9, 0] } else { [0, -8] });
+    }
     let symbol = Symbol {
+        state: part.state,
+        bypass_line,
         id,
         kind,
         center,

@@ -63,6 +63,14 @@ Review labelCandidates for net IDs ranked by crossings, then grid length. In cir
 multiple power stages or control loops, use this list to find long signals between blocks.",
     ),
     (
+        "schematic",
+        "FILE OUT.svg [--in NAME] [--issues]",
+        "Export the saved drawing on white paper. OUT must end with .svg (lowercase).
+A complete SVG atomically replaces any previous OUT. Use --in NAME for a subcircuit definition.
+--issues adds diagnostic boxes. Check warnings even when boxes are hidden.
+The response includes file, width and height in pixels, bytes, revision and warnings.",
+    ),
+    (
         "apply",
         "FILE --expect REV --ops OPS.json [--in NAME] [--only FIELD[,FIELD...]]",
         "Apply a UTF-8 JSON batch to a saved circuit. Get REV from inspect.\nUse litzsim apply --schema for the batch schema and examples.\nUse setParameter with soc on sampler or with sampleClock on pi, integrator, step or ramp.
@@ -197,7 +205,7 @@ pub fn print(command: Option<&OsStr>) -> bool {
         println!("\nCreate a blank circuit file with the create request in litzsim serve --help.");
         println!(
             "\nSubcircuits: a file's subcircuits hold definitions, and a subcircuit part is a block of one.\n\
-             inspect, layout and apply take --in NAME to work inside definition NAME.\n\
+             inspect, layout, schematic and apply take --in NAME to work inside definition NAME.\n\
              apply createSubcircuit folds a selection, and import brings a definition from another file."
         );
         println!("\nUse litzsim COMMAND --help for command details.");

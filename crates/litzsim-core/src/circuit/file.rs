@@ -329,6 +329,12 @@ fn sibling(path: &Path, suffix: &str) -> PathBuf {
     path.with_file_name(name)
 }
 
+/// Publish a complete derived file, replacing any previous export in one rename.
+pub fn write_export(path: &Path, contents: &[u8]) -> io::Result<()> {
+    let staged = StagedFile::write(path, |file| file.write_all(contents))?;
+    fs::rename(&staged.0, path)
+}
+
 pub(crate) struct StagedFile(pub(crate) PathBuf);
 
 impl StagedFile {

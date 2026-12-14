@@ -514,6 +514,11 @@ fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
         (&["--help"][..], "Usage: litzsim [", "COMMAND --help"),
         (&["--help"], "Usage: litzsim [", "parts [TYPE]"),
         (
+            &["schematic", "--help"],
+            "Usage: litzsim schematic FILE OUT.svg [--in NAME] [--issues]",
+            "warnings",
+        ),
+        (
             &["--help"],
             "Usage: litzsim [",
             "create request in litzsim serve --help",
@@ -996,6 +1001,69 @@ fn probe_requires_ground_before_run_admission_and_reports_an_unconnected_pin() {
 }
 
 #[test]
+fn schematic_replaces_complete_svg_and_preserves_previous_export_on_failure() {
+    use std::fs;
+    let folder = TestDirectory::new("schematic");
+    let file = "drawing.litzsim";
+    let out = "figure.svg";
+    let path = folder.0.join(out);
+    let save = |c: &Value| fs::write(folder.0.join(file), c.to_string()).unwrap();
+    let mut c = json!({
+        "version": 21, "simulation":{"timeStep_s":1e-5,"stopTime_s":0.005},
+        "parts": {}, "nets": {}, "layout": {}
+    });
+    save(&c);
+    fs::write(&path, "old").unwrap();
+    for bad in ["figure", "figure.png", "figure.SVG", "figure.svg.bak"] {
+        let error = folder.run(&["schematic", file, bad], false);
+        assert_eq!(error["error"]["code"], "invalidRequest");
+        let message = error["error"]["message"].as_str().unwrap();
+        assert!(message.contains("figure.svg"), "{message}");
+    }
+    let empty = folder.run(&["schematic", file, out], false);
+    assert_eq!(empty["error"]["code"], "emptyCircuit");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "old");
+
+    c["parts"] = json!({
+        "T":{"type":"label","parameters":{"text":"전류 <script>&\"'"}},
+        "S":{"type":"sin","parameters":{},"state":"bypassed"},
+        "G":{"type":"ground","parameters":{},"state":"disabled"}
+    });
+    c["layout"] = json!({"S":{"x":-2,"y":0,"rotation":90,"mirror":"vertical"},
+                         "T":{"x":2,"y":0},"G":{"x":-2,"y":0}});
+    save(&c);
+    let result = folder.run(&["schematic", file, out], true);
+    let svg = fs::read_to_string(&path).unwrap();
+    assert_eq!(result["file"], out);
+    assert_eq!(result["bytes"], svg.len());
+    assert!(svg.contains(&format!(
+        r#"width="{}" height="{}""#,
+        result["width"], result["height"]
+    )));
+    let layout = folder.run(&["layout", file, "--json"], true);
+    let mut warnings = layout["labelWarnings"].as_array().unwrap().clone();
+    warnings.extend_from_slice(layout["issues"].as_array().unwrap());
+    assert_eq!(result["warnings"], json!(warnings));
+    assert!(svg.contains("전류 &lt;script&gt;&amp;&quot;&apos;"));
+    assert!(!svg.contains("<script") && !svg.contains("href="));
+    assert!(svg.contains(r#"stroke-dasharray="4 3""#) && svg.contains(r#"r="4.5""#));
+    let boxes = r#"stroke-dasharray="3 3""#;
+    assert!(!svg.contains(boxes));
+    let marked = folder.run(&["schematic", file, out, "--issues"], true);
+    assert_eq!(marked["warnings"], result["warnings"]);
+    let marked_svg = fs::read_to_string(&path).unwrap();
+    assert!(marked_svg.contains(boxes));
+    folder.run(&["schematic", file, out, "--in", "Missing"], false);
+    assert_eq!(fs::read_to_string(&path).unwrap(), marked_svg);
+
+    // Fail the rename after staging. No partial output or orphan sibling may remain.
+    fs::create_dir(folder.0.join("blocked.svg")).unwrap();
+    let error = folder.run(&["schematic", file, "blocked.svg"], false);
+    assert_eq!(error["error"]["code"], "ioError");
+    assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 3);
+}
+
+#[test]
 fn run_publishes_ordered_original_rows_and_rejects_invalid_circuits() {
     use litzsim_core::{circuit::Document, solver, waves};
 
@@ -1284,6 +1352,13 @@ fn a_definition_with_blocks_flattens_inside_its_scope() {
     ];
     let flat = folder.run(&args, true);
     assert_eq!(flat["flat"]["parts"]["S2/G1"]["parameters"]["gain"], 3.0);
+    let figure = folder.run(
+        &["schematic", "nested.litzsim", "drive.svg", "--in", "Drive"],
+        true,
+    );
+    assert_eq!(figure["revision"], flat["revision"]);
+    let svg = std::fs::read_to_string(folder.0.join("drive.svg")).unwrap();
+    assert!(svg.contains(">S2</text>") && !svg.contains(">G1</text>"));
     // The resident process answers the same query and keeps serving.
     let mut child = folder
         .command()

@@ -2,7 +2,7 @@ mod quality;
 mod routing;
 mod symbols;
 
-use crate::circuit::{ClockChoices, Document, Error, LabelWarning, RecordQuantity};
+use crate::circuit::{ClockChoices, Document, Error, LabelWarning, PartState, RecordQuantity};
 use crate::solver::{InheritedClock, inherited_clocks};
 pub use quality::{LabelCandidate, LayoutQuality};
 pub use routing::fixed::RouteTree;
@@ -102,6 +102,10 @@ pub struct Symbol<'a> {
     pub mirror: Option<&'static str>,
     pub bounds: Rect,
     pub strokes: Vec<Stroke>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<PartState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bypass_line: Option<[Point; 2]>,
     pub recordable: &'static [RecordQuantity],
     #[serde(skip_serializing_if = "Option::is_none")]
     pub always_recorded: Option<RecordQuantity>,
@@ -169,6 +173,8 @@ pub struct Pin<'a> {
     pub net_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub signal_direction: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub block_arrow: Option<[Point; 3]>,
 }
 
 #[derive(Debug, Serialize)]
@@ -349,6 +355,12 @@ fn prepare<'a>(
                     at,
                     net_id,
                     signal_direction,
+                    block_arrow: signal_direction
+                        .filter(|_| {
+                            symbol.kind == crate::circuit::SUBCIRCUIT_KIND
+                                && symbol.state != Some(PartState::Disabled)
+                        })
+                        .map(|direction| symbols::block_arrow(symbol.bounds, at, direction)),
                 },
             );
         }
