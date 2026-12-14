@@ -12,7 +12,7 @@ import {
 import { CATEGORIES, CHOICES, DUTY_UPDATE_LABELS, PARAMETER_LABELS, PARTS, RECORDING_LABELS, ROTATE_SHORTCUT, formatSI, libraryCategories, partLabel, shortcutOf } from "./parts.js";
 import {
   EMPTY_SELECTION, GRID, arrayText, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming, deleteSelection, diskChange, editorNotices, errorNotice, failureText,
-  inheritedClockText, initialClock, integrationStepText, isDirty, isDiskDirty, nearestPair, partStateActions, pasteClipboard, renameOps, stepLimitText,
+  inheritedClockText, initialClock, integrationStepText, isDirty, isDiskDirty, nearestPair, partStateActions, partStateShortcut, pasteClipboard, renameOps, stepLimitText,
   recordedParts, renameProblem, renamedIds, runBlockReason, runInProgressText, samplingPositions, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice, subcircuitFailureText,
   sumParameterOps, undoRenamed, handleAt, handleOp, routeHandles, startsWireDrag, wireStyle, SNAP_DISTANCE, ambiguousText, checkConnection, connectOp, wireHint, wirePath, wireSelectionAt, wireShape, wireSource, wireTarget, yieldNotice,
   DEFAULT_VIEW, PANEL_SHORTCUTS, VIEW_KEY, clampPanelWidth, fieldCommits, libraryGroups, measurementRows, panelShortcut, pruneVariableDrafts, revealAxis, toggleAllGroups, toggleGroup, toggleLeftView, updateVariableDraft, variableEdit, viewSession, viewSettings, viewStore,
@@ -2033,16 +2033,34 @@ test("part state choices follow the core catalog and edit the selection as one b
   const actions = ids => partStateActions(parts, ids, modes, false, ops => batches.push(ops));
   const mixed = actions(["R", "C", "TF"]);
   assert.deepEqual(mixed.map(({ id }) => id), ["disable-state", "bypass-state", "restore-state"]);
+  assert.deepEqual(mixed.map(action => action.label),
+    ["선택 소자 비활성 (Ctrl+D)", "선택 소자 통과", "선택 소자 활성으로 되돌리기 (Ctrl+E)"]);
+  assert.equal(actions(["R"])[0].label, "비활성 (Ctrl+D)");
+  assert.equal(actions(["TF"])[2].label, "활성으로 되돌리기 (Ctrl+E)");
+  const disable = { ctrlKey: true, key: "d" };
+  const restore = { metaKey: true, key: "E" };
+  assert.equal(partStateShortcut(disable, mixed), mixed[0]);
+  assert.equal(partStateShortcut(restore, mixed), mixed[2]);
+  assert.equal(partStateShortcut(disable, actions(["TF"])), undefined);
+  assert.equal(partStateShortcut(restore, actions(["R"])), undefined);
+  assert.equal(partStateShortcut(disable, actions([])), undefined);
+  assert.equal(partStateShortcut(disable, partStateActions(parts, ["R"], modes, true)), undefined);
+  for (const extra of [{ repeat: true }, { shiftKey: true }, { altKey: true }, { ctrlKey: false }, { key: "b" }]) {
+    assert.equal(partStateShortcut({ ...disable, ...extra }, mixed), undefined);
+  }
   assert.equal(mixed[1].disabled, true);
   assert.match(mixed[1].disabledReason, /C/);
   mixed[0].run();
   assert.equal(actions(["R", "TF"])[1].disabled, false);
   actions(["R", "TF"])[1].run();
   mixed[2].run();
+  parts.R.state = "bypassed";
+  partStateShortcut({ ctrlKey: true, key: "e" }, actions(["R", "C", "TF"])).run();
   assert.deepEqual(batches, [
     [{ op: "setState", id: "R", state: "disabled" }, { op: "setState", id: "C", state: "disabled" }],
     [{ op: "setState", id: "R", state: "bypassed" }, { op: "setState", id: "TF", state: "bypassed" }],
     [{ op: "setState", id: "TF", state: null }],
+    [{ op: "setState", id: "R", state: null }, { op: "setState", id: "TF", state: null }],
   ]);
 });
 
