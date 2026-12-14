@@ -326,7 +326,7 @@ fn measure(wave: &waves::Waveform, m: &Measure) -> Result<f64, Value> {
             "Recording does not cover the whole measurement interval",
         ));
     }
-    let result = measure_waveform(wave, std::slice::from_ref(&m.channel), m.from, m.to)?;
+    let result = measure_waveform(wave, std::slice::from_ref(&m.channel), m.from, m.to, None)?;
     let stats = &result.channels[0];
     match m.stat {
         Stat::Average => stats.average,

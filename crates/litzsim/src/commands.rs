@@ -572,20 +572,33 @@ fn print_batch(batch: &circuit::batch::Batch, table: &runs::batch::Table<'_>) {
 }
 
 fn measure_file(path: &Path, options: &[OsString]) -> Result<Value, Value> {
-    let (channels, from, to, pixels) = wave_options(options)?;
+    let (channels, from, to, pixels, frequency_hz) = wave_options(options)?;
     if pixels.is_some() {
         return Err(usage());
     }
     let from = required(from, "--from")?;
     let to = required(to, "--to")?;
     let mut runs = Runs::default();
-    Ok(success(runs.measure(path.into(), &channels, from, to)?))
+    Ok(success(runs.measure(
+        path.into(),
+        &channels,
+        from,
+        to,
+        frequency_hz,
+    )?))
 }
 
-type WaveOptions = (Vec<String>, Option<f64>, Option<f64>, Option<u32>);
+type WaveOptions = (
+    Vec<String>,
+    Option<f64>,
+    Option<f64>,
+    Option<u32>,
+    Option<f64>,
+);
 
 fn wave_options(options: &[OsString]) -> Result<WaveOptions, Value> {
     let (mut channels, mut from, mut to, mut pixels) = (Vec::new(), None, None, None);
+    let mut frequency_hz = None;
     for option in options.chunks(2) {
         let [flag, value] = option else {
             return Err(usage());
@@ -598,14 +611,20 @@ fn wave_options(options: &[OsString]) -> Result<WaveOptions, Value> {
             Some("--pixels") if pixels.is_none() => {
                 pixels = Some(value.parse().map_err(|_| usage())?)
             }
+            Some("--frequency-hz") if frequency_hz.is_none() => {
+                frequency_hz = Some(value.parse().map_err(|_| usage())?)
+            }
             _ => return Err(usage()),
         }
     }
-    Ok((channels, from, to, pixels))
+    Ok((channels, from, to, pixels, frequency_hz))
 }
 
 fn wave_file(path: PathBuf, options: &[OsString]) -> Result<Value, Value> {
-    let (channels, from, to, pixels) = wave_options(options)?;
+    let (channels, from, to, pixels, frequency_hz) = wave_options(options)?;
+    if frequency_hz.is_some() {
+        return Err(usage());
+    }
     let mut runs = Runs::default();
     let view = runs.wave(
         path,
@@ -750,6 +769,8 @@ struct Request<'a> {
     from_s: Option<f64>,
     #[serde(rename = "to_s")]
     to_s: Option<f64>,
+    #[serde(rename = "fundamentalFrequency_Hz")]
+    fundamental_frequency: Option<f64>,
     pixels: Option<u32>,
     /// A subcircuit definition for inspect, layout and apply.
     #[serde(rename = "in")]
@@ -774,6 +795,9 @@ pub enum Reply<'a> {
 
 pub fn serve_request<'a>(runs: &'a mut Runs, line: &str) -> Reply<'a> {
     let response = match serde_json::from_str::<Request<'_>>(line) {
+        Ok(request) if request.op != "measure" && request.fundamental_frequency.is_some() => {
+            Err(request_error("fundamentalFrequency_Hz requires measure"))
+        }
         Ok(request) if request.only.is_some() && matches!(request.op, "wave" | "measure") => Err(
             request_error("only is supported for inspect, layout and apply"),
         ),
@@ -829,6 +853,7 @@ fn measure_view<'a>(
         &required(request.channels, "channels")?,
         required(request.from_s, "from_s")?,
         required(request.to_s, "to_s")?,
+        request.fundamental_frequency,
     )
 }
 

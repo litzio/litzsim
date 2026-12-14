@@ -62,6 +62,20 @@ $run = & $cli start buck-probe.litzsim | ConvertFrom-Json
 
 첫 조회는 결과 파일 전체를 메모리에 읽으므로 시간과 메모리가 파일 크기에 비례합니다. 상주 모드는 읽은 결과를 다음 조회에 다시 쓰되, 확정된 파일은 조회마다 크기와 수정 시각을 확인해 바뀌었으면 새로 읽고, 진행 중인 실행은 새로 쓰인 완전한 행만 이어서 읽다가 완료되거나 중지되면 최종 `result.litzwave`를 다시 읽습니다. Windows 상주 모드에서 160 MB 벅 결과의 첫 조회는 228 ms였습니다.
 
+## 주파수 성분과 두 신호의 비
+
+위 `buck-probe.litzsim` 실행이 완료되면 0~1 ms에 들어 있는 10 kHz 성분을 다음과 같이 읽습니다. 두 채널을 지정하면 **두 번째 채널을 첫 번째 채널로 나눈 비**도 받습니다. 이 예제의 비는 `VC_V / VP1_V`입니다.
+
+```powershell
+& $cli measure $run.runDirectory --channel VP1_V --channel VC_V --from 0 --to 0.001 --frequency-hz 10000
+```
+
+- `--frequency-hz`에는 양의 주파수(Hz)를 지정합니다. 응답의 `fundamentalFrequency_Hz`는 요청한 10,000 Hz이고, 기존 `frequency_Hz`는 커서 간격의 역수인 1,000 Hz입니다.
+- 각 채널의 `fundamental`은 실수부 `re`와 허수부 `im`을 담습니다. 구간 길이 T에 대해 원본 행을 직선으로 이은 파형을 `(2/T) ∫ x(t) exp(−j2πft) dt`로 적분합니다. 위상 기준은 파형의 0초입니다. 직류 성분이 섞이지 않도록 측정 주파수의 **정수 주기**를 사용합니다. 주기 수는 자동으로 맞추지 않습니다.
+- 채널이 두 개일 때 `ratio.gain_dB`는 비 H의 `20 log₁₀|H|`, `ratio.phase_deg`는 (−180°, 180°] 범위의 위상입니다. 위 예제는 약 −3.983 dB, 159.77°입니다. 기동 구간을 포함한 두 파형의 성분 비입니다.
+- 분모 성분이 0이면 `ratio.status`는 `noReference`, 분모가 있고 분자 성분이 0이면 `noResponse`입니다. 두 경우 모두 이득과 위상은 `null`입니다. 직류 적분에서 남는 반올림 오차를 줄이기 위해 성분 크기가 구간 내 신호 절댓값 최댓값의 약 7.1 × 10⁻¹⁵배 이하이면 0으로 처리합니다.
+- 구간 전체가 기록되지 않았거나 두 시각이 같으면 `fundamental`은 `null`, `fundamentalReason`은 `incompleteWindow`입니다. 두 채널의 비도 같은 사유로 이득과 위상이 비어 있습니다. 평균과 RMS 등은 기존과 같이 기록된 구간에서 구합니다.
+
 ## 일괄 실행의 조건 기록
 
 [batch](cli.md#운전점-일괄-실행)로 접수한 조건마다 `runs/<runId>/`에 후보 회로 `circuit.litzsim`과 `status.json`, `case.json`이 생깁니다. 완료한 파형 `result.litzwave`는 행의 `runDirectory`를 `measure`나 `wave`에 넘겨 조회합니다. `status.json`의 `revision`과 `simulationRevision`은 후보 기준입니다.
@@ -106,7 +120,7 @@ $run = & $cli start buck-probe.litzsim | ConvertFrom-Json
 | `pin`, `unpin`, `delete` | `runId`. 다른 세션에서 시작했다면 회로의 `directory`도 전달합니다. |
 | `runs` | 회로 폴더 `directory`(모든 실행) 또는 회로 파일 `file`(그 파일의 실행과 이전 형식 실행) |
 | `wave` | `runId`, 이름 배열 `channels`, `from_s`, `to_s`, `pixels`. 다른 세션에서 시작했다면 `directory`도 전달합니다. `runId` 대신 파형 파일 경로 `waveFile`을 주면 그 파일을 읽습니다. |
-| `measure` | `runId`, 이름 배열 `channels`, 커서 시각 `from_s`(A), `to_s`(B). 다른 세션에서 시작했다면 `directory`도 전달합니다. `runId` 대신 `waveFile`을 줄 수 있습니다. |
+| `measure` | `runId`, 이름 배열 `channels`, 커서 시각 `from_s`(A), `to_s`(B). [주파수 성분과 두 신호의 비](#주파수-성분과-두-신호의-비)를 구할 때는 `fundamentalFrequency_Hz`도 지정합니다. 다른 세션에서 시작했다면 `directory`도 전달합니다. `runId` 대신 `waveFile`을 줄 수 있습니다. |
 | `waveInfo` | 파형 파일 경로 `waveFile`. 행 수 `rows`, 시간 범위 `timeRange`, 시간을 뺀 신호 `channels`(`name`, `unit`)를 반환합니다. |
 
 `wave`와 `measure`에 `waveFile`과 `runId`를 함께 주면 `invalidRequest`, `waveFile`이 없는 파일이면 `ioError`를 반환합니다. 명령행 `litzsim wave`도 `measure`처럼 실행 폴더 대신 파형 파일을 받습니다.
