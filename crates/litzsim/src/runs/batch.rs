@@ -8,16 +8,18 @@ pub use jobs::{Jobs, values};
 use litzsim_core::{
     circuit::{
         Document,
-        batch::{Batch, Case, Difference, Measure, Slope, Stat},
+        batch::{Batch, Case, Common, Difference, Measure, Resistances, Slope, Stat},
     },
     solver, waves,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::thread;
+use std::time::Instant;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -76,7 +78,12 @@ fn execute_with_progress<'a>(
     jobs: usize,
     progress: &Progress,
 ) -> Result<Table<'a>, Value> {
-    let differences = batch.validate(source, expected).map_err(|e| json!(e))?;
+    let plan = batch.validate(source, expected).map_err(|e| json!(e))?;
+    let branches = plan
+        .common
+        .as_ref()
+        .map(|common| Branches::new(common, progress, batch.cases.len()))
+        .transpose()?;
     let group = RunGroup::acquire(file);
     let mut rows: Vec<_> = batch
         .cases
@@ -105,10 +112,19 @@ fn execute_with_progress<'a>(
         let Some((index, (case, row))) = queue.next() else {
             break;
         };
-        let admitted = admit_case(&group, source, batch, case, row, index, progress);
+        let admitted = admit_case(
+            &group,
+            source,
+            batch,
+            case,
+            row,
+            index,
+            progress,
+            branches.as_ref(),
+        );
         drop(queue);
         match admitted {
-            Ok(Some(path)) => match run_case(&path, batch, row) {
+            Ok(Some(run)) => match run_case(run, batch, row, branches.as_ref()) {
                 Ok(()) => {
                     row.status = "completed";
                     row.stage = None;
@@ -132,7 +148,7 @@ fn execute_with_progress<'a>(
         work();
     });
     let mut ok = rows.iter().all(|r| r.status == "completed");
-    for diff in differences {
+    for diff in plan.differences {
         let result = slope(&rows, &diff);
         ok &= result.is_ok();
         rows[diff.center].slopes.push(Cell {
@@ -157,6 +173,63 @@ fn execute_with_progress<'a>(
     })
 }
 
+struct Admitted {
+    path: PathBuf,
+    resistances: Resistances,
+}
+
+struct Branches<'a> {
+    common: &'a Common,
+    progress: &'a Progress,
+    count: usize,
+    build: Value,
+    point: OnceLock<Result<solver::BranchPoint<'a>, Value>>,
+}
+
+impl<'a> Branches<'a> {
+    fn new(common: &'a Common, progress: &'a Progress, count: usize) -> Result<Self, Value> {
+        let exe = std::env::current_exe().map_err(io_error)?;
+        let digest = Sha256::digest(std::fs::read(exe).map_err(io_error)?);
+        let build = json!({"version":litzsim_core::VERSION, "sha256":format!("{digest:x}")});
+        Ok(Self {
+            common,
+            progress,
+            count,
+            build,
+            point: OnceLock::new(),
+        })
+    }
+
+    fn solve(&self, run: &Admitted) -> Result<(), Value> {
+        // Only the first admitted worker solves the common interval. Others
+        // share either its immutable left limit or its failure.
+        let point = self
+            .point
+            .get_or_init(|| {
+                let mut next = Instant::now() + super::FIRST_PROGRESS;
+                solver::BranchPoint::solve(&self.common.document, self.common.until, |time| {
+                    if self.progress.stopping() {
+                        return true;
+                    }
+                    if Instant::now() < next {
+                        return false;
+                    }
+                    next = Instant::now() + super::PROGRESS;
+                    self.progress.common_finished(time, self.count)
+                })
+                .map_err(|e| json!(e))
+            })
+            .as_ref()
+            .map_err(Clone::clone)?;
+        if super::read_status(&run.path)?.state == State::Stopping {
+            return Ok(());
+        }
+        super::stage_simulation(&run.path, &Default::default(), |observe| {
+            point.resume(&run.resistances, observe)
+        })
+    }
+}
+
 fn admit_case(
     group: &Result<RunGroup, Value>,
     source: &Document,
@@ -165,15 +238,23 @@ fn admit_case(
     row: &mut Row<'_>,
     index: usize,
     progress: &Progress,
-) -> Result<Option<PathBuf>, Value> {
+    branches: Option<&Branches<'_>>,
+) -> Result<Option<Admitted>, Value> {
     if progress.stopping() {
         return Ok(None);
     }
-    let (candidate, record) = batch.candidate(source, case).map_err(|e| json!(e))?;
+    let (candidate, mut record) = batch.candidate(source, case).map_err(|e| json!(e))?;
     row.applied = record["applied"].clone();
     row.stage = Some("admission");
     let group = group.as_ref().map_err(Clone::clone)?;
     let flat = super::validated_run(&candidate)?;
+    let resistances = if let Some(branches) = branches {
+        batch.branch_record(branches.common, case, &mut record);
+        record["build"] = branches.build.clone();
+        branches.common.resistances(&flat).map_err(|e| json!(e))?
+    } else {
+        Resistances::default()
+    };
     let mut state = progress.lock();
     if progress.stopping() {
         return Ok(None);
@@ -183,22 +264,34 @@ fn admit_case(
         &candidate,
         flat.numeric(),
         candidate.revision(),
-        Some(record),
+        Some((record, branches.map(|_| source))),
     )?;
     row.run_id = Some(status.run_id.clone());
     row.run_directory = Some(path.clone());
     state.current.insert(index, path.clone());
     state.latest = status.run_id;
     state.prune(group);
-    Ok(Some(path))
+    Ok(Some(Admitted { path, resistances }))
 }
 
-fn run_case<'a>(path: &Path, batch: &'a Batch, row: &mut Row<'a>) -> Result<(), Value> {
+fn run_case<'a>(
+    run: Admitted,
+    batch: &'a Batch,
+    row: &mut Row<'a>,
+    branches: Option<&Branches<'_>>,
+) -> Result<(), Value> {
     row.stage = Some("simulation");
-    // The batch owns the circuit lease and supervises its solver processes
-    // directly. Each solver still observes EOF if the batch owner exits.
-    let exit = supervise_solver(path, &Default::default());
-    let (status, control) = publish_run(path, exit)?;
+    let path = &run.path;
+    let (status, control) = if let Some(branches) = branches {
+        let result = branches.solve(&run);
+        // batchStop sets the shared flag before issuing each stop request.
+        if branches.progress.stopping() {
+            super::stop_request(path)?;
+        }
+        super::publish_result(path, |stopping| if stopping { Ok(()) } else { result })?
+    } else {
+        publish_run(path, supervise_solver(path, &Default::default()))?
+    };
     drop(control);
     row.warnings = status.warnings;
     if status.state == State::Canceled {

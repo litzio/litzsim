@@ -158,6 +158,29 @@ impl Progress {
         }
     }
 
+    // During the shared solve, stopping a single row must not cancel the
+    // prefix needed by the remaining rows (including those still queued).
+    pub fn common_finished(&self, time: f64, count: usize) -> bool {
+        let state = self.lock();
+        let mut needed = !state.current.contains_key(&(count - 1));
+        for path in state.current.values() {
+            let update = || -> Result<bool, Value> {
+                use crate::runs::{STATUS, State, Status, control, read_json, write_status};
+                let _lock = control(path)?;
+                let mut status: Status = read_json(&path.join(STATUS)).map_err(io_error)?;
+                if status.state == State::Stopping {
+                    return Ok(false);
+                }
+                status.simulated_time = time;
+                write_status(path, &status).map_err(io_error)?;
+                Ok(true)
+            };
+            // Leave an I/O error to the individual row's publication.
+            needed |= update().unwrap_or(true);
+        }
+        !needed
+    }
+
     fn stop(&self) -> Response {
         self.stopping.store(true, Ordering::Release);
         let state = self.lock();

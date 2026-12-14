@@ -1469,19 +1469,126 @@ fn update_commands(
     Ok(())
 }
 
+type ResultWave = (Waveform, Vec<Warning>, IntegrationStep);
+
+/// A committed left limit. Matrix factors, comparator trials and observation
+/// scratch are not part of the accepted state.
+#[derive(Clone)]
+struct State<'a> {
+    document: &'a Document,
+    has_signal_probes: bool,
+    devices: Vec<Device<'a>>,
+    control: Option<Control<'a>>,
+    clocks: Vec<Clock<'a>>,
+    phase_shift: Vec<(&'a str, usize, phase_shift_pwm::PhaseShiftPwm)>,
+    integration: IntegrationStep,
+    divisions: u64,
+    gauges: Vec<usize>,
+    x: Vec<f64>,
+    time: f64,
+    tick: u64,
+    control_time: f64,
+    boundary: bool,
+    natural: Option<usize>,
+    crossings: Vec<ComparatorEdge>,
+    restart_until: Vec<f64>,
+    source_warning: Option<Warning>,
+    coarse_step: Option<Warning>,
+    unchecked_divisions: Vec<usize>,
+    division_warnings: Vec<Warning>,
+}
+
+pub struct BranchPoint<'a> {
+    // ScalarEvaluator has thread-local mutable scratch. Lock just while
+    // cloning, then solve independently without holding the lock.
+    state: std::sync::Mutex<State<'a>>,
+    before: Vec<Warning>,
+    wave: Waveform,
+}
+
+impl<'a> BranchPoint<'a> {
+    /// The common input is the validated, expanded circuit from the batch.
+    pub fn solve(
+        document: &'a Document,
+        until: f64,
+        stop: impl FnMut(f64) -> bool,
+    ) -> Result<Self, Error> {
+        let state = initial(document.numeric())?;
+        let tick = branch_tick(until, document.stop_time_s(), &state.integration)?;
+        let (state, wave) = advance(state, None, Some(tick), stop)?;
+        let before = source_paths(&state.devices, state.integration.applied_s);
+        Ok(Self {
+            state: std::sync::Mutex::new(state),
+            before,
+            wave,
+        })
+    }
+
+    pub fn resume(
+        &self,
+        changes: &crate::circuit::batch::Resistances,
+        stop: impl FnMut(f64) -> bool,
+    ) -> Result<ResultWave, Error> {
+        let state = self.state.lock().unwrap().clone();
+        let (wave, mut warnings, integration) =
+            finish(advance(state, Some((&self.wave, &changes.0)), None, stop)?);
+        for warning in self.before.iter().rev() {
+            if !warnings.contains(warning) {
+                warnings.insert(0, warning.clone());
+            }
+        }
+        Ok((wave, warnings, integration))
+    }
+}
+
+fn finish((state, wave): (State<'_>, Waveform)) -> ResultWave {
+    let State {
+        devices,
+        integration,
+        source_warning,
+        coarse_step,
+        division_warnings,
+        ..
+    } = state;
+    let mut warnings = source_paths(&devices, integration.applied_s);
+    warnings.extend(source_warning);
+    warnings.extend(coarse_step);
+    warnings.extend(division_warnings);
+    (wave, warnings, integration)
+}
+
+pub(crate) fn branch_tick(
+    until: f64,
+    stop: f64,
+    integration: &IntegrationStep,
+) -> Result<u64, Error> {
+    let tick = (until / integration.applied_s).round() as u64;
+    let at = tick as f64 * integration.applied_s;
+    if tick == 0 || !same_clock_time(at, until) || at >= stop || same_clock_time(at, stop) {
+        return Err(Error::new(
+            "invalidRequest",
+            "commonUntil_s must be on the applied integration grid strictly between zero and stopTime_s",
+        ));
+    }
+    Ok(tick)
+}
+
 pub(super) fn simulate(
     document: &Document,
-    mut should_stop: impl FnMut(f64) -> bool,
-) -> Result<(Waveform, Vec<Warning>, IntegrationStep), Error> {
+    should_stop: impl FnMut(f64) -> bool,
+) -> Result<ResultWave, Error> {
+    advance(initial(document)?, None, None, should_stop).map(finish)
+}
+
+fn initial(document: &Document) -> Result<State<'_>, Error> {
     let settings = &document.circuit().simulation;
-    let base_method = settings.integration_method;
     let connections = document.circuit().connections();
     let signal_probes = signal_probes(document, &connections);
     let mut control = Control::compile(document, &connections, &signal_probes)?;
     let super::assemble::Assembly {
-        mut devices,
+        devices,
         size,
-        mut clocks,
+        clocks,
         gauges,
     } = assemble(document, &connections, &signal_probes, control.as_ref())?;
     if let Some(c) = &mut control {
@@ -1491,6 +1598,80 @@ pub(super) fn simulate(
         IntegrationStep::from_control(settings.time_step_s, control.as_ref());
     let step = integration.applied_s;
     let coarse_step = coarse_step_warning(document, control.as_ref(), &devices, step);
+    let phase_shift = document
+        .control_parts()
+        .filter(|(_, part)| part.kind == PHASE_SHIFT_PWM_KIND)
+        .map(|(id, part)| {
+            let output = control
+                .as_ref()
+                .expect("PWM is a control block")
+                .output_index(id);
+            (id, output, phase_shift_pwm::PhaseShiftPwm::new(part))
+        })
+        .collect::<Vec<_>>();
+    let unchecked_divisions = control
+        .as_ref()
+        .map(Control::division_candidates)
+        .unwrap_or_default();
+
+    Ok(State {
+        document,
+        has_signal_probes: !signal_probes.is_empty(),
+        devices,
+        control,
+        clocks,
+        phase_shift,
+        integration,
+        divisions,
+        gauges,
+        x: vec![0.; size],
+        time: 0.,
+        tick: 1,
+        control_time: 0.,
+        boundary: true,
+        natural: None,
+        crossings: vec![],
+        restart_until: vec![],
+        source_warning: None,
+        coarse_step,
+        unchecked_divisions,
+        division_warnings: vec![],
+    })
+}
+
+fn advance<'a>(
+    state: State<'a>,
+    resume: Option<(&Waveform, &BTreeMap<String, f64>)>,
+    until: Option<u64>,
+    mut should_stop: impl FnMut(f64) -> bool,
+) -> Result<(State<'a>, Waveform), Error> {
+    let State {
+        document,
+        has_signal_probes,
+        mut devices,
+        mut control,
+        mut clocks,
+        mut phase_shift,
+        integration,
+        divisions,
+        gauges,
+        x,
+        mut time,
+        mut tick,
+        mut control_time,
+        mut boundary,
+        mut natural,
+        mut crossings,
+        mut restart_until,
+        mut source_warning,
+        coarse_step,
+        mut unchecked_divisions,
+        mut division_warnings,
+    } = state;
+    let size = x.len();
+    let step = integration.applied_s;
+    let settings = &document.circuit().simulation;
+    let base_method = settings.integration_method;
     let stop = settings.stop_time_s;
     let output_start = document.output_start_s();
     let grid_time = |tick: u64| {
@@ -1543,17 +1724,6 @@ pub(super) fn simulate(
         .filter(|(_, c)| c.sampled.is_some())
         .map(|(i, c)| (c.id, i, c.output))
         .collect::<Vec<_>>();
-    let mut phase_shift = document
-        .control_parts()
-        .filter(|(_, part)| part.kind == PHASE_SHIFT_PWM_KIND)
-        .map(|(id, part)| {
-            let output = control
-                .as_ref()
-                .expect("PWM is a control block")
-                .output_index(id);
-            (id, output, phase_shift_pwm::PhaseShiftPwm::new(part))
-        })
-        .collect::<Vec<_>>();
     let digital = clocks
         .iter()
         .enumerate()
@@ -1572,65 +1742,68 @@ pub(super) fn simulate(
     let observing = control
         .as_ref()
         .is_some_and(Control::has_observation_events);
-    let channels = probes.iter().map(|&(i, q)| {
-        let unit = q.unit();
-        Channel {
-            name: Channel::part_name(devices[i].id, unit),
-            unit: unit.into(),
-        }
-    });
-    let mut wave = Waveform::new(channels.chain(control.iter().flat_map(Control::channels)));
-    check_channel_names(&wave, !signal_probes.is_empty())?;
-    let output_step = step * stride.unwrap_or(1).max(1) as f64;
-    wave.reserve_rows((((stop - output_start) / output_step) as usize).saturating_add(1));
+
+    let mut changes = None;
+    let mut wave = if let Some((prefix, values)) = resume {
+        changes = Some(values);
+        prefix.branch()
+    } else {
+        let channels = probes.iter().map(|&(i, q)| {
+            let unit = q.unit();
+            Channel {
+                name: Channel::part_name(devices[i].id, unit),
+                unit: unit.into(),
+            }
+        });
+        let mut wave = Waveform::new(channels.chain(control.iter().flat_map(Control::channels)));
+        check_channel_names(&wave, has_signal_probes)?;
+        let output_step = step * stride.unwrap_or(1).max(1) as f64;
+        wave.reserve_rows((((stop - output_start) / output_step) as usize).saturating_add(1));
+
+        wave
+    };
     let mut rows = Rows::new(size, step, &devices);
+    rows.x = x;
     rows.gauges = gauges;
-    let mut source_warning = None;
-    let mut unchecked_divisions = control
-        .as_ref()
-        .map(Control::division_candidates)
-        .unwrap_or_default();
-    let mut division_warnings = Vec::new();
     let mut probe_rows = Rows::new(size, step, &devices);
     probe_rows.gauges.clone_from(&rows.gauges);
     let mut probe_devices = devices.clone();
     let blocks = Blocks::new(&devices, size);
     // Each block integrates with backward Euler until its restart time.
-    let mut restart_until = vec![0.; blocks.count];
+    restart_until.resize(blocks.count, 0.);
     let mut dirty = vec![false; blocks.count];
     let mut held = Vec::new();
     let mut commands = [Vec::new(), Vec::new()];
     let mut pending = Vec::new();
-    if let Some(c) = &mut control {
-        for clock in clocks.iter().filter(|c| c.digital.is_none()) {
-            c.set_pwm_output(clock.output, clock.is_high(0.));
-        }
-        c.prepare_initial(step.min(stop), &clocks)?;
-        update_comparator_gates(&mut devices, c, 0.)?;
-        for &(id, index, output) in &sampled {
-            if c.initially_known(output) {
-                let duty = c.duty(output);
-                clocks[index].latch_initial(duty);
-                c.latch_pwm(id, 0, clocks[index].pulse.frequency, duty);
-                c.set_pwm_output(output, clocks[index].is_high(0.));
-            } else {
-                pending.push((id, index, output));
+    if time == 0. {
+        if let Some(c) = &mut control {
+            for clock in clocks.iter().filter(|c| c.digital.is_none()) {
+                c.set_pwm_output(clock.output, clock.is_high(0.));
             }
+            c.prepare_initial(step.min(stop), &clocks)?;
+            update_comparator_gates(&mut devices, c, 0.)?;
+            for &(id, index, output) in &sampled {
+                if c.initially_known(output) {
+                    let duty = c.duty(output);
+                    clocks[index].latch_initial(duty);
+                    c.latch_pwm(id, 0, clocks[index].pulse.frequency, duty);
+                    c.set_pwm_output(output, clocks[index].is_high(0.));
+                } else {
+                    pending.push((id, index, output));
+                }
+            }
+            update_resistances(&mut devices, &resistors, c, 0., true, |_| {})?;
+            hold_unknown_inverted_gates(&mut devices, c, &pending);
         }
-        update_resistances(&mut devices, &resistors, c, 0., true, |_| {})?;
-        hold_unknown_inverted_gates(&mut devices, c, &pending);
+        update_drives(&mut devices, &clocks, Sample::step(0., 0.), |_| {});
+        resolve_modes(
+            &mut rows,
+            &mut devices,
+            Sample::step(0., 0.),
+            step,
+            control.as_ref(),
+        )?;
     }
-    update_drives(&mut devices, &clocks, Sample::step(0., 0.), |_| {});
-    resolve_modes(
-        &mut rows,
-        &mut devices,
-        Sample::step(0., 0.),
-        step,
-        control.as_ref(),
-    )?;
-    let mut time = 0.;
-    let mut control_time = 0.;
-    let mut tick = 1;
     // Only diodes and MOSFET body diodes can produce a passive margin.
     // Their order is fixed; margin_residual still checks the current drive.
     let mut junction_search = JunctionSearch {
@@ -1641,7 +1814,6 @@ pub(super) fn simulate(
             .collect(),
         candidates: Vec::new(),
     };
-    let mut crossings = Vec::new();
     let mut candidates = Vec::new();
     let mut trial = control
         .as_ref()
@@ -1649,9 +1821,7 @@ pub(super) fn simulate(
         .cloned();
     let mut differences = vec![0.; trial.as_ref().map_or(0, |c| c.comparator_outputs().len())];
     let mut reuse_trial = false;
-    let mut boundary = true;
     let mut left = vec![0.; size];
-    let mut natural: Option<usize> = None;
     let mut modes = Vec::new();
     let mut observe_rows = None;
     let next_pwm_edge = |timers: &[(_, _, phase_shift_pwm::PhaseShiftPwm)]| {
@@ -1666,6 +1836,10 @@ pub(super) fn simulate(
         }
         let grid = grid_time(tick);
         let on_grid = same_clock_time(grid, time);
+        // Stop after commit and before recording or sampling this boundary.
+        if until == Some(tick) && on_grid {
+            break;
+        }
         let left_recorded = time != 0. && (boundary || natural.is_some()) && record(tick, time);
         if left_recorded {
             push_row(
@@ -1780,6 +1954,21 @@ pub(super) fn simulate(
                 });
             }
             control_time = time;
+        }
+        if let Some(values) = changes.take() {
+            for (i, d) in devices.iter_mut().enumerate() {
+                if let Kind::Resistance { ohms, input: None } = &mut d.kind
+                    && let Some(&next) = values.get(d.id)
+                    && *ohms != next
+                {
+                    *ohms = next;
+                    dirty[blocks.of_device[i]] = true;
+                }
+            }
+            // A right-comparator probe above may already have factored the
+            // old load. Fixed resistances are absent from the cache key.
+            probe_rows = Rows::new(size, step, &devices);
+            probe_rows.gauges.clone_from(&rows.gauges);
         }
         if let Some(i) = natural {
             devices[i].conducting ^= true;
@@ -2045,11 +2234,32 @@ pub(super) fn simulate(
         time = at;
         boundary = closes;
     }
-    let mut warnings = source_paths(&devices, step);
-    warnings.extend(source_warning);
-    warnings.extend(coarse_step);
-    warnings.extend(division_warnings);
-    Ok((wave, warnings, integration))
+    Ok((
+        State {
+            document,
+            has_signal_probes,
+            devices,
+            control,
+            clocks,
+            phase_shift,
+            integration,
+            divisions,
+            gauges: rows.gauges,
+            x: rows.x,
+            time,
+            tick,
+            control_time,
+            boundary,
+            natural,
+            crossings,
+            restart_until,
+            source_warning,
+            coarse_step,
+            unchecked_divisions,
+            division_warnings,
+        },
+        wave,
+    ))
 }
 
 #[cfg(test)]

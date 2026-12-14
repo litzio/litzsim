@@ -9,7 +9,7 @@ fn due(at: f64, time: f64) -> bool {
     at <= time || same_clock_time(at, time)
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Leg {
     requested_a: Option<bool>,
     on: bool,
@@ -37,6 +37,7 @@ impl Leg {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct PhaseShiftPwm {
     dead_time: f64,
     min_frequency: f64,

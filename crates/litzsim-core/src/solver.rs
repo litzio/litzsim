@@ -13,6 +13,8 @@ mod preview;
 mod resonance;
 
 pub(crate) use control::{InheritedClock, inherited_clocks};
+pub use finite_switch::BranchPoint;
+pub(crate) use finite_switch::branch_tick;
 pub use preview::{SourcePreview, source_preview};
 
 use crate::circuit::{
@@ -52,7 +54,7 @@ fn same_clock_time(a: f64, b: f64) -> bool {
     difference.is_finite() && difference <= CLOCK_EPSILON * a.max(b)
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Warning {
     pub code: String,
@@ -70,7 +72,7 @@ pub struct Warning {
     pub time_step_s: f64,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IntegrationStep {
     #[serde(rename = "requested_s")]
@@ -359,6 +361,7 @@ fn read_for_devices<'a>(
     move |index, quantity| devices[index].signal(quantity, x)
 }
 
+#[derive(Clone)]
 struct ComparatorEdge {
     output: usize,
     high: bool,

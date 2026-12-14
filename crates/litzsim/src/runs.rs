@@ -617,14 +617,18 @@ impl RunGroup {
         document: &Document,
         numeric: &Document,
         revision: String,
-        case: Option<Value>,
+        case: Option<(Value, Option<&Document>)>,
     ) -> Result<(PathBuf, Status), Value> {
         let root = &self.root;
         let circuit = self.circuit.as_str();
         let started = SystemTime::now();
         let (path, run_id) = create_run(root, started).map_err(io_error)?;
         circuit::save(&path.join(SNAPSHOT), document, SaveMode::New).map_err(|err| json!(err))?;
-        if let Some(mut record) = case {
+        if let Some((mut record, base)) = case {
+            if let Some(base) = base {
+                circuit::save(&path.join("base.litzsim"), base, SaveMode::New)
+                    .map_err(|err| json!(err))?;
+            }
             record["resolvedParameters"] =
                 json!(numeric.evaluated_parameters().resolved_parameters);
             replace_json(&path, "case.json", &record).map_err(io_error)?;
@@ -1033,9 +1037,27 @@ fn publish_run(
     path: &Path,
     exit: Result<Option<ExitStatus>, Value>,
 ) -> Result<(Status, File), Value> {
+    publish_result(path, |stopping| {
+        let exit = exit?;
+        if !stopping
+            && let Some(exit) = exit
+            && !exit.success()
+        {
+            return Err(read_json(&path.join(WORKER_ERROR))
+                .unwrap_or_else(|_| error("solverExited", format!("Solver exited with {exit}"))));
+        }
+        Ok(())
+    })
+}
+
+fn publish_result(
+    path: &Path,
+    result: impl FnOnce(bool) -> Result<(), Value>,
+) -> Result<(Status, File), Value> {
     let _control = control(path)?;
-    let mut status = read_json(&path.join(STATUS)).map_err(io_error)?;
-    finish(path, &mut status, exit);
+    let mut status: Status = read_json(&path.join(STATUS)).map_err(io_error)?;
+    let outcome = result(status.state == State::Stopping);
+    finish(path, &mut status, outcome);
     let published = write_status(path, &status).map_err(io_error);
     if published.is_err() && status.has_final_wave() {
         let _ = fs::remove_file(path.join(RESULT));
@@ -1284,9 +1306,9 @@ fn monitor(
     }
 }
 
-fn finish(path: &Path, status: &mut Status, exit: Result<Option<ExitStatus>, Value>) {
+fn finish(path: &Path, status: &mut Status, exit: Result<(), Value>) {
     let result = match exit {
-        Ok(_) if status.state == State::Stopping => (|| {
+        Ok(()) if status.state == State::Stopping => (|| {
             if let Some(written_time) = status.written_time {
                 let staged = path.join(STAGED);
                 waves::finish_staged_until(&staged, written_time).map_err(io_error)?;
@@ -1295,7 +1317,7 @@ fn finish(path: &Path, status: &mut Status, exit: Result<Option<ExitStatus>, Val
             status.state = State::Canceled;
             Ok(())
         })(),
-        Ok(Some(exit)) if exit.success() => (|| {
+        Ok(()) => (|| {
             let metrics: StagedMetrics = read_json(&path.join(STAGED_METRICS)).map_err(io_error)?;
             rename_staged(&path.join(STAGED), &path.join(RESULT)).map_err(io_error)?;
             // The solver already includes the warnings computed at admission.
@@ -1307,9 +1329,6 @@ fn finish(path: &Path, status: &mut Status, exit: Result<Option<ExitStatus>, Val
             status.written_time = Some(status.stop_time);
             Ok(())
         })(),
-        Ok(Some(exit)) => Err(read_json(&path.join(WORKER_ERROR))
-            .unwrap_or_else(|_| error("solverExited", format!("Solver exited with {exit}")))),
-        Ok(None) => unreachable!("solver skipped after a stop request"),
         Err(error) => Err(error),
     };
     if let Err(error) = result {
@@ -1373,6 +1392,25 @@ fn solve_staged(path: &Path) -> Result<(), Value> {
     let owner_closed = watch_eof(io::stdin());
     let opened = circuit::open(&path.join(SNAPSHOT)).map_err(|err| json!(err))?;
     let flat = opened.document.flatten().map_err(|err| json!(err))?;
+    stage_simulation(path, &owner_closed, |observe| {
+        solver::simulate_with_details(&flat, observe)
+    })
+}
+
+fn stage_simulation(
+    path: &Path,
+    owner_closed: &AtomicBool,
+    solve: impl FnOnce(
+        &mut dyn FnMut(f64) -> bool,
+    ) -> Result<
+        (
+            waves::Waveform,
+            Vec<solver::Warning>,
+            solver::IntegrationStep,
+        ),
+        circuit::Error,
+    >,
+) -> Result<(), Value> {
     let started = Instant::now();
     let mut next_poll = started;
     let mut next_flush = started + FIRST_FLUSH;
@@ -1381,7 +1419,7 @@ fn solve_staged(path: &Path) -> Result<(), Value> {
     let staged = path.join(STAGED);
     let start_cycles = solver::thread_cycles();
     let ((result, write_cycles), stream_error) = waves::stream_staged(&staged, |stream| {
-        let result = solver::simulate_with_details(&flat, |time| {
+        let result = solve(&mut |time| {
             if owner_closed.load(Ordering::Acquire) {
                 return true;
             }

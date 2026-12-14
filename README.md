@@ -79,6 +79,8 @@ $result = & $cli run examples/rc.litzsim rc.litzwave | ConvertFrom-Json
 
 원본 회로를 그대로 두고 여러 입력 전압에서 출력 평균과 기울기를 비교하려면 [운전점 일괄 실행](docs/guide/cli.md#운전점-일괄-실행)의 조건 목록과 `batch`를 사용합니다. 기본은 병렬 실행이며 `--jobs 1`을 붙이면 한 조건씩 실행합니다.
 
+같은 기동 뒤 여러 부하로 바꿀 때는 조건 목록에 [`commonUntil_s`](docs/guide/cli.md#공통-구간-뒤-분기-실행)를 넣습니다. 지정한 시각까지 한 번만 계산하고, 고정 저항값을 바꾼 갈래마다 공통 구간을 포함한 파형을 남깁니다.
+
 ## 비서에게 저장한 회로 맡기기
 
 Litzio Codex 비서에서 **LitzSim · 회로 편집·해석** 스킬을 선택하고 저장된 `.litzsim` 파일의 경로와 할 일을 전달합니다. 비서는 스킬과 함께 설치된 CLI로 회로를 읽고 편집·해석·측정합니다. 시험 조건과 결과는 [리치오 비서 CLI 시험](docs/spikes/2026-11-30-assistant-cli-trial.md)에 기록했습니다.
