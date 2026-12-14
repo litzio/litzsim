@@ -9,7 +9,7 @@ Send {"op":"create","file":"circuit.litzsim"} on one line to create a blank circ
 The response includes its revision for apply. The destination must be a new file.
 For inspect, layout and apply requests, "only" accepts the same comma-separated
 field list as --only (example: {"op":"inspect","file":"circuit.litzsim","only":"signalFlow"}).
-Projected replies keep ok, revision and diskRevision when available. An unchanged
+Projected replies keep ok, revision, simulationRevision and diskRevision when available. An unchanged
 file still returns {"ok":true,"unchanged":true}.
 For inspect, layout and apply requests, "in" names a subcircuit definition, as --in does.
 Request {"op":"subcircuitBundle","file":"stage.litzsim","name":"Stage"} to get a definition
@@ -27,7 +27,8 @@ port, inputPort and outputPort exist only inside a subcircuit definition and bec
         "FILE --json [--in NAME] [--only FIELD[,FIELD...]]",
         "Read a circuit's document, revision, pins, variables with direct uses, resolved parameters and transfer function displays.
 Compare pinNets (file net IDs) and resolvedPinNets (net IDs after merging labels). See transformerConventions for winding polarity.
-Use --only to select top-level fields. ok, revision and diskRevision are always included.
+Use --only to select top-level fields. ok, revision, simulationRevision and diskRevision are always included.
+Use revision for edits. simulationRevision compares run inputs and ignores drawing changes.
 Top-level stepGuidance reports the switching or resonance basis, recommendedStep_s and applied
 timeStep_s. When coarse is true, applyStep_s preserves the recording grid if possible.
 Example: litzsim inspect circuit.litzsim --json --only signalFlow,resolvedParameters
@@ -55,7 +56,7 @@ Example: litzsim inspect system.litzsim --json --in CurrentLoop --only signalFlo
         "Read circuit geometry, including segments with terminals, from and to.
 --in NAME reads the drawing of subcircuit definition NAME. A subcircuit block is a rectangle
 with the definition name inside and each port's terminal on the port's side.
-Use --only to select top-level fields (example: --only quality,issues). ok and revision are always included.
+Use --only to select top-level fields (example: --only quality,issues). ok, revision and simulationRevision are always included.
 After creating or editing a circuit, read quality for crossingCount, bendCount, wireLengthGrid,
 netLabelCount, overlapCount and wireThroughSymbolCount. Inspect issues for individual diagnostics.
 Review labelCandidates for net IDs ranked by crossings, then grid length. In circuits with
@@ -94,7 +95,7 @@ Add port, inputPort or outputPort there for block terminals. Renaming a port ren
 terminal where blocks use it; deleting a port that a block connects is rejected.
 The response includes layout.quality for the edited circuit. See litzsim layout --help for placement rules.
 Use --only to select top-level fields. A selected response always includes ok, revision
-(the new document revision) and diskRevision. Unknown fields are rejected before the file is written.
+(the new document revision), simulationRevision and diskRevision. Unknown fields are rejected before the file is written.
 Example: litzsim apply circuit.litzsim --expect REV --ops ops.json --only receipt",
     ),
     (

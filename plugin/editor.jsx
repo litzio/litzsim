@@ -1597,9 +1597,10 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   // The waveform screen marks a result as older than the circuit by the working revision.
   const revision = sheet?.revision;
+  const simulationRevision = sheet?.layout.simulationRevision;
   useEffect(() => {
-    postSignal(adapter.channel, circuitSignal(file, revision));
-  }, [file, revision]);
+    postSignal(adapter.channel, circuitSignal(file, revision, simulationRevision));
+  }, [file, revision, simulationRevision]);
 
   // A waveform screen that opens later asks for the state it missed.
   useEffect(() => {
@@ -1614,11 +1615,11 @@ export function Editor({ ui, adapter, fileOpen }) {
           return;
         }
         if (signal?.type === "circuitQuery") {
-          if (sameFile(signal.file, openFile)) postSignal(adapter.channel, circuitSignal(openFile, current?.revision));
+          if (sameFile(signal.file, openFile)) postSignal(adapter.channel, circuitSignal(openFile, current?.revision, current?.layout.simulationRevision));
           return;
         }
         if (signal?.type !== "hello") return;
-        postSignal(adapter.channel, circuitSignal(openFile, current?.revision));
+        postSignal(adapter.channel, circuitSignal(openFile, current?.revision, current?.layout.simulationRevision));
         results.current.replay(runSignal(runFile.current, latestRun.current));
       });
     } catch {

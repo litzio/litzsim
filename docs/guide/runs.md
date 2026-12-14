@@ -6,6 +6,8 @@ CLI에서 실행을 시작·조회·중지하고 완료된 실행을 보관하�
 
 `start`는 저장한 회로 파일 옆 `runs/<runId>/`에 `circuit.litzsim` 스냅샷을 저장하고 별도 감독 프로세스를 띄운 뒤 바로 반환합니다. `runId`는 접수한 로컬 시각 `YYYYMMDD-HHMMSS`(예: `20261128-093015`)이고, 같은 초의 폴더가 이미 있으면 `-1`, `-2`…를 붙입니다. 감독 프로세스가 이어서 해석 프로세스를 시작합니다. 응답의 `runDirectory`를 후속 CLI 호출에 넘기며, `pruned`는 이번 접수에서 [정리](#실행-보관과-정리)한 실행 ID 배열입니다. 같은 회로 파일의 실행이 진행 중이면 `runInProgress`를 반환합니다. 같은 폴더의 다른 회로 파일은 동시에 실행할 수 있습니다.
 
+새 실행의 `status.json`과 `start`, `status`, `runs` 응답에는 실행 당시 문서 전체의 `revision`과 해석 입력의 `simulationRevision`이 함께 들어갑니다. 해석 revision은 배치·선 모양 등 표시 정보를 제외하고 정규화한 회로의 SHA-256입니다. 네트 ID와 기록 설정은 포함합니다. 두 값 모두 회로 파일에는 저장하지 않습니다.
+
 `runs/admission.lock`, 회로 파일마다 만드는 `runs/<회로 파일 이름>.active.lock`(예: `runs/buck.litzsim.active.lock`)과 실행 폴더의 `status.lock`은 실행이 끝나도 잠금에 다시 쓸 파일로 남습니다.
 Windows의 `runDirectory`는 `\\?\`로 시작하는 verbatim 경로로 반환됩니다. 표시용으로 일반 경로가 필요하면 화면에서 변환할 수 있습니다.
 

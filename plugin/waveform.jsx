@@ -7,7 +7,7 @@ import {
 } from "./plot.js";
 import {
   HELLO_SIGNAL, PROGRESS_EXPIRES_MS, canRefreshWave, defaultWaveCursors, errorNotice, failureText, fileName, integrationStepText, postSignal,
-  progressAfterResult, readSignal, readWaveFrame, receiveRunProgress, recordedCircuit, recordedTime, resultSession, resultStatus, sameFile, sameResult, watchCircuitRevision, waveformTimeRange,
+  matchesCircuit, progressAfterResult, readSignal, readWaveFrame, receiveRunProgress, recordedCircuit, recordedTime, resultSession, resultStatus, sameFile, sameResult, watchCircuitRevision, waveformTimeRange,
   waveformRunSelection, waveTimeView, waveViewSession, waveViewSourceKey,
 } from "./rules.js";
 import { activeRun, elapsedLabel, observeRun, RUN_POLL_MS } from "./run-progress.js";
@@ -750,6 +750,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   const channelKey = shownChannels(graphs, run?.channels).join("\n");
   const revisionFile = circuitFile ?? file;
   const circuitRevision = revision?.file === revisionFile ? revision?.value ?? null : null;
+  const simulationRevision = revision?.file === revisionFile ? revision?.simulationRevision : null;
   const pendingReveal = useRef(null);
 
   function setError(message) {
@@ -931,8 +932,9 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   // A closed or unreachable editor cannot keep a working revision alive.
   useEffect(() => {
     if (!revisionFile) return undefined;
-    return watchCircuitRevision(adapter, revisionFile, value => {
-      setRevision(known => known?.file === revisionFile && known.value === value ? known : { file: revisionFile, value });
+    return watchCircuitRevision(adapter, revisionFile, (value, simulationRevision) => {
+      setRevision(known => known?.file === revisionFile && known.value === value && known.simulationRevision === simulationRevision
+        ? known : { file: revisionFile, value, simulationRevision });
     });
   }, [adapter, revisionFile]);
 
@@ -1533,7 +1535,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
       : { running: "실행 중", stopping: "중지하는 중", canceled: "중지됨", failed: "실행 실패", completed: "완료" }[state];
     return {
       value: item.runId,
-      label: [time, length, Number.isFinite(size) && formatValue(size, "B", 3), day, item.revision === circuitRevision && "현재 회로",
+      label: [time, length, Number.isFinite(size) && formatValue(size, "B", 3), day, matchesCircuit(item, circuitRevision, simulationRevision) && "현재 회로",
         item.circuit === null && "이전 형식", item.pinned && "고정"].filter(Boolean).join(" · "),
     };
   });
@@ -1588,7 +1590,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   const shownFile = source ?? result;
   const shownName = !circuitFile && shownFile ? fileName(shownFile.waveFile ?? shownFile.file) : undefined;
   const failure = circuitFile && selected && attempt?.state === "failed" && attempt.runId !== runId ? attempt : null;
-  const status = resultStatus({ run, circuitRevision, progress: failure, now: Date.now() });
+  const status = resultStatus({ run, circuitRevision, simulationRevision, progress: failure, now: Date.now() });
   const wideHeader = headerWidth >= WIDE_HEADER;
   const compactHeader = !wideHeader && headerWidth >= (display.active && status.length ? 533 : 500);
   const selectedRunLabel = runOptions.find(option => option.value === runId)?.label;

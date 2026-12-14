@@ -14,6 +14,65 @@ const BENT_BUCK: &[u8] = include_bytes!("../../../../tests/fixtures/v19/buck.lit
 const PFC: &[u8] = include_bytes!("../../../../tests/fixtures/archived-pfc-v1.litzsim");
 
 #[test]
+fn simulation_revision_ignores_drawing_edits_but_tracks_run_inputs() {
+    let check = |bytes: &[u8], path: &str, value: Value, affects_run: bool| {
+        let original = Document::from_bytes(bytes).unwrap();
+        let mut file = json!(original);
+        let (parent, key) = path.rsplit_once('/').unwrap();
+        file.pointer_mut(parent).unwrap()[key] = value;
+        let edited = Document::from_bytes(&serde_json::to_vec(&file).unwrap()).unwrap();
+        assert_ne!(original.revision(), edited.revision(), "{path}");
+        assert_eq!(
+            original.simulation_revision() != edited.simulation_revision(),
+            affects_run,
+            "{path}"
+        );
+    };
+    for (path, value) in [
+        ("/layout/R1/x", json!(5)),
+        ("/layout/R1/rotation", json!(90)),
+        ("/layout/R1/mirror", json!("horizontal")),
+        ("/parts/R1/showName", json!(false)),
+        ("/bends", json!({"R1.p":{"x":2,"y":0}})),
+    ] {
+        check(RC, path, value, false);
+    }
+    check(BUCK, "/routes", json!({}), false);
+    for (path, value) in [
+        ("/parts/R1/parameters/resistance_ohm", json!(2000)),
+        ("/nets/input", json!(["V1.p"])),
+        ("/parts/R1/state", json!("disabled")),
+        ("/parts/R1/state", json!("bypassed")),
+        ("/variables", json!({"gain":2})),
+        ("/simulation/stopTime_s", json!(0.01)),
+        ("/parts/R1/record", json!({"current":true})),
+        (
+            "/parts/R2",
+            json!({"type":"resistor","parameters":{"resistance_ohm":100}}),
+        ),
+    ] {
+        check(RC, path, value, true);
+    }
+    let system = include_bytes!("../../../../examples/pfc-cllc-system.litzsim");
+    for (path, value) in [
+        ("layout/AVG/x", json!(31)),
+        ("routes", json!({})),
+        ("parts/AVG/showName", json!(false)),
+        ("parts/ERR/parameters/iconShape", json!("rectangular")),
+        ("parts/bus/parameters/side", json!("right")),
+        ("source/file", json!("copy.litzsim")),
+    ] {
+        check(system, &format!("/subcircuits/CLLC/{path}"), value, false);
+    }
+    check(
+        system,
+        "/subcircuits/CLLC/parts/AVG/parameters/expression",
+        json!("5000/(s+5000)"),
+        true,
+    );
+}
+
+#[test]
 fn show_name_only_omits_block_id_captions() {
     let mut input: Value = serde_json::from_slice(RC).unwrap();
     input["parts"]["NET"] = json!({"type": "label", "parameters": {"text": "INPUT"}});

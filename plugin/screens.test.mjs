@@ -169,11 +169,12 @@ test("screens: a finished run reaches the open waveform screen and a later run r
     waveform.channel.subscribe(message => {
       const signal = readSignal(message);
       if (signal?.type === "result") waveform.session.receive(signal);
-      if (signal?.type === "circuit") waveform.revisions.set(signal.file, signal.revision);
+      if (signal?.type === "circuit") waveform.revisions.set(signal.file,
+        { circuitRevision: signal.revision, simulationRevision: signal.simulationRevision });
       if (signal?.type === "progress") waveform.progress.push(signal);
     });
     assert.equal(await waveform.session.restore(), null, "nothing ran yet");
-    postSignal(circuit.channel, circuitSignal(file, opened.revision));
+    postSignal(circuit.channel, circuitSignal(file, opened.revision, opened.simulationRevision));
 
     const first = await call("start", { file, document: opened.document, expectedRevision: opened.revision });
     // `start` answers before the first progress report.
@@ -192,19 +193,25 @@ test("screens: a finished run reaches the open waveform screen and a later run r
     let { runs } = await call("runs", { file: waveform.session.result.file });
     let shown = runs.find(run => run.runId === defaultRun(runs, waveform.session.result.runId));
     assert.equal(shown.runId, first.runId);
-    assert.deepEqual(resultStatus({ run: shown, circuitRevision: waveform.revisions.get(file), progress: null, now: 0 }), []);
+    assert.equal(shown.simulationRevision, opened.simulationRevision);
+    assert.deepEqual(resultStatus({ run: shown, ...waveform.revisions.get(file), progress: null, now: 0 }), []);
     const graphs = [{ id: 1, signals: addPlotSignal([], shown.channels[0].name, shown.channels[0].unit), settings: {} }];
 
-    // Editing the circuit after the run: the screen's working revision no longer matches the result.
-    const edited = await apply(opened, [{ op: "setSimulation", key: "stopTime_s", value: opened.document.simulation.stopTime_s / 2 }]);
-    postSignal(circuit.channel, circuitSignal(file, edited.revision));
-    assert.deepEqual(resultStatus({ run: shown, circuitRevision: waveform.revisions.get(file), progress: null, now: 0 }),
+    const moved = await apply(opened, [{ op: "move", id: "R1", grid: [5, 1] }]);
+    postSignal(circuit.channel, circuitSignal(file, moved.revision, moved.layout.simulationRevision));
+    assert.deepEqual(resultStatus({ run: shown, ...waveform.revisions.get(file) }), []);
+    assert.deepEqual(resultStatus({ run: { revision: shown.revision }, ...waveform.revisions.get(file) }),
+      [{ tone: "warning", label: "이전 결과 · 회로가 바뀜" }]);
+
+    const edited = await apply(moved, [{ op: "setSimulation", key: "stopTime_s", value: opened.document.simulation.stopTime_s / 2 }]);
+    postSignal(circuit.channel, circuitSignal(file, edited.revision, edited.layout.simulationRevision));
+    assert.deepEqual(resultStatus({ run: shown, ...waveform.revisions.get(file), progress: null, now: 0 }),
       [{ tone: "warning", label: "이전 결과 · 회로가 바뀜" }]);
 
     // Running the edited circuit replaces the result; the graph keeps its signal and the mark goes away.
     const second = await call("start", { file, document: edited.document, expectedRevision: edited.revision });
     assert.deepEqual(resultStatus({
-      run: shown, circuitRevision: edited.revision, now: 1000,
+      run: shown, ...waveform.revisions.get(file), now: 1000,
       progress: { ...runSignal(file, { ...second, simulatedTime: 0.25, stopTime: 1 }), at: 900 },
     }).map(item => item.label), ["실행 중 25%", "이전 결과 · 회로가 바뀜"]);
     await publishResult(circuit, runSignal(file, await finished(file, second.runId)));
@@ -216,9 +223,9 @@ test("screens: a finished run reaches the open waveform screen and a later run r
     assert.equal(shown.revision, edited.revision);
     assert.equal(keepSignals(graphs, shown.channels)[0], graphs[0], "same signal names stay on their graphs");
     assert.deepEqual(keepView([0, previous.timeRange[1] / 4], previous.timeRange, shown.timeRange), [0, previous.timeRange[1] / 4]);
-    assert.deepEqual(resultStatus({ run: shown, circuitRevision: waveform.revisions.get(file), progress: null, now: 0 }), []);
+    assert.deepEqual(resultStatus({ run: shown, ...waveform.revisions.get(file), progress: null, now: 0 }), []);
     // The older run can still be picked from the history and is marked as older than the circuit.
-    assert.equal(resultStatus({ run: previous, circuitRevision: edited.revision, progress: null, now: 0 })[0].tone, "warning");
+    assert.equal(resultStatus({ run: previous, ...waveform.revisions.get(file), progress: null, now: 0 })[0].tone, "warning");
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }
@@ -1045,7 +1052,7 @@ test("working revision yields to the disk when its circuit screen closes", { tim
   const editor = open();
   const file = "C:/work/buck.litzsim";
   const disconnect = editor.subscribe(message => {
-    if (message.type === "circuitQuery") editor.post(circuitSignal(file, "working"));
+    if (message.type === "circuitQuery") editor.post(circuitSignal(file, "working", "working-inputs"));
   });
   const revisions = [];
   const disk = Promise.withResolvers();
@@ -1056,18 +1063,18 @@ test("working revision yields to the disk when its circuit screen closes", { tim
       assert.equal(operation, "inspect");
       assert.equal(input.file, file);
       inspections += 1;
-      return { revision: "saved", diskRevision: "disk" };
+      return { revision: "saved", simulationRevision: "saved-inputs", diskRevision: "disk" };
     },
-  }, file, value => {
-    revisions.push(value);
+  }, file, (value, simulationRevision) => {
+    revisions.push([value, simulationRevision]);
     if (value === "saved") disk.resolve();
   }, 10, 0);
   t.after(stop);
-  assert.deepEqual(revisions, ["working"]);
+  assert.deepEqual(revisions, [["working", "working-inputs"]]);
   assert.equal(inspections, 0);
   disconnect();
   await disk.promise;
-  assert.equal(revisions.at(-1), "saved");
+  assert.deepEqual(revisions.at(-1), ["saved", "saved-inputs"]);
 });
 
 test("the file picker routes the chosen Host path to a file-bound circuit screen", async () => {
