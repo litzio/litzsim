@@ -1,7 +1,6 @@
 import React from "react";
 // Wires are drawn with `wirePath`, the same pieces the editor picks a wire end from.
 import { GRID, SIGNAL_INK, wirePath, wireStyle } from "./rules.js";
-import { ownEntry } from "./subcircuits.js";
 
 // Publication decision: white paper and black electrical ink in every theme.
 // These two values are the documented exception to Litzio color tokens.
@@ -44,10 +43,9 @@ function symbolTransform(symbol) {
   return `translate(${symbol.center[0]} ${symbol.center[1]}) scale(${sx} ${sy}) rotate(${symbol.rotation})`;
 }
 
-function Symbol({ symbol, tagInk, bypassLine }) {
+function Symbol({ symbol, tagInk }) {
   const arrow = symbol.currentArrow;
   const mark = symbol.meterMark;
-  const vertical = bypassLine && bypassLine[0][0] === bypassLine[1][0];
   return <g>
     <g transform={symbolTransform(symbol)} stroke={tagInk}>
       {symbol.strokes.map((stroke, index) => <Stroke key={index} stroke={stroke} />)}
@@ -56,8 +54,8 @@ function Symbol({ symbol, tagInk, bypassLine }) {
       <line x1={arrow.from[0]} y1={arrow.from[1]} x2={arrow.to[0]} y2={arrow.to[1]} />
       <polyline points={join([arrow.head[0], arrow.to, arrow.head[1]])} />
     </g>}
-    {mark && <text x={mark.at[0] - (vertical ? 9 : 0)} y={mark.at[1] - (bypassLine && !vertical ? 8 : 0)}
-      fontSize={bypassLine ? 10 : 14} textAnchor="middle" dominantBaseline="central" fill={INK} stroke="none" style={SANS}>{mark.text}</text>}
+    {mark && <text x={mark.at[0]} y={mark.at[1]}
+      fontSize={symbol.bypassLine ? 10 : 14} textAnchor="middle" dominantBaseline="central" fill={INK} stroke="none" style={SANS}>{mark.text}</text>}
   </g>;
 }
 
@@ -119,21 +117,10 @@ function RecordingBadge({ symbol, tag }) {
   </g>;
 }
 
-function BlockSignalArrows({ layout, state }) {
-  const blocks = new Map(layout.symbols.filter(symbol => symbol.type === "subcircuit").map(symbol => [symbol.id, symbol]));
+function BlockSignalArrows({ layout }) {
   return <g pointerEvents="none" fill="none" stroke={SIGNAL_INK} strokeWidth={1.5}>
-    {Object.entries(layout.pins).map(([id, pin]) => {
-      const block = blocks.get(pin.partId);
-      if (!block || !pin.signalDirection || state(pin.partId) === "disabled") return null;
-      const { min, max } = block.bounds;
-      const [x, y] = pin.at;
-      const sides = [[x - min[0], 1, 0, 0], [max[0] - x, -1, 0, 180],
-        [y - min[1], 0, 1, 90], [max[1] - y, 0, -1, -90]];
-      const [, dx, dy, inward] = sides.reduce((closest, side) => side[0] < closest[0] ? side : closest);
-      const angle = inward + (pin.signalDirection === "output" ? 180 : 0);
-      return <path key={id} data-block-pin={id} data-signal-direction={pin.signalDirection} d="M-3 -4 L3 0 L-3 4"
-        transform={`translate(${x + 8 * dx} ${y + 8 * dy}) rotate(${angle})`} />;
-    })}
+    {Object.entries(layout.pins).map(([id, pin]) => pin.blockArrow &&
+      <polyline key={id} data-block-pin={id} data-signal-direction={pin.signalDirection} points={join(pin.blockArrow)} />)}
   </g>;
 }
 
@@ -156,22 +143,14 @@ function RouteGuides({ op, view, zoom, blocked }) {
 }
 
 export function Schematic({
-  layout, handles = [], contextNet, check, yielding, parts, bypassCatalog, view, zoom, svgRef, selectedIds, pendingPin, hoverSegment, selectedWires, showGrid, marquee, preview, ghost, suggestion, wiring, verdict, joined,
+  layout, handles = [], contextNet, check, yielding, view, zoom, svgRef, selectedIds, pendingPin, hoverSegment, selectedWires, showGrid, marquee, preview, ghost, suggestion, wiring, verdict, joined,
   recordings, recordingHover, showRecording, showNames, diagnosticParts,
   onSymbolDown, onPinDown, onSegmentDown, onEditLabel, onBackgroundDown, onPointerMove, onPointerUp, onPointerCancel,
   onPointerStart, onClick,
 }) {
   const gridId = `litzsim-grid-${React.useId()}`;
   const labels = React.useRef(null);
-  const state = id => ownEntry(parts, id)?.state;
-  const bypassLines = new Map();
-  for (const { id, type } of layout.symbols) {
-    if (state(id) !== "bypassed") continue;
-    const mode = ownEntry(bypassCatalog, type);
-    const names = mode === "short" ? ["p", "n"] : mode === "signalThrough" ? ["in", "out"] : [];
-    const [from, to] = names.map(name => layout.pins[`${id}.${name}`]?.at);
-    if (from && to) bypassLines.set(id, [from, to]);
-  }
+  const states = new Map(layout.symbols.filter(s => s.state).map(s => [s.id, s.state]));
   // Wire edits can change the route without changing any symbol or label.
   const labelKey = React.useMemo(() => JSON.stringify(layout.labels), [layout.labels]);
   React.useLayoutEffect(() => {
@@ -212,12 +191,12 @@ export function Schematic({
   }
   const marked = recordingMarks.size ? layout.symbols.filter(symbol => recordingMarks.has(symbol.id)) : [];
   const symbolKey = React.useMemo(() => JSON.stringify(layout.symbols), [layout.symbols]);
-  const styleKey = JSON.stringify([layout.symbols.map(({ id }) => [id, state(id)]), [...bypassLines], [...tagInk]]);
-  const symbols = React.useMemo(() => layout.symbols.map(symbol => <g key={symbol.id} opacity={state(symbol.id) ? 0.47 : undefined}>
-    <Symbol symbol={symbol} tagInk={tagInk.get(symbol.id)} bypassLine={bypassLines.get(symbol.id)} />
+  const styleKey = JSON.stringify([[...states], [...tagInk]]);
+  const symbols = React.useMemo(() => layout.symbols.map(symbol => <g key={symbol.id} opacity={symbol.state ? 0.47 : undefined}>
+    <Symbol symbol={symbol} tagInk={tagInk.get(symbol.id)} />
   </g>), [symbolKey, styleKey]);
   const texts = React.useMemo(() => layout.labels.filter(label => showNames || label.kind !== "id" || tagInk.has(label.partId))
-    .map(label => <Label key={label.id} label={label} tagInk={state(label.partId) ? INACTIVE_INK : tagInk.get(label.partId)} />),
+    .map(label => <Label key={label.id} label={label} tagInk={states.get(label.partId) ? INACTIVE_INK : tagInk.get(label.partId)} />),
     [labelKey, styleKey, showNames]);
   // Selection, pointer feedback and confirmation can share the same core drawing.
   const ink = React.useMemo(() => <>
@@ -230,17 +209,17 @@ export function Schematic({
       {layout.junctions.map((junction, index) => <circle key={index} cx={junction.at[0]} cy={junction.at[1]} r={3.5}
         fill={layout.signalNets.includes(junction.netId) ? SIGNAL_INK : undefined} />)}
     </g>
-    <BlockSignalArrows layout={layout} state={state} />
+    <BlockSignalArrows layout={layout} />
     <g ref={labels} style={SANS} pointerEvents="none">
       {texts}
     </g>
     <g fill={PAPER} stroke={INK} strokeWidth={1.5} pointerEvents="none">
-      {Object.entries(layout.pins).map(([id, pin]) => state(pin.partId) === "disabled"
+      {Object.entries(layout.pins).map(([id, pin]) => states.get(pin.partId) === "disabled"
         ? <circle key={id} cx={pin.at[0]} cy={pin.at[1]} r={4.5} stroke={INACTIVE_INK} vectorEffect="non-scaling-stroke" />
         : pin.netId === null && <circle key={id} cx={pin.at[0]} cy={pin.at[1]} r={3} stroke={pin.signalDirection ? SIGNAL_INK : undefined} />)}
     </g>
     <g fill="none" pointerEvents="none">
-      {[...bypassLines].map(([id, points]) => <g key={id} data-bypass-line={id}>
+      {layout.symbols.map(({ id, bypassLine: points }) => points && <g key={id} data-bypass-line={id}>
         <polyline points={join(points)} stroke={PAPER} strokeWidth={3.5} vectorEffect="non-scaling-stroke" />
         <polyline points={join(points)} stroke={INACTIVE_INK} strokeWidth={1.7} strokeDasharray="4 3" vectorEffect="non-scaling-stroke" />
       </g>)}
@@ -250,7 +229,7 @@ export function Schematic({
         <title>{`${issue.code === "overlap" ? "겹침" : "배선 실패"}: ${issue.targets.map(target => target.id).join(", ")}`}</title>
       </rect>)}
     </g>
-  </>, [layout, parts, bypassCatalog, symbols, texts]);
+  </>, [layout, symbols, texts]);
   const wireHits = React.useMemo(() => layout.segments.map((segment, index) =>
     <path key={index} data-segment={index} data-terminals={segment.terminals.join(" ")} data-net={segment.netId}
       data-selected={selectedWires.has(segment) || undefined} d={wirePath(segment, layout.jumps)}

@@ -25,7 +25,7 @@ pub(crate) use expression::ScalarEvaluator;
 #[cfg(windows)]
 pub use file::REPLACE_RETRY_DELAYS;
 pub(crate) use file::StagedFile;
-pub use file::{Opened, SaveMode, open, open_if_changed, save, save_snapshot};
+pub use file::{Opened, SaveMode, open, open_if_changed, save, save_snapshot, write_export};
 pub(crate) use library::PinKind;
 pub(crate) use library::{CLARKE_KINDS, PARK_KINDS};
 pub use library::{Measurement, PART_KINDS, PartDefinition, RecordQuantity, part_definition};
@@ -885,6 +885,8 @@ impl Inspection<'_> {
 }
 
 pub(crate) struct LayoutPart<'a> {
+    pub state: Option<PartState>,
+    pub bypass_pins: Option<[&'static str; 2]>,
     pub id: &'a str,
     pub kind: &'a str,
     pub parameters: &'a BTreeMap<String, Value>,
@@ -899,6 +901,12 @@ pub(crate) struct LayoutPart<'a> {
 impl Document {
     pub(crate) fn layout_parts(&self) -> impl Iterator<Item = LayoutPart<'_>> {
         self.numeric().0.parts.iter().map(|(id, part)| LayoutPart {
+            state: part.state,
+            bypass_pins: (part.state == Some(PartState::Bypassed)).then(|| {
+                part_catalog::bypass(&part.kind)
+                    .expect("validated bypass")
+                    .pins()
+            }),
             id,
             kind: &part.kind,
             parameters: &part.parameters,

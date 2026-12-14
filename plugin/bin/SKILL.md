@@ -1,6 +1,6 @@
 ---
 name: "회로 편집·해석"
-description: "저장된 .litzsim 회로를 편집하고 시뮬레이션을 실행해 파형을 측정합니다."
+description: "저장된 .litzsim 회로를 편집하고 회로도를 SVG로 저장하며 시뮬레이션을 실행해 파형을 측정합니다."
 ---
 
 이 SKILL.md가 설치된 디렉터리의 `litzsim.exe`를 절대 경로로 호출한다. PowerShell에서는 SKILL.md의 부모 경로와 `litzsim.exe`를 `Join-Path`로 합치고 `& $cli`로 실행한다. 이 파일은 Host가 스킬과 함께 설치한다.
@@ -10,6 +10,8 @@ description: "저장된 .litzsim 회로를 편집하고 시뮬레이션을 실�
 경로를 모르면 Litzio 비서 도구 `invoke_plugin_operation`으로 `local.litzsim.list-open-circuits`를 빈 입력 `{}`으로 호출한다. 결과는 최근 조작 순이다. 대상이 여러 개라 식별하기 어렵거나 목록이 비어 있으면 사용자에게 대상을 확인한다. 대상의 `dirty`가 참이면 사용자에게 저장을 요청한 뒤 진행한다.
 
 명령 목록은 동봉 CLI의 `--help`에서, 입력 형식과 예제는 각 명령의 `--help`에서 안내하는 방법으로 확인한다.
+
+보고서에 넣을 회로도는 `litzsim schematic FILE OUT.svg [--in NAME] [--issues]`로 저장한다. 같은 이름의 파일은 덮어쓰므로 출력 경로를 확인한다. 정의 내부를 그릴 때는 `--in`에 정의 이름을 쓴다. `--issues`는 진단 상자를 추가한다. 응답에서 `file`, `width`, `height`, `revision`을 확인하고 `warnings`에 짝 없는 라벨이나 배선·겹침 문제가 있으면 알린다.
 
 빈 회로 파일은 `litzsim serve`의 표준 입력에 `{"op":"create","file":"circuit.litzsim"}`을 한 줄로 보내 만든다. 응답의 `revision`을 `apply`에 쓴다.
 

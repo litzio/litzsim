@@ -48,6 +48,17 @@ test("subcircuit actions present current block and port state and use paths retu
   assert.equal(expandBlockReason({ rootDocument: document, scope: "PFC" }, document.subcircuits.PFC.parts.X1),
     "회로 최상위의 블록만 펼칠 수 있습니다.");
 
+  const stage = await call("layout", { document, in: "PFC" });
+  const off = await call("apply", { document, in: "PFC", expectedRevision: opened.revision,
+    ops: [{ op: "setState", id: "X1", state: "disabled" }] });
+  for (const pin of ["X1.CS1", "X1.Cmp1H"]) {
+    const { at: [x, y], blockArrow } = stage.pins[pin];
+    const dx = pin === "X1.CS1" ? 8 : -8;
+    assert.deepEqual(blockArrow, [[x + dx - 3, y - 4], [x + dx + 3, y], [x + dx - 3, y + 4]]);
+    assert.equal(off.layout.pins[pin].blockArrow, undefined);
+  }
+  assert.equal(off.layout.symbols.find(s => s.id === "X1").state, "disabled");
+
   const control = await call("layout", { document, in: "PfcControl" });
   for (const [id, text] of [["CS1", "I"], ["Cmp1H", "O"]]) {
     const symbol = control.symbols.find(symbol => symbol.id === id);
@@ -634,6 +645,16 @@ test("every searchable library tile uses the same geometry as placing that part"
       assert.equal(terminal.signalDirection, pin === "out" ? "output" : "input");
     }
   }
+  const through = await apply(blank, [
+    { op: "add", type: "sin", grid: [0, 0] },
+    { op: "rotate", id: "SIN1" },
+    { op: "mirror", id: "SIN1", axis: "vertical" },
+    { op: "setState", id: "SIN1", state: "bypassed" },
+  ]);
+  const { symbols: [sine], pins: sinePins } = through.layout;
+  assert.equal(sine.state, "bypassed");
+  assert.deepEqual(sine.bypassLine, [sinePins["SIN1.in"].at, sinePins["SIN1.out"].at]);
+  assert.deepEqual(sine.meterMark.at, [-9, 0]);
   assert.deepEqual(previews.atan2.labels.map(label => label.text), ["y", "x"]);
   const variable = await apply(blank, [{ op: "add", type: "variableResistor", grid: [0, 0] }]);
   assert.deepEqual(variable.document.parts.VR1.parameters, {});

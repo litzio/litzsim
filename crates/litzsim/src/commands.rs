@@ -1,6 +1,7 @@
 use crate::runs::{self, Runs};
 use litzsim_core::{
     circuit::{self, Document, Fragment, Operation, SaveMode, SubcircuitSource},
+    layout::{Layout, layout},
     waves,
 };
 use serde::{Deserialize, Serialize};
@@ -148,17 +149,25 @@ fn scope_option(options: &[OsString]) -> Result<(Option<&str>, Vec<OsString>), V
 }
 
 /// The layout of the top level, or of definition `scope` with the file revision.
+fn with_layout(
+    document: &Document,
+    scope: Option<&str>,
+    reply: impl FnOnce(&Layout<'_>) -> Result<Value, Value>,
+) -> Result<Value, Value> {
+    let body = scope
+        .map(|name| document.scoped(name))
+        .transpose()
+        .map_err(core_error)?;
+    let mut drawing = layout(body.as_ref().unwrap_or(document)).map_err(core_error)?;
+    if body.is_some() {
+        drawing.revision = document.revision();
+        drawing.simulation_revision = document.simulation_revision();
+    }
+    reply(&drawing)
+}
+
 fn layout_reply(document: &Document, scope: Option<&str>) -> Result<Value, Value> {
-    let Some(name) = scope else {
-        return Ok(json!(
-            litzsim_core::layout::layout(document).map_err(core_error)?
-        ));
-    };
-    let body = document.scoped(name).map_err(core_error)?;
-    let mut layout = litzsim_core::layout::layout(&body).map_err(core_error)?;
-    layout.revision = document.revision();
-    layout.simulation_revision = document.simulation_revision();
-    Ok(json!(layout))
+    with_layout(document, scope, |drawing| Ok(json!(drawing)))
 }
 
 fn examples(directory: &Path) -> Result<Vec<Example>, Value> {
@@ -213,6 +222,26 @@ pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
             let selection = Selection::from_args("layout", &options)?;
             let opened = circuit::open(Path::new(file)).map_err(core_error)?;
             return Ok(selection.project(success(layout_reply(&opened.document, scope)?)));
+        }
+        [cmd, file, out, options @ ..] if cmd == "schematic" => {
+            let (scope, options) = scope_option(options)?;
+            let issues = match options.as_slice() {
+                [] => false,
+                [flag] if flag == "--issues" => true,
+                _ => return Err(usage()),
+            };
+            let out = Path::new(out);
+            check_extension(out, "svg")?;
+            let path = Path::new(file);
+            let opened = circuit::open(path).map_err(core_error)?;
+            if path == out
+                || matches!((out.canonicalize(), path.canonicalize()), (Ok(a), Ok(b)) if a == b)
+            {
+                return Err(request_error("OUT must differ from the input circuit"));
+            }
+            return with_layout(&opened.document, scope, |drawing| {
+                crate::schematic::export(drawing, out, issues)
+            });
         }
         [cmd, file, out] if cmd == "run" => {
             return run(Path::new(file), Path::new(out));
@@ -477,17 +506,26 @@ fn wave_file(path: PathBuf, options: &[OsString]) -> Result<Value, Value> {
     Ok(success(view))
 }
 
-fn run(path: &Path, out: &Path) -> Result<Value, Value> {
-    if !out.as_os_str().as_encoded_bytes().ends_with(b".litzwave") {
+fn check_extension(out: &Path, extension: &str) -> Result<(), Value> {
+    if !out
+        .as_os_str()
+        .as_encoded_bytes()
+        .ends_with(format!(".{extension}").as_bytes())
+    {
         let mut suggested = out.to_owned();
-        if !suggested.set_extension("litzwave") {
-            suggested.push("out.litzwave");
+        if !suggested.set_extension(extension) {
+            suggested.push(format!("out.{extension}"));
         }
         return Err(request_error(format!(
-            "OUT must end with .litzwave (lowercase). Try \"{}\".",
+            "OUT must end with .{extension} (lowercase). Try \"{}\".",
             suggested.display()
         )));
     }
+    Ok(())
+}
+
+fn run(path: &Path, out: &Path) -> Result<Value, Value> {
+    check_extension(out, "litzwave")?;
     let opened = circuit::open(path).map_err(core_error)?;
     let start_cycles = litzsim_core::solver::thread_cycles();
     let (wave, warnings, integration_step) =

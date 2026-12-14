@@ -1,6 +1,7 @@
 mod commands;
 mod help;
 mod runs;
+mod schematic;
 
 use serde_json::json;
 use std::io::{self, BufRead, Write};

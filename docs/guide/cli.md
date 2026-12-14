@@ -32,6 +32,23 @@ CLI 명령과 상주 요청으로 회로를 편집하고 해석하는 방법을 
 
 `inspect`, `layout`, `apply` 끝에 `--only`와 쉼표로 구분한 최상위 필드 이름을 넘길 수 있습니다. 예를 들어 `litzsim layout FILE --json --only quality,issues`는 배치 진단을, `litzsim apply FILE --expect REV --ops ops.json --only receipt`는 편집 영수증을 가져옵니다. 선택 응답에는 `ok`, 문서의 `revision`과 [해석 입력의 `simulationRevision`](runs.md)(편집했다면 편집 후 값), 파일 읽기·저장 응답에 있는 `diskRevision`이 함께 나옵니다. `labelWarnings`처럼 조건부 필드도 선택할 수 있으며, 반환할 값이 없는 필드는 응답에서 생략됩니다. 알 수 없는 필드 이름은 가능한 이름을 담은 오류와 함께 거절하며, 이 경우 `apply`는 파일을 쓰지 않습니다.
 
+### 회로도를 SVG로 저장하기
+
+`litzsim schematic FILE OUT.svg [--in NAME] [--issues]`로 저장된 회로도 한 장을 내보냅니다. 예를 들어 다음 두 명령은 각각 RC 전체와 PFC 정의 내부를 그립니다.
+
+```powershell
+& $cli schematic examples/rc.litzsim rc.svg
+& $cli schematic examples/pfc-cllc-system.litzsim stage.svg --in PFC --issues
+```
+
+출력 경로는 소문자 `.svg`로 끝나야 합니다. **같은 이름의 파일이 있으면 덮어씁니다.** 같은 폴더에서 임시 파일을 완성한 뒤 원자적으로 교체합니다. 빈 도면이나 없는 정의 이름은 거절합니다. `--in`에는 블록의 소자 ID 대신 정의 이름을 씁니다.
+
+흰 바탕에 기호·배선·라벨·비활성·통과 표시를 그립니다. 격자와 선택 표시, 기록 배지, 편집 손잡이는 넣지 않습니다. `--issues`를 붙이면 겹침과 배선 문제에 점선 상자를 그립니다. 상자를 숨겨도 짝 없는 라벨의 경고색은 유지됩니다.
+
+응답의 `file`은 출력 경로, `width`와 `height`는 픽셀 크기(장면 1단위가 1픽셀), `bytes`는 파일 크기입니다. `revision`은 `--in`을 써도 회로 파일 전체를 기준으로 합니다. `warnings`에는 상자 표시 여부와 관계없이 `layout`의 `labelWarnings`와 `issues`를 순서대로 담습니다.
+
+글꼴은 Pretendard Variable, Pretendard, Noto Sans KR, 맑은 고딕(Malgun Gothic), Segoe UI, sans-serif 순으로 찾습니다. SVG는 라벨의 글자 폭을 코어가 정한 상자 안쪽 너비에 맞춥니다. 화면은 긴 글자만 줄이므로 짧은 표기는 SVG에서 더 넓게 보일 수 있습니다. 글꼴을 내장하지 않아 다른 PC에서 같은 글리프가 표시된다고 보장하지 않습니다.
+
 ### 편집 연산
 
 | `ops.json`의 `op` | 필드 |
