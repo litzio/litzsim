@@ -152,6 +152,23 @@ export function searchPlotChannels(channels, signals, query) {
     && (matches(name.toLowerCase()) || matches(unit?.toLowerCase() ?? "")));
 }
 
+export function plotChannelSelection(channels, signals, query) {
+  const matches = searchPlotChannels(channels, [], query);
+  const names = new Set(matches.map(channel => channel.name));
+  const selected = new Map(signals.filter(signal => !signal.runRef && names.has(signal.name))
+    .map(signal => [signal.name, signal]));
+  return { matches, selected };
+}
+
+export function changePlotSignals(signals, names, change) {
+  return signals.flatMap(signal => signal.runRef || !names.has(signal.name) ? [signal] : change(signal));
+}
+
+export function setPlotChannels(signals, channels, checked) {
+  if (!checked) return changePlotSignals(signals, new Set(channels.map(channel => channel.name)), () => []);
+  return channels.reduce((list, channel) => addPlotSignal(list, channel.name, channel.unit ?? ""), signals);
+}
+
 export function toggleSignalAxis(signal) {
   return { ...signal, axis: signal.axis === "left" ? "right" : "left" };
 }

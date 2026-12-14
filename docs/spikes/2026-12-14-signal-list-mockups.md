@@ -1,6 +1,6 @@
 # 파형 그래프의 신호 목록 시안
 
-2026-12-14 · [이슈 #716](https://github.com/litzio/litzsim/issues/716) · [화면 규칙](../ui-rules.md) · **소유자 확인 대기**
+2026-12-14 · [이슈 #716](https://github.com/litzio/litzsim/issues/716) · [화면 규칙](../ui-rules.md) · **소유자 승인(2026-12-14), 가안 구현은 #716 PR**
 
 **추천은 가안의 L/R 단추다.** 같은 줄에서 현재 축과 옮길 축을 보고 한 번 눌러 바꿀 수 있다. 아래 그림은 [현재 신호 추가 동작](../guide/waveform.md)을 바꾸기 전에 검토할 시안이다.
 

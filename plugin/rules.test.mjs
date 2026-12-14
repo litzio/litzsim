@@ -6,8 +6,8 @@ import path from "node:path";
 import { test } from "node:test";
 import { exampleDrawings, openCircuits, startRequest } from "./host.mjs";
 import {
-  TRACE_COLORS, addPlotSignal, applyToAll, autoRange, axisUnits, defaultRun, formatValue, keepSignals, keepView, niceStep, panRange, readTimeAxis, ticks, toggleSignalAxis,
-  hangulToKeys, plotRanges, plotSignalLabel, renamePlotSignal, resetPlotRanges, searchPlotChannels, graphDoubleClickAction, showsTimeAxis, tickLabels, timeAxisProblem, zoomAxis, zoomRange,
+  TRACE_COLORS, addPlotSignal, applyToAll, autoRange, axisUnits, changePlotSignals, defaultRun, formatValue, keepSignals, keepView, niceStep, panRange, readTimeAxis, ticks, toggleSignalAxis,
+  hangulToKeys, plotChannelSelection, plotRanges, plotSignalLabel, renamePlotSignal, resetPlotRanges, searchPlotChannels, setPlotChannels, graphDoubleClickAction, showsTimeAxis, tickLabels, timeAxisProblem, zoomAxis, zoomRange,
 } from "./plot.js";
 import { CATEGORIES, CHOICES, DUTY_UPDATE_LABELS, PARAMETER_LABELS, PARTS, RECORDING_LABELS, ROTATE_SHORTCUT, formatSI, libraryCategories, partLabel, shortcutOf } from "./parts.js";
 import {
@@ -1940,6 +1940,29 @@ test("signal search matches names and units and excludes only channels on this g
   assert.deepEqual(searchPlotChannels(channels, signals, " "), channels.slice(1));
   assert.deepEqual(searchPlotChannels(channels, signals, "output"), []);
   assert.deepEqual(searchPlotChannels(channels, [], "out"), [channels[0]]);
+});
+
+test("signal list counts and changes only matching channels on this graph (#716)", () => {
+  const channels = [{ name: "Cdc_V", unit: "V" }, { name: "Q3H_A", unit: "A" }, { name: "Q3L_A", unit: "A" }];
+  const [voltage, high] = setPlotChannels([], channels.slice(0, 2), true);
+  const otherRun = { ...high, name: "Q3L_A", runRef: "previous" };
+  const signals = changePlotSignals([voltage, renamePlotSignal(high, "상단"), otherRun],
+    new Set(["Q3H_A"]), signal => [toggleSignalAxis(signal)]);
+  const moved = signals[1];
+  assert.deepEqual(moved, { ...high, label: "상단", axis: "right" });
+  const { matches, selected } = plotChannelSelection(channels, signals, "q3");
+  assert.deepEqual(matches, channels.slice(1));
+  assert.equal(selected.size, 1);
+  assert.equal(selected.get("Q3H_A"), moved);
+  const checked = setPlotChannels(signals, matches, true);
+  assert.deepEqual(checked.slice(0, 3), signals);
+  assert.equal(checked.length, 4);
+  assert.equal(checked[3].axis, "left");
+  assert.equal(plotChannelSelection(channels, checked, "Q3").selected.size, 2);
+  assert.equal(plotChannelSelection(channels, checked, "").selected.size, 3);
+  const cleared = setPlotChannels(checked, matches, false);
+  assert.deepEqual(cleared, [voltage, otherRun]);
+  assert.equal(plotChannelSelection(channels, cleared, "Q3").selected.size, 0);
 });
 
 test("two-set keys cover jamo, syllables and mixed input (#683)", () => {
