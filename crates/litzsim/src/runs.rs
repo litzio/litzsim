@@ -66,6 +66,8 @@ struct Status {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     started_at: Option<f64>,
     revision: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    simulation_revision: Option<String>,
     state: State,
     simulated_time: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -536,6 +538,7 @@ fn admit(
         circuit: Some(circuit.into()),
         started_at: Some(unix_ms(started)),
         revision,
+        simulation_revision: Some(document.simulation_revision()),
         state: State::Running,
         simulated_time: 0.0,
         written_time: None,
@@ -576,6 +579,7 @@ fn admit(
     let pruned = prune(&root, circuit, &status.run_id, KEEP_BYTES);
     let response = json!({
         "ok": true, "runId": status.run_id, "revision": status.revision,
+        "simulationRevision": status.simulation_revision,
         "state": status.state, "runDirectory": path, "pruned": pruned,
     });
     Ok((response, child))

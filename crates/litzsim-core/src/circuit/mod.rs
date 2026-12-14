@@ -825,6 +825,7 @@ fn validate_position(id: &str, position: f64) -> Result<(), Error> {
 pub struct Inspection<'a> {
     pub document: &'a Document,
     pub revision: String,
+    pub simulation_revision: String,
     #[serde(flatten)]
     pub evaluated: EvaluatedParameters<'a>,
     pub pin_nets: BTreeMap<String, Option<&'a str>>,
@@ -1044,6 +1045,47 @@ impl Document {
         revision(&self.to_bytes())
     }
 
+    /// Identity of a run's inputs, including channel selection. Start from the
+    /// normalized document so new fields count unless explicitly excluded.
+    pub fn simulation_revision(&self) -> String {
+        let mut circuit = self.0.clone();
+        circuit.layout.clear();
+        circuit.bends = None;
+        circuit.routes.clear();
+        for definition in circuit.subcircuits.values_mut() {
+            definition.layout.clear();
+            definition.bends = None;
+            definition.routes.clear();
+            definition.source = None;
+        }
+        // Net IDs determine node ordering, but terminals within a net
+        // are addressed by name, independent of their order in the file.
+        for pins in circuit.nets.values_mut().chain(
+            circuit
+                .subcircuits
+                .values_mut()
+                .flat_map(|definition| definition.nets.values_mut()),
+        ) {
+            pins.sort_unstable();
+        }
+        for part in circuit.parts.values_mut().chain(
+            circuit
+                .subcircuits
+                .values_mut()
+                .flat_map(|definition| definition.parts.values_mut()),
+        ) {
+            part.show_name = None;
+            // Only these built-ins use these keys for geometry. A block
+            // can have variables of the same names that affect the result.
+            if subcircuit::is_port(&part.kind) {
+                part.parameters.remove("side");
+            } else if part.kind == "sum" {
+                part.parameters.remove("iconShape");
+            }
+        }
+        revision(&serde_json::to_vec(&circuit).expect("serializable circuit"))
+    }
+
     pub fn stop_time_s(&self) -> f64 {
         self.0.simulation.stop_time_s
     }
@@ -1131,6 +1173,7 @@ impl Document {
         Inspection {
             document: self,
             revision: self.revision(),
+            simulation_revision: self.simulation_revision(),
             evaluated: self.evaluated_parameters(),
             pin_nets,
             resolved_pin_nets,
