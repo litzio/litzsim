@@ -8,7 +8,7 @@ import {
 import {
   HELLO_SIGNAL, PROGRESS_EXPIRES_MS, canRefreshWave, defaultWaveCursors, errorNotice, failureText, fileName, integrationStepText, postSignal,
   matchesCircuit, progressAfterResult, readSignal, readWaveFrame, receiveRunProgress, recordedCircuit, recordedTime, resultSession, resultStatus, sameFile, sameResult, watchCircuitRevision, waveformTimeRange,
-  waveformRunSelection, waveTimeView, waveViewSession, waveViewSourceKey,
+  MAX_GRAPHS, waveformRunSelection, waveTargets, waveTimeView, waveViewSession, waveViewSourceKey,
 } from "./rules.js";
 import { activeRun, elapsedLabel, observeRun, RUN_POLL_MS } from "./run-progress.js";
 import { RunStatus, RunTime, useRunDisplay } from "./run-progress.jsx";
@@ -700,6 +700,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   const runId = choice?.runId;
   const requestedRun = useRef(null);
   const [selectedGraphs, setGraphs] = useState([]);
+  const [graphsReady, setGraphsReady] = useState(false);
   const [cursorsOn, setCursorsOn] = useState(false);
   const [readout, setReadout] = useState(null);
   const [drawn, setDrawn] = useState(null);
@@ -755,7 +756,8 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   const target = run?.waveFile ? { waveFile: run.waveFile } : { file, runId: run?.runId };
   const appliedStep = integrationStepText(run?.integrationStep);
   Object.assign(live, { runs, run, runKey, target, source, graphs, selectedGraphs, cursorsOn, timeStep, showEachTimeAxis });
-  Object.assign(live, { streaming, writtenTime });
+  const targetsReady = Boolean(circuitFile && runs && graphsReady);
+  Object.assign(live, { streaming, writtenTime, targetsReady });
   const channelKey = shownChannels(graphs, run?.channels).join("\n");
   const revisionFile = circuitFile ?? file;
   const circuitRevision = revision?.file === revisionFile ? revision?.value ?? null : null;
@@ -793,6 +795,11 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
     function onSignal(message) {
       const signal = readSignal(message);
       if (!open || !signal || (circuitFile && !sameFile(signal.file, circuitFile))) return;
+      if (live.targetsReady && signal.type === "waveQuery") {
+        postSignal(adapter.channel, waveTargets(circuitFile, signal.partPath, live.run, live.graphs));
+      } else if (live.targetsReady && signal.type === "addSignal" && signal.runId === live.run?.runId) {
+        addSignal(signal.graphId, signal.name);
+      }
       const requested = pendingReveal.current;
       if (signal.type === "circuit" && requested && sameFile(signal.file, requested.file)) {
         pendingReveal.current = null;
@@ -820,6 +827,11 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
       try { unsubscribe?.(); } catch { /* the Host already dropped the subscription */ }
     };
   }, [adapter, circuitFile, Boolean(waveOpen)]);
+
+  // A request from the diagram must see both the selected run and the restored graph IDs.
+  useEffect(() => {
+    if (targetsReady) postSignal(adapter.channel, { type: "waveReady", file: circuitFile });
+  }, [adapter, circuitFile, targetsReady]);
 
   useEffect(() => {
     if (!circuitFile || circuitRequest == null) return undefined;
@@ -854,6 +866,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
     viewState.current.restore().then(stored => {
       live.viewReady = true;
       if (!open) return;
+      setGraphsReady(true);
       if (!stored) {
         if (live.viewDirty) saveView();
         return;
@@ -1483,9 +1496,9 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
     if (rootRef.current) rootRef.current.litzsimWave = () => live.exact;
   });
 
-  function addGraph() {
+  function addGraph(signals = []) {
     const id = nextId.current++;
-    setGraphs(list => [...list, { id, signals: [], settings: freshSettings() }]);
+    setGraphs(list => list.length >= MAX_GRAPHS ? list : [...list, { id, signals, settings: freshSettings() }]);
   }
 
   function removeGraph(graphId) {
@@ -1498,7 +1511,10 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   }
 
   function addSignal(graphId, name) {
-    const unit = run.channels.find(channel => channel.name === name)?.unit ?? "";
+    const channel = live.run?.channels.find(channel => channel.name === name);
+    if (!channel) return;
+    const unit = channel.unit ?? "";
+    if (graphId === null) return addGraph(addPlotSignal([], name, unit));
     setGraphs(list => list.map(graph => {
       if (graph.id !== graphId) return graph;
       const signals = addPlotSignal(graph.signals, name, unit);
@@ -1666,7 +1682,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
         <IconButton ui={ui} icon={WAVE_ICONS.Ruler} label="커서" aria-pressed={cursorsOn}
           hint={cursorsOn ? "커서 끄기" : "커서 켜기"} variant={cursorsOn ? "outline" : "ghost"} onClick={toggleCursors} />
         <IconButton ui={ui} icon={WAVE_ICONS.Maximize} label="전체 보기" hint="전체 보기 (그래프에서 Home)" onClick={() => fullView(performance.now())} />
-        <IconButton ui={ui} icon={WAVE_ICONS.Plus} label="그래프 추가" variant="default" onClick={addGraph} />
+        <IconButton ui={ui} icon={WAVE_ICONS.Plus} label="그래프 추가" variant="default" disabled={graphs.length >= MAX_GRAPHS} onClick={() => addGraph()} />
         <WavePopover key={runKey} ui={ui} icon={WAVE_ICONS.Ellipsis} label="파형 도구">{close => <>
           {!run.waveFile && !streaming && <>
             <MenuButton ui={ui} icon={run.pinned ? WAVE_ICONS.PinOff : WAVE_ICONS.Pin} aria-pressed={run.pinned}

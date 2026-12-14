@@ -1,5 +1,5 @@
 import { formatSI, scalarInput } from "./parts.js";
-import { keepView, renamePlotSignal, restoreTraceColors } from "./plot.js";
+import { chooseWaveformRun, keepSignals, keepView, plotSignalLabel, renamePlotSignal, restoreTraceColors } from "./plot.js";
 import { activeRun } from "./run-progress.js";
 import { ownEntry } from "./subcircuits.js";
 
@@ -936,13 +936,13 @@ export function sameFile(a, b) {
 }
 
 /** Open the circuit-keyed tab; its file-open event reads the request from our Host. */
-export async function openCircuitWaveform(adapter, file, runId) {
+export async function openCircuitWaveform(adapter, file, runId, options) {
   if (!/\.litzsim$/i.test(file ?? "")) return adapter.openScreen(file);
   const admission = await adapter.call("prepareWaveformOpen", { file, runId });
   let opened = false;
   try {
-    opened = await adapter.openScreen(admission.file);
-    if (!opened && admission.file !== file) opened = await adapter.openScreen(file);
+    opened = await adapter.openScreen(admission.file, options);
+    if (!opened && admission.file !== file) opened = await adapter.openScreen(file, options);
     return opened;
   } finally {
     if (!opened && admission.token !== undefined) {
@@ -1080,6 +1080,22 @@ export function readSignal(message) {
     }
     case "circuit": return circuitSignal(message.file, message.revision, message.simulationRevision);
     case "circuitQuery": return text(message.file) ? { type: "circuitQuery", file: message.file } : null;
+    case "waveReady": return text(message.file) ? { type: "waveReady", file: message.file } : null;
+    case "waveQuery":
+      return text(message.file) && text(message.partPath)
+        ? { type: "waveQuery", file: message.file, partPath: message.partPath } : null;
+    case "waveTargets": {
+      const { file, partPath, runId, names, graphs } = message;
+      return text(file) && text(partPath) && (runId === null || text(runId))
+        && Array.isArray(names) && names.every(text)
+        && Array.isArray(graphs) && graphs.every(g => Number.isSafeInteger(g?.id) && typeof g.label === "string")
+        ? { type: "waveTargets", file, partPath, runId, names, graphs } : null;
+    }
+    case "addSignal": {
+      const { file, runId, name, graphId } = message;
+      return text(file) && text(runId) && text(name) && (graphId === null || Number.isSafeInteger(graphId))
+        ? { type: "addSignal", file, runId, name, graphId } : null;
+    }
     case "revealSignal":
       return text(message.file) && text(message.partPath)
         ? { type: "revealSignal", file: message.file, partPath: message.partPath } : null;
@@ -1413,8 +1429,83 @@ export function resultStatus({ run, circuitRevision, simulationRevision, progres
 // are screen state. They are remembered in the plugin storage because Litzio mounts the
 // screen anew when it moves to another window, and a waveform window is set up once.
 export const WAVE_VIEW_KEY = "waveformView";
-const MAX_GRAPHS = 16;
+export const MAX_GRAPHS = 16;
 const MAX_SIGNALS = 32;
+
+// Keep the reply small even with long legend labels (the screen channel allows 4 KiB).
+export function waveTargets(file, partPath, run, graphs) {
+  const names = (run?.channels ?? []).filter(channel => channel.partPath === partPath).map(channel => channel.name);
+  return { type: "waveTargets", file, partPath, runId: run?.runId ?? null, names,
+    graphs: graphs.map(({ id, signals }, index) => {
+      const label = Array.from(signals.slice(0, 3).map(plotSignalLabel).join(", "));
+      const short = label.slice(0, 22).join("") + (label.length > 22 || signals.length > 3 ? "…" : "");
+      return { id: id ?? index + 1, label: short };
+    }) };
+}
+
+export function signalActions(targets, add) {
+  if (!targets?.runId) return [];
+  const { names, graphs } = targets;
+  return names.flatMap((name, index) => {
+    const prefix = names.length > 1 ? `${name} → ` : "";
+    return [...graphs, null].map((graph, i) => ({
+      id: `add-signal-${index}-${i}`, group: "waveform", icon: null,
+      label: prefix + (graph ? `그래프 ${i + 1}에 추가${graph.label ? " · " + graph.label : ""}` : "새 그래프에 추가"),
+      disabled: !graph && graphs.length >= MAX_GRAPHS,
+      run: () => add(name, graph?.id ?? null),
+    }));
+  });
+}
+
+// A newly opened waveform tab announces readiness after restoring both run and graphs.
+function queryWaveTargets({ channel }, file, partPath, wait) {
+  return new Promise(resolve => {
+    let unsubscribe;
+    const ask = () => postSignal(channel, { type: "waveQuery", file, partPath });
+    const finish = value => {
+      clearTimeout(timer);
+      unsubscribe?.();
+      resolve(value);
+    };
+    const timer = setTimeout(() => finish(null), wait);
+    unsubscribe = channel?.subscribe?.(message => {
+      const reply = readSignal(message);
+      if (!sameFile(reply?.file, file)) return;
+      if (reply.type === "waveReady") ask();
+      if (reply.type === "waveTargets" && reply.partPath === partPath) finish(reply);
+    });
+    if (!ask()) finish(null);
+  });
+}
+
+export async function circuitWaveTargets(adapter, file, partPath, latest) {
+  const shown = await queryWaveTargets(adapter, file, partPath, REPLAY_WAIT_MS);
+  if (shown) return shown;
+  const [{ runs }, view, result] = await Promise.all([
+    adapter.call("runs", { file }), waveViewSession(adapter.storage, file).restore(),
+    latest?.state === "completed" ? latest : resultSession(adapter.storage, null, file).restore(),
+  ]);
+  const { runId } = chooseWaveformRun(runs, {
+    circuitFile: file, preferred: result?.runId, attemptId: latest?.runId ?? result?.runId,
+  });
+  const { run } = waveformRunSelection(runs.find(item => item.runId === runId), file);
+  return waveTargets(file, partPath, run, run ? keepSignals(view?.graphs ?? [], run.channels) : []);
+}
+
+export async function addCircuitSignal(adapter, targets, name, graphId) {
+  const { file, partPath, runId } = targets;
+  if (!await openCircuitWaveform(adapter, file, undefined, { ifAbsent: true, preserveFocus: true })) {
+    throw new Error("파형 탭을 옆에 열 수 없습니다. 파형 보기로 먼저 열어 주세요.");
+  }
+  const ready = await queryWaveTargets(adapter, file, partPath, 5000);
+  if (ready?.runId !== runId || !ready.names.includes(name)
+      || (graphId !== null && !ready.graphs.some(graph => graph.id === graphId))) {
+    throw new Error("실행과 그래프를 확인한 뒤 다시 추가하세요.");
+  }
+  if (!postSignal(adapter.channel, { type: "addSignal", file, runId, name, graphId })) {
+    throw new Error("파형 화면에 신호를 보낼 수 없습니다.");
+  }
+}
 
 const numberOrNull = value => (Number.isFinite(value) ? value : null);
 const range = value => (Array.isArray(value) && value.length === 2 && value.every(Number.isFinite) && value[0] < value[1]

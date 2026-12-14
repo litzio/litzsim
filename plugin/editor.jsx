@@ -6,7 +6,7 @@ import { CircuitPath, DefinitionInUsePopover, DefinitionSummary, ImportSubcircui
 import { definitionUseLabel, editorSheet, expandBlockReason, locatedPart, ownEntry, scopedRequest, subcircuitTrail } from "./subcircuits.js";
 import {
   DEFAULT_VIEW, EMPTY_SELECTION, LEFT_VIEWS, PANEL_SHORTCUTS, ambiguousText, checkConnection, circuitSignal, clampPanelWidth, clipboardShortcut, connectOp, deleteSelection, diskChange, editorNotices, errorNotice, fieldCommits,
-  NAME_VIEW_SHORTCUT, RECORDING_VIEW_SHORTCUT, recordedParts,
+  NAME_VIEW_SHORTCUT, RECORDING_VIEW_SHORTCUT, addCircuitSignal, circuitWaveTargets, recordedParts, signalActions,
   circuitFolder, failureText, fileName, fileOpenRequest, integrationStepText, isDiskDirty, libraryGroups, movedRunsNotice, nearestPair, ownsEditingKeys,
   openCircuitWaveform, panelShortcut, partStateActions, pasteClipboard, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runInProgressText, runSignal, sameFile, selectInBox, selectedSegmentIndex,
   pruneVariableDrafts, revealAxis, sameVariableValue, selectionBox, startNotice, subcircuitFailureText, toggleAllGroups, toggleGroup, toggleLeftView, undoRenamed, updateVariableDraft, viewSession, handleAt, handleOp, routeHandles, startsWireDrag, wireHint, wireSelectionAt, wireSource, wireTarget, yieldNotice,
@@ -405,6 +405,8 @@ export function Editor({ ui, adapter, fileOpen }) {
   const [wiring, setWiring] = useState(null);
   const [wireCheck, setWireCheck] = useState(null);
   const [menuWire, setMenuWire] = useState(null);
+  const [waveMenu, setWaveMenu] = useState(null);
+  const menuRequest = useRef(0);
   useEffect(() => {
     if (!menuWire) return;
     // ContextMenu has no dismissal callback. Clear the scope at the next input.
@@ -1672,6 +1674,17 @@ export function Editor({ ui, adapter, fileOpen }) {
     }, { clearError: false });
   }
 
+  function loadWaveMenu(id) {
+    const request = ++menuRequest.current;
+    setWaveMenu(null);
+    if (!id || !file) return;
+    const partPath = [...sheet.trail.map(block => block.id), id].join("/");
+    const latest = sameFile(file, runFile.current) ? latestRun.current : null;
+    circuitWaveTargets(adapter, file, partPath, latest).then(targets => {
+      if (request === menuRequest.current) setWaveMenu(targets);
+    }).catch(() => {}); // The editing menu remains available without run history.
+  }
+
   function showWaveform(file, runId, options) {
     const opening = options ? adapter.openScreen(file, options) : openCircuitWaveform(adapter, file, runId);
     return opening.then(opened => {
@@ -2430,6 +2443,9 @@ export function Editor({ ui, adapter, fileOpen }) {
     { id: "grid", label: "격자 보기 (Ctrl+')", icon: <span aria-label={showGrid ? "켜짐" : "꺼짐"}>{showGrid ? "✓" : "□"}</span>, visible: !selectedCount, run: () => setShowGrid(show => !show) },
     { id: "names", label: `이름 표시 (${NAME_VIEW_SHORTCUT})`, icon: <span aria-label={showNames ? "켜짐" : "꺼짐"}>{showNames ? "✓" : "□"}</span>, visible: !selectedCount, run: () => setShowNames(show => !show) },
     { id: "recording", label: `기록 표시 (${RECORDING_VIEW_SHORTCUT})`, icon: <span aria-label={showRecording ? "켜짐" : "꺼짐"}>{showRecording ? "✓" : "□"}</span>, visible: !selectedCount, run: () => setShowRecording(show => !show) },
+    // The run lookup can finish after the menu opens. Keep the editing actions in place.
+    ...signalActions(sameFile(waveMenu?.file, file) ? waveMenu : null,
+      (name, graphId) => perform(() => addCircuitSignal(adapter, waveMenu, name, graphId))),
   ];
 
   const markActivity = () => reportActivity.current?.();
@@ -2530,6 +2546,7 @@ export function Editor({ ui, adapter, fileOpen }) {
               style={{ ...styles.canvas, cursor: panning ? "grab" : undefined }}
               onContextMenuCapture={event => {
                 extractAnchor.current = event.target.closest("[data-part]")?.dataset.part;
+                loadWaveMenu(extractAnchor.current ?? selectedId);
                 setMenuWire(wire);
               }}
               onScroll={event => {
