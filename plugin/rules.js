@@ -791,7 +791,7 @@ export function editorNotices(error, run, start) {
 // Folded library and example groups and hidden panels are screen state. They live in the plugin's
 // Host storage (the `storage` prop of a Litzio screen), never in the circuit file.
 export const VIEW_KEY = "editorView";
-export const LEFT_VIEWS = { library: "부품", measurements: "측정 신호", variables: "변수" };
+export const LEFT_VIEWS = { library: "부품", measurements: "측정 신호", variables: "변수", sweep: "스윕" };
 export const DEFAULT_VIEW = Object.freeze({
   leftView: "library", propertiesOpen: true, collapsedGroups: Object.freeze([]),
   collapsedExamples: Object.freeze([]), leftWidth: null, variablesWidth: null,
@@ -1025,6 +1025,22 @@ export function waveformRunSelection(selected, file, progress) {
     && (activeRun(selected) || progress.state === selected?.state);
   const status = matches ? progress : selected?.waveFile ? null : selected;
   return { run, status };
+}
+
+// Shift the decimal exponent before parsing so an exact recording boundary
+// cannot move by one floating-point step during a unit conversion.
+function shiftDecimal(text, places) {
+  const match = /^([+-]?(?:\d+\.?\d*|\.\d+))(?:[eE]([+-]?\d+))?$/.exec(text.trim());
+  return match ? Number(match[1] + "e" + (Number(match[2] ?? 0) + places)) : NaN;
+}
+
+export function sweepInterval({ from, to }, { outputStart_s = 0, stopTime_s }) {
+  return {
+    from: from ?? String(shiftDecimal(String(outputStart_s), 3)),
+    to: to ?? String(shiftDecimal(String(stopTime_s), 3)),
+    from_s: from == null ? outputStart_s : shiftDecimal(from, -3),
+    to_s: to == null ? stopTime_s : shiftDecimal(to, -3),
+  };
 }
 
 export function recordedTime(run) {

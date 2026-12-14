@@ -146,6 +146,7 @@ fn package_plugin(zip: bool, tag: Option<&str>) -> Result<(), Box<dyn Error>> {
         "extract-variable.jsx",
         "measurement-view.jsx",
         "variable-table.jsx",
+        "sweep.jsx",
         "part-tile.jsx",
         "source-preview.jsx",
         "transfer-function-panel.jsx",

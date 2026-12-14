@@ -721,6 +721,9 @@ struct Request<'a> {
     expected_disk_revision: Option<&'a str>,
     directory: Option<PathBuf>,
     run_id: Option<&'a str>,
+    batch_id: Option<u64>,
+    batch: Option<&'a RawValue>,
+    range: Option<[String; 3]>,
     wave_file: Option<PathBuf>,
     channels: Option<Vec<String>>,
     #[serde(rename = "from_s")]
@@ -1029,6 +1032,25 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
             let disk_revision = circuit::save(&file, &document, mode).map_err(core_error)?;
             Ok(json!({ "ok": true, "diskRevision": disk_revision }))
         }
+        "sweepChannels" => {
+            let doc = document(required(request.document, "document")?)?;
+            Ok(success(
+                json!({"channels": doc.recorded_channel_units().map_err(core_error)?}),
+            ))
+        }
+        "sweepValues" => {
+            let values = runs::batch::values(request.text, request.range)?;
+            Ok(success(json!({"values":values})))
+        }
+        "batchStart" => runs.batches.start(
+            required(request.file, "file")?,
+            document(required(request.document, "document")?)?,
+            required(request.expected_revision, "expectedRevision")?,
+            serde_json::from_str(required(request.batch, "batch")?.get())
+                .map_err(|e| request_error(e.to_string()))?,
+        ),
+        "batchStatus" => runs.batches.status(required(request.batch_id, "batchId")?),
+        "batchStop" => runs.batches.stop(required(request.batch_id, "batchId")?),
         "start" => runs.start(
             required(request.file, "file")?,
             document(required(request.document, "document")?)?,

@@ -4460,6 +4460,91 @@ fn admission_keeps_the_ten_newest_unpinned_runs_of_each_circuit() {
 }
 
 #[test]
+fn serve_batch_validates_ranges_and_stops_before_next_admission() {
+    let folder = TestDirectory::new("serve-batch");
+    let mut serve = folder
+        .command()
+        .arg("serve")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = serve.stdin.take().unwrap();
+    let mut output = BufReader::new(serve.stdout.take().unwrap());
+    let mut request = |json: Value| -> Value {
+        writeln!(input, "{json}").unwrap();
+        let mut response = String::new();
+        output.read_line(&mut response).unwrap();
+        serde_json::from_str(&response).unwrap()
+    };
+    for step in ["0", "-1", "0.13", "NaN", "1e-10"] {
+        assert_eq!(
+            request(json!({"op":"sweepValues","range":["0","0.3",step]}))["ok"],
+            false
+        );
+    }
+    assert_eq!(
+        request(json!({"op":"sweepValues","range":["0","0.3","0.1"]}))["values"],
+        json!([0.0, 0.1, 0.2, 0.3])
+    );
+    assert_eq!(
+        request(json!({"op":"sweepValues","range":["0.91","0.95","0.01"]}))["values"],
+        json!([0.91, 0.92, 0.93, 0.94, 0.95])
+    );
+    assert_eq!(
+        request(json!({"op":"sweepValues","range":[".3",".0","-1e-1"]}))["values"],
+        json!([0.3, 0.2, 0.1, 0.0])
+    );
+    assert_eq!(
+        request(json!({"op":"sweepValues","text":"4, 3, 4"}))["values"],
+        json!([4.0, 3.0, 4.0])
+    );
+    assert_eq!(
+        request(json!({"op":"sweepValues","text":"4,,3"}))["ok"],
+        false
+    );
+
+    let file = folder.0.join("rc.litzsim");
+    let source = include_bytes!("../../../examples/rc.litzsim");
+    std::fs::write(&file, source).unwrap();
+    let mut working: Value = serde_json::from_slice(source).unwrap();
+    working["simulation"]["stopTime_s"] = json!(100_000.0);
+    working["simulation"]["outputStep_s"] = json!(1.0);
+    let inspection = request(json!({"op":"inspect","document":working}));
+    let mut start = json!({
+        "op":"batchStart", "file":file, "document":working, "expectedRevision":"stale",
+        "batch":{"version":1,"targets":{"v":{"op":"setParameter","id":"V1","key":"voltage_V"}},
+            "cases":[{"caseId":"a","values":{"v":3}},{"caseId":"b","values":{"v":4}}],
+            "measures":[{"id":"v","stat":"ripple","channel":"VC_V","from_s":0,"to_s":1}]}
+    });
+    assert_eq!(request(start.clone())["error"]["code"], "revisionConflict");
+    start["expectedRevision"] = inspection["revision"].clone();
+    let id = request(start)["batchId"].clone();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut stopped = false;
+    loop {
+        let status = request(json!({"op":"batchStatus","batchId":id}));
+        assert_eq!(status["ok"], true, "{status}");
+        if status["done"] == true {
+            assert_eq!(status["rows"][0]["status"], "canceled", "{status}");
+            assert_eq!(status["rows"][1]["status"], "skipped");
+            assert!(status["rows"][1]["runId"].is_null());
+            break;
+        }
+        if !stopped && status["current"].is_object() {
+            assert_eq!(status["current"]["stopTime"], 100_000.0);
+            assert_eq!(request(json!({"op":"batchStop","batchId":id}))["ok"], true);
+            stopped = true;
+        }
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(std::fs::read(file).unwrap(), source);
+    drop(input);
+    assert!(serve.wait().unwrap().success());
+}
+
+#[test]
 fn batch_keeps_measurements_but_clears_pruned_paths_between_lists() {
     use std::fs;
     let folder = TestDirectory::new("batch-retention");
@@ -4475,7 +4560,12 @@ fn batch_keeps_measurements_but_clears_pruned_paths_between_lists() {
         let list = json!({
             "version":1, "targets":{"V":{"op":"setParameter","id":"V1","key":"voltage_V"}},
             "cases":cases,
-            "measures":[{"id":"avg","channel":"VC_V","stat":"average","from_s":0,"to_s":0.005}]
+            "measures":[
+                {"id":"avg","channel":"VC_V","stat":"average","from_s":0,"to_s":0.005},
+                {"id":"min","channel":"VC_V","stat":"minimum","from_s":0,"to_s":0.005},
+                {"id":"max","channel":"VC_V","stat":"maximum","from_s":0,"to_s":0.005},
+                {"id":"pp","channel":"VC_V","stat":"ripple","from_s":0,"to_s":0.005}
+            ]
         });
         fs::write(folder.0.join("cases.json"), list.to_string()).unwrap();
         folder.run(&["batch", "rc.litzsim", "--cases", "cases.json"], true)
@@ -4487,6 +4577,8 @@ fn batch_keeps_measurements_but_clears_pruned_paths_between_lists() {
     assert_eq!(old["caseId"], "V4");
     assert_eq!(old["status"], "completed");
     assert!(old["measures"]["avg"].is_number());
+    let m = &old["measures"];
+    assert_eq!(m["pp"], m["max"].as_f64().unwrap() - m["min"].as_f64().unwrap());
     assert!(
         rows[1..]
             .iter()

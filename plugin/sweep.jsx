@@ -1,0 +1,402 @@
+import React, { useEffect, useRef, useState } from "react";
+import { formatSI } from "./parts.js";
+import { failureText, sameFile, sweepInterval } from "./rules.js";
+import { definitionUseLabel, ownEntry } from "./subcircuits.js";
+import { parameterFields, valueParameters } from "./value-fields.js";
+import { observeRun, RUN_POLL_MS, RUN_REVEAL_MS } from "./run-progress.js";
+
+const labels = { average: "평균", rms: "RMS", minimum: "최소", maximum: "최대", ripple: "리플" };
+const stages = { candidate: "후보 검사", admission: "접수", simulation: "해석", measurement: "측정" };
+const states = { completed: "완료", failed: "실패", canceled: "중지됨", skipped: "미실행" };
+const row = { display: "flex", alignItems: "center", gap: "var(--space-2)", minWidth: 0 };
+const between = { ...row, justifyContent: "space-between" };
+const muted = { color: "var(--id-color-text-muted)", fontSize: "var(--font-size-xs)" };
+const danger = { color: "var(--id-color-danger)", overflowWrap: "anywhere" };
+const border = "var(--border-width) solid var(--id-color-border)";
+const selectedStyle = { background: "var(--id-color-surface-selected)", color: "var(--id-color-text-selected)" };
+const unitLabel = unit => unit ? " (" + unit + ")" : "";
+const reading = (n, unit) => Number.isFinite(n) ? formatSI(n, { unit }) : n ?? "정의 기본값";
+const caseId = i => "c" + (i + 1);
+const initial = { mode: "list", list: "", range: ["", "", ""], stats: ["average", "ripple"] };
+
+function targets(document, scope, layout) {
+  const body = scope ? ownEntry(document.subcircuits, scope) : document;
+  if (!body || !layout) return [];
+  const items = Object.entries(body.variables ?? {}).map(([name, source]) => ({
+    op: { op: "setVariable", name, in: scope }, label: "변수 · " + name, name, source, unit: "",
+  }));
+  for (const symbol of layout.symbols) {
+    const id = symbol.id;
+    const part = body.parts[id];
+    if (!part || part.type === "transferFunction") continue;
+    const parameters = valueParameters(document, part);
+    for (const field of parameterFields({ ...part, parameters }, symbol)) {
+      if (!field.scalar || field.textExpression || field.options) continue;
+      const key = field.name;
+      if (field.value !== undefined && !Number.isFinite(ownEntry(ownEntry(layout.resolvedParameters, id), key))) continue;
+      items.push({ op: { op: "setParameter", id, key, in: scope }, label: id + " · " + field.label,
+        name: id, unit: field.unit, source: field.value });
+    }
+  }
+  return items;
+}
+
+const sourceText = target => reading(target.source, target.unit);
+const targetName = target => (target.op.in ?? "회로") + " · " + target.label;
+
+function TargetPicker({ ui, document, scope, change, items, target, uses }) {
+  const [anchor, setAnchor] = useState(null);
+  const [query, setQuery] = useState("");
+  const visible = items.filter(item => (item.label + " " + (item.op.key ?? "")).toLowerCase().includes(query.trim().toLowerCase()));
+  return <div style={row}>
+    <ui.Button size="sm" aria-label="바꿀 값" aria-expanded={!!anchor}
+      style={{ ...between, flex: 1 }} onClick={event => { setQuery(""); setAnchor(event.currentTarget); }}>
+      <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{target ? targetName(target) : "소자나 변수 선택"}</span>⌄
+    </ui.Button>
+    {target && <span style={{ ...muted, maxWidth: "40%", overflowWrap: "anywhere" }}>현재 {sourceText(target)}</span>}
+    {anchor && <ui.Popover open anchor={anchor} label="바꿀 값 찾기" compact align="start"
+        onOpenChange={open => { if (!open) setAnchor(null); }}>
+      <div style={{ display: "grid", gap: "var(--space-1)", width: "min(280px, 65vw)" }}>
+        <ui.Input compact autoFocus aria-label="소자나 변수 검색" placeholder="소자나 변수 검색" value={query}
+          onChange={event => setQuery(event.target.value)} />
+        <ui.Select compact label="범위" value={scope ?? ""} onValueChange={value => change({ scope: value || undefined, key: null })}
+          options={[{ value: "", label: "회로" }, ...Object.keys(document.subcircuits ?? {}).map(value => ({ value, label: "정의 · " + value }))]} />
+        <div style={{ overflow: "auto", maxHeight: "min(40vh, 300px)" }}>
+          {["setVariable", "setParameter"].map(kind => {
+            const matches = visible.filter(item => item.op.op === kind);
+            return !!matches.length && <React.Fragment key={kind}>
+              <div style={{ ...muted, padding: "var(--space-1)", background: "var(--id-color-surface-subtle)" }}>
+                {kind === "setVariable" ? "변수" : "부품 파라미터"}
+              </div>
+              {matches.map(item => <ui.Button size="sm" variant="ghost" key={JSON.stringify(item.op)}
+                style={{ ...between, width: "100%", ...(item === target && selectedStyle) }}
+                onClick={() => { change({ key: JSON.stringify(item.op) }); setAnchor(null); }}>
+                {item.label}<span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{sourceText(item)}</span>
+              </ui.Button>)}
+            </React.Fragment>;
+          })}
+          {!visible.length && <span style={muted}>선택할 값이 없습니다.</span>}
+        </div>
+        {scope && <span style={muted}>이 정의를 쓰는 곳 · {uses || "없음"}</span>}
+      </div>
+    </ui.Popover>}
+  </div>;
+}
+
+// Keep the poll and the immutable result above the collapsible panel.
+export function useSweep(adapter, file, setError) {
+  const [form, setForm] = useState(initial);
+  const [result, setResult] = useState(null);
+  const job = useRef(null);
+  const mounted = useRef(false);
+  const call = useRef(adapter.call);
+  call.current = adapter.call;
+  useEffect(() => {
+    setForm(initial);
+    setResult(old => old?.active || sameFile(old?.file, file) ? old : null);
+  }, [file]);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      if (!job.current) return;
+      clearTimeout(job.current.timer);
+      call.current("batchStop", { batchId: job.current.batchId }).catch(() => {});
+      job.current = null;
+    };
+  }, []);
+
+  async function start(sheet, path, plan) {
+    if (plan.revision !== sheet.revision) {
+      // A blur can commit an edit between the click and admission.
+      const document = sheet.rootDocument;
+      const scope = plan.target.op.in;
+      const layout = scope === sheet.scope ? sheet.layout : await adapter.call("layout", { document, in: scope });
+      const target = targets(document, scope, layout).find(item => JSON.stringify(item.op) === JSON.stringify(plan.target.op));
+      if (!target) throw Error("바꿀 값이 변경되었습니다. 다시 선택하세요.");
+      const info = scope && await adapter.call("inspect", { document, only: "subcircuits" });
+      const uses = ownEntry(info?.subcircuits, scope)?.usedBy.map(definitionUseLabel).join(", ");
+      plan = { ...plan, target, uses };
+    }
+    // Resolve untouched bounds against the sheet after pending edits commit.
+    const { from, to, from_s, to_s } = sweepInterval(form, sheet.rootDocument.simulation);
+    const measures = plan.stats.map(stat => ({ id: stat, stat, channel: plan.channel, from_s, to_s }));
+    const { batchId } = await adapter.call("batchStart", { document: sheet.rootDocument, file: path,
+      expectedRevision: sheet.revision, batch: { ...plan.batch, measures } });
+    if (!mounted.current) return adapter.call("batchStop", { batchId });
+    const revealAt = Date.now() + RUN_REVEAL_MS;
+    const state = { batchId };
+    job.current = state;
+    const snapshot = { ...plan, from, to, batchId, file: path, revision: sheet.revision };
+    let observed;
+    function publish({ rows, current, done, stopping }) {
+      const index = Math.min(rows.length + 1, plan.values.length);
+      const now = Date.now();
+      const runId = current?.runId ?? String(batchId);
+      observed = observeRun(observed?.runId === runId ? observed : null,
+        { ...current, runId, state: stopping || state.stopping ? "stopping" : "running" }, now);
+      observed.timing.revealAt = revealAt;
+      setResult({ ...snapshot, rows, index, progress: done ? null : observed, active: !done });
+    }
+    publish({ rows: [] });
+    async function poll() {
+      if (job.current !== state) return;
+      try {
+        const reply = await call.current("batchStatus", { batchId });
+        if (job.current !== state) return;
+        publish(reply);
+        if (reply.done) { job.current = null; return; }
+        state.timer = setTimeout(poll, RUN_POLL_MS);
+      } catch (error) {
+        if (job.current !== state) return;
+        setError(failureText(error));
+        call.current("batchStop", { batchId }).catch(() => {});
+        job.current = null;
+        setResult(old => ({ ...old, active: false, progress: null, lost: true }));
+      }
+    }
+    poll();
+  }
+  async function stop() {
+    const state = job.current;
+    if (!state || state.stopping) return;
+    state.stopping = true;
+    setResult(old => ({ ...old, progress: { ...old.progress, state: "stopping" } }));
+    try { await call.current("batchStop", { batchId: state.batchId }); }
+    catch (error) { if (job.current === state && error.code !== "unknownBatch") setError(failureText(error)); }
+  }
+  function applied(source, document, value) {
+    setResult(old => old === source ? { ...old, applied: { document, value } } : old);
+  }
+  const failures = result?.rows.filter(r => r.status === "failed").length;
+  const stopped = result?.rows.some(r => r.status === "skipped" || r.status === "canceled");
+  const status = result?.active ? { label: "조건 " + result.index + " / " + result.values.length }
+    : result?.lost ? { label: "스윕 확인 불가", tone: "error" }
+    : stopped ? { label: "스윕 중지됨" }
+    : failures ? { label: failures + "개 실패", tone: "error" }
+    : { label: "스윕 완료", tone: "ok" };
+  return { form, status, change: patch => setForm(old => ({ ...old, ...patch })), result, start, stop,
+    active: !!result?.active, progress: result?.progress, job, applied };
+}
+
+
+export function SweepPanel({ ui, adapter, sheet, sweep, disabled, wide, togglePlacement, start, apply, open, file, runId }) {
+  const { form, change, result, active } = sweep;
+  const { rootDocument: document } = sheet;
+  const { scope, mode, stats } = form;
+  const [data, setData] = useState({});
+  const [preview, setPreview] = useState({});
+  const [folded, setFolded] = useState(false);
+  const request = JSON.stringify(mode === "range" ? { range: form.range } : { text: form.list });
+  useEffect(() => {
+    let live = true;
+    Promise.all([
+      adapter.call("sweepChannels", { document }),
+      scope === sheet.scope ? sheet.layout : adapter.call("layout", { document, in: scope }),
+      scope ? adapter.call("inspect", { document, only: "subcircuits" }) : {},
+    ]).then(([{ channels }, layout, { subcircuits }]) => {
+      const uses = ownEntry(subcircuits, scope)?.usedBy.map(definitionUseLabel).join(", ");
+      if (live) setData({ document, scope, channels, items: targets(document, scope, layout), uses });
+    }, error => { if (live) setData({ document, scope, error: failureText(error) }); });
+    return () => { live = false; };
+  }, [adapter, document, scope, sheet.scope, sheet.layout]);
+  useEffect(() => {
+    let live = true;
+    if (request !== '{"text":""}') adapter.call("sweepValues", JSON.parse(request)).then(
+      ({ values }) => { if (live) setPreview({ request, values }); },
+      error => { if (live) setPreview({ request, error: error.message }); });
+    return () => { live = false; };
+  }, [adapter, request]);
+
+  const { channels = {}, items = [], uses, error } = document === data.document && scope === data.scope ? data : {};
+  const target = items.find(item => JSON.stringify(item.op) === form.key);
+  const unit = target?.unit ?? "";
+  const channel = form.channel ?? Object.keys(channels)[0];
+  const output = ownEntry(channels, channel);
+  const { values = [], error: invalid } = preview.request === request ? preview : {};
+  const { from, to, from_s, to_s } = sweepInterval(form, document.simulation);
+  const interval = from_s >= 0 && to_s > from_s && Number.isFinite(to_s);
+  const slope = form.slope;
+  const points = values.map((value, i) => ({ value: caseId(i), label: String(value) }));
+  const neighbors = ["minus", "center", "plus"];
+  const validSlope = !slope || stats.includes(slope.measure) && neighbors.every(k => points.some(p => p.value === slope[k]));
+  const ready = target && values.length && stats.length && output && interval && validSlope;
+  const input = (label, value, onChange) => <ui.Input compact aria-label={label} placeholder={label}
+    value={value} onChange={event => onChange(event.target.value)} />;
+  const check = (label, checked, onChange) => <label key={label} style={{ ...row, gap: "var(--space-1)" }}>
+    <input type="checkbox" checked={checked} style={{ margin: 0, accentColor: "var(--id-color-accent)" }}
+      onChange={event => onChange(event.target.checked)} />{label}</label>;
+  function execute() {
+    const batch = {
+      version: 1, targets: { x: target.op },
+      cases: values.map((x, i) => ({ caseId: caseId(i), values: { x } })),
+      slopes: slope ? [{ ...slope, axis: "x" }] : [],
+    };
+    start({ revision: sheet.revision, target, batch, values, stats, slope, channel, output, uses });
+  }
+  return <>
+    <div style={between}>
+      <h3 style={{ margin: 0 }}>파라미터 스윕</h3>
+      <div style={row}>
+        {result && !active && !folded &&
+          <ui.Button size="sm" variant="ghost" onClick={() => setFolded(true)}>설정 접기</ui.Button>}
+        <ui.Button size="sm" variant="ghost" onClick={togglePlacement}>{wide ? "왼쪽에 보기" : "넓게 보기"}</ui.Button>
+      </div>
+    </div>
+    {result && (active || folded) && <div style={between}>
+      <strong>{targetName(result.target)}</strong>
+      <span>{result.channel} · {result.from}–{result.to} ms</span>
+      <ui.Button size="sm" variant="ghost" disabled={active} onClick={() => setFolded(false)}>설정 ⌄</ui.Button>
+    </div>}
+    {!active && (!result || !folded) && <>
+      <div style={{ display: "grid", gridTemplateColumns: "66px minmax(0, 1fr)", gap: "var(--space-2)", alignItems: "center" }}>
+        <span>바꿀 값</span>
+        <TargetPicker {...{ ui, document, scope, change, items, target, uses }} />
+        <span>값{unitLabel(unit)}</span>
+        <div style={{ display: "grid", gap: "var(--space-1)", gridTemplateColumns: "92px " + (mode === "range" ? "repeat(3,minmax(0,1fr))" : "minmax(0,1fr)") }}>
+          <ui.Select compact hideLabel label="값 입력 방식" value={mode} onValueChange={mode => change({ mode })}
+            options={[{ value: "list", label: "목록" }, { value: "range", label: "범위" }]} />
+          {mode === "list" ? input("쉼표로 구분한 값", form.list, list => change({ list }))
+            : ["시작", "끝", "간격"].map((name, i) => <div key={name} style={{ minWidth: 0 }}>
+              <span style={muted}>{name}</span>
+              {input(name, form.range[i], text => change({ range: form.range.map((v, j) => i === j ? text : v) }))}
+            </div>)}
+        </div>
+        {invalid && <span role="alert" style={{ ...danger, gridColumn: 2 }}>{invalid}</span>}
+        <span>채널</span>
+        {Object.keys(channels).length ? <ui.Select compact hideLabel label="측정 채널" value={channel}
+          onValueChange={channel => change({ channel })}
+          options={Object.entries(channels).map(([value, unit]) => ({ value, label: value + " · " + unit }))} />
+          : <span style={muted}>기록할 신호를 선택하세요.</span>}
+        <span>구간 (ms)</span>
+        <div style={row}>{input("구간 시작 (ms)", from, from => change({ from }))}–{input("구간 끝 (ms)", to, to => change({ to }))}</div>
+        {!interval && <span style={{ ...danger, gridColumn: 2 }}>0 이상인 시작과 그보다 큰 끝을 입력하세요.</span>}
+        <span>측정</span>
+        <div style={{ ...row, flexWrap: "wrap" }}>
+          {Object.entries(labels).map(([id, label]) => check(label, stats.includes(id),
+            yes => change({ stats: yes ? [...stats, id] : stats.filter(s => s !== id) })))}
+        </div>
+        {check("기울기", !!slope, yes => change({ slope: yes ? { measure: stats[0], minus: "", center: "", plus: "" } : null }))}
+        {slope && <div style={{ display: "grid", gridTemplateColumns: "repeat(4,minmax(0,1fr))", gap: "var(--space-1)" }}>
+          {["measure", ...neighbors].map((k, i) => <div key={k} style={{ minWidth: 0 }}>
+            <span style={muted}>{["측정", "작은 값", "중심", "큰 값"][i]}</span>
+            <ui.Select compact hideLabel label={["기울기 측정", "작은 값", "중심", "큰 값"][i]} placeholder="선택"
+              value={slope[k] || ""} onValueChange={value => change({ slope: { ...slope, [k]: value } })}
+              options={i ? points : stats.map(value => ({ value, label: labels[value] }))} />
+          </div>)}
+        </div>}
+      </div>
+      {slope && !validSlope && <div style={muted}>측정 항목을 고르고 같은 간격의 세 조건을 선택하세요.</div>}
+      {error && <div style={danger}>{error}</div>}
+      <div style={between}>
+        <span style={{ ...muted, overflowWrap: "anywhere", maxHeight: "5em", overflow: "auto" }}>{values.join(", ")} {unit}</span>
+        <ui.Button variant="default" size="sm" disabled={disabled || !ready} onClick={execute}>
+          {values.length}개 {result ? "다시 " : ""}실행</ui.Button>
+      </div>
+    </>}
+    {result && <Results key={result.batchId} {...{ ui, adapter, result, apply, open, disabled, runId, folded }}
+      applied={document === result.applied?.document && sameFile(file, result.file)}
+      stale={sheet.revision !== result.revision || !sameFile(file, result.file)} />}
+  </>;
+}
+
+
+function Results({ ui, adapter, result, stale, applied, apply, open, disabled, runId, folded }) {
+  const { values, rows, target, stats, channel, output, slope, from, to, active, index, file } = result;
+  const [selected, select] = useState(null);
+  const [confirm, setConfirm] = useState(false);
+  const [available, setAvailable] = useState(null);
+  const [problem, setProblem] = useState("");
+  const current = rows[selected];
+  const unit = target.unit;
+  const value = v => v + (unit ? " " + unit : "");
+  const cell = { borderBottom: border, paddingInline: "var(--space-1)", height: "32px", whiteSpace: "nowrap" };
+  const errors = rows.filter(r => r.status === "failed");
+  const readable = (runs, id) => runs?.get(id)?.channels?.length && runs.get(id).rows > 0;
+  async function list() {
+    const reply = await adapter.call("runs", { file });
+    return new Map(reply.runs.map(r => [r.runId, r]));
+  }
+  useEffect(() => {
+    let live = true;
+    function refresh() {
+      list().then(runs => { if (live) { setAvailable(runs); setProblem(""); } },
+        error => { if (live) { setAvailable(null); setProblem(failureText(error)); } });
+    }
+    refresh();
+    window.addEventListener("focus", refresh);
+    return () => { live = false; window.removeEventListener("focus", refresh); };
+  }, [adapter, file, rows.length, active, runId]);
+  async function show(id) {
+    try {
+      const runs = await list();
+      setAvailable(runs);
+      if (readable(runs, id)) open(file, id);
+    } catch (error) { setProblem(failureText(error)); }
+  }
+  return <>
+    <div style={{ ...between, borderTop: border, paddingTop: "var(--space-2)" }}>
+      <strong>{active ? "조건 " + index + " / " + values.length + " · " + value(values[index - 1]) : "조건 " + values.length + "개"}</strong>
+      <span style={muted}>{active || folded
+        ? "완료 " + rows.filter(r => r.status === "completed").length + " · 실패 " + errors.length
+        : targetName(target) + " · " + channel + " · " + from + "–" + to + " ms"}</span>
+    </div>
+    <div style={{ overflowX: "auto", flex: "none" }}>
+      <table aria-label="스윕 결과" style={{ width: "100%", borderCollapse: "collapse", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+        <thead style={{ background: "var(--id-color-surface-subtle)" }}><tr>
+          <th style={cell}>{target.name}{unitLabel(unit)}</th>
+          {stats.map(id => <th key={id} style={cell}>{labels[id]}{unitLabel(output === "1" ? "" : output + (id === "ripple" ? "pp" : ""))}</th>)}
+          <th style={cell}>상태</th><th style={cell}>파형</th>
+        </tr></thead>
+        <tbody>{values.map((v, i) => {
+          const r = rows[i];
+          const id = r?.runId;
+          const pruned = r?.runDirectoryReason === "pruned" || id && available && !available.has(id);
+          const running = active && index === i + 1 && !r;
+          const state = pruned ? "정리됨" : r ? states[r.status] : running ? "실행 중" : result.lost ? "확인 불가" : "대기";
+          const picked = selected === i || running;
+          return <tr key={i} aria-selected={picked} title={id ?? undefined} onClick={() => select(i)}
+            style={{ cursor: "pointer", ...(picked && selectedStyle) }}>
+            <td style={cell}><ui.Button variant="ghost" size="sm" onClick={() => select(i)}>{v}</ui.Button></td>
+            {stats.map(stat => {
+              const n = r?.measures[stat];
+              return <td style={cell} key={stat} title={n?.toString()}>{n == null ? "—" :
+                n && Math.abs(n) < 0.0001 ? n.toExponential(4) : n.toFixed(4)}</td>;
+            })}
+            <td style={{ ...cell, ...(r?.error && r.status === "failed" && danger) }}>{state}</td>
+            <td style={cell}><ui.Button size="sm" variant="ghost" disabled={!!pruned || !readable(available, id)}
+              onClick={() => show(id)}>열기</ui.Button></td>
+          </tr>;
+        })}</tbody>
+      </table>
+    </div>
+    {errors.map(r => <div key={r.caseId} style={danger}>{value(r.requested.x)} · {stages[r.stage]} 실패 · {target.op.key && r.error?.message === target.op.key + " must be positive"
+      ? target.label + " 값은 0보다 커야 합니다." : failureText(r.error)}</div>)}
+    {problem && <div role="alert" style={danger}>{problem}</div>}
+    {slope && rows.map(r => r.slopes.map(s => <div style={between} key={r.caseId}>
+      <strong>{value(r.requested.x)}에서 {labels[s.measure]} 기울기</strong>
+      {s.reason ? <span style={danger}>{s.reason}</span> : formatSI(s.value, {
+        digits: 5, unit: output + (unit ? "/" + unit : ""),
+      })}
+    </div>))}
+    {applied ? <div role="status">{target.label} {value(result.applied.value)} 적용됨</div>
+      : stale && <div style={danger}>원본 회로가 바뀌었습니다. 적용하려면 다시 실행하세요.</div>}
+    {!active && current?.status === "completed" && <div style={{ ...between, borderTop: border, paddingTop: "var(--space-2)" }}>
+      <span>{stale && "실행 당시 "}{target.label}　{sourceText(target)} → <strong>{value(values[selected])}</strong></span>
+      <ui.Button size="sm" disabled={disabled || stale} onClick={() => setConfirm(true)}>회로에 적용…</ui.Button>
+    </div>}
+    {confirm && <ui.Dialog open title="회로에 적용" onOpenChange={open => { if (!open) setConfirm(false); }}>
+      <div style={{ display: "grid", gap: "var(--space-3)", overflowWrap: "anywhere" }}>
+        <strong>{targetName(target)}</strong>
+        <div>현재 수식/값　{typeof target.source === "number" ? value(target.source) : sourceText(target)} → {value(values[selected])}</div>
+        {target.op.in && <div>이 정의를 쓰는 곳 · {result.uses || "없음"}</div>}
+        <span>{stale ? "원본이 바뀌었습니다. 다시 실행하세요." : "작업본에 적용합니다. 되돌릴 수 있으며 저장은 별도입니다."}</span>
+        <div style={{ ...row, justifyContent: "end" }}>
+          <ui.Button variant="ghost" onClick={() => setConfirm(false)}>취소</ui.Button>
+          <ui.Button disabled={disabled || stale} onClick={() => { setConfirm(false); apply(result, values[selected]); }}>적용</ui.Button>
+        </div>
+      </div>
+    </ui.Dialog>}
+  </>;
+}
