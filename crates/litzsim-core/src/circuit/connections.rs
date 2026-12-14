@@ -42,6 +42,7 @@ pub(crate) struct Connections<'a> {
     pin_nets: BTreeMap<&'a str, &'a str>,
     drawn_to_resolved: BTreeMap<&'a str, &'a str>,
     pub(crate) warnings: Vec<LabelWarning<'a>>,
+    pub(crate) label_groups: Vec<Vec<&'a str>>,
     pub(crate) label_counts: BTreeMap<&'a str, usize>,
 }
 
@@ -162,6 +163,7 @@ impl Circuit {
         }
 
         let mut warnings = Vec::new();
+        let mut label_groups = Vec::new();
         let mut label_counts = BTreeMap::new();
         for group in labels.values() {
             label_counts.extend(group.iter().map(|&(id, _, _)| (id, group.len())));
@@ -172,6 +174,8 @@ impl Circuit {
                     text,
                     message: format!("Label {text:?} ({id}) has no matching label"),
                 });
+            } else {
+                label_groups.push(group.iter().map(|&(id, _, _)| id).collect());
             }
             let mut connected = group.iter().filter_map(|&(_, _, net)| net);
             if let Some(first) = connected.next() {
@@ -214,6 +218,7 @@ impl Circuit {
             drawn_to_resolved,
             warnings,
             label_counts,
+            label_groups,
         }
     }
 }
