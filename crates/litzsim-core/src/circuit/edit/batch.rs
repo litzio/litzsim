@@ -62,6 +62,7 @@ pub enum Stat {
     Rms,
     Minimum,
     Maximum,
+    Ripple,
 }
 
 #[derive(Deserialize, Serialize)]

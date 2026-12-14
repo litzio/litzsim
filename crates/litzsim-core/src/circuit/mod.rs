@@ -1128,6 +1128,14 @@ impl Document {
         inspection
     }
 
+    pub fn recorded_channel_units(&self) -> Result<BTreeMap<String, &'static str>, Error> {
+        let flat = self.flatten()?;
+        Ok(part_catalog::recorded_measurements(&flat.0)
+            .into_iter()
+            .map(|(name, m)| (name, m.measurement.unit))
+            .collect())
+    }
+
     /// Map recorded channel names to the parts that created them, in run snapshot scope.
     pub fn recorded_channel_paths(&self) -> Result<BTreeMap<String, String>, Error> {
         let flat = self.flatten()?;

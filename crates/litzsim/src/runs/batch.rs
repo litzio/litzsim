@@ -1,4 +1,7 @@
+mod jobs;
 use super::{RESULT, State, admit_with_case, error, io_error, measure_waveform, recover_run};
+use jobs::Progress;
+pub use jobs::{Jobs, values};
 use litzsim_core::{
     circuit::{
         Document,
@@ -54,6 +57,16 @@ pub fn execute<'a>(
     expected: &'a str,
     batch: &'a Batch,
 ) -> Result<Table<'a>, Value> {
+    execute_with_progress(file, source, expected, batch, None)
+}
+
+fn execute_with_progress<'a>(
+    file: &Path,
+    source: &Document,
+    expected: &'a str,
+    batch: &'a Batch,
+    progress: Option<&Progress>,
+) -> Result<Table<'a>, Value> {
     let differences = batch.validate(source, expected).map_err(|e| json!(e))?;
     let mut rows = Vec::new();
     for case in &batch.cases {
@@ -71,16 +84,24 @@ pub fn execute<'a>(
             measures: BTreeMap::new(),
             slopes: vec![],
         };
-        match run_case(file, source, batch, case, &mut row) {
-            Ok(()) => {
-                row.status = "completed";
-                row.stage = None;
+        if progress.is_some_and(Progress::stopping) {
+            row.status = "skipped";
+            row.stage = None;
+        } else {
+            match run_case(file, source, batch, case, &mut row, progress) {
+                Ok(()) => {
+                    row.status = "completed";
+                    row.stage = None;
+                }
+                Err(e) => row.error = Some(e),
             }
-            Err(e) => row.error = Some(e),
+        }
+        if let Some(progress) = progress {
+            progress.finished(&row);
         }
         rows.push(row);
     }
-    let mut ok = rows.iter().all(|r| r.error.is_none());
+    let mut ok = rows.iter().all(|r| r.status == "completed");
     for diff in differences {
         let result = slope(&rows, &diff);
         ok &= result.is_ok();
@@ -112,21 +133,37 @@ fn run_case<'a>(
     batch: &'a Batch,
     case: &Case,
     row: &mut Row<'a>,
+    progress: Option<&Progress>,
 ) -> Result<(), Value> {
     let (candidate, record) = batch.candidate(source, case).map_err(|e| json!(e))?;
     row.applied = record["applied"].clone();
     row.stage = Some("admission");
+    // Serialize only admission with stop, never the simulation or measurement.
+    let mut admission = progress.map(Progress::lock);
+    if admission.as_ref().is_some_and(|p| p.stopping) {
+        row.status = "skipped";
+        row.stage = None;
+        return Err(error("skipped", "Not started"));
+    }
     let (accepted, mut child) =
         admit_with_case(file, &candidate, &candidate.revision(), true, Some(record))?;
     let path = Path::new(accepted["runDirectory"].as_str().expect("admitted run"));
     row.run_id = Some(accepted["runId"].as_str().expect("run ID").into());
     row.run_directory = Some(path.into());
+    if let Some(mut p) = admission.take() {
+        p.current = row.run_directory.clone();
+    }
     row.stage = Some("simulation");
     // wait() would close the owner's pipe and cancel the simulation.
     let _owner = child.stdin.take();
     child.wait().map_err(io_error)?;
     let status = recover_run(path)?;
     row.warnings = status.warnings;
+    if progress.is_some() && status.state == State::Canceled {
+        row.status = "canceled";
+        row.stage = None;
+        return Err(error("canceled", "Simulation stopped"));
+    }
     if status.state != State::Completed {
         return Err(status
             .error
@@ -161,6 +198,7 @@ fn measure(wave: &waves::Waveform, m: &Measure) -> Result<f64, Value> {
         Stat::Rms => stats.rms,
         Stat::Minimum => stats.minimum,
         Stat::Maximum => stats.maximum,
+        Stat::Ripple => stats.maximum.zip(stats.minimum).map(|(max, min)| max - min),
     }
     .filter(|v| v.is_finite())
     .ok_or_else(|| error("invalidMeasurement", "No finite statistic"))
@@ -177,7 +215,10 @@ fn slope(rows: &[Row<'_>], diff: &Difference<'_>) -> Result<f64, String> {
                 e["message"].as_str().unwrap_or("unavailable")
             ));
         }
-        Ok(row.measures[diff.slope.measure.as_str()])
+        row.measures
+            .get(diff.slope.measure.as_str())
+            .copied()
+            .ok_or_else(|| format!("{} ({})", row.case_id, row.status))
     };
     value(diff.center)?;
     let result = (value(diff.plus)? - value(diff.minus)?) / diff.span;

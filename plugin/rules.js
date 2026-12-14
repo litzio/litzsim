@@ -791,7 +791,7 @@ export function editorNotices(error, run, start) {
 // Folded library and example groups and hidden panels are screen state. They live in the plugin's
 // Host storage (the `storage` prop of a Litzio screen), never in the circuit file.
 export const VIEW_KEY = "editorView";
-export const LEFT_VIEWS = { library: "부품", measurements: "측정 신호", variables: "변수" };
+export const LEFT_VIEWS = { library: "부품", measurements: "측정 신호", variables: "변수", sweep: "스윕" };
 export const DEFAULT_VIEW = Object.freeze({
   leftView: "library", propertiesOpen: true, collapsedGroups: Object.freeze([]),
   collapsedExamples: Object.freeze([]), leftWidth: null, variablesWidth: null,
