@@ -18,13 +18,15 @@
 .litzsim-start .list { position:relative; overflow:auto; flex:none; max-height:253px; }
 .litzsim-start table { width:100%; border-spacing:0; table-layout:fixed; text-align:left; font-variant-numeric:tabular-nums; }
 .litzsim-start .recent { min-width:660px; }
-.litzsim-start .gallery { --columns:5; flex:1; min-height:0; overflow:auto; padding:4px 12px 12px; display:grid; grid-template-columns:repeat(var(--columns),minmax(0,1fr)); gap:8px; align-content:start; align-items:end; }
-.litzsim-start .gallery section { grid-column:span min(var(--items),var(--columns)); display:grid; grid-template-columns:subgrid; align-items:end; }
-/* Long groups flow into the next row. Keep short groups together without reordering them. */
-.litzsim-start .gallery section:has(> :nth-child(6)) { display:contents; }
-.litzsim-start .gallery .empty { grid-column:1/-1; }
-.litzsim-start .gallery h3 { display:flex; align-items:center; margin:0; height:26px; font-size:var(--font-size-xs); font-weight:600; }
-.litzsim-start .gallery h3::after { content:""; flex:1; margin-left:10px; border-bottom:1px solid var(--id-color-border-subtle); }
+.litzsim-start .gallery { --columns:5; flex:1; min-height:0; overflow:auto; padding:4px 12px 12px; }
+.litzsim-start .gallery section + section { margin-top:8px; }
+.litzsim-start .example-grid:not([hidden]) { display:grid; grid-template-columns:repeat(var(--columns),minmax(0,1fr)); gap:8px; }
+.litzsim-start .gallery h3 { margin:0; font-size:var(--font-size-xs); font-weight:600; }
+.litzsim-start .gallery h3 button { display:flex; align-items:center; width:100%; height:28px; padding:0; border:0; background:none; color:inherit; font:inherit; }
+.litzsim-start .gallery h3 button:enabled { cursor:pointer; }
+.litzsim-start .gallery h3 button:enabled:hover { background:var(--id-color-surface-hover); }
+.litzsim-start .gallery h3 button::after { content:""; flex:1; margin-left:10px; border-bottom:1px solid var(--id-color-border-subtle); }
+.litzsim-start .gallery h3 [aria-hidden] { width:16px; font-size:var(--font-size-sm); }
 .litzsim-start .example-card { display:flex; flex-direction:column; width:100%; padding:0; overflow:hidden; cursor:pointer; text-align:left; font:inherit; color:inherit; background:var(--id-color-surface); border:1px solid var(--id-color-border); border-radius:6px; }
 .litzsim-start .example-card:hover { background:var(--id-color-surface-hover); border-color:var(--id-color-accent); }
 .litzsim-start .example-card:disabled { cursor:default; }

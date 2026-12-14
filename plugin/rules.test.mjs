@@ -16,7 +16,7 @@ import {
   recordedParts, renameProblem, renamedIds, runBlockReason, runInProgressText, samplingPositions, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice, subcircuitFailureText,
   sumParameterOps, undoRenamed, handleAt, handleOp, routeHandles, startsWireDrag, wireStyle, SNAP_DISTANCE, ambiguousText, checkConnection, connectOp, wireHint, wirePath, wireSelectionAt, wireShape, wireSource, wireTarget, yieldNotice,
   DEFAULT_VIEW, PANEL_SHORTCUTS, VIEW_KEY, clampPanelWidth, fieldCommits, libraryGroups, measurementRows, panelShortcut, pruneVariableDrafts, revealAxis, toggleAllGroups, toggleGroup, toggleLeftView, updateVariableDraft, variableEdit, viewSession, viewSettings, viewStore,
-  coreCall, waveViewSession, waveViewSettings,
+  coreCall, exampleGroups, waveViewSession, waveViewSettings,
 } from "./rules.js";
 import { apply, call, memoryStorage, root, send, sourceFunction } from "./fixtures.mjs";
 import { definitionUseLabel, editorSheet, expandBlockReason, locatedPart, ownEntry, scopedRequest, subcircuitTrail } from "./subcircuits.js";
@@ -295,6 +295,30 @@ test("creating blank and bundled circuits returns a saved revision and never rep
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }
+});
+
+test("example groups remember folds independently and show search matches in catalog order", async () => {
+  const categories = ["제어", "DC-DC", "기타"];
+  const rows = [
+    { category: "제어", title: "좌표 변환" }, { category: "DC-DC", title: "개루프 벅" },
+    { category: "제어", title: "벅 제어" }, { title: "기본 회로" },
+  ];
+  const storage = memoryStorage();
+  const store = viewStore(storage);
+  await store.save({ ...DEFAULT_VIEW, collapsedGroups: ["control"], collapsedExamples: toggleGroup([], "제어") });
+  const view = await viewSession(storage).restore();
+  assert.deepEqual(view.collapsedGroups, ["control"]);
+  const groups = (items, query) => exampleGroups(categories, items, view.collapsedExamples, query);
+  assert.deepEqual(groups(rows, " "), [
+    { category: "제어", items: [rows[0], rows[2]], open: false },
+    { category: "DC-DC", items: [rows[1]], open: true },
+    { category: "기타", items: [rows[3]], open: true },
+  ]);
+  assert.deepEqual(groups(rows.slice(1, 3), "벅"), [
+    { category: "제어", items: [rows[2]], open: true },
+    { category: "DC-DC", items: [rows[1]], open: true },
+  ]);
+  assert.equal(groups(rows)[0].open, false);
 });
 
 test("example cards validate the batch before reading and keep each drawing with its file", async () => {
@@ -2163,7 +2187,7 @@ test("the remembered view falls back field by field, and a storage failure leave
   const kept = new Map();
   const store = viewStore({ get: async key => kept.get(key), set: async (key, value) => { kept.set(key, value); } });
   assert.equal(await store.load(), null);
-  const view = { leftView: "variables", propertiesOpen: false, collapsedGroups: ["meters"], leftWidth: 280, variablesWidth: 510 };
+  const view = { leftView: "variables", propertiesOpen: false, collapsedGroups: ["meters"], collapsedExamples: ["DC-DC"], leftWidth: 280, variablesWidth: 510 };
   assert.equal(await store.save(view), true);
   assert.deepEqual([...kept.keys()], [VIEW_KEY]);
   assert.deepEqual(await store.load(), view);
