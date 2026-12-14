@@ -57,6 +57,8 @@ Example: litzsim inspect system.litzsim --json --in CurrentLoop --only signalFlo
 --in NAME reads the drawing of subcircuit definition NAME. A subcircuit block is a rectangle
 with the definition name inside and each port's terminal on the port's side.
 Use --only to select top-level fields (example: --only quality,issues). ok, revision and simulationRevision are always included.
+Use --only labelGroups to list arrays of part IDs for labels sharing a name on this sheet.
+Each group contains at least two labels. The field is omitted when no groups exist.
 After creating or editing a circuit, read quality for crossingCount, bendCount, wireLengthGrid,
 netLabelCount, overlapCount and wireThroughSymbolCount. Inspect issues for individual diagnostics.
 Review labelCandidates for net IDs ranked by crossings, then grid length. In circuits with

@@ -68,6 +68,7 @@ impl<'a> Selection<'a> {
                 "jumps",
                 "junctions",
                 "labelCounts",
+                "labelGroups",
                 "labelWarnings",
                 "labels",
                 "ok",
