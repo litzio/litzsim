@@ -34,9 +34,16 @@ export function partStateActions(parts, ids, catalog, busy, edit) {
     run: () => edit(selected.filter(id => (parts[id].state ?? null) !== state)
       .map(id => ({ op: "setState", id, state }))),
   });
-  return [action("disable-state", "비활성", "disabled"),
+  return [action("disable-state", "비활성 (Ctrl+D)", "disabled"),
     action("bypass-state", "통과", "bypassed", disabledReason),
-    action("restore-state", "활성으로 되돌리기", null)];
+    action("restore-state", "활성으로 되돌리기 (Ctrl+E)", null)];
+}
+
+export function partStateShortcut(event, actions) {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.repeat) return;
+  const key = event.key.toLowerCase();
+  const id = key === "d" ? "disable-state" : key === "e" ? "restore-state" : null;
+  if (id) return actions.find(action => action.id === id && action.visible && !action.disabled);
 }
 
 export const RECORDING_VIEW_SHORTCUT = "Ctrl+;";
