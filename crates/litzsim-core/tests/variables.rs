@@ -424,6 +424,11 @@ fn validates_transfer_polynomials_and_reports_original_fields() {
             "denominator",
         ),
         (
+            json!({"numerator":["1/zero"],"denominator":[1,1]}),
+            "nonFinite",
+            "numerator/0",
+        ),
+        (
             json!({"numerator":["missing"],"denominator":[1,1]}),
             "undefined",
             "numerator/0",

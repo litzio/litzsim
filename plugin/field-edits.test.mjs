@@ -81,7 +81,7 @@ test("only labels and the three meters open a name popover on double-click", () 
   for (const type of ["label", "voltageProbe", "voltmeter", "ammeter"]) {
     assert.equal(opensNamePopover(type), true, type);
   }
-  for (const type of ["resistor", "comparator", "multiply", "ground", "transferFunction", "subcircuit"]) {
+  for (const type of ["resistor", "comparator", "multiply", "divide", "ground", "transferFunction", "subcircuit"]) {
     assert.equal(opensNamePopover(type), false, type);
   }
 });

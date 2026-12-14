@@ -110,6 +110,7 @@ pub(super) enum Equation {
     },
     Sum(Vec<f64>),
     Multiply,
+    Divide,
     MathFunction(Box<ScalarEvaluator>),
     Sin,
     Cos,
@@ -219,6 +220,7 @@ impl Equation {
             }
             "sum" => Self::Sum(part.sum().expect("validated sum").signs().collect()),
             "multiply" => Self::Multiply,
+            "divide" => Self::Divide,
             "sin" => Self::Sin,
             "cos" => Self::Cos,
             "atan2" => Self::Atan2,
@@ -309,6 +311,7 @@ impl Equation {
         matches!(
             self,
             Self::Multiply
+                | Self::Divide
                 | Self::MathFunction(_)
                 | Self::Sin
                 | Self::Cos
@@ -338,9 +341,19 @@ impl Equation {
                 terms.fold(first, |total, term| total + term)
             }
             Self::Multiply => input(0) * input(1),
+            Self::Divide => {
+                let denominator = input(1);
+                input(0)
+                    / if denominator == 0.0 {
+                        1e-8
+                    } else {
+                        denominator
+                    }
+            }
             Self::MathFunction(expression) => expression
                 .evaluate(time, input)
-                .map_err(|problem| math_block::runtime_error(id, time, problem))?,
+                .map_err(|problem| math_block::runtime_error(id, time, problem))?
+                .unwrap_or(0.0),
             Self::Sin => input(0).sin(),
             Self::Cos => input(0).cos(),
             Self::Atan2 => input(0).atan2(input(1)),
@@ -1516,6 +1529,7 @@ impl<'a> Control<'a> {
                 | Equation::Pi { .. }
                 | Equation::TransferFunction(_)
                 | Equation::Multiply
+                | Equation::Divide
                 | Equation::MathFunction(_)
                 | Equation::Sin
                 | Equation::Cos
@@ -2750,6 +2764,48 @@ impl<'a> Control<'a> {
         Ok(())
     }
 
+    pub(super) fn division_candidates(&self) -> Vec<usize> {
+        self.blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(i, block)| {
+                matches!(block.equation, Equation::Divide | Equation::MathFunction(_)).then_some(i)
+            })
+            .collect()
+    }
+
+    /// Only inspect committed values. A zero output alone cannot distinguish
+    /// a legitimate zero from an aborted formula.
+    pub(super) fn division_warning(
+        &self,
+        index: usize,
+        time: f64,
+        step: f64,
+    ) -> Option<super::Warning> {
+        let block = &self.blocks[index];
+        let input = |pin: usize| self.values[block.inputs[pin]];
+        let action = match &block.equation {
+            Equation::Divide if input(1) == 0.0 => "used 1e-8 as denominator",
+            Equation::MathFunction(expression)
+                if self.values[index] == 0.0
+                    && matches!(expression.evaluate(time, input), Ok(None)) =>
+            {
+                "set block output to 0"
+            }
+            _ => return None,
+        };
+        Some(super::Warning {
+            code: "divisionByZero".into(),
+            basis: None,
+            message: format!("Division by zero in {} at {time} s: {action}.", block.id),
+            part_ids: vec![block.id.into()],
+            time_constant_s: None,
+            frequency_hz: None,
+            recommended_step_s: None,
+            time_step_s: step,
+        })
+    }
+
     pub(super) fn channels(&self) -> impl Iterator<Item = Channel> + '_ {
         self.recorded
             .iter()
@@ -3004,6 +3060,7 @@ fn check_isr_inputs(
             | Equation::Gain(_)
             | Equation::Limiter { .. }
             | Equation::Multiply
+            | Equation::Divide
             | Equation::MathFunction(_)
             | Equation::Sin
             | Equation::Cos

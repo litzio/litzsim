@@ -319,7 +319,7 @@ impl<'a> Expression<'a> {
             }
             if arity != 0
                 && constants.len() == arity
-                && let Ok(value) =
+                && let Ok(Some(value)) =
                     instruction.evaluate(&constants, 0.0, &|_| unreachable!("constant operands"))
             {
                 instructions.truncate(start);
@@ -434,21 +434,22 @@ impl Instruction {
         operands: &[f64],
         time: f64,
         input: &impl Fn(usize) -> f64,
-    ) -> Result<f64, Problem> {
-        match *self {
-            Self::Constant(value) => Ok(value),
+    ) -> Result<Option<f64>, Problem> {
+        Ok(Some(match *self {
+            Self::Constant(value) => value,
             Self::Read(slot) => finite(match slot {
                 ScalarSlot::Constant(value) => value,
                 ScalarSlot::Input(index) => input(index),
                 ScalarSlot::Time => time,
-            }),
-            Self::Negate => Ok(-operands[0]),
-            Self::Binary(op) => scalar_binary(op, operands[0], operands[1]),
+            })?,
+            Self::Negate => -operands[0],
+            Self::Binary(b'/') if operands[1] == 0.0 => return Ok(None),
+            Self::Binary(op) => scalar_binary(op, operands[0], operands[1])?,
             Self::Call(function, arity) => {
                 let (names, math) = &FUNCTIONS[function];
-                math.evaluate(names[0], &operands[..arity])
+                math.evaluate(names[0], &operands[..arity])?
             }
-        }
+        }))
     }
 }
 
@@ -480,7 +481,12 @@ impl ScalarEvaluator {
         }
     }
 
-    pub(crate) fn evaluate(&self, time: f64, input: impl Fn(usize) -> f64) -> Result<f64, Problem> {
+    /// Division by zero aborts the whole runtime expression and yields no value.
+    pub(crate) fn evaluate(
+        &self,
+        time: f64,
+        input: impl Fn(usize) -> f64,
+    ) -> Result<Option<f64>, Problem> {
         if self.program.scratch_len <= INLINE_SCALAR_SLOTS {
             self.evaluate_into(&mut [0.0; INLINE_SCALAR_SLOTS], time, input)
         } else {
@@ -493,12 +499,15 @@ impl ScalarEvaluator {
         scratch: &mut [f64],
         time: f64,
         input: impl Fn(usize) -> f64,
-    ) -> Result<f64, Problem> {
+    ) -> Result<Option<f64>, Problem> {
         for (destination, instruction) in &self.program.instructions {
             let operands = &mut scratch[*destination..];
-            operands[0] = instruction.evaluate(operands, time, &input)?;
+            let Some(value) = instruction.evaluate(operands, time, &input)? else {
+                return Ok(None);
+            };
+            operands[0] = value;
         }
-        Ok(scratch[0])
+        Ok(Some(scratch[0]))
     }
 }
 
@@ -514,7 +523,6 @@ fn scalar_binary(op: u8, left: f64, right: f64) -> Result<f64, Problem> {
         b'+' => left + right,
         b'-' => left - right,
         b'*' => left * right,
-        b'/' if right == 0.0 => return Err(division_by_zero()),
         b'/' => left / right,
         b'^' => left.powf(right),
         _ => unreachable!("parsed operator"),
@@ -564,7 +572,9 @@ mod scalar_tests {
                 let time = 0.125;
                 let expected =
                     expression.scalar(&BTreeMap::from([("x", x), ("t", time), ("c", 2.0)]));
-                let actual = evaluator.evaluate(time, |_| x);
+                let actual = evaluator
+                    .evaluate(time, |_| x)
+                    .and_then(|v| v.ok_or_else(division_by_zero));
                 match (actual, expected) {
                     (Ok(a), Ok(b)) => assert_eq!(a.to_bits(), b.to_bits(), "{source}, x={x}"),
                     (Err(a), Err(b)) => {
@@ -595,6 +605,7 @@ mod scalar_tests {
                     reads.set(reads.get() + 1);
                     1.0
                 })
+                .and_then(|v| v.ok_or_else(division_by_zero))
                 .unwrap_err();
             assert_eq!(reads.get(), expected_reads, "{source}");
             assert_eq!(

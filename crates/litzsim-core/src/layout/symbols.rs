@@ -40,6 +40,7 @@ const CONTROL_SYMBOLS: &[&str] = &[
     "ramp",
     "sum",
     "multiply",
+    "divide",
     math_block::KIND,
     "sin",
     "cos",
@@ -867,8 +868,13 @@ pub(super) fn geometry<'a>(
             ));
         }
     }
-    if kind == "atan2" {
-        for (pin, y) in [("y", -45), ("x", 45)] {
+    if matches!(kind, "atan2" | "divide") {
+        let [top, bottom] = if kind == "divide" {
+            ["num", "den"]
+        } else {
+            ["y", "x"]
+        };
+        for (pin, y) in [(top, -45), (bottom, 45)] {
             labels.push(caption(
                 id,
                 LabelKind::Terminal,
@@ -916,6 +922,7 @@ pub(super) fn geometry<'a>(
         math_block::KIND => Some("f(x)"),
         "sin" => Some("sin"),
         "cos" => Some("cos"),
+        "divide" => Some("÷"),
         "atan2" => Some("atan2"),
         "abcToAlphaBeta" | "dqToAlphaBeta" => Some("→αβ"),
         "alphaBetaToAbc" => Some("→abc"),

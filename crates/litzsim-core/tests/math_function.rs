@@ -43,12 +43,16 @@ fn math_driven_voltage_matches_the_sine_source_at_rc_endpoints() {
     assert_eq!(driven.rows().last().unwrap()[0], 0.024);
 
     source["parts"]["MATH1"]["parameters"]["expression"] = json!("1/(t-0.00001)");
-    let error = solver::simulate(&document(&source), || false).unwrap_err();
-    assert_eq!(error.target_id.as_deref(), Some("MATH1"));
-    assert!(
-        error.message.contains("0.00001 s") && error.message.contains("Division by zero"),
-        "{error:?}"
-    );
+    let (wave, warnings) = solver::simulate_with_warnings(&document(&source), |_| false).unwrap();
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(warnings[0].code, "divisionByZero");
+    assert_eq!(warnings[0].part_ids, ["MATH1"]);
+    assert!(warnings[0].message.contains("at 0.00001 s"));
+    let output = column(&wave, "MATH1_out");
+    let right = |time| wave.rows().rev().find(|row| row[0] == time).unwrap()[output];
+    assert_eq!(right(0.00001), 0.0);
+    assert_eq!(right(0.00002), 1.0 / 0.00001);
+    assert_eq!(wave.rows().last().unwrap()[0], 0.024);
 
     source["parts"]["V1"] = json!({
         "type":"sine","parameters":{"amplitude_V":2,"frequency_Hz":60,"internalResistance_ohm":0},
@@ -105,7 +109,10 @@ fn math_matches_the_existing_signal_blocks_and_uses_time_and_variables() {
     source["nets"]["angle"] = json!(["Angle.out", "Sin.in", "MATH2.in1"]);
     source["nets"]["sin"] = json!(["Sin.out", "Product.a", "MATH3.in1", "Amplitude.in"]);
     source["nets"]["two"] = json!(["Two.out", "Product.b", "MATH3.in2"]);
-    let waveform = run(&source);
+    let (waveform, warnings) =
+        solver::simulate_with_warnings(&document(&source), |_| false).unwrap();
+    // The sine and product start at zero without dividing by zero.
+    assert!(warnings.is_empty());
     for (formula, reference) in [
         ("MATH1_out", "Amplitude_out"),
         ("MATH2_out", "Sin_out"),
@@ -248,13 +255,21 @@ fn edits_validate_names_and_arity_without_running_the_formula() {
         updated.evaluated_parameters().variables["gain"].uses,
         ["/parts/MATH1/parameters/expression"]
     );
-    let error = solver::simulate(&updated, || false).unwrap_err();
+    let (wave, warnings) = solver::simulate_with_warnings(&updated, |_| false).unwrap();
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(warnings[0].part_ids, ["MATH1"]);
+    assert!(warnings[0].message.contains("at 0.002 s"));
+    let output = column(&wave, "MATH1_out");
+    assert_eq!(
+        wave.rows().rev().find(|row| row[0] == 0.002).unwrap()[output],
+        0.0
+    );
+
+    source["parts"]["MATH1"] = block(1, "1e308*x*2");
+    let error = solver::simulate(&document(&source), || false).unwrap_err();
     assert_eq!(error.target_id.as_deref(), Some("MATH1"));
     assert_eq!(error.reason, Some("nonFinite"));
-    assert!(
-        error.message.contains("0.002 s") && error.message.contains("Division by zero"),
-        "{error:?}"
-    );
+    assert!(error.message.contains("at 0 s"));
 }
 
 #[test]
@@ -266,4 +281,30 @@ fn a_discontinuous_formula_changes_at_the_grid_without_its_own_event() {
     assert!(waveform.rows().all(|row| row[0] != 0.0015));
     let first_high = waveform.rows().find(|row| row[output] > 0.0).unwrap();
     assert_eq!(first_high[0], 0.002);
+}
+
+#[test]
+fn intermediate_divisions_use_zero_without_warning_on_accepted_steps() {
+    let mut sampled = fixture();
+    sampled["parts"]["One"] = json!({
+        "type":"step","parameters":{"stepTime_s":0.001,"before":0,"after":1}
+    });
+    sampled["parts"]["MATH1"] = block(1, "5+1/(x+(t-0.001))");
+    sampled["parts"]["Z"] = json!({
+        "type":"sampler", "parameters":{"soc":{"mode":"fixed","frequency_Hz":1000,"phase_deg":0}},
+        "record":{"output":true}
+    });
+    sampled["nets"]["sample"] = json!(["MATH1.out", "Z.in"]);
+    let (wave, warnings) = solver::simulate_with_warnings(&document(&sampled), |_| false).unwrap();
+    assert!(warnings.is_empty());
+    let row = wave.rows().rev().find(|r| r[0] == 0.001).unwrap();
+    assert_eq!(row[column(&wave, "Z_out")], 0.0);
+    assert_eq!(row[column(&wave, "MATH1_out")], 6.0);
+
+    // The RC restart has a half step before the first 10 µs grid point.
+    let mut source: Value =
+        serde_json::from_str(include_str!("../../../examples/math-function.litzsim")).unwrap();
+    source["parts"]["MATH1"] = block(1, "1/(t-0.000005)");
+    let (_, warnings) = solver::simulate_with_warnings(&document(&source), |_| false).unwrap();
+    assert!(warnings.is_empty());
 }

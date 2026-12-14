@@ -108,6 +108,12 @@
     "description": "0에서 2π까지 증가하는 각도의 사인과 코사인, atan2로 복원한 −π~π 각도를 관찰합니다."
   },
   {
+    "file": "divide.litzsim",
+    "title": "분모가 0이 되는 나눗셈",
+    "category": "제어·변환",
+    "description": "50 µs에 분모가 1에서 0으로 바뀔 때 나눗셈 출력과 실행 경고를 확인합니다."
+  },
+  {
     "file": "math-function.litzsim",
     "title": "수식으로 RC 회로 구동",
     "category": "제어·변환",
