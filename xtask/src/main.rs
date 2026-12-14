@@ -143,7 +143,7 @@ fn package_plugin(zip: bool, tag: Option<&str>) -> Result<(), Box<dyn Error>> {
         files.push("bin/litzsim.exe".to_owned());
         write_zip(&output, &version, &files)?;
     }
-    eprintln!("When publishing this folder with litzio plugins publish, use --min-sdk 0.48.0.");
+    eprintln!("When publishing this folder with litzio plugins publish, use --min-sdk 0.56.0.");
     println!("{}", output.display());
     Ok(())
 }

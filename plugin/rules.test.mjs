@@ -13,7 +13,7 @@ import { CATEGORIES, CHOICES, DUTY_UPDATE_LABELS, PARAMETER_LABELS, PARTS, RECOR
 import {
   EMPTY_SELECTION, GRID, arrayText, clipboardShortcut, clockOptions, clockParameterOps, clockProperty, clockReferenceLabel, clockReferences, clockTiming, deleteSelection, diskChange, editorNotices, errorNotice, failureText,
   inheritedClockText, initialClock, integrationStepText, isDirty, isDiskDirty, nearestPair, partStateActions, partStateShortcut, pasteClipboard, renameOps, stepLimitText,
-  recordedParts, renameProblem, renamedIds, runBlockReason, runInProgressText, samplingPositions, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice, subcircuitFailureText,
+  recordedParts, recordingActions, renameProblem, renamedIds, runBlockReason, runInProgressText, samplingPositions, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice, subcircuitFailureText,
   sumParameterOps, undoRenamed, handleAt, handleOp, routeHandles, startsWireDrag, wireStyle, SNAP_DISTANCE, ambiguousText, checkConnection, connectOp, wireHint, wirePath, wireSelectionAt, wireShape, wireSource, wireTarget, yieldNotice,
   DEFAULT_VIEW, PANEL_SHORTCUTS, VIEW_KEY, clampPanelWidth, fieldCommits, libraryGroups, measurementRows, panelShortcut, pruneVariableDrafts, revealAxis, toggleAllGroups, toggleGroup, toggleLeftView, updateVariableDraft, variableEdit, viewSession, viewSettings, viewStore,
   coreCall, waveViewSession, waveViewSettings,
@@ -863,6 +863,22 @@ test("recording visibility follows enabled quantities and keeps always-recorded 
     { op: "setRecording", id: "CONST1", quantity: "output", enabled: false },
   ]);
   assert.deepEqual(recordedParts(disabled), { configurable: [{ id: "R1", quantities: ["current"], tag: "I" }], meters });
+  const menu = (source, id, busy = false) => recordingActions(source, id, busy, ops => ops);
+  for (const id of [undefined, "GND", ...meters.map(meter => meter.id)]) assert.deepEqual(menu(sheet, id), []);
+  const [record] = menu(disabled, "R1");
+  assert.equal(record.label, "기록");
+  assert.deepEqual(record.children.map(item => [item.label, item.checked, item.disabled]),
+    [["전압", false, false], ["전류", true, false]]);
+  const [voltage, current] = record.children;
+  assert.deepEqual(voltage.run(), [{ op: "setRecording", id: "R1", quantity: "voltage", enabled: true }]);
+  assert.deepEqual(current.run(), [{ op: "setRecording", id: "R1", quantity: "current", enabled: false }]);
+  const [updated] = menu(sheet, "R1", true);
+  assert.equal(record.id, updated.id);
+  assert.deepEqual(updated.children.map(item => item.id), [voltage.id, current.id]);
+  assert.ok(updated.children.every(item => item.checked && item.disabled));
+  const [output] = menu(disabled, "CONST1")[0].children;
+  assert.equal(output.label, "출력");
+  assert.equal(output.checked, false);
 });
 
 test("the control library, recording and wire styles follow the core layout", async () => {

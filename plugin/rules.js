@@ -72,15 +72,29 @@ export function recordedParts({ document, layout }) {
   return { configurable, meters };
 }
 
+function recordingQuantities(parts, { id, recordable = [] }) {
+  const record = ownEntry(parts, id)?.record;
+  return Object.entries(RECORDING_QUANTITIES)
+    .filter(([key]) => recordable.includes(key))
+    .map(([key, { label }]) => ({ key, label, enabled: record?.[key] === true }));
+}
+
+export function recordingActions({ document, layout }, id, busy, edit) {
+  const symbol = id && layout.symbols.find(item => item.id === id);
+  if (!symbol || symbol.alwaysRecorded) return [];
+  const children = recordingQuantities(document.parts, symbol).map(({ key, label, enabled }) => ({
+    id: `record-${key}`, label, icon: null, checked: enabled, disabled: busy,
+    run: () => edit([{ op: "setRecording", id, quantity: key, enabled: !enabled }]),
+  }));
+  return children.length ? [{ id: "record", label: "기록", icon: null, group: "record", children }] : [];
+}
+
 /** Include changed rows until this view closes so the last quantity can be turned back on. */
 export function measurementRows(sheet, recordings, changedIds) {
   const visible = new Set([...recordings.configurable.map(({ id }) => id), ...changedIds]);
   return sheet.layout.symbols.filter(({ id, recordable, alwaysRecorded }) =>
-    visible.has(id) && recordable?.length && !alwaysRecorded).map(({ id, type, recordable }) => ({
-    id, type,
-    quantities: Object.entries(RECORDING_QUANTITIES)
-      .filter(([key]) => recordable.includes(key))
-      .map(([key, { label }]) => ({ key, label, enabled: ownEntry(sheet.document.parts, id)?.record?.[key] === true })),
+    visible.has(id) && recordable?.length && !alwaysRecorded).map(symbol => ({
+    id: symbol.id, type: symbol.type, quantities: recordingQuantities(sheet.document.parts, symbol),
   }));
 }
 
@@ -1451,17 +1465,18 @@ export function waveTargets(file, partPath, run, graphs) {
 }
 
 export function signalActions(targets, add) {
-  if (!targets?.runId) return [];
+  if (!targets?.runId || !targets.names.length) return [];
   const { names, graphs } = targets;
-  return names.flatMap((name, index) => {
-    const prefix = names.length > 1 ? `${name} → ` : "";
-    return [...graphs, null].map((graph, i) => ({
-      id: `add-signal-${index}-${i}`, group: "waveform", icon: null,
-      label: prefix + (graph ? `그래프 ${i + 1}에 추가${graph.label ? " · " + graph.label : ""}` : "새 그래프에 추가"),
-      disabled: !graph && graphs.length >= MAX_GRAPHS,
-      run: () => add(name, graph?.id ?? null),
-    }));
-  });
+  const destinations = (name, index) => [...graphs, null].map((graph, i) => ({
+    id: `add-signal-${index}-${i}`, icon: null,
+    label: graph ? `그래프 ${i + 1}${graph.label ? " · " + graph.label : ""}` : "새 그래프에 추가",
+    disabled: !graph && graphs.length >= MAX_GRAPHS,
+    run: () => add(name, graph?.id ?? null),
+  }));
+  const children = names.length === 1 ? destinations(names[0], 0) : names.map((name, index) => ({
+    id: `signal-${index}`, label: name, icon: null, children: destinations(name, index),
+  }));
+  return [{ id: "add-signal", label: "파형에 추가", icon: null, group: "waveform", children }];
 }
 
 // A newly opened waveform tab announces readiness after restoring both run and graphs.

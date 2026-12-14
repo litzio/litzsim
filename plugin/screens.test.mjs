@@ -166,17 +166,24 @@ test("the circuit menu uses recorded owners, visible legend names and graph orde
   const graphs = [{ id: 7, signals: [{ name: "a", label: "Vin" }, { name: "IL" }] }, { id: 9, signals: [] }];
   const actions = path => signalActions(waveTargets(file, path, run, graphs), (name, id) => [name, id]);
   assert.deepEqual(actions("R2"), []);
-  assert.deepEqual(actions("X/R2").map(a => a.label), ["그래프 1에 추가 · Vin, IL", "그래프 2에 추가", "새 그래프에 추가"]);
+  const labels = items => items.map(item => item.label);
+  const destinations = ["그래프 1 · Vin, IL", "그래프 2", "새 그래프에 추가"];
+  const one = actions("X/R2");
+  assert.deepEqual(labels(one), ["파형에 추가"]);
+  assert.deepEqual(labels(one[0].children), destinations);
+  assert.deepEqual(one[0].children[0].run(), ["R2_V", 7]);
   const both = actions("R1");
-  assert.equal(both.length, 6);
-  assert.equal(both[0].label, "Vout → 그래프 1에 추가 · Vin, IL");
-  assert.equal(both[4].label, "load → 그래프 2에 추가");
-  assert.deepEqual(both[4].run(), ["load", 9]);
-  assert.deepEqual(both[5].run(), ["load", null]);
+  assert.deepEqual(labels(both), ["파형에 추가"]);
+  const signals = both[0].children;
+  assert.deepEqual(labels(signals), ["Vout", "load"]);
+  for (const signal of signals) assert.deepEqual(labels(signal.children), destinations);
+  assert.deepEqual(signals[0].children[0].run(), ["Vout", 7]);
+  assert.deepEqual(signals[1].children[1].run(), ["load", 9]);
+  assert.deepEqual(signals[1].children[2].run(), ["load", null]);
   const full = waveTargets(file, "X/R2", run, Array(MAX_GRAPHS).fill({ signals: [{ name: "가".repeat(300) }] }));
   assert.ok(Buffer.byteLength(JSON.stringify(full)) <= 4096);
   assert.ok(full.graphs[0].label.endsWith("…"));
-  assert.equal(signalActions(full).at(-1).disabled, true);
+  assert.equal(signalActions(full)[0].children.at(-1).disabled, true);
 });
 
 test("the circuit waits for the restored tab, ignores duplicates and refuses a different run", async () => {
@@ -893,11 +900,11 @@ test("close-save writes the whole circuit and keeps the tab when another edit is
 
 test("file association routes circuit and waveform files to their own screens", async () => {
   const manifest = JSON.parse(readFileSync(`${root}plugin/litzio-plugin.json`, "utf8"));
-  assert.match(manifest.description, /SDK 0\.48\.0 이상/);
+  assert.match(manifest.description, /SDK 0\.56\.0 이상/);
   assert.deepEqual(manifest.screens.map(screen => screen.id), [WAVEFORM_SCREEN]);
   // Every screen entry and what it imports is packaged.
   const packaged = readFileSync(`${root}xtask/src/main.rs`, "utf8");
-  assert.match(packaged, /--min-sdk 0\.48\.0\b/);
+  assert.match(packaged, /--min-sdk 0\.56\.0\b/);
   for (const entry of [manifest.screen, ...manifest.screens.map(screen => screen.entry)]) {
     assert.ok(existsSync(`${root}plugin/${entry}`), entry);
     const pending = [entry];
