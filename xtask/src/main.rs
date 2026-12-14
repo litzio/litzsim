@@ -132,6 +132,7 @@ fn package_plugin(zip: bool, tag: Option<&str>) -> Result<(), Box<dyn Error>> {
         "rules.js",
         "parts.js",
         "waveform.jsx",
+        "wave-image.js",
         "waveform-screen.jsx",
         "plot.js",
     ] {

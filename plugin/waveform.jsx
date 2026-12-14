@@ -1,4 +1,5 @@
 import React from "react";
+import { copyBlockReason, wavePng } from "./wave-image.js";
 import { formatSI, parseSI } from "./parts.js";
 import {
   addPlotSignal, applyToAll, axisUnits, chooseWaveformRun, defaultRun, formatValue, keepSignals, niceStep, panRange,
@@ -174,6 +175,10 @@ const WAVE_ICONS = {
     ["path", { d: "M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3", key: "1u773s" }],
     ["path", { d: "M12 17h.01", key: "p32p05" }],
   ],
+  Copy: [
+    ["rect", { width: "14", height: "14", x: "8", y: "8", rx: "2", ry: "2", key: "17jyea" }],
+    ["path", { d: "M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2", key: "zix9uf" }],
+  ],
   Ellipsis: [
     ["circle", { cx: "12", cy: "12", r: "1", key: "41hilf" }],
     ["circle", { cx: "19", cy: "12", r: "1", key: "1wjl8i" }],
@@ -272,9 +277,13 @@ function WavePopover({ ui, icon, triggerStyle, label, hint, side, children, ...p
   </>;
 }
 
-function GraphTools({ ui, index, channels, graph, onAdd, onSettings, onRemove }) {
+function GraphTools({ ui, index, channels, graph, copy, onAdd, onSettings, onRemove }) {
   const left = searchPlotChannels(channels, graph.signals, "");
+  const label = `그래프 ${index + 1} 그림 복사`;
   return <div style={styles.graphTools}>
+    <IconButton ui={ui} icon={copy.done ? WAVE_ICONS.Check : WAVE_ICONS.Copy}
+      style={{ ...styles.graphTool, pointerEvents: "auto" }} label={label}
+      hint={copy.reason || label} disabled={!!copy.reason} onClick={copy.onClick} />
     <WavePopover ui={ui} data-add-signal="" icon={WAVE_ICONS.Plus} triggerStyle={styles.graphTool} label={`그래프 ${index + 1}에 신호 추가`}
       hint={left.length ? "신호 추가" : "추가할 신호가 없습니다"} disabled={!left.length}>{close =>
       <SignalPicker ui={ui} channels={channels} signals={graph.signals} onAdd={name => { close(); onAdd(name); }} />
@@ -392,7 +401,6 @@ function measureAxis(ctx, range, step, height) {
   return { ...ticks, labels, margin: Math.ceil(width) + MARGIN.label + MARGIN.edge };
 }
 
-/** One graph: grids, traces of the newest exact reply (projected while a new one is pending), axes and cursors. */
 function drawGraph(canvas, graph, live) {
   const dpr = window.devicePixelRatio || 1;
   const box = plotBox(canvas);
@@ -401,7 +409,11 @@ function drawGraph(canvas, graph, live) {
   const ctx = canvas.getContext("2d");
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, box.w, box.h);
-  const colors = palette(canvas);
+  paintGraph(ctx, box, palette(canvas), canvas.hasAttribute("data-time-axis"), graph, live);
+}
+
+/** Grids, traces, axes and cursors for the live canvas and the printable image. */
+function paintGraph(ctx, box, colors, timeAxis, graph, live) {
   const { x0, x1, y0, y1 } = box;
   const view = live.view;
   const { settings } = graph;
@@ -464,7 +476,7 @@ function drawGraph(canvas, graph, live) {
   ctx.fillStyle = colors.muted;
   ctx.textAlign = "center";
   ctx.textBaseline = "top";
-  if (canvas.hasAttribute("data-time-axis")) {
+  if (timeAxis) {
     const endLabel = live.run && !live.run.waveFile && view[0] === 0 && view[1] === live.full[1]
       ? formatValue(view[1], "s", 4) : null;
     const endWidth = endLabel ? ctx.measureText(endLabel).width : 0;
@@ -708,6 +720,15 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   const [timeStep, setTimeStep] = useState(null);
   const [showEachTimeAxis, setShowEachTimeAxis] = useState(false);
   const [headerWidth, setHeaderWidth] = useState(0);
+  const [framePending, setFramePending] = useState(false);
+  // Disabling the focused menu item during a write would dismiss its popover.
+  const copying = useRef(false);
+  const [copied, setCopied] = useState(null);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(null), 1500);
+    return () => clearTimeout(timer);
+  }, [copied]);
   // One error card in the window notification center; a different failure replaces it.
   const [error, setErrorNotice] = useState(null);
   const errorSeq = useRef(0);
@@ -1131,6 +1152,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
     const { streaming, writtenTime } = live;
     const view = [...live.view];
     live.waiting = true;
+    setFramePending(true);
     const sent = performance.now();
     const params = {
       ...live.target, channels, from_s: view[0], to_s: view[1], pixels,
@@ -1148,7 +1170,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
       const extrema = coversRange ? trace : frame.extrema;
       const resized = extrema && applyExtrema(extrema, streaming);
       const changedState = live.exact?.streaming !== streaming;
-      live.exact = { view, pixels, streaming, writtenTime: trace.writtenTime, complete: trace.complete,
+      live.exact = { ...request, view, pixels, streaming, writtenTime: trace.writtenTime, complete: trace.complete,
         series: new Map(trace.channels.map(series => [series.name, series])) };
       if (streaming || current.state === "canceled") setDrawn({ key, time: trace.writtenTime });
       if (resized || changedState) {
@@ -1162,6 +1184,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
       .finally(() => {
         live.waiting = false;
         if (seq !== live.seq || (live.streaming && live.writtenTime > Math.max(writtenTime, live.exact?.writtenTime ?? -1))) fetchExact();
+        if (!live.closed && !live.waiting) setFramePending(false);
       });
   }
 
@@ -1637,6 +1660,42 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   const toggleTimeAxes = () => setShowEachTimeAxis(shown => !shown);
   const timeAxisIcon = showEachTimeAxis ? WAVE_ICONS.Check : WAVE_ICONS.Square;
   const timeAxisToggle = { "aria-pressed": showEachTimeAxis, onClick: toggleTimeAxes };
+  function copyAction(graph) {
+    const id = graph?.id ?? "all";
+    const hasSignals = graph ? graph.signals.length : graphs.some(item => item.signals.length);
+    const reason = copyBlockReason(live, hasSignals, framePending);
+    return {
+      reason, done: copied?.runKey === runKey && copied?.id === id,
+      onClick: async () => {
+        // Native pan/zoom handlers can invalidate the frame before React repaints the buttons.
+        if (copying.current || reason || copyBlockReason(live, hasSignals)) return;
+        copying.current = true;
+        setCopied(null);
+        try {
+          if (!navigator.clipboard?.write || typeof ClipboardItem === "undefined") {
+            throw new Error("이 창에서는 클립보드에 그림을 쓸 수 없습니다.");
+          }
+          const selected = graph ? [graph] : graphs;
+          const canvas = canvases.current.get(selected.find(item => item.signals.length).id);
+          const title = fileName(waveFile ?? circuitFile ?? file);
+          const png = wavePng(selected, live, canvas, title, palette(canvas).font, paintGraph);
+          const write = navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
+          await Promise.all([png, write]);
+          if (!live.closed && runKey === live.runKey) setCopied({ runKey, id });
+        } catch (error) {
+          if (!live.closed && runKey === live.runKey) setError(`그림 복사 실패 · ${error.message}`);
+        } finally {
+          copying.current = false;
+        }
+      },
+    };
+  }
+  const all = copyAction();
+  const copyAllLabel = "전체 그래프 그림 복사";
+  const copyAll = {
+    icon: all.done ? WAVE_ICONS.Check : WAVE_ICONS.Copy, disabled: !!all.reason,
+    title: all.reason || copyAllLabel, style: { pointerEvents: "auto" }, onClick: all.onClick,
+  };
   // End-align the controls into the clear space after the title. The Host reserves
   // a tab's worth of space for the heading even when the actual title is shorter.
   const toolbar = <div onPointerDownCapture={touchView} onKeyDownCapture={touchView} onChangeCapture={touchView}
@@ -1682,8 +1741,10 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
         <IconButton ui={ui} icon={WAVE_ICONS.Ruler} label="커서" aria-pressed={cursorsOn}
           hint={cursorsOn ? "커서 끄기" : "커서 켜기"} variant={cursorsOn ? "outline" : "ghost"} onClick={toggleCursors} />
         <IconButton ui={ui} icon={WAVE_ICONS.Maximize} label="전체 보기" hint="전체 보기 (그래프에서 Home)" onClick={() => fullView(performance.now())} />
+        {wideHeader && <IconButton ui={ui} {...copyAll} label={copyAllLabel} />}
         <IconButton ui={ui} icon={WAVE_ICONS.Plus} label="그래프 추가" variant="default" disabled={graphs.length >= MAX_GRAPHS} onClick={() => addGraph()} />
         <WavePopover key={runKey} ui={ui} icon={WAVE_ICONS.Ellipsis} label="파형 도구">{close => <>
+          {!wideHeader && <MenuButton ui={ui} {...copyAll} aria-label={copyAllLabel}>{copyAllLabel}</MenuButton>}
           {!run.waveFile && !streaming && <>
             <MenuButton ui={ui} icon={run.pinned ? WAVE_ICONS.PinOff : WAVE_ICONS.Pin} aria-pressed={run.pinned}
               title="고정한 실행은 자동 정리에서 빠집니다. 고정하지 않은 실행은 회로마다 최근 10개만 남습니다."
@@ -1763,6 +1824,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
               })}
             </div>
             <GraphTools key={runKey} ui={ui} index={index} channels={run.channels} graph={graph}
+              copy={copyAction(graph)}
               onAdd={name => addSignal(graph.id, name)}
               onSettings={() => setEditing(graph.id)} onRemove={() => removeGraph(graph.id)} />
           </div>
