@@ -254,6 +254,17 @@ pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
         [cmd, path] if cmd == "pin" => return runs::pin(Path::new(path), true),
         [cmd, path] if cmd == "unpin" => return runs::pin(Path::new(path), false),
         [cmd, path] if cmd == "delete" => return runs::delete(Path::new(path)),
+        [cmd, path, out, options @ ..] if cmd == "plot" => {
+            let out = Path::new(out);
+            check_extension(out, "svg")?;
+            let path = Path::new(path);
+            if path == out
+                || matches!((out.canonicalize(), path.canonicalize()), (Ok(a), Ok(b)) if a == b)
+            {
+                return Err(request_error("OUT must differ from the input waveform"));
+            }
+            return crate::plot::export(path, out, options);
+        }
         [cmd, path, options @ ..] if cmd == "wave" => return wave_file(path.into(), options),
         [cmd, path, options @ ..] if cmd == "measure" => {
             return measure_file(Path::new(path), options);
@@ -1051,7 +1062,7 @@ fn core_error(error: circuit::Error) -> Value {
     json!(error)
 }
 
-fn request_error(message: impl Into<String>) -> Value {
+pub fn request_error(message: impl Into<String>) -> Value {
     json!({ "code": "invalidRequest", "message": message.into() })
 }
 

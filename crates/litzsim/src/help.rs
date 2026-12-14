@@ -171,6 +171,11 @@ The destination keeps its simulation settings.",
         "Read a waveform view from a waveform file or a background run with recorded rows.\nThe response includes writtenTime and complete. A canceled run with recorded rows returns complete: false.",
     ),
     (
+        "plot",
+        "WAVE_FILE|RUN_DIR OUT.svg --panel a,b [--panel c ...] [--from SECONDS] [--to SECONDS]",
+        "Export stacked waveform graphs to a white SVG, atomically replacing OUT.svg. Use --channels a,b instead of a single --panel. Choose signal names from run or runs. Each Y axis fits the recorded rows in the selected interval (default: all recorded rows). Check panels, timeRange, writtenTime, complete, width, height, bytes and warnings.",
+    ),
+    (
         "measure",
         "WAVE_FILE|RUN_DIR --channel NAME [--channel NAME ...] --from SECONDS --to SECONDS",
         "Measure a waveform file or a background run with recorded rows.\nRead channel names from run or runs. The response includes writtenTime and complete. A canceled run with recorded rows returns complete: false.\nInterval statistics are average, rms, minimum and maximum in the channel's unit. Peak-to-peak is maximum minus minimum.",

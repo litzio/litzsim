@@ -73,6 +73,8 @@ $result = & $cli run examples/rc.litzsim rc.litzwave | ConvertFrom-Json
 & $cli measure $result.waveFile --channel VC_V --from 0 --to 0.005
 ```
 
+[파형을 SVG로 저장](docs/guide/cli.md#파형을-svg로-저장하기)하려면 `& $cli plot $result.waveFile rc-wave.svg --panel VC_V`를 실행합니다. 기존 `rc-wave.svg`는 덮어씁니다.
+
 ## 비서에게 저장한 회로 맡기기
 
 Litzio Codex 비서에서 **LitzSim · 회로 편집·해석** 스킬을 선택하고 저장된 `.litzsim` 파일의 경로와 할 일을 전달합니다. 비서는 스킬과 함께 설치된 CLI로 회로를 읽고 편집·해석·측정합니다. 시험 조건과 결과는 [리치오 비서 CLI 시험](docs/spikes/2026-11-30-assistant-cli-trial.md)에 기록했습니다.
