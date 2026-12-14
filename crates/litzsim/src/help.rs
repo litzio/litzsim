@@ -138,6 +138,16 @@ The destination keeps its simulation settings.",
         "Simulate synchronously and write the waveform to a new OUT file. OUT must end with .litzwave (lowercase).\nThe JSON response includes channels, waveFile (OUT), and integrationStep. Pass waveFile to measure.",
     ),
     (
+        "batch",
+        "FILE --cases CASES.json [--expect REV]",
+        "Run independent operating points without saving changes. Use the revision from inspect.
+Provide a version 1 JSON object with targets (setParameter or setVariable, optional in),
+cases (caseId and numeric values), measures (id, channel, stat, from_s, to_s),
+optional simulation times and slopes (measure, axis, center, minus, plus).
+Read JSON rows on stdout and a comparison table on stderr. Any failure exits nonzero.
+Example: litzsim batch examples/cllc-switch.litzsim --cases gain.json",
+    ),
+    (
         "start",
         "FILE",
         "Start a background simulation. Pass the returned runDirectory to status.",

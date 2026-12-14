@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
+pub mod batch;
 mod routes;
 mod subcircuit;
 pub use routes::RouteChange;

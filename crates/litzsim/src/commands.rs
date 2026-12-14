@@ -247,6 +247,20 @@ pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
         [cmd, file, out] if cmd == "run" => {
             return run(Path::new(file), Path::new(out));
         }
+        [cmd, file, flag, cases, options @ ..] if cmd == "batch" && flag == "--cases" => {
+            let file = Path::new(file).canonicalize().map_err(runs::io_error)?;
+            let opened = circuit::open(&file).map_err(core_error)?;
+            let expected = match options {
+                [] => &opened.revision,
+                [flag, rev] if flag == "--expect" => text_arg(rev)?,
+                _ => return Err(usage()),
+            };
+            let batch = serde_json::from_slice(&read_input(cases)?)
+                .map_err(|e| request_error(format!("Invalid cases: {e}")))?;
+            let response = runs::batch::execute(&file, &opened.document, expected, &batch)?;
+            print_batch(&batch, &response);
+            return Ok(json!(response));
+        }
         [cmd, file] if cmd == "start" => {
             return runs::start_file(file);
         }
@@ -470,6 +484,68 @@ fn prepare_subcircuit_import(
         },
         replace,
     })
+}
+
+fn print_batch(batch: &circuit::batch::Batch, table: &runs::batch::Table<'_>) {
+    let axes = batch.cases[0].values.keys();
+    let slopes: std::collections::BTreeSet<_> =
+        batch.slopes.iter().map(|s| (&s.measure, &s.axis)).collect();
+    let mut header = vec!["caseId".to_owned()];
+    header.extend(axes.cloned());
+    header.push("status".into());
+    header.extend(batch.measures.iter().map(|m| m.id.clone()));
+    header.extend(slopes.iter().map(|(m, a)| format!("d{m}/d{a}")));
+    let mut lines = vec![header];
+    let display = |v: f64, precision: usize| {
+        if v != 0.0 && !(0.01..1e7).contains(&v.abs()) {
+            format!("{v:.5e}")
+        } else {
+            format!("{v:.precision$}")
+        }
+    };
+    for row in &table.rows {
+        let mut cells = vec![row.case_id.to_owned()];
+        cells.extend(row.requested.values().map(ToString::to_string));
+        cells.push(
+            row.stage
+                .map_or(row.status.into(), |s| format!("failed ({s})")),
+        );
+        cells.extend(batch.measures.iter().map(|m| {
+            row.measures
+                .get(m.id.as_str())
+                .map_or("null".into(), |v| display(*v, 3))
+        }));
+        for &(m, a) in &slopes {
+            let cell = row
+                .slopes
+                .iter()
+                .find(|s| &s.slope.measure == m && &s.slope.axis == a);
+            cells.push(match cell {
+                None => "-".into(),
+                Some(cell) => cell.value.map_or("null".into(), |v| display(v, 2)),
+            });
+        }
+        lines.push(cells);
+    }
+    let widths: Vec<_> = (0..lines[0].len())
+        .map(|i| {
+            lines
+                .iter()
+                .map(|r| r[i].chars().count())
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    for line in lines {
+        eprintln!(
+            "{}",
+            line.iter()
+                .zip(&widths)
+                .map(|(s, w)| format!("{s:>w$}"))
+                .collect::<Vec<_>>()
+                .join("  ")
+        );
+    }
 }
 
 fn measure_file(path: &Path, options: &[OsString]) -> Result<Value, Value> {

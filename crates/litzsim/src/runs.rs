@@ -4,7 +4,7 @@ use litzsim_core::{
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read};
@@ -16,6 +16,8 @@ use std::sync::{
 };
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+pub mod batch;
 
 type Response = Result<Value, Value>;
 
@@ -521,6 +523,16 @@ fn admit(
     expected_revision: &str,
     owned: bool,
 ) -> Result<(Value, Child), Value> {
+    admit_with_case(file, document, expected_revision, owned, None)
+}
+
+fn admit_with_case(
+    file: &Path,
+    document: &Document,
+    expected_revision: &str,
+    owned: bool,
+    case: Option<(Value, &HashSet<String>)>,
+) -> Result<(Value, Child), Value> {
     let revision = document.revision();
     if revision != expected_revision {
         return Err(json!({
@@ -546,8 +558,13 @@ fn admit(
     check_reservation(&root, circuit)?;
     let mut command = child_command("_supervise")?;
     let started = SystemTime::now();
-    let (path, run_id) = create_run(&root, started).map_err(io_error)?;
+    let (path, run_id) =
+        create_run(&root, started, case.as_ref().map(|c| c.1)).map_err(io_error)?;
     circuit::save(&path.join(SNAPSHOT), document, SaveMode::New).map_err(|err| json!(err))?;
+    if let Some((mut record, _)) = case {
+        record["resolvedParameters"] = json!(numeric.evaluated_parameters().resolved_parameters);
+        replace_json(&path, "case.json", &record).map_err(io_error)?;
+    }
     File::create_new(path.join(CONTROL)).map_err(io_error)?;
     let mut status = Status {
         run_id,
@@ -991,13 +1008,21 @@ fn supervise_solver(path: &Path, owner_closed: &AtomicBool) -> Result<Option<Exi
 
 /// Creates a run folder named by the local start time, `YYYYMMDD-HHMMSS`,
 /// with `-1`, `-2`, ... appended when that second is taken.
-fn create_run(root: &Path, started: SystemTime) -> io::Result<(PathBuf, String)> {
+fn create_run(
+    root: &Path,
+    started: SystemTime,
+    used: Option<&HashSet<String>>,
+) -> io::Result<(PathBuf, String)> {
     let stamp = local_stamp(started)?;
     for sequence in 0_u32.. {
         let id = match sequence {
             0 => stamp.clone(),
             _ => format!("{stamp}-{sequence}"),
         };
+        // A fast batch can prune a previous case within the same second.
+        if used.is_some_and(|ids| ids.contains(&id)) {
+            continue;
+        }
         let path = root.join(&id);
         match fs::create_dir(&path) {
             Ok(()) => return Ok((path, id)),
@@ -1694,7 +1719,15 @@ mod tests {
         fs::create_dir(&root).unwrap();
         let time = SystemTime::now();
         let stamp = local_stamp(time).unwrap();
-        let ids: Vec<_> = (0..3).map(|_| create_run(&root, time).unwrap().1).collect();
+        let ids: Vec<_> = (0..3)
+            .map(|_| create_run(&root, time, None).unwrap().1)
+            .collect();
+        fs::remove_dir(root.join(&ids[0])).unwrap();
+        let used = HashSet::from([ids[0].clone()]);
+        assert_eq!(
+            create_run(&root, time, Some(&used)).unwrap().1,
+            format!("{stamp}-3")
+        );
         fs::remove_dir_all(&root).unwrap();
         assert_eq!(
             ids,

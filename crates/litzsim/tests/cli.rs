@@ -513,6 +513,7 @@ fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
     for (args, usage, detail) in [
         (&["--help"][..], "Usage: litzsim [", "COMMAND --help"),
         (&["--help"], "Usage: litzsim [", "parts [TYPE]"),
+        (&["batch", "--help"], "Usage: litzsim batch FILE --cases CASES.json [--expect REV]", "slopes"),
         (
             &["schematic", "--help"],
             "Usage: litzsim schematic FILE OUT.svg [--in NAME] [--issues]",
@@ -4455,6 +4456,137 @@ fn admission_keeps_the_ten_newest_unpinned_runs_of_each_circuit() {
         .collect();
     assert_eq!(left.len(), 11, "{left:?}");
     assert!(left.iter().all(|name| is_run_name(name)), "{left:?}");
+}
+
+#[test]
+fn batch_preserves_case_identity_across_scopes_and_partial_failure() {
+    use std::fs;
+    let folder = TestDirectory::new("batch");
+    let file = "nested.litzsim";
+    let source = include_bytes!("../../litzsim-core/tests/subcircuits/nested.litzsim");
+    fs::write(folder.0.join(file), source).unwrap();
+    let inspected = folder.run(&["inspect", file, "--json", "--only", "revision"], true);
+    let revision = inspected["revision"].as_str().unwrap();
+    let list = json!({
+        "version":1, "simulation":{"stopTime_s":0.0005},
+        "targets":{
+            "k":{"op":"setVariable","name":"k_total"},
+            "a":{"op":"setParameter","in":"Drive","id":"S1","key":"k"},
+            "r":{"op":"setParameter","id":"R1","key":"resistance_ohm"}
+        },
+        "cases":[
+            {"caseId":"base","values":{"k":2,"a":3,"r":10}},
+            {"caseId":"short","values":{"k":2,"a":3,"r":0}},
+            {"caseId":"hi","values":{"k":3,"a":3,"r":10}},
+            {"caseId":"load","values":{"k":2,"a":3,"r":20}},
+            {"caseId":"lo","values":{"k":1,"a":3,"r":10}}
+        ],
+        "measures":[{"id":"y","channel":"X1/S2/G1_out","stat":"average","from_s":0.0002,"to_s":0.0005}],
+        "slopes":[
+            {"measure":"y","axis":"r","center":"base","minus":"short","plus":"load"},
+            {"measure":"y","axis":"k","center":"base","minus":"lo","plus":"hi"}
+        ]
+    });
+    let run = |cases: &Value, rev: &str| {
+        fs::write(folder.0.join("cases.json"), cases.to_string()).unwrap();
+        folder.run(
+            &["batch", file, "--cases", "cases.json", "--expect", rev],
+            false,
+        )
+    };
+    assert_eq!(run(&list, "stale")["error"]["code"], "revisionConflict");
+    for (path, replacement) in [
+        ("/version", json!(2)),
+        ("/targets/k", list["targets"]["r"].clone()),
+        ("/cases/4/caseId", json!("hi")),
+        ("/cases/4/values", json!({"k":1,"a":3})),
+        ("/cases/4/values/k", json!(0)),
+        ("/cases/4/values/r", json!(9)),
+        ("/slopes/1/plus", json!("missing")),
+    ] {
+        let mut invalid = list.clone();
+        *invalid.pointer_mut(path).unwrap() = replacement;
+        assert_eq!(
+            run(&invalid, revision)["error"]["code"],
+            "invalidRequest",
+            "{path}"
+        );
+    }
+    assert!(!folder.0.join("runs").exists());
+    let response = run(&list, revision);
+    let rows = response["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 5);
+    for (row, case) in rows.iter().zip(list["cases"].as_array().unwrap()) {
+        assert_eq!(row["caseId"], case["caseId"]);
+        if row["caseId"] == "short" {
+            assert_eq!(row["stage"], "candidate");
+            assert!(row["runId"].is_null() && row["runDirectory"].is_null());
+            continue;
+        }
+        assert_eq!(row["status"], "completed", "{row}");
+        // STEP1 -> S1 (3) -> S2 (2*k_total) throughout the interval.
+        let expected = 6.0 * case["values"]["k"].as_f64().unwrap();
+        assert!((row["measures"]["y"].as_f64().unwrap() - expected).abs() < 1e-10);
+        let dir = Path::new(row["runDirectory"].as_str().unwrap());
+        let read =
+            |name| serde_json::from_slice::<Value>(&fs::read(dir.join(name)).unwrap()).unwrap();
+        let record = read("case.json");
+        assert_eq!(record["baseRevision"], revision);
+        assert_eq!(record["caseId"], row["caseId"]);
+        assert_eq!(record["applied"], row["requested"]);
+        assert_eq!(
+            record["resolvedParameters"]["X1/S2/G1"]["gain"],
+            expected / 3.0
+        );
+        assert!(
+            record["operations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|op| op["in"] == "Drive")
+        );
+        let snapshot = read("circuit.litzsim");
+        assert_eq!(snapshot["simulation"]["stopTime_s"], 0.0005);
+        assert_eq!(
+            snapshot["parts"]["R1"]["parameters"]["resistance_ohm"],
+            row["applied"]["r"]
+        );
+        let status = read("status.json");
+        assert_eq!(status["runId"], row["runId"]);
+        assert_ne!(status["revision"], revision);
+        assert_eq!(
+            status["revision"],
+            folder.run(
+                &[
+                    "inspect",
+                    dir.join("circuit.litzsim").to_str().unwrap(),
+                    "--json",
+                    "--only",
+                    "revision"
+                ],
+                true
+            )["revision"]
+        );
+    }
+    let slopes = &rows[0]["slopes"];
+    assert!(slopes[0]["value"].is_null());
+    assert!(slopes[0]["reason"].as_str().unwrap().contains("short"));
+    assert!((slopes[1]["value"].as_f64().unwrap() - 6.0).abs() < 1e-10);
+
+    let mut partial = list;
+    partial["measures"][0]["to_s"] = json!(0.0006);
+    partial["slopes"].as_array_mut().unwrap().remove(0);
+    partial["cases"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|c| c["values"]["r"] == 10);
+    let result = run(&partial, revision);
+    let center = &result["rows"][0];
+    assert_eq!(center["stage"], "measurement");
+    assert_eq!(center["error"]["code"], "incompleteInterval");
+    assert!(center["slopes"][0]["value"].is_null());
+    assert!(center["slopes"][0]["reason"].is_string());
+    assert_eq!(fs::read(folder.0.join(file)).unwrap(), source);
 }
 
 #[test]
