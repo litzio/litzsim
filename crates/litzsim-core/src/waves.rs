@@ -252,13 +252,19 @@ impl Waveform {
             return;
         };
         if stream.failed {
-            stream.shared.flush_requested.store(false, Ordering::Relaxed);
+            stream
+                .shared
+                .flush_requested
+                .store(false, Ordering::Relaxed);
             return;
         }
         if safe_rows <= stream.flushed_rows {
             return;
         }
-        stream.shared.flush_requested.store(false, Ordering::Relaxed);
+        stream
+            .shared
+            .flush_requested
+            .store(false, Ordering::Relaxed);
         let flush_start = crate::solver::thread_cycles();
         let result = (|| -> io::Result<()> {
             if stream.file.is_none() {
@@ -788,7 +794,8 @@ mod tests {
                 let last_t = samples[(end_row - 1) * width];
                 let next_t = samples[end_row * width];
                 assert_ne!(
-                    last_t, next_t,
+                    last_t,
+                    next_t,
                     "write chunk split a discontinuity pair between rows {} and {} at t={last_t}",
                     end_row - 1,
                     end_row
@@ -875,7 +882,13 @@ mod tests {
         extend_partial_until(&mut incremental, &path, 2.0).unwrap();
         assert_eq!(
             incremental.rows().map(|r| (r[0], r[1])).collect::<Vec<_>>(),
-            [(0.0, 0.0), (1.0, 10.0), (1.0, 20.0), (2.0, 30.0), (2.0, 40.0)]
+            [
+                (0.0, 0.0),
+                (1.0, 10.0),
+                (1.0, 20.0),
+                (2.0, 30.0),
+                (2.0, 40.0)
+            ]
         );
         let summary2 = summary_partial_until(&path, 2.0).unwrap();
         assert_eq!(summary2.rows, 5);
@@ -1374,9 +1387,13 @@ fn extend_partial_bounded(
     };
     let previous_len = wave.samples.len();
     let mut reader = BufReader::new(file);
-    if let Err(err) =
-        read_rows_into(&mut reader, &mut wave.samples, width, rows - existing_rows, last)
-    {
+    if let Err(err) = read_rows_into(
+        &mut reader,
+        &mut wave.samples,
+        width,
+        rows - existing_rows,
+        last,
+    ) {
         wave.samples.truncate(previous_len);
         return Err(err);
     }

@@ -301,7 +301,10 @@ fn parts_catalog_authors_a_sine_transformer_circuit() {
     let inspected = folder.run(&["inspect", "sine.litzsim", "--json"], true);
     assert_eq!(inspected["missingPins"], json!([]));
     let run = folder.run(&["run", "sine.litzsim", "sine.litzwave"], true);
-    assert_eq!(run["channels"][1], json!({"name": "VM1_V", "unit": "V", "partPath": "VM1"}));
+    assert_eq!(
+        run["channels"][1],
+        json!({"name": "VM1_V", "unit": "V", "partPath": "VM1"})
+    );
 
     let example = include_bytes!("../../../examples/clllc-current-loop.litzsim");
     std::fs::write(folder.0.join("clllc.litzsim"), example).unwrap();
@@ -513,7 +516,11 @@ fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
     for (args, usage, detail) in [
         (&["--help"][..], "Usage: litzsim [", "COMMAND --help"),
         (&["--help"], "Usage: litzsim [", "parts [TYPE]"),
-        (&["batch", "--help"], "Usage: litzsim batch FILE --cases CASES.json [--expect REV]", "slopes"),
+        (
+            &["batch", "--help"],
+            "Usage: litzsim batch FILE --cases CASES.json [--expect REV]",
+            "slopes",
+        ),
         (
             &["schematic", "--help"],
             "Usage: litzsim schematic FILE OUT.svg [--in NAME] [--issues]",
@@ -579,7 +586,11 @@ fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
             "Usage: litzsim status ",
             "A canceled run keeps writtenTime",
         ),
-        (&["stop", "--help"], "Usage: litzsim stop ", "result.litzwave"),
+        (
+            &["stop", "--help"],
+            "Usage: litzsim stop ",
+            "result.litzwave",
+        ),
         (&["runs", "--help"], "Usage: litzsim runs ", "canceled runs"),
         (&["plot", "--help"], "Usage: litzsim plot ", "--channels"),
         (&["run", "--help"], "Usage: litzsim run ", "waveFile"),
@@ -988,7 +999,10 @@ fn probe_requires_ground_before_run_admission_and_reports_an_unconnected_pin() {
     circuit["nets"]["inputs"] = json!(["K.out", "A.x", "A.y"]);
     save(&circuit);
     let run = directory.run(&["run", "probe.litzsim", "angle.litzwave"], true);
-    assert_eq!(run["channels"][1], json!({"name":"P","unit":"rad","partPath":"P"}));
+    assert_eq!(
+        run["channels"][1],
+        json!({"name":"P","unit":"rad","partPath":"P"})
+    );
     assert_eq!(
         run["channels"][1]["unit"],
         cases["signal"]["unitsByDriver"]["atan2.out"]
@@ -1464,7 +1478,9 @@ fn subcircuit_lifecycle_batches_check_uses_and_restore_file_bytes() {
         );
         if let Some(name) = scope {
             let scoped = folder.run(
-                &["inspect", file, "--json", "--in", name, "--only", "revision"],
+                &[
+                    "inspect", file, "--json", "--in", name, "--only", "revision",
+                ],
                 true,
             );
             assert_eq!(scoped, after);
@@ -1762,7 +1778,8 @@ fn disabling_both_grounds_reports_every_ground_and_preserves_the_groundless_erro
         .as_array_mut()
         .unwrap()
         .push(json!("G2.ref"));
-    let save = |document: &Value| std::fs::write(folder.0.join(file), document.to_string()).unwrap();
+    let save =
+        |document: &Value| std::fs::write(folder.0.join(file), document.to_string()).unwrap();
     save(&circuit);
     folder.run(&["run", file, "both-active.litzwave"], true);
     circuit["parts"]["G2"]["state"] = json!("disabled");
@@ -1770,7 +1787,10 @@ fn disabling_both_grounds_reports_every_ground_and_preserves_the_groundless_erro
     folder.run(&["run", file, "one-active.litzwave"], true);
     circuit["parts"]["GND"]["state"] = json!("disabled");
     save(&circuit);
-    for args in [vec!["run", file, "both-disabled.litzwave"], vec!["start", file]] {
+    for args in [
+        vec!["run", file, "both-disabled.litzwave"],
+        vec!["start", file],
+    ] {
         assert_eq!(
             folder.run(&args, false)["error"],
             json!({
@@ -1837,7 +1857,10 @@ fn ground_referenced_probe_requires_the_islands_reference() {
     circuit["parts"]["G2"] = json!({"type":"ground","parameters":{}});
     circuit["parts"]["G3"] = json!({"type":"ground","parameters":{}});
     circuit["nets"]["g3"] = json!(["G3.ref"]);
-    circuit["nets"]["b"].as_array_mut().unwrap().push(json!("G2.ref"));
+    circuit["nets"]["b"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("G2.ref"));
     save(&circuit);
     folder.run(&["run", file, "second-ground.litzwave"], true);
     circuit["parts"]["G2"]["state"] = json!("disabled");
@@ -1943,7 +1966,10 @@ fn legacy_examples_keep_their_waveforms_and_save_as_the_latest_version() {
             }
         };
         restore_bends(&mut reference, &legacy);
-        if let Some(defs) = reference.get_mut("subcircuits").and_then(Value::as_object_mut) {
+        if let Some(defs) = reference
+            .get_mut("subcircuits")
+            .and_then(Value::as_object_mut)
+        {
             for (name, body) in defs {
                 restore_bends(body, &legacy["subcircuits"][name]);
             }
@@ -2068,8 +2094,8 @@ fn replacing_unedited_examples_preserves_raw_bytes() {
             &mut source
         };
         // A redundant collinear point must still trigger a canonical save.
-        sheet["routes"]["a"]["points"] = json!([[-6,2],[6,2],[0,2]]);
-        sheet["routes"]["a"]["edges"] = json!([[0,2],[2,1]]);
+        sheet["routes"]["a"]["points"] = json!([[-6, 2], [6, 2], [0, 2]]);
+        sheet["routes"]["a"]["edges"] = json!([[0, 2], [2, 1]]);
         check_normalized(&source);
     }
     let mut empty = port_route_case(false);
@@ -2696,8 +2722,11 @@ fn replacing_a_readonly_circuit_reports_the_destination() {
 #[test]
 fn file_commands_round_trip_and_reject_failed_batches() {
     // Keep the noncanonical disk snapshot and its required bends.
-    let source = include_str!("../../../tests/fixtures/v19/buck.litzsim")
-        .replacen(r#""version": 19"#, r#""version": 21"#, 1);
+    let source = include_str!("../../../tests/fixtures/v19/buck.litzsim").replacen(
+        r#""version": 19"#,
+        r#""version": 21"#,
+        1,
+    );
     let buck = source.as_bytes();
     const PFC: &[u8] = include_bytes!("../../../tests/fixtures/archived-pfc-v1.litzsim");
     let cleanup = TestDirectory::new("file");
@@ -3521,8 +3550,7 @@ fn long_run_snapshots_and_releases_the_directory_after_stop() {
     // Publishing Stopping under the status lock freezes the last published
     // boundary, even if the worker writes more bytes before it exits.
     assert_eq!(
-        canceled["writtenTime"],
-        stopping["writtenTime"],
+        canceled["writtenTime"], stopping["writtenTime"],
         "the stop receipt and canceled status must report the same published boundary"
     );
     let retained_time = canceled["writtenTime"].as_f64().unwrap();
@@ -3617,7 +3645,15 @@ fn managed_buck_wave_matches_the_original_rows_and_failed_runs_have_no_wave() {
         completed_view
     );
     let plot = folder.run(
-        &["plot", run, "buck.svg", "--panel", "VC_V,L1_A", "--panel", "PWM_out"],
+        &[
+            "plot",
+            run,
+            "buck.svg",
+            "--panel",
+            "VC_V,L1_A",
+            "--panel",
+            "PWM_out",
+        ],
         true,
     );
     assert_eq!(plot["runId"], completed["runId"]);
@@ -3636,8 +3672,8 @@ fn managed_buck_wave_matches_the_original_rows_and_failed_runs_have_no_wave() {
     // Only the two limits of the PWM edge are visible. Voltage is continuous.
     folder.run(
         &[
-            "plot", file, "edge.svg", "--panel", "VC_V", "--panel", "PWM_out",
-            "--from", "49.99e-6", "--to", "50.01e-6",
+            "plot", file, "edge.svg", "--panel", "VC_V", "--panel", "PWM_out", "--from",
+            "49.99e-6", "--to", "50.01e-6",
         ],
         true,
     );
@@ -3646,7 +3682,15 @@ fn managed_buck_wave_matches_the_original_rows_and_failed_runs_have_no_wave() {
     assert!(voltage.contains("<circle "));
     assert!(gate.contains("<polyline "));
     let zoom = folder.run(
-        &["plot", file, "buck.svg", "--channels", "PWM_out", "--to", "4e-5"],
+        &[
+            "plot",
+            file,
+            "buck.svg",
+            "--channels",
+            "PWM_out",
+            "--to",
+            "4e-5",
+        ],
         true,
     );
     assert_eq!(zoom["timeRange"], json!([0.0, 4e-5]));
@@ -3854,10 +3898,17 @@ fn managed_buck_wave_matches_the_original_rows_and_failed_runs_have_no_wave() {
         json!([rows[0][0], rows[rows.len() - 1][0]])
     );
     let channel_names = |channels: &Value| {
-        channels.as_array().unwrap().iter().map(|channel|
-            json!({"name":channel["name"], "unit":channel["unit"]})).collect::<Vec<_>>()
+        channels
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|channel| json!({"name":channel["name"], "unit":channel["unit"]}))
+            .collect::<Vec<_>>()
     };
-    assert_eq!(channel_names(&listed[1]["channels"]), channel_names(&json!(wave.channels()[1..])));
+    assert_eq!(
+        channel_names(&listed[1]["channels"]),
+        channel_names(&json!(wave.channels()[1..]))
+    );
     assert!(listed[0]["startedAt"].as_f64() >= listed[1]["startedAt"].as_f64());
     assert_eq!(listed[0]["circuit"], "broken.litzsim");
     assert_eq!(listed[1]["circuit"], "buck.litzsim");
@@ -3891,7 +3942,12 @@ fn folder_run_list_skips_only_the_run_with_a_damaged_waveform() {
     assert_eq!(complete["runs"].as_array().unwrap().len(), 2);
     let expected = folder.run(&["runs", healthy], true);
     assert_eq!(expected["runs"][0]["runId"], healthy_run["runId"]);
-    assert!(!expected["runs"][0]["channels"].as_array().unwrap().is_empty());
+    assert!(
+        !expected["runs"][0]["channels"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
 
     let waveform = Path::new(damaged_run["runDirectory"].as_str().unwrap()).join("result.litzwave");
     for bytes in [b"L".as_slice(), b"invalid!".as_slice()] {
@@ -3979,7 +4035,13 @@ fn live_wave_and_measure_match_final_result_and_ignore_partial_trailing_rows() {
     publish_status("running", flushed_time);
 
     let live_plot = folder.run(
-        &["plot", partial_run.to_str().unwrap(), "live.svg", "--panel", "VC_V"],
+        &[
+            "plot",
+            partial_run.to_str().unwrap(),
+            "live.svg",
+            "--panel",
+            "VC_V",
+        ],
         true,
     );
     assert_eq!(live_plot["timeRange"], json!([first_time, flushed_time]));
@@ -4511,8 +4573,7 @@ fn serve_batch_validates_ranges_and_stops_before_next_admission() {
     working["simulation"]["stopTime_s"] = json!(100_000.0);
     working["simulation"]["outputStep_s"] = json!(1.0);
     let inspection = request(json!({"op":"inspect","document":working}));
-    let jobs = std::thread::available_parallelism()
-        .map_or(1, |n| n.get().saturating_sub(1).max(1));
+    let jobs = std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1).max(1));
     let cases: Vec<_> = (0..=jobs)
         .map(|i| json!({"caseId":format!("c{i}"), "values":{"v":i+3}}))
         .collect();
@@ -4601,7 +4662,10 @@ fn batch_keeps_measurements_but_clears_pruned_paths_between_lists() {
     assert_eq!(old["status"], "completed");
     assert!(old["measures"]["avg"].is_number());
     let m = &old["measures"];
-    assert_eq!(m["pp"], m["max"].as_f64().unwrap() - m["min"].as_f64().unwrap());
+    assert_eq!(
+        m["pp"],
+        m["max"].as_f64().unwrap() - m["min"].as_f64().unwrap()
+    );
     assert!(
         rows[2..]
             .iter()
@@ -4678,16 +4742,24 @@ fn batch_validates_the_final_simulation_grid() {
     list["simulation"] = json!({"timeStep_s":1e-6,"outputStep_s":5e-6});
     for invalid in [0., 0.0010005, 0.005] {
         list["commonUntil_s"] = json!(invalid);
-        assert_eq!(run(&source, &list, false)["error"]["code"], "invalidRequest");
+        assert_eq!(
+            run(&source, &list, false)["error"]["code"],
+            "invalidRequest"
+        );
     }
     list["commonUntil_s"] = json!(0.001001);
     let changed = run(&source, &list, true);
     list["cases"][0]["values"]["V"] = json!(1000);
     let base = run(&source, &list, true);
-    assert!(changed["rows"][0]["measures"]["avg"].as_f64().unwrap()
-        > base["rows"][0]["measures"]["avg"].as_f64().unwrap());
+    assert!(
+        changed["rows"][0]["measures"]["avg"].as_f64().unwrap()
+            > base["rows"][0]["measures"]["avg"].as_f64().unwrap()
+    );
     source["parts"]["V1"]["parameters"]["voltage_V"] = json!("alias / 200");
-    assert_eq!(run(&source, &list, false)["error"]["code"], "invalidRequest");
+    assert_eq!(
+        run(&source, &list, false)["error"]["code"],
+        "invalidRequest"
+    );
 }
 
 #[test]
@@ -4820,22 +4892,43 @@ fn batch_preserves_case_identity_across_scopes_and_partial_failure() {
     assert!(!folder.0.join("runs").exists());
     let response = run(&list, revision);
     let serial = folder.run(
-        &["batch", file, "--cases", "cases.json", "--jobs", "1", "--expect", revision],
+        &[
+            "batch",
+            file,
+            "--cases",
+            "cases.json",
+            "--jobs",
+            "1",
+            "--expect",
+            revision,
+        ],
         false,
     );
-    let invalid = folder.run(&["batch", file, "--cases", "cases.json", "--jobs", "0"], false);
+    let invalid = folder.run(
+        &["batch", file, "--cases", "cases.json", "--jobs", "0"],
+        false,
+    );
     assert_eq!(invalid["error"]["code"], "invalidRequest");
     let rows = response["rows"].as_array().unwrap();
     assert_eq!(rows.len(), 5);
-    for (i, (row, case)) in rows.iter().zip(list["cases"].as_array().unwrap()).enumerate() {
+    for (i, (row, case)) in rows
+        .iter()
+        .zip(list["cases"].as_array().unwrap())
+        .enumerate()
+    {
         let other = &serial["rows"][i];
-        for key in ["caseId", "applied", "status", "stage", "error", "measures", "slopes"] {
+        for key in [
+            "caseId", "applied", "status", "stage", "error", "measures", "slopes",
+        ] {
             assert_eq!(row[key], other[key], "{key}");
         }
         if let Some(path) = row["runDirectory"].as_str() {
             for name in ["case.json", "circuit.litzsim", "result.litzwave"] {
                 let bytes = |dir: &str| fs::read(Path::new(dir).join(name)).unwrap();
-                assert!(bytes(path) == bytes(other["runDirectory"].as_str().unwrap()), "{name}");
+                assert!(
+                    bytes(path) == bytes(other["runDirectory"].as_str().unwrap()),
+                    "{name}"
+                );
             }
         }
         assert_eq!(row["caseId"], case["caseId"]);
@@ -5376,7 +5469,14 @@ fn pfc_junction_matches_serve_and_round_trips_as_one_edit() {
     let ops = json!([{"op":"moveJunction","netId":"Duty1","atGrid":at,"toGrid":[34,33]}]);
     fs::write(folder.0.join("move.json"), ops.to_string()).unwrap();
     let direct = folder.run(
-        &["apply", "before.litzsim", "--expect", revision, "--ops", "move.json"],
+        &[
+            "apply",
+            "before.litzsim",
+            "--expect",
+            revision,
+            "--ops",
+            "move.json",
+        ],
         true,
     );
     assert_eq!(direct, edited);
@@ -5424,9 +5524,17 @@ fn pfc_junction_matches_serve_and_round_trips_as_one_edit() {
     );
     assert_eq!(failed["error"]["operation"], 2);
     assert_eq!(failed["error"]["targetId"], "Duty1");
-    assert_eq!(failed["error"]["sceneArea"], json!({"min":[1216,1040],"max":[1216,1056]}));
+    assert_eq!(
+        failed["error"]["sceneArea"],
+        json!({"min":[1216,1040],"max":[1216,1056]})
+    );
     assert_eq!(failed["error"]["reason"], "routeConflict");
-    assert!(failed["error"]["message"].as_str().unwrap().contains("clearNetRoute"));
+    assert!(
+        failed["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("clearNetRoute")
+    );
     assert_eq!(fs::read(&path).unwrap(), saved);
     folder.run(
         &[
@@ -5519,21 +5627,34 @@ fn port_edits_check_fixed_wires_in_each_using_sheet_before_saving() {
                 ok,
             )
         };
-        let scope = if prefix.is_empty() { None } else { Some("Parent") };
+        let scope = if prefix.is_empty() {
+            None
+        } else {
+            Some("Parent")
+        };
         for op in [
             json!({"op":"setParameter","id":"P","key":"side","value":"bottom"}),
             json!({"op":"add","type":"port","grid":[0,5]}),
         ] {
             let response = apply(op, true);
-            assert_eq!(response["receipt"]["routeChanges"], json!([{
-                "scope":scope,"netId":"a","before":"fixed","after":"auto",
-                "reroutedPins":[],"yielded":true
-            }]));
-            assert!(response["document"].pointer(&format!("{prefix}/routes")).is_none());
+            assert_eq!(
+                response["receipt"]["routeChanges"],
+                json!([{
+                    "scope":scope,"netId":"a","before":"fixed","after":"auto",
+                    "reroutedPins":[],"yielded":true
+                }])
+            );
+            assert!(
+                response["document"]
+                    .pointer(&format!("{prefix}/routes"))
+                    .is_none()
+            );
             let saved = folder.run(&["inspect", file, "--json"], true);
             assert_eq!(saved["document"], response["document"]);
-            assert_eq!(saved["document"].pointer(&format!("{prefix}/nets")),
-                source.pointer(&format!("{prefix}/nets")));
+            assert_eq!(
+                saved["document"].pointer(&format!("{prefix}/nets")),
+                source.pointer(&format!("{prefix}/nets"))
+            );
             std::fs::write(&path, &bytes).unwrap();
         }
         // A clear side is still editable and leaves the fixed tree alone.
@@ -5618,7 +5739,14 @@ fn port_import_checks_nested_users_before_saving() {
         {"op":"importSubcircuit","bundle":{"B":b},"source":{"file":"source.litzsim","definition":"B"},"replace":true}
     ]);
     std::fs::write(folder.0.join("ops.json"), ops.to_string()).unwrap();
-    check(folder.run(&["apply",file,"--expect",revision,"--ops","ops.json"],false),1,"pin X1.P");
+    check(
+        folder.run(
+            &["apply", file, "--expect", revision, "--ops", "ops.json"],
+            false,
+        ),
+        1,
+        "pin X1.P",
+    );
     let a = &mut source["subcircuits"]["A"];
     a["parts"]["P"]["parameters"]["side"] = json!("left");
     a["parts"]["Q"] = json!({"type":"port","parameters":{"side":"left"}});
@@ -5646,9 +5774,15 @@ fn port_import_checks_nested_users_before_saving() {
         true,
     );
     assert_eq!(result["receipt"]["renamed"]["P"], "Z");
-    assert_eq!(result["receipt"]["routeChanges"], json!([{
-        "scope":"Parent","netId":"a","before":"fixed","after":"auto",
-        "reroutedPins":[],"yielded":true
-    }]));
-    assert_eq!(folder.run(&["layout", file, "--json", "--in", "Parent"], true)["issues"], json!([]));
+    assert_eq!(
+        result["receipt"]["routeChanges"],
+        json!([{
+            "scope":"Parent","netId":"a","before":"fixed","after":"auto",
+            "reroutedPins":[],"yielded":true
+        }])
+    );
+    assert_eq!(
+        folder.run(&["layout", file, "--json", "--in", "Parent"], true)["issues"],
+        json!([])
+    );
 }

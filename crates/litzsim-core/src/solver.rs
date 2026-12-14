@@ -205,7 +205,8 @@ fn guidance_for_step(
     step: f64,
 ) -> Option<StepGuidance> {
     let switching = switching_step(document, control, step);
-    let Some((frequency_hz, part_ids)) = resonance::fastest(devices, document.circuit().simulation.stop_time_s)
+    let Some((frequency_hz, part_ids)) =
+        resonance::fastest(devices, document.circuit().simulation.stop_time_s)
     else {
         return switching;
     };
