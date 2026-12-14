@@ -9,7 +9,7 @@ import {
 import {
   HELLO_SIGNAL, PROGRESS_EXPIRES_MS, canRefreshWave, defaultWaveCursors, errorNotice, failureText, fileName, integrationStepText, postSignal,
   matchesCircuit, progressAfterResult, readSignal, readWaveFrame, receiveRunProgress, recordedCircuit, recordedTime, resultSession, resultStatus, sameFile, sameResult, watchCircuitRevision, waveformTimeRange,
-  MAX_GRAPHS, waveformRunSelection, waveTargets, waveTimeView, waveViewSession, waveViewSourceKey,
+  MAX_GRAPHS, newWaveGraph, removeWaveGraph, waveformRunSelection, waveTargets, waveTimeView, waveViewSession, waveViewSourceKey,
 } from "./rules.js";
 import { activeRun, elapsedLabel, observeRun, RUN_POLL_MS } from "./run-progress.js";
 import { RunStatus, RunTime, useRunDisplay } from "./run-progress.jsx";
@@ -37,8 +37,6 @@ const TIME_SPACING = 110;
 const LEVEL_SPACING = 28;
 const AXES = ["left", "right"];
 const AXIS_NAME = { left: "왼쪽", right: "오른쪽" };
-const freshAxis = () => ({ auto: true, min: null, max: null, step: null });
-const freshSettings = () => ({ major: true, minor: false, left: freshAxis(), right: freshAxis() });
 // The single entry of the run list when the result is a waveform file.
 const FILE_RUN = "file";
 const SAVE_VIEW_MS = 300;
@@ -747,7 +745,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   const [choice, setChoice] = useState(null);
   const runId = choice?.runId;
   const requestedRun = useRef(null);
-  const [selectedGraphs, setGraphs] = useState([]);
+  const [selectedGraphs, setGraphs] = useState(() => [{ id: 1, ...newWaveGraph() }]);
   const [graphsReady, setGraphsReady] = useState(false);
   const [cursorsOn, setCursorsOn] = useState(false);
   const [readout, setReadout] = useState(null);
@@ -773,7 +771,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   const canvases = useRef(new Map());
   const canvasRefs = useRef(new Map());
   const detach = useRef(new Map());
-  const nextId = useRef(1);
+  const nextId = useRef(selectedGraphs.length + 1);
   const viewState = useRef(null);
   const viewPath = waveOpen?.path ?? circuitFile;
   const viewFile = useRef(viewPath);
@@ -1557,12 +1555,12 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
 
   function addGraph(signals = []) {
     const id = nextId.current++;
-    setGraphs(list => list.length >= MAX_GRAPHS ? list : [...list, { id, signals, settings: freshSettings() }]);
+    setGraphs(list => list.length >= MAX_GRAPHS ? list : [...list, { id, ...newWaveGraph(signals) }]);
   }
 
   function removeGraph(graphId) {
-    setGraphs(list => list.filter(graph => graph.id !== graphId));
-    canvasRefs.current.delete(graphId);
+    setGraphs(list => removeWaveGraph(list, graphId));
+    if (selectedGraphs.length > 1) canvasRefs.current.delete(graphId);
     live.ranges.delete(graphId);
     live.growingRanges.delete(graphId);
     live.axisLayout.delete(graphId);
@@ -1845,8 +1843,6 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   return frame(<>
 
     <div ref={areaRef} style={styles.graphs}>
-      {!graphs.length && <ui.EmptyState title="그래프를 추가하세요"
-        description="머리의 [그래프 추가](+)로 빈 그래프를 만들고 그래프 오른쪽 위의 [신호 추가](+)에서 볼 신호를 고릅니다." />}
       {graphs.map((graph, index) => (
         <div key={graph.id} style={styles.graph} data-graph={index + 1}>
           <canvas ref={canvasRef(graph.id)} style={styles.canvas} tabIndex={0}

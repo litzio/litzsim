@@ -8,7 +8,7 @@ import { startRequest, waveformOpens } from "./host.mjs";
 import { TRACE_COLORS, addPlotSignal, chooseWaveformRun, defaultRun, keepSignals, keepView } from "./plot.js";
 import { copyBlockReason, waveImageLayout } from "./wave-image.js";
 import {
-  MAX_GRAPHS, addCircuitSignal, circuitWaveTargets, signalActions, waveTargets,
+  MAX_GRAPHS, addCircuitSignal, circuitWaveTargets, removeWaveGraph, signalActions, waveTargets,
   FILE_ACTIONS, HELLO_SIGNAL, PROGRESS_EXPIRES_MS, RESULT_KEY, WAVEFORM_SCREEN, WAVE_VIEW_KEY, canRefreshWave, circuitSignal, coreCall, fileName,
   circuitFolder, fileOpenRequest, isDiskDirty, moveWaveView, movedRunsNotice, openCircuitWaveform, postSignal, progressAfterResult, publishResult, readSignal, resultPointer, resultSession, resultPublisher, resultStatus,
   readWaveFrame, receiveRunProgress, recordedCircuit, recordingExclusionText, runSignal, sameFile, sameResult, watchCircuitRevision, waveformRunSelection, waveformTimeRange, waveTimeView, waveViewSession, waveViewSettings, waveViewSourceKey,
@@ -193,7 +193,6 @@ test("the circuit waits for the restored tab, ignores duplicates and refuses a d
   const channel = open(), wave = open(), storage = memoryStorage();
   const run = { runId: "1", state: "completed", channels: [{ name: "Vout", partPath: "VC" }] };
   const graph = { signals: [{ name: "missing" }, { name: "Vout", label: "출력" }] };
-  await waveViewSession(storage, file).save({ graphs: [graph] });
   const received = [];
   const adapter = { channel, storage,
     call: async op => op === "runs" ? { runs: [run] } : { file },
@@ -203,6 +202,9 @@ test("the circuit waits for the restored tab, ignores duplicates and refuses a d
       return true;
     },
   };
+  const fresh = await circuitWaveTargets({ ...adapter, channel: null }, file, "VC");
+  assert.deepEqual(fresh.graphs, [{ id: 1, label: "" }]);
+  await waveViewSession(storage, file).save({ graphs: [graph] });
   const targets = await circuitWaveTargets(adapter, file, "VC");
   assert.deepEqual(targets.graphs, [{ id: 1, label: "출력" }]);
   let ready = false;
@@ -1043,8 +1045,11 @@ test("a waveform file is read by the same core view and measurement as the run i
 
 test("the waveform view is remembered across mounts, sanitized, and a late reply does not rearrange a window in use", async () => {
   const axis = { auto: true, min: null, max: null, step: null };
-  const empty = { graphs: [], sourceKey: null, view: null, full: null, timeStep: null, showEachTimeAxis: false, cursorsOn: false, cursor: null };
+  const blank = { signals: [], settings: { major: true, minor: false, left: axis, right: axis } };
+  const empty = { graphs: [blank], sourceKey: null, view: null, full: null, timeStep: null, showEachTimeAxis: false, cursorsOn: false, cursor: null };
   assert.deepEqual(waveViewSettings(undefined), empty);
+  assert.deepEqual(waveViewSettings({ graphs: [] }), empty);
+  assert.deepEqual(waveViewSettings({ graphs: [null, false] }), empty);
   assert.deepEqual(waveViewSettings("broken"), empty);
   assert.deepEqual(waveViewSettings({ graphs: "x", view: [1, 0], full: [0, 1], timeStep: -1, showEachTimeAxis: "true", cursorsOn: true }), empty);
   const stored = waveViewSettings({
@@ -1066,6 +1071,12 @@ test("the waveform view is remembered across mounts, sanitized, and a late reply
     sourceKey: "circuit:c:/circuits/a.litzsim", view: [0.001, 0.002], full: [0, 0.01], timeStep: 0.0005, showEachTimeAxis: true, cursorsOn: true, cursor: [0.0012, 0.0018],
   });
   assert.equal(waveViewSettings({ graphs: Array.from({ length: 40 }, () => ({})) }).graphs.length, 16);
+
+  const graphs = stored.graphs.map((graph, i) => ({ ...graph, id: i + 7 }));
+  const last = removeWaveGraph(graphs, 8);
+  assert.deepEqual(last, [graphs[0]]);
+  assert.deepEqual(removeWaveGraph(last, 7), [{ ...graphs[0], signals: [] }]);
+  assert.equal(graphs[0].signals.length, 1);
 
   // Moved to another window: the new mount gets the graphs and the zoomed range back.
   const storage = memoryStorage();
