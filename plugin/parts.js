@@ -265,8 +265,8 @@ export const CHOICES = {
 
 const PREFIXES = [[1e12, "T"], [1e9, "G"], [1e6, "M"], [1e3, "k"], [1, ""],
   [1e-3, "m"], [1e-6, "µ"], [1e-9, "n"], [1e-12, "p"], [1e-15, "f"]];
-const SCALE = Object.fromEntries(PREFIXES.map(([scale, prefix]) => [prefix, scale]));
-SCALE.u = SCALE.µ;
+const PREFIX_EXPONENT = Object.fromEntries(PREFIXES.map(([scale, prefix]) => [prefix, Math.round(Math.log10(scale))]));
+PREFIX_EXPONENT.u = PREFIX_EXPONENT.µ;
 
 export function formatSI(value, { digits = 6, unit = "", space = false } = {}) {
   if (!Number.isFinite(value)) return String(value);
@@ -290,8 +290,13 @@ export function formatSI(value, { digits = 6, unit = "", space = false } = {}) {
 
 /** Plain numbers or an SI prefix such as 4.7k, 10u or 2.2µ. */
 export function parseSI(text) {
-  const match = /^\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)\s*([TGMkmuµnpf]?)\s*$/.exec(text);
-  return match ? Number(match[1]) * SCALE[match[2]] : NaN;
+  const match = /^\s*([-+]?(?:\d+\.?\d*|\.\d+))(?:[eE]([-+]?\d+))?\s*([TGMkmuµnpf]?)\s*$/.exec(text);
+  if (!match) return NaN;
+  const [, mantissa, exponent = "0", prefix] = match;
+  // Shift before rounding the mantissa so a recording boundary cannot move by one floating-point step.
+  const power = Number(exponent);
+  const shifted = Number.isSafeInteger(power) ? power + PREFIX_EXPONENT[prefix] : exponent;
+  return Number(mantissa + "e" + shifted);
 }
 
 /** Keep formulas verbatim. Legacy SI spellings with a space or µ still accept numeric input. */

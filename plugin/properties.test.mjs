@@ -1,7 +1,17 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { PARAMETER_LABELS, orderedParameters, scalarInput, sinePeakFromInput, sineRmsFromPeak } from "./parts.js";
+import { PARAMETER_LABELS, orderedParameters, parseSI, scalarInput, sinePeakFromInput, sineRmsFromPeak } from "./parts.js";
+
+test("SI input rounds once after combining the decimal exponent and prefix", () => {
+  for (const [text, expected] of [
+    ["4.2m", 0.0042], ["1.05m", 0.00105], ["16.8m", 0.0168],
+    ["100n", 1e-7], ["200n", 2e-7], ["5u", 5e-6], ["10u", 1e-5], ["50n", 5e-8], ["25n", 2.5e-8],
+    ["  -5 µ ", -5e-6], ["+.5", 0.5], ["1.2e-3", 0.0012], ["42E-1m", 0.0042], ["1e+2 n", 1e-7],
+    ["1e309m", 1e306], ["1e-325k", 1e-322],
+  ]) assert.equal(parseSI(text), expected, text);
+  for (const text of ["", " ", "1e", "1e-m", "1ms", "2kk", "1K", "2*pi"]) assert.ok(Number.isNaN(parseSI(text)), text);
+});
 
 test("scalar input preserves source formulas and keeps plain numbers numeric", () => {
   for (const [text, value] of [[" 1e-6 ", 1e-6], ["+12", 12], ["0", 0], ["2.2 µ", 2.2e-6]]) {

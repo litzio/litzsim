@@ -45,7 +45,7 @@ test("four fraction slots preserve powers, SI prefixes and stored precision", ()
   assert.deepEqual(slotCoefficients({
     numerator: ["", "0", "10k", "-100u"],
     denominator: ["1", "", "1e-3", "0"],
-  }), { numerator: [10_000, -100 * 1e-6], denominator: [1, 0, 0.001, 0] });
+  }), { numerator: [10_000, -100e-6], denominator: [1, 0, 0.001, 0] });
   assert.deepEqual(slotCoefficients({
     numerator: ["", "", "", ""], denominator: ["", "", "1", ""],
   }), { numerator: [0], denominator: [1, 0] });

@@ -1,4 +1,4 @@
-import { formatSI, scalarInput } from "./parts.js";
+import { formatSI, parseSI, scalarInput } from "./parts.js";
 import { chooseWaveformRun, keepSignals, keepView, plotSignalLabel, renamePlotSignal, restoreTraceColors } from "./plot.js";
 import { activeRun } from "./run-progress.js";
 import { ownEntry } from "./subcircuits.js";
@@ -1027,19 +1027,13 @@ export function waveformRunSelection(selected, file, progress) {
   return { run, status };
 }
 
-// Shift the decimal exponent before parsing so an exact recording boundary
-// cannot move by one floating-point step during a unit conversion.
-function shiftDecimal(text, places) {
-  const match = /^([+-]?(?:\d+\.?\d*|\.\d+))(?:[eE]([+-]?\d+))?$/.exec(text.trim());
-  return match ? Number(match[1] + "e" + (Number(match[2] ?? 0) + places)) : NaN;
-}
-
 export function sweepInterval({ from, to }, { outputStart_s = 0, stopTime_s }) {
+  // Display seconds in ms (×10³). Only convert typed ms back to seconds.
   return {
-    from: from ?? String(shiftDecimal(String(outputStart_s), 3)),
-    to: to ?? String(shiftDecimal(String(stopTime_s), 3)),
-    from_s: from == null ? outputStart_s : shiftDecimal(from, -3),
-    to_s: to == null ? stopTime_s : shiftDecimal(to, -3),
+    from: from ?? String(parseSI(outputStart_s + "k")),
+    to: to ?? String(parseSI(stopTime_s + "k")),
+    from_s: from == null ? outputStart_s : parseSI(from + "m"),
+    to_s: to == null ? stopTime_s : parseSI(to + "m"),
   };
 }
 
