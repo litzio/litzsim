@@ -1,5 +1,7 @@
 import { spawn } from "node:child_process";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { RUN_POLL_MS } from "./run-progress.js";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { fileKey, moveWaveView } from "./rules.js";
@@ -234,6 +236,32 @@ export async function activate({ storage } = {}) {
     });
   }
 
+  // Litzio can abort the screen's final invoke on unmount. A sweep needs
+  // a live screen even when the Host and its serve connection outlive it.
+  const sweeps = new Map();
+  function forgetSweep(id) {
+    clearTimeout(sweeps.get(id));
+    sweeps.delete(id);
+  }
+  async function sweep(op, payload) {
+    const id = payload.batchId;
+    if (op === "batchStatus") {
+      // Pace polls here so throttled browser timers cannot expire a background tab.
+      forgetSweep(id);
+      await delay(RUN_POLL_MS);
+    }
+    const reply = await invoke(op, payload);
+    const batchId = reply.batchId ?? id;
+    forgetSweep(batchId);
+    if (reply.ok && !reply.done && !reply.stopping && !disposed) {
+      sweeps.set(batchId, setTimeout(() => {
+        sweeps.delete(batchId);
+        invoke("batchStop", { batchId }).catch(() => {});
+      }, 3000));
+    }
+    return reply;
+  }
+
   async function changePin(operation, payload) {
     const request = startRequest(payload);
     const reply = await invoke(operation, request);
@@ -291,8 +319,8 @@ export async function activate({ storage } = {}) {
       save: payload => invoke("save", payload),
       sweepChannels: payload => invoke("sweepChannels", payload),
       sweepValues: payload => invoke("sweepValues", payload),
-      batchStart: payload => invoke("batchStart", payload),
-      batchStatus: payload => invoke("batchStatus", payload),
+      batchStart: payload => sweep("batchStart", payload),
+      batchStatus: payload => sweep("batchStatus", payload),
       batchStop: payload => invoke("batchStop", payload),
       start: payload => invoke("start", payload),
       status: payload => invoke("status", startRequest(payload)),
@@ -307,6 +335,7 @@ export async function activate({ storage } = {}) {
     },
     async dispose() {
       disposed = true;
+      for (const id of sweeps.keys()) forgetSweep(id);
       await core?.dispose();
     },
   };

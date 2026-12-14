@@ -202,6 +202,45 @@ test("buck sweeps measure through 4.2 ms but reject 4.3 ms beyond the recording"
   }
 });
 
+test("a closed sweep screen stops its solvers while the Host stays connected", async t => {
+  trackCore(t);
+  const folder = mkdtempSync(path.join(tmpdir(), "litzsim-closed-sweep-"));
+  const file = path.join(folder, "rc.litzsim");
+  const document = JSON.parse(readFileSync(new URL("../examples/rc.litzsim", import.meta.url), "utf8"));
+  document.simulation.stopTime_s = 100_000;
+  document.simulation.outputStep_s = 1;
+  writeFileSync(file, JSON.stringify(document));
+  const host = await activate();
+  t.after(async () => {
+    await host.dispose();
+    rmSync(folder, { recursive: true, force: true });
+  });
+  const call = coreCall((op, input) => host.operations[op](input));
+  const { revision } = await call("inspect", { file });
+  const batch = {
+    version: 1, targets: { x: { op: "setParameter", id: "V1", key: "voltage_V" } },
+    cases: [3, 4].map(x => ({ caseId: "v" + x, values: { x } })),
+    measures: [{ id: "v", stat: "average", channel: "VC_V", from_s: 0, to_s: 1 }],
+  };
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { batchId } = await call("batchStart", { file, document, expectedRevision: revision, batch });
+  t.mock.timers.tick(2000);
+  const current = await waitFor(async () => {
+    const status = await call("batchStatus", { batchId });
+    return status.current?.solverPid && status.current;
+  });
+  t.mock.timers.tick(2000);
+  assert.equal((await call("batchStatus", { batchId })).stopping, false);
+  t.mock.timers.tick(3000);
+  const { rows } = await waitFor(async () => {
+    const status = await call("batchStatus", { batchId });
+    return status.done && status;
+  });
+  assert.equal(rows[0].status, "canceled");
+  assert.ok(rows.every(row => row.status === "canceled" || row.status === "skipped"));
+  assert.equal(processAlive(current.solverPid), false);
+});
+
 test("Host respawns after the real core is killed, recovers the run status and saves the editor document", async t => {
   assert.ok(executable, "build the core first: cargo build --release");
   const children = trackCore(t);

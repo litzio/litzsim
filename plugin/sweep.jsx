@@ -3,7 +3,7 @@ import { formatSI } from "./parts.js";
 import { failureText, sameFile, sweepInterval } from "./rules.js";
 import { definitionUseLabel, ownEntry } from "./subcircuits.js";
 import { parameterFields, valueParameters } from "./value-fields.js";
-import { observeRun, RUN_POLL_MS, RUN_REVEAL_MS } from "./run-progress.js";
+import { observeRun, RUN_REVEAL_MS } from "./run-progress.js";
 
 const labels = { average: "평균", rms: "RMS", minimum: "최소", maximum: "최대", ripple: "리플" };
 const stages = { candidate: "후보 검사", admission: "접수", simulation: "해석", measurement: "측정" };
@@ -98,11 +98,14 @@ export function useSweep(adapter, file, setError) {
 
   useEffect(() => {
     mounted.current = true;
+    function close() {
+      if (job.current) call.current("batchStop", { batchId: job.current.batchId }).catch(() => {});
+    }
+    window.addEventListener("pagehide", close);
     return () => {
+      window.removeEventListener("pagehide", close);
       mounted.current = false;
-      if (!job.current) return;
-      clearTimeout(job.current.timer);
-      call.current("batchStop", { batchId: job.current.batchId }).catch(() => {});
+      close();
       job.current = null;
     };
   }, []);
@@ -130,14 +133,14 @@ export function useSweep(adapter, file, setError) {
     job.current = state;
     const snapshot = { ...plan, from, to, batchId, file: path, revision: sheet.revision };
     let observed;
-    function publish({ rows, current, done, stopping }) {
-      const index = Math.min(rows.length + 1, plan.values.length);
+    function publish({ rows, running = [], current, done, stopping }) {
+      const completed = rows.filter(r => r.status === "completed").length;
       const now = Date.now();
       const runId = current?.runId ?? String(batchId);
       observed = observeRun(observed?.runId === runId ? observed : null,
         { ...current, runId, state: stopping || state.stopping ? "stopping" : "running" }, now);
       observed.timing.revealAt = revealAt;
-      setResult({ ...snapshot, rows, index, progress: done ? null : observed, active: !done });
+      setResult({ ...snapshot, rows, completed, running, progress: done ? null : observed, active: !done });
     }
     publish({ rows: [] });
     async function poll() {
@@ -147,7 +150,7 @@ export function useSweep(adapter, file, setError) {
         if (job.current !== state) return;
         publish(reply);
         if (reply.done) { job.current = null; return; }
-        state.timer = setTimeout(poll, RUN_POLL_MS);
+        poll();
       } catch (error) {
         if (job.current !== state) return;
         setError(failureText(error));
@@ -171,7 +174,7 @@ export function useSweep(adapter, file, setError) {
   }
   const failures = result?.rows.filter(r => r.status === "failed").length;
   const stopped = result?.rows.some(r => r.status === "skipped" || r.status === "canceled");
-  const status = result?.active ? { label: "조건 " + result.index + " / " + result.values.length }
+  const status = result?.active ? { label: "완료 " + result.completed + " / " + result.values.length + " · 실행 중 " + result.running.length }
     : result?.lost ? { label: "스윕 확인 불가", tone: "error" }
     : stopped ? { label: "스윕 중지됨" }
     : failures ? { label: failures + "개 실패", tone: "error" }
@@ -303,12 +306,16 @@ export function SweepPanel({ ui, adapter, sheet, sweep, disabled, wide, togglePl
 
 
 function Results({ ui, adapter, result, stale, applied, apply, open, disabled, runId, folded }) {
-  const { values, rows, target, stats, channel, output, slope, from, to, active, index, file } = result;
+  const { values, rows, target, stats, channel, output, slope, from, to, active, running, file } = result;
+  const byId = new Map(rows.map(r => [r.caseId, r]));
+  const inProgress = new Set(running);
   const [selected, select] = useState(null);
   const [confirm, setConfirm] = useState(false);
-  const [available, setAvailable] = useState(null);
+  const [listing, setListing] = useState(null);
+  const available = listing?.count === rows.length && listing.active === active ? listing.runs : null;
+  const setAvailable = runs => setListing({ runs, count: rows.length, active });
   const [problem, setProblem] = useState("");
-  const current = rows[selected];
+  const current = byId.get(caseId(selected));
   const unit = target.unit;
   const value = v => v + (unit ? " " + unit : "");
   const cell = { borderBottom: border, paddingInline: "var(--space-1)", height: "32px", whiteSpace: "nowrap" };
@@ -337,9 +344,9 @@ function Results({ ui, adapter, result, stale, applied, apply, open, disabled, r
   }
   return <>
     <div style={{ ...between, borderTop: border, paddingTop: "var(--space-2)" }}>
-      <strong>{active ? "조건 " + index + " / " + values.length + " · " + value(values[index - 1]) : "조건 " + values.length + "개"}</strong>
+      <strong>{"조건 " + values.length + "개"}</strong>
       <span style={muted}>{active || folded
-        ? "완료 " + rows.filter(r => r.status === "completed").length + " · 실패 " + errors.length
+        ? "완료 " + result.completed + (active ? " · 실행 중 " + running.length : "") + " · 실패 " + errors.length
         : targetName(target) + " · " + channel + " · " + from + "–" + to + " ms"}</span>
     </div>
     <div style={{ overflowX: "auto", flex: "none" }}>
@@ -350,10 +357,10 @@ function Results({ ui, adapter, result, stale, applied, apply, open, disabled, r
           <th style={cell}>상태</th><th style={cell}>파형</th>
         </tr></thead>
         <tbody>{values.map((v, i) => {
-          const r = rows[i];
+          const r = byId.get(caseId(i));
           const id = r?.runId;
           const pruned = r?.runDirectoryReason === "pruned" || id && available && !available.has(id);
-          const running = active && index === i + 1 && !r;
+          const running = active && inProgress.has(i);
           const state = pruned ? "정리됨" : r ? states[r.status] : running ? "실행 중" : result.lost ? "확인 불가" : "대기";
           const picked = selected === i || running;
           return <tr key={i} aria-selected={picked} title={id ?? undefined} onClick={() => select(i)}
