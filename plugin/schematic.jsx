@@ -267,7 +267,7 @@ export function Schematic({
       stroke={ACCENT} strokeWidth={8} strokeOpacity={0.9} fill="none" strokeLinecap="round" pointerEvents="none" />)}
     {labelPeers && layout.symbols.filter(symbol => labelPeers.has(symbol.id)).map(symbol =>
       <rect key={symbol.id} data-label-peer={symbol.id} {...boxProps(symbol.bounds, 4)}
-        rx={3} fill="none" stroke={ACCENT} strokeOpacity={0.7} strokeWidth={2} pointerEvents="none" />)}
+        rx={3} fill={ACCENT} fillOpacity={0.3} stroke={ACCENT} strokeOpacity={1} strokeWidth={2} pointerEvents="none" />)}
     {layout.symbols.filter(symbol => selectedIds.includes(symbol.id)).map(symbol =>
       <rect key={symbol.id} {...boxProps(symbol.bounds, 6)} fill="var(--id-color-surface-selected)" fillOpacity={0.5}
         stroke={ACCENT} strokeWidth={1.5} strokeDasharray="4 3" pointerEvents="none" />)}
