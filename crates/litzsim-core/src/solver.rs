@@ -5,6 +5,7 @@ mod thread_cpu;
 pub use thread_cpu::thread_cycles;
 mod constitutive;
 mod control;
+pub use control::injection::{AcInjection, injection_reference_hz};
 mod digital_pwm;
 mod factor;
 mod finite_switch;
@@ -318,8 +319,32 @@ pub fn simulate_with_details(
     document: &Document,
     should_stop: impl FnMut(f64) -> bool,
 ) -> Result<(Waveform, Vec<Warning>, IntegrationStep), Error> {
+    simulate_with_injections(document, &[], should_stop)
+}
+
+/// Run with zero or one AC injection. The circuit and its recording settings stay unchanged.
+pub fn simulate_with_injections(
+    document: &Document,
+    injections: &[AcInjection<'_>],
+    should_stop: impl FnMut(f64) -> bool,
+) -> Result<(Waveform, Vec<Warning>, IntegrationStep), Error> {
     let flat = document.flatten()?;
-    finite_switch::simulate(flat.numeric(), should_stop)
+    let document = flat.numeric();
+    let request = match injections {
+        [] => None,
+        &[request] => {
+            control::injection::require_block(document, request.block_id)?;
+            Some(request)
+        }
+        [first, second, ..] => {
+            return Err(control::injection::problem(
+                first.block_id,
+                "invalidInjection",
+                format!("only one injection allowed, also got {}", second.block_id),
+            ));
+        }
+    };
+    finite_switch::simulate(document, request, should_stop)
 }
 
 fn next_discontinuity(

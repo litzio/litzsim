@@ -1,5 +1,5 @@
 {
-  "version": 21,
+  "version": 22,
   "simulation": {
     "timeStep_s": 0.25,
     "stopTime_s": 1.5
