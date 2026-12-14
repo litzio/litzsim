@@ -132,6 +132,18 @@
     "description": "50 Hz, 100 V 피크의 3상 전압을 계측해 d축 100 V와 q축 0 V를 확인합니다."
   },
   {
+    "file": "cllc-switch.litzsim",
+    "title": "CLLC 충전 전류 계단 · 스위칭",
+    "category": "절연·공진",
+    "description": "4 ms에 지령을 6 A에서 7 A로 올려 정류 전류와 필터 전류, 주파수의 변화를 관찰합니다."
+  },
+  {
+    "file": "cllc-edf.litzsim",
+    "title": "CLLC 충전 전류 계단 · EDF",
+    "category": "절연·공진",
+    "description": "400 V, 6 A 근방에서 보정한 선형 EDF로 같은 6 → 7 A 계단의 평균 응답을 빠르게 계산합니다."
+  },
+  {
     "file": "clllc-current-loop.litzsim",
     "title": "CLLLC 배터리 충전 전류 제어",
     "category": "절연·공진",
@@ -150,6 +162,18 @@
     "description": "부하를 50%에서 100%로 올려 외부 전압 루프의 링크 전압 조정과 두 상의 전류 추종을 관찰합니다."
   },
   {
+    "file": "pfc-dq-switch.litzsim",
+    "title": "가상 DQ 토템폴 PFC · 스위칭",
+    "category": "정류·PFC",
+    "description": "단상 전류로 직교 성분을 만들어 DQ 전류를 제어하고 부하가 5 A에서 6 A로 바뀔 때 400 V 링크의 회복을 봅니다."
+  },
+  {
+    "file": "pfc-dq-average.litzsim",
+    "title": "가상 DQ 토템폴 PFC · 평균",
+    "category": "정류·PFC",
+    "description": "같은 이중 루프에 평균 전압원과 전류원을 연결해 입력 전류 기본파와 링크 전압을 스위칭 예제와 비교합니다."
+  },
+  {
     "file": "pfc-stage.litzsim",
     "title": "PFC 서브회로",
     "category": "시스템·서브회로",
@@ -166,5 +190,17 @@
     "title": "PFC와 CLLC 충전 시스템",
     "category": "시스템·서브회로",
     "description": "두 서브회로를 DC 링크 커패시터로 연결한 뒤 처음 2 ms의 응답을 관찰합니다."
+  },
+  {
+    "file": "obc-switch.litzsim",
+    "title": "OBC 충전 전류 계단 · 전체 스위칭",
+    "category": "시스템·서브회로",
+    "description": "가상 DQ PFC와 CLLC를 연결해 초기 8 ms 동안 6 → 7 A 충전 지령에 따른 배터리 전류와 링크 전압을 봅니다."
+  },
+  {
+    "file": "obc-fast.litzsim",
+    "title": "OBC 충전 전류 계단 · 평균 PFC와 EDF",
+    "category": "시스템·서브회로",
+    "description": "평균 PFC와 보정한 CLLC EDF로 같은 충전 지령을 실행하고 전체 스위칭 예제의 전류 응답과 비교합니다."
   }
 ]

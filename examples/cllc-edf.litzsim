@@ -1,0 +1,694 @@
+{
+  "version": 21,
+  "subcircuits": {
+    "CLLC": {
+      "parts": {
+        "AVG": {
+          "type": "transferFunction",
+          "parameters": {
+            "expression": "10000/(s+10000)"
+          },
+          "record": {
+            "output": true
+          }
+        },
+        "CS": {
+          "type": "mathFunction",
+          "parameters": {
+            "expression": "6+x1+0.120793*x1*x1",
+            "inputCount": 1.0
+          },
+          "record": {
+            "output": true
+          }
+        },
+        "Deliver": {
+          "type": "mathFunction",
+          "parameters": {
+            "expression": "-x1",
+            "inputCount": 1.0
+          }
+        },
+        "DeltaHz": {
+          "type": "mathFunction",
+          "parameters": {
+            "expression": "x1-108560.887",
+            "inputCount": 1.0
+          }
+        },
+        "DeltaI": {
+          "type": "mathFunction",
+          "parameters": {
+            "expression": "-0.000265078*x1+0.250534*x2",
+            "inputCount": 2.0
+          }
+        },
+        "DeltaV": {
+          "type": "mathFunction",
+          "parameters": {
+            "expression": "x1-400",
+            "inputCount": 1.0
+          }
+        },
+        "Demand": {
+          "type": "step",
+          "parameters": {
+            "after": 7.0,
+            "before": 6.0,
+            "stepTime_s": 0.004
+          },
+          "record": {
+            "output": true
+          }
+        },
+        "Draw": {
+          "type": "mathFunction",
+          "parameters": {
+            "expression": "400*x2/(0.963*x1)",
+            "inputCount": 2.0
+          }
+        },
+        "ERR": {
+          "type": "mathFunction",
+          "parameters": {
+            "expression": "x1-x2",
+            "inputCount": 2.0
+          }
+        },
+        "FreqPath": {
+          "type": "mathFunction",
+          "parameters": {
+            "expression": "x1+x2+x3+x4",
+            "inputCount": 4.0
+          }
+        },
+        "FreqPath1": {
+          "type": "transferFunction",
+          "parameters": {
+            "denominator": [
+              1.0,
+              2365437.4037565496,
+              298079753222.74304
+            ],
+            "numerator": [
+              16596.80123033821,
+              338213505134.6355
+            ]
+          }
+        },
+        "FreqPath2": {
+          "type": "transferFunction",
+          "parameters": {
+            "denominator": [
+              1.0,
+              224639.5607246452,
+              1061591159045.6487
+            ],
+            "numerator": [
+              94745.66117579008,
+              -67073171724.29158
+            ]
+          }
+        },
+        "FreqPath3": {
+          "type": "transferFunction",
+          "parameters": {
+            "denominator": [
+              1.0,
+              56650.66775572684,
+              837262171367.9308
+            ],
+            "numerator": [
+              -49260.03426847607,
+              -22642808381.32226
+            ]
+          }
+        },
+        "FreqPath4": {
+          "type": "transferFunction",
+          "parameters": {
+            "denominator": [
+              1.0,
+              24569.377995306044,
+              503600490406.33527
+            ],
+            "numerator": [
+              -62082.42814032652,
+              -22367608063.35898
+            ]
+          }
+        },
+        "Input": {
+          "type": "signalCurrent",
+          "parameters": {
+            "gain": 1.0
+          }
+        },
+        "LinkSense": {
+          "type": "voltageSensor",
+          "parameters": {
+            "gain": 1.0
+          }
+        },
+        "Output": {
+          "type": "signalCurrent",
+          "parameters": {
+            "gain": 1.0
+          }
+        },
+        "PI": {
+          "type": "pi",
+          "parameters": {
+            "initialIntegral": 100000.0,
+            "ki": 8000000.0,
+            "kp": 600.0,
+            "max": 150000.0,
+            "min": 90000.0
+          },
+          "record": {
+            "output": true
+          }
+        },
+        "TagCS": {
+          "type": "label",
+          "parameters": {
+            "text": "Ib"
+          }
+        },
+        "TagDraw": {
+          "type": "label",
+          "parameters": {
+            "text": "Iin"
+          }
+        },
+        "TagPI": {
+          "type": "label",
+          "parameters": {
+            "text": "Hz"
+          }
+        },
+        "Tagchg": {
+          "type": "label",
+          "parameters": {
+            "text": "Ib"
+          }
+        },
+        "Tagfb": {
+          "type": "label",
+          "parameters": {
+            "text": "Ib"
+          }
+        },
+        "Tagfreq": {
+          "type": "label",
+          "parameters": {
+            "text": "Hz"
+          }
+        },
+        "Tagib": {
+          "type": "label",
+          "parameters": {
+            "text": "Ib"
+          }
+        },
+        "Tagload": {
+          "type": "label",
+          "parameters": {
+            "text": "Iin"
+          }
+        },
+        "Tagvd": {
+          "type": "label",
+          "parameters": {
+            "text": "Vdc"
+          }
+        },
+        "Tagvin": {
+          "type": "label",
+          "parameters": {
+            "text": "Vdc"
+          }
+        },
+        "Tagvolts": {
+          "type": "label",
+          "parameters": {
+            "text": "Vdc"
+          }
+        },
+        "VoltPath": {
+          "type": "mathFunction",
+          "parameters": {
+            "expression": "x1+x2+x3+x4",
+            "inputCount": 4.0
+          }
+        },
+        "VoltPath1": {
+          "type": "transferFunction",
+          "parameters": {
+            "denominator": [
+              1.0,
+              2365437.4037565496,
+              298079753222.74304
+            ],
+            "numerator": [
+              104679.52968236843,
+              306347409907.5303
+            ]
+          }
+        },
+        "VoltPath2": {
+          "type": "transferFunction",
+          "parameters": {
+            "denominator": [
+              1.0,
+              224639.5607246452,
+              1061591159045.6487
+            ],
+            "numerator": [
+              57480.12568948275,
+              -35584106796.049095
+            ]
+          }
+        },
+        "VoltPath3": {
+          "type": "transferFunction",
+          "parameters": {
+            "denominator": [
+              1.0,
+              56650.66775572684,
+              837262171367.9308
+            ],
+            "numerator": [
+              -1446.8200927874568,
+              6936541600.827667
+            ]
+          }
+        },
+        "VoltPath4": {
+          "type": "transferFunction",
+          "parameters": {
+            "denominator": [
+              1.0,
+              24569.377995306044,
+              503600490406.33527
+            ],
+            "numerator": [
+              -3238.026012581638,
+              -1259799791.1436596
+            ]
+          }
+        },
+        "battery": {
+          "type": "port",
+          "parameters": {
+            "side": "right"
+          }
+        },
+        "bn": {
+          "type": "port",
+          "parameters": {
+            "side": "right"
+          }
+        },
+        "bus": {
+          "type": "port",
+          "parameters": {
+            "side": "left"
+          }
+        },
+        "g": {
+          "type": "port",
+          "parameters": {
+            "side": "left"
+          }
+        }
+      },
+      "nets": {
+        "net1": [
+          "LinkSense.p",
+          "Input.p",
+          "bus.p"
+        ],
+        "net10": [
+          "FreqPath1.out",
+          "FreqPath.in1"
+        ],
+        "net11": [
+          "FreqPath2.out",
+          "FreqPath.in2"
+        ],
+        "net12": [
+          "FreqPath3.out",
+          "FreqPath.in3"
+        ],
+        "net13": [
+          "FreqPath4.out",
+          "FreqPath.in4"
+        ],
+        "net14": [
+          "FreqPath.out",
+          "DeltaI.in1"
+        ],
+        "net15": [
+          "VoltPath1.out",
+          "VoltPath.in1"
+        ],
+        "net16": [
+          "VoltPath2.out",
+          "VoltPath.in2"
+        ],
+        "net17": [
+          "VoltPath3.out",
+          "VoltPath.in3"
+        ],
+        "net18": [
+          "VoltPath4.out",
+          "VoltPath.in4"
+        ],
+        "net19": [
+          "VoltPath.out",
+          "DeltaI.in2"
+        ],
+        "net2": [
+          "LinkSense.n",
+          "Input.n",
+          "g.p"
+        ],
+        "net20": [
+          "DeltaI.out",
+          "CS.in1"
+        ],
+        "net21": [
+          "CS.out",
+          "TagCS.p"
+        ],
+        "net22": [
+          "Tagchg.p",
+          "Deliver.in1"
+        ],
+        "net23": [
+          "Tagib.p",
+          "Draw.in2"
+        ],
+        "net24": [
+          "Tagfb.p",
+          "AVG.in"
+        ],
+        "net25": [
+          "Draw.out",
+          "TagDraw.p"
+        ],
+        "net26": [
+          "Input.in",
+          "Tagload.p"
+        ],
+        "net27": [
+          "Deliver.out",
+          "Output.in"
+        ],
+        "net28": [
+          "Output.p",
+          "battery.p"
+        ],
+        "net29": [
+          "Output.n",
+          "bn.p"
+        ],
+        "net3": [
+          "LinkSense.out",
+          "Tagvolts.p"
+        ],
+        "net30": [
+          "AVG.out",
+          "ERR.in1"
+        ],
+        "net31": [
+          "Demand.out",
+          "ERR.in2"
+        ],
+        "net32": [
+          "ERR.out",
+          "PI.in"
+        ],
+        "net4": [
+          "Tagvd.p",
+          "DeltaV.in1"
+        ],
+        "net5": [
+          "Tagvin.p",
+          "Draw.in1"
+        ],
+        "net6": [
+          "DeltaV.out",
+          "VoltPath1.in",
+          "VoltPath2.in",
+          "VoltPath3.in",
+          "VoltPath4.in"
+        ],
+        "net7": [
+          "Tagfreq.p",
+          "DeltaHz.in1"
+        ],
+        "net8": [
+          "TagPI.p",
+          "PI.out"
+        ],
+        "net9": [
+          "DeltaHz.out",
+          "FreqPath1.in",
+          "FreqPath2.in",
+          "FreqPath3.in",
+          "FreqPath4.in"
+        ]
+      },
+      "layout": {
+        "AVG": {
+          "x": 19,
+          "y": 56
+        },
+        "CS": {
+          "x": 67,
+          "y": 28
+        },
+        "Deliver": {
+          "x": 80,
+          "y": 8
+        },
+        "DeltaHz": {
+          "x": 22,
+          "y": 17
+        },
+        "DeltaI": {
+          "x": 57,
+          "y": 28
+        },
+        "DeltaV": {
+          "x": 22,
+          "y": 37
+        },
+        "Demand": {
+          "x": 19,
+          "y": 63
+        },
+        "Draw": {
+          "x": 66,
+          "y": 11
+        },
+        "ERR": {
+          "x": 33,
+          "y": 56
+        },
+        "FreqPath": {
+          "x": 49,
+          "y": 18
+        },
+        "FreqPath1": {
+          "x": 36,
+          "y": 11
+        },
+        "FreqPath2": {
+          "x": 36,
+          "y": 16
+        },
+        "FreqPath3": {
+          "x": 36,
+          "y": 21
+        },
+        "FreqPath4": {
+          "x": 36,
+          "y": 26
+        },
+        "Input": {
+          "x": 21,
+          "y": 6
+        },
+        "LinkSense": {
+          "x": 8,
+          "y": 6
+        },
+        "Output": {
+          "x": 89,
+          "y": 8
+        },
+        "PI": {
+          "x": 47,
+          "y": 56
+        },
+        "TagCS": {
+          "x": 74,
+          "y": 27
+        },
+        "TagDraw": {
+          "x": 73,
+          "y": 12
+        },
+        "TagPI": {
+          "x": 60,
+          "y": 53
+        },
+        "Tagchg": {
+          "x": 72,
+          "y": 7
+        },
+        "Tagfb": {
+          "x": 9,
+          "y": 55
+        },
+        "Tagfreq": {
+          "x": 14,
+          "y": 16
+        },
+        "Tagib": {
+          "x": 59,
+          "y": 13
+        },
+        "Tagload": {
+          "x": 17,
+          "y": 5
+        },
+        "Tagvd": {
+          "x": 14,
+          "y": 36
+        },
+        "Tagvin": {
+          "x": 59,
+          "y": 8
+        },
+        "Tagvolts": {
+          "x": 13,
+          "y": 5
+        },
+        "VoltPath": {
+          "x": 49,
+          "y": 38
+        },
+        "VoltPath1": {
+          "x": 36,
+          "y": 31
+        },
+        "VoltPath2": {
+          "x": 36,
+          "y": 36
+        },
+        "VoltPath3": {
+          "x": 36,
+          "y": 41
+        },
+        "VoltPath4": {
+          "x": 36,
+          "y": 46
+        },
+        "battery": {
+          "x": 96,
+          "y": 3,
+          "rotation": 180
+        },
+        "bn": {
+          "x": 96,
+          "y": 13,
+          "rotation": 180
+        },
+        "bus": {
+          "x": 0,
+          "y": 1
+        },
+        "g": {
+          "x": 0,
+          "y": 11
+        }
+      }
+    }
+  },
+  "parts": {
+    "Bat": {
+      "type": "dc",
+      "parameters": {
+        "voltage_V": 400.0
+      },
+      "record": {
+        "current": true
+      }
+    },
+    "Bus": {
+      "type": "dc",
+      "parameters": {
+        "voltage_V": 400.0
+      },
+      "record": {
+        "current": true
+      }
+    },
+    "G": {
+      "type": "ground",
+      "parameters": {}
+    },
+    "X1": {
+      "type": "subcircuit",
+      "definition": "CLLC",
+      "parameters": {}
+    }
+  },
+  "nets": {
+    "net1": [
+      "Bus.p",
+      "X1.bus"
+    ],
+    "net2": [
+      "Bus.n",
+      "G.ref",
+      "X1.g"
+    ],
+    "net28": [
+      "Bat.p",
+      "X1.battery"
+    ],
+    "net29": [
+      "Bat.n",
+      "X1.bn"
+    ]
+  },
+  "layout": {
+    "Bat": {
+      "x": 9,
+      "y": 0
+    },
+    "Bus": {
+      "x": -9,
+      "y": 0
+    },
+    "G": {
+      "x": -5,
+      "y": 4
+    },
+    "X1": {
+      "x": 0,
+      "y": 0
+    }
+  },
+  "simulation": {
+    "timeStep_s": 5e-7,
+    "stopTime_s": 0.008,
+    "outputStep_s": 1e-6,
+    "integrationMethod": "trapezoidal"
+  }
+}
