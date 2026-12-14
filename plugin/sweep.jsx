@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { formatSI } from "./parts.js";
-import { failureText, sameFile } from "./rules.js";
+import { failureText, sameFile, sweepInterval } from "./rules.js";
 import { definitionUseLabel, ownEntry } from "./subcircuits.js";
 import { parameterFields, valueParameters } from "./value-fields.js";
 import { observeRun, RUN_POLL_MS, RUN_REVEAL_MS } from "./run-progress.js";
@@ -119,13 +119,16 @@ export function useSweep(adapter, file, setError) {
       const uses = ownEntry(info?.subcircuits, scope)?.usedBy.map(definitionUseLabel).join(", ");
       plan = { ...plan, target, uses };
     }
+    // Resolve untouched bounds against the sheet after pending edits commit.
+    const { from, to, from_s, to_s } = sweepInterval(form, sheet.rootDocument.simulation);
+    const measures = plan.stats.map(stat => ({ id: stat, stat, channel: plan.channel, from_s, to_s }));
     const { batchId } = await adapter.call("batchStart", { document: sheet.rootDocument, file: path,
-      expectedRevision: sheet.revision, batch: plan.batch });
+      expectedRevision: sheet.revision, batch: { ...plan.batch, measures } });
     if (!mounted.current) return adapter.call("batchStop", { batchId });
     const revealAt = Date.now() + RUN_REVEAL_MS;
     const state = { batchId };
     job.current = state;
-    const snapshot = { ...plan, batchId, file: path, revision: sheet.revision };
+    const snapshot = { ...plan, from, to, batchId, file: path, revision: sheet.revision };
     let observed;
     function publish({ rows, current, done, stopping }) {
       const index = Math.min(rows.length + 1, plan.values.length);
@@ -163,6 +166,9 @@ export function useSweep(adapter, file, setError) {
     try { await call.current("batchStop", { batchId: state.batchId }); }
     catch (error) { if (job.current === state && error.code !== "unknownBatch") setError(failureText(error)); }
   }
+  function applied(source, document, value) {
+    setResult(old => old === source ? { ...old, applied: { document, value } } : old);
+  }
   const failures = result?.rows.filter(r => r.status === "failed").length;
   const stopped = result?.rows.some(r => r.status === "skipped" || r.status === "canceled");
   const status = result?.active ? { label: "조건 " + result.index + " / " + result.values.length }
@@ -171,7 +177,7 @@ export function useSweep(adapter, file, setError) {
     : failures ? { label: failures + "개 실패", tone: "error" }
     : { label: "스윕 완료", tone: "ok" };
   return { form, status, change: patch => setForm(old => ({ ...old, ...patch })), result, start, stop,
-    active: !!result?.active, progress: result?.progress, job };
+    active: !!result?.active, progress: result?.progress, job, applied };
 }
 
 
@@ -209,9 +215,8 @@ export function SweepPanel({ ui, adapter, sheet, sweep, disabled, wide, togglePl
   const channel = form.channel ?? Object.keys(channels)[0];
   const output = ownEntry(channels, channel);
   const { values = [], error: invalid } = preview.request === request ? preview : {};
-  const from = form.from ?? String((document.simulation.outputStart_s ?? 0) * 1000);
-  const to = form.to ?? String(document.simulation.stopTime_s * 1000);
-  const interval = [from, to].every(value => value.trim() && Number.isFinite(+value) && +value >= 0) && +to > +from;
+  const { from, to, from_s, to_s } = sweepInterval(form, document.simulation);
+  const interval = from_s >= 0 && to_s > from_s && Number.isFinite(to_s);
   const slope = form.slope;
   const points = values.map((value, i) => ({ value: caseId(i), label: String(value) }));
   const neighbors = ["minus", "center", "plus"];
@@ -226,10 +231,9 @@ export function SweepPanel({ ui, adapter, sheet, sweep, disabled, wide, togglePl
     const batch = {
       version: 1, targets: { x: target.op },
       cases: values.map((x, i) => ({ caseId: caseId(i), values: { x } })),
-      measures: stats.map(stat => ({ id: stat, stat, channel, from_s: +from / 1000, to_s: +to / 1000 })),
       slopes: slope ? [{ ...slope, axis: "x" }] : [],
     };
-    start({ revision: sheet.revision, target, batch, values, stats, slope, channel, output, from, to, uses });
+    start({ revision: sheet.revision, target, batch, values, stats, slope, channel, output, uses });
   }
   return <>
     <div style={between}>
@@ -250,7 +254,7 @@ export function SweepPanel({ ui, adapter, sheet, sweep, disabled, wide, togglePl
         <span>바꿀 값</span>
         <TargetPicker {...{ ui, document, scope, change, items, target, uses }} />
         <span>값{unitLabel(unit)}</span>
-        <div style={{ display: "grid", gap: "var(--space-1)", gridTemplateColumns: "76px " + (mode === "range" ? "repeat(3,minmax(0,1fr))" : "minmax(0,1fr)") }}>
+        <div style={{ display: "grid", gap: "var(--space-1)", gridTemplateColumns: "92px " + (mode === "range" ? "repeat(3,minmax(0,1fr))" : "minmax(0,1fr)") }}>
           <ui.Select compact hideLabel label="값 입력 방식" value={mode} onValueChange={mode => change({ mode })}
             options={[{ value: "list", label: "목록" }, { value: "range", label: "범위" }]} />
           {mode === "list" ? input("쉼표로 구분한 값", form.list, list => change({ list }))
@@ -292,12 +296,13 @@ export function SweepPanel({ ui, adapter, sheet, sweep, disabled, wide, togglePl
       </div>
     </>}
     {result && <Results key={result.batchId} {...{ ui, adapter, result, apply, open, disabled, runId, folded }}
+      applied={document === result.applied?.document && sameFile(file, result.file)}
       stale={sheet.revision !== result.revision || !sameFile(file, result.file)} />}
   </>;
 }
 
 
-function Results({ ui, adapter, result, stale, apply, open, disabled, runId, folded }) {
+function Results({ ui, adapter, result, stale, applied, apply, open, disabled, runId, folded }) {
   const { values, rows, target, stats, channel, output, slope, from, to, active, index, file } = result;
   const [selected, select] = useState(null);
   const [confirm, setConfirm] = useState(false);
@@ -375,7 +380,8 @@ function Results({ ui, adapter, result, stale, apply, open, disabled, runId, fol
         digits: 5, unit: output + (unit ? "/" + unit : ""),
       })}
     </div>))}
-    {stale && <div style={danger}>원본 회로가 바뀌었습니다. 적용하려면 다시 실행하세요.</div>}
+    {applied ? <div role="status">{target.label} {value(result.applied.value)} 적용됨</div>
+      : stale && <div style={danger}>원본 회로가 바뀌었습니다. 적용하려면 다시 실행하세요.</div>}
     {!active && current?.status === "completed" && <div style={{ ...between, borderTop: border, paddingTop: "var(--space-2)" }}>
       <span>{stale && "실행 당시 "}{target.label}　{sourceText(target)} → <strong>{value(values[selected])}</strong></span>
       <ui.Button size="sm" disabled={disabled || stale} onClick={() => setConfirm(true)}>회로에 적용…</ui.Button>

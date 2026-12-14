@@ -1485,6 +1485,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       const { in: scope, ...op } = result.target.op;
       await applyEdit("apply", { ops: [{ ...op, value }] },
         { kind: op.op, fileLevel: !scope, editScope: scope });
+      sweep.applied(result, latest.current.sheet.rootDocument, value);
     });
   }
 

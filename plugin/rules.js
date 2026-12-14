@@ -1027,6 +1027,22 @@ export function waveformRunSelection(selected, file, progress) {
   return { run, status };
 }
 
+// Shift the decimal exponent before parsing so an exact recording boundary
+// cannot move by one floating-point step during a unit conversion.
+function shiftDecimal(text, places) {
+  const match = /^([+-]?(?:\d+\.?\d*|\.\d+))(?:[eE]([+-]?\d+))?$/.exec(text.trim());
+  return match ? Number(match[1] + "e" + (Number(match[2] ?? 0) + places)) : NaN;
+}
+
+export function sweepInterval({ from, to }, { outputStart_s = 0, stopTime_s }) {
+  return {
+    from: from ?? String(shiftDecimal(String(outputStart_s), 3)),
+    to: to ?? String(shiftDecimal(String(stopTime_s), 3)),
+    from_s: from == null ? outputStart_s : shiftDecimal(from, -3),
+    to_s: to == null ? stopTime_s : shiftDecimal(to, -3),
+  };
+}
+
 export function recordedTime(run) {
   const time = run?.writtenTime;
   return Number.isFinite(time) && time >= 0 ? time : null;

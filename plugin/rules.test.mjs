@@ -16,7 +16,7 @@ import {
   recordedParts, recordingActions, renameProblem, renamedIds, runBlockReason, runInProgressText, samplingPositions, selectInBox, selectedSegmentIndex, selectionBox, sourcePreviewRequest, startNotice, subcircuitFailureText,
   sumParameterOps, undoRenamed, handleAt, handleOp, routeHandles, startsWireDrag, wireStyle, SNAP_DISTANCE, ambiguousText, checkConnection, connectOp, wireHint, wirePath, wireSelectionAt, wireShape, wireSource, wireTarget, yieldNotice,
   DEFAULT_VIEW, PANEL_SHORTCUTS, VIEW_KEY, clampPanelWidth, fieldCommits, libraryGroups, measurementRows, panelShortcut, pruneVariableDrafts, revealAxis, toggleAllGroups, toggleGroup, toggleLeftView, updateVariableDraft, variableEdit, viewSession, viewSettings, viewStore,
-  coreCall, exampleGroups, waveViewSession, waveViewSettings,
+  coreCall, exampleGroups, sweepInterval, waveViewSession, waveViewSettings,
 } from "./rules.js";
 import { apply, call, memoryStorage, root, send, sourceFunction } from "./fixtures.mjs";
 import { definitionUseLabel, editorSheet, expandBlockReason, locatedPart, ownEntry, scopedRequest, subcircuitTrail } from "./subcircuits.js";
@@ -1909,6 +1909,19 @@ test("time zoom keeps the pointer time and stays inside the run; panning stops a
   assert.ok(Math.abs(narrowest[1] - narrowest[0] - 4e-7) < 1e-15);
   assert.deepEqual(panRange([2e-4, 4e-4], -1, full), [0, 2e-4]);
   assert.deepEqual(panRange([2e-4, 4e-4], 1, full), [8e-4, 1e-3]);
+});
+
+test("sweep bounds keep document seconds and parse typed milliseconds without a binary round trip", () => {
+  for (const [ms, seconds] of [["1.05", 0.00105], ["2.1", 0.0021], ["4.2", 0.0042], ["8.4", 0.0084], ["16.8", 0.0168]]) {
+    const simulation = { outputStart_s: seconds, stopTime_s: 0.02 };
+    assert.deepEqual(sweepInterval({}, simulation), { from: ms, to: "20", from_s: seconds, to_s: 0.02 });
+    assert.equal(sweepInterval({ from: ms }, simulation).from_s, seconds);
+    assert.equal(sweepInterval({}, { stopTime_s: seconds }).to_s, seconds);
+    assert.equal(sweepInterval({ to: ms }, simulation).to_s, seconds);
+  }
+  const simulation = { stopTime_s: 0.0042 };
+  assert.equal(sweepInterval({ to: " 42E-1 " }, simulation).to_s, 0.0042);
+  for (const from of ["", " ", "1e", "1.0e2e3"]) assert.ok(Number.isNaN(sweepInterval({ from }, simulation).from_s));
 });
 
 test("the time axis takes typed times with property-panel prefixes and refuses a range it cannot show", () => {

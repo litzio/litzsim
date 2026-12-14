@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { coreTestTemp } from "./core-test-temp.mjs";
 import { activate } from "./host.mjs";
-import { waveViewSession } from "./rules.js";
+import { coreCall, sweepInterval, waveViewSession } from "./rules.js";
 
 const release = fileURLToPath(new URL("../target/release/", import.meta.url));
 const executable = ["litzsim.exe", "litzsim"].map(name => path.join(release, name)).find(existsSync);
@@ -162,6 +162,43 @@ test("a rename cannot overwrite a newer view from the open waveform", { timeout:
     await move(from, to);
     assert.equal(label(await waveViewSession(storage, to).restore()), "live A");
     assert.equal(await waveViewSession(storage, from).restore(), null);
+  }
+});
+
+test("buck sweeps measure through 4.2 ms but reject 4.3 ms beyond the recording", async t => {
+  trackCore(t);
+  const folder = mkdtempSync(path.join(tmpdir(), "litzsim-sweep-"));
+  const file = path.join(folder, "buck.litzsim");
+  const document = JSON.parse(readFileSync(new URL("../examples/buck.litzsim", import.meta.url), "utf8"));
+  document.simulation.stopTime_s = 0.0042;
+  writeFileSync(file, JSON.stringify(document));
+  const host = await activate();
+  t.after(async () => {
+    await host.dispose();
+    rmSync(folder, { recursive: true, force: true });
+  });
+  const call = coreCall((op, input) => host.operations[op](input));
+  const { revision } = await call("inspect", { file });
+  async function sweep(form) {
+    const { from_s, to_s } = sweepInterval(form, document.simulation);
+    const batch = {
+      version: 1, targets: { x: { op: "setParameter", id: "R1", key: "resistance_ohm" } },
+      cases: [20, 30, 40].map(x => ({ caseId: "r" + x, values: { x } })),
+      measures: ["average", "ripple"].map(stat => ({ id: stat, stat, channel: "VC_V", from_s, to_s })),
+    };
+    const { batchId } = await call("batchStart", { file, document, expectedRevision: revision, batch });
+    return waitFor(async () => {
+      const status = await call("batchStatus", { batchId });
+      return status.done && status.rows;
+    });
+  }
+  assert.deepEqual((await sweep({})).map(row => row.status), ["completed", "completed", "completed"]);
+  const outside = await sweep({ to: "4.3" });
+  assert.equal(outside.length, 3);
+  for (const row of outside) {
+    assert.equal(row.status, "failed");
+    assert.equal(row.stage, "measurement");
+    assert.equal(row.error.code, "incompleteInterval");
   }
 });
 
