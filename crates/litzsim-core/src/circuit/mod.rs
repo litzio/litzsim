@@ -1058,6 +1058,16 @@ impl Document {
             definition.routes.clear();
             definition.source = None;
         }
+        // Net IDs determine node ordering, but terminals within a net
+        // are addressed by name, independent of their order in the file.
+        for pins in circuit.nets.values_mut().chain(
+            circuit
+                .subcircuits
+                .values_mut()
+                .flat_map(|definition| definition.nets.values_mut()),
+        ) {
+            pins.sort_unstable();
+        }
         for part in circuit.parts.values_mut().chain(
             circuit
                 .subcircuits
