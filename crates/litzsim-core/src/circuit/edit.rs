@@ -655,7 +655,10 @@ fn apply_batch(
         let direct = match op {
             Operation::MoveJunction { .. } | Operation::DragSegment { .. } => true,
             Operation::Connect {
-                via_grid, attach_a, attach_b, ..
+                via_grid,
+                attach_a,
+                attach_b,
+                ..
             } => via_grid.is_some() || attach_a.is_some() || attach_b.is_some(),
             _ => false,
         };

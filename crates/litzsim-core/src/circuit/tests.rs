@@ -2561,7 +2561,12 @@ fn port_edit_can_trap_an_automatic_branch_without_touching_the_fixed_wire() {
     };
     let edited = apply_in(&before, &before.revision(), &[op], Some("A")).unwrap();
     assert_eq!(edited.document.0.nets, before.0.nets);
-    assert!(crate::layout::layout(&edited.document).unwrap().issues.is_empty());
+    assert!(
+        crate::layout::layout(&edited.document)
+            .unwrap()
+            .issues
+            .is_empty()
+    );
     let changes = &edited.receipt.route_changes;
     assert_eq!(changes.len(), 1);
     assert!(changes[0].yielded && changes[0].scope.is_none());
@@ -2597,7 +2602,7 @@ fn port_edit_frees_both_ends_of_the_same_automatic_net() {
             }
         }
         let (u, v) = (format!("l{k}.p"), format!("r{k}.ref"));
-        file["nets"][format!("a{k}")] = json!([u,v]);
+        file["nets"][format!("a{k}")] = json!([u, v]);
         file["routes"][format!("a{k}")] = json!({
             "points":[[x,-4],[x,-1],[x+1,-1],[x+1,0]],
             "edges":[[0,1],[1,2],[2,3]],"pins":{(u):0,(v):3}
@@ -2855,12 +2860,20 @@ fn fixed_buck_moves_yield_only_blocking_routes_and_undo_together() {
     let buck = Document::from_bytes(BUCK).unwrap();
     let moved = route_batch(&buck, json!([{"op":"move","id":"PWM","grid":[4,0]}])).document;
     for (doc, ops, names) in [
-        (&buck, json!([{"op":"move","id":"C1","grid":[18,6]}]), vec!["ground"]),
-        (&moved, json!([
-            {"op":"move","id":"C1","grid":[18,3]},
-            {"op":"move","id":"C1","grid":[18,6]},
-            {"op":"move","id":"PWM","grid":[4,2]}
-        ]), vec!["ground", "input"]),
+        (
+            &buck,
+            json!([{"op":"move","id":"C1","grid":[18,6]}]),
+            vec!["ground"],
+        ),
+        (
+            &moved,
+            json!([
+                {"op":"move","id":"C1","grid":[18,3]},
+                {"op":"move","id":"C1","grid":[18,6]},
+                {"op":"move","id":"PWM","grid":[4,2]}
+            ]),
+            vec!["ground", "input"],
+        ),
     ] {
         let edited = route_batch(doc, ops);
         let receipt = &edited.receipt;
@@ -2881,25 +2894,37 @@ fn fixed_buck_moves_yield_only_blocking_routes_and_undo_together() {
         if names.len() == 1 {
             assert_eq!(reopened.0.routes["input"], doc.0.routes["input"]);
         }
-        let restored = undo(&reopened, &receipt.after_revision, &receipt.before_revision, doc).unwrap();
+        let restored = undo(
+            &reopened,
+            &receipt.after_revision,
+            &receipt.before_revision,
+            doc,
+        )
+        .unwrap();
         assert_eq!(restored.document.to_bytes(), doc.to_bytes());
         assert!(restored.receipt.route_changes.iter().all(|c| !c.yielded));
     }
-    let mixed = route_batch(&moved, json!([
-        {"op":"clearNetRoute","netId":"input"},
-        {"op":"move","id":"C1","grid":[18,6]},
-        {"op":"move","id":"PWM","grid":[4,2]}
-    ]));
+    let mixed = route_batch(
+        &moved,
+        json!([
+            {"op":"clearNetRoute","netId":"input"},
+            {"op":"move","id":"C1","grid":[18,6]},
+            {"op":"move","id":"PWM","grid":[4,2]}
+        ]),
+    );
     assert_eq!(mixed.receipt.route_changes.len(), 2);
     for c in mixed.receipt.route_changes {
         assert_eq!(c.yielded, c.net_id == "ground");
     }
     let d = fixed_buck();
-    let moves = |x, y| serde_json::from_value::<Vec<Operation>>(json!([
-        {"op":"move","id":"C1","grid":[18,3]},
-        {"op":"move","id":"C1","grid":[x,y]},
-        {"op":"move","id":"PWM","grid":[4,4]}
-    ])).unwrap();
+    let moves = |x, y| {
+        serde_json::from_value::<Vec<Operation>>(json!([
+            {"op":"move","id":"C1","grid":[18,3]},
+            {"op":"move","id":"C1","grid":[x,y]},
+            {"op":"move","id":"PWM","grid":[4,4]}
+        ]))
+        .unwrap()
+    };
     let shifted = apply(&d, &d.revision(), &moves(15, 6)).unwrap();
     assert!(shifted.receipt.route_changes[0].yielded);
     assert_eq!(shifted.receipt.route_changes[0].net_id, "ground");
@@ -2935,26 +2960,41 @@ fn fixed_buck_moves_yield_only_blocking_routes_and_undo_together() {
 #[test]
 fn folding_and_expanding_buck_reports_the_destination_of_each_yield() {
     let d = Document::from_bytes(BUCK).unwrap();
-    let folded = route_batch(&d, json!([
-        {"op":"createSubcircuit","ids":["C1","R1"],"name":"Block"}
-    ]));
+    let folded = route_batch(
+        &d,
+        json!([
+            {"op":"createSubcircuit","ids":["C1","R1"],"name":"Block"}
+        ]),
+    );
     let changes = &folded.receipt.route_changes;
     assert_eq!(changes.len(), 2);
     assert!(changes[0].scope.is_none() && changes[0].yielded);
     assert_eq!(changes[1].scope.as_deref(), Some("Block"));
     assert!(!changes[1].yielded);
-    assert!(folded.document.0.subcircuits["Block"].routes.contains_key("ground"));
+    assert!(
+        folded.document.0.subcircuits["Block"]
+            .routes
+            .contains_key("ground")
+    );
 
     // The destination was already automatic. Only the incoming tree yields.
-    let moved = route_batch(&folded.document, json!([{"op":"move","id":"X1","grid":[12,0]}]));
-    let expanded = route_batch(&moved.document, json!([{"op":"expandSubcircuit","id":"X1"}]));
+    let moved = route_batch(
+        &folded.document,
+        json!([{"op":"move","id":"X1","grid":[12,0]}]),
+    );
+    let expanded = route_batch(
+        &moved.document,
+        json!([{"op":"expandSubcircuit","id":"X1"}]),
+    );
     let changes = &expanded.receipt.route_changes;
     assert_eq!(changes.len(), 1);
     assert!(changes[0].yielded && changes[0].scope.is_none());
     assert_eq!(changes[0].net_id, "ground");
     assert_eq!((changes[0].before, changes[0].after), ("auto", "auto"));
-    assert_eq!(expanded.document.0.nets["ground"],
-        ["GND.ref", "V1.n", "D1.a", "VC.n", "X1_C1.n", "X1_R1.n"]);
+    assert_eq!(
+        expanded.document.0.nets["ground"],
+        ["GND.ref", "V1.n", "D1.a", "VC.n", "X1_C1.n", "X1_R1.n"]
+    );
     assert_eq!(expanded.document.0.routes["input"], d.0.routes["input"]);
 }
 
@@ -2964,10 +3004,18 @@ fn moving_q3l_retries_the_other_rail_after_the_obstruction_yields() {
     for (y, released) in [(12, "neutral"), (19, "ret")] {
         let movement = json!({"op":"move","id":"Q3L","grid":[34,y]});
         let edited = route_batch(&d, json!([movement]));
-        let expected = route_batch(&d, json!([{"op":"clearNetRoute","netId":released}, movement]));
+        let expected = route_batch(
+            &d,
+            json!([{"op":"clearNetRoute","netId":released}, movement]),
+        );
         assert_eq!(edited.document.to_bytes(), expected.document.to_bytes());
-        let changes = edited.receipt.route_changes.iter().filter(|c| c.yielded)
-            .map(|c| c.net_id.as_str()).collect::<Vec<_>>();
+        let changes = edited
+            .receipt
+            .route_changes
+            .iter()
+            .filter(|c| c.yielded)
+            .map(|c| c.net_id.as_str())
+            .collect::<Vec<_>>();
         assert_eq!(changes, [released]);
     }
 }

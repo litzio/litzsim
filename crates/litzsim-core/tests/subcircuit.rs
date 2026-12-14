@@ -1032,7 +1032,10 @@ fn ports_are_the_block_terminals() {
     assert_eq!(change.receipt.route_changes.len(), 2);
     let stored = serde_json::to_value(&change.document).unwrap();
     assert_eq!(stored["routes"]["ref"]["pins"]["X1.command"], 1);
-    assert_eq!(stored["subcircuits"]["Drive"]["routes"]["a"]["pins"]["command.p"], 0);
+    assert_eq!(
+        stored["subcircuits"]["Drive"]["routes"]["a"]["pins"]["command.p"],
+        0
+    );
     assert_eq!(document(&stored).to_bytes(), change.document.to_bytes());
 
     // A port no block wires can be deleted.
