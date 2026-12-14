@@ -331,6 +331,49 @@ fn fold(original: &Value, stop: f64, ids: &[&str], name: &str) -> Document {
 }
 
 #[test]
+fn folding_unrouted_pfc_rails_separates_ports_and_keeps_connections() {
+    // Both rails in pfc-dq-switch start at the same voltage sensor.
+    let source = json!({
+        "version":21, "simulation":{"timeStep_s":1e-6,"stopTime_s":0.001},
+        "parts":{
+            "Sense":{"type":"voltageSensor","parameters":{"gain":1}},
+            "Link":{"type":"capacitor","parameters":{"capacitance_F":0.005,"initialVoltage_V":400}},
+            "Ground":{"type":"ground","parameters":{}}
+        },
+        "nets":{"bus":["Sense.p","Link.p"],"g":["Sense.n","Link.n","Ground.ref"]},
+        "layout":{"Sense":{"x":35,"y":9},"Link":{"x":45,"y":9},"Ground":{"x":45,"y":13}}
+    });
+    let folded = fold(&source, 0.001, &["Sense"], "PFC");
+    let reopened = Document::from_bytes(&folded.to_bytes()).unwrap();
+    let stored = json!(reopened);
+    let body = &stored["subcircuits"]["PFC"];
+    for rail in ["bus", "g"] {
+        assert_eq!(body["parts"][rail]["parameters"]["side"], "left");
+        assert_eq!(
+            reopened.inspect().pin_nets[&format!("X1.{rail}")],
+            Some(rail)
+        );
+    }
+    assert_ne!(body["layout"]["bus"]["y"], body["layout"]["g"]["y"]);
+
+    let flat = reopened.flatten().unwrap();
+    let expanded = edit(
+        &reopened,
+        None,
+        json!([{"op":"expandSubcircuit","id":"X1"}]),
+    )
+    .unwrap();
+    for (doc, prefix) in [(flat.as_ref(), "X1/"), (&expanded, "X1_")] {
+        let pins = doc.inspect().pin_nets;
+        for (rail, pin) in [("bus", "p"), ("g", "n")] {
+            assert_eq!(pins[&format!("{prefix}Sense.{pin}")], Some(rail));
+            assert_eq!(pins[&format!("Link.{pin}")], Some(rail));
+        }
+        assert_eq!(pins["Ground.ref"], Some("g"));
+    }
+}
+
+#[test]
 fn pfc_control_in_one_definition_runs_like_the_flat_circuit() {
     let original = serde_json::from_str(include_str!("../../../examples/pfc.litzsim")).unwrap();
     let stop = 0.003;
@@ -518,12 +561,17 @@ fn clock_refusal_reports_all_affected_groups_and_selecting_them_succeeds() {
         .into_iter()
         .chain(error.related_ids)
         .collect();
-    edit(
+    let folded = edit(
         &original,
         None,
         json!([{"op":"createSubcircuit","ids":whole_groups,"name":"Loop"}]),
     )
     .unwrap();
+    // These outputs share a row but occupy different columns.
+    let stored = json!(folded);
+    let layout = &stored["subcircuits"]["Loop"]["layout"];
+    assert_eq!(layout["current_feedback"]["y"], layout["ZOH_I"]["y"]);
+    assert_eq!(layout["voltage_feedback"]["y"], layout["ZOH_V"]["y"]);
 }
 
 #[test]

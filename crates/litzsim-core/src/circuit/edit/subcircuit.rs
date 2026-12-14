@@ -236,7 +236,6 @@ impl Document {
             selected_names.insert(id.clone(), replacement);
         }
         // With fixed wires, keep new ports outside the selected symbols.
-        // Two outputs of the same PWM must not occupy the same point.
         let anchors = (!inner.routes.is_empty()).then(|| {
             let left = inner.layout.values().map(|at| at.x).min().unwrap();
             let right = inner.layout.values().map(|at| at.x).max().unwrap();
@@ -274,12 +273,16 @@ impl Document {
             if let Some((left, right, pins)) = &anchors {
                 position.x = if side == "left" { *left } else { *right };
                 position.y = i32::try_from(pins[at][1]).unwrap_or(position.y);
-                while !occupied.insert((side, position.y)) {
-                    position.y = position
-                        .y
-                        .checked_add(2)
-                        .ok_or_else(|| Error::invalid(external, "Port outside the grid range"))?;
-                }
+            }
+            // Without fixed wires, ports on the same side can share a row in different columns.
+            let x = position
+                .x
+                .saturating_add(if side == "left" { -4 } else { 4 });
+            while !occupied.insert((side, x, position.y)) {
+                position.y = position
+                    .y
+                    .checked_add(2)
+                    .ok_or_else(|| Error::invalid(external, "Port outside the grid range"))?;
             }
             let part = Part {
                 kind: kind.into(),
@@ -293,9 +296,7 @@ impl Document {
             inner.layout.insert(
                 external.to_owned(),
                 Placement {
-                    x: position
-                        .x
-                        .saturating_add(if side == "left" { -4 } else { 4 }),
+                    x,
                     y: position.y,
                     ..Default::default()
                 },
