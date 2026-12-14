@@ -1,0 +1,727 @@
+{
+  "version": 21,
+  "subcircuits": {
+    "PFC": {
+      "parts": {
+        "Carrier": {
+          "type": "carrier",
+          "parameters": {
+            "amplitude_pp": 1.0,
+            "frequency_Hz": 62500.0,
+            "offset": 0.5,
+            "phase_deg": 0.0,
+            "waveform": 0.0
+          }
+        },
+        "Choke": {
+          "type": "inductor",
+          "parameters": {
+            "inductance_H": 0.001,
+            "initialCurrent_A": 0.0
+          }
+        },
+        "Duty": {
+          "type": "mathFunction",
+          "parameters": {
+            "expression": "x1+x2",
+            "inputCount": 2.0
+          }
+        },
+        "Ed": {
+          "type": "mathFunction",
+          "parameters": {
+            "expression": "x1-x2",
+            "inputCount": 2.0
+          }
+        },
+        "Eq": {
+          "type": "gain",
+          "parameters": {
+            "gain": -1.0
+          }
+        },
+        "FastH": {
+          "type": "nmos",
+          "parameters": {}
+        },
+        "FastHcmd": {
+          "type": "comparator",
+          "parameters": {}
+        },
+        "FastL": {
+          "type": "nmos",
+          "parameters": {}
+        },
+        "FastLcmd": {
+          "type": "not",
+          "parameters": {}
+        },
+        "Grid": {
+          "type": "sine",
+          "parameters": {
+            "amplitude_V": "240*sqrt(2)",
+            "frequency_Hz": 50.0,
+            "thetaOutput": "zeroToTwoPi"
+          },
+          "record": {
+            "voltage": true
+          }
+        },
+        "Inverse": {
+          "type": "dqToAlphaBeta",
+          "parameters": {
+            "alignment": "sin"
+          }
+        },
+        "Line": {
+          "type": "currentSensor",
+          "parameters": {
+            "gain": 1.0
+          },
+          "record": {
+            "output": true
+          }
+        },
+        "Mod": {
+          "type": "mathFunction",
+          "parameters": {
+            "expression": "(240*sqrt(2)*sin(x3)-x2)/x1",
+            "inputCount": 3.0
+          },
+          "record": {
+            "output": true
+          }
+        },
+        "Notch": {
+          "type": "transferFunction",
+          "parameters": {
+            "expression": "(s^2+394784.176)/(s^2+500*s+394784.176)"
+          }
+        },
+        "Park": {
+          "type": "alphaBetaToDq",
+          "parameters": {
+            "alignment": "sin"
+          },
+          "record": {
+            "output": true
+          }
+        },
+        "Peak": {
+          "type": "pi",
+          "parameters": {
+            "initialIntegral": 11.785,
+            "ki": 15.0,
+            "kp": 0.6,
+            "max": 25.0,
+            "min": 0.0
+          },
+          "record": {
+            "output": true
+          }
+        },
+        "Quadrature": {
+          "type": "transferFunction",
+          "parameters": {
+            "expression": "(2*pi*50-s)/(s+2*pi*50)"
+          },
+          "record": {
+            "output": true
+          }
+        },
+        "Sense": {
+          "type": "voltageSensor",
+          "parameters": {
+            "gain": 1.0
+          }
+        },
+        "SlowH": {
+          "type": "nmos",
+          "parameters": {}
+        },
+        "SlowHcmd": {
+          "type": "not",
+          "parameters": {}
+        },
+        "SlowL": {
+          "type": "nmos",
+          "parameters": {}
+        },
+        "SlowLcmd": {
+          "type": "pwm",
+          "parameters": {
+            "duty": 0.5,
+            "frequency_Hz": 50.0
+          }
+        },
+        "TagFastHg": {
+          "type": "label",
+          "parameters": {
+            "text": "FastH"
+          }
+        },
+        "TagFastLg": {
+          "type": "label",
+          "parameters": {
+            "text": "FastL"
+          }
+        },
+        "TagSlowHg": {
+          "type": "label",
+          "parameters": {
+            "text": "SlowH"
+          }
+        },
+        "TagSlowLg": {
+          "type": "label",
+          "parameters": {
+            "text": "SlowL"
+          }
+        },
+        "Tagamps": {
+          "type": "label",
+          "parameters": {
+            "text": "iGrid"
+          }
+        },
+        "Tagang": {
+          "type": "label",
+          "parameters": {
+            "text": "theta"
+          }
+        },
+        "Tagangle": {
+          "type": "label",
+          "parameters": {
+            "text": "theta"
+          }
+        },
+        "Tagdc": {
+          "type": "label",
+          "parameters": {
+            "text": "Vdc"
+          }
+        },
+        "Tagfh": {
+          "type": "label",
+          "parameters": {
+            "text": "FastH"
+          }
+        },
+        "Tagfl": {
+          "type": "label",
+          "parameters": {
+            "text": "FastL"
+          }
+        },
+        "Tagline": {
+          "type": "label",
+          "parameters": {
+            "text": "iGrid"
+          }
+        },
+        "Taglink": {
+          "type": "label",
+          "parameters": {
+            "text": "Vdc"
+          }
+        },
+        "Tagphase": {
+          "type": "label",
+          "parameters": {
+            "text": "theta"
+          }
+        },
+        "Tagsh": {
+          "type": "label",
+          "parameters": {
+            "text": "SlowH"
+          }
+        },
+        "Tagsl": {
+          "type": "label",
+          "parameters": {
+            "text": "SlowL"
+          }
+        },
+        "Tagth": {
+          "type": "label",
+          "parameters": {
+            "text": "theta"
+          }
+        },
+        "Tagv": {
+          "type": "label",
+          "parameters": {
+            "text": "Vdc"
+          }
+        },
+        "Ud": {
+          "type": "pi",
+          "parameters": {
+            "initialIntegral": 0.0,
+            "ki": 360.0,
+            "kp": 6.0,
+            "max": 90.0,
+            "min": -90.0
+          }
+        },
+        "Uq": {
+          "type": "pi",
+          "parameters": {
+            "initialIntegral": 0.0,
+            "ki": 360.0,
+            "kp": 6.0,
+            "max": 90.0,
+            "min": -90.0
+          }
+        },
+        "Verror": {
+          "type": "mathFunction",
+          "parameters": {
+            "expression": "400-x1",
+            "inputCount": 1.0
+          }
+        },
+        "bus": {
+          "type": "port",
+          "parameters": {
+            "side": "right"
+          }
+        },
+        "g": {
+          "type": "port",
+          "parameters": {
+            "side": "right"
+          }
+        }
+      },
+      "nets": {
+        "net1": [
+          "Grid.p",
+          "Choke.p"
+        ],
+        "net10": [
+          "Tagv.p",
+          "Sense.out"
+        ],
+        "net11": [
+          "Taglink.p",
+          "Verror.in1"
+        ],
+        "net12": [
+          "Tagdc.p",
+          "Mod.in1"
+        ],
+        "net13": [
+          "Sense.p",
+          "FastH.d",
+          "SlowH.d",
+          "bus.p"
+        ],
+        "net14": [
+          "Sense.n",
+          "FastL.s",
+          "SlowL.s",
+          "g.p"
+        ],
+        "net15": [
+          "Verror.out",
+          "Notch.in"
+        ],
+        "net16": [
+          "Notch.out",
+          "Peak.in"
+        ],
+        "net17": [
+          "Peak.out",
+          "Ed.in1"
+        ],
+        "net18": [
+          "Quadrature.out",
+          "Park.beta"
+        ],
+        "net19": [
+          "Park.d",
+          "Ed.in2"
+        ],
+        "net2": [
+          "Grid.n",
+          "SlowH.s",
+          "SlowL.d"
+        ],
+        "net20": [
+          "Park.q",
+          "Eq.in"
+        ],
+        "net21": [
+          "Ed.out",
+          "Ud.in"
+        ],
+        "net22": [
+          "Eq.out",
+          "Uq.in"
+        ],
+        "net23": [
+          "Ud.out",
+          "Inverse.d"
+        ],
+        "net24": [
+          "Uq.out",
+          "Inverse.q"
+        ],
+        "net25": [
+          "Inverse.alpha",
+          "Mod.in2"
+        ],
+        "net26": [
+          "Mod.in3",
+          "Tagangle.p"
+        ],
+        "net27": [
+          "Mod.out",
+          "Duty.in1"
+        ],
+        "net28": [
+          "FastH.g",
+          "TagFastHg.p"
+        ],
+        "net29": [
+          "FastL.g",
+          "TagFastLg.p"
+        ],
+        "net3": [
+          "Grid.theta",
+          "Tagphase.p"
+        ],
+        "net30": [
+          "SlowH.g",
+          "TagSlowHg.p"
+        ],
+        "net31": [
+          "SlowL.g",
+          "TagSlowLg.p"
+        ],
+        "net32": [
+          "SlowLcmd.out",
+          "SlowHcmd.in",
+          "Tagsl.p"
+        ],
+        "net33": [
+          "SlowHcmd.out",
+          "Tagsh.p",
+          "Duty.in2"
+        ],
+        "net34": [
+          "Duty.out",
+          "FastHcmd.plus"
+        ],
+        "net35": [
+          "Carrier.out",
+          "FastHcmd.minus"
+        ],
+        "net36": [
+          "FastHcmd.out",
+          "FastLcmd.in",
+          "Tagfh.p"
+        ],
+        "net37": [
+          "FastLcmd.out",
+          "Tagfl.p"
+        ],
+        "net4": [
+          "Choke.n",
+          "Line.p"
+        ],
+        "net5": [
+          "Line.n",
+          "FastH.s",
+          "FastL.d"
+        ],
+        "net6": [
+          "Line.out",
+          "Tagline.p"
+        ],
+        "net7": [
+          "Tagth.p",
+          "Park.theta"
+        ],
+        "net8": [
+          "Tagang.p",
+          "Inverse.theta"
+        ],
+        "net9": [
+          "Tagamps.p",
+          "Quadrature.in",
+          "Park.alpha"
+        ]
+      },
+      "layout": {
+        "Carrier": {
+          "x": 70,
+          "y": 27
+        },
+        "Choke": {
+          "x": 8,
+          "y": 4
+        },
+        "Duty": {
+          "x": 70,
+          "y": 21
+        },
+        "Ed": {
+          "x": 31,
+          "y": 27
+        },
+        "Eq": {
+          "x": 31,
+          "y": 34
+        },
+        "FastH": {
+          "x": 21,
+          "y": 4
+        },
+        "FastHcmd": {
+          "x": 79,
+          "y": 21
+        },
+        "FastL": {
+          "x": 21,
+          "y": 14
+        },
+        "FastLcmd": {
+          "x": 87,
+          "y": 21
+        },
+        "Grid": {
+          "x": 3,
+          "y": 9
+        },
+        "Inverse": {
+          "x": 50,
+          "y": 30
+        },
+        "Line": {
+          "x": 14,
+          "y": 4
+        },
+        "Mod": {
+          "x": 62,
+          "y": 30
+        },
+        "Notch": {
+          "x": 21,
+          "y": 21
+        },
+        "Park": {
+          "x": 22,
+          "y": 30
+        },
+        "Peak": {
+          "x": 30,
+          "y": 21
+        },
+        "Quadrature": {
+          "x": 13,
+          "y": 34
+        },
+        "Sense": {
+          "x": 35,
+          "y": 9
+        },
+        "SlowH": {
+          "x": 29,
+          "y": 4
+        },
+        "SlowHcmd": {
+          "x": 55,
+          "y": 14
+        },
+        "SlowL": {
+          "x": 29,
+          "y": 14
+        },
+        "SlowLcmd": {
+          "x": 46,
+          "y": 14
+        },
+        "TagFastHg": {
+          "x": 17,
+          "y": 3
+        },
+        "TagFastLg": {
+          "x": 17,
+          "y": 13
+        },
+        "TagSlowHg": {
+          "x": 25,
+          "y": 3
+        },
+        "TagSlowLg": {
+          "x": 25,
+          "y": 13
+        },
+        "Tagamps": {
+          "x": 3,
+          "y": 28
+        },
+        "Tagang": {
+          "x": 50,
+          "y": 37,
+          "rotation": 180
+        },
+        "Tagangle": {
+          "x": 55,
+          "y": 35
+        },
+        "Tagdc": {
+          "x": 54,
+          "y": 25
+        },
+        "Tagfh": {
+          "x": 83,
+          "y": 16
+        },
+        "Tagfl": {
+          "x": 92,
+          "y": 16
+        },
+        "Tagline": {
+          "x": 14,
+          "y": 0
+        },
+        "Taglink": {
+          "x": 6,
+          "y": 20
+        },
+        "Tagphase": {
+          "x": 7,
+          "y": 8
+        },
+        "Tagsh": {
+          "x": 60,
+          "y": 10
+        },
+        "Tagsl": {
+          "x": 50,
+          "y": 10
+        },
+        "Tagth": {
+          "x": 22,
+          "y": 37,
+          "rotation": 180
+        },
+        "Tagv": {
+          "x": 39,
+          "y": 8
+        },
+        "Ud": {
+          "x": 40,
+          "y": 27
+        },
+        "Uq": {
+          "x": 40,
+          "y": 34
+        },
+        "Verror": {
+          "x": 14,
+          "y": 21
+        },
+        "bus": {
+          "x": 42,
+          "y": 0,
+          "rotation": 180
+        },
+        "g": {
+          "x": 42,
+          "y": 17,
+          "rotation": 180
+        }
+      }
+    }
+  },
+  "parts": {
+    "Demand": {
+      "type": "step",
+      "parameters": {
+        "after": 6.0,
+        "before": 5.0,
+        "stepTime_s": 0.02
+      },
+      "record": {
+        "output": true
+      }
+    },
+    "Ground": {
+      "type": "ground",
+      "parameters": {}
+    },
+    "Link": {
+      "type": "capacitor",
+      "parameters": {
+        "capacitance_F": 0.005,
+        "esr_ohm": 0.0,
+        "initialVoltage_V": 400.0
+      },
+      "record": {
+        "voltage": true
+      }
+    },
+    "Load": {
+      "type": "signalCurrent",
+      "parameters": {
+        "gain": 1.0
+      }
+    },
+    "X1": {
+      "type": "subcircuit",
+      "definition": "PFC",
+      "parameters": {}
+    }
+  },
+  "nets": {
+    "net13": [
+      "Link.p",
+      "Load.p",
+      "X1.bus"
+    ],
+    "net14": [
+      "Ground.ref",
+      "Link.n",
+      "Load.n",
+      "X1.g"
+    ],
+    "net38": [
+      "Load.in",
+      "Demand.out"
+    ]
+  },
+  "layout": {
+    "Demand": {
+      "x": 15,
+      "y": 0
+    },
+    "Ground": {
+      "x": 9,
+      "y": 5
+    },
+    "Link": {
+      "x": 9,
+      "y": 0
+    },
+    "Load": {
+      "x": 21,
+      "y": 0
+    },
+    "X1": {
+      "x": 0,
+      "y": 0
+    }
+  },
+  "simulation": {
+    "timeStep_s": 5e-7,
+    "stopTime_s": 0.18,
+    "outputStep_s": 2e-6,
+    "integrationMethod": "trapezoidal"
+  }
+}
