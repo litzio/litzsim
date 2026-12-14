@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { exampleDrawings, openCircuits, startRequest } from "./host.mjs";
 import {
   TRACE_COLORS, addPlotSignal, applyToAll, autoRange, axisUnits, defaultRun, formatValue, keepSignals, keepView, niceStep, panRange, readTimeAxis, ticks, toggleSignalAxis,
-  hangulToKeys, plotRanges, plotSignalLabel, renamePlotSignal, resetPlotRanges, searchPlotChannels, showsTimeAxis, tickLabels, timeAxisProblem, zoomAxis, zoomRange,
+  hangulToKeys, plotRanges, plotSignalLabel, renamePlotSignal, resetPlotRanges, searchPlotChannels, graphDoubleClickAction, showsTimeAxis, tickLabels, timeAxisProblem, zoomAxis, zoomRange,
 } from "./plot.js";
 import { CATEGORIES, CHOICES, DUTY_UPDATE_LABELS, PARAMETER_LABELS, PARTS, RECORDING_LABELS, ROTATE_SHORTCUT, formatSI, libraryCategories, partLabel, shortcutOf } from "./parts.js";
 import {
@@ -1785,6 +1785,11 @@ test("trace colors stay assigned as signals are added, removed and reordered by 
   assert.equal(replaced.at(-1).color, signals[0].color);
   const [newRun] = keepSignals([{ signals: replaced }], [...remaining].reverse());
   assert.deepEqual(newRun.signals, remaining);
+});
+
+test("double-click opens signal search only for an empty graph", () => {
+  assert.equal(graphDoubleClickAction([]), "addSignal");
+  assert.equal(graphDoubleClickAction([{ name: "Vout" }]), "fullView");
 });
 
 test("a shared time axis is shown on the last graph, including a single graph", () => {
