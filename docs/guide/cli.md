@@ -318,6 +318,21 @@ Litzio 화면의 **측정 → 노드 전압계** 또는 `N`으로 배치한 뒤,
 
 [파형 파일 규격](file-format.md#파형-파일)을 참고합니다.
 
+### 파형을 SVG로 저장하기
+
+벅의 출력 전압과 PWM 게이트를 처음 200 µs 동안 같은 시간축으로 그립니다.
+
+```powershell
+litzsim run examples/buck.litzsim demo.litzwave
+litzsim plot demo.litzwave report.svg --panel VC_V --panel PWM_out --from 0 --to 2e-4
+```
+
+- `run` 또는 `runs`의 `channels`에서 신호 이름을 확인합니다. 같은 패널에는 `--panel a,b`처럼 쉼표로 구분하고, 패널을 위에서 아래로 추가할 때마다 `--panel`을 반복합니다. 한 패널만 그리면 `--channels a,b`도 쓸 수 있습니다. 두 옵션을 섞을 수 없습니다.
+- `--from`과 `--to`는 초 단위입니다. 생략한 쪽은 첫 기록 또는 마지막 기록 시각을 씁니다. 기록 범위 안에서 시작보다 늦은 끝을 고르고, 구간에 원본 행이 하나 이상 있어야 합니다.
+- `wave`처럼 파형 파일이나 [실행 폴더](runs.md)를 받습니다. 진행 중이거나 중지된 실행은 공개된 기록까지만 그리고 `complete: false`와 `writtenTime`을 반환합니다. 실패한 실행과 아직 기록이 없는 실행은 그릴 수 없습니다. 파일을 직접 지정하면 실행 상태를 알 수 없어 `complete: true`로 표시합니다.
+- [파형 화면](waveform.md)은 시간축을 확대해도 전체 기록 기준의 자동 세로축을 유지합니다. 보고서 그림은 **선택 구간의 최소·최대**에서 위아래로 폭의 5%씩 여백을 둡니다. 상수는 절댓값의 10%씩, 0은 ±1입니다. 시간축 눈금은 맨 아래에만 표시합니다.
+- 출력 이름은 소문자 `.svg`로 끝나야 합니다. 같은 이름의 파일은 새 그림을 다 쓴 뒤 원자적으로 교체합니다. 응답에는 패널별 신호(`panels`), 중복을 뺀 `channels`, `timeRange`, `writtenTime`, `complete`, `width`, `height`, `bytes`, `warnings`가 들어 있습니다.
+
 ### 변압기 부하와 등록 CLLC 예제
 
 [변압기 부하 예제](../../examples/ideal-transformer.litzsim)는 플러그인의 예제 목록에 포함됩니다. 플러그인에서 파일을 열고 실행하거나 `litzsim run examples/ideal-transformer.litzsim transformer.litzwave`로 실행합니다. `litzsim measure transformer.litzwave --channel VM1_V --channel AM1_A --from 0 --to 4e-6`로 2차의 8 V와 4 A를 확인할 수 있습니다. 회로 편집기의 [수동 소자]에서 이상 변압기를 배치하고, 속성에서 양수 권수비(1차 ÷ 2차)를 편집합니다. 두 권선의 점은 `p1`과 `p2` 쪽에 표시됩니다. 점 극성을 바꾸려면 해당 권선의 배선을 맞바꿉니다.

@@ -1,6 +1,7 @@
 //! Standalone light-paper rendering of the same scene as plugin/schematic.jsx.
+use crate::svg::{self, FONT, escape};
 use litzsim_core::{
-    circuit::{PartState, write_export},
+    circuit::PartState,
     layout::{Label, Layout, Rect, Segment, Stroke, Symbol},
 };
 use serde_json::{Value, json};
@@ -22,14 +23,13 @@ pub fn export(layout: &Layout<'_>, out: &Path, issues: bool) -> Result<Value, Va
     let width = bounds.max[0] + 32 - x;
     let height = bounds.max[1] + 32 - y;
     let mut svg = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="{x} {y} {width} {height}" font-family="'Pretendard Variable', Pretendard, 'Noto Sans KR', 'Malgun Gothic', 'Segoe UI', sans-serif" text-anchor="middle" dominant-baseline="central">
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="{x} {y} {width} {height}" font-family="{FONT}" text-anchor="middle" dominant-baseline="central">
 <rect x="{x}" y="{y}" width="{width}" height="{height}" fill="white"/>
 "#
     );
     draw(&mut svg, layout, issues).expect("writing to a String");
     svg.push_str("</svg>\n");
-    write_export(out, svg.as_bytes())
-        .map_err(|error| json!({"code":"ioError", "message":error.to_string()}))?;
+    svg::write(out, &svg)?;
     let mut warnings = layout
         .label_warnings
         .iter()
@@ -68,23 +68,6 @@ fn bounds(layout: &Layout<'_>, issues: bool) -> Option<Rect> {
         extend(pin.at);
     }
     Some(bounds)
-}
-
-fn escape(text: &str) -> String {
-    let mut escaped = String::new();
-    for c in text.chars() {
-        match c {
-            '&' => escaped.push_str("&amp;"),
-            '<' => escaped.push_str("&lt;"),
-            '>' => escaped.push_str("&gt;"),
-            '"' => escaped.push_str("&quot;"),
-            '\'' => escaped.push_str("&apos;"),
-            '\t' | '\r' | '\n' => escaped.push(c),
-            '\0'..='\u{1f}' | '\u{fffe}' | '\u{ffff}' => escaped.push('\u{fffd}'),
-            _ => escaped.push(c),
-        }
-    }
-    escaped
 }
 
 fn points<T: Display>(points: &[[T; 2]]) -> String {

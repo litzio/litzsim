@@ -580,6 +580,7 @@ fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
         ),
         (&["stop", "--help"], "Usage: litzsim stop ", "result.litzwave"),
         (&["runs", "--help"], "Usage: litzsim runs ", "canceled runs"),
+        (&["plot", "--help"], "Usage: litzsim plot ", "--channels"),
         (&["run", "--help"], "Usage: litzsim run ", "waveFile"),
         (
             &["measure", "--help"],
@@ -3532,6 +3533,11 @@ fn long_run_snapshots_and_releases_the_directory_after_stop() {
     let retained_wave = wave(retained_time);
     assert_eq!(retained_wave["writtenTime"], retained_time);
     assert_eq!(retained_wave["complete"], false);
+    let plot = folder.run(&["plot", run, "stopped.svg", "--channels", "VC_V"], true);
+    assert_eq!(plot["complete"], false);
+    assert_eq!(plot["timeRange"], json!([0.0, retained_time]));
+    assert_eq!(plot["writtenTime"], retained_time);
+    assert_eq!(plot["warnings"][0]["code"], "partialWaveform");
     let retained_measure = measure(written);
     assert_eq!(retained_measure["channels"], live_measure["channels"]);
     assert_eq!(retained_measure["writtenTime"], retained_time);
@@ -3609,6 +3615,43 @@ fn managed_buck_wave_matches_the_original_rows_and_failed_runs_have_no_wave() {
         wave_request(&folder, result.to_str().unwrap(), true, "0", "0.001", "40"),
         completed_view
     );
+    let plot = folder.run(
+        &["plot", run, "buck.svg", "--panel", "VC_V,L1_A", "--panel", "PWM_out"],
+        true,
+    );
+    assert_eq!(plot["runId"], completed["runId"]);
+    assert_eq!(plot["complete"], true);
+    assert_eq!(plot["panels"], json!([["VC_V", "L1_A"], ["PWM_out"]]));
+    assert_eq!(plot["timeRange"], completed_view["timeRange"]);
+    let out = folder.0.join("buck.svg");
+    let svg = std::fs::read_to_string(&out).unwrap();
+    assert_eq!(plot["bytes"], svg.len());
+    assert!(svg.contains("buck.litzsim") && svg.contains(completed["runId"].as_str().unwrap()));
+    assert!(svg.contains(">VC_V (V)</text>") && svg.contains(">L1_A (A)</text>"));
+    assert!(svg.contains(">PWM_out</text>") && svg.contains(">1 ms</text>"));
+    assert_eq!(svg.matches("<polyline").count(), 3);
+    assert_eq!(svg.matches("translate(").count(), 2);
+    let file = result.to_str().unwrap();
+    let zoom = folder.run(
+        &["plot", file, "buck.svg", "--channels", "PWM_out", "--to", "4e-5"],
+        true,
+    );
+    assert_eq!(zoom["timeRange"], json!([0.0, 4e-5]));
+    let zoom_svg = std::fs::read_to_string(&out).unwrap();
+    // All visible rows have gate = 1, so the padded Y axis is 0.9 to 1.1.
+    assert!(zoom_svg.contains(">900m</text>") && zoom_svg.contains(">1.1</text>"));
+    assert_eq!(zoom_svg.matches("<polyline").count(), 1);
+    for args in [
+        &["--panel", "VC_V", "--channels", "L1_A"][..],
+        &["--panel", "VC_V,VC_V"],
+        &["--panel", "missing"],
+        &["--panel", "VC_V", "--from", "NaN"],
+        &["--panel", "VC_V", "--to", "2"],
+    ] {
+        folder.run(&[&["plot", file, "buck.svg"][..], args].concat(), false);
+    }
+    folder.run(&["plot", file, "buck.png", "--panel", "VC_V"], false);
+    assert_eq!(std::fs::read_to_string(out).unwrap(), zoom_svg);
     let wave = litzsim_core::waves::read(&result).unwrap();
     let rows: Vec<_> = wave.rows().collect();
     let peak = (0..rows.len())
@@ -3781,6 +3824,8 @@ fn managed_buck_wave_matches_the_original_rows_and_failed_runs_have_no_wave() {
         wave_request(&folder, failed_dir, false, "0", "1", "10")["error"]["code"],
         "runNotCompleted"
     );
+    let failed_plot = folder.run(&["plot", failed_dir, "fail.svg", "--panel", "VC_V"], false);
+    assert_eq!(failed_plot["error"]["code"], "runNotCompleted");
     // The folder's runs, newest first; only the completed one describes a result.
     let listed = folder.run(&["runs", "."], true);
     let listed = listed["runs"].as_array().unwrap();
@@ -3919,6 +3964,13 @@ fn live_wave_and_measure_match_final_result_and_ignore_partial_trailing_rows() {
     let pending = partial_run.join("result.pending");
     std::fs::write(&pending, &split_bytes).unwrap();
     publish_status("running", flushed_time);
+
+    let live_plot = folder.run(
+        &["plot", partial_run.to_str().unwrap(), "live.svg", "--panel", "VC_V"],
+        true,
+    );
+    assert_eq!(live_plot["timeRange"], json!([first_time, flushed_time]));
+    assert_eq!(live_plot["complete"], false);
 
     let mut serve = folder
         .command()

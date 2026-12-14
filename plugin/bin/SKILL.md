@@ -26,3 +26,5 @@ description: "저장된 .litzsim 회로를 편집하고 회로도를 SVG로 저�
 노드 전압계의 연결별 기록은 `parts voltageProbe`의 `recordingCases`에서, 연결이 확인된 기록 오류의 채널 이름과 단위는 `alwaysRecordedChannel`에서 확인한다. 실제 실행의 채널 이름과 단위는 `run`의 `channels`를 읽는다. 전달함수는 `defaultParameters`의 수식으로 시작하거나, `parameters`의 `usedWhen`에 따라 분자와 분모 계수 쌍을 사용한다.
 
 `run FILE OUT`의 `OUT`은 소문자 `.litzwave`로 끝나야 한다(예: `out.litzwave`).
+
+보고서용 파형은 `litzsim plot WAVE_FILE|RUN_DIR OUT.svg --panel a,b [--panel c ...] [--from T0] [--to T1]`으로 저장한다. 같은 이름은 덮어쓰므로 경로를 확인한다. `run`·`runs`의 실제 채널명을 쓰고 단위가 다르면 패널을 나눈다. 한 패널은 `--channels a,b`로도 지정할 수 있다. 구간은 초 단위이며 생략하면 기록 전체다. 자동 세로축은 선택 구간 기준이다. 응답의 `panels`, `timeRange`, `writtenTime`, `complete`, `warnings`를 확인한다. 중지·진행 여부가 중요하면 실행 폴더를 입력하고, 미완료 그림은 기록 끝을 함께 알린다.

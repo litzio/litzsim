@@ -504,6 +504,15 @@ mod tests {
             .collect();
         assert!(rows.contains(&2) && rows.contains(&3), "{rows:?}");
 
+        // Inside one pixel the minimum is the very first row, not the left limit.
+        let compressed = step.view(&channels, 0.0, 4.0, 1).unwrap();
+        let rows: Vec<_> = compressed.channels[0]
+            .points
+            .iter()
+            .map(|p| p.row)
+            .collect();
+        assert_eq!(rows, [0, 2, 3, 5]);
+
         // Files keep the pair; a third row at one time is refused.
         let path =
             std::env::temp_dir().join(format!("litzsim-edge-{}.litzwave", std::process::id()));
@@ -1967,7 +1976,19 @@ impl Waveform {
     }
 
     fn push_point(&self, series: &mut Series<'_>, row: usize, column: usize) {
-        if series.points.last().is_none_or(|point| point.row < row) {
+        // Keep the other side of a selected step, even if it tied an earlier
+        // extremum. Equal timestamps always belong to the same visible bucket.
+        let values = self.row(row);
+        let other_limit = |i| {
+            let other = self.row(i);
+            values[0] == other[0] && values[column] != other[column]
+        };
+        let first = row - usize::from(row > 0 && other_limit(row - 1));
+        let last = row + usize::from(row + 1 < self.rows().len() && other_limit(row + 1));
+        for row in first..=last {
+            if series.points.last().is_some_and(|point| point.row >= row) {
+                continue;
+            }
             let values = self.row(row);
             series.points.push(Point {
                 row,

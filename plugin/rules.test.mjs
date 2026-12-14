@@ -1755,6 +1755,15 @@ test("a run of a circuit at a drive root starts in that root, not a drive-relati
   assert.deepEqual(startRequest({ ...payload, directory: "." }), { ...payload, directory: "." });
 });
 
+test("the waveform screen and plot SVG share tick, SI and palette vectors", () => {
+  const cases = JSON.parse(readFileSync(new URL("../tests/fixtures/plot.json", import.meta.url), "utf8"));
+  assert.deepEqual(TRACE_COLORS, cases.colors);
+  for (const [span, count, expected] of cases.niceStep) assert.equal(niceStep(span, count), expected);
+  for (const [low, high, step, expected] of cases.ticks) assert.deepEqual(ticks(low, high, step), expected);
+  for (const [values, step, unit, expected] of cases.tickLabels) assert.deepEqual(tickLabels(values, step, unit), expected);
+  for (const [value, unit, digits, expected] of cases.formatSI) assert.equal(formatSI(value, { unit, digits }), expected);
+});
+
 test("waveform grids use 1-2-5 steps, and a custom step that would flood the plot is refused", () => {
   assert.equal(niceStep(1e-3, 10), 1e-4);
   assert.equal(niceStep(7, 4), 2);

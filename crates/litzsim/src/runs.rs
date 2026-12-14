@@ -133,6 +133,26 @@ impl CachedWave {
     }
 }
 
+pub struct WaveSource<'a> {
+    pub wave: &'a waves::Waveform,
+    pub complete: bool,
+    pub run_id: Option<String>,
+    pub circuit: Option<String>,
+    pub warnings: Vec<solver::Warning>,
+}
+
+impl<'a> WaveSource<'a> {
+    fn new(wave: &'a waves::Waveform, status: Option<Status>) -> Self {
+        Self {
+            wave,
+            complete: status.as_ref().is_none_or(|s| s.state == State::Completed),
+            run_id: status.as_ref().map(|s| s.run_id.clone()),
+            circuit: status.as_ref().and_then(|s| s.circuit.clone()),
+            warnings: status.map(|s| s.warnings).unwrap_or_default(),
+        }
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WaveView<'a> {
@@ -234,7 +254,7 @@ impl Runs {
         to: f64,
         pixels: u32,
     ) -> Result<WaveView<'_>, Value> {
-        let (wave, complete) = self.waveform(path)?;
+        let WaveSource { wave, complete, .. } = self.waveform(path)?;
         let written_time = wave.last_time().expect("non-empty waveform");
         let view = wave
             .view(channels, from, to, pixels)
@@ -253,7 +273,7 @@ impl Runs {
         from: f64,
         to: f64,
     ) -> Result<WaveMeasurement<'_>, Value> {
-        let (wave, complete) = self.waveform(path)?;
+        let WaveSource { wave, complete, .. } = self.waveform(path)?;
         let written_time = wave.last_time().expect("non-empty waveform");
         let measurement = measure_waveform(wave, channels, from, to)?;
         Ok(WaveMeasurement {
@@ -267,14 +287,14 @@ impl Runs {
     /// reached the end of its simulation (or a file was given directly). Final rows
     /// stay in memory while the file stamp matches; in-progress runs append
     /// newly flushed rows incrementally.
-    fn waveform(&mut self, path: PathBuf) -> Result<(&waves::Waveform, bool), Value> {
+    pub fn waveform(&mut self, path: PathBuf) -> Result<WaveSource<'_>, Value> {
         if path.is_file() {
-            return self.complete_waveform(path.clone(), &path, true);
+            return self.complete_waveform(path.clone(), &path, None);
         }
         let status = recover_run(&path)?;
         if status.has_final_wave() {
             let result = path.join(RESULT);
-            return self.complete_waveform(path, &result, status.state == State::Completed);
+            return self.complete_waveform(path, &result, Some(status));
         }
         match status.state {
             State::Running | State::Stopping => {
@@ -314,7 +334,7 @@ impl Runs {
                         let Some(CachedWave::Live { wave, .. }) = self.wave.as_ref() else {
                             unreachable!("live waveform loaded");
                         };
-                        Ok((wave, false))
+                        Ok(WaveSource::new(wave, Some(status)))
                     }
                     Err(err) => {
                         self.wave = None;
@@ -327,11 +347,7 @@ impl Runs {
                             let status = recover_run(&path)?;
                             if status.has_final_wave() {
                                 let result = path.join(RESULT);
-                                return self.complete_waveform(
-                                    path,
-                                    &result,
-                                    status.state == State::Completed,
-                                );
+                                return self.complete_waveform(path, &result, Some(status));
                             }
                             match status.state {
                                 State::Completed | State::Canceled | State::Failed => {
@@ -369,8 +385,8 @@ impl Runs {
         &mut self,
         key: PathBuf,
         result: &Path,
-        complete: bool,
-    ) -> Result<(&waves::Waveform, bool), Value> {
+        status: Option<Status>,
+    ) -> Result<WaveSource<'_>, Value> {
         let stamp = Stamp::of(result).map_err(io_error)?;
         let reuse = matches!(
             self.wave.as_ref(),
@@ -390,7 +406,7 @@ impl Runs {
         let Some(CachedWave::Complete { wave, .. }) = self.wave.as_ref() else {
             unreachable!("completed waveform loaded");
         };
-        Ok((wave, complete))
+        Ok(WaveSource::new(wave, status))
     }
 }
 
@@ -414,7 +430,7 @@ fn measure_waveform<'a>(
         .map_err(|err| wave_request_error(wave, err))
 }
 
-fn wave_request_error(wave: &waves::Waveform, err: io::Error) -> Value {
+pub fn wave_request_error(wave: &waves::Waveform, err: io::Error) -> Value {
     let mut response = error("invalidWaveRequest", err.to_string());
     if let Some(channel) = err
         .get_ref()
