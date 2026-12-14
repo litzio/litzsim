@@ -1,11 +1,15 @@
 //! A serve connection owns its batches, just as it owns single runs.
-use super::{Batch, Document, Row, Value, error, execute_with_progress, io_error, json};
+use super::{
+    Batch, Document, KEEP_BYTES, Row, RunGroup, Value, admission_lock, default_jobs, error,
+    execute_with_progress, io_error, json, prune_except,
+};
 use crate::runs::{Response, read_status, stop_request};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const LIMIT: usize = 10_000;
 
@@ -95,43 +99,82 @@ pub fn values(text: Option<String>, range: Option<[String; 3]>) -> Result<Vec<f6
 
 #[derive(Default)]
 pub(super) struct State {
-    pub stopping: bool,
-    pub current: Option<PathBuf>,
-    rows: Vec<Value>,
+    pub current: BTreeMap<usize, PathBuf>,
+    pub latest: String,
+    rows: BTreeMap<usize, Value>,
+    retained: HashMap<String, usize>,
+}
+
+impl State {
+    // Protect even terminal runs until their measurements have been copied.
+    // The most recently admitted run, not the last finisher, gets the size exception.
+    pub fn prune(&mut self, group: &RunGroup) {
+        for id in prune_except(
+            &group.root,
+            &group.circuit,
+            &self.latest,
+            KEEP_BYTES,
+            |path| self.current.values().any(|p| p == path),
+        ) {
+            if let Some(index) = self.retained.remove(&id)
+                && let Some(row) = self.rows.get_mut(&index)
+            {
+                row["runDirectory"] = Value::Null;
+                row["runDirectoryReason"] = json!("pruned");
+            }
+        }
+    }
 }
 
 #[derive(Default)]
-pub(super) struct Progress(Mutex<State>);
+pub(super) struct Progress {
+    state: Mutex<State>,
+    stopping: AtomicBool,
+    report_rows: bool,
+}
 
 impl Progress {
     pub fn lock(&self) -> MutexGuard<'_, State> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn stopping(&self) -> bool {
-        self.lock().stopping
+        self.stopping.load(Ordering::Acquire)
     }
 
-    pub fn finished(&self, row: &Row<'_>) {
+    pub fn finished(&self, index: usize, row: &Row<'_>, group: Option<&RunGroup>) {
         let mut state = self.lock();
-        state.current = None;
-        state.rows.push(json!(row));
+        if self.report_rows {
+            state.rows.insert(index, json!(row));
+            if let Some(id) = &row.run_id {
+                state.retained.insert(id.clone(), index);
+            }
+        }
+        if state.current.remove(&index).is_some()
+            && let Some(group) = group
+            && let Ok(_admission) = admission_lock(&group.root)
+        {
+            state.prune(group);
+        }
     }
 
     fn stop(&self) -> Response {
-        let mut state = self.lock();
-        state.stopping = true;
-        if let Some(path) = &state.current {
-            stop_request(path)?;
+        self.stopping.store(true, Ordering::Release);
+        let state = self.lock();
+        let mut result = Ok(json!({"ok":true}));
+        for path in state.current.values() {
+            if let Err(err) = stop_request(path) {
+                result = Err(err);
+            }
         }
-        Ok(json!({"ok":true}))
+        result
     }
 }
 
 struct Job {
     progress: Arc<Progress>,
     worker: JoinHandle<Response>,
-    last_poll: Instant,
+    file: PathBuf,
 }
 
 #[derive(Default)]
@@ -151,8 +194,6 @@ impl Jobs {
     ) -> Response {
         batch.validate(&source, expected).map_err(|e| json!(e))?;
         let expected = expected.to_owned();
-        self.0
-            .retain(|_, job| !job.worker.is_finished() || job.last_poll.elapsed().as_secs() < 600);
         let mut id = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -160,18 +201,26 @@ impl Jobs {
         while self.0.contains_key(&id) {
             id += 1;
         }
-        let progress = Arc::new(Progress::default());
+        let progress = Arc::new(Progress {
+            report_rows: true,
+            ..Default::default()
+        });
         let observer = progress.clone();
+        let source_file = file.clone();
         let worker = thread::Builder::new().spawn(move || {
-            let table = execute_with_progress(&file, &source, &expected, &batch, Some(&observer))?;
+            let table = execute_with_progress(&file, &source, &expected, &batch, default_jobs(), &observer)?;
             Ok(json!({"ok":true, "done":true, "rows":table.rows, "baseRevision":table.base_revision}))
         }).map_err(io_error)?;
+        // A closed tab may not collect its final table until much later.
+        // Only a new sweep of that file supersedes an uncollected result.
+        self.0
+            .retain(|_, job| job.file != source_file || !job.worker.is_finished());
         self.0.insert(
             id,
             Job {
                 progress,
                 worker,
-                last_poll: Instant::now(),
+                file: source_file,
             },
         );
         Ok(json!({"ok":true, "batchId":id}))
@@ -188,14 +237,17 @@ impl Jobs {
                 .join()
                 .map_err(|_| error("batchFailed", "스윕이 예기치 않게 종료되었습니다."))?;
         }
-        job.last_poll = Instant::now();
         let state = job.progress.lock();
         let current = state
             .current
-            .as_deref()
+            .values()
+            .next()
             .and_then(|path| read_status(path).ok());
+        let running: Vec<_> = state.current.keys().collect();
+        let rows: Vec<_> = state.rows.values().collect();
         Ok(
-            json!({"ok":true,"done":false,"stopping":state.stopping,"current":current,"rows":state.rows}),
+            json!({"ok":true,"done":false,"stopping":job.progress.stopping(),
+            "current":current,"running":running,"rows":rows}),
         )
     }
 

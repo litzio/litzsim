@@ -4511,10 +4511,15 @@ fn serve_batch_validates_ranges_and_stops_before_next_admission() {
     working["simulation"]["stopTime_s"] = json!(100_000.0);
     working["simulation"]["outputStep_s"] = json!(1.0);
     let inspection = request(json!({"op":"inspect","document":working}));
+    let jobs = std::thread::available_parallelism()
+        .map_or(1, |n| n.get().saturating_sub(1).max(1));
+    let cases: Vec<_> = (0..=jobs)
+        .map(|i| json!({"caseId":format!("c{i}"), "values":{"v":i+3}}))
+        .collect();
     let mut start = json!({
         "op":"batchStart", "file":file, "document":working, "expectedRevision":"stale",
         "batch":{"version":1,"targets":{"v":{"op":"setParameter","id":"V1","key":"voltage_V"}},
-            "cases":[{"caseId":"a","values":{"v":3}},{"caseId":"b","values":{"v":4}}],
+            "cases":cases,
             "measures":[{"id":"v","stat":"ripple","channel":"VC_V","from_s":0,"to_s":1}]}
     });
     assert_eq!(request(start.clone())["error"]["code"], "revisionConflict");
@@ -4526,12 +4531,19 @@ fn serve_batch_validates_ranges_and_stops_before_next_admission() {
         let status = request(json!({"op":"batchStatus","batchId":id}));
         assert_eq!(status["ok"], true, "{status}");
         if status["done"] == true {
-            assert_eq!(status["rows"][0]["status"], "canceled", "{status}");
-            assert_eq!(status["rows"][1]["status"], "skipped");
-            assert!(status["rows"][1]["runId"].is_null());
+            assert!(stopped);
+            for i in 0..jobs {
+                assert_eq!(status["rows"][i]["status"], "canceled", "{status}");
+                assert_eq!(status["rows"][i]["caseId"], format!("c{i}"));
+            }
+            assert_eq!(status["rows"][jobs]["status"], "skipped");
+            assert!(status["rows"][jobs]["runId"].is_null());
             break;
         }
-        if !stopped && status["current"].is_object() {
+        if !stopped && status["running"].as_array().unwrap().len() == jobs {
+            assert_eq!(status["running"], json!((0..jobs).collect::<Vec<_>>()));
+            let conflict = folder.run(&["start", "rc.litzsim"], false);
+            assert_eq!(conflict["error"]["code"], "runInProgress");
             assert_eq!(status["current"]["stopTime"], 100_000.0);
             assert_eq!(request(json!({"op":"batchStop","batchId":id}))["ok"], true);
             stopped = true;
@@ -4570,9 +4582,20 @@ fn batch_keeps_measurements_but_clears_pruned_paths_between_lists() {
         fs::write(folder.0.join("cases.json"), list.to_string()).unwrap();
         folder.run(&["batch", "rc.litzsim", "--cases", "cases.json"], true)
     };
-    let first = run(4..=14);
+    let first = run(4..=15);
     let rows = first["rows"].as_array().unwrap();
-    assert_eq!(rows.len(), 11);
+    assert_eq!(rows.len(), 12);
+    let mut ids = std::collections::HashSet::new();
+    for (i, row) in rows.iter().enumerate() {
+        assert!(ids.insert(row["runId"].as_str().unwrap()));
+        assert_eq!(row["caseId"], format!("V{}", i + 4));
+        assert_eq!(row["status"], "completed");
+        assert!(row["measures"]["avg"].is_number());
+        if i < 2 {
+            assert!(row["runDirectory"].is_null());
+            assert_eq!(row["runDirectoryReason"], "pruned");
+        }
+    }
     let old = &rows[0];
     assert_eq!(old["caseId"], "V4");
     assert_eq!(old["status"], "completed");
@@ -4580,7 +4603,7 @@ fn batch_keeps_measurements_but_clears_pruned_paths_between_lists() {
     let m = &old["measures"];
     assert_eq!(m["pp"], m["max"].as_f64().unwrap() - m["min"].as_f64().unwrap());
     assert!(
-        rows[1..]
+        rows[2..]
             .iter()
             .all(|row| Path::new(row["runDirectory"].as_str().unwrap()).is_dir())
     );
@@ -4589,7 +4612,7 @@ fn batch_keeps_measurements_but_clears_pruned_paths_between_lists() {
     assert!(rows.iter().all(|r| r["runId"] != new["runId"]));
     let root = folder.0.join("runs");
     assert!(!root.join(old["runId"].as_str().unwrap()).exists());
-    assert!(!Path::new(rows[1]["runDirectory"].as_str().unwrap()).exists());
+    assert!(!Path::new(rows[2]["runDirectory"].as_str().unwrap()).exists());
     assert!(old["runDirectory"].is_null());
     assert_eq!(old["runDirectoryReason"], "pruned");
     let path = Path::new(new["runDirectory"].as_str().unwrap());
@@ -4703,9 +4726,25 @@ fn batch_preserves_case_identity_across_scopes_and_partial_failure() {
     }
     assert!(!folder.0.join("runs").exists());
     let response = run(&list, revision);
+    let serial = folder.run(
+        &["batch", file, "--cases", "cases.json", "--jobs", "1", "--expect", revision],
+        false,
+    );
+    let invalid = folder.run(&["batch", file, "--cases", "cases.json", "--jobs", "0"], false);
+    assert_eq!(invalid["error"]["code"], "invalidRequest");
     let rows = response["rows"].as_array().unwrap();
     assert_eq!(rows.len(), 5);
-    for (row, case) in rows.iter().zip(list["cases"].as_array().unwrap()) {
+    for (i, (row, case)) in rows.iter().zip(list["cases"].as_array().unwrap()).enumerate() {
+        let other = &serial["rows"][i];
+        for key in ["caseId", "applied", "status", "stage", "error", "measures", "slopes"] {
+            assert_eq!(row[key], other[key], "{key}");
+        }
+        if let Some(path) = row["runDirectory"].as_str() {
+            for name in ["case.json", "circuit.litzsim", "result.litzwave"] {
+                let bytes = |dir: &str| fs::read(Path::new(dir).join(name)).unwrap();
+                assert!(bytes(path) == bytes(other["runDirectory"].as_str().unwrap()), "{name}");
+            }
+        }
         assert_eq!(row["caseId"], case["caseId"]);
         if row["caseId"] == "short" {
             assert_eq!(row["stage"], "candidate");

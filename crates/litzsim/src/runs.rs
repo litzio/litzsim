@@ -525,16 +525,6 @@ fn admit(
     expected_revision: &str,
     owned: bool,
 ) -> Result<(Value, Child), Value> {
-    admit_with_case(file, document, expected_revision, owned, None)
-}
-
-fn admit_with_case(
-    file: &Path,
-    document: &Document,
-    expected_revision: &str,
-    owned: bool,
-    case: Option<Value>,
-) -> Result<(Value, Child), Value> {
     let revision = document.revision();
     if revision != expected_revision {
         return Err(json!({
@@ -542,49 +532,13 @@ fn admit_with_case(
             "expected": expected_revision, "actual": revision,
         }));
     }
-    let flat = document.flatten().map_err(|err| json!(err))?;
-    let numeric = flat.numeric();
-    solver::validate_probe_reference(numeric).map_err(|err| json!(err))?;
-    let (directory, circuit) = circuit_file(file)?;
-    let root = directory.join("runs");
-    if root.to_str().is_none() {
-        return Err(error(
-            "invalidRequest",
-            "Run directory must be valid Unicode",
-        ));
-    }
-    let circuit = circuit.as_str();
-    fs::create_dir_all(&root).map_err(io_error)?;
-    let _admission = admission_lock(&root)?;
-    let _active = active_lock(&root, circuit)?;
-    check_reservation(&root, circuit)?;
+    let flat = validated_run(document)?;
+    let group = RunGroup::acquire(file)?;
+    let root = &group.root;
+    let circuit = group.circuit.as_str();
     let mut command = child_command("_supervise")?;
-    let started = SystemTime::now();
-    let (path, run_id) = create_run(&root, started).map_err(io_error)?;
-    circuit::save(&path.join(SNAPSHOT), document, SaveMode::New).map_err(|err| json!(err))?;
-    if let Some(mut record) = case {
-        record["resolvedParameters"] = json!(numeric.evaluated_parameters().resolved_parameters);
-        replace_json(&path, "case.json", &record).map_err(io_error)?;
-    }
-    File::create_new(path.join(CONTROL)).map_err(io_error)?;
-    let mut status = Status {
-        run_id,
-        circuit: Some(circuit.into()),
-        started_at: Some(unix_ms(started)),
-        revision,
-        simulation_revision: Some(document.simulation_revision()),
-        state: State::Running,
-        simulated_time: 0.0,
-        written_time: None,
-        stop_time: document.stop_time_s(),
-        output_start: document.output_start_s(),
-        solver_pid: None,
-        warnings: solver::warnings(numeric),
-        integration_step: solver::integration_step(numeric).ok(),
-        solver_thread_cycles: None,
-        error: None,
-    };
-    write_status(&path, &status).map_err(io_error)?;
+    let _admission = admission_lock(root)?;
+    let (path, mut status) = group.admit_with_case(document, flat.numeric(), revision, None)?;
     command.arg(&path);
     if owned {
         command.arg("--owned").stdin(Stdio::piped());
@@ -595,7 +549,7 @@ fn admit_with_case(
             run_id: status.run_id.clone(),
             supervisor_pid: child.id(),
         };
-        if let Err(err) = replace_json(&root, &starting(circuit), &reservation) {
+        if let Err(err) = replace_json(root, &starting(circuit), &reservation) {
             drop(Worker(child));
             return Err(io_error(err));
         }
@@ -610,13 +564,92 @@ fn admit_with_case(
             return Err(cause);
         }
     };
-    let pruned = prune(&root, circuit, &status.run_id, KEEP_BYTES);
+    let pruned = prune(root, circuit, &status.run_id, KEEP_BYTES);
     let response = json!({
         "ok": true, "runId": status.run_id, "revision": status.revision,
         "simulationRevision": status.simulation_revision,
         "state": status.state, "runDirectory": path, "pruned": pruned,
     });
+    drop(group);
     Ok((response, child))
+}
+
+fn validated_run(document: &Document) -> Result<std::borrow::Cow<'_, Document>, Value> {
+    let flat = document.flatten().map_err(|err| json!(err))?;
+    solver::validate_probe_reference(flat.numeric()).map_err(|err| json!(err))?;
+    Ok(flat)
+}
+
+/// One exclusive lease per source file, shared by all cases of one batch.
+/// Standalone runs transfer ownership to their supervisor via the reservation.
+struct RunGroup {
+    root: PathBuf,
+    circuit: String,
+    _active: File,
+}
+
+impl RunGroup {
+    fn acquire(file: &Path) -> Result<Self, Value> {
+        let (directory, circuit) = circuit_file(file)?;
+        let root = directory.join("runs");
+        if root.to_str().is_none() {
+            return Err(error(
+                "invalidRequest",
+                "Run directory must be valid Unicode",
+            ));
+        }
+
+        fs::create_dir_all(&root).map_err(io_error)?;
+        let _admission = admission_lock(&root)?;
+        let _active = active_lock(&root, &circuit)?;
+        check_reservation(&root, &circuit)?;
+
+        Ok(Self {
+            root,
+            circuit,
+            _active,
+        })
+    }
+
+    // Caller holds admission.lock through allocation and status publication.
+    fn admit_with_case(
+        &self,
+        document: &Document,
+        numeric: &Document,
+        revision: String,
+        case: Option<Value>,
+    ) -> Result<(PathBuf, Status), Value> {
+        let root = &self.root;
+        let circuit = self.circuit.as_str();
+        let started = SystemTime::now();
+        let (path, run_id) = create_run(root, started).map_err(io_error)?;
+        circuit::save(&path.join(SNAPSHOT), document, SaveMode::New).map_err(|err| json!(err))?;
+        if let Some(mut record) = case {
+            record["resolvedParameters"] =
+                json!(numeric.evaluated_parameters().resolved_parameters);
+            replace_json(&path, "case.json", &record).map_err(io_error)?;
+        }
+        File::create_new(path.join(CONTROL)).map_err(io_error)?;
+        let status = Status {
+            run_id,
+            circuit: Some(circuit.into()),
+            started_at: Some(unix_ms(started)),
+            revision,
+            simulation_revision: Some(document.simulation_revision()),
+            state: State::Running,
+            simulated_time: 0.0,
+            written_time: None,
+            stop_time: document.stop_time_s(),
+            output_start: document.output_start_s(),
+            solver_pid: None,
+            warnings: solver::warnings(numeric),
+            integration_step: solver::integration_step(numeric).ok(),
+            solver_thread_cycles: None,
+            error: None,
+        };
+        write_status(&path, &status).map_err(io_error)?;
+        Ok((path, status))
+    }
 }
 
 /// The folder and file name of a saved circuit file.
@@ -638,6 +671,16 @@ fn circuit_file(file: &Path) -> Result<(PathBuf, String), Value> {
 /// `*.deleting` folders are retried at later admissions and completions.
 /// Runs without a recorded circuit are never removed here.
 fn prune(root: &Path, circuit: &str, current_id: &str, max_bytes: u64) -> Vec<String> {
+    prune_except(root, circuit, current_id, max_bytes, |_| false)
+}
+
+fn prune_except(
+    root: &Path,
+    circuit: &str,
+    current_id: &str,
+    max_bytes: u64,
+    protected: impl Fn(&Path) -> bool,
+) -> Vec<String> {
     let Ok(entries) = fs::read_dir(root) else {
         return Vec::new();
     };
@@ -682,9 +725,16 @@ fn prune(root: &Path, circuit: &str, current_id: &str, max_bytes: u64) -> Vec<St
         .enumerate()
         .rev()
         .filter_map(|(index, (_, id, (state, size)))| {
-            if (index < slots && total.is_none_or(|bytes| bytes <= max_bytes))
-                || matches!(state, State::Running | State::Stopping)
-            {
+            if index < slots && total.is_none_or(|bytes| bytes <= max_bytes) {
+                return None;
+            }
+            if protected(&root.join(&id)) {
+                // Defer this eviction until measurement. Do not evict a
+                // newer result in its place just because it finished first.
+                total = total.zip(size).map(|(bytes, size)| bytes - size);
+                return None;
+            }
+            if matches!(state, State::Running | State::Stopping) {
                 return None;
             }
             remove_run(root, &id).ok()?;
@@ -969,6 +1019,20 @@ fn finish_run(
     // Take the locks in the same order as admission. Keep the status locked
     // through pruning so readers that see completion can refresh the history.
     let admission = admission_lock(root).ok();
+    let (status, _control) = publish_run(path, exit)?;
+    if admission.is_some()
+        && let Some(circuit) = status.circuit.as_deref()
+    {
+        prune(root, circuit, &status.run_id, max_bytes);
+    }
+    drop(active);
+    Ok(())
+}
+
+fn publish_run(
+    path: &Path,
+    exit: Result<Option<ExitStatus>, Value>,
+) -> Result<(Status, File), Value> {
     let _control = control(path)?;
     let mut status = read_json(&path.join(STATUS)).map_err(io_error)?;
     finish(path, &mut status, exit);
@@ -976,14 +1040,8 @@ fn finish_run(
     if published.is_err() && status.has_final_wave() {
         let _ = fs::remove_file(path.join(RESULT));
     }
-    if published.is_ok()
-        && admission.is_some()
-        && let Some(circuit) = status.circuit.as_deref()
-    {
-        prune(root, circuit, &status.run_id, max_bytes);
-    }
-    drop(active);
-    published
+    published?;
+    Ok((status, _control))
 }
 
 fn supervise_solver(path: &Path, owner_closed: &AtomicBool) -> Result<Option<ExitStatus>, Value> {
@@ -1714,6 +1772,10 @@ mod tests {
             .into_iter()
             .map(|path| fs::metadata(path.join(STATUS)).unwrap().len() + 256)
             .sum();
+        // A finished but unmeasured older case must survive the byte check
+        // without displacing a newer result that will fit after measurement.
+        assert!(prune_except(&root, circuit, &current_id, cap, |p| p == old).is_empty());
+        assert!(old.is_dir() && newer.is_dir());
         assert_eq!(prune(&root, circuit, &current_id, cap), [old_id]);
         assert!(!old.exists() && newer.is_dir());
 

@@ -1,5 +1,8 @@
 mod jobs;
-use super::{RESULT, State, admit_with_case, error, io_error, measure_waveform, recover_run};
+use super::{
+    KEEP_BYTES, RESULT, RunGroup, State, admission_lock, error, io_error, measure_waveform,
+    prune_except, publish_run, supervise_solver,
+};
 use jobs::Progress;
 pub use jobs::{Jobs, values};
 use litzsim_core::{
@@ -13,6 +16,8 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::thread;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -49,15 +54,18 @@ pub struct Table<'a> {
     pub rows: Vec<Row<'a>>,
 }
 
-/// Measure each result before retention can prune it on the next admission.
-/// Keep only the table, not the waveforms.
+pub fn default_jobs() -> usize {
+    thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1).max(1))
+}
+
 pub fn execute<'a>(
     file: &Path,
     source: &Document,
     expected: &'a str,
     batch: &'a Batch,
+    jobs: usize,
 ) -> Result<Table<'a>, Value> {
-    execute_with_progress(file, source, expected, batch, None)
+    execute_with_progress(file, source, expected, batch, jobs, &Progress::default())
 }
 
 fn execute_with_progress<'a>(
@@ -65,12 +73,15 @@ fn execute_with_progress<'a>(
     source: &Document,
     expected: &'a str,
     batch: &'a Batch,
-    progress: Option<&Progress>,
+    jobs: usize,
+    progress: &Progress,
 ) -> Result<Table<'a>, Value> {
     let differences = batch.validate(source, expected).map_err(|e| json!(e))?;
-    let mut rows = Vec::new();
-    for case in &batch.cases {
-        let mut row = Row {
+    let group = RunGroup::acquire(file);
+    let mut rows: Vec<_> = batch
+        .cases
+        .iter()
+        .map(|case| Row {
             case_id: &case.case_id,
             requested: &case.values,
             applied: Value::Null,
@@ -83,24 +94,43 @@ fn execute_with_progress<'a>(
             run_directory_reason: None,
             measures: BTreeMap::new(),
             slopes: vec![],
+        })
+        .collect();
+    // Assign each worker its own output slot. Admit in input order so that
+    // retention and run IDs are independent of the order of solver exits.
+    let count = jobs.min(rows.len());
+    let queue = Mutex::new(batch.cases.iter().zip(&mut rows).enumerate());
+    let work = || loop {
+        let mut queue = queue.lock().unwrap();
+        let Some((index, (case, row))) = queue.next() else {
+            break;
         };
-        if progress.is_some_and(Progress::stopping) {
-            row.status = "skipped";
-            row.stage = None;
-        } else {
-            match run_case(file, source, batch, case, &mut row, progress) {
+        let admitted = admit_case(&group, source, batch, case, row, index, progress);
+        drop(queue);
+        match admitted {
+            Ok(Some(path)) => match run_case(&path, batch, row) {
                 Ok(()) => {
                     row.status = "completed";
                     row.stage = None;
                 }
                 Err(e) => row.error = Some(e),
+            },
+            Ok(None) => {
+                row.status = "skipped";
+                row.stage = None;
+            }
+            Err(e) => row.error = Some(e),
+        }
+        progress.finished(index, row, group.as_ref().ok());
+    };
+    thread::scope(|scope| {
+        for _ in 1..count {
+            if thread::Builder::new().spawn_scoped(scope, work).is_err() {
+                break; // Already started workers and the caller drain the queue.
             }
         }
-        if let Some(progress) = progress {
-            progress.finished(&row);
-        }
-        rows.push(row);
-    }
+        work();
+    });
     let mut ok = rows.iter().all(|r| r.status == "completed");
     for diff in differences {
         let result = slope(&rows, &diff);
@@ -127,39 +157,51 @@ fn execute_with_progress<'a>(
     })
 }
 
-fn run_case<'a>(
-    file: &Path,
+fn admit_case(
+    group: &Result<RunGroup, Value>,
     source: &Document,
-    batch: &'a Batch,
+    batch: &Batch,
     case: &Case,
-    row: &mut Row<'a>,
-    progress: Option<&Progress>,
-) -> Result<(), Value> {
+    row: &mut Row<'_>,
+    index: usize,
+    progress: &Progress,
+) -> Result<Option<PathBuf>, Value> {
+    if progress.stopping() {
+        return Ok(None);
+    }
     let (candidate, record) = batch.candidate(source, case).map_err(|e| json!(e))?;
     row.applied = record["applied"].clone();
     row.stage = Some("admission");
-    // Serialize only admission with stop, never the simulation or measurement.
-    let mut admission = progress.map(Progress::lock);
-    if admission.as_ref().is_some_and(|p| p.stopping) {
-        row.status = "skipped";
-        row.stage = None;
-        return Err(error("skipped", "Not started"));
+    let group = group.as_ref().map_err(Clone::clone)?;
+    let flat = super::validated_run(&candidate)?;
+    let mut state = progress.lock();
+    if progress.stopping() {
+        return Ok(None);
     }
-    let (accepted, mut child) =
-        admit_with_case(file, &candidate, &candidate.revision(), true, Some(record))?;
-    let path = Path::new(accepted["runDirectory"].as_str().expect("admitted run"));
-    row.run_id = Some(accepted["runId"].as_str().expect("run ID").into());
-    row.run_directory = Some(path.into());
-    if let Some(mut p) = admission.take() {
-        p.current = row.run_directory.clone();
-    }
+    let _admission = admission_lock(&group.root)?;
+    let (path, status) = group.admit_with_case(
+        &candidate,
+        flat.numeric(),
+        candidate.revision(),
+        Some(record),
+    )?;
+    row.run_id = Some(status.run_id.clone());
+    row.run_directory = Some(path.clone());
+    state.current.insert(index, path.clone());
+    state.latest = status.run_id;
+    state.prune(group);
+    Ok(Some(path))
+}
+
+fn run_case<'a>(path: &Path, batch: &'a Batch, row: &mut Row<'a>) -> Result<(), Value> {
     row.stage = Some("simulation");
-    // wait() would close the owner's pipe and cancel the simulation.
-    let _owner = child.stdin.take();
-    child.wait().map_err(io_error)?;
-    let status = recover_run(path)?;
+    // The batch owns the circuit lease and supervises its solver processes
+    // directly. Each solver still observes EOF if the batch owner exits.
+    let exit = supervise_solver(path, &Default::default());
+    let (status, control) = publish_run(path, exit)?;
+    drop(control);
     row.warnings = status.warnings;
-    if progress.is_some() && status.state == State::Canceled {
+    if status.state == State::Canceled {
         row.status = "canceled";
         row.stage = None;
         return Err(error("canceled", "Simulation stopped"));

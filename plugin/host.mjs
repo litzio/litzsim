@@ -1,5 +1,7 @@
 import { spawn } from "node:child_process";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { RUN_POLL_MS } from "./run-progress.js";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { fileKey, moveWaveView } from "./rules.js";
@@ -224,13 +226,61 @@ export async function activate({ storage } = {}) {
     return task;
   }
 
+  async function request(op, payload) {
+    if (!core?.available()) {
+      const ready = await connect();
+      if (op === "ping") return ready;
+    }
+    return core.request(op, payload);
+  }
+
   function invoke(op, payload) {
+    return enqueue(() => request(op, payload));
+  }
+
+  // The screen can disappear during any invoke. Serialize collection with
+  // starts and reopens because serve returns the final table only once.
+  const sweeps = new Map();
+  const sweepKey = file => fileKey(path.normalize(file));
+
+  async function readStatus(sweep) {
+    if (sweep.result) return sweep.result;
+    const status = await request("batchStatus", { batchId: sweep.batchId });
+    if (status.done) sweep.result = status;
+    return status;
+  }
+
+  function startSweep({ snapshot, ...payload }) {
     return enqueue(async () => {
-      if (!core?.available()) {
-        const ready = await connect();
-        if (op === "ping") return ready;
+      const key = sweepKey(payload.file);
+      const previous = sweeps.get(key);
+      if (previous) {
+        const status = await readStatus(previous);
+        if (status.ok && !status.done) {
+          return { ok: false, error: { code: "runInProgress", message: "이미 스윕이 실행 중입니다." } };
+        }
       }
-      return core.request(op, payload);
+      const reply = await request("batchStart", payload);
+      if (reply.ok) sweeps.set(key, { batchId: reply.batchId, snapshot });
+      return reply;
+    });
+  }
+
+  function readSweep({ file }) {
+    return enqueue(async () => {
+      const sweep = sweeps.get(sweepKey(file));
+      if (!sweep?.snapshot) return { ok: true, snapshot: null };
+      const status = await readStatus(sweep);
+      if (!status.ok) return status;
+      return { ...status, batchId: sweep.batchId, snapshot: sweep.snapshot };
+    });
+  }
+
+  async function batchStatus({ batchId }) {
+    await delay(RUN_POLL_MS);
+    return enqueue(() => {
+      const sweep = sweeps.values().find(entry => entry.batchId === batchId);
+      return sweep ? readStatus(sweep) : request("batchStatus", { batchId });
     });
   }
 
@@ -291,8 +341,9 @@ export async function activate({ storage } = {}) {
       save: payload => invoke("save", payload),
       sweepChannels: payload => invoke("sweepChannels", payload),
       sweepValues: payload => invoke("sweepValues", payload),
-      batchStart: payload => invoke("batchStart", payload),
-      batchStatus: payload => invoke("batchStatus", payload),
+      batchStart: payload => startSweep(payload),
+      readSweep: payload => readSweep(payload),
+      batchStatus: payload => batchStatus(payload),
       batchStop: payload => invoke("batchStop", payload),
       start: payload => invoke("start", payload),
       status: payload => invoke("status", startRequest(payload)),
@@ -307,6 +358,7 @@ export async function activate({ storage } = {}) {
     },
     async dispose() {
       disposed = true;
+      sweeps.clear();
       await core?.dispose();
     },
   };

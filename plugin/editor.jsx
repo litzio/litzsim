@@ -2506,7 +2506,7 @@ export function Editor({ ui, adapter, fileOpen }) {
         disabled={commandPending || switchingCircuit || (running || sweep.active ? !display.visible || display.stopping : Boolean(pendingDisk || runReason))}
         title={runReason?.detail} aria-describedby={runReason ? "litzsim-run-reason" : undefined} onClick={activateRun} />
       <RunStatus ui={ui} run={shownRun} display={display} />
-      {sweep.result && !run && <ui.Status {...sweep.status} />}
+      {sweep.result && (sweep.active || !run) && <ui.Status {...sweep.status} />}
       <ui.Button title="파형 화면을 옆에 엽니다. 실행이 끝나면 그 화면이 새 결과로 바뀝니다. 탭 메뉴에서 새 창으로 옮길 수 있습니다."
         data-open-waveform="" onClick={() => perform(() => showWaveform(latest.current.storage.file))}>
         {run?.state === "completed" || sweep.result?.rows.some(row => row.runId) ? "파형 보기" : "파형"}</ui.Button>
@@ -2679,7 +2679,7 @@ export function Editor({ ui, adapter, fileOpen }) {
           {notice ? <span data-hint="" style={{ display: "flex", minWidth: 0, whiteSpace: "pre" }}>
             {pendingYield && "놓으면 "}<span title={notice.label} style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{notice.label}</span>{notice.action}
           </span> : <span data-hint="">{extractNotice?.sheet === sheet ? extractNotice.message
-            : sweep.active ? "스윕 · 조건 " + sweep.result.index + " / " + sweep.result.values.length
+            : sweep.active ? (sweep.result.running.length ? "스윕 · 조건 " + (sweep.result.running[0] + 1) + "의 진행률" : "스윕")
             : sweepPanel && sweepWide ? "파라미터 스윕" : variablesCoverCanvas ? "변수 표 · Enter 적용 · Esc 취소" : hint}</span>}
           {appliedStep && <span style={{ overflowWrap: "anywhere" }}>{appliedStep}</span>}
           <span style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>

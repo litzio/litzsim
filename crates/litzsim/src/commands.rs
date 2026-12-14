@@ -250,14 +250,34 @@ pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
         [cmd, file, flag, cases, options @ ..] if cmd == "batch" && flag == "--cases" => {
             let file = Path::new(file).canonicalize().map_err(runs::io_error)?;
             let opened = circuit::open(&file).map_err(core_error)?;
-            let expected = match options {
-                [] => &opened.revision,
-                [flag, rev] if flag == "--expect" => text_arg(rev)?,
-                _ => return Err(usage()),
-            };
+            let mut expected = None;
+            let mut jobs = None;
+            for option in options.chunks(2) {
+                match option {
+                    [flag, rev] if flag == "--expect" && expected.is_none() => {
+                        expected = Some(text_arg(rev)?)
+                    }
+                    [flag, n] if flag == "--jobs" && jobs.is_none() => {
+                        jobs = Some(
+                            text_arg(n)?
+                                .parse::<std::num::NonZeroUsize>()
+                                .map_err(|_| request_error("--jobs must be a positive integer"))?
+                                .get(),
+                        );
+                    }
+                    _ => return Err(usage()),
+                }
+            }
+            let expected = expected.unwrap_or(&opened.revision);
             let batch = serde_json::from_slice(&read_input(cases)?)
                 .map_err(|e| request_error(format!("Invalid cases: {e}")))?;
-            let response = runs::batch::execute(&file, &opened.document, expected, &batch)?;
+            let response = runs::batch::execute(
+                &file,
+                &opened.document,
+                expected,
+                &batch,
+                jobs.unwrap_or_else(runs::batch::default_jobs),
+            )?;
             print_batch(&batch, &response);
             return Ok(json!(response));
         }

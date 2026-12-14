@@ -139,8 +139,9 @@ The destination keeps its simulation settings.",
     ),
     (
         "batch",
-        "FILE --cases CASES.json [--expect REV]",
+        "FILE --cases CASES.json [--expect REV] [--jobs N]",
         "Run independent operating points without saving changes. Use the revision from inspect.
+Run up to N cases at once (default: logical CPUs minus one, minimum 1). Use --jobs 1 for serial execution. Rows stay in input order.
 Provide a version 1 JSON object with targets (setParameter or setVariable, optional in),
 cases (caseId and numeric values), measures (id, channel, stat, from_s, to_s),
 optional simulation times and slopes (measure, axis, center, minus, plus).

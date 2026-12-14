@@ -281,7 +281,9 @@ litzsim import system.litzsim --expect REV --name PFC --replace
 
 ### 운전점 일괄 실행
 
-`litzsim batch FILE --cases CASES.json [--expect REV]`는 저장된 원본을 한 번 읽고 각 조건을 같은 초기조건에서 순서대로 실행합니다. 회로 파일과 실행 취소·다시 실행 이력은 그대로 둡니다. 한 조건만 시험할 때는 `cases`에 한 행을 넣고 `slopes`를 생략합니다.
+`litzsim batch FILE --cases CASES.json [--expect REV] [--jobs N]`는 저장된 원본을 한 번 읽고 같은 초기조건에서 여러 운전점을 병렬로 실행합니다. 회로 파일과 실행 취소·다시 실행 이력은 그대로 둡니다. 한 조건만 시험할 때는 `cases`에 한 행을 넣고 `slopes`를 생략합니다.
+
+동시에 실행할 조건 수는 기본적으로 논리 코어 수에서 1을 뺀 값이며 최소 1개입니다. `--jobs`에 양의 정수를 지정해 동시 실행 수를 제한할 수 있습니다. 예를 들어 `litzsim batch FILE --cases points.json --jobs 1`은 한 조건씩 실행합니다. 완료 순서와 관계없이 결과 표와 JSON 행은 입력 순서대로 나옵니다.
 
 [RC 회로](../../examples/rc.litzsim)의 입력 전압을 4, 5, 6 V로 바꿔 0–5 ms의 커패시터 전압 평균을 비교해 봅니다. 다음 내용을 UTF-8 파일 `points.json`으로 저장합니다.
 

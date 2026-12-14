@@ -202,6 +202,88 @@ test("buck sweeps measure through 4.2 ms but reject 4.3 ms beyond the recording"
   }
 });
 
+test("sweeps survive gaps in polling and reattach by circuit until stop or disposal", async t => {
+  const children = trackCore(t);
+  const folder = mkdtempSync(path.join(tmpdir(), "litzsim-reattach-"));
+  const file = path.join(folder, "rc.litzsim");
+  const document = JSON.parse(readFileSync(new URL("../examples/rc.litzsim", import.meta.url), "utf8"));
+  document.simulation.stopTime_s = 10;
+  document.simulation.outputStep_s = 0.01;
+  writeFileSync(file, JSON.stringify(document));
+  const host = await activate();
+  t.after(async () => {
+    await host.dispose();
+    rmSync(folder, { recursive: true, force: true });
+  });
+  const call = coreCall((op, input) => host.operations[op](input));
+  const { revision } = await call("inspect", { file });
+  const batch = {
+    version: 1, targets: { x: { op: "setParameter", id: "V1", key: "voltage_V" } },
+    cases: [3, 4].map(x => ({ caseId: "v" + x, values: { x } })),
+    measures: [{ id: "v", stat: "average", channel: "VC_V", from_s: 0, to_s: 1 }],
+  };
+  const snapshot = { file, revision, values: [3, 4], channel: "VC_V" };
+  const start = () => call("batchStart", { file, document, expectedRevision: revision, batch, snapshot });
+  const reopen = () => call("readSweep", { file: file.toUpperCase().replaceAll("\\", "/") });
+  const current = () => waitFor(async () => {
+    const status = await reopen();
+    return status.current?.solverPid && status;
+  });
+  const finish = () => waitFor(async () => {
+    const status = await reopen();
+    return status.done && status;
+  });
+
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { batchId } = await start();
+  t.mock.timers.tick(5000);
+  const completed = await finish();
+  assert.equal(completed.batchId, batchId);
+  assert.deepEqual(completed.snapshot, snapshot);
+  assert.deepEqual(completed.rows.map(row => row.status), ["completed", "completed"]);
+  assert.ok(completed.rows.every(row => Number.isFinite(row.measures.v)));
+  assert.deepEqual(await reopen(), completed);
+  assert.equal((await call("readSweep", { file: path.join(folder, "other.litzsim") })).snapshot, null);
+
+  document.simulation.stopTime_s = 100_000;
+  document.simulation.outputStep_s = 1;
+  const working = await call("inspect", { document });
+  const long = () => call("batchStart", { file, document, expectedRevision: working.revision, batch, snapshot });
+  const next = await long();
+  assert.equal((await call("batchStatus", { batchId: next.batchId })).done, false);
+  t.mock.timers.tick(5000);
+  const active = await current();
+  assert.equal(active.batchId, next.batchId);
+  assert.notEqual(active.batchId, batchId);
+  assert.equal(active.stopping, false);
+  assert.ok(active.running.includes(0));
+  await assert.rejects(long(), { code: "runInProgress" });
+  await call("batchStop", { batchId: active.batchId });
+  const { rows } = await finish();
+  assert.equal(rows[0].status, "canceled");
+  assert.ok(rows.every(row => row.status === "canceled" || row.status === "skipped"));
+  assert.equal(processAlive(active.current.solverPid), false);
+
+  t.mock.timers.reset();
+  async function startSolvers() {
+    await long();
+    await current();
+    return waitFor(async () => {
+      const { runs } = await call("runs", { file });
+      const running = runs.filter(run => run.state === "running");
+      return running.length && running.every(run => run.solverPid) && running.map(run => run.solverPid);
+    });
+  }
+  const beforeEof = await startSolvers();
+  children[0].child.stdin.end();
+  await children[0].closed;
+  assert.ok(beforeEof.every(pid => !processAlive(pid)));
+
+  const beforeDispose = await startSolvers();
+  await host.dispose();
+  assert.ok(beforeDispose.every(pid => !processAlive(pid)));
+});
+
 test("Host respawns after the real core is killed, recovers the run status and saves the editor document", async t => {
   assert.ok(executable, "build the core first: cargo build --release");
   const children = trackCore(t);
