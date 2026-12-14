@@ -448,6 +448,7 @@ pub fn part_info(kind: &str) -> Option<PartInfo<'_>> {
         SIGNAL_VOLTAGE_KIND => Some("V(p) - V(n) = gain * in."),
         SIGNAL_CURRENT_KIND => Some("I(p -> n) = gain * in."),
         "sin" | "cos" => Some("Input is in radians."),
+        "divide" => Some("Output is num / den. An exact zero denominator is replaced with 1e-8."),
         "atan2" => Some("Output is atan2(y, x) in radians."),
         "alphaBetaToDq" | "dqToAlphaBeta" => {
             Some("theta is in radians. At theta = 0, cos aligns a with d and sin aligns a with q.")

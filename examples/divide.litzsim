@@ -1,0 +1,24 @@
+{
+  "version": 21,
+  "simulation": {"timeStep_s": 0.00001, "stopTime_s": 0.0001},
+  "parts": {
+    "NUM": {"type": "constant", "parameters": {"value": 1}},
+    "ONE": {"type": "constant", "parameters": {"value": 1}},
+    "STEP": {"type": "step", "parameters": {"stepTime_s": 0.00005, "before": 0, "after": 1}},
+    "DEN": {"type": "sum", "parameters": {"iconShape": "rectangular", "inputs": "+-"}, "record": {"output": true}},
+    "DIV1": {"type": "divide", "parameters": {}, "record": {"output": true}}
+  },
+  "nets": {
+    "one": ["ONE.out", "DEN.in1"],
+    "step": ["STEP.out", "DEN.in2"],
+    "numerator": ["NUM.out", "DIV1.num"],
+    "denominator": ["DEN.out", "DIV1.den"]
+  },
+  "layout": {
+    "NUM": {"x": 5, "y": -2},
+    "ONE": {"x": 0, "y": 1},
+    "STEP": {"x": 0, "y": 4},
+    "DEN": {"x": 5, "y": 2},
+    "DIV1": {"x": 10, "y": 1}
+  }
+}

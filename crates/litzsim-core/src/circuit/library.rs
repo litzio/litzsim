@@ -297,6 +297,7 @@ define_part_terminals! {
             ],
         ),
         "multiply" => (&["a", "b", "out"], &[]),
+        "divide" => (&["num", "den", "out"], &[]),
         "atan2" => (&["y", "x", "out"], &[]),
         "sum" => (&["out"], &[]),
         "abcToAlphaBeta" => (&["a", "b", "c", "alpha", "beta", "zero"], &[]),
@@ -379,7 +380,7 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
         PHASE_SHIFT_PWM_KIND => &[[-1, -1], [-1, 1], [1, -2], [1, -1], [1, 1], [1, 2]],
         DIGITAL_PWM_KIND => &[[-1, 0], [1, -1], [1, 1]],
         "carrier" => &[[1, 0]],
-        "comparator" | "multiply" | "atan2" => &[[-1, -1], [-1, 1], [1, 0]],
+        "comparator" | "multiply" | "divide" | "atan2" => &[[-1, -1], [-1, 1], [1, 0]],
         // The inside of the definition lies on the terminal side.
         "port" | "inputPort" => &[[1, 0]],
         "outputPort" => &[[-1, 0]],
@@ -418,6 +419,7 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
         "dqToAlphaBeta" => "DQ2AB",
         "sampler" => "ZOH",
         "multiply" => "MUL",
+        "divide" => "DIV",
         MATH_FUNCTION => "MATH",
         "sin" => "SIN",
         "cos" => "COS",
@@ -517,7 +519,9 @@ pub fn part_definition(kind: &str) -> Option<PartDefinition> {
                 SignalOutput,
             ],
             DIGITAL_PWM_KIND => &[SignalInput, SignalOutput, SignalOutput],
-            "comparator" | "multiply" | "atan2" => &[SignalInput, SignalInput, SignalOutput],
+            "comparator" | "multiply" | "divide" | "atan2" => {
+                &[SignalInput, SignalInput, SignalOutput]
+            }
             "nmos" => &[Electrical, SignalInput, Electrical],
             "variableResistor" | SIGNAL_VOLTAGE_KIND | SIGNAL_CURRENT_KIND => {
                 &[Electrical, Electrical, SignalInput]

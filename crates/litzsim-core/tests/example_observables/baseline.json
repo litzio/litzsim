@@ -874,6 +874,23 @@
       }
     }
   },
+  "divide.litzsim": {
+    "stop_time_s": 0.0001,
+    "channels": {
+      "DEN_out": {
+        "average": 0.5,
+        "rms": 0.7071067811865476,
+        "minimum": 0.0,
+        "maximum": 1.0
+      },
+      "DIV1_out": {
+        "average": 50000000.5,
+        "rms": 70710678.11865476,
+        "minimum": 1.0,
+        "maximum": 100000000.0
+      }
+    }
+  },
   "half-wave.litzsim": {
     "stop_time_s": 0.06,
     "channels": {

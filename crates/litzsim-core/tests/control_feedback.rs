@@ -139,7 +139,7 @@ fn clocked_and_switching_blocks_in_a_continuous_component_are_rejected() {
 
 #[test]
 fn formula_failure_in_the_prediction_reports_the_block_and_time() {
-    let value = json!({
+    let mut value = json!({
         "version": 19, "layout": {},
         "simulation": {"timeStep_s": 1, "stopTime_s": 2},
         "parts": {
@@ -148,16 +148,22 @@ fn formula_failure_in_the_prediction_reports_the_block_and_time() {
         },
         "nets": {"state": ["State.out", "Rate.in1"], "rate": ["Rate.out", "State.in"]}
     });
-    let doc = document(&value);
-    let error = simulate(&doc, || false).unwrap_err();
+    // Only the predictor divides by zero. Its zero rate corrects the state to 0.5.
+    let (wave, warnings) =
+        litzsim_core::solver::simulate_with_warnings(&document(&value), |_| false).unwrap();
+    assert!(warnings.is_empty());
+    assert_eq!(
+        samples(&wave, "State_out"),
+        [(0.0, 1.0), (1.0, 0.5), (2.0, 0.5)]
+    );
+
+    value["parts"]["Rate"]["parameters"]["expression"] = json!("sqrt(x-1)-1");
+    let error = simulate(&document(&value), || false).unwrap_err();
     assert!(
         error.message.contains("Rate") && error.message.contains("at 1 s"),
         "{error:?}"
     );
-    assert!(
-        error.message.to_lowercase().contains("division by zero"),
-        "{error:?}"
-    );
+    assert!(error.message.contains("sqrt is undefined"), "{error:?}");
 }
 
 #[test]

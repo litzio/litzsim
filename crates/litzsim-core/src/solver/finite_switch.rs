@@ -1586,6 +1586,11 @@ pub(super) fn simulate(
     let mut rows = Rows::new(size, step, &devices);
     rows.gauges = gauges;
     let mut source_warning = None;
+    let mut unchecked_divisions = control
+        .as_ref()
+        .map(Control::division_candidates)
+        .unwrap_or_default();
+    let mut division_warnings = Vec::new();
     let mut probe_rows = Rows::new(size, step, &devices);
     probe_rows.gauges.clone_from(&rows.gauges);
     let mut probe_devices = devices.clone();
@@ -1764,6 +1769,15 @@ pub(super) fn simulate(
                     &mut commands,
                     &mut dirty,
                 )?;
+            }
+            if !unchecked_divisions.is_empty() {
+                unchecked_divisions.retain(|&index| {
+                    if let Some(warning) = c.division_warning(index, time, step) {
+                        division_warnings.push(warning);
+                        return false;
+                    }
+                    true
+                });
             }
             control_time = time;
         }
@@ -2034,6 +2048,7 @@ pub(super) fn simulate(
     let mut warnings = source_paths(&devices, step);
     warnings.extend(source_warning);
     warnings.extend(coarse_step);
+    warnings.extend(division_warnings);
     Ok((wave, warnings, integration))
 }
 
