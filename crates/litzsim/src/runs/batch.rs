@@ -70,6 +70,23 @@ pub fn execute<'a>(
     execute_with_progress(file, source, expected, batch, jobs, &Progress::default())
 }
 
+fn new_row(case: &Case) -> Row<'_> {
+    Row {
+        case_id: &case.case_id,
+        requested: &case.values,
+        applied: Value::Null,
+        status: "failed",
+        stage: Some("candidate"),
+        error: None,
+        warnings: vec![],
+        run_id: None,
+        run_directory: None,
+        run_directory_reason: None,
+        measures: BTreeMap::new(),
+        slopes: vec![],
+    }
+}
+
 fn execute_with_progress<'a>(
     file: &Path,
     source: &Document,
@@ -85,24 +102,7 @@ fn execute_with_progress<'a>(
         .map(|common| Branches::new(common, progress, batch.cases.len()))
         .transpose()?;
     let group = RunGroup::acquire(file);
-    let mut rows: Vec<_> = batch
-        .cases
-        .iter()
-        .map(|case| Row {
-            case_id: &case.case_id,
-            requested: &case.values,
-            applied: Value::Null,
-            status: "failed",
-            stage: Some("candidate"),
-            error: None,
-            warnings: vec![],
-            run_id: None,
-            run_directory: None,
-            run_directory_reason: None,
-            measures: BTreeMap::new(),
-            slopes: vec![],
-        })
-        .collect();
+    let mut rows: Vec<_> = batch.cases.iter().map(new_row).collect();
     // Assign each worker its own output slot. Admit in input order so that
     // retention and run IDs are independent of the order of solver exits.
     let count = jobs.min(rows.len());
