@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const LIMIT: usize = 10_000;
 
@@ -174,7 +174,7 @@ impl Progress {
 struct Job {
     progress: Arc<Progress>,
     worker: JoinHandle<Response>,
-    last_poll: Instant,
+    file: PathBuf,
 }
 
 #[derive(Default)]
@@ -194,8 +194,6 @@ impl Jobs {
     ) -> Response {
         batch.validate(&source, expected).map_err(|e| json!(e))?;
         let expected = expected.to_owned();
-        self.0
-            .retain(|_, job| !job.worker.is_finished() || job.last_poll.elapsed().as_secs() < 600);
         let mut id = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -208,16 +206,21 @@ impl Jobs {
             ..Default::default()
         });
         let observer = progress.clone();
+        let source_file = file.clone();
         let worker = thread::Builder::new().spawn(move || {
             let table = execute_with_progress(&file, &source, &expected, &batch, default_jobs(), &observer)?;
             Ok(json!({"ok":true, "done":true, "rows":table.rows, "baseRevision":table.base_revision}))
         }).map_err(io_error)?;
+        // A closed tab may not collect its final table until much later.
+        // Only a new sweep of that file supersedes an uncollected result.
+        self.0
+            .retain(|_, job| job.file != source_file || !job.worker.is_finished());
         self.0.insert(
             id,
             Job {
                 progress,
                 worker,
-                last_poll: Instant::now(),
+                file: source_file,
             },
         );
         Ok(json!({"ok":true, "batchId":id}))
@@ -234,7 +237,6 @@ impl Jobs {
                 .join()
                 .map_err(|_| error("batchFailed", "스윕이 예기치 않게 종료되었습니다."))?;
         }
-        job.last_poll = Instant::now();
         let state = job.progress.lock();
         let current = state
             .current

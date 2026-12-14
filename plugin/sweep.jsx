@@ -88,29 +88,29 @@ export function useSweep(adapter, file, setError) {
   const [form, setForm] = useState(initial);
   const [result, setResult] = useState(null);
   const job = useRef(null);
-  const mounted = useRef(false);
+  const session = useRef(null);
   const call = useRef(adapter.call);
   call.current = adapter.call;
   useEffect(() => {
+    const screen = {};
+    session.current = screen;
     setForm(initial);
-    setResult(old => old?.active || sameFile(old?.file, file) ? old : null);
-  }, [file]);
-
-  useEffect(() => {
-    mounted.current = true;
-    function close() {
-      if (job.current) call.current("batchStop", { batchId: job.current.batchId }).catch(() => {});
-    }
-    window.addEventListener("pagehide", close);
+    setResult(null);
+    if (file) call.current("readSweep", { file }).then(reply => {
+      if (session.current !== screen || !reply.snapshot) return;
+      setForm(reply.snapshot.form);
+      attach(reply.snapshot, reply.batchId, reply);
+    }, error => {
+      if (session.current === screen) setError(failureText(error));
+    });
     return () => {
-      window.removeEventListener("pagehide", close);
-      mounted.current = false;
-      close();
+      session.current = null;
       job.current = null;
     };
-  }, []);
+  }, [file]);
 
   async function start(sheet, path, plan) {
+    const screen = session.current;
     if (plan.revision !== sheet.revision) {
       // A blur can commit an edit between the click and admission.
       const document = sheet.rootDocument;
@@ -125,13 +125,17 @@ export function useSweep(adapter, file, setError) {
     // Resolve untouched bounds against the sheet after pending edits commit.
     const { from, to, from_s, to_s } = sweepInterval(form, sheet.rootDocument.simulation);
     const measures = plan.stats.map(stat => ({ id: stat, stat, channel: plan.channel, from_s, to_s }));
+    const { batch, ...settings } = plan;
+    const snapshot = { ...settings, form, from, to, file: path, revision: sheet.revision };
     const { batchId } = await adapter.call("batchStart", { document: sheet.rootDocument, file: path,
-      expectedRevision: sheet.revision, batch: { ...plan.batch, measures } });
-    if (!mounted.current) return adapter.call("batchStop", { batchId });
+      expectedRevision: sheet.revision, batch: { ...batch, measures }, snapshot });
+    if (session.current === screen) attach(snapshot, batchId, { rows: [] });
+  }
+
+  function attach(snapshot, batchId, status) {
     const revealAt = Date.now() + RUN_REVEAL_MS;
     const state = { batchId };
-    job.current = state;
-    const snapshot = { ...plan, from, to, batchId, file: path, revision: sheet.revision };
+    job.current = status.done ? null : state;
     let observed;
     function publish({ rows, running = [], current, done, stopping }) {
       const completed = rows.filter(r => r.status === "completed").length;
@@ -140,9 +144,9 @@ export function useSweep(adapter, file, setError) {
       observed = observeRun(observed?.runId === runId ? observed : null,
         { ...current, runId, state: stopping || state.stopping ? "stopping" : "running" }, now);
       observed.timing.revealAt = revealAt;
-      setResult({ ...snapshot, rows, completed, running, progress: done ? null : observed, active: !done });
+      setResult({ ...snapshot, batchId, rows, completed, running, progress: done ? null : observed, active: !done });
     }
-    publish({ rows: [] });
+    publish(status);
     async function poll() {
       if (job.current !== state) return;
       try {
@@ -154,7 +158,6 @@ export function useSweep(adapter, file, setError) {
       } catch (error) {
         if (job.current !== state) return;
         setError(failureText(error));
-        call.current("batchStop", { batchId }).catch(() => {});
         job.current = null;
         setResult(old => ({ ...old, active: false, progress: null, lost: true }));
       }
@@ -315,7 +318,7 @@ function Results({ ui, adapter, result, stale, applied, apply, open, disabled, r
   const available = listing?.count === rows.length && listing.active === active ? listing.runs : null;
   const setAvailable = runs => setListing({ runs, count: rows.length, active });
   const [problem, setProblem] = useState("");
-  const current = byId.get(caseId(selected));
+  const current = selected === null ? null : byId.get(caseId(selected));
   const unit = target.unit;
   const value = v => v + (unit ? " " + unit : "");
   const cell = { borderBottom: border, paddingInline: "var(--space-1)", height: "32px", whiteSpace: "nowrap" };
