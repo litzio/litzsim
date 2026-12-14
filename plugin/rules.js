@@ -1533,7 +1533,7 @@ export async function circuitWaveTargets(adapter, file, partPath, latest) {
     circuitFile: file, preferred: result?.runId, attemptId: latest?.runId ?? result?.runId,
   });
   const { run } = waveformRunSelection(runs.find(item => item.runId === runId), file);
-  return waveTargets(file, partPath, run, run ? keepSignals(view?.graphs ?? [], run.channels) : []);
+  return waveTargets(file, partPath, run, run ? keepSignals(view?.graphs ?? [newWaveGraph()], run.channels) : []);
 }
 
 export async function addCircuitSignal(adapter, targets, name, graphId) {
@@ -1560,6 +1560,15 @@ function waveAxis(stored) {
   const [min, max] = [numberOrNull(value.min), numberOrNull(value.max)];
   const manual = value.auto === false && min !== null && max !== null && min < max;
   return { auto: !manual, min: manual ? min : null, max: manual ? max : null, step: value.step > 0 && Number.isFinite(value.step) ? value.step : null };
+}
+
+export function newWaveGraph(signals = []) {
+  return { signals, settings: { major: true, minor: false, left: waveAxis(), right: waveAxis() } };
+}
+
+export function removeWaveGraph(graphs, id) {
+  if (graphs.length === 1 && graphs[0].id === id) return [{ ...graphs[0], signals: [] }];
+  return graphs.filter(graph => graph.id !== id);
 }
 
 /** The file is relative to the waveform tab's circuit directory, with "/" separators. */
@@ -1597,7 +1606,7 @@ export function waveViewSettings(stored) {
   const [view, full, cursor] = [range(value.view), range(value.full), Array.isArray(value.cursor) && value.cursor.length === 2
     && value.cursor.every(Number.isFinite) ? [...value.cursor] : null];
   return {
-    graphs,
+    graphs: graphs.length ? graphs : [newWaveGraph()],
     sourceKey: text(value.sourceKey) ? value.sourceKey : null,
     // The time range is kept together with the whole range it was chosen in (see `keepView`).
     view: view && full ? view : null,
