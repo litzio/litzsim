@@ -101,6 +101,7 @@ pub fn values(text: Option<String>, range: Option<[String; 3]>) -> Result<Vec<f6
 pub(super) struct State {
     pub current: BTreeMap<usize, PathBuf>,
     pub latest: String,
+    finished: usize,
     rows: BTreeMap<usize, Value>,
     retained: HashMap<String, usize>,
 }
@@ -144,6 +145,7 @@ impl Progress {
 
     pub fn finished(&self, index: usize, row: &Row<'_>, group: Option<&RunGroup>) {
         let mut state = self.lock();
+        state.finished += 1;
         if self.report_rows {
             state.rows.insert(index, json!(row));
             if let Some(id) = &row.run_id {
@@ -156,6 +158,31 @@ impl Progress {
         {
             state.prune(group);
         }
+    }
+
+    // During the shared solve, stopping a single row must not cancel the
+    // prefix needed by the remaining rows (including those still queued).
+    pub fn common_finished(&self, time: f64, count: usize) -> bool {
+        let state = self.lock();
+        // Rejected cases finish without ever entering current. Only serve
+        // retains their rows, so count finished cases in both modes.
+        let mut needed = state.current.len() + state.finished < count;
+        for path in state.current.values() {
+            let update = || -> Result<bool, Value> {
+                use crate::runs::{STATUS, State, Status, control, read_json, write_status};
+                let _lock = control(path)?;
+                let mut status: Status = read_json(&path.join(STATUS)).map_err(io_error)?;
+                if status.state == State::Stopping {
+                    return Ok(false);
+                }
+                status.simulated_time = time;
+                write_status(path, &status).map_err(io_error)?;
+                Ok(true)
+            };
+            // Leave an I/O error to the individual row's publication.
+            needed |= update().unwrap_or(true);
+        }
+        !needed
     }
 
     fn stop(&self) -> Response {
@@ -265,4 +292,72 @@ impl Drop for Jobs {
             let _ = job.worker.join();
         }
     }
+}
+
+#[test]
+fn common_stop_accounts_for_rejected_and_queued_cases() {
+    use super::{Branches, admit_case, new_row};
+    use crate::runs::{State as RunState, publish_result};
+    use std::fs;
+
+    let dir = std::env::temp_dir().join(format!("litzsim-common-stop-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let file = dir.join("rc.litzsim");
+    let rc = include_bytes!("../../../../../examples/rc.litzsim");
+    fs::write(&file, rc).unwrap();
+    let source = Document::from_bytes(rc).unwrap();
+    // Drive the same admission and progress calls as CLI and serve, pausing
+    // between rows so the test never races a solver or a progress timer.
+    for report_rows in [false, true] {
+        for values in [[500, 0], [0, 500], [500, 1000]] {
+            let batch: Batch = serde_json::from_value(json!({
+                "version":1, "commonUntil_s":0.002,
+                "targets":{"r":{"op":"setParameter","id":"R1","key":"resistance_ohm"}},
+                "cases":[{"caseId":"a","values":{"r":values[0]}},
+                         {"caseId":"b","values":{"r":values[1]}}],
+                "measures":[{"id":"v","channel":"VC_V","stat":"average","from_s":0.002,"to_s":0.005}]
+            })).unwrap();
+            let progress = Progress {
+                report_rows,
+                ..Default::default()
+            };
+            let common = batch
+                .validate(&source, &source.revision())
+                .unwrap()
+                .common
+                .unwrap();
+            let branches = Branches::new(&common, &progress, 2).unwrap();
+            let group = RunGroup::acquire(&file);
+            for (i, case) in batch.cases.iter().enumerate() {
+                let mut row = new_row(case);
+                let result = admit_case(
+                    &group,
+                    &source,
+                    &batch,
+                    case,
+                    &mut row,
+                    i,
+                    &progress,
+                    Some(&branches),
+                );
+                if values[i] == 0 {
+                    row.error = Some(result.err().unwrap());
+                    assert!(row.run_id.is_none());
+                    progress.finished(i, &row, group.as_ref().ok());
+                } else {
+                    let run = result.unwrap().unwrap();
+                    assert!(!progress.common_finished(0.0005, 2));
+                    stop_request(&run.path).unwrap();
+                }
+                assert_eq!(progress.common_finished(0.001, 2), i == 1, "{values:?}");
+            }
+            for path in progress.lock().current.values() {
+                let (status, _) = publish_result(path, |_| Ok(())).unwrap();
+                assert!(status.state == RunState::Canceled);
+            }
+            drop(group);
+            RunGroup::acquire(&file).unwrap();
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
 }

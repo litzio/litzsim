@@ -4668,8 +4668,101 @@ fn batch_validates_the_final_simulation_grid() {
         assert_eq!(row["error"]["targetId"], "outputStep_s");
         assert!(row["runId"].is_null());
     }
+
+    // Branch on an integration tick between output samples, with no control
+    // graph. Even a no-op variable edit must check indirect non-resistor uses.
+    source["variables"] = json!({"load":1000, "alias":"load"});
+    source["parts"]["R1"]["parameters"]["resistance_ohm"] = json!("alias");
+    list["targets"]["V"] = json!({"op":"setVariable","name":"load"});
+    list["cases"] = json!([{"caseId":"a","values":{"V":500}}]);
+    list["simulation"] = json!({"timeStep_s":1e-6,"outputStep_s":5e-6});
+    for invalid in [0., 0.0010005, 0.005] {
+        list["commonUntil_s"] = json!(invalid);
+        assert_eq!(run(&source, &list, false)["error"]["code"], "invalidRequest");
+    }
+    list["commonUntil_s"] = json!(0.001001);
+    let changed = run(&source, &list, true);
+    list["cases"][0]["values"]["V"] = json!(1000);
+    let base = run(&source, &list, true);
+    assert!(changed["rows"][0]["measures"]["avg"].as_f64().unwrap()
+        > base["rows"][0]["measures"]["avg"].as_f64().unwrap());
+    source["parts"]["V1"]["parameters"]["voltage_V"] = json!("alias / 200");
+    assert_eq!(run(&source, &list, false)["error"]["code"], "invalidRequest");
 }
 
+#[test]
+fn batch_branch_replays_the_pwm_boundary_against_a_single_load_step() {
+    use std::fs;
+    let folder = TestDirectory::new("batch-branch");
+    let mut source: Value =
+        serde_json::from_str(include_str!("../../../examples/buck-dual-loop.litzsim")).unwrap();
+    source["simulation"]["stopTime_s"] = json!(0.0012);
+    source["parts"]["LOAD"]["parameters"]["stepTime_s"] = json!(0.001);
+    source["parts"]["VR1"]["record"] = json!({"current":true});
+    let values = [1.5, 2.5];
+    let mut cases = Vec::new();
+    for (i, value) in values.iter().enumerate() {
+        source["parts"]["LOAD"]["parameters"]["after"] = json!(value);
+        fs::write(folder.0.join("step.litzsim"), source.to_string()).unwrap();
+        folder.run(&["run", "step.litzsim", &format!("{i}.litzwave")], true);
+        cases.push(json!({"caseId": i.to_string(), "values":{"r":value}}));
+    }
+    source["parts"].as_object_mut().unwrap().remove("LOAD");
+    source["layout"].as_object_mut().unwrap().remove("LOAD");
+    source["nets"]
+        .as_object_mut()
+        .unwrap()
+        .retain(|_, pins| !pins.as_array().unwrap().iter().any(|pin| pin == "VR1.r"));
+    source["parts"]["VR1"]["type"] = json!("resistor");
+    source["parts"]["VR1"]["parameters"] = json!({"resistance_ohm":2.5});
+    fs::write(folder.0.join("buck.litzsim"), source.to_string()).unwrap();
+    let list = json!({
+        "version":1, "commonUntil_s":0.001,
+        "targets":{"r":{"op":"setParameter","id":"VR1","key":"resistance_ohm"}},
+        "cases":cases,
+        "measures":[{"id":"i","channel":"VR1_A","stat":"average","from_s":0.001,"to_s":0.0012}]
+    });
+    fs::write(folder.0.join("cases.json"), list.to_string()).unwrap();
+    let table = folder.run(
+        &[
+            "batch",
+            "buck.litzsim",
+            "--cases",
+            "cases.json",
+            "--jobs",
+            "2",
+        ],
+        true,
+    );
+    for i in 0..values.len() {
+        let row = &table["rows"][i];
+        let path = Path::new(row["runDirectory"].as_str().unwrap());
+        let expected = fs::read(folder.0.join(format!("{i}.litzwave"))).unwrap();
+        let wave = fs::read(path.join("result.litzwave")).unwrap();
+        assert!(
+            wave == expected,
+            "changed samples or edge order for case {i}"
+        );
+        let case: Value =
+            serde_json::from_slice(&fs::read(path.join("case.json")).unwrap()).unwrap();
+        assert_eq!(case["before"]["r"], 2.5);
+        assert_eq!(case["replay"]["cases"], json!([cases[i]]));
+        fs::write(folder.0.join("one.json"), case["replay"].to_string()).unwrap();
+        let replay = folder.run(
+            &[
+                "batch",
+                path.join("base.litzsim").to_str().unwrap(),
+                "--cases",
+                "one.json",
+                "--expect",
+                case["baseRevision"].as_str().unwrap(),
+            ],
+            true,
+        );
+        let rerun = Path::new(replay["rows"][0]["runDirectory"].as_str().unwrap());
+        assert!(fs::read(rerun.join("result.litzwave")).unwrap() == wave);
+    }
+}
 #[test]
 fn batch_preserves_case_identity_across_scopes_and_partial_failure() {
     use std::fs;

@@ -175,6 +175,13 @@ impl Waveform {
         }
     }
 
+    /// Copy a common prefix into this thread's own (possibly staged) writer.
+    pub(crate) fn branch(&self) -> Self {
+        let mut wave = Self::new(self.channels[1..].iter().cloned());
+        wave.samples.clone_from(&self.samples);
+        wave
+    }
+
     pub fn channels(&self) -> &[Channel] {
         &self.channels
     }

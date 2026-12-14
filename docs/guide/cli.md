@@ -323,6 +323,33 @@ $result.rows[1].slopes[0].value
 
 JSON의 `baseRevision`은 원본을 가리킵니다. 입력 순서대로 나온 `rows`에서 `caseId`, 요청값 `requested`, 적용값 `applied`, `status`(`completed` 또는 `failed`), `warnings`, `measures`, `slopes`를 확인합니다. 접수 전에는 `runId`와 `runDirectory`가 `null`입니다. 표를 반환하기 전에 정리된 행은 `runId`와 측정값을 유지하며 `runDirectory: null`, `runDirectoryReason: "pruned"`로 표시합니다. 표준 오류의 표에도 상태 옆에 `(pruned)`가 붙습니다. 실패한 행에는 `stage`(`candidate`, `admission`, `simulation`, `measurement`)와 `error`가 남습니다. 다음 조건도 계속 실행하며 일부라도 실패하면 표와 함께 `ok: false`를 반환하고 종료 코드는 0이 아닙니다. [조건별 실행 기록](runs.md#일괄-실행의-조건-기록)에서 후보와 파형을 다시 볼 수 있습니다.
 
+#### 공통 구간 뒤 분기 실행
+
+조건 목록 최상위에 `commonUntil_s`를 넣으면 그 시각까지 원본 값으로 한 번 계산한 뒤, 각 행의 값을 적용해 종료 시각까지 이어서 계산합니다. 생략하면 각 행의 값을 처음부터 적용합니다. 상주 모드에서도 `batchStart`의 `batch`에 같은 목록을 넣습니다.
+
+다음 목록을 `loads.json`으로 저장하고 `litzsim batch examples/rc.litzsim --cases loads.json --jobs 2`를 실행합니다. 처음 2 ms는 1 kΩ으로 충전합니다. 이후 500 Ω, 1 kΩ, 1.5 kΩ일 때 2–5 ms의 전압 평균은 각각 약 4.8875 V, 4.7857 V, 4.7074 V입니다.
+
+```json
+{
+  "version": 1,
+  "commonUntil_s": 0.002,
+  "targets": {"R": {"op": "setParameter", "id": "R1", "key": "resistance_ohm"}},
+  "cases": [
+    {"caseId": "0", "values": {"R": 500}},
+    {"caseId": "1", "values": {"R": 1000}},
+    {"caseId": "2", "values": {"R": 1500}}
+  ],
+  "measures": [
+    {"id": "v", "channel": "VC_V", "stat": "average", "from_s": 0.002, "to_s": 0.005}
+  ]
+}
+```
+
+- 분기 시각은 공통 해석 설정을 적용한 뒤 0보다 크고 종료 시각보다 작은 적용 해석 격자점이어야 합니다. 저장 격자와 일치할 필요는 없습니다.
+- 대상은 고정 저항의 `resistance_ohm` 또는 이 값에만 쓰이는 기존 변수(`setVariable`)입니다. 모든 사용처에서 저항값이 양의 유한수여야 합니다. 초기조건·제어·회로 구성과 해석·기록 설정은 모든 행이 공유합니다.
+- 분기 시각을 기록할 때는 기존 저항으로 좌극한을 기록합니다. 그 시각의 표본·제어 처리를 마치고 저항 변경과 전환을 함께 반영합니다. 같은 저항값을 지정하면 분기 때문에 행이 추가되지는 않습니다.
+- 공통 해석이 실패하면 모든 갈래가 영향을 받습니다. 개별 조건의 실패나 중지는 다른 갈래에 영향을 주지 않습니다. [한 갈래 재실행](runs.md#일괄-실행의-조건-기록)에는 분기 전 원본과 해당 행의 목록을 사용합니다.
+
 ### 해석 간격 안내
 
 스위칭 파형을 비교할 때는 주기의 1/20 이하에서 시작하고, 스텝을 더 줄여 관심 지표가 수렴하는지 확인합니다. 500 kHz·듀티 25% 벅의 마지막 20주기에서 200 ns(주기의 1/10)일 때 PSIM 대비 인덕터 RMS·피크 한도를 넘었고, 100 ns(1/20)에서는 평균·RMS·피크 1%와 리플 5% 기준을 충족했습니다. [측정 조건과 판정](../spikes/2026-12-08-buck25-psim-step.md)

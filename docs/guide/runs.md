@@ -68,6 +68,12 @@ $run = & $cli start buck-probe.litzsim | ConvertFrom-Json
 
 `case.json`에는 원본 문서의 `baseRevision`, 조건의 `caseId`, 해석 설정을 포함한 편집 연산 `operations`, 대상별 계산값 `applied`, 펼친 회로의 소자 경로별 숫자 파라미터 `resolvedParameters`가 있습니다. 정의 내부 연산에는 `in`으로 정의 이름이 표시됩니다.
 
+[`commonUntil_s`로 분기한 실행](cli.md#공통-구간-뒤-분기-실행)에는 원본 사본 `base.litzsim`도 있습니다. `case.json`의 `before`는 변경 전 축 값, `commonUntil_s`는 분기 시각, `build`는 실행 파일의 버전과 SHA-256입니다. `replay`에는 기울기를 제외한 한 행짜리 목록이 있습니다. 같은 빌드에서 이 목록을 JSON 파일로 저장하고 `litzsim batch base.litzsim --cases replay.json --expect REV`로 처음부터 재실행합니다. `REV`에는 `baseRevision`을 넣습니다. 후보 `circuit.litzsim`만 실행하면 처음부터 변경된 저항값을 씁니다.
+
+공통 구간에서는 진행 시각만 갱신합니다. 분기 후 각 갈래의 기록기에 앞 구간을 복사하고, 같은 시각의 행이 확정된 구간부터 파형을 게시합니다. `stop`은 지정한 행만 중지하고 `batchStop`은 목록 전체를 중지합니다.
+
+공통 구간에서 실행 중인 행을 모두 중지하면 접수를 기다리는 행이 있을 때만 공통 계산을 계속합니다. 후보 검사에서 거절된 행은 대기 행에 포함되지 않습니다. 예를 들어 두 행 중 마지막 행이 거절된 상태에서 첫 행을 중지하면 분기 시각까지 기다리지 않고 일괄 실행이 끝납니다.
+
 같은 일괄 실행 안에서는 여러 조건을 동시에 해석합니다. 목록을 처리하는 동안 같은 회로 파일의 `start`나 다른 일괄 실행의 접수는 `runInProgress`로 거절됩니다. 반대로 `start`가 진행 중이면 일괄 실행의 접수 단계에서 각 행에 `runInProgress`가 표시됩니다.
 
 실행 중이거나 측정이 끝나지 않은 조건의 폴더는 자동 정리하지 않습니다. 일시적으로 보관 한도를 넘으면 측정이 끝날 때 다시 정리합니다. 먼저 접수한 조건의 폴더가 정리돼도 결과 표에 `runId`와 측정값은 남고 `runDirectory: null`, `runDirectoryReason: "pruned"`가 표시됩니다. 표를 받은 뒤에도 다음 실행에서 폴더가 정리될 수 있습니다. 계속 보관할 실행은 `pin`으로 고정합니다.

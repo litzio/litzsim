@@ -1,5 +1,5 @@
 //! Operating points on a single, immutable source document.
-use super::{Document, Error, Operation, check_revision, in_definition};
+use super::{Circuit, Document, Error, Operation, check_revision, in_definition, parameter_path};
 use crate::circuit::{present, unique_map};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -9,6 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 #[serde(deny_unknown_fields)]
 pub struct Batch {
     version: u32,
+    #[serde(rename = "commonUntil_s", default, deserialize_with = "present")]
+    common_until: Option<f64>,
     #[serde(default, deserialize_with = "unique_map")]
     simulation: BTreeMap<String, f64>,
     #[serde(deserialize_with = "unique_map")]
@@ -19,23 +21,33 @@ pub struct Batch {
     pub slopes: Vec<Slope>,
 }
 
-#[derive(Deserialize, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Deserialize, Serialize, Eq, Ord, PartialEq, PartialOrd)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 enum Target {
     SetVariable {
-        #[serde(rename = "in", default, deserialize_with = "present")]
+        #[serde(
+            rename = "in",
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
         scope: Option<String>,
         name: String,
     },
     SetParameter {
-        #[serde(rename = "in", default, deserialize_with = "present")]
+        #[serde(
+            rename = "in",
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
         scope: Option<String>,
         id: String,
         key: String,
     },
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Case {
     pub case_id: String,
@@ -43,7 +55,7 @@ pub struct Case {
     pub values: BTreeMap<String, f64>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Measure {
     pub id: String,
@@ -55,7 +67,7 @@ pub struct Measure {
     pub to: f64,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Stat {
     Average,
@@ -91,13 +103,83 @@ fn invalid_id(id: &str) -> bool {
     id.trim().is_empty() || id.contains(char::is_control)
 }
 
+pub struct Plan<'a> {
+    pub differences: Vec<Difference<'a>>,
+    pub common: Option<Common>,
+}
+
+#[derive(Default)]
+pub struct Resistances(pub(crate) BTreeMap<String, f64>);
+
+pub struct Common {
+    pub document: Document,
+    pub until: f64,
+    before: BTreeMap<String, f64>,
+}
+
+const OHMS: &str = "resistance_ohm";
+
+// Check uses, not just differences. A no-op or a compensating expression
+// must not hide a second use in a clock, controller or storage element.
+fn resistor_variable(body: &Circuit, name: &str) -> Result<bool, Error> {
+    let refs = body.references();
+    let mut used = false;
+    let changed = [name.to_owned()];
+    for (id, part) in &body.parts {
+        if !refs.part_depends_on(id, &changed) {
+            continue;
+        }
+        if let Some(definition) = &part.definition {
+            let child = body.body(definition)?;
+            for key in part.parameters.keys() {
+                if refs.dependencies([parameter_path(id, key)]).contains(name) {
+                    used |= resistor_variable(&child, key)?;
+                }
+            }
+        } else if part.kind == "resistor"
+            && refs.dependencies([parameter_path(id, OHMS)]).contains(name)
+        {
+            used = true;
+        } else {
+            return Err(invalid(format!(
+                "{name} drives {id}; only resistor.resistance_ohm can branch"
+            )));
+        }
+    }
+    Ok(used)
+}
+
+impl Common {
+    /// Compare the expanded numeric circuits, including all definition instances.
+    pub fn resistances(&self, candidate: &Document) -> Result<Resistances, Error> {
+        let mut normalized = candidate.numeric().0.clone();
+        let mut values = BTreeMap::new();
+        for (id, part) in &mut normalized.parts {
+            if part.kind == "resistor"
+                && let Some(base) = self.document.0.parts.get(id)
+                && base.kind == "resistor"
+            {
+                let next = part.parameters[OHMS]
+                    .as_f64()
+                    .filter(|v| v.is_finite() && *v > 0.)
+                    .ok_or_else(|| invalid(format!("{id}: expected positive finite resistance")))?;
+                values.insert(id.clone(), next);
+                part.parameters
+                    .insert(OHMS.into(), base.parameters[OHMS].clone());
+            }
+        }
+        if normalized != self.document.0 {
+            return Err(invalid(
+                "Only resistor.resistance_ohm may differ after expansion",
+            ));
+        }
+        Ok(Resistances(values))
+    }
+}
+
 impl Batch {
     /// Check all list references and spacings before admitting any run.
-    pub fn validate(
-        &self,
-        source: &Document,
-        expected: &str,
-    ) -> Result<Vec<Difference<'_>>, Error> {
+    pub fn validate(&self, source: &Document, expected: &str) -> Result<Plan<'_>, Error> {
         check_revision(source, expected)?;
         if self.version != 1 {
             return Err(invalid("Unsupported batch version (expected 1)"));
@@ -183,12 +265,17 @@ impl Batch {
                 span,
             });
         }
-        Ok(differences)
+        let common = self
+            .common_until
+            .map(|until| self.common(source, until))
+            .transpose()?;
+        Ok(Plan {
+            differences,
+            common,
+        })
     }
 
-    /// Apply the same operations as preview, but resolve and validate only the
-    /// final combination of file settings, outer values and definition bodies.
-    pub fn candidate(&self, source: &Document, case: &Case) -> Result<(Document, Value), Error> {
+    fn settings(&self, source: &Document) -> Result<(Document, Vec<Value>), Error> {
         let mut next = source.clone();
         let mut operations = Vec::new();
         for (key, value) in &self.simulation {
@@ -199,6 +286,61 @@ impl Batch {
             next.0.apply(&op)?;
             operations.push(json!(op));
         }
+        Ok((next, operations))
+    }
+
+    fn common(&self, source: &Document, until: f64) -> Result<Common, Error> {
+        let (mut base, _) = self.settings(source)?;
+        base.refresh_projection()?;
+        base.numeric().0.validate()?;
+        let document = base.flatten()?.numeric().clone();
+        let integration = crate::solver::integration_step(&document)?;
+        crate::solver::branch_tick(until, document.stop_time_s(), &integration)?;
+        let mut before = BTreeMap::new();
+        for (axis, target) in &self.targets {
+            let (Target::SetParameter { scope, .. } | Target::SetVariable { scope, .. }) = target;
+            let scoped = scope.as_deref().map(|name| base.scoped(name)).transpose()?;
+            let body = scoped.as_ref().unwrap_or(&base);
+            let value = match target {
+                Target::SetParameter { id, key, .. } if key == OHMS => body
+                    .numeric()
+                    .0
+                    .parts
+                    .get(id)
+                    .filter(|part| part.kind == "resistor")
+                    .and_then(|part| part.parameters[key].as_f64()),
+                Target::SetVariable { name, .. } if resistor_variable(&body.0, name)? => body
+                    .evaluated_parameters()
+                    .variables
+                    .get(name.as_str())
+                    .map(|v| v.value),
+                _ => None,
+            };
+            let value = value.ok_or_else(|| invalid(format!(
+                "{axis}: commonUntil_s requires resistor.resistance_ohm or an existing variable used only there"
+            )))?;
+            before.insert(axis.clone(), value);
+        }
+        Ok(Common {
+            document,
+            until,
+            before,
+        })
+    }
+
+    pub fn branch_record(&self, common: &Common, case: &Case, record: &mut Value) {
+        record["commonUntil_s"] = json!(common.until);
+        record["before"] = json!(common.before);
+        record["replay"] = json!({
+            "version": self.version, "simulation": self.simulation, "commonUntil_s": common.until,
+            "targets": self.targets, "cases": [case], "measures": self.measures
+        });
+    }
+
+    /// Apply the same operations as preview, but resolve and validate only the
+    /// final combination of file settings, outer values and definition bodies.
+    pub fn candidate(&self, source: &Document, case: &Case) -> Result<(Document, Value), Error> {
+        let (mut next, mut operations) = self.settings(source)?;
         let mut groups = BTreeMap::new();
         for (axis, target) in &self.targets {
             let value = json!(
