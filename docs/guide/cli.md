@@ -279,6 +279,48 @@ litzsim import system.litzsim --expect REV --name PFC --replace
 
 기본 적분법(`"trapezoidal"`)은 TR-BDF2입니다. 해석 간격마다 앞 (2−√2)배(약 0.586배)를 사다리꼴로, 나머지를 2차 후진 차분(BDF2)으로 풉니다. 두 단계는 같은 행렬을 씁니다. 스위치·다이오드 전환, 시간 함수·PWM·비교기·샘플러·로컬 시계 블록에서 온 신호 전원 지령의 계단, 가변 저항 값의 변화, 시각 0에서는 영향받는 전기 묶음만 적용 해석 간격(`integrationStep.applied_s`) 하나 동안 후진 오일러로 다시 시작합니다. 전기 묶음은 접지와 이상 전압원(직류·사인·신호 입력 전압원)이 고정한 노드에서 나뉘므로, 한 묶음의 전환이 공통 전원 건너편 묶음의 적분을 바꾸지 않습니다. 출력 격자나 제어 시각이 재시작 구간을 나눠도 이 기간은 유지됩니다. 회로에서 후진 오일러를 선택하면 전 구간에 적용합니다. 전환은 끝점의 부호 변화가 있는 구간에서 보간과 이분을 섞어 시각을 좁힙니다. 자연 전환과 전기 센서가 있는 제어의 비교기 전환은 적용 해석 간격의 1/1000 이하, 전기 센서가 없는 제어의 비교기 전환은 0.25 ps 이하까지 좁힙니다. 한 스텝 안에서 전환 후 되돌아오면 놓칠 수 있습니다.
 
+### 운전점 일괄 실행
+
+`litzsim batch FILE --cases CASES.json [--expect REV]`는 저장된 원본을 한 번 읽고 각 조건을 같은 초기조건에서 순서대로 실행합니다. 회로 파일과 실행 취소·다시 실행 이력은 그대로 둡니다. 한 조건만 시험할 때는 `cases`에 한 행을 넣고 `slopes`를 생략합니다.
+
+[RC 회로](../../examples/rc.litzsim)의 입력 전압을 4, 5, 6 V로 바꿔 0–5 ms의 커패시터 전압 평균을 비교해 봅니다. 다음 내용을 UTF-8 파일 `points.json`으로 저장합니다.
+
+```json
+{
+  "version": 1,
+  "targets": {"V": {"op": "setParameter", "id": "V1", "key": "voltage_V"}},
+  "cases": [
+    {"caseId": "low",  "values": {"V": 4}},
+    {"caseId": "base", "values": {"V": 5}},
+    {"caseId": "high", "values": {"V": 6}}
+  ],
+  "measures": [
+    {"id": "avg", "channel": "VC_V", "stat": "average", "from_s": 0, "to_s": 0.005}
+  ],
+  "slopes": [
+    {"measure": "avg", "axis": "V", "center": "base", "minus": "low", "plus": "high"}
+  ]
+}
+```
+
+```powershell
+$file = "examples/rc.litzsim"
+$rev = (& $cli inspect $file --json --only revision | ConvertFrom-Json).revision
+$result = & $cli batch $file --cases points.json --expect $rev | ConvertFrom-Json
+$result.rows[1].measures.avg
+$result.rows[1].slopes[0].value
+```
+
+표준 오류에는 사람이 읽는 표가 나오고 표준 출력에는 JSON 한 개가 나옵니다. 중심 행의 기울기는 반올림 전 평균의 차이를 입력 전압 차이 2 V로 나눈 값입니다. 정착 여부는 파형에서 확인합니다.
+
+- `--expect`에는 `inspect`의 문서 전체 `revision`을 씁니다. 불일치, 미지원 버전, 중복 ID·주소, 대상별 숫자 누락, 잘못된 목록 내 참조는 실행 전에 거절합니다.
+- `targets`는 부품 파라미터 또는 기존 변수(예를 들어 `{"op":"setVariable","name":"k_total"}`)를 가리킵니다. 각 행의 `values`에는 모든 대상에 숫자를 하나씩 줍니다. 정의 안의 값은 `"in":"CLLC"`처럼 정의 이름을 붙입니다. 같은 정의를 쓰는 블록이 함께 영향을 받습니다. 측정 채널에는 `X1/PI_out`처럼 사용처 경로를 씁니다.
+- 공통 `simulation`에는 `stopTime_s`, `timeStep_s`, `outputStep_s`를 초 단위로 지정할 수 있습니다. 생략한 설정은 원본을 따릅니다. 각 행의 대상 값과 설정을 모두 적용한 뒤 검사합니다. `outputStep_s`를 지정하면 최종 `timeStep_s`의 양의 정수배여야 합니다. [CLLC 5점 예제의 gain.json](../spikes/2026-12-14-batch-cases.md)을 저장하면 `litzsim batch examples/cllc-switch.litzsim --cases gain.json`으로 두 축의 기울기를 구할 수 있습니다.
+- `stat`은 [measure](runs.md)의 시간 가중 평균 `average`, 실효값 `rms`, 최솟값 `minimum`, 최댓값 `maximum` 중에서 고릅니다. `batch`는 지정한 구간 전체가 기록되어야 측정에 성공합니다.
+- `slopes`에서 이웃의 `caseId`를 직접 지정합니다. 다른 입력은 같고 지정 축에서만 중심의 양쪽으로 같은 거리만큼 떨어져 있어야 합니다. 중심이나 이웃이 실패하면 해당 기울기의 `value`는 `null`이고 `reason`에 사유가 남습니다.
+
+JSON의 `baseRevision`은 원본을 가리킵니다. 입력 순서대로 나온 `rows`에서 `caseId`, 요청값 `requested`, 적용값 `applied`, `status`(`completed` 또는 `failed`), `warnings`, `measures`, `slopes`를 확인합니다. 접수 전에는 `runId`와 `runDirectory`가 `null`입니다. 표를 반환하기 전에 정리된 행은 `runId`와 측정값을 유지하며 `runDirectory: null`, `runDirectoryReason: "pruned"`로 표시합니다. 표준 오류의 표에도 상태 옆에 `(pruned)`가 붙습니다. 실패한 행에는 `stage`(`candidate`, `admission`, `simulation`, `measurement`)와 `error`가 남습니다. 다음 조건도 계속 실행하며 일부라도 실패하면 표와 함께 `ok: false`를 반환하고 종료 코드는 0이 아닙니다. [조건별 실행 기록](runs.md#일괄-실행의-조건-기록)에서 후보와 파형을 다시 볼 수 있습니다.
+
 ### 해석 간격 안내
 
 스위칭 파형을 비교할 때는 주기의 1/20 이하에서 시작하고, 스텝을 더 줄여 관심 지표가 수렴하는지 확인합니다. 500 kHz·듀티 25% 벅의 마지막 20주기에서 200 ns(주기의 1/10)일 때 PSIM 대비 인덕터 RMS·피크 한도를 넘었고, 100 ns(1/20)에서는 평균·RMS·피크 1%와 리플 5% 기준을 충족했습니다. [측정 조건과 판정](../spikes/2026-12-08-buck25-psim-step.md)

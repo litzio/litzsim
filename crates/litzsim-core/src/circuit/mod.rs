@@ -18,7 +18,7 @@ pub(crate) use connections::Connections;
 pub use connections::LabelWarning;
 pub use edit::{
     Attachment, EditResult, Fragment, MirrorAxis, NetChange, Notice, Operation, Receipt,
-    RouteChange, SegmentSelector, SubcircuitBundle, SubcircuitSource, apply, apply_in, copy,
+    RouteChange, SegmentSelector, SubcircuitBundle, SubcircuitSource, apply, apply_in, batch, copy,
     operation_schema, preview, preview_in, redo, undo,
 };
 pub(crate) use expression::ScalarEvaluator;

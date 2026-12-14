@@ -4,9 +4,11 @@ CLI에서 실행을 시작·조회·중지하고 완료된 실행을 보관하�
 
 [CLI 빌드와 빠른 시작](../../README.md#cli-빌드와-빠른-시작)을 참고합니다.
 
-`start`는 저장한 회로 파일 옆 `runs/<runId>/`에 `circuit.litzsim` 스냅샷을 저장하고 별도 감독 프로세스를 띄운 뒤 바로 반환합니다. `runId`는 접수한 로컬 시각 `YYYYMMDD-HHMMSS`(예: `20261128-093015`)이고, 같은 초의 폴더가 이미 있으면 `-1`, `-2`…를 붙입니다. 감독 프로세스가 이어서 해석 프로세스를 시작합니다. 응답의 `runDirectory`를 후속 CLI 호출에 넘기며, `pruned`는 이번 접수에서 [정리](#실행-보관과-정리)한 실행 ID 배열입니다. 같은 회로 파일의 실행이 진행 중이면 `runInProgress`를 반환합니다. 같은 폴더의 다른 회로 파일은 동시에 실행할 수 있습니다.
+`start`는 저장한 회로 파일 옆 `runs/<runId>/`에 `circuit.litzsim` 스냅샷을 저장하고 별도 감독 프로세스를 띄운 뒤 바로 반환합니다. `runId`는 접수한 로컬 시각 `YYYYMMDD-HHMMSS`(예: `20261128-093015`)입니다. 같은 초에 다시 접수하면 `-1`, `-2`…를 붙입니다. 감독 프로세스가 이어서 해석 프로세스를 시작합니다. 응답의 `runDirectory`를 후속 CLI 호출에 넘기며, `pruned`는 이번 접수에서 [정리](#실행-보관과-정리)한 실행 ID 배열입니다. 같은 회로 파일의 실행이 진행 중이면 `runInProgress`를 반환합니다. 같은 폴더의 다른 회로 파일은 동시에 실행할 수 있습니다.
 
 새 실행의 `status.json`과 `start`, `status`, `runs` 응답에는 실행 당시 문서 전체의 `revision`과 해석 입력의 `simulationRevision`이 함께 들어갑니다. 해석 revision은 배치·선 모양 등 표시 정보를 제외하고 정규화한 회로의 SHA-256입니다. 네트 ID와 기록 설정은 포함합니다. 두 값 모두 회로 파일에는 저장하지 않습니다.
+
+`start`와 `batch`는 같은 폴더의 `runs/run-sequence.json`에 발급한 시각과 순번을 기록합니다. 실행 폴더가 정리되거나 삭제돼도 그 번호를 다시 쓰지 않습니다. 로컬 시계가 뒤로 돌아가면 지금까지 발급한 가장 큰 순번 다음부터 붙입니다.
 
 `runs/admission.lock`, 회로 파일마다 만드는 `runs/<회로 파일 이름>.active.lock`(예: `runs/buck.litzsim.active.lock`)과 실행 폴더의 `status.lock`은 실행이 끝나도 잠금에 다시 쓸 파일로 남습니다.
 Windows의 `runDirectory`는 `\\?\`로 시작하는 verbatim 경로로 반환됩니다. 표시용으로 일반 경로가 필요하면 화면에서 변환할 수 있습니다.
@@ -59,6 +61,14 @@ $run = & $cli start buck-probe.litzsim | ConvertFrom-Json
 파형 응답은 요청 범위 `timeRange`, 지금까지 쓰인 구간의 끝 시각 `writtenTime`(초), 완료 여부 `complete`(완료된 실행이나 직접 연 파형 파일이면 `true`, 진행 중이거나 중지된 실행 폴더면 `false`)와 채널별 `name`, `unit`, `minimum`, `maximum`, `points`를 반환합니다. `measure` 응답에도 `writtenTime`과 `complete`가 함께 들어갑니다. 실행 중 읽기에서는 `status.json`에 게시된 `writtenTime` 이하의 완전한 행만 읽어 파일 끝의 쓰다 만 행이나 같은 시각 두 행 중 한쪽만 노출하지 않습니다. 각 점의 `row`는 파일의 0부터 시작하는 행 번호이며 `t_s`와 `value`는 원본값입니다. 조회는 양 끝 시각을 포함합니다. 첫 행과 마지막 행, 픽셀 구간별 최솟값·최댓값의 행, 양옆과 값이 다른 피크의 인접 행을 조회 범위 안에서 시간순으로 반환합니다. 같은 시각 두 행에 걸친 피크는 두 행 앞뒤의 행과 비교합니다. 범위에 행이 없으면 극값은 `null`, 점은 빈 배열입니다.
 
 첫 조회는 결과 파일 전체를 메모리에 읽으므로 시간과 메모리가 파일 크기에 비례합니다. 상주 모드는 읽은 결과를 다음 조회에 다시 쓰되, 확정된 파일은 조회마다 크기와 수정 시각을 확인해 바뀌었으면 새로 읽고, 진행 중인 실행은 새로 쓰인 완전한 행만 이어서 읽다가 완료되거나 중지되면 최종 `result.litzwave`를 다시 읽습니다. Windows 상주 모드에서 160 MB 벅 결과의 첫 조회는 228 ms였습니다.
+
+## 일괄 실행의 조건 기록
+
+[batch](cli.md#운전점-일괄-실행)로 접수한 조건마다 `runs/<runId>/`에 후보 회로 `circuit.litzsim`과 `status.json`, `case.json`이 생깁니다. 완료한 파형 `result.litzwave`는 행의 `runDirectory`를 `measure`나 `wave`에 넘겨 조회합니다. `status.json`의 `revision`과 `simulationRevision`은 후보 기준입니다.
+
+`case.json`에는 원본 문서의 `baseRevision`, 조건의 `caseId`, 해석 설정을 포함한 편집 연산 `operations`, 대상별 계산값 `applied`, 펼친 회로의 소자 경로별 숫자 파라미터 `resolvedParameters`가 있습니다. 정의 내부 연산에는 `in`으로 정의 이름이 표시됩니다.
+
+같은 회로의 동시 실행 제한과 아래 보관 규칙이 적용됩니다. 긴 목록에서는 실행 도중 앞선 조건의 폴더가 정리될 수 있습니다. 각 조건을 측정한 뒤 다음 조건을 접수하므로 이미 계산한 값은 결과 표에 남습니다. 표를 만들 때 이미 정리된 실행은 `runId`를 남기고 `runDirectory`를 `null`로 표시합니다. 표를 받은 뒤에도 다음 실행에서 폴더가 정리될 수 있습니다. 계속 보관할 실행은 `pin`으로 고정합니다.
 
 ## 실행 보관과 정리
 
