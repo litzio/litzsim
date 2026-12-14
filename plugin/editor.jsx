@@ -6,7 +6,7 @@ import { CircuitPath, DefinitionInUsePopover, DefinitionSummary, ImportSubcircui
 import { definitionUseLabel, editorSheet, expandBlockReason, locatedPart, ownEntry, scopedRequest, subcircuitTrail } from "./subcircuits.js";
 import {
   DEFAULT_VIEW, EMPTY_SELECTION, LEFT_VIEWS, PANEL_SHORTCUTS, ambiguousText, checkConnection, circuitSignal, clampPanelWidth, clipboardShortcut, connectOp, deleteSelection, diskChange, editorNotices, errorNotice, fieldCommits,
-  NAME_VIEW_SHORTCUT, RECORDING_VIEW_SHORTCUT, addCircuitSignal, circuitWaveTargets, recordedParts, signalActions,
+  NAME_VIEW_SHORTCUT, RECORDING_VIEW_SHORTCUT, addCircuitSignal, circuitWaveTargets, recordedParts, recordingActions, signalActions,
   circuitFolder, failureText, fileName, fileOpenRequest, integrationStepText, isDiskDirty, libraryGroups, movedRunsNotice, nearestPair, ownsEditingKeys,
   openCircuitWaveform, panelShortcut, partStateActions, partStateShortcut, pasteClipboard, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runInProgressText, runSignal, sameFile, selectInBox, selectedSegmentIndex,
   pruneVariableDrafts, revealAxis, sameVariableValue, selectionBox, startNotice, subcircuitFailureText, toggleAllGroups, toggleGroup, toggleLeftView, undoRenamed, updateVariableDraft, viewSession, handleAt, handleOp, routeHandles, startsWireDrag, wireHint, wireSelectionAt, wireSource, wireTarget, yieldNotice,
@@ -1688,7 +1688,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   function showWaveform(file, runId, options) {
     const opening = options ? adapter.openScreen(file, options) : openCircuitWaveform(adapter, file, runId);
     return opening.then(opened => {
-      if (opened === false && !options?.preserveFocus) setError("파형 화면을 열 수 없습니다. Litzio가 SDK 0.48.0 이상을 포함하는지 확인하세요.");
+      if (opened === false && !options?.preserveFocus) setError("파형 화면을 열 수 없습니다. Litzio가 SDK 0.56.0 이상을 포함하는지 확인하세요.");
     }, failure => setError(failureText(failure)));
   }
 
@@ -2432,6 +2432,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const menu = [
     ...blockActions,
     ...partStateActions(sheet.document.parts, selected.parts, bypassCatalog, busy, edit),
+    ...recordingActions(sheet, selectedId, busy, edit),
     { id: "create-subcircuit", label: "서브회로로 만들기…", group: "subcircuit", visible: selected.parts.length > 1, disabled: busy, run: () => {
       const id = selected.parts.includes(extractAnchor.current) ? extractAnchor.current : selected.parts[0];
       openSubcircuitName({ op: "createSubcircuit", ids: selected.parts }, id);
