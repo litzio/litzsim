@@ -96,7 +96,7 @@ Litzio Codex 비서에서 **LitzSim · 회로 편집·해석** 스킬을 선택�
 ## 사용 안내
 
 - [화면에서 회로 편집하기](docs/guide/editor.md)
-- [화면에서 파형 보기](docs/guide/waveform.md)
+- [화면에서 파형 보기](docs/guide/waveform.md) · [그래프 하나 또는 전체를 PNG로 복사하기](docs/guide/waveform.md#그래프를-그림으로-복사하기)
 - [CLI로 회로 편집·해석하기](docs/guide/cli.md)
 - [제어 신호와 제어 블록](docs/guide/control.md)
 - [디지털 PWM](docs/guide/digital-pwm.md)
