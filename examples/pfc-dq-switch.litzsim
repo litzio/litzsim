@@ -2,6 +2,9 @@
   "version": 21,
   "subcircuits": {
     "PFC": {
+      "variables": {
+        "f_grid": 50.0
+      },
       "parts": {
         "Carrier": {
           "type": "carrier",
@@ -60,7 +63,7 @@
           "type": "sine",
           "parameters": {
             "amplitude_V": "240*sqrt(2)",
-            "frequency_Hz": 50.0,
+            "frequency_Hz": "f_grid",
             "thetaOutput": "zeroToTwoPi"
           },
           "record": {
@@ -95,7 +98,7 @@
         "Notch": {
           "type": "transferFunction",
           "parameters": {
-            "expression": "(s^2+394784.176)/(s^2+500*s+394784.176)"
+            "expression": "(s^2+394784.176*(f_grid/50Hz)^2)/(s^2+500*s+394784.176*(f_grid/50Hz)^2)"
           }
         },
         "Park": {
@@ -123,7 +126,7 @@
         "Quadrature": {
           "type": "transferFunction",
           "parameters": {
-            "expression": "(2*pi*50-s)/(s+2*pi*50)"
+            "expression": "(2*pi*f_grid-s)/(s+2*pi*f_grid)"
           },
           "record": {
             "output": true
@@ -151,7 +154,7 @@
           "type": "pwm",
           "parameters": {
             "duty": 0.5,
-            "frequency_Hz": 50.0
+            "frequency_Hz": "f_grid"
           }
         },
         "TagFastHg": {
