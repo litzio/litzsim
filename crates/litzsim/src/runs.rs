@@ -276,10 +276,11 @@ impl Runs {
         channels: &[String],
         from: f64,
         to: f64,
+        frequency_hz: Option<f64>,
     ) -> Result<WaveMeasurement<'_>, Value> {
         let WaveSource { wave, complete, .. } = self.waveform(path)?;
         let written_time = wave.last_time().expect("non-empty waveform");
-        let measurement = measure_waveform(wave, channels, from, to)?;
+        let measurement = measure_waveform(wave, channels, from, to, frequency_hz)?;
         Ok(WaveMeasurement {
             written_time,
             complete,
@@ -429,8 +430,9 @@ fn measure_waveform<'a>(
     channels: &[String],
     from: f64,
     to: f64,
+    frequency_hz: Option<f64>,
 ) -> Result<waves::Measurement<'a>, Value> {
-    wave.measure(channels, from, to)
+    wave.measure_with_frequency(channels, from, to, frequency_hz)
         .map_err(|err| wave_request_error(wave, err))
 }
 

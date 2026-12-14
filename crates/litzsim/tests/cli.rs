@@ -3813,6 +3813,32 @@ fn managed_buck_wave_matches_the_original_rows_and_failed_runs_have_no_wave() {
     assert_eq!(measured["timeRange"], json!([a, b]));
     assert_eq!(measured["deltaTime_s"], b - a);
     assert_eq!(measured["frequency_Hz"], 1.0 / (b - a));
+    assert!(measured.get("fundamentalFrequency_Hz").is_none());
+    assert!(measured.get("ratio").is_none());
+    assert!(measured["channels"][0].get("fundamental").is_none());
+    let tone = folder.run(
+        &[
+            "measure",
+            run,
+            "--channel",
+            "L1_A",
+            "--channel",
+            "VC_V",
+            "--from",
+            "0",
+            "--to",
+            "0.001",
+            "--frequency-hz",
+            "2000",
+        ],
+        true,
+    );
+    assert_eq!(tone["frequency_Hz"], 1000.0);
+    assert_eq!(tone["fundamentalFrequency_Hz"], 2000.0);
+    assert!(tone["channels"][0]["fundamental"]["re"].is_number());
+    assert!(tone["channels"][1]["fundamental"]["im"].is_number());
+    assert!(tone["ratio"]["gain_dB"].is_number());
+    assert!(tone["ratio"]["phase_deg"].is_number());
     // Nearest row; of two rows at one (edge) time, the one on the cursor's side,
     // and the left limit when the cursor is exactly on the edge.
     let nearest = |t: f64| {
@@ -4286,6 +4312,19 @@ fn serve_reads_a_waveform_file_again_after_it_is_replaced() {
         "op": "wave", "waveFile": shown, "channels": ["VC_V"], "from_s": 0.0, "to_s": 0.005, "pixels": 4,
     });
     assert_eq!(request(measure.clone())["channels"], first);
+    let mut tone = measure.clone();
+    tone["fundamentalFrequency_Hz"] = json!(1000.0);
+    let response = request(tone.clone());
+    assert!(response["channels"][0]["fundamental"]["im"].is_number());
+    assert!(response.get("ratio").is_none());
+    tone["to_s"] = json!(0.006);
+    let partial = request(tone);
+    assert_eq!(partial["fundamentalReason"], "incompleteWindow");
+    assert_eq!(
+        partial["channels"][0].get("fundamental"),
+        Some(&Value::Null)
+    );
+    assert_eq!(partial["channels"][0]["average"], first[0]["average"]);
     let before = request(wave.clone());
     assert_eq!(before["ok"], true, "{before}");
     // The same session is asked again and answers from memory.

@@ -190,8 +190,8 @@ Example: litzsim batch examples/cllc-switch.litzsim --cases gain.json",
     ),
     (
         "measure",
-        "WAVE_FILE|RUN_DIR --channel NAME [--channel NAME ...] --from SECONDS --to SECONDS",
-        "Measure a waveform file or a background run with recorded rows.\nRead channel names from run or runs. The response includes writtenTime and complete. A canceled run with recorded rows returns complete: false.\nInterval statistics are average, rms, minimum and maximum in the channel's unit. Peak-to-peak is maximum minus minimum.",
+        "WAVE_FILE|RUN_DIR --channel NAME [--channel NAME ...] --from SECONDS --to SECONDS [--frequency-hz HZ]",
+        "Measure a waveform file or a background run with recorded rows.\nRead channel names from run or runs. The response includes writtenTime and complete. A canceled run with recorded rows returns complete: false.\nInterval statistics are average, rms, minimum and maximum in the channel's unit. Peak-to-peak is maximum minus minimum.\nUse --frequency-hz with a positive frequency and whole cycles for each channel's complex fundamental. With two channels, ratio gives gain_dB and phase_deg of the second divided by the first.",
     ),
     (
         "runs",
