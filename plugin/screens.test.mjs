@@ -6,6 +6,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { startRequest, waveformOpens } from "./host.mjs";
 import { TRACE_COLORS, addPlotSignal, chooseWaveformRun, defaultRun, keepSignals, keepView } from "./plot.js";
+import { copyBlockReason, waveImageLayout } from "./wave-image.js";
 import {
   MAX_GRAPHS, addCircuitSignal, circuitWaveTargets, signalActions, waveTargets,
   FILE_ACTIONS, HELLO_SIGNAL, PROGRESS_EXPIRES_MS, RESULT_KEY, WAVEFORM_SCREEN, WAVE_VIEW_KEY, canRefreshWave, circuitSignal, coreCall, fileName,
@@ -835,9 +836,44 @@ test("waveform icons use the panel's button sizing and define every referenced s
   // Each graph's name line carries its tools as icons, not behind a menu (#550).
   const tools = /function GraphTools\([\s\S]+?\r?\n\}\r?\n/.exec(source)?.[0];
   assert.ok(tools);
-  assert.deepEqual(Array.from(tools.matchAll(/\bWAVE_ICONS\.(\w+)/g), ([, name]) => name), ["Plus", "Grid2X2", "Trash2"]);
+  assert.deepEqual(Array.from(tools.matchAll(/\bWAVE_ICONS\.(\w+)/g), ([, name]) => name),
+    ["Check", "Copy", "Plus", "Grid2X2", "Trash2"]);
+  assert.ok(tools.includes("그래프 ${index + 1} 그림 복사"));
   for (const hint of ["신호 추가", "축·격자", "그래프 삭제"]) assert.ok(tools.includes(`"${hint}"`), hint);
   assert.doesNotMatch(source, /\[⋯\]/, "no hint points at a graph menu that no longer exists");
+});
+
+test("wave copy requires a settled frame of the selected run and range", () => {
+  const live = { runKey: "buck", seq: 4, exact: { runKey: "buck", seq: 4 } };
+  assert.equal(copyBlockReason(live, true), "");
+  assert.match(copyBlockReason(live, false), /신호/);
+  assert.match(copyBlockReason({ ...live, streaming: true }, true), /실행/);
+  for (const change of [{ waiting: true }, { drag: {} }, { seq: 5 }, { runKey: "boost" }, { exact: null }]) {
+    assert.match(copyBlockReason({ ...live, ...change }, true), /범위/);
+  }
+});
+
+test("wave images align both scales, skip empty graphs and put time ticks on the last included graph", () => {
+  const a = { id: 7, signals: addPlotSignal([], "L1_A", "A") };
+  const b = { id: 2, signals: [{ name: "C1_V", label: "출력 전압", unit: "V", color: "#123456", axis: "right" }] };
+  const empty = { id: 3, signals: [] };
+  const live = { cursorsOn: true, axisLayout: new Map([
+    [7, { left: { margin: 60 }, right: { margin: 2 } }],
+    [2, { left: { margin: 2 }, right: { margin: 45 } }],
+  ]) };
+  const layout = (graphs, w = 800, h = 240) => waveImageLayout(graphs, live, w, h, text => text.length * 9);
+  const { w, h, panels } = layout([a, empty, b, empty]);
+  assert.deepEqual([w, h], [1600, 960]);
+  assert.deepEqual(panels.map(p => [p.graph.id, p.top, p.timeAxis]), [[7, 0, false], [2, 240, true]]);
+  assert.deepEqual(panels.map(p => [p.box.x0, p.box.x1]), [[66, 749], [66, 749]]);
+  assert.equal(panels[1].legend[0].label, "출력 전압 (V)");
+  assert.equal(panels[1].legend[0].color, "#123456");
+  const single = layout([a]).panels[0];
+  assert.equal(single.timeAxis, true);
+  assert.ok(single.box.y0 > single.legend[0].y + 16);
+  assert.throws(() => layout([empty]), /파형/);
+  assert.throws(() => layout([a, b], 4000, 1200), /하나씩/);
+  assert.throws(() => layout([a, b], 400, 4200), /하나씩/);
 });
 
 test("the circuit screen reports its existing dirty state to the Host and clears it on save", () => {
