@@ -3632,6 +3632,18 @@ fn managed_buck_wave_matches_the_original_rows_and_failed_runs_have_no_wave() {
     assert_eq!(svg.matches("<polyline").count(), 3);
     assert_eq!(svg.matches("translate(").count(), 2);
     let file = result.to_str().unwrap();
+    // Only the two limits of the PWM edge are visible. Voltage is continuous.
+    folder.run(
+        &[
+            "plot", file, "edge.svg", "--panel", "VC_V", "--panel", "PWM_out",
+            "--from", "49.99e-6", "--to", "50.01e-6",
+        ],
+        true,
+    );
+    let edge = std::fs::read_to_string(folder.0.join("edge.svg")).unwrap();
+    let (voltage, gate) = edge.split_once(">PWM_out</text>").unwrap();
+    assert!(voltage.contains("<circle "));
+    assert!(gate.contains("<polyline "));
     let zoom = folder.run(
         &["plot", file, "buck.svg", "--channels", "PWM_out", "--to", "4e-5"],
         true,

@@ -417,7 +417,9 @@ fn draw(
         );
         for (j, signal) in signals.iter().enumerate() {
             let color = COLORS[j % COLORS.len()];
-            if let [p] = signal.points.as_slice() {
+            if let [p, rest @ ..] = signal.points.as_slice()
+                && rest.iter().all(|q| q.t_s == p.t_s && q.value == p.value)
+            {
                 writeln!(
                     svg,
                     r#"<circle cx="{:.2}" cy="{:.2}" r="2" fill="{color}"/>"#,
