@@ -478,6 +478,16 @@ fn wave_file(path: PathBuf, options: &[OsString]) -> Result<Value, Value> {
 }
 
 fn run(path: &Path, out: &Path) -> Result<Value, Value> {
+    if !out.as_os_str().as_encoded_bytes().ends_with(b".litzwave") {
+        let mut suggested = out.to_owned();
+        if !suggested.set_extension("litzwave") {
+            suggested.push("out.litzwave");
+        }
+        return Err(request_error(format!(
+            "OUT must end with .litzwave (lowercase). Try \"{}\".",
+            suggested.display()
+        )));
+    }
     let opened = circuit::open(path).map_err(core_error)?;
     let start_cycles = litzsim_core::solver::thread_cycles();
     let (wave, warnings, integration_step) =

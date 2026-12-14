@@ -162,7 +162,7 @@ def compare(source, output, runner, pid):
                             save_plecs_data(stem, result, grid)
                             voltage, = np.asarray(result["Values"])
                         else:
-                            path = stem.with_suffix(".wave")
+                            path = stem.with_suffix(".litzwave")
                             cpu = run_litzsim(runner, inputs[method], path, cpu_seconds)
                             voltage = right_grid(read_wave(path), grid)["VC_V"]
                         first = round(WINDOW_START / step)

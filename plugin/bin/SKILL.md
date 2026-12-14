@@ -22,3 +22,5 @@ description: "저장된 .litzsim 회로를 편집하고 시뮬레이션을 실�
 제어 배선은 `inspect FILE --json --only signalFlow`로 출력 단자에서 입력 단자들까지 따라간다. `inspect`, `layout`, `apply`의 `--only`에는 `quality,issues`처럼 최상위 필드 이름을 쉼표로 구분해 넘긴다. 편집 뒤 영수증과 새 문서 revision만 필요하면 `apply`에 `--only receipt`를 붙인다.
 
 노드 전압계의 연결별 기록은 `parts voltageProbe`의 `recordingCases`에서, 연결이 확인된 기록 오류의 채널 이름과 단위는 `alwaysRecordedChannel`에서 확인한다. 실제 실행의 채널 이름과 단위는 `run`의 `channels`를 읽는다. 전달함수는 `defaultParameters`의 수식으로 시작하거나, `parameters`의 `usedWhen`에 따라 분자와 분모 계수 쌍을 사용한다.
+
+`run FILE OUT`의 `OUT`은 소문자 `.litzwave`로 끝나야 한다(예: `out.litzwave`).

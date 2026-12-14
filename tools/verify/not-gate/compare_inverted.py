@@ -99,7 +99,7 @@ def main():
             source = args.work / f"{case}-{variant}.litzsim"
             source.write_text(json.dumps(circuit(waveform, command, variant), indent=2),
                               encoding="utf-8")
-            out = args.work / f"{case}-{variant}.lzw"
+            out = args.work / f"{case}-{variant}.litzwave"
             out.unlink(missing_ok=True)
             result = subprocess.run([str(args.cli.resolve()), "run", str(source), str(out)],
                                     capture_output=True, text=True)

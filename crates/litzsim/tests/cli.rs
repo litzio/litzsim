@@ -1002,6 +1002,13 @@ fn run_publishes_ordered_original_rows_and_rejects_invalid_circuits() {
     let directory = TestDirectory::new("run");
     let rc = include_bytes!("../../../examples/rc.litzsim");
     std::fs::write(directory.0.join("rc.litzsim"), rc).unwrap();
+    for name in ["rc.wave", "rc", "rc.LITZWAVE", "rc.litzwave.bak"] {
+        let rejected = directory.run(&["run", "rc.litzsim", name], false);
+        assert_eq!(rejected["error"]["code"], "invalidRequest");
+        let message = rejected["error"]["message"].as_str().unwrap();
+        assert!(message.contains("rc.litzwave"), "{message}");
+        assert_eq!(std::fs::read_dir(&directory.0).unwrap().count(), 1);
+    }
     let summary = directory.run(&["run", "rc.litzsim", "rc.litzwave"], true);
     let out = directory.0.join("rc.litzwave");
     let wave = waves::read(&out).unwrap();

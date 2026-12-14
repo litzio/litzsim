@@ -125,7 +125,7 @@ The destination keeps its simulation settings.",
     (
         "run",
         "FILE OUT",
-        "Simulate synchronously and write the waveform to a new OUT file.\nThe JSON response includes channels, waveFile (OUT), and integrationStep. Pass waveFile to measure.",
+        "Simulate synchronously and write the waveform to a new OUT file. OUT must end with .litzwave (lowercase).\nThe JSON response includes channels, waveFile (OUT), and integrationStep. Pass waveFile to measure.",
     ),
     (
         "start",
