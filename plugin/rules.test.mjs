@@ -1921,14 +1921,14 @@ test("sweep bounds keep document seconds and parse typed milliseconds without a 
   }
   const simulation = { stopTime_s: 0.0042 };
   assert.equal(sweepInterval({ to: " 42E-1 " }, simulation).to_s, 0.0042);
-  for (const from of ["", " ", "1e", "1.0e2e3"]) assert.ok(Number.isNaN(sweepInterval({ from }, simulation).from_s));
+  for (const from of ["", " ", "1e", "1.0e2e3", "4.2m", "1k"]) assert.ok(Number.isNaN(sweepInterval({ from }, simulation).from_s));
 });
 
 test("the time axis takes typed times with property-panel prefixes and refuses a range it cannot show", () => {
   const full = [0, 1e-3];
   // Untouched fields arrive as the live numbers and pass unchanged; typed ones are parsed.
   assert.deepEqual(readTimeAxis({ from: 2e-4, to: 4e-4, step: null }, full), { range: [2e-4, 4e-4], step: null });
-  assert.deepEqual(readTimeAxis({ from: "0.5m", to: 1e-3, step: "50u" }, full), { range: [5e-4, 1e-3], step: 50 * 1e-6 });
+  assert.deepEqual(readTimeAxis({ from: "0.5m", to: 1e-3, step: "50u" }, full), { range: [5e-4, 1e-3], step: 50e-6 });
   assert.deepEqual(readTimeAxis({ from: 0, to: 1e-3, step: " " }, full).step, null);
   // A formatted end a hair past the run is the run's end, not "out of range".
   assert.deepEqual(readTimeAxis({ from: 0, to: "1.0000000001m", step: null }, full).range, full);
