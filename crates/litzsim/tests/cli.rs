@@ -360,8 +360,10 @@ fn bundled_query_responses_match_their_selectable_fields() {
             for selected in [first, second] {
                 let mut expected = full.clone();
                 expected.as_object_mut().unwrap().retain(|field, _| {
-                    matches!(field.as_str(), "ok" | "revision" | "diskRevision")
-                        || selected.contains(&field.as_str())
+                    matches!(
+                        field.as_str(),
+                        "ok" | "revision" | "simulationRevision" | "diskRevision"
+                    ) || selected.contains(&field.as_str())
                 });
                 let projected = folder.run(
                     &[args[0], args[1], args[2], "--only", &selected.join(",")],
@@ -443,12 +445,17 @@ fn selecting_fields_preserves_edit_revisions_and_rejects_typos_before_writing() 
             .unwrap()
             .contains(&json!("Undriven.in"))
     );
-    assert_eq!(selected.as_object().unwrap().len(), 5);
+    assert_eq!(selected.as_object().unwrap().len(), 6);
+    assert_eq!(selected["simulationRevision"].as_str().unwrap().len(), 64);
     let revision = selected["revision"].as_str().unwrap();
     let geometry = folder.run(&["layout", file, "--json", "--only", "quality"], true);
     assert_eq!(geometry["revision"], revision);
     assert!(geometry["quality"].is_object());
-    assert_eq!(geometry.as_object().unwrap().len(), 3);
+    assert_eq!(geometry.as_object().unwrap().len(), 4);
+    assert_eq!(
+        geometry["simulationRevision"],
+        selected["simulationRevision"]
+    );
 
     std::fs::write(
         folder.0.join("ops.json"),
@@ -470,12 +477,14 @@ fn selecting_fields_preserves_edit_revisions_and_rejects_typos_before_writing() 
     );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
     let edited = apply("receipt", true);
-    assert_eq!(edited.as_object().unwrap().len(), 4);
+    assert_eq!(edited.as_object().unwrap().len(), 5);
+    assert_ne!(edited["simulationRevision"], selected["simulationRevision"]);
     assert_ne!(edited["revision"], revision);
     assert_eq!(edited["revision"], edited["receipt"]["afterRevision"]);
     let reopened = folder.run(&["inspect", file, "--json"], true);
     assert_eq!(edited["diskRevision"], reopened["diskRevision"]);
     assert_eq!(edited["revision"], reopened["revision"]);
+    assert_eq!(edited["simulationRevision"], reopened["simulationRevision"]);
 
     std::fs::write(&path, &before).unwrap();
     let full = folder.run(&apply_args, true);
@@ -490,10 +499,9 @@ fn selecting_fields_preserves_edit_revisions_and_rejects_typos_before_writing() 
     for field in fields.keys() {
         std::fs::write(&path, &before).unwrap();
         let mut expected = full.clone();
-        expected
-            .as_object_mut()
-            .unwrap()
-            .retain(|name, _| matches!(name.as_str(), "ok" | "diskRevision") || name == field);
+        expected.as_object_mut().unwrap().retain(|name, _| {
+            matches!(name.as_str(), "ok" | "simulationRevision" | "diskRevision") || name == field
+        });
         expected["revision"] = full["receipt"]["afterRevision"].clone();
         assert_eq!(apply(field, true), expected, "apply --only {field}");
     }
@@ -1364,6 +1372,19 @@ fn subcircuit_lifecycle_batches_check_uses_and_restore_file_bytes() {
         ),
     ] {
         let applied = apply(batch.clone(), scope, true);
+        let after = folder.run(&["inspect", file, "--json", "--only", "revision"], true);
+        assert_eq!(applied["simulationRevision"], after["simulationRevision"]);
+        assert_eq!(
+            applied["layout"]["simulationRevision"],
+            after["simulationRevision"]
+        );
+        if let Some(name) = scope {
+            let scoped = folder.run(
+                &["inspect", file, "--json", "--in", name, "--only", "revision"],
+                true,
+            );
+            assert_eq!(scoped, after);
+        }
         let saved: Value =
             serde_json::from_slice(&std::fs::read(folder.0.join(file)).unwrap()).unwrap();
         assert_eq!(saved["version"], 21);
@@ -2438,7 +2459,8 @@ fn serves_json_lines_until_stdin_closes() {
     );
     assert_eq!(
         compact,
-        json!({"ok":true,"receipt":edited["receipt"],"revision":inspection["revision"]})
+        json!({"ok":true,"receipt":edited["receipt"],"revision":inspection["revision"],
+            "simulationRevision":inspection["simulationRevision"]})
     );
     let mut undo = json!({
         "op": "undo", "document": edited["document"], "expectedAfter": inspection["revision"],
@@ -4111,6 +4133,14 @@ fn serve_owns_run_lifetime_and_checks_the_working_revision() {
     let status = request(json!({ "op": "status", "runId": started["runId"] }));
     assert_eq!(status["stopTime"], 100_000.0);
     assert_eq!(status["revision"], inspection["revision"]);
+    assert_eq!(
+        started["simulationRevision"],
+        inspection["simulationRevision"]
+    );
+    assert_eq!(
+        status["simulationRevision"],
+        inspection["simulationRevision"]
+    );
     assert_eq!(status["circuit"], "rc.litzsim");
     drop(input);
     assert!(serve.wait().unwrap().success());

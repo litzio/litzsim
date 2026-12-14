@@ -51,6 +51,7 @@ impl<'a> Selection<'a> {
                 "resolvedPinNets",
                 "revision",
                 "signalFlow",
+                "simulationRevision",
                 "stepGuidance",
                 "subcircuits",
                 "transferFunctions",
@@ -76,6 +77,7 @@ impl<'a> Selection<'a> {
                 "revision",
                 "segments",
                 "signalNets",
+                "simulationRevision",
                 "symbols",
                 "transferFunctions",
                 "variables",
@@ -87,6 +89,7 @@ impl<'a> Selection<'a> {
                 "ok",
                 "receipt",
                 "revision",
+                "simulationRevision",
             ],
             _ => {
                 return Err(request_error(
@@ -121,7 +124,7 @@ impl<'a> Selection<'a> {
                 .retain(|field, _| {
                     matches!(
                         field.as_str(),
-                        "ok" | "revision" | "diskRevision" | "unchanged"
+                        "ok" | "revision" | "simulationRevision" | "diskRevision" | "unchanged"
                     ) || self.includes(field)
                 });
         }
@@ -154,6 +157,7 @@ fn layout_reply(document: &Document, scope: Option<&str>) -> Result<Value, Value
     let body = document.scoped(name).map_err(core_error)?;
     let mut layout = litzsim_core::layout::layout(&body).map_err(core_error)?;
     layout.revision = document.revision();
+    layout.simulation_revision = document.simulation_revision();
     Ok(json!(layout))
 }
 
@@ -262,6 +266,7 @@ pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
             return Ok(selection.project(json!({
                 "ok": true, "document": result.document, "receipt": result.receipt,
                 "diskRevision": disk_revision, "layout": layout,
+                "simulationRevision": layout["simulationRevision"],
             })));
         }
         [cmd, file, expect, revision, option, input]
@@ -317,7 +322,8 @@ pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
         _ => return Err(usage()),
     };
     Ok(json!({
-        "ok": true, "document": result.document, "receipt": result.receipt, "diskRevision": disk_revision
+        "ok": true, "document": result.document, "receipt": result.receipt, "diskRevision": disk_revision,
+        "simulationRevision": result.document.simulation_revision(),
     }))
 }
 
@@ -352,7 +358,8 @@ fn import_subcircuit(path: &Path, revision: &str, options: &[OsString]) -> Resul
     )
     .map_err(core_error)?;
     Ok(
-        json!({"ok": true, "document": result.document, "receipt": result.receipt, "diskRevision": disk_revision}),
+        json!({"ok": true, "document": result.document, "receipt": result.receipt, "diskRevision": disk_revision,
+            "simulationRevision": result.document.simulation_revision()}),
     )
 }
 
@@ -528,6 +535,7 @@ fn inspect_reply(
     let mut response = success(&inspection);
     if scope.is_some() {
         response["revision"] = document.revision().into();
+        response["simulationRevision"] = document.simulation_revision().into();
     }
     if selection.includes("signalFlow") {
         response["signalFlow"] = json!(inspection.signal_flow());
@@ -809,7 +817,8 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
             .map_err(core_error)?;
             let layout = litzsim_core::layout::layout(&restored.document).map_err(core_error)?;
             Ok(
-                json!({ "ok": true, "document": restored.document, "receipt": restored.receipt, "layout": layout }),
+                json!({ "ok": true, "document": restored.document, "receipt": restored.receipt, "layout": layout,
+                    "simulationRevision": layout.simulation_revision }),
             )
         }
         "layout" => match (request.file, request.document) {
@@ -921,6 +930,7 @@ fn preview_reply(
     let candidate = body.as_ref().unwrap_or(&edited);
     let mut response = success(candidate.evaluated_parameters());
     response["revision"] = expected.into();
+    response["simulationRevision"] = document.simulation_revision().into();
     Ok(response)
 }
 
@@ -933,7 +943,8 @@ fn apply_reply(
     let edited = circuit::apply_in(document, expected, ops, scope).map_err(core_error)?;
     let layout = layout_reply(&edited.document, scope)?;
     Ok(
-        json!({ "ok": true, "document": edited.document, "receipt": edited.receipt, "layout": layout }),
+        json!({ "ok": true, "document": edited.document, "receipt": edited.receipt, "layout": layout,
+            "simulationRevision": layout["simulationRevision"] }),
     )
 }
 

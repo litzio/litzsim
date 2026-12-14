@@ -1054,8 +1054,9 @@ export function runSignal(file, run) {
 }
 
 /** The working revision of the circuit a screen edits; the waveform screen marks older results with it. */
-export function circuitSignal(file, revision) {
-  return text(file) && text(revision) ? { type: "circuit", file, revision } : null;
+export function circuitSignal(file, revision, simulationRevision) {
+  return text(file) && text(revision) ? { type: "circuit", file, revision,
+    ...(text(simulationRevision) ? { simulationRevision } : {}) } : null;
 }
 
 /**
@@ -1077,7 +1078,7 @@ export function readSignal(message) {
       return result && { type: "result", ...result,
         ...(message.replay === true ? { replay: true } : message.stored === true ? { stored: true } : {}) };
     }
-    case "circuit": return circuitSignal(message.file, message.revision);
+    case "circuit": return circuitSignal(message.file, message.revision, message.simulationRevision);
     case "circuitQuery": return text(message.file) ? { type: "circuitQuery", file: message.file } : null;
     case "waveReady": return text(message.file) ? { type: "waveReady", file: message.file } : null;
     case "waveQuery":
@@ -1144,7 +1145,7 @@ export function watchCircuitRevision(adapter, file, update, interval = 2000, wai
       const signal = readSignal(message);
       if (closed || signal?.type !== "circuit" || !sameFile(file, signal.file)) return;
       received += 1;
-      update(signal.revision);
+      update(signal.revision, signal.simulationRevision);
     });
   } catch { /* if the channel is unavailable, inspect the saved file */ }
 
@@ -1158,7 +1159,7 @@ export function watchCircuitRevision(adapter, file, update, interval = 2000, wai
           const reply = await adapter.call("inspect", { file, ...diskHint });
           if (!reply.unchanged) disk = reply;
         } catch { disk = null; }
-        if (!closed && received === before) update(disk?.revision ?? null);
+        if (!closed && received === before) update(disk?.revision ?? null, disk?.simulationRevision);
       }
       if (!closed) timer = setTimeout(check, interval);
     }, asked ? wait : 0);
@@ -1399,19 +1400,26 @@ export function receiveRunProgress(current, signal, at) {
 /** A run that last reported `running` this long ago lost its circuit screen; stop showing progress. */
 export const PROGRESS_EXPIRES_MS = 3000;
 
+/** Older runs only have the document revision. Unknown inputs give no verdict. */
+export function matchesCircuit(run, circuitRevision, simulationRevision) {
+  const [recorded, current] = text(run?.simulationRevision)
+    ? [run.simulationRevision, simulationRevision] : [run?.revision, circuitRevision];
+  return text(recorded) && text(current) ? recorded === current : null;
+}
+
 /**
  * The waveform header's run state: progress of an active run, a failure, and whether
  * the shown result is older than the circuit as it is now (`circuitRevision` is the
  * working revision of the result's circuit, or null when nobody knows it).
  */
-export function resultStatus({ run, circuitRevision, progress, now }) {
+export function resultStatus({ run, circuitRevision, simulationRevision, progress, now }) {
   const status = [];
   const active = progress && ["running", "stopping"].includes(progress.state) && now - progress.at < PROGRESS_EXPIRES_MS;
   if (active) {
     status.push({ tone: "progress", label: progress.state === "stopping" ? "중지하는 중"
       : progress.progress === null ? "실행 중" : `실행 중 ${Math.round(progress.progress * 100)}%` });
   } else if (progress?.state === "failed") status.push({ tone: "error", label: "실행 실패 · 이전 결과 표시" });
-  if (run && text(run.revision) && text(circuitRevision) && run.revision !== circuitRevision) {
+  if (matchesCircuit(run, circuitRevision, simulationRevision) === false) {
     status.push({ tone: "warning", label: "이전 결과 · 회로가 바뀜" });
   }
   return status;

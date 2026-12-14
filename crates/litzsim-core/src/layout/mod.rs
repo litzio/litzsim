@@ -64,6 +64,7 @@ fn add([x, y]: Point, [dx, dy]: Point) -> Point {
 #[serde(rename_all = "camelCase")]
 pub struct Layout<'a> {
     pub revision: String,
+    pub simulation_revision: String,
     #[serde(flatten)]
     pub evaluated: crate::circuit::EvaluatedParameters<'a>,
     pub control_kinds: Vec<&'static str>,
@@ -299,6 +300,7 @@ fn prepare<'a>(
     let (control_kinds, power_switch_kinds) = symbols::library_kinds();
     let mut result = Layout {
         revision: inspection.revision,
+        simulation_revision: inspection.simulation_revision,
         evaluated: inspection.evaluated,
         control_kinds,
         power_switch_kinds,
