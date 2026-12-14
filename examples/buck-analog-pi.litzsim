@@ -46,7 +46,7 @@
       "type": "sum",
       "parameters": {
         "iconShape": "round",
-        "inputs": "+-"
+        "inputs": "|+-"
       },
       "record": {
         "output": true
@@ -222,7 +222,7 @@
     },
     "CMD": {
       "x": 5,
-      "y": 13
+      "y": 15
     },
     "CMP1": {
       "x": 25,

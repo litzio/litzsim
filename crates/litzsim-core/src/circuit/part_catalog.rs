@@ -437,7 +437,7 @@ pub fn part_info(kind: &str) -> Option<PartInfo<'_>> {
             "turnsRatio must be positive. To wire a dc or sine source directly across a winding, set its internalResistance_ohm above zero. Use meters to record winding voltage or current.",
         ),
         "sum" => Some(
-            "Each + or - in inputs adds a numbered signal input (in1, in2, ...); | leaves an empty symbol slot. A positive integer specifies that many positive inputs.",
+            "Each + or - in inputs adds a numbered signal input (in1, in2, ...); | leaves an empty symbol slot. A positive integer specifies that many positive inputs. For control error, use |+- and the round icon with the reference on the left (+) and feedback at the bottom (-).",
         ),
         math_block::KIND => {
             Some("inputCount determines the numbered signal inputs (in1, in2, ...).")

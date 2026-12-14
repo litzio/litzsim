@@ -115,7 +115,7 @@
       "type": "sum",
       "parameters": {
         "iconShape": "round",
-        "inputs": "+-"
+        "inputs": "|+-"
       },
       "record": {
         "output": true
@@ -125,7 +125,7 @@
       "type": "sum",
       "parameters": {
         "iconShape": "round",
-        "inputs": "+-"
+        "inputs": "|+-"
       },
       "record": {
         "output": true
@@ -455,7 +455,7 @@
       "type": "sum",
       "parameters": {
         "iconShape": "round",
-        "inputs": "+-"
+        "inputs": "|+-"
       }
     },
     "Vlink": {
@@ -945,12 +945,12 @@
     },
     "Tag_iref_2": {
       "x": 4,
-      "y": 32,
+      "y": 34,
       "mirror": "horizontal"
     },
     "Tag_iref_3": {
       "x": 4,
-      "y": 41,
+      "y": 43,
       "mirror": "horizontal"
     },
     "Tag_vac_1": {
@@ -999,7 +999,7 @@
     },
     "Vset": {
       "x": 2,
-      "y": 22
+      "y": 24
     },
     "Zero": {
       "x": 38,
