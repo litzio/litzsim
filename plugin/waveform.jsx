@@ -2,8 +2,8 @@ import React from "react";
 import { copyBlockReason, wavePng } from "./wave-image.js";
 import { formatSI, parseSI } from "./parts.js";
 import {
-  addPlotSignal, applyToAll, axisUnits, chooseWaveformRun, defaultRun, formatValue, keepSignals, niceStep, panRange,
-  plotRanges, plotSignalLabel, readTimeAxis, renamePlotSignal, resetPlotRanges, searchPlotChannels,
+  addPlotSignal, applyToAll, axisUnits, changePlotSignals, chooseWaveformRun, defaultRun, formatValue, keepSignals, niceStep, panRange,
+  plotChannelSelection, plotRanges, plotSignalLabel, readTimeAxis, renamePlotSignal, resetPlotRanges, setPlotChannels,
   graphDoubleClickAction, showsTimeAxis, tickLabels, ticks, timeAxisProblem, toggleSignalAxis, zoomAxis, zoomRange,
 } from "./plot.js";
 import {
@@ -90,8 +90,9 @@ const runKeyOf = (source, runId, load) => (source && runId ? `${JSON.stringify(s
 const runTime = run => new Date(run.startedAt).toLocaleString("ko-KR", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
 const runClock = { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" };
 
-const signalInput = { boxSizing: "border-box", width: "100%", font: "inherit", color: "inherit",
-  background: "var(--id-color-surface)", border, borderRadius: "var(--id-radius-sm)", padding: "var(--space-1)" };
+const signalRow = { ...styles.inline, display: "flex", height: 32, paddingInline: "var(--space-1)",
+  fontSize: "var(--font-size-sm)", borderTop: subtle };
+const signalCheck = { width: 14, height: 14, flex: "none", margin: 0, accentColor: "var(--id-color-accent)" };
 
 // The selected signal's own controls: display name, axis and removal from the graph.
 function SignalEdit({ ui, signal, onSignal, close }) {
@@ -256,7 +257,7 @@ function MenuButton({ ui, icon, danger, style, children, ...props }) {
   </ui.Button>;
 }
 
-function WavePopover({ ui, icon, triggerStyle, label, hint, side, children, ...props }) {
+function WavePopover({ ui, icon, triggerStyle, label, hint, side, align, compact, menuStyle = styles.menu, children, ...props }) {
   const [anchor, setAnchor] = React.useState(null);
   const [open, setOpen] = React.useState(false);
   const close = () => {
@@ -266,8 +267,8 @@ function WavePopover({ ui, icon, triggerStyle, label, hint, side, children, ...p
   return <>
     <IconButton ui={ui} icon={icon} style={triggerStyle} label={label} hint={hint} {...props} aria-expanded={open} aria-haspopup="dialog"
       onClick={event => { setAnchor(event.currentTarget); setOpen(shown => !shown); }} />
-    <ui.Popover anchor={anchor} open={open} onOpenChange={setOpen} side={side} label={label}>
-      {open && <div style={styles.menu} onKeyDown={event => {
+    <ui.Popover anchor={anchor} open={open} onOpenChange={setOpen} side={side} compact={compact} align={align} label={label}>
+      {open && <div style={menuStyle} onKeyDown={event => {
         if (event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing) {
           event.stopPropagation();
           close();
@@ -277,16 +278,17 @@ function WavePopover({ ui, icon, triggerStyle, label, hint, side, children, ...p
   </>;
 }
 
-function GraphTools({ ui, index, channels, graph, copy, onAdd, onSettings, onRemove }) {
-  const left = searchPlotChannels(channels, graph.signals, "");
+function GraphTools({ ui, index, channels, graph, copy, pickerWidth, onSelect, onSignal, onSettings, onRemove }) {
   const label = `그래프 ${index + 1} 그림 복사`;
   return <div style={styles.graphTools}>
     <IconButton ui={ui} icon={copy.done ? WAVE_ICONS.Check : WAVE_ICONS.Copy}
       style={{ ...styles.graphTool, pointerEvents: "auto" }} label={label}
       hint={copy.reason || label} disabled={!!copy.reason} onClick={copy.onClick} />
     <WavePopover ui={ui} data-add-signal="" icon={WAVE_ICONS.Plus} triggerStyle={styles.graphTool} label={`그래프 ${index + 1}에 신호 추가`}
-      hint={left.length ? "신호 추가" : "추가할 신호가 없습니다"} disabled={!left.length}>{close =>
-      <SignalPicker ui={ui} channels={channels} signals={graph.signals} onAdd={name => { close(); onAdd(name); }} />
+      compact align="start" hint="신호 추가" disabled={!channels.length}
+      menuStyle={{ ...styles.menu, minHeight: 0, gridTemplateRows: "auto auto minmax(0, 1fr)",
+        width: `calc(${pickerWidth}px - 2 * (var(--space-1) + var(--border-width)))` }}>{() =>
+      <SignalPicker ui={ui} channels={channels} signals={graph.signals} onSelect={onSelect} onSignal={onSignal} />
     }</WavePopover>
     <IconButton ui={ui} icon={WAVE_ICONS.Grid2X2} style={styles.graphTool} label={`그래프 ${index + 1} 축·격자`}
       hint="축·격자" onClick={onSettings} />
@@ -295,22 +297,56 @@ function GraphTools({ ui, index, channels, graph, copy, onAdd, onSettings, onRem
   </div>;
 }
 
-function SignalPicker({ ui, channels, signals, onAdd }) {
+function SignalPicker({ ui, channels, signals, onSelect, onSignal }) {
   const [query, setQuery] = React.useState("");
-  const matches = searchPlotChannels(channels, signals, query);
+  const { matches, selected } = plotChannelSelection(channels, signals, query);
+  const all = matches.length > 0 && selected.size === matches.length;
   return <>
-    <input autoFocus type="search" aria-label="신호 검색" placeholder="이름 또는 단위 검색" style={signalInput}
+    <ui.Input compact autoFocus size={1} type="search" aria-label="신호 검색" placeholder="이름 또는 단위 검색"
       value={query} onChange={event => setQuery(event.target.value)} onKeyDown={event => {
-        if (!event.nativeEvent.isComposing && event.key === "Enter" && matches.length) {
-          event.preventDefault();
-          onAdd(matches[0].name);
-        }
+        if (event.nativeEvent.isComposing || event.key !== "Enter") return;
+        event.preventDefault();
+        const first = matches.find(channel => !selected.has(channel.name));
+        if (first) onSelect([first], true);
       }} />
-    <div style={{ ...styles.menu, overflowY: "auto", maxHeight: "min(12rem, 30vh)" }}>
-      {matches.map(channel => <MenuButton ui={ui} key={channel.name}
-        title={channel.name} onClick={() => onAdd(channel.name)}>
-        <span style={styles.ellipsis}>{channel.name} ({channel.unit})</span>
-      </MenuButton>)}
+    <div style={{ ...signalRow, borderTop: "none", justifyContent: "space-between" }}>
+      <label style={{ ...styles.pair, fontWeight: "var(--font-weight-semibold)" }}>
+        <input type="checkbox" style={signalCheck} checked={all} disabled={!matches.length}
+          ref={node => { if (node) node.indeterminate = selected.size > 0 && !all; }}
+          onChange={event => onSelect(matches, event.target.checked)} />
+        보이는 것 모두
+      </label>
+      <span role="status" style={{ ...styles.formLabel, fontSize: "var(--font-size-xs)" }}>
+        {`${selected.size} / ${matches.length} 선택`}
+      </span>
+    </div>
+    {/* Fit above or below + even at mid-height, so the Host needn't flip the list over the plot. */}
+    <div key={query} style={{ overflowY: "auto", maxHeight: "clamp(64px, round(down, 50vh - 108px, 32px), 384px)", minWidth: 0 }}>
+      {matches.map(channel => {
+        const { name, unit } = channel;
+        const signal = selected.get(name);
+        return <div key={name} style={signalRow}>
+          <label title={name} style={{ ...styles.pair, flex: 1, minWidth: 0 }}>
+            <input type="checkbox" style={signalCheck} checked={!!signal}
+              onChange={event => onSelect([channel], event.target.checked)} />
+            <span style={{ ...styles.ellipsis, color: signal?.color, fontWeight: signal && "var(--font-weight-semibold)" }}>{name}</span>
+          </label>
+          <span style={{ ...styles.formLabel, fontSize: "var(--font-size-xs)" }}>{unit}</span>
+          <div role="group" aria-label={`${name} 축`} style={{ ...styles.inline, gap: 2 }}>
+            {AXES.map(axis => {
+              const pressed = signal?.axis === axis;
+              const label = `${AXIS_NAME[axis]} 축`;
+              return <ui.Button key={axis} size="sm" variant={pressed ? "default" : "ghost"}
+                style={{ width: 28, height: 24, padding: 0, fontSize: "var(--font-size-xs)" }}
+                disabled={!signal} aria-pressed={pressed} aria-label={label}
+                title={pressed ? `${label}에 있습니다` : `${label}으로 옮기기`}
+                onClick={() => { if (!pressed) onSignal(name, item => [toggleSignalAxis(item)]); }}>
+                {axis === "left" ? "L" : "R"}
+              </ui.Button>;
+            })}
+          </div>
+        </div>;
+      })}
       {!matches.length && <p role="status" style={styles.note}>검색 결과가 없습니다.</p>}
     </div>
   </>;
@@ -1538,16 +1574,19 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
     if (!channel) return;
     const unit = channel.unit ?? "";
     if (graphId === null) return addGraph(addPlotSignal([], name, unit));
+    changeSignals(graphId, signals => addPlotSignal(signals, name, unit));
+  }
+
+  function changeSignals(graphId, change) {
     setGraphs(list => list.map(graph => {
       if (graph.id !== graphId) return graph;
-      const signals = addPlotSignal(graph.signals, name, unit);
+      const signals = change(graph.signals);
       return signals === graph.signals ? graph : { ...graph, signals };
     }));
   }
 
   function changeSignal(graphId, name, change) {
-    setGraphs(list => list.map(graph => (graph.id !== graphId ? graph
-      : { ...graph, signals: graph.signals.flatMap(signal => (signal.runRef || signal.name !== name ? [signal] : change(signal))) })));
+    changeSignals(graphId, signals => changePlotSignals(signals, new Set([name]), change));
   }
 
   function toggleCursors() {
@@ -1645,6 +1684,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   const shownName = !circuitFile && shownFile ? fileName(shownFile.waveFile ?? shownFile.file) : undefined;
   const failure = circuitFile && selected && attempt?.state === "failed" && attempt.runId !== runId ? attempt : null;
   const status = resultStatus({ run, circuitRevision, simulationRevision, progress: failure, now: Date.now() });
+  const pickerWidth = headerWidth < 700 ? 224 : 274;
   const wideHeader = headerWidth >= WIDE_HEADER;
   const compactHeader = !wideHeader && headerWidth >= (display.active && status.length ? 533 : 500);
   const selectedRunLabel = runOptions.find(option => option.value === runId)?.label;
@@ -1761,6 +1801,13 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   </div>;
   const frame = content => <ui.ScreenLayout fillHeight details={wideHeader || !run ? shownName : undefined} actions={toolbar}>
     <style>{`
+      /* Resize every canvas together. Keep + at the start of the reserved strip, after the copy button. */
+      .litzsim-wave-graphs:has([data-add-signal][aria-expanded="true"]) {
+        padding-right: min(calc(var(--picker-width) + 16px), max(0px, 100% - 168px));
+      }
+      .litzsim-wave-legend:has([data-add-signal][aria-expanded="true"]) {
+        --plot-right: -${3 * styles.graphTool.width + 16}px;
+      }
       .litzsim-wave-detail { position: relative; display: inline-flex; min-width: 0; }
       .litzsim-wave-detail:has(select) > label { width: 100%; }
       .litzsim-wave-hint { visibility: hidden; position: absolute; z-index: 3; inset-block-start: 100%; inset-inline-start: 0;
@@ -1804,7 +1851,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
 
   return frame(<>
 
-    <div ref={areaRef} style={styles.graphs}>
+    <div ref={areaRef} className="litzsim-wave-graphs" style={{ ...styles.graphs, "--picker-width": `${pickerWidth}px` }}>
       {!graphs.length && <ui.EmptyState title="그래프를 추가하세요"
         description="머리의 [그래프 추가](+)로 빈 그래프를 만들고 그래프 오른쪽 위의 [신호 추가](+)에서 볼 신호를 고릅니다." />}
       {graphs.map((graph, index) => (
@@ -1825,7 +1872,9 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
             </div>
             <GraphTools key={runKey} ui={ui} index={index} channels={run.channels} graph={graph}
               copy={copyAction(graph)}
-              onAdd={name => addSignal(graph.id, name)}
+              pickerWidth={pickerWidth}
+              onSelect={(channels, checked) => changeSignals(graph.id, signals => setPlotChannels(signals, channels, checked))}
+              onSignal={(name, change) => changeSignal(graph.id, name, change)}
               onSettings={() => setEditing(graph.id)} onRemove={() => removeGraph(graph.id)} />
           </div>
         </div>
