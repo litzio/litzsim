@@ -408,6 +408,18 @@ mod tests {
         // (7.5^3 - 2.5^3) / 3 / 5 = 27.083..., independent of the rows.
         let ramp = wave(|row| row as f64, 11);
         let measured = ramp.measure(&channels, 2.5, 7.5).unwrap();
+        // One cycle of the clipped ramp. Absolute time rotates it by half a turn.
+        let tone = ramp
+            .measure_with_frequency(&channels, 2.5, 7.5, Some(0.2))
+            .unwrap();
+        let x = tone.channels[0].fundamental.flatten().unwrap();
+        assert!(close(x.re, 0.0) && close(x.im, -5.0 / std::f64::consts::PI));
+        for hz in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::MAX] {
+            assert!(
+                ramp.measure_with_frequency(&channels, 2.5, 7.5, Some(hz))
+                    .is_err()
+            );
+        }
         let stats = &measured.channels[0];
         assert!(close(stats.average.unwrap(), 5.0));
         assert!(close(stats.rms.unwrap(), (406.25_f64 / 15.0).sqrt()));
@@ -465,6 +477,51 @@ mod tests {
     }
 
     #[test]
+    fn measures_phase_and_gain_on_uneven_rows_with_a_dc_jump() {
+        use std::f64::consts::{PI, TAU};
+        let names = ["in".to_string(), "out".to_string()];
+        let mut wave = Waveform::new(names.clone().map(|name| Channel {
+            name,
+            unit: "V".into(),
+        }));
+        // Each cycle has its own DC level. Adjacent widths alternate 3:1.
+        for cycle in 0..2 {
+            for i in 0..=4096 {
+                let t = 0.125 + cycle as f64 + (i as f64 + 0.5 * (i % 2) as f64) / 4096.0;
+                let bias = 10.0 + cycle as f64 * 20.0;
+                wave.push(
+                    t,
+                    [
+                        bias + (TAU * t).sin(),
+                        2.0 * (TAU * t - PI / 3.0).sin() - bias,
+                    ]
+                    .into_iter(),
+                );
+            }
+        }
+        let measured = wave
+            .measure_with_frequency(&names, 2.125, 0.125, Some(1.0))
+            .unwrap();
+        // Piecewise linear interpolation error is bounded by max|x''| h²/8.
+        for (channel, (re, im)) in measured
+            .channels
+            .iter()
+            .zip([(0.0, -1.0), (-3.0_f64.sqrt(), -1.0)])
+        {
+            let x = channel.fundamental.flatten().unwrap();
+            assert!((x.re - re).hypot(x.im - im) < 4e-6, "{x:?}");
+        }
+        let ratio = measured.ratio.unwrap();
+        assert!((ratio.gain_db.unwrap() - 20.0 * 2.0_f64.log10()).abs() < 4e-5);
+        assert!((ratio.phase_deg.unwrap() + 60.0).abs() < 2e-4);
+        let opposite = FrequencyRatio::new(
+            Fundamental { re: 1.0, im: 0.0 },
+            Fundamental { re: -1.0, im: -0.0 },
+        );
+        assert_eq!(opposite.phase_deg, Some(180.0));
+    }
+
+    #[test]
     fn two_rows_at_one_time_are_a_discontinuity() {
         // 0 V until t = 2, then 1 V: rows (2, 0) and (2, 1) are the left and right limits.
         let mut step = Waveform::new([Channel {
@@ -504,6 +561,31 @@ mod tests {
         assert_eq!((before.average, before.maximum), (Some(0.0), Some(0.0)));
         let after = measure(2.0, 3.0);
         assert_eq!((after.average, after.minimum), (Some(1.0), Some(1.0)));
+        // Half a cycle of DC distinguishes both limits and must not be detrended.
+        let tone = |from, to| {
+            step.measure_with_frequency(&channels, from, to, Some(0.5))
+                .unwrap()
+                .channels[0]
+                .fundamental
+                .flatten()
+                .unwrap()
+        };
+        assert_eq!(tone(1.0, 2.0).im, 0.0);
+        assert!((tone(2.0, 3.0).im + 4.0 / std::f64::consts::PI).abs() < 1e-12);
+        let pair = ["probe".into(), "time".into()];
+        let request = |from, to| {
+            step.measure_with_frequency(&pair, from, to, Some(1.0))
+                .unwrap()
+        };
+        let missing = request(2.0, 4.0).ratio.unwrap();
+        assert_eq!(missing.status, "noReference");
+        assert_eq!((missing.gain_db, missing.phase_deg), (None, None));
+        for (from, to) in [(-0.1, 2.0), (5.0, 3.0), (2.0, 2.0)] {
+            let partial = request(from, to);
+            assert_eq!(partial.fundamental_reason, Some("incompleteWindow"));
+            assert!(partial.channels[0].fundamental.unwrap().is_none());
+            assert_eq!(partial.ratio.unwrap().status, "incompleteWindow");
+        }
         // Cursors: exactly on the edge read the left row, just after it the right row.
         let on = measure(2.0, 2.0);
         assert_eq!((on.from.row, on.average), (2, Some(0.0)));
@@ -1505,6 +1587,16 @@ pub struct Measurement<'a> {
     /// `1 / |to - from|`, null when the cursors coincide.
     #[serde(rename = "frequency_Hz")]
     pub frequency: Option<f64>,
+    #[serde(
+        rename = "fundamentalFrequency_Hz",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub fundamental_frequency: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fundamental_reason: Option<&'static str>,
+    /// Second channel divided by the first, for a two-channel frequency request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ratio: Option<FrequencyRatio>,
     pub channels: Vec<Statistics<'a>>,
 }
 
@@ -1522,6 +1614,58 @@ pub struct Statistics<'a> {
     pub rms: Option<f64>,
     pub minimum: Option<f64>,
     pub maximum: Option<f64>,
+    /// Omitted unless requested, null for an incomplete window.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fundamental: Option<Option<Fundamental>>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+pub struct Fundamental {
+    pub re: f64,
+    pub im: f64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct FrequencyRatio {
+    #[serde(rename = "gain_dB")]
+    pub gain_db: Option<f64>,
+    pub phase_deg: Option<f64>,
+    pub status: &'static str,
+}
+
+impl FrequencyRatio {
+    fn unavailable(status: &'static str) -> Self {
+        Self {
+            gain_db: None,
+            phase_deg: None,
+            status,
+        }
+    }
+
+    pub fn new(reference: Fundamental, response: Fundamental) -> Self {
+        let input = reference.re.hypot(reference.im);
+        let output = response.re.hypot(response.im);
+        if input == 0.0 {
+            return Self::unavailable("noReference");
+        }
+        if output == 0.0 {
+            return Self::unavailable("noResponse");
+        }
+        let phase =
+            (response.im.atan2(response.re) - reference.im.atan2(reference.re)).to_degrees();
+        let phase = if phase <= -180.0 {
+            phase + 360.0
+        } else if phase > 180.0 {
+            phase - 360.0
+        } else {
+            phase
+        };
+        Self {
+            gain_db: Some(20.0 * (output.log10() - input.log10())),
+            phase_deg: Some(phase),
+            status: "completed",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -1584,12 +1728,48 @@ impl ChannelSummary {
     }
 }
 
+/// Exact weights for a straight segment, common to all requested channels.
+/// Around its midpoint the mean multiplies sinc(z), and the half-difference
+/// multiplies i * sinc'(z), where z is half the phase swept by the segment.
+struct FourierWeights {
+    cos: f64,
+    sin: f64,
+    sinc: f64,
+    derivative: f64,
+}
+
+impl FourierWeights {
+    fn new(hz: f64, start: f64, h: f64) -> Self {
+        use std::f64::consts::{PI, TAU};
+        let z = PI * hz * h;
+        let (sin, cos) = (-TAU * hz * (start + h / 2.0)).sin_cos();
+        // Avoid cancellation in (cos(z) - sinc(z)) / z for short segments.
+        let (sinc, derivative) = if z < 1e-3 {
+            let z2 = z * z;
+            (
+                1.0 - z2 / 6.0 + z2 * z2 / 120.0,
+                z * (z2 / 30.0 - 1.0 / 3.0),
+            )
+        } else {
+            let (s, c) = z.sin_cos();
+            (s / z, (c - s / z) / z)
+        };
+        Self {
+            cos: h * cos,
+            sin: h * sin,
+            sinc,
+            derivative,
+        }
+    }
+}
+
 struct Interval {
     previous: f64,
     area: f64,
     square: f64,
     minimum: f64,
     maximum: f64,
+    integral: Fundamental,
 }
 
 impl Interval {
@@ -1600,16 +1780,35 @@ impl Interval {
             square: 0.0,
             minimum: first,
             maximum: first,
+            integral: Fundamental::default(),
         }
     }
 
-    fn add(&mut self, h: f64, value: f64) {
+    fn add(&mut self, h: f64, value: f64, weights: Option<&FourierWeights>) {
         let (a, b) = (self.previous, value);
+        if let Some(w) = weights {
+            let real = (a + b) * w.sinc;
+            let imag = (b - a) * w.derivative;
+            self.integral.re += real * w.cos - imag * w.sin;
+            self.integral.im += real * w.sin + imag * w.cos;
+        }
         self.area += h * (a + b) / 2.0;
         self.square += h * (a * a + a * b + b * b) / 3.0;
         self.minimum = self.minimum.min(b);
         self.maximum = self.maximum.max(b);
         self.previous = b;
+    }
+
+    fn fundamental(&self, width: f64) -> Fundamental {
+        let re = self.integral.re / width;
+        let im = self.integral.im / width;
+        // Discard roundoff from cancellation (e.g. DC over whole cycles).
+        let scale = self.minimum.abs().max(self.maximum.abs());
+        if re.hypot(im) <= 32.0 * f64::EPSILON * scale {
+            Fundamental::default()
+        } else {
+            Fundamental { re, im }
+        }
     }
 }
 
@@ -1784,8 +1983,23 @@ impl Waveform {
     /// `from..=to` covered by the result: the time average, RMS, minimum and
     /// maximum, with interpolated values at both ends of the interval.
     pub fn measure(&self, channels: &[String], from: f64, to: f64) -> io::Result<Measurement<'_>> {
+        self.measure_with_frequency(channels, from, to, None)
+    }
+
+    /// Optionally integrate 2/T * x(t) * exp(-i 2π f t) over the full window.
+    /// The caller chooses a whole number of cycles to reject DC.
+    pub fn measure_with_frequency(
+        &self,
+        channels: &[String],
+        from: f64,
+        to: f64,
+        frequency_hz: Option<f64>,
+    ) -> io::Result<Measurement<'_>> {
         if !from.is_finite() || !to.is_finite() || channels.is_empty() {
             return Err(invalid("Expected finite cursor times and channels"));
+        }
+        if frequency_hz.is_some_and(|hz| hz <= 0.0 || !hz.is_finite()) {
+            return Err(invalid("Expected a positive finite frequency in Hz"));
         }
         let last = self.rows().len() - 1;
         let (low, high) = (
@@ -1794,8 +2008,11 @@ impl Waveform {
         );
         let (from_row, to_row) = (self.nearest(from), self.nearest(to));
         let columns = self.columns(channels)?;
-        let intervals = (low <= high).then(|| self.intervals(&columns, low, high));
-        let channels = columns
+        let full = low < high && low == from.min(to) && high == from.max(to);
+        let hz = frequency_hz.filter(|_| full);
+        let width = high - low;
+        let intervals = (low <= high).then(|| self.intervals(&columns, low, high, hz));
+        let channels: Vec<_> = columns
             .into_iter()
             .enumerate()
             .map(|(slot, column)| {
@@ -1804,7 +2021,7 @@ impl Waveform {
                     t_s: self.row(row)[0],
                     value: self.row(row)[column],
                 };
-                let interval = intervals.as_ref().map(|stats| stats[slot]);
+                let interval = intervals.as_ref().map(|stats| &stats[slot]);
                 let (from, to) = (point(from_row), point(to_row));
                 Statistics {
                     name: &self.channels[column].name,
@@ -1812,18 +2029,52 @@ impl Waveform {
                     delta: to.value - from.value,
                     from,
                     to,
-                    average: interval.map(|stats| stats.0),
-                    rms: interval.map(|stats| stats.1),
-                    minimum: interval.map(|stats| stats.2),
-                    maximum: interval.map(|stats| stats.3),
+                    average: interval.map(|s| {
+                        if width == 0.0 {
+                            s.previous
+                        } else {
+                            s.area / width
+                        }
+                    }),
+                    rms: interval.map(|s| {
+                        if width == 0.0 {
+                            s.previous.abs()
+                        } else {
+                            (s.square / width).max(0.0).sqrt()
+                        }
+                    }),
+                    minimum: interval.map(|s| s.minimum),
+                    maximum: interval.map(|s| s.maximum),
+                    fundamental: frequency_hz
+                        .map(|_| hz.zip(interval).map(|(_, s)| s.fundamental(width))),
                 }
             })
             .collect();
+        if hz.is_some()
+            && channels
+                .iter()
+                .filter_map(|c| c.fundamental.flatten())
+                .any(|x| !x.re.hypot(x.im).is_finite())
+        {
+            return Err(invalid("Frequency component exceeds numeric range"));
+        }
         let delta_time = to - from;
+        let ratio = match channels.as_slice() {
+            [input, output] if frequency_hz.is_some() => Some(
+                match (input.fundamental.flatten(), output.fundamental.flatten()) {
+                    (Some(a), Some(b)) => FrequencyRatio::new(a, b),
+                    _ => FrequencyRatio::unavailable("incompleteWindow"),
+                },
+            ),
+            _ => None,
+        };
         Ok(Measurement {
             time_range: [from, to],
             delta_time,
             frequency: (delta_time != 0.0).then(|| 1.0 / delta_time.abs()),
+            fundamental_frequency: frequency_hz,
+            fundamental_reason: (frequency_hz.is_some() && !full).then_some("incompleteWindow"),
+            ratio,
             channels,
         })
     }
@@ -1885,45 +2136,32 @@ impl Waveform {
     /// The interval starts with the right limit and ends with the left limit
     /// of a discontinuity; its two rows add no area. A zero-width interval at
     /// a discontinuity takes the left limit, as the cursor rows do.
-    fn intervals(&self, columns: &[usize], low: f64, high: f64) -> Vec<(f64, f64, f64, f64)> {
-        if low == high {
-            return columns
-                .iter()
-                .map(|&column| {
-                    let value = self.value_at(column, low, false);
-                    (value, value.abs(), value, value)
-                })
-                .collect();
-        }
+    fn intervals(&self, columns: &[usize], low: f64, high: f64, hz: Option<f64>) -> Vec<Interval> {
         let mut intervals: Vec<_> = columns
             .iter()
-            .map(|&column| Interval::new(self.value_at(column, low, true)))
+            .map(|&column| Interval::new(self.value_at(column, low, low < high)))
             .collect();
+        if low == high {
+            return intervals;
+        }
         let stride = self.channels.len();
         let start = self.time_bound(|t| t <= low);
         let end = self.time_bound(|t| t < high);
         let mut previous = low;
         for row in self.samples[start * stride..end * stride].chunks_exact(stride) {
             let h = row[0] - previous;
+            let weights = hz.map(|f| FourierWeights::new(f, previous, h));
             for (interval, &column) in intervals.iter_mut().zip(columns) {
-                interval.add(h, row[column]);
+                interval.add(h, row[column], weights.as_ref());
             }
             previous = row[0];
         }
-        let width = high - low;
+        let h = high - previous;
+        let weights = hz.map(|f| FourierWeights::new(f, previous, h));
+        for (interval, &column) in intervals.iter_mut().zip(columns) {
+            interval.add(h, self.value_at(column, high, false), weights.as_ref());
+        }
         intervals
-            .into_iter()
-            .zip(columns)
-            .map(|(mut interval, &column)| {
-                interval.add(high - previous, self.value_at(column, high, false));
-                (
-                    interval.area / width,
-                    (interval.square / width).max(0.0).sqrt(),
-                    interval.minimum,
-                    interval.maximum,
-                )
-            })
-            .collect()
     }
 
     fn row(&self, row: usize) -> &[f64] {
