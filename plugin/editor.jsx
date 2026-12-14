@@ -2329,6 +2329,8 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   if (!sheet) {
     return <StartScreen ui={ui} adapter={adapter} examples={examples} pending={circuitActionPending}
+      collapsedExamples={panels.collapsedExamples}
+      toggleExample={category => updatePanels(view => ({ collapsedExamples: toggleGroup(view.collapsedExamples, category) }))}
       createCircuit={createCircuit} openCircuit={openCircuit} openCircuitTab={openCircuitTab} showWaveform={showWaveform}
       notices={<ui.Notifications items={editorNotices(error, run, start)} />} />;
   }

@@ -1,7 +1,7 @@
 import React from "react";
 import css from "./start-screen.css";
 import { formatSI } from "./parts.js";
-import { failureText, fileName } from "./rules.js";
+import { exampleGroups, failureText, fileName } from "./rules.js";
 import { activeRun } from "./run-progress.js";
 import { Schematic, contentBounds } from "./schematic.jsx";
 import { monitorRecentRuns } from "./recent-runs.js";
@@ -174,17 +174,18 @@ const ExampleCard = React.memo(function ExampleCard({ row, drawing, bypassCatalo
   </button>;
 });
 
-function ExampleCards({ categories, rows, drawings, ...props }) {
-  return categories.map(category => {
-    const items = rows.filter(row => (row.category || "기타") === category);
-    if (!items.length) return null;
-    return <section key={category} aria-label={category} style={{ "--items": items.length }}>
-      {items.map((row, index) => <div key={row.file}>
-        {index === 0 && <h3>{category}<span className="count muted">{items.length}개</span></h3>}
-        <ExampleCard row={row} drawing={drawings.get(row.file)} {...props} />
-      </div>)}
-    </section>;
-  });
+function ExampleCards({ categories, rows, drawings, collapsedExamples, toggleExample, filter, ...props }) {
+  return exampleGroups(categories, rows, collapsedExamples, filter).map(({ category, items, open }) =>
+    <section key={category} aria-label={category}>
+      <h3><button type="button" aria-expanded={open} disabled={Boolean(filter)} onClick={() => toggleExample(category)}>
+        <span aria-hidden="true">{open ? "▾" : "▸"}</span>
+        {category}<span className="count muted">{items.length}개</span>
+      </button></h3>
+      {/* Keep cards observed so unfolding loads previews without resetting the scroll position. */}
+      <div className="example-grid" hidden={!open}>
+        {items.map(row => <ExampleCard key={row.file} row={row} drawing={drawings.get(row.file)} {...props} />)}
+      </div>
+    </section>);
 }
 
 function RecentRuns({ ui, entry, openWave, stop, stopping }) {
@@ -210,7 +211,8 @@ function RecentRuns({ ui, entry, openWave, stop, stopping }) {
   </section>;
 }
 
-export function StartScreen({ ui, adapter, examples, pending, createCircuit, openCircuit, openCircuitTab, showWaveform, notices }) {
+export function StartScreen({ ui, adapter, examples, collapsedExamples, toggleExample, pending,
+  createCircuit, openCircuit, openCircuitTab, showWaveform, notices }) {
   const root = React.useRef(null);
   const { entries, error } = useRecents(adapter, root);
   const [bypassCatalog, setBypassCatalog] = React.useState({});
@@ -314,6 +316,7 @@ export function StartScreen({ ui, adapter, examples, pending, createCircuit, ope
                 ? <RecentTable ui={ui} rows={visible} selected={entry} pick={setPicked} openCircuit={openCircuitTab}
                   openWave={openWave} stop={stop} stopping={stopping} />
                 : <ExampleCards categories={categories} rows={visible} drawings={drawings}
+                  collapsedExamples={collapsedExamples} toggleExample={toggleExample} filter={filter}
                   bypassCatalog={bypassCatalog} makeCopy={createCircuit} pending={pending} />
                 : <div className="empty"><span className="muted">
                   {filter ? "일치하는 회로가 없습니다." : isRecent ? "최근 회로가 없습니다." : "예제가 없습니다."}</span>

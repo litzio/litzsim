@@ -774,13 +774,13 @@ export function editorNotices(error, run, start) {
   return [error, run && start?.id === `start:${run.runId}` ? start : null, failed].filter(Boolean);
 }
 
-// Folded library groups and hidden panels are screen state. They live in the plugin's
+// Folded library and example groups and hidden panels are screen state. They live in the plugin's
 // Host storage (the `storage` prop of a Litzio screen), never in the circuit file.
 export const VIEW_KEY = "editorView";
 export const LEFT_VIEWS = { library: "부품", measurements: "측정 신호", variables: "변수" };
 export const DEFAULT_VIEW = Object.freeze({
   leftView: "library", propertiesOpen: true, collapsedGroups: Object.freeze([]),
-  leftWidth: null, variablesWidth: null,
+  collapsedExamples: Object.freeze([]), leftWidth: null, variablesWidth: null,
 });
 const MAX_COLLAPSED = 64;
 
@@ -795,14 +795,16 @@ export function toggleLeftView(current, requested) {
 /** A stored view with every missing or malformed field replaced by its default. */
 export function viewSettings(stored) {
   const value = stored && typeof stored === "object" && !Array.isArray(stored) ? stored : {};
-  const collapsed = Array.isArray(value.collapsedGroups) ? value.collapsedGroups.filter(id => typeof id === "string") : [];
+  const collapsed = ids => Array.isArray(ids)
+    ? [...new Set(ids.filter(id => typeof id === "string"))].slice(0, MAX_COLLAPSED) : [];
   const leftView = value.leftView === null || typeof value.leftView === "string" && Object.hasOwn(LEFT_VIEWS, value.leftView) ? value.leftView
     : value.libraryOpen === false ? null : DEFAULT_VIEW.leftView;
   const width = value => Number.isSafeInteger(value) && value > 0 ? value : null;
   return {
     leftView,
     propertiesOpen: typeof value.propertiesOpen === "boolean" ? value.propertiesOpen : DEFAULT_VIEW.propertiesOpen,
-    collapsedGroups: [...new Set(collapsed)].slice(0, MAX_COLLAPSED),
+    collapsedGroups: collapsed(value.collapsedGroups),
+    collapsedExamples: collapsed(value.collapsedExamples),
     leftWidth: width(value.leftWidth),
     variablesWidth: width(value.variablesWidth),
   };
@@ -872,6 +874,16 @@ export function libraryGroups(categories, collapsedGroups, query = "") {
   return categories.map(group => group.subgroups
     ? { ...show(group), subgroups: group.subgroups.map(show) }
     : show(group));
+}
+
+// Keep catalog order even when filtering removes the first example of a category.
+export function exampleGroups(categories, rows, collapsedExamples, query = "") {
+  const searching = Boolean(query.trim());
+  return categories.map(category => ({
+    category,
+    items: rows.filter(row => (row.category || "기타") === category),
+    open: searching || !collapsedExamples.includes(category),
+  })).filter(group => group.items.length);
 }
 
 export function toggleGroup(collapsedGroups, id) {
