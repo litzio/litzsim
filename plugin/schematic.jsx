@@ -144,7 +144,7 @@ function RouteGuides({ op, view, zoom, blocked }) {
 
 export function Schematic({
   layout, handles = [], contextNet, check, yielding, view, zoom, svgRef, selectedIds, pendingPin, hoverSegment, selectedWires, showGrid, marquee, preview, ghost, suggestion, wiring, verdict, joined,
-  recordings, recordingHover, showRecording, showNames, diagnosticParts,
+  recordings, recordingHover, showRecording, showNames, diagnosticParts, selectedLabelId,
   onSymbolDown, onPinDown, onSegmentDown, onEditLabel, onBackgroundDown, onPointerMove, onPointerUp, onPointerCancel,
   onPointerStart, onClick,
 }) {
@@ -167,6 +167,8 @@ export function Schematic({
   const selectedNet = contextNet ?? handles[0]?.netId ?? (check?.ok && preview?.handle?.netId);
   const moving = preview?.ids && !check?.ok ? layout.symbols.filter(symbol => preview.ids.includes(symbol.id)) : [];
   const unpairedLabels = new Set(layout.labelWarnings?.map(warning => warning.partId));
+  const labelGroup = selectedLabelId && layout.labelGroups?.find(ids => ids.includes(selectedLabelId));
+  const labelPeers = labelGroup && new Set(labelGroup.filter(id => id !== selectedLabelId));
   const tagInk = new Map(layout.symbols.filter(symbol => symbol.type === "label").map(({ id }) => [
     id, unpairedLabels.has(id) ? WARNING : layout.pins[`${id}.p`].signalDirection ? SIGNAL_INK : INK,
   ]));
@@ -263,6 +265,9 @@ export function Schematic({
       stroke={ACCENT} strokeWidth={8} strokeOpacity={0.35} fill="none" strokeLinecap="round" pointerEvents="none" />}
     {[...selectedWires].map((segment, index) => <path key={index} d={wirePath(segment, layout.jumps)}
       stroke={ACCENT} strokeWidth={8} strokeOpacity={0.9} fill="none" strokeLinecap="round" pointerEvents="none" />)}
+    {labelPeers && layout.symbols.filter(symbol => labelPeers.has(symbol.id)).map(symbol =>
+      <rect key={symbol.id} data-label-peer={symbol.id} {...boxProps(symbol.bounds, 4)}
+        rx={3} fill={ACCENT} fillOpacity={0.3} stroke={ACCENT} strokeOpacity={1} strokeWidth={2} pointerEvents="none" />)}
     {layout.symbols.filter(symbol => selectedIds.includes(symbol.id)).map(symbol =>
       <rect key={symbol.id} {...boxProps(symbol.bounds, 6)} fill="var(--id-color-surface-selected)" fillOpacity={0.5}
         stroke={ACCENT} strokeWidth={1.5} strokeDasharray="4 3" pointerEvents="none" />)}

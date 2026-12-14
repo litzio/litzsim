@@ -515,6 +515,7 @@ test("label rename checks the destination and can apply a whole name group in on
     setText("LABEL1", " sTEp "), setText("LABEL2", "Return"),
   ]);
   assert.equal(sheet.layout.labelCounts.STEP_FROM, 3);
+  assert.deepEqual(sheet.layout.labelGroups, [["LABEL1", "STEP_FROM", "STEP_TO"]]);
   const merges = async text => (await call("labelRenameMerges", {
     document: sheet.document, partId: "STEP_FROM", text,
   })).merges;

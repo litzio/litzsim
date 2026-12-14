@@ -88,6 +88,8 @@ pub struct Layout<'a> {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub label_counts: BTreeMap<&'a str, usize>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub label_groups: Vec<Vec<&'a str>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub label_warnings: Vec<LabelWarning<'a>>,
 }
 
@@ -302,6 +304,7 @@ fn prepare<'a>(
     let signal_nets = connections.signal_nets().collect();
     let inherited_clocks = inherited_clocks(document.numeric(), &connections).unwrap_or_default();
     let label_counts = std::mem::take(&mut connections.label_counts);
+    let label_groups = std::mem::take(&mut connections.label_groups);
     let inspection = document.inspect_with_connections(connections);
     let (control_kinds, power_switch_kinds) = symbols::library_kinds();
     let mut result = Layout {
@@ -323,6 +326,7 @@ fn prepare<'a>(
         quality: LayoutQuality::default(),
         inherited_clocks,
         label_counts,
+        label_groups,
         label_warnings: inspection.label_warnings,
     };
 
