@@ -34,5 +34,6 @@ jobs:
           if ($tags -ccontains $tag) {
             throw "A Release already exists for $tag."
           }
-          $zip = "target/plugin/litzsim-$($tag.Substring(1))-win32-x64.zip"
-          gh release create $tag $zip "$zip.sha256" --verify-tag --title "LitzSim $tag" --notes "Windows x64"
+          $version = $tag.Substring(1)
+          $zip = "target/plugin/litzsim-$version-win32-x64.zip"
+          gh release create $tag $zip "$zip.sha256" --verify-tag --title "LitzSim $tag" --notes-file "target/plugin/litzsim-$version-notes.md"

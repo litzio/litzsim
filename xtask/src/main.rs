@@ -40,6 +40,29 @@ fn write_zip(output: &Path, version: &Version, files: &[String]) -> Result<(), B
     Ok(())
 }
 
+/// The CHANGELOG.md section for `version`, from its `## <version>` heading
+/// up to the next `## ` heading, without the heading itself.
+fn release_notes(changelog: &str, version: &Version) -> Result<String, Box<dyn Error>> {
+    let version = version.to_string();
+    let mut lines = changelog.lines().skip_while(|line| {
+        line.strip_prefix("## ")
+            .and_then(|heading| heading.split_whitespace().next())
+            != Some(version.as_str())
+    });
+    if lines.next().is_none() {
+        return Err(format!("CHANGELOG.md has no section for {version}.").into());
+    }
+    let notes = lines
+        .take_while(|line| !line.starts_with("## "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let notes = notes.trim();
+    if notes.is_empty() {
+        return Err(format!("The CHANGELOG.md section for {version} is empty.").into());
+    }
+    Ok(format!("{notes}\n"))
+}
+
 fn package_plugin(zip: bool, tag: Option<&str>) -> Result<(), Box<dyn Error>> {
     if !cfg!(windows) {
         return Err("The Litzio plugin package currently targets Windows.".into());
@@ -64,6 +87,10 @@ fn package_plugin(zip: bool, tag: Option<&str>) -> Result<(), Box<dyn Error>> {
     if zip && !cfg!(target_arch = "x86_64") {
         return Err("The release zip requires Windows x64.".into());
     }
+    // A tagged release needs its CHANGELOG section before anything is built.
+    let notes = tag
+        .map(|_| release_notes(&fs::read_to_string(root.join("CHANGELOG.md"))?, &version))
+        .transpose()?;
     let build = Command::new(env!("CARGO"))
         .args([
             "build",
@@ -144,6 +171,11 @@ fn package_plugin(zip: bool, tag: Option<&str>) -> Result<(), Box<dyn Error>> {
         files.push("bin/litzsim.exe".to_owned());
         write_zip(&output, &version, &files)?;
     }
+    if let Some(notes) = notes {
+        let path = output.with_file_name(format!("litzsim-{version}-notes.md"));
+        fs::write(&path, notes)?;
+        println!("{}", path.display());
+    }
     eprintln!("When publishing this folder with litzio plugins publish, use --min-sdk 0.56.0.");
     println!("{}", output.display());
     Ok(())
@@ -152,6 +184,30 @@ fn package_plugin(zip: bool, tag: Option<&str>) -> Result<(), Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_notes_take_one_changelog_section() {
+        let changelog =
+            "# 변경 내역\n\n## 0.2.0 — 2026-12-13\n\n- 둘\n\n## 0.1.0 — 2026-12-12\n\n- 하나\n";
+        let notes = |version| release_notes(changelog, &Version::parse(version).unwrap());
+        assert_eq!(notes("0.2.0").unwrap(), "- 둘\n");
+        assert_eq!(notes("0.1.0").unwrap(), "- 하나\n");
+        assert!(notes("0.1.1").is_err());
+        assert!(
+            release_notes("## 0.3.0\n\n## 0.2.0\n", &Version::parse("0.3.0").unwrap()).is_err()
+        );
+    }
+
+    #[test]
+    fn repository_changelog_covers_the_plugin_version() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let config: Value =
+            serde_json::from_slice(&fs::read(root.join("plugin/litzio-plugin.json")).unwrap())
+                .unwrap();
+        let version = Version::parse(config["version"].as_str().unwrap()).unwrap();
+        let changelog = fs::read_to_string(root.join("CHANGELOG.md")).unwrap();
+        release_notes(&changelog, &version).unwrap();
+    }
 
     #[test]
     fn package_copies_default_and_analog_examples_with_catalog() {
