@@ -9,6 +9,7 @@
 - [디지털 PWM](guide/digital-pwm.md)
 - [백그라운드 실행과 파형 조회](guide/runs.md)
 - [LitzSim 파일 형식](guide/file-format.md)
+- [버전별 변경 내역](../CHANGELOG.md)
 
 ## 설계와 검증
 

@@ -1,6 +1,6 @@
 # LitzSim · 리츠심
 
-[소개 페이지](https://litzio.github.io/litzsim/) · [English](https://litzio.github.io/litzsim/en/)
+[소개 페이지](https://litzio.github.io/litzsim/) · [English](https://litzio.github.io/litzsim/en/) · [변경 내역](CHANGELOG.md)
 
 사람과 AI가 같은 회로도를 편집하고 실험을 재현하는 오픈소스 전력전자 시뮬레이터를 개발합니다.
 
