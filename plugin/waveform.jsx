@@ -320,7 +320,7 @@ function SignalPicker({ ui, channels, signals, onSelect, onSignal }) {
         {`${selected.size} / ${matches.length} 선택`}
       </span>
     </div>
-    {/* Fit above or below + even at mid-height, so the Host needn't flip the list over the plot. */}
+    {/* Fit above or below + even at mid-height. */}
     <div key={query} style={{ overflowY: "auto", maxHeight: "clamp(64px, round(down, 50vh - 108px, 32px), 384px)", minWidth: 0 }}>
       {matches.map(channel => {
         const { name, unit } = channel;
@@ -1801,13 +1801,6 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   </div>;
   const frame = content => <ui.ScreenLayout fillHeight details={wideHeader || !run ? shownName : undefined} actions={toolbar}>
     <style>{`
-      /* Resize every canvas together. Keep + at the start of the reserved strip, after the copy button. */
-      .litzsim-wave-graphs:has([data-add-signal][aria-expanded="true"]) {
-        padding-right: min(calc(var(--picker-width) + 16px), max(0px, 100% - 168px));
-      }
-      .litzsim-wave-legend:has([data-add-signal][aria-expanded="true"]) {
-        --plot-right: -${3 * styles.graphTool.width + 16}px;
-      }
       .litzsim-wave-detail { position: relative; display: inline-flex; min-width: 0; }
       .litzsim-wave-detail:has(select) > label { width: 100%; }
       .litzsim-wave-hint { visibility: hidden; position: absolute; z-index: 3; inset-block-start: 100%; inset-inline-start: 0;
@@ -1851,7 +1844,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
 
   return frame(<>
 
-    <div ref={areaRef} className="litzsim-wave-graphs" style={{ ...styles.graphs, "--picker-width": `${pickerWidth}px` }}>
+    <div ref={areaRef} style={styles.graphs}>
       {!graphs.length && <ui.EmptyState title="그래프를 추가하세요"
         description="머리의 [그래프 추가](+)로 빈 그래프를 만들고 그래프 오른쪽 위의 [신호 추가](+)에서 볼 신호를 고릅니다." />}
       {graphs.map((graph, index) => (
