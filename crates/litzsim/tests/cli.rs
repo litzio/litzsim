@@ -4449,13 +4449,110 @@ fn admission_keeps_the_ten_newest_unpinned_runs_of_each_circuit() {
     folder.run(&["delete", pinned_dir], true);
     let missing = folder.run(&["delete", pinned_dir], false);
     assert_eq!(missing["error"]["code"], "ioError");
+    assert!(root.join("run-sequence.json").is_file());
     let left: Vec<_> = fs::read_dir(&root)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .filter(|name| !name.ends_with(".lock"))
+        .filter(|name| !name.ends_with(".lock") && name != "run-sequence.json")
         .collect();
     assert_eq!(left.len(), 11, "{left:?}");
     assert!(left.iter().all(|name| is_run_name(name)), "{left:?}");
+}
+
+#[test]
+fn batch_keeps_measurements_but_clears_pruned_paths_between_lists() {
+    use std::fs;
+    let folder = TestDirectory::new("batch-retention");
+    fs::write(
+        folder.0.join("rc.litzsim"),
+        include_bytes!("../../../examples/rc.litzsim"),
+    )
+    .unwrap();
+    let run = |voltages: std::ops::RangeInclusive<i32>| {
+        let cases: Vec<_> = voltages
+            .map(|v| json!({"caseId":format!("V{v}"),"values":{"V":v}}))
+            .collect();
+        let list = json!({
+            "version":1, "targets":{"V":{"op":"setParameter","id":"V1","key":"voltage_V"}},
+            "cases":cases,
+            "measures":[{"id":"avg","channel":"VC_V","stat":"average","from_s":0,"to_s":0.005}]
+        });
+        fs::write(folder.0.join("cases.json"), list.to_string()).unwrap();
+        folder.run(&["batch", "rc.litzsim", "--cases", "cases.json"], true)
+    };
+    let first = run(4..=14);
+    let rows = first["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 11);
+    let old = &rows[0];
+    assert_eq!(old["caseId"], "V4");
+    assert_eq!(old["status"], "completed");
+    assert!(old["measures"]["avg"].is_number());
+    assert!(
+        rows[1..]
+            .iter()
+            .all(|row| Path::new(row["runDirectory"].as_str().unwrap()).is_dir())
+    );
+    let second = run(25..=25);
+    let new = &second["rows"][0];
+    assert!(rows.iter().all(|r| r["runId"] != new["runId"]));
+    let root = folder.0.join("runs");
+    assert!(!root.join(old["runId"].as_str().unwrap()).exists());
+    assert!(!Path::new(rows[1]["runDirectory"].as_str().unwrap()).exists());
+    assert!(old["runDirectory"].is_null());
+    assert_eq!(old["runDirectoryReason"], "pruned");
+    let path = Path::new(new["runDirectory"].as_str().unwrap());
+    let record: Value = serde_json::from_slice(&fs::read(path.join("case.json")).unwrap()).unwrap();
+    assert_eq!(record["caseId"], "V25");
+    assert!(path.join("result.litzwave").is_file());
+}
+
+#[test]
+fn batch_validates_the_final_simulation_grid() {
+    use std::fs;
+    let folder = TestDirectory::new("batch-grid");
+    let mut source: Value =
+        serde_json::from_str(include_str!("../../../examples/rc.litzsim")).unwrap();
+    let mut list = json!({
+        "version":1, "targets":{"V":{"op":"setParameter","id":"V1","key":"voltage_V"}},
+        "cases":[{"caseId":"low","values":{"V":4}},{"caseId":"base","values":{"V":5}},{"caseId":"high","values":{"V":6}}],
+        "measures":[{"id":"avg","channel":"VC_V","stat":"average","from_s":0,"to_s":0.005}]
+    });
+    let run = |source: &Value, list: &Value, ok| {
+        fs::write(folder.0.join("rc.litzsim"), source.to_string()).unwrap();
+        fs::write(folder.0.join("cases.json"), list.to_string()).unwrap();
+        folder.run(&["batch", "rc.litzsim", "--cases", "cases.json"], ok)
+    };
+    for explicit in [false, true] {
+        if explicit {
+            source["simulation"]["outputStep_s"] = json!(20e-6);
+        }
+        for (step, output) in [(1e-6, 5e-6), (15e-6, 45e-6)] {
+            list["simulation"] = json!({"timeStep_s":step,"outputStep_s":output});
+            let table = run(&source, &list, true);
+            let rows = table["rows"].as_array().unwrap();
+            assert_eq!(rows.len(), 3);
+            for row in rows {
+                assert_eq!(row["status"], "completed");
+                let path = Path::new(row["runDirectory"].as_str().unwrap());
+                let snapshot: Value =
+                    serde_json::from_slice(&fs::read(path.join("circuit.litzsim")).unwrap())
+                        .unwrap();
+                assert_eq!(snapshot["simulation"]["timeStep_s"], step);
+                assert_eq!(snapshot["simulation"]["outputStep_s"], output);
+                assert_eq!(
+                    snapshot["parts"]["V1"]["parameters"]["voltage_V"],
+                    row["requested"]["V"]
+                );
+            }
+        }
+    }
+    list["simulation"]["timeStep_s"] = json!(10e-6);
+    let rejected = run(&source, &list, false);
+    for row in rejected["rows"].as_array().unwrap() {
+        assert_eq!(row["stage"], "candidate");
+        assert_eq!(row["error"]["targetId"], "outputStep_s");
+        assert!(row["runId"].is_null());
+    }
 }
 
 #[test]

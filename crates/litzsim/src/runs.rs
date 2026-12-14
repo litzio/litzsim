@@ -4,7 +4,7 @@ use litzsim_core::{
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read};
@@ -30,6 +30,7 @@ const STATUS: &str = "status.json";
 const WORKER_ERROR: &str = "solver-error.json";
 const CONTROL: &str = "status.lock";
 const ADMISSION: &str = "admission.lock";
+const RUN_SEQUENCE: &str = "run-sequence.json";
 /// Suffix of the lock a circuit file's supervisor holds while its run is in progress.
 const ACTIVE: &str = ".active.lock";
 /// Suffix of the reservation a circuit file's run keeps until its supervisor holds the lock.
@@ -531,7 +532,7 @@ fn admit_with_case(
     document: &Document,
     expected_revision: &str,
     owned: bool,
-    case: Option<(Value, &HashSet<String>)>,
+    case: Option<Value>,
 ) -> Result<(Value, Child), Value> {
     let revision = document.revision();
     if revision != expected_revision {
@@ -558,10 +559,9 @@ fn admit_with_case(
     check_reservation(&root, circuit)?;
     let mut command = child_command("_supervise")?;
     let started = SystemTime::now();
-    let (path, run_id) =
-        create_run(&root, started, case.as_ref().map(|c| c.1)).map_err(io_error)?;
+    let (path, run_id) = create_run(&root, started).map_err(io_error)?;
     circuit::save(&path.join(SNAPSHOT), document, SaveMode::New).map_err(|err| json!(err))?;
-    if let Some((mut record, _)) = case {
+    if let Some(mut record) = case {
         record["resolvedParameters"] = json!(numeric.evaluated_parameters().resolved_parameters);
         replace_json(&path, "case.json", &record).map_err(io_error)?;
     }
@@ -1006,31 +1006,70 @@ fn supervise_solver(path: &Path, owner_closed: &AtomicBool) -> Result<Option<Exi
     monitor(path, &mut worker, owner_closed).map(Some)
 }
 
-/// Creates a run folder named by the local start time, `YYYYMMDD-HHMMSS`,
-/// with `-1`, `-2`, ... appended when that second is taken.
-fn create_run(
-    root: &Path,
-    started: SystemTime,
-    used: Option<&HashSet<String>>,
-) -> io::Result<(PathBuf, String)> {
+#[derive(Default, Deserialize, Serialize)]
+struct RunSequence {
+    latest: String,
+    next: u64,
+    // A repeated local hour (or a clock adjustment) can revisit older stamps.
+    max_suffix: u64,
+}
+
+fn run_sequence(root: &Path, stamp: &str) -> io::Result<RunSequence> {
+    match read_json(&root.join(RUN_SEQUENCE)) {
+        Ok(state) => return Ok(state),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    // Older runs/ folders have no counter. Skip gaps below existing suffixes.
+    let mut state = RunSequence {
+        latest: stamp.into(),
+        ..Default::default()
+    };
+    let prefix = format!("{stamp}-");
+    for entry in fs::read_dir(root)? {
+        let name = entry?.file_name();
+        if let Some(suffix) = name
+            .to_string_lossy()
+            .strip_prefix(&prefix)
+            .and_then(|n| n.parse::<u64>().ok())
+        {
+            state.next = state.next.max(suffix.saturating_add(1));
+        }
+    }
+    Ok(state)
+}
+
+/// Called under admission.lock. Keep the allocation history independent of
+/// run folders, including when retention or manual deletion removes them all.
+fn create_run(root: &Path, started: SystemTime) -> io::Result<(PathBuf, String)> {
     let stamp = local_stamp(started)?;
-    for sequence in 0_u32.. {
+    let mut state = run_sequence(root, &stamp)?;
+    let first = match stamp.cmp(&state.latest) {
+        std::cmp::Ordering::Greater => 0,
+        std::cmp::Ordering::Equal => state.next,
+        std::cmp::Ordering::Less => state.max_suffix.saturating_add(1),
+    };
+    for sequence in first..u64::MAX {
         let id = match sequence {
             0 => stamp.clone(),
             _ => format!("{stamp}-{sequence}"),
         };
-        // A fast batch can prune a previous case within the same second.
-        if used.is_some_and(|ids| ids.contains(&id)) {
-            continue;
-        }
         let path = root.join(&id);
         match fs::create_dir(&path) {
-            Ok(()) => return Ok((path, id)),
+            Ok(()) => {
+                if stamp >= state.latest {
+                    state.latest = stamp;
+                    state.next = sequence + 1;
+                }
+                state.max_suffix = state.max_suffix.max(sequence);
+                replace_json(root, RUN_SEQUENCE, &state)?;
+                return Ok((path, id));
+            }
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(err) => return Err(err),
         }
     }
-    unreachable!()
+    Err(io::Error::other("Run sequence exhausted"))
 }
 
 fn unix_ms(time: SystemTime) -> f64 {
@@ -1717,17 +1756,28 @@ mod tests {
     fn run_folders_are_named_by_local_start_time_and_never_reused() {
         let root = std::env::temp_dir().join(format!("litzsim-run-names-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
-        let time = SystemTime::now();
+        let time = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
         let stamp = local_stamp(time).unwrap();
-        let ids: Vec<_> = (0..3)
-            .map(|_| create_run(&root, time, None).unwrap().1)
-            .collect();
+        let ids: Vec<_> = (0..3).map(|_| create_run(&root, time).unwrap().1).collect();
         fs::remove_dir(root.join(&ids[0])).unwrap();
-        let used = HashSet::from([ids[0].clone()]);
-        assert_eq!(
-            create_run(&root, time, Some(&used)).unwrap().1,
-            format!("{stamp}-3")
-        );
+        assert_eq!(create_run(&root, time).unwrap().1, format!("{stamp}-3"));
+        // Finish an eleven-case batch. A new request in this same second
+        // has no access to the first batch's in-memory IDs.
+        for index in 4..=10 {
+            assert_eq!(
+                create_run(&root, time).unwrap().1,
+                format!("{stamp}-{index}")
+            );
+        }
+        assert_eq!(create_run(&root, time).unwrap().1, format!("{stamp}-11"));
+        assert!(!root.join(&ids[0]).exists());
+        let later = time + Duration::from_secs(1);
+        create_run(&root, later).unwrap();
+        assert_eq!(create_run(&root, time).unwrap().1, format!("{stamp}-12"));
+        let legacy = root.join("legacy");
+        fs::create_dir(&legacy).unwrap();
+        fs::create_dir(legacy.join(format!("{stamp}-10"))).unwrap();
+        assert_eq!(create_run(&legacy, time).unwrap().1, format!("{stamp}-11"));
         fs::remove_dir_all(&root).unwrap();
         assert_eq!(
             ids,

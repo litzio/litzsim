@@ -8,7 +8,7 @@ use litzsim_core::{
 };
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Serialize)]
@@ -23,6 +23,8 @@ pub struct Row<'a> {
     warnings: Vec<solver::Warning>,
     run_id: Option<String>,
     run_directory: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_directory_reason: Option<&'static str>,
     pub measures: BTreeMap<&'a str, f64>,
     pub slopes: Vec<Cell<'a>>,
 }
@@ -54,7 +56,6 @@ pub fn execute<'a>(
 ) -> Result<Table<'a>, Value> {
     let differences = batch.validate(source, expected).map_err(|e| json!(e))?;
     let mut rows = Vec::new();
-    let mut used = HashSet::new();
     for case in &batch.cases {
         let mut row = Row {
             case_id: &case.case_id,
@@ -66,18 +67,16 @@ pub fn execute<'a>(
             warnings: vec![],
             run_id: None,
             run_directory: None,
+            run_directory_reason: None,
             measures: BTreeMap::new(),
             slopes: vec![],
         };
-        match run_case(file, source, batch, case, &mut row, &used) {
+        match run_case(file, source, batch, case, &mut row) {
             Ok(()) => {
                 row.status = "completed";
                 row.stage = None;
             }
             Err(e) => row.error = Some(e),
-        }
-        if let Some(id) = &row.run_id {
-            used.insert(id.clone());
         }
         rows.push(row);
     }
@@ -90,6 +89,15 @@ pub fn execute<'a>(
             value: result.as_ref().ok().copied(),
             reason: result.err(),
         });
+    }
+    // Both admission and publication can prune earlier cases.
+    for row in &mut rows {
+        if let Some(path) = &row.run_directory
+            && !path.is_dir()
+        {
+            row.run_directory = None;
+            row.run_directory_reason = Some("pruned");
+        }
     }
     Ok(Table {
         ok,
@@ -104,18 +112,12 @@ fn run_case<'a>(
     batch: &'a Batch,
     case: &Case,
     row: &mut Row<'a>,
-    used: &HashSet<String>,
 ) -> Result<(), Value> {
     let (candidate, record) = batch.candidate(source, case).map_err(|e| json!(e))?;
     row.applied = record["applied"].clone();
     row.stage = Some("admission");
-    let (accepted, mut child) = admit_with_case(
-        file,
-        &candidate,
-        &candidate.revision(),
-        true,
-        Some((record, used)),
-    )?;
+    let (accepted, mut child) =
+        admit_with_case(file, &candidate, &candidate.revision(), true, Some(record))?;
     let path = Path::new(accepted["runDirectory"].as_str().expect("admitted run"));
     row.run_id = Some(accepted["runId"].as_str().expect("run ID").into());
     row.run_directory = Some(path.into());

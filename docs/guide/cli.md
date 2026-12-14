@@ -315,11 +315,11 @@ $result.rows[1].slopes[0].value
 
 - `--expect`에는 `inspect`의 문서 전체 `revision`을 씁니다. 불일치, 미지원 버전, 중복 ID·주소, 대상별 숫자 누락, 잘못된 목록 내 참조는 실행 전에 거절합니다.
 - `targets`는 부품 파라미터 또는 기존 변수(예를 들어 `{"op":"setVariable","name":"k_total"}`)를 가리킵니다. 각 행의 `values`에는 모든 대상에 숫자를 하나씩 줍니다. 정의 안의 값은 `"in":"CLLC"`처럼 정의 이름을 붙입니다. 같은 정의를 쓰는 블록이 함께 영향을 받습니다. 측정 채널에는 `X1/PI_out`처럼 사용처 경로를 씁니다.
-- 공통 `simulation`에는 `stopTime_s`, `timeStep_s`, `outputStep_s`를 초 단위로 지정할 수 있습니다. 생략한 설정은 원본을 따릅니다. [CLLC 5점 예제의 gain.json](../spikes/2026-12-14-batch-cases.md)을 저장하면 `litzsim batch examples/cllc-switch.litzsim --cases gain.json`으로 두 축의 기울기를 구할 수 있습니다.
+- 공통 `simulation`에는 `stopTime_s`, `timeStep_s`, `outputStep_s`를 초 단위로 지정할 수 있습니다. 생략한 설정은 원본을 따릅니다. 각 행의 대상 값과 설정을 모두 적용한 뒤 검사합니다. `outputStep_s`를 지정하면 최종 `timeStep_s`의 양의 정수배여야 합니다. [CLLC 5점 예제의 gain.json](../spikes/2026-12-14-batch-cases.md)을 저장하면 `litzsim batch examples/cllc-switch.litzsim --cases gain.json`으로 두 축의 기울기를 구할 수 있습니다.
 - `stat`은 [measure](runs.md)의 시간 가중 평균 `average`, 실효값 `rms`, 최솟값 `minimum`, 최댓값 `maximum` 중에서 고릅니다. `batch`는 지정한 구간 전체가 기록되어야 측정에 성공합니다.
 - `slopes`에서 이웃의 `caseId`를 직접 지정합니다. 다른 입력은 같고 지정 축에서만 중심의 양쪽으로 같은 거리만큼 떨어져 있어야 합니다. 중심이나 이웃이 실패하면 해당 기울기의 `value`는 `null`이고 `reason`에 사유가 남습니다.
 
-JSON의 `baseRevision`은 원본을 가리킵니다. 입력 순서대로 나온 `rows`에서 `caseId`, 요청값 `requested`, 적용값 `applied`, `status`(`completed` 또는 `failed`), `warnings`, `measures`, `slopes`를 확인합니다. 접수 전에는 `runId`와 `runDirectory`가 `null`입니다. 실패한 행에는 `stage`(`candidate`, `admission`, `simulation`, `measurement`)와 `error`가 남습니다. 다음 조건도 계속 실행하며 일부라도 실패하면 표와 함께 `ok: false`를 반환하고 종료 코드는 0이 아닙니다. [조건별 실행 기록](runs.md#일괄-실행의-조건-기록)에서 후보와 파형을 다시 볼 수 있습니다.
+JSON의 `baseRevision`은 원본을 가리킵니다. 입력 순서대로 나온 `rows`에서 `caseId`, 요청값 `requested`, 적용값 `applied`, `status`(`completed` 또는 `failed`), `warnings`, `measures`, `slopes`를 확인합니다. 접수 전에는 `runId`와 `runDirectory`가 `null`입니다. 표를 반환하기 전에 정리된 행은 `runId`와 측정값을 유지하며 `runDirectory: null`, `runDirectoryReason: "pruned"`로 표시합니다. 표준 오류의 표에도 상태 옆에 `(pruned)`가 붙습니다. 실패한 행에는 `stage`(`candidate`, `admission`, `simulation`, `measurement`)와 `error`가 남습니다. 다음 조건도 계속 실행하며 일부라도 실패하면 표와 함께 `ok: false`를 반환하고 종료 코드는 0이 아닙니다. [조건별 실행 기록](runs.md#일괄-실행의-조건-기록)에서 후보와 파형을 다시 볼 수 있습니다.
 
 ### 해석 간격 안내
 

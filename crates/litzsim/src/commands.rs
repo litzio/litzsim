@@ -506,10 +506,13 @@ fn print_batch(batch: &circuit::batch::Batch, table: &runs::batch::Table<'_>) {
     for row in &table.rows {
         let mut cells = vec![row.case_id.to_owned()];
         cells.extend(row.requested.values().map(ToString::to_string));
-        cells.push(
-            row.stage
-                .map_or(row.status.into(), |s| format!("failed ({s})")),
-        );
+        let mut status = row
+            .stage
+            .map_or(row.status.into(), |s| format!("failed ({s})"));
+        if let Some(reason) = row.run_directory_reason {
+            status.push_str(&format!(" ({reason})"));
+        }
+        cells.push(status);
         cells.extend(batch.measures.iter().map(|m| {
             row.measures
                 .get(m.id.as_str())

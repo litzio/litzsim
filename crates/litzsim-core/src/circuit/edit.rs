@@ -832,6 +832,11 @@ fn apply_batch(
                     edits.variables.insert(name.clone(), index);
                 })
             }
+            // Interactive edits report the failing operation. Operating points
+            // validate the final grid together with all other case values.
+            Operation::SetSimulation { .. } => {
+                next.0.apply(op).and_then(|()| next.0.simulation.validate())
+            }
             _ => next.0.apply(op),
         };
         result.map_err(|error| operation_failed(error, index))?;
@@ -1568,7 +1573,6 @@ impl Circuit {
                         ));
                     }
                 }
-                simulation.validate()?;
             }
             Operation::Connect { a, b, .. } => self.connect(a, b)?,
             Operation::Disconnect { pin } => {
