@@ -152,12 +152,30 @@ export function searchPlotChannels(channels, signals, query) {
     && (matches(name.toLowerCase()) || matches(unit?.toLowerCase() ?? "")));
 }
 
-export function plotChannelSelection(channels, signals, query) {
-  const matches = searchPlotChannels(channels, [], query);
+const channelOrder = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
+const unitOrder = unit => unit === "V" ? 0 : unit === "A" ? 1 : 2;
+
+// Waveform files carry the full channel name even when there is no circuit snapshot.
+export function plotChannelSelection(channels, signals, query, folded = new Set()) {
+  const grouped = channels.some(channel => channel.name.includes("/"));
+  const searching = query.trim() !== "";
+  const byPath = new Map();
+  for (const channel of searchPlotChannels(channels, [], query)) {
+    const slash = channel.name.lastIndexOf("/");
+    const path = slash < 0 ? "" : channel.name.slice(0, slash);
+    if (!byPath.has(path)) byPath.set(path, []);
+    byPath.get(path).push(channel);
+  }
+  const groups = Array.from(byPath, ([path, items]) => ({
+    path, open: !grouped || searching || !folded.has(path),
+    items: items.sort((a, b) => unitOrder(a.unit) - unitOrder(b.unit) || channelOrder.compare(a.name, b.name)),
+  })).sort((a, b) => channelOrder.compare(a.path, b.path));
+  // The checkbox, selection count and Enter all use the same visible rows.
+  const matches = groups.flatMap(group => group.open ? group.items : []);
   const names = new Set(matches.map(channel => channel.name));
   const selected = new Map(signals.filter(signal => !signal.runRef && names.has(signal.name))
     .map(signal => [signal.name, signal]));
-  return { matches, selected };
+  return { grouped, groups, matches, selected };
 }
 
 export function changePlotSignals(signals, names, change) {

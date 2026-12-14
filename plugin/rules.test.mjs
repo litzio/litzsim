@@ -1978,6 +1978,45 @@ test("signal list counts and changes only matching channels on this graph (#716)
   assert.equal(plotChannelSelection(channels, cleared, "Q3").selected.size, 0);
 });
 
+test("signal list sorts paths, then units and natural names without changing file order (#748)", () => {
+  const channels = Object.freeze([
+    { name: "X10/Q1", unit: "V" }, { name: "X2/Q10", unit: "A" },
+    { name: "X2/CTRL1/Q1", unit: "V" }, { name: "X2/Angle", unit: "rad" },
+    { name: "Bat", unit: "A" }, { name: "X2/q2", unit: "A" },
+    { name: "X2/Z", unit: "V" }, { name: "Link", unit: "V" },
+    { name: "X2/Q1", unit: "A" }, { name: "X2/Gain", unit: "1" },
+  ]);
+  const { groups, matches, grouped } = plotChannelSelection(channels, [], "");
+  assert.equal(grouped, true);
+  assert.deepEqual(groups.map(group => group.path), ["", "X2", "X2/CTRL1", "X10"]);
+  assert.deepEqual(matches.map(item => item.name), [
+    "Link", "Bat", "X2/Z", "X2/Q1", "X2/q2", "X2/Q10", "X2/Angle", "X2/Gain", "X2/CTRL1/Q1", "X10/Q1",
+  ]);
+  const flat = plotChannelSelection([channels[4], channels[7]], [], "");
+  assert.equal(flat.grouped, false);
+  assert.deepEqual(flat.matches, [channels[7], channels[4]]);
+});
+
+test("folded signals stay on the graph but out of bulk selection until a search reveals them (#748)", () => {
+  const channels = [{ name: "X1/Q1", unit: "A" }, { name: "Link", unit: "V" }, { name: "X2/Q1", unit: "A" }];
+  const signals = setPlotChannels([], channels.slice(0, 2), true);
+  const folded = new Set(["X1"]);
+  const pick = query => plotChannelSelection(channels, signals, query, folded);
+  const { matches, selected } = pick(" ");
+  assert.deepEqual(matches, channels.slice(1));
+  assert.deepEqual([...selected.keys()], ["Link"]);
+  assert.deepEqual(setPlotChannels(signals, matches, false), [signals[0]]);
+  assert.deepEqual(setPlotChannels([], matches, true).map(item => item.name), ["Link", "X2/Q1"]);
+  assert.deepEqual(pick("x1/ㅂ").matches, [channels[0]]);
+  assert.deepEqual(pick("A").matches, [channels[0], channels[2]]);
+  assert.equal(pick("Link").grouped, true);
+  assert.deepEqual(pick("").matches, matches);
+  const closed = plotChannelSelection(channels, signals, "", new Set(["", "X1", "X2"]));
+  assert.equal(closed.groups.length, 3);
+  assert.deepEqual(closed.matches, []);
+  assert.equal(closed.selected.size, 0);
+});
+
 test("two-set keys cover jamo, syllables and mixed input (#683)", () => {
   assert.equal(hangulToKeys("ㅑㅁㅊ"), "iac");
   assert.equal(hangulToKeys("패"), "vo");

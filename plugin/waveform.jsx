@@ -297,8 +297,47 @@ function GraphTools({ ui, index, channels, graph, copy, pickerWidth, onSelect, o
 
 function SignalPicker({ ui, channels, signals, onSelect, onSignal }) {
   const [query, setQuery] = React.useState("");
-  const { matches, selected } = plotChannelSelection(channels, signals, query);
+  const [folded, setFolded] = React.useState(() => new Set());
+  const { grouped, groups, matches, selected } = plotChannelSelection(channels, signals, query, folded);
   const all = matches.length > 0 && selected.size === matches.length;
+
+  function toggle(path) {
+    setFolded(previous => {
+      const next = new Set(previous);
+      if (next.has(path)) next.delete(path);
+      else next.add(path);
+      return next;
+    });
+  }
+
+  function channelRow(channel) {
+    const { name, unit } = channel;
+    const signal = selected.get(name);
+    return <div key={name} style={signalRow}>
+      <label title={name} style={{ ...styles.pair, flex: 1, minWidth: 0 }}>
+        <input type="checkbox" aria-label={name} style={signalCheck} checked={!!signal}
+          onChange={event => onSelect([channel], event.target.checked)} />
+        <span style={{ ...styles.ellipsis, color: signal?.color, fontWeight: signal && "var(--font-weight-semibold)" }}>
+          {name.slice(name.lastIndexOf("/") + 1)}
+        </span>
+      </label>
+      <span style={{ ...styles.formLabel, fontSize: "var(--font-size-xs)" }}>{unit}</span>
+      <div role="group" aria-label={`${name} 축`} style={{ ...styles.inline, gap: 2 }}>
+        {AXES.map(axis => {
+          const pressed = signal?.axis === axis;
+          const label = `${AXIS_NAME[axis]} 축`;
+          return <ui.Button key={axis} size="sm" variant={pressed ? "default" : "ghost"}
+            style={{ width: 28, height: 24, padding: 0, fontSize: "var(--font-size-xs)" }}
+            disabled={!signal} aria-pressed={pressed} aria-label={label}
+            title={pressed ? `${label}에 있습니다` : `${label}으로 옮기기`}
+            onClick={() => { if (!pressed) onSignal(name, item => [toggleSignalAxis(item)]); }}>
+            {axis === "left" ? "L" : "R"}
+          </ui.Button>;
+        })}
+      </div>
+    </div>;
+  }
+
   return <>
     <ui.Input compact autoFocus size={1} type="search" aria-label="신호 검색" placeholder="이름 또는 단위 검색"
       value={query} onChange={event => setQuery(event.target.value)} onKeyDown={event => {
@@ -320,32 +359,16 @@ function SignalPicker({ ui, channels, signals, onSelect, onSignal }) {
     </div>
     {/* Fit above or below + even at mid-height. */}
     <div key={query} style={{ overflowY: "auto", maxHeight: "clamp(64px, round(down, 50vh - 108px, 32px), 384px)", minWidth: 0 }}>
-      {matches.map(channel => {
-        const { name, unit } = channel;
-        const signal = selected.get(name);
-        return <div key={name} style={signalRow}>
-          <label title={name} style={{ ...styles.pair, flex: 1, minWidth: 0 }}>
-            <input type="checkbox" style={signalCheck} checked={!!signal}
-              onChange={event => onSelect([channel], event.target.checked)} />
-            <span style={{ ...styles.ellipsis, color: signal?.color, fontWeight: signal && "var(--font-weight-semibold)" }}>{name}</span>
-          </label>
-          <span style={{ ...styles.formLabel, fontSize: "var(--font-size-xs)" }}>{unit}</span>
-          <div role="group" aria-label={`${name} 축`} style={{ ...styles.inline, gap: 2 }}>
-            {AXES.map(axis => {
-              const pressed = signal?.axis === axis;
-              const label = `${AXIS_NAME[axis]} 축`;
-              return <ui.Button key={axis} size="sm" variant={pressed ? "default" : "ghost"}
-                style={{ width: 28, height: 24, padding: 0, fontSize: "var(--font-size-xs)" }}
-                disabled={!signal} aria-pressed={pressed} aria-label={label}
-                title={pressed ? `${label}에 있습니다` : `${label}으로 옮기기`}
-                onClick={() => { if (!pressed) onSignal(name, item => [toggleSignalAxis(item)]); }}>
-                {axis === "left" ? "L" : "R"}
-              </ui.Button>;
-            })}
-          </div>
-        </div>;
-      })}
-      {!matches.length && <p role="status" style={styles.note}>검색 결과가 없습니다.</p>}
+      {groups.map(({ path, items, open }) => <React.Fragment key={path}>
+        {grouped && <button type="button" className="litzsim-signal-group" aria-expanded={open}
+          disabled={!!query.trim()} onClick={() => toggle(path)}>
+          <span aria-hidden="true" style={{ width: 14, flex: "none" }}>{open ? "▾" : "▸"}</span>
+          <span title={path || "최상위"} style={styles.ellipsis}>{path || "최상위"}</span>
+          <span style={{ ...styles.formLabel, fontSize: "var(--font-size-xs)", fontWeight: "normal" }}>{items.length}개</span>
+        </button>}
+        {open && items.map(channelRow)}
+      </React.Fragment>)}
+      {!groups.length && <p role="status" style={styles.note}>검색 결과가 없습니다.</p>}
     </div>
   </>;
 }
@@ -1799,6 +1822,12 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   </div>;
   const frame = content => <ui.ScreenLayout fillHeight details={wideHeader || !run ? shownName : undefined} actions={toolbar}>
     <style>{`
+      .litzsim-signal-group { display: flex; align-items: center; gap: var(--space-2); width: 100%; height: 32px;
+        padding: 0 var(--space-1); border: 0; white-space: nowrap; color: var(--id-color-text);
+        font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); background: var(--id-color-surface-subtle); }
+      .litzsim-signal-group::after { content: ""; flex: 1; border-bottom: var(--border-width) solid var(--id-color-border); }
+      .litzsim-signal-group:enabled:hover { background: var(--id-color-surface-hover); cursor: pointer; }
+      .litzsim-signal-group:focus-visible { outline: 2px solid var(--id-color-border-focus); outline-offset: -2px; }
       .litzsim-wave-detail { position: relative; display: inline-flex; min-width: 0; }
       .litzsim-wave-detail:has(select) > label { width: 100%; }
       .litzsim-wave-hint { visibility: hidden; position: absolute; z-index: 3; inset-block-start: 100%; inset-inline-start: 0;
