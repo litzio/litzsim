@@ -160,6 +160,10 @@ export function axisUnits(signals) {
   return [...new Set(signals.map(signal => signal.unit).filter(unit => unit && unit !== "1"))].join(", ");
 }
 
+export function graphDoubleClickAction(signals) {
+  return signals.length ? "fullView" : "addSignal";
+}
+
 export function showsTimeAxis(index, graphCount, showEachTimeAxis) {
   return showEachTimeAxis || index === graphCount - 1;
 }

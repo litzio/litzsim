@@ -3,7 +3,7 @@ import { formatSI, parseSI } from "./parts.js";
 import {
   addPlotSignal, applyToAll, axisUnits, chooseWaveformRun, defaultRun, formatValue, keepSignals, niceStep, panRange,
   plotRanges, plotSignalLabel, readTimeAxis, renamePlotSignal, resetPlotRanges, searchPlotChannels,
-  showsTimeAxis, tickLabels, ticks, timeAxisProblem, toggleSignalAxis, zoomAxis, zoomRange,
+  graphDoubleClickAction, showsTimeAxis, tickLabels, ticks, timeAxisProblem, toggleSignalAxis, zoomAxis, zoomRange,
 } from "./plot.js";
 import {
   HELLO_SIGNAL, PROGRESS_EXPIRES_MS, canRefreshWave, defaultWaveCursors, errorNotice, failureText, fileName, integrationStepText, postSignal,
@@ -275,7 +275,7 @@ function WavePopover({ ui, icon, triggerStyle, label, hint, side, children, ...p
 function GraphTools({ ui, index, channels, graph, onAdd, onSettings, onRemove }) {
   const left = searchPlotChannels(channels, graph.signals, "");
   return <div style={styles.graphTools}>
-    <WavePopover ui={ui} icon={WAVE_ICONS.Plus} triggerStyle={styles.graphTool} label={`그래프 ${index + 1}에 신호 추가`}
+    <WavePopover ui={ui} data-add-signal="" icon={WAVE_ICONS.Plus} triggerStyle={styles.graphTool} label={`그래프 ${index + 1}에 신호 추가`}
       hint={left.length ? "신호 추가" : "추가할 신호가 없습니다"} disabled={!left.length}>{close =>
       <SignalPicker ui={ui} channels={channels} signals={graph.signals} onAdd={name => { close(); onAdd(name); }} />
     }</WavePopover>
@@ -489,7 +489,16 @@ function drawGraph(canvas, graph, live) {
     ctx.fillStyle = colors.muted;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText("오른쪽 위 [+]에서 볼 신호를 고르세요", (x0 + x1) / 2, (y0 + y1) / 2);
+    const hint = "더블클릭하거나 오른쪽 위 [+]에서 볼 신호를 고르세요";
+    const available = Math.max(1, x1 - x0 - 12);
+    const x = (x0 + x1) / 2;
+    const y = (y0 + y1) / 2;
+    if (ctx.measureText(hint).width > available && y1 - y0 >= 36) {
+      ctx.fillText("더블클릭하거나", x, y - 8, available);
+      ctx.fillText("오른쪽 위 [+]에서 볼 신호를 고르세요", x, y + 8, available);
+    } else {
+      ctx.fillText(hint, x, y, available);
+    }
   }
   if (live.cursorsOn) {
     live.cursor.forEach((t, index) => {
@@ -1287,7 +1296,13 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
     },
     dblclick(graphId, canvas, event) {
       event.preventDefault();
-      if (live.run) fullView(event.timeStamp, graphId);
+      const graph = live.graphs.find(item => item.id === graphId);
+      if (!live.run || !graph) return;
+      if (graphDoubleClickAction(graph.signals) === "addSignal") {
+        canvas.closest("[data-graph]")?.querySelector("[data-add-signal]")?.click();
+      } else {
+        fullView(event.timeStamp, graphId);
+      }
     },
     keydown(graphId, canvas, event) {
       if (!live.run) return;
@@ -1771,7 +1786,8 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
         <ul style={{ margin: 0, paddingInlineStart: "var(--space-4)" }}>
           <li>휠로 모든 그래프의 시간축 확대·축소</li>
           <li>Shift+휠로 해당 그래프의 세로축 확대·축소</li>
-          <li>그래프를 끌어서 시간축 이동, 더블클릭으로 전체 보기</li>
+          <li>그래프를 끌어서 시간축 이동</li>
+          <li>더블클릭으로 빈 그래프에 신호 추가, 신호가 있으면 전체 보기</li>
           <li>커서 A·B는 선을 끌어서 이동</li>
           <li>그래프에 초점을 둔 뒤 Home으로 전체 보기, +·-로 시간축 확대·축소</li>
         </ul>
