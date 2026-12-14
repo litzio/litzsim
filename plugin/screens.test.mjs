@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { startRequest, waveformOpens } from "./host.mjs";
 import { TRACE_COLORS, addPlotSignal, chooseWaveformRun, defaultRun, keepSignals, keepView } from "./plot.js";
 import {
+  MAX_GRAPHS, addCircuitSignal, circuitWaveTargets, signalActions, waveTargets,
   FILE_ACTIONS, HELLO_SIGNAL, PROGRESS_EXPIRES_MS, RESULT_KEY, WAVEFORM_SCREEN, WAVE_VIEW_KEY, canRefreshWave, circuitSignal, coreCall, fileName,
   circuitFolder, fileOpenRequest, isDiskDirty, moveWaveView, movedRunsNotice, openCircuitWaveform, postSignal, progressAfterResult, publishResult, readSignal, resultPointer, resultSession, resultPublisher, resultStatus,
   readWaveFrame, receiveRunProgress, recordedCircuit, recordingExclusionText, runSignal, sameFile, sameResult, watchCircuitRevision, waveformRunSelection, waveformTimeRange, waveTimeView, waveViewSession, waveViewSettings, waveViewSourceKey,
@@ -117,6 +118,7 @@ test("the measurement and run channel identify their owner even when the channel
       const channel = run.channels.find(channel => channel.name === name);
       const signal = readSignal({ type: "revealSignal", file, partPath: channel?.partPath });
       assert.equal(signal?.partPath, partPath);
+      assert.deepEqual(waveTargets(file, partPath, run, []).names, [name]);
       const target = locatedPart(document, signal.partPath);
       assert.deepEqual(target, { trail: [{ id: "X1", definition: "PFC" }], id: partPath.split("/")[1] });
     }
@@ -154,6 +156,62 @@ async function finished(file, runId) {
   } while (["running", "stopping"].includes(status.state));
   return status;
 }
+
+test("the circuit menu uses recorded owners, visible legend names and graph order, not channel prefixes or graph IDs", () => {
+  const file = "buck.litzsim";
+  const run = { runId: "1", channels: [
+    { name: "Vout", partPath: "R1" }, { name: "load", partPath: "R1" },
+    { name: "R2_V", partPath: "X/R2" }, { name: "R2_A" },
+  ] };
+  const graphs = [{ id: 7, signals: [{ name: "a", label: "Vin" }, { name: "IL" }] }, { id: 9, signals: [] }];
+  const actions = path => signalActions(waveTargets(file, path, run, graphs), (name, id) => [name, id]);
+  assert.deepEqual(actions("R2"), []);
+  assert.deepEqual(actions("X/R2").map(a => a.label), ["그래프 1에 추가 · Vin, IL", "그래프 2에 추가", "새 그래프에 추가"]);
+  const both = actions("R1");
+  assert.equal(both.length, 6);
+  assert.equal(both[0].label, "Vout → 그래프 1에 추가 · Vin, IL");
+  assert.equal(both[4].label, "load → 그래프 2에 추가");
+  assert.deepEqual(both[4].run(), ["load", 9]);
+  assert.deepEqual(both[5].run(), ["load", null]);
+  const full = waveTargets(file, "X/R2", run, Array(MAX_GRAPHS).fill({ signals: [{ name: "가".repeat(300) }] }));
+  assert.ok(Buffer.byteLength(JSON.stringify(full)) <= 4096);
+  assert.ok(full.graphs[0].label.endsWith("…"));
+  assert.equal(signalActions(full).at(-1).disabled, true);
+});
+
+test("the circuit waits for the restored tab, ignores duplicates and refuses a different run", async () => {
+  const open = screenChannels();
+  const file = path.resolve("buck.litzsim");
+  const channel = open(), wave = open(), storage = memoryStorage();
+  const run = { runId: "1", state: "completed", channels: [{ name: "Vout", partPath: "VC" }] };
+  const graph = { signals: [{ name: "missing" }, { name: "Vout", label: "출력" }] };
+  await waveViewSession(storage, file).save({ graphs: [graph] });
+  const received = [];
+  const adapter = { channel, storage,
+    call: async op => op === "runs" ? { runs: [run] } : { file },
+    openScreen: async (target, options) => {
+      assert.equal(target, file);
+      assert.deepEqual(options, { ifAbsent: true, preserveFocus: true });
+      return true;
+    },
+  };
+  const targets = await circuitWaveTargets(adapter, file, "VC");
+  assert.deepEqual(targets.graphs, [{ id: 1, label: "출력" }]);
+  let ready = false;
+  wave.subscribe(message => {
+    const signal = readSignal(message);
+    if (signal?.type === "waveQuery" && ready) wave.post(waveTargets(file, signal.partPath, run, [graph]));
+    if (signal?.type === "addSignal") received.push(signal);
+  });
+  const pending = addCircuitSignal(adapter, targets, "Vout", 1);
+  setImmediate(() => { ready = true; wave.post({ type: "waveReady", file }); });
+  await pending;
+  assert.deepEqual(received, [{ type: "addSignal", file, runId: "1", name: "Vout", graphId: 1 }]);
+  assert.equal(addPlotSignal(graph.signals, received[0].name, "V"), graph.signals);
+  run.runId = "2";
+  await assert.rejects(addCircuitSignal(adapter, targets, "Vout", null), /실행과 그래프/);
+  assert.equal(received.length, 1);
+});
 
 test("screens: a finished run reaches the open waveform screen and a later run replaces it; an edited circuit marks the result old", async () => {
   const folder = mkdtempSync(path.join(tmpdir(), "litzsim-screens-"));
