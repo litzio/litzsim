@@ -117,7 +117,7 @@ def litzsim_input(step, path):
 
 def run_litzsim(cli, label, step, work):
     source = litzsim_input(step, work / f"{label}.litzsim")
-    out = work / f"{label}.wave"
+    out = work / f"{label}.litzwave"
     out.unlink(missing_ok=True)
     started = perf_counter()
     with subprocess.Popen([str(cli), "run", str(source), str(out)],

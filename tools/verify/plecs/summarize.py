@@ -146,7 +146,9 @@ def summarize(case, work):
                 with np.load(native) as data:
                     result["events"] = plecs_events(case, data, stop)
         else:
-            path = work / (stem.name + "-1.wave")
+            path = work / (stem.name + "-1.litzwave")
+            if not path.is_file():
+                path = work / (stem.name + "-1.wave")  # Older comparison runs
             if not path.is_file():
                 continue
             wave = right_grid(read_wave(path), grid)

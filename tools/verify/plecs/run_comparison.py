@@ -119,7 +119,7 @@ def run_cli(case, source, work, repeat, cli, label):
     durations, errors, solve = [], [], []
     stem = work / f"{case}-{label}"
     for index in range(repeat):
-        wave = work / f"{stem.name}-{index + 1}.wave"
+        wave = work / f"{stem.name}-{index + 1}.litzwave"
         if wave.exists():
             raise FileExistsError(f"{wave.name}: use a fresh output directory or label")
         started = perf_counter()
