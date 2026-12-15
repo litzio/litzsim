@@ -14,13 +14,11 @@ export function stepSettings(form) {
     start_s: start / 1000, duration_s: duration / 1000, tolerance: percent / 100 };
 }
 
-export function draftKey(draft) {
-  return draft.goal || Object.keys(draft.values).length ? JSON.stringify(draft) : "";
-}
-
-export function stepStale(session, revision, form, draft) {
-  return session.step.baseRevision !== revision || session.snapshot.draft !== draftKey(draft) ||
-    JSON.stringify(stepSettings(form)) !== JSON.stringify(stepSettings(session.snapshot.form));
+export function stepStale({ step, snapshot }, revision, form, edit) {
+  // Both operation lists come from the core. A pending preview has no edit yet.
+  return !edit?.ops || step.baseRevision !== revision ||
+    JSON.stringify([step.applyOps, step.in, step.blockId]) !== JSON.stringify([edit.ops, edit.in, edit.blockId]) ||
+    JSON.stringify(stepSettings(form)) !== JSON.stringify(stepSettings(snapshot.form));
 }
 
 // All time labels are relative to the applied edge, in milliseconds.

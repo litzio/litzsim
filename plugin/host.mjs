@@ -351,8 +351,11 @@ export async function activate({ storage } = {}) {
       draft: state.editRevision === expectedRevision ? state.draft : null };
   }
 
-  function writeDraft({ file, expectedRevision, draft }) {
+  function writeDraft({ file, expectedRevision, draft, version }) {
     const state = tuningState(file);
+    if (version !== (state.version ?? 0)) {
+      return { ok: false, error: { code: "draftConflict", message: "다른 탭에서 값이 바뀌어 최신 초안을 불러왔습니다." } };
+    }
     if (expectedRevision === state.editRevision && JSON.stringify(draft) === JSON.stringify(state.draft)) {
       return readTuningDraft({ file, expectedRevision });
     }
@@ -373,7 +376,6 @@ export async function activate({ storage } = {}) {
   async function tuningPreview({ draft, input, sum, version, ...payload }) {
     const state = tuningState(payload.file);
     const revision = payload.expectedRevision;
-    if (version === undefined) version = writeDraft({ ...payload, draft }).version;
     const stale = () => version !== (state.version ?? 0);
     if (stale()) throw Error("보상기 값이 바뀌었습니다.");
     if (!input) return { ok: true };
@@ -424,9 +426,13 @@ export async function activate({ storage } = {}) {
   }
 
   // A terminal status can be collected once. Keep it even if the requesting tab closed.
-  async function stepStatus(session) {
+  async function stepStatus(key, session, operation = "stepResponseStatus") {
     if (session.result) return session.result;
-    const status = await request("stepResponseStatus", { stepId: session.stepId });
+    const status = await request(operation, { stepId: session.stepId });
+    if (status.error?.code === "unknownStep") {
+      steps.delete(key);
+      return { ok: true, interrupted: true, step: null };
+    }
     if (status.done) session.result = status;
     return status;
   }
@@ -436,8 +442,9 @@ export async function activate({ storage } = {}) {
       const key = sweepKey(file);
       const previous = steps.get(key);
       if (previous) {
-        const status = await stepStatus(previous);
-        if (status.ok && !status.done) throw Error("계단 응답 실행 중입니다.");
+        const status = await stepStatus(key, previous);
+        if (!status.ok) return status;
+        if (!status.interrupted && !status.done) throw Error("계단 응답 실행 중입니다.");
       }
       const state = tuningState(file);
       if (state.revision !== expectedRevision || (state.version ?? 0) !== version) throw Error("회로나 초안이 바뀌었습니다.");
@@ -451,9 +458,11 @@ export async function activate({ storage } = {}) {
 
   function readStep({ file }) {
     return enqueue(async () => {
-      const session = steps.get(sweepKey(file));
+      const key = sweepKey(file);
+      const session = steps.get(key);
       if (!session) return { ok: true, step: null };
-      const step = await stepStatus(session);
+      const step = await stepStatus(key, session);
+      if (step.interrupted) return step;
       const { snapshot, startedAt, id } = session;
       return step.ok ? { ok: true, step, snapshot, startedAt, id } : step;
     });
@@ -461,9 +470,10 @@ export async function activate({ storage } = {}) {
 
   function stopStep({ file, id }) {
     return enqueue(() => {
-      const session = steps.get(sweepKey(file));
+      const key = sweepKey(file);
+      const session = steps.get(key);
       if (!session || session.id !== id || session.result) return { ok: true };
-      return request("stepResponseStop", { stepId: session.stepId });
+      return stepStatus(key, session, "stepResponseStop");
     });
   }
 

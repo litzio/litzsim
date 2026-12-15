@@ -34,6 +34,7 @@ export function useCompensator(adapter, file, revision, sweepId, stepLoop, initi
   const [open, setOpen] = useState(initiallyOpen);
   const [version, setVersion] = useState();
   const write = useRef(Promise.resolve());
+  const reload = useRef();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState();
   const reveal = useRef();
@@ -53,18 +54,19 @@ export function useCompensator(adapter, file, revision, sweepId, stepLoop, initi
     if (!value || !(stepLoop || sweepId)) return;
     let live = true;
     let latest = -1;
-    async function sync() {
+    async function sync(notice) {
       try {
         const pending = write.current;
         await pending;
         const result = await adapter.call("readTuningDraft", { file, expectedRevision: value });
-        if (!live || pending !== write.current || result.version <= latest) return;
+        if (!live || pending !== write.current || result.version < latest || (!notice && result.version === latest)) return;
         latest = result.version;
         setDraft(result.draft ?? empty);
         setVersion(result.version);
-        setError(null);
+        setError(notice);
       } catch (e) { if (live) setError(e); }
     }
+    reload.current = sync;
     const off = adapter.channel?.subscribe(m => {
       if (m?.type === "tuningChanged" && sameFile(file, m.file)) sync();
     });
@@ -119,11 +121,22 @@ export function useCompensator(adapter, file, revision, sweepId, stepLoop, initi
     setReply(null);
     setDraft(draft);
     setVersion(null);
-    const task = write.current.then(() => adapter.call("writeTuningDraft", { file, expectedRevision: value, draft }));
+    // Only consecutive local keystrokes inherit the preceding write's version.
+    // A conflict invalidates the whole queue based on that stale draft.
+    const task = write.current.then(previous => {
+      if (version == null && previous?.error) return previous;
+      return adapter.call("writeTuningDraft", { file, expectedRevision: value, draft,
+        version: version ?? previous?.version }).catch(error => ({ error }));
+    });
     const pending = task.then(result => {
-      if (write.current === pending) setVersion(result.version);
-      postSignal(adapter.channel, { type: "tuningChanged", file });
-    }, setError);
+      if (result.error) {
+        if (write.current === pending) reload.current(result.error);
+      } else {
+        if (write.current === pending) setVersion(result.version);
+        postSignal(adapter.channel, { type: "tuningChanged", file });
+      }
+      return result;
+    });
     write.current = pending;
   }
 

@@ -4,7 +4,7 @@ import { CompensatorRow, editorRequest, useCompensator } from "./compensator.jsx
 import { RunButton, useRunDisplay } from "./run-progress.jsx";
 import { RUN_POLL_MS, RUN_REVEAL_MS } from "./run-progress.js";
 import { autoRange, niceStep, ticks } from "./plot.js";
-import { draftKey, initialStep, stepSettings, stepStale, stepTrace } from "./step-response.js";
+import { initialStep, stepSettings, stepStale, stepTrace } from "./step-response.js";
 
 const border = "var(--border-width) solid var(--id-color-border)";
 const text = "var(--id-color-text)";
@@ -37,25 +37,35 @@ function useStepRun(adapter, file) {
   const owner = useRef();
   useEffect(() => {
     let timer, generation = 0;
-    async function read() {
+    const interrupted = "계단 응답 실행이 끊겼습니다. 다시 실행하세요.";
+    async function read(commandError) {
       const n = ++generation;
       clearTimeout(timer);
       try {
         const result = await adapter.call("readStep", { file });
         if (n !== generation) return;
         setSession(result);
+        setError(result.interrupted ? Error(interrupted) : commandError);
         if (result.step && !result.step.done) timer = setTimeout(read, RUN_POLL_MS);
-      } catch (e) { if (n === generation) setError(e); }
+      } catch (e) {
+        if (n !== generation) return;
+        setError(e);
+        // A broken connection alone cannot tell us whether the run survived.
+        if (!e.code) timer = setTimeout(read, RUN_POLL_MS);
+      }
     }
     owner.current = async (operation, input) => {
       const n = ++generation;
       clearTimeout(timer);
       setPending(true);
       setError(null);
-      try { await adapter.call(operation, { file, ...input }); }
-      catch (e) { if (n === generation) setError(e); }
+      let commandError;
+      try {
+        const result = await adapter.call(operation, { file, ...input });
+        if (result.interrupted) commandError = Error(interrupted);
+      } catch (e) { commandError = e; }
       if (n !== generation) return;
-      await read();
+      await read(commandError);
       setPending(false);
     };
     read();
@@ -121,9 +131,10 @@ function Step({ ui, adapter, file, request }) {
   const canTune = sweep?.done && sweep.settings.mode === "loop" && sweep.rows.some(r => r.status === "completed");
   const tuning = useCompensator(adapter, file, revision, loop && canTune ? sweep.sweepId : null, loop, true);
   const settings = form && stepSettings(form);
-  const draft = draftKey(tuning.draft);
+  const draft = !!tuning.draft.goal || Object.keys(tuning.draft.values).length > 0;
   const compare = draft && !tuning.applied;
-  const stale = step && (!form || !tuning.active || stepStale(session, revision.value, form, tuning.draft));
+  const edit = compare ? tuning.preview : { ops: [] };
+  const stale = step && (!form || !tuning.active || tuning.version == null || stepStale(session, revision.value, form, edit));
   const running = step && !step.done;
   const progress = running && step.rows.reduce((sum, r) => sum + (r.status === "completed" ? 1 :
     r.stopTime ? r.simulatedTime / r.stopTime : 0), 0) / step.rows.length;
@@ -134,7 +145,7 @@ function Step({ ui, adapter, file, request }) {
   function execute() {
     if (running) return run.command("stepResponseStop", { id: session.id });
     run.command("stepResponseStart", { settings, expectedRevision: revision.value, version: tuning.version,
-      snapshot: { form, draft }, comparison: compare ? { sweepId: tuning.measurement, token: tuning.preview.token } : null });
+      snapshot: { form }, comparison: compare ? { sweepId: tuning.measurement, token: tuning.preview.token } : null });
   }
   const error = current?.error ?? run.error;
   const preview = tuning.open && tuning.preview;
