@@ -303,27 +303,69 @@ fn restart(
     start: f64,
     end: f64,
 ) -> Result<bool, Value> {
+    use std::fs;
+
     let _control = runs::control(path)?;
-    let mut status: runs::Status = runs::read_json(&path.join(runs::STATUS)).map_err(io_error)?;
+    let old_status = fs::read(path.join(runs::STATUS)).map_err(io_error)?;
+    let mut status: runs::Status = serde_json::from_slice(&old_status).map_err(io_error)?;
     if status.state != State::Running {
         return Ok(false);
     }
-    let mut record: Value = runs::read_json(&path.join("case.json")).map_err(io_error)?;
+    let old_case = fs::read(path.join("case.json")).map_err(io_error)?;
+    let mut record: Value = serde_json::from_slice(&old_case).map_err(io_error)?;
     record["injection"]["settleCycles"] = json!(cycles);
     record["injection"]["settle_s"] = json!(delay);
     record["injection"]["retryCount"] = json!(count);
     record["window"] = json!({"from_s":start, "to_s":end});
-    let mode = circuit::SaveMode::Replace {
-        expected_disk_revision: &status.revision,
-    };
-    status.revision = circuit::save(&path.join(runs::SNAPSHOT), doc, mode).map_err(|e| json!(e))?;
-    runs::replace_json(path, "case.json", &record).map_err(io_error)?;
+    let previous = std::mem::replace(&mut status.revision, doc.revision());
     status.simulation_revision = Some(doc.simulation_revision());
     status.stop_time = doc.stop_time_s();
     status.output_start = doc.output_start_s();
     status.simulated_time = 0.;
     status.written_time = None;
-    runs::write_status(path, &status).map_err(io_error)?;
+    // The control lock covers status readers until commit or rollback. Save
+    // the revision-checked snapshot last so only the two small JSON files
+    // can need restoring, and a locked case file changes nothing.
+    let files = [
+        (
+            "case.json",
+            old_case,
+            serde_json::to_vec(&record).map_err(io_error)?,
+        ),
+        (
+            runs::STATUS,
+            old_status,
+            serde_json::to_vec(&status).map_err(io_error)?,
+        ),
+    ];
+    let replace = |name: &str, bytes: &[u8]| {
+        let staged = path.join(format!("{name}.tmp"));
+        let result =
+            fs::write(&staged, bytes).and_then(|()| runs::rename_staged(&staged, &path.join(name)));
+        if result.is_err() {
+            let _ = fs::remove_file(staged);
+        }
+        result
+    };
+    let mut replaced = 0;
+    let update = (|| {
+        for (name, _, bytes) in &files {
+            replace(name, bytes).map_err(io_error)?;
+            replaced += 1;
+        }
+        let mode = circuit::SaveMode::Replace {
+            expected_disk_revision: &previous,
+        };
+        circuit::save(&path.join(runs::SNAPSHOT), doc, mode).map_err(|e| json!(e))
+    })();
+    if let Err(mut error) = update {
+        for (name, original, _) in files[..replaced].iter().rev() {
+            if let Err(err) = replace(name, original) {
+                error = io_error(format!("{error}; could not restore {name}: {err}"));
+            }
+        }
+        return Err(error);
+    }
     runs::cleanup_staged(path);
     Ok(true)
 }
@@ -527,5 +569,67 @@ impl Analysis<'_> {
         row["gain_dB"] = json!(ratio.gain_db);
         row["phase_deg"] = json!(ratio.phase_deg);
         Ok(())
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn restart_keeps_the_last_attempt_when_a_file_cannot_be_replaced() {
+    use std::{fs, os::windows::fs::OpenOptionsExt};
+
+    if !runs::save_test::run_in_isolated_process() {
+        return;
+    }
+    let file = std::env::temp_dir().join("buck.litzsim");
+    fs::write(
+        &file,
+        include_bytes!("../../../../../examples/buck-ac-sweep.litzsim"),
+    )
+    .unwrap();
+    let source = circuit::open(&file).unwrap().document;
+    let first = ac_sweep::window(&source, 0.013, 0.021).unwrap();
+    let next = ac_sweep::window(&source, 0.019, 0.027).unwrap();
+    let group = RunGroup::acquire(&file).unwrap();
+    let record = json!({
+        "injection": {"settleCycles":3, "settle_s":0.003, "retryCount":0},
+        "window": {"from_s":0.013, "to_s":0.021}
+    });
+    let (path, _) = group
+        .admit_with_case(
+            &first,
+            first.numeric(),
+            first.revision(),
+            Some((record, None)),
+        )
+        .unwrap();
+    let case = fs::read(path.join("case.json")).unwrap();
+    let status = fs::read(path.join(runs::STATUS)).unwrap();
+
+    for name in ["case.json", runs::SNAPSHOT, runs::STATUS] {
+        // Allow reads and writes but not replacement. Hold through all retries.
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1 | 2)
+            .open(path.join(name))
+            .unwrap();
+        let err = restart(&path, &next, 9, 0.009, 1, 0.019, 0.027).unwrap_err();
+        drop(lock);
+        assert_eq!(err["code"], "ioError", "{name}: {err}");
+        let saved = circuit::open(&path.join(runs::SNAPSHOT)).unwrap();
+        let state = runs::read_status(&path).unwrap();
+        assert_eq!(saved.revision, state.revision, "{name}");
+        assert_eq!(
+            Some(saved.document.simulation_revision()),
+            state.simulation_revision,
+            "{name}"
+        );
+        assert_eq!(saved.document.stop_time_s(), state.stop_time, "{name}");
+        assert_eq!(
+            saved.document.output_start_s(),
+            state.output_start,
+            "{name}"
+        );
+        assert_eq!(fs::read(path.join("case.json")).unwrap(), case, "{name}");
+        assert_eq!(fs::read(path.join(runs::STATUS)).unwrap(), status, "{name}");
     }
 }
