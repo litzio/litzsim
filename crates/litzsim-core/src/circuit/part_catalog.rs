@@ -158,46 +158,59 @@ pub struct PartMeasurement {
 impl Document {
     /// Authored recording sources and state exclusions, even when the circuit cannot run.
     pub fn configured_recordings(&self) -> BTreeMap<String, Option<PartState>> {
-        let mut recordings = BTreeMap::new();
-        collect_recordings(
+        self.configured_parts(|part| {
+            !part.record.is_off()
+                || part_definition(&part.kind)
+                    .expect("validated part")
+                    .always_recorded()
+                    .is_some()
+        })
+    }
+
+    /// Include disabled instances even if their removal makes flattening fail.
+    pub fn configured_injections(&self) -> BTreeMap<String, Option<PartState>> {
+        self.configured_parts(|part| part.kind == super::AC_INJECTION_KIND)
+    }
+
+    fn configured_parts(&self, matches: fn(&Part) -> bool) -> BTreeMap<String, Option<PartState>> {
+        let mut paths = BTreeMap::new();
+        collect_parts(
             &self.0.parts,
             self.0.definitions(),
             "",
             false,
-            &mut recordings,
+            matches,
+            &mut paths,
         );
-        recordings
+        paths
     }
 }
 
-fn collect_recordings(
+fn collect_parts(
     parts: &BTreeMap<String, Part>,
     definitions: &BTreeMap<String, Subcircuit>,
     prefix: &str,
     ancestor_disabled: bool,
-    recordings: &mut BTreeMap<String, Option<PartState>>,
+    matches: fn(&Part) -> bool,
+    paths: &mut BTreeMap<String, Option<PartState>>,
 ) {
     for (id, part) in parts {
         if let Some(name) = part.definition.as_deref() {
-            collect_recordings(
+            collect_parts(
                 &definitions[name].parts,
                 definitions,
                 &format!("{prefix}{id}/"),
                 ancestor_disabled || part.state == Some(PartState::Disabled),
-                recordings,
+                matches,
+                paths,
             );
-        } else if !part.record.is_off()
-            || part_definition(&part.kind)
-                .expect("validated part")
-                .always_recorded()
-                .is_some()
-        {
+        } else if matches(part) {
             let state = if ancestor_disabled {
                 Some(PartState::Disabled)
             } else {
                 part.state
             };
-            recordings.insert(format!("{prefix}{id}"), state);
+            paths.insert(format!("{prefix}{id}"), state);
         }
     }
 }

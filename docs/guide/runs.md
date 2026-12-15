@@ -108,6 +108,27 @@ $saved.rows[0]
 
 스윕을 시작하고 마칠 때 같은 회로 파일의 요약을 최근 10개까지 남깁니다. 중단된 요약도 개수에 포함합니다. 점별 실행의 보관 한도와 고정 여부는 요약에 영향을 주지 않습니다.
 
+### 상주 모드에서 AC 스윕 실행하기
+
+`litzsim serve`의 한 연결에서 JSON을 한 줄씩 보냅니다. `acSweepPreview`와 `acSweepStart`는 저장 전 작업본 `document`와 같은 `settings`를 사용합니다.
+
+| 요청 `op` | 입력과 응답 |
+| --- | --- |
+| `acSweepPreview` | `document`만 보내면 해석 없이 `revision`, 주입 후보 `candidates`, 채널별 단위 `channels`를 받습니다. 후보는 경로별로 선택 가능하면 `null`, 블록이나 상위 사용처가 비활성이면 `"disabled"`입니다. 예를 들어 `{"X1/INJ":null}`입니다. 후보가 없으면 빈 객체입니다. |
+| `acSweepStart` | `document`, 저장한 회로의 `file`, 미리보기의 `revision`을 넣은 `expectedRevision`, `settings`를 보냅니다. 작업본과 설정을 고정하고 문자열 `sweepId`를 반환합니다. 리비전이 다르면 `revisionConflict`, 같은 회로가 실행 중이면 `runInProgress`입니다. |
+| `acSweepStatus` | 같은 연결에서 `sweepId`를 보냅니다. `done: true`인 마지막 응답은 한 번만 받습니다. 조회 성공은 `ok`, 스윕 성공은 `sweepOk`입니다. |
+| `acSweepStop` | `sweepId`를 보냅니다. `ok: true`는 중지 요청을 접수했다는 뜻입니다. 종료까지 `acSweepStatus`로 확인합니다. 입력 연결을 닫아도 기동과 진행 중인 점을 중지하고 다음 점을 시작하지 않습니다. |
+
+`settings` 예시는 `{"blockId":"INJ","mode":"loop","perDecade":20}`입니다. `mode`는 기본 `loop` 또는 `transfer`입니다. 전송비는 `output`을 지정하고 필요하면 `input`도 지정합니다. 입력의 기본값은 주입 직후 신호입니다. `from_Hz`, `to_Hz`, `perDecade`, `peak`, `warmup_s`, `minSettle_s`, `settleCycles`, `cycles`, `jobs`는 [명령행 선택지](cli.md#ac-스윕)와 단위와 기본값이 같습니다. `minSettle_s`를 생략하면 자동 재측정하며 0을 주면 한 번만 측정합니다.
+
+미리보기에 `settings.blockId`를 지정하면 주입 직전·직후 채널, `reference_Hz`, `defaults`, 끝점을 포함한 `frequencies_Hz`와 `count`를 받습니다. `aboveRecommendedBand`는 기준의 1/10 초과, `frequencyOutOfRange`는 절반 이상인 주파수 목록(Hz)입니다. 후자는 실행하면 그 점만 실패합니다. 설정 오류는 미리보기 응답의 `error`에 있습니다. `defaults.validRange`가 거짓이면 기본 끝값이 100 Hz보다 작으므로 `from_Hz` 또는 `to_Hz`를 바꿉니다.
+
+상태 응답의 `stage`는 자동 피크 결정 중 `warmup`, 점 실행 중 `points`, 종료 후 `done`입니다. `peak`와 `peakSelection`은 결정 전까지 `null`입니다. `rows`는 주파수 순서이며 `counts`는 `completed`, `running`, `notRun`, `failed`, `canceled`별 점 수입니다. 실행 중인 행에는 `simulatedTime`과 `stopTime`(초), `pointStage`(`warmup`·`settling`·`measurement`), 재측정 횟수 `retryCount`가 있습니다. 완료된 행은 명령행 JSON과 같습니다.
+
+`gainCrossings`, `phaseCrossings`, `summary`는 완료된 이웃끼리만 계산합니다. `gainCrossingStatus`, `phaseCrossingStatus`와 여유 상태는 값이 있으면 `available`, 아직 없으면 `measuring`, 끝까지 없으면 `none`, 적용 대상이 아니면 `notApplicable`입니다. `state`는 `running`·`stopping`에서 `completed`·`failed`·`canceled` 중 하나로 바뀝니다. 상주 요청으로 중지하면 기동 중에도 요약이 남으며, 이미 완료된 값과 중지된 점, 미실행 점을 구분합니다.
+
+`{"op":"runs","file":"buck.litzsim","sweeps":true}`로 저장된 ID 목록 `sweeps`를 받습니다. `sweeps` 대신 `"sweepId":"…"`를 보내면 연결을 다시 연 뒤에도 `sweep`을 읽을 수 있습니다. `sweep.baseRevision`을 현재 작업본 리비전과 비교합니다.
+
 ## 실행 보관과 정리
 
 회로 파일마다 고정하지 않은 실행을 최근 10개까지, 합계 2 GB(2,000,000,000바이트) 이하로 보관합니다. 크기에는 파형과 회로 스냅샷 등 실행 폴더 안의 파일이 모두 포함됩니다. 새 실행을 접수할 때와 종료되어 결과가 확정될 때 같은 회로 파일 이름(`circuit`)의 고정하지 않은 실행을 `startedAt` 순으로 비교해, 두 상한을 만족할 때까지 오래된 실행부터 지웁니다. 새 실행과 진행 중(`running`, `stopping`)인 실행은 개수와 크기에 포함하며 삭제 대상에서 제외합니다. 새 실행 하나가 2 GB를 넘으면 그 실행을 남깁니다. 고정한 실행, 다른 회로 파일의 실행, `circuit`이 없는 이전 형식 실행(`나노초-pid-순번` 형식 폴더, 예: `1764300000000000000-12345-0`)은 상한 계산과 자동 정리에서 제외합니다. 보관 개수와 용량 상한은 고정값입니다. 회로 파일 이름을 바꾸면 이전 이름의 실행은 정리 대상에서 빠집니다.

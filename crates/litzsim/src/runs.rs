@@ -113,6 +113,7 @@ struct Reservation {
 #[derive(Default)]
 pub struct Runs {
     pub batches: batch::Jobs,
+    pub ac_sweeps: batch::Jobs<String>,
     directories: HashMap<String, PathBuf>,
     supervisors: Vec<Child>,
     wave: Option<CachedWave>,

@@ -4662,6 +4662,178 @@ fn serve_batch_validates_ranges_and_stops_before_next_admission() {
 }
 
 #[test]
+fn serve_ac_sweep_preview_stop_and_saved_results() {
+    let folder = TestDirectory::new("serve-ac-sweep");
+    let file = folder.0.join("buck.litzsim");
+    let disk = include_bytes!("../../../examples/rc.litzsim");
+    std::fs::write(&file, disk).unwrap();
+    let source = include_bytes!("../../../examples/buck-ac-sweep.litzsim");
+    let buck: Value = serde_json::from_slice(source).unwrap();
+    let mut serve = folder
+        .command()
+        .arg("serve")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = serve.stdin.take().unwrap();
+    let mut output = BufReader::new(serve.stdout.take().unwrap());
+    let mut request = |value: Value| -> Value {
+        writeln!(input, "{value}").unwrap();
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    };
+    let empty = request(
+        json!({"op":"acSweepPreview","document":serde_json::from_slice::<Value>(disk).unwrap()}),
+    );
+    assert_eq!(empty["candidates"], json!({}));
+    assert!(empty.get("error").is_none());
+    let mut preview = json!({"op":"acSweepPreview","document":buck,"settings":{"blockId":"INJ"}});
+    let info = request(preview.clone());
+    assert_eq!(info["candidates"], json!({"INJ":null}));
+    assert_eq!(info["channels"]["VC_V"], "V");
+    assert_eq!(info["channels"]["INJ_in"], "1");
+    assert_eq!(info["reference_Hz"], 10000.);
+    assert_eq!(info["count"], 11);
+    let folded = request(
+        json!({"op":"apply","document":buck,"expectedRevision":info["revision"],
+        "ops":[{"op":"createSubcircuit","ids":["INJ","ZOH_V"],"name":"Loop"}]}),
+    );
+    let mut nested = folded["document"].clone();
+    assert_eq!(
+        request(json!({"op":"acSweepPreview","document":nested,"settings":{"blockId":"X1/INJ"}}))["count"],
+        11,
+        "{folded}"
+    );
+    nested["parts"]["X1"]["state"] = json!("disabled");
+    assert_eq!(
+        request(json!({"op":"acSweepPreview","document":nested}))["candidates"],
+        json!({"X1/INJ":"disabled"})
+    );
+    preview["document"]["parts"]["ZOH_V"]["parameters"]["soc"]["frequency_Hz"] = json!(500);
+    let low = request(preview.clone());
+    assert_eq!(low["defaults"]["validRange"], false, "{low}");
+    assert_eq!(low["defaults"]["to_Hz"], 50.);
+    assert_eq!(low["error"]["code"], "invalidRequest");
+    preview["settings"]["from_Hz"] = json!(50);
+    assert_eq!(request(preview)["count"], 1);
+    let partial = json!({"blockId":"INJ","from_Hz":4000,"to_Hz":5000,"minSettle_s":0});
+    let band = request(json!({"op":"acSweepPreview","settings":partial,"document":buck}));
+    assert_eq!(band["aboveRecommendedBand"], json!([4000., 5000.]));
+    assert_eq!(band["frequencyOutOfRange"], json!([5000.]));
+    let mut start = json!({"op":"acSweepStart","file":file,"document":buck,"expectedRevision":"stale","settings":partial});
+    assert_eq!(request(start.clone())["error"]["code"], "revisionConflict");
+    assert!(!folder.0.join("runs").exists());
+    start["expectedRevision"] = info["revision"].clone();
+    // Long simulations keep each stage observable until an explicit stop.
+    for (stage, settings) in [
+        ("warmup", json!({"blockId":"INJ","warmup_s":100})),
+        (
+            "points",
+            json!({"blockId":"INJ","peak":0.05,"warmup_s":100,"jobs":1}),
+        ),
+        ("partial", partial),
+        ("complete", json!({"blockId":"INJ","to_Hz":126})),
+    ] {
+        start["settings"] = settings;
+        let accepted = request(start.clone());
+        assert_eq!(accepted["ok"], true, "{accepted}");
+        let id = &accepted["sweepId"];
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut stopped = false;
+        let result = loop {
+            let status = request(json!({"op":"acSweepStatus","sweepId":id}));
+            assert_eq!(status["ok"], true, "{status}");
+            if status["done"] == true {
+                break status;
+            }
+            if !stopped
+                && (stage == "warmup" || (stage == "points" && status["counts"]["running"] == 1))
+            {
+                assert_eq!(status["stage"], stage);
+                assert_eq!(status["summary"]["gainMarginStatus"], "measuring");
+                if stage == "points" {
+                    assert!(status["rows"][0]["simulatedTime"].is_number());
+                    assert!(status["rows"][0]["stopTime"].as_f64().unwrap() > 100.);
+                    assert_eq!(status["peakSelection"]["method"], "explicit");
+                } else {
+                    assert!(status["peak"].is_null());
+                }
+                assert_eq!(request(start.clone())["error"]["code"], "runInProgress");
+                assert_eq!(
+                    request(json!({"op":"acSweepStop","sweepId":id}))["ok"],
+                    true
+                );
+                stopped = true;
+            }
+            assert!(std::time::Instant::now() < deadline, "{status}");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert_eq!(result["stage"], "done");
+        assert_eq!(result["baseRevision"], info["revision"]);
+        match stage {
+            "partial" => {
+                assert_eq!(result["state"], "failed");
+                assert_eq!(result["counts"]["completed"], 1);
+                assert_eq!(result["rows"][0]["settleMethod"], "explicit");
+                assert_eq!(result["rows"][1]["error"]["code"], "frequencyOutOfRange");
+            }
+            "complete" => {
+                assert_eq!(result["state"], "completed");
+                assert_eq!(result["summary"]["phaseMarginStatus"], "available");
+                assert_eq!(std::fs::read(&file).unwrap(), disk);
+                std::fs::write(&file, source).unwrap();
+                let cli = folder.run(
+                    &[
+                        "ac-sweep",
+                        "buck.litzsim",
+                        "--inject",
+                        "INJ",
+                        "--loop",
+                        "--to-hz",
+                        "126",
+                    ],
+                    true,
+                );
+                assert_eq!(result["summary"], cli["summary"]);
+            }
+            _ => {
+                assert!(stopped);
+                assert_eq!(result["state"], "canceled");
+                let n = usize::from(stage == "points");
+                assert_eq!(result["counts"]["canceled"], n);
+                assert_eq!(result["counts"]["notRun"], 11 - n);
+            }
+        }
+        assert!(
+            request(json!({"op":"runs","file":file,"sweeps":true}))["sweeps"]
+                .as_array()
+                .unwrap()
+                .contains(id)
+        );
+        let saved = request(json!({"op":"runs","file":file,"sweepId":id}));
+        for key in ["rows", "baseRevision", "summary", "state"] {
+            assert_eq!(saved["sweep"][key], result[key], "{key}");
+        }
+    }
+    start["settings"] = json!({"blockId":"INJ","warmup_s":100});
+    let uncollected = request(start);
+    drop(input);
+    assert!(serve.wait().unwrap().success());
+    let after_close = folder.run(
+        &[
+            "runs",
+            "buck.litzsim",
+            "--sweep",
+            uncollected["sweepId"].as_str().unwrap(),
+        ],
+        true,
+    );
+    assert_eq!(after_close["sweep"]["state"], "canceled");
+}
+
+#[test]
 fn ac_sweep_rejects_channel_collisions_before_recording_or_saving_a_summary() {
     let folder = TestDirectory::new("ac-collision");
     let mut buck: Value =

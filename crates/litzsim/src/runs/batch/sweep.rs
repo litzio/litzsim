@@ -1,5 +1,5 @@
 use super::{Progress, RunGroup, admit_record, default_jobs, error, parallel_rows};
-use crate::runs::{self, Response, State, io_error, measure_waveform};
+use crate::runs::{self, Response, State, io_error, measure_waveform, sweeps::Journal};
 use litzsim_core::{
     circuit::{
         self, Document,
@@ -8,6 +8,7 @@ use litzsim_core::{
     solver::{self, AcInjection},
     waves::{FrequencyRatio, Waveform},
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, ffi::OsString, path::Path};
 
@@ -16,10 +17,68 @@ const RETRY_CYCLES: [usize; 3] = [9, 27, 81];
 const RETRY_DB: f64 = 0.2;
 const RETRY_DEG: f64 = 2.;
 
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+struct Settings {
+    block_id: Option<String>,
+    mode: Option<String>,
+    input: Option<String>,
+    output: Option<String>,
+    #[serde(rename = "from_Hz")]
+    from: Option<f64>,
+    #[serde(rename = "to_Hz")]
+    to: Option<f64>,
+    per_decade: Option<usize>,
+    peak: Option<f64>,
+    #[serde(rename = "warmup_s")]
+    warm: Option<f64>,
+    #[serde(rename = "minSettle_s")]
+    wait: Option<f64>,
+    settle_cycles: Option<usize>,
+    cycles: Option<usize>,
+    jobs: Option<usize>,
+}
+
+fn invalid(msg: impl Into<String>) -> Value {
+    error("invalidRequest", msg)
+}
+
+fn parse(raw: &str) -> Result<Settings, Value> {
+    serde_json::from_str(raw).map_err(|e| invalid(e.to_string()))
+}
+
+pub fn preview(source: &Document, raw: &str) -> Response {
+    let mut reply = json!({"ok":true,"revision":source.revision(),
+        "candidates":source.configured_injections(),"channels":{},
+        "frequencies_Hz":[], "count":0,"aboveRecommendedBand":[],"frequencyOutOfRange":[]});
+    let inspect = (|| -> Result<(), Value> {
+        let settings = parse(raw)?;
+        if settings.block_id.is_none() {
+            if let Ok(units) = source.recorded_channel_units() {
+                reply["channels"] = json!(units);
+            }
+            return Ok(());
+        }
+        request_plan(source, settings, Some(&mut reply))?;
+        Ok(())
+    })();
+    if let Err(err) = inspect {
+        reply["error"] = err;
+    }
+    Ok(reply)
+}
+
 pub fn execute(file: &Path, options: &[OsString]) -> Response {
     let file = file.canonicalize().map_err(io_error)?;
     let source = circuit::open(&file).map_err(|e| json!(e))?;
-    let invalid = |msg: &str| error("invalidRequest", msg);
+    let plan = cli_plan(&source.document, options)?.with_rows();
+    let group = RunGroup::acquire(&file)?;
+    let table = run(plan, group, &Progress::default())?;
+    print_summary(&table);
+    Ok(table)
+}
+
+fn cli_plan(source: &Document, options: &[OsString]) -> Result<Plan, Value> {
     let mut args = BTreeMap::new();
     let mut iter = options.iter();
     while let Some(arg) = iter.next() {
@@ -32,73 +91,220 @@ pub fn execute(file: &Path, options: &[OsString]) -> Response {
             iter.next()
                 .and_then(|v| v.to_str())
                 .filter(|s| !s.is_empty() && !s.starts_with("--"))
-                .ok_or_else(|| invalid(&format!("Missing value for {key}")))?
+                .ok_or_else(|| invalid(format!("Missing value for {key}")))?
         };
         if args.insert(key, value).is_some() {
-            return Err(invalid(&format!("Duplicate {key}")));
+            return Err(invalid(format!("Duplicate {key}")));
         }
     }
     let id = args
         .remove("--inject")
         .ok_or_else(|| invalid("Specify --inject ID"))?;
     let loop_gain = args.remove("--loop").is_some();
-    let channels = match (loop_gain, args.remove("--input"), args.remove("--output")) {
-        (true, None, None) => [format!("{id}_out"), format!("{id}_in")],
-        (false, input, Some(output)) => [
-            input
-                .map(String::from)
-                .unwrap_or_else(|| format!("{id}_out")),
-            output.to_string(),
-        ],
-        _ => {
-            return Err(invalid(
-                "Specify --loop or --output CHANNEL [--input CHANNEL]",
-            ));
-        }
-    };
-    let reference = solver::injection_reference_hz(&source.document, id).map_err(|e| json!(e))?;
-    let explicit_settle = args.contains_key("--min-settle-s");
-    let explicit_peak = args.contains_key("--peak");
-    let mut number = |key: &str, default: f64| match args.remove(key) {
+    let input = args.remove("--input").map(String::from);
+    let output = args.remove("--output").map(String::from);
+    if (loop_gain && (input.is_some() || output.is_some())) || (!loop_gain && output.is_none()) {
+        return Err(invalid(
+            "Specify --loop or --output CHANNEL [--input CHANNEL]",
+        ));
+    }
+    let reference = solver::injection_reference_hz(source, id).map_err(|e| json!(e))?;
+    let mut number = |key: &str| match args.remove(key) {
         Some(v) => v
             .parse::<f64>()
             .ok()
             .filter(|x| x.is_finite() && *x >= 0.)
-            .ok_or_else(|| invalid(&format!("Expected finite nonnegative {key}"))),
-        None => Ok(default),
+            .map(Some)
+            .ok_or_else(|| invalid(format!("Expected finite nonnegative {key}"))),
+        None => Ok(None),
     };
-    let from = number("--from-hz", 100.)?;
-    let to = number("--to-hz", reference / 10.)?;
-    let warm = number("--warmup-s", source.document.stop_time_s())?;
-    let wait = number("--min-settle-s", 0.)?;
-    let requested = number("--peak", 0.)?;
-    if from <= 0. || from > to || (explicit_peak && requested == 0.) {
-        return Err(invalid("Expected 0 < from-hz <= to-hz and positive peak"));
-    }
-    let mut count = |key: &str, default: usize| match args.remove(key) {
+    let from = number("--from-hz")?;
+    let to = number("--to-hz")?;
+    let warm = number("--warmup-s")?;
+    let wait = number("--min-settle-s")?;
+    let peak = number("--peak")?;
+    validate_range(from.unwrap_or(100.), to.unwrap_or(reference / 10.), peak)?;
+    let mut count = |key: &str| match args.remove(key) {
         Some(v) => v
             .parse::<usize>()
             .ok()
             .filter(|n| *n > 0 || key == "--settle-cycles")
-            .ok_or_else(|| invalid(&format!("Invalid count for {key}"))),
-        None => Ok(default),
+            .map(Some)
+            .ok_or_else(|| invalid(format!("Invalid count for {key}"))),
+        None => Ok(None),
     };
-    let density = count("--per-decade", 10)?;
-    let settle = count("--settle-cycles", 3)?;
-    let cycles = count("--cycles", 8)?;
-    let jobs = count("--jobs", default_jobs())?;
+    let per_decade = count("--per-decade")?;
+    let settle_cycles = count("--settle-cycles")?;
+    let cycles = count("--cycles")?;
+    let jobs = count("--jobs")?;
     if let Some(key) = args.keys().next() {
-        return Err(invalid(&format!("Unknown option {key}")));
+        return Err(invalid(format!("Unknown option {key}")));
+    }
+    let settings = Settings {
+        block_id: Some(id.into()),
+        mode: Some(if loop_gain { "loop" } else { "transfer" }.into()),
+        input,
+        output,
+        from,
+        to,
+        warm,
+        wait,
+        peak,
+        per_decade,
+        settle_cycles,
+        cycles,
+        jobs,
+    };
+    prepare(source, settings, reference, None)
+}
+
+pub(super) struct Plan {
+    pub table: Value,
+    doc: Document,
+    limits: Vec<Limit>,
+    id: String,
+    channels: [String; 2],
+    loop_gain: bool,
+    reference: f64,
+    frequencies: Vec<f64>,
+    warm: f64,
+    wait: f64,
+    explicit_settle: bool,
+    settle: usize,
+    cycles: usize,
+    jobs: usize,
+    peak: Option<f64>,
+}
+
+impl Plan {
+    fn with_rows(mut self) -> Self {
+        let mut rows = Vec::with_capacity(self.frequencies.len());
+        let method = &self.table["settleSelection"]["method"];
+        for &hz in &self.frequencies {
+            let mut row = json!({
+                "frequency_Hz": hz, "gain_dB": null, "phase_deg": null, "status": "notRun",
+                "warnings": [], "runId": null, "runDirectory": null,
+                "settleMethod":method, "settle_s":null,"retryCount":0
+            });
+            if hz > self.reference / 10. {
+                warn(&mut row, "aboveRecommendedBand");
+            }
+            rows.push(row);
+        }
+        self.table["rows"] = Value::Array(rows);
+        self
+    }
+}
+
+fn validate_range(from: f64, to: f64, peak: Option<f64>) -> Result<(), Value> {
+    if from <= 0. || from > to || peak == Some(0.) {
+        return Err(invalid("Expected 0 < from-hz <= to-hz and positive peak"));
+    }
+    Ok(())
+}
+
+pub(super) fn working_plan(source: &Document, expected: &str, raw: &str) -> Result<Plan, Value> {
+    let actual = source.revision();
+    if actual != expected {
+        return Err(
+            json!({"code":"revisionConflict","message":"Circuit revision conflict","expected":expected,"actual":actual}),
+        );
+    }
+    Ok(request_plan(source, parse(raw)?, None)?.with_rows())
+}
+
+fn request_plan(
+    source: &Document,
+    options: Settings,
+    mut preview: Option<&mut Value>,
+) -> Result<Plan, Value> {
+    let id = options
+        .block_id
+        .as_deref()
+        .ok_or_else(|| invalid("Specify blockId"))?;
+    let reference = solver::injection_reference_hz(source, id).map_err(|e| json!(e))?;
+    let mut units = source.recorded_channel_units().map_err(|e| json!(e))?;
+    for suffix in ["in", "out"] {
+        units.insert(format!("{id}_{suffix}"), "1");
+    }
+    if let Some(reply) = preview.as_deref_mut() {
+        reply["channels"] = json!(units);
+        reply["reference_Hz"] = json!(reference);
+        reply["defaults"] = json!({
+            "from_Hz":100., "to_Hz":reference/10., "validRange":reference/10. >= 100.,
+            "warmup_s":source.stop_time_s(), "perDecade":10, "settleCycles":3, "cycles":8, "jobs":default_jobs()
+        });
+    }
+    let plan = prepare(source, options, reference, preview)?;
+    // Serve can diagnose these before starting. CLI keeps its row errors.
+    if plan.peak.is_none() {
+        peak_window(plan.warm, reference)?;
+    }
+    if let Some(name) = plan.channels.iter().find(|name| !units.contains_key(*name)) {
+        return Err(invalid(format!("Unknown channel {name}")));
+    }
+    Ok(plan)
+}
+
+fn prepare(
+    source: &Document,
+    options: Settings,
+    reference: f64,
+    preview: Option<&mut Value>,
+) -> Result<Plan, Value> {
+    let id = options.block_id.unwrap();
+    let from = options.from.unwrap_or(100.);
+    let to = options.to.unwrap_or(reference / 10.);
+    let warm = options.warm.unwrap_or_else(|| source.stop_time_s());
+    let explicit_settle = options.wait.is_some();
+    let wait = options.wait.unwrap_or(0.);
+    let density = options.per_decade.unwrap_or(10);
+    let settle = options.settle_cycles.unwrap_or(3);
+    let cycles = options.cycles.unwrap_or(8);
+    let jobs = options.jobs.unwrap_or_else(default_jobs);
+    if from < 0. || to < 0. || warm < 0. || wait < 0. || options.peak.is_some_and(|p| p < 0.) {
+        return Err(invalid("Expected nonnegative times, frequencies and peak"));
+    }
+    validate_range(from, to, options.peak)?;
+    if density == 0 || cycles == 0 || jobs == 0 {
+        return Err(invalid("Expected positive perDecade, cycles and jobs"));
     }
     let frequencies = grid(from, to, density)?;
-    let (doc, limits) =
-        ac_sweep::recording(&source.document, id, &channels).map_err(|e| json!(e))?;
-    let group = RunGroup::acquire(&file)?;
-    let (peak, method) = if explicit_peak {
-        (requested, json!({"method":"explicit"}))
-    } else {
-        automatic_peak(&doc, id, warm, reference)?
+    if let Some(reply) = preview {
+        reply["count"] = json!(frequencies.len());
+        reply["frequencies_Hz"] = json!(frequencies);
+        reply["aboveRecommendedBand"] = json!(
+            frequencies
+                .iter()
+                .filter(|&&hz| hz > reference / 10.)
+                .collect::<Vec<_>>()
+        );
+        reply["frequencyOutOfRange"] = json!(
+            frequencies
+                .iter()
+                .filter(|&&hz| hz >= reference / 2.)
+                .collect::<Vec<_>>()
+        );
+    }
+    let (loop_gain, channels) = match (
+        options.mode.as_deref().unwrap_or("loop"),
+        options.input,
+        options.output,
+    ) {
+        ("loop", None, None) => (true, [format!("{id}_out"), format!("{id}_in")]),
+        ("transfer", input, Some(output)) => (
+            false,
+            [input.unwrap_or_else(|| format!("{id}_out")), output],
+        ),
+        _ => {
+            return Err(invalid(
+                "Specify loop or transfer with output and optional input",
+            ));
+        }
     };
+    let (doc, limits) = ac_sweep::recording(source, &id, &channels).map_err(|e| json!(e))?;
+    let peak = options.peak;
+    let method = peak.map(|_| json!({"method":"explicit"}));
     let selection = if explicit_settle {
         json!({"method":"explicit","minSettle_s":wait})
     } else {
@@ -111,6 +317,91 @@ pub fn execute(file: &Path, options: &[OsString]) -> Response {
         "mode": if loop_gain {"loop"} else {"transfer"}, "input": channels[0], "output": channels[1],
         "minSettle_s": wait, "settleCycles": settle, "cycles": cycles, "reference_Hz": reference
     });
+    let mut table = json!({
+        "ok": false, "baseRevision": source.revision(),
+        "simulationRevision": source.simulation_revision(),
+        "peak": peak, "peakSelection": method, "reference_Hz": reference, "settings": settings, "settleSelection": selection,
+    });
+    table["settings"]["from_Hz"] = json!(from);
+    table["settings"]["to_Hz"] = json!(to);
+    table["settings"]["perDecade"] = json!(density);
+    table["settings"]["jobs"] = json!(jobs);
+    Ok(Plan {
+        table,
+        doc,
+        limits,
+        id,
+        channels,
+        loop_gain,
+        reference,
+        frequencies,
+        warm,
+        wait,
+        explicit_settle,
+        settle,
+        cycles,
+        jobs,
+        peak,
+    })
+}
+
+pub(super) fn run(plan: Plan, group: RunGroup, progress: &Progress) -> Response {
+    let Plan {
+        mut table,
+        doc,
+        limits,
+        id,
+        channels,
+        loop_gain,
+        reference,
+        frequencies,
+        warm,
+        wait,
+        explicit_settle,
+        settle,
+        cycles,
+        jobs,
+        peak,
+    } = plan;
+    let id = id.as_str();
+    let resident = progress.report_rows;
+    let peak = match peak {
+        Some(peak) => peak,
+        None => match automatic_peak(&doc, id, warm, reference, progress) {
+            Ok((peak, method)) => {
+                table["peak"] = json!(peak);
+                table["peakSelection"] = method.clone();
+                table["settings"]["peak"] = json!(peak);
+                table["settings"]["peakSelection"] = method;
+                peak
+            }
+            Err(err) if resident => {
+                let journal = Journal::start(&group, &table)?;
+                if progress.stopping() {
+                    table["state"] = json!("canceled");
+                } else {
+                    table["state"] = json!("failed");
+                    table["error"] = err;
+                }
+                summarize(&mut table);
+                journal.finish(&table)?;
+                return Ok(table);
+            }
+            Err(err) => return Err(err),
+        },
+    };
+    if resident {
+        progress.lock().sweep = table.clone();
+    } else {
+        Journal::reserve(&group, &mut table, |_| false)?;
+    }
+    let journal = Journal::start(&group, &table)?;
+    let mut rows = std::mem::take(table["rows"].as_array_mut().unwrap());
+    // Only the summary records grid and scheduling options.
+    let mut settings = table["settings"].clone();
+    for key in ["from_Hz", "to_Hz", "perDecade", "jobs"] {
+        settings.as_object_mut().unwrap().remove(key);
+    }
     let mut recorded = channels.to_vec();
     recorded.extend(limits.iter().map(|limit| limit.channel.clone()));
     let analysis = Analysis {
@@ -119,39 +410,19 @@ pub fn execute(file: &Path, options: &[OsString]) -> Response {
         loop_gain,
         cycles,
     };
-    let progress = Progress::default();
-    let mut rows: Vec<_> = frequencies
-        .iter()
-        .map(|&hz| {
-            let mut row = json!({
-                "frequency_Hz": hz, "gain_dB": null, "phase_deg": null, "status": "notRun",
-                "warnings": [], "runId": null, "runDirectory": null,
-                "settleMethod": selection["method"], "settle_s": null, "retryCount": 0
-            });
-            if hz > reference / 10. {
-                warn(&mut row, "aboveRecommendedBand");
-            }
-            row
-        })
-        .collect();
-    let mut table = json!({
-        "ok": false, "baseRevision": source.revision,
-        "simulationRevision": source.document.simulation_revision(),
-        "peak": peak, "peakSelection": method, "reference_Hz": reference, "settings": settings, "settleSelection": selection,
-        "rows": rows
-    });
-    table["settings"]["from_Hz"] = json!(from);
-    table["settings"]["to_Hz"] = json!(to);
-    table["settings"]["perDecade"] = json!(density);
-    table["settings"]["jobs"] = json!(jobs);
-    let journal = runs::sweeps::Journal::start(&group, &mut table)?;
     parallel_rows(
         &mut rows,
         jobs,
         |index, row| {
+            if progress.stopping() {
+                return Ok(None);
+            }
             let hz = frequencies[index];
             let delay = wait.max(settle as f64 / hz);
             row["settle_s"] = json!(delay);
+            if resident {
+                progress.lock().sweep["rows"][index]["settle_s"] = json!(delay);
+            }
             let start = warm + delay;
             let end = start + cycles as f64 / hz;
             let candidate = ac_sweep::window(&doc, start, end).map_err(|e| json!(e))?;
@@ -161,24 +432,29 @@ pub fn execute(file: &Path, options: &[OsString]) -> Response {
             injection["settle_s"] = json!(delay);
             injection["retryCount"] = json!(0);
             let record = json!({
-                "baseRevision": source.revision, "caseId": format!("ac-{}",index+1),
+                "baseRevision": table["baseRevision"], "caseId": format!("ac-{}",index+1),
                 "injection": injection, "window": {"from_s": start, "to_s": end}
             });
-            let (path, run_id) = admit_record(
+            let Some((path, run_id)) = admit_record(
                 &group,
                 index,
-                &progress,
+                progress,
                 &candidate,
                 flat.numeric(),
                 record,
                 None,
             )?
-            .expect("synchronous sweep cannot be skipped");
+            else {
+                return Ok(None);
+            };
             row["runId"] = json!(run_id);
             row["runDirectory"] = json!(path);
-            Ok((path, candidate, start, end))
+            Ok(Some((path, candidate, start, end)))
         },
         |index, row, admitted: Result<_, Value>| {
+            let Some(admitted) = admitted.transpose() else {
+                return;
+            };
             let result = admitted.and_then(|(path, candidate, start, end)| {
                 let tone = AcInjection {
                     block_id: id,
@@ -194,6 +470,10 @@ pub fn execute(file: &Path, options: &[OsString]) -> Response {
                 // Keep a single admission and publish only the last attempt.
                 let staged = (|| {
                     loop {
+                        #[cfg(test)]
+                        if let Some(observe) = progress.on_attempt {
+                            observe(progress, index, row);
+                        }
                         runs::stage_simulation(&path, &Default::default(), |observe| {
                             litzsim_core::waves::record_only(&recorded, || {
                                 solver::simulate_with_injections(&candidate, &[tone], observe)
@@ -214,11 +494,17 @@ pub fn execute(file: &Path, options: &[OsString]) -> Response {
                         candidate = ac_sweep::window(&doc, start, end).map_err(|e| json!(e))?;
                         runs::validated_run(&candidate)?;
                         let count = row["retryCount"].as_u64().unwrap() + 1;
-                        if !restart(&path, &candidate, next, delay, count, start, end)? {
+                        let mut state = progress.lock();
+                        if progress.stopping()
+                            || !restart(&path, &candidate, next, delay, count, start, end)?
+                        {
                             break;
                         }
                         row["settle_s"] = json!(delay);
                         row["retryCount"] = json!(count);
+                        if resident {
+                            state.sweep["rows"][index] = row.clone();
+                        }
                         attempt = row.clone();
                     }
                     Ok(())
@@ -226,6 +512,10 @@ pub fn execute(file: &Path, options: &[OsString]) -> Response {
                 let (status, control) =
                     runs::publish_result(&path, |stopping| if stopping { Ok(()) } else { staged })?;
                 drop(control);
+                if resident && status.state == State::Canceled {
+                    row["status"] = json!("canceled");
+                    return Ok(());
+                }
                 if status.state != State::Completed {
                     return Err(status
                         .error
@@ -237,6 +527,7 @@ pub fn execute(file: &Path, options: &[OsString]) -> Response {
                 measured
             });
             match result {
+                Ok(()) if row["status"] == "canceled" => {}
                 Ok(()) => row["status"] = json!("completed"),
                 Err(err) => {
                     row["status"] = json!("failed");
@@ -244,16 +535,99 @@ pub fn execute(file: &Path, options: &[OsString]) -> Response {
                 }
             }
             journal.append(index, row);
-            progress.finished(index, None, Some(&group));
+            progress.finished(index, Some(row), Some(&group));
         },
     );
-    print_table(&mut rows);
+    for row in &mut rows {
+        if row["runDirectory"]
+            .as_str()
+            .is_some_and(|dir| !Path::new(dir).is_dir())
+        {
+            row["runDirectory"] = Value::Null;
+            row["runDirectoryReason"] = json!("pruned");
+        }
+    }
+    if !resident {
+        print_table(&rows);
+    }
     let ok = rows.iter().all(|r| r["status"] == "completed");
-    table["state"] = json!(if ok { "completed" } else { "failed" });
+    table["state"] = json!(if ok {
+        "completed"
+    } else if rows
+        .iter()
+        .any(|r| r["status"] == "canceled" || r["status"] == "notRun")
+    {
+        "canceled"
+    } else {
+        "failed"
+    });
     table["ok"] = json!(ok);
     table["rows"] = Value::Array(rows);
     summarize(&mut table);
     journal.finish(&table)?;
+    Ok(table)
+}
+
+pub(super) fn status(mut table: Value, done: bool, stopping: bool) -> Value {
+    if !done {
+        let warm = table["settings"]["start_s"].as_f64().unwrap();
+        for row in table["rows"].as_array_mut().unwrap() {
+            if let Some(time) = row["simulatedTime"].as_f64() {
+                row["pointStage"] = json!(if time < warm {
+                    "warmup"
+                } else if time < warm + row["settle_s"].as_f64().unwrap() {
+                    "settling"
+                } else {
+                    "measurement"
+                });
+            }
+        }
+        summarize(&mut table);
+        for key in ["phaseMarginStatus", "gainMarginStatus"] {
+            if table["summary"][key] == "none" {
+                table["summary"][key] = json!("measuring");
+            }
+        }
+        table["state"] = json!(if stopping { "stopping" } else { "running" });
+    }
+    for (key, crossings) in [
+        ("gainCrossingStatus", "gainCrossings"),
+        ("phaseCrossingStatus", "phaseCrossings"),
+    ] {
+        table[key] = json!(if key == "phaseCrossingStatus"
+            && table["settings"]["mode"] == "transfer"
+        {
+            "notApplicable"
+        } else if !table[crossings].as_array().unwrap().is_empty() {
+            "available"
+        } else if done {
+            "none"
+        } else {
+            "measuring"
+        });
+    }
+    table["stage"] = json!(if done {
+        "done"
+    } else if table["peak"].is_null() {
+        "warmup"
+    } else {
+        "points"
+    });
+    let mut counts = json!({"completed":0,"running":0,"notRun":0,"failed":0,"canceled":0});
+    for row in table["rows"].as_array().unwrap() {
+        let key = row["status"].as_str().unwrap();
+        counts[key] = json!(counts[key].as_u64().unwrap() + 1);
+    }
+    table["counts"] = counts;
+    table["done"] = json!(done);
+    table["stopping"] = json!(stopping);
+    table["sweepOk"] = table["ok"].take();
+    table["ok"] = json!(true);
+    table
+}
+
+fn print_summary(table: &Value) {
+    let loop_gain = table["settings"]["mode"] == "loop";
     let summary = &table["summary"];
     for (target, freq, margin, status, unit) in [
         (
@@ -283,7 +657,6 @@ pub fn execute(file: &Path, options: &[OsString]) -> Response {
         );
         eprintln!("{target} {frequency}  {margin} {value}");
     }
-    Ok(table)
 }
 
 fn needs_retry(row: &Value) -> bool {
@@ -397,16 +770,10 @@ pub(in crate::runs) fn summarize(table: &mut Value) {
     table["summary"] = json!(result.summary);
 }
 
-fn print_table(rows: &mut [Value]) {
+fn print_table(rows: &[Value]) {
     eprintln!("Hz\tdB\tphase_deg\tstatus");
     for row in rows {
-        let pruned = row["runDirectory"]
-            .as_str()
-            .is_some_and(|dir| !Path::new(dir).is_dir());
-        if pruned {
-            row["runDirectory"] = Value::Null;
-            row["runDirectoryReason"] = json!("pruned");
-        }
+        let pruned = row["runDirectoryReason"] == "pruned";
         let retries = row["retryCount"].as_u64().unwrap_or(0);
         let note = if retries > 0 {
             format!(" (retries={retries})")
@@ -450,33 +817,42 @@ fn automatic_peak(
     id: &str,
     warm: f64,
     reference: f64,
+    progress: &Progress,
 ) -> Result<(f64, Value), Value> {
-    let missing = || {
-        error(
-            "peakRequired",
-            "운전점 평균이 0에 가깝거나 기동 구간이 짧습니다. --peak 값을 지정하거나 센서 출력에 AC 주입 블록을 놓고 충분히 기동하면 자동으로 정할 수 있습니다.",
-        )
-    };
-    // Tail sixth of startup, rounded down to whole reference periods.
-    let n = (warm * reference / 6.).floor().max(1.);
-    let start = warm - n / reference;
-    if start < 0. || start >= warm {
-        return Err(missing());
-    }
+    let start = peak_window(warm, reference)?;
     let candidate = ac_sweep::window(doc, start, warm).map_err(|e| json!(e))?;
     let output = [format!("{id}_out")];
-    let wave = litzsim_core::waves::record_only(&output, || solver::simulate(&candidate, || false))
-        .map_err(|e| json!(e))?;
+    let wave = litzsim_core::waves::record_only(&output, || {
+        solver::simulate(&candidate, || progress.stopping())
+    })
+    .map_err(|e| json!(e))?;
     let m = measure_waveform(&wave, &output, start, warm, None)?;
     let stats = &m.channels[0];
     let avg = stats
         .average
         .filter(|v| v.is_finite() && v.abs() > 1e-9_f64.max(0.01 * stats.rms.unwrap_or(0.)))
-        .ok_or_else(missing)?;
+        .ok_or_else(peak_required)?;
     Ok((
         avg.abs() * AUTO_FRACTION,
         json!({"method":"operatingPoint","average":avg,"fraction":AUTO_FRACTION,"from_s":start,"to_s":warm}),
     ))
+}
+
+fn peak_required() -> Value {
+    error(
+        "peakRequired",
+        "운전점 평균이 0에 가깝거나 기동 구간이 짧습니다. --peak 값을 지정하거나 센서 출력에 AC 주입 블록을 놓고 충분히 기동하면 자동으로 정할 수 있습니다.",
+    )
+}
+
+fn peak_window(warm: f64, reference: f64) -> Result<f64, Value> {
+    // Tail sixth of startup, rounded down to whole reference periods.
+    let n = (warm * reference / 6.).floor().max(1.);
+    let start = warm - n / reference;
+    if start < 0. || start >= warm {
+        return Err(peak_required());
+    }
+    Ok(start)
 }
 
 fn warn(row: &mut Value, code: &str) {
@@ -632,4 +1008,48 @@ fn restart_keeps_the_last_attempt_when_a_file_cannot_be_replaced() {
         assert_eq!(fs::read(path.join("case.json")).unwrap(), case, "{name}");
         assert_eq!(fs::read(path.join(runs::STATUS)).unwrap(), status, "{name}");
     }
+}
+
+#[test]
+fn ac_sweep_stop_at_retry_keeps_only_finished_points() {
+    if !runs::save_test::run_in_isolated_process() {
+        return;
+    }
+    let file = std::env::temp_dir().join("buck.litzsim");
+    std::fs::write(
+        &file,
+        include_bytes!("../../../../../examples/buck-ac-sweep.litzsim"),
+    )
+    .unwrap();
+    let source = circuit::open(&file).unwrap();
+    let group = RunGroup::acquire(&file).unwrap();
+    let mut plan = working_plan(
+        &source.document,
+        &source.revision,
+        r#"{"blockId":"INJ","jobs":1,"perDecade":2}"#,
+    )
+    .unwrap();
+    Journal::reserve(&group, &mut plan.table, |_| false).unwrap();
+    let mut progress = Progress::default();
+    progress.report_rows = true;
+    // Synchronize on the actual retry. A polling interval could miss it entirely.
+    progress.on_attempt = Some(|progress, index, row| {
+        if index == 1 && row["retryCount"] == 1 {
+            let table = status(progress.sweep_snapshot().unwrap(), false, false);
+            assert_eq!(table["counts"]["completed"], 1);
+            assert_eq!(table["rows"][1]["status"], "running");
+            assert_eq!(table["rows"][1]["retryCount"], 1);
+            assert_eq!(table["rows"][1]["simulatedTime"], 0.);
+            assert!(table["rows"][1]["stopTime"].as_f64().unwrap() > 0.06);
+            progress.stop().unwrap();
+        }
+    });
+    let table = run(plan, group, &progress).unwrap();
+    assert_eq!(table["state"], "canceled", "{table}");
+    assert!(table["rows"][0]["gain_dB"].is_number());
+    assert_eq!(table["rows"][1]["status"], "canceled");
+    assert!(table["rows"][1]["gain_dB"].is_null());
+    assert_eq!(table["rows"][2]["status"], "notRun");
+    let saved = runs::sweeps::query(&file, table["sweepId"].as_str()).unwrap();
+    assert_eq!(saved["sweep"], table);
 }
