@@ -142,6 +142,7 @@ The destination keeps its simulation settings.",
         "FILE --inject ID (--loop | --output CHANNEL [--input CHANNEL]) [--from-hz F] [--to-hz F] [--per-decade N] [--peak A] [--warmup-s T] [--min-settle-s T] [--settle-cycles N] [--cycles N] [--jobs N]",
         "Sweep independent tones from 100 Hz to 1/10 of the path clock at 10 points/decade.
 Warm up for stopTime_s, then settle for at least 3 periods and measure 8 periods by default.
+Omit --min-settle-s to retry unsettled points at 9, 27 and 81 periods. Specify 0 to disable retries.
 Omit --peak to estimate it from the operating point. Use --loop for -INJ_in/INJ_out.
 Read crossings and margins with the table on stderr and JSON on stdout. Any failed point exits nonzero.",
     ),

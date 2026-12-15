@@ -12,6 +12,9 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, ffi::OsString, path::Path};
 
 const AUTO_FRACTION: f64 = 0.02;
+const RETRY_CYCLES: [usize; 3] = [9, 27, 81];
+const RETRY_DB: f64 = 0.2;
+const RETRY_DEG: f64 = 2.;
 
 pub fn execute(file: &Path, options: &[OsString]) -> Response {
     let file = file.canonicalize().map_err(io_error)?;
@@ -54,6 +57,7 @@ pub fn execute(file: &Path, options: &[OsString]) -> Response {
         }
     };
     let reference = solver::injection_reference_hz(&source.document, id).map_err(|e| json!(e))?;
+    let explicit_settle = args.contains_key("--min-settle-s");
     let explicit_peak = args.contains_key("--peak");
     let mut number = |key: &str, default: f64| match args.remove(key) {
         Some(v) => v
@@ -95,7 +99,14 @@ pub fn execute(file: &Path, options: &[OsString]) -> Response {
     } else {
         automatic_peak(&doc, id, warm, reference)?
     };
+    let selection = if explicit_settle {
+        json!({"method":"explicit","minSettle_s":wait})
+    } else {
+        json!({"method":"automatic", "retryCycles":RETRY_CYCLES,
+               "gainThreshold_dB":RETRY_DB, "phaseThreshold_deg":RETRY_DEG})
+    };
     let settings = json!({
+        "settleSelection": selection,
         "blockId": id, "peak": peak, "peakSelection": method, "start_s": warm,
         "mode": if loop_gain {"loop"} else {"transfer"}, "input": channels[0], "output": channels[1],
         "minSettle_s": wait, "settleCycles": settle, "cycles": cycles, "reference_Hz": reference
@@ -114,7 +125,8 @@ pub fn execute(file: &Path, options: &[OsString]) -> Response {
         .map(|&hz| {
             let mut row = json!({
                 "frequency_Hz": hz, "gain_dB": null, "phase_deg": null, "status": "notRun",
-                "warnings": [], "runId": null, "runDirectory": null
+                "warnings": [], "runId": null, "runDirectory": null,
+                "settleMethod": selection["method"], "settle_s": null, "retryCount": 0
             });
             if hz > reference / 10. {
                 warn(&mut row, "aboveRecommendedBand");
@@ -125,7 +137,7 @@ pub fn execute(file: &Path, options: &[OsString]) -> Response {
     let mut table = json!({
         "ok": false, "baseRevision": source.revision,
         "simulationRevision": source.document.simulation_revision(),
-        "peak": peak, "peakSelection": method, "reference_Hz": reference, "settings": settings,
+        "peak": peak, "peakSelection": method, "reference_Hz": reference, "settings": settings, "settleSelection": selection,
         "rows": rows
     });
     table["settings"]["from_Hz"] = json!(from);
@@ -138,12 +150,16 @@ pub fn execute(file: &Path, options: &[OsString]) -> Response {
         jobs,
         |index, row| {
             let hz = frequencies[index];
-            let start = warm + wait.max(settle as f64 / hz);
+            let delay = wait.max(settle as f64 / hz);
+            row["settle_s"] = json!(delay);
+            let start = warm + delay;
             let end = start + cycles as f64 / hz;
             let candidate = ac_sweep::window(&doc, start, end).map_err(|e| json!(e))?;
             let flat = runs::validated_run(&candidate)?;
             let mut injection = settings.clone();
             injection["frequency_Hz"] = json!(hz);
+            injection["settle_s"] = json!(delay);
+            injection["retryCount"] = json!(0);
             let record = json!({
                 "baseRevision": source.revision, "caseId": format!("ac-{}",index+1),
                 "injection": injection, "window": {"from_s": start, "to_s": end}
@@ -170,23 +186,55 @@ pub fn execute(file: &Path, options: &[OsString]) -> Response {
                     peak,
                     start_s: warm,
                 };
-                let result = runs::stage_simulation(&path, &Default::default(), |observe| {
-                    litzsim_core::waves::record_only(&recorded, || {
-                        solver::simulate_with_injections(&candidate, &[tone], observe)
-                    })
-                });
+                let mut attempt = row.clone();
+                let mut retries = RETRY_CYCLES.into_iter().filter(|&n| n > settle);
+                let mut candidate = candidate;
+                let (mut start, mut end) = (start, end);
+                let mut measured = Ok(());
+                // Keep a single admission and publish only the last attempt.
+                let staged = (|| {
+                    loop {
+                        runs::stage_simulation(&path, &Default::default(), |observe| {
+                            litzsim_core::waves::record_only(&recorded, || {
+                                solver::simulate_with_injections(&candidate, &[tone], observe)
+                            })
+                        })?;
+                        measured = litzsim_core::waves::read(&path.join(runs::STAGED))
+                            .map_err(io_error)
+                            .and_then(|wave| {
+                                analysis.measure(&wave, tone, start, end, &mut attempt)
+                            });
+                        if explicit_settle || measured.is_err() || !needs_retry(&attempt) {
+                            break;
+                        }
+                        let Some(next) = retries.next() else { break };
+                        let delay = next as f64 / tone.frequency_hz;
+                        start = warm + delay;
+                        end = start + cycles as f64 / tone.frequency_hz;
+                        candidate = ac_sweep::window(&doc, start, end).map_err(|e| json!(e))?;
+                        runs::validated_run(&candidate)?;
+                        let count = row["retryCount"].as_u64().unwrap() + 1;
+                        if !restart(&path, &candidate, next, delay, count, start, end)? {
+                            break;
+                        }
+                        row["settle_s"] = json!(delay);
+                        row["retryCount"] = json!(count);
+                        attempt = row.clone();
+                    }
+                    Ok(())
+                })();
                 let (status, control) =
-                    runs::publish_result(&path, |stopping| if stopping { Ok(()) } else { result })?;
+                    runs::publish_result(&path, |stopping| if stopping { Ok(()) } else { staged })?;
                 drop(control);
                 if status.state != State::Completed {
                     return Err(status
                         .error
                         .unwrap_or_else(|| error("runNotCompleted", "Simulation stopped")));
                 }
+                *row = attempt;
                 row["sizeBytes"] = json!(runs::directory_size(&path).ok());
                 row["solverWarnings"] = json!(status.warnings);
-                let wave = litzsim_core::waves::read(&path.join(runs::RESULT)).map_err(io_error)?;
-                analysis.measure(&wave, tone, start, end, row)
+                measured
             });
             match result {
                 Ok(()) => row["status"] = json!("completed"),
@@ -238,6 +286,90 @@ pub fn execute(file: &Path, options: &[OsString]) -> Response {
     Ok(table)
 }
 
+fn needs_retry(row: &Value) -> bool {
+    let diff = &row["halfWindowDifference"];
+    matches!((diff["gain_dB"].as_f64(), diff["phase_deg"].as_f64()),
+        (Some(db), Some(deg)) if db > RETRY_DB || deg > RETRY_DEG)
+}
+
+// The run is still private to this point. Never restart a stopped run or
+// expose a completed status with an earlier waveform and a later window.
+fn restart(
+    path: &Path,
+    doc: &Document,
+    cycles: usize,
+    delay: f64,
+    count: u64,
+    start: f64,
+    end: f64,
+) -> Result<bool, Value> {
+    use std::fs;
+
+    let _control = runs::control(path)?;
+    let old_status = fs::read(path.join(runs::STATUS)).map_err(io_error)?;
+    let mut status: runs::Status = serde_json::from_slice(&old_status).map_err(io_error)?;
+    if status.state != State::Running {
+        return Ok(false);
+    }
+    let old_case = fs::read(path.join("case.json")).map_err(io_error)?;
+    let mut record: Value = serde_json::from_slice(&old_case).map_err(io_error)?;
+    record["injection"]["settleCycles"] = json!(cycles);
+    record["injection"]["settle_s"] = json!(delay);
+    record["injection"]["retryCount"] = json!(count);
+    record["window"] = json!({"from_s":start, "to_s":end});
+    let previous = std::mem::replace(&mut status.revision, doc.revision());
+    status.simulation_revision = Some(doc.simulation_revision());
+    status.stop_time = doc.stop_time_s();
+    status.output_start = doc.output_start_s();
+    status.simulated_time = 0.;
+    status.written_time = None;
+    // The control lock covers status readers until commit or rollback. Save
+    // the revision-checked snapshot last so only the two small JSON files
+    // can need restoring, and a locked case file changes nothing.
+    let files = [
+        (
+            "case.json",
+            old_case,
+            serde_json::to_vec(&record).map_err(io_error)?,
+        ),
+        (
+            runs::STATUS,
+            old_status,
+            serde_json::to_vec(&status).map_err(io_error)?,
+        ),
+    ];
+    let replace = |name: &str, bytes: &[u8]| {
+        let staged = path.join(format!("{name}.tmp"));
+        let result =
+            fs::write(&staged, bytes).and_then(|()| runs::rename_staged(&staged, &path.join(name)));
+        if result.is_err() {
+            let _ = fs::remove_file(staged);
+        }
+        result
+    };
+    let mut replaced = 0;
+    let update = (|| {
+        for (name, _, bytes) in &files {
+            replace(name, bytes).map_err(io_error)?;
+            replaced += 1;
+        }
+        let mode = circuit::SaveMode::Replace {
+            expected_disk_revision: &previous,
+        };
+        circuit::save(&path.join(runs::SNAPSHOT), doc, mode).map_err(|e| json!(e))
+    })();
+    if let Err(mut error) = update {
+        for (name, original, _) in files[..replaced].iter().rev() {
+            if let Err(err) = replace(name, original) {
+                error = io_error(format!("{error}; could not restore {name}: {err}"));
+            }
+        }
+        return Err(error);
+    }
+    runs::cleanup_staged(path);
+    Ok(true)
+}
+
 pub(in crate::runs) fn summarize(table: &mut Value) {
     let loop_gain = table["settings"]["mode"] == "loop";
     let rows = table["rows"].as_array_mut().unwrap();
@@ -275,9 +407,15 @@ fn print_table(rows: &mut [Value]) {
             row["runDirectory"] = Value::Null;
             row["runDirectoryReason"] = json!("pruned");
         }
+        let retries = row["retryCount"].as_u64().unwrap_or(0);
+        let note = if retries > 0 {
+            format!(" (retries={retries})")
+        } else {
+            String::new()
+        };
         let cell = |key: &str| row[key].as_f64().map_or("-".into(), |v| format!("{v:.5}"));
         eprintln!(
-            "{}\t{}\t{}\t{}{} {} {} {}",
+            "{}\t{}\t{}\t{}{}{note} {} {} {}",
             row["frequency_Hz"],
             cell("gain_dB"),
             cell("phase_deg"),
@@ -431,5 +569,67 @@ impl Analysis<'_> {
         row["gain_dB"] = json!(ratio.gain_db);
         row["phase_deg"] = json!(ratio.phase_deg);
         Ok(())
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn restart_keeps_the_last_attempt_when_a_file_cannot_be_replaced() {
+    use std::{fs, os::windows::fs::OpenOptionsExt};
+
+    if !runs::save_test::run_in_isolated_process() {
+        return;
+    }
+    let file = std::env::temp_dir().join("buck.litzsim");
+    fs::write(
+        &file,
+        include_bytes!("../../../../../examples/buck-ac-sweep.litzsim"),
+    )
+    .unwrap();
+    let source = circuit::open(&file).unwrap().document;
+    let first = ac_sweep::window(&source, 0.013, 0.021).unwrap();
+    let next = ac_sweep::window(&source, 0.019, 0.027).unwrap();
+    let group = RunGroup::acquire(&file).unwrap();
+    let record = json!({
+        "injection": {"settleCycles":3, "settle_s":0.003, "retryCount":0},
+        "window": {"from_s":0.013, "to_s":0.021}
+    });
+    let (path, _) = group
+        .admit_with_case(
+            &first,
+            first.numeric(),
+            first.revision(),
+            Some((record, None)),
+        )
+        .unwrap();
+    let case = fs::read(path.join("case.json")).unwrap();
+    let status = fs::read(path.join(runs::STATUS)).unwrap();
+
+    for name in ["case.json", runs::SNAPSHOT, runs::STATUS] {
+        // Allow reads and writes but not replacement. Hold through all retries.
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1 | 2)
+            .open(path.join(name))
+            .unwrap();
+        let err = restart(&path, &next, 9, 0.009, 1, 0.019, 0.027).unwrap_err();
+        drop(lock);
+        assert_eq!(err["code"], "ioError", "{name}: {err}");
+        let saved = circuit::open(&path.join(runs::SNAPSHOT)).unwrap();
+        let state = runs::read_status(&path).unwrap();
+        assert_eq!(saved.revision, state.revision, "{name}");
+        assert_eq!(
+            Some(saved.document.simulation_revision()),
+            state.simulation_revision,
+            "{name}"
+        );
+        assert_eq!(saved.document.stop_time_s(), state.stop_time, "{name}");
+        assert_eq!(
+            saved.document.output_start_s(),
+            state.output_start,
+            "{name}"
+        );
+        assert_eq!(fs::read(path.join("case.json")).unwrap(), case, "{name}");
+        assert_eq!(fs::read(path.join(runs::STATUS)).unwrap(), status, "{name}");
     }
 }
