@@ -311,3 +311,79 @@ fn digital_instance_keeps_clock_and_scoped_variable_edit_in_the_second_copy() {
         );
     }
 }
+
+#[test]
+fn parallel_paths_keep_separate_choices_and_prefer_only_a_unique_injection() {
+    let mut v: Value = serde_json::from_str(BUCK).unwrap();
+    v["parts"]["REF2"] = json!({"type":"constant","parameters":{"value":2.5}});
+    v["parts"]["E2"] = v["parts"]["ERR"].clone();
+    v["parts"]["G"] = json!({"type":"gain","parameters":{"gain":0.01}});
+    v["parts"]["ADD"] = json!({"type":"sum","parameters":{"inputs":"++","iconShape":"round"}});
+    v["nets"]["voltage_sense"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("E2.in2"));
+    v["nets"]["cmd"] = json!(["REF2.out", "E2.in1"]);
+    v["nets"]["alt"] = json!(["E2.out", "G.in"]);
+    v["nets"]["g"] = json!(["G.out", "ADD.in1"]);
+    v["nets"]["duty"] = json!(["PI.out", "ADD.in2"]);
+    v["nets"]["total"] = json!(["ADD.out", "PWM.duty"]);
+    let list = candidates(&read(&v)).unwrap();
+    assert_eq!(list.default_sum.as_deref(), Some("ERR"));
+    let [first, second] = list.loops.as_slice() else {
+        panic!("{list:?}")
+    };
+    assert_eq!((&*first.sum, &*second.sum), ("ERR", "E2"));
+    for (path, block) in [(first, "PI"), (second, "G")] {
+        assert_eq!(
+            path.compensators
+                .iter()
+                .map(|c| c.id.as_str())
+                .collect::<Vec<_>>(),
+            [block]
+        );
+    }
+    v["nets"]["voltage_sense"] = json!(["VS.out", "INJ.in"]);
+    v["nets"]["injected"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("E2.in2"));
+    assert_eq!(candidates(&read(&v)).unwrap().default_sum, None);
+}
+
+#[test]
+fn unaligned_pwm_or_invalid_load_never_produces_a_run_copy() {
+    let mut v: Value = serde_json::from_str(BUCK).unwrap();
+    let doc = read(&v);
+    for after in [0., -1., f64::NAN, 10.] {
+        assert!(
+            prepare(
+                &doc,
+                &Request {
+                    after,
+                    ..request(Kind::Resistance)
+                },
+                None
+            )
+            .is_err()
+        );
+    }
+    v["simulation"]["timeStep_s"] = json!(3e-7);
+    assert_eq!(
+        candidates(&read(&v)).unwrap_err().target_id.as_deref(),
+        Some("PWM")
+    );
+    for (bytes, reason) in [
+        (
+            include_bytes!("../../../examples/clllc-current-loop.litzsim").as_slice(),
+            "Variable frequency",
+        ),
+        (
+            include_bytes!("../../../examples/pfc-stage.litzsim").as_slice(),
+            "Sinusoidal",
+        ),
+    ] {
+        let error = candidates(&Document::from_bytes(bytes).unwrap()).unwrap_err();
+        assert!(error.target_id.is_some() && error.message.contains(reason));
+    }
+}

@@ -223,9 +223,8 @@ fn dependencies<'a>(doc: &'a Document, injection: &str) -> Result<Paths<'a>, Err
         // Use the same resolved nodes as the solver, including common ground.
         // A separate series element breaks the match; polarity does not matter.
         let terminals = |id: &str| {
-            let p = nodes.of_resolved_net(connections.net_of(&format!("{id}.p"))?);
-            let n = nodes.of_resolved_net(connections.net_of(&format!("{id}.n"))?);
-            (p != n).then_some((p.min(n), p.max(n)))
+            let [p, n] = nodes.terminals(&connections, id)?;
+            Some((p.min(n), p.max(n)))
         };
         let capacitors: BTreeSet<_> = circuit
             .parts
@@ -286,7 +285,11 @@ pub(in crate::circuit) fn reaches<'a>(
 }
 
 // Follow signal wires only, stopping at the first match on each branch.
-fn first_signals<'a>(links: &Graph<'a>, id: &str, stop: impl Fn(&str) -> bool) -> Vec<&'a str> {
+pub(in crate::circuit) fn first_signals<'a>(
+    links: &Graph<'a>,
+    id: &str,
+    stop: impl Fn(&str) -> bool,
+) -> Vec<&'a str> {
     let mut pending = links.get(id).cloned().unwrap_or_default();
     let mut visited = BTreeSet::new();
     let mut found = Vec::new();

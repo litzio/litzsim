@@ -3,7 +3,7 @@
 mod prepare;
 pub use prepare::{Comparison, Prepared, Request, prepare};
 
-use super::ac_sweep::tuning::{self, Links, Target, reaches};
+use super::ac_sweep::tuning::{self, Links, Target, first_signals, reaches};
 use super::connections::ElectricalNodes;
 use super::{
     AC_INJECTION_KIND, Circuit, Connections, DIGITAL_PWM_KIND, Document, Error, InstanceInfo,
@@ -128,19 +128,20 @@ impl<'a> Path<'a> {
                 return Err(Error::invalid(id, reason));
             }
         }
-        let gates: Vec<_> = parts
+        let mut drives: Vec<_> = parts
             .iter()
             .filter(|(_, p)| p.kind == "nmos")
-            .map(|(id, _)| id)
-            .collect();
-        let drives: Vec<_> = parts
-            .iter()
-            .filter(|(id, p)| {
-                matches!(p.kind.as_str(), "dutyPwm" | DIGITAL_PWM_KIND | "comparator")
-                    && gates.iter().any(|g| self.signal(id, g))
+            .flat_map(|(gate, _)| {
+                first_signals(&self.links.upstream, gate, |id| {
+                    matches!(
+                        parts[id].kind.as_str(),
+                        "dutyPwm" | DIGITAL_PWM_KIND | "comparator"
+                    )
+                })
             })
-            .map(|(id, _)| id.as_str())
             .collect();
+        drives.sort_unstable();
+        drives.dedup();
         let &[drive] = drives.as_slice() else {
             return Err(Error::invalid(
                 drives.first().unwrap_or(&"PWM"),
@@ -150,11 +151,9 @@ impl<'a> Path<'a> {
         if parts[drive].kind != "comparator" {
             return Ok((drive, drive));
         }
-        let carriers: Vec<_> = parts
-            .iter()
-            .filter(|(id, p)| p.kind == "carrier" && self.signal(id, drive))
-            .map(|(id, _)| id.as_str())
-            .collect();
+        let carriers = first_signals(&self.links.upstream, drive, |id| {
+            parts[id].kind == "carrier"
+        });
         let &[clock] = carriers.as_slice() else {
             return Err(Error::invalid(drive, "Expected one comparator carrier"));
         };
@@ -283,9 +282,11 @@ impl<'a> Path<'a> {
         };
         let ratio = -kr / kf;
         let gain = number(&parts[sense], "gain");
-        if [gain, ratio, ratio / gain]
-            .iter()
-            .any(|v| !v.is_finite() || *v == 0.)
+        if !(value * ratio).is_finite()
+            || !(value * (ratio / gain)).is_finite()
+            || [gain, ratio, ratio / gain]
+                .iter()
+                .any(|v| !v.is_finite() || *v == 0.)
         {
             return Err(Error::invalid(sum, "Unknown or zero feedback scale"));
         }
@@ -369,12 +370,9 @@ impl<'a> Path<'a> {
                     .net_of(&format!("{id}.{pin}"))
                     .map(|n| self.nodes.of_resolved_net(n))
             };
-            let (Some(p), Some(n)) = (node(sense, "p"), node(sense, "n")) else {
-                return Err(Error::invalid(sense, "Missing voltage sensor terminal"));
-            };
-            if p == n {
-                return Err(Error::invalid(sense, "Sensor terminals are shorted"));
-            }
+            let [p, n] = self.nodes.terminals(&self.nets, sense).ok_or_else(|| {
+                Error::invalid(sense, "Missing or shorted voltage sensor terminals")
+            })?;
             for (channel, m) in part_catalog::recorded_measurements(self.circuit) {
                 let measure = m.measurement;
                 if measure.quantity != "voltage" {
@@ -409,8 +407,15 @@ impl<'a> Path<'a> {
                 if !matches!(part.kind.as_str(), "resistor" | "variableResistor") {
                     continue;
                 }
-                let pair = (node(id, "p"), node(id, "n"));
-                if pair != (Some(p), Some(n)) && pair != (Some(n), Some(p)) {
+                let pair = self.nodes.terminals(&self.nets, id);
+                if pair != Some([p, n]) && pair != Some([n, p]) {
+                    continue;
+                }
+                if value == 0. {
+                    excluded.push(Error::invalid(
+                        id,
+                        "Zero maintained target has no relative tolerance band",
+                    ));
                     continue;
                 }
                 match self.load(id, part, clock) {
@@ -424,6 +429,19 @@ impl<'a> Path<'a> {
                 sense,
                 "No supported resistor across feedback terminals",
             ));
+        }
+        // Recording a shared definition would also enable every sibling.
+        if !parts[sense].record.output
+            && let Err(error) = self.check_instance(sense)
+        {
+            if outputs.is_empty() {
+                return Err(error);
+            }
+            excluded.push(error);
+            if let [only] = preferred.as_slice() {
+                path.default_channel = Some(only.clone());
+            }
+            return Ok(());
         }
         let channel = Channel::part_name(sense, "out");
         path.default_channel = match preferred.as_slice() {
