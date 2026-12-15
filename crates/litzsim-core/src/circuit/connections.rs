@@ -55,6 +55,18 @@ impl<'a> ElectricalNodes<'a> {
         !self.0.is_empty()
     }
 
+    /// Keep polarity here. A parallel load or capacitor may match either
+    /// orientation, whereas a recorded voltage needs the actual sign.
+    pub(super) fn terminals(
+        &self,
+        connections: &Connections<'a>,
+        id: &str,
+    ) -> Option<[Option<&'a str>; 2]> {
+        let p = self.of_resolved_net(connections.net_of(&format!("{id}.p"))?);
+        let n = self.of_resolved_net(connections.net_of(&format!("{id}.n"))?);
+        (p != n).then_some([p, n])
+    }
+
     /// The reference node is None; other nodes keep their resolved net ID.
     pub(crate) fn of_resolved_net(&self, net: &'a str) -> Option<&'a str> {
         (!self.0.contains(net)).then_some(net)

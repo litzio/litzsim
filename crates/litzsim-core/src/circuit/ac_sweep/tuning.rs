@@ -1,13 +1,14 @@
 //! Stateless estimates for one series compensator in a measured loop.
 //! The caller matches the sweep's simulationRevision to the original Document
 //! and supplies that same document and its measured rows for every preview.
-mod targets;
+pub(in crate::circuit) mod targets;
 
 use super::{Point, Response, response};
+use crate::circuit::connections::ElectricalNodes;
 use crate::circuit::transfer::stored_numbers;
 use crate::circuit::{
-    Circuit, DIGITAL_PWM_KIND, Document, Error, PHASE_SHIFT_PWM_KIND, Part, PinKind, SampleTiming,
-    TRANSFER_FUNCTION_KIND,
+    Circuit, Connections, DIGITAL_PWM_KIND, Document, Error, PHASE_SHIFT_PWM_KIND, Part, PinKind,
+    SampleTiming, TRANSFER_FUNCTION_KIND,
 };
 use crate::waves::{FrequencyRatio, Fundamental};
 use std::collections::{BTreeMap, BTreeSet};
@@ -104,7 +105,7 @@ pub struct Candidates {
     pub advisory: Option<&'static str>,
 }
 
-type Graph<'a> = BTreeMap<&'a str, Vec<&'a str>>;
+pub(in crate::circuit) type Graph<'a> = BTreeMap<&'a str, Vec<&'a str>>;
 
 enum LoopSampling {
     NoHold,
@@ -122,10 +123,17 @@ struct Paths<'a> {
     advisory: Option<&'static str>,
 }
 
-fn dependencies<'a>(doc: &'a Document, injection: &str) -> Result<Paths<'a>, Error> {
-    let circuit = doc.circuit();
-    let connections = circuit.connections();
-    let nodes = connections.electrical_nodes(circuit);
+pub(in crate::circuit) struct Links<'a> {
+    pub edges: Graph<'a>,
+    pub upstream: Graph<'a>,
+    pub downstream: Graph<'a>,
+}
+
+pub(in crate::circuit) fn links<'a>(
+    circuit: &'a Circuit,
+    connections: &Connections<'a>,
+    nodes: &ElectricalNodes<'a>,
+) -> Result<Links<'a>, Error> {
     let mut edges = Graph::new();
     let mut upstream = Graph::new();
     let mut downstream = Graph::new();
@@ -171,6 +179,22 @@ fn dependencies<'a>(doc: &'a Document, injection: &str) -> Result<Paths<'a>, Err
             edges.entry(source).or_default().push(id);
         }
     }
+    Ok(Links {
+        edges,
+        upstream,
+        downstream,
+    })
+}
+
+fn dependencies<'a>(doc: &'a Document, injection: &str) -> Result<Paths<'a>, Error> {
+    let circuit = doc.circuit();
+    let connections = circuit.connections();
+    let nodes = connections.electrical_nodes(circuit);
+    let Links {
+        edges,
+        upstream,
+        downstream,
+    } = links(circuit, &connections, &nodes)?;
     let periods = crate::solver::sweep_sample_periods(doc, injection)?;
     let mut sampling = LoopSampling::NoHold;
     let mut samples_injection = false;
@@ -199,9 +223,8 @@ fn dependencies<'a>(doc: &'a Document, injection: &str) -> Result<Paths<'a>, Err
         // Use the same resolved nodes as the solver, including common ground.
         // A separate series element breaks the match; polarity does not matter.
         let terminals = |id: &str| {
-            let p = nodes.of_resolved_net(connections.net_of(&format!("{id}.p"))?);
-            let n = nodes.of_resolved_net(connections.net_of(&format!("{id}.n"))?);
-            (p != n).then_some((p.min(n), p.max(n)))
+            let [p, n] = nodes.terminals(&connections, id)?;
+            Some((p.min(n), p.max(n)))
         };
         let capacitors: BTreeSet<_> = circuit
             .parts
@@ -239,7 +262,12 @@ fn dependencies<'a>(doc: &'a Document, injection: &str) -> Result<Paths<'a>, Err
 
 /// Reachability after cutting one block. Start with the successors so a
 /// return to the start requires at least one edge.
-fn reaches<'a>(graph: &Graph<'a>, start: &'a str, end: &str, cut: Option<&str>) -> bool {
+pub(in crate::circuit) fn reaches<'a>(
+    graph: &Graph<'a>,
+    start: &'a str,
+    end: &str,
+    cut: Option<&str>,
+) -> bool {
     let mut pending = graph.get(start).cloned().unwrap_or_default();
     let mut visited = BTreeSet::new();
     while let Some(id) = pending.pop() {
@@ -257,7 +285,11 @@ fn reaches<'a>(graph: &Graph<'a>, start: &'a str, end: &str, cut: Option<&str>) 
 }
 
 // Follow signal wires only, stopping at the first match on each branch.
-fn first_signals<'a>(links: &Graph<'a>, id: &str, stop: impl Fn(&str) -> bool) -> Vec<&'a str> {
+pub(in crate::circuit) fn first_signals<'a>(
+    links: &Graph<'a>,
+    id: &str,
+    stop: impl Fn(&str) -> bool,
+) -> Vec<&'a str> {
     let mut pending = links.get(id).cloned().unwrap_or_default();
     let mut visited = BTreeSet::new();
     let mut found = Vec::new();

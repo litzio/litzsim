@@ -19,7 +19,7 @@ fn split(path: &str) -> (&str, &str) {
 
 /// Follow expressions in their defining scope. At an override, stop following
 /// the default and continue at the parent block's parameter instead.
-pub(super) fn collect(
+pub(in crate::circuit) fn collect(
     doc: &Document,
     instances: &BTreeMap<String, InstanceInfo<'_>>,
     id: &str,
