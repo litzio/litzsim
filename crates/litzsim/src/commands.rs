@@ -770,6 +770,9 @@ struct Request<'a> {
     directory: Option<PathBuf>,
     run_id: Option<&'a str>,
     batch_id: Option<u64>,
+    sweep_id: Option<&'a str>,
+    sweeps: Option<bool>,
+    settings: Option<&'a RawValue>,
     batch: Option<&'a RawValue>,
     range: Option<[String; 3]>,
     wave_file: Option<PathBuf>,
@@ -1096,6 +1099,22 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
             let values = runs::batch::values(request.text, request.range)?;
             Ok(success(json!({"values":values})))
         }
+        "acSweepPreview" => runs::batch::sweep::preview(
+            &document(required(request.document, "document")?)?,
+            request.settings.map_or("{}", RawValue::get),
+        ),
+        "acSweepStart" => runs.ac_sweeps.start_ac(
+            required(request.file, "file")?,
+            document(required(request.document, "document")?)?,
+            required(request.expected_revision, "expectedRevision")?,
+            required(request.settings, "settings")?.get(),
+        ),
+        "acSweepStatus" => runs
+            .ac_sweeps
+            .status_ac(required(request.sweep_id, "sweepId")?),
+        "acSweepStop" => runs
+            .ac_sweeps
+            .stop_ac(required(request.sweep_id, "sweepId")?),
         "batchStart" => runs.batches.start(
             required(request.file, "file")?,
             document(required(request.document, "document")?)?,
@@ -1110,6 +1129,14 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
             document(required(request.document, "document")?)?,
             required(request.expected_revision, "expectedRevision")?,
         ),
+        "runs" if request.sweeps == Some(true) || request.sweep_id.is_some() => {
+            if request.directory.is_some()
+                || (request.sweeps == Some(true) && request.sweep_id.is_some())
+            {
+                return Err(request_error("Give file and either sweeps or sweepId"));
+            }
+            runs::sweeps::query(&required(request.file, "file")?, request.sweep_id)
+        }
         "runs" => match (request.file, request.directory) {
             (Some(file), None) => runs::list_circuit(&file),
             (None, Some(directory)) => runs::list(&directory, None),

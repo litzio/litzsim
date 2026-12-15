@@ -40,7 +40,11 @@ fn ids(root: &Path) -> io::Result<Vec<String>> {
 }
 
 impl Journal {
-    pub(super) fn start(group: &RunGroup, header: &mut Value) -> Result<Self, Value> {
+    pub(super) fn reserve(
+        group: &RunGroup,
+        header: &mut Value,
+        occupied: impl Fn(&str) -> bool,
+    ) -> Result<(), Value> {
         let root = group.root.join("sweeps").join(&group.circuit);
         fs::create_dir_all(&root).map_err(io_error)?;
         let now = SystemTime::now();
@@ -51,17 +55,26 @@ impl Journal {
             .first()
             .and_then(|s| s.parse::<u128>().ok())
             .unwrap_or(0);
-        let id = stamp
-            .max(
-                latest
-                    .checked_add(1)
-                    .ok_or_else(|| error("ioError", "Sweep ID exhausted"))?,
-            )
-            .to_string();
-        header["sweepId"] = json!(id);
+        let mut id = stamp.max(
+            latest
+                .checked_add(1)
+                .ok_or_else(|| error("ioError", "Sweep ID exhausted"))?,
+        );
+        while occupied(&id.to_string()) {
+            id = id
+                .checked_add(1)
+                .ok_or_else(|| error("ioError", "Sweep ID exhausted"))?;
+        }
+        header["sweepId"] = json!(id.to_string());
         header["startedAt"] = json!(unix_ms(now));
         header["circuit"] = json!(group.circuit);
         header["state"] = json!("incomplete");
+        Ok(())
+    }
+
+    pub(super) fn start(group: &RunGroup, header: &Value) -> Result<Self, Value> {
+        let root = group.root.join("sweeps").join(&group.circuit);
+        let id = header["sweepId"].as_str().unwrap().to_owned();
         let mut file = File::create_new(root.join(format!("{id}.jsonl"))).map_err(io_error)?;
         file.write_all(format!("{header}\n").as_bytes())
             .map_err(io_error)?;
@@ -127,6 +140,11 @@ pub fn query(file: &Path, id: Option<&str>) -> Response {
         }
         Err(e) => return Err(io_error(e)),
     };
+    refresh_directories(&dir, &mut table);
+    Ok(json!({"ok":true,"sweep":table}))
+}
+
+pub(super) fn refresh_directories(dir: &Path, table: &mut Value) {
     if let Some(rows) = table.get_mut("rows").and_then(Value::as_array_mut) {
         for row in rows {
             if let Some(run) = row["runId"].as_str().filter(|s| super::valid_run_id(s)) {
@@ -140,7 +158,6 @@ pub fn query(file: &Path, id: Option<&str>) -> Response {
             }
         }
     }
-    Ok(json!({"ok":true,"sweep":table}))
 }
 
 fn partial(data: &[u8]) -> Response {

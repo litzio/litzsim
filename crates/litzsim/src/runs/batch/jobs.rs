@@ -1,6 +1,6 @@
 //! A serve connection owns its batches, just as it owns single runs.
 use super::{
-    Batch, Document, KEEP_BYTES, Row, RunGroup, Value, admission_lock, default_jobs, error,
+    Batch, Document, KEEP_BYTES, RunGroup, Value, admission_lock, default_jobs, error,
     execute_with_progress, io_error, json, prune_except,
 };
 use crate::runs::{Response, read_status, stop_request};
@@ -101,6 +101,7 @@ pub fn values(text: Option<String>, range: Option<[String; 3]>) -> Result<Vec<f6
 pub(super) struct State {
     pub current: BTreeMap<usize, PathBuf>,
     pub latest: String,
+    pub sweep: Value,
     finished: usize,
     rows: BTreeMap<usize, Value>,
     retained: HashMap<String, usize>,
@@ -131,7 +132,9 @@ impl State {
 pub(super) struct Progress {
     state: Mutex<State>,
     stopping: AtomicBool,
-    report_rows: bool,
+    pub report_rows: bool,
+    #[cfg(test)]
+    pub on_attempt: Option<fn(&Progress, usize, &Value)>,
 }
 
 impl Progress {
@@ -143,16 +146,20 @@ impl Progress {
         self.stopping.load(Ordering::Acquire)
     }
 
-    pub fn finished(&self, index: usize, row: Option<&Row<'_>>, group: Option<&RunGroup>) {
+    pub fn finished(
+        &self,
+        index: usize,
+        row: Option<&impl serde::Serialize>,
+        group: Option<&RunGroup>,
+    ) {
+        let row = row.filter(|_| self.report_rows).map(|r| json!(r));
         let mut state = self.lock();
         state.finished += 1;
-        if self.report_rows
-            && let Some(row) = row
-        {
-            state.rows.insert(index, json!(row));
-            if let Some(id) = &row.run_id {
-                state.retained.insert(id.clone(), index);
+        if let Some(row) = row {
+            if let Some(id) = row["runId"].as_str() {
+                state.retained.insert(id.to_owned(), index);
             }
+            state.rows.insert(index, row);
         }
         if state.current.remove(&index).is_some()
             && let Some(group) = group
@@ -187,8 +194,12 @@ impl Progress {
         !needed
     }
 
-    fn stop(&self) -> Response {
+    pub(super) fn stop(&self) -> Response {
         self.stopping.store(true, Ordering::Release);
+        self.stop_current()
+    }
+
+    fn stop_current(&self) -> Response {
         let state = self.lock();
         let mut result = Ok(json!({"ok":true}));
         for path in state.current.values() {
@@ -207,13 +218,24 @@ struct Job {
 }
 
 #[derive(Default)]
-pub struct Jobs(HashMap<u64, Job>);
+pub struct Jobs<K = u64>(HashMap<K, Job>);
 
 fn unknown() -> Value {
     error("unknownBatch", "스윕 실행을 찾을 수 없습니다.")
 }
 
 impl Jobs {
+    pub fn stop_all(batches: &Self, ac_sweeps: &Jobs<String>) {
+        // Block all admissions before a single run's status lock can delay EOF.
+        let jobs = batches.0.values().chain(ac_sweeps.0.values());
+        for job in jobs.clone() {
+            job.progress.stopping.store(true, Ordering::Release);
+        }
+        for job in jobs {
+            let _ = job.progress.stop_current();
+        }
+    }
+
     pub fn start(
         &mut self,
         file: PathBuf,
@@ -240,18 +262,7 @@ impl Jobs {
             let table = execute_with_progress(&file, &source, &expected, &batch, default_jobs(), &observer)?;
             Ok(json!({"ok":true, "done":true, "rows":table.rows, "baseRevision":table.base_revision}))
         }).map_err(io_error)?;
-        // A closed tab may not collect its final table until much later.
-        // Only a new sweep of that file supersedes an uncollected result.
-        self.0
-            .retain(|_, job| job.file != source_file || !job.worker.is_finished());
-        self.0.insert(
-            id,
-            Job {
-                progress,
-                worker,
-                file: source_file,
-            },
-        );
+        self.insert(id, source_file, progress, worker);
         Ok(json!({"ok":true, "batchId":id}))
     }
 
@@ -285,14 +296,158 @@ impl Jobs {
     }
 }
 
-impl Drop for Jobs {
-    fn drop(&mut self) {
-        for job in self.0.values() {
-            let _ = job.progress.stop();
+impl<K: Eq + std::hash::Hash> Jobs<K> {
+    fn insert(
+        &mut self,
+        id: K,
+        source_file: PathBuf,
+        progress: Arc<Progress>,
+        worker: JoinHandle<Response>,
+    ) {
+        // A closed tab may not collect its final table until much later.
+        // Only a new sweep of that file supersedes an uncollected result.
+        self.0
+            .retain(|_, job| job.file != source_file || !job.worker.is_finished());
+        self.0.insert(
+            id,
+            Job {
+                progress,
+                worker,
+                file: source_file,
+            },
+        );
+    }
+}
+
+fn unknown_ac() -> Value {
+    error("unknownSweep", "AC 스윕 실행을 찾을 수 없습니다.")
+}
+
+impl Jobs<String> {
+    pub fn start_ac(
+        &mut self,
+        file: PathBuf,
+        source: Document,
+        expected: &str,
+        raw: &str,
+    ) -> Response {
+        let mut plan = super::sweep::working_plan(&source, expected, raw)?;
+        let file = file.canonicalize().map_err(io_error)?;
+        let group = RunGroup::acquire(&file)?;
+        crate::runs::sweeps::Journal::reserve(&group, &mut plan.table, |id| {
+            self.0.contains_key(id)
+        })?;
+        let id = plan.table["sweepId"].as_str().unwrap().to_owned();
+        let progress = Arc::new(Progress {
+            report_rows: true,
+            ..Default::default()
+        });
+        progress.lock().sweep = plan.table.clone();
+        let observer = progress.clone();
+        let worker = thread::Builder::new()
+            .spawn(move || {
+                // MinGW starts main with x87 control word 0x37f, but Windows
+                // starts threads with 0x27f. Even exp(log(f)) can differ by
+                // one ulp. Give the sweep coordinator the CLI environment.
+                #[cfg(all(windows, target_env = "gnu", target_arch = "x86_64"))]
+                unsafe {
+                    unsafe extern "C" {
+                        fn _fpreset();
+                    }
+                    // Only resets this fresh thread, before any calculations.
+                    _fpreset();
+                }
+                super::sweep::run(plan, group, &observer)
+            })
+            .map_err(io_error)?;
+        self.insert(id.clone(), file, progress, worker);
+        Ok(json!({"ok":true,"sweepId":id}))
+    }
+
+    pub fn status_ac(&mut self, id: &str) -> Response {
+        let job = self.0.get(id).ok_or_else(unknown_ac)?;
+        if job.worker.is_finished() {
+            let job = self.0.remove(id).unwrap();
+            let mut table = job
+                .worker
+                .join()
+                .map_err(|_| error("sweepFailed", "AC 스윕이 예기치 않게 종료되었습니다."))??;
+            crate::runs::sweeps::refresh_directories(job.file.parent().unwrap(), &mut table);
+            return Ok(super::sweep::status(table, true, false));
         }
+        let table = job.progress.sweep_snapshot()?;
+        Ok(super::sweep::status(table, false, job.progress.stopping()))
+    }
+
+    pub fn stop_ac(&self, id: &str) -> Response {
+        self.0.get(id).ok_or_else(unknown_ac)?.progress.stop()
+    }
+}
+
+impl Progress {
+    pub fn sweep_snapshot(&self) -> Response {
+        let state = self.lock();
+        let mut table = state.sweep.clone();
+        for (&index, row) in &state.rows {
+            table["rows"][index] = row.clone();
+        }
+        for (&index, path) in &state.current {
+            let s = read_status(path)?;
+            let row = &mut table["rows"][index];
+            row["status"] = json!("running");
+            row["runId"] = json!(s.run_id);
+            row["simulatedTime"] = json!(s.simulated_time);
+            row["stopTime"] = json!(s.stop_time);
+        }
+        Ok(table)
+    }
+}
+
+impl<K> Drop for Jobs<K> {
+    fn drop(&mut self) {
         for (_, job) in self.0.drain() {
             let _ = job.worker.join();
         }
+    }
+}
+
+#[test]
+fn ac_sweep_stop_flag_discards_only_attempts_that_need_a_retry() {
+    use super::sweep;
+    use crate::runs::{self, State as RunState, sweeps};
+
+    if !runs::save_test::run_in_isolated_process() {
+        return;
+    }
+    let file = std::env::temp_dir().join("buck.litzsim");
+    let source = include_bytes!("../../../../../examples/buck-ac-sweep.litzsim");
+    std::fs::write(&file, source).unwrap();
+    let doc = Document::from_bytes(source).unwrap();
+    for (hz, expected) in [(1000, "canceled"), (100, "completed")] {
+        let settings = json!({"blockId":"INJ","from_Hz":hz,"to_Hz":hz,"jobs":1});
+        let mut plan = sweep::working_plan(&doc, &doc.revision(), &settings.to_string()).unwrap();
+        let group = RunGroup::acquire(&file).unwrap();
+        sweeps::Journal::reserve(&group, &mut plan.table, |_| false).unwrap();
+        let progress = Progress {
+            report_rows: true,
+            on_attempt: Some(|progress, index, row| {
+                // Pause cancellation between the admission flag and stop_current.
+                assert_eq!(row["retryCount"], 0);
+                progress.stopping.store(true, Ordering::Release);
+                let status = read_status(&progress.lock().current[&index]).unwrap();
+                assert!(status.state == RunState::Running);
+            }),
+            ..Default::default()
+        };
+        let table = sweep::run(plan, group, &progress).unwrap();
+        let saved = sweeps::query(&file, table["sweepId"].as_str()).unwrap();
+        let row = &saved["sweep"]["rows"][0];
+        assert_eq!(row["status"], expected, "{row}");
+        assert_eq!(row["retryCount"], 0);
+        assert_eq!(row["gain_dB"].is_null(), expected == "canceled");
+        assert_eq!(row["phase_deg"].is_null(), expected == "canceled");
+        assert_eq!(table["ok"], expected == "completed");
+        assert_eq!(saved["sweep"], table);
     }
 }
 

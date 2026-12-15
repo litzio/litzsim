@@ -113,6 +113,7 @@ struct Reservation {
 #[derive(Default)]
 pub struct Runs {
     pub batches: batch::Jobs,
+    pub ac_sweeps: batch::Jobs<String>,
     directories: HashMap<String, PathBuf>,
     supervisors: Vec<Child>,
     wave: Option<CachedWave>,
@@ -459,6 +460,7 @@ impl Drop for Runs {
         for child in &mut self.supervisors {
             drop(child.stdin.take());
         }
+        batch::Jobs::stop_all(&self.batches, &self.ac_sweeps);
         for child in &mut self.supervisors {
             let _ = child.wait();
         }
