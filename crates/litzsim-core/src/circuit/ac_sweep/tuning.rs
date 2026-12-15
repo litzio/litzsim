@@ -1,7 +1,11 @@
 //! Stateless estimates for one series compensator in a measured loop.
 //! The caller matches the sweep's simulationRevision to the original Document
 //! and supplies that same document and its measured rows for every preview.
+mod goal;
+mod request;
 mod targets;
+pub use goal::Goal;
+pub use request::{Preview, request};
 
 use super::{Point, Response, response};
 use crate::circuit::transfer::stored_numbers;
@@ -14,13 +18,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
 pub use targets::Target;
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
+#[serde(tag = "type", content = "values", rename_all = "camelCase")]
 pub enum Compensator {
     Pi {
         kp: f64,
         ki: f64,
         period_s: Option<f64>,
     },
+    #[serde(rename = "transferFunction")]
     Transfer {
         numerator: Vec<f64>,
         denominator: Vec<f64>,
@@ -90,6 +96,8 @@ impl Compensator {
 pub struct Candidate {
     /// Expanded ID, including the instance path.
     pub id: String,
+    pub before: Vec<String>,
+    pub after: Vec<String>,
     pub block: Compensator,
     pub targets: Vec<Target>,
     pub source: BTreeMap<String, serde_json::Value>,
@@ -336,7 +344,25 @@ pub fn candidates(measured: &Document, injection: &str) -> Result<Candidates, Er
         }
         let block = Compensator::read(id, part, paths.periods.get(id.as_str()).copied())?;
         let (targets, source) = targets::collect(measured, &instances, id, part)?;
+        let adjacent = |graph: &Graph<'_>| {
+            graph
+                .get(id.as_str())
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(|&node| {
+                    node == injection
+                        || (reaches(&paths.edges, injection, node, None)
+                            && reaches(&paths.edges, node, injection, None))
+                })
+                .map(str::to_owned)
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect()
+        };
         result.eligible.push(Candidate {
+            before: adjacent(&paths.inputs),
+            after: adjacent(&paths.outputs),
             id: id.clone(),
             block,
             targets,
@@ -380,8 +406,9 @@ pub fn predict(
 ) -> Result<Prediction, Error> {
     let old = measured.flatten()?;
     let new = draft.flatten()?;
-    let a = &old.numeric().0;
-    let b = &new.numeric().0;
+    // Ignore drawing-only parameters and terminal ordering just like simulationRevision.
+    let a = old.numeric().simulation_inputs();
+    let b = new.numeric().simulation_inputs();
     let original = a.require_part(id)?;
     let paths = dependencies(old.numeric(), injection)?;
     let before = Compensator::read(id, original, paths.periods.get(id).copied())?;

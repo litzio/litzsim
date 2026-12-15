@@ -1303,7 +1303,7 @@ fn restore(
     })
 }
 
-fn check_revision(document: &Document, expected: &str) -> Result<String, Error> {
+pub(super) fn check_revision(document: &Document, expected: &str) -> Result<String, Error> {
     let actual = document.revision();
     if actual != expected {
         return Err(Error::conflict(

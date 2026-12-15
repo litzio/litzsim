@@ -192,6 +192,22 @@ impl<'a> Expression<'a> {
         Ok(Self(parser.nodes))
     }
 
+    /// Named factors multiplying the whole expression. Do not descend into
+    /// sums, denominators or function calls to pick a tuning knob.
+    pub(super) fn factors(&self) -> Vec<&'a str> {
+        let mut pending = vec![self.0.len() - 1];
+        let mut names = vec![];
+        while let Some(index) = pending.pop() {
+            match self.0[index] {
+                Node::Name(name) => names.push(name),
+                Node::Negate(i) | Node::Binary(b'/', i, _) => pending.push(i),
+                Node::Binary(b'*', i, j) => pending.extend([i, j]),
+                _ => {}
+            }
+        }
+        names
+    }
+
     pub fn names(&self) -> impl Iterator<Item = &'a str> + '_ {
         self.0.iter().filter_map(|node| match node {
             Node::Name(name) => Some(*name),

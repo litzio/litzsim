@@ -319,7 +319,7 @@ fn prepare(
     });
     let mut table = json!({
         "ok": false, "baseRevision": source.revision(),
-        "simulationRevision": source.simulation_revision(),
+        "simulationRevision": source.simulation_revision(), "measuredDocument": source,
         "peak": peak, "peakSelection": method, "reference_Hz": reference, "settings": settings, "settleSelection": selection,
     });
     table["settings"]["from_Hz"] = json!(from);
@@ -750,25 +750,24 @@ fn restart(
     Ok(true)
 }
 
+pub(crate) fn measured_point(r: &Value) -> Option<ac_sweep::Point> {
+    if r["status"] != "completed" {
+        return None;
+    }
+    Some(ac_sweep::Point {
+        hz: r["frequency_Hz"].as_f64()?,
+        gain_db: r["gain_dB"].as_f64()?,
+        phase_deg: r["phase_deg"].as_f64()?,
+        warned: ["warnings", "solverWarnings"]
+            .iter()
+            .any(|key| r[*key].as_array().is_some_and(|a| !a.is_empty())),
+    })
+}
+
 pub(in crate::runs) fn summarize(table: &mut Value) {
     let loop_gain = table["settings"]["mode"] == "loop";
     let rows = table["rows"].as_array_mut().unwrap();
-    let result = ac_sweep::response(
-        rows.iter().map(|r| {
-            if r["status"] != "completed" {
-                return None;
-            }
-            Some(ac_sweep::Point {
-                hz: r["frequency_Hz"].as_f64()?,
-                gain_db: r["gain_dB"].as_f64()?,
-                phase_deg: r["phase_deg"].as_f64()?,
-                warned: ["warnings", "solverWarnings"]
-                    .iter()
-                    .any(|key| r[*key].as_array().is_some_and(|a| !a.is_empty())),
-            })
-        }),
-        loop_gain,
-    );
+    let result = ac_sweep::response(rows.iter().map(measured_point), loop_gain);
     for (row, phase) in rows.iter_mut().zip(result.phases) {
         row["unwrappedPhase_deg"] = json!(phase);
     }

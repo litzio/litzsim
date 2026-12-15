@@ -138,6 +138,18 @@ The destination keeps its simulation settings.",
         "Simulate synchronously and write the waveform to a new OUT file. OUT must end with .litzwave (lowercase).\nThe JSON response includes channels, waveFile (OUT), and integrationStep. Pass waveFile to measure.",
     ),
     (
+        "tuning-candidates",
+        "FILE --sweep ID --expect REV [--only FIELDS]",
+        "List series compensators, neighbors and editable targets from a loop sweep. Use the current revision from inspect.",
+    ),
+    (
+        "tuning-preview",
+        "FILE --sweep ID --expect REV --block ID (--ops OPS.json [--in NAME] | --frequency-hz F [--phase-margin-deg M]) [--only FIELDS]",
+        "Estimate changes from the saved loop sweep. Give only frequency for the PI margin range.
+For a gain or independent transfer scale give only frequency. Use --only summary,warnings,advisory,ops,in for a short reply.
+Apply returned ops with the same revision and scope, then repeat the sweep to verify.",
+    ),
+    (
         "ac-sweep",
         "FILE --inject ID (--loop | --output CHANNEL [--input CHANNEL]) [--from-hz F] [--to-hz F] [--per-decade N] [--peak A] [--warmup-s T] [--min-settle-s T] [--settle-cycles N] [--cycles N] [--jobs N]",
         "Sweep independent tones from 100 Hz to 1/10 of the path clock at 10 points/decade.

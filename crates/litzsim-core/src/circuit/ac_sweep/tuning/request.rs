@@ -1,0 +1,261 @@
+use super::{Candidate, Document, Goal, Point, candidates, goal, predict};
+use crate::circuit::{
+    Operation, edit, preview_in,
+    variables::{parameter_path, pointer_token, variable_path},
+};
+use serde_json::{Value, json};
+
+const LOW_GAIN_MARGIN_DB: f64 = 6.;
+
+pub enum Preview {
+    Edit {
+        ops: Vec<Operation>,
+        scope: Option<String>,
+    },
+    Goal(Goal),
+}
+
+fn instruction(reason: &str) -> &'static str {
+    match reason {
+        "injectionAfterSampler" => "AC 주입을 센서와 샘플러 사이로 옮겨 다시 측정하세요.",
+        "sampledLoop" => "표본 루프에서는 연속 보상기 값을 바꾼 뒤 다시 측정해 비교하세요.",
+        "outsideLoop" => "이 블록을 지나는 귀환 경로에 AC 주입을 놓고 다시 측정하세요.",
+        "bypass" => "우회하는 가지가 있으므로 값을 바꾼 뒤 다시 측정해 비교하세요.",
+        "feedback" => {
+            "안쪽 되먹임 경로에서 이 블록을 한 번만 지나도록 AC 주입 위치를 바꿔 다시 측정하세요."
+        }
+        "fastPi" => {
+            "PI가 입력 표본이나 출력 갱신보다 빠르므로 값을 바꾼 뒤 다시 측정해 비교하세요."
+        }
+        "unknownCarrier" => "비교기의 반송파 주기를 확인하고 값을 바꾼 뒤 다시 측정해 비교하세요.",
+        _ => "회로가 바뀌었으므로 다시 측정하세요.",
+    }
+}
+
+pub(super) fn failure(reason: &str, message: &str) -> Value {
+    json!({"code":"tuningUnavailable","reason":reason,"message":message})
+}
+
+// Compare exactly the inputs covered by simulationRevision, retaining paths
+// for diagnostics. A change of array length is not a coefficient edit.
+fn differences(a: &Value, b: &Value, path: &str, changes: &mut Vec<String>) {
+    if a == b {
+        return;
+    }
+    match (a, b) {
+        (Value::Object(x), Value::Object(y)) => {
+            for k in x.keys().chain(y.keys().filter(|k| !x.contains_key(*k))) {
+                differences(
+                    &a[k],
+                    &b[k],
+                    &format!("{path}/{}", pointer_token(k)),
+                    changes,
+                );
+            }
+        }
+        (Value::Array(x), Value::Array(y)) if x.len() == y.len() => {
+            for (i, (u, v)) in x.iter().zip(y).enumerate() {
+                differences(u, v, &format!("{path}/{i}"), changes);
+            }
+        }
+        _ => changes.push(path.to_owned()),
+    }
+}
+
+fn accepts(candidate: &Candidate, changes: &[String]) -> bool {
+    changes.iter().all(|path| {
+        candidate.targets.iter().any(|t| match &t.definition {
+            None => &t.path == path,
+            Some(name) => format!("/subcircuits/{}{}", pointer_token(name), t.path) == *path,
+        })
+    })
+}
+
+fn validate_ops(c: &Candidate, ops: &[Operation], scope: Option<&str>) -> Result<(), Value> {
+    let invalid = || failure("notEditable", "후보의 편집 대상에 해당하는 값만 바꾸세요.");
+    if ops.is_empty() {
+        return Err(invalid());
+    }
+    for op in ops {
+        let path = match op {
+            Operation::SetVariable { name, .. } => variable_path(name),
+            Operation::SetParameter { id, key, .. } => parameter_path(id, key),
+            _ => return Err(invalid()),
+        };
+        if !c.targets.iter().any(|t| {
+            t.definition.as_deref() == scope
+                && (t.path == path
+                    || t.path
+                        .strip_prefix(&path)
+                        .is_some_and(|s| s.starts_with('/')))
+        }) {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
+/// Always compare the working copy and the final draft to the original sweep.
+pub fn request(
+    measured: &Document,
+    current: &Document,
+    expected: &str,
+    injection: &str,
+    points: &[Option<Point>],
+    preview: Option<(&str, Preview)>,
+) -> Result<Value, Value> {
+    let revision = edit::check_revision(current, expected).map_err(|e| json!(e))?;
+    let original = candidates(measured, injection).map_err(|e| json!(e))?;
+    let baseline = json!(measured.simulation_inputs());
+    let mut changes = vec![];
+    differences(
+        &baseline,
+        &json!(current.simulation_inputs()),
+        "",
+        &mut changes,
+    );
+    let changed =
+        || json!({"code":"circuitChanged","message":instruction("circuitChanged"),"paths":changes});
+    let mut list = candidates(current, injection).map_err(|e| {
+        if changes.is_empty() {
+            json!(e)
+        } else {
+            changed()
+        }
+    })?;
+    if !changes.is_empty() {
+        list.eligible.retain(|c| {
+            if original
+                .eligible
+                .iter()
+                .any(|base| base.id == c.id && accepts(base, &changes))
+            {
+                return true;
+            }
+            list.excluded.insert(c.id.clone(), "circuitChanged");
+            false
+        });
+        if list.eligible.is_empty() {
+            return Err(changed());
+        }
+        for c in &list.eligible {
+            predict(measured, current, injection, &c.id, []).map_err(|e| {
+                let mut err = changed();
+                err["relatedIds"] = json!(e.related_ids);
+                err
+            })?;
+        }
+    }
+    let mut reply = json!({"ok":true,"revision":revision,"advisory":list.advisory});
+    let Some((id, mode)) = preview else {
+        reply["candidates"] = list
+            .eligible
+            .iter()
+            .map(|c| {
+                let base = original.eligible.iter().find(|a| a.id == c.id).unwrap();
+                json!({"blockId":c.id,"instancePath":c.id.rsplit_once('/').map_or("",|p|p.0),
+                "before":c.before,"after":c.after,"block":c.block,"source":c.source,
+                "measuredBlock":base.block,"measuredSource":base.source,
+                "measuredTargets":base.targets,"targets":c.targets})
+            })
+            .collect();
+        reply["excluded"] = list
+            .excluded
+            .iter()
+            .map(|(id, reason)| {
+                json!({
+                    "blockId":id,"reason":reason,"message":instruction(reason)
+                })
+            })
+            .collect();
+        return Ok(reply);
+    };
+    let Some(c) = list.eligible.iter().find(|c| c.id == id) else {
+        if !changes.is_empty() {
+            return Err(changed());
+        }
+        return Err(match list.excluded.get(id) {
+            Some(reason) => failure(reason, instruction(reason)),
+            None => failure("unknownBlock", "후보 목록에서 보상기를 선택하세요."),
+        });
+    };
+    let base = original.eligible.iter().find(|a| a.id == id).unwrap();
+    let (ops, scope, goal) = match mode {
+        Preview::Edit { ops, scope } => (ops, scope, None),
+        Preview::Goal(g) => {
+            reply["goal"] = json!(g);
+            let Some((ops, scope)) = goal::solve(current, base, c, points, &g, &mut reply)? else {
+                return Ok(reply);
+            };
+            (ops, scope, Some(g))
+        }
+    };
+    validate_ops(c, &ops, scope.as_deref())?;
+    let draft = preview_in(current, expected, &ops, scope.as_deref()).map_err(|e| json!(e))?;
+    let mut edits = vec![];
+    differences(&baseline, &json!(draft.simulation_inputs()), "", &mut edits);
+    if !accepts(base, &edits) {
+        return Err(failure(
+            "notEditable",
+            "측정한 보상기의 편집 대상만 바꾸세요.",
+        ));
+    }
+    let prediction =
+        predict(measured, &draft, injection, id, points.iter().copied()).map_err(|e| {
+            let mut error = json!(e);
+            if !e.related_ids.is_empty() {
+                error["reason"] = json!("sharedEdit");
+                error["message"] =
+                    json!("다른 소자의 실행값도 바뀝니다. 변수 표에서 변경한 뒤 다시 측정하세요.");
+            }
+            error
+        })?;
+    let response = prediction.response;
+    let mut warnings = Vec::new();
+    if response
+        .summary
+        .gain_margin
+        .is_some_and(|v| v < LOW_GAIN_MARGIN_DB)
+    {
+        warnings.push("lowGainMargin");
+    }
+    if response.summary.warned {
+        warnings.push("warnedCrossing");
+    }
+    if prediction.points.iter().any(Result::is_err) {
+        warnings.push("missingPoints");
+    }
+    if let Some(g) = goal {
+        if g.margin
+            .zip(response.summary.phase_margin)
+            .is_some_and(|(m, p)| p < m)
+        {
+            warnings.push("belowTargetPhaseMargin");
+        }
+        let hit = response
+            .gain_crossings
+            .iter()
+            .position(|x| x.bracket[0] <= g.hz && g.hz <= x.bracket[1]);
+        if hit.is_none() {
+            warnings.push("targetCrossingNotResolved");
+        }
+        reply["goalCrossing"] = json!(hit.map(|i| i + 1));
+    }
+    reply["warnings"] = json!(warnings);
+    reply["ops"] = json!(ops);
+    reply["in"] = json!(scope);
+    reply["summary"] = json!(response.summary);
+    reply["gainCrossings"] = json!(response.gain_crossings);
+    reply["phaseCrossings"] = json!(response.phase_crossings);
+    reply["rows"] = prediction
+        .points
+        .iter()
+        .zip(response.phases)
+        .map(|(p, phase)| match p {
+            Ok(p) => json!({"frequency_Hz":p.hz,"gain_dB":p.gain_db,"phase_deg":p.phase_deg,
+            "unwrappedPhase_deg":phase,"warned":p.warned,"status":"completed"}),
+            Err(reason) => json!({"status":"failed","error":{"code":reason}}),
+        })
+        .collect();
+    Ok(reply)
+}

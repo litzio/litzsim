@@ -5,12 +5,13 @@ use std::collections::BTreeMap;
 
 /// JSON pointer within the top-level circuit or the named definition.
 /// An array index selects one coefficient, never the entire polynomial.
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
 pub struct Target {
     pub definition: Option<String>,
     pub path: String,
     pub source: Value,
     pub value: f64,
+    pub uses: Vec<String>,
 }
 
 fn split(path: &str) -> (&str, &str) {
@@ -77,6 +78,7 @@ pub(super) fn collect(
             {
                 targets.push(Target {
                     definition: definition.clone(),
+                    uses: vec![],
                     path,
                     source: source.clone(),
                     value,
@@ -97,6 +99,7 @@ pub(super) fn collect(
             } else if let Some(value) = value {
                 targets.push(Target {
                     definition: definition.clone(),
+                    uses: refs.uses(&name).map(str::to_owned).collect(),
                     path: variable_path(&name),
                     source: circuit.variables[&name].clone(),
                     value,
