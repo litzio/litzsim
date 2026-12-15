@@ -4,6 +4,7 @@
 
 - [화면에서 회로 편집하기](guide/editor.md)
 - [AC 스윕과 보드선도](guide/editor.md#ac-스윕과-보드선도)
+- [계단 응답 비교](guide/editor.md#계단-응답)
 - [화면에서 파형 보기](guide/waveform.md)
 - [CLI로 회로 편집·해석하기](guide/cli.md)
 - [제어 신호와 제어 블록](guide/control.md)

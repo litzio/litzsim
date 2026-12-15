@@ -345,36 +345,136 @@ export async function activate({ storage } = {}) {
     return tuning.get(key);
   }
 
-  function readTuningDraft({ file, expectedRevision, sweepId }) {
-    const entry = tuningState(file).entry;
-    const current = entry && entry.revision === expectedRevision && (!sweepId || entry.sweepId === sweepId);
-    return { ok: true, draft: current ? entry.draft : null };
+  function readTuningDraft({ file, expectedRevision }) {
+    const state = tuningState(file);
+    return { ok: true, version: state.version ?? 0,
+      draft: state.editRevision === expectedRevision ? state.draft : null };
+  }
+
+  function writeDraft({ file, expectedRevision, draft, version }) {
+    const state = tuningState(file);
+    if (version !== (state.version ?? 0)) {
+      return { ok: false, error: { code: "draftConflict", message: "다른 탭에서 값이 바뀌어 최신 초안을 불러왔습니다." } };
+    }
+    if (expectedRevision === state.editRevision && JSON.stringify(draft) === JSON.stringify(state.draft)) {
+      return readTuningDraft({ file, expectedRevision });
+    }
+    state.version = (state.version ?? 0) + 1;
+    state.editRevision = expectedRevision;
+    state.draft = draft;
+    state.plans = new Map();
+    return readTuningDraft({ file, expectedRevision });
   }
 
   async function tuningCandidates(payload) {
     const state = tuningState(payload.file);
     const source = { ...payload, document: state.revision === payload.expectedRevision ? state.document : undefined };
     const reply = await interactive.invoke("tuningCandidates", source);
-    return { ...reply, draft: readTuningDraft(payload).draft };
+    return { ...reply, ...(!reply.ok ? {} : readTuningDraft(payload)) };
   }
 
-  async function tuningPreview({ draft, input, ...payload }) {
+  async function tuningPreview({ draft, input, sum, version, ...payload }) {
     const state = tuningState(payload.file);
-    const entry = { token: randomUUID(), sweepId: payload.sweepId, revision: payload.expectedRevision, draft };
-    state.entry = entry;
+    const revision = payload.expectedRevision;
+    const stale = () => version !== (state.version ?? 0);
+    if (stale()) throw Error("보상기 값이 바뀌었습니다.");
     if (!input) return { ok: true };
-    const document = state.revision === payload.expectedRevision ? state.document : undefined;
-    const reply = await interactive.invoke("tuningPreview", { ...payload, ...input, document });
-    if (reply.ok && reply.ops) entry.preview = reply;
+    const document = state.revision === revision ? state.document : undefined;
+    let reply;
+    if (payload.sweepId) {
+      reply = await interactive.invoke("tuningPreview", { ...payload, ...input, document });
+      if (!reply.ok || !reply.ops) return reply;
+    }
+    if (sum) {
+      const { blockId, ops, in: scope } = reply ?? input;
+      const checked = await interactive.invoke("stepTuningPreview", { document, expectedRevision: revision,
+        settings: { sum, blockId, compareOps: ops, in: scope } });
+      if (!checked.ok) return checked;
+      reply ??= checked;
+    }
+    if (stale()) throw Error("보상기 값이 바뀌었습니다.");
+    // Both tabs may preview the same edit independently. Writes invalidate both.
+    const view = sum ? "step" : "bode";
+    state.plans ??= new Map();
+    const prior = state.plans.get(view);
+    const token = prior && prior.revision === revision && prior.sum === sum && prior.sweepId === payload.sweepId &&
+      JSON.stringify(prior.preview.ops) === JSON.stringify(reply.ops) ? prior.token : randomUUID();
+    const entry = { token, sweepId: payload.sweepId, revision, sum, preview: reply };
+    state.plans.set(view, entry);
     return { ...reply, token: entry.token };
   }
 
   function tuningPlan({ file, sweepId, token, revision }) {
-    const entry = tuningState(file).entry;
-    if (!entry?.preview || entry.token !== token || entry.sweepId !== sweepId || entry.revision !== revision) {
+    const plans = tuningState(file).plans;
+    const entry = plans && [...plans.values()].find(e => e.token === token);
+    if (!entry?.preview || entry.sweepId !== sweepId || entry.revision !== revision) {
       throw Error("보상기 값이나 회로가 바뀌었습니다. 다시 확인하세요.");
     }
     return entry.preview;
+  }
+
+  const steps = new Map();
+  async function stepPreview({ file, expectedRevision, editor }) {
+    const state = tuningState(file);
+    if (!editor) {
+      const saved = await interactive.invoke("inspect", { file, only: "document,revision" });
+      if (!saved.ok) return saved;
+      if (saved.revision === expectedRevision) Object.assign(state, { revision: saved.revision, document: saved.document });
+    }
+    if (state.revision !== expectedRevision) throw Error("회로가 바뀌었습니다.");
+    return interactive.invoke("stepResponsePreview", { document: state.document });
+  }
+
+  // A terminal status can be collected once. Keep it even if the requesting tab closed.
+  async function stepStatus(key, session, operation = "stepResponseStatus") {
+    if (session.result) return session.result;
+    const status = await request(operation, { stepId: session.stepId });
+    if (status.error?.code === "unknownStep") {
+      steps.delete(key);
+      return { ok: true, interrupted: true, step: null };
+    }
+    if (status.done) session.result = status;
+    return status;
+  }
+
+  function startStep({ file, expectedRevision, settings, snapshot, comparison, version }) {
+    return enqueue(async () => {
+      const key = sweepKey(file);
+      const previous = steps.get(key);
+      if (previous) {
+        const status = await stepStatus(key, previous);
+        if (!status.ok) return status;
+        if (!status.interrupted && !status.done) throw Error("계단 응답 실행 중입니다.");
+      }
+      const state = tuningState(file);
+      if (state.revision !== expectedRevision || (state.version ?? 0) !== version) throw Error("회로나 초안이 바뀌었습니다.");
+      const plan = comparison && tuningPlan({ ...comparison, file, revision: expectedRevision });
+      const reply = await request("stepResponseStart", { file, document: state.document, expectedRevision,
+        settings: { ...settings, averages: true, ...(plan && { compareOps: plan.ops, blockId: plan.blockId, in: plan.in }) } });
+      if (reply.ok) steps.set(key, { stepId: reply.stepId, snapshot, startedAt: Date.now(), id: randomUUID() });
+      return reply;
+    });
+  }
+
+  function readStep({ file }) {
+    return enqueue(async () => {
+      const key = sweepKey(file);
+      const session = steps.get(key);
+      if (!session) return { ok: true, step: null };
+      const step = await stepStatus(key, session);
+      if (step.interrupted) return step;
+      const { snapshot, startedAt, id } = session;
+      return step.ok ? { ok: true, step, snapshot, startedAt, id } : step;
+    });
+  }
+
+  function stopStep({ file, id }) {
+    return enqueue(() => {
+      const key = sweepKey(file);
+      const session = steps.get(key);
+      if (!session || session.id !== id || session.result) return { ok: true };
+      return stepStatus(key, session, "stepResponseStop");
+    });
   }
 
   async function readStatus(sweep) {
@@ -525,6 +625,11 @@ export async function activate({ storage } = {}) {
         return respond({ ok: true });
       },
       readTuningDraft: payload => respond(readTuningDraft(payload)),
+      writeTuningDraft: payload => respond(writeDraft(payload)),
+      stepResponsePreview: payload => respond(stepPreview(payload)),
+      stepResponseStart: payload => respond(startStep(payload)),
+      readStep: payload => respond(readStep(payload)),
+      stepResponseStop: payload => respond(stopStep(payload)),
       tuningCandidates: payload => respond(tuningCandidates(payload)),
       tuningPreview: payload => respond(tuningPreview(payload)),
       tuningPlan: payload => respond(tuningPlan(payload)),
@@ -553,6 +658,7 @@ export async function activate({ storage } = {}) {
       sweeps.clear();
       acSweeps.clear();
       tuning.clear();
+      steps.clear();
       await Promise.all([owner.dispose(), interactive.dispose(), background.dispose()]);
     },
   };

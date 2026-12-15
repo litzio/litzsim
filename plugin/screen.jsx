@@ -22,6 +22,7 @@ export default function Screen({ React, ui, invoke, storage, pickPath, confirm, 
     storage,
     channel,
     openCircuit: file => openScreen?.("main", { file }) === true,
+    openStep: file => openScreen?.("step", { file }),
     openBode: (file, auto) => openScreen?.("bode", auto
       ? { file, beside: true, ifAbsent: true, preserveFocus: true }
       : { file, beside: true }) || (!auto && openScreen?.("bode", { file })),

@@ -40,7 +40,7 @@ export function tuningInput(candidate, draft) {
   const fields = tuningFields(candidate);
   const edits = fields.filter(f => Object.hasOwn(draft.values, f.identity));
   // Rebuild the applied curve from saved measurements when reopening a circuit.
-  if (!edits.length && fields.length && fields.some(f => matchingTarget(candidate.measuredTargets, f)?.source !== f.source)) {
+  if (!edits.length && candidate.measuredTargets && fields.length && fields.some(f => matchingTarget(candidate.measuredTargets, f)?.source !== f.source)) {
     edits.push(fields[0]);
   }
   if (!edits.length) return null;

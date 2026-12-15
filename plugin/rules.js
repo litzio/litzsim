@@ -169,8 +169,13 @@ export function updateVariableDraft(drafts, name, base, update) {
   const next = update(current);
   if (current === next || (!previous && !next)) return drafts;
   const changed = new Map(drafts);
-  if (next) changed.set(name, name === undefined ? next : { ...next, base });
-  else changed.delete(name);
+  // Match the table's source text. An equivalent formula is still an edit.
+  const edited = next && (name === undefined
+    ? next.newName || next.draft
+    : (next.rename ?? name) !== name || (next.draft !== undefined && next.draft !== String(base.source)));
+  if (next && (edited || next.failure || next.pending || next.attempted)) {
+    changed.set(name, name === undefined ? next : { ...next, base });
+  } else changed.delete(name);
   return changed;
 }
 

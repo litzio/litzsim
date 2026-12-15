@@ -125,9 +125,49 @@ fn check(source: &Document, expected: &str) -> Result<(), Value> {
     Ok(())
 }
 
+fn parse_settings(raw: &str) -> Result<Settings, Value> {
+    if !raw.trim_start().starts_with('{') {
+        return Err(invalid("Expected a step response settings object"));
+    }
+    serde_json::from_str(raw).map_err(|e| invalid(e.to_string()))
+}
+
+// Use the same effective-edit checks before Apply as for an independent copy.
+pub fn tuning_preview(source: &Document, expected: &str, raw: &str) -> Response {
+    check(source, expected)?;
+    let settings = parse_settings(raw)?;
+    let choices = step::candidates(source).map_err(|e| json!(e))?;
+    let path = choices
+        .loops
+        .iter()
+        .find(|p| Some(&p.sum) == settings.sum.as_ref())
+        .ok_or_else(|| invalid("Select a DC loop (sum)"))?;
+    let block = settings
+        .block
+        .as_deref()
+        .ok_or_else(|| invalid("Select a compensator"))?;
+    let edit = step::Comparison {
+        block,
+        definition: settings.definition.as_deref(),
+        ops: &settings.ops,
+    };
+    let draft = step::draft(source, path, edit).map_err(|e| json!(e))?;
+    let updated = step::candidates(&draft).map_err(|e| json!(e))?;
+    let candidate = updated
+        .loops
+        .iter()
+        .find(|p| p.sum == path.sum)
+        .and_then(|p| p.compensators.iter().find(|c| c.id == block))
+        .ok_or_else(|| invalid("Compensator unavailable after edit"))?;
+    Ok(
+        json!({"ok":true, "revision":expected, "draftRevision":draft.revision(),
+        "draftTargets":candidate.targets,"ops":settings.ops,"in":settings.definition,"blockId":block}),
+    )
+}
+
 pub(super) fn plan(source: &Document, expected: &str, raw: &str) -> Result<Plan, Value> {
     check(source, expected)?;
-    let settings: Settings = serde_json::from_str(raw).map_err(|e| invalid(e.to_string()))?;
+    let settings = parse_settings(raw)?;
     let choices = step::candidates(source).map_err(|e| json!(e))?;
     let sum = settings.sum.or(choices.default_sum);
     let selection_error =
@@ -432,7 +472,7 @@ fn solve(
         (
             initial_offset,
             "initialMeanOffset",
-            "계단 직전 주기 평균이 일정하지만 목표와 다릅니다. 비교를 보류하고 PWM 표본 시점의 값으로 제어하는지 확인하세요.",
+            "계단 직전 주기 평균이 일정하지만 목표와 다릅니다. 비교를 보류하고 입력 전압과 출력 제한에서 지령에 도달할 수 있는지, PWM 표본 시점의 값으로 제어하는지 확인하세요.",
         ),
         (
             !m.pre_step_in_band && !initial_offset,
@@ -442,7 +482,7 @@ fn solve(
         (
             final_offset,
             "finalMeanOffset",
-            "마지막 20주기 평균이 일정하지만 목표와 달라 미정착입니다. PWM 표본 시점의 값으로 제어하는지 확인하세요.",
+            "마지막 20주기 평균이 일정하지만 목표와 달라 미정착입니다. 입력 전압과 출력 제한에서 지령에 도달할 수 있는지, PWM 표본 시점의 값으로 제어하는지 확인하세요.",
         ),
         (
             m.settled_s.is_none() && !final_offset,

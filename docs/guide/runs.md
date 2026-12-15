@@ -100,7 +100,9 @@ $run = & $cli start buck-probe.litzsim | ConvertFrom-Json
 2. `stepResponseStart`에 같은 `document`, 저장 파일 경로 `file`, `expectedRevision`을 보냅니다. 선택 사항인 `settings`는 CLI 요청 파일과 같은 객체입니다. 응답의 `stepId`로 조회합니다.
 3. `stepResponseStatus`에 `stepId`를 보냅니다. 실행 중인 각 행에 `simulatedTime`, `stopTime`(초), `stage`(`warmup` 또는 `observation`)가 있습니다. `stepResponseStop`에도 같은 ID를 보냅니다. `done: true` 응답은 한 번만 받으며 조회 성공은 `ok`, 실행 성공은 `stepOk`입니다.
 
-`rows`는 `before`, `after` 순입니다. 실패·중지된 행에는 지표가 없고 완료한 행은 유지됩니다. 계단 직전 20주기 중 하나라도 허용대를 벗어나면 비교를 보류합니다(`comparisonReady: false`). 직전 또는 마지막 20주기 평균이 모두 허용대의 같은 쪽 밖에 있고 변동 폭이 허용 반폭의 10% 이내이면 표본 시점을 확인하라는 안내가 나옵니다. PWM 한 시점의 표본은 목표를 따라도 주기 평균은 다를 수 있습니다. 이 안내는 정착 판정을 바꾸지 않습니다.
+적용 전에 보상기 편집만 검사할 때는 `stepTuningPreview`에 `document`, `expectedRevision`과 `settings`를 보냅니다. `settings`에는 `sum`, `blockId`, `compareOps`와 필요한 경우 정의 이름 `in`을 넣습니다. 비교 사본과 같은 편집 검사를 거쳐 `draftRevision`, `draftTargets`, `ops`, `in`을 받습니다. 이 요청은 실행 기록을 만들지 않습니다.
+
+`rows`는 `before`, `after` 순입니다. 실패·중지된 행에는 지표가 없고 완료한 행은 유지됩니다. 계단 직전 20주기 중 하나라도 허용대를 벗어나면 비교를 보류합니다(`comparisonReady: false`). 직전 또는 마지막 20주기 평균이 모두 허용대의 같은 쪽 밖에 있고 변동 폭이 허용 반폭의 10% 이내이면 입력 전압과 출력 제한에서 지령에 도달할 수 있는지, 표본 시점은 적절한지 확인하라는 안내가 나옵니다. PWM 한 시점의 표본은 목표를 따라도 주기 평균은 다를 수 있습니다. 이 안내는 정착 판정을 바꾸지 않습니다.
 
 요청에 `"averages":true`를 넣으면 직전 20주기의 `preAverages`와 계단 이후의 `averages`를 받습니다. 계단을 0초로 놓고 주기 번호를 각각 −20과 0부터 세면 점의 시각은 `(번호 + 0.5) × period_s`입니다. `rawRange`는 마지막 주기의 원파형 최솟값과 최댓값입니다.
 
