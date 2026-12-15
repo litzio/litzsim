@@ -336,6 +336,47 @@ export async function activate({ storage } = {}) {
   const acSweeps = new Map();
   const sweepKey = file => fileKey(path.normalize(file));
 
+  // Only small notifications cross the screen channel. Keep the editor source and
+  // the latest draft per circuit here, never in the saved circuit or sweep.
+  const tuning = new Map();
+  function tuningState(file) {
+    const key = sweepKey(file);
+    if (!tuning.has(key)) tuning.set(key, {});
+    return tuning.get(key);
+  }
+
+  function readTuningDraft({ file, expectedRevision, sweepId }) {
+    const entry = tuningState(file).entry;
+    const current = entry && entry.revision === expectedRevision && (!sweepId || entry.sweepId === sweepId);
+    return { ok: true, draft: current ? entry.draft : null };
+  }
+
+  async function tuningCandidates(payload) {
+    const state = tuningState(payload.file);
+    const source = { ...payload, document: state.revision === payload.expectedRevision ? state.document : undefined };
+    const reply = await interactive.invoke("tuningCandidates", source);
+    return { ...reply, draft: readTuningDraft(payload).draft };
+  }
+
+  async function tuningPreview({ draft, input, ...payload }) {
+    const state = tuningState(payload.file);
+    const entry = { token: randomUUID(), sweepId: payload.sweepId, revision: payload.expectedRevision, draft };
+    state.entry = entry;
+    if (!input) return { ok: true };
+    const document = state.revision === payload.expectedRevision ? state.document : undefined;
+    const reply = await interactive.invoke("tuningPreview", { ...payload, ...input, document });
+    if (reply.ok && reply.ops) entry.preview = reply;
+    return { ...reply, token: entry.token };
+  }
+
+  function tuningPlan({ file, sweepId, token, revision }) {
+    const entry = tuningState(file).entry;
+    if (!entry?.preview || entry.token !== token || entry.sweepId !== sweepId || entry.revision !== revision) {
+      throw Error("보상기 값이나 회로가 바뀌었습니다. 다시 확인하세요.");
+    }
+    return entry.preview;
+  }
+
   async function readStatus(sweep) {
     if (sweep.result) return sweep.result;
     const status = sweep.sweepId
@@ -345,7 +386,7 @@ export async function activate({ storage } = {}) {
     return status;
   }
 
-  function startSweep({ snapshot, ...payload }, ac = false) {
+  function startSweep({ snapshot, comparison, ...payload }, ac = false) {
     return enqueue(async () => {
       const key = sweepKey(payload.file);
       const sessions = ac ? acSweeps : sweeps;
@@ -356,9 +397,13 @@ export async function activate({ storage } = {}) {
           return { ok: false, error: { code: "runInProgress", message: "이미 스윕이 실행 중입니다." } };
         }
       }
+      const preview = ac && comparison && tuningPlan({ ...comparison, file: payload.file, revision: payload.expectedRevision });
+      if (preview && (preview.draftRevision !== payload.expectedRevision || previous?.sweepId !== preview.sweepId)) {
+        throw Error("적용한 회로와 예상이 다릅니다.");
+      }
       const reply = await request(ac ? "acSweepStart" : "batchStart", payload);
       if (reply.ok) sessions.set(key, ac
-        ? { sweepId: reply.sweepId, snapshot, openPending: true }
+        ? { sweepId: reply.sweepId, snapshot, openPending: true, comparison: preview || undefined }
         : { batchId: reply.batchId, snapshot });
       return reply;
     });
@@ -404,7 +449,8 @@ export async function activate({ storage } = {}) {
       const open = Boolean(editor && session.openPending &&
         (sweep.done || sweep.counts.completed || sweep.counts.failed));
       if (open) session.openPending = false;
-      return { ok: true, sweep, snapshot: session.snapshot, open };
+      return { ok: true, sweep, snapshot: session.snapshot, open,
+        ...(!editor && sweep.done && session.comparison && { comparison: session.comparison }) };
     });
   }
 
@@ -474,6 +520,14 @@ export async function activate({ storage } = {}) {
       undo: payload => respond(invoke("undo", payload)),
       redo: payload => respond(invoke("redo", payload)),
       save: payload => respond(invoke("save", payload)),
+      shareTuningSource({ file, revision, document }) {
+        Object.assign(tuningState(file), { revision, document });
+        return respond({ ok: true });
+      },
+      readTuningDraft: payload => respond(readTuningDraft(payload)),
+      tuningCandidates: payload => respond(tuningCandidates(payload)),
+      tuningPreview: payload => respond(tuningPreview(payload)),
+      tuningPlan: payload => respond(tuningPlan(payload)),
       acSweepPreview: payload => respond(interactive.invoke("acSweepPreview", payload)),
       acSweepStart: payload => respond(startSweep(payload, true)),
       readAcSweep: payload => respond(readAcSweep(payload)),
@@ -498,6 +552,7 @@ export async function activate({ storage } = {}) {
     async dispose() {
       sweeps.clear();
       acSweeps.clear();
+      tuning.clear();
       await Promise.all([owner.dispose(), interactive.dispose(), background.dispose()]);
     },
   };

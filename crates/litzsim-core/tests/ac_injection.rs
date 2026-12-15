@@ -997,6 +997,14 @@ fn tuning_pi_range_and_goal_use_sample_clock_and_uninterrupted_measurements() {
             .unwrap()
             .contains(&json!("lowGainMargin"))
     );
+    assert_eq!(r["warningMessages"].as_array().unwrap().len(), 1);
+    let kp = r["draftTargets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["path"] == "/parts/PI/parameters/kp")
+        .unwrap();
+    assert_eq!(kp["value"], r["ops"][0]["value"]);
     let margin = r["summary"]["phaseMargin_deg"].as_f64().unwrap();
     assert!((93.999..94.).contains(&margin));
     assert!(

@@ -8,6 +8,12 @@ use serde_json::{Value, json};
 const LOW_GAIN_MARGIN_DB: f64 = 6.;
 const PHASE_MARGIN_TOLERANCE_DEG: f64 = 0.1;
 
+fn gain_warning(margin: Option<f64>) -> Option<&'static str> {
+    margin
+        .is_some_and(|v| v < LOW_GAIN_MARGIN_DB)
+        .then_some("최소 이득 여유가 6 dB 미만입니다.")
+}
+
 pub enum Preview {
     Edit {
         ops: Vec<Operation>,
@@ -155,6 +161,8 @@ pub fn request(
         reply["advisoryMessage"] = json!(instruction(advice));
     }
     let Some((id, mode)) = preview else {
+        let measurement = super::response(points.iter().copied(), true);
+        reply["measuredWarning"] = json!(gain_warning(measurement.summary.gain_margin));
         reply["candidates"] = list
             .eligible
             .iter()
@@ -218,13 +226,18 @@ pub fn request(
             error
         })?;
     let response = prediction.response;
+    let flat = draft.flatten().map_err(|e| json!(e))?;
+    let part = flat.numeric().0.require_part(id).map_err(|e| json!(e))?;
+    let (values, _) =
+        super::targets::collect_values(&draft, &draft.instance_info(), id, part, true)
+            .map_err(|e| json!(e))?;
+    reply["draftRevision"] = json!(draft.revision());
+    reply["draftTargets"] = json!(values);
     let mut warnings = Vec::new();
-    if response
-        .summary
-        .gain_margin
-        .is_some_and(|v| v < LOW_GAIN_MARGIN_DB)
-    {
+    let mut messages = Vec::new();
+    if let Some(message) = gain_warning(response.summary.gain_margin) {
         warnings.push("lowGainMargin");
+        messages.push(message);
     }
     if let Some(g) = goal {
         if g.margin
@@ -232,6 +245,7 @@ pub fn request(
             .is_some_and(|(m, p)| p < m - PHASE_MARGIN_TOLERANCE_DEG)
         {
             warnings.push("belowTargetPhaseMargin");
+            messages.push("최소 위상 여유가 목표에 미달합니다.");
         }
         let hit = response
             .gain_crossings
@@ -240,6 +254,7 @@ pub fn request(
         reply["goalCrossing"] = json!(hit.map(|i| i + 1));
     }
     reply["warnings"] = json!(warnings);
+    reply["warningMessages"] = json!(messages);
     reply["ops"] = json!(ops);
     reply["in"] = json!(scope);
     reply["summary"] = json!(response.summary);

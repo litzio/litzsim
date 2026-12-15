@@ -145,7 +145,7 @@ function RouteGuides({ op, view, zoom, blocked }) {
 
 export function Schematic({
   layout, handles = [], contextNet, check, yielding, view, zoom, svgRef, selectedIds, pendingPin, hoverSegment, selectedWires, showGrid, marquee, preview, ghost, suggestion, wiring, verdict, joined,
-  recordings, recordingHover, showRecording, showNames, diagnosticParts, selectedLabelId,
+  recordings, recordingHover, showRecording, showNames, diagnosticParts, selectedLabelId, tuningId,
   onSymbolDown, onPinDown, onSegmentDown, onEditLabel, onBackgroundDown, onPointerMove, onPointerUp, onPointerCancel,
   onPointerStart, onClick,
 }) {
@@ -284,6 +284,24 @@ export function Schematic({
     {ink}
 
     {marked.map(symbol => <RecordingBadge key={symbol.id} symbol={symbol} tag={recordingMarks.get(symbol.id).tag} />)}
+    {tuningId && layout.symbols.filter(s => s.id === tuningId).map(symbol => {
+      const box = boxProps(symbol.bounds, 9);
+      if (showNames) for (const label of layout.labels) {
+        if (label.partId !== tuningId) continue;
+        const extra = Math.max(0, box.y - label.bounds.min[1] + 3);
+        box.y -= extra;
+        box.height += extra;
+      }
+      // Keep the badge legible on white schematic paper in either theme.
+      const color = `color-mix(in srgb, var(--id-color-accent-blue) 68%, ${INK})`;
+      return <g pointerEvents="none" key={tuningId} data-tuning={tuningId}>
+        <rect {...box} rx={5} stroke={color} strokeWidth={3} fill="none" />
+        <g transform={`translate(${box.x + box.width / 2} ${box.y + box.height + 1})`}>
+          <rect x={-28} width={56} height={18} rx={4} fill={color} />
+          <text y={13} textAnchor="middle" style={SANS} fontSize={12} fontWeight={500} fill={PAPER}>튜닝 중</text>
+        </g>
+      </g>;
+    })}
     {/* Hit targets, drawn transparent above the ink. */}
     <g fill="none" stroke="transparent" strokeWidth={12} onPointerDown={onSegmentDown}>
       {wireHits}

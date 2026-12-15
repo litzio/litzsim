@@ -1,4 +1,5 @@
 import React from "react";
+import { repeatSettings, tuningPart } from "./compensator.js";
 import { CATEGORIES, PARTS, ROTATE_SHORTCUT, libraryCategories, partLabel, shortcutOf } from "./parts.js";
 import { Schematic, sheetView, contentBounds } from "./schematic.jsx";
 import { PartTile } from "./part-tile.jsx";
@@ -1079,7 +1080,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     return afterPartValues(() => perform(() => applyField(ops)));
   }
 
-  async function applyEdit(operation, input, { kind, started = performance.now(), review, partSession, onApplied, fileLevel, editScope, trialResult }) {
+  async function applyEdit(operation, input, { kind, started = performance.now(), review, partSession, onApplied, fileLevel, editScope, trialResult, hasDraft }) {
     // Esc restores the opening snapshot. Keep other edits out until the popover closes.
     if (activePartEdit.current !== (partSession ?? null) || partSession?.restoring) {
       throw Error("소자 값 편집을 먼저 마치세요.");
@@ -1092,6 +1093,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       : await adapter.call(operation, { document: before.rootDocument, in: scope, expectedRevision: before.revision, ...input });
     if (review && !(await review(response))) return undefined;
     const next = await restoreSheet(response.document, before, response.layout, scope);
+    if (hasDraft?.()) return;
     const variableRename = kind === "renameVariable" ? input.ops[0] : undefined;
     return acceptEdit(before, next, response.receipt, undoable, { kind, started, scope, onApplied, variableRename });
   }
@@ -1245,6 +1247,57 @@ export function Editor({ ui, adapter, fileOpen }) {
   const running = activeRun(run);
   const sweep = useSweep(adapter, file, setError);
   const ac = useAcSweep(adapter, file);
+  const [tuning, setTuning] = useState(null);
+  const tuningCommand = useRef();
+  tuningCommand.current = runTuningCommand;
+  // Popovers are outside the screen root. Variable drafts survive closing the table.
+  latest.current.tuningDraftPending = !!(variableDrafts.size || floatingEdit.current || subcircuitNameEdit);
+
+  async function runTuningCommand(message) {
+    const hasDraft = () => latest.current.tuningDraftPending || !!screenRoot.current?.querySelector("[data-circuit-draft]");
+    const notice = "회로 탭에 입력 중인 값이 있습니다. 확정하거나 취소한 뒤 다시 적용하세요.";
+    if (hasDraft()) return notice;
+    const ok = await withCommittedInputs(async () => {
+      if (hasDraft() || !await refreshDisk({ hasDraft })) return;
+      const { sheet: current, storage } = latest.current;
+      if (!sameFile(storage.file, message.file) || current.revision !== message.revision ||
+        message.sweepId !== ac.result?.sweepId || !ac.result.done) return;
+      const { token, sweepId, revision } = message;
+      const plan = await adapter.call("tuningPlan", { file, token, sweepId, revision });
+      if (hasDraft()) return;
+      if (message.type === "applyTuning") {
+        return applyNow(plan.ops, { fileLevel: !plan.in, editScope: plan.in, hasDraft });
+      }
+      if (activeRun(latestRun.current) || sweep.job.current || ac.active) return;
+      if (await ac.start(current, { revision, settings: repeatSettings(ac.result.settings), comparison: { token, sweepId } })) {
+        updateRun(null);
+        return true;
+      }
+    });
+    return ok ? null : hasDraft() ? notice : "회로 탭에서 편집 상태와 실행 결과를 확인하세요.";
+  }
+
+  useEffect(() => {
+    if (!file) return;
+    let timer;
+    const unsubscribe = adapter.channel?.subscribe(message => {
+      const current = latest.current;
+      if (!message || !sameFile(message.file, file) || !sameFile(file, current.storage.file) || !current.sheet) return;
+      const reply = error => postSignal(adapter.channel, { type: "tuningReply", file, id: message.id, error });
+      if (message.type === "tuningMarker") {
+        clearTimeout(timer);
+        setTuning(message.blockId ? message : null);
+        // An unmounted screen's channel may already be closed before cleanup.
+        if (message.blockId) timer = setTimeout(() => setTuning(null), 3500);
+      } else if (message.type === "tuningSource" && current.sheet.revision === message.revision) {
+        adapter.call("shareTuningSource", { file, revision: message.revision, document: current.sheet.rootDocument })
+          .then(() => reply(null), error => reply(failureText(error)));
+      } else if (message.type === "applyTuning" || message.type === "repeatTuning") {
+        tuningCommand.current(message).then(reply);
+      }
+    });
+    return () => { clearTimeout(timer); unsubscribe?.(); setTuning(null); };
+  }, [file, adapter.channel]);
   const shownRun = ac.progress ?? sweep.progress ?? run;
   const display = useRunDisplay(shownRun, running && stoppingRun === run.timing.revealAt);
 
@@ -1317,7 +1370,7 @@ export function Editor({ ui, adapter, fileOpen }) {
 
   useEffect(() => { reportCircuit.current?.(); }, [file, dirty, adapter]);
 
-  async function refreshDisk({ reload = false, background = false } = {}) {
+  async function refreshDisk({ reload = false, background = false, hasDraft } = {}) {
     const { sheet: current, storage } = latest.current;
     const { file, disk, pendingDisk } = storage;
     const opened = await adapter.call("inspect", reload ? { file } : { file, expectedDiskRevision: disk.diskRevision });
@@ -1333,6 +1386,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       return false;
     }
     const next = opened.revision === current.revision ? current : await restoreSheet(opened.document, current);
+    if (hasDraft?.()) return false;
     if (background && (waiting.current || drag.current || area.current || libraryDrag.current || drawing.current?.mode === "drag"
         || floatingEdit.current || screenRoot.current?.querySelector("[data-circuit-draft]:focus"))) return false;
     if (cameraKey(next.trail) !== cameraKey(current.trail)) moveTo(next, current, [], []);
@@ -2656,6 +2710,8 @@ export function Editor({ ui, adapter, fileOpen }) {
               onPointerLeave={() => { pointer.current = null; setHoverSegment(null); }}>
               <div style={{ position: "relative", width: scaled(view.width), height: scaled(view.height) }}>
                 <Schematic layout={drawnSheet.layout} handles={handles} contextNet={contextNet} check={check}
+                  tuningId={tuning && tuning.revision === sheet.revision && sameFile(tuning.file, file)
+                    ? tuningPart(tuning.blockId, sheet.trail) : undefined}
                   selectedLabelId={selection?.type === "label" ? selectedId : undefined}
                   view={view} zoom={zoom} svgRef={svgRef} selectedIds={selected.parts} diagnosticParts={diagnosticParts} pendingPin={wiring?.source.pin}
                   hoverSegment={preview || wiring ? null : hoverSegment} selectedWires={selectedWires} showGrid={showGrid} showNames={showNames} marquee={marquee}

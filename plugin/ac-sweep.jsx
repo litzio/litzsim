@@ -51,12 +51,12 @@ export function useAcSweep(adapter, file) {
   }, [file]);
 
   const { result, progress, point } = data.file === file ? data : {};
-  async function start(sheet, { settings, revision }) {
+  async function start(sheet, { settings, revision, comparison }) {
     const screen = session.current;
     setError(null);
     try {
       await adapter.call("acSweepStart", { document: sheet.rootDocument, expectedRevision: revision,
-        file, settings, snapshot: form });
+        file, settings, snapshot: form, comparison });
       if (session.current === screen) await screen.read();
       else postSignal(adapter.channel, { type: "acUpdated", file });
       return true;
