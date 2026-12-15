@@ -352,30 +352,29 @@ JSON의 `baseRevision`은 원본을 가리킵니다. 입력 순서대로 나온 
 
 ### AC 스윕
 
-[폐루프 벅 예제](../../examples/buck-ac-sweep.litzsim)는 전압 센서와 샘플러 사이에 [AC 주입](control.md#ac-주입) 블록 `INJ`가 있습니다. 30 ms에 주입을 시작하고 정착에 최소 20 ms를 줍니다.
+[폐루프 벅 예제](../../examples/buck-ac-sweep.litzsim)는 전압 센서와 샘플러 사이에 [AC 주입](control.md#ac-주입) 블록 `INJ`가 있습니다. 기본 실행에서는 기동 후 피크를 정하고 필요한 점만 정착 시간을 늘려 다시 측정합니다.
 
 ```powershell
-$file = "examples/buck-ac-sweep.litzsim"
-$result = & $cli ac-sweep $file --inject INJ --loop --warmup-s 0.03 --min-settle-s 0.02 | ConvertFrom-Json
-$result.peak
-$result.rows[0]
-$result.summary
+litzsim ac-sweep examples/buck-ac-sweep.litzsim --inject INJ --loop
 ```
 
-100 Hz부터 1 kHz까지 11점이 나옵니다. 100 Hz에서는 3주기(30 ms)가 최소 대기보다 길어 60–140 ms를 측정합니다. 피크는 약 0.050 V이고 루프 이득은 약 0.38 dB, 위상은 −86.4°입니다.
+100 Hz부터 1 kHz까지 11점이 나옵니다. 10 ms에 주입을 시작하며 자동 피크는 약 0.04985 V입니다. 100 Hz에서는 3주기(30 ms)를 기다려 40–120 ms를 측정합니다. 루프 이득은 약 0.38 dB, 위상은 −86.4°입니다. 1 kHz에서는 두 번 다시 측정해 정착 시간이 3 ms에서 27 ms로 늘어납니다.
 
 위 명령과 `--per-decade 20`을 더한 명령의 `summary`를 비교하면 위상이 가파르게 변하는 구간에서 점 간격에 따라 이득 여유가 달라집니다.
 
 | 첫 교차와 여유 | 기본 11점 | 10배당 20점(총 21점) |
 | --- | ---: | ---: |
 | 0 dB 교차 `gainCrossover_Hz` | 105.18 Hz | 105.09 Hz |
-| 위상 여유 `phaseMargin_deg` | 93.76° | 93.76° |
-| −180° 교차 `phaseCrossover_Hz` | 574.43 Hz | 555.60 Hz |
-| 이득 여유 `gainMargin_dB` | 6.71 dB | 4.97 dB |
+| 위상 여유 `phaseMargin_deg` | 93.77° | 93.75° |
+| −180° 교차 `phaseCrossover_Hz` | 574.22 Hz | 556.03 Hz |
+| 이득 여유 `gainMargin_dB` | 6.68 dB | 4.96 dB |
 
 - `--loop`는 주입 직전 V(`INJ_in`)와 직후 U(`INJ_out`)의 **−V/U**를 구합니다. `--output VC_V`를 대신 주면 VC_V/U를 측정합니다. 분모를 바꾸려면 `--input CHANNEL`을 함께 줍니다. [기록한 채널의 주파수 성분](runs.md#주파수-성분과-두-신호의-비)에서 이득은 20 log₁₀|H| dB, 위상은 (−180°, 180°]로 구합니다.
 - `--from-hz`, `--to-hz`, `--per-decade`의 기본값은 100 Hz, 주입 경로 기준 주파수의 1/10, 10배마다 10점입니다. 끝점도 포함합니다. 두 끝을 같게 주면 한 점만 잽니다. 기준의 1/10 초과에는 `aboveRecommendedBand` 경고가 붙고 절반 이상은 `frequencyOutOfRange`로 실패합니다.
-- `--warmup-s`를 생략하면 회로의 종료 시각 `stopTime_s`까지 기동합니다. 주입 뒤 `--min-settle-s`(기본 0초)와 `--settle-cycles`(기본 3주기) 중 긴 시간을 기다린 뒤 `--cycles`(기본 8주기) 동안 측정합니다. 스윕 실행은 회로의 기록 간격 설정과 관계없이 해석 간격으로 기록합니다.
+- `--warmup-s`를 생략하면 회로의 종료 시각 `stopTime_s`까지 기동합니다. 주입 뒤 `--settle-cycles`(기본 3주기)를 기다리고 `--cycles`(기본 8주기) 동안 측정합니다. 스윕은 회로의 기록 간격 설정과 관계없이 해석 간격으로 기록합니다.
+- `--min-settle-s`를 생략하면 측정 구간 앞뒤 절반의 이득 차이가 0.2 dB 또는 위상 차이가 2°를 넘을 때 해당 점만 처음부터 다시 실행합니다. 정착을 9→27→81주기로 늘리되 이미 기다린 주기 수보다 긴 단계만 씁니다. 최대 세 번 다시 재고 마지막 결과를 씁니다. 홀수 측정 주기처럼 두 절반을 비교할 수 없거나 측정에 실패하면 다시 실행하지 않습니다.
+- `--min-settle-s`를 지정하면 해당 시간과 `--settle-cycles` 중 긴 쪽을 기다리고 한 번만 측정합니다. `--min-settle-s 0`도 자동 재실행을 끕니다.
+- `settleSelection`에 정착 결정 방법이 나옵니다. 각 행의 `settleMethod`는 자동이면 `automatic`, 지정이면 `explicit`입니다. `settle_s`는 주입 후 최종 정착 시간(초), `retryCount`는 다시 잰 횟수입니다. 표준 오류의 표에서는 `(retries=2)`처럼 표시합니다.
 - `--peak`은 신호 단위의 양수입니다. 생략하면 주입 없이 한 번 기동해 마지막 1/6 구간을 기준 주파수의 정수 주기로 내림해(최소 한 주기) 시간 가중 평균을 구합니다. 평균 절댓값의 2%를 모든 점에 씁니다. 결과의 `peak`과 `peakSelection`에서 값과 결정 방법을 확인합니다. 한 주기보다 짧게 기동했거나 평균 절댓값이 10⁻⁹ 이하 또는 RMS의 1% 이하이면 `peakRequired`로 중단합니다. 이때는 `--peak`을 지정하거나 직류 운전값이 있는 센서 출력에 블록을 두고 충분히 기동합니다.
 - 매 주파수에서 초기조건부터 독립 실행합니다. `--jobs`의 기본값은 [일괄 실행](#운전점-일괄-실행)과 같고 `--jobs 1`로 순차 실행합니다. 표준 오류의 표와 표준 출력의 JSON은 주파수 순서입니다. 실패한 점은 `error`와 빈 이득·위상을 남기고 계속합니다. 하나라도 실패하면 `ok: false`이고 종료 코드는 0이 아닙니다.
 
@@ -385,9 +384,9 @@ $result.summary
 - `gainCrossings`는 0 dB, `phaseCrossings`는 −180°를 지나는 모든 지점입니다. 이웃한 완료 점 사이에서 로그 주파수에 대해 이득 dB와 이어 붙인 위상을 선형 보간합니다. 각 항목의 `bracket_Hz`와 `warned`는 두 끝의 주파수와 경고 여부를 같은 순서로 담습니다. 기준에 정확히 닿은 점은 한 번만 세고, 기준에 머무는 동안에는 첫 점만 셉니다.
 - 루프 이득에서 위상 여유는 첫 0 dB 교차의 위상에 180°를 더한 값입니다. 이득 여유는 첫 −180° 교차에서 이득(dB)의 부호를 바꾼 값입니다. `phaseMarginStatus`와 `gainMarginStatus`는 값이 있으면 `available`, 측정 범위에서 교차가 없으면 `none`입니다. 전송비는 0 dB 교차만 구하고 두 상태 모두 `notApplicable`입니다. 값이 없는 칸은 `null`입니다.
 
-`referenceAmplitude`와 `responseAmplitude`는 분모와 분자 성분의 피크입니다. 측정 중 기록 간격이 교란 반주기 이상으로 벌어지거나, 루프에서 돌아온 성분이 주입 피크의 0.1% 미만이거나, 짝수 주기의 앞뒤 절반에서 비가 1 dB 또는 5°보다 크게 다르거나 비를 구하지 못하면 `weakResponse`가 표시됩니다. 해석 간격을 줄이거나 정착 시간과 측정 주기 수를 늘리고 필요하면 피크를 키워 확인합니다. `clipped`는 측정 중 경로의 제한기·PI·적분기 출력이나 듀티·가변 PWM 주파수 지령이 한계에 닿았다는 뜻입니다. 피크를 줄여 확인합니다. 자동 재시도는 없습니다. 분모 소실(`noReference`), 응답 소실(`noResponse`), 불완전한 구간(`incompleteWindow`)은 측정 실패입니다.
+`referenceAmplitude`와 `responseAmplitude`는 분모와 분자 성분의 피크입니다. 측정 중 기록 간격이 교란 반주기 이상으로 벌어지거나, 루프에서 돌아온 성분이 주입 피크의 0.1% 미만이거나, 짝수 주기의 앞뒤 절반에서 비가 1 dB 또는 5°보다 크게 다르거나 비를 구하지 못하면 `weakResponse`가 표시됩니다. 해석 간격을 줄이거나 정착 시간과 측정 주기 수를 늘리고 필요하면 피크를 키워 확인합니다. `clipped`는 측정 중 경로의 제한기·PI·적분기 출력이나 듀티·가변 PWM 주파수 지령이 한계에 닿았다는 뜻입니다. 피크를 줄여 확인합니다. `clipped` 자체는 재실행 사유가 아닙니다. 재실행 문턱과 경고 문턱은 다르며 경고는 마지막 측정에 적용됩니다. 분모 소실(`noReference`), 응답 소실(`noResponse`), 불완전한 구간(`incompleteWindow`)은 측정 실패입니다.
 
-`runDirectory`의 `case.json`에 원본 `baseRevision`, `injection`(블록, 주파수, 실제 피크, 시작 시각, 모드와 채널, 정착·측정 설정), `window`(측정 시작과 끝)가 남습니다. 한 점을 재현하려면 같은 폴더의 `circuit.litzsim`에 `ac-sweep`을 실행하고 두 끝에 같은 주파수, `--peak`에 실제 피크, `--warmup-s`에 `start_s`를 넣고 나머지 설정을 맞춥니다. [자동 정리](runs.md#실행-보관과-정리)된 점은 `runDirectory: null`, `runDirectoryReason: "pruned"`로 표시하고 `runId`와 측정값은 유지합니다. `sizeBytes`는 정리 전에 측정한 실행 폴더 크기입니다. 표와 교차는 [스윕 요약](runs.md#ac-스윕-요약)에서 다시 읽습니다.
+`runDirectory`의 `case.json`에 원본 `baseRevision`, `injection`(블록, 주파수, 실제 피크, 시작 시각, 모드와 채널, 정착·측정 설정), `window`(측정 시작과 끝)가 남습니다. 한 점을 재현하려면 같은 폴더의 `circuit.litzsim`에 `ac-sweep`을 실행하고 두 끝에 같은 주파수, `--peak`에 실제 피크, `--warmup-s`에 `start_s`, `--min-settle-s`에 해당 행의 `settle_s`를 넣고 나머지 설정을 맞춥니다. 같은 점을 다시 잴 때는 실행 폴더 하나를 사용하며 최종 시도의 파형과 설정만 남습니다. [자동 정리](runs.md#실행-보관과-정리)된 점은 `runDirectory: null`, `runDirectoryReason: "pruned"`로 표시하고 `runId`와 측정값은 유지합니다. `sizeBytes`는 정리 전에 측정한 실행 폴더 크기입니다. 표와 교차는 [스윕 요약](runs.md#ac-스윕-요약)에서 다시 읽습니다.
 
 점별 파형에는 시간, 측정 채널과 한계 판정 채널만 남습니다. 전체 신호를 확인하려면 기록 설정이 남아 있는 원본 사본에서 `case.json`의 주파수·피크·시간 조건을 맞추고 `--loop` 대신 `--output VC_V`처럼 보고 싶은 채널을 하나씩 지정해 그 점만 반복 실행합니다.
 

@@ -12,6 +12,9 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, ffi::OsString, path::Path};
 
 const AUTO_FRACTION: f64 = 0.02;
+const RETRY_CYCLES: [usize; 3] = [9, 27, 81];
+const RETRY_DB: f64 = 0.2;
+const RETRY_DEG: f64 = 2.;
 
 pub fn execute(file: &Path, options: &[OsString]) -> Response {
     let file = file.canonicalize().map_err(io_error)?;
@@ -54,6 +57,7 @@ pub fn execute(file: &Path, options: &[OsString]) -> Response {
         }
     };
     let reference = solver::injection_reference_hz(&source.document, id).map_err(|e| json!(e))?;
+    let explicit_settle = args.contains_key("--min-settle-s");
     let explicit_peak = args.contains_key("--peak");
     let mut number = |key: &str, default: f64| match args.remove(key) {
         Some(v) => v
@@ -95,7 +99,14 @@ pub fn execute(file: &Path, options: &[OsString]) -> Response {
     } else {
         automatic_peak(&doc, id, warm, reference)?
     };
+    let selection = if explicit_settle {
+        json!({"method":"explicit","minSettle_s":wait})
+    } else {
+        json!({"method":"automatic", "retryCycles":RETRY_CYCLES,
+               "gainThreshold_dB":RETRY_DB, "phaseThreshold_deg":RETRY_DEG})
+    };
     let settings = json!({
+        "settleSelection": selection,
         "blockId": id, "peak": peak, "peakSelection": method, "start_s": warm,
         "mode": if loop_gain {"loop"} else {"transfer"}, "input": channels[0], "output": channels[1],
         "minSettle_s": wait, "settleCycles": settle, "cycles": cycles, "reference_Hz": reference
@@ -114,7 +125,8 @@ pub fn execute(file: &Path, options: &[OsString]) -> Response {
         .map(|&hz| {
             let mut row = json!({
                 "frequency_Hz": hz, "gain_dB": null, "phase_deg": null, "status": "notRun",
-                "warnings": [], "runId": null, "runDirectory": null
+                "warnings": [], "runId": null, "runDirectory": null,
+                "settleMethod": selection["method"], "settle_s": null, "retryCount": 0
             });
             if hz > reference / 10. {
                 warn(&mut row, "aboveRecommendedBand");
@@ -125,7 +137,7 @@ pub fn execute(file: &Path, options: &[OsString]) -> Response {
     let mut table = json!({
         "ok": false, "baseRevision": source.revision,
         "simulationRevision": source.document.simulation_revision(),
-        "peak": peak, "peakSelection": method, "reference_Hz": reference, "settings": settings,
+        "peak": peak, "peakSelection": method, "reference_Hz": reference, "settings": settings, "settleSelection": selection,
         "rows": rows
     });
     table["settings"]["from_Hz"] = json!(from);
@@ -138,12 +150,16 @@ pub fn execute(file: &Path, options: &[OsString]) -> Response {
         jobs,
         |index, row| {
             let hz = frequencies[index];
-            let start = warm + wait.max(settle as f64 / hz);
+            let delay = wait.max(settle as f64 / hz);
+            row["settle_s"] = json!(delay);
+            let start = warm + delay;
             let end = start + cycles as f64 / hz;
             let candidate = ac_sweep::window(&doc, start, end).map_err(|e| json!(e))?;
             let flat = runs::validated_run(&candidate)?;
             let mut injection = settings.clone();
             injection["frequency_Hz"] = json!(hz);
+            injection["settle_s"] = json!(delay);
+            injection["retryCount"] = json!(0);
             let record = json!({
                 "baseRevision": source.revision, "caseId": format!("ac-{}",index+1),
                 "injection": injection, "window": {"from_s": start, "to_s": end}
@@ -170,23 +186,55 @@ pub fn execute(file: &Path, options: &[OsString]) -> Response {
                     peak,
                     start_s: warm,
                 };
-                let result = runs::stage_simulation(&path, &Default::default(), |observe| {
-                    litzsim_core::waves::record_only(&recorded, || {
-                        solver::simulate_with_injections(&candidate, &[tone], observe)
-                    })
-                });
+                let mut attempt = row.clone();
+                let mut retries = RETRY_CYCLES.into_iter().filter(|&n| n > settle);
+                let mut candidate = candidate;
+                let (mut start, mut end) = (start, end);
+                let mut measured = Ok(());
+                // Keep a single admission and publish only the last attempt.
+                let staged = (|| {
+                    loop {
+                        runs::stage_simulation(&path, &Default::default(), |observe| {
+                            litzsim_core::waves::record_only(&recorded, || {
+                                solver::simulate_with_injections(&candidate, &[tone], observe)
+                            })
+                        })?;
+                        measured = litzsim_core::waves::read(&path.join(runs::STAGED))
+                            .map_err(io_error)
+                            .and_then(|wave| {
+                                analysis.measure(&wave, tone, start, end, &mut attempt)
+                            });
+                        if explicit_settle || measured.is_err() || !needs_retry(&attempt) {
+                            break;
+                        }
+                        let Some(next) = retries.next() else { break };
+                        let delay = next as f64 / tone.frequency_hz;
+                        start = warm + delay;
+                        end = start + cycles as f64 / tone.frequency_hz;
+                        candidate = ac_sweep::window(&doc, start, end).map_err(|e| json!(e))?;
+                        runs::validated_run(&candidate)?;
+                        let count = row["retryCount"].as_u64().unwrap() + 1;
+                        if !restart(&path, &candidate, next, delay, count, start, end)? {
+                            break;
+                        }
+                        row["settle_s"] = json!(delay);
+                        row["retryCount"] = json!(count);
+                        attempt = row.clone();
+                    }
+                    Ok(())
+                })();
                 let (status, control) =
-                    runs::publish_result(&path, |stopping| if stopping { Ok(()) } else { result })?;
+                    runs::publish_result(&path, |stopping| if stopping { Ok(()) } else { staged })?;
                 drop(control);
                 if status.state != State::Completed {
                     return Err(status
                         .error
                         .unwrap_or_else(|| error("runNotCompleted", "Simulation stopped")));
                 }
+                *row = attempt;
                 row["sizeBytes"] = json!(runs::directory_size(&path).ok());
                 row["solverWarnings"] = json!(status.warnings);
-                let wave = litzsim_core::waves::read(&path.join(runs::RESULT)).map_err(io_error)?;
-                analysis.measure(&wave, tone, start, end, row)
+                measured
             });
             match result {
                 Ok(()) => row["status"] = json!("completed"),
@@ -238,6 +286,48 @@ pub fn execute(file: &Path, options: &[OsString]) -> Response {
     Ok(table)
 }
 
+fn needs_retry(row: &Value) -> bool {
+    let diff = &row["halfWindowDifference"];
+    matches!((diff["gain_dB"].as_f64(), diff["phase_deg"].as_f64()),
+        (Some(db), Some(deg)) if db > RETRY_DB || deg > RETRY_DEG)
+}
+
+// The run is still private to this point. Never restart a stopped run or
+// expose a completed status with an earlier waveform and a later window.
+fn restart(
+    path: &Path,
+    doc: &Document,
+    cycles: usize,
+    delay: f64,
+    count: u64,
+    start: f64,
+    end: f64,
+) -> Result<bool, Value> {
+    let _control = runs::control(path)?;
+    let mut status: runs::Status = runs::read_json(&path.join(runs::STATUS)).map_err(io_error)?;
+    if status.state != State::Running {
+        return Ok(false);
+    }
+    let mut record: Value = runs::read_json(&path.join("case.json")).map_err(io_error)?;
+    record["injection"]["settleCycles"] = json!(cycles);
+    record["injection"]["settle_s"] = json!(delay);
+    record["injection"]["retryCount"] = json!(count);
+    record["window"] = json!({"from_s":start, "to_s":end});
+    let mode = circuit::SaveMode::Replace {
+        expected_disk_revision: &status.revision,
+    };
+    status.revision = circuit::save(&path.join(runs::SNAPSHOT), doc, mode).map_err(|e| json!(e))?;
+    runs::replace_json(path, "case.json", &record).map_err(io_error)?;
+    status.simulation_revision = Some(doc.simulation_revision());
+    status.stop_time = doc.stop_time_s();
+    status.output_start = doc.output_start_s();
+    status.simulated_time = 0.;
+    status.written_time = None;
+    runs::write_status(path, &status).map_err(io_error)?;
+    runs::cleanup_staged(path);
+    Ok(true)
+}
+
 pub(in crate::runs) fn summarize(table: &mut Value) {
     let loop_gain = table["settings"]["mode"] == "loop";
     let rows = table["rows"].as_array_mut().unwrap();
@@ -275,9 +365,15 @@ fn print_table(rows: &mut [Value]) {
             row["runDirectory"] = Value::Null;
             row["runDirectoryReason"] = json!("pruned");
         }
+        let retries = row["retryCount"].as_u64().unwrap_or(0);
+        let note = if retries > 0 {
+            format!(" (retries={retries})")
+        } else {
+            String::new()
+        };
         let cell = |key: &str| row[key].as_f64().map_or("-".into(), |v| format!("{v:.5}"));
         eprintln!(
-            "{}\t{}\t{}\t{}{} {} {} {}",
+            "{}\t{}\t{}\t{}{}{note} {} {} {}",
             row["frequency_Hz"],
             cell("gain_dB"),
             cell("phase_deg"),

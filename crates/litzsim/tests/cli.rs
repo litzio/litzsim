@@ -4700,6 +4700,126 @@ fn ac_sweep_rejects_channel_collisions_before_recording_or_saving_a_summary() {
 }
 
 #[test]
+fn ac_sweep_retries_only_unsettled_points_and_saves_the_final_attempt() {
+    let folder = TestDirectory::new("ac-settle");
+    let file = "buck.litzsim";
+    std::fs::write(
+        folder.0.join(file),
+        include_bytes!("../../../examples/buck-ac-sweep.litzsim"),
+    )
+    .unwrap();
+    let args = [
+        "ac-sweep",
+        file,
+        "--inject",
+        "INJ",
+        "--loop",
+        "--from-hz",
+        "1000",
+    ];
+    let two = [&args[..], &["--to-hz", "4999.99", "--per-decade", "1"]].concat();
+    let output = folder
+        .command()
+        .current_dir(&folder.0)
+        .args(&two)
+        .output()
+        .unwrap();
+    let auto: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(output.status.success(), "{auto}");
+    let table = String::from_utf8(output.stderr).unwrap();
+    assert!(table.lines().nth(1).unwrap().contains("retries=2"));
+    assert!(table.lines().nth(2).unwrap().contains("retries=3"));
+    assert_eq!(auto["settleSelection"]["method"], "automatic");
+    let rows = auto["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    let point = &rows[0];
+    assert_eq!(point["frequency_Hz"], 1000.);
+    assert_eq!(point["settleMethod"], "automatic");
+    assert_eq!(point["retryCount"], 2);
+    assert_eq!(point["settle_s"], 0.027);
+    assert_eq!(point["warnings"], json!([]));
+    // Same circuit with 40 ms warmup and 40 ms minimum settling (#769).
+    assert!((point["gain_dB"].as_f64().unwrap() + 24.315413).abs() <= 0.2);
+    assert!((point["phase_deg"].as_f64().unwrap() - 142.370018).abs() <= 2.);
+    let capped = &rows[1];
+    assert_eq!(capped["frequency_Hz"], 4999.99);
+    assert_eq!(capped["retryCount"], 3);
+    assert_eq!(capped["settle_s"], json!(81. / 4999.99));
+    assert_eq!(
+        capped["warnings"],
+        json!(["aboveRecommendedBand", "weakResponse"])
+    );
+    assert!(
+        capped["halfWindowDifference"]["phase_deg"]
+            .as_f64()
+            .unwrap()
+            > 5.
+    );
+
+    let saved = folder.run(
+        &["runs", file, "--sweep", auto["sweepId"].as_str().unwrap()],
+        true,
+    );
+    assert_eq!(saved["sweep"], auto);
+    let runs = folder.run(&["runs", file], true);
+    assert_eq!(runs["runs"].as_array().unwrap().len(), 2);
+    let dir = Path::new(point["runDirectory"].as_str().unwrap());
+    let case: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("case.json")).unwrap()).unwrap();
+    let inj = &case["injection"];
+    assert_eq!(inj["settleCycles"], 27);
+    assert_eq!(inj["retryCount"], point["retryCount"]);
+    assert_eq!(inj["settle_s"], point["settle_s"]);
+    assert_eq!(case["window"]["from_s"], json!(0.01 + 0.027));
+    let serial = folder.run(&[&two[..], &["--jobs", "1"]].concat(), true);
+    for (i, row) in rows.iter().enumerate() {
+        for key in [
+            "frequency_Hz",
+            "gain_dB",
+            "phase_deg",
+            "settle_s",
+            "retryCount",
+            "warnings",
+        ] {
+            assert_eq!(serial["rows"][i][key], row[key]);
+        }
+    }
+}
+
+#[test]
+fn ac_sweep_explicit_zero_and_odd_windows_do_not_retry() {
+    let folder = TestDirectory::new("ac-manual");
+    std::fs::write(
+        folder.0.join("buck.litzsim"),
+        include_bytes!("../../../examples/buck-ac-sweep.litzsim"),
+    )
+    .unwrap();
+    let args = [
+        "ac-sweep",
+        "buck.litzsim",
+        "--inject",
+        "INJ",
+        "--loop",
+        "--from-hz",
+        "1000",
+        "--to-hz",
+        "1000",
+    ];
+    let manual = folder.run(&[&args[..], &["--min-settle-s", "0"]].concat(), true);
+    assert_eq!(manual["settleSelection"]["method"], "explicit");
+    let row = &manual["rows"][0];
+    assert_eq!(row["settleMethod"], "explicit");
+    assert_eq!(row["settle_s"], 0.003);
+    assert_eq!(row["retryCount"], 0);
+    assert_eq!(row["warnings"], json!(["weakResponse"]));
+    let odd = folder.run(&[&args[..], &["--cycles", "3"]].concat(), true);
+    let row = &odd["rows"][0];
+    assert!(row.get("halfWindowDifference").is_none());
+    assert_eq!(row["retryCount"], 0);
+    assert_eq!(row["settle_s"], 0.003);
+}
+
+#[test]
 fn ac_sweep_preserves_order_pruned_values_failures_and_single_point_replay() {
     use std::fs;
     let folder = TestDirectory::new("ac-order");
@@ -4753,6 +4873,7 @@ fn ac_sweep_preserves_order_pruned_values_failures_and_single_point_replay() {
         }
         for r in &rows[10..] {
             assert_eq!(r["error"]["code"], "frequencyOutOfRange");
+            assert_eq!(r["retryCount"], 0);
             assert!(r["unwrappedPhase_deg"].is_null());
             assert!(r["gain_dB"].is_null() && r["phase_deg"].is_null());
             assert_eq!(r["warnings"], json!(["aboveRecommendedBand"]));
@@ -5042,6 +5163,7 @@ fn ac_sweep_requires_a_peak_at_zero_and_checks_unrecorded_limits() {
         false,
     );
     assert_eq!(zero["rows"][0]["error"]["code"], "noReference");
+    assert_eq!(zero["rows"][0]["retryCount"], 0);
     assert!(zero["rows"][0]["gain_dB"].is_null());
     assert_eq!(zero["rows"][0]["warnings"], json!(["clipped"]));
 

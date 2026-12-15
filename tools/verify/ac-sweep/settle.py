@@ -1,4 +1,5 @@
 """Compare settling policies for #769 with the worktree release CLI."""
+import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -34,9 +35,9 @@ def prepare(kind):
     return doc["simulation"]["stopTime_s"]
 
 
-def sweep(kind, *args, copy=""):
+def sweep(kind, *args, copy="", cli=CLI):
     mode = ["--output", "VC_V"] if kind == "plant" else ["--loop"]
-    cmd = [CLI, "ac-sweep", WORK / f"{kind}{copy}.litzsim", "--inject", "INJ", *mode, *map(str, args)]
+    cmd = [cli, "ac-sweep", WORK / f"{kind}{copy}.litzsim", "--inject", "INJ", *mode, *map(str, args)]
     proc = subprocess.run(cmd, capture_output=True)
     if proc.returncode:
         raise RuntimeError((proc.stdout + proc.stderr).decode("utf8"))
@@ -86,7 +87,7 @@ def probe(kind, warm, hz):
     width = 1 if hz == 100 else 4
     count = min(80, round(.04 * hz)) // width
     run = sweep(kind, "--from-hz", hz, "--to-hz", hz, "--settle-cycles", 0,
-                "--cycles", count * width)
+                "--cycles", count * width, "--min-settle-s", 0)
     path = Path(run["rows"][0]["runDirectory"]) / "result.litzwave"
     wave = read_wave(path)
     channels = ["INJ_out", "VC_V" if kind == "plant" else "INJ_in"]
@@ -171,7 +172,7 @@ def measure(kind):
                 rows = sweep(kind, "--min-settle-s", wait, "--peak", peak)["rows"]
                 waits, extra = [wait], 1
             else:
-                base = sweep(kind)
+                base = sweep(kind, "--min-settle-s", 0)
                 peak = base["peak"]
                 if method == "retry":
                     rows, waits, extra = retry(kind, base, LIMITS[1])
@@ -196,7 +197,34 @@ def measure(kind):
     return results
 
 
+def integrated(kind, before):
+    prepare(kind)
+    ref = reference(kind)
+    times = {"before": [], "after": []}
+    for _ in range(3):
+        for name, cli in (("before", before), ("after", CLI)):
+            start = perf_counter()
+            result = sweep(kind, cli=cli)
+            seconds = perf_counter() - start
+            times[name].append(seconds)
+            rows = result["rows"]
+            check = assess(kind, rows, ref)
+            retries = [r.get("retryCount", 0) for r in rows]
+            print(kind, name, seconds, check, "retries", retries, flush=True)
+            if name == "after" and not check["passed"]:
+                raise ValueError("integrated sweep outside acceptance limits")
+    print(kind, "best seconds", {k: min(v) for k, v in times.items()}, flush=True)
+
+
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--before", type=Path, help="compare this earlier CLI with the local build")
+    args = parser.parse_args()
+    if args.before:
+        for kind in REFERENCE:
+            integrated(kind, args.before.resolve())
+        raise SystemExit
+
     summaries = {kind: measure(kind) for kind in REFERENCE}
     print(json.dumps(summaries, indent=2))
     for policy in ("default", "probe", "retry"):
