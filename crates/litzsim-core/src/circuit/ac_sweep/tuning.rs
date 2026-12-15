@@ -99,6 +99,9 @@ pub struct Candidate {
 pub struct Candidates {
     pub eligible: Vec<Candidate>,
     pub excluded: BTreeMap<String, &'static str>,
+    /// Loop-wide advice. With `sampledCurrent`, ripple can shift the predicted
+    /// phase margin by several degrees. Measure again after applying the edit.
+    pub advisory: Option<&'static str>,
 }
 
 type Graph<'a> = BTreeMap<&'a str, Vec<&'a str>>;
@@ -116,6 +119,7 @@ struct Paths<'a> {
     outputs: Graph<'a>,
     periods: BTreeMap<&'a str, f64>,
     sampling: LoopSampling,
+    advisory: Option<&'static str>,
 }
 
 fn dependencies<'a>(doc: &'a Document, injection: &str) -> Result<Paths<'a>, Error> {
@@ -169,6 +173,7 @@ fn dependencies<'a>(doc: &'a Document, injection: &str) -> Result<Paths<'a>, Err
     }
     let periods = crate::solver::sweep_sample_periods(doc, injection)?;
     let mut sampling = LoopSampling::NoHold;
+    let mut samples_injection = false;
     for &id in periods.keys() {
         // Command latches constrain the PI rate but do not hold a loop signal.
         if matches!(
@@ -179,14 +184,25 @@ fn dependencies<'a>(doc: &'a Document, injection: &str) -> Result<Paths<'a>, Err
         {
             continue;
         }
-        // A held output invalidates the measurement only when it reaches INJ
-        // over signal wires, without passing through the power stage.
+        // A held output prevents prediction when it reaches INJ over
+        // signal wires, without passing through the power stage.
         if reaches(&downstream, id, injection, None) {
             sampling = LoopSampling::InjectionAfterSampler;
+            samples_injection = false;
             break;
         }
         sampling = LoopSampling::Sampled;
+        samples_injection |= reaches(&downstream, injection, id, None);
     }
+    // Require sensor -> INJ -> hold on one signal path. A closed inner
+    // current loop does not sample the outer voltage feedback signal.
+    let advisory = (samples_injection
+        && circuit.parts.iter().any(|(id, part)| {
+            part.kind == "currentSensor"
+                && reaches(&downstream, id, injection, None)
+                && reaches(&edges, injection, id, None)
+        }))
+    .then_some("sampledCurrent");
     Ok(Paths {
         circuit,
         edges,
@@ -194,6 +210,7 @@ fn dependencies<'a>(doc: &'a Document, injection: &str) -> Result<Paths<'a>, Err
         outputs: downstream,
         periods,
         sampling,
+        advisory,
     })
 }
 
@@ -304,7 +321,10 @@ pub fn candidates(measured: &Document, injection: &str) -> Result<Candidates, Er
     let flat = measured.flatten()?;
     let numeric = flat.numeric();
     let paths = dependencies(numeric, injection)?;
-    let mut result = Candidates::default();
+    let mut result = Candidates {
+        advisory: paths.advisory,
+        ..Candidates::default()
+    };
     let instances = measured.instance_info();
     for (id, part) in &numeric.0.parts {
         if !matches!(part.kind.as_str(), "pi" | "gain" | TRANSFER_FUNCTION_KIND) {
@@ -330,6 +350,8 @@ pub struct Prediction {
     /// One entry per original row, with an error code for each gap.
     pub points: Vec<Result<Point, &'static str>>,
     pub response: Response,
+    /// Same loop advice as [Candidates::advisory], independent of point warnings.
+    pub advisory: Option<&'static str>,
 }
 
 fn estimate(old: &Compensator, new: &Compensator, mut p: Point) -> Result<Point, &'static str> {
@@ -413,5 +435,9 @@ pub fn predict(
         .map(|p| estimate(&before, &after, p.ok_or("missingMeasurement")?))
         .collect();
     let response = response(points.iter().map(|p| p.as_ref().ok().copied()), true);
-    Ok(Prediction { points, response })
+    Ok(Prediction {
+        points,
+        response,
+        advisory: paths.advisory,
+    })
 }

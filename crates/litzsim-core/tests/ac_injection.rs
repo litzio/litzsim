@@ -276,11 +276,13 @@ fn tuning_sampled_buck_predicts_all_three_crossings_from_original_rows() {
         serde_json::from_str(include_str!("../../../examples/buck-ac-sweep.litzsim")).unwrap();
     let base = read(&source);
     let list = candidates(&base, "INJ").unwrap();
+    assert_eq!(list.advisory, None);
     assert_eq!(list.eligible.len(), 1);
     assert_eq!(list.eligible[0].id, "PI");
     assert_eq!(list.eligible[0].targets.len(), 2);
     source["parts"]["PI"]["parameters"]["kp"] = json!(0.05);
     let result = predict(&base, &read(&source), "INJ", "PI", rows).unwrap();
+    assert_eq!(result.advisory, None);
     let hits = &result.response.gain_crossings;
     assert_eq!(hits.len(), 3);
     for (hit, hz) in hits.iter().zip([108.83460123, 442.79294160, 514.91013188]) {
@@ -511,16 +513,30 @@ fn tuning_rejects_continuous_compensators_in_sampled_loops() {
     assert_excluded(&chain, "TF", "sampledLoop");
     assert_excluded(&chain, "PI", "sampledLoop");
 
-    // A filter ahead of the injection still shares the sampled current loop.
+    let filter = doc["parts"]["TF"].take();
+    let mut doc = split(BUCK, "voltage_sense");
     doc["parts"]["VS"]["type"] = json!("currentSensor");
     doc["nets"]["ground"] = json!(["GND.ref", "V1.n", "D1.a", "C1.n", "R1.n", "VC.n"]);
     doc["nets"]["sense"] = json!(["L1.n", "VS.p"]);
     doc["nets"]["output"] = json!(["VS.n", "C1.p", "R1.p", "VC.p"]);
+    let current = read(&doc);
+    let list = candidates(&current, "AC1").unwrap();
+    assert_eq!(list.eligible[0].id, "PI");
+    assert_eq!(list.advisory, Some("sampledCurrent"));
+    let rows = [sample(800., 1., -130.), sample(950., -1., -140.)];
+    let preview = predict(&current, &current, "AC1", "PI", rows).unwrap();
+    assert_eq!(preview.advisory, list.advisory);
+    assert!(preview.response.summary.phase_margin.is_some());
+    assert!(!preview.response.summary.warned);
+
+    // A filter ahead of the injection still shares the sampled current loop.
+    doc["parts"]["TF"] = filter;
     doc["nets"]["voltage_sense"] = json!(["VS.out", "TF.in"]);
     doc["nets"]["filter"] = json!(["TF.out", "AC1.in"]);
-    doc["nets"]["duty"] = json!(["PI.out", "PWM.duty"]);
     assert_excluded(&doc, "TF", "sampledLoop");
-    assert_eq!(candidates(&read(&doc), "AC1").unwrap().eligible[0].id, "PI");
+    let list = candidates(&read(&doc), "AC1").unwrap();
+    assert_eq!(list.eligible[0].id, "PI");
+    assert_eq!(list.advisory, Some("sampledCurrent"));
 
     // An explicit PI clock alone is also a hold, even without a sampler.
     doc["parts"].as_object_mut().unwrap().remove("ZOH_V");
@@ -625,6 +641,7 @@ fn tuning_series_candidates_resolve_labels_and_reject_both_kinds_of_bypass() {
         "freq",
     ));
     let list = candidates(&clllc, "AC1").unwrap();
+    assert_eq!(list.advisory, None);
     assert_eq!(
         list.eligible
             .iter()
@@ -641,6 +658,11 @@ fn tuning_series_candidates_resolve_labels_and_reject_both_kinds_of_bypass() {
     let dual = include_str!("../../../examples/buck-dual-loop.litzsim");
     let outer = read(&split(dual, "voltage_sample"));
     let list = candidates(&outer, "AC1").unwrap();
+    assert_eq!(list.advisory, None);
+    assert_eq!(
+        predict(&outer, &outer, "AC1", "PI_V", []).unwrap().advisory,
+        None
+    );
     assert_eq!(list.eligible.len(), 1);
     assert_eq!(list.eligible[0].id, "PI_V");
     assert_eq!(list.excluded["PI_I"], "feedback");
