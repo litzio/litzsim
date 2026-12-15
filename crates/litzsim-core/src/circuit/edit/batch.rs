@@ -1,6 +1,6 @@
 //! Operating points on a single, immutable source document.
 use super::{Circuit, Document, Error, Operation, check_revision, in_definition, parameter_path};
-use crate::circuit::{present, unique_map};
+use crate::circuit::{present, unique_map, variables};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -313,7 +313,7 @@ impl Batch {
                     .evaluated_parameters()
                     .variables
                     .get(name.as_str())
-                    .map(|v| v.value),
+                    .and_then(|v| v.value.number()),
                 _ => None,
             };
             let value = value.ok_or_else(|| invalid(format!(
@@ -373,11 +373,26 @@ impl Batch {
         for (&scope, edits) in &groups {
             let mut scoped = scope.map(|name| next.0.body(name)).transpose()?;
             let body = scoped.as_mut().unwrap_or(&mut next.0);
+            // Check the original kind before any assignment can erase an expression.
+            let original = variables::variable_values(&body.variables)?;
             for (_, op) in edits {
-                if let Operation::SetVariable { name, .. } = op
-                    && !body.variables.contains_key(name)
-                {
-                    return Err(Error::invalid(name, "Unknown variable"));
+                if let Operation::SetVariable { name, .. } = op {
+                    let value = original
+                        .get(name)
+                        .ok_or_else(|| Error::invalid(name, "Unknown variable"))?;
+                    if value.number().is_none() {
+                        let error = Error::invalid(
+                            name,
+                            format!(
+                                "Batch target {name} is an s-expression. Select a numeric variable"
+                            ),
+                        )
+                        .at("domain", variables::variable_path(name));
+                        return Err(match scope {
+                            Some(name) => in_definition(error, name),
+                            None => error,
+                        });
+                    }
                 }
                 body.apply(op).map_err(|e| match scope {
                     Some(name) => in_definition(e, name),
@@ -406,9 +421,10 @@ impl Batch {
                         .get(id.as_str())
                         .and_then(|p| p.get(key.as_str()))
                         .and_then(|v| v.as_f64()),
-                    Operation::SetVariable { name, .. } => {
-                        resolved.variables.get(name.as_str()).map(|v| v.value)
-                    }
+                    Operation::SetVariable { name, .. } => resolved
+                        .variables
+                        .get(name.as_str())
+                        .and_then(|v| v.value.number()),
                     _ => unreachable!("only numeric edits are grouped"),
                 };
                 applied.insert(

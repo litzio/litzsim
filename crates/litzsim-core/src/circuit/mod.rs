@@ -37,7 +37,7 @@ pub(crate) use subcircuit::Block;
 pub use subcircuit::{InstanceInfo, PortInfo, SubcircuitInfo, VariableInfo};
 pub(crate) use sum::Sum;
 pub(crate) use transfer::{MAX_ORDER as MAX_TRANSFER_ORDER, TransferFunction};
-pub use variables::{EvaluatedParameters, TransferDisplay, Variable};
+pub use variables::{EvaluatedParameters, TransferDisplay, Variable, VariableValue};
 
 use schemars::JsonSchema;
 use serde::de::{Error as _, MapAccess, Visitor};
@@ -82,7 +82,7 @@ fn choice_parameter<'a>(
     }
 }
 
-const FILE_VERSION: i32 = 22;
+const FILE_VERSION: i32 = 23;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]

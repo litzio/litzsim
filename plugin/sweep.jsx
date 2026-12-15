@@ -22,14 +22,16 @@ const initial = { mode: "list", list: "", range: ["", "", ""], stats: ["average"
 function targets(document, scope, layout) {
   const body = scope ? ownEntry(document.subcircuits, scope) : document;
   if (!body || !layout) return [];
-  const items = Object.entries(body.variables ?? {}).map(([name, source]) => ({
-    op: { op: "setVariable", name, in: scope }, label: "변수 · " + name, name, source, unit: "",
-  }));
+  const items = Object.entries(body.variables ?? {})
+    .filter(([name]) => ownEntry(layout.variables, name)?.kind === "number")
+    .map(([name, source]) => ({
+      op: { op: "setVariable", name, in: scope }, label: "변수 · " + name, name, source, unit: "",
+    }));
   for (const symbol of layout.symbols) {
     const id = symbol.id;
     const part = body.parts[id];
     if (!part || part.type === "transferFunction") continue;
-    const parameters = valueParameters(document, part);
+    const parameters = valueParameters(document, part, ownEntry(layout.resolvedParameters, id));
     for (const field of parameterFields({ ...part, parameters }, symbol)) {
       if (!field.scalar || field.textExpression || field.options) continue;
       const key = field.name;

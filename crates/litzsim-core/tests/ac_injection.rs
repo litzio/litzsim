@@ -53,7 +53,7 @@ fn add_save_and_reopen_preserves_only_the_location() {
     .document;
     let bytes = added.to_bytes();
     let stored: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(stored["version"], 22);
+    assert_eq!(stored["version"], 23);
     assert_eq!(
         stored["parts"]["AC1"],
         json!({"type":"acInjection","parameters":{}})

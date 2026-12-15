@@ -119,6 +119,11 @@ function syntaxLatex(nodes, compact) {
         break;
       case "pi": tex = "\\pi"; break;
       case "s": tex = "s"; break;
+      case "tf": {
+        const row = indices => "[" + indices.map(index => child(index).tex).join(", ") + "]";
+        tex = "\\operatorname{tf}\\left(" + row(node.numerator) + ", " + row(node.denominator) + "\\right)";
+        break;
+      }
       case "call": {
         if (typeof node.name !== "string" || !/^[A-Za-z][A-Za-z0-9]*$/.test(node.name)
             || !Array.isArray(node.arguments) || !node.arguments.length) {

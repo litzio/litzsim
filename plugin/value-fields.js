@@ -12,14 +12,14 @@ export function setParameter(id, key, value, current) {
   return Object.is(ownEntry(current, key), value) ? [] : [{ op: "setParameter", id, key, value }];
 }
 
-// A subcircuit block shows every variable of its definition. A variable the
+// A subcircuit block shows each numeric variable of its definition. A variable the
 // block does not set has no value of its own: its default is evaluated inside
 // the definition, so showing the default as the value would let an untouched
 // commit write it back in the block's (outer) scope.
-export function valueParameters(document, part) {
+export function valueParameters(document, part, resolved) {
   if (part.type !== "subcircuit") return part.parameters;
   const variables = ownEntry(document.subcircuits, part.definition)?.variables ?? {};
-  return { ...Object.fromEntries(Object.keys(variables).map(name => [name, undefined])), ...part.parameters };
+  return { ...Object.fromEntries(Object.keys(resolved ?? variables).map(name => [name, undefined])), ...part.parameters };
 }
 
 // Hint text for the variables a block leaves at the definition default: the

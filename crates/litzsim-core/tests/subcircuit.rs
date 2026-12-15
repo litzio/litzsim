@@ -503,7 +503,7 @@ fn clocked_control_in_one_definition_runs_like_the_flat_circuit() {
     };
     assert_eq!(nets(&folded), nets(&reopened));
     let stored = serde_json::to_value(&reopened).unwrap();
-    assert_eq!(stored["version"], 22);
+    assert_eq!(stored["version"], 23);
     assert_eq!(stored["simulation"]["outputStart_s"], 0.0001);
     assert!(run(&reopened).rows().next().unwrap()[0] >= 0.0001);
     assert_same_run(&folded, &reopened);
@@ -811,7 +811,7 @@ fn detaching_copies_the_definition_without_coupling_other_runs() {
     assert!(detached.subcircuit_source("Amp").unwrap().is_some());
     let stored: Value = serde_json::from_slice(&detached.to_bytes()).unwrap();
     let original: Value = serde_json::from_slice(&before.to_bytes()).unwrap();
-    assert_eq!(stored["version"], 22);
+    assert_eq!(stored["version"], 23);
     assert_eq!(stored["simulation"], original["simulation"]);
     let mut copied = original["subcircuits"]["Amp"].clone();
     copied.as_object_mut().unwrap().remove("source");
@@ -1243,4 +1243,54 @@ fn block_terminal_names_sit_at_their_terminals() {
             }
         }
     }
+}
+
+#[test]
+fn transfer_variables_follow_each_nested_instance_without_becoming_overrides() {
+    let mut source = fixture("nested.litzsim");
+    source["variables"]["Gc"] = json!(42);
+    let stage = &mut source["subcircuits"]["Stage"];
+    stage["variables"]["Gc"] = json!("tf([k],[2,0])");
+    stage["parts"]["G1"]["type"] = json!("transferFunction");
+    stage["parts"]["G1"]["parameters"] = json!({"expression":"Gc","initialState":[0]});
+    let original = document(&source);
+    let instances = json!(original.instance_info());
+    let flat = original.flat_json().unwrap();
+    for (id, gain) in [("X1/S1", 1.0), ("X1/S2", 2.0)] {
+        let instance = &instances[id];
+        assert!(instance["variables"].get("Gc").is_none());
+        assert_eq!(
+            instance["transferVariables"]["Gc"]["numerator"],
+            json!([gain])
+        );
+        assert_eq!(
+            instance["transferVariables"]["Gc"]["denominator"],
+            json!([1.0, 0.0])
+        );
+        let params = &flat["parts"][format!("{id}/G1")]["parameters"];
+        assert_eq!(params["numerator"], json!([2.0 * gain]));
+        assert_eq!(params["denominator"], json!([2.0, 0.0]));
+    }
+    assert_eq!(
+        json!(original.subcircuit_info())["Stage"]["variables"]["Gc"]["kind"],
+        "transfer"
+    );
+    run(&original);
+    // The default and S1 are first-order, only S2 becomes second-order.
+    let op = serde_json::from_value(
+        json!({"op":"setVariable","name":"Gc","value":"1/(s+1)^max(1,k-2)"}),
+    )
+    .unwrap();
+    let error = apply_in(&original, &original.revision(), &[op], Some("Stage")).unwrap_err();
+    assert_eq!(error.target_id.as_deref(), Some("X1/S2/G1"));
+    assert_eq!(error.operation, Some(1));
+    assert_eq!(
+        error.path.as_deref(),
+        Some("/subcircuits/Stage/parts/G1/parameters/initialState")
+    );
+    source["subcircuits"]["Drive"]["parts"]["S1"]["parameters"]["Gc"] = json!(3);
+    assert_eq!(
+        rejected(&source).path.as_deref(),
+        Some("/subcircuits/Drive/parts/S1/parameters/Gc")
+    );
 }

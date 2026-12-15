@@ -1,7 +1,7 @@
 //! Subcircuit definitions stored in the circuit file, their blocks, and the
 //! flat circuit the solver runs.
 
-use super::variables::{parameter_path, variable_values};
+use super::variables::{VariableValue, VariableValues, parameter_path, variable_values};
 use super::{
     Circuit, Document, Error, FILE_VERSION, PORT_KINDS, PORT_SIDES, Part, PinKind, Placement,
     Point, SUBCIRCUIT_KIND,
@@ -341,6 +341,47 @@ impl Circuit {
                 .validate()
                 .map_err(|error| in_definition(error, name))?;
         }
+        // The defaults can have a different order from a particular instance.
+        // Check after cycle detection, without requiring fully connected nets.
+        if self.subcircuits.values().any(|definition| {
+            definition.parts.values().any(|part| {
+                part.kind == super::TRANSFER_FUNCTION_KIND
+                    && part.parameters.contains_key(super::variables::EXPRESSION)
+            })
+        }) {
+            self.validate_instance_transfers("")?;
+        }
+        Ok(())
+    }
+
+    fn validate_instance_transfers(&self, prefix: &str) -> Result<(), Error> {
+        for (id, part) in &self.parts {
+            let Some(name) = &part.definition else {
+                continue;
+            };
+            let path = format!("{prefix}{id}");
+            let mut body = self.body(name)?;
+            // The numeric projection contains only scalar parameters, including defaults.
+            body.variables.extend(part.parameters.clone());
+            let resolved = body
+                .resolve()
+                .map_err(|error| in_instance(in_definition(error, name), &path));
+            resolved
+                .and_then(|projection| {
+                    let numeric = projection.map_or(body, |(numeric, _)| numeric);
+                    numeric.validate_instance_transfers(&format!("{path}/"))
+                })
+                .map_err(|mut error| {
+                    for key in part.parameters.keys() {
+                        let related = parameter_path(id, key);
+                        error = error.related_path(match &self.scope {
+                            Some(scope) => format!("{}{related}", definition_path(&scope.name)),
+                            None => related,
+                        });
+                    }
+                    error
+                })?;
+        }
         Ok(())
     }
 
@@ -573,14 +614,31 @@ fn cycle_error(chain: Vec<String>) -> Error {
 /// The values of a definition's variables for one block: the block's
 /// parameters replace the defaults, and the definition's formulas use them.
 pub(super) fn instance_variables(
+    id: &str,
+    name: &str,
     definition: &Subcircuit,
     overrides: &BTreeMap<String, Value>,
-) -> BTreeMap<String, Value> {
+) -> Result<BTreeMap<String, Value>, Error> {
+    if !overrides.is_empty() {
+        let defaults =
+            variable_values(&definition.variables).map_err(|error| in_definition(error, name))?;
+        for key in overrides.keys() {
+            if matches!(defaults.get(key), Some(VariableValue::Transfer { .. })) {
+                return Err(Error::invalid(
+                    id,
+                    format!(
+                        "Cannot override s-expression {key}. Override its numeric inputs instead"
+                    ),
+                )
+                .at("domain", parameter_path(id, key)));
+            }
+        }
+    }
     let mut variables = definition.variables.clone();
     for (key, value) in overrides {
         variables.insert(key.clone(), value.clone());
     }
-    variables
+    Ok(variables)
 }
 
 impl Document {
@@ -648,7 +706,7 @@ impl Document {
             .subcircuits
             .iter()
             .map(|(name, definition)| {
-                let defaults = variable_values(&definition.variables);
+                let mut defaults = variable_values(&definition.variables);
                 let ports = definition
                     .parts
                     .iter()
@@ -663,11 +721,16 @@ impl Document {
                     .variables
                     .iter()
                     .map(|(key, source)| {
-                        let value = defaults
-                            .as_ref()
-                            .ok()
-                            .and_then(|values| values.get(key.as_str()).copied());
-                        (key.as_str(), VariableInfo { source, value })
+                        let value = defaults.as_mut().ok().and_then(|values| values.remove(key));
+                        let syntax = value.as_ref().and_then(|v| v.syntax(source));
+                        (
+                            key.as_str(),
+                            VariableInfo {
+                                source,
+                                value,
+                                syntax,
+                            },
+                        )
                     })
                     .collect();
                 let info = SubcircuitInfo {
@@ -696,7 +759,7 @@ impl Document {
                 projection
                     .variables
                     .iter()
-                    .map(|(name, value)| (name.as_str(), *value))
+                    .filter_map(|(name, value)| Some((name.as_str(), value.number()?)))
                     .collect()
             })
             .unwrap_or_default();
@@ -739,17 +802,23 @@ fn collect_instances<'a>(
             })
             .collect::<Result<BTreeMap<_, _>, Error>>()
             .and_then(|overrides| {
-                let sources = instance_variables(definition, &overrides);
-                variable_values(&sources).map(|values| {
-                    values
-                        .into_iter()
-                        .map(|(name, value)| (name.to_owned(), value))
-                        .collect::<BTreeMap<_, _>>()
-                })
+                let sources = instance_variables(id, name, definition, &overrides)?;
+                variable_values(&sources)
             });
-        let (variables, error) = match evaluated {
-            Ok(values) => (values, None),
-            Err(error) => (BTreeMap::new(), Some(in_instance(error, &path))),
+        let mut variables = BTreeMap::new();
+        let mut transfer_variables = VariableValues::new();
+        let error = match evaluated {
+            Ok(values) => {
+                for (name, value) in values {
+                    if let Some(number) = value.number() {
+                        variables.insert(name, number);
+                    } else {
+                        transfer_variables.insert(name, value);
+                    }
+                }
+                None
+            }
+            Err(error) => Some(in_instance(error, &path)),
         };
         let inner: BTreeMap<&str, f64> = variables
             .iter()
@@ -769,6 +838,7 @@ fn collect_instances<'a>(
             InstanceInfo {
                 definition: name,
                 variables,
+                transfer_variables,
                 error,
             },
         );
@@ -801,13 +871,18 @@ pub struct PortInfo<'a> {
 #[derive(Debug, Serialize)]
 pub struct VariableInfo<'a> {
     pub source: &'a Value,
-    pub value: Option<f64>,
+    #[serde(flatten)]
+    pub value: Option<VariableValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub syntax: Option<Value>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct InstanceInfo<'a> {
     pub definition: &'a str,
-    /// Every variable of the definition for this block.
+    #[serde(rename = "transferVariables")]
+    pub transfer_variables: VariableValues,
+    /// Numeric variables of the definition for this block.
     pub variables: BTreeMap<String, f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<Error>,
@@ -841,7 +916,7 @@ fn expand(
         let definition = &definitions[name];
         let body = Circuit {
             version: FILE_VERSION,
-            variables: instance_variables(definition, &part.parameters),
+            variables: instance_variables(&id, name, definition, &part.parameters)?,
             subcircuits: BTreeMap::new(),
             math_programs: BTreeMap::new(),
             parts: definition.parts.clone(),
