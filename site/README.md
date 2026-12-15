@@ -97,9 +97,9 @@ python tools/site/fonts.py --sans PretendardVariable.woff2 --mono jetbrains-mono
 
 | 페이지의 주장 | 근거 |
 | --- | --- |
-| PFC 140 ms를 1 µs로 기록한 280,001행, 62.5 kHz·180° 캐리어, 50 Hz, 40 ms에 부하 50% → 100% | `examples/pfc.litzsim`, `tools/site/build-data.mjs` 실행 결과 |
+| PFC 140 ms를 500 ns 간격으로 해석하고 1 µs 간격으로 기록한 280,001행, 62.5 kHz·180° 캐리어, 50 Hz, 40 ms에 부하 50% → 100% | `examples/pfc.litzsim`, `tools/site/build-data.mjs` 실행 결과 |
 | 이중루프 벅 12 ms · 124,770행, 6 ms 부하 계단 | `examples/buck-dual-loop.litzsim`, 같은 실행 결과 |
-| 페이지의 예제 22개가 끝까지 실행됨 | `tools/site/example-channels.json`에 있는 회로별 `litzsim run` 결과(기존 PFC에서 `coarseTimeStep` 경고 1개) |
+| 페이지의 예제 22개가 끝까지 실행됨 | `tools/site/example-channels.json`에 있는 회로별 `litzsim run` 결과(경고 0건) |
 | 전류계 삽입·실행·측정 기록 | `examples/buck.litzsim` 사본에 CLI를 직접 실행한 출력 |
 | 허용 차이 — 평균·RMS·피크 1%, 리플 5% | [제품 목적](../docs/purpose.md#정확도와-속도) |
 | CLLC 세 조건의 차이와 실행시간, 충전 전류 증가량 차이 1.36%와 게이트 전환 시 401 V 초과 표본 | [개루프·전류 폐루프 대조](../docs/spikes/2026-12-08-psim-cllc-reference.md), [주파수 스텝 대조](../docs/spikes/2026-12-08-psim-cllc-edf.md) |
