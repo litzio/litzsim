@@ -151,7 +151,7 @@ impl TransferFunction {
     }
 }
 
-fn stored_numbers(id: &str, key: &str, value: &Value) -> Result<Vec<f64>, Error> {
+pub(super) fn stored_numbers(id: &str, key: &str, value: &Value) -> Result<Vec<f64>, Error> {
     value
         .as_array()
         .and_then(|items| {

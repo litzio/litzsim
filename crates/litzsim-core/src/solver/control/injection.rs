@@ -79,12 +79,31 @@ impl Tone {
 pub fn injection_reference_hz(document: &Document, id: &str) -> Result<f64, Error> {
     let flat = document.flatten()?;
     let document = flat.numeric();
+    let control = sweep_control(document, id)?;
+    reference(document, &control.blocks, control.outputs[id])
+}
+
+/// Read the nominal integration intervals used by the compiled PI blocks,
+/// after inheritance, PWM synchronization and ISR scheduling.
+pub(crate) fn sweep_pi_periods<'a>(
+    document: &'a Document,
+    id: &str,
+) -> Result<std::collections::BTreeMap<&'a str, f64>, Error> {
+    let control = sweep_control(document, id)?;
+    reference(document, &control.blocks, control.outputs[id])?;
+    Ok(control
+        .blocks
+        .iter()
+        .filter(|b| matches!(b.equation, super::Equation::Pi { .. }))
+        .filter_map(|b| Some((b.id, b.clock.as_ref()?.period())))
+        .collect())
+}
+
+fn sweep_control<'a>(document: &'a Document, id: &str) -> Result<Control<'a>, Error> {
     require_block(document, id)?;
     let connections = document.circuit().connections();
     let probes = super::super::signal_probes(document, &connections);
-    let control =
-        Control::compile(document, &connections, &probes)?.expect("injection is a control block");
-    reference(document, &control.blocks, control.outputs[id])
+    Ok(Control::compile(document, &connections, &probes)?.expect("injection is a control block"))
 }
 
 pub(in crate::solver) fn require_block(document: &Document, id: &str) -> Result<(), Error> {

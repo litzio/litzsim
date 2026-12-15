@@ -1,0 +1,303 @@
+//! Stateless estimates for one series compensator in a measured loop.
+//! The caller matches the sweep's simulationRevision to the original Document
+//! and supplies that same document and its measured rows for every preview.
+mod targets;
+
+use super::{Point, Response, response};
+use crate::circuit::transfer::stored_numbers;
+use crate::circuit::{
+    Circuit, Document, Error, Part, PinKind, SampleTiming, TRANSFER_FUNCTION_KIND,
+};
+use crate::waves::{FrequencyRatio, Fundamental};
+use std::collections::{BTreeMap, BTreeSet};
+use std::f64::consts::TAU;
+pub use targets::Target;
+
+#[derive(Debug)]
+pub enum Compensator {
+    Pi {
+        kp: f64,
+        ki: f64,
+        period_s: Option<f64>,
+    },
+    Transfer {
+        numerator: Vec<f64>,
+        denominator: Vec<f64>,
+    },
+    Gain(f64),
+}
+
+impl Compensator {
+    fn read(id: &str, part: &Part, period_s: Option<f64>) -> Result<Self, Error> {
+        let p = &part.parameters;
+        match part.kind.as_str() {
+            "pi" => Ok(Self::Pi {
+                kp: p["kp"].as_f64().unwrap(),
+                ki: p["ki"].as_f64().unwrap(),
+                period_s,
+            }),
+            TRANSFER_FUNCTION_KIND => Ok(Self::Transfer {
+                numerator: stored_numbers(id, "numerator", &p["numerator"])?,
+                denominator: stored_numbers(id, "denominator", &p["denominator"])?,
+            }),
+            "gain" => Ok(Self::Gain(p["gain"].as_f64().unwrap())),
+            _ => Err(Error::invalid(id, "Unsupported compensator")),
+        }
+    }
+
+    /// C(j 2π f), or None at a pole or outside finite arithmetic.
+    pub fn at(&self, hz: f64) -> Option<Fundamental> {
+        let w = TAU * hz;
+        if !w.is_finite() || w <= 0. {
+            return None;
+        }
+        let (re, im) = match self {
+            Self::Gain(k) => (*k, 0.),
+            Self::Pi {
+                kp,
+                ki,
+                period_s: None,
+            } => (*kp, -ki / w),
+            Self::Pi {
+                kp,
+                ki,
+                period_s: Some(h),
+            } => {
+                // The current error is integrated before output:
+                // h/(1-exp(-jωh)) = h/2 (1 - j cot(ωh/2)).
+                let half = ki * h / 2.;
+                (kp + half, -half / (w * h / 2.).tan())
+            }
+            Self::Transfer {
+                numerator,
+                denominator,
+            } => {
+                // Descending powers, as evaluated by the circuit projection.
+                let poly = |a: &[f64]| a.iter().fold((0., 0.), |(r, i), c| (c - w * i, w * r));
+                let (a, b) = poly(numerator);
+                let (c, d) = poly(denominator);
+                let scale = c.hypot(d);
+                let (x, y) = (c / scale, d / scale);
+                ((a * x + b * y) / scale, (b * x - a * y) / scale)
+            }
+        };
+        re.hypot(im).is_finite().then_some(Fundamental { re, im })
+    }
+}
+
+#[derive(Debug)]
+pub struct Candidate {
+    /// Expanded ID, including the instance path.
+    pub id: String,
+    pub block: Compensator,
+    pub targets: Vec<Target>,
+    pub source: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Default)]
+pub struct Candidates {
+    pub eligible: Vec<Candidate>,
+    pub excluded: BTreeMap<String, &'static str>,
+}
+
+type Graph<'a> = BTreeMap<&'a str, Vec<&'a str>>;
+
+fn dependencies(circuit: &Circuit) -> Result<Graph<'_>, Error> {
+    let connections = circuit.connections();
+    let nodes = connections.electrical_nodes(circuit);
+    let mut edges = Graph::new();
+    for (&name, net) in &connections.nets {
+        let mut driver = None;
+        let mut inputs = Vec::new();
+        // Treat a connected power stage as mutually dependent. A common
+        // reference alone cannot transmit a perturbation between stages.
+        let mut first = None;
+        for &pin in &net.terminals {
+            let id = pin.rsplit_once('.').unwrap().0;
+            match circuit.require_pin(pin)? {
+                PinKind::SignalOutput => driver = Some(id),
+                PinKind::SignalInput => inputs.push(id),
+                PinKind::Electrical if nodes.of_resolved_net(name).is_some() => {
+                    if let Some(other) = first {
+                        edges.entry(other).or_default().push(id);
+                        edges.entry(id).or_default().push(other);
+                    } else {
+                        first = Some(id);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(from) = driver {
+            edges.entry(from).or_default().extend(inputs);
+        }
+    }
+    // A duty-dependent sampling instant is also a feedback path.
+    for (id, part) in &circuit.parts {
+        if let Some(SampleTiming::OnCenter { pwm } | SampleTiming::OffCenter { pwm }) =
+            part.sample_timing(id)?
+        {
+            let (source, _) = circuit
+                .parts
+                .get_key_value(&pwm)
+                .ok_or_else(|| Error::invalid(id, "Missing PWM"))?;
+            edges.entry(source).or_default().push(id);
+        }
+    }
+    Ok(edges)
+}
+
+/// Reachability after cutting one block. Start with the successors so a
+/// return to the start requires at least one edge.
+fn reaches<'a>(graph: &Graph<'a>, start: &'a str, end: &str, cut: Option<&str>) -> bool {
+    let mut pending = graph.get(start).cloned().unwrap_or_default();
+    let mut visited = BTreeSet::new();
+    while let Some(id) = pending.pop() {
+        if Some(id) == cut || !visited.insert(id) {
+            continue;
+        }
+        if id == end {
+            return true;
+        }
+        if let Some(next) = graph.get(id) {
+            pending.extend(next);
+        }
+    }
+    false
+}
+
+// A block must dominate the return to the injection, and cannot remain
+// in a cycle when the injection is cut.
+fn exclusion(graph: &Graph<'_>, injection: &str, id: &str) -> Option<&'static str> {
+    if !reaches(graph, injection, id, None) || !reaches(graph, id, injection, None) {
+        Some("outsideLoop")
+    } else if reaches(graph, injection, injection, Some(id)) {
+        Some("bypass")
+    } else if reaches(graph, id, id, Some(injection)) {
+        Some("feedback")
+    } else {
+        None
+    }
+}
+
+/// Find series compensators for a loop-gain sweep at the given injection.
+pub fn candidates(measured: &Document, injection: &str) -> Result<Candidates, Error> {
+    let flat = measured.flatten()?;
+    let numeric = flat.numeric();
+    let periods = crate::solver::sweep_pi_periods(numeric, injection)?;
+    let graph = dependencies(&numeric.0)?;
+    let mut result = Candidates::default();
+    let instances = measured.instance_info();
+    for (id, part) in &numeric.0.parts {
+        if !matches!(part.kind.as_str(), "pi" | "gain" | TRANSFER_FUNCTION_KIND) {
+            continue;
+        }
+        if let Some(reason) = exclusion(&graph, injection, id) {
+            result.excluded.insert(id.clone(), reason);
+            continue;
+        }
+        let block = Compensator::read(id, part, periods.get(id.as_str()).copied())?;
+        let (targets, source) = targets::collect(measured, &instances, id, part)?;
+        result.eligible.push(Candidate {
+            id: id.clone(),
+            block,
+            targets,
+            source,
+        });
+    }
+    Ok(result)
+}
+
+pub struct Prediction {
+    /// One entry per original row, with an error code for each gap.
+    pub points: Vec<Result<Point, &'static str>>,
+    pub response: Response,
+}
+
+fn estimate(old: &Compensator, new: &Compensator, mut p: Point) -> Result<Point, &'static str> {
+    let before = old.at(p.hz).ok_or("nonFinite")?;
+    let after = new.at(p.hz).ok_or("nonFinite")?;
+    let ratio = FrequencyRatio::new(before, after);
+    p.gain_db += ratio.gain_db.ok_or(ratio.status)?;
+    p.phase_deg += ratio.phase_deg.ok_or(ratio.status)?;
+    p.phase_deg -= 360. * ((p.phase_deg - 180.) / 360.).ceil();
+    if p.gain_db.is_finite() && p.phase_deg.is_finite() {
+        Ok(p)
+    } else {
+        Err("nonFinite")
+    }
+}
+
+/// Apply T_measured × C_draft / C_measured to the original loop measurements.
+/// The caller keeps the original warnings and failed row details by index.
+/// On a shared edit, Error.related_ids lists the other affected instances.
+pub fn predict(
+    measured: &Document,
+    draft: &Document,
+    injection: &str,
+    id: &str,
+    points: impl IntoIterator<Item = Option<Point>>,
+) -> Result<Prediction, Error> {
+    let old = measured.flatten()?;
+    let new = draft.flatten()?;
+    let a = &old.numeric().0;
+    let b = &new.numeric().0;
+    let original = a.require_part(id)?;
+    let periods = crate::solver::sweep_pi_periods(old.numeric(), injection)?;
+    let before = Compensator::read(id, original, periods.get(id).copied())?;
+    if let Some(reason) = exclusion(&dependencies(a)?, injection, id) {
+        return Err(Error::invalid(id, reason));
+    }
+    let changed: Vec<_> = a
+        .parts
+        .keys()
+        .chain(b.parts.keys())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .filter(|&key| {
+            key != id
+                && (a.parts.get(key).map(|p| (&p.kind, &p.parameters))
+                    != b.parts.get(key).map(|p| (&p.kind, &p.parameters))
+                    || a.math_programs.get(key) != b.math_programs.get(key))
+        })
+        .cloned()
+        .collect();
+    if !changed.is_empty() {
+        let mut err = Error::invalid(id, "Other parts changed");
+        err.related_ids = changed;
+        return Err(err);
+    }
+    let part = b.require_part(id)?;
+    if a.nets != b.nets
+        || a.simulation != b.simulation
+        || part.kind != original.kind
+        || [
+            "sampleClock",
+            "initialIntegral",
+            "initialState",
+            "min",
+            "max",
+        ]
+        .iter()
+        .any(|&key| part.parameters.get(key) != original.parameters.get(key))
+    {
+        return Err(Error::invalid(
+            id,
+            "Loop, clock, limits or initial conditions changed",
+        ));
+    }
+    let periods = crate::solver::sweep_pi_periods(new.numeric(), injection)?;
+    let after = Compensator::read(id, part, periods.get(id).copied())?;
+    let points: Vec<_> = points
+        .into_iter()
+        .map(|p| estimate(&before, &after, p.ok_or("missingMeasurement")?))
+        .collect();
+    // Keep warned estimates visible, but do not interpolate across them.
+    let response = response(
+        points
+            .iter()
+            .map(|p| p.as_ref().ok().copied().filter(|p| !p.warned)),
+        true,
+    );
+    Ok(Prediction { points, response })
+}

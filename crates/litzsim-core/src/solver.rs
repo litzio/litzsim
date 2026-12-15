@@ -5,6 +5,7 @@ mod thread_cpu;
 pub use thread_cpu::thread_cycles;
 mod constitutive;
 mod control;
+pub(crate) use control::injection::sweep_pi_periods;
 pub use control::injection::{AcInjection, injection_reference_hz};
 mod digital_pwm;
 mod factor;
