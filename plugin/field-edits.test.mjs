@@ -98,6 +98,38 @@ test("part values open for one selected part with fields when there is no connec
   assert.equal(isComposing({ nativeEvent: {}, keyCode: 13 }), false);
 });
 
+test("tuning refuses unsubmitted fields and drafts started while awaiting the plan", async () => {
+  const editor = readFileSync(new URL("./editor.jsx", import.meta.url), "utf8");
+  const file = "buck.litzsim", revision = "r", sweepId = "s";
+  const latest = { current: { sheet: { revision }, storage: { file } } };
+  let field, plans = 0;
+  const screenRoot = { current: { querySelector: selector => selector === "[data-circuit-draft]" && field } };
+  const adapter = { async call() { plans++; field = true; return { ops: [] }; } };
+  const run = new Function("latest", "screenRoot", "file", "adapter", "ac", `
+    const withCommittedInputs = task => task(), refreshDisk = async () => true;
+    const sameFile = (a, b) => a === b;
+    ${sourceFunction(editor, "runTuningCommand")}
+    return runTuningCommand;
+  `)(latest, screenRoot, file, adapter, { result: { done: true, sweepId } });
+
+  for (const request of [
+    { type: "applyTuning", file, revision, sweepId },
+    { type: "repeatTuning", file, revision, sweepId },
+    { type: "applyTuning", file, revision, sweepId: null },
+  ]) {
+    const before = plans;
+    latest.current.tuningDraftPending = true;
+    assert.match(await run(request), /입력 중인 값/);
+    latest.current.tuningDraftPending = false;
+    field = true;
+    assert.match(await run(request), /입력 중인 값/);
+    assert.equal(plans, before);
+    field = false;
+    assert.match(await run(request), /입력 중인 값/);
+    assert.equal(plans, before + 1);
+  }
+});
+
 test("part value dismissal awaits acceptance and a refused draft keeps the popover open", async () => {
   for (const reason of ["enter", "outside", "focus", "other"]) {
     for (const accepted of [true, false]) {
