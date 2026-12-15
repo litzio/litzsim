@@ -1,6 +1,8 @@
 """Compare both normalized EDF paths with the tank Jacobian (NumPy and SciPy)."""
 
+import argparse
 import json
+import subprocess
 from pathlib import Path
 
 import numpy as np
@@ -43,19 +45,26 @@ def linearize():
 
 
 def main():
-    circuit = json.loads(Path("examples/cllc-edf.litzsim").read_bytes())
-    parts = circuit["subcircuits"]["CLLC"]["parts"]
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cli", type=Path, default=Path("target/release/litzsim"))
+    args = parser.parse_args()
+    # Use the same expanded coefficients as the solver, including the sum of modes.
+    result = subprocess.check_output([
+        args.cli.resolve(), "inspect", "examples/cllc-edf.litzsim", "--json",
+        "--in", "CLLC", "--only", "transferFunctions",
+    ])
+    paths = json.loads(result)["transferFunctions"]
     f, a, b, c = linearize()
     dc = c @ np.linalg.solve(-a, b)
     print("Uncalibrated 6 A equilibrium (Hz), gains (A/Hz, A/V)", f, dc)
-    # Compare the assembled parallel sections directly with C(sI-A)^(-1)B.
+    # Compare each eighth-order response directly with C(sI-A)^(-1)B.
     s = 1j*np.r_[0, np.logspace(0, 8, 1001)]
     reference = c @ np.linalg.solve(s[:, None, None]*np.eye(8) - a, b)
     for column, name in enumerate(["FreqPath", "VoltPath"]):
-        response = np.zeros_like(s)
-        for index in range(1, 5):
-            p = parts[f"{name}{index}"]["parameters"]
-            response += np.polyval(p["numerator"], s)/np.polyval(p["denominator"], s)
+        p = paths[name]
+        if p["order"] != 8:
+            raise ValueError(f"{name}: expected order 8")
+        response = np.polyval(p["numerator"], s)/np.polyval(p["denominator"], s)
         error = np.abs(response - reference[:, column]/dc[column])
         print(name, "max absolute error", error.max())
 

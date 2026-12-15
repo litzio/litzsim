@@ -2373,11 +2373,26 @@ fn sine_theta_output_edits_keep_wiring_until_disconnected_and_round_trip() {
     }
     let folder = SaveTestDirectory::new("sine-theta");
     let path = folder.0.join("three-phase-dq.litzsim");
-    fs::write(
-        &path,
-        include_bytes!("../../../../examples/three-phase-dq.litzsim"),
-    )
+    // Start with the independent angle ramp and a hidden source pin.
+    let mut fixture: Value = serde_json::from_slice(include_bytes!(
+        "../../../../examples/three-phase-dq.litzsim"
+    ))
     .unwrap();
+    fixture["parts"]["Va"]["parameters"]
+        .as_object_mut()
+        .unwrap()
+        .remove("thetaOutput");
+    fixture["layout"]["Va"]
+        .as_object_mut()
+        .unwrap()
+        .remove("mirror");
+    fixture["parts"]["THETA"] = json!({
+        "type": "ramp",
+        "parameters": {"finalValue": std::f64::consts::TAU, "slope_per_s": 314.1592653589793, "startTime_s": 0}
+    });
+    fixture["layout"]["THETA"] = json!({"x":20, "y":15, "rotation":270});
+    fixture["nets"]["theta"][0] = json!("THETA.out");
+    fs::write(&path, serde_json::to_vec(&fixture).unwrap()).unwrap();
     let original = open(&path).unwrap();
     assert_eq!(
         original.document.0.parts["Va"].parameters["thetaOutput"],

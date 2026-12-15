@@ -23,7 +23,7 @@ def circuit(kind):
     name, net, channel, _, _, warm, _ = CASES[kind]
     doc = json.loads((ROOT / "examples" / (name + ".litzsim")).read_text(encoding="utf8"))
     doc.pop("routes", None)
-    doc["variables"] = {"toneHz": 100, "peak": 1}
+    doc.setdefault("variables", {}).update(toneHz=100, peak=1)
     for part in doc["parts"].values():
         part.pop("record", None)
     if kind != "plant":

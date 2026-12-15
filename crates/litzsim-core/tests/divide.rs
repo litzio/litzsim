@@ -48,7 +48,14 @@ fn step_to_zero_changes_the_quotient_and_the_entire_formula_once_per_block() {
 #[test]
 fn only_exact_zero_is_replaced_even_at_startup() {
     let mut source = example();
-    source["parts"]["STEP"]["parameters"]["before"] = json!(1);
+    // Exercise a computed zero at startup as well as literal denominators.
+    source["parts"]["ONE"] = json!({"type":"constant","parameters":{"value":1}});
+    source["parts"]["STEP"] = source["parts"]["DEN"].clone();
+    source["parts"]["STEP"]["parameters"]["after"] = json!(1);
+    source["parts"]["DEN"] =
+        json!({"type":"sum","parameters":{"iconShape":"rectangular","inputs":"+-"}});
+    source["nets"]["one"] = json!(["ONE.out", "DEN.in1"]);
+    source["nets"]["step"] = json!(["STEP.out", "DEN.in2"]);
     for den in [None, Some(0.0), Some(1e-9), Some(1e-12), Some(-1e-9)] {
         if let Some(value) = den {
             source["parts"]["DEN"] = json!({"type":"constant","parameters":{"value":value}});

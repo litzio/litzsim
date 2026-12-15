@@ -39,7 +39,7 @@
         "CAh": {
           "type": "capacitor",
           "parameters": {
-            "capacitance_F": 1e-9,
+            "capacitance_F": "Coss",
             "esr_ohm": 0.0,
             "initialVoltage_V": 0.0
           }
@@ -47,7 +47,7 @@
         "CAl": {
           "type": "capacitor",
           "parameters": {
-            "capacitance_F": 1e-9,
+            "capacitance_F": "Coss",
             "esr_ohm": 0.0,
             "initialVoltage_V": 400.0
           }
@@ -55,7 +55,7 @@
         "CBh": {
           "type": "capacitor",
           "parameters": {
-            "capacitance_F": 1e-9,
+            "capacitance_F": "Coss",
             "esr_ohm": 0.0,
             "initialVoltage_V": 400.0
           }
@@ -63,7 +63,7 @@
         "CBl": {
           "type": "capacitor",
           "parameters": {
-            "capacitance_F": 1e-9,
+            "capacitance_F": "Coss",
             "esr_ohm": 0.0,
             "initialVoltage_V": 0.0
           }
@@ -92,16 +92,16 @@
         "Cr1": {
           "type": "capacitor",
           "parameters": {
-            "capacitance_F": 4e-7,
-            "esr_ohm": 0.6,
+            "capacitance_F": "Cr",
+            "esr_ohm": "Rcr",
             "initialVoltage_V": 58.493183586271
           }
         },
         "Cr2": {
           "type": "capacitor",
           "parameters": {
-            "capacitance_F": 4e-7,
-            "esr_ohm": 0.6,
+            "capacitance_F": "Cr",
+            "esr_ohm": "Rcr",
             "initialVoltage_V": -54.819811031377
           }
         },
@@ -175,14 +175,14 @@
         "L1": {
           "type": "inductor",
           "parameters": {
-            "inductance_H": 0.00001,
+            "inductance_H": "Lr",
             "initialCurrent_A": 17.428330529811
           }
         },
         "L2": {
           "type": "inductor",
           "parameters": {
-            "inductance_H": 0.00001,
+            "inductance_H": "Lr",
             "initialCurrent_A": -7.7303281266845
           }
         },
@@ -205,8 +205,8 @@
             "initialIntegral": 100000.0,
             "ki": 8000000.0,
             "kp": 600.0,
-            "max": 150000.0,
-            "min": 90000.0
+            "max": "fmax",
+            "min": "fmin"
           },
           "record": {
             "output": true
@@ -216,8 +216,8 @@
           "type": "phaseShiftPwm",
           "parameters": {
             "deadTime_s": 2e-7,
-            "maxFrequency_Hz": 150000.0,
-            "minFrequency_Hz": 90000.0
+            "maxFrequency_Hz": "fmax",
+            "minFrequency_Hz": "fmin"
           },
           "record": {
             "output": true
@@ -1249,6 +1249,14 @@
             "Vab.n": 2
           }
         }
+      },
+      "variables": {
+        "Coss": "1nF",
+        "Cr": "400nF",
+        "Rcr": 0.6,
+        "Lr": "10uH",
+        "fmin": "90kHz",
+        "fmax": "150kHz"
       }
     }
   },

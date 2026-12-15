@@ -3,7 +3,10 @@
   "subcircuits": {
     "PFC": {
       "variables": {
-        "f_grid": 50.0
+        "f_grid": 50.0,
+        "Vpeak": "240*sqrt(2)",
+        "Kpi": 6,
+        "Kii": 360
       },
       "parts": {
         "Carrier": {
@@ -62,7 +65,7 @@
         "Grid": {
           "type": "sine",
           "parameters": {
-            "amplitude_V": "240*sqrt(2)",
+            "amplitude_V": "Vpeak",
             "frequency_Hz": "f_grid",
             "thetaOutput": "zeroToTwoPi"
           },
@@ -88,7 +91,7 @@
         "Mod": {
           "type": "mathFunction",
           "parameters": {
-            "expression": "(240*sqrt(2)*sin(x3)-x2)/x1",
+            "expression": "(Vpeak*sin(x3)-x2)/x1",
             "inputCount": 3.0
           },
           "record": {
@@ -263,8 +266,8 @@
           "type": "pi",
           "parameters": {
             "initialIntegral": 0.0,
-            "ki": 360.0,
-            "kp": 6.0,
+            "ki": "Kii",
+            "kp": "Kpi",
             "max": 90.0,
             "min": -90.0
           }
@@ -273,8 +276,8 @@
           "type": "pi",
           "parameters": {
             "initialIntegral": 0.0,
-            "ki": 360.0,
-            "kp": 6.0,
+            "ki": "Kii",
+            "kp": "Kpi",
             "max": 90.0,
             "min": -90.0
           }

@@ -23,7 +23,7 @@
     "Ra": {
       "type": "resistor",
       "parameters": {
-        "resistance_ohm": 10.0
+        "resistance_ohm": "Rphase"
       },
       "record": {
         "current": true
@@ -32,7 +32,7 @@
     "Rb": {
       "type": "resistor",
       "parameters": {
-        "resistance_ohm": 10.0
+        "resistance_ohm": "Rphase"
       },
       "record": {
         "current": true
@@ -41,18 +41,10 @@
     "Rc": {
       "type": "resistor",
       "parameters": {
-        "resistance_ohm": 10.0
+        "resistance_ohm": "Rphase"
       },
       "record": {
         "current": true
-      }
-    },
-    "THETA": {
-      "type": "ramp",
-      "parameters": {
-        "finalValue": 6.283185307179586,
-        "slope_per_s": 314.1592653589793,
-        "startTime_s": 0.0
       }
     },
     "Ua": {
@@ -76,8 +68,9 @@
     "Va": {
       "type": "sine",
       "parameters": {
-        "amplitude_V": 100.0,
-        "frequency_Hz": 50.0
+        "amplitude_V": "Vpeak",
+        "frequency_Hz": "f_grid",
+        "thetaOutput": "zeroToTwoPi"
       },
       "record": {
         "voltage": true,
@@ -87,8 +80,8 @@
     "Vb": {
       "type": "sine",
       "parameters": {
-        "amplitude_V": 100.0,
-        "frequency_Hz": 50.0,
+        "amplitude_V": "Vpeak",
+        "frequency_Hz": "f_grid",
         "phase_deg": -120.0
       },
       "record": {
@@ -99,8 +92,8 @@
     "Vc": {
       "type": "sine",
       "parameters": {
-        "amplitude_V": 100.0,
-        "frequency_Hz": 50.0,
+        "amplitude_V": "Vpeak",
+        "frequency_Hz": "f_grid",
         "phase_deg": 120.0
       },
       "record": {
@@ -158,7 +151,7 @@
       "Uc.p"
     ],
     "theta": [
-      "THETA.out",
+      "Va.theta",
       "PARK.theta"
     ]
   },
@@ -190,11 +183,6 @@
       "y": 15,
       "rotation": 90
     },
-    "THETA": {
-      "x": 20,
-      "y": 15,
-      "rotation": 270
-    },
     "Ua": {
       "x": 9,
       "y": 3
@@ -209,7 +197,8 @@
     },
     "Va": {
       "x": 0,
-      "y": 3
+      "y": 3,
+      "mirror": "horizontal"
     },
     "Vb": {
       "x": 0,
@@ -380,7 +369,12 @@
   },
   "simulation": {
     "timeStep_s": 0.00002,
-    "stopTime_s": 0.02,
+    "stopTime_s": 0.04,
     "integrationMethod": "trapezoidal"
+  },
+  "variables": {
+    "f_grid": 50,
+    "Vpeak": 100,
+    "Rphase": 10
   }
 }

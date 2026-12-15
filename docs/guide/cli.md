@@ -355,7 +355,7 @@ JSON의 `baseRevision`은 원본을 가리킵니다. 입력 순서대로 나온 
 
 ### AC 스윕
 
-[폐루프 벅 예제](../../examples/buck-ac-sweep.litzsim)는 전압 센서와 샘플러 사이에 [AC 주입](control.md#ac-주입) 블록 `INJ`가 있습니다. 기본 실행에서는 기동 후 피크를 정하고 필요한 점만 정착 시간을 늘려 다시 측정합니다.
+[폐루프 벅 예제](../../examples/buck-ac-sweep.litzsim)는 전압 센서와 샘플러 사이에 [AC 주입](control.md#ac-주입) 블록 `INJ`가 있습니다. `ZOH_V`는 PWM 주기가 시작될 때마다 전압을 읽습니다. `fsw`를 바꾸면 스위칭 주파수와 표본 주파수가 함께 바뀝니다. 기본 실행에서는 기동 후 피크를 정하고 필요한 점만 정착 시간을 늘려 다시 측정합니다.
 
 ```powershell
 litzsim ac-sweep examples/buck-ac-sweep.litzsim --inject INJ --loop
@@ -410,7 +410,7 @@ litzsim ac-sweep examples/buck-ac-sweep.litzsim --inject INJ --loop
 
 브리지의 다리가 전원에 연결되거나 자유로운 상태, 정류기의 차단과 대각선 도통 등 대표 상태만 살핍니다. 실제 도통 시간과 감쇠는 반영하지 않습니다. 회로를 조립할 수 없거나 L·C·이상 변압기 합계가 128개를 넘거나 서로 다른 다이오드 연결 또는 검토할 상태 조합이 256개를 넘으면 공진 계산을 생략합니다. 경고가 없어도 간격을 절반으로 줄여 관심 지표가 수렴하는지 확인하세요.
 
-최상위 회로의 `inspect` 응답에는 같은 근거와 권장값, 경고 여부 `coarse`를 담은 `stepGuidance`가 들어갑니다. 두 주기 모두 구할 수 없으면 이 항목을 생략합니다. 공진은 권장 간격을 초과해도 주기의 1/20까지는 경고하지 않으므로 `coarse`를 확인하세요. `coarse`가 참이고 저장 간격을 유지할 수 있으면 `applyStep_s`에 적용할 값이 들어갑니다. 예를 들어 PFC 예제의 권장 상한은 800 ns이지만 저장 간격 1 µs를 정수로 나누기 위해 500 ns를 적용합니다. 이 값으로 `setSimulation`의 `timeStep_s`를 바꿀 수 있습니다. 안내 자체는 회로에 저장하지 않습니다.
+최상위 회로의 `inspect` 응답에는 같은 근거와 권장값, 경고 여부 `coarse`를 담은 `stepGuidance`가 들어갑니다. 두 주기 모두 구할 수 없으면 이 항목을 생략합니다. 공진은 권장 간격을 초과해도 주기의 1/20까지는 경고하지 않으므로 `coarse`를 확인하세요. `coarse`가 참이고 저장 간격을 유지할 수 있으면 `applyStep_s`에 적용할 값이 들어갑니다. PFC와 PFC 서브회로 예제는 500 ns마다 해석하고 1 µs마다 기록합니다. 사본에서 `timeStep_s`를 1 µs로 늘리면 권장 상한 800 ns를 넘습니다. 이때 `applyStep_s`는 기록 간격을 정수로 나눌 수 있는 500 ns를 제안합니다. 이 값으로 `setSimulation`의 `timeStep_s`를 바꿀 수 있습니다. 안내 자체는 회로에 저장하지 않습니다.
 
 ### 파형 기록
 

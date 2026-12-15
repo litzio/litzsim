@@ -58,7 +58,10 @@ test("the waveform launch reuses the circuit tab and requests the exact complete
 
 test("step guidance follows the working circuit, preserves the output grid and clears after apply", async () => {
   const read = async document => (await call("inspect", { document, only: "stepGuidance" })).stepGuidance;
-  const opened = await call("inspect", { file: `${root}examples/pfc-stage.litzsim` });
+  const example = await call("inspect", { file: `${root}examples/pfc-stage.litzsim` });
+  assert.equal(example.stepGuidance.coarse, false);
+  const coarse = await apply(example, [{ op: "setSimulation", key: "timeStep_s", value: 1e-6 }]);
+  const opened = await call("inspect", { document: coarse.document });
   assert.deepEqual(opened.stepGuidance.partIds, ["X2/X1/Car1", "X2/X1/Car2"]);
   assert.equal(opened.stepGuidance.recommendedStep_s, 800e-9);
   assert.equal(opened.document.stepGuidance, undefined);

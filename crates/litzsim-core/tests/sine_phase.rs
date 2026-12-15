@@ -45,9 +45,6 @@ fn source(frequency: f64, phase: f64) -> Value {
 fn sine_theta_output_wraps_and_drives_park_over_three_cycles() {
     let mut input: Value =
         serde_json::from_str(include_str!("../../../examples/three-phase-dq.litzsim")).unwrap();
-    input["parts"].as_object_mut().unwrap().remove("THETA");
-    input["layout"].as_object_mut().unwrap().remove("THETA");
-    input["nets"]["theta"][0] = json!("Va.theta");
     input["parts"]["Va"]["record"]["output"] = json!(true);
     // A binary-exact grid includes the half and full periods exactly.
     input["simulation"]["timeStep_s"] = json!(1.0 / 1024.0);
@@ -65,7 +62,8 @@ fn sine_theta_output_wraps_and_drives_park_over_three_cycles() {
                 }
                 let numeric = run(&input, method);
                 let mut formulas = input.clone();
-                formulas["variables"] = json!({"f": 4.0, "angle": phase});
+                formulas["variables"]["f"] = json!(4.0);
+                formulas["variables"]["angle"] = json!(phase);
                 formulas["parts"]["Va"]["parameters"]["frequency_Hz"] = json!("2*f");
                 formulas["parts"]["Va"]["parameters"]["phase_deg"] = json!("angle");
                 let wave = run(&formulas, method);
@@ -223,6 +221,9 @@ fn balanced_three_phase_cases(check: impl Fn(&Value, &str, [char; 3], f64)) {
                 for (id, ch) in ['a', 'b', 'c'].into_iter().zip(phases) {
                     let source = format!("V{id}");
                     input["parts"][&source] = example["parts"][format!("V{ch}")].clone();
+                    if ch == 'a' {
+                        input["nets"]["theta"][0] = json!(format!("{source}.theta"));
+                    }
                     input["parts"][&source]["parameters"]["internalResistance_ohm"] =
                         json!(resistance);
                 }

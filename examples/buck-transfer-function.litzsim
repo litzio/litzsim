@@ -47,20 +47,6 @@
       "type": "ground",
       "parameters": {}
     },
-    "INT": {
-      "type": "integrator",
-      "parameters": {
-        "initialValue": 0.1,
-        "max": 1000000000.0,
-        "min": -1000000000.0
-      }
-    },
-    "KI": {
-      "type": "gain",
-      "parameters": {
-        "gain": 3141.592653589793
-      }
-    },
     "L1": {
       "type": "inductor",
       "parameters": {
@@ -121,13 +107,6 @@
         "value": 15.0
       }
     },
-    "SUM": {
-      "type": "sum",
-      "parameters": {
-        "iconShape": "round",
-        "inputs": "|++"
-      }
-    },
     "TF1": {
       "type": "transferFunction",
       "parameters": {
@@ -155,6 +134,16 @@
       "parameters": {
         "gain": 1.0
       }
+    },
+    "PI": {
+      "type": "pi",
+      "parameters": {
+        "kp": 1,
+        "ki": 3141.592653589793,
+        "initialIntegral": 0.1,
+        "min": -1000000000.0,
+        "max": 1000000000.0
+      }
     }
   },
   "nets": {
@@ -163,7 +152,7 @@
       "CMP.minus"
     ],
     "command": [
-      "SUM.out",
+      "PI.out",
       "LIM.in"
     ],
     "error": [
@@ -190,18 +179,9 @@
       "V1.p",
       "Q1.d"
     ],
-    "integral": [
-      "INT.out",
-      "SUM.in2"
-    ],
-    "ki": [
-      "KI.out",
-      "INT.in"
-    ],
     "lead": [
       "TF1.out",
-      "KI.in",
-      "SUM.in1"
+      "PI.in"
     ],
     "modulation": [
       "LIM.out",
@@ -264,14 +244,6 @@
       "x": 9,
       "y": 9
     },
-    "INT": {
-      "x": 16,
-      "y": 16
-    },
-    "KI": {
-      "x": 13,
-      "y": 16
-    },
     "L1": {
       "x": 13,
       "y": 2
@@ -311,10 +283,6 @@
       "x": -2,
       "y": 13
     },
-    "SUM": {
-      "x": 19,
-      "y": 13
-    },
     "TF1": {
       "x": 10,
       "y": 13
@@ -326,6 +294,10 @@
     "VS": {
       "x": 25,
       "y": 5
+    },
+    "PI": {
+      "x": 19,
+      "y": 13
     }
   },
   "routes": {
