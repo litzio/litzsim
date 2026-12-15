@@ -37,6 +37,8 @@ pub enum StepResponse {
 #[derive(Debug)]
 pub struct StepMetrics {
     pub pre_step_in_band: bool,
+    /// The same twenty means used for the startup check, oldest first.
+    pub pre_step_averages: Vec<f64>,
     /// Post-step means, centered at (index + 0.5) periods after the step.
     pub averages: Vec<f64>,
     pub undershoot: f64,
@@ -148,7 +150,7 @@ fn cycles(
         return Ok(StepResponse::InsufficientWindow);
     }
     let mut left = right;
-    let mut pre_step_in_band = true;
+    let mut pre_step_averages = Vec::with_capacity(STARTUP_CYCLES as usize);
     let mut averages = Vec::new();
     let mut raw_range = [0.0; 2];
     for i in -STARTUP_CYCLES..count as i32 {
@@ -185,7 +187,7 @@ fn cycles(
         // In particular, a flat cycle at a band edge must stay on that edge.
         let mean = mean.clamp(interval.minimum, interval.maximum);
         if i < 0 {
-            pre_step_in_band &= w.in_band(mean, before);
+            pre_step_averages.push(mean);
         } else {
             averages.push(mean);
             raw_range = [interval.minimum, interval.maximum];
@@ -196,7 +198,7 @@ fn cycles(
         w,
         averages,
         raw_range,
-        pre_step_in_band,
+        pre_step_averages,
     )))
 }
 
@@ -204,7 +206,7 @@ fn metrics(
     w: StepWindow,
     averages: Vec<f64>,
     raw_range: [f64; 2],
-    pre_step_in_band: bool,
+    pre_step_averages: Vec<f64>,
 ) -> StepMetrics {
     let change = w.after - w.before;
     let score = |y: f64| {
@@ -234,7 +236,8 @@ fn metrics(
     }
     let ripple_pp = raw_range[1] - raw_range[0];
     StepMetrics {
-        pre_step_in_band,
+        pre_step_in_band: pre_step_averages.iter().all(|&y| w.in_band(y, w.before)),
+        pre_step_averages,
         undershoot,
         overshoot,
         undershoot_ratio: (change != 0.0).then(|| undershoot / change.abs()),

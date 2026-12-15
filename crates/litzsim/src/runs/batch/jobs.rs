@@ -225,9 +225,13 @@ fn unknown() -> Value {
 }
 
 impl Jobs {
-    pub fn stop_all(batches: &Self, ac_sweeps: &Jobs<String>) {
+    pub fn stop_all(batches: &Self, ac_sweeps: &Jobs<String>, steps: &Jobs<String>) {
         // Block all admissions before a single run's status lock can delay EOF.
-        let jobs = batches.0.values().chain(ac_sweeps.0.values());
+        let jobs = batches
+            .0
+            .values()
+            .chain(ac_sweeps.0.values())
+            .chain(steps.0.values());
         for job in jobs.clone() {
             job.progress.stopping.store(true, Ordering::Release);
         }
@@ -323,7 +327,47 @@ fn unknown_ac() -> Value {
     error("unknownSweep", "AC 스윕 실행을 찾을 수 없습니다.")
 }
 
+fn unknown_step() -> Value {
+    error("unknownStep", "계단 응답 실행을 찾을 수 없습니다.")
+}
+
 impl Jobs<String> {
+    pub fn start_step(
+        &mut self,
+        file: PathBuf,
+        source: Document,
+        expected: &str,
+        raw: &str,
+        cache: super::step::Cache,
+    ) -> Response {
+        let mut plan = super::step::plan(&source, expected, raw)?;
+        let file = file.canonicalize().map_err(io_error)?;
+        let group = RunGroup::acquire(&file)?;
+        let mut id = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        while self.0.contains_key(&id.to_string()) {
+            id += 1;
+        }
+        let id = id.to_string();
+        plan.table["stepId"] = json!(id);
+        self.start_table(id.clone(), file, plan.table.clone(), move |progress| {
+            super::step::run(plan, group, progress, Some(cache))
+        })?;
+        Ok(json!({"ok":true,"stepId":id}))
+    }
+
+    pub fn status_step(&mut self, id: &str) -> Response {
+        self.status_table(id, unknown_step, super::step::status, || {
+            error("stepFailed", "계단 응답 실행이 예기치 않게 종료되었습니다.")
+        })
+    }
+
+    pub fn stop_step(&self, id: &str) -> Response {
+        self.0.get(id).ok_or_else(unknown_step)?.progress.stop()
+    }
+
     pub fn start_ac(
         &mut self,
         file: PathBuf,
@@ -338,11 +382,24 @@ impl Jobs<String> {
             self.0.contains_key(id)
         })?;
         let id = plan.table["sweepId"].as_str().unwrap().to_owned();
+        self.start_table(id.clone(), file, plan.table.clone(), move |progress| {
+            super::sweep::run(plan, group, progress)
+        })?;
+        Ok(json!({"ok":true,"sweepId":id}))
+    }
+
+    fn start_table(
+        &mut self,
+        id: String,
+        file: PathBuf,
+        table: Value,
+        run: impl FnOnce(&Progress) -> Response + Send + 'static,
+    ) -> Result<(), Value> {
         let progress = Arc::new(Progress {
             report_rows: true,
             ..Default::default()
         });
-        progress.lock().sweep = plan.table.clone();
+        progress.lock().sweep = table;
         let observer = progress.clone();
         let worker = thread::Builder::new()
             .spawn(move || {
@@ -357,26 +414,39 @@ impl Jobs<String> {
                     // Only resets this fresh thread, before any calculations.
                     _fpreset();
                 }
-                super::sweep::run(plan, group, &observer)
+                run(&observer)
             })
             .map_err(io_error)?;
-        self.insert(id.clone(), file, progress, worker);
-        Ok(json!({"ok":true,"sweepId":id}))
+        self.insert(id, file, progress, worker);
+        Ok(())
     }
 
     pub fn status_ac(&mut self, id: &str) -> Response {
-        let job = self.0.get(id).ok_or_else(unknown_ac)?;
+        self.status_table(id, unknown_ac, super::sweep::status, || {
+            error("sweepFailed", "AC 스윕이 예기치 않게 종료되었습니다.")
+        })
+    }
+
+    fn status_table(
+        &mut self,
+        id: &str,
+        unknown: fn() -> Value,
+        status: fn(Value, bool, bool) -> Value,
+        failed: fn() -> Value,
+    ) -> Response {
+        let job = self.0.get(id).ok_or_else(unknown)?;
         if job.worker.is_finished() {
             let job = self.0.remove(id).unwrap();
-            let mut table = job
-                .worker
-                .join()
-                .map_err(|_| error("sweepFailed", "AC 스윕이 예기치 않게 종료되었습니다."))??;
+            let mut table = job.worker.join().map_err(|_| failed())??;
             crate::runs::sweeps::refresh_directories(job.file.parent().unwrap(), &mut table);
-            return Ok(super::sweep::status(table, true, false));
+            return Ok(status(table, true, false));
         }
-        let table = job.progress.sweep_snapshot()?;
-        Ok(super::sweep::status(table, false, job.progress.stopping()))
+        let mut table = job.progress.sweep_snapshot()?;
+        // A reused baseline can already have lost its waveform in a prior job.
+        if table.get("stepId").is_some() {
+            crate::runs::sweeps::refresh_directories(job.file.parent().unwrap(), &mut table);
+        }
+        Ok(status(table, false, job.progress.stopping()))
     }
 
     pub fn stop_ac(&self, id: &str) -> Response {

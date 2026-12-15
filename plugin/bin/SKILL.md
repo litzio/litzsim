@@ -27,6 +27,8 @@ description: "저장된 .litzsim 회로를 편집하고 회로도를 SVG로 저�
 
 `run FILE OUT`의 `OUT`은 소문자 `.litzwave`로 끝나야 한다(예: `out.litzwave`).
 
+고정 주파수 PWM 하나와 직류 지령·저항 부하에서는 `step-response FILE --preview`로 후보와 리비전을 확인하고 `step-response FILE`로 기본 계단을 실행한다. 보상기를 적용하기 전에 편집 연산 배열을 `compareOps`에 넣고 `step-response FILE --request step.json --expect REV`로 전후의 피크·정착 시간과 경고를 확인한다. 보상기가 여럿이면 `blockId`, 정의 안의 편집이면 `in`을 함께 준다.
+
 보고서용 파형은 `litzsim plot WAVE_FILE|RUN_DIR OUT.svg --panel a,b [--panel c ...] [--from T0] [--to T1]`으로 저장한다. 같은 이름은 덮어쓰므로 경로를 확인한다. `run`·`runs`의 실제 채널명을 쓰고 단위가 다르면 패널을 나눈다. 한 패널은 `--channels a,b`로도 지정할 수 있다. 구간은 초 단위이며 생략하면 기록 전체다. 자동 세로축은 선택 구간 기준이다. 응답의 `panels`, `timeRange`, `writtenTime`, `complete`, `warnings`를 확인한다. 중지·진행 여부가 중요하면 실행 폴더를 입력하고, 미완료 그림은 기록 끝을 함께 알린다.
 
 ## 루프 보상기 조정
