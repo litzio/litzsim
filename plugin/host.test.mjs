@@ -9,7 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { coreTestTemp } from "./core-test-temp.mjs";
-import { acBlock, acSettings, initialAcForm } from "./ac-sweep.js";
+import { acBlock, acSettings, acState, initialAcForm, matchesAcCircuit } from "./ac-sweep.js";
 import { activate } from "./host.mjs";
 import { coreCall, sweepInterval, waveViewSession } from "./rules.js";
 
@@ -283,6 +283,22 @@ test("sweeps survive gaps in polling and reattach by circuit until stop or dispo
   const beforeDispose = await startSolvers();
   await host.dispose();
   assert.ok(beforeDispose.every(pid => !processAlive(pid)));
+});
+
+test("AC results ignore layout edits but follow simulation edits and legacy revisions", () => {
+  const sweep = { baseRevision: "original", simulationRevision: "R10" };
+  assert.equal(matchesAcCircuit(sweep, "moved", "R10"), true);
+  assert.equal(matchesAcCircuit(sweep, "changed", "R11"), false);
+  assert.equal(matchesAcCircuit(sweep, "moved", null), null);
+  assert.equal(matchesAcCircuit({ baseRevision: "original" }, "original", "R10"), true);
+});
+
+test("AC partial failure has the same counts live and after restoring rows", () => {
+  const state = "failed";
+  const rows = ["completed", "failed", "completed"].map(status => ({ status }));
+  assert.equal(acState({ state, counts: { completed: 2, failed: 1 } }), "완료 2 · 실패 1");
+  assert.equal(acState({ state, rows }), "완료 2 · 실패 1");
+  assert.equal(acState({ state, rows: [{ status: "notRun" }] }), "실패");
 });
 
 test("AC settings omit automatic overrides and only select an enabled injection", () => {

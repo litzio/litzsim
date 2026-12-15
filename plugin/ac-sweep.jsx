@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { failureText, postSignal, sameFile } from "./rules.js";
 import { observeRun, RUN_POLL_MS } from "./run-progress.js";
-import { acBlock, acSettings, acState, initialAcForm, pointState } from "./ac-sweep.js";
+import { acBlock, acSettings, acState, initialAcForm, matchesAcCircuit, peakRequiredText, pointState } from "./ac-sweep.js";
 
 const muted = { color: "var(--id-color-text-muted)", fontSize: "var(--font-size-xs)" };
 const row = { display: "flex", alignItems: "center", gap: "var(--space-2)" };
@@ -108,8 +108,9 @@ export function AcPanel({ ui, adapter, sheet, file, ac, disabled, start, find })
     ({ value, label: unit === "1" ? value : value + " (" + unit + ")" }));
   const blocks = Object.keys(candidates);
   const empty = current.candidates && !blocks.length;
+  const matches = result && matchesAcCircuit(result, sheet.revision, sheet.layout.simulationRevision);
   const failed = ac.error ?? current.error ?? plan.error ??
-    (result?.baseRevision === sheet.revision && result.error?.code === "peakRequired" && !form.manualPeak && result.error);
+    (matches && result.error?.code === "peakRequired" && !form.manualPeak && result.error);
   const field = (key, label, placeholder) => <ui.Input compact aria-label={label} value={form[key] ?? ""}
     placeholder={String(placeholder ?? "")} disabled={active} onChange={e => change({ [key]: e.target.value })} />;
   const select = (key, label, options, value = form[key] ?? "") => <ui.Select compact hideLabel label={label}
@@ -162,7 +163,7 @@ export function AcPanel({ ui, adapter, sheet, file, ac, disabled, start, find })
         onClick={() => start({ settings, revision: plan.revision })}>AC 스윕 실행{plan.count ? " · " + plan.count + "점" : ""}</ui.Button>}
     </>}
     {failed && <div style={danger} role="alert">{failed.code === "peakRequired" ? <>
-      자동 피크를 정할 수 없습니다. 기동 시간을 늘리거나 교란 피크를 직접 지정하세요.
+      {peakRequiredText}
       <ui.Button size="sm" onClick={() => {
         setDetails(true); change({ manualPeak: true });
         requestAnimationFrame(() => peakField.current?.querySelector("input")?.focus());
@@ -176,9 +177,9 @@ export function AcPanel({ ui, adapter, sheet, file, ac, disabled, start, find })
       <span>{ac.hint}</span>
       <ui.Button disabled={result.stopping} onClick={ac.stop}>{result.stopping ? "중지하는 중" : "■ 중지"}</ui.Button>
     </>}
-    {result?.done && !active && result.counts && result.state !== "completed" &&
+    {result?.done && !active && result.counts && result.state === "canceled" &&
       <span>완료 {result.counts.completed} · 실패 {result.counts.failed} · 중지 {result.counts.canceled} · 미실행 {result.counts.notRun}</span>}
     {result && <ui.Button onClick={() => adapter.openBode(file, false)}>
-      보드선도 보기 · {result.baseRevision !== sheet.revision ? "이전 결과" : acState(result)}</ui.Button>}
+      보드선도 보기 · {matches === false ? "이전 결과" : acState(result)}</ui.Button>}
   </>;
 }

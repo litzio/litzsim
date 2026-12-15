@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { coreCall, failureText, fileName, openCircuitWaveform, sameFile, watchCircuitRevision, WAVEFORM_SCREEN } from "./rules.js";
 import { autoRange, formatValue, niceStep, ticks, tickLabels } from "./plot.js";
-import { acState, pointState, pointWarnings } from "./ac-sweep.js";
+import { acState, matchesAcCircuit, peakRequiredText, pointState, pointWarnings } from "./ac-sweep.js";
 import { RUN_POLL_MS } from "./run-progress.js";
 
 const border = "var(--border-width) solid var(--id-color-border)";
@@ -26,7 +26,7 @@ export default function BodeScreen({ ui, invoke, channel, openScreen, fileOpen }
 }
 
 function Bode({ ui, adapter, file, request }) {
-  const [revision, setRevision] = useState();
+  const [revision, setRevision] = useState({});
   const [result, setResult] = useState();
   const [error, setError] = useState();
   const [runs, setRuns] = useState();
@@ -42,7 +42,10 @@ function Bode({ ui, adapter, file, request }) {
     window.addEventListener("focus", refresh);
     return () => { live = false; window.removeEventListener("focus", refresh); };
   }, [adapter, file, result?.sweepId, result?.counts?.completed, result?.done]);
-  useEffect(() => watchCircuitRevision(adapter, file, setRevision), [file, adapter]);
+  useEffect(() => watchCircuitRevision(adapter, file, (value, simulationRevision) => {
+    setRevision(known => known.value === value && known.simulationRevision === simulationRevision
+      ? known : { value, simulationRevision });
+  }), [file, adapter]);
   useEffect(() => {
     let timer, generation = 0;
     async function read(published = false) {
@@ -75,7 +78,7 @@ function Bode({ ui, adapter, file, request }) {
     {error && <span role="alert" style={{ color: danger }}>{failureText(error)}</span>}
     {result === null && "아직 AC 스윕 결과가 없습니다."}
     {result && <Result key={result.sweepId} ui={ui} result={result} runs={runs} showWave={showWave}
-      stale={revision && revision !== result.baseRevision} />}
+      stale={matchesAcCircuit(result, revision.value, revision.simulationRevision) === false} />}
   </ui.ScreenLayout>;
 }
 
@@ -100,7 +103,7 @@ function Result({ ui, result, runs, showWave, stale }) {
     <div style={{ ...rowStyle, paddingBottom: "var(--space-2)" }}>
       <strong style={{ color: "var(--id-color-text)" }}>{loop ? "루프 이득" : "전송비"} · {settings.blockId}</strong>
       {!loop && <span>{settings.input} → {settings.output}</span>}
-      <span>{acState(result)} · {!result.done && counts.completed + " / "}{rows.length}점</span>
+      <span>{acState(result)}{result.state !== "failed" && <> · {!result.done && counts.completed + " / "}{rows.length}점</>}</span>
       {stale && <strong style={{ color: warning }}>이전 결과</strong>}
       <span style={{ marginLeft: "auto" }}>교란 피크 <b>{result.peak == null ? "—" : Number(result.peak.toPrecision(6))}</b>
         {peakSelection && (peakSelection.method === "explicit" ? " · 직접 지정" :
@@ -111,7 +114,7 @@ function Result({ ui, result, runs, showWave, stale }) {
       위상 여유 <b style={{ color: "var(--id-color-text)" }}>{numberOrStatus(summary.phaseMargin_deg, "°", summary.phaseMarginStatus)}</b>
       이득 여유 <b style={{ color: "var(--id-color-text)" }}>{numberOrStatus(summary.gainMargin_dB, " dB", summary.gainMarginStatus)}</b>
     </div>
-    {result.error && <div style={{ color: danger }}>{failureText(result.error)}</div>}
+    {result.error && <div style={{ color: danger }}>{result.error.code === "peakRequired" ? peakRequiredText : failureText(result.error)}</div>}
     <Charts {...{ result, cursor, setCursor }} />
     <div style={{ ...rowStyle, borderTop: border }}>
       <ui.Button size="sm" variant="ghost" aria-expanded={!folded} onClick={() => setFolded(!folded)}>
@@ -123,6 +126,8 @@ function Result({ ui, result, runs, showWave, stale }) {
     {!folded && <div ref={table} style={{ overflow: "auto", position: "relative", flex: "0 0 23%", minHeight: 84 }}>
       <style>{`
         .ac-points td, .ac-points th { padding: var(--space-1) var(--space-2); border-bottom: ${border}; white-space: nowrap; }
+        .ac-points td:last-child { padding-block: 0; }
+        .ac-points td button { height: var(--size-view-segment); min-height: 0; padding-block: 0; }
         .ac-points th { position: sticky; top: 0; background: ${surface}; z-index: 1; }
         .ac-points tr[data-selected] { background: var(--id-color-surface-selected); }
         .ac-points tr:hover { background: var(--id-color-surface-hover); }

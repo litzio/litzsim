@@ -1,4 +1,4 @@
-import { failureText } from "./rules.js";
+import { failureText, matchesCircuit } from "./rules.js";
 
 export const initialAcForm = { mode: "loop", perDecade: "20" };
 
@@ -39,8 +39,21 @@ export function pointState(row) {
   return row.status === "canceled" ? "중지됨" : "미실행";
 }
 
+export function matchesAcCircuit(result, revision, simulationRevision) {
+  return matchesCircuit({ revision: result.baseRevision, simulationRevision: result.simulationRevision },
+    revision, simulationRevision);
+}
+
+export const peakRequiredText = "자동 피크를 정할 수 없습니다. 기동 시간을 늘리거나 교란 피크를 직접 지정하세요.";
+
 export function acState(result) {
+  if (result.state === "failed") {
+    // Saved summaries omit live progress counts.
+    const completed = result.counts?.completed ?? result.rows.filter(r => r.status === "completed").length;
+    const failed = result.counts?.failed ?? result.rows.filter(r => r.status === "failed").length;
+    return completed ? `완료 ${completed} · 실패 ${failed}` : "실패";
+  }
   if (result.stage === "warmup") return "기동 · 피크 결정 중";
-  return { running: "실행 중", stopping: "중지하는 중", completed: "완료", failed: "실패",
+  return { running: "실행 중", stopping: "중지하는 중", completed: "완료",
     canceled: "중지됨", incomplete: "미완료" }[result.state];
 }
