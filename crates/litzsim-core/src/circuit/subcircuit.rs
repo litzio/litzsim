@@ -354,33 +354,51 @@ impl Circuit {
         Ok(())
     }
 
+    /// Layout also expands inactive blocks for clock hints. Execution and its
+    /// instance checks must stop at the same block, including in nested bodies.
+    fn expanded_blocks(&self, allow_open_ports: bool) -> impl Iterator<Item = (&String, &Part)> {
+        self.parts.iter().filter(move |(_, part)| {
+            part.kind == SUBCIRCUIT_KIND && (allow_open_ports || part.state.is_none())
+        })
+    }
+
     fn validate_instance_transfers(&self, prefix: &str) -> Result<(), Error> {
-        for (id, part) in &self.parts {
-            let Some(name) = &part.definition else {
-                continue;
-            };
+        for (id, part) in self.expanded_blocks(false) {
+            let name = part.definition.as_deref().expect("validated block");
             let path = format!("{prefix}{id}");
             let mut body = self.body(name)?;
+            // v22 checks an inactive transfer's instance parameters only when
+            // flattening for a run. Keep its definition defaults checked above.
+            body.parts.retain(|_, part| {
+                part.kind != super::TRANSFER_FUNCTION_KIND || part.state.is_none()
+            });
             // The numeric projection contains only scalar parameters, including defaults.
             body.variables.extend(part.parameters.clone());
             let resolved = body
                 .resolve()
                 .map_err(|error| in_instance(in_definition(error, name), &path));
-            resolved
-                .and_then(|projection| {
-                    let numeric = projection.map_or(body, |(numeric, _)| numeric);
-                    numeric.validate_instance_transfers(&format!("{path}/"))
-                })
-                .map_err(|mut error| {
-                    for key in part.parameters.keys() {
-                        let related = parameter_path(id, key);
-                        error = error.related_path(match &self.scope {
-                            Some(scope) => format!("{}{related}", definition_path(&scope.name)),
-                            None => related,
-                        });
-                    }
-                    error
-                })?;
+            if let Err(mut error) = resolved.and_then(|projection| {
+                let numeric = projection.map_or(body, |(numeric, _)| numeric);
+                numeric.validate_instance_transfers(&format!("{path}/"))
+            }) {
+                // Walk the original formulas, before numeric projection, from
+                // the failing expression or the nested block's affected inputs.
+                let scope = definition_path(name);
+                let paths = error
+                    .path
+                    .iter()
+                    .chain(&error.related_paths)
+                    .filter_map(|path| path.strip_prefix(&scope).map(str::to_owned));
+                let inputs = self.body(name)?.references().dependencies(paths);
+                for key in part.parameters.keys().filter(|key| inputs.contains(*key)) {
+                    let related = parameter_path(id, key);
+                    error = error.related_path(match &self.scope {
+                        Some(scope) => format!("{}{related}", definition_path(&scope.name)),
+                        None => related,
+                    });
+                }
+                return Err(error);
+            }
         }
         Ok(())
     }
@@ -901,11 +919,7 @@ fn expand(
 ) -> Result<OpenSignalInputs, Error> {
     let mut open_inputs = BTreeMap::new();
     let instances: Vec<_> = circuit
-        .parts
-        .iter()
-        .filter(|(_, part)| {
-            part.kind == SUBCIRCUIT_KIND && (allow_open_ports || part.state.is_none())
-        })
+        .expanded_blocks(allow_open_ports)
         .map(|(id, _)| id.clone())
         .collect();
     for id in instances {

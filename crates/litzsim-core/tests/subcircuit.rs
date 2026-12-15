@@ -1246,6 +1246,46 @@ fn block_terminal_names_sit_at_their_terminals() {
 }
 
 #[test]
+fn disabled_blocks_keep_inactive_transfer_overrides_until_reenabled() {
+    let mut source: Value =
+        serde_json::from_str(include_str!("../../../tests/fixtures/v22/rc.litzsim")).unwrap();
+    let rc = run(&document(&source));
+    source["subcircuits"] = json!({
+        "Filter":{"variables":{"tau":0.0001},"nets":{},"layout":{},"parts":{
+            "G1":{"type":"transferFunction","parameters":{"expression":"1/(tau*s+1)"}}
+        }},
+        "Outer":{"variables":{"tau":0.0001},"nets":{},"layout":{},"parts":{
+            "S1":{"type":"subcircuit","definition":"Filter","parameters":{"tau":"tau"}}
+        }}
+    });
+    source["parts"]["X1"] = json!({
+        "type":"subcircuit","definition":"Outer","state":"disabled","parameters":{"tau":0}
+    });
+    source["layout"]["X1"] = json!({"x":35,"y":5});
+    let saved = document(&source).to_bytes();
+    let reopened = Document::from_bytes(&saved).unwrap();
+    assert!(run(&reopened).rows().eq(rc.rows()));
+    let enable = json!([{"op":"setState","id":"X1","state":null}]);
+    let error = edit(&reopened, None, enable).unwrap_err();
+    assert_eq!(error.target_id.as_deref(), Some("X1/S1/G1"));
+    assert_eq!(error.reason, Some("domain"));
+    assert_eq!(
+        error.path.as_deref(),
+        Some("/subcircuits/Filter/parts/G1/parameters/expression")
+    );
+    assert_eq!(reopened.to_bytes(), saved);
+
+    source["parts"]["X1"]
+        .as_object_mut()
+        .unwrap()
+        .remove("state");
+    source["subcircuits"]["Outer"]["parts"]["S1"]["state"] = json!("disabled");
+    assert!(run(&document(&source)).rows().eq(rc.rows()));
+    source["subcircuits"]["Filter"]["variables"]["tau"] = json!(0);
+    assert_eq!(rejected(&source).path, error.path);
+}
+
+#[test]
 fn transfer_variables_follow_each_nested_instance_without_becoming_overrides() {
     let mut source = fixture("nested.litzsim");
     source["variables"]["Gc"] = json!(42);
@@ -1288,6 +1328,19 @@ fn transfer_variables_follow_each_nested_instance_without_becoming_overrides() {
         error.path.as_deref(),
         Some("/subcircuits/Stage/parts/G1/parameters/initialState")
     );
+    // Only the first edit changes the order in S2. The second feeds S1.
+    source["subcircuits"]["Stage"]["variables"]["Gc"] = json!("1/(s+1)^max(1,k-3)");
+    let error = edit(
+        &document(&source),
+        None,
+        json!([
+            {"op":"setParameter","id":"X1","key":"kb","value":5},
+            {"op":"setParameter","id":"X1","key":"ka","value":3}
+        ]),
+    )
+    .unwrap_err();
+    assert_eq!(error.target_id.as_deref(), Some("X1/S2/G1"));
+    assert_eq!(error.operation, Some(1));
     source["subcircuits"]["Drive"]["parts"]["S1"]["parameters"]["Gc"] = json!(3);
     assert_eq!(
         rejected(&source).path.as_deref(),
