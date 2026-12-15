@@ -65,17 +65,20 @@ function withRuns(entries, folders) {
   });
 }
 
-export function monitorRecentRuns(root, call, publish, reportError) {
+export function monitorRecentRuns(root, call, publish, reportError, onVisibility = () => {}) {
   const document = root.ownerDocument;
   const window = document.defaultView;
   let live = true;
   let busy = false;
+  let generation = 0;
   let visibleBefore = false;
   let timer;
-  let cached = new Map();
-  const visible = () => live && !document.hidden && !root.closest("[hidden]");
+  const cached = new Map();
+  const isShown = () => live && !document.hidden && !root.closest("[hidden]");
 
   async function refresh() {
+    const started = generation;
+    const visible = () => started === generation && isShown();
     if (busy || !visible()) return;
     window.clearTimeout(timer);
     busy = true;
@@ -88,21 +91,30 @@ export function monitorRecentRuns(root, call, publish, reportError) {
       await new Promise(resolve => window.setTimeout(resolve, 0));
       if (!visible()) return;
       const folders = groupFolders(entries);
-      const updated = await Promise.all([...folders].map(async ([key, folder]) =>
-        [key, await refreshFolder(call, folder, cached.get(key), visible)]));
-      if (!visible()) return;
-      cached = new Map(updated);
-      publish(withRuns(entries, cached));
+      for (const key of cached.keys()) if (!folders.has(key)) cached.delete(key);
+      for (const [key, folder] of folders) {
+        const previous = cached.get(key);
+        const updated = await refreshFolder(call, folder, previous, visible);
+        if (!visible()) return;
+        if (updated === previous) continue;
+        cached.set(key, updated);
+        publish(withRuns(entries, cached));
+      }
     } catch (failure) {
       if (visible()) reportError(failureText(failure));
     } finally {
-      busy = false;
+      if (started === generation) busy = false;
       if (visible()) timer = window.setTimeout(refresh, 1500);
     }
   }
 
   function checkVisibility() {
-    const shown = visible();
+    const shown = isShown();
+    if (shown !== visibleBefore) {
+      generation++;
+      busy = false;
+      onVisibility(shown);
+    }
     if (!shown) window.clearTimeout(timer);
     else if (!visibleBefore) void refresh();
     visibleBefore = shown;
@@ -117,6 +129,7 @@ export function monitorRecentRuns(root, call, publish, reportError) {
   checkVisibility();
   return () => {
     live = false;
+    if (visibleBefore) onVisibility(false);
     window.clearTimeout(timer);
     observer.disconnect();
     document.removeEventListener("visibilitychange", checkVisibility);

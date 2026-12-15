@@ -399,7 +399,8 @@ test("Host respawns after the real core is killed, recovers the run status and s
     t.diagnostic("Force-killed serve: active run persisted as canceled and the solver exited.");
 
     await call("ping");
-    assert.equal(children.length, 2);
+    assert.equal(children.length, 3, "the interactive reader survived the owner restart");
+    assert.ok(processAlive(children[1].child.pid));
     assert.equal((await call("status", query)).state, "canceled");
     const after = await call("apply", {
       document: edited.document, expectedRevision: edited.layout.revision,
@@ -438,9 +439,9 @@ test("Host closes a timed-out core before the next request and never replays the
   try {
     assert.equal((await host.operations.ping()).version, "fixture");
     const startedAt = performance.now();
-    const failed = host.operations.apply({});
-    const failedCheck = assert.rejects(failed, /did not respond/);
-    const queued = host.operations.ping();
+    const call = coreCall((op, input) => host.operations[op](input));
+    const failedCheck = assert.rejects(call("apply"), /did not respond/);
+    const queued = call("ping");
     await failedCheck;
     assert.ok(performance.now() - startedAt >= 3000);
     const reply = await queued;
@@ -460,18 +461,40 @@ test("a first wave or measurement can take over three seconds without restarting
     import { setTimeout as delay } from "node:timers/promises";
     for await (const line of createInterface({ input: process.stdin })) {
       const { op } = JSON.parse(line);
-      if (op !== "ping") await delay(3100);
-      console.log(JSON.stringify({ ok: true, version: "fixture", op }));
+      if (op === "runs") continue; // A single circuit's run list still has the short deadline.
+      if (op === "wave" || op === "measure") await delay(3100);
+      console.log(JSON.stringify({ ok: true, version: "fixture", op, pid: process.pid }));
     }
   `, options));
   const host = await activate();
   try {
-    for (const op of ["wave", "measure"]) {
-      assert.equal((await host.operations[op]({})).op, op);
+    const call = coreCall((op, input) => host.operations[op](input));
+    const first = await host.operations.wave({});
+    assert.ok(first.pendingId);
+    const queued = host.operations.measure({});
+    const skipped = call("startQuery", { session: "hidden", operation: "runs", input: { directory: path.resolve(".") } });
+    await call("cancelStart", { session: "hidden" });
+    assert.equal((await call("apply")).pid, children[0].child.pid);
+    assert.equal((await call("inspect")).pid, children[2].child.pid);
+    const second = await queued;
+    assert.ok(second.pendingId, "queue time also counts toward the RPC deadline");
+    assert.notEqual(second.pendingId, first.pendingId);
+    const rejected = assert.rejects(skipped, /hidden/);
+    for (const [op, ticket] of [["wave", first], ["measure", second]]) {
+      const result = await call("pollResult", ticket);
+      assert.equal(result.op, op);
+      assert.equal(result.pid, children[1].child.pid);
+      await assert.rejects(call("pollResult", ticket), /expired/);
       assert.equal((await host.operations.ping()).version, "fixture");
-      assert.equal(children.length, 1);
+      assert.equal(children.length, 3);
       assert.equal(processAlive(children[0].child.pid), true);
     }
+    await rejected;
+    await assert.rejects(call("startQuery", { session: "shown", operation: "runs", input: { file: path.resolve("rc.litzsim") } }), /did not respond/);
+    assert.equal(processAlive(children[1].child.pid), false);
+    assert.equal((await call("apply")).pid, children[0].child.pid);
+    assert.equal((await call("inspect")).pid, children[2].child.pid);
+    assert.equal((await call("listExamples")).pid, children[3].child.pid);
   } finally {
     await host.dispose();
   }

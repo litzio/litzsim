@@ -532,6 +532,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const results = useRef(null);
   results.current ??= resultPublisher(adapter);
   const handledOpen = useRef(null);
+  const [finishedOpen, setFinishedOpen] = useState(null);
 
   // The remembered view arrives once and only rearranges a screen the user has not started
   // working in (see `viewSession`). Storage failures leave the defaults.
@@ -728,14 +729,16 @@ export function Editor({ ui, adapter, fileOpen }) {
     adapter.call("rememberRecentCircuit", { file, from }).catch(() => {});
   }
 
-  useEffect(() => {
-    perform(async () => {
-      const result = await adapter.call("listExamples");
-      setExamples(result.examples);
-    });
-  }, []);
-
   const ready = Boolean(sheet);
+  useEffect(() => {
+    if (!ready) return;
+    let live = true;
+    adapter.call("listExamples").then(result => {
+      if (live) setExamples(result.examples);
+    }, failure => { if (live) setError(failureText(failure)); });
+    return () => { live = false; };
+  }, [adapter, ready]);
+
   useEffect(() => {
     if (!ready) return undefined;
     let live = true;
@@ -1707,7 +1710,7 @@ export function Editor({ ui, adapter, fileOpen }) {
       }
       if (!(await discardChanges("다른 회로를 열까요?"))) return;
       await showCircuit(request.path, await adapter.call("inspect", { file: request.path }));
-    }, { switchCircuit: true });
+    }, { switchCircuit: true })?.then(() => setFinishedOpen(openRequest));
   }, [openRequest, openPath]);
 
   // The explorer renamed or moved the circuit this tab opened. The working copy, its undo
@@ -2387,7 +2390,16 @@ export function Editor({ ui, adapter, fileOpen }) {
   </>;
 
   if (!sheet) {
-    return <StartScreen ui={ui} adapter={adapter} examples={examples} pending={circuitActionPending}
+    if (fileOpenRequest(fileOpen, null) && finishedOpen !== openRequest) {
+      return <ui.ScreenLayout fillHeight>
+        <div role="status" style={{ display: "grid", placeContent: "center", gap: "var(--space-2)",
+          height: "100%", textAlign: "center", overflowWrap: "anywhere" }}>
+          <strong>{fileName(openPath)}</strong>
+          <span style={{ color: "var(--id-color-text-muted)" }}>회로 여는 중…</span>
+        </div>
+      </ui.ScreenLayout>;
+    }
+    return <StartScreen ui={ui} adapter={adapter} pending={circuitActionPending} openError={error?.message}
       collapsedExamples={panels.collapsedExamples}
       toggleExample={category => updatePanels(view => ({ collapsedExamples: toggleGroup(view.collapsedExamples, category) }))}
       createCircuit={createCircuit} openCircuit={openCircuit} openCircuitTab={openCircuitTab} showWaveform={showWaveform}

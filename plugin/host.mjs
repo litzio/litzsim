@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -148,9 +149,9 @@ function spawnCore(executable) {
       if (!available()) throw failure ?? new Error("LitzSim core is unavailable.");
       const line = await new Promise((resolve, reject) => {
         pending = { resolve, reject };
-        // These requests can load a whole file and scan original samples.
-        // Keep a finite limit because serve handles all requests in order.
-        const timeout = op === "wave" || op === "measure" ? 60_000 : 3000;
+        // Background folder scans can read many snapshots and waveform headers.
+        const folderRuns = op === "runs" && typeof payload?.directory === "string";
+        const timeout = op === "wave" || op === "measure" || folderRuns ? 60_000 : 3000;
         timer = setTimeout(() => reject(new Error("LitzSim core did not respond.")), timeout);
         child.stdin.write(JSON.stringify({ ...payload, op }) + "\n");
       });
@@ -196,12 +197,50 @@ export async function exampleDrawings(invoke, directory, files) {
   return { ok: true, drawings };
 }
 
-export async function activate({ storage } = {}) {
-  const circuits = openCircuits();
-  const recent = recentCircuits(storage);
-  const waveOpens = waveformOpens();
-  const executable = fileURLToPath(new URL("./bin/litzsim.exe", import.meta.url));
-  const examples = fileURLToPath(new URL("./examples/", import.meta.url));
+// Keep the fast path to one round trip. The Host times out the entire RPC,
+// including time spent queued. Poll the same promise, never resubmit a write.
+function shortCalls(operations) {
+  const jobs = new Map();
+
+  async function respond(task, pendingId) {
+    const waiting = Symbol();
+    let timer;
+    try {
+      const limit = new Promise(resolve => { timer = setTimeout(resolve, 1000, waiting); });
+      const result = await Promise.race([task, limit]);
+      if (result !== waiting) return result;
+      if (pendingId) return { pendingId };
+
+      const id = randomUUID();
+      jobs.set(id, task);
+      // Start the retention period after completion, even for a long queue.
+      const expire = () => setTimeout(() => jobs.delete(id), 120_000).unref();
+      task.then(expire, expire);
+      return { pendingId: id };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  const handlers = {};
+  for (const [name, handle] of Object.entries(operations)) {
+    handlers[name] = input => respond(handle(input));
+  }
+  handlers.pollResult = async ({ pendingId }) => {
+    const task = jobs.get(pendingId);
+    if (!task) throw new Error("LitzSim request expired.");
+    let reply;
+    try {
+      reply = await respond(task, pendingId);
+      return reply;
+    } finally {
+      if (!reply?.pendingId) jobs.delete(pendingId);
+    }
+  };
+  return handlers;
+}
+
+function coreConnection(executable) {
   let core;
   let version;
   let disposed = false;
@@ -236,6 +275,62 @@ export async function activate({ storage } = {}) {
 
   function invoke(op, payload) {
     return enqueue(() => request(op, payload));
+  }
+
+  return {
+    enqueue, request, invoke,
+    status() {
+      const available = !disposed && version !== undefined && core.available();
+      return {
+        available,
+        message: available ? `LitzSim core ${version} ready` : core?.problem() ?? "LitzSim core unavailable",
+      };
+    },
+    async dispose() {
+      disposed = true;
+      await core?.dispose();
+    },
+  };
+}
+
+export async function activate({ storage } = {}) {
+  const circuits = openCircuits();
+  const recent = recentCircuits(storage);
+  const waveOpens = waveformOpens();
+  const executable = fileURLToPath(new URL("./bin/litzsim.exe", import.meta.url));
+  const examples = fileURLToPath(new URL("./examples/", import.meta.url));
+  // Only the owner holds supervisors and sweep sessions. Interactive reads
+  // must not wait behind the gallery, folder scans or a large waveform.
+  const owner = coreConnection(executable);
+  const interactive = coreConnection(executable);
+  const background = coreConnection(executable);
+  const { enqueue, request, invoke } = owner;
+  // A session lasts for one visible interval. Hold cancellation state only
+  // while a query is outstanding, including between the steps of a gallery batch.
+  const queries = new Set();
+
+  async function startQuery({ session, operation, input }) {
+    const token = { session };
+    const canceled = () => !queries.has(token);
+    const query = (op, payload) => background.enqueue(() => {
+      if (canceled()) throw new Error("Start screen hidden.");
+      return background.request(op, payload);
+    });
+    queries.add(token);
+    try {
+      switch (operation) {
+        case "listRecentCircuits": return await recent.list(canceled);
+        case "listExamples": return await query(operation, { directory: examples });
+        case "exampleDrawings": return await exampleDrawings(query, examples, input.files);
+        case "inspect":
+        case "layout":
+        case "runs":
+        case "status": return await query(operation, input);
+        default: throw new Error("Unknown start screen query.");
+      }
+    } finally {
+      queries.delete(token);
+    }
   }
 
   // The screen can disappear during any invoke. Serialize collection with
@@ -282,20 +377,25 @@ export async function activate({ storage } = {}) {
     });
   }
 
-  function readAcSweep({ file, editor }) {
-    return enqueue(async () => {
-      const key = sweepKey(file);
-      let session = acSweeps.get(key);
-      if (!session) {
-        const list = await request("runs", { file, sweeps: true });
-        if (!list.ok) return list;
-        const sweepId = list.sweeps[0];
-        if (!sweepId) return { ok: true, sweep: null };
-        const saved = await request("runs", { file, sweepId });
+  async function readAcSweep({ file, editor }) {
+    const key = sweepKey(file);
+    // Restoring from disk must not hold the owner queue. A start during
+    // the read takes precedence over the saved result.
+    let restored;
+    if (!acSweeps.has(key)) {
+      const list = await interactive.invoke("runs", { file, sweeps: true });
+      if (!list.ok) return list;
+      const sweepId = list.sweeps[0];
+      if (sweepId) {
+        const saved = await interactive.invoke("runs", { file, sweepId });
         if (!saved.ok) return saved;
-        session = { sweepId, result: { ...saved.sweep, sweepOk: saved.sweep.ok, ok: true, done: true } };
-        acSweeps.set(key, session);
+        restored = { sweepId, result: { ...saved.sweep, sweepOk: saved.sweep.ok, ok: true, done: true } };
       }
+    }
+    return enqueue(async () => {
+      if (restored && !acSweeps.has(key)) acSweeps.set(key, restored);
+      const session = acSweeps.get(key);
+      if (!session) return { ok: true, sweep: null };
       // Both screens show the same sample. Without the editor, the plot polls on its own.
       const recent = !editor && !session.result && session.published && Date.now() - session.publishedAt < RUN_POLL_MS;
       const sweep = recent ? session.published : await readStatus(session);
@@ -327,20 +427,19 @@ export async function activate({ storage } = {}) {
   }
 
   try {
-    await connect();
+    await invoke("ping");
   } catch {
     // The next request can try a fresh connection.
   }
 
   return {
-    status() {
-      const available = !disposed && version !== undefined && core.available();
-      return {
-        available,
-        message: available ? `LitzSim core ${version} ready` : core?.problem() ?? "LitzSim core unavailable",
-      };
-    },
-    operations: {
+    status: owner.status,
+    operations: shortCalls({
+      startQuery,
+      cancelStart({ session }) {
+        for (const token of queries) if (token.session === session) queries.delete(token);
+        return { ok: true };
+      },
       reportOpenCircuit: payload => circuits.reportOpenCircuit(payload),
       "list-open-circuits": () => circuits.listOpenCircuits(),
       listRecentCircuits: () => recent.list(),
@@ -356,50 +455,49 @@ export async function activate({ storage } = {}) {
         return { ok: true };
       }),
       ping: () => invoke("ping"),
-      parts: () => invoke("parts"),
+      parts: () => interactive.invoke("parts"),
       create: payload => invoke("create", payload),
-      listExamples: () => invoke("listExamples", { directory: examples }),
-      exampleDrawings: ({ files }) => exampleDrawings(invoke, examples, files),
+      listExamples: () => background.invoke("listExamples", { directory: examples }),
+      exampleDrawings: ({ files }) => exampleDrawings(background.invoke, examples, files),
       createExample: ({ file, example }) => invoke("createExample", { directory: examples, file, example }),
-      inspect: payload => invoke("inspect", payload),
-      layout: payload => invoke("layout", payload),
-      librarySymbols: payload => invoke("librarySymbols", payload),
-      copy: payload => invoke("copy", payload),
-      prepareSubcircuitImport: payload => invoke("prepareSubcircuitImport", payload),
+      inspect: payload => interactive.invoke("inspect", payload),
+      layout: payload => interactive.invoke("layout", payload),
+      librarySymbols: payload => interactive.invoke("librarySymbols", payload),
+      copy: payload => interactive.invoke("copy", payload),
+      prepareSubcircuitImport: payload => interactive.invoke("prepareSubcircuitImport", payload),
       paste: payload => invoke("paste", payload),
-      sourcePreview: payload => invoke("sourcePreview", payload),
-      preview: payload => invoke("preview", payload),
-      labelRenameMerges: payload => invoke("labelRenameMerges", payload),
+      sourcePreview: payload => interactive.invoke("sourcePreview", payload),
+      preview: payload => interactive.invoke("preview", payload),
+      labelRenameMerges: payload => interactive.invoke("labelRenameMerges", payload),
       apply: payload => invoke("apply", payload),
       undo: payload => invoke("undo", payload),
       redo: payload => invoke("redo", payload),
       save: payload => invoke("save", payload),
-      acSweepPreview: payload => invoke("acSweepPreview", payload),
+      acSweepPreview: payload => interactive.invoke("acSweepPreview", payload),
       acSweepStart: payload => startSweep(payload, true),
       readAcSweep: payload => readAcSweep(payload),
       acSweepStop: payload => invoke("acSweepStop", payload),
-      sweepChannels: payload => invoke("sweepChannels", payload),
-      sweepValues: payload => invoke("sweepValues", payload),
+      sweepChannels: payload => interactive.invoke("sweepChannels", payload),
+      sweepValues: payload => interactive.invoke("sweepValues", payload),
       batchStart: payload => startSweep(payload),
       readSweep: payload => readSweep(payload),
       batchStatus: payload => batchStatus(payload),
       batchStop: payload => invoke("batchStop", payload),
       start: payload => invoke("start", payload),
-      status: payload => invoke("status", startRequest(payload)),
+      status: payload => interactive.invoke("status", startRequest(payload)),
       stop: payload => invoke("stop", startRequest(payload)),
-      runs: payload => invoke("runs", payload),
+      runs: payload => background.invoke("runs", payload),
       pin: payload => changePin("pin", payload),
       unpin: payload => changePin("unpin", payload),
       delete: payload => invoke("delete", startRequest(payload)),
-      waveInfo: payload => invoke("waveInfo", payload),
-      wave: payload => invoke("wave", startRequest(payload)),
-      measure: payload => invoke("measure", startRequest(payload)),
-    },
+      waveInfo: payload => background.invoke("waveInfo", payload),
+      wave: payload => background.invoke("wave", startRequest(payload)),
+      measure: payload => background.invoke("measure", startRequest(payload)),
+    }),
     async dispose() {
-      disposed = true;
       sweeps.clear();
       acSweeps.clear();
-      await core?.dispose();
+      await Promise.all([owner.dispose(), interactive.dispose(), background.dispose()]);
     },
   };
 }

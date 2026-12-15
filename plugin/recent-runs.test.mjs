@@ -124,3 +124,53 @@ test("a maintained Host tab stops polling while hidden and resumes without a ful
   await view.advance(0);
   assert.deepEqual(calls.map(([op]) => op).slice(-2), ["listRecentCircuits", "status"]);
 });
+
+test("a slow folder does not delay publishing earlier runs or clear later cached rows", async t => {
+  const view = tab();
+  const slow = Promise.withResolvers();
+  const entries = [entry("first"), { ...entry("second"), directory: "D:/Other", directoryKey: "d:/other" }];
+  let latest;
+  t.after(monitorRecentRuns(view.root, async (op, input) => {
+    if (op === "listRecentCircuits") return { entries };
+    if (op === "status") return { state: "running", simulatedTime: 1 };
+    if (input.directory !== directory) return slow.promise;
+    return { runs: [run("1", "first.litzsim", "running")] };
+  }, rows => { latest = rows; }, error => assert.equal(error, "")));
+  await settle();
+  await view.advance(0);
+  assert.equal(latest[0].runs[0].state, "running");
+  assert.equal(latest[1].runsLoading, true);
+  slow.resolve({ runs: [run("2", "second.litzsim")] });
+  await settle();
+  await view.advance(1500);
+  await view.advance(0);
+  assert.equal(latest[0].runs[0].simulatedTime, 1);
+  assert.equal(latest[1].runs[0].runId, "2");
+});
+
+test("hiding and reopening a tab drops the remaining folders and stale results", async t => {
+  const view = tab();
+  const stalled = Promise.withResolvers();
+  const second = { ...entry("second"), directory: "D:/Other", directoryKey: "d:/other" };
+  const folders = [];
+  const publications = [];
+  let first = true;
+  t.after(monitorRecentRuns(view.root, async (op, payload) => {
+    if (op === "listRecentCircuits") return { entries: first ? [entry("old"), second] : [entry("new")] };
+    folders.push(payload.directory);
+    return first ? stalled.promise : { runs: [run("2", "new.litzsim")] };
+  }, rows => publications.push(rows), error => assert.equal(error, "")));
+  await settle();
+  await view.advance(0);
+  assert.deepEqual(folders, [directory]);
+  view.setHidden(true);
+  first = false;
+  view.setHidden(false);
+  await settle();
+  await view.advance(0);
+  stalled.resolve({ runs: [run("1", "old.litzsim")] });
+  await settle();
+  assert.deepEqual(folders, [directory, directory]);
+  assert.equal(publications.at(-1)[0].runs[0].runId, "2");
+  assert.equal(view.timers.size, 1);
+});

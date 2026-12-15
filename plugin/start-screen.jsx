@@ -22,14 +22,46 @@ const stamp = modified => modified === null ? "—" : date.format(modified);
 function useRecents(adapter, root) {
   const [entries, setEntries] = React.useState(null);
   const [error, setError] = React.useState("");
-  React.useEffect(() => monitorRecentRuns(root.current, adapter.call, setEntries, setError), [adapter, root]);
-  return { entries, error };
+  const [queries, setQueries] = React.useState(null);
+  const [examples, setExamples] = React.useState([]);
+  const [catalogError, setCatalogError] = React.useState("");
+  React.useEffect(() => {
+    let current;
+    const call = (op, input) => current.call(op, input);
+    return monitorRecentRuns(root.current, call, setEntries, setError, shown => {
+      if (!shown) {
+        adapter.call("cancelStart", { session: current.session }).catch(() => {});
+        current = null;
+        setQueries(null);
+        return;
+      }
+      const session = Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");
+      const active = () => current?.session === session;
+      current = {
+        session, active,
+        async call(operation, input = {}) {
+          if (!active()) throw new Error("Start screen hidden.");
+          return adapter.call("startQuery", { session, operation, input });
+        },
+      };
+      setQueries(current);
+    });
+  }, [adapter, root]);
+  React.useEffect(() => {
+    if (!queries || examples.length) return;
+    queries.call("listExamples").then(result => {
+      if (!queries.active()) return;
+      setCatalogError("");
+      setExamples(result.examples);
+    }, failure => { if (queries.active()) setCatalogError(failureText(failure)); });
+  }, [queries, examples.length]);
+  return { entries, error: error || catalogError, queries, examples };
 }
 
 function useDrawing(adapter, file, modified) {
   const [drawing, setDrawing] = React.useState(null);
   React.useEffect(() => {
-    if (!file) return undefined;
+    if (!adapter || !file) return undefined;
     let live = true;
     const read = async () => {
       const opened = await adapter.call("inspect", { file, only: "document" });
@@ -46,22 +78,20 @@ function useDrawing(adapter, file, modified) {
 }
 
 function useExampleDrawings(adapter, gallery, rows) {
-  // Bundled files stay fixed for the lifetime of this screen. Keep in-flight
-  // requests across searches and switches to Recent, but allow failed reads again.
-  const requested = React.useRef(new Set());
+  // A newly visible tab must request any cards canceled while it was hidden.
+  const requested = React.useMemo(() => new Set(), [adapter]);
   const [drawings, setDrawings] = React.useState(() => new Map());
   React.useEffect(() => {
     const root = gallery.current;
-    if (!root) return;
-    root.scrollTop = 0;
+    if (!root || !adapter) return;
     const observer = new IntersectionObserver(async entries => {
       const files = [];
       for (const { target, isIntersecting } of entries) {
         if (!isIntersecting || !root.contains(target)) continue;
         observer.unobserve(target);
         const file = target.dataset.example;
-        if (requested.current.has(file)) continue;
-        requested.current.add(file);
+        if (requested.has(file)) continue;
+        requested.add(file);
         files.push(file);
       }
       if (!files.length) return;
@@ -71,7 +101,8 @@ function useExampleDrawings(adapter, gallery, rows) {
       } catch (error) {
         batch = files.map(file => ({ file, error }));
       }
-      for (const item of batch) if (item.error) requested.current.delete(item.file);
+      if (!adapter.active()) return;
+      for (const item of batch) if (item.error) requested.delete(item.file);
       setDrawings(previous => {
         const next = new Map(previous);
         for (const item of batch) next.set(item.file, item.error ? { error: failureText(item.error) } : item);
@@ -211,10 +242,10 @@ function RecentRuns({ ui, entry, openWave, stop, stopping }) {
   </section>;
 }
 
-export function StartScreen({ ui, adapter, examples, collapsedExamples, toggleExample, pending,
+export function StartScreen({ ui, adapter, openError, collapsedExamples, toggleExample, pending,
   createCircuit, openCircuit, openCircuitTab, showWaveform, notices }) {
   const root = React.useRef(null);
-  const { entries, error } = useRecents(adapter, root);
+  const { entries, error, queries, examples } = useRecents(adapter, root);
   const [requestedView, setView] = React.useState(null);
   const [query, setQuery] = React.useState("");
   const [category, setCategory] = React.useState("");
@@ -227,14 +258,17 @@ export function StartScreen({ ui, adapter, examples, collapsedExamples, toggleEx
   const matches = React.useCallback((...fields) => fields.join(" ").toLowerCase().includes(filter), [filter]);
   const categories = [...new Set(examples.map(example => example.category || "기타"))];
   const gallery = React.useRef(null);
+  React.useLayoutEffect(() => {
+    if (gallery.current) gallery.current.scrollTop = 0;
+  }, [filter, category]);
   const filtered = React.useMemo(() => examples.filter(entry =>
     (!category || (entry.category || "기타") === category) && matches(entry.title, entry.category, entry.description)),
     [examples, category, matches]);
-  const drawings = useExampleDrawings(adapter, gallery, view === "examples" ? filtered : null);
+  const drawings = useExampleDrawings(queries, gallery, view === "examples" ? filtered : null);
   const visible = isRecent ? (entries ?? []).filter(entry => matches(fileName(entry.file), entry.folder))
     : filtered;
   const entry = isRecent ? visible.find(entry => entry.fileKey === picked) ?? visible[0] : null;
-  const drawing = useDrawing(adapter, entry?.file, entry?.modified);
+  const drawing = useDrawing(queries, entry?.file, entry?.modified);
 
   function selectView(next) {
     setView(next);
@@ -292,6 +326,7 @@ export function StartScreen({ ui, adapter, examples, collapsedExamples, toggleEx
             </ui.Button>)}
         </nav>
         <div className="content">
+          {openError && <div className="note" role="alert">{openError}</div>}
           {(error || actionError) && <div className="note" role="alert">{error || actionError}</div>}
           {!view ? !error && <p className="note">최근 회로를 불러오는 중…</p> : <>
             <div className="bar">
