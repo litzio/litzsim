@@ -345,13 +345,17 @@ export async function activate({ storage } = {}) {
     return tuning.get(key);
   }
 
+  function readTuningDraft({ file, expectedRevision, sweepId }) {
+    const entry = tuningState(file).entry;
+    const current = entry && entry.revision === expectedRevision && (!sweepId || entry.sweepId === sweepId);
+    return { ok: true, draft: current ? entry.draft : null };
+  }
+
   async function tuningCandidates(payload) {
     const state = tuningState(payload.file);
     const source = { ...payload, document: state.revision === payload.expectedRevision ? state.document : undefined };
     const reply = await interactive.invoke("tuningCandidates", source);
-    const entry = state.entry;
-    const draft = entry?.sweepId === payload.sweepId && entry.revision === payload.expectedRevision ? entry.draft : null;
-    return { ...reply, draft };
+    return { ...reply, draft: readTuningDraft(payload).draft };
   }
 
   async function tuningPreview({ draft, input, ...payload }) {
@@ -520,6 +524,7 @@ export async function activate({ storage } = {}) {
         Object.assign(tuningState(file), { revision, document });
         return respond({ ok: true });
       },
+      readTuningDraft: payload => respond(readTuningDraft(payload)),
       tuningCandidates: payload => respond(tuningCandidates(payload)),
       tuningPreview: payload => respond(tuningPreview(payload)),
       tuningPlan: payload => respond(tuningPlan(payload)),

@@ -91,6 +91,7 @@ impl<'a> Selection<'a> {
                 "sweepId",
                 "candidates",
                 "excluded",
+                "measuredWarning",
                 "advisory",
                 "advisoryMessage",
             ],

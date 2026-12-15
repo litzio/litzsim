@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { postSignal, sameFile } from "./rules.js";
-import { currentPreview, matchingTarget, tuningFields, tuningInput } from "./compensator.js";
+import { currentPreview, goalProblem, matchingTarget, tuningFields, tuningInput } from "./compensator.js";
 
 const row = { display: "flex", flexWrap: "wrap", alignItems: "center", gap: "var(--space-1)" };
 const text = "var(--id-color-text)";
@@ -42,7 +42,7 @@ export function useCompensator(adapter, file, revision, sweepId) {
   const candidates = catalog.candidates ?? [];
   const candidate = candidates.find(c => c.blockId === draft.blockId) ?? (candidates.length === 1 ? candidates[0] : null);
   const blockId = candidate?.blockId;
-  const preview = active && currentPreview(reply, value, sweepId, draft);
+  const preview = candidate && currentPreview(reply, value, sweepId, draft);
 
   useEffect(() => {
     if (!value || !sweepId) return;
@@ -53,6 +53,7 @@ export function useCompensator(adapter, file, revision, sweepId) {
         if (!live) return;
         const result = await adapter.call("tuningCandidates", request);
         if (live) {
+          setReply(null);
           setDraft(result.draft ?? empty);
           setSession({ ...result, editor });
           setError(null);
@@ -66,19 +67,19 @@ export function useCompensator(adapter, file, revision, sweepId) {
   }, [adapter, file, value, editor, sweepId]);
 
   useEffect(() => {
-    if (!candidate || !active) return;
+    if (!candidate || !active || !open) return;
     let live = true;
     const timer = setTimeout(async () => {
       const input = tuningInput(candidate, draft);
       try {
-        const result = await adapter.call("tuningPreview", { ...request, draft, input });
+        const result = await adapter.call("tuningPreview", { ...request, draft: { ...draft, blockId }, input });
         if (live) setReply({ ...result, draft });
       } catch (error) {
         if (live) setReply({ revision: value, sweepId, draft, error });
       }
     }, 90);
     return () => { live = false; clearTimeout(timer); };
-  }, [adapter, file, candidate, draft, active, value, sweepId]);
+  }, [adapter, file, candidate, draft, active, open, value, sweepId]);
 
   useLayoutEffect(() => {
     if (!editor || !open || !blockId) return;
@@ -109,7 +110,8 @@ export function useCompensator(adapter, file, revision, sweepId) {
     catch (e) { setError(e); }
     finally { setBusy(false); }
   }
-  const applied = !!preview?.ops && preview.draftRevision === value;
+  const applied = !!preview?.ops && preview.draftRevision === value &&
+    candidate.targets.some(f => matchingTarget(candidate.measuredTargets, f)?.source !== f.source);
   return { open, setOpen, editor, catalog, candidate, candidates, draft, preview, applied, busy, locate, command,
     error: error ?? catalog.error ?? preview?.error,
     change: next => { setError(null); setReply(null); setDraft({ blockId, ...next }); } };
@@ -118,11 +120,13 @@ export function useCompensator(adapter, file, revision, sweepId) {
 export function CompensatorRow({ ui, tuning }) {
   const { open, setOpen, catalog, candidates, candidate, draft, preview, error, applied, change, busy, editor } = tuning;
   const goal = draft.goal;
+  const problem = goal && goalProblem(goal);
   const range = preview?.phaseMarginRange_deg ?? error?.phaseMarginRange_deg;
   const fields = candidate ? tuningFields(candidate) : [];
   const scope = fields.find(f => Object.hasOwn(draft.values, f.identity));
   const messages = [error?.message, ...(error?.paths ?? []), ...(error?.relatedIds ?? []),
-    ...(preview?.warningMessages ?? []), catalog.advisoryMessage,
+    ...(preview?.warningMessages ?? []), !preview?.summary && !goal && candidate && catalog.measuredWarning,
+    catalog.advisoryMessage,
     ...(catalog.excluded ?? []).map(e => e.blockId + " · " + e.message)].filter(Boolean);
   const solved = f => matchingTarget(preview?.draftTargets, f);
   const source = f => draft.values[f.identity] ?? String(goal && solved(f) ? solved(f).source : f.source);
@@ -137,6 +141,7 @@ export function CompensatorRow({ ui, tuning }) {
     title={"회로에서 보기 · " + path}><span style={{ color: candidate.blockId === path ? blue : text }}>{path}</span></ui.Button>;
   const goalField = (key, label, unit) => <label style={row}>{label}
     <div style={{ width: 70 }}><ui.Input compact aria-label={"목표 " + label} value={goal[key]} disabled={busy}
+      aria-invalid={problem?.key === key}
       onChange={e => change({ values: {}, goal: { ...goal, [key]: e.target.value } })} /></div>{unit}</label>;
   return <div className="compensator" style={{ borderTop: "var(--border-width) solid var(--id-color-border)", paddingBlock: "var(--space-1)" }}>
     <style>{`
@@ -146,7 +151,12 @@ export function CompensatorRow({ ui, tuning }) {
       .compensator details[open] summary { white-space: normal; overflow-wrap: anywhere; }
     `}</style>
     <div style={row}>
-      <ui.Button size="sm" variant="ghost" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "⌄" : "›"} 보상기</ui.Button>
+      <ui.Button size="sm" variant="ghost" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+          strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d={open ? "m6 9 6 6 6-6" : "m9 18 6-6-6-6"} />
+        </svg>보상기
+      </ui.Button>
       {open && candidates.length > 1 && <div style={{ width: 154 }}><ui.Select compact label="보상기 선택" hideLabel
         placeholder="블록 선택…" disabled={busy} value={candidate?.blockId ?? ""}
         options={candidates.map(c => ({ value: c.blockId, label: c.blockId + " · " + kind[c.block.type] }))}
@@ -167,6 +177,7 @@ export function CompensatorRow({ ui, tuning }) {
       {goal && <div style={{ ...row, padding: "var(--space-1)" }}>
         {goalField("frequency", "교차", "Hz")}
         {candidate.block.type === "pi" && goalField("margin", "위상 여유", "°")}
+        {problem && <span role="alert" style={{ color: "var(--id-color-danger)" }}>{problem.message}</span>}
         {range && <span title={range.min + " – " + range.max}>가능 {range.min.toFixed(2)}–{range.max.toFixed(2)}°</span>}
         {preview?.goalCrossing && preview.gainCrossings.length > 1 && <b>{preview.goalCrossing}번째 교차</b>}
       </div>}
@@ -178,9 +189,9 @@ export function CompensatorRow({ ui, tuning }) {
           return <label key={f.identity} style={row} title={[f.definition, f.path, ...f.uses].filter(Boolean).join(" · ")}>
             <b style={{ color: text }}>{f.name}</b>
             <span title={String(old.source)}>{concise(old.value)} →</span>
-            <div style={{ width: 105 }}><ui.Input compact aria-label={f.name} title={value}
-              value={goal && solved(f) ? concise(solved(f).value) : value}
-              disabled={busy || !!goal || !!scope && scope.definition !== f.definition}
+            <div style={{ width: 116 }}><ui.Input compact aria-label={f.name} title={value}
+              value={goal ? concise(solved(f)?.value) : value} readOnly={!!goal}
+              disabled={busy || !!scope && scope.definition !== f.definition}
               onChange={e => change({ values: { ...draft.values, [f.identity]: e.target.value } })} /></div>
             {!goal && calculated && Number(value) !== calculated.value && <span>= {concise(calculated.value)}</span>}
           </label>;
@@ -190,7 +201,7 @@ export function CompensatorRow({ ui, tuning }) {
           {!editor && <span>적용하려면 회로 탭을 여세요.</span>}
           {applied ? <><b>적용됨 · 재측정 전</b><ui.Button size="sm" variant="default" disabled={busy || !editor}
             onClick={() => tuning.command("repeatTuning")}>재측정</ui.Button></>
-            : <ui.Button size="sm" variant="default" disabled={busy || !editor || !preview?.ops?.length}
+            : <ui.Button size="sm" variant="default" disabled={busy || !editor || !preview?.ops?.length || preview.draftRevision === catalog.revision}
               onClick={() => tuning.command("applyTuning")}>회로에 적용</ui.Button>}
         </div>
       </div>
