@@ -77,7 +77,8 @@ export function recentCircuits(storage) {
       }
       return { ok: true };
     }),
-    list: () => serialize(async () => {
+    list: (canceled = () => false) => serialize(async () => {
+      if (canceled()) return { ok: true, entries: [] };
       const saved = await read();
       const pathsToCheck = paths(saved);
       const folders = new Map();

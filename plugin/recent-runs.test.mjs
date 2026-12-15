@@ -124,3 +124,30 @@ test("a maintained Host tab stops polling while hidden and resumes without a ful
   await view.advance(0);
   assert.deepEqual(calls.map(([op]) => op).slice(-2), ["listRecentCircuits", "status"]);
 });
+
+test("hiding and reopening a tab drops the remaining folders and stale results", async t => {
+  const view = tab();
+  const stalled = Promise.withResolvers();
+  const second = { ...entry("second"), directory: "D:/Other", directoryKey: "d:/other" };
+  const folders = [];
+  const publications = [];
+  let first = true;
+  t.after(monitorRecentRuns(view.root, async (op, payload) => {
+    if (op === "listRecentCircuits") return { entries: first ? [entry("old"), second] : [entry("new")] };
+    folders.push(payload.directory);
+    return first ? stalled.promise : { runs: [run("2", "new.litzsim")] };
+  }, rows => publications.push(rows), error => assert.equal(error, "")));
+  await settle();
+  await view.advance(0);
+  assert.deepEqual(folders, [directory]);
+  view.setHidden(true);
+  first = false;
+  view.setHidden(false);
+  await settle();
+  await view.advance(0);
+  stalled.resolve({ runs: [run("1", "old.litzsim")] });
+  await settle();
+  assert.deepEqual(folders, [directory, directory]);
+  assert.equal(publications.at(-1)[0].runs[0].runId, "2");
+  assert.equal(view.timers.size, 1);
+});

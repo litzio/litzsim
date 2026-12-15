@@ -939,7 +939,10 @@ const text = value => typeof value === "string" && value.length > 0;
 /** A core operation through the plugin invoke channel; a refusal is thrown with the core's code and hint. */
 export function coreCall(invoke) {
   return async function call(operation, input = {}) {
-    const response = await invoke(operation, input);
+    let response = await invoke(operation, input);
+    while (response?.pendingId) {
+      response = await invoke("pollResult", { pendingId: response.pendingId });
+    }
     if (response?.ok !== true) {
       const error = new Error(response?.error?.message ?? "LitzSim core did not complete the request.");
       error.code = response?.error?.code;
