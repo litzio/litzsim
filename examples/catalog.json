@@ -15,13 +15,13 @@
     "file": "buck-dual-loop.litzsim",
     "title": "폐루프(이중루프) 벅 컨버터",
     "category": "DC-DC",
-    "description": "전압·전류 제어 루프의 소프트스타트와 가변저항의 6 ms 부하 계단 응답을 관찰합니다."
+    "description": "소프트스타트와 6 ms 부하 계단 응답을 관찰합니다. Imax를 바꿔 전류 지령의 상한이 기동에 미치는 영향을 확인하세요."
   },
   {
     "file": "buck-ac-sweep.litzsim",
     "title": "폐루프 벅의 AC 스윕",
     "category": "DC-DC",
-    "description": "전압 센서와 샘플러 사이의 INJ에 정현파를 더해 CLI에서 루프 이득과 위상을 측정합니다."
+    "description": "AC 스윕에서 INJ로 루프 이득과 위상을 확인합니다. fsw를 바꾸면 PWM과 전압 샘플러의 주파수가 함께 바뀝니다."
   },
   {
     "file": "buck-analog-open-loop.litzsim",
@@ -69,13 +69,13 @@
     "file": "digital-pwm-buck.litzsim",
     "title": "디지털 PWM 동기 벅 컨버터",
     "category": "DC-DC",
-    "description": "SOC 표본, 100 ns 뒤 ISR, 꼭짓점 섀도 로드와 20 ns 데드타임으로 구동한 동기 벅의 200 Hz 부하 응답을 관찰합니다."
+    "description": "SOC 표본부터 100 ns 뒤의 ISR과 꼭짓점 섀도 로드까지 따라갑니다. Dinit을 바꿔 초기 듀티와 PI 적분값을 함께 조정해 보세요."
   },
   {
     "file": "buck-transfer-function.litzsim",
     "title": "전달함수 보상기 벅 컨버터",
     "category": "DC-DC",
-    "description": "리드 전달함수와 적분기로 28 V에서 15 V를 만드는 벅의 0 V 기동과 출력 전압·인덕터 전류·변조지수를 관찰합니다."
+    "description": "리드 보상기와 PI로 28 V를 15 V로 낮춥니다. 기동할 때 출력 전압과 인덕터 전류, 0.1~0.9로 제한한 변조지수를 관찰합니다."
   },
   {
     "file": "buck-s-variables.litzsim",
@@ -123,7 +123,7 @@
     "file": "three-phase-dq.litzsim",
     "title": "3상 평형 계통과 DQ 변환",
     "category": "제어·변환",
-    "description": "50 Hz, 100 V 피크의 3상 전압을 계측해 d축 100 V와 q축 0 V를 확인합니다."
+    "description": "Va의 각도로 좌표축을 돌려 두 주기 동안 d축 100 V와 q축 0 V를 확인합니다. f_grid를 60 Hz로 바꿔도 축이 전원을 따라갑니다."
   },
   {
     "file": "cllc-switch.litzsim",
@@ -135,13 +135,13 @@
     "file": "cllc-edf.litzsim",
     "title": "CLLC 충전 전류 계단 · EDF",
     "category": "절연·공진",
-    "description": "400 V, 6 A 근방에서 보정한 선형 EDF로 같은 6 → 7 A 계단의 평균 응답을 빠르게 계산합니다."
+    "description": "6 A에서 7 A로 지령을 올려 평균 충전 전류를 봅니다. CLLC 안에서 주파수와 링크 전압에 대한 두 전달함수를 확인하세요."
   },
   {
     "file": "clllc-current-loop.litzsim",
     "title": "CLLLC 배터리 충전 전류 제어",
     "category": "절연·공진",
-    "description": "PI가 스위칭 주파수를 바꿔 400 V 배터리의 평균 충전 전류를 6 A로 조절합니다."
+    "description": "400 V 배터리의 평균 충전 전류를 6 A로 제어합니다. fmin과 fmax로 PI와 PWM의 주파수 범위를 함께 조정해 보세요."
   },
   {
     "file": "integrator-oscillator.litzsim",
@@ -153,7 +153,7 @@
     "file": "pfc.litzsim",
     "title": "2상 인터리브드 토템폴 PFC",
     "category": "정류·PFC",
-    "description": "부하를 50%에서 100%로 올려 외부 전압 루프의 링크 전압 조정과 두 상의 전류 추종을 관찰합니다."
+    "description": "40 ms에 부하를 50%에서 100%로 올립니다. Lphase를 바꿔 두 상의 전류 리플과 링크 전압을 비교해 보세요."
   },
   {
     "file": "pfc-dq-switch.litzsim",

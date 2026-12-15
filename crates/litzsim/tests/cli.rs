@@ -1988,6 +1988,29 @@ fn legacy_examples_keep_their_waveforms_and_save_as_the_latest_version() {
         {
             for (name, body) in defs {
                 restore_bends(body, &legacy["subcircuits"][name]);
+                // The v17 CLLC used literal component values. Migration does not
+                // introduce the shared variables in today's example.
+                if let Some(vars) = body.as_object_mut().unwrap().remove("variables") {
+                    let resolved = folder.run(
+                        &[
+                            "inspect",
+                            "current.litzsim",
+                            "--json",
+                            "--in",
+                            name,
+                            "--only",
+                            "resolvedParameters",
+                        ],
+                        true,
+                    );
+                    for (id, part) in body["parts"].as_object_mut().unwrap() {
+                        for (key, value) in part["parameters"].as_object_mut().unwrap() {
+                            if value.as_str().is_some_and(|v| vars.get(v).is_some()) {
+                                *value = resolved["resolvedParameters"][id][key].clone();
+                            }
+                        }
+                    }
+                }
             }
         }
         std::fs::write(folder.0.join("reference.litzsim"), reference.to_string()).unwrap();
@@ -4732,7 +4755,10 @@ fn serve_ac_sweep_preview_stop_and_saved_results() {
     let disk = include_bytes!("../../../examples/rc.litzsim");
     std::fs::write(&file, disk).unwrap();
     let source = include_bytes!("../../../examples/buck-ac-sweep.litzsim");
-    let buck: Value = serde_json::from_slice(source).unwrap();
+    let mut buck: Value = serde_json::from_slice(source).unwrap();
+    // Fold the sampler without the PWM and vary its independent clock below.
+    buck["parts"]["ZOH_V"]["parameters"]["soc"] =
+        json!({"mode":"fixed","frequency_Hz":10000,"phase_deg":0});
     let mut serve = folder
         .command()
         .arg("serve")

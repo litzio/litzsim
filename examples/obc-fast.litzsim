@@ -80,66 +80,9 @@
           }
         },
         "FreqPath": {
-          "type": "mathFunction",
-          "parameters": {
-            "expression": "x1+x2+x3+x4",
-            "inputCount": 4.0
-          }
-        },
-        "FreqPath1": {
           "type": "transferFunction",
           "parameters": {
-            "denominator": [
-              1.0,
-              2365437.4037565496,
-              298079753222.74304
-            ],
-            "numerator": [
-              16596.80123033821,
-              338213505134.6355
-            ]
-          }
-        },
-        "FreqPath2": {
-          "type": "transferFunction",
-          "parameters": {
-            "denominator": [
-              1.0,
-              224639.5607246452,
-              1061591159045.6487
-            ],
-            "numerator": [
-              94745.66117579008,
-              -67073171724.29158
-            ]
-          }
-        },
-        "FreqPath3": {
-          "type": "transferFunction",
-          "parameters": {
-            "denominator": [
-              1.0,
-              56650.66775572684,
-              837262171367.9308
-            ],
-            "numerator": [
-              -49260.03426847607,
-              -22642808381.32226
-            ]
-          }
-        },
-        "FreqPath4": {
-          "type": "transferFunction",
-          "parameters": {
-            "denominator": [
-              1.0,
-              24569.377995306044,
-              503600490406.33527
-            ],
-            "numerator": [
-              -62082.42814032652,
-              -22367608063.35898
-            ]
+            "expression": "FreqPath1 + FreqPath2 + FreqPath3 + FreqPath4"
           }
         },
         "Input": {
@@ -240,66 +183,9 @@
           }
         },
         "VoltPath": {
-          "type": "mathFunction",
-          "parameters": {
-            "expression": "x1+x2+x3+x4",
-            "inputCount": 4.0
-          }
-        },
-        "VoltPath1": {
           "type": "transferFunction",
           "parameters": {
-            "denominator": [
-              1.0,
-              2365437.4037565496,
-              298079753222.74304
-            ],
-            "numerator": [
-              104679.52968236843,
-              306347409907.5303
-            ]
-          }
-        },
-        "VoltPath2": {
-          "type": "transferFunction",
-          "parameters": {
-            "denominator": [
-              1.0,
-              224639.5607246452,
-              1061591159045.6487
-            ],
-            "numerator": [
-              57480.12568948275,
-              -35584106796.049095
-            ]
-          }
-        },
-        "VoltPath3": {
-          "type": "transferFunction",
-          "parameters": {
-            "denominator": [
-              1.0,
-              56650.66775572684,
-              837262171367.9308
-            ],
-            "numerator": [
-              -1446.8200927874568,
-              6936541600.827667
-            ]
-          }
-        },
-        "VoltPath4": {
-          "type": "transferFunction",
-          "parameters": {
-            "denominator": [
-              1.0,
-              24569.377995306044,
-              503600490406.33527
-            ],
-            "numerator": [
-              -3238.026012581638,
-              -1259799791.1436596
-            ]
+            "expression": "VoltPath1 + VoltPath2 + VoltPath3 + VoltPath4"
           }
         },
         "battery": {
@@ -333,41 +219,9 @@
           "Input.p",
           "bus.p"
         ],
-        "net10": [
-          "FreqPath1.out",
-          "FreqPath.in1"
-        ],
-        "net11": [
-          "FreqPath2.out",
-          "FreqPath.in2"
-        ],
-        "net12": [
-          "FreqPath3.out",
-          "FreqPath.in3"
-        ],
-        "net13": [
-          "FreqPath4.out",
-          "FreqPath.in4"
-        ],
         "net14": [
           "FreqPath.out",
           "DeltaI.in1"
-        ],
-        "net15": [
-          "VoltPath1.out",
-          "VoltPath.in1"
-        ],
-        "net16": [
-          "VoltPath2.out",
-          "VoltPath.in2"
-        ],
-        "net17": [
-          "VoltPath3.out",
-          "VoltPath.in3"
-        ],
-        "net18": [
-          "VoltPath4.out",
-          "VoltPath.in4"
         ],
         "net19": [
           "VoltPath.out",
@@ -442,13 +296,6 @@
           "Tagvin.p",
           "Draw.in1"
         ],
-        "net6": [
-          "DeltaV.out",
-          "VoltPath1.in",
-          "VoltPath2.in",
-          "VoltPath3.in",
-          "VoltPath4.in"
-        ],
         "net7": [
           "Tagfreq.p",
           "DeltaHz.in1"
@@ -457,12 +304,13 @@
           "TagPI.p",
           "PI.out"
         ],
-        "net9": [
+        "DeltaHzDrive": [
           "DeltaHz.out",
-          "FreqPath1.in",
-          "FreqPath2.in",
-          "FreqPath3.in",
-          "FreqPath4.in"
+          "FreqPath.in"
+        ],
+        "DeltaVDrive": [
+          "DeltaV.out",
+          "VoltPath.in"
         ]
       },
       "layout": {
@@ -505,22 +353,6 @@
         "FreqPath": {
           "x": 49,
           "y": 18
-        },
-        "FreqPath1": {
-          "x": 36,
-          "y": 11
-        },
-        "FreqPath2": {
-          "x": 36,
-          "y": 16
-        },
-        "FreqPath3": {
-          "x": 36,
-          "y": 21
-        },
-        "FreqPath4": {
-          "x": 36,
-          "y": 26
         },
         "Input": {
           "x": 21,
@@ -586,22 +418,6 @@
           "x": 49,
           "y": 38
         },
-        "VoltPath1": {
-          "x": 36,
-          "y": 31
-        },
-        "VoltPath2": {
-          "x": 36,
-          "y": 36
-        },
-        "VoltPath3": {
-          "x": 36,
-          "y": 41
-        },
-        "VoltPath4": {
-          "x": 36,
-          "y": 46
-        },
         "battery": {
           "x": 96,
           "y": 3,
@@ -620,6 +436,16 @@
           "x": 0,
           "y": 11
         }
+      },
+      "variables": {
+        "FreqPath1": "tf([16596.80123033821, 338213505134.6355],[1.0, 2365437.4037565496, 298079753222.74304])",
+        "FreqPath2": "tf([94745.66117579008, -67073171724.29158],[1.0, 224639.5607246452, 1061591159045.6487])",
+        "FreqPath3": "tf([-49260.03426847607, -22642808381.32226],[1.0, 56650.66775572684, 837262171367.9308])",
+        "FreqPath4": "tf([-62082.42814032652, -22367608063.35898],[1.0, 24569.377995306044, 503600490406.33527])",
+        "VoltPath1": "tf([104679.52968236843, 306347409907.5303],[1.0, 2365437.4037565496, 298079753222.74304])",
+        "VoltPath2": "tf([57480.12568948275, -35584106796.049095],[1.0, 224639.5607246452, 1061591159045.6487])",
+        "VoltPath3": "tf([-1446.8200927874568, 6936541600.827667],[1.0, 56650.66775572684, 837262171367.9308])",
+        "VoltPath4": "tf([-3238.026012581638, -1259799791.1436596],[1.0, 24569.377995306044, 503600490406.33527])"
       }
     },
     "PFC": {
@@ -628,7 +454,10 @@
         "definition": "PFC"
       },
       "variables": {
-        "f_grid": 50.0
+        "f_grid": 50.0,
+        "Vpeak": "240*sqrt(2)",
+        "Kpi": 6,
+        "Kii": 360
       },
       "parts": {
         "Bridge": {
@@ -660,7 +489,7 @@
         "Grid": {
           "type": "sine",
           "parameters": {
-            "amplitude_V": "240*sqrt(2)",
+            "amplitude_V": "Vpeak",
             "frequency_Hz": "f_grid",
             "thetaOutput": "zeroToTwoPi"
           },
@@ -699,7 +528,7 @@
         "Mod": {
           "type": "mathFunction",
           "parameters": {
-            "expression": "(240*sqrt(2)*sin(x3)-x2)/x1",
+            "expression": "(Vpeak*sin(x3)-x2)/x1",
             "inputCount": 3.0
           },
           "record": {
@@ -841,8 +670,8 @@
           "type": "pi",
           "parameters": {
             "initialIntegral": 0.0,
-            "ki": 360.0,
-            "kp": 6.0,
+            "ki": "Kii",
+            "kp": "Kpi",
             "max": 90.0,
             "min": -90.0
           }
@@ -851,8 +680,8 @@
           "type": "pi",
           "parameters": {
             "initialIntegral": 0.0,
-            "ki": 360.0,
-            "kp": 6.0,
+            "ki": "Kii",
+            "kp": "Kpi",
             "max": 90.0,
             "min": -90.0
           }

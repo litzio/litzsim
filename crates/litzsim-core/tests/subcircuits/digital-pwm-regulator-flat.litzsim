@@ -1,5 +1,5 @@
 {
-  "version": 19,
+  "version": 23,
   "simulation": {
     "timeStep_s": 2e-08,
     "stopTime_s": 0.0005,
@@ -27,16 +27,11 @@
       "type": "inductor",
       "parameters": {
         "inductance_H": 3e-05,
-        "initialCurrent_A": 0
+        "initialCurrent_A": 0,
+        "dcr_ohm": 0.001
       },
       "record": {
         "current": true
-      }
-    },
-    "RL": {
-      "type": "resistor",
-      "parameters": {
-        "resistance_ohm": 0.001
       }
     },
     "C1": {
@@ -70,23 +65,11 @@
         "duty": 0.5
       }
     },
-    "LOAD_R": {
-      "type": "gain",
-      "parameters": {
-        "gain": -2.5
-      }
-    },
-    "R_FIX": {
-      "type": "constant",
-      "parameters": {
-        "value": 5
-      }
-    },
     "R_SUM": {
-      "type": "sum",
+      "type": "mathFunction",
       "parameters": {
-        "inputs": "|++",
-        "iconShape": "round"
+        "inputCount": 1,
+        "expression": "5 - 2.5*x"
       }
     },
     "VS": {
@@ -159,12 +142,8 @@
       "Q2.d",
       "L1.p"
     ],
-    "lr": [
-      "L1.n",
-      "RL.p"
-    ],
     "output": [
-      "RL.n",
+      "L1.n",
       "C1.p",
       "RLOAD.p",
       "VC.p",
@@ -189,14 +168,6 @@
     ],
     "load_step": [
       "LOAD.out",
-      "LOAD_R.in"
-    ],
-    "load_delta": [
-      "LOAD_R.out",
-      "R_SUM.in2"
-    ],
-    "load_base": [
-      "R_FIX.out",
       "R_SUM.in1"
     ],
     "load_resistance": [
@@ -239,10 +210,6 @@
     },
     "L1": {
       "x": 9,
-      "y": 4
-    },
-    "RL": {
-      "x": 12,
       "y": 4
     },
     "C1": {
@@ -291,14 +258,6 @@
     "LOAD": {
       "x": 10,
       "y": 1
-    },
-    "LOAD_R": {
-      "x": 13,
-      "y": 1
-    },
-    "R_FIX": {
-      "x": 13,
-      "y": -1
     },
     "R_SUM": {
       "x": 16,

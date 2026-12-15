@@ -412,6 +412,7 @@ fn pfc_control_in_one_definition_runs_like_the_flat_circuit() {
         "inputPort"
     );
     let mut flat = fixture("pfc-control-flat.litzsim");
+    flat["simulation"]["timeStep_s"] = original["simulation"]["timeStep_s"].clone();
     flat["simulation"]["stopTime_s"] = json!(stop);
     let flat = document(&flat);
     // Keep the independently wired reference. Assert every original ID plus
@@ -669,7 +670,8 @@ fn imported_pfc_and_cllc_run_like_the_flat_system() {
     }
     nets.retain(|_, pins| !pins.is_empty());
     let flat = document(&json!({
-        "version":19, "parts":parts, "nets":nets, "layout":{}, "simulation":system["simulation"]
+        "version":19, "parts":parts, "nets":nets, "layout":{},
+        "variables":cllc["variables"], "simulation":system["simulation"]
     }));
     assert_labeled_run(
         &document(&system),

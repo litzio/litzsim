@@ -1,5 +1,6 @@
 {
   "version": 23,
+  "variables": {"fsw": "10kHz"},
   "simulation": {
     "timeStep_s": 5e-07,
     "stopTime_s": 0.01
@@ -50,7 +51,7 @@
     "PWM": {
       "type": "dutyPwm",
       "parameters": {
-        "frequency_Hz": 10000
+        "frequency_Hz": "fsw"
       },
       "record": {
         "output": true
@@ -69,7 +70,7 @@
       }
     },
     "INJ": {"type": "acInjection", "parameters": {}},
-    "ZOH_V": {"type": "sampler", "parameters": {"soc": {"mode": "fixed", "frequency_Hz": 10000, "phase_deg": 0}}},
+    "ZOH_V": {"type": "sampler", "parameters": {"soc": {"mode": "pwm", "pwm": "PWM", "position": 0}}},
     "ERR": {
       "type": "sum",
       "parameters": {

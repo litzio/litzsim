@@ -43,8 +43,8 @@
     "I_REF": {
       "type": "limiter",
       "parameters": {
-        "max": 4.0,
-        "min": 0.25
+        "max": "Imax",
+        "min": "Imin"
       },
       "record": {
         "output": true
@@ -97,8 +97,8 @@
         "initialIntegral": 0.0,
         "ki": 8338.0,
         "kp": 2.212,
-        "max": 4.0,
-        "min": 0.25
+        "max": "Imax",
+        "min": "Imin"
       }
     },
     "PWM": {
@@ -556,5 +556,9 @@
     "timeStep_s": 1e-7,
     "stopTime_s": 0.012,
     "integrationMethod": "trapezoidal"
+  },
+  "variables": {
+    "Imin": 0.25,
+    "Imax": 4
   }
 }
