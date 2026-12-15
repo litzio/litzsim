@@ -1,8 +1,7 @@
 //! Recording settings for independent AC sweep runs. Keep the source and
 //! the solver untouched, including the injection block's normal pass-through.
 use super::{
-    DIGITAL_PWM_KIND, Document, Error, Operation, PHASE_SHIFT_PWM_KIND, RecordQuantity, apply,
-    apply_in,
+    DIGITAL_PWM_KIND, Document, Error, Operation, PHASE_SHIFT_PWM_KIND, RecordQuantity, apply_in,
 };
 use crate::waves::Channel;
 use std::collections::{BTreeMap, BTreeSet};
@@ -119,21 +118,16 @@ pub fn recording(source: &Document, id: &str) -> Result<(Document, Vec<Limit>), 
     Ok((doc, limits))
 }
 
-/// Preserve the recording cadence and add guard samples
-/// for interpolation at both ends, including off-grid window boundaries.
+/// Keep every solver step and switching edge, independent of the file's
+/// recording stride. Include guard samples for off-grid window boundaries.
 pub fn window(source: &Document, from: f64, to: f64) -> Result<Document, Error> {
-    let simulation = &source.circuit().simulation;
+    let mut candidate = source.clone();
+    let simulation = &mut candidate.0.simulation;
     let step = simulation.time_step_s;
-    let guard = simulation.output_step_s.unwrap_or(step);
-    let setting = |key: &str, value: f64| Operation::SetSimulation {
-        key: key.into(),
-        value: value.into(),
-    };
-    let ops = [
-        // Each operation validates the intermediate simulation interval.
-        setting("outputStart_s", 0.),
-        setting("stopTime_s", ((to / step).ceil() + 1.) * step),
-        setting("outputStart_s", (from - 2. * guard).max(0.)),
-    ];
-    Ok(apply(source, &source.revision(), &ops)?.document)
+    simulation.output_step_s = None;
+    simulation.output_start_s = Some((from - 2. * step).max(0.));
+    simulation.stop_time_s = ((to / step).ceil() + 1.) * step;
+    simulation.validate()?;
+    candidate.refresh_projection()?;
+    Ok(candidate)
 }

@@ -4804,6 +4804,93 @@ fn ac_sweep_preserves_order_pruned_values_failures_and_single_point_replay() {
 }
 
 #[test]
+fn ac_sweep_recording_step_cannot_alias_switching_ripple_into_loop_gain() {
+    let folder = TestDirectory::new("ac-alias");
+    let mut buck: Value =
+        serde_json::from_str(include_str!("../../../examples/buck-ac-sweep.litzsim")).unwrap();
+    let measure = |doc: &Value| {
+        let file = folder.0.join("buck.litzsim");
+        let original = doc.to_string();
+        std::fs::write(&file, &original).unwrap();
+        let result = folder.run(
+            &[
+                "ac-sweep",
+                "buck.litzsim",
+                "--inject",
+                "INJ",
+                "--loop",
+                "--warmup-s",
+                "0.03",
+                "--min-settle-s",
+                "0.02",
+                "--to-hz",
+                "100",
+                "--peak",
+                "0.05",
+            ],
+            true,
+        );
+        assert_eq!(std::fs::read_to_string(file).unwrap(), original);
+        result["rows"][0].clone()
+    };
+    let full = measure(&buck);
+    buck["simulation"]["outputStep_s"] = json!(0.000099);
+    let coarse = measure(&buck);
+    for key in [
+        "gain_dB",
+        "phase_deg",
+        "referenceAmplitude",
+        "responseAmplitude",
+        "warnings",
+    ] {
+        assert_eq!(coarse[key], full[key], "{key}: {coarse}");
+    }
+    let run = Path::new(coarse["runDirectory"].as_str().unwrap());
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(run.join("circuit.litzsim")).unwrap()).unwrap();
+    assert!(saved["simulation"].get("outputStep_s").is_none());
+}
+
+#[test]
+fn ac_sweep_recording_step_cannot_bias_automatic_peak_on_error_signal() {
+    let folder = TestDirectory::new("ac-error");
+    let mut buck: Value =
+        serde_json::from_str(include_str!("../../../examples/buck-ac-sweep.litzsim")).unwrap();
+    buck.as_object_mut().unwrap().remove("routes");
+    for key in ["parts", "layout"] {
+        buck[key].as_object_mut().unwrap().remove("ZOH_V");
+    }
+    let nets = &mut buck["nets"];
+    nets.as_object_mut().unwrap().remove("feedback");
+    nets["voltage_sense"] = json!(["VS.out", "ERR.in2"]);
+    nets["error"] = json!(["ERR.out", "INJ.in"]);
+    nets["injected"] = json!(["INJ.out", "PI.in"]);
+    for step in [None, Some(0.0000995)] {
+        if let Some(step) = step {
+            buck["simulation"]["outputStep_s"] = json!(step);
+        }
+        std::fs::write(folder.0.join("error.litzsim"), buck.to_string()).unwrap();
+        let result = folder.run(
+            &[
+                "ac-sweep",
+                "error.litzsim",
+                "--inject",
+                "INJ",
+                "--loop",
+                "--warmup-s",
+                "0.06",
+                "--min-settle-s",
+                "0.02",
+                "--to-hz",
+                "100",
+            ],
+            false,
+        );
+        assert_eq!(result["error"]["code"], "peakRequired");
+    }
+}
+
+#[test]
 fn ac_sweep_requires_a_peak_at_zero_and_checks_unrecorded_limits() {
     use std::fs;
     let folder = TestDirectory::new("ac-peak");
@@ -4848,7 +4935,7 @@ fn ac_sweep_requires_a_peak_at_zero_and_checks_unrecorded_limits() {
     assert!(zero["rows"][0]["gain_dB"].is_null());
     assert_eq!(zero["rows"][0]["warnings"], json!(["clipped"]));
 
-    // Recording once per tone period can give a finite but misleading ratio.
+    // Even one saved sample per tone period must not thin the sweep.
     buck["parts"]["VS"]["parameters"]["gain"] = json!(1.);
     buck["simulation"]["outputStep_s"] = json!(0.001);
     fs::write(folder.0.join("buck.litzsim"), buck.to_string()).unwrap();
@@ -4867,12 +4954,32 @@ fn ac_sweep_requires_a_peak_at_zero_and_checks_unrecorded_limits() {
         .concat(),
         true,
     );
-    assert!(
-        sparse["rows"][0]["warnings"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|w| w == "weakResponse")
+    assert_eq!(sparse["rows"][0]["warnings"], json!([]));
+
+    // The sampler still misses the perturbation near its Nyquist limit.
+    let weak = folder.run(
+        &[
+            "ac-sweep",
+            "buck.litzsim",
+            "--inject",
+            "INJ",
+            "--loop",
+            "--from-hz",
+            "4999.99",
+            "--to-hz",
+            "4999.99",
+            "--peak",
+            "0.05",
+            "--warmup-s",
+            "0.03",
+            "--min-settle-s",
+            "0.02",
+        ],
+        true,
+    );
+    assert_eq!(
+        weak["rows"][0]["warnings"],
+        json!(["aboveRecommendedBand", "weakResponse"])
     );
 }
 
