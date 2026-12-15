@@ -272,6 +272,36 @@ pub fn file_command(args: &[OsString]) -> Result<Value, Value> {
                 crate::schematic::export(drawing, out, issues)
             });
         }
+        [cmd, file, options @ ..] if cmd == "step-response" => {
+            let file = Path::new(file).canonicalize().map_err(runs::io_error)?;
+            let opened = circuit::open(&file).map_err(core_error)?;
+            let mut expected = None;
+            let mut raw = None;
+            let mut preview = false;
+            let mut args = options.iter();
+            while let Some(flag) = args.next() {
+                match flag.to_str() {
+                    Some("--preview") if !preview && raw.is_none() => preview = true,
+                    Some("--request") if !preview && raw.is_none() => {
+                        raw = Some(
+                            std::fs::read_to_string(args.next().ok_or_else(usage)?)
+                                .map_err(runs::io_error)?,
+                        );
+                    }
+                    Some("--expect") if expected.is_none() => {
+                        expected = Some(text_arg(args.next().ok_or_else(usage)?)?);
+                    }
+                    _ => return Err(usage()),
+                }
+            }
+            return runs::batch::step::execute(
+                &file,
+                &opened.document,
+                expected.unwrap_or(&opened.revision),
+                raw.as_deref().unwrap_or("{}"),
+                preview,
+            );
+        }
         [cmd, file, out] if cmd == "run" => {
             return run(Path::new(file), Path::new(out));
         }
@@ -801,6 +831,7 @@ struct Request<'a> {
     directory: Option<PathBuf>,
     run_id: Option<&'a str>,
     batch_id: Option<u64>,
+    step_id: Option<&'a str>,
     sweep_id: Option<&'a str>,
     block_id: Option<&'a str>,
     goal: Option<circuit::ac_sweep::tuning::Goal>,
@@ -1125,6 +1156,18 @@ fn handle(runs: &mut Runs, request: Request<'_>) -> Result<Value, Value> {
             let disk_revision = circuit::save(&file, &document, mode).map_err(core_error)?;
             Ok(json!({ "ok": true, "diskRevision": disk_revision }))
         }
+        "stepResponsePreview" => {
+            runs::batch::step::preview(&document(required(request.document, "document")?)?)
+        }
+        "stepResponseStart" => runs.steps.start_step(
+            required(request.file, "file")?,
+            document(required(request.document, "document")?)?,
+            required(request.expected_revision, "expectedRevision")?,
+            request.settings.map_or("{}", RawValue::get),
+            runs.step_cache.clone(),
+        ),
+        "stepResponseStatus" => runs.steps.status_step(required(request.step_id, "stepId")?),
+        "stepResponseStop" => runs.steps.stop_step(required(request.step_id, "stepId")?),
         "sweepChannels" => {
             let doc = document(required(request.document, "document")?)?;
             Ok(success(

@@ -1,4 +1,5 @@
 mod jobs;
+pub mod step;
 pub mod sweep;
 use super::{
     KEEP_BYTES, RESULT, RunGroup, State, admission_lock, error, io_error, measure_waveform,
@@ -205,11 +206,15 @@ struct Branches<'a> {
     point: OnceLock<Result<solver::BranchPoint<'a>, Value>>,
 }
 
+fn build_info() -> Result<Value, Value> {
+    let exe = std::env::current_exe().map_err(io_error)?;
+    let digest = Sha256::digest(std::fs::read(exe).map_err(io_error)?);
+    Ok(json!({"version":litzsim_core::VERSION, "sha256":format!("{digest:x}")}))
+}
+
 impl<'a> Branches<'a> {
     fn new(common: &'a Common, progress: &'a Progress, count: usize) -> Result<Self, Value> {
-        let exe = std::env::current_exe().map_err(io_error)?;
-        let digest = Sha256::digest(std::fs::read(exe).map_err(io_error)?);
-        let build = json!({"version":litzsim_core::VERSION, "sha256":format!("{digest:x}")});
+        let build = build_info()?;
         Ok(Self {
             common,
             progress,
