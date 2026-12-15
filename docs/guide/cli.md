@@ -413,7 +413,7 @@ $plan
 - PI에 교차 주파수만 주면 Kp·Ki가 각각 0 이상일 때의 `phaseMarginRange_deg`를 받습니다. 위 조건에서 120 Hz는 약 85.61°~173.45°입니다. 75°는 음수 Kp가 필요해 거절하며 `error`에 같은 범위와 이유가 나옵니다. 경고점이나 실패 구간을 걸쳐 목표를 풀지 않습니다.
 - 여유까지 주면 PI 두 값을 한 배치로 구합니다. 두 값을 같은 범위에서 독립적으로 편집할 수 있어야 합니다. 이득과 전체 배율이 따로 있는 전달함수에는 주파수만 줍니다. `K*Gc*Gf`의 독립적인 숫자 변수 K처럼 전체에 곱하는 값만 바꿉니다. `Gc*Gf`에 배율이 없으면 직접 값을 정하세요.
 - 직접 입력은 목표 옵션 대신 `--ops ops.json`으로 보냅니다. 예를 들어 `[{"op":"setParameter","id":"PI","key":"kp","value":0.05}]` 또는 s-수식 벅의 `[{"op":"setVariable","name":"wc","value":"2*pi*5k"}]`입니다. 정의 안의 대상이면 `--in 정의명`을 붙입니다. 다른 소자의 실행값도 바뀌면 `error.relatedIds`를 확인하고 변경 후 다시 측정하세요.
-- `--only`를 생략하면 예상 점과 모든 교차도 받습니다. `goalCrossing`은 목표를 포함한 구간의 교차 순번(1부터)입니다. `summary`는 전체에서 가장 작은 여유를 각각 고릅니다. `belowTargetPhaseMargin`은 최소 위상 여유가 목표 미만이라는 뜻입니다. 보간 때문에 차이가 작을 수도 있습니다. `lowGainMargin`은 최소 이득 여유가 6 dB 미만일 때 표시되며 적용할 수 있습니다. `advisory`가 `sampledRipple`이면 표본 리플로 예상 오차가 커질 수 있습니다. `advisoryMessage`를 확인하세요. 이 안내는 `summary.warned`와 별개입니다.
+- `--only`를 생략하면 예상 점과 모든 교차도 받습니다. `goalCrossing`은 목표를 포함한 구간의 교차 순번(1부터)입니다. `summary`는 전체에서 가장 작은 여유를 각각 고릅니다. 목표 위상 여유에서 최소 위상 여유를 뺀 값이 0.1°를 넘을 때만 `belowTargetPhaseMargin` 경고를 표시합니다. `lowGainMargin`은 최소 이득 여유가 6 dB 미만일 때 표시되며 적용할 수 있습니다. `advisory`가 `sampledRipple`이면 표본 리플로 예상 오차가 커질 수 있습니다. `advisoryMessage`를 확인하세요. 이 안내는 `summary.warned`와 별개입니다.
 
 예상과 경고를 검토한 뒤 반환된 `ops`와 `revision`으로 한 번에 적용하고 **같은 조건에서 재측정**합니다. 응답의 `in`이 정의 이름이면 적용할 때도 `--in 정의명`을 붙입니다.
 

@@ -291,6 +291,31 @@ fn tuning_sampled_buck_predicts_all_three_crossings_from_original_rows() {
     let summary = result.response.summary;
     assert_eq!(summary.gain_crossover, Some(hits[2].hz));
     assert!((summary.phase_margin.unwrap() - 39.45254631).abs() < 1e-7);
+    // Inverting the interpolated plant for kp=0.05, ki=125 gives the
+    // following target at the first crossing. The third one is limiting.
+    use litzsim_core::circuit::ac_sweep::tuning::{Goal, Preview, request};
+    let goal = Goal {
+        hz: 108.81851011558024,
+        margin: Some(101.24981267170503),
+    };
+    let preview = request(
+        &base,
+        &base,
+        &base.revision(),
+        "INJ",
+        &rows,
+        Some(("PI", Preview::Goal(goal))),
+    )
+    .unwrap();
+    assert_eq!(preview["goalCrossing"], 1);
+    assert_eq!(preview["gainCrossings"].as_array().unwrap().len(), 3);
+    assert!((preview["summary"]["phaseMargin_deg"].as_f64().unwrap() - 39.45254631).abs() < 1e-7);
+    assert!(
+        preview["warnings"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("belowTargetPhaseMargin"))
+    );
     assert_eq!(summary.gain_status, "none");
     assert!((result.points[4].unwrap().gain_db - 0.7612163431).abs() < 1e-9);
 }
@@ -971,6 +996,14 @@ fn tuning_pi_range_and_goal_use_sample_clock_and_uninterrupted_measurements() {
             .as_array()
             .unwrap()
             .contains(&json!("lowGainMargin"))
+    );
+    let margin = r["summary"]["phaseMargin_deg"].as_f64().unwrap();
+    assert!((93.999..94.).contains(&margin));
+    assert!(
+        !r["warnings"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("belowTargetPhaseMargin"))
     );
     let multiple = run(&rows, Some(100.)).unwrap();
     assert!(multiple["gainCrossings"].as_array().unwrap().len() > 1);

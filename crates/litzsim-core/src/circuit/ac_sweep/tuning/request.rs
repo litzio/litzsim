@@ -6,6 +6,7 @@ use crate::circuit::{
 use serde_json::{Value, json};
 
 const LOW_GAIN_MARGIN_DB: f64 = 6.;
+const PHASE_MARGIN_TOLERANCE_DEG: f64 = 0.1;
 
 pub enum Preview {
     Edit {
@@ -228,7 +229,7 @@ pub fn request(
     if let Some(g) = goal {
         if g.margin
             .zip(response.summary.phase_margin)
-            .is_some_and(|(m, p)| p < m)
+            .is_some_and(|(m, p)| p < m - PHASE_MARGIN_TOLERANCE_DEG)
         {
             warnings.push("belowTargetPhaseMargin");
         }

@@ -160,6 +160,7 @@ fn cli_plan(source: &Document, options: &[OsString]) -> Result<Plan, Value> {
 
 pub(super) struct Plan {
     pub table: Value,
+    measured_document: Value,
     doc: Document,
     limits: Vec<Limit>,
     id: String,
@@ -319,7 +320,7 @@ fn prepare(
     });
     let mut table = json!({
         "ok": false, "baseRevision": source.revision(),
-        "simulationRevision": source.simulation_revision(), "measuredDocument": source,
+        "simulationRevision": source.simulation_revision(),
         "peak": peak, "peakSelection": method, "reference_Hz": reference, "settings": settings, "settleSelection": selection,
     });
     table["settings"]["from_Hz"] = json!(from);
@@ -328,6 +329,7 @@ fn prepare(
     table["settings"]["jobs"] = json!(jobs);
     Ok(Plan {
         table,
+        measured_document: json!(source),
         doc,
         limits,
         id,
@@ -348,6 +350,7 @@ fn prepare(
 pub(super) fn run(plan: Plan, group: RunGroup, progress: &Progress) -> Response {
     let Plan {
         mut table,
+        measured_document,
         doc,
         limits,
         id,
@@ -376,7 +379,7 @@ pub(super) fn run(plan: Plan, group: RunGroup, progress: &Progress) -> Response 
                 peak
             }
             Err(err) if resident => {
-                let journal = Journal::start(&group, &table)?;
+                let journal = Journal::start(&group, &table, measured_document)?;
                 if progress.stopping() {
                     table["state"] = json!("canceled");
                 } else {
@@ -395,7 +398,7 @@ pub(super) fn run(plan: Plan, group: RunGroup, progress: &Progress) -> Response 
     } else {
         Journal::reserve(&group, &mut table, |_| false)?;
     }
-    let journal = Journal::start(&group, &table)?;
+    let journal = Journal::start(&group, &table, measured_document)?;
     let mut rows = std::mem::take(table["rows"].as_array_mut().unwrap());
     // Only the summary records grid and scheduling options.
     let mut settings = table["settings"].clone();

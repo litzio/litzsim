@@ -102,8 +102,7 @@ fn execute(
     id: &str,
     mode: Option<(&str, Preview)>,
 ) -> Result<Value, Value> {
-    let saved = runs::sweeps::query(file, Some(id))?;
-    let table = &saved["sweep"];
+    let table = runs::sweeps::for_tuning(file, id)?;
     if table["settings"]["mode"] != "loop" {
         return Err(request_error(
             "보상기 조정에는 루프 이득 스윕이 필요합니다.",

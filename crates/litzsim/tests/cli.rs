@@ -4851,6 +4851,7 @@ fn serve_ac_sweep_preview_stop_and_saved_results() {
         let mut stopped = false;
         let result = loop {
             let status = request(json!({"op":"acSweepStatus","sweepId":id}));
+            assert!(status.get("measuredDocument").is_none());
             assert_eq!(status["ok"], true, "{status}");
             if status["done"] == true {
                 break status;
@@ -4922,6 +4923,7 @@ fn serve_ac_sweep_preview_stop_and_saved_results() {
                 .contains(id)
         );
         let saved = request(json!({"op":"runs","file":file,"sweepId":id}));
+        assert!(saved["sweep"].get("measuredDocument").is_none());
         for key in ["rows", "baseRevision", "summary", "state"] {
             assert_eq!(saved["sweep"][key], result[key], "{key}");
         }
@@ -5293,7 +5295,10 @@ fn ac_sweep_recovers_out_of_order_rows_without_crossing_failed_or_missing_points
     let rows: Vec<_> = (1..=5)
         .map(|f| json!({"frequency_Hz":f,"status":"notRun"}))
         .collect();
-    let header = json!({"ok":false,"state":"incomplete","settings":{"mode":"loop"},"rows":rows});
+    let mut header =
+        json!({"ok":false,"state":"incomplete","settings":{"mode":"loop"},"rows":rows});
+    header["measuredDocument"] =
+        serde_json::from_slice(include_bytes!("../../../examples/buck-ac-sweep.litzsim")).unwrap();
     let point = |hz, gain, phase| json!([hz-1, {"frequency_Hz":hz, "status":"completed", "gain_dB":gain, "phase_deg":phase}]);
     let failed = json!([1, {"frequency_Hz":2, "status":"failed", "error":{"code":"noResponse"}}]);
     // Termination cut off the last write, so the fourth point is unavailable.
@@ -5306,6 +5311,7 @@ fn ac_sweep_recovers_out_of_order_rows_without_crossing_failed_or_missing_points
     std::fs::write(root.join("42.jsonl"), log).unwrap();
     let result = folder.run(&["runs", file, "--sweep", "42"], true);
     let sweep = &result["sweep"];
+    assert!(sweep.get("measuredDocument").is_none());
     assert_eq!(sweep["state"], "incomplete");
     assert_eq!(sweep["rows"][1]["error"]["code"], "noResponse");
     assert_eq!(sweep["rows"][2]["unwrappedPhase_deg"], 158.);
@@ -6813,8 +6819,18 @@ fn tuning_preview_and_candidates_match_serve_after_reopening_and_applying() {
         output.read_line(&mut line).unwrap();
         serde_json::from_str(&line).unwrap()
     };
+    assert!(table.get("measuredDocument").is_none());
+    let saved = folder.run(&["runs", "buck.litzsim", "--sweep", id], true);
+    assert_eq!(saved["sweep"], table);
+    let path = folder
+        .0
+        .join("runs/sweeps/buck.litzsim")
+        .join(format!("{id}.json"));
+    let stored: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let original = &stored["measuredDocument"];
+    assert!(original.is_object());
     let mut query = json!({"op":"tuningCandidates","file":file,"sweepId":id,
-        "expectedRevision":rev,"document":table["measuredDocument"]});
+        "expectedRevision":rev,"document":original});
     let list = folder.run(
         &[
             "tuning-candidates",
@@ -6900,14 +6916,9 @@ fn tuning_preview_and_candidates_match_serve_after_reopening_and_applying() {
     assert!(rejected["error"]["paths"].to_string().contains("R1"));
     drop(input);
     assert!(serve.wait().unwrap().success());
-    let path = folder
-        .0
-        .join("runs/sweeps/buck.litzsim")
-        .join(format!("{id}.json"));
-    let mut legacy = table.clone();
-    legacy.as_object_mut().unwrap().remove("measuredDocument");
-    std::fs::write(path, legacy.to_string()).unwrap();
+    // The public table also has the shape of a legacy record.
+    std::fs::write(path, table.to_string()).unwrap();
     assert_eq!(preview(next, false)["error"]["code"], "circuitChanged");
-    std::fs::write(&file, table["measuredDocument"].to_string()).unwrap();
+    std::fs::write(&file, original.to_string()).unwrap();
     assert_eq!(preview(rev, true), r);
 }
