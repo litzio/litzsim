@@ -1,4 +1,4 @@
-use super::transfer::{MAX_EXPRESSION_ORDER, MAX_ORDER};
+use super::transfer::{LEGACY_ORDER, MAX_EXPRESSION_ORDER};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -159,7 +159,6 @@ enum Node<'a> {
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Syntax {
     Scalar,
-    Polynomial,
     Rational,
 }
 
@@ -171,7 +170,7 @@ impl<'a> Expression<'a> {
         Self::parse_with(
             text,
             if allow_s {
-                Syntax::Polynomial
+                Syntax::Rational
             } else {
                 Syntax::Scalar
             },
@@ -395,24 +394,23 @@ impl<'a> Expression<'a> {
         &self,
         values: &BTreeMap<&str, Term<'_>>,
     ) -> Result<(Vec<f64>, Vec<f64>), Problem> {
-        // A transfer reference contributes both polynomials. v22 never has such names.
-        if self.0.iter().any(|node| match node {
-            Node::Name(name) => matches!(values.get(name), Some(Term::Transfer { .. })),
-            Node::Tf(..) => true,
-            _ => false,
-        }) {
-            return Ok(self.value(values)?.coefficients());
+        // Preserve the exact coefficient-wise arithmetic of every valid v22 block.
+        // New syntax and cancelled leading terms require the rational evaluator.
+        if let Some(&Node::Binary(b'/', numerator, denominator)) = self.0.last()
+            && !self.0.iter().any(|node| match node {
+                Node::Name(name) => matches!(values.get(name), Some(Term::Transfer { .. })),
+                Node::Tf(..) => true,
+                _ => false,
+            })
+            && let Ok(terms) = self.evaluate(values, true)
+        {
+            let top = terms[numerator].numerator().trimmed().descending();
+            let bottom = terms[denominator].numerator().descending();
+            if bottom.len() > 1 && bottom[0] != 0.0 && top.len() <= bottom.len() {
+                return Ok((top, bottom));
+            }
         }
-        let Some(&Node::Binary(b'/', numerator, denominator)) = self.0.last() else {
-            return Err(Problem::syntax(
-                "Expected a top-level division in the transfer function",
-            ));
-        };
-        let terms = self.evaluate(values, true)?;
-        Ok((
-            terms[numerator].numerator().trimmed().descending(),
-            terms[denominator].numerator().descending(),
-        ))
+        Ok(self.value(values)?.coefficients())
     }
 
     fn evaluate<'v>(

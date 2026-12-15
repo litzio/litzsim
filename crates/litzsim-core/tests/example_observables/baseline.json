@@ -243,6 +243,59 @@
       }
     }
   },
+  "buck-s-variables.litzsim": {
+    "stop_time_s": 0.03,
+    "channels": {
+      "CAR1_out": {
+        "average": 0.49609661846065006,
+        "rms": 0.5738346435368328,
+        "minimum": 0.0,
+        "maximum": 0.9921875000004547
+      },
+      "CMD_out": {
+        "average": 5.000000000001416,
+        "rms": 4.9999999999998614,
+        "minimum": 5.0,
+        "maximum": 5.0
+      },
+      "CMP1_out": {
+        "average": 0.4131041666666687,
+        "rms": 0.6263208265559995,
+        "minimum": 0.0,
+        "maximum": 1.0
+      },
+      "ERR_out": {
+        "average": 0.2777850317070687,
+        "rms": 0.7746862557934414,
+        "minimum": -0.33642789642221604,
+        "maximum": 5.0
+      },
+      "L1_A": {
+        "average": 2.589921185278093,
+        "rms": 2.666150846497284,
+        "minimum": 0.0,
+        "maximum": 3.7729853718754125
+      },
+      "TF1_out": {
+        "average": 0.39434137919073775,
+        "rms": 0.3984703288715755,
+        "minimum": 0.0,
+        "maximum": 0.42723713282249304
+      },
+      "VC_V": {
+        "average": 4.72222115741345,
+        "rms": 4.777270988802813,
+        "minimum": 0.0,
+        "maximum": 5.336417041590929
+      },
+      "VS_out": {
+        "average": 4.722214968292918,
+        "rms": 4.77726788843212,
+        "minimum": 0.0,
+        "maximum": 5.336427896422216
+      }
+    }
+  },
   "buck-series-inductors.litzsim": {
     "stop_time_s": 0.00006,
     "channels": {

@@ -1,5 +1,5 @@
 use super::{
-    MAX_EXPRESSION_ORDER as LIMIT, MAX_ORDER, Polynomial, Problem, division_by_zero, finite,
+    LEGACY_ORDER, MAX_EXPRESSION_ORDER as LIMIT, Polynomial, Problem, division_by_zero, finite,
     scalar_binary,
 };
 
@@ -148,7 +148,7 @@ impl<'a> Term<'a> {
         if polynomial_sides {
             return Ok(Self::Transfer {
                 source,
-                numerator: a.binary(op, c, MAX_ORDER)?,
+                numerator: a.binary(op, c, LEGACY_ORDER)?,
                 denominator: Polynomial::constant(1.0),
             });
         }

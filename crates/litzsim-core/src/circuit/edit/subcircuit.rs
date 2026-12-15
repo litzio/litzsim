@@ -122,8 +122,10 @@ impl Document {
         let mut outer_variables = BTreeMap::new();
         let defaults = variables::variable_values(&self.0.variables)?;
         for (key, value) in defaults {
-            if references.uses(key).next().is_some() {
-                let mut source = value.into();
+            if references.uses(&key).next().is_some() {
+                let mut source = value.number().ok_or_else(|| Error::invalid(&key,
+                    format!("Selection uses s-expression {key}. Define the expression inside the subcircuit"))
+                    .at("domain", variables::variable_path(&key)))?.into();
                 variables::normalize_variable_source(&mut source);
                 inner.variables.insert(key.to_owned(), source);
                 outer_variables.insert(key.to_owned(), key.into());
@@ -525,7 +527,7 @@ fn numeric_body(body: Circuit) -> Result<Circuit, Error> {
     };
     let values = values
         .iter()
-        .map(|(key, &value)| (key.as_str(), value))
+        .filter_map(|(key, value)| Some((key.as_str(), value.number()?)))
         .collect();
     for (id, part) in &mut numeric.parts {
         if part.kind == SUBCIRCUIT_KIND {
@@ -796,7 +798,7 @@ impl Circuit {
             ));
         }
 
-        let values = variables::variable_values(&self.variables)?;
+        let values = variables::resolve_variables(&self.variables)?;
         let overrides = block
             .parameters
             .iter()
@@ -811,7 +813,7 @@ impl Circuit {
             .collect::<Result<_, _>>()?;
         self.validate_instance(id, block, true)?;
         let mut body = self.body(name)?;
-        body.variables = instance_variables(definition, &overrides);
+        body.variables = instance_variables(id, name, definition, &overrides)?;
         body.refresh_blocks();
         let mut body = numeric_body(body).map_err(|error| in_definition(error, name))?;
 

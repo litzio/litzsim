@@ -108,7 +108,8 @@ export function TransferFunctionSummary({ ui, display, disabled, onEdit }) {
 
 export function TransferFunctionDialog({ ui, id, parameters, display, context, disabled, commit, onClose }) {
   const hasExpression = typeof parameters.expression === "string";
-  const [mode, setMode] = React.useState(hasExpression ? "expression" : "coefficients");
+  const fitsSlots = display.denominator.length <= COEFFICIENT_POWERS.length;
+  const [mode, setMode] = React.useState(hasExpression ? "expression" : fitsSlots ? "coefficients" : "arrays");
   const [drafts, setDrafts] = React.useState({});
   const [preset, setPreset] = React.useState("lpf1");
   const [presetDraft, setPresetDraft] = React.useState(null);
@@ -180,7 +181,7 @@ export function TransferFunctionDialog({ ui, id, parameters, display, context, d
     </>}>
     <style>{katexCss}</style>
     <form id={formId} style={{ ...stack, gap: "var(--space-3)" }} onSubmit={apply}>
-      <ui.Select label="입력 방식" value={mode} disabled={disabled} options={modes} onValueChange={next => {
+      <ui.Select label="입력 방식" value={mode} disabled={disabled} options={fitsSlots ? modes : modes.filter(item => item.value !== "coefficients")} onValueChange={next => {
         setMode(next);
         setProblem("");
       }} />

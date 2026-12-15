@@ -1029,7 +1029,12 @@ fn apply_definition(
         }
     }
     next.refresh_projection()
-        .and_then(|()| next.numeric().0.validate())?;
+        .and_then(|()| next.numeric().0.validate())
+        .map_err(|error| {
+            let prefix = super::subcircuit::definition_path(name);
+            let references = next.0.body(name).expect("stored definition").references();
+            edits.attribute_in(error, &references, &prefix)
+        })?;
     let mut receipt = edited.receipt;
     let mut rerouted = BTreeSet::new();
     let mut nested = BTreeMap::new();
@@ -1078,6 +1083,10 @@ struct EditPaths {
 
 impl EditPaths {
     fn attribute(&self, error: Error, references: &References) -> Error {
+        self.attribute_in(error, references, "")
+    }
+
+    fn attribute_in(&self, error: Error, references: &References, prefix: &str) -> Error {
         if error.reason == Some("cycle") {
             let operation = error
                 .chain
@@ -1097,6 +1106,12 @@ impl EditPaths {
             .cloned()
             .collect();
         paths.extend(error.uses.iter().cloned());
+        if !prefix.is_empty() {
+            paths = paths
+                .into_iter()
+                .filter_map(|path| path.strip_prefix(prefix).map(str::to_owned))
+                .collect();
+        }
         let dependencies = if error.reason == Some("inUse") {
             // Other operands in the remaining expressions cannot cause the deletion conflict.
             BTreeSet::new()

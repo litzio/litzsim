@@ -10,6 +10,7 @@
   "boost-dcm": ["L1_A", "VC_V"],
   "synchronous-buck": ["L1_A", "PWM_out"],
   "digital-pwm-buck": ["VC_V", "L1_A"],
+  "buck-s-variables": ["VC_V", "L1_A"],
   "buck-transfer-function": ["C1_V", "L1_A"],
   "interleaved-buck": ["L0_A", "L1_A"],
   "buck-series-inductors": ["L1_A", "L1_V"],

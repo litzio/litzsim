@@ -335,7 +335,7 @@ export function hasPartValues(sheet, id) {
   const part = sheet?.document.parts[id];
   if (!part) return false;
   const symbol = sheet.layout.symbols.find(symbol => symbol.id === id);
-  return Object.keys(valueParameters(sheet.document, part)).length > 0
+  return Object.keys(valueParameters(sheet.document, part, ownEntry(sheet.layout.resolvedParameters, id))).length > 0
     || Boolean(symbol?.arrays?.length || clockProperty(part, symbol));
 }
 
@@ -352,7 +352,7 @@ export function PartValueFields({ ui, sheet, selectedId, history, restoreVersion
     value={part.parameters[name]} scope={scope} disabled={busy} />;
   const resolved = ownEntry(sheet.layout.resolvedParameters, selectedId) ?? {};
   const defaults = definitionDefaults(sheet.document, part, resolved);
-  const parameters = parameterFields({ ...part, parameters: valueParameters(sheet.document, part) }, symbol)
+  const parameters = parameterFields({ ...part, parameters: valueParameters(sheet.document, part, resolved) }, symbol)
     .map(field => Object.hasOwn(defaults, field.name) ? { ...field, placeholder: defaults[field.name] } : field);
   const sineAmplitudeField = (isRms, { value: peak, label, unit, toParameter, invalidMessage }) => <NumberField {...scope} ui={ui} owner={selectedId} fieldOwner={fieldOwner}
     restoreVersion={restoreVersion} name={isRms ? "amplitude_RMS" : "amplitude_V"}

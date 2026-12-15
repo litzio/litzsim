@@ -3,8 +3,9 @@ use super::{Error, TRANSFER_FUNCTION_KIND, part_definition};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-/// v22 file limit, including the original polynomial grammar.
-pub(crate) const MAX_ORDER: usize = 3;
+/// v22 polynomial evaluation retains its original limit and rounding.
+pub(super) const LEGACY_ORDER: usize = 3;
+pub(crate) const MAX_ORDER: usize = MAX_EXPRESSION_ORDER;
 /// Both intermediate polynomials in an s-expression must fit.
 pub(super) const MAX_EXPRESSION_ORDER: usize = 8;
 pub(super) const INITIAL_STATE: &str = "initialState";
