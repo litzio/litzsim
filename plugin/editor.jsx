@@ -20,6 +20,7 @@ import { TransferFunctionDialog } from "./transfer-function-panel.jsx";
 import { MeasurementView } from "./measurement-view.jsx";
 import { VariableTable } from "./variable-table.jsx";
 import { activeRun, observeRun, runAction, RUN_POLL_MS, RUN_REVEAL_MS } from "./run-progress.js";
+import { AcPanel, useAcSweep } from "./ac-sweep.jsx";
 import { SweepPanel, useSweep } from "./sweep.jsx";
 import { RunButton, RunStatus, RunTime, useRunDisplay } from "./run-progress.jsx";
 import { FieldCommits, PartValueDrafts } from "./field-commit.jsx";
@@ -442,12 +443,12 @@ export function Editor({ ui, adapter, fileOpen }) {
   const [sweepWide, setSweepWide] = useState(false);
   const sweepPanel = leftView === "sweep";
   const variablesCoverCanvas = sweepPanel ? sweepWide : leftView === "variables" && variablesWide;
-  const variablePanel = leftView === "variables" || sweepPanel;
+  const variablePanel = leftView === "variables" || sweepPanel || leftView === "ac";
   const widthKey = variablePanel ? "variablesWidth" : "leftWidth";
   const preferredWidth = widthPreview ?? panels[widthKey];
   const leftPanelStyle = {
     ...styles.library,
-    width: preferredWidth ?? (sweepPanel ? 424 : variablePanel ? variableWidth : sidebarWidth),
+    width: preferredWidth ?? (sweepPanel ? 424 : leftView === "ac" ? 350 : variablePanel ? variableWidth : sidebarWidth),
     minWidth: variablePanel ? "calc(var(--layout-sidebar-width) + var(--layout-sidebar-width-narrow))" : "var(--layout-sidebar-width-narrow)",
   };
   const viewState = useRef(null);
@@ -1228,7 +1229,8 @@ export function Editor({ ui, adapter, fileOpen }) {
   useLayoutEffect(() => { adapter.setUnsaved?.(dirty, dirty ? { save } : undefined); }, [adapter.setUnsaved, dirty, save]);
   const running = activeRun(run);
   const sweep = useSweep(adapter, file, setError);
-  const shownRun = sweep.progress ?? run;
+  const ac = useAcSweep(adapter, file);
+  const shownRun = ac.progress ?? sweep.progress ?? run;
   const display = useRunDisplay(shownRun, running && stoppingRun === run.timing.revealAt);
 
   useEffect(() => {
@@ -1465,9 +1467,17 @@ export function Editor({ ui, adapter, fileOpen }) {
     setRun(next);
   }
 
+  function startAcSweep(plan) {
+    withCommittedInputs(async () => {
+      if (activeRun(latestRun.current) || sweep.job.current || ac.active || !(await refreshDisk())) return;
+      const { sheet: current, storage } = latest.current;
+      if (sameFile(file, storage.file) && await ac.start(current, plan)) updateRun(null);
+    });
+  }
+
   function startSweep(plan) {
     withCommittedInputs(async () => {
-      if (activeRun(latestRun.current) || sweep.job.current || !(await refreshDisk())) return;
+      if (activeRun(latestRun.current) || sweep.job.current || ac.active || !(await refreshDisk())) return;
       const { sheet: current, storage } = latest.current;
       if (!sameFile(file, storage.file)) return;
       await sweep.start(current, storage.file, plan);
@@ -1540,6 +1550,10 @@ export function Editor({ ui, adapter, fileOpen }) {
   }
 
   function activateRun(event) {
+    if (ac.active) {
+      if (display.visible && !display.stopping && event.detail <= 1) ac.stop();
+      return;
+    }
     if (sweep.job.current || sweep.active) {
       if (display.visible && !display.stopping && event.detail <= 1) sweep.stop();
       return;
@@ -2276,7 +2290,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     }
     if (!sheet || activePartEdit.current || ownsEditingKeys(event.target)) return;
     if (event.key === " " && event.target.closest("button")) return;
-    if ((variablesCoverCanvas || event.target.closest("[data-editor-rail], [data-left-panel-resize], [data-left-view='variables'], [data-left-view='measurements'], [data-left-view='sweep']"))
+    if ((variablesCoverCanvas || event.target.closest("[data-editor-rail], [data-left-panel-resize], [data-left-view='variables'], [data-left-view='measurements'], [data-left-view='sweep'], [data-left-view='ac']"))
       && (!(event.ctrlKey || event.metaKey) || !["s", "z", "y"].includes(event.key.toLowerCase()))) return;
     const stateAction = !marquee && partStateShortcut(event, menu);
     if (stateAction) {
@@ -2380,7 +2394,7 @@ export function Editor({ ui, adapter, fileOpen }) {
   const wire = selectedCount === 1 ? selected.wires[0] : undefined;
   const contextNet = wire && menuWire === wire ? wire.netId : null;
   const handles = wire && !wiring && !preview ? routeHandles(sheet.layout, wire.netId) : [];
-  const runReason = running || sweep.active ? null : runBlockReason({ running, hasParts });
+  const runReason = running || sweep.active || ac.active ? null : runBlockReason({ running, hasParts });
   const appliedStep = integrationStepText(run?.integrationStep);
 
   const library = { ...sheet.layout, definitions: sheet.rootDocument.subcircuits ?? {}, scope: sheet.scope };
@@ -2503,10 +2517,11 @@ export function Editor({ ui, adapter, fileOpen }) {
       <ui.Button disabled={busy || !history.length} title="Ctrl+Z" onClick={() => restoreEdit("undo")}>되돌리기</ui.Button>
       <ui.Button disabled={busy || !redoHistory.length} title="Ctrl+Y / Ctrl+Shift+Z" onClick={() => restoreEdit("redo")}>다시 실행</ui.Button>
       <RunButton ui={ui} display={display}
-        disabled={commandPending || switchingCircuit || (running || sweep.active ? !display.visible || display.stopping : Boolean(pendingDisk || runReason))}
+        disabled={commandPending || switchingCircuit || (running || sweep.active || ac.active ? !display.visible || display.stopping : Boolean(pendingDisk || runReason))}
         title={runReason?.detail} aria-describedby={runReason ? "litzsim-run-reason" : undefined} onClick={activateRun} />
       <RunStatus ui={ui} run={shownRun} display={display} />
-      {sweep.result && (sweep.active || !run) && <ui.Status {...sweep.status} />}
+      {ac.active && <ui.Status label={ac.label} />}
+      {!ac.active && sweep.result && (sweep.active || !run) && <ui.Status {...sweep.status} />}
       <ui.Button title="파형 화면을 옆에 엽니다. 실행이 끝나면 그 화면이 새 결과로 바뀝니다. 탭 메뉴에서 새 창으로 옮길 수 있습니다."
         data-open-waveform="" onClick={() => perform(() => showWaveform(latest.current.storage.file))}>
         {run?.state === "completed" || sweep.result?.rows.some(row => row.runId) ? "파형 보기" : "파형"}</ui.Button>
@@ -2579,12 +2594,18 @@ export function Editor({ ui, adapter, fileOpen }) {
               togglePlacement={() => { setWidthPreview(null); setVariablesWide(wide => !wide); }}
               disabled={switchingCircuit} commit={editDraft} jumpToPart={jumpToPart} />
           </section>}
+          {leftView === "ac" && <section ref={leftPanelRef} id={leftPanelId} aria-label="AC 스윕" data-left-view="ac"
+            style={{ ...leftPanelStyle, minWidth: 312, fontSize: "var(--font-size-sm)" }}>
+            <AcPanel key={file} {...{ ui, adapter, sheet, file, ac }} start={startAcSweep}
+              disabled={running || sweep.active || commandPending || switchingCircuit || Boolean(pendingDisk || runReason)}
+              find={() => { toggleView("library"); setQuery("AC 주입"); }} />
+          </section>}
           {sweepPanel && <section ref={leftPanelRef} id={leftPanelId} aria-label="스윕" data-left-view="sweep"
             style={{ ...leftPanelStyle, minWidth: 392, fontSize: "var(--font-size-sm)",
               ...(sweepWide && { flex: 1, borderRight: "none" }) }}>
             <SweepPanel key={file} ui={ui} adapter={adapter} sheet={sheet} file={file} sweep={sweep} wide={sweepWide}
               togglePlacement={() => { setWidthPreview(null); setSweepWide(wide => !wide); }}
-              disabled={running || commandPending || switchingCircuit || Boolean(pendingDisk || runReason)}
+              disabled={running || ac.active || commandPending || switchingCircuit || Boolean(pendingDisk || runReason)}
               start={startSweep} apply={applySweep} open={showWaveform} runId={run?.runId} />
           </section>}
           {leftView && !variablesCoverCanvas && <LeftPanelResize key={leftView} label={LEFT_VIEWS[leftView]} panelId={leftPanelId}
@@ -2679,6 +2700,7 @@ export function Editor({ ui, adapter, fileOpen }) {
           {notice ? <span data-hint="" style={{ display: "flex", minWidth: 0, whiteSpace: "pre" }}>
             {pendingYield && "놓으면 "}<span title={notice.label} style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{notice.label}</span>{notice.action}
           </span> : <span data-hint="">{extractNotice?.sheet === sheet ? extractNotice.message
+            : ac.active ? "AC 스윕 · " + ac.hint
             : sweep.active ? (sweep.result.running.length ? "스윕 · 조건 " + (sweep.result.running[0] + 1) + "의 진행률" : "스윕")
             : sweepPanel && sweepWide ? "파라미터 스윕" : variablesCoverCanvas ? "변수 표 · Enter 적용 · Esc 취소" : hint}</span>}
           {appliedStep && <span style={{ overflowWrap: "anywhere" }}>{appliedStep}</span>}

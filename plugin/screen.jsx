@@ -22,6 +22,9 @@ export default function Screen({ React, ui, invoke, storage, pickPath, confirm, 
     storage,
     channel,
     openCircuit: file => openScreen?.("main", { file }) === true,
+    openBode: (file, auto) => openScreen?.("bode", auto
+      ? { file, beside: true, ifAbsent: true, preserveFocus: true }
+      : { file, beside: true }) || (!auto && openScreen?.("bode", { file })),
     setUnsaved,
     /** Resolves false when this Litzio cannot open the waveform screen. */
     async openScreen(file, { ifAbsent, preserveFocus } = {}) {

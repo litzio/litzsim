@@ -9,6 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { coreTestTemp } from "./core-test-temp.mjs";
+import { acBlock, acSettings, acState, initialAcForm, matchesAcCircuit } from "./ac-sweep.js";
 import { activate } from "./host.mjs";
 import { coreCall, sweepInterval, waveViewSession } from "./rules.js";
 
@@ -282,6 +283,78 @@ test("sweeps survive gaps in polling and reattach by circuit until stop or dispo
   const beforeDispose = await startSolvers();
   await host.dispose();
   assert.ok(beforeDispose.every(pid => !processAlive(pid)));
+});
+
+test("AC results ignore layout edits but follow simulation edits and legacy revisions", () => {
+  const sweep = { baseRevision: "original", simulationRevision: "R10" };
+  assert.equal(matchesAcCircuit(sweep, "moved", "R10"), true);
+  assert.equal(matchesAcCircuit(sweep, "changed", "R11"), false);
+  assert.equal(matchesAcCircuit(sweep, "moved", null), null);
+  assert.equal(matchesAcCircuit({ baseRevision: "original" }, "original", "R10"), true);
+});
+
+test("AC partial failure has the same counts live and after restoring rows", () => {
+  const state = "failed";
+  const rows = ["completed", "failed", "completed"].map(status => ({ status }));
+  assert.equal(acState({ state, counts: { completed: 2, failed: 1 } }), "완료 2 · 실패 1");
+  assert.equal(acState({ state, rows }), "완료 2 · 실패 1");
+  assert.equal(acState({ state, rows: [{ status: "notRun" }] }), "실패");
+});
+
+test("AC settings omit automatic overrides and only select an enabled injection", () => {
+  const candidates = { INJ: "disabled", "X1/INJ": null };
+  const block = acBlock(candidates, "INJ");
+  assert.equal(block, "X1/INJ");
+  assert.equal(acBlock({ ...candidates, other: null }, ""), "");
+  const form = { ...initialAcForm, peak: "0.01", minSettle_s: "5", output: "VC_V" };
+  assert.deepEqual(acSettings(form, block), { blockId: block, mode: "loop", perDecade: 20 });
+  assert.deepEqual(acSettings({ ...form, mode: "transfer", manualPeak: true, manualSettle: true }, block),
+    { blockId: block, mode: "transfer", perDecade: 20, output: "VC_V", peak: 0.01, minSettle_s: 0.005 });
+  assert.equal(acSettings({ ...form, manualPeak: true, peak: "" }, block), null);
+});
+
+test("AC readers share one final reply, reopen by circuit and restore the latest saved sweep", async t => {
+  trackCore(t);
+  const folder = mkdtempSync(path.join(tmpdir(), "litzsim-ac-"));
+  const file = path.join(folder, "loop.litzsim");
+  const other = path.join(folder, "other.litzsim");
+  const document = JSON.parse(readFileSync(new URL("../examples/buck-ac-sweep.litzsim", import.meta.url), "utf8"));
+  for (const name of [file, other]) writeFileSync(name, JSON.stringify(document));
+  let host = await activate();
+  t.after(async () => {
+    await host.dispose();
+    rmSync(folder, { recursive: true, force: true });
+  });
+  const call = coreCall((op, input) => host.operations[op](input));
+  const settings = { blockId: "INJ", mode: "loop", from_Hz: 1000, to_Hz: 1000, peak: 0.01, minSettle_s: 0 };
+  const { revision, count } = await call("acSweepPreview", { document, settings });
+  assert.equal(count, 1);
+  const start = () => call("acSweepStart", { file, document, settings, expectedRevision: revision, snapshot: initialAcForm });
+  const read = () => call("readAcSweep", { file });
+  const finish = () => waitFor(async () => {
+    const { sweep } = await read();
+    return sweep.done && sweep;
+  });
+  await start();
+  await finish();
+  const { sweepId } = await start();
+  assert.equal((await read()).sweep.sweepId, sweepId);
+  assert.equal((await call("readAcSweep", { file: other })).sweep, null);
+  const result = await finish();
+  assert.equal(result.state, "completed");
+  const reopen = () => call("readAcSweep", { file: file.toUpperCase(), editor: true });
+  const [a, b] = await Promise.all([reopen(), reopen()]);
+  assert.deepEqual(a.sweep, result);
+  assert.deepEqual(b.sweep, result);
+  assert.deepEqual(a.snapshot, initialAcForm);
+  assert.deepEqual([a.open, b.open], [true, false]);
+  await host.dispose();
+  host = await activate();
+  const restored = await read();
+  assert.equal(restored.open, false);
+  assert.equal(restored.sweep.sweepId, sweepId);
+  assert.equal(restored.sweep.baseRevision, revision);
+  assert.deepEqual(restored.sweep.rows, result.rows);
 });
 
 test("Host respawns after the real core is killed, recovers the run status and saves the editor document", async t => {

@@ -29,6 +29,7 @@ const styles = {
 const ICONS = {
   library: "M4 5h16v14H4zM9 5v14",
   measurements: "M3 12h4l3-7 4 14 3-7h4",
+  ac: "M3 3v16a2 2 0 0 0 2 2h16M19 9l-5 5-4-4-3 3",
   sweep: "M2 5h5m4 0h11M9 2v6M2 12h12m4 0h4M16 9v6M2 19h4m4 0h12M8 16v6",
   variables: "M3 5h18v14H3zM3 10h18M3 15h18M10 5v14",
   sources: "M12 5a7 7 0 1 0 0 14a7 7 0 1 0 0-14M12 8v4M10 10h4M10 15h4",
