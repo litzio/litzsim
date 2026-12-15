@@ -38,6 +38,7 @@ export async function applyVariableExtraction(openedSheet, currentSheet, ids, fi
   if (field.problem) throw Error(field.problem);
   const variables = openedSheet.layout.variables;
   const existing = ownEntry(variables, name);
+  if (existing?.kind === "transfer") throw Error(`${name}은 s-수식입니다. 다른 이름을 입력하세요.`);
   if (existing && existing.value !== field.value) {
     const value = formatSI(existing.value, { unit: field.unit, space: true });
     throw Error(`${name}의 현재 값은 ${value}입니다. 다른 이름을 입력하세요.`);

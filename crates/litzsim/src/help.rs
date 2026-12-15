@@ -42,7 +42,7 @@ Subcircuits: document.subcircuits holds each definition (parts, nets, layout, va
 A part {\"type\":\"subcircuit\",\"definition\":NAME,\"parameters\":{...}} is a block of that definition.
 subcircuits lists each definition's ports (block terminals: name, type, side), variables
 (source and default value), usedBy (block path IDs) and source.
-instances lists each block by path ID (X1, X1/CTRL1) with its definition and variable values.
+instances lists each block by path ID (X1, X1/CTRL1) with its definition, numeric variables and transferVariables.
 flat, only with --only flat, gives the parts and nets the solver runs: X1's parts become
 X1/L1, inner nets X1/net, and nets joined through a port keep the outer net ID.
 flat applies part states, including disabled blocks and bypassed connections.
@@ -80,9 +80,9 @@ Use rotateGroup with ids for a clockwise quarter turn. Use mirrorGroup with ids 
 Carrier parameters and fixed clocks use phase_deg in [0, 360). PWM-synchronized clocks use position in [0, 1].
 Use setVariable, renameVariable (name, newName) and removeVariable for circuit variables. Numeric slots accept numbers or expressions.
 For part parameters with a single physical unit (see litzsim parts), a single signed or unsigned literal with a unit must match that unit. For example, capacitance_F accepts 47uF and rejects 47kHz. The check also runs when opening a circuit.
-Set transferFunction expression to a ratio in s, or set numerator and denominator together to coefficient arrays in descending powers of s. initialState takes numbers only.
+Set transferFunction expression to an s-expression (such as Gc*Gf with Gc=Kp+Ki/s and Gf=wc/(s+wc) in variables), or set numerator and denominator together to coefficient arrays in descending powers of s. Use tf([Kp,Ki],[1,0]) for coefficient expressions. The denominator order must be 1 to 8. initialState takes numbers only.
 Add sin or cos with a radian input in and output out. Add atan2 with inputs y, x and output out in radians [-pi, pi].
-Circuit files are saved as version 22. Versions 17, 18, 19, 20 and 21 are also readable. Use setShowName with id and show to change a block name caption; network labels keep their text. Sine voltage sources accept phase_deg in degrees (default 0); positive phase advances the waveform. Set thetaOutput to zeroToTwoPi or minusPiToPi to expose theta in radians (default off). Add abcToAlphaBeta or alphaBetaToAbc for amplitude-invariant Clarke transforms. Set zeroSequence to on to expose zero (default off).
+Circuit files are saved as version 23. Versions 17, 18, 19, 20, 21 and 22 are also readable. Use setShowName with id and show to change a block name caption; network labels keep their text. Sine voltage sources accept phase_deg in degrees (default 0); positive phase advances the waveform. Set thetaOutput to zeroToTwoPi or minusPiToPi to expose theta in radians (default off). Add abcToAlphaBeta or alphaBetaToAbc for amplitude-invariant Clarke transforms. Set zeroSequence to on to expose zero (default off).
 Use setState with id and state (disabled, bypassed or null to restore). See litzsim parts TYPE for bypass support. --in NAME sets state in a shared definition.
 Add alphaBetaToDq or dqToAlphaBeta with theta in radians. Set alignment to cos for a=d at theta=0 (default) or sin for a=q at theta=0.
 Enable output recording to record each transform terminal as <id>_<pin>.
@@ -96,7 +96,7 @@ Use expandSubcircuit with id to inline one level of a top-level block.
 Use removeSubcircuit with name at the file level to delete an unused definition.
 Use litzsim import for definitions from another file, or importSubcircuit with a bundle.
 Add a block with {\"op\":\"add\",\"type\":\"subcircuit\",\"definition\":\"NAME\",\"grid\":[x,y]}.
-setParameter on a block takes a definition variable as key and a number or expression in the
+setParameter on a block takes a numeric definition variable as key and a number or expression in the
 variables where the block is placed; null restores the definition's value.
 --in NAME applies the batch to definition NAME: its parts, nets and layout, and with setVariable,
 renameVariable and removeVariable its variables. Renaming updates block override keys. Expressions inside a definition use only its own variables.

@@ -145,7 +145,10 @@ export function fieldCommits() {
 }
 
 export function sameVariableValue(previous, current) {
-  return Boolean(previous && current && Object.is(previous.source, current.source) && Object.is(previous.value, current.value));
+  if (!previous || !current || !Object.is(previous.source, current.source) || previous.kind !== current.kind) return false;
+  if (current.kind !== "transfer") return Object.is(previous.value, current.value);
+  return ["numerator", "denominator"].every(key => previous[key].length === current[key].length
+    && previous[key].every((value, i) => Object.is(value, current[key][i])));
 }
 
 /** Reconcile every accepted sheet, including a variable's removal while its table is closed. */

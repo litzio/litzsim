@@ -569,7 +569,7 @@ fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
         (
             &["apply", "--help"],
             "Usage: litzsim apply ",
-            "Circuit files are saved as version 22",
+            "Circuit files are saved as version 23",
         ),
         (
             &["apply", "--help"],
@@ -776,7 +776,7 @@ fn help_leads_to_schema_examples_that_apply_to_saved_circuits() {
     );
     let reopened = folder.run(&["inspect", file, "--json"], true);
     assert_eq!(reopened["revision"], applied["receipt"]["afterRevision"]);
-    assert_eq!(reopened["document"]["version"], 22);
+    assert_eq!(reopened["document"]["version"], 23);
     for (id, kind) in [("SIN1", "sin"), ("COS1", "cos"), ("ATAN21", "atan2")] {
         assert_eq!(reopened["document"]["parts"][id]["type"], kind);
         assert_eq!(reopened["document"]["parts"][id]["parameters"], json!({}));
@@ -828,7 +828,7 @@ fn clarke_park_applies_saves_and_reopens_with_dynamic_zero_pins() {
     );
     let reopened = folder.run(&["inspect", file, "--json"], true);
     assert_eq!(reopened["revision"], first["receipt"]["afterRevision"]);
-    assert_eq!(reopened["document"]["version"], 22);
+    assert_eq!(reopened["document"]["version"], 23);
     assert_eq!(
         reopened["document"]["parts"]["AB2DQ1"]["parameters"]["alignment"],
         "sin"
@@ -1487,7 +1487,7 @@ fn subcircuit_lifecycle_batches_check_uses_and_restore_file_bytes() {
         }
         let saved: Value =
             serde_json::from_slice(&std::fs::read(folder.0.join(file)).unwrap()).unwrap();
-        assert_eq!(saved["version"], 22);
+        assert_eq!(saved["version"], 23);
         assert_eq!(saved["simulation"], inspected["document"]["simulation"]);
         match scope {
             Some(_) => {
@@ -1955,6 +1955,11 @@ fn legacy_examples_keep_their_waveforms_and_save_as_the_latest_version() {
             include_bytes!("../../../tests/fixtures/v21/rc.litzsim").as_slice(),
             include_bytes!("../../../examples/rc.litzsim").as_slice(),
         ),
+        (
+            22,
+            include_bytes!("../../../tests/fixtures/v22/rc.litzsim").as_slice(),
+            include_bytes!("../../../examples/rc.litzsim").as_slice(),
+        ),
     ] {
         let original = folder.0.join("old.litzsim");
         let current_file = folder.0.join("current.litzsim");
@@ -1982,7 +1987,7 @@ fn legacy_examples_keep_their_waveforms_and_save_as_the_latest_version() {
         std::fs::write(folder.0.join("reference.litzsim"), reference.to_string()).unwrap();
         let expected = folder.run(&["inspect", "reference.litzsim", "--json"], true);
         assert_eq!(opened["upgradedFromVersion"], version);
-        assert_eq!(opened["document"]["version"], 22);
+        assert_eq!(opened["document"]["version"], 23);
         assert_eq!(opened["revision"], expected["revision"]);
         folder.run(&["run", "old.litzsim", "old.litzwave"], true);
         folder.run(&["run", "current.litzsim", "current.litzwave"], true);
@@ -2009,7 +2014,7 @@ fn legacy_examples_keep_their_waveforms_and_save_as_the_latest_version() {
             true,
         );
         let saved = folder.run(&["inspect", "old.litzsim", "--json"], true);
-        assert_eq!(saved["document"]["version"], 22);
+        assert_eq!(saved["document"]["version"], 23);
         assert!(saved.get("upgradedFromVersion").is_none());
         assert_eq!(saved["revision"], expected["revision"]);
         assert_ne!(saved["diskRevision"], opened["diskRevision"]);
@@ -2061,6 +2066,7 @@ fn replacing_unedited_examples_preserves_raw_bytes() {
         "buck-dual-loop.litzsim",
         "buck-series-inductors.litzsim",
         "buck-transfer-function.litzsim",
+        "buck-s-variables.litzsim",
         "clamp-buck.litzsim",
         "cllc-stage.litzsim",
         "clllc-current-loop.litzsim",
@@ -2729,7 +2735,7 @@ fn file_commands_round_trip_and_reject_failed_batches() {
     // Keep the noncanonical disk snapshot and its required bends.
     let source = include_str!("../../../tests/fixtures/v19/buck.litzsim").replacen(
         r#""version": 19"#,
-        r#""version": 22"#,
+        r#""version": 23"#,
         1,
     );
     let buck = source.as_bytes();
@@ -2807,7 +2813,7 @@ fn file_commands_round_trip_and_reject_failed_batches() {
     assert_eq!(stored["revision"], after);
     assert_eq!(stored["diskRevision"], edited["diskRevision"]);
     assert_eq!(stored["document"]["layout"]["Q1"]["mirror"], "horizontal");
-    assert_eq!(stored["document"]["version"], 22);
+    assert_eq!(stored["document"]["version"], 23);
     assert_eq!(stored["document"]["parts"]["R1"]["showName"], false);
     assert_eq!(
         stored["document"]["simulation"]["integrationMethod"],
@@ -5568,6 +5574,17 @@ fn batch_validates_the_final_simulation_grid() {
         assert!(row["runId"].is_null());
     }
 
+    // Even a constant-valued s-expression must not be overwritten by a numeric case.
+    source["variables"] = json!({"F":"s^0"});
+    list["targets"]["V"] = json!({"op":"setVariable","name":"F"});
+    list["simulation"] = json!({});
+    let refused = run(&source, &list, false);
+    for row in refused["rows"].as_array().unwrap() {
+        assert_eq!(row["stage"], "candidate");
+        assert_eq!(row["error"]["path"], "/variables/F");
+        assert!(row["runId"].is_null());
+    }
+
     // Branch on an integration tick between output samples, with no control
     // graph. Even a no-op variable edit must check indirect non-resistor uses.
     source["variables"] = json!({"load":1000, "alias":"load"});
@@ -5979,7 +5996,7 @@ fn variable_batches_preview_and_restore_through_file_commands() {
     assert_eq!(
         before["variables"]["f_c"],
         json!({
-            "source":"1k", "value":1000.0,
+            "kind":"number", "source":"1k", "value":1000.0,
             "uses":["/parts/R1/parameters/resistance_ohm","/parts/TF/parameters/expression","/variables/twice"]
         })
     );
@@ -6626,4 +6643,86 @@ fn port_import_checks_nested_users_before_saving() {
         folder.run(&["layout", file, "--json", "--in", "Parent"], true)["issues"],
         json!([])
     );
+}
+
+#[test]
+fn shared_transfer_edits_are_atomic_and_project_the_same_sources_after_reopening() {
+    let folder = TestDirectory::new("shared-transfer");
+    let file = "controller.litzsim";
+    let path = folder.0.join(file);
+    let mut source: Value =
+        serde_json::from_slice(include_bytes!("../../../examples/buck-s-variables.litzsim"))
+            .unwrap();
+    source["parts"]["TF2"] =
+        json!({"type":"transferFunction","parameters":{"expression":"Gc","initialState":[0]}});
+    std::fs::write(&path, source.to_string()).unwrap();
+    let inspect = || folder.run(&["inspect", file, "--json"], true);
+    let apply = |ops: Value, ok| {
+        std::fs::write(folder.0.join("ops.json"), ops.to_string()).unwrap();
+        folder.run(
+            &[
+                "apply",
+                file,
+                "--expect",
+                inspect()["revision"].as_str().unwrap(),
+                "--ops",
+                "ops.json",
+            ],
+            ok,
+        )
+    };
+    let edited = apply(
+        json!([
+            {"op":"setVariable","name":"Gc","value":"tf([Kp, Ki], [1,0])"},
+            {"op":"renameVariable","name":"Ki","newName":"integral"},
+            {"op":"setVariable","name":"integral","value":80}
+        ]),
+        true,
+    );
+    let after = inspect();
+    let layout = folder.run(&["layout", file, "--json"], true);
+    for key in ["variables", "transferFunctions", "resolvedParameters"] {
+        assert_eq!(after[key], layout[key]);
+        assert_eq!(after[key], edited["layout"][key]);
+    }
+    let gc = &after["variables"]["Gc"];
+    assert_eq!(gc["kind"], "transfer");
+    assert_eq!(gc["source"], "tf([Kp, integral], [1,0])");
+    assert_eq!(
+        gc["syntax"][4],
+        json!({"kind":"tf","numerator":[0,1],"denominator":[2,3]})
+    );
+    assert!(gc.get("value").is_none());
+    assert_eq!(
+        after["variables"]["integral"]["uses"],
+        json!(["/variables/Gc"])
+    );
+    assert_eq!(
+        after["transferFunctions"]["TF2"]["numerator"],
+        json!([0.02, 80.0])
+    );
+    assert_eq!(after["transferFunctions"]["TF2"]["directFeedthrough"], true);
+    assert_eq!(
+        after["transferFunctions"]["TF1"]["directFeedthrough"],
+        false
+    );
+    assert_eq!(
+        after["transferFunctions"]["TF1"]["numerator"][1],
+        80.0 * after["variables"]["wc"]["value"].as_f64().unwrap()
+    );
+    assert_eq!(edited["receipt"]["affectedParts"], json!(["TF1", "TF2"]));
+    let saved = std::fs::read(&path).unwrap();
+    for (op, reason) in [
+        (json!({"op":"removeVariable","name":"integral"}), "inUse"),
+        (
+            json!({"op":"setVariable","name":"Gc","value":"Gf^2"}),
+            "domain",
+        ),
+    ] {
+        let failed = apply(json!([op]), false);
+        assert_eq!(failed["error"]["reason"], reason);
+        assert_eq!(failed["error"]["operation"], 1);
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+        assert_eq!(inspect(), after);
+    }
 }

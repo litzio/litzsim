@@ -95,30 +95,44 @@ fn validate_variable_name(name: &str) -> Result<(), Error> {
     Ok(())
 }
 
-pub(super) fn variable_values(
-    source: &BTreeMap<String, Value>,
-) -> Result<BTreeMap<&str, f64>, Error> {
-    resolve_variables(source, Syntax::Scalar)?
+pub(super) fn variable_values(source: &BTreeMap<String, Value>) -> Result<VariableValues, Error> {
+    project_variables(resolve_variables(source)?)
+}
+
+fn project_variables(values: BTreeMap<&str, Term<'_>>) -> Result<VariableValues, Error> {
+    values
         .into_iter()
         .map(|(name, term)| {
-            let value = term
-                .number("Variable")
-                .map_err(|problem| variable_error(name, problem))?;
-            Ok((name, value))
+            let value = match term {
+                Term::Number(value) => VariableValue::Number { value },
+                Term::Transfer { .. } => {
+                    let (mut numerator, mut denominator) = term.coefficients();
+                    let lead = denominator[0];
+                    for coefficient in numerator.iter_mut().chain(&mut denominator) {
+                        *coefficient = expression::finite(*coefficient / lead)
+                            .map_err(|problem| variable_error(name, problem))?;
+                    }
+                    VariableValue::Transfer {
+                        order: denominator.len() - 1,
+                        numerator,
+                        denominator,
+                    }
+                }
+            };
+            Ok((name.to_owned(), value))
         })
         .collect()
 }
 
-fn resolve_variables(
+pub(super) fn resolve_variables(
     source: &BTreeMap<String, Value>,
-    syntax: Syntax,
 ) -> Result<BTreeMap<&str, Term<'_>>, Error> {
     let definitions = source
         .iter()
         .map(|(name, value)| {
             validate_variable_name(name)?;
-            let source =
-                Formula::read(value, syntax).map_err(|problem| variable_error(name, problem))?;
+            let source = Formula::read(value, Syntax::Rational)
+                .map_err(|problem| variable_error(name, problem))?;
             Ok((name.as_str(), source))
         })
         .collect::<Result<BTreeMap<_, _>, Error>>()?;
@@ -227,13 +241,20 @@ impl Circuit {
         &'a self,
         previous: Option<&'a VariableValues>,
     ) -> BTreeMap<&'a str, f64> {
-        variable_values(&self.variables).unwrap_or_else(|_| {
-            previous
+        match resolve_variables(&self.variables) {
+            Ok(values) => values
+                .into_iter()
+                .filter_map(|(name, term)| match term {
+                    Term::Number(value) => Some((name, value)),
+                    Term::Transfer { .. } => None,
+                })
+                .collect(),
+            Err(_) => previous
                 .into_iter()
                 .flatten()
-                .map(|(name, &value)| (name.as_str(), value))
-                .collect()
-        })
+                .filter_map(|(name, value)| Some((name.as_str(), value.number()?)))
+                .collect(),
+        }
     }
 
     pub(super) fn resolve_routing_part(
@@ -269,18 +290,9 @@ impl Circuit {
         if self.variables.is_empty() && !self.contains_formulas() {
             return Ok(None);
         }
-        let values = resolve_variables(&self.variables, Syntax::Scalar)?;
+        let values = resolve_variables(&self.variables)?;
         let numeric = self.resolve_parts(&values)?;
-        let numbers = values
-            .into_iter()
-            .map(|(name, term)| {
-                let value = term
-                    .number("Variable")
-                    .map_err(|problem| variable_error(name, problem))?;
-                Ok((name.to_owned(), value))
-            })
-            .collect::<Result<_, Error>>()?;
-        Ok(Some((numeric, numbers)))
+        Ok(Some((numeric, project_variables(values)?)))
     }
 
     fn resolve_parts(&self, values: &BTreeMap<&str, Term<'_>>) -> Result<Self, Error> {
@@ -306,14 +318,14 @@ impl Circuit {
                     }
                 }
                 // Like the defaults of other parts, the numeric block holds
-                // every definition variable, computed with the block's values.
+                // every numeric definition variable, computed with the block's values.
                 // An unknown definition is reported by validation.
                 if let Some((name, definition)) = part
                     .definition
                     .as_deref()
                     .and_then(|name| Some((name, self.definitions().get(name)?)))
                 {
-                    let sources = instance_variables(definition, &part.parameters);
+                    let sources = instance_variables(id, name, definition, &part.parameters)?;
                     let filled = variable_values(&sources).map_err(|error| {
                         let mut error = in_definition(error, name);
                         error.target_id = Some(id.clone());
@@ -321,7 +333,7 @@ impl Circuit {
                     })?;
                     part.parameters = filled
                         .into_iter()
-                        .map(|(key, value)| (key.to_owned(), value.into()))
+                        .filter_map(|(key, value)| Some((key, value.number()?.into())))
                         .collect();
                 }
             } else if let Some(definition) = part_definition(&part.kind) {
@@ -423,7 +435,37 @@ fn resolve_transfer(
     Ok(())
 }
 
-pub(super) type VariableValues = BTreeMap<String, f64>;
+pub(super) type VariableValues = BTreeMap<String, VariableValue>;
+
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum VariableValue {
+    Number {
+        value: f64,
+    },
+    Transfer {
+        numerator: Vec<f64>,
+        denominator: Vec<f64>,
+        order: usize,
+    },
+}
+
+impl VariableValue {
+    pub fn number(&self) -> Option<f64> {
+        match self {
+            Self::Number { value } => Some(*value),
+            Self::Transfer { .. } => None,
+        }
+    }
+
+    pub(super) fn syntax(&self, source: &Value) -> Option<Value> {
+        matches!(self, Self::Transfer { .. }).then(|| {
+            Expression::parse(source.as_str().expect("transfer source"), true)
+                .expect("validated expression")
+                .display_nodes()
+        })
+    }
+}
 
 /// Direct expression dependencies, keyed by the pointer to the source expression.
 #[derive(Default)]
@@ -541,7 +583,7 @@ impl Circuit {
             }
         };
         for (name, value) in &self.variables {
-            read(Source::Variable(name), value, false, false);
+            read(Source::Variable(name), value, true, false);
         }
         for (id, part) in &self.parts {
             let math = part.kind == math_block::KIND;
@@ -649,16 +691,22 @@ pub struct EvaluatedParameters<'a> {
 #[derive(Debug, Serialize)]
 pub struct Variable<'a> {
     pub source: &'a Value,
-    pub value: f64,
+    #[serde(flatten)]
+    pub value: &'a VariableValue,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub syntax: Option<Value>,
     pub uses: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TransferDisplay<'a> {
     pub source: BTreeMap<&'static str, &'a Value>,
     pub syntax: BTreeMap<&'static str, Value>,
     pub numerator: &'a Value,
     pub denominator: &'a Value,
+    pub order: usize,
+    pub direct_feedthrough: bool,
 }
 
 impl Document {
@@ -669,12 +717,13 @@ impl Document {
             .as_ref()
             .into_iter()
             .flat_map(|projection| &projection.variables)
-            .map(|(name, &value)| {
+            .map(|(name, value)| {
                 (
                     name.as_str(),
                     Variable {
                         source: &self.0.variables[name],
                         value,
+                        syntax: value.syntax(&self.0.variables[name]),
                         uses: references.uses(name).map(str::to_owned).collect(),
                     },
                 )
@@ -722,9 +771,13 @@ impl Document {
                         (key, syntax)
                     })
                     .collect();
+                let transfer =
+                    TransferFunction::read(id, &part.parameters).expect("validated transfer");
                 transfer_functions.insert(
                     id.as_str(),
                     TransferDisplay {
+                        order: transfer.order(),
+                        direct_feedthrough: transfer.d != 0.0,
                         source,
                         syntax,
                         numerator: &part.parameters["numerator"],
@@ -760,7 +813,7 @@ mod s_variables {
             "Constant":"s^0", "Zero":"s-s", "Gain":"tf([1],[2])"
         }))
         .unwrap();
-        let values = resolve_variables(&source, Syntax::Rational).unwrap();
+        let values = resolve_variables(&source).unwrap();
         let wc = 2.0 * std::f64::consts::PI * 2000.0;
         assert_eq!(values["wc"].number("").unwrap().to_bits(), wc.to_bits());
         assert_eq!(values["tf"].number("").unwrap(), 2.0);
@@ -828,7 +881,7 @@ mod s_variables {
             "Named":"T/C", "Inline":"T/(Kp+Ki/s)", "Reciprocal":"T*C^-1"
         }))
         .unwrap();
-        let values = resolve_variables(&source, Syntax::Rational).unwrap();
+        let values = resolve_variables(&source).unwrap();
         // T / (200/s) = 500s / (200s + 100000).
         for name in ["Named", "Inline", "Reciprocal"] {
             assert_eq!(
@@ -873,13 +926,13 @@ mod s_variables {
                 "Alias":"Gc","Gc":"1+1/s","H":2,"Unused":text
             }))
             .unwrap();
-            let error = resolve_variables(&source, Syntax::Rational).unwrap_err();
+            let error = resolve_variables(&source).unwrap_err();
             assert_eq!(error.path.as_deref(), Some("/variables/Unused"), "{text}");
             assert_eq!(error.reason, Some(reason), "{text}");
             assert!(error.message.contains(message), "{text}: {error:?}");
         }
         let source = serde_json::from_value(json!({"A":"tf([B],[1,0])","B":"A*s"})).unwrap();
-        let error = resolve_variables(&source, Syntax::Rational).unwrap_err();
+        let error = resolve_variables(&source).unwrap_err();
         assert_eq!(error.path.as_deref(), Some("/variables/B"));
         assert_eq!(error.reason, Some("cycle"));
         assert_eq!(error.chain.unwrap(), ["A", "B", "A"]);
@@ -889,7 +942,7 @@ mod s_variables {
     fn rejects_transfer_names_in_scalar_slots() {
         let mut circuit = Document::new().0;
         circuit.variables = serde_json::from_value(json!({"Gc":"1+1/s"})).unwrap();
-        let values = resolve_variables(&circuit.variables, Syntax::Rational).unwrap();
+        let values = resolve_variables(&circuit.variables).unwrap();
         for (kind, parameters, field, context) in [
             (
                 "resistor",

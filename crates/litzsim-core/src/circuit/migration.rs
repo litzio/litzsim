@@ -23,7 +23,7 @@ pub(super) fn upgrade(source: &[u8]) -> Result<(Cow<'_, [u8]>, Option<i32>), Err
         let version = serde_json::from_str(header.version.get()).map_err(invalid_json)?;
         match version {
             FILE_VERSION => return Ok((bytes, upgraded_from)),
-            17..=21 => {
+            17..=22 => {
                 upgraded_from.get_or_insert(version);
                 // Keep everything except the top-level version token verbatim,
                 // including duplicate keys for the circuit parser to reject.
@@ -35,6 +35,7 @@ pub(super) fn upgrade(source: &[u8]) -> Result<(Cow<'_, [u8]>, Option<i32>), Err
                 // v19 -> v20 leaves DCR and on-resistance overrides at zero.
                 // v20 -> v21 keeps bends and leaves routes absent.
                 // v21 -> v22 adds acInjection without changing existing blocks.
+                // v22 -> v23 keeps variable and transfer sources verbatim.
                 let next_version = (version + 1).to_string();
                 next.splice(start..end, next_version.bytes());
                 bytes = Cow::Owned(next);

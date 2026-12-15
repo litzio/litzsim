@@ -122,8 +122,8 @@ fn diagnoses_expression_failures_at_source_paths() {
         ("2pi", "syntax"),
         ("2 f_c", "syntax"),
         ("1e+", "syntax"),
-        ("s", "syntax"),
-        ("tf([1],[1,0])", "syntax"),
+        ("s+", "syntax"),
+        ("tf([], [1,0])", "syntax"),
         ("f_c", "undefined"),
         ("1/0", "nonFinite"),
         ("sqrt(-1)", "nonFinite"),
@@ -327,7 +327,7 @@ fn evaluates_math_functions_with_case_sensitive_variables() {
         source["variables"] = json!({"X":5, "x":4, "result":formula});
         let document = read(&source).unwrap();
         let variables = document.evaluated_parameters().variables;
-        let actual = variables["result"].value;
+        let actual = variables["result"].value.number().unwrap();
         assert!(
             (actual - expected).abs() <= expected.abs() * 1e-14,
             "{formula}: {actual}"
@@ -336,7 +336,7 @@ fn evaluates_math_functions_with_case_sensitive_variables() {
     source["variables"]["result"] = json!(format!("max({}, X)", vec!["x"; 300].join(",")));
     let document = read(&source).unwrap();
     let variables = document.evaluated_parameters().variables;
-    assert_eq!(variables["result"].value, 5.0);
+    assert_eq!(variables["result"].value.number().unwrap(), 5.0);
     assert_eq!(variables["X"].uses, ["/variables/result"]);
     assert_eq!(variables["x"].uses, ["/variables/result"]);
 }
@@ -394,23 +394,27 @@ fn validates_transfer_polynomials_and_reports_original_fields() {
             "expression",
         ),
         (
-            json!({"expression":"1/(s^2-s^2+s)"}),
+            json!({"expression":"1/(s^2-s^2+1)"}),
             "domain",
             "expression",
         ),
         (json!({"expression":"s^2/(s+1)"}), "domain", "expression"),
-        (json!({"expression":"1/(s^4+1)"}), "domain", "expression"),
-        (json!({"expression":"1/(s^-1+1)"}), "domain", "expression"),
-        (json!({"expression":"(1/s)/(s+1)"}), "domain", "expression"),
+        (json!({"expression":"1/(s^9+1)"}), "domain", "expression"),
+        (json!({"expression":"1/(s^-9+1)"}), "domain", "expression"),
+        (
+            json!({"expression":"(1/s^8)/(s+1)"}),
+            "domain",
+            "expression",
+        ),
         (
             json!({"expression":"sqrt(s)/(s+1)"}),
             "domain",
             "expression",
         ),
-        (json!({"expression":"s+1"}), "syntax", "expression"),
+        (json!({"expression":"s+1"}), "domain", "expression"),
         (
-            json!({"expression":"tf([1],[1,0])"}),
-            "syntax",
+            json!({"expression":"tf([1],[0,1])"}),
+            "domain",
             "expression",
         ),
         (
@@ -442,6 +446,22 @@ fn validates_transfer_polynomials_and_reports_original_fields() {
     ] {
         source["parts"]["TF"] = json!({"type":"transferFunction","parameters":parameters});
         rejection(&source, reason, &format!("{path}/{field}"));
+    }
+    for (expression, numerator, order) in [
+        ("1/(s^2-s^2+s)", vec![1.0], 1),
+        ("1/(s^4+1)", vec![1.0], 4),
+        ("1/(s^-1+1)", vec![1.0, 0.0], 1),
+        ("(1/s)/(s+1)", vec![1.0], 2),
+        ("tf([1],[1,0])", vec![1.0], 1),
+        ("(s/3+1)/(s+1)", vec![1.0 / 3.0, 1.0], 1),
+        ("1/(s+1)^8", vec![1.0], 8),
+    ] {
+        source["parts"]["TF"]["parameters"] = json!({"expression":expression});
+        let document = read(&source).unwrap();
+        let resolved = json!(document.evaluated_parameters());
+        let tf = &resolved["transferFunctions"]["TF"];
+        assert_eq!(tf["numerator"], json!(numerator));
+        assert_eq!(tf["order"], order);
     }
     source["parts"]["TF"]["parameters"] = json!({
         "expression": "(2*(s+1)/sqrt(4))/((s+1)^3)"

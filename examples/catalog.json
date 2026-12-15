@@ -78,6 +78,12 @@
     "description": "리드 전달함수와 적분기로 28 V에서 15 V를 만드는 벅의 0 V 기동과 출력 전압·인덕터 전류·변조지수를 관찰합니다."
   },
   {
+    "file": "buck-s-variables.litzsim",
+    "title": "s-수식으로 보상하는 벅 컨버터",
+    "category": "DC-DC",
+    "description": "PI와 저역 통과 필터를 Gc*Gf로 묶고 5 V 기동과 10 ms 부하 변화에 따른 출력 전압을 관찰합니다."
+  },
+  {
     "file": "interleaved-buck.litzsim",
     "title": "2상 인터리브 벅 컨버터",
     "category": "DC-DC",

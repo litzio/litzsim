@@ -76,6 +76,9 @@ test("symbolic LaTeX renders escaped names and groups composite powers without e
   const binary = (operator, left, right) => ({ kind: "binary", operator, left, right });
   const syntax = { expression: [number("1e-3"), number("2"), binary("^", 0, 1),
     { kind: "s" }, name, binary("+", 3, 4), binary("/", 2, 5)] };
+  const tf = { syntax: { expression: [number("1"), number("0"),
+    { kind: "tf", numerator: [0], denominator: [0, 1] }] }, numerator: [1], denominator: [1, 0] };
+  assert.match(katex.renderToString(symbolicTransferLatex(tf)), /tf/);
   const expression = symbolicTransferLatex({ syntax });
   assert.match(expression, /\\left\(1\\times 10\^\{-3\}\\right\)\^\{2\}/);
   assert.match(expression, /\\mathrm\{w\\_c\}/);
