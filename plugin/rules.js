@@ -974,6 +974,8 @@ export function coreCall(invoke) {
       error.path = response?.error?.path;
       error.chain = response?.error?.chain;
       error.uses = response?.error?.uses;
+      error.phaseMarginRange_deg = response?.error?.phaseMarginRange_deg;
+      error.paths = response?.error?.paths;
       throw error;
     }
     return response;
@@ -1229,7 +1231,7 @@ export function watchCircuitRevision(adapter, file, update, interval = 2000, wai
       const signal = readSignal(message);
       if (closed || signal?.type !== "circuit" || !sameFile(file, signal.file)) return;
       received += 1;
-      update(signal.revision, signal.simulationRevision);
+      update(signal.revision, signal.simulationRevision, true);
     });
   } catch { /* if the channel is unavailable, inspect the saved file */ }
 

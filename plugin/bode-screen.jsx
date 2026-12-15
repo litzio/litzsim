@@ -3,6 +3,7 @@ import { coreCall, failureText, fileName, openCircuitWaveform, sameFile, watchCi
 import { autoRange, formatValue, niceStep, ticks, tickLabels } from "./plot.js";
 import { acState, matchesAcCircuit, peakRequiredText, pointState, pointWarnings } from "./ac-sweep.js";
 import { RUN_POLL_MS } from "./run-progress.js";
+import { CompensatorRow, useCompensator } from "./compensator.jsx";
 
 const border = "var(--border-width) solid var(--id-color-border)";
 const muted = "var(--id-color-text-muted)";
@@ -42,9 +43,9 @@ function Bode({ ui, adapter, file, request }) {
     window.addEventListener("focus", refresh);
     return () => { live = false; window.removeEventListener("focus", refresh); };
   }, [adapter, file, result?.sweepId, result?.counts?.completed, result?.done]);
-  useEffect(() => watchCircuitRevision(adapter, file, (value, simulationRevision) => {
-    setRevision(known => known.value === value && known.simulationRevision === simulationRevision
-      ? known : { value, simulationRevision });
+  useEffect(() => watchCircuitRevision(adapter, file, (value, simulationRevision, editor) => {
+    setRevision(known => known.value === value && known.simulationRevision === simulationRevision && known.editor === editor
+      ? known : { value, simulationRevision, editor });
   }), [file, adapter]);
   useEffect(() => {
     let timer, generation = 0;
@@ -52,9 +53,9 @@ function Bode({ ui, adapter, file, request }) {
       const seq = ++generation;
       clearTimeout(timer);
       try {
-        const { sweep } = await adapter.call("readAcSweep", { file });
+        const { sweep, comparison } = await adapter.call("readAcSweep", { file });
         if (seq !== generation) return;
-        setResult(sweep);
+        setResult(sweep && { ...sweep, comparison });
         setError(null);
         if (sweep && !sweep.done) timer = setTimeout(read, published ? 2 * RUN_POLL_MS : RUN_POLL_MS);
       } catch (e) { if (seq === generation) setError(e); }
@@ -77,17 +78,18 @@ function Bode({ ui, adapter, file, request }) {
   return <ui.ScreenLayout fillHeight details={fileName(file)} actions={<ui.Button onClick={adapter.openCircuit}>회로</ui.Button>}>
     {error && <span role="alert" style={{ color: danger }}>{failureText(error)}</span>}
     {result === null && "아직 AC 스윕 결과가 없습니다."}
-    {result && <Result key={result.sweepId} ui={ui} result={result} runs={runs} showWave={showWave}
+    {result && <Result key={result.sweepId} {...{ ui, result, runs, showWave, adapter, file, revision }}
       stale={matchesAcCircuit(result, revision.value, revision.simulationRevision) === false} />}
   </ui.ScreenLayout>;
 }
 
 const readable = run => run?.channels?.length && run.rows > 0;
 
-function Result({ ui, result, runs, showWave, stale }) {
-  const { settings, summary, peakSelection, rows, counts } = result;
+function Result({ ui, result, runs, showWave, stale, adapter, file, revision }) {
+  const { settings, peakSelection, rows, counts } = result;
   const [cursor, setCursor] = useState(null);
   const [folded, setFolded] = useState(false);
+  useEffect(() => { if (result.comparison) setFolded(true); }, [!!result.comparison]);
   const table = useRef();
   const selected = cursor?.index;
   useLayoutEffect(() => {
@@ -96,6 +98,16 @@ function Result({ ui, result, runs, showWave, stale }) {
     if (row) body.scrollTop = row.offsetTop - (body.clientHeight - row.offsetHeight) / 2;
   }, [selected, folded]);
   const loop = settings.mode === "loop";
+  const canTune = loop && result.done && rows.some(r => r.status === "completed");
+  const tuning = useCompensator(adapter, file, revision, canTune ? result.sweepId : null);
+  const prediction = tuning.open && tuning.preview?.summary ? tuning.preview : null;
+  const prior = prediction ? result : result.comparison;
+  const shown = prediction ?? result;
+  const metrics = [
+    ["0 dB 교차", "gainCrossover_Hz", " Hz", shown.gainCrossingStatus],
+    ["위상 여유", "phaseMargin_deg", "°", shown.summary.phaseMarginStatus],
+    ["이득 여유", "gainMargin_dB", " dB", shown.summary.gainMarginStatus],
+  ];
   const failed = rows.filter(r => r.status === "failed").length;
   const warned = rows.filter(r => r.status === "completed" && pointWarnings(r)).length;
   return <div style={{ display: "flex", flexDirection: "column", minHeight: 0, flex: 1, overflow: "auto",
@@ -104,18 +116,24 @@ function Result({ ui, result, runs, showWave, stale }) {
       <strong style={{ color: "var(--id-color-text)" }}>{loop ? "루프 이득" : "전송비"} · {settings.blockId}</strong>
       {!loop && <span>{settings.input} → {settings.output}</span>}
       <span>{acState(result)}{result.state !== "failed" && <> · {!result.done && counts.completed + " / "}{rows.length}점</>}</span>
-      {stale && <strong style={{ color: warning }}>이전 결과</strong>}
+      {stale && !tuning.applied && <strong style={{ color: warning }}>이전 결과</strong>}
       <span style={{ marginLeft: "auto" }}>교란 피크 <b>{result.peak == null ? "—" : Number(result.peak.toPrecision(6))}</b>
         {peakSelection && (peakSelection.method === "explicit" ? " · 직접 지정" :
           " · 자동 (평균 절댓값의 " + peakSelection.fraction * 100 + "%)")}</span>
     </div>
+    {canTune && <CompensatorRow ui={ui} tuning={tuning} />}
     <div style={{ ...rowStyle, padding: "var(--space-2)", borderBlock: border, background: "var(--id-color-surface-muted)" }}>
-      0 dB 교차 <b style={{ color: "var(--id-color-text)" }}>{numberOrStatus(summary.gainCrossover_Hz, " Hz", result.gainCrossingStatus)}</b>
-      위상 여유 <b style={{ color: "var(--id-color-text)" }}>{numberOrStatus(summary.phaseMargin_deg, "°", summary.phaseMarginStatus)}</b>
-      이득 여유 <b style={{ color: "var(--id-color-text)" }}>{numberOrStatus(summary.gainMargin_dB, " dB", summary.gainMarginStatus)}</b>
+      {metrics.map(([label, key, unit, status], i) => <div key={key} style={{ flex: "1 0 auto" }}>
+        {label}{!i && shown.gainCrossings.length > 1 && " · " + shown.gainCrossings.length + "곳"}
+        {i === 2 && shown.phaseCrossings.length > 1 && " · " + shown.phaseCrossings.length + "곳"}
+        {prior ? <br /> : " "}
+        {prior && <>{numberOrStatus(prior.summary[key], unit)} → </>}
+        <b style={{ color: prediction ? colors[0] : "var(--id-color-text)", fontSize: "var(--font-size-sm)" }}>
+          {numberOrStatus(shown.summary[key], unit, status)}</b>
+      </div>)}
     </div>
     {result.error && <div style={{ color: danger }}>{result.error.code === "peakRequired" ? peakRequiredText : failureText(result.error)}</div>}
-    <Charts {...{ result, cursor, setCursor }} />
+    <Charts {...{ result, cursor, setCursor, shown, prior, prediction }} />
     <div style={{ ...rowStyle, borderTop: border }}>
       <ui.Button size="sm" variant="ghost" aria-expanded={!folded} onClick={() => setFolded(!folded)}>
         {folded ? "›" : "⌄"} 측정점 {rows.length}개</ui.Button>
@@ -158,7 +176,7 @@ function numberOrStatus(value, unit, status) {
 }
 
 // Only axis coordinates and ticks are generated here. All markers use core rows or crossings.
-function Charts({ result, cursor, setCursor }) {
+function Charts({ result, cursor, setCursor, shown, prior, prediction }) {
   const area = useRef();
   const [size, setSize] = useState({});
   useLayoutEffect(() => {
@@ -166,7 +184,8 @@ function Charts({ result, cursor, setCursor }) {
     observer.observe(area.current);
     return () => observer.disconnect();
   }, []);
-  const { rows, gainCrossings, phaseCrossings } = result;
+  const { rows } = result;
+  const { gainCrossings, phaseCrossings, summary } = shown;
   const { width = 0, height = 0 } = size;
   const left = 50, right = width - 24, bottom = height - 40;
   const panel = bottom / 2;
@@ -197,13 +216,21 @@ function Charts({ result, cursor, setCursor }) {
   function graph(key, title, reference, crossings, index) {
     const color = colors[index];
     const top = panel * index + 26, end = panel * (index + 1) - 8;
-    const [low, high] = autoRange(rows.map(r => [r[key], r[key]]));
+    const hz = index ? summary.gainCrossover_Hz : summary.phaseCrossover_Hz;
+    const margin = index ? summary.phaseMargin_deg : summary.gainMargin_dB;
+    const arrow = Number.isFinite(hz) && Number.isFinite(margin);
+    const range = [...shown.rows, ...(prior?.rows ?? [])].map(r => [r[key], r[key]]);
+    if (arrow) range.push([reference, reference]);
+    const [low, high] = autoRange(range);
     const y = value => top + (high - value) / (high - low) * (end - top);
     const step = niceStep(high - low, Math.max(2, (end - top) / 26));
     const levels = ticks(low, high, step) ?? [];
     const values = tickLabels(levels, step);
-    const path = rows.map((r, i) => r[key] == null ? "" :
-      (rows[i - 1]?.[key] == null ? "M" : "L") + x(r.frequency_Hz) + "," + y(r[key])).join("");
+    const path = points => points.map((r, i) => r[key] == null ? "" :
+      (points[i - 1]?.[key] == null ? "M" : "L") + x(r.frequency_Hz) + "," + y(r[key])).join("");
+    const ax = arrow && x(hz), ay = y(reference), by = y(reference + (index ? margin : -margin));
+    const direction = Math.sign(by - ay) * Math.min(5, Math.abs(by - ay) / 2);
+    const flip = ax > right - 90 || index && ax > (right + left) / 2;
     return <g>
       <text x={left} y={top - 10} fill={color} fontWeight="bold">{title}</text>
       {band < right && <rect x={Math.max(left, band)} y={top} width={right - Math.max(left, band)} height={end - top}
@@ -217,11 +244,21 @@ function Charts({ result, cursor, setCursor }) {
       <rect x={left} y={top} width={right - left} height={end - top} stroke="var(--id-color-border)" fill="none" />
       {low <= reference && high >= reference && <line x1={left} x2={right} y1={y(reference)} y2={y(reference)}
         stroke={muted} strokeDasharray="4 4" />}
-      <path d={path} stroke={color} strokeWidth="1.6" fill="none" />
+      {prior && <path d={path(prior.rows)} stroke={muted} strokeWidth={prediction ? 1.4 : 3.6}
+        opacity={prediction ? .55 : .8} strokeDasharray="5 4" fill="none" />}
+      <g opacity={prediction ? .45 : 1}>
       {rows.map((r, i) => r[key] != null && <g key={i} transform={`translate(${x(r.frequency_Hz)} ${y(r[key])})`}>
         {pointWarnings(r) ? <path d="M0 -5L5 4H-5Z" stroke={warning} fill={surface} strokeWidth="1.5" />
           : <circle r={r === selected ? 4 : 2.7} stroke={color} strokeWidth="1.4" fill={r === selected ? color : surface} />}
       </g>)}
+      </g>
+      <path d={path(shown.rows)} stroke={color} strokeWidth="1.6" fill="none" />
+      {arrow && <g fill={color}>
+        <line x1={ax} x2={ax} y1={ay} y2={by} stroke={color} strokeWidth={1.6} />
+        <path d={`M${ax} ${ay}l-4 ${direction}h8Z M${ax} ${by}l-4 ${-direction}h8Z`} />
+        <text x={ax + (flip ? -8 : 8)} textAnchor={flip ? "end" : "start"} y={(ay + by) / 2 + 4}
+          stroke={surface} strokeWidth={4} paintOrder="stroke" fontWeight="bold">{number(margin, index ? "°" : " dB")}</text>
+      </g>}
       {crossings.map((c, i) => <path key={i} d="M0 -5L5 0L0 5L-5 0Z" stroke={surface}
         fill={c.warned.some(Boolean) ? warning : "var(--id-color-text)"} transform={`translate(${x(c.frequency_Hz)} ${y(reference)})`} />)}
       {selected && <line x1={guide} x2={guide} y1={top} y2={end} stroke={muted} strokeDasharray="3 3" />}
@@ -233,7 +270,7 @@ function Charts({ result, cursor, setCursor }) {
       {graph("gain_dB", "이득 (dB)", 0, gainCrossings, 0)}
       {graph("unwrappedPhase_deg", "위상 (°)", -180, phaseCrossings, 1)}
       {labels.map(hz => <text key={hz} x={x(hz)} y={bottom + 10} textAnchor="middle">{formatValue(hz, "", 4)}</text>)}
-      <text x={left} y={height - 8}>○ 측정점　◆ 교차</text>
+      <text x={left} y={height - 8}>{prediction ? "○ 측정 → ━ 예상" : prior ? "┄ 예상 → ○ 재측정" : "○ 측정점"}　◆ 교차</text>
       {band < right && <text x={right} y={16} textAnchor="end" fill={warning}>△ 권장 대역 초과</text>}
       <text x={right} y={height - 8} textAnchor="end">주파수 (Hz) · 로그</text>
     </svg>}
@@ -244,6 +281,7 @@ function Charts({ result, cursor, setCursor }) {
       <strong>{number(selected.frequency_Hz, " Hz")}</strong>
       <div style={{ color: colors[0] }}>이득　{number(selected.gain_dB, " dB")}</div>
       <div style={{ color: colors[1] }}>위상　{number(selected.unwrappedPhase_deg, "°")}</div>
+      {prior && <div>예상　{number((prediction || prior).rows[cursor.index]?.gain_dB, " dB")} · {number((prediction || prior).rows[cursor.index]?.unwrappedPhase_deg, "°")}</div>}
       {pointWarnings(selected) && <div style={{ color: warning }}>△ {pointWarnings(selected)}</div>}
     </div>}
   </div>;

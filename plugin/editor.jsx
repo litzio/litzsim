@@ -1,4 +1,5 @@
 import React from "react";
+import { repeatSettings, tuningPart } from "./compensator.js";
 import { CATEGORIES, PARTS, ROTATE_SHORTCUT, libraryCategories, partLabel, shortcutOf } from "./parts.js";
 import { Schematic, sheetView, contentBounds } from "./schematic.jsx";
 import { PartTile } from "./part-tile.jsx";
@@ -1245,6 +1246,46 @@ export function Editor({ ui, adapter, fileOpen }) {
   const running = activeRun(run);
   const sweep = useSweep(adapter, file, setError);
   const ac = useAcSweep(adapter, file);
+  const [tuning, setTuning] = useState(null);
+  const tuningCommand = useRef();
+  tuningCommand.current = message => withCommittedInputs(async () => {
+    if (!await refreshDisk()) return;
+    const { sheet: current, storage } = latest.current;
+    if (!sameFile(storage.file, message.file) || current.revision !== message.revision ||
+      message.sweepId !== ac.result?.sweepId || !ac.result.done) return;
+    const { token, sweepId, revision } = message;
+    const plan = await adapter.call("tuningPlan", { file, token, sweepId, revision });
+    if (message.type === "applyTuning") {
+      return applyNow(plan.ops, { fileLevel: !plan.in, editScope: plan.in });
+    }
+    if (activeRun(latestRun.current) || sweep.job.current || ac.active) return;
+    if (await ac.start(current, { revision, settings: repeatSettings(ac.result.settings), comparison: { token, sweepId } })) {
+      updateRun(null);
+      return true;
+    }
+  });
+
+  useEffect(() => {
+    if (!file) return;
+    let timer;
+    const unsubscribe = adapter.channel?.subscribe(message => {
+      const current = latest.current;
+      if (!message || !sameFile(message.file, file) || !sameFile(file, current.storage.file) || !current.sheet) return;
+      const reply = error => postSignal(adapter.channel, { type: "tuningReply", file, id: message.id, error });
+      if (message.type === "tuningMarker") {
+        clearTimeout(timer);
+        setTuning(message.blockId ? message : null);
+        // An unmounted screen's channel may already be closed before cleanup.
+        if (message.blockId) timer = setTimeout(() => setTuning(null), 3500);
+      } else if (message.type === "tuningSource" && current.sheet.revision === message.revision) {
+        adapter.call("shareTuningSource", { file, revision: message.revision, document: current.sheet.rootDocument })
+          .then(() => reply(null), error => reply(failureText(error)));
+      } else if (message.type === "applyTuning" || message.type === "repeatTuning") {
+        tuningCommand.current(message).then(ok => reply(ok ? null : "회로 탭에서 편집 상태와 실행 결과를 확인하세요."));
+      }
+    });
+    return () => { clearTimeout(timer); unsubscribe?.(); setTuning(null); };
+  }, [file, adapter.channel]);
   const shownRun = ac.progress ?? sweep.progress ?? run;
   const display = useRunDisplay(shownRun, running && stoppingRun === run.timing.revealAt);
 
@@ -2656,6 +2697,8 @@ export function Editor({ ui, adapter, fileOpen }) {
               onPointerLeave={() => { pointer.current = null; setHoverSegment(null); }}>
               <div style={{ position: "relative", width: scaled(view.width), height: scaled(view.height) }}>
                 <Schematic layout={drawnSheet.layout} handles={handles} contextNet={contextNet} check={check}
+                  tuningId={tuning && tuning.revision === sheet.revision && sameFile(tuning.file, file)
+                    ? tuningPart(tuning.blockId, sheet.trail) : undefined}
                   selectedLabelId={selection?.type === "label" ? selectedId : undefined}
                   view={view} zoom={zoom} svgRef={svgRef} selectedIds={selected.parts} diagnosticParts={diagnosticParts} pendingPin={wiring?.source.pin}
                   hoverSegment={preview || wiring ? null : hoverSegment} selectedWires={selectedWires} showGrid={showGrid} showNames={showNames} marquee={marquee}

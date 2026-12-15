@@ -218,13 +218,21 @@ pub fn request(
             error
         })?;
     let response = prediction.response;
+    let flat = draft.flatten().map_err(|e| json!(e))?;
+    let part = flat.numeric().0.require_part(id).map_err(|e| json!(e))?;
+    let (values, _) = super::targets::collect(&draft, &draft.instance_info(), id, part, true)
+        .map_err(|e| json!(e))?;
+    reply["draftRevision"] = json!(draft.revision());
+    reply["draftTargets"] = json!(values);
     let mut warnings = Vec::new();
+    let mut messages = Vec::new();
     if response
         .summary
         .gain_margin
         .is_some_and(|v| v < LOW_GAIN_MARGIN_DB)
     {
         warnings.push("lowGainMargin");
+        messages.push("최소 이득 여유가 6 dB 미만입니다.");
     }
     if let Some(g) = goal {
         if g.margin
@@ -232,6 +240,7 @@ pub fn request(
             .is_some_and(|(m, p)| p < m - PHASE_MARGIN_TOLERANCE_DEG)
         {
             warnings.push("belowTargetPhaseMargin");
+            messages.push("최소 위상 여유가 목표에 미달합니다.");
         }
         let hit = response
             .gain_crossings
@@ -240,6 +249,7 @@ pub fn request(
         reply["goalCrossing"] = json!(hit.map(|i| i + 1));
     }
     reply["warnings"] = json!(warnings);
+    reply["warningMessages"] = json!(messages);
     reply["ops"] = json!(ops);
     reply["in"] = json!(scope);
     reply["summary"] = json!(response.summary);

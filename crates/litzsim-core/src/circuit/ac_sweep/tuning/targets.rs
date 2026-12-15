@@ -25,6 +25,8 @@ pub(super) fn collect(
     instances: &BTreeMap<String, InstanceInfo<'_>>,
     id: &str,
     numeric: &Part,
+    // A draft can introduce a reference into a previously literal slot.
+    include_referenced_values: bool,
 ) -> Result<(Vec<Target>, BTreeMap<String, Value>), Error> {
     let (mut scope, local) = split(id);
     let parts = |scope: &str| match instances.get(scope) {
@@ -73,7 +75,7 @@ pub(super) fn collect(
         let mut names = std::collections::BTreeSet::new();
         for (path, source, value) in slots.drain(..) {
             let deps = refs.dependencies([path.clone()]);
-            if deps.is_empty()
+            if (include_referenced_values || deps.is_empty())
                 && let Some(value) = value
             {
                 targets.push(Target {

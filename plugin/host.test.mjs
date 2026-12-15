@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { coreTestTemp } from "./core-test-temp.mjs";
 import { acBlock, acSettings, acState, initialAcForm, matchesAcCircuit } from "./ac-sweep.js";
 import { activate } from "./host.mjs";
+import { currentPreview, repeatSettings, tuningFields, tuningInput, tuningPart } from "./compensator.js";
 import { coreCall, sweepInterval, waveViewSession } from "./rules.js";
 
 const release = fileURLToPath(new URL("../target/release/", import.meta.url));
@@ -313,6 +314,25 @@ test("AC settings omit automatic overrides and only select an enabled injection"
   assert.equal(acSettings({ ...form, manualPeak: true, peak: "" }, block), null);
 });
 
+test("tuning keeps the instance path, coefficient sources and only the latest draft", () => {
+  assert.equal(tuningPart("X/Y/PI", []), "X");
+  assert.equal(tuningPart("X/Y/PI", [{ id: "X" }]), "Y");
+  assert.equal(tuningPart("X/Y/PI", [{ id: "X" }, { id: "Y" }]), "PI");
+  assert.equal(tuningPart("X/Y/PI", [{ id: "Other" }]), undefined);
+  const candidate = { blockId: "X/T", source: { numerator: [1, "K", 3] },
+    targets: [0, 2].map(i => ({ definition: "Reg", path: "/parts/T/parameters/numerator/" + i })) };
+  const [a, b] = tuningFields(candidate);
+  const draft = { values: { [a.identity]: "1/2", [b.identity]: "0" } };
+  assert.deepEqual(tuningInput(candidate, draft), { blockId: "X/T", in: "Reg",
+    ops: [{ op: "setParameter", id: "T", key: "numerator", value: ["1/2", "K", 0] }] });
+  assert.deepEqual(candidate.source.numerator, [1, "K", 3]);
+  const reply = { revision: "r", sweepId: "s", draft };
+  assert.equal(currentPreview(reply, "r", "s", draft), reply);
+  assert.equal(currentPreview(reply, "r", "s", { ...draft }), null);
+  assert.equal(currentPreview(reply, "r", "s2", draft), null);
+  assert.equal(currentPreview(reply, "r2", "s", draft), null);
+});
+
 test("AC readers share one final reply, reopen by circuit and restore the latest saved sweep", async t => {
   trackCore(t);
   const folder = mkdtempSync(path.join(tmpdir(), "litzsim-ac-"));
@@ -355,6 +375,20 @@ test("AC readers share one final reply, reopen by circuit and restore the latest
   assert.equal(restored.sweep.sweepId, sweepId);
   assert.equal(restored.sweep.baseRevision, revision);
   assert.deepEqual(restored.sweep.rows, result.rows);
+  const base = { file, expectedRevision: revision, sweepId };
+  const candidate = (await call("tuningCandidates", base)).candidates[0];
+  const kp = tuningFields(candidate).find(f => f.name === "Kp");
+  const draft = { values: { [kp.identity]: "1/20" } };
+  const preview = await call("tuningPreview", { ...base, draft, input: tuningInput(candidate, draft) });
+  assert.equal(preview.draftTargets.find(t => t.path === kp.path).value, 0.05);
+  const plan = { file, sweepId, revision, token: preview.token };
+  assert.deepEqual((await call("tuningPlan", plan)).ops, preview.ops);
+  await assert.rejects(call("tuningPlan", { ...plan, file: other }));
+  await call("tuningPreview", { ...base, draft: { values: {} }, input: null });
+  await assert.rejects(call("tuningPlan", plan));
+  const repeat = repeatSettings(result.settings);
+  for (const [key, value] of Object.entries(settings)) assert.equal(repeat[key], value);
+  assert.equal((await call("acSweepPreview", { document, settings: repeat })).count, 1);
 });
 
 test("Host respawns after the real core is killed, recovers the run status and saves the editor document", async t => {
