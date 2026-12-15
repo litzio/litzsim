@@ -883,20 +883,48 @@ fn signal_probes<'a>(
 
 fn check_channel_names(wave: &Waveform, has_signal_probes: bool) -> Result<(), Error> {
     if has_signal_probes {
-        let mut names = BTreeSet::new();
-        for channel in wave.channels() {
-            if !names.insert(&channel.name) {
-                return Err(Error::invalid(
-                    &channel.name,
-                    format!(
-                        "Signal probe {} conflicts with an existing waveform channel",
-                        channel.name
-                    ),
-                ));
-            }
+        unique_channel_names(wave.channels().iter().map(|c| c.name.as_str()))?;
+    }
+    Ok(())
+}
+
+fn unique_channel_names<'a>(channels: impl IntoIterator<Item = &'a str>) -> Result<(), Error> {
+    let mut names = BTreeSet::new();
+    for name in channels {
+        if !names.insert(name) {
+            return Err(Error::invalid(
+                name,
+                format!("Signal probe {name} conflicts with an existing waveform channel"),
+            ));
         }
     }
     Ok(())
+}
+
+/// Check the original, flattened recording before a sweep can hide a
+/// collision by dropping one of the two signals. No time steps are needed.
+pub(crate) fn validate_sweep_channels(
+    document: &Document,
+    additional: BTreeSet<String>,
+) -> Result<(), Error> {
+    let connections = document.circuit().connections();
+    let probes = signal_probes(document, &connections);
+    if probes.is_empty() {
+        return Ok(());
+    }
+    let control = Control::compile(document, &connections, &probes)?;
+    let assembly = assemble(document, &connections, &probes, control.as_ref())?;
+    let mut names = vec!["time".to_owned()];
+    for device in assembly.devices {
+        for quantity in [RecordQuantity::Voltage, RecordQuantity::Current] {
+            if device.record.enabled(quantity) {
+                names.push(Channel::part_name(device.id, quantity.unit()));
+            }
+        }
+    }
+    names.extend(control.iter().flat_map(Control::channels).map(|c| c.name));
+    names.extend(additional);
+    unique_channel_names(names.iter().map(String::as_str))
 }
 
 /// Reject ground-referenced probes before a background run is admitted.

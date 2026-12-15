@@ -4662,6 +4662,44 @@ fn serve_batch_validates_ranges_and_stops_before_next_admission() {
 }
 
 #[test]
+fn ac_sweep_rejects_channel_collisions_before_recording_or_saving_a_summary() {
+    let folder = TestDirectory::new("ac-collision");
+    let mut buck: Value =
+        serde_json::from_str(include_str!("../../../examples/buck-ac-sweep.litzsim")).unwrap();
+    // A signal probe on duty must not replace the recorded error output.
+    buck["parts"]["ERR_out"] = json!({"type":"voltageProbe","parameters":{}});
+    buck["layout"]["ERR_out"] = json!({"x":50,"y":40});
+    buck["nets"]["duty"] = json!(["PI.out", "PWM.duty", "ERR_out.p"]);
+    std::fs::write(folder.0.join("buck.litzsim"), buck.to_string()).unwrap();
+    let args = [
+        "ac-sweep",
+        "buck.litzsim",
+        "--inject",
+        "INJ",
+        "--warmup-s",
+        "0.03",
+        "--min-settle-s",
+        "0.02",
+        "--from-hz",
+        "100",
+        "--to-hz",
+        "100",
+        "--peak",
+        "0.05",
+    ];
+    for mode in [
+        &["--output", "ERR_out"][..],
+        &["--input", "ERR_out", "--output", "VC_V"],
+        &["--loop"],
+    ] {
+        let rejected = folder.run(&[&args[..], mode].concat(), false);
+        assert_eq!(rejected["error"]["code"], "invalidCircuit");
+        assert_eq!(rejected["error"]["targetId"], "ERR_out");
+        assert!(!folder.0.join("runs").exists());
+    }
+}
+
+#[test]
 fn ac_sweep_preserves_order_pruned_values_failures_and_single_point_replay() {
     use std::fs;
     let folder = TestDirectory::new("ac-order");

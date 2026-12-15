@@ -53,13 +53,14 @@ pub fn recording(
 
     let mut limits = Vec::new();
     let mut record = BTreeSet::from([id]);
+    let mut additional = BTreeSet::from([Channel::part_name(id, "in")]);
     let mut limit = |(name, pin), min, max| {
         record.insert(name);
-        limits.push(Limit {
-            channel: Channel::part_name(name, pin),
-            min,
-            max,
-        });
+        let channel = Channel::part_name(name, pin);
+        if !parts[name].record.output {
+            additional.insert(channel.clone());
+        }
+        limits.push(Limit { channel, min, max });
     };
     for name in path {
         let part = parts
@@ -94,6 +95,10 @@ pub fn recording(
             _ => {}
         }
     }
+    if !parts[id].record.output {
+        additional.insert(Channel::part_name(id, "out"));
+    }
+    crate::solver::validate_sweep_channels(numeric, additional)?;
     let instances = source.instance_info();
     let mut doc = source.clone();
     let circuit = &mut doc.0;
