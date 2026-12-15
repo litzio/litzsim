@@ -2,7 +2,7 @@ import React from "react";
 import katex from "./vendor/katex/katex.min.cjs";
 import katexCss from "./vendor/katex/katex.css";
 import {
-  COEFFICIENT_KEYS, COEFFICIENT_POWERS, PRESETS, coefficientSlots,
+  COEFFICIENT_KEYS, COEFFICIENT_POWERS, PRESETS, coefficientSlots, expandedExpressionLatex,
   presetCoefficients, slotCoefficients, symbolicTransferLatex, transferLatex, transferParameterOps,
 } from "./transfer-function.js";
 import { formatSI, parseSI } from "./parts.js";
@@ -106,7 +106,7 @@ export function TransferFunctionSummary({ ui, display, disabled, onEdit }) {
   </section>;
 }
 
-export function TransferFunctionDialog({ ui, id, parameters, display, context, disabled, commit, onClose }) {
+export function TransferFunctionDialog({ ui, id, parameters, display, variables, context, disabled, commit, onClose }) {
   const hasExpression = typeof parameters.expression === "string";
   const fitsSlots = display.denominator.length <= COEFFICIENT_POWERS.length;
   const [mode, setMode] = React.useState(hasExpression ? "expression" : fitsSlots ? "coefficients" : "arrays");
@@ -153,7 +153,8 @@ export function TransferFunctionDialog({ ui, id, parameters, display, context, d
   }
   const preview = useEditPreview(context, ops);
   const candidate = preview?.response?.transferFunctions[id];
-  const shown = candidate ?? display;
+  const shown = candidate ?? (!ops?.length && !inputProblem ? display : null);
+  const expanded = shown?.syntax.expression && expandedExpressionLatex(shown.syntax.expression, variables);
   const error = problem || inputProblem || (preview?.error && expressionProblem(preview.error));
 
   function close() {
@@ -238,15 +239,15 @@ export function TransferFunctionDialog({ ui, id, parameters, display, context, d
       {error && (mode === "expression" && ui.FieldError
         ? <ui.FieldError id={errorId}>{error}</ui.FieldError>
         : <span role="alert" id={errorId} style={danger}>{error}</span>)}
-      <section aria-label="수식 미리보기" style={{ ...stack, background: "var(--id-color-surface-subtle)", padding: "var(--space-3)" }}>
-        <strong>{candidate ? "수식 미리보기" : "현재 수식"}</strong>
-        <Formula ui={ui} latex={symbolicTransferLatex(shown, { compact: true })} copyable={false} />
+      {shown && <section aria-label="수식 미리보기" style={{ ...stack, background: "var(--id-color-surface-subtle)", padding: "var(--space-3)" }}>
+        <strong>{expanded ? "펼친 수식" : "원본 수식"} · 분모 {shown.order}차 · 직접 전달 {shown.directFeedthrough ? "있음" : "없음"}</strong>
+        <Formula ui={ui} latex={expanded ? "H(s) = " + expanded : symbolicTransferLatex(shown, { compact: true })} copyable={false} />
+        <Formula ui={ui} latex={transferLatex(shown, { compact: true })} copySource={transferLatex(shown)} label="평가된 숫자식" />
         <details>
-          <summary>평가된 숫자식과 LaTeX</summary>
-          <Formula ui={ui} latex={transferLatex(shown, { compact: true })} copySource={transferLatex(shown)} label="평가된 숫자식" />
+          <summary>원본 기호식과 LaTeX</summary>
           <Formula ui={ui} latex={symbolicTransferLatex(shown)} label="원본 기호식" />
         </details>
-      </section>
+      </section>}
     </form>
   </ui.Dialog>;
 }

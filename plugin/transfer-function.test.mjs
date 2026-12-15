@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import katex from "./vendor/katex/katex.min.cjs";
 import {
-  coefficientSlots, presetCoefficients, slotCoefficients, symbolicTransferLatex, transferLatex, transferParameterOps,
+  coefficientSlots, expandedExpressionLatex, presetCoefficients, slotCoefficients, symbolicTransferLatex, transferLatex, transferParameterOps,
 } from "./transfer-function.js";
 
 const evaluate = (row, s) => row.reduce((value, coefficient) => value * s + coefficient, 0);
@@ -79,6 +79,14 @@ test("symbolic LaTeX renders escaped names and groups composite powers without e
   const tf = { syntax: { expression: [number("1"), number("0"),
     { kind: "tf", numerator: [0], denominator: [0, 1] }] }, numerator: [1], denominator: [1, 0] };
   assert.match(katex.renderToString(symbolicTransferLatex(tf)), /tf/);
+  // Compact source graphs can describe a much larger tree than the table can display.
+  const variables = { w_c: { kind: "transfer", syntax: tf.syntax.expression } };
+  for (let i = 0; i < 24; i++) {
+    const ref = { kind: "name", name: i ? "G" + (i - 1) : "w_c" };
+    variables["G" + i] = { kind: "transfer", syntax: [ref, ref, binary("+", 0, 1)] };
+  }
+  assert.match(expandedExpressionLatex(variables.G0.syntax, variables), /tf.*tf/);
+  assert.equal(expandedExpressionLatex(variables.G23.syntax, variables), null);
   const expression = symbolicTransferLatex({ syntax });
   assert.match(expression, /\\left\(1\\times 10\^\{-3\}\\right\)\^\{2\}/);
   assert.match(expression, /\\mathrm\{w\\_c\}/);

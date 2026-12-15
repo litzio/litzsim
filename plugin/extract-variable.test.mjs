@@ -70,6 +70,8 @@ test("reuse reads the core calculation and conflicts, stale sheets and mixed val
   await assert.rejects(applyVariableExtraction(before, { ...before }, ids, field, "L_ph", unexpected), { message: extractionChanged });
   await assert.rejects(applyVariableExtraction(changed, changed, ids, inductance(targets(changed, ids)), "L_ph", unexpected), /값이 서로 다름/);
   await assert.rejects(applyVariableExtraction(before, before, ids, field, "L_other", unexpected), /120 µH.*다른 이름/);
+  const mixed = await apply(before, [{ op: "setVariable", name: "Gc", value: "1/s" }]);
+  await assert.rejects(applyVariableExtraction(mixed, mixed, ids, field, "Gc", unexpected), /s-수식.*Gc.*다른 이름/);
   let reused;
   const message = await applyVariableExtraction(before, before, ids, field, "L_calc", async ops => {
     assert.deepEqual(ops.map(op => op.op), ["setParameter", "setParameter"]);

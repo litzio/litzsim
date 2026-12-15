@@ -1158,7 +1158,7 @@ export function Editor({ ui, adapter, fileOpen }) {
     return perform(async () => {
       try {
         const next = await applyField(ops);
-        return { notices: next.notices.map(notice => notice.message) };
+        return { notices: next.notices.map(notice => notice.message), variables: next.layout.variables };
       } catch (problem) {
         return { problem };
       }
@@ -2615,6 +2615,7 @@ export function Editor({ ui, adapter, fileOpen }) {
             style={variablesWide ? { ...styles.library, minWidth: variableWidth, flex: 1, borderRight: "none" } : leftPanelStyle}>
             <VariableTable key={JSON.stringify([file, sheet.scope])} ui={ui} sheet={sheet} adapter={adapter} wide={variablesWide}
               drafts={variableDrafts} changeDraft={changeVariableDraft} history={history}
+              panels={panels} updatePanels={updatePanels}
               togglePlacement={() => { setWidthPreview(null); setVariablesWide(wide => !wide); }}
               disabled={switchingCircuit} commit={editDraft} jumpToPart={jumpToPart} />
           </section>}
@@ -2754,6 +2755,7 @@ export function Editor({ ui, adapter, fileOpen }) {
         : rename(nameEdit.id, value)}
       close={() => setNameEdit(current => current === nameEdit ? null : current)} />}
     {transferPart && <TransferFunctionDialog key={transferEditId} ui={ui} id={transferEditId}
+      variables={sheet.layout.variables}
       parameters={transferPart.parameters} display={sheet.layout.transferFunctions[transferEditId]}
       context={{ adapter, ...scopedRequest(sheet), revision: sheet.revision }} disabled={busy}
       commit={editTransferDraft} onClose={() => setTransferEditId(null)} />}
