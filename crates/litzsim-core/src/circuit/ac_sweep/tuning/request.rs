@@ -17,6 +17,9 @@ pub enum Preview {
 
 fn instruction(reason: &str) -> &'static str {
     match reason {
+        "sampledRipple" => {
+            "표본 신호의 리플로 예상 위상 여유가 달라질 수 있으므로 값을 적용한 뒤 다시 측정하세요."
+        }
         "injectionAfterSampler" => "AC 주입을 센서와 샘플러 사이로 옮겨 다시 측정하세요.",
         "sampledLoop" => "표본 루프에서는 연속 보상기 값을 바꾼 뒤 다시 측정해 비교하세요.",
         "outsideLoop" => "이 블록을 지나는 귀환 경로에 AC 주입을 놓고 다시 측정하세요.",
@@ -147,6 +150,9 @@ pub fn request(
         }
     }
     let mut reply = json!({"ok":true,"revision":revision,"advisory":list.advisory});
+    if let Some(advice) = list.advisory {
+        reply["advisoryMessage"] = json!(instruction(advice));
+    }
     let Some((id, mode)) = preview else {
         reply["candidates"] = list
             .eligible
@@ -219,12 +225,6 @@ pub fn request(
     {
         warnings.push("lowGainMargin");
     }
-    if response.summary.warned {
-        warnings.push("warnedCrossing");
-    }
-    if prediction.points.iter().any(Result::is_err) {
-        warnings.push("missingPoints");
-    }
     if let Some(g) = goal {
         if g.margin
             .zip(response.summary.phase_margin)
@@ -236,9 +236,6 @@ pub fn request(
             .gain_crossings
             .iter()
             .position(|x| x.bracket[0] <= g.hz && g.hz <= x.bracket[1]);
-        if hit.is_none() {
-            warnings.push("targetCrossingNotResolved");
-        }
         reply["goalCrossing"] = json!(hit.map(|i| i + 1));
     }
     reply["warnings"] = json!(warnings);

@@ -395,6 +395,36 @@ litzsim ac-sweep examples/buck-ac-sweep.litzsim --inject INJ --loop
 
 점별 파형에는 시간, 측정 채널과 한계 판정 채널만 남습니다. 전체 신호를 확인하려면 기록 설정이 남아 있는 원본 사본에서 `case.json`의 주파수·피크·시간 조건을 맞추고 `--loop` 대신 `--output VC_V`처럼 보고 싶은 채널을 하나씩 지정해 그 점만 반복 실행합니다.
 
+### 보상기 조정
+
+루프 이득을 한 번 측정한 뒤 `tuning-candidates`에서 보상기를 고르고 `tuning-preview`로 변경 결과를 **추정**합니다. 미리보기는 파일을 고치지 않습니다. 다음은 폐루프 벅 사본의 예입니다. `$file`에는 사본의 경로를 넣습니다.
+
+```powershell
+$settings = '--inject INJ --loop --from-hz 50 --per-decade 20 --peak 0.05 --warmup-s 0.04 --min-settle-s 0.04 --jobs 2'.Split(' ')
+$sweep = litzsim ac-sweep $file @settings | ConvertFrom-Json
+$base = @($file, '--sweep', $sweep.sweepId, '--expect', $sweep.baseRevision)
+litzsim tuning-candidates @base
+litzsim tuning-preview @base --block PI --frequency-hz 120
+$plan = litzsim tuning-preview @base --block PI --frequency-hz 120 --phase-margin-deg 94 --only summary,warnings,advisory,advisoryMessage,ops,in | ConvertFrom-Json
+$plan
+```
+
+- 후보의 `blockId`는 사용처를 포함한 경로이고 `instancePath`는 상위 블록 경로입니다. `before`와 `after`는 같은 루프의 바로 앞뒤 블록입니다. `source`는 원식, `block`은 평가한 값과 PI 주기, `targets`는 편집할 경로·정의·원식·값·사용처입니다. `measuredSource`, `measuredBlock`, `measuredTargets`는 측정 때 값입니다. 제외된 블록은 `excluded`의 `reason`과 `message`를 확인하세요.
+- PI에 교차 주파수만 주면 Kp·Ki가 각각 0 이상일 때의 `phaseMarginRange_deg`를 받습니다. 위 조건에서 120 Hz는 약 85.61°~173.45°입니다. 75°는 음수 Kp가 필요해 거절하며 `error`에 같은 범위와 이유가 나옵니다. 경고점이나 실패 구간을 걸쳐 목표를 풀지 않습니다.
+- 여유까지 주면 PI 두 값을 한 배치로 구합니다. 두 값을 같은 범위에서 독립적으로 편집할 수 있어야 합니다. 이득과 전체 배율이 따로 있는 전달함수에는 주파수만 줍니다. `K*Gc*Gf`의 독립적인 숫자 변수 K처럼 전체에 곱하는 값만 바꿉니다. `Gc*Gf`에 배율이 없으면 직접 값을 정하세요.
+- 직접 입력은 목표 옵션 대신 `--ops ops.json`으로 보냅니다. 예를 들어 `[{"op":"setParameter","id":"PI","key":"kp","value":0.05}]` 또는 s-수식 벅의 `[{"op":"setVariable","name":"wc","value":"2*pi*5k"}]`입니다. 정의 안의 대상이면 `--in 정의명`을 붙입니다. 다른 소자의 실행값도 바뀌면 `error.relatedIds`를 확인하고 변경 후 다시 측정하세요.
+- `--only`를 생략하면 예상 점과 모든 교차도 받습니다. `goalCrossing`은 목표를 포함한 구간의 교차 순번(1부터)입니다. `summary`는 전체에서 가장 작은 여유를 각각 고릅니다. `belowTargetPhaseMargin`은 최소 위상 여유가 목표 미만이라는 뜻입니다. 보간 때문에 차이가 작을 수도 있습니다. `lowGainMargin`은 최소 이득 여유가 6 dB 미만일 때 표시되며 적용할 수 있습니다. `advisory`가 `sampledRipple`이면 표본 리플로 예상 오차가 커질 수 있습니다. `advisoryMessage`를 확인하세요. 이 안내는 `summary.warned`와 별개입니다.
+
+예상과 경고를 검토한 뒤 반환된 `ops`와 `revision`으로 한 번에 적용하고 **같은 조건에서 재측정**합니다. 응답의 `in`이 정의 이름이면 적용할 때도 `--in 정의명`을 붙입니다.
+
+```powershell
+ConvertTo-Json -InputObject $plan.ops -Depth 10 | Set-Content ops.json -Encoding utf8NoBOM
+litzsim apply $file --expect $plan.revision --ops ops.json --only receipt
+(litzsim ac-sweep $file @settings | ConvertFrom-Json).summary
+```
+
+위 예제의 120 Hz·94° 목표를 적용한 재측정은 119.99 Hz·94.02°, 이득 여유 3.95 dB였습니다. 적용 후 지난 측정에서 계속 조정하려면 `inspect`에서 새 `revision`을 읽어 `--expect`에 넣습니다. [저장한 측정과 상주 요청](runs.md#ac-스윕-요약)을 참고하세요.
+
 ### 해석 간격 안내
 
 스위칭 파형을 비교할 때는 주기의 1/20 이하에서 시작하고, 스텝을 더 줄여 관심 지표가 수렴하는지 확인합니다. 500 kHz·듀티 25% 벅의 마지막 20주기에서 200 ns(주기의 1/10)일 때 PSIM 대비 인덕터 RMS·피크 한도를 넘었고, 100 ns(1/20)에서는 평균·RMS·피크 1%와 리플 5% 기준을 충족했습니다. [측정 조건과 판정](../spikes/2026-12-08-buck25-psim-step.md)

@@ -129,7 +129,12 @@ fn factor<'a>(doc: &Document, c: &'a Candidate) -> Option<&'a Target> {
     let mut visited = std::collections::BTreeSet::new();
     let mut found = None;
     while let Some(text) = pending.pop() {
-        for name in Expression::parse(text, true).ok()?.factors() {
+        let expr = Expression::parse(text, true).ok()?;
+        for name in expr.factors() {
+            // wc/(s+wc) is a pole frequency, not an independent multiplier.
+            if expr.names().filter(|&n| n == name).count() != 1 {
+                continue;
+            }
             if !visited.insert(name) {
                 return None;
             }

@@ -402,6 +402,23 @@ fn assert_excluded(doc: &Value, id: &str, reason: &str) {
     let base = read(doc);
     let list = candidates(&base, "AC1").unwrap();
     assert_eq!(list.excluded[id], reason);
+    let reply = litzsim_core::circuit::ac_sweep::tuning::request(
+        &base,
+        &base,
+        &base.revision(),
+        "AC1",
+        &[],
+        None,
+    )
+    .unwrap();
+    let excluded = reply["excluded"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["blockId"] == id)
+        .unwrap();
+    assert_eq!(excluded["reason"], reason);
+    assert!(excluded["message"].as_str().unwrap().contains("측정"));
     assert!(list.eligible.iter().all(|c| c.id != id));
     let err = predict(&base, &base, "AC1", id, []).err().unwrap();
     assert_eq!(err.target_id.as_deref(), Some(id));
@@ -557,6 +574,34 @@ fn tuning_checks_sampled_voltage_across_active_capacitors() {
         assert_eq!(list.advisory, expected);
         let preview = predict(&base, &base, "AC1", "PI", [sample(100., 1., -90.)]).unwrap();
         assert_eq!(preview.advisory, expected);
+        use litzsim_core::circuit::ac_sweep::tuning::{Preview, request};
+        let reply = request(
+            &base,
+            &base,
+            &base.revision(),
+            "AC1",
+            &[sample(100., 1., -90.)],
+            Some((
+                "PI",
+                Preview::Edit {
+                    scope: None,
+                    ops: vec![Operation::SetParameter {
+                        id: "PI".into(),
+                        key: "kp".into(),
+                        value: json!(0.05),
+                    }],
+                },
+            )),
+        )
+        .unwrap();
+        assert_eq!(reply["advisory"], json!(expected));
+        assert_eq!(
+            reply["advisoryMessage"]
+                .as_str()
+                .is_some_and(|s| s.contains("다시 측정")),
+            expected.is_some()
+        );
+        assert_eq!(reply["summary"]["warned"], false);
         assert!(!preview.response.summary.warned);
     };
     let mut doc = split(BUCK, "voltage_sense");
@@ -777,6 +822,12 @@ fn tuning_traces_rational_variables_coefficients_and_shared_values() {
     assert!((result["ops"][0]["value"][0].as_f64().unwrap() - 4.).abs() < 1e-10);
     let paths: Vec<_> = tf.targets.iter().map(|t| t.path.as_str()).collect();
     assert_eq!(paths, ["/variables/Ki", "/variables/Kp", "/variables/wc"]);
+    assert!(
+        tf.targets[2]
+            .uses
+            .iter()
+            .any(|path| path == "/parts/TF1/parameters/expression")
+    );
     assert_eq!(tf.targets[2].source, "2*pi*10k");
     assert!((tf.targets[2].value - TAU * 10000.).abs() < 1e-9);
     doc["parts"]["TF1"]["parameters"] = json!({"numerator":[-2,"Ki"],"denominator":[2,4]});

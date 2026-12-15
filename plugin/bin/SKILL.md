@@ -28,3 +28,9 @@ description: "저장된 .litzsim 회로를 편집하고 회로도를 SVG로 저�
 `run FILE OUT`의 `OUT`은 소문자 `.litzwave`로 끝나야 한다(예: `out.litzwave`).
 
 보고서용 파형은 `litzsim plot WAVE_FILE|RUN_DIR OUT.svg --panel a,b [--panel c ...] [--from T0] [--to T1]`으로 저장한다. 같은 이름은 덮어쓰므로 경로를 확인한다. `run`·`runs`의 실제 채널명을 쓰고 단위가 다르면 패널을 나눈다. 한 패널은 `--channels a,b`로도 지정할 수 있다. 구간은 초 단위이며 생략하면 기록 전체다. 자동 세로축은 선택 구간 기준이다. 응답의 `panels`, `timeRange`, `writtenTime`, `complete`, `warnings`를 확인한다. 중지·진행 여부가 중요하면 실행 폴더를 입력하고, 미완료 그림은 기록 끝을 함께 알린다.
+
+## 루프 보상기 조정
+
+1. `ac-sweep FILE --inject INJ --loop`로 측정한다. `tuning-candidates FILE --sweep ID --expect REV`에 `sweepId`와 현재 문서의 `revision`을 주고 블록 경로와 앞뒤 블록을 확인한다.
+2. PI는 `tuning-preview FILE --sweep ID --expect REV --block PI --frequency-hz 120`으로 가능한 위상 여유 범위를 먼저 확인한다. 목표가 범위 안이면 `--phase-margin-deg 94 --only summary,warnings,advisory,advisoryMessage,ops,in`을 더한다. 이득과 전체 배율이 있는 전달함수는 주파수만 지정한다.
+3. 결과는 추정값이다. 최소 여유와 경고·안내, 편집 대상을 검토한다. 적용할 때는 반환된 `ops` 배열을 파일에 저장해 `apply FILE --expect REV --ops OPS.json`에 넘긴다. 응답의 `in`이 정의 이름이면 `--in NAME`을 붙인다. 같은 조건으로 다시 측정해 목표를 확인한다.

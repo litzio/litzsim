@@ -92,6 +92,7 @@ impl<'a> Selection<'a> {
                 "candidates",
                 "excluded",
                 "advisory",
+                "advisoryMessage",
             ],
             "tuningPreview" => &[
                 "ok",
@@ -107,6 +108,7 @@ impl<'a> Selection<'a> {
                 "summary",
                 "warnings",
                 "advisory",
+                "advisoryMessage",
                 "ops",
                 "in",
             ],

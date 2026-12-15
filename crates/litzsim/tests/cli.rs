@@ -6880,6 +6880,16 @@ fn tuning_preview_and_candidates_match_serve_after_reopening_and_applying() {
     query["expectedRevision"] = json!(next);
     assert_eq!(request(query.clone())["rows"], r["rows"]);
     assert_eq!(preview(next, true)["rows"], r["rows"]);
+    let mut drawing = query.clone();
+    drawing["document"]["parts"]["ERR"]["parameters"]["iconShape"] = json!("rectangular");
+    drawing["document"]["layout"]["ERR"]["x"] = json!(3);
+    drawing["document"]["nets"]["error"]
+        .as_array_mut()
+        .unwrap()
+        .reverse();
+    drawing["expectedRevision"] =
+        request(json!({"op":"acSweepPreview","document":drawing["document"]}))["revision"].clone();
+    assert_eq!(request(drawing)["rows"], r["rows"]);
     let mut changed = query["document"].clone();
     changed["parts"]["R1"]["parameters"]["resistance_ohm"] = json!(5.);
     query["expectedRevision"] =

@@ -104,6 +104,8 @@ $saved.summary
 $saved.rows[0]
 ```
 
+스윕 요약의 `measuredDocument`는 측정 창에 맞춰 바꾸기 전의 원본 회로입니다. 상주 모드에서는 측정을 시작한 작업본을 보관합니다. 파형이 정리되거나 프로그램을 다시 연 뒤에도 이 원본과 측정점에서 [보상기 조정](cli.md#보상기-조정)을 이어갈 수 있습니다. 선택한 보상기 값만 달라졌거나 도면만 편집한 경우에 가능합니다. 부하 등 다른 실행 입력이 바뀌면 `circuitChanged`의 `paths`를 확인하고 다시 측정하세요. 원본이 없는 이전 요약도 열 수 있으며 현재 `simulationRevision`이 같을 때만 조정할 수 있습니다.
+
 모든 점이 완료되면 `state`는 `completed`, 하나라도 실패하면 `failed`입니다. 조회 성공 여부는 바깥 `ok`, 스윕 성공 여부는 `sweep.ok`입니다. 피크가 정해진 뒤부터 각 행이 끝날 때마다 `.jsonl`에 추가하고, 종료할 때 최종 JSON으로 바꿉니다. Ctrl+C로 중단되면 같은 조회 명령으로 마지막까지 온전히 기록한 행을 읽습니다. 이때 `state`는 `incomplete`이고 결과가 없는 점은 `notRun`입니다. 피크를 정하기 전에 중단하면 요약이 없습니다.
 
 스윕을 시작하고 마칠 때 같은 회로 파일의 요약을 최근 10개까지 남깁니다. 중단된 요약도 개수에 포함합니다. 점별 실행의 보관 한도와 고정 여부는 요약에 영향을 주지 않습니다.
@@ -128,6 +130,16 @@ $saved.rows[0]
 `gainCrossings`, `phaseCrossings`, `summary`는 완료된 이웃끼리만 계산합니다. `gainCrossingStatus`, `phaseCrossingStatus`와 여유 상태는 값이 있으면 `available`, 아직 없으면 `measuring`, 끝까지 없으면 `none`, 적용 대상이 아니면 `notApplicable`입니다. `state`는 `running`·`stopping`에서 `completed`·`failed`·`canceled` 중 하나로 바뀝니다. 상주 요청으로 중지하면 기동 중에도 요약이 남으며, 이미 완료된 값과 중지된 점, 미실행 점을 구분합니다.
 
 `{"op":"runs","file":"buck.litzsim","sweeps":true}`로 저장된 ID 목록 `sweeps`를 받습니다. `sweeps` 대신 `"sweepId":"…"`를 보내면 연결을 다시 연 뒤에도 `sweep`을 읽을 수 있습니다. `sweep.baseRevision`을 현재 작업본 리비전과 비교합니다.
+
+보상기 조회와 예상에는 `file`, `sweepId`, 현재 작업본의 `expectedRevision`을 보냅니다. 저장 전 편집이 있으면 같은 리비전의 `document`를 함께 보냅니다. 생략하면 파일을 읽습니다. 리비전이 다르면 `revisionConflict`입니다.
+
+```jsonl
+{"op":"tuningCandidates","file":"buck.litzsim","sweepId":"…","expectedRevision":"…"}
+{"op":"tuningPreview","file":"buck.litzsim","sweepId":"…","expectedRevision":"…","blockId":"PI","goal":{"frequency_Hz":120,"phaseMargin_deg":94},"only":"summary,warnings,advisory,advisoryMessage,ops,in"}
+{"op":"tuningPreview","file":"buck.litzsim","sweepId":"…","expectedRevision":"…","blockId":"PI","ops":[{"op":"setParameter","id":"PI","key":"kp","value":0.05}]}
+```
+
+`goal`과 `ops` 중 하나만 보냅니다. 범위만 확인하려면 PI 목표에서 `phaseMargin_deg`를 생략합니다. 정의 안에서 직접 편집할 때는 `ops`와 함께 `in`으로 정의 이름을 보냅니다. 결과의 `ops`, `in`과 현재 문서를 `apply`에 넘기고 같은 설정으로 다시 측정하세요.
 
 ## 실행 보관과 정리
 

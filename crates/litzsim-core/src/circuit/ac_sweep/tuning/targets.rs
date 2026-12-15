@@ -97,9 +97,21 @@ pub(super) fn collect(
             if let Some(source) = overrides.and_then(|p| p.get(&name)) {
                 slots.push((parameter_path(block, &name), source, value));
             } else if let Some(value) = value {
+                // Include indirect uses such as Kp -> Gc -> TF1.expression.
+                let mut uses = std::collections::BTreeSet::new();
+                let mut pending = vec![name.as_str()];
+                while let Some(variable) = pending.pop() {
+                    for path in refs.uses(variable) {
+                        if uses.insert(path)
+                            && let Some(next) = path.strip_prefix("/variables/")
+                        {
+                            pending.push(next);
+                        }
+                    }
+                }
                 targets.push(Target {
                     definition: definition.clone(),
-                    uses: refs.uses(&name).map(str::to_owned).collect(),
+                    uses: uses.into_iter().map(str::to_owned).collect(),
                     path: variable_path(&name),
                     source: circuit.variables[&name].clone(),
                     value,
