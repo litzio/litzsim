@@ -260,11 +260,6 @@ function MenuButton({ ui, icon, danger, style, children, ...props }) {
 function WavePopover({ ui, icon, triggerStyle, label, hint, side, align, compact, menuStyle = styles.menu, children, ...props }) {
   const [anchor, setAnchor] = React.useState(null);
   const [open, setOpen] = React.useState(false);
-  function changeOpen(next, reason) {
-    // The first click of a double-click on this plot must leave its picker mounted.
-    if (reason === "outside" && anchor?.closest("[data-graph]")?.querySelector("canvas:hover")) return;
-    setOpen(next);
-  }
   const close = () => {
     anchor?.focus();
     setOpen(false);
@@ -272,7 +267,7 @@ function WavePopover({ ui, icon, triggerStyle, label, hint, side, align, compact
   return <>
     <IconButton ui={ui} icon={icon} style={triggerStyle} label={label} hint={hint} {...props} aria-expanded={open} aria-haspopup="dialog"
       onClick={event => { setAnchor(event.currentTarget); setOpen(shown => !shown); }} />
-    <ui.Popover anchor={anchor} open={open} onOpenChange={changeOpen} side={side} compact={compact} align={align} label={label}>
+    <ui.Popover anchor={anchor} open={open} onOpenChange={setOpen} side={side} compact={compact} align={align} label={label}>
       {open && <div style={menuStyle} onKeyDown={event => {
         if (event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing) {
           event.stopPropagation();
@@ -1497,7 +1492,6 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
   }
 
   // Native listeners: the wheel must cancel page scrolling, and drags update the canvas without React.
-  const signalButton = canvas => canvas.closest("[data-graph]")?.querySelector("[data-add-signal]");
   const handlers = {
     wheel(graphId, canvas, event) {
       event.preventDefault();
@@ -1516,7 +1510,7 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
     },
     pointerdown(graphId, canvas, event) {
       if (event.button !== 0 || !live.run) return;
-      if (signalButton(canvas)?.getAttribute("aria-expanded") !== "true") canvas.focus({ preventScroll: true });
+      canvas.focus({ preventScroll: true });
       const box = plotBox(canvas);
       const x = event.clientX - canvas.getBoundingClientRect().left;
       const near = live.cursorsOn ? live.cursor.map((t, index) => [Math.abs(xOf(box, live.view, t) - x), index])
@@ -1559,8 +1553,8 @@ function WaveformWindow({ ui, adapter, circuitFile, circuitRequest, waveOpen }) 
     },
     dblclick(graphId, canvas, event) {
       event.preventDefault();
-      const button = signalButton(canvas);
-      if (live.run && button?.getAttribute("aria-expanded") === "false") button.click();
+      if (!live.run) return;
+      canvas.closest("[data-graph]")?.querySelector("[data-add-signal]")?.click();
     },
     keydown(graphId, canvas, event) {
       if (!live.run) return;
