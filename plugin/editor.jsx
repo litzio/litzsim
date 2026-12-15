@@ -11,7 +11,7 @@ import {
   openCircuitWaveform, panelShortcut, partStateActions, partStateShortcut, pasteClipboard, postSignal, readSignal, renameOps, renameProblem, renamedIds, resultPublisher, runBlockReason, runInProgressText, runSignal, sameFile, selectInBox, selectedSegmentIndex,
   pruneVariableDrafts, revealAxis, sameVariableValue, selectionBox, startNotice, subcircuitFailureText, toggleAllGroups, toggleGroup, toggleLeftView, undoRenamed, updateVariableDraft, viewSession, handleAt, handleOp, routeHandles, startsWireDrag, wireHint, wireSelectionAt, wireSource, wireTarget, yieldNotice,
 } from "./rules.js";
-import { canEditPartValues, dismissPartValues, isComposing, labelDraftSubmission, labelSubmitKey, opensNamePopover, moveVariableDraft, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
+import { canEditPartValues, dismissPartValues, isComposing, labelDraftSubmission, labelSubmitKey, opensNamePopover, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
 import { hasPartValues, Icon, PartValueFields, Properties, propertyStyles } from "./properties.jsx";
 import { applyVariableExtraction, extractionTargets } from "./extract-variable.js";
 import { ExtractVariablePopover, extractLabel } from "./extract-variable.jsx";
@@ -665,13 +665,14 @@ export function Editor({ ui, adapter, fileOpen }) {
     if (!rename) return;
     const { name, newName } = rename;
     const change = undoing ? { name: newName, newName: name } : rename;
-    if (scope === next.scope) setVariableDrafts(drafts => moveVariableDraft(drafts, change));
+    if (scope === next.scope) next.variableRename = change;
     sweep.renameVariable(next.rootDocument, scope, change);
   }
 
   function commit(next, history, redoHistory = [], edit) {
     if (!edit) setRestoreVersion(version => version + 1);
-    setVariableDrafts(drafts => edit ? pruneVariableDraftsAfterEdit(drafts, next.layout.variables, edit.activeName)
+    setVariableDrafts(drafts => edit || next.variableRename
+      ? pruneVariableDraftsAfterEdit(drafts, next.layout.variables, edit?.activeName, next.variableRename)
       : pruneVariableDrafts(drafts, next.layout.variables));
     setNameEdit(current => current?.revision === next.revision
       && next.document.parts[current.id]?.type === current.type

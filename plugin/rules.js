@@ -98,10 +98,12 @@ export function measurementRows(sheet, recordings, changedIds) {
   }));
 }
 
+export const duplicateVariableName = "이미 정의된 변수 이름입니다.";
+
 export function variableEdit(variables, name, newName, draft) {
   const adding = name === undefined;
   const target = name ?? newName.trim();
-  if (adding && Object.hasOwn(variables, target)) return { nameError: "이미 정의된 변수 이름입니다." };
+  if (adding && Object.hasOwn(variables, target)) return { nameError: duplicateVariableName };
   if (!target) return { nameError: draft.trim() ? "변수 이름을 입력하세요." : "" };
   if (!adding && draft === String(ownEntry(variables, name)?.source)) return {};
   if (!draft.trim()) return { valueError: adding && !newName ? "" : "수식 또는 값을 입력하세요." };

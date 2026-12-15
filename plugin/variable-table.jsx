@@ -1,6 +1,6 @@
 import React from "react";
 import { PARAMETER_LABELS, formatSI } from "./parts.js";
-import { expressionProblem, variableEdit } from "./rules.js";
+import { duplicateVariableName, expressionProblem, variableEdit } from "./rules.js";
 import { useEditPreview } from "./source-preview.jsx";
 import { ownEntry, scopedRequest } from "./subcircuits.js";
 import { variableRowKeys } from "./field-edits.js";
@@ -33,7 +33,7 @@ const keepDraft = target => target?.closest?.("[data-editor-rail], [data-variabl
 
 function renameProblem(problem) {
   const { message, path } = problem;
-  if (message === "Variable name already exists") return "이미 정의된 변수 이름입니다.";
+  if (message === "Variable name already exists") return duplicateVariableName;
   if (message === "Invalid or reserved variable name") return "예약어이거나 변수 이름 규칙에 맞지 않습니다.";
   if (message === "Ambiguous math function name") return "수식 블록의 입력이나 시각 이름과 겹칩니다. " + path;
   if (message?.startsWith("Ambiguous unit")) return "수식의 단위와 겹칩니다. " + path;
@@ -150,6 +150,8 @@ function VariableRow({ ui, context, variables, name, disabled, commit, jumpToPar
     if (adding) pending.current = true;
     try {
       const result = await commit([op]);
+      // The current variables already supply the name error, which clears if the rename is undone.
+      if (adding && result?.problem?.reason === "duplicateVariable") return false;
       if (result?.problem) {
         changeDraft(name, variable, previous => action === "edit" && !adding && previous.draft !== draft
           ? previous : { ...previous, pending: false, failure: { problem: result.problem, action } }, true);

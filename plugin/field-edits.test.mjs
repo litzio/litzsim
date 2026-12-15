@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { applyVariableExtraction, canRestoreExtractionFocus, extractionTargets } from "./extract-variable.js";
-import { canEditPartValues, dismissPartValues, isComposing, keepValueDraft, labelDraftSubmission, labelSubmitKey, opensNamePopover, partFieldOwner, moveVariableDraft, variableRowKeys, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
+import { canEditPartValues, dismissPartValues, isComposing, keepValueDraft, labelDraftSubmission, labelSubmitKey, opensNamePopover, partFieldOwner, variableRowKeys, pruneVariableDraftsAfterEdit, queuedFieldOps } from "./field-edits.js";
 import { EMPTY_SELECTION, arrayText, clockParameterOps, clockProperty, errorNotice, expressionProblem, failureText, fieldCommits, pruneVariableDrafts, renameOps, renamedSweepForm, subcircuitFailureText, undoRenamed, updateVariableDraft } from "./rules.js";
 import { PARAMETER_LABELS, formatSI, parseSI, scalarInput } from "./parts.js";
 import { clockFields, commonValueFields, parameterFields, setParameter } from "./value-fields.js";
@@ -723,7 +723,7 @@ test("a variable rename follows its row, draft, queued value and scoped sweep wi
   const queued = [{ op: "setVariable", name: "R", value: 10 }];
   assert.deepEqual(queuedFieldOps(queued, before.document, [], { sheet: after, history }), [{ ...queued[0], name: "load" }]);
   const drafts = new Map([["R", { base: before.layout.variables.R, rename: "load", draft: "bad", failure: { action: "edit" } }]]);
-  const moved = pruneVariableDraftsAfterEdit(moveVariableDraft(drafts, variableRename), after.layout.variables);
+  const moved = pruneVariableDraftsAfterEdit(drafts, after.layout.variables, undefined, variableRename);
   assert.equal(moved.get("load").draft, "bad");
   assert.equal(moved.get("load").failure, undefined);
   assert.equal(moved.has("R"), false);
@@ -738,6 +738,67 @@ test("a variable rename follows its row, draft, queued value and scoped sweep wi
   const block = { parts: { X: { definition: "Stage" } } };
   const override = { key: JSON.stringify({ op: "setParameter", id: "X", key: "R" }) };
   assert.equal(JSON.parse(renamedSweepForm(override, block, "Stage", variableRename).key).key, "load");
+});
+
+test("a dependent variable keeps its draft through rename, undo and redo", async () => {
+  const opened = await call("inspect", { file: `${root}examples/rc.litzsim` });
+  const before = await apply(opened, [
+    { op: "setVariable", name: "A", value: 2 },
+    { op: "setVariable", name: "B", value: "A*3" },
+    { op: "setParameter", id: "R1", key: "resistance_ohm", value: "B" },
+  ]);
+  const rename = { op: "renameVariable", name: "A", newName: "Load" };
+  const after = await apply(before, [rename]);
+  assert.equal(after.layout.resolvedParameters.R1.resistance_ohm, 6);
+  const undo = { name: "Load", newName: "A" };
+  for (const [draft, active] of [["12", undefined], ["A*5", "B"]]) {
+    let drafts = new Map([["B", { draft, base: before.layout.variables.B }]]);
+    for (const [sheet, change] of [[after, rename], [before, undo], [after, rename]]) {
+      drafts = pruneVariableDraftsAfterEdit(drafts, sheet.layout.variables, active, change);
+      assert.equal(drafts.get("B")?.draft, draft);
+      assert.equal(drafts.get("B").base, sheet.layout.variables.B);
+    }
+  }
+});
+
+test("a part value draft survives a variable rename and its reversal on the same part", () => {
+  const sheet = value => ({ document: { parts: { R1: { parameters: { resistance_ohm: value } } } } });
+  const ui = partEditHarness(null, undefined, undefined, { sheet: sheet("B"), history: [] });
+  let variableRename;
+  const render = renderValueField("NumberField", ui, scope => ({
+    ...scope, variableRename, name: "resistance_ohm", value: scope.document.parts.R1.parameters.resistance_ohm,
+  }));
+  render().change("12");
+  for (const [name, newName] of [["B", "Load"], ["Load", "B"]]) {
+    variableRename = { name, newName };
+    ui.setExternalSheet(sheet(newName));
+    render();
+    assert.equal(render().draft, "12");
+  }
+  variableRename = undefined;
+  ui.setExternalSheet(sheet(5));
+  render();
+  assert.equal(render().draft, "5");
+});
+
+test("a queued addition cannot replace a variable renamed to the requested name", async () => {
+  const opened = await call("inspect", { file: `${root}examples/rc.litzsim` });
+  const before = await apply(opened, [{ op: "setVariable", name: "A", value: 2 }]);
+  const variableRename = { op: "renameVariable", name: "A", newName: "Load" };
+  const sheet = await apply(before, [variableRename]);
+  const history = [{ previous: before.document, next: sheet.document, variableRename }];
+  const queued = name => queuedFieldOps([{ op: "setVariable", name, value: 77 }], before.document, [], { sheet, history });
+  assert.equal(queued("A")[0].name, "Load");
+  assert.throws(() => queued("Load"), /이미 정의된 변수 이름입니다/);
+
+  // A top-level name does not reserve it in a definition, or vice versa.
+  const document = { variables: { Load: 2 }, subcircuits: { Stage: { variables: {} } } };
+  const op = { op: "setVariable", name: "Load", value: 77 };
+  const inStage = rootDocument => queuedFieldOps([op], document, [], {
+    sheet: { rootDocument, scope: "Stage" }, history: [{ previous: document, next: rootDocument, scope: "Stage" }],
+  }, "Stage");
+  assert.deepEqual(inStage(document), [op]);
+  assert.throws(() => inStage({ subcircuits: { Stage: { variables: { Load: 2 } } } }), /이미 정의된 변수 이름입니다/);
 });
 
 test("a queued value edit cannot recreate a deleted variable", async () => {

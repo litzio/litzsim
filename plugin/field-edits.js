@@ -1,4 +1,4 @@
-import { pruneVariableDrafts, renamedIds, sameVariableValue, updateVariableDraft } from "./rules.js";
+import { duplicateVariableName, pruneVariableDrafts, renamedIds, sameVariableValue, updateVariableDraft } from "./rules.js";
 import { ownEntry } from "./subcircuits.js";
 
 /** Resolve queued field edits through accepted edits to the same working copy. */
@@ -20,6 +20,9 @@ export function queuedFieldOps(ops, document, history, current, scope) {
           if (variableRename?.name === name) name = variableRename.newName;
           if (!Object.hasOwn(variablesOf(next), name)) return null;
         }
+      } else if (op.op === "setVariable" && Object.hasOwn(variablesOf(current.sheet.rootDocument ?? current.sheet.document), name)) {
+        // The new row is an insertion even though the core operation can also update.
+        throw Object.assign(new Error(duplicateVariableName), { reason: "duplicateVariable" });
       }
       resolved.push(name === op.name ? op : { ...op, name });
       continue;
@@ -38,7 +41,7 @@ export function queuedFieldOps(ops, document, history, current, scope) {
 /** A confirmation from this field can arrive after the user has typed another draft. */
 export function keepValueDraft(previous, current, ownEdit) {
   return previous.owner === current.owner && (Object.is(previous.value, current.value)
-    || (ownEdit && previous.restoreVersion === current.restoreVersion));
+    || !!current.variableRename || (ownEdit && previous.restoreVersion === current.restoreVersion));
 }
 
 /** Keep a selected part's field instances through a rename. */
@@ -63,7 +66,7 @@ export function variableRowKeys(history, scope) {
   return keys;
 }
 
-export function moveVariableDraft(drafts, { name, newName }) {
+function moveVariableDraft(drafts, { name, newName }) {
   if (!drafts.has(name)) return drafts;
   const updated = new Map(drafts);
   const { base, draft, attempted, pending } = drafts.get(name);
@@ -74,13 +77,17 @@ export function moveVariableDraft(drafts, { name, newName }) {
 }
 
 /** Recalculation can happen while the user types or the row's edit waits in the queue. */
-export function pruneVariableDraftsAfterEdit(drafts, variables, activeName) {
-  let rebased = drafts;
-  for (const [name, draft] of drafts) {
-    if (name === undefined || (name !== activeName && !draft.pending)) continue;
+export function pruneVariableDraftsAfterEdit(drafts, variables, activeName, variableRename) {
+  const moved = variableRename ? moveVariableDraft(drafts, variableRename) : drafts;
+  let rebased = moved;
+  for (const [name, draft] of moved) {
+    if (name === undefined || (!variableRename && name !== activeName && !draft.pending)) continue;
     const current = ownEntry(variables, name);
     if (!current || sameVariableValue(draft.base, current)) continue;
-    if (Object.is(draft.base.source, current.source)) {
+    if (variableRename && Object.is(draft.base.value, current.value)) {
+      // A rewritten reference is still the same value. Preview the untouched draft against the new names.
+      rebased = updateVariableDraft(rebased, name, current, previous => ({ ...previous, failure: null, previewFailure: null }));
+    } else if (Object.is(draft.base.source, current.source)) {
       rebased = updateVariableDraft(rebased, name, current, previous => ({ ...previous }));
     } else if (draft.rename !== undefined && draft.rename !== name) {
       // The value's blur can finish after typing has already begun in the name field.
