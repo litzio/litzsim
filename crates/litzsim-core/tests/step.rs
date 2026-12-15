@@ -1,0 +1,389 @@
+use litzsim_core::circuit::{Document, Operation, step::*};
+use litzsim_core::{solver, waves};
+use serde_json::{Value, json};
+
+const BUCK: &str = include_str!("../../../examples/buck-ac-sweep.litzsim");
+
+fn read(v: &Value) -> Document {
+    Document::from_bytes(&serde_json::to_vec(v).unwrap()).unwrap()
+}
+
+fn request(kind: Kind) -> Request<'static> {
+    let (id, after) = match kind {
+        Kind::Reference => ("REF", 2.75),
+        Kind::Resistance => ("R1", 5.),
+    };
+    Request {
+        sum: "ERR",
+        kind,
+        id,
+        after,
+        channel: "VC_V",
+        start_s: 0.04,
+        duration_s: 0.04,
+        tolerance: 0.02,
+    }
+}
+
+fn measure(doc: &Document, plan: &Prepared) -> waves::StepMetrics {
+    let reopened = Document::from_bytes(&doc.to_bytes()).unwrap();
+    assert_eq!(doc, &reopened);
+    let wave = solver::simulate(&reopened, || false).unwrap();
+    let file = std::env::temp_dir().join(format!("litzsim-step-{}.bin", std::process::id()));
+    waves::write(&file, &wave).unwrap();
+    let result = waves::step_response(&file, &plan.channel, plan.window).unwrap();
+    std::fs::remove_file(file).unwrap();
+    let waves::StepResponse::Measured(metrics) = result else {
+        panic!("{result:?}")
+    };
+    assert!(metrics.pre_step_in_band);
+    metrics
+}
+
+#[test]
+fn prepared_buck_matches_the_six_published_step_responses() {
+    let doc = Document::from_bytes(BUCK.as_bytes()).unwrap();
+    let original = doc.clone();
+    let choices = candidates(&doc).unwrap();
+    assert_eq!(choices.default_sum.as_deref(), Some("ERR"));
+    let path = &choices.loops[0];
+    assert_eq!(path.injections, ["INJ"]);
+    assert_eq!(path.default_channel.as_deref(), Some("VC_V"));
+    assert_eq!(path.default_stimulus().unwrap().after, Some(2.75));
+    assert_eq!(path.stimuli[1].after, Some(5.));
+    assert_eq!(
+        (
+            choices.start_s,
+            choices.duration_s,
+            choices.period_s,
+            choices.tolerance
+        ),
+        (0.04, 0.04, 0.0001, 0.02)
+    );
+    // Compare at the precision published in the approved #804 table.
+    for (kind, rows) in [
+        (
+            Kind::Reference,
+            [
+                "0.00 10.18 2.7602 6.85 13.7",
+                "0.00 17.99 2.7680 4.95 17.3",
+                "0.00 0.00 2.7491 39.95 14.0",
+            ],
+        ),
+        (
+            Kind::Resistance,
+            [
+                "491.54 382.32 2.0085 0.35 3.7",
+                "489.11 399.47 2.0109 0.35 3.7",
+                "494.58 295.26 2.0054 0.35 3.7",
+            ],
+        ),
+    ] {
+        for ((kp, ki), expected) in [
+            (0.025, 125.),
+            (0.02762198810127444, 140.3630093569532),
+            (0.025, 62.5),
+        ]
+        .into_iter()
+        .zip(rows)
+        {
+            let ops = [("kp", kp), ("ki", ki)].map(|(key, value)| Operation::SetParameter {
+                id: "PI".into(),
+                key: key.into(),
+                value: json!(value),
+            });
+            let comparison = (ki != 125.).then_some(Comparison {
+                block: "PI",
+                definition: None,
+                ops: &ops,
+            });
+            let plan = prepare(&doc, &request(kind), comparison).unwrap();
+            assert_eq!(
+                plan.original.flat_json().unwrap()["parts"]["PI"]["parameters"]["ki"],
+                125.
+            );
+            let m = measure(plan.comparison.as_ref().unwrap_or(&plan.original), &plan);
+            let actual = format!(
+                "{:.2} {:.2} {:.4} {:.2} {:.1}",
+                m.undershoot * 1e3,
+                m.overshoot * 1e3,
+                m.peak,
+                m.peak_s * 1e3,
+                m.settled_s.unwrap() * 1e3
+            );
+            assert_eq!(actual, expected);
+        }
+    }
+    assert_eq!(doc, original);
+}
+
+#[test]
+fn traced_controls_include_inner_and_parallel_blocks_without_ac_prediction_filters() {
+    for (name, reference, channel, blocks) in [
+        ("buck-voltage-loop", "REF", "VC_V", vec!["PI"]),
+        ("buck-analog-pi", "CMD", "VC_V", vec!["PI"]),
+        (
+            "buck-transfer-function",
+            "REF",
+            "C1_V",
+            vec!["GAIN", "PI", "TF1"],
+        ),
+        ("buck-s-variables", "CMD", "VC_V", vec!["TF1"]),
+        ("digital-pwm-buck", "REF", "VC_V", vec!["PI_V"]),
+        ("buck-dual-loop", "REF", "C1_V", vec!["PI_I", "PI_V"]),
+    ] {
+        let bytes = std::fs::read(format!("../../examples/{name}.litzsim")).unwrap();
+        let doc = Document::from_bytes(&bytes).unwrap();
+        let list = candidates(&doc).unwrap();
+        let [path] = list.loops.as_slice() else {
+            panic!("{name}: {list:?}")
+        };
+        assert_eq!(path.reference, reference);
+        if name == "digital-pwm-buck" {
+            assert_eq!(path.default_channel, None);
+            assert_eq!(
+                path.outputs
+                    .iter()
+                    .map(|o| o.channel.as_str())
+                    .collect::<Vec<_>>(),
+                ["RLOAD_V", "VC_V", "VS_out"]
+            );
+        } else {
+            assert_eq!(path.default_channel.as_deref(), Some(channel));
+        }
+        assert_eq!(
+            path.compensators
+                .iter()
+                .map(|c| c.id.as_str())
+                .collect::<Vec<_>>(),
+            blocks
+        );
+        let s = path.default_stimulus().unwrap();
+        if name == "buck-dual-loop" {
+            assert_eq!(
+                (&*path.sum, &*s.id, s.kind),
+                ("ERR_V", "VR1", Kind::Resistance)
+            );
+            assert!(
+                list.excluded
+                    .iter()
+                    .any(|e| e.target_id.as_deref() == Some("I_REF"))
+            );
+        }
+        let req = Request {
+            sum: &path.sum,
+            kind: s.kind,
+            id: &s.id,
+            after: s.after.unwrap(),
+            channel,
+            ..request(s.kind)
+        };
+        let plan = prepare(&doc, &req, None).unwrap();
+        assert_eq!(
+            plan.original.recorded_channel_units().unwrap()[channel],
+            plan.unit
+        );
+        assert_eq!(
+            Document::from_bytes(&plan.original.to_bytes()).unwrap(),
+            plan.original
+        );
+    }
+}
+
+#[test]
+fn conversion_follows_sum_signs_and_sensor_gain_and_preserves_unselected_uses() {
+    let mut v: Value = serde_json::from_str(BUCK).unwrap();
+    v["variables"]["shared"] = json!(2.5);
+    v["parts"]["REF"]["parameters"]["value"] = json!("shared");
+    v["parts"]["PI"]["parameters"]["kp"] = json!("shared/100");
+    v["parts"]["VS"]["parameters"]["gain"] = json!(-0.5);
+    v["parts"]["ERR"]["parameters"]["inputs"] = json!("++");
+    let doc = read(&v);
+    let mut req = Request {
+        start_s: 0.040001,
+        duration_s: 0.004001,
+        ..request(Kind::Reference)
+    };
+    let plan = prepare(&doc, &req, None).unwrap();
+    let w = plan.window;
+    assert_eq!((w.before, w.after, w.band), (5., 5.5, 0.01));
+    assert!((w.step_s - 0.0401).abs() < 1e-15 && (w.end_s - 0.0442).abs() < 1e-15);
+    assert_eq!(
+        plan.original.flat_json().unwrap()["parts"]["PI"]["parameters"]["kp"],
+        0.025
+    );
+    req.channel = "VS_out";
+    let plan = prepare(&doc, &req, None).unwrap();
+    assert_eq!(
+        (
+            plan.window.before,
+            plan.window.after,
+            plan.window.band,
+            plan.unit
+        ),
+        (-2.5, -2.75, 0.005, "1")
+    );
+    assert!(
+        !doc.recorded_channel_units()
+            .unwrap()
+            .contains_key(req.channel)
+    );
+    assert!(
+        plan.original
+            .recorded_channel_units()
+            .unwrap()
+            .contains_key(req.channel)
+    );
+    let ops = [Operation::SetVariable {
+        name: "shared".into(),
+        value: json!(3.),
+    }];
+    let err = prepare(
+        &doc,
+        &req,
+        Some(Comparison {
+            block: "PI",
+            definition: None,
+            ops: &ops,
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(err.target_id.as_deref(), Some("REF"));
+    v["parts"]["AUX"] = json!({"type":"gain","parameters":{"gain":1}});
+    v["nets"]["reference"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("AUX.in"));
+    let list = candidates(&read(&v)).unwrap();
+    assert!(
+        list.excluded
+            .iter()
+            .any(|e| e.target_id.as_deref() == Some("REF"))
+    );
+    assert!(prepare(&read(&v), &req, None).is_err());
+}
+
+#[test]
+fn digital_instance_keeps_clock_and_scoped_variable_edit_in_the_second_copy() {
+    let source =
+        Document::from_bytes(include_bytes!("subcircuits/digital-pwm-regulator.litzsim")).unwrap();
+    let list = candidates(&source).unwrap();
+    let path = &list.loops[0];
+    assert_eq!(path.sum, "X1/ERR");
+    let block = &path.compensators[0];
+    assert_eq!(block.id, "X1/PI_V");
+    assert!(
+        block
+            .targets
+            .iter()
+            .any(|t| t.path == "/variables/kp" && t.definition.as_deref() == Some("Regulator"))
+    );
+    let ops = [Operation::SetVariable {
+        name: "kp".into(),
+        value: json!(0.1),
+    }];
+    let plan = prepare(
+        &source,
+        &Request {
+            sum: &path.sum,
+            id: &path.reference,
+            channel: "VC_V",
+            after: 5.5,
+            ..request(Kind::Reference)
+        },
+        Some(Comparison {
+            block: &block.id,
+            definition: Some("Regulator"),
+            ops: &ops,
+        }),
+    )
+    .unwrap();
+    for (doc, kp) in [
+        (&plan.original, 0.08),
+        (plan.comparison.as_ref().unwrap(), 0.1),
+    ] {
+        let reopened = Document::from_bytes(&doc.to_bytes()).unwrap();
+        let flat = reopened.flat_json().unwrap();
+        assert_eq!(flat["parts"]["X1/PI_V"]["parameters"]["kp"], kp);
+        assert_eq!(
+            flat["parts"]["X1/REF"]["parameters"]["soc"]["pwm"],
+            "X1/DPWM1"
+        );
+    }
+}
+
+#[test]
+fn parallel_paths_keep_separate_choices_and_prefer_only_a_unique_injection() {
+    let mut v: Value = serde_json::from_str(BUCK).unwrap();
+    v["parts"]["REF2"] = json!({"type":"constant","parameters":{"value":2.5}});
+    v["parts"]["E2"] = v["parts"]["ERR"].clone();
+    v["parts"]["G"] = json!({"type":"gain","parameters":{"gain":0.01}});
+    v["parts"]["ADD"] = json!({"type":"sum","parameters":{"inputs":"++","iconShape":"round"}});
+    v["nets"]["voltage_sense"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("E2.in2"));
+    v["nets"]["cmd"] = json!(["REF2.out", "E2.in1"]);
+    v["nets"]["alt"] = json!(["E2.out", "G.in"]);
+    v["nets"]["g"] = json!(["G.out", "ADD.in1"]);
+    v["nets"]["duty"] = json!(["PI.out", "ADD.in2"]);
+    v["nets"]["total"] = json!(["ADD.out", "PWM.duty"]);
+    let list = candidates(&read(&v)).unwrap();
+    assert_eq!(list.default_sum.as_deref(), Some("ERR"));
+    let [first, second] = list.loops.as_slice() else {
+        panic!("{list:?}")
+    };
+    assert_eq!((&*first.sum, &*second.sum), ("ERR", "E2"));
+    for (path, block) in [(first, "PI"), (second, "G")] {
+        assert_eq!(
+            path.compensators
+                .iter()
+                .map(|c| c.id.as_str())
+                .collect::<Vec<_>>(),
+            [block]
+        );
+    }
+    v["nets"]["voltage_sense"] = json!(["VS.out", "INJ.in"]);
+    v["nets"]["injected"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("E2.in2"));
+    assert_eq!(candidates(&read(&v)).unwrap().default_sum, None);
+}
+
+#[test]
+fn unaligned_pwm_or_invalid_load_never_produces_a_run_copy() {
+    let mut v: Value = serde_json::from_str(BUCK).unwrap();
+    let doc = read(&v);
+    for after in [0., -1., f64::NAN, 10.] {
+        assert!(
+            prepare(
+                &doc,
+                &Request {
+                    after,
+                    ..request(Kind::Resistance)
+                },
+                None
+            )
+            .is_err()
+        );
+    }
+    v["simulation"]["timeStep_s"] = json!(3e-7);
+    assert_eq!(
+        candidates(&read(&v)).unwrap_err().target_id.as_deref(),
+        Some("PWM")
+    );
+    for (bytes, reason) in [
+        (
+            include_bytes!("../../../examples/clllc-current-loop.litzsim").as_slice(),
+            "Variable frequency",
+        ),
+        (
+            include_bytes!("../../../examples/pfc-stage.litzsim").as_slice(),
+            "Sinusoidal",
+        ),
+    ] {
+        let error = candidates(&Document::from_bytes(bytes).unwrap()).unwrap_err();
+        assert!(error.target_id.is_some() && error.message.contains(reason));
+    }
+}

@@ -8,6 +8,7 @@ pub(crate) mod math_block;
 mod migration;
 mod part_catalog;
 mod part_state;
+pub mod step;
 mod subcircuit;
 mod sum;
 #[cfg(test)]
