@@ -197,6 +197,8 @@ pub struct Margins {
     pub phase_status: &'static str,
     #[serde(rename = "gainMarginStatus")]
     pub gain_status: &'static str,
+    /// At least one selected crossing has a warning on either endpoint.
+    pub warned: bool,
 }
 
 pub struct Response {
@@ -283,6 +285,10 @@ pub fn response(points: impl IntoIterator<Item = Option<Point>>, loop_gain: bool
         gain_margin: phase.map(|c| -c.gain_db),
         phase_status: status(gain.is_some()),
         gain_status: status(phase.is_some()),
+        warned: gain
+            .into_iter()
+            .chain(phase)
+            .any(|c| c.warned.contains(&true)),
     };
     Response {
         phases,

@@ -106,8 +106,9 @@ def crossings(points, index, level):
 def margins(points):
     gain = crossings(points, 1, 0)
     phase = crossings(points, 2, -180)
-    return (gain[0][0] if gain else None, 180 + gain[0][1] if gain else None,
-            -phase[0][1] if phase else None)
+    hz, angle = min(gain, key=lambda hit: hit[1], default=(None, None))
+    return (hz, 180 + angle if angle is not None else None,
+            min((-db for _, db in phase), default=None))
 
 
 def compare(estimate, actual):

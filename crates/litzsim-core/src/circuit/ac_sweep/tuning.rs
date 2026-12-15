@@ -102,10 +102,21 @@ pub struct Candidates {
 
 type Graph<'a> = BTreeMap<&'a str, Vec<&'a str>>;
 
-fn dependencies(circuit: &Circuit) -> Result<Graph<'_>, Error> {
+struct Paths<'a> {
+    circuit: &'a Circuit,
+    edges: Graph<'a>,
+    inputs: Graph<'a>,
+    outputs: Graph<'a>,
+    periods: BTreeMap<&'a str, f64>,
+}
+
+fn dependencies<'a>(doc: &'a Document, injection: &str) -> Result<Paths<'a>, Error> {
+    let circuit = doc.circuit();
     let connections = circuit.connections();
     let nodes = connections.electrical_nodes(circuit);
     let mut edges = Graph::new();
+    let mut upstream = Graph::new();
+    let mut downstream = Graph::new();
     for (&name, net) in &connections.nets {
         let mut driver = None;
         let mut inputs = Vec::new();
@@ -129,7 +140,11 @@ fn dependencies(circuit: &Circuit) -> Result<Graph<'_>, Error> {
             }
         }
         if let Some(from) = driver {
-            edges.entry(from).or_default().extend(inputs);
+            for to in inputs {
+                edges.entry(from).or_default().push(to);
+                upstream.entry(to).or_default().push(from);
+                downstream.entry(from).or_default().push(to);
+            }
         }
     }
     // A duty-dependent sampling instant is also a feedback path.
@@ -144,7 +159,13 @@ fn dependencies(circuit: &Circuit) -> Result<Graph<'_>, Error> {
             edges.entry(source).or_default().push(id);
         }
     }
-    Ok(edges)
+    Ok(Paths {
+        circuit,
+        edges,
+        inputs: upstream,
+        outputs: downstream,
+        periods: crate::solver::sweep_sample_periods(doc, injection)?,
+    })
 }
 
 /// Reachability after cutting one block. Start with the successors so a
@@ -166,9 +187,45 @@ fn reaches<'a>(graph: &Graph<'a>, start: &'a str, end: &str, cut: Option<&str>) 
     false
 }
 
+// Follow signal wires through combinational blocks, never across the plant.
+// Only clocks on the return path count, not references or monitoring branches.
+fn adjacent_period(paths: &Paths<'_>, injection: &str, id: &str, upstream: bool) -> Option<f64> {
+    let links = if upstream {
+        &paths.inputs
+    } else {
+        &paths.outputs
+    };
+    let mut pending = links.get(id).cloned().unwrap_or_default();
+    let mut visited = BTreeSet::new();
+    let mut longest: Option<f64> = None;
+    while let Some(node) = pending.pop() {
+        if !visited.insert(node) {
+            continue;
+        }
+        if let Some(&period) = paths.periods.get(node) {
+            let (from, to) = if upstream {
+                (injection, node)
+            } else {
+                (node, injection)
+            };
+            if reaches(&paths.edges, from, to, None) {
+                longest = Some(longest.map_or(period, |h| h.max(period)));
+            }
+        } else if !matches!(
+            paths.circuit.parts[node].kind.as_str(),
+            TRANSFER_FUNCTION_KIND | "pi" | "integrator" | "comparator"
+        ) && let Some(next) = links.get(node)
+        {
+            pending.extend(next);
+        }
+    }
+    longest
+}
+
 // A block must dominate the return to the injection, and cannot remain
 // in a cycle when the injection is cut.
-fn exclusion(graph: &Graph<'_>, injection: &str, id: &str) -> Option<&'static str> {
+fn exclusion(paths: &Paths<'_>, injection: &str, id: &str, part: &Part) -> Option<&'static str> {
+    let graph = &paths.edges;
     if !reaches(graph, injection, id, None) || !reaches(graph, id, injection, None) {
         Some("outsideLoop")
     } else if reaches(graph, injection, injection, Some(id)) {
@@ -176,7 +233,23 @@ fn exclusion(graph: &Graph<'_>, injection: &str, id: &str) -> Option<&'static st
     } else if reaches(graph, id, id, Some(injection)) {
         Some("feedback")
     } else {
-        None
+        let input = || adjacent_period(paths, injection, id, true);
+        let output = || adjacent_period(paths, injection, id, false);
+        match part.kind.as_str() {
+            TRANSFER_FUNCTION_KIND if input().is_some() && output().is_some() => {
+                Some("resampledTransfer")
+            }
+            "pi" => {
+                let &h = paths.periods.get(id)?;
+                let slower = |period| period > h && !crate::solver::same_clock_time(period, h);
+                if input().is_some_and(slower) || output().is_some_and(slower) {
+                    Some("fastPi")
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
     }
 }
 
@@ -184,19 +257,18 @@ fn exclusion(graph: &Graph<'_>, injection: &str, id: &str) -> Option<&'static st
 pub fn candidates(measured: &Document, injection: &str) -> Result<Candidates, Error> {
     let flat = measured.flatten()?;
     let numeric = flat.numeric();
-    let periods = crate::solver::sweep_pi_periods(numeric, injection)?;
-    let graph = dependencies(&numeric.0)?;
+    let paths = dependencies(numeric, injection)?;
     let mut result = Candidates::default();
     let instances = measured.instance_info();
     for (id, part) in &numeric.0.parts {
         if !matches!(part.kind.as_str(), "pi" | "gain" | TRANSFER_FUNCTION_KIND) {
             continue;
         }
-        if let Some(reason) = exclusion(&graph, injection, id) {
+        if let Some(reason) = exclusion(&paths, injection, id, part) {
             result.excluded.insert(id.clone(), reason);
             continue;
         }
-        let block = Compensator::read(id, part, periods.get(id.as_str()).copied())?;
+        let block = Compensator::read(id, part, paths.periods.get(id.as_str()).copied())?;
         let (targets, source) = targets::collect(measured, &instances, id, part)?;
         result.eligible.push(Candidate {
             id: id.clone(),
@@ -243,10 +315,12 @@ pub fn predict(
     let a = &old.numeric().0;
     let b = &new.numeric().0;
     let original = a.require_part(id)?;
-    let periods = crate::solver::sweep_pi_periods(old.numeric(), injection)?;
-    let before = Compensator::read(id, original, periods.get(id).copied())?;
-    if let Some(reason) = exclusion(&dependencies(a)?, injection, id) {
-        return Err(Error::invalid(id, reason));
+    let paths = dependencies(old.numeric(), injection)?;
+    let before = Compensator::read(id, original, paths.periods.get(id).copied())?;
+    if let Some(reason) = exclusion(&paths, injection, id, original) {
+        let mut error = Error::invalid(id, reason);
+        error.reason = Some(reason);
+        return Err(error);
     }
     let changed: Vec<_> = a
         .parts
@@ -286,18 +360,12 @@ pub fn predict(
             "Loop, clock, limits or initial conditions changed",
         ));
     }
-    let periods = crate::solver::sweep_pi_periods(new.numeric(), injection)?;
+    let periods = crate::solver::sweep_sample_periods(new.numeric(), injection)?;
     let after = Compensator::read(id, part, periods.get(id).copied())?;
     let points: Vec<_> = points
         .into_iter()
         .map(|p| estimate(&before, &after, p.ok_or("missingMeasurement")?))
         .collect();
-    // Keep warned estimates visible, but do not interpolate across them.
-    let response = response(
-        points
-            .iter()
-            .map(|p| p.as_ref().ok().copied().filter(|p| !p.warned)),
-        true,
-    );
+    let response = response(points.iter().map(|p| p.as_ref().ok().copied()), true);
     Ok(Prediction { points, response })
 }

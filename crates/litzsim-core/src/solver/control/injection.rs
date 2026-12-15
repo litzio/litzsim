@@ -83,20 +83,29 @@ pub fn injection_reference_hz(document: &Document, id: &str) -> Result<f64, Erro
     reference(document, &control.blocks, control.outputs[id])
 }
 
-/// Read the nominal integration intervals used by the compiled PI blocks,
-/// after inheritance, PWM synchronization and ISR scheduling.
-pub(crate) fn sweep_pi_periods<'a>(
+/// Nominal block and SOC periods after inheritance and ISR scheduling.
+/// Include command latches, using the longest period for variable PWM.
+pub(crate) fn sweep_sample_periods<'a>(
     document: &'a Document,
     id: &str,
 ) -> Result<std::collections::BTreeMap<&'a str, f64>, Error> {
     let control = sweep_control(document, id)?;
     reference(document, &control.blocks, control.outputs[id])?;
-    Ok(control
-        .blocks
-        .iter()
-        .filter(|b| matches!(b.equation, super::Equation::Pi { .. }))
-        .filter_map(|b| Some((b.id, b.clock.as_ref()?.period())))
-        .collect())
+    let mut periods = std::collections::BTreeMap::new();
+    for sampler in &control.samplers {
+        periods.insert(control.blocks[sampler.index].id, sampler.clock.period());
+    }
+    for block in &control.blocks {
+        if let Some(clock) = &block.clock {
+            periods.insert(block.id, clock.period());
+        } else if matches!(block.equation, super::Equation::DutyPwm { .. }) {
+            periods.insert(block.id, 1. / pwm_frequency(document, block.id)?);
+        } else if matches!(block.equation, super::Equation::PhaseShiftPwm { .. }) {
+            let params = &document.circuit().parts[block.id].parameters;
+            periods.insert(block.id, 1. / params["minFrequency_Hz"].as_f64().unwrap());
+        }
+    }
+    Ok(periods)
 }
 
 fn sweep_control<'a>(document: &'a Document, id: &str) -> Result<Control<'a>, Error> {

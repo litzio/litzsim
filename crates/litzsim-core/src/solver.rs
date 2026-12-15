@@ -5,7 +5,7 @@ mod thread_cpu;
 pub use thread_cpu::thread_cycles;
 mod constitutive;
 mod control;
-pub(crate) use control::injection::sweep_pi_periods;
+pub(crate) use control::injection::sweep_sample_periods;
 pub use control::injection::{AcInjection, injection_reference_hz};
 mod digital_pwm;
 mod factor;
@@ -51,7 +51,7 @@ fn within_relative_tie(difference: f64, scale: f64) -> bool {
 }
 
 /// Treat roundoff-separated clock boundaries as one event.
-fn same_clock_time(a: f64, b: f64) -> bool {
+pub(crate) fn same_clock_time(a: f64, b: f64) -> bool {
     let difference = (a - b).abs();
     difference.is_finite() && difference <= CLOCK_EPSILON * a.max(b)
 }
