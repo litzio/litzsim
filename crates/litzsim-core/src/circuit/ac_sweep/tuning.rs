@@ -107,7 +107,7 @@ pub struct Candidate {
 pub struct Candidates {
     pub eligible: Vec<Candidate>,
     pub excluded: BTreeMap<String, &'static str>,
-    /// Loop-wide advice. With `sampledCurrent`, ripple can shift the predicted
+    /// Loop-wide advice. With `sampledRipple`, ripple can shift the predicted
     /// phase margin by several degrees. Measure again after applying the edit.
     pub advisory: Option<&'static str>,
 }
@@ -202,15 +202,38 @@ fn dependencies<'a>(doc: &'a Document, injection: &str) -> Result<Paths<'a>, Err
         sampling = LoopSampling::Sampled;
         samples_injection |= reaches(&downstream, injection, id, None);
     }
-    // Require sensor -> INJ -> hold on one signal path. A closed inner
-    // current loop does not sample the outer voltage feedback signal.
-    let advisory = (samples_injection
-        && circuit.parts.iter().any(|(id, part)| {
-            part.kind == "currentSensor"
-                && reaches(&downstream, id, injection, None)
-                && reaches(&edges, injection, id, None)
-        }))
-    .then_some("sampledCurrent");
+    // Only inspect sensors feeding INJ over signal wires, not a closed inner loop.
+    let advisory = if samples_injection {
+        // Use the same resolved nodes as the solver, including common ground.
+        // A separate series element breaks the match; polarity does not matter.
+        let terminals = |id: &str| {
+            let p = nodes.of_resolved_net(connections.net_of(&format!("{id}.p"))?);
+            let n = nodes.of_resolved_net(connections.net_of(&format!("{id}.n"))?);
+            (p != n).then_some((p.min(n), p.max(n)))
+        };
+        let capacitors: BTreeSet<_> = circuit
+            .parts
+            .iter()
+            .filter(|(_, part)| part.kind == "capacitor")
+            .filter_map(|(id, _)| terminals(id))
+            .collect();
+        let sensors = first_signals(&upstream, injection, |id| {
+            matches!(
+                circuit.parts[id].kind.as_str(),
+                "currentSensor" | "voltageSensor"
+            )
+        });
+        sensors
+            .into_iter()
+            .any(|id| {
+                let across_capacitor = circuit.parts[id].kind == "voltageSensor"
+                    && terminals(id).is_some_and(|pair| capacitors.contains(&pair));
+                !across_capacitor && reaches(&edges, injection, id, None)
+            })
+            .then_some("sampledRipple")
+    } else {
+        None
+    };
     Ok(Paths {
         circuit,
         edges,
