@@ -187,8 +187,23 @@ fn reaches<'a>(graph: &Graph<'a>, start: &'a str, end: &str, cut: Option<&str>) 
     false
 }
 
-// Follow signal wires through combinational blocks, never across the plant.
-// Only clocks on the return path count, not references or monitoring branches.
+// A carrier comparator converts the command to a pulse each cycle. It is a
+// downstream sampling boundary only: it supplies no held analog input.
+fn comparator_period(paths: &Paths<'_>, id: &str) -> Option<f64> {
+    let parts = &paths.circuit.parts;
+    if parts[id].kind != "comparator" {
+        return None;
+    }
+    let carrier = paths
+        .inputs
+        .get(id)?
+        .iter()
+        .find(|&&input| parts[input].kind == "carrier")?;
+    Some(1. / parts[*carrier].parameters["frequency_Hz"].as_f64()?)
+}
+
+// Follow signal wires through all unclocked blocks, never across the plant.
+// Stop at the first clock on each return path and keep the slowest of those.
 fn adjacent_period(paths: &Paths<'_>, injection: &str, id: &str, upstream: bool) -> Option<f64> {
     let links = if upstream {
         &paths.inputs
@@ -202,7 +217,14 @@ fn adjacent_period(paths: &Paths<'_>, injection: &str, id: &str, upstream: bool)
         if !visited.insert(node) {
             continue;
         }
-        if let Some(&period) = paths.periods.get(node) {
+        let period = paths.periods.get(node).copied().or_else(|| {
+            if upstream {
+                None
+            } else {
+                comparator_period(paths, node)
+            }
+        });
+        if let Some(period) = period {
             let (from, to) = if upstream {
                 (injection, node)
             } else {
@@ -211,11 +233,7 @@ fn adjacent_period(paths: &Paths<'_>, injection: &str, id: &str, upstream: bool)
             if reaches(&paths.edges, from, to, None) {
                 longest = Some(longest.map_or(period, |h| h.max(period)));
             }
-        } else if !matches!(
-            paths.circuit.parts[node].kind.as_str(),
-            TRANSFER_FUNCTION_KIND | "pi" | "integrator" | "comparator"
-        ) && let Some(next) = links.get(node)
-        {
+        } else if let Some(next) = links.get(node) {
             pending.extend(next);
         }
     }
@@ -235,12 +253,11 @@ fn exclusion(paths: &Paths<'_>, injection: &str, id: &str, part: &Part) -> Optio
     } else {
         let input = || adjacent_period(paths, injection, id, true);
         let output = || adjacent_period(paths, injection, id, false);
-        match part.kind.as_str() {
-            TRANSFER_FUNCTION_KIND if input().is_some() && output().is_some() => {
+        match (part.kind.as_str(), paths.periods.get(id)) {
+            (TRANSFER_FUNCTION_KIND | "pi", None) if input().is_some() && output().is_some() => {
                 Some("resampledTransfer")
             }
-            "pi" => {
-                let &h = paths.periods.get(id)?;
+            ("pi", Some(&h)) => {
                 let slower = |period| period > h && !crate::solver::same_clock_time(period, h);
                 if input().is_some_and(slower) || output().is_some_and(slower) {
                     Some("fastPi")

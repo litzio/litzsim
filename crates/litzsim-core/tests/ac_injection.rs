@@ -414,6 +414,35 @@ fn tuning_rejects_only_filters_between_a_hold_and_another_sample() {
     doc["nets"]["duty"] = json!(["PI.out", "TF.in"]);
     doc["nets"]["filter"] = json!(["TF.out", "AC1.in"]);
     assert_excluded(&doc, "TF", "resampledTransfer");
+    assert_eq!(candidates(&read(&doc), "AC1").unwrap().eligible[0].id, "PI");
+
+    // Splitting the same continuous compensator must not hide either clock.
+    let mut chain = doc.clone();
+    chain["parts"]["PI"] =
+        json!({"type":"transferFunction","parameters":{"expression":"0.05+125/s"}});
+    for id in ["PI", "TF"] {
+        assert_excluded(&chain, id, "resampledTransfer");
+    }
+    chain["parts"]["G"] = json!({"type":"gain","parameters":{"gain":1}});
+    chain["parts"]["SUM"] = json!({"type":"sum","parameters":{"inputs":"|++","iconShape":"round"}});
+    chain["parts"]["LIM"] = json!({"type":"limiter","parameters":{"min":0,"max":1}});
+    chain["nets"]["duty"] = json!(["PI.out", "G.in"]);
+    chain["nets"]["scaled"] = json!(["G.out", "SUM.in1"]);
+    chain["nets"]["reference"] = json!(["REF.out", "ERR.in1", "SUM.in2"]);
+    chain["nets"]["sum"] = json!(["SUM.out", "LIM.in"]);
+    chain["nets"]["limited"] = json!(["LIM.out", "TF.in"]);
+    for id in ["PI", "TF"] {
+        assert_excluded(&chain, id, "resampledTransfer");
+    }
+    assert_eq!(
+        candidates(&read(&chain), "AC1").unwrap().eligible[0].id,
+        "G"
+    );
+    // A PI following a continuous filter does not inherit the sampler clock.
+    chain["parts"]["TF"] = doc["parts"]["PI"].clone();
+    assert_excluded(&chain, "TF", "resampledTransfer");
+    assert_excluded(&chain, "PI", "resampledTransfer");
+
     doc["parts"].as_object_mut().unwrap().remove("ZOH_V");
     doc["layout"].as_object_mut().unwrap().remove("ZOH_V");
     doc["nets"].as_object_mut().unwrap().remove("feedback");
@@ -430,12 +459,19 @@ fn tuning_rejects_only_filters_between_a_hold_and_another_sample() {
         include_str!("../../../examples/buck-s-variables.litzsim"),
         "duty",
     );
+    assert_eq!(
+        candidates(&read(&doc), "AC1").unwrap().eligible[0].id,
+        "TF1"
+    );
     let sampler = json!({"type":"sampler","parameters":{"soc":{"mode":"fixed","frequency_Hz":100000,"phase_deg":0}}});
     doc["parts"]["H"] = sampler.clone();
     doc["nets"]["error"] = json!(["ERR.out", "H.in"]);
     doc["nets"]["held"] = json!(["H.out", "TF1.in"]);
     doc["parts"]["OBS"] = sampler;
     doc["nets"]["duty"] = json!(["TF1.out", "AC1.in", "OBS.in"]);
+    assert_excluded(&doc, "TF1", "resampledTransfer");
+    // A fixed threshold and an observation-only sampler do not resample the loop.
+    doc["parts"]["CAR1"] = json!({"type":"constant","parameters":{"value":0.5}});
     assert_eq!(
         candidates(&read(&doc), "AC1").unwrap().eligible[0].id,
         "TF1"
@@ -457,6 +493,28 @@ fn tuning_rejects_pi_faster_than_either_adjacent_clock() {
         doc["parts"]["ZOH_V"]["parameters"]["soc"]["frequency_Hz"] = json!(sample);
         doc["parts"]["PWM"]["parameters"]["frequency_Hz"] = json!(latch);
         assert_excluded(&doc, "PI", "fastPi");
+
+        let mut filtered = doc.clone();
+        filtered["parts"]["TF"] =
+            json!({"type":"transferFunction","parameters":{"expression":"1000/(s+1000)"}});
+        filtered["parts"]["INT"] =
+            json!({"type":"integrator","parameters":{"initialValue":0,"min":-10,"max":10}});
+        filtered["nets"]["error"] = json!(["ERR.out", "TF.in"]);
+        filtered["nets"]["filtered"] = json!(["TF.out", "PI.in"]);
+        filtered["nets"]["duty"] = json!(["PI.out", "INT.in"]);
+        filtered["nets"]["integrated"] = json!(["INT.out", "PWM.duty"]);
+        if sample == 20000 {
+            // INT inherits the PI clock, so the slower latch is beyond it.
+            assert_eq!(
+                candidates(&read(&filtered), "AC1").unwrap().eligible[0].id,
+                "PI"
+            );
+        }
+        // Break inheritance so the search must pass the continuous integrator.
+        filtered["parts"]["LP"] = filtered["parts"]["TF"].clone();
+        filtered["nets"]["duty"] = json!(["PI.out", "LP.in"]);
+        filtered["nets"]["continuous"] = json!(["LP.out", "INT.in"]);
+        assert_excluded(&filtered, "PI", "fastPi");
     }
 }
 
